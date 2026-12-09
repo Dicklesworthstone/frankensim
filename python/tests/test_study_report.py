@@ -7,7 +7,9 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from frankensim import Diagnostic, FrankenSimClient, InputError, RefusalError, StudyReport
+from frankensim import (
+    Diagnostic, EngineeringReport, FrankenSimClient, InputError, RefusalError, StudyReport,
+)
 
 
 def fan_case_summary():
@@ -200,3 +202,116 @@ class TestStudyReport(TestCase):
                     path.write_text(text.replace('"invalid-number"', number), encoding="utf-8")
                     with self.assertRaises(InputError):
                         StudyReport.from_json_file(path)
+
+    def test_assembly_study_design_and_uncertainty_reports_project_best_design(self):
+        best = {
+            "x": [0.15865625], "discrete": [], "raw_objective_qoi": 13.499667238505198,
+            "objective_unit": "Hz", "scalar_objective": 5.536510621131721e-8,
+            "constraint_values": [], "constraint_violations": [], "max_violation": 0.0,
+            "feasible": True, "energy_residual_j": None, "steps": 0, "plan_hash": "plan",
+        }
+        design = {
+            "schema": "frankensim.cli.assembly-study-report.v1",
+            "driver": "assembly-study-v1", "kind": "design",
+            "name": "gas_cavity_modal_tuning", "study_id": "design-study-id",
+            "status": "completed", "stop_reason": "dfo-evaluation-limit",
+            "solver_used": "fs-dfo-nelder-mead", "adjoint_refusal_reason": None,
+            "gradient_verification": None, "iterations_completed": 20, "evaluations_used": 20,
+            "final_kkt_residual": None, "best_design": best,
+            "optimum_qoi_budget": {"schema": "frankensim.cli.assembly-qoi-budget.v1"},
+            "trace_hash": "trace-d", "authority": "Estimated",
+            "no_claim": "Estimate authority only.",
+        }
+        uncertainty = {
+            "schema": "frankensim.cli.assembly-study-report.v1",
+            "driver": "assembly-study-v1", "kind": "uncertainty",
+            "name": "srm1453_slab_uq", "study_id": "uq-study-id",
+            "status": "completed", "method": "anytime-pass-prob",
+            "probe": "slab_heat_rate", "stat": "final", "unit": "W",
+            "requirement_id": "slab_heat_limit",
+            "parameters": [{"name": "lx", "lo": 0.01318, "hi": 0.01368, "unit": "m"}],
+            "samples_completed": 108, "samples_planned": 128,
+            "mean": 3.126, "std_dev": 0.0397, "standard_error": 0.0748,
+            "min": 3.031, "max": 3.219, "q05": 3.066, "q50": 3.127, "q95": 3.197,
+            "compliance_prob": 1.0,
+            "anytime_cs": {"mean": 1.0, "lo": 0.85, "hi": 1.0, "n": 108, "converged": True},
+            "tangent_verification": None, "max_energy_residual_j": None,
+            "trace_hash": "trace-u", "authority": "Estimated",
+            "no_claim": "Estimate authority only.",
+        }
+        client = FrankenSimClient()
+        with TemporaryDirectory() as directory:
+            for payload, expected_selected in (
+                (design, best),
+                ({**design, "best_design": None, "status": "budget-exhausted"}, None),
+                (uncertainty, None),
+            ):
+                with self.subTest(kind=payload["kind"], selected=expected_selected is not None):
+                    path = Path(directory) / f"{payload['kind']}.json"
+                    path.write_text(json.dumps(payload), encoding="utf-8")
+                    study_rep = StudyReport.from_json_file(path)
+                    self.assertEqual(study_rep.driver, "assembly-study-v1")
+                    self.assertEqual(study_rep.study_status, payload["status"])
+                    self.assertEqual(study_rep.selected, expected_selected)
+                    self.assertEqual(study_rep.raw, payload)
+                    eng_rep = EngineeringReport.from_json_file(path)
+                    self.assertEqual(eng_rep.twin, payload)
+                    envelope = {
+                        "command": "report", "status": "ok", "run": "study-asm",
+                        "driver": "assembly-study-v1", "study_status": payload["status"],
+                        "report_json": str(path), "report_html": "study-asm.html",
+                    }
+                    with patch.object(client, "_execute", return_value=(0, envelope, [], "", "")):
+                        exported = client.report_study("study-asm", "ledger.db")
+                        via_report = client.report("study-asm", "ledger.db")
+                    self.assertEqual(exported.run_id, "study-asm")
+                    self.assertEqual(exported.selected, expected_selected)
+                    self.assertEqual(via_report.raw, payload)
+
+            bad_payloads = [
+                {**design, "driver": "other-driver"},
+                {**design, "kind": "unknown"},
+                {**design, "best_design": 42},
+                {**design, "optimum_qoi_budget": []},
+                {**design, "gradient_verification": "ok"},
+                {**uncertainty, "parameters": None},
+                {**uncertainty, "parameters": ["not-an-object"]},
+                {**uncertainty, "anytime_cs": 1.0},
+            ]
+            for bad in bad_payloads:
+                with self.subTest(bad=bad):
+                    path = Path(directory) / "bad.json"
+                    path.write_text(json.dumps(bad), encoding="utf-8")
+                    with self.assertRaises(InputError):
+                        StudyReport.from_json_file(path)
+
+    def test_execute_study_reads_assembly_study_run_pointer_and_study_status(self):
+        client = FrankenSimClient()
+        envelope = {
+            "command": "study", "status": "ok", "run": "study-deadbeef",
+            "driver": "assembly-study-v1", "study_status": "budget-exhausted",
+            "receipt": {"kind": "design", "evaluations_used": 5},
+        }
+        with patch.object(client, "_execute", return_value=(0, envelope, [], "", "")):
+            outcome = client.study("design.fsim", "ledger.db")
+        self.assertEqual(outcome.run_id, "study-deadbeef")
+        self.assertEqual(outcome.status, "budget-exhausted")
+        self.assertEqual(outcome.study_status, "budget-exhausted")
+        self.assertEqual(outcome.driver, "assembly-study-v1")
+        self.assertEqual(outcome.receipt, envelope["receipt"])
+
+        with patch.object(client, "_execute", return_value=(4, {"status": "refused", "run": ""}, [], "", "bad")):
+            refused = client.resume_study("study-missing", "ledger.db", strict=False)
+        self.assertIsNone(refused.run_id)
+        self.assertEqual(refused.status, "refused")
+        self.assertIsNone(refused.study_status)
+        self.assertIsNone(refused.driver)
+
+    def test_permission_error_and_explain_run_mismatch_raise_input_error(self):
+        client = FrankenSimClient()
+        with patch("frankensim.client.subprocess.run", side_effect=PermissionError("denied")):
+            with self.assertRaises(InputError):
+                client.validate("project.fsim")
+        with patch.object(client, "_execute", return_value=(0, {"status": "ok", "run": "other"}, [], "", "")):
+            with self.assertRaises(InputError):
+                client.explain_assembly("requested", "ledger.db", strict=False)

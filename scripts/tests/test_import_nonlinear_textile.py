@@ -73,7 +73,7 @@ class NonlinearImport(unittest.TestCase):
         with self.assertRaises(ValueError):self.render(r)
     def test_cli_creates_complete_pack_sources_without_overwrite(self):
         # Leave created artifacts for inspection; never delete repository/user files.
-        parent=Path(tempfile.mkdtemp(prefix='ftx-nonlinear-',dir='/mnt/data'))
+        parent=Path(tempfile.mkdtemp(prefix='ftx-nonlinear-',dir='/mnt/data' if Path('/mnt/data').is_dir() else None))
         out=parent/'imported'
         command=[sys.executable,str(ROOT/'scripts/import_franken_textiles.py'),str(FIXTURE),self.record['id'],str(out),
             '--citation','Synthetic test','--license','Synthetic fixture','--redistribution-terms','Authored synthetic data',

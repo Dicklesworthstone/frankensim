@@ -12,7 +12,10 @@ from .exceptions import InputError
 from .models import Diagnostic
 
 
+_ASSEMBLY_STUDY_SCHEMA = "frankensim.cli.assembly-study-report.v1"
+_ASSEMBLY_STUDY_DRIVER = "assembly-study-v1"
 _RESULT_SCHEMAS = {
+    _ASSEMBLY_STUDY_SCHEMA,
     "frankensim.cli.native-uncertainty-result.v1",
     *(
         f"frankensim.cli.native-{coordinate}-{cases}design-result.v1"
@@ -46,8 +49,9 @@ class StudyReport:
 
     ``study_id`` identifies the model; ``run_id`` is the distinct ledger
     receipt pointer and is populated only by ``report_study``. ``selected``
-    is the producer's incumbent, which can exist after a budget stop and
-    carries no new optimality claim. Case coverage, numerical evidence,
+    is the producer's incumbent (projected from ``best_design`` for
+    ``assembly-study-v1`` design reports), which can exist after a budget stop
+    and carries no new optimality claim. Case coverage, numerical evidence,
     optimizer work, stop reasons and no-claims remain available in ``raw``.
     ``export`` retains the native export envelope, including verification
     authority and reasons why a field projection is unavailable.
@@ -111,16 +115,38 @@ class StudyReport:
             for key in ("selected", "pending_candidate"):
                 if summary.get(key) is not None and not isinstance(summary[key], dict):
                     raise ValueError(f"study summary {key} must be an object or null")
+            if schema == _ASSEMBLY_STUDY_SCHEMA:
+                if summary.get("driver") != _ASSEMBLY_STUDY_DRIVER:
+                    raise ValueError("assembly study summary has an unknown driver")
+                kind = summary.get("kind")
+                if kind not in ("design", "uncertainty"):
+                    raise ValueError("assembly study summary requires kind design or uncertainty")
+                if summary.get("best_design") is not None and not isinstance(summary["best_design"], dict):
+                    raise ValueError("study summary best_design must be an object or null")
+                if kind == "design":
+                    for key in ("optimum_qoi_budget", "gradient_verification"):
+                        if summary.get(key) is not None and not isinstance(summary[key], dict):
+                            raise ValueError(f"study summary {key} must be an object or null")
+                else:
+                    params = summary.get("parameters")
+                    if not isinstance(params, list) or not all(isinstance(p, dict) for p in params):
+                        raise ValueError("assembly uncertainty study parameters must be an array of objects")
+                    if summary.get("anytime_cs") is not None and not isinstance(summary["anytime_cs"], dict):
+                        raise ValueError("study summary anytime_cs must be an object or null")
             cases = summary.get("operating_cases", [])
             if not isinstance(cases, list) or not all(isinstance(case, dict) for case in cases):
                 raise ValueError("study summary operating_cases must be an array of objects")
         except (OSError, UnicodeError, ValueError) as exc:
             raise InputError(f"Could not read native study report {source}: {exc}") from exc
 
+        selected = summary.get("selected")
+        if "selected" not in summary and schema == _ASSEMBLY_STUDY_SCHEMA:
+            selected = summary.get("best_design")
+
         return cls(
             study_id=summary["study_id"], study_status=summary["status"],
             driver=summary.get("driver"), authority=summary["authority"],
-            no_claim=summary["no_claim"], selected=summary.get("selected"),
+            no_claim=summary["no_claim"], selected=selected,
             operating_cases=cases, pending_candidate=summary.get("pending_candidate"),
             json_path=str(source), raw=summary,
         )

@@ -41,9 +41,16 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
   const execute = (executable,args,dir,res,stdoutLimit,budgetMs=Math.min(deadline,60000)) => new Promise((accept,reject)=>{
     if (budgetMs <= 0) return reject(new Error('Experiment exceeded its 60-second execution budget.'));
     const child=spawn(executable,args,{cwd:dir,shell:false,windowsHide:true,stdio:['ignore','pipe','pipe']});
-    const stdout=[],stderr=[];let outSize=0,errSize=0,reason=null,killTimer;
+    const stdout=[],stderr=[];let outSize=0,errSize=0,reason=null,killTimer,settled=false;
+    const finish=err=>{
+      if(settled)return;
+      settled=true;
+      clearTimeout(timer);clearTimeout(killTimer);res.off('close',disconnected);cancelActive=()=>{};
+      if(err)return reject(err);
+      accept({stdout:Buffer.concat(stdout).toString('utf8'),stderr:Buffer.concat(stderr).toString('utf8')});
+    };
     const stop=message=>{
-      if(reason)return;
+      if(reason||settled)return;
       reason=new Error(message);child.kill('SIGTERM');
       killTimer=setTimeout(()=>child.kill('SIGKILL'),1000);killTimer.unref();
     };
@@ -53,13 +60,13 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
     const timer=setTimeout(()=>stop('Experiment exceeded its 60-second execution budget.'),budgetMs);
     child.stdout.on('data',chunk=>{outSize+=chunk.length;if(outSize>stdoutLimit)stop('Native output exceeds its byte budget. Reduce the recorded sample count.');else stdout.push(chunk);});
     child.stderr.on('data',chunk=>{errSize+=chunk.length;if(errSize>256*1024)stop('Native diagnostics exceeded 256 KiB.');else stderr.push(chunk);});
-    child.once('error',error=>{reason=error;});
+    child.once('error',error=>{reason=reason||error;finish(reason);});
     child.once('close',code=>{
-      clearTimeout(timer);clearTimeout(killTimer);res.off('close',disconnected);cancelActive=()=>{};
-      const out=Buffer.concat(stdout).toString('utf8'),err=Buffer.concat(stderr).toString('utf8');
-      if(reason)reject(reason);
-      else if(code!==0)reject(new Error(`Native solver refused the experiment. ${(err||out).slice(-3000)}`));
-      else accept({stdout:out,stderr:err});
+      if(reason)finish(reason);
+      else if(code!==0){
+        const out=Buffer.concat(stdout).toString('utf8'),err=Buffer.concat(stderr).toString('utf8');
+        finish(new Error(`Native solver refused the experiment. ${(err||out).slice(-3000)}`));
+      } else finish(null);
     });
     // A request can disconnect while its generated input file is being written.
     if(res.destroyed)stop('Browser disconnected; experiment cancelled.');

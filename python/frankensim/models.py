@@ -171,6 +171,8 @@ class StudyOutcome:
     receipt: Optional[Dict[str, Any]]
     exit_code: int
     diagnostics: List[Diagnostic] = field(default_factory=list)
+    driver: Optional[str] = None
+    study_status: Optional[str] = None
 
 
 @dataclass(frozen=True)

@@ -234,6 +234,49 @@ class TestFrankenSimClientIntegration(unittest.TestCase):
             self.assertEqual(last.receipt["iterations_completed"], 2)
             self.assertTrue(self.client.package(last.run_id, ledger).is_verified)
 
+    def test_assembly_study_design_and_uncertainty_roundtrip(self):
+        design_src = self.repo_root / "examples" / "studies" / "gas_cavity_modal_tuning.fsim"
+        uq_src = self.repo_root / "examples" / "studies" / "srm1453_slab_uq.fsim"
+        if not (design_src.exists() and uq_src.exists()):
+            self.skipTest("assembly study fixtures missing")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            design_ledger = Path(tmpdir) / "design.db"
+            design_out = self.client.study(design_src, design_ledger)
+            self.assertEqual(design_out.exit_code, ExitCode.SUCCESS)
+            self.assertEqual(design_out.driver, "assembly-study-v1")
+            self.assertEqual(design_out.status, "completed")
+            self.assertEqual(design_out.study_status, "completed")
+            self.assertIsNotNone(design_out.run_id)
+            self.assertTrue(design_out.run_id.startswith("study-"))
+            design_rep = self.client.report_study(design_out.run_id, design_ledger)
+            self.assertEqual(design_rep.driver, "assembly-study-v1")
+            self.assertEqual(design_rep.raw["kind"], "design")
+            self.assertIsNotNone(design_rep.selected)
+            self.assertAlmostEqual(design_rep.selected["raw_objective_qoi"], 13.5, delta=0.05)
+            self.assertEqual(
+                self.client.report(design_out.run_id, design_ledger).raw,
+                design_rep.raw,
+            )
+            self.assertTrue(self.client.package(design_out.run_id, design_ledger).is_verified)
+
+            uq_ledger = Path(tmpdir) / "uq.db"
+            uq_out = self.client.study(uq_src, uq_ledger)
+            self.assertEqual(uq_out.exit_code, ExitCode.SUCCESS)
+            self.assertEqual(uq_out.driver, "assembly-study-v1")
+            self.assertEqual(uq_out.status, "completed")
+            self.assertIsNotNone(uq_out.run_id)
+            self.assertTrue(uq_out.run_id.startswith("study-"))
+            uq_rep = self.client.report_study(uq_out.run_id, uq_ledger)
+            self.assertEqual(uq_rep.raw["kind"], "uncertainty")
+            self.assertIsNone(uq_rep.selected)
+            self.assertGreater(uq_rep.raw["samples_completed"], 0)
+            self.assertTrue(len(uq_rep.raw["parameters"]) > 0)
+            self.assertEqual(
+                self.client.report(uq_out.run_id, uq_ledger).raw,
+                uq_rep.raw,
+            )
+            self.assertTrue(self.client.package(uq_out.run_id, uq_ledger).is_verified)
+
     def test_study_admission_failure_has_no_retained_run(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             source = Path(tmpdir) / "invalid.fsim"

@@ -55,3 +55,16 @@ test('actual process launch/parse, one-job limit, and timeout cleanup (test doub
     assert.equal((await (await fetch(slow.url+'/api/status')).json()).busy,false);
   } finally {slow.shutdown();await rm(dir,{recursive:true,force:true});}
 });
+test('spawn error rejects promptly without waiting for deadline or leaking busy state', {skip:process.platform==='win32'},async()=> {
+  const dir=await mkdtemp(join(tmpdir(),'observatory-spawn-err-'));
+  const badInterp=join(dir,'bad-interp.sh');
+  await writeFile(badInterp,'#!/nonexistent/frankensim-missing-interpreter\n',{mode:0o700});
+  const app=await start(badInterp,{deadline:30000});
+  try {
+    const started=Date.now();
+    const r=await app.run();
+    assert.equal(r.status,400);
+    assert.ok(Date.now()-started < 5000, 'spawn error waited too long');
+    assert.equal((await (await fetch(app.url+'/api/status')).json()).busy,false);
+  } finally {app.shutdown();await rm(dir,{recursive:true,force:true});}
+});

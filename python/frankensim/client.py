@@ -124,7 +124,7 @@ class FrankenSimClient:
             raise FrankenSimTimeoutError(
                 f"Client timeout killed execution after {timeout}s: {' '.join(cmd)}"
             ) from exc
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, PermissionError) as exc:
             raise InputError(
                 f"Could not find or invoke executable at `{self.binary_path}`. "
                 "Ensure frankensim is built or set FRANKENSIM_BIN."
@@ -383,7 +383,7 @@ class FrankenSimClient:
         strict: bool = True,
         timeout_s: Optional[float] = None,
     ) -> StudyOutcome:
-        """Run a declared thermal, elasticity or uncertainty study.
+        """Run a declared assembly, thermal, elasticity or uncertainty study.
 
         budget limits native work for this invocation. A retained partial
         run carries its ledger pointer and producer receipt in the returned
@@ -413,12 +413,32 @@ class FrankenSimClient:
         if budget is not None:
             args.extend(["--budget", str(budget)])
         exit_code, data, diagnostics, _, stderr = self._execute(args, timeout_s=timeout_s)
+        raw_run = data.get("run_id")
+        if not isinstance(raw_run, str) or not raw_run:
+            raw_run = data.get("run")
+        run_id = raw_run if isinstance(raw_run, str) and raw_run else None
+        raw_driver = data.get("driver")
+        driver = raw_driver if isinstance(raw_driver, str) and raw_driver else None
+        raw_study_status = data.get("study_status")
+        study_status = (
+            raw_study_status
+            if isinstance(raw_study_status, str) and raw_study_status
+            else None
+        )
+        raw_status = data.get("status", "unknown")
+        status = (
+            study_status
+            if raw_status == "ok" and study_status is not None
+            else raw_status
+        )
         result = StudyOutcome(
-            status=data.get("status", "unknown"),
-            run_id=data.get("run_id"),
+            status=status,
+            run_id=run_id,
             receipt=data.get("receipt"),
             exit_code=exit_code,
             diagnostics=diagnostics,
+            driver=driver,
+            study_status=study_status,
         )
         if strict and exit_code != ExitCode.SUCCESS:
             try:
@@ -684,6 +704,8 @@ class FrankenSimClient:
         )
         if strict and exit_code != ExitCode.SUCCESS:
             self._raise_for_exit_code(exit_code, diagnostics, stderr)
+        if exit_code == ExitCode.SUCCESS and data.get("run") != run_id:
+            raise InputError("Assembly explanation does not match requested run", diagnostics)
         return AssemblyExplanation(
             status=data.get("status", "unknown"),
             run_id=data.get("run"),
