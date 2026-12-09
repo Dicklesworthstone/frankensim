@@ -131,6 +131,13 @@ fn checked_series(rv: f64) -> Result<(C64, C64), PhsError> {
     Ok((f, deficit))
 }
 
+// The scaled hypot is at least either component's magnitude. A component
+// outside the cutoff already decides the strict comparison.
+#[inline]
+fn magnitude_below(value: C64, cutoff: f64) -> bool {
+    value.re.abs() < cutoff && value.im.abs() < cutoff && value.abs() < cutoff
+}
+
 // I1(w)/I0(w)=1/(2/w+1/(4/w+...)), w=rv√i=iζ. This is
 // algebraically the J law above, not a second material model. Preserve the
 // existing Lentz arithmetic and 1e-12 delta stop above the switch so WideTube
@@ -145,17 +152,17 @@ fn continued_fraction(rv: f64) -> Result<C64, PhsError> {
     for n in 1..=max_terms {
         let b = C64::from_re(2.0 * n as f64) / w;
         d = b + C64::ONE * d;
-        if d.abs() < 1e-30 {
+        if magnitude_below(d, 1e-30) {
             d = C64::from_re(1e-30);
         }
         c = b + C64::ONE / c;
-        if c.abs() < 1e-30 {
+        if magnitude_below(c, 1e-30) {
             c = C64::from_re(1e-30);
         }
         d = d.recip();
         let delta = c * d;
         f = f * delta;
-        if (delta - C64::ONE).abs() < 1e-12 {
+        if magnitude_below(delta - C64::ONE, 1e-12) {
             return Ok(f.scale(2.0) / w);
         }
     }
@@ -196,6 +203,42 @@ pub fn zk_one_minus_f(rv: f64) -> Result<C64, PhsError> {
 mod tests {
     use super::*;
     use fs_math::det;
+
+    #[test]
+    fn continued_fraction_magnitude_checks_match_the_scaled_hypot() {
+        for cutoff in [1e-30_f64, 1e-12] {
+            let below = f64::from_bits(cutoff.to_bits() - 1);
+            let above = f64::from_bits(cutoff.to_bits() + 1);
+            let diagonal = cutoff * core::f64::consts::FRAC_1_SQRT_2;
+            let values = [
+                0.0,
+                -0.0,
+                f64::from_bits(1),
+                f64::MIN_POSITIVE,
+                diagonal,
+                -diagonal,
+                0.75 * cutoff,
+                below,
+                cutoff,
+                -cutoff,
+                above,
+                f64::MAX,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NAN,
+            ];
+            for re in values {
+                for im in values {
+                    let value = C64::new(re, im);
+                    assert_eq!(
+                        magnitude_below(value, cutoff),
+                        value.abs() < cutoff,
+                        "{value:?} at cutoff {cutoff:e}"
+                    );
+                }
+            }
+        }
+    }
 
     // Independent double-double BACKWARD fraction. Different algorithm and
     // traversal than both production branches. The depth grows as sqrt(rv);
