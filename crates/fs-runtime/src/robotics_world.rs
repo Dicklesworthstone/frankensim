@@ -292,6 +292,13 @@ pub struct WorldGeom {
     /// Optional full MuJoCo-class contact surface material (`priority`, `solmix`,
     /// 5-tuple friction, `solref`, `solimp`, `margin_m`, `gap_m`).
     pub material: Option<ContactMaterial>,
+    /// Optional static fixture group identifier for per-fixture manifold culling.
+    ///
+    /// When a static geom (`link == None`) has `fixture_group: Some(id)`, its
+    /// contacts against a given dynamic link are culled together with other
+    /// static geoms sharing `id`. When `None`, each static geom is culled
+    /// independently so a floor, wall, and counter never crowd each other out.
+    pub fixture_group: Option<u32>,
 }
 
 impl WorldGeom {
@@ -308,7 +315,15 @@ impl WorldGeom {
             condim: ContactDim::Slide3,
             margin_m: 0.0,
             material: None,
+            fixture_group: None,
         }
+    }
+
+    /// Assign a static fixture group ID so multi-box fixtures cull together.
+    #[must_use]
+    pub const fn with_fixture_group(mut self, group_id: u32) -> Self {
+        self.fixture_group = Some(group_id);
+        self
     }
 
     /// Attach a full [`ContactMaterial`] overriding `friction_mu`, `condim`, and `margin_m`.
@@ -1440,8 +1455,8 @@ impl RoboticsWorld {
             cp_cap
         ];
         let mut spec_out: Vec<SpeculativeContact> = Vec::with_capacity(4);
-        let mut pair_cps: Vec<ContactPoint> = Vec::new();
-        let mut pair_meta: Vec<DetectedContactMeta> = Vec::new();
+        let mut pair_buckets: BTreeMap<u64, (Vec<ContactPoint>, Vec<DetectedContactMeta>)> =
+            BTreeMap::new();
 
         // Repeat SAP + narrowphase only when contacts/grasps wake at least one new tree so
         // newly awakened bodies pick up resting static-world and sleeping-neighbor contacts
@@ -1474,8 +1489,7 @@ impl RoboticsWorld {
                     true
                 };
 
-                pair_cps.clear();
-                pair_meta.clear();
+                pair_buckets.clear();
 
                 for (ia, &ga) in body_geom_lists[b1].iter().enumerate() {
                     let geom_a = &self.geoms[ga];
@@ -1505,14 +1519,47 @@ impl RoboticsWorld {
                             RoboticsWorldError::Invalid("failed to combine contact materials")
                         })?;
 
-                        let disc_spec = (self.config.margin_min_m
-                            + (geom_speed_bounds[ga] + geom_speed_bounds[gb]) * dt_s)
+                        let pair_sweep = (geom_speed_bounds[ga] + geom_speed_bounds[gb]) * dt_s;
+                        let disc_spec = (self.config.margin_min_m + pair_sweep)
                             .clamp(self.config.margin_min_m, self.config.margin_max_m);
                         let query_margin = if resolved.gap_m > 0.0 {
                             resolved.margin_m
                         } else {
                             disc_spec.max(resolved.margin_m)
                         };
+
+                        // O(1) bounding-sphere quick-reject for bounded shape pairs.
+                        if !geom_a.shape.is_unbounded() && !geom_b.shape.is_unbounded() {
+                            let ccd_reach = if self.config.enable_speculative_ccd {
+                                pair_sweep
+                            } else {
+                                0.0
+                            };
+                            let reach = query_margin.max(ccd_reach) + resolved.margin_m + 1.0e-6;
+                            let r_sum = geom_a.shape.bounding_radius()
+                                + geom_b.shape.bounding_radius()
+                                + reach;
+                            let pa_pos = geom_world_poses[ga].position;
+                            let pb_pos = geom_world_poses[gb].position;
+                            let dx = pa_pos[0] - pb_pos[0];
+                            let dy = pa_pos[1] - pb_pos[1];
+                            let dz = pa_pos[2] - pb_pos[2];
+                            if dx * dx + dy * dy + dz * dz > r_sum * r_sum {
+                                continue;
+                            }
+                        }
+
+                        // Static world geoms (`b1 == 0`) cull per `fixture_group` (or per static
+                        // geom when ungrouped) so floor/walls/counters never starve each other.
+                        let bucket_key: u64 = if b1 == 0 {
+                            match geom_a.fixture_group {
+                                Some(grp) => (1_u64 << 63) | (grp as u64),
+                                None => ga as u64,
+                            }
+                        } else {
+                            0
+                        };
+
                         let query = ContactQuery::new(query_margin);
                         let pa = PosedGeom {
                             collider: geom_a.shape.as_geom_collider(),
@@ -1542,8 +1589,9 @@ impl RoboticsWorld {
                                     {
                                         continue;
                                     }
-                                    pair_cps.push(*cp);
-                                    pair_meta.push(DetectedContactMeta {
+                                    let entry = pair_buckets.entry(bucket_key).or_default();
+                                    entry.0.push(*cp);
+                                    entry.1.push(DetectedContactMeta {
                                         geom_a: Some(ga),
                                         geom_b: Some(gb),
                                         params: resolved,
@@ -1558,8 +1606,8 @@ impl RoboticsWorld {
                                         geom_b.link,
                                         awake_next,
                                     );
-                                } else if rec.count == 0
-                                    && self.config.enable_speculative_ccd
+                                } else if self.config.enable_speculative_ccd
+                                    && pair_sweep > 1.0e-6
                                     && (geom_a.link.is_some() || geom_b.link.is_some())
                                     && let (Some(ca), Some(cb)) = (
                                         geom_a.shape.as_convex_geom(),
@@ -1586,9 +1634,11 @@ impl RoboticsWorld {
                                         geom_angular_steps[gb],
                                         &self.model,
                                     );
+                                    // Zero blind spot when step travel exceeds discrete query margin.
+                                    let speed_ratio = if pair_sweep > query_margin { 0.0 } else { 0.5 };
                                     let spec_cfg = SpeculativeConfig {
                                         margin: resolved.includemargin_m.max(0.0),
-                                        speed_threshold_ratio: 0.5,
+                                        speed_threshold_ratio: speed_ratio,
                                         condim: resolved.condim as u8,
                                         distance_mode: SpeculativeDistanceMode::GapAtStart,
                                         ..SpeculativeConfig::default()
@@ -1610,9 +1660,10 @@ impl RoboticsWorld {
                                             awake_next,
                                         );
                                         pass_speculative_ccd += srec.emitted_contacts;
+                                        let entry = pair_buckets.entry(bucket_key).or_default();
                                         for sc in &spec_out[..srec.emitted_contacts] {
-                                            pair_cps.push(sc.to_contact_point());
-                                            pair_meta.push(DetectedContactMeta {
+                                            entry.0.push(sc.to_contact_point());
+                                            entry.1.push(DetectedContactMeta {
                                                 geom_a: Some(ga),
                                                 geom_b: Some(gb),
                                                 params: resolved,
@@ -1630,19 +1681,22 @@ impl RoboticsWorld {
                     }
                 }
 
-                if !pair_cps.is_empty() {
+                let link_a = if b1 == 0 { None } else { Some(b1 - 1) };
+                let link_b = if b2 == 0 { None } else { Some(b2 - 1) };
+                for (bucket_cps, bucket_meta) in pair_buckets.values() {
+                    if bucket_cps.is_empty() {
+                        continue;
+                    }
                     let cull = cull_contact_manifold(
-                        &pair_cps,
+                        bucket_cps,
                         self.config.max_contacts_per_pair,
                         self.config.manifold_dedup_tol_m,
                     )
                     .map_err(|_| RoboticsWorldError::Invalid("invalid contact manifold"))?;
                     pass_culled += cull.culled_count;
-                    let link_a = if b1 == 0 { None } else { Some(b1 - 1) };
-                    let link_b = if b2 == 0 { None } else { Some(b2 - 1) };
                     for idx in cull.kept_indices {
-                        let cp = pair_cps[idx];
-                        let meta = pair_meta[idx];
+                        let cp = bucket_cps[idx];
+                        let meta = bucket_meta[idx];
                         detected.push(ExternalContact {
                             link_a,
                             link_b,
@@ -2142,7 +2196,7 @@ impl RoboticsWorld {
                 vn_rel += jac[col] * self.qvel[col];
             }
             let eff_dist = if meta.speculative_ccd {
-                c.distance.max(0.0)
+                (c.distance - meta.params.includemargin_m).max(0.0)
             } else {
                 c.distance - meta.params.includemargin_m
             };
@@ -3725,6 +3779,812 @@ mod tests {
         assert_eq!(
             rep4.contact_count, 1,
             "mid-step add_grasp waking sleeping B must re-detect (B, floor) contact"
+        );
+    }
+
+    #[test]
+    fn multi_robot_collision_prevents_pass_through_transfers_momentum_and_discovers_islands() {
+        // Three independent articulated mobile robots (each: Free chassis + revolute arm link)
+        // on a static floor with a static back wall behind Robot B.
+        // Robot A drives straight into stationary Robot B; Robot C rests isolated at y = 3.0.
+        let arm_joint = JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).expect("rev");
+        let arm_offset = Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.25)).expect("se3");
+        let model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new("robot_a_base", None, Se3::identity(), JointModel::free(), iso_inertia(20.0, 0.8)),
+                Link::new("robot_a_arm", Some(0), arm_offset, arm_joint, iso_inertia(3.0, 0.1)),
+                Link::new("robot_b_base", None, Se3::identity(), JointModel::free(), iso_inertia(20.0, 0.8)),
+                Link::new("robot_b_arm", Some(2), arm_offset, arm_joint, iso_inertia(3.0, 0.1)),
+                Link::new("robot_c_base", None, Se3::identity(), JointModel::free(), iso_inertia(20.0, 0.8)),
+                Link::new("robot_c_arm", Some(4), arm_offset, arm_joint, iso_inertia(3.0, 0.1)),
+            ])
+            .expect("3-robot model"),
+        );
+        // Each chassis is a 0.40m x 0.40m x 0.40m box (half_extent = 0.20m), resting on z = 0.
+        let mut q0 = vec![0.0; model.qpos_count()];
+        // Robot A at x = 0.0, z = 0.20
+        q0[0] = 0.0;
+        q0[2] = 0.20;
+        q0[3] = 1.0;
+        // Robot B at x = 0.46 (0.06m gap), z = 0.20
+        let qb = model.qpos_adr(2).expect("qb");
+        q0[qb] = 0.46;
+        q0[qb + 2] = 0.20;
+        q0[qb + 3] = 1.0;
+        // Robot C isolated at y = 3.0, z = 0.20
+        let qc = model.qpos_adr(4).expect("qc");
+        q0[qc + 1] = 3.0;
+        q0[qc + 2] = 0.20;
+        q0[qc + 3] = 1.0;
+
+        let mut v0 = vec![0.0; model.dof_count()];
+        v0[0] = 1.8; // Robot A drives in +x toward Robot B
+
+        let mut world = RoboticsWorld::new(model, q0, v0, RoboticsWorldConfig::default())
+            .expect("multi-robot world");
+        // Static floor plane (z = 0) + static wall at x = 0.86 (front face at x = 0.82).
+        world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.35,
+            ))
+            .expect("floor");
+        world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(0.86, 0.0, 0.5)).expect("wall se3"),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.04, 2.0, 0.5],
+                }),
+                0.5,
+            ))
+            .expect("back wall");
+        let chassis = WorldShape::Primitive(ColliderShape::Box {
+            half_extents: [0.20, 0.20, 0.20],
+        });
+        let arm_shape = WorldShape::Primitive(ColliderShape::Capsule {
+            radius: 0.05,
+            half_length: 0.15,
+        });
+        for base_link in [0usize, 2, 4] {
+            world
+                .add_geom(WorldGeom::new(Some(base_link), Se3::identity(), chassis.clone(), 0.35))
+                .expect("chassis geom");
+            world
+                .add_geom(WorldGeom::new(Some(base_link + 1), Se3::identity(), arm_shape.clone(), 0.35))
+                .expect("arm geom");
+        }
+
+        let cmd = WorldCommand::zero(world.model().dof_count());
+        let mut saw_robot_robot_force = false;
+        let mut saw_two_islands_with_ab_coupled = false;
+        let mut min_center_gap = f64::INFINITY;
+        let mut max_xb = 0.0_f64;
+
+        for _ in 0..90 {
+            let rep = world.step(0.002, &cmd).expect("step");
+            let xa = world.qpos()[0];
+            let xb = world.qpos()[qb];
+            min_center_gap = min_center_gap.min(xb - xa);
+            max_xb = max_xb.max(xb);
+
+            for c in world.last_contacts() {
+                if ((c.link_a == Some(0) && c.link_b == Some(2))
+                    || (c.link_a == Some(2) && c.link_b == Some(0)))
+                    && c.normal_force_n > 10.0
+                {
+                    saw_robot_robot_force = true;
+                }
+            }
+            if rep.island_count == 2
+                && world
+                    .last_islands()
+                    .iter()
+                    .any(|isl| isl.trees == vec![0, 1])
+                && world.last_islands().iter().any(|isl| isl.trees == vec![2])
+            {
+                saw_two_islands_with_ab_coupled = true;
+            }
+        }
+
+        assert_eq!(world.narrowphase_error_count(), 0);
+        assert!(
+            min_center_gap >= 0.390,
+            "robots must NEVER pass through each other (min gap >= 0.390m for 0.40m boxes), got {min_center_gap}"
+        );
+        assert!(
+            max_xb > 0.50,
+            "Robot A impact must transfer real forward momentum to Robot B (x_B > 0.50m), got {max_xb}"
+        );
+        assert!(
+            max_xb < 0.64,
+            "Robot B must be stopped by static back wall (front face 0.82m -> center <= 0.62m), got {max_xb}"
+        );
+        assert!(
+            saw_robot_robot_force,
+            "last_contacts() must report real robot-robot normal collision force > 10 N"
+        );
+        assert!(
+            saw_two_islands_with_ab_coupled,
+            "discover_contact_islands must couple colliding Robots A+B into island [0, 1] separate from Robot C [2]"
+        );
+    }
+
+    #[test]
+    fn real_sticking_and_slipping_friction_in_both_primal_noslip_and_dual_scalar_box() {
+        // 2.0 kg box resting on floor with mu = 0.50 -> Coulomb limit F_max = 0.50 * 2.0 * 9.81 = 9.81 N.
+        let lanes = [
+            (
+                "primal_noslip",
+                RoboticsSolverLane::PrimalCoupledCones {
+                    encoding: ConeEncoding::Elliptic,
+                    solver: PrimalSolverConfig::with_primal_noslip(25, 1.0e-10),
+                },
+                true,
+            ),
+            (
+                "primal_default",
+                RoboticsSolverLane::default(),
+                false,
+            ),
+            (
+                "dual_scalar_box",
+                RoboticsSolverLane::DualScalarBox,
+                false,
+            ),
+        ];
+
+        for (label, lane, strict_noslip) in lanes {
+            let model = Arc::new(
+                ArticulatedModel::new(vec![Link::new(
+                    "crate",
+                    None,
+                    Se3::identity(),
+                    JointModel::free(),
+                    iso_inertia(2.0, 0.05),
+                )])
+                .expect("model"),
+            );
+            let q0 = vec![0.0, 0.0, 0.10, 1.0, 0.0, 0.0, 0.0];
+            let v0 = vec![0.0; 6];
+            let cfg = RoboticsWorldConfig {
+                solver_lane: lane,
+                ..RoboticsWorldConfig::default()
+            };
+            let mut world = RoboticsWorld::new(model, q0, v0, cfg).expect("world");
+            world
+                .add_geom(WorldGeom::new(
+                    None,
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Plane),
+                    0.50,
+                ))
+                .expect("floor");
+            world
+                .add_geom(WorldGeom::new(
+                    Some(0),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Box {
+                        half_extents: [0.10, 0.10, 0.10],
+                    }),
+                    0.50,
+                ))
+                .expect("box");
+
+            // Settle onto floor under gravity.
+            let zero_cmd = WorldCommand::zero(6);
+            for _ in 0..30 {
+                world.step(0.002, &zero_cmd).expect("settle");
+            }
+            let x_settled = world.qpos()[0];
+
+            // Phase 1: Sub-threshold push F_x = 4.0 N < 9.81 N -> must STICK!
+            let mut push_sub = WorldCommand::zero(6);
+            push_sub.qfrc_applied[0] = 4.0;
+            for _ in 0..60 {
+                world.step(0.002, &push_sub).expect("sub push");
+            }
+            let drift = (world.qpos()[0] - x_settled).abs();
+            let active_sub: Vec<&ContactOutcome> = world
+                .last_contacts()
+                .iter()
+                .filter(|c| c.normal_force_n > 1.0e-6)
+                .collect();
+            assert!(!active_sub.is_empty(), "{label}: must have active floor contacts");
+            let total_fn_sub: f64 = active_sub.iter().map(|c| c.normal_force_n).sum();
+            assert!(
+                (total_fn_sub - 19.62).abs() < 1.5,
+                "{label}: total normal force should match weight 19.62 N, got {total_fn_sub}"
+            );
+            assert!(
+                active_sub.iter().all(|c| c.regime == ContactRegime::Sticking),
+                "{label}: sub-threshold push must stay in Sticking regime, got {:?}",
+                active_sub.iter().map(|c| c.regime).collect::<Vec<_>>()
+            );
+            if strict_noslip {
+                assert!(
+                    drift < 1.0e-4 && world.qvel()[0].abs() < 1.0e-3,
+                    "{label}: primalnoslip must hold true static stick (drift={drift}, vx={})",
+                    world.qvel()[0]
+                );
+            } else {
+                assert!(
+                    drift < 0.015,
+                    "{label}: sub-threshold friction must prevent free sliding (frictionless drift=0.0144m+ -> got {drift})"
+                );
+                assert!(
+                    world.qvel()[0].abs() < 0.05,
+                    "{label}: sub-threshold speed must remain tiny vs frictionless 0.24 m/s, got {}",
+                    world.qvel()[0]
+                );
+            }
+
+            // Phase 2: Super-threshold push F_x = 16.0 N > 9.81 N -> must SLIP at a = (16 - 9.81)/2 = 3.095 m/s^2!
+            let mut push_super = WorldCommand::zero(6);
+            push_super.qfrc_applied[0] = 16.0;
+            for _ in 0..100 {
+                world.step(0.002, &push_super).expect("super push");
+            }
+            let vx_slip = world.qvel()[0];
+            // Analytic v(0.20s) = 3.095 * 0.20 = 0.619 m/s (vs frictionless 1.60 m/s!).
+            assert!(
+                vx_slip > 0.45 && vx_slip < 0.80,
+                "{label}: slipping speed should match analytic ~0.62 m/s (not 0 and not frictionless 1.60 m/s), got {vx_slip}"
+            );
+            let active_slip: Vec<&ContactOutcome> = world
+                .last_contacts()
+                .iter()
+                .filter(|c| c.normal_force_n > 1.0e-6)
+                .collect();
+            assert!(
+                active_slip.iter().any(|c| c.regime == ContactRegime::Slipping),
+                "{label}: super-threshold push must classify as Slipping"
+            );
+            let total_power: f64 = active_slip.iter().map(|c| c.dissipated_power_w).sum();
+            assert!(
+                total_power > 2.5,
+                "{label}: slipping contact must report real frictional dissipation power (analytic ~6 W), got {total_power}"
+            );
+
+            // Phase 3: Release force -> kinetic friction (-mu*g = -4.905 m/s^2) arrests the sliding box!
+            for _ in 0..100 {
+                world.step(0.002, &zero_cmd).expect("coast");
+            }
+            assert!(
+                world.qvel()[0].abs() < 0.02,
+                "{label}: friction must bring coasting box to rest, got vx={}",
+                world.qvel()[0]
+            );
+        }
+    }
+
+    #[test]
+    fn fast_moving_robot_caught_by_speculative_ccd_without_tunneling_thin_wall() {
+        let make_scene = |enable_ccd: bool, speed_x: f64, x0: f64, wall_solref: Option<SolverRef>| {
+            let model = Arc::new(
+                ArticulatedModel::new(vec![Link::new(
+                    "fast_link",
+                    None,
+                    Se3::identity(),
+                    JointModel::free(),
+                    iso_inertia(1.0, 0.01),
+                )])
+                .expect("model"),
+            );
+            // Sphere radius 0.05m moving +x toward thin wall centered at x = 0.11m,
+            // half_x = 0.01m (front face 0.10m, back face 0.12m). Tight discrete margin
+            // 0.005m misses the sphere at t = 0 while `speed_x * dt` exceeds the wall thickness!
+            let q0 = vec![x0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0];
+            let v0 = vec![speed_x, 0.0, 0.0, 0.0, 0.0, 0.0];
+            let cfg = RoboticsWorldConfig {
+                gravity_world: [0.0; 3],
+                margin_min_m: 0.001,
+                margin_max_m: 0.005,
+                enable_speculative_ccd: enable_ccd,
+                default_solref: wall_solref,
+                ..RoboticsWorldConfig::default()
+            };
+            let mut world = RoboticsWorld::new(model, q0, v0, cfg).expect("world");
+            let mut wall = WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(0.11, 0.0, 0.5)).expect("wall"),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.01, 1.0, 1.0],
+                }),
+                0.5,
+            );
+            if let Some(sr) = wall_solref {
+                wall = wall.with_solref(sr);
+            }
+            world.add_geom(wall).expect("thin wall");
+            let mut sphere = WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.05 }),
+                0.5,
+            );
+            if let Some(sr) = wall_solref {
+                sphere = sphere.with_solref(sr);
+            }
+            world.add_geom(sphere).expect("fast sphere");
+            world
+        };
+
+        let cmd = WorldCommand::zero(6);
+
+        // Case 1: Fast robot link (10 m/s, step travel 0.04m = 2x thin wall thickness) under
+        // default 20ms soft contact impedance -> caught on step 1 and arrested on the near side.
+        // Start at x0 = 0.03 (front 0.08, gap 0.02m > margin_max 0.005m).
+        let mut w_ccd = make_scene(true, 10.0, 0.03, None);
+        let rep1 = w_ccd.step(0.004, &cmd).expect("ccd step 1");
+        assert!(
+            rep1.speculative_ccd_contacts >= 1,
+            "speculative CCD must fire when fast step exceeds discrete margin"
+        );
+        assert!(
+            w_ccd.last_contacts().iter().any(|c| c.speculative_ccd),
+            "ContactOutcome must tag speculative_ccd = true"
+        );
+        for _ in 0..19 {
+            w_ccd.step(0.004, &cmd).expect("ccd follow-up");
+        }
+        assert!(
+            w_ccd.qpos()[0] < 0.075,
+            "speculative CCD must prevent tunneling through thin wall (wall at x=0.10..0.12), got x={}",
+            w_ccd.qpos()[0]
+        );
+
+        // Control check with speculative CCD disabled: tunnels straight through the wall!
+        let mut w_no_ccd = make_scene(false, 10.0, 0.03, None);
+        let rep_no = w_no_ccd.step(0.004, &cmd).expect("no-ccd step 1");
+        assert_eq!(rep_no.speculative_ccd_contacts, 0);
+        for _ in 0..19 {
+            w_no_ccd.step(0.004, &cmd).expect("no-ccd follow-up");
+        }
+        assert!(
+            w_no_ccd.qpos()[0] > 0.15,
+            "control without CCD must confirm thin wall is tunneled, got x={}",
+            w_no_ccd.qpos()[0]
+        );
+
+        // Case 2: Ballistic 30 m/s impact (step travel 0.12m = 6x wall thickness) against a
+        // stiff MuJoCo 2*dt wall (`solref = [0.008, 1.0]`) -> stops dead at wall front face!
+        let stiff = Some(SolverRef::Standard {
+            timeconst_s: 0.008,
+            dampratio: 1.0,
+        });
+        let mut w_ballistic = make_scene(true, 30.0, 0.0, stiff);
+        let rep_b = w_ballistic.step(0.004, &cmd).expect("ballistic step 1");
+        assert!(rep_b.speculative_ccd_contacts >= 1);
+        for _ in 0..14 {
+            w_ballistic.step(0.004, &cmd).expect("ballistic follow-up");
+        }
+        assert!(
+            w_ballistic.qpos()[0] < 0.065,
+            "30 m/s ballistic impact on stiff thin wall must arrest on near face, got x={}",
+            w_ballistic.qpos()[0]
+        );
+    }
+
+    #[test]
+    fn material_priority_pair_override_gap_and_condim6_rolling_resistance() {
+        // 1) High-priority oil patch (mu = 0.05, priority = 1) overrides grippy robot sole (mu = 0.90, priority = 0).
+        let model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "slider",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.0, 0.02),
+            )])
+            .expect("model"),
+        );
+        let q0 = vec![0.0, 0.0, 0.05, 1.0, 0.0, 0.0, 0.0];
+        let mut world = RoboticsWorld::new(model, q0, vec![0.0; 6], RoboticsWorldConfig::default())
+            .expect("world");
+        world
+            .add_geom(
+                WorldGeom::new(None, Se3::identity(), WorldShape::Primitive(ColliderShape::Plane), 0.05)
+                    .with_priority(1),
+            )
+            .expect("oil floor");
+        world
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.05, 0.05, 0.05],
+                }),
+                0.90,
+            ))
+            .expect("grippy sole");
+        let mut push = WorldCommand::zero(6);
+        push.qfrc_applied[0] = 3.0; // > 0.05 * 9.81 = 0.49 N, but < 0.90 * 9.81 = 8.83 N
+        for _ in 0..50 {
+            world.step(0.002, &push).expect("oil step");
+        }
+        assert!(
+            world.qvel()[0] > 0.20,
+            "priority=1 oil patch (mu=0.05) must override mu=0.90 sole and slip, got vx={}",
+            world.qvel()[0]
+        );
+
+        // 2) Explicit `<pair>` override bypasses zero bitmasks AND honors non-forcing `gap_m`.
+        let pair_model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new("s0", None, Se3::identity(), JointModel::free(), iso_inertia(1.0, 0.01)),
+                Link::new("s1", None, Se3::identity(), JointModel::free(), iso_inertia(1.0, 0.01)),
+            ])
+            .expect("pair model"),
+        );
+        // Two spheres r=0.10m placed 0.21m apart (dist = +0.01m).
+        // Explicit pair sets margin=0.02, gap=0.02 -> includemargin = 0.0 (no force at dist=0.01m).
+        let qp = vec![
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+            0.21, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+        ];
+        let mut pw = RoboticsWorld::new(
+            pair_model,
+            qp,
+            vec![0.0; 12],
+            RoboticsWorldConfig {
+                gravity_world: [0.0; 3],
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("pw");
+        let g0 = pw
+            .add_geom(
+                WorldGeom::new(
+                    Some(0),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Sphere { radius: 0.10 }),
+                    0.5,
+                )
+                .with_bitmask(0, 0),
+            )
+            .expect("g0");
+        let g1 = pw
+            .add_geom(
+                WorldGeom::new(
+                    Some(1),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Sphere { radius: 0.10 }),
+                    0.5,
+                )
+                .with_bitmask(0, 0),
+            )
+            .expect("g1");
+        pw.add_pair_override(
+            g0,
+            g1,
+            ContactPairOverride::from_sliding_mu(0.4)
+                .with_margin_m(0.02)
+                .with_gap_m(0.02),
+        )
+        .expect("pair override");
+        let rep_gap = pw.step(0.002, &WorldCommand::zero(12)).expect("gap step");
+        assert_eq!(
+            rep_gap.contact_count, 0,
+            "dist=0.01m inside non-forcing gap (margin=0.02, gap=0.02 -> includemargin=0) must emit 0 active contacts"
+        );
+        // Now overlap them (0.19m apart -> dist = -0.01m): explicit `<pair>` collides despite (0,0) bitmasks!
+        pw.qpos[7] = 0.19;
+        let rep_hit = pw.step(0.002, &WorldCommand::zero(12)).expect("hit step");
+        assert_eq!(
+            rep_hit.contact_count, 1,
+            "explicit <pair> override must collide overlapping spheres despite zero bitmasks"
+        );
+        assert!(pw.last_contacts()[0].normal_force_n > 1.0);
+
+        // 3) condim = 6 rolling friction decelerates a pure-rolling sphere vs Slide3 coasting.
+        let run_rolling = |condim: ContactDim| -> f64 {
+            let m = Arc::new(
+                ArticulatedModel::new(vec![Link::new(
+                    "ball",
+                    None,
+                    Se3::identity(),
+                    JointModel::free(),
+                    iso_inertia(1.0, 0.004),
+                )])
+                .expect("ball"),
+            );
+            // Pure rolling at v_x = 1.0 m/s, r = 0.10 m => omega_y = +10.0 rad/s (zero slip at contact!).
+            let q = vec![0.0, 0.0, 0.10, 1.0, 0.0, 0.0, 0.0];
+            let v = vec![1.0, 0.0, 0.0, 0.0, 10.0, 0.0];
+            let mut w = RoboticsWorld::new(m, q, v, RoboticsWorldConfig::default()).expect("w");
+            w.add_geom(
+                WorldGeom::new(None, Se3::identity(), WorldShape::Primitive(ColliderShape::Plane), 0.8)
+                    .with_condim(condim)
+                    .with_friction_tuple([0.8, 0.8, 0.05, 0.08, 0.08]),
+            )
+            .expect("floor");
+            w.add_geom(
+                WorldGeom::new(
+                    Some(0),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Sphere { radius: 0.10 }),
+                    0.8,
+                )
+                .with_condim(condim)
+                .with_friction_tuple([0.8, 0.8, 0.05, 0.08, 0.08]),
+            )
+            .expect("ball geom");
+            let cmd = WorldCommand::zero(6);
+            for _ in 0..80 {
+                w.step(0.002, &cmd).expect("roll step");
+            }
+            w.qvel()[0]
+        };
+        let vx_slide3 = run_rolling(ContactDim::Slide3);
+        let vx_roll6 = run_rolling(ContactDim::Roll6);
+        assert!(
+            vx_slide3 > 0.95 && vx_roll6 < vx_slide3 - 0.15,
+            "condim=6 rolling resistance must slow pure-rolling sphere (roll6={vx_roll6} vs slide3={vx_slide3})"
+        );
+    }
+
+    #[test]
+    fn mass_scaled_diag_approx_stabilizes_1000x_mass_ratio_prop_on_heavy_robot() {
+        // 100.0 kg heavy robot base resting on floor + 0.1 kg light cup stacked on top (1000:1 mass ratio!).
+        let model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new("heavy_robot", None, Se3::identity(), JointModel::free(), iso_inertia(100.0, 4.0)),
+                Link::new("light_cup", None, Se3::identity(), JointModel::free(), iso_inertia(0.1, 0.0004)),
+            ])
+            .expect("1000x model"),
+        );
+        // Robot box half_z = 0.25 (z = 0.25, top at 0.50); cup box half_z = 0.05 (z = 0.55).
+        let q0 = vec![
+            0.0, 0.0, 0.25, 1.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.55, 1.0, 0.0, 0.0, 0.0,
+        ];
+        let mut world = RoboticsWorld::new(
+            model,
+            q0,
+            vec![0.0; 12],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("1000x world");
+        world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.6,
+            ))
+            .expect("floor");
+        world
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.30, 0.30, 0.25],
+                }),
+                0.6,
+            ))
+            .expect("robot box");
+        world
+            .add_geom(WorldGeom::new(
+                Some(1),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.05, 0.05, 0.05],
+                }),
+                0.6,
+            ))
+            .expect("cup box");
+
+        let cmd = WorldCommand::zero(12);
+        for _ in 0..100 {
+            world.step(0.002, &cmd).expect("1000x step");
+        }
+        let z_robot = world.qpos()[2];
+        let z_cup = world.qpos()[9];
+        assert!(
+            (z_robot - 0.25).abs() < 0.002,
+            "100 kg robot must rest on floor without sinking (expected ~0.25m), got {z_robot}"
+        );
+        assert!(
+            (z_cup - 0.55).abs() < 0.003 && world.qvel()[8].abs() < 0.05,
+            "0.1 kg cup must rest stably atop 100 kg robot without bounce/explosion, got z={z_cup}, vz={}",
+            world.qvel()[8]
+        );
+        let floor_fn: f64 = world
+            .last_contacts()
+            .iter()
+            .filter(|c| c.link_a.is_none() && c.link_b == Some(0))
+            .map(|c| c.normal_force_n)
+            .sum();
+        let cup_fn: f64 = world
+            .last_contacts()
+            .iter()
+            .filter(|c| {
+                (c.link_a == Some(0) && c.link_b == Some(1))
+                    || (c.link_a == Some(1) && c.link_b == Some(0))
+            })
+            .map(|c| c.normal_force_n)
+            .sum();
+        assert!(
+            (floor_fn - 100.1 * 9.81).abs() < 25.0,
+            "floor reaction should match combined weight ~982 N, got {floor_fn}"
+        );
+        assert!(
+            (cup_fn - 0.1 * 9.81).abs() < 0.15,
+            "cup-robot reaction should match cup weight ~0.981 N, got {cup_fn}"
+        );
+    }
+
+    #[test]
+    fn dry_joint_frictionloss_holds_subthreshold_torque_and_yields_above_threshold() {
+        use fs_mbd::articulated::JointDynamicsParams;
+
+        let dyn_p = JointDynamicsParams::ZERO
+            .with_frictionloss(5.0)
+            .expect("floss");
+        let rev = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None)
+            .expect("rev")
+            .with_dynamics(dyn_p)
+            .expect("with dyn");
+        let model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "joint",
+                None,
+                Se3::identity(),
+                rev,
+                iso_inertia(1.0, 0.1),
+            )])
+            .expect("model"),
+        );
+
+        let lanes = [
+            RoboticsSolverLane::PrimalCoupledCones {
+                encoding: ConeEncoding::Elliptic,
+                solver: PrimalSolverConfig::with_primal_noslip(25, 1.0e-10),
+            },
+            RoboticsSolverLane::DualScalarBox,
+        ];
+
+        for lane in lanes {
+            let cfg = RoboticsWorldConfig {
+                gravity_world: [0.0; 3],
+                solver_lane: lane,
+                ..RoboticsWorldConfig::default()
+            };
+            let mut w = RoboticsWorld::new(Arc::clone(&model), vec![0.0], vec![0.0], cfg)
+                .expect("w");
+
+            // Sub-threshold torque 3.0 N·m < 5.0 N·m: must hold!
+            let mut sub = WorldCommand::zero(1);
+            sub.qfrc_applied[0] = 3.0;
+            for _ in 0..40 {
+                w.step(0.005, &sub).expect("sub step");
+            }
+            assert!(
+                w.qvel()[0].abs() < 0.08,
+                "frictionloss=5 N·m must arrest 3 N·m load (unconstrained would be 6.0 rad/s), got {}",
+                w.qvel()[0]
+            );
+
+            // Super-threshold torque 8.0 N·m > 5.0 N·m: net 3.0 N·m accelerates at 30 rad/s^2 -> ~6 rad/s in 0.2s!
+            let mut sup = WorldCommand::zero(1);
+            sup.qfrc_applied[0] = 8.0;
+            for _ in 0..40 {
+                w.step(0.005, &sup).expect("sup step");
+            }
+            assert!(
+                w.qvel()[0] > 4.5 && w.qvel()[0] < 7.5,
+                "8 N·m torque against 5 N·m frictionloss must accelerate with net ~3 N·m (~6 rad/s), got {}",
+                w.qvel()[0]
+            );
+        }
+    }
+
+    #[test]
+    fn static_fixture_groups_cull_independently_without_starving_adjacent_walls() {
+        let model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "cube",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.0, 0.05),
+            )])
+            .expect("model"),
+        );
+        // Cube half_extents = [0.1, 0.1, 0.1] nestled into a 3-surface corner:
+        // floor at z = 0, wall X at x = 0, wall Y at y = 0 -> cube centered at (0.099, 0.099, 0.099).
+        let q0 = vec![0.099, 0.099, 0.099, 1.0, 0.0, 0.0, 0.0];
+        let cfg = RoboticsWorldConfig {
+            gravity_world: [0.0; 3],
+            max_contacts_per_pair: 4,
+            ..RoboticsWorldConfig::default()
+        };
+        let mut w = RoboticsWorld::new(model, q0, vec![0.0; 6], cfg).expect("w");
+        // Three separate static fixtures (ungrouped): floor, wall X, wall Y.
+        let floor_g = w
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, -0.05)).expect("se3"),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [1.0, 1.0, 0.05],
+                }),
+                0.5,
+            ))
+            .expect("floor");
+        let wall_x_g = w
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(-0.05, 0.0, 0.5)).expect("se3"),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.05, 1.0, 1.0],
+                }),
+                0.5,
+            ))
+            .expect("wall_x");
+        let wall_y_g = w
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(0.0, -0.05, 0.5)).expect("se3"),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [1.0, 0.05, 1.0],
+                }),
+                0.5,
+            ))
+            .expect("wall_y");
+        // Plus two overlapping boxes sharing fixture_group = 7 on the floor to verify grouped culling.
+        w.add_geom(
+            WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(0.05, 0.05, -0.05)).expect("se3"),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.5, 0.5, 0.05],
+                }),
+                0.5,
+            )
+            .with_fixture_group(7),
+        )
+        .expect("grp box 1");
+        w.add_geom(
+            WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(0.15, 0.15, -0.05)).expect("se3"),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.5, 0.5, 0.05],
+                }),
+                0.5,
+            )
+            .with_fixture_group(7),
+        )
+        .expect("grp box 2");
+        w.add_geom(WorldGeom::new(
+            Some(0),
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Box {
+                half_extents: [0.10, 0.10, 0.10],
+            }),
+            0.5,
+        ))
+        .expect("cube");
+
+        let rep = w.step(0.002, &WorldCommand::zero(6)).expect("corner step");
+        // Every ungrouped fixture (floor, wall_x, wall_y) must retain contacts!
+        assert!(w.last_contacts().iter().any(|c| c.geom_a == Some(floor_g)));
+        assert!(w.last_contacts().iter().any(|c| c.geom_a == Some(wall_x_g)));
+        assert!(w.last_contacts().iter().any(|c| c.geom_a == Some(wall_y_g)));
+        // Grouped fixture 7's two overlapping boxes (8 raw contacts) must be culled to <= 4!
+        let grp_kept = w
+            .last_contacts()
+            .iter()
+            .filter(|c| c.geom_a == Some(3) || c.geom_a == Some(4))
+            .count();
+        assert!(grp_kept <= 4, "grouped fixture must cap at max_contacts_per_pair=4, got {grp_kept}");
+        assert!(
+            rep.contacts_culled >= 4,
+            "overlapping grouped fixture boxes must report culled contacts, got {}",
+            rep.contacts_culled
         );
     }
 }

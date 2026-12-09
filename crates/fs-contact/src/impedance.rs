@@ -468,7 +468,11 @@ pub fn make_impedance(
     }
 
     let aref_normal = if signed_distance > 0.0 {
-        (-signed_distance / dt_s - normal_vel) / dt_s
+        // Divide by `impedance_d` so the regularized solver's realized
+        // acceleration `d * aref_normal` hits the exact zero-overshoot velocity
+        // barrier `(-gap / dt - vn) / dt` (matching the `1 / dmax` scaling in
+        // `stiffness_k` and `damping_b` for penetrating contacts).
+        (-signed_distance / dt_s - normal_vel) / (dt_s * impedance_d)
     } else {
         -damping_b * normal_vel - stiffness_k * impedance_d * signed_distance
     };
@@ -1346,10 +1350,11 @@ mod tests {
         assert!((res_dir.damping_b - 80.0).abs() < 1e-15);
         assert!((res_dir.aref_tangent(0.25) - (-20.0)).abs() < 1e-15);
 
-        // Speculative gap branch produces exact velocity barrier.
+        // Speculative gap branch produces exact `d * aref_normal = (-gap/dt - vn)/dt` velocity barrier.
         let spec = make_impedance(solref, solimp, 0.004, -1.0, 0.002, 1.0, true, 1e-12)
             .expect("speculative");
-        assert!((spec.aref_normal - ((-0.004 / 0.002 - (-1.0)) / 0.002)).abs() < 1e-12);
+        let realized_accel = spec.impedance_d * spec.aref_normal;
+        assert!((realized_accel - ((-0.004 / 0.002 - (-1.0)) / 0.002)).abs() < 1e-12);
     }
 
     #[test]
