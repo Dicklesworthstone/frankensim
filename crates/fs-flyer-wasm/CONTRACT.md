@@ -502,3 +502,20 @@ reciprocal airborne stepping with changed rotor loads and a closed ledger,
 and deterministic replay of the sealed kernel checkpoint with external
 control/wind cells held fixed. That replay exercises the physical component
 states and power-map ports; it does not provide a full driver checkpoint.
+
+## Low-speed separated flat-plate wing closure (`3gc12.11.20.10`)
+
+`build_flyer_lifting_surface_for_coupling` configures `LiftingSurfaceComponent<FlyerSectionMux>`
+with `LowSpeedClosure::SeparatedFlatPlate` (Rayleigh–Kirchhoff normal separated
+pressure + Blasius double-sided laminar tangential skin friction, zero fitted
+constants) and delegates `FlyerSectionMux::re_min` to the attached lifting-line
+lower bound `Re_c >= 1.0e4` (Lissaman 1983, *Annu. Rev. Fluid Mech.* 15:223;
+matching the SAND80-2114 airfoil pack). Forward flight states (`V >= ~0.3 m/s`
+where every strip satisfies `Re_c >= 1.0e4`) remain bit-identical to
+`LowSpeedClosure::Refuse`. Under dead-calm (`V_air = 0.0 m/s`) 1903 Kitty Hawk
+rail launch, both `SlipstreamCoupling::Disabled` and `SlipstreamCoupling::Reciprocal`
+accelerate down the 60-ft rail, settle on sand, and reach `Outcome::Stopped`
+with `< 1e-9 J` energy ledger closure. The default one-way
+`SlipstreamCoupling::Prescribed` constructor remains unchanged and refuses
+dead-calm starts with `NegativeDissipation` when un-bonded signal wash performs
+work on the stationary airframe without carrying reciprocal wake power.

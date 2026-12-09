@@ -75,8 +75,8 @@ use fs_system::{
 };
 use fs_wing::component::{
     ControlSurfaceMap, LOAD_ALPHA_RAD, LOAD_BETA_RAD, LOAD_DRAG_N, LOAD_LIFT_N,
-    LiftingSurfaceComponent, LiftingSurfaceConfig, LiftingSurfaceError, SectionModel,
-    SectionSample, ThinAirfoilSection, WorldGroundPlane,
+    LiftingSurfaceComponent, LiftingSurfaceConfig, LiftingSurfaceError, LowSpeedClosure,
+    SectionModel, SectionSample, ThinAirfoilSection, WorldGroundPlane,
 };
 use fs_wing::nonlinear::StripSpec;
 use fs_wing::prepared::generic_from_legacy_panels;
@@ -1213,6 +1213,10 @@ impl FlyerSectionMux {
 }
 
 impl SectionModel for FlyerSectionMux {
+    fn re_min(&self, strip: usize) -> Option<f64> {
+        self.select(strip).re_min(strip)
+    }
+
     fn in_domain(&self, strip: usize, alpha_rad: f64, reynolds: f64) -> bool {
         self.select(strip).in_domain(strip, alpha_rad, reynolds)
     }
@@ -1347,6 +1351,7 @@ fn build_flyer_lifting_surface_for_coupling(
     cfg.controls = controls;
     cfg.enable_incident_port = coupling == SlipstreamCoupling::Prescribed;
     cfg.enable_incident_power_port = coupling == SlipstreamCoupling::Reciprocal;
+    cfg.low_speed_closure = LowSpeedClosure::SeparatedFlatPlate;
     cfg.world_ground = card.ground_effect.then_some(WorldGroundPlane {
         normal_world: [0.0, 0.0, 1.0],
         offset_world_m: 0.0,
@@ -1365,7 +1370,11 @@ fn build_flyer_lifting_surface_for_coupling(
             include_cm: true,
             stall_window_rad: Some((0.30, 0.45)),
             max_abs_alpha_rad: 1.45,
-            re_domain: (1.0e2, 5.0e7),
+            // Attached lifting-line validity lower bound Re_c >= 1e4 (Lissaman 1983,
+            // Annu. Rev. Fluid Mech. 15:223; matches SAND80-2114 airfoil pack); below this,
+            // `LowSpeedClosure::SeparatedFlatPlate` handles quiescent/separated strips without
+            // putting near-stationary unwashed strips into the inviscid Kutta-Joukowski solve.
+            re_domain: (1.0e4, 5.0e7),
         },
         rudder: ThinAirfoilSection {
             camber_ratio: 0.0,
@@ -1375,7 +1384,7 @@ fn build_flyer_lifting_surface_for_coupling(
             include_cm: true,
             stall_window_rad: Some((0.30, 0.45)),
             max_abs_alpha_rad: 1.45,
-            re_domain: (1.0e2, 5.0e7),
+            re_domain: (1.0e4, 5.0e7),
         },
         rudder_strip_start,
     };
@@ -5830,9 +5839,46 @@ mod tests {
 
     #[test]
     fn calm_wind_1903_rail_launch_settles_on_sand_without_refusal() {
-        // Without the fitted low-speed smoothstep closure (bead 3gc12.11.20.9), starting
-        // at rest in dead-calm air (V_air = 0.0 m/s) is honestly refused by
-        // LiftingSurfaceComponent (tracked in physics-gap bead frankensim-rc-1109-root-3gc12.11.20.10).
+        // With `LowSpeedClosure::SeparatedFlatPlate` (bead 3gc12.11.20.10) and physical
+        // attached lifting-line lower bound `Re_c >= 1e4` (Lissaman 1983 / SAND80-2114),
+        // both energetically closed slipstream modes launch from exact V_air = 0.0 m/s,
+        // exit the 60-ft rail, settle on Kitty Hawk sand, and hold `Outcome::Stopped`.
+        for coupling in [SlipstreamCoupling::Disabled, SlipstreamCoupling::Reciprocal] {
+            let mut card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+            card.wind_world_mps = [0.0; 3];
+            let mut sim = FlyerFlightSystem::new_with_slipstream_coupling(card, coupling).unwrap();
+            for _ in 0..450 {
+                sim.step(1.0 / 30.0)
+                    .unwrap_or_else(|e| panic!("calm-wind [{coupling:?}] step refused: {e}"));
+                if sim.snapshot().outcome == Outcome::Stopped {
+                    break;
+                }
+            }
+            let s = sim.snapshot();
+            assert_eq!(
+                s.outcome,
+                Outcome::Stopped,
+                "calm-wind [{coupling:?}] failed to reach Stopped (t={:.3}s, vx={:.4} m/s)",
+                s.time_s,
+                s.vel_world_mps[0]
+            );
+            assert!(
+                s.ledger_energy_residual_j.abs() < 1.0e-9,
+                "calm-wind [{coupling:?}] ledger residual too large: {:.3e} J",
+                s.ledger_energy_residual_j
+            );
+            if coupling == SlipstreamCoupling::Reciprocal {
+                assert!(
+                    s.lift_n > 0.0,
+                    "reciprocal prop wash at rest must generate positive wing lift: {} N",
+                    s.lift_n
+                );
+            }
+        }
+
+        // Default one-way `SlipstreamCoupling::Prescribed` omits the reciprocal wake power port,
+        // so once V_air = 0 is admitted the wing's Second-Law passivity audit honestly refuses
+        // un-bonded upward/pitching work done by the propeller jet on the stationary airframe.
         let f = fly_like_the_page(
             FlyerDynamicCard::kitty_hawk_dec17_1903(),
             0.0,
@@ -5843,10 +5889,10 @@ mod tests {
         let reason = f
             .refused
             .as_deref()
-            .expect("composed engine must honestly refuse V_air = 0.0 m/s calm-wind launch");
+            .expect("one-way prescribed slipstream at V_air = 0 must refuse un-bonded jet work");
         assert!(
-            reason.contains("relative airspeed must be strictly positive"),
-            "unexpected calm-wind refusal: {reason}"
+            reason.contains("NegativeDissipation"),
+            "unexpected prescribed calm-wind refusal: {reason}"
         );
 
         // Verify the retained legacy oracle still completes calm-wind rail launch to Stopped.
