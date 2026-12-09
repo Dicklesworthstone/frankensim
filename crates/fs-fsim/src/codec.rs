@@ -5509,4 +5509,55 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn default_class_overrides_between_material_materials_and_query_modes() {
+        let eps_bytes: &[u8] =
+            include_bytes!("../../../examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+        let air_bytes: &[u8] =
+            include_bytes!("../../../examples/assemblies/packs/air-dry-ussa1976.fsmcdpk");
+        let packs = PackCatalog::from_raw_bytes(&[eps_bytes, air_bytes]).unwrap();
+        let m0 = "eps-nist-srm1453-2013";
+        let m1 = "air-dry-ussa1976";
+        let src = format!(
+            "(assembly \"default-mat-override\" (version 1) (units \"SI\") (seed 0x3) \
+             (versions (constellation \"2026-07\") (workspace \"m1\")) \
+             (budget (wall 10s) (mem 32MiB)) \
+             (capability :cores 1cores :mem 32MiB :wall 10s :ops (assembly.*)) \
+             (reference-state unloaded) \
+             (environment earth-lab-air) \
+             (time-plan :horizon 1.0s :dt 0.01s :sample-rate 100Hz) \
+             (default \"base\" \
+               (part :kind solid :geometry (box 1m 1m 0.1m) \
+                     :material \"{m0}\" :query-temp 300K \
+                     :physics (thermal) :fidelity lumped)) \
+             (default \"bed-class\" :parent \"base\" \
+               (part :materials (\"{m0}\" (\"{m1}\" :query-temp 310K)) \
+                     :physics (thermal fluid))) \
+             (part \"p-bed\" :class \"bed-class\") \
+             (part \"p-direct-mats\" :class \"base\" \
+               :materials (\"{m0}\" (\"{m1}\" :query-at (T 305K)))) \
+             (part \"p-back-to-single\" :class \"bed-class\" \
+               :material \"{m1}\" :query-temp 320K) \
+             (part \"p-query-at\" :class \"base\" \
+               :query-at (T 330K)))"
+        );
+        let admitted = admit_assembly_source(src.as_bytes(), &packs)
+            .expect("part default overrides between :material, :materials, :query-temp, and :query-at must admit");
+        let parts = &admitted.draft.input().parts;
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[0].materials.len(), 2);
+        assert_eq!(parts[1].materials.len(), 2);
+        assert_eq!(parts[2].materials.len(), 1);
+        assert!((parts[2].materials[0].query_point[0].1.value - 320.0).abs() <= 1.0e-15);
+        assert_eq!(parts[3].materials.len(), 1);
+        assert!((parts[3].materials[0].query_point[0].1.value - 330.0).abs() <= 1.0e-15);
+
+        // Self-contradictory explicit clause must still refuse.
+        let bad = src.replace(
+            "(part \"p-bed\" :class \"bed-class\")",
+            &format!("(part \"p-bed\" :class \"base\" :material \"{m0}\" :materials (\"{m1}\"))"),
+        );
+        assert!(admit_assembly_source(bad.as_bytes(), &packs).is_err());
+    }
 }

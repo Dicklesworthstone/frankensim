@@ -85,7 +85,8 @@ use fs_ports::component::{Class, Component, ContractViolation, EndOfStep, PortSp
 
 use super::ResistorLaw;
 use super::shared::{
-    self, Account, Element, ElementRefusal, LawCell, Refusal, Reversible, same_bits,
+    self, Account, Element, ElementRefusal, LawCell, MagneticEnvelopes, Refusal, Reversible,
+    same_bits,
 };
 use crate::spatial::nonlinear::SpatialNonlinearMaterial;
 #[cfg(feature = "magnetic-hysteresis")]
@@ -287,6 +288,9 @@ fn refused(refusal: Refusal) -> SpatialWindingError {
             ElementRefusal::HeatUnmapped => "the owner reported heat in a cell no receiver maps",
             ElementRefusal::LawRecordMissing => "the owner's magnetic records omit a law cell",
             ElementRefusal::NoLawElement => "the state's field has no such law cell",
+            ElementRefusal::EnvelopeNoLaw => {
+                "a flux-density envelope names a cell without a magnetic law"
+            }
         }),
         Refusal::Port(violation) => SpatialWindingError::Port(violation),
         Refusal::Identifier(error) => SpatialWindingError::Identifier(error),
@@ -954,6 +958,13 @@ enum Supply<C: SpatialConductorMaterial> {
     },
 }
 
+/// The 3D magnetic lane's laws and optional flux-density envelopes with
+/// certified per-receiver field heat-capacity floors.
+struct SpatialMagneticLane {
+    laws: BTreeMap<usize, ThermalMagneticMaterial>,
+    envelopes: Option<MagneticEnvelopes>,
+}
+
 /// The 3D winding owner behind the composition contract's source and heat
 /// ports. See the module documentation. `C` is the core conductors' type,
 /// `O` the owner's circuit and `F` its field's controls; `O` and `F` default
@@ -975,8 +986,8 @@ pub struct SpatialWinding<
     controls: NonlinearWindingControls<F>,
     energy_tolerance_j: f64,
     ports: Vec<PortSpec>,
-    /// The magnetic lane's laws, by cell.
-    magnetic: Option<BTreeMap<usize, ThermalMagneticMaterial>>,
+    /// The magnetic lane's laws, by cell, and optional envelopes.
+    magnetic: Option<SpatialMagneticLane>,
     problem: PhantomData<&'m ()>,
     owner: PhantomData<fn() -> O>,
 }
@@ -1123,8 +1134,117 @@ where
             controls,
             energy_tolerance_j,
         )?;
-        component.magnetic = Some(laws);
+        component.magnetic = Some(SpatialMagneticLane {
+            laws,
+            envelopes: None,
+        });
         Ok(component)
+    }
+
+    /// Attaches one declared flux-density envelope `|B| <= max_b` \[T\] per
+    /// magnetic-law cell, checks `circuit`'s accepted start flux density
+    /// against each envelope, and certifies each heat receiver's worst-case
+    /// field heat-capacity floor \[J/K\] (`<= 0`) over the laws' temperature
+    /// intervals using `circuit`'s cell volumes.
+    ///
+    /// Once attached, every `propose`, `stored_energy_j`, and
+    /// `stored_entropy_j_per_k` call enforces the declared envelopes at both
+    /// ends of the step (refusing with [`SpatialWindingError::Law`] on
+    /// [`SpatialLawElement::Permeability`]), and the envelopes join
+    /// [`Component::identity_words`].
+    ///
+    /// # Errors
+    /// The Component is not in the magnetic lane; `circuit` does not match
+    /// this Component's topology; an envelope is missing, names a cell
+    /// without a magnetic law, or is not finite and nonnegative; `circuit`'s
+    /// start flux density exceeds an envelope; or a field heat-capacity bound
+    /// is unrepresentable.
+    pub fn with_magnetic_envelopes(
+        mut self,
+        circuit: &O,
+        envelopes: BTreeMap<usize, f64>,
+    ) -> Result<Self, SpatialWindingError> {
+        let resistor_laws =
+            matches!(&self.supply, Supply::Laws { resistors, .. } if !resistors.is_empty());
+        if !shared::same_graph(circuit.graph(), &self.graph, resistor_laws)
+            || circuit.field_cells() != self.field
+        {
+            return Err(invalid("the circuit is not this Component's topology"));
+        }
+        let cells = circuit.flux_densities()?;
+        let lane = self
+            .magnetic
+            .as_mut()
+            .ok_or_else(|| invalid("flux-density envelopes apply in the magnetic lane only"))?;
+        lane.envelopes = Some(
+            shared::admit_magnetic_envelopes(
+                &lane.laws,
+                &self.cell_port,
+                self.receivers.len(),
+                envelopes,
+                &cells,
+            )
+            .map_err(refused)?,
+        );
+        Ok(self)
+    }
+
+    /// Checks that every heat receiver carrying at least one magnetic law has
+    /// strictly positive combined caloric plus worst-case field heat capacity
+    /// (`minimum_caloric_j_per_k[r] + minimum_field_heat_capacity_j_per_k[r] > 0`)
+    /// over the declared flux-density envelopes.
+    ///
+    /// # Errors
+    /// No flux-density envelopes are attached; `minimum_caloric_j_per_k` does
+    /// not have one entry per heat receiver; a caloric floor is not finite
+    /// and nonnegative; or the combined caloric and worst-case field heat
+    /// capacity of any magnetic-law receiver is not positive.
+    pub fn admit_caloric_heat_capacity_floors(
+        &self,
+        minimum_caloric_j_per_k: &[f64],
+    ) -> Result<(), SpatialWindingError> {
+        let envelopes = self
+            .magnetic
+            .as_ref()
+            .and_then(|lane| lane.envelopes.as_ref())
+            .ok_or_else(|| {
+                invalid("caloric heat-capacity check requires declared flux-density envelopes")
+            })?;
+        shared::admit_caloric_heat_capacity_floors(envelopes, minimum_caloric_j_per_k)
+            .map_err(refused)
+    }
+
+    /// Chainable form of [`Self::admit_caloric_heat_capacity_floors`].
+    ///
+    /// # Errors
+    /// As [`Self::admit_caloric_heat_capacity_floors`].
+    pub fn with_caloric_heat_capacity_floors(
+        self,
+        minimum_caloric_j_per_k: &[f64],
+    ) -> Result<Self, SpatialWindingError> {
+        self.admit_caloric_heat_capacity_floors(minimum_caloric_j_per_k)?;
+        Ok(self)
+    }
+
+    /// The declared flux-density envelopes `|B| <= max_b` \[T\] by law cell,
+    /// when attached via [`Self::with_magnetic_envelopes`].
+    #[must_use]
+    pub fn flux_density_envelopes(&self) -> Option<&BTreeMap<usize, f64>> {
+        self.magnetic
+            .as_ref()
+            .and_then(|lane| lane.envelopes.as_ref())
+            .map(|envelopes| &envelopes.maximum_flux_density_t)
+    }
+
+    /// Each heat receiver's certified worst-case field heat-capacity floor
+    /// \[J/K\] (`<= 0`) over the declared flux-density envelopes, in
+    /// heat-port order, when attached via [`Self::with_magnetic_envelopes`].
+    #[must_use]
+    pub fn minimum_field_heat_capacity_j_per_k(&self) -> Option<&[f64]> {
+        self.magnetic
+            .as_ref()
+            .and_then(|lane| lane.envelopes.as_ref())
+            .map(|envelopes| envelopes.minimum_field_heat_capacity_j_per_k.as_slice())
     }
 
     /// The supply of [`Self::at_port_temperatures`], and the cells its
@@ -1307,14 +1427,14 @@ where
         old: &O,
         kelvin: &[f64],
     ) -> Result<Option<Vec<SpatialNonlinearMaterial>>, SpatialWindingError> {
-        let Some(laws) = &self.magnetic else {
+        let Some(lane) = &self.magnetic else {
             return Ok(None);
         };
         let mut materials = old
             .magnetic_materials()
             .ok_or_else(|| invalid("this owner refreshes no field materials with temperature"))?
             .to_vec();
-        for (&cell, law) in laws {
+        for (&cell, law) in &lane.laws {
             let receiver = self.cell_port[&cell];
             let kelvin = kelvin[receiver];
             let at = law
@@ -1333,6 +1453,27 @@ where
         Ok(Some(materials))
     }
 
+    /// Checks `old`'s flux densities and volumes against the declared
+    /// envelopes before stepping the owner, when envelopes are attached.
+    fn admit_start_envelopes(
+        &self,
+        old: &SpatialWindingState<'m, C, O>,
+    ) -> Result<(), SpatialWindingError> {
+        let Some(envelopes) = self
+            .magnetic
+            .as_ref()
+            .and_then(|lane| lane.envelopes.as_ref())
+        else {
+            return Ok(());
+        };
+        let before = old
+            .temperatures
+            .as_deref()
+            .ok_or_else(|| invalid("a state of the magnetic lane carries its temperatures"))?;
+        let cells = old.circuit.flux_densities()?;
+        shared::admit_state_envelopes(envelopes, &self.cell_port, before, &cells).map_err(refused)
+    }
+
     /// The magnetic lane's terms of a step from `old`'s temperatures to the
     /// ports' (`kelvin`), read from the owner's magnetic cell records. Each
     /// law's free energy must be the field's at both ends of the step, within
@@ -1343,7 +1484,7 @@ where
         cells: &[SpatialNonlinearInductionMagneticCell],
         kelvin: &[f64],
     ) -> Result<Option<Reversible>, SpatialWindingError> {
-        let Some(laws) = &self.magnetic else {
+        let Some(lane) = &self.magnetic else {
             return Ok(None);
         };
         let before = old
@@ -1361,7 +1502,8 @@ where
             })
             .collect();
         shared::reversible(
-            laws,
+            &lane.laws,
+            lane.envelopes.as_ref(),
             &self.cell_port,
             self.receivers.len(),
             before,
@@ -1381,7 +1523,7 @@ where
         &self,
         state: &SpatialWindingState<'m, C, O>,
     ) -> Result<Option<(f64, f64)>, SpatialWindingError> {
-        let Some(laws) = &self.magnetic else {
+        let Some(lane) = &self.magnetic else {
             return Ok(None);
         };
         let temperatures = state
@@ -1390,9 +1532,15 @@ where
             .filter(|t| t.len() == self.receivers.len())
             .ok_or_else(|| invalid("a state of the magnetic lane carries its temperatures"))?;
         let cells = state.circuit.flux_densities()?;
-        shared::stored_reversible(laws, &self.cell_port, temperatures, &cells)
-            .map(Some)
-            .map_err(refused)
+        shared::stored_reversible(
+            &lane.laws,
+            lane.envelopes.as_ref(),
+            &self.cell_port,
+            temperatures,
+            &cells,
+        )
+        .map(Some)
+        .map_err(refused)
     }
 }
 
@@ -1493,8 +1641,8 @@ where
         shared::debug_words(&self.controls, words);
         words.push(self.energy_tolerance_j.to_bits());
         words.extend_from_slice(O::OWNER_WORDS);
-        if let Some(laws) = &self.magnetic {
-            shared::lane_words(laws, words);
+        if let Some(lane) = &self.magnetic {
+            shared::lane_words(&lane.laws, lane.envelopes.as_ref(), words);
         }
     }
 
@@ -1562,6 +1710,7 @@ where
                     message,
                 })?;
         }
+        self.admit_start_envelopes(old)?;
         let (driven, core, windings) =
             self.supply_at(&old.circuit, kelvin, &mut || cx.checkpoint().is_err())?;
         let materials = self.materials_at(&old.circuit, kelvin)?;
@@ -1602,7 +1751,7 @@ where
             elements: step.cells.len() + field.len() + step.graph_resistors.len(),
             coordinates: [old.circuit.state().len(), old.circuit.potential_wb().len()],
         };
-        let laws = self.magnetic.as_ref().map_or(0, BTreeMap::len);
+        let laws = self.magnetic.as_ref().map_or(0, |lane| lane.laws.len());
         let closed = shared::close(
             &account,
             &heat,

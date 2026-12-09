@@ -3171,6 +3171,21 @@ arithmetic against that reading: the entropy in through the ports,
 `-sum (Q_r - T1 dS_r) / T1`, plus the generation, `sum Q_r / T1`, is the
 measured `sum dS_r`.
 
+Optional flux-density envelopes (`PlanarWinding::with_magnetic_envelopes`) bind
+one finite nonnegative `|B| <= max_b` \[T\] limit per magnetic-law triangle,
+immediately refuse an accepted start circuit whose `|B|` exceeds an envelope,
+certify each receiver's worst-case field heat-capacity floor \[J/K\] (`<= 0`,
+exposed by `minimum_field_heat_capacity_j_per_k`) from
+`ThermalMagneticMaterial::minimum_heat_capacity_j_k` on the circuit's triangle
+volumes, enforce the envelopes and volumes on every `propose` (both start and
+end flux densities), `stored_energy_j`, and `stored_entropy_j_per_k` call
+(`Law`, `LawElement::Permeability`), and append `b"magenv01"` plus each
+`(triangle, max_b.to_bits())` to `identity_words`. Callers pairing the winding
+with caloric receivers may call `admit_caloric_heat_capacity_floors` /
+`with_caloric_heat_capacity_floors` to refuse any envelope whose combined
+caloric plus worst-case field heat capacity is not strictly positive on a
+magnetic-law receiver.
+
 `tests/winding_component.rs` (11 tests). With fixed conductors:
 - the ports of a graph with a voltage source, and of one with a current source
   driving a resistor of its own (`FlowIn`; 1.5 A into 2 ohm returns 3 V and
@@ -3490,7 +3505,15 @@ The refusals are `PlanarWinding`'s lane refusals, by cell.
   - temperatures outside the lane;
   - a law with no answer at its port's temperature (`Law`,
     `SpatialLawElement::Permeability`; never clamped);
-  - a law whose free energy at either end is not the field's.
+  - a law whose free energy at either end is not the field's;
+  - when flux-density envelopes are attached via
+    `SpatialWinding::with_magnetic_envelopes`, any start or end flux density
+    above its envelope (`Law`, `SpatialLawElement::Permeability`) or any
+    mismatched cell volume; `admit_caloric_heat_capacity_floors` /
+    `with_caloric_heat_capacity_floors` refuses any envelope whose combined
+    caloric plus worst-case field heat capacity (`minimum_field_heat_capacity_j_per_k`)
+    is not strictly positive on a magnetic-law receiver, and declared envelopes
+    join `identity_words` under `b"magenv01"`.
 
 `tests/spatial_winding_component/magnetic.rs` (9 tests) gives every cell of
 the cube a linear material and a law, from the affine card of

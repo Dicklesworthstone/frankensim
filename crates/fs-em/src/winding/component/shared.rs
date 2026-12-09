@@ -90,6 +90,8 @@ pub(crate) enum ElementRefusal {
     LawRecordMissing,
     /// The state's field has no such law element.
     NoLawElement,
+    /// A flux-density envelope names an element with no magnetic law.
+    EnvelopeNoLaw,
 }
 
 /// The element whose law had no answer.
@@ -420,13 +422,160 @@ pub(crate) struct Reversible {
     magnitude_j: f64,
 }
 
+/// Declared per-element flux-density envelopes \[T\] and the certified
+/// per-receiver worst-case field heat-capacity floors \[J/K\] (`<= 0`).
+pub(crate) struct MagneticEnvelopes {
+    /// Maximum admitted `|B|` \[T\] (`>= 0`) for each magnetic-law element.
+    pub(crate) maximum_flux_density_t: BTreeMap<usize, f64>,
+    /// Element volumes \[m³\] from the accepted circuit used to certify the
+    /// field heat-capacity floor.
+    pub(crate) volumes_m3: BTreeMap<usize, f64>,
+    /// Worst-case field heat capacity sum \[J/K\] (`<= 0`) per heat receiver.
+    pub(crate) minimum_field_heat_capacity_j_per_k: Vec<f64>,
+    /// Whether each heat receiver owns at least one magnetic-law element.
+    pub(crate) receiver_has_law: Vec<bool>,
+}
+
+/// Validates one finite nonnegative flux-density envelope per magnetic-law
+/// element against the accepted circuit's flux densities and volumes `cells`
+/// (`(|B| [T], volume [m³])`), refusing any start flux density above its
+/// envelope, and computes each receiver's certified worst-case field heat
+/// capacity floor \[J/K\] (`<= 0`).
+pub(crate) fn admit_magnetic_envelopes(
+    laws: &BTreeMap<usize, ThermalMagneticMaterial>,
+    element_port: &BTreeMap<usize, usize>,
+    receivers: usize,
+    envelopes: BTreeMap<usize, f64>,
+    cells: &[(f64, f64)],
+) -> Result<MagneticEnvelopes, Refusal> {
+    for &element in envelopes.keys() {
+        if !laws.contains_key(&element) {
+            return Err(Refusal::Element(ElementRefusal::EnvelopeNoLaw));
+        }
+    }
+    if envelopes.len() != laws.len() {
+        return Err(Refusal::Invalid(
+            "one flux-density envelope per magnetic law required",
+        ));
+    }
+    let mut maximum_flux_density_t = BTreeMap::new();
+    let mut volumes_m3 = BTreeMap::new();
+    let mut minimum_field_heat_capacity_j_per_k = vec![0.0; receivers];
+    let mut receiver_has_law = vec![false; receivers];
+    for (&element, law) in laws {
+        let raw_max_b = envelopes[&element];
+        if !raw_max_b.is_finite() || raw_max_b < 0.0 {
+            return Err(Refusal::Invalid(
+                "magnetic flux density envelope must be finite nonnegative",
+            ));
+        }
+        let max_b = if raw_max_b == 0.0 { 0.0 } else { raw_max_b };
+        let &(b0, volume_m3) = cells
+            .get(element)
+            .ok_or(Refusal::Element(ElementRefusal::NoLawElement))?;
+        if !volume_m3.is_finite() || volume_m3 <= 0.0 {
+            return Err(Refusal::Invalid("magnetic volume must be finite positive"));
+        }
+        if !b0.is_finite() || b0 > max_b {
+            return Err(Refusal::Invalid(
+                "accepted magnetic field exceeds its flux-density envelope",
+            ));
+        }
+        let bound = law
+            .minimum_heat_capacity_j_k(max_b, volume_m3)
+            .map_err(|_| Refusal::Invalid("magnetic field heat capacity bound is unrepresentable"))?;
+        let receiver = element_port[&element];
+        let next = minimum_field_heat_capacity_j_per_k[receiver] + bound;
+        if !next.is_finite() {
+            return Err(Refusal::Invalid(
+                "magnetic field heat capacity bound is unrepresentable",
+            ));
+        }
+        minimum_field_heat_capacity_j_per_k[receiver] = next;
+        receiver_has_law[receiver] = true;
+        maximum_flux_density_t.insert(element, max_b);
+        volumes_m3.insert(element, volume_m3);
+    }
+    Ok(MagneticEnvelopes {
+        maximum_flux_density_t,
+        volumes_m3,
+        minimum_field_heat_capacity_j_per_k,
+        receiver_has_law,
+    })
+}
+
+/// Verifies that every heat receiver carrying at least one magnetic law has
+/// strictly positive combined caloric plus worst-case field heat capacity
+/// over the declared flux-density envelopes.
+pub(crate) fn admit_caloric_heat_capacity_floors(
+    envelopes: &MagneticEnvelopes,
+    minimum_caloric_j_per_k: &[f64],
+) -> Result<(), Refusal> {
+    if minimum_caloric_j_per_k.len() != envelopes.minimum_field_heat_capacity_j_per_k.len() {
+        return Err(Refusal::Invalid(
+            "one caloric heat-capacity floor per heat receiver required",
+        ));
+    }
+    for (receiver, &caloric) in minimum_caloric_j_per_k.iter().enumerate() {
+        if !caloric.is_finite() || caloric < 0.0 {
+            return Err(Refusal::Invalid(
+                "caloric heat-capacity floor must be finite nonnegative",
+            ));
+        }
+        if envelopes.receiver_has_law[receiver] {
+            let combined = caloric + envelopes.minimum_field_heat_capacity_j_per_k[receiver];
+            if !combined.is_finite() || combined <= 0.0 {
+                return Err(Refusal::Invalid(
+                    "caloric plus magnetic field heat capacities must stay positive over the \
+                     declared envelope",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks an accepted state's flux densities and volumes `cells` against the
+/// declared envelopes before stepping.
+pub(crate) fn admit_state_envelopes(
+    envelopes: &MagneticEnvelopes,
+    element_port: &BTreeMap<usize, usize>,
+    temperatures: &[f64],
+    cells: &[(f64, f64)],
+) -> Result<(), Refusal> {
+    for (&element, &max_b) in &envelopes.maximum_flux_density_t {
+        let &(b, volume_m3) = cells
+            .get(element)
+            .ok_or(Refusal::Element(ElementRefusal::NoLawElement))?;
+        if volume_m3.to_bits() != envelopes.volumes_m3[&element].to_bits() {
+            return Err(Refusal::Invalid(
+                "the state's magnetic volume differs from the envelope's",
+            ));
+        }
+        if !b.is_finite() || b > max_b {
+            let receiver = element_port[&element];
+            return Err(Refusal::Law {
+                receiver,
+                element: Element::Permeability(element),
+                kelvin: temperatures[receiver],
+                message: format!("flux density {b} T exceeds declared envelope {max_b} T"),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The magnetic lane's terms of a step from the temperatures `before` to the
 /// ports' (`kelvin`), one per receiver, read from the owner's magnetic
 /// records `cells`, in mesh order. Each law's free energy must be the
 /// field's at both ends of the step, within `energy_tolerance_j`; an element
-/// without a law must do no parameter work.
+/// without a law must do no parameter work. When `envelopes` are declared,
+/// each law element's volume must match and its flux density at both ends of
+/// the step must stay within the declared envelope.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn reversible(
     laws: &BTreeMap<usize, ThermalMagneticMaterial>,
+    envelopes: Option<&MagneticEnvelopes>,
     element_port: &BTreeMap<usize, usize>,
     receivers: usize,
     before: &[f64],
@@ -458,7 +607,15 @@ pub(crate) fn reversible(
             }
             continue;
         };
+        if let Some(envelopes) = envelopes
+            && cell.volume_m3.to_bits() != envelopes.volumes_m3[&element].to_bits()
+        {
+            return Err(Refusal::Invalid(
+                "the state's magnetic volume differs from the envelope's",
+            ));
+        }
         let receiver = element_port[&element];
+        let max_b = envelopes.map(|envelopes| envelopes.maximum_flux_density_t[&element]);
         let end = |end: usize, kelvin: f64| -> Result<FieldThermalState, Refusal> {
             let refuse = |message| Refusal::Law {
                 receiver,
@@ -466,8 +623,15 @@ pub(crate) fn reversible(
                 kelvin,
                 message,
             };
-            let state =
-                law_state(law, kelvin, cell.flux_density_t[end], cell.volume_m3).map_err(refuse)?;
+            let b = cell.flux_density_t[end];
+            if let Some(max_b) = max_b
+                && (!b.is_finite() || b > max_b)
+            {
+                return Err(refuse(format!(
+                    "flux density {b} T exceeds declared envelope {max_b} T"
+                )));
+            }
+            let state = law_state(law, kelvin, b, cell.volume_m3).map_err(refuse)?;
             let field_j = cell.free_energy_j[end];
             let gap_j = (state.free_energy_j - field_j).abs();
             if gap_j.is_nan() || gap_j > energy_tolerance_j {
@@ -498,10 +662,14 @@ pub(crate) fn reversible(
 /// compensated (`two_sum`).
 pub(crate) fn stored_reversible(
     laws: &BTreeMap<usize, ThermalMagneticMaterial>,
+    envelopes: Option<&MagneticEnvelopes>,
     element_port: &BTreeMap<usize, usize>,
     temperatures: &[f64],
     cells: &[(f64, f64)],
 ) -> Result<(f64, f64), Refusal> {
+    if let Some(envelopes) = envelopes {
+        admit_state_envelopes(envelopes, element_port, temperatures, cells)?;
+    }
     let (mut energy, mut entropy) = ([0.0; 2], [0.0; 2]);
     for (&element, law) in laws {
         let receiver = element_port[&element];
@@ -833,12 +1001,27 @@ pub(crate) fn debug_words(value: &impl fmt::Debug, words: &mut Vec<u64>) {
 
 /// The magnetic lane: `b"magtemp1"` read little-endian, the number of laws,
 /// then each law's mesh element and words (its card identity, temperature
-/// axis, range and slope, and its source's permeability).
-pub(crate) fn lane_words(laws: &BTreeMap<usize, ThermalMagneticMaterial>, words: &mut Vec<u64>) {
+/// axis, range and slope, and its source's permeability), followed by
+/// `b"magenv01"` and each element's declared flux-density envelope bits when
+/// envelopes are attached.
+pub(crate) fn lane_words(
+    laws: &BTreeMap<usize, ThermalMagneticMaterial>,
+    envelopes: Option<&MagneticEnvelopes>,
+    words: &mut Vec<u64>,
+) {
     words.extend([u64::from_le_bytes(*b"magtemp1"), laws.len() as u64]);
     for (&element, law) in laws {
         words.push(element as u64);
         law_words(words, |words| magnetic_words(law, words));
+    }
+    if let Some(envelopes) = envelopes {
+        words.extend([
+            u64::from_le_bytes(*b"magenv01"),
+            envelopes.maximum_flux_density_t.len() as u64,
+        ]);
+        for (&element, &max_b) in &envelopes.maximum_flux_density_t {
+            words.extend([element as u64, max_b.to_bits()]);
+        }
     }
 }
 

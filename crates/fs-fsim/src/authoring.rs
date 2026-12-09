@@ -1638,6 +1638,23 @@ impl DefaultTree {
         let mut merged: BTreeMap<String, Node> = BTreeMap::new();
         for c in chain {
             if let Some(kv) = self.classes[c].props.get(kind) {
+                if kind == "part" {
+                    let has = |key: &str| kv.iter().any(|(k, _)| k == key);
+                    if has("materials") {
+                        merged.remove("material");
+                        merged.remove("query-temp");
+                        merged.remove("query-at");
+                    }
+                    if has("material") {
+                        merged.remove("materials");
+                    }
+                    if has("query-at") {
+                        merged.remove("query-temp");
+                    }
+                    if has("query-temp") {
+                        merged.remove("query-at");
+                    }
+                }
                 for (k, v) in kv {
                     if k == "initial"
                         && let Some(prev) = merged.get(k)
@@ -3194,7 +3211,13 @@ fn merge_with_default(
         out.push((ek.clone(), ev.clone()));
     }
     for (dk, dv) in resolved {
-        if !explicit.iter().any(|(ek, _)| ek == &dk) {
+        let suppressed_by_part_override = kind == "part"
+            && ((explicit.iter().any(|(ek, _)| ek == "materials")
+                && matches!(dk.as_str(), "material" | "query-temp" | "query-at"))
+                || (explicit.iter().any(|(ek, _)| ek == "material") && dk == "materials")
+                || (explicit.iter().any(|(ek, _)| ek == "query-at") && dk == "query-temp")
+                || (explicit.iter().any(|(ek, _)| ek == "query-temp") && dk == "query-at"));
+        if !suppressed_by_part_override && !explicit.iter().any(|(ek, _)| ek == &dk) {
             out.push((dk, dv));
         }
     }

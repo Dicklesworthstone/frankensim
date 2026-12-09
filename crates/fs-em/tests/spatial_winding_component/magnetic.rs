@@ -811,3 +811,172 @@ fn the_lane_passes_the_conformance_kit_and_its_entropy_audit() {
         }
     }
 }
+
+#[test]
+fn flux_density_envelopes_and_caloric_capacity_floors_admit_and_refuse() {
+    let card = card(SLOPE);
+    let p = problem(&card);
+    let rest_circuit = circuit(&p, &card);
+    let base_winding = lane(&rest_circuit, &p, &card);
+    let charged_state = charged(&base_winding, &rest_circuit);
+    let charged_circuit = charged_state.circuit();
+    let field = charged_circuit.field().field(&mut || false).unwrap();
+    let mut b0 = Vec::with_capacity(CELLS);
+    let mut volumes = Vec::with_capacity(CELLS);
+    for (cell, &[bx, by, bz]) in field.flux_density_t().iter().enumerate() {
+        b0.push(bx.hypot(by).hypot(bz));
+        volumes.push(charged_circuit.field().problem().cell_volume_m3(cell).unwrap());
+    }
+    let (peak_cell, peak_b0) = b0
+        .iter()
+        .copied()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    assert!(peak_b0 > 0.0, "charged 3D circuit must carry nonzero |B|");
+
+    // 1. Start flux density above a declared envelope refuses at construction.
+    let mut too_low: BTreeMap<usize, f64> = (0..CELLS).map(|c| (c, 15.0)).collect();
+    too_low.insert(peak_cell, peak_b0 * 0.9);
+    invalid(
+        lane(charged_circuit, &p, &card).with_magnetic_envelopes(charged_circuit, too_low),
+        "accepted magnetic field exceeds its flux-density envelope",
+    );
+
+    // 2. Structural refusals: extra cell, missing cell, negative envelope, missing envelopes check.
+    let all_15: BTreeMap<usize, f64> = (0..CELLS).map(|c| (c, 15.0)).collect();
+    let mut missing = all_15.clone();
+    missing.remove(&(CELLS - 1));
+    invalid(
+        lane(charged_circuit, &p, &card).with_magnetic_envelopes(charged_circuit, missing),
+        "one flux-density envelope per magnetic law required",
+    );
+    let mut extra = all_15.clone();
+    extra.insert(CELLS, 15.0);
+    invalid(
+        lane(charged_circuit, &p, &card).with_magnetic_envelopes(charged_circuit, extra),
+        "a flux-density envelope names a cell without a magnetic law",
+    );
+    invalid(
+        lane(charged_circuit, &p, &card).admit_caloric_heat_capacity_floors(&[1.0, 1.0, 0.0]),
+        "caloric heat-capacity check requires declared flux-density envelopes",
+    );
+
+    // 3. Combined caloric + field heat-capacity floor refusal & exact hand bound match.
+    let big_env: BTreeMap<usize, f64> = (0..CELLS).map(|c| (c, 100.0)).collect();
+    let big_winding = lane(charged_circuit, &p, &card)
+        .with_magnetic_envelopes(charged_circuit, big_env)
+        .unwrap();
+    let field_floors = big_winding
+        .minimum_field_heat_capacity_j_per_k()
+        .expect("envelopes attached");
+    assert_eq!(field_floors.len(), 3);
+    let crossed = cells(&p, true);
+    let law = self::law(&card);
+    let mut expected_floors = [0.0; 3];
+    for (cell, &vol) in volumes.iter().enumerate() {
+        let r = receiver(&crossed, cell);
+        expected_floors[r] += law.minimum_heat_capacity_j_k(100.0, vol).unwrap();
+    }
+    assert!(expected_floors[0] < 0.0 && expected_floors[1] < 0.0);
+    close(field_floors[0], expected_floors[0], 1e-12);
+    close(field_floors[1], expected_floors[1], 1e-12);
+    assert_eq!(field_floors[2].to_bits(), 0.0_f64.to_bits());
+    let (need0, need1) = (-field_floors[0], -field_floors[1]);
+    invalid(
+        big_winding.admit_caloric_heat_capacity_floors(&[need0 * 0.999, need1 * 1.01, 0.0]),
+        "caloric plus magnetic field heat capacities must stay positive over the declared envelope",
+    );
+    big_winding
+        .admit_caloric_heat_capacity_floors(&[need0 * 1.001, need1 * 1.001, 0.0])
+        .expect("strictly positive combined heat capacity must admit");
+
+    // 4. End-of-step envelope refusal when stepping lifts |B1| above the declared envelope.
+    let (next_state, _, _) = proposed(&base_winding, &charged_state, &[VOLTS, 302.0, 302.0, START_K])
+        .unwrap();
+    let next_field = next_state.circuit().field().field(&mut || false).unwrap();
+    let peak_b1 = next_field
+        .flux_density_t()
+        .iter()
+        .map(|&[bx, by, bz]| bx.hypot(by).hypot(bz))
+        .fold(0.0_f64, f64::max);
+    assert!(peak_b1 > peak_b0);
+    let mid_env: BTreeMap<usize, f64> = (0..CELLS)
+        .map(|c| (c, 0.5 * (peak_b0 + peak_b1)))
+        .collect();
+    let tight = lane(charged_circuit, &p, &card)
+        .with_magnetic_envelopes(charged_circuit, mid_env)
+        .unwrap();
+    match proposed(&tight, &charged_state, &[VOLTS, 302.0, 302.0, START_K]) {
+        Err(SpatialWindingError::Law {
+            element: SpatialLawElement::Permeability(_),
+            message,
+            ..
+        }) => assert!(message.contains("exceeds declared envelope"), "{message}"),
+        other => panic!("expected 3D end-of-step envelope refusal, got {other:?}"),
+    }
+
+    // 5. Swapped higher-field state refused by propose, stored_energy_j, stored_entropy_j_per_k.
+    let zero_env: BTreeMap<usize, f64> = (0..CELLS).map(|c| (c, 0.0)).collect();
+    let zero_winding = lane(&rest_circuit, &p, &card)
+        .with_magnetic_envelopes(&rest_circuit, zero_env)
+        .unwrap();
+    assert!(matches!(
+        proposed(&zero_winding, &charged_state, &HELD),
+        Err(SpatialWindingError::Law {
+            element: SpatialLawElement::Permeability(_),
+            ..
+        })
+    ));
+    assert!(matches!(
+        zero_winding.stored_energy_j(&charged_state),
+        Err(SpatialWindingError::Law {
+            element: SpatialLawElement::Permeability(_),
+            ..
+        })
+    ));
+    assert!(matches!(
+        zero_winding.stored_entropy_j_per_k(&charged_state),
+        Err(SpatialWindingError::Law {
+            element: SpatialLawElement::Permeability(_),
+            ..
+        })
+    ));
+
+    // 6. Admitted envelope + positive caloric floor passes conformance kit and alters identity_words.
+    let safe_limit = (peak_b1 * 2.0).max(15.0);
+    let safe_env: BTreeMap<usize, f64> = (0..CELLS).map(|c| (c, safe_limit)).collect();
+    let admitted = lane(charged_circuit, &p, &card)
+        .with_magnetic_envelopes(charged_circuit, safe_env.clone())
+        .unwrap();
+    let safe_floors = admitted
+        .minimum_field_heat_capacity_j_per_k()
+        .unwrap()
+        .to_vec();
+    let admitted = admitted
+        .with_caloric_heat_capacity_floors(&[
+            (-safe_floors[0]) + 1.0,
+            (-safe_floors[1]) + 1.0,
+            0.0,
+        ])
+        .unwrap();
+    let receipt = kit(&admitted, &charged_state, &[VOLTS, 302.0, 302.0, START_K]);
+    assert!(receipt.entropy_generated_j_per_k > 0.0);
+
+    let words_of = |w: &SpatialWinding<'_>| {
+        let mut words = Vec::new();
+        w.identity_words(&mut words);
+        words
+    };
+    let bare_words = words_of(&lane(charged_circuit, &p, &card));
+    let env_words = words_of(&admitted);
+    let mut alt_env = safe_env;
+    alt_env.insert(0, safe_limit + 1.0);
+    let alt_words = words_of(
+        &lane(charged_circuit, &p, &card)
+            .with_magnetic_envelopes(charged_circuit, alt_env)
+            .unwrap(),
+    );
+    assert_ne!(bare_words, env_words);
+    assert_ne!(env_words, alt_words);
+}
