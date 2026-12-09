@@ -3859,6 +3859,412 @@ fn thermo_mechanical_revolute_body_heats_from_joint_damper() {
     assert!(lowered.system.ledger().energy_residual_j().abs() <= 1.0e-12);
 }
 
+#[test]
+fn declared_components_cover_modal_bank_and_enthalpy_body() {
+    let reg = LoweringRegistry::with_kernel_defaults();
+    for family in ["string", "plate", "duct", "cavity"] {
+        let key = format!("acoustic_family:{family}");
+        let list = reg
+            .declared_components()
+            .get(&key)
+            .unwrap_or_else(|| panic!("missing `{key}` in declared_components"));
+        assert!(
+            list.iter()
+                .any(|c| c == "fs_system::elements::modal_bank::ModalBank"),
+            "`{key}` must declare ModalBank: {list:?}"
+        );
+    }
+    #[cfg(feature = "conduction-slices")]
+    {
+        let mut reg = LoweringRegistry::with_kernel_defaults();
+        fs_system::lowering::owners::register_owner_defaults(&mut reg);
+        let list = reg
+            .declared_components()
+            .get("group:owners.conduction.bodies")
+            .expect("missing group:owners.conduction.bodies");
+        assert!(
+            list.iter()
+                .any(|c| c == "fs_conduction::component::enthalpy::EnthalpyBody"),
+            "owners.conduction.bodies must declare EnthalpyBody: {list:?}"
+        );
+    }
+}
+
+#[test]
+fn mechanical_glue_and_thermal_tim_interfaces_refuse_third_body_and_bad_dims() {
+    let two_box_draft = |cards: &mut CardStore,
+                         kind_part: DraftPartKind,
+                         physics: &[PhysicsDomain],
+                         iface_kind: DraftInterfaceKind|
+     -> DraftAssembly {
+        let steel = cards.insert_material(steel_card());
+        let mut cat = EntityCatalog::new();
+        let root = cat.declare(EntityDeclaration::assembly("iface_chk")).unwrap();
+        let pa = cat.declare(EntityDeclaration::part(root, "a")).unwrap();
+        let pb = cat.declare(EntityDeclaration::part(root, "b")).unwrap();
+        let sa = cat.declare(EntityDeclaration::surface(pa, "sa")).unwrap();
+        let sb = cat.declare(EntityDeclaration::surface(pb, "sb")).unwrap();
+        let cid = cat
+            .declare(EntityDeclaration::interface(
+                root,
+                "c",
+                InterfacePair::ordered(sa, sb),
+            ))
+            .unwrap();
+        let input = DraftAssemblyInput {
+            name: "iface_chk".to_owned(),
+            root,
+            catalog: cat,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(0.01, 1.0e-3),
+            parts: vec![
+                box_part("a", pa, kind_part, steel, physics),
+                box_part("b", pb, kind_part, steel, physics),
+            ],
+            joints: Vec::new(),
+            gear_meshes: Vec::new(),
+            interfaces: vec![DraftInterfaceDecl {
+                name: "c".to_owned(),
+                entity: cid,
+                feature_a: sa,
+                feature_b: sb,
+                kind: iface_kind,
+            }],
+            sources: Vec::new(),
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        };
+        DraftAssembly::admit(input, &base_scenario("iface_chk")).unwrap()
+    };
+
+    let mech = [PhysicsDomain::Mechanics];
+    let therm = [PhysicsDomain::Thermal];
+    let reg = LoweringRegistry::with_kernel_defaults();
+
+    // 1. viscous-damper refuses third_body and wrong damping_coefficient dims.
+    let mut cards = CardStore::new();
+    let tim = cards.insert_material(tim_paste_card());
+    let mut vd_claims = ClaimSet::new();
+    vd_claims
+        .insert_claim(scalar_claim("damping_coefficient", 5.0, DAMPING, "vd-c"))
+        .unwrap();
+    let vd_ok = cards
+        .insert_interface("viscous-damper", interface_card(vd_claims, "dashpot"))
+        .unwrap();
+    let d_tb = two_box_draft(
+        &mut cards,
+        DraftPartKind::RigidBody,
+        &mech,
+        DraftInterfaceKind::MechanicalContact {
+            law_card: vd_ok,
+            third_body: Some(ThirdBodyDecl {
+                material_card: tim,
+                film_thickness: QtyAny::new(1.0e-4, LENGTH),
+                query_point: Vec::new(),
+            }),
+            state: Vec::new(),
+        },
+    );
+    let err = reg.lower(&d_tb, &cards).err().expect("vd third_body");
+    assert!(
+        matches!(err, LoweringError::Invalid { ref detail, .. } if detail.contains("third-body")),
+        "{err:?}"
+    );
+
+    let mut vd_bad = ClaimSet::new();
+    vd_bad
+        .insert_claim(scalar_claim(
+            "damping_coefficient",
+            5.0,
+            TORSIONAL_DAMPING,
+            "vd-bad",
+        ))
+        .unwrap();
+    let vd_bad_h = cards
+        .insert_interface("viscous-damper", interface_card(vd_bad, "dashpot"))
+        .unwrap();
+    let d_bad = two_box_draft(
+        &mut cards,
+        DraftPartKind::RigidBody,
+        &mech,
+        DraftInterfaceKind::MechanicalContact {
+            law_card: vd_bad_h,
+            third_body: None,
+            state: Vec::new(),
+        },
+    );
+    let err = reg.lower(&d_bad, &cards).err().expect("vd bad dims");
+    assert!(
+        matches!(err, LoweringError::Invalid { ref detail, .. } if detail.contains("must be translational")),
+        "{err:?}"
+    );
+
+    // 2. kelvin-voigt refuses third_body, wrong stiffness dims, and wrong damping dims.
+    let make_kv = |cards: &mut CardStore, k_dims: Dims, c_dims: Dims| {
+        let mut claims = ClaimSet::new();
+        claims
+            .insert_claim(scalar_claim("contact_stiffness", 100.0, k_dims, "kv-k"))
+            .unwrap();
+        claims
+            .insert_claim(scalar_claim("damping_coefficient", 2.0, c_dims, "kv-c"))
+            .unwrap();
+        cards
+            .insert_interface("kelvin-voigt", interface_card(claims, "pad"))
+            .unwrap()
+    };
+    let kv_ok = make_kv(&mut cards, STIFFNESS, DAMPING);
+    let d_kv_tb = two_box_draft(
+        &mut cards,
+        DraftPartKind::RigidBody,
+        &mech,
+        DraftInterfaceKind::MechanicalContact {
+            law_card: kv_ok,
+            third_body: Some(ThirdBodyDecl {
+                material_card: tim,
+                film_thickness: QtyAny::new(1.0e-4, LENGTH),
+                query_point: Vec::new(),
+            }),
+            state: Vec::new(),
+        },
+    );
+    let err = reg.lower(&d_kv_tb, &cards).err().expect("kv third_body");
+    assert!(
+        matches!(err, LoweringError::Invalid { ref detail, .. } if detail.contains("third-body")),
+        "{err:?}"
+    );
+    for (k_d, c_d) in [
+        (TORSIONAL_STIFFNESS, DAMPING),
+        (STIFFNESS, TORSIONAL_DAMPING),
+    ] {
+        let h = make_kv(&mut cards, k_d, c_d);
+        let d = two_box_draft(
+            &mut cards,
+            DraftPartKind::RigidBody,
+            &mech,
+            DraftInterfaceKind::MechanicalContact {
+                law_card: h,
+                third_body: None,
+                state: Vec::new(),
+            },
+        );
+        let err = reg.lower(&d, &cards).err().expect("kv bad dims");
+        assert!(
+            matches!(err, LoweringError::Invalid { ref detail, .. } if detail.contains("must be translational")),
+            "{err:?}"
+        );
+    }
+
+    // 3. elastic-glue refuses wrong bond_stiffness dims.
+    let mut glue_bad = ClaimSet::new();
+    glue_bad
+        .insert_claim(scalar_claim(
+            "bond_stiffness",
+            100.0,
+            TORSIONAL_STIFFNESS,
+            "glue-bad",
+        ))
+        .unwrap();
+    let glue_h = cards
+        .insert_interface("elastic-glue", interface_card(glue_bad, "epoxy"))
+        .unwrap();
+    let d_glue = two_box_draft(
+        &mut cards,
+        DraftPartKind::RigidBody,
+        &mech,
+        DraftInterfaceKind::Glue { law_card: glue_h },
+    );
+    let err = reg.lower(&d_glue, &cards).err().expect("glue bad dims");
+    assert!(
+        matches!(err, LoweringError::Invalid { ref detail, .. } if detail.contains("must be translational")),
+        "{err:?}"
+    );
+
+    // 4. constant third-body TIM validates dims/positivity and avoids g_eff * g_tim overflow.
+    let mut tc_huge = ClaimSet::new();
+    tc_huge
+        .insert_claim(scalar_claim(
+            "thermal_conductance",
+            1.0e200,
+            CONDUCTANCE,
+            "tc-huge",
+        ))
+        .unwrap();
+    let tc_huge_h = cards
+        .insert_interface("thermal-conductance", interface_card(tc_huge, "tim"))
+        .unwrap();
+    let make_tim_mat = |cards: &mut CardStore, val: f64, dims: Dims| {
+        let mut c = ClaimSet::new();
+        c.insert_claim(scalar_claim("thermal_conductivity", val, dims, "k-tim"))
+            .unwrap();
+        cards.insert_material(
+            MaterialCard::assemble(
+                MaterialStateId {
+                    chemistry: "tim-test".to_owned(),
+                    phase: "paste".to_owned(),
+                    process: "synthetic".to_owned(),
+                    revision: 0,
+                },
+                c,
+                Vec::new(),
+            )
+            .unwrap(),
+        )
+    };
+    let tim_bad_dims = make_tim_mat(&mut cards, 4.0, CONDUCTANCE);
+    let tim_zero = make_tim_mat(&mut cards, 0.0, THERMAL_COND);
+    let tim_huge = make_tim_mat(&mut cards, 1.0e200, THERMAL_COND);
+    for bad_mat in [tim_bad_dims, tim_zero] {
+        let d = two_box_draft(
+            &mut cards,
+            DraftPartKind::Solid,
+            &therm,
+            DraftInterfaceKind::ThermalContact {
+                law_card: tc_huge_h,
+                third_body: Some(ThirdBodyDecl {
+                    material_card: bad_mat,
+                    film_thickness: QtyAny::new(1.0, LENGTH),
+                    query_point: Vec::new(),
+                }),
+                state: vec![(ParameterKey::new("contact_area", AREA), QtyAny::new(1.0, AREA))],
+            },
+        );
+        assert!(matches!(
+            reg.lower(&d, &cards),
+            Err(LoweringError::Invalid { .. })
+        ));
+    }
+    let d_bad_area = two_box_draft(
+        &mut cards,
+        DraftPartKind::Solid,
+        &therm,
+        DraftInterfaceKind::ThermalContact {
+            law_card: tc_huge_h,
+            third_body: Some(ThirdBodyDecl {
+                material_card: tim,
+                film_thickness: QtyAny::new(1.0, LENGTH),
+                query_point: Vec::new(),
+            }),
+            state: vec![(
+                ParameterKey::new("contact_area", LENGTH),
+                QtyAny::new(1.0, LENGTH),
+            )],
+        },
+    );
+    assert!(matches!(
+        reg.lower(&d_bad_area, &cards),
+        Err(LoweringError::Invalid { ref detail, .. }) if detail.contains("contact_area")
+    ));
+    let d_huge = two_box_draft(
+        &mut cards,
+        DraftPartKind::Solid,
+        &therm,
+        DraftInterfaceKind::ThermalContact {
+            law_card: tc_huge_h,
+            third_body: Some(ThirdBodyDecl {
+                material_card: tim_huge,
+                film_thickness: QtyAny::new(1.0, LENGTH),
+                query_point: Vec::new(),
+            }),
+            state: vec![(ParameterKey::new("contact_area", AREA), QtyAny::new(1.0, AREA))],
+        },
+    );
+    let lowered = reg
+        .lower(&d_huge, &cards)
+        .expect("extreme series TIM conductance must not overflow to NaN");
+    let g_eff = lowered.receipt.interfaces[0]
+        .parameter_sources
+        .iter()
+        .find(|p| p.parameter == "effective_thermal_conductance")
+        .expect("effective_thermal_conductance provenance")
+        .value;
+    assert_eq!(g_eff, 5.0e199);
+}
+
+#[cfg(feature = "slices")]
+#[test]
+fn mbd_bushing_refuses_third_body_film() {
+    let mut cards = CardStore::new();
+    let steel = cards.insert_material(steel_card());
+    let tim = cards.insert_material(tim_paste_card());
+    let mut claims = ClaimSet::new();
+    for (name, dims) in [
+        ("tx_damping", DAMPING),
+        ("ty_damping", DAMPING),
+        ("tz_damping", DAMPING),
+        ("rx_damping", TORSIONAL_DAMPING),
+        ("ry_damping", TORSIONAL_DAMPING),
+        ("rz_damping", TORSIONAL_DAMPING),
+    ] {
+        claims
+            .insert_claim(scalar_claim(name, 1.0, dims, "bush"))
+            .unwrap();
+    }
+    let bush = cards
+        .insert_interface(
+            fs_system::lowering::owners::VISCOUS_BUSHING_FAMILY,
+            interface_card(claims, "bushing"),
+        )
+        .unwrap();
+    let mut cat = EntityCatalog::new();
+    let root = cat.declare(EntityDeclaration::assembly("bush_tb")).unwrap();
+    let pa = cat.declare(EntityDeclaration::part(root, "a")).unwrap();
+    let pb = cat.declare(EntityDeclaration::part(root, "b")).unwrap();
+    let sa = cat.declare(EntityDeclaration::surface(pa, "sa")).unwrap();
+    let sb = cat.declare(EntityDeclaration::surface(pb, "sb")).unwrap();
+    let cid = cat
+        .declare(EntityDeclaration::interface(
+            root,
+            "b",
+            InterfacePair::ordered(sa, sb),
+        ))
+        .unwrap();
+    let mech = [PhysicsDomain::Mechanics];
+    let input = DraftAssemblyInput {
+        name: "bush_tb".to_owned(),
+        root,
+        catalog: cat,
+        reference_state: Some(ReferenceState::Unloaded),
+        environment: DraftEnvironment::earth_lab_air(),
+        time_plan: fixed_time_plan(0.01, 1.0e-3),
+        parts: vec![
+            box_part("a", pa, DraftPartKind::RigidBody, steel, &mech),
+            box_part("b", pb, DraftPartKind::RigidBody, steel, &mech),
+        ],
+        joints: Vec::new(),
+        gear_meshes: Vec::new(),
+        interfaces: vec![DraftInterfaceDecl {
+            name: "b".to_owned(),
+            entity: cid,
+            feature_a: sa,
+            feature_b: sb,
+            kind: DraftInterfaceKind::MechanicalContact {
+                law_card: bush,
+                third_body: Some(ThirdBodyDecl {
+                    material_card: tim,
+                    film_thickness: QtyAny::new(1.0e-4, LENGTH),
+                    query_point: Vec::new(),
+                }),
+                state: Vec::new(),
+            },
+        }],
+        sources: Vec::new(),
+        controllers: Vec::new(),
+        probes: Vec::new(),
+    };
+    let draft = DraftAssembly::admit(input, &base_scenario("bush_tb")).unwrap();
+    let mut reg = LoweringRegistry::with_kernel_defaults();
+    fs_system::lowering::owners::register_owner_defaults(&mut reg);
+    let err = reg
+        .lower(&draft, &cards)
+        .err()
+        .expect("viscous-bushing must refuse third_body");
+    assert!(
+        matches!(err, LoweringError::Invalid { ref detail, .. } if detail.contains("third-body")),
+        "{err:?}"
+    );
+}
+
 #[cfg(feature = "conduction-slices")]
 fn nonmatching_fe_thermal_pair() -> (DraftAssembly, CardStore, [EntityId; 2]) {
     use fs_conduction::{

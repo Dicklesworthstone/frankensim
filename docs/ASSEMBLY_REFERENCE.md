@@ -122,7 +122,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | Slot key | Group name | Lowered Component(s) |
 | --- | --- | --- |
 | `group:owners.aero.flight-body` | `owners.aero.flight-body` | `fs_mbd::component::RigidBody`, `fs_wing::component::LiftingSurfaceComponent` |
-| `group:owners.conduction.bodies` | `owners.conduction.bodies` | `fs_conduction::component::ConductionBody`, `fs_system::elements::conductance_matrix::ConductanceMatrix` |
+| `group:owners.conduction.bodies` | `owners.conduction.bodies` | `fs_conduction::component::ConductionBody`, `fs_conduction::component::enthalpy::EnthalpyBody`, `fs_system::elements::conductance_matrix::ConductanceMatrix` |
 | `group:owners.loss-routes` | `owners.loss-routes` | _wiring / pure junction (no standalone storage Component)_ |
 | `group:owners.mbd.articulated-tree` | `owners.mbd.articulated-tree` | `fs_mbd::component::articulated::ArticulatedTreeComponent` |
 | `group:owners.mbd.viscous-network` | `owners.mbd.viscous-network` | `fs_mbd::component::network::ViscousNetwork`, `fs_mbd::component::relaxation::RelaxationNetwork` |
@@ -132,10 +132,10 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 
 | Slot key | Family | Lowered Component(s) |
 | --- | --- | --- |
-| `acoustic_family:cavity` | `cavity` | `fs_system::elements::Storage` |
-| `acoustic_family:duct` | `duct` | `fs_system::elements::Mass`, `fs_system::elements::Damper` |
-| `acoustic_family:plate` | `plate` | `fs_system::elements::Mass`, `fs_system::elements::Spring`, `fs_system::elements::Damper` |
-| `acoustic_family:string` | `string` | `fs_system::elements::Mass`, `fs_system::elements::Spring`, `fs_system::elements::Damper` |
+| `acoustic_family:cavity` | `cavity` | `fs_system::elements::Storage`, `fs_system::elements::modal_bank::ModalBank` |
+| `acoustic_family:duct` | `duct` | `fs_system::elements::Mass`, `fs_system::elements::Damper`, `fs_system::elements::modal_bank::ModalBank` |
+| `acoustic_family:plate` | `plate` | `fs_system::elements::Mass`, `fs_system::elements::Spring`, `fs_system::elements::Damper`, `fs_system::elements::modal_bank::ModalBank` |
+| `acoustic_family:string` | `string` | `fs_system::elements::Mass`, `fs_system::elements::Spring`, `fs_system::elements::Damper`, `fs_system::elements::modal_bank::ModalBank` |
 
 ### Kernel Source, Controller & Signal Builtins (`builtins:kernel`)
 

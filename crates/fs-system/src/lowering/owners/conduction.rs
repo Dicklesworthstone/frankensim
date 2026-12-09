@@ -91,6 +91,7 @@ pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringEr
         GROUP,
         &[
             "fs_conduction::component::ConductionBody",
+            "fs_conduction::component::enthalpy::EnthalpyBody",
             "fs_system::elements::conductance_matrix::ConductanceMatrix",
         ],
         select,

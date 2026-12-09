@@ -766,7 +766,15 @@ alongside `HeatCapacity`. Without `mbd-slices`, positive `backlash` or
 `mesh_damping` is refused explicitly rather than silently dropped. Non-claims:
 external-mesh counter-rotating sign convention only (no internal ring gear),
 symmetric centered unloaded deadband, symmetric positive/negative flanks, and
-constant held card stiffness/damping.
+constant held card stiffness/damping. The built-in `viscous-damper`,
+`kelvin-voigt`, and `owners::mbd` bushing (`viscous-bushing`/`relaxation-bushing`)
+interfaces refuse a declared `third_body` film by name (use `shear-film` for a
+third-body fluid); `viscous-damper`, `kelvin-voigt`, and `elastic-glue` validate
+translational stiffness/damping card dimensions; constant third-body TIM
+`thermal-conductance` validates positive finite conductivity/thickness/area
+dimensions and avoids `g_eff * g_tim` overflow/underflow. `try_register_kernel_defaults`
+and `owners::try_register_owners` pre-check and declare `ModalBank` (all four
+acoustic families) and `EnthalpyBody` (`owners.conduction.bodies`).
 
 fs-couple's `rigid_damping_heat` target keeps the hand-built graph as the
 oracle and lowers the same pairing declared as a draft. The lowered network,

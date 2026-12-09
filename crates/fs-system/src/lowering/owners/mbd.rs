@@ -289,6 +289,17 @@ pub(crate) fn lower(
             film(ctx, &mut it, (third_body, state), &mut coefficients)?;
         } else {
             let family = [VISCOUS_BUSHING_FAMILY, RELAXATION_BUSHING_FAMILY][usize::from(memory)];
+            if matches!(
+                &iface.kind,
+                DraftInterfaceKind::MechanicalContact {
+                    third_body: Some(_),
+                    ..
+                }
+            ) {
+                return Err(it.invalid(format!(
+                    "{family} refuses a third-body lubricant film; declare a shear-film interface for a third-body fluid"
+                )));
+            }
             let card = family_entry(ctx.cards, iface, family);
             let card = card.ok_or_else(|| it.invalid(format!("not a {family} interface")))?;
             for (axis, (name, dims)) in DAMPING.into_iter().enumerate() {

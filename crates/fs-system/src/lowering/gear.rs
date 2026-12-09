@@ -782,12 +782,13 @@ pub(super) fn lower_involute_gear_mesh(
                 stiffness_nm_per_rad: k_mesh.value,
                 compression_damping_nms_per_rad: c_mesh,
             };
-            let mesh = BacklashMesh::new(mbd_ratio, 0.0, half_gap_rad, flank, flank).map_err(
-                |err| LoweringError::Invalid {
-                    item: scope.clone(),
-                    detail: err.to_string(),
-                },
-            )?;
+            let mesh =
+                BacklashMesh::new(mbd_ratio, 0.0, half_gap_rad, flank, flank).map_err(|err| {
+                    LoweringError::Invalid {
+                        item: scope.clone(),
+                        detail: err.to_string(),
+                    }
+                })?;
             let name = format!("gear_mesh.{}.backlash", ctx.mesh.name);
             let node =
                 graph.add_with_tangent(&name, None, mesh, BacklashMeshState { twist_rad: 0.0 })?;

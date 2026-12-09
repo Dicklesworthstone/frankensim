@@ -458,6 +458,7 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
     const HEATER: &str = "fs_system::elements::Heater";
     const FLOW_SRC: &str = "fs_system::elements::FlowSource";
     const STORAGE: &str = "fs_system::elements::Storage";
+    const MODAL_BANK: &str = "fs_system::elements::modal_bank::ModalBank";
     const CTRL: &str = "fs_system::elements::sampled_controller::SampledController";
     const LIMITER: &str = "fs_system::elements::signal_limiter::SignalLimiter";
     const LOOKUP: &str = "fs_system::elements::lookup_signal::LookupSignal";
@@ -472,7 +473,7 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
     // subsequent `verify_registered_oracles()` audits.
     for required in [
         MASS, HEAT_CAP, COND, COND_MAT, SPRING, DAMPER, SLIDER, FORCE, HEATER, FLOW_SRC, STORAGE,
-        CTRL, LIMITER, LOOKUP, CTRL_SRC,
+        MODAL_BANK, CTRL, LIMITER, LOOKUP, CTRL_SRC,
     ] {
         registry.oracle_table().require_validated(required)?;
     }
@@ -635,22 +636,22 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
     // 8. AcousticAssembly family entries (Do 5).
     registry.register_acoustic_family_verified(
         "string",
-        &[MASS, SPRING, DAMPER],
+        &[MASS, SPRING, DAMPER, MODAL_BANK],
         lower_acoustic_string_family,
     )?;
     registry.register_acoustic_family_verified(
         "plate",
-        &[MASS, SPRING, DAMPER],
+        &[MASS, SPRING, DAMPER, MODAL_BANK],
         lower_acoustic_plate_family,
     )?;
     registry.register_acoustic_family_verified(
         "duct",
-        &[MASS, DAMPER],
+        &[MASS, DAMPER, MODAL_BANK],
         lower_acoustic_duct_family,
     )?;
     registry.register_acoustic_family_verified(
         "cavity",
-        &[STORAGE],
+        &[STORAGE, MODAL_BANK],
         lower_acoustic_cavity_family,
     )?;
     Ok(())
@@ -1605,13 +1606,23 @@ fn lower_thermal_interface(
         }
         };
         let area = if let Some((key, q)) = area_decl {
-            if live.is_some()
-                && !(key.dims == AREA_DIMS
-                    && q.dims == AREA_DIMS
-                    && q.value.is_finite()
-                    && q.value > 0.0)
+            if !(key.dims == AREA_DIMS
+                && q.dims == AREA_DIMS
+                && q.value.is_finite()
+                && q.value > 0.0)
             {
-                return Err(invalid_area());
+                return Err(if live.is_some() {
+                    invalid_area()
+                } else {
+                    LoweringError::Invalid {
+                        item: scope.clone(),
+                        detail: format!(
+                            "third-body contact_area must be positive finite area [m^2]; got {} \
+                             with dims {:?}",
+                            q.value, q.dims.0
+                        ),
+                    }
+                });
             }
             let field = if key.name == "contact_area" {
                 "state.contact_area"
@@ -1625,25 +1636,51 @@ fn lower_thermal_interface(
         } else {
             1.0
         };
-        let g_tim = k_tim.value * area / tb.film_thickness.value;
+        if k_tim.dims != THERMAL_CONDUCTIVITY_DIMS
+            || tb.film_thickness.dims != LENGTH_DIMS
+            || !(area.is_finite()
+                && area > 0.0
+                && k_tim.value.is_finite()
+                && k_tim.value > 0.0
+                && tb.film_thickness.value.is_finite()
+                && tb.film_thickness.value > 0.0)
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: if live.is_some() {
+                    "live thermal contact requires positive dimensioned third-body conductivity, thickness and contact area".into()
+                } else {
+                    "thermal contact requires positive finite dimensioned third-body thermal_conductivity [W/(m*K)], film_thickness [m], and contact_area [m^2]".into()
+                },
+            });
+        }
+        let raw_g_tim = k_tim.value * area / tb.film_thickness.value;
+        let g_tim = if raw_g_tim.is_finite() && raw_g_tim > 0.0 {
+            raw_g_tim
+        } else {
+            (k_tim.value / tb.film_thickness.value) * area
+        };
+        if !(g_tim.is_finite() && g_tim > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "third-body thermal conductance k_tim * A / t is not positive and finite: {g_tim}"
+                ),
+            });
+        }
         series_conductance = Some(g_tim);
         if live.is_some() {
-            if k_tim.dims != THERMAL_CONDUCTIVITY_DIMS
-                || tb.film_thickness.dims != LENGTH_DIMS
-                || !(area.is_finite()
-                    && area > 0.0
-                    && k_tim.value > 0.0
-                    && tb.film_thickness.value > 0.0)
-            {
-                return Err(LoweringError::Invalid {
-                    item: scope,
-                    detail: "live thermal contact requires positive dimensioned third-body conductivity, thickness and contact area".into(),
-                });
-            }
             let (small, large) = (g_eff.min(g_tim), g_eff.max(g_tim));
             g_eff = small / (1.0 + small / large);
         } else {
-            g_eff = (g_eff * g_tim) / (g_eff + g_tim);
+            let prod = g_eff * g_tim;
+            let sum = g_eff + g_tim;
+            g_eff = if prod.is_finite() && sum.is_finite() && prod > 0.0 {
+                prod / sum
+            } else {
+                let (small, large) = (g_eff.min(g_tim), g_eff.max(g_tim));
+                small / (1.0 + small / large)
+            };
         }
         recorder.record_declared_field(
             "effective_thermal_conductance",
@@ -1688,10 +1725,24 @@ fn lower_viscous_damper_interface(
             detail: "viscous-damper requires an InterfaceSystemCard".to_owned(),
         });
     };
-    let state = match &ctx.interface.kind {
-        DraftInterfaceKind::MechanicalContact { state, .. } => state.as_slice(),
-        _ => &[],
+    let DraftInterfaceKind::MechanicalContact {
+        third_body, state, ..
+    } = &ctx.interface.kind
+    else {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "viscous-damper requires a mechanical-contact interface".to_owned(),
+        });
     };
+    if third_body.is_some() {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "viscous-damper refuses a third-body lubricant film; declare a shear-film \
+                     interface for a third-body fluid"
+                .to_owned(),
+        });
+    }
+    let state = state.as_slice();
     let mut recorder = ProvenanceRecorder::default();
     let (c_sample, _) = recorder.query_interface_property(
         &scope,
@@ -1701,6 +1752,15 @@ fn lower_viscous_damper_interface(
         "damping_coefficient",
         ctx.query_env(),
     )?;
+    if c_sample.dims != DAMPING_DIMS {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "damping_coefficient must be translational [N s/m]; the card states dims {:?}",
+                c_sample.dims.0
+            ),
+        });
+    }
 
     let catalog = &ctx.draft.input().catalog;
     let root = ctx.draft.input().root;
@@ -1963,10 +2023,24 @@ fn lower_kelvin_voigt_interface(
             detail: "kelvin-voigt requires an InterfaceSystemCard".to_owned(),
         });
     };
-    let state = match &ctx.interface.kind {
-        DraftInterfaceKind::MechanicalContact { state, .. } => state.as_slice(),
-        _ => &[],
+    let DraftInterfaceKind::MechanicalContact {
+        third_body, state, ..
+    } = &ctx.interface.kind
+    else {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "kelvin-voigt requires a mechanical-contact interface".to_owned(),
+        });
     };
+    if third_body.is_some() {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "kelvin-voigt refuses a third-body lubricant film; declare a shear-film \
+                     interface for a third-body fluid"
+                .to_owned(),
+        });
+    }
+    let state = state.as_slice();
     let mut recorder = ProvenanceRecorder::default();
     let (k_sample, _) = recorder.query_interface_property(
         &scope,
@@ -1976,6 +2050,15 @@ fn lower_kelvin_voigt_interface(
         "contact_stiffness",
         ctx.query_env(),
     )?;
+    if k_sample.dims != STIFFNESS_DIMS {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "contact_stiffness must be translational [N/m]; the card states dims {:?}",
+                k_sample.dims.0
+            ),
+        });
+    }
     let (c_sample, _) = recorder.query_interface_property(
         &scope,
         entry,
@@ -1984,6 +2067,15 @@ fn lower_kelvin_voigt_interface(
         "damping_coefficient",
         ctx.query_env(),
     )?;
+    if c_sample.dims != DAMPING_DIMS {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "damping_coefficient must be translational [N s/m]; the card states dims {:?}",
+                c_sample.dims.0
+            ),
+        });
+    }
 
     let catalog = &ctx.draft.input().catalog;
     let root = ctx.draft.input().root;
@@ -2622,6 +2714,15 @@ fn lower_elastic_glue_interface(
         "bond_stiffness",
         ctx.query_env(),
     )?;
+    if k_sample.dims != STIFFNESS_DIMS {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "bond_stiffness must be translational [N/m]; the card states dims {:?}",
+                k_sample.dims.0
+            ),
+        });
+    }
 
     let catalog = &ctx.draft.input().catalog;
     let root = ctx.draft.input().root;
