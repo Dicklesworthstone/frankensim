@@ -34,18 +34,32 @@
 #![forbid(unsafe_code)]
 
 use core::fmt;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fs_contact::broad_phase::filter::{
-    BodyFilterState, BodyPairExclude, CanonicalPair, CollisionFilter, SleepState as FilterSleep,
+    BodyFilterState, BodyPairExclude, CanonicalPair, CollisionFilter, PairOverride,
+    SleepState as FilterSleep,
 };
 use fs_contact::broad_phase::sap::{SapBodyInput, SapBroadPhase, SapGeomInput, SapGeomShape};
 use fs_contact::dispatch::{
     DispatchConfig, DispatchError, GeomCollider, NarrowphaseScratch, PosedGeom, collide_geom_pair,
 };
+pub use fs_contact::impedance::{
+    ConstraintIsland, ContactMaterial, ContactPairOverride, FrictionMix, SolverImp, SolverRef,
+};
+use fs_contact::impedance::{
+    DEFAULT_MANIFOLD_DEDUP_TOL_M, DEFAULT_MAX_CONTACTS_PER_PAIR, ImpedanceResult, MIN_COMPLIANCE,
+    ResolvedContactParams, combine_contact_materials, cull_contact_manifold,
+    discover_contact_islands, make_impedance,
+};
 use fs_contact::primal_proximal::{
-    ConeEncoding, ContactDim, EqualityRow, PrimalContact, PrimalSolverConfig, PrimalSolution,
+    ConeEncoding, ContactDim, EqualityRow, FrictionLossRow, PrimalContact, PrimalSolution,
+    PrimalSolverConfig,
+};
+use fs_contact::speculative::{
+    SpeculativeConfig, SpeculativeContact, SpeculativeDistanceMode, SpeculativeGeom,
+    SpeculativeScratch, speculative_advance_pair_into,
 };
 use fs_ga::{Quat, Se3, So3, Twist, Vec3, Wrench};
 use fs_geom::heightfield::HeightFieldChart;
@@ -59,6 +73,7 @@ use fs_mbd::articulated::discrete_metric::{
     DiscreteMetricWorkspace, DiscreteStepReceipt, step_discrete_metric_into,
     step_discrete_metric_primal_into,
 };
+use fs_mbd::articulated::tree_sparse::{TreeSparseFactor, TreeSparseMatrix, crba_into_masked};
 use fs_mbd::articulated::workspace::{
     ArticulatedWorkspace, forward_kinematics_into, inverse_dynamics_into,
 };
@@ -67,9 +82,11 @@ use fs_mbd::sensors::{
     SensorBinding, SensorError, SensorEvalCache, SensorInputs, SensorScene, SensorStage,
     evaluate_stage,
 };
+use fs_query::gjk_epa::ConvexGeom;
 use fs_query::hull::ConvexHull;
 use fs_query::primitives::{ColliderPose, ColliderShape, ContactPoint, ContactQuery};
 use fs_query::sdf::SdfGeometry;
+use fs_query::sdf::octree_sdf::{OctreeSdf, TriangleBvh};
 
 /// Starting dense dual constraint-row capacity (`ensure_constraint_capacity` doubles on demand).
 pub const DEFAULT_INITIAL_CONSTRAINT_ROWS: usize = 256;
@@ -90,6 +107,10 @@ pub enum WorldShape {
     HeightField(Arc<HeightFieldChart>),
     /// Analytic primitive SDF chart.
     PrimitiveSdf(ColliderShape),
+    /// Shared crack-free `C^0` octree signed distance field.
+    OctreeSdf(Arc<OctreeSdf>),
+    /// Shared indexed triangle-mesh BVH (collidable against SDF geometries).
+    TriangleMesh(Arc<TriangleBvh>),
 }
 
 impl WorldShape {
@@ -99,6 +120,35 @@ impl WorldShape {
             Self::Hull(h) => GeomCollider::Hull(h.as_ref()),
             Self::HeightField(hf) => GeomCollider::HeightField(hf.as_ref()),
             Self::PrimitiveSdf(s) => GeomCollider::Sdf(SdfGeometry::Primitive(*s)),
+            Self::OctreeSdf(oct) => GeomCollider::Sdf(SdfGeometry::Octree(oct.as_ref())),
+            Self::TriangleMesh(mesh) => GeomCollider::TriangleMesh(mesh.as_ref()),
+        }
+    }
+
+    fn as_convex_geom(&self) -> Option<ConvexGeom<'_>> {
+        match self {
+            Self::Primitive(s) | Self::PrimitiveSdf(s) => Some(match *s {
+                ColliderShape::Plane => ConvexGeom::Plane,
+                ColliderShape::Sphere { radius } => ConvexGeom::Sphere { radius },
+                ColliderShape::Capsule {
+                    radius,
+                    half_length,
+                } => ConvexGeom::Capsule {
+                    radius,
+                    half_length,
+                },
+                ColliderShape::Ellipsoid { radii } => ConvexGeom::Ellipsoid { radii },
+                ColliderShape::Cylinder {
+                    radius,
+                    half_length,
+                } => ConvexGeom::Cylinder {
+                    radius,
+                    half_length,
+                },
+                ColliderShape::Box { half_extents } => ConvexGeom::Box { half_extents },
+            }),
+            Self::Hull(h) => Some(ConvexGeom::Hull(h.as_ref())),
+            Self::HeightField(_) | Self::OctreeSdf(_) | Self::TriangleMesh(_) => None,
         }
     }
 
@@ -141,7 +191,41 @@ impl WorldShape {
                 SapGeomShape::Bounded {
                     local_center: [0.0, 0.0, cz],
                     local_half_extents: [hx, hy, hz],
-                    bounding_radius: det::sqrt(hx * hx + hy * hy + z_hi.abs().max(z_lo.abs()).powi(2)),
+                    bounding_radius: det::sqrt(
+                        hx * hx + hy * hy + z_hi.abs().max(z_lo.abs()).powi(2),
+                    ),
+                }
+            }
+            Self::OctreeSdf(oct) => {
+                let c = oct.root_center();
+                let h = oct.root_half_extents();
+                let (lo, hi) = oct.root_aabb();
+                let mx = lo[0].abs().max(hi[0].abs());
+                let my = lo[1].abs().max(hi[1].abs());
+                let mz = lo[2].abs().max(hi[2].abs());
+                SapGeomShape::Bounded {
+                    local_center: c,
+                    local_half_extents: h,
+                    bounding_radius: det::sqrt(mx * mx + my * my + mz * mz),
+                }
+            }
+            Self::TriangleMesh(mesh) => {
+                let (lo, hi) = mesh.root_aabb();
+                let mx = lo[0].abs().max(hi[0].abs());
+                let my = lo[1].abs().max(hi[1].abs());
+                let mz = lo[2].abs().max(hi[2].abs());
+                SapGeomShape::Bounded {
+                    local_center: [
+                        0.5 * (lo[0] + hi[0]),
+                        0.5 * (lo[1] + hi[1]),
+                        0.5 * (lo[2] + hi[2]),
+                    ],
+                    local_half_extents: [
+                        0.5 * (hi[0] - lo[0]),
+                        0.5 * (hi[1] - lo[1]),
+                        0.5 * (hi[2] - lo[2]),
+                    ],
+                    bounding_radius: det::sqrt(mx * mx + my * my + mz * mz),
                 }
             }
         }
@@ -167,6 +251,20 @@ impl WorldShape {
                 det::sqrt(r2)
             }
             Self::HeightField(_) => 0.0,
+            Self::OctreeSdf(oct) => {
+                let (lo, hi) = oct.root_aabb();
+                let mx = lo[0].abs().max(hi[0].abs());
+                let my = lo[1].abs().max(hi[1].abs());
+                let mz = lo[2].abs().max(hi[2].abs());
+                det::sqrt(mx * mx + my * my + mz * mz)
+            }
+            Self::TriangleMesh(mesh) => {
+                let (lo, hi) = mesh.root_aabb();
+                let mx = lo[0].abs().max(hi[0].abs());
+                let my = lo[1].abs().max(hi[1].abs());
+                let mz = lo[2].abs().max(hi[2].abs());
+                det::sqrt(mx * mx + my * my + mz * mz)
+            }
         }
     }
 }
@@ -185,12 +283,15 @@ pub struct WorldGeom {
     pub contype: u32,
     /// Collision affinity bitmask (default `1`).
     pub conaffinity: u32,
-    /// Coulomb sliding friction coefficient `mu >= 0` (combined via `max` across a pair).
+    /// Coulomb sliding friction coefficient `mu >= 0` (used when `material` is `None`).
     pub friction_mu: f64,
-    /// Contact dimensionality (`1`, `3`, `4`, or `6`, default `3`).
+    /// Contact dimensionality (`1`, `3`, `4`, or `6`, default `3`; used when `material` is `None`).
     pub condim: ContactDim,
-    /// Per-geom additive margin `[m]`.
+    /// Per-geom additive margin `[m]` (used when `material` is `None`).
     pub margin_m: f64,
+    /// Optional full MuJoCo-class contact surface material (`priority`, `solmix`,
+    /// 5-tuple friction, `solref`, `solimp`, `margin_m`, `gap_m`).
+    pub material: Option<ContactMaterial>,
 }
 
 impl WorldGeom {
@@ -206,6 +307,124 @@ impl WorldGeom {
             friction_mu,
             condim: ContactDim::Slide3,
             margin_m: 0.0,
+            material: None,
+        }
+    }
+
+    /// Attach a full [`ContactMaterial`] overriding `friction_mu`, `condim`, and `margin_m`.
+    #[must_use]
+    pub fn with_material(mut self, material: ContactMaterial) -> Self {
+        self.friction_mu = material.friction[0];
+        self.condim = material.condim;
+        self.margin_m = material.margin_m;
+        self.material = Some(material);
+        self
+    }
+
+    /// Set `(contype, conaffinity)` collision bitmasks.
+    #[must_use]
+    pub const fn with_bitmask(mut self, contype: u32, conaffinity: u32) -> Self {
+        self.contype = contype;
+        self.conaffinity = conaffinity;
+        self
+    }
+
+    /// Set contact dimensionality (`1`, `3`, `4`, or `6`).
+    #[must_use]
+    pub fn with_condim(mut self, condim: ContactDim) -> Self {
+        self.condim = condim;
+        if let Some(ref mut m) = self.material {
+            m.condim = condim;
+        }
+        self
+    }
+
+    /// Set explicit 5-tuple friction `[slide1, slide2, spin, roll1, roll2]`.
+    #[must_use]
+    pub fn with_friction_tuple(mut self, friction: [f64; 5]) -> Self {
+        let mut mat = self
+            .material
+            .unwrap_or_else(|| ContactMaterial::from_sliding_mu(self.friction_mu).with_condim(self.condim).with_margin_m(self.margin_m));
+        mat.friction = friction;
+        self.friction_mu = friction[0];
+        self.material = Some(mat);
+        self
+    }
+
+    /// Set material combination priority (strictly higher priority dominates pair properties).
+    #[must_use]
+    pub fn with_priority(mut self, priority: i32) -> Self {
+        let mut mat = self
+            .material
+            .unwrap_or_else(|| ContactMaterial::from_sliding_mu(self.friction_mu).with_condim(self.condim).with_margin_m(self.margin_m));
+        mat.priority = priority;
+        self.material = Some(mat);
+        self
+    }
+
+    /// Set `solmix` blending weight for equal-priority pairs.
+    #[must_use]
+    pub fn with_solmix(mut self, solmix: f64) -> Self {
+        let mut mat = self
+            .material
+            .unwrap_or_else(|| ContactMaterial::from_sliding_mu(self.friction_mu).with_condim(self.condim).with_margin_m(self.margin_m));
+        mat.solmix = solmix;
+        self.material = Some(mat);
+        self
+    }
+
+    /// Set per-geom detection margin `[m]`.
+    #[must_use]
+    pub fn with_margin_m(mut self, margin_m: f64) -> Self {
+        self.margin_m = margin_m;
+        if let Some(ref mut m) = self.material {
+            m.margin_m = margin_m;
+        }
+        self
+    }
+
+    /// Set non-forcing proximity buffer `gap_m` `[m]` (`includemargin = margin_m - gap_m`).
+    #[must_use]
+    pub fn with_gap_m(mut self, gap_m: f64) -> Self {
+        let mut mat = self
+            .material
+            .unwrap_or_else(|| ContactMaterial::from_sliding_mu(self.friction_mu).with_condim(self.condim).with_margin_m(self.margin_m));
+        mat.gap_m = gap_m;
+        self.material = Some(mat);
+        self
+    }
+
+    /// Set per-geom `solref` spring-damper reference parameters.
+    #[must_use]
+    pub fn with_solref(mut self, solref: SolverRef) -> Self {
+        let mut mat = self
+            .material
+            .unwrap_or_else(|| ContactMaterial::from_sliding_mu(self.friction_mu).with_condim(self.condim).with_margin_m(self.margin_m));
+        mat.solref = solref;
+        self.material = Some(mat);
+        self
+    }
+
+    /// Set per-geom `solimp` depth-dependent impedance parameters.
+    #[must_use]
+    pub fn with_solimp(mut self, solimp: SolverImp) -> Self {
+        let mut mat = self
+            .material
+            .unwrap_or_else(|| ContactMaterial::from_sliding_mu(self.friction_mu).with_condim(self.condim).with_margin_m(self.margin_m));
+        mat.solimp = solimp;
+        self.material = Some(mat);
+        self
+    }
+
+    fn effective_material(&self, cfg: &RoboticsWorldConfig) -> ContactMaterial {
+        if let Some(m) = self.material {
+            m
+        } else {
+            ContactMaterial::from_sliding_mu(self.friction_mu)
+                .with_condim(self.condim)
+                .with_margin_m(self.margin_m)
+                .with_solref(cfg.effective_default_solref())
+                .with_solimp(cfg.effective_default_solimp())
         }
     }
 }
@@ -292,7 +511,8 @@ pub struct RoboticsWorldConfig {
     pub contact_impedance: f64,
     /// Contact time constant `[s]` (default `0.020`, 20 ms).
     pub contact_timeconst_s: f64,
-    /// Normal compliance regularization `R_n > 0` (default `1e-4`).
+    /// Fallback normal compliance regularization `R_n > 0` when mass-scaled
+    /// impedance is disabled or a constraint row has zero effective inertia (default `1e-4`).
     pub normal_compliance: f64,
     /// Normal-to-tangential impedance ratio `impratio > 0` (default `1.0`).
     pub impratio: f64,
@@ -306,7 +526,8 @@ pub struct RoboticsWorldConfig {
     pub margin_min_m: f64,
     /// Maximum speculative contact detection margin `[m]` (default `0.25`).
     pub margin_max_m: f64,
-    /// Enable MuJoCo `refsafe` unilateral anti-rebound clamping (`DualScalarBox` lane).
+    /// Enable MuJoCo `refsafe` anti-stiffness time-constant clamp (`tc >= 2 * dt`)
+    /// and unilateral anti-rebound clamping.
     pub refsafe_enabled: bool,
     /// KKT tolerance (`DualScalarBox` lane).
     pub constraint_tolerance: f64,
@@ -320,6 +541,26 @@ pub struct RoboticsWorldConfig {
     pub sleep_vel_tol: f64,
     /// Consecutive dormant substeps required before a tree sleeps.
     pub sleep_steps_required: u32,
+    /// Compute per-contact mass-scaled compliance `R = ((1 - d) / d) * (J M_eff^{-1} J^T)`
+    /// via MuJoCo `mj_makeImpedance` (default `true`). Ensures consistent contact
+    /// stiffness and equilibrium sag across huge mass ratios (e.g. `0.1 kg` props on `200 kg` robots).
+    pub use_mass_scaled_impedance: bool,
+    /// Optional explicit default `solref` overriding `contact_timeconst_s` (default `None`).
+    pub default_solref: Option<SolverRef>,
+    /// Optional explicit default 5-parameter `solimp` overriding `contact_impedance` (default `None`).
+    pub default_solimp: Option<SolverImp>,
+    /// Equal-priority friction combination rule (`Max` default, or `Geometric`).
+    pub friction_mix: FrictionMix,
+    /// Per-body-pair contact manifold cap after deduplication (`0` = unlimited, default `8`).
+    pub max_contacts_per_pair: usize,
+    /// Near-coincident contact deduplication tolerance `[m]` (default `1e-4`).
+    pub manifold_dedup_tol_m: f64,
+    /// Enable opt-in `Estimate`-authority rotating-link speculative CCD fallback
+    /// (`fs_contact::speculative`) on fast convex pairs missed by discrete narrowphase (default `true`).
+    pub enable_speculative_ccd: bool,
+    /// Wire dry joint bearing `frictionloss` rows from `ArticulatedModel` into both
+    /// solver lanes (default `true`).
+    pub enable_joint_frictionloss: bool,
 }
 
 impl Default for RoboticsWorldConfig {
@@ -344,7 +585,34 @@ impl Default for RoboticsWorldConfig {
             enable_sleep: false,
             sleep_vel_tol: 1.0e-3,
             sleep_steps_required: 20,
+            use_mass_scaled_impedance: true,
+            default_solref: None,
+            default_solimp: None,
+            friction_mix: FrictionMix::Max,
+            max_contacts_per_pair: DEFAULT_MAX_CONTACTS_PER_PAIR,
+            manifold_dedup_tol_m: DEFAULT_MANIFOLD_DEDUP_TOL_M,
+            enable_speculative_ccd: true,
+            enable_joint_frictionloss: true,
         }
+    }
+}
+
+impl RoboticsWorldConfig {
+    fn effective_default_solref(&self) -> SolverRef {
+        self.default_solref.unwrap_or(SolverRef::Standard {
+            timeconst_s: self.contact_timeconst_s,
+            dampratio: 1.0,
+        })
+    }
+
+    fn effective_default_solimp(&self) -> SolverImp {
+        self.default_solimp.unwrap_or_else(|| {
+            if (self.contact_impedance - 0.90).abs() <= 1.0e-12 {
+                SolverImp::default()
+            } else {
+                SolverImp::constant(self.contact_impedance)
+            }
+        })
     }
 }
 
@@ -377,6 +645,69 @@ impl WorldCommand {
     }
 }
 
+/// Stick / slip / separated physical regime of a solved contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContactRegime {
+    /// No compressive contact reaction (`normal_force_n <= 1e-12 N`).
+    Separated,
+    /// Active contact resisting tangential shear inside the friction cone.
+    Sticking,
+    /// Active contact sliding on the friction cone boundary (or frictionless in motion).
+    Slipping,
+}
+
+/// Complete physical readback of one solved contact (normal reaction, 5-tuple
+/// friction forces, post-step normal/slip velocities, dissipation power, regime).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactOutcome {
+    /// First link (`None` = static world fixture).
+    pub link_a: Option<usize>,
+    /// Second link (`None` = static world fixture).
+    pub link_b: Option<usize>,
+    /// First geom index (`None` for externally injected contacts).
+    pub geom_a: Option<usize>,
+    /// Second geom index (`None` for externally injected contacts).
+    pub geom_b: Option<usize>,
+    /// World contact position `[m]`.
+    pub position: [f64; 3],
+    /// Unit normal pointing from `link_a` toward `link_b`.
+    pub normal: [f64; 3],
+    /// First unit tangent.
+    pub tangent1: [f64; 3],
+    /// Second unit tangent (`normal x tangent1`).
+    pub tangent2: [f64; 3],
+    /// Raw geometric signed surface distance `[m]` (`< 0` penetration).
+    pub distance_m: f64,
+    /// Effective contact dimensionality (`1`, `3`, `4`, or `6`).
+    pub condim: ContactDim,
+    /// Effective 5-tuple friction `[slide1, slide2, spin, roll1, roll2]`.
+    pub friction: [f64; 5],
+    /// Solved normal reaction force `[N]` (`>= 0`).
+    pub normal_force_n: f64,
+    /// Solved tangential/spin/roll forces `[f_t1, f_t2, f_spin, f_roll1, f_roll2]`.
+    pub friction_force: [f64; 5],
+    /// Post-step normal relative velocity `(v_b - v_a) . n` `[m/s]`.
+    pub normal_velocity_m_s: f64,
+    /// Post-step tangential slip velocity `[v_t1, v_t2]` `[m/s]`.
+    pub slip_velocity_m_s: [f64; 2],
+    /// Post-step tangential slip speed `hypot(v_t1, v_t2)` `[m/s]`.
+    pub slip_speed_m_s: f64,
+    /// Instantaneous frictional power dissipation `max(0, -f_t . v_t)` `[W]`.
+    pub dissipated_power_w: f64,
+    /// Classified physical stick/slip/separated regime.
+    pub regime: ContactRegime,
+    /// `true` when emitted by rotating-link speculative CCD rather than discrete narrowphase.
+    pub speculative_ccd: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DetectedContactMeta {
+    geom_a: Option<usize>,
+    geom_b: Option<usize>,
+    params: ResolvedContactParams,
+    speculative_ccd: bool,
+}
+
 /// Intermediate snapshot captured by [`RoboticsWorld::prepare_substep`] for split
 /// peer-manifold orchestration (`prepare` → optional `preview` → `finish`).
 #[derive(Clone, Debug)]
@@ -391,10 +722,15 @@ pub struct PreparedSubstep {
     pub detected_contacts: Vec<ExternalContact>,
     /// Number of candidate broadphase body pairs checked at `t`.
     pub broadphase_pairs: usize,
+    /// Number of redundant/excess contacts culled by per-pair manifold reduction.
+    pub contacts_culled: usize,
+    /// Number of contacts predicted via rotating-link speculative CCD.
+    pub speculative_ccd_contacts: usize,
     /// Effective per-tree awake flags at `t` (after waking contact pairs).
     pub tree_awake: Vec<bool>,
     /// Command cloned for preview/finish purity.
     pub command: WorldCommand,
+    detected_meta: Vec<DetectedContactMeta>,
 }
 
 /// Output summary of one completed [`RoboticsWorld`] substep.
@@ -404,6 +740,12 @@ pub struct WorldStepReport {
     pub time_s: f64,
     /// Number of candidate contacts processed (internal + external).
     pub contact_count: usize,
+    /// Number of redundant/excess contacts culled by per-pair manifold reduction.
+    pub contacts_culled: usize,
+    /// Number of contacts emitted via rotating-link speculative CCD.
+    pub speculative_ccd_contacts: usize,
+    /// Number of independent constrained tree islands discovered on this step.
+    pub island_count: usize,
     /// Number of broadphase body pairs checked.
     pub broadphase_pairs: usize,
     /// Number of awake dynamic trees on this step.
@@ -464,18 +806,24 @@ pub struct RoboticsWorld {
     qacc_last: Vec<f64>,
     geoms: Vec<WorldGeom>,
     excluded_link_pairs: BTreeSet<(usize, usize)>,
+    explicit_pairs: BTreeMap<(usize, usize), ContactPairOverride>,
     grasps: Vec<GraspWeld>,
     next_grasp_id: u64,
     tree_awake: Vec<bool>,
     tree_dormant_steps: Vec<u32>,
     broad_phase: SapBroadPhase,
     narrow_scratch: NarrowphaseScratch,
+    spec_scratch: SpeculativeScratch,
     art_ws: ArticulatedWorkspace,
     com_ws: ComFrameWorkspace,
     metric_ws: DiscreteMetricWorkspace,
+    imp_mass: TreeSparseMatrix,
+    imp_factor: TreeSparseFactor,
     sensor_cache: SensorEvalCache,
     narrowphase_error_count: u64,
     last_narrowphase_error: Option<String>,
+    last_contacts: Vec<ContactOutcome>,
+    last_islands: Vec<ConstraintIsland>,
     prepared: Option<PreparedSubstep>,
     prepared_contacts_stale: bool,
 }
@@ -526,10 +874,22 @@ impl RoboticsWorld {
             || config.constraint_tolerance <= 0.0
             || !config.sleep_vel_tol.is_finite()
             || config.sleep_vel_tol < 0.0
+            || !config.manifold_dedup_tol_m.is_finite()
+            || config.manifold_dedup_tol_m < 0.0
         {
             return Err(RoboticsWorldError::Invalid(
                 "invalid contact impedance/compliance configuration",
             ));
+        }
+        if let Some(sr) = config.default_solref
+            && sr.validate().is_err()
+        {
+            return Err(RoboticsWorldError::Invalid("invalid default_solref configuration"));
+        }
+        if let Some(si) = config.default_solimp
+            && si.validate().is_err()
+        {
+            return Err(RoboticsWorldError::Invalid("invalid default_solimp configuration"));
         }
         let init_rows = match config.solver_lane {
             RoboticsSolverLane::PrimalCoupledCones { .. } => 0,
@@ -553,11 +913,14 @@ impl RoboticsWorld {
         let metric_ws =
             DiscreteMetricWorkspace::with_budget(&model, init_rows, byte_budget, enable_dense)
                 .map_err(RoboticsWorldError::DiscreteMetric)?;
+        let imp_mass = TreeSparseMatrix::new(metric_ws.pattern());
+        let imp_factor = TreeSparseFactor::new(metric_ws.pattern());
         let ntree = model.tree_count();
         let art_ws = ArticulatedWorkspace::new(&model);
         let com_ws = ComFrameWorkspace::new(&model);
         let sensor_cache = SensorEvalCache::new(&model);
         let narrow_scratch = NarrowphaseScratch::for_config(&config.dispatch);
+        let spec_scratch = SpeculativeScratch::default();
         Ok(Self {
             model,
             config,
@@ -569,18 +932,24 @@ impl RoboticsWorld {
             qacc_last: vec![0.0; nv],
             geoms: Vec::new(),
             excluded_link_pairs: BTreeSet::new(),
+            explicit_pairs: BTreeMap::new(),
             grasps: Vec::new(),
             next_grasp_id: 1,
             tree_awake: vec![true; ntree],
             tree_dormant_steps: vec![0; ntree],
             broad_phase: SapBroadPhase::default(),
             narrow_scratch,
+            spec_scratch,
             art_ws,
             com_ws,
             metric_ws,
+            imp_mass,
+            imp_factor,
             sensor_cache,
             narrowphase_error_count: 0,
             last_narrowphase_error: None,
+            last_contacts: Vec::new(),
+            last_islands: Vec::new(),
             prepared: None,
             prepared_contacts_stale: false,
         })
@@ -590,6 +959,25 @@ impl RoboticsWorld {
     #[must_use]
     pub fn model(&self) -> &Arc<ArticulatedModel> {
         &self.model
+    }
+
+    /// Borrow the active world configuration.
+    #[must_use]
+    pub const fn config(&self) -> &RoboticsWorldConfig {
+        &self.config
+    }
+
+    /// Detailed per-contact force, slip velocity, power dissipation, and stick/slip
+    /// regime readback from the most recently committed substep.
+    #[must_use]
+    pub fn last_contacts(&self) -> &[ContactOutcome] {
+        &self.last_contacts
+    }
+
+    /// Constrained dynamic-tree islands discovered on the most recently committed substep.
+    #[must_use]
+    pub fn last_islands(&self) -> &[ConstraintIsland] {
+        &self.last_islands
     }
 
     /// Current simulation clock `[s]`.
@@ -670,17 +1058,57 @@ impl RoboticsWorld {
                 "geom margin_m must be finite and >= 0",
             ));
         }
+        if let Some(mat) = geom.material
+            && mat.validate().is_err()
+        {
+            return Err(RoboticsWorldError::Invalid("invalid geom ContactMaterial"));
+        }
         let _ = se3_to_collider_pose(geom.local_pose)?;
         match &geom.shape {
             WorldShape::Primitive(s) | WorldShape::PrimitiveSdf(s) => {
                 s.validate()
                     .map_err(|_| RoboticsWorldError::Invalid("invalid primitive collider shape"))?;
             }
-            WorldShape::Hull(_) | WorldShape::HeightField(_) => {}
+            WorldShape::Hull(_)
+            | WorldShape::HeightField(_)
+            | WorldShape::OctreeSdf(_)
+            | WorldShape::TriangleMesh(_) => {}
         }
         let id = self.geoms.len();
         self.geoms.push(geom);
         Ok(id)
+    }
+
+    /// Register an explicit MuJoCo `<pair>` contact override between `geom_a` and `geom_b`.
+    ///
+    /// Bypasses `contype`/`conaffinity`, `<exclude>`, and parent-child filters for
+    /// this exact geom pair and applies `pair`'s `condim`, 5-tuple friction, `solref`,
+    /// `solimp`, `margin_m`, and `gap_m`.
+    pub fn add_pair_override(
+        &mut self,
+        geom_a: usize,
+        geom_b: usize,
+        pair: ContactPairOverride,
+    ) -> Result<(), RoboticsWorldError> {
+        if geom_a >= self.geoms.len() || geom_b >= self.geoms.len() || geom_a == geom_b {
+            return Err(RoboticsWorldError::Invalid(
+                "pair override geom indices must be distinct and registered",
+            ));
+        }
+        pair.validate()
+            .map_err(|_| RoboticsWorldError::Invalid("invalid ContactPairOverride"))?;
+        let key = if geom_a < geom_b {
+            (geom_a, geom_b)
+        } else {
+            (geom_b, geom_a)
+        };
+        if self.explicit_pairs.contains_key(&key) {
+            return Err(RoboticsWorldError::Invalid(
+                "duplicate explicit ContactPairOverride for geom pair",
+            ));
+        }
+        self.explicit_pairs.insert(key, pair);
+        Ok(())
     }
 
     /// Exclude all collision checks between `link_a` and `link_b`.
@@ -809,7 +1237,7 @@ impl RoboticsWorld {
                 *awake = true;
             }
         }
-        let (detected, broadphase_pairs) = self.detect_contacts_fixpoint(
+        let batch = self.detect_contacts_fixpoint(
             dt_s,
             &link_poses,
             &link_twists,
@@ -822,10 +1250,13 @@ impl RoboticsWorld {
             dt_s,
             link_poses,
             link_twists,
-            detected_contacts: detected,
-            broadphase_pairs,
+            detected_contacts: batch.contacts,
+            broadphase_pairs: batch.broadphase_pairs,
+            contacts_culled: batch.contacts_culled,
+            speculative_ccd_contacts: batch.speculative_ccd_contacts,
             tree_awake: awake_next,
             command: command.clone(),
+            detected_meta: batch.meta,
         });
         Ok(self.prepared.as_ref().expect("just set"))
     }
@@ -839,12 +1270,16 @@ impl RoboticsWorld {
         extra_contacts: &[ExternalContact],
         awake_next: &mut [bool],
         record_np_errors: bool,
-    ) -> Result<(Vec<ExternalContact>, usize), RoboticsWorldError> {
+    ) -> Result<DetectedBatch, RoboticsWorldError> {
         // Build per-body SAP records: body 0 = static world, body (link+1) = articulated link.
         let nlink = self.model.link_count();
         let nb = nlink + 1;
-        let mut geom_world_poses = Vec::with_capacity(self.geoms.len());
-        let mut geom_speed_bounds = Vec::with_capacity(self.geoms.len());
+        let ngeom = self.geoms.len();
+        let mut geom_world_poses = Vec::with_capacity(ngeom);
+        let mut geom_speed_bounds = Vec::with_capacity(ngeom);
+        let mut geom_linear_steps = Vec::with_capacity(ngeom);
+        let mut geom_angular_steps = Vec::with_capacity(ngeom);
+        let mut geom_materials = Vec::with_capacity(ngeom);
         let mut body_geom_lists: Vec<Vec<usize>> = vec![Vec::new(); nb];
         let mut body_sap_geoms: Vec<Vec<SapGeomInput>> = vec![Vec::new(); nb];
 
@@ -856,28 +1291,51 @@ impl RoboticsWorld {
                     .map_err(|_| RoboticsWorldError::Invalid("non-finite geom world pose"))?,
             };
             let cpose = se3_to_collider_pose(world_se3)?;
-            let v_bound = match g.link {
-                None => 0.0,
+            let mat = g.effective_material(&self.config);
+            let (lin_step, ang_step, v_bound) = match g.link {
+                None => ([0.0; 3], [0.0; 3], 0.0),
                 Some(li) => {
                     let tw = link_twists[li];
-                    let lin = det::sqrt(
-                        tw.linear.x * tw.linear.x
-                            + tw.linear.y * tw.linear.y
-                            + tw.linear.z * tw.linear.z,
-                    );
-                    let ang = det::sqrt(
-                        tw.angular.x * tw.angular.x
-                            + tw.angular.y * tw.angular.y
-                            + tw.angular.z * tw.angular.z,
-                    );
                     let p_loc = g.local_pose.translation();
-                    let arm = det::sqrt(p_loc.x * p_loc.x + p_loc.y * p_loc.y + p_loc.z * p_loc.z);
-                    lin + ang * (arm + g.shape.bounding_radius())
+                    // Transport link-frame velocity to geom origin: v_g = v_link + omega x p_loc.
+                    let wxp = Vec3::new(
+                        tw.angular.y * p_loc.z - tw.angular.z * p_loc.y,
+                        tw.angular.z * p_loc.x - tw.angular.x * p_loc.z,
+                        tw.angular.x * p_loc.y - tw.angular.y * p_loc.x,
+                    );
+                    let v_in_link = Vec3::new(
+                        tw.linear.x + wxp.x,
+                        tw.linear.y + wxp.y,
+                        tw.linear.z + wxp.z,
+                    );
+                    let r_link = link_poses[li].rotation();
+                    let v_world = r_link
+                        .rotate(v_in_link)
+                        .map_err(|_| RoboticsWorldError::Invalid("non-finite geom velocity"))?;
+                    let w_world = r_link
+                        .rotate(tw.angular)
+                        .map_err(|_| RoboticsWorldError::Invalid("non-finite geom omega"))?;
+                    let lin_speed = det::sqrt(
+                        v_world.x * v_world.x + v_world.y * v_world.y + v_world.z * v_world.z,
+                    );
+                    let ang_speed = det::sqrt(
+                        w_world.x * w_world.x + w_world.y * w_world.y + w_world.z * w_world.z,
+                    );
+                    (
+                        [v_world.x * dt_s, v_world.y * dt_s, v_world.z * dt_s],
+                        [w_world.x * dt_s, w_world.y * dt_s, w_world.z * dt_s],
+                        lin_speed + ang_speed * g.shape.bounding_radius(),
+                    )
                 }
             };
-            let pad = (self.config.margin_min_m + v_bound * dt_s)
-                .clamp(self.config.margin_min_m, self.config.margin_max_m)
-                + g.margin_m;
+            let disc_pad = (self.config.margin_min_m + v_bound * dt_s)
+                .clamp(self.config.margin_min_m, self.config.margin_max_m);
+            let ccd_pad = if self.config.enable_speculative_ccd {
+                v_bound * dt_s
+            } else {
+                0.0
+            };
+            let pad = disc_pad.max(ccd_pad) + mat.margin_m;
             let bid = g.link.map_or(0, |li| li + 1);
             body_geom_lists[bid].push(gid);
             body_sap_geoms[bid].push(SapGeomInput {
@@ -891,6 +1349,9 @@ impl RoboticsWorld {
             });
             geom_world_poses.push(cpose);
             geom_speed_bounds.push(v_bound);
+            geom_linear_steps.push(lin_step);
+            geom_angular_steps.push(ang_step);
+            geom_materials.push(mat);
         }
 
         propagate_wake_fixpoint_all(&self.model, &[], extra_contacts, &self.grasps, awake_next);
@@ -943,9 +1404,28 @@ impl RoboticsWorld {
             .iter()
             .map(|&(a, b)| BodyPairExclude::new((a + 1) as u32, (b + 1) as u32))
             .collect();
-        let filter = CollisionFilter::new(true, self.config.enable_sleep).with_excludes(&excludes);
+        let sap_explicit_pairs: Vec<PairOverride> = self
+            .explicit_pairs
+            .iter()
+            .enumerate()
+            .map(|(idx, (&(ga, gb), ov))| {
+                let ba = self.geoms[ga].link.map_or(0, |li| (li + 1) as u32);
+                let bb = self.geoms[gb].link.map_or(0, |li| (li + 1) as u32);
+                PairOverride::new(ba, bb, ga as u32, gb as u32, idx as u32)
+                    .with_margin(ov.margin_m)
+            })
+            .collect();
+        let filter = CollisionFilter::try_new(
+            true,
+            self.config.enable_sleep,
+            &excludes,
+            &sap_explicit_pairs,
+        )
+        .map_err(|e| RoboticsWorldError::BroadPhase(e.to_string()))?;
+
         let mut body_pairs: Vec<CanonicalPair> = Vec::new();
         let mut detected = Vec::new();
+        let mut detected_meta = Vec::new();
         let cp_cap = 64
             .max(self.config.dispatch.heightfield_max_contacts)
             .max(self.config.dispatch.sdf.max_contacts_per_pair);
@@ -959,6 +1439,9 @@ impl RoboticsWorld {
             };
             cp_cap
         ];
+        let mut spec_out: Vec<SpeculativeContact> = Vec::with_capacity(4);
+        let mut pair_cps: Vec<ContactPoint> = Vec::new();
+        let mut pair_meta: Vec<DetectedContactMeta> = Vec::new();
 
         // Repeat SAP + narrowphase only when contacts/grasps wake at least one new tree so
         // newly awakened bodies pick up resting static-world and sleeping-neighbor contacts
@@ -969,34 +1452,77 @@ impl RoboticsWorld {
                 .detect_body_pairs(&sap_bodies, &filter, &mut body_pairs)
                 .map_err(|e| RoboticsWorldError::BroadPhase(format!("{e:?}")))?;
             detected.clear();
+            detected_meta.clear();
             let mut pass_np_errors = 0u64;
             let mut pass_last_np_error: Option<String> = None;
+            let mut pass_culled = 0usize;
+            let mut pass_speculative_ccd = 0usize;
 
             for pair in &body_pairs {
                 let b1 = pair.hi as usize;
                 let b2 = pair.lo as usize;
-                for &ga in &body_geom_lists[b1] {
+                let body_pair_dynamic_allowed = if b1 == b2 {
+                    false
+                } else if b1 > 0 && b2 > 0 {
+                    let l1 = b1 - 1;
+                    let l2 = b2 - 1;
+                    let key = if l1 <= l2 { (l1, l2) } else { (l2, l1) };
+                    !self.excluded_link_pairs.contains(&key)
+                        && self.model.links()[l1].parent() != Some(l2)
+                        && self.model.links()[l2].parent() != Some(l1)
+                } else {
+                    true
+                };
+
+                pair_cps.clear();
+                pair_meta.clear();
+
+                for (ia, &ga) in body_geom_lists[b1].iter().enumerate() {
                     let geom_a = &self.geoms[ga];
-                    for &gb in &body_geom_lists[b2] {
+                    let b2_start = if b1 == b2 { ia + 1 } else { 0 };
+                    for &gb in &body_geom_lists[b2][b2_start..] {
                         let geom_b = &self.geoms[gb];
-                        if (geom_a.contype & geom_b.conaffinity) == 0
-                            && (geom_b.contype & geom_a.conaffinity) == 0
-                        {
-                            continue;
+                        let pair_key = if ga <= gb { (ga, gb) } else { (gb, ga) };
+                        let pair_ov = self.explicit_pairs.get(&pair_key);
+                        if pair_ov.is_none() {
+                            if !body_pair_dynamic_allowed {
+                                continue;
+                            }
+                            if (geom_a.contype & geom_b.conaffinity) == 0
+                                && (geom_b.contype & geom_a.conaffinity) == 0
+                            {
+                                continue;
+                            }
                         }
-                        let spec_margin = (self.config.margin_min_m
+
+                        let resolved = combine_contact_materials(
+                            &geom_materials[ga],
+                            &geom_materials[gb],
+                            pair_ov,
+                            self.config.friction_mix,
+                        )
+                        .map_err(|_| {
+                            RoboticsWorldError::Invalid("failed to combine contact materials")
+                        })?;
+
+                        let disc_spec = (self.config.margin_min_m
                             + (geom_speed_bounds[ga] + geom_speed_bounds[gb]) * dt_s)
                             .clamp(self.config.margin_min_m, self.config.margin_max_m);
-                        let query = ContactQuery::new(spec_margin);
+                        let query_margin = if resolved.gap_m > 0.0 {
+                            resolved.margin_m
+                        } else {
+                            disc_spec.max(resolved.margin_m)
+                        };
+                        let query = ContactQuery::new(query_margin);
                         let pa = PosedGeom {
                             collider: geom_a.shape.as_geom_collider(),
                             pose: geom_world_poses[ga],
-                            margin: geom_a.margin_m,
+                            margin: 0.0,
                         };
                         let pb = PosedGeom {
                             collider: geom_b.shape.as_geom_collider(),
                             pose: geom_world_poses[gb],
-                            margin: geom_b.margin_m,
+                            margin: 0.0,
                         };
                         match collide_geom_pair(
                             &pa,
@@ -1008,33 +1534,92 @@ impl RoboticsWorld {
                             &mut cp_buf,
                         ) {
                             Ok(rec) => {
-                                let mu = geom_a.friction_mu.max(geom_b.friction_mu);
-                                let condim = if (geom_a.condim as usize) >= (geom_b.condim as usize)
-                                {
-                                    geom_a.condim
-                                } else {
-                                    geom_b.condim
-                                };
-                                if rec.count > 0 {
+                                let mut emitted_discrete = 0usize;
+                                for cp in &cp_buf[..rec.count] {
+                                    // MuJoCo `gap`: contacts inside `(includemargin, margin]`
+                                    // are proximity-only and emit no active constraint force.
+                                    if resolved.gap_m > 0.0 && cp.distance > resolved.includemargin_m
+                                    {
+                                        continue;
+                                    }
+                                    pair_cps.push(*cp);
+                                    pair_meta.push(DetectedContactMeta {
+                                        geom_a: Some(ga),
+                                        geom_b: Some(gb),
+                                        params: resolved,
+                                        speculative_ccd: false,
+                                    });
+                                    emitted_discrete += 1;
+                                }
+                                if emitted_discrete > 0 {
                                     propagate_wake(
                                         &self.model,
                                         geom_a.link,
                                         geom_b.link,
                                         awake_next,
                                     );
-                                }
-                                for cp in &cp_buf[..rec.count] {
-                                    detected.push(ExternalContact {
-                                        link_a: geom_a.link,
-                                        link_b: geom_b.link,
-                                        position: cp.position,
-                                        normal: cp.normal,
-                                        tangent1: cp.tangent1,
-                                        tangent2: cp.tangent2,
-                                        distance: cp.distance,
-                                        friction_mu: mu,
-                                        condim,
-                                    });
+                                } else if rec.count == 0
+                                    && self.config.enable_speculative_ccd
+                                    && (geom_a.link.is_some() || geom_b.link.is_some())
+                                    && let (Some(ca), Some(cb)) = (
+                                        geom_a.shape.as_convex_geom(),
+                                        geom_b.shape.as_convex_geom(),
+                                    )
+                                    && !(matches!(ca, ConvexGeom::Plane)
+                                        && matches!(cb, ConvexGeom::Plane))
+                                {
+                                    let sg_a = build_speculative_geom(
+                                        ga,
+                                        geom_a,
+                                        ca,
+                                        geom_world_poses[ga],
+                                        geom_linear_steps[ga],
+                                        geom_angular_steps[ga],
+                                        &self.model,
+                                    );
+                                    let sg_b = build_speculative_geom(
+                                        gb,
+                                        geom_b,
+                                        cb,
+                                        geom_world_poses[gb],
+                                        geom_linear_steps[gb],
+                                        geom_angular_steps[gb],
+                                        &self.model,
+                                    );
+                                    let spec_cfg = SpeculativeConfig {
+                                        margin: resolved.includemargin_m.max(0.0),
+                                        speed_threshold_ratio: 0.5,
+                                        condim: resolved.condim as u8,
+                                        distance_mode: SpeculativeDistanceMode::GapAtStart,
+                                        ..SpeculativeConfig::default()
+                                    };
+                                    if let Ok(srec) = speculative_advance_pair_into(
+                                        &sg_a,
+                                        &sg_b,
+                                        &[],
+                                        &excludes,
+                                        &spec_cfg,
+                                        &mut self.spec_scratch,
+                                        &mut spec_out,
+                                    ) && srec.emitted_contacts > 0
+                                    {
+                                        propagate_wake(
+                                            &self.model,
+                                            geom_a.link,
+                                            geom_b.link,
+                                            awake_next,
+                                        );
+                                        pass_speculative_ccd += srec.emitted_contacts;
+                                        for sc in &spec_out[..srec.emitted_contacts] {
+                                            pair_cps.push(sc.to_contact_point());
+                                            pair_meta.push(DetectedContactMeta {
+                                                geom_a: Some(ga),
+                                                geom_b: Some(gb),
+                                                params: resolved,
+                                                speculative_ccd: true,
+                                            });
+                                        }
+                                    }
                                 }
                             }
                             Err(err) => {
@@ -1042,6 +1627,34 @@ impl RoboticsWorld {
                                 pass_last_np_error = Some(err.to_string());
                             }
                         }
+                    }
+                }
+
+                if !pair_cps.is_empty() {
+                    let cull = cull_contact_manifold(
+                        &pair_cps,
+                        self.config.max_contacts_per_pair,
+                        self.config.manifold_dedup_tol_m,
+                    )
+                    .map_err(|_| RoboticsWorldError::Invalid("invalid contact manifold"))?;
+                    pass_culled += cull.culled_count;
+                    let link_a = if b1 == 0 { None } else { Some(b1 - 1) };
+                    let link_b = if b2 == 0 { None } else { Some(b2 - 1) };
+                    for idx in cull.kept_indices {
+                        let cp = pair_cps[idx];
+                        let meta = pair_meta[idx];
+                        detected.push(ExternalContact {
+                            link_a,
+                            link_b,
+                            position: cp.position,
+                            normal: cp.normal,
+                            tangent1: cp.tangent1,
+                            tangent2: cp.tangent2,
+                            distance: cp.distance,
+                            friction_mu: meta.params.friction[0],
+                            condim: meta.params.condim,
+                        });
+                        detected_meta.push(meta);
                     }
                 }
             }
@@ -1060,7 +1673,13 @@ impl RoboticsWorld {
                     self.narrowphase_error_count += pass_np_errors;
                     self.last_narrowphase_error = pass_last_np_error;
                 }
-                return Ok((detected, body_pairs.len()));
+                return Ok(DetectedBatch {
+                    contacts: detected,
+                    meta: detected_meta,
+                    broadphase_pairs: body_pairs.len(),
+                    contacts_culled: pass_culled,
+                    speculative_ccd_contacts: pass_speculative_ccd,
+                });
             }
             for (li, body) in sap_bodies.iter_mut().skip(1).enumerate() {
                 if self.model.tree_id(li).is_none_or(|tid| awake_next[tid]) {
@@ -1084,7 +1703,7 @@ impl RoboticsWorld {
         // Never leak a speculative preview's dual warmstart into the committed finish_substep,
         // even when `solve_prepared` fails mid-step.
         self.metric_ws.reset_constraint_warmstart();
-        let (qn, vn, rep, _) = res?;
+        let (qn, vn, rep, _, _, _) = res?;
         Ok((qn, vn, rep))
     }
 
@@ -1098,20 +1717,22 @@ impl RoboticsWorld {
             .prepared
             .take()
             .ok_or(RoboticsWorldError::NoPreparedSubstep)?;
-        let (qn, vn, rep, mut awake_after) = match self.solve_prepared(&prep, extra_contacts, true)
-        {
-            Ok(res) => res,
-            Err(err) => {
-                self.prepared = Some(prep);
-                return Err(err);
-            }
-        };
+        let (qn, vn, rep, mut awake_after, outcomes, islands) =
+            match self.solve_prepared(&prep, extra_contacts, true) {
+                Ok(res) => res,
+                Err(err) => {
+                    self.prepared = Some(prep);
+                    return Err(err);
+                }
+            };
         self.prepared_contacts_stale = false;
         self.qpos_next.copy_from_slice(&qn);
         self.qvel_next.copy_from_slice(&vn);
         self.qpos.copy_from_slice(&qn);
         self.qvel.copy_from_slice(&vn);
         self.qacc_last.copy_from_slice(self.metric_ws.qacc());
+        self.last_contacts = outcomes;
+        self.last_islands = islands;
         if awake_after.iter().any(|&a| !a) {
             for (li, link) in self.model.links().iter().enumerate() {
                 if self.model.tree_id(li).is_some_and(|tid| !awake_after[tid])
@@ -1237,7 +1858,17 @@ impl RoboticsWorld {
         prep: &PreparedSubstep,
         extra_contacts: &[ExternalContact],
         record_np_errors: bool,
-    ) -> Result<(Vec<f64>, Vec<f64>, WorldStepReport, Vec<bool>), RoboticsWorldError> {
+    ) -> Result<
+        (
+            Vec<f64>,
+            Vec<f64>,
+            WorldStepReport,
+            Vec<bool>,
+            Vec<ContactOutcome>,
+            Vec<ConstraintIsland>,
+        ),
+        RoboticsWorldError,
+    > {
         let h = prep.dt_s;
         let nv = self.model.dof_count();
         let nlink = self.model.link_count();
@@ -1259,22 +1890,41 @@ impl RoboticsWorld {
             &self.grasps,
             &mut tree_awake,
         );
-        let redetected =
-            if self.config.enable_sleep && (self.prepared_contacts_stale || tree_awake != prep.tree_awake) {
-                Some(self.detect_contacts_fixpoint(
-                    h,
-                    &prep.link_poses,
-                    &prep.link_twists,
-                    extra_contacts,
-                    &mut tree_awake,
-                    record_np_errors,
-                )?)
-            } else {
-                None
-            };
-        let (detected_contacts, broadphase_pairs): (&[ExternalContact], usize) = match &redetected {
-            Some((contacts, pairs)) => (contacts.as_slice(), *pairs),
-            None => (prep.detected_contacts.as_slice(), prep.broadphase_pairs),
+        let redetected = if self.config.enable_sleep
+            && (self.prepared_contacts_stale || tree_awake != prep.tree_awake)
+        {
+            Some(self.detect_contacts_fixpoint(
+                h,
+                &prep.link_poses,
+                &prep.link_twists,
+                extra_contacts,
+                &mut tree_awake,
+                record_np_errors,
+            )?)
+        } else {
+            None
+        };
+        let (
+            detected_contacts,
+            detected_meta,
+            broadphase_pairs,
+            contacts_culled,
+            speculative_ccd_contacts,
+        ): (&[ExternalContact], &[DetectedContactMeta], usize, usize, usize) = match &redetected {
+            Some(b) => (
+                b.contacts.as_slice(),
+                b.meta.as_slice(),
+                b.broadphase_pairs,
+                b.contacts_culled,
+                b.speculative_ccd_contacts,
+            ),
+            None => (
+                prep.detected_contacts.as_slice(),
+                prep.detected_meta.as_slice(),
+                prep.broadphase_pairs,
+                prep.contacts_culled,
+                prep.speculative_ccd_contacts,
+            ),
         };
 
         // RNEA bias (gravity + Coriolis + centrifugal).
@@ -1298,16 +1948,19 @@ impl RoboticsWorld {
         let mut p_stiff = vec![0.0; nv];
         let mut p_disp = vec![0.0; nv];
         let mut p_damp = vec![0.0; nv];
+        let mut dof_awake = vec![true; nv];
         for (li, link) in self.model.links().iter().enumerate() {
             let Some(va) = self.model.dof_index(li) else {
                 continue;
             };
+            let is_awake = self.model.tree_id(li).is_none_or(|tid| tree_awake[tid]);
             let dp = link.joint().dynamics();
             let k = dp.stiffness();
             let b = dp.damping();
             for col in 0..link.joint().dof_count() {
                 p_damp[va + col] = b;
                 p_stiff[va + col] = k;
+                dof_awake[va + col] = is_awake;
             }
             if k != 0.0
                 && let Some(qa) = self.model.qpos_adr(li)
@@ -1344,12 +1997,91 @@ impl RoboticsWorld {
         com_vel_into(&self.model, base, &self.qvel, &mut self.com_ws)
             .map_err(RoboticsWorldError::ComFrame)?;
 
-        let d_imp = self.config.contact_impedance;
-        let tc = self.config.contact_timeconst_s;
-        let k_c = 1.0 / (d_imp * d_imp * tc * tc);
-        let b_c = 2.0 / (d_imp * tc);
+        let awake_slice = tree_awake.iter().any(|&a| !a).then_some(tree_awake.as_slice());
+        let awake_trees = tree_awake.iter().filter(|&&a| a).count();
+
+        // Pre-factor M_eff = M(q) + h D + h^2 K once per step in O(nv_awake) for exact
+        // MuJoCo mass-scaled `diagApprox = J M_eff^{-1} J^T`.
+        let has_mass_factor = if self.config.use_mass_scaled_impedance && nv > 0 {
+            crba_into_masked(
+                &self.model,
+                &self.qpos,
+                awake_slice,
+                &mut self.art_ws,
+                &mut self.imp_mass,
+            )
+            .map_err(RoboticsWorldError::Articulated)?;
+            let pattern = self.metric_ws.pattern();
+            let row_adr = pattern.row_adr();
+            let row_nnz = pattern.row_nnz();
+            let vals = self.imp_mass.values_mut();
+            let include_k = self.config.integrator.includes_stiffness_metric();
+            for d in 0..nv {
+                if dof_awake[d] {
+                    let diag_idx = row_adr[d] + row_nnz[d] - 1;
+                    let damp_d = (p_damp[d] + prep.command.act_damping[d]).max(0.0);
+                    let stiff_d = if include_k {
+                        (p_stiff[d] + prep.command.act_stiffness[d]).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    vals[diag_idx] += h * damp_d + (h * h) * stiff_d;
+                }
+            }
+            self.imp_factor
+                .factor_into_masked(&self.imp_mass, &dof_awake)
+                .map_err(RoboticsWorldError::Articulated)?;
+            true
+        } else {
+            false
+        };
+        let mut diag_buf = vec![0.0_f64; nv];
+
+        let default_solref = self.config.effective_default_solref();
+        let default_solimp = self.config.effective_default_solimp();
         let total_contacts = detected_contacts.len() + extra_contacts.len();
-        let all_contacts = detected_contacts.iter().chain(extra_contacts.iter());
+
+        // Build unified contact input list pairing detected metadata + synthesized external metadata.
+        let mut unified_contacts: Vec<(ExternalContact, DetectedContactMeta)> =
+            Vec::with_capacity(total_contacts);
+        for (&c, &m) in detected_contacts.iter().zip(detected_meta.iter()) {
+            unified_contacts.push((c, m));
+        }
+        for &c in extra_contacts {
+            let mu = c.friction_mu;
+            unified_contacts.push((
+                c,
+                DetectedContactMeta {
+                    geom_a: None,
+                    geom_b: None,
+                    params: ResolvedContactParams {
+                        condim: c.condim,
+                        friction: [mu, mu, 0.005 * mu, 1.0e-4 * mu, 1.0e-4 * mu],
+                        solref: default_solref,
+                        solimp: default_solimp,
+                        margin_m: 0.0,
+                        gap_m: 0.0,
+                        includemargin_m: 0.0,
+                        from_explicit_pair: false,
+                    },
+                    speculative_ccd: false,
+                },
+            ));
+        }
+
+        // Discover independent constrained dynamic-tree islands (contacts + grasps).
+        let mut island_edges: Vec<(Option<usize>, Option<usize>)> =
+            Vec::with_capacity(total_contacts + self.grasps.len());
+        for (c, _) in &unified_contacts {
+            let ta = c.link_a.and_then(|l| self.model.tree_id(l));
+            let tb = c.link_b.and_then(|l| self.model.tree_id(l));
+            island_edges.push((ta, tb));
+        }
+        for g in &self.grasps {
+            island_edges.push((self.model.tree_id(g.link_a), self.model.tree_id(g.link_b)));
+        }
+        let islands = discover_contact_islands(self.model.tree_count(), &island_edges)
+            .map_err(|_| RoboticsWorldError::Invalid("failed to build contact islands"))?;
 
         let mut ja_ang = vec![[0.0; 3]; nv];
         let mut ja_lin = vec![[0.0; 3]; nv];
@@ -1359,105 +2091,151 @@ impl RoboticsWorld {
         let mut qn = vec![0.0; self.qpos.len()];
         let mut vn = vec![0.0; nv];
 
-        let awake_slice = tree_awake.iter().any(|&a| !a).then_some(tree_awake.as_slice());
-        let awake_trees = tree_awake.iter().filter(|&&a| a).count();
+        // Pre-assemble contact Jacobians and MuJoCo impedances once for both lanes & readback.
+        struct PreparedContactRow {
+            contact: ExternalContact,
+            meta: DetectedContactMeta,
+            dim: ContactDim,
+            jac: Vec<f64>,
+            imp: ImpedanceResult,
+            aref: [f64; 6],
+        }
+        let mut prepared_contacts: Vec<PreparedContactRow> = Vec::with_capacity(total_contacts);
+        for &(c, meta) in &unified_contacts {
+            if !c.friction_mu.is_finite() || c.friction_mu < 0.0 || !c.distance.is_finite() {
+                return Err(RoboticsWorldError::Invalid(
+                    "contact friction_mu must be finite >= 0 and distance must be finite",
+                ));
+            }
+            let pt = Vec3::new(c.position[0], c.position[1], c.position[2]);
+            if let Some(la) = c.link_a {
+                com_point_jacobian_world_into(&self.com_ws, la, pt, &mut ja_ang, &mut ja_lin)
+                    .map_err(RoboticsWorldError::ComFrame)?;
+            } else {
+                ja_ang.fill([0.0; 3]);
+                ja_lin.fill([0.0; 3]);
+            }
+            if let Some(lb) = c.link_b {
+                com_point_jacobian_world_into(&self.com_ws, lb, pt, &mut jb_ang, &mut jb_lin)
+                    .map_err(RoboticsWorldError::ComFrame)?;
+            } else {
+                jb_ang.fill([0.0; 3]);
+                jb_lin.fill([0.0; 3]);
+            }
+            let dim = if meta.params.friction[0] <= 0.0 {
+                ContactDim::Normal1
+            } else {
+                meta.params.condim
+            };
+            let d_usize = dim as usize;
+            let jac = build_contact_jacobian(
+                nv,
+                d_usize,
+                &c,
+                &ja_ang,
+                &ja_lin,
+                &jb_ang,
+                &jb_lin,
+            );
+            let mut vn_rel = 0.0;
+            for col in 0..nv {
+                vn_rel += jac[col] * self.qvel[col];
+            }
+            let eff_dist = if meta.speculative_ccd {
+                c.distance.max(0.0)
+            } else {
+                c.distance - meta.params.includemargin_m
+            };
+            let imp = eval_row_impedance(
+                meta.params.solref,
+                meta.params.solimp,
+                eff_dist,
+                vn_rel,
+                h,
+                &jac[..nv],
+                has_mass_factor.then_some(&self.imp_factor),
+                &dof_awake,
+                &mut diag_buf,
+                self.config.refsafe_enabled,
+                self.config.normal_compliance,
+            )?;
+            let mut aref = [0.0_f64; 6];
+            aref[0] = imp.aref_normal;
+            for r in 1..d_usize {
+                let mut vt = 0.0;
+                for col in 0..nv {
+                    vt += jac[r * nv + col] * self.qvel[col];
+                }
+                aref[r] = imp.aref_tangent(vt);
+            }
+            prepared_contacts.push(PreparedContactRow {
+                contact: c,
+                meta,
+                dim,
+                jac,
+                imp,
+                aref,
+            });
+        }
 
-        let (metric_receipt, primal_solution) = match self.config.solver_lane {
+        let (metric_receipt, primal_solution, contact_outcomes) = match self.config.solver_lane {
             RoboticsSolverLane::PrimalCoupledCones { encoding, solver } => {
-                let mut primal_contacts = Vec::with_capacity(total_contacts);
-                for c in all_contacts {
-                    if !c.friction_mu.is_finite() || c.friction_mu < 0.0 || !c.distance.is_finite()
-                    {
-                        return Err(RoboticsWorldError::Invalid(
-                            "contact friction_mu must be finite >= 0 and distance must be finite",
-                        ));
-                    }
-                    let pt = Vec3::new(c.position[0], c.position[1], c.position[2]);
-                    if let Some(la) = c.link_a {
-                        com_point_jacobian_world_into(&self.com_ws, la, pt, &mut ja_ang, &mut ja_lin)
-                            .map_err(RoboticsWorldError::ComFrame)?;
-                    } else {
-                        ja_ang.fill([0.0; 3]);
-                        ja_lin.fill([0.0; 3]);
-                    }
-                    if let Some(lb) = c.link_b {
-                        com_point_jacobian_world_into(&self.com_ws, lb, pt, &mut jb_ang, &mut jb_lin)
-                            .map_err(RoboticsWorldError::ComFrame)?;
-                    } else {
-                        jb_ang.fill([0.0; 3]);
-                        jb_lin.fill([0.0; 3]);
-                    }
-                    // Normal points a -> b, so separating velocity is (v_b - v_a) . n.
-                    let dim = if c.friction_mu <= 0.0 {
-                        ContactDim::Normal1
-                    } else {
-                        c.condim
-                    };
-                    let d_usize = dim as usize;
-                    let mut jac = vec![0.0; d_usize * nv];
-                    let axes = [c.normal, c.tangent1, c.tangent2];
-                    for r in 0..d_usize.min(3) {
-                        let ax = axes[r];
-                        for col in 0..nv {
-                            let dv = [
-                                jb_lin[col][0] - ja_lin[col][0],
-                                jb_lin[col][1] - ja_lin[col][1],
-                                jb_lin[col][2] - ja_lin[col][2],
-                            ];
-                            jac[r * nv + col] = dv[0] * ax[0] + dv[1] * ax[1] + dv[2] * ax[2];
+                let mut primal_contacts = Vec::with_capacity(prepared_contacts.len());
+                for pc in &prepared_contacts {
+                    let mut fric = pc.meta.params.friction;
+                    if pc.dim != ContactDim::Normal1 {
+                        for f in fric.iter_mut().take(pc.dim.friction_dim()) {
+                            *f = (*f).max(1.0e-9);
                         }
                     }
-                    if d_usize >= 4 {
-                        for col in 0..nv {
-                            let dw = [
-                                jb_ang[col][0] - ja_ang[col][0],
-                                jb_ang[col][1] - ja_ang[col][1],
-                                jb_ang[col][2] - ja_ang[col][2],
-                            ];
-                            jac[3 * nv + col] =
-                                dw[0] * c.normal[0] + dw[1] * c.normal[1] + dw[2] * c.normal[2];
+                    primal_contacts.push(PrimalContact {
+                        dim: pc.dim,
+                        encoding,
+                        friction: fric,
+                        normal_compliance: pc.imp.compliance_r,
+                        impratio: self.config.impratio,
+                        jacobian: pc.jac.clone(),
+                        aref: pc.aref,
+                    });
+                }
+
+                // Dry joint bearing `frictionloss` rows for awake trees.
+                let mut friction_loss_rows: Vec<FrictionLossRow> = Vec::new();
+                if self.config.enable_joint_frictionloss {
+                    for (li, link) in self.model.links().iter().enumerate() {
+                        if self.model.tree_id(li).is_some_and(|tid| !tree_awake[tid]) {
+                            continue;
                         }
-                    }
-                    if d_usize == 6 {
-                        for (r, ax) in [(4, c.tangent1), (5, c.tangent2)] {
-                            for col in 0..nv {
-                                let dw = [
-                                    jb_ang[col][0] - ja_ang[col][0],
-                                    jb_ang[col][1] - ja_ang[col][1],
-                                    jb_ang[col][2] - ja_ang[col][2],
-                                ];
-                                jac[r * nv + col] = dw[0] * ax[0] + dw[1] * ax[1] + dw[2] * ax[2];
+                        let floss = link.joint().dynamics().frictionloss();
+                        if floss > 0.0
+                            && let Some(va) = self.model.dof_index(li)
+                        {
+                            for col in 0..link.joint().dof_count() {
+                                let d = va + col;
+                                let mut jrow = vec![0.0; nv];
+                                jrow[d] = 1.0;
+                                let imp = eval_row_impedance(
+                                    default_solref,
+                                    default_solimp,
+                                    0.0,
+                                    self.qvel[d],
+                                    h,
+                                    &jrow,
+                                    has_mass_factor.then_some(&self.imp_factor),
+                                    &dof_awake,
+                                    &mut diag_buf,
+                                    self.config.refsafe_enabled,
+                                    self.config.normal_compliance,
+                                )?;
+                                friction_loss_rows.push(FrictionLossRow {
+                                    jacobian: jrow,
+                                    aref: imp.aref_tangent(self.qvel[d]),
+                                    compliance: imp.compliance_r,
+                                    limit: floss,
+                                });
                             }
                         }
                     }
-                    let mut aref = [0.0_f64; 6];
-                    let mut vn_rel = 0.0;
-                    for col in 0..nv {
-                        vn_rel += jac[col] * self.qvel[col];
-                    }
-                    aref[0] = if c.distance > 0.0 {
-                        // Speculative contact: forbid closing faster than gap / h.
-                        (-c.distance / h - vn_rel) / h
-                    } else {
-                        -b_c * vn_rel - k_c * d_imp * c.distance
-                    };
-                    for r in 1..d_usize {
-                        let mut vt = 0.0;
-                        for col in 0..nv {
-                            vt += jac[r * nv + col] * self.qvel[col];
-                        }
-                        aref[r] = -b_c * vt;
-                    }
-                    let mu_s = c.friction_mu.max(1.0e-9);
-                    primal_contacts.push(PrimalContact {
-                        dim,
-                        encoding,
-                        friction: [mu_s, mu_s, 0.005 * mu_s, 1.0e-4 * mu_s, 1.0e-4 * mu_s],
-                        normal_compliance: self.config.normal_compliance,
-                        impratio: self.config.impratio,
-                        jacobian: jac,
-                        aref,
-                    });
                 }
 
                 // Bilateral 6-DoF grasp welds as soft equality rows.
@@ -1482,9 +2260,22 @@ impl RoboticsWorld {
                             jrow[col] = v;
                             vel += v * self.qvel[col];
                         }
+                        let imp = eval_row_impedance(
+                            default_solref,
+                            default_solimp,
+                            -perr[axis].abs(),
+                            vel,
+                            h,
+                            &jrow,
+                            None,
+                            &dof_awake,
+                            &mut diag_buf,
+                            self.config.refsafe_enabled,
+                            g.compliance,
+                        )?;
                         eq_rows.push(EqualityRow {
                             jacobian: jrow,
-                            aref: -b_c * vel - k_c * d_imp * perr[axis],
+                            aref: -imp.damping_b * vel - imp.stiffness_k * imp.impedance_d * perr[axis],
                             compliance: g.compliance,
                         });
                     }
@@ -1514,9 +2305,22 @@ impl RoboticsWorld {
                             jrow[col] = v;
                             vel += v * self.qvel[col];
                         }
+                        let imp = eval_row_impedance(
+                            default_solref,
+                            default_solimp,
+                            -rerr[axis].abs(),
+                            vel,
+                            h,
+                            &jrow,
+                            None,
+                            &dof_awake,
+                            &mut diag_buf,
+                            self.config.refsafe_enabled,
+                            g.compliance,
+                        )?;
                         eq_rows.push(EqualityRow {
                             jacobian: jrow,
-                            aref: -b_c * vel - k_c * d_imp * rerr[axis],
+                            aref: -imp.damping_b * vel - imp.stiffness_k * imp.impedance_d * rerr[axis],
                             compliance: g.compliance,
                         });
                     }
@@ -1544,11 +2348,19 @@ impl RoboticsWorld {
                     if d_lo < lim_margin {
                         let mut jrow = vec![0.0; nv];
                         jrow[va] = 1.0;
-                        let aref0 = if d_lo > 0.0 {
-                            (-d_lo / h - v) / h
-                        } else {
-                            -b_c * v - k_c * d_imp * d_lo
-                        };
+                        let imp = eval_row_impedance(
+                            default_solref,
+                            default_solimp,
+                            d_lo,
+                            v,
+                            h,
+                            &jrow,
+                            None,
+                            &dof_awake,
+                            &mut diag_buf,
+                            self.config.refsafe_enabled,
+                            self.config.limit_compliance,
+                        )?;
                         primal_contacts.push(PrimalContact {
                             dim: ContactDim::Normal1,
                             encoding,
@@ -1556,7 +2368,7 @@ impl RoboticsWorld {
                             normal_compliance: self.config.limit_compliance,
                             impratio: 1.0,
                             jacobian: jrow,
-                            aref: [aref0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                            aref: [imp.aref_normal, 0.0, 0.0, 0.0, 0.0, 0.0],
                         });
                     }
                     let d_hi = limits.upper() - q;
@@ -1564,11 +2376,19 @@ impl RoboticsWorld {
                         let mut jrow = vec![0.0; nv];
                         jrow[va] = -1.0;
                         let vn_lim = -v;
-                        let aref0 = if d_hi > 0.0 {
-                            (-d_hi / h - vn_lim) / h
-                        } else {
-                            -b_c * vn_lim - k_c * d_imp * d_hi
-                        };
+                        let imp = eval_row_impedance(
+                            default_solref,
+                            default_solimp,
+                            d_hi,
+                            vn_lim,
+                            h,
+                            &jrow,
+                            None,
+                            &dof_awake,
+                            &mut diag_buf,
+                            self.config.refsafe_enabled,
+                            self.config.limit_compliance,
+                        )?;
                         primal_contacts.push(PrimalContact {
                             dim: ContactDim::Normal1,
                             encoding,
@@ -1576,7 +2396,7 @@ impl RoboticsWorld {
                             normal_compliance: self.config.limit_compliance,
                             impratio: 1.0,
                             jacobian: jrow,
-                            aref: [aref0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                            aref: [imp.aref_normal, 0.0, 0.0, 0.0, 0.0, 0.0],
                         });
                     }
                 }
@@ -1606,7 +2426,7 @@ impl RoboticsWorld {
                     &self.qvel,
                     &inputs,
                     &eq_rows,
-                    &[],
+                    &friction_loss_rows,
                     &primal_contacts,
                     solver,
                     None,
@@ -1616,7 +2436,26 @@ impl RoboticsWorld {
                     &mut vn,
                 )
                 .map_err(RoboticsWorldError::DiscreteMetric)?;
-                (rec, Some(sol))
+
+                let mut outcomes = Vec::with_capacity(prepared_contacts.len());
+                for (ci, pc) in prepared_contacts.iter().enumerate() {
+                    let cf = sol.contact_forces.get(ci).copied().unwrap_or([0.0; 6]);
+                    let normal_force_n = cf[0].max(0.0);
+                    let friction_force = [cf[1], cf[2], cf[3], cf[4], cf[5]];
+                    outcomes.push(build_contact_outcome(
+                        &pc.contact,
+                        &pc.meta,
+                        pc.dim,
+                        &pc.jac,
+                        nv,
+                        &vn,
+                        normal_force_n,
+                        friction_force,
+                        normal_force_n,
+                        false,
+                    ));
+                }
+                (rec, Some(sol), outcomes)
             }
             RoboticsSolverLane::DualScalarBox => {
                 if !self.grasps.is_empty() {
@@ -1631,64 +2470,47 @@ impl RoboticsWorld {
                     lo: f64,
                     hi: f64,
                     r: f64,
+                    k: f64,
+                    b: f64,
+                    d: f64,
+                    tc: f64,
                     unilateral: bool,
                 }
-                let mut owned_rows: Vec<OwnedRow> = Vec::with_capacity(total_contacts);
-                for c in all_contacts {
-                    if !c.friction_mu.is_finite() || c.friction_mu < 0.0 || !c.distance.is_finite()
-                    {
-                        return Err(RoboticsWorldError::Invalid(
-                            "contact friction_mu must be finite >= 0 and distance must be finite",
-                        ));
-                    }
-                    let pt = Vec3::new(c.position[0], c.position[1], c.position[2]);
-                    if let Some(la) = c.link_a {
-                        com_point_jacobian_world_into(&self.com_ws, la, pt, &mut ja_ang, &mut ja_lin)
-                            .map_err(RoboticsWorldError::ComFrame)?;
+                let fallback_tc = self.config.contact_timeconst_s.max(2.0 * h);
+                let row_tc = |imp: ImpedanceResult| {
+                    if imp.effective_timeconst_s > 0.0 {
+                        imp.effective_timeconst_s
                     } else {
-                        ja_lin.fill([0.0; 3]);
+                        fallback_tc
                     }
-                    if let Some(lb) = c.link_b {
-                        com_point_jacobian_world_into(&self.com_ws, lb, pt, &mut jb_ang, &mut jb_lin)
-                            .map_err(RoboticsWorldError::ComFrame)?;
-                    } else {
-                        jb_lin.fill([0.0; 3]);
-                    }
-                    let mut dofs = Vec::new();
-                    let mut jac = Vec::new();
-                    let mut vn_rel = 0.0;
-                    for col in 0..nv {
-                        let dv = [
-                            jb_lin[col][0] - ja_lin[col][0],
-                            jb_lin[col][1] - ja_lin[col][1],
-                            jb_lin[col][2] - ja_lin[col][2],
-                        ];
-                        let val = dv[0] * c.normal[0] + dv[1] * c.normal[1] + dv[2] * c.normal[2];
-                        if val != 0.0 {
-                            dofs.push(col);
-                            jac.push(val);
-                            vn_rel += val * self.qvel[col];
-                        }
-                    }
+                };
+
+                let mut owned_rows: Vec<OwnedRow> = Vec::with_capacity(prepared_contacts.len() * 3);
+                let mut contact_normal_row: Vec<Option<usize>> =
+                    vec![None; prepared_contacts.len()];
+
+                // Pass 1: normal contact rows + joint limits + dry joint frictionloss.
+                for (ci, pc) in prepared_contacts.iter().enumerate() {
+                    let (dofs, jac) = sparse_row_from_dense(&pc.jac[..nv]);
                     if !dofs.is_empty() {
-                        let aref = if c.distance > 0.0 {
-                            (-c.distance / h - vn_rel) / h
-                        } else {
-                            -b_c * vn_rel - k_c * d_imp * c.distance
-                        };
+                        contact_normal_row[ci] = Some(owned_rows.len());
                         owned_rows.push(OwnedRow {
                             dofs,
                             jac,
-                            aref,
+                            aref: pc.aref[0],
                             lo: 0.0,
                             hi: f64::INFINITY,
-                            r: self.config.normal_compliance,
+                            r: pc.imp.compliance_r,
+                            k: pc.imp.stiffness_k,
+                            b: pc.imp.damping_b,
+                            d: pc.imp.impedance_d,
+                            tc: row_tc(pc.imp),
                             unilateral: true,
                         });
                     }
                 }
-                // Active scalar unilateral joint-limit rows (matching PrimalCoupledCones).
-                // Skip sleeping trees so a robot resting against a stop stays asleep.
+
+                // Active scalar unilateral joint-limit rows.
                 let lim_margin = self.config.limit_engage_margin;
                 for (li, link) in self.model.links().iter().enumerate() {
                     if !link.joint().is_scalar()
@@ -1707,91 +2529,275 @@ impl RoboticsWorld {
                     let v = self.qvel[va];
                     let d_lo = q - limits.lower();
                     if d_lo < lim_margin {
-                        let aref = if d_lo > 0.0 {
-                            (-d_lo / h - v) / h
-                        } else {
-                            -b_c * v - k_c * d_imp * d_lo
-                        };
+                        let mut jrow = vec![0.0; nv];
+                        jrow[va] = 1.0;
+                        let imp = eval_row_impedance(
+                            default_solref,
+                            default_solimp,
+                            d_lo,
+                            v,
+                            h,
+                            &jrow,
+                            None,
+                            &dof_awake,
+                            &mut diag_buf,
+                            self.config.refsafe_enabled,
+                            self.config.limit_compliance,
+                        )?;
                         owned_rows.push(OwnedRow {
                             dofs: vec![va],
                             jac: vec![1.0],
-                            aref,
+                            aref: imp.aref_normal,
                             lo: 0.0,
                             hi: f64::INFINITY,
                             r: self.config.limit_compliance,
+                            k: imp.stiffness_k,
+                            b: imp.damping_b,
+                            d: imp.impedance_d,
+                            tc: row_tc(imp),
                             unilateral: true,
                         });
                     }
                     let d_hi = limits.upper() - q;
                     if d_hi < lim_margin {
+                        let mut jrow = vec![0.0; nv];
+                        jrow[va] = -1.0;
                         let vn_lim = -v;
-                        let aref = if d_hi > 0.0 {
-                            (-d_hi / h - vn_lim) / h
-                        } else {
-                            -b_c * vn_lim - k_c * d_imp * d_hi
-                        };
+                        let imp = eval_row_impedance(
+                            default_solref,
+                            default_solimp,
+                            d_hi,
+                            vn_lim,
+                            h,
+                            &jrow,
+                            None,
+                            &dof_awake,
+                            &mut diag_buf,
+                            self.config.refsafe_enabled,
+                            self.config.limit_compliance,
+                        )?;
                         owned_rows.push(OwnedRow {
                             dofs: vec![va],
                             jac: vec![-1.0],
-                            aref,
+                            aref: imp.aref_normal,
                             lo: 0.0,
                             hi: f64::INFINITY,
                             r: self.config.limit_compliance,
+                            k: imp.stiffness_k,
+                            b: imp.damping_b,
+                            d: imp.impedance_d,
+                            tc: row_tc(imp),
                             unilateral: true,
                         });
                     }
                 }
-                self.metric_ws
-                    .ensure_constraint_capacity(owned_rows.len(), self.config.max_constraint_rows)
-                    .map_err(RoboticsWorldError::DiscreteMetric)?;
-                let borrowed: Vec<CompliantConstraintRow<'_>> = owned_rows
-                    .iter()
-                    .map(|row| CompliantConstraintRow {
-                        dof_indices: &row.dofs,
-                        jacobian: &row.jac,
-                        reference_accel: row.aref,
-                        force_lower: row.lo,
-                        force_upper: row.hi,
-                        stiffness: k_c,
-                        damping: b_c,
-                        impedance: d_imp,
-                        timeconst: tc,
-                        resistance: row.r,
-                        min_resistance: 1.0e-12,
-                        is_unilateral: row.unilateral,
-                    })
-                    .collect();
-                let inputs = DiscreteMetricInputs {
-                    timestep: h,
-                    integrator: self.config.integrator,
-                    qfrc_applied: &prep.command.qfrc_applied,
-                    qfrc_bias: &qfrc_bias,
-                    qfrc_passive_other: &z,
-                    qfrc_act_other: &prep.command.qfrc_act_other,
-                    passive_stiffness: &p_stiff,
-                    passive_displacement: &p_disp,
-                    passive_damping: &p_damp,
-                    act_stiffness: &prep.command.act_stiffness,
-                    act_displacement: &prep.command.act_displacement,
-                    act_damping: &prep.command.act_damping,
-                    cross_couplings: &[],
-                    constraints: &borrowed,
-                    tree_awake: awake_slice,
-                    refsafe_enabled: self.config.refsafe_enabled,
-                    constraint_tolerance: self.config.constraint_tolerance,
+
+                // Dry joint bearing `frictionloss` bilateral box rows for awake trees.
+                if self.config.enable_joint_frictionloss {
+                    for (li, link) in self.model.links().iter().enumerate() {
+                        if self.model.tree_id(li).is_some_and(|tid| !tree_awake[tid]) {
+                            continue;
+                        }
+                        let floss = link.joint().dynamics().frictionloss();
+                        if floss > 0.0
+                            && let Some(va) = self.model.dof_index(li)
+                        {
+                            for col in 0..link.joint().dof_count() {
+                                let d = va + col;
+                                let mut jrow = vec![0.0; nv];
+                                jrow[d] = 1.0;
+                                let imp = eval_row_impedance(
+                                    default_solref,
+                                    default_solimp,
+                                    0.0,
+                                    self.qvel[d],
+                                    h,
+                                    &jrow,
+                                    has_mass_factor.then_some(&self.imp_factor),
+                                    &dof_awake,
+                                    &mut diag_buf,
+                                    self.config.refsafe_enabled,
+                                    self.config.normal_compliance,
+                                )?;
+                                owned_rows.push(OwnedRow {
+                                    dofs: vec![d],
+                                    jac: vec![1.0],
+                                    aref: imp.aref_tangent(self.qvel[d]),
+                                    lo: -floss,
+                                    hi: floss,
+                                    r: imp.compliance_r,
+                                    k: imp.stiffness_k,
+                                    b: imp.damping_b,
+                                    d: imp.impedance_d,
+                                    tc: row_tc(imp),
+                                    unilateral: false,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                let run_dual_pass = |rows: &[OwnedRow],
+                                     art_ws: &mut ArticulatedWorkspace,
+                                     metric_ws: &mut DiscreteMetricWorkspace,
+                                     qn_out: &mut [f64],
+                                     vn_out: &mut [f64]|
+                 -> Result<DiscreteStepReceipt, RoboticsWorldError> {
+                    metric_ws
+                        .ensure_constraint_capacity(rows.len(), self.config.max_constraint_rows)
+                        .map_err(RoboticsWorldError::DiscreteMetric)?;
+                    let borrowed: Vec<CompliantConstraintRow<'_>> = rows
+                        .iter()
+                        .map(|row| CompliantConstraintRow {
+                            dof_indices: &row.dofs,
+                            jacobian: &row.jac,
+                            reference_accel: row.aref,
+                            force_lower: row.lo,
+                            force_upper: row.hi,
+                            stiffness: row.k,
+                            damping: row.b,
+                            impedance: row.d,
+                            timeconst: row.tc,
+                            resistance: row.r,
+                            min_resistance: MIN_COMPLIANCE,
+                            is_unilateral: row.unilateral,
+                        })
+                        .collect();
+                    let inputs = DiscreteMetricInputs {
+                        timestep: h,
+                        integrator: self.config.integrator,
+                        qfrc_applied: &prep.command.qfrc_applied,
+                        qfrc_bias: &qfrc_bias,
+                        qfrc_passive_other: &z,
+                        qfrc_act_other: &prep.command.qfrc_act_other,
+                        passive_stiffness: &p_stiff,
+                        passive_displacement: &p_disp,
+                        passive_damping: &p_damp,
+                        act_stiffness: &prep.command.act_stiffness,
+                        act_displacement: &prep.command.act_displacement,
+                        act_damping: &prep.command.act_damping,
+                        cross_couplings: &[],
+                        constraints: &borrowed,
+                        tree_awake: awake_slice,
+                        refsafe_enabled: self.config.refsafe_enabled,
+                        constraint_tolerance: self.config.constraint_tolerance,
+                    };
+                    step_discrete_metric_into(
+                        &self.model,
+                        &self.qpos,
+                        &self.qvel,
+                        &inputs,
+                        art_ws,
+                        metric_ws,
+                        qn_out,
+                        vn_out,
+                    )
+                    .map_err(RoboticsWorldError::DiscreteMetric)
                 };
-                let rec = step_discrete_metric_into(
-                    &self.model,
-                    &self.qpos,
-                    &self.qvel,
-                    &inputs,
+
+                let mut rec = run_dual_pass(
+                    &owned_rows,
                     &mut self.art_ws,
                     &mut self.metric_ws,
                     &mut qn,
                     &mut vn,
-                )
-                .map_err(RoboticsWorldError::DiscreteMetric)?;
-                (rec, None)
+                )?;
+                let pass1_forces = self.metric_ws.constraint_forces(owned_rows.len()).to_vec();
+
+                // Pass 2: append bilateral Coulomb box-friction rows bounded by `[-mu_j * f_n, +mu_j * f_n]`
+                // whenever any frictional contact carried positive normal reaction in Pass 1.
+                let mut contact_fric_rows: Vec<[Option<usize>; 5]> =
+                    vec![[None; 5]; prepared_contacts.len()];
+                let mut contact_fn_bound: Vec<f64> = vec![0.0; prepared_contacts.len()];
+                let mut added_friction_rows = false;
+                for (ci, pc) in prepared_contacts.iter().enumerate() {
+                    let Some(nr) = contact_normal_row[ci] else {
+                        continue;
+                    };
+                    let fn1 = pass1_forces[nr].max(0.0);
+                    contact_fn_bound[ci] = fn1;
+                    if fn1 <= 1.0e-12 || pc.dim == ContactDim::Normal1 {
+                        continue;
+                    }
+                    let f0 = pc.meta.params.friction[0];
+                    if f0 <= 0.0 {
+                        continue;
+                    }
+                    let r1 = (pc.imp.compliance_r / self.config.impratio).max(MIN_COMPLIANCE);
+                    for j in 0..pc.dim.friction_dim() {
+                        let fj = pc.meta.params.friction[j];
+                        if fj <= 0.0 {
+                            continue;
+                        }
+                        let row_start = (j + 1) * nv;
+                        let (dofs, jac) = sparse_row_from_dense(&pc.jac[row_start..row_start + nv]);
+                        if dofs.is_empty() {
+                            continue;
+                        }
+                        let bound = fj * fn1;
+                        let r_j = if j == 0 {
+                            r1
+                        } else {
+                            let ratio = f0 / fj;
+                            (r1 * ratio * ratio).max(MIN_COMPLIANCE)
+                        };
+                        contact_fric_rows[ci][j] = Some(owned_rows.len());
+                        owned_rows.push(OwnedRow {
+                            dofs,
+                            jac,
+                            aref: pc.aref[j + 1],
+                            lo: -bound,
+                            hi: bound,
+                            r: r_j,
+                            k: pc.imp.stiffness_k,
+                            b: pc.imp.damping_b,
+                            d: pc.imp.impedance_d,
+                            tc: row_tc(pc.imp),
+                            unilateral: false,
+                        });
+                        added_friction_rows = true;
+                    }
+                }
+
+                let final_forces = if added_friction_rows {
+                    self.metric_ws.reset_constraint_warmstart();
+                    rec = run_dual_pass(
+                        &owned_rows,
+                        &mut self.art_ws,
+                        &mut self.metric_ws,
+                        &mut qn,
+                        &mut vn,
+                    )?;
+                    self.metric_ws.constraint_forces(owned_rows.len()).to_vec()
+                } else {
+                    pass1_forces
+                };
+
+                let mut outcomes = Vec::with_capacity(prepared_contacts.len());
+                for (ci, pc) in prepared_contacts.iter().enumerate() {
+                    let fn_final = contact_normal_row[ci]
+                        .map_or(0.0, |idx| final_forces[idx].max(0.0));
+                    let mut ft = [0.0_f64; 5];
+                    for j in 0..5 {
+                        if let Some(idx) = contact_fric_rows[ci][j] {
+                            ft[j] = final_forces[idx];
+                        }
+                    }
+                    let fn_ref = contact_fn_bound[ci].max(fn_final);
+                    outcomes.push(build_contact_outcome(
+                        &pc.contact,
+                        &pc.meta,
+                        pc.dim,
+                        &pc.jac,
+                        nv,
+                        &vn,
+                        fn_final,
+                        ft,
+                        fn_ref,
+                        true,
+                    ));
+                }
+                (rec, None, outcomes)
             }
         };
 
@@ -1830,12 +2836,273 @@ impl RoboticsWorld {
         let report = WorldStepReport {
             time_s: self.time_s + h,
             contact_count: total_contacts,
+            contacts_culled,
+            speculative_ccd_contacts,
+            island_count: islands.len(),
             broadphase_pairs,
             awake_trees,
             metric_receipt,
             primal_solution,
         };
-        Ok((qn, vn, report, tree_awake))
+        Ok((qn, vn, report, tree_awake, contact_outcomes, islands))
+    }
+}
+
+struct DetectedBatch {
+    contacts: Vec<ExternalContact>,
+    meta: Vec<DetectedContactMeta>,
+    broadphase_pairs: usize,
+    contacts_culled: usize,
+    speculative_ccd_contacts: usize,
+}
+
+fn build_speculative_geom<'a>(
+    gid: usize,
+    geom: &WorldGeom,
+    convex: ConvexGeom<'a>,
+    pose: ColliderPose,
+    linear_step: [f64; 3],
+    angular_step: [f64; 3],
+    model: &ArticulatedModel,
+) -> SpeculativeGeom<'a> {
+    match geom.link {
+        None => SpeculativeGeom::static_world(
+            gid as u32,
+            convex,
+            pose,
+            geom.contype,
+            geom.conaffinity,
+        ),
+        Some(li) => {
+            let bid = (li + 1) as u32;
+            let parent_weld = model.links()[li].parent().map_or(0, |p| (p + 1) as u32);
+            SpeculativeGeom {
+                geom_id: gid as u32,
+                body_id: bid,
+                weld_id: bid,
+                parent_weld_id: parent_weld,
+                contype: geom.contype,
+                conaffinity: geom.conaffinity,
+                geom: convex,
+                pose,
+                linear_step,
+                angular_step,
+                margin: 0.0,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_row_impedance(
+    solref: SolverRef,
+    solimp: SolverImp,
+    signed_dist: f64,
+    normal_vel: f64,
+    dt_s: f64,
+    jac_row: &[f64],
+    factor: Option<&TreeSparseFactor>,
+    dof_awake: &[bool],
+    diag_buf: &mut [f64],
+    refsafe: bool,
+    fallback_compliance: f64,
+) -> Result<ImpedanceResult, RoboticsWorldError> {
+    let diag_opt = if let Some(fac) = factor
+        && !jac_row.is_empty()
+    {
+        fac.solve_into_masked(jac_row, dof_awake, diag_buf)
+            .map_err(RoboticsWorldError::Articulated)?;
+        let mut diag = 0.0_f64;
+        for (&j, &w) in jac_row.iter().zip(diag_buf.iter()) {
+            diag += j * w;
+        }
+        (diag.is_finite() && diag > 1.0e-15).then_some(diag)
+    } else {
+        None
+    };
+
+    if let Some(diag) = diag_opt {
+        make_impedance(
+            solref,
+            solimp,
+            signed_dist,
+            normal_vel,
+            dt_s,
+            diag,
+            refsafe,
+            MIN_COMPLIANCE,
+        )
+        .map_err(|_| RoboticsWorldError::Invalid("failed to compute mass-scaled impedance"))
+    } else {
+        let mut res = make_impedance(
+            solref,
+            solimp,
+            signed_dist,
+            normal_vel,
+            dt_s,
+            1.0,
+            refsafe,
+            MIN_COMPLIANCE,
+        )
+        .map_err(|_| RoboticsWorldError::Invalid("failed to compute fallback impedance"))?;
+        res.compliance_r = fallback_compliance.max(MIN_COMPLIANCE);
+        Ok(res)
+    }
+}
+
+fn build_contact_jacobian(
+    nv: usize,
+    d_usize: usize,
+    c: &ExternalContact,
+    ja_ang: &[[f64; 3]],
+    ja_lin: &[[f64; 3]],
+    jb_ang: &[[f64; 3]],
+    jb_lin: &[[f64; 3]],
+) -> Vec<f64> {
+    let mut jac = vec![0.0; d_usize * nv];
+    let axes = [c.normal, c.tangent1, c.tangent2];
+    for r in 0..d_usize.min(3) {
+        let ax = axes[r];
+        for col in 0..nv {
+            let dv = [
+                jb_lin[col][0] - ja_lin[col][0],
+                jb_lin[col][1] - ja_lin[col][1],
+                jb_lin[col][2] - ja_lin[col][2],
+            ];
+            jac[r * nv + col] = dv[0] * ax[0] + dv[1] * ax[1] + dv[2] * ax[2];
+        }
+    }
+    if d_usize >= 4 {
+        for col in 0..nv {
+            let dw = [
+                jb_ang[col][0] - ja_ang[col][0],
+                jb_ang[col][1] - ja_ang[col][1],
+                jb_ang[col][2] - ja_ang[col][2],
+            ];
+            jac[3 * nv + col] = dw[0] * c.normal[0] + dw[1] * c.normal[1] + dw[2] * c.normal[2];
+        }
+    }
+    if d_usize == 6 {
+        for (r, ax) in [(4, c.tangent1), (5, c.tangent2)] {
+            for col in 0..nv {
+                let dw = [
+                    jb_ang[col][0] - ja_ang[col][0],
+                    jb_ang[col][1] - ja_ang[col][1],
+                    jb_ang[col][2] - ja_ang[col][2],
+                ];
+                jac[r * nv + col] = dw[0] * ax[0] + dw[1] * ax[1] + dw[2] * ax[2];
+            }
+        }
+    }
+    jac
+}
+
+fn sparse_row_from_dense(dense: &[f64]) -> (Vec<usize>, Vec<f64>) {
+    let mut dofs = Vec::new();
+    let mut jac = Vec::new();
+    for (col, &val) in dense.iter().enumerate() {
+        if val != 0.0 {
+            dofs.push(col);
+            jac.push(val);
+        }
+    }
+    (dofs, jac)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_contact_outcome(
+    c: &ExternalContact,
+    meta: &DetectedContactMeta,
+    dim: ContactDim,
+    jac: &[f64],
+    nv: usize,
+    qvel_next: &[f64],
+    normal_force_n: f64,
+    friction_force: [f64; 5],
+    cone_ref_fn: f64,
+    box_cone: bool,
+) -> ContactOutcome {
+    let d_usize = dim as usize;
+    let mut v_post = [0.0_f64; 6];
+    for r in 0..d_usize {
+        let mut s = 0.0;
+        let row = &jac[r * nv..(r + 1) * nv];
+        for col in 0..nv {
+            s += row[col] * qvel_next[col];
+        }
+        v_post[r] = s;
+    }
+    let slip_velocity_m_s = if d_usize >= 3 {
+        [v_post[1], v_post[2]]
+    } else {
+        [0.0, 0.0]
+    };
+    let slip_speed_m_s = det::sqrt(
+        slip_velocity_m_s[0] * slip_velocity_m_s[0] + slip_velocity_m_s[1] * slip_velocity_m_s[1],
+    );
+    let mut fric_dot_v = 0.0_f64;
+    for j in 0..dim.friction_dim() {
+        fric_dot_v += friction_force[j] * v_post[j + 1];
+    }
+    let dissipated_power_w = (-fric_dot_v).max(0.0);
+
+    let regime = if normal_force_n <= 1.0e-12 {
+        ContactRegime::Separated
+    } else if dim == ContactDim::Normal1 || meta.params.friction[0] <= 0.0 {
+        if slip_speed_m_s > 1.0e-6 {
+            ContactRegime::Slipping
+        } else {
+            ContactRegime::Sticking
+        }
+    } else {
+        let denom = cone_ref_fn.max(1.0e-12);
+        let cone_ratio = if box_cone {
+            let mut max_r = 0.0_f64;
+            for j in 0..dim.friction_dim() {
+                let mu_j = meta.params.friction[j];
+                if mu_j > 0.0 {
+                    max_r = max_r.max(friction_force[j].abs() / (mu_j * denom));
+                }
+            }
+            max_r
+        } else {
+            let mut sum2 = 0.0_f64;
+            for j in 0..dim.friction_dim() {
+                let mu_j = meta.params.friction[j];
+                if mu_j > 0.0 {
+                    let s = friction_force[j] / mu_j;
+                    sum2 += s * s;
+                }
+            }
+            det::sqrt(sum2) / denom
+        };
+        if cone_ratio >= 0.985 && slip_speed_m_s > 1.0e-6 {
+            ContactRegime::Slipping
+        } else {
+            ContactRegime::Sticking
+        }
+    };
+
+    ContactOutcome {
+        link_a: c.link_a,
+        link_b: c.link_b,
+        geom_a: meta.geom_a,
+        geom_b: meta.geom_b,
+        position: c.position,
+        normal: c.normal,
+        tangent1: c.tangent1,
+        tangent2: c.tangent2,
+        distance_m: c.distance,
+        condim: dim,
+        friction: meta.params.friction,
+        normal_force_n,
+        friction_force,
+        normal_velocity_m_s: v_post[0],
+        slip_velocity_m_s,
+        slip_speed_m_s,
+        dissipated_power_w,
+        regime,
+        speculative_ccd: meta.speculative_ccd,
     }
 }
 
