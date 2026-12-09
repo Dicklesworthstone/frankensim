@@ -2314,13 +2314,12 @@ impl SystemBuilder {
 
         // Tolerance group and label of every input. Power and heat inputs of
         // one carrier and side are compared with the largest of their kind in
-        // the block. The coefficients of a stream port are different
-        // quantities (a pressure, an enthalpy, a mass fraction), so each
-        // position is a kind of its own. A signal has no kind, so each scalar
-        // signal input is a group of its own and is judged against its own
-        // size only.
+        // the block. Stream FlowIn rates (mass, enthalpy, and carried species)
+        // are audited per connection against each connection's own flow scale,
+        // so each Stream FlowIn wire gets its own singleton group (like
+        // signals) and never stops early on a larger sibling branch's scale.
         let mut groups = Vec::new();
-        let mut signal_inputs = Vec::new();
+        let mut singleton_inputs = Vec::new();
         let mut input_group = vec![0_usize; inputs];
         let mut input_label = vec![String::new(); inputs];
         let mut input_is_temperature = vec![false; inputs];
@@ -2343,8 +2342,10 @@ impl SystemBuilder {
                         )
                     );
                 for (offset, index) in range.clone().enumerate() {
-                    if spec.carrier() == Carrier::Signal {
-                        signal_inputs.push(index);
+                    if spec.carrier() == Carrier::Signal
+                        || (spec.carrier() == Carrier::Stream && spec.role() == PortRole::FlowIn)
+                    {
+                        singleton_inputs.push(index);
                     } else {
                         input_group[index] = tolerance_group(&mut groups, spec, offset);
                     }
@@ -2363,7 +2364,7 @@ impl SystemBuilder {
             }
         }
         let mut group_count = groups.len();
-        for index in signal_inputs {
+        for index in singleton_inputs {
             input_group[index] = group_count;
             group_count += 1;
         }

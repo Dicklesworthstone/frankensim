@@ -7146,7 +7146,6 @@ fn reaction_volume_and_membrane_couple_with_adsorption_bed_and_refuse_bad_inputs
 #[test]
 fn electrical_admittance_shunts_piezo_and_refuses_bad_inputs() {
     let q = QtyAny::new;
-    let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
     let registry_k = LoweringRegistry::with_kernel_defaults();
     assert_eq!(
         registry_k
@@ -7280,6 +7279,7 @@ fn electrical_admittance_shunts_piezo_and_refuses_bad_inputs() {
         };
         use fs_system::lowering::owners::try_register_owner_defaults;
 
+        let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
         let mut registry = LoweringRegistry::with_kernel_defaults();
         try_register_owner_defaults(&mut registry).unwrap();
 
@@ -8014,5 +8014,42 @@ fn stream_gas_volume_and_restriction_lower_and_refuse_bad_inputs() {
         assert!(b1.adsorbed_mass_kg[0] > 0.005);
         assert!((f1.mass_kg + r1.total_mass_kg(2) + b1.total_mass_kg(2) - m_tot0).abs() <= 1.0e-13);
         assert!(sys.system.ledger().energy_residual_j().abs() <= 1.0e-8);
+
+        // 5. Regression for cross-branch stream scale mismatch (10x membrane permeance +
+        //    pressure-reversal zero crossing across `rx <-> orif <-> bed`, previously tripping
+        //    `SystemError::InterfaceCarried` when Stream FlowIn shared block-wide group_scale).
+        let mut rev_cards = cards;
+        let mut mc_fast = ClaimSet::new();
+        mc_fast.insert_claim(scalar_claim("species_count", 2.0, Dims::NONE, "n")).unwrap();
+        mc_fast.insert_claim(scalar_claim("molar_mass_0", 0.04, MOLAR_MASS, "m0")).unwrap();
+        mc_fast.insert_claim(scalar_claim("permeance_0", 2.0e-7, STREAM_COND, "p0")).unwrap();
+        mc_fast.insert_claim(scalar_claim("molar_mass_1", 0.04, MOLAR_MASS, "m1")).unwrap();
+        mc_fast.insert_claim(scalar_claim("permeance_1", 0.0, STREAM_COND, "p1")).unwrap();
+        let mem_fast = rev_cards
+            .insert_interface("membrane-separator", interface_card(mc_fast, "mem-fast"))
+            .unwrap();
+        let mut rev_input = draft.input().clone();
+        rev_input.name = "train5_reversal".to_owned();
+        rev_input.parts[1].geometry = box_vol(0.15);
+        rev_input.parts[2].geometry = box_vol(0.10);
+        if let DraftInterfaceKind::ThermalContact { law_card, .. } = &mut rev_input.interfaces[0].kind {
+            *law_card = mem_fast;
+        }
+        let rev_draft = DraftAssembly::admit(rev_input, &base_scenario("train5_reversal")).unwrap();
+        let mut rev_sys = reg
+            .lower(&rev_draft, &rev_cards)
+            .expect("lower mismatched-flux reversal train");
+        let rnf = rev_sys.node_map["feed"];
+        let rnr = rev_sys.node_map["rx"];
+        let rnb = rev_sys.node_map["bed"];
+        for _ in 0..40 {
+            with_cx(&gate, |cx| rev_sys.system.step(0.05, cx))
+                .expect("mismatched-flux zero-crossing step must not trip InterfaceCarried");
+        }
+        let rf1 = rev_sys.system.state::<GasContents>(rnf).unwrap().clone();
+        let rr1 = *rev_sys.system.state::<ReactionVolumeState>(rnr).unwrap();
+        let rb1 = *rev_sys.system.state::<AdsorptionBedState>(rnb).unwrap();
+        assert!((rf1.mass_kg + rr1.total_mass_kg(2) + rb1.total_mass_kg(2) - m_tot0).abs() <= 1.0e-13);
+        assert!(rev_sys.system.ledger().energy_residual_j().abs() <= 1.0e-8);
     }
 }
