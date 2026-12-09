@@ -1,0 +1,18 @@
+# h61n's release case contribution. The E0a phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e0a"
+
+[[case]]
+id = "e0a.ledger_package_migration"
+version = 1
+purpose = "Preserve immutable quantity and package evidence across reopen and resume the same hybrid execution through two durable checkpoint generations."
+owning_bead = "frankensim-ext-ledger-package-migration-h61n"
+gauntlet_tier = "G3"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test --locked --release -j 2 -p fs-session --test long_job migration::ledger_package_migration -- --exact --nocapture | while IFS= read -r line; do case "$line" in E0A_LEDGER_PACKAGE_MIGRATION_OK*) printf "%s\n" "$line";; *) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E0A_LEDGER_PACKAGE_MIGRATION_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 3300
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Exact historical and canonical bytes, exact two-generation replay, and bitwise agreement with uninterrupted simulation and fixed-point reconstruction."

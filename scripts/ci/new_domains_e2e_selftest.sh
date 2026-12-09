@@ -98,6 +98,22 @@ check "listing preserves deterministic manifest order" 0 $?
 bash "$RUNNER" --manifest "$M" --case no-such-case --list >/dev/null 2>&1
 check "unknown --case selection refuses" 10 $?
 
+E0A="$SCRATCH/e0a.toml"
+{ printf '%s\n' "$CASE_HEADER" 'phase = "e0a"'
+  good_case e0a-legacy 'entry_command = ["true"]' 'expected = "authority"'
+  good_case e0a.ledger_package_migration 'entry_command = ["true"]' 'expected = "authority"'
+} > "$E0A"
+LISTED="$(bash "$RUNNER" --manifest "$E0A" --case e0a.ledger_package_migration --list | cut -f2)"
+[ "$LISTED" = "e0a.ledger_package_migration" ]
+check "phase-qualified --case selects only the exact id" 0 $?
+for BAD_CASE in e0b.ledger_package_migration e0a..migration e0a.migration_ e0a.migration/escape; do
+  { printf '%s\n' "$CASE_HEADER" 'phase = "e0a"'
+    good_case "$BAD_CASE" 'entry_command = ["true"]' 'expected = "authority"'
+  } > "$E0A"
+  bash "$RUNNER" --manifest "$E0A" --check >/dev/null 2>&1
+  check "unsafe or mismatched case id $BAD_CASE refuses" 10 $?
+done
+
 # --- execution exit classes ----------------------------------------------
 run_one() { # manifest extra-args...
   local manifest="$1"; shift
@@ -421,6 +437,23 @@ volatile_exists = os.path.isfile(os.path.join(base, rows[0]["case"], "volatile.j
 raise SystemExit(0 if ok and canonical_clean and volatile_exists else 1)
 PYEOF
 check "terminals carry repro commands; durations stay out of canonical rows" 0 $?
+
+QUOTED_M="$SCRATCH/manifest with space/e0a.toml"
+mkdir -p "$(dirname "$QUOTED_M")"
+{ printf '%s\n' "$CASE_HEADER" 'phase = "e0a"'
+  good_case e0a.ledger_package_migration 'entry_command = ["true"]' 'expected = "authority"'
+} > "$QUOTED_M"
+OUT="$SCRATCH/repro-exact-out"
+bash "$RUNNER" --manifest "$QUOTED_M" --case e0a.ledger_package_migration --output-dir "$OUT" >/dev/null 2>&1
+REPRO="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cases"][0]["repro_cmd"])' "$OUT/summary.json")"
+case "$REPRO" in *' --seed '*|*' --output-dir '*) false ;; *' --case e0a.ledger_package_migration') : ;; *) false ;; esac
+check "case reproduction leaves the locked seed and fresh output to the runner" 0 $?
+QUOTED_REL="${QUOTED_M#"$REPO_ROOT"/}"
+python3 -c 'import shlex,sys; assert shlex.split(sys.argv[1]) == [
+    "scripts/ci/new_domains_e2e.sh", "--run", "full", "--manifest", sys.argv[2],
+    "--case", "e0a.ledger_package_migration",
+]' "$REPRO" "$QUOTED_REL"
+check "the case reproduction command preserves the quoted manifest path" 0 $?
 
 # A cardinality violation that is digest-consistent (log rewritten AND the
 # summary digest recomputed) must still fail the structural replay.

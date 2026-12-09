@@ -409,6 +409,16 @@ def bounded(name, value, limit):
     if len(value) > limit:
         refuse(f"{name} exceeds its {limit}-byte bound")
 
+def valid_case_id(case_id, phase):
+    if re.fullmatch(r"[a-z0-9][a-z0-9-]{2,63}", case_id):
+        return True
+    prefix, dot, name = case_id.partition(".")
+    return (
+        len(case_id) <= 64 and dot == "." and prefix == phase
+        and re.fullmatch(r"[a-z][a-z0-9]*", prefix) is not None
+        and re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", name) is not None
+    )
+
 seen_ids = set()
 negative_ids = set()
 projected = []
@@ -472,8 +482,8 @@ for path in paths:
         for key, kind in OPTIONAL_CASE_KEYS.items():
             if key in case and not isinstance(case[key], kind):
                 refuse(f"{path}: case {case['id']!r} field {key!r} not {kind.__name__}")
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,63}", case["id"]):
-            refuse(f"{path}: case id {case['id']!r} is not a stable slug")
+        if not valid_case_id(case["id"], phase):
+            refuse(f"{path}: case id {case['id']!r} must be a stable slug or a phase-qualified snake_case id")
         if case["id"] in seen_ids or case["id"] in negative_ids:
             refuse(f"duplicate id {case['id']!r} across cases and negatives")
         seen_ids.add(case["id"])
@@ -736,16 +746,16 @@ with open(path, "a") as fh:
 PYEOF
 }
 
-# Copy-pasteable repository-relative reproduction command for one case.
-# Fresh-output placeholder keeps reruns collision-free without embedding a
-# concrete volatile path in the retained record.
-repro_for_case() { # id seed manifest_rel
-  local r
-  r="$(printf 'scripts/ci/new_domains_e2e.sh --run full --manifest %s --case %s --seed %s --output-dir .e2e-out/new-domains-$(date -u +%%Y%%m%%dT%%H%%M%%SZ)-$$' "$3" "$1" "$2")"
-  if [ "${#r}" -gt 512 ]; then
-    r="$(printf 'scripts/ci/new_domains_e2e.sh --run full --manifest %s --case %s' "$3" "$1")"
-  fi
-  printf '%s' "$r"
+# The runner supplies a fresh output directory. Keep actual overrides and
+# quote manifest paths so the retained command works from the repository root.
+repro_command() {
+  local -a args=(--run "${RUN_MODE:-full}" "$@")
+  if [ -n "$SEED" ]; then args+=(--seed "$SEED"); fi
+  if [ -n "$MAX_WALL" ]; then args+=(--max-wall-seconds "$MAX_WALL"); fi
+  if [ -n "$CANCEL_AFTER" ]; then args+=(--cancel-after "$CANCEL_AFTER"); fi
+  if [ "$DETERMINISM_REPEAT" -eq 1 ]; then args+=(--determinism-repeat); fi
+  printf '%s' 'scripts/ci/new_domains_e2e.sh'
+  printf ' %q' "${args[@]}"
 }
 
 emit run-start "manifest_count=${#MANIFESTS[@]}" "case_count=$COUNT" \
@@ -762,7 +772,7 @@ while IFS= read -r case_json; do
   REFUSAL_PATTERN="$(printf '%s' "$case_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("expected_refusal_pattern", ""))')"
   OUTPUT_PATTERN="$(printf '%s' "$case_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("expected_output_pattern", ""))')"
   MANIFEST_REL="$(printf '%s' "$case_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["_manifest"])')"
-  REPRO="$(repro_for_case "$ID" "$CASE_SEED" "$MANIFEST_REL")"
+  REPRO="$(repro_command --manifest "$MANIFEST_REL" --case "$ID")"
 
   # Cardinality: exactly one CaseSelected per selected case, emitted before
   # any disposition (including unqualified) is decided.
@@ -960,15 +970,14 @@ if [ "$RUN_ARTIFACTS" -gt "$CAP_ARTIFACTS_PER_RUN" ]; then
 fi
 
 # Copy-pasteable repository-relative reproduction command for the run.
-RUN_REPRO="scripts/ci/new_domains_e2e.sh --run full"
+declare -a RUN_SELECTION=()
 if [ -n "$MANIFEST" ]; then
-  RUN_REPRO="$RUN_REPRO --manifest ${MANIFEST#"$REPO_ROOT"/}"
+  RUN_SELECTION+=(--manifest "${MANIFEST#"$REPO_ROOT"/}")
 elif [ -n "$PHASE" ]; then
-  RUN_REPRO="$RUN_REPRO --phase $PHASE"
+  RUN_SELECTION+=(--phase "$PHASE")
 fi
-if [ "${#CASES[@]}" -gt 0 ] && [ "${#CASES[@]}" -le 3 ]; then
-  for c in "${CASES[@]}"; do RUN_REPRO="$RUN_REPRO --case $c"; done
-fi
+for c in "${CASES[@]}"; do RUN_SELECTION+=(--case "$c"); done
+RUN_REPRO="$(repro_command "${RUN_SELECTION[@]}")"
 
 # Cardinality: exactly one summary after all case terminals, then exactly
 # one run-terminal closing the invocation.
