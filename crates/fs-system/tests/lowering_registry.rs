@@ -300,6 +300,7 @@ fn step_sources_keep_exact_jumps_and_integrated_force_and_heat() {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             }],
             joints: Vec::new(),
             gear_meshes: Vec::new(),
@@ -412,6 +413,7 @@ fn slice_a_draft_lowers_to_exact_hand_built_graph_match() {
             uncertainty: Vec::new(),
             initial: None,
             nuclear_data: None,
+            gravcomp: None,
         }],
         joints: vec![JointDecl {
             name: "suspension".to_owned(),
@@ -426,6 +428,8 @@ fn slice_a_draft_lowers_to_exact_hand_built_graph_match() {
             stiffness: Some(QtyAny::new(400.0, STIFFNESS)),
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: Vec::new(),
@@ -771,6 +775,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "wheel".to_owned(),
@@ -790,6 +795,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "carriage".to_owned(),
@@ -811,6 +817,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "heatsink".to_owned(),
@@ -827,6 +834,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "bench_frame".to_owned(),
@@ -843,6 +851,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
         ],
         joints: vec![
@@ -859,6 +868,8 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 stiffness: None,
                 spring: None,
                 rest: None,
+                armature: None,
+                frictionloss: None,
             },
             JointDecl {
                 name: "wheel_bearing".to_owned(),
@@ -873,6 +884,8 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 stiffness: None,
                 spring: None,
                 rest: None,
+                armature: None,
+                frictionloss: None,
             },
         ],
         gear_meshes: vec![GearMeshDecl {
@@ -1055,6 +1068,7 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             }],
             joints: Vec::new(),
             gear_meshes: Vec::new(),
@@ -1106,6 +1120,7 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             }],
             joints: vec![JointDecl {
                 name: "lead_screw".to_owned(),
@@ -1120,6 +1135,8 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                 stiffness: None,
                 spring: None,
                 rest: None,
+                armature: None,
+                frictionloss: None,
             }],
             gear_meshes: Vec::new(),
             interfaces: Vec::new(),
@@ -1199,6 +1216,7 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
                 DraftPartDecl {
                     name: "body_b".to_owned(),
@@ -1213,6 +1231,7 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
             ],
             joints: Vec::new(),
@@ -1280,6 +1299,7 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             }],
             joints: Vec::new(),
             gear_meshes: Vec::new(),
@@ -1365,6 +1385,7 @@ fn receipt_completeness_refuses_unsourced_parameters() {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             }],
             joints: Vec::new(),
             gear_meshes: Vec::new(),
@@ -1597,6 +1618,7 @@ fn owner_extensibility_custom_em_constructors_register_without_kernel_edits() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
                 DraftPartDecl {
                     name: "chassis".to_owned(),
@@ -1613,6 +1635,7 @@ fn owner_extensibility_custom_em_constructors_register_without_kernel_edits() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
             ],
             joints: Vec::new(),
@@ -2051,6 +2074,7 @@ fn an_owner_group_lowers_its_part_whole_and_two_groups_cannot_share_one() {
             uncertainty: Vec::new(),
             initial: None,
             nuclear_data: None,
+            gravcomp: None,
         }],
         joints: Vec::new(),
         gear_meshes: Vec::new(),
@@ -2132,6 +2156,7 @@ fn one_d_field_thermal_conductance_lowers_observes_and_refuses_invalid() {
         uncertainty: Vec::new(),
         initial: None,
         nuclear_data: None,
+        gravcomp: None,
     };
     let mut input = empty_draft("s", root, catalog, vec![slab_part], sources);
     input.time_plan = fixed_time_plan(1.0, 0.1);
@@ -2183,6 +2208,7 @@ fn box_part(
         uncertainty: vec![],
         initial: None,
         nuclear_data: None,
+        gravcomp: None,
     }
 }
 
@@ -2272,6 +2298,8 @@ fn one_joint_draft(kind: JointKind) -> (DraftAssemblyInput, CardStore) {
         stiffness: (kind == JointKind::Fixed).then_some(QtyAny::new(80.0, STIFFNESS)),
         spring: None,
         rest: None,
+        armature: None,
+        frictionloss: None,
     });
     (input, cards)
 }
@@ -3109,6 +3137,7 @@ fn two_gear_draft(z: [u32; 2], k: f64, mesh_dims: Dims, w0: f64) -> (DraftAssemb
             fission_power: None,
         }),
         nuclear_data: None,
+        gravcomp: None,
     };
     let input = DraftAssemblyInput {
         name: "gear_pair".to_owned(),
@@ -3345,6 +3374,7 @@ fn two_gear_draft_opts(
                 fission_power: None,
             }),
             nuclear_data: None,
+            gravcomp: None,
         }
     };
     let input = DraftAssemblyInput {
@@ -3804,6 +3834,7 @@ fn thermo_mechanical_revolute_body_heats_from_joint_damper() {
                 fission_power: None,
             }),
             nuclear_data: None,
+            gravcomp: None,
         }],
         joints: vec![JointDecl {
             name: "bearing".to_owned(),
@@ -3818,6 +3849,8 @@ fn thermo_mechanical_revolute_body_heats_from_joint_damper() {
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: Vec::new(),
@@ -4643,6 +4676,7 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
                 DraftPartDecl {
                     name: "hairspring".to_owned(),
@@ -4663,6 +4697,7 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
                 DraftPartDecl {
                     name: "axial_rod".to_owned(),
@@ -4679,6 +4714,7 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
                 DraftPartDecl {
                     name: "slider".to_owned(),
@@ -4695,6 +4731,7 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
                 DraftPartDecl {
                     name: "gear".to_owned(),
@@ -4717,6 +4754,7 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
             ],
             joints: vec![
@@ -4733,6 +4771,8 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     stiffness: None,
                     spring: Some(hairspring),
                     rest: None,
+                    armature: None,
+                    frictionloss: None,
                 },
                 JointDecl {
                     name: "slide".to_owned(),
@@ -4747,6 +4787,8 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                     stiffness: None,
                     spring: Some(rod),
                     rest: None,
+                    armature: None,
+                    frictionloss: None,
                 },
             ],
             gear_meshes: Vec::new(),
@@ -5022,6 +5064,7 @@ fn lumped_shear_film_lowers_rotational_and_translational_and_refuses_invalid() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
                 DraftPartDecl {
                     name: "slider".to_owned(),
@@ -5038,6 +5081,7 @@ fn lumped_shear_film_lowers_rotational_and_translational_and_refuses_invalid() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
                 DraftPartDecl {
                     name: "plate".to_owned(),
@@ -5054,6 +5098,7 @@ fn lumped_shear_film_lowers_rotational_and_translational_and_refuses_invalid() {
                     uncertainty: Vec::new(),
                     initial: None,
                     nuclear_data: None,
+                    gravcomp: None,
                 },
             ],
             joints: vec![
@@ -5070,6 +5115,8 @@ fn lumped_shear_film_lowers_rotational_and_translational_and_refuses_invalid() {
                     stiffness: None,
                     spring: None,
                     rest: None,
+                    armature: None,
+                    frictionloss: None,
                 },
                 JointDecl {
                     name: "rail".to_owned(),
@@ -5084,6 +5131,8 @@ fn lumped_shear_film_lowers_rotational_and_translational_and_refuses_invalid() {
                     stiffness: None,
                     spring: None,
                     rest: None,
+                    armature: None,
+                    frictionloss: None,
                 },
             ],
             gear_meshes: Vec::new(),

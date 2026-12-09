@@ -31,6 +31,11 @@ pub const ASSEMBLY_DESCRIPTION_ARTIFACT_KIND: &str = "scenario-assembly-v2";
 pub const SECTION_DRAFT_AERO: &str = "draft-aero";
 /// Canonical typed section name carrying the promoted `DraftAssembly` model.
 pub const SECTION_DRAFT_ASSEMBLY: &str = "draft-assembly";
+/// Canonical typed minor extension section carrying optional per-part gravity
+/// compensation (`gravcomp`) and per-joint `armature` / `frictionloss`
+/// (omitted when absent so existing v2 `AssemblyDescription` bytes remain
+/// bit-identical).
+pub const SECTION_DRAFT_MECHANICS: &str = "draft-mechanics";
 /// Canonical typed minor extension section carrying optional per-part nuclear
 /// data card references and initial fission power (omitted when absent so
 /// non-nuclear v2 `AssemblyDescription` bytes remain bit-identical).

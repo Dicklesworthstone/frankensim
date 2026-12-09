@@ -173,6 +173,7 @@ fn make_part(s: &Side, entity: EntityId) -> d::DraftPartDecl {
         uncertainty: vec![],
         initial: s.4.clone(),
         nuclear_data: None,
+        gravcomp: None,
     }
 }
 
@@ -273,6 +274,8 @@ fn lower_pair(
                 stiffness: Some(QtyAny::new(k, Dims([0, 1, -2, 0, 0, 0]))),
                 spring: None,
                 rest: None,
+                armature: None,
+                frictionloss: None,
             })
             .into_iter()
             .collect();

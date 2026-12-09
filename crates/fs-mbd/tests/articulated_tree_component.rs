@@ -727,6 +727,8 @@ fn assembly_link_spec(
         stiffness: 0.0,
         spring_ref: 0.0,
         armature: 0.0,
+        frictionloss: 0.0,
+        body_gravcomp: 0.0,
     }
 }
 
@@ -1206,4 +1208,98 @@ fn discrete_metric_lane_handles_rigid_stops_coulomb_stiction_warmstart_and_ball_
         dm_cfg.integrator,
         ArticulatedTreeIntegrator::DiscreteMetric { .. }
     ));
+}
+
+#[test]
+fn discrete_metric_class_implicit_poly_damping_and_ball_cone_lock() {
+    use fs_ports::component::Class;
+
+    // 1. Class contract: Rkmk4 is Smooth, DiscreteMetric is NonSmooth.
+    let jm = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None)
+        .expect("rev")
+        .with_damping(0.2)
+        .expect("d0")
+        .with_damping_poly([5.0, 2.0])
+        .expect("dpoly");
+    let model = Arc::new(
+        ArticulatedModel::new(vec![Link::new(
+            "rotor",
+            None,
+            Se3::identity(),
+            jm,
+            SpatialInertia::new(1.0, Vec3::new(0.0, 0.0, 0.0), diag_mat3(0.2, 0.2, 0.2))
+                .expect("inertia"),
+        )])
+        .expect("model"),
+    );
+    let smooth_comp = ArticulatedTreeComponent::new(
+        Arc::clone(&model),
+        ArticulatedTreeConfig::default(),
+    )
+    .expect("smooth");
+    let dm_comp = ArticulatedTreeComponent::new(
+        Arc::clone(&model),
+        ArticulatedTreeConfig::default().with_discrete_metric(),
+    )
+    .expect("dm");
+    assert_eq!(smooth_comp.class(), Class::Smooth);
+    assert_eq!(dm_comp.class(), Class::NonSmooth);
+
+    // 2. High-speed odd-polynomial damping stays unconditionally stable (no sign flip/overshoot)
+    //    when folded implicitly into the effective metric diagonal.
+    let s0 = dm_comp.state_from(vec![0.0], vec![50.0]).expect("s0");
+    let mut s1 = dm_comp.initial_state();
+    let mut out = vec![0.0; dm_comp.output_len()];
+    with_cx(202, |cx| {
+        let Proposal::Step(r) = dm_comp
+            .propose(&s0, 0.05, &[0.0, 300.0], &mut s1, &mut out, cx)
+            .expect("high-speed poly step")
+        else {
+            panic!("unexpected Shorten");
+        };
+        assert!(
+            s1.qvel[0] >= 0.0 && s1.qvel[0] < 1.0,
+            "implicit odd-poly damping must decay monotonically without sign reversal, got v={}",
+            s1.qvel[0]
+        );
+        assert!(r.dissipated_j > 0.0, "dissipation must be positive");
+    });
+
+    // 3. Ball joint with zero-angle cone lock at identity arrests spin from q = identity.
+    let ball_j = JointModel::ball()
+        .with_ball_cone_limit(0.0)
+        .expect("zero cone")
+        .with_limit_policy(JointLimitPolicy::unilateral(0.0, 0.0, 0.0).expect("rigid"))
+        .expect("policy");
+    let ball_model = Arc::new(
+        ArticulatedModel::new(vec![Link::new(
+            "locked_ball",
+            None,
+            Se3::identity(),
+            ball_j,
+            SpatialInertia::new(1.0, Vec3::new(0.0, 0.0, 0.0), diag_mat3(0.3, 0.3, 0.3))
+                .expect("inertia"),
+        )])
+        .expect("ball model"),
+    );
+    let ball_comp = ArticulatedTreeComponent::new(
+        ball_model,
+        ArticulatedTreeConfig::default().with_discrete_metric(),
+    )
+    .expect("ball comp");
+    let bs0 = ball_comp
+        .state_from(vec![1.0, 0.0, 0.0, 0.0], vec![0.0, 0.0, 4.0])
+        .expect("bs0");
+    let mut bs1 = ball_comp.initial_state();
+    let mut bout = vec![0.0; ball_comp.output_len()];
+    with_cx(203, |cx| {
+        ball_comp
+            .propose(&bs0, 0.01, &[0.0, 0.0, 0.0, 300.0], &mut bs1, &mut bout, cx)
+            .expect("zero-cone ball step");
+        let w_norm = (bs1.qvel[0].powi(2) + bs1.qvel[1].powi(2) + bs1.qvel[2].powi(2)).sqrt();
+        assert!(
+            w_norm < 1.0e-4,
+            "zero-angle ball cone lock at identity must arrest omega, got {w_norm}"
+        );
+    });
 }

@@ -908,6 +908,13 @@ fn lower_lumped_rigid_body(
     graph: &mut LoweringGraph,
 ) -> Result<LoweredPartOutput, LoweringError> {
     let scope = format!("part:{}", ctx.part.name);
+    if ctx.part.gravcomp.is_some() {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "part `:gravcomp` requires lowering through `owners.mbd.articulated-tree` (mechanics-only rigid body with closed-form inertia and initial state on a movable joint)"
+                .to_owned(),
+        });
+    }
     let mut recorder = ProvenanceRecorder::default();
     let (rho, _) = ctx.query_material(&mut recorder, 0, "density", "density")?;
     let gen_label = geometry_generator_label(&ctx.part.geometry);
@@ -996,6 +1003,13 @@ fn lower_lumped_rigid_thermal_body(
     graph: &mut LoweringGraph,
 ) -> Result<LoweredPartOutput, LoweringError> {
     let scope = format!("part:{}", ctx.part.name);
+    if ctx.part.gravcomp.is_some() {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "part `:gravcomp` is unsupported on thermo-mechanical lumped rigid bodies"
+                .to_owned(),
+        });
+    }
     let mut recorder = ProvenanceRecorder::default();
     let (rho, _) = ctx.query_material(&mut recorder, 0, "density", "density")?;
     let (cp, _) = ctx.query_material(

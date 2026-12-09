@@ -80,6 +80,7 @@ fn mk_parts(ids: [EntityId; 2], [mh, hh]: [fs_blake3::ContentHash; 2]) -> Vec<Dr
         uncertainty: vec![],
         initial: Some(init),
         nuclear_data: None,
+        gravcomp: None,
     };
     let mut pb = ps.clone();
     (pb.name, pb.entity, pb.initial, pb.kind) =

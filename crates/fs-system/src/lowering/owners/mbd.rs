@@ -104,10 +104,10 @@ use super::{
 };
 use crate::elements::Waveform;
 use crate::lowering::{
-    AREA_DIMS, CardStore, ConstantSourceBinding, DAMPING_DIMS, GroupLoweringContext,
+    AREA_DIMS, CardStore, ConstantSourceBinding, DAMPING_DIMS, FORCE_DIMS, GroupLoweringContext,
     GroupSelection, INERTIA_DIMS, InterfaceCardEntry, LENGTH_DIMS, LoweredGroupOutput,
     LoweredJointOutput, LoweringError, LoweringGraph, MASS_DIMS, Observed, STIFFNESS_DIMS,
-    SourceLoweringReceipt, TEMPERATURE_DIMS, TIME_DIMS, TORSIONAL_DAMPING_DIMS,
+    SourceLoweringReceipt, TEMPERATURE_DIMS, TIME_DIMS, TORQUE_DIMS, TORSIONAL_DAMPING_DIMS,
     TORSIONAL_STIFFNESS_DIMS, VOLUME_DIMS, geometry_volume_m3, record_time_history_provenance,
     time_history_to_waveform,
 };
@@ -1177,15 +1177,93 @@ const BODY_WRENCH_SOURCE_PORTS: [&str; 6] = [
 /// Select explicit free-root trees (including one free body) and the existing
 /// connected multi-link rotational articulated rigid-body trees in `draft`.
 ///
-/// Legacy single-body assemblies without an explicit free joint, pure
-/// prismatic chains (`two_mass_chain`),
-/// gear meshes (`pocket_watch_escapement`), mounted `SpringBeam` joints, and
-/// bodies participating in external contact/bushing interfaces (`elevator`,
-/// `block_on_belt`, `rubber_mount_creep_288k`) are deliberately excluded so
-/// existing gallery assemblies keep their legacy owners unchanged.
+fn normalized_world_axis(axis: [f64; 3]) -> Option<[f64; 3]> {
+    let n2 = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
+    if !n2.is_finite() || n2 == 0.0 {
+        return None;
+    }
+    let inv = n2.sqrt().recip();
+    Some([axis[0] * inv, axis[1] * inv, axis[2] * inv])
+}
+
+fn axes_collinear(a: [f64; 3], b: [f64; 3]) -> bool {
+    let cx = a[1] * b[2] - a[2] * b[1];
+    let cy = a[2] * b[0] - a[0] * b[2];
+    let cz = a[0] * b[1] - a[1] * b[0];
+    (cx * cx + cy * cy + cz * cz).sqrt() <= 1.0e-9
+}
+
+fn supports_root_scalar_interface(
+    input: &fs_scenario::assembly::draft::DraftAssemblyInput,
+    cards: &CardStore,
+    iface: &DraftInterfaceDecl,
+    part_idx: usize,
+    other_part: Option<usize>,
+    root_scalar_axes: &BTreeMap<usize, (JointKind, [f64; 3])>,
+) -> bool {
+    let Some(&(kind, axis)) = root_scalar_axes.get(&part_idx) else {
+        return false;
+    };
+    if is_bushing(input, cards, iface) {
+        return false;
+    }
+    let carrier_ok = match &iface.kind {
+        DraftInterfaceKind::MechanicalContact {
+            law_card, state, ..
+        } => {
+            let family = cards.interface(law_card).map(|entry| entry.family.as_str());
+            let is_journal = family == Some("shear-film")
+                && state.iter().any(|(k, _)| k.name == "inner_radius");
+            if is_journal {
+                false
+            } else {
+                match kind {
+                    JointKind::Prismatic => matches!(
+                        family,
+                        Some("viscous-damper" | "kelvin-voigt" | "dry-friction" | "shear-film")
+                    ),
+                    JointKind::Revolute => family == Some("shear-film"),
+                    _ => false,
+                }
+            }
+        }
+        DraftInterfaceKind::Glue { law_card } => {
+            kind == JointKind::Prismatic
+                && cards
+                    .interface(law_card)
+                    .is_some_and(|entry| entry.family == "elastic-glue")
+        }
+        _ => false,
+    };
+    if !carrier_ok {
+        return false;
+    }
+    match other_part {
+        None => true,
+        Some(other) if other == part_idx => false,
+        Some(other) if input.parts[other].kind == DraftPartKind::DrivenBody => true,
+        Some(other) => root_scalar_axes
+            .get(&other)
+            .is_some_and(|&(other_kind, other_axis)| {
+                other_kind == kind && axes_collinear(axis, other_axis)
+            }),
+    }
+}
+
+/// Legacy single-body assemblies without an explicit free/ball joint or
+/// articulated dynamics attributes (`:gravcomp`, `:armature`, `:frictionloss`),
+/// pure prismatic chains (`two_mass_chain`), gear meshes
+/// (`pocket_watch_escapement`), mounted `SpringBeam` joints, and bodies with
+/// bushing or non-root-link interfaces (`elevator`, `block_on_belt`,
+/// `rubber_mount_creep_288k`) stay with their existing owners unchanged.
+/// Ground-attached `Revolute` and `Prismatic` root links whose joint flow is
+/// directly the ground-referenced velocity along/about `joint.axis` may couple
+/// to carrier-compatible scalar builtin interfaces (`shear-film` for revolute;
+/// `viscous-damper`, `kelvin-voigt`, `dry-friction`, `shear-film`, and
+/// `elastic-glue` for prismatic).
 pub(crate) fn select_articulated_tree(
     draft: &DraftAssembly,
-    _cards: &CardStore,
+    cards: &CardStore,
 ) -> Result<Vec<GroupSelection>, LoweringError> {
     let input = draft.input();
     if input.parts.is_empty() || input.joints.is_empty() {
@@ -1197,14 +1275,40 @@ pub(crate) fn select_articulated_tree(
         entity_to_part.insert(part.entity, idx);
     }
 
-    // Any part referenced by an interface or gear mesh stays with its existing owner.
-    let mut blocked: BTreeSet<usize> = BTreeSet::new();
-    for iface in &input.interfaces {
-        if let Some(p) = owning_part(input, iface.feature_a) {
-            blocked.insert(p);
+    let mut incoming_count: BTreeMap<usize, usize> = BTreeMap::new();
+    for joint in &input.joints {
+        if let Some(&c) = entity_to_part.get(&joint.child) {
+            *incoming_count.entry(c).or_default() += 1;
         }
-        if let Some(p) = owning_part(input, iface.feature_b) {
-            blocked.insert(p);
+    }
+    let mut root_scalar_axes: BTreeMap<usize, (JointKind, [f64; 3])> = BTreeMap::new();
+    for joint in &input.joints {
+        if joint.parent == input.root
+            && joint.frame.0 == 0
+            && matches!(joint.kind, JointKind::Revolute | JointKind::Prismatic)
+            && let Some(&c) = entity_to_part.get(&joint.child)
+            && incoming_count.get(&c) == Some(&1)
+            && let Some(axis) = normalized_world_axis(joint.axis)
+        {
+            root_scalar_axes.insert(c, (joint.kind, axis));
+        }
+    }
+
+    // Block parts attached to gear meshes, bushings, or interfaces whose
+    // coordinate frame does not directly match a root-attached scalar joint DOF.
+    let mut blocked: BTreeSet<usize> = BTreeSet::new();
+    let mut interface_parts: BTreeSet<usize> = BTreeSet::new();
+    for iface in &input.interfaces {
+        let pa = owning_part(input, iface.feature_a);
+        let pb = owning_part(input, iface.feature_b);
+        for (end, peer) in [(pa, pb), (pb, pa)] {
+            if let Some(p) = end {
+                if supports_root_scalar_interface(input, cards, iface, p, peer, &root_scalar_axes) {
+                    interface_parts.insert(p);
+                } else {
+                    blocked.insert(p);
+                }
+            }
         }
     }
     for mesh in &input.gear_meshes {
@@ -1271,7 +1375,12 @@ pub(crate) fn select_articulated_tree(
         let mut child_joint: BTreeMap<usize, usize> = BTreeMap::new();
         let mut valid_tree = true;
         let mut rotational_count = 0usize;
+        let mut ball_count = 0usize;
         let mut free_root_count = 0usize;
+        let mut movable_count = 0usize;
+        let mut has_articulated_dynamics = comp
+            .iter()
+            .any(|&idx| input.parts[idx].gravcomp.is_some());
         for (jidx, joint) in input.joints.iter().enumerate() {
             let c_in = entity_to_part
                 .get(&joint.child)
@@ -1294,8 +1403,17 @@ pub(crate) fn select_articulated_tree(
                 valid_tree = false;
                 break;
             }
+            if joint.armature.is_some() || joint.frictionloss.is_some() {
+                has_articulated_dynamics = true;
+            }
+            if joint.kind != JointKind::Fixed {
+                movable_count += 1;
+            }
             if matches!(joint.kind, JointKind::Revolute | JointKind::Helical) {
                 rotational_count += 1;
+            }
+            if joint.kind == JointKind::Ball {
+                ball_count += 1;
             }
             if joint.kind == JointKind::Free {
                 if joint.parent != input.root {
@@ -1306,8 +1424,13 @@ pub(crate) fn select_articulated_tree(
             }
         }
         let free_tree = free_root_count == 1;
+        let ball_tree = free_root_count == 0 && ball_count >= 1;
         let anchored_tree = free_root_count == 0 && comp.len() >= 2 && rotational_count >= 2;
-        if !valid_tree || child_joint.len() != comp.len() || !(free_tree || anchored_tree) {
+        let dynamics_tree = free_root_count == 0 && movable_count >= 1 && has_articulated_dynamics;
+        if !valid_tree
+            || child_joint.len() != comp.len()
+            || !(free_tree || ball_tree || anchored_tree || dynamics_tree)
+        {
             continue;
         }
 
@@ -1323,9 +1446,13 @@ pub(crate) fn select_articulated_tree(
             .enumerate()
             .filter(|(_, src)| match &src.target {
                 SourceTarget::Port { entity, port } => {
+                    let Some(s) = slot(input, &parts, *entity) else {
+                        return false;
+                    };
+                    let part_idx = parts[s];
                     (JOINT_EFFORT_PORTS.contains(&port.as_str())
-                        || BODY_WRENCH_SOURCE_PORTS.contains(&port.as_str()))
-                        && slot(input, &parts, *entity).is_some()
+                        && !interface_parts.contains(&part_idx))
+                        || BODY_WRENCH_SOURCE_PORTS.contains(&port.as_str())
                 }
                 SourceTarget::Parameter(_) => false,
             })
@@ -1423,10 +1550,23 @@ pub(crate) fn lower_articulated_tree(
     let root_part_name = &input.parts[topo[0].0].name;
     let node_name = format!("{ARTICULATED_TREE}.{root_part_name}");
 
+    let mut interface_parts: BTreeSet<usize> = BTreeSet::new();
+    for iface in &input.interfaces {
+        for feat in [iface.feature_a, iface.feature_b] {
+            if let Some(p) = owning_part(input, feat)
+                && comp.contains(&p)
+            {
+                interface_parts.insert(p);
+            }
+        }
+    }
+
     let mut part_outputs: BTreeMap<usize, crate::lowering::LoweredPartOutput> = BTreeMap::new();
     let mut link_specs = Vec::with_capacity(topo.len());
     let mut link_entities = Vec::with_capacity(topo.len());
     let mut link_joint_kinds = Vec::with_capacity(topo.len());
+    let mut link_is_root = Vec::with_capacity(topo.len());
+    let mut link_has_interface = Vec::with_capacity(topo.len());
     let mut entity_to_link: BTreeMap<EntityId, usize> = BTreeMap::new();
 
     for (link_idx, &(part_idx, parent_link, jidx)) in topo.iter().enumerate() {
@@ -1436,6 +1576,15 @@ pub(crate) fn lower_articulated_tree(
         for (axis, g) in input.environment.base.gravity.iter().enumerate() {
             p_scope.declare_on("environment", &format!("base.gravity[{axis}]"), *g);
         }
+        let body_gravcomp = if let Some(gc) = part.gravcomp {
+            if !gc.is_finite() {
+                return Err(p_scope.invalid("part gravcomp must be finite"));
+            }
+            p_scope.declare("gravcomp", QtyAny::dimensionless(gc));
+            gc
+        } else {
+            0.0
+        };
         let props = mass_properties(ctx, &mut p_scope, part)?;
         let initial = part
             .initial
@@ -1467,7 +1616,8 @@ pub(crate) fn lower_articulated_tree(
             joint.axis[2],
         ));
         let native_axis = [axis_body.x, axis_body.y, axis_body.z];
-        let (joint_spec, coord_dims, damp_dims, stiff_dims) = match joint.kind {
+        let (joint_spec, coord_dims, damp_dims, stiff_dims, arm_dims, fric_dims) = match joint.kind
+        {
             JointKind::Free => {
                 if parent_link.is_some()
                     || joint.axis != [0.0; 3]
@@ -1477,6 +1627,8 @@ pub(crate) fn lower_articulated_tree(
                     || joint.stiffness.is_some()
                     || joint.spring.is_some()
                     || joint.rest.is_some()
+                    || joint.armature.is_some()
+                    || joint.frictionloss.is_some()
                 {
                     return Err(j_scope.invalid(
                         "free joint must attach to the assembly root without an axis or scalar joint law",
@@ -1487,25 +1639,59 @@ pub(crate) fn lower_articulated_tree(
                     Dims::NONE,
                     Dims::NONE,
                     Dims::NONE,
+                    Dims::NONE,
+                    Dims::NONE,
                 )
             }
-            JointKind::Fixed => (
-                ArticulatedJointSpec::Fixed,
-                Dims::NONE,
-                TORSIONAL_DAMPING_DIMS,
-                TORSIONAL_STIFFNESS_DIMS,
-            ),
+            JointKind::Ball => {
+                if joint.axis != [0.0; 3]
+                    || joint.pitch.is_some()
+                    || joint.spring.is_some()
+                    || joint.rest.is_some()
+                {
+                    return Err(j_scope.invalid(
+                        "ball joint cannot declare an axis, pitch, spring, or scalar rest angle",
+                    ));
+                }
+                (
+                    ArticulatedJointSpec::Ball,
+                    Dims::NONE,
+                    TORSIONAL_DAMPING_DIMS,
+                    TORSIONAL_STIFFNESS_DIMS,
+                    INERTIA_DIMS,
+                    TORQUE_DIMS,
+                )
+            }
+            JointKind::Fixed => {
+                if joint.armature.is_some() || joint.frictionloss.is_some() {
+                    return Err(
+                        j_scope.invalid("fixed joint cannot declare armature or frictionloss")
+                    );
+                }
+                (
+                    ArticulatedJointSpec::Fixed,
+                    Dims::NONE,
+                    TORSIONAL_DAMPING_DIMS,
+                    TORSIONAL_STIFFNESS_DIMS,
+                    Dims::NONE,
+                    Dims::NONE,
+                )
+            }
             JointKind::Revolute => (
                 ArticulatedJointSpec::Revolute { axis: native_axis },
                 Dims::NONE,
                 TORSIONAL_DAMPING_DIMS,
                 TORSIONAL_STIFFNESS_DIMS,
+                INERTIA_DIMS,
+                TORQUE_DIMS,
             ),
             JointKind::Prismatic => (
                 ArticulatedJointSpec::Prismatic { axis: native_axis },
                 LENGTH_DIMS,
                 DAMPING_DIMS,
                 STIFFNESS_DIMS,
+                MASS_DIMS,
+                FORCE_DIMS,
             ),
             JointKind::Helical => {
                 let pitch_qty = joint
@@ -1523,6 +1709,8 @@ pub(crate) fn lower_articulated_tree(
                     Dims::NONE,
                     TORSIONAL_DAMPING_DIMS,
                     TORSIONAL_STIFFNESS_DIMS,
+                    INERTIA_DIMS,
+                    TORQUE_DIMS,
                 )
             }
         };
@@ -1554,6 +1742,28 @@ pub(crate) fn lower_articulated_tree(
         } else {
             0.0
         };
+        let armature = if let Some(q) = joint.armature {
+            if !q.value.is_finite() || q.value < 0.0 || q.dims != arm_dims {
+                return Err(j_scope.invalid(
+                    "joint armature must be finite, nonnegative, and match joint SI dimensions",
+                ));
+            }
+            j_scope.declare("armature", q);
+            q.value
+        } else {
+            0.0
+        };
+        let frictionloss = if let Some(q) = joint.frictionloss {
+            if !q.value.is_finite() || q.value < 0.0 || q.dims != fric_dims {
+                return Err(j_scope.invalid(
+                    "joint frictionloss must be finite, nonnegative, and match joint SI dimensions",
+                ));
+            }
+            j_scope.declare("frictionloss", q);
+            q.value
+        } else {
+            0.0
+        };
         let (position_limits, limit_compliance) = if let Some(lim) = &joint.limits {
             if joint.kind == JointKind::Fixed {
                 return Err(j_scope.invalid("fixed joint cannot declare travel limits"));
@@ -1566,6 +1776,15 @@ pub(crate) fn lower_articulated_tree(
                 || lim.lower.value > lim.upper.value
             {
                 return Err(j_scope.invalid("joint limits must satisfy finite lower <= upper"));
+            }
+            if joint.kind == JointKind::Ball
+                && (lim.lower.value != 0.0
+                    || lim.upper.value <= 0.0
+                    || lim.upper.value > std::f64::consts::PI)
+            {
+                return Err(j_scope.invalid(
+                    "ball cone limit expects (0, max_angle_rad) with 0 < max_angle_rad <= pi",
+                ));
             }
             j_scope.declare("limits.lower", lim.lower);
             j_scope.declare("limits.upper", lim.upper);
@@ -1604,10 +1823,14 @@ pub(crate) fn lower_articulated_tree(
             damping,
             stiffness,
             spring_ref,
-            armature: 0.0,
+            armature,
+            frictionloss,
+            body_gravcomp,
         });
         link_entities.push(part.entity);
         link_joint_kinds.push(joint.kind);
+        link_is_root.push(parent_link.is_none());
+        link_has_interface.push(interface_parts.contains(&part_idx));
         entity_to_link.insert(part.entity, link_idx);
     }
 
@@ -1615,7 +1838,9 @@ pub(crate) fn lower_articulated_tree(
         Scoped::new("group", ARTICULATED_TREE_GROUP).invalid(format!("model build: {err}"))
     })?;
     let gravity_xyz = input.environment.base.gravity.map(|g| g.value);
-    let body_wrenches = link_joint_kinds.contains(&JointKind::Free)
+    let body_wrenches = link_joint_kinds
+        .iter()
+        .any(|k| matches!(k, JointKind::Free | JointKind::Ball))
         || ctx.selection.sources.iter().any(|&sidx| {
             matches!(&input.sources[sidx].target, SourceTarget::Port { port, .. }
                 if BODY_WRENCH_SOURCE_PORTS.contains(&port.as_str()))
@@ -1670,6 +1895,11 @@ pub(crate) fn lower_articulated_tree(
                         "free joint loads use body_force_x/y/z or body_torque_x/y/z at the link origin",
                     ));
                 }
+                JointKind::Ball => {
+                    return Err(s_scope.invalid(
+                        "ball joint loads use body_force_x/y/z or body_torque_x/y/z at the link origin",
+                    ));
+                }
                 JointKind::Fixed => {
                     return Err(s_scope.invalid("cannot apply effort source to a fixed joint"));
                 }
@@ -1720,13 +1950,36 @@ pub(crate) fn lower_articulated_tree(
             graph.bind_zero_boundary(graph.port(node, &format!("joint_{link_idx}_torque"))?);
             continue;
         }
+        if link_joint_kinds[link_idx] == JointKind::Ball {
+            let port = graph.port(node, &format!("joint_{link_idx}"))?;
+            graph.expose_port(link_entities[link_idx], "effort", port);
+            graph.bind_zero_boundary_if_unconnected(port);
+            continue;
+        }
         if link_joint_kinds[link_idx] == JointKind::Fixed {
             continue;
         }
         let port = graph.port(node, &format!("joint_{link_idx}"))?;
         graph.expose_port(link_entities[link_idx], "effort", port);
+        if link_is_root[link_idx] {
+            match link_joint_kinds[link_idx] {
+                JointKind::Revolute => {
+                    graph.expose_port(link_entities[link_idx], "rotation", port);
+                    if link_has_interface[link_idx] {
+                        graph.expose_port(link_entities[link_idx], "torque", port);
+                    }
+                }
+                JointKind::Prismatic => {
+                    graph.expose_port(link_entities[link_idx], "mechanics", port);
+                    if link_has_interface[link_idx] {
+                        graph.expose_port(link_entities[link_idx], "force", port);
+                    }
+                }
+                _ => {}
+            }
+        }
         if programs.is_empty() {
-            graph.bind_zero_boundary(port);
+            graph.bind_zero_boundary_if_unconnected(port);
         } else {
             let mut events: Vec<f64> = programs
                 .iter()

@@ -559,6 +559,12 @@ pub(super) fn encode(
             sections.push((SECTION_DRAFT_AERO, draft_wire::encode_draft_aero(draft, b)?));
         }
         sections.push((SECTION_DRAFT_ASSEMBLY, draft_wire::encode_draft(draft, b)?));
+        if draft_wire::has_draft_mechanics(draft) {
+            sections.push((
+                SECTION_DRAFT_MECHANICS,
+                draft_wire::encode_draft_mechanics(draft, b)?,
+            ));
+        }
         if draft_wire::has_draft_nuclear(draft) {
             sections.push((
                 SECTION_DRAFT_NUCLEAR,
@@ -768,6 +774,12 @@ pub(super) fn decode(
             }
             SECTION_DRAFT_ASSEMBLY => {
                 draft_ext = Some(draft_wire::decode_draft(payload, b)?);
+            }
+            SECTION_DRAFT_MECHANICS => {
+                let Some(decoded_draft) = draft_ext.as_mut() else {
+                    return Err(r.fail("draft-mechanics requires draft-assembly section"));
+                };
+                draft_wire::apply_draft_mechanics(payload, decoded_draft, b)?;
             }
             SECTION_DRAFT_NUCLEAR => {
                 let Some(decoded_draft) = draft_ext.as_mut() else {

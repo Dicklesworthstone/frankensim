@@ -170,6 +170,7 @@ const POWER_DIMS: Dims = Dims([2, 1, -3, 0, 0, 0]);
 const TIME_DIMS: Dims = Dims([0, 0, 1, 0, 0, 0]);
 const FREQUENCY_DIMS: Dims = Dims([0, 0, -1, 0, 0, 0]);
 pub(crate) const FORCE_DIMS: Dims = Dims([1, 1, -2, 0, 0, 0]);
+pub(crate) const TORQUE_DIMS: Dims = Dims([2, 1, -2, 0, 0, 0]);
 pub(crate) const VELOCITY_DIMS: Dims = Dims([1, 0, -1, 0, 0, 0]);
 pub(crate) const PRESSURE_DIMS: Dims = Dims([-1, 1, -2, 0, 0, 0]);
 
@@ -437,6 +438,7 @@ impl JointLoweringKey {
             JointKind::Prismatic => "prismatic",
             JointKind::Helical => "helical",
             JointKind::Free => "free",
+            JointKind::Ball => "ball",
         }
     }
 
@@ -447,6 +449,7 @@ impl JointLoweringKey {
             JointKind::Prismatic => 2,
             JointKind::Helical => 3,
             JointKind::Free => 4,
+            JointKind::Ball => 5,
         }
     }
 }

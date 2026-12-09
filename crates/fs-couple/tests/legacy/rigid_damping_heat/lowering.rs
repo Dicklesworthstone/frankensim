@@ -422,6 +422,7 @@ pub(crate) fn pairing(cell_cards: [MaterialCard; 2], source_w: f64) -> (DraftAss
             uncertainty: Vec::new(),
             initial: Some(start),
             nuclear_data: None,
+            gravcomp: None,
         };
     let mut parts = Vec::new();
     for (b, v) in [1.0, -1.0, 0.5, -0.5].into_iter().enumerate() {

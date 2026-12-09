@@ -171,6 +171,7 @@ fn fixture(bath: bool, emissivities: ClaimSet) -> (DraftAssemblyInput, CardStore
                 fission_power: None,
             }),
             nuclear_data: None,
+            gravcomp: None,
         });
     }
     let pair = InterfacePair::ordered(features[0], features[1]);

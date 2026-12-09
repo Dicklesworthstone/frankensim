@@ -241,7 +241,10 @@ pub enum ArticulatedTreeIntegrator {
     /// exact Coulomb box-QP `frictionloss`, passive `body_gravcomp`, and
     /// retry-pure active-set `warmstart` persistence.
     DiscreteMetric {
-        /// Enable MuJoCo `refsafe` unilateral anti-rebound clamping (`h^2 K I <= 1`).
+        /// Forwarded to `DiscreteMetricInputs::refsafe_enabled` (MuJoCo `refsafe`
+        /// unilateral anti-rebound clamping; note that `ArticulatedTreeComponent`
+        /// unilateral stops use implicit force-level compliance with `stiffness = 0`,
+        /// `timeconst = 0`, which is already unconditionally L-stable).
         refsafe: bool,
         /// Box-QP KKT force residual tolerance (`> 0`).
         tolerance: f64,
@@ -400,7 +403,6 @@ struct TreeScratch {
     dm_p_stiff: Vec<f64>,
     dm_p_damp: Vec<f64>,
     dm_p_disp: Vec<f64>,
-    dm_p_other: Vec<f64>,
     dm_zeros: Vec<f64>,
     dm_bias: Vec<f64>,
     dm_row_dofs: Vec<[usize; 3]>,
@@ -425,8 +427,12 @@ impl TreeScratch {
                 max_constraint_rows,
                 ..
             } => {
-                let ws = DiscreteMetricWorkspace::new(model, max_constraint_rows)?;
+                // `ArticulatedTreeComponent` emits at most `nv` frictionloss rows
+                // plus `2 * nlink` joint-limit rows, so starting at `dm_cap` keeps
+                // warm steps strictly zero-allocation without pre-allocating a
+                // 16 MiB 1024x1024 dual matrix for small models.
                 let cap = max_constraint_rows.min(nv.saturating_add(2 * nlink).max(16));
+                let ws = DiscreteMetricWorkspace::new(model, cap)?;
                 (Some(ws), max_constraint_rows, nv, cap)
             }
         };
@@ -461,7 +467,6 @@ impl TreeScratch {
             dm_p_stiff: vec![0.0; dm_nv],
             dm_p_damp: vec![0.0; dm_nv],
             dm_p_disp: vec![0.0; dm_nv],
-            dm_p_other: vec![0.0; dm_nv],
             dm_zeros: vec![0.0; dm_nv],
             dm_bias: vec![0.0; dm_nv],
             dm_row_dofs: Vec::with_capacity(dm_cap),
@@ -2114,7 +2119,10 @@ impl Component for ArticulatedTreeComponent {
     }
 
     fn class(&self) -> Class {
-        Class::Smooth
+        match self.config.integrator {
+            ArticulatedTreeIntegrator::Rkmk4 => Class::Smooth,
+            ArticulatedTreeIntegrator::DiscreteMetric { .. } => Class::NonSmooth,
+        }
     }
 
     fn end_of_step(&self, _port: usize) -> EndOfStep {
@@ -2620,13 +2628,22 @@ impl Component for ArticulatedTreeComponent {
                     for _ in 0..substeps {
                         cx.checkpoint()
                             .map_err(|_| ArticulatedTreeError::Cancelled)?;
-                        let _ = forward_kinematics_into(
+                        let kin = forward_kinematics_into(
                             &self.model,
                             self.config.base,
                             &scratch.q_sub,
                             &scratch.v_sub,
                             &mut scratch.workspace,
                         )?;
+                        if has_wrenches {
+                            for l in 0..nlink {
+                                let tw = kin.body_twist[l];
+                                scratch.twist_ang_accum[l] =
+                                    scratch.twist_ang_accum[l] + tw.angular;
+                                scratch.twist_lin_accum[l] =
+                                    scratch.twist_lin_accum[l] + tw.linear;
+                            }
+                        }
                     }
                 } else {
                     for sub_idx in 0..substeps {
@@ -2662,13 +2679,11 @@ impl Component for ArticulatedTreeComponent {
                         scratch.dm_p_stiff.fill(0.0);
                         scratch.dm_p_damp.fill(0.0);
                         scratch.dm_p_disp.fill(0.0);
-                        scratch.dm_p_other.fill(0.0);
                         scratch.dm_row_dofs.clear();
                         scratch.dm_row_jacs.clear();
                         scratch.dm_row_lens.clear();
                         scratch.dm_row_meta.clear();
 
-                        let mut poly_diss_j = 0.0_f64;
                         for (link_idx, link) in self.model.links().iter().enumerate() {
                             let (Some(qa), Some(va)) = (
                                 self.model.qpos_adr(link_idx),
@@ -2725,13 +2740,17 @@ impl Component for ArticulatedTreeComponent {
                             let d_poly = dyn_p.damping_poly();
                             for offset in 0..dof_len {
                                 let idx = va + offset;
-                                scratch.dm_p_damp[idx] = d0;
-                                if d_poly[0] > 0.0 || d_poly[1] > 0.0 {
-                                    let v = scratch.v_sub[idx];
-                                    let extra_c = odd_poly_damping_coeff(0.0, d_poly, v);
-                                    scratch.dm_p_other[idx] -= extra_c * v;
-                                    poly_diss_j += h * extra_c * v * v;
-                                }
+                                // Fold nonnegative odd-polynomial damping directly into the
+                                // implicit effective-metric diagonal (`Mtilde = M + h D`) so
+                                // high speeds remain unconditionally stable and exact
+                                // `h * c_eff * v_after^2` dissipation is accounted by
+                                // `dm_receipt.energy.physical_dissipation_j`.
+                                let c_eff = if d_poly[0] > 0.0 || d_poly[1] > 0.0 {
+                                    odd_poly_damping_coeff(d0, d_poly, scratch.v_sub[idx])
+                                } else {
+                                    d0
+                                };
+                                scratch.dm_p_damp[idx] = c_eff;
                             }
 
                             if let JointLimitPolicy::UnilateralConstraint {
@@ -2803,8 +2822,29 @@ impl Component for ArticulatedTreeComponent {
                                         scratch.v_sub[va + 1],
                                         scratch.v_sub[va + 2],
                                     );
-                                    if angle > 1.0e-12 {
+                                    let cone_dir = if angle > 1.0e-12 {
                                         let hat = theta.scale(1.0 / angle);
+                                        let w_par = hat.dot(omega);
+                                        let w_perp_sq =
+                                            (omega.dot(omega) - w_par * w_par).max(0.0);
+                                        let jdot = if angle > 1.0e-6 {
+                                            let half = 0.5 * angle;
+                                            -0.5 * (det::cos(half) / det::sin(half)) * w_perp_sq
+                                        } else {
+                                            0.0
+                                        };
+                                        Some((hat, jdot))
+                                    } else if max_angle <= 1.0e-12 {
+                                        let w_norm = omega.norm();
+                                        if w_norm > 1.0e-12 {
+                                            Some((omega.scale(1.0 / w_norm), 0.0))
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    if let Some((hat, jdot)) = cone_dir {
                                         let vn = -hat.dot(omega);
                                         let active = if compliance > 0.0 {
                                             dist < margin
@@ -2812,15 +2852,6 @@ impl Component for ArticulatedTreeComponent {
                                             dist <= margin || dist + h * vn <= 0.0
                                         };
                                         if active {
-                                            let w_par = hat.dot(omega);
-                                            let w_perp_sq =
-                                                (omega.dot(omega) - w_par * w_par).max(0.0);
-                                            let jdot = if angle > 1.0e-6 {
-                                                let half = 0.5 * angle;
-                                                -0.5 * (det::cos(half) / det::sin(half)) * w_perp_sq
-                                            } else {
-                                                0.0
-                                            };
                                             let (aref, res) = unilateral_stop_aref_r(
                                                 dist, vn, margin, restitution, compliance, jdot, h,
                                             );
@@ -2872,6 +2903,7 @@ impl Component for ArticulatedTreeComponent {
                             }
                             .into());
                         }
+                        let _ = metric_ws.ensure_constraint_capacity(nc, max_constraint_rows)?;
                         // Build CompliantConstraintRow slice without heap allocation when nc <= 64.
                         const STACK_ROWS: usize = 64;
                         let dm_receipt = if nc <= STACK_ROWS {
@@ -2923,7 +2955,7 @@ impl Component for ArticulatedTreeComponent {
                                 integrator: ArticulatedIntegrator::DiscreteMetric,
                                 qfrc_applied: &scratch.tau_port,
                                 qfrc_bias: &scratch.dm_bias,
-                                qfrc_passive_other: &scratch.dm_p_other,
+                                qfrc_passive_other: &scratch.dm_zeros,
                                 qfrc_act_other: &scratch.dm_zeros,
                                 passive_stiffness: &scratch.dm_p_stiff,
                                 passive_displacement: &scratch.dm_p_disp,
@@ -2980,7 +3012,7 @@ impl Component for ArticulatedTreeComponent {
                                 integrator: ArticulatedIntegrator::DiscreteMetric,
                                 qfrc_applied: &scratch.tau_port,
                                 qfrc_bias: &scratch.dm_bias,
-                                qfrc_passive_other: &scratch.dm_p_other,
+                                qfrc_passive_other: &scratch.dm_zeros,
                                 qfrc_act_other: &scratch.dm_zeros,
                                 passive_stiffness: &scratch.dm_p_stiff,
                                 passive_displacement: &scratch.dm_p_disp,
@@ -3018,8 +3050,7 @@ impl Component for ArticulatedTreeComponent {
                         }
                         dissipated_dd = dissipated_dd
                             + Dd::from_f64(dm_receipt.energy.physical_dissipation_j.max(0.0))
-                            + Dd::from_f64(fl_diss_j)
-                            + Dd::from_f64(poly_diss_j.max(0.0));
+                            + Dd::from_f64(fl_diss_j);
 
                         scratch.q_sub.copy_from_slice(&scratch.q_stage);
                         scratch.v_sub.copy_from_slice(&scratch.v_stage);
@@ -3958,6 +3989,12 @@ pub struct ArticulatedLinkSpec {
     pub spring_ref: f64,
     /// Reflected diagonal armature inertia (`>= 0`).
     pub armature: f64,
+    /// Dry bearing Coulomb friction bound `tau_loss` (`>= 0`, finite; `[N m]`
+    /// for rotational/spherical/helical joints, `[N]` for prismatic joints).
+    pub frictionloss: f64,
+    /// Conservative passive per-body gravity compensation fraction (`0.0`
+    /// default, `1.0` full compensation, finite).
+    pub body_gravcomp: f64,
 }
 
 /// Build an [`ArticulatedTreeConfig`] with a stationary identity base and
@@ -4085,10 +4122,11 @@ pub fn build_tree_from_link_specs(
                     || spec.stiffness != 0.0
                     || spec.spring_ref != 0.0
                     || spec.armature != 0.0
+                    || spec.frictionloss != 0.0
                 {
                     return Err(ArticulatedTreeError::InvalidConfig {
                         field: "link.free_joint",
-                        detail: "free roots cannot declare scalar limits, compliance, damping, stiffness, rest, or armature",
+                        detail: "free roots cannot declare scalar limits, compliance, damping, stiffness, rest, armature, or frictionloss",
                     });
                 }
                 qpos.extend_from_slice(&spec.initial_position_world.map(canon_zero));
@@ -4170,13 +4208,16 @@ pub fn build_tree_from_link_specs(
         };
 
         if joint_model.kind() != JointKind::Fixed {
-            if spec.armature > 0.0 {
+            if spec.armature != 0.0 {
                 joint_model = joint_model.with_armature(spec.armature)?;
             }
-            if spec.damping > 0.0 {
+            if spec.frictionloss != 0.0 {
+                joint_model = joint_model.with_frictionloss(spec.frictionloss)?;
+            }
+            if spec.damping != 0.0 {
                 joint_model = joint_model.with_damping(spec.damping)?;
             }
-            if spec.stiffness > 0.0 {
+            if spec.stiffness != 0.0 {
                 joint_model = joint_model
                     .with_stiffness(spec.stiffness)?
                     .with_spring_ref(spec.spring_ref)?;
@@ -4199,13 +4240,15 @@ pub fn build_tree_from_link_specs(
         )?;
         let parent_from_child_zero = Se3::from_parts(r_zero, t_zero)
             .map_err(|err| ArticulatedTreeError::Geometry(format!("{err:?}")))?;
-        links.push(Link::new(
+        let link = Link::new(
             spec.name.clone(),
             spec.parent,
             parent_from_child_zero,
             joint_model,
             inertia,
-        ));
+        )
+        .with_gravcomp(spec.body_gravcomp)?;
+        links.push(link);
         world_rot.push(r_child);
         world_com.push(p_child);
         world_lin_vel.push(v_child);
@@ -4234,7 +4277,10 @@ fn unilateral_stop_aref_r(
         let res = (compliance * inv_h2).max(RIGID_CONSTRAINT_RESISTANCE);
         (aref, res)
     } else {
-        let v_term = if v_n < 0.0 {
+        // Apply Newtonian restitution only when actually at/past the stop
+        // (`dist <= margin`); speculative approach (`dist > margin`) arrests
+        // cleanly at the stop boundary without bouncing early in mid-air.
+        let v_term = if dist <= margin && v_n < 0.0 {
             (1.0 + restitution) * v_n
         } else {
             v_n

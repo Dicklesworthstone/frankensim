@@ -805,3 +805,60 @@ fn mjcf_lowers_tendons_actuators_sensors_and_keyframes_into_typed_fs_mbd() {
         Err(ImportError::UnsupportedAuxiliary { context: "keyframe", .. })
     ));
 }
+
+#[test]
+fn mjcf_auxiliary_lowering_handles_nonzero_range_and_refuses_bogus_world_frame() {
+    use fs_mbd::articulated::tendon::TendonSpringLaw;
+
+    let mjcf = r#"
+<mujoco model="nonzero_range">
+  <compiler angle="radian"/>
+  <worldbody>
+    <body name="knee" pos="0 0 0">
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.1 0.1 0.1"/>
+      <joint name="j_knee" type="hinge" axis="0 1 0" range="0.5 1.5"/>
+      <site name="tip" pos="0 0 1"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="t_auto" stiffness="50.0" springlength="-1 -1">
+      <joint joint="j_knee" coef="2.0"/>
+    </fixed>
+  </tendon>
+  <sensor>
+    <framepos name="bad_world" objtype="world" objname="bogus"/>
+  </sensor>
+  <keyframe>
+    <key name="default_key"/>
+  </keyframe>
+</mujoco>"#;
+
+    let imp = import_mjcf_str(mjcf, &MjcfParseOptions::default(), &RobotImportOptions::default())
+        .expect("import ok");
+
+    // 1) Auto springlength = [-1, -1] evaluates at clamped neutral q = 0.5 (not 0.0 -> JointLimitViolation).
+    let tendons = imp.lower_tendons().expect("lower tendons with nonzero range");
+    assert_eq!(tendons.len(), 1);
+    assert!(
+        matches!(
+            tendons[0].spring,
+            TendonSpringLaw::TwoSided { rest_range: [lo, hi], .. }
+                if (lo - 1.0).abs() < 1.0e-12 && (hi - 1.0).abs() < 1.0e-12
+        ),
+        "expected rest_range [1.0, 1.0] (2.0 * 0.5), got {:?}",
+        tendons[0].spring
+    );
+
+    // 2) Omitted keyframe qpos defaults to admissible clamped neutral q = 0.5.
+    let kfs = imp.lower_keyframes().expect("lower keyframes");
+    assert_eq!(kfs[0].qpos, vec![0.5]);
+
+    // 3) objtype="world" with objname != "world" fails closed with UnknownReference.
+    assert!(matches!(
+        imp.lower_sensors(),
+        Err(ImportError::UnknownReference {
+            context: "sensor world frame",
+            ref name,
+        }) if name == "bogus"
+    ));
+}

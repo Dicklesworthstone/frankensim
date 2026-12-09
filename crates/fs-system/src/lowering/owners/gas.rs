@@ -511,6 +511,7 @@ mod tests {
             uncertainty: vec![],
             initial: None,
             nuclear_data: None,
+            gravcomp: None,
         };
         let s = Dims([0, 0, 1, 0, 0, 0]);
         let time_plan = TimePlan {

@@ -306,6 +306,13 @@ fn lower_1dof_joint(
                 .to_owned(),
         });
     }
+    if ctx.joint.armature.is_some() || ctx.joint.frictionloss.is_some() {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "joint `:armature` and `:frictionloss` require lowering through `owners.mbd.articulated-tree`"
+                .to_owned(),
+        });
+    }
     for (field, value, expected) in [
         ("stiffness", ctx.joint.stiffness, stiffness_dims),
         ("damping", ctx.joint.damping, damping_dims),

@@ -37,6 +37,29 @@ tests are not execution evidence until compiled and run. This slice does not
 admit contact or gear interfaces on the articulated tree, attach aerodynamic
 rotors, or supply a world-frame load transformer.
 
+## Spherical ball joints, passive link/joint dynamics, and root-link interfaces (`frankensim-lhv7v.5`)
+
+`owners.mbd.articulated-tree` also lowers `JointKind::Ball` trees (including a
+single ball-mounted rigid body, with optional cone half-angle limits
+`(0, max_angle_rad]`, exposing width-three `effort` plus `body_force`/`body_torque`
+power ports and refusing scalar `effort`/`force`/`torque` loads) and acyclic
+movable trees declaring `DraftPartDecl::gravcomp`, `JointDecl::armature`, or
+`JointDecl::frictionloss`, forwarding all three through `ArticulatedLinkSpec`
+to `ArticulatedTreeComponent`. Legacy lumped rigid-body and 1-DOF joint
+constructors explicitly refuse `:gravcomp`, `:armature`, and `:frictionloss`
+instead of silently dropping them.
+
+`select_articulated_tree` additionally admits carrier-compatible scalar builtin
+interfaces attached directly to a ground-mounted (`parent == root`, world frame)
+single-joint `Revolute` (`shear-film`, excluding Sommerfeld journal bearings
+keyed by `inner_radius`) or `Prismatic` (`viscous-damper`, `kelvin-voigt`,
+`dry-friction`, `shear-film`, `elastic-glue`) link whose peer is ground, a
+`DrivenBody`, or another collinear root-attached link of the same `JointKind`.
+Because a non-root link's generalized joint coordinate is relative rather than
+ground-referenced, non-root interface-touching links remain excluded instead of
+being miswired onto a scalar joint port; gear meshes and bushings likewise keep
+their existing owners unchanged.
+
 ## Block precision, budgeted rungs, and gas ROM (`3gc12.15.5`)
 
 `BlockPrecision::{F64, F32, Mixed}` configures per-block working precision on

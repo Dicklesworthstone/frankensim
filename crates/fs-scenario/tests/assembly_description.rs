@@ -852,6 +852,7 @@ fn ad_013_v2_draft_promotion_round_trips_and_refuses_unknown_sections() {
             uncertainty: vec![],
             initial: None,
             nuclear_data: None,
+            gravcomp: None,
         }],
         joints: vec![],
         gear_meshes: vec![],
@@ -963,6 +964,7 @@ fn ad_014_v2_draft_nuclear_extension_round_trip_and_refusals() {
                 fission_power,
             }),
             nuclear_data,
+            gravcomp: None,
         }],
         joints: vec![],
         gear_meshes: vec![],
@@ -1207,6 +1209,7 @@ fn ad_015_v2_draft_aero_extension_round_trip_and_refusals() {
                 uncertainty: vec![],
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "prop".into(),
@@ -1226,6 +1229,7 @@ fn ad_015_v2_draft_aero_extension_round_trip_and_refusals() {
                 uncertainty: vec![],
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
         ],
         joints: vec![],
@@ -1314,6 +1318,17 @@ fn ad_015_v2_draft_aero_extension_round_trip_and_refusals() {
     orphan.extend_from_slice(&1u64.to_le_bytes());
     orphan.push(0);
     assert!(AssemblyDescription::from_bytes(&orphan, &s, B).is_err());
+
+    // Orphaned `draft-mechanics` without `draft-assembly` is refused.
+    let mut orphan_mech = base.to_bytes(B).unwrap();
+    let nm = orphan_mech.len();
+    orphan_mech[nm - 8..].copy_from_slice(&1u64.to_le_bytes());
+    let msec = fs_scenario::SECTION_DRAFT_MECHANICS.as_bytes();
+    orphan_mech.extend_from_slice(&(msec.len() as u64).to_le_bytes());
+    orphan_mech.extend_from_slice(msec);
+    orphan_mech.extend_from_slice(&16u64.to_le_bytes());
+    orphan_mech.extend_from_slice(&[0u8; 16]);
+    assert!(AssemblyDescription::from_bytes(&orphan_mech, &s, B).is_err());
 
     event("ad_015_v2_draft_aero_extension_round_trip_and_refusals");
 }

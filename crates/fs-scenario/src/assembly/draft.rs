@@ -35,6 +35,8 @@ use crate::entity::{Entity, EntityCatalog, EntityId, EntityKind};
 use crate::{Environment, FrameId, Scenario};
 
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
+const MASS: Dims = Dims([0, 1, 0, 0, 0, 0]);
+const INERTIA: Dims = Dims([2, 1, 0, 0, 0, 0]);
 const TIME: Dims = Dims([0, 0, 1, 0, 0, 0]);
 const FREQUENCY: Dims = Dims([0, 0, -1, 0, 0, 0]);
 const VELOCITY: Dims = Dims([1, 0, -1, 0, 0, 0]);
@@ -42,6 +44,7 @@ const ACCEL: Dims = Dims([1, 0, -2, 0, 0, 0]);
 const TEMPERATURE: Dims = Dims([0, 0, 0, 1, 0, 0]);
 const PRESSURE: Dims = Dims([-1, 1, -2, 0, 0, 0]);
 const FORCE: Dims = Dims([1, 1, -2, 0, 0, 0]);
+const TORQUE: Dims = Dims([2, 1, -2, 0, 0, 0]);
 const POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
 const SURFACE_TENSION: Dims = Dims([0, 1, -2, 0, 0, 0]);
 const MAGNETIC_FIELD_TESLA: Dims = Dims([0, 1, -2, 0, -1, 0]);
@@ -805,6 +808,11 @@ pub struct DraftPartDecl {
     /// when `physics` contains [`PhysicsDomain::Nuclear`], refused otherwise.
     /// Omitted from `Debug` when `None` so non-nuclear draft hashes remain bit-identical.
     pub nuclear_data: Option<MaterialRef>,
+    /// Optional passive gravity compensation fraction (`:gravcomp <scalar>`,
+    /// finite; `0.0` uncompensated, `1.0` fully compensated). Requires
+    /// [`PhysicsDomain::Mechanics`]. Omitted from `Debug` when `None` so
+    /// existing draft hashes remain bit-identical.
+    pub gravcomp: Option<f64>,
 }
 
 impl fmt::Debug for DraftPartDecl {
@@ -821,6 +829,9 @@ impl fmt::Debug for DraftPartDecl {
             .field("initial", &self.initial);
         if let Some(nuclear_data) = &self.nuclear_data {
             d.field("nuclear_data", nuclear_data);
+        }
+        if let Some(gravcomp) = &self.gravcomp {
+            d.field("gravcomp", gravcomp);
         }
         d.finish()
     }
@@ -874,6 +885,8 @@ pub enum JointKind {
     Helical,
     /// Unconstrained six-degree-of-freedom root motion, initialized by the child part's pose and twist.
     Free,
+    /// Spherical three-degree-of-freedom rotational joint (unit quaternion `qpos`, body angular velocity `qvel`).
+    Ball,
 }
 
 /// Optional travel limits on a 1-DOF joint.
@@ -916,10 +929,18 @@ pub struct JointDecl {
     /// Optional turn [rad] (`Dims::NONE`) of a revolute joint at which its `stiffness`
     /// spring is unloaded; without it the spring is unloaded at the child's start turn.
     pub rest: Option<QtyAny>,
+    /// Optional reflected diagonal joint armature (`>= 0`, `[kg*m^2]` for
+    /// rotational/helical/ball joints, `[kg]` for prismatic joints). Omitted
+    /// from `Debug` when `None` so existing draft hashes remain bit-identical.
+    pub armature: Option<QtyAny>,
+    /// Optional dry bearing Coulomb friction bound (`>= 0`, `[N*m]` for
+    /// rotational/helical/ball joints, `[N]` for prismatic joints). Omitted
+    /// from `Debug` when `None` so existing draft hashes remain bit-identical.
+    pub frictionloss: Option<QtyAny>,
 }
 
-/// The derived text, `spring` and `rest` printed only when set: the draft's content
-/// hash is its input's `Debug` text, so a joint without either keeps its hash.
+/// The derived text, optional trailing fields printed only when set: the draft's
+/// content hash is its input's `Debug` text, so joints without them keep their hash.
 impl fmt::Debug for JointDecl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("JointDecl");
@@ -938,6 +959,12 @@ impl fmt::Debug for JointDecl {
         }
         if let Some(rest) = &self.rest {
             d.field("rest", rest);
+        }
+        if let Some(armature) = &self.armature {
+            d.field("armature", armature);
+        }
+        if let Some(frictionloss) = &self.frictionloss {
+            d.field("frictionloss", frictionloss);
         }
         d.finish()
     }
@@ -2558,6 +2585,20 @@ impl DraftAssembly {
                     check_material_ref(nuclear_data, scenario, &format!("{scope}.nuclear_data"))?;
                 }
             }
+            if let Some(gravcomp) = part.gravcomp {
+                if !gravcomp.is_finite() {
+                    return Err(DraftAssemblyError::new(
+                        format!("{scope}.gravcomp"),
+                        "part gravcomp must be finite",
+                    ));
+                }
+                if !part.physics.contains(&PhysicsDomain::Mechanics) {
+                    return Err(DraftAssemblyError::new(
+                        format!("{scope}.gravcomp"),
+                        ":gravcomp requires `mechanics` in part physics",
+                    ));
+                }
+            }
         }
 
         // 4. Joints validation.
@@ -2616,11 +2657,58 @@ impl DraftAssembly {
                         ("stiffness", joint.stiffness.is_some()),
                         ("spring", joint.spring.is_some()),
                         ("rest", joint.rest.is_some()),
+                        ("armature", joint.armature.is_some()),
+                        ("frictionloss", joint.frictionloss.is_some()),
                     ] {
                         if present {
                             return Err(DraftAssemblyError::new(
                                 format!("{scope}.{field}"),
                                 "free joint cannot declare scalar joint parameters",
+                            ));
+                        }
+                    }
+                }
+                JointKind::Ball => {
+                    if joint.axis.iter().any(|axis| *axis != 0.0) {
+                        return Err(DraftAssemblyError::new(
+                            format!("{scope}.axis"),
+                            "ball joint has no scalar axis; use the zero vector",
+                        ));
+                    }
+                    for (field, present) in [
+                        ("pitch", joint.pitch.is_some()),
+                        ("spring", joint.spring.is_some()),
+                        ("rest", joint.rest.is_some()),
+                    ] {
+                        if present {
+                            return Err(DraftAssemblyError::new(
+                                format!("{scope}.{field}"),
+                                "ball joint cannot declare scalar axis parameters",
+                            ));
+                        }
+                    }
+                    if let Some(lim) = &joint.limits {
+                        check_qty(
+                            lim.lower,
+                            Dims::NONE,
+                            &format!("{scope}.limits.lower"),
+                            false,
+                            false,
+                        )?;
+                        check_qty(
+                            lim.upper,
+                            Dims::NONE,
+                            &format!("{scope}.limits.upper"),
+                            false,
+                            false,
+                        )?;
+                        if lim.lower.value != 0.0
+                            || lim.upper.value <= 0.0
+                            || lim.upper.value > core::f64::consts::PI
+                        {
+                            return Err(DraftAssemblyError::new(
+                                format!("{scope}.limits"),
+                                "ball cone limit expects (0, max_angle_rad) with 0 < max_angle_rad <= pi",
                             ));
                         }
                     }
@@ -2637,6 +2725,17 @@ impl DraftAssembly {
                             &scope,
                             "fixed joint cannot declare helical pitch",
                         ));
+                    }
+                    for (field, present) in [
+                        ("armature", joint.armature.is_some()),
+                        ("frictionloss", joint.frictionloss.is_some()),
+                    ] {
+                        if present {
+                            return Err(DraftAssemblyError::new(
+                                format!("{scope}.{field}"),
+                                "fixed joint cannot declare armature or frictionloss",
+                            ));
+                        }
                     }
                 }
                 JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
@@ -2665,7 +2764,7 @@ impl DraftAssembly {
                         let expected_dims = match joint.kind {
                             JointKind::Prismatic => LENGTH,
                             JointKind::Revolute | JointKind::Helical => Dims::NONE,
-                            JointKind::Fixed | JointKind::Free => unreachable!(),
+                            JointKind::Fixed | JointKind::Free | JointKind::Ball => unreachable!(),
                         };
                         check_qty(
                             lim.lower,
@@ -2705,6 +2804,35 @@ impl DraftAssembly {
                     format!("{scope}.stiffness"),
                     "joint stiffness must be finite and nonnegative",
                 ));
+            }
+            if let Some(armature) = joint.armature {
+                let expected = if joint.kind == JointKind::Prismatic {
+                    MASS
+                } else {
+                    INERTIA
+                };
+                if !armature.value.is_finite() || armature.value < 0.0 || armature.dims != expected {
+                    return Err(DraftAssemblyError::new(
+                        format!("{scope}.armature"),
+                        "joint armature must be finite, nonnegative, and match joint inertia/mass SI dimensions",
+                    ));
+                }
+            }
+            if let Some(frictionloss) = joint.frictionloss {
+                let expected = if joint.kind == JointKind::Prismatic {
+                    FORCE
+                } else {
+                    TORQUE
+                };
+                if !frictionloss.value.is_finite()
+                    || frictionloss.value < 0.0
+                    || frictionloss.dims != expected
+                {
+                    return Err(DraftAssemblyError::new(
+                        format!("{scope}.frictionloss"),
+                        "joint frictionloss must be finite, nonnegative, and match joint torque/force SI dimensions",
+                    ));
+                }
             }
             if let Some(rest) = joint.rest {
                 let refusal = if joint.kind != JointKind::Revolute {

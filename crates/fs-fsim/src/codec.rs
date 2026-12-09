@@ -2204,6 +2204,7 @@ pub(crate) fn admit_canonical_ast(
                         "expansion-query-temp",
                         "expansion-query-at",
                         "nuclear-data",
+                        "gravcomp",
                         "physics",
                         "fidelity",
                         "relative-tol",
@@ -2382,6 +2383,16 @@ pub(crate) fn admit_canonical_ast(
                     Some(NodeKind::Int(n)) if *n > 0 => n.unsigned_abs(),
                     Some(_) => return Err(err(format!("{scope}: {positive}"))),
                 };
+                let gravcomp = match kw.get("gravcomp") {
+                    None => None,
+                    Some(node) => {
+                        let gc = as_f64(node, "gravcomp")?;
+                        if !gc.is_finite() {
+                            return Err(err(format!("{scope}: :gravcomp must be finite")));
+                        }
+                        Some(gc)
+                    }
+                };
                 let initial = kw
                     .get("initial")
                     .map(|n| parse_initial(n, &scope))
@@ -2404,6 +2415,7 @@ pub(crate) fn admit_canonical_ast(
                     uncertainty: Vec::new(),
                     initial,
                     nuclear_data,
+                    gravcomp,
                 });
             }
             "joint" => {
@@ -2425,6 +2437,8 @@ pub(crate) fn admit_canonical_ast(
                         "stiffness",
                         "spring",
                         "rest",
+                        "armature",
+                        "frictionloss",
                         "source",
                     ],
                     &scope,
@@ -2434,14 +2448,41 @@ pub(crate) fn admit_canonical_ast(
                     "fixed" => JointKind::Fixed,
                     "revolute" => JointKind::Revolute,
                     "prismatic" => JointKind::Prismatic,
+                    "ball" => JointKind::Ball,
                     "free" => JointKind::Free,
                     o => return Err(err(format!("{scope} unsupported kind `{o}`"))),
                 };
                 if kind == JointKind::Free {
-                    for field in ["limits", "damping", "stiffness", "spring", "rest"] {
+                    for field in [
+                        "limits",
+                        "damping",
+                        "stiffness",
+                        "spring",
+                        "rest",
+                        "armature",
+                        "frictionloss",
+                    ] {
                         if kw.contains_key(field) {
                             return Err(err(format!(
                                 "{scope}: free joint cannot declare :{field}"
+                            )));
+                        }
+                    }
+                }
+                if kind == JointKind::Ball {
+                    for field in ["spring", "rest"] {
+                        if kw.contains_key(field) {
+                            return Err(err(format!(
+                                "{scope}: ball joint cannot declare :{field}"
+                            )));
+                        }
+                    }
+                }
+                if kind == JointKind::Fixed {
+                    for field in ["armature", "frictionloss"] {
+                        if kw.contains_key(field) {
+                            return Err(err(format!(
+                                "{scope}: fixed joint cannot declare :{field}"
                             )));
                         }
                     }
@@ -2463,7 +2504,7 @@ pub(crate) fn admit_canonical_ast(
                     child,
                     frame: FrameId(0),
                     kind,
-                    axis: if kind == JointKind::Free {
+                    axis: if matches!(kind, JointKind::Free | JointKind::Ball) {
                         kw.get("axis")
                             .map(|n| as_vec3(n, "axis"))
                             .transpose()?
@@ -2506,6 +2547,14 @@ pub(crate) fn admit_canonical_ast(
                         })
                         .transpose()?,
                     rest: kw.get("rest").map(|n| as_qty(n, "rest")).transpose()?,
+                    armature: kw
+                        .get("armature")
+                        .map(|n| as_qty(n, "armature"))
+                        .transpose()?,
+                    frictionloss: kw
+                        .get("frictionloss")
+                        .map(|n| as_qty(n, "frictionloss"))
+                        .transpose()?,
                 });
             }
             "interface" => {
@@ -4880,6 +4929,64 @@ mod tests {
                 panic!("{want}: admitted");
             };
             assert!(refusal.what.contains(want), "{want}: {}", refusal.what);
+        }
+    }
+
+    #[test]
+    fn ball_joint_and_mechanics_attrs_round_trip_and_refuse_invalid() {
+        let packs = PackCatalog::default();
+        let source = |part_extra: &str, joint: &str| {
+            format!(
+                "(assembly \"ball_body\" (version 1) (units \"SI\") (seed 0x2602) \
+                 (versions (constellation \"2026-07\") (workspace \"ball-joint\")) \
+                 (budget (wall 60s) (mem 64MiB)) \
+                 (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*)) \
+                 (reference-state assembled) (environment earth-lab-air) \
+                 (time-plan :horizon 1s :dt 0.001s :sample-rate 1000Hz) \
+                 (part \"bob\" :kind rigid-body :geometry (sphere 0.1m) \
+                   :physics (mechanics) :fidelity lumped {part_extra} \
+                   :initial (:position (0.5m 0m 0m) :orientation (1 0 0 0) \
+                     :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s))) \
+                 (part \"other\" :kind rigid-body :geometry (box 0.1m 0.1m 0.1m) \
+                   :physics (mechanics) :fidelity lumped) \
+                 {joint})"
+            )
+        };
+        let joint = "(joint \"socket\" :kind ball :parent root :child \"bob\" \
+                     :limits (0rad 0.75rad) :damping 0.1N*m*s/rad :stiffness 2.0N*m/rad \
+                     :armature 0.05kg*m^2 :frictionloss 0.2N*m)";
+        let admitted = admit_assembly_source(source(":gravcomp 0.8", joint).as_bytes(), &packs)
+            .expect("ball joint with gravcomp/armature/frictionloss admits");
+        assert_eq!(admitted.draft.input().parts[0].gravcomp, Some(0.8));
+        let j = &admitted.draft.input().joints[0];
+        assert_eq!(j.kind, JointKind::Ball);
+        assert_eq!(j.axis, [0.0; 3]);
+        assert_eq!(j.armature.map(|q| q.value), Some(0.05));
+        assert_eq!(j.frictionloss.map(|q| q.value), Some(0.2));
+        assert_eq!(
+            crate::recompile::CompiledJointKind::from_draft_kind(j.kind),
+            crate::recompile::CompiledJointKind::Ball
+        );
+        let ast = crate::sexpr::parse(std::str::from_utf8(&admitted.canonical_source).unwrap())
+            .unwrap();
+        let json = crate::json::print_checked(&ast).unwrap();
+        for bytes in [admitted.canonical_source.as_slice(), json.as_bytes()] {
+            let decoded = admit_assembly_source(bytes, &packs).expect("ball syntax round trip");
+            assert_eq!(decoded.draft.content_hash(), admitted.draft.content_hash());
+        }
+        for (extra, want) in [
+            (":axis (0 1 0)", "axis"),
+            (":spring \"other\"", "spring"),
+            (":rest 0.1rad", "rest"),
+            (":limits (-0.2rad 0.5rad)", "limits"),
+            (":armature 0.05kg", "armature"),
+            (":frictionloss 0.2N", "frictionloss"),
+        ] {
+            let bad = format!("(joint \"socket\" :kind ball :parent root :child \"bob\" {extra})");
+            let err = admit_assembly_source(source("", &bad).as_bytes(), &packs)
+                .err()
+                .expect("invalid ball joint refused");
+            assert!(err.what.contains(want), "expected `{want}` in {}", err.what);
         }
     }
 

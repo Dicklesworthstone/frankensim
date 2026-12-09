@@ -1319,11 +1319,13 @@ impl DiscreteMetricWorkspace {
     }
 
     /// Export solved constraint multipliers (`dual_force`) from the most recent
-    /// box-QP constraint solve into `out`.
+    /// box-QP constraint solve into `out`, canonicalizing `-0.0` to `0.0`.
     pub(crate) fn export_constraint_warmstart_to_slice(&self, out: &mut [f64]) {
         out.fill(0.0);
         let n = self.last_dual_nc.min(out.len()).min(self.dual_force.len());
-        out[..n].copy_from_slice(&self.dual_force[..n]);
+        for (dst, &src) in out[..n].iter_mut().zip(&self.dual_force[..n]) {
+            *dst = if src == 0.0 { 0.0 } else { src };
+        }
     }
 
     /// Grow dual constraint scratch buffers by doubling when `required` exceeds

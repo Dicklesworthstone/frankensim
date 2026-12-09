@@ -188,6 +188,119 @@ pub(super) fn apply_draft_aero(
     Ok(())
 }
 
+pub(super) fn has_draft_mechanics(input: &DraftAssemblyInput) -> bool {
+    input.parts.iter().any(|part| part.gravcomp.is_some())
+        || input
+            .joints
+            .iter()
+            .any(|joint| joint.armature.is_some() || joint.frictionloss.is_some())
+}
+
+pub(super) fn encode_draft_mechanics(
+    input: &DraftAssemblyInput,
+    b: AssemblyBudget,
+) -> Result<Vec<u8>, AssemblyError> {
+    let mut w = Writer::new(b);
+    let part_rows: Vec<(usize, f64)> = input
+        .parts
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, part)| part.gravcomp.map(|gc| (idx, gc)))
+        .collect();
+    let joint_rows: Vec<(usize, Option<fs_qty::QtyAny>, Option<fs_qty::QtyAny>)> = input
+        .joints
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.armature.is_some() || j.frictionloss.is_some())
+        .map(|(idx, j)| (idx, j.armature, j.frictionloss))
+        .collect();
+    w.count(part_rows.len(), b.max_parts, "draft mechanics part entries");
+    for (idx, gravcomp) in part_rows {
+        w.integer(idx as u64);
+        w.float(gravcomp);
+    }
+    w.count(
+        joint_rows.len(),
+        b.max_interfaces,
+        "draft mechanics joint entries",
+    );
+    for (idx, armature, frictionloss) in joint_rows {
+        w.integer(idx as u64);
+        w.tag(u8::from(armature.is_some()));
+        if let Some(a) = armature {
+            w.qty(a);
+        }
+        w.tag(u8::from(frictionloss.is_some()));
+        if let Some(f) = frictionloss {
+            w.qty(f);
+        }
+    }
+    w.finish()
+}
+
+pub(super) fn apply_draft_mechanics(
+    bytes: &[u8],
+    draft: &mut DraftAssemblyInput,
+    b: AssemblyBudget,
+) -> Result<(), AssemblyError> {
+    let mut r = Reader::new(bytes, b)?;
+    let n_parts = r.count(b.max_parts, "draft mechanics part entries")?;
+    let mut prev_part: Option<usize> = None;
+    for _ in 0..n_parts {
+        let idx =
+            usize::try_from(r.integer()?).map_err(|_| r.fail("draft mechanics part index"))?;
+        if idx >= draft.parts.len() {
+            return Err(r.fail("draft mechanics part index out of bounds"));
+        }
+        if let Some(prev) = prev_part
+            && idx <= prev
+        {
+            return Err(r.fail("draft mechanics part entries must be strictly sorted and unique"));
+        }
+        prev_part = Some(idx);
+        let gravcomp = r.float()?;
+        if !gravcomp.is_finite() {
+            return Err(r.fail("draft mechanics gravcomp must be finite"));
+        }
+        draft.parts[idx].gravcomp = Some(gravcomp);
+    }
+    let n_joints = r.count(b.max_interfaces, "draft mechanics joint entries")?;
+    if n_parts == 0 && n_joints == 0 {
+        return Err(r.fail("empty draft-mechanics extension section"));
+    }
+    let mut prev_joint: Option<usize> = None;
+    for _ in 0..n_joints {
+        let idx =
+            usize::try_from(r.integer()?).map_err(|_| r.fail("draft mechanics joint index"))?;
+        if idx >= draft.joints.len() {
+            return Err(r.fail("draft mechanics joint index out of bounds"));
+        }
+        if let Some(prev) = prev_joint
+            && idx <= prev
+        {
+            return Err(r.fail("draft mechanics joint entries must be strictly sorted and unique"));
+        }
+        prev_joint = Some(idx);
+        let has_armature = r.boolean()?;
+        let armature = if has_armature { Some(r.qty()?) } else { None };
+        let has_frictionloss = r.boolean()?;
+        let frictionloss = if has_frictionloss {
+            Some(r.qty()?)
+        } else {
+            None
+        };
+        if !has_armature && !has_frictionloss {
+            return Err(r.fail("draft mechanics joint entry must carry armature or frictionloss"));
+        }
+        draft.joints[idx].armature = armature;
+        draft.joints[idx].frictionloss = frictionloss;
+    }
+    if !r.is_eof() {
+        return Err(AssemblyError::TrailingBytes);
+    }
+    Ok(())
+}
+
 pub(super) fn has_draft_nuclear(input: &DraftAssemblyInput) -> bool {
     input.parts.iter().any(|part| {
         part.nuclear_data.is_some()
@@ -714,6 +827,7 @@ fn read_part(r: &mut Reader<'_>) -> Result<DraftPartDecl, AssemblyError> {
         uncertainty,
         initial,
         nuclear_data: None,
+        gravcomp: None,
     })
 }
 
@@ -812,6 +926,7 @@ fn write_joint(w: &mut Writer, j: &JointDecl) {
         JointKind::Prismatic => 2,
         JointKind::Helical => 3,
         JointKind::Free => 4,
+        JointKind::Ball => 5,
     });
     for a in j.axis {
         w.float(a);
@@ -851,6 +966,7 @@ fn read_joint(r: &mut Reader<'_>) -> Result<JointDecl, AssemblyError> {
         2 => JointKind::Prismatic,
         3 => JointKind::Helical,
         4 => JointKind::Free,
+        5 => JointKind::Ball,
         _ => return Err(r.fail("joint kind tag")),
     };
     let axis = [r.float()?, r.float()?, r.float()?];
@@ -880,6 +996,8 @@ fn read_joint(r: &mut Reader<'_>) -> Result<JointDecl, AssemblyError> {
         stiffness,
         spring,
         rest,
+        armature: None,
+        frictionloss: None,
     })
 }
 
@@ -1424,6 +1542,7 @@ mod tests {
             (JointKind::Prismatic, 2),
             (JointKind::Helical, 3),
             (JointKind::Free, 4),
+            (JointKind::Ball, 5),
         ] {
             let joint = JointDecl {
                 name: "mount".to_owned(),
@@ -1431,7 +1550,7 @@ mod tests {
                 child,
                 frame: FrameId(0),
                 kind,
-                axis: if kind == JointKind::Free {
+                axis: if matches!(kind, JointKind::Free | JointKind::Ball) {
                     [0.0; 3]
                 } else {
                     [0.0, 0.0, 1.0]
@@ -1443,6 +1562,8 @@ mod tests {
                 stiffness: None,
                 spring: None,
                 rest: None,
+                armature: None,
+                frictionloss: None,
             };
             let mut writer = Writer::new(DEFAULT_ASSEMBLY_BUDGET);
             write_joint(&mut writer, &joint);

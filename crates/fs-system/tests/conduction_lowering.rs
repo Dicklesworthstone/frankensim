@@ -138,6 +138,7 @@ fn fixture_contact(
                 fission_power: None,
             }),
             nuclear_data: None,
+            gravcomp: None,
         });
     }
     let mut interfaces = Vec::new();

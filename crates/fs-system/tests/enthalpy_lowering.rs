@@ -235,6 +235,7 @@ fn lower_calorimeter_claims(
                 fission_power: None,
             }),
             nuclear_data: None,
+            gravcomp: None,
         }],
         sources: vec![SourceDecl {
             name: "power".to_owned(),

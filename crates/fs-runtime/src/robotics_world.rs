@@ -1077,6 +1077,8 @@ impl RoboticsWorld {
                             {
                                 for d in va..va + link.joint().dof_count() {
                                     self.qvel[d] = 0.0;
+                                    self.qvel_next[d] = 0.0;
+                                    self.qacc_last[d] = 0.0;
                                 }
                             }
                         }
@@ -1170,8 +1172,13 @@ impl RoboticsWorld {
             validate_external_contact(c, nlink)?;
         }
         let mut tree_awake = prep.tree_awake.clone();
-        propagate_wake_fixpoint(&self.model, extra_contacts, &self.grasps, &mut tree_awake);
-        propagate_wake_fixpoint(&self.model, &prep.detected_contacts, &self.grasps, &mut tree_awake);
+        propagate_wake_fixpoint_all(
+            &self.model,
+            &prep.detected_contacts,
+            extra_contacts,
+            &self.grasps,
+            &mut tree_awake,
+        );
 
         // RNEA bias (gravity + Coriolis + centrifugal).
         let zero_acc = vec![0.0; nv];
@@ -1779,9 +1786,22 @@ fn propagate_wake_fixpoint(
     grasps: &[GraspWeld],
     tree_awake: &mut [bool],
 ) {
+    propagate_wake_fixpoint_all(model, contacts, &[], grasps, tree_awake);
+}
+
+fn propagate_wake_fixpoint_all(
+    model: &ArticulatedModel,
+    contacts_a: &[ExternalContact],
+    contacts_b: &[ExternalContact],
+    grasps: &[GraspWeld],
+    tree_awake: &mut [bool],
+) {
     loop {
         let mut changed = false;
-        for c in contacts {
+        for c in contacts_a {
+            changed |= propagate_wake(model, c.link_a, c.link_b, tree_awake);
+        }
+        for c in contacts_b {
             changed |= propagate_wake(model, c.link_a, c.link_b, tree_awake);
         }
         for g in grasps {
@@ -2146,5 +2166,86 @@ mod tests {
             "Ball joint spring must pull angle back toward ref (qvel[2] < 0), got {}",
             bw.qvel()[2]
         );
+    }
+
+    #[test]
+    fn transitive_wake_across_extra_and_detected_contacts_and_sleep_zeros_qacc() {
+        // Three independent free bodies: A (tree 0, awake), B (tree 1, asleep), C (tree 2, asleep).
+        // A overlaps B in `extra_contacts`; B overlaps C in `extra_contacts` -> C must wake transitively,
+        // and when a quiet body goes to sleep its cached `qacc_last` and `qvel_next` must be zeroed.
+        let model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new("a", None, Se3::identity(), JointModel::free(), iso_inertia(1.0, 0.1)),
+                Link::new("b", None, Se3::identity(), JointModel::free(), iso_inertia(1.0, 0.1)),
+                Link::new("c", None, Se3::identity(), JointModel::free(), iso_inertia(1.0, 0.1)),
+            ])
+            .expect("3-tree model"),
+        );
+        let q0 = vec![
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, // A at origin
+            0.15, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, // B overlapping A (r=0.1 each -> dist=-0.05)
+            2.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, // C far away
+        ];
+        let v0 = vec![0.0; 18];
+        let cfg = RoboticsWorldConfig {
+            gravity_world: [0.0; 3],
+            enable_sleep: true,
+            sleep_steps_required: 2,
+            ..RoboticsWorldConfig::default()
+        };
+        let mut world = RoboticsWorld::new(model, q0, v0, cfg).expect("world");
+        world
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+                0.5,
+            ))
+            .expect("geom A");
+        world
+            .add_geom(WorldGeom::new(
+                Some(1),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+                0.5,
+            ))
+            .expect("geom B");
+        world.set_tree_awake(1, false).expect("sleep B");
+        world.set_tree_awake(2, false).expect("sleep C");
+
+        // B-C contact arrives via extra_contacts, while A-B is detected in prepare_substep.
+        // Previously running extra_contacts before detected_contacts missed C if A woke B
+        // during detected_contacts (or vice versa in reverse order).
+        let bc_extra = ExternalContact {
+            link_a: Some(1),
+            link_b: Some(2),
+            position: [1.0, 0.0, 0.0],
+            normal: [1.0, 0.0, 0.0],
+            tangent1: [0.0, 1.0, 0.0],
+            tangent2: [0.0, 0.0, 1.0],
+            distance: -0.01,
+            friction_mu: 0.5,
+            condim: ContactDim::Slide3,
+        };
+        // Put A-B in extra_contacts and B-C in extra_contacts in reverse order (C-B before A-B),
+        // plus rely on A-B detection: combined fixpoint must wake all 3 trees!
+        let cmd = WorldCommand::zero(18);
+        world.prepare_substep(0.005, &cmd).expect("prepare");
+        let rep = world.finish_substep(&[bc_extra]).expect("finish");
+        assert_eq!(rep.awake_trees, 3, "A->B (detected) + B->C (extra) must wake all 3 trees");
+        assert!(world.tree_awake()[2], "tree C must wake transitively");
+
+        // Now verify putting a previously accelerated tree to sleep zeroes qacc_last & qvel_next.
+        let mut kick = WorldCommand::zero(18);
+        kick.qfrc_applied[12] = 10.0; // kick C
+        world.step(0.005, &kick).expect("kick C");
+        assert!(world.qacc_last[12].abs() > 1.0, "kick produced nonzero qacc_last");
+        world.qvel[12] = 0.0; // bring C to rest
+        for _ in 0..3 {
+            world.step(0.005, &cmd).expect("settle C");
+        }
+        assert!(!world.tree_awake()[2], "C must fall asleep after quiet steps");
+        assert_eq!(world.qacc_last[12], 0.0, "sleeping tree must zero stale qacc_last");
+        assert_eq!(world.qvel_next[12], 0.0, "sleeping tree must zero stale qvel_next");
     }
 }

@@ -162,6 +162,7 @@ fn build_single_wing_draft(
                 fission_power: None,
             }),
             nuclear_data: None,
+            gravcomp: None,
         },
         DraftPartDecl {
             name: "wing".into(),
@@ -190,6 +191,7 @@ fn build_single_wing_draft(
                 fission_power: None,
             }),
             nuclear_data: None,
+            gravcomp: None,
         },
     ];
 
@@ -208,6 +210,8 @@ fn build_single_wing_draft(
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         });
     }
 
@@ -235,6 +239,7 @@ fn build_single_wing_draft(
                 fission_power: None,
             }),
             nuclear_data: None,
+            gravcomp: None,
         });
         joints.push(JointDecl {
             name: "ballast_mount".into(),
@@ -249,6 +254,8 @@ fn build_single_wing_draft(
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         });
     }
 
@@ -527,6 +534,8 @@ fn build_rotor_draft(
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         });
     }
 
@@ -582,6 +591,7 @@ fn build_rotor_draft(
                     fission_power: None,
                 }),
                 nuclear_data: None,
+                gravcomp: None,
             }],
             joints,
             gear_meshes: Vec::new(),
@@ -778,6 +788,8 @@ fn aero_lowering_refusals_name_exact_defect() {
         stiffness: None,
         spring: None,
         rest: None,
+        armature: None,
+        frictionloss: None,
     });
     let extra_wing = DraftAssembly::admit(extra_wing_in, &scenario).unwrap();
     let e7 = must_err(reg.lower(&extra_wing, &cards), "extra wing joint must refuse").to_string();
@@ -800,6 +812,8 @@ fn aero_lowering_refusals_name_exact_defect() {
         stiffness: None,
         spring: None,
         rest: None,
+        armature: None,
+        frictionloss: None,
     });
     let extra_rotor = DraftAssembly::admit(extra_rotor_in, &scenario).unwrap();
     let e8 = must_err(reg.lower(&extra_rotor, &cards), "extra rotor joint must refuse").to_string();

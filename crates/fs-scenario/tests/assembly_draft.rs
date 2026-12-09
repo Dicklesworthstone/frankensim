@@ -147,6 +147,7 @@ fn build_slice_a_rigid_damper_heat(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "thermal_housing".to_owned(),
@@ -163,6 +164,7 @@ fn build_slice_a_rigid_damper_heat(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
         ],
         joints: vec![JointDecl {
@@ -178,6 +180,8 @@ fn build_slice_a_rigid_damper_heat(scenario: &Scenario) -> DraftAssembly {
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![DraftInterfaceDecl {
@@ -264,6 +268,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "piston".to_owned(),
@@ -279,6 +284,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "cylinder_wall".to_owned(),
@@ -295,6 +301,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
         ],
         joints: vec![JointDecl {
@@ -313,6 +320,8 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![
@@ -394,6 +403,7 @@ fn build_slice_c_friction_heating(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "steel_track".to_owned(),
@@ -413,6 +423,7 @@ fn build_slice_c_friction_heating(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
         ],
         joints: vec![JointDecl {
@@ -428,6 +439,8 @@ fn build_slice_c_friction_heating(scenario: &Scenario) -> DraftAssembly {
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![DraftInterfaceDecl {
@@ -516,6 +529,7 @@ fn build_slice_d_modal_acoustics(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "soundboard".to_owned(),
@@ -535,6 +549,7 @@ fn build_slice_d_modal_acoustics(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
         ],
         joints: Vec::new(),
@@ -624,6 +639,7 @@ fn build_slice_e_field_conduction(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "steel_slab".to_owned(),
@@ -640,6 +656,7 @@ fn build_slice_e_field_conduction(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
         ],
         joints: vec![JointDecl {
@@ -655,6 +672,8 @@ fn build_slice_e_field_conduction(scenario: &Scenario) -> DraftAssembly {
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![DraftInterfaceDecl {
@@ -735,6 +754,7 @@ fn build_heatsink_project(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "finned_heatsink".to_owned(),
@@ -757,6 +777,7 @@ fn build_heatsink_project(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "cooling_channel".to_owned(),
@@ -778,6 +799,7 @@ fn build_heatsink_project(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
         ],
         joints: Vec::new(),
@@ -921,6 +943,7 @@ fn build_clarinet_note(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "cane_reed".to_owned(),
@@ -940,6 +963,7 @@ fn build_clarinet_note(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "tone_holes".to_owned(),
@@ -955,6 +979,7 @@ fn build_clarinet_note(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
         ],
         joints: Vec::new(),
@@ -1062,6 +1087,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "barrel_wheel".to_owned(),
@@ -1081,6 +1107,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "escape_wheel".to_owned(),
@@ -1100,6 +1127,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "balance_wheel".to_owned(),
@@ -1120,6 +1148,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
             DraftPartDecl {
                 name: "hairspring".to_owned(),
@@ -1145,6 +1174,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 uncertainty: Vec::new(),
                 initial: None,
                 nuclear_data: None,
+                gravcomp: None,
             },
         ],
         joints: vec![
@@ -1161,6 +1191,8 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 stiffness: None,
                 spring: None,
                 rest: None,
+                armature: None,
+                frictionloss: None,
             },
             JointDecl {
                 name: "escape_pivot".to_owned(),
@@ -1175,6 +1207,8 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 stiffness: None,
                 spring: None,
                 rest: None,
+                armature: None,
+                frictionloss: None,
             },
             JointDecl {
                 name: "balance_staff".to_owned(),
@@ -1192,6 +1226,8 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 stiffness: None,
                 spring: None,
                 rest: None,
+                armature: None,
+                frictionloss: None,
             },
         ],
         gear_meshes: vec![GearMeshDecl {
@@ -1613,5 +1649,81 @@ fn hertz_contact_and_normal_load_admission_checks_every_state_key() {
     ] {
         let err = check(state).unwrap_err();
         assert!(err.item.contains("swiss_lever_escapement"), "{err}");
+    }
+}
+
+#[test]
+fn ball_joint_and_mechanics_attributes_admit_round_trip_and_refuse_invalid() {
+    let scenario = Scenario::new("ball-and-mechanics", 115, Environment::earth_lab());
+    let plain = build_slice_a_rigid_damper_heat(&scenario).input().clone();
+    let plain_hash = DraftAssembly::admit(plain.clone(), &scenario)
+        .unwrap()
+        .content_hash();
+    let plain_bytes = AssemblyDescription::from_draft(&scenario, plain.clone(), DEFAULT_ASSEMBLY_BUDGET)
+        .unwrap()
+        .to_bytes(DEFAULT_ASSEMBLY_BUDGET)
+        .unwrap();
+    assert!(
+        !plain_bytes
+            .windows(fs_scenario::SECTION_DRAFT_MECHANICS.len())
+            .any(|w| w == fs_scenario::SECTION_DRAFT_MECHANICS.as_bytes()),
+        "plain drafts omit draft-mechanics extension section"
+    );
+
+    let inertia = Dims([2, 1, 0, 0, 0, 0]);
+    let torque = Dims([2, 1, -2, 0, 0, 0]);
+    let mut input = plain.clone();
+    input.parts[0].gravcomp = Some(0.75);
+    input.joints[0].kind = JointKind::Ball;
+    input.joints[0].axis = [0.0; 3];
+    input.joints[0].limits = Some(JointLimits {
+        lower: QtyAny::dimensionless(0.0),
+        upper: QtyAny::dimensionless(0.8),
+    });
+    input.joints[0].armature = Some(QtyAny::new(0.05, inertia));
+    input.joints[0].frictionloss = Some(QtyAny::new(0.2, torque));
+    let draft = DraftAssembly::admit(input.clone(), &scenario).expect("ball + mechanics admits");
+    assert_ne!(draft.content_hash(), plain_hash);
+    let desc = AssemblyDescription::from_draft(&scenario, input.clone(), DEFAULT_ASSEMBLY_BUDGET)
+        .expect("promotes with draft-mechanics extension");
+    let bytes = desc.to_bytes(DEFAULT_ASSEMBLY_BUDGET).unwrap();
+    assert!(
+        bytes
+            .windows(fs_scenario::SECTION_DRAFT_MECHANICS.len())
+            .any(|w| w == fs_scenario::SECTION_DRAFT_MECHANICS.as_bytes()),
+        "draft-mechanics extension section is emitted when fields are populated"
+    );
+    let decoded = AssemblyDescription::from_bytes(&bytes, &scenario, DEFAULT_ASSEMBLY_BUDGET)
+        .expect("decodes draft-mechanics extension");
+    assert_eq!(decoded.draft(), Some(&input));
+    assert_eq!(decoded.to_bytes(DEFAULT_ASSEMBLY_BUDGET).unwrap(), bytes);
+
+    for (label, mutate) in [
+        ("axis", Box::new(|d: &mut DraftAssemblyInput| d.joints[0].axis = [0.0, 0.0, 1.0]) as Box<dyn Fn(&mut DraftAssemblyInput)>),
+        ("limits", Box::new(|d| d.joints[0].limits = Some(JointLimits { lower: QtyAny::dimensionless(-0.2), upper: QtyAny::dimensionless(0.5) }))),
+        ("limits", Box::new(|d| d.joints[0].limits = Some(JointLimits { lower: QtyAny::dimensionless(0.0), upper: QtyAny::dimensionless(4.0) }))),
+        ("rest", Box::new(|d| { d.joints[0].stiffness = Some(QtyAny::new(1.0, torque)); d.joints[0].rest = Some(QtyAny::dimensionless(0.1)); })),
+        ("armature", Box::new(|d| d.joints[0].armature = Some(QtyAny::new(-0.01, inertia)))),
+        ("armature", Box::new(|d| d.joints[0].armature = Some(QtyAny::new(0.05, LENGTH)))),
+        ("frictionloss", Box::new(|d| d.joints[0].frictionloss = Some(QtyAny::new(0.2, FORCE)))),
+        ("gravcomp", Box::new(|d| d.parts[0].gravcomp = Some(f64::NAN))),
+        ("gravcomp", Box::new(|d| { d.parts[0].physics = BTreeSet::from([PhysicsDomain::Thermal]); })),
+    ] {
+        let mut bad = input.clone();
+        mutate(&mut bad);
+        let err = DraftAssembly::admit(bad, &scenario).unwrap_err();
+        assert!(err.item.contains(label), "expected `{label}` error, got {err}");
+    }
+
+    // Free and fixed joints reject armature and frictionloss.
+    for kind in [JointKind::Free, JointKind::Fixed] {
+        let mut bad = plain.clone();
+        bad.joints[0].kind = kind;
+        bad.joints[0].damping = None;
+        if kind == JointKind::Free {
+            bad.joints[0].axis = [0.0; 3];
+        }
+        bad.joints[0].armature = Some(QtyAny::new(0.01, inertia));
+        assert!(DraftAssembly::admit(bad, &scenario).unwrap_err().item.contains("armature"));
     }
 }

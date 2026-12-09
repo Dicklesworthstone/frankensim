@@ -607,13 +607,27 @@ pub struct LoweredKeyframe {
 const DEFAULT_SENSOR_CAMERA_RESOLUTION: [u32; 2] = [640, 480];
 
 impl ImportedRobotModel {
+    fn admissible_neutral_qpos(&self) -> Vec<f64> {
+        let mut q0 = self.model.neutral_qpos();
+        for (li, link) in self.model.links().iter().enumerate() {
+            if link.joint().is_scalar()
+                && let (Some(qa), Some(lim)) =
+                    (self.model.qpos_adr(li), link.joint().limits())
+            {
+                q0[qa] = q0[qa].clamp(lim.lower(), lim.upper());
+            }
+        }
+        q0
+    }
+
     /// Lower every parsed [`MjcfTendon`] into a validated `fs-mbd` [`TendonSpec`].
     ///
     /// Resolves joint, site, and wrapping-geom names against post-`fusestatic`
     /// indices. MuJoCo's `springlength = [-1, -1]` auto rest-length sentinel is
-    /// evaluated at [`ArticulatedModel::neutral_qpos`] with a stationary base.
-    /// Finite `[lo, hi]` ranges emit [`TendonSpringLaw::TwoSided`]; callers
-    /// wanting MuJoCo 4.1.0 smooth cable slackening can swap `spring` to
+    /// evaluated at [`ArticulatedModel::neutral_qpos`] (clamping scalar joints
+    /// whose declared limits exclude `0.0` into `[lower, upper]`) with a
+    /// stationary base. Finite `[lo, hi]` ranges emit [`TendonSpringLaw::TwoSided`];
+    /// callers wanting MuJoCo 4.1.0 smooth cable slackening can swap `spring` to
     /// [`TendonSpringLaw::PullOnlyDampedCable`].
     pub fn lower_tendons(&self) -> Result<Vec<TendonSpec>, ImportError> {
         let mut site_by_name: BTreeMap<&str, &LoweredSite> = BTreeMap::new();
@@ -634,7 +648,7 @@ impl ImportedRobotModel {
                 && t.springlength == Some([-1.0_f64, -1.0_f64])
         });
         let neutral_state = if needs_neutral {
-            let q0 = self.model.neutral_qpos();
+            let q0 = self.admissible_neutral_qpos();
             let v0 = vec![0.0_f64; self.model.dof_count()];
             let base = BaseState::stationary(Se3::identity());
             let mut art_ws = ArticulatedWorkspace::new(&self.model);
@@ -1316,7 +1330,16 @@ impl ImportedRobotModel {
             };
         let lookup_frame = |objtype: &str, name: &str, label: &str| -> Result<FrameRef, ImportError> {
             match objtype {
-                "world" => Ok(FrameRef::World),
+                "world" => {
+                    if name == "world" {
+                        Ok(FrameRef::World)
+                    } else {
+                        Err(ImportError::UnknownReference {
+                            context: "sensor world frame",
+                            name: name.to_string(),
+                        })
+                    }
+                }
                 "body" => {
                     if name == "world" {
                         Ok(FrameRef::World)
@@ -1661,11 +1684,13 @@ impl ImportedRobotModel {
 
     /// Lower and validate every parsed [`MjcfKeyframe`] against the model dimensions.
     ///
-    /// Omitted (empty) `qpos`, `qvel`, and `ctrl` arrays default to
-    /// [`ArticulatedModel::neutral_qpos`], zeros of `dof_count()`, and zeros of
-    /// `actuators.len()`, respectively. `Ball`/`Free` and `mquat` quaternions are
-    /// peak-scaled normalized to unit length; non-finite entries, zero quaternions,
-    /// and mismatched lengths fail closed with [`ImportError::UnsupportedAuxiliary`].
+    /// Omitted (empty) `qpos`, `qvel`, and `ctrl` arrays default to an admissible
+    /// neutral configuration ([`ArticulatedModel::neutral_qpos`], clamping scalar
+    /// joints whose limits exclude `0.0` into `[lower, upper]`), zeros of
+    /// `dof_count()`, and zeros of `actuators.len()`, respectively. `Ball`/`Free`
+    /// and `mquat` quaternions are peak-scaled normalized to unit length;
+    /// non-finite entries, zero quaternions, and mismatched lengths fail closed
+    /// with [`ImportError::UnsupportedAuxiliary`].
     pub fn lower_keyframes(&self) -> Result<Vec<LoweredKeyframe>, ImportError> {
         let nq = self.model.qpos_count();
         let nv = self.model.dof_count();
@@ -1681,7 +1706,7 @@ impl ImportedRobotModel {
                 return Err(aux_err("keyframe", &label, "time must be finite"));
             }
             let mut qpos = if kf.qpos.is_empty() {
-                self.model.neutral_qpos()
+                self.admissible_neutral_qpos()
             } else if kf.qpos.len() == nq {
                 if !kf.qpos.iter().all(|v| v.is_finite()) {
                     return Err(aux_err("keyframe", &label, "qpos entries must be finite"));

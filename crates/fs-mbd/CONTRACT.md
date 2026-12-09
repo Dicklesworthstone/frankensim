@@ -11,8 +11,12 @@ velocity into the initial body frame. The helper's coordinates use a stationary
 identity base.
 
 Only roots may be free. Scalar limits, compliance, damping, stiffness, spring
-rest and armature parameters refuse on a free descriptor rather than mixing
-linear and angular units. Existing fixed and scalar child lowering is retained.
+rest, armature and frictionloss parameters refuse on a free descriptor rather
+than mixing linear and angular units. Existing fixed and scalar child lowering
+is retained. `ArticulatedLinkSpec::{frictionloss, body_gravcomp}` forward dry
+bearing Coulomb friction bounds (`JointModel::with_frictionloss`, rejecting
+negative/non-finite values) and conservative passive gravity compensation
+(`Link::with_gravcomp`) through `build_tree_from_link_specs`.
 Optional body-wrench ports apply torque and force in each link's body frame
 about its link origin; a child link origin need not be its centroid.
 

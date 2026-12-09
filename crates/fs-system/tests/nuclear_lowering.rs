@@ -132,6 +132,7 @@ fn build_pin_input(
             layer: None,
             unknown: Vec::new(),
         }),
+        gravcomp: None,
     };
 
     let source_decls = sources

@@ -10,7 +10,7 @@ use std::f64::consts::PI;
 use std::path::Path;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
-use fs_blake3::ContentHash;
+use fs_blake3::{ContentHash, hash_bytes};
 use fs_blake3::identity::CanonicalLimits;
 use fs_exec::solver::SolverStateV2;
 use fs_exec::solver::snapshot_v2::{
@@ -19,14 +19,18 @@ use fs_exec::solver::snapshot_v2::{
     SnapshotLimitsV2, SnapshotPauseRequestIdV2, SnapshotProvenanceIdV2, SnapshotRngCounterIdV2,
 };
 use fs_exec::{Budget, CancelGate, Cx, DrainTracker, ExecMode, RunId, StreamKey};
-use fs_matdb::NormalizedMaterialCardPack;
+use fs_matdb::{
+    ClaimSet, InterfaceSystemCard, InterpolationPolicy, MaterialStateId,
+    NormalizedMaterialCardPack, PropertyClaim, PropertyKey, PropertyValue, Provenance,
+    SurfaceSpec, SystemContext, UncertaintyModel, ValidityDomain,
+};
 use fs_mbd::component::articulated::ArticulatedTreeState;
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{
     DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource, DraftInitialState,
-    DraftPartDecl, DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, JointDecl,
-    JointKind, JointLimits, PhysicsDomain, PrimitiveShape, SourceDecl, SourceTarget, StepPolicy,
-    TimeHistory, TimePlan, TimeScheme,
+    DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl, DraftPartKind, FidelityErrorBudget,
+    FidelityPolicy, FidelityRung, JointDecl, JointKind, JointLimits, PhysicsDomain, PrimitiveShape,
+    SourceDecl, SourceTarget, StepPolicy, TimeHistory, TimePlan, TimeScheme,
 };
 use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
 use fs_scenario::{EntityCatalog, EntityDeclaration, EntityId, FrameId, Scenario};
@@ -113,6 +117,7 @@ fn make_link_part(
             fission_power: None,
         }),
         nuclear_data: None,
+        gravcomp: None,
     }
 }
 
@@ -177,6 +182,8 @@ fn lower_double_pendulum(with_shoulder_torque: Option<f64>) -> (LoweredSystem, E
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         },
         JointDecl {
             name: "elbow".to_owned(),
@@ -191,6 +198,8 @@ fn lower_double_pendulum(with_shoulder_torque: Option<f64>) -> (LoweredSystem, E
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         },
     ];
     let sources = with_shoulder_torque
@@ -521,6 +530,8 @@ fn articulated_arm_7dof_with_damping_and_limits_lowers_and_enforces_stop() {
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         });
         px += height * theta.sin();
         pz += height * theta.cos();
@@ -632,6 +643,8 @@ fn legacy_prismatic_chain_is_not_hijacked_by_articulated_tree() {
             stiffness: Some(q(100.0, LIN_STIFF)),
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         },
         JointDecl {
             name: "middle_link".to_owned(),
@@ -646,6 +659,8 @@ fn legacy_prismatic_chain_is_not_hijacked_by_articulated_tree() {
             stiffness: Some(q(100.0, LIN_STIFF)),
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         },
     ];
     let env = DraftEnvironment::earth_lab_air();
@@ -749,6 +764,8 @@ fn free_tree_input(
             stiffness: None,
             spring: None,
             rest: None,
+            armature: None,
+            frictionloss: None,
         });
     }
     let mut environment = DraftEnvironment::earth_lab_air();
@@ -974,4 +991,491 @@ fn free_root_does_not_guess_a_scalar_force_axis() {
         .err()
         .expect("scalar free-root force refuses");
     assert!(err.to_string().contains("body_force_x/y/z"), "{err}");
+}
+
+#[test]
+fn ball_joint_spherical_pendulum_gravcomp_balance_cone_limit_and_refusal() {
+    let make = |gravcomp: Option<f64>| {
+        let (cards, steel) = load_steel_card();
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("ball_pendulum"))
+            .unwrap();
+        let bob = catalog
+            .declare(EntityDeclaration::part(root, "bob"))
+            .unwrap();
+        let q = QtyAny::new;
+        let mut part = make_link_part(
+            "bob",
+            bob,
+            PrimitiveShape::Sphere {
+                radius: q(0.05, LEN),
+            },
+            steel,
+            [0.4, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+        );
+        part.gravcomp = gravcomp;
+        let joint = JointDecl {
+            name: "socket".to_owned(),
+            parent: root,
+            child: bob,
+            frame: FrameId(0),
+            kind: JointKind::Ball,
+            axis: [0.0; 3],
+            pitch: None,
+            limits: Some(JointLimits {
+                lower: QtyAny::dimensionless(0.0),
+                upper: QtyAny::dimensionless(0.8),
+            }),
+            damping: None,
+            stiffness: None,
+            spring: None,
+            rest: None,
+            armature: None,
+            frictionloss: None,
+        };
+        let mut env = DraftEnvironment::earth_lab_air();
+        env.base.gravity = [0.0, 0.0, -9.81].map(|g| q(g, Dims([1, 0, -2, 0, 0, 0])));
+        let input = DraftAssemblyInput {
+            name: "ball_pendulum".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Assembled),
+            environment: env,
+            time_plan: TimePlan {
+                horizon: q(0.1, SEC),
+                step_policy: StepPolicy::Fixed { dt: q(1.0e-3, SEC) },
+                default_sample_rate: q(100.0, OMG),
+                scheme: TimeScheme::Explicit,
+            },
+            parts: vec![part],
+            joints: vec![joint],
+            gear_meshes: vec![],
+            interfaces: vec![],
+            sources: vec![],
+            controllers: vec![],
+            probes: vec![],
+        };
+        (input, cards, bob)
+    };
+
+    let (input_comp, cards_comp, bob_comp) = make(Some(1.0));
+    let mut comp = lower_free_tree(input_comp, &cards_comp);
+    assert!(comp.node_map.contains_key("articulated-tree.bob"));
+
+    let (input_free, cards_free, bob_free) = make(None);
+    let mut uncomp = lower_free_tree(input_free, &cards_free);
+
+    with_cx(1724, |cx| {
+        for _ in 0..40 {
+            comp.system.step(1.0e-3, cx).unwrap();
+            uncomp.system.step(1.0e-3, cx).unwrap();
+        }
+    });
+    let (pos_comp, vel_comp) = observed_body(&comp, bob_comp);
+    assert!(
+        (pos_comp[0] - 0.4).abs() < 1.0e-13
+            && pos_comp[1].abs() < 1.0e-13
+            && pos_comp[2].abs() < 1.0e-13,
+        "gravcomp=1.0 must hold spherical pendulum motionless, got {pos_comp:?}"
+    );
+    assert!(
+        vel_comp.iter().all(|v| v.abs() < 1.0e-13),
+        "gravcomp=1.0 must keep velocity zero, got {vel_comp:?}"
+    );
+    let (pos_free, _) = observed_body(&uncomp, bob_free);
+    assert!(
+        pos_free[2] < -5.0e-3,
+        "uncompensated spherical pendulum must fall under gravity, got {pos_free:?}"
+    );
+
+    // Scalar effort source on a ball joint refuses in favor of body_force/body_torque.
+    let (mut bad_input, bad_cards, bad_bob) = make(None);
+    bad_input.sources.push(SourceDecl {
+        name: "scalar_torque".to_owned(),
+        target: SourceTarget::Port {
+            entity: bad_bob,
+            port: "torque".to_owned(),
+        },
+        history: TimeHistory::Constant(QtyAny::new(1.0, TORQUE)),
+    });
+    let scenario = Scenario::new("ball-bad", 1725, bad_input.environment.base.clone());
+    let draft = DraftAssembly::admit(bad_input, &scenario).unwrap();
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    register_owner_defaults(&mut registry);
+    let err = registry
+        .lower(&draft, &bad_cards)
+        .err()
+        .expect("scalar ball joint torque must refuse");
+    assert!(err.to_string().contains("body_force_x/y/z"), "{err}");
+}
+
+#[test]
+fn armature_scales_acceleration_and_frictionloss_dissipates_energy() {
+    let q = QtyAny::new;
+    let inertia_dims = Dims([2, 1, 0, 0, 0, 0]);
+    let single_rotor = |armature: Option<f64>, frictionloss: Option<f64>, w0: f64, tau: Option<f64>| {
+        let (cards, steel) = load_steel_card();
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("rotor"))
+            .unwrap();
+        let rotor = catalog
+            .declare(EntityDeclaration::part(root, "rotor"))
+            .unwrap();
+        let side = 0.2;
+        let mut part = make_link_part(
+            "rotor",
+            rotor,
+            PrimitiveShape::Box {
+                lx: q(side, LEN),
+                ly: q(side, LEN),
+                lz: q(side, LEN),
+            },
+            steel,
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+        );
+        part.initial.as_mut().unwrap().angular_velocity = [0.0, 0.0, w0].map(|v| q(v, OMG));
+        let joint = JointDecl {
+            name: "spindle".to_owned(),
+            parent: root,
+            child: rotor,
+            frame: FrameId(0),
+            kind: JointKind::Revolute,
+            axis: [0.0, 0.0, 1.0],
+            pitch: None,
+            limits: None,
+            damping: None,
+            stiffness: None,
+            spring: None,
+            rest: None,
+            armature: armature.map(|v| q(v, inertia_dims)),
+            frictionloss: frictionloss.map(|v| q(v, TORQUE)),
+        };
+        let mut env = DraftEnvironment::earth_lab_air();
+        env.base.gravity = [0.0; 3].map(|g| q(g, Dims([1, 0, -2, 0, 0, 0])));
+        let sources = tau
+            .map(|t| {
+                vec![SourceDecl {
+                    name: "drive".to_owned(),
+                    target: SourceTarget::Port {
+                        entity: rotor,
+                        port: "torque".to_owned(),
+                    },
+                    history: TimeHistory::Constant(q(t, TORQUE)),
+                }]
+            })
+            .unwrap_or_default();
+        let input = DraftAssemblyInput {
+            name: "rotor".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Assembled),
+            environment: env,
+            time_plan: TimePlan {
+                horizon: q(0.1, SEC),
+                step_policy: StepPolicy::Fixed { dt: q(1.0e-3, SEC) },
+                default_sample_rate: q(100.0, OMG),
+                scheme: TimeScheme::Explicit,
+            },
+            parts: vec![part],
+            joints: vec![joint],
+            gear_meshes: vec![],
+            interfaces: vec![],
+            sources,
+            controllers: vec![],
+            probes: vec![],
+        };
+        lower_free_tree(input, &cards)
+    };
+
+    // 1. Exact angular acceleration alpha = tau / (I_zz + J_arm).
+    let j_arm = 0.25;
+    let tau = 1.5;
+    let mut armed = single_rotor(Some(j_arm), None, 0.0, Some(tau));
+    let m = lowered_mass(&armed, "rotor");
+    let i_zz = m * (0.2_f64 * 0.2 + 0.2 * 0.2) / 6.0;
+    let node = armed.node_map["articulated-tree.rotor"];
+    with_cx(1726, |cx| {
+        for _ in 0..50 {
+            armed.system.step(1.0e-3, cx).unwrap();
+        }
+    });
+    let st = armed.system.state::<ArticulatedTreeState>(node).unwrap();
+    let expected_w = tau * 0.05 / (i_zz + j_arm);
+    assert!(
+        (st.qvel()[0] - expected_w).abs() < 1.0e-12,
+        "got {}, expected {expected_w}",
+        st.qvel()[0]
+    );
+
+    // 2. Nonzero bearing frictionloss decelerates spin relative to frictionless rotor.
+    let mut lossy = single_rotor(None, Some(0.5), 4.0, None);
+    let lossy_node = lossy.node_map["articulated-tree.rotor"];
+    with_cx(1727, |cx| {
+        for _ in 0..50 {
+            lossy.system.step(1.0e-3, cx).unwrap();
+        }
+    });
+    let w_end = lossy
+        .system
+        .state::<ArticulatedTreeState>(lossy_node)
+        .unwrap()
+        .qvel()[0];
+    assert!(
+        w_end > 0.0 && w_end < 4.0 - 0.05,
+        "frictionloss must decelerate spin, got w_end={w_end}"
+    );
+}
+
+#[test]
+fn root_attached_prismatic_tree_couples_to_viscous_damper_and_excludes_child_interface() {
+    let q = QtyAny::new;
+    let damping_dims = Dims([0, 1, -1, 0, 0, 0]);
+    let make_damper_card = |c: f64| {
+        let mut claims = ClaimSet::new();
+        let prov = Provenance {
+            source: "synthetic-dashpot".to_owned(),
+            license: "CC-BY-4.0".to_owned(),
+            artifact: Some(hash_bytes(b"synthetic-dashpot")),
+        };
+        claims
+            .insert_claim(PropertyClaim {
+                key: PropertyKey::new("damping_coefficient", damping_dims),
+                value: PropertyValue::Scalar {
+                    value: c,
+                    dims: damping_dims,
+                },
+                validity: ValidityDomain::unconstrained().with("T", 200.0, 600.0),
+                uncertainty: UncertaintyModel::HalfWidth {
+                    half_width: 1.0e-3,
+                    confidence: 0.95,
+                },
+                interpolation: InterpolationPolicy::ConstantWithinValidity,
+                observations: Vec::new(),
+                provenance: prov,
+            })
+            .unwrap();
+        let surf = SurfaceSpec {
+            material: MaterialStateId {
+                chemistry: "AISI-304".to_owned(),
+                phase: "austenitic".to_owned(),
+                process: "annealed".to_owned(),
+                revision: 0,
+            },
+            texture_frame: "ground".to_owned(),
+        };
+        InterfaceSystemCard::assemble(
+            surf.clone(),
+            surf,
+            SystemContext {
+                medium: "dashpot".to_owned(),
+                third_body: None,
+                environment: "air".to_owned(),
+                history: "run-in".to_owned(),
+            },
+            claims,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+
+    let build_gantry = |damper_target: Option<usize>| {
+        let (mut cards, steel) = load_steel_card();
+        let vd_hash = cards
+            .insert_interface("viscous-damper", make_damper_card(40.0))
+            .unwrap();
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("gantry"))
+            .unwrap();
+        let carriage = catalog
+            .declare(EntityDeclaration::part(root, "carriage"))
+            .unwrap();
+        let upper = catalog
+            .declare(EntityDeclaration::part(root, "upper"))
+            .unwrap();
+        let lower = catalog
+            .declare(EntityDeclaration::part(root, "lower"))
+            .unwrap();
+        let cube = PrimitiveShape::Box {
+            lx: q(0.1, LEN),
+            ly: q(0.1, LEN),
+            lz: q(0.1, LEN),
+        };
+        let mut p_c = make_link_part("carriage", carriage, cube.clone(), steel, [0.0; 3], [1.0, 0.0, 0.0, 0.0]);
+        p_c.initial.as_mut().unwrap().linear_velocity = [1.0, 0.0, 0.0].map(|v| q(v, VEL));
+        let mut p_u = make_link_part("upper", upper, cube.clone(), steel, [0.0, 0.0, -0.2], [1.0, 0.0, 0.0, 0.0]);
+        p_u.initial.as_mut().unwrap().linear_velocity = [1.0, 0.0, 0.0].map(|v| q(v, VEL));
+        let mut p_l = make_link_part("lower", lower, cube, steel, [0.0, 0.0, -0.4], [1.0, 0.0, 0.0, 0.0]);
+        p_l.initial.as_mut().unwrap().linear_velocity = [1.0, 0.0, 0.0].map(|v| q(v, VEL));
+        let mk_joint = |name: &str, parent, child, kind, axis| JointDecl {
+            name: name.to_owned(),
+            parent,
+            child,
+            frame: FrameId(0),
+            kind,
+            axis,
+            pitch: None,
+            limits: None,
+            damping: None,
+            stiffness: None,
+            spring: None,
+            rest: None,
+            armature: None,
+            frictionloss: None,
+        };
+        let entities = [carriage, upper, lower];
+        let interfaces = damper_target
+            .map(|idx| {
+                let iface_id = catalog
+                    .declare(EntityDeclaration::interface(root, "rail_damper"))
+                    .unwrap();
+                vec![DraftInterfaceDecl {
+                    name: "rail_damper".to_owned(),
+                    entity: iface_id,
+                    feature_a: entities[idx],
+                    feature_b: root,
+                    kind: DraftInterfaceKind::MechanicalContact {
+                        law_card: vd_hash,
+                        third_body: None,
+                        state: vec![],
+                    },
+                }]
+            })
+            .unwrap_or_default();
+        let mut env = DraftEnvironment::earth_lab_air();
+        env.base.gravity = [0.0; 3].map(|g| q(g, Dims([1, 0, -2, 0, 0, 0])));
+        let input = DraftAssemblyInput {
+            name: "gantry".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Assembled),
+            environment: env,
+            time_plan: TimePlan {
+                horizon: q(0.1, SEC),
+                step_policy: StepPolicy::Fixed { dt: q(1.0e-3, SEC) },
+                default_sample_rate: q(100.0, OMG),
+                scheme: TimeScheme::Explicit,
+            },
+            parts: vec![p_c, p_u, p_l],
+            joints: vec![
+                mk_joint("rail", root, carriage, JointKind::Prismatic, [1.0, 0.0, 0.0]),
+                mk_joint("shoulder", carriage, upper, JointKind::Revolute, [0.0, 1.0, 0.0]),
+                mk_joint("elbow", upper, lower, JointKind::Revolute, [0.0, 1.0, 0.0]),
+            ],
+            gear_meshes: vec![],
+            interfaces,
+            sources: vec![],
+            controllers: vec![],
+            probes: vec![],
+        };
+        (input, cards, carriage)
+    };
+
+    let (free_in, free_cards, c_free) = build_gantry(None);
+    let mut free_sys = lower_free_tree(free_in, &free_cards);
+    let (damped_in, damped_cards, c_damped) = build_gantry(Some(0));
+    let mut damped_sys = lower_free_tree(damped_in, &damped_cards);
+    assert!(damped_sys.node_map.contains_key("articulated-tree.carriage"));
+    assert!(damped_sys.node_map.contains_key("interface.rail_damper"));
+
+    with_cx(1728, |cx| {
+        for _ in 0..50 {
+            free_sys.system.step(1.0e-3, cx).unwrap();
+            damped_sys.system.step(1.0e-3, cx).unwrap();
+        }
+    });
+    let (_, v_free) = observed_body(&free_sys, c_free);
+    let (_, v_damped) = observed_body(&damped_sys, c_damped);
+    assert!(
+        v_damped[0] > 0.0 && v_damped[0] < v_free[0] - 0.05,
+        "root viscous-damper must slow gantry carriage: damped={:?} free={:?}",
+        v_damped,
+        v_free
+    );
+
+    // Non-root child link touching an external interface must stay excluded from articulated-tree.
+    let (child_in, child_cards, _) = build_gantry(Some(1));
+    let scenario = Scenario::new("gantry-child", 1729, child_in.environment.base.clone());
+    let draft = DraftAssembly::admit(child_in, &scenario).unwrap();
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    register_owner_defaults(&mut registry);
+    match registry.lower(&draft, &child_cards) {
+        Ok(sys) => assert!(
+            !sys.node_map.keys().any(|k| k.starts_with("articulated-tree.")),
+            "non-root interface-touching link must not be selected into articulated-tree"
+        ),
+        Err(err) => assert!(
+            !err.to_string().contains("articulated-tree"),
+            "non-root interface-touching link must be excluded before articulated-tree lowering, got {err}"
+        ),
+    }
+
+    // Legacy lumped rigid body refuses `:gravcomp` on a fixed part instead of dropping it silently.
+    let (fixed_cards, steel) = load_steel_card();
+    let mut fixed_cat = EntityCatalog::new();
+    let fixed_root = fixed_cat
+        .declare(EntityDeclaration::assembly("fixed_gc"))
+        .unwrap();
+    let fixed_part_id = fixed_cat
+        .declare(EntityDeclaration::part(fixed_root, "block"))
+        .unwrap();
+    let mut fixed_part = make_link_part(
+        "block",
+        fixed_part_id,
+        PrimitiveShape::Box {
+            lx: q(0.1, LEN),
+            ly: q(0.1, LEN),
+            lz: q(0.1, LEN),
+        },
+        steel,
+        [0.0; 3],
+        [1.0, 0.0, 0.0, 0.0],
+    );
+    fixed_part.gravcomp = Some(0.5);
+    let fixed_input = DraftAssemblyInput {
+        name: "fixed_gc".to_owned(),
+        root: fixed_root,
+        catalog: fixed_cat,
+        reference_state: Some(ReferenceState::Assembled),
+        environment: DraftEnvironment::earth_lab_air(),
+        time_plan: TimePlan {
+            horizon: q(0.1, SEC),
+            step_policy: StepPolicy::Fixed { dt: q(1.0e-3, SEC) },
+            default_sample_rate: q(100.0, OMG),
+            scheme: TimeScheme::Explicit,
+        },
+        parts: vec![fixed_part],
+        joints: vec![JointDecl {
+            name: "weld".to_owned(),
+            parent: fixed_root,
+            child: fixed_part_id,
+            frame: FrameId(0),
+            kind: JointKind::Fixed,
+            axis: [0.0, 0.0, 1.0],
+            pitch: None,
+            limits: None,
+            damping: None,
+            stiffness: None,
+            spring: None,
+            rest: None,
+            armature: None,
+            frictionloss: None,
+        }],
+        gear_meshes: vec![],
+        interfaces: vec![],
+        sources: vec![],
+        controllers: vec![],
+        probes: vec![],
+    };
+    let fixed_sc = Scenario::new("fixed-gc", 1730, fixed_input.environment.base.clone());
+    let fixed_draft = DraftAssembly::admit(fixed_input, &fixed_sc).unwrap();
+    let gc_err = registry
+        .lower(&fixed_draft, &fixed_cards)
+        .err()
+        .expect("fixed rigid body must refuse :gravcomp");
+    assert!(gc_err.to_string().contains("gravcomp"), "{gc_err}");
 }

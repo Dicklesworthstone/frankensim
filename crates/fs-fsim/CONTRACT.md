@@ -45,6 +45,13 @@
   Authoring frame transforms preserve the full initial pose and twist;
   recompile metadata exposes the existing 7-position/6-velocity free-joint
   coordinate layout. Physics stepping remains the owner's responsibility.
+- Spherical ball joints and passive articulated link/joint attributes:
+  `(joint "<name>" :kind ball :parent <root|"part"> :child "<part>")` admits
+  `JointKind::Ball` (zero or omitted `:axis`, optional cone `:limits (0rad max)`,
+  forbidding `:spring` and `:rest`, mapping to `CompiledJointKind::Ball`).
+  Parts accept finite `:gravcomp <scalar>` (requiring `mechanics` physics), and
+  movable non-free joints accept nonnegative dimensioned `:armature` (`[kg*m^2]`
+  or `[kg]`) and `:frictionloss` (`[N*m]` or `[N]`).
 - Optional Hertz reaction tolerance: `:force-tolerance <N>` on a `hertz-contact`
   interface (and on no other kind) sets `force_tolerance` (strictly positive
   force; undeclared leaves `fs-system`'s `1e-12 N` default and changes no other
