@@ -5704,3 +5704,251 @@ fn acoustic_stiff_string_dispersion_and_multi_mode_duct_oracles() {
         .insert("viscothermal_sqrt_scaling".to_owned(), (0.5, dimensionless));
     assert!(registry.lower_acoustic_spec(&bad_loss, &cards).is_err());
 }
+
+#[test]
+fn dry_clutch_interface_lowers_conserves_momentum_routes_heat_and_refuses_bad_inputs() {
+    let torque = Dims([2, 1, -2, 0, 0, 0]);
+    let vel = Dims([1, 0, -1, 0, 0, 0]);
+    let q = QtyAny::new;
+
+    let build_draft = |clamp_nm: f64,
+                       clamp_dims: Dims,
+                       slip_rad_s: f64,
+                       ratio: Option<f64>,
+                       third_body: Option<ContentHash>,
+                       ground_both: bool,
+                       translational_b: bool|
+     -> (DraftAssembly, CardStore, f64, f64) {
+        let mut cards = CardStore::new();
+        let steel = cards.insert_material(steel_card());
+        let mut claims = ClaimSet::new();
+        claims
+            .insert_claim(scalar_claim("clamp_torque", clamp_nm, clamp_dims, "test-clamp"))
+            .unwrap();
+        claims
+            .insert_claim(scalar_claim("slip_scale", slip_rad_s, FREQUENCY, "test-slip"))
+            .unwrap();
+        if let Some(r) = ratio {
+            claims
+                .insert_claim(scalar_claim("shaft_ratio", r, Dims::NONE, "test-ratio"))
+                .unwrap();
+        }
+        let clutch_card = cards
+            .insert_interface("dry-clutch", interface_card(claims, "sintered-bronze"))
+            .unwrap();
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("clutch_pair"))
+            .unwrap();
+        let a_id = catalog
+            .declare(EntityDeclaration::part(root, "driver"))
+            .unwrap();
+        let b_id = catalog
+            .declare(EntityDeclaration::part(root, "load"))
+            .unwrap();
+        let face_a = catalog
+            .declare(EntityDeclaration::surface(a_id, "clutch_face_a"))
+            .unwrap();
+        let face_b = catalog
+            .declare(EntityDeclaration::surface(b_id, "clutch_face_b"))
+            .unwrap();
+        let frame = catalog
+            .declare(EntityDeclaration::part(root, "housing"))
+            .unwrap();
+        let ga_surf = catalog
+            .declare(EntityDeclaration::surface(frame, "ground_a"))
+            .unwrap();
+        let gb_surf = catalog
+            .declare(EntityDeclaration::surface(frame, "ground_b"))
+            .unwrap();
+        let (fa, fb) = if ground_both {
+            (ga_surf, gb_surf)
+        } else {
+            (face_a, face_b)
+        };
+        let c_id = catalog
+            .declare(EntityDeclaration::interface(
+                root,
+                "clutch",
+                InterfacePair::ordered(fa, fb),
+            ))
+            .unwrap();
+
+        let cyl = |r: f64, h: f64| {
+            DraftGeometrySource::Primitive(PrimitiveShape::Cylinder {
+                radius: q(r, LENGTH),
+                height: q(h, LENGTH),
+            })
+        };
+        let (ra, ha, rb, hb): (f64, f64, f64, f64) = (0.04, 0.02, 0.06, 0.02);
+        let rho = 8000.0;
+        let ia = 0.5 * rho * std::f64::consts::PI * ra.powi(4) * ha;
+        let ib = 0.5 * rho * std::f64::consts::PI * rb.powi(4) * hb;
+
+        let part_a = DraftPartDecl {
+            name: "driver".to_owned(),
+            entity: a_id,
+            kind: DraftPartKind::RigidBody,
+            geometry: cyl(ra, ha),
+            materials: vec![mat_ref(steel)],
+            physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+            fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+            uncertainty: Vec::new(),
+            initial: Some(DraftInitialState {
+                position: [q(0.0, LENGTH); 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                linear_velocity: [q(0.0, vel); 3],
+                angular_velocity: [q(0.0, FREQUENCY), q(0.0, FREQUENCY), q(20.0, FREQUENCY)],
+                temperature: None,
+                fission_power: None,
+            }),
+            nuclear_data: None,
+            gravcomp: None,
+        };
+        let part_b = DraftPartDecl {
+            name: "load".to_owned(),
+            entity: b_id,
+            kind: DraftPartKind::RigidBody,
+            geometry: cyl(rb, hb),
+            materials: vec![mat_ref(steel)],
+            physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+            fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+            uncertainty: Vec::new(),
+            initial: Some(DraftInitialState {
+                position: [q(0.0, LENGTH); 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                linear_velocity: [q(0.0, vel); 3],
+                angular_velocity: [q(0.0, FREQUENCY); 3],
+                temperature: None,
+                fission_power: None,
+            }),
+            nuclear_data: None,
+            gravcomp: None,
+        };
+        let mut joints = vec![JointDecl {
+            name: "ja".to_owned(),
+            kind: JointKind::Revolute,
+            parent: root,
+            child: a_id,
+            frame: FrameId(0),
+            axis: [0.0, 0.0, 1.0],
+            pitch: None,
+            limits: None,
+            stiffness: None,
+            damping: None,
+            rest: None,
+            spring: None,
+            armature: None,
+            frictionloss: None,
+        }];
+        if !translational_b {
+            joints.push(JointDecl {
+                name: "jb".to_owned(),
+                kind: JointKind::Revolute,
+                parent: root,
+                child: b_id,
+                frame: FrameId(0),
+                axis: [0.0, 0.0, 1.0],
+                pitch: None,
+                limits: None,
+                stiffness: None,
+                damping: None,
+                rest: None,
+                spring: None,
+                armature: None,
+                frictionloss: None,
+            });
+        }
+        let input = DraftAssemblyInput {
+            name: "clutch_pair".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(0.05, 1.0e-3),
+            parts: vec![part_a, part_b],
+            joints,
+            gear_meshes: Vec::new(),
+            interfaces: vec![DraftInterfaceDecl {
+                name: "clutch".to_owned(),
+                entity: c_id,
+                feature_a: fa,
+                feature_b: fb,
+                kind: DraftInterfaceKind::MechanicalContact {
+                    law_card: clutch_card,
+                    third_body: third_body.map(|material_card| ThirdBodyDecl {
+                        material_card,
+                        film_thickness: q(1.0e-4, LENGTH),
+                        query_point: Vec::new(),
+                    }),
+                    state: Vec::new(),
+                },
+            }],
+            sources: Vec::new(),
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        };
+        let draft = DraftAssembly::admit(input, &base_scenario("clutch_pair")).unwrap();
+        (draft, cards, ia, ib)
+    };
+
+    let registry = LoweringRegistry::with_kernel_defaults();
+    let ratio = 1.5;
+    let (draft, cards, ia, ib) = build_draft(0.02, torque, 0.25, Some(ratio), None, false, false);
+
+    #[cfg(feature = "mbd-slices")]
+    {
+        let mut lowered = registry.lower(&draft, &cards).expect("lower dry-clutch");
+        let na = lowered.node_map["driver"];
+        let nb = lowered.node_map["load"];
+        assert!(lowered.node_map.contains_key("interface.clutch"));
+        let l0 = ratio * ia * 20.0;
+        let ke0 = 0.5 * ia * 20.0 * 20.0;
+        let gate = CancelGate::new();
+        for _ in 0..50 {
+            with_cx(&gate, |cx| lowered.system.step(1.0e-3, cx).unwrap());
+        }
+        let wa = lowered.system.state::<Motion>(na).unwrap().velocity_m_s;
+        let wb = lowered.system.state::<Motion>(nb).unwrap().velocity_m_s;
+        assert!(wa < 20.0 && wb > 0.0, "expected slip transfer: wa={wa}, wb={wb}");
+        let l1 = ratio * ia * wa + ib * wb;
+        assert!((l1 - l0).abs() <= 1e-12, "angular momentum drift: {l0} vs {l1}");
+        let ke1 = 0.5 * ia * wa * wa + 0.5 * ib * wb * wb;
+        let q_diss = lowered.system.ledger().total_dissipated_j();
+        assert!((ke0 - ke1 - q_diss).abs() <= 1e-10, "KE drop vs dissipated_j mismatch");
+        assert!(lowered.system.ledger().energy_residual_j().abs() <= 1e-10);
+        assert!(lowered.system.ledger().entropy_generated_j_per_k() > 0.0);
+
+        // Omitting shaft_ratio defaults cleanly to 1:1 coaxial coupling.
+        let (coax_draft, coax_cards, ia_c, ib_c) =
+            build_draft(0.02, torque, 0.25, None, None, false, false);
+        let mut coax = registry.lower(&coax_draft, &coax_cards).expect("lower coaxial dry-clutch");
+        with_cx(&gate, |cx| coax.system.step(1.0e-3, cx).unwrap());
+        let wac = coax.system.state::<Motion>(coax.node_map["driver"]).unwrap().velocity_m_s;
+        let wbc = coax.system.state::<Motion>(coax.node_map["load"]).unwrap().velocity_m_s;
+        assert!((ia_c * wac + ib_c * wbc - ia_c * 20.0).abs() <= 1e-12);
+    }
+    #[cfg(not(feature = "mbd-slices"))]
+    {
+        let err = registry
+            .lower(&draft, &cards)
+            .err()
+            .expect("must refuse dry-clutch without mbd-slices");
+        assert!(err.to_string().contains("mbd-slices"), "unexpected error: {err}");
+        let _ = (ia, ib);
+    }
+
+    // Invalid cards and endpoints refuse across all feature configurations.
+    let fake_lub = hash_bytes(b"fake-lub");
+    for bad in [
+        build_draft(0.02, torque, 0.25, Some(1.0), Some(fake_lub), false, false),
+        build_draft(0.02, LENGTH, 0.25, Some(1.0), None, false, false),
+        build_draft(-0.1, torque, 0.25, Some(1.0), None, false, false),
+        build_draft(0.02, torque, 0.0, Some(1.0), None, false, false),
+        build_draft(0.02, torque, 0.25, Some(0.0), None, false, false),
+        build_draft(0.02, torque, 0.25, Some(1.0), None, true, false),
+        build_draft(0.02, torque, 0.25, Some(1.0), None, false, true),
+    ] {
+        assert!(registry.lower(&bad.0, &bad.1).is_err());
+    }
+}

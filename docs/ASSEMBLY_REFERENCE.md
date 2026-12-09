@@ -87,6 +87,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | --- | --- | --- | --- |
 | `interface:(power_port, family="power-bond")` | `power_port` | `power-bond` | _wiring / pure junction (no standalone storage Component)_ |
 | `interface:(mechanical_contact, family="anchor-escapement")` | `mechanical_contact` | `anchor-escapement` | `fs_system::elements::escapement::Escapement` |
+| `interface:(mechanical_contact, family="dry-clutch")` | `mechanical_contact` | `dry-clutch` | `fs_mbd::component::mechanisms::DryClutch` |
 | `interface:(mechanical_contact, family="dry-friction")` | `mechanical_contact` | `dry-friction` | `fs_system::elements::slider::Slider` |
 | `interface:(mechanical_contact, family="journal-bearing")` | `mechanical_contact` | `journal-bearing` | `fs_tribo::journal::component::JournalBearing` |
 | `interface:(mechanical_contact, family="kelvin-voigt")` | `mechanical_contact` | `kelvin-voigt` | `fs_system::elements::Spring`, `fs_system::elements::Damper` |

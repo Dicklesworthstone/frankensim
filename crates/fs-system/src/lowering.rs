@@ -1355,7 +1355,7 @@ pub struct LoweringGraph {
     common_effort_hubs: BTreeMap<PortRef, Vec<(PortRef, f64)>>,
     heat_routes: Vec<HeatRouteSpec>,
     boundary_zero_ports: BTreeSet<PortRef>,
-    fallback_zero_ports: BTreeSet<PortRef>,
+    fallback_boundary_values: BTreeMap<PortRef, f64>,
     ground_entities: BTreeSet<EntityId>,
     initial_guesses: BTreeMap<PortRef, Vec<f64>>,
     deferred_signals: Vec<(EntityId, &'static str, EntityId, &'static str, String)>,
@@ -1390,7 +1390,7 @@ impl LoweringGraph {
             common_effort_hubs: BTreeMap::new(),
             heat_routes: Vec::new(),
             boundary_zero_ports: BTreeSet::new(),
-            fallback_zero_ports: BTreeSet::new(),
+            fallback_boundary_values: BTreeMap::new(),
             ground_entities: BTreeSet::new(),
             initial_guesses: BTreeMap::new(),
             deferred_signals: Vec::new(),
@@ -1775,7 +1775,13 @@ impl LoweringGraph {
     /// this port once lowering finishes. An owner's optional external heat
     /// input can therefore remain insulated without pre-empting loss routes.
     pub fn bind_zero_boundary_if_unconnected(&mut self, port: PortRef) {
-        self.fallback_zero_ports.insert(port);
+        self.fallback_boundary_values.insert(port, 0.0);
+    }
+
+    /// Supply a constant scalar input only if no declared connection or
+    /// boundary uses this port once lowering finishes.
+    pub fn bind_constant_boundary_if_unconnected(&mut self, port: PortRef, value: f64) {
+        self.fallback_boundary_values.insert(port, value);
     }
 
     /// Look up a `PortRef` on a previously added node.
@@ -1835,10 +1841,10 @@ impl LoweringGraph {
             self.builder
                 .signal(get(fe, fp, item.clone())?, get(te, tp, item)?)?;
         }
-        for port in self.fallback_zero_ports {
+        for (port, value) in self.fallback_boundary_values {
             match self.builder.boundary(
                 port,
-                Box::new(|_t_s: f64, _dt_s: f64, out: &mut [f64]| out.fill(0.0)),
+                Box::new(move |_t_s: f64, _dt_s: f64, out: &mut [f64]| out.fill(value)),
             ) {
                 // Boundary admission refuses an occupied port before
                 // mutation; every actual connection keeps priority.

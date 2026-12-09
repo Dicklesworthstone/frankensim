@@ -467,6 +467,8 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
     const COMPLIANT_GEAR_MESH: &str = "fs_mbd::component::mechanisms::CompliantGearMesh";
     #[cfg(feature = "mbd-slices")]
     const BACKLASH_MESH: &str = "fs_mbd::component::mechanisms::BacklashMesh";
+    #[cfg(feature = "mbd-slices")]
+    const DRY_CLUTCH: &str = "fs_mbd::component::mechanisms::DryClutch";
 
     // Pre-check all kernel Components before mutating `registry` so a refusal
     // leaves the registry completely unchanged, and record direct builtins for
@@ -478,7 +480,7 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
         registry.oracle_table().require_validated(required)?;
     }
     #[cfg(feature = "mbd-slices")]
-    for required in [COMPLIANT_GEAR_MESH, BACKLASH_MESH] {
+    for required in [COMPLIANT_GEAR_MESH, BACKLASH_MESH, DRY_CLUTCH] {
         registry.oracle_table().require_validated(required)?;
     }
     registry.check_and_record_components(
@@ -611,6 +613,15 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
         InterfaceLoweringKey::new(InterfaceKindTag::MechanicalContact, "kelvin-voigt"),
         &[SPRING, DAMPER],
         lower_kelvin_voigt_interface,
+    )?;
+    #[cfg(feature = "mbd-slices")]
+    let dry_clutch_components: &[&str] = &[DRY_CLUTCH];
+    #[cfg(not(feature = "mbd-slices"))]
+    let dry_clutch_components: &[&str] = &[];
+    registry.register_interface_verified(
+        InterfaceLoweringKey::new(InterfaceKindTag::MechanicalContact, "dry-clutch"),
+        dry_clutch_components,
+        lower_dry_clutch_interface,
     )?;
     registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::MechanicalContact, "dry-friction"),
@@ -2581,6 +2592,211 @@ fn dry_friction_normal(
         ));
     }
     Ok((qn.value, live))
+}
+
+/// Finite-capacity smooth dry friction shaft clutch backed by
+/// `fs_mbd::component::mechanisms::DryClutch` (under feature `mbd-slices`).
+///
+/// Queries required `clamp_torque` `[N m]` (`>= 0`) and `slip_scale` `[rad/s]`
+/// (`> 0`), plus optional dimensionless nonzero `shaft_ratio` (defaulting to
+/// `1.0` for coaxial coupling when absent from the card). Exposes the
+/// `clamp_torque` signal input on the interface entity and falls back to the
+/// card's queried capacity when no external signal drives it. All slip work is
+/// routed via [`route_dissipated_heat`].
+#[cfg_attr(not(feature = "mbd-slices"), allow(unused_variables))]
+fn lower_dry_clutch_interface(
+    ctx: &InterfaceLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredInterfaceOutput, LoweringError> {
+    let scope = format!("interface:{}", ctx.interface.name);
+    let inv = |detail: String| LoweringError::Invalid {
+        item: scope.clone(),
+        detail,
+    };
+    let ResolvedInterfaceCard::System(entry) = ctx.card else {
+        return Err(inv("dry-clutch requires an InterfaceSystemCard".to_owned()));
+    };
+    let DraftInterfaceKind::MechanicalContact {
+        third_body, state, ..
+    } = &ctx.interface.kind
+    else {
+        return Err(inv(
+            "dry-clutch requires a mechanical-contact interface".to_owned(),
+        ));
+    };
+    if third_body.is_some() {
+        return Err(inv(
+            "dry-clutch refuses a third-body lubricant film".to_owned(),
+        ));
+    }
+    let state = state.as_slice();
+    let mut recorder = ProvenanceRecorder::default();
+    let (clamp_sample, _) = recorder.query_interface_property(
+        &scope,
+        entry,
+        state,
+        "clamp_torque",
+        "clamp_torque",
+        ctx.query_env(),
+    )?;
+    if clamp_sample.dims != TORQUE_DIMS {
+        return Err(inv(format!(
+            "clamp_torque must be torque [N m]; the card states dims {:?}",
+            clamp_sample.dims.0
+        )));
+    }
+    if !(clamp_sample.value.is_finite() && clamp_sample.value >= 0.0) {
+        return Err(inv(format!(
+            "clamp_torque must be finite and non-negative [N m]; got {}",
+            clamp_sample.value
+        )));
+    }
+    let (slip_sample, _) = recorder.query_interface_property(
+        &scope,
+        entry,
+        state,
+        "slip_scale",
+        "slip_scale",
+        ctx.query_env(),
+    )?;
+    if slip_sample.dims != FREQUENCY_DIMS {
+        return Err(inv(format!(
+            "slip_scale must be angular speed [rad/s]; the card states dims {:?}",
+            slip_sample.dims.0
+        )));
+    }
+    if !(slip_sample.value.is_finite() && slip_sample.value > 0.0) {
+        return Err(inv(format!(
+            "slip_scale must be finite and positive [rad/s]; got {}",
+            slip_sample.value
+        )));
+    }
+    let ratio = if entry.card.claims().claims_for("shaft_ratio").is_empty() {
+        recorder.record_declared_field(
+            "shaft_ratio",
+            1.0,
+            Dims::NONE,
+            &scope,
+            "coaxial 1:1 default when shaft_ratio is omitted",
+        );
+        1.0
+    } else {
+        let (ratio_sample, _) = recorder.query_interface_property(
+            &scope,
+            entry,
+            state,
+            "shaft_ratio",
+            "shaft_ratio",
+            ctx.query_env(),
+        )?;
+        if ratio_sample.dims != Dims::NONE {
+            return Err(inv(format!(
+                "shaft_ratio must be dimensionless; the card states dims {:?}",
+                ratio_sample.dims.0
+            )));
+        }
+        if !(ratio_sample.value.is_finite() && ratio_sample.value != 0.0) {
+            return Err(inv(format!(
+                "shaft_ratio must be finite and nonzero; got {}",
+                ratio_sample.value
+            )));
+        }
+        ratio_sample.value
+    };
+
+    let input = ctx.draft.input();
+    let catalog = &input.catalog;
+    let root = input.root;
+    let fa = ctx.interface.feature_a;
+    let fb = ctx.interface.feature_b;
+    let ground_a = graph.is_ground_feature(catalog, fa, root);
+    let ground_b = graph.is_ground_feature(catalog, fb, root);
+    if ground_a && ground_b {
+        return Err(inv("dry-clutch cannot connect ground to ground".to_owned()));
+    }
+    let resolve_rot = |feat, is_ground| -> Result<Option<PortRef>, LoweringError> {
+        if is_ground {
+            return Ok(None);
+        }
+        graph
+            .resolve_entity_port(catalog, feat, "rotation")
+            .map(Some)
+            .ok_or_else(|| {
+                inv("dry-clutch requires rotational endpoints (or ground)".to_owned())
+            })
+    };
+    let rot_a = resolve_rot(fa, ground_a)?;
+    let rot_b = resolve_rot(fb, ground_b)?;
+
+    #[cfg(feature = "mbd-slices")]
+    {
+        use fs_mbd::component::mechanisms::DryClutch;
+
+        let clutch = DryClutch::new(ratio, slip_sample.value)
+            .map_err(|err| inv(err.to_string()))?;
+        let node_name = format!("interface.{}", ctx.interface.name);
+        let node = graph.add_with_tangent(&node_name, Some(ctx.interface.entity), clutch, ())?;
+        let shaft_a = graph.port(node, "shaft_a")?;
+        let shaft_b = graph.port(node, "shaft_b")?;
+        let clamp_port = graph.port(node, "clamp_torque")?;
+        let heat = graph.port(node, "heat")?;
+
+        match rot_a {
+            Some(target) => graph.attach_common_flow(target, shaft_a, 1.0),
+            None => graph.bind_zero_boundary(shaft_a),
+        }
+        match rot_b {
+            Some(target) => graph.attach_common_flow(target, shaft_b, 1.0),
+            None => graph.bind_zero_boundary(shaft_b),
+        }
+        graph.expose_port(ctx.interface.entity, "clamp_torque", clamp_port);
+        graph.bind_constant_boundary_if_unconnected(clamp_port, clamp_sample.value);
+
+        let ambient = ctx.ambient_temperature_k();
+        let part_t = |feat| {
+            owning_part_decl(input, feat)
+                .filter(|p| p.physics.contains(&PhysicsDomain::Thermal))
+                .map(|p| {
+                    p.initial
+                        .as_ref()
+                        .and_then(|i| i.temperature)
+                        .map_or(ambient, |t| t.value)
+                })
+                .filter(|t| t.is_finite() && *t > 0.0)
+        };
+        let t_guess = match (part_t(fa), part_t(fb)) {
+            (Some(ta), Some(tb)) => f64::midpoint(ta, tb),
+            (Some(t), None) | (None, Some(t)) => t,
+            (None, None) => ambient,
+        };
+        graph.set_initial_guess(heat, vec![t_guess]);
+        route_dissipated_heat(
+            graph,
+            catalog,
+            root,
+            heat,
+            fa,
+            Some(fb),
+            ambient,
+            &scope,
+            &mut recorder,
+        )?;
+
+        let (property_receipts, parameter_sources) = recorder.finish();
+        Ok(LoweredInterfaceOutput {
+            created_nodes: vec![node_name],
+            property_receipts,
+            parameter_sources,
+        })
+    }
+    #[cfg(not(feature = "mbd-slices"))]
+    {
+        Err(inv(
+            "dry-clutch requires feature `mbd-slices` (`fs_mbd::component::mechanisms::DryClutch`); \
+             build with `mbd-slices` or `slices`"
+                .to_owned(),
+        ))
+    }
 }
 
 fn lower_dry_friction_interface(

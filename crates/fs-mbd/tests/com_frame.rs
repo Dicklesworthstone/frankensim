@@ -2213,3 +2213,75 @@ fn wbc_jac_dot_subtree_com_angmom_matrix_and_apply_ft_oracles() {
     // 5) Zero warm workspace reallocations across all 5 primitives.
     assert_eq!(ws.allocation_snapshot(), snap_before);
 }
+
+#[test]
+fn euler_tour_subtree_com_and_angmom_deep_chain_oracle() {
+    const N: usize = 64;
+    let mut rng = Xorshift64(0x5eed_cafe_1234_5678);
+    let mut links = Vec::with_capacity(N);
+    for i in 0..N {
+        let parent = i.checked_sub(1);
+        let offset = if i == 0 {
+            zero_vec3()
+        } else {
+            Vec3::new(0.18, 0.03 * ((i % 3) as f64 - 1.0), -0.02)
+        };
+        let axis = match i % 3 {
+            0 => Vec3::new(0.0, 0.0, 1.0),
+            1 => Vec3::new(0.0, 1.0, 0.0),
+            _ => Vec3::new(1.0, 0.0, 0.0),
+        };
+        let mass = 0.7 + 0.05 * ((i % 5) as f64);
+        let inertia = SpatialInertia::new(
+            mass,
+            Vec3::new(0.09, 0.01, -0.005),
+            diag_mat3(0.004, 0.006, 0.007),
+        )
+        .expect("link inertia");
+        links.push(Link::new(
+            format!("link_{i}"),
+            parent,
+            Se3::from_parts(So3::identity(), offset).expect("joint pose"),
+            JointModel::revolute(axis, None).expect("revolute"),
+            inertia,
+        ));
+    }
+    let model = ArticulatedModel::new(links).expect("64-link chain");
+    let qpos: Vec<f64> = (0..N).map(|_| rng.uniform(-0.25, 0.25)).collect();
+    let qvel: Vec<f64> = (0..N).map(|_| rng.uniform(-0.5, 0.5)).collect();
+    let base = BaseState::stationary(Se3::identity());
+
+    let mut ws = ComFrameWorkspace::new(&model);
+    let snap = ws.allocation_snapshot();
+    com_pos_into(&model, base, &qpos, &mut ws).expect("pos");
+    com_vel_into(&model, base, &qvel, &mut ws).expect("vel");
+    com_crb_into(&mut ws).expect("crb");
+    com_subtree_momentum_into(&mut ws).expect("momentum");
+
+    let c_root = ws.subtree_com()[0];
+    let mut jcom = vec![[0.0; 3]; N];
+    let mut hg = vec![[0.0; 3]; N];
+    for sub in [0, 1, 17, 45, 63] {
+        assert_eq!(com_subtree_com_jacobian_into(&ws, sub, &mut jcom).expect("jcom"), N);
+        assert_eq!(com_subtree_angmom_matrix_into(&ws, sub, &mut hg).expect("hg"), N);
+        let mut v_jac = [0.0; 3];
+        let mut l_jac = [0.0; 3];
+        for d in 0..N {
+            for k in 0..3 {
+                v_jac[k] += jcom[d][k] * qvel[d];
+                l_jac[k] += hg[d][k] * qvel[d];
+            }
+        }
+        let mom = ws.subtree_momentum()[sub];
+        let m_sub = ws.subtree_mass()[sub];
+        let v_ref = [mom[3] / m_sub, mom[4] / m_sub, mom[5] / m_sub];
+        let c_sub = ws.subtree_com()[sub];
+        let shift = Vec3::new(c_sub.x - c_root.x, c_sub.y - c_root.y, c_sub.z - c_root.z);
+        let p_lin = Vec3::new(mom[3], mom[4], mom[5]);
+        let l_ref_v = Vec3::new(mom[0], mom[1], mom[2]) - shift.cross(p_lin);
+        let l_ref = [l_ref_v.x, l_ref_v.y, l_ref_v.z];
+        assert!(max_abs_diff(&v_jac, &v_ref) <= 1.0e-11, "sub={sub}: {v_jac:?} vs {v_ref:?}");
+        assert!(max_abs_diff(&l_jac, &l_ref) <= 1.0e-11, "sub={sub}: {l_jac:?} vs {l_ref:?}");
+    }
+    assert_eq!(ws.allocation_snapshot(), snap);
+}

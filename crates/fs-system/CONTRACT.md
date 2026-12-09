@@ -789,7 +789,17 @@ alongside `HeatCapacity`. Without `mbd-slices`, positive `backlash` or
 `mesh_damping` is refused explicitly rather than silently dropped. Non-claims:
 external-mesh counter-rotating sign convention only (no internal ring gear),
 symmetric centered unloaded deadband, symmetric positive/negative flanks, and
-constant held card stiffness/damping. The built-in `viscous-damper`,
+constant held card stiffness/damping. Under feature `mbd-slices`, the built-in
+`mechanical_contact` family `dry-clutch` lowers to
+`fs_mbd::component::mechanisms::DryClutch` between rotational endpoints (or one
+rotational endpoint and ground; ground-to-ground, translating-only endpoints,
+and `third_body` films are refused), querying required `clamp_torque` [N·m]
+(`>= 0`) and `slip_scale` [rad/s] (`> 0`) plus optional dimensionless nonzero
+`shaft_ratio` (defaulting to `1.0` for coaxial coupling when omitted), exposing
+the `clamp_torque` signal input with the queried capacity as its unconnected
+fallback via `LoweringGraph::bind_constant_boundary_if_unconnected`, and routing
+slip heat via `route_dissipated_heat`; without `mbd-slices`, lowering refuses
+explicitly. The built-in `viscous-damper`,
 `kelvin-voigt`, and `owners::mbd` bushing (`viscous-bushing`/`relaxation-bushing`)
 interfaces refuse a declared `third_body` film by name (use `shear-film` for a
 third-body fluid); `viscous-damper`, `kelvin-voigt`, and `elastic-glue` validate

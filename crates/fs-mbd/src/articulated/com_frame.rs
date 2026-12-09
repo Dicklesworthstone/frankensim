@@ -754,6 +754,8 @@ pub struct ComFrameWorkspace {
     link_parent: Vec<Option<usize>>,
     link_root: Vec<usize>,
     link_tree: Vec<usize>,
+    link_tin: Vec<usize>,
+    link_tout: Vec<usize>,
     link_subtree_mass: Vec<f64>,
     link_last_dof: Vec<Option<usize>>,
     dof_link: Vec<usize>,
@@ -867,6 +869,40 @@ impl ComFrameWorkspace {
                 link_subtree_mass[p] += link_subtree_mass[i];
             }
         }
+        // Precompute iterative DFS Euler-tour intervals [link_tin[u], link_tout[u])
+        // so subtree membership tests run in O(1) without recursion or index-order assumptions.
+        let mut first_child = vec![None; nlink];
+        let mut next_sibling = vec![None; nlink];
+        for i in (0..nlink).rev() {
+            if let Some(p) = link_parent[i] {
+                next_sibling[i] = first_child[p];
+                first_child[p] = Some(i);
+            }
+        }
+        let mut link_tin = vec![0usize; nlink];
+        let mut link_tout = vec![0usize; nlink];
+        let mut timer = 0usize;
+        let mut dfs_stack = Vec::with_capacity(nlink);
+        for root in 0..nlink {
+            if link_parent[root].is_some() {
+                continue;
+            }
+            link_tin[root] = timer;
+            timer += 1;
+            dfs_stack.push((root, first_child[root]));
+            while let Some(top) = dfs_stack.last_mut() {
+                if let Some(child) = top.1 {
+                    top.1 = next_sibling[child];
+                    link_tin[child] = timer;
+                    timer += 1;
+                    dfs_stack.push((child, first_child[child]));
+                } else {
+                    let node = top.0;
+                    link_tout[node] = timer;
+                    dfs_stack.pop();
+                }
+            }
+        }
 
         let z3 = Vec3::new(0.0, 0.0, 0.0);
         Self {
@@ -880,6 +916,8 @@ impl ComFrameWorkspace {
             link_parent,
             link_root,
             link_tree,
+            link_tin,
+            link_tout,
             link_subtree_mass,
             link_last_dof,
             dof_link,
@@ -1073,6 +1111,8 @@ impl ComFrameWorkspace {
         mix_vec(&mut h, &mut bytes, &self.link_parent);
         mix_vec(&mut h, &mut bytes, &self.link_root);
         mix_vec(&mut h, &mut bytes, &self.link_tree);
+        mix_vec(&mut h, &mut bytes, &self.link_tin);
+        mix_vec(&mut h, &mut bytes, &self.link_tout);
         mix_vec(&mut h, &mut bytes, &self.link_subtree_mass);
         mix_vec(&mut h, &mut bytes, &self.link_last_dof);
         mix_vec(&mut h, &mut bytes, &self.dof_link);
@@ -2245,19 +2285,9 @@ fn fill_point_jacobian_dot_lever(
 }
 
 #[inline]
-fn link_is_in_subtree(ws: &ComFrameWorkspace, mut link: usize, subtree_root: usize) -> bool {
-    loop {
-        if link == subtree_root {
-            return true;
-        }
-        if link < subtree_root {
-            return false;
-        }
-        let Some(p) = ws.link_parent[link] else {
-            return false;
-        };
-        link = p;
-    }
+fn link_is_in_subtree(ws: &ComFrameWorkspace, link: usize, subtree_root: usize) -> bool {
+    let tin = ws.link_tin[link];
+    tin >= ws.link_tin[subtree_root] && tin < ws.link_tout[subtree_root]
 }
 
 /// Assemble the `3 × nv` world-frame subtree center-of-mass Jacobian `J_com`
@@ -2318,7 +2348,7 @@ pub fn com_subtree_com_jacobian_into(
     }
     for d in 0..ws.nv {
         let b = ws.dof_link[d];
-        if b >= link_index && link_is_in_subtree(ws, b, link_index) {
+        if link_is_in_subtree(ws, b, link_index) {
             let mom = mul_inert_vec(&ws.crb[b], &ws.cdof[d]);
             jac_com_out[d] = [mom[3] * inv_mass, mom[4] * inv_mass, mom[5] * inv_mass];
             touched += 1;
@@ -2386,7 +2416,7 @@ pub fn com_subtree_angmom_matrix_into(
     }
     for d in 0..ws.nv {
         let b = ws.dof_link[d];
-        if b >= link_index && link_is_in_subtree(ws, b, link_index) {
+        if link_is_in_subtree(ws, b, link_index) {
             let mom = mul_inert_vec(&ws.crb[b], &ws.cdof[d]);
             let l_root = Vec3::new(mom[0], mom[1], mom[2]);
             let p_lin = Vec3::new(mom[3], mom[4], mom[5]);
