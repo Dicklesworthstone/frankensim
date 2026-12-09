@@ -1809,7 +1809,7 @@ impl<M: DgMedium> DgDuct<M> {
         let n = self.total_dofs();
         let shift = series_shift(&self.l_tilde, n, dt);
         let (phi0, phi1, phi2, truncation) = series_phis(&self.l_tilde, n, dt, shift)?;
-        let (phi0_finer, _, _, _) = series_phis(&self.l_tilde, n, dt, shift + 1)?;
+        let phi0_finer = series_exponential(&self.l_tilde, n, dt, shift + 1)?;
         let halving: f64 = det::sqrt(
             phi0.iter()
                 .zip(&phi0_finer)
@@ -1926,6 +1926,22 @@ fn series_phis(
     dt: f64,
     shift: u32,
 ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, f64), DuctError> {
+    series_matrices::<true>(l, n, dt, shift)
+}
+
+/// The same exponential for callers that only need the homogeneous advance.
+fn series_exponential(l: &[f64], n: usize, dt: f64, shift: u32) -> Result<Vec<f64>, DuctError> {
+    let (phi0, _, _, _) = series_matrices::<false>(l, n, dt, shift)?;
+    Ok(phi0)
+}
+
+#[allow(clippy::type_complexity)]
+fn series_matrices<const HELD_INPUT: bool>(
+    l: &[f64],
+    n: usize,
+    dt: f64,
+    shift: u32,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, f64), DuctError> {
     if shift > 30 {
         return Err(DuctError::BadParameter {
             what: "DG series propagator needs more than 30 halvings; refine dt",
@@ -1938,8 +1954,11 @@ fn series_phis(
         a_norm = a_norm.max((0..n).map(|i| a_sub[i * n + j].abs()).sum());
     }
     let mut phi0 = eye_matrix(n);
-    let mut phi1 = eye_matrix(n);
-    let mut phi2 = scale_matrix(&eye_matrix(n), 0.5);
+    let (mut phi1, mut phi2) = if HELD_INPUT {
+        (eye_matrix(n), scale_matrix(&eye_matrix(n), 0.5))
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let mut term = eye_matrix(n);
     let mut remainder = f64::INFINITY;
     let mut power = 1.0;
@@ -1954,8 +1973,10 @@ fn series_phis(
             // series require A^k/k!, including their held-input integrals.
             term[i] *= inv_k;
             phi0[i] += term[i];
-            phi1[i] += term[i] * inv_k1;
-            phi2[i] += term[i] * inv_k2;
+            if HELD_INPUT {
+                phi1[i] += term[i] * inv_k1;
+                phi2[i] += term[i] * inv_k2;
+            }
         }
         // ‖Σ_{j>k} A^j/j!‖ ≤ ‖A‖^{k+1}/(k+1)! · 1/(1 − ‖A‖/(k+2)).
         power *= a_norm;
@@ -1968,20 +1989,22 @@ fn series_phis(
     }
     for _ in 0..shift {
         let next_phi0 = mat_mul(&phi0, &phi0, n);
-        let mut i_plus_phi0 = phi0.clone();
-        for d in 0..n {
-            i_plus_phi0[d * n + d] += 1.0;
+        if HELD_INPUT {
+            let mut i_plus_phi0 = phi0.clone();
+            for d in 0..n {
+                i_plus_phi0[d * n + d] += 1.0;
+            }
+            let next_phi1 = scale_matrix(&mat_mul(&i_plus_phi0, &phi1, n), 0.5);
+            let phi1_sq = mat_mul(&phi1, &phi1, n);
+            let next_phi2 = phi1_sq
+                .iter()
+                .zip(&phi2)
+                .map(|(a, b)| 0.25 * (a + 2.0 * b))
+                .collect();
+            phi1 = next_phi1;
+            phi2 = next_phi2;
         }
-        let next_phi1 = scale_matrix(&mat_mul(&i_plus_phi0, &phi1, n), 0.5);
-        let phi1_sq = mat_mul(&phi1, &phi1, n);
-        let next_phi2: Vec<f64> = phi1_sq
-            .iter()
-            .zip(&phi2)
-            .map(|(a, b)| 0.25 * (a + 2.0 * b))
-            .collect();
         phi0 = next_phi0;
-        phi1 = next_phi1;
-        phi2 = next_phi2;
     }
     Ok((phi0, phi1, phi2, remainder))
 }

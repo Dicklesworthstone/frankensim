@@ -40,6 +40,14 @@ fn dg_dense_phi_functions_match_damped_rotation() {
         for extra_halving in [0, 1] {
             let shift = series_shift(&matrix, 2, 1.0) + extra_halving;
             let (phi0, phi1, phi2, _) = series_phis(&matrix, 2, 1.0, shift).unwrap();
+            let exponential = series_exponential(&matrix, 2, 1.0, shift).unwrap();
+            assert!(
+                exponential
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .eq(phi0.iter().map(|value| value.to_bits())),
+                "exponential on {z:?}, shift={shift}"
+            );
             for (order, (actual, reference)) in [phi0, phi1, phi2]
                 .into_iter().zip(expected).enumerate()
             {
