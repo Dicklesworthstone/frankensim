@@ -678,31 +678,69 @@ pub const fn mjcf_mesh_transform(asset: &fs_io::mjcf::MjcfMeshAsset) -> MjcfMesh
 }
 
 /// Apply MuJoCo's exact `<mesh>` vertex alignment (`user_mesh.cc:1340-1423`):
-/// `v' = scale ⊙ (refquat⁻¹ * (v - refpos))`.
+/// `v' = scale ⊙ (refquat⁻¹ * (v - refpos))`, normalizing nonzero `refquat`
+/// before rotation.
 pub fn transform_mjcf_mesh_vertices(
     vertices: &[[f64; 3]],
     xform: &MjcfMeshTransform,
 ) -> Result<Vec<[f64; 3]>, ImportError> {
+    if !xform.refpos.iter().all(|c| c.is_finite()) {
+        return Err(ImportError::InvalidOption(
+            "mesh refpos coordinates must be finite",
+        ));
+    }
+    if !xform.scale.iter().all(|c| c.is_finite() && *c != 0.0) {
+        return Err(ImportError::InvalidOption(
+            "mesh scale components must be finite and nonzero",
+        ));
+    }
+    if !xform.refquat.iter().all(|c| c.is_finite()) {
+        return Err(ImportError::InvalidOption(
+            "mesh refquat components must be finite",
+        ));
+    }
+    let q_max = xform
+        .refquat
+        .iter()
+        .fold(0.0_f64, |acc, c| acc.max(c.abs()));
+    if q_max == 0.0 {
+        return Err(ImportError::InvalidOption(
+            "mesh refquat must have nonzero norm",
+        ));
+    }
+    let qs = xform.refquat.map(|c| c / q_max);
+    let q_inv_len = 1.0 / (qs[0] * qs[0] + qs[1] * qs[1] + qs[2] * qs[2] + qs[3] * qs[3]).sqrt();
     let q = Quat {
-        w: xform.refquat[0],
-        x: xform.refquat[1],
-        y: xform.refquat[2],
-        z: xform.refquat[3],
+        w: qs[0] * q_inv_len,
+        x: qs[1] * q_inv_len,
+        y: qs[2] * q_inv_len,
+        z: qs[3] * q_inv_len,
     };
     let inv_rot = So3::try_from_quat(q)?.inverse();
     let mut out = Vec::with_capacity(vertices.len());
     for &v in vertices {
+        if !v.iter().all(|c| c.is_finite()) {
+            return Err(ImportError::InvalidOption(
+                "mesh vertex coordinates must be finite",
+            ));
+        }
         let shifted = Vec3::new(
             v[0] - xform.refpos[0],
             v[1] - xform.refpos[1],
             v[2] - xform.refpos[2],
         );
         let rotated = inv_rot.rotate(shifted)?;
-        out.push([
+        let scaled = [
             rotated.x * xform.scale[0],
             rotated.y * xform.scale[1],
             rotated.z * xform.scale[2],
-        ]);
+        ];
+        if !scaled.iter().all(|c| c.is_finite()) {
+            return Err(ImportError::InvalidOption(
+                "transformed mesh vertex overflowed f64",
+            ));
+        }
+        out.push(scaled);
     }
     Ok(out)
 }

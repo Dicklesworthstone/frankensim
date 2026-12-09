@@ -1244,9 +1244,9 @@ fn qp_absent_bounds_follow_the_reference_threshold() {
 
 #[test]
 fn qp_options_default_mujoco_prox_and_validation() {
-    assert_eq!(QpOptions::default(), QpOptions::mujoco_reference());
-    assert_eq!(QpOptions::default().proximal_weight, 1e-6);
-    assert_eq!(QpOptions::conservative().proximal_weight, 1e-4);
+    assert_eq!(QpOptions::default(), QpOptions::conservative());
+    assert_eq!(QpOptions::default().proximal_weight, 1e-4);
+    assert_eq!(QpOptions::mujoco_reference().proximal_weight, 1e-6);
 
     // Rank-deficient PSD Hessian: min 0.5*(x0 + x1)^2 - (x0 + x1) - 0.1*x1 s.t. 0 <= x <= 2.
     let mut q = Owned::new(2, 0);

@@ -1023,4 +1023,20 @@ fn admit_assembly_source_auto_expands_authoring_sugar_and_registry() {
         expand_and_admit_assembly(&src, &SubAssemblyRegistry::new(), &packs).expect("explicit");
     assert_eq!(via_admit.source_hash, via_explicit.admitted.source_hash);
     assert_eq!(via_admit.draft.input().parts.len(), 1);
+
+    // Top-level part using `:scale` without `default`/`frame` must also trigger auto-expansion.
+    let scaled_src = format!(
+        r#"(assembly "scaled_part"
+          {HEADER}
+          (part "blk" :kind rigid-body :material "steel-music-wire-ligo-p1400229"
+                :query-temp 293.15K :physics (mechanics) :fidelity lumped
+                :scale 2.0 :geometry (box 0.1m 0.1m 0.1m)
+                :initial (:position (0.0m 0.0m 0.0m) :orientation (1 0 0 0)
+                          :linear-velocity (0m/s 0m/s 0m/s)
+                          :angular-velocity (0rad/s 0rad/s 0rad/s))))"#
+    );
+    let scaled_admit = admit_assembly_source(scaled_src.as_bytes(), &packs).expect("scaled admit");
+    let scaled_exp = expand_and_admit_assembly(&scaled_src, &SubAssemblyRegistry::new(), &packs)
+        .expect("scaled explicit");
+    assert_eq!(scaled_admit.source_hash, scaled_exp.admitted.source_hash);
 }

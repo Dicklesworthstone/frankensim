@@ -1298,27 +1298,33 @@ pub fn ast_has_authoring_sugar(ast: &Node) -> bool {
     if !matches!(&root_items[0].kind, NodeKind::Symbol(s) if s == "assembly") {
         return false;
     }
-    for clause in &root_items[2..] {
-        if let NodeKind::List(items) = &clause.kind
-            && let Some(NodeKind::Symbol(head)) = items.first().map(|n| &n.kind)
-        {
-            if matches!(
-                head.as_str(),
-                "default" | "frame" | "attach" | "replicate" | "site" | "keyframe"
-            ) {
-                return true;
-            }
-            if items[1..].iter().any(|n| {
-                matches!(
-                    &n.kind,
-                    NodeKind::Keyword(k) if matches!(k.as_str(), "class" | "childclass" | "mocap")
-                )
-            }) {
-                return true;
-            }
+    root_items[2..].iter().any(clause_has_authoring_sugar)
+}
+
+fn clause_has_authoring_sugar(node: &Node) -> bool {
+    let NodeKind::List(items) = &node.kind else {
+        return false;
+    };
+    if let Some(NodeKind::Symbol(head)) = items.first().map(|n| &n.kind) {
+        if matches!(
+            head.as_str(),
+            "default" | "frame" | "attach" | "replicate" | "site" | "keyframe"
+        ) {
+            return true;
+        }
+        let check_scale = matches!(head.as_str(), "part" | "joint");
+        if items[1..].iter().any(|n| {
+            matches!(
+                &n.kind,
+                NodeKind::Keyword(k)
+                    if matches!(k.as_str(), "class" | "childclass" | "mocap")
+                        || (check_scale && matches!(k.as_str(), "scale" | "scaling" | "mass-scale"))
+            )
+        }) {
+            return true;
         }
     }
-    false
+    items[1..].iter().any(clause_has_authoring_sugar)
 }
 
 /// Parse and expand authoring constructs (`default`, `frame`, `attach`, `replicate`,

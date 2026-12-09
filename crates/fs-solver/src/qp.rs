@@ -104,7 +104,7 @@ const PIVOTTOL: f64 = 1e-10; // relative squared pivot of a dependent constraint
 const MINPIVOT: f64 = 1e-14; // smallest relative squared pivot
 const DIRTOL: f64 = 1e-10; // relative component of a direction that is rounding error
 const SINGTOL: f64 = 1e-6; // relative squared pivot of a singular Hessian
-const PROX: f64 = 1e-6; // relative weight of the proximal term (matches MuJoCo reference: 1e-6)
+const PROX: f64 = 1e-4; // relative weight of the proximal term (keeps cond*eps <= FEASTOL=1e-12; MuJoCo ref is 1e-6 with FEASTOL=1e-9)
 const REFINE_STEPS: usize = 3; // iterative-refinement steps per active-set pass
 const LPSHRINK: f64 = 0.1; // LP weight factor after a round with no working-set change
 const LPSHRINKMIN: f64 = 1e-6; // smallest cumulative LP weight factor
@@ -146,8 +146,10 @@ pub struct QpOptions {
     /// and solved via proximal iteration (default `1e-6`).
     pub singular_tol: f64,
     /// Relative proximal regularization weight `prox = proximal_weight * hmax`
-    /// applied when `H` is rank-deficient or ill-conditioned (default `1e-6`,
-    /// matching MuJoCo's `mju_QP` reference).
+    /// applied when `H` is rank-deficient or ill-conditioned (default `1e-4`,
+    /// keeping `cond(H + prox I) * eps_mach` inside `FEASTOL = 1e-12` across the
+    /// 500-instance singular QP KKT battery; use [`Self::mujoco_reference`] for
+    /// MuJoCo's `1e-6`).
     pub proximal_weight: f64,
     /// Maximum number of outer proximal re-centering rounds (default `60`).
     pub proximal_rounds: usize,
@@ -155,30 +157,34 @@ pub struct QpOptions {
 
 impl Default for QpOptions {
     fn default() -> Self {
-        Self::mujoco_reference()
+        Self::conservative()
     }
 }
 
 impl QpOptions {
-    /// MuJoCo `mju_QP` reference tolerances (`singular_tol = 1e-6`, `proximal_weight = 1e-6`,
-    /// `proximal_rounds = 60`).
+    /// MuJoCo `mju_QP` reference proximal weight (`singular_tol = 1e-6`,
+    /// `proximal_weight = 1e-6`, `proximal_rounds = 60`).
+    ///
+    /// Note: MuJoCo pairs `1e-6` with `FEASTOL = 1e-9`; on larger ill-conditioned
+    /// singular QPs (`n >= 40`) under `fs-solver`'s `FEASTOL = 1e-12`, prefer
+    /// [`Self::default`] / [`Self::conservative`] (`1e-4`).
     #[must_use]
     pub const fn mujoco_reference() -> Self {
         Self {
             singular_tol: SINGTOL,
-            proximal_weight: PROX,
+            proximal_weight: 1e-6,
             proximal_rounds: PROXITER,
         }
     }
 
-    /// Higher-damping proximal preset (`proximal_weight = 1e-4`) for severely
-    /// rank-deficient tasks that prefer fewer outer proximal rounds over initial
-    /// Hessian tightness.
+    /// Default certified proximal preset (`proximal_weight = 1e-4`), keeping
+    /// `cond(H + prox I) * eps_mach` compatible with `FEASTOL = 1e-12` across
+    /// severely rank-deficient problems.
     #[must_use]
     pub const fn conservative() -> Self {
         Self {
             singular_tol: SINGTOL,
-            proximal_weight: 1e-4,
+            proximal_weight: PROX,
             proximal_rounds: PROXITER,
         }
     }

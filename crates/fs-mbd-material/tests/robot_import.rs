@@ -600,4 +600,34 @@ fn mjcf_import_applies_refpos_refquat_maxhullvert_and_post_inertia_discardvisual
     // After inertia was baked, the unreferenced visual geom was pruned!
     assert!(imported.geoms.is_empty());
     assert_eq!(imported.receipt.discarded_visual_geoms, 1);
+
+    // Unnormalized nonzero refquat is normalized (matching MuJoCo user_mesh.cc:1353):
+    // +90 deg about +z -> inverse rotates [1, 0, 0] to [0, -1, 0].
+    let rot90 = MjcfMeshTransform {
+        scale: [1.0, 2.0, 1.0],
+        refpos: [0.0; 3],
+        refquat: [2.0, 0.0, 0.0, 2.0],
+        max_hull_vert: None,
+    };
+    let r_out = transform_mjcf_mesh_vertices(&[[1.0, 0.0, 0.0]], &rot90).expect("norm refquat");
+    assert!(r_out[0][0].abs() < 1.0e-12 && (r_out[0][1] - (-2.0)).abs() < 1.0e-12);
+    // Reject zero/non-finite scale, zero/NaN refquat, and non-finite vertices.
+    assert!(
+        transform_mjcf_mesh_vertices(
+            &[[1.0, 0.0, 0.0]],
+            &MjcfMeshTransform { scale: [0.0, 1.0, 1.0], ..MjcfMeshTransform::default() }
+        )
+        .is_err()
+    );
+    assert!(
+        transform_mjcf_mesh_vertices(
+            &[[1.0, 0.0, 0.0]],
+            &MjcfMeshTransform { refquat: [0.0; 4], ..MjcfMeshTransform::default() }
+        )
+        .is_err()
+    );
+    assert!(
+        transform_mjcf_mesh_vertices(&[[f64::NAN, 0.0, 0.0]], &MjcfMeshTransform::default())
+            .is_err()
+    );
 }
