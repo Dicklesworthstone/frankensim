@@ -33,6 +33,7 @@ use super::{
 };
 use crate::{HeatSink, PortRef, RouteTemperature, heat_sink};
 
+pub mod adsorption;
 #[cfg(feature = "aero-slices")]
 pub mod aero;
 #[cfg(feature = "cht-slices")]
@@ -122,6 +123,7 @@ pub fn try_register_owners(
         "fs_material::visco::slab_ted::component::ZenerThermoelasticBeam",
         "fs_em::conduction::eddy_brake_component::EddyCurrentBrake",
         "fs_porous::component::PorousBody1d",
+        "fs_porous::adsorption_bed::AdsorptionBed",
         "fs_tribo::journal::component::JournalBearing",
         "fs_dcontact::component::ContactInterface",
         "fs_system::elements::pose_gap::PoseGap",
@@ -191,6 +193,7 @@ pub fn try_register_owners(
     eddy_brake::register(registry)?;
     journal::register(registry)?;
     porous::register(registry)?;
+    adsorption::register(registry)?;
     thermoelastic::register(registry)?;
     contact::register(registry)?;
     rope::register(registry)?;

@@ -67,6 +67,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | `part:(solid, {mechanics, electromagnetics}, lumped)` | `solid` | `mechanics, electromagnetics` | `lumped` | `fs_material::piezoelectric::component::PiezoTransducer`, `fs_system::elements::Mass` |
 | `part:(solid, {thermal}, lumped)` | `solid` | `thermal` | `lumped` | `fs_system::elements::HeatCapacity` |
 | `part:(solid, {thermal}, one_d_field)` | `solid` | `thermal` | `one_d_field` | `fs_system::elements::Conductance` |
+| `part:(solid, {thermal, fluid}, lumped)` | `solid` | `thermal, fluid` | `lumped` | `fs_porous::adsorption_bed::AdsorptionBed` |
 | `part:(solid, {thermal, fluid}, one_d_field)` | `solid` | `thermal, fluid` | `one_d_field` | `fs_porous::component::PorousBody1d` |
 | `part:(solid, {thermal, fluid}, lattice_boltzmann)` | `solid` | `thermal, fluid` | `lattice_boltzmann` | `fs_lbm::conjugate::component::VoxelChtDomain` |
 | `part:(solid, {thermal, electromagnetics}, lumped)` | `solid` | `thermal, electromagnetics` | `lumped` | `fs_material::conductor::component::OhmicResistor`, `fs_system::elements::HeatCapacity` |

@@ -6244,3 +6244,406 @@ fn piezo_solid_part_lowers_matches_ieee176_and_refuses_bad_inputs() {
         assert!(registry.lower(&bad.0, &bad.1).is_err());
     }
 }
+
+#[cfg(feature = "slices")]
+#[test]
+fn adsorption_bed_lowers_hits_langmuir_equilibrium_and_refuses_bad_inputs() {
+    use fs_porous::adsorption_bed::AdsorptionBedState;
+    use fs_system::lowering::owners::try_register_owner_defaults;
+
+    let r_univ = 8.314_462_618_153_24_f64;
+    const MASS: Dims = Dims([0, 1, 0, 0, 0, 0]);
+    let molar_mass_dims = Dims([0, 1, 0, 0, 0, -1]);
+    let inv_p_dims = Dims([1, -1, 2, 0, 0, 0]);
+    let spec_energy_dims = Dims([2, 0, -2, 0, 0, 0]);
+    let q = QtyAny::new;
+
+    let make_sorbent = |porosity: f64, bounded_temp: bool| -> MaterialCard {
+        let mut claims = ClaimSet::new();
+        let mut rho_claim = scalar_claim("density", 40.0, DENSITY, "zeolite-rho");
+        let mut cp_claim =
+            scalar_claim("specific_heat_capacity", 900.0, SPECIFIC_HEAT, "zeolite-cp");
+        if !bounded_temp {
+            rho_claim.validity = ValidityDomain::unconstrained();
+            cp_claim.validity = ValidityDomain::unconstrained();
+        }
+        claims
+            .insert_claim(scalar_claim("porosity", porosity, Dims::NONE, "zeolite-eps"))
+            .unwrap();
+        claims.insert_claim(rho_claim).unwrap();
+        claims.insert_claim(cp_claim).unwrap();
+        claims
+            .insert_claim(scalar_claim(
+                "reference_temperature",
+                300.0,
+                TEMPERATURE,
+                "zeolite-tref",
+            ))
+            .unwrap();
+        MaterialCard::assemble(
+            MaterialStateId {
+                chemistry: "Zeolite-13X-synthetic".to_owned(),
+                phase: "pellet".to_owned(),
+                process: "activated".to_owned(),
+                revision: 0,
+            },
+            claims,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+
+    let make_species = |chem: &str,
+                        m_kg_mol: f64,
+                        m_dims: Dims,
+                        cv: f64,
+                        q_max: f64,
+                        b0: f64,
+                        dh_ads: f64,
+                        k_ldf: f64|
+     -> MaterialCard {
+        let mut claims = ClaimSet::new();
+        claims
+            .insert_claim(scalar_claim("molar_mass", m_kg_mol, m_dims, "sp-m"))
+            .unwrap();
+        claims
+            .insert_claim(scalar_claim(
+                "specific_heat_capacity_v",
+                cv,
+                SPECIFIC_HEAT,
+                "sp-cv",
+            ))
+            .unwrap();
+        claims
+            .insert_claim(scalar_claim(
+                "langmuir_max_capacity",
+                q_max,
+                Dims::NONE,
+                "sp-qmax",
+            ))
+            .unwrap();
+        claims
+            .insert_claim(scalar_claim(
+                "langmuir_affinity_ref",
+                b0,
+                inv_p_dims,
+                "sp-b0",
+            ))
+            .unwrap();
+        claims
+            .insert_claim(scalar_claim(
+                "isosteric_heat_of_adsorption",
+                dh_ads,
+                spec_energy_dims,
+                "sp-dh",
+            ))
+            .unwrap();
+        claims
+            .insert_claim(scalar_claim("ldf_rate_constant", k_ldf, FREQUENCY, "sp-k"))
+            .unwrap();
+        MaterialCard::assemble(
+            MaterialStateId {
+                chemistry: chem.to_owned(),
+                phase: "gas".to_owned(),
+                process: "pure".to_owned(),
+                revision: 0,
+            },
+            claims,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+
+    let co2_card = || {
+        make_species(
+            "CO2",
+            0.044_01,
+            molar_mass_dims,
+            657.0,
+            0.12,
+            2.0e-5,
+            6.0e5,
+            1.5,
+        )
+    };
+    let n2_card = || make_species("N2", 0.028_014, molar_mass_dims, 743.0, 0.0, 0.0, 0.0, 0.0);
+
+    let sp_ref = |card_id: ContentHash, qp: Vec<(&str, QtyAny)>| {
+        let mut r = mat_ref(card_id);
+        r.query_point = qp
+            .into_iter()
+            .map(|(k, v)| (ParameterKey::new(k, v.dims), v))
+            .collect();
+        r
+    };
+
+    let build_bed = |shape: PrimitiveShape,
+                     sorbent: MaterialCard,
+                     species_specs: Vec<(MaterialCard, Vec<(&str, QtyAny)>)>,
+                     t0: f64,
+                     heater_w: Option<f64>| {
+        let mut cards = CardStore::new();
+        let s_id = cards.insert_material(sorbent);
+        let mut materials = vec![mat_ref(s_id)];
+        for (card, qp) in species_specs {
+            let id = cards.insert_material(card);
+            materials.push(sp_ref(id, qp));
+        }
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("ads_asm"))
+            .unwrap();
+        let bed = catalog
+            .declare(EntityDeclaration::part(root, "bed"))
+            .unwrap();
+        let sources = heater_w
+            .into_iter()
+            .map(|w| SourceDecl {
+                name: "jacket_heater".to_owned(),
+                target: SourceTarget::Port {
+                    entity: bed,
+                    port: "thermal".to_owned(),
+                },
+                history: TimeHistory::Constant(q(w, POWER)),
+            })
+            .collect();
+        let input = DraftAssemblyInput {
+            name: "ads_asm".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(8.0, 0.05),
+            parts: vec![DraftPartDecl {
+                name: "bed".to_owned(),
+                entity: bed,
+                kind: DraftPartKind::Solid,
+                geometry: DraftGeometrySource::Primitive(shape),
+                materials,
+                physics: BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Fluid]),
+                fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                uncertainty: Vec::new(),
+                initial: Some(DraftInitialState {
+                    position: [q(0.0, LENGTH); 3],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    linear_velocity: [q(0.0, Dims([1, 0, -1, 0, 0, 0])); 3],
+                    angular_velocity: [q(0.0, FREQUENCY); 3],
+                    temperature: Some(q(t0, TEMPERATURE)),
+                    fission_power: None,
+                }),
+                nuclear_data: None,
+                gravcomp: None,
+            }],
+            joints: Vec::new(),
+            gear_meshes: Vec::new(),
+            interfaces: Vec::new(),
+            sources,
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        };
+        DraftAssembly::admit(input, &base_scenario("ads_asm")).map(|d| (d, cards))
+    };
+
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut registry).expect("owner defaults must include adsorption");
+    assert_eq!(
+        registry
+            .declared_components()
+            .get("part:(solid, {thermal, fluid}, lumped)"),
+        Some(&vec!["fs_porous::adsorption_bed::AdsorptionBed".to_owned()])
+    );
+
+    let v_total = 0.10_f64;
+    let cyl = PrimitiveShape::Cylinder {
+        radius: q((v_total / (std::f64::consts::PI * 0.5)).sqrt(), LENGTH),
+        height: q(0.5, LENGTH),
+    };
+    let gate = CancelGate::new_clock_free();
+
+    // 1. Sealed adiabatic CO2/N2 bed converges to exothermic van 't Hoff Langmuir
+    //    equilibrium while conserving CO2, inert N2, and total energy to ~1e-12.
+    let (draft_ad, cards_ad) = build_bed(
+        cyl.clone(),
+        make_sorbent(0.5, true),
+        vec![
+            (co2_card(), vec![("initial_gas_mass", q(0.12, MASS))]),
+            (n2_card(), vec![("initial_gas_mass", q(0.08, MASS))]),
+        ],
+        300.0,
+        None,
+    )
+    .expect("admit adiabatic adsorption bed");
+    let mut lowered = registry
+        .lower(&draft_ad, &cards_ad)
+        .expect("lower adiabatic adsorption bed");
+    assert_eq!(lowered.receipt.total_property_receipts(), 16);
+    let node = lowered.node_map["bed"];
+    for _ in 0..160 {
+        with_cx(&gate, |cx| lowered.system.step(0.05, cx)).unwrap();
+    }
+    let st = *lowered.system.state::<AdsorptionBedState>(node).unwrap();
+    assert!((st.gas_mass_kg[0] + st.adsorbed_mass_kg[0] - 0.12).abs() <= 1.0e-13);
+    assert!((st.gas_mass_kg[1] - 0.08).abs() <= 1.0e-14);
+    assert!(st.adsorbed_mass_kg[1].abs() <= 1.0e-15);
+    assert!(st.adsorbed_mass_kg[0] > 0.05);
+    assert!(st.total_energy_j.abs() <= 1.0e-9);
+    let c_tot = 1800.0 + 0.12 * 657.0 + 0.08 * 743.0;
+    let t_end = 300.0 + (st.total_energy_j + st.adsorbed_mass_kg[0] * 6.0e5) / c_tot;
+    assert!(t_end > 315.0, "expected exothermic heating, got {t_end} K");
+    let b_end = 2.0e-5 * ((6.0e5 * 0.044_01 / r_univ) * (1.0 / t_end - 1.0 / 300.0)).exp();
+    let p_co2 = st.gas_mass_kg[0] * (r_univ / 0.044_01) * t_end / 0.05;
+    let ma_eq = 2.0 * 0.12 * b_end * p_co2 / (1.0 + b_end * p_co2);
+    assert!(
+        (st.adsorbed_mass_kg[0] - ma_eq).abs() <= 1.0e-4 * ma_eq,
+        "adsorbed={:.6} vs Langmuir eq={ma_eq:.6}",
+        st.adsorbed_mass_kg[0]
+    );
+    assert!(lowered.system.ledger().energy_residual_j().abs() <= 1.0e-9);
+
+    // 2. External heater on `:port "thermal"` overrides the adiabatic fallback.
+    let box_shape = PrimitiveShape::Box {
+        lx: q(0.5, LENGTH),
+        ly: q(0.5, LENGTH),
+        lz: q(0.4, LENGTH),
+    };
+    let (draft_h, cards_h) = build_bed(
+        box_shape,
+        make_sorbent(0.5, true),
+        vec![
+            (
+                co2_card(),
+                vec![
+                    ("initial_gas_mass", q(0.10, MASS)),
+                    ("initial_adsorbed_mass", q(0.02, MASS)),
+                ],
+            ),
+            (n2_card(), vec![("initial_gas_mass", q(0.08, MASS))]),
+        ],
+        300.0,
+        Some(500.0),
+    )
+    .expect("admit heated adsorption bed");
+    let mut lowered_h = registry
+        .lower(&draft_h, &cards_h)
+        .expect("lower heated adsorption bed");
+    let node_h = lowered_h.node_map["bed"];
+    let e0 = lowered_h
+        .system
+        .state::<AdsorptionBedState>(node_h)
+        .unwrap()
+        .total_energy_j;
+    for _ in 0..40 {
+        with_cx(&gate, |cx| lowered_h.system.step(0.05, cx)).unwrap();
+    }
+    let e1 = lowered_h
+        .system
+        .state::<AdsorptionBedState>(node_h)
+        .unwrap()
+        .total_energy_j;
+    assert!(((e1 - e0) - 1000.0).abs() <= 1.0e-8, "dE={}", e1 - e0);
+
+    // 3. Explicit refusals: too few species, invalid porosity (0 / 1), wrong molar_mass
+    //    dims, missing/duplicate/negative species masses, zero total gas mass, initial
+    //    temperature outside sorbent validity, and unbounded sorbent temperature validity.
+    let ok_sp = || {
+        vec![
+            (co2_card(), vec![("initial_gas_mass", q(0.12, MASS))]),
+            (n2_card(), vec![("initial_gas_mass", q(0.08, MASS))]),
+        ]
+    };
+    // Duplicate species query_point key is rejected at draft admission.
+    assert!(
+        build_bed(
+            cyl.clone(),
+            make_sorbent(0.5, true),
+            vec![
+                (
+                    co2_card(),
+                    vec![
+                        ("initial_gas_mass", q(0.12, MASS)),
+                        ("initial_gas_mass", q(0.01, MASS)),
+                    ],
+                ),
+                (n2_card(), vec![("initial_gas_mass", q(0.08, MASS))]),
+            ],
+            300.0,
+            None,
+        )
+        .is_err()
+    );
+    for bad in [
+        build_bed(
+            cyl.clone(),
+            make_sorbent(0.5, true),
+            vec![(co2_card(), vec![("initial_gas_mass", q(0.12, MASS))])],
+            300.0,
+            None,
+        ),
+        build_bed(cyl.clone(), make_sorbent(0.0, true), ok_sp(), 300.0, None),
+        build_bed(cyl.clone(), make_sorbent(1.0, true), ok_sp(), 300.0, None),
+        build_bed(
+            cyl.clone(),
+            make_sorbent(0.5, true),
+            vec![
+                (
+                    make_species("CO2-bad", 0.044_01, LENGTH, 657.0, 0.12, 2.0e-5, 6.0e5, 1.5),
+                    vec![("initial_gas_mass", q(0.12, MASS))],
+                ),
+                (n2_card(), vec![("initial_gas_mass", q(0.08, MASS))]),
+            ],
+            300.0,
+            None,
+        ),
+        build_bed(
+            cyl.clone(),
+            make_sorbent(0.5, true),
+            vec![
+                (co2_card(), vec![]),
+                (n2_card(), vec![("initial_gas_mass", q(0.08, MASS))]),
+            ],
+            300.0,
+            None,
+        ),
+        build_bed(
+            cyl.clone(),
+            make_sorbent(0.5, true),
+            vec![
+                (co2_card(), vec![("initial_gas_mass", q(0.12, LENGTH))]),
+                (n2_card(), vec![("initial_gas_mass", q(0.08, MASS))]),
+            ],
+            300.0,
+            None,
+        ),
+        build_bed(
+            cyl.clone(),
+            make_sorbent(0.5, true),
+            vec![
+                (
+                    co2_card(),
+                    vec![
+                        ("initial_gas_mass", q(0.12, MASS)),
+                        ("initial_adsorbed_mass", q(-0.01, MASS)),
+                    ],
+                ),
+                (n2_card(), vec![("initial_gas_mass", q(0.08, MASS))]),
+            ],
+            300.0,
+            None,
+        ),
+        build_bed(
+            cyl.clone(),
+            make_sorbent(0.5, true),
+            vec![
+                (co2_card(), vec![("initial_gas_mass", q(0.0, MASS))]),
+                (n2_card(), vec![("initial_gas_mass", q(0.0, MASS))]),
+            ],
+            300.0,
+            None,
+        ),
+        build_bed(cyl.clone(), make_sorbent(0.5, true), ok_sp(), 700.0, None),
+        build_bed(cyl, make_sorbent(0.5, false), ok_sp(), 300.0, None),
+    ] {
+        let (draft_bad, cards_bad) = bad.expect("refusal case must admit before lower check");
+        assert!(registry.lower(&draft_bad, &cards_bad).is_err());
+    }
+}

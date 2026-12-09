@@ -812,7 +812,21 @@ provenance identity) onto
 neutral initial electrode charge `Q(0) = 0`) to `fs_system::elements::Mass`,
 refusing off-axis translational or angular initial kinematics, exposing
 `"mechanics"`, `"electrical"`, and `"current"`, and applying an unconnected
-`0 A` open-circuit fallback via `bind_zero_boundary_if_unconnected`. The built-in `viscous-damper`,
+`0 A` open-circuit fallback via `bind_zero_boundary_if_unconnected`. Under
+feature `slices`, `owners::adsorption` lowers
+`part:(solid, {thermal, fluid}, lumped)` uniform `Cylinder`, `Box`, or `Sphere`
+beds from one sorbent card (`porosity` strictly in `(0, 1)`, skeletal `density`,
+`specific_heat_capacity`, optional `reference_temperature` defaulting to
+ambient, optional `minimum_gas_mass` defaulting to `1e-12 * m_gas_total_0`, and
+an explicit positive non-degenerate `T`/`temperature` claim validity interval
+bounding initial temperature) plus `2..=6` species cards (`molar_mass`,
+`specific_heat_capacity_v`, `langmuir_max_capacity`, `langmuir_affinity_ref`,
+`isosteric_heat_of_adsorption`, `ldf_rate_constant`, with `initial_gas_mass`
+required and `initial_adsorbed_mass` optional on each species' `query_point`,
+stripped prior to MatDb axis evaluation) onto
+`fs_porous::adsorption_bed::AdsorptionBed`, exposing `"stream"` and `"thermal"`
+with zero-flux unconnected fallbacks via `bind_zero_boundary_if_unconnected` and
+registering a temperature observer via `AdsorptionBed::temperature_k`. The built-in `viscous-damper`,
 `kelvin-voigt`, and `owners::mbd` bushing (`viscous-bushing`/`relaxation-bushing`)
 interfaces refuse a declared `third_body` film by name (use `shear-film` for a
 third-body fluid); `viscous-damper`, `kelvin-voigt`, and `elastic-glue` validate
