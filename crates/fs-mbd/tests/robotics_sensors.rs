@@ -1967,10 +1967,9 @@ fn potential_and_kinetic_energy_sensors_include_springs_stops_and_armature() {
             JointLimitPolicy::unilateral(0.05, 0.0, 0.01).expect("limit policy"),
         )
         .expect("set limit policy");
-    let j0 = JointModel::revolute(Vec3::new(0.0, 1.0, 0.0))
+    let lim0 = JointLimits::new(-1.0, 0.5, 100.0, 100.0).expect("limits");
+    let j0 = JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), Some(lim0))
         .expect("rev")
-        .with_limits(Some(JointLimits::new(-1.0, 0.5).expect("limits")))
-        .expect("limits")
         .with_dynamics(dyn0)
         .expect("dyn0");
 

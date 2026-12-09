@@ -1671,7 +1671,7 @@ pub fn parse_mjcf_bytes(
     // Expand <include file="..."/> recursively across all XML elements strictly
     // through caller virtual_files, rejecting cyclic include chains.
     let mut include_stack: BTreeSet<String> = BTreeSet::new();
-    let top_children = expand_includes(&root.children, options, 0, &mut include_stack)?;
+    let top_children = expand_includes(&root.children, options, 0, "", &mut include_stack)?;
 
     // Pass 1: <compiler> and <option> and <default>.
     let mut compiler = MjcfCompiler::default();
@@ -2083,6 +2083,7 @@ fn expand_includes(
     elements: &[XmlElement],
     options: &MjcfParseOptions,
     depth: usize,
+    base_dir: &str,
     active_stack: &mut BTreeSet<String>,
 ) -> Result<Vec<XmlElement>, MjcfError> {
     if depth > options.max_include_depth {
@@ -2107,51 +2108,78 @@ fn expand_includes(
                     source,
                 }
             })?;
-            if !active_stack.insert(normalized.clone()) {
-                return Err(MjcfError::InvalidValue {
-                    element: "include".to_string(),
-                    attribute: "file".to_string(),
-                    detail: format!("cyclic <include> detected for {normalized:?}"),
-                    at: el.attr_span("file").unwrap_or(el.span),
-                });
-            }
-            let content = options
+            let rel_candidate = if base_dir.is_empty() {
+                None
+            } else {
+                Some(
+                    validate_relative_asset_path(&format!("{base_dir}/{normalized}")).map_err(
+                        |source| MjcfError::AssetPath {
+                            element: "include".to_string(),
+                            at: el.attr_span("file").unwrap_or(el.span),
+                            source,
+                        },
+                    )?,
+                )
+            };
+            let (resolved_key, content) = if let Some(ref rel) = rel_candidate
+                && let Some(c) = options.virtual_files.get(rel)
+            {
+                (rel.clone(), c)
+            } else if let Some(c) = options
                 .virtual_files
                 .get(&normalized)
                 .or_else(|| options.virtual_files.get(raw))
-                .ok_or_else(|| {
-                    active_stack.remove(&normalized);
-                    MjcfError::InvalidValue {
-                        element: "include".to_string(),
-                        attribute: "file".to_string(),
-                        detail: format!(
-                            "included file {normalized:?} not present in caller virtual_files (implicit filesystem reads refused)"
-                        ),
-                        at: el.attr_span("file").unwrap_or(el.span),
-                    }
-                })?;
+            {
+                (normalized.clone(), c)
+            } else {
+                let missing = rel_candidate.as_deref().unwrap_or(&normalized);
+                return Err(MjcfError::InvalidValue {
+                    element: "include".to_string(),
+                    attribute: "file".to_string(),
+                    detail: format!(
+                        "included file {missing:?} not present in caller virtual_files (implicit filesystem reads refused)"
+                    ),
+                    at: el.attr_span("file").unwrap_or(el.span),
+                });
+            };
+            if !active_stack.insert(resolved_key.clone()) {
+                return Err(MjcfError::InvalidValue {
+                    element: "include".to_string(),
+                    attribute: "file".to_string(),
+                    detail: format!("cyclic <include> detected for {resolved_key:?}"),
+                    at: el.attr_span("file").unwrap_or(el.span),
+                });
+            }
             let sub_doc = match parse_xml_bytes_with_limits(content.as_bytes(), options.xml_limits)
             {
                 Ok(doc) => doc,
                 Err(e) => {
-                    active_stack.remove(&normalized);
+                    active_stack.remove(&resolved_key);
                     return Err(e.into());
                 }
             };
             if sub_doc.root.name != "mujocoinclude" && sub_doc.root.name != "mujoco" {
-                active_stack.remove(&normalized);
+                active_stack.remove(&resolved_key);
                 return Err(MjcfError::InvalidRoot {
                     found: sub_doc.root.name,
                     at: sub_doc.root.span,
                 });
             }
-            let expanded = expand_includes(&sub_doc.root.children, options, depth + 1, active_stack);
-            active_stack.remove(&normalized);
+            let child_base = resolved_key.rsplit_once('/').map_or("", |(dir, _)| dir);
+            let expanded = expand_includes(
+                &sub_doc.root.children,
+                options,
+                depth + 1,
+                child_base,
+                active_stack,
+            );
+            active_stack.remove(&resolved_key);
             out.extend(expanded?);
         } else {
             let mut cloned = el.clone();
             if !cloned.children.is_empty() {
-                cloned.children = expand_includes(&el.children, options, depth, active_stack)?;
+                cloned.children =
+                    expand_includes(&el.children, options, depth, base_dir, active_stack)?;
             }
             out.push(cloned);
         }

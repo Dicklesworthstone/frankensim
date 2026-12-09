@@ -3070,7 +3070,7 @@ fn sync_body_twist_from_com(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 fn solve_box_qp_spd(
     nc: usize,
     a: &[f64],
@@ -3084,145 +3084,29 @@ fn solve_box_qp_spd(
     sub_a: &mut [f64],
     sub_b: &mut [f64],
     sub_x: &mut [f64],
-    grad: &mut [f64],
+    _grad: &mut [f64],
 ) -> Result<usize, DerivativeError> {
-    state[..nc].fill(0);
-    force[..nc].fill(0.0);
-    let dual_tol = (0.01 * tol).min(1.0e-13);
-    let max_block = (4 * nc).clamp(16, 128);
-    let max_single = (4 * nc).clamp(16, 128);
-    let mut total_iters = 0usize;
-
-    for phase in 0..2 {
-        let limit = if phase == 0 { max_block } else { max_single };
-        let single_flip = phase == 1;
-        for _ in 0..limit {
-            total_iters += 1;
-            let mut nf = 0usize;
-            for i in 0..nc {
-                match state[i] {
-                    -1 => trial[i] = meta[i].force_lower,
-                    1 => trial[i] = meta[i].force_upper,
-                    _ => {
-                        trial[i] = 0.0;
-                        free_idx[nf] = i;
-                        nf += 1;
-                    }
-                }
-            }
-            if nf > 0 {
-                for r in 0..nf {
-                    let gi = free_idx[r];
-                    let mut rhs_val = b[gi];
-                    for gj in 0..nc {
-                        if state[gj] != 0 {
-                            rhs_val -= a[gi * nc + gj] * trial[gj];
-                        }
-                    }
-                    sub_b[r] = rhs_val;
-                    for c in 0..=r {
-                        let gj = free_idx[c];
-                        let val = a[gi * nc + gj];
-                        sub_a[r * nf + c] = val;
-                        sub_a[c * nf + r] = val;
-                    }
-                }
-                // Cholesky factor in-place on lower triangle of sub_a.
-                for r in 0..nf {
-                    for c in 0..=r {
-                        let mut sum = sub_a[r * nf + c];
-                        for k in 0..c {
-                            sum -= sub_a[r * nf + k] * sub_a[c * nf + k];
-                        }
-                        if r == c {
-                            if !sum.is_finite() || sum < MIN_CHOLESKY_PIVOT {
-                                return Err(DerivativeError::NotPositiveDefinite {
-                                    index: free_idx[r],
-                                    pivot: sum,
-                                });
-                            }
-                            sub_a[r * nf + c] = det::sqrt(sum);
-                        } else {
-                            sub_a[r * nf + c] = sum / sub_a[c * nf + c];
-                        }
-                    }
-                }
-                solve_dense_cholesky(nf, &sub_a[..nf * nf], &sub_b[..nf], &mut sub_x[..nf]);
-                for r in 0..nf {
-                    trial[free_idx[r]] = sub_x[r];
-                }
-            }
-
-            // Compute dual gradient g = A * trial - b and scale.
-            let mut scale = 1.0_f64;
-            for i in 0..nc {
-                let mut sum = -b[i];
-                let row_base = i * nc;
-                for j in 0..nc {
-                    sum += a[row_base + j] * trial[j];
-                }
-                grad[i] = sum;
-                scale = scale.max(trial[i].abs()).max(sum.abs());
-            }
-            let eps_kkt = dual_tol * scale;
-
-            let mut changed = false;
-            for i in 0..nc {
-                let lo = meta[i].force_lower;
-                let hi = meta[i].force_upper;
-                let new_st = match state[i] {
-                    0 if trial[i] < lo - eps_kkt => -1,
-                    0 if trial[i] > hi + eps_kkt => 1,
-                    -1 if grad[i] < -eps_kkt => 0,
-                    1 if grad[i] > eps_kkt => 0,
-                    cur => cur,
-                };
-                if new_st != state[i] {
-                    state[i] = new_st;
-                    changed = true;
-                    if single_flip {
-                        break;
-                    }
-                }
-            }
-
-            if !changed {
-                for i in 0..nc {
-                    force[i] = trial[i].clamp(meta[i].force_lower, meta[i].force_upper);
-                }
-                return Ok(total_iters);
-            }
+    super::discrete_metric::solve_box_qp_spd_bounds(
+        nc,
+        a,
+        b,
+        |i| (meta[i].force_lower, meta[i].force_upper),
+        tol,
+        false,
+        state,
+        force,
+        trial,
+        free_idx,
+        sub_a,
+        sub_b,
+        sub_x,
+    )
+    .map_err(|err| match err {
+        super::discrete_metric::DiscreteMetricError::NotPositiveDefinite { index, pivot } => {
+            DerivativeError::NotPositiveDefinite { index, pivot }
         }
-    }
-
-    // Fallback: projected Gauss-Seidel (monotone convergent for strictly SPD A).
-    for i in 0..nc {
-        force[i] = trial[i].clamp(meta[i].force_lower, meta[i].force_upper);
-    }
-    let max_pgs = (200 * nc).clamp(256, 4096);
-    for _ in 0..max_pgs {
-        total_iters += 1;
-        let mut max_delta = 0.0_f64;
-        let mut f_scale = 1.0_f64;
-        for i in 0..nc {
-            let row_base = i * nc;
-            let diag = a[row_base + i];
-            let mut r = b[i];
-            for j in 0..nc {
-                if j != i {
-                    r -= a[row_base + j] * force[j];
-                }
-            }
-            let updated = (r / diag).clamp(meta[i].force_lower, meta[i].force_upper);
-            max_delta = max_delta.max((updated - force[i]).abs());
-            force[i] = updated;
-            f_scale = f_scale.max(updated.abs());
-        }
-        if max_delta <= dual_tol * f_scale {
-            break;
-        }
-    }
-    Ok(total_iters)
+        other => DerivativeError::DiscreteMetric(other),
+    })
 }
 
 #[allow(clippy::too_many_lines)]

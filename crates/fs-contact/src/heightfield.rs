@@ -24,7 +24,10 @@
 
 use core::cmp::Ordering;
 
-use fs_geom::heightfield::{HeightFieldChart, HeightFieldError, SubgridBounds, TriangleId};
+use fs_geom::heightfield::{
+    EdgeClampOutcome, HeightFieldChart, HeightFieldError, SubgridBounds, TriangleId,
+    closest_point_on_triangle,
+};
 pub use fs_query::primitives::{
     ColliderPose, ColliderShape, ContactPoint, ContactQuery, PosedPrimitive, PrimitiveError,
     ShapeKind, make_contact_frame,
@@ -922,6 +925,8 @@ pub fn collide_heightfield_hull(
 
     let zmin = aabb_min[2];
     let mut tested_triangles = 0_usize;
+    let mut clamped_normals = 0_usize;
+    let mut rejected_ghost_contacts = 0_usize;
     let hull_posed = crate::multiccd::PosedConvexCollider::new(
         crate::multiccd::ConvexCollider::Hull(hull),
         rel_pose,
@@ -971,11 +976,37 @@ pub fn collide_heightfield_hull(
             )
             .map_err(HeightFieldContactError::ConvexPrism)?;
             for (slot, cp) in prism_buf[..receipt.count].iter().enumerate() {
+                let mut normal = cp.normal;
+                if normal[2] > -0.5 {
+                    let (_, feature, _) = closest_point_on_triangle(
+                        cp.position,
+                        prism.top[0],
+                        prism.top[1],
+                        prism.top[2],
+                    );
+                    if let Some(outcome) = chart.clamp_feature_normal(prism.id, feature, normal) {
+                        match outcome {
+                            EdgeClampOutcome::Unchanged(n) => normal = n,
+                            EdgeClampOutcome::Clamped(n) => {
+                                let dn = sub3(n, normal);
+                                if dot3(dn, dn) > 1.0e-24 {
+                                    clamped_normals += 1;
+                                }
+                                normal = n;
+                            }
+                            EdgeClampOutcome::RejectedIntoNeighbor { .. } => {
+                                rejected_ghost_contacts += 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                let dist = if cp.distance == 0.0 { 0.0 } else { cp.distance };
                 workspace.candidates.push(LocalCandidate {
                     key: PrismContactKey::new(row as u32, col as u32, tri, slot as u8),
-                    position: cp.position,
-                    normal: canonical_vec3(cp.normal),
-                    distance: cp.distance,
+                    position: canonical_vec3(cp.position),
+                    normal: canonical_vec3(normal),
+                    distance: dist,
                     intrinsic_tangent: None,
                 });
             }
@@ -1071,8 +1102,8 @@ pub fn collide_heightfield_hull(
     Ok(HeightFieldContactReport {
         count: written,
         candidates_before_reduction,
-        clamped_normals: 0,
-        rejected_ghost_contacts: 0,
+        clamped_normals,
+        rejected_ghost_contacts,
         reduced_by_fps,
         tested_triangles,
         subgrid: Some(sg),

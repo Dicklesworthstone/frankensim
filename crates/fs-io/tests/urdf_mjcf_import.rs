@@ -805,4 +805,32 @@ fn mjcf_recursive_include_cycle_guard_and_reference_preserving_discardvisual() {
         parse_mjcf_str_with_options(cyc_xml, &cyc),
         Err(MjcfError::InvalidValue { detail, .. }) if detail.contains("cyclic")
     ));
+
+    // Nested subdirectory relative <include> resolves relative to including file's folder
+    // and rejects relative cycles (`robots/arm.xml` -> `finger.xml` -> `arm.xml`).
+    let mut sub = MjcfParseOptions::default();
+    sub.virtual_files.insert(
+        "robots/arm.xml".to_string(),
+        r#"<mujocoinclude><body name="arm"><include file="finger.xml"/></body></mujocoinclude>"#
+            .to_string(),
+    );
+    sub.virtual_files.insert(
+        "robots/finger.xml".to_string(),
+        r#"<mujocoinclude><body name="finger"><geom type="sphere" size="0.02"/></body></mujocoinclude>"#
+            .to_string(),
+    );
+    let sub_xml =
+        r#"<mujoco model="sub"><worldbody><include file="robots/arm.xml"/></worldbody></mujoco>"#;
+    let sub_doc = parse_mjcf_str_with_options(sub_xml, &sub).expect("relative nested include");
+    assert_eq!(sub_doc.bodies[0].name, "arm");
+    assert_eq!(sub_doc.bodies[0].children[0].name, "finger");
+
+    sub.virtual_files.insert(
+        "robots/finger.xml".to_string(),
+        r#"<mujocoinclude><include file="arm.xml"/></mujocoinclude>"#.to_string(),
+    );
+    assert!(matches!(
+        parse_mjcf_str_with_options(sub_xml, &sub),
+        Err(MjcfError::InvalidValue { detail, .. }) if detail.contains("cyclic")
+    ));
 }

@@ -2717,6 +2717,13 @@ pub fn step_discrete_metric_primal_into(
     // Wake any tree touched by a primal equality, frictionloss, or contact row.
     let effective_tree_awake: Option<Vec<bool>> = inputs.tree_awake.map(|flags| {
         let mut eff = flags.to_vec();
+        for coupling in inputs.cross_couplings {
+            for (&dof, &jac) in coupling.dof_indices.iter().zip(coupling.jacobian) {
+                if jac != 0.0 && dof < nv {
+                    eff[ws.dof_tree[dof]] = true;
+                }
+            }
+        }
         let mut wake_row = |row: &[f64]| {
             for (d, &val) in row.iter().enumerate().take(nv) {
                 if val != 0.0 {
@@ -2868,6 +2875,7 @@ pub fn step_discrete_metric_primal_into(
         }
     }
 
+    ws.last_dual_nc = 0;
     let problem = fs_contact::primal_proximal::PrimalProblem {
         nv,
         mass_matrix: &mass_dense,
