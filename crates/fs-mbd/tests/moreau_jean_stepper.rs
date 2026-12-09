@@ -1226,3 +1226,171 @@ fn moreau_jean_steps_floating_base_free_and_ball_joints_with_ground_contact() {
     assert!((n_ball - 1.0).abs() <= 1.0e-12, "ball quat norm²={n_ball}");
     assert!(qd[2] >= -0.05 && q[2] > -0.01, "arrested at floor: z={}, vz={}", q[2], qd[2]);
 }
+
+#[test]
+fn articulated_moreau_jean_validates_kinematics_honors_baumgarte_and_elliptic_drive_work() {
+    let inertia = SpatialInertia::new(
+        2.0,
+        GaVec3::new(0.0, 0.0, 0.0),
+        fs_ga::Mat3 {
+            m: [0.2, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.2],
+        },
+    )
+    .expect("inertia");
+    let model = ArticulatedModel::new(vec![
+        Link::new("root", None, fs_ga::Se3::identity(), JointModel::free(), inertia),
+        Link::new(
+            "child",
+            Some(0),
+            fs_ga::Se3::from_parts(fs_ga::So3::identity(), GaVec3::new(0.0, 0.0, 0.3)).unwrap(),
+            JointModel::ball(),
+            inertia,
+        ),
+    ])
+    .expect("model");
+    let q = vec![0.0, 0.0, -0.001, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+    let qd = vec![0.2, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let tau = vec![0.0; 9];
+    let ext = vec![fs_ga::Wrench::default(); 2];
+    let g = GaVec3::new(0.0, 0.0, 0.0);
+    let mut art_ws = ArticulatedWorkspace::new(&model);
+    let mut c_ws = FrictionalContactWorkspace::with_contact_capacity(2).unwrap();
+    let cache = ContactManifoldCache::new(Default::default()).unwrap();
+    let warm = WarmstartState::new();
+    let base_contact = PersistentArticulatedContact {
+        id: 7,
+        key: ManifoldKey::new(1, 2, 0),
+        link_a: 0,
+        point_link_a: GaVec3::new(0.0, 0.0, 0.0),
+        link_b: None,
+        env_point_world: GaVec3::new(0.0, 0.0, 0.0),
+        env_velocity_world: GaVec3::new(0.0, 0.0, 0.0),
+        surface_velocity_tangent: [0.0; 3],
+        normal_world: GaVec3::new(0.0, 0.0, 1.0),
+        tangent1_world: GaVec3::new(1.0, 0.0, 0.0),
+        signed_gap_m: -0.002,
+        activation_tolerance_m: 1.0e-3,
+        friction: FrictionBound::Circular { mu: 0.4 },
+        restitution: 0.0,
+    };
+
+    // 1. Non-finite articulated contact kinematics refuse cleanly.
+    let bad_cases: [(&str, PersistentArticulatedContact); 5] = [
+        ("point_link_a", PersistentArticulatedContact { point_link_a: GaVec3::new(f64::NAN, 0.0, 0.0), ..base_contact }),
+        ("link_b_point", PersistentArticulatedContact { link_b: Some((1, GaVec3::new(0.0, f64::INFINITY, 0.0))), ..base_contact }),
+        ("env_point_world", PersistentArticulatedContact { env_point_world: GaVec3::new(0.0, 0.0, f64::NEG_INFINITY), ..base_contact }),
+        ("env_velocity_world", PersistentArticulatedContact { env_velocity_world: GaVec3::new(f64::NAN, 0.0, 0.0), ..base_contact }),
+        ("surface_velocity_tangent", PersistentArticulatedContact { surface_velocity_tangent: [0.0, f64::NAN, 0.0], ..base_contact }),
+    ];
+    for (label, bad) in bad_cases {
+        let res = step_articulated_moreau_jean(
+            &model,
+            BaseState::stationary(fs_ga::Se3::identity()),
+            &q,
+            &qd,
+            &tau,
+            &ext,
+            g,
+            0.002,
+            MoreauJeanConfig::default(),
+            &cache,
+            &warm,
+            &mut art_ws,
+            &mut c_ws,
+            |_| Ok::<_, &'static str>(vec![bad]),
+            || false,
+        );
+        assert!(res.is_err(), "{label} must refuse non-finite vector");
+    }
+
+    // 2. Passive-capped Baumgarte stabilization raises rebound velocity relative to None.
+    let mut cfg_none = MoreauJeanConfig::default();
+    cfg_none.stabilization = PenetrationStabilization::None { max_penetration_m: 0.05 };
+    let mut cfg_baum = MoreauJeanConfig::default();
+    cfg_baum.stabilization = PenetrationStabilization::Baumgarte {
+        erp: 0.4,
+        slop_m: 0.0,
+        max_bias_mps: 2.0,
+        max_penetration_m: 0.05,
+    };
+    let out_none = step_articulated_moreau_jean(
+        &model,
+        BaseState::stationary(fs_ga::Se3::identity()),
+        &q,
+        &qd,
+        &tau,
+        &ext,
+        g,
+        0.002,
+        cfg_none,
+        &cache,
+        &warm,
+        &mut art_ws,
+        &mut c_ws,
+        |_| Ok::<_, &'static str>(vec![base_contact]),
+        || false,
+    )
+    .expect("none stabilization");
+    let out_baum = step_articulated_moreau_jean(
+        &model,
+        BaseState::stationary(fs_ga::Se3::identity()),
+        &q,
+        &qd,
+        &tau,
+        &ext,
+        g,
+        0.002,
+        cfg_baum,
+        &cache,
+        &warm,
+        &mut art_ws,
+        &mut c_ws,
+        |_| Ok::<_, &'static str>(vec![base_contact]),
+        || false,
+    )
+    .expect("baumgarte stabilization");
+    assert!(
+        out_baum.qd_after[2] > out_none.qd_after[2] + 0.3 && out_baum.qd_after[2] <= 1.0 + 1.0e-9,
+        "expected passive-capped Baumgarte target ~0.4 m/s, got baum={} none={}",
+        out_baum.qd_after[2],
+        out_none.qd_after[2]
+    );
+
+    // 3. Elliptic anisotropic articulated contact decomposes surface_drive_work_j cleanly.
+    let sv = [0.6, -0.25, 0.0];
+    let ell_contact = PersistentArticulatedContact {
+        friction: FrictionBound::Elliptic { mu: [0.5, 0.2] },
+        surface_velocity_tangent: sv,
+        ..base_contact
+    };
+    let out_ell = step_articulated_moreau_jean(
+        &model,
+        BaseState::stationary(fs_ga::Se3::identity()),
+        &q,
+        &qd,
+        &tau,
+        &ext,
+        g,
+        0.002,
+        cfg_none,
+        &cache,
+        &warm,
+        &mut art_ws,
+        &mut c_ws,
+        |_| Ok::<_, &'static str>(vec![ell_contact]),
+        || false,
+    )
+    .expect("elliptic surface drive");
+    let imp = out_ell.receipt.impulses_local[0];
+    let expected_surf_w = -(imp[1] * sv[0] + imp[2] * sv[1]);
+    assert!(expected_surf_w.abs() > 1.0e-3, "impulse={imp:?}");
+    assert!(
+        (out_ell.receipt.surface_drive_work_j - expected_surf_w).abs() <= 1.0e-12,
+        "got {}, expected {expected_surf_w}",
+        out_ell.receipt.surface_drive_work_j
+    );
+    assert!(
+        out_ell.receipt.body_relative_work_j - out_ell.receipt.surface_drive_work_j <= 1.0e-12,
+        "net contact work in belt frame must be passive"
+    );
+}

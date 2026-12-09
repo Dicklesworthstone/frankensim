@@ -20,6 +20,23 @@ negative/non-finite values) and conservative passive gravity compensation
 Optional body-wrench ports apply torque and force in each link's body frame
 about its link origin; a child link origin need not be its centroid.
 
+## Articulated Moreau--Jean stepper scope (`frankensim-lhv7v.3`)
+
+`moreau_jean::step_articulated_moreau_jean` integrates prescribed-base
+articulated trees on `R^n x SO(3)^k x SE(3)^m` (including `Ball` and `Free`
+joints via `integrate_pos_into`), reusing caller-owned `ArticulatedWorkspace`
+and `FrictionalContactWorkspace` across ABA, midpoint FK, Delassus probing,
+impulse application, and split-impulse passes. It rejects non-finite contact
+kinematics (`point_link_a`, `link_b` arm, `env_point_world`,
+`env_velocity_world`, `surface_velocity_tangent`), shares the passive-capped
+`PenetrationStabilization::Baumgarte` normal-velocity target helper with
+`step_rigid_moreau_jean`, and reports double-double `body_relative_work_j` and
+`surface_drive_work_j` on elliptic anisotropic contacts. It covers `condim` 1
+(`mu = 0.0`) and `condim` 3 (circular/elliptic tangential friction); coupled
+torsional and rolling friction cones (`condim` 4 and 6) live in the single
+canonical `articulated::discrete_metric::step_discrete_metric_primal_into`
+entry point rather than duplicating a second solver inside `moreau_jean`.
+
 The G0/G1 regression target `tests/articulated_tree_component.rs` includes
 rotated pose/twist reconstruction, invalid free descriptors, and a free carrier
 with a prismatic child compared against independent two-mass Newton equations,

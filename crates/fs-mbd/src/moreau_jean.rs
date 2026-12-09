@@ -523,6 +523,52 @@ fn ga_to_arr(v: GaVec3) -> [f64; 3] {
 }
 
 #[inline]
+fn ga_vec3_is_finite(v: GaVec3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+fn normal_velocity_law(
+    stabilization: PenetrationStabilization,
+    dt_s: f64,
+    signed_gap_m: f64,
+    restitution: f64,
+    vn_free: f64,
+    bias_flag: &mut bool,
+) -> NormalVelocityLaw {
+    let rest_target = -restitution * vn_free.min(0.0);
+    match stabilization {
+        PenetrationStabilization::Baumgarte {
+            erp,
+            slop_m,
+            max_bias_mps,
+            ..
+        } => {
+            let pen = (-signed_gap_m - slop_m).max(0.0);
+            let raw_bias = (erp * pen / dt_s).min(max_bias_mps);
+            // Clamp to passive inelastic velocity margin so Baumgarte cannot
+            // spuriously inject energy into resting/bouncing impacts.
+            let passive_cap = (-(1.0 - restitution) * vn_free.min(0.0)).max(0.0);
+            let applied = raw_bias.min(passive_cap);
+            if applied > 0.0 {
+                *bias_flag = true;
+                NormalVelocityLaw::Target {
+                    speed: rest_target + applied,
+                }
+            } else {
+                NormalVelocityLaw::NewtonRestitution {
+                    coefficient: restitution,
+                }
+            }
+        }
+        PenetrationStabilization::None { .. } | PenetrationStabilization::SplitImpulse { .. } => {
+            NormalVelocityLaw::NewtonRestitution {
+                coefficient: restitution,
+            }
+        }
+    }
+}
+
+#[inline]
 fn arr_to_ga(a: [f64; 3]) -> GaVec3 {
     GaVec3::new(a[0], a[1], a[2])
 }
@@ -1404,38 +1450,14 @@ pub fn step_rigid_moreau_jean<E>(
         }
 
         let build_normal_law = |c: &PersistentRigidContact, vn_free: f64, bias_flag: &mut bool| {
-            let rest_target = -c.restitution * vn_free.min(0.0);
-            match config.stabilization {
-                PenetrationStabilization::Baumgarte {
-                    erp,
-                    slop_m,
-                    max_bias_mps,
-                    ..
-                } => {
-                    let pen = (-c.signed_gap_m - slop_m).max(0.0);
-                    let raw_bias = (erp * pen / dt_s).min(max_bias_mps);
-                    // Clamp to passive inelastic velocity margin so Baumgarte cannot
-                    // spuriously inject energy into resting/bouncing impacts.
-                    let passive_cap = (-(1.0 - c.restitution) * vn_free.min(0.0)).max(0.0);
-                    let applied = raw_bias.min(passive_cap);
-                    if applied > 0.0 {
-                        *bias_flag = true;
-                        NormalVelocityLaw::Target {
-                            speed: rest_target + applied,
-                        }
-                    } else {
-                        NormalVelocityLaw::NewtonRestitution {
-                            coefficient: c.restitution,
-                        }
-                    }
-                }
-                PenetrationStabilization::None { .. }
-                | PenetrationStabilization::SplitImpulse { .. } => {
-                    NormalVelocityLaw::NewtonRestitution {
-                        coefficient: c.restitution,
-                    }
-                }
-            }
+            normal_velocity_law(
+                config.stabilization,
+                dt_s,
+                c.signed_gap_m,
+                c.restitution,
+                vn_free,
+                bias_flag,
+            )
         };
 
         if any_anisotropic {
@@ -2053,8 +2075,16 @@ pub struct ArticulatedMoreauJeanOutput {
 }
 
 /// Advance a prescribed-base articulated tree by `dt_s` under persistent
-/// Moreau--Jean stepping using exact `O(N)` Featherstone ABA inverse-mass
-/// probing (`ArticulatedWorkspace` — zero edits to fixed-witness sustained stepping).
+/// Moreau--Jean stepping on the full `R^n x SO(3)^k x SE(3)^m` manifold using
+/// exact `O(N)` Featherstone ABA inverse-mass probing.
+///
+/// Reuses caller-owned `art_ws` ([`ArticulatedWorkspace`]) and `contact_ws`
+/// ([`FrictionalContactWorkspace`]) across smooth ABA, midpoint FK, every
+/// Delassus column probe, impulse application, and split-impulse passes.
+/// Covers 3-DOF normal + circular/elliptic tangential friction (`condim` 1 via
+/// `mu = 0.0`, and `condim` 3); callers needing coupled torsional or rolling
+/// friction cones (`condim` 4 or 6) should route through the canonical
+/// [`crate::articulated::discrete_metric::step_discrete_metric_primal_into`].
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn step_articulated_moreau_jean<E>(
     model: &ArticulatedModel,
@@ -2155,6 +2185,13 @@ pub fn step_articulated_moreau_jean<E>(
                 "invalid articulated contact scalar",
             ));
         }
+        if !ga_vec3_is_finite(c.point_link_a)
+            || c.surface_velocity_tangent.iter().any(|v| !v.is_finite())
+        {
+            return Err(MoreauJeanError::Invalid(
+                "non-finite articulated contact kinematics",
+            ));
+        }
         c.friction.validate().map_err(MoreauJeanError::Manifold)?;
         if c.signed_gap_m < -max_pen_limit {
             return Err(MoreauJeanError::ExcessivePenetration {
@@ -2185,6 +2222,9 @@ pub fn step_articulated_moreau_jean<E>(
             if lb >= nlink || lb == c.link_a {
                 return Err(MoreauJeanError::Invalid("invalid contact link_b index"));
             }
+            if !ga_vec3_is_finite(pt_b) {
+                return Err(MoreauJeanError::Invalid("non-finite articulated link_b point"));
+            }
             let tw_b = link_twists[lb];
             let rot_b = link_poses[lb].rotation();
             let vb_body = GaVec3::new(
@@ -2197,6 +2237,11 @@ pub fn step_articulated_moreau_jean<E>(
                 ga_to_arr(pt_b),
             )
         } else {
+            if !ga_vec3_is_finite(c.env_point_world) || !ga_vec3_is_finite(c.env_velocity_world) {
+                return Err(MoreauJeanError::Invalid(
+                    "non-finite environment contact kinematics",
+                ));
+            }
             (c.env_velocity_world, ga_to_arr(c.env_point_world))
         };
         let v_rel_w = [va_w.x - vb_w.x, va_w.y - vb_w.y, va_w.z - vb_w.z];
@@ -2348,6 +2393,7 @@ pub fn step_articulated_moreau_jean<E>(
     let mut next_warmstart = WarmstartState::new();
 
     if na > 0 {
+        let mut baumgarte_bias_active = false;
         let mut s_cfg = config.contact;
         if config.auto_inertia_scale
             && s_cfg.inertia_scale.is_none()
@@ -2372,9 +2418,14 @@ pub fn step_articulated_moreau_jean<E>(
                     gap: c.signed_gap_m.max(0.0),
                     activation_tolerance: c.activation_tolerance_m,
                     relative_velocity: rv,
-                    normal_law: NormalVelocityLaw::NewtonRestitution {
-                        coefficient: c.restitution,
-                    },
+                    normal_law: normal_velocity_law(
+                        config.stabilization,
+                        dt_s,
+                        c.signed_gap_m,
+                        c.restitution,
+                        rv[0],
+                        &mut baumgarte_bias_active,
+                    ),
                     friction: EllipticFriction {
                         coefficients_mu: mu,
                         principal_axis: [1.0, 0.0],
@@ -2403,7 +2454,6 @@ pub fn step_articulated_moreau_jean<E>(
             ws_receipt = out.warmstart;
             next_warmstart = out.next_warmstart;
             dissipated_j = out.result.dissipated_energy;
-            body_relative_work_j = out.result.relative_work;
             let er = out.result.residuals;
             residuals = FrictionalContactResiduals {
                 normal_impulse_violation: er.normal_impulse_violation,
@@ -2414,24 +2464,48 @@ pub fn step_articulated_moreau_jean<E>(
                 tangential_duality_gap: er.tangential_duality_gap,
             };
             normalized_residuals = residuals.normalized(out.result.transformed.inertia_scale);
+            let mut body_w = Dd::ZERO;
+            let mut surf_w = Dd::ZERO;
             for (local, &ci) in active_idx.iter().enumerate() {
-                impulses_local[ci] = out.result.impulses[local];
+                let imp = out.result.impulses[local];
+                impulses_local[ci] = imp;
+                let sv = candidates[ci].surface_velocity_tangent;
+                let mut v_after_body = out.result.relative_velocities_after[local];
+                v_after_body[1] -= sv[0];
+                v_after_body[2] -= sv[1];
+                let v_before_body = rel_vel_free[ci];
+                for a in 0..3 {
+                    body_w = body_w
+                        + Dd::from_f64(imp[a])
+                            * Dd::from_f64(0.5 * (v_before_body[a] + v_after_body[a]));
+                }
+                surf_w = surf_w
+                    - Dd::from_f64(imp[1]) * Dd::from_f64(sv[0])
+                    - Dd::from_f64(imp[2]) * Dd::from_f64(sv[1]);
             }
+            body_relative_work_j = body_w.to_f64();
+            surface_drive_work_j = surf_w.to_f64();
         } else {
             let mut iso = Vec::with_capacity(na);
             let mut svels = Vec::with_capacity(na);
             let mut any_sv = false;
             for &ci in &active_idx {
                 let c = &candidates[ci];
+                let rv = rel_vel_free[ci];
                 iso.push(FrictionalContact {
                     id: c.id,
                     gap: c.signed_gap_m.max(0.0),
                     activation_tolerance: c.activation_tolerance_m,
-                    relative_velocity: rel_vel_free[ci],
+                    relative_velocity: rv,
                     friction_coefficient: c.friction.isotropic_mu().unwrap_or(0.0),
-                    normal_law: NormalVelocityLaw::NewtonRestitution {
-                        coefficient: c.restitution,
-                    },
+                    normal_law: normal_velocity_law(
+                        config.stabilization,
+                        dt_s,
+                        c.signed_gap_m,
+                        c.restitution,
+                        rv[0],
+                        &mut baumgarte_bias_active,
+                    ),
                 });
                 if c.surface_velocity_tangent != [0.0; 3] {
                     any_sv = true;
