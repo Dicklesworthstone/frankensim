@@ -21,6 +21,10 @@ pub mod robotics_sensors;
 /// feature `robotics-world`, bead `frankensim-lhv7v.6`).
 #[cfg(feature = "robotics-world")]
 pub mod robotics_world;
+/// Persistent worker-pool parallel runner over heterogeneous [`robotics_world::RoboticsWorld`]
+/// instances (feature `robotics-world`, bead `frankensim-lhv7v.6`).
+#[cfg(feature = "robotics-world")]
+pub mod robotics_world_batch;
 mod runtime;
 /// Frontier `[F]` octree-SDF vertex `TactileTaxelSensor` and spherical
 /// `TouchGridSensor` (opt-in feature `tactile-sensors`, bead `k6d9k.37`).
