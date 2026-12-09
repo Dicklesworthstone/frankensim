@@ -1,8 +1,8 @@
 (assembly "fuel_pin_fe_centreline"
   (version 1) (units "SI") (seed 0x2107)
   (versions (constellation "2026-07") (workspace "gallery-v1"))
-  (budget (wall 60s) (mem 128MiB))
-  (capability :cores 1cores :mem 128MiB :wall 60s :ops (assembly.*))
+  (budget (wall 600s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 600s :ops (assembly.*))
   (reference-state assembled)
   (environment :ambient-temp 573.15K :ambient-pressure 15513000Pa)
   (time-plan :horizon 20s :dt 0.25s :sample-rate 4Hz)

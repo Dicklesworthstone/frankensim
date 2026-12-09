@@ -71,6 +71,10 @@ BASSWOOD_PACK="$ASM_DIR/packs/basswood-american-fpl-gtr282.fsmcdpk"
 BALSA_PACK="$ASM_DIR/packs/balsa-fpl-gtr282.fsmcdpk"
 NACA0012_PACK="$ASM_DIR/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk"
 GEAR_ISO_PACK="$ASM_DIR/packs/iso1996-method-c-spur-20t-40t.fsintpk"
+STEEL316_PACK="examples/system/steel316/stainless-316-nasa.fsmcdpk"
+NI200_PACK="examples/system/nickel200/nickel-200-annealed.fsmcdpk"
+WATER_PACK="$ASM_DIR/packs/water-liquid-iapws-sr6-08.fsmcdpk"
+AL2024_PACK="$ASM_DIR/packs/aluminum-2024-t3-nasa-tn-d6448.fsmcdpk"
 FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR/srm1453_slab.fsim" "$SRM_PACK"
   "$ASM_DIR/two_mass_chain.fsim" "$ASM_DIR/gas_piston.fsim" "$N2_PACK"
   "$ASM_DIR/block_on_belt.fsim" "$KATS_PACK"
@@ -85,7 +89,19 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/fuel_pin_reactivity_step.fsim" "$UO2_PACK" "$SPERT3_PACK" "$PWR_COOL_PACK"
   "$ASM_DIR/rotor_spinup_bearing.fsim" "$BASSWOOD_PACK" "$NACA0012_PACK"
   "$ASM_DIR/glider_phugoid.fsim" "$BALSA_PACK"
-  "$ASM_DIR/involute_gear_pair.fsim" "$GEAR_ISO_PACK")
+  "$ASM_DIR/involute_gear_pair.fsim" "$GEAR_ISO_PACK"
+  "$ASM_DIR/eddy_current_brake.fsim" "$NI200_PACK"
+  "$ASM_DIR/joule_heated_wire.fsim"
+  "$ASM_DIR/sommerfeld_journal_bearing.fsim"
+  "$ASM_DIR/steel316_heated_bar.fsim" "$STEEL316_PACK"
+  "$ASM_DIR/gas_pressure_regulator.fsim"
+  "$ASM_DIR/zener_thermoelastic_beam.fsim" "$AL2024_PACK"
+  "$ASM_DIR/luikov_conjugate_plate.fsim"
+  "$ASM_DIR/neumann_stefan_melting_front.fsim" "$WATER_PACK"
+  "$ASM_DIR/turek_hron_fsi.fsim"
+  "$ASM_DIR/double_pendulum.fsim"
+  "$ASM_DIR/articulated_arm_7dof.fsim"
+  "$ASM_DIR/fuel_pin_fe_centreline.fsim")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -101,7 +117,7 @@ else
     "$ASM_DIR/two_body_conduction.fsim" "$ASM_DIR/thermo_mech_slider.fsim" \
     "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}" >/dev/null 2>&1 \
     || die 'required sources or gallery files are untracked; commit or pass --prebuilt-binary'
-  if [[ -n "$(git status --porcelain --untracked-files=all -- Cargo.toml Cargo.lock crates "$ASM_DIR" "$ATKINS_PACK")" ]]; then
+  if [[ -n "$(git status --porcelain --untracked-files=all -- Cargo.toml Cargo.lock crates "$ASM_DIR" "$ATKINS_PACK" "$STEEL316_PACK" "$NI200_PACK")" ]]; then
     die 'dirty or untracked inputs in Cargo.toml, Cargo.lock, crates/, or gallery; pass --prebuilt-binary'
   fi
   SOURCE_IDENTITY="git-head:$(git rev-parse --verify HEAD);inputs=clean"
@@ -121,7 +137,14 @@ run_case() {
   local db="$ARTIFACT_DIR/ledgers/${tag}.db"
   local out="$ARTIFACT_DIR/explains/${tag}.run.json"
   local err="$ARTIFACT_DIR/explains/${tag}.stderr.jsonl"
-  "$BIN" --json run "$fsim" "$db" "$@" > "$out" 2> "$err"
+  local rc=0
+  "$BIN" --json run "$fsim" "$db" "$@" > "$out" 2> "$err" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    printf 'assemblies_e2e result=fail case=%s rc=%s fsim=%s\n' "$tag" "$rc" "$fsim" >&2
+    cat "$out" >&2
+    printf '\n' >&2
+    exit "$rc"
+  fi
   local run_id
   run_id="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["status"]=="completed" and d["stages_completed"]==6 and d["checker"]=="pass", d; print(d["run"])' "$out")"
   "$BIN" --json explain "$run_id" "$db" > "$ARTIFACT_DIR/explains/${tag}.explain.json"
@@ -195,6 +218,19 @@ run_case rotor_bearing "$ASM_DIR/rotor_spinup_bearing.fsim" --materials "$BASSWO
 run_case glider "$ASM_DIR/glider_phugoid.fsim" --materials "$BALSA_PACK" --materials "$ALUM_PACK" --materials "$NACA0012_PACK"
 # External 20T/40T A36 steel involute spur gear pair with ISO 6336:1996 Method C stiffness (.11.16 GM3)
 run_case gear_pair "$ASM_DIR/involute_gear_pair.fsim" --materials "$A36_PACK" --interfaces "$GEAR_ISO_PACK"
+# Remaining 12 tracked gallery assemblies (completing 35/35 gallery coverage)
+run_case eddy_brake "$ASM_DIR/eddy_current_brake.fsim" --materials "$NI200_PACK"
+run_case joule_wire "$ASM_DIR/joule_heated_wire.fsim" --materials "$NI200_PACK"
+run_case sommerfeld "$ASM_DIR/sommerfeld_journal_bearing.fsim" --materials "$ALUM_PACK" --materials "$OIL_PACK"
+run_case steel316 "$ASM_DIR/steel316_heated_bar.fsim" --materials "$STEEL316_PACK"
+run_case gas_reg "$ASM_DIR/gas_pressure_regulator.fsim" --materials "$N2_PACK"
+run_case zener_beam "$ASM_DIR/zener_thermoelastic_beam.fsim" --materials "$AL2024_PACK"
+run_case luikov "$ASM_DIR/luikov_conjugate_plate.fsim" --materials "$STEEL316_PACK"
+run_case stefan "$ASM_DIR/neumann_stefan_melting_front.fsim" --materials "$WATER_PACK"
+run_case turek_fsi "$ASM_DIR/turek_hron_fsi.fsim" --materials "$WATER_PACK"
+run_case double_pend "$ASM_DIR/double_pendulum.fsim" --materials "$STEEL_PACK"
+run_case arm_7dof "$ASM_DIR/articulated_arm_7dof.fsim" --materials "$STEEL_PACK"
+run_case fuel_pin_fe "$ASM_DIR/fuel_pin_fe_centreline.fsim" --materials "$UO2_PACK" --materials "$SPERT3_PACK" --interfaces "$PWR_COOL_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -872,9 +908,124 @@ assert abs(gr_ratio_turn - (-0.5)) < 0.05 and abs(gr_ratio_turn - (-2.0)) > 1.0,
 assert gr_ea < 1e-14 and gr_ew < 1e-11 and gr_emom < 1e-15 and gr_eh < 1e-14 and wres(e_gr) < 1e-15, (gr_ea, gr_ew, gr_emom, gr_eh, wres(e_gr))
 bv_gr = check_budget(e_gr, "pinion_turn_bound", roundoff_measured=False)
 
-# Every gallery explain artifact carries a populated eight-term verdict table (bead .11.8 Accept).
+# Independent first-law, EOS, structural-lowering, and 8-term budget checks for the remaining 12 gallery assemblies (35/35).
+def check_req_budgets(e, expected_ids, roundoff_measured=True, disc_measured=True):
+  qb = e["qoi_budget"]
+  assert qb and [r["id"] for r in qb["requirements"]] == list(expected_ids), qb
+  assert any(x["label"] == "step_halving" and x["wall_s"] >= 0.0 for x in qb["extra_runs"]), qb["extra_runs"]
+  out = []
+  for r in qb["requirements"]:
+    assert r["outcome"] == "indeterminate" and [t["kind"] for t in r["terms"]] == CANON_TERMS, r
+    byk = {t["kind"]: t for t in r["terms"]}
+    for kind, expect_m in (("roundoff", roundoff_measured), ("solver-algebraic", True), ("discretization", disc_measured)):
+      if expect_m:
+        assert byk[kind]["state"] == "measured" and byk[kind]["value"] >= 0.0, r
+      else:
+        assert byk[kind]["state"] == "no-data" and kind in r["unmeasured_terms"], r
+    assert all(k in r["unmeasured_terms"] and byk[k]["state"] == "no-data" for k in ("geometry", "parameters", "boundary-conditions", "model-form", "measurement")), r
+    out.append({"id": r["id"], "outcome": r["outcome"], "solver_state": byk["solver-algebraic"]["state"], "unmeasured_terms": r["unmeasured_terms"]})
+  return out[0] if len(out) == 1 else out
+
+part_params = lambda e, name: {s["parameter"]: s["value"] for c in e["lowering_receipt"]["body"]["components"] if c["part_name"] == name for s in c["parameter_sources"]}
+
+e_eb = ld("eddy_brake.explain.json"); peb = probes(e_eb); ceb = part_params(e_eb, "plate"); wleb = e_eb["window_ledger"]["totals"]
+eb_m = ceb["density"] * 0.16 * 0.10 * 0.004; eb_c = eb_m * ceb["specific_heat_capacity"]
+eb_dke = 0.5 * eb_m * (peb["plate_vel"][0] ** 2 - peb["plate_vel"][-1] ** 2)
+eb_dth = eb_c * (peb["plate_temp"][-1] - peb["plate_temp"][0])
+assert peb["plate_vel"][0] == 30.0 and peb["plate_vel"][-1] < 5.0
+assert all(b < a for a, b in zip(peb["plate_vel"], peb["plate_vel"][1:]))
+assert all(b > a for a, b in zip(peb["plate_temp"], peb["plate_temp"][1:]))
+assert abs(eb_dke - eb_dth) < 1e-10 and abs(eb_dke - wleb["dissipated_j"]) < 1e-11 and wres(e_eb) < 1e-12
+bv_eb = check_req_budgets(e_eb, ["braked_speed", "plate_temp_ceiling"])
+
+e_jw = ld("joule_wire.explain.json"); pjw = probes(e_jw); cjw = part_params(e_jw, "wire"); wljw = e_jw["window_ledger"]["totals"]
+jw_c = cjw["density"] * (1.0 * 0.0005 * 0.0004) * cjw["specific_heat_capacity"]
+jw_r0 = cjw["electrical-resistivity"] * 1.0 / (0.0005 * 0.0004)
+jw_dth = jw_c * (pjw["wire_temp"][-1] - pjw["wire_temp"][0])
+jw_rate0 = (pjw["wire_temp"][1] - pjw["wire_temp"][0]) / 0.25
+jw_rate_end = (pjw["wire_temp"][-1] - pjw["wire_temp"][-2]) / 0.25
+jw_rate_ref = (1.0 / jw_r0) / jw_c
+assert all(b > a for a, b in zip(pjw["wire_temp"], pjw["wire_temp"][1:])) and jw_rate_end < jw_rate0
+assert abs(jw_rate0 - jw_rate_ref) / jw_rate_ref < 0.01 and abs(jw_dth - wljw["dissipated_j"]) < 1e-12 and wres(e_jw) < 1e-13
+bv_jw = check_req_budgets(e_jw, ["wire_within_linear_segment"])
+
+e_sj = ld("sommerfeld.explain.json"); psj = probes(e_sj); wlsj = e_sj["window_ledger"]["totals"]
+sj_cs, sj_ch = part_params(e_sj, "shaft"), part_params(e_sj, "housing")
+sj_iz = 0.5 * sj_cs["density"] * math.pi * (0.025 ** 4) * 0.05
+sj_c = sj_ch["density"] * (0.01 * 0.01 * 0.005) * sj_ch["specific_heat_capacity"]
+sj_dke = 0.5 * sj_iz * (psj["shaft_spin"][0] ** 2 - psj["shaft_spin"][-1] ** 2)
+sj_dth = sj_c * (psj["housing_temp"][-1] - psj["housing_temp"][0])
+assert all(b < a for a, b in zip(psj["shaft_spin"], psj["shaft_spin"][1:]))
+assert all(b > a for a, b in zip(psj["housing_temp"], psj["housing_temp"][1:]))
+assert abs(sj_dke - sj_dth) < 1e-11 and abs(sj_dke - wlsj["dissipated_j"]) < 1e-13 and wres(e_sj) < 1e-13
+bv_sj = check_req_budgets(e_sj, ["oil_temp_ceiling"])
+
+e_s3 = ld("steel316.explain.json"); ps3 = probes(e_s3); cs3 = part_params(e_s3, "bar"); wls3 = e_s3["window_ledger"]["totals"]
+s3_c = cs3["volumetric_heat_capacity.held"] * (0.04 * 0.02 * 0.02)
+s3_dts = [b - a for a, b in zip(ps3["mean_temperature"], ps3["mean_temperature"][1:])]
+s3_dth = s3_c * (ps3["mean_temperature"][-1] - ps3["mean_temperature"][0])
+assert max(s3_dts) - min(s3_dts) < 1e-11 and abs(s3_dth - 20.0) < 1e-10 and abs(wls3["dissipated_j"] - 20.0) < 1e-10 and wres(e_s3) < 1e-12
+bv_s3 = check_req_budgets(e_s3, ["bar_temp_cap"], roundoff_measured=False)
+
+e_rg = ld("gas_reg.explain.json"); prg = probes(e_rg)
+rg_p, rg_v, rg_t, rg_u = prg["gas_pressure"], prg["gas_volume"], prg["gas_temp"], prg["gas_energy"]
+rg_pvt = [P * V / T for P, V, T in zip(rg_p, rg_v, rg_t)]
+rg_eos_rel = (max(rg_pvt) - min(rg_pvt)) / rg_pvt[0]
+rg_work = sum(-0.5 * (rg_p[i] + rg_p[i + 1]) * (rg_v[i + 1] - rg_v[i]) for i in range(len(rg_p) - 1))
+rg_du = rg_u[-1] - rg_u[0]
+assert rg_p[0] < rg_p[-1] <= 93000.0 and rg_v[-1] < rg_v[0] and rg_t[-1] > rg_t[0]
+assert rg_eos_rel < 1e-14 and abs(rg_du - rg_work) < 1e-4 and wres(e_rg) < 1e-11
+bv_rg = check_req_budgets(e_rg, ["regulator_pressure_cap"], roundoff_measured=False)
+
+e_zn = ld("zener_beam.explain.json"); pzn = probes(e_zn); czn = part_params(e_zn, "beam"); wlzn = e_zn["window_ledger"]["totals"]
+zn_c = czn["density"] * (0.098 * 0.010 * 0.001) * czn["specific_heat_capacity"]
+zn_dth = zn_c * (pzn["beam_temp"][-1] - pzn["beam_temp"][0])
+assert zn_dth > 0.0 and abs(zn_dth - wlzn["dissipated_j"]) < 1e-11
+assert min(pzn["beam_tip_pos"]) < 0.0 < max(pzn["beam_tip_pos"]) and wres(e_zn) < 1e-15
+bv_zn = check_req_budgets(e_zn, ["beam_temp_cap"])
+
+e_lk = ld("luikov.explain.json"); plk = probes(e_lk); wllk = e_lk["window_ledger"]["totals"]
+assert plk["outer_surface_temp"][0] == 300.0 and plk["outer_surface_temp"][-1] > 350.0
+assert all(b > a for a, b in zip(plk["outer_surface_temp"], plk["outer_surface_temp"][1:]))
+assert abs(wllk["dissipated_j"] - 8000.0) < 1e-6 and wres(e_lk) < 1e-9
+bv_lk = check_req_budgets(e_lk, ["heated_face_rise"], roundoff_measured=False)
+
+e_st = ld("stefan.explain.json"); pst = probes(e_st); wlst = e_st["window_ledger"]["totals"]
+st_face_err = max(abs(x - 283.15) for x in pst["outer_surface_temp"])
+assert st_face_err == 0.0 and abs(wlst["stored_change_j"]) > 1e4
+assert abs(wlst["boundary_energy_in_j"] - wlst["stored_change_j"]) < 1e-7 and wres(e_st) < 1e-7
+bv_st = check_req_budgets(e_st, ["outer_surface_cap"], roundoff_measured=False, disc_measured=False)
+
+e_thf = ld("turek_fsi.explain.json"); pthf = probes(e_thf); wlthf = e_thf["window_ledger"]["totals"]
+thf_peak = max(abs(x) for x in pthf["flag_tip_y"])
+assert thf_peak > 1e-5 and wlthf["dissipated_j"] > 0.0 and wres(e_thf) < 1e-14
+bv_thf = check_req_budgets(e_thf, ["flag_deflection_bound"], roundoff_measured=False, disc_measured=False)
+
+e_dpd = ld("double_pend.explain.json"); pdpd = probes(e_dpd); wldpd = e_dpd["window_ledger"]["totals"]
+assert wldpd["dissipated_j"] == 0.0 and abs(wldpd["stored_change_j"]) < 1e-10 and wres(e_dpd) < 1e-14
+assert max(abs(x) for x in pdpd["link_1_omega_y"]) > 1.0 and max(abs(x) for x in pdpd["link_2_omega_y"]) > 1.0
+bv_dpd = check_req_budgets(e_dpd, ["link_1_speed_bounded", "link_2_speed_bounded"])
+
+e_a7 = ld("arm_7dof.explain.json"); pa7 = probes(e_a7); wla7 = e_a7["window_ledger"]["totals"]
+a7_bal = abs(wla7["stored_change_j"] + wla7["dissipated_j"] + wla7["numerical_loss_j"])
+assert wla7["dissipated_j"] > 0.0 and pa7["wrist_vz"][-1] < 0.0 and a7_bal < 1e-13 and wres(e_a7) < 1e-14
+bv_a7 = check_req_budgets(e_a7, ["shoulder_speed_bounded", "elbow_speed_bounded"])
+
+e_fpe = ld("fuel_pin_fe.explain.json"); pfpe = probes(e_fpe)["pin_mean_temp"]; wlfpe = e_fpe["window_ledger"]["totals"]
+fpe_comp = e_fpe["lowering_receipt"]["body"]["components"][0]
+fpe_pm = part_params(e_fpe, "pin")
+assert fpe_comp["created_nodes"] == ["pin.conduction", "pin.reactor"]
+assert (fpe_pm["fe.radial_rings"], fpe_pm["fe.angular_sectors"], fpe_pm["fe.vertex_count"], fpe_pm["fe.tet_count"]) == (6.0, 24.0, 242.0, 648.0)
+fpe_peak = max(pfpe); fpe_rel_res = wres(e_fpe) / wlfpe["dissipated_j"]
+assert len(pfpe) == 81 and pfpe[0] == 650.0 and pfpe[0] < pfpe[-1] < fpe_peak < 1200.0 and fpe_rel_res < 1e-5
+bv_fpe = check_req_budgets(e_fpe, ["pin_mean_temp_domain"])
+
+# Every tracked gallery assembly and explain artifact is exercised with an eight-term verdict table (bead .11.8 Accept).
+tracked_fsim = {str(p) for p in pathlib.Path("examples/assemblies").glob("*.fsim")}
+covered_fsim = {p for p in inputs if p.endswith(".fsim")}
+assert tracked_fsim == covered_fsim, f"gallery mismatch: {sorted(tracked_fsim ^ covered_fsim)}"
 all_explains = sorted((pathlib.Path(art) / "explains").glob("*.explain.json"))
-assert len(all_explains) >= 35, f"expected >= 35 gallery explains, got {len(all_explains)}"
+assert len(all_explains) >= 47, f"expected >= 47 gallery explains, got {len(all_explains)}"
 for exp_p in all_explains:
   exp_j = json.loads(exp_p.read_text())
   qb_j = exp_j.get("qoi_budget")
@@ -966,6 +1117,41 @@ receipt = {
       "mesh_stiffness_nm_rad": gr_kt, "receipt_ratio": gr_gm["ratio"], "final_turn_ratio": gr_ratio_turn,
       "errors": {"angle_im_rad": gr_ea, "spin_im_rad_s": gr_ew, "momentum_invariant_nms": gr_emom,
                  "hamiltonian_j": gr_eh, "energy_residual_j": wres(e_gr)}},
+    "eddy_current_brake": {"run": ld("eddy_brake.run.json")["run"], "verdict": bv_eb,
+      "final_vel_m_s": peb["plate_vel"][-1], "final_temp_k": peb["plate_temp"][-1],
+      "errors": {"ke_to_thermal_j": abs(eb_dke - eb_dth), "ke_to_dissipated_j": abs(eb_dke - wleb["dissipated_j"]), "energy_residual_j": wres(e_eb)}},
+    "joule_heated_wire": {"run": ld("joule_wire.run.json")["run"], "verdict": bv_jw,
+      "final_temp_k": pjw["wire_temp"][-1],
+      "errors": {"thermal_to_dissipated_j": abs(jw_dth - wljw["dissipated_j"]), "initial_rate_rel": abs(jw_rate0 - jw_rate_ref) / jw_rate_ref, "energy_residual_j": wres(e_jw)}},
+    "sommerfeld_journal_bearing": {"run": ld("sommerfeld.run.json")["run"], "verdict": bv_sj,
+      "final_spin_rad_s": psj["shaft_spin"][-1], "final_temp_k": psj["housing_temp"][-1],
+      "errors": {"ke_to_thermal_j": abs(sj_dke - sj_dth), "ke_to_dissipated_j": abs(sj_dke - wlsj["dissipated_j"]), "energy_residual_j": wres(e_sj)}},
+    "steel316_heated_bar": {"run": ld("steel316.run.json")["run"], "verdict": bv_s3,
+      "final_temp_k": ps3["mean_temperature"][-1],
+      "errors": {"step_spread_k": max(s3_dts) - min(s3_dts), "thermal_to_input_j": abs(s3_dth - 20.0), "energy_residual_j": wres(e_s3)}},
+    "gas_pressure_regulator": {"run": ld("gas_reg.run.json")["run"], "verdict": bv_rg,
+      "final_pressure_pa": rg_p[-1], "final_temp_k": rg_t[-1],
+      "errors": {"ideal_gas_invariant_rel": rg_eos_rel, "first_law_du_work_j": abs(rg_du - rg_work), "energy_residual_j": wres(e_rg)}},
+    "zener_thermoelastic_beam": {"run": ld("zener_beam.run.json")["run"], "verdict": bv_zn,
+      "dissipated_j": wlzn["dissipated_j"],
+      "errors": {"thermal_to_dissipated_j": abs(zn_dth - wlzn["dissipated_j"]), "energy_residual_j": wres(e_zn)}},
+    "luikov_conjugate_plate": {"run": ld("luikov.run.json")["run"], "verdict": bv_lk,
+      "final_surface_temp_k": plk["outer_surface_temp"][-1],
+      "errors": {"dissipated_mismatch_j": abs(wllk["dissipated_j"] - 8000.0), "energy_residual_j": wres(e_lk)}},
+    "neumann_stefan_melting_front": {"run": ld("stefan.run.json")["run"], "verdict": bv_st,
+      "stored_change_j": wlst["stored_change_j"],
+      "errors": {"boundary_temp_err_k": st_face_err, "boundary_stored_mismatch_j": abs(wlst["boundary_energy_in_j"] - wlst["stored_change_j"]), "energy_residual_j": wres(e_st)}},
+    "turek_hron_fsi": {"run": ld("turek_fsi.run.json")["run"], "verdict": bv_thf,
+      "peak_flag_tip_y_m": thf_peak, "dissipated_j": wlthf["dissipated_j"],
+      "errors": {"energy_residual_j": wres(e_thf)}},
+    "double_pendulum": {"run": ld("double_pend.run.json")["run"], "verdict": bv_dpd,
+      "errors": {"stored_change_j": abs(wldpd["stored_change_j"]), "energy_residual_j": wres(e_dpd)}},
+    "articulated_arm_7dof": {"run": ld("arm_7dof.run.json")["run"], "verdict": bv_a7,
+      "dissipated_j": wla7["dissipated_j"],
+      "errors": {"ledger_sum_j": a7_bal, "energy_residual_j": wres(e_a7)}},
+    "fuel_pin_fe_centreline": {"run": ld("fuel_pin_fe.run.json")["run"], "verdict": bv_fpe,
+      "peak_temp_k": fpe_peak, "final_temp_k": pfpe[-1],
+      "errors": {"energy_residual_j": wres(e_fpe), "energy_residual_rel": fpe_rel_res}},
   },
   "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n", "pf_supercritical_re", "fp_ood_temp", "rb_low_re"]},
 }
