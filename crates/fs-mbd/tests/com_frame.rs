@@ -11,10 +11,12 @@ use fs_ga::{Mat3, Quat, Se3, So3, Twist, Vec3, Wrench};
 use fs_mbd::articulated::com_frame::{
     ComFrameError, ComFrameWorkspace, ContactWrenchLocal, ContactWrenchWorld,
     SimpleAwareLdltFactor, SimpleBodyConfig, SimpleBodyLevel, classify_simple_bodies,
-    com_contact_direction_row_into, com_crba_into, com_forward_dynamics_into, com_kinetic_energy,
+    com_apply_ft_into, com_apply_ft_local_into, com_contact_direction_row_into, com_crb_into,
+    com_crba_into, com_forward_dynamics_into, com_kinetic_energy,
+    com_point_jacobian_dot_local_into, com_point_jacobian_dot_world_into,
     com_point_jacobian_local_into, com_point_jacobian_world_into, com_pos_into, com_rne_into,
-    com_rne_post_constraint_into, com_subtree_momentum_into, com_vel_into, default_tree_sparsity,
-    shift_wrench_world,
+    com_rne_post_constraint_into, com_subtree_angmom_matrix_into, com_subtree_com_jacobian_into,
+    com_subtree_momentum_into, com_vel_into, default_tree_sparsity, shift_wrench_world,
 };
 use fs_mbd::articulated::tree_sparse::{TreeSparseFactor, TreeSparseMatrix, crba_into};
 use fs_mbd::articulated::{
@@ -1862,4 +1864,352 @@ fn perf_roofline_g1_plus_50_clutter_boxes_op_count_and_timing() {
         ops_on.arithmetic_intensity(),
         if com_us > 0.0 { body_us / com_us } else { 0.0 }
     );
+}
+
+/// Wave 6 I1–I4 WBC & Centroidal MPC oracle verification on a BFS-ordered
+/// branching mixed-joint tree (`Free` root -> `Ball` + `Prismatic` siblings ->
+/// `Revolute` + `Helical` children) + second independent tree, checked against
+/// central finite differences, per-body angular/linear momentum, RNEA wrenches,
+/// 0-ULP +1000 m translation invariance, prerequisite guards, and zero warm allocs.
+#[test]
+fn wbc_jac_dot_subtree_com_angmom_matrix_and_apply_ft_oracles() {
+    let diag = |ix: f64, iy: f64, iz: f64| Mat3 {
+        m: [ix, 0.0, 0.0, 0.0, iy, 0.0, 0.0, 0.0, iz],
+    };
+    // Deliberately BFS-ordered branching tree so subtree(1) = {1, 3, 4} is NOT contiguous
+    // (link 2 sits between link 1 and its children 3, 4), plus a second disjoint tree (link 5)!
+    let links = vec![
+        // 0: Free root (nq=7, nv=6)
+        Link::new(
+            "root_free",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            SpatialInertia::new(6.0, Vec3::new(0.05, -0.02, 0.03), diag(0.4, 0.5, 0.6))
+                .expect("i0"),
+        ),
+        // 1: Ball child of 0 (nq=4, nv=3)
+        Link::new(
+            "hip_ball",
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.25, 0.15, -0.1)).expect("p1"),
+            JointModel::ball(),
+            SpatialInertia::new(2.5, Vec3::new(0.0, 0.04, -0.12), diag(0.12, 0.15, 0.11))
+                .expect("i1"),
+        ),
+        // 2: Prismatic sibling of 1 under 0 (interleaves subtree(1)!) (nq=1, nv=1)
+        Link::new(
+            "arm_slide",
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(-0.2, 0.1, 0.15)).expect("p2"),
+            JointModel::prismatic(Vec3::new(0.0, 1.0, 0.0), None).expect("j2"),
+            SpatialInertia::new(1.8, Vec3::new(-0.05, 0.08, 0.02), diag(0.08, 0.09, 0.07))
+                .expect("i2"),
+        ),
+        // 3: Revolute child of 1 (nq=1, nv=1)
+        Link::new(
+            "knee_rev",
+            Some(1),
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, -0.35)).expect("p3"),
+            JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).expect("j3"),
+            SpatialInertia::new(1.4, Vec3::new(0.02, 0.0, -0.15), diag(0.06, 0.05, 0.04))
+                .expect("i3"),
+        ),
+        // 4: Helical child of 1 (nq=1, nv=1)
+        Link::new(
+            "screw_child",
+            Some(1),
+            Se3::from_parts(So3::identity(), Vec3::new(0.1, -0.05, -0.2)).expect("p4"),
+            JointModel::helical(Vec3::new(0.0, 0.0, 1.0), 0.08, None).expect("j4"),
+            SpatialInertia::new(0.9, Vec3::new(0.01, -0.02, -0.06), diag(0.03, 0.03, 0.025))
+                .expect("i4"),
+        ),
+        // 5: Disjoint second tree (Revolute root, nq=1, nv=1)
+        Link::new(
+            "other_tree",
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(2.0, -1.0, 0.5)).expect("p5"),
+            JointModel::revolute(Vec3::new(1.0, 0.0, 0.0), None).expect("j5"),
+            SpatialInertia::new(3.0, Vec3::new(0.0, 0.1, 0.0), diag(0.1, 0.1, 0.1)).expect("i5"),
+        ),
+    ];
+    let model = ArticulatedModel::new(links).expect("model");
+    let nq = model.qpos_count();
+    let nv = model.dof_count();
+    assert_eq!((nq, nv), (15, 13));
+
+    let q_root = unit_quat_raw(0.86, 0.25, -0.31, 0.32);
+    let q_ball = unit_quat_raw(0.91, -0.22, 0.28, -0.21);
+    let qpos = vec![
+        0.4, -0.3, 1.1, q_root[0], q_root[1], q_root[2], q_root[3], // 0: Free
+        q_ball[0], q_ball[1], q_ball[2], q_ball[3], // 1: Ball
+        0.18, // 2: Prismatic
+        -0.65, // 3: Revolute
+        0.42, // 4: Helical
+        0.55, // 5: Disjoint tree
+    ];
+    let qvel = vec![
+        0.7, -0.4, 0.3, 0.5, -0.8, 0.6, // 0: Free
+        -0.45, 0.75, -0.35, // 1: Ball
+        0.55, // 2: Prismatic
+        -1.1, // 3: Revolute
+        0.9, // 4: Helical
+        -0.7, // 5: Disjoint tree
+    ];
+
+    let base = BaseState::stationary(Se3::identity());
+    let mut ws = ComFrameWorkspace::new(&model);
+    let mut dummy_com = vec![[0.0; 3]; nv];
+    let mut dummy_ang = vec![[0.0; 3]; nv];
+    let mut dummy_lin = vec![[0.0; 3]; nv];
+    let mut dummy_qfrc = vec![0.0; nv];
+
+    // Prerequisite guards fire cleanly before com_pos_into / com_vel_into / com_crb_into.
+    assert!(matches!(
+        com_crb_into(&mut ws),
+        Err(ComFrameError::PrerequisiteNotComputed { required: "com_pos_into" })
+    ));
+    com_pos_into(&model, base, &qpos, &mut ws).expect("pos");
+    assert!(matches!(
+        com_subtree_com_jacobian_into(&ws, 0, &mut dummy_com),
+        Err(ComFrameError::PrerequisiteNotComputed { required: "com_crb_into" })
+    ));
+    assert!(matches!(
+        com_subtree_angmom_matrix_into(&ws, 0, &mut dummy_ang),
+        Err(ComFrameError::PrerequisiteNotComputed { required: "com_crb_into" })
+    ));
+    assert!(matches!(
+        com_point_jacobian_dot_local_into(&ws, 3, Vec3::new(0.0, 0.0, 0.0), &mut dummy_ang, &mut dummy_lin),
+        Err(ComFrameError::PrerequisiteNotComputed { required: "com_vel_into" })
+    ));
+
+    com_vel_into(&model, base, &qvel, &mut ws).expect("vel");
+    com_crb_into(&mut ws).expect("crb");
+    com_subtree_momentum_into(&mut ws).expect("momentum");
+
+    // Snapshot capacities to verify strictly zero warm heap allocations across all 5 primitives.
+    let snap_before = ws.allocation_snapshot();
+
+    // 1) Point Jacobian time derivative (J_dot) vs central FD along Lie trajectory q(±eps)
+    //    on knee (link 3: Free -> Ball -> Revolute) AND screw (link 4: Free -> Ball -> Helical)!
+    let eps = 1.0e-7;
+    let mut qp = vec![0.0; nq];
+    let mut qm = vec![0.0; nq];
+    integrate_pos_into(&model, &qpos, &qvel, eps, &mut qp).expect("qp");
+    integrate_pos_into(&model, &qpos, &qvel, -eps, &mut qm).expect("qm");
+    let mut ws_p = ComFrameWorkspace::new(&model);
+    let mut ws_m = ComFrameWorkspace::new(&model);
+    com_pos_into(&model, base, &qp, &mut ws_p).expect("pos+");
+    com_pos_into(&model, base, &qm, &mut ws_m).expect("pos-");
+
+    for (link_idx, p_local) in [
+        (2usize, Vec3::new(0.03, -0.06, 0.04)),
+        (3usize, Vec3::new(0.07, -0.05, -0.18)),
+        (4usize, Vec3::new(-0.04, 0.06, -0.11)),
+    ] {
+        let p_world = ws.xpos()[link_idx] + ws.world_rot()[link_idx].apply(p_local);
+        let mut jd_ang_l = vec![[0.0; 3]; nv];
+        let mut jd_lin_l = vec![[0.0; 3]; nv];
+        let mut jd_ang_w = vec![[0.0; 3]; nv];
+        let mut jd_lin_w = vec![[0.0; 3]; nv];
+        let n_l = com_point_jacobian_dot_local_into(&ws, link_idx, p_local, &mut jd_ang_l, &mut jd_lin_l)
+            .expect("jdot local");
+        let n_w = com_point_jacobian_dot_world_into(&ws, link_idx, p_world, &mut jd_ang_w, &mut jd_lin_w)
+            .expect("jdot world");
+        assert_eq!(n_l, n_w);
+        for d in 0..nv {
+            assert!(max_abs_diff(&jd_ang_l[d], &jd_ang_w[d]) <= 1.0e-13);
+            assert!(max_abs_diff(&jd_lin_l[d], &jd_lin_w[d]) <= 1.0e-13);
+        }
+
+        let mut jp_ang = vec![[0.0; 3]; nv];
+        let mut jp_lin = vec![[0.0; 3]; nv];
+        let mut jm_ang = vec![[0.0; 3]; nv];
+        let mut jm_lin = vec![[0.0; 3]; nv];
+        com_point_jacobian_local_into(&ws_p, link_idx, p_local, &mut jp_ang, &mut jp_lin).expect("jp");
+        com_point_jacobian_local_into(&ws_m, link_idx, p_local, &mut jm_ang, &mut jm_lin).expect("jm");
+        for d in 0..nv {
+            let fd_ang = [
+                (jp_ang[d][0] - jm_ang[d][0]) / (2.0 * eps),
+                (jp_ang[d][1] - jm_ang[d][1]) / (2.0 * eps),
+                (jp_ang[d][2] - jm_ang[d][2]) / (2.0 * eps),
+            ];
+            let fd_lin = [
+                (jp_lin[d][0] - jm_lin[d][0]) / (2.0 * eps),
+                (jp_lin[d][1] - jm_lin[d][1]) / (2.0 * eps),
+                (jp_lin[d][2] - jm_lin[d][2]) / (2.0 * eps),
+            ];
+            assert!(
+                max_abs_diff(&jd_ang_l[d], &fd_ang) <= 1.0e-7,
+                "link {link_idx} dof {d} J_ang_dot mismatch: got {:?} vs fd {:?}",
+                jd_ang_l[d],
+                fd_ang
+            );
+            assert!(
+                max_abs_diff(&jd_lin_l[d], &fd_lin) <= 1.0e-7,
+                "link {link_idx} dof {d} J_lin_dot mismatch: got {:?} vs fd {:?}",
+                jd_lin_l[d],
+                fd_lin
+            );
+        }
+    }
+
+    // 2) Subtree CoM Jacobian (J_com) and O(nv) Centroidal Angular Momentum Matrix (H_G)
+    //    verified for root (link 0), non-contiguous BFS interior subtree (link 1 = {1,3,4}),
+    //    leaf (link 3), and disjoint tree (link 5)!
+    let mut art_ws = ArticulatedWorkspace::new(&model);
+    let fk = forward_kinematics_into(&model, base, &qpos, &qvel, &mut art_ws).expect("fk");
+
+    let subtrees: &[(usize, &[usize])] = &[
+        (0, &[0, 1, 2, 3, 4]),
+        (1, &[1, 3, 4]),
+        (3, &[3]),
+        (5, &[5]),
+    ];
+    for &(sub_root, members) in subtrees {
+        com_subtree_com_jacobian_into(&ws, sub_root, &mut dummy_com).expect("jcom");
+        com_subtree_angmom_matrix_into(&ws, sub_root, &mut dummy_ang).expect("angmom");
+
+        // (a) J_com * qvel == subtree_momentum[sub_root].lin / subtree_mass[sub_root]
+        let mut v_com_jac = [0.0; 3];
+        let mut l_hg = [0.0; 3];
+        for d in 0..nv {
+            for c in 0..3 {
+                v_com_jac[c] += dummy_com[d][c] * qvel[d];
+                l_hg[c] += dummy_ang[d][c] * qvel[d];
+            }
+        }
+        let m_sub = ws.subtree_mass()[sub_root];
+        let p_ref = &ws.subtree_momentum()[sub_root][3..6];
+        let v_com_ref = [p_ref[0] / m_sub, p_ref[1] / m_sub, p_ref[2] / m_sub];
+        assert!(
+            max_abs_diff(&v_com_jac, &v_com_ref) <= 1.0e-13,
+            "subtree {sub_root} J_com*v mismatch: {:?} vs {:?}",
+            v_com_jac,
+            v_com_ref
+        );
+
+        // (b) J_com * qvel matches central FD of subtree_com[sub_root](q(±eps))!
+        let c_p = ws_p.subtree_com()[sub_root];
+        let c_m = ws_m.subtree_com()[sub_root];
+        let v_com_fd = [
+            (c_p.x - c_m.x) / (2.0 * eps),
+            (c_p.y - c_m.y) / (2.0 * eps),
+            (c_p.z - c_m.z) / (2.0 * eps),
+        ];
+        assert!(
+            max_abs_diff(&v_com_jac, &v_com_fd) <= 1.0e-7,
+            "subtree {sub_root} J_com*v FD mismatch: {:?} vs {:?}",
+            v_com_jac,
+            v_com_fd
+        );
+
+        // (c) H_G * qvel matches independent per-body sum of (I_b w_b + (r_b - c_sub) × m_b v_b)!
+        let c_sub = ws.subtree_com()[sub_root];
+        let mut l_direct = Vec3::new(0.0, 0.0, 0.0);
+        for &b in members {
+            let link = &model.links()[b];
+            let inert = link.inertia();
+            let rot = fk.world_from_link[b].rotation().matrix();
+            let tw = fk.body_twist[b];
+            let w_b = tw.angular;
+            let v_com_b = tw.linear + w_b.cross(inert.center_of_mass());
+            let v_com_w = rot.apply(v_com_b);
+            let i_w_b = inert.inertia_com().apply(w_b);
+            let l_spin_w = rot.apply(i_w_b);
+            let r_b = fk.world_from_link[b]
+                .transform_point(inert.center_of_mass())
+                .expect("com_w");
+            let dr = Vec3::new(r_b.x - c_sub.x, r_b.y - c_sub.y, r_b.z - c_sub.z);
+            l_direct = l_direct + l_spin_w + dr.cross(v_com_w.scale(inert.mass()));
+        }
+        let l_direct_arr = [l_direct.x, l_direct.y, l_direct.z];
+        assert!(
+            max_abs_diff(&l_hg, &l_direct_arr) <= 1.0e-12,
+            "subtree {sub_root} H_G*v mismatch: got {:?} vs direct {:?}",
+            l_hg,
+            l_direct_arr
+        );
+        // Columns belonging to the disjoint tree (dof 12) must be identically zero for subtrees 0/1/3!
+        if sub_root != 5 {
+            assert_eq!(dummy_com[12], [0.0; 3]);
+            assert_eq!(dummy_ang[12], [0.0; 3]);
+        } else {
+            for d in 0..12 {
+                assert_eq!(dummy_com[d], [0.0; 3]);
+                assert_eq!(dummy_ang[d], [0.0; 3]);
+            }
+        }
+    }
+
+    // 3) com_apply_ft_into / com_apply_ft_local_into match J_p^T * [torque; force]
+    //    AND accumulate (+=) cleanly over multiple forces without clearing prior values!
+    let p_local = Vec3::new(0.05, -0.07, -0.14);
+    let p_world = ws.xpos()[3] + ws.world_rot()[3].apply(p_local);
+    let f_world = Vec3::new(12.0, -7.5, 19.0);
+    let t_world = Vec3::new(-1.3, 2.4, -0.8);
+    let mut j_ang = vec![[0.0; 3]; nv];
+    let mut j_lin = vec![[0.0; 3]; nv];
+    com_point_jacobian_world_into(&ws, 3, p_world, &mut j_ang, &mut j_lin).expect("jac");
+    let mut qfrc_ref = vec![0.5; nv];
+    for d in 0..nv {
+        qfrc_ref[d] += j_lin[d][0] * f_world.x
+            + j_lin[d][1] * f_world.y
+            + j_lin[d][2] * f_world.z
+            + j_ang[d][0] * t_world.x
+            + j_ang[d][1] * t_world.y
+            + j_ang[d][2] * t_world.z;
+    }
+    dummy_qfrc.fill(0.5);
+    let touched_w = com_apply_ft_into(&ws, 3, f_world, t_world, p_world, &mut dummy_qfrc)
+        .expect("apply_ft world");
+    assert_eq!(touched_w, 10); // Free(6) + Ball(3) + Rev(1) = 10 ancestor DoFs
+    assert!(max_abs_diff(&dummy_qfrc, &qfrc_ref) <= 1.0e-13);
+
+    let mut qfrc_local = vec![0.5; nv];
+    let touched_l = com_apply_ft_local_into(&ws, 3, f_world, t_world, p_local, &mut qfrc_local)
+        .expect("apply_ft local");
+    assert_eq!(touched_l, 10);
+    assert!(max_abs_diff(&qfrc_local, &qfrc_ref) <= 1.0e-13);
+
+    // 4) 0-ULP translation invariance at +1000 m world shift for local J_dot, J_com, H_G, and apply_ft_local!
+    let mut qpos_far = qpos.clone();
+    qpos_far[0] += 1000.0;
+    qpos_far[1] -= 2500.0;
+    qpos_far[2] += 500.0;
+    let mut ws_far = ComFrameWorkspace::new(&model);
+    com_pos_into(&model, base, &qpos_far, &mut ws_far).expect("pos far");
+    com_vel_into(&model, base, &qvel, &mut ws_far).expect("vel far");
+    com_crb_into(&mut ws_far).expect("crb far");
+
+    let mut jd_ang_near = vec![[0.0; 3]; nv];
+    let mut jd_lin_near = vec![[0.0; 3]; nv];
+    let mut jd_ang_far = vec![[0.0; 3]; nv];
+    let mut jd_lin_far = vec![[0.0; 3]; nv];
+    com_point_jacobian_dot_local_into(&ws, 3, p_local, &mut jd_ang_near, &mut jd_lin_near)
+        .expect("near jdot");
+    com_point_jacobian_dot_local_into(&ws_far, 3, p_local, &mut jd_ang_far, &mut jd_lin_far)
+        .expect("far jdot");
+    assert_eq!(jd_ang_near, jd_ang_far, "0-ULP J_ang_dot translation invariance");
+    assert_eq!(jd_lin_near, jd_lin_far, "0-ULP J_lin_dot translation invariance");
+
+    let mut jcom_near = vec![[0.0; 3]; nv];
+    let mut jcom_far = vec![[0.0; 3]; nv];
+    let mut hg_near = vec![[0.0; 3]; nv];
+    let mut hg_far = vec![[0.0; 3]; nv];
+    com_subtree_com_jacobian_into(&ws, 1, &mut jcom_near).expect("jcom near");
+    com_subtree_com_jacobian_into(&ws_far, 1, &mut jcom_far).expect("jcom far");
+    com_subtree_angmom_matrix_into(&ws, 1, &mut hg_near).expect("hg near");
+    com_subtree_angmom_matrix_into(&ws_far, 1, &mut hg_far).expect("hg far");
+    assert_eq!(jcom_near, jcom_far, "0-ULP J_com translation invariance");
+    assert_eq!(hg_near, hg_far, "0-ULP H_G translation invariance");
+
+    let mut qfrc_near = vec![0.0; nv];
+    let mut qfrc_far = vec![0.0; nv];
+    com_apply_ft_local_into(&ws, 3, f_world, t_world, p_local, &mut qfrc_near).expect("ft near");
+    com_apply_ft_local_into(&ws_far, 3, f_world, t_world, p_local, &mut qfrc_far).expect("ft far");
+    assert_eq!(qfrc_near, qfrc_far, "0-ULP apply_ft_local translation invariance");
+
+    // 5) Zero warm workspace reallocations across all 5 primitives.
+    assert_eq!(ws.allocation_snapshot(), snap_before);
 }

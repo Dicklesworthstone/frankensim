@@ -749,6 +749,7 @@ pub struct ComFrameWorkspace {
     ntree: usize,
     pos_valid: bool,
     vel_valid: bool,
+    crb_valid: bool,
     // Static compiled topology maps (zero per-step branching/allocation).
     link_parent: Vec<Option<usize>>,
     link_root: Vec<usize>,
@@ -758,6 +759,7 @@ pub struct ComFrameWorkspace {
     dof_link: Vec<usize>,
     dof_parent: Vec<Option<usize>>,
     dof_armature: Vec<f64>,
+    dof_is_quat: Vec<bool>,
     classification: SimpleBodyClassification,
     // Per-tree world origins (kept strictly outside relative lever-arm arithmetic).
     tree_origin: Vec<Vec3>,
@@ -835,6 +837,7 @@ impl ComFrameWorkspace {
         let mut dof_link = vec![0usize; nv];
         let mut dof_parent = vec![None; nv];
         let mut dof_armature = vec![0.0; nv];
+        let mut dof_is_quat = vec![false; nv];
 
         for (i, link) in model.links().iter().enumerate() {
             let parent = link.parent();
@@ -845,12 +848,15 @@ impl ComFrameWorkspace {
 
             let mut dp = parent.and_then(|p| link_last_dof[p]);
             let dnum = link.joint().dof_count();
+            let kind = link.joint().kind();
             if let Some(va) = model.dof_index(i) {
                 let arm = link.joint().effective_armature();
                 for k in 0..dnum {
                     dof_link[va + k] = i;
                     dof_parent[va + k] = dp;
                     dof_armature[va + k] = arm;
+                    dof_is_quat[va + k] =
+                        kind == JointKind::Ball || (kind == JointKind::Free && k >= 3);
                     dp = Some(va + k);
                 }
             }
@@ -870,6 +876,7 @@ impl ComFrameWorkspace {
             ntree,
             pos_valid: false,
             vel_valid: false,
+            crb_valid: false,
             link_parent,
             link_root,
             link_tree,
@@ -878,6 +885,7 @@ impl ComFrameWorkspace {
             dof_link,
             dof_parent,
             dof_armature,
+            dof_is_quat,
             classification,
             tree_origin: vec![z3; ntree],
             root_offset_in_base_world: vec![z3; ntree],
@@ -1070,6 +1078,7 @@ impl ComFrameWorkspace {
         mix_vec(&mut h, &mut bytes, &self.dof_link);
         mix_vec(&mut h, &mut bytes, &self.dof_parent);
         mix_vec(&mut h, &mut bytes, &self.dof_armature);
+        mix_vec(&mut h, &mut bytes, &self.dof_is_quat);
         mix_vec(&mut h, &mut bytes, &self.classification.body_simple);
         mix_vec(&mut h, &mut bytes, &self.classification.dof_simplenum);
         mix_vec(&mut h, &mut bytes, &self.classification.dof_m0);
@@ -1139,6 +1148,7 @@ pub fn com_pos_into(
     ws.check_model(model)?;
     ws.pos_valid = false;
     ws.vel_valid = false;
+    ws.crb_valid = false;
     check_len_finite("com_pos.qpos", qpos, ws.nq)?;
 
     let r_base = base.world_from_base.rotation().matrix();
@@ -1414,6 +1424,35 @@ pub fn com_vel_into(
     Ok(())
 }
 
+/// Accumulate composite rigid-body inertias `ws.crb[i]` in the shared
+/// `subtree_com[root]` frame via pure 10-scalar backward additions without
+/// assembling the mass matrix. Zero warm allocations.
+///
+/// Required prior to [`com_subtree_com_jacobian_into`] and
+/// [`com_subtree_angmom_matrix_into`] unless [`com_crba_into`] has already run
+/// for the current configuration.
+///
+/// # Errors
+/// Refuses calls before [`com_pos_into`].
+pub fn com_crb_into(ws: &mut ComFrameWorkspace) -> Result<(), ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    for i in 0..ws.nlink {
+        ws.crb[i] = ws.cinert[i];
+    }
+    for i in (0..ws.nlink).rev() {
+        if let Some(p) = ws.link_parent[i] {
+            let child = ws.crb[i];
+            add_inert_in_place(&mut ws.crb[p], &child);
+        }
+    }
+    ws.crb_valid = true;
+    Ok(())
+}
+
 /// Composite rigid-body inertia assembly in the shared `subtree_com[root]` frame
 /// with the `O(1)` `body_simple` / `dof_simplenum` diagonal copy fast path
 /// (MuJoCo `mj_crb`). Writes directly into a standard [`TreeSparseMatrix`] compatible
@@ -1455,6 +1494,7 @@ pub fn com_crba_into(
             ops.plucker_transforms_eliminated += 1;
         }
     }
+    ws.crb_valid = true;
 
     let row_adr = pattern.row_adr();
     let row_nnz = pattern.row_nnz();
@@ -2067,6 +2107,393 @@ fn fill_point_jacobian_lever(
         let v_pt = u + w.cross(lever);
         jac_ang_out[d] = [w.x, w.y, w.z];
         jac_lin_out[d] = [v_pt.x, v_pt.y, v_pt.z];
+        touched += 1;
+        cur = ws.dof_parent[d];
+    }
+    Ok(touched)
+}
+
+/// Assemble the exact time derivative `dJ/dt` (`jac_ang_dot_out`, `jac_lin_dot_out`,
+/// length `nv`) of the point Jacobian for a point `point_in_link` rigidly attached to
+/// `link_index` (MuJoCo `mj_jacDot`, 0-ULP invariant at arbitrary world translation).
+///
+/// Recomputes `cdof_dot = cross_motion(cvel[dof_link], cdof)` on `Ball` and `Free`
+/// rotational DoFs so every individual column matches `dJ[:, d]/dt` for operational-space
+/// WBC (`x_ddot = J * qacc + J_dot * qvel`). Zero heap allocations.
+///
+/// # Errors
+/// Refuses calls before [`com_vel_into`], invalid link index, non-finite inputs, or
+/// mismatched output slice lengths.
+pub fn com_point_jacobian_dot_local_into(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    point_in_link: Vec3,
+    jac_ang_dot_out: &mut [[f64; 3]],
+    jac_lin_dot_out: &mut [[f64; 3]],
+) -> Result<usize, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if !ws.vel_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_vel_into",
+        });
+    }
+    if link_index >= ws.nlink {
+        return Err(ComFrameError::IndexOutOfRange {
+            field: "point_jac_dot.link_index",
+            index: link_index,
+            limit: ws.nlink,
+        });
+    }
+    check_vec3_finite("point_jac_dot.point_in_link", point_in_link)?;
+    let root = ws.link_root[link_index];
+    let rel_pt = ws.rel_pos[link_index] + ws.world_rot[link_index].apply(point_in_link);
+    let lever = sub_vec3(rel_pt, ws.rel_subtree_com[root]);
+    fill_point_jacobian_dot_lever(ws, link_index, lever, jac_ang_dot_out, jac_lin_dot_out)
+}
+
+/// Assemble the exact time derivative `dJ/dt` (`jac_ang_dot_out`, `jac_lin_dot_out`,
+/// length `nv`) of the point Jacobian for a world-space point `point_world` rigidly
+/// attached to `link_index` (MuJoCo `mj_jacDot`). Zero heap allocations.
+///
+/// # Errors
+/// Refuses calls before [`com_vel_into`], invalid link index, non-finite inputs, or
+/// mismatched output slice lengths.
+pub fn com_point_jacobian_dot_world_into(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    point_world: Vec3,
+    jac_ang_dot_out: &mut [[f64; 3]],
+    jac_lin_dot_out: &mut [[f64; 3]],
+) -> Result<usize, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if !ws.vel_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_vel_into",
+        });
+    }
+    if link_index >= ws.nlink {
+        return Err(ComFrameError::IndexOutOfRange {
+            field: "point_jac_dot.link_index",
+            index: link_index,
+            limit: ws.nlink,
+        });
+    }
+    check_vec3_finite("point_jac_dot.point_world", point_world)?;
+    let tree = ws.link_tree[link_index];
+    let root = ws.link_root[link_index];
+    let rel_pt = sub_vec3(point_world, ws.tree_origin[tree]);
+    let lever = sub_vec3(rel_pt, ws.rel_subtree_com[root]);
+    fill_point_jacobian_dot_lever(ws, link_index, lever, jac_ang_dot_out, jac_lin_dot_out)
+}
+
+fn fill_point_jacobian_dot_lever(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    lever: Vec3,
+    jac_ang_dot_out: &mut [[f64; 3]],
+    jac_lin_dot_out: &mut [[f64; 3]],
+) -> Result<usize, ComFrameError> {
+    if jac_ang_dot_out.len() != ws.nv {
+        return Err(ComFrameError::LengthMismatch {
+            field: "point_jac_dot.jac_ang_dot_out",
+            expected: ws.nv,
+            actual: jac_ang_dot_out.len(),
+        });
+    }
+    if jac_lin_dot_out.len() != ws.nv {
+        return Err(ComFrameError::LengthMismatch {
+            field: "point_jac_dot.jac_lin_dot_out",
+            expected: ws.nv,
+            actual: jac_lin_dot_out.len(),
+        });
+    }
+    jac_ang_dot_out.fill([0.0; 3]);
+    jac_lin_dot_out.fill([0.0; 3]);
+
+    let cv_body = ws.cvel[link_index];
+    let w_body = Vec3::new(cv_body[0], cv_body[1], cv_body[2]);
+    let v_com_body = Vec3::new(cv_body[3], cv_body[4], cv_body[5]);
+    let pvel_lin = v_com_body + w_body.cross(lever);
+
+    let mut touched = 0usize;
+    let mut cur = ws.link_last_dof[link_index];
+    while let Some(d) = cur {
+        let axis = ws.cdof[d];
+        let axis_dot = if ws.dof_is_quat[d] {
+            cross_motion(&ws.cvel[ws.dof_link[d]], &axis)
+        } else {
+            ws.cdof_dot[d]
+        };
+        let w = Vec3::new(axis[0], axis[1], axis[2]);
+        let w_dot = Vec3::new(axis_dot[0], axis_dot[1], axis_dot[2]);
+        let u_dot = Vec3::new(axis_dot[3], axis_dot[4], axis_dot[5]);
+        let v_dot = u_dot + w_dot.cross(lever) + w.cross(pvel_lin);
+        jac_ang_dot_out[d] = [w_dot.x, w_dot.y, w_dot.z];
+        jac_lin_dot_out[d] = [v_dot.x, v_dot.y, v_dot.z];
+        touched += 1;
+        cur = ws.dof_parent[d];
+    }
+    Ok(touched)
+}
+
+#[inline]
+fn link_is_in_subtree(ws: &ComFrameWorkspace, mut link: usize, subtree_root: usize) -> bool {
+    loop {
+        if link == subtree_root {
+            return true;
+        }
+        if link < subtree_root {
+            return false;
+        }
+        let Some(p) = ws.link_parent[link] else {
+            return false;
+        };
+        link = p;
+    }
+}
+
+/// Assemble the `3 × nv` world-frame subtree center-of-mass Jacobian `J_com`
+/// (`v_com[link_index] = J_com * qvel`, MuJoCo `mj_jacSubtreeCom`) in `O(nv)` using
+/// precomputed composite rigid-body inertias `ws.crb` and `ws.cdof`.
+///
+/// Works for any valid topological link ordering (DFS or BFS) and multi-tree models,
+/// with 0-ULP translation invariance and zero heap allocations. Returns the number of
+/// influencing DoF columns filled.
+///
+/// # Errors
+/// Refuses calls before [`com_pos_into`] and [`com_crb_into`]/[`com_crba_into`],
+/// invalid `link_index`, or mismatched output length.
+pub fn com_subtree_com_jacobian_into(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    jac_com_out: &mut [[f64; 3]],
+) -> Result<usize, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if !ws.crb_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_crb_into",
+        });
+    }
+    if link_index >= ws.nlink {
+        return Err(ComFrameError::IndexOutOfRange {
+            field: "subtree_com_jac.link_index",
+            index: link_index,
+            limit: ws.nlink,
+        });
+    }
+    if jac_com_out.len() != ws.nv {
+        return Err(ComFrameError::LengthMismatch {
+            field: "subtree_com_jac.jac_com_out",
+            expected: ws.nv,
+            actual: jac_com_out.len(),
+        });
+    }
+    jac_com_out.fill([0.0; 3]);
+    let mass = ws.link_subtree_mass[link_index];
+    if mass <= MIN_SUBTREE_MASS {
+        return Ok(0);
+    }
+    let inv_mass = 1.0 / mass;
+    let mut touched = 0usize;
+
+    let crb_sub = ws.crb[link_index];
+    let mut cur = ws.link_parent[link_index].and_then(|p| ws.link_last_dof[p]);
+    while let Some(d) = cur {
+        let mom = mul_inert_vec(&crb_sub, &ws.cdof[d]);
+        jac_com_out[d] = [mom[3] * inv_mass, mom[4] * inv_mass, mom[5] * inv_mass];
+        touched += 1;
+        cur = ws.dof_parent[d];
+    }
+    for d in 0..ws.nv {
+        let b = ws.dof_link[d];
+        if b >= link_index && link_is_in_subtree(ws, b, link_index) {
+            let mom = mul_inert_vec(&ws.crb[b], &ws.cdof[d]);
+            jac_com_out[d] = [mom[3] * inv_mass, mom[4] * inv_mass, mom[5] * inv_mass];
+            touched += 1;
+        }
+    }
+    Ok(touched)
+}
+
+/// Assemble the `3 × nv` centroidal angular momentum matrix `H_G` about
+/// `subtree_com[link_index]` (`L_subtree = H_G * qvel`, upgrading MuJoCo's `O(n²)`
+/// `mj_angmomMat` to `O(nv)`) using composite rigid-body inertias `ws.crb` and
+/// root-relative CoM shift `rel_subtree_com[link_index] - rel_subtree_com[root]`.
+///
+/// Works for any valid topological link ordering (DFS or BFS) and multi-tree models,
+/// with 0-ULP translation invariance and zero heap allocations. Returns the number of
+/// influencing DoF columns filled.
+///
+/// # Errors
+/// Refuses calls before [`com_pos_into`] and [`com_crb_into`]/[`com_crba_into`],
+/// invalid `link_index`, or mismatched output length.
+pub fn com_subtree_angmom_matrix_into(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    angmom_out: &mut [[f64; 3]],
+) -> Result<usize, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if !ws.crb_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_crb_into",
+        });
+    }
+    if link_index >= ws.nlink {
+        return Err(ComFrameError::IndexOutOfRange {
+            field: "subtree_angmom.link_index",
+            index: link_index,
+            limit: ws.nlink,
+        });
+    }
+    if angmom_out.len() != ws.nv {
+        return Err(ComFrameError::LengthMismatch {
+            field: "subtree_angmom.angmom_out",
+            expected: ws.nv,
+            actual: angmom_out.len(),
+        });
+    }
+    angmom_out.fill([0.0; 3]);
+    let root = ws.link_root[link_index];
+    let shift = sub_vec3(ws.rel_subtree_com[link_index], ws.rel_subtree_com[root]);
+    let mut touched = 0usize;
+
+    let crb_sub = ws.crb[link_index];
+    let mut cur = ws.link_parent[link_index].and_then(|p| ws.link_last_dof[p]);
+    while let Some(d) = cur {
+        let mom = mul_inert_vec(&crb_sub, &ws.cdof[d]);
+        let l_root = Vec3::new(mom[0], mom[1], mom[2]);
+        let p_lin = Vec3::new(mom[3], mom[4], mom[5]);
+        let l_sub = sub_vec3(l_root, shift.cross(p_lin));
+        angmom_out[d] = [l_sub.x, l_sub.y, l_sub.z];
+        touched += 1;
+        cur = ws.dof_parent[d];
+    }
+    for d in 0..ws.nv {
+        let b = ws.dof_link[d];
+        if b >= link_index && link_is_in_subtree(ws, b, link_index) {
+            let mom = mul_inert_vec(&ws.crb[b], &ws.cdof[d]);
+            let l_root = Vec3::new(mom[0], mom[1], mom[2]);
+            let p_lin = Vec3::new(mom[3], mom[4], mom[5]);
+            let l_sub = sub_vec3(l_root, shift.cross(p_lin));
+            angmom_out[d] = [l_sub.x, l_sub.y, l_sub.z];
+            touched += 1;
+        }
+    }
+    Ok(touched)
+}
+
+/// Accumulate generalized forces `qfrc_target += J_pᵀ [torque_world; force_world]`
+/// for a world-frame force and torque applied at `point_world` on `link_index` in
+/// `O(depth)` without materializing a Jacobian (MuJoCo `mj_applyFT`).
+///
+/// Strictly adds into `qfrc_target` (does not clear prior entries) so callers can
+/// superimpose multiple contact or interaction wrenches. Zero heap allocations.
+///
+/// # Errors
+/// Refuses calls before [`com_pos_into`], invalid `link_index`, non-finite inputs,
+/// or mismatched `qfrc_target` length.
+pub fn com_apply_ft_into(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    force_world: Vec3,
+    torque_world: Vec3,
+    point_world: Vec3,
+    qfrc_target: &mut [f64],
+) -> Result<usize, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if link_index >= ws.nlink {
+        return Err(ComFrameError::IndexOutOfRange {
+            field: "apply_ft.link_index",
+            index: link_index,
+            limit: ws.nlink,
+        });
+    }
+    check_vec3_finite("apply_ft.force_world", force_world)?;
+    check_vec3_finite("apply_ft.torque_world", torque_world)?;
+    check_vec3_finite("apply_ft.point_world", point_world)?;
+    let tree = ws.link_tree[link_index];
+    let root = ws.link_root[link_index];
+    let rel_pt = sub_vec3(point_world, ws.tree_origin[tree]);
+    let lever = sub_vec3(rel_pt, ws.rel_subtree_com[root]);
+    accumulate_ft_lever(ws, link_index, force_world, torque_world, lever, qfrc_target)
+}
+
+/// Accumulate generalized forces `qfrc_target += J_pᵀ [torque_world; force_world]`
+/// for a world-frame force and torque applied at link-local `point_in_link` on
+/// `link_index` (0-ULP translation invariant at arbitrary world offsets).
+///
+/// # Errors
+/// Refuses calls before [`com_pos_into`], invalid `link_index`, non-finite inputs,
+/// or mismatched `qfrc_target` length.
+pub fn com_apply_ft_local_into(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    force_world: Vec3,
+    torque_world: Vec3,
+    point_in_link: Vec3,
+    qfrc_target: &mut [f64],
+) -> Result<usize, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if link_index >= ws.nlink {
+        return Err(ComFrameError::IndexOutOfRange {
+            field: "apply_ft.link_index",
+            index: link_index,
+            limit: ws.nlink,
+        });
+    }
+    check_vec3_finite("apply_ft.force_world", force_world)?;
+    check_vec3_finite("apply_ft.torque_world", torque_world)?;
+    check_vec3_finite("apply_ft.point_in_link", point_in_link)?;
+    let root = ws.link_root[link_index];
+    let rel_pt = ws.rel_pos[link_index] + ws.world_rot[link_index].apply(point_in_link);
+    let lever = sub_vec3(rel_pt, ws.rel_subtree_com[root]);
+    accumulate_ft_lever(ws, link_index, force_world, torque_world, lever, qfrc_target)
+}
+
+fn accumulate_ft_lever(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    force_world: Vec3,
+    torque_world: Vec3,
+    lever: Vec3,
+    qfrc_target: &mut [f64],
+) -> Result<usize, ComFrameError> {
+    if qfrc_target.len() != ws.nv {
+        return Err(ComFrameError::LengthMismatch {
+            field: "apply_ft.qfrc_target",
+            expected: ws.nv,
+            actual: qfrc_target.len(),
+        });
+    }
+    let wrench = shift_wrench_world(torque_world, force_world, lever);
+    let mut touched = 0usize;
+    let mut cur = ws.link_last_dof[link_index];
+    while let Some(d) = cur {
+        qfrc_target[d] += dot6(&wrench, &ws.cdof[d]);
         touched += 1;
         cur = ws.dof_parent[d];
     }
