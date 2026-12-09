@@ -115,7 +115,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 
 | Slot key | Card family | Lowered Component(s) |
 | --- | --- | --- |
-| `gear_mesh:involute-gear-mesh` | `involute-gear-mesh` | `fs_system::elements::Spring` |
+| `gear_mesh:involute-gear-mesh` | `involute-gear-mesh` | `fs_system::elements::Spring`, `fs_mbd::component::mechanisms::CompliantGearMesh`, `fs_mbd::component::mechanisms::BacklashMesh` |
 
 ### Registered Multi-Part Owner Groups (`group:<name>`)
 
@@ -236,8 +236,9 @@ internal joint action with the corresponding parent reaction.
 
 Fields:
 - `:driver "<part>"`, `:driven "<part>"` — two `rigid-body` parts with `(gear :teeth ... :module ...)` geometry
-- `:pressure-angle <rad>`, `:center-distance <m>`, optional `:backlash <m>`
-- `:card "<interface-card>"` (family `involute-gear-mesh` resolved from `--interfaces <pack.fsintpk>`)
+- `:pressure-angle <rad>`, `:center-distance <m>`, optional `:backlash <m>` (total circumferential clearance on the external operating pitch circle `r_w1 = center_distance * z_driver / (z_driver + z_driven)`, centered at zero twist with `half_gap_rad = backlash / (2 * r_w1)`)
+- `:card "<interface-card>"` (family `involute-gear-mesh` resolved from `--interfaces <pack.fsintpk>`; required driver-referred `mesh_stiffness` [N*m/rad], optional driver-referred `mesh_damping` [N*m*s/rad])
+- Under `mbd-slices`/`slices`, positive `:backlash` lowers to `fs_mbd::component::mechanisms::BacklashMesh` (symmetric flanks, compression-only flank damping) and zero-backlash positive `mesh_damping` lowers to `fs_mbd::component::mechanisms::CompliantGearMesh`, routing heat to thermal gear bodies (50/50 split when both carry `thermal`) or ambient. Zero-backlash undamped meshes lower to `fs_system::elements::Spring`. Builds without `mbd-slices` refuse positive `:backlash` or `mesh_damping` explicitly.
 
 Minimal example (`crates/fs-fsim/src/codec.rs`, `crates/fs-system/tests/lowering_registry.rs`):
 ```lisp

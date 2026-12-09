@@ -740,13 +740,33 @@ energy closure (`tests/dry_friction_slice.rs` under `slices`,
 fs-cli lowers every
 assembly through the kernel defaults plus these groups.
 
-The kernel default `involute-gear-mesh` joins two gear rotors through a
-torsional spring with the mesh card's `mesh_stiffness` [N m/rad], referred to
-the driver's shaft; any other dimensions are refused by name. The driver joins
-the spring at one and the driven gear at `1 / ratio`, so a stiff mesh turns the
-driven gear at the receipt's `ratio = -z_driver / z_driven` of the driver's
-speed with `z_driven / z_driver` of its torque (`tests/lowering_registry.rs`,
-`an_involute_mesh_turns_the_wheel_at_the_tooth_ratio`).
+The kernel default `involute-gear-mesh` joins two external gear rotors using the
+mesh card's required driver-referred `mesh_stiffness` [N m/rad] and optional
+non-negative driver-referred `mesh_damping` [N m s/rad]; any other dimensions or
+negative/non-finite damping are refused by name. When `backlash` is omitted or
+zero and `mesh_damping` is absent or zero, it lowers to a lossless torsional
+`Spring` (driver at `1`, driven at `1 / ratio`, where `ratio = -z_driver / z_driven`,
+turning the driven gear at `ratio` of the driver's speed with `z_driven / z_driver`
+of its torque; `tests/lowering_registry.rs`,
+`an_involute_mesh_turns_the_wheel_at_the_tooth_ratio`). Under feature `mbd-slices`
+(included in `slices`), positive circumferential `backlash` [m] converts via the
+external operating pitch radius `r_w1 = center_distance * z_driver / (z_driver + z_driven)`
+to symmetric angular half-gap `half_gap_rad = backlash / (2 * r_w1)` (refusing
+underflow to zero or non-finite values) and lowers to
+`fs_mbd::component::mechanisms::BacklashMesh` (centered at zero twist, symmetric
+flank stiffness `mesh_stiffness`, compression-only flank damping `mesh_damping`,
+exact discrete-gradient impact energy closure, zero tooth attraction on
+unloading); zero-backlash positive `mesh_damping` lowers to
+`fs_mbd::component::mechanisms::CompliantGearMesh`. Both route dissipated heat
+through `route_dissipated_heat` to thermal gear bodies (50/50 split when both
+carry `{Mechanics, Thermal}`) or ambient, and lumped `{Mechanics, Thermal}`
+rigid bodies with `Gear` geometry or a `Revolute` joint lower their rotational
+inertia (`gear_mass` / `revolute_mass` with linear thermal-expansion scaling)
+alongside `HeatCapacity`. Without `mbd-slices`, positive `backlash` or
+`mesh_damping` is refused explicitly rather than silently dropped. Non-claims:
+external-mesh counter-rotating sign convention only (no internal ring gear),
+symmetric centered unloaded deadband, symmetric positive/negative flanks, and
+constant held card stiffness/damping.
 
 fs-couple's `rigid_damping_heat` target keeps the hand-built graph as the
 oracle and lowers the same pairing declared as a draft. The lowered network,

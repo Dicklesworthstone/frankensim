@@ -462,6 +462,10 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
     const LIMITER: &str = "fs_system::elements::signal_limiter::SignalLimiter";
     const LOOKUP: &str = "fs_system::elements::lookup_signal::LookupSignal";
     const CTRL_SRC: &str = "fs_system::elements::controlled_source::ControlledSource";
+    #[cfg(feature = "mbd-slices")]
+    const COMPLIANT_GEAR_MESH: &str = "fs_mbd::component::mechanisms::CompliantGearMesh";
+    #[cfg(feature = "mbd-slices")]
+    const BACKLASH_MESH: &str = "fs_mbd::component::mechanisms::BacklashMesh";
 
     // Pre-check all kernel Components before mutating `registry` so a refusal
     // leaves the registry completely unchanged, and record direct builtins for
@@ -470,6 +474,10 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
         MASS, HEAT_CAP, COND, COND_MAT, SPRING, DAMPER, SLIDER, FORCE, HEATER, FLOW_SRC, STORAGE,
         CTRL, LIMITER, LOOKUP, CTRL_SRC,
     ] {
+        registry.oracle_table().require_validated(required)?;
+    }
+    #[cfg(feature = "mbd-slices")]
+    for required in [COMPLIANT_GEAR_MESH, BACKLASH_MESH] {
         registry.oracle_table().require_validated(required)?;
     }
     registry.check_and_record_components(
@@ -561,9 +569,13 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
     )?;
 
     // 6. Gear mesh: involute-gear-mesh.
+    #[cfg(feature = "mbd-slices")]
+    let gear_mesh_components: &[&str] = &[SPRING, COMPLIANT_GEAR_MESH, BACKLASH_MESH];
+    #[cfg(not(feature = "mbd-slices"))]
+    let gear_mesh_components: &[&str] = &[SPRING];
     registry.register_gear_mesh_verified(
         "involute-gear-mesh",
-        &[SPRING],
+        gear_mesh_components,
         lower_involute_gear_mesh,
     )?;
 
@@ -992,7 +1004,7 @@ fn lower_lumped_rigid_thermal_body(
         "specific_heat_capacity",
     )?;
     let gen_label = geometry_generator_label(&ctx.part.geometry);
-    let _ = resolve_linear_expansion_scale(ctx, &mut recorder, &scope, &gen_label)?;
+    let scale = resolve_linear_expansion_scale(ctx, &mut recorder, &scope, &gen_label)?;
     let (vol, vol_formula) =
         geometry_volume_m3(&ctx.part.geometry).ok_or_else(|| LoweringError::Invalid {
             item: scope.clone(),
@@ -1026,16 +1038,38 @@ fn lower_lumped_rigid_thermal_body(
         &gen_label,
         "heat_capacity = mass * specific_heat_capacity",
     );
-    graph.record_mass(ctx, mass_kg);
-    let init = lumped_initial_motion(ctx.part, &scope, false, &mut recorder)?;
+    let mut turn_axis = None;
+    let (mass, port_name) = if let DraftGeometrySource::Gear(_) = &ctx.part.geometry {
+        let comp = gear_mass(ctx, rho.value, scale, &scope, &gen_label, &mut recorder)?;
+        (comp, "rotation")
+    } else if let Some((n, joint)) = revolute_axis(ctx, &scope)? {
+        let comp = revolute_mass(
+            ctx,
+            [rho.value, vol],
+            n,
+            scale,
+            &joint,
+            &scope,
+            &mut recorder,
+        )?;
+        turn_axis = Some(n);
+        (comp, "rotation")
+    } else {
+        graph.record_mass(ctx, mass_kg);
+        let comp = Mass::new(mass_kg).map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?;
+        (comp, "mechanics")
+    };
+    let init = match (turn_axis, &ctx.part.initial) {
+        (Some(n), Some(init)) => revolute_initial_motion(init, &scope, n, &mut recorder)?,
+        _ => lumped_initial_motion(ctx.part, &scope, port_name == "rotation", &mut recorder)?,
+    };
     let t_init = lumped_initial_temp(ctx, &scope, &mut recorder);
 
     let mech_name = format!("{}.mechanics", ctx.part.name);
     let therm_name = format!("{}.thermal", ctx.part.name);
-    let mass = Mass::new(mass_kg).map_err(|source| LoweringError::Element {
-        item: scope.clone(),
-        source,
-    })?;
     let mass = control::publish_if_sensed(ctx, mass);
     let cap = HeatCapacity::new(capacity_j_k).map_err(|source| LoweringError::Element {
         item: scope,
@@ -1050,7 +1084,10 @@ fn lower_lumped_rigid_thermal_body(
 
     let mech_port = graph.port(mech_node, "p")?;
     let therm_port = graph.port(therm_node, "heat")?;
-    graph.expose_port(ctx.part.entity, "mechanics", mech_port);
+    graph.expose_port(ctx.part.entity, port_name, mech_port);
+    if port_name == "rotation" {
+        graph.expose_port(ctx.part.entity, "mechanics", mech_port);
+    }
     graph.expose_port(ctx.part.entity, "thermal", therm_port);
     control::expose_signals(graph, ctx.part.entity, mech_node);
     control::expose_signals(graph, ctx.part.entity, therm_node);

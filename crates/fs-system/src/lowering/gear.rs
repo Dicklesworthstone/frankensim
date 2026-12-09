@@ -584,33 +584,61 @@ pub(super) fn lower_weight(
     Ok(Some(name))
 }
 
-/// An involute mesh between two gear rotors: a torsional spring with the
-/// card's `mesh_stiffness` [N m/rad], referred to the driver's shaft. The
-/// driver joins it at one and the driven gear at `1 / ratio = -z_driven /
-/// z_driver`, so with a stiff mesh the driven gear turns at `ratio =
-/// -z_driver / z_driven` of the driver's speed (the receipt's ratio) and
-/// takes `z_driven / z_driver` of its torque.
+#[cfg(feature = "mbd-slices")]
+fn initial_mesh_heat_guess_k(ctx: &GearMeshLoweringContext<'_>, graph: &LoweringGraph) -> f64 {
+    let input = ctx.draft.input();
+    let ambient = input.environment.base.ambient_temperature.value;
+    let part_temp = |entity: EntityId| -> Option<f64> {
+        graph.resolve_entity_port(&input.catalog, entity, "thermal")?;
+        let t = input
+            .parts
+            .iter()
+            .find(|p| p.entity == entity)
+            .and_then(|p| p.initial.as_ref())
+            .and_then(|init| init.temperature)
+            .map_or(ambient, |q| q.value);
+        (t.is_finite() && t > 0.0).then_some(t)
+    };
+    match (part_temp(ctx.mesh.driver), part_temp(ctx.mesh.driven)) {
+        (Some(ta), Some(tb)) => 0.5 * (ta + tb),
+        (Some(t), None) | (None, Some(t)) => t,
+        (None, None) => ambient,
+    }
+}
+
+/// An external involute mesh between two gear rotors, parameterized by the
+/// card's `mesh_stiffness` [N m/rad] (required) and optional `mesh_damping`
+/// [N m s/rad], both referred to the driver's shaft, plus optional
+/// circumferential `backlash` [m] on the external operating pitch circle
+/// `r_w1 = center_distance * z_driver / (z_driver + z_driven)`.
+///
+/// - When `backlash` is omitted or zero and `mesh_damping` is absent or zero,
+///   lowers to a lossless torsional [`Spring`] (driver at `1.0`, driven at
+///   `1 / ratio = -z_driven / z_driver`), keeping the undamped linear path
+///   bit-identical across default and `mbd-slices` builds.
+/// - When `backlash > 0` (requires feature `mbd-slices`), lowers to
+///   `fs_mbd::component::mechanisms::BacklashMesh` centered at zero twist with
+///   symmetric `half_gap_rad = backlash / (2 * r_w1)`, symmetric flank
+///   stiffness `mesh_stiffness`, compression-only flank damping `mesh_damping`
+///   (zero tooth attraction on unloading), and heat routed via
+///   [`route_dissipated_heat`].
+/// - When `backlash == 0` and `mesh_damping > 0` (requires feature
+///   `mbd-slices`), lowers to `fs_mbd::component::mechanisms::CompliantGearMesh`
+///   with viscous damping `mesh_damping` and heat routed via
+///   [`route_dissipated_heat`].
+/// - Without feature `mbd-slices`, positive `backlash` or `mesh_damping` is
+///   refused explicitly rather than silently dropped.
 pub(super) fn lower_involute_gear_mesh(
     ctx: &GearMeshLoweringContext<'_>,
     graph: &mut LoweringGraph,
 ) -> Result<LoweredGearMeshOutput, LoweringError> {
     let scope = format!("gear_mesh:{}", ctx.mesh.name);
     let mut recorder = ProvenanceRecorder::default();
-    let ratio = -(f64::from(ctx.mesh.teeth_driver) / f64::from(ctx.mesh.teeth_driven));
-    recorder.record_declared_field(
-        "teeth_driver",
-        f64::from(ctx.mesh.teeth_driver),
-        Dims::NONE,
-        &scope,
-        "teeth_driver",
-    );
-    recorder.record_declared_field(
-        "teeth_driven",
-        f64::from(ctx.mesh.teeth_driven),
-        Dims::NONE,
-        &scope,
-        "teeth_driven",
-    );
+    let z_driver = f64::from(ctx.mesh.teeth_driver);
+    let z_driven = f64::from(ctx.mesh.teeth_driven);
+    let ratio = -(z_driver / z_driven);
+    recorder.record_declared_field("teeth_driver", z_driver, Dims::NONE, &scope, "teeth_driver");
+    recorder.record_declared_field("teeth_driven", z_driven, Dims::NONE, &scope, "teeth_driven");
     recorder.record_declared_field(
         "center_distance",
         ctx.mesh.center_distance.value,
@@ -618,6 +646,23 @@ pub(super) fn lower_involute_gear_mesh(
         &scope,
         "center_distance",
     );
+    let backlash_m = match ctx.mesh.backlash {
+        None => 0.0,
+        Some(b) => {
+            if b.dims != LENGTH_DIMS || !b.value.is_finite() || b.value < 0.0 {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: format!(
+                        "backlash must be a finite non-negative circumferential length [m]; got {} \
+                         with dims {:?}",
+                        b.value, b.dims.0
+                    ),
+                });
+            }
+            recorder.record_declared_field("backlash", b.value, LENGTH_DIMS, &scope, "backlash");
+            b.value
+        }
+    };
 
     let driver_port = graph
         .entity_port(ctx.mesh.driver, "rotation")
@@ -636,17 +681,21 @@ pub(super) fn lower_involute_gear_mesh(
             port: "rotation".to_owned(),
         })?;
 
+    let ambient_temp_k = ctx.draft.input().environment.base.ambient_temperature.value;
+    let ambient_pressure_pa = ctx.draft.input().environment.base.ambient_pressure.value;
+    let query_env = || MatDbQueryEnv {
+        ambient_temp_k,
+        ambient_pressure_pa,
+        policy: ctx.selection_policy,
+    };
+
     let (k_mesh, _) = recorder.query_interface_property(
         &scope,
         ctx.card,
         &[],
         "mesh_stiffness",
         "mesh_stiffness",
-        MatDbQueryEnv {
-            ambient_temp_k: ctx.draft.input().environment.base.ambient_temperature.value,
-            ambient_pressure_pa: ctx.draft.input().environment.base.ambient_pressure.value,
-            policy: ctx.selection_policy,
-        },
+        query_env(),
     )?;
     if k_mesh.dims != TORSIONAL_STIFFNESS_DIMS {
         return Err(LoweringError::Invalid {
@@ -659,19 +708,177 @@ pub(super) fn lower_involute_gear_mesh(
         });
     }
 
-    // Compliant gear mesh, power cancelling across the teeth: the driven
-    // gear's speed is referred to the driver's shaft by 1 / ratio.
-    let spring = Spring::in_domain(PortKind::RotationalTorqueAngularVelocity, k_mesh.value, 0.0)
-        .map_err(|source| LoweringError::Element {
-            item: scope.clone(),
-            source,
-        })?;
-    let name = format!("gear_mesh.{}.compliance", ctx.mesh.name);
-    let node = graph.add_with_tangent_and_residual(&name, None, spring, 0.0)?;
-    let a = graph.port(node, "a")?;
-    let b = graph.port(node, "b")?;
-    graph.attach_common_flow(driver_port, a, 1.0);
-    graph.attach_common_flow(driven_port, b, 1.0 / ratio);
+    let c_mesh = if ctx.card.card.claims().claims_for("mesh_damping").is_empty() {
+        0.0
+    } else {
+        let (c_sample, _) = recorder.query_interface_property(
+            &scope,
+            ctx.card,
+            &[],
+            "mesh_damping",
+            "mesh_damping",
+            query_env(),
+        )?;
+        if c_sample.dims != TORSIONAL_DAMPING_DIMS {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "mesh_damping must be torsional, referred to the driver's shaft [N m s/rad]; \
+                     the card states dims {:?}",
+                    c_sample.dims
+                ),
+            });
+        }
+        if !c_sample.value.is_finite() || c_sample.value < 0.0 {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "mesh_damping must be finite and non-negative [N m s/rad]; got {}",
+                    c_sample.value
+                ),
+            });
+        }
+        c_sample.value
+    };
+
+    let name = if backlash_m > 0.0 {
+        let center_distance = ctx.mesh.center_distance.value;
+        let r_w1 = center_distance * (z_driver / (z_driver + z_driven));
+        let half_gap_rad = backlash_m / (2.0 * r_w1);
+        if !(r_w1.is_finite() && r_w1 > 0.0 && half_gap_rad.is_finite() && half_gap_rad > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "cannot convert circumferential backlash {backlash_m} m at center_distance \
+                     {center_distance} m into a positive finite angular half-gap [rad]"
+                ),
+            });
+        }
+        recorder.record_declared_field(
+            "driver_operating_pitch_radius",
+            r_w1,
+            LENGTH_DIMS,
+            &scope,
+            "center_distance * teeth_driver / (teeth_driver + teeth_driven)",
+        );
+        recorder.record_declared_field(
+            "backlash_half_gap_rad",
+            half_gap_rad,
+            Dims::NONE,
+            &scope,
+            "backlash / (2 * driver_operating_pitch_radius)",
+        );
+
+        #[cfg(feature = "mbd-slices")]
+        {
+            use fs_mbd::component::mechanisms::{
+                BacklashFlankSpec, BacklashMesh, BacklashMeshState,
+            };
+
+            let mbd_ratio = -(z_driven / z_driver);
+            let flank = BacklashFlankSpec {
+                stiffness_nm_per_rad: k_mesh.value,
+                compression_damping_nms_per_rad: c_mesh,
+            };
+            let mesh = BacklashMesh::new(mbd_ratio, 0.0, half_gap_rad, flank, flank).map_err(
+                |err| LoweringError::Invalid {
+                    item: scope.clone(),
+                    detail: err.to_string(),
+                },
+            )?;
+            let name = format!("gear_mesh.{}.backlash", ctx.mesh.name);
+            let node =
+                graph.add_with_tangent(&name, None, mesh, BacklashMeshState { twist_rad: 0.0 })?;
+            let shaft_a = graph.port(node, "shaft_a")?;
+            let shaft_b = graph.port(node, "shaft_b")?;
+            let heat = graph.port(node, "heat")?;
+            graph.attach_common_flow(driver_port, shaft_a, 1.0);
+            graph.attach_common_flow(driven_port, shaft_b, 1.0);
+            graph.set_initial_guess(heat, vec![initial_mesh_heat_guess_k(ctx, graph)]);
+            route_dissipated_heat(
+                graph,
+                &ctx.draft.input().catalog,
+                ctx.draft.input().root,
+                heat,
+                ctx.mesh.driver,
+                Some(ctx.mesh.driven),
+                ambient_temp_k,
+                &scope,
+                &mut recorder,
+            )?;
+            name
+        }
+        #[cfg(not(feature = "mbd-slices"))]
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "gear-mesh backlash requires feature `mbd-slices` \
+                         (`fs_mbd::component::mechanisms::BacklashMesh`); build with \
+                         `mbd-slices` or `slices`, or omit/zero `:backlash`"
+                    .to_owned(),
+            });
+        }
+    } else if c_mesh > 0.0 {
+        #[cfg(feature = "mbd-slices")]
+        {
+            use fs_mbd::component::mechanisms::{CompliantGearMesh, GearMeshState};
+
+            let mbd_ratio = -(z_driven / z_driver);
+            let mesh = CompliantGearMesh::new(mbd_ratio, k_mesh.value, c_mesh).map_err(|err| {
+                LoweringError::Invalid {
+                    item: scope.clone(),
+                    detail: err.to_string(),
+                }
+            })?;
+            let name = format!("gear_mesh.{}.compliance", ctx.mesh.name);
+            let node =
+                graph.add_with_tangent(&name, None, mesh, GearMeshState { twist_rad: 0.0 })?;
+            let shaft_a = graph.port(node, "shaft_a")?;
+            let shaft_b = graph.port(node, "shaft_b")?;
+            let heat = graph.port(node, "heat")?;
+            graph.attach_common_flow(driver_port, shaft_a, 1.0);
+            graph.attach_common_flow(driven_port, shaft_b, 1.0);
+            graph.set_initial_guess(heat, vec![initial_mesh_heat_guess_k(ctx, graph)]);
+            route_dissipated_heat(
+                graph,
+                &ctx.draft.input().catalog,
+                ctx.draft.input().root,
+                heat,
+                ctx.mesh.driver,
+                Some(ctx.mesh.driven),
+                ambient_temp_k,
+                &scope,
+                &mut recorder,
+            )?;
+            name
+        }
+        #[cfg(not(feature = "mbd-slices"))]
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "gear-mesh `mesh_damping` requires feature `mbd-slices` \
+                         (`fs_mbd::component::mechanisms::CompliantGearMesh`); build with \
+                         `mbd-slices` or `slices`, or remove/zero `mesh_damping`"
+                    .to_owned(),
+            });
+        }
+    } else {
+        // Lossless, zero-backlash gear mesh, power cancelling across the teeth:
+        // the driven gear's speed is referred to the driver's shaft by 1 / ratio.
+        let spring =
+            Spring::in_domain(PortKind::RotationalTorqueAngularVelocity, k_mesh.value, 0.0)
+                .map_err(|source| LoweringError::Element {
+                    item: scope.clone(),
+                    source,
+                })?;
+        let name = format!("gear_mesh.{}.compliance", ctx.mesh.name);
+        let node = graph.add_with_tangent_and_residual(&name, None, spring, 0.0)?;
+        let a = graph.port(node, "a")?;
+        let b = graph.port(node, "b")?;
+        graph.attach_common_flow(driver_port, a, 1.0);
+        graph.attach_common_flow(driven_port, b, 1.0 / ratio);
+        name
+    };
 
     let (property_receipts, parameter_sources) = recorder.finish();
     Ok(LoweredGearMeshOutput {
