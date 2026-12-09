@@ -1,3 +1,27 @@
+## Free roots in assembled articulated trees
+
+`component::articulated::ArticulatedJointSpec::Free` lowers a root through the
+existing `JointModel::free()` and `ArticulatedTreeComponent` RKMK4 owner. It
+introduces no additional integrator. The root body origin is its centroid and
+its zero transform is identity, so the declared initial world pose appears
+exactly once: seven position coordinates `[x, y, z, qw, qx, qy, qz]`. The six
+velocity coordinates are world linear velocity followed by body angular
+velocity; the latter is obtained by rotating the declared world angular
+velocity into the initial body frame. The helper's coordinates use a stationary
+identity base.
+
+Only roots may be free. Scalar limits, compliance, damping, stiffness, spring
+rest and armature parameters refuse on a free descriptor rather than mixing
+linear and angular units. Existing fixed and scalar child lowering is retained.
+Optional body-wrench ports apply torque and force in each link's body frame
+about its link origin; a child link origin need not be its centroid.
+
+The G0/G1 regression target `tests/articulated_tree_component.rs` includes
+rotated pose/twist reconstruction, invalid free descriptors, and a free carrier
+with a prismatic child compared against independent two-mass Newton equations,
+including body-frame loading, internal reaction, gravity and port work. This
+path does not supply contact, collision or closed-loop constraints implicitly.
+
 ## The native rigid body as a composition-kernel Component
 
 `component::RigidBody` wraps `RigidBodyIntegrator::step` behind

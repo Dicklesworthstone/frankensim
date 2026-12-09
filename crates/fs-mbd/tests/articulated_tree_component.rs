@@ -19,10 +19,12 @@ use fs_ga::{Mat3, Se3, So3, Twist, Vec3};
 use fs_math::det;
 use fs_mbd::articulated::joint_dynamics::JointLimitPolicy;
 use fs_mbd::articulated::{
-    ArticulatedModel, BaseState, JointLimits, JointModel, Link, SpatialInertia,
+    ArticulatedError, ArticulatedModel, BaseState, JointLimits, JointModel, Link, SpatialInertia,
+    forward_kinematics,
 };
 use fs_mbd::component::articulated::{
-    ArticulatedTreeComponent, ArticulatedTreeConfig, ArticulatedTreeError, ArticulatedTreeState,
+    ArticulatedJointSpec, ArticulatedLinkSpec, ArticulatedTreeComponent, ArticulatedTreeConfig,
+    ArticulatedTreeError, ArticulatedTreeState, build_tree_from_link_specs, link_world_velocities,
 };
 use fs_ports::component::conformance::{
     Case, check_component, check_port_tangent, check_zero_alloc_propose,
@@ -702,4 +704,246 @@ fn damped_and_friction_tree_emits_heat_and_positive_entropy() {
         assert!((receipt.entropy_generated_j_per_k - receipt.dissipated_j / t_k).abs() <= 1.0e-15);
         assert!(receipt.stored_change_j < 0.0, "mechanical energy decreases");
     });
+}
+
+fn assembly_link_spec(
+    name: &str,
+    parent: Option<usize>,
+    joint: ArticulatedJointSpec,
+) -> ArticulatedLinkSpec {
+    ArticulatedLinkSpec {
+        name: name.to_owned(),
+        parent,
+        joint,
+        mass_kg: 2.0,
+        principal_inertia_com: [0.4, 0.5, 0.6],
+        initial_position_world: [0.0; 3],
+        initial_orientation_wxyz: [1.0, 0.0, 0.0, 0.0],
+        initial_linear_velocity_world: [0.0; 3],
+        initial_angular_velocity_world: [0.0; 3],
+        position_limits: None,
+        limit_compliance: None,
+        damping: 0.0,
+        stiffness: 0.0,
+        spring_ref: 0.0,
+        armature: 0.0,
+    }
+}
+
+fn xyz(v: Vec3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+/// G0: a moving, rotated root is represented once, with world linear and body
+/// angular generalized velocities; a compatible scalar child retains its pose.
+#[test]
+fn free_root_link_specs_reproduce_declared_centroid_poses_and_world_twists() {
+    let root_rotation =
+        So3::exp(fs_ga::So3Tangent::new(Vec3::new(0.35, -0.2, 0.15))).expect("root rotation");
+    let root_position = Vec3::new(1.2, -2.1, 0.7);
+    let root_velocity = Vec3::new(-0.4, 0.6, 1.1);
+    let root_omega_body = Vec3::new(0.4, -0.7, 0.2);
+    let root_omega_world = root_rotation.rotate(root_omega_body).expect("root spin");
+    let relative_rotation =
+        So3::exp(fs_ga::So3Tangent::new(Vec3::new(0.0, 0.0, 0.4))).expect("relative rotation");
+    let child_rotation = root_rotation
+        .compose(relative_rotation)
+        .expect("child rotation");
+    let offset_world = child_rotation
+        .rotate(Vec3::new(0.6, -0.2, 0.4))
+        .expect("offset");
+    let child_omega_world = root_omega_world
+        + child_rotation
+            .rotate(Vec3::new(0.0, 0.0, -0.3))
+            .expect("relative spin");
+
+    let mut root = assembly_link_spec("free_root", None, ArticulatedJointSpec::Free);
+    let quat = root_rotation.as_quat();
+    root.initial_orientation_wxyz = [quat.w, quat.x, quat.y, quat.z];
+    root.initial_position_world = xyz(root_position);
+    root.initial_linear_velocity_world = xyz(root_velocity);
+    root.initial_angular_velocity_world = xyz(root_omega_world);
+    let mut child = assembly_link_spec(
+        "hinged_child",
+        Some(0),
+        ArticulatedJointSpec::Revolute {
+            axis: [0.0, 0.0, 1.0],
+        },
+    );
+    let quat = child_rotation.as_quat();
+    child.initial_orientation_wxyz = [quat.w, quat.x, quat.y, quat.z];
+    child.initial_position_world = xyz(root_position + offset_world);
+    child.initial_linear_velocity_world =
+        xyz(root_velocity + child_omega_world.cross(offset_world));
+    child.initial_angular_velocity_world = xyz(child_omega_world);
+    let specs = [root, child];
+    let (model, qpos, qvel) = build_tree_from_link_specs(&specs).expect("free-root tree");
+    assert_eq!((model.qpos_count(), model.dof_count()), (8, 7));
+    assert_eq!(&qpos[..3], &specs[0].initial_position_world);
+    assert_eq!(&qvel[..3], &specs[0].initial_linear_velocity_world);
+    for (actual, expected) in qvel[3..6].iter().zip(xyz(root_omega_body)) {
+        assert!((actual - expected).abs() < 2.0e-15);
+    }
+    assert!((qpos[7] - 0.4).abs() < 2.0e-15);
+    assert!((qvel[6] + 0.3).abs() < 2.0e-15);
+    assert_eq!(model.links()[0].parent_from_child_zero(), Se3::identity());
+    assert_eq!(
+        model.links()[0].inertia().center_of_mass(),
+        Vec3::new(0.0, 0.0, 0.0)
+    );
+
+    let base = BaseState::stationary(Se3::identity());
+    let kin = forward_kinematics(&model, base, &qpos, &qvel).expect("kinematics");
+    let state = ArticulatedTreeState::new(qpos, qvel);
+    for (link, spec) in specs.iter().enumerate() {
+        let centroid = kin.world_from_link[link]
+            .transform_point(model.links()[link].inertia().center_of_mass())
+            .expect("centroid");
+        for (actual, expected) in xyz(centroid).iter().zip(spec.initial_position_world) {
+            assert!((actual - expected).abs() < 3.0e-15, "link {link} centroid");
+        }
+        let expected_rotation = [root_rotation, child_rotation][link];
+        let relative = expected_rotation
+            .inverse()
+            .compose(kin.world_from_link[link].rotation())
+            .expect("orientation error");
+        assert!(
+            relative.log().angular.norm() < 2.0e-15,
+            "link {link} orientation"
+        );
+        let (velocity, omega) =
+            link_world_velocities(&model, base, &state, link).expect("world twist");
+        for (actual, expected) in velocity.iter().zip(spec.initial_linear_velocity_world) {
+            assert!((actual - expected).abs() < 3.0e-15, "link {link} velocity");
+        }
+        for (actual, expected) in omega.iter().zip(spec.initial_angular_velocity_world) {
+            assert!((actual - expected).abs() < 3.0e-15, "link {link} spin");
+        }
+    }
+}
+
+/// G1: independent Newton equations for two masses on a frictionless slider:
+/// m_root a_root = -tau, m_child a_child = F + tau, plus common world gravity.
+#[test]
+fn free_root_child_force_and_joint_effort_match_two_mass_newton_oracle() {
+    let rotation = So3::exp(fs_ga::So3Tangent::new(Vec3::new(0.2, -0.3, 0.4))).expect("rotation");
+    let axis_world = rotation
+        .rotate(Vec3::new(1.0, 0.0, 0.0))
+        .expect("world axis");
+    let root_position = Vec3::new(0.5, -0.75, 1.25);
+    let root_velocity = Vec3::new(0.2, -0.3, 0.1);
+    let gravity = Vec3::new(0.1, -0.4, -9.81);
+    let relative_speed = -0.4;
+    let (root_mass, child_mass) = (2.5, 1.5);
+    let (force, effort, dt) = (3.3, 1.2, 0.05);
+    let mut root = assembly_link_spec("carrier", None, ArticulatedJointSpec::Free);
+    let quat = rotation.as_quat();
+    root.initial_orientation_wxyz = [quat.w, quat.x, quat.y, quat.z];
+    root.initial_position_world = xyz(root_position);
+    root.initial_linear_velocity_world = xyz(root_velocity);
+    root.mass_kg = root_mass;
+    let mut child = assembly_link_spec(
+        "slider",
+        Some(0),
+        ArticulatedJointSpec::Prismatic {
+            axis: [1.0, 0.0, 0.0],
+        },
+    );
+    child.initial_orientation_wxyz = root.initial_orientation_wxyz;
+    child.initial_position_world = xyz(root_position + axis_world);
+    child.initial_linear_velocity_world = xyz(root_velocity + axis_world.scale(relative_speed));
+    child.mass_kg = child_mass;
+    let (model, qpos, qvel) = build_tree_from_link_specs(&[root, child]).expect("tree");
+    let config = ArticulatedTreeConfig::default()
+        .with_gravity(gravity)
+        .with_body_wrench_ports(true);
+    let comp = ArticulatedTreeComponent::new(Arc::clone(&model), config).expect("component");
+    let state = comp.state_from(qpos, qvel).expect("state");
+    let mut next = comp.initial_state();
+    let mut outputs = vec![0.0; comp.output_len()];
+    // Generalized root force/torque (6), slider effort (1), root and child
+    // body torque/force (6 each), then heat. The child force is along its
+    // COM offset, so applying it at the link origin introduces no moment.
+    assert_eq!(comp.input_len(), 20);
+    let mut inputs = [0.0; 20];
+    inputs[6] = effort;
+    inputs[16] = force;
+    inputs[19] = 300.0;
+
+    let root_accel = gravity + axis_world.scale(-effort / root_mass);
+    let relative_accel = (force + effort) / child_mass + effort / root_mass;
+    let expected_root_delta = root_velocity.scale(dt) + root_accel.scale(0.5 * dt * dt);
+    let expected_relative_delta = relative_speed * dt + 0.5 * relative_accel * dt * dt;
+    let expected_root_velocity = root_velocity + root_accel.scale(dt);
+    let expected_relative_speed = relative_speed + relative_accel * dt;
+    with_cx(808, |cx| {
+        let Proposal::Step(receipt) = comp
+            .propose(&state, dt, &inputs, &mut next, &mut outputs, cx)
+            .expect("coupled free-root step")
+        else {
+            panic!("unexpected Shorten");
+        };
+        for (actual, expected) in next.qpos[..3]
+            .iter()
+            .zip(xyz(root_position + expected_root_delta))
+        {
+            assert!((actual - expected).abs() < 2.0e-12, "root position");
+        }
+        for (actual, expected) in next.qvel[..3].iter().zip(xyz(expected_root_velocity)) {
+            assert!((actual - expected).abs() < 2.0e-12, "root velocity");
+        }
+        assert!((next.qpos[7] - expected_relative_delta).abs() < 2.0e-12);
+        assert!((next.qvel[6] - expected_relative_speed).abs() < 2.0e-12);
+        assert!(next.qvel[3..6].iter().all(|w| w.abs() < 2.0e-12));
+        let (child_velocity, _) =
+            link_world_velocities(&model, config.base, &next, 1).expect("child velocity");
+        let expected_child_velocity =
+            expected_root_velocity + axis_world.scale(expected_relative_speed);
+        for (actual, expected) in child_velocity.iter().zip(xyz(expected_child_velocity)) {
+            assert!((actual - expected).abs() < 3.0e-12, "child velocity");
+        }
+        let expected_work = effort * expected_relative_delta
+            + force * (axis_world.dot(expected_root_delta) + expected_relative_delta);
+        assert!((receipt.stored_change_j - expected_work).abs() < 2.0e-12);
+        assert!((dt * (effort * outputs[6] + force * outputs[16]) - expected_work).abs() < 2.0e-12);
+        assert_eq!(receipt.dissipated_j, 0.0);
+        let case = Case {
+            state: &state,
+            stale: &comp.initial_state(),
+            dt_s: dt,
+            inputs: &inputs,
+        };
+        check_component(&comp, &case, cx).expect("free-root component conformance");
+    });
+}
+
+#[test]
+fn free_root_link_specs_refuse_nonroot_and_scalar_joint_parameters() {
+    let root = assembly_link_spec("root", None, ArticulatedJointSpec::Free);
+    let child = assembly_link_spec("child", Some(0), ArticulatedJointSpec::Free);
+    assert!(matches!(
+        build_tree_from_link_specs(&[root.clone(), child]),
+        Err(ArticulatedTreeError::Articulated(
+            ArticulatedError::NonRootFreeJoint { link: 1 }
+        ))
+    ));
+    for invalid in 0..7 {
+        let mut spec = root.clone();
+        match invalid {
+            0 => spec.position_limits = Some((-1.0, 1.0)),
+            1 => spec.limit_compliance = Some(0.1),
+            2 => spec.damping = 0.1,
+            3 => spec.stiffness = 0.1,
+            4 => spec.spring_ref = 0.1,
+            5 => spec.armature = 0.1,
+            _ => spec.damping = f64::NAN,
+        }
+        assert!(matches!(
+            build_tree_from_link_specs(&[spec]),
+            Err(ArticulatedTreeError::InvalidConfig {
+                field: "link.free_joint",
+                ..
+            })
+        ));
+    }
 }
