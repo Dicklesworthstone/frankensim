@@ -527,7 +527,7 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
 mod tests {
     use std::sync::Arc;
 
-    use fs_contact::ColliderShape;
+    use fs_query::primitives::ColliderShape;
     use fs_ga::{Mat3, Se3, Vec3};
     use fs_mbd::articulated::{ArticulatedModel, JointModel, Link, SpatialInertia};
 
@@ -677,8 +677,9 @@ mod tests {
         )
         .expect("batch");
         // Invalid batch-wide dt_s or mismatched command length fails closed without quarantining.
-        assert!(batch.step_all(f64::NAN, &[WorldCommand::zero(1); 3]).is_err());
-        assert!(batch.step_all(0.0, &[WorldCommand::zero(1); 3]).is_err());
+        let valid_cmds = vec![WorldCommand::zero(1); 3];
+        assert!(batch.step_all(f64::NAN, &valid_cmds).is_err());
+        assert!(batch.step_all(0.0, &valid_cmds).is_err());
         assert!(batch.step_all(0.005, &[WorldCommand::zero(1)]).is_err());
         assert!(!batch.is_quarantined(0).expect("q0"));
         assert!(!batch.is_quarantined(1).expect("q1"));
