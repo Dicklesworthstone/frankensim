@@ -18,11 +18,12 @@ use fs_exec::solver::snapshot_v2::{
     SnapshotBudgetStateIdV2, SnapshotDeterminismV2, SnapshotExecutionFingerprintIdV2,
     SnapshotLimitsV2, SnapshotPauseRequestIdV2, SnapshotProvenanceIdV2, SnapshotRngCounterIdV2,
 };
+use fs_evidence::ValidityDomain;
 use fs_exec::{Budget, CancelGate, Cx, DrainTracker, ExecMode, RunId, StreamKey};
 use fs_matdb::{
     ClaimSet, InterfaceSystemCard, InterpolationPolicy, MaterialStateId,
     NormalizedMaterialCardPack, PropertyClaim, PropertyKey, PropertyValue, Provenance,
-    SurfaceSpec, SystemContext, UncertaintyModel, ValidityDomain,
+    SurfaceSpec, SystemContext, UncertaintyModel,
 };
 use fs_mbd::component::articulated::ArticulatedTreeState;
 use fs_qty::{Dims, QtyAny};
@@ -33,7 +34,7 @@ use fs_scenario::assembly::draft::{
     SourceDecl, SourceTarget, StepPolicy, TimeHistory, TimePlan, TimeScheme,
 };
 use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
-use fs_scenario::{EntityCatalog, EntityDeclaration, EntityId, FrameId, Scenario};
+use fs_scenario::{EntityCatalog, EntityDeclaration, EntityId, FrameId, InterfacePair, Scenario};
 use fs_system::lowering::owners::{mbd, register_owner_defaults};
 use fs_system::lowering::{CardStore, LoweredSystem, LoweringRegistry, Observed};
 use fs_system::{System, SystemImage};
@@ -1073,21 +1074,19 @@ fn ball_joint_spherical_pendulum_gravcomp_balance_cone_limit_and_refusal() {
             uncomp.system.step(1.0e-3, cx).unwrap();
         }
     });
-    let (pos_comp, vel_comp) = observed_body(&comp, bob_comp);
-    assert!(
-        (pos_comp[0] - 0.4).abs() < 1.0e-13
-            && pos_comp[1].abs() < 1.0e-13
-            && pos_comp[2].abs() < 1.0e-13,
-        "gravcomp=1.0 must hold spherical pendulum motionless, got {pos_comp:?}"
-    );
+    let (vel_comp, omega_comp) = observed_body(&comp, bob_comp);
     assert!(
         vel_comp.iter().all(|v| v.abs() < 1.0e-13),
-        "gravcomp=1.0 must keep velocity zero, got {vel_comp:?}"
+        "gravcomp=1.0 must hold spherical pendulum linear velocity at zero, got {vel_comp:?}"
     );
-    let (pos_free, _) = observed_body(&uncomp, bob_free);
     assert!(
-        pos_free[2] < -5.0e-3,
-        "uncompensated spherical pendulum must fall under gravity, got {pos_free:?}"
+        omega_comp.iter().all(|v| v.abs() < 1.0e-13),
+        "gravcomp=1.0 must keep angular velocity zero, got {omega_comp:?}"
+    );
+    let (vel_free, _) = observed_body(&uncomp, bob_free);
+    assert!(
+        vel_free[2] < -0.1,
+        "uncompensated spherical pendulum must accelerate downward under gravity, got {vel_free:?}"
     );
 
     // Scalar effort source on a ball joint refuses in favor of body_force/body_torque.
@@ -1196,7 +1195,7 @@ fn armature_scales_acceleration_and_frictionloss_dissipates_energy() {
     let tau = 1.5;
     let mut armed = single_rotor(Some(j_arm), None, 0.0, Some(tau));
     let m = lowered_mass(&armed, "rotor");
-    let i_zz = m * (0.2_f64 * 0.2 + 0.2 * 0.2) / 6.0;
+    let i_zz = m * (0.2_f64 * 0.2 + 0.2 * 0.2) / 12.0;
     let node = armed.node_map["articulated-tree.rotor"];
     with_cx(1726, |cx| {
         for _ in 0..50 {
@@ -1206,9 +1205,9 @@ fn armature_scales_acceleration_and_frictionloss_dissipates_energy() {
     let st = armed.system.state::<ArticulatedTreeState>(node).unwrap();
     let expected_w = tau * 0.05 / (i_zz + j_arm);
     assert!(
-        (st.qvel()[0] - expected_w).abs() < 1.0e-12,
+        (st.qvel[0] - expected_w).abs() < 1.0e-12,
         "got {}, expected {expected_w}",
-        st.qvel()[0]
+        st.qvel[0]
     );
 
     // 2. Nonzero bearing frictionloss decelerates spin relative to frictionless rotor.
@@ -1223,7 +1222,7 @@ fn armature_scales_acceleration_and_frictionloss_dissipates_energy() {
         .system
         .state::<ArticulatedTreeState>(lossy_node)
         .unwrap()
-        .qvel()[0];
+        .qvel[0];
     assert!(
         w_end > 0.0 && w_end < 4.0 - 0.05,
         "frictionloss must decelerate spin, got w_end={w_end}"
@@ -1328,16 +1327,54 @@ fn root_attached_prismatic_tree_couples_to_viscous_damper_and_excludes_child_int
             frictionloss: None,
         };
         let entities = [carriage, upper, lower];
+        let mut parts = vec![p_c, p_u, p_l];
         let interfaces = damper_target
             .map(|idx| {
+                let ground = catalog
+                    .declare(EntityDeclaration::part(root, "ground"))
+                    .unwrap();
+                parts.push(DraftPartDecl {
+                    name: "ground".to_owned(),
+                    entity: ground,
+                    kind: DraftPartKind::DrivenBody,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: q(0.1, LEN),
+                        ly: q(0.1, LEN),
+                        lz: q(0.1, LEN),
+                    }),
+                    materials: vec![],
+                    physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+                    fidelity: FidelityPolicy {
+                        rungs: vec![FidelityRung::Lumped],
+                        error_budget: FidelityErrorBudget {
+                            relative_tol: 1.0e-6,
+                            absolute_tol: QtyAny::dimensionless(1.0e-12),
+                            max_work_units: Some(1_000_000),
+                        },
+                    },
+                    uncertainty: vec![],
+                    initial: None,
+                    nuclear_data: None,
+                    gravcomp: None,
+                });
+                let surf_a = catalog
+                    .declare(EntityDeclaration::surface(entities[idx], "damper_face"))
+                    .unwrap();
+                let surf_b = catalog
+                    .declare(EntityDeclaration::surface(ground, "ground_face"))
+                    .unwrap();
                 let iface_id = catalog
-                    .declare(EntityDeclaration::interface(root, "rail_damper"))
+                    .declare(EntityDeclaration::interface(
+                        root,
+                        "rail_damper",
+                        InterfacePair::ordered(surf_a, surf_b),
+                    ))
                     .unwrap();
                 vec![DraftInterfaceDecl {
                     name: "rail_damper".to_owned(),
                     entity: iface_id,
-                    feature_a: entities[idx],
-                    feature_b: root,
+                    feature_a: surf_a,
+                    feature_b: surf_b,
                     kind: DraftInterfaceKind::MechanicalContact {
                         law_card: vd_hash,
                         third_body: None,
@@ -1360,7 +1397,7 @@ fn root_attached_prismatic_tree_couples_to_viscous_damper_and_excludes_child_int
                 default_sample_rate: q(100.0, OMG),
                 scheme: TimeScheme::Explicit,
             },
-            parts: vec![p_c, p_u, p_l],
+            parts,
             joints: vec![
                 mk_joint("rail", root, carriage, JointKind::Prismatic, [1.0, 0.0, 0.0]),
                 mk_joint("shoulder", carriage, upper, JointKind::Revolute, [0.0, 1.0, 0.0]),
@@ -1388,8 +1425,8 @@ fn root_attached_prismatic_tree_couples_to_viscous_damper_and_excludes_child_int
             damped_sys.system.step(1.0e-3, cx).unwrap();
         }
     });
-    let (_, v_free) = observed_body(&free_sys, c_free);
-    let (_, v_damped) = observed_body(&damped_sys, c_damped);
+    let (v_free, _) = observed_body(&free_sys, c_free);
+    let (v_damped, _) = observed_body(&damped_sys, c_damped);
     assert!(
         v_damped[0] > 0.0 && v_damped[0] < v_free[0] - 0.05,
         "root viscous-damper must slow gantry carriage: damped={:?} free={:?}",
