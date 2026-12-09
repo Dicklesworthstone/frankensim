@@ -32,6 +32,8 @@
  * family's own fixture. `commissary_cabinet_3200` runs the commissary's three holding cabinets on
  * the holding cabinet's appliance-day model (frankensim-hzfis.4.7) as the F2140 calibration
  * cabinet, with door openings through the busy periods: the cabinet family's own fixtures.
+ * `commissary_combi_3200` gives the oven exemplar's roll-in its steam generator and runs it on
+ * steam for its first two hours (frankensim-hzfis.4.8): a combination oven's steam mode.
  */
 
 import test from "node:test";
@@ -58,6 +60,7 @@ const EXEMPLARS = [
   "commissary_oven_3200",
   "commissary_griddle_3200",
   "commissary_cabinet_3200",
+  "commissary_combi_3200",
 ];
 const PHYSICS_EXEMPLAR = "commissary_models_3200";
 const LPG_EXEMPLAR = "commissary_lpg_3200";
@@ -65,6 +68,7 @@ const INDUCTION_EXEMPLAR = "commissary_induction_3200";
 const OVEN_EXEMPLAR = "commissary_oven_3200";
 const GRIDDLE_EXEMPLAR = "commissary_griddle_3200";
 const CABINET_EXEMPLAR = "commissary_cabinet_3200";
+const COMBI_EXEMPLAR = "commissary_combi_3200";
 const PHYSICS_EXEMPLARS = [
   PHYSICS_EXEMPLAR,
   "commissary_fried_3200",
@@ -73,6 +77,7 @@ const PHYSICS_EXEMPLARS = [
   OVEN_EXEMPLAR,
   GRIDDLE_EXEMPLAR,
   CABINET_EXEMPLAR,
+  COMBI_EXEMPLAR,
 ];
 // One therm [kWh], and the report's three-decimal rounding over a book of four phases and the
 // electric meter (half a Wh each) and the gas meter (half a millitherm), as natively.
@@ -238,7 +243,8 @@ for (const name of EXEMPLARS) {
     };
     const physics = physicsCoverage(JSON.parse(request), JSON.parse(run));
     if (PHYSICS_EXEMPLARS.includes(name)) {
-      const models = name === CABINET_EXEMPLAR ? 5 : [OVEN_EXEMPLAR, GRIDDLE_EXEMPLAR].includes(name) ? 3 : 2;
+      const models =
+        name === CABINET_EXEMPLAR ? 5 : [OVEN_EXEMPLAR, GRIDDLE_EXEMPLAR, COMBI_EXEMPLAR].includes(name) ? 3 : 2;
       assert.equal(
         physics.length,
         models,
