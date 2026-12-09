@@ -113,6 +113,8 @@ pub enum HeightFieldContactError {
         /// Supplied slice length.
         available: usize,
     },
+    /// Underlying GJK/EPA + MultiCCD prism query refused for a convex-hull collider.
+    ConvexPrism(crate::multiccd::GeneralContactError),
 }
 
 impl core::fmt::Display for HeightFieldContactError {
@@ -139,6 +141,7 @@ impl core::fmt::Display for HeightFieldContactError {
                 f,
                 "heightfield contact buffer holds {available} slots but max_contacts_per_pair is {needed}"
             ),
+            Self::ConvexPrism(e) => write!(f, "heightfield convex-hull prism refused: {e}"),
         }
     }
 }
@@ -837,6 +840,243 @@ fn test_cell(
         *tested_triangles += 1;
         collide_primitive_prism(chart, &prism, shape, rel_pose, margin, sink);
     }
+}
+
+/// Collide a heightfield terrain chart (shape 1) against a posed 3D
+/// [`fs_query::hull::ConvexHull`] (shape 2) by culling overlapping prisms via
+/// the chart's 2-bit `zmin` mask and 2×2 min/max pyramid, evaluating each
+/// surviving 6-vertex prism with [`crate::multiccd::collide_convex`], and
+/// applying the same deterministic seam deduplication and greedy FPS reduction
+/// as [`collide_heightfield`].
+///
+/// Emitted normals point from the heightfield toward the convex hull.
+#[allow(clippy::too_many_arguments)]
+pub fn collide_heightfield_hull(
+    chart: &HeightFieldChart,
+    hf_pose: &ColliderPose,
+    hull: &fs_query::hull::ConvexHull,
+    hull_pose: &ColliderPose,
+    query: &ContactQuery,
+    ccd_config: &crate::multiccd::GeneralContactConfig,
+    max_contacts_per_pair: usize,
+    gjk_scratch: &mut fs_query::gjk_epa::GjkEpaScratch,
+    out: &mut [ContactPoint],
+    workspace: &mut HeightFieldWorkspace,
+) -> Result<HeightFieldContactReport, HeightFieldContactError> {
+    workspace.clear();
+    hf_pose.validate()?;
+    hull_pose.validate()?;
+    query.validate()?;
+    ccd_config
+        .validate()
+        .map_err(HeightFieldContactError::ConvexPrism)?;
+    if max_contacts_per_pair == 0 {
+        return Err(HeightFieldContactError::InvalidContactCap);
+    }
+    if out.len() < max_contacts_per_pair {
+        return Err(HeightFieldContactError::ContactBufferTooSmall {
+            needed: max_contacts_per_pair,
+            available: out.len(),
+        });
+    }
+    if u32::try_from(chart.ncell_rows()).is_err() || u32::try_from(chart.ncell_cols()).is_err() {
+        return Err(HeightFieldContactError::GridIndexOverflow);
+    }
+
+    let rel_pose = hf_pose.inverse().compose(hull_pose);
+    let mut aabb_min = [f64::INFINITY; 3];
+    let mut aabb_max = [f64::NEG_INFINITY; 3];
+    let mut r_sq_max = 0.0_f64;
+    for &v in hull.vertices() {
+        let d2 = dot3(v, v);
+        if d2 > r_sq_max {
+            r_sq_max = d2;
+        }
+        let p = rel_pose.transform_point(v);
+        for axis in 0..3 {
+            if p[axis] < aabb_min[axis] {
+                aabb_min[axis] = p[axis];
+            }
+            if p[axis] > aabb_max[axis] {
+                aabb_max[axis] = p[axis];
+            }
+        }
+    }
+    let r_bound = r_sq_max.sqrt();
+    for axis in 0..3 {
+        aabb_min[axis] -= query.margin;
+        aabb_max[axis] += query.margin;
+    }
+
+    let Some(sg) = chart.aabb_to_subgrid(aabb_min, aabb_max)? else {
+        return Ok(HeightFieldContactReport {
+            count: 0,
+            candidates_before_reduction: 0,
+            clamped_normals: 0,
+            rejected_ghost_contacts: 0,
+            reduced_by_fps: false,
+            tested_triangles: 0,
+            subgrid: None,
+        });
+    };
+
+    let zmin = aabb_min[2];
+    let mut tested_triangles = 0_usize;
+    let hull_posed = crate::multiccd::PosedConvexCollider::new(
+        crate::multiccd::ConvexCollider::Hull(hull),
+        rel_pose,
+    );
+    let local_query = ContactQuery {
+        margin: query.margin,
+        tangent_hint_world: None,
+    };
+    let mut prism_buf = [ContactPoint {
+        position: [0.0; 3],
+        normal: [0.0, 0.0, 1.0],
+        tangent1: [1.0, 0.0, 0.0],
+        tangent2: [0.0, 1.0, 0.0],
+        distance: 0.0,
+    }; crate::multiccd::MAX_MULTICCD_CONTACTS];
+
+    let mut test_hull_cell = |row: usize, col: usize| -> Result<(), HeightFieldContactError> {
+        let mask = chart.cell_zmin_mask(row, col, zmin);
+        for tri in 0..2_u8 {
+            if (mask & (1 << tri)) == 0 {
+                continue;
+            }
+            let Some(prism) = chart.prism(TriangleId::new(row, col, tri)) else {
+                continue;
+            };
+            tested_triangles += 1;
+            let verts = [
+                prism.top[0],
+                prism.top[1],
+                prism.top[2],
+                prism.bottom[0],
+                prism.bottom[1],
+                prism.bottom[2],
+            ];
+            let prism_posed = crate::multiccd::PosedConvexCollider::new(
+                crate::multiccd::ConvexCollider::HFieldPrism { vertices: verts },
+                ColliderPose::IDENTITY,
+            );
+            let receipt = crate::multiccd::collide_convex(
+                &prism_posed,
+                &hull_posed,
+                &local_query,
+                ccd_config,
+                gjk_scratch,
+                None,
+                &mut prism_buf[..ccd_config.max_contacts],
+            )
+            .map_err(HeightFieldContactError::ConvexPrism)?;
+            for (slot, cp) in prism_buf[..receipt.count].iter().enumerate() {
+                workspace.candidates.push(LocalCandidate {
+                    key: PrismContactKey::new(row as u32, col as u32, tri, slot as u8),
+                    position: cp.position,
+                    normal: canonical_vec3(cp.normal),
+                    distance: cp.distance,
+                    intrinsic_tangent: None,
+                });
+            }
+        }
+        Ok(())
+    };
+
+    if sg.cell_count() <= 16 || chart.pyramid_levels() <= 1 {
+        for r in sg.rmin..sg.rmax {
+            for c in sg.cmin..sg.cmax {
+                test_hull_cell(r, c)?;
+            }
+        }
+    } else {
+        let mut stack = [(0_usize, 0_usize, 0_usize); 256];
+        let mut sp = 0_usize;
+        stack[sp] = (chart.pyramid_levels() - 1, 0, 0);
+        sp += 1;
+        while sp > 0 {
+            sp -= 1;
+            let (lvl, n_row, n_col) = stack[sp];
+            let Some(span) = chart.pyramid_node_span(lvl, n_row, n_col) else {
+                continue;
+            };
+            if span.rmax <= sg.rmin
+                || span.rmin >= sg.rmax
+                || span.cmax <= sg.cmin
+                || span.cmin >= sg.cmax
+            {
+                continue;
+            }
+            let Some((_, hi_z)) = chart.pyramid_node_bounds(lvl, n_row, n_col) else {
+                continue;
+            };
+            if hi_z < zmin {
+                continue;
+            }
+            if lvl == 0 {
+                test_hull_cell(n_row, n_col)?;
+            } else {
+                let child_lvl = lvl - 1;
+                let base_r = n_row * 2;
+                let base_c = n_col * 2;
+                for dr in (0..2).rev() {
+                    for dc in (0..2).rev() {
+                        if sp < stack.len() {
+                            stack[sp] = (child_lvl, base_r + dr, base_c + dc);
+                            sp += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    workspace.candidates.sort_unstable_by_key(|c| c.key);
+    let scale_m = chart
+        .extent()
+        .size_x_m
+        .max(chart.extent().size_y_m)
+        .max(r_bound);
+    deduplicate_local_candidates(&mut workspace.candidates, scale_m);
+    let candidates_before_reduction = workspace.candidates.len();
+    let reduced_by_fps = candidates_before_reduction > max_contacts_per_pair;
+    let written = if reduced_by_fps {
+        let cands = &workspace.candidates;
+        select_fps_mask(
+            candidates_before_reduction,
+            max_contacts_per_pair,
+            |i| cands[i].position,
+            |i| cands[i].distance,
+            |i| cands[i].key,
+            &mut workspace.selected,
+            &mut workspace.min_dist_sq,
+        );
+        let mut count = 0_usize;
+        for (i, &cand) in workspace.candidates.iter().enumerate() {
+            if workspace.selected[i] {
+                out[count] = to_world_contact(hf_pose, &cand, query)?;
+                workspace.emitted_keys.push(cand.key);
+                count += 1;
+            }
+        }
+        count
+    } else {
+        for (i, &cand) in workspace.candidates.iter().enumerate() {
+            out[i] = to_world_contact(hf_pose, &cand, query)?;
+            workspace.emitted_keys.push(cand.key);
+        }
+        candidates_before_reduction
+    };
+
+    Ok(HeightFieldContactReport {
+        count: written,
+        candidates_before_reduction,
+        clamped_normals: 0,
+        rejected_ghost_contacts: 0,
+        reduced_by_fps,
+        tested_triangles,
+        subgrid: Some(sg),
+    })
 }
 
 #[inline]

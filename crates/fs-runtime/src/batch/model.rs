@@ -1127,7 +1127,13 @@ pub enum BatchJointKind {
     Hinge,
     /// 1-DOF prismatic joint (`nq = 1`, `nv = 1`).
     Slide,
-    /// 6-DOF floating base (`nq = 7` `[tx, ty, tz, qw, qx, qy, qz]`, `nv = 6` `[wx, wy, wz, vx, vy, vz]`).
+    /// 6-DOF floating base (`nq = 7` `[tx, ty, tz, qw, qx, qy, qz]`,
+    /// `nv = 6` `[wx_world, wy_world, wz_world, vx_world, vy_world, vz_world]`).
+    ///
+    /// Note: this differs from `fs_mbd::articulated::JointKind::Free` (and
+    /// MuJoCo `mjJNT_FREE`), which stores `[vx_world, vy_world, vz_world,
+    /// wx_body, wy_body, wz_body]` with right-multiplied orientation updates.
+    /// Convert explicitly with [`free_qvel_from_mbd`] and [`free_qvel_to_mbd`].
     Free,
 }
 
@@ -2648,3 +2654,134 @@ impl fmt::Display for BatchError {
 }
 
 impl std::error::Error for BatchError {}
+
+fn normalize_free_quat(quat_wxyz: [f64; 4]) -> Result<[f64; 4], BatchError> {
+    if !quat_wxyz.iter().all(|c| c.is_finite()) {
+        return Err(BatchError::InvalidModel(
+            "free-joint quaternion must be finite".to_owned(),
+        ));
+    }
+    let max_abs = quat_wxyz.iter().fold(0.0_f64, |acc, c| acc.max(c.abs()));
+    if max_abs == 0.0 {
+        return Err(BatchError::InvalidModel(
+            "free-joint quaternion must have nonzero norm".to_owned(),
+        ));
+    }
+    let s = quat_wxyz.map(|c| c / max_abs);
+    let inv = 1.0 / (s[0] * s[0] + s[1] * s[1] + s[2] * s[2] + s[3] * s[3]).sqrt();
+    if !inv.is_finite() {
+        return Err(BatchError::InvalidModel(
+            "free-joint quaternion normalization overflowed".to_owned(),
+        ));
+    }
+    Ok(s.map(|c| c * inv))
+}
+
+/// Convert a 6-DOF free-joint velocity from `fs_mbd::articulated::JointKind::Free`
+/// / MuJoCo `mjJNT_FREE` convention (`[vx_world, vy_world, vz_world, wx_body,
+/// wy_body, wz_body]`, right-multiplied `q_next = q * exp(dt * w_body)`) into
+/// [`BatchJointKind::Free`] convention (`[wx_world, wy_world, wz_world,
+/// vx_world, vy_world, vz_world]`, left-multiplied `q_next = exp(dt * w_world) * q`).
+///
+/// `quat_wxyz` is the body orientation `[w, x, y, z]` mapping body vectors into
+/// world coordinates (`v_world = R(q) * v_body`); any finite nonzero quaternion
+/// is normalized before rotation.
+///
+/// # Errors
+/// Returns [`BatchError::InvalidModel`] if `quat_wxyz` or `mbd_qvel` contains
+/// non-finite values or `quat_wxyz` has zero norm.
+pub fn free_qvel_from_mbd(
+    quat_wxyz: [f64; 4],
+    mbd_qvel: [f64; 6],
+) -> Result<[f64; 6], BatchError> {
+    if !mbd_qvel.iter().all(|c| c.is_finite()) {
+        return Err(BatchError::InvalidModel(
+            "free-joint mbd velocity must be finite".to_owned(),
+        ));
+    }
+    let [w, x, y, z] = normalize_free_quat(quat_wxyz)?;
+    let (xx, yy, zz) = (x * x, y * y, z * z);
+    let (xy, xz, yz) = (x * y, x * z, y * z);
+    let (wx, wy, wz) = (w * x, w * y, w * z);
+    let wb = [mbd_qvel[3], mbd_qvel[4], mbd_qvel[5]];
+    let ww0 = (1.0 - 2.0 * (yy + zz)) * wb[0] + 2.0 * (xy - wz) * wb[1] + 2.0 * (xz + wy) * wb[2];
+    let ww1 = 2.0 * (xy + wz) * wb[0] + (1.0 - 2.0 * (xx + zz)) * wb[1] + 2.0 * (yz - wx) * wb[2];
+    let ww2 = 2.0 * (xz - wy) * wb[0] + 2.0 * (yz + wx) * wb[1] + (1.0 - 2.0 * (xx + yy)) * wb[2];
+    Ok([ww0, ww1, ww2, mbd_qvel[0], mbd_qvel[1], mbd_qvel[2]])
+}
+
+/// Inverse of [`free_qvel_from_mbd`]: convert a [`BatchJointKind::Free`]
+/// velocity (`[wx_world, wy_world, wz_world, vx_world, vy_world, vz_world]`)
+/// into `fs_mbd::articulated::JointKind::Free` / MuJoCo `mjJNT_FREE` convention
+/// (`[vx_world, vy_world, vz_world, wx_body, wy_body, wz_body]`).
+///
+/// # Errors
+/// Returns [`BatchError::InvalidModel`] if `quat_wxyz` or `batch_qvel` contains
+/// non-finite values or `quat_wxyz` has zero norm.
+pub fn free_qvel_to_mbd(
+    quat_wxyz: [f64; 4],
+    batch_qvel: [f64; 6],
+) -> Result<[f64; 6], BatchError> {
+    if !batch_qvel.iter().all(|c| c.is_finite()) {
+        return Err(BatchError::InvalidModel(
+            "free-joint batch velocity must be finite".to_owned(),
+        ));
+    }
+    let [w, x, y, z] = normalize_free_quat(quat_wxyz)?;
+    let (xx, yy, zz) = (x * x, y * y, z * z);
+    let (xy, xz, yz) = (x * y, x * z, y * z);
+    let (wx, wy, wz) = (w * x, w * y, w * z);
+    let ww = [batch_qvel[0], batch_qvel[1], batch_qvel[2]];
+    // Apply R(q)^T = R(q^{-1}).
+    let wb0 = (1.0 - 2.0 * (yy + zz)) * ww[0] + 2.0 * (xy + wz) * ww[1] + 2.0 * (xz - wy) * ww[2];
+    let wb1 = 2.0 * (xy - wz) * ww[0] + (1.0 - 2.0 * (xx + zz)) * ww[1] + 2.0 * (yz + wx) * ww[2];
+    let wb2 = 2.0 * (xz + wy) * ww[0] + 2.0 * (yz - wx) * ww[1] + (1.0 - 2.0 * (xx + yy)) * ww[2];
+    Ok([batch_qvel[3], batch_qvel[4], batch_qvel[5], wb0, wb1, wb2])
+}
+
+#[cfg(test)]
+mod free_twist_tests {
+    use super::*;
+
+    fn qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+        [
+            a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+            a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+            a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+            a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+        ]
+    }
+
+    fn qexp(theta: [f64; 3]) -> [f64; 4] {
+        let ang = (theta[0] * theta[0] + theta[1] * theta[1] + theta[2] * theta[2]).sqrt();
+        if ang == 0.0 {
+            return [1.0, 0.0, 0.0, 0.0];
+        }
+        let s = (0.5 * ang).sin() / ang;
+        [(0.5 * ang).cos(), theta[0] * s, theta[1] * s, theta[2] * s]
+    }
+
+    #[test]
+    fn free_qvel_roundtrip_and_left_right_exp_match() {
+        let q = normalize_free_quat([0.7, -0.3, 0.5, 0.4]).expect("unit quat");
+        let v_mbd = [1.25, -0.75, 2.5, 0.4, -1.1, 0.8];
+        let v_batch = free_qvel_from_mbd(q, v_mbd).expect("from_mbd");
+        let back = free_qvel_to_mbd(q, v_batch).expect("to_mbd");
+        for i in 0..6 {
+            assert!((back[i] - v_mbd[i]).abs() < 1.0e-14, "idx {i}");
+        }
+        assert_eq!(&v_batch[3..6], &v_mbd[0..3]);
+
+        // exp(dt * w_world) * q == q * exp(dt * w_body)
+        let dt = 0.02;
+        let q_left = qmul(qexp([dt * v_batch[0], dt * v_batch[1], dt * v_batch[2]]), q);
+        let q_right = qmul(q, qexp([dt * v_mbd[3], dt * v_mbd[4], dt * v_mbd[5]]));
+        for k in 0..4 {
+            assert!((q_left[k] - q_right[k]).abs() < 1.0e-14, "quat {k}");
+        }
+
+        assert!(free_qvel_from_mbd([0.0; 4], v_mbd).is_err());
+        assert!(free_qvel_to_mbd([f64::NAN, 0.0, 0.0, 1.0], v_batch).is_err());
+        assert!(free_qvel_from_mbd(q, [f64::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0]).is_err());
+    }
+}

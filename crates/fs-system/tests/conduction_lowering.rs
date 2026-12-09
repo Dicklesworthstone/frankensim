@@ -30,8 +30,8 @@ use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, InterfacePair, Scen
 use fs_system::lowering::Observed;
 use fs_system::lowering::owners::register_owner_defaults;
 use fs_system::{
-    BlockSolverPolicy, CardStore, ComponentOracleTable, LoweredSystem,
-    LoweringError, LoweringRegistry, MonolithicConfig,
+    BlockSolverPolicy, CardStore, ComponentOracleTable, LoweredSystem, LoweringError,
+    LoweringRegistry, MonolithicConfig,
 };
 
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);

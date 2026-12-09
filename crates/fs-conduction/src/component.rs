@@ -2105,10 +2105,16 @@ impl Component for ConductionBody<'_> {
     });
 
     /// Refuses, writing nothing, for a body with a part its identity cannot
-    /// bind: a boundary with sheet conduction, or a solver whose storage is
-    /// more than its capacitance matrix.
+    /// bind (a boundary with sheet conduction, or a solver whose storage is
+    /// more than its capacitance matrix), or for a field whose length is not
+    /// the mesh's or that contains a non-finite or non-positive temperature.
     fn encode_state(&self, state: &Vec<f64>, words: &mut Vec<u64>) -> bool {
-        if !self.has_codec() {
+        if !self.has_codec()
+            || state.len() != self.weights.len()
+            || !state
+                .iter()
+                .all(|kelvin| kelvin.is_finite() && *kelvin > 0.0)
+        {
             return false;
         }
         encode_field(state, words);
@@ -2197,10 +2203,10 @@ impl Component for ConductionBody<'_> {
             self.return_stage_scratch(stage_scratch);
             self.return_nonlinear_scratch(nl_scratch);
             let (summary, neumann_out_w) = step_result?;
-            self.port_readings(new, outputs);
             let heat_j = heat_in_j(&self.patches, dt_s, inputs);
             let stored_old_j = self.stored_energy_j(old)?;
             let stored_new_j = self.stored_energy_j(new)?;
+            self.port_readings(new, outputs);
             let units = (self.weights.len() + 16) as f64 * f64::EPSILON;
             let receipt = Receipt {
                 stored_change_j: summary.stored_energy_change_j,
@@ -2232,8 +2238,8 @@ impl Component for ConductionBody<'_> {
                     .step
             }
         };
-        self.port_readings(&step.temperature, outputs);
         let receipt = self.step_receipt(cx, problem, old, dt_s, inputs, &step)?;
+        self.port_readings(&step.temperature, outputs);
         new.clear();
         new.extend_from_slice(&step.temperature);
         self.record_primal(old, dt_s, inputs, step);
@@ -2633,6 +2639,7 @@ impl PortTangent for ConductionBody<'_> {
                 )?;
                 let neumann_out_w = self.patches_neumann_out_w(inputs, &mut stage_scratch.flux)?;
                 stage_scratch.delta.resize(self.weights.len(), 0.0);
+                stage_scratch.delta.fill(0.0);
                 self.nodal_loads(d_inputs, &mut stage_scratch.delta);
                 let ok = self.solver.jvp_nonlinear_pure_neumann_into(
                     cx,

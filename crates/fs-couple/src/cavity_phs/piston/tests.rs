@@ -420,11 +420,15 @@ mod adiabatic_solid_cavity_bridge {
     fn shell() -> (Vec<[f64;3]>, Vec<[usize;4]>) {
         let nodes=vec![[0.,0.,0.],[3.,0.,0.],[0.,3.,0.],[0.,0.,3.],
             [0.5,0.5,0.5],[1.5,0.5,0.5],[0.5,1.5,0.5],[0.5,0.5,1.5]];
-        let mut tets=Vec::new();
-        for [a,b,c] in [[0,1,2],[0,1,3],[0,2,3],[1,2,3]] {
-            tets.push([a+4,b+4,c+4,c]); tets.push([a+4,b+4,b,c]); tets.push([a+4,a,b,c]);
-        }
-        (nodes,tets)
+        // Three positive-orientation tetrahedra in each face layer. The
+        // inner and outer triangle sets keep their original connectivity.
+        let tets = vec![
+            [4, 6, 5, 2], [4, 5, 1, 2], [4, 1, 0, 2],
+            [4, 5, 7, 3], [4, 1, 5, 3], [4, 0, 1, 3],
+            [4, 7, 6, 3], [4, 6, 2, 3], [4, 2, 0, 3],
+            [5, 6, 7, 3], [5, 2, 6, 3], [5, 1, 2, 3],
+        ];
+        (nodes, tets)
     }
     fn cavity(nodes:&[[f64;3]],tets:&[[usize;4]],cx:&Cx<'_>)->ClosedTetCavity {
         let surface=Arc::new(ClosedTetPressureSurface::new(nodes,tets,TetAssemblyBudget::standard(),

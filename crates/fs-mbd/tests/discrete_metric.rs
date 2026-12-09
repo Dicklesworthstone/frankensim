@@ -2003,3 +2003,230 @@ fn g5_zero_warm_heap_allocations_stage_guards_and_determinism() {
     assert_eq!(inv_ws.allocation_snapshot(), inv_snap_before);
     assert_eq!(inv_ptr_after, inv_ptr_before);
 }
+
+#[test]
+fn discrete_metric_refuses_oversized_dual_alloc_and_grows_cleanly() {
+    let inertia = SpatialInertia::new(
+        1.0,
+        Vec3::new(0.0, 0.0, 0.0),
+        Mat3 {
+            m: [0.1, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1],
+        },
+    )
+    .expect("inertia");
+    let model = ArticulatedModel::new(vec![Link::new(
+        "link",
+        None,
+        Se3::identity(),
+        JointModel::free(),
+        inertia,
+    )])
+    .expect("model");
+
+    // 24,576 constraint rows would allocate ~9.66 GiB dense dual matrices; must fail closed.
+    let err = DiscreteMetricWorkspace::new(&model, 24_576).err();
+    assert!(matches!(
+        err,
+        Some(DiscreteMetricError::CapacityExceeded {
+            field: "dual_a",
+            required: 24_576,
+            ..
+        })
+    ));
+
+    // Dynamic growth doubles cleanly up to caller cap and stays zero-alloc once sized.
+    let mut ws = DiscreteMetricWorkspace::new(&model, 16).expect("small ws");
+    assert!(!ws.ensure_constraint_capacity(12, 256).expect("no grow"));
+    assert!(ws.ensure_constraint_capacity(70, 256).expect("grows"));
+    assert_eq!(ws.max_constraints(), 128);
+    let snap = ws.allocation_snapshot();
+    assert!(!ws.ensure_constraint_capacity(100, 256).expect("warm"));
+    assert_eq!(ws.allocation_snapshot(), snap);
+    assert!(matches!(
+        ws.ensure_constraint_capacity(300, 256),
+        Err(DiscreteMetricError::CapacityExceeded {
+            field: "constraints",
+            required: 300,
+            capacity: 256,
+        })
+    ));
+}
+
+#[test]
+fn discrete_metric_tree_awake_freezes_sleeping_tree_and_steps_awake_tree() {
+    let inertia = SpatialInertia::new(
+        2.0,
+        Vec3::new(0.0, 0.0, 0.0),
+        Mat3 {
+            m: [0.2, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.2],
+        },
+    )
+    .expect("inertia");
+    let model = ArticulatedModel::new(vec![
+        Link::new("t0", None, Se3::identity(), JointModel::free(), inertia),
+        Link::new("t1", None, Se3::identity(), JointModel::free(), inertia),
+    ])
+    .expect("two-tree forest");
+    let q0 = [
+        0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, // tree 0 (awake)
+        2.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, // tree 1 (asleep)
+    ];
+    let v0 = [0.0; 12];
+    let mut qfrc_applied = [0.0; 12];
+    qfrc_applied[2] = -19.62;
+    qfrc_applied[8] = -19.62; // gravity on sleeping tree must be skipped
+    let z = [0.0; 12];
+    let awake = [true, false];
+    let inputs = DiscreteMetricInputs {
+        timestep: 0.002,
+        integrator: ArticulatedIntegrator::DiscreteMetric,
+        qfrc_applied: &qfrc_applied,
+        qfrc_bias: &z,
+        qfrc_passive_other: &z,
+        qfrc_act_other: &z,
+        passive_stiffness: &z,
+        passive_displacement: &z,
+        passive_damping: &z,
+        act_stiffness: &z,
+        act_displacement: &z,
+        act_damping: &z,
+        cross_couplings: &[],
+        constraints: &[],
+        tree_awake: Some(&awake),
+        refsafe_enabled: true,
+        constraint_tolerance: 1.0e-12,
+    };
+    let mut art_ws = ArticulatedWorkspace::new(&model);
+    let mut ws = DiscreteMetricWorkspace::new(&model, 16).expect("ws");
+    let mut qn = [0.0; 14];
+    let mut vn = [0.0; 12];
+    let rec = step_discrete_metric_into(&model, &q0, &v0, &inputs, &mut art_ws, &mut ws, &mut qn, &mut vn)
+        .expect("masked step");
+    assert!(vn[2] < -0.01 && qn[2] < 1.0, "awake tree falls under gravity");
+    assert_eq!(&vn[6..12], &[0.0; 6], "sleeping tree velocity frozen");
+    assert_eq!(&qn[7..14], &q0[7..14], "sleeping tree pose frozen verbatim");
+    assert!(rec.energy.energy_residual_j.abs() <= 1.0e-12);
+}
+
+#[test]
+fn discrete_metric_primal_solves_coupled_elliptic_cone_in_one_pass() {
+    use fs_contact::primal_proximal::{ConeEncoding, ContactDim, PrimalContact, PrimalSolverConfig};
+    use fs_mbd::articulated::discrete_metric::step_discrete_metric_primal_into;
+
+    let inertia = SpatialInertia::new(
+        1.0,
+        Vec3::new(0.0, 0.0, 0.0),
+        Mat3 {
+            m: [0.1, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1],
+        },
+    )
+    .expect("inertia");
+    let model = ArticulatedModel::new(vec![Link::new(
+        "free_box",
+        None,
+        Se3::identity(),
+        JointModel::free(),
+        inertia,
+    )])
+    .expect("model");
+    let q0 = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+    let v0 = [0.0; 6];
+    let applied = [15.0, 0.0, -10.0, 0.0, 0.0, 0.0]; // Fx=15 > mu*Fn=0.5*10=5 -> sliding!
+    let z = [0.0; 6];
+    let inputs = DiscreteMetricInputs {
+        timestep: 0.002,
+        integrator: ArticulatedIntegrator::DiscreteMetric,
+        qfrc_applied: &applied,
+        qfrc_bias: &z,
+        qfrc_passive_other: &z,
+        qfrc_act_other: &z,
+        passive_stiffness: &z,
+        passive_displacement: &z,
+        passive_damping: &z,
+        act_stiffness: &z,
+        act_displacement: &z,
+        act_damping: &z,
+        cross_couplings: &[],
+        constraints: &[],
+        tree_awake: None,
+        refsafe_enabled: true,
+        constraint_tolerance: 1.0e-10,
+    };
+    let contact = PrimalContact {
+        dim: ContactDim::Slide3,
+        encoding: ConeEncoding::Elliptic,
+        friction: [0.5, 0.5, 0.0, 0.0, 0.0],
+        normal_compliance: 1.0e-6,
+        impratio: 1.0,
+        // Rows: normal (+z), tangent1 (+x), tangent2 (+y) in [vx,vy,vz,wx,wy,wz].
+        jacobian: vec![
+            0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+        ],
+        aref: [0.0; 6],
+    };
+    let mut art_ws = ArticulatedWorkspace::new(&model);
+    let mut ws = DiscreteMetricWorkspace::new(&model, 0).expect("zero dual rows needed");
+    let mut qn = [0.0; 7];
+    let mut vn = [0.0; 6];
+    let (rec, sol) = step_discrete_metric_primal_into(
+        &model,
+        &q0,
+        &v0,
+        &inputs,
+        &[],
+        &[],
+        &[contact],
+        PrimalSolverConfig::default(),
+        None,
+        &mut art_ws,
+        &mut ws,
+        &mut qn,
+        &mut vn,
+    )
+    .expect("coupled primal step");
+    assert!(sol.receipt.converged);
+    let cf = sol.contact_forces[0];
+    assert!(cf[0] > 9.0, "positive normal force, got {}", cf[0]);
+    assert!(
+        (cf[1].hypot(cf[2]) - 0.5 * cf[0]).abs() <= 1.0e-3 * cf[0],
+        "sliding contact sits on elliptic Coulomb cone: fn={}, ft=({}, {})",
+        cf[0],
+        cf[1],
+        cf[2]
+    );
+    assert!(rec.energy.energy_residual_j.abs() <= 1.0e-10);
+}
+
+#[test]
+fn ensure_constraint_capacity_clamps_small_caps_below_64() {
+    let model = build_single_revolute_arm(0.5);
+
+    // Case 1: tight byte budget smaller than the 64-row initial growth step.
+    let tight_budget = 2 * 16 * 16 * core::mem::size_of::<f64>();
+    let mut tight_ws = DiscreteMetricWorkspace::with_budget(&model, 0, tight_budget, true)
+        .expect("zero-row workspace under tight budget");
+    assert!(
+        tight_ws
+            .ensure_constraint_capacity(10, 32)
+            .expect("10 <= 16 budget rows must succeed")
+    );
+    assert_eq!(tight_ws.max_constraints(), 16);
+    assert!(tight_ws.ensure_constraint_capacity(17, 32).is_err());
+
+    // Case 2: generous byte budget, tight caller max_rows < 64.
+    let mut capped_ws = DiscreteMetricWorkspace::new(&model, 0).expect("default budget ws");
+    assert!(
+        capped_ws
+            .ensure_constraint_capacity(10, 16)
+            .expect("10 <= 16 max_rows must succeed")
+    );
+    assert_eq!(capped_ws.max_constraints(), 16);
+    assert!(
+        !capped_ws
+            .ensure_constraint_capacity(16, 16)
+            .expect("already at capacity")
+    );
+    assert!(capped_ws.ensure_constraint_capacity(17, 16).is_err());
+}

@@ -465,3 +465,40 @@ dependency-clean. No cargo features alter semantics.
 `tests/fieldlease_battery.rs` (E7.1-ii lease/staleness/claims), and
 `node-harness/engine_harness.mjs` (the SAME exports exercised against
 the actual wasm binary). Repro: `cd crates/fs-flyer-wasm && cargo test`.
+
+## Opt-in reciprocal propeller wash
+
+The active composed `system::FlyerFlightSystem` accepts
+`new_with_slipstream_coupling(card, SlipstreamCoupling::Reciprocal)`.
+`SlipstreamCoupling` also exposes `Prescribed` and `Disabled`; the existing
+`new` and boolean `new_with_slipstream` constructors retain their prescribed
+signal behavior. `slipstream_coupling()` reports the selected mode, and
+`slipstream_enabled()` is true for either active connection.
+
+Reciprocal mode constructs both rotors with
+`RotorComponent::dynamic_inflow_with_wake` and the lifting surfaces with
+`LiftingSurfaceConfig::enable_incident_power_port`. The same fixed body-frame
+disk-to-strip matrix `A` used by the prescribed path supplies the columns of
+`-A` to `SystemBuilder::power_map_members`. Each rotor returns its solved
+midpoint induction, the wing receives `incident = A*v_i_mid`, and its strip
+forces return `e = A^T*F_strip` to the native wake momentum equations. The two
+rotors and wing therefore exchange opposite mapped power during the same
+physical step. This mode uses no `SlipstreamJoiner` or diagnostic endpoint
+induction as its power-coordinate velocity.
+
+Initialization prepares each isolated wake through the rotor component with
+zero receiver force. Input and output storage follow its actual `PortLayout`,
+so the optional wake port is initialized explicitly without a slice-length
+refusal. Native initialization errors propagate as `FlyerSystemError` instead
+of silently replacing the wake by zero. A stationary shaft starts with
+undeveloped wake. The bounded isolated preparation is an initial condition,
+not a coupled wing/rotor or full-aircraft trim; the first system step resolves
+the receiver reaction. The fixed spatial wash geometry and the native
+normal-flow/section domains remain the model's scope.
+
+Focused `system::tests` cases cover isolated initialization through both rotor
+layouts, the prescribed and power-incident lifting-surface layouts, short
+reciprocal airborne stepping with changed rotor loads and a closed ledger,
+and deterministic replay of the sealed kernel checkpoint with external
+control/wind cells held fixed. That replay exercises the physical component
+states and power-map ports; it does not provide a full driver checkpoint.

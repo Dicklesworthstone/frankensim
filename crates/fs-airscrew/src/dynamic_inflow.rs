@@ -8,6 +8,9 @@
 //! not a fitted time constant or additional rigid-aircraft mass.
 //! Positive `v_i` increases the oncoming relative flow seen by the blades;
 //! the corresponding physical air impulse opposes aircraft thrust.
+//! An optional generalized wake force `e` enters as `T + e` and exchanges
+//! power `e v_i` with another owner. It does not change the blade thrust or
+//! torque reported by the original section law.
 //!
 //! This is a declared UNIFORM-disk model. Blade forces reuse the native
 //! section law and radial quadrature at the current induced velocity;
@@ -58,7 +61,8 @@ pub struct RotorEvaluation {
 }
 
 /// Implicit-midpoint wake step using the accepted midpoint thrust.
-/// Work here is thrust times INDUCED velocity; it is not total shaft work.
+/// Blade-induced work is thrust times INDUCED velocity, not total shaft work.
+/// External wake work is an independent power transfer at that same velocity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InflowStep {
     /// Accepted disk-induced velocity [m/s].
@@ -68,9 +72,12 @@ pub struct InflowStep {
     /// Blade impulse into the induced-flow coordinate [N s]; the physical
     /// air reaction is opposite the positive aircraft-thrust direction.
     pub thrust_impulse_ns: f64,
+    /// External generalized force times duration [N s], positive into the
+    /// induced-flow coordinate; zero for steps without an external load.
+    pub external_impulse_ns: f64,
     /// Momentum transported out of this reduced wake state [N s].
     pub transport_impulse_ns: f64,
-    /// `m_a Δv_i - thrust_impulse + transport_impulse` [N s].
+    /// `m_a Δv_i - thrust_impulse - external_impulse + transport_impulse` [N s].
     pub momentum_residual_ns: f64,
     /// Apparent-fluid kinetic energy before this step [J].
     pub kinetic_before_j: f64,
@@ -78,9 +85,13 @@ pub struct InflowStep {
     pub kinetic_after_j: f64,
     /// Accepted midpoint thrust times midpoint induced velocity times duration [J].
     pub induced_work_j: f64,
+    /// External force times the same midpoint induced velocity and duration [J].
+    /// Positive work enters the wake; zero for steps without an external load.
+    pub external_work_j: f64,
     /// Work carried by the modeled momentum flux [J].
     pub transport_work_j: f64,
-    /// Change in stored energy minus induced work plus transport work [J].
+    /// Stored-energy change minus blade-induced and external work, plus
+    /// transport work [J].
     pub energy_residual_j: f64,
 }
 
@@ -313,11 +324,76 @@ impl UniformAxialInflow {
         axial_mps: f64,
         omega_rad_s: f64,
         dt_s: f64,
+        checkpoint: impl FnMut() -> Result<(), E>,
+    ) -> Result<CoupledRotorStep, E> {
+        self.step_rotor_with_load_checkpointed(
+            input,
+            induced_mps,
+            axial_mps,
+            omega_rad_s,
+            0.0,
+            dt_s,
+            checkpoint,
+        )
+    }
+
+    /// Advance the original blade/wake equations with an external wake force.
+    ///
+    /// The finite signed `wake_load_n` is held over the step and enters
+    /// `m_a dv_i/dt = T_blades + wake_load_n - 2 rho A v_i (V + v_i)`.
+    /// Its impulse and work are reported separately from the actual blade
+    /// thrust and induced work. Both use the accepted midpoint induction;
+    /// no separate steady solve or delayed load is introduced. A zero load
+    /// preserves [`Self::step_rotor`] bit for bit.
+    ///
+    /// # Errors
+    /// The refusals of [`Self::step_rotor`], or `dynamic-inflow-invalid` for
+    /// a nonfinite force or unrepresentable external work/impulse.
+    pub fn step_rotor_with_load(
+        self,
+        input: &dyn RotorInput,
+        induced_mps: f64,
+        axial_mps: f64,
+        omega_rad_s: f64,
+        wake_load_n: f64,
+        dt_s: f64,
+    ) -> Result<CoupledRotorStep, Refusal> {
+        self.step_rotor_with_load_checkpointed::<Refusal>(
+            input,
+            induced_mps,
+            axial_mps,
+            omega_rad_s,
+            wake_load_n,
+            dt_s,
+            || Ok(()),
+        )
+    }
+
+    /// The externally loaded coupled step with caller-owned checkpoints.
+    ///
+    /// Checkpoint locations and transactional behavior are those of
+    /// [`Self::step_rotor_checkpointed`]; callback errors propagate unchanged.
+    ///
+    /// # Errors
+    /// The refusals of [`Self::step_rotor_with_load`] converted into `E`, or
+    /// the exact error returned by `checkpoint`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_rotor_with_load_checkpointed<E: From<Refusal>>(
+        self,
+        input: &dyn RotorInput,
+        induced_mps: f64,
+        axial_mps: f64,
+        omega_rad_s: f64,
+        wake_load_n: f64,
+        dt_s: f64,
         mut checkpoint: impl FnMut() -> Result<(), E>,
     ) -> Result<CoupledRotorStep, E> {
         checkpoint()?;
         if !dt_s.is_finite() || dt_s <= 0.0 {
             return Err(invalid("wake step duration must be positive finite").into());
+        }
+        if !wake_load_n.is_finite() {
+            return Err(invalid("external wake force must be finite").into());
         }
         self.admit_flow(axial_mps, induced_mps)?;
         let (after, midpoint, thrust_n, torque_nm) = self.solve_rotor_midpoint(
@@ -325,10 +401,19 @@ impl UniformAxialInflow {
             induced_mps,
             axial_mps,
             omega_rad_s,
+            wake_load_n,
             dt_s,
             &mut checkpoint,
         )?;
-        let inflow = self.step_receipt(induced_mps, axial_mps, thrust_n, dt_s, midpoint, after)?;
+        let inflow = self.step_receipt(
+            induced_mps,
+            axial_mps,
+            thrust_n,
+            wake_load_n,
+            dt_s,
+            midpoint,
+            after,
+        )?;
         checkpoint()?;
         Ok(CoupledRotorStep {
             inflow,
@@ -337,39 +422,51 @@ impl UniformAxialInflow {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn midpoint_residual(
         self,
         input: &dyn RotorInput,
         v_old: f64,
         v_rel: f64,
         omega: f64,
+        wake_load_n: f64,
         dt_s: f64,
         v_mid: f64,
     ) -> Result<(f64, f64, f64), Refusal> {
         let loads = self.evaluate(input, v_rel, v_mid, omega)?;
         let inertia_term = (2.0 * self.apparent_mass_kg / dt_s) * (v_mid - v_old);
         let residual = inertia_term + loads.inflow.momentum_flux_n - loads.thrust_n;
+        // Retain the original arithmetic, including signed zero, when unloaded.
+        let residual = if wake_load_n == 0.0 {
+            residual
+        } else {
+            residual - wake_load_n
+        };
         if !residual.is_finite() {
             return Err(invalid("unrepresentable coupled midpoint residual"));
         }
         Ok((residual, loads.thrust_n, loads.torque_nm))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn solve_rotor_midpoint<E: From<Refusal>>(
         self,
         input: &dyn RotorInput,
         v_old: f64,
         v_rel: f64,
         omega: f64,
+        wake_load_n: f64,
         dt_s: f64,
         checkpoint: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<(f64, f64, f64, f64), E> {
         checkpoint()?;
         let (g_old, t_old, q_old) =
-            self.midpoint_residual(input, v_old, v_rel, omega, dt_s, v_old)?;
+            self.midpoint_residual(input, v_old, v_rel, omega, wake_load_n, dt_s, v_old)?;
         let k_mom = 2.0 * self.density_kg_m3 * self.area_m2;
         let inv_inertia = 2.0 * self.apparent_mass_kg / dt_s;
-        let scale0 = (t_old.abs() + inv_inertia * (v_old.abs() + 1.0)).max(1.0);
+        let scale0 = (t_old.abs() + inv_inertia * (v_old.abs() + 1.0))
+            .max(1.0)
+            .max(wake_load_n.abs());
         let tol = MIDPOINT_REL_TOL * scale0;
         if !tol.is_finite() {
             return Err(invalid("unrepresentable midpoint residual tolerance").into());
@@ -380,29 +477,30 @@ impl UniformAxialInflow {
         let tol_at = |v_mid: f64, t_mid: f64| -> f64 {
             let flux_abs = (k_mom * v_mid * (v_rel + v_mid)).abs();
             let inertia_abs = (inv_inertia * (v_mid - v_old)).abs();
-            MIDPOINT_REL_TOL
-                * scale0
-                    .max(t_mid.abs())
-                    .max(flux_abs)
-                    .max(inertia_abs)
+            MIDPOINT_REL_TOL * scale0.max(t_mid.abs()).max(flux_abs).max(inertia_abs)
         };
         if g_old.abs() <= tol_at(v_old, t_old) {
             return Ok((v_old, v_old, t_old, q_old));
         }
 
-        // Use the exact held-thrust midpoint as the same O(dt^2) seed. A
+        // Use the exact held-total-force midpoint as the same O(dt^2) seed. A
         // rejected seed falls back to v_old without constructing a Refusal:
         // the coupled blade law may still have an admissible normal-flow root.
         let v_min = -MAX_BRAKING_INDUCTION * v_rel;
+        let held_force = if wake_load_n == 0.0 {
+            t_old
+        } else {
+            t_old + wake_load_n
+        };
         let v_seed = self
-            .held_midpoint(v_old, v_rel, t_old, dt_s)
+            .held_midpoint(v_old, v_rel, held_force, dt_s)
             .and_then(|midpoint| {
                 let after = midpoint + (midpoint - v_old);
                 if !after.is_finite() || !midpoint.is_finite() || after < v_min || midpoint < v_min
                 {
                     return None;
                 }
-                self.step_values(v_old, v_rel, t_old, dt_s, midpoint, after)
+                self.step_values(v_old, v_rel, t_old, wake_load_n, dt_s, midpoint, after)
                     .map(|s| s.midpoint_induced_mps)
             })
             .unwrap_or(v_old)
@@ -414,7 +512,7 @@ impl UniformAxialInflow {
         if (v_seed - v_old).abs() > 0.0 {
             checkpoint()?;
             let (g_seed, t_seed, q_seed) =
-                self.midpoint_residual(input, v_old, v_rel, omega, dt_s, v_seed)?;
+                self.midpoint_residual(input, v_old, v_rel, omega, wake_load_n, dt_s, v_seed)?;
             if g_seed.abs() <= tol_at(v_seed, t_seed) {
                 return Ok((v_seed + (v_seed - v_old), v_seed, t_seed, q_seed));
             }
@@ -444,7 +542,7 @@ impl UniformAxialInflow {
                     break;
                 }
                 let (gc, tc, qc) =
-                    self.midpoint_residual(input, v_old, v_rel, omega, dt_s, cand)?;
+                    self.midpoint_residual(input, v_old, v_rel, omega, wake_load_n, dt_s, cand)?;
                 if gc.abs() <= tol_at(cand, tc) {
                     return Ok((cand + (cand - v_old), cand, tc, qc));
                 }
@@ -481,7 +579,8 @@ impl UniformAxialInflow {
             let span = hi - lo;
             let mid = 0.5 * (lo + hi);
             if mid == lo || mid == hi || span <= 8.0 * f64::EPSILON * lo.abs().max(hi.abs()) {
-                let (gm, tm, qm) = self.midpoint_residual(input, v_old, v_rel, omega, dt_s, mid)?;
+                let (gm, tm, qm) =
+                    self.midpoint_residual(input, v_old, v_rel, omega, wake_load_n, dt_s, mid)?;
                 if gm.abs() < best_g {
                     best_g = gm.abs();
                     best_v = mid;
@@ -504,7 +603,8 @@ impl UniformAxialInflow {
             } else {
                 0.5 * (lo + hi)
             };
-            let (gv, tv, qv) = self.midpoint_residual(input, v_old, v_rel, omega, dt_s, v_try)?;
+            let (gv, tv, qv) =
+                self.midpoint_residual(input, v_old, v_rel, omega, wake_load_n, dt_s, v_try)?;
             if gv.abs() < best_g {
                 best_g = gv.abs();
                 best_v = v_try;
@@ -567,7 +667,7 @@ impl UniformAxialInflow {
                 )
             })?;
         let after = midpoint + (midpoint - induced_mps);
-        self.step_receipt(induced_mps, axial_mps, thrust_n, dt_s, midpoint, after)
+        self.step_receipt(induced_mps, axial_mps, thrust_n, 0.0, dt_s, midpoint, after)
     }
 
     fn held_midpoint(
@@ -588,57 +688,97 @@ impl UniformAxialInflow {
         Some(2.0 * c / (b + det::sqrt(discriminant)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn step_receipt(
         self,
         induced_mps: f64,
         axial_mps: f64,
         thrust_n: f64,
+        wake_load_n: f64,
         dt_s: f64,
         midpoint: f64,
         after: f64,
     ) -> Result<InflowStep, Refusal> {
         self.admit_flow(axial_mps, after)?;
         self.admit_flow(axial_mps, midpoint)?;
-        self.step_values(induced_mps, axial_mps, thrust_n, dt_s, midpoint, after)
-            .ok_or_else(|| invalid("unrepresentable wake impulse or work"))
+        self.step_values(
+            induced_mps,
+            axial_mps,
+            thrust_n,
+            wake_load_n,
+            dt_s,
+            midpoint,
+            after,
+        )
+        .ok_or_else(|| invalid("unrepresentable wake impulse or work"))
     }
 
     // Pure accounting permits a rejected held-thrust seed to fall back without
     // allocating a Refusal. Callers admit both midpoint and endpoint flow first.
+    #[allow(clippy::too_many_arguments)]
     fn step_values(
         self,
         induced_mps: f64,
         axial_mps: f64,
         thrust_n: f64,
+        wake_load_n: f64,
         dt_s: f64,
         midpoint: f64,
         after: f64,
     ) -> Option<InflowStep> {
         let flux = 2.0 * self.density_kg_m3 * self.area_m2 * midpoint * (axial_mps + midpoint);
-        let acceleration = (thrust_n - flux) / self.apparent_mass_kg;
+        let total_force = if wake_load_n == 0.0 {
+            thrust_n
+        } else {
+            thrust_n + wake_load_n
+        };
+        let acceleration = (total_force - flux) / self.apparent_mass_kg;
         let thrust_impulse_ns = dt_s * thrust_n;
+        let external_impulse_ns = if wake_load_n == 0.0 {
+            0.0
+        } else {
+            dt_s * wake_load_n
+        };
         let transport_impulse_ns = dt_s * flux;
         let momentum_residual_ns = self.apparent_mass_kg * (after - induced_mps)
             - thrust_impulse_ns
             + transport_impulse_ns;
+        let momentum_residual_ns = if wake_load_n == 0.0 {
+            momentum_residual_ns
+        } else {
+            momentum_residual_ns - external_impulse_ns
+        };
         let kinetic_before_j = 0.5 * self.apparent_mass_kg * induced_mps * induced_mps;
         let kinetic_after_j = 0.5 * self.apparent_mass_kg * after * after;
         let induced_work_j = thrust_impulse_ns * midpoint;
+        let external_work_j = if wake_load_n == 0.0 {
+            0.0
+        } else {
+            external_impulse_ns * midpoint
+        };
         let transport_work_j = transport_impulse_ns * midpoint;
         let energy_residual_j =
             kinetic_after_j - kinetic_before_j - induced_work_j + transport_work_j;
+        let energy_residual_j = if wake_load_n == 0.0 {
+            energy_residual_j
+        } else {
+            energy_residual_j - external_work_j
+        };
         if ![
             thrust_n,
+            wake_load_n,
             flux,
             acceleration,
             midpoint,
             after,
             thrust_impulse_ns,
+            external_impulse_ns,
             transport_impulse_ns,
             momentum_residual_ns,
             kinetic_before_j,
             kinetic_after_j,
             induced_work_j,
+            external_work_j,
             transport_work_j,
             energy_residual_j,
         ]
@@ -651,11 +791,13 @@ impl UniformAxialInflow {
             induced_mps: after,
             midpoint_induced_mps: midpoint,
             thrust_impulse_ns,
+            external_impulse_ns,
             transport_impulse_ns,
             momentum_residual_ns,
             kinetic_before_j,
             kinetic_after_j,
             induced_work_j,
+            external_work_j,
             transport_work_j,
             energy_residual_j,
         })

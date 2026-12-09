@@ -16,6 +16,11 @@ mod probes;
 /// Delayed, multi-rate robotics sensor bank wiring over `fs-control` history rings.
 #[path = "runtime/robotics_sensors.rs"]
 pub mod robotics_sensors;
+/// Unified multi-robot / multi-prop simulation world facade (`sap`, `dispatch`,
+/// `discrete_metric`, `primal_proximal`, `sleep`, `sensors`, split peer substep;
+/// feature `robotics-world`, bead `frankensim-lhv7v.6`).
+#[cfg(feature = "robotics-world")]
+pub mod robotics_world;
 mod runtime;
 /// Frontier `[F]` octree-SDF vertex `TactileTaxelSensor` and spherical
 /// `TouchGridSensor` (opt-in feature `tactile-sensors`, bead `k6d9k.37`).

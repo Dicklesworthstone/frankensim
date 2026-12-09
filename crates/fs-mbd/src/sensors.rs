@@ -24,6 +24,9 @@
 //!   cancellation under large base translations.
 
 use crate::articulated::equality::{EqualityConstraint, EqualitySet};
+use crate::articulated::joint_dynamics::{
+    armature_kinetic_energy_dd, compliant_limit_potential_dd, joint_spring_potential_dd,
+};
 use crate::articulated::workspace::{ArticulatedWorkspace, inverse_dynamics_into};
 use crate::articulated::{ArticulatedError, ArticulatedModel, BaseState, JointKind, Kinematics};
 use crate::moreau_jean::PersistentArticulatedContact;
@@ -2163,6 +2166,16 @@ pub fn evaluate_sensor(
         }
         RoboticsSensorKind::PotentialEnergy => {
             validate_arr3(to_arr(inputs.gravity_world), "gravity_world")?;
+            if inputs.qpos.len() != model.qpos_count() {
+                return Err(SensorError::LengthMismatch {
+                    field: "qpos",
+                    expected: model.qpos_count(),
+                    got: inputs.qpos.len(),
+                });
+            }
+            if inputs.qpos.iter().any(|v| !v.is_finite()) {
+                return Err(SensorError::NonFinite { field: "qpos" });
+            }
             let g = to_arr(inputs.gravity_world);
             let mut pe = Dd::ZERO;
             for (i, link) in model.links().iter().enumerate() {
@@ -2177,9 +2190,23 @@ pub fn evaluate_sensor(
                     + Dd::from_f64(g[2]) * Dd::from_f64(com_w[2]);
                 pe = pe - Dd::from_f64(m) * g_dot_x;
             }
+            pe = pe + joint_spring_potential_dd(model, inputs.qpos).map_err(SensorError::Articulated)?;
+            pe = pe
+                + compliant_limit_potential_dd(model, inputs.qpos)
+                    .map_err(SensorError::Articulated)?;
             dst[0] = pe.to_f64();
         }
         RoboticsSensorKind::KineticEnergy => {
+            if inputs.qvel.len() != model.dof_count() {
+                return Err(SensorError::LengthMismatch {
+                    field: "qvel",
+                    expected: model.dof_count(),
+                    got: inputs.qvel.len(),
+                });
+            }
+            if inputs.qvel.iter().any(|v| !v.is_finite()) {
+                return Err(SensorError::NonFinite { field: "qvel" });
+            }
             let mut ke = Dd::ZERO;
             for (i, link) in model.links().iter().enumerate() {
                 let inertia = link.inertia();
@@ -2194,6 +2221,7 @@ pub fn evaluate_sensor(
                 let rot = Dd::from_f64(0.5) * Dd::from_f64(v_dot(omega, i_omega));
                 ke = ke + lin + rot;
             }
+            ke = ke + armature_kinetic_energy_dd(model, inputs.qvel);
             dst[0] = ke.to_f64();
         }
         RoboticsSensorKind::Clock => {

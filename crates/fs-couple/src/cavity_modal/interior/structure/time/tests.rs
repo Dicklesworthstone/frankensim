@@ -217,9 +217,11 @@ fn original_off_diagonal_inertia_and_gyroscopic_motion_are_retained_without_fake
     let velocity = [0.4, -0.2];
     let determinant = 2.0 * 1.1 - 0.3 * 0.3;
     let omega = gyro / det::sqrt(determinant);
+    // The skew force is -C v. The inverse mass has off-diagonals -0.3/det(M).
+    let force = [-gyro * velocity[1], gyro * velocity[0]];
     let av = [
-        (0.3 * gyro * velocity[0] - 1.1 * gyro * velocity[1]) / determinant,
-        (2.0 * gyro * velocity[0] - 0.3 * gyro * velocity[1]) / determinant,
+        (1.1 * force[0] - 0.3 * force[1]) / determinant,
+        (2.0 * force[1] - 0.3 * force[0]) / determinant,
     ];
     with_cx(|cx| {
         let model = StructuralInterior::new(

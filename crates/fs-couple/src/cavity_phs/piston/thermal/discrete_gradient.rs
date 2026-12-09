@@ -178,11 +178,24 @@ impl<G: PistonGas> GasPiston<G> {
                 let dh = body_heat / body.mass_kg;
                 let h1 = h0 + dh;
                 let gas_heat = input.heat_j + q;
+                // Each maintained heat transfer can change storage on its
+                // own while their opposed sum rounds to the same endpoint.
+                // The original heat terms still enter the energy and entropy accounts.
+                let rounded_body_update = body_heat != 0.0 && h1 == h0;
+                let resolves_body_storage = |heat_j: f64| {
+                    let endpoint = h0 + heat_j / body.mass_kg;
+                    endpoint.is_finite() && endpoint != h0
+                };
+                let resolved_opposing_heat = rounded_body_update
+                    && body.internal_heat_j.is_sign_positive() == q.is_sign_positive()
+                    && resolves_body_storage(body.internal_heat_j)
+                    && resolves_body_storage(-q);
                 if !body_heat.is_finite()
                     || !dh.is_finite()
                     || !h1.is_finite()
                     || !gas_heat.is_finite()
-                    || (body_heat != 0.0 && (dh == 0.0 || h1 == h0))
+                    || (body_heat != 0.0 && dh == 0.0)
+                    || (rounded_body_update && !resolved_opposing_heat)
                     || (q != 0.0 && (body_heat == body.internal_heat_j || gas_heat == input.heat_j))
                 {
                     return Err(ThermalPistonError::Invalid(
@@ -210,6 +223,19 @@ impl<G: PistonGas> GasPiston<G> {
                     })?;
                 let ds = thermal_mean.specific_entropy_change_j_kg_k;
                 let body_temperature = thermal_mean.temperature_k;
+                // The gas owner rejects single-source heat below its endpoint
+                // resolution. Here two opposed, separately accounted terms can
+                // leave only arithmetic roundoff in the combined heat input.
+                let gas_roundoff = (8.0 * f64::EPSILON * q.abs().max(input.heat_j.abs()))
+                    .min(self.gas().mass_kg() * controls.gas.energy_tolerance_j_kg)
+                    .min(exchange.energy_tolerance_j);
+                let gas_heat = if q.is_sign_positive() != input.heat_j.is_sign_positive()
+                    && gas_heat.abs() <= gas_roundoff
+                {
+                    0.0
+                } else {
+                    gas_heat
+                };
                 let mut next = self.clone();
                 let piston = next.step_discrete_gradient(
                     PistonInput {

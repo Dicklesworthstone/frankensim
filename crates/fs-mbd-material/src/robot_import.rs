@@ -27,7 +27,7 @@
 
 use crate::mesh_inertia::{
     DEFAULT_TRIANGLE_RTOL, MeshInertiaError, MeshInertiaMode, balance_inertia_to_mean,
-    check_inertia_triangle_inequality, compute_mesh_inertia, jacobi_symmetric_3x3,
+    check_inertia_triangle_inequality, compute_mesh_inertia_capped, jacobi_symmetric_3x3,
 };
 use core::fmt;
 use fs_contact::interface_binding::pair_mixing::{
@@ -638,6 +638,75 @@ pub fn import_mjcf_str(
 // Internal intermediate tree for uniform welding + emission
 // ---------------------------------------------------------------------------
 
+/// Reference-frame alignment, anisotropic scaling, and optional convex-hull
+/// vertex budget parsed from an MJCF `<mesh>` asset (`user_mesh.cc:1340-1423`).
+///
+/// Vertices transform in MuJoCo's exact order:
+/// `v' = scale ⊙ (refquat⁻¹ * (v - refpos))`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MjcfMeshTransform {
+    /// Nonzero anisotropic scale `[sx, sy, sz]`.
+    pub scale: [f64; 3],
+    /// Reference origin subtracted before rotation `[m]`.
+    pub refpos: [f64; 3],
+    /// Reference unit quaternion `[w, x, y, z]` whose inverse rotates `v - refpos`.
+    pub refquat: [f64; 4],
+    /// Optional `maxhullvert` vertex budget (`>= 4`).
+    pub max_hull_vert: Option<usize>,
+}
+
+impl Default for MjcfMeshTransform {
+    fn default() -> Self {
+        Self {
+            scale: [1.0, 1.0, 1.0],
+            refpos: [0.0, 0.0, 0.0],
+            refquat: [1.0, 0.0, 0.0, 0.0],
+            max_hull_vert: None,
+        }
+    }
+}
+
+/// Extract [`MjcfMeshTransform`] from a parsed [`fs_io::mjcf::MjcfMeshAsset`].
+#[must_use]
+pub const fn mjcf_mesh_transform(asset: &fs_io::mjcf::MjcfMeshAsset) -> MjcfMeshTransform {
+    MjcfMeshTransform {
+        scale: asset.scale,
+        refpos: asset.refpos,
+        refquat: asset.refquat,
+        max_hull_vert: asset.max_hull_vert,
+    }
+}
+
+/// Apply MuJoCo's exact `<mesh>` vertex alignment (`user_mesh.cc:1340-1423`):
+/// `v' = scale ⊙ (refquat⁻¹ * (v - refpos))`.
+pub fn transform_mjcf_mesh_vertices(
+    vertices: &[[f64; 3]],
+    xform: &MjcfMeshTransform,
+) -> Result<Vec<[f64; 3]>, ImportError> {
+    let q = Quat {
+        w: xform.refquat[0],
+        x: xform.refquat[1],
+        y: xform.refquat[2],
+        z: xform.refquat[3],
+    };
+    let inv_rot = So3::try_from_quat(q)?.inverse();
+    let mut out = Vec::with_capacity(vertices.len());
+    for &v in vertices {
+        let shifted = Vec3::new(
+            v[0] - xform.refpos[0],
+            v[1] - xform.refpos[1],
+            v[2] - xform.refpos[2],
+        );
+        let rotated = inv_rot.rotate(shifted)?;
+        out.push([
+            rotated.x * xform.scale[0],
+            rotated.y * xform.scale[1],
+            rotated.z * xform.scale[2],
+        ]);
+    }
+    Ok(out)
+}
+
 #[derive(Clone)]
 struct PendingGeom {
     name: Option<String>,
@@ -658,6 +727,9 @@ struct PendingGeom {
     explicit_mass: Option<f64>,
     density: f64,
     shell_inertia: bool,
+    mesh_refpos: [f64; 3],
+    mesh_refquat: [f64; 4],
+    mesh_max_hull_vert: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -1272,6 +1344,7 @@ fn build_urdf_node(
             &geoms,
             None,
             &BTreeMap::new(),
+            false,
             options,
             receipt,
         )?,
@@ -1285,6 +1358,7 @@ fn build_urdf_node(
                     &geoms,
                     None,
                     &BTreeMap::new(),
+                    false,
                     options,
                     receipt,
                 )?;
@@ -1304,6 +1378,7 @@ fn build_urdf_node(
                     &geoms,
                     None,
                     &BTreeMap::new(),
+                    false,
                     options,
                     receipt,
                 )?
@@ -1529,6 +1604,9 @@ fn lower_urdf_geom(
         explicit_mass: None,
         density,
         shell_inertia: false,
+        mesh_refpos: [0.0, 0.0, 0.0],
+        mesh_refquat: [1.0, 0.0, 0.0, 0.0],
+        mesh_max_hull_vert: None,
     })
 }
 
@@ -1966,6 +2044,22 @@ pub fn lower_mjcf(
     let total_mass: f64 = model.links().iter().map(|l| l.inertia().mass()).sum();
     receipt.total_mass_kg = Some(total_mass);
 
+    // Prune any remaining unreferenced visual-only geoms now that inferred body
+    // inertias have been baked (`user_model.cc:5600-5645`).
+    if doc.compiler.discard_visual {
+        let referenced = fs_io::mjcf::referenced_geom_names(doc);
+        let before = state.geoms.len();
+        state.geoms.retain(|g| {
+            !(g.is_visual
+                && g.name
+                    .as_deref()
+                    .is_none_or(|name| !referenced.contains(name)))
+        });
+        let dropped = before - state.geoms.len();
+        receipt.discarded_visual_geoms += dropped;
+        receipt.geom_count = receipt.geom_count.saturating_sub(dropped);
+    }
+
     Ok(ImportedRobotModel {
         model,
         link_index_by_name: state.link_index_by_name,
@@ -2040,6 +2134,7 @@ fn build_mjcf_node(
             &geoms,
             group_range,
             inline_meshes,
+            true,
             options,
             receipt,
         )?,
@@ -2052,6 +2147,7 @@ fn build_mjcf_node(
                     &geoms,
                     group_range,
                     inline_meshes,
+                    true,
                     options,
                     receipt,
                 )?;
@@ -2070,6 +2166,7 @@ fn build_mjcf_node(
                     &geoms,
                     group_range,
                     inline_meshes,
+                    true,
                     options,
                     receipt,
                 )?
@@ -2259,6 +2356,9 @@ fn lower_mjcf_geom(
     mesh_asset_map: &BTreeMap<&str, &fs_io::mjcf::MjcfMeshAsset>,
     options: &RobotImportOptions,
 ) -> Result<PendingGeom, ImportError> {
+    let mut mesh_refpos = [0.0, 0.0, 0.0];
+    let mut mesh_refquat = [1.0, 0.0, 0.0, 0.0];
+    let mut mesh_max_hull_vert = None;
     let shape = match g.geom_type {
         MjcfGeomType::Plane => LoweredShape::Plane,
         MjcfGeomType::Hfield => LoweredShape::Hfield {
@@ -2285,6 +2385,9 @@ fn lower_mjcf_geom(
             let mname = g.mesh.clone().unwrap_or_default();
             let (scale, mode) = match mesh_asset_map.get(mname.as_str()) {
                 Some(asset) => {
+                    mesh_refpos = asset.refpos;
+                    mesh_refquat = asset.refquat;
+                    mesh_max_hull_vert = asset.max_hull_vert;
                     let m = if g.shell_inertia || asset.inertia == MjcfMeshInertia::Shell {
                         MeshInertiaMode::Shell {
                             thickness_m: options.default_shell_thickness_m,
@@ -2333,6 +2436,9 @@ fn lower_mjcf_geom(
         explicit_mass: g.mass,
         density: g.density,
         shell_inertia: g.shell_inertia,
+        mesh_refpos,
+        mesh_refquat,
+        mesh_max_hull_vert,
     })
 }
 
@@ -2471,21 +2577,28 @@ fn infer_inertia_from_geoms(
     geoms: &[PendingGeom],
     group_range: Option<[i32; 2]>,
     inline_meshes: &BTreeMap<String, TriangleMeshData>,
+    allow_visual_fallback: bool,
     options: &RobotImportOptions,
     receipt: &mut RobotImportReceipt,
 ) -> Result<Option<SpatialInertia>, ImportError> {
+    let in_group = |g: &PendingGeom| -> bool {
+        group_range.is_none_or(|[lo, hi]| g.group >= lo && g.group <= hi)
+    };
+    let has_mass = |g: &PendingGeom| -> bool {
+        g.explicit_mass != Some(0.0) && (g.explicit_mass.is_some() || g.density > 0.0)
+    };
+    let has_colliding = geoms
+        .iter()
+        .any(|g| !g.is_visual && in_group(g) && has_mass(g));
+    let use_visual = allow_visual_fallback && !has_colliding;
+
     let mut combined: Option<SpatialInertia> = None;
     let mut used_count = 0usize;
     for g in geoms {
-        if g.is_visual {
+        if g.is_visual && !use_visual {
             continue;
         }
-        if let Some([lo, hi]) = group_range
-            && (g.group < lo || g.group > hi)
-        {
-            continue;
-        }
-        if g.explicit_mass == Some(0.0) || (g.explicit_mass.is_none() && g.density <= 0.0) {
+        if !in_group(g) || !has_mass(g) {
             continue;
         }
         let Some(local_si) = geom_spatial_inertia(link_name, g, inline_meshes, options)? else {
@@ -2629,12 +2742,28 @@ fn geom_spatial_inertia(
             } else {
                 g.density
             };
-            let res = compute_mesh_inertia(
-                &data.vertices,
+            let has_ref_xform = g.mesh_refpos != [0.0, 0.0, 0.0]
+                || g.mesh_refquat != [1.0, 0.0, 0.0, 0.0];
+            let aligned_verts;
+            let verts_for_inertia: &[[f64; 3]] = if has_ref_xform {
+                let xform = MjcfMeshTransform {
+                    scale: [1.0, 1.0, 1.0],
+                    refpos: g.mesh_refpos,
+                    refquat: g.mesh_refquat,
+                    max_hull_vert: g.mesh_max_hull_vert,
+                };
+                aligned_verts = transform_mjcf_mesh_vertices(&data.vertices, &xform)?;
+                &aligned_verts
+            } else {
+                &data.vertices
+            };
+            let res = compute_mesh_inertia_capped(
+                verts_for_inertia,
                 &data.triangles,
                 *scale,
                 density_probe,
                 *inertia_mode,
+                g.mesh_max_hull_vert,
             )
             .map_err(|source| ImportError::MeshInertia {
                 link: link_name.to_string(),

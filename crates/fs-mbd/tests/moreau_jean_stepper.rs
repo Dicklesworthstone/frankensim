@@ -1131,3 +1131,98 @@ fn g0_articulated_moreau_jean_floor_contact_and_retry_purity() {
     .unwrap();
     assert_eq!(run_a, run_b);
 }
+
+#[test]
+fn moreau_jean_steps_floating_base_free_and_ball_joints_with_ground_contact() {
+    let inertia = SpatialInertia::new(
+        1.5,
+        GaVec3::new(0.0, 0.0, 0.0),
+        fs_ga::Mat3 {
+            m: [0.1, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1],
+        },
+    )
+    .expect("inertia");
+    let model = ArticulatedModel::new(vec![
+        Link::new(
+            "free_base",
+            None,
+            fs_ga::Se3::identity(),
+            JointModel::free(),
+            inertia,
+        ),
+        Link::new(
+            "ball_child",
+            Some(0),
+            fs_ga::Se3::from_parts(fs_ga::So3::identity(), GaVec3::new(0.0, 0.0, 0.25))
+                .expect("se3"),
+            JointModel::ball(),
+            inertia,
+        ),
+    ])
+    .expect("free+ball model");
+    assert_eq!(model.qpos_count(), 11);
+    assert_eq!(model.dof_count(), 9);
+
+    let mut q = vec![
+        0.0, 0.0, 0.0005, 1.0, 0.0, 0.0, 0.0, // free root just above z=0
+        1.0, 0.0, 0.0, 0.0, // ball child
+    ];
+    let mut qd = vec![0.3, 0.0, -0.5, 0.0, 0.2, 0.0, 0.1, -0.2, 0.3];
+    let tau = vec![0.0; 9];
+    let ext = vec![fs_ga::Wrench::default(); 2];
+    let g = GaVec3::new(0.0, 0.0, -9.81);
+    let mut art_ws = ArticulatedWorkspace::new(&model);
+    let mut c_ws = FrictionalContactWorkspace::with_contact_capacity(4).expect("contact ws");
+    let mut cache = ContactManifoldCache::new(Default::default()).expect("manifold cache");
+    let mut warm = WarmstartState::new();
+    for _ in 0..5 {
+        let out = step_articulated_moreau_jean(
+            &model,
+            BaseState::stationary(fs_ga::Se3::identity()),
+            &q,
+            &qd,
+            &tau,
+            &ext,
+            g,
+            0.002,
+            MoreauJeanConfig::default(),
+            &cache,
+            &warm,
+            &mut art_ws,
+            &mut c_ws,
+            |poses| -> Result<Vec<PersistentArticulatedContact>, &'static str> {
+                let p = poses[0].translation();
+                Ok(vec![PersistentArticulatedContact {
+                    id: 1,
+                    key: ManifoldKey::new(0, u64::from(u32::MAX), 0),
+                    link_a: 0,
+                    point_link_a: GaVec3::new(0.0, 0.0, 0.0),
+                    link_b: None,
+                    env_point_world: GaVec3::new(p.x, p.y, 0.0),
+                    env_velocity_world: GaVec3::new(0.0, 0.0, 0.0),
+                    surface_velocity_tangent: [0.0; 3],
+                    normal_world: GaVec3::new(0.0, 0.0, 1.0),
+                    tangent1_world: GaVec3::new(1.0, 0.0, 0.0),
+                    signed_gap_m: p.z,
+                    activation_tolerance_m: 1.0e-3,
+                    friction: FrictionBound::Circular { mu: 0.6 },
+                    restitution: 0.0,
+                }])
+            },
+            || false,
+        )
+        .expect("free+ball moreau-jean step");
+        q = out.q_after;
+        qd = out.qd_after;
+        cache = out.next_manifold_cache;
+        warm = out.next_warmstart;
+    }
+    assert_eq!(q.len(), 11);
+    assert_eq!(qd.len(), 9);
+    // Quaternions remain unit-norm on SO(3) after Lie integration + split-impulse!
+    let n_free = q[3] * q[3] + q[4] * q[4] + q[5] * q[5] + q[6] * q[6];
+    let n_ball = q[7] * q[7] + q[8] * q[8] + q[9] * q[9] + q[10] * q[10];
+    assert!((n_free - 1.0).abs() <= 1.0e-12, "free quat norm²={n_free}");
+    assert!((n_ball - 1.0).abs() <= 1.0e-12, "ball quat norm²={n_ball}");
+    assert!(qd[2] >= -0.05 && q[2] > -0.01, "arrested at floor: z={}, vz={}", q[2], qd[2]);
+}

@@ -1922,11 +1922,12 @@ pub fn admit_assembly_source(
     admit_assembly_source_with_policy(source, packs, LiteralAdmissionPolicy::Warn)
 }
 
-/// Parse, admit, and resolve card packs for a `.fsim` source with an explicit
-/// dimensional-literal admission tier (`frankensim-rc-1109-root-3gc12.13.5`).
-#[allow(clippy::too_many_lines)]
-pub fn admit_assembly_source_with_policy(
+/// Parse, expand authoring sugar if present (with an explicit
+/// [`crate::authoring::SubAssemblyRegistry`]), admit, and resolve card packs for
+/// a `.fsim` s-expression or JSON source.
+pub fn admit_assembly_in_registry(
     source: &[u8],
+    registry: &crate::authoring::SubAssemblyRegistry,
     packs: &CardPackSet,
     literal_policy: LiteralAdmissionPolicy,
 ) -> Result<AdmittedAssembly, SolveRefusal> {
@@ -1937,12 +1938,44 @@ pub fn admit_assembly_source_with_policy(
         crate::sexpr::parse(text)
     }
     .map_err(|e| err(format!("assembly parse failed: {e}")))?;
-    let canonical_source = crate::sexpr::print_checked(&ast)
+    if crate::authoring::ast_has_authoring_sugar(&ast) {
+        let expanded = crate::authoring::expand_assembly_source(text, registry)
+            .map_err(|e| err(format!("authoring expansion failed: {e}")))?;
+        return admit_canonical_ast(&expanded.canonical_ast, packs, literal_policy);
+    }
+    admit_canonical_ast(&ast, packs, literal_policy)
+}
+
+/// Parse, admit, and resolve card packs for a `.fsim` source with an explicit
+/// dimensional-literal admission tier (`frankensim-rc-1109-root-3gc12.13.5`).
+///
+/// If the document uses `.fsim` authoring sugar (`default`, `frame`,
+/// `replicate`, `keyframe`, `site`, `:class`, `:childclass`, `:mocap`, or
+/// `attach`), it is automatically desugared with an empty
+/// [`crate::authoring::SubAssemblyRegistry`] before canonical admission.
+/// Call [`admit_assembly_in_registry`] to supply external sub-assemblies for
+/// `(attach ...)`.
+pub fn admit_assembly_source_with_policy(
+    source: &[u8],
+    packs: &CardPackSet,
+    literal_policy: LiteralAdmissionPolicy,
+) -> Result<AdmittedAssembly, SolveRefusal> {
+    let empty = crate::authoring::SubAssemblyRegistry::new();
+    admit_assembly_in_registry(source, &empty, packs, literal_policy)
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn admit_canonical_ast(
+    ast: &Node,
+    packs: &CardPackSet,
+    literal_policy: LiteralAdmissionPolicy,
+) -> Result<AdmittedAssembly, SolveRefusal> {
+    let canonical_source = crate::sexpr::print_checked(ast)
         .map_err(|e| err(format!("canonicalization failed: {e}")))?
         .into_bytes();
     let source_hash = hash_bytes(&canonical_source);
 
-    let root_items = as_list(&ast, "assembly")?;
+    let root_items = as_list(ast, "assembly")?;
     if as_sym(&root_items[0], "root")? != "assembly" || root_items.len() < 3 {
         return Err(err("top-level form must be (assembly \"name\" ...)"));
     }
@@ -2401,8 +2434,18 @@ pub fn admit_assembly_source_with_policy(
                     "fixed" => JointKind::Fixed,
                     "revolute" => JointKind::Revolute,
                     "prismatic" => JointKind::Prismatic,
+                    "free" => JointKind::Free,
                     o => return Err(err(format!("{scope} unsupported kind `{o}`"))),
                 };
+                if kind == JointKind::Free {
+                    for field in ["limits", "damping", "stiffness", "spring", "rest"] {
+                        if kw.contains_key(field) {
+                            return Err(err(format!(
+                                "{scope}: free joint cannot declare :{field}"
+                            )));
+                        }
+                    }
+                }
                 let parent = match &req(&kw, "parent", &scope)?.kind {
                     NodeKind::Symbol(s) if s == "root" => root,
                     NodeKind::Str(s) => *by_name
@@ -2420,7 +2463,14 @@ pub fn admit_assembly_source_with_policy(
                     child,
                     frame: FrameId(0),
                     kind,
-                    axis: as_vec3(req(&kw, "axis", &scope)?, "axis")?,
+                    axis: if kind == JointKind::Free {
+                        kw.get("axis")
+                            .map(|n| as_vec3(n, "axis"))
+                            .transpose()?
+                            .unwrap_or([0.0; 3])
+                    } else {
+                        as_vec3(req(&kw, "axis", &scope)?, "axis")?
+                    },
                     pitch: None,
                     limits: kw
                         .get("limits")
@@ -4831,6 +4881,75 @@ mod tests {
             };
             assert!(refusal.what.contains(want), "{want}: {}", refusal.what);
         }
+    }
+
+    #[test]
+    fn free_root_joint_round_trips_pose_twist_and_refuses_scalar_constraints() {
+        let packs = PackCatalog::default();
+        let source = |joint: &str| {
+            format!(
+                "(assembly \"free_body\" (version 1) (units \"SI\") (seed 0x2601) \
+                 (versions (constellation \"2026-07\") (workspace \"free-root\")) \
+                 (budget (wall 60s) (mem 64MiB)) \
+                 (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*)) \
+                 (reference-state assembled) (environment earth-lab-air) \
+                 (time-plan :horizon 1s :dt 0.001s :sample-rate 1000Hz) \
+                 (part \"body\" :kind rigid-body :geometry (box 0.1m 0.2m 0.3m) \
+                   :physics (mechanics) :fidelity lumped \
+                   :initial (:position (0.25m -0.5m 2m) :orientation (0.6 0 0.8 0) \
+                     :linear-velocity (1m/s -2m/s 0.5m/s) \
+                     :angular-velocity (-3rad/s 0.25rad/s 2rad/s))) \
+                 (part \"other\" :kind rigid-body :geometry (box 0.1m 0.1m 0.1m) \
+                   :physics (mechanics) :fidelity lumped) \
+                 {joint})"
+            )
+        };
+        let joint = "(joint \"floating\" :kind free :parent root :child \"body\")";
+        let text = source(joint);
+        let admitted = admit_assembly_source(text.as_bytes(), &packs).expect("free root admits");
+        let expected_joint = &admitted.draft.input().joints[0];
+        assert_eq!(expected_joint.kind, JointKind::Free);
+        assert_eq!(expected_joint.parent, admitted.draft.input().root);
+        assert_eq!(expected_joint.axis, [0.0; 3]);
+        let initial = admitted.draft.input().parts[0].initial.as_ref().unwrap();
+        assert_eq!(initial.position.map(|q| q.value), [0.25, -0.5, 2.0]);
+        assert_eq!(initial.orientation, [0.6, 0.0, 0.8, 0.0]);
+        assert_eq!(initial.linear_velocity.map(|q| q.value), [1.0, -2.0, 0.5]);
+        assert_eq!(initial.angular_velocity.map(|q| q.value), [-3.0, 0.25, 2.0]);
+        let ast = crate::sexpr::parse(std::str::from_utf8(&admitted.canonical_source).unwrap())
+            .unwrap();
+        let json = crate::json::print_checked(&ast).unwrap();
+        for bytes in [admitted.canonical_source.as_slice(), json.as_bytes()] {
+            let decoded = admit_assembly_source(bytes, &packs).expect("free syntax round trip");
+            assert_eq!(&decoded.draft.input().joints[0], expected_joint);
+            assert_eq!(decoded.draft.input().parts[0].initial.as_ref(), Some(initial));
+            assert_eq!(decoded.draft.content_hash(), admitted.draft.content_hash());
+        }
+
+        for (attribute, field) in [
+            (":axis (1 0 0)", "axis"),
+            (":limits (-1rad 1rad)", "limits"),
+            (":damping 0N*m*s/rad", "damping"),
+            (":stiffness 0N*m/rad", "stiffness"),
+            (":spring \"other\"", "spring"),
+            (":rest 0rad", "rest"),
+            (":pitch 0.1m", "pitch"),
+        ] {
+            let invalid_joint = format!(
+                "(joint \"floating\" :kind free :parent root :child \"body\" {attribute})"
+            );
+            let refusal = admit_assembly_source(source(&invalid_joint).as_bytes(), &packs)
+                .err()
+                .expect("free root refuses scalar joint constraints");
+            assert!(refusal.what.contains("floating"), "{}", refusal.what);
+            assert!(refusal.what.contains(field), "{}", refusal.what);
+        }
+        let invalid_parent = joint.replace(":parent root", ":parent \"other\"");
+        let refusal = admit_assembly_source(source(&invalid_parent).as_bytes(), &packs)
+            .err()
+            .expect("free joint parent must be root");
+        assert!(refusal.what.contains("floating"), "{}", refusal.what);
+        assert!(refusal.what.contains("root"), "{}", refusal.what);
     }
 
     #[test]

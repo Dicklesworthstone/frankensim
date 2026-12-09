@@ -1668,8 +1668,10 @@ pub fn parse_mjcf_bytes(
     );
     check_allowed_attrs_raw(root, &["model"], options.parse_mode, &mut receipt)?;
 
-    // Expand any top-level <include file="..."/> strictly through caller virtual_files.
-    let top_children = expand_includes(&root.children, options, 0)?;
+    // Expand <include file="..."/> recursively across all XML elements strictly
+    // through caller virtual_files, rejecting cyclic include chains.
+    let mut include_stack: BTreeSet<String> = BTreeSet::new();
+    let top_children = expand_includes(&root.children, options, 0, &mut include_stack)?;
 
     // Pass 1: <compiler> and <option> and <default>.
     let mut compiler = MjcfCompiler::default();
@@ -1924,6 +1926,29 @@ pub fn parse_mjcf_bytes(
         }
     }
 
+    if compiler.discard_visual {
+        let referenced = collect_referenced_geom_names(&contact_pairs, &tendons, &sensors);
+        let retain_unreferenced_for_inertia = compiler.inertia_from_geom != InertiaFromGeom::False;
+        let mut kept_world = Vec::with_capacity(world_geoms.len());
+        for g in world_geoms {
+            if is_discardable_visual_geom(&g, &referenced) {
+                receipt.discarded_visual_geoms += 1;
+                total_geoms = total_geoms.saturating_sub(1);
+            } else {
+                kept_world.push(g);
+            }
+        }
+        world_geoms = kept_world;
+        prune_body_visual_geoms(
+            &mut bodies,
+            &referenced,
+            retain_unreferenced_for_inertia,
+            compiler.inertia_from_geom == InertiaFromGeom::True,
+            &mut total_geoms,
+            &mut receipt.discarded_visual_geoms,
+        );
+    }
+
     receipt.link_count = total_bodies;
     receipt.joint_count = total_joints;
     receipt.geom_count = total_geoms;
@@ -1951,10 +1976,114 @@ pub fn parse_mjcf_bytes(
     })
 }
 
+fn is_discardable_visual_geom(geom: &MjcfGeom, referenced: &BTreeSet<String>) -> bool {
+    geom.contype == 0
+        && geom.conaffinity == 0
+        && geom
+            .name
+            .as_deref()
+            .is_none_or(|name| !referenced.contains(name))
+}
+
+fn collect_referenced_geom_names(
+    contact_pairs: &[MjcfContactPair],
+    tendons: &[MjcfTendon],
+    sensors: &[MjcfSensor],
+) -> BTreeSet<String> {
+    let mut refs = BTreeSet::new();
+    for pair in contact_pairs {
+        refs.insert(pair.geom1.clone());
+        refs.insert(pair.geom2.clone());
+    }
+    for tendon in tendons {
+        if let MjcfTendonKind::Spatial { nodes, .. } = &tendon.kind {
+            for node in nodes {
+                if let MjcfSpatialTendonNode::Geom { geom, .. } = node {
+                    refs.insert(geom.clone());
+                }
+            }
+        }
+    }
+    for sensor in sensors {
+        let is_geom_obj = sensor.objtype.as_deref() == Some("geom");
+        let is_geom_ref = sensor.reftype.as_deref() == Some("geom");
+        let is_geom_pair_sensor = matches!(
+            sensor.kind,
+            MjcfSensorKind::Distance
+                | MjcfSensorKind::Normal
+                | MjcfSensorKind::FromTo
+                | MjcfSensorKind::Contact
+                | MjcfSensorKind::InsideSite
+        );
+        if (is_geom_obj || is_geom_pair_sensor)
+            && let Some(t) = &sensor.target
+        {
+            refs.insert(t.clone());
+        }
+        if (is_geom_ref || is_geom_pair_sensor)
+            && let Some(r) = &sensor.refname
+        {
+            refs.insert(r.clone());
+        }
+        for key in ["geom", "geom1", "geom2"] {
+            if let Some(val) = sensor.extra_attrs.get(key) {
+                refs.insert(val.clone());
+            }
+        }
+    }
+    refs
+}
+
+fn prune_body_visual_geoms(
+    bodies: &mut [MjcfBody],
+    referenced: &BTreeSet<String>,
+    retain_for_auto_inertia: bool,
+    force_inertia_from_geom: bool,
+    total_geoms: &mut usize,
+    discarded: &mut usize,
+) {
+    for body in bodies {
+        // Keep unreferenced visual geoms whenever downstream lowering still needs
+        // them to infer this body's inertial properties (`user_model.cc:5600-5645`);
+        // lowering prunes them after inertia is baked.
+        let needs_geom_inertia =
+            force_inertia_from_geom || (retain_for_auto_inertia && body.inertial.is_none());
+        if !needs_geom_inertia {
+            let mut kept = Vec::with_capacity(body.geoms.len());
+            for g in core::mem::take(&mut body.geoms) {
+                if is_discardable_visual_geom(&g, referenced) {
+                    *discarded += 1;
+                    *total_geoms = total_geoms.saturating_sub(1);
+                } else {
+                    kept.push(g);
+                }
+            }
+            body.geoms = kept;
+        }
+        prune_body_visual_geoms(
+            &mut body.children,
+            referenced,
+            retain_for_auto_inertia,
+            force_inertia_from_geom,
+            total_geoms,
+            discarded,
+        );
+    }
+}
+
+/// Return the set of geom names referenced by `<contact><pair>`, spatial tendon
+/// wrapping `<geom>`, or `<sensor>` tags so downstream lowering preserves them
+/// when applying `compiler.discard_visual` after baking inferred inertia.
+#[must_use]
+pub fn referenced_geom_names(doc: &MjcfDocument) -> BTreeSet<String> {
+    collect_referenced_geom_names(&doc.contact_pairs, &doc.tendons, &doc.sensors)
+}
+
 fn expand_includes(
     elements: &[XmlElement],
     options: &MjcfParseOptions,
     depth: usize,
+    active_stack: &mut BTreeSet<String>,
 ) -> Result<Vec<XmlElement>, MjcfError> {
     if depth > options.max_include_depth {
         return Err(MjcfError::ResourceBound {
@@ -1978,29 +2107,53 @@ fn expand_includes(
                     source,
                 }
             })?;
+            if !active_stack.insert(normalized.clone()) {
+                return Err(MjcfError::InvalidValue {
+                    element: "include".to_string(),
+                    attribute: "file".to_string(),
+                    detail: format!("cyclic <include> detected for {normalized:?}"),
+                    at: el.attr_span("file").unwrap_or(el.span),
+                });
+            }
             let content = options
                 .virtual_files
                 .get(&normalized)
                 .or_else(|| options.virtual_files.get(raw))
-                .ok_or_else(|| MjcfError::InvalidValue {
-                    element: "include".to_string(),
-                    attribute: "file".to_string(),
-                    detail: format!(
-                        "included file {normalized:?} not present in caller virtual_files (implicit filesystem reads refused)"
-                    ),
-                    at: el.attr_span("file").unwrap_or(el.span),
+                .ok_or_else(|| {
+                    active_stack.remove(&normalized);
+                    MjcfError::InvalidValue {
+                        element: "include".to_string(),
+                        attribute: "file".to_string(),
+                        detail: format!(
+                            "included file {normalized:?} not present in caller virtual_files (implicit filesystem reads refused)"
+                        ),
+                        at: el.attr_span("file").unwrap_or(el.span),
+                    }
                 })?;
-            let sub_doc = parse_xml_bytes_with_limits(content.as_bytes(), options.xml_limits)?;
+            let sub_doc = match parse_xml_bytes_with_limits(content.as_bytes(), options.xml_limits)
+            {
+                Ok(doc) => doc,
+                Err(e) => {
+                    active_stack.remove(&normalized);
+                    return Err(e.into());
+                }
+            };
             if sub_doc.root.name != "mujocoinclude" && sub_doc.root.name != "mujoco" {
+                active_stack.remove(&normalized);
                 return Err(MjcfError::InvalidRoot {
                     found: sub_doc.root.name,
                     at: sub_doc.root.span,
                 });
             }
-            let expanded = expand_includes(&sub_doc.root.children, options, depth + 1)?;
-            out.extend(expanded);
+            let expanded = expand_includes(&sub_doc.root.children, options, depth + 1, active_stack);
+            active_stack.remove(&normalized);
+            out.extend(expanded?);
         } else {
-            out.push(el.clone());
+            let mut cloned = el.clone();
+            if !cloned.children.is_empty() {
+                cloned.children = expand_includes(&el.children, options, depth, active_stack)?;
+            }
+            out.push(cloned);
         }
     }
     Ok(out)
@@ -3248,12 +3401,11 @@ fn parse_body_children(
                 {
                     n.push_str(name_suffix);
                 }
-                if ctx.compiler.discard_visual && geom.contype == 0 && geom.conaffinity == 0 {
-                    ctx.receipt.discarded_visual_geoms += 1;
-                } else {
-                    *ctx.total_geoms += 1;
-                    out_geoms.push(geom);
-                }
+                // Defer `discard_visual` pruning until after `<contact>`, `<tendon>`, and
+                // `<sensor>` sections are parsed so referenced geoms and inferred body
+                // inertias are preserved (`user_model.cc:5600-5645`).
+                *ctx.total_geoms += 1;
+                out_geoms.push(geom);
             }
             "site" => {
                 let mut site = parse_mjcf_site(

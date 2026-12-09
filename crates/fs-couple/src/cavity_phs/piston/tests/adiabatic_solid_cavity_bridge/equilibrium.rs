@@ -98,7 +98,13 @@ fn sealed_cavity_resists_prescribed_compression_through_its_native_acoustic_stif
         assert!(endpoint.volume_m3 < reference.volume_m3());
         assert!(endpoint.gas.state().state().pressure > reference.state().state().pressure);
         assert!(endpoint.gas.state().state().temperature > reference.state().state().temperature);
-        let empty = problem.solve(cx).unwrap();
+        // The unpressurized shell has a different load path. Resolve its
+        // empty-cavity reference with finer continuation at the same tolerance.
+        let empty_problem = HyperTetProblem {
+            settings: HyperTetSettings { load_steps: 16, ..problem.settings },
+            ..problem
+        };
+        let empty = empty_problem.solve(cx).unwrap();
         let empty_displacement: Vec<_> = empty.displacement_m.iter().flatten().copied().collect();
         assert!(endpoint.volume_m3 > cavity.evaluate(&empty_displacement, cx).unwrap().volume_m3());
         for &(dof, expected) in &supports { close(displacement[dof], expected, 1e-13); }

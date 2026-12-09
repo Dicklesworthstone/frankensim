@@ -410,3 +410,104 @@ fn malformed_grid_payloads_refuse_before_numeric_lookup() {
         assert!(CurveCard::from_model(&model).is_err());
     }
 }
+
+#[test]
+fn at_rating_overflow_and_nonfinite_extrapolation_distance_refuse() {
+    let unit_axis = CurveAxis {
+        name: "x".into(),
+        dims: Dims::NONE,
+        origin: 0.0,
+        scale: 1.0,
+    };
+
+    // Tiny positive rating value whose normalized derivative (1.0 / 1e-310) overflows
+    // must be refused at construction on both polynomial and gridded forms.
+    assert!(
+        CurveCard::new(
+            CurveForm::Quadratic,
+            vec![1.0e-310, 1.0, 0.0],
+            vec![unit_axis.clone()],
+            ValidityDomain::unconstrained().with("x", 0.0, 1.0),
+            vec![0.0],
+            CurveNormalization::AtRating,
+            provenance(),
+        )
+        .is_err()
+    );
+    assert!(
+        CurveCard::grid(
+            vec![vec![0.0, 1.0]],
+            vec![1.0e-310, 1.0],
+            vec![unit_axis.clone()],
+            ValidityDomain::unconstrained().with("x", 0.0, 1.0),
+            vec![0.0],
+            CurveNormalization::AtRating,
+            provenance(),
+        )
+        .is_err()
+    );
+    assert!(
+        CurveCard::quantity_grid(
+            vec![vec![0.0, 1.0]],
+            vec![1.0e-310, 1.0],
+            Dims([2, 1, -3, 0, 0, 0]),
+            vec![unit_axis.clone()],
+            ValidityDomain::unconstrained().with("x", 0.0, 1.0),
+            vec![0.0],
+            CurveNormalization::AtRating,
+            provenance(),
+        )
+        .is_err()
+    );
+    // Flat constant tiny positive curve stays finite (`0.0 / 1e-310 == 0.0`, `v == 1.0`).
+    let flat = CurveCard::new(
+        CurveForm::Quadratic,
+        vec![1.0e-310, 0.0, 0.0],
+        vec![unit_axis.clone()],
+        ValidityDomain::unconstrained().with("x", 0.0, 1.0),
+        vec![0.0],
+        CurveNormalization::AtRating,
+        provenance(),
+    )
+    .unwrap();
+    let at_rating = flat.eval_in_domain(&[0.0]).unwrap();
+    assert_eq!(at_rating.value, 1.0);
+    assert_eq!(at_rating.gradient, vec![0.0]);
+
+    // Extreme opposite-sign query whose distance to the validity box overflows f64
+    // must refuse rather than returning `Extrapolated { distance: inf }`.
+    let extreme_poly = CurveCard::new(
+        CurveForm::Quadratic,
+        vec![1.0, 0.0, 0.0],
+        vec![unit_axis.clone()],
+        ValidityDomain::unconstrained().with("x", -1.0e308, -1.0e308),
+        vec![-1.0e308],
+        CurveNormalization::AsAuthored,
+        provenance(),
+    )
+    .unwrap();
+    let extreme_grid = CurveCard::grid(
+        vec![vec![-1.0e308]],
+        vec![1.0],
+        vec![unit_axis],
+        ValidityDomain::unconstrained().with("x", -1.0e308, -1.0e308),
+        vec![-1.0e308],
+        CurveNormalization::AsAuthored,
+        provenance(),
+    )
+    .unwrap();
+    for card in [&extreme_poly, &extreme_grid] {
+        assert!(matches!(
+            card.eval(&[1.0e308]),
+            Err(MatDbError::UnsupportedEvaluation {
+                reason: "performance extrapolation distance is not finite"
+            })
+        ));
+        assert!(matches!(
+            card.eval_in_domain(&[1.0e308]),
+            Err(MatDbError::UnsupportedEvaluation {
+                reason: "scored performance evaluation refuses extrapolation"
+            })
+        ));
+    }
+}

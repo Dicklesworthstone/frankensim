@@ -199,7 +199,7 @@ fn robust_unit_normal(a: [f64; 3], fallback: [f64; 3]) -> [f64; 3] {
 #[inline]
 #[must_use]
 pub fn ray_azimuth(dir: [f64; 3]) -> f64 {
-    dir[1].atan2(dir[0])
+    fs_math::det::atan2(dir[1], dir[0])
 }
 
 /// Spherical polar elevation angle `atan2(sqrt(v_x^2 + v_y^2), v_z) in [0, pi]`
@@ -207,7 +207,7 @@ pub fn ray_azimuth(dir: [f64; 3]) -> f64 {
 #[inline]
 #[must_use]
 pub fn ray_elevation(dir: [f64; 3]) -> f64 {
-    robust_norm2(dir[0], dir[1]).atan2(dir[2])
+    fs_math::det::atan2(robust_norm2(dir[0], dir[1]), dir[2])
 }
 
 /// Wrap an azimuth difference `az - az_center` (both in `[-pi, pi]`) into `(-pi, pi]`.
@@ -2437,9 +2437,9 @@ fn compute_sphere_bounding_angles(
     if dist <= r_eff {
         return Some(SphereAngleBounds::FULL);
     }
-    let alpha = (r_eff / dist).min(1.0).asin();
+    let alpha = fs_math::det::asin((r_eff / dist).min(1.0));
     let rho = robust_norm2(d[0], d[1]);
-    let el_c = rho.atan2(d[2]);
+    let el_c = fs_math::det::atan2(rho, d[2]);
     let el_min = (el_c - alpha - BOUND_ANGLE_PAD_RAD).max(0.0);
     let el_max = (el_c + alpha + BOUND_ANGLE_PAD_RAD).min(PI);
     let min_dist_lower = (dist - r_eff).max(0.0);
@@ -2452,7 +2452,7 @@ fn compute_sphere_bounding_angles(
             min_dist_lower,
         ));
     }
-    let d_az = (r_eff / rho).min(1.0).asin() + BOUND_ANGLE_PAD_RAD;
+    let d_az = fs_math::det::asin((r_eff / rho).min(1.0)) + BOUND_ANGLE_PAD_RAD;
     if d_az >= PI {
         return Some(SphereAngleBounds::full_azimuth(
             el_min,
@@ -2460,7 +2460,7 @@ fn compute_sphere_bounding_angles(
             min_dist_lower,
         ));
     }
-    let az_c = d[1].atan2(d[0]);
+    let az_c = fs_math::det::atan2(d[1], d[0]);
     Some(SphereAngleBounds {
         el_min,
         el_max,
@@ -3396,7 +3396,7 @@ impl CameraSpec {
                 reason: "pinhole fovy_rad must be finite and strictly inside (0, pi)",
             });
         }
-        let f = 0.5 * f64::from(height) / (0.5 * fovy_rad).tan();
+        let f = 0.5 * f64::from(height) / fs_math::det::tan(0.5 * fovy_rad);
         let spec = Self {
             width,
             height,
@@ -4001,7 +4001,7 @@ pub fn project_camera_point(
                 return Ok(None);
             }
             let r_xy = robust_norm2(pc[0], pc[1]);
-            let theta = r_xy.atan2(-pc[2]);
+            let theta = fs_math::det::atan2(r_xy, -pc[2]);
             if theta > camera.max_fisheye_theta_rad {
                 return Ok(None);
             }

@@ -1948,3 +1948,102 @@ fn g0_joint_ball_collision_camera_cutoff_and_exposure() {
         "expo_t",
     );
 }
+
+#[test]
+fn potential_and_kinetic_energy_sensors_include_springs_stops_and_armature() {
+    use fs_mbd::articulated::joint_dynamics::{
+        JointDynamicsParams, JointLimitPolicy, mechanical_energy,
+    };
+    use fs_mbd::articulated::JointLimits;
+
+    let dyn0 = JointDynamicsParams::default()
+        .with_armature(0.45)
+        .expect("armature")
+        .with_stiffness(18.0)
+        .expect("stiffness")
+        .with_spring_ref(0.2)
+        .expect("spring_ref")
+        .with_limit_policy(
+            JointLimitPolicy::unilateral(0.05, 0.0, 0.01).expect("limit policy"),
+        )
+        .expect("set limit policy");
+    let j0 = JointModel::revolute(Vec3::new(0.0, 1.0, 0.0))
+        .expect("rev")
+        .with_limits(Some(JointLimits::new(-1.0, 0.5).expect("limits")))
+        .expect("limits")
+        .with_dynamics(dyn0)
+        .expect("dyn0");
+
+    let dyn1 = JointDynamicsParams::default()
+        .with_armature(0.25)
+        .expect("armature")
+        .with_stiffness(12.0)
+        .expect("stiffness");
+    let j1 = JointModel::ball().with_dynamics(dyn1).expect("dyn1");
+
+    let inertia = SpatialInertia::new(2.0, Vec3::new(0.0, 0.0, -0.3), diag_inertia(0.1, 0.12, 0.08))
+        .expect("inertia");
+    let model = ArticulatedModel::new(vec![
+        Link::new("l0", None, Se3::identity(), j0, inertia),
+        Link::new(
+            "l1",
+            Some(0),
+            se3(So3::identity(), [0.0, 0.0, -0.5]),
+            j1,
+            inertia,
+        ),
+    ])
+    .expect("model");
+
+    // Link 0 enters upper stop cushion (0.48 > 0.5 - 0.05); link 1 rotated ball joint.
+    let q_ball = *so3_axis_angle([1.0, 0.0, 0.0], 0.35).as_quat();
+    let qpos = [0.48, q_ball.w, q_ball.x, q_ball.y, q_ball.z];
+    let qvel = [1.4, -0.6, 0.8, 0.3];
+    let qacc = [0.0; 4];
+    let base = BaseState::stationary(Se3::identity());
+    let gravity = Vec3::new(0.0, 0.0, -9.81);
+    let kin = forward_kinematics(&model, base, &qpos, &qvel).expect("fk");
+    let snap = mechanical_energy(&model, base, &qpos, &qvel, gravity).expect("mech energy");
+
+    let inputs = SensorInputs::minimal(0.1, base, &qpos, &qvel, &qacc, gravity, &kin);
+    let scene = SensorScene::default();
+    let mut cache = SensorEvalCache::new(&model);
+    let mut pe = [0.0];
+    let mut ke = [0.0];
+    evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::PotentialEnergy,
+        None,
+        &mut cache,
+        &mut pe,
+    )
+    .expect("pe sensor");
+    evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::KineticEnergy,
+        None,
+        &mut cache,
+        &mut ke,
+    )
+    .expect("ke sensor");
+
+    let expected_pe =
+        snap.gravity_potential_j + snap.spring_potential_j + snap.limit_elastic_potential_j;
+    let expected_ke = snap.link_kinetic_j + snap.armature_kinetic_j;
+    assert!(snap.spring_potential_j > 0.0 && snap.limit_elastic_potential_j > 0.0);
+    assert!(snap.armature_kinetic_j > 0.0);
+    assert!(
+        (pe[0] - expected_pe).abs() <= 1.0e-12,
+        "pe sensor {} vs expected {expected_pe}",
+        pe[0]
+    );
+    assert!(
+        (ke[0] - expected_ke).abs() <= 1.0e-12,
+        "ke sensor {} vs expected {expected_ke}",
+        ke[0]
+    );
+}

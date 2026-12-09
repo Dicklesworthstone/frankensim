@@ -500,6 +500,21 @@ optional `control` (`SignalIn`, `n_controls`), optional `incident` (`SignalIn`,
 `3 * n_strips` body-frame wash), and `loads` (`SignalOut`, 4:
 `[L, D, alpha_rad, beta_rad]`).
 
+Setting `LiftingSurfaceConfig::enable_incident_power_port = true` enables
+`incident` as a `MechanicalForceVelocity` `FlowIn` power port instead of the
+prescribed `SignalIn`, independently of `enable_incident_port`. Each strip
+returns the negative of its total body-frame physical force: all of its panel
+Kutta–Joukowski forces plus its profile drag. Quarter-chord pitching moments
+remain on `body_torque`. The incident contribution to incoming mechanical power
+is `-sum_s(F_strip_body[s] dot incident[s])`, included in heat and the receipt.
+This supports reciprocal loading through a power-preserving spatial map; a
+prescribed signal does not carry this power. The power port is declared after
+`loads`, so its effort outputs begin at offset 14 while all existing force,
+torque, heat, and diagnostic offsets remain unchanged. Its input starts at
+`10 + n_controls` in both modes. Existing nonzero-global-speed, positive local
+chordwise-flow, and section Reynolds-domain admissions still apply; the new
+port does not supply a calm-wind/zero-speed aerodynamic closure.
+
 Air density `rho_kg_m3` and dynamic viscosity `mu_pa_s` are explicit constructor
 parameters. `LiftingSurfaceState` carries shadow `(position_world, orientation)`
 advanced with `fs-mbd`'s exact attitude map (`right_exp` when `tau_body == 0`,
@@ -517,6 +532,14 @@ Kutta–Joukowski + profile loads. Non-claims: fixed body-frame straight trailin
 wake (no free-wake rollup or unsteady Wagner/Theodorsen lag), and no reversed
 chordwise flow (`u_c <= 0` refuses).
 
+Incident effort and incident work are included in the exact JVP and discrete
+adjoint. Per-strip force buffers and thread-local derivative workspaces are
+retained so warmed `propose`, `jvp`, and `vjp` calls do not allocate.
+`tests/incident_power.rs` checks analytic drag work, reciprocal effort signs,
+nonuniform strip wash with multiple chordwise panels, component conformance,
+finite-difference tangents, isolated heat/effort adjoints, allocation counts,
+and unchanged domain refusals.
+
 ### Lifting-surface configuration identity
 
 Component identity binds the optional ground image (presence, plane normal,
@@ -525,5 +548,7 @@ and Newton and negative-power acceptance settings. Equal panel geometry and
 flattened control gains do not make different ground conditions or different
 controlled strips interchangeable. Floating zero signs are canonicalized in
 these configuration words; the persistent-state codec is unchanged.
+The incident identity word distinguishes disabled (0), prescribed-signal (1),
+and reciprocal-power (2) modes, preserving existing identities for modes 0/1.
 `tests/lifting_surface_identity.rs` checks these distinctions against changed
 ground-effect loads and opposite rolling moments from the same flap channel.

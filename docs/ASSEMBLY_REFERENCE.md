@@ -195,7 +195,7 @@ Minimal example (gallery: [`examples/assemblies/forced_oscillator.fsim`](../exam
 ### 3.2 Joints (`joint`)
 
 Fields:
-- `:kind` — `prismatic` | `revolute` | `fixed`
+- `:kind` — `prismatic` | `revolute` | `fixed` | `free`
 - `:parent` — `root` or parent part name; `:child` — child part name
 - `:axis (ax ay az)` — unit/nonzero joint axis (for `prismatic` and `revolute`)
 - Optional `:stiffness <N/m | N*m/rad>`, `:damping <N*s/m | N*m*s/rad>`, `:rest <m | rad>`, or `:spring "<spring-beam-part>"` (mounts a geometry-derived `spring-beam` part directly onto the joint with zero hard-coded stiffness)
@@ -205,6 +205,32 @@ Minimal example (gallery: [`examples/assemblies/pocket_watch_escapement.fsim`](.
 (joint "staff" :kind revolute :parent root :child "balance" :axis (0.0 0.0 1.0)
   :spring "hairspring")
 ```
+
+A free joint declares a floating root with all six rigid-body degrees of
+freedom. Its parent must be `root`; omit `:axis` (or use a zero vector). It
+refuses scalar limits, damping, stiffness, rest, pitch, and a mounted spring.
+Declare the initial world pose, linear velocity, and angular velocity on the
+child part. For example, this body starts above the ground and responds to the
+assembly's gravity:
+
+```lisp
+(part "body" :kind rigid-body :geometry (box 0.1m 0.2m 0.3m)
+  :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+  :physics (mechanics) :fidelity lumped
+  :initial (:position (0m 0m 2m) :orientation (1 0 0 0)
+    :linear-velocity (0m/s 0m/s 0m/s)
+    :angular-velocity (0rad/s 0rad/s 0rad/s)))
+(joint "floating" :kind free :parent root :child "body")
+```
+
+Free-root articulated trees expose `body_force` and `body_torque` vector power
+ports on every link. A scalar joint axis is authored in world coordinates;
+lowering transforms it into the initial child link frame.
+Scalar source names `body_force_x`, `body_force_y`, `body_force_z` take forces
+in N; `body_torque_x`, `body_torque_y`, `body_torque_z` take torques in N*m.
+These loads are expressed in each link's body frame and applied at its link
+origin. A revolute or helical joint's scalar `effort`/`torque` remains an
+internal joint action with the corresponding parent reaction.
 
 ### 3.3 Gear Meshes (`gear-mesh`)
 

@@ -506,7 +506,10 @@ fn solve_direction(
     radiation: Option<(&crate::PointwiseRadiationAssembly, &DofMap, f64)>,
 ) -> Result<(Vec<f64>, f64, usize), ConductionError> {
     poll(cx, iteration)?;
-    let scale = rhs.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let mut scale = 0.0_f64;
+    for &v in rhs {
+        scale = scale.max(finite(v)?.abs());
+    }
     if scale == 0.0 { return Ok((vec![0.0; rhs.len()], 0.0, 0)); }
     let normalized: Vec<_> = rhs.iter().map(|v| v / scale).collect();
     let op = RadiativeDirection::new(cx, CsrOp::general(matrix.clone()), radiation);
@@ -851,11 +854,10 @@ fn solve_direction_in_place(
 ) -> Result<(f64, usize), ConductionError> {
     poll(cx, iteration)?;
     let n = pattern.n;
-    let scale = scratch
-        .rhs
-        .iter()
-        .map(|v| v.abs())
-        .fold(0.0_f64, f64::max);
+    let mut scale = 0.0_f64;
+    for &v in &scratch.rhs {
+        scale = scale.max(finite(v)?.abs());
+    }
     if scale == 0.0 {
         scratch.direction.fill(0.0);
         return Ok((0.0, 0));
@@ -1181,6 +1183,9 @@ impl BackwardEuler<'_> {
             finite(norm2(residual))
         };
 
+        scratch.cached_k_z_bits.clear();
+        scratch.cached_j_dt_bits = None;
+        scratch.cached_j_z_bits.clear();
         let mut ev_norm = eval_into(
             &scratch.temperature,
             &mut scratch.k_values,
@@ -1194,9 +1199,6 @@ impl BackwardEuler<'_> {
         let mut updates = 0usize;
         let mut work = 0usize;
         let mut worst_linear_residual = 0.0_f64;
-        scratch.cached_k_z_bits.clear();
-        scratch.cached_j_dt_bits = None;
-        scratch.cached_j_z_bits.clear();
 
         loop {
             poll(cx, updates)?;
@@ -1400,6 +1402,7 @@ impl BackwardEuler<'_> {
         self.admit_pure_neumann_stage(cx, problem, old, z, dt_s, config)?;
         self.validate_capacity_temperature(cx, z)?;
 
+        scratch.cached_k_z_bits.clear();
         scratch.k_values.resize(pattern.indices.len(), 0.0);
         scratch.k_values.fill(0.0);
         let ne = self.mesh.element_count();
@@ -1496,6 +1499,8 @@ impl BackwardEuler<'_> {
             if let Some(materials) = problem.element_materials {
                 materials.validate_for(&self.mesh)?;
             }
+            scratch.cached_j_dt_bits = None;
+            scratch.cached_j_z_bits.clear();
             scratch.j_values.resize(pattern.indices.len(), 0.0);
             scratch.j_values.fill(0.0);
             let ne = self.mesh.element_count();
@@ -1606,6 +1611,7 @@ impl BackwardEuler<'_> {
                 .zip(z)
                 .all(|(&saved, value)| saved == value.to_bits());
         if !hit {
+            scratch.cached_k_z_bits.clear();
             scratch.k_values.resize(pattern.indices.len(), 0.0);
             scratch.k_values.fill(0.0);
             let ne = self.mesh.element_count();
@@ -1689,6 +1695,9 @@ impl BackwardEuler<'_> {
                 .zip(inputs)
                 .all(|(&s, v)| s == v.to_bits());
         if !primal_hit {
+            scratch.cached_primal_dt_bits = None;
+            scratch.cached_primal_old_bits.clear();
+            scratch.cached_primal_inputs_bits.clear();
             let mut tmp = core::mem::take(&mut scratch.cached_primal_temp);
             let res = self.advance_nonlinear_pure_neumann_into(
                 cx,
@@ -1729,6 +1738,10 @@ impl BackwardEuler<'_> {
             }
         }
         let restart_cap = config.linear.restart.min(n).min(64);
+        // Invalidate cached stage matrices before overwriting k_values/j_values/full_values.
+        scratch.cached_j_dt_bits = None;
+        scratch.cached_j_z_bits.clear();
+        scratch.cached_k_z_bits.clear();
         scratch.ensure_sizes(n, pattern.indices.len(), restart_cap);
         scratch.j_values.fill(0.0);
         scratch.k_values.fill(0.0);
@@ -1779,9 +1792,6 @@ impl BackwardEuler<'_> {
             }
             start = end;
         }
-        // Invalidate stage_jacobian_apply cache since full_values now holds C/dt + J.
-        scratch.cached_j_dt_bits = None;
-        scratch.cached_k_z_bits.clear();
         for p in 0..pattern.indices.len() {
             scratch.full_values[p] = scratch.j_values[p];
             scratch.picard_values[p] = scratch.k_values[p];

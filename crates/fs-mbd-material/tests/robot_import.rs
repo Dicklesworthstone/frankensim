@@ -534,3 +534,70 @@ fn mjcf_lowering_inertiafromgeom_mesh_and_fail_closed_repair_policy() {
         Err(ImportError::NonPositiveInertia { .. })
     ));
 }
+
+#[test]
+fn mjcf_import_applies_refpos_refquat_maxhullvert_and_post_inertia_discardvisual() {
+    use fs_mbd_material::robot_import::{
+        MjcfMeshTransform, TriangleMeshData, import_mjcf_str, transform_mjcf_mesh_vertices,
+    };
+
+    // Unit cube offset by +[2, 0, 0] in mesh file; refpos="2 0 0" brings COM back to origin!
+    let verts = vec![
+        [1.5, -0.5, -0.5],
+        [2.5, -0.5, -0.5],
+        [2.5, 0.5, -0.5],
+        [1.5, 0.5, -0.5],
+        [1.5, -0.5, 0.5],
+        [2.5, -0.5, 0.5],
+        [2.5, 0.5, 0.5],
+        [1.5, 0.5, 0.5],
+    ];
+    let tris = vec![
+        [0, 2, 1], [0, 3, 2],
+        [4, 5, 6], [4, 6, 7],
+        [0, 1, 5], [0, 5, 4],
+        [2, 3, 7], [2, 7, 6],
+        [0, 4, 7], [0, 7, 3],
+        [1, 2, 6], [1, 6, 5],
+    ];
+    let xform = MjcfMeshTransform {
+        scale: [1.0, 2.0, 1.0],
+        refpos: [2.0, 0.0, 0.0],
+        refquat: [1.0, 0.0, 0.0, 0.0],
+        max_hull_vert: Some(4),
+    };
+    let tx = transform_mjcf_mesh_vertices(&verts, &xform).expect("xform");
+    assert!((tx[0][0] - (-0.5)).abs() <= 1.0e-12 && (tx[0][1] - (-1.0)).abs() <= 1.0e-12);
+
+    let xml = r#"
+<mujoco model="refpos_discard">
+  <compiler discardvisual="true" inertiafromgeom="auto"/>
+  <asset>
+    <mesh name="shifted_cube" refpos="2 0 0" maxhullvert="4"/>
+  </asset>
+  <worldbody>
+    <body name="box_body">
+      <joint name="j0" type="hinge" axis="0 1 0"/>
+      <geom name="vis_mesh" type="mesh" mesh="shifted_cube" density="1000" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+    let mut opts = RobotImportOptions::default();
+    opts.meshes.insert(
+        "shifted_cube".to_string(),
+        TriangleMeshData {
+            vertices: verts,
+            triangles: tris,
+        },
+    );
+    let imported =
+        import_mjcf_str(xml, &fs_io::mjcf::MjcfParseOptions::default(), &opts).expect("import");
+    let link_inertia = imported.model.links()[0].inertia();
+    // 4-vertex tetrahedron inside unit cube has strictly smaller mass than full 1000 kg cube!
+    assert!(link_inertia.mass() > 0.0 && link_inertia.mass() < 900.0);
+    // refpos=[2,0,0] shifted COM from x=2 near x=0!
+    assert!(link_inertia.center_of_mass().x.abs() < 0.6);
+    // After inertia was baked, the unreferenced visual geom was pruned!
+    assert!(imported.geoms.is_empty());
+    assert_eq!(imported.receipt.discarded_visual_geoms, 1);
+}

@@ -35,7 +35,23 @@ fn g3_explicit_legacy_thermal_policy_preserves_native_trajectory() {
 
 #[test]
 fn g3_incoming_heat_uses_the_original_face_and_conservative_energy_account() {
-    let mut renderer = read(&contact_input(), 8).into_renderer();
+    let contact = contact_input();
+    let sgs = contact.replace(
+        "wall adiabatic\n",
+        "wall adiabatic\nsgs exploration wale 0.1 1 1000 0.7\n",
+    );
+    let molecular = read(&contact, 8);
+    assert_eq!(molecular.info().sgs, None);
+    check_incoming_heat(molecular.into_renderer());
+
+    let exploration = read(&sgs, 8);
+    let config = exploration.info().sgs.expect("explicit WALE exploration");
+    assert_eq!(config.closure.model.coefficient(), 0.1);
+    assert_eq!(exploration.renderer().system().zone().sgs_config(), Some(config));
+    check_incoming_heat(exploration.into_renderer());
+}
+
+fn check_incoming_heat(mut renderer: NsfDgPerformance<D3q27>) {
     assert_eq!(
         renderer.system().zone().characteristic_thermal_policy(),
         [
@@ -72,7 +88,7 @@ fn g3_incoming_heat_uses_the_original_face_and_conservative_energy_account() {
 }
 
 #[test]
-fn g0_native_thermal_contact_refuses_ambiguous_fields_and_unresolved_sgs() {
+fn g0_native_thermal_contact_refuses_ambiguous_fields_and_sgs_acceptance() {
     for row in [
         "characteristic_thermal enthalpy-flux",
         "characteristic_thermal upwind-entropy unknown",
@@ -92,7 +108,7 @@ fn g0_native_thermal_contact_refuses_ambiguous_fields_and_unresolved_sgs() {
     }
     let text = contact_input().replace(
         "wall adiabatic\n",
-        "wall adiabatic\nsgs exploration wale 0.1 1 1000 0.7\n",
+        "wall adiabatic\nsgs acceptance wale 0.1 1 1000 0.7\n",
     );
     assert!(
         ResolvedDgFilePerformance::from_bytes(

@@ -119,7 +119,17 @@ pub(super) fn system<'a, 'c>(source: &'a ThermoviscousInterior<'c>, medium: NsfG
     primary: &DgPortLoad, evaluations: usize, gate: &CancelGate)
     -> NsfThermoviscousDg<'a, 'c, D3q27>
 {
-    let mut budget = limits(SUBSTEPS);
+    system_with_limits(source, medium, primary, evaluations, limits(SUBSTEPS), gate)
+}
+
+pub(super) fn system_with_limits<'a, 'c>(
+    source: &'a ThermoviscousInterior<'c>,
+    medium: NsfGasMedium,
+    primary: &DgPortLoad,
+    evaluations: usize,
+    mut budget: NsfDgLimits,
+    gate: &CancelGate,
+) -> NsfThermoviscousDg<'a, 'c, D3q27> {
     budget.maximum_cells = CELL_COUNT;
     budget.maximum_evaluations = evaluations;
     budget.maximum_cell_steps = CELL_COUNT * SUBSTEPS * evaluations;

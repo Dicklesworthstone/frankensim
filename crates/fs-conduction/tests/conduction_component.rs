@@ -1948,3 +1948,126 @@ fn cached_linear_body_matches_cold_body_bit_for_bit_and_preserves_refusals() {
         );
     });
 }
+
+#[test]
+fn nonlinear_failed_trial_invalidates_scratch_cache_and_jvp_refuses_nonfinite_direction() {
+    use fs_ports::component::{PortTangent, StageResidual};
+
+    with_cx(|cx| {
+        let parts = dependent_parts();
+        let warm = try_dependent(cx, parts, &["left", "right"], converged(), newton()).unwrap();
+        let cold = try_dependent(cx, parts, &["left", "right"], converged(), newton()).unwrap();
+        let old = initial(parts);
+        let dt_s = 0.5;
+        let inputs = [12.0, -3.0];
+        let n = old.len();
+
+        let (z_valid, _) = step(&warm, &old, dt_s, &inputs, cx);
+        let mut z_oos = z_valid.clone();
+        z_oos[n - 1] = 600.0; // outside declared [250, 450] K curve
+
+        let mut cold_new = Vec::new();
+        let cold_receipt = cold
+            .accept(&old, dt_s, &inputs, &z_valid, &mut cold_new, cx)
+            .unwrap();
+        assert!(
+            cold_receipt.entropy_generated_j_per_k > 0.0,
+            "expected positive conduction entropy generation on non-uniform endpoint, got {}",
+            cold_receipt.entropy_generated_j_per_k
+        );
+
+        let mut residual = vec![0.0; n];
+        let mut out = [0.0; 2];
+        let mut warm_new = Vec::new();
+
+        // 1. Failed StageResidual::residual after warming k_values at z_valid must not leave stale tag.
+        warm.residual(&old, dt_s, &inputs, &z_valid, &mut residual, &mut out, cx)
+            .unwrap();
+        assert!(
+            warm.residual(&old, dt_s, &inputs, &z_oos, &mut residual, &mut out, cx)
+                .is_err()
+        );
+        let after_res_err = warm
+            .accept(&old, dt_s, &inputs, &z_valid, &mut warm_new, cx)
+            .unwrap();
+        assert_eq!(
+            after_res_err.entropy_generated_j_per_k.to_bits(),
+            cold_receipt.entropy_generated_j_per_k.to_bits()
+        );
+
+        // 2. Failed propose (advance_nonlinear_pure_neumann_into) after warming k_values at z_valid.
+        warm.residual(&old, dt_s, &inputs, &z_valid, &mut residual, &mut out, cx)
+            .unwrap();
+        assert!(
+            warm.propose(&z_oos, dt_s, &inputs, &mut warm_new, &mut out, cx)
+                .is_err()
+        );
+        let after_prop_err = warm
+            .accept(&old, dt_s, &inputs, &z_valid, &mut warm_new, cx)
+            .unwrap();
+        assert_eq!(
+            after_prop_err.entropy_generated_j_per_k.to_bits(),
+            cold_receipt.entropy_generated_j_per_k.to_bits()
+        );
+
+        // 3. Failed StageResidual::accept (stage_entropy_nonlinear_pattern_into) after warming k_values.
+        warm.residual(&old, dt_s, &inputs, &z_valid, &mut residual, &mut out, cx)
+            .unwrap();
+        assert!(
+            warm.accept(&old, dt_s, &inputs, &z_oos, &mut warm_new, cx)
+                .is_err()
+        );
+        let after_acc_err = warm
+            .accept(&old, dt_s, &inputs, &z_valid, &mut warm_new, cx)
+            .unwrap();
+        assert_eq!(
+            after_acc_err.entropy_generated_j_per_k.to_bits(),
+            cold_receipt.entropy_generated_j_per_k.to_bits()
+        );
+
+        // 4. Failed nonlinear jvp primal solve must not leave stale cached_primal_temp tag.
+        let mut d_ref = [0.0; 2];
+        warm.jvp(&old, dt_s, &inputs, &[1.0, 0.0], &mut d_ref, cx)
+            .unwrap();
+        let sentinel = [-77.0, 88.0];
+        let mut d_out = sentinel;
+        assert!(
+            warm.jvp(&z_oos, dt_s, &inputs, &[1.0, 0.0], &mut d_out, cx)
+                .is_err()
+        );
+        assert_eq!(d_out, sentinel);
+        warm.jvp(&old, dt_s, &inputs, &[1.0, 0.0], &mut d_out, cx)
+            .unwrap();
+        assert_eq!(
+            [d_out[0].to_bits(), d_out[1].to_bits()],
+            [d_ref[0].to_bits(), d_ref[1].to_bits()]
+        );
+
+        // 5. Nonlinear jvp must refuse non-finite tangent directions (never fold NaN to scale == 0.0).
+        for bad_dir in [
+            [f64::NAN, 0.0],
+            [f64::NAN, f64::NAN],
+            [f64::INFINITY, 0.0],
+            [f64::NEG_INFINITY, 1.0],
+        ] {
+            d_out = sentinel;
+            assert!(
+                warm.jvp(&old, dt_s, &inputs, &bad_dir, &mut d_out, cx)
+                    .is_err(),
+                "expected NonFinite refusal for bad_dir={bad_dir:?}, got d_out={d_out:?}"
+            );
+            assert_eq!(d_out, sentinel);
+        }
+
+        // 6. encode_state refuses wrong length and non-positive/non-finite temperatures without appending.
+        let mut words = vec![0xDEAD_BEEF_u64];
+        assert!(!warm.encode_state(&old[..n - 1].to_vec(), &mut words));
+        assert_eq!(words, vec![0xDEAD_BEEF_u64]);
+        for bad_t in [0.0, -10.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bad_state = old.clone();
+            bad_state[0] = bad_t;
+            assert!(!warm.encode_state(&bad_state, &mut words));
+            assert_eq!(words, vec![0xDEAD_BEEF_u64]);
+        }
+    });
+}

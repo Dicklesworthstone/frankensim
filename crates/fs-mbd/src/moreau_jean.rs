@@ -27,7 +27,7 @@
 use crate::articulated::workspace::{
     ArticulatedWorkspace, forward_dynamics_into, forward_kinematics_into,
 };
-use crate::articulated::{ArticulatedError, ArticulatedModel, BaseState};
+use crate::articulated::{ArticulatedError, ArticulatedModel, BaseState, integrate_pos_into};
 use crate::{
     DynamicsError, Gravity, MassProperties, Pose, RigidBodyIntegrator, RigidBodyState, Vec3, Wrench,
 };
@@ -2078,9 +2078,10 @@ pub fn step_articulated_moreau_jean<E>(
     if !dt_s.is_finite() || dt_s <= 0.0 {
         return Err(MoreauJeanError::Invalid("dt_s must be finite and > 0"));
     }
+    let nq = model.qpos_count();
     let ndof = model.dof_count();
     let nlink = model.link_count();
-    if q.len() != ndof
+    if q.len() != nq
         || qd.len() != ndof
         || generalized_force.len() != ndof
         || external_body_wrenches.len() != nlink
@@ -2090,14 +2091,11 @@ pub fn step_articulated_moreau_jean<E>(
         ));
     }
 
-    // 1) Half-drift to q_mid.
+    // 1) Half-drift to q_mid on the full R^n x SO(3)^k x SE(3)^m manifold.
     let dt_first = config.theta * dt_s;
     let dt_second = (1.0 - config.theta) * dt_s;
-    let q_mid: Vec<f64> = q
-        .iter()
-        .zip(qd)
-        .map(|(&qi, &qdi)| qi + dt_first * qdi)
-        .collect();
+    let mut q_mid = vec![0.0; nq];
+    integrate_pos_into(model, q, qd, dt_first, &mut q_mid).map_err(MoreauJeanError::Articulated)?;
 
     // 2) Smooth ABA acceleration & free velocity kick.
     let fd_smooth = forward_dynamics_into(
@@ -2540,12 +2538,10 @@ pub fn step_articulated_moreau_jean<E>(
         }
     }
 
-    // Second half-drift + optional pose-only split-impulse joint shift.
-    let mut q_after: Vec<f64> = q_mid
-        .iter()
-        .zip(&qd_after)
-        .map(|(&qm, &v)| qm + dt_second * v)
-        .collect();
+    // Second half-drift + optional pose-only Lie-manifold split-impulse shift.
+    let mut q_after = vec![0.0; nq];
+    integrate_pos_into(model, &q_mid, &qd_after, dt_second, &mut q_after)
+        .map_err(MoreauJeanError::Articulated)?;
     let mut split_max_dq = 0.0_f64;
     if na > 0
         && let PenetrationStabilization::SplitImpulse {
@@ -2634,8 +2630,16 @@ pub fn step_articulated_moreau_jean<E>(
             for k in 0..ndof {
                 let dq = dt_s * fd_ps.generalized_acceleration[k];
                 split_max_dq = split_max_dq.max(dq.abs());
-                q_after[k] += dq;
             }
+            let q_before_split = q_after.clone();
+            integrate_pos_into(
+                model,
+                &q_before_split,
+                fd_ps.generalized_acceleration,
+                dt_s,
+                &mut q_after,
+            )
+            .map_err(MoreauJeanError::Articulated)?;
         }
     }
 

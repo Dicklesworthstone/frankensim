@@ -489,16 +489,17 @@ impl DiscrepancyModel {
 
     /// Normalized distance from `point` to the NEAREST training pair, using
     /// the per-axis box extent as the scale and the max-norm across axes. A
-    /// zero-extent axis contributes `0.0` (the box check already pinned it).
+    /// zero-extent axis contributes `0.0` when `q == t` (the box check already
+    /// pins it) and `+inf` otherwise. Wide boxes whose `hi - lo` overflows
+    /// `f64` are half-scaled (`0.5 * hi - 0.5 * lo`) so unvisited interior
+    /// points never collapse to `0.0`, and non-zero offsets whose ratio
+    /// underflows to `0.0` are lifted to the smallest positive subnormal so
+    /// `distance == 0.0` holds iff `point` equals a training pair on every axis.
     ///
     /// The point is assumed to have passed [`DiscrepancyModel::query`], so
     /// every trained axis is present and finite.
     fn nearest_training_distance(&self, point: &BTreeMap<String, f64>) -> f64 {
-        let scales: Vec<f64> = self
-            .trained_bounds
-            .values()
-            .map(|&(lo, hi)| hi - lo)
-            .collect();
+        let bounds: Vec<(f64, f64)> = self.trained_bounds.values().copied().collect();
         let query: Vec<f64> = self
             .trained_bounds
             .keys()
@@ -510,12 +511,33 @@ impl DiscrepancyModel {
                 training
                     .iter()
                     .zip(&query)
-                    .zip(&scales)
-                    .map(|((&t, &q), &scale)| {
-                        if scale > 0.0 && scale.is_finite() {
-                            ((q - t) / scale).abs()
+                    .zip(&bounds)
+                    .map(|((&t, &q), &(lo, hi))| {
+                        if !t.is_finite() || !q.is_finite() || !lo.is_finite() || !hi.is_finite() {
+                            return f64::INFINITY;
+                        }
+                        if q == t {
+                            return 0.0;
+                        }
+                        let scale = hi - lo;
+                        let ratio = if scale > 0.0 && scale.is_finite() {
+                            let diff = (q - t).abs();
+                            if diff.is_finite() {
+                                diff / scale
+                            } else {
+                                ((0.5 * q - 0.5 * t) / (0.5 * hi - 0.5 * lo)).abs()
+                            }
+                        } else if !scale.is_finite() {
+                            ((0.5 * q - 0.5 * t) / (0.5 * hi - 0.5 * lo)).abs()
                         } else {
-                            0.0
+                            f64::INFINITY
+                        };
+                        if ratio.is_nan() {
+                            f64::INFINITY
+                        } else if ratio == 0.0 {
+                            f64::from_bits(1)
+                        } else {
+                            ratio
                         }
                     })
                     .fold(0.0_f64, f64::max)
@@ -1316,6 +1338,97 @@ mod tests {
         assert!(
             model
                 .evidence_at("panel-vs-les", &pt(&[("Re", 1e4), ("Ma", 0.1)]))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn discrepancy_evidence_keeps_fill_distance_sound_across_extreme_spans() {
+        // Wide opposite-sign span whose `hi - lo` overflows to `+inf`:
+        // unvisited midpoint 0.0 sits at exact normalized distance 0.5, never 0.0.
+        for bound in [1.0e308_f64, f64::MAX] {
+            let wide = DiscrepancyModel::fit(&[
+                FidelityPair {
+                    params: pt(&[("x", -bound)]),
+                    lo_fi: 1.0,
+                    hi_fi: 1.0,
+                },
+                FidelityPair {
+                    params: pt(&[("x", bound)]),
+                    lo_fi: 1.0,
+                    hi_fi: 1.0,
+                },
+            ])
+            .expect("extreme span fit");
+            let refused = wide
+                .evidence_at("wide-card", &pt(&[("x", 0.0)]))
+                .expect_err("unvisited midpoint must refuse with zero fill distance");
+            assert!(
+                matches!(
+                    refused,
+                    FitError::QueryBeyondFillDistance {
+                        distance,
+                        fill_distance: 0.0,
+                    } if (distance - 0.5).abs() <= 1e-15
+                ),
+                "unexpected error for bound={bound:e}: {refused:?}"
+            );
+            assert!(matches!(
+                wide.clone()
+                    .with_declared_fill_distance(0.49)
+                    .unwrap()
+                    .evidence_at("wide-card", &pt(&[("x", 0.0)])),
+                Err(FitError::QueryBeyondFillDistance { .. })
+            ));
+            assert!(
+                wide.clone()
+                    .with_declared_fill_distance(0.5)
+                    .unwrap()
+                    .evidence_at("wide-card", &pt(&[("x", 0.0)]))
+                    .is_ok()
+            );
+            assert!(wide.evidence_at("wide-card", &pt(&[("x", -bound)])).is_ok());
+            assert!(wide.evidence_at("wide-card", &pt(&[("x", bound)])).is_ok());
+        }
+
+        // Large span where `|q - t| / scale` underflows to 0.0: non-equal q must
+        // still refuse when fill_distance == 0.0, while exact 0.0 / -0.0 passes.
+        let huge_span = DiscrepancyModel::fit(&[
+            FidelityPair {
+                params: pt(&[("x", 0.0)]),
+                lo_fi: 1.0,
+                hi_fi: 1.0,
+            },
+            FidelityPair {
+                params: pt(&[("x", 1.0e308)]),
+                lo_fi: 1.0,
+                hi_fi: 1.0,
+            },
+        ])
+        .expect("huge span fit");
+        let underflow_refused = huge_span
+            .evidence_at("span-card", &pt(&[("x", 1.0e-20)]))
+            .expect_err("unvisited point whose normalized ratio underflows must refuse");
+        assert!(
+            matches!(
+                underflow_refused,
+                FitError::QueryBeyondFillDistance {
+                    distance,
+                    fill_distance: 0.0,
+                } if distance > 0.0 && distance.is_finite()
+            ),
+            "{underflow_refused:?}"
+        );
+        assert!(
+            huge_span
+                .evidence_at("span-card", &pt(&[("x", -0.0)]))
+                .is_ok()
+        );
+        assert!(
+            huge_span
+                .with_declared_fill_distance(1.0e-12)
+                .unwrap()
+                .evidence_at("span-card", &pt(&[("x", 1.0e-20)]))
                 .is_ok()
         );
     }

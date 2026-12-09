@@ -192,6 +192,27 @@ impl ConvexHull {
         points: &[[f64; 3]],
         angle_tol_rad: f64,
     ) -> Result<Self, HullError> {
+        Self::from_points_capped(points, None, angle_tol_rad)
+    }
+
+    /// Construct a validated 3D convex hull optionally capped to at most
+    /// `max_vertices` vertices (matching MuJoCo `maxhullvert` / Qhull `Q9 TA(max-4)`
+    /// furthest-of-all-furthest incremental insertion; values `< 4` are refused).
+    ///
+    /// # Errors
+    /// Refuses invalid angle tolerance, `max_vertices < Some(4)`, fewer than 4
+    /// points, non-finite coordinates, or degenerate point clouds.
+    #[allow(clippy::too_many_lines)]
+    pub fn from_points_capped(
+        points: &[[f64; 3]],
+        max_vertices: Option<usize>,
+        angle_tol_rad: f64,
+    ) -> Result<Self, HullError> {
+        if let Some(cap) = max_vertices
+            && cap < 4
+        {
+            return Err(HullError::TooFewPoints { got: cap });
+        }
         if !angle_tol_rad.is_finite()
             || angle_tol_rad < 0.0
             || angle_tol_rad >= core::f64::consts::FRAC_PI_2
@@ -334,7 +355,13 @@ impl ConvexHull {
         let mut vis_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
         let mut keep_faces: Vec<RawFace> = Vec::with_capacity(64);
 
+        let mut active_verts: BTreeSet<usize> = BTreeSet::from([i0, i1, i2, i3]);
         while !remaining.is_empty() {
+            if let Some(cap) = max_vertices
+                && active_verts.len() >= cap
+            {
+                break;
+            }
             let mut best_idx: Option<usize> = None;
             let mut best_dist = eps;
             next_remaining.clear();
@@ -379,6 +406,14 @@ impl ConvexHull {
                 }
             }
             core::mem::swap(&mut faces, &mut keep_faces);
+            if max_vertices.is_some() {
+                active_verts.clear();
+                for f in &faces {
+                    active_verts.insert(f.verts[0]);
+                    active_verts.insert(f.verts[1]);
+                    active_verts.insert(f.verts[2]);
+                }
+            }
             remaining.clear();
             for &idx in &next_remaining {
                 if idx != pivot {

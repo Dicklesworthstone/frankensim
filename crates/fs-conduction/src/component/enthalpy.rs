@@ -295,10 +295,14 @@ impl Component for EnthalpyBody<'_, '_> {
     });
 
     /// Refuses, writing nothing, for a solver with more than its mesh,
-    /// masses and one chart, and for a boundary with sheet conduction: the
-    /// identity cannot bind them.
+    /// masses and one chart, for a boundary with sheet conduction (whose
+    /// identity cannot be bound), or for a state with the wrong vertex count
+    /// or a non-finite entry.
     fn encode_state(&self, state: &Vec<f64>, words: &mut Vec<u64>) -> bool {
-        if !self.has_codec() {
+        if !self.has_codec()
+            || state.len() != self.masses.len()
+            || !state.iter().all(|value| value.is_finite())
+        {
             return false;
         }
         encode_field(state, words);
@@ -385,8 +389,8 @@ impl Component for EnthalpyBody<'_, '_> {
         let step = self
             .solver
             .advance(cx, problem, None, old, dt_s, self.config)?;
-        port_readings(&self.patches, &step.temperature, outputs);
         let receipt = self.step_receipt(cx, problem, old, dt_s, inputs, &step)?;
+        port_readings(&self.patches, &step.temperature, outputs);
         new.clear();
         new.extend_from_slice(&step.specific_enthalpy_j_kg);
         Ok(Proposal::Step(receipt))
@@ -410,12 +414,53 @@ impl EnthalpyBody<'_, '_> {
             .solver
             .endpoint_generation_j_k(cx, problem, old, end, dt_s)?;
         let heat_j = heat_in_j(&self.patches, dt_s, inputs);
-        let stored_old_j = self.stored_energy_j(old)?;
-        let stored_new_j = self.stored_energy_j(&step.specific_enthalpy_j_kg)?;
-        // Each stored energy is a sum of `n` positive terms, and the owner's
-        // change one of `n` terms no larger: `(n + 16) eps` of both ends
-        // covers the rounding of all three, as for a conduction body.
+        let _ = self.stored_energy_j(old)?;
+        let _ = self.stored_energy_j(end)?;
+        // Charts rebased to an interior datum `h(T_datum) = 0` hold signed
+        // nodal enthalpies whose net stored energy can cancel to zero, and
+        // balanced port loads (`+Q` / `-Q`) can cancel `heat_j` to zero. Bound
+        // summation rounding by L1 magnitudes (identical when every term is
+        // nonnegative, with per-term scaling if an intermediate sum overflows).
         let units = (self.masses.len() + 16) as f64 * f64::EPSILON;
+        let abs_old_j: f64 = self
+            .masses
+            .iter()
+            .zip(old)
+            .map(|(m, h)| (m * h).abs())
+            .sum();
+        let abs_new_j: f64 = self
+            .masses
+            .iter()
+            .zip(end)
+            .map(|(m, h)| (m * h).abs())
+            .sum();
+        let heat_abs_j: f64 = inputs.iter().map(|q| (dt_s * q).abs()).sum();
+        let sum_abs = abs_old_j + abs_new_j + heat_abs_j;
+        let energy_tolerance_j = if sum_abs.is_finite() {
+            units * sum_abs
+        } else {
+            let scaled_old: f64 = self
+                .masses
+                .iter()
+                .zip(old)
+                .map(|(m, h)| units * (m * h).abs())
+                .sum();
+            let scaled_new: f64 = self
+                .masses
+                .iter()
+                .zip(end)
+                .map(|(m, h)| units * (m * h).abs())
+                .sum();
+            let scaled_heat: f64 = inputs.iter().map(|q| units * (dt_s * q).abs()).sum();
+            scaled_old + scaled_new + scaled_heat
+        };
+        if !energy_tolerance_j.is_finite() {
+            return Err(ConductionError::NonFinite {
+                field: "body energy tolerance",
+                bits: energy_tolerance_j.to_bits(),
+            }
+            .into());
+        }
         // The owner accepts its endpoint when the Newton residual is at most
         // the larger of the absolute tolerance and the relative tolerance
         // times the step's first residual: that target is the receipt's.
@@ -430,7 +475,7 @@ impl EnthalpyBody<'_, '_> {
             dissipated_j: 0.0,
             numerical_loss_j: heat_j - step.stored_energy_change_j,
             entropy_generated_j_per_k: generated_j_per_k,
-            energy_tolerance_j: units * (stored_old_j.abs() + stored_new_j.abs() + heat_j.abs()),
+            energy_tolerance_j,
             residual: step.newton.residual_norm,
             tolerance: newton
                 .absolute_tolerance

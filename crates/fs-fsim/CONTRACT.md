@@ -37,6 +37,14 @@
   unloaded (printed in the draft's `Debug` only when set, so other drafts keep
   their hashes). A rest off a revolute joint, off a turn, with no positive
   stiffness or with a mounted `:spring` refuses by name.
+- A free root: `(joint "<name>" :kind free :parent root :child "<part>")`
+  admits `JointKind::Free`. The child's declared `:initial` pose and world-frame
+  linear/angular velocities are retained for the articulated owner. `:axis`
+  is omitted or zero; a nonzero axis, non-root parent, or scalar `:limits`,
+  `:damping`, `:stiffness`, `:spring`, `:rest`, or `:pitch` refuses by name.
+  Authoring frame transforms preserve the full initial pose and twist;
+  recompile metadata exposes the existing 7-position/6-velocity free-joint
+  coordinate layout. Physics stepping remains the owner's responsibility.
 - Optional Hertz reaction tolerance: `:force-tolerance <N>` on a `hertz-contact`
   interface (and on no other kind) sets `force_tolerance` (strictly positive
   force; undeclared leaves `fs-system`'s `1e-12 N` default and changes no other

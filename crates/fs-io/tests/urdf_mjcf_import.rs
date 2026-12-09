@@ -729,3 +729,80 @@ impl GeomCountExt for fs_io::mjcf::MjcfBody {
         self.geoms.len()
     }
 }
+
+#[test]
+fn mjcf_recursive_include_cycle_guard_and_reference_preserving_discardvisual() {
+    let mut opts = MjcfParseOptions::default();
+    opts.virtual_files.insert(
+        "nested_geom.xml".to_string(),
+        r#"<mujocoinclude>
+             <geom name="pair_vis" type="sphere" size="0.1" contype="0" conaffinity="0"/>
+             <geom name="wrap_vis" type="cylinder" size="0.05 0.1" contype="0" conaffinity="0"/>
+             <geom name="sens_vis" type="box" size="0.05 0.05 0.05" contype="0" conaffinity="0"/>
+             <geom name="pure_vis" type="sphere" size="0.05" contype="0" conaffinity="0"/>
+           </mujocoinclude>"#
+            .to_string(),
+    );
+    let xml = r#"
+<mujoco model="nested_inc_discard">
+  <compiler discardvisual="true" inertiafromgeom="auto"/>
+  <worldbody>
+    <body name="b1">
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.1 0.1 0.1"/>
+      <site name="s0" pos="0 0 0"/>
+      <site name="s1" pos="0 0 0.2"/>
+      <include file="nested_geom.xml"/>
+      <geom name="col" type="sphere" size="0.1"/>
+    </body>
+    <body name="b_inferred">
+      <geom name="vis_for_inertia" type="box" size="0.1 0.1 0.1" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+  <contact>
+    <pair geom1="pair_vis" geom2="col"/>
+  </contact>
+  <tendon>
+    <spatial name="t0">
+      <site site="s0"/>
+      <geom geom="wrap_vis"/>
+      <site site="s1"/>
+    </spatial>
+  </tendon>
+  <sensor>
+    <distance name="d0" geom1="sens_vis" geom2="col"/>
+  </sensor>
+</mujoco>"#;
+    let doc = parse_mjcf_str_with_options(xml, &opts).expect("nested include parsed");
+    let b1_names: Vec<&str> = doc.bodies[0]
+        .geoms
+        .iter()
+        .filter_map(|g| g.name.as_deref())
+        .collect();
+    assert!(b1_names.contains(&"pair_vis"), "keep <pair> ref");
+    assert!(b1_names.contains(&"wrap_vis"), "keep tendon wrap ref");
+    assert!(b1_names.contains(&"sens_vis"), "keep <sensor> ref");
+    assert!(b1_names.contains(&"col"), "keep collider");
+    assert!(!b1_names.contains(&"pure_vis"), "drop unreferenced visual on explicit-inertial body");
+    assert_eq!(doc.receipt.discarded_visual_geoms, 1);
+    assert_eq!(
+        doc.bodies[1].geoms.len(),
+        1,
+        "retain visual geom on body lacking explicit <inertial> until lowering bakes inertia"
+    );
+
+    // Direct/indirect cyclic include is rejected immediately.
+    let mut cyc = MjcfParseOptions::default();
+    cyc.virtual_files.insert(
+        "a.xml".to_string(),
+        r#"<mujocoinclude><include file="b.xml"/></mujocoinclude>"#.to_string(),
+    );
+    cyc.virtual_files.insert(
+        "b.xml".to_string(),
+        r#"<mujocoinclude><include file="a.xml"/></mujocoinclude>"#.to_string(),
+    );
+    let cyc_xml = r#"<mujoco model="cyc"><worldbody><include file="a.xml"/></worldbody></mujoco>"#;
+    assert!(matches!(
+        parse_mjcf_str_with_options(cyc_xml, &cyc),
+        Err(MjcfError::InvalidValue { detail, .. }) if detail.contains("cyclic")
+    ));
+}

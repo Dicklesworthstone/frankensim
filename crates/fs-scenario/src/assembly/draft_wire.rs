@@ -811,6 +811,7 @@ fn write_joint(w: &mut Writer, j: &JointDecl) {
         JointKind::Revolute => 1,
         JointKind::Prismatic => 2,
         JointKind::Helical => 3,
+        JointKind::Free => 4,
     });
     for a in j.axis {
         w.float(a);
@@ -849,6 +850,7 @@ fn read_joint(r: &mut Reader<'_>) -> Result<JointDecl, AssemblyError> {
         1 => JointKind::Revolute,
         2 => JointKind::Prismatic,
         3 => JointKind::Helical,
+        4 => JointKind::Free,
         _ => return Err(r.fail("joint kind tag")),
     };
     let axis = [r.float()?, r.float()?, r.float()?];
@@ -1398,4 +1400,62 @@ fn read_probe(r: &mut Reader<'_>) -> Result<ProbeDecl, AssemblyError> {
         sample_rate,
         kind,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly::DEFAULT_ASSEMBLY_BUDGET;
+    use crate::{EntityCatalog, EntityDeclaration};
+    use fs_qty::{Dims, QtyAny};
+
+    #[test]
+    fn joint_wire_tags_are_stable_and_free_appends_tag_four() {
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("test-fixture:joint-tags"))
+            .unwrap();
+        let child = catalog
+            .declare(EntityDeclaration::part(root, "body"))
+            .unwrap();
+        for (kind, tag) in [
+            (JointKind::Fixed, 0),
+            (JointKind::Revolute, 1),
+            (JointKind::Prismatic, 2),
+            (JointKind::Helical, 3),
+            (JointKind::Free, 4),
+        ] {
+            let joint = JointDecl {
+                name: "mount".to_owned(),
+                parent: root,
+                child,
+                frame: FrameId(0),
+                kind,
+                axis: if kind == JointKind::Free {
+                    [0.0; 3]
+                } else {
+                    [0.0, 0.0, 1.0]
+                },
+                pitch: (kind == JointKind::Helical)
+                    .then_some(QtyAny::new(0.1, Dims([1, 0, 0, 0, 0, 0]))),
+                limits: None,
+                damping: None,
+                stiffness: None,
+                spring: None,
+                rest: None,
+            };
+            let mut writer = Writer::new(DEFAULT_ASSEMBLY_BUDGET);
+            write_joint(&mut writer, &joint);
+            let bytes = writer.finish().unwrap();
+            let mut reader = Reader::new(&bytes, DEFAULT_ASSEMBLY_BUDGET).unwrap();
+            assert_eq!(reader.text().unwrap(), joint.name);
+            assert_eq!(reader.entity().unwrap(), root);
+            assert_eq!(reader.entity().unwrap(), child);
+            assert_eq!(reader.integer().unwrap(), 0);
+            assert_eq!(reader.tag().unwrap(), tag);
+            let mut reader = Reader::new(&bytes, DEFAULT_ASSEMBLY_BUDGET).unwrap();
+            assert_eq!(read_joint(&mut reader).unwrap(), joint);
+            assert!(reader.is_eof());
+        }
+    }
 }

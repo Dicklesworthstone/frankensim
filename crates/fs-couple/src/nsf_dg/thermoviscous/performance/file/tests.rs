@@ -41,6 +41,7 @@ fn render(source: ResolvedThermoviscousDgInput, block: usize)
 fn original_inventory_and_every_material_microphone_survive_the_native_field_handoff() {
     let text = input();
     let source = read(&text, 37);
+    assert_eq!(source.info().uniform_effort_bracket_pa, Some([-50.0, 50.0]));
     let original = source.source().renderer();
     let inventory = original.system().finite_reservoir_inventory().unwrap();
     let zone_hash = original.system().zone().state_hash();
@@ -77,6 +78,15 @@ fn original_inventory_and_every_material_microphone_survive_the_native_field_han
             assert_eq!(sample.to_bits(), (bore_pa + escape_pa).to_bits());
             escape_peak = escape_peak.max(escape_pa.abs());
             let frame = renderer.last_frame().unwrap();
+            let fs_lbm::nsf3::NsfBoundaryDrive::PressureOffset(effort) = frame.coupled_boundary_drive else {
+                panic!("the scalar field port requires the authored uniform aperture effort");
+            };
+            assert!((-50.0..=50.0).contains(&effort));
+            let limits = renderer.system().limits();
+            let exchanged_work =
+                frame.field_exchange.acoustic_pressure_work_out_j.abs() + frame.inlet_work_j.abs();
+            assert!(frame.acoustic_work_residual_j.abs() <= limits.projection_absolute_tolerance_j
+                + limits.projection_relative_tolerance * exchanged_work);
             let stored = renderer.system().finite_reservoir_inventory().unwrap();
             let account = frame.finite_reservoir.as_ref().unwrap();
             assert_eq!(account.source_exchange, frame.reservoir_exchanges[0]);

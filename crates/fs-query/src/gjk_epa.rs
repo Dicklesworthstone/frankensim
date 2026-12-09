@@ -126,7 +126,9 @@ impl fmt::Display for GjkEpaError {
                 capacity_iterations,
             } => write!(
                 f,
-                "GjkEpaScratch holds {capacity_iterations} iterations, need {needed_iterations}"
+                "GjkEpaScratch holds {capacity_iterations} iterations, need {needed_iterations} \
+                 (construct with GjkEpaScratch::for_config(&config) or GjkEpaScratch::default() \
+                 for DEFAULT_CCD_ITERATIONS={DEFAULT_CCD_ITERATIONS})"
             ),
             Self::UnboundedPlane => {
                 f.write_str("unbounded plane requires plane_convex_contacts, not raw GJK/EPA")
@@ -649,12 +651,45 @@ pub struct GjkEpaScratch {
     polygon_capacity: usize,
 }
 
+impl Default for GjkEpaScratch {
+    /// Allocate scratch sized for [`DEFAULT_CCD_ITERATIONS`] and
+    /// [`DEFAULT_POLYGON_CAPACITY`], matching [`CcdConfig::default`].
+    fn default() -> Self {
+        Self::new(DEFAULT_CCD_ITERATIONS)
+    }
+}
+
 impl GjkEpaScratch {
     /// Allocate scratch sized for up to `max_iterations` EPA steps (clamped to
     /// `1..=MAX_EPA_ITERATIONS`) and [`DEFAULT_POLYGON_CAPACITY`] polygon vertices.
+    ///
+    /// Prefer [`Self::for_config`] or [`Self::default`] (`DEFAULT_CCD_ITERATIONS = 128`)
+    /// so EPA queries never fail with [`GjkEpaError::ScratchTooSmall`] against a default
+    /// [`CcdConfig`].
     #[must_use]
     pub fn new(max_iterations: usize) -> Self {
         Self::with_polygon_capacity(max_iterations, DEFAULT_POLYGON_CAPACITY)
+    }
+
+    /// Allocate scratch matched directly to `config.max_iterations`.
+    #[must_use]
+    pub fn for_config(config: &CcdConfig) -> Self {
+        Self::new(config.max_iterations)
+    }
+
+    /// Allocate scratch matched to `config.max_iterations` and `max_polygon_verts`.
+    #[must_use]
+    pub fn for_config_with_polygon(config: &CcdConfig, max_polygon_verts: usize) -> Self {
+        Self::with_polygon_capacity(config.max_iterations, max_polygon_verts)
+    }
+
+    /// Grow backing buffers once if current capacity is below `max_iterations`
+    /// (clamped to `1..=MAX_EPA_ITERATIONS`). No-op (zero allocation) once large enough.
+    pub fn ensure_capacity(&mut self, max_iterations: usize) {
+        let needed = max_iterations.clamp(1, MAX_EPA_ITERATIONS);
+        if self.capacity_iterations < needed {
+            *self = Self::with_polygon_capacity(needed, self.polygon_capacity);
+        }
     }
 
     /// Allocate scratch with explicit EPA iteration and MultiCCD polygon capacities.

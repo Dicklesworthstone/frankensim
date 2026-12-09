@@ -28,7 +28,8 @@ pub use model::{
     BatchStateMask, BatchWorldModel, BodySpec, BroadcastField, BvhNodeAsset, DivergenceGuard,
     FieldMeta, GeomSpec, HeightFieldAsset, JointSpec, MeshAsset, ModelField, ModelOverrideTable,
     NUM_BATCH_STATE_BITS, OctreeNodeAsset, SetConstGroup, SetConstGroupMask, SetConstReceipt,
-    WorldFailure, WorldScalars, WorldStatus, f64_slice_bits_eq,
+    WorldFailure, WorldScalars, WorldStatus, f64_slice_bits_eq, free_qvel_from_mbd,
+    free_qvel_to_mbd,
 };
 pub use rng::{BATCH_RNG_KERNEL_ID, WorldRngStream, philox4x32_10};
 

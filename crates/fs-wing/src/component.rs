@@ -16,12 +16,18 @@
 //! | `wind` | Mechanical, `FlowIn` | 3 | `+v_wind` (world frame) [m/s] | `F_aero` (world frame) [N] |
 //! | `heat` | Heat, `EffortIn` | 1 | `T_amb` [K] | `-P_diss` [W] |
 //! | `control` (when `n_controls > 0`) | `SignalIn` | `n_controls` | control-surface incidence [rad] | — |
-//! | `incident` (when enabled) | `SignalIn` | `3 * n_strips` | extra body-frame wash per strip [m/s] | — |
+//! | `incident` (prescribed mode) | `SignalIn` | `3 * n_strips` | extra body-frame wash per strip [m/s] | — |
 //! | `loads` | `SignalOut` | 4 | — | `[L, D, alpha_rad, beta_rad]` |
+//! | `incident` (power mode, after `loads`) | Mechanical, `FlowIn` | `3 * n_strips` | extra body-frame wash per strip [m/s] | `-F_strip_body` [N] |
 //!
 //! Galilean power balance across the three mechanical ports:
 //! `P_mech_in = F_world · (-v_mid) + F_world · (+v_wind) + tau_body · (-omega_mid)`
 //! `          = -F_body · v_rel_body - tau_body · omega_mid`.
+//! With [`LiftingSurfaceConfig::enable_incident_power_port`], the incident
+//! port additionally contributes `-sum_s(F_strip_body[s] · incident[s])`.
+//! Each strip force includes all its panel Kutta–Joukowski forces and profile
+//! drag; pitching moments remain on `body_torque`. The new effort outputs are
+//! appended after the existing fourteen outputs, preserving `loads` offsets.
 //!
 //! # Shadow pose
 //!
@@ -566,7 +572,8 @@ impl WorldGroundPlane {
         cg_m: [f64; 3],
         panel_pts: &[([f64; 3], [f64; 3], [f64; 3])],
     ) -> Result<GroundPlane, LiftingSurfaceError> {
-        let n_raw = quat_rotate_w2b(q_mid, self.normal_world);
+        let q_unit = normalize_unit_quat_if_drifted(q_mid);
+        let n_raw = quat_rotate_w2b(q_unit, self.normal_world);
         let n_mag = norm(n_raw);
         if !(n_mag > 0.0 && n_mag.is_finite()) {
             return Err(LiftingSurfaceError::NonFinite);
@@ -604,6 +611,18 @@ impl WorldGroundPlane {
             certificate_slope: self.certificate_slope,
             certificate_rms_m: self.certificate_rms_m,
         })
+    }
+}
+
+/// Normalize an admitted drifted quaternion onto SO(3) while leaving exact unit
+/// (and zero/non-finite fail-closed) quaternions bit-identical.
+fn normalize_unit_quat_if_drifted(q: [f64; 4]) -> [f64; 4] {
+    let q2 = quat_norm2(q);
+    if q2 > 0.0 && q2.is_finite() && q2 != 1.0 {
+        let inv_q = 1.0 / det::sqrt(q2);
+        [q[0] * inv_q, q[1] * inv_q, q[2] * inv_q, q[3] * inv_q]
+    } else {
+        q
     }
 }
 
@@ -645,7 +664,13 @@ pub struct LiftingSurfaceConfig {
     /// Control-surface incidence maps (if non-empty, exposes the `control` `SignalIn` port).
     pub controls: Vec<ControlSurfaceMap>,
     /// If `true`, exposes the optional `incident` `SignalIn` port (`3 * n_strips` body-frame wash [m/s]).
+    /// Superseded by `enable_incident_power_port` when both flags are set.
     pub enable_incident_port: bool,
+    /// If `true`, enables `incident` as a mechanical `FlowIn` power port instead
+    /// of a prescribed signal. Its body-frame effort is the negative physical
+    /// force on each strip [N], conjugate to the supplied wash velocity [m/s].
+    /// This flag enables the port even when `enable_incident_port` is `false`.
+    pub enable_incident_power_port: bool,
     /// Newton strip-circulation residual tolerance (`max_s |R_s| <= newton_tol * (1 + |Gamma_s|)`).
     pub newton_tol: f64,
     /// Maximum exact Newton iterations per `propose` / tangent solve (`1..=128`).
@@ -669,6 +694,7 @@ impl LiftingSurfaceConfig {
             world_ground: None,
             controls: Vec::new(),
             enable_incident_port: false,
+            enable_incident_power_port: false,
             newton_tol: DEFAULT_NEWTON_TOL,
             max_newton_iters: DEFAULT_MAX_NEWTON_ITERS,
             negative_power_tolerance_w: DEFAULT_NEG_POWER_TOL_W,
@@ -783,6 +809,7 @@ struct LiftingSurfaceWorkspace {
     jac: Vec<f64>,
     gamma_p: Vec<f64>,
     v_ind_p: Vec<[f64; 3]>,
+    f_strip: Vec<[f64; 3]>,
     world_ground: Option<GroundWorkspace>,
     dyn_downwash: Vec<f64>,
     dyn_midpoint_vel: Vec<[f64; 3]>,
@@ -828,6 +855,7 @@ impl LiftingSurfaceWorkspace {
             jac: vec![0.0; n_strips * n_strips],
             gamma_p: vec![0.0; n_panels],
             v_ind_p: vec![[0.0; 3]; n_panels],
+            f_strip: vec![[0.0; 3]; n_strips],
             world_ground: None,
             dyn_downwash: Vec::new(),
             dyn_midpoint_vel: Vec::new(),
@@ -919,8 +947,7 @@ struct PanelGeom {
     arm_m: [f64; 3],
 }
 
-static NEXT_COMPONENT_ID: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(1);
+static NEXT_COMPONENT_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 
 /// General multi-surface lifting-surface `Component` v1 + exact `PortTangent` owner.
 #[derive(Debug)]
@@ -930,6 +957,7 @@ pub struct LiftingSurfaceComponent<S: SectionModel> {
     n_controls: usize,
     control_input_offset: usize,
     enable_incident_port: bool,
+    enable_incident_power_port: bool,
     incident_input_offset: usize,
     input_mask: u64,
     geometry_digest: [u8; 32],
@@ -1204,7 +1232,8 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             next_input_offset += n_controls;
         }
         let incident_input_offset = next_input_offset;
-        if config.enable_incident_port {
+        let enable_incident_port = config.enable_incident_port || config.enable_incident_power_port;
+        if enable_incident_port && !config.enable_incident_power_port {
             let iw = NonZeroUsize::new(3 * n_strips)
                 .ok_or(LiftingSurfaceError::Invalid("incident port width overflow"))?;
             let port_idx = ports.len();
@@ -1212,6 +1241,18 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             input_mask |= 1u64 << port_idx;
         }
         ports.push(PortSpec::signal_out(sid("loads")?, four));
+        if config.enable_incident_power_port {
+            let iw = NonZeroUsize::new(3 * n_strips)
+                .ok_or(LiftingSurfaceError::Invalid("incident port width overflow"))?;
+            let port_idx = ports.len();
+            ports.push(PortSpec::power(
+                sid("incident")?,
+                PortKind::MechanicalForceVelocity,
+                PortRole::FlowIn,
+                iw,
+            )?);
+            input_mask |= 1u64 << port_idx;
+        }
 
         let (panel_pts, panel_mids, strip_front_mids) = if config.world_ground.is_some() {
             let pts: Vec<([f64; 3], [f64; 3], [f64; 3])> =
@@ -1226,9 +1267,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                     ]
                 })
                 .collect();
-            let smids: Vec<[f64; 3]> = (0..n_strips)
-                .map(|s| mids[sp[offsets[s]]])
-                .collect();
+            let smids: Vec<[f64; 3]> = (0..n_strips).map(|s| mids[sp[offsets[s]]]).collect();
             (pts, mids, smids)
         } else {
             (Vec::new(), Vec::new(), Vec::new())
@@ -1243,7 +1282,8 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             ports,
             n_controls,
             control_input_offset,
-            enable_incident_port: config.enable_incident_port,
+            enable_incident_port,
+            enable_incident_power_port: config.enable_incident_power_port,
             incident_input_offset,
             input_mask,
             geometry_digest,
@@ -1368,6 +1408,14 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         }
     }
 
+    fn expected_output_len(&self) -> usize {
+        14 + if self.enable_incident_power_port {
+            3 * self.strips.len()
+        } else {
+            0
+        }
+    }
+
     fn ground_at_pose(&self, position: [f64; 3], orientation: [f64; 4]) -> Option<GroundPlane> {
         let ground = self.ground?;
         if self.ground_frame != GroundFrame::World {
@@ -1376,18 +1424,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         // `verify_state` and `decode_state` admit quaternions within `|q|^2 - 1 <= 1e-6`,
         // while `GroundPlane::admit` requires `|n|^2 - 1 <= 1e-9`. Normalize drifted poses
         // onto SO(3) while leaving exact unit quaternions bit-identical.
-        let q2 = quat_norm2(orientation);
-        let q_unit = if q2 > 0.0 && q2.is_finite() && q2 != 1.0 {
-            let inv_q = 1.0 / det::sqrt(q2);
-            [
-                orientation[0] * inv_q,
-                orientation[1] * inv_q,
-                orientation[2] * inv_q,
-                orientation[3] * inv_q,
-            ]
-        } else {
-            orientation
-        };
+        let q_unit = normalize_unit_quat_if_drifted(orientation);
         let n_raw = quat_rotate_w2b(q_unit, ground.normal);
         let n2 = dot(n_raw, n_raw);
         let normal = if n2 > 0.0 && n2.is_finite() && (n2 - 1.0).abs() > 1.0e-12 {
@@ -1494,7 +1531,11 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             let pos_mid_w = add(old.position_world, scale(v_mid_w, 0.5 * dt_s));
             let ground = wg.body_plane(pos_mid_w, q_mid, self.cg_m, &self.panel_pts)?;
             ws.ensure_dyn_ground(n_p, n_s);
-            self.fill_world_ground_operators(&ground, &mut ws.dyn_downwash, &mut ws.dyn_midpoint_vel);
+            self.fill_world_ground_operators(
+                &ground,
+                &mut ws.dyn_downwash,
+                &mut ws.dyn_midpoint_vel,
+            );
         }
         let wg_ws = ws
             .world_ground
@@ -1659,6 +1700,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         }
         let mut f_body = [0.0_f64; 3];
         let mut tau_body = [0.0_f64; 3];
+        ws.f_strip.fill([0.0; 3]);
         for (i, pg) in self.panels.iter().enumerate() {
             let mid_row = &active_midpoint[i * n_p..(i + 1) * n_p];
             let mut v_ind = [0.0_f64; 3];
@@ -1675,6 +1717,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             let fk = scale(cross(v_tot, pg.seg_m), self.rho_kg_m3 * ws.gamma_p[i]);
             f_body = add(f_body, fk);
             tau_body = add(tau_body, cross(pg.arm_m, fk));
+            ws.f_strip[pg.strip] = add(ws.f_strip[pg.strip], fk);
         }
 
         // Strip profile drag (strictly opposing local velocity) + quarter-chord pitching moment.
@@ -1685,6 +1728,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             let f_prof = scale(ws.v_loc_s[s], drag_coeff);
             f_body = add(f_body, f_prof);
             tau_body = add(tau_body, cross(sg.arm_m, f_prof));
+            ws.f_strip[s] = add(ws.f_strip[s], f_prof);
             if samp.cm != 0.0 {
                 let m_mag = 0.5
                     * self.rho_kg_m3
@@ -1705,7 +1749,15 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             return Err(LiftingSurfaceError::NonFinite);
         }
 
-        let p_mech_in_w = -dot(f_body, v_rel_b) - dot(tau_body, omega_b);
+        let mut p_mech_in_w = -dot(f_body, v_rel_b) - dot(tau_body, omega_b);
+        if self.enable_incident_power_port {
+            for (s, &force) in ws.f_strip.iter().enumerate() {
+                if !force.iter().all(|v| v.is_finite()) {
+                    return Err(LiftingSurfaceError::NonFinite);
+                }
+                p_mech_in_w -= dot(force, self.strip_incident(inputs, s));
+            }
+        }
         if !p_mech_in_w.is_finite() {
             return Err(LiftingSurfaceError::NonFinite);
         }
@@ -1928,7 +1980,13 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
         words.push(self.max_newton_iters as u64);
         words.push(canon_zero(self.negative_power_tolerance_w).to_bits());
         words.push(self.n_controls as u64);
-        words.push(u64::from(self.enable_incident_port));
+        // Preserve identities for disabled/prescribed modes; the reciprocal
+        // mode changes both the port contract and mechanical power balance.
+        words.push(if self.enable_incident_power_port {
+            2
+        } else {
+            u64::from(self.enable_incident_port)
+        });
         // Equal flattened entries can act on different strips. Bind the CSR
         // partition as well as each control channel and gain.
         words.push(self.ctrl_offsets.len() as u64);
@@ -2066,7 +2124,7 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
         outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<Proposal, Self::Error> {
-        if outputs.len() != 14 {
+        if outputs.len() != self.expected_output_len() {
             return Err(LiftingSurfaceError::Invalid("unexpected output length"));
         }
         let summary = self.evaluate_into(old, dt_s, inputs, &mut new.workspace, cx)?;
@@ -2084,17 +2142,7 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
             quat_right_cayley_canonical(old.orientation, rot_vec)?
         };
         self.admit_ground_pose(pos_next, ori_next)?;
-        new.position_world = pos_next;
-        new.orientation = ori_next;
-        if new.gamma_anchor.len() != self.strips.len() {
-            new.gamma_anchor.resize(self.strips.len(), 0.0);
-        }
-        new.gamma_anchor.copy_from_slice(&new.workspace.gamma_s);
 
-        // Outputs: body_force[0..3], body_torque[3..6], wind[6..9], heat[9], loads[10..14].
-        outputs[0..3].copy_from_slice(&summary.f_world);
-        outputs[3..6].copy_from_slice(&summary.tau_body);
-        outputs[6..9].copy_from_slice(&summary.f_world);
         let (heat_out_w, dissipated_j, numerical_loss_j, entropy_j_k) =
             if summary.p_mech_in_w >= 0.0 {
                 let d_j = summary.p_mech_in_w * dt_s;
@@ -2112,14 +2160,17 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
                 }
                 (0.0, 0.0, loss_j, 0.0)
             };
-        outputs[9] = canon_zero(heat_out_w);
-        outputs[10..14].copy_from_slice(&summary.loads);
 
         // Roundoff allowance on the rotated port-power dot products.
-        let p_scale = (norm(summary.f_world)
+        let mut p_scale = (norm(summary.f_world)
             * (norm(summary.v_mid_w) + norm([inputs[6], inputs[7], inputs[8]])))
             + (norm(summary.tau_body) * norm(summary.omega_b))
             + summary.p_mech_in_w.abs();
+        if self.enable_incident_power_port {
+            for (s, &force) in new.workspace.f_strip.iter().enumerate() {
+                p_scale += norm(force) * norm(self.strip_incident(inputs, s));
+            }
+        }
         let energy_tolerance_j = 64.0 * f64::EPSILON * p_scale * dt_s + f64::MIN_POSITIVE;
         if !energy_tolerance_j.is_finite() {
             return Err(LiftingSurfaceError::NonFinite);
@@ -2127,6 +2178,29 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
 
         cx.checkpoint()
             .map_err(|_| LiftingSurfaceError::Cancelled)?;
+
+        new.position_world = pos_next;
+        new.orientation = ori_next;
+        if new.gamma_anchor.len() != self.strips.len() {
+            new.gamma_anchor.resize(self.strips.len(), 0.0);
+        }
+        new.gamma_anchor.copy_from_slice(&new.workspace.gamma_s);
+
+        // Outputs: body_force[0..3], body_torque[3..6], wind[6..9], heat[9], loads[10..14],
+        // followed by optional incident efforts[14..].
+        outputs[0..3].copy_from_slice(&summary.f_world);
+        outputs[3..6].copy_from_slice(&summary.tau_body);
+        outputs[6..9].copy_from_slice(&summary.f_world);
+        outputs[9] = canon_zero(heat_out_w);
+        outputs[10..14].copy_from_slice(&summary.loads);
+        if self.enable_incident_power_port {
+            for (effort, &force) in outputs[14..]
+                .chunks_exact_mut(3)
+                .zip(&new.workspace.f_strip)
+            {
+                effort.copy_from_slice(&scale(force, -1.0));
+            }
+        }
         Ok(Proposal::Step(Receipt {
             stored_change_j: 0.0,
             dissipated_j,
@@ -2158,10 +2232,16 @@ struct JvpScratch {
     rhs_ift: Vec<f64>,
     dgamma_s: Vec<f64>,
     dgamma_p: Vec<f64>,
+    df_strip: Vec<[f64; 3]>,
 }
 
 impl JvpScratch {
-    fn ensure_size(&mut self, n_p: usize, n_s: usize, n_in: usize) -> Result<(), LiftingSurfaceError> {
+    fn ensure_size(
+        &mut self,
+        n_p: usize,
+        n_s: usize,
+        n_in: usize,
+    ) -> Result<(), LiftingSurfaceError> {
         match &mut self.ws {
             Some(ws) => ws.ensure_size(n_p, n_s)?,
             slot => *slot = Some(LiftingSurfaceWorkspace::new(n_p, n_s)?),
@@ -2174,6 +2254,7 @@ impl JvpScratch {
             self.dre.resize(n_s, 0.0);
             self.rhs_ift.resize(n_s, 0.0);
             self.dgamma_s.resize(n_s, 0.0);
+            self.df_strip.resize(n_s, [0.0; 3]);
             self.cached_valid = false;
         }
         if self.dgamma_p.len() != n_p {
@@ -2199,7 +2280,10 @@ impl JvpScratch {
         dt_s: f64,
         inputs: &[f64],
     ) -> bool {
-        if !self.cached_valid || self.cached_instance_id != instance_id || self.cached_dt != dt_s.to_bits() {
+        if !self.cached_valid
+            || self.cached_instance_id != instance_id
+            || self.cached_dt != dt_s.to_bits()
+        {
             return false;
         }
         for k in 0..3 {
@@ -2212,7 +2296,9 @@ impl JvpScratch {
                 return false;
             }
         }
-        if old.gamma_anchor.len() != self.cached_gamma.len() || inputs.len() != self.cached_inputs.len() {
+        if old.gamma_anchor.len() != self.cached_gamma.len()
+            || inputs.len() != self.cached_inputs.len()
+        {
             return false;
         }
         for (&a, &b) in old.gamma_anchor.iter().zip(&self.cached_gamma) {
@@ -2261,9 +2347,53 @@ impl JvpScratch {
     }
 }
 
+/// Separate adjoint scratch avoids invalidating the JVP's cached primal and LU.
+#[derive(Default)]
+struct VjpScratch {
+    ws: Option<LiftingSurfaceWorkspace>,
+    bar_f_strip: Vec<[f64; 3]>,
+    bar_v_loc_s: Vec<[f64; 3]>,
+    bar_v_eff: Vec<f64>,
+    bar_a_eff_fixed: Vec<f64>,
+    bar_re: Vec<f64>,
+    bar_gamma_s: Vec<f64>,
+    bar_dw_s: Vec<f64>,
+    bar_v_tot_p: Vec<[f64; 3]>,
+    bar_gamma_p: Vec<f64>,
+    jac_t: Vec<f64>,
+    lambda: Vec<f64>,
+}
+
+impl VjpScratch {
+    fn ensure_size(&mut self, n_p: usize, n_s: usize) -> Result<(), LiftingSurfaceError> {
+        match &mut self.ws {
+            Some(ws) => ws.ensure_size(n_p, n_s)?,
+            slot => *slot = Some(LiftingSurfaceWorkspace::new(n_p, n_s)?),
+        }
+        if self.bar_v_loc_s.len() != n_s {
+            self.bar_f_strip.resize(n_s, [0.0; 3]);
+            self.bar_v_loc_s.resize(n_s, [0.0; 3]);
+            self.bar_v_eff.resize(n_s, 0.0);
+            self.bar_a_eff_fixed.resize(n_s, 0.0);
+            self.bar_re.resize(n_s, 0.0);
+            self.bar_gamma_s.resize(n_s, 0.0);
+            self.bar_dw_s.resize(n_s, 0.0);
+            self.jac_t.resize(n_s * n_s, 0.0);
+            self.lambda.resize(n_s, 0.0);
+        }
+        if self.bar_gamma_p.len() != n_p {
+            self.bar_gamma_p.resize(n_p, 0.0);
+            self.bar_v_tot_p.resize(n_p, [0.0; 3]);
+        }
+        Ok(())
+    }
+}
+
 std::thread_local! {
     static JVP_SCRATCH: core::cell::RefCell<JvpScratch> =
         core::cell::RefCell::new(JvpScratch::default());
+    static VJP_SCRATCH: core::cell::RefCell<VjpScratch> =
+        core::cell::RefCell::new(VjpScratch::default());
 }
 
 impl<S: SectionModel> LiftingSurfaceComponent<S> {
@@ -2297,14 +2427,10 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         } else {
             let mut dom = [0.0_f64; 3];
             dom[axis - 3] = -eps; // omega_b = -inputs[3..6]
-            let q_p = quat_right_cayley_unflipped(
-                old.orientation,
-                scale(add(omega_b, dom), 0.5 * dt_s),
-            )?;
-            let q_m = quat_right_cayley_unflipped(
-                old.orientation,
-                scale(sub(omega_b, dom), 0.5 * dt_s),
-            )?;
+            let q_p =
+                quat_right_cayley_unflipped(old.orientation, scale(add(omega_b, dom), 0.5 * dt_s))?;
+            let q_m =
+                quat_right_cayley_unflipped(old.orientation, scale(sub(omega_b, dom), 0.5 * dt_s))?;
             (
                 wg.body_plane(base_pos, q_p, self.cg_m, &self.panel_pts)?,
                 wg.body_plane(base_pos, q_m, self.cg_m, &self.panel_pts)?,
@@ -2333,7 +2459,9 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         let summary = if scratch.matches_key(self.instance_id, old, dt_s, inputs) {
             cx.checkpoint()
                 .map_err(|_| LiftingSurfaceError::Cancelled)?;
-            scratch.cached_summary.expect("cached summary set when valid")
+            scratch
+                .cached_summary
+                .expect("cached summary set when valid")
         } else {
             scratch.cached_valid = false;
             let ws = scratch.ws.as_mut().expect("workspace sized above");
@@ -2383,6 +2511,8 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         let rhs_ift = &mut scratch.rhs_ift[..n_s];
         let dgamma_s = &mut scratch.dgamma_s[..n_s];
         let dgamma_p = &mut scratch.dgamma_p[..n_p];
+        let df_strip = &mut scratch.df_strip[..n_s];
+        df_strip.fill([0.0; 3]);
         let inv_mu = 1.0 / self.mu_pa_s;
 
         let wg_ws = ws
@@ -2524,6 +2654,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             );
             df_body = add(df_body, dfk);
             dtau_body = add(dtau_body, cross(pg.arm_m, dfk));
+            df_strip[pg.strip] = add(df_strip[pg.strip], dfk);
         }
 
         for s in 0..n_s {
@@ -2546,6 +2677,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             );
             df_body = add(df_body, df_prof);
             dtau_body = add(dtau_body, cross(sg.arm_m, df_prof));
+            df_strip[s] = add(df_strip[s], df_prof);
 
             let dcm = samp.dcm_dalpha * da_eff + samp.dcm_dre * dre[s];
             if samp.cm != 0.0 || dcm != 0.0 {
@@ -2561,10 +2693,16 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         // 5. World force, heat power, and wind-axis loads tangents.
         let df_world = quat_rotate_b2w_jvp(summary.q_mid, dq_mid, summary.f_body, df_body);
-        let dp_mech_in = -dot(df_body, summary.v_rel_b)
+        let mut dp_mech_in = -dot(df_body, summary.v_rel_b)
             - dot(summary.f_body, dv_rel_b)
             - dot(dtau_body, summary.omega_b)
             - dot(summary.tau_body, domega_b);
+        if self.enable_incident_power_port {
+            for s in 0..n_s {
+                dp_mech_in -= dot(df_strip[s], self.strip_incident(inputs, s))
+                    + dot(ws.f_strip[s], self.strip_incident(d_inputs, s));
+            }
+        }
         let dheat = if summary.p_mech_in_w > 0.0 {
             -dp_mech_in
         } else {
@@ -2614,6 +2752,11 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         d_outputs[11] = ddrag;
         d_outputs[12] = dalpha;
         d_outputs[13] = dbeta;
+        if self.enable_incident_power_port {
+            for (effort, &force) in d_outputs[14..].chunks_exact_mut(3).zip(df_strip.iter()) {
+                effort.copy_from_slice(&scale(force, -1.0));
+            }
+        }
         if !d_outputs.iter().all(|v| v.is_finite()) {
             return Err(LiftingSurfaceError::NonFinite);
         }
@@ -2631,7 +2774,9 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
         d_outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
-        if d_inputs.len() != self.expected_input_len() || d_outputs.len() != 14 {
+        if d_inputs.len() != self.expected_input_len()
+            || d_outputs.len() != self.expected_output_len()
+        {
             return Err(LiftingSurfaceError::Invalid(
                 "unexpected tangent vector length",
             ));
@@ -2650,7 +2795,6 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
         })
     }
 
-    #[allow(clippy::too_many_lines)]
     fn vjp(
         &self,
         old: &Self::State,
@@ -2660,7 +2804,9 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
         bar_inputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
-        if bar_outputs.len() != 14 || bar_inputs.len() != self.expected_input_len() {
+        if bar_outputs.len() != self.expected_output_len()
+            || bar_inputs.len() != self.expected_input_len()
+        {
             return Err(LiftingSurfaceError::Invalid(
                 "unexpected adjoint vector length",
             ));
@@ -2668,11 +2814,43 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
         if !bar_outputs.iter().all(|v| v.is_finite()) {
             return Err(LiftingSurfaceError::NonFinite);
         }
+        VJP_SCRATCH.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                self.vjp_into(old, dt_s, inputs, bar_outputs, bar_inputs, &mut guard, cx)
+            } else {
+                let mut fallback = VjpScratch::default();
+                self.vjp_into(
+                    old,
+                    dt_s,
+                    inputs,
+                    bar_outputs,
+                    bar_inputs,
+                    &mut fallback,
+                    cx,
+                )
+            }
+        })
+    }
+}
+
+impl<S: SectionModel> LiftingSurfaceComponent<S> {
+    #[allow(clippy::too_many_lines)]
+    fn vjp_into(
+        &self,
+        old: &LiftingSurfaceState,
+        dt_s: f64,
+        inputs: &[f64],
+        bar_outputs: &[f64],
+        bar_inputs: &mut [f64],
+        scratch: &mut VjpScratch,
+        cx: &Cx<'_>,
+    ) -> Result<(), LiftingSurfaceError> {
         bar_inputs.fill(0.0);
         let n_s = self.strips.len();
         let n_p = self.panels.len();
-        let mut ws = LiftingSurfaceWorkspace::new(n_p, n_s)?;
-        let summary = self.evaluate_into(old, dt_s, inputs, &mut ws, cx)?;
+        scratch.ensure_size(n_p, n_s)?;
+        let ws = scratch.ws.as_mut().expect("adjoint workspace sized above");
+        let summary = self.evaluate_into(old, dt_s, inputs, ws, cx)?;
 
         // 5^T: adjoints of world force, heat, and wind-axis loads.
         let bar_f_world = [
@@ -2698,6 +2876,24 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
             bar_v_rel_b = add(bar_v_rel_b, scale(summary.f_body, -bar_p_in));
             bar_tau_body = add(bar_tau_body, scale(summary.omega_b, -bar_p_in));
             bar_omega_b = add(bar_omega_b, scale(summary.tau_body, -bar_p_in));
+        }
+        let bar_f_strip = &mut scratch.bar_f_strip[..n_s];
+        bar_f_strip.fill([0.0; 3]);
+        if self.enable_incident_power_port {
+            let heat_weight = if summary.p_mech_in_w > 0.0 {
+                bar_heat
+            } else {
+                0.0
+            };
+            for s in 0..n_s {
+                let out_base = 14 + 3 * s;
+                let in_base = self.incident_input_offset + 3 * s;
+                let incident = self.strip_incident(inputs, s);
+                for k in 0..3 {
+                    bar_f_strip[s][k] = -bar_outputs[out_base + k] + heat_weight * incident[k];
+                    bar_inputs[in_base + k] += heat_weight * ws.f_strip[s][k];
+                }
+            }
         }
 
         // Adjoint of alpha, beta.
@@ -2767,26 +2963,34 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
         };
 
         // 4^T: strip profile drag + quarter-chord moments.
-        let mut bar_v_loc_s = vec![[0.0_f64; 3]; n_s];
-        let mut bar_v_eff = vec![0.0_f64; n_s];
-        let mut bar_a_eff_fixed = vec![0.0_f64; n_s];
-        let mut bar_re = vec![0.0_f64; n_s];
-        let mut bar_gamma_s = vec![0.0_f64; n_s];
-        let mut bar_dw_s = if self.world_ground.is_some() {
-            vec![0.0_f64; n_s]
+        let bar_v_loc_s = &mut scratch.bar_v_loc_s[..n_s];
+        let bar_v_eff = &mut scratch.bar_v_eff[..n_s];
+        let bar_a_eff_fixed = &mut scratch.bar_a_eff_fixed[..n_s];
+        let bar_re = &mut scratch.bar_re[..n_s];
+        let bar_gamma_s = &mut scratch.bar_gamma_s[..n_s];
+        bar_v_loc_s.fill([0.0; 3]);
+        bar_v_eff.fill(0.0);
+        bar_a_eff_fixed.fill(0.0);
+        bar_re.fill(0.0);
+        bar_gamma_s.fill(0.0);
+        let bar_dw_s = if self.world_ground.is_some() {
+            &mut scratch.bar_dw_s[..n_s]
         } else {
-            Vec::new()
+            &mut scratch.bar_dw_s[..0]
         };
-        let mut bar_v_tot_p = if self.world_ground.is_some() {
-            vec![[0.0_f64; 3]; n_p]
+        let bar_v_tot_p = if self.world_ground.is_some() {
+            &mut scratch.bar_v_tot_p[..n_p]
         } else {
-            Vec::new()
+            &mut scratch.bar_v_tot_p[..0]
         };
 
         for s in 0..n_s {
             let sg = &self.strips[s];
             let samp = ws.samples[s];
-            let bar_f_prof = add(bar_f_body, cross(bar_tau_body, sg.arm_m));
+            let bar_f_prof = add(
+                add(bar_f_body, bar_f_strip[s]),
+                cross(bar_tau_body, sg.arm_m),
+            );
             let c_area = -0.5 * self.rho_kg_m3 * sg.area_m2;
             let f_dot_v = dot(bar_f_prof, ws.v_loc_s[s]);
             let bar_cd = f_dot_v * c_area * ws.speed_s[s];
@@ -2816,9 +3020,13 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
         }
 
         // 4^T (cont.): panel Kutta–Joukowski forces.
-        let mut bar_gamma_p = vec![0.0_f64; n_p];
+        let bar_gamma_p = &mut scratch.bar_gamma_p[..n_p];
+        bar_gamma_p.fill(0.0);
         for (i, pg) in self.panels.iter().enumerate() {
-            let bar_fk = add(bar_f_body, cross(bar_tau_body, pg.arm_m));
+            let bar_fk = add(
+                add(bar_f_body, bar_f_strip[pg.strip]),
+                cross(bar_tau_body, pg.arm_m),
+            );
             let inc = self.strip_incident(inputs, pg.strip);
             let v_p = add(add(summary.v_rel_b, cross(summary.omega_b, pg.arm_m)), inc);
             let v_tot = add(v_p, ws.v_ind_p[i]);
@@ -2848,7 +3056,7 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
         }
 
         // 3^T: adjoint IFT solve J^T * lambda = bar_gamma_s.
-        let mut jac_t = vec![0.0_f64; n_s * n_s];
+        let jac_t = &mut scratch.jac_t[..n_s * n_s];
         for s in 0..n_s {
             let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
             let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
@@ -2857,11 +3065,11 @@ impl<S: SectionModel> PortTangent for LiftingSurfaceComponent<S> {
             }
         }
         ws.lu_strip
-            .factor(&jac_t)
+            .factor(jac_t)
             .map_err(|_| LiftingSurfaceError::NewtonFailed("singular IFT transpose Jacobian"))?;
-        let mut lambda = vec![0.0_f64; n_s];
+        let lambda = &mut scratch.lambda[..n_s];
         ws.lu_strip
-            .solve_factored_into(&bar_gamma_s, &mut lambda)
+            .solve_factored_into(bar_gamma_s, lambda)
             .map_err(|_| LiftingSurfaceError::NewtonFailed("IFT transpose solve failed"))?;
 
         // 2^T: pull back (-dR/dp)^T * lambda and strip kinematics.

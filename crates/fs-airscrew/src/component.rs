@@ -11,9 +11,18 @@
 //! | 2 | `wind` | Mechanical, `FlowIn` | 1 | `+v_wind` (headwind) [m/s] | `-T` (reaction on air) [N] |
 //! | 3 | `heat` | Heat, `EffortIn` | 1 | `T_amb` [K] | `-P_diss` (loss heat out) [W] |
 //! | 4 | `loads` | `SignalOut` | 3 | — | `[T, Q, v_i]` |
+//! | 5 (opt-in) | `wake` | Mechanical, `EffortIn` | 1 | external wake force [N] | midpoint `v_i` [m/s] |
 //!
 //! Power entering the rotor across the three mechanical ports is:
 //! `(-Q)*(-Omega) + (+T)*(-v_axial) + (-T)*(+v_wind) = Q*Omega - T*(v_axial + v_wind)`.
+//!
+//! [`RotorComponent::dynamic_inflow_with_wake`] additionally exposes the uniform
+//! wake coordinate as a power port. Its input adds to blade thrust in the wake
+//! momentum equation, while its output is the same midpoint induction used by
+//! the blade/wake solve. The extra entering power is `F_wake * v_i_mid`; `loads[2]`
+//! continues to report the accepted endpoint induction. A receiver can therefore
+//! return its reaction load through an ordinary power map without changing the
+//! blade thrust or shaft torque into a combined blade-plus-receiver load.
 //!
 //! Blade/hub rotational inertia is **not** owned here — attach a kernel rotational
 //! inertia (`fs_system::elements::Mass::in_domain(RotationalTorqueAngularVelocity, I)`)
@@ -24,9 +33,12 @@
 //! In [`RotorInflowMode::DynamicInflow`], the state is the uniform Carpenter–Fridovich
 //! induced axial velocity `v_i` with apparent-air-mass kinetic energy
 //! `E(v_i) = 0.5 * m_a * v_i^2`, `m_a = (8/3) * rho * R^3`. Stepping by implicit midpoint
-//! reuses [`UniformAxialInflow::step_rotor_checkpointed`] and gives the mechanical-to-wake-to-heat balance:
+//! reuses [`UniformAxialInflow::step_rotor_with_load_checkpointed`] and gives the mechanical-to-wake-to-heat balance:
 //!
-//! `Q*Omega - T*V_rel - dE/dt = P_profile + 2*rho*A*v_i_mid^2*(V_rel + v_i_mid) >= 0`.
+//! `Q*Omega - T*V_rel + F_wake*v_i_mid - dE/dt
+//!  = P_profile + 2*rho*A*v_i_mid^2*(V_rel + v_i_mid) >= 0`.
+//!
+//! `F_wake = 0` when the optional wake port is absent.
 //!
 //! In [`RotorInflowMode::QuasiSteady`], no wake energy is stored (`E = 0`) and each radial
 //! station reuses `StationProblem::solve` (scalar Picard-plus-secant) without heap
@@ -147,7 +159,7 @@ fn stable_id(name: &'static str) -> Result<StableId, RotorComponentError> {
     StableId::new(name).map_err(|_| RotorComponentError::Invalid("invalid static port identifier"))
 }
 
-fn build_ports() -> Result<[PortSpec; 5], RotorComponentError> {
+fn build_ports() -> Result<[PortSpec; 6], RotorComponentError> {
     let one = NonZeroUsize::new(1).expect("1 > 0");
     let three = NonZeroUsize::new(3).expect("3 > 0");
     Ok([
@@ -171,6 +183,12 @@ fn build_ports() -> Result<[PortSpec; 5], RotorComponentError> {
         )?,
         PortSpec::heat(stable_id("heat")?, PortRole::EffortIn)?,
         PortSpec::signal_out(stable_id("loads")?, three),
+        PortSpec::power(
+            stable_id("wake")?,
+            PortKind::MechanicalForceVelocity,
+            PortRole::EffortIn,
+            one,
+        )?,
     ])
 }
 
@@ -184,7 +202,8 @@ pub struct RotorComponent<R: RotorInput = Rotor> {
     input: R,
     inflow: UniformAxialInflow,
     mode: RotorInflowMode,
-    ports: [PortSpec; 5],
+    ports: [PortSpec; 6],
+    enable_wake_port: bool,
 }
 
 impl<R: RotorInput> RotorComponent<R> {
@@ -213,6 +232,7 @@ impl<R: RotorInput> RotorComponent<R> {
             inflow,
             mode,
             ports,
+            enable_wake_port: false,
         })
     }
 
@@ -222,6 +242,30 @@ impl<R: RotorInput> RotorComponent<R> {
     /// Same as [`Self::new`].
     pub fn dynamic_inflow(input: R, density_kg_m3: f64) -> Result<Self, RotorComponentError> {
         Self::new(input, density_kg_m3, RotorInflowMode::DynamicInflow)
+    }
+
+    /// Construct a dynamic-inflow rotor with a power-conjugate wake port.
+    ///
+    /// The additional `wake` port receives a finite signed generalized force [N],
+    /// positive into the uniform induced-velocity coordinate, and returns the
+    /// implicit-midpoint induced speed [m/s]. Blade thrust and torque remain
+    /// separately reported on the existing ports. The five default ports retain
+    /// their order; the additional input and output are appended.
+    ///
+    /// For a strip velocity map `incident = A * v_i_mid`, connect this port to a
+    /// receiver's `FlowIn` incident port with the kernel power-map coefficient
+    /// `-A`. A receiver returning `-F_strip` then loads the wake with `A^T F_strip`.
+    /// This exchanges work at the same midpoint used by the wake integrator.
+    ///
+    /// # Errors
+    /// Same as [`Self::new`].
+    pub fn dynamic_inflow_with_wake(
+        input: R,
+        density_kg_m3: f64,
+    ) -> Result<Self, RotorComponentError> {
+        let mut component = Self::dynamic_inflow(input, density_kg_m3)?;
+        component.enable_wake_port = true;
+        Ok(component)
     }
 
     /// Construct a stateless quasi-steady annular BEMT rotor component.
@@ -346,7 +390,7 @@ impl<R: RotorInput> Component for RotorComponent<R> {
     });
 
     fn ports(&self) -> &[PortSpec] {
-        &self.ports
+        &self.ports[..if self.enable_wake_port { 6 } else { 5 }]
     }
 
     fn class(&self) -> Class {
@@ -354,12 +398,12 @@ impl<R: RotorInput> Component for RotorComponent<R> {
     }
 
     fn output_input_mask(&self, output_port: usize) -> u64 {
-        match output_port {
-            // shaft (0), mount (1), wind (2), heat (3), loads (4) depend only on
-            // mechanical flow inputs (shaft=0, mount=1, wind=2); ambient heat temperature (3)
-            // enters entropy production only.
-            0..=4 => 0b0111,
-            _ => 0,
+        if output_port < self.ports().len() {
+            // The optional wake force is port5 (input scalar4). Ambient heat
+            // temperature affects entropy only, not any port output.
+            0b0111 | if self.enable_wake_port { 1 << 5 } else { 0 }
+        } else {
+            0
         }
     }
 
@@ -392,7 +436,11 @@ impl<R: RotorInput> Component for RotorComponent<R> {
         if cx.checkpoint().is_err() {
             return Err(RotorComponentError::Cancelled);
         }
-        if !(dt_s.is_finite() && dt_s > 0.0) || inputs.len() != 4 || outputs.len() != 7 {
+        let extra = usize::from(self.enable_wake_port);
+        if !(dt_s.is_finite() && dt_s > 0.0)
+            || inputs.len() != 4 + extra
+            || outputs.len() != 7 + extra
+        {
             return Err(RotorComponentError::Invalid(
                 "invalid RotorComponent step duration or port slice length",
             ));
@@ -410,6 +458,11 @@ impl<R: RotorInput> Component for RotorComponent<R> {
         let v_wind = inputs[2];
         let v_rel = v_axial + v_wind;
         let t_amb = inputs[3];
+        let wake_load_n = if self.enable_wake_port {
+            inputs[4]
+        } else {
+            0.0
+        };
 
         if omega < 0.0 {
             return Err(RotorComponentError::Invalid(
@@ -425,34 +478,50 @@ impl<R: RotorInput> Component for RotorComponent<R> {
             return Err(RotorComponentError::TemperatureOutOfDomain(t_amb));
         }
 
-        let (v_new, v_report, thrust_n, torque_nm, stored_change_j) = match self.mode {
+        let (v_new, v_report, v_mid, thrust_n, torque_nm, stored_change_j) = match self.mode {
             RotorInflowMode::DynamicInflow => {
                 self.inflow.admit_flow(v_rel, old.induced_mps)?;
-                let step = self.inflow.step_rotor_checkpointed::<RotorComponentError>(
-                    &self.input,
-                    old.induced_mps,
-                    v_rel,
-                    omega,
-                    dt_s,
-                    || cx.checkpoint().map_err(|_| RotorComponentError::Cancelled),
-                )?;
+                let step = self
+                    .inflow
+                    .step_rotor_with_load_checkpointed::<RotorComponentError>(
+                        &self.input,
+                        old.induced_mps,
+                        v_rel,
+                        omega,
+                        wake_load_n,
+                        dt_s,
+                        || cx.checkpoint().map_err(|_| RotorComponentError::Cancelled),
+                    )?;
                 let v_new = step.inflow.induced_mps;
                 let t_n = step.thrust_n;
                 let q_nm = step.torque_nm;
                 let m_a = self.inflow.apparent_mass_kg();
                 let de = 0.5 * m_a * (v_new - old.induced_mps) * (v_new + old.induced_mps);
-                (v_new, v_new, t_n, q_nm, de)
+                (
+                    v_new,
+                    v_new,
+                    step.inflow.midpoint_induced_mps,
+                    t_n,
+                    q_nm,
+                    de,
+                )
             }
             RotorInflowMode::QuasiSteady => {
                 let (t_n, q_nm, w_mean) = self.solve_quasi_steady(v_rel, omega, cx)?;
-                (0.0, w_mean, t_n, q_nm, 0.0)
+                (0.0, w_mean, 0.0, t_n, q_nm, 0.0)
             }
         };
 
         let p_shaft = torque_nm * omega;
         let p_prop = thrust_n * v_rel;
-        let p_mech_in = p_shaft - p_prop;
-        let p_scale = (p_shaft.abs() + p_prop.abs() + (stored_change_j / dt_s).abs()).max(1.0);
+        let p_wake = wake_load_n * v_mid;
+        let p_mech_in = if wake_load_n == 0.0 {
+            p_shaft - p_prop
+        } else {
+            p_shaft - p_prop + p_wake
+        };
+        let p_scale =
+            (p_shaft.abs() + p_prop.abs() + (stored_change_j / dt_s).abs() + p_wake.abs()).max(1.0);
         let p_diss_raw = p_mech_in - stored_change_j / dt_s;
         let round_tol_w = 256.0 * f64::EPSILON * p_scale + 1.0e-12 * p_scale;
         if !p_diss_raw.is_finite() || p_diss_raw < -round_tol_w {
@@ -467,8 +536,21 @@ impl<R: RotorInput> Component for RotorComponent<R> {
         } else {
             0.0
         };
+        let candidate = RotorInflowState {
+            induced_mps: v_new,
+        };
+        let e_old = self.stored_energy_j(old)?.abs();
+        let e_new = self.stored_energy_j(&candidate)?.abs();
+        let e_scale = (dt_s * p_scale + e_old + e_new).max(1.0);
+        let energy_tolerance_j = 1.0e-11 * e_scale + f64::MIN_POSITIVE;
+        if !dissipated_j.is_finite()
+            || !entropy_generated_j_per_k.is_finite()
+            || !energy_tolerance_j.is_finite()
+        {
+            return Err(RotorComponentError::NonFinite);
+        }
 
-        new.induced_mps = v_new;
+        *new = candidate;
         outputs[0] = -torque_nm;
         outputs[1] = thrust_n;
         outputs[2] = -thrust_n;
@@ -476,16 +558,16 @@ impl<R: RotorInput> Component for RotorComponent<R> {
         outputs[4] = thrust_n;
         outputs[5] = torque_nm;
         outputs[6] = v_report;
+        if self.enable_wake_port {
+            outputs[7] = v_mid;
+        }
 
-        let e_scale =
-            (dt_s * p_scale + self.stored_energy_j(old)?.abs() + self.stored_energy_j(new)?.abs())
-                .max(1.0);
         Ok(Proposal::Step(Receipt {
             stored_change_j,
             dissipated_j,
             numerical_loss_j: 0.0,
             entropy_generated_j_per_k,
-            energy_tolerance_j: 1.0e-11 * e_scale + f64::MIN_POSITIVE,
+            energy_tolerance_j,
             residual: 0.0,
             tolerance: 0.0,
         }))

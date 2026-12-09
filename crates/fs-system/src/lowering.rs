@@ -436,6 +436,7 @@ impl JointLoweringKey {
             JointKind::Revolute => "revolute",
             JointKind::Prismatic => "prismatic",
             JointKind::Helical => "helical",
+            JointKind::Free => "free",
         }
     }
 
@@ -445,6 +446,7 @@ impl JointLoweringKey {
             JointKind::Revolute => 1,
             JointKind::Prismatic => 2,
             JointKind::Helical => 3,
+            JointKind::Free => 4,
         }
     }
 }

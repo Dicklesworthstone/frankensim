@@ -1181,7 +1181,7 @@ pub fn collect_frictionloss_rows(model: &ArticulatedModel) -> Vec<FrictionLossRo
 
 /// Reflected rotor kinetic energy `0.5 * sum(armature_d * qvel_d^2)` in
 /// double-double precision.
-fn armature_kinetic_energy_dd(model: &ArticulatedModel, qvel: &[f64]) -> Dd {
+pub(crate) fn armature_kinetic_energy_dd(model: &ArticulatedModel, qvel: &[f64]) -> Dd {
     let mut sum = Dd::ZERO;
     for (i, link) in model.links().iter().enumerate() {
         let arm = link.joint().effective_armature();
@@ -1200,7 +1200,7 @@ fn armature_kinetic_energy_dd(model: &ArticulatedModel, qvel: &[f64]) -> Dd {
 
 /// Elastic potential energy stored in compliant unilateral stop cushions
 /// (`compliance > 0`, `dist < margin`). Identically zero for hard stops.
-fn compliant_limit_potential_dd(
+pub(crate) fn compliant_limit_potential_dd(
     model: &ArticulatedModel,
     qpos: &[f64],
 ) -> Result<Dd, ArticulatedError> {
@@ -1251,6 +1251,48 @@ fn compliant_limit_potential_dd(
     Ok(sum)
 }
 
+/// Elastic potential energy stored in passive joint springs (`0.5 * k * dq^2`)
+/// across scalar, `Ball`, and `Free` joints in double-double precision.
+pub(crate) fn joint_spring_potential_dd(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+) -> Result<Dd, ArticulatedError> {
+    let mut spring_pe = Dd::ZERO;
+    for (i, link) in model.links().iter().enumerate() {
+        let Some(qa) = model.qpos_adr(i) else {
+            continue;
+        };
+        let joint = link.joint();
+        let dyn_p = joint.dynamics();
+        let k = dyn_p.stiffness();
+        if k > 0.0 {
+            let sq = match joint.kind() {
+                JointKind::Fixed => 0.0,
+                JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                    let x = qpos[qa] - dyn_p.spring_ref();
+                    x * x
+                }
+                JointKind::Ball => {
+                    let d = quat_spring_diff(i, &qpos[qa..qa + 4], dyn_p.spring_ref_quat())?;
+                    d.dot(d)
+                }
+                JointKind::Free => {
+                    let t_ref = dyn_p.spring_ref_translation();
+                    let dt_vec = Vec3::new(
+                        qpos[qa] - t_ref.x,
+                        qpos[qa + 1] - t_ref.y,
+                        qpos[qa + 2] - t_ref.z,
+                    );
+                    let d = quat_spring_diff(i, &qpos[qa + 3..qa + 7], dyn_p.spring_ref_quat())?;
+                    dt_vec.dot(dt_vec) + d.dot(d)
+                }
+            };
+            spring_pe = spring_pe + Dd::from_f64(0.5 * k) * Dd::from_f64(sq);
+        }
+    }
+    Ok(spring_pe)
+}
+
 /// Compute total mechanical energy breakdown (links, reflected armature,
 /// gravity, passive joint springs, and compliant stop cushions) in
 /// double-double precision.
@@ -1291,39 +1333,7 @@ fn mechanical_energy_with_kin(
         grav_pe = grav_pe - Dd::from_f64(inertia.mass()) * dot;
     }
     let arm_ke = armature_kinetic_energy_dd(model, qvel);
-    let mut spring_pe = Dd::ZERO;
-    for (i, link) in model.links().iter().enumerate() {
-        let Some(qa) = model.qpos_adr(i) else {
-            continue;
-        };
-        let joint = link.joint();
-        let dyn_p = joint.dynamics();
-        let k = dyn_p.stiffness();
-        if k > 0.0 {
-            let sq = match joint.kind() {
-                JointKind::Fixed => 0.0,
-                JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
-                    let x = qpos[qa] - dyn_p.spring_ref();
-                    x * x
-                }
-                JointKind::Ball => {
-                    let d = quat_spring_diff(i, &qpos[qa..qa + 4], dyn_p.spring_ref_quat())?;
-                    d.dot(d)
-                }
-                JointKind::Free => {
-                    let t_ref = dyn_p.spring_ref_translation();
-                    let dt_vec = Vec3::new(
-                        qpos[qa] - t_ref.x,
-                        qpos[qa + 1] - t_ref.y,
-                        qpos[qa + 2] - t_ref.z,
-                    );
-                    let d = quat_spring_diff(i, &qpos[qa + 3..qa + 7], dyn_p.spring_ref_quat())?;
-                    dt_vec.dot(dt_vec) + d.dot(d)
-                }
-            };
-            spring_pe = spring_pe + Dd::from_f64(0.5 * k) * Dd::from_f64(sq);
-        }
-    }
+    let spring_pe = joint_spring_potential_dd(model, qpos)?;
     let lim_pe = compliant_limit_potential_dd(model, qpos)?;
     let total_ke = link_ke + arm_ke;
     let total_stored = total_ke + grav_pe + spring_pe + lim_pe;

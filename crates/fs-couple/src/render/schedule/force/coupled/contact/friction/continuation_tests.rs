@@ -111,11 +111,14 @@ fn g1_coupled_owner_follows_branch_continuation_and_discloses_roots() {
 }
 
 #[test]
-fn g0_other_laws_and_release_disclose_nothing() {
+fn g0_coulomb_discloses_the_sliding_root_and_release_has_no_roots() {
     let mut coulomb = system(FrictionLaw::Coulomb { static_mu: 0.8, kinetic_mu: 0.4 });
     let frame = *coulomb.step(&[0.0], FrictionDrive { speed_m_s: 0.2, normal_force_n: 1.0 }).unwrap();
-    assert_eq!(frame.roots, None);
+    assert_eq!(frame.regime, ModalFrictionRegime::Sliding);
+    assert_eq!(frame.roots, Some(FrictionRoots { found: 1, selected: 0 }));
+    assert!((frame.traction_n - 0.4).abs() < 1e-12);
     let mut released = system(FrictionLaw::Stribeck { static_mu: 1.2, kinetic_mu: 0.35, characteristic_speed: 0.05, viscous_per_speed: 0.0 });
     let frame = *released.step(&[0.0], FrictionDrive { speed_m_s: 0.2, normal_force_n: 0.0 }).unwrap();
     assert_eq!((frame.regime, frame.roots), (ModalFrictionRegime::Released, None));
+    assert_eq!(frame.traction_n, 0.0);
 }

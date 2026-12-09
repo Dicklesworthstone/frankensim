@@ -188,6 +188,7 @@ pub struct SpeciesRelaxation {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RelaxationAbsorption {
     species: Vec<SpeciesRelaxation>,
+    terrestrial_air_only: bool,
 }
 
 /// A gas state together with the composition the law needs.
@@ -355,7 +356,10 @@ impl RelaxationAbsorption {
                 validate_process(&entry.species, process)?;
             }
         }
-        Ok(Self { species })
+        Ok(Self {
+            species,
+            terrestrial_air_only: false,
+        })
     }
 
     /// ISO 9613-1's terrestrial air as relaxation data. It comprises:
@@ -385,7 +389,7 @@ impl RelaxationAbsorption {
             }]),
             rate: RelaxationRateLaw::Iso9613TerrestrialAir(iso),
         };
-        Self::new(vec![
+        let mut law = Self::new(vec![
             SpeciesRelaxation {
                 species: id("O2")?,
                 processes: vec![vibration(2239.1, IsoRelaxingSpecies::Oxygen)],
@@ -406,7 +410,9 @@ impl RelaxationAbsorption {
                 species: id("H2O")?,
                 processes: Vec::new(),
             },
-        ])
+        ])?;
+        law.terrestrial_air_only = true;
+        Ok(law)
     }
 
     /// The law for a dry-air-like gas off ISO 9613-1's fractions, evaluated
@@ -513,6 +519,11 @@ impl RelaxationAbsorption {
     /// heat capacity above the state's internal heat capacity beyond
     /// translation. [`MaterialError::State`] for unrepresentable results.
     pub fn evaluate(&self, medium: &RelaxingMedium) -> Result<RelaxationState, MaterialError> {
+        // The preset has a composition domain even when neither of its two
+        // rated species is present and no rate evaluation would check it.
+        if self.terrestrial_air_only {
+            iso_terrestrial_air_water_percent(medium)?;
+        }
         let gas = medium.state;
         let t = gas.temperature;
         let p = gas.pressure;

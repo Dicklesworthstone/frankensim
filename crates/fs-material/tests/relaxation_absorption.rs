@@ -847,6 +847,18 @@ fn iso_variant_refuses_non_air() {
         refusal_text(&enriched).contains("terrestrial air"),
         "{enriched}"
     );
+    let pure_co2 = medium(gas, &[("CO2", 1.0)]);
+    let outside_preset = RelaxationAbsorption::iso9613_terrestrial_air()
+        .expect("ISO preset")
+        .evaluate(&pure_co2)
+        .expect_err("CO2 with no active ISO reservoirs is outside the preset domain");
+    assert!(refusal_text(&outside_preset).contains("terrestrial air"), "{outside_preset}");
+    let explicit = RelaxationAbsorption::new(vec![species("CO2", vec![])])
+        .expect("explicit zero-reservoir law")
+        .evaluate(&pure_co2)
+        .expect("authored CO2 law admits its own medium");
+    assert!(explicit.processes().is_empty());
+
     // The ISO law belongs to the named species' vibration only.
     let misplaced = RelaxationAbsorption::new(vec![species(
         "N2",

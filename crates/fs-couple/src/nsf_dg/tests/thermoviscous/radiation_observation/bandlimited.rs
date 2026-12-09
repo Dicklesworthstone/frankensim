@@ -1,5 +1,6 @@
 //! All original source bases pass through the filter before the live receivers.
 use super::*;
+use super::super::radiation::{SUBSTEPS, system_with_limits};
 use crate::pcm_wav::observation::resample::{BandlimitedObservationPolicy, BandlimitedResampler};
 
 #[test]
@@ -9,9 +10,14 @@ fn every_terminal_and_reservoir_tile_is_filtered_before_rayleigh_superposition()
     let (medium, gas) = finite_medium(false);
     let field = field_source(&mesh, &unit, 3.0 * dx(&gas), gas);
     let primary = computed_primary(&field, &exterior(), &gate);
-    let make = || attach(system(&field, medium.clone(), &primary, 256, &gate), &gate);
     let rate = ACOUSTIC_RATE * 3 / 2;
     let samples = 256;
+    let mut budget = limits(SUBSTEPS);
+    budget.maximum_steps =
+        source_intervals_for(primary.propagator().dt(), rate, samples).unwrap() as u64;
+    let make = || {
+        attach(system_with_limits(&field, medium.clone(), &primary, 256, budget, &gate), &gate)
+    };
     let policy = BandlimitedObservationPolicy {
         passband_hz: 300.0,
         stopband_hz: 1000.0,
