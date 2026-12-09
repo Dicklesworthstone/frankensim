@@ -84,6 +84,7 @@ fn day(horizon_s: f64, step_s: f64) -> OperatingDay {
         settings: Vec::new(),
         loads: Vec::new(),
         door_openings: Vec::new(),
+        steam: Vec::new(),
     }
 }
 

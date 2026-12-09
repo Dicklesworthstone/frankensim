@@ -4010,6 +4010,45 @@ pub fn calibrate_convection_oven(
     Ok((ua_w_k, cavity_j_k))
 }
 
+/// A combination oven's steam leak [kg/s] from a published steam idle rate `steam_idle_w`, the
+/// room at `room_k` and the site at `p_pa`: the model's steady steam idle draw
+/// ([`Oven::steady_idle_w`]) is affine in the leak, so the leak is read off its value with no
+/// leak and its slope. `spec` carries the calibrated cavity and the generator; its leak is
+/// ignored.
+///
+/// # Errors
+/// The oven has no steam generator, the steam idle draws less than its walls lose, or a model
+/// refusal.
+pub fn calibrate_steam_leak(
+    spec: &OvenSpec,
+    p_pa: f64,
+    room_k: f64,
+    steam_idle_w: f64,
+) -> ApplianceResult<f64> {
+    let Some(generator) = spec.steam else {
+        return Err("a steam leak needs an oven with a steam generator".to_owned());
+    };
+    let draw = |leak_kg_s: f64| -> ApplianceResult<f64> {
+        let leaky = OvenSpec {
+            steam: Some(SteamGenerator {
+                leak_kg_s,
+                ..generator
+            }),
+            ..spec.clone()
+        };
+        Oven::new(&leaky, room_k, p_pa)?.steady_idle_w(OvenMode::Steam, 0.0, room_k)
+    };
+    let a = draw(0.0)?;
+    let b = draw(1.0e-4)? - a;
+    let leak_kg_s = (steam_idle_w - a) / b * 1.0e-4;
+    if !(leak_kg_s > 0.0) {
+        return Err(format!(
+            "the steam idle's {steam_idle_w} W is less than the {a:.1} W its walls alone take"
+        ));
+    }
+    Ok(leak_kg_s)
+}
+
 /// The share of an oven's room heat that reaches the kitchen space with its exhaust hood
 /// capturing the rest: the heat gain to the space of a full-size electric convection oven idling
 /// at 350 F under a wall-mounted canopy hood, at and above its idle capture-and-containment
@@ -4144,6 +4183,15 @@ impl Oven {
     fn held_kg(&self, t_k: f64) -> ApplianceResult<f64> {
         let (_, _, p_v) = self.sat(t_k)?;
         Ok(p_v * self.spec.volume_m3() / (R_VAPOR_J_KG_K * t_k))
+    }
+
+    /// Steam the cavity gas holds at its present temperature in steam mode [kg]: what a switch
+    /// into steam fills it with, and a switch out of steam vents.
+    ///
+    /// # Errors
+    /// IF97 refuses the state.
+    pub fn held_steam_kg(&self) -> ApplianceResult<f64> {
+        self.held_kg(self.t_k)
     }
 
     /// Energy stored [J], counted from supply water for the held steam: the node's capacity
@@ -4708,6 +4756,9 @@ pub struct OperatingDay {
     /// Door openings `(at_s, for_s)`, in order and apart (holding cabinets); empty for every
     /// other appliance.
     pub door_openings: Vec<(f64, f64)>,
+    /// Intervals `(from_s, to_s)`, in order and apart, an oven runs on its steam generator alone
+    /// while switched on; convection otherwise. Empty for every other appliance.
+    pub steam: Vec<(f64, f64)>,
 }
 
 /// A lidded pot of water.
@@ -4757,10 +4808,11 @@ pub enum DayAppliance {
         /// another).
         pan: PanBase,
     },
-    /// Electric convection oven: the [`Oven`] model in convection mode, its thermostat at the
-    /// day's set point, food loads on its racks in the fan-stirred cavity air.
+    /// Electric convection or combination oven: the [`Oven`] model in convection mode, its
+    /// thermostat at the day's set point, food loads on its racks in the fan-stirred cavity air;
+    /// a combination oven runs on its steam generator alone inside the day's steam intervals.
     Oven {
-        /// The calibrated oven (a combination oven's generator stays off).
+        /// The calibrated oven (a combination oven's generator runs only in steam intervals).
         spec: OvenSpec,
         /// Set point when the day gives none [K].
         setpoint_k: f64,
@@ -4827,7 +4879,8 @@ impl DayAppliance {
     /// names the food its loads are ([`griddle_food`]), which the F1275 envelope requires (a day
     /// with no loads names none); a cabinet's also gives its day's mean draw while held over its
     /// input ([`DayTrace::held_mean_w`]), the F2140 envelopes' `holding_draw_fraction` (a day it
-    /// was never held, or not yet run, gives none).
+    /// was never held, or not yet run, gives none); an oven with steam intervals is at the steam
+    /// mode when every switch-on interval lies inside one, else at neither tested mode.
     #[must_use]
     pub fn day_envelope_point(
         &self,
@@ -4836,6 +4889,23 @@ impl DayAppliance {
     ) -> EnvelopePoint {
         let point = self.envelope_point();
         match self {
+            // A day wholly on the steam generator is at the steam mode; one that switches is at
+            // neither tested mode.
+            Self::Oven { .. } if !day.steam.is_empty() => {
+                let all_steam = !day.on.is_empty()
+                    && day
+                        .on
+                        .iter()
+                        .all(|&(a, b)| day.steam.iter().any(|&(c, d)| c <= a && b <= d));
+                point.category(
+                    "mode",
+                    if all_steam {
+                        "steam"
+                    } else {
+                        "convection and steam"
+                    },
+                )
+            }
             Self::Griddle { .. } => match griddle_food(&day.loads) {
                 Some(food) => point.category("food", &food),
                 None => point,
@@ -4943,7 +5013,10 @@ pub struct DayTotals {
     pub mass_residual_rel: Option<f64>,
     /// Water boiled off a pot [kg].
     pub boiled_off_kg: f64,
-    /// Water the food gave off [kg].
+    /// Supply water a combination oven's steam generator boiled, the fill of its cavity at each
+    /// switch into steam included [kg].
+    pub steam_water_kg: f64,
+    /// Water the food gave off [kg] (negative when steam condensed on it).
     pub food_water_out_kg: f64,
     /// Oil the food took up [kg].
     pub oil_uptake_kg: f64,
@@ -5196,6 +5269,9 @@ pub fn run_day(
     validate_day(day)?;
     if !day.door_openings.is_empty() && !matches!(appliance, DayAppliance::Cabinet { .. }) {
         return Err("door openings are scheduled for a holding cabinet's day only".to_owned());
+    }
+    if !day.steam.is_empty() && !matches!(appliance, DayAppliance::Oven { .. }) {
+        return Err("steam intervals are scheduled for an oven's day only".to_owned());
     }
     match appliance {
         DayAppliance::Fryer(spec) => run_fryer_day(spec, day, cx),
@@ -6210,9 +6286,20 @@ struct LoadPull {
 /// the latent heat of the water the food gives off, which the vent carries into the kitchen; of
 /// the loss, [`OVEN_SPACE_HEAT_SHARE`] is booked radiant and the rest plume.
 ///
+/// Inside the day's steam intervals, while switched on, the oven runs on its steam generator
+/// alone (frankensim-hzfis.4.8): the cavity holds the saturation temperature, and the food loads
+/// see a condensing steam face at the spec's coefficient and take up condensate (as the F2861
+/// steam heavy load runs them). The model's cavity gas holds saturated steam from the moment
+/// steam mode starts, so the energy and supply water of that fill are booked to the generator in
+/// the switch's step; at a switch out of steam the steam the cavity held vents into the kitchen.
+/// In steam the room takes the walls' loss and the latent heat of the steam leaked and vented
+/// into the kitchen; the drained condensate leaves down the drain. Ready and recovery read the
+/// band below the saturation temperature, the generator's full input standing for the elements'.
+///
 /// # Errors
 /// The oven, its set points or the room humidity are refused, the day carries burner settings,
-/// or a food body or IF97 fails.
+/// steam intervals for an oven without a generator or out of order, or a food body or IF97
+/// fails.
 #[allow(clippy::too_many_lines)]
 fn run_oven_day(
     spec: &OvenSpec,
@@ -6235,6 +6322,23 @@ fn run_oven_day(
     if !day.settings.is_empty() {
         return Err("an oven day takes no burner settings: its thermostat decides".to_owned());
     }
+    let generator_w = match (spec.steam, day.steam.is_empty()) {
+        (Some(g), _) => g.element_w,
+        (None, true) => 0.0,
+        (None, false) => {
+            return Err("steam intervals need an oven with a steam generator".to_owned());
+        }
+    };
+    let mut last_end = 0.0_f64;
+    for &(a, b) in &day.steam {
+        if !(a.is_finite() && b.is_finite() && a >= last_end && b > a) {
+            return Err(format!(
+                "steam interval ({a}, {b}) must be increasing and follow the last one"
+            ));
+        }
+        last_end = b;
+    }
+    let in_steam = |t: f64| day.steam.iter().any(|&(a, b)| t >= a && t < b);
     let mut oven = Oven::new(spec, day.room_k, day.p_pa)?;
     let h_fg = {
         let sat = If97SaturationPair::at_pressure(Pressure::new(day.p_pa))
@@ -6255,10 +6359,29 @@ fn run_oven_day(
     let e_start = oven.stored_energy_j(OvenMode::Convection)?;
     let (mut input_j, mut port_j) = (0.0_f64, 0.0_f64);
     let mut was_heating = false;
+    let mut mode = OvenMode::Convection;
     let mut t = 0.0_f64;
     while t < day.horizon_s - 1.0e-9 {
         let dt = day.step_s.min(day.horizon_s - t);
         let on = switch.update(day, t, &mut trace.events);
+        let step_mode = if on && in_steam(t) {
+            OvenMode::Steam
+        } else {
+            OvenMode::Convection
+        };
+        // A switch changes what the cavity gas holds: the steam's enthalpy over supply water.
+        let (mut fill_j, mut fill_kg, mut vent_j, mut vent_kg) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0);
+        if step_mode != mode {
+            let held_j = oven.stored_energy_j(OvenMode::Steam)?
+                - oven.stored_energy_j(OvenMode::Convection)?;
+            let held_kg = oven.held_steam_kg()?;
+            if step_mode == OvenMode::Steam {
+                (fill_j, fill_kg) = (held_j, held_kg);
+            } else {
+                (vent_j, vent_kg) = (held_j, held_kg);
+            }
+            mode = step_mode;
+        }
         while next_load < order.len() && day.loads[order[next_load]].at_s <= t + 1.0e-9 {
             let i = order[next_load];
             let l = &day.loads[i];
@@ -6279,10 +6402,16 @@ fn run_oven_day(
         let cavity_k = oven.cavity_k();
         let (mut food_j, mut water_kg) = (0.0_f64, 0.0_f64);
         for r in &mut racks {
-            let surface = Surface::Air {
-                t_k: cavity_k,
-                rh: (room_pv_pa / saturation_vapor_pressure_water_pa(cavity_k)).min(1.0),
-                h_w_m2_k: spec.food_h_w_m2_k,
+            let surface = match mode {
+                OvenMode::Convection => Surface::Air {
+                    t_k: cavity_k,
+                    rh: (room_pv_pa / saturation_vapor_pressure_water_pa(cavity_k)).min(1.0),
+                    h_w_m2_k: spec.food_h_w_m2_k,
+                },
+                OvenMode::Steam => Surface::Steam {
+                    t_k: cavity_k,
+                    h_w_m2_k: spec.food_h_w_m2_k,
+                },
             };
             let fs = r.body.step(dt, Boundary::all(surface, day.p_pa), cx)?;
             food_j += fs.heat_in_j;
@@ -6291,31 +6420,49 @@ fn run_oven_day(
         let setpoint = piecewise(&day.setpoints, t, setpoint_k);
         // Switched off, the thermostat never calls for heat.
         let target = if on { setpoint } else { f64::NEG_INFINITY };
-        let st = oven.step(
-            OvenMode::Convection,
-            dt,
-            target,
-            day.room_k,
-            food_j,
-            0.0,
-            0.0,
-            false,
-        )?;
-        input_j += st.electric_j;
-        port_j += st.electric_j - st.wall_j - st.food_j - st.pans_j;
-        let elec_w = st.electric_j / dt;
+        let (condensed, full_w, band_k) = match mode {
+            OvenMode::Convection => (0.0, spec.element_w, setpoint),
+            OvenMode::Steam => (-water_kg, generator_w, oven.saturation_k()),
+        };
+        let st = oven.step(mode, dt, target, day.room_k, food_j, condensed, 0.0, false)?;
+        let wall_w = st.wall_j / dt;
+        let (mut elec_j, mut vapour_kg_s) = match mode {
+            OvenMode::Convection => {
+                port_j += st.electric_j - st.wall_j - st.food_j - st.pans_j;
+                (st.electric_j, water_kg / dt)
+            }
+            OvenMode::Steam => {
+                port_j += st.electric_j - st.wall_j - st.food_j - st.pans_j - st.steam_out_j;
+                trace.totals.steam_water_kg += st.water_in_kg;
+                (st.electric_j, (st.leaked_kg + st.vented_kg) / dt)
+            }
+        };
+        let mut room_w = wall_w + vapour_kg_s * h_fg;
+        let radiant_w = OVEN_SPACE_HEAT_SHARE * wall_w;
+        let mut plume_w = wall_w - radiant_w;
+        if fill_kg > 0.0 {
+            // The generator fills the cavity with the steam steam mode holds at once.
+            elec_j += fill_j;
+            port_j += fill_j;
+            trace.totals.steam_water_kg += fill_kg;
+        }
+        if vent_kg > 0.0 {
+            // The steam held vents into the kitchen: its latent heat as vapour, the rest plume.
+            port_j -= vent_j;
+            room_w += vent_j / dt;
+            plume_w += (vent_j - vent_kg * h_fg) / dt;
+            vapour_kg_s += vent_kg / dt;
+        }
+        input_j += elec_j;
+        let elec_w = elec_j / dt;
         if elec_w > 0.0 && !was_heating {
             trace.totals.cycles += 1;
         }
         was_heating = elec_w > 0.0;
-        let wall_w = st.wall_j / dt;
-        let vapour_kg_s = water_kg / dt;
-        let radiant_w = OVEN_SPACE_HEAT_SHARE * wall_w;
-        let room_w = wall_w + vapour_kg_s * h_fg;
         let phase = switch.phase(!racks.is_empty() || recovery.is_some());
         let totals = &mut trace.totals;
         totals.max_step_defect_rel = totals.max_step_defect_rel.max(st.defect_rel);
-        let kwh = st.electric_j / 3.6e6;
+        let kwh = elec_j / 3.6e6;
         add_energy(totals, phase, kwh, dt);
         totals.electric_kwh += kwh;
         totals.food_kwh += food_j / 3.6e6;
@@ -6323,15 +6470,14 @@ fn run_oven_day(
         totals.food_water_out_kg += water_kg;
         t += dt;
         let cavity_after = oven.cavity_k();
-        // The elements ran the whole step and the cavity still fell: the load outdraws them.
-        let outdrawn =
-            st.electric_j >= spec.element_w * dt * (1.0 - 1.0e-12) && cavity_after < cavity_k;
+        // The heaters ran the whole step and the cavity still fell: the load outdraws them.
+        let outdrawn = st.electric_j >= full_w * dt * (1.0 - 1.0e-12) && cavity_after < cavity_k;
         trace.t_s.push(t);
         trace.electric_w.push(elec_w);
         trace.gas_w.push(0.0);
         trace.medium_k.push(cavity_after);
         trace.room_heat_w.push(room_w);
-        trace.plume_w.push(wall_w - radiant_w);
+        trace.plume_w.push(plume_w);
         trace.radiant_w.push(radiant_w);
         trace.vapour_kg_s.push(vapour_kg_s);
         trace.phase.push(phase);
@@ -6350,7 +6496,7 @@ fn run_oven_day(
                 k += 1;
             }
         }
-        let in_band = on && cavity_after >= setpoint - spec.differential_k;
+        let in_band = on && cavity_after >= band_k - spec.differential_k;
         if in_band {
             switch.mark_ready(t, &mut trace.events);
         }
@@ -6373,7 +6519,7 @@ fn run_oven_day(
             }
         }
     }
-    let e_end = oven.stored_energy_j(OvenMode::Convection)?;
+    let e_end = oven.stored_energy_j(mode)?;
     trace.totals.energy_residual_rel = ((e_end - e_start) - port_j).abs() / input_j.max(1.0);
     Ok(trace)
 }
@@ -6834,6 +6980,7 @@ mod tests {
             settings: Vec::new(),
             loads: Vec::new(),
             door_openings: Vec::new(),
+            steam: Vec::new(),
         }
     }
 
@@ -8316,6 +8463,7 @@ mod tests {
             settings: Vec::new(),
             loads,
             door_openings: Vec::new(),
+            steam: Vec::new(),
         }
     }
 
@@ -8566,6 +8714,7 @@ mod tests {
             settings: Vec::new(),
             loads,
             door_openings: Vec::new(),
+            steam: Vec::new(),
         }
     }
 
@@ -8964,6 +9113,7 @@ mod tests {
             settings: Vec::new(),
             loads: Vec::new(),
             door_openings,
+            steam: Vec::new(),
         }
     }
 
@@ -9199,6 +9349,178 @@ mod tests {
             big.starts_with("ungraded (outside every graded envelope") && big.contains("input_w"),
             "{big}"
         );
+    }
+
+    /// `oven_day` with the combination oven on its steam generator from switch-on at 06:00 to
+    /// 09:00, convection after.
+    fn steam_morning(loads: Vec<FoodLoad>) -> OperatingDay {
+        OperatingDay {
+            steam: vec![(6.0 * 3_600.0, 9.0 * 3_600.0)],
+            ..oven_day(loads)
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn a_steam_morning_holds_the_saturation_point_closes_its_books_and_vents_at_its_end() {
+        let day = steam_morning(Vec::new());
+        let combi_day = oven_day_appliance();
+        let trace = with_cx(61, |cx| run_day(&combi_day, &day, cx)).expect("steam morning");
+        let oven = Oven::new(&combi(), day.room_k, day.p_pa).expect("oven");
+        let sat_k = oven.saturation_k();
+        let at = |s: f64| trace.t_s.iter().position(|&t| t >= s).expect("in the day");
+        // Ready in steam: the cavity reaches the band below the saturation temperature.
+        let ready: Vec<f64> = trace.preheats().collect();
+        assert_eq!(ready.len(), 1, "one switch-on, one ready");
+        let k = at(6.0 * 3_600.0 + ready[0]);
+        assert!(
+            (trace.medium_k[k] - sat_k).abs() <= combi().differential_k + 0.1,
+            "ready near the saturation point: {} K against {sat_k} K",
+            trace.medium_k[k]
+        );
+        // Over whole cycles in steam the draw is the model's steady steam idle.
+        let (a, b, cycles) = trace
+            .whole_cycles(&trace.electric_w, 7.0 * 3_600.0, 8.9 * 3_600.0)
+            .expect("steam cycles");
+        let steam_w = trace.mean_over(&trace.electric_w, a, b);
+        let steady_w = oven
+            .steady_idle_w(OvenMode::Steam, 0.0, day.room_k)
+            .expect("steady steam idle");
+        let rel = (steam_w - steady_w).abs() / steady_w;
+        // The held steam vents into the kitchen at 09:00 and convection takes over.
+        let vent = trace.vapour_kg_s[at(9.0 * 3_600.0) + 1];
+        let before = trace.vapour_kg_s[at(9.0 * 3_600.0) - 1];
+        println!(
+            "case=oven-steam-morning ready_s={:.0} steam_w={steam_w:.1} steady_w={steady_w:.1} \
+             cycles={cycles} rel={rel:.2e} steam_water_kg={:.3} vent_kg_s={vent:.5} \
+             leak_kg_s={before:.6} residual={:.2e} kwh={:.3}",
+            ready[0],
+            trace.totals.steam_water_kg,
+            trace.totals.energy_residual_rel,
+            trace.totals.electric_kwh
+        );
+        assert!(cycles > 5 && rel < 0.02, "{steam_w} W against {steady_w} W");
+        assert!(trace.totals.energy_residual_rel < 1.0e-9);
+        assert!(trace.totals.steam_water_kg > 0.0);
+        assert!(
+            before > 0.0,
+            "the saturated cavity leaks steam into the kitchen"
+        );
+        assert!(vent > before, "the switch out vents what the cavity held");
+        // After the switch the elements bring the cavity to the convection set point.
+        assert!(trace.medium_k[at(11.0 * 3_600.0)] > f_to_k(340.0));
+        // The day's mode for the grade envelope: steam for part of the day is neither mode.
+        let point = combi_day.day_envelope_point(&day, Some(&trace));
+        assert_eq!(
+            point.categories.get("mode").map(String::as_str),
+            Some("convection and steam")
+        );
+        let all_steam = OperatingDay {
+            steam: vec![(0.0, 86_400.0)],
+            ..oven_day(Vec::new())
+        };
+        let point = combi_day.day_envelope_point(&all_steam, None);
+        assert_eq!(
+            point.categories.get("mode").map(String::as_str),
+            Some("steam")
+        );
+    }
+
+    #[test]
+    fn a_load_in_steam_takes_up_condensate_and_comes_out_heated() {
+        let load = FoodLoad {
+            at_s: 7.0 * 3_600.0,
+            duration_s: 1_800.0,
+            basket: 0,
+            food: potato_test(OvenMode::Steam, 1).food,
+            mass_kg: 10.0,
+            t0_k: f_to_k(75.0),
+        };
+        let trace = with_cx(62, |cx| {
+            run_day(&oven_day_appliance(), &steam_morning(vec![load]), cx)
+        })
+        .expect("steam load");
+        let out = trace
+            .events
+            .iter()
+            .find_map(|e| match *e {
+                DayEvent::LoadOut { core_k, .. } => Some(core_k),
+                _ => None,
+            })
+            .expect("the load came out");
+        println!(
+            "case=oven-steam-load core_c={:.1} food_water_kg={:.4} food_kwh={:.3} \
+             steam_water_kg={:.3} residual={:.2e}",
+            out - 273.15,
+            trace.totals.food_water_out_kg,
+            trace.totals.food_kwh,
+            trace.totals.steam_water_kg,
+            trace.totals.energy_residual_rel
+        );
+        assert!(
+            trace.totals.food_water_out_kg < 0.0,
+            "steam condenses on the cold potatoes"
+        );
+        // A 217 g russet's centre lags its steam face by a large Fourier time; 30 min lifts it
+        // well clear of its start.
+        assert!(out > f_to_k(75.0) + 20.0, "30 min in steam heats them");
+        assert!(trace.totals.energy_residual_rel < 1.0e-9);
+        assert!(trace.totals.cooking_kwh > 0.0);
+    }
+
+    #[test]
+    fn steam_intervals_need_a_generator_an_order_and_an_oven() {
+        let refused = |appliance: &DayAppliance, day: &OperatingDay| {
+            with_cx(63, |cx| run_day(appliance, day, cx)).expect_err("refused")
+        };
+        let dry = DayAppliance::Oven {
+            spec: OvenSpec {
+                steam: None,
+                ..combi()
+            },
+            setpoint_k: f_to_k(350.0),
+            pan_capacity: 12.0,
+            room_rh: 0.5,
+        };
+        let e = refused(&dry, &steam_morning(Vec::new()));
+        assert!(e.contains("steam generator"), "{e}");
+        let crossed = OperatingDay {
+            steam: vec![
+                (7.0 * 3_600.0, 9.0 * 3_600.0),
+                (8.0 * 3_600.0, 10.0 * 3_600.0),
+            ],
+            ..oven_day(Vec::new())
+        };
+        let e = refused(&oven_day_appliance(), &crossed);
+        assert!(e.contains("must be increasing"), "{e}");
+        let fried = OperatingDay {
+            steam: vec![(7.0 * 3_600.0, 9.0 * 3_600.0)],
+            ..day(3_600.0)
+        };
+        let e = refused(&DayAppliance::Fryer(fryer()), &fried);
+        assert!(e.contains("oven's day only"), "{e}");
+    }
+
+    #[test]
+    fn the_steam_leak_calibration_inverts_its_own_steam_idle() {
+        let truth = combi();
+        let (room_k, p) = (f_to_k(76.3), 99_559.6);
+        let idle_w = Oven::new(&truth, room_k, p)
+            .expect("oven")
+            .steady_idle_w(OvenMode::Steam, 0.0, room_k)
+            .expect("steam idle");
+        let leak = calibrate_steam_leak(&truth, p, room_k, idle_w).expect("calibrates");
+        let want = truth.steam.expect("a generator").leak_kg_s;
+        println!("case=oven-steam-leak idle_w={idle_w:.2} leak={leak:.9e} want={want:.9e}");
+        assert!((leak - want).abs() < 1.0e-9 * want);
+        let e = calibrate_steam_leak(&truth, p, room_k, 10.0).expect_err("below the walls");
+        assert!(e.contains("walls alone"), "{e}");
+        let dry = OvenSpec {
+            steam: None,
+            ..combi()
+        };
+        let e = calibrate_steam_leak(&dry, p, room_k, idle_w).expect_err("no generator");
+        assert!(e.contains("steam generator"), "{e}");
     }
 
     #[test]

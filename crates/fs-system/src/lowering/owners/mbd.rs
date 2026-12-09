@@ -1152,10 +1152,22 @@ fn initial_state(
 /// driving its scalar joint effort port.
 const JOINT_EFFORT_PORTS: [&str; 3] = ["effort", "torque", "force"];
 
-/// Select every connected multi-link rotational articulated rigid-body tree in
-/// `draft`.
+/// Co-rotating body-frame source axes, at/about the articulated link origin.
+/// A child link's origin is its joint anchor, not generally its mass centroid.
+const BODY_WRENCH_SOURCE_PORTS: [&str; 6] = [
+    "body_force_x",
+    "body_force_y",
+    "body_force_z",
+    "body_torque_x",
+    "body_torque_y",
+    "body_torque_z",
+];
+
+/// Select explicit free-root trees (including one free body) and the existing
+/// connected multi-link rotational articulated rigid-body trees in `draft`.
 ///
-/// Legacy single-body assemblies, pure prismatic chains (`two_mass_chain`),
+/// Legacy single-body assemblies without an explicit free joint, pure
+/// prismatic chains (`two_mass_chain`),
 /// gear meshes (`pocket_watch_escapement`), mounted `SpringBeam` joints, and
 /// bodies participating in external contact/bushing interfaces (`elevator`,
 /// `block_on_belt`, `rubber_mount_creep_288k`) are deliberately excluded so
@@ -1165,7 +1177,7 @@ pub(crate) fn select_articulated_tree(
     _cards: &CardStore,
 ) -> Result<Vec<GroupSelection>, LoweringError> {
     let input = draft.input();
-    if input.parts.len() < 2 || input.joints.len() < 2 {
+    if input.parts.is_empty() || input.joints.is_empty() {
         return Ok(Vec::new());
     }
 
@@ -1240,7 +1252,7 @@ pub(crate) fn select_articulated_tree(
                 }
             }
         }
-        if comp.len() < 2 || !comp.iter().all(|&idx| eligible_part(idx)) {
+        if !comp.iter().all(|&idx| eligible_part(idx)) {
             continue;
         }
 
@@ -1248,6 +1260,7 @@ pub(crate) fn select_articulated_tree(
         let mut child_joint: BTreeMap<usize, usize> = BTreeMap::new();
         let mut valid_tree = true;
         let mut rotational_count = 0usize;
+        let mut free_root_count = 0usize;
         for (jidx, joint) in input.joints.iter().enumerate() {
             let c_in = entity_to_part
                 .get(&joint.child)
@@ -1273,8 +1286,17 @@ pub(crate) fn select_articulated_tree(
             if matches!(joint.kind, JointKind::Revolute | JointKind::Helical) {
                 rotational_count += 1;
             }
+            if joint.kind == JointKind::Free {
+                if joint.parent != input.root {
+                    valid_tree = false;
+                    break;
+                }
+                free_root_count += 1;
+            }
         }
-        if !valid_tree || child_joint.len() != comp.len() || rotational_count < 2 {
+        let free_tree = free_root_count == 1;
+        let anchored_tree = free_root_count == 0 && comp.len() >= 2 && rotational_count >= 2;
+        if !valid_tree || child_joint.len() != comp.len() || !(free_tree || anchored_tree) {
             continue;
         }
 
@@ -1290,7 +1312,8 @@ pub(crate) fn select_articulated_tree(
             .enumerate()
             .filter(|(_, src)| match &src.target {
                 SourceTarget::Port { entity, port } => {
-                    JOINT_EFFORT_PORTS.contains(&port.as_str())
+                    (JOINT_EFFORT_PORTS.contains(&port.as_str())
+                        || BODY_WRENCH_SOURCE_PORTS.contains(&port.as_str()))
                         && slot(input, &parts, *entity).is_some()
                 }
                 SourceTarget::Parameter(_) => false,
@@ -1407,15 +1430,7 @@ pub(crate) fn lower_articulated_tree(
             .initial
             .as_ref()
             .ok_or_else(|| p_scope.invalid("an articulated link declares its initial state"))?;
-        for (axis, value) in initial.position.iter().enumerate() {
-            p_scope.declare(&format!("initial.position[{axis}]"), *value);
-        }
-        for (axis, value) in initial.orientation.into_iter().enumerate() {
-            p_scope.declare(
-                &format!("initial.orientation[{axis}]"),
-                QtyAny::dimensionless(value),
-            );
-        }
+        let initial_pose = p_scope.pose(initial)?;
         for (axis, value) in initial.linear_velocity.iter().enumerate() {
             p_scope.declare(&format!("initial.linear_velocity[{axis}]"), *value);
         }
@@ -1425,10 +1440,44 @@ pub(crate) fn lower_articulated_tree(
         let ip = props.principal_inertia_body();
 
         let mut j_scope = Scoped::new("joint", &joint.name);
+        if joint.frame.0 != 0 {
+            return Err(j_scope.invalid(
+                "articulated joint axes must be expressed in the world frame; the draft does not retain scenario frame transforms",
+            ));
+        }
         for (axis, value) in joint.axis.into_iter().enumerate() {
             j_scope.declare(&format!("axis[{axis}]"), QtyAny::dimensionless(value));
         }
+        // Draft axes are in the declared world frame; the native joint's
+        // motion subspace is in the initial child link frame.
+        let axis_body = initial_pose.orientation().rotate_world_to_body(Vec3::new(
+            joint.axis[0],
+            joint.axis[1],
+            joint.axis[2],
+        ));
+        let native_axis = [axis_body.x, axis_body.y, axis_body.z];
         let (joint_spec, coord_dims, damp_dims, stiff_dims) = match joint.kind {
+            JointKind::Free => {
+                if parent_link.is_some()
+                    || joint.axis != [0.0; 3]
+                    || joint.pitch.is_some()
+                    || joint.limits.is_some()
+                    || joint.damping.is_some()
+                    || joint.stiffness.is_some()
+                    || joint.spring.is_some()
+                    || joint.rest.is_some()
+                {
+                    return Err(j_scope.invalid(
+                        "free joint must attach to the assembly root without an axis or scalar joint law",
+                    ));
+                }
+                (
+                    ArticulatedJointSpec::Free,
+                    Dims::NONE,
+                    Dims::NONE,
+                    Dims::NONE,
+                )
+            }
             JointKind::Fixed => (
                 ArticulatedJointSpec::Fixed,
                 Dims::NONE,
@@ -1436,13 +1485,13 @@ pub(crate) fn lower_articulated_tree(
                 TORSIONAL_STIFFNESS_DIMS,
             ),
             JointKind::Revolute => (
-                ArticulatedJointSpec::Revolute { axis: joint.axis },
+                ArticulatedJointSpec::Revolute { axis: native_axis },
                 Dims::NONE,
                 TORSIONAL_DAMPING_DIMS,
                 TORSIONAL_STIFFNESS_DIMS,
             ),
             JointKind::Prismatic => (
-                ArticulatedJointSpec::Prismatic { axis: joint.axis },
+                ArticulatedJointSpec::Prismatic { axis: native_axis },
                 LENGTH_DIMS,
                 DAMPING_DIMS,
                 STIFFNESS_DIMS,
@@ -1457,7 +1506,7 @@ pub(crate) fn lower_articulated_tree(
                 j_scope.declare("pitch", pitch_qty);
                 (
                     ArticulatedJointSpec::Helical {
-                        axis: joint.axis,
+                        axis: native_axis,
                         pitch: pitch_qty.value,
                     },
                     Dims::NONE,
@@ -1555,7 +1604,12 @@ pub(crate) fn lower_articulated_tree(
         Scoped::new("group", ARTICULATED_TREE_GROUP).invalid(format!("model build: {err}"))
     })?;
     let gravity_xyz = input.environment.base.gravity.map(|g| g.value);
-    let config = config_from_gravity_xyz(gravity_xyz);
+    let body_wrenches = link_joint_kinds.contains(&JointKind::Free)
+        || ctx.selection.sources.iter().any(|&sidx| {
+            matches!(&input.sources[sidx].target, SourceTarget::Port { port, .. }
+                if BODY_WRENCH_SOURCE_PORTS.contains(&port.as_str()))
+        });
+    let config = config_from_gravity_xyz(gravity_xyz).with_body_wrench_ports(body_wrenches);
     let base = config.base;
     let component = ArticulatedTreeComponent::new(Arc::clone(&model), config).map_err(|err| {
         Scoped::new("group", ARTICULATED_TREE_GROUP).invalid(format!("component build: {err}"))
@@ -1571,6 +1625,9 @@ pub(crate) fn lower_articulated_tree(
 
     // Collect effort sources targeting any link in this tree.
     let mut joint_programs: Vec<Vec<LoadProgram>> = (0..topo.len()).map(|_| Vec::new()).collect();
+    let mut body_programs: Vec<[Vec<LoadProgram>; 6]> = (0..topo.len())
+        .map(|_| std::array::from_fn(|_| Vec::new()))
+        .collect();
     let mut out = LoweredGroupOutput::default();
     for &pidx in parts {
         if let Some(po) = part_outputs.remove(&pidx) {
@@ -1581,37 +1638,59 @@ pub(crate) fn lower_articulated_tree(
         let source = &input.sources[sidx];
         let mut s_scope = Scoped::new("source", &source.name);
         let SourceTarget::Port { entity, port } = &source.target else {
-            return Err(s_scope.invalid("articulated joint source must target a link port"));
+            return Err(s_scope.invalid("articulated source must target a link port"));
         };
         let Some(&link_idx) = entity_to_link.get(entity) else {
             return Err(s_scope.invalid("source targets entity outside articulated tree"));
         };
-        let expected_kind = match link_joint_kinds[link_idx] {
-            JointKind::Fixed => {
-                return Err(s_scope.invalid("cannot apply effort source to a fixed joint"));
-            }
-            JointKind::Revolute | JointKind::Helical => {
-                if port == "force" {
-                    return Err(s_scope.invalid("rotational joint accepts `effort` or `torque`"));
-                }
+        let body_axis = BODY_WRENCH_SOURCE_PORTS
+            .iter()
+            .position(|name| *name == port.as_str());
+        let expected_kind = if let Some(axis) = body_axis {
+            if axis < 3 {
+                PortKind::MechanicalForceVelocity
+            } else {
                 PortKind::RotationalTorqueAngularVelocity
             }
-            JointKind::Prismatic => {
-                if port == "torque" {
-                    return Err(s_scope.invalid("prismatic joint accepts `effort` or `force`"));
+        } else {
+            match link_joint_kinds[link_idx] {
+                JointKind::Free => {
+                    return Err(s_scope.invalid(
+                        "free joint loads use body_force_x/y/z or body_torque_x/y/z at the link origin",
+                    ));
                 }
-                PortKind::MechanicalForceVelocity
+                JointKind::Fixed => {
+                    return Err(s_scope.invalid("cannot apply effort source to a fixed joint"));
+                }
+                JointKind::Revolute | JointKind::Helical => {
+                    if port == "force" {
+                        return Err(
+                            s_scope.invalid("rotational joint accepts `effort` or `torque`")
+                        );
+                    }
+                    PortKind::RotationalTorqueAngularVelocity
+                }
+                JointKind::Prismatic => {
+                    if port == "torque" {
+                        return Err(s_scope.invalid("prismatic joint accepts `effort` or `force`"));
+                    }
+                    PortKind::MechanicalForceVelocity
+                }
             }
         };
         let dims = record_time_history_provenance(&s_scope.item, &source.history, &mut s_scope.r);
         if dims != expected_kind.canonical_effort_dimensions() {
-            return Err(s_scope.invalid("joint effort source has mismatched SI dimensions"));
+            return Err(s_scope.invalid("articulated effort source has mismatched SI dimensions"));
         }
         let waveform = time_history_to_waveform(&s_scope.item, &source.history)?;
         let program = graph
             .take_constant_source_binding(&source.name)
             .map_or_else(|| LoadProgram::Authored(waveform), LoadProgram::Bound);
-        joint_programs[link_idx].push(program);
+        if let Some(axis) = body_axis {
+            body_programs[link_idx][axis].push(program);
+        } else {
+            joint_programs[link_idx].push(program);
+        }
         out.sources.push(SourceLoweringReceipt {
             source_name: source.name.clone(),
             target_description: format!("{}.{port}", entity.token()),
@@ -1622,6 +1701,14 @@ pub(crate) fn lower_articulated_tree(
 
     // Bind joint effort ports and expose each link's effort port.
     for (link_idx, programs) in joint_programs.into_iter().enumerate() {
+        if link_joint_kinds[link_idx] == JointKind::Free {
+            // Free joint translation effort is in parent/world axes, whereas
+            // its angular effort is in body axes. External loads use the
+            // consistently body-frame wrench ports below, without duplication.
+            graph.bind_zero_boundary(graph.port(node, &format!("joint_{link_idx}_force"))?);
+            graph.bind_zero_boundary(graph.port(node, &format!("joint_{link_idx}_torque"))?);
+            continue;
+        }
         if link_joint_kinds[link_idx] == JointKind::Fixed {
             continue;
         }
@@ -1642,6 +1729,34 @@ pub(crate) fn lower_articulated_tree(
             graph
                 .builder_mut()
                 .scheduled_boundary(port, Box::new(hold), events)?;
+        }
+    }
+
+    if body_wrenches {
+        for (link_idx, [fx, fy, fz, tx, ty, tz]) in body_programs.into_iter().enumerate() {
+            for (name, programs) in [("body_force", [fx, fy, fz]), ("body_torque", [tx, ty, tz])] {
+                let port = graph.port(node, &format!("{name}_{link_idx}"))?;
+                graph.expose_port(link_entities[link_idx], name, port);
+                if programs.iter().all(Vec::is_empty) {
+                    graph.bind_zero_boundary_if_unconnected(port);
+                } else {
+                    let mut events: Vec<f64> = programs
+                        .iter()
+                        .flatten()
+                        .flat_map(LoadProgram::event_times_s)
+                        .collect();
+                    events.sort_by(f64::total_cmp);
+                    events.dedup();
+                    let hold = move |t_s: f64, dt_s: f64, buf: &mut [f64]| {
+                        for (axis, terms) in programs.iter().enumerate() {
+                            buf[axis] = terms.iter().map(|p| p.mean(t_s, dt_s)).sum();
+                        }
+                    };
+                    graph
+                        .builder_mut()
+                        .scheduled_boundary(port, Box::new(hold), events)?;
+                }
+            }
         }
     }
 

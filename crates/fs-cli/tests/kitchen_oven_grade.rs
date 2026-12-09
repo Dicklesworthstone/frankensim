@@ -42,8 +42,8 @@ use std::path::{Path, PathBuf};
 
 use fs_cli::kitchen_appliance::{
     BTU_J, CP_SS304_300K_J_KG_K, CP_SS304_400K_J_KG_K, INCH_M, LB_KG, Oven, OvenCookRun,
-    OvenCookTest, OvenMode, OvenSpec, SteamGenerator, f_to_k, k_to_f, oven_preheat_s,
-    run_oven_cook, with_cx,
+    OvenCookTest, OvenMode, OvenSpec, SteamGenerator, calibrate_steam_leak, f_to_k, k_to_f,
+    oven_preheat_s, run_oven_cook, with_cx,
 };
 use fs_cli::kitchen_food::{
     Boundary, ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, Skin, Surface,
@@ -421,22 +421,16 @@ fn calibrate(r: &Reference) -> Class {
         leak_kg_s: 0.0,
     };
     if has(&r.raw, "idle.steam") {
-        // The steady steam idle draw is affine in the leak.
-        let draw = |leak: f64| {
-            steam_idle_w(
-                r,
-                Class {
-                    leak_kg_s: leak,
-                    ..class
-                },
-            )
-        };
-        let (a, b) = (draw(0.0), draw(1.0e-4) - draw(0.0));
-        class.leak_kg_s = (num(&r.raw, "idle.steam.energy_rate_kw") * 1e3 - a) / b * 1.0e-4;
-        assert!(
-            class.leak_kg_s > 0.0,
-            "the steam idle draws less than its walls lose"
-        );
+        // The steady steam idle draw is affine in the leak: calibrated as kitchen-run
+        // calibrates a combination oven (`calibrate_steam_leak`).
+        let room_k = f_to_k(num(&r.raw, "idle.steam.ambient_f"));
+        class.leak_kg_s = calibrate_steam_leak(
+            &spec(r, class, element_w(r)),
+            site_pa(r),
+            room_k,
+            num(&r.raw, "idle.steam.energy_rate_kw") * 1e3,
+        )
+        .unwrap_or_else(|e| panic!("the steam idle: {e}"));
     }
     class
 }

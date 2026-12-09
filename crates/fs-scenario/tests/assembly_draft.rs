@@ -19,7 +19,10 @@ use fs_scenario::assembly::draft::{
     PrimitiveShape, ProbeDecl, ProbeKind, SourceDecl, SourceTarget, SpiralSpringGenerator,
     StepPolicy, ThirdBodyDecl, TimeHistory, TimePlan, TimeScheme, TimingEdge,
 };
-use fs_scenario::assembly::{GeometrySource, MaterialRef, ParameterKey, ReferenceState};
+use fs_scenario::assembly::{
+    AssemblyDescription, DEFAULT_ASSEMBLY_BUDGET, GeometrySource, MaterialRef, ParameterKey,
+    ReferenceState,
+};
 use fs_scenario::{
     EntityCatalog, EntityDeclaration, EntityId, Environment, FrameId, InterfacePair, Scenario,
 };
@@ -1472,6 +1475,97 @@ fn a_part_initial_state_admits_and_refuses_its_bad_fields_by_name() {
     assert_eq!(
         refused(|s| s.temperature = Some(QtyAny::new(0.0, TEMPERATURE))),
         item("temperature")
+    );
+}
+
+#[test]
+fn free_joint_pose_and_twist_survive_description_wire_round_trip() {
+    let scenario = Scenario::new("free-joint-wire", 113, Environment::earth_lab());
+    let mut input = build_slice_a_rigid_damper_heat(&scenario).input().clone();
+    input.joints[0].kind = JointKind::Free;
+    input.joints[0].axis = [0.0; 3];
+    input.joints[0].damping = None;
+    input.parts[0].initial = Some(DraftInitialState {
+        position: [
+            QtyAny::new(0.25, LENGTH),
+            QtyAny::new(-0.5, LENGTH),
+            QtyAny::new(2.0, LENGTH),
+        ],
+        orientation: [0.6, 0.0, 0.8, 0.0],
+        linear_velocity: [
+            QtyAny::new(1.0, VELOCITY),
+            QtyAny::new(-2.0, VELOCITY),
+            QtyAny::new(0.5, VELOCITY),
+        ],
+        angular_velocity: [
+            QtyAny::new(-3.0, FREQUENCY),
+            QtyAny::new(0.25, FREQUENCY),
+            QtyAny::new(2.0, FREQUENCY),
+        ],
+        temperature: None,
+        fission_power: None,
+    });
+    let draft = DraftAssembly::admit(input.clone(), &scenario).expect("free root admits");
+    let description = AssemblyDescription::from_draft(
+        &scenario,
+        input.clone(),
+        DEFAULT_ASSEMBLY_BUDGET,
+    )
+    .expect("free joint promotes to the assembly wire format");
+    let bytes = description.to_bytes(DEFAULT_ASSEMBLY_BUDGET).unwrap();
+    let decoded = AssemblyDescription::from_bytes(&bytes, &scenario, DEFAULT_ASSEMBLY_BUDGET)
+        .expect("free joint decodes");
+    assert_eq!(decoded.draft(), Some(&input));
+    assert_eq!(decoded.to_bytes(DEFAULT_ASSEMBLY_BUDGET).unwrap(), bytes);
+    let round_trip = DraftAssembly::admit(decoded.draft().unwrap().clone(), &scenario).unwrap();
+    assert_eq!(round_trip.content_hash(), draft.content_hash());
+}
+
+#[test]
+fn free_joint_refuses_non_root_parent_axis_and_each_scalar_parameter() {
+    let scenario = Scenario::new("free-joint-refusals", 114, Environment::earth_lab());
+    let mut base = build_slice_a_rigid_damper_heat(&scenario).input().clone();
+    base.joints[0].kind = JointKind::Free;
+    base.joints[0].axis = [0.0; 3];
+    base.joints[0].damping = None;
+    DraftAssembly::admit(base.clone(), &scenario).expect("unconstrained root admits");
+    let refused = |edit: fn(&mut JointDecl)| {
+        let mut bad = base.clone();
+        edit(&mut bad.joints[0]);
+        DraftAssembly::admit(bad, &scenario).unwrap_err().item
+    };
+    let item = |field: &str| format!("joint:shaft_bearing.{field}");
+    let mut bad_parent = base.clone();
+    bad_parent.joints[0].parent = bad_parent.parts[1].entity;
+    assert_eq!(
+        DraftAssembly::admit(bad_parent, &scenario).unwrap_err().item,
+        item("parent")
+    );
+    assert_eq!(refused(|j| j.axis = [1.0, 0.0, 0.0]), item("axis"));
+    assert_eq!(refused(|j| j.axis[0] = f64::NAN), item("axis"));
+    assert_eq!(
+        refused(|j| j.pitch = Some(QtyAny::new(0.1, LENGTH))),
+        item("pitch")
+    );
+    assert_eq!(
+        refused(|j| j.limits = Some(JointLimits {
+            lower: QtyAny::dimensionless(-1.0),
+            upper: QtyAny::dimensionless(1.0),
+        })),
+        item("limits")
+    );
+    assert_eq!(
+        refused(|j| j.damping = Some(QtyAny::dimensionless(0.0))),
+        item("damping")
+    );
+    assert_eq!(
+        refused(|j| j.stiffness = Some(QtyAny::dimensionless(0.0))),
+        item("stiffness")
+    );
+    assert_eq!(refused(|j| j.spring = Some(j.child)), item("spring"));
+    assert_eq!(
+        refused(|j| j.rest = Some(QtyAny::dimensionless(0.0))),
+        item("rest")
     );
 }
 

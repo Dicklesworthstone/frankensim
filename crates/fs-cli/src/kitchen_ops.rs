@@ -51,8 +51,9 @@ use fs_kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 use crate::kitchen_appliance::{
     BurnerFuel, BurnerStyle, CabinetCalibration, CabinetSpec, DayAppliance, DayEvent, DayPhase,
     DayTrace, FoodLoad, FryerSpec, GRADED, GriddleCalibration, GriddleSpec, HobBurner,
-    OperatingDay, OvenSpec, PanBase, PanMaterial, PotSpec, THERM_J, basis_at, basis_for,
-    calibrate_cabinet, calibrate_convection_oven, calibrate_griddle, k_to_f, run_day, with_cx,
+    OperatingDay, OvenSpec, PanBase, PanMaterial, PotSpec, SteamGenerator, THERM_J, basis_at,
+    basis_for, calibrate_cabinet, calibrate_convection_oven, calibrate_griddle,
+    calibrate_steam_leak, k_to_f, run_day, with_cx,
 };
 use crate::kitchen_cooling::parse_cabinet_fields;
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
@@ -192,6 +193,7 @@ impl Schedule {
                 settings: Vec::new(),
                 loads: Vec::new(),
                 door_openings: Vec::new(),
+                steam: Vec::new(),
             })
     }
 }
@@ -620,13 +622,31 @@ fn parse_cabinet_model(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAp
 /// Engineering, 2006), the full-size pans it holds and the kitchen's relative humidity. Its two
 /// hidden numbers, the conductance to the room and the heat capacity heated with the cavity air,
 /// come from a published convection idle rate and preheat, calibrated as cook-yield calibrates
-/// an ASTM record ([`calibrate_convection_oven`]). A kitchen-run oven heats by convection; a
-/// steam or combination mode is refused, not ignored.
+/// an ASTM record ([`calibrate_convection_oven`]). A combination oven also gives its steam
+/// generator (`steam_generator_w`, `steam_water_in_k`) and a published steam idle rate
+/// (`steam_idle_w` in a room at `steam_idle_room_k`, the test site at `test_p_pa`) its leak is
+/// calibrated from ([`calibrate_steam_leak`], as the F2861 grade calibrates its record); its day
+/// types then run it on the generator alone inside their `steam` intervals. A `mode` field is
+/// refused, not ignored: the day's intervals choose the mode.
 fn parse_oven(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, String> {
     if field(m, "mode").is_some() {
         return Err(format!(
-            "{p}.mode: a kitchen-run oven heats by convection; its day does not model steam or \
-             combination modes"
+            "{p}.mode: a kitchen-run oven heats by convection outside its day types' steam \
+             intervals and on its steam generator inside them; give those instead"
+        ));
+    }
+    let steam_keys = [
+        "steam_generator_w",
+        "steam_water_in_k",
+        "steam_idle_w",
+        "steam_idle_room_k",
+        "test_p_pa",
+    ];
+    let given = steam_keys.iter().filter(|k| field(m, k).is_some()).count();
+    if given != 0 && given != steam_keys.len() {
+        return Err(format!(
+            "{p}: a combination oven gives all of {} or none",
+            steam_keys.join(", ")
         ));
     }
     let (ua_w_k, cavity_j_k) = calibrate_convection_oven(
@@ -653,6 +673,33 @@ fn parse_oven(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, 
         steam: None,
     };
     spec.validate().map_err(|e| format!("{p}: {e}"))?;
+    let spec = if given == 0 {
+        spec
+    } else {
+        let with_generator = OvenSpec {
+            steam: Some(SteamGenerator {
+                element_w: num_in(m, "steam_generator_w", p, 1.0e3, 1.0e5)?,
+                water_in_k: num_in(m, "steam_water_in_k", p, 274.0, 330.0)?,
+                leak_kg_s: 0.0,
+            }),
+            ..spec
+        };
+        let leak_kg_s = calibrate_steam_leak(
+            &with_generator,
+            num_in(m, "test_p_pa", p, 5.0e4, 1.2e5)?,
+            num_in(m, "steam_idle_room_k", p, 250.0, 330.0)?,
+            num_in(m, "steam_idle_w", p, 1.0, 5.0e4)?,
+        )
+        .map_err(|e| format!("{p}: {e}"))?;
+        let combi = OvenSpec {
+            steam: with_generator
+                .steam
+                .map(|g| SteamGenerator { leak_kg_s, ..g }),
+            ..with_generator
+        };
+        combi.validate().map_err(|e| format!("{p}: {e}"))?;
+        combi
+    };
     Ok(DayAppliance::Oven {
         spec,
         setpoint_k: num_in(m, "setpoint_k", p, 300.0, 600.0)?,
@@ -950,6 +997,18 @@ fn parse_day(
             "{dp}: only a holding cabinet's doors are scheduled"
         ));
     }
+    let sp = format!("{p}.steam");
+    let steam = time_pairs(field(m, "steam"), &sp)?;
+    if !steam.is_empty()
+        && !matches!(
+            &model.appliance,
+            DayAppliance::Oven { spec, .. } if spec.steam.is_some()
+        )
+    {
+        return Err(format!(
+            "{sp}: only a combination oven (an oven model with a steam generator) runs on steam"
+        ));
+    }
     Ok(OperatingDay {
         horizon_s: DAY_S,
         step_s: cx.step_s,
@@ -960,6 +1019,7 @@ fn parse_day(
         settings: time_pairs(field(m, "settings"), &format!("{p}.settings"))?,
         loads,
         door_openings,
+        steam,
     })
 }
 
@@ -1823,6 +1883,7 @@ pub fn startup_card(
                 .unwrap_or_default(),
             loads: Vec::new(),
             door_openings: Vec::new(),
+            steam: Vec::new(),
         };
         let curve = run_model(model, &curve_day).map_err(|e| format!("{id} preheat: {e}"))?;
         let preheat_s = match curve.preheats().next() {
@@ -3718,6 +3779,7 @@ mod tests {
             settings: Vec::new(),
             loads: Vec::new(),
             door_openings: Vec::new(),
+            steam: Vec::new(),
         };
         let s = schedule(vec![("oven", model, day)]);
         let run = run_day_type(&s, "weekday", None).expect("oven day");
@@ -3855,6 +3917,7 @@ mod tests {
             settings: Vec::new(),
             loads: Vec::new(),
             door_openings: Vec::new(),
+            steam: Vec::new(),
         };
         let s = schedule(vec![("griddle", model, day)]);
         let run = run_day_type(&s, "weekday", None).expect("griddle day");
@@ -4035,6 +4098,7 @@ mod tests {
             door_openings: (0..8)
                 .map(|k| (11.0 * 3_600.0 + 900.0 * f64::from(k), 20.0))
                 .collect(),
+            steam: Vec::new(),
         };
         let s = schedule(vec![("cabinet", model, day)]);
         let run = run_day_type(&s, "weekday", None).expect("cabinet day");
@@ -4090,6 +4154,110 @@ mod tests {
         )
         .expect_err("idle below the walls' loss");
         assert!(e.contains("walls alone"), "{e}");
+    }
+
+    /// The five-pan oven of the test above as a combination oven, with the F2861 combi's
+    /// generator over its convection input and its steam idle at the same ratio: the leak
+    /// calibrates from the steam idle, a day's steam interval runs on the generator, and the day's
+    /// mixed modes carry no grade.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn a_combination_oven_model_calibrates_its_leak_and_runs_a_steam_morning() {
+        let n = JsonValue::Number;
+        let obj = |pairs: Vec<(&str, JsonValue)>| {
+            JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let combi_json = |extra: Vec<(&str, JsonValue)>| {
+            let mut pairs = vec![
+                ("kind", JsonValue::String("oven".to_owned())),
+                ("cavity_width_m", n(0.74)),
+                ("cavity_depth_m", n(0.56)),
+                ("cavity_height_m", n(0.51)),
+                ("input_w", n(14_000.0)),
+                ("differential_k", n(2.0)),
+                ("setpoint_k", n(f_to_k(350.0))),
+                ("food_h_w_m2_k", n(27.5)),
+                ("pan_capacity", n(5.0)),
+                ("room_rh", n(0.5)),
+                ("idle_w", n(1_500.0)),
+                ("idle_cavity_k", n(f_to_k(350.0))),
+                ("idle_room_k", n(f_to_k(75.0))),
+                ("preheat_j", n(1.6 * 3.6e6)),
+                ("preheat_s", n(13.0 * 60.0)),
+                ("preheat_final_k", n(f_to_k(340.0))),
+                ("preheat_room_k", n(f_to_k(75.0))),
+                ("steam_generator_w", n(14_000.0 * 18.0 / 21.6)),
+                ("steam_water_in_k", n(f_to_k(76.3))),
+                ("steam_idle_w", n(1_500.0 * 0.86 / 1.06)),
+                ("steam_idle_room_k", n(f_to_k(76.3))),
+                ("test_p_pa", n(99_559.6)),
+            ];
+            pairs.extend(extra);
+            obj(pairs)
+        };
+        let appliance = parse_appliance("models.combi", &combi_json(Vec::new())).expect("combi");
+        let DayAppliance::Oven { spec, .. } = &appliance else {
+            panic!("an oven model: {appliance:?}");
+        };
+        let generator = spec.steam.expect("a steam generator");
+        println!(
+            "case=ops-combi-calibration ua_w_k={:.4} cavity_j_k={:.1} generator_w={:.1} \
+             leak_kg_s={:.6e}",
+            spec.ua_w_k, spec.cavity_j_k, generator.element_w, generator.leak_kg_s
+        );
+        assert!(generator.leak_kg_s > 0.0);
+        let model = Model {
+            appliance: appliance.clone(),
+            units: 1.0,
+        };
+        let day = OperatingDay {
+            horizon_s: DAY_S,
+            step_s: STEP,
+            room_k: f_to_k(75.0),
+            p_pa: 101_325.0,
+            on: vec![(6.0 * 3_600.0, 21.0 * 3_600.0)],
+            setpoints: Vec::new(),
+            settings: Vec::new(),
+            loads: Vec::new(),
+            door_openings: Vec::new(),
+            steam: vec![(6.0 * 3_600.0, 8.0 * 3_600.0)],
+        };
+        let s = schedule(vec![("combi", model, day)]);
+        let run = run_day_type(&s, "weekday", None).expect("combi day");
+        let f = &run.fixtures[0];
+        let kwh: f64 = f.electric_w.iter().sum::<f64>() * STEP / 3.6e6;
+        let trace = f.trace.as_ref().expect("a model trace");
+        println!(
+            "case=ops-combi kwh={kwh:.3} steam_water_kg={:.3} residual={:.2e} basis={}",
+            trace.totals.steam_water_kg, trace.totals.energy_residual_rel, f.basis
+        );
+        assert!(trace.totals.steam_water_kg > 0.0);
+        assert!(trace.totals.energy_residual_rel < 1.0e-9);
+        assert!(
+            f.basis.starts_with("ungraded") && f.basis.contains("convection and steam"),
+            "{}",
+            f.basis
+        );
+        // A generator needs all its numbers; a steam idle under the walls' loss calibrates
+        // nothing; `mode` stays refused.
+        let partial = obj(vec![
+            ("kind", JsonValue::String("oven".to_owned())),
+            ("steam_generator_w", n(10_000.0)),
+        ]);
+        let e = parse_appliance("models.combi", &partial).expect_err("a partial generator");
+        assert!(e.contains("all of"), "{e}");
+        let e = parse_appliance(
+            "models.combi",
+            &combi_json(vec![("steam_idle_w", n(100.0))]),
+        )
+        .expect_err("a steam idle under the walls' loss");
+        assert!(e.contains("walls alone"), "{e}");
+        let e = parse_appliance(
+            "models.combi",
+            &combi_json(vec![("mode", JsonValue::String("steam".to_owned()))]),
+        )
+        .expect_err("a mode field");
+        assert!(e.contains("steam intervals"), "{e}");
     }
 
     /// A pan base stated at the pot's own diameter is the graded default pan (it builds the same
@@ -4188,6 +4356,7 @@ mod tests {
             settings: Vec::new(),
             loads,
             door_openings: Vec::new(),
+            steam: Vec::new(),
         }
     }
 

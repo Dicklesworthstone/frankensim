@@ -3191,12 +3191,17 @@ fn dexpinv_tangent_adj(
     }
 }
 
-/// Scalar/fixed joint descriptor in plain IEEE-754 arrays for downstream
+/// Joint descriptor in plain IEEE-754 arrays for downstream
 /// lowering crates that do not depend directly on `fs-ga`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ArticulatedJointSpec {
     /// Zero-DoF welded joint.
     Fixed,
+    /// Root-only free joint with seven position coordinates (world centroid
+    /// translation and unit quaternion) and six velocities (world linear,
+    /// then body angular). Scalar joint limits and passive parameters must
+    /// be absent/zero; loads enter through the component's power ports.
+    Free,
     /// Single-DoF rotational joint about `axis` (normalized internally).
     Revolute {
         /// Joint axis in child body frame.
@@ -3227,7 +3232,7 @@ pub struct ArticulatedLinkSpec {
     pub name: String,
     /// Parent link index in topological order (`None` for root-attached link).
     pub parent: Option<usize>,
-    /// Joint kind and axis.
+    /// Joint kind and, for scalar joints, axis.
     pub joint: ArticulatedJointSpec,
     /// Link mass [kg].
     pub mass_kg: f64,
@@ -3272,6 +3277,13 @@ pub fn config_from_gravity_xyz(gravity_world: [f64; 3]) -> ArticulatedTreeConfig
 /// [`ArticulatedModel`] together with exact initial `(qpos, qvel)` coordinates
 /// whose forward kinematics reproduce every link's declared initial centroid
 /// pose.
+///
+/// A [`ArticulatedJointSpec::Free`] root uses its centroid as the body origin
+/// and an identity zero transform. Its coordinates are
+/// `[x_world, y_world, z_world, qw, qx, qy, qz]`; its velocity is the declared
+/// world linear velocity followed by the declared world angular velocity
+/// rotated into the initial body frame. These coordinates assume the
+/// stationary identity base provided by [`config_from_gravity_xyz`].
 ///
 /// # Errors
 /// Returns [`ArticulatedTreeError`] if any pose quaternion, axis, mass,
@@ -3365,6 +3377,38 @@ pub fn build_tree_from_link_specs(
 
         let (mut joint_model, r_zero, c_link) = match spec.joint {
             ArticulatedJointSpec::Fixed => (JointModel::FIXED, r_rel, disp_child),
+            ArticulatedJointSpec::Free => {
+                if spec.parent.is_some() {
+                    return Err(ArticulatedError::NonRootFreeJoint { link: links.len() }.into());
+                }
+                if spec.position_limits.is_some()
+                    || spec.limit_compliance.is_some()
+                    || spec.damping != 0.0
+                    || spec.stiffness != 0.0
+                    || spec.spring_ref != 0.0
+                    || spec.armature != 0.0
+                {
+                    return Err(ArticulatedTreeError::InvalidConfig {
+                        field: "link.free_joint",
+                        detail: "free roots cannot declare scalar limits, compliance, damping, stiffness, rest, or armature",
+                    });
+                }
+                qpos.extend_from_slice(&spec.initial_position_world.map(canon_zero));
+                qpos.extend_from_slice(&q_arr);
+                qvel.extend_from_slice(&[
+                    canon_zero(v_child.x),
+                    canon_zero(v_child.y),
+                    canon_zero(v_child.z),
+                    canon_zero(w_rel_child.x),
+                    canon_zero(w_rel_child.y),
+                    canon_zero(w_rel_child.z),
+                ]);
+                (
+                    JointModel::free(),
+                    So3::identity(),
+                    Vec3::new(0.0, 0.0, 0.0),
+                )
+            }
             ArticulatedJointSpec::Revolute { axis } => {
                 let jm = JointModel::revolute(Vec3::new(axis[0], axis[1], axis[2]), lim)?;
                 let unit_axis = jm.motion_subspace().angular;

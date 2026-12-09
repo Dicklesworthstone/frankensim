@@ -34,6 +34,45 @@ fn steel_packs() -> PackCatalog {
 }
 
 #[test]
+fn free_root_authoring_uses_declared_pose_and_compiles_seven_by_six_coordinates() {
+    let packs = steel_packs();
+    let registry = SubAssemblyRegistry::new();
+    let source = format!(
+        r#"(assembly "floating_body" {HEADER}
+  (frame "placement" :pos (1m 0m 0m)
+    (part "body" :kind rigid-body :geometry (box 0.1m 0.2m 0.3m)
+      :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+      :physics (mechanics) :fidelity lumped
+      :initial (:position (0.25m -0.5m 2m) :orientation (0.6 0 0.8 0)
+        :linear-velocity (1m/s -2m/s 0.5m/s)
+        :angular-velocity (-3rad/s 0.25rad/s 2rad/s)))
+    (joint "floating" :kind free :parent root :child "body")))"#
+    );
+    let admitted = expand_and_admit_assembly(&source, &registry, &packs)
+        .expect("free joint survives authoring expansion and codec admission");
+    let draft = admitted.admitted.draft.input();
+    let joint = &draft.joints[0];
+    assert_eq!(
+        CompiledJointKind::from_draft_kind(joint.kind),
+        CompiledJointKind::Free
+    );
+    assert_eq!(joint.parent, draft.root);
+    assert_eq!(joint.axis, [0.0; 3]);
+    let initial = draft.parts[0].initial.as_ref().unwrap();
+    assert_eq!(initial.position.map(|q| q.value), [1.25, -0.5, 2.0]);
+    assert_eq!(initial.linear_velocity.map(|q| q.value), [1.0, -2.0, 0.5]);
+    assert_eq!(initial.angular_velocity.map(|q| q.value), [-3.0, 0.25, 2.0]);
+    let compiled = CompiledModelSnapshot::from_admitted(&admitted).unwrap();
+    let free = &compiled.joints["floating"];
+    assert_eq!(free.kind, CompiledJointKind::Free);
+    assert_eq!((free.nq, free.nv), (7, 6));
+    assert_eq!(&free.qpos0[..3], &[1.25, -0.5, 2.0]);
+    assert_eq!(&free.qpos0[3..], &initial.orientation);
+    let layout = compiled.keyframe_layout();
+    assert_eq!((layout.nq, layout.nv), (7, 6));
+}
+
+#[test]
 fn g3_attach_expansion_equivalence_byte_identical_canonical_and_plan_hash() {
     let packs = steel_packs();
 
