@@ -1470,6 +1470,16 @@ impl Ledger {
         artifact: ContentHash,
         run: fs_exec::RunId,
     ) -> Result<(), LedgerError> {
+        self.load_solver_checkpoint_artifact(artifact, run, MAX_SOLVER_CHECKPOINT_ARTIFACT_BYTES)
+            .map(|_| ())
+    }
+
+    fn load_solver_checkpoint_artifact(
+        &self,
+        artifact: ContentHash,
+        run: fs_exec::RunId,
+        maximum_bytes: u64,
+    ) -> Result<Vec<u8>, LedgerError> {
         let info = self.artifact_info(&artifact)?.ok_or_else(|| {
             invalid(
                 "solver_checkpoint_receipt.solver_state_artifact",
@@ -1486,7 +1496,10 @@ impl Ledger {
             ));
         }
         let bytes = self
-            .get_artifact_bounded(&artifact, MAX_SOLVER_CHECKPOINT_ARTIFACT_BYTES)?
+            .get_artifact_bounded(
+                &artifact,
+                maximum_bytes.min(MAX_SOLVER_CHECKPOINT_ARTIFACT_BYTES),
+            )?
             .ok_or_else(|| {
                 invalid(
                     "solver_checkpoint_receipt.solver_state_artifact",
@@ -1509,7 +1522,7 @@ impl Ledger {
                 ),
             ));
         }
-        Ok(())
+        Ok(bytes)
     }
 
     fn solver_checkpoint_receipt_at_instance(
@@ -1768,6 +1781,32 @@ impl Ledger {
         };
         self.validate_solver_checkpoint_artifact(receipt.solver_state_artifact, receipt.run)?;
         Ok(Some(receipt))
+    }
+
+    /// Recover the verified solver checkpoint and its envelope under an
+    /// owner's tighter size limit.
+    ///
+    /// # Errors
+    /// Malformed, foreign, missing, corrupt, or oversized artifacts are
+    /// refused before returning the checkpoint.
+    pub fn solver_checkpoint_with_artifact_bounded(
+        &self,
+        pause_authority: ContentHash,
+        maximum_bytes: u64,
+    ) -> Result<Option<(SolverCheckpointReceipt, Vec<u8>)>, LedgerError> {
+        let current_ledger = self.checked_instance_id()?;
+        self.note_read_query();
+        let Some(receipt) =
+            self.solver_checkpoint_receipt_at_instance(pause_authority, current_ledger)?
+        else {
+            return Ok(None);
+        };
+        let bytes = self.load_solver_checkpoint_artifact(
+            receipt.solver_state_artifact,
+            receipt.run,
+            maximum_bytes,
+        )?;
+        Ok(Some((receipt, bytes)))
     }
 
     /// Independently re-earn ledger membership, immutable row identity, and

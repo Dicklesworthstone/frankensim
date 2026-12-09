@@ -651,6 +651,7 @@ impl Ledger {
         &self,
         receipt: &StateCheckpointReceipt,
         stored: bool,
+        maximum_bytes: u64,
     ) -> Result<Vec<u8>, LedgerError> {
         let refuse = |detail: String| {
             if stored {
@@ -675,7 +676,7 @@ impl Ledger {
         }
         self.get_artifact_bounded(
             &receipt.runtime_state_artifact,
-            MAX_RUNTIME_STATE_CHECKPOINT_BYTES,
+            maximum_bytes.min(MAX_RUNTIME_STATE_CHECKPOINT_BYTES),
         )?
         .ok_or_else(|| {
             refuse(format!(
@@ -781,12 +782,16 @@ impl Ledger {
             claim.semantics,
             claim.runtime_state_artifact,
         )?;
-        self.load_runtime_state_artifact(&receipt, false)?;
+        self.load_runtime_state_artifact(&receipt, false, MAX_RUNTIME_STATE_CHECKPOINT_BYTES)?;
 
         self.begin()?;
         let write = (|| match self.stored_state_checkpoint(receipt.content_hash)? {
             Some(stored) if stored == receipt => {
-                self.load_runtime_state_artifact(&stored, true)?;
+                self.load_runtime_state_artifact(
+                    &stored,
+                    true,
+                    MAX_RUNTIME_STATE_CHECKPOINT_BYTES,
+                )?;
                 Ok(stored)
             }
             Some(stored) => Err(invalid(
@@ -832,15 +837,46 @@ impl Ledger {
         receipt_hash: ContentHash,
         known: KnownStateSemantics<'_>,
     ) -> Result<Option<VerifiedStateCheckpoint>, LedgerError> {
-        let Some(receipt) = self.stored_state_checkpoint(receipt_hash)? else {
+        self.load_state_checkpoint_bounded(receipt_hash, known, MAX_RUNTIME_STATE_CHECKPOINT_BYTES)
+    }
+
+    /// Verify a checkpoint under the owner's tighter state size limit.
+    ///
+    /// # Errors
+    /// The same semantic and integrity refusals as [Self::load_state_checkpoint].
+    /// An artifact exceeding either size limit is refused before reading its bytes.
+    pub fn load_state_checkpoint_bounded(
+        &self,
+        receipt_hash: ContentHash,
+        known: KnownStateSemantics<'_>,
+        maximum_bytes: u64,
+    ) -> Result<Option<VerifiedStateCheckpoint>, LedgerError> {
+        let Some(receipt) = self.state_checkpoint_receipt(receipt_hash, known)? else {
             return Ok(None);
         };
-        self.ensure_known_state_semantics(&receipt, known)?;
-        let state_bytes = self.load_runtime_state_artifact(&receipt, true)?;
+        let state_bytes = self.load_runtime_state_artifact(&receipt, true, maximum_bytes)?;
         Ok(Some(VerifiedStateCheckpoint {
             receipt,
             state_bytes,
         }))
+    }
+
+    /// Verify the retained receipt and known semantics without materializing
+    /// its state. Use [Self::load_state_checkpoint_bounded] for verified bytes.
+    ///
+    /// # Errors
+    /// A malformed or conflicting receipt, unsupported semantics, invalid
+    /// known metadata, or a database failure.
+    pub fn state_checkpoint_receipt(
+        &self,
+        receipt_hash: ContentHash,
+        known: KnownStateSemantics<'_>,
+    ) -> Result<Option<StateCheckpointReceipt>, LedgerError> {
+        let Some(receipt) = self.stored_state_checkpoint(receipt_hash)? else {
+            return Ok(None);
+        };
+        self.ensure_known_state_semantics(&receipt, known)?;
+        Ok(Some(receipt))
     }
 
     /// Re-earn immutable ledger membership, known semantics, and retained
@@ -878,7 +914,8 @@ impl Ledger {
             ));
         }
         self.ensure_known_state_semantics(&stored, known)?;
-        self.load_runtime_state_artifact(&stored, true).map(|_| ())
+        self.load_runtime_state_artifact(&stored, true, MAX_RUNTIME_STATE_CHECKPOINT_BYTES)
+            .map(|_| ())
     }
 }
 
