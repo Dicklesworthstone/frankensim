@@ -224,8 +224,8 @@ Consumers: the P2 marquee demo, the HELM e2e suite (gp3.11).
   envelope for `HybridMachine` and `TheoremCheck` work. Its v1 identity binds
   the closed job-kind tag, exact operator, nonzero integer core-time/memory/
   wall-time/concurrency request, canonical program hash, model family/version,
-  state-schema version, exact model-instance/contract/code hashes, an
-  caller-supplied expected receipt-catalog pin, and the exact resume-family,
+  state-schema version, exact model-instance/contract/code hashes,
+  a caller-supplied expected receipt-catalog pin, and the exact resume-family,
   wire-schema, and descriptor identities. `ResumableModelIdentity` captures a
   `DeclaredResumeSchema` from a validated `ReceiptSchemaDescriptor`.
   `LongJobRequest::try_new` verifies canonical catalog bytes against the
@@ -234,8 +234,28 @@ Consumers: the P2 marquee demo, the HELM e2e suite (gp3.11).
   replayable state bytes, and requires the descriptor's maximum canonical byte
   count to fit within the whole-job memory request. Names and budgets are
   bounded/validated before retention. Catalog-pin authority and provenance are
-  external. This module has no governor mutation surface: it defines request
-  identity and declared resume-schema metadata only.
+  external. `Governor::submit_long_job_once_durable` is the live execution
+  entry point. It re-verifies the issuer grant, compares its exact admitted
+  token to the registered session, checks the operator, and compares the
+  BLAKE3 hash of the supplied canonical text to the job's program hash.
+  The durable slot is caller-keyed and its payload is the whole request
+  digest. A different model, schema, or budget under the slot cannot replay.
+  Current metering and pending long jobs constrain four resource ceilings.
+  Fresh jobs atomically reserve those ceilings and lease cores before the
+  durable claim. Terminal publication or a failed claim releases pending
+  reservations. The cooperative owner receives the current cancellation gate
+  and admitted budget and reports observed charges to the session meter.
+  After cooperative drain and durable submission publication,
+  `Governor::record_long_job_checkpoint` records the canonical owner state and
+  attests its binding to the exact submission and pause. Its solver receipt
+  enters the regular acknowledgement and activation transitions. Once both
+  transitions are durable, `Governor::resume_long_job_once_durable` re-verifies
+  the ledger binding and the owner's model, descriptor, and law tuple.
+  Ledger reads enforce the declared checkpoint byte limit before decoding.
+  The decoder runs under the new generation's reservation and work receives
+  that generation's gate. The original caller key selects one dedicated slot
+  per resumed generation. An exact replay returns the original terminal
+  without another decode, execution, or charge.
 - `estimate(study, cost_models, cores)` — the dry run: p10/p50/p90 wall
   from fs-plan quantile models over `:dof`/`:size` features, declared
   memory ask, energy (p50 × cores × 45 W/core), and an HONEST
@@ -890,8 +910,9 @@ armed and runs when an x86 host picks it up.
   establish theorem truth, or establish physical correctness. A catalog row's
   membership does not prove that its state semantics are compatible with the
   declared job kind, model, or owner, and the caller-supplied expected catalog
-  pin is not authenticated here. Those claims require the later governor
-  integration, owner-specific replay adapter, and G4 trajectory evidence.
+  pin still needs a trusted owner source. Ledger replay of a terminal within
+  one generation is wired. Owner-specific checkpoint decode, resume across
+  generations and G4 trajectory evidence remain separate.
 - **Recovered Pending execution remains indeterminate by design**: the durable
   claim proves only that the one authorized caller may have started arbitrary
   `FnOnce` work. fs-session cannot infer or compensate external side effects,

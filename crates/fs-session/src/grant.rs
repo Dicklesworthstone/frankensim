@@ -482,6 +482,16 @@ impl CoreLeaseBook {
                 verb: verb.to_string(),
             });
         }
+        self.reserve_verified_cores(grant, cores)
+    }
+
+    // Called after freshness and operator verification, including from
+    // the governor lock where external issuer policy must not run.
+    pub(crate) fn reserve_verified_cores<'a>(
+        &'a self,
+        grant: &SessionGrant,
+        cores: u64,
+    ) -> Result<CoreLease<'a>, SessionError> {
         let mut active = self.active.lock().expect("core lease book poisoned");
         let current = active.get(&grant.session.0).copied().unwrap_or(0);
         let next = current.checked_add(cores);
@@ -533,24 +543,7 @@ impl CoreLeaseBook {
                 });
             }
         }
-        let mut active = self.active.lock().expect("core lease book poisoned");
-        let current = active.get(&grant.session.0).copied().unwrap_or(0);
-        match current.checked_add(cores) {
-            Some(next) if next <= grant.cores => {
-                active.insert(grant.session.0, next);
-                Ok(CoreLease {
-                    book: self,
-                    session: grant.session.0,
-                    cores,
-                })
-            }
-            _ => Err(SessionError::CoreLeaseExceeded {
-                session: grant.session.0,
-                granted: grant.cores,
-                active: current,
-                requested: cores,
-            }),
-        }
+        self.reserve_verified_cores(grant, cores)
     }
 
     /// Currently leased cores for a session.

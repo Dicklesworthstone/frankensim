@@ -1594,6 +1594,22 @@ impl Governor {
             IDEMPOTENCY_PROGRAM_DOMAIN,
             canonical_program,
         )?;
+        self.recover_submission_bound(ledger, request_id, supplied_request_hash)
+    }
+
+    #[allow(clippy::too_many_lines)] // Terminal decode and install are indivisible.
+    pub(super) fn recover_submission_bound(
+        &self,
+        ledger: &fs_ledger::Ledger,
+        request_id: SubmissionRequestId,
+        supplied_request_hash: fs_blake3::ContentHash,
+    ) -> Result<SubmitOutcome, SessionError> {
+        if request_id.governor_id != self.id {
+            return Err(SessionError::MutationAuthorityMismatch {
+                kind: KIND_SUBMISSION,
+                id: request_id.content_hash,
+            });
+        }
         if supplied_request_hash != request_id.request_hash {
             return Err(SessionError::MutationConflict {
                 kind: KIND_SUBMISSION,

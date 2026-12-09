@@ -1,6 +1,11 @@
 //! G0 identity and refusal battery for resumable long-job request envelopes.
 
-use fs_blake3::{ContentHash, hash_domain};
+#[path = "long_job/migration.rs"]
+mod migration;
+
+use fs_blake3::{ContentHash, hash_bytes, hash_domain};
+use fs_exec::CancelGate;
+use fs_ledger::Ledger;
 use fs_package::{
     ReceiptSchemaCatalog, ReceiptSchemaCatalogError, ReceiptSchemaDescriptor,
     ReceiptTransportProfile,
@@ -9,6 +14,12 @@ use fs_session::long_job::{
     LONG_JOB_REQUEST_IDENTITY_DOMAIN, LONG_JOB_REQUEST_IDENTITY_VERSION, LongJobBudget,
     LongJobKind, LongJobRequest, LongJobRequestError, ResumableModelIdentity,
 };
+use fs_session::{
+    CapabilityToken, Charge, CoreLeaseBook, DurableGovernorNonce, Governor, IssuerIdentity,
+    IssuerPolicy, PolicyDecision, SessionError, SessionGrant, SessionId, SessionOpenReceipt,
+    SubmitOutcome, mint_grant,
+};
+use std::sync::Arc;
 
 fn hash(byte: u8) -> ContentHash {
     ContentHash([byte; 32])
@@ -113,6 +124,394 @@ fn build(spec: &RequestSpec) -> LongJobRequest {
         catalog.content_hash(),
     )
     .expect("request fixture")
+}
+
+const PROGRAM: &str = "(machine.run pump)";
+const ISSUED: i64 = 100;
+const EXPIRES: i64 = 200;
+const NOW: i64 = 150;
+const NONCE: DurableGovernorNonce = DurableGovernorNonce::from_bytes([0x6a; 32]);
+
+struct TestIssuer(IssuerIdentity);
+
+impl IssuerPolicy for TestIssuer {
+    fn issuer(&self) -> &IssuerIdentity {
+        &self.0
+    }
+
+    fn revocation_generation(&self) -> u64 {
+        0
+    }
+
+    fn evaluate(&self, _: &CapabilityToken, _: i64) -> PolicyDecision {
+        PolicyDecision::Granted { expiry_ns: EXPIRES }
+    }
+}
+
+fn live_spec() -> RequestSpec {
+    RequestSpec {
+        canonical_program_hash: hash_bytes(PROGRAM.as_bytes()),
+        core_nanoseconds: 6_000_000_000,
+        memory_bytes: 2 * 1024 * 1024,
+        wall_nanoseconds: 4_000_000_000,
+        max_parallel_cores: 2,
+        ..baseline_spec()
+    }
+}
+
+fn live_token() -> CapabilityToken {
+    CapabilityToken {
+        session: SessionId(17),
+        ops: vec!["machine.*".to_owned()],
+        core_s: 10.0,
+        wall_s: 8.0,
+        mem_bytes: 4 * 1024 * 1024,
+        cores: 4,
+        ledger_scope: "studies/long-job".to_owned(),
+    }
+}
+
+fn durable_path(label: &str) -> String {
+    std::env::temp_dir()
+        .join(format!(
+            "fs-session-long-job-{label}-{}.db",
+            std::process::id()
+        ))
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn open_job_session(
+    ledger: &Ledger,
+    governor: &Governor,
+    issuer: &TestIssuer,
+    token: &CapabilityToken,
+    gate: &Arc<CancelGate>,
+) -> (SessionGrant, SessionOpenReceipt) {
+    let grant = mint_grant(issuer, token, ISSUED).expect("policy grants this session");
+    let open_id = governor
+        .session_open_id(token.session, "open-long-job")
+        .unwrap();
+    let open = governor
+        .open_session_granted_gated(open_id, &grant, issuer, Arc::clone(gate), NOW)
+        .unwrap();
+    governor
+        .flush_scope_to_ledger(&open.flush_permit(), ledger)
+        .unwrap();
+    (grant, open)
+}
+
+#[test]
+fn durable_long_job_binds_model_and_replays_without_executor_after_reopen() {
+    let path = durable_path("replay");
+    let ledger = Ledger::open(&path).unwrap();
+    let governor = Governor::new_durable(&ledger, NONCE).unwrap();
+    let issuer = TestIssuer(IssuerIdentity::new("long-job-test", "v1").unwrap());
+    let gate = Arc::new(CancelGate::new_clock_free());
+    let leases = CoreLeaseBook::new();
+    let (grant, open) = open_job_session(&ledger, &governor, &issuer, &live_token(), &gate);
+    let spec = live_spec();
+    let job = build(&spec);
+    let first = governor
+        .submit_long_job_once_durable(
+            &ledger,
+            &job,
+            "job-slot",
+            PROGRAM,
+            &grant,
+            &issuer,
+            &leases,
+            NOW,
+            |active_gate, budget| {
+                assert!(std::ptr::eq(active_gate, gate.as_ref()));
+                assert_eq!(budget, job.budget());
+                assert_eq!(leases.active_cores(grant.session()), 2);
+                Charge {
+                    core_s: 2.0,
+                    mem_peak_bytes: 4096,
+                    wall_s: 1.0,
+                }
+            },
+        )
+        .unwrap();
+    let SubmitOutcome::Executed { receipt, .. } = first else {
+        panic!("fresh submission did not execute: {first:?}");
+    };
+    assert_eq!(leases.active_cores(grant.session()), 0);
+    governor
+        .flush_scope_to_ledger(&open.flush_permit(), &ledger)
+        .unwrap();
+    drop(governor);
+    drop(ledger);
+
+    let ledger = Ledger::open(&path).unwrap();
+    let governor = Governor::new_durable(&ledger, NONCE).unwrap();
+    let open_id = governor
+        .session_open_id(grant.session(), "open-long-job")
+        .unwrap();
+    governor
+        .recover_open(&ledger, open_id, grant.admitted_token(), Some(gate))
+        .unwrap();
+    let replayed = governor
+        .submit_long_job_once_durable(
+            &ledger,
+            &job,
+            "job-slot",
+            PROGRAM,
+            &grant,
+            &issuer,
+            &leases,
+            NOW,
+            |_, _| panic!("a durable replay must not invoke the executor"),
+        )
+        .unwrap();
+    assert!(
+        matches!(replayed, SubmitOutcome::Duplicate { receipt: replay, .. } if replay == receipt)
+    );
+    assert_eq!(
+        governor.consumption(grant.session()).unwrap(),
+        (2.0, 4096, 1.0, 0, 0)
+    );
+
+    let changed = build(&RequestSpec {
+        model_version: spec.model_version + 1,
+        ..spec
+    });
+    assert!(matches!(
+        governor.submit_long_job_once_durable(
+            &ledger,
+            &changed,
+            "job-slot",
+            PROGRAM,
+            &grant,
+            &issuer,
+            &leases,
+            NOW,
+            |_, _| unreachable!("mutated model must not execute"),
+        ),
+        Err(SessionError::MutationConflict { .. })
+    ));
+    let plain = governor
+        .submission_request_id(grant.session(), "job-slot", PROGRAM)
+        .unwrap();
+    assert!(matches!(
+        governor.submit_once_durable(&ledger, plain, PROGRAM, || unreachable!(
+            "job payload is typed"
+        )),
+        Err(SessionError::MutationConflict { .. })
+    ));
+}
+
+#[test]
+fn long_job_admission_refuses_before_claim_or_work() {
+    let ledger = Ledger::open(&durable_path("refusal")).unwrap();
+    let governor = Governor::new_durable(&ledger, NONCE).unwrap();
+    let issuer = TestIssuer(IssuerIdentity::new("long-job-test", "v1").unwrap());
+    let gate = Arc::new(CancelGate::new_clock_free());
+    let leases = CoreLeaseBook::new();
+    let token = live_token();
+    let (grant, _) = open_job_session(&ledger, &governor, &issuer, &token, &gate);
+    let base = live_spec();
+    let job = build(&base);
+    let claims = ledger.table_count("session_claims").unwrap();
+    let refusal = |request: &LongJobRequest, program: &str, grant: &SessionGrant, now| {
+        governor.submit_long_job_once_durable(
+            &ledger,
+            request,
+            "refused-slot",
+            program,
+            grant,
+            &issuer,
+            &leases,
+            now,
+            |_, _| unreachable!("refusal must precede executor invocation"),
+        )
+    };
+    assert!(matches!(
+        refusal(&job, "(machine.run altered)", &grant, NOW),
+        Err(SessionError::Submission { what }) if what.contains("binds canonical program")
+    ));
+    assert!(matches!(
+        refusal(&job, PROGRAM, &grant, EXPIRES),
+        Err(SessionError::GrantExpired { .. })
+    ));
+    let foreign = mint_grant(
+        &issuer,
+        &CapabilityToken {
+            ledger_scope: "studies/other".to_owned(),
+            ..token
+        },
+        ISSUED,
+    )
+    .unwrap();
+    assert!(matches!(
+        refusal(&job, PROGRAM, &foreign, NOW),
+        Err(SessionError::MutationAuthorityMismatch {
+            kind: "long-job-grant",
+            ..
+        })
+    ));
+    let ungranted = build(&RequestSpec {
+        operator: "theorem.check".to_owned(),
+        ..base.clone()
+    });
+    assert!(matches!(
+        refusal(&ungranted, PROGRAM, &grant, NOW),
+        Err(SessionError::UngrantedVerb { .. })
+    ));
+
+    for (resource, spec) in [
+        (
+            "core-nanoseconds",
+            RequestSpec {
+                core_nanoseconds: 10_000_000_001,
+                ..base.clone()
+            },
+        ),
+        (
+            "wall-nanoseconds",
+            RequestSpec {
+                wall_nanoseconds: 8_000_000_001,
+                ..base.clone()
+            },
+        ),
+        (
+            "memory-bytes",
+            RequestSpec {
+                memory_bytes: 4 * 1024 * 1024 + 1,
+                ..base.clone()
+            },
+        ),
+        (
+            "parallel-cores",
+            RequestSpec {
+                max_parallel_cores: 5,
+                ..base
+            },
+        ),
+    ] {
+        assert!(matches!(
+            refusal(&build(&spec), PROGRAM, &grant, NOW),
+            Err(SessionError::LimitExceeded { resource: observed, .. }) if observed == resource
+        ));
+    }
+    gate.request();
+    assert!(matches!(
+        refusal(&job, PROGRAM, &grant, NOW),
+        Err(SessionError::SessionGateDraining { .. })
+    ));
+    assert_eq!(ledger.table_count("session_claims").unwrap(), claims);
+    assert_eq!(
+        governor.consumption(grant.session()).unwrap(),
+        (0.0, 0, 0.0, 0, 0)
+    );
+    assert_eq!(leases.active_cores(grant.session()), 0);
+}
+
+#[test]
+fn pending_long_job_reserves_budget_and_releases_unspent_capacity() {
+    let ledger = Ledger::open(&durable_path("budget")).unwrap();
+    let governor = Governor::new_durable(&ledger, NONCE).unwrap();
+    let issuer = TestIssuer(IssuerIdentity::new("long-job-test", "v1").unwrap());
+    let gate = Arc::new(CancelGate::new_clock_free());
+    let leases = CoreLeaseBook::new();
+    let (grant, _) = open_job_session(&ledger, &governor, &issuer, &live_token(), &gate);
+    let base = live_spec();
+    let outer = build(&base);
+    let competing = build(&RequestSpec {
+        core_nanoseconds: 8_000_000_000,
+        ..base.clone()
+    });
+    let outcome = governor
+        .submit_long_job_once_durable(
+            &ledger,
+            &outer,
+            "outer",
+            PROGRAM,
+            &grant,
+            &issuer,
+            &leases,
+            NOW,
+            |_, _| {
+                let refused = governor.submit_long_job_once_durable(
+                    &ledger,
+                    &competing,
+                    "competing",
+                    PROGRAM,
+                    &grant,
+                    &issuer,
+                    &leases,
+                    NOW,
+                    |_, _| unreachable!("cannot overbook the active reservation"),
+                );
+                assert!(matches!(
+                    refused,
+                    Err(SessionError::LimitExceeded {
+                        resource: "core-nanoseconds",
+                        limit,
+                        ..
+                    }) if limit == usize::try_from(4_000_000_000_u64).unwrap_or(usize::MAX)
+                ));
+                Charge {
+                    core_s: 2.0,
+                    ..Charge::default()
+                }
+            },
+        )
+        .unwrap();
+    assert!(matches!(outcome, SubmitOutcome::Executed { .. }));
+    let too_much = build(&RequestSpec {
+        core_nanoseconds: 8_000_000_001,
+        ..base
+    });
+    assert!(matches!(
+        governor.submit_long_job_once_durable(
+            &ledger,
+            &too_much,
+            "competing",
+            PROGRAM,
+            &grant,
+            &issuer,
+            &leases,
+            NOW,
+            |_, _| unreachable!("the session already spent two core-seconds"),
+        ),
+        Err(SessionError::LimitExceeded {
+            resource: "core-nanoseconds",
+            limit,
+            ..
+        }) if limit == usize::try_from(8_000_000_000_u64).unwrap_or(usize::MAX)
+    ));
+    let failed = governor
+        .submit_long_job_once_durable(
+            &ledger,
+            &competing,
+            "panic-after-admission",
+            PROGRAM,
+            &grant,
+            &issuer,
+            &leases,
+            NOW,
+            |_, _| panic!("executor failure"),
+        )
+        .unwrap();
+    assert!(matches!(failed, SubmitOutcome::Failed { .. }));
+    assert_eq!(leases.active_cores(grant.session()), 0);
+    let exact = governor
+        .submit_long_job_once_durable(
+            &ledger,
+            &competing,
+            "competing",
+            PROGRAM,
+            &grant,
+            &issuer,
+            &leases,
+            NOW,
+            |_, _| Charge::default(),
+        )
+        .unwrap();
+    assert!(matches!(exact, SubmitOutcome::Executed { .. }));
+    assert_eq!(leases.active_cores(grant.session()), 0);
 }
 
 fn append_u8(bytes: &mut Vec<u8>, value: u8) {

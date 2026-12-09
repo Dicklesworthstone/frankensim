@@ -13,7 +13,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub(crate) mod freeze_receipt;
+mod long_job;
 pub(crate) mod recovery;
+
+use long_job::{LongJobAdmission, LongJobResources};
 
 pub use freeze_receipt::{
     RecordedSnapshotFreezeReceipt, SnapshotFreezePublicationDisposition, SnapshotFreezeReceiptWrite,
@@ -2578,6 +2581,7 @@ enum IdemState {
         reserved_terminal_bytes: usize,
         reserved_meter_bytes: usize,
         durable_permit: Option<fs_ledger::session_registry::SessionClaimPermit>,
+        long_job_budget: Option<crate::LongJobBudget>,
     },
     Done {
         admission_ordinal: u64,
@@ -4035,6 +4039,7 @@ struct Inner {
     idempotency_keys: BTreeMap<u64, BTreeMap<fs_blake3::ContentHash, SubmissionRequestId>>,
     submission_admissions: BTreeMap<u64, SubmissionRequestId>,
     pending_submissions: BTreeMap<u64, usize>,
+    long_job_reservations: BTreeMap<u64, LongJobResources>,
     scopes: BTreeMap<String, ScopeState>,
     next_submission_ordinal: u64,
     next_meter_commit_ordinal: u64,
@@ -5003,16 +5008,22 @@ impl Governor {
     ) -> Result<(), SessionError> {
         let session = request_id.session;
         let mut g = self.inner.lock().expect("governor lock");
-        let (reserved_terminal_bytes, reserved_meter_bytes) = match g.idempotency.get(&request_id) {
+        let (reserved_terminal_bytes, reserved_meter_bytes, long_job_budget) = match g
+            .idempotency
+            .get(&request_id)
+        {
             Some(IdemState::Pending {
                 admission_ordinal: pending_ordinal,
                 request_id: pending_request,
                 reserved_terminal_bytes,
                 reserved_meter_bytes,
                 durable_permit: None,
-            }) if *pending_ordinal == admission_ordinal && *pending_request == request_id => {
-                (*reserved_terminal_bytes, *reserved_meter_bytes)
-            }
+                long_job_budget,
+            }) if *pending_ordinal == admission_ordinal && *pending_request == request_id => (
+                *reserved_terminal_bytes,
+                *reserved_meter_bytes,
+                *long_job_budget,
+            ),
             _ => {
                 return Err(SessionError::Persistence {
                     what: format!(
@@ -5025,6 +5036,7 @@ impl Governor {
         let retained_bytes = SUBMISSION_REQUEST_RETAINED_BYTES
             .checked_add(reserved_terminal_bytes)
             .and_then(|bytes| bytes.checked_add(reserved_meter_bytes))
+            .and_then(|bytes| bytes.checked_add(LongJobResources::retained_bytes(long_job_budget)))
             .ok_or(SessionError::LimitExceeded {
                 resource: "retained_bytes_per_scope",
                 limit: MAX_RETAINED_BYTES_PER_SCOPE,
@@ -5113,6 +5125,9 @@ impl Governor {
         if g.next_submission_ordinal == admission_ordinal {
             g.next_submission_ordinal -= 1;
         }
+        if let Some(budget) = long_job_budget {
+            LongJobResources::release(&mut g, session.0, budget);
+        }
         release_retained_bytes(&mut g, ledger_scope, retained_bytes);
         Ok(())
     }
@@ -5166,7 +5181,7 @@ impl Governor {
         request_id: SubmissionRequestId,
         work: impl FnOnce() -> Charge,
     ) -> Result<SubmitOutcome, SessionError> {
-        self.submit_once_inner(request_id, None, work)
+        self.submit_once_inner(request_id, None, None, |_| Ok(work()))
     }
 
     /// [`Governor::submit_once`] under DYNAMIC grant enforcement (bead
@@ -5201,7 +5216,7 @@ impl Governor {
             });
         }
         let lease = book.acquire_submission(grant, policy, verbs, cores, now_ns)?;
-        let outcome = self.submit_once_inner(request_id, None, work);
+        let outcome = self.submit_once_inner(request_id, None, None, |_| Ok(work()));
         drop(lease);
         outcome
     }
@@ -5235,6 +5250,26 @@ impl Governor {
             IDEMPOTENCY_PROGRAM_DOMAIN,
             canonical_program,
         )?;
+        self.submit_durable_bound(
+            ledger,
+            ledger_instance_id,
+            request_id,
+            supplied_request_hash,
+            None,
+            |_| Ok(work()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_durable_bound(
+        &self,
+        ledger: &fs_ledger::Ledger,
+        ledger_instance_id: fs_ledger::LedgerInstanceId,
+        request_id: SubmissionRequestId,
+        supplied_request_hash: fs_blake3::ContentHash,
+        long_job: Option<LongJobAdmission<'_>>,
+        work: impl FnOnce(Option<&CancelGate>) -> Result<Charge, SessionError>,
+    ) -> Result<SubmitOutcome, SessionError> {
         if supplied_request_hash != request_id.request_hash {
             return Err(SessionError::MutationConflict {
                 kind: recovery::KIND_SUBMISSION,
@@ -5296,7 +5331,7 @@ impl Governor {
             })?
             .is_some();
         if historical_generation || claim_exists {
-            return self.recover_submission(ledger, request_id, canonical_program);
+            return self.recover_submission_bound(ledger, request_id, supplied_request_hash);
         }
         {
             let inner = self.inner.lock().expect("governor lock");
@@ -5304,7 +5339,8 @@ impl Governor {
         }
         self.submit_once_inner(
             request_id,
-            Some((ledger, ledger_instance_id, canonical_program)),
+            Some((ledger, ledger_instance_id)),
+            long_job,
             work,
         )
     }
@@ -5313,8 +5349,9 @@ impl Governor {
     fn submit_once_inner(
         &self,
         request_id: SubmissionRequestId,
-        durable: Option<(&fs_ledger::Ledger, fs_ledger::LedgerInstanceId, &str)>,
-        work: impl FnOnce() -> Charge,
+        durable: Option<(&fs_ledger::Ledger, fs_ledger::LedgerInstanceId)>,
+        long_job: Option<LongJobAdmission<'_>>,
+        work: impl FnOnce(Option<&CancelGate>) -> Result<Charge, SessionError>,
     ) -> Result<SubmitOutcome, SessionError> {
         if request_id.governor_id != self.id {
             return Err(SessionError::MutationAuthorityMismatch {
@@ -5323,7 +5360,7 @@ impl Governor {
             });
         }
         let session = request_id.session;
-        let (admission_ordinal, ledger_scope) = {
+        let (admission_ordinal, ledger_scope, running_long_job) = {
             let mut g = self.inner.lock().expect("governor lock");
             match g.idempotency.get(&request_id) {
                 Some(IdemState::Done {
@@ -5453,9 +5490,13 @@ impl Governor {
                     observed_at_least: i64::MAX as usize,
                 });
             }
+            let long_job_budget = long_job.as_ref().map(|admission| admission.budget);
             let retained_bytes = SUBMISSION_REQUEST_RETAINED_BYTES
                 .checked_add(MAX_IDEMPOTENCY_TERMINAL_RETAINED_BYTES)
                 .and_then(|bytes| bytes.checked_add(MAX_METER_RECEIPT_RETAINED_BYTES))
+                .and_then(|bytes| {
+                    bytes.checked_add(LongJobResources::retained_bytes(long_job_budget))
+                })
                 .ok_or(SessionError::LimitExceeded {
                     resource: "retained_bytes_per_scope",
                     limit: MAX_RETAINED_BYTES_PER_SCOPE,
@@ -5485,6 +5526,14 @@ impl Governor {
                     ),
                 });
             }
+            let running_long_job = long_job
+                .as_ref()
+                .map(|admission| admission.acquire(&g, &token))
+                .transpose()?;
+            if let Some((running, budget)) = running_long_job.as_ref().zip(long_job_budget) {
+                g.long_job_reservations
+                    .insert(session.0, running.previous_resources.with(budget));
+            }
             g.next_submission_ordinal = admission_ordinal;
             g.submission_admissions
                 .insert(admission_ordinal, request_id);
@@ -5503,6 +5552,7 @@ impl Governor {
                     reserved_terminal_bytes: MAX_IDEMPOTENCY_TERMINAL_RETAINED_BYTES,
                     reserved_meter_bytes: MAX_METER_RECEIPT_RETAINED_BYTES,
                     durable_permit: None,
+                    long_job_budget,
                 },
             );
             g.idempotency_keys
@@ -5510,10 +5560,14 @@ impl Governor {
                 .expect("open session has submission key index")
                 .insert(request_id.key_hash, request_id);
             commit_retained_bytes(&mut g, &token.ledger_scope, retained_bytes);
-            (admission_ordinal, token.ledger_scope.clone())
+            (
+                admission_ordinal,
+                token.ledger_scope.clone(),
+                running_long_job,
+            )
         };
 
-        if let Some((ledger, ledger_instance_id, canonical_program)) = durable {
+        if let Some((ledger, ledger_instance_id)) = durable {
             let payload = recovery::encode_submission_payload(request_id);
             let claim = fs_ledger::session_registry::SessionMutationClaim {
                 authority: request_id.content_hash,
@@ -5574,61 +5628,75 @@ impl Governor {
                         admission_ordinal,
                         &ledger_scope,
                     )?;
-                    return self.recover_submission(ledger, request_id, canonical_program);
+                    return self.recover_submission_bound(
+                        ledger,
+                        request_id,
+                        request_id.request_hash,
+                    );
                 }
             }
         }
 
-        let work_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
-        let mut g = self.inner.lock().expect("governor lock");
-        let (reserved_terminal_bytes, reserved_meter_bytes, durable_permit) = match g
-            .idempotency
-            .get(&request_id)
-        {
-            Some(IdemState::Pending {
-                admission_ordinal: pending_ordinal,
-                request_id: pending_request,
-                reserved_terminal_bytes,
-                reserved_meter_bytes,
-                durable_permit,
-            }) if *pending_ordinal == admission_ordinal && *pending_request == request_id => (
-                *reserved_terminal_bytes,
-                *reserved_meter_bytes,
-                *durable_permit,
-            ),
-            Some(IdemState::Pending { .. } | IdemState::Done { .. } | IdemState::Failed { .. })
-            | None => {
-                return Err(SessionError::Persistence {
-                    what: format!(
-                        "session {} submission request lost its owned pending generation before terminal publication",
-                        session.0
-                    ),
+        // Keep the core lease until terminal publication. Recheck the
+        // cooperative gate in case it was requested during the durable claim.
+        let gate = running_long_job
+            .as_ref()
+            .map(|running| running.gate.as_ref());
+        let work_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if gate.is_some_and(CancelGate::is_requested) {
+                return Err(SessionError::SessionGateDraining {
+                    id: session.0,
+                    generation: request_id.generation,
                 });
             }
-        };
-
-        let completion = match work_result {
-            Ok(charge) => {
-                let report_id = Self::submission_meter_report_id(request_id);
-                match self.commit_meter_locked(&mut g, report_id, charge, true) {
-                    Ok(meter_receipt) => SubmissionCompletion::Done(charge, meter_receipt),
-                    Err(error) => {
-                        *g.reserved_meter_reports
-                            .get_mut(&session.0)
-                            .expect("open session has report reservation count") -= 1;
-                        g.reserved_meter_ordinals -= 1;
-                        SubmissionCompletion::Failed(RetainedEvidence::capture(&error.to_string()))
-                    }
+            work(gate)
+        }));
+        let mut g = self.inner.lock().expect("governor lock");
+        let (reserved_terminal_bytes, reserved_meter_bytes, durable_permit, long_job_budget) =
+            match g.idempotency.get(&request_id) {
+                Some(IdemState::Pending {
+                    admission_ordinal: pending_ordinal,
+                    request_id: pending_request,
+                    reserved_terminal_bytes,
+                    reserved_meter_bytes,
+                    durable_permit,
+                    long_job_budget,
+                }) if *pending_ordinal == admission_ordinal && *pending_request == request_id => (
+                    *reserved_terminal_bytes,
+                    *reserved_meter_bytes,
+                    *durable_permit,
+                    *long_job_budget,
+                ),
+                Some(
+                    IdemState::Pending { .. } | IdemState::Done { .. } | IdemState::Failed { .. },
+                )
+                | None => {
+                    return Err(SessionError::Persistence {
+                        what: format!(
+                            "session {} submission request lost its owned pending generation before terminal publication",
+                            session.0
+                        ),
+                    });
                 }
+            };
+
+        let completed = match work_result {
+            Ok(Ok(charge)) => {
+                let report_id = Self::submission_meter_report_id(request_id);
+                self.commit_meter_locked(&mut g, report_id, charge, true)
+                    .map(|receipt| SubmissionCompletion::Done(charge, receipt))
+                    .map_err(|error| RetainedEvidence::capture(&error.to_string()))
             }
-            Err(payload) => {
-                *g.reserved_meter_reports
-                    .get_mut(&session.0)
-                    .expect("open session has report reservation count") -= 1;
-                g.reserved_meter_ordinals -= 1;
-                SubmissionCompletion::Failed(panic_evidence(payload.as_ref()))
-            }
+            Ok(Err(error)) => Err(RetainedEvidence::capture(&error.to_string())),
+            Err(payload) => Err(panic_evidence(payload.as_ref())),
         };
+        let completion = completed.unwrap_or_else(|evidence| {
+            *g.reserved_meter_reports
+                .get_mut(&session.0)
+                .expect("open session has report reservation count") -= 1;
+            g.reserved_meter_ordinals -= 1;
+            SubmissionCompletion::Failed(evidence)
+        });
         let receipt = submission_receipt(request_id, &ledger_scope, admission_ordinal, &completion);
         let terminal_event_ordinal = match &completion {
             SubmissionCompletion::Done(_, meter_receipt) => meter_receipt.commit_ordinal,
@@ -5637,6 +5705,9 @@ impl Governor {
         *g.pending_submissions
             .get_mut(&session.0)
             .expect("open session has pending-submission count") -= 1;
+        if let Some(budget) = long_job_budget {
+            LongJobResources::release(&mut g, session.0, budget);
+        }
         let (outcome, terminal_retained_bytes, release_meter_bytes, terminal_succeeded) =
             match completion {
                 SubmissionCompletion::Done(charge, meter_receipt) => {
@@ -5715,7 +5786,9 @@ impl Governor {
         release_retained_bytes(
             &mut g,
             &ledger_scope,
-            reserved_terminal_bytes - terminal_retained_bytes + release_meter_bytes,
+            reserved_terminal_bytes - terminal_retained_bytes
+                + release_meter_bytes
+                + LongJobResources::retained_bytes(long_job_budget),
         );
         Ok(outcome)
     }
@@ -6540,9 +6613,12 @@ impl Governor {
                     match freeze_gate {
                         freeze_receipt::SnapshotFreezeGateState::Satisfied { receipt }
                             if receipt.request_ordinal == completed.completion_ordinal
-                                && receipt.acknowledgement_hash == acknowledgement.content_hash => {}
+                                && receipt.acknowledgement_hash == acknowledgement.content_hash => {
+                        }
                         _ => {
-                            return Err(SessionError::SnapshotFreezeReceiptRequired { id: session });
+                            return Err(SessionError::SnapshotFreezeReceiptRequired {
+                                id: session,
+                            });
                         }
                     }
                 }

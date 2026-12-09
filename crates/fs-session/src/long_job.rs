@@ -2,9 +2,8 @@
 //!
 //! This module binds the request metadata needed to distinguish a hybrid
 //! machine run from a theorem check and to refuse resume-schema guessing. It
-//! deliberately stops before governor admission: constructing a request does
-//! not authenticate a session grant, reserve a budget, execute work, decode a
-//! checkpoint, or establish theorem or scientific correctness.
+//! The governor supplies admission and durable replay. The job owner supplies
+//! the executable state codec and independently known runtime semantics.
 
 use core::fmt;
 
@@ -54,6 +53,40 @@ pub enum LongJobKind {
     TheoremCheck,
 }
 
+/// Trusted owner of one long-job model and its canonical checkpoint bytes.
+///
+/// Implementations obtain their model, descriptor, and law semantics from
+/// live code and configuration. They must never derive them from a checkpoint
+/// being restored. The governor checks these declarations and verifies
+/// retained bytes before dispatching to the owner codec.
+pub trait LongJobCheckpointOwner {
+    /// Owner-specific runtime state.
+    type State;
+    /// Failure reported by the exact owner codec.
+    type CodecError: fmt::Display;
+
+    /// Long-job class served by this codec.
+    fn kind(&self) -> LongJobKind;
+    /// Exact model, parameters, and implementation supported by this owner.
+    fn model(&self) -> &ResumableModelIdentity;
+    /// The canonical byte format declared by this owner.
+    fn resume_descriptor(&self) -> &ReceiptSchemaDescriptor;
+    /// Exact law and runtime semantics available in this owner.
+    fn state_semantics(&self) -> fs_ledger::KnownStateSemantics<'_>;
+
+    /// Encode canonical state within the declared descriptor limit.
+    ///
+    /// # Errors
+    /// The owner cannot encode this state under its declared schema.
+    fn encode(&self, state: &Self::State) -> Result<Vec<u8>, Self::CodecError>;
+
+    /// Decode canonical state under the exact declared schema.
+    ///
+    /// # Errors
+    /// Malformed or noncanonical owner state.
+    fn decode(&self, bytes: &[u8]) -> Result<Self::State, Self::CodecError>;
+}
+
 impl LongJobKind {
     const fn tag(self) -> u8 {
         match self {
@@ -65,9 +98,8 @@ impl LongJobKind {
 
 /// Exact integer resource request for one long-running job.
 ///
-/// These values are request metadata, not a reservation or grant. A later
-/// governor integration must compare them with authenticated live authority
-/// and reserve the resources atomically.
+/// These values are request metadata. The governor checks them against live
+/// authority and available resources when submitting a long job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LongJobBudget {
     core_nanoseconds: u64,
@@ -336,7 +368,7 @@ impl LongJobRequest {
         self.kind
     }
 
-    /// Exact operator requested for later capability admission.
+    /// Exact operator required at capability admission.
     #[must_use]
     pub fn operator(&self) -> &str {
         &self.operator
@@ -792,7 +824,7 @@ pub const LONG_JOB_REQUEST_IDENTITY_SCHEMA_DECLARATION: &[&str] = &[
     "external_semantic_fields=identity-domain,identity-version,canonical-field-order,field-tag-u8,length-count-u64-le,fixed-numeric-little-endian",
     "semantic_fields=identity-domain,identity-version,canonical-field-order,field-tag-u8,length-count-u64-le,fixed-numeric-little-endian,job-kind,operator-byte-count,operator-utf8,core-nanoseconds,memory-bytes,wall-nanoseconds,max-parallel-cores,canonical-program-hash,model-family-byte-count,model-family-utf8,model-version,state-schema-version,model-instance-hash,contract-hash,code-hash,receipt-catalog-hash,resume-family-byte-count,resume-family-utf8,resume-wire-schema-version,resume-descriptor-hash",
     "excluded_fields=none",
-    "consumers=LongJobRequest::content_hash,future-Governor::admit_long_job,fs-ledger-long-job-adapter",
+    "consumers=LongJobRequest::content_hash,Governor::submit_long_job_once_durable,fs-ledger-long-job-adapter",
     "mutations=identity-domain:crates/fs-session/src/long_job.rs#long_job_request_version_and_domain_move_identity,identity-version:crates/fs-session/src/long_job.rs#long_job_request_version_and_domain_move_identity,canonical-field-order:crates/fs-session/tests/long_job.rs#long_job_request_identity_matches_independent_preimage,field-tag-u8:crates/fs-session/tests/long_job.rs#long_job_request_identity_matches_independent_preimage,length-count-u64-le:crates/fs-session/tests/long_job.rs#long_job_request_identity_matches_independent_preimage,fixed-numeric-little-endian:crates/fs-session/tests/long_job.rs#long_job_request_identity_matches_independent_preimage,job-kind:crates/fs-session/src/long_job.rs#long_job_kind_tags_are_stable_and_move_identity,operator-byte-count:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,operator-utf8:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,core-nanoseconds:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,memory-bytes:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,wall-nanoseconds:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,max-parallel-cores:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,canonical-program-hash:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,model-family-byte-count:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,model-family-utf8:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,model-version:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,state-schema-version:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,model-instance-hash:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,contract-hash:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,code-hash:crates/fs-session/tests/long_job.rs#long_job_kind_and_every_field_move_identity,receipt-catalog-hash:crates/fs-session/src/long_job.rs#private_resume_and_catalog_fields_move_independently,resume-family-byte-count:crates/fs-session/src/long_job.rs#private_resume_and_catalog_fields_move_independently,resume-family-utf8:crates/fs-session/src/long_job.rs#private_resume_and_catalog_fields_move_independently,resume-wire-schema-version:crates/fs-session/src/long_job.rs#private_resume_and_catalog_fields_move_independently,resume-descriptor-hash:crates/fs-session/src/long_job.rs#private_resume_and_catalog_fields_move_independently",
     "nonsemantic_mutations=none",
     "field_guard=classify_long_job_request_identity_fields",
