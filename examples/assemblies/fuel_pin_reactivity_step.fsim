@@ -1,8 +1,8 @@
 (assembly "fuel_pin_reactivity_step"
   (version 1) (units "SI") (seed 0x2106)
   (versions (constellation "2026-07") (workspace "gallery-v1"))
-  (budget (wall 60s) (mem 64MiB))
-  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (budget (wall 600s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 600s :ops (assembly.*))
   (reference-state assembled)
   (environment :ambient-temp 573.15K :ambient-pressure 15513000Pa)
   (time-plan :horizon 130s :dt 0.05s :sample-rate 20Hz)
