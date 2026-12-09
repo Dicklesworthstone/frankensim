@@ -95,6 +95,14 @@ const WING_STATE_TAG: u64 = 0x4653_574E_4743_4D31; // "FSWNGCM1"
 const DEFAULT_NEWTON_TOL: f64 = 1.0e-12;
 const DEFAULT_MAX_NEWTON_ITERS: usize = 32;
 const DEFAULT_NEG_POWER_TOL_W: f64 = 1.0e-9;
+/// Exact double-sided laminar Blasius (1908) flat-plate friction factor
+/// `4 * f''(0)`, where `f''(0) = 0.33205733621519630` solves `f''' + (1/2) f f'' = 0`,
+/// `f(0) = f'(0) = 0`, `f'(inf) = 1`. Two-sided viscous drag on planform area `A`
+/// and chord `c` is `F_t = -4 * f''(0) * A * sqrt(rho * mu / c) * sqrt(|v_t|) * v_t`
+/// (`C_{D,f} = 8 * f''(0) / sqrt(Re_c)`).
+const BLASIUS_FOUR_FPP0: f64 = 1.328_229_344_860_785_2;
+/// Identity tag emitted only when `LowSpeedClosure::SeparatedFlatPlate` is active.
+const LOW_SPEED_SEPARATED_TAG: u64 = 0x4C53_4650_0001; // "LSFP\0\1"
 
 /// Output slot index inside the width-4 `loads` `SignalOut` port: wind-axis lift [N].
 pub const LOAD_LIFT_N: usize = 0;
@@ -151,6 +159,15 @@ pub trait SectionModel: Send + Sync {
     /// rejected out-of-domain trial steps do not allocate a formatted [`Refusal`].
     fn in_domain(&self, _strip: usize, alpha_rad: f64, reynolds: f64) -> bool {
         alpha_rad.is_finite() && reynolds.is_finite() && reynolds > 0.0
+    }
+
+    /// Lower chord Reynolds-number validity bound `re_min` for `strip`, if bounded below.
+    ///
+    /// Used by [`LowSpeedClosure::SeparatedFlatPlate`] to distinguish sub-domain low-speed
+    /// flow (`Re < re_min`, routed to zero-circulation separated flat-plate drag) from
+    /// high-Reynolds (`Re > re_max`) and high-incidence refusals (which always remain refused).
+    fn re_min(&self, _strip: usize) -> Option<f64> {
+        None
     }
 
     /// Evaluate `(cl, cd, cm)` and exact partial derivatives at `(strip, alpha_rad, reynolds)`.
@@ -253,6 +270,10 @@ fn smootherstep(t: f64) -> (f64, f64) {
 }
 
 impl SectionModel for ThinAirfoilSection {
+    fn re_min(&self, _strip: usize) -> Option<f64> {
+        Some(self.re_domain.0)
+    }
+
     fn in_domain(&self, _strip: usize, alpha_rad: f64, reynolds: f64) -> bool {
         alpha_rad.is_finite()
             && alpha_rad.abs() <= self.max_abs_alpha_rad
@@ -397,6 +418,10 @@ impl SectionModel for ThinAirfoilSection {
 /// so `LiftingSurfaceComponent<SectionPolar>` evaluates cited `fs-matdb` airfoil
 /// packs directly with allocation-free domain pre-checks during Newton backtracking.
 impl SectionModel for fs_airfoil::polar::SectionPolar {
+    fn re_min(&self, _strip: usize) -> Option<f64> {
+        Some(self.reynolds_domain().0)
+    }
+
     fn in_domain(&self, _strip: usize, alpha_rad: f64, reynolds: f64) -> bool {
         fs_airfoil::polar::SectionPolar::in_domain(self, alpha_rad, reynolds)
     }
@@ -639,6 +664,47 @@ fn smooth_clearance_floor(x: f64, floor: f64, band: f64) -> f64 {
     floor + (2.0 * band) * (u * u * u * (1.0 - 0.5 * u))
 }
 
+/// Per-strip aerodynamic closure when relative airspeed vanishes or a strip leaves
+/// the attached forward-flight lifting-line domain (`u_c <= 0` or `Re < re_min`).
+///
+/// Defaults to [`Self::Refuse`] so existing strict lifting-line admission rules and
+/// component identity digests remain bit-identical unless opted in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LowSpeedClosure {
+    /// Strictly refuse zero global relative airspeed (`||v_rel|| == 0`), zero or
+    /// reversed local chordwise flow (`u_c <= 0`), and sub-domain Reynolds numbers
+    /// (`Re < re_min`).
+    #[default]
+    Refuse,
+    /// Zero-parameter, strictly passive, globally `C^1` low-speed / reversed-flow
+    /// strip closure (`Gamma_s = 0`, `M_{c/4} = 0`) for calm-wind launch, skid
+    /// braking-to-rest, crossflow, and mixed propeller-slipstream states:
+    ///
+    /// - Global `||v_rel|| == 0` is admitted; wind-axis diagnostic `loads` project
+    ///   onto `wake_dir_body` with `alpha_rad = beta_rad = 0`.
+    /// - Strips with `||v_loc|| == 0` are quiescent (`Gamma_s = 0`, `F_s = 0`).
+    /// - Strips with `||v_loc|| > 0` and either `u_c <= 0` or chordwise Reynolds number
+    ///   `Re_c = rho * u_c * c / mu < section.re_min(s)` carry zero circulation and the
+    ///   sum of two textbook zero-parameter forces:
+    ///   1. **Normal separated pressure** (Rayleigh 1876 / Kirchhoff 1869 free-streamline
+    ///      flat plate, `C_N(alpha) = 2 pi sin(alpha) / (4 + pi |sin(alpha)|)`):
+    ///      `f_n = -pi * rho * A * v_eff^2 * u_n / (4 * v_eff + pi * |u_n|)` along `up_dir`.
+    ///   2. **Double-sided laminar tangential skin friction** (Blasius 1908,
+    ///      `C_{D,f} = 8 f''(0) / sqrt(Re_c)` with chord length `c` applied isotropically
+    ///      to the in-plane velocity `v_t = v_loc - u_n * up_dir`):
+    ///      `F_t = -4 * f''(0) * A * sqrt(rho * mu / c) * sqrt(|v_t|) * v_t`.
+    /// - Strips with `u_c > 0` and `Re_c >= re_min` (which guarantees `Re(v_eff) >= re_min`)
+    ///   remain on the full coupled lifting-line Newton solve (bit-identical when all strips
+    ///   are lifting and `||v_rel|| > 0`). High-Reynolds (`Re > re_max`) and high-incidence
+    ///   forward-flight refusals stay refused.
+    ///
+    /// **Non-claim:** omits the 2-D Oseen logarithmic creeping-flow drag enhancement below
+    /// `Re_c ~ 1` (e.g. `< ~7 um/s` at 2 m chord in sea-level air) rather than introducing a
+    /// fitted crossover threshold, and uses strip chord `c` as the characteristic length for
+    /// oblique/spanwise tangential skin friction.
+    SeparatedFlatPlate,
+}
+
 /// Construction parameters for [`LiftingSurfaceComponent`].
 ///
 /// Air density `rho_kg_m3` and dynamic viscosity `mu_pa_s` are **always** explicit
@@ -671,6 +737,8 @@ pub struct LiftingSurfaceConfig {
     /// force on each strip [N], conjugate to the supplied wash velocity [m/s].
     /// This flag enables the port even when `enable_incident_port` is `false`.
     pub enable_incident_power_port: bool,
+    /// Low-speed / calm-wind / reversed-flow per-strip closure (defaults to [`LowSpeedClosure::Refuse`]).
+    pub low_speed_closure: LowSpeedClosure,
     /// Newton strip-circulation residual tolerance (`max_s |R_s| <= newton_tol * (1 + |Gamma_s|)`).
     pub newton_tol: f64,
     /// Maximum exact Newton iterations per `propose` / tangent solve (`1..=128`).
@@ -695,6 +763,7 @@ impl LiftingSurfaceConfig {
             controls: Vec::new(),
             enable_incident_port: false,
             enable_incident_power_port: false,
+            low_speed_closure: LowSpeedClosure::Refuse,
             newton_tol: DEFAULT_NEWTON_TOL,
             max_newton_iters: DEFAULT_MAX_NEWTON_ITERS,
             negative_power_tolerance_w: DEFAULT_NEG_POWER_TOL_W,
@@ -779,6 +848,13 @@ impl From<ContractViolation> for LiftingSurfaceError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StripRegime {
+    Lifting,
+    Quiescent,
+    SeparatedFlatPlate,
+}
+
 /// Pre-allocated transient scratch buffers carried inside [`LiftingSurfaceState`]
 /// so `propose` executes with zero warm heap allocations while the component
 /// remains immutable, `Send + Sync`, and free of `RefCell`.
@@ -789,6 +865,7 @@ struct LiftingSurfaceWorkspace {
     n_panels: usize,
     n_strips: usize,
     lu_strip: LuWorkspace,
+    strip_regime: Vec<StripRegime>,
     v_loc_s: Vec<[f64; 3]>,
     u_c: Vec<f64>,
     u_n: Vec<f64>,
@@ -835,6 +912,7 @@ impl LiftingSurfaceWorkspace {
             n_panels,
             n_strips,
             lu_strip,
+            strip_regime: vec![StripRegime::Lifting; n_strips],
             v_loc_s: vec![[0.0; 3]; n_strips],
             u_c: vec![0.0; n_strips],
             u_n: vec![0.0; n_strips],
@@ -958,6 +1036,7 @@ pub struct LiftingSurfaceComponent<S: SectionModel> {
     control_input_offset: usize,
     enable_incident_port: bool,
     enable_incident_power_port: bool,
+    low_speed_closure: LowSpeedClosure,
     incident_input_offset: usize,
     input_mask: u64,
     geometry_digest: [u8; 32],
@@ -1284,6 +1363,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             control_input_offset,
             enable_incident_port,
             enable_incident_power_port: config.enable_incident_power_port,
+            low_speed_closure: config.low_speed_closure,
             incident_input_offset,
             input_mask,
             geometry_digest,
@@ -1519,7 +1599,10 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         let q_mid = quat_right_cayley_unflipped(old.orientation, scale(omega_b, 0.5 * dt_s))?;
         let v_rel_b = quat_rotate_w2b(q_mid, v_rel_w);
         let v_rel_mag = norm(v_rel_b);
-        if !(v_rel_mag > 0.0 && v_rel_mag.is_finite()) {
+        if !v_rel_mag.is_finite() {
+            return Err(LiftingSurfaceError::NonFinite);
+        }
+        if v_rel_mag == 0.0 && self.low_speed_closure == LowSpeedClosure::Refuse {
             return Err(LiftingSurfaceError::Invalid(
                 "relative airspeed must be strictly positive",
             ));
@@ -1552,17 +1635,28 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             wg_ws.map_or(self.midpoint_vel.as_slice(), GroundWorkspace::midpoint_vel)
         };
         let inv_mu = 1.0 / self.mu_pa_s;
+        let mut has_lifting_strip = false;
         for s in 0..n_s {
             let sg = &self.strips[s];
             let inc = self.strip_incident(inputs, s);
             let v_loc = add(add(v_rel_b, cross(omega_b, sg.arm_m)), inc);
             let u_c = dot(v_loc, sg.chord_dir);
             let u_n = dot(v_loc, sg.up_dir);
-            if !(u_c > 0.0 && u_c.is_finite() && u_n.is_finite()) {
-                return Err(LiftingSurfaceError::ReversedChordwiseFlow {
-                    strip: s,
-                    chordwise_mps: u_c,
-                });
+            match self.low_speed_closure {
+                LowSpeedClosure::Refuse => {
+                    if !(u_c > 0.0 && u_c.is_finite() && u_n.is_finite()) {
+                        return Err(LiftingSurfaceError::ReversedChordwiseFlow {
+                            strip: s,
+                            chordwise_mps: u_c,
+                        });
+                    }
+                }
+                LowSpeedClosure::SeparatedFlatPlate => {
+                    if !v_loc.iter().all(|v| v.is_finite()) || !u_c.is_finite() || !u_n.is_finite()
+                    {
+                        return Err(LiftingSurfaceError::NonFinite);
+                    }
+                }
             }
             let v_eff = det::sqrt(u_c * u_c + u_n * u_n);
             let speed = norm(v_loc);
@@ -1575,169 +1669,226 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             if !v_eff.is_finite() || !speed.is_finite() || !dc.is_finite() || !re.is_finite() {
                 return Err(LiftingSurfaceError::NonFinite);
             }
+            let regime = match self.low_speed_closure {
+                LowSpeedClosure::Refuse => StripRegime::Lifting,
+                LowSpeedClosure::SeparatedFlatPlate => {
+                    if speed == 0.0 {
+                        StripRegime::Quiescent
+                    } else if u_c <= 0.0
+                        || self
+                            .section
+                            .re_min(s)
+                            .is_some_and(|rmin| self.rho_kg_m3 * u_c * sg.chord_m * inv_mu < rmin)
+                    {
+                        StripRegime::SeparatedFlatPlate
+                    } else {
+                        StripRegime::Lifting
+                    }
+                }
+            };
+            ws.strip_regime[s] = regime;
             ws.v_loc_s[s] = v_loc;
             ws.u_c[s] = u_c;
             ws.u_n[s] = u_n;
             ws.v_eff[s] = v_eff;
             ws.speed_s[s] = speed;
-            ws.alpha_inc[s] = det::atan2(u_n, u_c);
             ws.delta_ctrl[s] = dc;
             ws.reynolds[s] = re;
-            ws.gamma_s[s] = old.gamma_anchor[s];
+            if regime == StripRegime::Lifting {
+                ws.alpha_inc[s] = det::atan2(u_n, u_c);
+                ws.gamma_s[s] = old.gamma_anchor[s];
+                has_lifting_strip = true;
+            } else {
+                ws.alpha_inc[s] = 0.0;
+                ws.gamma_s[s] = 0.0;
+            }
         }
 
-        // Exact damped Newton solve on R_s(Gamma) = Gamma_s + 0.5 * v_eff_s * c_s * cl(alpha_eff_s, Re_s) = 0.
-        let mut res_norm2 = self.eval_residual_and_samples(
-            active_downwash,
-            &ws.gamma_s,
-            &ws.alpha_inc,
-            &ws.delta_ctrl,
-            &ws.v_eff,
-            &ws.reynolds,
-            &mut ws.w_s,
-            &mut ws.alpha_eff,
-            &mut ws.samples,
-            &mut ws.res,
-        )?;
-
-        let mut converged = self.residual_converged(&ws.gamma_s, &ws.res);
-        for _iter in 0..self.max_newton_iters {
-            if converged {
-                break;
-            }
-            cx.checkpoint()
-                .map_err(|_| LiftingSurfaceError::Cancelled)?;
-            for s in 0..n_s {
-                let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
-                let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
-                let j_row = &mut ws.jac[s * n_s..(s + 1) * n_s];
-                for k in 0..n_s {
-                    let diag = if s == k { 1.0 } else { 0.0 };
-                    j_row[k] = diag + c_half_dcl * w_row[k];
-                }
-                ws.neg_res[s] = -ws.res[s];
-            }
-            ws.lu_strip
-                .factor(&ws.jac)
-                .map_err(|_| LiftingSurfaceError::NewtonFailed("singular strip Jacobian"))?;
-            ws.lu_strip
-                .solve_factored_into(&ws.neg_res, &mut ws.step)
-                .map_err(|_| {
-                    LiftingSurfaceError::NewtonFailed("strip LU back-substitution failed")
-                })?;
-
-            // Backtracking line search enforcing Euclidean residual norm decrease.
-            let mut alpha_ls = 1.0_f64;
-            let mut accepted = false;
-            for _ls in 0..16 {
-                for s in 0..n_s {
-                    ws.gamma_try[s] = ws.gamma_s[s] + alpha_ls * ws.step[s];
-                }
-                if !self.trial_in_domain(
-                    active_downwash,
-                    &ws.gamma_try,
-                    &ws.alpha_inc,
-                    &ws.delta_ctrl,
-                    &ws.v_eff,
-                    &ws.reynolds,
-                ) {
-                    alpha_ls *= 0.5;
-                    continue;
-                }
-                if let Ok(try_norm2) = self.eval_residual_and_samples(
-                    active_downwash,
-                    &ws.gamma_try,
-                    &ws.alpha_inc,
-                    &ws.delta_ctrl,
-                    &ws.v_eff,
-                    &ws.reynolds,
-                    &mut ws.w_s,
-                    &mut ws.alpha_eff,
-                    &mut ws.samples,
-                    &mut ws.res_try,
-                ) && (try_norm2 <= (1.0 - 1.0e-4 * alpha_ls) * res_norm2
-                    || self.residual_converged(&ws.gamma_try, &ws.res_try))
-                {
-                    ws.gamma_s.copy_from_slice(&ws.gamma_try);
-                    ws.res.copy_from_slice(&ws.res_try);
-                    res_norm2 = try_norm2;
-                    accepted = true;
-                    break;
-                }
-                alpha_ls *= 0.5;
-            }
-            if !accepted {
-                return Err(LiftingSurfaceError::NewtonFailed(
-                    "line search failed to decrease residual",
-                ));
-            }
-            converged = self.residual_converged(&ws.gamma_s, &ws.res);
-        }
-        if !converged {
-            return Err(LiftingSurfaceError::NewtonFailed(
-                "exceeded max_newton_iters without reaching newton_tol",
-            ));
-        }
-
-        // Refresh w_s, alpha_eff, samples at the accepted root.
-        let _ = self.eval_residual_and_samples(
-            active_downwash,
-            &ws.gamma_s,
-            &ws.alpha_inc,
-            &ws.delta_ctrl,
-            &ws.v_eff,
-            &ws.reynolds,
-            &mut ws.w_s,
-            &mut ws.alpha_eff,
-            &mut ws.samples,
-            &mut ws.res,
-        )?;
-
-        // Scatter strip circulation to panels and evaluate full Kutta–Joukowski forces.
-        for (i, pg) in self.panels.iter().enumerate() {
-            let row_ratio = wg_ws.map_or(pg.row_ratio, |g| g.panel_ratios[i]);
-            ws.gamma_p[i] = ws.gamma_s[pg.strip] * row_ratio;
-        }
         let mut f_body = [0.0_f64; 3];
         let mut tau_body = [0.0_f64; 3];
         ws.f_strip.fill([0.0; 3]);
-        for (i, pg) in self.panels.iter().enumerate() {
-            let mid_row = &active_midpoint[i * n_p..(i + 1) * n_p];
-            let mut v_ind = [0.0_f64; 3];
-            for (j, coeff) in mid_row.iter().enumerate() {
-                let gj = ws.gamma_p[j];
-                v_ind[0] += gj * coeff[0];
-                v_ind[1] += gj * coeff[1];
-                v_ind[2] += gj * coeff[2];
+
+        if has_lifting_strip {
+            // Exact damped Newton solve on R_s(Gamma) = Gamma_s + 0.5 * v_eff_s * c_s * cl(alpha_eff_s, Re_s) = 0
+            // for lifting strips, coupled with R_s(Gamma) = Gamma_s = 0 for non-lifting strips.
+            let mut res_norm2 = self.eval_residual_and_samples(
+                active_downwash,
+                &ws.strip_regime,
+                &ws.gamma_s,
+                &ws.alpha_inc,
+                &ws.delta_ctrl,
+                &ws.v_eff,
+                &ws.reynolds,
+                &mut ws.w_s,
+                &mut ws.alpha_eff,
+                &mut ws.samples,
+                &mut ws.res,
+            )?;
+
+            let mut converged = self.residual_converged(&ws.gamma_s, &ws.res);
+            for _iter in 0..self.max_newton_iters {
+                if converged {
+                    break;
+                }
+                cx.checkpoint()
+                    .map_err(|_| LiftingSurfaceError::Cancelled)?;
+                for s in 0..n_s {
+                    let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
+                    let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
+                    let j_row = &mut ws.jac[s * n_s..(s + 1) * n_s];
+                    for k in 0..n_s {
+                        let diag = if s == k { 1.0 } else { 0.0 };
+                        j_row[k] = diag + c_half_dcl * w_row[k];
+                    }
+                    ws.neg_res[s] = -ws.res[s];
+                }
+                ws.lu_strip
+                    .factor(&ws.jac)
+                    .map_err(|_| LiftingSurfaceError::NewtonFailed("singular strip Jacobian"))?;
+                ws.lu_strip
+                    .solve_factored_into(&ws.neg_res, &mut ws.step)
+                    .map_err(|_| {
+                        LiftingSurfaceError::NewtonFailed("strip LU back-substitution failed")
+                    })?;
+
+                // Backtracking line search enforcing Euclidean residual norm decrease.
+                let mut alpha_ls = 1.0_f64;
+                let mut accepted = false;
+                for _ls in 0..16 {
+                    for s in 0..n_s {
+                        ws.gamma_try[s] = ws.gamma_s[s] + alpha_ls * ws.step[s];
+                    }
+                    if !self.trial_in_domain(
+                        active_downwash,
+                        &ws.strip_regime,
+                        &ws.gamma_try,
+                        &ws.alpha_inc,
+                        &ws.delta_ctrl,
+                        &ws.v_eff,
+                        &ws.reynolds,
+                    ) {
+                        alpha_ls *= 0.5;
+                        continue;
+                    }
+                    if let Ok(try_norm2) = self.eval_residual_and_samples(
+                        active_downwash,
+                        &ws.strip_regime,
+                        &ws.gamma_try,
+                        &ws.alpha_inc,
+                        &ws.delta_ctrl,
+                        &ws.v_eff,
+                        &ws.reynolds,
+                        &mut ws.w_s,
+                        &mut ws.alpha_eff,
+                        &mut ws.samples,
+                        &mut ws.res_try,
+                    ) && (try_norm2 <= (1.0 - 1.0e-4 * alpha_ls) * res_norm2
+                        || self.residual_converged(&ws.gamma_try, &ws.res_try))
+                    {
+                        ws.gamma_s.copy_from_slice(&ws.gamma_try);
+                        ws.res.copy_from_slice(&ws.res_try);
+                        res_norm2 = try_norm2;
+                        accepted = true;
+                        break;
+                    }
+                    alpha_ls *= 0.5;
+                }
+                if !accepted {
+                    return Err(LiftingSurfaceError::NewtonFailed(
+                        "line search failed to decrease residual",
+                    ));
+                }
+                converged = self.residual_converged(&ws.gamma_s, &ws.res);
             }
-            ws.v_ind_p[i] = v_ind;
-            let inc = self.strip_incident(inputs, pg.strip);
-            let v_p = add(add(v_rel_b, cross(omega_b, pg.arm_m)), inc);
-            let v_tot = add(v_p, v_ind);
-            let fk = scale(cross(v_tot, pg.seg_m), self.rho_kg_m3 * ws.gamma_p[i]);
-            f_body = add(f_body, fk);
-            tau_body = add(tau_body, cross(pg.arm_m, fk));
-            ws.f_strip[pg.strip] = add(ws.f_strip[pg.strip], fk);
+            if !converged {
+                return Err(LiftingSurfaceError::NewtonFailed(
+                    "exceeded max_newton_iters without reaching newton_tol",
+                ));
+            }
+
+            // Refresh w_s, alpha_eff, samples at the accepted root.
+            let _ = self.eval_residual_and_samples(
+                active_downwash,
+                &ws.strip_regime,
+                &ws.gamma_s,
+                &ws.alpha_inc,
+                &ws.delta_ctrl,
+                &ws.v_eff,
+                &ws.reynolds,
+                &mut ws.w_s,
+                &mut ws.alpha_eff,
+                &mut ws.samples,
+                &mut ws.res,
+            )?;
+
+            // Scatter strip circulation to panels and evaluate full Kutta–Joukowski forces.
+            for (i, pg) in self.panels.iter().enumerate() {
+                let row_ratio = wg_ws.map_or(pg.row_ratio, |g| g.panel_ratios[i]);
+                ws.gamma_p[i] = ws.gamma_s[pg.strip] * row_ratio;
+            }
+            for (i, pg) in self.panels.iter().enumerate() {
+                let mid_row = &active_midpoint[i * n_p..(i + 1) * n_p];
+                let mut v_ind = [0.0_f64; 3];
+                for (j, coeff) in mid_row.iter().enumerate() {
+                    let gj = ws.gamma_p[j];
+                    v_ind[0] += gj * coeff[0];
+                    v_ind[1] += gj * coeff[1];
+                    v_ind[2] += gj * coeff[2];
+                }
+                ws.v_ind_p[i] = v_ind;
+                let inc = self.strip_incident(inputs, pg.strip);
+                let v_p = add(add(v_rel_b, cross(omega_b, pg.arm_m)), inc);
+                let v_tot = add(v_p, v_ind);
+                let fk = scale(cross(v_tot, pg.seg_m), self.rho_kg_m3 * ws.gamma_p[i]);
+                f_body = add(f_body, fk);
+                tau_body = add(tau_body, cross(pg.arm_m, fk));
+                ws.f_strip[pg.strip] = add(ws.f_strip[pg.strip], fk);
+            }
+        } else {
+            ws.w_s.fill(0.0);
+            ws.alpha_eff.fill(0.0);
+            ws.samples.fill(ZERO_SAMPLE);
+            ws.res.fill(0.0);
+            ws.gamma_p.fill(0.0);
+            ws.v_ind_p.fill([0.0; 3]);
         }
 
-        // Strip profile drag (strictly opposing local velocity) + quarter-chord pitching moment.
+        // Strip profile drag + quarter-chord pitching moment (or separated flat-plate drag).
         for s in 0..n_s {
             let sg = &self.strips[s];
-            let samp = ws.samples[s];
-            let drag_coeff = -0.5 * self.rho_kg_m3 * sg.area_m2 * samp.cd * ws.speed_s[s];
-            let f_prof = scale(ws.v_loc_s[s], drag_coeff);
-            f_body = add(f_body, f_prof);
-            tau_body = add(tau_body, cross(sg.arm_m, f_prof));
-            ws.f_strip[s] = add(ws.f_strip[s], f_prof);
-            if samp.cm != 0.0 {
-                let m_mag = 0.5
-                    * self.rho_kg_m3
-                    * ws.v_eff[s]
-                    * ws.v_eff[s]
-                    * sg.area_m2
-                    * sg.chord_m
-                    * samp.cm;
-                tau_body = add(tau_body, scale(sg.span_dir, m_mag));
+            match ws.strip_regime[s] {
+                StripRegime::Quiescent => {}
+                StripRegime::SeparatedFlatPlate => {
+                    let f_sep = separated_flat_plate_force(
+                        self.rho_kg_m3,
+                        self.mu_pa_s,
+                        sg,
+                        ws.v_loc_s[s],
+                        ws.u_n[s],
+                        ws.v_eff[s],
+                    );
+                    f_body = add(f_body, f_sep);
+                    tau_body = add(tau_body, cross(sg.arm_m, f_sep));
+                    ws.f_strip[s] = add(ws.f_strip[s], f_sep);
+                }
+                StripRegime::Lifting => {
+                    let samp = ws.samples[s];
+                    let drag_coeff = -0.5 * self.rho_kg_m3 * sg.area_m2 * samp.cd * ws.speed_s[s];
+                    let f_prof = scale(ws.v_loc_s[s], drag_coeff);
+                    f_body = add(f_body, f_prof);
+                    tau_body = add(tau_body, cross(sg.arm_m, f_prof));
+                    ws.f_strip[s] = add(ws.f_strip[s], f_prof);
+                    if samp.cm != 0.0 {
+                        let m_mag = 0.5
+                            * self.rho_kg_m3
+                            * ws.v_eff[s]
+                            * ws.v_eff[s]
+                            * sg.area_m2
+                            * sg.chord_m
+                            * samp.cm;
+                        tau_body = add(tau_body, scale(sg.span_dir, m_mag));
+                    }
+                }
             }
         }
 
@@ -1768,8 +1919,18 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             });
         }
 
-        // Wind-axis loads: [L, D, alpha_rad, beta_rad].
-        let stream = scale(v_rel_b, 1.0 / v_rel_mag);
+        // Wind-axis loads: [L, D, alpha_rad, beta_rad]. When global relative airspeed is
+        // zero (admitted under `LowSpeedClosure::SeparatedFlatPlate`), project onto the
+        // declared unit body-frame wake axis with zero aerodynamic angles.
+        let (stream, alpha_rad, beta_rad) = if v_rel_mag > 0.0 {
+            let s = scale(v_rel_b, 1.0 / v_rel_mag);
+            let a = det::atan2(v_rel_b[2], v_rel_b[0]);
+            let v_xz = det::sqrt(v_rel_b[0] * v_rel_b[0] + v_rel_b[2] * v_rel_b[2]);
+            let b = det::atan2(v_rel_b[1], v_xz);
+            (s, a, b)
+        } else {
+            (self.wake_dir_body, 0.0, 0.0)
+        };
         let drag_n = -dot(f_body, stream);
         let up_raw = [
             stream[2] * stream[0],
@@ -1782,9 +1943,6 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         } else {
             -f_body[2]
         };
-        let alpha_rad = det::atan2(v_rel_b[2], v_rel_b[0]);
-        let v_xz = det::sqrt(v_rel_b[0] * v_rel_b[0] + v_rel_b[2] * v_rel_b[2]);
-        let beta_rad = det::atan2(v_rel_b[1], v_xz);
         if !drag_n.is_finite()
             || !lift_n.is_finite()
             || !alpha_rad.is_finite()
@@ -1846,6 +2004,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
     fn eval_residual_and_samples(
         &self,
         downwash: &[f64],
+        strip_regime: &[StripRegime],
         gamma_s: &[f64],
         alpha_inc: &[f64],
         delta_ctrl: &[f64],
@@ -1859,6 +2018,18 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         let n_s = self.strips.len();
         let mut norm2 = 0.0_f64;
         for s in 0..n_s {
+            if strip_regime[s] != StripRegime::Lifting {
+                w_s[s] = 0.0;
+                alpha_eff[s] = 0.0;
+                samples[s] = ZERO_SAMPLE;
+                let r = gamma_s[s];
+                if !r.is_finite() {
+                    return Err(LiftingSurfaceError::NonFinite);
+                }
+                res[s] = r;
+                norm2 += r * r;
+                continue;
+            }
             let row = &downwash[s * n_s..(s + 1) * n_s];
             let mut w = 0.0_f64;
             for k in 0..n_s {
@@ -1885,9 +2056,11 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         Ok(norm2)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn trial_in_domain(
         &self,
         downwash: &[f64],
+        strip_regime: &[StripRegime],
         gamma_s: &[f64],
         alpha_inc: &[f64],
         delta_ctrl: &[f64],
@@ -1898,6 +2071,9 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         for s in 0..n_s {
             if !gamma_s[s].is_finite() {
                 return false;
+            }
+            if strip_regime[s] != StripRegime::Lifting {
+                continue;
             }
             let row = &downwash[s * n_s..(s + 1) * n_s];
             let mut w = 0.0_f64;
@@ -2007,6 +2183,9 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
             words.push(canon_zero(wg.certificate_rms_m).to_bits());
             words.push(canon_zero(wg.clearance_floor_m).to_bits());
             words.push(canon_zero(wg.clearance_band_m).to_bits());
+        }
+        if self.low_speed_closure == LowSpeedClosure::SeparatedFlatPlate {
+            words.push(LOW_SPEED_SEPARATED_TAG);
         }
         self.section.append_identity_words(words);
     }
@@ -2560,6 +2739,15 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             let sg = &self.strips[s];
             let dinc = self.strip_incident(d_inputs, s);
             let dv_loc = add(add(dv_rel_b, cross(domega_b, sg.arm_m)), dinc);
+            dv_loc_s[s] = dv_loc;
+            if ws.strip_regime[s] != StripRegime::Lifting {
+                dv_eff[s] = 0.0;
+                dspeed_s[s] = 0.0;
+                da_eff_fixed[s] = 0.0;
+                dre[s] = 0.0;
+                rhs_ift[s] = 0.0;
+                continue;
+            }
             let du_c = dot(dv_loc, sg.chord_dir);
             let du_n = dot(dv_loc, sg.up_dir);
             let ve = ws.v_eff[s];
@@ -2595,7 +2783,6 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                 * sg.chord_m
                 * (samp.cl * dve + ve * (samp.dcl_dalpha * da_fixed + samp.dcl_dre * dre_s));
 
-            dv_loc_s[s] = dv_loc;
             dv_eff[s] = dve;
             dspeed_s[s] = dot(ws.v_loc_s[s], dv_loc) / ws.speed_s[s];
             da_eff_fixed[s] = da_fixed;
@@ -2659,35 +2846,55 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         for s in 0..n_s {
             let sg = &self.strips[s];
-            let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
-            let mut dw = 0.0_f64;
-            for k in 0..n_s {
-                dw += w_row[k] * dgamma_s[k];
-            }
-            let da_eff = da_eff_fixed[s] + dw / ws.v_eff[s];
-            let samp = ws.samples[s];
-            let dcd = samp.dcd_dalpha * da_eff + samp.dcd_dre * dre[s];
-            let c_area = -0.5 * self.rho_kg_m3 * sg.area_m2;
-            let df_prof = add(
-                scale(
-                    ws.v_loc_s[s],
-                    c_area * (dcd * ws.speed_s[s] + samp.cd * dspeed_s[s]),
-                ),
-                scale(dv_loc_s[s], c_area * samp.cd * ws.speed_s[s]),
-            );
-            df_body = add(df_body, df_prof);
-            dtau_body = add(dtau_body, cross(sg.arm_m, df_prof));
-            df_strip[s] = add(df_strip[s], df_prof);
+            match ws.strip_regime[s] {
+                StripRegime::Quiescent => {}
+                StripRegime::SeparatedFlatPlate => {
+                    let df_sep = separated_flat_plate_jvp(
+                        self.rho_kg_m3,
+                        self.mu_pa_s,
+                        sg,
+                        ws.v_loc_s[s],
+                        ws.u_c[s],
+                        ws.u_n[s],
+                        ws.v_eff[s],
+                        dv_loc_s[s],
+                    );
+                    df_body = add(df_body, df_sep);
+                    dtau_body = add(dtau_body, cross(sg.arm_m, df_sep));
+                    df_strip[s] = add(df_strip[s], df_sep);
+                }
+                StripRegime::Lifting => {
+                    let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
+                    let mut dw = 0.0_f64;
+                    for k in 0..n_s {
+                        dw += w_row[k] * dgamma_s[k];
+                    }
+                    let da_eff = da_eff_fixed[s] + dw / ws.v_eff[s];
+                    let samp = ws.samples[s];
+                    let dcd = samp.dcd_dalpha * da_eff + samp.dcd_dre * dre[s];
+                    let c_area = -0.5 * self.rho_kg_m3 * sg.area_m2;
+                    let df_prof = add(
+                        scale(
+                            ws.v_loc_s[s],
+                            c_area * (dcd * ws.speed_s[s] + samp.cd * dspeed_s[s]),
+                        ),
+                        scale(dv_loc_s[s], c_area * samp.cd * ws.speed_s[s]),
+                    );
+                    df_body = add(df_body, df_prof);
+                    dtau_body = add(dtau_body, cross(sg.arm_m, df_prof));
+                    df_strip[s] = add(df_strip[s], df_prof);
 
-            let dcm = samp.dcm_dalpha * da_eff + samp.dcm_dre * dre[s];
-            if samp.cm != 0.0 || dcm != 0.0 {
-                let ve = ws.v_eff[s];
-                let dm = 0.5
-                    * self.rho_kg_m3
-                    * sg.area_m2
-                    * sg.chord_m
-                    * (2.0 * ve * dv_eff[s] * samp.cm + ve * ve * dcm);
-                dtau_body = add(dtau_body, scale(sg.span_dir, dm));
+                    let dcm = samp.dcm_dalpha * da_eff + samp.dcm_dre * dre[s];
+                    if samp.cm != 0.0 || dcm != 0.0 {
+                        let ve = ws.v_eff[s];
+                        let dm = 0.5
+                            * self.rho_kg_m3
+                            * sg.area_m2
+                            * sg.chord_m
+                            * (2.0 * ve * dv_eff[s] * samp.cm + ve * ve * dcm);
+                        dtau_body = add(dtau_body, scale(sg.span_dir, dm));
+                    }
+                }
             }
         }
 
@@ -2709,40 +2916,65 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             0.0
         };
 
-        let inv_v = 1.0 / summary.v_rel_mag;
-        let stream = scale(summary.v_rel_b, inv_v);
-        let dv_mag = dot(stream, dv_rel_b);
-        let dstream = scale(sub(dv_rel_b, scale(stream, dv_mag)), inv_v);
-        let ddrag = -dot(df_body, stream) - dot(summary.f_body, dstream);
+        let (dlift, ddrag, dalpha, dbeta) = if summary.v_rel_mag > 0.0 {
+            let inv_v = 1.0 / summary.v_rel_mag;
+            let stream = scale(summary.v_rel_b, inv_v);
+            let dv_mag = dot(stream, dv_rel_b);
+            let dstream = scale(sub(dv_rel_b, scale(stream, dv_mag)), inv_v);
+            let ddrag = -dot(df_body, stream) - dot(summary.f_body, dstream);
 
-        let up_raw = [
-            stream[2] * stream[0],
-            stream[2] * stream[1],
-            stream[2] * stream[2] - 1.0,
-        ];
-        let up_mag = norm(up_raw);
-        let dlift = if up_mag > 1.0e-12 {
-            let dup_raw = [
-                dstream[2] * stream[0] + stream[2] * dstream[0],
-                dstream[2] * stream[1] + stream[2] * dstream[1],
-                2.0 * stream[2] * dstream[2],
+            let up_raw = [
+                stream[2] * stream[0],
+                stream[2] * stream[1],
+                stream[2] * stream[2] - 1.0,
             ];
-            let inv_um = 1.0 / up_mag;
-            let up_hat = scale(up_raw, inv_um);
-            let dup_hat = scale(sub(dup_raw, scale(up_hat, dot(up_hat, dup_raw))), inv_um);
-            dot(df_body, up_hat) + dot(summary.f_body, dup_hat)
-        } else {
-            -df_body[2]
-        };
+            let up_mag = norm(up_raw);
+            let dlift = if up_mag > 1.0e-12 {
+                let dup_raw = [
+                    dstream[2] * stream[0] + stream[2] * dstream[0],
+                    dstream[2] * stream[1] + stream[2] * dstream[1],
+                    2.0 * stream[2] * dstream[2],
+                ];
+                let inv_um = 1.0 / up_mag;
+                let up_hat = scale(up_raw, inv_um);
+                let dup_hat = scale(sub(dup_raw, scale(up_hat, dot(up_hat, dup_raw))), inv_um);
+                dot(df_body, up_hat) + dot(summary.f_body, dup_hat)
+            } else {
+                -df_body[2]
+            };
 
-        let vx = summary.v_rel_b[0];
-        let vy = summary.v_rel_b[1];
-        let vz = summary.v_rel_b[2];
-        let v_xz2 = vx * vx + vz * vz;
-        let v_xz = det::sqrt(v_xz2);
-        let dalpha = (vx * dv_rel_b[2] - vz * dv_rel_b[0]) / v_xz2;
-        let dv_xz = (vx * dv_rel_b[0] + vz * dv_rel_b[2]) / v_xz;
-        let dbeta = (v_xz * dv_rel_b[1] - vy * dv_xz) / (v_xz2 + vy * vy);
+            let vx = summary.v_rel_b[0];
+            let vy = summary.v_rel_b[1];
+            let vz = summary.v_rel_b[2];
+            let v_xz2 = vx * vx + vz * vz;
+            // Pure lateral crosswind (`vx == 0, vz == 0`) sits at the spherical-coordinate
+            // polar singularity `beta = +-pi/2`; zero the angle tangents to avoid `0/0` NaN.
+            let (dalpha, dbeta) = if v_xz2 > 0.0 && (1.0 / v_xz2).is_finite() {
+                let v_xz = det::sqrt(v_xz2);
+                let da = (vx * dv_rel_b[2] - vz * dv_rel_b[0]) / v_xz2;
+                let dv_xz = (vx * dv_rel_b[0] + vz * dv_rel_b[2]) / v_xz;
+                let db = (v_xz * dv_rel_b[1] - vy * dv_xz) / (v_xz2 + vy * vy);
+                (da, db)
+            } else {
+                (0.0, 0.0)
+            };
+            (dlift, ddrag, dalpha, dbeta)
+        } else {
+            let stream = self.wake_dir_body;
+            let ddrag = -dot(df_body, stream);
+            let up_raw = [
+                stream[2] * stream[0],
+                stream[2] * stream[1],
+                stream[2] * stream[2] - 1.0,
+            ];
+            let up_mag = norm(up_raw);
+            let dlift = if up_mag > 1.0e-12 {
+                dot(df_body, scale(up_raw, 1.0 / up_mag))
+            } else {
+                -df_body[2]
+            };
+            (dlift, ddrag, 0.0, 0.0)
+        };
 
         d_outputs[0..3].copy_from_slice(&df_world);
         d_outputs[3..6].copy_from_slice(&dtau_body);
@@ -2896,56 +3128,73 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             }
         }
 
-        // Adjoint of alpha, beta.
-        let vx = summary.v_rel_b[0];
-        let vy = summary.v_rel_b[1];
-        let vz = summary.v_rel_b[2];
-        let v_xz2 = vx * vx + vz * vz;
-        let v_xz = det::sqrt(v_xz2);
-        let v2 = v_xz2 + vy * vy;
-        bar_v_rel_b[0] += bar_alpha * (-vz / v_xz2);
-        bar_v_rel_b[2] += bar_alpha * (vx / v_xz2);
-        bar_v_rel_b[1] += bar_beta * (v_xz / v2);
-        let bar_v_xz = bar_beta * (-vy / v2);
-        bar_v_rel_b[0] += bar_v_xz * (vx / v_xz);
-        bar_v_rel_b[2] += bar_v_xz * (vz / v_xz);
+        // Adjoint of alpha, beta, lift, and drag wrt (f_body, stream -> v_rel_b).
+        if summary.v_rel_mag > 0.0 {
+            let vx = summary.v_rel_b[0];
+            let vy = summary.v_rel_b[1];
+            let vz = summary.v_rel_b[2];
+            let v_xz2 = vx * vx + vz * vz;
+            if v_xz2 > 0.0 && (1.0 / v_xz2).is_finite() {
+                let v_xz = det::sqrt(v_xz2);
+                let v2 = v_xz2 + vy * vy;
+                bar_v_rel_b[0] += bar_alpha * (-vz / v_xz2);
+                bar_v_rel_b[2] += bar_alpha * (vx / v_xz2);
+                bar_v_rel_b[1] += bar_beta * (v_xz / v2);
+                let bar_v_xz = bar_beta * (-vy / v2);
+                bar_v_rel_b[0] += bar_v_xz * (vx / v_xz);
+                bar_v_rel_b[2] += bar_v_xz * (vz / v_xz);
+            }
 
-        // Adjoint of lift and drag wrt (f_body, stream -> v_rel_b).
-        let inv_v = 1.0 / summary.v_rel_mag;
-        let stream = scale(summary.v_rel_b, inv_v);
-        bar_f_body = add(bar_f_body, scale(stream, -bar_drag));
-        let mut bar_stream = scale(summary.f_body, -bar_drag);
+            let inv_v = 1.0 / summary.v_rel_mag;
+            let stream = scale(summary.v_rel_b, inv_v);
+            bar_f_body = add(bar_f_body, scale(stream, -bar_drag));
+            let mut bar_stream = scale(summary.f_body, -bar_drag);
 
-        let up_raw = [
-            stream[2] * stream[0],
-            stream[2] * stream[1],
-            stream[2] * stream[2] - 1.0,
-        ];
-        let up_mag = norm(up_raw);
-        if up_mag > 1.0e-12 {
-            let inv_um = 1.0 / up_mag;
-            let up_hat = scale(up_raw, inv_um);
-            bar_f_body = add(bar_f_body, scale(up_hat, bar_lift));
-            let bar_up_hat = scale(summary.f_body, bar_lift);
-            let bar_up_raw = scale(
-                sub(bar_up_hat, scale(up_hat, dot(up_hat, bar_up_hat))),
-                inv_um,
+            let up_raw = [
+                stream[2] * stream[0],
+                stream[2] * stream[1],
+                stream[2] * stream[2] - 1.0,
+            ];
+            let up_mag = norm(up_raw);
+            if up_mag > 1.0e-12 {
+                let inv_um = 1.0 / up_mag;
+                let up_hat = scale(up_raw, inv_um);
+                bar_f_body = add(bar_f_body, scale(up_hat, bar_lift));
+                let bar_up_hat = scale(summary.f_body, bar_lift);
+                let bar_up_raw = scale(
+                    sub(bar_up_hat, scale(up_hat, dot(up_hat, bar_up_hat))),
+                    inv_um,
+                );
+                bar_stream[0] += bar_up_raw[0] * stream[2];
+                bar_stream[1] += bar_up_raw[1] * stream[2];
+                bar_stream[2] += bar_up_raw[0] * stream[0]
+                    + bar_up_raw[1] * stream[1]
+                    + 2.0 * bar_up_raw[2] * stream[2];
+            } else {
+                bar_f_body[2] -= bar_lift;
+            }
+            bar_v_rel_b = add(
+                bar_v_rel_b,
+                scale(
+                    sub(bar_stream, scale(stream, dot(stream, bar_stream))),
+                    inv_v,
+                ),
             );
-            bar_stream[0] += bar_up_raw[0] * stream[2];
-            bar_stream[1] += bar_up_raw[1] * stream[2];
-            bar_stream[2] += bar_up_raw[0] * stream[0]
-                + bar_up_raw[1] * stream[1]
-                + 2.0 * bar_up_raw[2] * stream[2];
         } else {
-            bar_f_body[2] -= bar_lift;
+            let stream = self.wake_dir_body;
+            bar_f_body = add(bar_f_body, scale(stream, -bar_drag));
+            let up_raw = [
+                stream[2] * stream[0],
+                stream[2] * stream[1],
+                stream[2] * stream[2] - 1.0,
+            ];
+            let up_mag = norm(up_raw);
+            if up_mag > 1.0e-12 {
+                bar_f_body = add(bar_f_body, scale(scale(up_raw, 1.0 / up_mag), bar_lift));
+            } else {
+                bar_f_body[2] -= bar_lift;
+            }
         }
-        bar_v_rel_b = add(
-            bar_v_rel_b,
-            scale(
-                sub(bar_stream, scale(stream, dot(stream, bar_stream))),
-                inv_v,
-            ),
-        );
 
         let wg_ws = ws
             .world_ground
@@ -2986,36 +3235,58 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
 
         for s in 0..n_s {
             let sg = &self.strips[s];
-            let samp = ws.samples[s];
-            let bar_f_prof = add(
-                add(bar_f_body, bar_f_strip[s]),
-                cross(bar_tau_body, sg.arm_m),
-            );
-            let c_area = -0.5 * self.rho_kg_m3 * sg.area_m2;
-            let f_dot_v = dot(bar_f_prof, ws.v_loc_s[s]);
-            let bar_cd = f_dot_v * c_area * ws.speed_s[s];
-            let bar_speed = f_dot_v * c_area * samp.cd;
-            bar_v_loc_s[s] = add(
-                bar_v_loc_s[s],
-                add(
-                    scale(bar_f_prof, c_area * samp.cd * ws.speed_s[s]),
-                    scale(ws.v_loc_s[s], bar_speed / ws.speed_s[s]),
-                ),
-            );
+            match ws.strip_regime[s] {
+                StripRegime::Quiescent => {}
+                StripRegime::SeparatedFlatPlate => {
+                    let bar_f_sep = add(
+                        add(bar_f_body, bar_f_strip[s]),
+                        cross(bar_tau_body, sg.arm_m),
+                    );
+                    let b_vloc = separated_flat_plate_vjp(
+                        self.rho_kg_m3,
+                        self.mu_pa_s,
+                        sg,
+                        ws.v_loc_s[s],
+                        ws.u_c[s],
+                        ws.u_n[s],
+                        ws.v_eff[s],
+                        bar_f_sep,
+                    );
+                    bar_v_loc_s[s] = add(bar_v_loc_s[s], b_vloc);
+                }
+                StripRegime::Lifting => {
+                    let samp = ws.samples[s];
+                    let bar_f_prof = add(
+                        add(bar_f_body, bar_f_strip[s]),
+                        cross(bar_tau_body, sg.arm_m),
+                    );
+                    let c_area = -0.5 * self.rho_kg_m3 * sg.area_m2;
+                    let f_dot_v = dot(bar_f_prof, ws.v_loc_s[s]);
+                    let bar_cd = f_dot_v * c_area * ws.speed_s[s];
+                    let bar_speed = f_dot_v * c_area * samp.cd;
+                    bar_v_loc_s[s] = add(
+                        bar_v_loc_s[s],
+                        add(
+                            scale(bar_f_prof, c_area * samp.cd * ws.speed_s[s]),
+                            scale(ws.v_loc_s[s], bar_speed / ws.speed_s[s]),
+                        ),
+                    );
 
-            let bar_m_mag = dot(bar_tau_body, sg.span_dir);
-            let m_scale = 0.5 * self.rho_kg_m3 * sg.area_m2 * sg.chord_m;
-            let ve = ws.v_eff[s];
-            let bar_cm = bar_m_mag * m_scale * ve * ve;
-            bar_v_eff[s] += bar_m_mag * m_scale * 2.0 * ve * samp.cm;
+                    let bar_m_mag = dot(bar_tau_body, sg.span_dir);
+                    let m_scale = 0.5 * self.rho_kg_m3 * sg.area_m2 * sg.chord_m;
+                    let ve = ws.v_eff[s];
+                    let bar_cm = bar_m_mag * m_scale * ve * ve;
+                    bar_v_eff[s] += bar_m_mag * m_scale * 2.0 * ve * samp.cm;
 
-            let bar_ae = bar_cd * samp.dcd_dalpha + bar_cm * samp.dcm_dalpha;
-            bar_re[s] += bar_cd * samp.dcd_dre + bar_cm * samp.dcm_dre;
-            bar_a_eff_fixed[s] += bar_ae;
-            let bar_w = bar_ae / ve;
-            let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
-            for k in 0..n_s {
-                bar_gamma_s[k] += bar_w * w_row[k];
+                    let bar_ae = bar_cd * samp.dcd_dalpha + bar_cm * samp.dcm_dalpha;
+                    bar_re[s] += bar_cd * samp.dcd_dre + bar_cm * samp.dcm_dre;
+                    bar_a_eff_fixed[s] += bar_ae;
+                    let bar_w = bar_ae / ve;
+                    let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
+                    for k in 0..n_s {
+                        bar_gamma_s[k] += bar_w * w_row[k];
+                    }
+                }
             }
         }
 
@@ -3076,31 +3347,39 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         let inv_mu = 1.0 / self.mu_pa_s;
         for s in 0..n_s {
             let sg = &self.strips[s];
-            let samp = ws.samples[s];
-            let ve = ws.v_eff[s];
-            let ve2 = ve * ve;
-            let bar_r_fixed = -lambda[s];
-            let half_c = 0.5 * sg.chord_m;
-            let b_ae = bar_a_eff_fixed[s] + bar_r_fixed * half_c * ve * samp.dcl_dalpha;
-            if !bar_dw_s.is_empty() {
-                bar_dw_s[s] = b_ae / ve;
-            }
-            let b_re = bar_re[s] + bar_r_fixed * half_c * ve * samp.dcl_dre;
-            let b_ve = bar_v_eff[s]
-                + bar_r_fixed * half_c * samp.cl
-                + b_re * (self.rho_kg_m3 * sg.chord_m * inv_mu)
-                + b_ae * (-ws.w_s[s] / ve2);
+            let b_vloc = if ws.strip_regime[s] == StripRegime::Lifting {
+                let samp = ws.samples[s];
+                let ve = ws.v_eff[s];
+                let ve2 = ve * ve;
+                let bar_r_fixed = -lambda[s];
+                let half_c = 0.5 * sg.chord_m;
+                let b_ae = bar_a_eff_fixed[s] + bar_r_fixed * half_c * ve * samp.dcl_dalpha;
+                if !bar_dw_s.is_empty() {
+                    bar_dw_s[s] = b_ae / ve;
+                }
+                let b_re = bar_re[s] + bar_r_fixed * half_c * ve * samp.dcl_dre;
+                let b_ve = bar_v_eff[s]
+                    + bar_r_fixed * half_c * samp.cl
+                    + b_re * (self.rho_kg_m3 * sg.chord_m * inv_mu)
+                    + b_ae * (-ws.w_s[s] / ve2);
 
-            for &(c_idx, gain) in &self.ctrl_entries[self.ctrl_offsets[s]..self.ctrl_offsets[s + 1]]
-            {
-                bar_inputs[self.control_input_offset + c_idx] += b_ae * gain;
-            }
-            let b_uc = b_ve * (ws.u_c[s] / ve) + b_ae * (-ws.u_n[s] / ve2);
-            let b_un = b_ve * (ws.u_n[s] / ve) + b_ae * (ws.u_c[s] / ve2);
-            let b_vloc = add(
-                bar_v_loc_s[s],
-                add(scale(sg.chord_dir, b_uc), scale(sg.up_dir, b_un)),
-            );
+                for &(c_idx, gain) in
+                    &self.ctrl_entries[self.ctrl_offsets[s]..self.ctrl_offsets[s + 1]]
+                {
+                    bar_inputs[self.control_input_offset + c_idx] += b_ae * gain;
+                }
+                let b_uc = b_ve * (ws.u_c[s] / ve) + b_ae * (-ws.u_n[s] / ve2);
+                let b_un = b_ve * (ws.u_n[s] / ve) + b_ae * (ws.u_c[s] / ve2);
+                add(
+                    bar_v_loc_s[s],
+                    add(scale(sg.chord_dir, b_uc), scale(sg.up_dir, b_un)),
+                )
+            } else {
+                if !bar_dw_s.is_empty() {
+                    bar_dw_s[s] = 0.0;
+                }
+                bar_v_loc_s[s]
+            };
             bar_v_rel_b = add(bar_v_rel_b, b_vloc);
             bar_omega_b = add(bar_omega_b, cross(sg.arm_m, b_vloc));
             if self.enable_incident_port {
@@ -3196,6 +3475,148 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         }
         Ok(())
     }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-parameter separated flat-plate closure (Rayleigh-Kirchhoff + Blasius)
+// ---------------------------------------------------------------------------
+
+/// Statement-split sum of Rayleigh (1876) / Kirchhoff (1869) normal separated
+/// flat-plate pressure drag and Blasius (1908) double-sided laminar tangential
+/// skin friction. Strictly passive (`-dot(F, v_loc) >= 0`) and globally `C^1`.
+fn separated_flat_plate_force(
+    rho: f64,
+    mu: f64,
+    sg: &StripGeom,
+    v_loc: [f64; 3],
+    u_n: f64,
+    v_eff: f64,
+) -> [f64; 3] {
+    let f_n = if v_eff > 0.0 {
+        let pi = core::f64::consts::PI;
+        let t4 = 4.0 * v_eff;
+        let tp = pi * u_n.abs();
+        let denom = t4 + tp;
+        let ratio = v_eff / denom;
+        let k_n = (pi * rho) * sg.area_m2;
+        let ru = ratio * u_n;
+        let v_ru = v_eff * ru;
+        -(k_n * v_ru)
+    } else {
+        0.0
+    };
+    let v_t = sub(v_loc, scale(sg.up_dir, u_n));
+    let vt = norm(v_t);
+    let f_t = if vt > 0.0 {
+        let k_t = (BLASIUS_FOUR_FPP0 * sg.area_m2) * det::sqrt((rho * mu) / sg.chord_m);
+        let coeff = -(k_t * det::sqrt(vt));
+        scale(v_t, coeff)
+    } else {
+        [0.0; 3]
+    };
+    add(scale(sg.up_dir, f_n), f_t)
+}
+
+/// Cancellation-free exact partials `(df_n/du_c, df_n/du_n)` of the
+/// Rayleigh–Kirchhoff normal force (`f_n = -pi * rho * A * v_eff^2 * u_n / (4*v_eff + pi*|u_n|)`).
+fn rayleigh_kirchhoff_partials(
+    rho: f64,
+    area_m2: f64,
+    u_c: f64,
+    u_n: f64,
+    v_eff: f64,
+) -> (f64, f64) {
+    let inv_ve = 1.0 / v_eff;
+    if !(v_eff > 0.0 && inv_ve.is_finite()) {
+        return (0.0, 0.0);
+    }
+    let pi = core::f64::consts::PI;
+    let r_c = u_c * inv_ve;
+    let r_n = u_n * inv_ve;
+    let r_abs_n = u_n.abs() * inv_ve;
+    let pi_ran = pi * r_abs_n;
+    let d_hat = 4.0 + pi_ran;
+    let inv_d = 1.0 / d_hat;
+    let inv_d2 = inv_d * inv_d;
+    let k_n = (pi * rho) * area_m2;
+    let k_v = -(k_n * v_eff) * inv_d2;
+    let two_pi_ran = 2.0 * pi_ran;
+    let num_c = 4.0 + two_pi_ran;
+    let rn_rc = r_n * r_c;
+    let dfn_duc = (k_v * rn_rc) * num_c;
+    let rn2 = r_n * r_n;
+    let t_rn2 = num_c * rn2;
+    let num_n = 4.0 + t_rn2;
+    let dfn_dun = k_v * num_n;
+    (dfn_duc, dfn_dun)
+}
+
+/// Exact directional derivative of `g(w) = -k_t * ||w||^(1/2) * w` at `w = v_t`
+/// (symmetric in `dw`).
+fn blasius_dg_apply(
+    rho: f64,
+    mu: f64,
+    sg: &StripGeom,
+    v_loc: [f64; 3],
+    u_n: f64,
+    dw: [f64; 3],
+) -> [f64; 3] {
+    let v_t = sub(v_loc, scale(sg.up_dir, u_n));
+    let vt = norm(v_t);
+    let inv_vt = 1.0 / vt;
+    if !(vt > 0.0 && inv_vt.is_finite()) {
+        return [0.0; 3];
+    }
+    let t_hat = scale(v_t, inv_vt);
+    let k_t = (BLASIUS_FOUR_FPP0 * sg.area_m2) * det::sqrt((rho * mu) / sg.chord_m);
+    let coeff = -(k_t * det::sqrt(vt));
+    let t_dot = dot(t_hat, dw);
+    scale(add(dw, scale(t_hat, 0.5 * t_dot)), coeff)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn separated_flat_plate_jvp(
+    rho: f64,
+    mu: f64,
+    sg: &StripGeom,
+    v_loc: [f64; 3],
+    u_c: f64,
+    u_n: f64,
+    v_eff: f64,
+    dv_loc: [f64; 3],
+) -> [f64; 3] {
+    let du_c = dot(dv_loc, sg.chord_dir);
+    let du_n = dot(dv_loc, sg.up_dir);
+    let (dfn_duc, dfn_dun) = rayleigh_kirchhoff_partials(rho, sg.area_m2, u_c, u_n, v_eff);
+    let p_c = dfn_duc * du_c;
+    let p_n = dfn_dun * du_n;
+    let df_n = p_c + p_n;
+    let dv_t = sub(dv_loc, scale(sg.up_dir, du_n));
+    let df_t = blasius_dg_apply(rho, mu, sg, v_loc, u_n, dv_t);
+    add(scale(sg.up_dir, df_n), df_t)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn separated_flat_plate_vjp(
+    rho: f64,
+    mu: f64,
+    sg: &StripGeom,
+    v_loc: [f64; 3],
+    u_c: f64,
+    u_n: f64,
+    v_eff: f64,
+    bar_f: [f64; 3],
+) -> [f64; 3] {
+    let bar_fn = dot(bar_f, sg.up_dir);
+    let (dfn_duc, dfn_dun) = rayleigh_kirchhoff_partials(rho, sg.area_m2, u_c, u_n, v_eff);
+    let bar_uc = bar_fn * dfn_duc;
+    let bar_un = bar_fn * dfn_dun;
+    let bar_vt = blasius_dg_apply(rho, mu, sg, v_loc, u_n, bar_f);
+    let bar_v_from_t = sub(bar_vt, scale(sg.up_dir, dot(bar_vt, sg.up_dir)));
+    add(
+        bar_v_from_t,
+        add(scale(sg.chord_dir, bar_uc), scale(sg.up_dir, bar_un)),
+    )
 }
 
 // ---------------------------------------------------------------------------

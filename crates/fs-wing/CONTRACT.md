@@ -528,9 +528,38 @@ allocations. Stored energy is `0.0`; positive mechanical dissipation exits on
 exact discrete transpose `vjp`) solves the exact implicit-function-theorem
 linearization of the nonlinear strip circulation root through the half-step
 Cayley rotation, local kinematics, Reynolds-dependent section polar, and
-Kutta–Joukowski + profile loads. Non-claims: fixed body-frame straight trailing
-wake (no free-wake rollup or unsteady Wagner/Theodorsen lag), and no reversed
-chordwise flow (`u_c <= 0` refuses).
+Kutta–Joukowski + profile loads. Under pure lateral crosswind (`v_rel_b.x == 0`,
+`v_rel_b.z == 0`, polar singularity `beta = ±pi/2`), angle tangents/adjoints
+`(dalpha, dbeta)` are zeroed symmetrically in `jvp`/`vjp` to avoid `0/0` `NaN`.
+Non-claims: fixed body-frame straight trailing wake (no free-wake rollup or
+unsteady Wagner/Theodorsen lag), and under default `LowSpeedClosure::Refuse`
+zero airspeed (`||v_rel|| == 0`), reversed chordwise flow (`u_c <= 0`), and
+sub-domain Reynolds numbers (`Re < re_min`) refuse.
+
+### Low-speed / calm-wind separated flat-plate closure (`3gc12.11.20.10`)
+
+Opting in with `LiftingSurfaceConfig::low_speed_closure = LowSpeedClosure::SeparatedFlatPlate`
+admits zero global relative airspeed (`||v_rel|| == 0`, projecting diagnostic
+`loads` onto `wake_dir_body` with `alpha_rad = beta_rad = 0`) and classifies each
+strip without heap allocation:
+- `||v_loc|| == 0`: quiescent (`Gamma_s = 0`, `F_s = 0`, `M_{c/4} = 0`).
+- `||v_loc|| > 0` and (`u_c <= 0` or chordwise `Re_c = rho * u_c * c / mu < section.re_min(s)`): zero circulation
+  (`Gamma_s = 0`, `M_{c/4} = 0`) with the strictly passive, globally `C^1`,
+  zero-parameter sum of Rayleigh (1876) / Kirchhoff (1869) normal separated
+  flat-plate pressure drag (`C_N(alpha) = 2 pi sin(alpha) / (4 + pi |sin(alpha)|)`)
+  and Blasius (1908) double-sided laminar tangential skin friction
+  (`C_{D,f} = 8 f''(0) / sqrt(Re_c)`, `f''(0) = 0.33205733621519630`, applied
+  isotropically in the strip tangent plane with chord length `c`).
+- `u_c > 0` and `Re_c >= re_min` (guaranteeing `Re(v_eff) >= re_min`): full coupled lifting-line Newton solve
+  (bit-identical to `LowSpeedClosure::Refuse` whenever all strips are lifting
+  and `||v_rel|| > 0`; `Re > re_max` and forward `|alpha| > max_abs_alpha` still
+  refuse). Exact `jvp` and discrete transpose `vjp` differentiate all three
+  regimes with zero warm allocations. `identity_words` is unchanged for default
+  `LowSpeedClosure::Refuse` and appends tag `0x4C53_4650_0001` for
+  `LowSpeedClosure::SeparatedFlatPlate`. Non-claim: omits 2-D Oseen logarithmic
+  creeping-flow drag enhancement below `Re_c ~ 1` (`< ~7 um/s` at 2 m chord in
+  sea-level air) rather than introducing a fitted crossover threshold, and uses
+  strip chord `c` for oblique/spanwise tangential skin friction.
 
 Incident effort and incident work are included in the exact JVP and discrete
 adjoint. Per-strip force buffers and thread-local derivative workspaces are
