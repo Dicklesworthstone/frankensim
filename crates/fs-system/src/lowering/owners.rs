@@ -52,6 +52,7 @@ pub mod mbd;
 #[cfg(feature = "nuclear-slices")]
 pub mod nuclear;
 pub mod ohmic;
+pub mod piezo;
 #[cfg(feature = "plate-slices")]
 pub mod plate;
 pub mod porous;
@@ -117,6 +118,7 @@ pub fn try_register_owners(
         "fs_thermal::component::ThermalTimeline",
         "fs_gas::component::GasCavity",
         "fs_material::conductor::component::OhmicResistor",
+        "fs_material::piezoelectric::component::PiezoTransducer",
         "fs_material::visco::slab_ted::component::ZenerThermoelasticBeam",
         "fs_em::conduction::eddy_brake_component::EddyCurrentBrake",
         "fs_porous::component::PorousBody1d",
@@ -185,6 +187,7 @@ pub fn try_register_owners(
     fsi::register(registry)?;
     gas::register(registry)?;
     ohmic::register(registry)?;
+    piezo::register(registry)?;
     eddy_brake::register(registry)?;
     journal::register(registry)?;
     porous::register(registry)?;

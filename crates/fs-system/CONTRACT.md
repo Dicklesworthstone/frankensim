@@ -799,7 +799,20 @@ and `third_body` films are refused), querying required `clamp_torque` [N·m]
 the `clamp_torque` signal input with the queried capacity as its unconnected
 fallback via `LoweringGraph::bind_constant_boundary_if_unconnected`, and routing
 slip heat via `route_dissipated_heat`; without `mbd-slices`, lowering refuses
-explicitly. The built-in `viscous-damper`,
+explicitly. Under feature `slices`, `owners::piezo` lowers
+`part:(solid, {mechanics, electromagnetics}, lumped)` uniform `Cylinder` or
+`Box` primitives from one admitted material card (`density`,
+`piezoelectric_compliance_33_at_constant_field`,
+`piezoelectric_strain_charge_33`,
+`piezoelectric_permittivity_33_at_constant_stress`) through
+`LongitudinalPiezoelectric::resolve` (enforcing `k_33^2 < 1` and binding card
+provenance identity) onto
+`fs_material::piezoelectric::component::PiezoTransducer` coupled via
+`common_flow(mass.p, piezo.mechanical, 1.0)` (`x_piezo = -x_mass`, electrically
+neutral initial electrode charge `Q(0) = 0`) to `fs_system::elements::Mass`,
+refusing off-axis translational or angular initial kinematics, exposing
+`"mechanics"`, `"electrical"`, and `"current"`, and applying an unconnected
+`0 A` open-circuit fallback via `bind_zero_boundary_if_unconnected`. The built-in `viscous-damper`,
 `kelvin-voigt`, and `owners::mbd` bushing (`viscous-bushing`/`relaxation-bushing`)
 interfaces refuse a declared `third_body` film by name (use `shear-film` for a
 third-body fluid); `viscous-damper`, `kelvin-voigt`, and `elastic-glue` validate

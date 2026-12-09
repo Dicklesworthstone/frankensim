@@ -64,6 +64,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | `part:(shell, {mechanics}, modal)` | `shell` | `mechanics` | `modal` | `fs_nlmodal::component::ModalStructure` |
 | `part:(solid, {mechanics, thermal}, modal)` | `solid` | `mechanics, thermal` | `modal` | `fs_material::visco::slab_ted::component::ZenerThermoelasticBeam`, `fs_system::elements::Mass`, `fs_system::elements::HeatCapacity` |
 | `part:(solid, {mechanics, thermal, electromagnetics}, lumped)` | `solid` | `mechanics, thermal, electromagnetics` | `lumped` | `fs_em::conduction::eddy_brake_component::EddyCurrentBrake`, `fs_system::elements::Mass`, `fs_system::elements::HeatCapacity` |
+| `part:(solid, {mechanics, electromagnetics}, lumped)` | `solid` | `mechanics, electromagnetics` | `lumped` | `fs_material::piezoelectric::component::PiezoTransducer`, `fs_system::elements::Mass` |
 | `part:(solid, {thermal}, lumped)` | `solid` | `thermal` | `lumped` | `fs_system::elements::HeatCapacity` |
 | `part:(solid, {thermal}, one_d_field)` | `solid` | `thermal` | `one_d_field` | `fs_system::elements::Conductance` |
 | `part:(solid, {thermal, fluid}, one_d_field)` | `solid` | `thermal, fluid` | `one_d_field` | `fs_porous::component::PorousBody1d` |

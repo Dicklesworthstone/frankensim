@@ -5952,3 +5952,295 @@ fn dry_clutch_interface_lowers_conserves_momentum_routes_heat_and_refuses_bad_in
         assert!(registry.lower(&bad.0, &bad.1).is_err());
     }
 }
+
+#[cfg(feature = "slices")]
+#[test]
+fn piezo_solid_part_lowers_matches_ieee176_and_refuses_bad_inputs() {
+    use fs_material::piezoelectric::component::PiezoState;
+    use fs_material::piezoelectric::{
+        COMPLIANCE_33_E_PROPERTY, COMPLIANCE_DIMS, PERMITTIVITY_33_T_PROPERTY,
+        STRAIN_CHARGE_33_PROPERTY, STRAIN_CHARGE_DIMS,
+    };
+    use fs_system::lowering::owners::try_register_owner_defaults;
+
+    let perm_dims = Dims([-3, -1, 4, 0, 2, 0]);
+    let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
+    let current_dims = Dims([0, 0, 0, 0, 1, 0]);
+    let (rho, s_e, d33, eps_t) = (7500.0_f64, 2.0e-11_f64, 4.0e-10_f64, 1.6e-8_f64);
+    let q = QtyAny::new;
+
+    let make_card = |include_d33: bool, eps_val: f64| -> MaterialCard {
+        let mut claims = ClaimSet::new();
+        claims
+            .insert_claim(scalar_claim("density", rho, DENSITY, "piezo-rho"))
+            .unwrap();
+        claims
+            .insert_claim(scalar_claim(
+                COMPLIANCE_33_E_PROPERTY,
+                s_e,
+                COMPLIANCE_DIMS,
+                "piezo-s33e",
+            ))
+            .unwrap();
+        if include_d33 {
+            claims
+                .insert_claim(scalar_claim(
+                    STRAIN_CHARGE_33_PROPERTY,
+                    d33,
+                    STRAIN_CHARGE_DIMS,
+                    "piezo-d33",
+                ))
+                .unwrap();
+        }
+        claims
+            .insert_claim(scalar_claim(
+                PERMITTIVITY_33_T_PROPERTY,
+                eps_val,
+                perm_dims,
+                "piezo-eps33t",
+            ))
+            .unwrap();
+        MaterialCard::assemble(
+            MaterialStateId {
+                chemistry: "PZT-synthetic".to_owned(),
+                phase: "poled-ceramic".to_owned(),
+                process: "sintered".to_owned(),
+                revision: 0,
+            },
+            claims,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+
+    let build_draft = |shape: PrimitiveShape,
+                       card: MaterialCard,
+                       dup_mat: bool,
+                       pos: [f64; 3],
+                       vel: [f64; 3],
+                       omega: [f64; 3],
+                       current_ports: &[(&str, f64)]| {
+        let mut cards = CardStore::new();
+        let mat = cards.insert_material(card);
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("piezo_asm"))
+            .unwrap();
+        let bar = catalog
+            .declare(EntityDeclaration::part(root, "bar"))
+            .unwrap();
+        let materials = if dup_mat {
+            vec![mat_ref(mat), mat_ref(mat)]
+        } else {
+            vec![mat_ref(mat)]
+        };
+        let sources = current_ports
+            .iter()
+            .enumerate()
+            .map(|(idx, (port, amps))| SourceDecl {
+                name: format!("drive_{idx}"),
+                target: SourceTarget::Port {
+                    entity: bar,
+                    port: (*port).to_owned(),
+                },
+                history: TimeHistory::Constant(q(*amps, current_dims)),
+            })
+            .collect();
+        let input = DraftAssemblyInput {
+            name: "piezo_asm".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(1.2e-5, 1.0e-7),
+            parts: vec![DraftPartDecl {
+                name: "bar".to_owned(),
+                entity: bar,
+                kind: DraftPartKind::Solid,
+                geometry: DraftGeometrySource::Primitive(shape),
+                materials,
+                physics: BTreeSet::from([PhysicsDomain::Mechanics, PhysicsDomain::Electromagnetics]),
+                fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                uncertainty: Vec::new(),
+                initial: Some(DraftInitialState {
+                    position: pos.map(|v| q(v, LENGTH)),
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    linear_velocity: vel.map(|v| q(v, vel_dims)),
+                    angular_velocity: omega.map(|v| q(v, FREQUENCY)),
+                    temperature: None,
+                    fission_power: None,
+                }),
+                nuclear_data: None,
+                gravcomp: None,
+            }],
+            joints: Vec::new(),
+            gear_meshes: Vec::new(),
+            interfaces: Vec::new(),
+            sources,
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        };
+        (
+            DraftAssembly::admit(input, &base_scenario("piezo_asm")).unwrap(),
+            cards,
+        )
+    };
+
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut registry).expect("owner defaults must include piezo");
+    let slot_components = registry
+        .declared_components()
+        .get("part:(solid, {mechanics, electromagnetics}, lumped)")
+        .expect("piezo part slot must be registered");
+    assert_eq!(
+        slot_components,
+        &vec![
+            "fs_material::piezoelectric::component::PiezoTransducer".to_owned(),
+            "fs_system::elements::Mass".to_owned(),
+        ]
+    );
+
+    let (lx, ly, lz) = (0.02, 0.01, 0.01);
+    let area = ly * lz;
+    let mass_kg = rho * lx * area;
+    let eps_axial = eps_t - d33 * d33 / s_e;
+    let k_e = area / (s_e * lx);
+    let c_s = eps_axial * area / lx;
+    let alpha = (d33 / s_e) * (area / lx);
+    let h = alpha / c_s;
+    let k_d = k_e + alpha * alpha / c_s;
+    let omega_p = (k_d / mass_kg).sqrt();
+    let omega_s = (k_e / mass_kg).sqrt();
+    let dt = 1.0e-7;
+    let steps = 120usize;
+    let theta = 2.0 * (0.5 * omega_p * dt).atan();
+    let box_shape = PrimitiveShape::Box {
+        lx: q(lx, LENGTH),
+        ly: q(ly, LENGTH),
+        lz: q(lz, LENGTH),
+    };
+    let gate = CancelGate::new_clock_free();
+
+    // 1. Velocity-excited open-circuit bar (default 0 A fallback) hits exact
+    //    IEEE Std 176 stiffened anti-resonance omega_p and direct voltage V = h * x_mass.
+    let v0 = 0.02;
+    let (draft_v, cards_v) = build_draft(
+        box_shape.clone(),
+        make_card(true, eps_t),
+        false,
+        [0.0; 3],
+        [v0, 0.0, 0.0],
+        [0.0; 3],
+        &[],
+    );
+    let mut lowered_v = registry.lower(&draft_v, &cards_v).expect("lower piezo box");
+    assert_eq!(lowered_v.receipt.total_property_receipts(), 4);
+    let m_id = lowered_v.node_map["bar.mass"];
+    let p_id = lowered_v.node_map["bar.piezo"];
+    for _ in 0..steps {
+        with_cx(&gate, |cx| lowered_v.system.step(dt, cx)).unwrap();
+    }
+    let x_end = lowered_v.system.state::<Motion>(m_id).unwrap().position_m;
+    let pz_end = *lowered_v.system.state::<PiezoState>(p_id).unwrap();
+    let amp = v0 / omega_p;
+    let x_expected = amp * (steps as f64 * theta).sin();
+    let x_short = (v0 / omega_s) * (steps as f64 * dt * omega_s).sin();
+    assert!((x_end - x_expected).abs() <= 1.0e-11 * amp);
+    assert!((x_end - x_short).abs() > 0.2 * amp);
+    assert!((pz_end.extension_m + x_end).abs() <= 1.0e-14 * amp);
+    assert!((pz_end.free_charge_c + alpha * pz_end.extension_m).abs() <= 1.0e-15);
+    assert!((pz_end.free_charge_c / c_s - h * x_end).abs() <= 1.0e-11 * (h * amp));
+    assert!(lowered_v.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+    assert_eq!(lowered_v.system.ledger().total_dissipated_j(), 0.0);
+
+    // 2. Cylinder released from rest at nonzero x0 preserves electrically neutral
+    //    Q(0) = 0 and oscillates symmetrically around x = 0 at omega_p (no sign bug).
+    let x0 = 1.0e-6;
+    let cyl_shape = PrimitiveShape::Cylinder {
+        radius: q((area / std::f64::consts::PI).sqrt(), LENGTH),
+        height: q(lx, LENGTH),
+    };
+    let (draft_x, cards_x) = build_draft(
+        cyl_shape,
+        make_card(true, eps_t),
+        false,
+        [x0, 0.0, 0.0],
+        [0.0; 3],
+        [0.0; 3],
+        &[],
+    );
+    let mut lowered_x = registry
+        .lower(&draft_x, &cards_x)
+        .expect("lower piezo cylinder");
+    let mx_id = lowered_x.node_map["bar.mass"];
+    for _ in 0..steps {
+        with_cx(&gate, |cx| lowered_x.system.step(dt, cx)).unwrap();
+    }
+    let xx_end = lowered_x.system.state::<Motion>(mx_id).unwrap().position_m;
+    let xx_expected = x0 * (steps as f64 * theta).cos();
+    assert!((xx_end - xx_expected).abs() <= 1.0e-11 * x0);
+    assert!(lowered_x.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+    // 3. Converse actuation: constant current source overrides the 0 A fallback
+    //    and extends the rod according to m x'' + k_D x = -h I_0 t.
+    let i_drive = 1.0e-3;
+    let (draft_i, cards_i) = build_draft(
+        box_shape.clone(),
+        make_card(true, eps_t),
+        false,
+        [0.0; 3],
+        [0.0; 3],
+        [0.0; 3],
+        &[("current", i_drive)],
+    );
+    let mut lowered_i = registry
+        .lower(&draft_i, &cards_i)
+        .expect("lower current-driven piezo");
+    let mi_id = lowered_i.node_map["bar.mass"];
+    let pi_id = lowered_i.node_map["bar.piezo"];
+    for _ in 0..100 {
+        with_cx(&gate, |cx| lowered_i.system.step(dt, cx)).unwrap();
+    }
+    let t_end = 100.0 * dt;
+    let xi_end = lowered_i.system.state::<Motion>(mi_id).unwrap().position_m;
+    let pzi_end = *lowered_i.system.state::<PiezoState>(pi_id).unwrap();
+    let xi_expected = -(h * i_drive / k_d) * (t_end - (omega_p * t_end).sin() / omega_p);
+    assert!(
+        (xi_end - xi_expected).abs() <= 1.0e-3 * xi_expected.abs(),
+        "xi_end={xi_end:.6e} vs xi_expected={xi_expected:.6e}"
+    );
+    let q_total = pzi_end.free_charge_c + alpha * pzi_end.extension_m;
+    assert!((q_total - i_drive * t_end).abs() <= 1.0e-11 * (i_drive * t_end));
+
+    // 4. Explicit refusals: missing property, unstable k_33^2 = 1, Sphere,
+    //    duplicate material cards, off-axis displacement, angular velocity,
+    //    and duplicate electrical drive across port alias ("electrical" + "current").
+    let unstable_eps = d33 * d33 / s_e;
+    for bad in [
+        build_draft(box_shape.clone(), make_card(false, eps_t), false, [0.0; 3], [0.0; 3], [0.0; 3], &[]),
+        build_draft(box_shape.clone(), make_card(true, unstable_eps), false, [0.0; 3], [0.0; 3], [0.0; 3], &[]),
+        build_draft(
+            PrimitiveShape::Sphere { radius: q(0.01, LENGTH) },
+            make_card(true, eps_t),
+            false,
+            [0.0; 3],
+            [0.0; 3],
+            [0.0; 3],
+            &[],
+        ),
+        build_draft(box_shape.clone(), make_card(true, eps_t), true, [0.0; 3], [0.0; 3], [0.0; 3], &[]),
+        build_draft(box_shape.clone(), make_card(true, eps_t), false, [0.0, 1.0e-6, 0.0], [0.0; 3], [0.0; 3], &[]),
+        build_draft(box_shape.clone(), make_card(true, eps_t), false, [0.0; 3], [0.0; 3], [0.0, 0.0, 1.0], &[]),
+        build_draft(
+            box_shape,
+            make_card(true, eps_t),
+            false,
+            [0.0; 3],
+            [0.0; 3],
+            [0.0; 3],
+            &[("electrical", 1.0e-3), ("current", 1.0e-3)],
+        ),
+    ] {
+        assert!(registry.lower(&bad.0, &bad.1).is_err());
+    }
+}
