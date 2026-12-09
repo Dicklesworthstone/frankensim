@@ -2677,6 +2677,36 @@ fn normalize_free_quat(quat_wxyz: [f64; 4]) -> Result<[f64; 4], BatchError> {
     Ok(s.map(|c| c * inv))
 }
 
+fn rotate_free_omega(unit_quat_wxyz: [f64; 4], omega: [f64; 3]) -> Result<[f64; 3], BatchError> {
+    let [w, x, y, z] = unit_quat_wxyz;
+    let (xx, yy, zz) = (x * x, y * y, z * z);
+    let (xy, xz, yz) = (x * y, x * z, y * z);
+    let (wx, wy, wz) = (w * x, w * y, w * z);
+    let rows = [
+        [1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)],
+        [2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)],
+        [2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)],
+    ];
+    let direct = rows.map(|r| r[0] * omega[0] + r[1] * omega[1] + r[2] * omega[2]);
+    if direct.iter().all(|c| c.is_finite()) {
+        return Ok(direct);
+    }
+    let peak = omega[0].abs().max(omega[1].abs()).max(omega[2].abs());
+    if peak == 0.0 {
+        return Err(BatchError::InvalidModel(
+            "rotated free-joint angular velocity overflowed".to_owned(),
+        ));
+    }
+    let scaled = omega.map(|c| c / peak);
+    let out = rows.map(|r| (r[0] * scaled[0] + r[1] * scaled[1] + r[2] * scaled[2]) * peak);
+    if !out.iter().all(|c| c.is_finite()) {
+        return Err(BatchError::InvalidModel(
+            "rotated free-joint angular velocity overflowed".to_owned(),
+        ));
+    }
+    Ok(out)
+}
+
 /// Convert a 6-DOF free-joint velocity from `fs_mbd::articulated::JointKind::Free`
 /// / MuJoCo `mjJNT_FREE` convention (`[vx_world, vy_world, vz_world, wx_body,
 /// wy_body, wz_body]`, right-multiplied `q_next = q * exp(dt * w_body)`) into
@@ -2689,7 +2719,8 @@ fn normalize_free_quat(quat_wxyz: [f64; 4]) -> Result<[f64; 4], BatchError> {
 ///
 /// # Errors
 /// Returns [`BatchError::InvalidModel`] if `quat_wxyz` or `mbd_qvel` contains
-/// non-finite values or `quat_wxyz` has zero norm.
+/// non-finite values, `quat_wxyz` has zero norm, or rotating the angular
+/// velocity overflows `f64`.
 pub fn free_qvel_from_mbd(
     quat_wxyz: [f64; 4],
     mbd_qvel: [f64; 6],
@@ -2699,14 +2730,8 @@ pub fn free_qvel_from_mbd(
             "free-joint mbd velocity must be finite".to_owned(),
         ));
     }
-    let [w, x, y, z] = normalize_free_quat(quat_wxyz)?;
-    let (xx, yy, zz) = (x * x, y * y, z * z);
-    let (xy, xz, yz) = (x * y, x * z, y * z);
-    let (wx, wy, wz) = (w * x, w * y, w * z);
-    let wb = [mbd_qvel[3], mbd_qvel[4], mbd_qvel[5]];
-    let ww0 = (1.0 - 2.0 * (yy + zz)) * wb[0] + 2.0 * (xy - wz) * wb[1] + 2.0 * (xz + wy) * wb[2];
-    let ww1 = 2.0 * (xy + wz) * wb[0] + (1.0 - 2.0 * (xx + zz)) * wb[1] + 2.0 * (yz - wx) * wb[2];
-    let ww2 = 2.0 * (xz - wy) * wb[0] + 2.0 * (yz + wx) * wb[1] + (1.0 - 2.0 * (xx + yy)) * wb[2];
+    let q = normalize_free_quat(quat_wxyz)?;
+    let [ww0, ww1, ww2] = rotate_free_omega(q, [mbd_qvel[3], mbd_qvel[4], mbd_qvel[5]])?;
     Ok([ww0, ww1, ww2, mbd_qvel[0], mbd_qvel[1], mbd_qvel[2]])
 }
 
@@ -2717,7 +2742,8 @@ pub fn free_qvel_from_mbd(
 ///
 /// # Errors
 /// Returns [`BatchError::InvalidModel`] if `quat_wxyz` or `batch_qvel` contains
-/// non-finite values or `quat_wxyz` has zero norm.
+/// non-finite values, `quat_wxyz` has zero norm, or rotating the angular
+/// velocity overflows `f64`.
 pub fn free_qvel_to_mbd(
     quat_wxyz: [f64; 4],
     batch_qvel: [f64; 6],
@@ -2728,14 +2754,9 @@ pub fn free_qvel_to_mbd(
         ));
     }
     let [w, x, y, z] = normalize_free_quat(quat_wxyz)?;
-    let (xx, yy, zz) = (x * x, y * y, z * z);
-    let (xy, xz, yz) = (x * y, x * z, y * z);
-    let (wx, wy, wz) = (w * x, w * y, w * z);
-    let ww = [batch_qvel[0], batch_qvel[1], batch_qvel[2]];
     // Apply R(q)^T = R(q^{-1}).
-    let wb0 = (1.0 - 2.0 * (yy + zz)) * ww[0] + 2.0 * (xy + wz) * ww[1] + 2.0 * (xz - wy) * ww[2];
-    let wb1 = 2.0 * (xy - wz) * ww[0] + (1.0 - 2.0 * (xx + zz)) * ww[1] + 2.0 * (yz + wx) * ww[2];
-    let wb2 = 2.0 * (xz + wy) * ww[0] + 2.0 * (yz - wx) * ww[1] + (1.0 - 2.0 * (xx + yy)) * ww[2];
+    let [wb0, wb1, wb2] =
+        rotate_free_omega([w, -x, -y, -z], [batch_qvel[0], batch_qvel[1], batch_qvel[2]])?;
     Ok([batch_qvel[3], batch_qvel[4], batch_qvel[5], wb0, wb1, wb2])
 }
 
@@ -2783,5 +2804,28 @@ mod free_twist_tests {
         assert!(free_qvel_from_mbd([0.0; 4], v_mbd).is_err());
         assert!(free_qvel_to_mbd([f64::NAN, 0.0, 0.0, 1.0], v_batch).is_err());
         assert!(free_qvel_from_mbd(q, [f64::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0]).is_err());
+
+        // True rotated magnitude sqrt(2) * 1.5e308 > f64::MAX must refuse instead of
+        // returning Ok([inf, ...]).
+        let q_z45 = [
+            (core::f64::consts::FRAC_PI_8).cos(),
+            0.0,
+            0.0,
+            (core::f64::consts::FRAC_PI_8).sin(),
+        ];
+        assert!(free_qvel_from_mbd(q_z45, [0.0, 0.0, 0.0, 1.5e308, -1.5e308, 0.0]).is_err());
+        assert!(free_qvel_to_mbd(q_z45, [1.5e308, 1.5e308, 0.0, 0.0, 0.0, 0.0]).is_err());
+
+        // Spurious intermediate overflow: for q = normalize([1, 1, 1, 0]), row 2 is
+        // [-2/3, 2/3, -1/3], so direct `r2[0]*w0 + r2[1]*w1 = 2.0e308` overflows f64::MAX
+        // while the exact rotated vector is [1.5e308, -1.5e308, 1.5e308].
+        let recovered = free_qvel_from_mbd(
+            [1.0, 1.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, -1.5e308, 1.5e308, 1.5e308],
+        )
+        .expect("peak-scaled fallback recovers exact representable rotated omega");
+        assert!((recovered[0] - 1.5e308).abs() < 1.0e294);
+        assert!((recovered[1] - (-1.5e308)).abs() < 1.0e294);
+        assert!((recovered[2] - 1.5e308).abs() < 1.0e294);
     }
 }
