@@ -57,6 +57,7 @@ pub mod piezo;
 #[cfg(feature = "plate-slices")]
 pub mod plate;
 pub mod porous;
+pub mod process;
 pub mod rope;
 pub mod thermal;
 pub mod thermoelastic;
@@ -118,6 +119,8 @@ pub fn try_register_owners(
         "fs_mbd::component::relaxation::RelaxationNetwork",
         "fs_thermal::component::ThermalTimeline",
         "fs_gas::component::GasCavity",
+        "fs_gas::process_components::ReactionVolume",
+        "fs_gas::process_components::MembraneSeparator",
         "fs_material::conductor::component::OhmicResistor",
         "fs_material::piezoelectric::component::PiezoTransducer",
         "fs_material::visco::slab_ted::component::ZenerThermoelasticBeam",
@@ -188,6 +191,7 @@ pub fn try_register_owners(
     #[cfg(feature = "cht-slices")]
     fsi::register(registry)?;
     gas::register(registry)?;
+    process::register(registry)?;
     ohmic::register(registry)?;
     piezo::register(registry)?;
     eddy_brake::register(registry)?;

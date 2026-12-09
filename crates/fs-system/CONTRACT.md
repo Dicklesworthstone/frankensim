@@ -826,7 +826,28 @@ required and `initial_adsorbed_mass` optional on each species' `query_point`,
 stripped prior to MatDb axis evaluation) onto
 `fs_porous::adsorption_bed::AdsorptionBed`, exposing `"stream"` and `"thermal"`
 with zero-flux unconnected fallbacks via `bind_zero_boundary_if_unconnected` and
-registering a temperature observer via `AdsorptionBed::temperature_k`. The built-in `viscous-damper`,
+registering a temperature observer via `AdsorptionBed::temperature_k`. Under
+feature `slices`, `owners::process` also lowers
+`part:(cavity, {thermal, fluid, chemistry}, lumped)` uniform `Cylinder`, `Box`,
+or `Sphere` cavities onto `fs_gas::process_components::ReactionVolume` from one
+descriptor card (`species_count` `2..=8`, `reaction_count` `1..=4`, optional
+`reference_temperature` defaulting to ambient, optional `minimum_mass`
+defaulting to `1e-12 * initial_total_mass`, and an explicit positive
+non-degenerate `T`/`temperature` claim validity interval bounding initial
+temperature), `n` species cards (`molar_mass`, `specific_heat_capacity_v`,
+`formation_internal_energy`, integer `element_atoms_0..3` with at least one
+nonzero per species, and `initial_mass` stripped from each species
+`query_point`), and `r` elementary reaction cards (`stoich_nu_{k}`,
+`forward_order_{k}`, `reverse_order_{k}` refusing indices `>= n`,
+`arrhenius_a_f` checked against exact SI molar-concentration dimensions for the
+total forward order, `activation_temp_f`, and either complete reverse kinetics
+or irreversible omission of all reverse claims), exposing `"stream"` and
+`"thermal"` with zero-flux unconnected fallbacks and a `temperature_k` observer;
+and lowers `interface:(thermal_contact, family="membrane-separator")` (no
+`third_body`, `InterfaceSystemCard` supplying `species_count`, `molar_mass_{k}`,
+and `permeance_{k}` `[kg/(s·Pa)]` for `k in 0..n`, refusing indices `>= n`) onto
+`fs_gas::process_components::MembraneSeparator` between two distinct
+width-`(n + 1)` `Stream` `FlowIn` endpoints via `attach_common_effort`. The built-in `viscous-damper`,
 `kelvin-voigt`, and `owners::mbd` bushing (`viscous-bushing`/`relaxation-bushing`)
 interfaces refuse a declared `third_body` film by name (use `shear-film` for a
 third-body fluid); `viscous-damper`, `kelvin-voigt`, and `elastic-glue` validate

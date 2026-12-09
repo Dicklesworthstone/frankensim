@@ -78,7 +78,7 @@ pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringEr
     registry.register_part_verified(key, &[ADSORPTION_COMPONENT], lower_lumped_adsorption_bed)
 }
 
-fn bed_volume(
+pub(super) fn bed_volume(
     geometry: &DraftGeometrySource,
     scope: &str,
 ) -> Result<(f64, &'static str), LoweringError> {
@@ -132,11 +132,11 @@ fn bed_volume(
     Ok((vol, formula))
 }
 
-fn has_claim(card: &MaterialCard, property: &str) -> bool {
+pub(super) fn has_claim(card: &MaterialCard, property: &str) -> bool {
     !card.claims().claims_for(property).is_empty()
 }
 
-fn claim_temperature_bound(
+pub(super) fn claim_temperature_bound(
     card: &MaterialCard,
     receipt: &PropertyUsageReceipt,
 ) -> Option<(f64, f64)> {
@@ -147,7 +147,7 @@ fn claim_temperature_bound(
         .or_else(|| claim.validity.bound("temperature"))
 }
 
-fn query_checked_scalar(
+pub(super) fn query_checked_scalar(
     ctx: &PartLoweringContext<'_>,
     recorder: &mut ProvenanceRecorder,
     scope: &str,

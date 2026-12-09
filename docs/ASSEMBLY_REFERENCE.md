@@ -75,6 +75,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | `part:(solid, {thermal, nuclear}, finite_element)` | `solid` | `thermal, nuclear` | `finite_element` | `fs_nuclear::component::PointReactor`, `fs_conduction::component::ConductionBody` |
 | `part:(cavity, {mechanics, fluid}, lattice_boltzmann)` | `cavity` | `mechanics, fluid` | `lattice_boltzmann` | `fs_lbm::core2::component::ChannelFsi2d`, `fs_system::elements::Mass`, `fs_system::elements::Spring`, `fs_system::elements::Damper` |
 | `part:(cavity, {thermal, fluid}, lumped)` | `cavity` | `thermal, fluid` | `lumped` | `fs_gas::component::GasCavity` |
+| `part:(cavity, {thermal, fluid, chemistry}, lumped)` | `cavity` | `thermal, fluid, chemistry` | `lumped` | `fs_gas::process_components::ReactionVolume` |
 | `part:(cavity, {fluid}, lumped)` | `cavity` | `fluid` | `lumped` | `fs_gas::component::GasCavity` |
 | `part:(cavity, {fluid}, reduced_order)` | `cavity` | `fluid` | `reduced_order` | `fs_system::elements::Storage` |
 | `part:(driven_body, {mechanics}, lumped)` | `driven_body` | `mechanics` | `lumped` | `fs_system::elements::FlowSource` |
@@ -96,6 +97,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | `interface:(mechanical_contact, family="shear-film")` | `mechanical_contact` | `shear-film` | `fs_system::elements::Damper` |
 | `interface:(mechanical_contact, family="viscous-damper")` | `mechanical_contact` | `viscous-damper` | `fs_system::elements::Damper` |
 | `interface:(glue, family="elastic-glue")` | `glue` | `elastic-glue` | `fs_system::elements::Spring` |
+| `interface:(thermal_contact, family="membrane-separator")` | `thermal_contact` | `membrane-separator` | `fs_gas::process_components::MembraneSeparator` |
 | `interface:(thermal_contact, family="thermal-conductance")` | `thermal_contact` | `thermal-conductance` | `fs_system::elements::Conductance`, `fs_system::elements::conductance_matrix::ConductanceMatrix` |
 | `interface:(thermal_contact, family="thermal-contact-resistance")` | `thermal_contact` | `thermal-contact-resistance` | `fs_system::elements::Conductance`, `fs_system::elements::conductance_matrix::ConductanceMatrix` |
 | `interface:(thermal_contact, family="thermal-radiation")` | `thermal_contact` | `thermal-radiation` | `fs_system::elements::conductance_matrix::ConductanceMatrix` |

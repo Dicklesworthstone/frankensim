@@ -6647,3 +6647,498 @@ fn adsorption_bed_lowers_hits_langmuir_equilibrium_and_refuses_bad_inputs() {
         assert!(registry.lower(&draft_bad, &cards_bad).is_err());
     }
 }
+
+#[cfg(feature = "slices")]
+#[test]
+fn reaction_volume_and_membrane_couple_with_adsorption_bed_and_refuse_bad_inputs() {
+    use fs_gas::process_components::ReactionVolumeState;
+    use fs_porous::adsorption_bed::AdsorptionBedState;
+    use fs_system::lowering::owners::try_register_owner_defaults;
+
+    const MASS: Dims = Dims([0, 1, 0, 0, 0, 0]);
+    const MOLAR_MASS: Dims = Dims([0, 1, 0, 0, 0, -1]);
+    const SPEC_ENERGY: Dims = Dims([2, 0, -2, 0, 0, 0]);
+    const INV_P: Dims = Dims([1, -1, 2, 0, 0, 0]);
+    const PERMEANCE: Dims = Dims([1, 0, 1, 0, 0, 0]);
+    let q = QtyAny::new;
+
+    let mat = |chem: &str, claims: ClaimSet| {
+        MaterialCard::assemble(
+            MaterialStateId {
+                chemistry: chem.to_owned(),
+                phase: "gas".to_owned(),
+                process: "pure".to_owned(),
+                revision: 0,
+            },
+            claims,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let rx_meta = |n_sp: f64, n_rx: f64| {
+        let mut c = ClaimSet::new();
+        c.insert_claim(scalar_claim("species_count", n_sp, Dims::NONE, "rx-n"))
+            .unwrap();
+        c.insert_claim(scalar_claim("reaction_count", n_rx, Dims::NONE, "rx-r"))
+            .unwrap();
+        c.insert_claim(scalar_claim(
+            "reference_temperature",
+            300.0,
+            TEMPERATURE,
+            "rx-tref",
+        ))
+        .unwrap();
+        mat("isomer-reactor", c)
+    };
+    let rx_species = |chem: &str, u_form: f64, atoms_0: Option<f64>| {
+        let mut c = ClaimSet::new();
+        c.insert_claim(scalar_claim("molar_mass", 0.04, MOLAR_MASS, "sp-m"))
+            .unwrap();
+        c.insert_claim(scalar_claim(
+            "specific_heat_capacity_v",
+            700.0,
+            SPECIFIC_HEAT,
+            "sp-cv",
+        ))
+        .unwrap();
+        c.insert_claim(scalar_claim(
+            "formation_internal_energy",
+            u_form,
+            SPEC_ENERGY,
+            "sp-u",
+        ))
+        .unwrap();
+        if let Some(a0) = atoms_0 {
+            c.insert_claim(scalar_claim("element_atoms_0", a0, Dims::NONE, "sp-a0"))
+                .unwrap();
+        }
+        mat(chem, c)
+    };
+    let rx_step = |nu1: f64,
+                   af_dims: Dims,
+                   dangling_rev_ta: bool,
+                   extra_nu2: bool| {
+        let mut c = ClaimSet::new();
+        c.insert_claim(scalar_claim("stoich_nu_0", -1.0, Dims::NONE, "r-nu0"))
+            .unwrap();
+        c.insert_claim(scalar_claim("stoich_nu_1", nu1, Dims::NONE, "r-nu1"))
+            .unwrap();
+        c.insert_claim(scalar_claim("forward_order_0", 1.0, Dims::NONE, "r-fo0"))
+            .unwrap();
+        c.insert_claim(scalar_claim("arrhenius_a_f", 2.0, af_dims, "r-af"))
+            .unwrap();
+        c.insert_claim(scalar_claim(
+            "activation_temp_f",
+            0.0,
+            TEMPERATURE,
+            "r-taf",
+        ))
+        .unwrap();
+        if dangling_rev_ta {
+            c.insert_claim(scalar_claim(
+                "activation_temp_r",
+                500.0,
+                TEMPERATURE,
+                "r-tar",
+            ))
+            .unwrap();
+        }
+        if extra_nu2 {
+            c.insert_claim(scalar_claim("stoich_nu_2", 0.0, Dims::NONE, "r-nu2"))
+                .unwrap();
+        }
+        mat("A-to-B", c)
+    };
+    let with_qp = |id: ContentHash, key: &str, mass: f64| {
+        let mut r = mat_ref(id);
+        r.query_point = vec![(ParameterKey::new(key, MASS), q(mass, MASS))];
+        r
+    };
+    let init_at = |t0: f64| {
+        Some(DraftInitialState {
+            position: [q(0.0, LENGTH); 3],
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            linear_velocity: [q(0.0, Dims([1, 0, -1, 0, 0, 0])); 3],
+            angular_velocity: [q(0.0, FREQUENCY); 3],
+            temperature: Some(q(t0, TEMPERATURE)),
+            fission_power: None,
+        })
+    };
+    let box_vol = |vol: f64| {
+        DraftGeometrySource::Primitive(PrimitiveShape::Box {
+            lx: q(1.0, LENGTH),
+            ly: q(1.0, LENGTH),
+            lz: q(vol, LENGTH),
+        })
+    };
+
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut registry).expect("owner defaults must include process owners");
+    assert_eq!(
+        registry
+            .declared_components()
+            .get("part:(cavity, {thermal, fluid, chemistry}, lumped)"),
+        Some(&vec!["fs_gas::process_components::ReactionVolume".to_owned()])
+    );
+    assert_eq!(
+        registry
+            .declared_components()
+            .get("interface:(thermal_contact, family=\"membrane-separator\")"),
+        Some(&vec![
+            "fs_gas::process_components::MembraneSeparator".to_owned()
+        ])
+    );
+
+    let build_batch = |meta: MaterialCard,
+                       sp_a: MaterialCard,
+                       sp_b: MaterialCard,
+                       rxn: MaterialCard| {
+        let mut cards = CardStore::new();
+        let m_id = cards.insert_material(meta);
+        let a_id = cards.insert_material(sp_a);
+        let b_id = cards.insert_material(sp_b);
+        let r_id = cards.insert_material(rxn);
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("rx_batch"))
+            .unwrap();
+        let rx = catalog
+            .declare(EntityDeclaration::part(root, "rx"))
+            .unwrap();
+        let input = DraftAssemblyInput {
+            name: "rx_batch".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(1.0, 0.01),
+            parts: vec![DraftPartDecl {
+                name: "rx".to_owned(),
+                entity: rx,
+                kind: DraftPartKind::Cavity,
+                geometry: box_vol(0.20),
+                materials: vec![
+                    mat_ref(m_id),
+                    with_qp(a_id, "initial_mass", 0.16),
+                    with_qp(b_id, "initial_mass", 0.04),
+                    mat_ref(r_id),
+                ],
+                physics: BTreeSet::from([
+                    PhysicsDomain::Thermal,
+                    PhysicsDomain::Fluid,
+                    PhysicsDomain::Chemistry,
+                ]),
+                fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                uncertainty: Vec::new(),
+                initial: init_at(300.0),
+                nuclear_data: None,
+                gravcomp: None,
+            }],
+            joints: Vec::new(),
+            gear_meshes: Vec::new(),
+            interfaces: Vec::new(),
+            sources: Vec::new(),
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        };
+        (
+            DraftAssembly::admit(input, &base_scenario("rx_batch")).unwrap(),
+            cards,
+        )
+    };
+
+    // 1. Adiabatic first-order exothermic batch reactor A -> B hits exact implicit
+    //    midpoint decay, mass conservation, and adiabatic temperature rise.
+    let gate = CancelGate::new_clock_free();
+    let (batch_d, batch_c) = build_batch(
+        rx_meta(2.0, 1.0),
+        rx_species("A", 1.4e5, Some(1.0)),
+        rx_species("B", 0.0, Some(1.0)),
+        rx_step(1.0, FREQUENCY, false, false),
+    );
+    let mut batch = registry
+        .lower(&batch_d, &batch_c)
+        .expect("lower batch ReactionVolume");
+    let rx_node = batch.node_map["rx"];
+    let u0 = batch
+        .system
+        .state::<ReactionVolumeState>(rx_node)
+        .unwrap()
+        .internal_energy_j;
+    let dt = 0.01;
+    let factor = (1.0 - 0.5 * 2.0 * dt) / (1.0 + 0.5 * 2.0 * dt);
+    let mut ma_expected = 0.16_f64;
+    for _ in 0..100 {
+        with_cx(&gate, |cx| batch.system.step(dt, cx)).unwrap();
+        ma_expected *= factor;
+    }
+    let st = *batch.system.state::<ReactionVolumeState>(rx_node).unwrap();
+    assert!((st.species_mass_kg[0] - ma_expected).abs() <= 1.0e-12);
+    assert!((st.species_mass_kg[0] + st.species_mass_kg[1] - 0.20).abs() <= 1.0e-13);
+    assert!((st.internal_energy_j - u0).abs() <= 1.0e-9);
+    let t_end = 300.0 + (0.16 - st.species_mass_kg[0]) * 1.4e5 / (0.20 * 700.0);
+    assert!(t_end > 430.0);
+    assert!(batch.system.ledger().energy_residual_j().abs() <= 1.0e-9);
+
+    // 2. End-to-end declarative train: ReactionVolume <-> MembraneSeparator <-> AdsorptionBed.
+    let build_train = |mem_n: f64,
+                       perm_dims: Dims,
+                       extra_perm2: bool,
+                       with_third_body: bool,
+                       self_loop: bool,
+                       non_stream_b: bool| {
+        let mut cards = CardStore::new();
+        let meta_id = cards.insert_material(rx_meta(2.0, 1.0));
+        let ra_id = cards.insert_material(rx_species("A", 8.0e4, Some(1.0)));
+        let rb_id = cards.insert_material(rx_species("B", 0.0, Some(1.0)));
+        let rxn_id = cards.insert_material(rx_step(1.0, FREQUENCY, false, false));
+
+        let mut sorb_c = ClaimSet::new();
+        sorb_c
+            .insert_claim(scalar_claim("porosity", 0.5, Dims::NONE, "s-eps"))
+            .unwrap();
+        sorb_c
+            .insert_claim(scalar_claim("density", 40.0, DENSITY, "s-rho"))
+            .unwrap();
+        sorb_c
+            .insert_claim(scalar_claim(
+                "specific_heat_capacity",
+                900.0,
+                SPECIFIC_HEAT,
+                "s-cp",
+            ))
+            .unwrap();
+        sorb_c
+            .insert_claim(scalar_claim(
+                "reference_temperature",
+                300.0,
+                TEMPERATURE,
+                "s-tref",
+            ))
+            .unwrap();
+        let sorb_id = cards.insert_material(mat("zeolite", sorb_c));
+        let ads_sp = |name: &str, qmax: f64, b0: f64, k_ldf: f64| {
+            let mut c = ClaimSet::new();
+            c.insert_claim(scalar_claim("molar_mass", 0.04, MOLAR_MASS, "a-m"))
+                .unwrap();
+            c.insert_claim(scalar_claim(
+                "specific_heat_capacity_v",
+                700.0,
+                SPECIFIC_HEAT,
+                "a-cv",
+            ))
+            .unwrap();
+            c.insert_claim(scalar_claim("langmuir_max_capacity", qmax, Dims::NONE, "a-q"))
+                .unwrap();
+            c.insert_claim(scalar_claim("langmuir_affinity_ref", b0, INV_P, "a-b"))
+                .unwrap();
+            c.insert_claim(scalar_claim(
+                "isosteric_heat_of_adsorption",
+                0.0,
+                SPEC_ENERGY,
+                "a-dh",
+            ))
+            .unwrap();
+            c.insert_claim(scalar_claim("ldf_rate_constant", k_ldf, FREQUENCY, "a-k"))
+                .unwrap();
+            mat(name, c)
+        };
+        let aa_id = cards.insert_material(ads_sp("A-ads", 0.12, 2.0e-5, 2.0));
+        let ab_id = cards.insert_material(ads_sp("B-inert", 0.0, 0.0, 0.0));
+        let steel_id = cards.insert_material(steel_card());
+
+        let mut mc = ClaimSet::new();
+        mc.insert_claim(scalar_claim("species_count", mem_n, Dims::NONE, "m-n"))
+            .unwrap();
+        for k in 0..(mem_n as usize) {
+            mc.insert_claim(scalar_claim(
+                &format!("molar_mass_{k}"),
+                0.04,
+                MOLAR_MASS,
+                "m-m",
+            ))
+            .unwrap();
+            let p_val = if k == 0 { 2.0e-7 } else { 0.0 };
+            let dims = if k == 0 { perm_dims } else { PERMEANCE };
+            mc.insert_claim(scalar_claim(&format!("permeance_{k}"), p_val, dims, "m-p"))
+                .unwrap();
+        }
+        if extra_perm2 {
+            mc.insert_claim(scalar_claim("permeance_2", 0.0, PERMEANCE, "m-p2"))
+                .unwrap();
+        }
+        let mem_card = cards
+            .insert_interface("membrane-separator", interface_card(mc, "selective-film"))
+            .unwrap();
+
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("proc_train"))
+            .unwrap();
+        let rx_e = catalog
+            .declare(EntityDeclaration::part(root, "rx"))
+            .unwrap();
+        let rx_port_a = catalog
+            .declare(EntityDeclaration::surface(rx_e, "out_a"))
+            .unwrap();
+        let rx_port_b = catalog
+            .declare(EntityDeclaration::surface(rx_e, "out_b"))
+            .unwrap();
+        let bed_e = catalog
+            .declare(EntityDeclaration::part(root, "bed"))
+            .unwrap();
+        let bed_port = catalog
+            .declare(EntityDeclaration::surface(bed_e, "inlet"))
+            .unwrap();
+        let block_e = catalog
+            .declare(EntityDeclaration::part(root, "block"))
+            .unwrap();
+        let block_face = catalog
+            .declare(EntityDeclaration::surface(block_e, "face"))
+            .unwrap();
+        let fb = if self_loop {
+            rx_port_b
+        } else if non_stream_b {
+            block_face
+        } else {
+            bed_port
+        };
+        let mem_e = catalog
+            .declare(EntityDeclaration::interface(
+                root,
+                "mem",
+                InterfacePair::ordered(rx_port_a, fb),
+            ))
+            .unwrap();
+
+        let mut parts = vec![
+            DraftPartDecl {
+                name: "rx".to_owned(),
+                entity: rx_e,
+                kind: DraftPartKind::Cavity,
+                geometry: box_vol(0.15),
+                materials: vec![
+                    mat_ref(meta_id),
+                    with_qp(ra_id, "initial_mass", 0.18),
+                    with_qp(rb_id, "initial_mass", 0.06),
+                    mat_ref(rxn_id),
+                ],
+                physics: BTreeSet::from([
+                    PhysicsDomain::Thermal,
+                    PhysicsDomain::Fluid,
+                    PhysicsDomain::Chemistry,
+                ]),
+                fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                uncertainty: Vec::new(),
+                initial: init_at(310.0),
+                nuclear_data: None,
+                gravcomp: None,
+            },
+            DraftPartDecl {
+                name: "bed".to_owned(),
+                entity: bed_e,
+                kind: DraftPartKind::Solid,
+                geometry: box_vol(0.10),
+                materials: vec![
+                    mat_ref(sorb_id),
+                    with_qp(aa_id, "initial_gas_mass", 0.04),
+                    with_qp(ab_id, "initial_gas_mass", 0.08),
+                ],
+                physics: BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Fluid]),
+                fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                uncertainty: Vec::new(),
+                initial: init_at(300.0),
+                nuclear_data: None,
+                gravcomp: None,
+            },
+        ];
+        if non_stream_b {
+            parts.push(DraftPartDecl {
+                name: "block".to_owned(),
+                entity: block_e,
+                kind: DraftPartKind::Solid,
+                geometry: box_vol(0.05),
+                materials: vec![mat_ref(steel_id)],
+                physics: BTreeSet::from([PhysicsDomain::Thermal]),
+                fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                uncertainty: Vec::new(),
+                initial: init_at(300.0),
+                nuclear_data: None,
+                gravcomp: None,
+            });
+        }
+        let input = DraftAssemblyInput {
+            name: "proc_train".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(2.0, 0.05),
+            parts,
+            joints: Vec::new(),
+            gear_meshes: Vec::new(),
+            interfaces: vec![DraftInterfaceDecl {
+                name: "mem".to_owned(),
+                entity: mem_e,
+                feature_a: rx_port_a,
+                feature_b: fb,
+                kind: DraftInterfaceKind::ThermalContact {
+                    law_card: mem_card,
+                    third_body: with_third_body.then(|| ThirdBodyDecl {
+                        material_card: steel_id,
+                        film_thickness: q(1.0e-4, LENGTH),
+                        query_point: Vec::new(),
+                    }),
+                    state: Vec::new(),
+                },
+            }],
+            sources: Vec::new(),
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        };
+        (
+            DraftAssembly::admit(input, &base_scenario("proc_train")).unwrap(),
+            cards,
+        )
+    };
+
+    let (train_d, train_c) = build_train(2.0, PERMEANCE, false, false, false, false);
+    let mut train = registry
+        .lower(&train_d, &train_c)
+        .expect("lower coupled ReactionVolume + MembraneSeparator + AdsorptionBed train");
+    let t_rx = train.node_map["rx"];
+    let t_bed = train.node_map["bed"];
+    for _ in 0..40 {
+        with_cx(&gate, |cx| train.system.step(0.05, cx)).unwrap();
+    }
+    let rx_end = *train.system.state::<ReactionVolumeState>(t_rx).unwrap();
+    let bed_end = *train.system.state::<AdsorptionBedState>(t_bed).unwrap();
+    assert!((bed_end.gas_mass_kg[1] - 0.08).abs() <= 1.0e-14);
+    assert!(bed_end.adsorbed_mass_kg[1].abs() <= 1.0e-15);
+    let bed_a_tot = bed_end.gas_mass_kg[0] + bed_end.adsorbed_mass_kg[0];
+    assert!(bed_a_tot > 0.04, "species A must permeate into bed: {bed_a_tot}");
+    assert!(bed_end.adsorbed_mass_kg[0] > 0.005);
+    let total_mass = rx_end.total_mass_kg(2) + bed_end.total_mass_kg(2);
+    assert!((total_mass - 0.36).abs() <= 1.0e-13, "mass drift: {total_mass}");
+    assert!(train.system.ledger().entropy_generated_j_per_k() > 0.0);
+    assert!(train.system.ledger().energy_residual_j().abs() <= 1.0e-8);
+
+    // 3. Explicit ReactionVolume and MembraneSeparator lowering refusals.
+    for bad in [
+        build_batch(rx_meta(3.0, 1.0), rx_species("A", 0.0, Some(1.0)), rx_species("B", 0.0, Some(1.0)), rx_step(1.0, FREQUENCY, false, false)),
+        build_batch(rx_meta(2.5, 1.0), rx_species("A", 0.0, Some(1.0)), rx_species("B", 0.0, Some(1.0)), rx_step(1.0, FREQUENCY, false, false)),
+        build_batch(rx_meta(2.0, 1.0), rx_species("A", 0.0, None), rx_species("B", 0.0, Some(1.0)), rx_step(1.0, FREQUENCY, false, false)),
+        build_batch(rx_meta(2.0, 1.0), rx_species("A", 0.0, Some(1.0)), rx_species("B", 0.0, Some(1.0)), rx_step(0.0, FREQUENCY, false, false)),
+        build_batch(rx_meta(2.0, 1.0), rx_species("A", 0.0, Some(1.0)), rx_species("B", 0.0, Some(1.0)), rx_step(1.0, Dims::NONE, false, false)),
+        build_batch(rx_meta(2.0, 1.0), rx_species("A", 0.0, Some(1.0)), rx_species("B", 0.0, Some(1.0)), rx_step(1.0, FREQUENCY, true, false)),
+        build_batch(rx_meta(2.0, 1.0), rx_species("A", 0.0, Some(1.0)), rx_species("B", 0.0, Some(1.0)), rx_step(1.0, FREQUENCY, false, true)),
+        build_train(2.0, PERMEANCE, false, true, false, false),
+        build_train(2.0, LENGTH, false, false, false, false),
+        build_train(2.0, PERMEANCE, true, false, false, false),
+        build_train(2.0, PERMEANCE, false, false, true, false),
+        build_train(2.0, PERMEANCE, false, false, false, true),
+        build_train(3.0, PERMEANCE, false, false, false, false),
+    ] {
+        assert!(registry.lower(&bad.0, &bad.1).is_err());
+    }
+}

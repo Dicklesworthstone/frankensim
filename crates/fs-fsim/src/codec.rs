@@ -2329,6 +2329,7 @@ pub(crate) fn admit_canonical_ast(
                         "fluid" => PhysicsDomain::Fluid,
                         "acoustics" => PhysicsDomain::Acoustics,
                         "tribology" => PhysicsDomain::Tribology,
+                        "chemistry" => PhysicsDomain::Chemistry,
                         "nuclear" => PhysicsDomain::Nuclear,
                         "aerodynamics" => PhysicsDomain::Aerodynamics,
                         o => return Err(err(format!("unknown domain `{o}`"))),
@@ -5361,5 +5362,30 @@ mod tests {
             "unsorted rotor stations must refuse",
         );
         assert!(e_sort.what.contains("rotor.chord"), "{}", e_sort.what);
+    }
+
+    #[test]
+    fn chemistry_physics_domain_admits_in_fsim_source() {
+        let src = "(assembly \"chem-test\" (version 1) (units \"SI\") (seed 0x1) \
+             (versions (constellation \"2026-07\") (workspace \"chem1\")) \
+             (budget (wall 10s) (mem 32MiB)) \
+             (capability :cores 1cores :mem 32MiB :wall 10s :ops (assembly.*)) \
+             (reference-state unloaded) \
+             (environment earth-lab-air) \
+             (time-plan :horizon 1.0s :dt 0.01s :sample-rate 100Hz) \
+             (part \"rx\" :kind cavity \
+               :geometry (box 1m 1m 0.2m) \
+               :physics (thermal fluid chemistry) :fidelity lumped))";
+        let packs = PackCatalog::from_raw_bytes(&[]).unwrap();
+        let admitted = admit_assembly_source(src.as_bytes(), &packs)
+            .expect("chemistry physics domain must admit");
+        assert!(
+            admitted.draft.input().parts[0]
+                .physics
+                .contains(&PhysicsDomain::Chemistry)
+        );
+        let rt = admit_assembly_source(&admitted.canonical_source, &packs)
+            .expect("chemistry s-expr round-trip");
+        assert_eq!(rt.source_hash, admitted.source_hash);
     }
 }
