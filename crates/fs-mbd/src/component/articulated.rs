@@ -62,6 +62,11 @@ use fs_ports::component::{
 };
 use fs_ports::{CoupleError, PortKind, StableId};
 
+use crate::articulated::discrete_metric::{
+    ArticulatedIntegrator, CompliantConstraintRow, DEFAULT_MAX_DUAL_MATRIX_BYTES,
+    DiscreteMetricError, DiscreteMetricInputs, DiscreteMetricWorkspace, MAX_IMPEDANCE,
+    step_discrete_metric_into,
+};
 use crate::articulated::joint_dynamics::{JointLimitPolicy, odd_poly_damping_coeff};
 use crate::articulated::tree_sparse::{
     TreeBoundary, TreeSparseFactor, TreeSparseMatrix, TreeSparsityPattern, crba_into,
@@ -145,6 +150,8 @@ pub enum ArticulatedTreeError {
         /// Declared fraction.
         fraction: f64,
     },
+    /// Underlying discrete effective-metric integrator refusal.
+    DiscreteMetric(DiscreteMetricError),
     /// Cancellation was requested via [`Cx::checkpoint`].
     Cancelled,
 }
@@ -194,8 +201,9 @@ impl fmt::Display for ArticulatedTreeError {
             ),
             Self::UnsupportedGravityCompensation { link, fraction } => write!(
                 f,
-                "link {link} body_gravcomp = {fraction} is unsupported without an external port"
+                "link {link} body_gravcomp = {fraction} with act_gravcomp is unsupported without an actuator headroom port"
             ),
+            Self::DiscreteMetric(err) => write!(f, "discrete metric step error: {err}"),
             Self::Cancelled => write!(f, "articulated tree evaluation cancelled"),
         }
     }
@@ -209,6 +217,39 @@ impl From<ArticulatedError> for ArticulatedTreeError {
     }
 }
 
+impl From<DiscreteMetricError> for ArticulatedTreeError {
+    fn from(err: DiscreteMetricError) -> Self {
+        Self::DiscreteMetric(err)
+    }
+}
+
+/// Default box-QP KKT force tolerance for [`ArticulatedTreeIntegrator::DiscreteMetric`].
+pub const DEFAULT_DISCRETE_METRIC_TOLERANCE: f64 = 1.0e-7;
+/// Default maximum dual constraint rows for [`ArticulatedTreeIntegrator::DiscreteMetric`].
+pub const DEFAULT_DISCRETE_METRIC_MAX_ROWS: usize = 1024;
+const RIGID_CONSTRAINT_RESISTANCE: f64 = 1.0e-6;
+
+/// Integration lane used by [`ArticulatedTreeComponent`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ArticulatedTreeIntegrator {
+    /// Smooth 4-stage Runge-Kutta-Munthe-Kaas on `R^n x SO(3)^k x SE(3)^m`
+    /// with exact linearized [`PortTangent`] sensitivities (default).
+    #[default]
+    Rkmk4,
+    /// Implicit velocity-level discrete effective metric (`step_discrete_metric_into`),
+    /// supporting rigid zero-compliance unilateral stops (`compliance == 0.0`),
+    /// exact Coulomb box-QP `frictionloss`, passive `body_gravcomp`, and
+    /// retry-pure active-set `warmstart` persistence.
+    DiscreteMetric {
+        /// Enable MuJoCo `refsafe` unilateral anti-rebound clamping (`h^2 K I <= 1`).
+        refsafe: bool,
+        /// Box-QP KKT force residual tolerance (`> 0`).
+        tolerance: f64,
+        /// Maximum simultaneous dual constraint rows (subject to `256 MiB` dual budget).
+        max_constraint_rows: usize,
+    },
+}
+
 /// Immutable configuration for [`ArticulatedTreeComponent`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArticulatedTreeConfig {
@@ -216,7 +257,7 @@ pub struct ArticulatedTreeConfig {
     pub base: BaseState,
     /// Uniform world-frame gravitational acceleration [m/s^2].
     pub gravity_world: Vec3,
-    /// Number of equal RKMK4 substeps per [`Component::propose`] call (`>= 1`).
+    /// Number of equal integration substeps per [`Component::propose`] call (`>= 1`).
     pub substeps: usize,
     /// Whether to expose per-link body-frame external wrench power ports.
     pub include_body_wrench_ports: bool,
@@ -224,10 +265,12 @@ pub struct ArticulatedTreeConfig {
     pub eq_count: usize,
     /// Number of tracked warm-start scalars in state.
     pub warmstart_len: usize,
-    /// Smooth regularization speed scale `v_eps > 0` for bearing `frictionloss`.
+    /// Smooth regularization speed scale `v_eps > 0` for bearing `frictionloss` under `Rkmk4`.
     pub friction_smoothing_v: f64,
     /// Optional explicit upper bound on sparse lower-triangle mass entries.
     pub max_tree_entries: Option<usize>,
+    /// Integration lane (`Rkmk4` default, or `DiscreteMetric`).
+    pub integrator: ArticulatedTreeIntegrator,
 }
 
 impl Default for ArticulatedTreeConfig {
@@ -241,6 +284,7 @@ impl Default for ArticulatedTreeConfig {
             warmstart_len: 0,
             friction_smoothing_v: DEFAULT_FRICTION_SMOOTHING_V,
             max_tree_entries: None,
+            integrator: ArticulatedTreeIntegrator::Rkmk4,
         }
     }
 }
@@ -295,12 +339,42 @@ impl ArticulatedTreeConfig {
         self.max_tree_entries = Some(max_entries);
         self
     }
+
+    /// Select the integration lane (`Rkmk4` or `DiscreteMetric`).
+    #[must_use]
+    pub const fn with_integrator(mut self, integrator: ArticulatedTreeIntegrator) -> Self {
+        self.integrator = integrator;
+        self
+    }
+
+    /// Opt into [`ArticulatedTreeIntegrator::DiscreteMetric`] with default
+    /// `refsafe = true`, `tolerance = 1e-7`, and `max_constraint_rows = 1024`.
+    #[must_use]
+    pub const fn with_discrete_metric(self) -> Self {
+        self.with_integrator(ArticulatedTreeIntegrator::DiscreteMetric {
+            refsafe: true,
+            tolerance: DEFAULT_DISCRETE_METRIC_TOLERANCE,
+            max_constraint_rows: DEFAULT_DISCRETE_METRIC_MAX_ROWS,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DmRowMeta {
+    reference_accel: f64,
+    resistance: f64,
+    is_unilateral: bool,
+    force_lower: f64,
+    force_upper: f64,
+    friction_dof: Option<usize>,
 }
 
 struct TreeScratch {
     workspace: ArticulatedWorkspace,
     mass: Option<TreeSparseMatrix>,
     factor: Option<TreeSparseFactor>,
+    metric_ws: Option<DiscreteMetricWorkspace>,
+    dm_max_rows: usize,
     zero_acc: Vec<f64>,
     q_sub: Vec<f64>,
     v_sub: Vec<f64>,
@@ -319,21 +393,49 @@ struct TreeScratch {
     tau_port: Vec<f64>,
     rhs: Vec<f64>,
     ext_wrenches: Vec<Wrench>,
+    ext_wrenches_eff: Vec<Wrench>,
     v_avg_accum: Vec<f64>,
     twist_ang_accum: Vec<Vec3>,
     twist_lin_accum: Vec<Vec3>,
+    dm_p_stiff: Vec<f64>,
+    dm_p_damp: Vec<f64>,
+    dm_p_disp: Vec<f64>,
+    dm_p_other: Vec<f64>,
+    dm_zeros: Vec<f64>,
+    dm_bias: Vec<f64>,
+    dm_row_dofs: Vec<[usize; 3]>,
+    dm_row_jacs: Vec<[f64; 3]>,
+    dm_row_lens: Vec<usize>,
+    dm_row_meta: Vec<DmRowMeta>,
 }
 
 impl TreeScratch {
-    fn new(model: &ArticulatedModel, sparsity: Option<&Arc<TreeSparsityPattern>>) -> Self {
+    fn try_new(
+        model: &ArticulatedModel,
+        sparsity: Option<&Arc<TreeSparsityPattern>>,
+        integrator: ArticulatedTreeIntegrator,
+    ) -> Result<Self, ArticulatedTreeError> {
         let nq = model.qpos_count();
         let nv = model.dof_count();
         let nlink = model.link_count();
         let zero_v = Vec3::new(0.0, 0.0, 0.0);
-        Self {
+        let (metric_ws, dm_max_rows, dm_nv, dm_cap) = match integrator {
+            ArticulatedTreeIntegrator::Rkmk4 => (None, 0, 0, 0),
+            ArticulatedTreeIntegrator::DiscreteMetric {
+                max_constraint_rows,
+                ..
+            } => {
+                let ws = DiscreteMetricWorkspace::new(model, max_constraint_rows)?;
+                let cap = max_constraint_rows.min(nv.saturating_add(2 * nlink).max(16));
+                (Some(ws), max_constraint_rows, nv, cap)
+            }
+        };
+        Ok(Self {
             workspace: ArticulatedWorkspace::new(model),
             mass: sparsity.map(TreeSparseMatrix::new),
             factor: sparsity.map(TreeSparseFactor::new),
+            metric_ws,
+            dm_max_rows,
             zero_acc: vec![0.0; nv],
             q_sub: vec![0.0; nq],
             v_sub: vec![0.0; nv],
@@ -352,22 +454,43 @@ impl TreeScratch {
             tau_port: vec![0.0; nv],
             rhs: vec![0.0; nv],
             ext_wrenches: vec![Wrench::default(); nlink],
+            ext_wrenches_eff: vec![Wrench::default(); nlink],
             v_avg_accum: vec![0.0; nv],
             twist_ang_accum: vec![zero_v; nlink],
             twist_lin_accum: vec![zero_v; nlink],
-        }
+            dm_p_stiff: vec![0.0; dm_nv],
+            dm_p_damp: vec![0.0; dm_nv],
+            dm_p_disp: vec![0.0; dm_nv],
+            dm_p_other: vec![0.0; dm_nv],
+            dm_zeros: vec![0.0; dm_nv],
+            dm_bias: vec![0.0; dm_nv],
+            dm_row_dofs: Vec::with_capacity(dm_cap),
+            dm_row_jacs: Vec::with_capacity(dm_cap),
+            dm_row_lens: Vec::with_capacity(dm_cap),
+            dm_row_meta: Vec::with_capacity(dm_cap),
+        })
     }
 
     fn matches(
         &self,
         model: &ArticulatedModel,
         sparsity: Option<&Arc<TreeSparsityPattern>>,
+        integrator: ArticulatedTreeIntegrator,
     ) -> bool {
+        let (want_dm, want_rows) = match integrator {
+            ArticulatedTreeIntegrator::Rkmk4 => (false, 0),
+            ArticulatedTreeIntegrator::DiscreteMetric {
+                max_constraint_rows,
+                ..
+            } => (true, max_constraint_rows),
+        };
         self.q_sub.len() == model.qpos_count()
             && self.v_sub.len() == model.dof_count()
             && self.ext_wrenches.len() == model.link_count()
             && self.mass.is_some() == sparsity.is_some()
             && self.factor.is_some() == sparsity.is_some()
+            && self.metric_ws.is_some() == want_dm
+            && self.dm_max_rows == want_rows
     }
 }
 
@@ -433,10 +556,13 @@ impl ArticulatedTreeState {
     /// Pre-allocate transient workspace scratch for `component` so even the
     /// first `propose` call avoids heap allocation.
     pub fn prepare_for(&mut self, component: &ArticulatedTreeComponent) {
-        self.scratch = Some(TreeScratch::new(
+        if let Ok(scratch) = TreeScratch::try_new(
             &component.model,
             component.sparsity.as_ref(),
-        ));
+            component.config.integrator,
+        ) {
+            self.scratch = Some(scratch);
+        }
     }
 
     /// Whether transient solver scratch is currently allocated.
@@ -449,15 +575,16 @@ impl ArticulatedTreeState {
         &mut self,
         model: &ArticulatedModel,
         sparsity: Option<&Arc<TreeSparsityPattern>>,
-    ) -> &mut TreeScratch {
+        integrator: ArticulatedTreeIntegrator,
+    ) -> Result<&mut TreeScratch, ArticulatedTreeError> {
         let needs_rebuild = self
             .scratch
             .as_ref()
-            .is_none_or(|s| !s.matches(model, sparsity));
+            .is_none_or(|s| !s.matches(model, sparsity, integrator));
         if needs_rebuild {
-            self.scratch = Some(TreeScratch::new(model, sparsity));
+            self.scratch = Some(TreeScratch::try_new(model, sparsity, integrator)?);
         }
-        self.scratch.as_mut().expect("scratch initialized above")
+        Ok(self.scratch.as_mut().expect("scratch initialized above"))
     }
 }
 
@@ -573,6 +700,7 @@ pub struct ArticulatedTreeComponent {
     total_out: usize,
     total_mass_kg: f64,
     mech_input_mask: u64,
+    has_passive_gravcomp: bool,
 }
 
 impl ArticulatedTreeComponent {
@@ -611,17 +739,46 @@ impl ArticulatedTreeComponent {
             "config.base.world_from_base.translation",
         )?;
 
+        if let ArticulatedTreeIntegrator::DiscreteMetric {
+            tolerance,
+            max_constraint_rows,
+            ..
+        } = config.integrator
+        {
+            if !tolerance.is_finite() || tolerance <= 0.0 {
+                return Err(ArticulatedTreeError::InvalidConfig {
+                    field: "integrator.tolerance",
+                    detail: "must be finite and > 0",
+                });
+            }
+            let dual_bytes = max_constraint_rows
+                .checked_mul(max_constraint_rows)
+                .and_then(|n| n.checked_mul(16));
+            if dual_bytes.is_none_or(|b| b > DEFAULT_MAX_DUAL_MATRIX_BYTES) {
+                return Err(ArticulatedTreeError::InvalidConfig {
+                    field: "integrator.max_constraint_rows",
+                    detail: "dual scratch exceeds 256 MiB budget",
+                });
+            }
+        }
+
+        let any_act_gravcomp = model.links().iter().any(|l| l.joint().act_gravcomp());
+        let mut has_passive_gravcomp = false;
         let mut mass_dd = Dd::ZERO;
         for (idx, link) in model.links().iter().enumerate() {
             let gc = link.body_gravcomp();
             if gc != 0.0 {
-                return Err(ArticulatedTreeError::UnsupportedGravityCompensation {
-                    link: idx,
-                    fraction: gc,
-                });
+                if !gc.is_finite() || any_act_gravcomp {
+                    return Err(ArticulatedTreeError::UnsupportedGravityCompensation {
+                        link: idx,
+                        fraction: gc,
+                    });
+                }
+                has_passive_gravcomp = true;
             }
-            if let JointLimitPolicy::UnilateralConstraint { compliance, .. } =
-                link.joint().dynamics().limit_policy()
+            if matches!(config.integrator, ArticulatedTreeIntegrator::Rkmk4)
+                && let JointLimitPolicy::UnilateralConstraint { compliance, .. } =
+                    link.joint().dynamics().limit_policy()
                 && compliance <= 0.0
             {
                 return Err(ArticulatedTreeError::RigidStopRequiresCompliance { link: idx });
@@ -904,6 +1061,7 @@ impl ArticulatedTreeComponent {
             total_out: out_cursor,
             total_mass_kg,
             mech_input_mask,
+            has_passive_gravcomp,
         })
     }
 
@@ -1123,6 +1281,7 @@ impl ArticulatedTreeComponent {
             if let JointLimitPolicy::UnilateralConstraint {
                 margin, compliance, ..
             } = dyn_p.limit_policy()
+                && compliance > 0.0
             {
                 let k_lim = 1.0 / compliance;
                 if joint.is_scalar()
@@ -1240,13 +1399,13 @@ impl ArticulatedTreeComponent {
             let com_w = kin.world_from_link[i]
                 .transform_point(inertia.center_of_mass())
                 .map_err(|err| ArticulatedTreeError::Geometry(format!("{err:?}")))?;
-            let m = inertia.mass();
+            let m_eff = inertia.mass() * (1.0 - link.body_gravcomp());
             let gx = Dd::from_f64(g.x) * Dd::from_f64(com_w.x);
             let gy = Dd::from_f64(g.y) * Dd::from_f64(com_w.y);
             let gz = Dd::from_f64(g.z) * Dd::from_f64(com_w.z);
-            total = total - Dd::from_f64(m) * (gx + gy + gz);
+            total = total - Dd::from_f64(m_eff) * (gx + gy + gz);
             abs_terms +=
-                m * ((g.x * com_w.x).abs() + (g.y * com_w.y).abs() + (g.z * com_w.z).abs());
+                m_eff.abs() * ((g.x * com_w.x).abs() + (g.y * com_w.y).abs() + (g.z * com_w.z).abs());
 
             if let Some(va) = self.model.dof_index(i) {
                 let arm = link.joint().effective_armature();
@@ -1296,6 +1455,7 @@ impl ArticulatedTreeComponent {
             if let JointLimitPolicy::UnilateralConstraint {
                 margin, compliance, ..
             } = dyn_p.limit_policy()
+                && compliance > 0.0
             {
                 let inv_c = 1.0 / compliance;
                 if joint.is_scalar()
@@ -1337,6 +1497,38 @@ impl ArticulatedTreeComponent {
         Ok((total, abs_terms))
     }
 
+    fn populate_gravcomp_wrenches(
+        &self,
+        qpos: &[f64],
+        zero_vel: &[f64],
+        ext_wrenches: &[Wrench],
+        workspace: &mut ArticulatedWorkspace,
+        out: &mut [Wrench],
+    ) -> Result<(), ArticulatedTreeError> {
+        out.copy_from_slice(ext_wrenches);
+        let g = self.config.gravity_world;
+        if !self.has_passive_gravcomp || g.dot(g) == 0.0 {
+            return Ok(());
+        }
+        let kin = forward_kinematics_into(&self.model, self.config.base, qpos, zero_vel, workspace)?;
+        for (i, link) in self.model.links().iter().enumerate() {
+            let gc = link.body_gravcomp();
+            if gc == 0.0 {
+                continue;
+            }
+            let force_world = g.scale(-(link.inertia().mass() * gc));
+            let force_body = kin.world_from_link[i]
+                .rotation()
+                .inverse()
+                .rotate(force_world)
+                .map_err(|err| ArticulatedTreeError::Geometry(format!("{err:?}")))?;
+            let torque_body = link.inertia().center_of_mass().cross(force_body);
+            let cur = out[i];
+            out[i] = Wrench::new(cur.torque + torque_body, cur.force + force_body);
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn eval_stage_accel(
         &self,
@@ -1344,6 +1536,7 @@ impl ArticulatedTreeComponent {
         qvel: &[f64],
         tau_port: &[f64],
         ext_wrenches: &[Wrench],
+        ext_wrenches_eff: &mut [Wrench],
         zero_acc: &[f64],
         rhs: &mut [f64],
         workspace: &mut ArticulatedWorkspace,
@@ -1356,6 +1549,12 @@ impl ArticulatedTreeComponent {
             let _ = forward_kinematics_into(&self.model, self.config.base, qpos, qvel, workspace)?;
             return Ok(0.0);
         }
+        let ext_slice: &[Wrench] = if self.has_passive_gravcomp {
+            self.populate_gravcomp_wrenches(qpos, zero_acc, ext_wrenches, workspace, ext_wrenches_eff)?;
+            ext_wrenches_eff
+        } else {
+            ext_wrenches
+        };
         let bias = inverse_dynamics_into(
             &self.model,
             self.config.base,
@@ -1363,7 +1562,7 @@ impl ArticulatedTreeComponent {
             qvel,
             zero_acc,
             self.config.gravity_world,
-            ext_wrenches,
+            ext_slice,
             workspace,
         )?;
         for d in 0..nv {
@@ -1414,6 +1613,15 @@ impl ArticulatedTreeComponent {
         workspace: &mut ArticulatedWorkspace,
         out: &mut [f64],
     ) -> Result<(), ArticulatedTreeError> {
+        let mut ext_eff_buf = Vec::new();
+        let ext_slice: &[Wrench] = if self.has_passive_gravcomp {
+            ext_eff_buf.resize(ext_wrenches.len(), Wrench::default());
+            let zero_vel = vec![0.0; qvel.len()];
+            self.populate_gravcomp_wrenches(qpos, &zero_vel, ext_wrenches, workspace, &mut ext_eff_buf)?;
+            &ext_eff_buf
+        } else {
+            ext_wrenches
+        };
         let id = inverse_dynamics_into(
             &self.model,
             self.config.base,
@@ -1421,7 +1629,7 @@ impl ArticulatedTreeComponent {
             qvel,
             qacc,
             self.config.gravity_world,
-            ext_wrenches,
+            ext_slice,
             workspace,
         )?;
         out.copy_from_slice(id.generalized_force);
@@ -1453,6 +1661,7 @@ impl ArticulatedTreeComponent {
         let nlink = self.model.link_count();
         let mut tau_port = vec![0.0; nv];
         let mut ext_wrenches = vec![Wrench::default(); nlink];
+        let mut ext_wrenches_eff = vec![Wrench::default(); nlink];
         let _ = self.unpack_inputs(inputs, &mut tau_port, &mut ext_wrenches)?;
 
         let mut ws = ArticulatedWorkspace::new(&self.model);
@@ -1514,6 +1723,7 @@ impl ArticulatedTreeComponent {
                     &v_s[s],
                     &tau_port,
                     &ext_wrenches,
+                    &mut ext_wrenches_eff,
                     &zero_acc,
                     &mut rhs,
                     &mut ws,
@@ -2019,6 +2229,19 @@ impl Component for ArticulatedTreeComponent {
         words.push(self.config.substeps as u64);
         words.push(u64::from(self.config.include_body_wrench_ports));
         words.push(canon_bits(self.config.friction_smoothing_v));
+        match self.config.integrator {
+            ArticulatedTreeIntegrator::Rkmk4 => words.push(0),
+            ArticulatedTreeIntegrator::DiscreteMetric {
+                refsafe,
+                tolerance,
+                max_constraint_rows,
+            } => {
+                words.push(1);
+                words.push(u64::from(refsafe));
+                words.push(canon_bits(tolerance));
+                words.push(max_constraint_rows as u64);
+            }
+        }
         push_vec3_canon(self.config.gravity_world, words);
         push_se3_canon(self.config.base.world_from_base, words);
         push_twist_canon(self.config.base.twist_body, words);
@@ -2134,7 +2357,11 @@ impl Component for ArticulatedTreeComponent {
         copy_slice_in_place(&mut new.eq_active, &old.eq_active);
         copy_slice_in_place(&mut new.warmstart, &old.warmstart);
 
-        let _ = new.ensure_scratch(&self.model, self.sparsity.as_ref());
+        let _ = new.ensure_scratch(
+            &self.model,
+            self.sparsity.as_ref(),
+            self.config.integrator,
+        )?;
         let Some(scratch) = new.scratch.as_mut() else {
             unreachable!("ensure_scratch initializes `new.scratch`");
         };
@@ -2149,7 +2376,11 @@ impl Component for ArticulatedTreeComponent {
                 Err(ArticulatedTreeError::Articulated(
                     ArticulatedError::WorkspaceModelMismatch,
                 )) => {
-                    *scratch = TreeScratch::new(&self.model, self.sparsity.as_ref());
+                    *scratch = TreeScratch::try_new(
+                        &self.model,
+                        self.sparsity.as_ref(),
+                        self.config.integrator,
+                    )?;
                     let _ = self.unpack_inputs(
                         inputs,
                         &mut scratch.tau_port,
@@ -2172,203 +2403,655 @@ impl Component for ArticulatedTreeComponent {
         let substeps = self.config.substeps;
         let h = dt_s / (substeps as f64);
         let mut dissipated_dd = Dd::ZERO;
+        let mut max_residual = 0.0_f64;
+        let mut receipt_tolerance = 0.0_f64;
 
-        for _ in 0..substeps {
-            cx.checkpoint()
-                .map_err(|_| ArticulatedTreeError::Cancelled)?;
+        match self.config.integrator {
+            ArticulatedTreeIntegrator::Rkmk4 => {
+                for _ in 0..substeps {
+                    cx.checkpoint()
+                        .map_err(|_| ArticulatedTreeError::Cancelled)?;
 
-            // Stage 1: (q_sub, v_sub), u1 = 0 so k_u1 = v_sub.
-            scratch.k_u1.copy_from_slice(&scratch.v_sub);
-            let p1 = self.eval_stage_accel(
-                &scratch.q_sub,
-                &scratch.v_sub,
-                &scratch.tau_port,
-                &scratch.ext_wrenches,
-                &scratch.zero_acc,
-                &mut scratch.rhs,
-                &mut scratch.workspace,
-                scratch.mass.as_mut(),
-                scratch.factor.as_mut(),
-                &mut scratch.k_v1,
-            )?;
-            if has_wrenches {
-                let kin = forward_kinematics_into(
-                    &self.model,
-                    self.config.base,
-                    &scratch.q_sub,
-                    &scratch.v_sub,
-                    &mut scratch.workspace,
-                )?;
-                for l in 0..nlink {
-                    let tw = kin.body_twist[l];
-                    scratch.twist_ang_accum[l] =
-                        scratch.twist_ang_accum[l] + tw.angular.scale(RK4_WEIGHTS[0]);
-                    scratch.twist_lin_accum[l] =
-                        scratch.twist_lin_accum[l] + tw.linear.scale(RK4_WEIGHTS[0]);
+                    // Stage 1: (q_sub, v_sub), u1 = 0 so k_u1 = v_sub.
+                    scratch.k_u1.copy_from_slice(&scratch.v_sub);
+                    let p1 = self.eval_stage_accel(
+                        &scratch.q_sub,
+                        &scratch.v_sub,
+                        &scratch.tau_port,
+                        &scratch.ext_wrenches,
+                        &mut scratch.ext_wrenches_eff,
+                        &scratch.zero_acc,
+                        &mut scratch.rhs,
+                        &mut scratch.workspace,
+                        scratch.mass.as_mut(),
+                        scratch.factor.as_mut(),
+                        &mut scratch.k_v1,
+                    )?;
+                    if has_wrenches {
+                        let kin = forward_kinematics_into(
+                            &self.model,
+                            self.config.base,
+                            &scratch.q_sub,
+                            &scratch.v_sub,
+                            &mut scratch.workspace,
+                        )?;
+                        for l in 0..nlink {
+                            let tw = kin.body_twist[l];
+                            scratch.twist_ang_accum[l] =
+                                scratch.twist_ang_accum[l] + tw.angular.scale(RK4_WEIGHTS[0]);
+                            scratch.twist_lin_accum[l] =
+                                scratch.twist_lin_accum[l] + tw.linear.scale(RK4_WEIGHTS[0]);
+                        }
+                    }
+                    for d in 0..nv {
+                        scratch.v_avg_accum[d] += RK4_WEIGHTS[0] * scratch.v_sub[d];
+                    }
+
+                    // Stage 2: u2 = 0.5 * h * k_u1, v2 = v_sub + 0.5 * h * k_v1.
+                    for d in 0..nv {
+                        scratch.u_stage[d] = 0.5 * h * scratch.k_u1[d];
+                        scratch.v_stage[d] = scratch.v_sub[d] + 0.5 * h * scratch.k_v1[d];
+                    }
+                    integrate_pos_into(
+                        &self.model,
+                        &scratch.q_sub,
+                        &scratch.u_stage,
+                        1.0,
+                        &mut scratch.q_stage,
+                    )?;
+                    self.map_dexpinv_into(&scratch.u_stage, &scratch.v_stage, &mut scratch.k_u2);
+                    let p2 = self.eval_stage_accel(
+                        &scratch.q_stage,
+                        &scratch.v_stage,
+                        &scratch.tau_port,
+                        &scratch.ext_wrenches,
+                        &mut scratch.ext_wrenches_eff,
+                        &scratch.zero_acc,
+                        &mut scratch.rhs,
+                        &mut scratch.workspace,
+                        scratch.mass.as_mut(),
+                        scratch.factor.as_mut(),
+                        &mut scratch.k_v2,
+                    )?;
+                    if has_wrenches {
+                        let kin = forward_kinematics_into(
+                            &self.model,
+                            self.config.base,
+                            &scratch.q_stage,
+                            &scratch.v_stage,
+                            &mut scratch.workspace,
+                        )?;
+                        for l in 0..nlink {
+                            let tw = kin.body_twist[l];
+                            scratch.twist_ang_accum[l] =
+                                scratch.twist_ang_accum[l] + tw.angular.scale(RK4_WEIGHTS[1]);
+                            scratch.twist_lin_accum[l] =
+                                scratch.twist_lin_accum[l] + tw.linear.scale(RK4_WEIGHTS[1]);
+                        }
+                    }
+                    for d in 0..nv {
+                        scratch.v_avg_accum[d] += RK4_WEIGHTS[1] * scratch.v_stage[d];
+                    }
+
+                    // Stage 3: u3 = 0.5 * h * k_u2, v3 = v_sub + 0.5 * h * k_v2.
+                    for d in 0..nv {
+                        scratch.u_stage[d] = 0.5 * h * scratch.k_u2[d];
+                        scratch.v_stage[d] = scratch.v_sub[d] + 0.5 * h * scratch.k_v2[d];
+                    }
+                    integrate_pos_into(
+                        &self.model,
+                        &scratch.q_sub,
+                        &scratch.u_stage,
+                        1.0,
+                        &mut scratch.q_stage,
+                    )?;
+                    self.map_dexpinv_into(&scratch.u_stage, &scratch.v_stage, &mut scratch.k_u3);
+                    let p3 = self.eval_stage_accel(
+                        &scratch.q_stage,
+                        &scratch.v_stage,
+                        &scratch.tau_port,
+                        &scratch.ext_wrenches,
+                        &mut scratch.ext_wrenches_eff,
+                        &scratch.zero_acc,
+                        &mut scratch.rhs,
+                        &mut scratch.workspace,
+                        scratch.mass.as_mut(),
+                        scratch.factor.as_mut(),
+                        &mut scratch.k_v3,
+                    )?;
+                    if has_wrenches {
+                        let kin = forward_kinematics_into(
+                            &self.model,
+                            self.config.base,
+                            &scratch.q_stage,
+                            &scratch.v_stage,
+                            &mut scratch.workspace,
+                        )?;
+                        for l in 0..nlink {
+                            let tw = kin.body_twist[l];
+                            scratch.twist_ang_accum[l] =
+                                scratch.twist_ang_accum[l] + tw.angular.scale(RK4_WEIGHTS[2]);
+                            scratch.twist_lin_accum[l] =
+                                scratch.twist_lin_accum[l] + tw.linear.scale(RK4_WEIGHTS[2]);
+                        }
+                    }
+                    for d in 0..nv {
+                        scratch.v_avg_accum[d] += RK4_WEIGHTS[2] * scratch.v_stage[d];
+                    }
+
+                    // Stage 4: u4 = h * k_u3, v4 = v_sub + h * k_v3.
+                    for d in 0..nv {
+                        scratch.u_stage[d] = h * scratch.k_u3[d];
+                        scratch.v_stage[d] = scratch.v_sub[d] + h * scratch.k_v3[d];
+                    }
+                    integrate_pos_into(
+                        &self.model,
+                        &scratch.q_sub,
+                        &scratch.u_stage,
+                        1.0,
+                        &mut scratch.q_stage,
+                    )?;
+                    self.map_dexpinv_into(&scratch.u_stage, &scratch.v_stage, &mut scratch.k_u4);
+                    let p4 = self.eval_stage_accel(
+                        &scratch.q_stage,
+                        &scratch.v_stage,
+                        &scratch.tau_port,
+                        &scratch.ext_wrenches,
+                        &mut scratch.ext_wrenches_eff,
+                        &scratch.zero_acc,
+                        &mut scratch.rhs,
+                        &mut scratch.workspace,
+                        scratch.mass.as_mut(),
+                        scratch.factor.as_mut(),
+                        &mut scratch.k_v4,
+                    )?;
+                    if has_wrenches {
+                        let kin = forward_kinematics_into(
+                            &self.model,
+                            self.config.base,
+                            &scratch.q_stage,
+                            &scratch.v_stage,
+                            &mut scratch.workspace,
+                        )?;
+                        for l in 0..nlink {
+                            let tw = kin.body_twist[l];
+                            scratch.twist_ang_accum[l] =
+                                scratch.twist_ang_accum[l] + tw.angular.scale(RK4_WEIGHTS[3]);
+                            scratch.twist_lin_accum[l] =
+                                scratch.twist_lin_accum[l] + tw.linear.scale(RK4_WEIGHTS[3]);
+                        }
+                    }
+                    for d in 0..nv {
+                        scratch.v_avg_accum[d] += RK4_WEIGHTS[3] * scratch.v_stage[d];
+                        scratch.u_end[d] = h
+                            * (RK4_WEIGHTS[0] * scratch.k_u1[d]
+                                + RK4_WEIGHTS[1] * scratch.k_u2[d]
+                                + RK4_WEIGHTS[2] * scratch.k_u3[d]
+                                + RK4_WEIGHTS[3] * scratch.k_u4[d]);
+                        scratch.v_sub[d] += h
+                            * (RK4_WEIGHTS[0] * scratch.k_v1[d]
+                                + RK4_WEIGHTS[1] * scratch.k_v2[d]
+                                + RK4_WEIGHTS[2] * scratch.k_v3[d]
+                                + RK4_WEIGHTS[3] * scratch.k_v4[d]);
+                    }
+                    integrate_pos_into(
+                        &self.model,
+                        &scratch.q_sub,
+                        &scratch.u_end,
+                        1.0,
+                        &mut scratch.q_stage,
+                    )?;
+                    scratch.q_sub.copy_from_slice(&scratch.q_stage);
+
+                    let p_avg = Dd::from_f64(RK4_WEIGHTS[0]) * Dd::from_f64(p1)
+                        + Dd::from_f64(RK4_WEIGHTS[1]) * Dd::from_f64(p2)
+                        + Dd::from_f64(RK4_WEIGHTS[2]) * Dd::from_f64(p3)
+                        + Dd::from_f64(RK4_WEIGHTS[3]) * Dd::from_f64(p4);
+                    dissipated_dd = dissipated_dd + Dd::from_f64(h) * p_avg;
                 }
             }
-            for d in 0..nv {
-                scratch.v_avg_accum[d] += RK4_WEIGHTS[0] * scratch.v_sub[d];
-            }
+            ArticulatedTreeIntegrator::DiscreteMetric {
+                refsafe,
+                tolerance,
+                max_constraint_rows,
+            } => {
+                receipt_tolerance = tolerance;
+                if nv == 0 {
+                    for _ in 0..substeps {
+                        cx.checkpoint()
+                            .map_err(|_| ArticulatedTreeError::Cancelled)?;
+                        let _ = forward_kinematics_into(
+                            &self.model,
+                            self.config.base,
+                            &scratch.q_sub,
+                            &scratch.v_sub,
+                            &mut scratch.workspace,
+                        )?;
+                    }
+                } else {
+                    for sub_idx in 0..substeps {
+                        cx.checkpoint()
+                            .map_err(|_| ArticulatedTreeError::Cancelled)?;
 
-            // Stage 2: u2 = 0.5 * h * k_u1, v2 = v_sub + 0.5 * h * k_v1.
-            for d in 0..nv {
-                scratch.u_stage[d] = 0.5 * h * scratch.k_u1[d];
-                scratch.v_stage[d] = scratch.v_sub[d] + 0.5 * h * scratch.k_v1[d];
-            }
-            integrate_pos_into(
-                &self.model,
-                &scratch.q_sub,
-                &scratch.u_stage,
-                1.0,
-                &mut scratch.q_stage,
-            )?;
-            self.map_dexpinv_into(&scratch.u_stage, &scratch.v_stage, &mut scratch.k_u2);
-            let p2 = self.eval_stage_accel(
-                &scratch.q_stage,
-                &scratch.v_stage,
-                &scratch.tau_port,
-                &scratch.ext_wrenches,
-                &scratch.zero_acc,
-                &mut scratch.rhs,
-                &mut scratch.workspace,
-                scratch.mass.as_mut(),
-                scratch.factor.as_mut(),
-                &mut scratch.k_v2,
-            )?;
-            if has_wrenches {
-                let kin = forward_kinematics_into(
-                    &self.model,
-                    self.config.base,
-                    &scratch.q_stage,
-                    &scratch.v_stage,
-                    &mut scratch.workspace,
-                )?;
-                for l in 0..nlink {
-                    let tw = kin.body_twist[l];
-                    scratch.twist_ang_accum[l] =
-                        scratch.twist_ang_accum[l] + tw.angular.scale(RK4_WEIGHTS[1]);
-                    scratch.twist_lin_accum[l] =
-                        scratch.twist_lin_accum[l] + tw.linear.scale(RK4_WEIGHTS[1]);
+                        // 1) RNEA bias including passive body_gravcomp counterweight wrenches.
+                        let ext_slice: &[Wrench] = if self.has_passive_gravcomp {
+                            self.populate_gravcomp_wrenches(
+                                &scratch.q_sub,
+                                &scratch.zero_acc,
+                                &scratch.ext_wrenches,
+                                &mut scratch.workspace,
+                                &mut scratch.ext_wrenches_eff,
+                            )?;
+                            &scratch.ext_wrenches_eff
+                        } else {
+                            &scratch.ext_wrenches
+                        };
+                        let bias = inverse_dynamics_into(
+                            &self.model,
+                            self.config.base,
+                            &scratch.q_sub,
+                            &scratch.v_sub,
+                            &scratch.zero_acc,
+                            self.config.gravity_world,
+                            ext_slice,
+                            &mut scratch.workspace,
+                        )?;
+                        scratch.dm_bias.copy_from_slice(bias.generalized_force);
+
+                        // 2) Passive spring/damper arrays + unilateral stop & Coulomb frictionloss rows.
+                        scratch.dm_p_stiff.fill(0.0);
+                        scratch.dm_p_damp.fill(0.0);
+                        scratch.dm_p_disp.fill(0.0);
+                        scratch.dm_p_other.fill(0.0);
+                        scratch.dm_row_dofs.clear();
+                        scratch.dm_row_jacs.clear();
+                        scratch.dm_row_lens.clear();
+                        scratch.dm_row_meta.clear();
+
+                        let mut poly_diss_j = 0.0_f64;
+                        for (link_idx, link) in self.model.links().iter().enumerate() {
+                            let (Some(qa), Some(va)) = (
+                                self.model.qpos_adr(link_idx),
+                                self.model.dof_index(link_idx),
+                            ) else {
+                                continue;
+                            };
+                            let joint = link.joint();
+                            let dyn_p = joint.dynamics();
+                            let dof_len = joint.dof_count();
+
+                            let k = dyn_p.stiffness();
+                            if k > 0.0 {
+                                match joint.kind() {
+                                    JointKind::Fixed => {}
+                                    JointKind::Revolute
+                                    | JointKind::Prismatic
+                                    | JointKind::Helical => {
+                                        scratch.dm_p_stiff[va] = k;
+                                        scratch.dm_p_disp[va] = scratch.q_sub[qa] - dyn_p.spring_ref();
+                                    }
+                                    JointKind::Ball => {
+                                        let d = quat_spring_diff(
+                                            &scratch.q_sub[qa..qa + 4],
+                                            dyn_p.spring_ref_quat(),
+                                        )?;
+                                        scratch.dm_p_stiff[va] = k;
+                                        scratch.dm_p_stiff[va + 1] = k;
+                                        scratch.dm_p_stiff[va + 2] = k;
+                                        scratch.dm_p_disp[va] = d.x;
+                                        scratch.dm_p_disp[va + 1] = d.y;
+                                        scratch.dm_p_disp[va + 2] = d.z;
+                                    }
+                                    JointKind::Free => {
+                                        let t_ref = dyn_p.spring_ref_translation();
+                                        let d = quat_spring_diff(
+                                            &scratch.q_sub[qa + 3..qa + 7],
+                                            dyn_p.spring_ref_quat(),
+                                        )?;
+                                        for c in 0..6 {
+                                            scratch.dm_p_stiff[va + c] = k;
+                                        }
+                                        scratch.dm_p_disp[va] = scratch.q_sub[qa] - t_ref.x;
+                                        scratch.dm_p_disp[va + 1] = scratch.q_sub[qa + 1] - t_ref.y;
+                                        scratch.dm_p_disp[va + 2] = scratch.q_sub[qa + 2] - t_ref.z;
+                                        scratch.dm_p_disp[va + 3] = d.x;
+                                        scratch.dm_p_disp[va + 4] = d.y;
+                                        scratch.dm_p_disp[va + 5] = d.z;
+                                    }
+                                }
+                            }
+
+                            let d0 = dyn_p.damping();
+                            let d_poly = dyn_p.damping_poly();
+                            for offset in 0..dof_len {
+                                let idx = va + offset;
+                                scratch.dm_p_damp[idx] = d0;
+                                if d_poly[0] > 0.0 || d_poly[1] > 0.0 {
+                                    let v = scratch.v_sub[idx];
+                                    let extra_c = odd_poly_damping_coeff(0.0, d_poly, v);
+                                    scratch.dm_p_other[idx] -= extra_c * v;
+                                    poly_diss_j += h * extra_c * v * v;
+                                }
+                            }
+
+                            if let JointLimitPolicy::UnilateralConstraint {
+                                margin,
+                                restitution,
+                                compliance,
+                            } = dyn_p.limit_policy()
+                            {
+                                if joint.is_scalar()
+                                    && let Some(lim) = joint.limits()
+                                {
+                                    let q = scratch.q_sub[qa];
+                                    let v = scratch.v_sub[va];
+                                    // Lower stop: dist = q - lower, J = +1, v_n = +v.
+                                    let dist_lo = q - lim.lower();
+                                    let active_lo = if compliance > 0.0 {
+                                        dist_lo < margin
+                                    } else {
+                                        dist_lo <= margin || dist_lo + h * v <= 0.0
+                                    };
+                                    if active_lo {
+                                        let (aref, res) = unilateral_stop_aref_r(
+                                            dist_lo, v, margin, restitution, compliance, 0.0, h,
+                                        );
+                                        scratch.dm_row_dofs.push([va, 0, 0]);
+                                        scratch.dm_row_jacs.push([1.0, 0.0, 0.0]);
+                                        scratch.dm_row_lens.push(1);
+                                        scratch.dm_row_meta.push(DmRowMeta {
+                                            reference_accel: aref,
+                                            resistance: res,
+                                            is_unilateral: true,
+                                            force_lower: 0.0,
+                                            force_upper: f64::INFINITY,
+                                            friction_dof: None,
+                                        });
+                                    }
+                                    // Upper stop: dist = upper - q, J = -1, v_n = -v.
+                                    let dist_hi = lim.upper() - q;
+                                    let vn_hi = -v;
+                                    let active_hi = if compliance > 0.0 {
+                                        dist_hi < margin
+                                    } else {
+                                        dist_hi <= margin || dist_hi + h * vn_hi <= 0.0
+                                    };
+                                    if active_hi {
+                                        let (aref, res) = unilateral_stop_aref_r(
+                                            dist_hi, vn_hi, margin, restitution, compliance, 0.0, h,
+                                        );
+                                        scratch.dm_row_dofs.push([va, 0, 0]);
+                                        scratch.dm_row_jacs.push([-1.0, 0.0, 0.0]);
+                                        scratch.dm_row_lens.push(1);
+                                        scratch.dm_row_meta.push(DmRowMeta {
+                                            reference_accel: aref,
+                                            resistance: res,
+                                            is_unilateral: true,
+                                            force_lower: 0.0,
+                                            force_upper: f64::INFINITY,
+                                            friction_dof: None,
+                                        });
+                                    }
+                                } else if joint.kind() == JointKind::Ball
+                                    && let Some(max_angle) = joint.effective_ball_cone_limit()
+                                {
+                                    let theta = parse_so3(&scratch.q_sub[qa..qa + 4])?.log().angular;
+                                    let angle = theta.norm();
+                                    let dist = max_angle - angle;
+                                    let omega = Vec3::new(
+                                        scratch.v_sub[va],
+                                        scratch.v_sub[va + 1],
+                                        scratch.v_sub[va + 2],
+                                    );
+                                    if angle > 1.0e-12 {
+                                        let hat = theta.scale(1.0 / angle);
+                                        let vn = -hat.dot(omega);
+                                        let active = if compliance > 0.0 {
+                                            dist < margin
+                                        } else {
+                                            dist <= margin || dist + h * vn <= 0.0
+                                        };
+                                        if active {
+                                            let w_par = hat.dot(omega);
+                                            let w_perp_sq =
+                                                (omega.dot(omega) - w_par * w_par).max(0.0);
+                                            let jdot = if angle > 1.0e-6 {
+                                                let half = 0.5 * angle;
+                                                -0.5 * (det::cos(half) / det::sin(half)) * w_perp_sq
+                                            } else {
+                                                0.0
+                                            };
+                                            let (aref, res) = unilateral_stop_aref_r(
+                                                dist, vn, margin, restitution, compliance, jdot, h,
+                                            );
+                                            scratch.dm_row_dofs.push([va, va + 1, va + 2]);
+                                            scratch.dm_row_jacs.push([-hat.x, -hat.y, -hat.z]);
+                                            scratch.dm_row_lens.push(3);
+                                            scratch.dm_row_meta.push(DmRowMeta {
+                                                reference_accel: aref,
+                                                resistance: res,
+                                                is_unilateral: true,
+                                                force_lower: 0.0,
+                                                force_upper: f64::INFINITY,
+                                                friction_dof: None,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+
+                            let fl = dyn_p.frictionloss();
+                            if fl > 0.0 {
+                                for offset in 0..dof_len {
+                                    let d = va + offset;
+                                    scratch.dm_row_dofs.push([d, 0, 0]);
+                                    scratch.dm_row_jacs.push([1.0, 0.0, 0.0]);
+                                    scratch.dm_row_lens.push(1);
+                                    scratch.dm_row_meta.push(DmRowMeta {
+                                        reference_accel: -scratch.v_sub[d] / h,
+                                        resistance: RIGID_CONSTRAINT_RESISTANCE,
+                                        is_unilateral: false,
+                                        force_lower: -fl,
+                                        force_upper: fl,
+                                        friction_dof: Some(d),
+                                    });
+                                }
+                            }
+                        }
+
+                        let nc = scratch.dm_row_meta.len();
+                        let metric_ws = scratch
+                            .metric_ws
+                            .as_mut()
+                            .expect("DiscreteMetricWorkspace present under DiscreteMetric");
+                        if nc > max_constraint_rows {
+                            return Err(DiscreteMetricError::CapacityExceeded {
+                                field: "constraints",
+                                required: nc,
+                                capacity: max_constraint_rows,
+                            }
+                            .into());
+                        }
+                        // Build CompliantConstraintRow slice without heap allocation when nc <= 64.
+                        const STACK_ROWS: usize = 64;
+                        let dm_receipt = if nc <= STACK_ROWS {
+                            let dummy = CompliantConstraintRow {
+                                dof_indices: &[],
+                                jacobian: &[],
+                                reference_accel: 0.0,
+                                resistance: 1.0,
+                                stiffness: 0.0,
+                                damping: 0.0,
+                                impedance: MAX_IMPEDANCE,
+                                timeconst: 0.0,
+                                min_resistance: RIGID_CONSTRAINT_RESISTANCE,
+                                is_unilateral: false,
+                                force_lower: 0.0,
+                                force_upper: 0.0,
+                            };
+                            let mut rows = [dummy; STACK_ROWS];
+                            for i in 0..nc {
+                                let len = scratch.dm_row_lens[i];
+                                let m = scratch.dm_row_meta[i];
+                                rows[i] = CompliantConstraintRow {
+                                    dof_indices: &scratch.dm_row_dofs[i][..len],
+                                    jacobian: &scratch.dm_row_jacs[i][..len],
+                                    reference_accel: m.reference_accel,
+                                    resistance: m.resistance,
+                                    stiffness: 0.0,
+                                    damping: 0.0,
+                                    impedance: MAX_IMPEDANCE,
+                                    timeconst: 0.0,
+                                    min_resistance: RIGID_CONSTRAINT_RESISTANCE,
+                                    is_unilateral: m.is_unilateral,
+                                    force_lower: m.force_lower,
+                                    force_upper: m.force_upper,
+                                };
+                            }
+                            if sub_idx == 0 {
+                                if self.config.warmstart_len > 0 {
+                                    metric_ws.seed_constraint_warmstart_from_slice(
+                                        &old.warmstart,
+                                        &rows[..nc],
+                                    );
+                                } else {
+                                    metric_ws.reset_constraint_warmstart();
+                                }
+                            }
+                            let dm_inputs = DiscreteMetricInputs {
+                                timestep: h,
+                                integrator: ArticulatedIntegrator::DiscreteMetric,
+                                qfrc_applied: &scratch.tau_port,
+                                qfrc_bias: &scratch.dm_bias,
+                                qfrc_passive_other: &scratch.dm_p_other,
+                                qfrc_act_other: &scratch.dm_zeros,
+                                passive_stiffness: &scratch.dm_p_stiff,
+                                passive_displacement: &scratch.dm_p_disp,
+                                passive_damping: &scratch.dm_p_damp,
+                                act_stiffness: &scratch.dm_zeros,
+                                act_displacement: &scratch.dm_zeros,
+                                act_damping: &scratch.dm_zeros,
+                                cross_couplings: &[],
+                                constraints: &rows[..nc],
+                                tree_awake: None,
+                                refsafe_enabled: refsafe,
+                                constraint_tolerance: tolerance,
+                            };
+                            step_discrete_metric_into(
+                                &self.model,
+                                &scratch.q_sub,
+                                &scratch.v_sub,
+                                &dm_inputs,
+                                &mut scratch.workspace,
+                                metric_ws,
+                                &mut scratch.q_stage,
+                                &mut scratch.v_stage,
+                            )?
+                        } else {
+                            let mut rows = Vec::with_capacity(nc);
+                            for i in 0..nc {
+                                let len = scratch.dm_row_lens[i];
+                                let m = scratch.dm_row_meta[i];
+                                rows.push(CompliantConstraintRow {
+                                    dof_indices: &scratch.dm_row_dofs[i][..len],
+                                    jacobian: &scratch.dm_row_jacs[i][..len],
+                                    reference_accel: m.reference_accel,
+                                    resistance: m.resistance,
+                                    stiffness: 0.0,
+                                    damping: 0.0,
+                                    impedance: MAX_IMPEDANCE,
+                                    timeconst: 0.0,
+                                    min_resistance: RIGID_CONSTRAINT_RESISTANCE,
+                                    is_unilateral: m.is_unilateral,
+                                    force_lower: m.force_lower,
+                                    force_upper: m.force_upper,
+                                });
+                            }
+                            if sub_idx == 0 {
+                                if self.config.warmstart_len > 0 {
+                                    metric_ws
+                                        .seed_constraint_warmstart_from_slice(&old.warmstart, &rows);
+                                } else {
+                                    metric_ws.reset_constraint_warmstart();
+                                }
+                            }
+                            let dm_inputs = DiscreteMetricInputs {
+                                timestep: h,
+                                integrator: ArticulatedIntegrator::DiscreteMetric,
+                                qfrc_applied: &scratch.tau_port,
+                                qfrc_bias: &scratch.dm_bias,
+                                qfrc_passive_other: &scratch.dm_p_other,
+                                qfrc_act_other: &scratch.dm_zeros,
+                                passive_stiffness: &scratch.dm_p_stiff,
+                                passive_displacement: &scratch.dm_p_disp,
+                                passive_damping: &scratch.dm_p_damp,
+                                act_stiffness: &scratch.dm_zeros,
+                                act_displacement: &scratch.dm_zeros,
+                                act_damping: &scratch.dm_zeros,
+                                cross_couplings: &[],
+                                constraints: &rows,
+                                tree_awake: None,
+                                refsafe_enabled: refsafe,
+                                constraint_tolerance: tolerance,
+                            };
+                            step_discrete_metric_into(
+                                &self.model,
+                                &scratch.q_sub,
+                                &scratch.v_sub,
+                                &dm_inputs,
+                                &mut scratch.workspace,
+                                metric_ws,
+                                &mut scratch.q_stage,
+                                &mut scratch.v_stage,
+                            )?
+                        };
+
+                        max_residual = max_residual.max(dm_receipt.constraint_residual);
+                        let mut fl_diss_j = 0.0_f64;
+                        if nc > 0 {
+                            let forces = metric_ws.constraint_forces(nc);
+                            for (i, meta) in scratch.dm_row_meta.iter().enumerate() {
+                                if let Some(d) = meta.friction_dof {
+                                    fl_diss_j += (-forces[i] * scratch.v_stage[d] * h).max(0.0);
+                                }
+                            }
+                        }
+                        dissipated_dd = dissipated_dd
+                            + Dd::from_f64(dm_receipt.energy.physical_dissipation_j.max(0.0))
+                            + Dd::from_f64(fl_diss_j)
+                            + Dd::from_f64(poly_diss_j.max(0.0));
+
+                        scratch.q_sub.copy_from_slice(&scratch.q_stage);
+                        scratch.v_sub.copy_from_slice(&scratch.v_stage);
+                        for d in 0..nv {
+                            scratch.v_avg_accum[d] += scratch.v_sub[d];
+                        }
+                        if has_wrenches {
+                            let kin = forward_kinematics_into(
+                                &self.model,
+                                self.config.base,
+                                &scratch.q_sub,
+                                &scratch.v_sub,
+                                &mut scratch.workspace,
+                            )?;
+                            for l in 0..nlink {
+                                let tw = kin.body_twist[l];
+                                scratch.twist_ang_accum[l] =
+                                    scratch.twist_ang_accum[l] + tw.angular;
+                                scratch.twist_lin_accum[l] =
+                                    scratch.twist_lin_accum[l] + tw.linear;
+                            }
+                        }
+                    }
+                    if self.config.warmstart_len > 0 {
+                        let metric_ws = scratch
+                            .metric_ws
+                            .as_ref()
+                            .expect("DiscreteMetricWorkspace present under DiscreteMetric");
+                        metric_ws.export_constraint_warmstart_to_slice(&mut new.warmstart);
+                    }
                 }
             }
-            for d in 0..nv {
-                scratch.v_avg_accum[d] += RK4_WEIGHTS[1] * scratch.v_stage[d];
-            }
-
-            // Stage 3: u3 = 0.5 * h * k_u2, v3 = v_sub + 0.5 * h * k_v2.
-            for d in 0..nv {
-                scratch.u_stage[d] = 0.5 * h * scratch.k_u2[d];
-                scratch.v_stage[d] = scratch.v_sub[d] + 0.5 * h * scratch.k_v2[d];
-            }
-            integrate_pos_into(
-                &self.model,
-                &scratch.q_sub,
-                &scratch.u_stage,
-                1.0,
-                &mut scratch.q_stage,
-            )?;
-            self.map_dexpinv_into(&scratch.u_stage, &scratch.v_stage, &mut scratch.k_u3);
-            let p3 = self.eval_stage_accel(
-                &scratch.q_stage,
-                &scratch.v_stage,
-                &scratch.tau_port,
-                &scratch.ext_wrenches,
-                &scratch.zero_acc,
-                &mut scratch.rhs,
-                &mut scratch.workspace,
-                scratch.mass.as_mut(),
-                scratch.factor.as_mut(),
-                &mut scratch.k_v3,
-            )?;
-            if has_wrenches {
-                let kin = forward_kinematics_into(
-                    &self.model,
-                    self.config.base,
-                    &scratch.q_stage,
-                    &scratch.v_stage,
-                    &mut scratch.workspace,
-                )?;
-                for l in 0..nlink {
-                    let tw = kin.body_twist[l];
-                    scratch.twist_ang_accum[l] =
-                        scratch.twist_ang_accum[l] + tw.angular.scale(RK4_WEIGHTS[2]);
-                    scratch.twist_lin_accum[l] =
-                        scratch.twist_lin_accum[l] + tw.linear.scale(RK4_WEIGHTS[2]);
-                }
-            }
-            for d in 0..nv {
-                scratch.v_avg_accum[d] += RK4_WEIGHTS[2] * scratch.v_stage[d];
-            }
-
-            // Stage 4: u4 = h * k_u3, v4 = v_sub + h * k_v3.
-            for d in 0..nv {
-                scratch.u_stage[d] = h * scratch.k_u3[d];
-                scratch.v_stage[d] = scratch.v_sub[d] + h * scratch.k_v3[d];
-            }
-            integrate_pos_into(
-                &self.model,
-                &scratch.q_sub,
-                &scratch.u_stage,
-                1.0,
-                &mut scratch.q_stage,
-            )?;
-            self.map_dexpinv_into(&scratch.u_stage, &scratch.v_stage, &mut scratch.k_u4);
-            let p4 = self.eval_stage_accel(
-                &scratch.q_stage,
-                &scratch.v_stage,
-                &scratch.tau_port,
-                &scratch.ext_wrenches,
-                &scratch.zero_acc,
-                &mut scratch.rhs,
-                &mut scratch.workspace,
-                scratch.mass.as_mut(),
-                scratch.factor.as_mut(),
-                &mut scratch.k_v4,
-            )?;
-            if has_wrenches {
-                let kin = forward_kinematics_into(
-                    &self.model,
-                    self.config.base,
-                    &scratch.q_stage,
-                    &scratch.v_stage,
-                    &mut scratch.workspace,
-                )?;
-                for l in 0..nlink {
-                    let tw = kin.body_twist[l];
-                    scratch.twist_ang_accum[l] =
-                        scratch.twist_ang_accum[l] + tw.angular.scale(RK4_WEIGHTS[3]);
-                    scratch.twist_lin_accum[l] =
-                        scratch.twist_lin_accum[l] + tw.linear.scale(RK4_WEIGHTS[3]);
-                }
-            }
-            for d in 0..nv {
-                scratch.v_avg_accum[d] += RK4_WEIGHTS[3] * scratch.v_stage[d];
-                scratch.u_end[d] = h
-                    * (RK4_WEIGHTS[0] * scratch.k_u1[d]
-                        + RK4_WEIGHTS[1] * scratch.k_u2[d]
-                        + RK4_WEIGHTS[2] * scratch.k_u3[d]
-                        + RK4_WEIGHTS[3] * scratch.k_u4[d]);
-                scratch.v_sub[d] += h
-                    * (RK4_WEIGHTS[0] * scratch.k_v1[d]
-                        + RK4_WEIGHTS[1] * scratch.k_v2[d]
-                        + RK4_WEIGHTS[2] * scratch.k_v3[d]
-                        + RK4_WEIGHTS[3] * scratch.k_v4[d]);
-            }
-            integrate_pos_into(
-                &self.model,
-                &scratch.q_sub,
-                &scratch.u_end,
-                1.0,
-                &mut scratch.q_stage,
-            )?;
-            scratch.q_sub.copy_from_slice(&scratch.q_stage);
-
-            let p_avg = Dd::from_f64(RK4_WEIGHTS[0]) * Dd::from_f64(p1)
-                + Dd::from_f64(RK4_WEIGHTS[1]) * Dd::from_f64(p2)
-                + Dd::from_f64(RK4_WEIGHTS[2]) * Dd::from_f64(p3)
-                + Dd::from_f64(RK4_WEIGHTS[3]) * Dd::from_f64(p4);
-            dissipated_dd = dissipated_dd + Dd::from_f64(h) * p_avg;
         }
 
         // Write final configuration/velocity and enforce end-of-step invariants.
@@ -2462,8 +3145,8 @@ impl Component for ArticulatedTreeComponent {
             numerical_loss_j,
             entropy_generated_j_per_k,
             energy_tolerance_j,
-            residual: 0.0,
-            tolerance: 0.0,
+            residual: max_residual,
+            tolerance: receipt_tolerance,
         }))
     }
 }
@@ -2479,6 +3162,12 @@ impl PortTangent for ArticulatedTreeComponent {
         d_outputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
+        if !matches!(self.config.integrator, ArticulatedTreeIntegrator::Rkmk4) {
+            return Err(ArticulatedTreeError::InvalidConfig {
+                field: "integrator",
+                detail: "PortTangent requires Rkmk4 integrator",
+            });
+        }
         if d_inputs.len() != self.total_in {
             return Err(ArticulatedTreeError::SliceLength {
                 vector: "d_inputs",
@@ -2691,6 +3380,12 @@ impl PortTangent for ArticulatedTreeComponent {
         bar_inputs: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error> {
+        if !matches!(self.config.integrator, ArticulatedTreeIntegrator::Rkmk4) {
+            return Err(ArticulatedTreeError::InvalidConfig {
+                field: "integrator",
+                detail: "PortTangent requires Rkmk4 integrator",
+            });
+        }
         if bar_outputs.len() != self.total_out {
             return Err(ArticulatedTreeError::SliceLength {
                 vector: "bar_outputs",
@@ -3212,6 +3907,9 @@ pub enum ArticulatedJointSpec {
         /// Joint axis in child body frame.
         axis: [f64; 3],
     },
+    /// Three-DoF spherical joint with unit quaternion `qpos` `[w, x, y, z]` and
+    /// body-frame angular velocity `qvel` `[wx, wy, wz]`.
+    Ball,
     /// Single-DoF screw joint about/along `axis` with lead `pitch` [m/rad].
     Helical {
         /// Joint axis in child body frame.
@@ -3429,6 +4127,32 @@ pub fn build_tree_from_link_specs(
                 qvel.push(canon_zero(v_rel_child.dot(unit_axis)));
                 (jm, r_rel, disp_child)
             }
+            ArticulatedJointSpec::Ball => {
+                if spec.spring_ref != 0.0 {
+                    return Err(ArticulatedTreeError::InvalidConfig {
+                        field: "link.ball_joint",
+                        detail: "ball joints do not use scalar spring_ref",
+                    });
+                }
+                let mut jm = JointModel::ball();
+                if let Some((lo, hi)) = spec.position_limits {
+                    if lo != 0.0 || !hi.is_finite() || hi <= 0.0 {
+                        return Err(ArticulatedTreeError::InvalidConfig {
+                            field: "link.ball_joint.position_limits",
+                            detail: "ball cone limit expects (0.0, max_angle_rad > 0)",
+                        });
+                    }
+                    jm = jm.with_ball_cone_limit(hi)?;
+                }
+                let q_rel = canonical_quat_array(*r_rel.as_quat())?;
+                qpos.extend_from_slice(&q_rel);
+                qvel.extend_from_slice(&[
+                    canon_zero(w_rel_child.x),
+                    canon_zero(w_rel_child.y),
+                    canon_zero(w_rel_child.z),
+                ]);
+                (jm, So3::identity(), disp_child)
+            }
             ArticulatedJointSpec::Helical { axis, pitch } => {
                 let jm = JointModel::helical(Vec3::new(axis[0], axis[1], axis[2]), pitch, lim)?;
                 let unit_axis = jm.motion_subspace().angular;
@@ -3491,6 +4215,33 @@ pub fn build_tree_from_link_specs(
 
     let model = Arc::new(ArticulatedModel::new(links)?);
     Ok((model, qpos, qvel))
+}
+
+fn unilateral_stop_aref_r(
+    dist: f64,
+    v_n: f64,
+    margin: f64,
+    restitution: f64,
+    compliance: f64,
+    jdot_qvel: f64,
+    h: f64,
+) -> (f64, f64) {
+    let inv_h = 1.0 / h;
+    let inv_h2 = inv_h * inv_h;
+    if compliance > 0.0 {
+        let pen = margin - dist;
+        let aref = pen * inv_h2 - v_n * inv_h - jdot_qvel;
+        let res = (compliance * inv_h2).max(RIGID_CONSTRAINT_RESISTANCE);
+        (aref, res)
+    } else {
+        let v_term = if v_n < 0.0 {
+            (1.0 + restitution) * v_n
+        } else {
+            v_n
+        };
+        let aref = (-dist) * inv_h2 - v_term * inv_h - jdot_qvel;
+        (aref, RIGID_CONSTRAINT_RESISTANCE)
+    }
 }
 
 /// Evaluate one link's world-frame centroid linear velocity `[m/s]` and angular

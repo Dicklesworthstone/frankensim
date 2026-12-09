@@ -947,3 +947,263 @@ fn free_root_link_specs_refuse_nonroot_and_scalar_joint_parameters() {
         ));
     }
 }
+
+#[test]
+fn passive_body_gravcomp_conserves_energy_matches_rkmk4_tangent_and_is_zero_alloc() {
+    use fs_mbd::component::ArticulatedTreeIntegrator;
+    use fs_ports::component::PortTangent;
+
+    let inertia = SpatialInertia::new(2.0, Vec3::new(0.5, 0.0, 0.0), diag_mat3(0.05, 0.2, 0.2))
+        .expect("inertia");
+    let g = Vec3::new(0.0, -9.80665, 0.0);
+
+    // 1. Exact weightless equilibrium at body_gravcomp = 1.0 (horizontal rod stays at rest).
+    let link_full = Link::new(
+        "arm".to_string(),
+        None,
+        Se3::identity(),
+        JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).expect("rev"),
+        inertia,
+    )
+    .with_gravcomp(1.0)
+    .expect("gc");
+    let model_full = Arc::new(ArticulatedModel::new(vec![link_full]).expect("model"));
+    let cfg = ArticulatedTreeConfig::default().with_gravity(g).with_substeps(2);
+    let comp_full = ArticulatedTreeComponent::new(model_full, cfg).expect("comp full");
+    let old = comp_full.initial_state();
+    let mut next = comp_full.initial_state();
+    let inputs = [0.0, 300.0];
+    let mut outputs = vec![0.0; comp_full.output_len()];
+    with_cx(101, |cx| {
+        let prop = comp_full
+            .propose(&old, 0.05, &inputs, &mut next, &mut outputs, cx)
+            .expect("propose weightless");
+        assert!(matches!(prop, Proposal::Step(_)));
+        assert!(next.qpos[0].abs() < 1.0e-14, "qpos={}", next.qpos[0]);
+        assert!(next.qvel[0].abs() < 1.0e-14, "qvel={}", next.qvel[0]);
+    });
+
+    // 2. Partial gravcomp = 0.5 matches half-gravity dynamics, exact PortTangent, conformance, and 0 warm allocs!
+    let link_half = Link::new(
+        "arm".to_string(),
+        None,
+        Se3::identity(),
+        JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).expect("rev"),
+        inertia,
+    )
+    .with_gravcomp(0.5)
+    .expect("gc");
+    let model_half = Arc::new(ArticulatedModel::new(vec![link_half]).expect("model"));
+    let comp_half = ArticulatedTreeComponent::new(Arc::clone(&model_half), cfg).expect("comp half");
+    let link_ref = Link::new(
+        "arm".to_string(),
+        None,
+        Se3::identity(),
+        JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).expect("rev"),
+        inertia,
+    );
+    let comp_ref = ArticulatedTreeComponent::new(
+        Arc::new(ArticulatedModel::new(vec![link_ref]).expect("ref")),
+        ArticulatedTreeConfig::default()
+            .with_gravity(g.scale(0.5))
+            .with_substeps(2),
+    )
+    .expect("comp ref");
+
+    let s0 = comp_half.state_from(vec![0.3], vec![-0.4]).expect("s0");
+    let mut s_half = comp_half.initial_state();
+    let mut s_ref = comp_ref.initial_state();
+    let mut out_half = vec![0.0; comp_half.output_len()];
+    let mut out_ref = vec![0.0; comp_ref.output_len()];
+    let drive = [0.7, 300.0];
+    with_cx(102, |cx| {
+        let p_h = comp_half
+            .propose(&s0, 0.02, &drive, &mut s_half, &mut out_half, cx)
+            .expect("propose half");
+        let p_r = comp_ref
+            .propose(&s0, 0.02, &drive, &mut s_ref, &mut out_ref, cx)
+            .expect("propose ref");
+        assert!((s_half.qpos[0] - s_ref.qpos[0]).abs() < 1.0e-13);
+        assert!((s_half.qvel[0] - s_ref.qvel[0]).abs() < 1.0e-13);
+        if let (Proposal::Step(rh), Proposal::Step(rr)) = (p_h, p_r) {
+            assert!((rh.stored_change_j - rr.stored_change_j).abs() < 1.0e-13);
+        }
+        // Full Component v1 conformance + PortTangent check!
+        let case = Case {
+            state: &s0,
+            stale: &comp_half.initial_state(),
+            dt_s: 0.02,
+            inputs: &drive,
+        };
+        check_component(&comp_half, &case, cx).expect("gravcomp conformance");
+        let d_in = [1.0, 0.0];
+        let mut d_out_jvp = vec![0.0; comp_half.output_len()];
+        comp_half
+            .jvp(&s0, 0.02, &drive, &d_in, &mut d_out_jvp, cx)
+            .expect("jvp");
+        let eps = 1.0e-6;
+        let mut s_p = comp_half.initial_state();
+        let mut s_m = comp_half.initial_state();
+        let mut o_p = vec![0.0; comp_half.output_len()];
+        let mut o_m = vec![0.0; comp_half.output_len()];
+        comp_half
+            .propose(&s0, 0.02, &[drive[0] + eps, 300.0], &mut s_p, &mut o_p, cx)
+            .expect("fd+");
+        comp_half
+            .propose(&s0, 0.02, &[drive[0] - eps, 300.0], &mut s_m, &mut o_m, cx)
+            .expect("fd-");
+        for k in 0..d_out_jvp.len() {
+            let fd = (o_p[k] - o_m[k]) / (2.0 * eps);
+            assert!((d_out_jvp[k] - fd).abs() < 1.0e-7, "jvp[{k}]={} fd={fd}", d_out_jvp[k]);
+        }
+        // Zero warm allocations on propose!
+        let allocs = allocations_of(&mut || {
+            let _ = comp_half
+                .propose(&s0, 0.02, &drive, &mut s_half, &mut out_half, cx)
+                .expect("warm");
+        });
+        assert_eq!(allocs, 0, "warm gravcomp propose must not allocate");
+    });
+
+    // 3. act_gravcomp == true with body_gravcomp != 0 still refuses cleanly.
+    let link_act = Link::new(
+        "arm".to_string(),
+        None,
+        Se3::identity(),
+        JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None)
+            .expect("rev")
+            .with_act_gravcomp(true),
+        inertia,
+    )
+    .with_gravcomp(0.5)
+    .expect("gc");
+    let model_act = Arc::new(ArticulatedModel::new(vec![link_act]).expect("act model"));
+    assert!(matches!(
+        ArticulatedTreeComponent::new(model_act, cfg.with_integrator(ArticulatedTreeIntegrator::Rkmk4)),
+        Err(ArticulatedTreeError::UnsupportedGravityCompensation { link: 0, .. })
+    ));
+}
+
+#[test]
+fn discrete_metric_lane_handles_rigid_stops_coulomb_stiction_warmstart_and_ball_spec() {
+    use fs_mbd::articulated::JointKind;
+    use fs_mbd::component::ArticulatedTreeIntegrator;
+    use fs_ports::component::PortTangent;
+
+    let inertia = SpatialInertia::new(1.0, Vec3::new(0.0, 0.0, 0.0), diag_mat3(0.3, 0.3, 0.5))
+        .expect("inertia");
+    let lim = JointLimits::new(-0.2, 0.2, 100.0, 100.0).expect("lim");
+    // Rigid zero-compliance unilateral stop (compliance = 0.0) + Coulomb frictionloss = 1.5 N·m!
+    let j = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), Some(lim))
+        .expect("rev")
+        .with_limit_policy(JointLimitPolicy::unilateral(0.0, 0.0, 0.0).expect("rigid"))
+        .expect("lp")
+        .with_frictionloss(1.5)
+        .expect("fl")
+        .with_armature(0.05)
+        .expect("arm");
+    let model = Arc::new(
+        ArticulatedModel::new(vec![Link::new(
+            "rotor".to_string(),
+            None,
+            Se3::identity(),
+            j,
+            inertia,
+        )])
+        .expect("model"),
+    );
+
+    // RKMK4 refuses compliance == 0.0; DiscreteMetric admits it!
+    assert!(matches!(
+        ArticulatedTreeComponent::new(Arc::clone(&model), ArticulatedTreeConfig::default()),
+        Err(ArticulatedTreeError::RigidStopRequiresCompliance { link: 0 })
+    ));
+    let dm_cfg = ArticulatedTreeConfig::default()
+        .with_discrete_metric()
+        .with_aux_counts(0, 8);
+    let comp = ArticulatedTreeComponent::new(Arc::clone(&model), dm_cfg).expect("dm comp");
+
+    // 1. Sub-threshold torque |tau| = 1.0 < frictionloss = 1.5 holds exact static stiction (v == 0)!
+    let s0 = comp.initial_state();
+    let mut s1 = comp.initial_state();
+    let mut out = vec![0.0; comp.output_len()];
+    with_cx(201, |cx| {
+        comp.propose(&s0, 0.01, &[1.0, 300.0], &mut s1, &mut out, cx)
+            .expect("stiction step");
+        assert!(s1.qvel[0].abs() < 1.0e-7, "exact stiction v={}", s1.qvel[0]);
+        assert!(s1.qpos[0].abs() < 1.0e-9, "exact stiction q={}", s1.qpos[0]);
+
+        // 2. Drive hard (tau = 8.0 >> 1.5) into rigid upper stop q = 0.2: arrests without penetrating!
+        let mut cur = s0.clone();
+        let mut nxt = comp.initial_state();
+        for _ in 0..80 {
+            let prop = comp
+                .propose(&cur, 0.005, &[8.0, 300.0], &mut nxt, &mut out, cx)
+                .expect("drive into rigid stop");
+            if let Proposal::Step(r) = prop {
+                assert!(r.dissipated_j >= 0.0);
+                assert!(r.entropy_generated_j_per_k >= 0.0);
+            }
+            core::mem::swap(&mut cur, &mut nxt);
+        }
+        assert!(
+            cur.qpos[0] >= 0.199 && cur.qpos[0] <= 0.20001,
+            "rigid stop must arrest cleanly at 0.2, got q={}",
+            cur.qpos[0]
+        );
+        assert!(cur.qvel[0].abs() < 1.0e-4, "arrested v={}", cur.qvel[0]);
+        // Warmstart recorded solved constraint multiplier (rigid stop reaction balancing tau = 8.0)!
+        assert!(
+            cur.warmstart[0] > 6.0 && cur.warmstart[0] <= 8.5,
+            "expected rigid-stop multiplier in (6.0, 8.5], got {:?}",
+            cur.warmstart
+        );
+
+        // 3. Component v1 conformance (incl. retry purity with stale state) + zero warm heap allocs!
+        let case = Case {
+            state: &cur,
+            stale: &comp.initial_state(),
+            dt_s: 0.005,
+            inputs: &[8.0, 300.0],
+        };
+        check_component(&comp, &case, cx).expect("discrete_metric conformance");
+
+        let mut warm_dst = comp.initial_state();
+        let _ = comp
+            .propose(&cur, 0.005, &[8.0, 300.0], &mut warm_dst, &mut out, cx)
+            .expect("prime");
+        let allocs = allocations_of(&mut || {
+            let _ = comp
+                .propose(&cur, 0.005, &[8.0, 300.0], &mut warm_dst, &mut out, cx)
+                .expect("warm dm");
+        });
+        assert_eq!(allocs, 0, "warm discrete_metric propose must not allocate");
+
+        // 4. PortTangent refuses DiscreteMetric cleanly.
+        let mut d_out = vec![0.0; comp.output_len()];
+        assert!(matches!(
+            comp.jvp(&cur, 0.005, &[8.0, 300.0], &[1.0, 0.0], &mut d_out, cx),
+            Err(ArticulatedTreeError::InvalidConfig {
+                field: "integrator",
+                ..
+            })
+        ));
+    });
+
+    // 5. build_tree_from_link_specs supports ArticulatedJointSpec::Ball.
+    let mut ball_spec = assembly_link_spec("gimbal", None, ArticulatedJointSpec::Ball);
+    let inv_s2 = core::f64::consts::FRAC_1_SQRT_2;
+    ball_spec.initial_orientation_wxyz = [inv_s2, 0.0, 0.0, inv_s2];
+    ball_spec.initial_angular_velocity_world = [0.0, 0.0, 2.5];
+    ball_spec.position_limits = Some((0.0, 1.2));
+    let (ball_model, bq, bv) = build_tree_from_link_specs(&[ball_spec]).expect("ball spec");
+    assert_eq!(ball_model.links()[0].joint().kind(), JointKind::Ball);
+    assert_eq!(ball_model.links()[0].joint().effective_ball_cone_limit(), Some(1.2));
+    assert_eq!(bq.len(), 4);
+    assert!((bq[0] - inv_s2).abs() < 1.0e-14 && (bq[3] - inv_s2).abs() < 1.0e-14);
+    assert!((bv[2] - 2.5).abs() < 1.0e-14);
+    assert!(matches!(
+        dm_cfg.integrator,
+        ArticulatedTreeIntegrator::DiscreteMetric { .. }
+    ));
+}

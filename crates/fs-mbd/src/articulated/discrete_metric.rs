@@ -1280,6 +1280,52 @@ impl DiscreteMetricWorkspace {
         self.dual_state.fill(0);
     }
 
+    /// Seed the box-QP active-set tags (`-1`, `0`, `+1`) from serialized
+    /// constraint multiplier values for `rows`, keeping `initial_state` zeros
+    /// cold and never clamping infinite bounds so `propose` stays retry-pure.
+    pub(crate) fn seed_constraint_warmstart_from_slice(
+        &mut self,
+        values: &[f64],
+        rows: &[CompliantConstraintRow<'_>],
+    ) {
+        let nc = rows.len();
+        if nc == 0 || nc > self.max_constraints || values.len() < nc {
+            self.reset_constraint_warmstart();
+            return;
+        }
+        self.dual_state.fill(0);
+        for ((dst, &val), row) in self.dual_state[..nc]
+            .iter_mut()
+            .zip(&values[..nc])
+            .zip(rows)
+        {
+            if !val.is_finite() {
+                *dst = 0;
+            } else if row.force_lower.is_finite()
+                && (row.force_lower != 0.0 || val < -1.0e-12)
+                && val <= row.force_lower + 1.0e-12
+            {
+                *dst = -1;
+            } else if row.force_upper.is_finite()
+                && (row.force_upper != 0.0 || val > 1.0e-12)
+                && val >= row.force_upper - 1.0e-12
+            {
+                *dst = 1;
+            } else {
+                *dst = 0;
+            }
+        }
+        self.last_dual_nc = nc;
+    }
+
+    /// Export solved constraint multipliers (`dual_force`) from the most recent
+    /// box-QP constraint solve into `out`.
+    pub(crate) fn export_constraint_warmstart_to_slice(&self, out: &mut [f64]) {
+        out.fill(0.0);
+        let n = self.last_dual_nc.min(out.len()).min(self.dual_force.len());
+        out[..n].copy_from_slice(&self.dual_force[..n]);
+    }
+
     /// Grow dual constraint scratch buffers by doubling when `required` exceeds
     /// the current capacity, up to `max_rows` and this workspace's byte budget.
     ///

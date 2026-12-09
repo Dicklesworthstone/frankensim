@@ -46,7 +46,8 @@ pub mod relaxation;
 pub(crate) mod snapshot;
 
 pub use articulated::{
-    ArticulatedTreeComponent, ArticulatedTreeConfig, ArticulatedTreeError, ArticulatedTreeState,
+    ArticulatedTreeComponent, ArticulatedTreeConfig, ArticulatedTreeError,
+    ArticulatedTreeIntegrator, ArticulatedTreeState,
 };
 
 use core::num::NonZeroUsize;
