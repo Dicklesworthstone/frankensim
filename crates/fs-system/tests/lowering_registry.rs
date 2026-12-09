@@ -4220,6 +4220,20 @@ fn mbd_bushing_refuses_third_body_film() {
         ))
         .unwrap();
     let mech = [PhysicsDomain::Mechanics];
+    let q = QtyAny::new;
+    let vel = Dims([1, 0, -1, 0, 0, 0]);
+    let rest_part = |name: &str, id: EntityId, x: f64| {
+        let mut p = box_part(name, id, DraftPartKind::RigidBody, steel, &mech);
+        p.initial = Some(DraftInitialState {
+            position: [q(x, LENGTH), q(0.0, LENGTH), q(0.0, LENGTH)],
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            linear_velocity: [q(0.0, vel); 3],
+            angular_velocity: [q(0.0, FREQUENCY); 3],
+            temperature: None,
+            fission_power: None,
+        });
+        p
+    };
     let input = DraftAssemblyInput {
         name: "bush_tb".to_owned(),
         root,
@@ -4227,10 +4241,7 @@ fn mbd_bushing_refuses_third_body_film() {
         reference_state: Some(ReferenceState::Unloaded),
         environment: DraftEnvironment::earth_lab_air(),
         time_plan: fixed_time_plan(0.01, 1.0e-3),
-        parts: vec![
-            box_part("a", pa, DraftPartKind::RigidBody, steel, &mech),
-            box_part("b", pb, DraftPartKind::RigidBody, steel, &mech),
-        ],
+        parts: vec![rest_part("a", pa, 0.0), rest_part("b", pb, 0.2)],
         joints: Vec::new(),
         gear_meshes: Vec::new(),
         interfaces: vec![DraftInterfaceDecl {
