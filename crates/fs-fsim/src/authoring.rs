@@ -1324,7 +1324,7 @@ fn clause_has_authoring_sugar(node: &Node) -> bool {
             return true;
         }
     }
-    items[1..].iter().any(clause_has_authoring_sugar)
+    items.iter().any(clause_has_authoring_sugar)
 }
 
 /// Parse and expand authoring constructs (`default`, `frame`, `attach`, `replicate`,

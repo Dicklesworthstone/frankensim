@@ -453,6 +453,7 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
     const COND_MAT: &str = "fs_system::elements::conductance_matrix::ConductanceMatrix";
     const SPRING: &str = "fs_system::elements::Spring";
     const DAMPER: &str = "fs_system::elements::Damper";
+    const ADMITTANCE: &str = "fs_system::elements::Admittance";
     const SLIDER: &str = "fs_system::elements::slider::Slider";
     const FORCE: &str = "fs_system::elements::Force";
     const HEATER: &str = "fs_system::elements::Heater";
@@ -474,8 +475,8 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
     // leaves the registry completely unchanged, and record direct builtins for
     // subsequent `verify_registered_oracles()` audits.
     for required in [
-        MASS, HEAT_CAP, COND, COND_MAT, SPRING, DAMPER, SLIDER, FORCE, HEATER, FLOW_SRC, STORAGE,
-        MODAL_BANK, CTRL, LIMITER, LOOKUP, CTRL_SRC,
+        MASS, HEAT_CAP, COND, COND_MAT, SPRING, DAMPER, ADMITTANCE, SLIDER, FORCE, HEATER,
+        FLOW_SRC, STORAGE, MODAL_BANK, CTRL, LIMITER, LOOKUP, CTRL_SRC,
     ] {
         registry.oracle_table().require_validated(required)?;
     }
@@ -637,6 +638,11 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
         InterfaceLoweringKey::new(InterfaceKindTag::PowerPort, "power-bond"),
         &[],
         lower_power_bond_interface,
+    )?;
+    registry.register_interface_verified(
+        InterfaceLoweringKey::new(InterfaceKindTag::ElectricalContact, "electrical-admittance"),
+        &[ADMITTANCE],
+        lower_electrical_admittance_interface,
     )?;
     registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::NormalLoad, NORMAL_LOAD_FAMILY),
@@ -2797,6 +2803,170 @@ fn lower_dry_clutch_interface(
                 .to_owned(),
         ))
     }
+}
+
+/// Lower `interface:(electrical_contact, family="electrical-admittance")` onto
+/// a dissipative scalar `Admittance` in `PortKind::ElectricalVoltageCurrent`.
+///
+/// Connects two distinct `"electrical"` `FlowIn` terminals (or one terminal and
+/// ground held at `0 V`), queries strictly positive `conductance` `[S]`, refuses
+/// `third_body` films and ground-to-ground pairs, attaches live endpoints via
+/// `attach_common_effort` (overriding unconnected open-circuit fallbacks such as
+/// `owners::piezo`), and routes Joule heating via `route_dissipated_heat`.
+fn lower_electrical_admittance_interface(
+    ctx: &InterfaceLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredInterfaceOutput, LoweringError> {
+    const ELEC_CONDUCTANCE_DIMS: Dims = Dims([-2, -1, 3, 0, 2, 0]);
+    let scope = format!("interface:{}", ctx.interface.name);
+    let inv = |detail: String| LoweringError::Invalid {
+        item: scope.clone(),
+        detail,
+    };
+    let ResolvedInterfaceCard::System(entry) = ctx.card else {
+        return Err(inv(
+            "electrical-admittance requires an InterfaceSystemCard".to_owned(),
+        ));
+    };
+    let DraftInterfaceKind::ElectricalContact {
+        third_body, state, ..
+    } = &ctx.interface.kind
+    else {
+        return Err(inv(
+            "electrical-admittance requires an electrical-contact interface".to_owned(),
+        ));
+    };
+    if third_body.is_some() {
+        return Err(inv(
+            "electrical-admittance refuses a third_body film; encode conductance on the interface card"
+                .to_owned(),
+        ));
+    }
+
+    let mut recorder = ProvenanceRecorder::default();
+    let (g_sample, _) = recorder.query_interface_property(
+        &scope,
+        entry,
+        state.as_slice(),
+        "conductance",
+        "conductance",
+        ctx.query_env(),
+    )?;
+    if g_sample.dims != ELEC_CONDUCTANCE_DIMS {
+        return Err(inv(format!(
+            "conductance must have electrical conductance [S] dims {:?}; card states {:?}",
+            ELEC_CONDUCTANCE_DIMS.0, g_sample.dims.0
+        )));
+    }
+    if !(g_sample.value.is_finite() && g_sample.value > 0.0) {
+        return Err(inv(format!(
+            "conductance must be finite and positive [S]; got {}",
+            g_sample.value
+        )));
+    }
+
+    let input = ctx.draft.input();
+    let catalog = &input.catalog;
+    let root = input.root;
+    let fa = ctx.interface.feature_a;
+    let fb = ctx.interface.feature_b;
+    let ground_a = graph.is_ground_feature(catalog, fa, root);
+    let ground_b = graph.is_ground_feature(catalog, fb, root);
+    if ground_a && ground_b {
+        return Err(inv(
+            "electrical-admittance cannot connect ground to ground".to_owned(),
+        ));
+    }
+    let resolve_elec = |feat, is_ground, label: &str| -> Result<Option<PortRef>, LoweringError> {
+        if is_ground {
+            return Ok(None);
+        }
+        let port = graph
+            .resolve_entity_port(catalog, feat, "electrical")
+            .ok_or_else(|| {
+                inv(format!(
+                    "electrical-admittance {label} requires an 'electrical' port (or ground)"
+                ))
+            })?;
+        let expected = (
+            Carrier::Power(PortKind::ElectricalVoltageCurrent),
+            PortRole::FlowIn,
+            1,
+        );
+        if graph.port_meta.get(&port).copied() != Some(expected) {
+            return Err(inv(format!(
+                "electrical-admittance {label} requires a scalar ElectricalVoltageCurrent FlowIn port"
+            )));
+        }
+        Ok(Some(port))
+    };
+    let elec_a = resolve_elec(fa, ground_a, "feature_a")?;
+    let elec_b = resolve_elec(fb, ground_b, "feature_b")?;
+    if elec_a.is_some() && elec_a == elec_b {
+        return Err(inv(
+            "electrical-admittance cannot connect an electrical terminal to itself".to_owned(),
+        ));
+    }
+
+    let adm = crate::elements::Admittance::in_domain(
+        PortKind::ElectricalVoltageCurrent,
+        g_sample.value,
+    )
+    .map_err(|source| LoweringError::Element {
+        item: scope.clone(),
+        source,
+    })?;
+    let node_name = format!("interface.{}", ctx.interface.name);
+    let node = graph.add_with_tangent(&node_name, Some(ctx.interface.entity), adm, ())?;
+    let port_a = graph.port(node, "a")?;
+    let port_b = graph.port(node, "b")?;
+    let heat = graph.port(node, "heat")?;
+
+    match elec_a {
+        Some(target) => graph.attach_common_effort(target, port_a, 1.0),
+        None => graph.bind_zero_boundary(port_a),
+    }
+    match elec_b {
+        Some(target) => graph.attach_common_effort(target, port_b, 1.0),
+        None => graph.bind_zero_boundary(port_b),
+    }
+
+    let ambient = ctx.ambient_temperature_k();
+    let part_t = |feat| {
+        owning_part_decl(input, feat)
+            .filter(|p| p.physics.contains(&PhysicsDomain::Thermal))
+            .map(|p| {
+                p.initial
+                    .as_ref()
+                    .and_then(|i| i.temperature)
+                    .map_or(ambient, |t| t.value)
+            })
+            .filter(|t| t.is_finite() && *t > 0.0)
+    };
+    let t_guess = match (part_t(fa), part_t(fb)) {
+        (Some(ta), Some(tb)) => f64::midpoint(ta, tb),
+        (Some(t), None) | (None, Some(t)) => t,
+        (None, None) => ambient,
+    };
+    graph.set_initial_guess(heat, vec![t_guess]);
+    route_dissipated_heat(
+        graph,
+        catalog,
+        root,
+        heat,
+        fa,
+        Some(fb),
+        ambient,
+        &scope,
+        &mut recorder,
+    )?;
+
+    let (property_receipts, parameter_sources) = recorder.finish();
+    Ok(LoweredInterfaceOutput {
+        created_nodes: vec![node_name],
+        property_receipts,
+        parameter_sources,
+    })
 }
 
 fn lower_dry_friction_interface(

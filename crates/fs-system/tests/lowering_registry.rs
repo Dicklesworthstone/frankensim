@@ -7142,3 +7142,377 @@ fn reaction_volume_and_membrane_couple_with_adsorption_bed_and_refuse_bad_inputs
         assert!(registry.lower(&bad.0, &bad.1).is_err());
     }
 }
+
+#[test]
+fn electrical_admittance_shunts_piezo_and_refuses_bad_inputs() {
+    let q = QtyAny::new;
+    let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
+    let registry_k = LoweringRegistry::with_kernel_defaults();
+    assert_eq!(
+        registry_k
+            .declared_components()
+            .get("interface:(electrical_contact, family=\"electrical-admittance\")"),
+        Some(&vec!["fs_system::elements::Admittance".to_owned()])
+    );
+
+    let adm_card = |cards: &mut CardStore, g_val: f64, g_dims: Dims| {
+        let mut c = ClaimSet::new();
+        c.insert_claim(scalar_claim("conductance", g_val, g_dims, "shunt-g"))
+            .unwrap();
+        cards
+            .insert_interface("electrical-admittance", interface_card(c, "ohmic-shunt"))
+            .unwrap()
+    };
+
+    // Unconditional kernel-level refusal checks (no feature gates needed).
+    for (g_val, g_dims, third, use_thermal_a) in [
+        (0.01, LENGTH, false, false),
+        (0.0, ELEC_CONDUCTANCE, false, false),
+        (-0.5, ELEC_CONDUCTANCE, false, false),
+        (0.01, ELEC_CONDUCTANCE, true, false),
+        (0.01, ELEC_CONDUCTANCE, false, false), // ground-to-ground
+        (0.01, ELEC_CONDUCTANCE, false, true),  // thermal part lacks "electrical" port
+    ] {
+        let mut cards = CardStore::new();
+        let steel = cards.insert_material(steel_card());
+        let ic = adm_card(&mut cards, g_val, g_dims);
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("adm_bad"))
+            .unwrap();
+        let gnd = catalog
+            .declare(EntityDeclaration::part(root, "gnd"))
+            .unwrap();
+        let ga = catalog
+            .declare(EntityDeclaration::surface(gnd, "ga"))
+            .unwrap();
+        let gb = catalog
+            .declare(EntityDeclaration::surface(gnd, "gb"))
+            .unwrap();
+        let blk = catalog
+            .declare(EntityDeclaration::part(root, "blk"))
+            .unwrap();
+        let bf = catalog
+            .declare(EntityDeclaration::surface(blk, "bf"))
+            .unwrap();
+        let fa = if use_thermal_a { bf } else { ga };
+        let ie = catalog
+            .declare(EntityDeclaration::interface(
+                root,
+                "shunt",
+                InterfacePair::ordered(fa, gb),
+            ))
+            .unwrap();
+        let parts = vec![
+            DraftPartDecl {
+                name: "gnd".to_owned(),
+                entity: gnd,
+                kind: DraftPartKind::DrivenBody,
+                geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                    lx: q(0.1, LENGTH),
+                    ly: q(0.1, LENGTH),
+                    lz: q(0.1, LENGTH),
+                }),
+                materials: Vec::new(),
+                physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+                fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                uncertainty: Vec::new(),
+                initial: None,
+                nuclear_data: None,
+                gravcomp: None,
+            },
+            DraftPartDecl {
+                name: "blk".to_owned(),
+            entity: blk,
+            kind: DraftPartKind::Solid,
+            geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                lx: q(0.1, LENGTH),
+                ly: q(0.1, LENGTH),
+                lz: q(0.1, LENGTH),
+            }),
+            materials: vec![mat_ref(steel)],
+            physics: BTreeSet::from([PhysicsDomain::Thermal]),
+            fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+            uncertainty: Vec::new(),
+            initial: None,
+            nuclear_data: None,
+            gravcomp: None,
+        }];
+        let input = DraftAssemblyInput {
+            name: "adm_bad".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(1.0e-5, 1.0e-7),
+            parts,
+            joints: Vec::new(),
+            gear_meshes: Vec::new(),
+            interfaces: vec![DraftInterfaceDecl {
+                name: "shunt".to_owned(),
+                entity: ie,
+                feature_a: fa,
+                feature_b: gb,
+                kind: DraftInterfaceKind::ElectricalContact {
+                    law_card: ic,
+                    third_body: third.then(|| ThirdBodyDecl {
+                        material_card: steel,
+                        film_thickness: q(1.0e-4, LENGTH),
+                        query_point: Vec::new(),
+                    }),
+                    state: Vec::new(),
+                },
+            }],
+            sources: Vec::new(),
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        };
+        let draft = DraftAssembly::admit(input, &base_scenario("adm_bad")).unwrap();
+        assert!(registry_k.lower(&draft, &cards).is_err());
+    }
+
+    #[cfg(feature = "slices")]
+    {
+        use fs_material::piezoelectric::component::PiezoState;
+        use fs_material::piezoelectric::{
+            COMPLIANCE_33_E_PROPERTY, COMPLIANCE_DIMS, PERMITTIVITY_33_T_PROPERTY,
+            STRAIN_CHARGE_33_PROPERTY, STRAIN_CHARGE_DIMS,
+        };
+        use fs_system::lowering::owners::try_register_owner_defaults;
+
+        let mut registry = LoweringRegistry::with_kernel_defaults();
+        try_register_owner_defaults(&mut registry).unwrap();
+
+        let perm_dims = Dims([-3, -1, 4, 0, 2, 0]);
+        let (rho, s_e, d33, eps_t) = (7500.0_f64, 2.0e-11_f64, 4.0e-10_f64, 1.6e-8_f64);
+        let (lx, ly, lz) = (0.02, 0.01, 0.01);
+        let area = ly * lz;
+        let mass_kg = rho * lx * area;
+        let eps_axial = eps_t - d33 * d33 / s_e;
+        let k_e = area / (s_e * lx);
+        let c_s = eps_axial * area / lx;
+        let alpha = (d33 / s_e) * (area / lx);
+        let k_d = k_e + alpha * alpha / c_s;
+        let omega_s = (k_e / mass_kg).sqrt();
+        let omega_p = (k_d / mass_kg).sqrt();
+
+        let pzt_card = || {
+            let mut claims = ClaimSet::new();
+            claims
+                .insert_claim(scalar_claim("density", rho, DENSITY, "pzt-rho"))
+                .unwrap();
+            claims
+                .insert_claim(scalar_claim(
+                    COMPLIANCE_33_E_PROPERTY,
+                    s_e,
+                    COMPLIANCE_DIMS,
+                    "pzt-s",
+                ))
+                .unwrap();
+            claims
+                .insert_claim(scalar_claim(
+                    STRAIN_CHARGE_33_PROPERTY,
+                    d33,
+                    STRAIN_CHARGE_DIMS,
+                    "pzt-d",
+                ))
+                .unwrap();
+            claims
+                .insert_claim(scalar_claim(
+                    PERMITTIVITY_33_T_PROPERTY,
+                    eps_t,
+                    perm_dims,
+                    "pzt-e",
+                ))
+                .unwrap();
+            MaterialCard::assemble(
+                MaterialStateId {
+                    chemistry: "PZT-shunt".to_owned(),
+                    phase: "poled".to_owned(),
+                    process: "sintered".to_owned(),
+                    revision: 0,
+                },
+                claims,
+                Vec::new(),
+            )
+            .unwrap()
+        };
+
+        let build_piezo = |g_siemens: f64, two_bars: bool, self_loop: bool, v0: f64| {
+            let mut cards = CardStore::new();
+            let pzt = cards.insert_material(pzt_card());
+            let ic = adm_card(&mut cards, g_siemens, ELEC_CONDUCTANCE);
+            let mut catalog = EntityCatalog::new();
+            let root = catalog
+                .declare(EntityDeclaration::assembly("piezo_shunt"))
+                .unwrap();
+            let bar_a = catalog
+                .declare(EntityDeclaration::part(root, "bar_a"))
+                .unwrap();
+            let ea1 = catalog
+                .declare(EntityDeclaration::surface(bar_a, "e1"))
+                .unwrap();
+            let ea2 = catalog
+                .declare(EntityDeclaration::surface(bar_a, "e2"))
+                .unwrap();
+            let bar_b = catalog
+                .declare(EntityDeclaration::part(root, "bar_b"))
+                .unwrap();
+            let eb = catalog
+                .declare(EntityDeclaration::surface(bar_b, "e"))
+                .unwrap();
+            let gnd = catalog
+                .declare(EntityDeclaration::part(root, "gnd"))
+                .unwrap();
+            let gf = catalog
+                .declare(EntityDeclaration::surface(gnd, "gf"))
+                .unwrap();
+            let fb = if self_loop {
+                ea2
+            } else if two_bars {
+                eb
+            } else {
+                gf
+            };
+            let ie = catalog
+                .declare(EntityDeclaration::interface(
+                    root,
+                    "shunt",
+                    InterfacePair::ordered(ea1, fb),
+                ))
+                .unwrap();
+            let make_bar = |name: &str, entity, vx: f64| DraftPartDecl {
+                name: name.to_owned(),
+                entity,
+                kind: DraftPartKind::Solid,
+                geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                    lx: q(lx, LENGTH),
+                    ly: q(ly, LENGTH),
+                    lz: q(lz, LENGTH),
+                }),
+                materials: vec![mat_ref(pzt)],
+                physics: BTreeSet::from([PhysicsDomain::Mechanics, PhysicsDomain::Electromagnetics]),
+                fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                uncertainty: Vec::new(),
+                initial: Some(DraftInitialState {
+                    position: [q(0.0, LENGTH); 3],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    linear_velocity: [q(vx, vel_dims), q(0.0, vel_dims), q(0.0, vel_dims)],
+                    angular_velocity: [q(0.0, FREQUENCY); 3],
+                    temperature: None,
+                    fission_power: None,
+                }),
+                nuclear_data: None,
+                gravcomp: None,
+            };
+            let mut parts = vec![
+                make_bar("bar_a", bar_a, v0),
+                DraftPartDecl {
+                    name: "gnd".to_owned(),
+                    entity: gnd,
+                    kind: DraftPartKind::DrivenBody,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: q(0.1, LENGTH),
+                        ly: q(0.1, LENGTH),
+                        lz: q(0.1, LENGTH),
+                    }),
+                    materials: Vec::new(),
+                    physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: None,
+                    nuclear_data: None,
+                    gravcomp: None,
+                },
+            ];
+            if two_bars {
+                parts.push(make_bar("bar_b", bar_b, 0.0));
+            }
+            let input = DraftAssemblyInput {
+                name: "piezo_shunt".to_owned(),
+                root,
+                catalog,
+                reference_state: Some(ReferenceState::Unloaded),
+                environment: DraftEnvironment::earth_lab_air(),
+                time_plan: fixed_time_plan(1.2e-5, 1.0e-7),
+                parts,
+                joints: Vec::new(),
+                gear_meshes: Vec::new(),
+                interfaces: vec![DraftInterfaceDecl {
+                    name: "shunt".to_owned(),
+                    entity: ie,
+                    feature_a: ea1,
+                    feature_b: fb,
+                    kind: DraftInterfaceKind::ElectricalContact {
+                        law_card: ic,
+                        third_body: None,
+                        state: Vec::new(),
+                    },
+                }],
+                sources: Vec::new(),
+                controllers: Vec::new(),
+                probes: Vec::new(),
+            };
+            (
+                DraftAssembly::admit(input, &base_scenario("piezo_shunt")).unwrap(),
+                cards,
+            )
+        };
+
+        let gate = CancelGate::new_clock_free();
+        let (dt, steps, v0) = (1.0e-7, 120usize, 0.02);
+
+        // 1. Low-impedance grounded shunt (G = 0.01 S) pulls piezo resonance from
+        //    open-circuit omega_p down to IEEE Std 176 short-circuit omega_s.
+        let (ds, cs) = build_piezo(0.01, false, false, v0);
+        let mut short_sys = registry.lower(&ds, &cs).expect("lower shunted piezo");
+        let ma = short_sys.node_map["bar_a.mass"];
+        for _ in 0..steps {
+            with_cx(&gate, |cx| short_sys.system.step(dt, cx)).unwrap();
+        }
+        let x_short = short_sys.system.state::<Motion>(ma).unwrap().position_m;
+        let amp_s = v0 / omega_s;
+        let theta_s = 2.0 * (0.5 * omega_s * dt).atan();
+        let x_exact_s = amp_s * (steps as f64 * theta_s).sin();
+        assert!(
+            (x_short - x_exact_s).abs() <= 1.0e-3 * amp_s,
+            "x_short={x_short:.6e} vs short-circuit exact {x_exact_s:.6e}"
+        );
+        assert!(short_sys.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+        // 2. Matched shunt (G = omega_p * C_S) harvests Joule heat matching exact stored energy drop.
+        let (dm, cm) = build_piezo(omega_p * c_s, false, false, v0);
+        let mut match_sys = registry.lower(&dm, &cm).expect("lower matched piezo shunt");
+        let mm = match_sys.node_map["bar_a.mass"];
+        let pm = match_sys.node_map["bar_a.piezo"];
+        let e0 = 0.5 * mass_kg * v0 * v0;
+        for _ in 0..steps {
+            with_cx(&gate, |cx| match_sys.system.step(dt, cx)).unwrap();
+        }
+        let st_m = *match_sys.system.state::<Motion>(mm).unwrap();
+        let st_p = *match_sys.system.state::<PiezoState>(pm).unwrap();
+        let e1 = 0.5 * mass_kg * st_m.velocity_m_s * st_m.velocity_m_s
+            + 0.5 * k_e * st_p.extension_m * st_p.extension_m
+            + 0.5 * st_p.free_charge_c * st_p.free_charge_c / c_s;
+        let q_diss = match_sys.system.ledger().total_dissipated_j();
+        assert!(q_diss > 0.2 * e0, "expected substantial harvesting: {q_diss} vs {e0}");
+        assert!((e0 - e1 - q_diss).abs() <= 1.0e-12);
+        assert!(match_sys.system.ledger().entropy_generated_j_per_k() > 0.0);
+        assert!(match_sys.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+        // 3. Differential bar-to-bar admittance transfers electromechanical motion to bar_b.
+        let (d2, c2) = build_piezo(omega_p * c_s, true, false, v0);
+        let mut pair_sys = registry.lower(&d2, &c2).expect("lower differential piezo pair");
+        let mb = pair_sys.node_map["bar_b.mass"];
+        for _ in 0..steps {
+            with_cx(&gate, |cx| pair_sys.system.step(dt, cx)).unwrap();
+        }
+        assert!(pair_sys.system.state::<Motion>(mb).unwrap().position_m.abs() > 1.0e-9);
+        assert!(pair_sys.system.ledger().total_dissipated_j() > 0.0);
+        assert!(pair_sys.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+        // 4. Self-loop across two surfaces of the same piezo bar refuses cleanly.
+        let (d_self, c_self) = build_piezo(0.01, false, true, v0);
+        assert!(registry.lower(&d_self, &c_self).is_err());
+    }
+}

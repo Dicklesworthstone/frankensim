@@ -2198,6 +2198,7 @@ pub(crate) fn admit_canonical_ast(
                         "kind",
                         "geometry",
                         "material",
+                        "materials",
                         "query-temp",
                         "query-at",
                         "expansion-material",
@@ -2255,24 +2256,32 @@ pub(crate) fn admit_canonical_ast(
                     "shell" => DraftPartKind::Shell,
                     o => return Err(err(format!("{scope} unsupported kind `{o}`"))),
                 };
+                let parse_mat_query = |map: &BTreeMap<&str, &Node>, sc: &str| {
+                    if let Some(at) = map.get("query-at") {
+                        parse_query_pairs(at, sc, "query-at")
+                    } else {
+                        let qt = map
+                            .get("query-temp")
+                            .map_or(Ok(QtyAny::new(293.15, TEMPERATURE)), |n| {
+                                as_qty_d(n, TEMPERATURE, "query-temp")
+                            })?;
+                        Ok(vec![(ParameterKey::new("T", TEMPERATURE), qt)])
+                    }
+                };
                 let mut materials = Vec::new();
                 if let Some(mn) = kw.get("material") {
+                    if kw.contains_key("materials") {
+                        return Err(err(format!(
+                            "{scope}: use :material or :materials, not both"
+                        )));
+                    }
                     let card = resolve_card(
                         packs,
                         CardPackKind::Material,
                         as_str(mn, "material")?,
                         &scope,
                     )?;
-                    let query_point = if let Some(at) = kw.get("query-at") {
-                        parse_query_pairs(at, &scope, "query-at")?
-                    } else {
-                        let qt = kw
-                            .get("query-temp")
-                            .map_or(Ok(QtyAny::new(293.15, TEMPERATURE)), |n| {
-                                as_qty_d(n, TEMPERATURE, "query-temp")
-                            })?;
-                        vec![(ParameterKey::new("T", TEMPERATURE), qt)]
-                    };
+                    let query_point = parse_mat_query(&kw, &scope)?;
                     materials.push(MaterialRef {
                         card,
                         query_point,
@@ -2280,6 +2289,48 @@ pub(crate) fn admit_canonical_ast(
                         layer: None,
                         unknown: Vec::new(),
                     });
+                } else if let Some(ms) = kw.get("materials") {
+                    if kw.contains_key("query-temp") {
+                        return Err(err(format!(
+                            "{scope}: attach :query-temp or :query-at to each entry inside :materials"
+                        )));
+                    }
+                    if kw.contains_key("expansion-material") {
+                        return Err(err(format!(
+                            "{scope}: :expansion-material cannot be combined with :materials"
+                        )));
+                    }
+                    let entries = as_list(ms, "materials")?;
+                    if entries.is_empty() {
+                        return Err(err(format!("{scope}: :materials must not be empty")));
+                    }
+                    for (idx, entry) in entries.iter().enumerate() {
+                        let entry_scope = format!("{scope} materials[{idx}]");
+                        let (name, query_point) = if let Ok(s) = as_str(entry, &entry_scope) {
+                            (s, vec![(ParameterKey::new("T", TEMPERATURE), QtyAny::new(293.15, TEMPERATURE))])
+                        } else {
+                            let parts = as_list(entry, &entry_scope)?;
+                            let Some(first) = parts.first() else {
+                                return Err(err(format!("{entry_scope} must name a material card")));
+                            };
+                            let s = as_str(first, &entry_scope)?;
+                            let ekw = kwargs(&parts[1..], &["query-at", "query-temp"], &entry_scope)?;
+                            if ekw.contains_key("query-at") && ekw.contains_key("query-temp") {
+                                return Err(err(format!(
+                                    "{entry_scope}: use :query-at or :query-temp, not both"
+                                )));
+                            }
+                            (s, parse_mat_query(&ekw, &entry_scope)?)
+                        };
+                        let card = resolve_card(packs, CardPackKind::Material, name, &entry_scope)?;
+                        materials.push(MaterialRef {
+                            card,
+                            query_point,
+                            frame: FrameId(0),
+                            layer: None,
+                            unknown: Vec::new(),
+                        });
+                    }
                 }
                 if let Some(en) = kw.get("expansion-material") {
                     if materials.is_empty() {
@@ -2790,6 +2841,11 @@ pub(crate) fn admit_canonical_ast(
                         state,
                     },
                     "mechanical-contact" => DraftInterfaceKind::MechanicalContact {
+                        law_card: card()?,
+                        third_body: None,
+                        state,
+                    },
+                    "electrical-contact" => DraftInterfaceKind::ElectricalContact {
                         law_card: card()?,
                         third_body: None,
                         state,
@@ -5387,5 +5443,70 @@ mod tests {
         let rt = admit_assembly_source(&admitted.canonical_source, &packs)
             .expect("chemistry s-expr round-trip");
         assert_eq!(rt.source_hash, admitted.source_hash);
+    }
+
+    #[test]
+    fn materials_list_and_electrical_contact_admit_and_refuse_conflicts() {
+        let eps_bytes: &[u8] =
+            include_bytes!("../../../examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+        let air_bytes: &[u8] =
+            include_bytes!("../../../examples/assemblies/packs/air-dry-ussa1976.fsmcdpk");
+        let int_bytes: &[u8] = include_bytes!("../../../examples/contact-pair/cold-hot.fsintpk");
+        let packs = PackCatalog::from_raw_bytes(&[eps_bytes, air_bytes, int_bytes]).unwrap();
+        let m0 = "eps-nist-srm1453-2013";
+        let m1 = "air-dry-ussa1976";
+        let ic_hex = packs.interfaces()[0].card.to_hex();
+        let src = format!(
+            "(assembly \"multi-mat-elec\" (version 1) (units \"SI\") (seed 0x2) \
+             (versions (constellation \"2026-07\") (workspace \"m1\")) \
+             (budget (wall 10s) (mem 32MiB)) \
+             (capability :cores 1cores :mem 32MiB :wall 10s :ops (assembly.*)) \
+             (reference-state unloaded) \
+             (environment earth-lab-air) \
+             (time-plan :horizon 1.0s :dt 0.01s :sample-rate 100Hz) \
+             (part \"bed\" :kind solid :geometry (box 1m 1m 0.1m) \
+               :materials (\"{m0}\" (\"{m1}\" :query-at (T 300K initial_gas_mass 0.12kg)) \
+                           (\"{m1}\" :query-temp 310K)) \
+               :physics (thermal fluid) :fidelity lumped) \
+             (part \"gnd\" :kind driven-body :geometry (box 0.1m 0.1m 0.1m) \
+               :physics (mechanics) :fidelity lumped) \
+             (interface \"shunt\" :kind electrical-contact :a \"bed\" :b \"gnd\" \
+               :card \"{ic_hex}\" :family \"electrical-admittance\"))"
+        );
+        let admitted = admit_assembly_source(src.as_bytes(), &packs)
+            .expect(":materials and electrical-contact must admit");
+        let mats = &admitted.draft.input().parts[0].materials;
+        assert_eq!(mats.len(), 3);
+        assert_eq!(mats[0].query_point.len(), 1);
+        assert_eq!(mats[1].query_point.len(), 2);
+        assert_eq!(mats[1].query_point[1].0.name, "initial_gas_mass");
+        assert!((mats[1].query_point[1].1.value - 0.12).abs() <= 1.0e-15);
+        assert!((mats[2].query_point[0].1.value - 310.0).abs() <= 1.0e-15);
+        assert!(matches!(
+            admitted.draft.input().interfaces[0].kind,
+            DraftInterfaceKind::ElectricalContact { .. }
+        ));
+        let rt = admit_assembly_source(&admitted.canonical_source, &packs)
+            .expect(":materials s-expr round-trip");
+        assert_eq!(rt.source_hash, admitted.source_hash);
+
+        for bad in [
+            src.replace(":materials (", &format!(":material \"{m0}\" :materials (")),
+            src.replace(
+                &format!(":materials (\"{m0}\" (\"{m1}\" :query-at (T 300K initial_gas_mass 0.12kg)) (\"{m1}\" :query-temp 310K))"),
+                ":materials ()",
+            ),
+            src.replace(":materials (", ":query-temp 300K :materials ("),
+            src.replace(":query-temp 310K", ":query-temp 310K :query-at (T 310K)"),
+            src.replace(
+                ":family \"electrical-admittance\")",
+                &format!(":family \"electrical-admittance\" :materials (\"{m0}\"))"),
+            ),
+        ] {
+            assert!(
+                admit_assembly_source(bad.as_bytes(), &packs).is_err(),
+                "expected refusal for {bad}"
+            );
+        }
     }
 }

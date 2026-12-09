@@ -101,6 +101,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | `interface:(thermal_contact, family="thermal-conductance")` | `thermal_contact` | `thermal-conductance` | `fs_system::elements::Conductance`, `fs_system::elements::conductance_matrix::ConductanceMatrix` |
 | `interface:(thermal_contact, family="thermal-contact-resistance")` | `thermal_contact` | `thermal-contact-resistance` | `fs_system::elements::Conductance`, `fs_system::elements::conductance_matrix::ConductanceMatrix` |
 | `interface:(thermal_contact, family="thermal-radiation")` | `thermal_contact` | `thermal-radiation` | `fs_system::elements::conductance_matrix::ConductanceMatrix` |
+| `interface:(electrical_contact, family="electrical-admittance")` | `electrical_contact` | `electrical-admittance` | `fs_system::elements::Admittance` |
 | `interface:(heat_route, family="heat-route")` | `heat_route` | `heat-route` | _wiring / pure junction (no standalone storage Component)_ |
 | `interface:(piston_face, family="piston-face")` | `piston_face` | `piston-face` | _wiring / pure junction (no standalone storage Component)_ |
 | `interface:(hertz_contact, family="hertz-contact")` | `hertz_contact` | `hertz-contact` | `fs_dcontact::component::ContactInterface`, `fs_system::elements::pose_gap::PoseGap` |

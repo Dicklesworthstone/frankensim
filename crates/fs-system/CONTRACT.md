@@ -847,7 +847,14 @@ and lowers `interface:(thermal_contact, family="membrane-separator")` (no
 `third_body`, `InterfaceSystemCard` supplying `species_count`, `molar_mass_{k}`,
 and `permeance_{k}` `[kg/(s·Pa)]` for `k in 0..n`, refusing indices `>= n`) onto
 `fs_gas::process_components::MembraneSeparator` between two distinct
-width-`(n + 1)` `Stream` `FlowIn` endpoints via `attach_common_effort`. The built-in `viscous-damper`,
+width-`(n + 1)` `Stream` `FlowIn` endpoints via `attach_common_effort`. The
+built-in `electrical_contact` family `electrical-admittance` (no `third_body`,
+`InterfaceSystemCard` supplying strictly positive electrical `conductance`
+`[S]`) lowers to `fs_system::elements::Admittance` in
+`PortKind::ElectricalVoltageCurrent` between two distinct scalar `"electrical"`
+`FlowIn` terminals (or one terminal and ground held at `0 V`; ground-to-ground
+and self-loops are refused), attaching live ports via `attach_common_effort`
+and routing Joule heating via `route_dissipated_heat`. The built-in `viscous-damper`,
 `kelvin-voigt`, and `owners::mbd` bushing (`viscous-bushing`/`relaxation-bushing`)
 interfaces refuse a declared `third_body` film by name (use `shear-film` for a
 third-body fluid); `viscous-damper`, `kelvin-voigt`, and `elastic-glue` validate
