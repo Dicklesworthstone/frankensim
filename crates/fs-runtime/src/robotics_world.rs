@@ -1694,6 +1694,38 @@ impl RoboticsWorld {
             }
         };
 
+        // For scalar joints with strict range policies (`!is_unilateral()`),
+        // compliant stops can overshoot the nominal bound by a few microradians
+        // under sustained torque; project strictly onto `[lower, upper]` and
+        // zero outward velocity so the next substep's FK validation never fails
+        // with `ArticulatedError::JointLimitViolation`. Unilateral-policy joints
+        // remain unclamped to preserve their exact compliant cushion dynamics.
+        for (li, link) in self.model.links().iter().enumerate() {
+            if !link.joint().is_scalar()
+                || link.joint().dynamics().limit_policy().is_unilateral()
+                || self.model.tree_id(li).is_some_and(|tid| !tree_awake[tid])
+            {
+                continue;
+            }
+            if let (Some(lim), Some(qa), Some(va)) = (
+                link.joint().limits(),
+                self.model.qpos_adr(li),
+                self.model.dof_index(li),
+            ) {
+                if qn[qa] < lim.lower() {
+                    qn[qa] = lim.lower();
+                    if vn[va] < 0.0 {
+                        vn[va] = 0.0;
+                    }
+                } else if qn[qa] > lim.upper() {
+                    qn[qa] = lim.upper();
+                    if vn[va] > 0.0 {
+                        vn[va] = 0.0;
+                    }
+                }
+            }
+        }
+
         let report = WorldStepReport {
             time_s: self.time_s + h,
             contact_count: total_contacts,
@@ -2030,9 +2062,38 @@ mod tests {
         }
         assert!(w.tree_awake()[0], "nonzero command must wake sleeping tree");
         assert!(
-            w.qpos()[0] < 0.13,
-            "DualScalarBox must arrest revolute joint at upper stop 0.1, got {}",
+            w.qpos()[0] <= 0.1 && w.qpos()[0] > 0.09,
+            "DualScalarBox must arrest strict-range revolute joint at upper stop 0.1 without JointLimitViolation, got {}",
             w.qpos()[0]
+        );
+
+        // Unilateral-policy revolute joint arrests softly near 0.1 without clamping.
+        use fs_mbd::articulated::JointLimitPolicy;
+        let uni_dyn = JointDynamicsParams::ZERO
+            .with_limit_policy(JointLimitPolicy::unilateral(0.02, 0.0, 0.004).expect("pol"))
+            .expect("set pol");
+        let rev_uni = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), Some(lim))
+            .expect("rev_uni")
+            .with_dynamics(uni_dyn)
+            .expect("uni dyn");
+        let uni_model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "arm_uni",
+                None,
+                Se3::identity(),
+                rev_uni,
+                iso_inertia(1.0, 0.1),
+            )])
+            .expect("uni model"),
+        );
+        let mut wu = RoboticsWorld::new(uni_model, vec![0.08], vec![0.0], cfg).expect("wu");
+        for _ in 0..40 {
+            wu.step(0.005, &cmd).expect("uni step");
+        }
+        assert!(
+            wu.qpos()[0] < 0.13 && wu.qpos()[0] > 0.09,
+            "unilateral revolute stop must hold near 0.1, got {}",
+            wu.qpos()[0]
         );
 
         // Ball joint with stiffness k = 20 displaced from identity must experience restoring torque.
