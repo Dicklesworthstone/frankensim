@@ -854,7 +854,20 @@ built-in `electrical_contact` family `electrical-admittance` (no `third_body`,
 `PortKind::ElectricalVoltageCurrent` between two distinct scalar `"electrical"`
 `FlowIn` terminals (or one terminal and ground held at `0 V`; ground-to-ground
 and self-loops are refused), attaching live ports via `attach_common_effort`
-and routing Joule heating via `route_dissipated_heat`. The built-in `viscous-damper`,
+and routing Joule heating via `route_dissipated_heat`. The built-in part slot
+`part:(cavity, {fluid, chemistry}, lumped)` lowers uniform `Cylinder`, `Box`,
+or `Sphere` cavities from one material card (`specific_gas_constant` `[J/(kg·K)]`,
+`heat_capacity_ratio > 1`, optional integer `carried_count` `0..=64` defaulting
+to `0`, with optional `initial_pressure` `[Pa]` defaulting to ambient and
+required `carried_fraction_0..carried_count-1` summing to `<= 1.0` stripped from
+`query_point`) onto `fs_system::elements::stream::GasVolume`, exposing
+`"stream"` and `"thermal"` with zero-flux unconnected fallbacks and a
+`temperature_k` observer; the built-in `thermal_contact` family
+`stream-restriction` (no `third_body`, `InterfaceSystemCard` supplying strictly
+positive stream `conductance` `[kg/(s·Pa) = m·s]`) lowers to a modulated
+`fs_system::elements::stream::Restriction` deriving `carried = width - 2` from
+two distinct matching `Stream` `FlowIn` endpoints via `attach_common_effort`,
+exposing `"opening"` (`[0, 1]`) with an unconnected fallback of `1.0`. The built-in `viscous-damper`,
 `kelvin-voigt`, and `owners::mbd` bushing (`viscous-bushing`/`relaxation-bushing`)
 interfaces refuse a declared `third_body` film by name (use `shear-film` for a
 third-body fluid); `viscous-damper`, `kelvin-voigt`, and `elastic-glue` validate

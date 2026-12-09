@@ -459,6 +459,8 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
     const HEATER: &str = "fs_system::elements::Heater";
     const FLOW_SRC: &str = "fs_system::elements::FlowSource";
     const STORAGE: &str = "fs_system::elements::Storage";
+    const GAS_VOLUME: &str = "fs_system::elements::stream::GasVolume";
+    const RESTRICTION: &str = "fs_system::elements::stream::Restriction";
     const MODAL_BANK: &str = "fs_system::elements::modal_bank::ModalBank";
     const CTRL: &str = "fs_system::elements::sampled_controller::SampledController";
     const LIMITER: &str = "fs_system::elements::signal_limiter::SignalLimiter";
@@ -476,7 +478,7 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
     // subsequent `verify_registered_oracles()` audits.
     for required in [
         MASS, HEAT_CAP, COND, COND_MAT, SPRING, DAMPER, ADMITTANCE, SLIDER, FORCE, HEATER,
-        FLOW_SRC, STORAGE, MODAL_BANK, CTRL, LIMITER, LOOKUP, CTRL_SRC,
+        FLOW_SRC, STORAGE, GAS_VOLUME, RESTRICTION, MODAL_BANK, CTRL, LIMITER, LOOKUP, CTRL_SRC,
     ] {
         registry.oracle_table().require_validated(required)?;
     }
@@ -638,6 +640,20 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
         InterfaceLoweringKey::new(InterfaceKindTag::PowerPort, "power-bond"),
         &[],
         lower_power_bond_interface,
+    )?;
+    registry.register_part_verified(
+        PartLoweringKey::new(
+            DraftPartKind::Cavity,
+            [PhysicsDomain::Fluid, PhysicsDomain::Chemistry],
+            FidelityRungKind::Lumped,
+        ),
+        &[GAS_VOLUME],
+        lower_stream_gas_volume,
+    )?;
+    registry.register_interface_verified(
+        InterfaceLoweringKey::new(InterfaceKindTag::ThermalContact, "stream-restriction"),
+        &[RESTRICTION],
+        lower_stream_restriction_interface,
     )?;
     registry.register_interface_verified(
         InterfaceLoweringKey::new(InterfaceKindTag::ElectricalContact, "electrical-admittance"),
@@ -3137,6 +3153,417 @@ fn lower_elastic_glue_interface(
     let b = graph.port(node, "b")?;
     attach_mech_endpoint(graph, catalog, ctx.interface.feature_a, root, a, &scope)?;
     attach_mech_endpoint(graph, catalog, ctx.interface.feature_b, root, b, &scope)?;
+
+    let (property_receipts, parameter_sources) = recorder.finish();
+    Ok(LoweredInterfaceOutput {
+        created_nodes: vec![node_name],
+        property_receipts,
+        parameter_sources,
+    })
+}
+
+/// Lower `part:(cavity, {fluid, chemistry}, lumped)` onto the ideal-gas
+/// multicomponent stream control volume `fs_system::elements::stream::GasVolume`.
+///
+/// Requires uniform `Cylinder`, `Box`, or `Sphere` geometry and one material
+/// card providing `specific_gas_constant` `[J/(kg·K)]` (`> 0`),
+/// `heat_capacity_ratio` (dimensionless, `> 1`), and optional integer
+/// `carried_count` (`0..=64`, default `0`). Reads optional `initial_pressure`
+/// `[Pa]` (defaulting to ambient) and required `carried_fraction_{k}` in
+/// `[0, 1]` (`0 <= k < carried_count`, sum `<= 1`) from the material entry's
+/// `query_point`, stripping them before canonical MatDb evaluation. Exposes
+/// `"stream"` and `"thermal"` with zero-flux unconnected fallbacks and installs
+/// a `temperature_k` observer.
+fn lower_stream_gas_volume(
+    ctx: &PartLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredPartOutput, LoweringError> {
+    const SPECIFIC_GAS_DIMS: Dims = Dims([2, 0, -2, -1, 0, 0]);
+    const MAX_CARRIED: usize = 64;
+    let scope = format!("part:{}", ctx.part.name);
+    let inv = |detail: String| LoweringError::Invalid {
+        item: scope.clone(),
+        detail,
+    };
+
+    let (volume_m3, vol_formula) = match &ctx.part.geometry {
+        DraftGeometrySource::Primitive(PrimitiveShape::Cylinder { radius, height }) => {
+            let (r, h) = (radius.value, height.value);
+            if !(r.is_finite() && r > 0.0 && h.is_finite() && h > 0.0) {
+                return Err(inv(
+                    "stream gas volume cylinder radius and height must be positive finite"
+                        .to_owned(),
+                ));
+            }
+            (core::f64::consts::PI * r * r * h, "pi * radius^2 * height")
+        }
+        DraftGeometrySource::Primitive(PrimitiveShape::Box { lx, ly, lz }) => {
+            let (x, y, z) = (lx.value, ly.value, lz.value);
+            if !(x.is_finite() && x > 0.0 && y.is_finite() && y > 0.0 && z.is_finite() && z > 0.0)
+            {
+                return Err(inv(
+                    "stream gas volume box dimensions must be positive finite".to_owned(),
+                ));
+            }
+            (x * y * z, "lx * ly * lz")
+        }
+        DraftGeometrySource::Primitive(PrimitiveShape::Sphere { radius }) => {
+            let r = radius.value;
+            if !(r.is_finite() && r > 0.0) {
+                return Err(inv(
+                    "stream gas volume sphere radius must be positive finite".to_owned(),
+                ));
+            }
+            (
+                (4.0 / 3.0) * core::f64::consts::PI * r * r * r,
+                "4/3 * pi * radius^3",
+            )
+        }
+        _ => {
+            return Err(inv(
+                "lumped stream gas volume requires Cylinder, Box, or Sphere geometry".to_owned(),
+            ));
+        }
+    };
+    if !(volume_m3.is_finite() && volume_m3 > 0.0) {
+        return Err(inv(
+            "stream gas volume must be positive finite".to_owned(),
+        ));
+    }
+
+    let [mat_ref] = ctx.part.materials.as_slice() else {
+        return Err(inv(
+            "lumped stream gas volume requires exactly one material card".to_owned(),
+        ));
+    };
+    let card = ctx
+        .cards
+        .material(&mat_ref.card)
+        .ok_or(LoweringError::MissingCard {
+            item: scope.clone(),
+            card_kind: "material",
+            card_hash: mat_ref.card,
+        })?;
+
+    let mut initial_pressure: Option<f64> = None;
+    let mut raw_fractions: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut filtered_ref = mat_ref.clone();
+    filtered_ref.query_point.clear();
+    for (key, qty) in &mat_ref.query_point {
+        if key.name == "initial_pressure" {
+            if initial_pressure.is_some() {
+                return Err(inv(
+                    "duplicate query_point entry 'initial_pressure'".to_owned(),
+                ));
+            }
+            if qty.dims != PRESSURE_DIMS {
+                return Err(inv(format!(
+                    "initial_pressure must have pressure dims {:?}, got {:?}",
+                    PRESSURE_DIMS.0, qty.dims.0
+                )));
+            }
+            if !(qty.value.is_finite() && qty.value > 0.0) {
+                return Err(inv(
+                    "initial_pressure must be positive finite [Pa]".to_owned(),
+                ));
+            }
+            initial_pressure = Some(qty.value);
+        } else if let Some(suffix) = key.name.strip_prefix("carried_fraction_") {
+            let idx = suffix.parse::<usize>().map_err(|_| {
+                inv(format!(
+                    "invalid carried fraction key '{}': expected integer suffix",
+                    key.name
+                ))
+            })?;
+            if qty.dims != Dims::NONE {
+                return Err(inv(format!(
+                    "{} must be dimensionless, got dims {:?}",
+                    key.name, qty.dims.0
+                )));
+            }
+            if !(qty.value.is_finite() && (0.0..=1.0).contains(&qty.value)) {
+                return Err(inv(format!(
+                    "{} must lie in [0, 1], got {}",
+                    key.name, qty.value
+                )));
+            }
+            if raw_fractions.insert(idx, qty.value).is_some() {
+                return Err(inv(format!("duplicate query_point entry '{}'", key.name)));
+            }
+        } else {
+            filtered_ref.query_point.push((key.clone(), *qty));
+        }
+    }
+
+    let mut recorder = ProvenanceRecorder::default();
+    let env = ctx.query_env();
+    let (r_sample, _) = recorder.query_material_property(
+        &scope,
+        ctx.cards,
+        &filtered_ref,
+        "specific_gas_constant",
+        "specific_gas_constant",
+        env,
+    )?;
+    if r_sample.dims != SPECIFIC_GAS_DIMS {
+        return Err(inv(format!(
+            "specific_gas_constant must have dims {:?}, got {:?}",
+            SPECIFIC_GAS_DIMS.0, r_sample.dims.0
+        )));
+    }
+    let (gamma_sample, _) = recorder.query_material_property(
+        &scope,
+        ctx.cards,
+        &filtered_ref,
+        "heat_capacity_ratio",
+        "heat_capacity_ratio",
+        env,
+    )?;
+    if gamma_sample.dims != Dims::NONE {
+        return Err(inv(format!(
+            "heat_capacity_ratio must be dimensionless, got dims {:?}",
+            gamma_sample.dims.0
+        )));
+    }
+
+    let carried = if card.claims().claims_for("carried_count").is_empty() {
+        0usize
+    } else {
+        let (c_sample, _) = recorder.query_material_property(
+            &scope,
+            ctx.cards,
+            &filtered_ref,
+            "carried_count",
+            "carried_count",
+            env,
+        )?;
+        if c_sample.dims != Dims::NONE {
+            return Err(inv(format!(
+                "carried_count must be dimensionless, got dims {:?}",
+                c_sample.dims.0
+            )));
+        }
+        let v = c_sample.value;
+        if !(v.is_finite() && v.fract() == 0.0 && v >= 0.0 && v <= MAX_CARRIED as f64) {
+            return Err(inv(format!(
+                "carried_count must be an integer in [0, {MAX_CARRIED}], got {v}"
+            )));
+        }
+        v as usize
+    };
+
+    if let Some(&extra) = raw_fractions.keys().find(|&&idx| idx >= carried) {
+        return Err(inv(format!(
+            "query_point declares 'carried_fraction_{extra}' for index >= carried_count ({carried})"
+        )));
+    }
+    let mut carried_fractions = Vec::with_capacity(carried);
+    let mut frac_sum = 0.0_f64;
+    for k in 0..carried {
+        let f = *raw_fractions.get(&k).ok_or_else(|| {
+            inv(format!(
+                "missing required query_point entry 'carried_fraction_{k}' for carried_count = {carried}"
+            ))
+        })?;
+        recorder.record_declared_field(
+            format!("carried_fraction_{k}"),
+            f,
+            Dims::NONE,
+            &scope,
+            "material.query_point.carried_fraction",
+        );
+        frac_sum += f;
+        carried_fractions.push(f);
+    }
+    if frac_sum > 1.0 {
+        return Err(inv(format!(
+            "sum of carried_fraction entries ({frac_sum}) exceeds 1.0"
+        )));
+    }
+
+    let p0 = match initial_pressure {
+        Some(p) => {
+            recorder.record_declared_field(
+                "initial_pressure",
+                p,
+                PRESSURE_DIMS,
+                &scope,
+                "material.query_point.initial_pressure",
+            );
+            p
+        }
+        None => {
+            recorder.record_declared_field(
+                "initial_pressure",
+                env.ambient_pressure_pa,
+                PRESSURE_DIMS,
+                &scope,
+                "environment.ambient_pressure",
+            );
+            env.ambient_pressure_pa
+        }
+    };
+    let t0 = lumped_initial_temp(ctx, &scope, &mut recorder);
+
+    let gv = crate::elements::GasVolume::new(r_sample.value, gamma_sample.value, carried)
+        .map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?;
+    let contents = gv
+        .contents(p0, t0, volume_m3, &carried_fractions)
+        .map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?;
+    let mass_kg = contents.mass_kg;
+
+    let gen_label = geometry_generator_label(&ctx.part.geometry);
+    recorder.record_geometry_derived(
+        "volume",
+        volume_m3,
+        VOLUME_DIMS,
+        ctx.geometry_fingerprint,
+        &gen_label,
+        vol_formula,
+    );
+
+    let gv_obs = gv.clone();
+    let node = graph.add_with_tangent(&ctx.part.name, Some(ctx.part.entity), gv, contents)?;
+    let stream_port = graph.port(node, "stream")?;
+    let heat_port = graph.port(node, "heat")?;
+
+    graph.expose_port(ctx.part.entity, "stream", stream_port);
+    graph.expose_port(ctx.part.entity, "thermal", heat_port);
+    graph.bind_zero_boundary_if_unconnected(stream_port);
+    graph.bind_zero_boundary_if_unconnected(heat_port);
+    graph.record_mass(ctx, mass_kg);
+    graph.observers.insert(
+        ctx.part.entity,
+        Box::new(move |sys| {
+            let st = sys.state::<crate::elements::GasContents>(node)?;
+            let t = gv_obs.temperature_k(st);
+            t.is_finite().then_some(Observed::Cell(t))
+        }),
+    );
+
+    let (property_receipts, parameter_sources) = recorder.finish();
+    Ok(LoweredPartOutput {
+        created_nodes: vec![ctx.part.name.clone()],
+        property_receipts,
+        parameter_sources,
+    })
+}
+
+/// Lower `interface:(thermal_contact, family="stream-restriction")` onto a
+/// modulated linear convective stream orifice
+/// `fs_system::elements::stream::Restriction`.
+///
+/// Connects two distinct matching `(Carrier::Stream, PortRole::FlowIn)`
+/// `"stream"` ports (`width >= 2`, deriving `carried = width - 2`), queries
+/// strictly positive `conductance` `[kg/(s·Pa) = m·s]`, refuses `third_body`
+/// films, attaches both ends via `attach_common_effort`, exposes the scalar
+/// dimensionless `"opening"` signal port (`[0, 1]`), and defaults an
+/// unconnected opening to `1.0` (fully open).
+fn lower_stream_restriction_interface(
+    ctx: &InterfaceLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredInterfaceOutput, LoweringError> {
+    const STREAM_CONDUCTANCE_DIMS: Dims = Dims([1, 0, 1, 0, 0, 0]);
+    let scope = format!("interface:{}", ctx.interface.name);
+    let inv = |detail: String| LoweringError::Invalid {
+        item: scope.clone(),
+        detail,
+    };
+    let ResolvedInterfaceCard::System(entry) = ctx.card else {
+        return Err(inv(
+            "stream-restriction requires an InterfaceSystemCard".to_owned(),
+        ));
+    };
+    let DraftInterfaceKind::ThermalContact {
+        third_body, state, ..
+    } = &ctx.interface.kind
+    else {
+        return Err(inv(
+            "stream-restriction requires a thermal-contact interface".to_owned(),
+        ));
+    };
+    if third_body.is_some() {
+        return Err(inv(
+            "stream-restriction refuses a third_body film; encode conductance on the interface card"
+                .to_owned(),
+        ));
+    }
+
+    let mut recorder = ProvenanceRecorder::default();
+    let (g_sample, _) = recorder.query_interface_property(
+        &scope,
+        entry,
+        state.as_slice(),
+        "conductance",
+        "conductance",
+        ctx.query_env(),
+    )?;
+    if g_sample.dims != STREAM_CONDUCTANCE_DIMS {
+        return Err(inv(format!(
+            "conductance must have stream conductance [kg/(s*Pa)] dims {:?}; card states {:?}",
+            STREAM_CONDUCTANCE_DIMS.0, g_sample.dims.0
+        )));
+    }
+    if !(g_sample.value.is_finite() && g_sample.value > 0.0) {
+        return Err(inv(format!(
+            "conductance must be finite and positive [kg/(s*Pa)]; got {}",
+            g_sample.value
+        )));
+    }
+
+    let catalog = &ctx.draft.input().catalog;
+    let resolve_stream = |feat, label: &str| -> Result<(PortRef, usize), LoweringError> {
+        let port = graph
+            .resolve_entity_port(catalog, feat, "stream")
+            .ok_or_else(|| inv(format!("stream-restriction {label} lacks a 'stream' port")))?;
+        let Some(&(Carrier::Stream, PortRole::FlowIn, width)) = graph.port_meta.get(&port) else {
+            return Err(inv(format!(
+                "stream-restriction {label} requires a Stream FlowIn port"
+            )));
+        };
+        if width < 2 {
+            return Err(inv(format!(
+                "stream-restriction {label} stream port width {width} must be at least 2"
+            )));
+        }
+        Ok((port, width))
+    };
+    let (stream_a, width_a) = resolve_stream(ctx.interface.feature_a, "feature_a")?;
+    let (stream_b, width_b) = resolve_stream(ctx.interface.feature_b, "feature_b")?;
+    if stream_a == stream_b {
+        return Err(inv(
+            "stream-restriction cannot connect a stream port to itself".to_owned(),
+        ));
+    }
+    if width_a != width_b {
+        return Err(inv(format!(
+            "stream-restriction endpoint stream widths disagree ({width_a} vs {width_b})"
+        )));
+    }
+    let carried = width_a - 2;
+
+    let restriction = crate::elements::Restriction::new(g_sample.value, carried)
+        .map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?
+        .modulated();
+    let node_name = format!("interface.{}", ctx.interface.name);
+    let node = graph.add_with_tangent(&node_name, Some(ctx.interface.entity), restriction, ())?;
+    let port_a = graph.port(node, "a")?;
+    let port_b = graph.port(node, "b")?;
+    let opening = graph.port(node, "opening")?;
+
+    graph.attach_common_effort(stream_a, port_a, 1.0);
+    graph.attach_common_effort(stream_b, port_b, 1.0);
+    graph.expose_port(ctx.interface.entity, "opening", opening);
+    graph.bind_constant_boundary_if_unconnected(opening, 1.0);
 
     let (property_receipts, parameter_sources) = recorder.finish();
     Ok(LoweredInterfaceOutput {

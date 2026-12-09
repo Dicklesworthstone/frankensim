@@ -7516,3 +7516,503 @@ fn electrical_admittance_shunts_piezo_and_refuses_bad_inputs() {
         assert!(registry.lower(&d_self, &c_self).is_err());
     }
 }
+
+#[test]
+fn stream_gas_volume_and_restriction_lower_and_refuse_bad_inputs() {
+    use fs_system::elements::GasContents;
+
+    const PRESSURE: Dims = Dims([-1, 1, -2, 0, 0, 0]);
+    const STREAM_COND: Dims = Dims([1, 0, 1, 0, 0, 0]);
+    let q = QtyAny::new;
+    let reg_k = LoweringRegistry::with_kernel_defaults();
+    assert_eq!(
+        reg_k
+            .declared_components()
+            .get("part:(cavity, {fluid, chemistry}, lumped)"),
+        Some(&vec!["fs_system::elements::stream::GasVolume".to_owned()])
+    );
+    assert_eq!(
+        reg_k
+            .declared_components()
+            .get("interface:(thermal_contact, family=\"stream-restriction\")"),
+        Some(&vec!["fs_system::elements::stream::Restriction".to_owned()])
+    );
+
+    let gas_card = |name: &str, r_dims: Dims, gamma: f64, carried: Option<f64>| {
+        let mut c = ClaimSet::new();
+        c.insert_claim(scalar_claim("specific_gas_constant", 207.86, r_dims, "g-r"))
+            .unwrap();
+        c.insert_claim(scalar_claim("heat_capacity_ratio", gamma, Dims::NONE, "g-g"))
+            .unwrap();
+        if let Some(n) = carried {
+            c.insert_claim(scalar_claim("carried_count", n, Dims::NONE, "g-c"))
+                .unwrap();
+        }
+        MaterialCard::assemble(
+            MaterialStateId {
+                chemistry: name.to_owned(),
+                phase: "gas".to_owned(),
+                process: "ideal".to_owned(),
+                revision: 0,
+            },
+            c,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let qp = |entries: &[(&str, QtyAny)]| -> Vec<(ParameterKey, QtyAny)> {
+        entries
+            .iter()
+            .map(|(k, v)| (ParameterKey::new(*k, v.dims), *v))
+            .collect()
+    };
+    let init_t = |t0: f64| {
+        Some(DraftInitialState {
+            position: [q(0.0, LENGTH); 3],
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            linear_velocity: [q(0.0, Dims([1, 0, -1, 0, 0, 0])); 3],
+            angular_velocity: [q(0.0, FREQUENCY); 3],
+            temperature: Some(q(t0, TEMPERATURE)),
+            fission_power: None,
+        })
+    };
+    let box_vol = |vol: f64| {
+        DraftGeometrySource::Primitive(PrimitiveShape::Box {
+            lx: q(1.0, LENGTH),
+            ly: q(1.0, LENGTH),
+            lz: q(vol, LENGTH),
+        })
+    };
+
+    let build_pair = |card_a: MaterialCard,
+                      qp_a: &[(&str, QtyAny)],
+                      card_b: MaterialCard,
+                      qp_b: &[(&str, QtyAny)],
+                      g_val: f64,
+                      g_dims: Dims,
+                      third_body: bool,
+                      self_loop: bool,
+                      non_stream_b: bool,
+                      opening_cmd: Option<f64>| {
+        let mut cards = CardStore::new();
+        let ma = cards.insert_material(card_a);
+        let mb = cards.insert_material(card_b);
+        let steel = cards.insert_material(steel_card());
+        let mut rc = ClaimSet::new();
+        rc.insert_claim(scalar_claim("conductance", g_val, g_dims, "r-g"))
+            .unwrap();
+        let restr_card = cards
+            .insert_interface("stream-restriction", interface_card(rc, "orifice-plate"))
+            .unwrap();
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("gv_pair"))
+            .unwrap();
+        let ta = catalog
+            .declare(EntityDeclaration::part(root, "tank_a"))
+            .unwrap();
+        let fa1 = catalog
+            .declare(EntityDeclaration::surface(ta, "p1"))
+            .unwrap();
+        let fa2 = catalog
+            .declare(EntityDeclaration::surface(ta, "p2"))
+            .unwrap();
+        let tb = catalog
+            .declare(EntityDeclaration::part(root, "tank_b"))
+            .unwrap();
+        let fb_s = catalog
+            .declare(EntityDeclaration::surface(tb, "p"))
+            .unwrap();
+        let blk = catalog
+            .declare(EntityDeclaration::part(root, "blk"))
+            .unwrap();
+        let f_blk = catalog
+            .declare(EntityDeclaration::surface(blk, "f"))
+            .unwrap();
+        let fb = if self_loop {
+            fa2
+        } else if non_stream_b {
+            f_blk
+        } else {
+            fb_s
+        };
+        let ie = catalog
+            .declare(EntityDeclaration::interface(
+                root,
+                "valve",
+                InterfacePair::ordered(fa1, fb),
+            ))
+            .unwrap();
+        let mut ra = mat_ref(ma);
+        ra.query_point = qp(qp_a);
+        let mut rb = mat_ref(mb);
+        rb.query_point = qp(qp_b);
+        let mut parts = vec![
+            DraftPartDecl {
+                name: "tank_a".to_owned(),
+                entity: ta,
+                kind: DraftPartKind::Cavity,
+                geometry: box_vol(0.10),
+                materials: vec![ra],
+                physics: BTreeSet::from([PhysicsDomain::Fluid, PhysicsDomain::Chemistry]),
+                fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                uncertainty: Vec::new(),
+                initial: init_t(300.0),
+                nuclear_data: None,
+                gravcomp: None,
+            },
+            DraftPartDecl {
+                name: "tank_b".to_owned(),
+                entity: tb,
+                kind: DraftPartKind::Cavity,
+                geometry: box_vol(0.10),
+                materials: vec![rb],
+                physics: BTreeSet::from([PhysicsDomain::Fluid, PhysicsDomain::Chemistry]),
+                fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                uncertainty: Vec::new(),
+                initial: init_t(300.0),
+                nuclear_data: None,
+                gravcomp: None,
+            },
+        ];
+        if non_stream_b {
+            parts.push(DraftPartDecl {
+                name: "blk".to_owned(),
+                entity: blk,
+                kind: DraftPartKind::Solid,
+                geometry: box_vol(0.05),
+                materials: vec![mat_ref(steel)],
+                physics: BTreeSet::from([PhysicsDomain::Thermal]),
+                fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                uncertainty: Vec::new(),
+                initial: init_t(300.0),
+                nuclear_data: None,
+                gravcomp: None,
+            });
+        }
+        let sources = opening_cmd
+            .into_iter()
+            .map(|val| SourceDecl {
+                name: "valve_cmd".to_owned(),
+                target: SourceTarget::Port {
+                    entity: ie,
+                    port: "opening".to_owned(),
+                },
+                history: TimeHistory::Constant(q(val, Dims::NONE)),
+            })
+            .collect();
+        let input = DraftAssemblyInput {
+            name: "gv_pair".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(2.0, 0.05),
+            parts,
+            joints: Vec::new(),
+            gear_meshes: Vec::new(),
+            interfaces: vec![DraftInterfaceDecl {
+                name: "valve".to_owned(),
+                entity: ie,
+                feature_a: fa1,
+                feature_b: fb,
+                kind: DraftInterfaceKind::ThermalContact {
+                    law_card: restr_card,
+                    third_body: third_body.then(|| ThirdBodyDecl {
+                        material_card: steel,
+                        film_thickness: q(1.0e-4, LENGTH),
+                        query_point: Vec::new(),
+                    }),
+                    state: Vec::new(),
+                },
+            }],
+            sources,
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        };
+        (
+            DraftAssembly::admit(input, &base_scenario("gv_pair")).unwrap(),
+            cards,
+        )
+    };
+
+    let gate = CancelGate::new_clock_free();
+    let ok_card = |n| gas_card(n, SPECIFIC_HEAT, 1.3, Some(1.0));
+    let qpa = [
+        ("initial_pressure", q(2.0e5, PRESSURE)),
+        ("carried_fraction_0", q(0.8, Dims::NONE)),
+    ];
+    let qpb = [
+        ("initial_pressure", q(1.0e5, PRESSURE)),
+        ("carried_fraction_0", q(0.2, Dims::NONE)),
+    ];
+
+    // 1. Fully open default (`opening = 1.0`) equalizes tanks while conserving total mass,
+    //    carried species mass, and internal energy.
+    let (d_open, c_open) = build_pair(
+        ok_card("ga"),
+        &qpa,
+        ok_card("gb"),
+        &qpb,
+        1.0e-6,
+        STREAM_COND,
+        false,
+        false,
+        false,
+        None,
+    );
+    let mut open_sys = reg_k.lower(&d_open, &c_open).expect("lower open gas pair");
+    let na = open_sys.node_map["tank_a"];
+    let nb = open_sys.node_map["tank_b"];
+    let a0 = open_sys.system.state::<GasContents>(na).unwrap().clone();
+    let b0 = open_sys.system.state::<GasContents>(nb).unwrap().clone();
+    for _ in 0..40 {
+        with_cx(&gate, |cx| open_sys.system.step(0.05, cx)).unwrap();
+    }
+    let a1 = open_sys.system.state::<GasContents>(na).unwrap().clone();
+    let b1 = open_sys.system.state::<GasContents>(nb).unwrap().clone();
+    assert!(a1.mass_kg < a0.mass_kg - 0.05);
+    assert!((a1.mass_kg + b1.mass_kg - (a0.mass_kg + b0.mass_kg)).abs() <= 1.0e-13);
+    assert!(
+        (a1.carried_kg[0] + b1.carried_kg[0] - (a0.carried_kg[0] + b0.carried_kg[0])).abs()
+            <= 1.0e-13
+    );
+    assert!((a1.energy_j + b1.energy_j - (a0.energy_j + b0.energy_j)).abs() <= 1.0e-8);
+    assert!(open_sys.system.ledger().energy_residual_j().abs() <= 1.0e-8);
+
+    // 2. Closed valve command (`opening = 0.0`) overrides fallback and blocks all flow.
+    let (d_shut, c_shut) = build_pair(
+        ok_card("ga"),
+        &qpa,
+        ok_card("gb"),
+        &qpb,
+        1.0e-6,
+        STREAM_COND,
+        false,
+        false,
+        false,
+        Some(0.0),
+    );
+    let mut shut_sys = reg_k.lower(&d_shut, &c_shut).expect("lower shut valve");
+    let sna = shut_sys.node_map["tank_a"];
+    for _ in 0..10 {
+        with_cx(&gate, |cx| shut_sys.system.step(0.05, cx)).unwrap();
+    }
+    assert!((shut_sys.system.state::<GasContents>(sna).unwrap().mass_kg - a0.mass_kg).abs() <= 1e-15);
+
+    // 3. Explicit GasVolume and Restriction lowering refusals.
+    for bad in [
+        build_pair(gas_card("bad-c", SPECIFIC_HEAT, 1.3, Some(1.5)), &qpa, ok_card("gb"), &qpb, 1e-6, STREAM_COND, false, false, false, None),
+        build_pair(ok_card("ga"), &[("initial_pressure", q(2e5, PRESSURE))], ok_card("gb"), &qpb, 1e-6, STREAM_COND, false, false, false, None),
+        build_pair(ok_card("ga"), &[("carried_fraction_0", q(0.5, Dims::NONE)), ("carried_fraction_1", q(0.2, Dims::NONE))], ok_card("gb"), &qpb, 1e-6, STREAM_COND, false, false, false, None),
+        build_pair(ok_card("ga"), &[("carried_fraction_foo", q(0.5, Dims::NONE))], ok_card("gb"), &qpb, 1e-6, STREAM_COND, false, false, false, None),
+        build_pair(gas_card("c2", SPECIFIC_HEAT, 1.3, Some(2.0)), &[("carried_fraction_0", q(0.6, Dims::NONE)), ("carried_fraction_1", q(0.6, Dims::NONE))], gas_card("c2b", SPECIFIC_HEAT, 1.3, Some(2.0)), &[("carried_fraction_0", q(0.3, Dims::NONE)), ("carried_fraction_1", q(0.3, Dims::NONE))], 1e-6, STREAM_COND, false, false, false, None),
+        build_pair(ok_card("ga"), &[("initial_pressure", q(0.0, PRESSURE)), ("carried_fraction_0", q(0.5, Dims::NONE))], ok_card("gb"), &qpb, 1e-6, STREAM_COND, false, false, false, None),
+        build_pair(gas_card("bad-g", SPECIFIC_HEAT, 1.0, Some(1.0)), &qpa, ok_card("gb"), &qpb, 1e-6, STREAM_COND, false, false, false, None),
+        build_pair(gas_card("bad-r", LENGTH, 1.3, Some(1.0)), &qpa, ok_card("gb"), &qpb, 1e-6, STREAM_COND, false, false, false, None),
+        build_pair(ok_card("ga"), &qpa, ok_card("gb"), &qpb, 1e-6, STREAM_COND, true, false, false, None),
+        build_pair(ok_card("ga"), &qpa, ok_card("gb"), &qpb, 1e-6, LENGTH, false, false, false, None),
+        build_pair(ok_card("ga"), &qpa, ok_card("gb"), &qpb, 0.0, STREAM_COND, false, false, false, None),
+        build_pair(ok_card("ga"), &qpa, ok_card("gb"), &qpb, 1e-6, STREAM_COND, false, true, false, None),
+        build_pair(gas_card("c0", SPECIFIC_HEAT, 1.3, None), &[], ok_card("gb"), &qpb, 1e-6, STREAM_COND, false, false, false, None),
+        build_pair(ok_card("ga"), &qpa, ok_card("gb"), &qpb, 1e-6, STREAM_COND, false, false, true, None),
+    ] {
+        assert!(reg_k.lower(&bad.0, &bad.1).is_err());
+    }
+
+    // 4. Full 5-unit declarative process train under `slices`:
+    //    GasVolume (feed) -> MembraneSeparator -> ReactionVolume -> Restriction -> AdsorptionBed.
+    #[cfg(feature = "slices")]
+    {
+        use fs_gas::process_components::ReactionVolumeState;
+        use fs_porous::adsorption_bed::AdsorptionBedState;
+        use fs_system::lowering::owners::try_register_owner_defaults;
+
+        const MASS: Dims = Dims([0, 1, 0, 0, 0, 0]);
+        const MOLAR_MASS: Dims = Dims([0, 1, 0, 0, 0, -1]);
+        const SPEC_ENERGY: Dims = Dims([2, 0, -2, 0, 0, 0]);
+        const INV_P: Dims = Dims([1, -1, 2, 0, 0, 0]);
+        let mut reg = LoweringRegistry::with_kernel_defaults();
+        try_register_owner_defaults(&mut reg).unwrap();
+        let mk = |chem: &str, claims: ClaimSet| {
+            MaterialCard::assemble(
+                MaterialStateId {
+                    chemistry: chem.to_owned(),
+                    phase: "gas".to_owned(),
+                    process: "pure".to_owned(),
+                    revision: 0,
+                },
+                claims,
+                Vec::new(),
+            )
+            .unwrap()
+        };
+        let mut cards = CardStore::new();
+        let feed_mat = cards.insert_material(ok_card("feed-gas"));
+        let mut meta_c = ClaimSet::new();
+        meta_c.insert_claim(scalar_claim("species_count", 2.0, Dims::NONE, "n")).unwrap();
+        meta_c.insert_claim(scalar_claim("reaction_count", 1.0, Dims::NONE, "r")).unwrap();
+        meta_c.insert_claim(scalar_claim("reference_temperature", 300.0, TEMPERATURE, "t")).unwrap();
+        let meta_id = cards.insert_material(mk("rx-meta", meta_c));
+        let rsp = |nm: &str, u: f64| {
+            let mut c = ClaimSet::new();
+            c.insert_claim(scalar_claim("molar_mass", 0.04, MOLAR_MASS, "m")).unwrap();
+            c.insert_claim(scalar_claim("specific_heat_capacity_v", 700.0, SPECIFIC_HEAT, "cv")).unwrap();
+            c.insert_claim(scalar_claim("formation_internal_energy", u, SPEC_ENERGY, "u")).unwrap();
+            c.insert_claim(scalar_claim("element_atoms_0", 1.0, Dims::NONE, "a")).unwrap();
+            mk(nm, c)
+        };
+        let ra_id = cards.insert_material(rsp("sp-A", 5.0e4));
+        let rb_id = cards.insert_material(rsp("sp-B", 0.0));
+        let mut rxc = ClaimSet::new();
+        rxc.insert_claim(scalar_claim("stoich_nu_0", -1.0, Dims::NONE, "n0")).unwrap();
+        rxc.insert_claim(scalar_claim("stoich_nu_1", 1.0, Dims::NONE, "n1")).unwrap();
+        rxc.insert_claim(scalar_claim("forward_order_0", 1.0, Dims::NONE, "f0")).unwrap();
+        rxc.insert_claim(scalar_claim("arrhenius_a_f", 1.0, FREQUENCY, "af")).unwrap();
+        rxc.insert_claim(scalar_claim("activation_temp_f", 0.0, TEMPERATURE, "ta")).unwrap();
+        let rxn_id = cards.insert_material(mk("rxn-AB", rxc));
+        let mut sc = ClaimSet::new();
+        sc.insert_claim(scalar_claim("porosity", 0.5, Dims::NONE, "e")).unwrap();
+        sc.insert_claim(scalar_claim("density", 40.0, DENSITY, "d")).unwrap();
+        sc.insert_claim(scalar_claim("specific_heat_capacity", 900.0, SPECIFIC_HEAT, "cp")).unwrap();
+        sc.insert_claim(scalar_claim("reference_temperature", 300.0, TEMPERATURE, "tr")).unwrap();
+        let sorb_id = cards.insert_material(mk("zeolite-5u", sc));
+        let asp = |nm: &str, qm: f64, b0: f64, kl: f64| {
+            let mut c = ClaimSet::new();
+            c.insert_claim(scalar_claim("molar_mass", 0.04, MOLAR_MASS, "m")).unwrap();
+            c.insert_claim(scalar_claim("specific_heat_capacity_v", 700.0, SPECIFIC_HEAT, "cv")).unwrap();
+            c.insert_claim(scalar_claim("langmuir_max_capacity", qm, Dims::NONE, "q")).unwrap();
+            c.insert_claim(scalar_claim("langmuir_affinity_ref", b0, INV_P, "b")).unwrap();
+            c.insert_claim(scalar_claim("isosteric_heat_of_adsorption", 0.0, SPEC_ENERGY, "h")).unwrap();
+            c.insert_claim(scalar_claim("ldf_rate_constant", kl, FREQUENCY, "k")).unwrap();
+            mk(nm, c)
+        };
+        let aa_id = cards.insert_material(asp("ads-A", 0.12, 2.0e-5, 2.0));
+        let ab_id = cards.insert_material(asp("ads-B", 0.0, 0.0, 0.0));
+        let mut mc = ClaimSet::new();
+        mc.insert_claim(scalar_claim("species_count", 2.0, Dims::NONE, "n")).unwrap();
+        mc.insert_claim(scalar_claim("molar_mass_0", 0.04, MOLAR_MASS, "m0")).unwrap();
+        mc.insert_claim(scalar_claim("permeance_0", 2.0e-8, STREAM_COND, "p0")).unwrap();
+        mc.insert_claim(scalar_claim("molar_mass_1", 0.04, MOLAR_MASS, "m1")).unwrap();
+        mc.insert_claim(scalar_claim("permeance_1", 0.0, STREAM_COND, "p1")).unwrap();
+        let mem_card = cards.insert_interface("membrane-separator", interface_card(mc, "mem")).unwrap();
+        let mut oc = ClaimSet::new();
+        oc.insert_claim(scalar_claim("conductance", 1.0e-7, STREAM_COND, "g")).unwrap();
+        let orif_card = cards.insert_interface("stream-restriction", interface_card(oc, "orif")).unwrap();
+
+        let mut catalog = EntityCatalog::new();
+        let root = catalog.declare(EntityDeclaration::assembly("train5")).unwrap();
+        let e_feed = catalog.declare(EntityDeclaration::part(root, "feed")).unwrap();
+        let s_feed = catalog.declare(EntityDeclaration::surface(e_feed, "out")).unwrap();
+        let e_rx = catalog.declare(EntityDeclaration::part(root, "rx")).unwrap();
+        let s_rx_in = catalog.declare(EntityDeclaration::surface(e_rx, "in")).unwrap();
+        let s_rx_out = catalog.declare(EntityDeclaration::surface(e_rx, "out")).unwrap();
+        let e_bed = catalog.declare(EntityDeclaration::part(root, "bed")).unwrap();
+        let s_bed = catalog.declare(EntityDeclaration::surface(e_bed, "in")).unwrap();
+        let e_mem = catalog.declare(EntityDeclaration::interface(root, "mem", InterfacePair::ordered(s_feed, s_rx_in))).unwrap();
+        let e_orif = catalog.declare(EntityDeclaration::interface(root, "orif", InterfacePair::ordered(s_rx_out, s_bed))).unwrap();
+
+        let mref = |id, pairs: &[(&str, QtyAny)]| {
+            let mut r = mat_ref(id);
+            r.query_point = qp(pairs);
+            r
+        };
+        let input = DraftAssemblyInput {
+            name: "train5".to_owned(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Unloaded),
+            environment: DraftEnvironment::earth_lab_air(),
+            time_plan: fixed_time_plan(2.0, 0.05),
+            parts: vec![
+                DraftPartDecl {
+                    name: "feed".to_owned(),
+                    entity: e_feed,
+                    kind: DraftPartKind::Cavity,
+                    geometry: box_vol(0.10),
+                    materials: vec![mref(feed_mat, &[("initial_pressure", q(2.5e5, PRESSURE)), ("carried_fraction_0", q(0.8, Dims::NONE))])],
+                    physics: BTreeSet::from([PhysicsDomain::Fluid, PhysicsDomain::Chemistry]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: init_t(320.0),
+                    nuclear_data: None,
+                    gravcomp: None,
+                },
+                DraftPartDecl {
+                    name: "rx".to_owned(),
+                    entity: e_rx,
+                    kind: DraftPartKind::Cavity,
+                    geometry: box_vol(0.10),
+                    materials: vec![
+                        mat_ref(meta_id),
+                        mref(ra_id, &[("initial_mass", q(0.08, MASS))]),
+                        mref(rb_id, &[("initial_mass", q(0.08, MASS))]),
+                        mat_ref(rxn_id),
+                    ],
+                    physics: BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Fluid, PhysicsDomain::Chemistry]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: init_t(310.0),
+                    nuclear_data: None,
+                    gravcomp: None,
+                },
+                DraftPartDecl {
+                    name: "bed".to_owned(),
+                    entity: e_bed,
+                    kind: DraftPartKind::Solid,
+                    geometry: box_vol(0.20),
+                    materials: vec![
+                        mat_ref(sorb_id),
+                        mref(aa_id, &[("initial_gas_mass", q(0.04, MASS))]),
+                        mref(ab_id, &[("initial_gas_mass", q(0.08, MASS))]),
+                    ],
+                    physics: BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Fluid]),
+                    fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+                    uncertainty: Vec::new(),
+                    initial: init_t(300.0),
+                    nuclear_data: None,
+                    gravcomp: None,
+                },
+            ],
+            joints: Vec::new(),
+            gear_meshes: Vec::new(),
+            interfaces: vec![
+                DraftInterfaceDecl {
+                    name: "mem".to_owned(),
+                    entity: e_mem,
+                    feature_a: s_feed,
+                    feature_b: s_rx_in,
+                    kind: DraftInterfaceKind::ThermalContact { law_card: mem_card, third_body: None, state: Vec::new() },
+                },
+                DraftInterfaceDecl {
+                    name: "orif".to_owned(),
+                    entity: e_orif,
+                    feature_a: s_rx_out,
+                    feature_b: s_bed,
+                    kind: DraftInterfaceKind::ThermalContact { law_card: orif_card, third_body: None, state: Vec::new() },
+                },
+            ],
+            sources: Vec::new(),
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        };
+        let draft = DraftAssembly::admit(input, &base_scenario("train5")).unwrap();
+        let mut sys = reg.lower(&draft, &cards).expect("lower 5-unit declarative process train");
+        let nf = sys.node_map["feed"];
+        let nr = sys.node_map["rx"];
+        let nb = sys.node_map["bed"];
+        let f0 = sys.system.state::<GasContents>(nf).unwrap().clone();
+        let m_tot0 = f0.mass_kg + 0.16 + 0.12;
+        for _ in 0..40 {
+            with_cx(&gate, |cx| sys.system.step(0.05, cx)).unwrap();
+        }
+        let f1 = sys.system.state::<GasContents>(nf).unwrap().clone();
+        let r1 = *sys.system.state::<ReactionVolumeState>(nr).unwrap();
+        let b1 = *sys.system.state::<AdsorptionBedState>(nb).unwrap();
+        assert!(f1.mass_kg < f0.mass_kg);
+        assert!(((f1.mass_kg - f1.carried_kg[0]) - (f0.mass_kg - f0.carried_kg[0])).abs() <= 1.0e-14);
+        assert!(b1.adsorbed_mass_kg[0] > 0.005);
+        assert!((f1.mass_kg + r1.total_mass_kg(2) + b1.total_mass_kg(2) - m_tot0).abs() <= 1.0e-13);
+        assert!(sys.system.ledger().energy_residual_j().abs() <= 1.0e-8);
+    }
+}
