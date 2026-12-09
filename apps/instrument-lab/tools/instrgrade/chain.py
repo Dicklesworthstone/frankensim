@@ -228,7 +228,7 @@ def read_pcm(refdir: Path, f: dict) -> tuple[np.ndarray, int, int]:
     if h != f["sha256"]:
         raise ChainError(f"IRPCHAIN_HASH_MISMATCH: {p} has sha256 {h}, references.json pins {f['sha256']}")
     r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=sample_rate,bits_per_sample", "-of", "json", str(p)],
-                       capture_output=True, text=True)
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
     st = json.loads(r.stdout or "{}").get("streams") or [{}]
     rate, bits = int(st[0].get("sample_rate", 0)), int(st[0].get("bits_per_sample", 0))
     defect = any(d["kind"] == "sample-rate-header" for d in f.get("defects", []))
@@ -237,7 +237,7 @@ def read_pcm(refdir: Path, f: dict) -> tuple[np.ndarray, int, int]:
     true_rate = 96000 if defect else rate  # convert_refs.py: 96 kHz samples under a 44.1 kHz header
     filters = (["pan=mono|c0=c0"] if f.get("channels") == "stereo" else []) + ([f"asetrate={true_rate}"] if defect else [])
     r = subprocess.run(FFMPEG + ["-i", str(p)] + (["-af", ",".join(filters)] if filters else []) + ["-ac", "1", "-f", "f64le", "pipe:1"],
-                       capture_output=True)
+                       stdin=subprocess.DEVNULL, capture_output=True)
     if r.returncode:
         raise ChainError(f"IRPCHAIN_DECODE: {p}: {r.stderr.decode()[:200]}")
     return np.frombuffer(r.stdout, "<f8").astype(np.float64), bits, true_rate
@@ -326,7 +326,7 @@ def resample_pcm(q: np.ndarray, bits: int, fs_in: int, fs_out: int) -> np.ndarra
 
 def resampler_id() -> str:
     try:
-        v = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True).stdout.splitlines()[0]
+        v = subprocess.run(["ffmpeg", "-version"], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout.splitlines()[0]
     except (OSError, IndexError):
         v = "ffmpeg missing"
     return f"{v}; aresample (swr defaults), as convert_refs.py"

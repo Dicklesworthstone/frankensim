@@ -217,7 +217,7 @@ def num_or_none(v):
 # ------------------------------------------------------------------ audio
 def decode(path: Path) -> np.ndarray:
     """Mono float32 samples at 48 kHz, whatever the file's format."""
-    res = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", "48000", "-f", "f32le", "-"], capture_output=True)
+    res = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-ac", "1", "-ar", "48000", "-f", "f32le", "-"], stdin=subprocess.DEVNULL, capture_output=True)
     if res.returncode != 0:
         raise Refused([f"{path.name}: ffmpeg cannot decode it: {res.stderr.decode(errors='replace').strip()[:200]}"])
     return np.frombuffer(res.stdout, dtype="<f4")
@@ -229,7 +229,7 @@ def encode(src: Path, dst: Path) -> None:
         return
     tmp = dst.with_suffix(f".tmp{dst.suffix}")  # ffmpeg picks the muxer from the extension, so it must match the final name
     for codec in (["-c:a", "aac_at", "-b:a", "256k"], ["-c:a", "aac", "-b:a", "256k"]):
-        res = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-ac", "1", *codec, str(tmp)], capture_output=True)
+        res = subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", str(src), "-ac", "1", *codec, str(tmp)], stdin=subprocess.DEVNULL, capture_output=True)
         if res.returncode == 0:
             tmp.replace(dst)
             return

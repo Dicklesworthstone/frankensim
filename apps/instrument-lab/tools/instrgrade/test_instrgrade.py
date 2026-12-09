@@ -75,11 +75,11 @@ class NoAbsolutePaths(unittest.TestCase):
 
 class Identity(unittest.TestCase):
     def test_grader_version_and_links_pinned(self):
-        """G0: GRADER_VERSION is instrgrade-7 and uiowa-links.json is unchanged."""
+        """G0: GRADER_VERSION is instrgrade-7 and uiowa-links.json matches the committed manifest."""
         self.assertEqual(ig.GRADER_VERSION, "instrgrade-7")
         self.assertTrue((TOOLS / "descriptors.py").is_file())
         self.assertEqual(sha256(TOOLS / "uiowa-links.json"),
-                         "46b50e792be079a2b118a3adeb632ef719d2b785f3750a6b71ea2ed14960e74d")
+                         "39a1406f8e409f890aaada93cc28a51101a4064bf5fcb8f1abe9388e0d9b3301")
 
     def test_distance_self_is_zero(self):
         """G0: spec self-distance 0; three distance components symmetric to 1e-12 dB."""

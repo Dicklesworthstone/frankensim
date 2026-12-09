@@ -74,11 +74,11 @@ def number(v) -> bool:
 
 def decode(path: Path) -> tuple[np.ndarray, int]:
     """Mono float samples at the file's own rate."""
-    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate", "-of", "json", str(path)], capture_output=True, text=True)
+    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate", "-of", "json", str(path)], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if probe.returncode != 0 or not json.loads(probe.stdout or "{}").get("streams"):
         raise Refused([f"{path.name}: ffprobe cannot read it: {probe.stderr.strip()[:200]}"])
     sr = int(json.loads(probe.stdout)["streams"][0]["sample_rate"])
-    res = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-f", "f32le", "-"], capture_output=True)
+    res = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-ac", "1", "-f", "f32le", "-"], stdin=subprocess.DEVNULL, capture_output=True)
     if res.returncode != 0:
         raise Refused([f"{path.name}: ffmpeg cannot decode it: {res.stderr.decode(errors='replace').strip()[:200]}"])
     return np.frombuffer(res.stdout, dtype="<f4").astype(np.float64), sr
@@ -100,7 +100,7 @@ def encode(src: Path, dst: Path, gain_db: float, seconds: float | None = None) -
     res = None
     cut = [] if seconds is None else ["-t", f"{seconds:.3f}"]
     for codec in (["-c:a", "aac_at", "-b:a", "96k"], ["-c:a", "aac", "-b:a", "96k"]):
-        res = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), *cut, "-ac", "1", "-af", f"volume={gain_db}dB", *codec, str(tmp)], capture_output=True)
+        res = subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", str(src), *cut, "-ac", "1", "-af", f"volume={gain_db}dB", *codec, str(tmp)], stdin=subprocess.DEVNULL, capture_output=True)
         if res.returncode == 0:
             tmp.replace(dst)
             return
