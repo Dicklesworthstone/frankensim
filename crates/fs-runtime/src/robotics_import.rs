@@ -63,7 +63,7 @@ use fs_control::dcmotor::{
     solve_datasheet_ke_from_resistance,
 };
 use fs_exec::Cx;
-use fs_ga::{Se3, Vec3};
+use fs_ga::{Quat, Se3, So3, Vec3};
 use fs_geom::heightfield::HeightFieldChart;
 pub use fs_io::asset_cache::ZipReadLimits;
 use fs_io::asset_cache::{
@@ -315,6 +315,8 @@ impl Default for RoboticsImportOptions {
 pub struct RoboticsSceneLoadReceipt {
     /// Colliding geoms registered into [`RoboticsWorld`].
     pub registered_geoms: usize,
+    /// Kinematic `<body mocap="true">` bodies registered into [`RoboticsWorld`].
+    pub registered_mocap_bodies: usize,
     /// Visual-only geoms (`contype == 0 && conaffinity == 0`) omitted from collision.
     pub skipped_visual_geoms: usize,
     /// Non-primitive colliding geoms skipped under `skip_unsupported_shapes = true`.
@@ -485,6 +487,8 @@ pub struct LoadedRoboticsScene {
     pub welded_link_by_name: BTreeMap<String, usize>,
     /// Lookup from source joint name -> `ArticulatedModel` link index.
     pub joint_link_by_name: BTreeMap<String, usize>,
+    /// Lookup from MJCF `<body mocap="true">` name -> `RoboticsWorld` mocap body index.
+    pub mocap_index_by_name: BTreeMap<String, usize>,
     /// Upstream MJCF/URDF import and quarantine receipt.
     pub import_receipt: RobotImportReceipt,
     /// Scene materialization receipt.
@@ -494,6 +498,9 @@ pub struct LoadedRoboticsScene {
     art_ws: ArticulatedWorkspace,
     compiled_actuators: Vec<CompiledSceneActuator>,
     actuator_states: Vec<SceneActuatorState>,
+    mocap_sensor_sites: Vec<(usize, usize, Se3)>,
+    mocap_sensor_geoms: Vec<(usize, usize, Se3)>,
+    mocap_sensor_cameras: Vec<(usize, usize, Se3)>,
 }
 
 impl LoadedRoboticsScene {
@@ -623,6 +630,12 @@ impl LoadedRoboticsScene {
         let mut world = RoboticsWorld::new(Arc::clone(&model), qpos0, qvel0, config)?;
         let mut load_receipt = RoboticsSceneLoadReceipt::default();
         let mut geom_id_by_name = BTreeMap::new();
+        let mut mocap_index_by_name = BTreeMap::new();
+        for mb in &imported.mocap_bodies {
+            let mid = world.add_mocap_body(mb.initial_pose)?;
+            mocap_index_by_name.insert(mb.name.clone(), mid);
+            load_receipt.registered_mocap_bodies += 1;
+        }
         let active_mjcf_opt = if opts.apply_mjcf_options {
             Some(&imported.option)
         } else {
@@ -735,6 +748,9 @@ impl LoadedRoboticsScene {
                     linear_local: [g.surface_vel[0], g.surface_vel[1], g.surface_vel[2]],
                     angular_local: [g.surface_vel[3], g.surface_vel[4], g.surface_vel[5]],
                 });
+            if let Some(mid) = g.mocap_body {
+                wg = wg.with_mocap_body(mid);
+            }
             if disable_contacts {
                 wg.contype = 0;
                 wg.conaffinity = 0;
@@ -779,24 +795,40 @@ impl LoadedRoboticsScene {
         }
 
         for (b1, b2) in &imported.contact_excludes {
-            let resolve_link = |name: &str| -> Result<Option<usize>, RoboticsImportError> {
+            enum ExcludeBody {
+                World,
+                Link(usize),
+                Mocap(usize),
+            }
+            let resolve_body = |name: &str| -> Result<ExcludeBody, RoboticsImportError> {
                 if name == "world" {
-                    return Ok(None);
+                    return Ok(ExcludeBody::World);
                 }
                 if let Some(&li) = imported.link_index_by_name.get(name) {
-                    return Ok(Some(li));
+                    return Ok(ExcludeBody::Link(li));
                 }
                 if let Some(&(li, _)) = imported.welded_frame_map.get(name) {
-                    return Ok(Some(li));
+                    return Ok(ExcludeBody::Link(li));
+                }
+                if let Some(&mid) = mocap_index_by_name.get(name) {
+                    return Ok(ExcludeBody::Mocap(mid));
                 }
                 Err(RoboticsImportError::UnresolvedContactReference {
                     context: "exclude",
                     name: name.to_owned(),
                 })
             };
-            if let (Some(l1), Some(l2)) = (resolve_link(b1)?, resolve_link(b2)?) {
-                world.exclude_link_pair(l1, l2);
-                load_receipt.registered_excludes += 1;
+            match (resolve_body(b1)?, resolve_body(b2)?) {
+                (ExcludeBody::Link(l1), ExcludeBody::Link(l2)) => {
+                    world.exclude_link_pair(l1, l2);
+                    load_receipt.registered_excludes += 1;
+                }
+                (ExcludeBody::Mocap(mid), ExcludeBody::Link(li))
+                | (ExcludeBody::Link(li), ExcludeBody::Mocap(mid)) => {
+                    world.exclude_mocap_link_pair(mid, li);
+                    load_receipt.registered_excludes += 1;
+                }
+                _ => {}
             }
         }
 
@@ -845,6 +877,14 @@ impl LoadedRoboticsScene {
                 world.set_equality_active(idx, false)?;
             }
             load_receipt.registered_equalities += 1;
+        }
+        for binding in &imported.mocap_equality_bindings {
+            world.bind_equality_to_mocap(
+                binding.equality_index,
+                binding.mocap_index,
+                binding.local_anchor,
+                binding.local_rel_rot,
+            )?;
         }
 
         let tendon_specs = imported.lower_tendons()?;
@@ -917,24 +957,47 @@ impl LoadedRoboticsScene {
             &mut art_ws,
         )?;
         let actuator_states = if let Some(ref kf) = initial_kf {
+            let kf_mocap = extract_keyframe_mocap_poses(&world, kf)?;
             if kf.time_s != 0.0 {
                 world.reset_state(kf.time_s, &kf.qpos, &kf.qvel)?;
+            }
+            for (mid, pose) in kf_mocap.into_iter().enumerate() {
+                world.reset_mocap_pose(mid, pose)?;
             }
             build_actuator_states_from_act(&compiled_actuators, &kf.act)?
         } else {
             build_initial_actuator_states(&compiled_actuators)?
         };
 
+        let mut mocap_sensor_sites = Vec::new();
         let mut site_index_by_name = BTreeMap::new();
         for (idx, site) in imported.sites.iter().enumerate() {
             if let Some(ref name) = site.name {
                 site_index_by_name.insert(name.clone(), idx);
             }
+            if let Some(mid) = site.mocap_body {
+                mocap_sensor_sites.push((idx, mid, site.pose_in_link));
+            }
         }
+        let mut mocap_sensor_geoms = Vec::new();
+        let mut sensor_geom_idx = 0usize;
+        for g in &imported.geoms {
+            if matches!(g.shape, LoweredShape::Mesh { .. } | LoweredShape::Hfield { .. }) {
+                continue;
+            }
+            if let Some(mid) = g.mocap_body {
+                mocap_sensor_geoms.push((sensor_geom_idx, mid, g.pose_in_link));
+            }
+            sensor_geom_idx += 1;
+        }
+        let mut mocap_sensor_cameras = Vec::new();
         let mut camera_index_by_name = BTreeMap::new();
         for (idx, cam) in imported.cameras.iter().enumerate() {
             if let Some(ref name) = cam.name {
                 camera_index_by_name.insert(name.clone(), idx);
+            }
+            if let Some(mid) = cam.mocap_body {
+                mocap_sensor_cameras.push((idx, mid, cam.pose_in_link));
             }
         }
 
@@ -947,7 +1010,7 @@ impl LoadedRoboticsScene {
             .map(|(k, &(li, _))| (k.clone(), li))
             .collect();
 
-        Ok(Self {
+        let mut scene = Self {
             world,
             default_dt_s,
             sensor_bank,
@@ -961,6 +1024,7 @@ impl LoadedRoboticsScene {
             link_index_by_name: imported.link_index_by_name.clone(),
             welded_link_by_name,
             joint_link_by_name: imported.joint_link_by_name.clone(),
+            mocap_index_by_name,
             import_receipt: imported.receipt.clone(),
             load_receipt,
             compiled_tendons,
@@ -968,7 +1032,102 @@ impl LoadedRoboticsScene {
             art_ws,
             compiled_actuators,
             actuator_states,
-        })
+            mocap_sensor_sites,
+            mocap_sensor_geoms,
+            mocap_sensor_cameras,
+        };
+        scene.sync_mocap_sensor_scene()?;
+        Ok(scene)
+    }
+
+    fn sync_mocap_sensor_scene(&mut self) -> Result<(), RoboticsImportError> {
+        for &(sidx, mid, local_pose) in &self.mocap_sensor_sites {
+            let mpose = self.world.mocap_pose(mid)?;
+            self.sensor_bank.scene.sites[sidx].local_pose =
+                mpose.compose(local_pose).map_err(|_| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "mocap.site.pose",
+                        detail: format!("non-finite composed pose for mocap site {sidx}"),
+                    }
+                })?;
+        }
+        for &(gidx, mid, local_pose) in &self.mocap_sensor_geoms {
+            let mpose = self.world.mocap_pose(mid)?;
+            self.sensor_bank.scene.geoms[gidx].local_pose =
+                mpose.compose(local_pose).map_err(|_| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "mocap.geom.pose",
+                        detail: format!("non-finite composed pose for mocap geom {gidx}"),
+                    }
+                })?;
+        }
+        for &(cidx, mid, local_pose) in &self.mocap_sensor_cameras {
+            let mpose = self.world.mocap_pose(mid)?;
+            self.sensor_bank.scene.cameras[cidx].local_pose =
+                mpose.compose(local_pose).map_err(|_| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "mocap.camera.pose",
+                        detail: format!("non-finite composed pose for mocap camera {cidx}"),
+                    }
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Number of kinematic `<body mocap="true">` bodies loaded in this scene.
+    #[must_use]
+    pub fn mocap_count(&self) -> usize {
+        self.world.mocap_count()
+    }
+
+    /// Look up the mocap body index for a named `<body mocap="true">`.
+    #[must_use]
+    pub fn mocap_index_by_name(&self, name: &str) -> Option<usize> {
+        self.mocap_index_by_name.get(name).copied()
+    }
+
+    /// Read the current world pose of a named `<body mocap="true">`.
+    pub fn mocap_pose_by_name(&self, name: &str) -> Result<Se3, RoboticsImportError> {
+        let &mid = self.mocap_index_by_name.get(name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "mocap_body",
+                name: name.to_owned(),
+            }
+        })?;
+        Ok(self.world.mocap_pose(mid)?)
+    }
+
+    /// Update the live world pose of a named `<body mocap="true">` (`d->mocap_pos` /
+    /// `d->mocap_quat`), updating all bound equalities, collision poses, and sensor scene mounts.
+    pub fn set_mocap_pose_by_name(
+        &mut self,
+        name: &str,
+        pose: Se3,
+    ) -> Result<(), RoboticsImportError> {
+        let &mid = self.mocap_index_by_name.get(name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "mocap_body",
+                name: name.to_owned(),
+            }
+        })?;
+        self.world.set_mocap_pose(mid, pose)?;
+        self.sync_mocap_sensor_scene()
+    }
+
+    /// Teleport a named `<body mocap="true">` and snap its previous pose for episode resets.
+    pub fn reset_mocap_pose_by_name(
+        &mut self,
+        name: &str,
+        pose: Se3,
+    ) -> Result<(), RoboticsImportError> {
+        let &mid = self.mocap_index_by_name.get(name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "mocap_body",
+                name: name.to_owned(),
+            }
+        })?;
+        self.world.reset_mocap_pose(mid, pose)?;
+        self.sync_mocap_sensor_scene()
     }
 
     /// Advance the loaded world by `dt_s` under `cmd`.
@@ -1075,6 +1234,45 @@ impl LoadedRoboticsScene {
                 field: "site.rotation",
                 detail: format!("failed to rotate +Z axis for site {site_name:?}"),
             })?;
+        let mocap_owner = self
+            .mocap_sensor_sites
+            .iter()
+            .find_map(|&(idx, mid, _)| (idx == sidx).then_some(mid));
+        if exclude_site_body && let Some(mid) = mocap_owner {
+            let nlink = self.world.model().link_count();
+            let mask = RayDataFieldMask::DIST | RayDataFieldMask::POINT | RayDataFieldMask::NORMAL;
+            let opts = MultiRayOptions {
+                include_static: true,
+                exclude_body: Some((1 + nlink + mid) as u32),
+                cutoff: cutoff_m,
+                field_mask: mask,
+                ..MultiRayOptions::DEFAULT
+            };
+            let mut ws = MultiRayWorkspace::with_capacity(self.world.geom_count());
+            let mut out = MultiRayOutput::with_capacity(1, mask);
+            self.world.multi_raycast(
+                [t.x, t.y, t.z],
+                &[[z_world.x, z_world.y, z_world.z]],
+                &opts,
+                &mut ws,
+                &mut out,
+            )?;
+            let gid_i32 = *out.geom_ids().first().unwrap_or(&-1);
+            if gid_i32 < 0 {
+                return Ok(None);
+            }
+            let distance_m = out.distance(0).unwrap_or(-1.0);
+            if !(distance_m.is_finite() && distance_m >= 0.0) {
+                return Ok(None);
+            }
+            return Ok(Some(WorldRayHit {
+                geom_id: gid_i32 as usize,
+                link_index: self.world.geom_link(gid_i32 as usize),
+                distance_m,
+                point_world: out.point(0).unwrap_or([0.0; 3]),
+                normal_world: out.normal(0).unwrap_or([0.0; 3]),
+            }));
+        }
         let exclude = if exclude_site_body { site.body } else { None };
         Ok(self.world.raycast(
             [t.x, t.y, t.z],
@@ -1319,8 +1517,13 @@ impl LoadedRoboticsScene {
             .ok_or_else(|| RoboticsImportError::UnknownKeyframe(name.to_owned()))?;
         let kf = &self.keyframes[idx];
         let next_act_states = build_actuator_states_from_act(&self.compiled_actuators, &kf.act)?;
+        let kf_mocap = extract_keyframe_mocap_poses(&self.world, kf)?;
         self.world.reset_state(kf.time_s, &kf.qpos, &kf.qvel)?;
+        for (mid, pose) in kf_mocap.into_iter().enumerate() {
+            self.world.reset_mocap_pose(mid, pose)?;
+        }
         self.actuator_states = next_act_states;
+        self.sync_mocap_sensor_scene()?;
         Ok(&self.keyframes[idx])
     }
 
@@ -1332,6 +1535,7 @@ impl LoadedRoboticsScene {
         let next_act_states = build_initial_actuator_states(&self.compiled_actuators)?;
         self.world.reset_state(0.0, &q0, &v0)?;
         self.actuator_states = next_act_states;
+        self.sync_mocap_sensor_scene()?;
         Ok(())
     }
 
@@ -1356,7 +1560,9 @@ impl LoadedRoboticsScene {
 
     /// Restore the underlying live world from a [`RoboticsWorldCheckpoint`].
     pub fn restore(&mut self, cp: &RoboticsWorldCheckpoint) -> Result<(), RoboticsWorldError> {
-        self.world.restore(cp)
+        self.world.restore(cp)?;
+        let _ = self.sync_mocap_sensor_scene();
+        Ok(())
     }
 
     /// Capture a complete [`RoboticsSceneCheckpoint`] covering both the live
@@ -1418,6 +1624,7 @@ impl LoadedRoboticsScene {
         }
         self.world.restore(&cp.world)?;
         self.actuator_states = cp.actuator_states.clone();
+        self.sync_mocap_sensor_scene()?;
         Ok(())
     }
 
@@ -4083,6 +4290,65 @@ fn compile_single_actuator(
             "adhesion requires live contact-normal context",
         )),
     }
+}
+
+fn extract_keyframe_mocap_poses(
+    world: &RoboticsWorld,
+    kf: &LoweredKeyframe,
+) -> Result<Vec<Se3>, RoboticsImportError> {
+    let nm = world.mocap_count();
+    if nm == 0 || (kf.mpos.is_empty() && kf.mquat.is_empty()) {
+        return Ok(Vec::new());
+    }
+    if !kf.mpos.is_empty() && kf.mpos.len() != 3 * nm {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "keyframe.mpos",
+            detail: format!(
+                "keyframe mpos length {} does not match 3 * mocap_count ({})",
+                kf.mpos.len(),
+                3 * nm
+            ),
+        });
+    }
+    if !kf.mquat.is_empty() && kf.mquat.len() != 4 * nm {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "keyframe.mquat",
+            detail: format!(
+                "keyframe mquat length {} does not match 4 * mocap_count ({})",
+                kf.mquat.len(),
+                4 * nm
+            ),
+        });
+    }
+    let mut poses = Vec::with_capacity(nm);
+    for mid in 0..nm {
+        let base = world.mocap_pose(mid)?;
+        let pos = if kf.mpos.is_empty() {
+            base.translation()
+        } else {
+            Vec3::new(kf.mpos[3 * mid], kf.mpos[3 * mid + 1], kf.mpos[3 * mid + 2])
+        };
+        let rot = if kf.mquat.is_empty() {
+            base.rotation()
+        } else {
+            So3::try_from_quat(Quat {
+                w: kf.mquat[4 * mid],
+                x: kf.mquat[4 * mid + 1],
+                y: kf.mquat[4 * mid + 2],
+                z: kf.mquat[4 * mid + 3],
+            })
+            .map_err(|_| RoboticsImportError::InvalidParameter {
+                field: "keyframe.mquat",
+                detail: format!("invalid unit quaternion for mocap body {mid}"),
+            })?
+        };
+        let pose = Se3::from_parts(rot, pos).map_err(|_| RoboticsImportError::InvalidParameter {
+            field: "keyframe.mocap",
+            detail: format!("non-finite pose for mocap body {mid}"),
+        })?;
+        poses.push(pose);
+    }
+    Ok(poses)
 }
 
 fn admissible_neutral_qpos(model: &fs_mbd::articulated::ArticulatedModel) -> Vec<f64> {
@@ -7319,5 +7585,305 @@ endsolid unit_cube
         assert!((jac.ds_da_at(2, 0).unwrap() - 1.0).abs() < 1.0e-7);
         assert!(jac.ds_da_at(3, 0).unwrap().abs() < 1.0e-7);
         assert!(jac.ds_da_at(4, 0).unwrap().abs() < 1.0e-7);
+    }
+
+    #[test]
+    fn mjcf_mocap_weld_tracks_moved_target_pose_and_resets_via_keyframe_mpos_mquat() {
+        use fs_ga::So3Tangent;
+
+        let xml = r#"
+<mujoco model="mocap_weld_tracking">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 0"/>
+  <worldbody>
+    <body name="ee_target" mocap="true" pos="0.0 0.0 0.5">
+      <site name="target_site" pos="0.05 0 0" size="0.01"/>
+    </body>
+    <body name="gripper" pos="0.0 0.0 0.5">
+      <joint name="j_free" type="free" damping="2.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+      <geom name="grip_box" type="box" size="0.05 0.05 0.05"/>
+    </body>
+  </worldbody>
+  <equality>
+    <weld name="w_ee" body1="ee_target" body2="gripper" solref="0.02 1.0"/>
+  </equality>
+  <sensor>
+    <framepos name="s_target_site" objtype="site" objname="target_site"/>
+  </sensor>
+  <keyframe>
+    <key name="k_pose" time="0.25" mpos="0.35 -0.20 0.90" mquat="0.7071067811865476 0 0 0.7071067811865476"/>
+  </keyframe>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load mocap weld scene");
+
+        assert_eq!(scene.load_receipt.registered_mocap_bodies, 1);
+        assert_eq!(scene.mocap_count(), 1);
+        assert_eq!(scene.mocap_index_by_name("ee_target"), Some(0));
+
+        // Move ee_target to (0.40, -0.25, 0.85) rotated by +50 deg about Z.
+        let target_angle = 50.0_f64.to_radians();
+        let target_rot = So3::exp(So3Tangent::new(Vec3::new(0.0, 0.0, target_angle))).unwrap();
+        let target_pos = Vec3::new(0.40, -0.25, 0.85);
+        let target_pose = Se3::from_parts(target_rot, target_pos).unwrap();
+        scene
+            .set_mocap_pose_by_name("ee_target", target_pose)
+            .expect("move ee_target");
+
+        // Sensor readback reflects live moved mocap site immediately!
+        let mut sdata = vec![0.0; scene.sensor_bank.total_dim];
+        scene.evaluate_sensors(&mut sdata).expect("eval sensors");
+        let expected_site = target_pose
+            .transform_point(Vec3::new(0.05, 0.0, 0.0))
+            .unwrap();
+        assert!(
+            (Vec3::new(sdata[0], sdata[1], sdata[2]) - expected_site).norm() < 1.0e-12,
+            "mocap site sensor mismatch: got {:?}, expected {:?}",
+            &sdata[..3],
+            expected_site
+        );
+
+        // Step 80 steps and capture mid-flight checkpoint at step 20 for 0-ULP replay check.
+        let cmd = WorldCommand::zero(scene.world.model().dof_count());
+        let mut cp_mid = None;
+        for step in 0..80 {
+            if step == 20 {
+                cp_mid = Some(scene.checkpoint_full());
+            }
+            scene.step(0.005, &cmd).expect("step");
+        }
+        let q_after_80 = scene.world.qpos().to_vec();
+        let v_after_80 = scene.world.qvel().to_vec();
+
+        // Gripper world pose = T_parent_from_self * T_free_joint:
+        let model = Arc::clone(scene.world.model());
+        let mut ws = ArticulatedWorkspace::new(&model);
+        let fk = forward_kinematics_into(
+            &model,
+            BaseState::stationary(Se3::identity()),
+            &q_after_80,
+            &v_after_80,
+            &mut ws,
+        )
+        .unwrap();
+        let grip_pose = fk.world_from_link[0];
+        let pos_err = (grip_pose.translation() - target_pos).norm();
+        let rot_err = grip_pose
+            .rotation()
+            .inverse()
+            .compose(target_rot)
+            .unwrap()
+            .log()
+            .angular
+            .norm();
+        assert!(
+            pos_err < 1.0e-2,
+            "gripper failed to track mocap position: pos_err={pos_err:e}, grip={:?}",
+            grip_pose.translation()
+        );
+        assert!(
+            rot_err < 0.02,
+            "gripper failed to track mocap orientation: rot_err={rot_err:e}"
+        );
+
+        // 0-ULP bit-identical replay from mid-flight checkpoint after perturbing mocap!
+        let cp = cp_mid.unwrap();
+        scene
+            .set_mocap_pose_by_name(
+                "ee_target",
+                Se3::from_parts(So3::identity(), Vec3::new(-1.0, 2.0, 3.0)).unwrap(),
+            )
+            .unwrap();
+        scene.restore_full(&cp).expect("restore_full");
+        for _ in 20..80 {
+            scene.step(0.005, &cmd).expect("replay step");
+        }
+        assert_eq!(
+            scene.world.qpos().iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            q_after_80.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            scene.world.qvel().iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            v_after_80.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
+
+        // Keyframe mpos/mquat reset updates mocap pose + sensor scene; reset_to_neutral restores initial pose.
+        scene.reset_to_keyframe("k_pose").expect("reset k_pose");
+        let kf_pose = scene.mocap_pose_by_name("ee_target").unwrap();
+        assert!((kf_pose.translation() - Vec3::new(0.35, -0.20, 0.90)).norm() < 1.0e-12);
+        let kf_rot_err = kf_pose
+            .rotation()
+            .inverse()
+            .compose(
+                So3::exp(So3Tangent::new(Vec3::new(
+                    0.0,
+                    0.0,
+                    std::f64::consts::FRAC_PI_2,
+                )))
+                .unwrap(),
+            )
+            .unwrap()
+            .log()
+            .angular
+            .norm();
+        assert!(kf_rot_err < 1.0e-12, "keyframe mquat rot_err={kf_rot_err:e}");
+
+        scene.reset_to_neutral().expect("reset neutral");
+        let neutral_pose = scene.mocap_pose_by_name("ee_target").unwrap();
+        assert!((neutral_pose.translation() - Vec3::new(0.0, 0.0, 0.5)).norm() < 1.0e-12);
+    }
+
+    #[test]
+    fn mjcf_mocap_kinematic_pusher_pushes_box_with_friction_zero_passthrough_and_live_queries() {
+        let xml = r#"
+<mujoco model="mocap_pusher">
+  <compiler angle="radian"/>
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.35 0.005 0.0001"/>
+    <body name="pusher" mocap="true" pos="-0.35 0.0 0.10">
+      <geom name="pusher_box" type="box" size="0.10 0.15 0.10" friction="0.35 0.005 0.0001" solref="0.008 1.0"/>
+      <site name="pusher_lidar" pos="0.10 0 0" zaxis="1 0 0" size="0.005"/>
+    </body>
+    <body name="crate" pos="0.0 0.0 0.10">
+      <joint name="j_crate" type="free"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.00667 0.00667 0.00667"/>
+      <geom name="crate_box" type="box" size="0.10 0.10 0.10" friction="0.35 0.005 0.0001" solref="0.008 1.0"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+
+        let mut base_cfg = RoboticsWorldConfig::default();
+        base_cfg.enable_sleep = true;
+        base_cfg.sleep_steps_required = 5;
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions {
+                base_config: base_cfg,
+                ..RoboticsImportOptions::default()
+            },
+        )
+        .expect("load mocap pusher scene");
+
+        // Initial non-mutating surface distance & mocap-mounted raycast match exact geometry (0.15 m).
+        let d0 = scene
+            .geom_distance_by_name("pusher_box", "crate_box", 5.0)
+            .expect("d0");
+        assert!((d0.distance_m - 0.15).abs() < 1.0e-9, "d0={}", d0.distance_m);
+        let hit0 = scene
+            .raycast_from_site("pusher_lidar", 5.0, true)
+            .expect("raycast0")
+            .expect("should hit crate_box");
+        assert_eq!(hit0.link_index, Some(0));
+        assert!(
+            (hit0.distance_m - 0.15).abs() < 1.0e-6,
+            "hit0={}",
+            hit0.distance_m
+        );
+
+        // Let crate settle and sleep on the floor before pushing.
+        let cmd = WorldCommand::zero(scene.world.model().dof_count());
+        for _ in 0..25 {
+            scene.step(0.004, &cmd).expect("settle step");
+        }
+        assert!(
+            !scene.world.tree_awake()[0],
+            "crate should sleep before pusher arrives"
+        );
+
+        // Drive kinematic pusher smoothly in +X from -0.35 m to +0.25 m (300 steps @ 0.002 m/step = 0.5 m/s).
+        let mut cp_mid = None;
+        let mut saw_contact = false;
+        let mut min_center_gap = f64::INFINITY;
+        for step in 1..=300 {
+            let px = -0.35 + 0.002 * (step as f64);
+            scene
+                .set_mocap_pose_by_name(
+                    "pusher",
+                    Se3::from_parts(So3::identity(), Vec3::new(px, 0.0, 0.10)).unwrap(),
+                )
+                .expect("advance pusher");
+            if step == 150 {
+                cp_mid = Some(scene.checkpoint_full());
+            }
+            scene.step(0.004, &cmd).expect("push step");
+            let crate_x = scene.world.qpos()[0];
+            let crate_z = scene.world.qpos()[2] + 0.10; // parent_from_self z=0.10 + qpos z
+            min_center_gap = min_center_gap.min(crate_x - px);
+            assert!(
+                crate_x - px >= 0.185,
+                "ZERO PASS-THROUGH violated at step {step}: crate_x={crate_x}, pusher_x={px}, gap={}",
+                crate_x - px
+            );
+            assert!(
+                crate_z > 0.05 && crate_z < 0.25,
+                "crate flew off floor at step {step}: z={crate_z}"
+            );
+            if scene
+                .world
+                .last_contacts()
+                .iter()
+                .any(|c| c.normal_force_n > 0.1 && (c.geom_a == Some(1) || c.geom_b == Some(1)))
+            {
+                saw_contact = true;
+            }
+        }
+        assert!(saw_contact, "expected real normal contact force from pusher_box");
+        let crate_x_after_push = scene.world.qpos()[0];
+        assert!(
+            crate_x_after_push > 0.435,
+            "crate must be pushed ahead of pusher (+0.25 + 0.20 = 0.45): got {crate_x_after_push}"
+        );
+        let q_after_push = scene.world.qpos().to_vec();
+
+        // Stop pusher and let floor friction decelerate crate to rest.
+        for _ in 0..80 {
+            scene.step(0.004, &cmd).expect("coast step");
+        }
+        assert!(
+            scene.world.qvel()[0].abs() < 0.05,
+            "floor friction should brake crate to near rest, got vx={}",
+            scene.world.qvel()[0]
+        );
+        let crate_x_final = scene.world.qpos()[0];
+        let d_final = scene
+            .geom_distance_by_name("pusher_box", "crate_box", 5.0)
+            .expect("d_final");
+        let hit_final = scene
+            .raycast_from_site("pusher_lidar", 5.0, true)
+            .expect("raycast_final")
+            .expect("should still hit crate ahead of pusher");
+        assert!(
+            (d_final.distance_m - hit_final.distance_m).abs() < 5.0e-3,
+            "live distance {} vs raycast {} disagree at moved mocap pose (crate_x={crate_x_final})",
+            d_final.distance_m,
+            hit_final.distance_m
+        );
+
+        // 0-ULP bit-identical replay across checkpoint_full / restore_full during active mocap push!
+        scene.restore_full(&cp_mid.unwrap()).expect("restore_full");
+        for step in 150..=300 {
+            if step > 150 {
+                let px = -0.35 + 0.002 * (step as f64);
+                scene
+                    .set_mocap_pose_by_name(
+                        "pusher",
+                        Se3::from_parts(So3::identity(), Vec3::new(px, 0.0, 0.10)).unwrap(),
+                    )
+                    .unwrap();
+            }
+            scene.step(0.004, &cmd).expect("replay push step");
+        }
+        assert_eq!(
+            scene.world.qpos().iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            q_after_push.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
     }
 }

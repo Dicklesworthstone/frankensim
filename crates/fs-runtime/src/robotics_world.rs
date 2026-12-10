@@ -393,13 +393,16 @@ impl WorldShape {
     }
 }
 
-/// One collision geometry attached either to the static world (`link: None`) or
-/// to an articulated link (`link: Some(idx)`).
+/// One collision geometry attached either to the static world (`link: None, mocap_body: None`),
+/// to a kinematic mocap body (`link: None, mocap_body: Some(mid)`), or to an articulated link
+/// (`link: Some(idx), mocap_body: None`).
 #[derive(Clone, Debug)]
 pub struct WorldGeom {
-    /// Owning link index (`None` = fixed world fixture).
+    /// Owning link index (`None` = fixed world fixture or kinematic mocap body).
     pub link: Option<usize>,
-    /// Pose relative to owning link frame (or world when `link == None`).
+    /// Owning kinematic mocap body index (`Some(mid)` requires `link == None`).
+    pub mocap_body: Option<usize>,
+    /// Pose relative to owning link frame (or owning mocap body / world when `link == None`).
     pub local_pose: Se3,
     /// Shape geometry.
     pub shape: WorldShape,
@@ -435,6 +438,7 @@ impl WorldGeom {
     pub fn new(link: Option<usize>, local_pose: Se3, shape: WorldShape, friction_mu: f64) -> Self {
         Self {
             link,
+            mocap_body: None,
             local_pose,
             shape,
             contype: 1,
@@ -446,6 +450,15 @@ impl WorldGeom {
             fixture_group: None,
             surface_vel: GeomSurfaceVelocity::ZERO,
         }
+    }
+
+    /// Attach this geom to kinematic mocap body `mocap_id` (`link` is cleared to `None`,
+    /// and `local_pose` is interpreted in the mocap body's local frame).
+    #[must_use]
+    pub const fn with_mocap_body(mut self, mocap_id: usize) -> Self {
+        self.link = None;
+        self.mocap_body = Some(mocap_id);
+        self
     }
 
     /// Assign a 6D local surface velocity (`linear_local`, `angular_local`) for
@@ -1537,6 +1550,7 @@ pub struct RoboticsWorldCheckpoint {
     ntree: usize,
     ntendon: usize,
     neq: usize,
+    nmocap: usize,
     time_s: f64,
     qpos: Vec<f64>,
     qvel: Vec<f64>,
@@ -1579,6 +1593,18 @@ pub struct RoboticsWorldCheckpoint {
     manifold_cache: ContactManifoldCache,
     last_manifold_query: ManifoldQueryReceipt,
     last_manifold_commit: ManifoldCommitReceipt,
+    mocap_poses: Vec<Se3>,
+    mocap_prev_poses: Vec<Se3>,
+}
+
+/// Internal binding linking a world-anchored spatial equality (`Connect`, `Weld`, or `Distance`)
+/// to a kinematic mocap body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MocapEqualityBinding {
+    equality_index: usize,
+    mocap_id: usize,
+    local_anchor: Vec3,
+    local_rel_rot: Option<So3>,
 }
 
 impl RoboticsWorldCheckpoint {
@@ -1614,7 +1640,12 @@ pub struct RoboticsWorld {
     has_committed_step: bool,
     geoms: Vec<WorldGeom>,
     excluded_link_pairs: BTreeSet<(usize, usize)>,
+    excluded_mocap_link_pairs: BTreeSet<(usize, usize)>,
     explicit_pairs: BTreeMap<(usize, usize), ContactPairOverride>,
+    mocap_poses: Vec<Se3>,
+    mocap_prev_poses: Vec<Se3>,
+    mocap_initial_poses: Vec<Se3>,
+    mocap_eq_bindings: Vec<MocapEqualityBinding>,
     grasps: Vec<GraspWeld>,
     next_grasp_id: u64,
     equalities: EqualitySet,
@@ -1819,7 +1850,12 @@ impl RoboticsWorld {
             has_committed_step: false,
             geoms: Vec::new(),
             excluded_link_pairs: BTreeSet::new(),
+            excluded_mocap_link_pairs: BTreeSet::new(),
             explicit_pairs: BTreeMap::new(),
+            mocap_poses: Vec::new(),
+            mocap_prev_poses: Vec::new(),
+            mocap_initial_poses: Vec::new(),
+            mocap_eq_bindings: Vec::new(),
             grasps: Vec::new(),
             next_grasp_id: 1,
             equalities: EqualitySet::new(Vec::new()),
@@ -2630,9 +2666,15 @@ impl RoboticsWorld {
             };
             if let Some(shape) = primitive.map(collider_to_sensor_shape) {
                 let idx = geoms.len();
+                let local_pose = match g.mocap_body {
+                    Some(mid) => self.mocap_poses[mid]
+                        .compose(g.local_pose)
+                        .unwrap_or(g.local_pose),
+                    None => g.local_pose,
+                };
                 geoms.push(GeomSpec {
                     body: g.link,
-                    local_pose: g.local_pose,
+                    local_pose,
                     shape,
                 });
                 map.push(Some(idx));
@@ -2772,7 +2814,39 @@ impl RoboticsWorld {
         self.manifold_cache.clear();
         self.last_manifold_query = ManifoldQueryReceipt::default();
         self.last_manifold_commit = ManifoldCommitReceipt::default();
+        self.mocap_poses.clone_from(&self.mocap_initial_poses);
+        self.mocap_prev_poses.clone_from(&self.mocap_initial_poses);
+        self.sync_mocap_equalities()?;
         self.sensor_cache.begin_step();
+        Ok(())
+    }
+
+    fn geom_world_pose_with_links(
+        &self,
+        gid: usize,
+        link_poses: &[Se3],
+    ) -> Result<Se3, RoboticsWorldError> {
+        resolve_geom_world_pose(&self.geoms[gid], link_poses, &self.mocap_poses)
+    }
+
+    fn sync_mocap_equalities(&mut self) -> Result<(), RoboticsWorldError> {
+        for b in &self.mocap_eq_bindings {
+            let pose = self.mocap_poses[b.mocap_id];
+            let new_anchor = pose
+                .transform_point(b.local_anchor)
+                .map_err(|_| RoboticsWorldError::Invalid("non-finite mocap equality anchor"))?;
+            let new_rel = match b.local_rel_rot {
+                Some(lr) => Some(
+                    lr.compose(pose.rotation().inverse()).map_err(|_| {
+                        RoboticsWorldError::Invalid("non-finite mocap weld orientation")
+                    })?,
+                ),
+                None => None,
+            };
+            self.equalities
+                .update_world_target(b.equality_index, new_anchor, new_rel)
+                .map_err(RoboticsWorldError::Articulated)?;
+        }
         Ok(())
     }
 
@@ -2788,6 +2862,7 @@ impl RoboticsWorld {
         mix(&mut h, self.tree_awake.len() as u64);
         mix(&mut h, self.tendons.len() as u64);
         mix(&mut h, self.equalities.constraints().len() as u64);
+        mix(&mut h, self.mocap_poses.len() as u64);
         for link in self.model.links() {
             mix(&mut h, link.parent().map_or(u64::MAX, |p| p as u64));
             let kind_tag: u64 = match link.joint().kind() {
@@ -2821,6 +2896,7 @@ impl RoboticsWorld {
             ntree: self.tree_awake.len(),
             ntendon: self.tendons.len(),
             neq: self.equalities.constraints().len(),
+            nmocap: self.mocap_poses.len(),
             time_s: self.time_s,
             qpos: self.qpos.clone(),
             qvel: self.qvel.clone(),
@@ -2867,6 +2943,8 @@ impl RoboticsWorld {
             manifold_cache: self.manifold_cache.clone(),
             last_manifold_query: self.last_manifold_query.clone(),
             last_manifold_commit: self.last_manifold_commit.clone(),
+            mocap_poses: self.mocap_poses.clone(),
+            mocap_prev_poses: self.mocap_prev_poses.clone(),
         }
     }
 
@@ -2895,6 +2973,9 @@ impl RoboticsWorld {
             || cp.ntree != self.tree_awake.len()
             || cp.ntendon != self.tendons.len()
             || cp.neq != self.equalities.constraints().len()
+            || cp.nmocap != self.mocap_poses.len()
+            || cp.mocap_poses.len() != self.mocap_poses.len()
+            || cp.mocap_prev_poses.len() != self.mocap_prev_poses.len()
             || cp.equality_active.len() != self.equalities.constraints().len()
             || cp.last_eq_multipliers.len() != expected_eq_rows
             || cp.joint_plastic.as_slice().len() != self.joint_plastic.as_slice().len()
@@ -2971,6 +3052,9 @@ impl RoboticsWorld {
         self.manifold_cache = cp.manifold_cache.clone();
         self.last_manifold_query = cp.last_manifold_query.clone();
         self.last_manifold_commit = cp.last_manifold_commit.clone();
+        self.mocap_poses.clone_from(&cp.mocap_poses);
+        self.mocap_prev_poses.clone_from(&cp.mocap_prev_poses);
+        self.sync_mocap_equalities()?;
         self.metric_ws.reset_constraint_warmstart();
         self.prepared = None;
         self.prepared_contacts_stale = false;
@@ -2988,6 +3072,12 @@ impl RoboticsWorld {
     #[must_use]
     pub fn geom_count(&self) -> usize {
         self.geoms.len()
+    }
+
+    /// Owning articulated link index of `geom_id`, or `None` for static world / mocap geoms.
+    #[must_use]
+    pub fn geom_link(&self, geom_id: usize) -> Option<usize> {
+        self.geoms.get(geom_id).and_then(|g| g.link)
     }
 
     /// Number of active per-geom-pair GJK/EPA [`CcdWarmStart`] entries cached for narrowphase
@@ -3069,12 +3159,24 @@ impl RoboticsWorld {
         self.last_narrowphase_error.as_deref()
     }
 
-    /// Register a collision geom (static world or link-attached) and return its index.
+    /// Register a collision geom (static world, mocap-attached, or link-attached) and return its index.
     pub fn add_geom(&mut self, geom: WorldGeom) -> Result<usize, RoboticsWorldError> {
         if let Some(link) = geom.link
             && link >= self.model.link_count()
         {
             return Err(RoboticsWorldError::Invalid("geom link index out of range"));
+        }
+        if let Some(mid) = geom.mocap_body {
+            if geom.link.is_some() {
+                return Err(RoboticsWorldError::Invalid(
+                    "mocap geom cannot also specify a dynamic link",
+                ));
+            }
+            if mid >= self.mocap_poses.len() {
+                return Err(RoboticsWorldError::Invalid(
+                    "geom mocap_body index out of range",
+                ));
+            }
         }
         if !geom.friction_mu.is_finite() || geom.friction_mu < 0.0 {
             return Err(RoboticsWorldError::Invalid(
@@ -3270,6 +3372,136 @@ impl RoboticsWorld {
             (link_b, link_a)
         };
         self.excluded_link_pairs.insert(pair);
+    }
+
+    /// Exclude all collision checks between kinematic mocap body `mocap_id` and articulated `link`.
+    pub fn exclude_mocap_link_pair(&mut self, mocap_id: usize, link: usize) {
+        self.excluded_mocap_link_pairs.insert((mocap_id, link));
+    }
+
+    /// Register a kinematic mocap body (`<body mocap="true">`, MuJoCo `mocap_pos`/`mocap_quat`)
+    /// at `initial_pose` and return its mocap body index.
+    pub fn add_mocap_body(&mut self, initial_pose: Se3) -> Result<usize, RoboticsWorldError> {
+        let _ = se3_to_collider_pose(initial_pose)?;
+        let id = self.mocap_poses.len();
+        self.mocap_poses.push(initial_pose);
+        self.mocap_prev_poses.push(initial_pose);
+        self.mocap_initial_poses.push(initial_pose);
+        Ok(id)
+    }
+
+    /// Number of registered kinematic mocap bodies.
+    #[must_use]
+    pub fn mocap_count(&self) -> usize {
+        self.mocap_poses.len()
+    }
+
+    /// Read the current world pose of kinematic mocap body `mocap_id`.
+    pub fn mocap_pose(&self, mocap_id: usize) -> Result<Se3, RoboticsWorldError> {
+        self.mocap_poses
+            .get(mocap_id)
+            .copied()
+            .ok_or(RoboticsWorldError::Invalid("mocap_id out of range"))
+    }
+
+    fn set_mocap_pose_inner(
+        &mut self,
+        mocap_id: usize,
+        pose: Se3,
+        snap_prev: bool,
+    ) -> Result<(), RoboticsWorldError> {
+        if mocap_id >= self.mocap_poses.len() {
+            return Err(RoboticsWorldError::Invalid("mocap_id out of range"));
+        }
+        let _ = se3_to_collider_pose(pose)?;
+        let mut pending: Vec<(usize, Vec3, Option<So3>)> = Vec::new();
+        for b in &self.mocap_eq_bindings {
+            if b.mocap_id == mocap_id {
+                let new_anchor = pose
+                    .transform_point(b.local_anchor)
+                    .map_err(|_| RoboticsWorldError::Invalid("non-finite mocap equality anchor"))?;
+                let new_rel = match b.local_rel_rot {
+                    Some(lr) => Some(lr.compose(pose.rotation().inverse()).map_err(|_| {
+                        RoboticsWorldError::Invalid("non-finite mocap weld orientation")
+                    })?),
+                    None => None,
+                };
+                pending.push((b.equality_index, new_anchor, new_rel));
+            }
+        }
+        for &(eq_idx, anchor, rel) in &pending {
+            self.equalities
+                .update_world_target(eq_idx, anchor, rel)
+                .map_err(RoboticsWorldError::Articulated)?;
+        }
+        let old_pose = self.mocap_poses[mocap_id];
+        self.mocap_poses[mocap_id] = pose;
+        if snap_prev {
+            self.mocap_prev_poses[mocap_id] = pose;
+        }
+        let changed = old_pose.translation() != pose.translation()
+            || old_pose.rotation().as_quat() != pose.rotation().as_quat();
+        if changed {
+            self.prepared_contacts_stale = true;
+            for tid in 0..self.tree_awake.len() {
+                self.mark_tree_awake(tid);
+            }
+        }
+        Ok(())
+    }
+
+    /// Update the live world pose of kinematic mocap body `mocap_id` (`d->mocap_pos` /
+    /// `d->mocap_quat`), updating all bound spatial equalities (`Connect`, `Weld`, `Distance`),
+    /// invalidating stale prepared contacts, and waking sleeping trees if the pose changed.
+    pub fn set_mocap_pose(
+        &mut self,
+        mocap_id: usize,
+        pose: Se3,
+    ) -> Result<(), RoboticsWorldError> {
+        self.set_mocap_pose_inner(mocap_id, pose, false)
+    }
+
+    /// Teleport kinematic mocap body `mocap_id` to `pose` and snap its previous pose to `pose`
+    /// (for episode/keyframe resets so speculative CCD does not treat the reset as high-speed motion).
+    pub fn reset_mocap_pose(
+        &mut self,
+        mocap_id: usize,
+        pose: Se3,
+    ) -> Result<(), RoboticsWorldError> {
+        self.set_mocap_pose_inner(mocap_id, pose, true)
+    }
+
+    /// Bind a world-anchored (`link_b == None`) spatial equality constraint (`Connect`, `Weld`,
+    /// or `Distance`) to kinematic mocap body `mocap_id`, immediately synchronizing its target
+    /// to `mocap_id`'s current pose.
+    pub fn bind_equality_to_mocap(
+        &mut self,
+        equality_index: usize,
+        mocap_id: usize,
+        local_anchor: Vec3,
+        local_rel_rot: Option<So3>,
+    ) -> Result<(), RoboticsWorldError> {
+        let pose = self.mocap_pose(mocap_id)?;
+        let new_anchor = pose
+            .transform_point(local_anchor)
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite mocap equality anchor"))?;
+        let new_rel = match local_rel_rot {
+            Some(lr) => Some(lr.compose(pose.rotation().inverse()).map_err(|_| {
+                RoboticsWorldError::Invalid("non-finite mocap weld orientation")
+            })?),
+            None => None,
+        };
+        self.equalities
+            .update_world_target(equality_index, new_anchor, new_rel)
+            .map_err(RoboticsWorldError::Articulated)?;
+        self.mocap_eq_bindings.push(MocapEqualityBinding {
+            equality_index,
+            mocap_id,
+            local_anchor,
+            local_rel_rot,
+        });
+        self.prepared_contacts_stale = true;
+        Ok(())
     }
 
     /// Register a bilateral 6-DoF grasp weld between `link_a` and `link_b` at their
@@ -3543,9 +3775,13 @@ impl RoboticsWorld {
         awake_next: &mut [bool],
         record_np_errors: bool,
     ) -> Result<DetectedBatch, RoboticsWorldError> {
-        // Build per-body SAP records: body 0 = static world, body (link+1) = articulated link.
+        // Build per-body SAP records:
+        //   body 0                  = static world
+        //   body (link + 1)         = articulated link (0..nlink)
+        //   body (1 + nlink + mid)  = kinematic mocap body (0..nmocap)
         let nlink = self.model.link_count();
-        let nb = nlink + 1;
+        let nmocap = self.mocap_poses.len();
+        let nb = 1 + nlink + nmocap;
         let ngeom = self.geoms.len();
         let mut geom_world_poses = Vec::with_capacity(ngeom);
         let mut geom_speed_bounds = Vec::with_capacity(ngeom);
@@ -3556,17 +3792,49 @@ impl RoboticsWorld {
         let mut body_sap_geoms: Vec<Vec<SapGeomInput>> = vec![Vec::new(); nb];
 
         for (gid, g) in self.geoms.iter().enumerate() {
-            let world_se3 = match g.link {
-                None => g.local_pose,
-                Some(li) => link_poses[li]
-                    .compose(g.local_pose)
-                    .map_err(|_| RoboticsWorldError::Invalid("non-finite geom world pose"))?,
-            };
+            let world_se3 = self.geom_world_pose_with_links(gid, link_poses)?;
             let cpose = se3_to_collider_pose(world_se3)?;
             let mat = g.effective_material(&self.config);
-            let (lin_step, ang_step, v_bound) = match g.link {
-                None => ([0.0; 3], [0.0; 3], 0.0),
-                Some(li) => {
+            let (lin_step, ang_step, v_bound) = match (g.link, g.mocap_body) {
+                (None, None) => ([0.0; 3], [0.0; 3], 0.0),
+                (None, Some(mid)) => {
+                    let cur = self.mocap_poses[mid];
+                    let prev = self.mocap_prev_poses[mid];
+                    let dp = cur.translation() - prev.translation();
+                    let dp_norm = det::sqrt(dp.x * dp.x + dp.y * dp.y + dp.z * dp.z);
+                    let dtheta = cur
+                        .rotation()
+                        .compose(prev.rotation().inverse())
+                        .map_or(Vec3::new(0.0, 0.0, 0.0), |r| r.log().angular);
+                    let dtheta_norm = det::sqrt(
+                        dtheta.x * dtheta.x + dtheta.y * dtheta.y + dtheta.z * dtheta.z,
+                    );
+                    if dp_norm <= 0.5 && dtheta_norm <= 1.0 && (dp_norm > 0.0 || dtheta_norm > 0.0) {
+                        let r_arm = cur
+                            .rotation()
+                            .rotate(g.local_pose.translation())
+                            .map_err(|_| {
+                                RoboticsWorldError::Invalid("non-finite mocap geom offset")
+                            })?;
+                        let wxr = Vec3::new(
+                            dtheta.y * r_arm.z - dtheta.z * r_arm.y,
+                            dtheta.z * r_arm.x - dtheta.x * r_arm.z,
+                            dtheta.x * r_arm.y - dtheta.y * r_arm.x,
+                        );
+                        let lin = Vec3::new(dp.x + wxr.x, dp.y + wxr.y, dp.z + wxr.z);
+                        let lin_mag =
+                            det::sqrt(lin.x * lin.x + lin.y * lin.y + lin.z * lin.z);
+                        let inv_dt = 1.0 / dt_s.max(1.0e-9);
+                        (
+                            [lin.x, lin.y, lin.z],
+                            [dtheta.x, dtheta.y, dtheta.z],
+                            (lin_mag + dtheta_norm * g.shape.bounding_radius()) * inv_dt,
+                        )
+                    } else {
+                        ([0.0; 3], [0.0; 3], 0.0)
+                    }
+                }
+                (Some(li), _) => {
                     let tw = link_twists[li];
                     let p_loc = g.local_pose.translation();
                     // Transport link-frame velocity to geom origin: v_g = v_link + omega x p_loc.
@@ -3608,7 +3876,11 @@ impl RoboticsWorld {
                 0.0
             };
             let pad = disc_pad.max(ccd_pad) + mat.margin_m;
-            let bid = g.link.map_or(0, |li| li + 1);
+            let bid = match (g.link, g.mocap_body) {
+                (Some(li), _) => li + 1,
+                (None, Some(mid)) => 1 + nlink + mid,
+                (None, None) => 0,
+            };
             body_geom_lists[bid].push(gid);
             body_sap_geoms[bid].push(SapGeomInput {
                 geom_id: gid as u32,
@@ -3649,7 +3921,7 @@ impl RoboticsWorld {
             }
             let filter_state = if bid == 0 {
                 BodyFilterState::static_world(0, ct, ca)
-            } else {
+            } else if bid <= nlink {
                 let li = bid - 1;
                 let parent_weld = self.model.links()[li].parent().map_or(0, |p| (p + 1) as u32);
                 let is_awake = self
@@ -3670,6 +3942,8 @@ impl RoboticsWorld {
                     contype: ct,
                     conaffinity: ca,
                 }
+            } else {
+                BodyFilterState::mocap(bid as u32, ct, ca)
             };
             sap_bodies.push(SapBodyInput {
                 filter: filter_state,
@@ -3678,18 +3952,31 @@ impl RoboticsWorld {
             });
         }
 
-        let excludes: Vec<BodyPairExclude> = self
+        let mut excludes: Vec<BodyPairExclude> = self
             .excluded_link_pairs
             .iter()
             .map(|&(a, b)| BodyPairExclude::new((a + 1) as u32, (b + 1) as u32))
             .collect();
+        for &(mid, li) in &self.excluded_mocap_link_pairs {
+            excludes.push(BodyPairExclude::new(
+                (1 + nlink + mid) as u32,
+                (li + 1) as u32,
+            ));
+        }
+        let geom_sap_body = |g: &WorldGeom| -> u32 {
+            match (g.link, g.mocap_body) {
+                (Some(li), _) => (li + 1) as u32,
+                (None, Some(mid)) => (1 + nlink + mid) as u32,
+                (None, None) => 0,
+            }
+        };
         let sap_explicit_pairs: Vec<PairOverride> = self
             .explicit_pairs
             .iter()
             .enumerate()
             .map(|(idx, (&(ga, gb), ov))| {
-                let ba = self.geoms[ga].link.map_or(0, |li| (li + 1) as u32);
-                let bb = self.geoms[gb].link.map_or(0, |li| (li + 1) as u32);
+                let ba = geom_sap_body(&self.geoms[ga]);
+                let bb = geom_sap_body(&self.geoms[gb]);
                 PairOverride::new(ba, bb, ga as u32, gb as u32, idx as u32)
                     .with_margin(ov.margin_m)
             })
@@ -3781,15 +4068,29 @@ impl RoboticsWorld {
              -> Result<(), RoboticsWorldError> {
                 let b1 = pair.hi as usize;
                 let b2 = pair.lo as usize;
+                let b1_is_link = b1 >= 1 && b1 <= nlink;
+                let b2_is_link = b2 >= 1 && b2 <= nlink;
+                let b1_is_mocap = b1 > nlink;
+                let b2_is_mocap = b2 > nlink;
                 let body_pair_dynamic_allowed = if b1 == b2 {
                     false
-                } else if b1 > 0 && b2 > 0 {
+                } else if b1_is_link && b2_is_link {
                     let l1 = b1 - 1;
                     let l2 = b2 - 1;
                     let key = if l1 <= l2 { (l1, l2) } else { (l2, l1) };
                     !self.excluded_link_pairs.contains(&key)
                         && self.model.links()[l1].parent() != Some(l2)
                         && self.model.links()[l2].parent() != Some(l1)
+                } else if b1_is_mocap && b2_is_link {
+                    !self
+                        .excluded_mocap_link_pairs
+                        .contains(&(b1 - 1 - nlink, b2 - 1))
+                } else if b2_is_mocap && b1_is_link {
+                    !self
+                        .excluded_mocap_link_pairs
+                        .contains(&(b2 - 1 - nlink, b1 - 1))
+                } else if !b1_is_link && !b2_is_link {
+                    false
                 } else {
                     true
                 };
@@ -3854,12 +4155,17 @@ impl RoboticsWorld {
                             }
                         }
 
-                        // Static world geoms (`b1 == 0`) cull per `fixture_group` (or per static
-                        // geom when ungrouped) so floor/walls/counters never starve each other.
-                        let bucket_key: u64 = if b1 == 0 {
+                        // Static world and mocap geoms cull per `fixture_group` (or per geom
+                        // when ungrouped) so floor/walls/counters/mocap pushers never starve each other.
+                        let bucket_key: u64 = if !b1_is_link {
                             match geom_a.fixture_group {
                                 Some(grp) => (1_u64 << 63) | (grp as u64),
                                 None => ga as u64,
+                            }
+                        } else if !b2_is_link {
+                            match geom_b.fixture_group {
+                                Some(grp) => (1_u64 << 63) | (grp as u64),
+                                None => gb as u64,
                             }
                         } else {
                             0
@@ -3986,8 +4292,8 @@ impl RoboticsWorld {
                     }
                 }
 
-                let link_a = if b1 == 0 { None } else { Some(b1 - 1) };
-                let link_b = if b2 == 0 { None } else { Some(b2 - 1) };
+                let link_a = if b1_is_link { Some(b1 - 1) } else { None };
+                let link_b = if b2_is_link { Some(b2 - 1) } else { None };
                 for (bucket_cps, bucket_meta) in pair_buckets.values() {
                     if bucket_cps.is_empty() {
                         continue;
@@ -4151,6 +4457,25 @@ impl RoboticsWorld {
                 }
             }
 
+            // Wake any sleeping dynamic tree directly touched by a mocap geom contact.
+            for (c, meta) in detected.iter().zip(detected_meta.iter()) {
+                let has_mocap = meta
+                    .geom_a
+                    .and_then(|gid| self.geoms.get(gid))
+                    .is_some_and(|g| g.mocap_body.is_some())
+                    || meta
+                        .geom_b
+                        .and_then(|gid| self.geoms.get(gid))
+                        .is_some_and(|g| g.mocap_body.is_some());
+                if has_mocap {
+                    if let Some(tid) = c.link_a.and_then(|li| self.model.tree_id(li)) {
+                        awake_next[tid] = true;
+                    }
+                    if let Some(tid) = c.link_b.and_then(|li| self.model.tree_id(li)) {
+                        awake_next[tid] = true;
+                    }
+                }
+            }
             propagate_wake_fixpoint_all(
                 &self.model,
                 &detected,
@@ -4175,7 +4500,7 @@ impl RoboticsWorld {
                     ccd_warmstarts: pass_warmstarts,
                 });
             }
-            for (li, body) in sap_bodies.iter_mut().skip(1).enumerate() {
+            for (li, body) in sap_bodies.iter_mut().skip(1).take(nlink).enumerate() {
                 if self.model.tree_id(li).is_none_or(|tid| awake_next[tid]) {
                     body.filter.sleep_state = FilterSleep::Awake;
                 }
@@ -4272,6 +4597,7 @@ impl RoboticsWorld {
         self.qpos.copy_from_slice(&qn);
         self.qvel.copy_from_slice(&vn);
         self.qacc_last.copy_from_slice(self.metric_ws.qacc());
+        self.mocap_prev_poses.clone_from(&self.mocap_poses);
         self.has_committed_step = true;
         self.last_contacts = outcomes;
         self.last_islands = islands;
@@ -5358,12 +5684,7 @@ impl RoboticsWorld {
                     continue;
                 }
             }
-            let geom_world_se3 = match g.link {
-                None => g.local_pose,
-                Some(li) => link_poses[li]
-                    .compose(g.local_pose)
-                    .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile target pose"))?,
-            };
+            let geom_world_se3 = resolve_geom_world_pose(g, link_poses, &self.mocap_poses)?;
             let pose = se3_to_tactile_pose(geom_world_se3)?;
             let twist = world_twist_for_local_frame(
                 link_poses,
@@ -6085,18 +6406,8 @@ impl RoboticsWorld {
         .map_err(RoboticsWorldError::Articulated)?;
         let ga = &self.geoms[geom_a];
         let gb = &self.geoms[geom_b];
-        let pose_a = match ga.link {
-            None => ga.local_pose,
-            Some(li) => fk.world_from_link[li]
-                .compose(ga.local_pose)
-                .map_err(|_| RoboticsWorldError::Invalid("failed to compose geom_a pose"))?,
-        };
-        let pose_b = match gb.link {
-            None => gb.local_pose,
-            Some(li) => fk.world_from_link[li]
-                .compose(gb.local_pose)
-                .map_err(|_| RoboticsWorldError::Invalid("failed to compose geom_b pose"))?,
-        };
+        let pose_a = resolve_geom_world_pose(ga, fk.world_from_link, &self.mocap_poses)?;
+        let pose_b = resolve_geom_world_pose(gb, fk.world_from_link, &self.mocap_poses)?;
         let pa = PosedGeom {
             collider: ga.shape.as_geom_collider(),
             pose: se3_to_collider_pose(pose_a)?,
@@ -6149,12 +6460,7 @@ impl RoboticsWorld {
             if !need_a && !need_b {
                 continue;
             }
-            let world_pose = match g.link {
-                None => g.local_pose,
-                Some(li) => fk.world_from_link[li]
-                    .compose(g.local_pose)
-                    .map_err(|_| RoboticsWorldError::Invalid("failed to compose geom pose"))?,
-            };
+            let world_pose = resolve_geom_world_pose(g, fk.world_from_link, &self.mocap_poses)?;
             let posed = PosedGeom {
                 collider: g.shape.as_geom_collider(),
                 pose: se3_to_collider_pose(world_pose)?,
@@ -6228,12 +6534,7 @@ impl RoboticsWorld {
 
         let mut ray_geoms: Vec<RayGeom<'_>> = Vec::with_capacity(self.geoms.len());
         for (gid, g) in self.geoms.iter().enumerate() {
-            let world_pose = match g.link {
-                None => g.local_pose,
-                Some(li) => link_poses[li]
-                    .compose(g.local_pose)
-                    .map_err(|_| RoboticsWorldError::Invalid("failed to compose ray geom pose"))?,
-            };
+            let world_pose = self.geom_world_pose_with_links(gid, &link_poses)?;
             let cpose = se3_to_collider_pose(world_pose)?;
             let rshape = match &g.shape {
                 WorldShape::Primitive(s) => RayGeomShape::Primitive(*s),
@@ -6249,9 +6550,11 @@ impl RoboticsWorld {
                 WorldShape::OctreeSdf(oct) => RayGeomShape::Sdf(SdfGeometry::Octree(oct.as_ref())),
                 WorldShape::TriangleMesh(bvh) => RayGeomShape::Mesh(bvh.as_ref()),
             };
-            let (body_id, is_static) = match g.link {
-                None => (0u32, true),
-                Some(li) => ((li + 1) as u32, false),
+            let nlink = self.model.link_count();
+            let (body_id, is_static) = match (g.link, g.mocap_body) {
+                (Some(li), _) => ((li + 1) as u32, false),
+                (None, Some(mid)) => ((1 + nlink + mid) as u32, false),
+                (None, None) => (0u32, true),
             };
             ray_geoms.push(RayGeom::from_shape(rshape, cpose).with_body(body_id, is_static));
         }
@@ -7480,13 +7783,7 @@ impl RoboticsWorld {
                     let Some(gid) = gid_opt else {
                         return Ok(([0.0; 3], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]));
                     };
-                    let g = &self.geoms[gid];
-                    let wse3 = match g.link {
-                        None => g.local_pose,
-                        Some(li) => prep.link_poses[li]
-                            .compose(g.local_pose)
-                            .map_err(|_| RoboticsWorldError::Invalid("non-finite geom world pose"))?,
-                    };
+                    let wse3 = self.geom_world_pose_with_links(gid, &prep.link_poses)?;
                     let t = wse3.translation();
                     let rm = wse3.rotation().matrix().m;
                     Ok((
@@ -9328,6 +9625,22 @@ struct DetectedBatch {
     ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
 }
 
+fn resolve_geom_world_pose(
+    g: &WorldGeom,
+    link_poses: &[Se3],
+    mocap_poses: &[Se3],
+) -> Result<Se3, RoboticsWorldError> {
+    match (g.link, g.mocap_body) {
+        (Some(li), _) => link_poses[li]
+            .compose(g.local_pose)
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite geom world pose")),
+        (None, Some(mid)) => mocap_poses[mid]
+            .compose(g.local_pose)
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite mocap geom world pose")),
+        (None, None) => Ok(g.local_pose),
+    }
+}
+
 fn build_speculative_geom<'a>(
     gid: usize,
     geom: &WorldGeom,
@@ -9337,15 +9650,31 @@ fn build_speculative_geom<'a>(
     angular_step: [f64; 3],
     model: &ArticulatedModel,
 ) -> SpeculativeGeom<'a> {
-    match geom.link {
-        None => SpeculativeGeom::static_world(
+    match (geom.link, geom.mocap_body) {
+        (None, None) => SpeculativeGeom::static_world(
             gid as u32,
             convex,
             pose,
             geom.contype,
             geom.conaffinity,
         ),
-        Some(li) => {
+        (None, Some(mid)) => {
+            let bid = (1 + model.link_count() + mid) as u32;
+            SpeculativeGeom {
+                geom_id: gid as u32,
+                body_id: bid,
+                weld_id: bid,
+                parent_weld_id: 0,
+                contype: geom.contype,
+                conaffinity: geom.conaffinity,
+                geom: convex,
+                pose,
+                linear_step,
+                angular_step,
+                margin: 0.0,
+            }
+        }
+        (Some(li), _) => {
             let bid = (li + 1) as u32;
             let parent_weld = model.links()[li].parent().map_or(0, |p| (p + 1) as u32);
             SpeculativeGeom {
