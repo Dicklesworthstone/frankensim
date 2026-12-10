@@ -31,6 +31,8 @@ pub mod fem1d;
 #[cfg(feature = "certified-speculation")]
 pub mod interval;
 /// Equilibrated tetrahedral flux reconstruction and outward energy majorants.
+/// Three-level GPU (`f32`) ↔ CPU (`f64`) physics referee parity harness (M1).
+pub mod parity;
 #[cfg(feature = "certified-speculation")]
 pub mod tet;
 #[cfg(feature = "certified-speculation")]
