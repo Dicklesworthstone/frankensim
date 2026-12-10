@@ -628,6 +628,66 @@ fn nominal_feet_xy(
     (Vec2::new(l3.x, l3.y), Vec2::new(r3.x, r3.y))
 }
 
+/// Winter anthropometric body-mass segment fractions: legs (`0.32`), pelvis (`0.14`),
+/// torso + head + arms (`0.54`), summing to `1.0`.
+pub const LEG_MASS_FRACTION: f64 = 0.32;
+/// Pelvis anthropometric body-mass fraction (Winter).
+pub const PELVIS_MASS_FRACTION: f64 = 0.14;
+/// Upper-body (torso + head + arms) anthropometric body-mass fraction (Winter).
+pub const UPPER_BODY_MASS_FRACTION: f64 = 0.54;
+
+/// Project the combined cook + carried-load Center-of-Mass onto the cook-local forward (`+y`)
+/// axis `[m]`, weighting each anthropometric body segment by `body_mass_kg` so body moments
+/// and carried-load moments share `kg * m` units before dividing by total mass.
+#[must_use]
+pub fn projected_com_local_y_m(
+    torso_flex_deg: f64,
+    pelvis_shift_y_m: f64,
+    spine_len_m: f64,
+    body_mass_kg: f64,
+    carried_mass_kg: f64,
+    carry_ahead_m: f64,
+) -> f64 {
+    let (st, ct) = det::sin_cos(rad(torso_flex_deg));
+    let upper_com_y = pelvis_shift_y_m + 0.52 * spine_len_m * st;
+    let body_m = body_mass_kg.max(0.0);
+    let load_m = carried_mass_kg.max(0.0);
+    let load_y = pelvis_shift_y_m + 0.72 * spine_len_m * st + carry_ahead_m * ct;
+    let total_m = body_m + load_m;
+    if total_m <= 1.0e-12 {
+        return 0.0;
+    }
+    let body_moment = body_m
+        * (LEG_MASS_FRACTION * 0.0
+            + PELVIS_MASS_FRACTION * pelvis_shift_y_m
+            + UPPER_BODY_MASS_FRACTION * upper_com_y);
+    (body_moment + load_m * load_y) / total_m
+}
+
+/// Project the combined cook + carried-load Center-of-Mass into world `(x, y)` coordinates `[m]`.
+#[must_use]
+pub fn projected_com_world_xy(
+    root_xy: Vec2,
+    root_yaw_rad: f64,
+    torso_flex_deg: f64,
+    pelvis_shift_y_m: f64,
+    profile: AnthropometricProfile,
+    carried_mass_kg: f64,
+    carry_ahead_m: f64,
+) -> Vec2 {
+    let spine_len = profile.shoulder_height_m - profile.hip_height_m;
+    let local_com_y = projected_com_local_y_m(
+        torso_flex_deg,
+        pelvis_shift_y_m,
+        spine_len,
+        profile.body_mass_kg,
+        carried_mass_kg,
+        carry_ahead_m,
+    );
+    let w3 = cook_local_to_world(root_xy, root_yaw_rad, Vec3::new(0.0, local_com_y, 0.0));
+    Vec2::new(w3.x, w3.y)
+}
+
 /// Check whether projected 2D Center-of-Mass lies inside the bipedal support polygon
 /// formed by the union of the two shoe footprints (plus natural ankle margin).
 #[must_use]
@@ -1119,20 +1179,15 @@ pub fn solve_whole_body_pose(
     let spine_len = profile.shoulder_height_m - profile.hip_height_m;
 
     let compute_com_xy = |tf_deg: f64, p_shift_y: f64| -> Vec2 {
-        let (st, ct) = det::sin_cos(rad(tf_deg));
-        // Segment mass fractions (Winter anthropometry): legs 0.32, pelvis 0.14, torso+head+arms 0.54
-        let upper_com_y = p_shift_y + 0.52 * spine_len * st;
-        let load_m = targets.carried_mass_kg.max(0.0);
-        let load_y = p_shift_y + 0.72 * spine_len * st + 0.24 * ct;
-        let total_m = profile.body_mass_kg + load_m;
-        let local_com_y =
-            (0.32 * 0.0 + 0.14 * p_shift_y + 0.54 * upper_com_y + load_m * load_y) / total_m;
-        let w3 = cook_local_to_world(
+        projected_com_world_xy(
             targets.root_xy,
             targets.root_yaw_rad,
-            Vec3::new(0.0, local_com_y, 0.0),
-        );
-        Vec2::new(w3.x, w3.y)
+            tf_deg,
+            p_shift_y,
+            profile,
+            targets.carried_mass_kg,
+            0.24,
+        )
     };
 
     for _ in 0..8 {

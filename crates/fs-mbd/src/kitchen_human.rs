@@ -58,9 +58,10 @@ pub use collision::{
 };
 pub use ik::{
     AnthropometricPreset, AnthropometricProfile, BipedalGaitState, BoneId, HeldSocketKind,
-    JointAnglesDeg, JointRomLimits, MAX_JOINT_OMEGA_RAD_S, SkeletonPose, StanceFoot,
-    WholeBodyTargets, cook_local_to_world, gaze_alignment_error_deg,
-    point_in_bipedal_support_polygon, segment_clearance_to_thermal_zone, solve_whole_body_pose,
+    JointAnglesDeg, JointRomLimits, LEG_MASS_FRACTION, MAX_JOINT_OMEGA_RAD_S, PELVIS_MASS_FRACTION,
+    SkeletonPose, StanceFoot, UPPER_BODY_MASS_FRACTION, WholeBodyTargets, cook_local_to_world,
+    gaze_alignment_error_deg, point_in_bipedal_support_polygon, projected_com_local_y_m,
+    projected_com_world_xy, segment_clearance_to_thermal_zone, solve_whole_body_pose,
     world_to_cook_local,
 };
 pub use replay_v2::{

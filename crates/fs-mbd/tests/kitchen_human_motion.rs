@@ -12,15 +12,17 @@ use fs_mbd::kitchen_flow::geometry::{
     DoorGeometry, DoorKind, Obb2D, SPEED_RACK_LENGTH_M, SPEED_RACK_WIDTH_M, Vec2,
 };
 use fs_mbd::kitchen_human::{
-    AnthropometricPreset, CANONICAL_BONE_NAMES, DynamicDoorState, DynamicRackState,
-    ERGONOMIC_ESTIMATOR_DISPERSION, ERGONOMIC_ESTIMATOR_ID, ERGONOMIC_EVIDENCE_COLOR,
-    ERGONOMIC_NO_CLAIM, HeldSocketKind, HumanDoorSpec, HumanFixtureHull, HumanSimConfig,
-    HumanSimScene, HumanSpeedRackSpec, JointRomLimits, KitchenHumanError,
-    MAX_ADMITTED_HUMAN_PENETRATION_MM, MAX_FOOT_SKATE_MM, MAX_JOINT_OMEGA_RAD_S,
-    MAX_STANCE_FOOT_Z_ERR_M, MIN_CLAW_BLADE_OFFSET_M, MIN_FRYER_FOREARM_CLEARANCE_M, Quat,
-    SIM_REPLAY_V2_SCHEMA_ID, SKELETON_BONE_COUNT, ScheduledStaffAction, SmallestThreeQuatI16,
-    StaffActionPrimitive, StaffMemberSpec, ThermalKeepOutZone, blake3_hex, decode_replay_v2,
-    encode_replay_v2, gaze_alignment_error_deg, simulate_kitchen_human,
+    AnthropometricPreset, BipedalGaitState, CANONICAL_BONE_NAMES, DynamicDoorState,
+    DynamicRackState, ERGONOMIC_ESTIMATOR_DISPERSION, ERGONOMIC_ESTIMATOR_ID,
+    ERGONOMIC_EVIDENCE_COLOR, ERGONOMIC_NO_CLAIM, HeldSocketKind, HumanDoorSpec, HumanFixtureHull,
+    HumanSimConfig, HumanSimScene, HumanSpeedRackSpec, JointRomLimits, KitchenHumanError,
+    LEG_MASS_FRACTION, MAX_ADMITTED_HUMAN_PENETRATION_MM, MAX_FOOT_SKATE_MM, MAX_JOINT_OMEGA_RAD_S,
+    MAX_STANCE_FOOT_Z_ERR_M, MIN_CLAW_BLADE_OFFSET_M, MIN_FRYER_FOREARM_CLEARANCE_M,
+    PELVIS_MASS_FRACTION, Quat, SIM_REPLAY_V2_SCHEMA_ID, SKELETON_BONE_COUNT, ScheduledStaffAction,
+    SmallestThreeQuatI16, StaffActionPrimitive, StaffMemberSpec, ThermalKeepOutZone,
+    UPPER_BODY_MASS_FRACTION, WholeBodyTargets, blake3_hex, cook_local_to_world, decode_replay_v2,
+    encode_replay_v2, gaze_alignment_error_deg, point_in_bipedal_support_polygon,
+    projected_com_local_y_m, projected_com_world_xy, simulate_kitchen_human, solve_whole_body_pose,
     verify_external_trajectory_clearance,
 };
 
@@ -918,4 +920,247 @@ fn planted_negative_overlapping_trajectory_oem_leak_pii_and_cancellation_are_ref
         simulate_kitchen_human(&clean_scene, &HumanSimConfig::default(), Some(&gate)),
         Err(KitchenHumanError::Cancelled)
     ));
+}
+
+#[test]
+fn cook_projected_com_honors_winter_mass_moments_mass_invariance_and_support_bounds() {
+    // 1. Declared Winter anthropometric segment fractions sum to unity.
+    assert!((LEG_MASS_FRACTION - 0.32).abs() < 1.0e-12);
+    assert!((PELVIS_MASS_FRACTION - 0.14).abs() < 1.0e-12);
+    assert!((UPPER_BODY_MASS_FRACTION - 0.54).abs() < 1.0e-12);
+    assert!(
+        ((LEG_MASS_FRACTION + PELVIS_MASS_FRACTION + UPPER_BODY_MASS_FRACTION) - 1.0).abs()
+            < 1.0e-12
+    );
+
+    let p50 = AnthropometricPreset::P50Adult.profile();
+    let p50_spine = p50.shoulder_height_m - p50.hip_height_m;
+
+    // 2. Bare 100 mm shift (0.14 + 0.54 = 0.68 -> 68 mm, NOT 0.919 mm for 74 kg or 0.907 mm for 75 kg).
+    let bare_74 = projected_com_local_y_m(0.0, 0.100, p50_spine, 74.0, 0.0, 0.24);
+    let bare_75 = projected_com_local_y_m(0.0, 0.100, p50_spine, 75.0, 0.0, 0.24);
+    assert!(
+        (bare_74 - 0.068).abs() < 1.0e-12,
+        "expected 0.068 m for 74 kg bare 100 mm shift, got {bare_74}"
+    );
+    assert!(
+        (bare_75 - 0.068).abs() < 1.0e-12,
+        "expected 0.068 m for 75 kg bare 100 mm shift, got {bare_75}"
+    );
+
+    // 3. Exact mass-scaling invariance at zero carried load across arbitrary body masses.
+    let masses = [40.0_f64, 52.0, 74.0, 75.0, 96.0, 180.0];
+    let unloaded_poses = [(0.0, 0.100), (28.0, -0.060), (-8.0, -0.090)];
+    for &(tf_deg, shift_y) in &unloaded_poses {
+        let (st, _) = fs_math::det::sin_cos(tf_deg.to_radians());
+        let expected = PELVIS_MASS_FRACTION * shift_y
+            + UPPER_BODY_MASS_FRACTION * (shift_y + 0.52 * p50_spine * st);
+        let baseline = projected_com_local_y_m(tf_deg, shift_y, p50_spine, masses[0], 0.0, 0.24);
+        assert!((baseline - expected).abs() < 1.0e-12);
+        for &m in &masses[1..] {
+            let com_y = projected_com_local_y_m(tf_deg, shift_y, p50_spine, m, 0.0, 0.24);
+            assert!(
+                (com_y - baseline).abs() < 1.0e-12,
+                "zero-load CoM must be invariant to body mass ({m} kg vs {} kg): {com_y} vs {baseline}",
+                masses[0]
+            );
+        }
+    }
+
+    // 4. Known off-centre load about the feet (upright & combined flexed + shifted).
+    let upright_load = projected_com_local_y_m(0.0, 0.0, p50_spine, 74.0, 6.0, 0.24);
+    assert!(
+        (upright_load - (6.0 * 0.24) / 80.0).abs() < 1.0e-12,
+        "expected 0.018 m for 6 kg load at 0.24 m ahead on 74 kg cook, got {upright_load}"
+    );
+
+    let (st, ct) = fs_math::det::sin_cos(25.0_f64.to_radians());
+    let shift = -0.04;
+    let upper_y = shift + 0.52 * p50_spine * st;
+    let load_y = shift + 0.72 * p50_spine * st + 0.24 * ct;
+    let expected_combined =
+        (74.0 * (PELVIS_MASS_FRACTION * shift + UPPER_BODY_MASS_FRACTION * upper_y) + 8.0 * load_y)
+            / (74.0 + 8.0);
+    let combined = projected_com_local_y_m(25.0, shift, p50_spine, 74.0, 8.0, 0.24);
+    assert!(
+        (combined - expected_combined).abs() < 1.0e-12,
+        "combined body + load CoM mismatch: {combined} vs {expected_combined}"
+    );
+
+    // Negative load clamps to zero; zero total mass returns 0.0.
+    assert!(
+        (projected_com_local_y_m(0.0, 0.100, p50_spine, 74.0, -5.0, 0.24) - 0.068).abs() < 1.0e-12
+    );
+    assert_eq!(
+        projected_com_local_y_m(15.0, 0.100, p50_spine, 0.0, 0.0, 0.24),
+        0.0
+    );
+
+    // 5. Zero-shift equilibrium inside support polygon & genuinely out-of-support poses across P05/P50/P95.
+    let presets = [
+        AnthropometricPreset::P05Female,
+        AnthropometricPreset::P50Adult,
+        AnthropometricPreset::P95Male,
+    ];
+    let root_xy = Vec2::new(2.0, 1.5);
+    for preset in presets {
+        let prof = preset.profile();
+        for &yaw in &[0.0, 0.45, -1.85] {
+            let hx = prof.hip_half_span_m();
+            let left_foot = cook_local_to_world(root_xy, yaw, Vec3::new(-hx, 0.0, 0.0));
+            let right_foot = cook_local_to_world(root_xy, yaw, Vec3::new(hx, 0.0, 0.0));
+
+            // Zero-shift equilibrium sits at root_xy and strictly inside the support polygon.
+            let eq = projected_com_world_xy(root_xy, yaw, 0.0, 0.0, prof, 0.0, 0.24);
+            assert!((eq.x - root_xy.x).abs() < 1.0e-12);
+            assert!((eq.y - root_xy.y).abs() < 1.0e-12);
+            assert!(point_in_bipedal_support_polygon(
+                eq, left_foot, right_foot, yaw, prof
+            ));
+
+            // Bare rearward shift (-0.16 m -> -0.1088 m < heel = -0.32 * shoe_length <= -0.0986 m)
+            // MUST be detected outside the measured support polygon.
+            let rear_out = projected_com_world_xy(root_xy, yaw, 0.0, -0.16, prof, 0.0, 0.24);
+            assert!(
+                !point_in_bipedal_support_polygon(rear_out, left_foot, right_foot, yaw, prof),
+                "rearward -0.16 m shift must fall behind heel for {}",
+                preset.wire_key()
+            );
+
+            // Extreme forward lean + forward shift (unloaded) MUST fall beyond the toe line.
+            let fwd_out = projected_com_world_xy(root_xy, yaw, 55.0, 0.22, prof, 0.0, 0.24);
+            assert!(
+                !point_in_bipedal_support_polygon(fwd_out, left_foot, right_foot, yaw, prof),
+                "forward lean 55 deg + 0.22 m shift must fall beyond toe for {}",
+                preset.wire_key()
+            );
+
+            // Heavy off-centre forward load + lean MUST fall beyond the toe line.
+            let loaded_out = projected_com_world_xy(root_xy, yaw, 35.0, 0.12, prof, 18.0, 0.48);
+            assert!(
+                !point_in_bipedal_support_polygon(loaded_out, left_foot, right_foot, yaw, prof),
+                "loaded 18 kg forward lean must fall beyond toe for {}",
+                preset.wire_key()
+            );
+        }
+    }
+}
+
+#[test]
+fn cook_balance_holds_at_30hz_and_32hz_for_walking_withdrawal_and_loaded_reach() {
+    let presets = [
+        AnthropometricPreset::P05Female,
+        AnthropometricPreset::P50Adult,
+        AnthropometricPreset::P95Male,
+    ];
+    for &hz in &[30.0_f64, 32.0_f64] {
+        let dt_s = 1.0 / hz;
+        for preset in presets {
+            let scene = HumanSimScene {
+                archetype_id: "ARCH-KITCHEN-FAST-CASUAL-1100".to_string(),
+                room_width_m: 5.0,
+                room_depth_m: 4.5,
+                fixtures: vec![
+                    HumanFixtureHull {
+                        fixture_id: "range_north".to_string(),
+                        archetype_id: "NSF-RANGE-GAS-36IN".to_string(),
+                        station_kind: StationKind::RangeLine,
+                        footprint: Obb2D::from_min_max(1.5, 3.05, 3.0, 3.95),
+                        height_m: 0.914,
+                    },
+                    HumanFixtureHull {
+                        fixture_id: "prep_west".to_string(),
+                        archetype_id: "NSF-PREP-TABLE-SS-60IN".to_string(),
+                        station_kind: StationKind::PrepTable,
+                        footprint: Obb2D::from_min_max(0.2, 0.4, 1.0, 2.0),
+                        height_m: 0.914,
+                    },
+                ],
+                doors: vec![],
+                racks: vec![],
+                thermal_keep_outs: vec![],
+                staff: vec![StaffMemberSpec {
+                    actor_id: format!("chef_{}_{}hz", preset.wire_key(), hz as u32),
+                    preset,
+                    start_xy: Vec2::new(1.55, 1.40),
+                    start_yaw_rad: core::f64::consts::FRAC_PI_2,
+                    max_walk_speed_m_s: 1.05,
+                    actions: vec![
+                        ScheduledStaffAction {
+                            duration_s: 3.0,
+                            primitive: StaffActionPrimitive::WalkTo {
+                                target_xy: Vec2::new(2.25, 2.65),
+                                target_yaw_rad: core::f64::consts::FRAC_PI_2,
+                            },
+                        },
+                        ScheduledStaffAction {
+                            duration_s: 1.5,
+                            primitive: StaffActionPrimitive::LeanWorkOverAppliance {
+                                fixture_id: "range_north".to_string(),
+                                target_xyz: Vec3::new(2.25, 3.25, 0.98),
+                                utensil_mass_kg: 6.0,
+                            },
+                        },
+                        ScheduledStaffAction {
+                            duration_s: 3.5,
+                            primitive: StaffActionPrimitive::CarryTwoHanded {
+                                target_xy: Vec2::new(1.55, 1.50),
+                                target_yaw_rad: -core::f64::consts::FRAC_PI_2,
+                                load_mass_kg: 8.0,
+                                load_label: "stockpot_8kg".to_string(),
+                            },
+                        },
+                    ],
+                }],
+            };
+
+            let out = simulate_kitchen_human(
+                &scene,
+                &HumanSimConfig {
+                    dt_s,
+                    max_duration_s: 9.0,
+                },
+                None,
+            )
+            .expect("30/32 Hz walk + loaded reach + withdrawal must succeed");
+
+            let audit = &out.replay_v2.collision_audit;
+            assert!(out.all_actions_completed);
+            assert_eq!(audit.rom_violation_count, 0);
+            assert!((audit.com_balance_fraction - 1.0).abs() < 1.0e-9);
+            assert!(audit.max_penetration_mm < MAX_ADMITTED_HUMAN_PENETRATION_MM);
+            assert!(audit.max_foot_skate_mm < MAX_FOOT_SKATE_MM);
+            assert!(audit.max_stance_foot_z_err_mm <= MAX_STANCE_FOOT_Z_ERR_M * 1000.0 + 1.0e-6);
+            assert!(audit.max_joint_omega_rad_s <= MAX_JOINT_OMEGA_RAD_S + 1.0e-6);
+
+            // Direct whole-body pose check with heavy load at this cadence keeps CoM inside support.
+            let prof = preset.profile();
+            let mut gait = BipedalGaitState::at_rest(
+                Vec2::new(2.25, 2.65),
+                core::f64::consts::FRAC_PI_2,
+                prof,
+            );
+            let pose = solve_whole_body_pose(
+                prof,
+                &JointRomLimits::CANONICAL,
+                &WholeBodyTargets {
+                    root_xy: Vec2::new(2.25, 2.65),
+                    root_yaw_rad: core::f64::consts::FRAC_PI_2,
+                    speed_m_s: 0.0,
+                    torso_yaw_bias_rad: 0.0,
+                    left_hand_target: Some(Vec3::new(2.10, 3.22, 0.98)),
+                    right_hand_target: Some(Vec3::new(2.40, 3.22, 0.98)),
+                    gaze_target: Vec3::new(2.25, 3.22, 0.98),
+                    carried_mass_kg: 8.0,
+                    socket_kind: HeldSocketKind::DualCarry,
+                    action_label: "loaded_reach_balance".to_string(),
+                    knife_blade_guard: None,
+                },
+                &[],
+                &mut gait,
+                dt_s,
+            );
+            assert!(pose.com_inside_support);
+        }
+    }
 }
