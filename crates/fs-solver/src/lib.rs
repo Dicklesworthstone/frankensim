@@ -24,6 +24,8 @@
 pub mod block;
 /// Projected-Newton SPD box-constrained QP solver with incremental Cholesky updates (`mju_boxQP`).
 pub mod box_qp;
+/// Opt-in Nesterov-accelerated shuffled dual PGS with O'Donoghue–Candès gradient restart (`mj_solPGS`).
+pub mod pgs_nesterov;
 pub mod checked_cg;
 /// Bounded parameter stepping through existing source-owned nonlinear correctors.
 pub mod continuation;
