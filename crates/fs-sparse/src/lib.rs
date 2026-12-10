@@ -32,6 +32,8 @@ pub mod ordering_nd;
 pub mod perf;
 pub mod precond;
 pub mod sell;
+/// Split Count / Symbolic / Numeric supernodal sparse `Aᵀ D A` and `A D Aᵀ` products.
+pub mod supernodal_ata;
 
 pub use accelerator_pilot::{
     ACCELERATOR_RUN_AUTHORITY, ACCELERATOR_RUN_NO_CLAIM, ACCELERATOR_RUN_SCHEMA,
