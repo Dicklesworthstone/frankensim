@@ -102,14 +102,19 @@ use fs_mbd::articulated::inverse_discrete::{
     InverseDiscreteWorkspace, check_fwdinv as check_fwdinv_vectors, discrete_qacc_from_velocities,
     inverse_discrete_primal_step_into, inverse_discrete_step_into,
 };
+pub use fs_mbd::articulated::derivatives::{
+    DerivativeError, SparseVelDerivRow, SparseVelocityJacobian, VelocityJacobianPattern,
+};
+use fs_mbd::articulated::derivatives::{
+    SmoothVelInputs, SmoothVelWorkspace, smooth_vel_jacobian_from_com_into,
+};
 pub use fs_mbd::articulated::equality::EqualityConstraint;
 use fs_mbd::articulated::equality::{EqualityEvaluation, EqualitySet, evaluate_equalities_into};
 pub use fs_mbd::articulated::fluid::{
-    EllipsoidFluidCoeffs, EllipsoidFluidGeom, FluidAccumulationReceipt, FluidError, FluidMedium,
+    EllipsoidFluidCoeffs, EllipsoidFluidGeom, FluidAccumulationReceipt, FluidError,
+    FluidJacobianMode, FluidMedium,
 };
-use fs_mbd::articulated::fluid::{
-    FluidJacobianMode, FluidWorkspace, accumulate_fluid_forces_and_jacobians,
-};
+use fs_mbd::articulated::fluid::{FluidWorkspace, accumulate_fluid_forces_and_jacobians};
 pub use fs_mbd::articulated::joint_dynamics::{JointPlasticState, PlasticReturnReceipt};
 use fs_mbd::articulated::joint_dynamics::{
     apply_joint_plastic_return_map, evaluate_gravcomp, poly_spring_force_coeff,
@@ -1149,6 +1154,8 @@ pub enum RoboticsWorldError {
     Tactile(TactileError),
     /// Aerodynamic/hydrodynamic fluid model refusal.
     Fluid(FluidError),
+    /// Analytical velocity-Jacobian (`mjd_smooth_vel`) derivative refusal.
+    Derivative(DerivativeError),
 }
 
 impl fmt::Display for RoboticsWorldError {
@@ -1168,11 +1175,64 @@ impl fmt::Display for RoboticsWorldError {
             Self::DebugScene(e) => write!(f, "debug scene error: {e}"),
             Self::Tactile(e) => write!(f, "tactile sensor error: {e}"),
             Self::Fluid(e) => write!(f, "fluid model error: {e}"),
+            Self::Derivative(e) => write!(f, "derivative error: {e}"),
         }
     }
 }
 
 impl std::error::Error for RoboticsWorldError {}
+
+/// Options for analytical smooth velocity Jacobian assembly (`mjd_smooth_vel`)
+/// via [`RoboticsWorld::smooth_vel_jacobian`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SmoothVelJacobianConfig {
+    /// When `true` (MuJoCo `implicit`), subtract analytical `mjd_rne_vel`
+    /// (`-∂qfrc_bias / ∂qvel`); when `false` (MuJoCo `implicitfast`), omit bias.
+    pub include_bias: bool,
+    /// Analytical aerodynamic/hydrodynamic fluid velocity Jacobian mode
+    /// (`None`, `DragOnlyDissipative`, or `Full`).
+    pub fluid_jacobian_mode: FluidJacobianMode,
+    /// Include passive joint & tendon viscous damping derivatives (also gated
+    /// by `config.enable_passive_dampers`).
+    pub include_passive: bool,
+    /// Include actuator velocity derivatives (`-act_damping` and `actuator_rows`;
+    /// also gated by `config.enable_actuation`).
+    pub include_actuation: bool,
+}
+
+impl Default for SmoothVelJacobianConfig {
+    fn default() -> Self {
+        Self {
+            include_bias: true,
+            fluid_jacobian_mode: FluidJacobianMode::Full,
+            include_passive: true,
+            include_actuation: true,
+        }
+    }
+}
+
+/// Analytical smooth velocity Jacobian
+/// `qDeriv = ∂(qfrc_actuator + qfrc_passive - [qfrc_bias]) / ∂qvel`
+/// (`nv × nv` row-major dense + sparse non-fluid skeleton + fluid evaluation receipt).
+#[derive(Clone, Debug)]
+pub struct WorldSmoothVelJacobian {
+    /// Generalized velocity DoF count `nv`.
+    pub nv: usize,
+    /// Full `nv × nv` row-major analytical `qDeriv` (including fluid when active).
+    pub dense: Vec<f64>,
+    /// Sparse non-fluid `qDeriv` (`mjd_smooth_vel`: joints + tendons + actuators - RNEA bias).
+    pub sparse: SparseVelocityJacobian,
+    /// Fluid evaluation receipt (zeroed when fluid is inactive or `FluidJacobianMode::None`).
+    pub fluid_receipt: FluidAccumulationReceipt,
+}
+
+impl WorldSmoothVelJacobian {
+    /// Read entry `qDeriv[row, col]` from the full `nv × nv` dense Jacobian.
+    #[must_use]
+    pub fn at(&self, row: usize, col: usize) -> Option<f64> {
+        (row < self.nv && col < self.nv).then(|| self.dense[row * self.nv + col])
+    }
+}
 
 /// Configuration for finite-difference discrete-time linearization
 /// ([`RoboticsWorld::transition_fd`] / `LoadedRoboticsScene::transition_fd`,
@@ -5262,6 +5322,183 @@ impl RoboticsWorld {
             qacc_discrete,
             inverse,
             receipt,
+        })
+    }
+
+    /// Assemble exact analytical smooth velocity Jacobian
+    /// `qDeriv = ∂(qfrc_actuator + qfrc_passive - [qfrc_bias]) / ∂qvel`
+    /// (MuJoCo `mjd_smooth_vel`) at the world's current `(qpos, qvel)` without
+    /// mutating committed state.
+    ///
+    /// Combines:
+    /// - odd-polynomial passive joint damping (`-d/dv[v (b0 + b1|v| + b2 v²)]`),
+    /// - passive tendon damping (`-dt_dldot * J_tᵀ J_t`),
+    /// - actuator implicit damping (`-command.act_damping`) and caller-supplied
+    ///   sparse `actuator_rows` (`df_dvel * Jᵀ J`),
+    /// - optional analytical RNEA Coriolis/centrifugal velocity Jacobian
+    ///   (`-∂qfrc_bias / ∂qvel` via `mjd_rne_vel` when `cfg.include_bias`), and
+    /// - optional exact analytical aerodynamic/hydrodynamic fluid velocity Jacobian
+    ///   (`J_fᵀ B_f J_f` via `FluidJacobianMode::{DragOnlyDissipative, Full}`).
+    pub fn smooth_vel_jacobian(
+        &mut self,
+        command: &WorldCommand,
+        actuator_rows: &[SparseVelDerivRow<'_>],
+        cfg: SmoothVelJacobianConfig,
+    ) -> Result<WorldSmoothVelJacobian, RoboticsWorldError> {
+        let nv = self.model.dof_count();
+        if command.act_damping.len() != nv {
+            return Err(RoboticsWorldError::Invalid(
+                "WorldCommand act_damping length mismatch",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &self.model,
+            base,
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        let link_poses = fk.world_from_link.to_vec();
+        let link_twists = fk.body_twist.to_vec();
+
+        if cfg.include_bias {
+            com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+                .map_err(RoboticsWorldError::ComFrame)?;
+            com_vel_into(&self.model, base, &self.qvel, &mut self.com_ws)
+                .map_err(RoboticsWorldError::ComFrame)?;
+        }
+
+        let use_passive_damp = cfg.include_passive && self.config.enable_passive_dampers;
+        let use_actuation = cfg.include_actuation && self.config.enable_actuation;
+        let mut tendon_dofs: Vec<Vec<usize>> = Vec::new();
+        let mut tendon_jacs: Vec<Vec<f64>> = Vec::new();
+        let mut tendon_df: Vec<f64> = Vec::new();
+        if use_passive_damp && !self.tendons.is_empty() {
+            let kin_ref = KinematicsRef {
+                world_from_link: &link_poses,
+                body_twist: &link_twists,
+            };
+            for (ti, tendon) in self.tendons.iter().enumerate() {
+                let ev = evaluate_tendon_into(
+                    &self.model,
+                    base,
+                    &kin_ref,
+                    &self.qpos,
+                    &self.qvel,
+                    tendon,
+                    self.tendon_plastic[ti],
+                    &mut self.tendon_ws[ti],
+                    None,
+                )
+                .map_err(RoboticsWorldError::Tendon)?;
+                let cols = self.tendon_ws[ti].sparse_colind();
+                let vals = self.tendon_ws[ti].sparse_values();
+                if !cols.is_empty() && ev.force.dt_dldot != 0.0 {
+                    tendon_dofs.push(cols.to_vec());
+                    tendon_jacs.push(vals.to_vec());
+                    tendon_df.push(-ev.force.dt_dldot);
+                }
+            }
+        }
+        let passive_rows: Vec<SparseVelDerivRow<'_>> = (0..tendon_dofs.len())
+            .map(|i| SparseVelDerivRow {
+                dof_indices: &tendon_dofs[i],
+                jacobian: &tendon_jacs[i],
+                df_dvel: tendon_df[i],
+            })
+            .collect();
+        let active_act_rows: &[SparseVelDerivRow<'_>] = if use_actuation {
+            actuator_rows
+        } else {
+            &[]
+        };
+        let extra_dof_damping: &[f64] = if use_actuation {
+            &command.act_damping
+        } else {
+            &[]
+        };
+
+        let mut extra_patterns: Vec<&[usize]> =
+            Vec::with_capacity(passive_rows.len() + active_act_rows.len());
+        for row in &passive_rows {
+            extra_patterns.push(row.dof_indices);
+        }
+        for row in active_act_rows {
+            extra_patterns.push(row.dof_indices);
+        }
+        let pattern = VelocityJacobianPattern::from_model_with_couplings(
+            &self.model,
+            &extra_patterns,
+        )
+        .map_err(RoboticsWorldError::Derivative)?;
+        let mut ws = SmoothVelWorkspace::new(&pattern);
+        let mut sparse = SparseVelocityJacobian::new(&pattern);
+        let tree_awake = self
+            .config
+            .enable_sleep
+            .then_some(self.tree_awake.as_slice());
+        let inputs = SmoothVelInputs {
+            base,
+            include_model_joint_damping: use_passive_damp,
+            extra_dof_damping,
+            extra_dof_damping_poly: &[],
+            passive_rows: &passive_rows,
+            actuator_rows: active_act_rows,
+            include_bias: cfg.include_bias,
+            tree_awake,
+        };
+        smooth_vel_jacobian_from_com_into(
+            &self.model,
+            &self.qvel,
+            &inputs,
+            &self.com_ws,
+            &mut ws,
+            &mut sparse,
+        )
+        .map_err(RoboticsWorldError::Derivative)?;
+
+        let mut dense = sparse.to_dense();
+        let mut fluid_receipt = FluidAccumulationReceipt::default();
+        if cfg.include_passive
+            && self.config.enable_passive_fluid
+            && self.config.fluid_medium.is_active()
+            && cfg.fluid_jacobian_mode != FluidJacobianMode::None
+            && nv > 0
+        {
+            if self.fluid_ws.is_none() {
+                self.fluid_ws = Some(
+                    FluidWorkspace::for_model(&self.model).map_err(RoboticsWorldError::Fluid)?,
+                );
+            }
+            let fluid_ws = self.fluid_ws.as_mut().expect("initialized above");
+            let kin = Kinematics {
+                world_from_link: link_poses,
+                body_twist: link_twists,
+            };
+            let mut qfrc_fluid_scratch = vec![0.0_f64; nv];
+            fluid_receipt = accumulate_fluid_forces_and_jacobians(
+                &self.model,
+                &self.qpos,
+                &kin,
+                &self.config.fluid_medium,
+                &self.ellipsoid_fluid_geoms,
+                self.config.enable_fluid_inertia_box_fallback,
+                tree_awake,
+                cfg.fluid_jacobian_mode,
+                fluid_ws,
+                &mut qfrc_fluid_scratch,
+                Some(&mut dense),
+            )
+            .map_err(RoboticsWorldError::Fluid)?;
+        }
+
+        Ok(WorldSmoothVelJacobian {
+            nv,
+            dense,
+            sparse,
+            fluid_receipt,
         })
     }
 
@@ -12646,5 +12883,161 @@ mod tests {
         assert_eq!(w_hook.qpos()[0].to_bits(), q_before);
         assert_eq!(w_hook.time_s().to_bits(), t_before);
         assert!(w_hook.prepared_substep().is_none());
+    }
+
+    #[test]
+    fn smooth_vel_jacobian_matches_central_fd_across_joints_tendons_fluid_and_bias() {
+        // 2-link articulated pendulum with odd-polynomial damping + coupled damped tendon
+        // PLUS a 6-DoF floating aerodynamic wing (ellipsoid fluid) in moving wind:
+        // analytical `smooth_vel_jacobian` (`mjd_smooth_vel` + fluid velocity Jacobian)
+        // must match central finite differences of `qfrc_smooth = qfrc_act + qfrc_passive - qfrc_bias`
+        // across all 8 x 8 = 64 entries!
+        let j1 = JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None)
+            .expect("j1")
+            .with_damping(0.4)
+            .expect("d1")
+            .with_damping_poly([0.2, 0.05])
+            .expect("dp1");
+        let j2 = JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None)
+            .expect("j2")
+            .with_damping(0.3)
+            .expect("d2")
+            .with_damping_poly([0.15, 0.03])
+            .expect("dp2");
+        let links = vec![
+            Link::new(
+                "upper",
+                None,
+                Se3::identity(),
+                j1,
+                SpatialInertia::new(
+                    1.5,
+                    Vec3::new(0.0, 0.0, -0.25),
+                    Mat3 {
+                        m: [0.06, 0.0, 0.0, 0.0, 0.06, 0.0, 0.0, 0.0, 0.02],
+                    },
+                )
+                .expect("i1"),
+            ),
+            Link::new(
+                "lower",
+                Some(0),
+                Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, -0.5)).expect("p2"),
+                j2,
+                SpatialInertia::new(
+                    1.0,
+                    Vec3::new(0.0, 0.0, -0.2),
+                    Mat3 {
+                        m: [0.03, 0.0, 0.0, 0.0, 0.03, 0.0, 0.0, 0.0, 0.01],
+                    },
+                )
+                .expect("i2"),
+            ),
+            Link::new(
+                "glider",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(0.8, 0.025),
+            ),
+        ];
+        let model = Arc::new(ArticulatedModel::new(links).expect("model"));
+        let q0 = vec![0.4, -0.6, 0.0, 0.0, 3.0, 1.0, 0.0, 0.0, 0.0];
+        let v0 = vec![1.2, -0.9, 4.0, -1.5, 0.8, 0.6, -1.1, 2.3];
+        let cfg = RoboticsWorldConfig {
+            gravity_world: [0.0, 0.0, -9.81],
+            fluid_medium: FluidMedium::air(Vec3::new(3.0, -1.0, 0.5)),
+            ..RoboticsWorldConfig::default()
+        };
+        let mut w = RoboticsWorld::new(model, q0.clone(), v0.clone(), cfg).expect("world");
+        w.add_ellipsoid_fluid_geom(
+            EllipsoidFluidGeom::new(
+                2,
+                Se3::identity(),
+                [0.25, 0.55, 0.04],
+                EllipsoidFluidCoeffs::mujoco_default(),
+            )
+            .expect("wing"),
+        )
+        .expect("add wing");
+        let mut cable = TendonSpec::fixed("coupler", vec![(0, 1.0), (1, -0.5)]);
+        cable.spring = TendonSpringLaw::TwoSided {
+            stiffness: 0.0,
+            damping: 1.8,
+            rest_range: [0.0, 0.0],
+        };
+        w.add_tendon(cable).expect("tendon");
+
+        let mut cmd = WorldCommand::zero(8);
+        cmd.act_damping[0] = 0.7;
+        cmd.act_damping[1] = 0.4;
+
+        let jac = w
+            .smooth_vel_jacobian(&cmd, &[], SmoothVelJacobianConfig::default())
+            .expect("analytical qDeriv");
+        assert_eq!(jac.nv, 8);
+        assert_eq!(jac.fluid_receipt.ellipsoid_geoms_evaluated, 1);
+        assert_eq!(jac.fluid_receipt.inertia_box_links_evaluated, 2);
+
+        // Compare every entry against central finite differences of `qfrc_smooth` wrt `qvel`.
+        let eps = 1.0e-6;
+        let cp = w.checkpoint();
+        let mut max_err = 0.0_f64;
+        for col in 0..8 {
+            let mut vp = v0.clone();
+            vp[col] += eps;
+            w.set_qpos_qvel_in_place_for_fd(&q0, &vp);
+            let sp = w
+                .extract_forward_snapshot(0.004, &cmd, &[], &[], &[])
+                .expect("snap +")
+                .snapshot
+                .qfrc_smooth;
+
+            let mut vm = v0.clone();
+            vm[col] -= eps;
+            w.set_qpos_qvel_in_place_for_fd(&q0, &vm);
+            let sm = w
+                .extract_forward_snapshot(0.004, &cmd, &[], &[], &[])
+                .expect("snap -")
+                .snapshot
+                .qfrc_smooth;
+
+            for row in 0..8 {
+                let fd = (sp[row] - sm[row]) / (2.0 * eps);
+                let ana = jac.at(row, col).expect("in bounds");
+                let err = (ana - fd).abs();
+                if err > max_err {
+                    max_err = err;
+                }
+            }
+        }
+        w.restore(&cp).expect("restore");
+        assert!(
+            max_err < 1.0e-5,
+            "analytical smooth_vel_jacobian must match central FD across joints+tendon+fluid+bias, max_err={max_err}"
+        );
+
+        // Verify `include_bias = false` differs from `include_bias = true` on coupled 2-link arm
+        // and `FluidJacobianMode::None` drops fluid terms cleanly.
+        let jac_fast = w
+            .smooth_vel_jacobian(
+                &cmd,
+                &[],
+                SmoothVelJacobianConfig {
+                    include_bias: false,
+                    fluid_jacobian_mode: FluidJacobianMode::None,
+                    ..SmoothVelJacobianConfig::default()
+                },
+            )
+            .expect("fast qDeriv");
+        assert_eq!(jac_fast.fluid_receipt.ellipsoid_geoms_evaluated, 0);
+        assert!(
+            (jac.at(0, 1).unwrap() - jac_fast.at(0, 1).unwrap()).abs() > 1.0e-3,
+            "RNEA Coriolis velocity coupling ∂bias[0]/∂v[1] must be nonzero on moving 2-link arm"
+        );
+        assert!(
+            jac_fast.at(2, 2).unwrap().abs() < 1.0e-12 && jac.at(2, 2).unwrap() < -1.0e-2,
+            "fluid velocity Jacobian must contribute strictly negative diagonal drag on glider"
+        );
     }
 }

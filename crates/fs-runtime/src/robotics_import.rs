@@ -113,10 +113,11 @@ use crate::robotics_world::{
     ConstraintImpedance, DebugOverlayOptions, DebugScene, EllipsoidFluidCoeffs, EllipsoidFluidGeom,
     ExternalContact, FluidMedium, GeomSurfaceVelocity, InteractiveFrameReport, OuControlNoise,
     PgsNesterovConfig, PreparedSubstep, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint,
-    RoboticsWorldConfig, RoboticsWorldError, SimControlError, SimHistory, StepControl,
-    TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
-    TouchGridSensor, TransitionFdConfig, TransitionLinearization, WorldCommand, WorldFwdInvAudit,
-    WorldGeom, WorldParitySnapshot, WorldShape, WorldStepReport,
+    RoboticsWorldConfig, RoboticsWorldError, SimControlError, SimHistory, SmoothVelJacobianConfig,
+    SparseVelDerivRow, StepControl, TactileEvalConfig, TactileEvalReceipt, TactileScratch,
+    TactileTaxelSensor, TouchGridReceipt, TouchGridSensor, TransitionFdConfig,
+    TransitionLinearization, WorldCommand, WorldFwdInvAudit, WorldGeom, WorldParitySnapshot,
+    WorldShape, WorldSmoothVelJacobian, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -1689,6 +1690,245 @@ impl LoadedRoboticsScene {
             let _ = self.world.set_geom_adhesion(gid, prev);
         }
         Ok(res?)
+    }
+
+    /// Assemble the exact analytical smooth velocity Jacobian
+    /// `qDeriv = ∂(qfrc_actuator + qfrc_passive - [qfrc_bias]) / ∂qvel`
+    /// (MuJoCo `mjd_smooth_vel`) for this loaded MJCF/URDF scene at the current
+    /// `(qpos, qvel, act)` and control vector `ctrl`, without mutating committed
+    /// world or actuator state.
+    ///
+    /// Includes exact analytical velocity derivatives from every compiled
+    /// `fs-control` actuator (`ActuatorSpec::eval_derivatives` across `Motor`,
+    /// `Position`, `Velocity`, `Damper`, `IntVelocity`, `Cylinder`, `Muscle`,
+    /// `General`, plus `DcMotorSpec::derivatives` back-EMF / controller / LuGre /
+    /// polynomial actuator damping), passive joint & tendon damping, aerodynamic /
+    /// hydrodynamic fluid drag & lift, and analytical RNEA bias (`mjd_rne_vel`).
+    pub fn smooth_vel_jacobian(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+        cfg: SmoothVelJacobianConfig,
+    ) -> Result<WorldSmoothVelJacobian, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("smooth_vel_jacobian dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let nu = self.actuators.len();
+        if ctrl.len() != nu {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrl",
+                detail: format!("expected length {nu}, got {}", ctrl.len()),
+            });
+        }
+        for (i, &v) in ctrl.iter().enumerate() {
+            if !v.is_finite() {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "ctrl",
+                    detail: format!("non-finite ctrl[{i}] = {v}"),
+                });
+            }
+        }
+        let model = Arc::clone(self.world.model());
+        let nv = model.dof_count();
+        let mut act_dofs: Vec<Vec<usize>> = Vec::new();
+        let mut act_jacs: Vec<Vec<f64>> = Vec::new();
+        let mut act_df: Vec<f64> = Vec::new();
+
+        if cfg.include_actuation && self.world.config().enable_actuation && nu > 0 {
+            let base = BaseState::stationary(Se3::identity());
+            let qpos = self.world.qpos();
+            let qvel = self.world.qvel();
+            let prepared = TransmissionKinematics::prepare(&model, base, qpos, qvel)?;
+
+            let needs_tendons = self
+                .actuators
+                .iter()
+                .any(|a| matches!(a.transmission, Transmission::Tendon { .. }));
+            let mut tendon_len = Vec::new();
+            let mut tendon_jac = Vec::new();
+            if needs_tendons {
+                let fk = forward_kinematics_into(&model, base, qpos, qvel, &mut self.art_ws)?;
+                let kin_ref = KinematicsRef {
+                    world_from_link: fk.world_from_link,
+                    body_twist: fk.body_twist,
+                };
+                for (ti, tendon) in self.compiled_tendons.iter().enumerate() {
+                    let ev = evaluate_tendon_into(
+                        &model,
+                        base,
+                        &kin_ref,
+                        qpos,
+                        qvel,
+                        tendon,
+                        0.0,
+                        &mut self.tendon_ws[ti],
+                        None,
+                    )?;
+                    let mut dense = vec![0.0_f64; nv];
+                    for (&c, &v) in self.tendon_ws[ti]
+                        .sparse_colind()
+                        .iter()
+                        .zip(self.tendon_ws[ti].sparse_values().iter())
+                    {
+                        dense[c] = v;
+                    }
+                    tendon_len.push(ev.length);
+                    tendon_jac.push(dense);
+                }
+            }
+            let snapshots: Vec<TendonSnapshot<'_>> = (0..tendon_len.len())
+                .map(|ti| TendonSnapshot {
+                    length: tendon_len[ti],
+                    jacobian: &tendon_jac[ti],
+                    act_force_range: self.compiled_tendons[ti].spec().act_force_range,
+                })
+                .collect();
+            let ctx = TransmissionContext {
+                tendons: &snapshots,
+                contacts: &[],
+            };
+            let mut eval = TransmissionEval::new(1, nv);
+            for (idx, (lowered, compiled)) in self
+                .actuators
+                .iter()
+                .zip(self.compiled_actuators.iter())
+                .enumerate()
+            {
+                match compiled {
+                    CompiledSceneActuator::Unsupported(reason) => {
+                        return Err(RoboticsImportError::UnsupportedActuator {
+                            index: idx,
+                            name: lowered.name.clone(),
+                            reason,
+                        });
+                    }
+                    CompiledSceneActuator::BodyAdhesion { .. } => {}
+                    CompiledSceneActuator::Control(spec) => {
+                        evaluate_transmission_into(
+                            &model,
+                            &prepared,
+                            qpos,
+                            qvel,
+                            &lowered.transmission,
+                            &ctx,
+                            &mut eval,
+                        )?;
+                        let len = eval.lengths()[0];
+                        let vel = eval.velocities()[0];
+                        let SceneActuatorState::Control(ref old_state) = self.actuator_states[idx]
+                        else {
+                            return Err(RoboticsImportError::InvalidParameter {
+                                field: "actuator_states",
+                                detail: format!("internal control state mismatch at actuator #{idx}"),
+                            });
+                        };
+                        let derivs =
+                            spec.eval_derivatives(old_state, dt_s, &[ctrl[idx]], &[len], &[vel])?;
+                        let df_dvel = derivs.d_force_d_vel[0][0];
+                        if df_dvel != 0.0 {
+                            let row = eval.row(0);
+                            let mut cols = Vec::new();
+                            let mut vals = Vec::new();
+                            for (d, &j) in row.iter().enumerate() {
+                                if j != 0.0 {
+                                    cols.push(d);
+                                    vals.push(j);
+                                }
+                            }
+                            if !cols.is_empty() {
+                                act_dofs.push(cols);
+                                act_jacs.push(vals);
+                                act_df.push(df_dvel);
+                            }
+                        }
+                    }
+                    CompiledSceneActuator::DcMotor {
+                        spec,
+                        input_channel,
+                        damping_poly,
+                        ctrl_range,
+                        force_range,
+                    } => {
+                        evaluate_transmission_into(
+                            &model,
+                            &prepared,
+                            qpos,
+                            qvel,
+                            &lowered.transmission,
+                            &ctx,
+                            &mut eval,
+                        )?;
+                        let len = eval.lengths()[0];
+                        let vel = eval.velocities()[0];
+                        let SceneActuatorState::DcMotor(old_state) = self.actuator_states[idx]
+                        else {
+                            return Err(RoboticsImportError::InvalidParameter {
+                                field: "actuator_states",
+                                detail: format!("internal dcmotor state mismatch at actuator #{idx}"),
+                            });
+                        };
+                        let mut u = ctrl[idx];
+                        if let Some([lo, hi]) = *ctrl_range {
+                            u = u.clamp(lo, hi);
+                        }
+                        let dc_cmd = match input_channel {
+                            DcMotorInputChannel::Voltage => DcMotorCommand::voltage(u),
+                            DcMotorInputChannel::Position => DcMotorCommand::pid(u, 0.0, 0.0),
+                            DcMotorInputChannel::Velocity => DcMotorCommand::pid(0.0, u, 0.0),
+                            DcMotorInputChannel::Feedforward => DcMotorCommand::pid(0.0, 0.0, u),
+                        };
+                        let derivs = spec.derivatives(
+                            &old_state,
+                            dt_s,
+                            dc_cmd,
+                            len,
+                            vel,
+                            spec.thermal.t_amb_k,
+                        )?;
+                        let raw_tau = derivs.output.torque_total_nm;
+                        let clamped_out =
+                            force_range.is_some_and(|[lo, hi]| raw_tau <= lo || raw_tau >= hi);
+                        let d_elec = if clamped_out {
+                            0.0
+                        } else {
+                            derivs.d_torque_total[5]
+                        };
+                        let [b0, b1, b2] = *damping_poly;
+                        let d_damp = -(b0 + 2.0 * b1 * vel.abs() + 3.0 * b2 * (vel * vel));
+                        let df_dvel = d_elec + d_damp;
+                        if df_dvel != 0.0 {
+                            let row = eval.row(0);
+                            let mut cols = Vec::new();
+                            let mut vals = Vec::new();
+                            for (d, &j) in row.iter().enumerate() {
+                                if j != 0.0 {
+                                    cols.push(d);
+                                    vals.push(j);
+                                }
+                            }
+                            if !cols.is_empty() {
+                                act_dofs.push(cols);
+                                act_jacs.push(vals);
+                                act_df.push(df_dvel);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let act_rows: Vec<SparseVelDerivRow<'_>> = (0..act_dofs.len())
+            .map(|i| SparseVelDerivRow {
+                dof_indices: &act_dofs[i],
+                jacobian: &act_jacs[i],
+                df_dvel: act_df[i],
+            })
+            .collect();
+        let zero_cmd = WorldCommand::zero(nv);
+        Ok(self.world.smooth_vel_jacobian(&zero_cmd, &act_rows, cfg)?)
     }
 
     /// Compute discrete-time finite-difference state-transition Jacobians `(A, B)`
@@ -5634,6 +5874,103 @@ mod tests {
                 .expect("disabled fwdinv")
                 .receipt
                 .passed
+        );
+    }
+
+    #[test]
+    fn mjcf_smooth_vel_jacobian_matches_fd_for_position_damper_dcmotor_and_wing() {
+        let xml = r#"
+<mujoco model="smooth_vel_scene">
+  <compiler angle="radian" coordinate="local"/>
+  <option timestep="0.004" gravity="0 0 -9.81" density="1.225" viscosity="1.81e-5" wind="4 -2 0"/>
+  <worldbody>
+    <body name="link1" pos="0 0 1">
+      <joint name="j1" type="hinge" axis="0 1 0" damping="0.3" dampingpoly="0.1 0.02"/>
+      <inertial pos="0 0 -0.2" mass="1.2" diaginertia="0.04 0.04 0.01"/>
+      <geom type="box" size="0.04 0.25 0.01" contype="0" conaffinity="0"
+            fluidshape="ellipsoid" fluidcoef="0.5 0.25 1.5 1.0 1.0"/>
+      <body name="link2" pos="0 0 -0.4">
+        <joint name="j2" type="hinge" axis="0 1 0" damping="0.2"/>
+        <inertial pos="0 0 -0.15" mass="0.8" diaginertia="0.02 0.02 0.01"/>
+        <geom type="sphere" size="0.04" contype="0" conaffinity="0"/>
+      </body>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="t1" damping="1.4">
+      <joint joint="j1" coef="1.0"/>
+      <joint joint="j2" coef="-0.5"/>
+    </fixed>
+  </tendon>
+  <actuator>
+    <position name="a_pos" joint="j1" kp="25" kv="2.5"/>
+    <damper name="a_damp" joint="j2" kv="4.0" ctrlrange="0 2"/>
+    <dcmotor name="a_dc" joint="j2" nominal="24 5 40" damping="0.05 0.02 0.01"
+             input="voltage"/>
+  </actuator>
+  <keyframe>
+    <key name="moving" qpos="0.35 -0.45" qvel="1.4 -0.8"/>
+  </keyframe>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions {
+                initial_keyframe: Some("moving".to_owned()),
+                ..RoboticsImportOptions::default()
+            },
+        )
+        .expect("load smooth_vel_scene");
+        let ctrl = [0.5, 0.75, 6.0];
+        let q_before = scene.world.qpos().to_vec();
+        let v_before = scene.world.qvel().to_vec();
+        let act_before = scene.actuator_activations();
+
+        let jac = scene
+            .smooth_vel_jacobian(0.004, &ctrl, SmoothVelJacobianConfig::default())
+            .expect("scene smooth_vel_jacobian");
+        assert_eq!(jac.nv, 2);
+        assert_eq!(scene.world.qpos(), q_before.as_slice());
+        assert_eq!(scene.world.qvel(), v_before.as_slice());
+        assert_eq!(scene.actuator_activations(), act_before);
+
+        // Verify all 2 x 2 analytical entries match central FD of `qfrc_smooth` wrt `qvel`!
+        let eps = 1.0e-6;
+        let cp = scene.checkpoint_full();
+        let mut max_err = 0.0_f64;
+        for col in 0..2 {
+            let mut vp = v_before.clone();
+            vp[col] += eps;
+            scene.world.set_qpos_qvel_in_place_for_fd(&q_before, &vp);
+            let sp = scene
+                .extract_forward_snapshot(0.004, &ctrl)
+                .expect("snap +")
+                .snapshot
+                .qfrc_smooth;
+
+            let mut vm = v_before.clone();
+            vm[col] -= eps;
+            scene.world.set_qpos_qvel_in_place_for_fd(&q_before, &vm);
+            let sm = scene
+                .extract_forward_snapshot(0.004, &ctrl)
+                .expect("snap -")
+                .snapshot
+                .qfrc_smooth;
+
+            for row in 0..2 {
+                let fd = (sp[row] - sm[row]) / (2.0 * eps);
+                let ana = jac.at(row, col).expect("in bounds");
+                let err = (ana - fd).abs();
+                if err > max_err {
+                    max_err = err;
+                }
+            }
+        }
+        scene.restore_full(&cp).expect("restore_full");
+        assert!(
+            max_err < 1.0e-5,
+            "scene analytical smooth_vel_jacobian must match central FD (position + damper + dcmotor + tendon + wing + bias), max_err={max_err}"
         );
     }
 }
