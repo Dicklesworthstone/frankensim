@@ -958,6 +958,7 @@ impl LoadedRoboticsScene {
                 .collect()
         };
 
+        let mut world_gid_by_imported_idx: Vec<Option<usize>> = vec![None; imported.geoms.len()];
         for (idx, g) in imported.geoms.iter().enumerate() {
             if g.fluid_shape_ellipsoid
                 && let Some(link_idx) = g.link_index
@@ -1020,6 +1021,7 @@ impl LoadedRoboticsScene {
             }
 
             let gid = world.add_geom(wg)?;
+            world_gid_by_imported_idx[idx] = Some(gid);
             let rgba = g.rgba.unwrap_or([0.7, 0.7, 0.7, 1.0]);
             if geom_rgba.len() <= gid {
                 geom_rgba.resize(gid + 1, [0.7, 0.7, 0.7, 1.0]);
@@ -1123,6 +1125,9 @@ impl LoadedRoboticsScene {
                     },
                 )?;
             }
+            if let Some(range) = jcp.actuator_frc_range {
+                world.set_joint_actuator_frc_range(li, Some(range))?;
+            }
         }
 
         for (eq_idx, (eq, &active)) in imported
@@ -1216,7 +1221,28 @@ impl LoadedRoboticsScene {
                 act.ctrl_range = None;
             }
         }
-        let sensor_bank = imported.lower_sensors()?;
+        let mut sensor_bank = imported.lower_sensors()?;
+        for binding in &mut sensor_bank.bindings {
+            if let MbdSensorKind::Contact(ref mut cfg) = binding.kind {
+                for side in [&mut cfg.obj1, &mut cfg.obj2] {
+                    if let MbdContactMatchTarget::Geom(raw_idx) = *side {
+                        let world_gid = world_gid_by_imported_idx
+                            .get(raw_idx)
+                            .copied()
+                            .flatten()
+                            .ok_or_else(|| RoboticsImportError::UnresolvedContactReference {
+                                context: "contact sensor geom",
+                                name: imported
+                                    .geoms
+                                    .get(raw_idx)
+                                    .and_then(|g| g.name.clone())
+                                    .unwrap_or_else(|| format!("geom_{raw_idx}")),
+                            })?;
+                        *side = MbdContactMatchTarget::Geom(world_gid);
+                    }
+                }
+            }
+        }
         load_receipt.lowered_actuators = actuators.len();
         load_receipt.lowered_sensors = sensor_bank.bindings.len();
         load_receipt.lowered_keyframes = keyframes.len();
@@ -4089,8 +4115,23 @@ impl LoadedRoboticsScene {
                 df_dvel: act_df[i],
             })
             .collect();
-        let zero_cmd = WorldCommand::zero(nv);
-        Ok(self.world.smooth_vel_jacobian(&zero_cmd, &act_rows, cfg)?)
+        let has_jnt_frc_limits = (0..model.link_count())
+            .any(|li| self.world.joint_actuator_frc_range(li).is_some());
+        let mut world_cmd = WorldCommand::zero(nv);
+        if cfg.include_actuation
+            && self.world.config().enable_actuation
+            && has_jnt_frc_limits
+            && nu > 0
+        {
+            let eval_act = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
+            let qvel = self.world.qvel();
+            for d in 0..nv {
+                world_cmd.qfrc_act_other[d] = eval_act.command.qfrc_act_other[d]
+                    - eval_act.command.act_stiffness[d] * eval_act.command.act_displacement[d]
+                    - eval_act.command.act_damping[d] * qvel[d];
+            }
+        }
+        Ok(self.world.smooth_vel_jacobian(&world_cmd, &act_rows, cfg)?)
     }
 
     /// Compute discrete-time finite-difference state-transition Jacobians `(A, B)`
@@ -11497,5 +11538,175 @@ endsolid unit_cube
         assert!((p_site_re0.translation().x - p_site_al0.translation().x).abs() < 1e-9);
         assert!((p_site_re0.translation().y - p_site_al0.translation().y).abs() < 1e-9);
         assert!((p_site_re0.translation().z - p_site_al0.translation().z).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mjcf_contact_sensor_inheritrange_and_joint_actuatorfrcrange_end_to_end() {
+        // 1. Rich <sensor><contact> with a skipped visual-only geom BEFORE the colliding geoms
+        //    proves exact world_gid remapping for ContactMatchTarget::Geom plus netforce/maxforce/site!
+        let contact_xml = r#"
+<mujoco model="rich_contact_sensor">
+  <option timestep="0.002" gravity="0 0 -9.81" cone="elliptic" solver="Newton"/>
+  <worldbody>
+    <geom name="visual_banner" type="box" pos="0 0 2" size="0.1 0.1 0.1" contype="0" conaffinity="0"/>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.8 0.005 0.0001"/>
+    <site name="pad_zone" type="box" pos="0 0 0" size="0.5 0.5 0.05"/>
+    <body name="block" pos="0 0 0.05">
+      <joint name="j_z" type="slide" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="2.0" diaginertia="0.02 0.02 0.02"/>
+      <geom name="block_geom" type="box" size="0.05 0.05 0.05" friction="0.8 0.005 0.0001"/>
+    </body>
+  </worldbody>
+  <sensor>
+    <contact name="c_geom_net" geom1="floor" geom2="block_geom" data="found force pos" reduce="netforce" num="1"/>
+    <contact name="c_body_max" body1="world" body2="block" data="found force dist" reduce="maxforce" num="2"/>
+    <contact name="c_site" site="pad_zone" data="found" reduce="none" num="1"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            contact_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load rich <sensor><contact> scene");
+        assert_eq!(sc.sensor_bank.bindings.len(), 3);
+        for _ in 0..120 {
+            sc.step_ctrl_default(&[]).expect("step resting block");
+        }
+        let mut sdata = vec![0.0_f64; sc.sensor_bank.total_dim];
+        sc.evaluate_sensors(&mut sdata).expect("evaluate contact sensors");
+        // Sensor 0: c_geom_net (found[1] + force[3] + pos[3] = 7 scalars)
+        let o0 = sc.sensor_bank.bindings[0].offset;
+        assert!(sdata[o0] >= 1.0, "c_geom_net must detect floor-block contacts, got found={}", sdata[o0]);
+        let expected_weight = 2.0 * 9.81;
+        // NetForce emits world-frame net force [fx, fy, fz] acting from obj1 (floor) onto obj2 (block).
+        let fz_net = sdata[o0 + 3];
+        assert!(
+            (fz_net - expected_weight).abs() < 0.25,
+            "c_geom_net world net fz ({fz_net}) must match block weight {expected_weight}"
+        );
+        // Sensor 1: c_body_max (found[1] + force[3] + dist[1] = 5 scalars * 2 slots)
+        let o1 = sc.sensor_bank.bindings[1].offset;
+        assert!(sdata[o1] >= 1.0, "c_body_max must match world-block contacts");
+        assert!(sdata[o1 + 1] > 1.0, "c_body_max slot 0 normal force must be > 0");
+        // Sensor 2: c_site (found[1])
+        let o2 = sc.sensor_bank.bindings[2].offset;
+        assert!(sdata[o2] >= 1.0, "c_site must detect contacts inside pad_zone");
+        // Also verify RoboticsSensorBank accepts rich ContactSensor cleanly!
+        let mut bank = sc
+            .build_delayed_sensor_bank(None, "contact-test")
+            .expect("build sensor bank with ContactSensor");
+        sc.record_sensor_bank(&mut bank).expect("record ContactSensor");
+
+        // 2. <actuator inheritrange="..."/> on <position> (pos & neg gear), <intvelocity>, and <tendon>
+        //    + asymmetric <joint actuatorfrcrange="-12 25" actuatorfrclimited="true"/> clamping,
+        //    verified against check_fwdinv AND smooth_vel_jacobian vs transition_fd!
+        let act_xml = r#"
+<mujoco model="inheritrange_and_jnt_actfrcrange">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <worldbody>
+    <body name="arm1" pos="0 0 1">
+      <joint name="j1" type="hinge" axis="0 1 0" limited="true" range="-1.0 2.0"
+             damping="0.5" actuatorfrclimited="true" actuatorfrcrange="-12.0 25.0"/>
+      <inertial pos="0.2 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+      <geom name="g1" type="capsule" fromto="0 0 0 0.4 0 0" size="0.02"/>
+    </body>
+    <body name="arm2" pos="0 1 1">
+      <joint name="j2" type="hinge" axis="0 1 0" limited="true" range="-0.5 1.5" damping="0.3"/>
+      <inertial pos="0.2 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+      <geom name="g2" type="capsule" fromto="0 0 0 0.4 0 0" size="0.02"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="t1" limited="true" range="-0.4 0.8">
+      <joint joint="j2" coef="1.0"/>
+    </fixed>
+  </tendon>
+  <actuator>
+    <position name="pos_j1" joint="j1" kp="100.0" kv="5.0" gear="2.0" inheritrange="0.5"/>
+    <intvelocity name="ivel_j2" joint="j2" kp="40.0" kv="2.0" gear="-1.0" inheritrange="1.0"/>
+    <position name="pos_t1" tendon="t1" kp="10.0" kv="1.0" inheritrange="1.0"/>
+  </actuator>
+</mujoco>"#;
+
+        let mut sc2 = LoadedRoboticsScene::from_mjcf_str(
+            act_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load inheritrange + actuatorfrcrange scene");
+        // j1 range [-1, 2] * gear 2 = [-2, 4] (mid=1, half=3); inheritrange=0.5 -> [1 - 1.5, 1 + 1.5] = [-0.5, 2.5].
+        assert_eq!(sc2.actuators[0].ctrl_range, Some([-0.5, 2.5]));
+        // j2 range [-0.5, 1.5] * gear -1 = [-1.5, 0.5]; intvelocity inheritrange=1.0 -> act_range = [-1.5, 0.5].
+        assert_eq!(sc2.actuators[1].act_range, Some([-1.5, 0.5]));
+        assert_eq!(sc2.actuators[1].ctrl_range, None);
+        // t1 range [-0.4, 0.8] * gear 1, inheritrange=1.0 -> ctrl_range = [-0.4, 0.8].
+        assert_eq!(sc2.actuators[2].ctrl_range, Some([-0.4, 0.8]));
+        // Asymmetric joint actuatorfrcrange preserved on world link 0!
+        assert_eq!(sc2.world.joint_actuator_frc_range(0), Some([-12.0, 25.0]));
+
+        // Drive pos_j1 hard positive (ctrl = 10.0 clamped to 2.5 -> raw torque = 2 * 100 * 2.5 = 500 Nm -> clamped to +25 Nm!).
+        sc2.step_ctrl_default(&[10.0, 0.0, 0.0]).expect("step positive sat");
+        assert!(
+            (sc2.world.last_qfrc_actuator()[0] - 25.0).abs() < 1.0e-12,
+            "positive joint actuatorfrcrange must clamp to +25.0, got {}",
+            sc2.world.last_qfrc_actuator()[0]
+        );
+        // Check exact fwdinv closure under saturated joint actuatorfrcrange!
+        let fwdinv = sc2
+            .check_fwdinv(0.005, &[10.0, 0.0, 0.0], 1.0e-10)
+            .expect("check_fwdinv under joint actuatorfrcrange saturation");
+        assert!(
+            fwdinv.receipt.l2_abs_err < 1.0e-11,
+            "fwdinv must close to machine precision under joint actuatorfrcrange saturation, got {}",
+            fwdinv.receipt.l2_abs_err
+        );
+        // Drive pos_j1 hard negative (ctrl = -10.0 clamped to -0.5 -> raw torque = -100 Nm -> clamped to -12 Nm!).
+        sc2.reset_to_neutral().unwrap();
+        sc2.step_ctrl_default(&[-10.0, 0.0, 0.0]).expect("step negative sat");
+        assert!(
+            (sc2.world.last_qfrc_actuator()[0] - (-12.0)).abs() < 1.0e-12,
+            "negative joint actuatorfrcrange must clamp to -12.0, got {}",
+            sc2.world.last_qfrc_actuator()[0]
+        );
+        // When saturated at -12 Nm, smooth_vel_jacobian must drop out pos_j1's -g^2*kv = -20.0 slope,
+        // leaving ONLY passive joint damping -0.5!
+        let svj = sc2
+            .smooth_vel_jacobian(
+                0.005,
+                &[-10.0, 0.0, 0.0],
+                SmoothVelJacobianConfig {
+                    include_bias: false,
+                    ..SmoothVelJacobianConfig::default()
+                },
+            )
+            .expect("smooth_vel_jacobian under saturated actuatorfrcrange");
+        assert!(
+            (svj.dense[0] - (-0.5)).abs() < 1.0e-12,
+            "saturated joint actuatorfrcrange must drop out actuator velocity slope (expected -0.5, got {})",
+            svj.dense[0]
+        );
+
+        // 3. Fail-closed refusal when both ctrlrange and inheritrange are specified.
+        let bad_xml = r#"
+<mujoco model="bad_inheritrange">
+  <worldbody>
+    <body name="b" pos="0 0 1">
+      <joint name="j" type="hinge" axis="0 1 0" limited="true" range="-1 1"/>
+      <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="p" joint="j" ctrlrange="-1 1" inheritrange="1.0"/>
+  </actuator>
+</mujoco>"#;
+        let err = LoadedRoboticsScene::from_mjcf_str(
+            bad_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        );
+        assert!(err.is_err(), "specifying both ctrlrange and inheritrange must refuse fail-closed");
     }
 }

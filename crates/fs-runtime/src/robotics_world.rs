@@ -1750,6 +1750,7 @@ pub struct RoboticsWorld {
     eq_eval: EqualityEvaluation,
     joint_limit_impedances: Vec<ConstraintImpedance>,
     joint_friction_impedances: Vec<ConstraintImpedance>,
+    joint_actuator_frc_ranges: Vec<Option<[f64; 2]>>,
     tendons: Vec<CompiledTendon>,
     tendon_limit_impedances: Vec<ConstraintImpedance>,
     tendon_friction_impedances: Vec<ConstraintImpedance>,
@@ -1961,6 +1962,7 @@ impl RoboticsWorld {
             eq_eval: EqualityEvaluation::default(),
             joint_limit_impedances: vec![ConstraintImpedance::default(); nlink],
             joint_friction_impedances: vec![ConstraintImpedance::default(); nlink],
+            joint_actuator_frc_ranges: vec![None; nlink],
             tendons: Vec::new(),
             tendon_limit_impedances: Vec::new(),
             tendon_friction_impedances: Vec::new(),
@@ -2130,6 +2132,46 @@ impl RoboticsWorld {
         impedance.validate()?;
         self.joint_friction_impedances[link] = impedance;
         Ok(())
+    }
+
+    /// Set an optional per-joint asymmetric actuator generalized-force clamp `[lo, hi]`
+    /// (MuJoCo `jnt_actfrclimited` / `jnt_actfrcrange`) on scalar 1-DoF link `link`.
+    ///
+    /// When set, the net actuator generalized force on that DoF (including `act_gravcomp`)
+    /// is clamped to `[lo, hi]` with matching implicit stiffness/damping saturation drop-out.
+    pub fn set_joint_actuator_frc_range(
+        &mut self,
+        link: usize,
+        range: Option<[f64; 2]>,
+    ) -> Result<(), RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "joint actuator_frc_range link index out of range",
+            ));
+        }
+        if let Some([lo, hi]) = range {
+            if !self.model.links()[link].joint().is_scalar() {
+                return Err(RoboticsWorldError::Invalid(
+                    "joint actuator_frc_range is only supported on scalar 1-DoF joints",
+                ));
+            }
+            if !lo.is_finite() || !hi.is_finite() || lo > hi {
+                return Err(RoboticsWorldError::Invalid(
+                    "joint actuator_frc_range must have finite bounds with lo <= hi",
+                ));
+            }
+        }
+        self.joint_actuator_frc_ranges[link] = range;
+        if let Some(tid) = self.model.tree_id(link) {
+            self.mark_tree_awake(tid);
+        }
+        Ok(())
+    }
+
+    /// Read the active per-joint actuator generalized-force clamp `[lo, hi]` on link `link`, if any.
+    #[must_use]
+    pub fn joint_actuator_frc_range(&self, link: usize) -> Option<[f64; 2]> {
+        self.joint_actuator_frc_ranges.get(link).copied().flatten()
     }
 
     /// Set per-tendon unilateral limit `solref`/`solimp` overrides and optional activation
@@ -6474,15 +6516,73 @@ impl RoboticsWorld {
                 df_dvel: tendon_df[i],
             })
             .collect();
-        let active_act_rows: &[SparseVelDerivRow<'_>] = if use_actuation {
+        let mut act_damp_override: Option<Vec<f64>> = None;
+        let mut act_rows_filtered: Option<Vec<SparseVelDerivRow<'_>>> = None;
+        if use_actuation
+            && self.joint_actuator_frc_ranges.iter().any(Option::is_some)
+        {
+            let gravity = Vec3::new(
+                self.config.gravity_world[0],
+                self.config.gravity_world[1],
+                self.config.gravity_world[2],
+            );
+            let raw_gravcomp = evaluate_gravcomp(&self.model, base, &self.qpos, gravity)
+                .map_err(RoboticsWorldError::Articulated)?;
+            let mut saturated = vec![false; nv];
+            let mut any_sat = false;
+            for (li, link) in self.model.links().iter().enumerate() {
+                let Some([lo, hi]) = self.joint_actuator_frc_ranges[li] else {
+                    continue;
+                };
+                if !link.joint().is_scalar() {
+                    continue;
+                }
+                let Some(va) = self.model.dof_index(li) else {
+                    continue;
+                };
+                let mut f_curr = command.qfrc_act_other[va]
+                    - command.act_stiffness[va] * command.act_displacement[va]
+                    - command.act_damping[va] * self.qvel[va];
+                if link.joint().act_gravcomp() {
+                    f_curr += raw_gravcomp[va];
+                }
+                if f_curr <= lo || f_curr >= hi {
+                    saturated[va] = true;
+                    any_sat = true;
+                }
+            }
+            if any_sat {
+                let mut damp = command.act_damping.clone();
+                for (d, &is_sat) in saturated.iter().enumerate() {
+                    if is_sat {
+                        damp[d] = 0.0;
+                    }
+                }
+                act_damp_override = Some(damp);
+                act_rows_filtered = Some(
+                    actuator_rows
+                        .iter()
+                        .copied()
+                        .filter(|row| {
+                            !(row.dof_indices.len() == 1 && saturated[row.dof_indices[0]])
+                        })
+                        .collect(),
+                );
+            }
+        }
+        let active_act_rows: &[SparseVelDerivRow<'_>] = if !use_actuation {
+            &[]
+        } else if let Some(ref rows) = act_rows_filtered {
+            rows.as_slice()
+        } else {
             actuator_rows
-        } else {
-            &[]
         };
-        let extra_dof_damping: &[f64] = if use_actuation {
-            &command.act_damping
-        } else {
+        let extra_dof_damping: &[f64] = if !use_actuation {
             &[]
+        } else if let Some(ref damp) = act_damp_override {
+            damp.as_slice()
+        } else {
+            &command.act_damping
         };
 
         let mut extra_patterns: Vec<&[usize]> =
@@ -8026,17 +8126,22 @@ impl RoboticsWorld {
         } else {
             vec![0.0_f64; nv]
         };
+        let mut act_stiff_buf = if self.config.enable_actuation {
+            prep.command.act_stiffness.clone()
+        } else {
+            vec![0.0_f64; nv]
+        };
+        let mut act_damp_buf = if self.config.enable_actuation {
+            prep.command.act_damping.clone()
+        } else {
+            vec![0.0_f64; nv]
+        };
         let zero_act_vec = vec![0.0_f64; nv];
-        let (act_stiff_eff, act_disp_eff, act_damp_eff): (&[f64], &[f64], &[f64]) =
-            if self.config.enable_actuation {
-                (
-                    &prep.command.act_stiffness,
-                    &prep.command.act_displacement,
-                    &prep.command.act_damping,
-                )
-            } else {
-                (&zero_act_vec, &zero_act_vec, &zero_act_vec)
-            };
+        let act_disp_eff: &[f64] = if self.config.enable_actuation {
+            &prep.command.act_displacement
+        } else {
+            &zero_act_vec
+        };
 
         // Passive linear + polynomial spring (`stiffness_poly`, plastic refs) and
         // linear + odd-polynomial damper (`damping_poly`) arrays from ArticulatedModel.
@@ -8106,6 +8211,20 @@ impl RoboticsWorld {
                     }
                 } else {
                     qfrc_act_other_eff[d] = 0.0;
+                }
+            }
+            if self.config.enable_actuation
+                && is_awake
+                && link.joint().is_scalar()
+                && let Some([lo, hi]) = self.joint_actuator_frc_ranges[li]
+            {
+                let f_curr = qfrc_act_other_eff[va]
+                    - act_stiff_buf[va] * act_disp_eff[va]
+                    - act_damp_buf[va] * self.qvel[va];
+                if f_curr <= lo || f_curr >= hi {
+                    qfrc_act_other_eff[va] = f_curr.clamp(lo, hi);
+                    act_stiff_buf[va] = 0.0;
+                    act_damp_buf[va] = 0.0;
                 }
             }
             if self.config.enable_passive_springs
@@ -8204,6 +8323,8 @@ impl RoboticsWorld {
                 }
             }
         }
+        let act_stiff_eff: &[f64] = &act_stiff_buf;
+        let act_damp_eff: &[f64] = &act_damp_buf;
 
         let mut cross_couplings: Vec<CrossBranchCoupling<'_>> =
             Vec::with_capacity(self.tendons.len());

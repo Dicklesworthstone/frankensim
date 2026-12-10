@@ -62,7 +62,8 @@ use fs_mbd::articulated::{
     forward_kinematics_into,
 };
 use fs_mbd::sensors::{
-    CameraSpec, CollisionTarget, FrameAxis, FrameRef, GeomShape, GeomSpec, RoboticsSensorKind,
+    CameraSpec, CollisionTarget, ContactFieldMask, ContactMatchTarget, ContactReduction,
+    ContactSensorConfig, FrameAxis, FrameRef, GeomShape, GeomSpec, RoboticsSensorKind,
     SensorBinding, SensorError, SensorScene, SiteShape, SiteSpec as SensorSiteSpec,
 };
 use fs_qty::{Dimensionless, Length, Time};
@@ -575,8 +576,8 @@ pub struct LoweredContactPair {
     pub adhesion_n: f64,
 }
 
-/// Per-joint constraint impedance parameters lowered from MJCF `solreflimit`/`solimplimit`
-/// and `solreffriction`/`solimpfriction`.
+/// Per-joint constraint impedance and actuator force clamp parameters lowered from MJCF
+/// `solreflimit`/`solimplimit`, `solreffriction`/`solimpfriction`, and `actuatorfrcrange`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LoweredJointConstraintParams {
     /// Optional unilateral joint-limit compliance (`solreflimit`).
@@ -587,6 +588,9 @@ pub struct LoweredJointConstraintParams {
     pub friction_compliance: Option<ComplianceParam>,
     /// Optional dry joint-friction impedance (`solimpfriction`).
     pub friction_impedance: Option<ContactImpedance>,
+    /// Optional asymmetric scalar-joint actuator generalized-force clamp `[lo, hi]`
+    /// (`actuatorfrclimited="true"` + `actuatorfrcrange="lo hi"`, MuJoCo `jnt_actfrcrange`).
+    pub actuator_frc_range: Option<[f64; 2]>,
 }
 
 /// Per-equality constraint impedance parameters lowered from MJCF `solref`/`solimp`.
@@ -1347,7 +1351,7 @@ impl ImportedRobotModel {
                 }
             };
 
-            let ctrl_range = lower_opt_range(
+            let mut ctrl_range = lower_opt_range(
                 "actuator",
                 &label,
                 "ctrlrange",
@@ -1361,13 +1365,113 @@ impl ImportedRobotModel {
                 act.force_limited,
                 act.force_range,
             )?;
-            let act_range = lower_opt_range(
+            let mut act_range = lower_opt_range(
                 "actuator",
                 &label,
                 "actrange",
                 act.act_limited,
                 act.act_range,
             )?;
+
+            if let Some(scale) = act.inherit_range {
+                if !scale.is_finite() || scale < 0.0 {
+                    return Err(aux_err(
+                        "actuator",
+                        &label,
+                        "inheritrange must be finite and >= 0",
+                    ));
+                }
+                if scale > 0.0 {
+                    let (lo, hi, g) = match &transmission {
+                        Transmission::Joint { link, gear }
+                        | Transmission::JointInParent { link, gear } => {
+                            let JointGear::Scalar(g) = *gear else {
+                                return Err(aux_err(
+                                    "actuator",
+                                    &label,
+                                    "inheritrange requires a 1-DoF scalar joint target",
+                                ));
+                            };
+                            if g == 0.0 {
+                                return Err(aux_err(
+                                    "actuator",
+                                    &label,
+                                    "inheritrange requires nonzero gear[0]",
+                                ));
+                            }
+                            let Some(lim) = self.model.links()[*link].joint().limits() else {
+                                return Err(aux_err(
+                                    "actuator",
+                                    &label,
+                                    "inheritrange target joint must be limited with a finite range",
+                                ));
+                            };
+                            (lim.lower(), lim.upper(), g)
+                        }
+                        Transmission::Tendon { tendon_index, gear } => {
+                            if *gear == 0.0 {
+                                return Err(aux_err(
+                                    "actuator",
+                                    &label,
+                                    "inheritrange requires nonzero tendon gear[0]",
+                                ));
+                            }
+                            let t = &self.tendons[*tendon_index];
+                            let Some([lo, hi]) = (if t.limited { t.range } else { None }) else {
+                                return Err(aux_err(
+                                    "actuator",
+                                    &label,
+                                    "inheritrange target tendon must be limited with a finite range",
+                                ));
+                            };
+                            (lo, hi, *gear)
+                        }
+                        _ => {
+                            return Err(aux_err(
+                                "actuator",
+                                &label,
+                                "inheritrange is only supported on scalar joint or tendon actuators",
+                            ));
+                        }
+                    };
+                    let r0 = lo * g;
+                    let r1 = hi * g;
+                    let (a, b) = if r0 <= r1 { (r0, r1) } else { (r1, r0) };
+                    let inherited = if scale == 1.0 {
+                        [a, b]
+                    } else {
+                        let mid = 0.5 * (a + b);
+                        let half = 0.5 * (b - a) * scale;
+                        [mid - half, mid + half]
+                    };
+                    if !inherited[0].is_finite() || !inherited[1].is_finite() {
+                        return Err(aux_err(
+                            "actuator",
+                            &label,
+                            "inheritrange scaled bounds overflowed f64",
+                        ));
+                    }
+                    if act.kind == MjcfActuatorKind::IntVelocity {
+                        if act.act_range.is_some() {
+                            return Err(aux_err(
+                                "actuator",
+                                &label,
+                                "intvelocity actuator cannot specify both actrange and inheritrange",
+                            ));
+                        }
+                        act_range = Some(inherited);
+                    } else {
+                        if act.ctrl_range.is_some() {
+                            return Err(aux_err(
+                                "actuator",
+                                &label,
+                                "actuator cannot specify both ctrlrange and inheritrange",
+                            ));
+                        }
+                        ctrl_range = Some(inherited);
+                    }
+                }
+            }
 
             out.push(LoweredActuator {
                 name: act.name.clone(),
@@ -1387,9 +1491,12 @@ impl ImportedRobotModel {
     /// together with a validated [`SensorScene`].
     ///
     /// Primitive geoms (`Sphere`, `Box`, `Capsule`, `Cylinder`, `Ellipsoid`, `Plane`)
-    /// are inserted into [`SensorScene::geoms`] with exact remapped indices; sensors
-    /// targeting `Mesh`/`Hfield` geoms, welded bodies, or opaque kinds (`Contact`,
-    /// `Tactile`, or `User`) fail closed with [`ImportError::UnsupportedAuxiliary`].
+    /// are inserted into [`SensorScene::geoms`] with exact remapped indices; rich
+    /// `<contact>` sensors (`RoboticsSensorKind::Contact`) support all geom shapes
+    /// (indexed into `self.geoms` and remapped to world geom IDs by `LoadedRoboticsScene`),
+    /// sites, bodies, subtrees, and wildcards; sensors targeting `Mesh`/`Hfield` geoms
+    /// on geometric distance/frame kinds, welded bodies, or opaque kinds (`Tactile`,
+    /// `User`) fail closed with [`ImportError::UnsupportedAuxiliary`].
     /// `InsideSite` supports both point-in-site (`enclosed="false"`) and full convex
     /// Hausdorff enclosure (`enclosed="true"` -> `RoboticsSensorKind::InsideSiteEnclosed`).
     #[allow(clippy::too_many_lines)]
@@ -1497,9 +1604,13 @@ impl ImportedRobotModel {
         }
 
         let mut geom_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut raw_geom_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
         let mut non_primitive_geoms: BTreeSet<&str> = BTreeSet::new();
         let mut scene_geoms = Vec::with_capacity(self.geoms.len());
-        for g in &self.geoms {
+        for (raw_idx, g) in self.geoms.iter().enumerate() {
+            if let Some(name) = g.name.as_deref() {
+                raw_geom_idx_by_name.insert(name, raw_idx);
+            }
             let shape = match g.shape {
                 LoweredShape::Sphere { radius_m } => GeomShape::Sphere { radius: radius_m },
                 LoweredShape::Box { half_extents_m } => GeomShape::Box {
@@ -2045,6 +2156,130 @@ impl ImportedRobotModel {
                     } else {
                         RoboticsSensorKind::InsideSite { target, site }
                     }
+                }
+                MjcfSensorKind::Contact => {
+                    let lookup_contact_side = |kind_opt: Option<&str>,
+                                               name_opt: Option<&str>|
+                     -> Result<ContactMatchTarget, ImportError> {
+                        match (kind_opt, name_opt) {
+                            (None, None) => Ok(ContactMatchTarget::Wildcard),
+                            (Some("world"), _) => Ok(ContactMatchTarget::World),
+                            (Some("site"), Some(name)) => {
+                                Ok(ContactMatchTarget::Site(lookup_site(name)?))
+                            }
+                            (Some("geom"), Some(name)) => {
+                                let &raw_idx =
+                                    raw_geom_idx_by_name.get(name).ok_or_else(|| {
+                                        ImportError::UnknownReference {
+                                            context: "contact sensor geom",
+                                            name: name.to_string(),
+                                        }
+                                    })?;
+                                Ok(ContactMatchTarget::Geom(raw_idx))
+                            }
+                            (Some("body"), Some(name)) => {
+                                if name == "world" {
+                                    Ok(ContactMatchTarget::World)
+                                } else {
+                                    Ok(ContactMatchTarget::Body(lookup_body(name, &label)?))
+                                }
+                            }
+                            (Some("xbody") | Some("subtree"), Some(name)) => {
+                                if name == "world" {
+                                    Ok(ContactMatchTarget::World)
+                                } else {
+                                    Ok(ContactMatchTarget::XBody(lookup_body(name, &label)?))
+                                }
+                            }
+                            (Some(other), _) => Err(aux_err(
+                                "sensor",
+                                &label,
+                                format!("unsupported contact sensor target type {other:?}"),
+                            )),
+                            (None, Some(name)) => Err(aux_err(
+                                "sensor",
+                                &label,
+                                format!("contact sensor target {name:?} is missing its type"),
+                            )),
+                        }
+                    };
+                    let obj1 = lookup_contact_side(s.objtype.as_deref(), s.target.as_deref())?;
+                    let obj2 = lookup_contact_side(s.reftype.as_deref(), s.refname.as_deref())?;
+                    let fields = match s.extra_attrs.get("data") {
+                        None => ContactFieldMask::FOUND,
+                        Some(raw) => {
+                            let mut bits = 0u16;
+                            for tok in raw.split_ascii_whitespace() {
+                                let flag = match tok.to_ascii_lowercase().as_str() {
+                                    "found" => ContactFieldMask::FOUND,
+                                    "force" => ContactFieldMask::FORCE,
+                                    "torque" => ContactFieldMask::TORQUE,
+                                    "dist" => ContactFieldMask::DIST,
+                                    "pos" => ContactFieldMask::POS,
+                                    "normal" => ContactFieldMask::NORMAL,
+                                    "tangent" => ContactFieldMask::TANGENT,
+                                    "linvel" => ContactFieldMask::LINVEL,
+                                    "angvel" => ContactFieldMask::ANGVEL,
+                                    other => {
+                                        return Err(aux_err(
+                                            "sensor",
+                                            &label,
+                                            format!("unknown contact sensor data field {other:?}"),
+                                        ));
+                                    }
+                                };
+                                bits |= flag.bits();
+                            }
+                            ContactFieldMask::from_bits_checked(bits).ok_or_else(|| {
+                                aux_err(
+                                    "sensor",
+                                    &label,
+                                    "contact sensor data attribute must name at least one field",
+                                )
+                            })?
+                        }
+                    };
+                    let reduction = match s.extra_attrs.get("reduce").map(String::as_str) {
+                        None => ContactReduction::None,
+                        Some(r) if r.eq_ignore_ascii_case("none") => ContactReduction::None,
+                        Some(r) if r.eq_ignore_ascii_case("mindist") => ContactReduction::MinDist,
+                        Some(r) if r.eq_ignore_ascii_case("maxforce") => ContactReduction::MaxForce,
+                        Some(r) if r.eq_ignore_ascii_case("netforce") => ContactReduction::NetForce,
+                        Some(other) => {
+                            return Err(aux_err(
+                                "sensor",
+                                &label,
+                                format!("unsupported contact sensor reduce mode {other:?}"),
+                            ));
+                        }
+                    };
+                    let max_slots = match s.extra_attrs.get("num") {
+                        None => 1usize,
+                        Some(raw) => {
+                            let parsed: usize = raw.trim().parse().map_err(|_| {
+                                aux_err(
+                                    "sensor",
+                                    &label,
+                                    format!("invalid contact sensor num={raw:?}; expected integer >= 1"),
+                                )
+                            })?;
+                            if parsed == 0 {
+                                return Err(aux_err(
+                                    "sensor",
+                                    &label,
+                                    "contact sensor num must be >= 1",
+                                ));
+                            }
+                            parsed
+                        }
+                    };
+                    RoboticsSensorKind::Contact(ContactSensorConfig {
+                        obj1,
+                        obj2,
+                        fields,
+                        reduction,
+                        max_slots,
+                    })
                 }
                 other => {
                     return Err(aux_err(
@@ -4700,11 +4935,35 @@ fn lower_mjcf_joint_constraint_params(
         .map(|sr| solref_to_compliance(ctx, sr))
         .transpose()?;
     let friction_impedance = j.solimp_friction.map(solimp_to_impedance);
+    let actuator_frc_range = if j.actuator_frc_limited {
+        if let Some([lo, hi]) = j.actuator_frc_range {
+            if !matches!(j.joint_type, MjcfJointType::Hinge | MjcfJointType::Slide) {
+                return Err(aux_err(
+                    "joint",
+                    ctx,
+                    "actuatorfrcrange is only supported on 1-DoF Hinge and Slide joints",
+                ));
+            }
+            if !lo.is_finite() || !hi.is_finite() || lo > hi {
+                return Err(aux_err(
+                    "joint",
+                    ctx,
+                    "actuatorfrcrange must have finite bounds with lo <= hi",
+                ));
+            }
+            Some([lo, hi])
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     Ok(LoweredJointConstraintParams {
         limit_compliance,
         limit_impedance,
         friction_compliance,
         friction_impedance,
+        actuator_frc_range,
     })
 }
 
