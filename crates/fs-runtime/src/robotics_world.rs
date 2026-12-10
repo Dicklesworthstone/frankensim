@@ -106,9 +106,10 @@ pub use fs_mbd::articulated::discrete_metric::{
 use fs_mbd::articulated::discrete_metric::{
     ArticulatedIntegrator, CompliantConstraintRow, CoupledConeIslandSolver, CrossBranchCoupling,
     DEFAULT_MAX_CONSTRAINT_ROWS, DEFAULT_MAX_DUAL_MATRIX_BYTES, DiscreteMetricError,
-    DiscreteMetricInputs, DiscreteMetricWorkspace, DiscreteStepReceipt,
-    eval_compliant_constraint_forces_into, step_discrete_metric_coupled_islands_into,
-    step_discrete_metric_into,
+    DiscreteMetricInputs, DiscreteMetricWorkspace, DiscreteStepReceipt, UnsymImplicitWorkspace,
+    eval_compliant_constraint_forces_into, solve_unsymmetric_implicit_acc_into,
+    step_discrete_metric_coupled_islands_into, step_discrete_metric_into,
+    unsymmetric_implicit_mul_vec_into,
 };
 use fs_mbd::articulated::parallel_islands::ParallelIslandConfig;
 pub use fs_mbd::articulated::inverse_discrete::FwdInvReceipt;
@@ -1794,6 +1795,7 @@ pub struct RoboticsWorld {
     island_arena_pool: ArenaPool,
     ellipsoid_fluid_geoms: Vec<EllipsoidFluidGeom>,
     fluid_ws: Option<FluidWorkspace>,
+    unsym_ws: Option<UnsymImplicitWorkspace>,
     last_qfrc_fluid: Vec<f64>,
     last_fluid_receipt: FluidAccumulationReceipt,
     ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
@@ -2009,6 +2011,7 @@ impl RoboticsWorld {
             }),
             ellipsoid_fluid_geoms: Vec::new(),
             fluid_ws: None,
+            unsym_ws: None,
             last_qfrc_fluid: vec![0.0; nv],
             last_fluid_receipt: FluidAccumulationReceipt::default(),
             ccd_warmstarts: BTreeMap::new(),
@@ -2256,6 +2259,7 @@ impl RoboticsWorld {
         self.imp_factor = next_imp_factor;
         self.sensor_cache = SensorEvalCache::new(&new_model);
         self.fluid_ws = None;
+        self.unsym_ws = None;
         self.prepared = None;
         self.model = new_model;
         self.invweight0 = next_invweight0;
@@ -8264,6 +8268,7 @@ impl RoboticsWorld {
         // with optional implicit diagonal dissipative drag stabilization under
         // `DiscreteMetric` / `ImplicitFast`.
         let mut qfrc_fluid = vec![0.0_f64; nv];
+        let mut fluid_diag_damp = vec![0.0_f64; nv];
         let mut fluid_receipt = FluidAccumulationReceipt::default();
         if self.config.enable_passive_fluid && self.config.fluid_medium.is_active() && nv > 0 {
             if self.fluid_ws.is_none() {
@@ -8280,7 +8285,9 @@ impl RoboticsWorld {
             let use_implicit_fluid = self.config.enable_implicit_fluid_damping
                 && matches!(
                     self.config.integrator,
-                    ArticulatedIntegrator::DiscreteMetric | ArticulatedIntegrator::ImplicitFast
+                    ArticulatedIntegrator::DiscreteMetric
+                        | ArticulatedIntegrator::ImplicitFast
+                        | ArticulatedIntegrator::ImplicitFull
                 );
             if use_implicit_fluid {
                 let mut fluid_vel_jac = vec![0.0_f64; nv * nv];
@@ -8301,6 +8308,7 @@ impl RoboticsWorld {
                 for d in 0..nv {
                     if dof_awake[d] {
                         let b_fluid = (-fluid_vel_jac[d * nv + d]).max(0.0);
+                        fluid_diag_damp[d] = b_fluid;
                         p_damp[d] += b_fluid;
                         // Offset by `+b_fluid * qvel[d]` so `qfrc_passive[d] = qfrc_passive_other[d]
                         // - p_damp[d] * qvel[d]` equals exact `qfrc_fluid[d]` with zero double-counting,
@@ -9386,9 +9394,15 @@ impl RoboticsWorld {
                     });
                 }
 
+                let is_unsym_implicit = self.config.integrator.uses_unsymmetric_lu();
+                let metric_integrator = if is_unsym_implicit {
+                    ArticulatedIntegrator::ImplicitFast
+                } else {
+                    self.config.integrator
+                };
                 let inputs = DiscreteMetricInputs {
                     timestep: h,
-                    integrator: self.config.integrator,
+                    integrator: metric_integrator,
                     qfrc_applied: &prep.command.qfrc_applied,
                     qfrc_bias: &qfrc_bias,
                     qfrc_passive_other: &qfrc_passive_other,
@@ -9423,9 +9437,98 @@ impl RoboticsWorld {
                         &mut qfrc_inverse,
                     )
                     .map_err(RoboticsWorldError::DiscreteMetric)?;
+                    let qfrc_con = inv_ws.qfrc_constraint().to_vec();
+                    if is_unsym_implicit && nv > 0 {
+                        // Exact algebraic inverse under `ArticulatedIntegrator::ImplicitFull`:
+                        //   (M - h * qDeriv) qacc = qfrc_applied + qfrc_passive + qfrc_act - qfrc_bias + qfrc_constraint
+                        // => qfrc_inverse = (M - h * qDeriv) qacc + qfrc_bias - qfrc_passive - qfrc_act - qfrc_constraint
+                        let mut extra_damp = vec![0.0_f64; nv];
+                        let mut passive_rows: Vec<SparseVelDerivRow<'_>> =
+                            Vec::with_capacity(cross_couplings.len());
+                        for d in 0..nv {
+                            extra_damp[d] = act_damp_eff[d] + fluid_diag_damp[d];
+                        }
+                        let mut qfrc_passive_total = vec![0.0_f64; nv];
+                        for d in 0..nv {
+                            qfrc_passive_total[d] = qfrc_passive_other[d]
+                                - p_stiff[d] * p_disp[d]
+                                - p_damp[d] * self.qvel[d];
+                        }
+                        for c in &cross_couplings {
+                            let mut ldot = 0.0_f64;
+                            for (&d, &j) in c.dof_indices.iter().zip(c.jacobian) {
+                                if d < nv {
+                                    ldot += j * self.qvel[d];
+                                }
+                            }
+                            let f_t = -c.stiffness * c.displacement - c.damping * ldot;
+                            for (&d, &j) in c.dof_indices.iter().zip(c.jacobian) {
+                                if d < nv {
+                                    qfrc_passive_total[d] += j * f_t;
+                                }
+                            }
+                            if c.damping > 0.0 {
+                                let same_tree = c
+                                    .dof_indices
+                                    .first()
+                                    .filter(|&&d0| d0 < nv)
+                                    .is_some_and(|&d0| {
+                                        let t0 = dof_tree[d0];
+                                        c.dof_indices.iter().all(|&d| d < nv && dof_tree[d] == t0)
+                                    });
+                                if same_tree {
+                                    passive_rows.push(SparseVelDerivRow {
+                                        dof_indices: c.dof_indices,
+                                        jacobian: c.jacobian,
+                                        df_dvel: -c.damping,
+                                    });
+                                } else {
+                                    for (&d, &j) in c.dof_indices.iter().zip(c.jacobian) {
+                                        if d < nv {
+                                            extra_damp[d] += c.damping * j * j;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let unsym_ws = self.unsym_ws.get_or_insert_with(|| {
+                            UnsymImplicitWorkspace::from_pattern(
+                                &self.model,
+                                self.metric_ws.pattern(),
+                            )
+                        });
+                        let mut lhs = vec![0.0_f64; nv];
+                        unsymmetric_implicit_mul_vec_into(
+                            &self.model,
+                            base,
+                            &self.qpos,
+                            &self.qvel,
+                            h,
+                            qacc_discrete,
+                            &extra_damp,
+                            self.config.enable_passive_dampers,
+                            &passive_rows,
+                            &cross_couplings,
+                            awake_slice,
+                            &mut self.art_ws,
+                            unsym_ws,
+                            &mut lhs,
+                        )
+                        .map_err(RoboticsWorldError::DiscreteMetric)?;
+                        for d in 0..nv {
+                            let q_act = qfrc_act_other_eff[d]
+                                - act_stiff_eff[d] * act_disp_eff[d]
+                                - act_damp_eff[d] * self.qvel[d];
+                            qfrc_inverse[d] = if dof_awake[d] {
+                                lhs[d] + qfrc_bias[d] - qfrc_passive_total[d] - q_act - qfrc_con[d]
+                            } else {
+                                0.0
+                            };
+                        }
+                    }
                     return Ok(SolveOrInvertOut::Inverse(WorldInverseResult {
                         qfrc_inverse,
-                        qfrc_constraint: inv_ws.qfrc_constraint().to_vec(),
+                        qfrc_constraint: qfrc_con,
                         active_constraints: inv_rec.active_constraints,
                         gyro_patches_applied: inv_rec.gyro_patches_applied,
                     }));
@@ -9451,7 +9554,7 @@ impl RoboticsWorld {
                     self.config.island_solver_threads.max(1),
                 );
                 let gate = CancelGate::new_clock_free();
-                let (rec, sol, pgs_rec, island_rec) = self.island_arena_pool.scope(|arena| {
+                let (rec, mut sol, pgs_rec, island_rec) = self.island_arena_pool.scope(|arena| {
                     let cx = Cx::new(
                         &gate,
                         arena,
@@ -9486,6 +9589,100 @@ impl RoboticsWorld {
                     )
                 })
                 .map_err(RoboticsWorldError::DiscreteMetric)?;
+
+                // MuJoCo `mjINT_IMPLICIT` (`ArticulatedIntegrator::ImplicitFull`):
+                // solve exact unsymmetric tree-sparse LU `(M - h * qDeriv) qacc = qfrc_total`
+                // capturing full asymmetric Coriolis, centrifugal, and gyroscopic velocity
+                // couplings, then advance `(vn, qn)` before building contact outcomes.
+                if is_unsym_implicit && nv > 0 {
+                    let mut extra_damp = vec![0.0_f64; nv];
+                    let mut qfrc_total = vec![0.0_f64; nv];
+                    let mut passive_rows: Vec<SparseVelDerivRow<'_>> =
+                        Vec::with_capacity(cross_couplings.len());
+                    for d in 0..nv {
+                        extra_damp[d] = act_damp_eff[d] + fluid_diag_damp[d];
+                        let q_pass = qfrc_passive_other[d]
+                            - p_stiff[d] * p_disp[d]
+                            - p_damp[d] * self.qvel[d];
+                        let q_act = qfrc_act_other_eff[d]
+                            - act_stiff_eff[d] * act_disp_eff[d]
+                            - act_damp_eff[d] * self.qvel[d];
+                        let q_con = sol.qfrc_constraint.get(d).copied().unwrap_or(0.0);
+                        qfrc_total[d] =
+                            prep.command.qfrc_applied[d] + q_pass + q_act - qfrc_bias[d] + q_con;
+                    }
+                    for c in &cross_couplings {
+                        let mut ldot = 0.0_f64;
+                        for (&d, &j) in c.dof_indices.iter().zip(c.jacobian) {
+                            if d < nv {
+                                ldot += j * self.qvel[d];
+                            }
+                        }
+                        let f_t = -c.stiffness * c.displacement - c.damping * ldot;
+                        for (&d, &j) in c.dof_indices.iter().zip(c.jacobian) {
+                            if d < nv {
+                                qfrc_total[d] += j * f_t;
+                            }
+                        }
+                        if c.damping > 0.0 {
+                            let same_tree = c
+                                .dof_indices
+                                .first()
+                                .filter(|&&d0| d0 < nv)
+                                .is_some_and(|&d0| {
+                                    let t0 = dof_tree[d0];
+                                    c.dof_indices.iter().all(|&d| d < nv && dof_tree[d] == t0)
+                                });
+                            if same_tree {
+                                passive_rows.push(SparseVelDerivRow {
+                                    dof_indices: c.dof_indices,
+                                    jacobian: c.jacobian,
+                                    df_dvel: -c.damping,
+                                });
+                            } else {
+                                for (&d, &j) in c.dof_indices.iter().zip(c.jacobian) {
+                                    if d < nv {
+                                        extra_damp[d] += c.damping * j * j;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let unsym_ws = self.unsym_ws.get_or_insert_with(|| {
+                        UnsymImplicitWorkspace::from_pattern(
+                            &self.model,
+                            self.metric_ws.pattern(),
+                        )
+                    });
+                    let mut qacc_unsym = vec![0.0_f64; nv];
+                    solve_unsymmetric_implicit_acc_into(
+                        &self.model,
+                        base,
+                        &self.qpos,
+                        &self.qvel,
+                        h,
+                        &qfrc_total,
+                        &extra_damp,
+                        self.config.enable_passive_dampers,
+                        &passive_rows,
+                        &cross_couplings,
+                        awake_slice,
+                        &mut self.art_ws,
+                        unsym_ws,
+                        &mut qacc_unsym,
+                    )
+                    .map_err(RoboticsWorldError::DiscreteMetric)?;
+                    for d in 0..nv {
+                        vn[d] = if dof_awake[d] {
+                            self.qvel[d] + h * qacc_unsym[d]
+                        } else {
+                            0.0
+                        };
+                    }
+                    integrate_pos_into(&self.model, &self.qpos, &vn, h, &mut qn)
+                        .map_err(RoboticsWorldError::Articulated)?;
+                    sol.qacc = qacc_unsym;
+                }
 
                 let mut outcomes = Vec::with_capacity(prepared_contacts.len());
                 for (ci, pc) in prepared_contacts.iter().enumerate() {
@@ -9548,6 +9745,11 @@ impl RoboticsWorld {
                 (rec, Some(sol), pgs_rec, island_rec, outcomes)
             }
             RoboticsSolverLane::DualScalarBox => {
+                if self.config.integrator.uses_unsymmetric_lu() {
+                    return Err(RoboticsWorldError::Invalid(
+                        "ArticulatedIntegrator::ImplicitFull requires PrimalCoupledCones or DualCoupledCones",
+                    ));
+                }
                 if !self.grasps.is_empty() {
                     return Err(RoboticsWorldError::Invalid(
                         "bilateral grasp welds require PrimalCoupledCones or DualCoupledCones",
@@ -9773,7 +9975,11 @@ impl RoboticsWorld {
                         .collect();
                     let inputs = DiscreteMetricInputs {
                         timestep: h,
-                        integrator: self.config.integrator,
+                        integrator: if self.config.integrator.uses_unsymmetric_lu() {
+                            ArticulatedIntegrator::ImplicitFast
+                        } else {
+                            self.config.integrator
+                        },
                         qfrc_applied: &prep.command.qfrc_applied,
                         qfrc_bias: &qfrc_bias,
                         qfrc_passive_other: &qfrc_passive_other,
@@ -9841,7 +10047,11 @@ impl RoboticsWorld {
                         .collect();
                     let inputs = DiscreteMetricInputs {
                         timestep: h,
-                        integrator: self.config.integrator,
+                        integrator: if self.config.integrator.uses_unsymmetric_lu() {
+                            ArticulatedIntegrator::ImplicitFast
+                        } else {
+                            self.config.integrator
+                        },
                         qfrc_applied: &prep.command.qfrc_applied,
                         qfrc_bias: &qfrc_bias,
                         qfrc_passive_other: &qfrc_passive_other,
@@ -16651,5 +16861,189 @@ mod tests {
         assert!(w4.manifold_cache_len() > 0);
         // Boxes b0 and b1 collided head-on and did NOT pass through each other!
         assert!(w4.qpos()[0] < w4.qpos()[7] - 0.18);
+    }
+
+    #[test]
+    fn unsymmetric_implicit_full_tree_lu_matches_fd_and_fwdinv_with_coriolis_and_contact() {
+        // 2-DOF spatial gimbal + off-axis rotor arm (strong asymmetric Coriolis/gyroscopic
+        // cross-joint coupling ∂bias/∂v != (∂bias/∂v)^T) + sleeping sibling free box!
+        let j0 = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None)
+            .expect("j0")
+            .with_dynamics(JointDynamicsParams::ZERO.with_damping(0.35).expect("b0"))
+            .expect("j0 dyn");
+        let l0 = Link::new(
+            "gimbal_yaw",
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.8)).expect("se3_0"),
+            j0,
+            SpatialInertia::new(
+                1.5,
+                Vec3::new(0.18, 0.0, 0.0),
+                Mat3 {
+                    m: [0.03, 0.0, 0.0, 0.0, 0.06, 0.0, 0.0, 0.0, 0.08],
+                },
+            )
+            .expect("i0"),
+        );
+
+        let j1 = JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None)
+            .expect("j1")
+            .with_dynamics(JointDynamicsParams::ZERO.with_damping(0.25).expect("b1"))
+            .expect("j1 dyn");
+        let l1 = Link::new(
+            "gimbal_pitch",
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.30, 0.0, 0.0)).expect("se3_1"),
+            j1,
+            SpatialInertia::new(
+                2.0,
+                Vec3::new(0.22, 0.05, -0.04),
+                Mat3 {
+                    m: [0.04, 0.0, 0.0, 0.0, 0.09, 0.0, 0.0, 0.0, 0.12],
+                },
+            )
+            .expect("i1"),
+        );
+
+        // Tree 1: sibling free box resting on ground (verifies sleep + contact under ImplicitFull).
+        let l2 = Link::new(
+            "sibling_box",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            iso_inertia(1.0, 0.01),
+        );
+
+        let model = Arc::new(
+            ArticulatedModel::new(vec![l0, l1, l2]).expect("gimbal + sibling model"),
+        );
+        // Fast-spinning initial velocities on tree 0 (strong Coriolis/gyro) & settled tree 1.
+        let q0 = vec![0.4, -0.5, 2.0, 0.0, 0.10, 1.0, 0.0, 0.0, 0.0];
+        let v0 = vec![18.0, -14.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let cfg = RoboticsWorldConfig {
+            integrator: ArticulatedIntegrator::ImplicitFull,
+            enable_sleep: true,
+            ..RoboticsWorldConfig::default()
+        };
+        let mut world = RoboticsWorld::new(Arc::clone(&model), q0.clone(), v0.clone(), cfg)
+            .expect("build ImplicitFull world");
+        world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.6,
+            ))
+            .expect("floor");
+        world
+            .add_geom(WorldGeom::new(
+                Some(2),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.1, 0.1, 0.1],
+                }),
+                0.6,
+            ))
+            .expect("box");
+
+        let dt = 0.01;
+        let mut cmd = WorldCommand::zero(8);
+        cmd.qfrc_applied[0] = 2.5;
+        cmd.qfrc_applied[1] = -1.8;
+        cmd.act_damping[0] = 0.4;
+        cmd.act_damping[1] = 0.2;
+
+        // 1. Compare tree-sparse LU acceleration against central-FD `(M - h * qDeriv_fd) a = f`!
+        let nv = 8usize;
+        let m_dense = world.full_mass_matrix().expect("mass");
+        let bias0 = world.bias_forces().expect("bias0");
+        // Verify off-diagonal asymmetry of ∂bias/∂v on the 2x2 gimbal block.
+        let eps = 1.0e-7;
+        let mut dbias_dv = [[0.0_f64; 2]; 2];
+        for col in 0..2 {
+            let mut vp = v0.clone();
+            let mut vm = v0.clone();
+            vp[col] += eps;
+            vm[col] -= eps;
+            world.reset_state(0.0, &q0, &vp).unwrap();
+            let bp = world.bias_forces().unwrap();
+            world.reset_state(0.0, &q0, &vm).unwrap();
+            let bm = world.bias_forces().unwrap();
+            for row in 0..2 {
+                dbias_dv[row][col] = (bp[row] - bm[row]) / (2.0 * eps);
+            }
+        }
+        assert!(
+            (dbias_dv[0][1] - dbias_dv[1][0]).abs() > 0.1,
+            "gimbal must exhibit strong asymmetric Coriolis/gyro velocity coupling: {dbias_dv:?}"
+        );
+
+        world.reset_state(0.0, &q0, &v0).unwrap();
+        // Run exact fwdinv audit under ImplicitFull BEFORE stepping!
+        let audit = world
+            .check_fwdinv(dt, &cmd, 1.0e-8)
+            .expect("check_fwdinv ImplicitFull");
+        assert!(
+            audit.receipt.passed && audit.receipt.linf_abs_err < 1.0e-10,
+            "ImplicitFull fwdinv residual must vanish to machine precision: {:?}",
+            audit.receipt
+        );
+
+        // Step once and verify exact `(M - h * qDeriv_fd) * qacc == f` on the 2-DOF gimbal block!
+        let _rep = world.step(dt, &cmd).expect("step ImplicitFull");
+        let a_lu = [
+            (world.qvel()[0] - v0[0]) / dt,
+            (world.qvel()[1] - v0[1]) / dt,
+        ];
+        let damp = [0.35 + 0.4, 0.25 + 0.2];
+        let rhs = [
+            cmd.qfrc_applied[0] - damp[0] * v0[0] - bias0[0],
+            cmd.qfrc_applied[1] - damp[1] * v0[1] - bias0[1],
+        ];
+        for row in 0..2 {
+            let mut lhs = 0.0;
+            for col in 0..2 {
+                let d_entry = if row == col { -damp[row] } else { 0.0 } - dbias_dv[row][col];
+                let a_entry = m_dense[row * nv + col] - dt * d_entry;
+                lhs += a_entry * a_lu[col];
+            }
+            assert!(
+                (lhs - rhs[row]).abs() < 1.0e-6,
+                "row {row}: TreeSparseLuFactor (M - h*qDeriv)*a = {lhs} must match RHS = {} (err={})",
+                rhs[row],
+                (lhs - rhs[row]).abs()
+            );
+        }
+
+        // Verify ImplicitFull vs symmetric ImplicitFast actually differs due to asymmetric ∂bias/∂v!
+        let mut world_fast = RoboticsWorld::new(
+            Arc::clone(&model),
+            q0.clone(),
+            v0.clone(),
+            RoboticsWorldConfig {
+                integrator: ArticulatedIntegrator::ImplicitFast,
+                enable_sleep: true,
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .unwrap();
+        world_fast.step(dt, &cmd).unwrap();
+        let diff = (world.qvel()[0] - world_fast.qvel()[0]).abs()
+            + (world.qvel()[1] - world_fast.qvel()[1]).abs();
+        assert!(
+            diff > 1.0e-3,
+            "ImplicitFull must capture off-diagonal Coriolis/gyro velocity coupling omitted by ImplicitFast (diff={diff})"
+        );
+
+        // Multi-step stability with floor contact on sibling free box.
+        for _ in 0..40 {
+            world.step(dt, &cmd).expect("multi-step ImplicitFull");
+        }
+        assert!(world.qpos().iter().all(|v| v.is_finite()));
+        assert!(world.qvel().iter().all(|v| v.is_finite()));
+        assert!(
+            world.qpos()[4] > 0.08,
+            "sibling box must rest cleanly on floor under ImplicitFull"
+        );
     }
 }

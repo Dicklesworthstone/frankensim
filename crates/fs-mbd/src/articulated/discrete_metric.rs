@@ -45,13 +45,21 @@ use fs_solver::box_qp::{
 };
 use fs_time::lie::{LieStepError, rkmk4_rigid_body_step, so3_dexp_inv};
 
+use super::com_frame::{ComFrameWorkspace, com_pos_into, com_vel_into};
+use super::derivatives::{
+    SmoothVelInputs, SmoothVelWorkspace, SparseVelDerivRow, SparseVelocityJacobian,
+    VelocityJacobianPattern, smooth_vel_jacobian_from_com_into,
+};
 use super::islands::{
     ConstraintCoupling, CouplingKind, IslandWorkspace, NO_ISLAND, TreeDofRange,
 };
 use super::parallel_islands::{
     ParallelIslandConfig, ParallelIslandError, ParallelIslandScratch, dispatch_islands_parallel,
 };
-use super::tree_sparse::{TreeBoundary, TreeSparseFactor, TreeSparseMatrix, TreeSparsityPattern};
+use super::tree_sparse::{
+    TreeBoundary, TreeSparseFactor, TreeSparseLuFactor, TreeSparseMatrix, TreeSparsityPattern,
+    TreeUnsymMatrix, TreeUnsymSparsityPattern, crba_into_masked,
+};
 use super::workspace::{ArticulatedWorkspace, inverse_dynamics_into};
 use super::{
     ArticulatedError, ArticulatedModel, BaseState, JointKind, differentiate_pos_into,
@@ -97,6 +105,11 @@ pub enum ArticulatedIntegrator {
     ExplicitLieMidpoint,
     /// Implicit velocity damping (`M + h D₊`) plus decoupled 6×6 free-body gyro.
     ImplicitFast,
+    /// Full unsymmetric velocity-implicit integrator (`(M - h qDeriv) a = f`,
+    /// MuJoCo `mjINT_IMPLICIT`) using zero-fill-in reverse-tree-order LU
+    /// ([`TreeSparseLuFactor`]) over `M - h * ∂(qfrc_act + qfrc_passive - qfrc_bias)/∂qvel`,
+    /// capturing full asymmetric Coriolis, centrifugal, and gyroscopic velocity couplings.
+    ImplicitFull,
     /// Full discrete effective metric (`M + h D₊ + h² K₊`) inside constraints plus
     /// decoupled 6×6 free-body gyro and `refsafe` unilateral anti-rebound.
     DiscreteMetric,
@@ -106,10 +119,17 @@ pub enum ArticulatedIntegrator {
 }
 
 impl ArticulatedIntegrator {
-    /// Returns `true` when the integrator solves against an implicit effective metric.
+    /// Returns `true` when the integrator solves against a symmetric implicit effective metric.
     #[must_use]
     pub const fn uses_effective_metric(self) -> bool {
         matches!(self, Self::ImplicitFast | Self::DiscreteMetric)
+    }
+
+    /// Returns `true` when the integrator solves the full unsymmetric velocity-implicit
+    /// tree-sparse LU system `(M - h qDeriv) a = f` (MuJoCo `mjINT_IMPLICIT`).
+    #[must_use]
+    pub const fn uses_unsymmetric_lu(self) -> bool {
+        matches!(self, Self::ImplicitFull)
     }
 
     /// Returns `true` when positive stiffness terms enter `Mtilde` as `h² K₊`.
@@ -122,7 +142,10 @@ impl ArticulatedIntegrator {
     /// dynamics (`inverse_discrete_step`) is defined for this integrator.
     #[must_use]
     pub const fn supports_discrete_inverse(self) -> bool {
-        matches!(self, Self::ImplicitFast | Self::DiscreteMetric)
+        matches!(
+            self,
+            Self::ImplicitFast | Self::ImplicitFull | Self::DiscreteMetric
+        )
     }
 }
 
@@ -4589,6 +4612,78 @@ pub fn step_integrator_into(
                 tolerance: DEFAULT_CONSTRAINT_TOL,
             })
         }
+        ArticulatedIntegrator::ImplicitFull => {
+            if !params.constraints.is_empty() {
+                return Err(DiscreteMetricError::UnsupportedIntegrator {
+                    integrator: params.integrator,
+                });
+            }
+            let h = params.timestep;
+            ws.rk_zero_acc.fill(0.0);
+            let inv = inverse_dynamics_into(
+                model,
+                params.base,
+                qpos,
+                qvel,
+                &ws.rk_zero_acc,
+                params.gravity_world,
+                &ws.rk_zero_wrench,
+                articulated_ws,
+            )?;
+            ws.rk_dv[0].copy_from_slice(inv.generalized_force);
+            differentiate_pos_into(model, params.qpos_ref, qpos, 1.0, &mut ws.rk_disp_passive)?;
+            differentiate_pos_into(model, params.qpos_des, qpos, 1.0, &mut ws.rk_disp_act)?;
+            for i in 0..nv {
+                let qp = -params.passive_stiffness[i] * ws.rk_disp_passive[i]
+                    - params.passive_damping[i] * qvel[i];
+                let qa = -params.act_stiffness[i] * ws.rk_disp_act[i]
+                    - params.act_damping[i] * qvel[i];
+                ws.rhs_eff[i] = params.qfrc_applied[i] + qp + qa - ws.rk_dv[0][i];
+                ws.tmp_vec_b[i] = params.passive_damping[i] + params.act_damping[i];
+            }
+            let mut uws = UnsymImplicitWorkspace::from_pattern(model, ws.pattern());
+            solve_unsymmetric_implicit_acc_into(
+                model,
+                params.base,
+                qpos,
+                qvel,
+                h,
+                &ws.rhs_eff,
+                &ws.tmp_vec_b,
+                false,
+                &[],
+                &[],
+                None,
+                articulated_ws,
+                &mut uws,
+                &mut ws.qacc,
+            )?;
+            for i in 0..nv {
+                qvel_next[i] = qvel[i] + h * ws.qacc[i];
+            }
+            check_slice_finite("qvel_next", qvel_next)?;
+            integrate_pos_into(model, qpos, qvel_next, h, qpos_next)?;
+            let mut kinetic_change_j = 0.0;
+            uws.mass.mul_vec_into(&ws.qacc, &mut ws.tmp_vec_a)?;
+            for i in 0..nv {
+                kinetic_change_j += 0.5 * h * (qvel[i] + qvel_next[i]) * ws.tmp_vec_a[i];
+            }
+            let mut phys_diss = 0.0;
+            for i in 0..nv {
+                let v1 = qvel_next[i];
+                phys_diss += h * (params.passive_damping[i].max(0.0) + params.act_damping[i].max(0.0)) * v1 * v1;
+            }
+            let scale = (kinetic_change_j.abs() + phys_diss.abs()).max(1.0);
+            Ok(Receipt {
+                stored_change_j: kinetic_change_j,
+                dissipated_j: phys_diss,
+                numerical_loss_j: 0.0,
+                entropy_generated_j_per_k: 0.0,
+                energy_tolerance_j: 16.0 * f64::EPSILON * scale,
+                residual: 0.0,
+                tolerance: DEFAULT_CONSTRAINT_TOL,
+            })
+        }
         ArticulatedIntegrator::ExplicitLieMidpoint | ArticulatedIntegrator::Rkmk4 => {
             if !params.constraints.is_empty() {
                 return Err(DiscreteMetricError::UnsupportedIntegrator {
@@ -5729,4 +5824,357 @@ pub fn can_skip_qacc_smooth(query: &QaccSmoothSkipQuery<'_>) -> QaccSmoothSkipRe
         return QaccSmoothSkipReason::PartialSleepInMonolithicSolve;
     }
     QaccSmoothSkipReason::Eligible
+}
+
+/// Reusable zero-allocation scratch for full unsymmetric velocity-implicit
+/// tree-sparse LU acceleration solves `(M - h * qDeriv) a = f`
+/// (MuJoCo `mj_implicitSkip`, `mju_factorLUSparse` / `mju_solveLUSparse`).
+///
+/// Pre-allocates the kinematic-tree unsymmetric CSR matrix [`TreeUnsymMatrix`],
+/// zero-fill-in reverse-order LU factor [`TreeSparseLuFactor`], CoM kinematics
+/// cache [`ComFrameWorkspace`], and analytical RNEA velocity Jacobian scratch
+/// [`SmoothVelWorkspace`] once at construction so repeated warm steps perform
+/// zero heap allocations.
+pub struct UnsymImplicitWorkspace {
+    nv: usize,
+    dof_tree: Vec<usize>,
+    mass: TreeSparseMatrix,
+    unsym_mat: TreeUnsymMatrix,
+    lu_factor: TreeSparseLuFactor,
+    com_ws: ComFrameWorkspace,
+    vel_ws: SmoothVelWorkspace,
+    qderiv: SparseVelocityJacobian,
+    rhs_buf: Vec<f64>,
+}
+
+impl UnsymImplicitWorkspace {
+    /// Allocate reusable unsymmetric tree-sparse LU scratch sized for `model`
+    /// reusing an already-compiled lower sparsity pattern (e.g.
+    /// [`DiscreteMetricWorkspace::pattern`]).
+    #[must_use]
+    pub fn from_pattern(
+        model: &ArticulatedModel,
+        lower_pattern: &Arc<TreeSparsityPattern>,
+    ) -> Self {
+        let unsym_pat = TreeUnsymSparsityPattern::from_lower(lower_pattern);
+        let vel_pat = VelocityJacobianPattern::from_model(model);
+        let nv = model.dof_count();
+        let mut dof_tree = vec![0usize; nv];
+        for (li, link) in model.links().iter().enumerate() {
+            if let (Some(va), Some(tid)) = (model.dof_index(li), model.tree_id(li)) {
+                for c in 0..link.joint().dof_count() {
+                    dof_tree[va + c] = tid;
+                }
+            }
+        }
+        Self {
+            nv,
+            dof_tree,
+            mass: TreeSparseMatrix::new(lower_pattern),
+            unsym_mat: TreeUnsymMatrix::new(&unsym_pat),
+            lu_factor: TreeSparseLuFactor::new(&unsym_pat),
+            com_ws: ComFrameWorkspace::new(model),
+            vel_ws: SmoothVelWorkspace::new(&vel_pat),
+            qderiv: SparseVelocityJacobian::new(&vel_pat),
+            rhs_buf: vec![0.0; nv],
+        }
+    }
+
+    /// Allocate reusable unsymmetric tree-sparse LU scratch sized for `model`
+    /// within an explicit lower-triangle entry budget.
+    ///
+    /// # Errors
+    /// Returns [`ArticulatedError::SparseEntryBudget`] if the lower pattern
+    /// exceeds `max_entries`.
+    pub fn try_new(
+        model: &ArticulatedModel,
+        max_entries: usize,
+    ) -> Result<Self, ArticulatedError> {
+        let lower_pat = model.tree_sparsity(TreeBoundary::Prescribed, max_entries)?;
+        Ok(Self::from_pattern(model, &lower_pat))
+    }
+
+    /// Allocate reusable unsymmetric tree-sparse LU scratch sized for `model`.
+    ///
+    /// # Errors
+    /// Propagates tree-sparsity pattern compilation errors.
+    pub fn new(model: &ArticulatedModel) -> Result<Self, ArticulatedError> {
+        Self::try_new(model, usize::MAX)
+    }
+
+    /// Borrow the assembled unsymmetric system matrix `A = M - h * qDeriv`
+    /// from the most recent call.
+    #[must_use]
+    pub const fn system_matrix(&self) -> &TreeUnsymMatrix {
+        &self.unsym_mat
+    }
+
+    /// Borrow the analytical sparse smooth velocity Jacobian `qDeriv` from the
+    /// most recent call.
+    #[must_use]
+    pub const fn qderiv(&self) -> &SparseVelocityJacobian {
+        &self.qderiv
+    }
+}
+
+/// Assemble the unsymmetric tree-sparse implicit velocity matrix
+/// `A = M + M_extra_armature - h * qDeriv` into `ws.unsym_mat`, where `qDeriv`
+/// includes analytical `-∂qfrc_bias/∂qvel` (full Coriolis/centrifugal/gyroscopic
+/// cross-joint couplings), optional model joint polynomial damping, extra
+/// diagonal damping (`act_damping + fluid_drag`), and intra-tree passive
+/// damping rows (tendons). Sleeping trees receive exact identity rows so their
+/// block never produces singular pivots.
+///
+/// Zero heap allocations on warm calls.
+///
+/// # Errors
+/// Refuses non-positive `timestep`, mismatched dimensions, non-finite inputs,
+/// or out-of-tree coupling entries.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_unsymmetric_implicit_matrix_into(
+    model: &ArticulatedModel,
+    base: BaseState,
+    qpos: &[f64],
+    qvel: &[f64],
+    timestep: f64,
+    extra_dof_damping: &[f64],
+    include_model_joint_damping: bool,
+    passive_rows: &[SparseVelDerivRow<'_>],
+    extra_mass_couplings: &[CrossBranchCoupling<'_>],
+    tree_awake: Option<&[bool]>,
+    art_ws: &mut ArticulatedWorkspace,
+    ws: &mut UnsymImplicitWorkspace,
+) -> Result<(), DiscreteMetricError> {
+    check_positive_dt(timestep)?;
+    let nv = model.dof_count();
+    if ws.nv != nv {
+        return Err(DiscreteMetricError::Articulated(
+            ArticulatedError::WorkspaceModelMismatch,
+        ));
+    }
+    check_len_finite("unsym.qpos", qpos, model.qpos_count())?;
+    check_len_finite("unsym.qvel", qvel, nv)?;
+    if !extra_dof_damping.is_empty() {
+        check_len_finite("unsym.extra_dof_damping", extra_dof_damping, nv)?;
+    }
+    if nv == 0 {
+        return Ok(());
+    }
+
+    // 1. Assemble symmetric tree mass matrix M (including joint armatures).
+    crba_into_masked(model, qpos, tree_awake, art_ws, &mut ws.mass)?;
+
+    // 2. Assemble analytical sparse qDeriv = ∂(qfrc_act + qfrc_passive - qfrc_bias)/∂qvel.
+    com_pos_into(model, base, qpos, &mut ws.com_ws)
+        .map_err(|_| DiscreteMetricError::Articulated(ArticulatedError::WorkspaceModelMismatch))?;
+    com_vel_into(model, base, qvel, &mut ws.com_ws)
+        .map_err(|_| DiscreteMetricError::Articulated(ArticulatedError::WorkspaceModelMismatch))?;
+    let vel_inputs = SmoothVelInputs {
+        base,
+        include_model_joint_damping,
+        extra_dof_damping,
+        extra_dof_damping_poly: &[],
+        passive_rows,
+        actuator_rows: &[],
+        include_bias: true,
+        tree_awake,
+    };
+    smooth_vel_jacobian_from_com_into(
+        model,
+        qvel,
+        &vel_inputs,
+        &ws.com_ws,
+        &mut ws.vel_ws,
+        &mut ws.qderiv,
+    )
+    .map_err(|_| DiscreteMetricError::Articulated(ArticulatedError::WorkspaceModelMismatch))?;
+
+    // 3. Populate unsymmetric A = M - h * qDeriv in O(nnz) without allocating.
+    ws.unsym_mat.set_from_symmetric(&ws.mass)?;
+    let qpat = ws.qderiv.pattern();
+    ws.unsym_mat.add_scaled_csr(
+        -timestep,
+        qpat.row_adr(),
+        qpat.row_nnz(),
+        qpat.col_ind(),
+        ws.qderiv.values(),
+    )?;
+
+    // 4. Fold any explicit tendon/cross-branch armature `a * J^T J` within tree sparsity
+    //    (falling back to diagonal lumping for cross-tree couplings so zero-fill-in LU holds).
+    for coupling in extra_mass_couplings {
+        let a_c = coupling.armature.max(0.0);
+        if a_c == 0.0 {
+            continue;
+        }
+        let same_tree = coupling
+            .dof_indices
+            .first()
+            .filter(|&&d0| d0 < nv)
+            .is_some_and(|&d0| {
+                let t0 = ws.dof_tree[d0];
+                coupling
+                    .dof_indices
+                    .iter()
+                    .all(|&d| d < nv && ws.dof_tree[d] == t0)
+            });
+        if same_tree {
+            for (&r, &jr) in coupling.dof_indices.iter().zip(coupling.jacobian) {
+                if jr == 0.0 {
+                    continue;
+                }
+                for (&c, &jc) in coupling.dof_indices.iter().zip(coupling.jacobian) {
+                    if jc == 0.0 {
+                        continue;
+                    }
+                    if ws.unsym_mat.pattern().find_slot(r, c).is_some() {
+                        ws.unsym_mat.add_entry(r, c, a_c * jr * jc)?;
+                    }
+                }
+            }
+        } else {
+            for (&d, &j) in coupling.dof_indices.iter().zip(coupling.jacobian) {
+                if d < nv && j != 0.0 {
+                    ws.unsym_mat.add_entry(d, d, a_c * j * j)?;
+                }
+            }
+        }
+    }
+
+    // 5. Pin sleeping tree rows to exact identity (unit diagonal, zero off-diagonal)
+    //    so TreeSparseLuFactor never encounters zero pivots on dormant trees.
+    if let Some(awake) = tree_awake {
+        let pat = Arc::clone(ws.unsym_mat.pattern());
+        let row_adr = pat.row_adr();
+        let row_nnz = pat.row_nnz();
+        let diag_pos = pat.diag_pos();
+        let vals = ws.unsym_mat.values_mut();
+        for d in 0..nv {
+            let tid = ws.dof_tree[d];
+            if tid < awake.len() && !awake[tid] {
+                let start = row_adr[d];
+                let end = start + row_nnz[d];
+                for v in &mut vals[start..end] {
+                    *v = 0.0;
+                }
+                vals[diag_pos[d]] = 1.0;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Factor and solve the full unsymmetric velocity-implicit tree-sparse linear
+/// system `(M - h * qDeriv) qacc_out = qfrc_total` (MuJoCo `mjINT_IMPLICIT` /
+/// `mju_factorLUSparse` + `mju_solveLUSparse`) in `O(nnz)` with zero warm heap
+/// allocations.
+///
+/// # Errors
+/// Propagates validation, matrix assembly, or singular-pivot LU errors.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_unsymmetric_implicit_acc_into(
+    model: &ArticulatedModel,
+    base: BaseState,
+    qpos: &[f64],
+    qvel: &[f64],
+    timestep: f64,
+    qfrc_total: &[f64],
+    extra_dof_damping: &[f64],
+    include_model_joint_damping: bool,
+    passive_rows: &[SparseVelDerivRow<'_>],
+    extra_mass_couplings: &[CrossBranchCoupling<'_>],
+    tree_awake: Option<&[bool]>,
+    art_ws: &mut ArticulatedWorkspace,
+    ws: &mut UnsymImplicitWorkspace,
+    qacc_out: &mut [f64],
+) -> Result<(), DiscreteMetricError> {
+    let nv = model.dof_count();
+    check_len_finite("unsym.qfrc_total", qfrc_total, nv)?;
+    if qacc_out.len() != nv {
+        return Err(DiscreteMetricError::LengthMismatch {
+            field: "qacc_out",
+            expected: nv,
+            actual: qacc_out.len(),
+        });
+    }
+    if nv == 0 {
+        return Ok(());
+    }
+
+    assemble_unsymmetric_implicit_matrix_into(
+        model,
+        base,
+        qpos,
+        qvel,
+        timestep,
+        extra_dof_damping,
+        include_model_joint_damping,
+        passive_rows,
+        extra_mass_couplings,
+        tree_awake,
+        art_ws,
+        ws,
+    )?;
+
+    for d in 0..nv {
+        let tid = ws.dof_tree[d];
+        let awake = tree_awake.is_none_or(|flags| tid < flags.len() && flags[tid]);
+        ws.rhs_buf[d] = if awake { qfrc_total[d] } else { 0.0 };
+    }
+    ws.lu_factor.factor_into(&ws.unsym_mat)?;
+    ws.lu_factor.solve_into(&ws.rhs_buf, qacc_out)?;
+    Ok(())
+}
+
+/// Evaluate the exact unsymmetric implicit left-hand side
+/// `out = (M - h * qDeriv) * qacc` (for algebraic `fwdinv` verification under
+/// [`ArticulatedIntegrator::ImplicitFull`]).
+///
+/// # Errors
+/// Propagates assembly or length-mismatch errors.
+#[allow(clippy::too_many_arguments)]
+pub fn unsymmetric_implicit_mul_vec_into(
+    model: &ArticulatedModel,
+    base: BaseState,
+    qpos: &[f64],
+    qvel: &[f64],
+    timestep: f64,
+    qacc: &[f64],
+    extra_dof_damping: &[f64],
+    include_model_joint_damping: bool,
+    passive_rows: &[SparseVelDerivRow<'_>],
+    extra_mass_couplings: &[CrossBranchCoupling<'_>],
+    tree_awake: Option<&[bool]>,
+    art_ws: &mut ArticulatedWorkspace,
+    ws: &mut UnsymImplicitWorkspace,
+    out: &mut [f64],
+) -> Result<(), DiscreteMetricError> {
+    let nv = model.dof_count();
+    check_len_finite("unsym.qacc", qacc, nv)?;
+    if out.len() != nv {
+        return Err(DiscreteMetricError::LengthMismatch {
+            field: "out",
+            expected: nv,
+            actual: out.len(),
+        });
+    }
+    if nv == 0 {
+        return Ok(());
+    }
+    assemble_unsymmetric_implicit_matrix_into(
+        model,
+        base,
+        qpos,
+        qvel,
+        timestep,
+        extra_dof_damping,
+        include_model_joint_damping,
+        passive_rows,
+        extra_mass_couplings,
+        tree_awake,
+        art_ws,
+        ws,
+    )?;
+    ws.unsym_mat.mul_vec_into(qacc, out)?;
+    Ok(())
 }
