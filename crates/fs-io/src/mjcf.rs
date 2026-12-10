@@ -1376,6 +1376,10 @@ pub struct MjcfTendon {
     pub solref_limit: Option<MjcfSolRef>,
     /// Optional limit `solimp`.
     pub solimp_limit: Option<[f64; 5]>,
+    /// Optional friction `solref`.
+    pub solref_friction: Option<MjcfSolRef>,
+    /// Optional friction `solimp`.
+    pub solimp_friction: Option<[f64; 5]>,
     /// Group ID.
     pub group: i32,
     /// Tendon topology.
@@ -5265,6 +5269,14 @@ fn parse_tendon_section(
             .get("solimplimit")
             .map(|s| parse_solimp(&child.name, "solimplimit", s, child.span))
             .transpose()?;
+        let solref_friction = merged
+            .get("solreffriction")
+            .map(|s| parse_solref(&child.name, "solreffriction", s, child.span))
+            .transpose()?;
+        let solimp_friction = merged
+            .get("solimpfriction")
+            .map(|s| parse_solimp(&child.name, "solimpfriction", s, child.span))
+            .transpose()?;
         let group = match merged.get("group") {
             Some(s) => parse_i32_scalar(&child.name, "group", s, child.span)?,
             None => 0,
@@ -5399,6 +5411,8 @@ fn parse_tendon_section(
             margin,
             solref_limit,
             solimp_limit,
+            solref_friction,
+            solimp_friction,
             group,
             kind,
         });

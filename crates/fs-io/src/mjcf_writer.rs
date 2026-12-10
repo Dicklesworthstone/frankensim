@@ -1394,6 +1394,12 @@ fn write_tendons(
         if let Some(si) = t.solimp_limit {
             w.attr_solimp(tag, "solimplimit", si, false)?;
         }
+        if let Some(sr) = t.solref_friction {
+            w.attr_solref(tag, "solreffriction", sr, false)?;
+        }
+        if let Some(si) = t.solimp_friction {
+            w.attr_solimp(tag, "solimpfriction", si, false)?;
+        }
         if let MjcfTendonKind::Spatial { width, .. } = t.kind
             && (!omit || !scalar_close(width, 0.003))
         {

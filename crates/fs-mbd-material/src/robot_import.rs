@@ -515,6 +515,29 @@ pub struct LoweredContactPair {
     pub gap_m: f64,
 }
 
+/// Per-joint constraint impedance parameters lowered from MJCF `solreflimit`/`solimplimit`
+/// and `solreffriction`/`solimpfriction`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LoweredJointConstraintParams {
+    /// Optional unilateral joint-limit compliance (`solreflimit`).
+    pub limit_compliance: Option<ComplianceParam>,
+    /// Optional unilateral joint-limit impedance (`solimplimit`).
+    pub limit_impedance: Option<ContactImpedance>,
+    /// Optional dry joint-friction compliance (`solreffriction`).
+    pub friction_compliance: Option<ComplianceParam>,
+    /// Optional dry joint-friction impedance (`solimpfriction`).
+    pub friction_impedance: Option<ContactImpedance>,
+}
+
+/// Per-equality constraint impedance parameters lowered from MJCF `solref`/`solimp`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoweredEqualityParams {
+    /// Typed constraint compliance converted from sign-dependent `solref`.
+    pub compliance: ComplianceParam,
+    /// Typed constraint impedance (`solimp`).
+    pub impedance: ContactImpedance,
+}
+
 /// Complete lowered robotics model ready for `fs-mbd` stepping and downstream adapters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportedRobotModel {
@@ -528,8 +551,12 @@ pub struct ImportedRobotModel {
     pub joint_link_by_name: BTreeMap<String, usize>,
     /// Joint name per link index (if any).
     pub joint_names_by_link: Vec<Option<String>>,
+    /// Per-link joint limit/friction impedance overrides (aligned 1-to-1 with `model.links()`).
+    pub joint_constraint_params: Vec<LoweredJointConstraintParams>,
     /// Lowered passive bilateral equalities (`Connect`, `Weld`, `Distance`, `JointPoly` incl. URDF `<mimic>`, and `TendonPoly`).
     pub equalities: EqualitySet,
+    /// Per-equality `solref`/`solimp` parameters (aligned 1-to-1 with `equalities.constraints()`).
+    pub equality_params: Vec<LoweredEqualityParams>,
     /// Raw MJCF tendon polynomial equalities retained alongside lowered [`EqualityConstraint::TendonPoly`] rows in `equalities`.
     pub tendon_equalities: Vec<MjcfEquality>,
     /// Explicit contact pair overrides with typed [`ComplianceParam`].
@@ -2420,13 +2447,14 @@ enum PendingJointSpec {
         name: Option<String>,
         model: JointModel,
         reference: f64,
+        constraint_params: LoweredJointConstraintParams,
     },
     Planar {
         name: Option<String>,
         limits: [Option<JointLimits>; 3],
     },
     Composite {
-        joints: Vec<(Option<String>, JointModel, f64)>,
+        joints: Vec<(Option<String>, JointModel, f64, LoweredJointConstraintParams)>,
     },
 }
 
@@ -2575,6 +2603,7 @@ struct EmitState {
     joint_link_by_name: BTreeMap<String, usize>,
     joint_ref_by_name: BTreeMap<String, f64>,
     joint_names_by_link: Vec<Option<String>>,
+    joint_constraint_params: Vec<LoweredJointConstraintParams>,
     geoms: Vec<LoweredGeom>,
     sites: Vec<LoweredSite>,
     cameras: Vec<LoweredCamera>,
@@ -2608,12 +2637,16 @@ fn emit_node_recursive(
                 state.joint_ref_by_name.insert(jn.clone(), 0.0);
             }
             state.joint_names_by_link.push(name);
+            state
+                .joint_constraint_params
+                .push(LoweredJointConstraintParams::default());
             idx
         }
         PendingJointSpec::Single {
             name,
             model,
             reference,
+            constraint_params,
         } => {
             let idx = state.links.len();
             let link = Link::new(
@@ -2630,6 +2663,7 @@ fn emit_node_recursive(
                 state.joint_ref_by_name.insert(jn.clone(), reference);
             }
             state.joint_names_by_link.push(name);
+            state.joint_constraint_params.push(constraint_params);
             idx
         }
         PendingJointSpec::Planar { name, limits } => {
@@ -2666,6 +2700,15 @@ fn emit_node_recursive(
             state.joint_names_by_link.push(Some(jx));
             state.joint_names_by_link.push(Some(jy));
             state.joint_names_by_link.push(Some(jz));
+            state
+                .joint_constraint_params
+                .push(LoweredJointConstraintParams::default());
+            state
+                .joint_constraint_params
+                .push(LoweredJointConstraintParams::default());
+            state
+                .joint_constraint_params
+                .push(LoweredJointConstraintParams::default());
             idx
         }
         PendingJointSpec::Composite { joints } => {
@@ -2673,7 +2716,7 @@ fn emit_node_recursive(
             let mut cur_parent = parent_index;
             let mut cur_pose = node.parent_from_self;
             let mut last_idx = 0usize;
-            for (k, (jname, jmodel, jref)) in joints.into_iter().enumerate() {
+            for (k, (jname, jmodel, jref, jparams)) in joints.into_iter().enumerate() {
                 let is_last = k + 1 == total;
                 let lname = if is_last {
                     node.name.clone()
@@ -2700,6 +2743,7 @@ fn emit_node_recursive(
                     state.joint_ref_by_name.insert(jn.clone(), jref);
                 }
                 state.joint_names_by_link.push(jname);
+                state.joint_constraint_params.push(jparams);
                 cur_parent = Some(idx);
                 cur_pose = Se3::identity();
                 last_idx = idx;
@@ -2903,6 +2947,7 @@ pub fn lower_urdf(
         joint_link_by_name: BTreeMap::new(),
         joint_ref_by_name: BTreeMap::new(),
         joint_names_by_link: Vec::new(),
+        joint_constraint_params: Vec::new(),
         geoms: world_geoms,
         sites: Vec::new(),
         cameras: Vec::new(),
@@ -2955,6 +3000,11 @@ pub fn lower_urdf(
         });
     }
     let active = vec![true; eq_constraints.len()];
+    let default_eq_param = LoweredEqualityParams {
+        compliance: solref_to_compliance("urdf.mimic", MjcfSolRef::default())?,
+        impedance: default_impedance(),
+    };
+    let equality_params = vec![default_eq_param; eq_constraints.len()];
     let equalities =
         EqualitySet::with_active(eq_constraints, active, options.max_equality_rows)?;
 
@@ -2967,7 +3017,9 @@ pub fn lower_urdf(
         welded_frame_map: state.welded_frame_map,
         joint_link_by_name: state.joint_link_by_name,
         joint_names_by_link: state.joint_names_by_link,
+        joint_constraint_params: state.joint_constraint_params,
         equalities,
+        equality_params,
         tendon_equalities: Vec::new(),
         contact_pairs: Vec::new(),
         contact_excludes: Vec::new(),
@@ -3079,6 +3131,7 @@ fn build_urdf_node(
                     name: Some(format!("{link_name}_free_joint")),
                     model: JointModel::FREE,
                     reference: 0.0,
+                    constraint_params: LoweredJointConstraintParams::default(),
                 }
             } else {
                 PendingJointSpec::Fixed { name: None }
@@ -3150,21 +3203,25 @@ fn lower_urdf_joint(
             name: Some(j.name.clone()),
             model: apply_dyn(JointModel::revolute(axis, limits)?)?,
             reference: 0.0,
+            constraint_params: LoweredJointConstraintParams::default(),
         },
         UrdfJointType::Continuous => PendingJointSpec::Single {
             name: Some(j.name.clone()),
             model: apply_dyn(JointModel::revolute(axis, None)?)?,
             reference: 0.0,
+            constraint_params: LoweredJointConstraintParams::default(),
         },
         UrdfJointType::Prismatic => PendingJointSpec::Single {
             name: Some(j.name.clone()),
             model: apply_dyn(JointModel::prismatic(axis, limits)?)?,
             reference: 0.0,
+            constraint_params: LoweredJointConstraintParams::default(),
         },
         UrdfJointType::Floating => PendingJointSpec::Single {
             name: Some(j.name.clone()),
             model: apply_dyn(JointModel::FREE)?,
             reference: 0.0,
+            constraint_params: LoweredJointConstraintParams::default(),
         },
         UrdfJointType::Spherical => {
             let mut jm = JointModel::BALL;
@@ -3176,6 +3233,7 @@ fn lower_urdf_joint(
                 name: Some(j.name.clone()),
                 model: apply_dyn(jm)?,
                 reference: 0.0,
+                constraint_params: LoweredJointConstraintParams::default(),
             }
         }
         UrdfJointType::Planar => PendingJointSpec::Planar {
@@ -3420,6 +3478,18 @@ pub fn lower_mjcf(
         });
     }
 
+    let mut effective_options = options.clone();
+    if doc
+        .option
+        .flags
+        .get("limit")
+        .is_some_and(|f| f.eq_ignore_ascii_case("disable"))
+    {
+        // Under `<flag limit="disable"/>`, joints must not carry HardReject FK range checks
+        // so the runtime solver can freely integrate past declared joint bounds.
+        effective_options.unilateral_joint_limits = true;
+    }
+
     let mut roots = Vec::with_capacity(doc.bodies.len());
     for body in &doc.bodies {
         roots.push(build_mjcf_node(
@@ -3430,7 +3500,7 @@ pub fn lower_mjcf(
             &mesh_asset_map,
             &inline_meshes,
             &actuator_armature_by_joint,
-            options,
+            &effective_options,
             &mut receipt,
         )?);
     }
@@ -3452,6 +3522,7 @@ pub fn lower_mjcf(
         joint_link_by_name: BTreeMap::new(),
         joint_ref_by_name: BTreeMap::new(),
         joint_names_by_link: Vec::new(),
+        joint_constraint_params: Vec::new(),
         geoms: world_geoms,
         sites: world_sites,
         cameras: world_cameras,
@@ -3495,12 +3566,47 @@ pub fn lower_mjcf(
         })
     };
 
+    // Compute reference FK at admissible neutral qpos0 once for MuJoCo-exact
+    // default `<connect>`, `<weld>`, and `<distance>` anchor/relpose initialization.
+    let fk0_poses: Vec<Se3> = if doc.equalities.is_empty() {
+        Vec::new()
+    } else {
+        let mut q0 = model.neutral_qpos();
+        for (li, link) in model.links().iter().enumerate() {
+            if link.joint().is_scalar()
+                && let (Some(qa), Some(lim)) = (model.qpos_adr(li), link.joint().limits())
+            {
+                q0[qa] = q0[qa].clamp(lim.lower(), lim.upper());
+            }
+        }
+        let v0 = vec![0.0_f64; model.dof_count()];
+        let mut art_ws = ArticulatedWorkspace::new(&model);
+        let fk0 = forward_kinematics_into(
+            &model,
+            BaseState::stationary(Se3::identity()),
+            &q0,
+            &v0,
+            &mut art_ws,
+        )?;
+        fk0.world_from_link.to_vec()
+    };
+    let world_pose_0 = |li: Option<usize>| -> Se3 {
+        li.map_or_else(Se3::identity, |idx| fk0_poses[idx])
+    };
+
     let mut eq_constraints = Vec::new();
     let mut eq_active = Vec::new();
+    let mut eq_params = Vec::new();
     let mut tendon_equalities = Vec::new();
+    let mut tendon_eq_params = Vec::new();
     let mut tendon_eq_positions = Vec::new();
 
     for eq in &doc.equalities {
+        let eq_ctx = eq.name.as_deref().unwrap_or("equality");
+        let lowered_eq_param = LoweredEqualityParams {
+            compliance: solref_to_compliance(eq_ctx, eq.solref)?,
+            impedance: solimp_to_impedance(eq.solimp),
+        };
         match &eq.kind {
             MjcfEqualityKind::Connect {
                 body1,
@@ -3509,38 +3615,47 @@ pub fn lower_mjcf(
                 site2,
                 anchor,
             } => {
-                let (la_opt, aa) = if let Some(s1) = site1 {
-                    let &(li, p) = site_map.get(s1.as_str()).ok_or_else(|| {
+                let (link_a, aa, link_b, anchor_b) = if let Some(s1) = site1 {
+                    let &(la_opt, pa) = site_map.get(s1.as_str()).ok_or_else(|| {
                         ImportError::UnknownReference {
                             context: "site",
                             name: s1.clone(),
                         }
                     })?;
-                    (li, p.translation())
+                    let link_a = la_opt.ok_or_else(|| ImportError::UnknownReference {
+                        context: "non-world body1",
+                        name: "world".to_string(),
+                    })?;
+                    let (link_b, anchor_b) = if let Some(s2) = site2 {
+                        let &(li, p) = site_map.get(s2.as_str()).ok_or_else(|| {
+                            ImportError::UnknownReference {
+                                context: "site",
+                                name: s2.clone(),
+                            }
+                        })?;
+                        (li, p.translation())
+                    } else {
+                        let p_w = world_pose_0(Some(link_a)).transform_point(pa.translation())?;
+                        (None, p_w)
+                    };
+                    (link_a, pa.translation(), link_b, anchor_b)
                 } else {
                     let b1 = body1.as_deref().unwrap_or("world");
-                    let (li, frame) = resolve_body(b1)?;
-                    let a_raw = anchor.unwrap_or([0.0, 0.0, 0.0]);
-                    let a_vec = frame.transform_point(Vec3::new(a_raw[0], a_raw[1], a_raw[2]))?;
-                    (li, a_vec)
-                };
-                let link_a = la_opt.ok_or_else(|| ImportError::UnknownReference {
-                    context: "non-world body1",
-                    name: "world".to_string(),
-                })?;
-                let (link_b, anchor_b) = if let Some(s2) = site2 {
-                    let &(li, p) = site_map.get(s2.as_str()).ok_or_else(|| {
-                        ImportError::UnknownReference {
-                            context: "site",
-                            name: s2.clone(),
-                        }
+                    let (la_opt, frame_a) = resolve_body(b1)?;
+                    let link_a = la_opt.ok_or_else(|| ImportError::UnknownReference {
+                        context: "non-world body1",
+                        name: "world".to_string(),
                     })?;
-                    (li, p.translation())
-                } else if let Some(b2) = body2 {
-                    let (li, frame) = resolve_body(b2)?;
-                    (li, frame.translation())
-                } else {
-                    (None, aa)
+                    let a_raw = anchor.unwrap_or([0.0, 0.0, 0.0]);
+                    let aa = frame_a.transform_point(Vec3::new(a_raw[0], a_raw[1], a_raw[2]))?;
+                    let link_b = if let Some(b2) = body2 {
+                        resolve_body(b2)?.0
+                    } else {
+                        None
+                    };
+                    let p_w = world_pose_0(Some(link_a)).transform_point(aa)?;
+                    let ab = world_pose_0(link_b).inverse()?.transform_point(p_w)?;
+                    (link_a, aa, link_b, ab)
                 };
                 eq_constraints.push(EqualityConstraint::Connect {
                     link_a,
@@ -3549,6 +3664,7 @@ pub fn lower_mjcf(
                     anchor_b,
                 });
                 eq_active.push(eq.active);
+                eq_params.push(lowered_eq_param);
             }
             MjcfEqualityKind::Weld {
                 body1,
@@ -3559,59 +3675,81 @@ pub fn lower_mjcf(
                 relpose,
                 torquescale,
             } => {
-                let (la_opt, pa) = if let Some(s1) = site1 {
-                    *site_map.get(s1.as_str()).ok_or_else(|| {
+                let (link_a, anchor_a, link_b, anchor_b, rel_rot) = if let Some(s1) = site1 {
+                    let &(la_opt, pa) = site_map.get(s1.as_str()).ok_or_else(|| {
                         ImportError::UnknownReference {
                             context: "site",
                             name: s1.clone(),
                         }
-                    })?
+                    })?;
+                    let link_a = la_opt.ok_or_else(|| ImportError::UnknownReference {
+                        context: "non-world body1",
+                        name: "world".to_string(),
+                    })?;
+                    let (link_b, pb) = if let Some(s2) = site2 {
+                        *site_map.get(s2.as_str()).ok_or_else(|| {
+                            ImportError::UnknownReference {
+                                context: "site",
+                                name: s2.clone(),
+                            }
+                        })?
+                    } else {
+                        let pw = world_pose_0(Some(link_a)).compose(pa)?;
+                        (None, pw)
+                    };
+                    let rr = pa.rotation().compose(pb.rotation().inverse())?;
+                    (link_a, pa.translation(), link_b, pb.translation(), rr)
                 } else {
                     let b1 = body1.as_deref().unwrap_or("world");
-                    let (li, frame) = resolve_body(b1)?;
-                    let a_raw = anchor.unwrap_or([0.0, 0.0, 0.0]);
-                    let local = Se3::from_parts(
-                        So3::identity(),
-                        Vec3::new(a_raw[0], a_raw[1], a_raw[2]),
-                    )?;
-                    (li, frame.compose(local)?)
-                };
-                let link_a = la_opt.ok_or_else(|| ImportError::UnknownReference {
-                    context: "non-world body1",
-                    name: "world".to_string(),
-                })?;
-                let (link_b, anchor_b) = if let Some(s2) = site2 {
-                    let &(li, p) = site_map.get(s2.as_str()).ok_or_else(|| {
-                        ImportError::UnknownReference {
-                            context: "site",
-                            name: s2.clone(),
-                        }
+                    let (la_opt, frame_a) = resolve_body(b1)?;
+                    let link_a = la_opt.ok_or_else(|| ImportError::UnknownReference {
+                        context: "non-world body1",
+                        name: "world".to_string(),
                     })?;
-                    (li, p.translation())
-                } else if let Some(b2) = body2 {
-                    let (li, frame) = resolve_body(b2)?;
-                    (li, frame.translation())
-                } else {
-                    (None, pa.translation())
-                };
-                let rel_rot = match relpose {
-                    Some(rp) => So3::try_from_quat(Quat {
-                        w: rp[3],
-                        x: rp[4],
-                        y: rp[5],
-                        z: rp[6],
-                    })?,
-                    None => So3::identity(),
+                    let (link_b, frame_b) = if let Some(b2) = body2 {
+                        resolve_body(b2)?
+                    } else {
+                        (None, Se3::identity())
+                    };
+                    let a_raw = anchor.unwrap_or([0.0, 0.0, 0.0]);
+                    let anchor_b =
+                        frame_b.transform_point(Vec3::new(a_raw[0], a_raw[1], a_raw[2]))?;
+                    let explicit_rel = relpose.filter(|rp| {
+                        rp[3] != 0.0 || rp[4] != 0.0 || rp[5] != 0.0 || rp[6] != 0.0
+                    });
+                    if let Some(rp) = explicit_rel {
+                        let anchor_a =
+                            frame_a.transform_point(Vec3::new(rp[0], rp[1], rp[2]))?;
+                        let q_rel = So3::try_from_quat(Quat {
+                            w: rp[3],
+                            x: rp[4],
+                            y: rp[5],
+                            z: rp[6],
+                        })?;
+                        let rr = frame_a
+                            .rotation()
+                            .compose(q_rel)?
+                            .compose(frame_b.rotation().inverse())?;
+                        (link_a, anchor_a, link_b, anchor_b, rr)
+                    } else {
+                        let ta0 = world_pose_0(Some(link_a));
+                        let tb0 = world_pose_0(link_b);
+                        let p_w = tb0.transform_point(anchor_b)?;
+                        let anchor_a = ta0.inverse()?.transform_point(p_w)?;
+                        let rr = ta0.rotation().inverse().compose(tb0.rotation())?;
+                        (link_a, anchor_a, link_b, anchor_b, rr)
+                    }
                 };
                 eq_constraints.push(EqualityConstraint::Weld {
                     link_a,
-                    anchor_a: pa.translation(),
+                    anchor_a,
                     link_b,
                     anchor_b,
                     relpose: rel_rot,
                     torquescale: *torquescale,
                 });
                 eq_active.push(eq.active);
+                eq_params.push(lowered_eq_param);
             }
             MjcfEqualityKind::Distance {
                 geom1,
@@ -3642,14 +3780,24 @@ pub fn lower_mjcf(
                     }
                     None => (None, Vec3::new(0.0, 0.0, 0.0)),
                 };
+                let length = match distance {
+                    Some(d) => *d,
+                    None => {
+                        let p1 = world_pose_0(Some(link_a)).transform_point(pa.translation())?;
+                        let p2 = world_pose_0(link_b).transform_point(anchor_b)?;
+                        let d = p1 - p2;
+                        fs_math::det::sqrt(d.dot(d))
+                    }
+                };
                 eq_constraints.push(EqualityConstraint::Distance {
                     link_a,
                     anchor_a: pa.translation(),
                     link_b,
                     anchor_b,
-                    length: distance.unwrap_or(0.0),
+                    length,
                 });
                 eq_active.push(eq.active);
+                eq_params.push(lowered_eq_param);
             }
             MjcfEqualityKind::Joint {
                 joint1,
@@ -3684,22 +3832,26 @@ pub fn lower_mjcf(
                     ref1,
                 });
                 eq_active.push(eq.active);
+                eq_params.push(lowered_eq_param);
             }
             MjcfEqualityKind::Tendon { .. } => {
                 tendon_eq_positions.push(eq_constraints.len() + tendon_eq_positions.len());
                 tendon_equalities.push(eq.clone());
+                tendon_eq_params.push(lowered_eq_param);
             }
         }
     }
-    let (equalities, pending_other) = if tendon_equalities.is_empty() {
+    let (equalities, equality_params, pending_other) = if tendon_equalities.is_empty() {
         (
             EqualitySet::with_active(eq_constraints, eq_active, options.max_equality_rows)?,
+            eq_params,
             None,
         )
     } else {
         (
             EqualitySet::with_max_rows(Vec::new(), options.max_equality_rows),
-            Some((eq_constraints, eq_active)),
+            Vec::new(),
+            Some((eq_constraints, eq_active, eq_params)),
         )
     };
 
@@ -3753,7 +3905,9 @@ pub fn lower_mjcf(
         welded_frame_map: state.welded_frame_map,
         joint_link_by_name: state.joint_link_by_name,
         joint_names_by_link: state.joint_names_by_link,
+        joint_constraint_params: state.joint_constraint_params,
         equalities,
+        equality_params,
         tendon_equalities,
         contact_pairs,
         contact_excludes,
@@ -3768,31 +3922,35 @@ pub fn lower_mjcf(
         carrier_mass_kg: state.carrier_mass_kg,
         receipt,
     };
-    if let Some((other_c, other_a)) = pending_other {
+    if let Some((other_c, other_a, other_p)) = pending_other {
         let lowered_tendon_eqs = imported.lower_tendon_equalities()?;
         let total = other_c.len() + lowered_tendon_eqs.len();
         let mut merged_c = Vec::with_capacity(total);
         let mut merged_a = Vec::with_capacity(total);
-        let mut other_iter = other_c.into_iter().zip(other_a);
-        let mut tend_iter = lowered_tendon_eqs.into_iter();
+        let mut merged_p = Vec::with_capacity(total);
+        let mut other_iter = other_c.into_iter().zip(other_a).zip(other_p);
+        let mut tend_iter = lowered_tendon_eqs.into_iter().zip(tendon_eq_params);
         let mut tend_pos_idx = 0usize;
         for out_idx in 0..total {
             if tend_pos_idx < tendon_eq_positions.len()
                 && tendon_eq_positions[tend_pos_idx] == out_idx
             {
-                let (c, a) = tend_iter.next().expect("lowered tendon equality count");
+                let ((c, a), p) = tend_iter.next().expect("lowered tendon equality count");
                 merged_c.push(c);
                 merged_a.push(a);
+                merged_p.push(p);
                 tend_pos_idx += 1;
             } else {
-                let (c, a) = other_iter.next().expect("non-tendon equality count");
+                let ((c, a), p) = other_iter.next().expect("non-tendon equality count");
                 merged_c.push(c);
                 merged_a.push(a);
+                merged_p.push(p);
             }
         }
         let merged = EqualitySet::with_active(merged_c, merged_a, options.max_equality_rows)?;
         merged.validate(&imported.model)?;
         imported.equalities = merged;
+        imported.equality_params = merged_p;
     }
     Ok(imported)
 }
@@ -3914,10 +4072,12 @@ fn build_mjcf_node(
         [j] => {
             anchor_shift = Vec3::new(j.pos[0], j.pos[1], j.pos[2]);
             let jm = lower_mjcf_joint(j, actuator_armature_by_joint, options)?;
+            let constraint_params = lower_mjcf_joint_constraint_params(j)?;
             PendingJointSpec::Single {
                 name: j.name.clone(),
                 model: jm,
                 reference: j.reference,
+                constraint_params,
             }
         }
         many => {
@@ -3925,7 +4085,8 @@ fn build_mjcf_node(
             let mut list = Vec::with_capacity(many.len());
             for j in many {
                 let jm = lower_mjcf_joint(j, actuator_armature_by_joint, options)?;
-                list.push((j.name.clone(), jm, j.reference));
+                let constraint_params = lower_mjcf_joint_constraint_params(j)?;
+                list.push((j.name.clone(), jm, j.reference, constraint_params));
             }
             PendingJointSpec::Composite { joints: list }
         }
@@ -3986,6 +4147,28 @@ fn build_mjcf_node(
         cameras,
         children,
         welded_descendants: Vec::new(),
+    })
+}
+
+fn lower_mjcf_joint_constraint_params(
+    j: &MjcfJoint,
+) -> Result<LoweredJointConstraintParams, ImportError> {
+    let ctx = j.name.as_deref().unwrap_or("joint");
+    let limit_compliance = j
+        .solref_limit
+        .map(|sr| solref_to_compliance(ctx, sr))
+        .transpose()?;
+    let limit_impedance = j.solimp_limit.map(solimp_to_impedance);
+    let friction_compliance = j
+        .solref_friction
+        .map(|sr| solref_to_compliance(ctx, sr))
+        .transpose()?;
+    let friction_impedance = j.solimp_friction.map(solimp_to_impedance);
+    Ok(LoweredJointConstraintParams {
+        limit_compliance,
+        limit_impedance,
+        friction_compliance,
+        friction_impedance,
     })
 }
 

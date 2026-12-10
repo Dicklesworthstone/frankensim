@@ -662,6 +662,45 @@ pub enum ImpedanceDiagMode {
     InvWeight0Approx,
 }
 
+/// Optional per-constraint MuJoCo impedance overrides (`solref` + `solimp`) for
+/// joint limits, joint dry frictionloss, tendon limits, tendon frictionloss, or
+/// equality constraints. Any `None` field inherits [`RoboticsWorldConfig`]'s default.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ConstraintImpedance {
+    /// Optional `solref` override (timeconst/dampratio or direct stiffness/damping).
+    pub solref: Option<SolverRef>,
+    /// Optional 5-parameter `solimp` override.
+    pub solimp: Option<SolverImp>,
+}
+
+impl ConstraintImpedance {
+    /// Validate that any specified `solref`/`solimp` overrides are finite and admissible.
+    pub fn validate(&self) -> Result<(), RoboticsWorldError> {
+        if let Some(sr) = self.solref
+            && sr.validate().is_err()
+        {
+            return Err(RoboticsWorldError::Invalid(
+                "invalid per-constraint solref override",
+            ));
+        }
+        if let Some(si) = self.solimp
+            && si.validate().is_err()
+        {
+            return Err(RoboticsWorldError::Invalid(
+                "invalid per-constraint solimp override",
+            ));
+        }
+        Ok(())
+    }
+
+    fn resolve(self, default_solref: SolverRef, default_solimp: SolverImp) -> (SolverRef, SolverImp) {
+        (
+            self.solref.unwrap_or(default_solref),
+            self.solimp.unwrap_or(default_solimp),
+        )
+    }
+}
+
 /// Physical impedance, speculative margin, budget, and sleep settings for [`RoboticsWorld`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoboticsWorldConfig {
@@ -740,6 +779,24 @@ pub struct RoboticsWorldConfig {
     /// Enable MuJoCo equivalent inertia-box fluid fallback on awake links that have no
     /// registered [`EllipsoidFluidGeom`]s when `fluid_medium.is_active()` (default `true`).
     pub enable_fluid_inertia_box_fallback: bool,
+    /// Enable unilateral joint and tendon limit constraints (default `true`; maps to
+    /// MuJoCo `<flag limit="enable|disable"/>`).
+    pub enable_limits: bool,
+    /// Enable registered [`EqualitySet`] bilateral constraints (default `true`; maps to
+    /// MuJoCo `<flag equality="enable|disable"/>`).
+    pub enable_equalities: bool,
+    /// Enable passive joint/tendon spring forces and plastic return mapping (default `true`;
+    /// maps to MuJoCo `<flag spring="enable|disable"/>` and `<flag passive="disable"/>`).
+    pub enable_passive_springs: bool,
+    /// Enable passive joint/tendon viscous damping forces (default `true`; maps to MuJoCo
+    /// `<flag damper="enable|disable"/>` and `<flag passive="disable"/>`).
+    pub enable_passive_dampers: bool,
+    /// Enable passive fluid interaction and passive-routed gravity compensation (default
+    /// `true`; maps to MuJoCo `<flag passive="enable|disable"/>`).
+    pub enable_passive_fluid: bool,
+    /// Enable actuator forces, implicit actuator stiffness/damping, and actuator-routed
+    /// gravity compensation (default `true`; maps to MuJoCo `<flag actuation="enable|disable"/>`).
+    pub enable_actuation: bool,
 }
 
 impl Default for RoboticsWorldConfig {
@@ -777,6 +834,12 @@ impl Default for RoboticsWorldConfig {
             enable_primal_warmstart: true,
             fluid_medium: FluidMedium::vacuum(),
             enable_fluid_inertia_box_fallback: true,
+            enable_limits: true,
+            enable_equalities: true,
+            enable_passive_springs: true,
+            enable_passive_dampers: true,
+            enable_passive_fluid: true,
+            enable_actuation: true,
         }
     }
 }
@@ -916,6 +979,56 @@ pub struct PreparedSubstep {
     /// Command cloned for preview/finish purity.
     pub command: WorldCommand,
     detected_meta: Vec<DetectedContactMeta>,
+}
+
+/// Forward-evaluation skip stage for [`RoboticsWorld::preview_skip`]
+/// (matching MuJoCo `mjSTAGE_NONE` / `mjSTAGE_POS` / `mjSTAGE_VEL`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipStage {
+    /// Recompute everything from scratch (FK, SAP broadphase, narrowphase, dynamics).
+    None,
+    /// Reuse the cached [`PreparedSubstep`] kinematics and contacts (position unchanged),
+    /// re-solving dynamics and constraints for a new control command.
+    Position,
+    /// Reuse the cached [`PreparedSubstep`] kinematics and contacts (position and velocity
+    /// unchanged), re-solving dynamics and constraints for a new control command.
+    Velocity,
+}
+
+/// Scoped closed-loop control and custom passive-force callbacks invoked between
+/// [`RoboticsWorld::step1`] (command-free kinematics + collision detection) and
+/// [`RoboticsWorld::step2`] (dynamics + constraint solve + integration),
+/// matching MuJoCo `mjcb_control` / `mjcb_passive` without global static state.
+pub trait StepHooks {
+    /// Populate or modify the generalized [`WorldCommand`] using the live
+    /// post-`step1` world state and kinematics/contacts in `prepared`.
+    ///
+    /// # Errors
+    /// Propagates any caller-raised [`RoboticsWorldError`] and aborts the step atomically.
+    fn on_control(
+        &mut self,
+        _world: &RoboticsWorld,
+        _prepared: &PreparedSubstep,
+        _command: &mut WorldCommand,
+    ) -> Result<(), RoboticsWorldError> {
+        Ok(())
+    }
+
+    /// Add custom passive generalized forces (`qfrc_passive_extra`, length `nv`,
+    /// summed into `command.qfrc_applied`) and/or extra external contacts before
+    /// `step2` solves constrained dynamics.
+    ///
+    /// # Errors
+    /// Propagates any caller-raised [`RoboticsWorldError`] and aborts the step atomically.
+    fn on_passive(
+        &mut self,
+        _world: &RoboticsWorld,
+        _prepared: &PreparedSubstep,
+        _qfrc_passive_extra: &mut [f64],
+        _extra_contacts: &mut Vec<ExternalContact>,
+    ) -> Result<(), RoboticsWorldError> {
+        Ok(())
+    }
 }
 
 /// Output summary of one completed [`RoboticsWorld`] substep.
@@ -1271,8 +1384,14 @@ pub struct RoboticsWorld {
     next_grasp_id: u64,
     equalities: EqualitySet,
     equality_compliances: Vec<Option<f64>>,
+    equality_impedances: Vec<ConstraintImpedance>,
     eq_eval: EqualityEvaluation,
+    joint_limit_impedances: Vec<ConstraintImpedance>,
+    joint_friction_impedances: Vec<ConstraintImpedance>,
     tendons: Vec<CompiledTendon>,
+    tendon_limit_impedances: Vec<ConstraintImpedance>,
+    tendon_friction_impedances: Vec<ConstraintImpedance>,
+    tendon_limit_margins: Vec<f64>,
     tendon_plastic: Vec<f64>,
     tendon_ws: Vec<TendonWorkspace>,
     last_tendon_lengths: Vec<f64>,
@@ -1456,8 +1575,14 @@ impl RoboticsWorld {
             next_grasp_id: 1,
             equalities: EqualitySet::new(Vec::new()),
             equality_compliances: Vec::new(),
+            equality_impedances: Vec::new(),
             eq_eval: EqualityEvaluation::default(),
+            joint_limit_impedances: vec![ConstraintImpedance::default(); nlink],
+            joint_friction_impedances: vec![ConstraintImpedance::default(); nlink],
             tendons: Vec::new(),
+            tendon_limit_impedances: Vec::new(),
+            tendon_friction_impedances: Vec::new(),
+            tendon_limit_margins: Vec::new(),
             tendon_plastic: Vec::new(),
             tendon_ws: Vec::new(),
             last_tendon_lengths: Vec::new(),
@@ -1570,11 +1695,102 @@ impl RoboticsWorld {
     }
 
     fn fluid_has_active_wind(&self) -> bool {
+        if !self.config.enable_passive_fluid {
+            return false;
+        }
         let m = &self.config.fluid_medium;
         m.is_active()
             && (m.wind_world_m_s.x != 0.0
                 || m.wind_world_m_s.y != 0.0
                 || m.wind_world_m_s.z != 0.0)
+    }
+
+    /// Set per-joint unilateral limit `solref`/`solimp` overrides for link `link`.
+    pub fn set_joint_limit_impedance(
+        &mut self,
+        link: usize,
+        impedance: ConstraintImpedance,
+    ) -> Result<(), RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "joint limit impedance link index out of range",
+            ));
+        }
+        impedance.validate()?;
+        self.joint_limit_impedances[link] = impedance;
+        Ok(())
+    }
+
+    /// Set per-joint dry `frictionloss` `solref`/`solimp` overrides for link `link`.
+    pub fn set_joint_friction_impedance(
+        &mut self,
+        link: usize,
+        impedance: ConstraintImpedance,
+    ) -> Result<(), RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "joint friction impedance link index out of range",
+            ));
+        }
+        impedance.validate()?;
+        self.joint_friction_impedances[link] = impedance;
+        Ok(())
+    }
+
+    /// Set per-tendon unilateral limit `solref`/`solimp` overrides and optional activation
+    /// margin (`>= 0`, finite) for registered tendon `index`.
+    pub fn set_tendon_limit_params(
+        &mut self,
+        index: usize,
+        impedance: ConstraintImpedance,
+        margin: f64,
+    ) -> Result<(), RoboticsWorldError> {
+        if index >= self.tendons.len() {
+            return Err(RoboticsWorldError::Invalid(
+                "tendon limit params index out of range",
+            ));
+        }
+        impedance.validate()?;
+        if !(margin.is_finite() && margin >= 0.0) {
+            return Err(RoboticsWorldError::Invalid(
+                "tendon limit margin must be finite and >= 0",
+            ));
+        }
+        self.tendon_limit_impedances[index] = impedance;
+        self.tendon_limit_margins[index] = margin;
+        Ok(())
+    }
+
+    /// Set per-tendon dry `frictionloss` `solref`/`solimp` overrides for registered tendon `index`.
+    pub fn set_tendon_friction_impedance(
+        &mut self,
+        index: usize,
+        impedance: ConstraintImpedance,
+    ) -> Result<(), RoboticsWorldError> {
+        if index >= self.tendons.len() {
+            return Err(RoboticsWorldError::Invalid(
+                "tendon friction impedance index out of range",
+            ));
+        }
+        impedance.validate()?;
+        self.tendon_friction_impedances[index] = impedance;
+        Ok(())
+    }
+
+    /// Set per-equality `solref`/`solimp` overrides for registered equality constraint `index`.
+    pub fn set_equality_impedance(
+        &mut self,
+        index: usize,
+        impedance: ConstraintImpedance,
+    ) -> Result<(), RoboticsWorldError> {
+        if index >= self.equality_impedances.len() {
+            return Err(RoboticsWorldError::Invalid(
+                "equality impedance index out of range",
+            ));
+        }
+        impedance.validate()?;
+        self.equality_impedances[index] = impedance;
+        Ok(())
     }
 
     /// Borrow the underlying articulated forest model.
@@ -2781,6 +2997,7 @@ impl RoboticsWorld {
             .map_err(RoboticsWorldError::Articulated)?;
         self.equalities = candidate;
         self.equality_compliances.push(explicit_compliance);
+        self.equality_impedances.push(ConstraintImpedance::default());
         self.last_eq_multipliers = vec![0.0; self.equalities.active_row_count()];
         for tid in equality_trees(&self.model, &constraint) {
             self.mark_tree_awake(tid);
@@ -2847,6 +3064,11 @@ impl RoboticsWorld {
         .map_err(RoboticsWorldError::Tendon)?;
         let idx = self.tendons.len();
         self.tendons.push(compiled);
+        self.tendon_limit_impedances
+            .push(ConstraintImpedance::default());
+        self.tendon_friction_impedances
+            .push(ConstraintImpedance::default());
+        self.tendon_limit_margins.push(0.0);
         self.tendon_plastic.push(0.0);
         self.tendon_ws.push(ws);
         self.last_tendon_lengths.push(ev.length);
@@ -3457,9 +3679,10 @@ impl RoboticsWorld {
             parity_contacts: _,
         } = solved;
         // Advance elastic-plastic joint spring return map atomically before mutating world state.
-        let joint_plastic_update = if self.joint_plastic.is_empty() {
-            None
-        } else {
+        let joint_plastic_update =
+            if !self.config.enable_passive_springs || self.joint_plastic.is_empty() {
+                None
+            } else {
             let mut next_jp = self.joint_plastic.clone();
             let jp_rec = match apply_joint_plastic_return_map(
                 &self.model,
@@ -3621,6 +3844,19 @@ impl RoboticsWorld {
         Ok(rep)
     }
 
+    /// Borrow the currently prepared substep (from [`Self::prepare_substep`] or
+    /// [`Self::step1`]), if one is active.
+    #[must_use]
+    pub fn prepared_substep(&self) -> Option<&PreparedSubstep> {
+        self.prepared.as_ref()
+    }
+
+    /// Discard any cached [`PreparedSubstep`] without mutating live dynamic state.
+    pub fn clear_prepared_substep(&mut self) {
+        self.prepared = None;
+        self.prepared_contacts_stale = false;
+    }
+
     /// Convenience monolithic substep (`prepare_substep` followed by `finish_substep(&[])`).
     pub fn step(
         &mut self,
@@ -3629,6 +3865,188 @@ impl RoboticsWorld {
     ) -> Result<WorldStepReport, RoboticsWorldError> {
         self.prepare_substep(dt_s, command)?;
         self.finish_substep(&[])
+    }
+
+    /// Command-free Phase 1 of a MuJoCo-style split step (`mj_step1`): compute FK,
+    /// run SAP broadphase + unified narrowphase + speculative CCD, and cache the
+    /// [`PreparedSubstep`] so a closed-loop controller can inspect live kinematics,
+    /// detected contacts, and position/velocity sensors BEFORE computing its
+    /// [`WorldCommand`] for [`Self::step2`].
+    ///
+    /// Does not mutate `qpos`, `qvel`, or `time_s`.
+    pub fn step1(&mut self, dt_s: f64) -> Result<&PreparedSubstep, RoboticsWorldError> {
+        let zero_cmd = WorldCommand::zero(self.model.dof_count());
+        self.prepare_substep(dt_s, &zero_cmd)
+    }
+
+    /// Phase 2 of a MuJoCo-style split step (`mj_step2`): apply `command` and
+    /// optional `extra_contacts` onto the cached [`Self::step1`] snapshot, wake
+    /// any sleeping tree newly energized by `command` (re-running contact
+    /// detection only when a sleeping tree actually wakes), solve constrained
+    /// dynamics, and commit the integrated state.
+    ///
+    /// Atomic on error: invalid `command` dimensions or solver refusals leave
+    /// live world state and the active `step1` snapshot intact.
+    pub fn step2(
+        &mut self,
+        command: &WorldCommand,
+        extra_contacts: &[ExternalContact],
+    ) -> Result<WorldStepReport, RoboticsWorldError> {
+        let nv = self.model.dof_count();
+        if command.qfrc_applied.len() != nv
+            || command.act_stiffness.len() != nv
+            || command.act_displacement.len() != nv
+            || command.act_damping.len() != nv
+            || command.qfrc_act_other.len() != nv
+        {
+            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
+        }
+        let Some(ref mut prep) = self.prepared else {
+            return Err(RoboticsWorldError::NoPreparedSubstep);
+        };
+        let prev_cmd = prep.command.clone();
+        let prev_awake = prep.tree_awake.clone();
+        let prev_stale = self.prepared_contacts_stale;
+
+        prep.command = command.clone();
+        let mut woke_any = false;
+        for (tid, awake) in prep.tree_awake.iter_mut().enumerate() {
+            if !*awake && tree_has_active_command(&self.model, tid, command) {
+                *awake = true;
+                woke_any = true;
+            }
+        }
+        if woke_any {
+            self.prepared_contacts_stale = true;
+        }
+
+        match self.finish_substep(extra_contacts) {
+            Ok(report) => Ok(report),
+            Err(err) => {
+                if let Some(ref mut restored) = self.prepared {
+                    restored.command = prev_cmd;
+                    restored.tree_awake = prev_awake;
+                }
+                self.prepared_contacts_stale = prev_stale;
+                Err(err)
+            }
+        }
+    }
+
+    /// Execute one closed-loop substep via scoped [`StepHooks`] (`step1` ->
+    /// `hooks.on_control` -> `hooks.on_passive` -> `step2`).
+    ///
+    /// Atomic on error: if any hook or solver phase refuses, live state is
+    /// untouched.
+    pub fn step_with_hooks<H: StepHooks>(
+        &mut self,
+        dt_s: f64,
+        base_command: &WorldCommand,
+        hooks: &mut H,
+    ) -> Result<WorldStepReport, RoboticsWorldError> {
+        let nv = self.model.dof_count();
+        if base_command.qfrc_applied.len() != nv
+            || base_command.act_stiffness.len() != nv
+            || base_command.act_displacement.len() != nv
+            || base_command.act_damping.len() != nv
+            || base_command.qfrc_act_other.len() != nv
+        {
+            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
+        }
+        let _ = self.step1(dt_s)?;
+        let mut cmd = base_command.clone();
+        let mut extra_qfrc = vec![0.0_f64; nv];
+        let mut extra_contacts: Vec<ExternalContact> = Vec::new();
+        {
+            let prep = self.prepared.as_ref().expect("step1 just populated prepared");
+            if let Err(err) = hooks.on_control(self, prep, &mut cmd) {
+                self.prepared = None;
+                return Err(err);
+            }
+            if let Err(err) =
+                hooks.on_passive(self, prep, &mut extra_qfrc, &mut extra_contacts)
+            {
+                self.prepared = None;
+                return Err(err);
+            }
+        }
+        if !extra_qfrc.iter().all(|v| v.is_finite()) {
+            self.prepared = None;
+            return Err(RoboticsWorldError::Invalid(
+                "StepHooks::on_passive produced non-finite force",
+            ));
+        }
+        if cmd.qfrc_applied.len() != nv {
+            self.prepared = None;
+            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
+        }
+        for d in 0..nv {
+            cmd.qfrc_applied[d] += extra_qfrc[d];
+        }
+        match self.step2(&cmd, &extra_contacts) {
+            Ok(report) => Ok(report),
+            Err(err) => {
+                self.prepared = None;
+                Err(err)
+            }
+        }
+    }
+
+    /// Stage-skipping non-mutating forward dynamics preview (`mj_forwardSkip`
+    /// equivalent): when `skip` is [`SkipStage::Position`] or [`SkipStage::Velocity`],
+    /// reuses the cached [`Self::step1`] / [`Self::prepare_substep`] kinematics
+    /// and collision manifold while swapping in `command` (zero redundant FK/SAP/narrowphase
+    /// across control sweeps or MPC action perturbations).
+    pub fn preview_skip(
+        &mut self,
+        dt_s: f64,
+        skip: SkipStage,
+        command: &WorldCommand,
+        extra_contacts: &[ExternalContact],
+    ) -> Result<(Vec<f64>, Vec<f64>, WorldStepReport), RoboticsWorldError> {
+        let nv = self.model.dof_count();
+        if command.qfrc_applied.len() != nv
+            || command.act_stiffness.len() != nv
+            || command.act_displacement.len() != nv
+            || command.act_damping.len() != nv
+            || command.qfrc_act_other.len() != nv
+        {
+            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
+        }
+        match skip {
+            SkipStage::None => {
+                self.prepare_substep(dt_s, command)?;
+                self.preview_substep(extra_contacts)
+            }
+            SkipStage::Position | SkipStage::Velocity => {
+                let mut prep = self
+                    .prepared
+                    .clone()
+                    .ok_or(RoboticsWorldError::NoPreparedSubstep)?;
+                if (prep.dt_s - dt_s).abs() > 1.0e-15 {
+                    return Err(RoboticsWorldError::Invalid(
+                        "preview_skip dt_s mismatch with cached step1 prepared substep",
+                    ));
+                }
+                let prev_stale = self.prepared_contacts_stale;
+                prep.command = command.clone();
+                let mut woke_any = false;
+                for (tid, awake) in prep.tree_awake.iter_mut().enumerate() {
+                    if !*awake && tree_has_active_command(&self.model, tid, command) {
+                        *awake = true;
+                        woke_any = true;
+                    }
+                }
+                if woke_any {
+                    self.prepared_contacts_stale = true;
+                }
+                let res = self.solve_prepared(&prep, extra_contacts, false);
+                self.prepared_contacts_stale = prev_stale;
+                self.metric_ws.reset_constraint_warmstart();
+                let solved = res?;
+                Ok((solved.qpos_next, solved.qvel_next, solved.report))
+            }
+        }
     }
 
     /// Packed scalar length `[qpos | qvel | joint_plastic | tendon_plastic]` stored in a
@@ -5128,7 +5546,9 @@ impl RoboticsWorld {
                 None,
             )
             .map_err(RoboticsWorldError::Tendon)?;
-            if let Some(plastic_spec) = tendon.spec().plastic {
+            if self.config.enable_passive_springs
+                && let Some(plastic_spec) = tendon.spec().plastic
+            {
                 let _ = update_plastic_yield(
                     tendon.spec().spring,
                     plastic_spec,
@@ -5242,7 +5662,22 @@ impl RoboticsWorld {
         let raw_gravcomp = evaluate_gravcomp(&self.model, base, &self.qpos, gravity)
             .map_err(RoboticsWorldError::Articulated)?;
         let mut qfrc_passive_other = vec![0.0_f64; nv];
-        let mut qfrc_act_other_eff = prep.command.qfrc_act_other.clone();
+        let mut qfrc_act_other_eff = if self.config.enable_actuation {
+            prep.command.qfrc_act_other.clone()
+        } else {
+            vec![0.0_f64; nv]
+        };
+        let zero_act_vec = vec![0.0_f64; nv];
+        let (act_stiff_eff, act_disp_eff, act_damp_eff): (&[f64], &[f64], &[f64]) =
+            if self.config.enable_actuation {
+                (
+                    &prep.command.act_stiffness,
+                    &prep.command.act_displacement,
+                    &prep.command.act_damping,
+                )
+            } else {
+                (&zero_act_vec, &zero_act_vec, &zero_act_vec)
+            };
 
         // Passive linear + polynomial spring (`stiffness_poly`, plastic refs) and
         // linear + odd-polynomial damper (`damping_poly`) arrays from ArticulatedModel.
@@ -5259,11 +5694,27 @@ impl RoboticsWorld {
             let is_awake = self.model.tree_id(li).is_none_or(|t| tree_awake[t]);
             let act_gc = link.joint().act_gravcomp();
             let dp = link.joint().dynamics();
-            let k = dp.stiffness();
-            let spoly = dp.stiffness_poly();
+            let k = if self.config.enable_passive_springs {
+                dp.stiffness()
+            } else {
+                0.0
+            };
+            let spoly = if self.config.enable_passive_springs {
+                dp.stiffness_poly()
+            } else {
+                [0.0, 0.0]
+            };
             let linear_spring_only = spoly[0] == 0.0 && spoly[1] == 0.0;
-            let b = dp.damping();
-            let [b1, b2] = dp.damping_poly();
+            let b = if self.config.enable_passive_dampers {
+                dp.damping()
+            } else {
+                0.0
+            };
+            let [b1, b2] = if self.config.enable_passive_dampers {
+                dp.damping_poly()
+            } else {
+                [0.0, 0.0]
+            };
             for col in 0..link.joint().dof_count() {
                 let d = va + col;
                 let v = self.qvel[d];
@@ -5278,15 +5729,18 @@ impl RoboticsWorld {
                 dof_tree[d] = tid;
                 if is_awake {
                     if act_gc {
-                        qfrc_act_other_eff[d] += raw_gravcomp[d];
-                    } else {
+                        if self.config.enable_actuation {
+                            qfrc_act_other_eff[d] += raw_gravcomp[d];
+                        }
+                    } else if self.config.enable_passive_fluid {
                         qfrc_passive_other[d] = raw_gravcomp[d];
                     }
                 } else {
                     qfrc_act_other_eff[d] = 0.0;
                 }
             }
-            if dp.has_spring()
+            if self.config.enable_passive_springs
+                && dp.has_spring()
                 && let Some(qa) = self.model.qpos_adr(li)
             {
                 match link.joint().kind() {
@@ -5394,13 +5848,21 @@ impl RoboticsWorld {
                 continue;
             }
             let ev = &tendon_evals[ti];
-            let has_spring_or_damp = ev.force.dt_dl > 0.0
-                || ev.force.dt_dldot > 0.0
-                || ev.force.tension != 0.0
-                || ev.force.frc_spring != 0.0
-                || ev.force.frc_damper != 0.0;
+            let has_spring_or_damp = (self.config.enable_passive_springs
+                && (ev.force.dt_dl > 0.0 || ev.force.frc_spring != 0.0))
+                || (self.config.enable_passive_dampers
+                    && (ev.force.dt_dldot > 0.0 || ev.force.frc_damper != 0.0))
+                || (self.config.enable_passive_springs
+                    && self.config.enable_passive_dampers
+                    && ev.force.tension != 0.0);
             if has_spring_or_damp {
-                let coupling = self.tendon_ws[ti].as_cross_branch_coupling(ev, false);
+                let mut coupling = self.tendon_ws[ti].as_cross_branch_coupling(ev, false);
+                if !self.config.enable_passive_springs {
+                    coupling.stiffness = 0.0;
+                }
+                if !self.config.enable_passive_dampers {
+                    coupling.damping = 0.0;
+                }
                 // For nonlinear pull-only damped cables, `CrossBranchCoupling` adds
                 // `(-dt_dl * displacement - dt_dldot * Ldot)` to `qfrc_passive` and puts the
                 // exact implicit tangent `(dt_dl, dt_dldot)` into `M_tilde`; add the exact
@@ -5410,7 +5872,15 @@ impl RoboticsWorld {
                 if matches!(tendon.spec().spring, TendonSpringLaw::PullOnlyDampedCable { .. }) {
                     let linear_f = -coupling.stiffness * coupling.displacement
                         - coupling.damping * ev.velocity;
-                    let exact_f = -ev.force.tension;
+                    let exact_f = match (
+                        self.config.enable_passive_springs,
+                        self.config.enable_passive_dampers,
+                    ) {
+                        (true, true) => -ev.force.tension,
+                        (true, false) => ev.force.frc_spring,
+                        (false, true) => ev.force.frc_damper,
+                        (false, false) => 0.0,
+                    };
                     let residual = exact_f - linear_f;
                     if residual != 0.0 {
                         for (&d, &j) in cols.iter().zip(vals.iter()) {
@@ -5420,7 +5890,9 @@ impl RoboticsWorld {
                         }
                     }
                 }
-                cross_couplings.push(coupling);
+                if coupling.stiffness != 0.0 || coupling.damping != 0.0 {
+                    cross_couplings.push(coupling);
+                }
             }
         }
 
@@ -5428,7 +5900,7 @@ impl RoboticsWorld {
         // per-geom `EllipsoidFluidGeom` drag, Lamb added-mass, Kutta-Joukowski & Magnus lift).
         let mut qfrc_fluid = vec![0.0_f64; nv];
         let mut fluid_receipt = FluidAccumulationReceipt::default();
-        if self.config.fluid_medium.is_active() && nv > 0 {
+        if self.config.enable_passive_fluid && self.config.fluid_medium.is_active() && nv > 0 {
             if self.fluid_ws.is_none() {
                 self.fluid_ws = Some(
                     FluidWorkspace::for_model(&self.model).map_err(RoboticsWorldError::Fluid)?,
@@ -5498,9 +5970,9 @@ impl RoboticsWorld {
             for d in 0..nv {
                 if dof_awake[d] {
                     let diag_idx = row_adr[d] + row_nnz[d] - 1;
-                    let damp_d = (p_damp[d] + prep.command.act_damping[d]).max(0.0);
+                    let damp_d = (p_damp[d] + act_damp_eff[d]).max(0.0);
                     let stiff_d = if include_k {
-                        (p_stiff[d] + prep.command.act_stiffness[d]).max(0.0)
+                        (p_stiff[d] + act_stiff_eff[d]).max(0.0)
                     } else {
                         0.0
                     };
@@ -5789,232 +6261,292 @@ impl RoboticsWorld {
         };
         let mut unilateral_rows: Vec<PreparedUnilateralRow> = Vec::new();
         let lim_margin = self.config.limit_engage_margin;
-        for (li, link) in self.model.links().iter().enumerate() {
-            if self.model.tree_id(li).is_some_and(|tid| !tree_awake[tid]) {
-                continue;
-            }
-            if link.joint().is_scalar() {
-                let (Some(limits), Some(qa), Some(va)) = (
-                    link.joint().limits(),
-                    self.model.qpos_adr(li),
-                    self.model.dof_index(li),
-                ) else {
+        if self.config.enable_limits {
+            for (li, link) in self.model.links().iter().enumerate() {
+                if self.model.tree_id(li).is_some_and(|tid| !tree_awake[tid]) {
                     continue;
-                };
-                let q = self.qpos[qa];
-                let v = self.qvel[va];
-                let d_lo = q - limits.lower();
-                if d_lo < lim_margin {
-                    let mut jrow = vec![0.0; nv];
-                    jrow[va] = 1.0;
-                    let imp = eval_row_impedance(
-                        default_solref,
-                        default_solimp,
-                        d_lo,
-                        v,
-                        h,
-                        &jrow,
-                        RowDiagSource::None,
-                        &mut diag_buf,
-                        self.config.refsafe_enabled,
-                        self.config.limit_compliance,
-                    )?;
-                    unilateral_rows.push(PreparedUnilateralRow {
-                        jac: jrow,
-                        imp,
-                        aref: imp.aref_normal,
-                        compliance: self.config.limit_compliance,
-                        owner: UnilateralOwner::Joint {
-                            link: li,
-                            violation_pos: d_lo - lim_margin,
-                            vel: v,
-                        },
-                    });
                 }
-                let d_hi = limits.upper() - q;
-                if d_hi < lim_margin {
-                    let mut jrow = vec![0.0; nv];
-                    jrow[va] = -1.0;
-                    let vn_lim = -v;
-                    let imp = eval_row_impedance(
-                        default_solref,
-                        default_solimp,
-                        d_hi,
-                        vn_lim,
-                        h,
-                        &jrow,
-                        RowDiagSource::None,
-                        &mut diag_buf,
-                        self.config.refsafe_enabled,
-                        self.config.limit_compliance,
-                    )?;
-                    unilateral_rows.push(PreparedUnilateralRow {
-                        jac: jrow,
-                        imp,
-                        aref: imp.aref_normal,
-                        compliance: self.config.limit_compliance,
-                        owner: UnilateralOwner::Joint {
-                            link: li,
-                            violation_pos: d_hi - lim_margin,
-                            vel: vn_lim,
-                        },
-                    });
-                }
-            } else if link.joint().kind() == JointKind::Ball
-                && let Some(max_angle) = link.joint().effective_ball_cone_limit()
-                && let (Some(qa), Some(va)) = (self.model.qpos_adr(li), self.model.dof_index(li))
-            {
-                let (ball_margin, ball_comp) = match link.joint().dynamics().limit_policy() {
-                    JointLimitPolicy::UnilateralConstraint {
-                        margin, compliance, ..
-                    } => (
-                        if margin > 0.0 { margin } else { lim_margin },
-                        if compliance > 0.0 {
-                            compliance
-                        } else {
-                            self.config.limit_compliance
-                        },
-                    ),
-                    _ => (lim_margin, self.config.limit_compliance),
-                };
-                let rot = So3::try_from_quat(Quat {
-                    w: self.qpos[qa],
-                    x: self.qpos[qa + 1],
-                    y: self.qpos[qa + 2],
-                    z: self.qpos[qa + 3],
-                })
-                .map_err(|_| RoboticsWorldError::Invalid("invalid ball joint quaternion"))?;
-                let theta = rot.log().angular;
-                let angle = det::sqrt(theta.x * theta.x + theta.y * theta.y + theta.z * theta.z);
-                let dist = max_angle - angle;
-                if dist < ball_margin {
-                    let omega = Vec3::new(self.qvel[va], self.qvel[va + 1], self.qvel[va + 2]);
-                    let axis_and_jdot = if angle > 1.0e-12 {
-                        let hat = theta.scale(1.0 / angle);
-                        let w_par = hat.dot(omega);
-                        let w_perp_sq = (omega.dot(omega) - w_par * w_par).max(0.0);
-                        let jdot = if angle > 1.0e-4 && angle < core::f64::consts::PI - 1.0e-4 {
-                            let half = 0.5 * angle;
-                            let (s_h, c_h) = det::sin_cos(half);
-                            -0.5 * (c_h / s_h) * w_perp_sq
-                        } else {
-                            0.0
-                        };
-                        Some((hat, jdot))
-                    } else {
-                        let w_norm = det::sqrt(omega.dot(omega));
-                        if max_angle <= 1.0e-12 && w_norm > 1.0e-12 {
-                            Some((omega.scale(1.0 / w_norm), 0.0))
-                        } else {
-                            None
-                        }
+                let (lim_sr, lim_si) =
+                    self.joint_limit_impedances[li].resolve(default_solref, default_solimp);
+                if link.joint().is_scalar() {
+                    let (Some(limits), Some(qa), Some(va)) = (
+                        link.joint().limits(),
+                        self.model.qpos_adr(li),
+                        self.model.dof_index(li),
+                    ) else {
+                        continue;
                     };
-                    if let Some((hat, jdot_qvel)) = axis_and_jdot {
+                    let (joint_margin, fallback_comp) = match link.joint().dynamics().limit_policy()
+                    {
+                        JointLimitPolicy::UnilateralConstraint {
+                            margin, compliance, ..
+                        } => (
+                            margin,
+                            if compliance > 0.0 {
+                                compliance
+                            } else {
+                                self.config.limit_compliance
+                            },
+                        ),
+                        _ => (0.0, self.config.limit_compliance),
+                    };
+                    let engage_margin = if joint_margin > 0.0 {
+                        joint_margin
+                    } else {
+                        lim_margin
+                    };
+                    let q = self.qpos[qa];
+                    let v = self.qvel[va];
+                    let d_lo = q - limits.lower();
+                    if d_lo < engage_margin {
+                        let signed_dist = if joint_margin > 0.0 {
+                            d_lo - joint_margin
+                        } else {
+                            d_lo
+                        };
                         let mut jrow = vec![0.0; nv];
-                        jrow[va] = -hat.x;
-                        jrow[va + 1] = -hat.y;
-                        jrow[va + 2] = -hat.z;
-                        let vn_ball = -(hat.x * omega.x + hat.y * omega.y + hat.z * omega.z);
+                        jrow[va] = 1.0;
                         let imp = eval_row_impedance(
-                            default_solref,
-                            default_solimp,
-                            dist,
-                            vn_ball,
+                            lim_sr,
+                            lim_si,
+                            signed_dist,
+                            v,
                             h,
                             &jrow,
                             dof_diag_source,
                             &mut diag_buf,
                             self.config.refsafe_enabled,
-                            ball_comp,
+                            fallback_comp,
                         )?;
                         unilateral_rows.push(PreparedUnilateralRow {
                             jac: jrow,
                             imp,
-                            aref: imp.aref_normal - jdot_qvel,
+                            aref: imp.aref_normal,
                             compliance: imp.compliance_r,
                             owner: UnilateralOwner::Joint {
                                 link: li,
-                                violation_pos: dist - ball_margin,
-                                vel: vn_ball,
+                                violation_pos: d_lo - engage_margin,
+                                vel: v,
                             },
                         });
                     }
+                    let d_hi = limits.upper() - q;
+                    if d_hi < engage_margin {
+                        let signed_dist = if joint_margin > 0.0 {
+                            d_hi - joint_margin
+                        } else {
+                            d_hi
+                        };
+                        let mut jrow = vec![0.0; nv];
+                        jrow[va] = -1.0;
+                        let vn_lim = -v;
+                        let imp = eval_row_impedance(
+                            lim_sr,
+                            lim_si,
+                            signed_dist,
+                            vn_lim,
+                            h,
+                            &jrow,
+                            dof_diag_source,
+                            &mut diag_buf,
+                            self.config.refsafe_enabled,
+                            fallback_comp,
+                        )?;
+                        unilateral_rows.push(PreparedUnilateralRow {
+                            jac: jrow,
+                            imp,
+                            aref: imp.aref_normal,
+                            compliance: imp.compliance_r,
+                            owner: UnilateralOwner::Joint {
+                                link: li,
+                                violation_pos: d_hi - engage_margin,
+                                vel: vn_lim,
+                            },
+                        });
+                    }
+                } else if link.joint().kind() == JointKind::Ball
+                    && let Some(max_angle) = link.joint().effective_ball_cone_limit()
+                    && let (Some(qa), Some(va)) =
+                        (self.model.qpos_adr(li), self.model.dof_index(li))
+                {
+                    let (joint_margin, ball_comp) = match link.joint().dynamics().limit_policy()
+                    {
+                        JointLimitPolicy::UnilateralConstraint {
+                            margin, compliance, ..
+                        } => (
+                            margin,
+                            if compliance > 0.0 {
+                                compliance
+                            } else {
+                                self.config.limit_compliance
+                            },
+                        ),
+                        _ => (0.0, self.config.limit_compliance),
+                    };
+                    let ball_margin = if joint_margin > 0.0 {
+                        joint_margin
+                    } else {
+                        lim_margin
+                    };
+                    let rot = So3::try_from_quat(Quat {
+                        w: self.qpos[qa],
+                        x: self.qpos[qa + 1],
+                        y: self.qpos[qa + 2],
+                        z: self.qpos[qa + 3],
+                    })
+                    .map_err(|_| RoboticsWorldError::Invalid("invalid ball joint quaternion"))?;
+                    let theta = rot.log().angular;
+                    let angle =
+                        det::sqrt(theta.x * theta.x + theta.y * theta.y + theta.z * theta.z);
+                    let dist = max_angle - angle;
+                    if dist < ball_margin {
+                        let signed_dist = if joint_margin > 0.0 {
+                            dist - joint_margin
+                        } else {
+                            dist
+                        };
+                        let omega = Vec3::new(self.qvel[va], self.qvel[va + 1], self.qvel[va + 2]);
+                        let axis_and_jdot = if angle > 1.0e-12 {
+                            let hat = theta.scale(1.0 / angle);
+                            let w_par = hat.dot(omega);
+                            let w_perp_sq = (omega.dot(omega) - w_par * w_par).max(0.0);
+                            let jdot = if angle > 1.0e-4 && angle < core::f64::consts::PI - 1.0e-4 {
+                                let half = 0.5 * angle;
+                                let (s_h, c_h) = det::sin_cos(half);
+                                -0.5 * (c_h / s_h) * w_perp_sq
+                            } else {
+                                0.0
+                            };
+                            Some((hat, jdot))
+                        } else {
+                            let w_norm = det::sqrt(omega.dot(omega));
+                            if max_angle <= 1.0e-12 && w_norm > 1.0e-12 {
+                                Some((omega.scale(1.0 / w_norm), 0.0))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((hat, jdot_qvel)) = axis_and_jdot {
+                            let mut jrow = vec![0.0; nv];
+                            jrow[va] = -hat.x;
+                            jrow[va + 1] = -hat.y;
+                            jrow[va + 2] = -hat.z;
+                            let vn_ball = -(hat.x * omega.x + hat.y * omega.y + hat.z * omega.z);
+                            let imp = eval_row_impedance(
+                                lim_sr,
+                                lim_si,
+                                signed_dist,
+                                vn_ball,
+                                h,
+                                &jrow,
+                                dof_diag_source,
+                                &mut diag_buf,
+                                self.config.refsafe_enabled,
+                                ball_comp,
+                            )?;
+                            unilateral_rows.push(PreparedUnilateralRow {
+                                jac: jrow,
+                                imp,
+                                aref: imp.aref_normal - jdot_qvel,
+                                compliance: imp.compliance_r,
+                                owner: UnilateralOwner::Joint {
+                                    link: li,
+                                    violation_pos: dist - ball_margin,
+                                    vel: vn_ball,
+                                },
+                            });
+                        }
+                    }
                 }
             }
-        }
-        // Unilateral tendon length limit rows.
-        for (ti, tendon) in self.tendons.iter().enumerate() {
-            if !tendon_is_awake[ti] {
-                continue;
-            }
-            let Some(tlim) = tendon.spec().limits else {
-                continue;
-            };
-            let ev = &tendon_evals[ti];
-            let cols = self.tendon_ws[ti].sparse_colind();
-            let vals = self.tendon_ws[ti].sparse_values();
-            if cols.is_empty() {
-                continue;
-            }
-            let d_lo = ev.length - tlim.range[0];
-            if d_lo < lim_margin {
-                let mut jrow = vec![0.0; nv];
-                for (&c, &v) in cols.iter().zip(vals.iter()) {
-                    jrow[c] = v;
+            // Unilateral tendon length limit rows.
+            for (ti, tendon) in self.tendons.iter().enumerate() {
+                if !tendon_is_awake[ti] {
+                    continue;
                 }
-                let imp = eval_row_impedance(
-                    default_solref,
-                    default_solimp,
-                    d_lo,
-                    ev.velocity,
-                    h,
-                    &jrow,
-                    dof_diag_source,
-                    &mut diag_buf,
-                    self.config.refsafe_enabled,
-                    self.config.limit_compliance,
-                )?;
-                unilateral_rows.push(PreparedUnilateralRow {
-                    jac: jrow,
-                    imp,
-                    aref: imp.aref_normal - ev.jdot_qvel,
-                    compliance: imp.compliance_r,
-                    owner: UnilateralOwner::Tendon {
-                        index: ti,
-                        violation_pos: d_lo - lim_margin,
-                        vel: ev.velocity,
-                    },
-                });
-            }
-            let d_hi = tlim.range[1] - ev.length;
-            if d_hi < lim_margin {
-                let mut jrow = vec![0.0; nv];
-                for (&c, &v) in cols.iter().zip(vals.iter()) {
-                    jrow[c] = -v;
+                let Some(tlim) = tendon.spec().limits else {
+                    continue;
+                };
+                let ev = &tendon_evals[ti];
+                let cols = self.tendon_ws[ti].sparse_colind();
+                let vals = self.tendon_ws[ti].sparse_values();
+                if cols.is_empty() {
+                    continue;
                 }
-                let imp = eval_row_impedance(
-                    default_solref,
-                    default_solimp,
-                    d_hi,
-                    -ev.velocity,
-                    h,
-                    &jrow,
-                    dof_diag_source,
-                    &mut diag_buf,
-                    self.config.refsafe_enabled,
-                    self.config.limit_compliance,
-                )?;
-                unilateral_rows.push(PreparedUnilateralRow {
-                    jac: jrow,
-                    imp,
-                    aref: imp.aref_normal + ev.jdot_qvel,
-                    compliance: imp.compliance_r,
-                    owner: UnilateralOwner::Tendon {
-                        index: ti,
-                        violation_pos: d_hi - lim_margin,
-                        vel: -ev.velocity,
-                    },
-                });
+                let (t_sr, t_si) =
+                    self.tendon_limit_impedances[ti].resolve(default_solref, default_solimp);
+                let t_margin = self.tendon_limit_margins[ti];
+                let engage_margin = if t_margin > 0.0 { t_margin } else { lim_margin };
+                let d_lo = ev.length - tlim.range[0];
+                if d_lo < engage_margin {
+                    let signed_dist = if t_margin > 0.0 {
+                        d_lo - t_margin
+                    } else {
+                        d_lo
+                    };
+                    let mut jrow = vec![0.0; nv];
+                    for (&c, &v) in cols.iter().zip(vals.iter()) {
+                        jrow[c] = v;
+                    }
+                    let imp = eval_row_impedance(
+                        t_sr,
+                        t_si,
+                        signed_dist,
+                        ev.velocity,
+                        h,
+                        &jrow,
+                        dof_diag_source,
+                        &mut diag_buf,
+                        self.config.refsafe_enabled,
+                        self.config.limit_compliance,
+                    )?;
+                    unilateral_rows.push(PreparedUnilateralRow {
+                        jac: jrow,
+                        imp,
+                        aref: imp.aref_normal - ev.jdot_qvel,
+                        compliance: imp.compliance_r,
+                        owner: UnilateralOwner::Tendon {
+                            index: ti,
+                            violation_pos: d_lo - engage_margin,
+                            vel: ev.velocity,
+                        },
+                    });
+                }
+                let d_hi = tlim.range[1] - ev.length;
+                if d_hi < engage_margin {
+                    let signed_dist = if t_margin > 0.0 {
+                        d_hi - t_margin
+                    } else {
+                        d_hi
+                    };
+                    let mut jrow = vec![0.0; nv];
+                    for (&c, &v) in cols.iter().zip(vals.iter()) {
+                        jrow[c] = -v;
+                    }
+                    let imp = eval_row_impedance(
+                        t_sr,
+                        t_si,
+                        signed_dist,
+                        -ev.velocity,
+                        h,
+                        &jrow,
+                        dof_diag_source,
+                        &mut diag_buf,
+                        self.config.refsafe_enabled,
+                        self.config.limit_compliance,
+                    )?;
+                    unilateral_rows.push(PreparedUnilateralRow {
+                        jac: jrow,
+                        imp,
+                        aref: imp.aref_normal + ev.jdot_qvel,
+                        compliance: imp.compliance_r,
+                        owner: UnilateralOwner::Tendon {
+                            index: ti,
+                            violation_pos: d_hi - engage_margin,
+                            vel: -ev.velocity,
+                        },
+                    });
+                }
             }
         }
 
@@ -6035,13 +6567,15 @@ impl RoboticsWorld {
                 if floss > 0.0
                     && let Some(va) = self.model.dof_index(li)
                 {
+                    let (fl_sr, fl_si) =
+                        self.joint_friction_impedances[li].resolve(default_solref, default_solimp);
                     for col in 0..link.joint().dof_count() {
                         let d = va + col;
                         let mut jrow = vec![0.0; nv];
                         jrow[d] = 1.0;
                         let imp = eval_row_impedance(
-                            default_solref,
-                            default_solimp,
+                            fl_sr,
+                            fl_si,
                             0.0,
                             self.qvel[d],
                             h,
@@ -6069,14 +6603,16 @@ impl RoboticsWorld {
                 if cols.is_empty() {
                     continue;
                 }
+                let (tfl_sr, tfl_si) =
+                    self.tendon_friction_impedances[ti].resolve(default_solref, default_solimp);
                 let ev = &tendon_evals[ti];
                 let mut jrow = vec![0.0; nv];
                 for (&c, &v) in cols.iter().zip(vals.iter()) {
                     jrow[c] = v;
                 }
                 let imp = eval_row_impedance(
-                    default_solref,
-                    default_solimp,
+                    tfl_sr,
+                    tfl_si,
                     0.0,
                     ev.velocity,
                     h,
@@ -6106,7 +6642,7 @@ impl RoboticsWorld {
         }
         let mut prepared_eq_rows: Vec<PreparedEqualityRow> = Vec::new();
         let active_eq_rows = self.equalities.active_row_count();
-        if active_eq_rows > 0 {
+        if self.config.enable_equalities && active_eq_rows > 0 {
             evaluate_equalities_into(
                 &self.model,
                 base,
@@ -6116,6 +6652,15 @@ impl RoboticsWorld {
                 &mut self.eq_eval,
             )
             .map_err(RoboticsWorldError::Articulated)?;
+            // Compute rotationally-invariant Euclidean residual norm `||cpos||` per
+            // constraint (`Connect`: 3-norm, `Weld`: 6-norm, scalar: `|cpos|`), matching
+            // MuJoCo `mj_makeImpedance` (`engine_core_constraint.c:2999-3005`).
+            let mut eq_norm_sq = vec![0.0_f64; self.equalities.constraints().len()];
+            for row_idx in 0..self.eq_eval.active_rows {
+                let c_idx = self.eq_eval.row_constraint_index[row_idx];
+                let cp = self.eq_eval.cpos[row_idx];
+                eq_norm_sq[c_idx] += cp * cp;
+            }
             for row_idx in 0..self.eq_eval.active_rows {
                 let c_idx = self.eq_eval.row_constraint_index[row_idx];
                 let jrow = self.eq_eval.jacobian_row(row_idx).to_vec();
@@ -6128,10 +6673,13 @@ impl RoboticsWorld {
                 let jdot_qvel = self.eq_eval.jdot_qvel[row_idx];
                 let explicit_r = self.equality_compliances[c_idx];
                 let fallback_r = explicit_r.unwrap_or(self.config.grasp_compliance);
+                let (eq_sr, eq_si) =
+                    self.equality_impedances[c_idx].resolve(default_solref, default_solimp);
+                let c_norm = det::sqrt(eq_norm_sq[c_idx]);
                 let imp = eval_row_impedance(
-                    default_solref,
-                    default_solimp,
-                    -cpos.abs(),
+                    eq_sr,
+                    eq_si,
+                    -c_norm,
                     cvel,
                     h,
                     &jrow,
@@ -6322,9 +6870,9 @@ impl RoboticsWorld {
                     passive_stiffness: &p_stiff,
                     passive_displacement: &p_disp,
                     passive_damping: &p_damp,
-                    act_stiffness: &prep.command.act_stiffness,
-                    act_displacement: &prep.command.act_displacement,
-                    act_damping: &prep.command.act_damping,
+                    act_stiffness: act_stiff_eff,
+                    act_displacement: act_disp_eff,
+                    act_damping: act_damp_eff,
                     cross_couplings: &cross_couplings,
                     constraints: &[],
                     tree_awake: awake_slice,
@@ -6697,9 +7245,9 @@ impl RoboticsWorld {
                         passive_stiffness: &p_stiff,
                         passive_displacement: &p_disp,
                         passive_damping: &p_damp,
-                        act_stiffness: &prep.command.act_stiffness,
-                        act_displacement: &prep.command.act_displacement,
-                        act_damping: &prep.command.act_damping,
+                        act_stiffness: act_stiff_eff,
+                        act_displacement: act_disp_eff,
+                        act_damping: act_damp_eff,
                         cross_couplings: &cross_couplings,
                         constraints: &borrowed,
                         tree_awake: awake_slice,
@@ -6765,9 +7313,9 @@ impl RoboticsWorld {
                         passive_stiffness: &p_stiff,
                         passive_displacement: &p_disp,
                         passive_damping: &p_damp,
-                        act_stiffness: &prep.command.act_stiffness,
-                        act_displacement: &prep.command.act_displacement,
-                        act_damping: &prep.command.act_damping,
+                        act_stiffness: act_stiff_eff,
+                        act_displacement: act_disp_eff,
+                        act_damping: act_damp_eff,
                         cross_couplings: &cross_couplings,
                         constraints: &borrowed,
                         tree_awake: awake_slice,
@@ -6934,6 +7482,7 @@ impl RoboticsWorld {
         // zero outward velocity so the next substep's FK validation never fails
         // with `ArticulatedError::JointLimitViolation`. Unilateral-policy joints
         // remain unclamped to preserve their exact compliant cushion dynamics.
+        if self.config.enable_limits {
         for (li, link) in self.model.links().iter().enumerate() {
             if link.joint().dynamics().limit_policy().is_unilateral()
                 || self.model.tree_id(li).is_some_and(|tid| !tree_awake[tid])
@@ -6987,6 +7536,7 @@ impl RoboticsWorld {
                 }
             }
         }
+        }
 
         // Exact post-kick actuator generalized forces `qfrc_actuator` on awake DoFs
         // matching the implicit effective-metric step (`qfrc_act_other - kp_pos*(disp + h*v_{t+1})
@@ -6996,9 +7546,9 @@ impl RoboticsWorld {
             if !dof_awake[d] {
                 continue;
             }
-            let kp = prep.command.act_stiffness[d];
-            let kd = prep.command.act_damping[d];
-            let disp = prep.command.act_displacement[d];
+            let kp = act_stiff_eff[d];
+            let kd = act_damp_eff[d];
+            let disp = act_disp_eff[d];
             let spring_f = if kp >= 0.0 {
                 -kp * (disp + h * vn[d])
             } else {
@@ -7995,7 +8545,7 @@ mod tests {
         // Unilateral-policy revolute joint arrests softly near 0.1 without clamping.
         use fs_mbd::articulated::JointLimitPolicy;
         let uni_dyn = JointDynamicsParams::ZERO
-            .with_limit_policy(JointLimitPolicy::unilateral(0.02, 0.0, 0.004).expect("pol"))
+            .with_limit_policy(JointLimitPolicy::unilateral(0.0, 0.0, 0.004).expect("pol"))
             .expect("set pol");
         let rev_uni = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), Some(lim))
             .expect("rev_uni")
@@ -11966,5 +12516,135 @@ mod tests {
         }
         assert!(w_sleep.tree_awake()[0], "active wind keeps body awake");
         assert!(w_sleep.qvel()[0] > 0.01, "wind gust accelerates awakened body");
+    }
+
+    #[test]
+    fn i5_step1_step2_hooks_and_preview_skip_match_monolithic_step_bit_for_bit() {
+        // Build two identical 1-DoF damped pendulums + floor contact sphere to verify:
+        // (1) step1 + step2 == step to 0 ULP,
+        // (2) preview_skip(Velocity) reuses step1 kinematics/contacts & matches preview_substep 0-ULP,
+        // (3) StepHooks closed-loop PD control + custom passive damping executes cleanly and
+        //     remains atomic on hook refusal.
+        let make_world = || {
+            let link = Link::new(
+                "arm",
+                None,
+                Se3::identity(),
+                JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).expect("rev"),
+                SpatialInertia::new(
+                    1.5,
+                    Vec3::new(0.25, 0.0, 0.0),
+                    Mat3 {
+                        m: [0.02, 0.0, 0.0, 0.0, 0.08, 0.0, 0.0, 0.0, 0.08],
+                    },
+                )
+                .expect("inertia"),
+            );
+            let model = Arc::new(ArticulatedModel::new(vec![link]).expect("model"));
+            RoboticsWorld::new(model, vec![0.4], vec![-0.25], RoboticsWorldConfig::default())
+                .expect("world")
+        };
+
+        let mut w_mono = make_world();
+        let mut w_split = make_world();
+        let mut w_hook = make_world();
+
+        let mut cmd = WorldCommand::zero(1);
+        cmd.qfrc_applied[0] = 2.2;
+        cmd.act_damping[0] = 0.35;
+
+        // 1. 0-ULP parity: step1 + step2 == monolithic step over 15 steps.
+        for _ in 0..15 {
+            let r_mono = w_mono.step(0.004, &cmd).expect("mono step");
+            let prep = w_split.step1(0.004).expect("step1");
+            assert_eq!(prep.link_poses.len(), 1);
+            let r_split = w_split.step2(&cmd, &[]).expect("step2");
+            assert_eq!(r_mono.time_s.to_bits(), r_split.time_s.to_bits());
+            assert_eq!(w_mono.qpos()[0].to_bits(), w_split.qpos()[0].to_bits());
+            assert_eq!(w_mono.qvel()[0].to_bits(), w_split.qvel()[0].to_bits());
+        }
+
+        // 2. preview_skip(Velocity) over a 3-control sweep matches fresh preview_skip(None) 0-ULP.
+        w_split.step1(0.004).expect("cache step1 for sweep");
+        for torque in [-3.0, 0.0, 4.5] {
+            let mut c_try = WorldCommand::zero(1);
+            c_try.qfrc_applied[0] = torque;
+            let (q_fast, v_fast, _) = w_split
+                .preview_skip(0.004, SkipStage::Velocity, &c_try, &[])
+                .expect("skip velocity");
+            let (q_full, v_full, _) = w_mono
+                .preview_skip(0.004, SkipStage::None, &c_try, &[])
+                .expect("skip none");
+            assert_eq!(q_fast[0].to_bits(), q_full[0].to_bits());
+            assert_eq!(v_fast[0].to_bits(), v_full[0].to_bits());
+        }
+
+        // 3. Closed-loop StepHooks (PD control in on_control + quadratic drag in on_passive).
+        struct PdAndDragHooks {
+            target_q: f64,
+            kp: f64,
+            kd: f64,
+            drag: f64,
+            calls: usize,
+            fail_next: bool,
+        }
+        impl StepHooks for PdAndDragHooks {
+            fn on_control(
+                &mut self,
+                world: &RoboticsWorld,
+                prepared: &PreparedSubstep,
+                command: &mut WorldCommand,
+            ) -> Result<(), RoboticsWorldError> {
+                if self.fail_next {
+                    return Err(RoboticsWorldError::Invalid("intentional hook abort"));
+                }
+                assert_eq!(prepared.link_poses.len(), 1);
+                let err = self.target_q - world.qpos()[0];
+                let vel = world.qvel()[0];
+                command.qfrc_applied[0] += self.kp * err - self.kd * vel;
+                self.calls += 1;
+                Ok(())
+            }
+            fn on_passive(
+                &mut self,
+                world: &RoboticsWorld,
+                _prepared: &PreparedSubstep,
+                qfrc_passive_extra: &mut [f64],
+                _extra_contacts: &mut Vec<ExternalContact>,
+            ) -> Result<(), RoboticsWorldError> {
+                let v = world.qvel()[0];
+                qfrc_passive_extra[0] -= self.drag * v * v.abs();
+                Ok(())
+            }
+        }
+        let mut hooks = PdAndDragHooks {
+            target_q: 0.0,
+            kp: 40.0,
+            kd: 4.0,
+            drag: 0.5,
+            calls: 0,
+            fail_next: false,
+        };
+        let zero = WorldCommand::zero(1);
+        for _ in 0..80 {
+            w_hook
+                .step_with_hooks(0.004, &zero, &mut hooks)
+                .expect("hook step");
+        }
+        assert_eq!(hooks.calls, 80);
+        assert!(
+            w_hook.qpos()[0].abs() < 0.25,
+            "PD hook should pull arm toward target 0, got q={}",
+            w_hook.qpos()[0]
+        );
+
+        // Hook abort must leave live state completely untouched.
+        let q_before = w_hook.qpos()[0].to_bits();
+        let t_before = w_hook.time_s().to_bits();
+        hooks.fail_next = true;
+        assert!(w_hook.step_with_hooks(0.004, &zero, &mut hooks).is_err());
+        assert_eq!(w_hook.qpos()[0].to_bits(), q_before);
+        assert_eq!(w_hook.time_s().to_bits(), t_before);
+        assert!(w_hook.prepared_substep().is_none());
     }
 }

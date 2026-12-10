@@ -110,13 +110,13 @@ use fs_scenario::sensor::{
 use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
-    DebugOverlayOptions, DebugScene, EllipsoidFluidCoeffs, EllipsoidFluidGeom, FluidMedium,
-    GeomSurfaceVelocity, InteractiveFrameReport, OuControlNoise, PgsNesterovConfig,
-    RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig,
-    RoboticsWorldError, SimControlError, SimHistory, StepControl, TactileEvalConfig,
-    TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt, TouchGridSensor,
-    TransitionFdConfig, TransitionLinearization, WorldCommand, WorldFwdInvAudit, WorldGeom,
-    WorldParitySnapshot, WorldShape, WorldStepReport,
+    ConstraintImpedance, DebugOverlayOptions, DebugScene, EllipsoidFluidCoeffs, EllipsoidFluidGeom,
+    ExternalContact, FluidMedium, GeomSurfaceVelocity, InteractiveFrameReport, OuControlNoise,
+    PgsNesterovConfig, PreparedSubstep, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint,
+    RoboticsWorldConfig, RoboticsWorldError, SimControlError, SimHistory, StepControl,
+    TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
+    TouchGridSensor, TransitionFdConfig, TransitionLinearization, WorldCommand, WorldFwdInvAudit,
+    WorldGeom, WorldParitySnapshot, WorldShape, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -714,13 +714,47 @@ impl LoadedRoboticsScene {
             }
         }
 
-        for (eq, &active) in imported
+        for (li, jcp) in imported.joint_constraint_params.iter().enumerate() {
+            if jcp.limit_compliance.is_some() || jcp.limit_impedance.is_some() {
+                world.set_joint_limit_impedance(
+                    li,
+                    ConstraintImpedance {
+                        solref: jcp.limit_compliance.map(convert_compliance).transpose()?,
+                        solimp: jcp.limit_impedance.map(convert_impedance).transpose()?,
+                    },
+                )?;
+            }
+            if jcp.friction_compliance.is_some() || jcp.friction_impedance.is_some() {
+                world.set_joint_friction_impedance(
+                    li,
+                    ConstraintImpedance {
+                        solref: jcp
+                            .friction_compliance
+                            .map(convert_compliance)
+                            .transpose()?,
+                        solimp: jcp.friction_impedance.map(convert_impedance).transpose()?,
+                    },
+                )?;
+            }
+        }
+
+        for (eq_idx, (eq, &active)) in imported
             .equalities
             .constraints()
             .iter()
             .zip(imported.equalities.eq_active().iter())
+            .enumerate()
         {
             let idx = world.add_equality(eq.clone())?;
+            if let Some(ep) = imported.equality_params.get(eq_idx) {
+                world.set_equality_impedance(
+                    idx,
+                    ConstraintImpedance {
+                        solref: Some(convert_compliance(ep.compliance)?),
+                        solimp: Some(convert_impedance(ep.impedance)?),
+                    },
+                )?;
+            }
             if !active {
                 world.set_equality_active(idx, false)?;
             }
@@ -730,7 +764,7 @@ impl LoadedRoboticsScene {
         let tendon_specs = imported.lower_tendons()?;
         let mut compiled_tendons = Vec::with_capacity(tendon_specs.len());
         let mut tendon_ws = Vec::with_capacity(tendon_specs.len());
-        for spec in tendon_specs {
+        for (ti, spec) in tendon_specs.into_iter().enumerate() {
             let wrap_count = match &spec.kind {
                 TendonKind::Fixed { .. } => 0,
                 TendonKind::Spatial { path } => path
@@ -741,7 +775,43 @@ impl LoadedRoboticsScene {
             let compiled = CompiledTendon::compile(&model, spec.clone())?;
             tendon_ws.push(TendonWorkspace::for_model(&model, wrap_count.max(8)));
             compiled_tendons.push(compiled);
-            world.add_tendon(spec)?;
+            let tidx = world.add_tendon(spec)?;
+            if let Some(raw_t) = imported.tendons.get(ti) {
+                if raw_t.solref_limit.is_some()
+                    || raw_t.solimp_limit.is_some()
+                    || raw_t.margin > 0.0
+                {
+                    world.set_tendon_limit_params(
+                        tidx,
+                        ConstraintImpedance {
+                            solref: raw_t
+                                .solref_limit
+                                .map(|sr| convert_mjcf_solref("tendon.solreflimit", sr))
+                                .transpose()?,
+                            solimp: raw_t
+                                .solimp_limit
+                                .map(|si| convert_mjcf_solimp("tendon.solimplimit", si))
+                                .transpose()?,
+                        },
+                        raw_t.margin,
+                    )?;
+                }
+                if raw_t.solref_friction.is_some() || raw_t.solimp_friction.is_some() {
+                    world.set_tendon_friction_impedance(
+                        tidx,
+                        ConstraintImpedance {
+                            solref: raw_t
+                                .solref_friction
+                                .map(|sr| convert_mjcf_solref("tendon.solreffriction", sr))
+                                .transpose()?,
+                            solimp: raw_t
+                                .solimp_friction
+                                .map(|si| convert_mjcf_solimp("tendon.solimpfriction", si))
+                                .transpose()?,
+                        },
+                    )?;
+                }
+            }
             load_receipt.registered_tendons += 1;
         }
 
@@ -1135,6 +1205,106 @@ impl LoadedRoboticsScene {
         ctrl: &[f64],
     ) -> Result<WorldStepReport, RoboticsImportError> {
         self.step_ctrl(self.default_dt_s, ctrl)
+    }
+
+    /// Command-free Phase 1 of a MuJoCo-style split step (`mj_step1`): compute FK
+    /// and collision detection on [`Self::world`] before evaluating actuator
+    /// commands in [`Self::step2_ctrl`].
+    pub fn step1(&mut self, dt_s: f64) -> Result<&PreparedSubstep, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("step1 timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        self.world.step1(dt_s).map_err(Into::into)
+    }
+
+    /// Phase 2 of a MuJoCo-style split step (`mj_step2`): evaluate compiled
+    /// actuators at the cached [`Self::step1`] timestep under `ctrl`, apply
+    /// optional `extra_contacts`, and commit both world physics and stateful
+    /// actuator activations atomically.
+    pub fn step2_ctrl(
+        &mut self,
+        ctrl: &[f64],
+        extra_contacts: &[ExternalContact],
+    ) -> Result<WorldStepReport, RoboticsImportError> {
+        let dt_s = self
+            .world
+            .prepared_substep()
+            .ok_or_else(|| RoboticsImportError::World(RoboticsWorldError::NoPreparedSubstep))?
+            .dt_s;
+        let eval = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
+        let cmd = eval.command;
+        let next_states = eval.next_states;
+        let link_adhesions = eval.link_adhesions;
+        let mut saved_geom_adhesions: Vec<(usize, f64)> = Vec::new();
+        if !link_adhesions.is_empty() {
+            let mut gid = 0usize;
+            while let Some(a) = self.world.geom_adhesion(gid) {
+                saved_geom_adhesions.push((gid, a));
+                gid += 1;
+            }
+        }
+        for (&link, &pull_n) in &link_adhesions {
+            if let Err(err) = self.world.set_link_adhesion(link, pull_n) {
+                for &(gid, prev) in &saved_geom_adhesions {
+                    let _ = self.world.set_geom_adhesion(gid, prev);
+                }
+                return Err(err.into());
+            }
+        }
+        match self.world.step2(&cmd, extra_contacts) {
+            Ok(report) => {
+                self.actuator_states = next_states;
+                self.world.set_actuator_readbacks(
+                    &eval.actuator_lengths,
+                    &eval.actuator_velocities,
+                    &eval.actuator_forces,
+                )?;
+                Ok(report)
+            }
+            Err(err) => {
+                for &(gid, prev) in &saved_geom_adhesions {
+                    let _ = self.world.set_geom_adhesion(gid, prev);
+                }
+                Err(err.into())
+            }
+        }
+    }
+
+    /// Execute one closed-loop substep using a scoped control callback invoked
+    /// between [`Self::step1`] (post-FK/collision) and [`Self::step2_ctrl`]
+    /// (actuators + constrained dynamics + integration).
+    pub fn step_with_ctrl_hook<F>(
+        &mut self,
+        dt_s: f64,
+        mut on_ctrl: F,
+    ) -> Result<WorldStepReport, RoboticsImportError>
+    where
+        F: FnMut(&RoboticsWorld, &PreparedSubstep) -> Result<Vec<f64>, RoboticsImportError>,
+    {
+        let _ = self.step1(dt_s)?;
+        let ctrl = {
+            let prep = self
+                .world
+                .prepared_substep()
+                .expect("step1 just populated prepared");
+            match on_ctrl(&self.world, prep) {
+                Ok(c) => c,
+                Err(err) => {
+                    self.world.clear_prepared_substep();
+                    return Err(err);
+                }
+            }
+        };
+        match self.step2_ctrl(&ctrl, &[]) {
+            Ok(rep) => Ok(rep),
+            Err(err) => {
+                self.world.clear_prepared_substep();
+                Err(err)
+            }
+        }
     }
 
     /// Packed scalar length `[world_state | actuator_activations]` stored in a
@@ -2104,6 +2274,14 @@ impl LoadedRoboticsScene {
                     actuator_forces[idx] = pull.max(0.0);
                 }
             }
+        }
+        if !self.world.config().enable_actuation {
+            cmd.qfrc_act_other.fill(0.0);
+            cmd.act_stiffness.fill(0.0);
+            cmd.act_displacement.fill(0.0);
+            cmd.act_damping.fill(0.0);
+            link_adhesions.clear();
+            actuator_forces.fill(0.0);
         }
         Ok(EvaluatedSceneActuators {
             command: cmd,
@@ -3123,6 +3301,59 @@ fn apply_mjcf_option_to_config(
             cfg.enable_sleep = false;
         }
     }
+    if let Some(flag) = opt.flags.get("limit") {
+        if flag.eq_ignore_ascii_case("disable") {
+            cfg.enable_limits = false;
+        } else if flag.eq_ignore_ascii_case("enable") {
+            cfg.enable_limits = true;
+        }
+    }
+    if let Some(flag) = opt.flags.get("equality") {
+        if flag.eq_ignore_ascii_case("disable") {
+            cfg.enable_equalities = false;
+        } else if flag.eq_ignore_ascii_case("enable") {
+            cfg.enable_equalities = true;
+        }
+    }
+    if let Some(flag) = opt.flags.get("frictionloss") {
+        if flag.eq_ignore_ascii_case("disable") {
+            cfg.enable_joint_frictionloss = false;
+        } else if flag.eq_ignore_ascii_case("enable") {
+            cfg.enable_joint_frictionloss = true;
+        }
+    }
+    if let Some(flag) = opt.flags.get("actuation") {
+        if flag.eq_ignore_ascii_case("disable") {
+            cfg.enable_actuation = false;
+        } else if flag.eq_ignore_ascii_case("enable") {
+            cfg.enable_actuation = true;
+        }
+    }
+    if let Some(flag) = opt.flags.get("passive") {
+        if flag.eq_ignore_ascii_case("disable") {
+            cfg.enable_passive_springs = false;
+            cfg.enable_passive_dampers = false;
+            cfg.enable_passive_fluid = false;
+        } else if flag.eq_ignore_ascii_case("enable") {
+            cfg.enable_passive_springs = true;
+            cfg.enable_passive_dampers = true;
+            cfg.enable_passive_fluid = true;
+        }
+    }
+    if let Some(flag) = opt.flags.get("spring") {
+        if flag.eq_ignore_ascii_case("disable") {
+            cfg.enable_passive_springs = false;
+        } else if flag.eq_ignore_ascii_case("enable") {
+            cfg.enable_passive_springs = true;
+        }
+    }
+    if let Some(flag) = opt.flags.get("damper") {
+        if flag.eq_ignore_ascii_case("disable") {
+            cfg.enable_passive_dampers = false;
+        } else if flag.eq_ignore_ascii_case("enable") {
+            cfg.enable_passive_dampers = true;
+        }
+    }
     if opt.integrator.eq_ignore_ascii_case("Euler")
         || opt.integrator.eq_ignore_ascii_case("implicitfast")
     {
@@ -3205,30 +3436,44 @@ fn apply_mjcf_option_to_config(
         cfg.solver_lane = RoboticsSolverLane::PrimalCoupledCones { encoding, solver };
     }
 
-    if let Some(o_sr) = opt.o_solref {
-        cfg.default_solref = Some(match o_sr {
-            MjcfSolRef::TimeConstDampRatio {
-                timeconst_s,
-                dampratio,
-            } => SolverRef::Standard {
-                timeconst_s,
-                dampratio,
-            },
-            MjcfSolRef::DirectStiffnessDamping { stiffness, damping } => SolverRef::Direct {
-                stiffness,
-                damping,
-            },
-        });
-    }
-    if let Some(o_si) = opt.o_solimp {
-        cfg.default_solimp = Some(SolverImp::from_mj_array(o_si).map_err(|e| {
-            RoboticsImportError::InvalidParameter {
-                field: "option.o_solimp",
-                detail: format!("{e}"),
-            }
-        })?);
-    }
+    // Note: MuJoCo's `o_solref` and `o_solimp` override ONLY contacts and ONLY when
+    // `<flag override="enable"/>` is active (handled per geom/pair during scene load);
+    // they must NOT leak globally onto joints, tendons, or equalities.
     Ok(cfg)
+}
+
+fn convert_mjcf_solref(
+    field: &'static str,
+    sr: MjcfSolRef,
+) -> Result<SolverRef, RoboticsImportError> {
+    let out = match sr {
+        MjcfSolRef::TimeConstDampRatio {
+            timeconst_s,
+            dampratio,
+        } => SolverRef::Standard {
+            timeconst_s,
+            dampratio,
+        },
+        MjcfSolRef::DirectStiffnessDamping { stiffness, damping } => {
+            SolverRef::Direct { stiffness, damping }
+        }
+    };
+    out.validate()
+        .map_err(|e| RoboticsImportError::InvalidParameter {
+            field,
+            detail: format!("{e}"),
+        })?;
+    Ok(out)
+}
+
+fn convert_mjcf_solimp(
+    field: &'static str,
+    si: [f64; 5],
+) -> Result<SolverImp, RoboticsImportError> {
+    SolverImp::from_mj_array(si).map_err(|e| RoboticsImportError::InvalidParameter {
+        field,
+        detail: format!("{e}"),
+    })
 }
 
 fn lowered_shape_fluid_semiaxes(
@@ -5159,6 +5404,236 @@ mod tests {
             audit.receipt.passed,
             "aerodynamic scene fwdinv failed: err={}",
             audit.receipt.linf_abs_err
+        );
+    }
+
+    #[test]
+    fn i5_loaded_scene_step1_step2_ctrl_and_hook_match_step_ctrl_bit_for_bit() {
+        let xml = r#"
+<mujoco model="split_ctrl_arm">
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="arm" pos="0 0 0">
+      <joint name="hinge" type="hinge" axis="0 1 0" damping="0.2"/>
+      <geom type="capsule" fromto="0 0 0 0.4 0 0" size="0.03" mass="1.0"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="pos_act" joint="hinge" kp="30.0" kv="3.0"/>
+  </actuator>
+</mujoco>"#;
+        let mut s_mono = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("mono scene");
+        let mut s_split = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("split scene");
+        let mut s_hook = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("hook scene");
+
+        for step in 0..12 {
+            let target = 0.35 * ((step as f64) * 0.2).sin();
+            let _ = s_mono.step_ctrl_default(&[target]).expect("mono");
+            let prep = s_split.step1(0.004).expect("split step1");
+            assert_eq!(prep.link_poses.len(), 1);
+            let _ = s_split.step2_ctrl(&[target], &[]).expect("split step2");
+            let _ = s_hook
+                .step_with_ctrl_hook(0.004, |_world, p| {
+                    assert_eq!(p.link_poses.len(), 1);
+                    Ok(vec![target])
+                })
+                .expect("hook step");
+
+            assert_eq!(
+                s_mono.world.qpos()[0].to_bits(),
+                s_split.world.qpos()[0].to_bits()
+            );
+            assert_eq!(
+                s_mono.world.qvel()[0].to_bits(),
+                s_split.world.qvel()[0].to_bits()
+            );
+            assert_eq!(
+                s_mono.world.qpos()[0].to_bits(),
+                s_hook.world.qpos()[0].to_bits()
+            );
+            assert_eq!(
+                s_mono.world.qvel()[0].to_bits(),
+                s_hook.world.qvel()[0].to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn mjcf_per_constraint_solref_solimp_margin_and_disable_flags_wire_end_to_end() {
+        // 1. Per-equality `solref` on `<weld>` produces measurably different sag under gravity
+        //    (soft timeconst=0.15s sags far more than stiff timeconst=0.008s), and `o_solref`
+        //    without `<flag override="enable"/>` must NOT leak into equalities or joints!
+        let make_weld_xml = |solref: &str| {
+            format!(
+                r#"
+<mujoco model="weld_imp">
+  <option timestep="0.004" gravity="0 0 -9.81" o_solref="0.5 1.0"/>
+  <worldbody>
+    <body name="box" pos="0 0 1">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="2.0" diaginertia="0.02 0.02 0.02"/>
+      <geom type="sphere" size="0.05" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+  <equality>
+    <weld body1="box" solref="{solref}" solimp="0.9 0.95 0.001 0.5 2"/>
+  </equality>
+</mujoco>"#
+            )
+        };
+        let mut s_stiff = LoadedRoboticsScene::from_mjcf_str(
+            &make_weld_xml("0.008 1.0"),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("stiff weld");
+        let mut s_soft = LoadedRoboticsScene::from_mjcf_str(
+            &make_weld_xml("0.15 1.0"),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("soft weld");
+        for _ in 0..80 {
+            s_stiff.step_ctrl_default(&[]).expect("stiff step");
+            s_soft.step_ctrl_default(&[]).expect("soft step");
+        }
+        let sag_stiff = s_stiff.world.qpos()[2].abs();
+        let sag_soft = s_soft.world.qpos()[2].abs();
+        assert!(
+            sag_soft > sag_stiff * 5.0 && sag_stiff < 0.005,
+            "per-equality solref must differentiate soft ({sag_soft}) vs stiff ({sag_stiff}) weld sag"
+        );
+        assert!(
+            s_soft
+                .check_fwdinv(0.004, &[], 1.0e-11)
+                .expect("soft weld fwdinv")
+                .receipt
+                .passed
+        );
+
+        // 2. Per-joint `margin` + `solreflimit` + per-tendon `margin` + `solreflimit` + `solreffriction`:
+        //    a slider with range="0 1" and margin="0.2" engages its upper limit early at q > 0.8
+        //    and pushes smoothly toward 0.8 without waiting for q = 1.0!
+        let jlim_xml = r#"
+<mujoco model="joint_tendon_imp">
+  <option timestep="0.004" gravity="0 0 0"/>
+  <worldbody>
+    <body name="slider" pos="0 0 0">
+      <joint name="s" type="slide" axis="1 0 0" limited="true" range="0 1"
+             margin="0.2" solreflimit="0.02 1.0" solimplimit="0.9 0.95 0.01 0.5 2"
+             frictionloss="0.5" solreffriction="0.01 1.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom type="sphere" size="0.05" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="t" limited="true" range="0 0.9" margin="0.15"
+           solreflimit="0.02 1.0" solimplimit="0.9 0.95 0.01 0.5 2"
+           frictionloss="0.2" solreffriction="0.01 1.0" solimpfriction="0.9 0.95 0.001 0.5 2">
+      <joint joint="s" coef="1.0"/>
+    </fixed>
+  </tendon>
+  <keyframe>
+    <key name="init" qpos="0.88" qvel="0.0"/>
+  </keyframe>
+</mujoco>"#;
+        let mut s_lim = LoadedRoboticsScene::from_mjcf_str(
+            jlim_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions {
+                initial_keyframe: Some("init".to_owned()),
+                ..RoboticsImportOptions::default()
+            },
+        )
+        .expect("joint/tendon margin scene");
+        for _ in 0..30 {
+            s_lim.step_ctrl_default(&[]).expect("margin step");
+        }
+        assert!(
+            s_lim.world.qpos()[0] < 0.84,
+            "joint (margin=0.2 -> 0.8) & tendon (margin=0.15 -> 0.75) limits must push slider back from 0.88, got {}",
+            s_lim.world.qpos()[0]
+        );
+        assert!(
+            s_lim
+                .check_fwdinv(0.004, &[], 1.0e-11)
+                .expect("margin fwdinv")
+                .receipt
+                .passed
+        );
+
+        // 3. `<flag limit="disable" equality="disable" frictionloss="disable"
+        //           spring="disable" damper="disable" actuation="disable"/>` cleanly disables
+        //    every subsystem while keeping `check_fwdinv` exact!
+        let disabled_xml = r#"
+<mujoco model="all_flags_disabled">
+  <option timestep="0.004" gravity="0 0 0">
+    <flag limit="disable" equality="disable" frictionloss="disable"
+          spring="disable" damper="disable" actuation="disable"/>
+  </option>
+  <worldbody>
+    <body name="b" pos="0 0 0">
+      <joint name="j" type="slide" axis="1 0 0" limited="true" range="-0.1 0.1"
+             stiffness="50.0" damping="10.0" frictionloss="20.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom type="sphere" size="0.05" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+  <equality>
+    <joint joint1="j" polycoef="0 0 0 0 0"/>
+  </equality>
+  <actuator>
+    <motor name="m" joint="j" gear="50"/>
+  </actuator>
+  <keyframe>
+    <key name="init" qpos="0.05" qvel="1.0"/>
+  </keyframe>
+</mujoco>"#;
+        let mut s_dis = LoadedRoboticsScene::from_mjcf_str(
+            disabled_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions {
+                initial_keyframe: Some("init".to_owned()),
+                ..RoboticsImportOptions::default()
+            },
+        )
+        .expect("disabled flags scene");
+        for _ in 0..50 {
+            s_dis.step_ctrl_default(&[1.0]).expect("free coast step");
+        }
+        // With all flags disabled and gravity=0, velocity must remain constant 1.0 m/s
+        // and position must freely pass the disabled range upper limit 0.1 to 0.05 + 0.2 = 0.25!
+        assert!(
+            (s_dis.world.qvel()[0] - 1.0).abs() < 1.0e-12,
+            "disabled flags must allow unperturbed coasting v=1.0, got {}",
+            s_dis.world.qvel()[0]
+        );
+        assert!(
+            (s_dis.world.qpos()[0] - 0.25).abs() < 1.0e-12,
+            "disabled limit must let slider cross 0.1 to 0.25, got {}",
+            s_dis.world.qpos()[0]
+        );
+        assert!(
+            s_dis
+                .check_fwdinv(0.004, &[1.0], 1.0e-11)
+                .expect("disabled fwdinv")
+                .receipt
+                .passed
         );
     }
 }
