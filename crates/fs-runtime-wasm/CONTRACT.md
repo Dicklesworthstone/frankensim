@@ -39,6 +39,9 @@
   `site_pose`, `body_jacobian_flat`, `site_jacobian_flat`, `site_jacobian_dot_flat`,
   `geom_jacobian_flat`, `subtree_com_jacobian_flat`, `subtree_angmom_matrix_flat`,
   `full_mass_matrix`, `solve_mass_matrix`, `bias_forces`, `inverse_dynamics_rne`),
+  MuJoCo split stepping and non-mutating linearization/inverse-dynamics derivatives
+  (`step1`, `step2_ctrl`, `smooth_vel_jacobian_flat`, `transition_fd_json`,
+  `inverse_fd_json`),
   canonical copy-back export (`export_mjcf`, `export_mjz`),
   and canonical JSON `debug_scene_json` overlays.
 - **`robotics-flex` opt-in feature (`WasmFlexRoboticsScene`, `WasmFlexRoboticsCheckpoint`)**:

@@ -2023,7 +2023,7 @@ impl LoadedFlexRoboticsScene {
                     r.node_masses.as_slice(),
                     r.state.positions.as_slice(),
                     r.state.velocities.as_slice(),
-                    false,
+                    true,
                 ),
             };
             let mut nd = 0usize;
@@ -2633,34 +2633,15 @@ impl LoadedFlexRoboticsScene {
                     (FlexStepReceipt::Shell2d(rec), true)
                 }
                 CompiledMjcfFlexComp::Rod1d(rod) => {
-                    let baked_g = rod.component.gravity_m_s2();
-                    let dg = [
-                        rod.gravity_m_s2[0] - baked_g[0],
-                        rod.gravity_m_s2[1] - baked_g[1],
-                        rod.gravity_m_s2[2] - baked_g[2],
-                    ];
-                    let ext_rod = if dg != [0.0, 0.0, 0.0] {
-                        let mut buf = ext_forces_opt.unwrap_or_else(|| vec![[0.0; 3]; n_nodes]);
-                        for i in 0..n_nodes {
-                            if !rod.pinned[i] {
-                                let m = rod.node_masses[i];
-                                buf[i][0] += m * dg[0];
-                                buf[i][1] += m * dg[1];
-                                buf[i][2] += m * dg[2];
-                            }
-                        }
-                        Some(buf)
-                    } else {
-                        ext_forces_opt
-                    };
                     let rec = rod.step_with_contacts(
                         dt_s,
                         specs,
-                        ext_rod.as_deref(),
+                        ext_forces_opt.as_deref(),
                         Some(&mut evals),
                     )?;
-                    // CompiledFlexCompRod applies critical normal damping c_n = 2 sqrt(k * m_eff),
-                    // matching CompiledFlexCompShell for realized reaction & AL multiplier updates.
+                    // CompiledFlexCompRod syncs `rod.gravity_m_s2` directly into `DerCableComponent`
+                    // and applies critical normal damping c_n = 2 sqrt(k * m_eff), matching
+                    // CompiledFlexCompShell for realized reaction & AL multiplier updates.
                     (FlexStepReceipt::Rod1d(rec), true)
                 }
             };

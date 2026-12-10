@@ -3698,6 +3698,15 @@ impl CompiledFlexCompRod {
                 value: dt_s,
             });
         }
+        for axis in 0..3 {
+            if !self.gravity_m_s2[axis].is_finite() {
+                return Err(FlexContactStepError::NonFinite {
+                    field: "gravity_m_s2",
+                    index: axis,
+                });
+            }
+        }
+        self.component.set_gravity(self.gravity_m_s2)?;
         let n_nodes = self.state.positions.len();
         let n_dof = 3 * n_nodes;
         if let Some(ext) = ext_forces {
@@ -3788,8 +3797,12 @@ impl CompiledFlexCompRod {
                         }
                         let v_node = self.state.velocities[v_idx];
                         let v_node_n = v_node[0] * nu[0] + v_node[1] * nu[1] + v_node[2] * nu[2];
-                        let v_rigid_n = v_node_n - rel_vn;
-                        let rhs_shift = w_imp * s_p * v_rigid_n;
+                        let v_other_n = if s_p >= 0.0 {
+                            v_node_n - rel_vn
+                        } else {
+                            v_node_n + rel_vn
+                        };
+                        let rhs_shift = w_imp * s_p.abs() * v_other_n;
                         self.force_buf[v_idx][0] += rhs_shift * nu[0];
                         self.force_buf[v_idx][1] += rhs_shift * nu[1];
                         self.force_buf[v_idx][2] += rhs_shift * nu[2];

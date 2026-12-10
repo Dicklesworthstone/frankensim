@@ -22,8 +22,8 @@ use fs_runtime::robotics_import::{
 };
 use fs_runtime::robotics_world::{
     DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
-    GeomSurfaceVelocity, PerturbConfig, PerturbMode, PerturbState, RoboticsWorld, SimHistory,
-    SpatialJacobian, StepControl,
+    GeomSurfaceVelocity, InverseFdConfig, PerturbConfig, PerturbMode, PerturbState, RoboticsWorld,
+    SimHistory, SmoothVelJacobianConfig, SpatialJacobian, StepControl, TransitionFdConfig,
 };
 use fs_runtime::tactile::{
     TouchGridDeposition, TouchGridDescriptor, TouchGridSensor, TouchGridTarget,
@@ -1350,6 +1350,138 @@ impl WasmRoboticsScene {
         out
     }
 
+    /// Phase 1 of a MuJoCo-style split step (`mj_step1`): prepare kinematics,
+    /// broadphase, and contacts at step duration `dt_s` without advancing committed
+    /// state, returning the detected contact count so JS/TS controllers can inspect
+    /// poses/sensors before calling [`Self::step2_ctrl`].
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = step1))]
+    pub fn step1(&mut self, dt_s: f64) -> Result<usize, String> {
+        let prep = self
+            .scene
+            .step1(dt_s)
+            .map_err(|e| robotics_err("step1-failed", "step", e.to_string()))?;
+        Ok(prep.detected_contacts.len())
+    }
+
+    /// Phase 2 of a MuJoCo-style split step (`mj_step2`): evaluate compiled actuators
+    /// under `ctrl`, finish the prepared substep from [`Self::step1`], advance the
+    /// scrub history ring, and return the updated total step count.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = step2Ctrl))]
+    pub fn step2_ctrl(&mut self, ctrl: &[f64]) -> Result<u64, String> {
+        let _rep = self
+            .scene
+            .step2_ctrl(ctrl, &[])
+            .map_err(|e| robotics_err("step2-failed", "step", e.to_string()))?;
+        self.steps = self.steps.saturating_add(1);
+        self.record_current_history_frame()?;
+        Ok(self.steps)
+    }
+
+    /// Compute the exact analytical smooth velocity Jacobian `qDeriv` (`nv × nv`,
+    /// row-major, MuJoCo `mjd_smooth_vel`) at the current state and control `ctrl`
+    /// without mutating committed state.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = smoothVelJacobianFlat))]
+    pub fn smooth_vel_jacobian_flat(&mut self, dt_s: f64, ctrl: &[f64]) -> Result<Vec<f64>, String> {
+        let jac = self
+            .scene
+            .smooth_vel_jacobian(dt_s, ctrl, SmoothVelJacobianConfig::default())
+            .map_err(|e| robotics_err("smooth-vel-jac-failed", "derivatives", e.to_string()))?;
+        Ok(jac.dense)
+    }
+
+    /// Compute non-mutating discrete-time finite-difference state-transition Jacobians
+    /// `(A, B [, C, D])` (MuJoCo `mjd_transitionFD`) serialized as canonical JSON:
+    /// `{"nx":..,"nv":..,"na":..,"nu":..,"ns":..,"a":[..],"b":[..],"c":[..]|null,"d":[..]|null}`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = transitionFdJson))]
+    pub fn transition_fd_json(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+        eps: f64,
+        centered: bool,
+        include_sensors: bool,
+    ) -> Result<String, String> {
+        let cfg = TransitionFdConfig {
+            eps,
+            centered,
+            include_sensors,
+        };
+        let lin = self
+            .scene
+            .transition_fd(dt_s, ctrl, cfg)
+            .map_err(|e| robotics_err("transition-fd-failed", "derivatives", e.to_string()))?;
+        let mut out = String::with_capacity((lin.a.len() + lin.b.len()) * 16 + 128);
+        let _ = write!(
+            out,
+            "{{\"nx\":{},\"nv\":{},\"na\":{},\"nu\":{},\"ns\":{},\"a\":",
+            lin.nx, lin.nv, lin.na, lin.nu, lin.ns
+        );
+        push_json_f64_array(&mut out, &lin.a);
+        out.push_str(",\"b\":");
+        push_json_f64_array(&mut out, &lin.b);
+        out.push_str(",\"c\":");
+        match lin.c.as_deref() {
+            Some(c) => push_json_f64_array(&mut out, c),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"d\":");
+        match lin.d.as_deref() {
+            Some(d) => push_json_f64_array(&mut out, d),
+            None => out.push_str("null"),
+        }
+        out.push('}');
+        Ok(out)
+    }
+
+    /// Compute non-mutating contact-consistent discrete inverse-dynamics Jacobians
+    /// `(DfDq, DfDv, DfDa [, DsDq, DsDv, DsDa])` (MuJoCo `mjd_inverseFD`) serialized
+    /// as canonical JSON.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = inverseFdJson))]
+    pub fn inverse_fd_json(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+        qacc: &[f64],
+        eps: f64,
+        centered: bool,
+        include_sensors: bool,
+    ) -> Result<String, String> {
+        let cfg = InverseFdConfig {
+            eps,
+            centered,
+            include_sensors,
+        };
+        let jac = self
+            .scene
+            .inverse_fd(dt_s, ctrl, qacc, cfg)
+            .map_err(|e| robotics_err("inverse-fd-failed", "derivatives", e.to_string()))?;
+        let mut out = String::with_capacity(jac.df_da.len() * 48 + 128);
+        let _ = write!(out, "{{\"nv\":{},\"ns\":{},\"df_dq\":", jac.nv, jac.ns);
+        push_json_f64_array(&mut out, &jac.df_dq);
+        out.push_str(",\"df_dv\":");
+        push_json_f64_array(&mut out, &jac.df_dv);
+        out.push_str(",\"df_da\":");
+        push_json_f64_array(&mut out, &jac.df_da);
+        out.push_str(",\"ds_dq\":");
+        match jac.ds_dq.as_deref() {
+            Some(m) => push_json_f64_array(&mut out, m),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"ds_dv\":");
+        match jac.ds_dv.as_deref() {
+            Some(m) => push_json_f64_array(&mut out, m),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"ds_da\":");
+        match jac.ds_da.as_deref() {
+            Some(m) => push_json_f64_array(&mut out, m),
+            None => out.push_str("null"),
+        }
+        out.push('}');
+        Ok(out)
+    }
+
     /// Return the row-major `6 × nv` world-frame spatial Jacobian `[J_lin (3×nv); J_ang (3×nv)]`
     /// at named body `name` (MuJoCo `mj_jacBody`, exact for welded children).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = bodyJacobianFlat))]
@@ -1596,6 +1728,21 @@ fn push_json_str_list<'a>(out: &mut String, iter: impl Iterator<Item = &'a str>)
             out.push(',');
         }
         push_json_str(out, item);
+    }
+    out.push(']');
+}
+
+fn push_json_f64_array(out: &mut String, vals: &[f64]) {
+    out.push('[');
+    for (i, &v) in vals.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        if v.is_finite() {
+            let _ = write!(out, "{v}");
+        } else {
+            out.push_str("null");
+        }
     }
     out.push(']');
 }
@@ -2304,5 +2451,93 @@ mod tests {
             z_after > z_before + 0.05,
             "inverted gravity must lift sphere upward: before={z_before}, after={z_after}"
         );
+    }
+
+    #[test]
+    fn wasm_export_mjcf_mjz_split_step_and_fd_derivatives() {
+        let mjcf = r#"
+<mujoco model="wasm_fd_export">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <worldbody>
+    <body name="pend" pos="0 0 1.0">
+      <joint name="hinge" type="hinge" axis="0 1 0" damping="0.2"/>
+      <inertial pos="0 0 -0.25" mass="1.0" diaginertia="0.02 0.02 0.01"/>
+      <geom name="rod" type="capsule" fromto="0 0 0 0 0 -0.5" size="0.02"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="act" joint="hinge" gear="1.0"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_pos" joint="hinge"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut rt = WasmRoboticsScene::from_mjcf(mjcf).expect("load pendulum");
+        let mut rt_split = WasmRoboticsScene::from_mjcf(mjcf).expect("load split pendulum");
+
+        // 1. Split step1/step2Ctrl matches stepCtrl bit-for-bit!
+        for _ in 0..5 {
+            let s_direct = rt.step_ctrl(0.005, &[0.6]).expect("step_ctrl");
+            let _ncon = rt_split.step1(0.005).expect("step1");
+            let s_split = rt_split.step2_ctrl(&[0.6]).expect("step2_ctrl");
+            assert_eq!(s_direct, s_split);
+            assert_eq!(rt.qpos(), rt_split.qpos());
+            assert_eq!(rt.qvel(), rt_split.qvel());
+        }
+
+        // 2. Non-mutating analytical qDeriv, transitionFdJson, and inverseFdJson!
+        let q_before = rt.qpos();
+        let v_before = rt.qvel();
+        let qderiv = rt
+            .smooth_vel_jacobian_flat(0.005, &[0.6])
+            .expect("smoothVelJacobianFlat");
+        assert_eq!(qderiv.len(), 1);
+        assert!(
+            (qderiv[0] + 0.2).abs() < 1.0e-12,
+            "expected qDeriv == -damping (-0.2), got {}",
+            qderiv[0]
+        );
+        let tfd = rt
+            .transition_fd_json(0.005, &[0.6], 1.0e-6, true, true)
+            .expect("transitionFdJson");
+        assert!(tfd.starts_with("{\"nx\":2,\"nv\":1,\"na\":0,\"nu\":1,\"ns\":1,\"a\":["));
+        let c_start = tfd.find("\"c\":[").expect("c array") + 5;
+        let c_end = c_start + tfd[c_start..].find(']').expect("c end");
+        let c_vals: Vec<f64> = tfd[c_start..c_end]
+            .split(',')
+            .map(|s| s.parse::<f64>().expect("finite f64 in c"))
+            .collect();
+        assert_eq!(c_vals.len(), 2);
+        assert!(
+            (c_vals[0] - 1.0).abs() < 1.0e-2,
+            "unexpected ds_pos/dq: {:?}",
+            c_vals
+        );
+        let ifd = rt
+            .inverse_fd_json(0.005, &[0.6], &[1.0], 1.0e-6, true, false)
+            .expect("inverseFdJson");
+        assert!(ifd.starts_with("{\"nv\":1,\"ns\":0,\"df_dq\":["));
+        assert!(ifd.contains("\"ds_da\":null"));
+        let da_start = ifd.find("\"df_da\":[").expect("df_da") + 9;
+        let da_end = da_start + ifd[da_start..].find(']').expect("df_da end");
+        let df_da: f64 = ifd[da_start..da_end].parse().expect("finite df_da");
+        let m00 = rt.full_mass_matrix().expect("mass")[0];
+        assert!(
+            (df_da - (m00 + 0.005 * 0.2)).abs() < 1.0e-6,
+            "DfDa={df_da} must match M + dt*damping = {}",
+            m00 + 0.005 * 0.2
+        );
+        assert_eq!(rt.qpos(), q_before);
+        assert_eq!(rt.qvel(), v_before);
+
+        // 3. Canonical MJCF & .mjz round-trip reload!
+        let xml_out = rt.export_mjcf(true).expect("exportMjcf");
+        assert!(xml_out.contains("live_state"));
+        let mjz_out = rt.export_mjz(true).expect("exportMjz");
+        let reloaded = WasmRoboticsScene::from_mjz(&mjz_out, "model").expect("reload mjz");
+        assert_eq!(reloaded.nq(), 1);
+        assert_eq!(reloaded.nu(), 1);
     }
 }

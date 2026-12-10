@@ -1509,9 +1509,11 @@ mod tests {
         assert!(dbg_json.contains("\"category\":\"camera_frustum\""));
 
         // Live gravity inversion moves both rigid box and deformable balloon upward!
+        // (After 40 steps falling at -9.81 m/s^2, v_z ~= -0.78 m/s so reversing momentum
+        // and climbing > +0.01 m above z_b0 takes ~0.18 s = 90 steps.)
         let z_b0 = scene.flex_center_of_mass(0).unwrap()[2];
         scene.set_gravity(0.0, 0.0, 9.81).expect("invert gravity");
-        for _ in 0..50 {
+        for _ in 0..100 {
             scene.step_ctrl_default(&[]).expect("step inverted");
         }
         assert!(scene.flex_center_of_mass(0).unwrap()[2] > z_b0 + 0.01);
