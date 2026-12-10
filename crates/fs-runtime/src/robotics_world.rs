@@ -61,11 +61,15 @@ use fs_contact::speculative::{
     SpeculativeConfig, SpeculativeContact, SpeculativeDistanceMode, SpeculativeGeom,
     SpeculativeScratch, speculative_advance_pair_into,
 };
+pub use fs_control::perturb::{PerturbConfig, PerturbMode, PerturbState, PerturbWrench, RigidPose};
+use fs_control::perturb::{SelectedBodyKinematics, effective_mass_from_inv_trace};
 use fs_ga::{Quat, Se3, So3, Twist, Vec3, Wrench};
 use fs_geom::heightfield::HeightFieldChart;
 use fs_math::det;
+pub use fs_mbd::articulated::com_frame::InvWeight0;
 use fs_mbd::articulated::com_frame::{
-    ComFrameError, ComFrameWorkspace, com_jac_dif_pair_world_into, com_pos_into, com_vel_into,
+    ComFrameError, ComFrameWorkspace, com_apply_ft_into, com_jac_dif_pair_world_into,
+    com_point_jacobian_world_into, com_pos_into, com_vel_into, compute_invweight0,
     normalize_qpos_quats_into,
 };
 use fs_mbd::articulated::discrete_metric::{
@@ -105,6 +109,7 @@ use crate::robotics_sensors::RoboticsSensorBank;
 use fs_query::gjk_epa::ConvexGeom;
 use fs_query::hull::ConvexHull;
 use fs_query::primitives::{ColliderPose, ColliderShape, ContactPoint, ContactQuery};
+pub use fs_query::sdf::ParametricSdf;
 use fs_query::sdf::SdfGeometry;
 use fs_query::sdf::octree_sdf::{OctreeSdf, TriangleBvh};
 
@@ -127,6 +132,8 @@ pub enum WorldShape {
     HeightField(Arc<HeightFieldChart>),
     /// Analytic primitive SDF chart.
     PrimitiveSdf(ColliderShape),
+    /// Parametric assembly SDF chart (`Torus`, `Bowl`, `Bolt`, `Nut`, `InvoluteGear`).
+    ParametricSdf(ParametricSdf),
     /// Shared crack-free `C^0` octree signed distance field.
     OctreeSdf(Arc<OctreeSdf>),
     /// Shared indexed triangle-mesh BVH (collidable against SDF geometries).
@@ -140,6 +147,7 @@ impl WorldShape {
             Self::Hull(h) => GeomCollider::Hull(h.as_ref()),
             Self::HeightField(hf) => GeomCollider::HeightField(hf.as_ref()),
             Self::PrimitiveSdf(s) => GeomCollider::Sdf(SdfGeometry::Primitive(*s)),
+            Self::ParametricSdf(p) => GeomCollider::Sdf(SdfGeometry::Parametric(*p)),
             Self::OctreeSdf(oct) => GeomCollider::Sdf(SdfGeometry::Octree(oct.as_ref())),
             Self::TriangleMesh(mesh) => GeomCollider::TriangleMesh(mesh.as_ref()),
         }
@@ -168,7 +176,10 @@ impl WorldShape {
                 ColliderShape::Box { half_extents } => ConvexGeom::Box { half_extents },
             }),
             Self::Hull(h) => Some(ConvexGeom::Hull(h.as_ref())),
-            Self::HeightField(_) | Self::OctreeSdf(_) | Self::TriangleMesh(_) => None,
+            Self::HeightField(_)
+            | Self::ParametricSdf(_)
+            | Self::OctreeSdf(_)
+            | Self::TriangleMesh(_) => None,
         }
     }
 
@@ -214,6 +225,25 @@ impl WorldShape {
                     bounding_radius: det::sqrt(
                         hx * hx + hy * hy + z_hi.abs().max(z_lo.abs()).powi(2),
                     ),
+                }
+            }
+            Self::ParametricSdf(p) => {
+                let (lo, hi) = p.local_aabb();
+                let mx = lo[0].abs().max(hi[0].abs());
+                let my = lo[1].abs().max(hi[1].abs());
+                let mz = lo[2].abs().max(hi[2].abs());
+                SapGeomShape::Bounded {
+                    local_center: [
+                        0.5 * (lo[0] + hi[0]),
+                        0.5 * (lo[1] + hi[1]),
+                        0.5 * (lo[2] + hi[2]),
+                    ],
+                    local_half_extents: [
+                        0.5 * (hi[0] - lo[0]),
+                        0.5 * (hi[1] - lo[1]),
+                        0.5 * (hi[2] - lo[2]),
+                    ],
+                    bounding_radius: det::sqrt(mx * mx + my * my + mz * mz),
                 }
             }
             Self::OctreeSdf(oct) => {
@@ -271,6 +301,13 @@ impl WorldShape {
                 det::sqrt(r2)
             }
             Self::HeightField(_) => 0.0,
+            Self::ParametricSdf(p) => {
+                let (lo, hi) = p.local_aabb();
+                let mx = lo[0].abs().max(hi[0].abs());
+                let my = lo[1].abs().max(hi[1].abs());
+                let mz = lo[2].abs().max(hi[2].abs());
+                det::sqrt(mx * mx + my * my + mz * mz)
+            }
             Self::OctreeSdf(oct) => {
                 let (lo, hi) = oct.root_aabb();
                 let mx = lo[0].abs().max(hi[0].abs());
@@ -425,6 +462,17 @@ impl WorldGeom {
             .material
             .unwrap_or_else(|| ContactMaterial::from_sliding_mu(self.friction_mu).with_condim(self.condim).with_margin_m(self.margin_m));
         mat.gap_m = gap_m;
+        self.material = Some(mat);
+        self
+    }
+
+    /// Set nonnegative translated-cone normal adhesion capacity `adhesion_n` `[N]`.
+    #[must_use]
+    pub fn with_adhesion_n(mut self, adhesion_n: f64) -> Self {
+        let mut mat = self
+            .material
+            .unwrap_or_else(|| ContactMaterial::from_sliding_mu(self.friction_mu).with_condim(self.condim).with_margin_m(self.margin_m));
+        mat.adhesion_n = adhesion_n;
         self.material = Some(mat);
         self
     }
@@ -691,7 +739,7 @@ impl WorldCommand {
 /// Stick / slip / separated physical regime of a solved contact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ContactRegime {
-    /// No compressive contact reaction (`normal_force_n <= 1e-12 N`).
+    /// No active normal or adhesive reaction (`f_n + adhesion_n <= 1e-12 N`).
     Separated,
     /// Active contact resisting tangential shear inside the friction cone.
     Sticking,
@@ -725,7 +773,8 @@ pub struct ContactOutcome {
     pub condim: ContactDim,
     /// Effective 5-tuple friction `[slide1, slide2, spin, roll1, roll2]`.
     pub friction: [f64; 5],
-    /// Solved normal reaction force `[N]` (`>= 0`).
+    /// Solved normal reaction force `[N]` (`>= 0` for standard unilateral contacts;
+    /// may be negative down to `-adhesion_n` under tensile pull-off on adhesive contacts).
     pub normal_force_n: f64,
     /// Solved tangential/spin/roll forces `[f_t1, f_t2, f_spin, f_roll1, f_roll2]`.
     pub friction_force: [f64; 5],
@@ -847,6 +896,7 @@ impl std::error::Error for RoboticsWorldError {}
 /// episode resets and deterministic rollback for MPC/RL rollouts or interactive scrubbing.
 #[derive(Clone, Debug)]
 pub struct RoboticsWorldCheckpoint {
+    topology_hash: u64,
     nq: usize,
     nv: usize,
     nlink: usize,
@@ -876,8 +926,11 @@ pub struct RoboticsWorldCheckpoint {
     last_tendon_limit_pos: Vec<f64>,
     last_tendon_limit_vel: Vec<f64>,
     last_tendon_limit_frc: Vec<f64>,
+    narrowphase_error_count: u64,
+    last_narrowphase_error: Option<String>,
     last_contacts: Vec<ContactOutcome>,
     last_islands: Vec<ConstraintIsland>,
+    last_total_adhesion_pull_n: f64,
 }
 
 impl RoboticsWorldCheckpoint {
@@ -950,6 +1003,7 @@ pub struct RoboticsWorld {
     last_narrowphase_error: Option<String>,
     last_contacts: Vec<ContactOutcome>,
     last_islands: Vec<ConstraintIsland>,
+    last_total_adhesion_pull_n: f64,
     prepared: Option<PreparedSubstep>,
     prepared_contacts_stale: bool,
 }
@@ -1101,6 +1155,7 @@ impl RoboticsWorld {
             last_narrowphase_error: None,
             last_contacts: Vec::new(),
             last_islands: Vec::new(),
+            last_total_adhesion_pull_n: 0.0,
             prepared: None,
             prepared_contacts_stale: false,
         })
@@ -1129,6 +1184,210 @@ impl RoboticsWorld {
     #[must_use]
     pub fn last_islands(&self) -> &[ConstraintIsland] {
         &self.last_islands
+    }
+
+    /// Total realized tensile adhesive pull-off force `sum max(0, -f_n)` `[N]` from the
+    /// most recently committed `PrimalCoupledCones` substep (`0.0` when non-adhesive or `DualScalarBox`).
+    #[must_use]
+    pub const fn last_total_adhesion_pull_n(&self) -> f64 {
+        self.last_total_adhesion_pull_n
+    }
+
+    /// Precompute MuJoCo-class reference diagonal inverse inertia weights (`invweight0`)
+    /// for every link and DoF at `qpos_ref` (defaults to the world's current `qpos`).
+    pub fn compute_invweight0(
+        &self,
+        qpos_ref: Option<&[f64]>,
+    ) -> Result<InvWeight0, RoboticsWorldError> {
+        let q = qpos_ref.unwrap_or(&self.qpos);
+        compute_invweight0(&self.model, BaseState::stationary(Se3::identity()), q)
+            .map_err(RoboticsWorldError::ComFrame)
+    }
+
+    /// Build `SelectedBodyKinematics` for `link` at the current `(qpos, qvel)`.
+    fn selected_body_kinematics(
+        &mut self,
+        link: usize,
+    ) -> Result<SelectedBodyKinematics, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "perturb link index out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(&self.model, base, &self.qpos, &self.qvel, &mut self.art_ws)
+            .map_err(RoboticsWorldError::Articulated)?;
+        let pose = fk.world_from_link[link];
+        let pos = pose.translation();
+        let q = *pose.rotation().as_quat();
+        let com_local = self.model.links()[link].inertia().center_of_mass();
+        let com_world = pose
+            .transform_point(com_local)
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite body CoM pose"))?;
+        let twist = fk.body_twist[link];
+        let v_com_body = twist.linear + twist.angular.cross(com_local);
+        let linvel_w = pose
+            .rotation()
+            .rotate(v_com_body)
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite body linear velocity"))?;
+        let rotvel_w = pose
+            .rotation()
+            .rotate(twist.angular)
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite body angular velocity"))?;
+        Ok(SelectedBodyKinematics {
+            xpos: [pos.x, pos.y, pos.z],
+            xquat: [q.w, q.x, q.y, q.z],
+            xipos: [com_world.x, com_world.y, com_world.z],
+            body_iquat: [1.0, 0.0, 0.0, 0.0],
+            linvel_world: [linvel_w.x, linvel_w.y, linvel_w.z],
+            rotvel_world: [rotvel_w.x, rotvel_w.y, rotvel_w.z],
+        })
+    }
+
+    /// Initialize an inertia-normalized 3D interactive drag anchor ([`PerturbState`])
+    /// grabbing `local_grab_point` (in `link`'s body frame) at the world's current pose.
+    ///
+    /// Computes exact articulated effective translational mass
+    /// `local_mass = 3 / trace(J_p M^{-1} J_p^T)` and effective rotational inertia
+    /// `rot_inertia = 3 / trace(J_r M^{-1} J_r^T)` using the world's `TreeSparseFactor`
+    /// so drag stiffness feels uniform from 20 g mugs to 80 kg robots.
+    pub fn init_perturb(
+        &mut self,
+        link: usize,
+        local_grab_point: [f64; 3],
+        mode: PerturbMode,
+    ) -> Result<PerturbState, RoboticsWorldError> {
+        if !local_grab_point.iter().all(|v| v.is_finite()) {
+            return Err(RoboticsWorldError::Invalid(
+                "local_grab_point must be finite",
+            ));
+        }
+        let body = self.selected_body_kinematics(link)?;
+        let nv = self.model.dof_count();
+        let base = BaseState::stationary(Se3::identity());
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        crba_into_masked(&self.model, &self.qpos, None, &mut self.art_ws, &mut self.imp_mass)
+            .map_err(RoboticsWorldError::Articulated)?;
+        self.imp_factor
+            .factor_into(&self.imp_mass)
+            .map_err(RoboticsWorldError::Articulated)?;
+
+        let sel_w = {
+            let pose = Se3::from_parts(
+                So3::try_from_quat(Quat {
+                    w: body.xquat[0],
+                    x: body.xquat[1],
+                    y: body.xquat[2],
+                    z: body.xquat[3],
+                })
+                .map_err(ArticulatedError::from)
+                .map_err(RoboticsWorldError::Articulated)?,
+                Vec3::new(body.xpos[0], body.xpos[1], body.xpos[2]),
+            )
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite link pose"))?;
+            pose.transform_point(Vec3::new(
+                local_grab_point[0],
+                local_grab_point[1],
+                local_grab_point[2],
+            ))
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite grab point"))?
+        };
+        let mut jac_ang = vec![[0.0_f64; 3]; nv];
+        let mut jac_lin = vec![[0.0_f64; 3]; nv];
+        let _ = com_point_jacobian_world_into(
+            &self.com_ws,
+            link,
+            sel_w,
+            &mut jac_ang,
+            &mut jac_lin,
+        )
+        .map_err(RoboticsWorldError::ComFrame)?;
+
+        let mut rhs = vec![0.0_f64; nv];
+        let mut sol = vec![0.0_f64; nv];
+        let mut trace_lin = 0.0_f64;
+        let mut trace_ang = 0.0_f64;
+        for axis in 0..3 {
+            for d in 0..nv {
+                rhs[d] = jac_lin[d][axis];
+            }
+            self.imp_factor
+                .solve_into(&rhs, &mut sol)
+                .map_err(RoboticsWorldError::Articulated)?;
+            for d in 0..nv {
+                trace_lin += rhs[d] * sol[d];
+            }
+            for d in 0..nv {
+                rhs[d] = jac_ang[d][axis];
+            }
+            self.imp_factor
+                .solve_into(&rhs, &mut sol)
+                .map_err(RoboticsWorldError::Articulated)?;
+            for d in 0..nv {
+                trace_ang += rhs[d] * sol[d];
+            }
+        }
+        let local_mass = effective_mass_from_inv_trace(trace_lin);
+        let rot_inertia = effective_mass_from_inv_trace(trace_ang);
+        Ok(PerturbState::init(
+            mode,
+            &body,
+            local_grab_point,
+            local_mass,
+            rot_inertia,
+        ))
+    }
+
+    /// Evaluate the inertia-normalized interactive drag wrench on `link` at the current state.
+    pub fn compute_perturb_wrench(
+        &mut self,
+        link: usize,
+        perturb: &PerturbState,
+        cfg: &PerturbConfig,
+    ) -> Result<PerturbWrench, RoboticsWorldError> {
+        let body = self.selected_body_kinematics(link)?;
+        Ok(perturb.compute_wrench(&body, cfg))
+    }
+
+    /// Evaluate the interactive drag wrench on `link` and accumulate its generalized force
+    /// `J_com^T [torque_com; force]` directly into `qfrc_out` (length `nv`).
+    pub fn accumulate_perturb_qfrc(
+        &mut self,
+        link: usize,
+        perturb: &PerturbState,
+        cfg: &PerturbConfig,
+        qfrc_out: &mut [f64],
+    ) -> Result<PerturbWrench, RoboticsWorldError> {
+        let nv = self.model.dof_count();
+        if qfrc_out.len() != nv {
+            return Err(RoboticsWorldError::Invalid(
+                "accumulate_perturb_qfrc output length mismatch with nv",
+            ));
+        }
+        let body = self.selected_body_kinematics(link)?;
+        let wrench = perturb.compute_wrench(&body, cfg);
+        let base = BaseState::stationary(Se3::identity());
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        let _ = com_apply_ft_into(
+            &self.com_ws,
+            link,
+            Vec3::new(
+                wrench.force_world_n[0],
+                wrench.force_world_n[1],
+                wrench.force_world_n[2],
+            ),
+            Vec3::new(
+                wrench.torque_com_world_nm[0],
+                wrench.torque_com_world_nm[1],
+                wrench.torque_com_world_nm[2],
+            ),
+            Vec3::new(body.xipos[0], body.xipos[1], body.xipos[2]),
+            qfrc_out,
+        )
+        .map_err(RoboticsWorldError::ComFrame)?;
+        Ok(wrench)
     }
 
     /// Number of registered MuJoCo equality constraints.
@@ -1223,6 +1482,7 @@ impl RoboticsWorld {
                 WorldShape::Primitive(s) | WorldShape::PrimitiveSdf(s) => Some(*s),
                 WorldShape::Hull(_)
                 | WorldShape::HeightField(_)
+                | WorldShape::ParametricSdf(_)
                 | WorldShape::OctreeSdf(_)
                 | WorldShape::TriangleMesh(_) => None,
             };
@@ -1268,13 +1528,16 @@ impl RoboticsWorld {
 
     /// Atomically reset dynamic state `(time_s, qpos, qvel)` without reallocating
     /// solver workspaces or re-registering geoms, `<pair>` overrides, `<exclude>`
-    /// filters, equalities, or tendons (MuJoCo `mj_resetData` / keyframe reset).
+    /// filters, equalities, tendons, or attached grasp welds (MuJoCo `mj_resetData`
+    /// / keyframe reset; release dynamic grasps explicitly via [`Self::release_grasp`]
+    /// when starting a grasp-free episode).
     ///
     /// Normalizes `Ball`/`Free` quaternions via `normalize_qpos_quats_into`,
     /// validates forward kinematics and joint limits before mutating any field,
-    /// clears warmstarts and transient readbacks, wakes all trees, resets elastic-
-    /// plastic joint/tendon yield state, and re-evaluates tendon kinematics at
-    /// the reset pose. Fails atomically on invalid inputs.
+    /// clears warmstarts, narrowphase error counters, and transient readbacks,
+    /// wakes all trees, resets elastic-plastic joint/tendon yield state, and
+    /// re-evaluates tendon kinematics at the reset pose. Fails atomically on
+    /// invalid inputs.
     pub fn reset_state(
         &mut self,
         time_s: f64,
@@ -1351,10 +1614,45 @@ impl RoboticsWorld {
         self.last_tendon_limit_pos.fill(0.0);
         self.last_tendon_limit_vel.fill(0.0);
         self.last_tendon_limit_frc.fill(0.0);
+        self.narrowphase_error_count = 0;
+        self.last_narrowphase_error = None;
         self.last_contacts.clear();
         self.last_islands.clear();
+        self.last_total_adhesion_pull_n = 0.0;
         self.sensor_cache.begin_step();
         Ok(())
+    }
+
+    fn topology_hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, v: u64| {
+            *h ^= v;
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        mix(&mut h, self.qpos.len() as u64);
+        mix(&mut h, self.qvel.len() as u64);
+        mix(&mut h, self.model.link_count() as u64);
+        mix(&mut h, self.tree_awake.len() as u64);
+        mix(&mut h, self.tendons.len() as u64);
+        mix(&mut h, self.equalities.constraints().len() as u64);
+        for link in self.model.links() {
+            mix(&mut h, link.parent().map_or(u64::MAX, |p| p as u64));
+            let kind_tag: u64 = match link.joint().kind() {
+                JointKind::Fixed => 1,
+                JointKind::Revolute => 2,
+                JointKind::Prismatic => 3,
+                JointKind::Ball => 4,
+                JointKind::Free => 5,
+                JointKind::Helical => 6,
+            };
+            mix(&mut h, kind_tag);
+            mix(&mut h, link.joint().qpos_count() as u64);
+            mix(&mut h, link.joint().dof_count() as u64);
+        }
+        for eq in self.equalities.constraints() {
+            mix(&mut h, eq.row_count() as u64);
+        }
+        h
     }
 
     /// Capture a reusable [`RoboticsWorldCheckpoint`] of the complete dynamic state
@@ -1363,6 +1661,7 @@ impl RoboticsWorld {
     #[must_use]
     pub fn checkpoint(&self) -> RoboticsWorldCheckpoint {
         RoboticsWorldCheckpoint {
+            topology_hash: self.topology_hash(),
             nq: self.qpos.len(),
             nv: self.qvel.len(),
             nlink: self.model.link_count(),
@@ -1392,30 +1691,47 @@ impl RoboticsWorld {
             last_tendon_limit_pos: self.last_tendon_limit_pos.clone(),
             last_tendon_limit_vel: self.last_tendon_limit_vel.clone(),
             last_tendon_limit_frc: self.last_tendon_limit_frc.clone(),
+            narrowphase_error_count: self.narrowphase_error_count,
+            last_narrowphase_error: self.last_narrowphase_error.clone(),
             last_contacts: self.last_contacts.clone(),
             last_islands: self.last_islands.clone(),
+            last_total_adhesion_pull_n: self.last_total_adhesion_pull_n,
         }
     }
 
     /// Atomically restore dynamic state from a [`RoboticsWorldCheckpoint`].
     ///
-    /// Refuses checkpoints whose model dimensions, link/tree/tendon/equality
-    /// counts, or plastic layout disagree with this world without mutating live
-    /// state. Under `PrimalCoupledCones`, restoring a checkpoint and replaying
-    /// identical commands reproduces trajectories 0-ULP bit-identically.
+    /// Refuses checkpoints whose kinematic/constraint topology fingerprint,
+    /// dimensions, equality row counts, geom indices, or plastic layout disagree
+    /// with this world without mutating live state. Under `PrimalCoupledCones`,
+    /// restoring a checkpoint and replaying identical commands reproduces
+    /// trajectories 0-ULP bit-identically.
     pub fn restore(
         &mut self,
         cp: &RoboticsWorldCheckpoint,
     ) -> Result<(), RoboticsWorldError> {
-        if cp.nq != self.qpos.len()
+        let expected_eq_rows: usize = self
+            .equalities
+            .constraints()
+            .iter()
+            .zip(cp.equality_active.iter())
+            .filter_map(|(eq, &active)| active.then_some(eq.row_count()))
+            .sum();
+        if cp.topology_hash != self.topology_hash()
+            || cp.nq != self.qpos.len()
             || cp.nv != self.qvel.len()
             || cp.nlink != self.model.link_count()
             || cp.ntree != self.tree_awake.len()
             || cp.ntendon != self.tendons.len()
             || cp.neq != self.equalities.constraints().len()
             || cp.equality_active.len() != self.equalities.constraints().len()
+            || cp.last_eq_multipliers.len() != expected_eq_rows
             || cp.joint_plastic.as_slice().len() != self.joint_plastic.as_slice().len()
             || cp.grasps.iter().any(|g| g.link_a >= cp.nlink || g.link_b >= cp.nlink)
+            || cp.last_contacts.iter().any(|c| {
+                c.geom_a.is_some_and(|g| g >= self.geoms.len())
+                    || c.geom_b.is_some_and(|g| g >= self.geoms.len())
+            })
         {
             return Err(RoboticsWorldError::Invalid(
                 "checkpoint dimensions or topology mismatch with RoboticsWorld",
@@ -1450,8 +1766,11 @@ impl RoboticsWorld {
         self.last_tendon_limit_pos.copy_from_slice(&cp.last_tendon_limit_pos);
         self.last_tendon_limit_vel.copy_from_slice(&cp.last_tendon_limit_vel);
         self.last_tendon_limit_frc.copy_from_slice(&cp.last_tendon_limit_frc);
+        self.narrowphase_error_count = cp.narrowphase_error_count;
+        self.last_narrowphase_error = cp.last_narrowphase_error.clone();
         self.last_contacts = cp.last_contacts.clone();
         self.last_islands = cp.last_islands.clone();
+        self.last_total_adhesion_pull_n = cp.last_total_adhesion_pull_n;
         self.metric_ws.reset_constraint_warmstart();
         self.prepared = None;
         self.prepared_contacts_stale = false;
@@ -1529,6 +1848,11 @@ impl RoboticsWorld {
             WorldShape::Primitive(s) | WorldShape::PrimitiveSdf(s) => {
                 s.validate()
                     .map_err(|_| RoboticsWorldError::Invalid("invalid primitive collider shape"))?;
+            }
+            WorldShape::ParametricSdf(p) => {
+                p.validate().map_err(|_| {
+                    RoboticsWorldError::Invalid("invalid parametric SDF collider shape")
+                })?;
             }
             WorldShape::Hull(_)
             | WorldShape::HeightField(_)
@@ -2400,6 +2724,10 @@ impl RoboticsWorld {
         self.has_committed_step = true;
         self.last_contacts = outcomes;
         self.last_islands = islands;
+        self.last_total_adhesion_pull_n = rep
+            .primal_solution
+            .as_ref()
+            .map_or(0.0, |s| s.receipt.total_adhesion_pull);
         self.tendon_plastic = next_plastic;
         self.last_qfrc_actuator = qfrc_actuator;
         self.last_eq_multipliers = eq_multipliers;
@@ -3655,7 +3983,7 @@ impl RoboticsWorld {
                         impratio: self.config.impratio,
                         jacobian: pc.jac.clone(),
                         aref: pc.aref,
-                        adhesion: 0.0,
+                        adhesion: pc.meta.params.adhesion_n,
                     });
                 }
 
@@ -3827,7 +4155,9 @@ impl RoboticsWorld {
                 let mut outcomes = Vec::with_capacity(prepared_contacts.len());
                 for (ci, pc) in prepared_contacts.iter().enumerate() {
                     let cf = sol.contact_forces.get(ci).copied().unwrap_or([0.0; 6]);
-                    let normal_force_n = cf[0].max(0.0);
+                    let adh = pc.meta.params.adhesion_n;
+                    let normal_force_n = if adh > 0.0 { cf[0] } else { cf[0].max(0.0) };
+                    let cone_ref_fn = (cf[0] + adh).max(0.0);
                     let friction_force = [cf[1], cf[2], cf[3], cf[4], cf[5]];
                     outcomes.push(build_contact_outcome(
                         &pc.contact,
@@ -3838,7 +4168,7 @@ impl RoboticsWorld {
                         &vn,
                         normal_force_n,
                         friction_force,
-                        normal_force_n,
+                        cone_ref_fn,
                         false,
                     ));
                 }
@@ -3885,6 +4215,14 @@ impl RoboticsWorld {
                 if !self.grasps.is_empty() {
                     return Err(RoboticsWorldError::Invalid(
                         "bilateral grasp welds require RoboticsSolverLane::PrimalCoupledCones",
+                    ));
+                }
+                if prepared_contacts
+                    .iter()
+                    .any(|pc| pc.meta.params.adhesion_n > 0.0)
+                {
+                    return Err(RoboticsWorldError::Invalid(
+                        "adhesive contacts (adhesion_n > 0) require RoboticsSolverLane::PrimalCoupledCones",
                     ));
                 }
                 struct OwnedRow {
@@ -4539,7 +4877,7 @@ fn build_contact_outcome(
     }
     let dissipated_power_w = (-fric_dot_v).max(0.0);
 
-    let regime = if normal_force_n <= 1.0e-12 {
+    let regime = if cone_ref_fn <= 1.0e-12 {
         ContactRegime::Separated
     } else if dim == ContactDim::Normal1 || meta.params.friction[0] <= 0.0 {
         if slip_speed_m_s > 1.0e-6 {
@@ -4749,7 +5087,7 @@ fn build_sensor_contacts(outcomes: &[ContactOutcome]) -> Vec<SensorContact> {
             torque_local: [c.friction_force[2], c.friction_force[3], c.friction_force[4]],
             linvel_world: None,
             angvel_world: None,
-            active: c.normal_force_n > 0.0,
+            active: c.regime != ContactRegime::Separated || c.normal_force_n.abs() > 0.0,
         })
         .collect()
 }
@@ -7235,7 +7573,8 @@ mod tests {
         assert_eq!(got_jp, ref_jp, "checkpoint replay joint_plastic must be 0-ULP identical");
         assert_eq!(got_eq, ref_eq, "checkpoint replay eq multipliers must be 0-ULP identical");
 
-        // Foreign-topology checkpoint must refuse atomically without mutating state.
+        // Foreign-topology checkpoint must refuse atomically without mutating state
+        // (both dimension mismatch and same-dimension different-joint-kind mismatch).
         let other_model = Arc::new(
             ArticulatedModel::new(vec![Link::new(
                 "solo",
@@ -7246,17 +7585,40 @@ mod tests {
             )])
             .expect("other"),
         );
-        let other_cp = RoboticsWorld::new(
+        let mut rev_world = RoboticsWorld::new(
             other_model,
             vec![0.0],
             vec![0.0],
             RoboticsWorldConfig::default(),
         )
-        .expect("other w")
-        .checkpoint();
+        .expect("other w");
+        let other_cp = rev_world.checkpoint();
         let before_t = w.time_s();
         assert!(w.restore(&other_cp).is_err());
         assert_eq!(w.time_s().to_bits(), before_t.to_bits());
+
+        let slider_model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "slider",
+                None,
+                Se3::identity(),
+                JointModel::prismatic(Vec3::new(0.0, 0.0, 1.0), None).expect("p"),
+                iso_inertia(1.0, 0.01),
+            )])
+            .expect("slider"),
+        );
+        let slider_cp = RoboticsWorld::new(
+            slider_model,
+            vec![0.0],
+            vec![0.0],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("slider w")
+        .checkpoint();
+        assert!(
+            rev_world.restore(&slider_cp).is_err(),
+            "same-dimension revolute vs prismatic checkpoint must be refused by topology_hash"
+        );
 
         // Atomic reset_state failure checks (NaN, wrong len, zero quaternion) must leave state intact.
         let mut zero_quat = q0.clone();
@@ -7275,5 +7637,219 @@ mod tests {
         assert_eq!(w.joint_plastic().as_slice()[0], 0.0);
         assert!(!w.has_committed_step);
         assert!(w.last_contacts().is_empty());
+    }
+
+    #[test]
+    fn robotics_world_wires_parametric_bowl_sdf_adhesion_invweight0_and_inertia_normalized_perturb() {
+        // 1. Hollow ParametricSdf::Bowl captures a falling free sphere cleanly inside its cavity!
+        let ball_model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "marble",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(0.25, 0.001),
+            )])
+            .expect("ball model"),
+        );
+        let q_ball0 = vec![0.02, -0.01, 0.14, 1.0, 0.0, 0.0, 0.0];
+        let v_ball0 = vec![0.0; 6];
+        let mut bowl_world = RoboticsWorld::new(
+            Arc::clone(&ball_model),
+            q_ball0,
+            v_ball0,
+            RoboticsWorldConfig::default(),
+        )
+        .expect("bowl world");
+        let bowl = ParametricSdf::Bowl {
+            radius_m: 0.15,
+            rim_height_m: 0.04,
+            wall_half_thickness_m: 0.01,
+        };
+        bowl_world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.15)).expect("se3"),
+                WorldShape::ParametricSdf(bowl),
+                0.5,
+            ))
+            .expect("add bowl");
+        bowl_world
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.025 }),
+                0.5,
+            ))
+            .expect("add marble");
+
+        let zero_cmd = WorldCommand::zero(6);
+        let mut saw_bowl_contact = false;
+        for _ in 0..80 {
+            let rep = bowl_world.step(0.004, &zero_cmd).expect("bowl step");
+            if rep.contact_count > 0 {
+                saw_bowl_contact = true;
+            }
+        }
+        assert!(saw_bowl_contact, "marble must collide with ParametricSdf::Bowl cavity");
+        // Bowl bottom inner surface is at z = 0.15 - 0.15 = 0.00 (center of 0.025 m sphere settles near z ~ 0.025, not falling to -inf!).
+        assert!(
+            bowl_world.qpos()[2] > 0.005 && bowl_world.qpos()[2] < 0.08,
+            "marble fell through or escaped bowl: z = {}",
+            bowl_world.qpos()[2]
+        );
+
+        // 2. Adhesive suction contact (`adhesion_n = 25 N`) suspends a 1 kg hanging block against -9.81 N gravity
+        //    under PrimalCoupledCones, reports `last_total_adhesion_pull_n() > 0` & `ContactRegime::Sticking`,
+        //    and fails closed under DualScalarBox!
+        let block_model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "hanging_block",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.0, 0.01),
+            )])
+            .expect("block model"),
+        );
+        // Ceiling plane at z = 0 with outward normal pointing DOWN? Standard Plane has normal +z;
+        // invert gravity to +z so ceiling is z=0 plane below the block trying to pull it AWAY in +z!
+        let q_hang0 = vec![0.0, 0.0, 0.0995, 1.0, 0.0, 0.0, 0.0];
+        let v_hang0 = vec![0.0; 6];
+        let sticky_mat = ContactMaterial::from_sliding_mu(0.6)
+            .with_margin_m(0.005)
+            .with_adhesion_n(25.0);
+
+        let mut adh_world = RoboticsWorld::new(
+            Arc::clone(&block_model),
+            q_hang0.clone(),
+            v_hang0.clone(),
+            RoboticsWorldConfig {
+                gravity_world: [0.0, 0.0, 9.81], // pulls block UP away from floor at z=0!
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("adh world");
+        adh_world
+            .add_geom(
+                WorldGeom::new(None, Se3::identity(), WorldShape::Primitive(ColliderShape::Plane), 0.6)
+                    .with_material(sticky_mat),
+            )
+            .expect("sticky floor");
+        adh_world
+            .add_geom(
+                WorldGeom::new(
+                    Some(0),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Box {
+                        half_extents: [0.1, 0.1, 0.1],
+                    }),
+                    0.6,
+                )
+                .with_material(sticky_mat),
+            )
+            .expect("block geom");
+
+        for _ in 0..15 {
+            let _ = adh_world.step(0.005, &zero_cmd).expect("adhesive step");
+        }
+        assert!(
+            adh_world.last_total_adhesion_pull_n() > 5.0,
+            "expected active tensile adhesion pull against 9.81 N gravity, got {}",
+            adh_world.last_total_adhesion_pull_n()
+        );
+        assert!(
+            adh_world.qpos()[2] < 0.12,
+            "adhesive contact must hold hanging block instead of letting gravity pull it away: z = {}",
+            adh_world.qpos()[2]
+        );
+        assert!(
+            adh_world
+                .last_contacts()
+                .iter()
+                .any(|c| c.normal_force_n < -0.5 && c.regime == ContactRegime::Sticking),
+            "adhesive contact outcome must report negative normal force and Sticking regime: {:?}",
+            adh_world.last_contacts()
+        );
+
+        // DualScalarBox MUST fail closed on adhesion_n > 0.
+        let mut dual_adh = RoboticsWorld::new(
+            Arc::clone(&block_model),
+            q_hang0,
+            v_hang0,
+            RoboticsWorldConfig {
+                gravity_world: [0.0, 0.0, 9.81],
+                solver_lane: RoboticsSolverLane::DualScalarBox,
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("dual adh world");
+        dual_adh
+            .add_geom(
+                WorldGeom::new(None, Se3::identity(), WorldShape::Primitive(ColliderShape::Plane), 0.6)
+                    .with_material(sticky_mat),
+            )
+            .expect("floor");
+        dual_adh
+            .add_geom(
+                WorldGeom::new(
+                    Some(0),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Box {
+                        half_extents: [0.1, 0.1, 0.1],
+                    }),
+                    0.6,
+                )
+                .with_material(sticky_mat),
+            )
+            .expect("block");
+        assert!(
+            dual_adh.step(0.005, &zero_cmd).is_err(),
+            "DualScalarBox must refuse adhesion_n > 0 loudly"
+        );
+
+        // 3. compute_invweight0 + inertia-normalized PerturbState: 1000× mass ratio (0.05 kg mug vs 50 kg block)
+        //    yields identical initial drag acceleration `a = F / m` to machine precision!
+        let test_perturb_accel = |mass_kg: f64| -> (f64, f64) {
+            let m = Arc::new(
+                ArticulatedModel::new(vec![Link::new(
+                    "prop",
+                    None,
+                    Se3::identity(),
+                    JointModel::free(),
+                    iso_inertia(mass_kg, 0.01 * mass_kg),
+                )])
+                .expect("prop model"),
+            );
+            let mut w = RoboticsWorld::new(
+                m,
+                vec![0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0],
+                vec![0.0; 6],
+                RoboticsWorldConfig::default(),
+            )
+            .expect("prop world");
+            let iw = w.compute_invweight0(None).expect("invweight0");
+            let inv_m = iw.body_invweight0[0][0];
+            let mut p = w
+                .init_perturb(0, [0.0, 0.0, 0.0], PerturbMode::TRANSLATE)
+                .expect("init perturb");
+            p.move_translation([0.1, 0.0, 0.0]);
+            let cfg = PerturbConfig::default();
+            let mut qfrc = vec![0.0_f64; 6];
+            let wrench = w
+                .accumulate_perturb_qfrc(0, &p, &cfg, &mut qfrc)
+                .expect("accumulate perturb");
+            assert!((qfrc[0] - wrench.force_world_n[0]).abs() <= 1.0e-12);
+            (inv_m, qfrc[0] / mass_kg)
+        };
+        let (inv_m_mug, accel_mug) = test_perturb_accel(0.05);
+        let (inv_m_heavy, accel_heavy) = test_perturb_accel(50.0);
+        assert!((inv_m_mug - 20.0).abs() <= 1.0e-12);
+        assert!((inv_m_heavy - 0.02).abs() <= 1.0e-12);
+        assert!(accel_mug > 1.0, "drag must produce positive pull acceleration");
+        assert!(
+            (accel_mug - accel_heavy).abs() <= 1.0e-10 * accel_mug.abs(),
+            "inertia-normalized drag must give identical acceleration on 0.05 kg ({accel_mug}) vs 50 kg ({accel_heavy})"
+        );
     }
 }
