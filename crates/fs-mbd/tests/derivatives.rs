@@ -13,10 +13,11 @@ use fs_math::det;
 use fs_mbd::articulated::com_frame::{ComFrameWorkspace, com_pos_into, com_rne_into, com_vel_into};
 use fs_mbd::articulated::derivatives::{
     ActuatorVelModel, ContactPlaneConstraint, DerivativeError, OwnedConstraintRow, SmoothVelInputs,
-    SmoothVelWorkspace, SparseVelDerivRow, SparseVelocityJacobian, StepActuator, StepSensorSuite,
-    StepSkipConfig, StepSkipState, StepSkipWorkspace, StepStage, TransitionFdOptions,
-    VelocityJacobianPattern, clamped_diff_into, in_range, rne_vel_jacobian_into,
-    smooth_vel_jacobian, smooth_vel_jacobian_into, step_skip, transition_fd,
+    SmoothVelWorkspace, SparseVelDerivRow, SparseVelocityJacobian, StepActuator, StepActuatorDyn,
+    StepFdOptions, StepFdWorkspace, StepSensorSuite, StepSkipConfig, StepSkipState,
+    StepSkipWorkspace, StepStage, TransitionFdOptions, VelocityJacobianPattern, clamped_diff_into,
+    d_quat_integrate, d_sub_quat, in_range, rne_vel_jacobian_into, smooth_vel_jacobian,
+    smooth_vel_jacobian_into, step_fd, step_fd_into, step_skip, transition_fd, transition_fd_into,
 };
 use fs_mbd::articulated::discrete_metric::{
     ArticulatedIntegrator, DEFAULT_CONSTRAINT_TOL, DiscreteMetricInputs, DiscreteMetricWorkspace,
@@ -1143,6 +1144,7 @@ fn g0_stage_skip_exactness_with_contacts_actuators_sensors_ball_free() {
         ctrl_index: 4,
         act_index: None,
         act_tau_s: 0.0,
+        act_dyn: StepActuatorDyn::EulerOrFilter,
         act_early: false,
         gain_prm: [10.0, 0.0, -0.5],
         bias_prm: [0.0, -4.0, -1.2],
@@ -1546,6 +1548,7 @@ fn g0_boundary_clamp_exact_one_sided_stencil() {
         ctrl_index: 1,
         act_index: Some(0),
         act_tau_s: tau_a,
+        act_dyn: StepActuatorDyn::EulerOrFilter,
         act_early: false,
         gain_prm: [kp_a, 0.0, 0.0],
         bias_prm: [0.0, 0.0, 0.0],
@@ -1976,4 +1979,483 @@ fn g5_g1_35dof_transition_fd_speedup_receipt() {
         speedup > 1.25,
         "expected measurable stage-skip speedup on 35-DoF G1, got {speedup:.2}x (full={full_ms:.3}ms, skip={skip_ms:.3}ms)"
     );
+}
+
+#[test]
+fn filter_exact_in_step_skip_matches_closed_form_exponential_and_stiff_stability_and_fd() {
+    let model = ArticulatedModel::new(vec![Link::new(
+        "hinge",
+        None,
+        Se3::identity(),
+        JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+        SpatialInertia::new(
+            1.0,
+            zero_vec3(),
+            Mat3 {
+                m: [0.25, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.25],
+            },
+        )
+        .unwrap(),
+    )])
+    .unwrap();
+
+    // 1. Stiff regime (h / tau = 5.0): Euler diverges to a0 + 5*(u - a0) = 5.0 while
+    // FilterExact stays strictly monotone at a0 + (1 - exp(-5)) * (u - a0).
+    let h_stiff = 0.05;
+    let tau_stiff = 0.01;
+    let act_exact = StepActuator::exact_filtered_servo(
+        0,
+        1.0,
+        0,
+        0,
+        tau_stiff,
+        10.0,
+        1.0,
+        Some([-5.0, 5.0]),
+        Some([-5.0, 5.0]),
+    );
+    let act_euler = StepActuator::filtered_servo(
+        0,
+        1.0,
+        0,
+        0,
+        tau_stiff,
+        10.0,
+        1.0,
+        Some([-5.0, 5.0]),
+        Some([-5.0, 5.0]),
+    );
+
+    let mut st_exact = StepSkipState::new(&model, 1, 1);
+    st_exact.act[0] = 0.2;
+    st_exact.ctrl[0] = 1.4;
+    let mut st_euler = st_exact.clone();
+
+    let cfg_exact = StepSkipConfig::minimal(h_stiff, zero_vec3(), core::slice::from_ref(&act_exact));
+    let cfg_euler = StepSkipConfig::minimal(h_stiff, zero_vec3(), core::slice::from_ref(&act_euler));
+    let mut ws = StepSkipWorkspace::new(&model, 1, 0, 0).expect("ws");
+
+    let _ = step_skip(&model, &mut st_exact, &cfg_exact, StepStage::None, true, &mut ws).unwrap();
+    let _ = step_skip(&model, &mut st_euler, &cfg_euler, StepStage::None, true, &mut ws).unwrap();
+
+    let expected_stiff = 0.2 + (1.0 - det::exp(-5.0)) * (1.4 - 0.2);
+    assert!(
+        (st_exact.act[0] - expected_stiff).abs() < 1.0e-14,
+        "stiff FilterExact act={}, expected={expected_stiff}",
+        st_exact.act[0]
+    );
+    assert!(
+        st_euler.act[0] > 4.5,
+        "Euler control must overshoot at h/tau=5, got {}",
+        st_euler.act[0]
+    );
+
+    // 2. Small h/tau = 1e-9 regime: `-expm1(-r)` avoids catastrophic cancellation!
+    let h_tiny = 1.0e-9;
+    let tau_big = 1.0;
+    let mut act_tiny = act_exact.clone();
+    act_tiny.act_tau_s = tau_big;
+    act_tiny.act_early = true;
+    let mut st_tiny = StepSkipState::new(&model, 1, 1);
+    st_tiny.act[0] = 0.0;
+    st_tiny.ctrl[0] = 1.0;
+    let cfg_tiny = StepSkipConfig::minimal(h_tiny, zero_vec3(), core::slice::from_ref(&act_tiny));
+    let _ = step_skip(&model, &mut st_tiny, &cfg_tiny, StepStage::None, true, &mut ws).unwrap();
+    let rel_err = (st_tiny.act[0] - h_tiny).abs() / h_tiny;
+    assert!(
+        rel_err < 1.0e-8,
+        "small-r FilterExact must preserve precision via -expm1(-r), got {} (rel_err={rel_err:.3e})",
+        st_tiny.act[0]
+    );
+
+    // 3. Analytical FD derivative check on moderate h / tau = 0.25.
+    let h_mod = 0.01;
+    let tau_mod = 0.04;
+    let mut act_mod = act_exact.clone();
+    act_mod.act_tau_s = tau_mod;
+    let mut st_fd = StepSkipState::new(&model, 1, 1);
+    st_fd.act[0] = 0.3;
+    st_fd.ctrl[0] = 1.1;
+    let cfg_mod = StepSkipConfig::minimal(h_mod, zero_vec3(), core::slice::from_ref(&act_mod));
+    let tr = transition_fd(&model, &mut st_fd, &cfg_mod, &TransitionFdOptions::default(), &mut ws)
+        .expect("transition_fd FilterExact");
+    let decay = det::exp(-h_mod / tau_mod);
+    let gain_u = 1.0 - decay;
+    // Row 2 = act_next, Col 2 = act_cur -> da_next/da = exp(-h/tau); B[2, 0] = da_next/du = 1 - exp(-h/tau).
+    assert!(
+        (tr.a_entry(2, 2).unwrap() - decay).abs() < 1.0e-9,
+        "da_next/da got {}, expected {decay}",
+        tr.a_entry(2, 2).unwrap()
+    );
+    assert!(
+        (tr.b_entry(2, 0).unwrap() - gain_u).abs() < 1.0e-9,
+        "da_next/du got {}, expected {gain_u}",
+        tr.b_entry(2, 0).unwrap()
+    );
+
+    // 4. FilterExact with act_tau_s == 0.0 refuses loudly.
+    let mut act_bad = act_exact;
+    act_bad.act_tau_s = 0.0;
+    let cfg_bad = StepSkipConfig::minimal(h_mod, zero_vec3(), core::slice::from_ref(&act_bad));
+    assert!(matches!(
+        step_skip(&model, &mut st_fd, &cfg_bad, StepStage::None, true, &mut ws),
+        Err(DerivativeError::InvalidParameter {
+            field: "actuator.act_tau_s",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn lie_quat_derivatives_d_sub_quat_and_d_quat_integrate_match_central_fd_and_double_cover() {
+    use fs_ga::So3Tangent;
+
+    let eps = 1.0e-7;
+    let basis = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+
+    let quat_from_axis = |v: Vec3| -> Quat { *So3::exp(So3Tangent::new(v)).unwrap().as_quat() };
+
+    // Test cases spanning identity, small angle (1e-9), oblique 3D angle, and near-pi (3.05 rad).
+    let pairs = [
+        (quat_from_axis(zero_vec3()), quat_from_axis(zero_vec3())),
+        (
+            quat_from_axis(Vec3::new(1.0e-9, -2.0e-9, 1.5e-9)),
+            quat_from_axis(zero_vec3()),
+        ),
+        (
+            quat_from_axis(Vec3::new(0.7, -0.5, 0.9)),
+            quat_from_axis(Vec3::new(-0.3, 0.8, -0.4)),
+        ),
+        (
+            quat_from_axis(Vec3::new(1.9, 1.6, 1.75)),
+            quat_from_axis(Vec3::new(-0.2, 0.15, -0.1)),
+        ),
+    ];
+
+    for (qa, qb) in pairs {
+        let res = d_sub_quat(qa, qb).expect("d_sub_quat");
+        // Double-cover antipodal invariance: (-qa, qb) and (qa, -qb) give identical results.
+        let neg_qa = Quat {
+            w: -qa.w,
+            x: -qa.x,
+            y: -qa.y,
+            z: -qa.z,
+        };
+        let neg_qb = Quat {
+            w: -qb.w,
+            x: -qb.x,
+            y: -qb.y,
+            z: -qb.z,
+        };
+        assert_eq!(d_sub_quat(neg_qa, qb).unwrap(), res);
+        assert_eq!(d_sub_quat(qa, neg_qb).unwrap(), res);
+
+        let ra = So3::try_from_quat(qa).unwrap();
+        let rb = So3::try_from_quat(qb).unwrap();
+        for (col, &e) in basis.iter().enumerate() {
+            let qa_p = *ra.compose(So3::exp(So3Tangent::new(e.scale(eps))).unwrap()).unwrap().as_quat();
+            let qa_m = *ra.compose(So3::exp(So3Tangent::new(e.scale(-eps))).unwrap()).unwrap().as_quat();
+            let fd_a =
+                (d_sub_quat(qa_p, qb).unwrap().diff - d_sub_quat(qa_m, qb).unwrap().diff)
+                    .scale(0.5 / eps);
+            let an_a = res.d_qa.apply(e);
+            assert!(
+                (an_a.x - fd_a.x).abs().max((an_a.y - fd_a.y).abs()).max((an_a.z - fd_a.z).abs())
+                    < 1.0e-7,
+                "d_sub_quat d_qa col {col} analytical={an_a:?} vs fd={fd_a:?}"
+            );
+
+            let qb_p = *rb.compose(So3::exp(So3Tangent::new(e.scale(eps))).unwrap()).unwrap().as_quat();
+            let qb_m = *rb.compose(So3::exp(So3Tangent::new(e.scale(-eps))).unwrap()).unwrap().as_quat();
+            let fd_b =
+                (d_sub_quat(qa, qb_p).unwrap().diff - d_sub_quat(qa, qb_m).unwrap().diff)
+                    .scale(0.5 / eps);
+            let an_b = res.d_qb.apply(e);
+            assert!(
+                (an_b.x - fd_b.x).abs().max((an_b.y - fd_b.y).abs()).max((an_b.z - fd_b.z).abs())
+                    < 1.0e-7,
+                "d_sub_quat d_qb col {col} analytical={an_b:?} vs fd={fd_b:?}"
+            );
+        }
+    }
+
+    // d_quat_integrate across zero, tiny, positive, negative, and large angles.
+    let q0 = So3::exp(So3Tangent::new(Vec3::new(0.4, -0.7, 0.3))).unwrap();
+    let cases = [
+        (zero_vec3(), 0.01),
+        (Vec3::new(1.0e-9, -2.0e-9, 0.5e-9), 0.1),
+        (Vec3::new(1.4, -2.1, 0.8), 0.35),
+        (Vec3::new(-0.9, 1.3, 1.1), -0.6),
+        (Vec3::new(1.5, -1.2, 1.1), 1.2),
+    ];
+    for (vel, scale) in cases {
+        let di = d_quat_integrate(vel, scale).expect("d_quat_integrate");
+        let q_next = q0
+            .compose(So3::exp(So3Tangent::new(vel.scale(scale))).unwrap())
+            .unwrap();
+        let q_next_q = *q_next.as_quat();
+
+        // Exact orthogonality of d_quat = R(scale * vel)^T.
+        let rtr = di.d_quat.transpose().compose(di.d_quat);
+        for i in 0..3 {
+            for j in 0..3 {
+                let target = if i == j { 1.0 } else { 0.0 };
+                assert!((rtr.m[i * 3 + j] - target).abs() < 1.0e-13);
+            }
+        }
+
+        // Central-FD check for d_quat and d_vel in q_next's right body tangent frame.
+        for (col, &e) in basis.iter().enumerate() {
+            let qp_q = *q0
+                .compose(So3::exp(So3Tangent::new(e.scale(eps))).unwrap())
+                .unwrap()
+                .compose(So3::exp(So3Tangent::new(vel.scale(scale))).unwrap())
+                .unwrap()
+                .as_quat();
+            let qm_q = *q0
+                .compose(So3::exp(So3Tangent::new(e.scale(-eps))).unwrap())
+                .unwrap()
+                .compose(So3::exp(So3Tangent::new(vel.scale(scale))).unwrap())
+                .unwrap()
+                .as_quat();
+            let fd_q =
+                (d_sub_quat(qp_q, q_next_q).unwrap().diff - d_sub_quat(qm_q, q_next_q).unwrap().diff)
+                    .scale(0.5 / eps);
+            let an_q = di.d_quat.apply(e);
+            assert!(
+                (an_q.x - fd_q.x).abs().max((an_q.y - fd_q.y).abs()).max((an_q.z - fd_q.z).abs())
+                    < 1.0e-7,
+                "d_quat col {col} analytical={an_q:?} vs fd={fd_q:?}"
+            );
+
+            let qp_v = *q0
+                .compose(So3::exp(So3Tangent::new((vel + e.scale(eps)).scale(scale))).unwrap())
+                .unwrap()
+                .as_quat();
+            let qm_v = *q0
+                .compose(So3::exp(So3Tangent::new((vel - e.scale(eps)).scale(scale))).unwrap())
+                .unwrap()
+                .as_quat();
+            let fd_v =
+                (d_sub_quat(qp_v, q_next_q).unwrap().diff - d_sub_quat(qm_v, q_next_q).unwrap().diff)
+                    .scale(0.5 / eps);
+            let an_v = di.d_vel.apply(e);
+            assert!(
+                (an_v.x - fd_v.x).abs().max((an_v.y - fd_v.y).abs()).max((an_v.z - fd_v.z).abs())
+                    < 1.0e-7,
+                "d_vel col {col} analytical={an_v:?} vs fd={fd_v:?}"
+            );
+        }
+
+        // Central-FD check for d_scale = vel.
+        let qp_s = *q0
+            .compose(So3::exp(So3Tangent::new(vel.scale(scale + eps))).unwrap())
+            .unwrap()
+            .as_quat();
+        let qm_s = *q0
+            .compose(So3::exp(So3Tangent::new(vel.scale(scale - eps))).unwrap())
+            .unwrap()
+            .as_quat();
+        let fd_s =
+            (d_sub_quat(qp_s, q_next_q).unwrap().diff - d_sub_quat(qm_s, q_next_q).unwrap().diff)
+                .scale(0.5 / eps);
+        assert!(
+            (di.d_scale.x - fd_s.x)
+                .abs()
+                .max((di.d_scale.y - fd_s.y).abs())
+                .max((di.d_scale.z - fd_s.z).abs())
+                < 1.0e-7
+        );
+
+        // Chain-rule identity: d_sub_quat(q_next, q0).d_qa * d_quat_integrate(vel, scale).d_vel == scale * I
+        // whenever ||scale * vel|| < pi (canonical log equals scale * vel).
+        let phi_norm = det::sqrt(vel.scale(scale).dot(vel.scale(scale)));
+        if phi_norm < 3.0 {
+            let sub = d_sub_quat(q_next_q, *q0.as_quat()).unwrap();
+            let prod = sub.d_qa.compose(di.d_vel);
+            for i in 0..3 {
+                for j in 0..3 {
+                    let target = if i == j { scale } else { 0.0 };
+                    assert!(
+                        (prod.m[i * 3 + j] - target).abs() < 1.0e-12,
+                        "chain rule J_r^-1 * (s * J_r) = s*I mismatch at ({i},{j}): {} vs {target}",
+                        prod.m[i * 3 + j]
+                    );
+                }
+            }
+        }
+    }
+
+    // Refusals on non-finite and zero-norm inputs.
+    assert!(d_sub_quat(Quat { w: 0.0, x: 0.0, y: 0.0, z: 0.0 }, Quat { w: 1.0, x: 0.0, y: 0.0, z: 0.0 }).is_err());
+    assert!(d_sub_quat(Quat { w: f64::NAN, x: 0.0, y: 0.0, z: 0.0 }, Quat { w: 1.0, x: 0.0, y: 0.0, z: 0.0 }).is_err());
+    assert!(d_quat_integrate(Vec3::new(f64::NAN, 0.0, 0.0), 0.1).is_err());
+    assert!(d_quat_integrate(Vec3::new(1.0, 0.0, 0.0), f64::INFINITY).is_err());
+}
+
+#[test]
+fn step_fd_workspace_into_is_bit_exact_and_zero_allocation_on_warm_calls() {
+    let model = ArticulatedModel::new(vec![
+        Link::new(
+            "base",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            SpatialInertia::new(
+                2.0,
+                zero_vec3(),
+                Mat3 {
+                    m: [0.15, 0.0, 0.0, 0.0, 0.15, 0.0, 0.0, 0.0, 0.15],
+                },
+            )
+            .unwrap(),
+        ),
+        Link::new(
+            "shoulder",
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.3)).unwrap(),
+            JointModel::ball(),
+            SpatialInertia::new(
+                1.0,
+                zero_vec3(),
+                Mat3 {
+                    m: [0.05, 0.0, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 0.05],
+                },
+            )
+            .unwrap(),
+        ),
+        Link::new(
+            "elbow",
+            Some(1),
+            Se3::from_parts(So3::identity(), Vec3::new(0.4, 0.0, 0.0)).unwrap(),
+            JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).unwrap(),
+            SpatialInertia::new(
+                0.8,
+                zero_vec3(),
+                Mat3 {
+                    m: [0.03, 0.0, 0.0, 0.0, 0.03, 0.0, 0.0, 0.0, 0.03],
+                },
+            )
+            .unwrap(),
+        ),
+    ])
+    .unwrap();
+
+    let actuators = [
+        StepActuator::joint_motor(6, 1.5, 0, Some([-4.0, 4.0])),
+        StepActuator::exact_filtered_servo(
+            9,
+            1.0,
+            1,
+            0,
+            0.02,
+            12.0,
+            1.5,
+            Some([-3.0, 3.0]),
+            Some([-2.5, 2.5]),
+        ),
+    ];
+    let scene = SensorScene {
+        sites: vec![SiteSpec {
+            body: Some(2),
+            local_pose: Se3::identity(),
+            shape: SiteShape::Point,
+        }],
+        ..SensorScene::default()
+    };
+    let bindings = [
+        SensorBinding::new(RoboticsSensorKind::JointPos { link: 2 }, None, 0),
+        SensorBinding::new(RoboticsSensorKind::JointVel { link: 2 }, None, 1),
+        SensorBinding::new(RoboticsSensorKind::ActuatorFrc { actuator: 1 }, None, 2),
+    ];
+    let ns = total_sensor_dim(&bindings);
+    let mut config = StepSkipConfig::minimal(0.005, Vec3::new(0.0, 0.0, -9.81), &actuators);
+    config.sensors = Some(StepSensorSuite {
+        scene: &scene,
+        bindings: &bindings,
+        magnetic_world: [0.0_f64; 3],
+    });
+
+    let mut state = StepSkipState::new(&model, 2, 1);
+    state.qpos[2] = 0.8;
+    state.qvel[0] = 0.2;
+    state.qvel[6] = -0.3;
+    state.qvel[9] = 0.5;
+    state.ctrl[0] = 0.6;
+    state.ctrl[1] = -0.4;
+    state.act[0] = 0.15;
+
+    let mut skip_ws = StepSkipWorkspace::new(&model, 2, 0, ns).expect("skip_ws");
+    let mut fd_ws = StepFdWorkspace::for_state(&model, &state, ns);
+
+    // 1. Bit-for-bit 0-ULP parity for step_fd_into vs step_fd (all 8 Jacobian blocks).
+    let sfd_opts = StepFdOptions {
+        ds_dq: true,
+        ds_dv: true,
+        ds_da: true,
+        ds_du: true,
+        ..StepFdOptions::default()
+    };
+    let ref_sfd = step_fd(&model, &mut state, &config, &sfd_opts, &mut skip_ws).expect("step_fd");
+    let tel_into =
+        step_fd_into(&model, &mut state, &config, &sfd_opts, &mut skip_ws, &mut fd_ws)
+            .expect("step_fd_into");
+    assert_eq!(tel_into, ref_sfd.telemetry);
+    assert_eq!(fd_ws.to_step_fd_result(), ref_sfd);
+
+    // 2. Bit-for-bit 0-ULP parity for transition_fd_into vs transition_fd (A, B, C, D).
+    let tr_opts = TransitionFdOptions {
+        compute_a: true,
+        compute_b: true,
+        compute_c: true,
+        compute_d: true,
+        ..TransitionFdOptions::default()
+    };
+    let ref_tr =
+        transition_fd(&model, &mut state, &config, &tr_opts, &mut skip_ws).expect("transition_fd");
+    let tr_tel =
+        transition_fd_into(&model, &mut state, &config, &tr_opts, &mut skip_ws, &mut fd_ws)
+            .expect("transition_fd_into");
+    assert_eq!(tr_tel, ref_tr.telemetry);
+    assert_eq!(fd_ws.to_transition_fd_result(), ref_tr);
+    assert_eq!(fd_ws.a(), ref_tr.a.as_deref());
+    assert_eq!(fd_ws.b(), ref_tr.b.as_deref());
+    assert_eq!(fd_ws.c(), ref_tr.c.as_deref());
+    assert_eq!(fd_ws.d(), ref_tr.d.as_deref());
+
+    // 3. Zero-warm-allocation invariance across repeated step_fd_into + transition_fd_into calls!
+    let skip_fp_before = skip_ws.allocation_fingerprint();
+    let fd_fp_before = fd_ws.allocation_fingerprint();
+    for step_idx in 0..3 {
+        state.ctrl[0] = 0.6 + 0.1 * (step_idx as f64);
+        let _ = step_fd_into(&model, &mut state, &config, &sfd_opts, &mut skip_ws, &mut fd_ws)
+            .expect("warm step_fd_into");
+        assert_eq!(
+            fd_ws.allocation_fingerprint(),
+            fd_fp_before,
+            "StepFdWorkspace must not reallocate during warm step_fd_into"
+        );
+        assert_eq!(
+            skip_ws.allocation_fingerprint(),
+            skip_fp_before,
+            "StepSkipWorkspace must not reallocate during warm step_fd_into"
+        );
+        let _ =
+            transition_fd_into(&model, &mut state, &config, &tr_opts, &mut skip_ws, &mut fd_ws)
+                .expect("warm transition_fd_into");
+        assert_eq!(
+            fd_ws.allocation_fingerprint(),
+            fd_fp_before,
+            "StepFdWorkspace must not reallocate during warm transition_fd_into"
+        );
+        assert_eq!(
+            skip_ws.allocation_fingerprint(),
+            skip_fp_before,
+            "StepSkipWorkspace must not reallocate during warm transition_fd_into"
+        );
+    }
 }

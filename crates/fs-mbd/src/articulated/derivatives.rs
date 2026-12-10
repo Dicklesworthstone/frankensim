@@ -53,7 +53,10 @@ use core::fmt;
 use core::mem::size_of;
 use std::sync::Arc;
 
-use fs_ga::{Quat, Se3, So3, So3Tangent, Twist, Vec3, Wrench};
+use fs_ga::{
+    Mat3, Quat, Se3, So3, So3Tangent, Twist, Vec3, Wrench, so3_left_jacobian_inverse,
+    so3_right_jacobian, so3_right_jacobian_inverse,
+};
 use fs_math::det;
 
 use crate::model_data::ArticulatedData;
@@ -1703,6 +1706,114 @@ pub fn in_range(x1: f64, x2: f64, range: [f64; 2]) -> bool {
     x1 >= range[0] && x1 <= range[1] && x2 >= range[0] && x2 <= range[1]
 }
 
+fn scale_mat3(m: Mat3, s: f64) -> Mat3 {
+    Mat3 {
+        m: [
+            m.m[0] * s,
+            m.m[1] * s,
+            m.m[2] * s,
+            m.m[3] * s,
+            m.m[4] * s,
+            m.m[5] * s,
+            m.m[6] * s,
+            m.m[7] * s,
+            m.m[8] * s,
+        ],
+    }
+}
+
+/// Result of [`d_sub_quat`]: relative rotation vector `diff = log(qb⁻¹ · qa)` and its
+/// exact `3 × 3` body-tangent Jacobians `(∂diff/∂qa, ∂diff/∂qb)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SubQuatDerivatives {
+    /// Canonical relative rotation tangent `diff = log(qb⁻¹ · qa)` (`||diff|| <= π`) [rad].
+    pub diff: Vec3,
+    /// `3 × 3` Jacobian `∂diff / ∂qa = J_r⁻¹(diff)` for right perturbation `qa · exp(δa)`.
+    pub d_qa: Mat3,
+    /// `3 × 3` Jacobian `∂diff / ∂qb = -J_l⁻¹(diff)` for right perturbation `qb · exp(δb)`.
+    pub d_qb: Mat3,
+}
+
+/// Analytical Lie-group derivatives of quaternion subtraction `diff = log(qb⁻¹ · qa)`
+/// matching MuJoCo `mjd_subQuat` (`engine_derivative.c:21-98`).
+///
+/// Both inputs are validated as finite unit quaternions and canonicalized on the
+/// double cover (`w >= 0`), so `diff`, `d_qa`, and `d_qb` are invariant under
+/// antipodal flips `qa -> -qa` or `qb -> -qb` and nonsingular across `||diff|| <= π`.
+///
+/// # Errors
+/// Refuses non-finite or zero-norm quaternions.
+pub fn d_sub_quat(qa: Quat, qb: Quat) -> Result<SubQuatDerivatives, DerivativeError> {
+    let ra = So3::try_from_quat(qa).map_err(ArticulatedError::from)?;
+    let rb = So3::try_from_quat(qb).map_err(ArticulatedError::from)?;
+    let rel = rb.inverse().compose(ra).map_err(ArticulatedError::from)?;
+    let diff_tangent = rel.log();
+    let d_qa = so3_right_jacobian_inverse(diff_tangent).map_err(ArticulatedError::from)?;
+    let d_qb_pos = so3_left_jacobian_inverse(diff_tangent).map_err(ArticulatedError::from)?;
+    Ok(SubQuatDerivatives {
+        diff: diff_tangent.angular,
+        d_qa,
+        d_qb: scale_mat3(d_qb_pos, -1.0),
+    })
+}
+
+/// Result of [`d_quat_integrate`]: exact body-tangent Jacobians of
+/// `q_next = q · exp(scale · vel)` measured in `q_next`'s body frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QuatIntegrateDerivatives {
+    /// `3 × 3` Jacobian `∂q_next / ∂q = R(scale · vel)ᵀ = exp(-scale · vel)`
+    /// for right perturbation `q · exp(δq)`.
+    pub d_quat: Mat3,
+    /// `3 × 3` Jacobian `∂q_next / ∂vel = scale · J_r(scale · vel)`.
+    pub d_vel: Mat3,
+    /// `3 × 1` Jacobian `∂q_next / ∂scale = vel` (exact 1-parameter subgroup identity).
+    pub d_scale: Vec3,
+}
+
+/// Analytical Lie-group derivatives of quaternion integration
+/// `q_next = q · exp(scale · vel)` matching MuJoCo `mjd_quatIntegrate`
+/// (`engine_derivative.c:102-151`).
+///
+/// Derivatives are expressed in `q_next`'s right body-tangent frame:
+/// `log(q_next⁻¹ · q_next') ≈ d_quat · δq + d_vel · δvel + d_scale · δscale`.
+///
+/// # Errors
+/// Refuses non-finite `vel`, non-finite `scale`, or non-finite `scale · vel`.
+pub fn d_quat_integrate(
+    vel: Vec3,
+    scale: f64,
+) -> Result<QuatIntegrateDerivatives, DerivativeError> {
+    if !scale.is_finite() {
+        return Err(DerivativeError::InvalidParameter {
+            field: "d_quat_integrate.scale",
+            value: scale,
+        });
+    }
+    if !(vel.x.is_finite() && vel.y.is_finite() && vel.z.is_finite()) {
+        return Err(DerivativeError::InvalidParameter {
+            field: "d_quat_integrate.vel",
+            value: f64::NAN,
+        });
+    }
+    let phi = vel.scale(scale);
+    if !(phi.x.is_finite() && phi.y.is_finite() && phi.z.is_finite()) {
+        return Err(DerivativeError::InvalidParameter {
+            field: "d_quat_integrate.scale_vel",
+            value: f64::INFINITY,
+        });
+    }
+    let neg_phi = So3Tangent::new(phi.scale(-1.0));
+    let d_quat = So3::exp(neg_phi)
+        .map_err(ArticulatedError::from)?
+        .matrix();
+    let jr = so3_right_jacobian(So3Tangent::new(phi)).map_err(ArticulatedError::from)?;
+    Ok(QuatIntegrateDerivatives {
+        d_quat,
+        d_vel: scale_mat3(jr, scale),
+        d_scale: vel,
+    })
+}
+
 /// Finite-difference two packed dynamic states `s1, s2 = [qpos(nq), qvel(nv), act(na)]`
 /// into tangent coordinates `out_ds = [dq(nv), dv(nv), da(na)] = (s2 ⊖ s1) / h`
 /// (MuJoCo `stateDiff`, `engine_derivative_fd.c:69-78`).
@@ -2297,6 +2408,23 @@ impl StepSkipState {
     }
 }
 
+/// Threshold switching `FilterExact` between `-expm1(-r)` and `1 - exp(-r)`
+/// (`0.5 * ln(2)` avoids cancellation for small `h / tau` and overflow for large `h / tau`).
+const EXACT_FILTER_SPLIT: f64 = 0.5 * core::f64::consts::LN_2;
+
+/// Activation dynamics integration law for [`StepActuator`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StepActuatorDyn {
+    /// Forward-Euler first-order filter when `act_tau_s > 0`
+    /// (`act_next = act + (h / act_tau_s) * (u - act)`), or pure integrator
+    /// (`act_next = act + h * u`) when `act_tau_s == 0`.
+    #[default]
+    EulerOrFilter,
+    /// Unconditionally stable exact exponential filter matching MuJoCo `mjDYN_FILTEREXACT`:
+    /// `act_next = act + (1 - exp(-h / act_tau_s)) * (u - act)` (requires `act_tau_s > 0`).
+    FilterExact,
+}
+
 /// Scalar actuator descriptor for [`step_skip`] and [`transition_fd`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepActuator {
@@ -2312,9 +2440,11 @@ pub struct StepActuator {
     pub ctrl_index: usize,
     /// Optional index into `state.act` (`0..na`).
     pub act_index: Option<usize>,
-    /// First-order filter time constant `τ > 0` [s] (`act_next = act + (dt/τ)*(u - act)`),
-    /// or `0.0` for pure Euler integration (`act_next = act + dt * u`).
+    /// First-order filter time constant `τ > 0` [s], or `0.0` for pure Euler integration
+    /// under [`StepActuatorDyn::EulerOrFilter`]. Must be `> 0` under [`StepActuatorDyn::FilterExact`].
     pub act_tau_s: f64,
+    /// Activation dynamics integration law (`EulerOrFilter` default, or `FilterExact`).
+    pub act_dyn: StepActuatorDyn,
     /// When `true` and `act_index.is_some()`, feed `act_next` into the force law (`mjACT_EARLY`).
     pub act_early: bool,
     /// Affine gain parameters `[g0, g_len, g_vel]`: `gain = g0 + g_len * len + g_vel * vel`.
@@ -2349,6 +2479,7 @@ impl StepActuator {
             ctrl_index,
             act_index: None,
             act_tau_s: 0.0,
+            act_dyn: StepActuatorDyn::EulerOrFilter,
             act_early: false,
             gain_prm: [1.0_f64, 0.0_f64, 0.0_f64],
             bias_prm: [0.0_f64, 0.0_f64, 0.0_f64],
@@ -2378,6 +2509,7 @@ impl StepActuator {
             ctrl_index,
             act_index: None,
             act_tau_s: 0.0,
+            act_dyn: StepActuatorDyn::EulerOrFilter,
             act_early: false,
             gain_prm: [kp, 0.0_f64, 0.0_f64],
             bias_prm: [0.0_f64, -kp, -kv],
@@ -2410,6 +2542,7 @@ impl StepActuator {
             ctrl_index,
             act_index: Some(act_index),
             act_tau_s,
+            act_dyn: StepActuatorDyn::EulerOrFilter,
             act_early: false,
             gain_prm: [kp, 0.0_f64, 0.0_f64],
             bias_prm: [0.0_f64, -kp, -kv],
@@ -2419,6 +2552,28 @@ impl StepActuator {
             implicit_kp: kp.max(0.0),
             implicit_kd: kv.max(0.0),
         }
+    }
+
+    /// Exact exponential first-order filtered PD position servo (`mjDYN_FILTEREXACT`):
+    /// `act_next = act + (1 - exp(-dt / act_tau_s)) * (u - act)`.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn exact_filtered_servo(
+        dof: usize,
+        gear: f64,
+        ctrl_index: usize,
+        act_index: usize,
+        act_tau_s: f64,
+        kp: f64,
+        kv: f64,
+        ctrl_range: Option<[f64; 2]>,
+        act_range: Option<[f64; 2]>,
+    ) -> Self {
+        let mut s = Self::filtered_servo(
+            dof, gear, ctrl_index, act_index, act_tau_s, kp, kv, ctrl_range, act_range,
+        );
+        s.act_dyn = StepActuatorDyn::FilterExact;
+        s
     }
 
     /// Construct a scalar actuator backed by an orthogonal [`Transmission`] (`out_dim() == 1`).
@@ -2436,6 +2591,7 @@ impl StepActuator {
             ctrl_index,
             act_index: None,
             act_tau_s: 0.0,
+            act_dyn: StepActuatorDyn::EulerOrFilter,
             act_early: false,
             gain_prm,
             bias_prm,
@@ -2858,7 +3014,7 @@ impl StepSkipWorkspace {
             free_mhat_lu: vec![[0.0_f64; 36]; nfree],
             free_mhat_piv: vec![[0usize; 6]; nfree],
             act_frc: vec![0.0_f64; max_actuators],
-            act_next: Vec::new(),
+            act_next: Vec::with_capacity(max_actuators),
             qfrc_act: vec![0.0_f64; nv],
             rhs_eff: vec![0.0_f64; nv],
             total_rhs: vec![0.0_f64; nv],
@@ -2916,6 +3072,26 @@ impl StepSkipWorkspace {
     #[must_use]
     pub fn qacc(&self) -> &[f64] {
         &self.qacc
+    }
+
+    /// Allocation fingerprint across core step-skip buffers for `#![forbid(unsafe_code)]`
+    /// zero-warm-allocation assertions.
+    #[must_use]
+    pub fn allocation_fingerprint(&self) -> [usize; 4] {
+        let cap = self.act_next.capacity()
+            + self.act_dof_indices.capacity()
+            + self.con_dof_indices.capacity()
+            + self.qacc.capacity()
+            + self.qpos_next.capacity()
+            + self.qvel_next.capacity()
+            + self.sensordata.capacity();
+        let ptr_a = (self.act_next.as_ptr() as usize)
+            ^ (self.act_dof_indices.as_ptr() as usize).rotate_left(5)
+            ^ (self.con_dof_indices.as_ptr() as usize).rotate_left(11);
+        let ptr_b = (self.qacc.as_ptr() as usize)
+            ^ (self.qpos_next.as_ptr() as usize).rotate_left(5)
+            ^ (self.qvel_next.as_ptr() as usize).rotate_left(11);
+        [cap, ptr_a, ptr_b, self.sensordata.as_ptr() as usize]
     }
 
     /// Borrow the last solved constraint generalized force `Jᵀ f`.
@@ -3425,7 +3601,10 @@ fn run_position_stage(
                     limit: na,
                 });
             }
-            if !act.act_tau_s.is_finite() || act.act_tau_s < 0.0 {
+            let invalid_tau = !act.act_tau_s.is_finite()
+                || act.act_tau_s < 0.0
+                || (act.act_dyn == StepActuatorDyn::FilterExact && !(act.act_tau_s > 0.0));
+            if invalid_tau {
                 return Err(DerivativeError::InvalidParameter {
                     field: "actuator.act_tau_s",
                     value: act.act_tau_s,
@@ -4128,10 +4307,23 @@ pub fn step_skip(
                 Some([lo, hi]) => state.act[ai].clamp(lo, hi),
                 None => state.act[ai],
             };
-            let a_raw = if act.act_tau_s > 0.0 {
-                a_cur + (h / act.act_tau_s) * (u - a_cur)
-            } else {
-                a_cur + h * u
+            let a_raw = match act.act_dyn {
+                StepActuatorDyn::EulerOrFilter => {
+                    if act.act_tau_s > 0.0 {
+                        a_cur + (h / act.act_tau_s) * (u - a_cur)
+                    } else {
+                        a_cur + h * u
+                    }
+                }
+                StepActuatorDyn::FilterExact => {
+                    let r = h / act.act_tau_s;
+                    let alpha = if r < EXACT_FILTER_SPLIT {
+                        -det::expm1(-r)
+                    } else {
+                        1.0 - det::exp(-r)
+                    };
+                    a_cur + alpha * (u - a_cur)
+                }
             };
             let a_upd = match act.act_range {
                 Some([lo, hi]) => a_raw.clamp(lo, hi),
@@ -4559,19 +4751,22 @@ fn intersect_range(dst: &mut Option<[f64; 2]>, r: [f64; 2]) {
     };
 }
 
-fn resolve_ctrl_ranges(
+fn resolve_ctrl_ranges_into(
     nu: usize,
     explicit: &[Option<[f64; 2]>],
     actuators: &[StepActuator],
-) -> Result<Vec<Option<[f64; 2]>>, DerivativeError> {
+    out: &mut Vec<Option<[f64; 2]>>,
+) -> Result<(), DerivativeError> {
+    out.clear();
     if !explicit.is_empty() {
         check_len("options.ctrl_ranges", explicit.len(), nu)?;
         for r in explicit.iter().flatten() {
             check_range("options.ctrl_ranges", *r)?;
         }
-        return Ok(explicit.to_vec());
+        out.extend_from_slice(explicit);
+        return Ok(());
     }
-    let mut out = vec![None; nu];
+    out.resize(nu, None);
     for act in actuators {
         if let Some(r) = act.ctrl_range {
             check_range("actuator.ctrl_range", r)?;
@@ -4580,22 +4775,25 @@ fn resolve_ctrl_ranges(
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
-fn resolve_act_ranges(
+fn resolve_act_ranges_into(
     na: usize,
     explicit: &[Option<[f64; 2]>],
     actuators: &[StepActuator],
-) -> Result<Vec<Option<[f64; 2]>>, DerivativeError> {
+    out: &mut Vec<Option<[f64; 2]>>,
+) -> Result<(), DerivativeError> {
+    out.clear();
     if !explicit.is_empty() {
         check_len("options.act_ranges", explicit.len(), na)?;
         for r in explicit.iter().flatten() {
             check_range("options.act_ranges", *r)?;
         }
-        return Ok(explicit.to_vec());
+        out.extend_from_slice(explicit);
+        return Ok(());
     }
-    let mut out = vec![None; na];
+    out.resize(na, None);
     for act in actuators {
         if let (Some(ai), Some(r)) = (act.act_index, act.act_range) {
             check_range("actuator.act_range", r)?;
@@ -4604,7 +4802,7 @@ fn resolve_act_ranges(
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 fn record_stage_call(telemetry: &mut StepFdTelemetry, stage: StepStage) {
@@ -4615,32 +4813,359 @@ fn record_stage_call(telemetry: &mut StepFdTelemetry, stage: StepStage) {
     }
 }
 
-/// Finite-differenced step Jacobians in column-contiguous layout matching MuJoCo
-/// `mjd_stepFD` (`engine_derivative_fd.c:374-619`).
+/// Caller-owned reusable workspace for zero-warm-allocation [`step_fd_into`] and
+/// [`transition_fd_into`] linearizations.
 ///
-/// Executes the base step at [`StepStage::None`], then evaluates:
-/// 1. `ctrl` columns at [`StepStage::Velocity`] with `ctrl_range` boundary clamping,
-/// 2. `act` columns at [`StepStage::Velocity`] with `act_range` boundary clamping,
-/// 3. `qvel` columns at [`StepStage::Position`],
-/// 4. `qpos` columns at [`StepStage::None`] via [`integrate_pos_into`],
-/// restoring exact [`StateMask::INTEGRATION`] after every single probe column (and
-/// before returning on error).
-///
-/// # Errors
-/// Refuses non-positive/non-finite `eps`, delayed history (`nhistory > 0`), sleeping
-/// trees, invalid ranges, or any propagated [`step_skip`] error.
+/// Pre-allocates every snapshot, perturbation, sensor-scratch, range, and Jacobian
+/// matrix buffer once so repeated linearization calls in MPC / iLQR / EKF loops
+/// perform zero heap allocations.
+#[derive(Clone, Debug, Default)]
+pub struct StepFdWorkspace {
+    ndx: usize,
+    nv: usize,
+    na: usize,
+    nu: usize,
+    ns: usize,
+    // Reusable scratch vectors.
+    saved_snapshot: Vec<f64>,
+    base_qpos: Vec<f64>,
+    base_ctrl: Vec<f64>,
+    base_act: Vec<f64>,
+    next: Vec<f64>,
+    next_plus: Vec<f64>,
+    next_minus: Vec<f64>,
+    sensor_base: Vec<f64>,
+    sensor_plus: Vec<f64>,
+    sensor_minus: Vec<f64>,
+    dpos: Vec<f64>,
+    ctrl_ranges: Vec<Option<[f64; 2]>>,
+    act_ranges: Vec<Option<[f64; 2]>>,
+    // Reusable StepFd output buffers.
+    dy_dq: Vec<f64>,
+    dy_dv: Vec<f64>,
+    dy_da: Vec<f64>,
+    dy_du: Vec<f64>,
+    ds_dq: Vec<f64>,
+    ds_dv: Vec<f64>,
+    ds_da: Vec<f64>,
+    ds_du: Vec<f64>,
+    has_dy_dq: bool,
+    has_dy_dv: bool,
+    has_dy_da: bool,
+    has_dy_du: bool,
+    has_ds_dq: bool,
+    has_ds_dv: bool,
+    has_ds_da: bool,
+    has_ds_du: bool,
+    // Reusable TransitionFd output buffers.
+    a: Vec<f64>,
+    b: Vec<f64>,
+    c: Vec<f64>,
+    d: Vec<f64>,
+    has_a: bool,
+    has_b: bool,
+    has_c: bool,
+    has_d: bool,
+    telemetry: StepFdTelemetry,
+}
+
+impl StepFdWorkspace {
+    /// Pre-allocate all scratch and Jacobian buffers for `(model, na, nu, ns)`.
+    ///
+    /// Sized for standard `StepSkipState::new(model, na, nu)` (zero custom
+    /// mocap/userdata/plastic/eq_active entries). Use [`Self::for_state`] when
+    /// `state` carries custom non-empty `StateMask::INTEGRATION` fields.
+    #[must_use]
+    pub fn new(model: &ArticulatedModel, na: usize, nu: usize, ns: usize) -> Self {
+        let nq = model.qpos_count();
+        let nv = model.dof_count();
+        let default_integration =
+            1 + nq + 3 * nv + na + nu + 6 * model.link_count() + model.tree_count();
+        Self::with_sizes(nq, nv, na, nu, ns, default_integration)
+    }
+
+    /// Pre-allocate all scratch and Jacobian buffers sized to exact `state` and `ns`
+    /// so even the very first [`step_fd_into`] / [`transition_fd_into`] call allocates zero bytes.
+    #[must_use]
+    pub fn for_state(model: &ArticulatedModel, state: &StepSkipState, ns: usize) -> Self {
+        let nq = model.qpos_count();
+        let nv = model.dof_count();
+        let na = state.act.len();
+        let nu = state.ctrl.len();
+        let integration_len = state.state_size(StateMask::INTEGRATION);
+        Self::with_sizes(nq, nv, na, nu, ns, integration_len)
+    }
+
+    fn with_sizes(
+        nq: usize,
+        nv: usize,
+        na: usize,
+        nu: usize,
+        ns: usize,
+        integration_len: usize,
+    ) -> Self {
+        let ndx = 2 * nv + na;
+        let ns_dyn = nq + nv + na;
+        Self {
+            ndx,
+            nv,
+            na,
+            nu,
+            ns,
+            saved_snapshot: Vec::with_capacity(integration_len),
+            base_qpos: Vec::with_capacity(nq),
+            base_ctrl: Vec::with_capacity(nu),
+            base_act: Vec::with_capacity(na),
+            next: Vec::with_capacity(ns_dyn),
+            next_plus: Vec::with_capacity(ns_dyn),
+            next_minus: Vec::with_capacity(ns_dyn),
+            sensor_base: Vec::with_capacity(ns),
+            sensor_plus: Vec::with_capacity(ns),
+            sensor_minus: Vec::with_capacity(ns),
+            dpos: Vec::with_capacity(nv),
+            ctrl_ranges: Vec::with_capacity(nu),
+            act_ranges: Vec::with_capacity(na),
+            dy_dq: Vec::with_capacity(nv * ndx),
+            dy_dv: Vec::with_capacity(nv * ndx),
+            dy_da: Vec::with_capacity(na * ndx),
+            dy_du: Vec::with_capacity(nu * ndx),
+            ds_dq: Vec::with_capacity(nv * ns),
+            ds_dv: Vec::with_capacity(nv * ns),
+            ds_da: Vec::with_capacity(na * ns),
+            ds_du: Vec::with_capacity(nu * ns),
+            has_dy_dq: false,
+            has_dy_dv: false,
+            has_dy_da: false,
+            has_dy_du: false,
+            has_ds_dq: false,
+            has_ds_dv: false,
+            has_ds_da: false,
+            has_ds_du: false,
+            a: Vec::with_capacity(ndx * ndx),
+            b: Vec::with_capacity(ndx * nu),
+            c: Vec::with_capacity(ns * ndx),
+            d: Vec::with_capacity(ns * nu),
+            has_a: false,
+            has_b: false,
+            has_c: false,
+            has_d: false,
+            telemetry: StepFdTelemetry::default(),
+        }
+    }
+
+    /// Dimensions `(ndx, nv, na, nu, ns)` populated by the latest call.
+    #[must_use]
+    pub const fn dims(&self) -> (usize, usize, usize, usize, usize) {
+        (self.ndx, self.nv, self.na, self.nu, self.ns)
+    }
+
+    /// Stage-skip and boundary-clamp telemetry from the latest call.
+    #[must_use]
+    pub const fn telemetry(&self) -> StepFdTelemetry {
+        self.telemetry
+    }
+
+    /// Borrow `∂x_next / ∂q` (`nv × ndx`), if computed.
+    #[must_use]
+    pub fn dy_dq(&self) -> Option<&[f64]> {
+        self.has_dy_dq.then_some(self.dy_dq.as_slice())
+    }
+
+    /// Borrow `∂x_next / ∂v` (`nv × ndx`), if computed.
+    #[must_use]
+    pub fn dy_dv(&self) -> Option<&[f64]> {
+        self.has_dy_dv.then_some(self.dy_dv.as_slice())
+    }
+
+    /// Borrow `∂x_next / ∂a` (`na × ndx`), if computed.
+    #[must_use]
+    pub fn dy_da(&self) -> Option<&[f64]> {
+        self.has_dy_da.then_some(self.dy_da.as_slice())
+    }
+
+    /// Borrow `∂x_next / ∂u` (`nu × ndx`), if computed.
+    #[must_use]
+    pub fn dy_du(&self) -> Option<&[f64]> {
+        self.has_dy_du.then_some(self.dy_du.as_slice())
+    }
+
+    /// Borrow `∂sensor / ∂q` (`nv × ns`), if computed.
+    #[must_use]
+    pub fn ds_dq(&self) -> Option<&[f64]> {
+        self.has_ds_dq.then_some(self.ds_dq.as_slice())
+    }
+
+    /// Borrow `∂sensor / ∂v` (`nv × ns`), if computed.
+    #[must_use]
+    pub fn ds_dv(&self) -> Option<&[f64]> {
+        self.has_ds_dv.then_some(self.ds_dv.as_slice())
+    }
+
+    /// Borrow `∂sensor / ∂a` (`na × ns`), if computed.
+    #[must_use]
+    pub fn ds_da(&self) -> Option<&[f64]> {
+        self.has_ds_da.then_some(self.ds_da.as_slice())
+    }
+
+    /// Borrow `∂sensor / ∂u` (`nu × ns`), if computed.
+    #[must_use]
+    pub fn ds_du(&self) -> Option<&[f64]> {
+        self.has_ds_du.then_some(self.ds_du.as_slice())
+    }
+
+    /// Borrow row-major transition matrix `A` (`ndx × ndx`), if computed by [`transition_fd_into`].
+    #[must_use]
+    pub fn a(&self) -> Option<&[f64]> {
+        self.has_a.then_some(self.a.as_slice())
+    }
+
+    /// Borrow row-major control matrix `B` (`ndx × nu`), if computed by [`transition_fd_into`].
+    #[must_use]
+    pub fn b(&self) -> Option<&[f64]> {
+        self.has_b.then_some(self.b.as_slice())
+    }
+
+    /// Borrow row-major observation matrix `C` (`ns × ndx`), if computed by [`transition_fd_into`].
+    #[must_use]
+    pub fn c(&self) -> Option<&[f64]> {
+        self.has_c.then_some(self.c.as_slice())
+    }
+
+    /// Borrow row-major feedthrough matrix `D` (`ns × nu`), if computed by [`transition_fd_into`].
+    #[must_use]
+    pub fn d(&self) -> Option<&[f64]> {
+        self.has_d.then_some(self.d.as_slice())
+    }
+
+    /// Clone the currently populated step-FD buffers into an owned [`StepFdResult`].
+    #[must_use]
+    pub fn to_step_fd_result(&self) -> StepFdResult {
+        StepFdResult {
+            ndx: self.ndx,
+            nv: self.nv,
+            na: self.na,
+            nu: self.nu,
+            ns: self.ns,
+            dy_dq: self.has_dy_dq.then(|| self.dy_dq.clone()),
+            dy_dv: self.has_dy_dv.then(|| self.dy_dv.clone()),
+            dy_da: self.has_dy_da.then(|| self.dy_da.clone()),
+            dy_du: self.has_dy_du.then(|| self.dy_du.clone()),
+            ds_dq: self.has_ds_dq.then(|| self.ds_dq.clone()),
+            ds_dv: self.has_ds_dv.then(|| self.ds_dv.clone()),
+            ds_da: self.has_ds_da.then(|| self.ds_da.clone()),
+            ds_du: self.has_ds_du.then(|| self.ds_du.clone()),
+            telemetry: self.telemetry,
+        }
+    }
+
+    /// Clone the currently populated transition-FD buffers into an owned [`TransitionFdResult`].
+    #[must_use]
+    pub fn to_transition_fd_result(&self) -> TransitionFdResult {
+        TransitionFdResult {
+            ndx: self.ndx,
+            nv: self.nv,
+            na: self.na,
+            nu: self.nu,
+            ns: self.ns,
+            a: self.has_a.then(|| self.a.clone()),
+            b: self.has_b.then(|| self.b.clone()),
+            c: self.has_c.then(|| self.c.clone()),
+            d: self.has_d.then(|| self.d.clone()),
+            telemetry: self.telemetry,
+        }
+    }
+
+    /// Allocation fingerprint `(total_capacity, pointer_mix)` across all owned scratch
+    /// and output vectors for `#![forbid(unsafe_code)]` zero-warm-allocation assertions.
+    #[must_use]
+    pub fn allocation_fingerprint(&self) -> [usize; 8] {
+        let scratch_cap = self.saved_snapshot.capacity()
+            + self.base_qpos.capacity()
+            + self.base_ctrl.capacity()
+            + self.base_act.capacity()
+            + self.next.capacity()
+            + self.next_plus.capacity()
+            + self.next_minus.capacity()
+            + self.sensor_base.capacity()
+            + self.sensor_plus.capacity()
+            + self.sensor_minus.capacity()
+            + self.dpos.capacity()
+            + self.ctrl_ranges.capacity()
+            + self.act_ranges.capacity();
+        let scratch_ptr = (self.saved_snapshot.as_ptr() as usize)
+            ^ (self.base_qpos.as_ptr() as usize).rotate_left(3)
+            ^ (self.next.as_ptr() as usize).rotate_left(7)
+            ^ (self.next_plus.as_ptr() as usize).rotate_left(11)
+            ^ (self.next_minus.as_ptr() as usize).rotate_left(15)
+            ^ (self.sensor_base.as_ptr() as usize).rotate_left(19)
+            ^ (self.dpos.as_ptr() as usize).rotate_left(23)
+            ^ (self.ctrl_ranges.as_ptr() as usize).rotate_left(27);
+        let dy_cap = self.dy_dq.capacity()
+            + self.dy_dv.capacity()
+            + self.dy_da.capacity()
+            + self.dy_du.capacity();
+        let dy_ptr = (self.dy_dq.as_ptr() as usize)
+            ^ (self.dy_dv.as_ptr() as usize).rotate_left(5)
+            ^ (self.dy_da.as_ptr() as usize).rotate_left(11)
+            ^ (self.dy_du.as_ptr() as usize).rotate_left(17);
+        let ds_cap = self.ds_dq.capacity()
+            + self.ds_dv.capacity()
+            + self.ds_da.capacity()
+            + self.ds_du.capacity();
+        let ds_ptr = (self.ds_dq.as_ptr() as usize)
+            ^ (self.ds_dv.as_ptr() as usize).rotate_left(5)
+            ^ (self.ds_da.as_ptr() as usize).rotate_left(11)
+            ^ (self.ds_du.as_ptr() as usize).rotate_left(17);
+        let abcd_cap =
+            self.a.capacity() + self.b.capacity() + self.c.capacity() + self.d.capacity();
+        let abcd_ptr = (self.a.as_ptr() as usize)
+            ^ (self.b.as_ptr() as usize).rotate_left(5)
+            ^ (self.c.as_ptr() as usize).rotate_left(11)
+            ^ (self.d.as_ptr() as usize).rotate_left(17);
+        [
+            scratch_cap,
+            scratch_ptr,
+            dy_cap,
+            dy_ptr,
+            ds_cap,
+            ds_ptr,
+            abcd_cap,
+            abcd_ptr,
+        ]
+    }
+}
+
+#[allow(clippy::struct_excessive_bools)]
+struct StepFdFlags<'a> {
+    eps: f64,
+    centered: bool,
+    skip_stages: bool,
+    skip_sensors: bool,
+    dy_dq: bool,
+    dy_dv: bool,
+    dy_da: bool,
+    dy_du: bool,
+    ds_dq: bool,
+    ds_dv: bool,
+    ds_da: bool,
+    ds_du: bool,
+    ctrl_ranges: &'a [Option<[f64; 2]>],
+    act_ranges: &'a [Option<[f64; 2]>],
+}
+
 #[allow(clippy::too_many_lines)]
-pub fn step_fd(
+fn step_fd_core(
     model: &ArticulatedModel,
     state: &mut StepSkipState,
     config: &StepSkipConfig<'_>,
-    options: &StepFdOptions,
+    flags: &StepFdFlags<'_>,
     ws: &mut StepSkipWorkspace,
-) -> Result<StepFdResult, DerivativeError> {
-    if !options.eps.is_finite() || options.eps <= 0.0 {
+    fd_ws: &mut StepFdWorkspace,
+) -> Result<StepFdTelemetry, DerivativeError> {
+    if !flags.eps.is_finite() || flags.eps <= 0.0 {
         return Err(DerivativeError::InvalidParameter {
             field: "options.eps",
-            value: options.eps,
+            value: flags.eps,
         });
     }
     if !state.history.is_empty() {
@@ -4668,89 +5193,129 @@ pub fn step_fd(
         None => 0,
     };
 
-    let want_ds_dq = !options.skip_sensors && options.ds_dq;
-    let want_ds_dv = !options.skip_sensors && options.ds_dv;
-    let want_ds_da = !options.skip_sensors && options.ds_da;
-    let want_ds_du = !options.skip_sensors && options.ds_du;
+    let want_ds_dq = !flags.skip_sensors && flags.ds_dq;
+    let want_ds_dv = !flags.skip_sensors && flags.ds_dv;
+    let want_ds_da = !flags.skip_sensors && flags.ds_da;
+    let want_ds_du = !flags.skip_sensors && flags.ds_du;
     let skip_sensors = !(want_ds_dq || want_ds_dv || want_ds_da || want_ds_du);
 
-    let ctrl_ranges = resolve_ctrl_ranges(nu, &options.ctrl_ranges, config.actuators)?;
-    let act_ranges = resolve_act_ranges(na, &options.act_ranges, config.actuators)?;
+    resolve_ctrl_ranges_into(nu, flags.ctrl_ranges, config.actuators, &mut fd_ws.ctrl_ranges)?;
+    resolve_act_ranges_into(na, flags.act_ranges, config.actuators, &mut fd_ws.act_ranges)?;
 
     // Save exact StateMask::INTEGRATION snapshot so every column and error path restores bit-for-bit.
     state.validate_internal_lengths(model)?;
-    let mut saved_snapshot = vec![0.0_f64; state.state_size(StateMask::INTEGRATION)];
-    let _ = state.get_state(StateMask::INTEGRATION, &mut saved_snapshot)?;
+    let snap_len = state.state_size(StateMask::INTEGRATION);
+    fd_ws.saved_snapshot.resize(snap_len, 0.0);
+    let _ = state.get_state(StateMask::INTEGRATION, &mut fd_ws.saved_snapshot)?;
 
-    let body = (|| -> Result<StepFdResult, DerivativeError> {
-        let eps = options.eps;
-        let centered = options.centered;
-        let vel_skip = if options.skip_stages {
+    let body = (|| -> Result<StepFdTelemetry, DerivativeError> {
+        let eps = flags.eps;
+        let centered = flags.centered;
+        let vel_skip = if flags.skip_stages {
             StepStage::Velocity
         } else {
             StepStage::None
         };
-        let pos_skip = if options.skip_stages {
+        let pos_skip = if flags.skip_stages {
             StepStage::Position
         } else {
             StepStage::None
         };
 
-        let base_qpos = state.qpos.clone();
-        let base_ctrl = state.ctrl.clone();
-        let base_act = state.act.clone();
+        fd_ws.ndx = ndx;
+        fd_ws.nv = nv;
+        fd_ws.na = na;
+        fd_ws.nu = nu;
+        fd_ws.ns = ns;
 
-        let mut next = vec![0.0_f64; ns_dyn];
-        let mut next_plus = vec![0.0_f64; ns_dyn];
-        let mut next_minus = vec![0.0_f64; ns_dyn];
-        let mut sensor_base = if skip_sensors {
-            Vec::new()
-        } else {
-            vec![0.0_f64; ns]
-        };
-        let mut sensor_plus = if skip_sensors {
-            Vec::new()
-        } else {
-            vec![0.0_f64; ns]
-        };
-        let mut sensor_minus = if skip_sensors {
-            Vec::new()
-        } else {
-            vec![0.0_f64; ns]
-        };
+        fd_ws.base_qpos.resize(nq, 0.0);
+        fd_ws.base_qpos.copy_from_slice(&state.qpos);
+        fd_ws.base_ctrl.resize(nu, 0.0);
+        fd_ws.base_ctrl.copy_from_slice(&state.ctrl);
+        fd_ws.base_act.resize(na, 0.0);
+        fd_ws.base_act.copy_from_slice(&state.act);
 
-        let mut dy_dq = options.dy_dq.then(|| vec![0.0_f64; nv * ndx]);
-        let mut dy_dv = options.dy_dv.then(|| vec![0.0_f64; nv * ndx]);
-        let mut dy_da = options.dy_da.then(|| vec![0.0_f64; na * ndx]);
-        let mut dy_du = options.dy_du.then(|| vec![0.0_f64; nu * ndx]);
-        let mut ds_dq = want_ds_dq.then(|| vec![0.0_f64; nv * ns]);
-        let mut ds_dv = want_ds_dv.then(|| vec![0.0_f64; nv * ns]);
-        let mut ds_da = want_ds_da.then(|| vec![0.0_f64; na * ns]);
-        let mut ds_du = want_ds_du.then(|| vec![0.0_f64; nu * ns]);
+        fd_ws.next.resize(ns_dyn, 0.0);
+        fd_ws.next_plus.resize(ns_dyn, 0.0);
+        fd_ws.next_minus.resize(ns_dyn, 0.0);
+        if !skip_sensors {
+            fd_ws.sensor_base.resize(ns, 0.0);
+            fd_ws.sensor_plus.resize(ns, 0.0);
+            fd_ws.sensor_minus.resize(ns, 0.0);
+        }
+
+        fd_ws.has_dy_dq = flags.dy_dq;
+        fd_ws.has_dy_dv = flags.dy_dv;
+        fd_ws.has_dy_da = flags.dy_da;
+        fd_ws.has_dy_du = flags.dy_du;
+        fd_ws.has_ds_dq = want_ds_dq;
+        fd_ws.has_ds_dv = want_ds_dv;
+        fd_ws.has_ds_da = want_ds_da;
+        fd_ws.has_ds_du = want_ds_du;
+        fd_ws.has_a = false;
+        fd_ws.has_b = false;
+        fd_ws.has_c = false;
+        fd_ws.has_d = false;
+
+        if flags.dy_dq {
+            fd_ws.dy_dq.resize(nv * ndx, 0.0);
+            fd_ws.dy_dq.fill(0.0);
+        }
+        if flags.dy_dv {
+            fd_ws.dy_dv.resize(nv * ndx, 0.0);
+            fd_ws.dy_dv.fill(0.0);
+        }
+        if flags.dy_da {
+            fd_ws.dy_da.resize(na * ndx, 0.0);
+            fd_ws.dy_da.fill(0.0);
+        }
+        if flags.dy_du {
+            fd_ws.dy_du.resize(nu * ndx, 0.0);
+            fd_ws.dy_du.fill(0.0);
+        }
+        if want_ds_dq {
+            fd_ws.ds_dq.resize(nv * ns, 0.0);
+            fd_ws.ds_dq.fill(0.0);
+        }
+        if want_ds_dv {
+            fd_ws.ds_dv.resize(nv * ns, 0.0);
+            fd_ws.ds_dv.fill(0.0);
+        }
+        if want_ds_da {
+            fd_ws.ds_da.resize(na * ns, 0.0);
+            fd_ws.ds_da.fill(0.0);
+        }
+        if want_ds_du {
+            fd_ws.ds_du.resize(nu * ns, 0.0);
+            fd_ws.ds_du.fill(0.0);
+        }
+
         let mut telemetry = StepFdTelemetry::default();
 
         // 0. Base unperturbed step: warms BOTH Position and Velocity caches.
         let _ = step_skip(model, state, config, StepStage::None, skip_sensors, ws)?;
         record_stage_call(&mut telemetry, StepStage::None);
-        state.pack_dynamic(&mut next);
+        state.pack_dynamic(&mut fd_ws.next);
         if !skip_sensors {
-            sensor_base.copy_from_slice(&ws.sensordata[..ns]);
+            fd_ws.sensor_base[..ns].copy_from_slice(&ws.sensordata[..ns]);
         }
-        state.set_state(StateMask::INTEGRATION, &saved_snapshot)?;
+        state.set_state(StateMask::INTEGRATION, &fd_ws.saved_snapshot)?;
 
         // 1. Control columns (StepStage::Velocity) with automatic boundary clamping.
-        if dy_du.is_some() || ds_du.is_some() {
-            for (i, (&u0, range_opt)) in base_ctrl.iter().zip(&ctrl_ranges).enumerate() {
+        if fd_ws.has_dy_du || fd_ws.has_ds_du {
+            for i in 0..nu {
+                let u0 = fd_ws.base_ctrl[i];
+                let range_opt = fd_ws.ctrl_ranges[i];
                 let nudge_fwd = range_opt.is_none_or(|r| in_range(u0, u0 + eps, r));
                 if nudge_fwd {
                     state.ctrl[i] = u0 + eps;
                     let _ = step_skip(model, state, config, vel_skip, skip_sensors, ws)?;
                     record_stage_call(&mut telemetry, vel_skip);
-                    state.pack_dynamic(&mut next_plus);
+                    state.pack_dynamic(&mut fd_ws.next_plus);
                     if !skip_sensors {
-                        sensor_plus.copy_from_slice(&ws.sensordata[..ns]);
+                        fd_ws.sensor_plus[..ns].copy_from_slice(&ws.sensordata[..ns]);
                     }
-                    state.set_state(StateMask::INTEGRATION, &saved_snapshot)?;
+                    state.set_state(StateMask::INTEGRATION, &fd_ws.saved_snapshot)?;
                 }
 
                 let nudge_back =
@@ -4759,11 +5324,11 @@ pub fn step_fd(
                     state.ctrl[i] = u0 - eps;
                     let _ = step_skip(model, state, config, vel_skip, skip_sensors, ws)?;
                     record_stage_call(&mut telemetry, vel_skip);
-                    state.pack_dynamic(&mut next_minus);
+                    state.pack_dynamic(&mut fd_ws.next_minus);
                     if !skip_sensors {
-                        sensor_minus.copy_from_slice(&ws.sensordata[..ns]);
+                        fd_ws.sensor_minus[..ns].copy_from_slice(&ws.sensordata[..ns]);
                     }
-                    state.set_state(StateMask::INTEGRATION, &saved_snapshot)?;
+                    state.set_state(StateMask::INTEGRATION, &fd_ws.saved_snapshot)?;
                 }
 
                 match (nudge_fwd, nudge_back) {
@@ -4773,42 +5338,44 @@ pub fn step_fd(
                     (false, false) => telemetry.ctrl_clamped_zero += 1,
                 }
 
-                if let Some(buf) = dy_du.as_mut() {
+                if fd_ws.has_dy_du {
                     clamped_state_diff_into(
                         model,
-                        &next,
-                        nudge_fwd.then_some(next_plus.as_slice()),
-                        nudge_back.then_some(next_minus.as_slice()),
+                        &fd_ws.next[..ns_dyn],
+                        nudge_fwd.then_some(&fd_ws.next_plus[..ns_dyn]),
+                        nudge_back.then_some(&fd_ws.next_minus[..ns_dyn]),
                         eps,
                         na,
-                        &mut buf[i * ndx..(i + 1) * ndx],
+                        &mut fd_ws.dy_du[i * ndx..(i + 1) * ndx],
                     )?;
                 }
-                if let Some(buf) = ds_du.as_mut() {
+                if fd_ws.has_ds_du {
                     clamped_diff_into(
-                        &sensor_base,
-                        nudge_fwd.then_some(sensor_plus.as_slice()),
-                        nudge_back.then_some(sensor_minus.as_slice()),
+                        &fd_ws.sensor_base[..ns],
+                        nudge_fwd.then_some(&fd_ws.sensor_plus[..ns]),
+                        nudge_back.then_some(&fd_ws.sensor_minus[..ns]),
                         eps,
-                        &mut buf[i * ns..(i + 1) * ns],
+                        &mut fd_ws.ds_du[i * ns..(i + 1) * ns],
                     )?;
                 }
             }
         }
 
         // 2. Activation columns (StepStage::Velocity) with automatic boundary clamping.
-        if dy_da.is_some() || ds_da.is_some() {
-            for (i, (&a0, range_opt)) in base_act.iter().zip(&act_ranges).enumerate() {
+        if fd_ws.has_dy_da || fd_ws.has_ds_da {
+            for i in 0..na {
+                let a0 = fd_ws.base_act[i];
+                let range_opt = fd_ws.act_ranges[i];
                 let nudge_fwd = range_opt.is_none_or(|r| in_range(a0, a0 + eps, r));
                 if nudge_fwd {
                     state.act[i] = a0 + eps;
                     let _ = step_skip(model, state, config, vel_skip, skip_sensors, ws)?;
                     record_stage_call(&mut telemetry, vel_skip);
-                    state.pack_dynamic(&mut next_plus);
+                    state.pack_dynamic(&mut fd_ws.next_plus);
                     if !skip_sensors {
-                        sensor_plus.copy_from_slice(&ws.sensordata[..ns]);
+                        fd_ws.sensor_plus[..ns].copy_from_slice(&ws.sensordata[..ns]);
                     }
-                    state.set_state(StateMask::INTEGRATION, &saved_snapshot)?;
+                    state.set_state(StateMask::INTEGRATION, &fd_ws.saved_snapshot)?;
                 }
 
                 let nudge_back =
@@ -4817,11 +5384,11 @@ pub fn step_fd(
                     state.act[i] = a0 - eps;
                     let _ = step_skip(model, state, config, vel_skip, skip_sensors, ws)?;
                     record_stage_call(&mut telemetry, vel_skip);
-                    state.pack_dynamic(&mut next_minus);
+                    state.pack_dynamic(&mut fd_ws.next_minus);
                     if !skip_sensors {
-                        sensor_minus.copy_from_slice(&ws.sensordata[..ns]);
+                        fd_ws.sensor_minus[..ns].copy_from_slice(&ws.sensordata[..ns]);
                     }
-                    state.set_state(StateMask::INTEGRATION, &saved_snapshot)?;
+                    state.set_state(StateMask::INTEGRATION, &fd_ws.saved_snapshot)?;
                 }
 
                 match (nudge_fwd, nudge_back) {
@@ -4831,166 +5398,222 @@ pub fn step_fd(
                     (false, false) => telemetry.act_clamped_zero += 1,
                 }
 
-                if let Some(buf) = dy_da.as_mut() {
+                if fd_ws.has_dy_da {
                     clamped_state_diff_into(
                         model,
-                        &next,
-                        nudge_fwd.then_some(next_plus.as_slice()),
-                        nudge_back.then_some(next_minus.as_slice()),
+                        &fd_ws.next[..ns_dyn],
+                        nudge_fwd.then_some(&fd_ws.next_plus[..ns_dyn]),
+                        nudge_back.then_some(&fd_ws.next_minus[..ns_dyn]),
                         eps,
                         na,
-                        &mut buf[i * ndx..(i + 1) * ndx],
+                        &mut fd_ws.dy_da[i * ndx..(i + 1) * ndx],
                     )?;
                 }
-                if let Some(buf) = ds_da.as_mut() {
+                if fd_ws.has_ds_da {
                     clamped_diff_into(
-                        &sensor_base,
-                        nudge_fwd.then_some(sensor_plus.as_slice()),
-                        nudge_back.then_some(sensor_minus.as_slice()),
+                        &fd_ws.sensor_base[..ns],
+                        nudge_fwd.then_some(&fd_ws.sensor_plus[..ns]),
+                        nudge_back.then_some(&fd_ws.sensor_minus[..ns]),
                         eps,
-                        &mut buf[i * ns..(i + 1) * ns],
+                        &mut fd_ws.ds_da[i * ns..(i + 1) * ns],
                     )?;
                 }
             }
         }
 
         // 3. Velocity columns (StepStage::Position): reuses M, qLD, contacts, efc_J, Pos sensors.
-        if dy_dv.is_some() || ds_dv.is_some() {
+        if fd_ws.has_dy_dv || fd_ws.has_ds_dv {
             for i in 0..nv {
                 state.qvel[i] += eps;
                 let _ = step_skip(model, state, config, pos_skip, skip_sensors, ws)?;
                 record_stage_call(&mut telemetry, pos_skip);
-                state.pack_dynamic(&mut next_plus);
+                state.pack_dynamic(&mut fd_ws.next_plus);
                 if !skip_sensors {
-                    sensor_plus.copy_from_slice(&ws.sensordata[..ns]);
+                    fd_ws.sensor_plus[..ns].copy_from_slice(&ws.sensordata[..ns]);
                 }
-                state.set_state(StateMask::INTEGRATION, &saved_snapshot)?;
+                state.set_state(StateMask::INTEGRATION, &fd_ws.saved_snapshot)?;
 
                 if centered {
                     state.qvel[i] -= eps;
                     let _ = step_skip(model, state, config, pos_skip, skip_sensors, ws)?;
                     record_stage_call(&mut telemetry, pos_skip);
-                    state.pack_dynamic(&mut next_minus);
+                    state.pack_dynamic(&mut fd_ws.next_minus);
                     if !skip_sensors {
-                        sensor_minus.copy_from_slice(&ws.sensordata[..ns]);
+                        fd_ws.sensor_minus[..ns].copy_from_slice(&ws.sensordata[..ns]);
                     }
-                    state.set_state(StateMask::INTEGRATION, &saved_snapshot)?;
+                    state.set_state(StateMask::INTEGRATION, &fd_ws.saved_snapshot)?;
                 }
 
-                if let Some(buf) = dy_dv.as_mut() {
+                if fd_ws.has_dy_dv {
                     clamped_state_diff_into(
                         model,
-                        &next,
-                        Some(&next_plus),
-                        centered.then_some(next_minus.as_slice()),
+                        &fd_ws.next[..ns_dyn],
+                        Some(&fd_ws.next_plus[..ns_dyn]),
+                        centered.then_some(&fd_ws.next_minus[..ns_dyn]),
                         eps,
                         na,
-                        &mut buf[i * ndx..(i + 1) * ndx],
+                        &mut fd_ws.dy_dv[i * ndx..(i + 1) * ndx],
                     )?;
                 }
-                if let Some(buf) = ds_dv.as_mut() {
+                if fd_ws.has_ds_dv {
                     clamped_diff_into(
-                        &sensor_base,
-                        Some(&sensor_plus),
-                        centered.then_some(sensor_minus.as_slice()),
+                        &fd_ws.sensor_base[..ns],
+                        Some(&fd_ws.sensor_plus[..ns]),
+                        centered.then_some(&fd_ws.sensor_minus[..ns]),
                         eps,
-                        &mut buf[i * ns..(i + 1) * ns],
+                        &mut fd_ws.ds_dv[i * ns..(i + 1) * ns],
                     )?;
                 }
             }
         }
 
         // 4. Position columns (StepStage::None): Lie-manifold perturbation via integrate_pos_into.
-        if dy_dq.is_some() || ds_dq.is_some() {
-            let mut dpos = vec![0.0_f64; nv];
+        if fd_ws.has_dy_dq || fd_ws.has_ds_dq {
+            fd_ws.dpos.resize(nv, 0.0);
+            fd_ws.dpos.fill(0.0);
             for i in 0..nv {
-                dpos[i] = 1.0;
-                integrate_pos_into(model, &base_qpos, &dpos, eps, &mut state.qpos)?;
+                fd_ws.dpos[i] = 1.0;
+                integrate_pos_into(model, &fd_ws.base_qpos, &fd_ws.dpos, eps, &mut state.qpos)?;
                 let _ = step_skip(model, state, config, StepStage::None, skip_sensors, ws)?;
                 record_stage_call(&mut telemetry, StepStage::None);
-                state.pack_dynamic(&mut next_plus);
+                state.pack_dynamic(&mut fd_ws.next_plus);
                 if !skip_sensors {
-                    sensor_plus.copy_from_slice(&ws.sensordata[..ns]);
+                    fd_ws.sensor_plus[..ns].copy_from_slice(&ws.sensordata[..ns]);
                 }
-                state.set_state(StateMask::INTEGRATION, &saved_snapshot)?;
+                state.set_state(StateMask::INTEGRATION, &fd_ws.saved_snapshot)?;
 
                 if centered {
-                    integrate_pos_into(model, &base_qpos, &dpos, -eps, &mut state.qpos)?;
+                    integrate_pos_into(
+                        model,
+                        &fd_ws.base_qpos,
+                        &fd_ws.dpos,
+                        -eps,
+                        &mut state.qpos,
+                    )?;
                     let _ = step_skip(model, state, config, StepStage::None, skip_sensors, ws)?;
                     record_stage_call(&mut telemetry, StepStage::None);
-                    state.pack_dynamic(&mut next_minus);
+                    state.pack_dynamic(&mut fd_ws.next_minus);
                     if !skip_sensors {
-                        sensor_minus.copy_from_slice(&ws.sensordata[..ns]);
+                        fd_ws.sensor_minus[..ns].copy_from_slice(&ws.sensordata[..ns]);
                     }
-                    state.set_state(StateMask::INTEGRATION, &saved_snapshot)?;
+                    state.set_state(StateMask::INTEGRATION, &fd_ws.saved_snapshot)?;
                 }
-                dpos[i] = 0.0;
+                fd_ws.dpos[i] = 0.0;
 
-                if let Some(buf) = dy_dq.as_mut() {
+                if fd_ws.has_dy_dq {
                     clamped_state_diff_into(
                         model,
-                        &next,
-                        Some(&next_plus),
-                        centered.then_some(next_minus.as_slice()),
+                        &fd_ws.next[..ns_dyn],
+                        Some(&fd_ws.next_plus[..ns_dyn]),
+                        centered.then_some(&fd_ws.next_minus[..ns_dyn]),
                         eps,
                         na,
-                        &mut buf[i * ndx..(i + 1) * ndx],
+                        &mut fd_ws.dy_dq[i * ndx..(i + 1) * ndx],
                     )?;
                 }
-                if let Some(buf) = ds_dq.as_mut() {
+                if fd_ws.has_ds_dq {
                     clamped_diff_into(
-                        &sensor_base,
-                        Some(&sensor_plus),
-                        centered.then_some(sensor_minus.as_slice()),
+                        &fd_ws.sensor_base[..ns],
+                        Some(&fd_ws.sensor_plus[..ns]),
+                        centered.then_some(&fd_ws.sensor_minus[..ns]),
                         eps,
-                        &mut buf[i * ns..(i + 1) * ns],
+                        &mut fd_ws.ds_dq[i * ns..(i + 1) * ns],
                     )?;
                 }
             }
         }
 
-        Ok(StepFdResult {
-            ndx,
-            nv,
-            na,
-            nu,
-            ns,
-            dy_dq,
-            dy_dv,
-            dy_da,
-            dy_du,
-            ds_dq,
-            ds_dv,
-            ds_da,
-            ds_du,
-            telemetry,
-        })
+        fd_ws.telemetry = telemetry;
+        Ok(telemetry)
     })();
 
     // Always restore exact StateMask::INTEGRATION before returning (even on Err).
-    let _ = state.set_state(StateMask::INTEGRATION, &saved_snapshot);
+    let _ = state.set_state(StateMask::INTEGRATION, &fd_ws.saved_snapshot);
     body
 }
 
-/// Finite-differenced discrete-time transition and observation matrices in standard
-/// control-theory row-major layout (`dx_next = A dx + B du`, `ds = C dx + D du`),
-/// matching MuJoCo `mjd_transitionFD` (`engine_derivative_fd.c:630-681`).
+/// Zero-warm-allocation variant of [`step_fd`] writing all requested Jacobians into
+/// caller-owned [`StepFdWorkspace`].
 ///
-/// Restores exact [`StateMask::INTEGRATION`] before returning (including on error).
+/// Produces bit-for-bit identical output to [`step_fd`] while reusing all snapshot,
+/// perturbation, sensor-scratch, range, and Jacobian buffers across calls.
 ///
 /// # Errors
-/// Propagates all validation and execution errors from [`step_fd`].
-#[allow(clippy::too_many_lines)]
-pub fn transition_fd(
+/// Propagates all validation and execution errors from [`step_fd`], restoring exact
+/// [`StateMask::INTEGRATION`] on every return path.
+pub fn step_fd_into(
+    model: &ArticulatedModel,
+    state: &mut StepSkipState,
+    config: &StepSkipConfig<'_>,
+    options: &StepFdOptions,
+    ws: &mut StepSkipWorkspace,
+    fd_ws: &mut StepFdWorkspace,
+) -> Result<StepFdTelemetry, DerivativeError> {
+    let flags = StepFdFlags {
+        eps: options.eps,
+        centered: options.centered,
+        skip_stages: options.skip_stages,
+        skip_sensors: options.skip_sensors,
+        dy_dq: options.dy_dq,
+        dy_dv: options.dy_dv,
+        dy_da: options.dy_da,
+        dy_du: options.dy_du,
+        ds_dq: options.ds_dq,
+        ds_dv: options.ds_dv,
+        ds_da: options.ds_da,
+        ds_du: options.ds_du,
+        ctrl_ranges: &options.ctrl_ranges,
+        act_ranges: &options.act_ranges,
+    };
+    step_fd_core(model, state, config, &flags, ws, fd_ws)
+}
+
+/// Finite-differenced step Jacobians in column-contiguous layout matching MuJoCo
+/// `mjd_stepFD` (`engine_derivative_fd.c:374-619`).
+///
+/// Executes the base step at [`StepStage::None`], then evaluates:
+/// 1. `ctrl` columns at [`StepStage::Velocity`] with `ctrl_range` boundary clamping,
+/// 2. `act` columns at [`StepStage::Velocity`] with `act_range` boundary clamping,
+/// 3. `qvel` columns at [`StepStage::Position`],
+/// 4. `qpos` columns at [`StepStage::None`] via [`integrate_pos_into`],
+/// restoring exact [`StateMask::INTEGRATION`] after every single probe column (and
+/// before returning on error).
+///
+/// # Errors
+/// Refuses non-positive/non-finite `eps`, delayed history (`nhistory > 0`), sleeping
+/// trees, invalid ranges, or any propagated [`step_skip`] error.
+pub fn step_fd(
+    model: &ArticulatedModel,
+    state: &mut StepSkipState,
+    config: &StepSkipConfig<'_>,
+    options: &StepFdOptions,
+    ws: &mut StepSkipWorkspace,
+) -> Result<StepFdResult, DerivativeError> {
+    let ns = config.sensors.map_or(0, |suite| total_sensor_dim(suite.bindings));
+    let mut fd_ws = StepFdWorkspace::for_state(model, state, ns);
+    let _ = step_fd_into(model, state, config, options, ws, &mut fd_ws)?;
+    Ok(fd_ws.to_step_fd_result())
+}
+
+/// Zero-warm-allocation variant of [`transition_fd`] writing row-major control-theory
+/// matrices `(A, B, C, D)` into caller-owned [`StepFdWorkspace`].
+///
+/// Produces bit-for-bit identical output to [`transition_fd`] with zero heap
+/// allocations once `ws` and `fd_ws` are sized for `(model, state, ns)`.
+///
+/// # Errors
+/// Propagates all validation and execution errors from [`step_fd_into`].
+pub fn transition_fd_into(
     model: &ArticulatedModel,
     state: &mut StepSkipState,
     config: &StepSkipConfig<'_>,
     options: &TransitionFdOptions,
     ws: &mut StepSkipWorkspace,
-) -> Result<TransitionFdResult, DerivativeError> {
+    fd_ws: &mut StepFdWorkspace,
+) -> Result<StepFdTelemetry, DerivativeError> {
     let want_c = !options.skip_sensors && options.compute_c;
     let want_d = !options.skip_sensors && options.compute_d;
-    let sfd_opts = StepFdOptions {
+    let flags = StepFdFlags {
         eps: options.eps,
         centered: options.centered,
         skip_stages: options.skip_stages,
@@ -5003,102 +5626,110 @@ pub fn transition_fd(
         ds_dv: want_c,
         ds_da: want_c,
         ds_du: want_d,
-        ctrl_ranges: options.ctrl_ranges.clone(),
-        act_ranges: options.act_ranges.clone(),
+        ctrl_ranges: &options.ctrl_ranges,
+        act_ranges: &options.act_ranges,
     };
-    let sfd = step_fd(model, state, config, &sfd_opts, ws)?;
-    let ndx = sfd.ndx;
-    let nv = sfd.nv;
-    let na = sfd.na;
-    let nu = sfd.nu;
-    let ns = sfd.ns;
+    let telemetry = step_fd_core(model, state, config, &flags, ws, fd_ws)?;
+    let ndx = fd_ws.ndx;
+    let nv = fd_ws.nv;
+    let na = fd_ws.na;
+    let nu = fd_ws.nu;
+    let ns = fd_ws.ns;
 
-    let a = if options.compute_a {
-        let mut mat = vec![0.0_f64; ndx * ndx];
-        if let Some(dq) = &sfd.dy_dq {
+    fd_ws.has_a = options.compute_a;
+    if options.compute_a {
+        fd_ws.a.resize(ndx * ndx, 0.0);
+        fd_ws.a.fill(0.0);
+        if fd_ws.has_dy_dq {
             for col in 0..nv {
                 for row in 0..ndx {
-                    mat[row * ndx + col] = dq[col * ndx + row];
+                    fd_ws.a[row * ndx + col] = fd_ws.dy_dq[col * ndx + row];
                 }
             }
         }
-        if let Some(dv) = &sfd.dy_dv {
+        if fd_ws.has_dy_dv {
             for col in 0..nv {
                 for row in 0..ndx {
-                    mat[row * ndx + nv + col] = dv[col * ndx + row];
+                    fd_ws.a[row * ndx + nv + col] = fd_ws.dy_dv[col * ndx + row];
                 }
             }
         }
-        if let Some(da) = &sfd.dy_da {
+        if fd_ws.has_dy_da {
             for col in 0..na {
                 for row in 0..ndx {
-                    mat[row * ndx + 2 * nv + col] = da[col * ndx + row];
+                    fd_ws.a[row * ndx + 2 * nv + col] = fd_ws.dy_da[col * ndx + row];
                 }
             }
         }
-        Some(mat)
-    } else {
-        None
-    };
+    }
 
-    let b = sfd.dy_du.as_ref().map(|du| {
-        let mut mat = vec![0.0_f64; ndx * nu];
+    fd_ws.has_b = options.compute_b && fd_ws.has_dy_du;
+    if fd_ws.has_b {
+        fd_ws.b.resize(ndx * nu, 0.0);
         for col in 0..nu {
             for row in 0..ndx {
-                mat[row * nu + col] = du[col * ndx + row];
+                fd_ws.b[row * nu + col] = fd_ws.dy_du[col * ndx + row];
             }
         }
-        mat
-    });
+    }
 
-    let c = if want_c {
-        let mut mat = vec![0.0_f64; ns * ndx];
-        if let Some(dq) = &sfd.ds_dq {
+    fd_ws.has_c = want_c;
+    if want_c {
+        fd_ws.c.resize(ns * ndx, 0.0);
+        fd_ws.c.fill(0.0);
+        if fd_ws.has_ds_dq {
             for col in 0..nv {
                 for row in 0..ns {
-                    mat[row * ndx + col] = dq[col * ns + row];
+                    fd_ws.c[row * ndx + col] = fd_ws.ds_dq[col * ns + row];
                 }
             }
         }
-        if let Some(dv) = &sfd.ds_dv {
+        if fd_ws.has_ds_dv {
             for col in 0..nv {
                 for row in 0..ns {
-                    mat[row * ndx + nv + col] = dv[col * ns + row];
+                    fd_ws.c[row * ndx + nv + col] = fd_ws.ds_dv[col * ns + row];
                 }
             }
         }
-        if let Some(da) = &sfd.ds_da {
+        if fd_ws.has_ds_da {
             for col in 0..na {
                 for row in 0..ns {
-                    mat[row * ndx + 2 * nv + col] = da[col * ns + row];
+                    fd_ws.c[row * ndx + 2 * nv + col] = fd_ws.ds_da[col * ns + row];
                 }
             }
         }
-        Some(mat)
-    } else {
-        None
-    };
+    }
 
-    let d = sfd.ds_du.as_ref().map(|du| {
-        let mut mat = vec![0.0_f64; ns * nu];
+    fd_ws.has_d = want_d && fd_ws.has_ds_du;
+    if fd_ws.has_d {
+        fd_ws.d.resize(ns * nu, 0.0);
         for col in 0..nu {
             for row in 0..ns {
-                mat[row * nu + col] = du[col * ns + row];
+                fd_ws.d[row * nu + col] = fd_ws.ds_du[col * ns + row];
             }
         }
-        mat
-    });
+    }
 
-    Ok(TransitionFdResult {
-        ndx,
-        nv,
-        na,
-        nu,
-        ns,
-        a,
-        b,
-        c,
-        d,
-        telemetry: sfd.telemetry,
-    })
+    Ok(telemetry)
+}
+
+/// Finite-differenced discrete-time transition and observation matrices in standard
+/// control-theory row-major layout (`dx_next = A dx + B du`, `ds = C dx + D du`),
+/// matching MuJoCo `mjd_transitionFD` (`engine_derivative_fd.c:630-681`).
+///
+/// Restores exact [`StateMask::INTEGRATION`] before returning (including on error).
+///
+/// # Errors
+/// Propagates all validation and execution errors from [`step_fd`].
+pub fn transition_fd(
+    model: &ArticulatedModel,
+    state: &mut StepSkipState,
+    config: &StepSkipConfig<'_>,
+    options: &TransitionFdOptions,
+    ws: &mut StepSkipWorkspace,
+) -> Result<TransitionFdResult, DerivativeError> {
+    let ns = config.sensors.map_or(0, |suite| total_sensor_dim(suite.bindings));
+    let mut fd_ws = StepFdWorkspace::for_state(model, state, ns);
+    let _ = transition_fd_into(model, state, config, options, ws, &mut fd_ws)?;
+    Ok(fd_ws.to_transition_fd_result())
 }
