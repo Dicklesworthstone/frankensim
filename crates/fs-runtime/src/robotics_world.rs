@@ -94,8 +94,13 @@ use fs_mbd::articulated::discrete_metric::{
     ArticulatedIntegrator, CompliantConstraintRow, CrossBranchCoupling,
     DEFAULT_MAX_CONSTRAINT_ROWS, DEFAULT_MAX_DUAL_MATRIX_BYTES, DiscreteMetricError,
     DiscreteMetricInputs, DiscreteMetricWorkspace, DiscreteStepReceipt,
-    step_discrete_metric_dual_pgs_into, step_discrete_metric_into,
-    step_discrete_metric_primal_into,
+    eval_compliant_constraint_forces_into, step_discrete_metric_dual_pgs_into,
+    step_discrete_metric_into, step_discrete_metric_primal_into,
+};
+pub use fs_mbd::articulated::inverse_discrete::FwdInvReceipt;
+use fs_mbd::articulated::inverse_discrete::{
+    InverseDiscreteWorkspace, check_fwdinv as check_fwdinv_vectors, discrete_qacc_from_velocities,
+    inverse_discrete_primal_step_into, inverse_discrete_step_into,
 };
 pub use fs_mbd::articulated::equality::EqualityConstraint;
 use fs_mbd::articulated::equality::{EqualityEvaluation, EqualitySet, evaluate_equalities_into};
@@ -1130,6 +1135,35 @@ pub struct WorldParitySnapshot {
     /// Automatic CRB parallel-axis and `|M⁻¹|` conditioning bounds for `M`,
     /// `qacc_smooth`, and `qacc` (`ExtraRoundingBounds`).
     pub mass_rounding_bounds: ExtraRoundingBounds,
+}
+
+/// Contact-consistent discrete inverse dynamics result from
+/// [`RoboticsWorld::inverse_discrete`] (unfactored `M_tilde * qacc` + constraint
+/// force law `J^T f(qacc)` matching MuJoCo `mj_inverse`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldInverseResult {
+    /// Discrete inverse generalized forces `qfrc_inverse` (length `nv`):
+    /// `M_tilde * qacc - efm_c - efm_ca + qfrc_bias - qfrc_passive - qfrc_act - J^T f(qacc)`
+    /// (`0.0` on sleeping DoFs).
+    pub qfrc_inverse: Vec<f64>,
+    /// Evaluated constraint generalized force `J^T f(qacc)` (length `nv`).
+    pub qfrc_constraint: Vec<f64>,
+    /// Number of active constraint groups/rows evaluated at `qacc`.
+    pub active_constraints: usize,
+    /// Number of decoupled standalone `Free` subtrees multiplied by local 6×6 unsymmetric `M_hat`.
+    pub gyro_patches_applied: usize,
+}
+
+/// Combined forward-vs-inverse algebraic consistency audit from
+/// [`RoboticsWorld::check_fwdinv`] (MuJoCo `fwdinv` self-check oracle).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldFwdInvAudit {
+    /// Forward discrete acceleration `qacc = (qvel_next - qvel) / dt_s` (length `nv`).
+    pub qacc_discrete: Vec<f64>,
+    /// Contact-consistent discrete inverse forces evaluated at `qacc_discrete`.
+    pub inverse: WorldInverseResult,
+    /// Algebraic discrepancy receipt comparing `qfrc_inverse` against `qfrc_applied`.
+    pub receipt: FwdInvReceipt,
 }
 
 /// Complete dynamic state snapshot of a [`RoboticsWorld`] enabling zero-reallocation
@@ -4523,6 +4557,177 @@ impl RoboticsWorld {
         self.prepared_contacts_stale = false;
     }
 
+    fn build_local_prepared(
+        &mut self,
+        dt_s: f64,
+        command: &WorldCommand,
+    ) -> Result<PreparedSubstep, RoboticsWorldError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsWorldError::Invalid("dt_s must be finite and > 0"));
+        }
+        let nv = self.model.dof_count();
+        if command.qfrc_applied.len() != nv
+            || command.act_stiffness.len() != nv
+            || command.act_displacement.len() != nv
+            || command.act_damping.len() != nv
+            || command.qfrc_act_other.len() != nv
+        {
+            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &self.model,
+            base,
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        let link_poses: Vec<Se3> = fk.world_from_link.to_vec();
+        let link_twists: Vec<Twist> = fk.body_twist.to_vec();
+        let mut awake_next = self.tree_awake.clone();
+        for (tid, awake) in awake_next.iter_mut().enumerate() {
+            if !*awake && tree_has_active_command(&self.model, tid, command) {
+                *awake = true;
+            }
+        }
+        let batch = self.detect_contacts_fixpoint(
+            dt_s,
+            &link_poses,
+            &link_twists,
+            &[],
+            &mut awake_next,
+            false,
+        )?;
+        Ok(PreparedSubstep {
+            dt_s,
+            link_poses,
+            link_twists,
+            detected_contacts: batch.contacts,
+            broadphase_pairs: batch.broadphase_pairs,
+            contacts_culled: batch.contacts_culled,
+            speculative_ccd_contacts: batch.speculative_ccd_contacts,
+            tree_awake: awake_next,
+            command: command.clone(),
+            detected_meta: batch.meta,
+        })
+    }
+
+    /// Evaluate contact-consistent discrete inverse dynamics at `(qpos, qvel, qacc_discrete)`
+    /// without factoring `M_tilde`, running the forward solver, or mutating world state
+    /// (mirroring MuJoCo `mj_inverse`).
+    ///
+    /// Computes `qfrc_inverse = M_tilde * qacc_discrete - efm_c - efm_ca + qfrc_bias
+    /// - qfrc_passive - qfrc_act - J^T f(qacc_discrete)` (`0.0` on sleeping DoFs)
+    /// across contacts, bilateral equalities, grasps, unilateral joint/ball/tendon
+    /// limits, dry `frictionloss`, `body_gravcomp`/`act_gravcomp`, conveyors, and
+    /// translated-cone `adhesion`.
+    pub fn inverse_discrete(
+        &mut self,
+        dt_s: f64,
+        command: &WorldCommand,
+        qacc_discrete: &[f64],
+    ) -> Result<WorldInverseResult, RoboticsWorldError> {
+        if !self.config.integrator.supports_discrete_inverse() {
+            return Err(RoboticsWorldError::DiscreteMetric(
+                DiscreteMetricError::UnsupportedIntegrator {
+                    integrator: self.config.integrator,
+                },
+            ));
+        }
+        let nv = self.model.dof_count();
+        if qacc_discrete.len() != nv {
+            return Err(RoboticsWorldError::Invalid(
+                "qacc_discrete length must equal dof_count()",
+            ));
+        }
+        if qacc_discrete.iter().any(|v| !v.is_finite()) {
+            return Err(RoboticsWorldError::Invalid("qacc_discrete must be finite"));
+        }
+        let local_prep = self.build_local_prepared(dt_s, command)?;
+        let res = self.solve_or_invert_prepared(
+            &local_prep,
+            &[],
+            false,
+            SolveOrInvert::Inverse(qacc_discrete),
+        );
+        self.metric_ws.reset_constraint_warmstart();
+        match res? {
+            SolveOrInvertOut::Inverse(inv) => Ok(inv),
+            SolveOrInvertOut::Forward(_) => unreachable!("Inverse mode returns Inverse"),
+        }
+    }
+
+    /// Run a non-mutating forward-vs-inverse algebraic self-check (`fwdinv`, matching
+    /// MuJoCo `mj_fwdinv`): evaluates one local forward step to obtain
+    /// `qacc_discrete = (qvel_next - qvel) / dt_s`, runs unfactored contact-consistent
+    /// discrete inverse dynamics at `qacc_discrete`, and compares `qfrc_inverse` against
+    /// `command.qfrc_applied` within `tolerance`.
+    ///
+    /// Note: Under associated `PrimalCoupledCones` (with `enable_primal_noslip == false`),
+    /// `||qfrc_inverse - qfrc_applied||_inf` closes to solver tolerance (`<= 1e-11`) across
+    /// arbitrary coupled multi-contact scenes. Under two-pass `DualScalarBox`, `check_fwdinv`
+    /// closes to `<= 1e-11` whenever Pass-1 and Pass-2 normal forces agree (and honestly
+    /// exposes any Pass-1/Pass-2 normal-redistribution splitting on multi-corner overturning
+    /// contacts). Under non-associated `DualCoupledCones` (PGS) or `enable_primal_noslip == true`,
+    /// sliding contacts deliberately exhibit the non-associated normal-dilation discrepancy
+    /// against the associated primal law.
+    pub fn check_fwdinv(
+        &mut self,
+        dt_s: f64,
+        command: &WorldCommand,
+        tolerance: f64,
+    ) -> Result<WorldFwdInvAudit, RoboticsWorldError> {
+        if !self.config.integrator.supports_discrete_inverse() {
+            return Err(RoboticsWorldError::DiscreteMetric(
+                DiscreteMetricError::UnsupportedIntegrator {
+                    integrator: self.config.integrator,
+                },
+            ));
+        }
+        if !(tolerance.is_finite() && tolerance >= 0.0) {
+            return Err(RoboticsWorldError::Invalid(
+                "fwdinv tolerance must be finite and >= 0",
+            ));
+        }
+        let nv = self.model.dof_count();
+        let local_prep = self.build_local_prepared(dt_s, command)?;
+        let solved = match self.solve_or_invert_prepared(
+            &local_prep,
+            &[],
+            false,
+            SolveOrInvert::Forward,
+        ) {
+            Ok(SolveOrInvertOut::Forward(s)) => s,
+            Ok(SolveOrInvertOut::Inverse(_)) => unreachable!("Forward mode returns Forward"),
+            Err(e) => {
+                self.metric_ws.reset_constraint_warmstart();
+                return Err(e);
+            }
+        };
+        let mut qacc_discrete = vec![0.0_f64; nv];
+        discrete_qacc_from_velocities(&self.qvel, &solved.qvel_next, dt_s, &mut qacc_discrete)
+            .map_err(RoboticsWorldError::DiscreteMetric)?;
+        let inv_res = self.solve_or_invert_prepared(
+            &local_prep,
+            &[],
+            false,
+            SolveOrInvert::Inverse(&qacc_discrete),
+        );
+        self.metric_ws.reset_constraint_warmstart();
+        let inverse = match inv_res? {
+            SolveOrInvertOut::Inverse(inv) => inv,
+            SolveOrInvertOut::Forward(_) => unreachable!("Inverse mode returns Inverse"),
+        };
+        let receipt = check_fwdinv_vectors(&inverse.qfrc_inverse, &command.qfrc_applied, tolerance)
+            .map_err(RoboticsWorldError::DiscreteMetric)?;
+        Ok(WorldFwdInvAudit {
+            qacc_discrete,
+            inverse,
+            receipt,
+        })
+    }
+
     /// Compute discrete-time finite-difference state-transition Jacobians
     /// `(A, B)` on the Lie tangent manifold `[dq (nv) | dv (nv)]` around the
     /// world's current `(qpos, qvel)` and `command` (treating `command.qfrc_applied`
@@ -4733,13 +4938,31 @@ impl RoboticsWorld {
         res
     }
 
-    #[allow(clippy::too_many_lines)]
     fn solve_prepared(
         &mut self,
         prep: &PreparedSubstep,
         extra_contacts: &[ExternalContact],
         record_np_errors: bool,
     ) -> Result<SolvedSubstep, RoboticsWorldError> {
+        match self.solve_or_invert_prepared(
+            prep,
+            extra_contacts,
+            record_np_errors,
+            SolveOrInvert::Forward,
+        )? {
+            SolveOrInvertOut::Forward(s) => Ok(s),
+            SolveOrInvertOut::Inverse(_) => unreachable!("Forward mode returns Forward"),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn solve_or_invert_prepared(
+        &mut self,
+        prep: &PreparedSubstep,
+        extra_contacts: &[ExternalContact],
+        record_np_errors: bool,
+        mode: SolveOrInvert<'_>,
+    ) -> Result<SolveOrInvertOut, RoboticsWorldError> {
         let h = prep.dt_s;
         let nv = self.model.dof_count();
         let nlink = self.model.link_count();
@@ -5950,6 +6173,31 @@ impl RoboticsWorld {
                     refsafe_enabled: self.config.refsafe_enabled,
                     constraint_tolerance: self.config.constraint_tolerance,
                 };
+                if let SolveOrInvert::Inverse(qacc_discrete) = mode {
+                    let mut inv_ws = InverseDiscreteWorkspace::for_model(&self.model, 0);
+                    let mut qfrc_inverse = vec![0.0_f64; nv];
+                    let inv_rec = inverse_discrete_primal_step_into(
+                        &self.model,
+                        &self.qpos,
+                        &self.qvel,
+                        qacc_discrete,
+                        &inputs,
+                        &eq_rows,
+                        &friction_loss_rows,
+                        &primal_contacts,
+                        &mut self.art_ws,
+                        &mut self.metric_ws,
+                        &mut inv_ws,
+                        &mut qfrc_inverse,
+                    )
+                    .map_err(RoboticsWorldError::DiscreteMetric)?;
+                    return Ok(SolveOrInvertOut::Inverse(WorldInverseResult {
+                        qfrc_inverse,
+                        qfrc_constraint: inv_ws.qfrc_constraint().to_vec(),
+                        active_constraints: inv_rec.active_constraints,
+                        gyro_patches_applied: inv_rec.gyro_patches_applied,
+                    }));
+                }
                 let warmstart = (self.config.enable_primal_warmstart
                     && self.has_committed_step)
                     .then_some(self.qacc_last.as_slice());
@@ -6179,6 +6427,148 @@ impl RoboticsWorld {
                             unilateral: false,
                         });
                     }
+                }
+
+                if let SolveOrInvert::Inverse(qacc_discrete) = mode {
+                    let mut pass1_forces = vec![0.0_f64; owned_rows.len()];
+                    let mut tmp_qfrc_c = vec![0.0_f64; nv];
+                    {
+                        let borrowed_p1: Vec<CompliantConstraintRow<'_>> = owned_rows
+                            .iter()
+                            .map(|row| CompliantConstraintRow {
+                                dof_indices: &row.dofs,
+                                jacobian: &row.jac,
+                                reference_accel: row.aref,
+                                force_lower: row.lo,
+                                force_upper: row.hi,
+                                stiffness: row.k,
+                                damping: row.b,
+                                impedance: row.d,
+                                timeconst: row.tc,
+                                resistance: row.r,
+                                min_resistance: MIN_COMPLIANCE,
+                                is_unilateral: row.unilateral,
+                            })
+                            .collect();
+                        eval_compliant_constraint_forces_into(
+                            h,
+                            self.config.refsafe_enabled,
+                            &borrowed_p1,
+                            qacc_discrete,
+                            &mut pass1_forces,
+                            &mut tmp_qfrc_c,
+                        )
+                        .map_err(RoboticsWorldError::DiscreteMetric)?;
+                    }
+                    for (ci, pc) in prepared_contacts.iter().enumerate() {
+                        let Some(nr) = contact_normal_row[ci] else {
+                            continue;
+                        };
+                        let fn1 = pass1_forces[nr].max(0.0);
+                        if fn1 <= 1.0e-12 || pc.dim == ContactDim::Normal1 {
+                            continue;
+                        }
+                        let f0 = pc.meta.params.friction[0];
+                        if f0 <= 0.0 {
+                            continue;
+                        }
+                        let r1 = (pc.imp.compliance_r / self.config.impratio).max(MIN_COMPLIANCE);
+                        for j in 0..pc.dim.friction_dim() {
+                            let fj = pc.meta.params.friction[j];
+                            if fj <= 0.0 {
+                                continue;
+                            }
+                            let row_start = (j + 1) * nv;
+                            let (dofs, jac) =
+                                sparse_row_from_dense(&pc.jac[row_start..row_start + nv]);
+                            if dofs.is_empty() {
+                                continue;
+                            }
+                            let bound = fj * fn1;
+                            let r_j = if j == 0 {
+                                r1
+                            } else {
+                                let ratio = f0 / fj;
+                                (r1 * ratio * ratio).max(MIN_COMPLIANCE)
+                            };
+                            owned_rows.push(OwnedRow {
+                                dofs,
+                                jac,
+                                aref: pc.aref[j + 1],
+                                lo: -bound,
+                                hi: bound,
+                                r: r_j,
+                                k: pc.imp.stiffness_k,
+                                b: pc.imp.damping_b,
+                                d: pc.imp.impedance_d,
+                                tc: row_tc(pc.imp),
+                                unilateral: false,
+                            });
+                        }
+                    }
+                    self.metric_ws
+                        .ensure_constraint_capacity(
+                            owned_rows.len(),
+                            self.config.max_constraint_rows,
+                        )
+                        .map_err(RoboticsWorldError::DiscreteMetric)?;
+                    let borrowed: Vec<CompliantConstraintRow<'_>> = owned_rows
+                        .iter()
+                        .map(|row| CompliantConstraintRow {
+                            dof_indices: &row.dofs,
+                            jacobian: &row.jac,
+                            reference_accel: row.aref,
+                            force_lower: row.lo,
+                            force_upper: row.hi,
+                            stiffness: row.k,
+                            damping: row.b,
+                            impedance: row.d,
+                            timeconst: row.tc,
+                            resistance: row.r,
+                            min_resistance: MIN_COMPLIANCE,
+                            is_unilateral: row.unilateral,
+                        })
+                        .collect();
+                    let inputs = DiscreteMetricInputs {
+                        timestep: h,
+                        integrator: self.config.integrator,
+                        qfrc_applied: &prep.command.qfrc_applied,
+                        qfrc_bias: &qfrc_bias,
+                        qfrc_passive_other: &qfrc_passive_other,
+                        qfrc_act_other: &qfrc_act_other_eff,
+                        passive_stiffness: &p_stiff,
+                        passive_displacement: &p_disp,
+                        passive_damping: &p_damp,
+                        act_stiffness: &prep.command.act_stiffness,
+                        act_displacement: &prep.command.act_displacement,
+                        act_damping: &prep.command.act_damping,
+                        cross_couplings: &cross_couplings,
+                        constraints: &borrowed,
+                        tree_awake: awake_slice,
+                        refsafe_enabled: self.config.refsafe_enabled,
+                        constraint_tolerance: self.config.constraint_tolerance,
+                    };
+                    let mut inv_ws =
+                        InverseDiscreteWorkspace::for_model(&self.model, owned_rows.len());
+                    let mut qfrc_inverse = vec![0.0_f64; nv];
+                    let inv_rec = inverse_discrete_step_into(
+                        &self.model,
+                        &self.qpos,
+                        &self.qvel,
+                        qacc_discrete,
+                        &inputs,
+                        &mut self.art_ws,
+                        &mut self.metric_ws,
+                        &mut inv_ws,
+                        &mut qfrc_inverse,
+                    )
+                    .map_err(RoboticsWorldError::DiscreteMetric)?;
+                    return Ok(SolveOrInvertOut::Inverse(WorldInverseResult {
+                        qfrc_inverse,
+                        qfrc_constraint: inv_ws.qfrc_constraint().to_vec(),
+                        active_constraints: inv_rec.active_constraints,
+                        gyro_patches_applied: inv_rec.gyro_patches_applied,
+                    }));
                 }
 
                 let run_dual_pass = |rows: &[OwnedRow],
@@ -6488,7 +6878,7 @@ impl RoboticsWorld {
             primal_solution,
             pgs_receipt,
         };
-        Ok(SolvedSubstep {
+        Ok(SolveOrInvertOut::Forward(SolvedSubstep {
             qpos_next: qn,
             qvel_next: vn,
             report,
@@ -6508,8 +6898,18 @@ impl RoboticsWorld {
             tendon_limit_frc,
             qfrc_bias,
             parity_contacts,
-        })
+        }))
     }
+}
+
+enum SolveOrInvert<'a> {
+    Forward,
+    Inverse(&'a [f64]),
+}
+
+enum SolveOrInvertOut {
+    Forward(SolvedSubstep),
+    Inverse(WorldInverseResult),
 }
 
 struct SolvedSubstep {
@@ -11036,6 +11436,206 @@ mod tests {
                     assert!((snap.snapshot.qfrc_passive[0] - expected).abs() < 1.0e-9);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn inverse_discrete_and_check_fwdinv_close_algebraically_across_primal_elliptic_pyramidal_and_dual_box() {
+        // 1. Multi-body scene with:
+        //    - Tree 0: free rigid box on a moving conveyor plane with friction + adhesion + external push
+        //    - Tree 1: 1-DoF cobot hinge with body_gravcomp + act_gravcomp + dry frictionloss + spring/damper
+        //    - Tree 2: sleeping free rigid box (verifying sleep-masked qfrc_inverse == 0!)
+        //    - Tree 3: airborne spinning free rigid body (verifying standalone 6x6 gyro M_hat!)
+        let box_inertia = iso_inertia(1.5, 0.025);
+        let arm_inertia = SpatialInertia::new(
+            2.0,
+            Vec3::new(0.4, 0.0, 0.0),
+            Mat3 {
+                m: [0.04, 0.0, 0.0, 0.0, 0.04, 0.0, 0.0, 0.0, 0.04],
+            },
+        )
+        .expect("arm inertia");
+        let arm_joint = JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None)
+            .expect("hinge")
+            .with_act_gravcomp(true)
+            .with_dynamics(
+                JointDynamicsParams::ZERO
+                    .with_stiffness(15.0)
+                    .expect("k")
+                    .with_damping(1.2)
+                    .expect("b")
+                    .with_frictionloss(0.8)
+                    .expect("fl"),
+            )
+            .expect("arm dynamics");
+        let links = vec![
+            Link::new("slider", None, Se3::identity(), JointModel::free(), box_inertia),
+            Link::new("arm", None, Se3::identity(), arm_joint, arm_inertia)
+                .with_gravcomp(1.0)
+                .expect("gc"),
+            Link::new("sleeper", None, Se3::identity(), JointModel::free(), box_inertia),
+            Link::new("spinner", None, Se3::identity(), JointModel::free(), box_inertia),
+        ];
+        let model = Arc::new(ArticulatedModel::new(links).expect("model"));
+        let nv = model.dof_count(); // 6 + 1 + 6 + 6 = 19
+
+        for (label, lane, adhesion, shape) in [
+            (
+                "primal_elliptic",
+                RoboticsSolverLane::PrimalCoupledCones {
+                    solver: PrimalSolverConfig {
+                        tolerance: 1.0e-13,
+                        ..PrimalSolverConfig::default()
+                    },
+                    encoding: ConeEncoding::Elliptic,
+                },
+                2.5,
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.1, 0.1, 0.1],
+                }),
+            ),
+            (
+                "primal_pyramidal",
+                RoboticsSolverLane::PrimalCoupledCones {
+                    solver: PrimalSolverConfig {
+                        tolerance: 1.0e-13,
+                        ..PrimalSolverConfig::default()
+                    },
+                    encoding: ConeEncoding::Pyramidal,
+                },
+                2.5,
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.1, 0.1, 0.1],
+                }),
+            ),
+            (
+                "dual_scalar_box",
+                RoboticsSolverLane::DualScalarBox,
+                0.0,
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+            ),
+        ] {
+            let cfg = RoboticsWorldConfig {
+                solver_lane: lane,
+                enable_sleep: true,
+                enable_joint_frictionloss: true,
+                sleep_steps_required: 2,
+                ..RoboticsWorldConfig::default()
+            };
+            // Slider slightly penetrating conveyor floor; arm tilted at 0.35 rad;
+            // sleeper resting on a static high shelf at z=5 (settles & sleeps under gravity!);
+            // spinner airborne at z=3 spinning rapidly (verifies standalone 6x6 gyro M_hat!).
+            let qpos = vec![
+                0.0, 0.0, 0.095, 1.0, 0.0, 0.0, 0.0, // slider (0..7)
+                0.35, // arm (7)
+                5.0, 0.0, 5.1, 1.0, 0.0, 0.0, 0.0, // sleeper (8..15)
+                -5.0, 0.0, 3.0, 1.0, 0.0, 0.0, 0.0, // spinner (15..22)
+            ];
+            let qvel = vec![
+                0.2, -0.1, -0.05, 0.1, 0.0, 0.05, // slider (0..6)
+                0.4, // arm (6)
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, // sleeper (7..13)
+                0.1, 0.2, -0.3, 4.0, -3.0, 2.5, // spinner (13..19)
+            ];
+            let mut w = RoboticsWorld::new(Arc::clone(&model), qpos.clone(), qvel.clone(), cfg)
+                .expect("world");
+            w.add_geom(
+                WorldGeom::new(
+                    None,
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Plane),
+                    0.6,
+                )
+                .with_surface_velocity(GeomSurfaceVelocity::linear([0.5, 0.0, 0.0])),
+            )
+            .expect("floor");
+            w.add_geom(
+                WorldGeom::new(
+                    Some(0),
+                    Se3::identity(),
+                    shape,
+                    0.6,
+                )
+                .with_adhesion_n(adhesion),
+            )
+            .expect("slider geom");
+            // Static shelf supporting tree 2 (sleeper) so it settles into sleep cleanly!
+            w.add_geom(WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(5.0, 0.0, 4.95)).expect("shelf pose"),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.5, 0.5, 0.05],
+                }),
+                0.6,
+            ))
+            .expect("shelf");
+            w.add_geom(WorldGeom::new(
+                Some(2),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.1, 0.1, 0.1],
+                }),
+                0.6,
+            ))
+            .expect("sleeper geom");
+            // Settle sleeper tree (tree 2) cleanly into sleep while keeping other trees dynamic.
+            for _ in 0..80 {
+                w.step(0.004, &WorldCommand::zero(nv)).expect("settle");
+            }
+            assert!(
+                !w.tree_awake()[2],
+                "{label}: tree 2 must be asleep to verify sleep-masked inverse_discrete"
+            );
+
+            let mut cmd = WorldCommand::zero(nv);
+            cmd.qfrc_applied[0] = 4.5;
+            cmd.qfrc_applied[1] = -2.0;
+            cmd.qfrc_applied[6] = 1.8;
+            cmd.qfrc_applied[13] = 0.7;
+            cmd.qfrc_act_other[6] = 2.2;
+
+            let q_before = w.qpos().to_vec();
+            let v_before = w.qvel().to_vec();
+            let t_before = w.time_s();
+
+            let audit = w.check_fwdinv(0.004, &cmd, 1.0e-9).expect("check_fwdinv");
+            assert!(
+                audit.receipt.passed,
+                "{label}: fwdinv failed: linf_abs_err={} max_dof={} qfrc_inv={:?} qfrc_app={:?}",
+                audit.receipt.linf_abs_err,
+                audit.receipt.max_dof_index,
+                audit.inverse.qfrc_inverse,
+                cmd.qfrc_applied
+            );
+            // Sleeping tree 2 DoFs (7..13) must have exact 0.0 qfrc_inverse despite gravity bias!
+            for d in 7..13 {
+                assert_eq!(
+                    audit.inverse.qfrc_inverse[d], 0.0,
+                    "{label}: sleeping DoF {d} must report 0.0 inverse force"
+                );
+            }
+            assert!(
+                audit.inverse.active_constraints >= 2,
+                "{label}: expected active contact + frictionloss constraints, got {}",
+                audit.inverse.active_constraints
+            );
+            assert!(
+                audit.inverse.gyro_patches_applied >= 1,
+                "{label}: airborne spinning free body must apply 6x6 gyro patch"
+            );
+            // Strictly non-mutating.
+            assert_eq!(w.qpos(), q_before.as_slice());
+            assert_eq!(w.qvel(), v_before.as_slice());
+            assert_eq!(w.time_s().to_bits(), t_before.to_bits());
+
+            // Perturbing qacc_discrete must produce a clean non-zero inverse discrepancy!
+            let mut bad_qacc = audit.qacc_discrete.clone();
+            bad_qacc[6] += 2.0;
+            let bad_inv = w.inverse_discrete(0.004, &cmd, &bad_qacc).expect("bad_inv");
+            let bad_rec =
+                check_fwdinv_vectors(&bad_inv.qfrc_inverse, &cmd.qfrc_applied, 1.0e-6)
+                    .expect("bad check");
+            assert!(!bad_rec.passed && bad_rec.linf_abs_err > 0.1);
         }
     }
 }

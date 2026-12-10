@@ -114,8 +114,8 @@ use crate::robotics_world::{
     PgsNesterovConfig, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint,
     RoboticsWorldConfig, RoboticsWorldError, SimControlError, SimHistory, StepControl,
     TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
-    TouchGridSensor, TransitionFdConfig, TransitionLinearization, WorldCommand, WorldGeom,
-    WorldParitySnapshot, WorldShape, WorldStepReport,
+    TouchGridSensor, TransitionFdConfig, TransitionLinearization, WorldCommand, WorldFwdInvAudit,
+    WorldGeom, WorldParitySnapshot, WorldShape, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -1462,6 +1462,45 @@ impl LoadedRoboticsScene {
             &eval.actuator_lengths,
             &eval.actuator_forces,
         );
+        for &(gid, prev) in &saved_geom_adhesions {
+            let _ = self.world.set_geom_adhesion(gid, prev);
+        }
+        Ok(res?)
+    }
+
+    /// Run a non-mutating forward-vs-inverse algebraic self-check ([`WorldFwdInvAudit`])
+    /// for this loaded MJCF/URDF scene under `ctrl` within `tolerance`, without advancing
+    /// committed world state, actuator activations, or geom adhesion values.
+    pub fn check_fwdinv(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+        tolerance: f64,
+    ) -> Result<WorldFwdInvAudit, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("check_fwdinv dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let eval = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
+        let mut saved_geom_adhesions: Vec<(usize, f64)> = Vec::new();
+        if !eval.link_adhesions.is_empty() {
+            let mut gid = 0usize;
+            while let Some(a) = self.world.geom_adhesion(gid) {
+                saved_geom_adhesions.push((gid, a));
+                gid += 1;
+            }
+            for (&link, &pull_n) in &eval.link_adhesions {
+                if let Err(err) = self.world.set_link_adhesion(link, pull_n) {
+                    for &(gid, prev) in &saved_geom_adhesions {
+                        let _ = self.world.set_geom_adhesion(gid, prev);
+                    }
+                    return Err(err.into());
+                }
+            }
+        }
+        let res = self.world.check_fwdinv(dt_s, &eval.command, tolerance);
         for &(gid, prev) in &saved_geom_adhesions {
             let _ = self.world.set_geom_adhesion(gid, prev);
         }
@@ -4941,5 +4980,61 @@ mod tests {
             "unsaturated actearly d(actuatorfrc)/d(V) must be positive, got {}",
             lin.d_at(0, 0).expect("D[0,0]")
         );
+    }
+
+    #[test]
+    fn loaded_robotics_scene_check_fwdinv_closes_algebraically_and_is_non_mutating() {
+        let xml = r#"
+<mujoco model="fwdinv_scene">
+  <compiler angle="radian" coordinate="local"/>
+  <option timestep="0.004" gravity="0 0 -9.81" tolerance="1e-13"/>
+  <worldbody>
+    <geom name="belt" type="plane" size="5 5 0.1" surfacevel="0.4 0 0"/>
+    <body name="crate" pos="0 0 0.096">
+      <freejoint/>
+      <geom name="crate_box" type="box" size="0.1 0.1 0.1" mass="1.2" friction="0.7 0.005 0.0001"/>
+    </body>
+    <body name="arm" pos="1 0 0.5" gravcomp="1.0">
+      <joint name="j0" type="hinge" axis="0 1 0" stiffness="8" damping="0.6" frictionloss="0.3" actuatorgravcomp="true"/>
+      <inertial pos="0.3 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+      <geom type="capsule" fromto="0 0 0 0.4 0 0" size="0.03"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="p0" joint="j0" kp="15" kv="1.0" timeconst="0.05"/>
+    <adhesion name="adh" body="crate" gain="5.0" ctrlrange="0 1"/>
+  </actuator>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load fwdinv scene");
+        // Advance a few steps so crate is in dynamic contact with adhesion and actuator is active.
+        for _ in 0..5 {
+            scene.step_ctrl_default(&[0.5, 0.4]).expect("step");
+        }
+        let q_before = scene.world.qpos().to_vec();
+        let v_before = scene.world.qvel().to_vec();
+        let act_before = scene.actuator_activations();
+        let adh_before = scene.world.geom_adhesion(1);
+
+        let audit = scene
+            .check_fwdinv(0.004, &[0.5, 0.8], 1.0e-9)
+            .expect("scene check_fwdinv");
+        assert!(
+            audit.receipt.passed,
+            "scene fwdinv failed: linf_abs_err={} max_dof={}",
+            audit.receipt.linf_abs_err,
+            audit.receipt.max_dof_index
+        );
+        assert!(audit.inverse.active_constraints >= 2);
+        // Strictly non-mutating across world state, actuator states, and geom adhesion!
+        assert_eq!(scene.world.qpos(), q_before.as_slice());
+        assert_eq!(scene.world.qvel(), v_before.as_slice());
+        assert_eq!(scene.actuator_activations(), act_before);
+        assert_eq!(scene.world.geom_adhesion(1), adh_before);
     }
 }

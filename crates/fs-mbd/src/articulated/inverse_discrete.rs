@@ -41,7 +41,11 @@ use super::discrete_metric::{
     ArticulatedIntegrator, CompliantConstraintRow, DiscreteMetricError, DiscreteMetricInputs,
     DiscreteMetricWorkspace, DiscreteStepReceipt, FactorBackend, SpdClampCounts,
     WorkspaceAllocationSnapshot, eval_compliant_constraint_forces_into,
-    step_discrete_metric_from_mass_into,
+    prepare_coupled_cone_metric_unfactored, step_discrete_metric_from_mass_into,
+};
+use fs_contact::primal_proximal::{
+    ConeEncoding, ConstraintState, ContactDim, EqualityRow, FrictionLossRow, PrimalContact,
+    evaluate_elliptic_contact,
 };
 use super::tree_sparse::crba_into;
 use super::workspace::ArticulatedWorkspace;
@@ -452,7 +456,12 @@ pub fn inverse_discrete_from_assembled_into(
 
     let efm_c = metric_ws.efm_c();
     let efm_ca = metric_ws.efm_ca();
+    let dof_awake = metric_ws.dof_awake_flags();
     for i in 0..nv {
+        if !dof_awake[i] {
+            qfrc_inverse_out[i] = 0.0;
+            continue;
+        }
         let val = inv_ws.ma[i] - efm_c[i] - efm_ca[i] + qfrc_bias[i]
             - qfrc_passive[i]
             - qfrc_act[i]
@@ -467,6 +476,331 @@ pub fn inverse_discrete_from_assembled_into(
     }
 
     Ok(active_constraints)
+}
+
+/// Evaluate coupled-cone regularized constraint generalized forces `Jᵀ f(qacc_discrete)`
+/// across bilateral `equalities`, Huber `friction_loss`, and `condim in {1, 3, 4, 6}`
+/// `contacts` (`Elliptic` or `Pyramidal`, including translated-cone normal `adhesion`),
+/// writing into `qfrc_constraint_out` and returning the active constraint count.
+#[allow(clippy::too_many_lines)]
+pub fn eval_primal_constraint_forces_into(
+    equalities: &[EqualityRow],
+    friction_loss: &[FrictionLossRow],
+    contacts: &[PrimalContact],
+    qacc_discrete: &[f64],
+    qfrc_constraint_out: &mut [f64],
+) -> Result<usize, DiscreteMetricError> {
+    let nv = qacc_discrete.len();
+    if qfrc_constraint_out.len() != nv {
+        return Err(DiscreteMetricError::LengthMismatch {
+            field: "primal_inv.qfrc_constraint_out",
+            expected: nv,
+            actual: qfrc_constraint_out.len(),
+        });
+    }
+    check_len_finite("primal_inv.qacc_discrete", qacc_discrete, nv)?;
+    qfrc_constraint_out.fill(0.0);
+    let mut active = 0usize;
+
+    for eq in equalities {
+        if eq.jacobian.len() != nv {
+            return Err(DiscreteMetricError::LengthMismatch {
+                field: "primal_inv.equality.jacobian",
+                expected: nv,
+                actual: eq.jacobian.len(),
+            });
+        }
+        if !(eq.compliance.is_finite() && eq.compliance > 0.0 && eq.aref.is_finite()) {
+            return Err(DiscreteMetricError::NonFinite {
+                field: "primal_inv.equality",
+                index: 0,
+            });
+        }
+        let mut ja = 0.0_f64;
+        for col in 0..nv {
+            ja += eq.jacobian[col] * qacc_discrete[col];
+        }
+        let f = -(ja - eq.aref) / eq.compliance;
+        if f != 0.0 {
+            active += 1;
+            for col in 0..nv {
+                qfrc_constraint_out[col] += eq.jacobian[col] * f;
+            }
+        }
+    }
+
+    for fl in friction_loss {
+        if fl.jacobian.len() != nv {
+            return Err(DiscreteMetricError::LengthMismatch {
+                field: "primal_inv.friction_loss.jacobian",
+                expected: nv,
+                actual: fl.jacobian.len(),
+            });
+        }
+        if !(fl.compliance.is_finite()
+            && fl.compliance > 0.0
+            && fl.aref.is_finite()
+            && fl.limit.is_finite()
+            && fl.limit >= 0.0)
+        {
+            return Err(DiscreteMetricError::NonFinite {
+                field: "primal_inv.friction_loss",
+                index: 0,
+            });
+        }
+        let mut ja = 0.0_f64;
+        for col in 0..nv {
+            ja += fl.jacobian[col] * qacc_discrete[col];
+        }
+        let f = (-(ja - fl.aref) / fl.compliance).clamp(-fl.limit, fl.limit);
+        if f != 0.0 {
+            active += 1;
+            for col in 0..nv {
+                qfrc_constraint_out[col] += fl.jacobian[col] * f;
+            }
+        }
+    }
+
+    for c in contacts {
+        let d = c.dim.dim();
+        if c.jacobian.len() != d * nv {
+            return Err(DiscreteMetricError::LengthMismatch {
+                field: "primal_inv.contact.jacobian",
+                expected: d * nv,
+                actual: c.jacobian.len(),
+            });
+        }
+        if c.dim == ContactDim::Normal1 {
+            let (ra, da, _) = c
+                .elliptic_weights()
+                .map_err(DiscreteMetricError::PrimalSolver)?;
+            let j_n = &c.jacobian[..nv];
+            let mut jn_a = 0.0_f64;
+            for col in 0..nv {
+                jn_a += j_n[col] * qacc_discrete[col];
+            }
+            let jar0 = jn_a - (c.aref[0] + ra[0] * c.adhesion);
+            let f_shifted = if jar0 < 0.0 { -da[0] * jar0 } else { 0.0 };
+            let f_phys = f_shifted - c.adhesion;
+            if f_shifted != 0.0 || c.adhesion > 0.0 {
+                active += 1;
+                for col in 0..nv {
+                    qfrc_constraint_out[col] += j_n[col] * f_phys;
+                }
+            }
+            continue;
+        }
+        match c.encoding {
+            ConeEncoding::Elliptic => {
+                let (ra, da, mu_reg) = c
+                    .elliptic_weights()
+                    .map_err(DiscreteMetricError::PrimalSolver)?;
+                let mut jar = [0.0_f64; 6];
+                for k in 0..d {
+                    let row = &c.jacobian[(k * nv)..((k + 1) * nv)];
+                    let mut ja = 0.0_f64;
+                    for col in 0..nv {
+                        ja += row[col] * qacc_discrete[col];
+                    }
+                    let aref_k = if k == 0 && c.adhesion > 0.0 {
+                        c.aref[0] + ra[0] * c.adhesion
+                    } else {
+                        c.aref[k]
+                    };
+                    jar[k] = ja - aref_k;
+                }
+                let (st, mut f_phys, _) =
+                    evaluate_elliptic_contact(c.dim, mu_reg, c.friction, &da, &jar);
+                f_phys[0] -= c.adhesion;
+                if st != ConstraintState::Satisfied || c.adhesion > 0.0 {
+                    active += 1;
+                    for k in 0..d {
+                        let fk = f_phys[k];
+                        if fk != 0.0 {
+                            let row = &c.jacobian[(k * nv)..((k + 1) * nv)];
+                            for col in 0..nv {
+                                qfrc_constraint_out[col] += row[col] * fk;
+                            }
+                        }
+                    }
+                }
+            }
+            ConeEncoding::Pyramidal => {
+                let (r_py, d_py, _) = c
+                    .pyramidal_weight()
+                    .map_err(DiscreteMetricError::PrimalSolver)?;
+                let m = c.dim.friction_dim();
+                let edge_shift = if c.adhesion > 0.0 {
+                    r_py * (c.adhesion / (2.0 * m as f64))
+                } else {
+                    0.0
+                };
+                let j_n = &c.jacobian[..nv];
+                let mut jn_a = 0.0_f64;
+                for col in 0..nv {
+                    jn_a += j_n[col] * qacc_discrete[col];
+                }
+                let mut any_active = c.adhesion > 0.0;
+                for k in 0..m {
+                    let fk = c.friction[k];
+                    let j_t = &c.jacobian[((k + 1) * nv)..((k + 2) * nv)];
+                    let mut jt_a = 0.0_f64;
+                    for col in 0..nv {
+                        jt_a += j_t[col] * qacc_discrete[col];
+                    }
+                    let jar_pos =
+                        (jn_a + fk * jt_a) - (c.aref[0] + fk * c.aref[k + 1] + edge_shift);
+                    if jar_pos < 0.0 {
+                        any_active = true;
+                        let fp = -d_py * jar_pos;
+                        for col in 0..nv {
+                            qfrc_constraint_out[col] += (j_n[col] + fk * j_t[col]) * fp;
+                        }
+                    }
+                    let jar_neg =
+                        (jn_a - fk * jt_a) - (c.aref[0] - fk * c.aref[k + 1] + edge_shift);
+                    if jar_neg < 0.0 {
+                        any_active = true;
+                        let fn_ = -d_py * jar_neg;
+                        for col in 0..nv {
+                            qfrc_constraint_out[col] += (j_n[col] - fk * j_t[col]) * fn_;
+                        }
+                    }
+                }
+                if c.adhesion > 0.0 {
+                    for col in 0..nv {
+                        qfrc_constraint_out[col] -= c.adhesion * j_n[col];
+                    }
+                }
+                if any_active {
+                    active += 1;
+                }
+            }
+        }
+    }
+
+    for (index, &v) in qfrc_constraint_out.iter().enumerate() {
+        if !v.is_finite() {
+            return Err(DiscreteMetricError::NonFinite {
+                field: "primal_inv.qfrc_constraint_out",
+                index,
+            });
+        }
+    }
+    Ok(active)
+}
+
+/// Unfactored contact-consistent discrete inverse dynamics for coupled-cone
+/// constraints (`EqualityRow`, `FrictionLossRow`, `PrimalContact` in `Elliptic`
+/// or `Pyramidal` encoding, with translated-cone `adhesion`), matching
+/// [`super::discrete_metric::step_discrete_metric_primal_into`].
+///
+/// `inputs.qfrc_applied` is intentionally NOT read by this function.
+///
+/// # Errors
+/// Refuses unsupported integrator lanes, dimension mismatches, invalid contacts,
+/// or non-finite values.
+#[allow(clippy::too_many_arguments)]
+pub fn inverse_discrete_primal_step_into(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    qacc_discrete: &[f64],
+    inputs: &DiscreteMetricInputs<'_>,
+    equalities: &[EqualityRow],
+    friction_loss: &[FrictionLossRow],
+    contacts: &[PrimalContact],
+    articulated_ws: &mut ArticulatedWorkspace,
+    metric_ws: &mut DiscreteMetricWorkspace,
+    inv_ws: &mut InverseDiscreteWorkspace,
+    qfrc_inverse_out: &mut [f64],
+) -> Result<InverseDiscreteReceipt, DiscreteMetricError> {
+    if !inputs.integrator.supports_discrete_inverse() {
+        return Err(DiscreteMetricError::UnsupportedIntegrator {
+            integrator: inputs.integrator,
+        });
+    }
+    let nv = model.dof_count();
+    let nq = model.qpos_count();
+    if metric_ws.dof_count() != nv || metric_ws.qpos_count() != nq || inv_ws.nv != nv {
+        return Err(DiscreteMetricError::Articulated(
+            ArticulatedError::WorkspaceModelMismatch,
+        ));
+    }
+    check_len_finite("inverse_discrete_primal.qacc_discrete", qacc_discrete, nv)?;
+    if qfrc_inverse_out.len() != nv {
+        return Err(DiscreteMetricError::LengthMismatch {
+            field: "inverse_discrete_primal.qfrc_inverse_out",
+            expected: nv,
+            actual: qfrc_inverse_out.len(),
+        });
+    }
+    if nv == 0 {
+        return Ok(InverseDiscreteReceipt {
+            integrator: inputs.integrator,
+            backend: FactorBackend::None,
+            spd_clamps: SpdClampCounts::default(),
+            gyro_patches_applied: 0,
+            active_constraints: 0,
+        });
+    }
+
+    let backend = prepare_coupled_cone_metric_unfactored(
+        model,
+        qpos,
+        qvel,
+        inputs,
+        equalities,
+        friction_loss,
+        contacts,
+        articulated_ws,
+        metric_ws,
+    )?;
+    let gyro_patches_applied = metric_ws
+        .free_decoupled_flags()
+        .iter()
+        .filter(|&&flag| flag)
+        .count();
+
+    metric_ws.mul_effective_metric_into(qacc_discrete, &mut inv_ws.ma)?;
+    let active_constraints = eval_primal_constraint_forces_into(
+        equalities,
+        friction_loss,
+        contacts,
+        qacc_discrete,
+        &mut inv_ws.qfrc_constraint,
+    )?;
+
+    let efm_c = metric_ws.efm_c();
+    let efm_ca = metric_ws.efm_ca();
+    let qfrc_passive = metric_ws.qfrc_passive();
+    let qfrc_act = metric_ws.qfrc_act();
+    let dof_awake = metric_ws.dof_awake_flags();
+    for i in 0..nv {
+        if !dof_awake[i] {
+            qfrc_inverse_out[i] = 0.0;
+            continue;
+        }
+        let val = inv_ws.ma[i] - efm_c[i] - efm_ca[i] + inputs.qfrc_bias[i]
+            - qfrc_passive[i]
+            - qfrc_act[i]
+            - inv_ws.qfrc_constraint[i];
+        if !val.is_finite() {
+            return Err(DiscreteMetricError::NonFinite {
+                field: "inverse_discrete_primal.qfrc_inverse_out",
+                index: i,
+            });
+        }
+        qfrc_inverse_out[i] = val;
+    }
+
+    Ok(InverseDiscreteReceipt {
+        integrator: inputs.integrator,
+        backend,
+        spd_clamps: metric_ws.clamp_counts(),
+        gyro_patches_applied,
+        active_constraints,
+    })
 }
 
 /// Allocation-free contact-consistent discrete inverse dynamics including CRBA

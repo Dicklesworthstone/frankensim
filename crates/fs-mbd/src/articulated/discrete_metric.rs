@@ -1495,6 +1495,12 @@ impl DiscreteMetricWorkspace {
         &self.free_decoupled
     }
 
+    /// Borrow per-DoF awake flags from the most recent actuation stage (`false` = sleeping).
+    #[must_use]
+    pub fn dof_awake_flags(&self) -> &[bool] {
+        &self.dof_awake
+    }
+
     /// Borrow the local 6×6 unsymmetric `Mhat` blocks aligned with [`Self::standalone_free_subtrees`].
     #[must_use]
     pub fn free_mhat_blocks(&self) -> &[[f64; 36]] {
@@ -2719,8 +2725,8 @@ pub fn step_discrete_metric_into(
     step_discrete_metric_from_mass_into(model, qpos, qvel, inputs, ws, qpos_next, qvel_next)
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn prepare_coupled_cone_step(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_coupled_cone_metric_unfactored(
     model: &ArticulatedModel,
     qpos: &[f64],
     qvel: &[f64],
@@ -2730,9 +2736,7 @@ fn prepare_coupled_cone_step(
     contacts: &[fs_contact::primal_proximal::PrimalContact],
     articulated_ws: &mut ArticulatedWorkspace,
     ws: &mut DiscreteMetricWorkspace,
-    qpos_next: &mut [f64],
-    qvel_next: &mut [f64],
-) -> Result<(FactorBackend, Vec<f64>, Vec<f64>), DiscreteMetricError> {
+) -> Result<FactorBackend, DiscreteMetricError> {
     let nv = model.dof_count();
     let nq = model.qpos_count();
     if ws.nv != nv || ws.nq != nq || ws.tree_count != model.tree_count() {
@@ -2742,10 +2746,7 @@ fn prepare_coupled_cone_step(
     }
     check_len_finite("qpos", qpos, nq)?;
     check_len_finite("qvel", qvel, nv)?;
-    check_len_finite("qfrc_applied", inputs.qfrc_applied, nv)?;
     check_len_finite("qfrc_bias", inputs.qfrc_bias, nv)?;
-    check_len("qpos_next", qpos_next.len(), nq)?;
-    check_len("qvel_next", qvel_next.len(), nv)?;
     if let Some(flags) = inputs.tree_awake {
         check_len("tree_awake", flags.len(), model.tree_count())?;
     }
@@ -2794,7 +2795,6 @@ fn prepare_coupled_cone_step(
     )?;
 
     let h = inputs.timestep;
-    let include_k = inputs.integrator.includes_stiffness_metric();
     ws.stage_position(h, inputs.integrator, inputs.passive_stiffness)?;
     ws.stage_velocity(
         qvel,
@@ -2818,16 +2818,18 @@ fn prepare_coupled_cone_step(
         false,
     )?;
 
-    // Disable decoupled standalone Free 6x6 overwrite for any body touched by a constraint row.
+    // Disable decoupled standalone Free 6x6 overwrite for any body touched by a constraint row
+    // and restore its implicit diagonal addition `efm_diag` into the unfactored metric storage.
+    let row_adr = ws.pattern.row_adr();
+    let row_nnz = ws.pattern.row_nnz();
     for (slot, subtree) in ws.free_subtrees.iter().enumerate() {
         if !ws.free_decoupled[slot] {
             continue;
         }
         let adr = subtree.dof_adr;
         let end = adr + 6;
-        let touched_row = |row: &[f64]| {
-            row.len() >= end && row[adr..end].iter().any(|&v| v != 0.0)
-        };
+        let touched_row =
+            |row: &[f64]| row.len() >= end && row[adr..end].iter().any(|&v| v != 0.0);
         let mut touched = equalities.iter().any(|e| touched_row(&e.jacobian))
             || friction_loss.iter().any(|f| touched_row(&f.jacobian));
         if !touched {
@@ -2835,7 +2837,8 @@ fn prepare_coupled_cone_step(
                 let dim = c.dim as usize;
                 for r in 0..dim {
                     let start = r * nv;
-                    if start + nv <= c.jacobian.len() && touched_row(&c.jacobian[start..start + nv])
+                    if start + nv <= c.jacobian.len()
+                        && touched_row(&c.jacobian[start..start + nv])
                     {
                         touched = true;
                         break 'contact_scan;
@@ -2847,9 +2850,58 @@ fn prepare_coupled_cone_step(
             ws.free_decoupled[slot] = false;
             for d in adr..end {
                 ws.free_dof_decoupled[d] = false;
+                if ws.dof_awake[d] {
+                    match backend {
+                        FactorBackend::TreeSparseLdlt => {
+                            let diag_slot = row_adr[d] + row_nnz[d] - 1;
+                            ws.metric_sparse.values_mut()[diag_slot] += ws.efm_diag[d];
+                        }
+                        FactorBackend::DenseCholesky => {
+                            ws.dense_metric[d * nv + d] += ws.efm_diag[d];
+                        }
+                        FactorBackend::None => {}
+                    }
+                }
             }
         }
     }
+
+    Ok(backend)
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn prepare_coupled_cone_step(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    inputs: &DiscreteMetricInputs<'_>,
+    equalities: &[fs_contact::primal_proximal::EqualityRow],
+    friction_loss: &[fs_contact::primal_proximal::FrictionLossRow],
+    contacts: &[fs_contact::primal_proximal::PrimalContact],
+    articulated_ws: &mut ArticulatedWorkspace,
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+) -> Result<(FactorBackend, Vec<f64>, Vec<f64>), DiscreteMetricError> {
+    let nv = model.dof_count();
+    let nq = model.qpos_count();
+    check_len_finite("qfrc_applied", inputs.qfrc_applied, nv)?;
+    check_len("qpos_next", qpos_next.len(), nq)?;
+    check_len("qvel_next", qvel_next.len(), nv)?;
+
+    let backend = prepare_coupled_cone_metric_unfactored(
+        model,
+        qpos,
+        qvel,
+        inputs,
+        equalities,
+        friction_loss,
+        contacts,
+        articulated_ws,
+        ws,
+    )?;
+    let h = inputs.timestep;
+    let include_k = inputs.integrator.includes_stiffness_metric();
 
     for i in 0..nv {
         if !ws.dof_awake[i] {
