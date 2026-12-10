@@ -48,7 +48,10 @@ pub mod sleep;
 /// dry `frictionloss`, passive springs/dampers, and pre-clamp `gravcomp`.
 #[path = "articulated/joint_dynamics.rs"]
 pub mod joint_dynamics;
-pub use joint_dynamics::{JointDynamicsParams, JointDynamicsReceipt, JointLimitPolicy};
+pub use joint_dynamics::{
+    JointDynamicsParams, JointDynamicsReceipt, JointLimitPolicy, JointPlasticState,
+    PlasticReturnReceipt,
+};
 
 /// MuJoCo-style discrete effective-metric integrator (`M + h D + h² K`),
 /// standalone 6×6 unsymmetric free-body gyro patch, `refsafe` anti-rebound,
@@ -1056,6 +1059,21 @@ impl JointModel {
     /// Set passive linear spring stiffness (`>= 0`, finite).
     pub fn with_stiffness(self, stiffness: f64) -> Result<Self, ArticulatedError> {
         let updated = self.dynamics.with_stiffness(stiffness)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Set higher-order polynomial spring stiffness coefficients `[k1, k2]`
+    /// (MuJoCo `jnt_stiffnesspoly`).
+    pub fn with_stiffness_poly(self, stiffness_poly: [f64; 2]) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_stiffness_poly(stiffness_poly)?;
+        self.with_dynamics(updated)
+    }
+
+    /// Enable elastic-plastic spring yield threshold (`>= 0`, finite; MuJoCo
+    /// `jnt_springyield`). Supported on scalar (`Revolute`/`Prismatic`/`Helical`)
+    /// and `Ball` joints; refused on `Fixed` and `Free`.
+    pub fn with_spring_yield(self, spring_yield: f64) -> Result<Self, ArticulatedError> {
+        let updated = self.dynamics.with_spring_yield(spring_yield)?;
         self.with_dynamics(updated)
     }
 

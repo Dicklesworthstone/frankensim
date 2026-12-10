@@ -19,12 +19,15 @@ use fs_ga::{Mat3, Quat, Se3, So3, So3Tangent, Twist, Vec3, Wrench};
 use fs_math::det;
 use fs_mbd::articulated::generalized::free_floating_terms;
 use fs_mbd::articulated::joint_dynamics::{
-    JointDynamicsParams, JointDynamicsSolverConfig, JointLimitPolicy, LimitSide,
-    collect_active_joint_limits, collect_frictionloss_rows, evaluate_gravcomp,
-    evaluate_passive_forces, forward_dynamics_crba_ldlt, forward_dynamics_with_joint_dynamics,
-    mechanical_energy, odd_poly_damping_coeff, odd_poly_damping_derivative,
-    reflected_actuator_armature, resolve_limit_impacts, route_actuation_and_passive,
-    step_joint_dynamics,
+    JointDynamicsParams, JointDynamicsSolverConfig, JointLimitPolicy, JointPlasticState, LimitSide,
+    apply_joint_plastic_return_map, collect_active_joint_limits, collect_frictionloss_rows,
+    evaluate_gravcomp, evaluate_passive_forces, evaluate_passive_forces_with_plastic,
+    forward_dynamics_crba_ldlt, forward_dynamics_with_joint_dynamics,
+    joint_spring_potential_with_plastic, mechanical_energy, mechanical_energy_with_plastic,
+    odd_poly_damping_coeff, odd_poly_damping_derivative, poly_spring_force_coeff,
+    poly_spring_potential, poly_spring_tangent_stiffness, reflected_actuator_armature,
+    resolve_limit_impacts, route_actuation_and_passive, step_joint_dynamics,
+    step_joint_dynamics_with_plastic,
 };
 use fs_mbd::articulated::tree_sparse::{
     TreeBoundary, TreeSparseFactor, TreeSparseMatrix, crba_into,
@@ -2113,4 +2116,476 @@ fn g0_ball_limits_compat_and_zero_dof_model() {
     assert!(step.qvel_after.is_empty());
     assert_eq!(step.receipt.dissipated_j, 0.0);
     assert_eq!(step.receipt.source_j, 0.0);
+}
+
+/// K1: Higher-order polynomial spring stiffness (`stiffness_poly = [k1, k2]`, MuJoCo
+/// `jnt_stiffnesspoly`) matches `-dU/dq` via central FD across `Revolute`, `Prismatic`,
+/// `Ball` (Lie tangent), and `Free` joints, including pure nonlinear (`k0 == 0`) springs.
+#[test]
+fn k1_polynomial_stiffness_matches_potential_fd_across_scalar_ball_and_free_joints() {
+    let eps = 1.0e-6;
+    let base = BaseState::stationary(Se3::identity());
+    let zero_g = Vec3::new(0.0, 0.0, 0.0);
+    let inertia = diag_inertia(1.0, Vec3::new(0.0, 0.0, 0.0), [0.2, 0.25, 0.3]);
+
+    // 1. Direct scalar helper derivative oracles.
+    let (k0, spoly) = (4.5, [-1.2, 3.8]);
+    for &x in &[-0.85, -0.2, 0.0, 0.35, 1.1] {
+        let f = x * poly_spring_force_coeff(k0, spoly, x);
+        let du_dx = (poly_spring_potential(k0, spoly, x + eps)
+            - poly_spring_potential(k0, spoly, x - eps))
+            / (2.0 * eps);
+        assert_close(f, du_dx, 1.0e-8, "x * poly_spring_force_coeff == dU/dx");
+        let df_dx = ((x + eps) * poly_spring_force_coeff(k0, spoly, x + eps)
+            - (x - eps) * poly_spring_force_coeff(k0, spoly, x - eps))
+            / (2.0 * eps);
+        assert_close(
+            poly_spring_tangent_stiffness(k0, spoly, x),
+            df_dx,
+            1.0e-7,
+            "poly_spring_tangent_stiffness == d(x*k(x))/dx",
+        );
+    }
+
+    // 2. Multi-joint model: Free (stiffening), Revolute (pure Duffing k0=0), Prismatic (asymmetric), Ball (cubic).
+    let q_ref_arr = quat_from_rotvec(0.25, -0.4, 0.3);
+    let q_ref = Quat {
+        w: q_ref_arr[0],
+        x: q_ref_arr[1],
+        y: q_ref_arr[2],
+        z: q_ref_arr[3],
+    };
+    let model = ArticulatedModel::new(vec![
+        Link::new(
+            "free_base",
+            None,
+            Se3::identity(),
+            JointModel::free()
+                .with_stiffness(3.0)
+                .unwrap()
+                .with_stiffness_poly([1.5, 4.0])
+                .unwrap()
+                .with_spring_ref_translation(Vec3::new(0.1, -0.2, 0.3))
+                .unwrap()
+                .with_spring_ref_quat(q_ref)
+                .unwrap(),
+            inertia,
+        ),
+        Link::new(
+            "duffing_hinge",
+            Some(0),
+            Se3::identity(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None)
+                .unwrap()
+                .with_stiffness(0.0)
+                .unwrap()
+                .with_stiffness_poly([0.0, 6.0])
+                .unwrap()
+                .with_spring_ref(0.2)
+                .unwrap(),
+            inertia,
+        ),
+        Link::new(
+            "asym_slide",
+            Some(1),
+            Se3::identity(),
+            JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None)
+                .unwrap()
+                .with_stiffness(5.0)
+                .unwrap()
+                .with_stiffness_poly([-1.8, 2.4])
+                .unwrap()
+                .with_spring_ref(-0.15)
+                .unwrap(),
+            inertia,
+        ),
+        Link::new(
+            "ball_poly",
+            Some(2),
+            Se3::identity(),
+            JointModel::ball()
+                .with_stiffness(2.5)
+                .unwrap()
+                .with_stiffness_poly([1.1, 3.2])
+                .unwrap()
+                .with_spring_ref_quat(q_ref)
+                .unwrap(),
+            inertia,
+        ),
+    ])
+    .unwrap();
+
+    let q_free = quat_from_rotvec(-0.35, 0.5, -0.2);
+    let q_ball = quat_from_rotvec(0.65, 0.25, -0.45);
+    let qpos = vec![
+        0.42, -0.51, 0.77, q_free[0], q_free[1], q_free[2], q_free[3], // Free (7)
+        -0.55, // Revolute (1)
+        0.48,  // Prismatic (1)
+        q_ball[0], q_ball[1], q_ball[2], q_ball[3], // Ball (4)
+    ];
+    let qvel = vec![0.0; model.dof_count()];
+    let pas = evaluate_passive_forces(&model, base, &qpos, &qvel, zero_g).unwrap();
+    let u0 = joint_spring_potential_with_plastic(&model, &qpos, None).unwrap();
+    assert_close(pas.spring_potential_j, u0, 1.0e-14, "potential consistency");
+
+    // Verify pure nonlinear Duffing hinge torque analytically: -x * (6 * x^2) = -6 * x^3.
+    let x_duff = -0.55 - 0.2;
+    assert_close(
+        pas.qfrc_spring[6],
+        -6.0 * x_duff * x_duff * x_duff,
+        1.0e-14,
+        "pure Duffing torque (k0 == 0)",
+    );
+
+    // Check every generalized force component against central FD of U(qpos ⊕ eps * e_d) on SO(3)/R^n.
+    let nv = model.dof_count();
+    let mut dq = vec![0.0; nv];
+    let mut qp = vec![0.0; qpos.len()];
+    let mut qm = vec![0.0; qpos.len()];
+    for d in 0..nv {
+        dq[d] = 1.0;
+        fs_mbd::articulated::integrate_pos_into(&model, &qpos, &dq, eps, &mut qp).unwrap();
+        fs_mbd::articulated::integrate_pos_into(&model, &qpos, &dq, -eps, &mut qm).unwrap();
+        dq[d] = 0.0;
+        let up = joint_spring_potential_with_plastic(&model, &qp, None).unwrap();
+        let um = joint_spring_potential_with_plastic(&model, &qm, None).unwrap();
+        let fd_force = -(up - um) / (2.0 * eps);
+        // Note: on SO(3), -dU/dtheta = -k(r) * (J_r^-1(dif))^T * dif = -k(r) * dif
+        // identically because J_r^-1(dif)^T * dif == dif (collinear with axis)!
+        assert_close(
+            pas.qfrc_spring[d],
+            fd_force,
+            1.0e-6,
+            "qfrc_spring == -grad_tangent U",
+        );
+    }
+
+    // Validation refusals for stiffness_poly and spring_yield.
+    let rev = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).unwrap();
+    assert!(rev.with_stiffness_poly([f64::NAN, 0.0]).is_err());
+    assert!(rev.with_stiffness_poly([0.0, f64::INFINITY]).is_err());
+    assert!(rev.with_spring_yield(-0.01).is_err());
+    assert!(rev.with_spring_yield(f64::NAN).is_err());
+    assert!(JointModel::FIXED.with_stiffness_poly([1.0, 0.0]).is_err());
+    assert!(JointModel::FIXED.with_stiffness_poly([0.0, -1.0]).is_err());
+    assert!(JointModel::FIXED.with_spring_yield(0.1).is_err());
+    assert!(JointModel::free().with_spring_yield(0.1).is_err());
+}
+
+/// K1: `JointPlasticState` (`StateMask::PLASTIC` codec), scalar & `SO(3)` geodesic
+/// `Ball` return mapping (`apply_joint_plastic_return_map`), sleep-filter skip, and
+/// zero-yield pure plasticity.
+#[test]
+fn k1_scalar_and_ball_spring_yield_return_map_and_state_mask_codec() {
+    let inertia = diag_inertia(1.0, Vec3::new(0.0, 0.0, 0.0), [0.2, 0.2, 0.2]);
+    let yield_rev = 0.25;
+    let yield_ball = 0.30;
+    let k_rev = 40.0;
+    let spoly_rev = [0.0, 12.0];
+    let k_ball = 25.0;
+    let spoly_ball = [4.0, 8.0];
+
+    // Two independent trees so we can also test tree_awake sleep filtering.
+    let model = ArticulatedModel::new(vec![
+        Link::new(
+            "rev_plastic",
+            None,
+            Se3::identity(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None)
+                .unwrap()
+                .with_stiffness(k_rev)
+                .unwrap()
+                .with_stiffness_poly(spoly_rev)
+                .unwrap()
+                .with_spring_ref(0.1)
+                .unwrap()
+                .with_spring_yield(yield_rev)
+                .unwrap(),
+            inertia,
+        ),
+        Link::new(
+            "ball_plastic",
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            JointModel::ball()
+                .with_stiffness(k_ball)
+                .unwrap()
+                .with_stiffness_poly(spoly_ball)
+                .unwrap()
+                .with_spring_yield(yield_ball)
+                .unwrap(),
+            inertia,
+        ),
+    ])
+    .unwrap();
+
+    let mut plastic = JointPlasticState::from_model(&model);
+    assert_eq!(plastic.len(), 5); // 1 scalar + 4 Ball quat
+    assert_eq!(plastic.link_adr(0), Some(0));
+    assert_eq!(plastic.link_adr(1), Some(1));
+    assert_close(plastic.scalar_spring_ref(0).unwrap(), 0.1, 1.0e-15, "init rev");
+    assert_eq!(
+        plastic.ball_spring_ref_quat(1).unwrap(),
+        Quat {
+            w: 1.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0
+        }
+    );
+
+    // 1. Sub-yield deformation -> zero yielding, zero dissipation.
+    let q_sub_ball = quat_from_rotvec(0.12, -0.08, 0.10); // norm ≈ 0.175 < 0.30
+    let qpos_sub = vec![0.30, q_sub_ball[0], q_sub_ball[1], q_sub_ball[2], q_sub_ball[3]];
+    let rec_sub = apply_joint_plastic_return_map(&model, &qpos_sub, &mut plastic, None).unwrap();
+    assert_eq!(rec_sub.yielded_joints, 0);
+    assert_eq!(rec_sub.plastic_dissipated_j, 0.0);
+    assert_eq!(rec_sub.max_plastic_slip, 0.0);
+
+    // 2. Super-yield deformation with tree 1 asleep -> only tree 0 yields!
+    let q_big_ball = quat_from_rotvec(0.45, -0.35, 0.50); // norm ≈ 0.758 > 0.30
+    let r_big = det::sqrt(0.45 * 0.45 + 0.35 * 0.35 + 0.50 * 0.50);
+    let qpos_big = vec![0.80, q_big_ball[0], q_big_ball[1], q_big_ball[2], q_big_ball[3]];
+    let rec_sleep =
+        apply_joint_plastic_return_map(&model, &qpos_big, &mut plastic, Some(&[true, false]))
+            .unwrap();
+    assert_eq!(rec_sleep.yielded_joints, 1);
+    assert_close(
+        plastic.scalar_spring_ref(0).unwrap(),
+        0.80 - yield_rev,
+        1.0e-14,
+        "scalar yielded onto upper surface",
+    );
+    assert_eq!(
+        plastic.ball_spring_ref_quat(1).unwrap(),
+        Quat {
+            w: 1.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0
+        },
+        "sleeping tree ball joint must not yield",
+    );
+    let expected_rev_diss = poly_spring_potential(k_rev, spoly_rev, 0.80 - 0.1)
+        - poly_spring_potential(k_rev, spoly_rev, yield_rev);
+    assert_close(
+        rec_sleep.plastic_dissipated_j,
+        expected_rev_diss,
+        1.0e-12,
+        "exact scalar plastic dissipation",
+    );
+
+    // 3. Now wake tree 1 -> Ball joint yields along exact SO(3) geodesic onto radius yield_ball!
+    let rec_ball =
+        apply_joint_plastic_return_map(&model, &qpos_big, &mut plastic, Some(&[true, true]))
+            .unwrap();
+    assert_eq!(rec_ball.yielded_joints, 1);
+    assert_close(
+        rec_ball.max_plastic_slip,
+        r_big - yield_ball,
+        1.0e-13,
+        "ball geodesic plastic slip",
+    );
+    let expected_ball_diss = poly_spring_potential(k_ball, spoly_ball, r_big)
+        - poly_spring_potential(k_ball, spoly_ball, yield_ball);
+    assert_close(
+        rec_ball.plastic_dissipated_j,
+        expected_ball_diss,
+        1.0e-12,
+        "exact ball plastic dissipation",
+    );
+
+    // Verify post-return elastic rotation angle equals yield_ball to machine precision!
+    let q_s_new = plastic.ball_spring_ref_quat(1).unwrap();
+    let q_cur = Quat {
+        w: q_big_ball[0],
+        x: q_big_ball[1],
+        y: q_big_ball[2],
+        z: q_big_ball[3],
+    };
+    let rel = So3::try_from_quat(q_s_new.conjugate() * q_cur).unwrap();
+    assert_close(
+        rel.log().angular.norm(),
+        yield_ball,
+        1.0e-13,
+        "post-return ball elastic angle == yield_ball",
+    );
+
+    // 4. StateMask::PLASTIC encode/decode round-trip and atomic refusal on corrupt quat.
+    let mut packed = vec![0.0; plastic.len()];
+    assert_eq!(plastic.encode_into(&mut packed).unwrap(), 5);
+    let mut restored = JointPlasticState::from_model(&model);
+    restored.decode_from(&model, &packed).unwrap();
+    assert_eq!(restored, plastic);
+
+    let saved = restored.clone();
+    let mut bad = packed.clone();
+    bad[0] = 99.0;
+    bad[1] = 2.0; // invalid non-unit quaternion for Ball slot
+    assert!(restored.decode_from(&model, &bad).is_err());
+    assert_eq!(restored, saved, "failed decode must not partially mutate");
+
+    // Reset restores undeformed model references without changing length.
+    restored.reset_to_model(&model).unwrap();
+    assert_close(
+        restored.scalar_spring_ref(0).unwrap(),
+        0.1,
+        1.0e-15,
+        "reset scalar ref",
+    );
+    assert_eq!(
+        restored.ball_spring_ref_quat(1).unwrap(),
+        Quat {
+            w: 1.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0
+        }
+    );
+}
+
+/// K1: Full multi-step cyclic loading/unloading hysteresis loop via
+/// `step_joint_dynamics_with_plastic` on a mixed `Revolute` + `Ball` model with
+/// polynomial stiffness + `spring_yield`: proves permanent plastic set after
+/// unloading and double-double First-Law energy closure (`dStored + D_plastic + D_damp == W_ext`).
+#[test]
+fn k1_cyclic_plastic_hysteresis_loop_and_double_double_first_law_closure() {
+    let inertia = diag_inertia(1.0, Vec3::new(0.0, 0.0, 0.0), [0.12, 0.12, 0.12]);
+    let yield_rev = 0.20;
+    let yield_ball = 0.25;
+    let model = ArticulatedModel::new(vec![
+        Link::new(
+            "hinge",
+            None,
+            Se3::identity(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None)
+                .unwrap()
+                .with_stiffness(30.0)
+                .unwrap()
+                .with_stiffness_poly([0.0, 15.0])
+                .unwrap()
+                .with_damping(1.2)
+                .unwrap()
+                .with_spring_yield(yield_rev)
+                .unwrap(),
+            inertia,
+        ),
+        Link::new(
+            "wrist",
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.3, 0.0, 0.0)).unwrap(),
+            JointModel::ball()
+                .with_stiffness(20.0)
+                .unwrap()
+                .with_stiffness_poly([3.0, 10.0])
+                .unwrap()
+                .with_damping(0.8)
+                .unwrap()
+                .with_spring_yield(yield_ball)
+                .unwrap(),
+            inertia,
+        ),
+    ])
+    .unwrap();
+
+    let base = BaseState::stationary(Se3::identity());
+    let zero_g = Vec3::new(0.0, 0.0, 0.0);
+    let ext = vec![Wrench::default(); model.link_count()];
+    let cfg = JointDynamicsSolverConfig::default();
+
+    let mut q = model.neutral_qpos();
+    let mut v = vec![0.0; model.dof_count()];
+    let mut plastic = JointPlasticState::from_model(&model);
+
+    let snap0 = mechanical_energy_with_plastic(&model, base, &q, &v, zero_g, Some(&plastic))
+        .unwrap();
+    assert_close(snap0.total_stored_j, 0.0, 1.0e-15, "starts at zero energy");
+
+    let dt = 0.002;
+    let mut total_source = 0.0_f64;
+    let mut total_plastic_diss = 0.0_f64;
+    let mut total_damper_diss = 0.0_f64;
+    let mut total_num_loss = 0.0_f64;
+
+    // Phase 1 (200 steps = 0.4 s): strong torque drives both joints well past yield.
+    // Phase 2 (300 steps = 0.6 s): release external torque and let joints relax to permanent plastic set.
+    for step_idx in 0..500 {
+        let applied = if step_idx < 200 {
+            [18.0, 8.0, -6.0, 7.0]
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        };
+        let res = step_joint_dynamics_with_plastic(
+            &model,
+            base,
+            &q,
+            &v,
+            &[0.0; 4],
+            &applied,
+            zero_g,
+            &ext,
+            dt,
+            cfg,
+            &mut plastic,
+        )
+        .unwrap();
+        assert!(
+            res.receipt.energy_residual_j.abs() < 1.0e-12,
+            "step {step_idx} double-double residual too large: {}",
+            res.receipt.energy_residual_j
+        );
+        assert!(res.receipt.plastic_dissipated_j >= 0.0);
+        total_source += res.receipt.source_j;
+        total_plastic_diss += res.receipt.plastic_dissipated_j;
+        total_damper_diss += res.receipt.damper_dissipated_j;
+        total_num_loss += res.receipt.numerical_loss_j;
+        q = res.qpos_after;
+        v = res.qvel_after;
+    }
+
+    let snap_end = mechanical_energy_with_plastic(&model, base, &q, &v, zero_g, Some(&plastic))
+        .unwrap();
+
+    // Permanent plastic deformation survived unloading!
+    let final_q_spring_rev = plastic.scalar_spring_ref(0).unwrap();
+    assert!(
+        final_q_spring_rev > 0.25,
+        "hinge must retain permanent plastic set, got {final_q_spring_rev}"
+    );
+    let ball_plastic_angle = So3::try_from_quat(plastic.ball_spring_ref_quat(1).unwrap())
+        .unwrap()
+        .log()
+        .angular
+        .norm();
+    assert!(
+        ball_plastic_angle > 0.25,
+        "ball joint must retain permanent SO(3) plastic set, got {ball_plastic_angle}"
+    );
+
+    // Strictly positive irreversible plastic dissipation + tight cumulative First-Law closure.
+    assert!(
+        total_plastic_diss > 1.0,
+        "expected substantial plastic dissipation (> 1 J), got {total_plastic_diss}"
+    );
+    let balance = total_source
+        - (snap_end.total_stored_j - snap0.total_stored_j)
+        - (total_plastic_diss + total_damper_diss)
+        - total_num_loss;
+    assert!(
+        balance.abs() < 1.0e-11,
+        "cumulative First-Law balance must close to ~1e-12, got {balance}"
+    );
+    assert!(
+        total_num_loss.abs() < 1.0e-2 * total_plastic_diss,
+        "numerical quadrature error ({total_num_loss}) must be tiny vs plastic dissipation ({total_plastic_diss})"
+    );
+    // Receipt to_ports_receipt carries total dissipation including plastic_dissipated_j.
+    let final_pas = evaluate_passive_forces_with_plastic(&model, base, &q, &v, zero_g, Some(&plastic))
+        .unwrap();
+    assert_close(
+        final_pas.spring_potential_j,
+        snap_end.spring_potential_j,
+        1.0e-13,
+        "passive spring potential matches energy snapshot",
+    );
 }

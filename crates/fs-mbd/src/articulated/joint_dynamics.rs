@@ -154,9 +154,11 @@ pub struct JointDynamicsParams {
     damping: f64,
     damping_poly: [f64; 2],
     stiffness: f64,
+    stiffness_poly: [f64; 2],
     spring_ref: f64,
     spring_ref_quat: Quat,
     spring_ref_translation: Vec3,
+    spring_yield: Option<f64>,
     frictionloss: f64,
     limit_policy: JointLimitPolicy,
     ball_cone_limit: Option<f64>,
@@ -177,9 +179,11 @@ impl JointDynamicsParams {
         damping: 0.0,
         damping_poly: [0.0, 0.0],
         stiffness: 0.0,
+        stiffness_poly: [0.0, 0.0],
         spring_ref: 0.0,
         spring_ref_quat: IDENTITY_QUAT,
         spring_ref_translation: ZERO_VEC3,
+        spring_yield: None,
         frictionloss: 0.0,
         limit_policy: JointLimitPolicy::Refuse,
         ball_cone_limit: None,
@@ -260,6 +264,54 @@ impl JointDynamicsParams {
         require_nonneg_finite("joint.stiffness", stiffness)?;
         self.stiffness = stiffness;
         Ok(self)
+    }
+
+    /// Set higher-order polynomial joint spring stiffness coefficients `[k1, k2]`
+    /// (MuJoCo `jnt_stiffnesspoly`, `mju_polyForce(..., flg_odd = 0)`):
+    /// - Scalar joints: `tau = -x * (stiffness + k1 * x + k2 * x^2)` with
+    ///   `U(x) = 0.5*stiffness*x^2 + (1/3)*k1*x^3 + 0.25*k2*x^4`.
+    /// - `Ball` / `Free` joints: `tau = -(stiffness + k1 * r + k2 * r^2) * dif`
+    ///   where `r = ||dif||`, with `U(r) = 0.5*stiffness*r^2 + (1/3)*k1*r^3 + 0.25*k2*r^4`.
+    pub fn with_stiffness_poly(
+        mut self,
+        stiffness_poly: [f64; 2],
+    ) -> Result<Self, ArticulatedError> {
+        if !stiffness_poly[0].is_finite() {
+            return Err(ArticulatedError::InvalidJointDynamics {
+                field: "joint.stiffness_poly[0]",
+                value: stiffness_poly[0],
+            });
+        }
+        if !stiffness_poly[1].is_finite() {
+            return Err(ArticulatedError::InvalidJointDynamics {
+                field: "joint.stiffness_poly[1]",
+                value: stiffness_poly[1],
+            });
+        }
+        self.stiffness_poly = stiffness_poly;
+        Ok(self)
+    }
+
+    /// Enable elastic-plastic spring yield threshold (`>= 0`, finite; MuJoCo
+    /// `jnt_springyield`). Supported on `Revolute`, `Prismatic`, `Helical`, and
+    /// `Ball` joints; refused on `Fixed` and `Free` joints.
+    ///
+    /// When `|q - q_spring| > yield` (or `||log(q_spring^-1 * q)|| > yield` for
+    /// `Ball`), [`apply_joint_plastic_return_map`] advances the mutable rest
+    /// reference stored in [`JointPlasticState`] (`StateMask::PLASTIC`) onto the
+    /// yield surface and books the exact double-double potential-energy drop as
+    /// irreversible plastic dissipation.
+    pub fn with_spring_yield(mut self, spring_yield: f64) -> Result<Self, ArticulatedError> {
+        require_nonneg_finite("joint.spring_yield", spring_yield)?;
+        self.spring_yield = Some(spring_yield);
+        Ok(self)
+    }
+
+    /// Disable joint spring plasticity (`spring_yield = None`).
+    #[must_use]
+    pub const fn without_spring_yield(mut self) -> Self {
+        self.spring_yield = None;
+        self
     }
 
     /// Set scalar spring rest coordinate (`qpos_spring`, finite).
@@ -356,6 +408,24 @@ impl JointDynamicsParams {
         self.stiffness
     }
 
+    /// Higher-order polynomial spring stiffness coefficients `[k1, k2]`.
+    #[must_use]
+    pub const fn stiffness_poly(&self) -> [f64; 2] {
+        self.stiffness_poly
+    }
+
+    /// Whether this joint has any nonzero linear or polynomial spring stiffness.
+    #[must_use]
+    pub const fn has_spring(&self) -> bool {
+        self.stiffness != 0.0 || self.stiffness_poly[0] != 0.0 || self.stiffness_poly[1] != 0.0
+    }
+
+    /// Optional elastic-plastic spring yield threshold (`>= 0` when enabled).
+    #[must_use]
+    pub const fn spring_yield(&self) -> Option<f64> {
+        self.spring_yield
+    }
+
     /// Scalar spring rest coordinate.
     #[must_use]
     pub const fn spring_ref(&self) -> f64 {
@@ -407,6 +477,21 @@ impl JointDynamicsParams {
         require_nonneg_finite("joint.damping_poly[0]", self.damping_poly[0])?;
         require_nonneg_finite("joint.damping_poly[1]", self.damping_poly[1])?;
         require_nonneg_finite("joint.stiffness", self.stiffness)?;
+        if !self.stiffness_poly[0].is_finite() {
+            return Err(ArticulatedError::InvalidJointDynamics {
+                field: "joint.stiffness_poly[0]",
+                value: self.stiffness_poly[0],
+            });
+        }
+        if !self.stiffness_poly[1].is_finite() {
+            return Err(ArticulatedError::InvalidJointDynamics {
+                field: "joint.stiffness_poly[1]",
+                value: self.stiffness_poly[1],
+            });
+        }
+        if let Some(y) = self.spring_yield {
+            require_nonneg_finite("joint.spring_yield", y)?;
+        }
         if !self.spring_ref.is_finite() {
             return Err(ArticulatedError::InvalidJointDynamics {
                 field: "joint.spring_ref",
@@ -447,12 +532,28 @@ impl JointDynamicsParams {
                 ("fixed_joint.damping_poly[0]", self.damping_poly[0]),
                 ("fixed_joint.damping_poly[1]", self.damping_poly[1]),
                 ("fixed_joint.stiffness", self.stiffness),
+                ("fixed_joint.stiffness_poly[0]", self.stiffness_poly[0].abs()),
+                ("fixed_joint.stiffness_poly[1]", self.stiffness_poly[1].abs()),
                 ("fixed_joint.frictionloss", self.frictionloss),
             ] {
                 if value > 0.0 {
                     return Err(ArticulatedError::InvalidJointDynamics { field, value });
                 }
             }
+            if let Some(y) = self.spring_yield {
+                return Err(ArticulatedError::InvalidJointDynamics {
+                    field: "fixed_joint.spring_yield",
+                    value: y,
+                });
+            }
+        }
+        if kind == JointKind::Free
+            && let Some(y) = self.spring_yield
+        {
+            return Err(ArticulatedError::InvalidJointDynamics {
+                field: "free_joint.spring_yield",
+                value: y,
+            });
         }
         Ok(())
     }
@@ -497,6 +598,270 @@ pub fn odd_poly_damping_coeff(linear: f64, poly: [f64; 2], velocity: f64) -> f64
 pub fn odd_poly_damping_derivative(linear: f64, poly: [f64; 2], velocity: f64) -> f64 {
     let av = velocity.abs();
     linear + 2.0 * poly[0] * av + 3.0 * poly[1] * (av * av)
+}
+
+/// Polynomial spring stiffness coefficient `k0 + k1 * x + k2 * x^2` such that
+/// `force = -x * poly_spring_force_coeff(k0, [k1, k2], x)`
+/// (MuJoCo `mju_polyForce` with `flg_odd = 0`).
+#[must_use]
+pub fn poly_spring_force_coeff(linear: f64, poly: [f64; 2], displacement: f64) -> f64 {
+    linear + poly[0] * displacement + poly[1] * (displacement * displacement)
+}
+
+/// Exact tangent stiffness `d/dx (x * (k0 + k1 * x + k2 * x^2)) = k0 + 2*k1*x + 3*k2*x^2`
+/// (MuJoCo `mjd_xPolyForce` with `flg_odd = 0`).
+#[must_use]
+pub fn poly_spring_tangent_stiffness(linear: f64, poly: [f64; 2], displacement: f64) -> f64 {
+    linear + 2.0 * poly[0] * displacement + 3.0 * poly[1] * (displacement * displacement)
+}
+
+/// Exact elastic potential energy `integral_0^x t * (k0 + k1*t + k2*t^2) dt`
+/// `= 0.5*k0*x^2 + (1/3)*k1*x^3 + 0.25*k2*x^4`
+/// (MuJoCo `mju_polyPotential` with `flg_odd = 0`).
+#[must_use]
+pub fn poly_spring_potential(linear: f64, poly: [f64; 2], displacement: f64) -> f64 {
+    poly_spring_potential_dd(linear, poly, displacement).to_f64()
+}
+
+pub(crate) fn poly_spring_potential_dd(linear: f64, poly: [f64; 2], displacement: f64) -> Dd {
+    if poly[0] == 0.0 && poly[1] == 0.0 {
+        return Dd::from_f64(0.5 * linear) * Dd::from_f64(displacement * displacement);
+    }
+    let x = Dd::from_f64(displacement);
+    let x2 = x * x;
+    let x3 = x2 * x;
+    let x4 = x2 * x2;
+    let mut u = Dd::from_f64(0.5) * Dd::from_f64(linear) * x2;
+    if poly[0] != 0.0 {
+        u = u + (Dd::from_f64(poly[0]) * x3) / Dd::from_f64(3.0);
+    }
+    if poly[1] != 0.0 {
+        u = u + Dd::from_f64(0.25) * Dd::from_f64(poly[1]) * x4;
+    }
+    u
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlasticSlot {
+    Scalar(usize),
+    Ball(usize),
+}
+
+/// Per-joint mutable plastic spring reference state backing [`crate::state_mask::StateMask::PLASTIC`]
+/// (MuJoCo `d->plastic` for joints declaring `spring_yield`).
+///
+/// Stores `1` scalar (`q_spring`) for every plastic scalar joint (`Revolute`,
+/// `Prismatic`, `Helical`) and `4` canonical unit-quaternion scalars (`[w, x, y, z]`)
+/// for every plastic `Ball` joint, in ascending link order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JointPlasticState {
+    slots: Vec<Option<PlasticSlot>>,
+    values: Vec<f64>,
+}
+
+impl JointPlasticState {
+    /// Allocate and initialize plastic spring references from each joint's undeformed
+    /// `spring_ref` / `spring_ref_quat` for all joints in `model` declaring `spring_yield`.
+    #[must_use]
+    pub fn from_model(model: &ArticulatedModel) -> Self {
+        let mut slots = Vec::with_capacity(model.link_count());
+        let mut values = Vec::new();
+        for link in model.links() {
+            let joint = link.joint();
+            let dyn_p = joint.dynamics();
+            if dyn_p.spring_yield().is_some() {
+                match joint.kind() {
+                    JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                        let adr = values.len();
+                        values.push(dyn_p.spring_ref());
+                        slots.push(Some(PlasticSlot::Scalar(adr)));
+                    }
+                    JointKind::Ball => {
+                        let adr = values.len();
+                        let q = dyn_p.spring_ref_quat();
+                        values.extend_from_slice(&[q.w, q.x, q.y, q.z]);
+                        slots.push(Some(PlasticSlot::Ball(adr)));
+                    }
+                    JointKind::Fixed | JointKind::Free => {
+                        slots.push(None);
+                    }
+                }
+            } else {
+                slots.push(None);
+            }
+        }
+        Self { slots, values }
+    }
+
+    /// Total number of flat `f64` scalars in this plastic state (`nplastic` for `StateLayout`).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Returns `true` when no joint in the model declares `spring_yield`.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Flat offset of link `link`'s plastic slot inside [`Self::as_slice`], if plastic.
+    #[must_use]
+    pub fn link_adr(&self, link: usize) -> Option<usize> {
+        match self.slots.get(link).copied().flatten()? {
+            PlasticSlot::Scalar(adr) | PlasticSlot::Ball(adr) => Some(adr),
+        }
+    }
+
+    /// Borrow the packed canonical `StateMask::PLASTIC` slice.
+    #[must_use]
+    pub fn as_slice(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// Read the current plastic scalar spring reference for `link`, if `link` is a
+    /// plastic scalar joint.
+    #[must_use]
+    pub fn scalar_spring_ref(&self, link: usize) -> Option<f64> {
+        match self.slots.get(link).copied().flatten()? {
+            PlasticSlot::Scalar(adr) => self.values.get(adr).copied(),
+            PlasticSlot::Ball(_) => None,
+        }
+    }
+
+    /// Read the current plastic quaternion spring reference for `link`, if `link` is a
+    /// plastic `Ball` joint.
+    #[must_use]
+    pub fn ball_spring_ref_quat(&self, link: usize) -> Option<Quat> {
+        match self.slots.get(link).copied().flatten()? {
+            PlasticSlot::Ball(adr) => {
+                let s = self.values.get(adr..adr + 4)?;
+                Some(Quat {
+                    w: s[0],
+                    x: s[1],
+                    y: s[2],
+                    z: s[3],
+                })
+            }
+            PlasticSlot::Scalar(_) => None,
+        }
+    }
+
+    /// Encode plastic references into a flat `StateMask::PLASTIC` slice without allocating.
+    pub fn encode_into(&self, out: &mut [f64]) -> Result<usize, ArticulatedError> {
+        require_len("joint_plastic.encode_out", out.len(), self.values.len())?;
+        out.copy_from_slice(&self.values);
+        Ok(self.values.len())
+    }
+
+    /// Atomically validate and unpack a flat `StateMask::PLASTIC` slice into `self`.
+    ///
+    /// Refuses wrong lengths, non-finite values, model/layout mismatches, or non-unit
+    /// quaternions on any plastic `Ball` slot without partially mutating `self`.
+    pub fn decode_from(
+        &mut self,
+        model: &ArticulatedModel,
+        src: &[f64],
+    ) -> Result<(), ArticulatedError> {
+        self.check_layout_matches(model)?;
+        require_len("joint_plastic.decode_src", src.len(), self.values.len())?;
+        validate_slice(src, "joint_plastic.decode_src")?;
+        let mut staged = src.to_vec();
+        for (link_idx, slot) in self.slots.iter().enumerate() {
+            if let Some(PlasticSlot::Ball(adr)) = *slot {
+                let rot = parse_unit_quaternion(link_idx, &src[adr..adr + 4])?;
+                let canon = canonical_normalized_quat(*rot.as_quat(), "joint_plastic.ball_quat")?;
+                staged[adr..adr + 4].copy_from_slice(&canon);
+            }
+        }
+        self.values.copy_from_slice(&staged);
+        Ok(())
+    }
+
+    /// Reset all plastic references back to the model's undeformed `spring_ref` /
+    /// `spring_ref_quat` without heap allocation.
+    pub fn reset_to_model(&mut self, model: &ArticulatedModel) -> Result<(), ArticulatedError> {
+        self.check_layout_matches(model)?;
+        for (link, slot) in model.links().iter().zip(self.slots.iter()) {
+            let dyn_p = link.joint().dynamics();
+            match *slot {
+                Some(PlasticSlot::Scalar(adr)) => {
+                    self.values[adr] = dyn_p.spring_ref();
+                }
+                Some(PlasticSlot::Ball(adr)) => {
+                    let q = dyn_p.spring_ref_quat();
+                    self.values[adr..adr + 4].copy_from_slice(&[q.w, q.x, q.y, q.z]);
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate that `self`'s slot layout, finiteness, and unit-quaternion invariants
+    /// match `model`.
+    pub fn validate_for_model(&self, model: &ArticulatedModel) -> Result<(), ArticulatedError> {
+        self.check_layout_matches(model)?;
+        validate_slice(&self.values, "joint_plastic.values")?;
+        for (link_idx, slot) in self.slots.iter().enumerate() {
+            if let Some(PlasticSlot::Ball(adr)) = *slot {
+                let _ = parse_unit_quaternion(link_idx, &self.values[adr..adr + 4])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_layout_matches(&self, model: &ArticulatedModel) -> Result<(), ArticulatedError> {
+        if self.slots.len() != model.link_count() {
+            return Err(ArticulatedError::WorkspaceModelMismatch);
+        }
+        let mut expected_len = 0usize;
+        for (link, slot) in model.links().iter().zip(self.slots.iter()) {
+            let joint = link.joint();
+            let has_yield = joint.dynamics().spring_yield().is_some();
+            let expected_slot = if has_yield {
+                match joint.kind() {
+                    JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                        let s = PlasticSlot::Scalar(expected_len);
+                        expected_len += 1;
+                        Some(s)
+                    }
+                    JointKind::Ball => {
+                        let s = PlasticSlot::Ball(expected_len);
+                        expected_len += 4;
+                        Some(s)
+                    }
+                    JointKind::Fixed | JointKind::Free => None,
+                }
+            } else {
+                None
+            };
+            if *slot != expected_slot {
+                return Err(ArticulatedError::WorkspaceModelMismatch);
+            }
+        }
+        if self.values.len() != expected_len {
+            return Err(ArticulatedError::WorkspaceModelMismatch);
+        }
+        Ok(())
+    }
+}
+
+/// Receipt emitted by [`apply_joint_plastic_return_map`] recording exact double-double
+/// elastic-potential dissipation across yielded joints.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlasticReturnReceipt {
+    /// Number of joints whose trial deformation exceeded `spring_yield` and yielded.
+    pub yielded_joints: usize,
+    /// Stored passive joint spring potential energy immediately before the return map `[J]`.
+    pub spring_energy_before_j: f64,
+    /// Stored passive joint spring potential energy immediately after the return map `[J]`.
+    pub spring_energy_after_j: f64,
+    /// Elastic potential energy dropped by plastic yielding
+    /// (`spring_energy_before_j - spring_energy_after_j`, `[J]`).
+    pub plastic_dissipated_j: f64,
+    /// Maximum plastic slip `max_j (|x_trial| - yield)` across yielded joints (`[rad]` or `[m]`).
+    pub max_plastic_slip: f64,
 }
 
 /// Which bound generated an [`ActiveLimitRow`].
@@ -740,7 +1105,7 @@ pub struct JointDynamicsReceipt {
     /// Compliant unilateral stop cushion potential energy after the step `[J]`.
     pub limit_elastic_potential_after_j: f64,
     /// Total irreversible physical dissipation `[J]` (`>= 0`):
-    /// `frictionloss_dissipated_j + limit_dissipated_j + damper_dissipated_j`.
+    /// `frictionloss_dissipated_j + limit_dissipated_j + damper_dissipated_j + plastic_dissipated_j`.
     pub dissipated_j: f64,
     /// Irreversible dry bearing `frictionloss` dissipation `[J]` (`>= 0`).
     pub frictionloss_dissipated_j: f64,
@@ -748,6 +1113,8 @@ pub struct JointDynamicsReceipt {
     pub limit_dissipated_j: f64,
     /// Irreversible passive viscous/odd-polynomial damper dissipation `[J]` (`>= 0`).
     pub damper_dissipated_j: f64,
+    /// Irreversible elastic-plastic joint spring return-mapping dissipation `[J]` (`>= 0`).
+    pub plastic_dissipated_j: f64,
     /// Total non-conservative source work supplied to the system `[J]`:
     /// `gravcomp_source_j + actuator_source_j + external_source_j`.
     pub source_j: f64,
@@ -877,18 +1244,23 @@ fn evaluate_gravcomp_into(
     validate_slice(out, "joint_dynamics.qfrc_gravcomp")
 }
 
-/// Evaluate passive joint springs, viscous/odd-polynomial dampers, and raw
-/// per-body gravity compensation (`qfrc_gravcomp`).
-pub fn evaluate_passive_forces(
+/// Evaluate passive joint springs (linear + polynomial `stiffness_poly`, using
+/// mutable plastic rest references when `plastic` is `Some`), viscous/odd-polynomial
+/// dampers, and raw per-body gravity compensation (`qfrc_gravcomp`).
+pub fn evaluate_passive_forces_with_plastic(
     model: &ArticulatedModel,
     base: BaseState,
     qpos: &[f64],
     qvel: &[f64],
     gravity_world: Vec3,
+    plastic: Option<&JointPlasticState>,
 ) -> Result<PassiveForces, ArticulatedError> {
     model.validate_configuration(qpos)?;
     model.validate_velocity(qvel)?;
     validate_vec3(gravity_world, "gravity_world")?;
+    if let Some(p) = plastic {
+        p.validate_for_model(model)?;
+    }
     let nv = model.dof_count();
     let mut qfrc_spring = vec![0.0; nv];
     let mut qfrc_damper = vec![0.0; nv];
@@ -901,22 +1273,44 @@ pub fn evaluate_passive_forces(
         };
         let joint = link.joint();
         let dyn_p = joint.dynamics();
-        let k = dyn_p.stiffness();
-        if k > 0.0 {
+        if dyn_p.has_spring() {
+            let k0 = dyn_p.stiffness();
+            let spoly = dyn_p.stiffness_poly();
+            let linear_only = spoly[0] == 0.0 && spoly[1] == 0.0;
             match joint.kind() {
                 JointKind::Fixed => {}
                 JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
-                    let x = qpos[qa] - dyn_p.spring_ref();
-                    qfrc_spring[va] = -k * x;
-                    spring_energy = spring_energy + Dd::from_f64(0.5 * k) * Dd::from_f64(x * x);
+                    let q_ref = plastic
+                        .and_then(|p| p.scalar_spring_ref(i))
+                        .unwrap_or_else(|| dyn_p.spring_ref());
+                    let x = qpos[qa] - q_ref;
+                    let k_eff = if linear_only {
+                        k0
+                    } else {
+                        poly_spring_force_coeff(k0, spoly, x)
+                    };
+                    qfrc_spring[va] = -k_eff * x;
+                    spring_energy = spring_energy + poly_spring_potential_dd(k0, spoly, x);
                 }
                 JointKind::Ball => {
-                    let dif = quat_spring_diff(i, &qpos[qa..qa + 4], dyn_p.spring_ref_quat())?;
-                    qfrc_spring[va] = -k * dif.x;
-                    qfrc_spring[va + 1] = -k * dif.y;
-                    qfrc_spring[va + 2] = -k * dif.z;
-                    spring_energy =
-                        spring_energy + Dd::from_f64(0.5 * k) * Dd::from_f64(dif.dot(dif));
+                    let q_ref = plastic
+                        .and_then(|p| p.ball_spring_ref_quat(i))
+                        .unwrap_or_else(|| dyn_p.spring_ref_quat());
+                    let dif = quat_spring_diff(i, &qpos[qa..qa + 4], q_ref)?;
+                    if linear_only {
+                        qfrc_spring[va] = -k0 * dif.x;
+                        qfrc_spring[va + 1] = -k0 * dif.y;
+                        qfrc_spring[va + 2] = -k0 * dif.z;
+                        spring_energy =
+                            spring_energy + Dd::from_f64(0.5 * k0) * Dd::from_f64(dif.dot(dif));
+                    } else {
+                        let r = dif.norm();
+                        let k_eff = poly_spring_force_coeff(k0, spoly, r);
+                        qfrc_spring[va] = -k_eff * dif.x;
+                        qfrc_spring[va + 1] = -k_eff * dif.y;
+                        qfrc_spring[va + 2] = -k_eff * dif.z;
+                        spring_energy = spring_energy + poly_spring_potential_dd(k0, spoly, r);
+                    }
                 }
                 JointKind::Free => {
                     let t_ref = dyn_p.spring_ref_translation();
@@ -925,15 +1319,32 @@ pub fn evaluate_passive_forces(
                         qpos[qa + 1] - t_ref.y,
                         qpos[qa + 2] - t_ref.z,
                     );
-                    qfrc_spring[va] = -k * dt_vec.x;
-                    qfrc_spring[va + 1] = -k * dt_vec.y;
-                    qfrc_spring[va + 2] = -k * dt_vec.z;
                     let dif = quat_spring_diff(i, &qpos[qa + 3..qa + 7], dyn_p.spring_ref_quat())?;
-                    qfrc_spring[va + 3] = -k * dif.x;
-                    qfrc_spring[va + 4] = -k * dif.y;
-                    qfrc_spring[va + 5] = -k * dif.z;
-                    spring_energy = spring_energy
-                        + Dd::from_f64(0.5 * k) * Dd::from_f64(dt_vec.dot(dt_vec) + dif.dot(dif));
+                    if linear_only {
+                        qfrc_spring[va] = -k0 * dt_vec.x;
+                        qfrc_spring[va + 1] = -k0 * dt_vec.y;
+                        qfrc_spring[va + 2] = -k0 * dt_vec.z;
+                        qfrc_spring[va + 3] = -k0 * dif.x;
+                        qfrc_spring[va + 4] = -k0 * dif.y;
+                        qfrc_spring[va + 5] = -k0 * dif.z;
+                        spring_energy = spring_energy
+                            + Dd::from_f64(0.5 * k0)
+                                * Dd::from_f64(dt_vec.dot(dt_vec) + dif.dot(dif));
+                    } else {
+                        let r_t = dt_vec.norm();
+                        let k_t = poly_spring_force_coeff(k0, spoly, r_t);
+                        qfrc_spring[va] = -k_t * dt_vec.x;
+                        qfrc_spring[va + 1] = -k_t * dt_vec.y;
+                        qfrc_spring[va + 2] = -k_t * dt_vec.z;
+                        let r_r = dif.norm();
+                        let k_r = poly_spring_force_coeff(k0, spoly, r_r);
+                        qfrc_spring[va + 3] = -k_r * dif.x;
+                        qfrc_spring[va + 4] = -k_r * dif.y;
+                        qfrc_spring[va + 5] = -k_r * dif.z;
+                        spring_energy = spring_energy
+                            + poly_spring_potential_dd(k0, spoly, r_t)
+                            + poly_spring_potential_dd(k0, spoly, r_r);
+                    }
                 }
             }
         }
@@ -960,10 +1371,22 @@ pub fn evaluate_passive_forces(
     })
 }
 
-/// Evaluate passive forces and route `qfrc_gravcomp` into either `qfrc_actuator`
-/// (when `joint.act_gravcomp() == true`, **before** clamping against declared
-/// `effort` limit) or `qfrc_passive` (when `act_gravcomp == false`).
-pub fn route_actuation_and_passive(
+/// Evaluate passive joint springs, viscous/odd-polynomial dampers, and raw
+/// per-body gravity compensation (`qfrc_gravcomp`).
+pub fn evaluate_passive_forces(
+    model: &ArticulatedModel,
+    base: BaseState,
+    qpos: &[f64],
+    qvel: &[f64],
+    gravity_world: Vec3,
+) -> Result<PassiveForces, ArticulatedError> {
+    evaluate_passive_forces_with_plastic(model, base, qpos, qvel, gravity_world, None)
+}
+
+/// Evaluate passive forces (optionally with mutable [`JointPlasticState`]) and route
+/// `qfrc_gravcomp` into either `qfrc_actuator` (pre-clamp) or `qfrc_passive`.
+#[allow(clippy::too_many_arguments)]
+pub fn route_actuation_and_passive_with_plastic(
     model: &ArticulatedModel,
     base: BaseState,
     qpos: &[f64],
@@ -971,10 +1394,12 @@ pub fn route_actuation_and_passive(
     commanded_actuator_effort: &[f64],
     applied_qfrc: &[f64],
     gravity_world: Vec3,
+    plastic: Option<&JointPlasticState>,
 ) -> Result<RoutedForces, ArticulatedError> {
     model.validate_generalized("commanded_actuator_effort", commanded_actuator_effort)?;
     model.validate_generalized("applied_qfrc", applied_qfrc)?;
-    let passive = evaluate_passive_forces(model, base, qpos, qvel, gravity_world)?;
+    let passive =
+        evaluate_passive_forces_with_plastic(model, base, qpos, qvel, gravity_world, plastic)?;
     let nv = model.dof_count();
     let mut qfrc_passive = vec![0.0; nv];
     let mut qfrc_actuator_unclamped = vec![0.0; nv];
@@ -1038,6 +1463,30 @@ pub fn route_actuation_and_passive(
         qfrc_total,
         actuator_saturated,
     })
+}
+
+/// Evaluate passive forces and route `qfrc_gravcomp` into either `qfrc_actuator`
+/// (when `joint.act_gravcomp() == true`, **before** clamping against declared
+/// `effort` limit) or `qfrc_passive` (when `act_gravcomp == false`).
+pub fn route_actuation_and_passive(
+    model: &ArticulatedModel,
+    base: BaseState,
+    qpos: &[f64],
+    qvel: &[f64],
+    commanded_actuator_effort: &[f64],
+    applied_qfrc: &[f64],
+    gravity_world: Vec3,
+) -> Result<RoutedForces, ArticulatedError> {
+    route_actuation_and_passive_with_plastic(
+        model,
+        base,
+        qpos,
+        qvel,
+        commanded_actuator_effort,
+        applied_qfrc,
+        gravity_world,
+        None,
+    )
 }
 
 /// Collect all active unilateral joint-limit rows (`dist < margin` or
@@ -1251,12 +1700,17 @@ pub(crate) fn compliant_limit_potential_dd(
     Ok(sum)
 }
 
-/// Elastic potential energy stored in passive joint springs (`0.5 * k * dq^2`)
-/// across scalar, `Ball`, and `Free` joints in double-double precision.
-pub(crate) fn joint_spring_potential_dd(
+/// Elastic potential energy stored in passive joint springs (linear + polynomial
+/// `stiffness_poly`, optionally with mutable [`JointPlasticState`]) across scalar,
+/// `Ball`, and `Free` joints in double-double precision.
+pub(crate) fn joint_spring_potential_with_plastic_dd(
     model: &ArticulatedModel,
     qpos: &[f64],
+    plastic: Option<&JointPlasticState>,
 ) -> Result<Dd, ArticulatedError> {
+    if let Some(p) = plastic {
+        p.validate_for_model(model)?;
+    }
     let mut spring_pe = Dd::ZERO;
     for (i, link) in model.links().iter().enumerate() {
         let Some(qa) = model.qpos_adr(i) else {
@@ -1264,33 +1718,195 @@ pub(crate) fn joint_spring_potential_dd(
         };
         let joint = link.joint();
         let dyn_p = joint.dynamics();
-        let k = dyn_p.stiffness();
-        if k > 0.0 {
-            let sq = match joint.kind() {
-                JointKind::Fixed => 0.0,
-                JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
-                    let x = qpos[qa] - dyn_p.spring_ref();
-                    x * x
+        if !dyn_p.has_spring() {
+            continue;
+        }
+        let k0 = dyn_p.stiffness();
+        let spoly = dyn_p.stiffness_poly();
+        let linear_only = spoly[0] == 0.0 && spoly[1] == 0.0;
+        match joint.kind() {
+            JointKind::Fixed => {}
+            JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                let q_ref = plastic
+                    .and_then(|p| p.scalar_spring_ref(i))
+                    .unwrap_or_else(|| dyn_p.spring_ref());
+                let x = qpos[qa] - q_ref;
+                spring_pe = spring_pe + poly_spring_potential_dd(k0, spoly, x);
+            }
+            JointKind::Ball => {
+                let q_ref = plastic
+                    .and_then(|p| p.ball_spring_ref_quat(i))
+                    .unwrap_or_else(|| dyn_p.spring_ref_quat());
+                let d = quat_spring_diff(i, &qpos[qa..qa + 4], q_ref)?;
+                if linear_only {
+                    spring_pe = spring_pe + Dd::from_f64(0.5 * k0) * Dd::from_f64(d.dot(d));
+                } else {
+                    spring_pe = spring_pe + poly_spring_potential_dd(k0, spoly, d.norm());
                 }
-                JointKind::Ball => {
-                    let d = quat_spring_diff(i, &qpos[qa..qa + 4], dyn_p.spring_ref_quat())?;
-                    d.dot(d)
+            }
+            JointKind::Free => {
+                let t_ref = dyn_p.spring_ref_translation();
+                let dt_vec = Vec3::new(
+                    qpos[qa] - t_ref.x,
+                    qpos[qa + 1] - t_ref.y,
+                    qpos[qa + 2] - t_ref.z,
+                );
+                let d = quat_spring_diff(i, &qpos[qa + 3..qa + 7], dyn_p.spring_ref_quat())?;
+                if linear_only {
+                    spring_pe = spring_pe
+                        + Dd::from_f64(0.5 * k0) * Dd::from_f64(dt_vec.dot(dt_vec) + d.dot(d));
+                } else {
+                    spring_pe = spring_pe
+                        + poly_spring_potential_dd(k0, spoly, dt_vec.norm())
+                        + poly_spring_potential_dd(k0, spoly, d.norm());
                 }
-                JointKind::Free => {
-                    let t_ref = dyn_p.spring_ref_translation();
-                    let dt_vec = Vec3::new(
-                        qpos[qa] - t_ref.x,
-                        qpos[qa + 1] - t_ref.y,
-                        qpos[qa + 2] - t_ref.z,
-                    );
-                    let d = quat_spring_diff(i, &qpos[qa + 3..qa + 7], dyn_p.spring_ref_quat())?;
-                    dt_vec.dot(dt_vec) + d.dot(d)
-                }
-            };
-            spring_pe = spring_pe + Dd::from_f64(0.5 * k) * Dd::from_f64(sq);
+            }
         }
     }
     Ok(spring_pe)
+}
+
+/// Elastic potential energy stored in passive joint springs (`0.5 * k * dq^2` plus
+/// polynomial terms) across scalar, `Ball`, and `Free` joints in double-double precision.
+pub(crate) fn joint_spring_potential_dd(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+) -> Result<Dd, ArticulatedError> {
+    joint_spring_potential_with_plastic_dd(model, qpos, None)
+}
+
+/// Public elastic potential energy of all passive joint springs (optionally evaluated
+/// against mutable [`JointPlasticState`]) `[J]`.
+pub fn joint_spring_potential_with_plastic(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    plastic: Option<&JointPlasticState>,
+) -> Result<f64, ArticulatedError> {
+    model.validate_configuration(qpos)?;
+    let pe = joint_spring_potential_with_plastic_dd(model, qpos, plastic)?.to_f64();
+    ensure_finite_scalar(pe, "joint_dynamics.spring_potential_j", 0)?;
+    Ok(pe)
+}
+
+fn apply_joint_plastic_return_map_dd(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    plastic: &mut JointPlasticState,
+    tree_awake: Option<&[bool]>,
+) -> Result<(PlasticReturnReceipt, Dd), ArticulatedError> {
+    model.validate_configuration(qpos)?;
+    plastic.validate_for_model(model)?;
+    if let Some(awake) = tree_awake {
+        require_len("joint_plastic.tree_awake", awake.len(), model.tree_count())?;
+    }
+
+    let u_before_dd = joint_spring_potential_with_plastic_dd(model, qpos, Some(plastic))?;
+    let mut yielded_joints = 0usize;
+    let mut max_plastic_slip = 0.0_f64;
+
+    for (i, link) in model.links().iter().enumerate() {
+        let Some(slot) = plastic.slots[i] else {
+            continue;
+        };
+        if let Some(awake) = tree_awake
+            && model.tree_id(i).is_some_and(|tid| !awake[tid])
+        {
+            continue;
+        }
+        let Some(qa) = model.qpos_adr(i) else {
+            continue;
+        };
+        let yield_limit = link.joint().dynamics().spring_yield().unwrap_or(0.0).max(0.0);
+        match slot {
+            PlasticSlot::Scalar(adr) => {
+                let q_val = qpos[qa];
+                let x = q_val - plastic.values[adr];
+                if x > yield_limit {
+                    plastic.values[adr] = q_val - yield_limit;
+                    yielded_joints += 1;
+                    max_plastic_slip = max_plastic_slip.max(x - yield_limit);
+                } else if x < -yield_limit {
+                    plastic.values[adr] = q_val + yield_limit;
+                    yielded_joints += 1;
+                    max_plastic_slip = max_plastic_slip.max(-x - yield_limit);
+                }
+            }
+            PlasticSlot::Ball(adr) => {
+                let q_s = Quat {
+                    w: plastic.values[adr],
+                    x: plastic.values[adr + 1],
+                    y: plastic.values[adr + 2],
+                    z: plastic.values[adr + 3],
+                };
+                let dif = quat_spring_diff(i, &qpos[qa..qa + 4], q_s)?;
+                let r = dif.norm();
+                if r > yield_limit {
+                    let slip = r - yield_limit;
+                    let alpha = slip / r;
+                    let delta = So3::exp(So3Tangent::new(dif.scale(alpha)))?;
+                    let next_raw = q_s * *delta.as_quat();
+                    let next_arr =
+                        canonical_normalized_quat(next_raw, "joint_dynamics.plastic_ball_quat")?;
+                    plastic.values[adr..adr + 4].copy_from_slice(&next_arr);
+                    yielded_joints += 1;
+                    max_plastic_slip = max_plastic_slip.max(slip);
+                }
+            }
+        }
+    }
+
+    let u_after_dd = joint_spring_potential_with_plastic_dd(model, qpos, Some(plastic))?;
+    let diss_dd = u_before_dd - u_after_dd;
+    let receipt = PlasticReturnReceipt {
+        yielded_joints,
+        spring_energy_before_j: u_before_dd.to_f64(),
+        spring_energy_after_j: u_after_dd.to_f64(),
+        plastic_dissipated_j: diss_dd.to_f64(),
+        max_plastic_slip,
+    };
+    ensure_finite_scalar(
+        receipt.plastic_dissipated_j,
+        "joint_dynamics.plastic_dissipated_j",
+        0,
+    )?;
+    Ok((receipt, diss_dd))
+}
+
+/// Apply the exact elastic-plastic spring return mapping to every awake joint in
+/// `model` declaring `spring_yield` (MuJoCo `mj_advance`, `engine_forward.c:1536-1566`):
+/// - Scalar (`Revolute`, `Prismatic`, `Helical`): clamps `|q - q_spring| <= yield`
+///   by advancing `q_spring = q - sign(q - q_spring) * yield`.
+/// - Spherical (`Ball`): advances `q_spring_quat` along the exact `SO(3)` geodesic
+///   `q_spring * exp(((r - yield) / r) * log(q_spring^-1 * q))` whenever `r > yield`.
+///
+/// Books the exact double-double elastic potential drop `U_before - U_after` into
+/// [`PlasticReturnReceipt::plastic_dissipated_j`].
+pub fn apply_joint_plastic_return_map(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    plastic: &mut JointPlasticState,
+    tree_awake: Option<&[bool]>,
+) -> Result<PlasticReturnReceipt, ArticulatedError> {
+    apply_joint_plastic_return_map_dd(model, qpos, plastic, tree_awake).map(|(r, _)| r)
+}
+
+/// Compute total mechanical energy breakdown (links, reflected armature,
+/// gravity, passive joint springs with optional [`JointPlasticState`], and
+/// compliant stop cushions) in double-double precision.
+pub fn mechanical_energy_with_plastic(
+    model: &ArticulatedModel,
+    base: BaseState,
+    qpos: &[f64],
+    qvel: &[f64],
+    gravity_world: Vec3,
+    plastic: Option<&JointPlasticState>,
+) -> Result<EnergySnapshot, ArticulatedError> {
+    let mut kin = Kinematics {
+        world_from_link: vec![Se3::identity(); model.link_count()],
+        body_twist: vec![Twist::zero(); model.link_count()],
+    };
+    mechanical_energy_with_kin_and_plastic(model, base, qpos, qvel, gravity_world, plastic, &mut kin)
+        .map(|(snap, _)| snap)
 }
 
 /// Compute total mechanical energy breakdown (links, reflected armature,
@@ -1303,20 +1919,16 @@ pub fn mechanical_energy(
     qvel: &[f64],
     gravity_world: Vec3,
 ) -> Result<EnergySnapshot, ArticulatedError> {
-    let mut kin = Kinematics {
-        world_from_link: vec![Se3::identity(); model.link_count()],
-        body_twist: vec![Twist::zero(); model.link_count()],
-    };
-    mechanical_energy_with_kin(model, base, qpos, qvel, gravity_world, &mut kin)
-        .map(|(snap, _)| snap)
+    mechanical_energy_with_plastic(model, base, qpos, qvel, gravity_world, None)
 }
 
-fn mechanical_energy_with_kin(
+fn mechanical_energy_with_kin_and_plastic(
     model: &ArticulatedModel,
     base: BaseState,
     qpos: &[f64],
     qvel: &[f64],
     gravity_world: Vec3,
+    plastic: Option<&JointPlasticState>,
     kin: &mut Kinematics,
 ) -> Result<(EnergySnapshot, Dd), ArticulatedError> {
     validate_vec3(gravity_world, "gravity_world")?;
@@ -1333,7 +1945,7 @@ fn mechanical_energy_with_kin(
         grav_pe = grav_pe - Dd::from_f64(inertia.mass()) * dot;
     }
     let arm_ke = armature_kinetic_energy_dd(model, qvel);
-    let spring_pe = joint_spring_potential_dd(model, qpos)?;
+    let spring_pe = joint_spring_potential_with_plastic_dd(model, qpos, plastic)?;
     let lim_pe = compliant_limit_potential_dd(model, qpos)?;
     let total_ke = link_ke + arm_ke;
     let total_stored = total_ke + grav_pe + spring_pe + lim_pe;
@@ -1739,6 +2351,68 @@ pub fn step_joint_dynamics(
     dt: f64,
     config: JointDynamicsSolverConfig,
 ) -> Result<JointDynamicsStepResult, ArticulatedError> {
+    step_joint_dynamics_impl(
+        model,
+        base,
+        qpos,
+        qvel,
+        commanded_actuator_effort,
+        applied_qfrc,
+        gravity_world,
+        external_body_wrench,
+        dt,
+        config,
+        None,
+    )
+}
+
+/// Step articulated dynamics with mutable elastic-plastic joint spring references
+/// (`plastic`, backing `StateMask::PLASTIC`), applying [`apply_joint_plastic_return_map`]
+/// at the end of the step and booking exact double-double plastic dissipation into
+/// [`JointDynamicsReceipt::plastic_dissipated_j`].
+#[allow(clippy::too_many_arguments)]
+pub fn step_joint_dynamics_with_plastic(
+    model: &ArticulatedModel,
+    base: BaseState,
+    qpos: &[f64],
+    qvel: &[f64],
+    commanded_actuator_effort: &[f64],
+    applied_qfrc: &[f64],
+    gravity_world: Vec3,
+    external_body_wrench: &[Wrench],
+    dt: f64,
+    config: JointDynamicsSolverConfig,
+    plastic: &mut JointPlasticState,
+) -> Result<JointDynamicsStepResult, ArticulatedError> {
+    step_joint_dynamics_impl(
+        model,
+        base,
+        qpos,
+        qvel,
+        commanded_actuator_effort,
+        applied_qfrc,
+        gravity_world,
+        external_body_wrench,
+        dt,
+        config,
+        Some(plastic),
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn step_joint_dynamics_impl(
+    model: &ArticulatedModel,
+    base: BaseState,
+    qpos: &[f64],
+    qvel: &[f64],
+    commanded_actuator_effort: &[f64],
+    applied_qfrc: &[f64],
+    gravity_world: Vec3,
+    external_body_wrench: &[Wrench],
+    dt: f64,
+    config: JointDynamicsSolverConfig,
+    mut plastic: Option<&mut JointPlasticState>,
+) -> Result<JointDynamicsStepResult, ArticulatedError> {
     if !dt.is_finite() || dt <= 0.0 {
         return Err(ArticulatedError::InvalidTimeStep { dt });
     }
@@ -1756,6 +2430,9 @@ pub fn step_joint_dynamics(
     validate_vec3(gravity_world, "gravity_world")?;
     validate_twist(base.twist_body, "base.twist_body")?;
     validate_twist(base.acceleration_body, "base.acceleration_body")?;
+    if let Some(p) = plastic.as_deref() {
+        p.validate_for_model(model)?;
+    }
 
     let nv = model.dof_count();
     let nlink = model.link_count();
@@ -1767,11 +2444,18 @@ pub fn step_joint_dynamics(
         world_from_link: vec![Se3::identity(); nlink],
         body_twist: vec![Twist::zero(); nlink],
     };
-    let (snap_before, stored_before_dd) =
-        mechanical_energy_with_kin(model, base, qpos, qvel, gravity_world, &mut kin_a)?;
+    let (snap_before, stored_before_dd) = mechanical_energy_with_kin_and_plastic(
+        model,
+        base,
+        qpos,
+        qvel,
+        gravity_world,
+        plastic.as_deref(),
+        &mut kin_a,
+    )?;
 
     if nv == 0 {
-        let routed = route_actuation_and_passive(
+        let routed = route_actuation_and_passive_with_plastic(
             model,
             base,
             qpos,
@@ -1779,6 +2463,7 @@ pub fn step_joint_dynamics(
             commanded_actuator_effort,
             applied_qfrc,
             gravity_world,
+            plastic.as_deref(),
         )?;
         return Ok(JointDynamicsStepResult {
             qpos_after: qpos.to_vec(),
@@ -1797,6 +2482,7 @@ pub fn step_joint_dynamics(
                 frictionloss_dissipated_j: 0.0,
                 limit_dissipated_j: 0.0,
                 damper_dissipated_j: 0.0,
+                plastic_dissipated_j: 0.0,
                 source_j: 0.0,
                 gravcomp_source_j: 0.0,
                 actuator_source_j: 0.0,
@@ -1884,7 +2570,7 @@ pub fn step_joint_dynamics(
         }
 
         // 2. Smooth evaluation at `(q, v)`.
-        let routed_0 = route_actuation_and_passive(
+        let routed_0 = route_actuation_and_passive_with_plastic(
             model,
             base,
             &q,
@@ -1892,6 +2578,7 @@ pub fn step_joint_dynamics(
             commanded_actuator_effort,
             applied_qfrc,
             gravity_world,
+            plastic.as_deref(),
         )?;
         any_saturated |= routed_0.actuator_saturated.iter().any(|&s| s);
         forward_dynamics_unclamped_into(
@@ -2000,7 +2687,7 @@ pub fn step_joint_dynamics(
         // Enforce resting `compliance == 0` stops ONLY for keys that were already
         // resting before drift (unless Zeno fallback on final allowed substep),
         // preserving full Newton restitution on newly reached hard stops.
-        let routed_1 = route_actuation_and_passive(
+        let routed_1 = route_actuation_and_passive_with_plastic(
             model,
             base,
             &q_trial,
@@ -2008,6 +2695,7 @@ pub fn step_joint_dynamics(
             commanded_actuator_effort,
             applied_qfrc,
             gravity_world,
+            plastic.as_deref(),
         )?;
         any_saturated |= routed_1.actuator_saturated.iter().any(|&s| s);
         forward_dynamics_unclamped_into(
@@ -2114,7 +2802,16 @@ pub fn step_joint_dynamics(
     model.validate_configuration(&q)?;
     model.validate_velocity(&v)?;
 
-    let routed_end = route_actuation_and_passive(
+    // Apply elastic-plastic spring return mapping after position integration
+    // (MuJoCo `mj_advance` order) and book nonnegative potential-energy drop.
+    if let Some(p) = plastic.as_deref_mut() {
+        let (_, plastic_diss_dd) = apply_joint_plastic_return_map_dd(model, &q, p, None)?;
+        if plastic_diss_dd.to_f64() > 0.0 {
+            acc.plastic_diss = acc.plastic_diss + plastic_diss_dd;
+        }
+    }
+
+    let routed_end = route_actuation_and_passive_with_plastic(
         model,
         base,
         &q,
@@ -2122,18 +2819,27 @@ pub fn step_joint_dynamics(
         commanded_actuator_effort,
         applied_qfrc,
         gravity_world,
+        plastic.as_deref(),
     )?;
-    let (snap_after, stored_after_dd) =
-        mechanical_energy_with_kin(model, base, &q, &v, gravity_world, &mut kin_a)?;
+    let (snap_after, stored_after_dd) = mechanical_energy_with_kin_and_plastic(
+        model,
+        base,
+        &q,
+        &v,
+        gravity_world,
+        plastic.as_deref(),
+        &mut kin_a,
+    )?;
 
     let stored_change_dd = stored_after_dd - stored_before_dd;
-    let total_diss_dd = acc.fric_diss + acc.limit_diss + acc.damper_diss;
+    let total_diss_dd = acc.fric_diss + acc.limit_diss + acc.damper_diss + acc.plastic_diss;
     let total_source_dd = acc.gravcomp_src + acc.actuator_src + acc.external_src;
 
     let stored_change_j = stored_change_dd.to_f64();
     let frictionloss_dissipated_j = acc.fric_diss.to_f64().max(0.0);
     let limit_dissipated_j = acc.limit_diss.to_f64().max(0.0);
     let damper_dissipated_j = acc.damper_diss.to_f64().max(0.0);
+    let plastic_dissipated_j = acc.plastic_diss.to_f64().max(0.0);
     let dissipated_j = total_diss_dd.to_f64().max(0.0);
     let gravcomp_source_j = acc.gravcomp_src.to_f64();
     let actuator_source_j = acc.actuator_src.to_f64();
@@ -2164,6 +2870,7 @@ pub fn step_joint_dynamics(
             frictionloss_dissipated_j,
             limit_dissipated_j,
             damper_dissipated_j,
+            plastic_dissipated_j,
             source_j,
             gravcomp_source_j,
             actuator_source_j,
@@ -2187,6 +2894,7 @@ struct StepEnergyAccum {
     fric_diss: Dd,
     limit_diss: Dd,
     damper_diss: Dd,
+    plastic_diss: Dd,
 }
 
 impl StepEnergyAccum {
