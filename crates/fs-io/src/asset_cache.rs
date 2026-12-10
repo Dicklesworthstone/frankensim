@@ -1025,9 +1025,10 @@ pub fn pack_stored_zip(
                 detail: e.to_string(),
             })?;
         if norm.len() > usize::from(u16::MAX) {
+            let norm_len = norm.len();
             return Err(ZipWriteError::EntryNameTooLong {
                 entry: norm,
-                len: raw_name.len(),
+                len: norm_len,
             });
         }
         total_payload_bytes = total_payload_bytes
@@ -1272,6 +1273,18 @@ pub fn pack_mjz_bundle(
 
     for asset in assets {
         let hash = hash_bytes(&asset.bytes);
+        if let Some(prev_path) = rewritten_refs.get(&asset.original_ref) {
+            let prev_hash = archive_entries
+                .get(prev_path)
+                .map(|b| hash_bytes(b));
+            if prev_hash == Some(hash) {
+                deduplicated_refs += 1;
+                continue;
+            }
+            return Err(ZipWriteError::DuplicateEntry {
+                entry: asset.original_ref.clone(),
+            });
+        }
         if let Some(existing) = hash_to_path.get(&hash) {
             rewritten_refs.insert(asset.original_ref.clone(), existing.clone());
             deduplicated_refs += 1;
@@ -1501,6 +1514,22 @@ mod mjz_writer_tests {
         assert!(matches!(
             pack_stored_zip(&bad, ZipReadLimits::default()),
             Err(ZipWriteError::InvalidPath { .. })
+        ));
+
+        // Conflicting duplicate original_ref with different payloads fails closed.
+        let conflicting = vec![
+            MjzBundleAsset {
+                original_ref: "meshes/part.stl".to_string(),
+                bytes: b"A".to_vec(),
+            },
+            MjzBundleAsset {
+                original_ref: "meshes/part.stl".to_string(),
+                bytes: b"B".to_vec(),
+            },
+        ];
+        assert!(matches!(
+            pack_mjz_bundle("model.xml", "<mujoco/>", &conflicting, ZipReadLimits::default()),
+            Err(ZipWriteError::DuplicateEntry { ref entry }) if entry == "meshes/part.stl"
         ));
     }
 }
