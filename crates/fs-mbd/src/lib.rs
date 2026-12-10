@@ -68,6 +68,8 @@ pub mod sphere_plane;
 pub mod state_mask;
 /// Coupled finite-patch friction on native rigid-body momenta.
 pub mod tangential_friction;
+/// Studio/RL telemetry, warning/timer ledgers, branching `SimHistory`, and `StepControl` pacemaker.
+pub mod telemetry;
 pub mod tri_wheel_cluster;
 pub mod versatran;
 

@@ -1,3 +1,16 @@
+## Studio/RL telemetry, branching history, and real-time step pacemaker (`telemetry`)
+
+`telemetry` provides backend- and clock-agnostic `#![forbid(unsafe_code)]`, zero-FMA
+simulation diagnostics and playback primitives (MuJoCo Studio M7): `SolverStat`
+(per-iteration constraint telemetry), `WarningKind` / `WarningLedger` (7 canonical
+runtime warning counters with divergence detection), `TimerStage` / `TimerLedger`
+(11 pipeline stage timing buckets), `SimHistory<T>` (`O(1)` byte-budgeted ring buffer
+with negative-offset scrubbing and zero-copy `O(1)` timeline branching), `StepControl`
+(wall-clock-injected real-time pacemaker with speed scaling, frame CPU budget cap,
+resync, pause/single-step, and divergence auto-pause), and `inject_ou_control_noise`
+(deterministic SplitMix64 discrete Ornstein--Uhlenbeck control exploration noise with
+bound clamping). Verified by 3 tests in `crates/fs-mbd/src/telemetry.rs`.
+
 ## Free roots in assembled articulated trees
 
 `component::articulated::ArticulatedJointSpec::Free` lowers a root through the
