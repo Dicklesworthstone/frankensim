@@ -936,8 +936,17 @@ fn write_joint(
     if !omit || !scalar_close(j.stiffness, 0.0) {
         w.attr_f64("joint", "stiffness", j.stiffness)?;
     }
+    if !omit || !slice_close(&j.stiffness_poly, &[0.0, 0.0]) {
+        w.attr_f64_slice("joint", "stiffnesspoly", &j.stiffness_poly)?;
+    }
     if !omit || !scalar_close(j.damping, 0.0) {
         w.attr_f64("joint", "damping", j.damping)?;
+    }
+    if !omit || !slice_close(&j.damping_poly, &[0.0, 0.0]) {
+        w.attr_f64_slice("joint", "dampingpoly", &j.damping_poly)?;
+    }
+    if let Some(sy) = j.spring_yield {
+        w.attr_f64("joint", "springyield", to_xml_q(sy))?;
     }
     if !omit || !scalar_close(j.armature, 0.0) {
         w.attr_f64("joint", "armature", j.armature)?;
@@ -946,7 +955,7 @@ fn write_joint(
         w.attr_f64("joint", "frictionloss", j.frictionloss)?;
     }
     if !omit || !scalar_close(j.margin, 0.0) {
-        w.attr_f64("joint", "margin", j.margin)?;
+        w.attr_f64("joint", "margin", to_xml_q(j.margin))?;
     }
     if let Some(sr) = j.solref_limit {
         w.attr_solref("joint", "solreflimit", sr, false)?;
@@ -1865,12 +1874,12 @@ mod tests {
       <site name="lidar_site" pos="0.15 0 0.05" size="0.01"/>
       <body name="arm" pos="0.2 0 0.1">
         <inertial pos="0.1 0 0" mass="1.0" diaginertia="0.05 0.06 0.07"/>
-        <joint name="shoulder" type="hinge" axis="0 1 0" range="-90 90" stiffness="10" damping="0.5" armature="0.02" actuatorfrcrange="-20 20" actuatorgravcomp="true"/>
+        <joint name="shoulder" type="hinge" axis="0 1 0" range="-90 90" margin="5" stiffness="10" stiffnesspoly="-2.5 40" damping="0.5" dampingpoly="0.2 0.05" springyield="15" armature="0.02" actuatorfrcrange="-20 20" actuatorgravcomp="true"/>
         <geom name="arm_cap" type="capsule" size="0.04 0.2" mass="1.0"/>
         <site name="tip_site" pos="0.3 0 0" size="0.01"/>
         <body name="wrist" pos="0.3 0 0">
           <inertial pos="0 0 0" mass="0.3" diaginertia="0.01 0.01 0.01"/>
-          <joint name="wrist_ball" type="ball" range="0 45"/>
+          <joint name="wrist_ball" type="ball" range="0 45" stiffness="8" stiffnesspoly="0 12" springyield="10"/>
           <geom name="wrist_sph" type="sphere" size="0.05"/>
         </body>
       </body>
@@ -1935,6 +1944,35 @@ mod tests {
         assert_eq!(doc2.bodies[0].inertial, doc1.bodies[0].inertial);
         assert_eq!(doc2.bodies[0].gravcomp, doc1.bodies[0].gravcomp);
         assert_eq!(doc2.bodies[0].children[0].joints[0].range, doc1.bodies[0].children[0].joints[0].range);
+        let j1 = &doc1.bodies[0].children[0].joints[0];
+        let j2 = &doc2.bodies[0].children[0].joints[0];
+        assert!((j2.margin - j1.margin).abs() < 1.0e-12);
+        assert_eq!(j2.stiffness_poly, j1.stiffness_poly);
+        assert_eq!(j2.damping_poly, j1.damping_poly);
+        assert!((j2.spring_yield.unwrap() - j1.spring_yield.unwrap()).abs() < 1.0e-12);
+
+        // Degree-mode export must also round-trip angular margin and springyield cleanly (no rad/deg drift).
+        let deg_opts = MjcfWriteOptions {
+            force_radian: false,
+            ..MjcfWriteOptions::default()
+        };
+        let xml_deg = write_mjcf_with_options(&doc1, deg_opts).expect("write degree");
+        let doc_deg = parse_mjcf_str(&xml_deg).expect("reparse degree");
+        let jd = &doc_deg.bodies[0].children[0].joints[0];
+        assert!(
+            (jd.margin - 5.0_f64.to_radians()).abs() < 1.0e-12,
+            "degree round-trip margin mismatch: got {}, expected {}",
+            jd.margin,
+            5.0_f64.to_radians()
+        );
+        assert!(
+            (jd.spring_yield.unwrap() - 15.0_f64.to_radians()).abs() < 1.0e-12,
+            "degree round-trip springyield mismatch: got {}, expected {}",
+            jd.spring_yield.unwrap(),
+            15.0_f64.to_radians()
+        );
+        assert_eq!(jd.stiffness_poly, [-2.5, 40.0]);
+        assert_eq!(jd.damping_poly, [0.2, 0.05]);
         assert_eq!(doc2.contact_pairs, doc1.contact_pairs);
         assert_eq!(doc2.contact_excludes, doc1.contact_excludes);
         assert_eq!(doc2.equalities, doc1.equalities);

@@ -1149,3 +1149,91 @@ fn mjcf_tendon_equalities_lower_into_equalities_for_fixed_and_spatial_tendons() 
         })
     ));
 }
+
+#[test]
+fn mjcf_joint_stiffnesspoly_dampingpoly_springyield_lower_and_refuse_invalid() {
+    let mjcf = r#"
+<mujoco model="poly_yield_joints">
+  <compiler angle="degree"/>
+  <default>
+    <joint dampingpoly="0.15 0.02" stiffnesspoly="0.0 12.0"/>
+  </default>
+  <worldbody>
+    <body name="arm" pos="0 0 0">
+      <joint name="j_hinge" type="hinge" axis="0 0 1" stiffness="10.0" stiffnesspoly="-1.5 25.0" springyield="30.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+    </body>
+    <body name="slider" pos="1 0 0">
+      <joint name="j_slide" type="slide" axis="1 0 0" stiffness="50.0" springyield="0.05"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+    </body>
+    <body name="shoulder" pos="2 0 0">
+      <joint name="j_ball" type="ball" stiffness="20.0" dampingpoly="0.3 0.04" springyield="18.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+
+    let imp = import_mjcf_str(
+        mjcf,
+        &MjcfParseOptions::default(),
+        &RobotImportOptions::default(),
+    )
+    .expect("import poly/yield joints");
+
+    let d_hinge = imp.model.links()[0].joint().dynamics();
+    assert_eq!(d_hinge.stiffness(), 10.0);
+    assert_eq!(d_hinge.stiffness_poly(), [-1.5, 25.0]);
+    assert_eq!(d_hinge.damping_poly(), [0.15, 0.02]); // inherited from <default>
+    assert!((d_hinge.spring_yield().unwrap() - 30.0_f64.to_radians()).abs() < 1.0e-12);
+
+    let d_slide = imp.model.links()[1].joint().dynamics();
+    assert_eq!(d_slide.stiffness(), 50.0);
+    assert_eq!(d_slide.stiffness_poly(), [0.0, 12.0]); // inherited from <default>
+    assert_eq!(d_slide.damping_poly(), [0.15, 0.02]);
+    assert!((d_slide.spring_yield().unwrap() - 0.05).abs() < 1.0e-12); // linear, not degree-converted
+
+    let d_ball = imp.model.links()[2].joint().dynamics();
+    assert_eq!(d_ball.stiffness(), 20.0);
+    assert_eq!(d_ball.stiffness_poly(), [0.0, 12.0]);
+    assert_eq!(d_ball.damping_poly(), [0.3, 0.04]);
+    assert!((d_ball.spring_yield().unwrap() - 18.0_f64.to_radians()).abs() < 1.0e-12);
+
+    // Free joint with springyield must fail closed.
+    let bad_free = r#"
+<mujoco model="bad_free_yield">
+  <worldbody>
+    <body name="b0">
+      <joint name="j_free" type="free" stiffness="10.0" springyield="0.1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+    assert!(
+        import_mjcf_str(
+            bad_free,
+            &MjcfParseOptions::default(),
+            &RobotImportOptions::default(),
+        )
+        .is_err()
+    );
+
+    // Negative dampingpoly must fail closed at MJCF parse.
+    let bad_damp = r#"
+<mujoco model="bad_dampingpoly">
+  <worldbody>
+    <body name="b0">
+      <joint name="j0" type="hinge" dampingpoly="-0.1 0.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+    assert!(
+        import_mjcf_str(
+            bad_damp,
+            &MjcfParseOptions::default(),
+            &RobotImportOptions::default(),
+        )
+        .is_err()
+    );
+}

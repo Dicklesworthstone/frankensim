@@ -112,6 +112,35 @@ impl TransmissionKind {
             None => Dims::NONE,
         }
     }
+
+    /// Higher-order polynomial stiffness dimensions `[F Q⁻², F Q⁻³]` for `stiffnesspoly = [k1, k2]`.
+    #[must_use]
+    pub const fn stiffness_poly_dims(self) -> [Dims; 2] {
+        let k1 = match self.stiffness_dims().checked_minus(self.q_dims()) {
+            Some(d) => d,
+            None => Dims::NONE,
+        };
+        let k2 = match k1.checked_minus(self.q_dims()) {
+            Some(d) => d,
+            None => Dims::NONE,
+        };
+        [k1, k2]
+    }
+
+    /// Higher-order odd-polynomial damping dimensions `[F (Q T⁻¹)⁻², F (Q T⁻¹)⁻³]` for `dampingpoly = [b1, b2]`.
+    #[must_use]
+    pub const fn damping_poly_dims(self) -> [Dims; 2] {
+        let v = self.vel_dims();
+        let b1 = match self.damping_dims().checked_minus(v) {
+            Some(d) => d,
+            None => Dims::NONE,
+        };
+        let b2 = match b1.checked_minus(v) {
+            Some(d) => d,
+            None => Dims::NONE,
+        };
+        [b1, b2]
+    }
 }
 
 /// Rotational inertia SI dimension `M L²` `[kg·m²]`.
@@ -247,9 +276,11 @@ pub fn lookup_mjcf_attribute_dims(
         ("joint", "pos") => vec![Length::DIMS; 3],
         ("joint", "axis") => vec![Dimensionless::DIMS; 3],
         ("joint", "range") => vec![transmission.q_dims(); 2],
-        ("joint", "ref" | "springref" | "margin") => vec![transmission.q_dims()],
+        ("joint", "ref" | "springref" | "margin" | "springyield") => vec![transmission.q_dims()],
         ("joint", "stiffness") => vec![transmission.stiffness_dims()],
+        ("joint", "stiffnesspoly") => transmission.stiffness_poly_dims().to_vec(),
         ("joint", "damping") => vec![transmission.damping_dims()],
+        ("joint", "dampingpoly") => transmission.damping_poly_dims().to_vec(),
         ("joint", "armature") => vec![transmission.armature_dims()],
         ("joint", "frictionloss") => vec![transmission.f_dims()],
         ("joint", "actuatorfrcrange") => vec![transmission.f_dims(); 2],
@@ -938,8 +969,14 @@ pub struct MjcfJoint {
     pub spring_ref: f64,
     /// Passive stiffness `F Q⁻¹`.
     pub stiffness: f64,
+    /// Higher-order polynomial spring stiffness `[k1, k2]` (`F Q⁻²`, `F Q⁻³`, `jnt_stiffnesspoly`).
+    pub stiffness_poly: [f64; 2],
     /// Linear viscous damping `F Q⁻¹ T`.
     pub damping: f64,
+    /// Odd-polynomial viscous damping `[b1, b2]` (`F (Q T⁻¹)⁻²`, `F (Q T⁻¹)⁻³`, `jnt_dampingpoly`).
+    pub damping_poly: [f64; 2],
+    /// Optional elastic-plastic spring yield threshold in SI `Q` (`[rad]` or `[m]`, `jnt_springyield`).
+    pub spring_yield: Option<f64>,
     /// Reflected rotor inertia `F Q⁻¹ T²`.
     pub armature: f64,
     /// Dry Coulomb friction loss `F`.
@@ -3602,7 +3639,10 @@ fn parse_body_children(
                     reference: 0.0,
                     spring_ref: 0.0,
                     stiffness: 0.0,
+                    stiffness_poly: [0.0, 0.0],
                     damping: 0.0,
+                    damping_poly: [0.0, 0.0],
+                    spring_yield: None,
                     armature: 0.0,
                     frictionloss: 0.0,
                     margin: 0.0,
@@ -3879,10 +3919,13 @@ fn parse_mjcf_joint(
             "solreffriction",
             "solimpfriction",
             "stiffness",
+            "stiffnesspoly",
             "ref",
             "springref",
+            "springyield",
             "armature",
             "damping",
+            "dampingpoly",
             "frictionloss",
             "margin",
             "align",
@@ -3987,6 +4030,21 @@ fn parse_mjcf_joint(
         }
         None => 0.0,
     };
+    let stiffness_poly = match merged.get("stiffnesspoly") {
+        Some(s) => {
+            let v = parse_f64_exact::<2>("joint", "stiffnesspoly", s, el.span)?;
+            record_dim(
+                receipt,
+                recorded_dims,
+                "joint",
+                "stiffnesspoly",
+                tx.as_str(),
+                tx.stiffness_poly_dims().to_vec(),
+            );
+            v
+        }
+        None => [0.0, 0.0],
+    };
     let damping = match merged.get("damping") {
         Some(s) => {
             let v = parse_nonneg_f64("joint", "damping", s, el.span)?;
@@ -4001,6 +4059,47 @@ fn parse_mjcf_joint(
             v
         }
         None => 0.0,
+    };
+    let damping_poly = match merged.get("dampingpoly") {
+        Some(s) => {
+            let v = parse_f64_exact::<2>("joint", "dampingpoly", s, el.span)?;
+            if v[0] < 0.0 || v[1] < 0.0 {
+                return Err(MjcfError::InvalidValue {
+                    element: "joint".to_string(),
+                    attribute: "dampingpoly".to_string(),
+                    detail: format!(
+                        "expected non-negative polynomial damping coefficients, got [{}, {}]",
+                        v[0], v[1]
+                    ),
+                    at: el.span,
+                });
+            }
+            record_dim(
+                receipt,
+                recorded_dims,
+                "joint",
+                "dampingpoly",
+                tx.as_str(),
+                tx.damping_poly_dims().to_vec(),
+            );
+            v
+        }
+        None => [0.0, 0.0],
+    };
+    let spring_yield = match merged.get("springyield") {
+        Some(s) => {
+            let v = conv_q(parse_nonneg_f64("joint", "springyield", s, el.span)?);
+            record_dim(
+                receipt,
+                recorded_dims,
+                "joint",
+                "springyield",
+                tx.as_str(),
+                vec![tx.q_dims()],
+            );
+            Some(v)
+        }
+        None => None,
     };
     let armature = match merged.get("armature") {
         Some(s) => {
@@ -4111,7 +4210,10 @@ fn parse_mjcf_joint(
         reference,
         spring_ref,
         stiffness,
+        stiffness_poly,
         damping,
+        damping_poly,
+        spring_yield,
         armature,
         frictionloss,
         margin,

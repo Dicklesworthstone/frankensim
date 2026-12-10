@@ -4023,8 +4023,17 @@ fn lower_mjcf_joint(
         if j.damping > 0.0 {
             jm = jm.with_damping(j.damping)?;
         }
+        if j.damping_poly != [0.0, 0.0] {
+            jm = jm.with_damping_poly(j.damping_poly)?;
+        }
         if j.stiffness > 0.0 {
             jm = jm.with_stiffness(j.stiffness)?;
+        }
+        if j.stiffness_poly != [0.0, 0.0] {
+            jm = jm.with_stiffness_poly(j.stiffness_poly)?;
+        }
+        if let Some(sy) = j.spring_yield {
+            jm = jm.with_spring_yield(sy)?;
         }
         if j.spring_ref != 0.0 && jm.is_scalar() {
             jm = jm.with_spring_ref(j.spring_ref)?;
