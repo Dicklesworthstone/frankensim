@@ -24,6 +24,10 @@ robotics = [
     "dep:fs-mbd",
     "dep:fs-mbd-material",
 ]
+# Opt in to mixed 2D curved-rest shell + 3D hyperelastic tetrahedral `<flexcomp>`
+# deformables coupled with articulated rigid robots, cloth self-collision, and
+# multi-flex deformable-to-deformable contact.
+robotics-flex = ["robotics", "fs-runtime/robotics-flex"]
 
 [dependencies]
 fs-ga = { path = "../fs-ga", optional = true }

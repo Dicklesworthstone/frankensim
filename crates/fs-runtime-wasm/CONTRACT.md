@@ -29,16 +29,31 @@
   `mocap_poses_flat`, `mocap_pose`, `set_mocap_pose`, `reset_mocap_pose`),
   `reset_to_neutral`/`reset_to_keyframe`, `checkpoint`/`restore`,
   `render_depth_camera`, `render_camera_rgb`, `render_camera_normals`,
-  `render_camera_segmentation`, `render_stereo_depth`, `raycast_from_site`,
-  `geom_distance`/`body_distance`,
+  `render_camera_segmentation`, `render_stereo_depth`, `pick_camera_pixel`,
+  `raycast_from_site`, `geom_distance`/`body_distance`,
+  `last_contact_count`/`last_contacts_flat`,
   live runtime controls (`set_geom_adhesion`, `set_geom_surface_velocity`,
-  `set_equality_active`, `apply_paused_drag_delta`),
+  `set_equality_active`, `apply_paused_drag_delta`, `begin_live_drag`,
+  `move_live_drag`, `rotate_live_drag`, `end_live_drag`, `is_live_drag_active`),
   operational-space / whole-body control queries (`body_pose`, `geom_pose`,
   `site_pose`, `body_jacobian_flat`, `site_jacobian_flat`, `site_jacobian_dot_flat`,
   `geom_jacobian_flat`, `subtree_com_jacobian_flat`, `subtree_angmom_matrix_flat`,
   `full_mass_matrix`, `solve_mass_matrix`, `bias_forces`, `inverse_dynamics_rne`),
   canonical copy-back export (`export_mjcf`, `export_mjz`),
   and canonical JSON `debug_scene_json` overlays.
+- **`robotics-flex` opt-in feature (`WasmFlexRoboticsScene`, `WasmFlexRoboticsCheckpoint`)**:
+  wraps `fs_runtime::robotics_flex::LoadedFlexRoboticsScene` (mixed 2D curved-rest
+  $CR_1$ shells with L8 dynamic-BVH self-collision + 3D hyperelastic tetrahedral
+  solids under two-way rigid contact and multi-flex deformable-to-deformable contact)
+  for browser/Three.js/Node hosts. Exposes `from_mjcf`, `from_mjz`, `nflex`,
+  `flex_summary_json`, `flex_index`, `flex_is_shell`, `flex_node_count`,
+  `flex_positions_flat`, `flex_velocities_flat`, `flex_surface_triangles_flat`,
+  `flex_center_of_mass`, `last_flex_reaction_qfrc`, `last_step_summary_json`,
+  `step_ctrl`, `step_ctrl_default`, `set_two_way_rigid_coupling`,
+  `set_enable_self_collision`, `set_enable_flex_to_flex_contact`,
+  `set_mocap_pose`/`reset_mocap_pose`, `qpos`/`qvel`/`link_poses_flat`/
+  `evaluate_sensors`, `reset_to_neutral`/`reset_to_keyframe`, and
+  0-ULP `checkpoint`/`restore`.
 
 ## Invariants
 Pure Rust (`#![forbid(unsafe_code)]`); delegates all physics, lowering, energy accounting, and admission to `fs-runtime`, `fs-fsim`, and `fs-system`. `slice_packs` validates pack counts (`<= MAX_PACKS = 128`), byte ranges, and exact consumption before forwarding to `AssemblyRuntime::load`.
@@ -58,6 +73,7 @@ Delegates to `AssemblyRuntime`'s private `CancelGate::new_clock_free()`; no `Was
 ## Feature flags
 - Default (`default = []`): exposes `WasmRuntime` and `WasmCheckpoint` only (zero robotics deps).
 - `robotics`: enables `WasmRoboticsScene` and `WasmRoboticsCheckpoint` via `fs-runtime/robotics-import`.
+- `robotics-flex`: enables `WasmFlexRoboticsScene` and `WasmFlexRoboticsCheckpoint` via `robotics` + `fs-runtime/robotics-flex`.
 `wasm-bindgen` is confined to `cfg(target_arch = "wasm32")`.
 
 ## Conformance tests

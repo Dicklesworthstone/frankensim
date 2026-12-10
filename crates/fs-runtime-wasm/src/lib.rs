@@ -21,6 +21,15 @@ pub mod robotics;
 #[cfg(feature = "robotics")]
 pub use robotics::{WasmRoboticsCheckpoint, WasmRoboticsScene};
 
+/// Browser / Node `wasm-bindgen` coupled rigid + deformable `<flexcomp>` robotics
+/// surface (`WasmFlexRoboticsScene`, `WasmFlexRoboticsCheckpoint`; opt-in feature
+/// `robotics-flex`).
+#[cfg(feature = "robotics-flex")]
+pub mod robotics_flex;
+
+#[cfg(feature = "robotics-flex")]
+pub use robotics_flex::{WasmFlexRoboticsCheckpoint, WasmFlexRoboticsScene};
+
 /// Browser / Node / AudioWorklet wrapper around [`AssemblyRuntime`].
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WasmRuntime {

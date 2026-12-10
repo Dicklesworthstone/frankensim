@@ -1,0 +1,736 @@
+//! Browser / Node `wasm-bindgen` surface over
+//! [`fs_runtime::robotics_flex::LoadedFlexRoboticsScene`] (opt-in feature
+//! `robotics-flex`).
+//!
+//! Exposes coupled articulated rigid-body + mixed 2D curved-rest $CR_1$ shell +
+//! 3D hyperelastic tetrahedral `<flexcomp>` simulation with two-way rigid
+//! reaction wrenches, L8 dynamic-BVH 2D cloth self-collision, watertight
+//! multi-flex deformable-to-deformable contact, kinematic mocap driving,
+//! Three.js-ready flat vertex/index buffers, and 0-ULP checkpoints.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use core::fmt::Write as _;
+
+use fs_ga::{Quat, Se3, So3, Vec3};
+use fs_mbd::articulated::{BaseState, forward_kinematics};
+use fs_mbd_material::RobotImportOptions;
+use fs_runtime::RuntimeRefusal;
+use fs_runtime::robotics_flex::{LoadedFlexRoboticsCheckpoint, LoadedFlexRoboticsScene};
+use fs_runtime::robotics_import::{RoboticsImportOptions, ZipReadLimits};
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::*;
+
+use crate::push_json_str;
+
+fn flex_err(code: &'static str, stage: &'static str, detail: impl Into<String>) -> String {
+    RuntimeRefusal::new(code, stage, detail).to_json()
+}
+
+fn push_json_f64(out: &mut String, v: f64) {
+    if v.is_finite() {
+        let _ = write!(out, "{v}");
+    } else {
+        out.push_str("null");
+    }
+}
+
+fn parse_se3_pose(
+    px: f64,
+    py: f64,
+    pz: f64,
+    qw: f64,
+    qx: f64,
+    qy: f64,
+    qz: f64,
+) -> Result<Se3, String> {
+    if ![px, py, pz, qw, qx, qy, qz].iter().all(|v| v.is_finite()) {
+        return Err(flex_err(
+            "invalid-pose",
+            "mocap",
+            "pose translation and quaternion components must be finite",
+        ));
+    }
+    let peak = qw.abs().max(qx.abs()).max(qy.abs()).max(qz.abs());
+    if peak <= 1.0e-15 {
+        return Err(flex_err(
+            "invalid-pose",
+            "mocap",
+            "pose quaternion must have nonzero norm",
+        ));
+    }
+    let sw = qw / peak;
+    let sx = qx / peak;
+    let sy = qy / peak;
+    let sz = qz / peak;
+    let inv = 1.0 / (sw * sw + sx * sx + sy * sy + sz * sz).sqrt();
+    let rot = So3::try_from_quat(Quat {
+        w: sw * inv,
+        x: sx * inv,
+        y: sy * inv,
+        z: sz * inv,
+    })
+    .map_err(|e| flex_err("invalid-pose", "mocap", e.to_string()))?;
+    Se3::from_parts(rot, Vec3::new(px, py, pz))
+        .map_err(|e| flex_err("invalid-pose", "mocap", e.to_string()))
+}
+
+/// Reusable in-memory save of one [`WasmFlexRoboticsScene`], including rigid
+/// world state, actuators, all deformable solids/shells, and persistent AL
+/// contact multipliers.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct WasmFlexRoboticsCheckpoint {
+    inner: LoadedFlexRoboticsCheckpoint,
+    steps: u64,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl WasmFlexRoboticsCheckpoint {
+    /// Captured simulation clock `[s]`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = timeS))]
+    #[must_use]
+    pub fn time_s(&self) -> f64 {
+        self.inner.time_s()
+    }
+
+    /// Captured accepted coupled step count.
+    #[must_use]
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+}
+
+/// Browser / Node wrapper around [`LoadedFlexRoboticsScene`] exposing coupled
+/// rigid + deformable `<flexcomp>` stepping, flat vertex/triangle buffers for
+/// Three.js / WebGL rendering, kinematic mocap driving, and 0-ULP checkpoints.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct WasmFlexRoboticsScene {
+    inner: LoadedFlexRoboticsScene,
+    sensor_buf: Vec<f64>,
+    steps: u64,
+    last_active_flex_contacts: usize,
+    last_active_self_contacts: usize,
+    last_active_flex_flex_contacts: usize,
+    last_total_reaction_norm_n: f64,
+}
+
+impl WasmFlexRoboticsScene {
+    fn from_loaded(inner: LoadedFlexRoboticsScene) -> Self {
+        let sensor_dim = inner.scene.sensor_bank.total_dim;
+        Self {
+            inner,
+            sensor_buf: vec![0.0_f64; sensor_dim],
+            steps: 0,
+            last_active_flex_contacts: 0,
+            last_active_self_contacts: 0,
+            last_active_flex_flex_contacts: 0,
+            last_total_reaction_norm_n: 0.0,
+        }
+    }
+
+    fn clear_step_stats(&mut self) {
+        self.last_active_flex_contacts = 0;
+        self.last_active_self_contacts = 0;
+        self.last_active_flex_flex_contacts = 0;
+        self.last_total_reaction_norm_n = 0.0;
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl WasmFlexRoboticsScene {
+    /// Parse and compile an MJCF XML string containing articulated bodies and
+    /// 2D shell / 3D solid `<flexcomp>` deformables.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromMjcf))]
+    pub fn from_mjcf(xml: &str) -> Result<Self, String> {
+        let inner = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .map_err(|e| flex_err("mjcf-flex-load-failed", "load", e.to_string()))?;
+        Ok(Self::from_loaded(inner))
+    }
+
+    /// Unpack and compile a self-contained `.mjz` archive containing articulated
+    /// bodies and `<flexcomp>` deformables.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromMjz))]
+    pub fn from_mjz(archive_bytes: &[u8], archive_stem: &str) -> Result<Self, String> {
+        let stem = if archive_stem.is_empty() {
+            None
+        } else {
+            Some(archive_stem)
+        };
+        let inner = LoadedFlexRoboticsScene::from_mjz_bytes(
+            archive_bytes,
+            stem,
+            ZipReadLimits::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .map_err(|e| flex_err("mjz-flex-load-failed", "load", e.to_string()))?;
+        Ok(Self::from_loaded(inner))
+    }
+
+    /// Generalized position dimension (`nq`).
+    #[must_use]
+    pub fn nq(&self) -> usize {
+        self.inner.scene.world.qpos().len()
+    }
+
+    /// Generalized velocity / DOF dimension (`nv`).
+    #[must_use]
+    pub fn nv(&self) -> usize {
+        self.inner.scene.world.qvel().len()
+    }
+
+    /// Actuator control vector dimension (`nu`).
+    #[must_use]
+    pub fn nu(&self) -> usize {
+        self.inner.scene.actuators.len()
+    }
+
+    /// Surviving articulated link count.
+    #[must_use]
+    pub fn nlinks(&self) -> usize {
+        self.inner.scene.world.model().link_count()
+    }
+
+    /// Kinematic `<body mocap="true">` count.
+    #[must_use]
+    pub fn nmocap(&self) -> usize {
+        self.inner.scene.mocap_count()
+    }
+
+    /// Compiled `<flexcomp>` deformable body count.
+    #[must_use]
+    pub fn nflex(&self) -> usize {
+        self.inner.flex_count()
+    }
+
+    /// Total flattened scalar sensor output dimension.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = sensorDim))]
+    #[must_use]
+    pub fn sensor_dim(&self) -> usize {
+        self.sensor_buf.len()
+    }
+
+    /// Default substep duration `[s]` from MJCF `<option timestep=.../>`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = defaultDtS))]
+    #[must_use]
+    pub fn default_dt_s(&self) -> f64 {
+        self.inner.scene.default_dt_s
+    }
+
+    /// Current simulation clock `[s]`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = timeS))]
+    #[must_use]
+    pub fn time_s(&self) -> f64 {
+        self.inner.scene.world.time_s()
+    }
+
+    /// Total accepted coupled steps executed on this scene.
+    #[must_use]
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// Whether two-way rigid reaction wrenches from flex contacts are enabled.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = twoWayRigidCoupling))]
+    #[must_use]
+    pub fn two_way_rigid_coupling(&self) -> bool {
+        self.inner.two_way_rigid_coupling
+    }
+
+    /// Toggle two-way rigid reaction wrenches from deformable contacts.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setTwoWayRigidCoupling))]
+    pub fn set_two_way_rigid_coupling(&mut self, enabled: bool) {
+        self.inner.two_way_rigid_coupling = enabled;
+    }
+
+    /// Whether L8 dynamic-BVH 2D shell self-collision resolution is enabled.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = enableSelfCollision))]
+    #[must_use]
+    pub fn enable_self_collision(&self) -> bool {
+        self.inner.enable_self_collision
+    }
+
+    /// Toggle L8 dynamic-BVH 2D shell self-collision resolution.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setEnableSelfCollision))]
+    pub fn set_enable_self_collision(&mut self, enabled: bool) {
+        self.inner.enable_self_collision = enabled;
+    }
+
+    /// Whether multi-flex deformable-to-deformable surface contact is enabled.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = enableFlexToFlexContact))]
+    #[must_use]
+    pub fn enable_flex_to_flex_contact(&self) -> bool {
+        self.inner.enable_flex_to_flex_contact
+    }
+
+    /// Toggle multi-flex deformable-to-deformable surface contact.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setEnableFlexToFlexContact))]
+    pub fn set_enable_flex_to_flex_contact(&mut self, enabled: bool) {
+        self.inner.enable_flex_to_flex_contact = enabled;
+    }
+
+    /// Canonical JSON array describing every compiled `<flexcomp>` body
+    /// (`name`, `is_shell`, `node_count`, `triangle_count`, `mass_kg`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexSummaryJson))]
+    #[must_use]
+    pub fn flex_summary_json(&self) -> String {
+        let mut out = String::with_capacity(128 * self.nflex().max(1));
+        out.push('[');
+        for (i, name) in self.inner.flex_names().iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let is_shell = self.inner.flex_is_shell(i).unwrap_or(false);
+            let node_count = self.inner.flex_positions(i).map_or(0, <[[f64; 3]]>::len);
+            let tri_count = self.inner.flex_surface_triangles(i).map_or(0, |t| t.len());
+            let mass_kg = self.inner.flex_total_mass_kg(i).unwrap_or(0.0);
+            out.push_str("{\"name\":");
+            push_json_str(&mut out, name);
+            let _ = write!(
+                out,
+                ",\"is_shell\":{is_shell},\"node_count\":{node_count},\"triangle_count\":{tri_count},\"mass_kg\":"
+            );
+            push_json_f64(&mut out, mass_kg);
+            out.push('}');
+        }
+        out.push(']');
+        out
+    }
+
+    /// Look up the declaration index of a compiled `<flexcomp>` by name.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexIndex))]
+    #[must_use]
+    pub fn flex_index(&self, name: &str) -> Option<usize> {
+        self.inner.flex_index_by_name(name)
+    }
+
+    /// Whether `flex_idx` is a 2D shell (`true`) or 3D tetrahedral solid (`false`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexIsShell))]
+    pub fn flex_is_shell(&self, flex_idx: usize) -> Result<bool, String> {
+        self.inner.flex_is_shell(flex_idx).ok_or_else(|| {
+            flex_err(
+                "flex-out-of-range",
+                "query",
+                format!("flex index {flex_idx} out of range (nflex={})", self.nflex()),
+            )
+        })
+    }
+
+    /// Number of deformable nodes in `flex_idx`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexNodeCount))]
+    pub fn flex_node_count(&self, flex_idx: usize) -> Result<usize, String> {
+        self.inner
+            .flex_positions(flex_idx)
+            .map(<[[f64; 3]]>::len)
+            .ok_or_else(|| {
+                flex_err(
+                    "flex-out-of-range",
+                    "query",
+                    format!("flex index {flex_idx} out of range (nflex={})", self.nflex()),
+                )
+            })
+    }
+
+    /// Live world-frame node positions of `flex_idx` packed as a flat
+    /// `[x0, y0, z0, x1, y1, z1, ...]` (`3 * n_nodes`) buffer for WebGL / Three.js.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexPositionsFlat))]
+    pub fn flex_positions_flat(&self, flex_idx: usize) -> Result<Vec<f64>, String> {
+        let pts = self.inner.flex_positions(flex_idx).ok_or_else(|| {
+            flex_err(
+                "flex-out-of-range",
+                "query",
+                format!("flex index {flex_idx} out of range (nflex={})", self.nflex()),
+            )
+        })?;
+        let mut out = Vec::with_capacity(pts.len() * 3);
+        for p in pts {
+            out.extend_from_slice(p);
+        }
+        Ok(out)
+    }
+
+    /// Live world-frame node velocities of `flex_idx` packed as a flat
+    /// `[vx0, vy0, vz0, ...]` (`3 * n_nodes`) buffer.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexVelocitiesFlat))]
+    pub fn flex_velocities_flat(&self, flex_idx: usize) -> Result<Vec<f64>, String> {
+        let vels = self.inner.flex_velocities(flex_idx).ok_or_else(|| {
+            flex_err(
+                "flex-out-of-range",
+                "query",
+                format!("flex index {flex_idx} out of range (nflex={})", self.nflex()),
+            )
+        })?;
+        let mut out = Vec::with_capacity(vels.len() * 3);
+        for v in vels {
+            out.extend_from_slice(v);
+        }
+        Ok(out)
+    }
+
+    /// Outward-oriented exterior surface triangle indices of `flex_idx` packed as
+    /// a flat `[i0, i1, i2, ...]` (`3 * n_tris`) `Uint32Array` for WebGL / Three.js
+    /// indexed meshes (boundary faces for 3D solids; mesh triangles for 2D shells).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexSurfaceTrianglesFlat))]
+    pub fn flex_surface_triangles_flat(&self, flex_idx: usize) -> Result<Vec<u32>, String> {
+        let tris = self.inner.flex_surface_triangles(flex_idx).ok_or_else(|| {
+            flex_err(
+                "flex-out-of-range",
+                "query",
+                format!("flex index {flex_idx} out of range (nflex={})", self.nflex()),
+            )
+        })?;
+        let mut out = Vec::with_capacity(tris.len() * 3);
+        for &[a, b, c] in tris {
+            let a_u32 = u32::try_from(a).map_err(|_| {
+                flex_err("index-overflow", "query", "triangle vertex index exceeds u32::MAX")
+            })?;
+            let b_u32 = u32::try_from(b).map_err(|_| {
+                flex_err("index-overflow", "query", "triangle vertex index exceeds u32::MAX")
+            })?;
+            let c_u32 = u32::try_from(c).map_err(|_| {
+                flex_err("index-overflow", "query", "triangle vertex index exceeds u32::MAX")
+            })?;
+            out.push(a_u32);
+            out.push(b_u32);
+            out.push(c_u32);
+        }
+        Ok(out)
+    }
+
+    /// Mass-weighted world-frame center of mass `[x, y, z]` `[m]` of `flex_idx`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexCenterOfMass))]
+    pub fn flex_center_of_mass(&self, flex_idx: usize) -> Result<Vec<f64>, String> {
+        let com = self.inner.flex_center_of_mass(flex_idx).ok_or_else(|| {
+            flex_err(
+                "flex-out-of-range",
+                "query",
+                format!("flex index {flex_idx} out of range (nflex={})", self.nflex()),
+            )
+        })?;
+        Ok(com.to_vec())
+    }
+
+    /// Generalized two-way deformable reaction torque/force vector `qfrc` (`len == nv`)
+    /// applied onto the rigid articulated links during the most recent step.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = lastFlexReactionQfrc))]
+    #[must_use]
+    pub fn last_flex_reaction_qfrc(&self) -> Vec<f64> {
+        self.inner.last_flex_reaction_qfrc().to_vec()
+    }
+
+    /// Canonical JSON summary of contact counts and reaction norm from the most recent step.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = lastStepSummaryJson))]
+    #[must_use]
+    pub fn last_step_summary_json(&self) -> String {
+        let mut out = String::with_capacity(192);
+        let _ = write!(
+            out,
+            "{{\"steps\":{},\"active_flex_contacts\":{},\"active_self_contacts\":{},\"active_flex_flex_contacts\":{},\"time_s\":",
+            self.steps,
+            self.last_active_flex_contacts,
+            self.last_active_self_contacts,
+            self.last_active_flex_flex_contacts
+        );
+        push_json_f64(&mut out, self.time_s());
+        out.push_str(",\"total_reaction_norm_n\":");
+        push_json_f64(&mut out, self.last_total_reaction_norm_n);
+        out.push('}');
+        out
+    }
+
+    /// Advance all `<flexcomp>` deformables, actuators, and rigid bodies by `dt_s` under `ctrl`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = stepCtrl))]
+    pub fn step_ctrl(&mut self, dt_s: f64, ctrl: &[f64]) -> Result<u64, String> {
+        let rep = self
+            .inner
+            .step_ctrl(dt_s, ctrl)
+            .map_err(|e| flex_err("flex-step-failed", "step", e.to_string()))?;
+        self.steps = self.steps.saturating_add(1);
+        self.last_active_flex_contacts = rep.active_flex_contacts;
+        self.last_active_self_contacts = rep.active_self_contacts;
+        self.last_active_flex_flex_contacts = rep.active_flex_flex_contacts;
+        self.last_total_reaction_norm_n = rep.total_reaction_norm_n;
+        Ok(self.steps)
+    }
+
+    /// Advance all `<flexcomp>` deformables, actuators, and rigid bodies by one
+    /// MJCF `<option timestep=.../>` substep under `ctrl`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = stepCtrlDefault))]
+    pub fn step_ctrl_default(&mut self, ctrl: &[f64]) -> Result<u64, String> {
+        let dt_s = self.default_dt_s();
+        self.step_ctrl(dt_s, ctrl)
+    }
+
+    /// Copy of the live articulated generalized position vector `qpos`.
+    #[must_use]
+    pub fn qpos(&self) -> Vec<f64> {
+        self.inner.scene.world.qpos().to_vec()
+    }
+
+    /// Copy of the live articulated generalized velocity vector `qvel`.
+    #[must_use]
+    pub fn qvel(&self) -> Vec<f64> {
+        self.inner.scene.world.qvel().to_vec()
+    }
+
+    /// World-frame poses of every articulated link packed as
+    /// `[px, py, pz, qw, qx, qy, qz, ...]` (`7 * nlinks()`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = linkPosesFlat))]
+    pub fn link_poses_flat(&self) -> Result<Vec<f64>, String> {
+        let model = self.inner.scene.world.model();
+        let fk = forward_kinematics(
+            model,
+            BaseState::stationary(Se3::identity()),
+            self.inner.scene.world.qpos(),
+            self.inner.scene.world.qvel(),
+        )
+        .map_err(|e| flex_err("fk-failed", "query", e.to_string()))?;
+        let mut out = Vec::with_capacity(fk.world_from_link.len() * 7);
+        for pose in &fk.world_from_link {
+            let t = pose.translation();
+            let q = *pose.rotation().as_quat();
+            out.extend_from_slice(&[t.x, t.y, t.z, q.w, q.x, q.y, q.z]);
+        }
+        Ok(out)
+    }
+
+    /// Evaluate all declared MJCF sensors and return their packed scalar vector.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = evaluateSensors))]
+    pub fn evaluate_sensors(&mut self) -> Result<Vec<f64>, String> {
+        if self.sensor_buf.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.inner
+            .scene
+            .evaluate_sensors(&mut self.sensor_buf)
+            .map_err(|e| flex_err("sensor-eval-failed", "sensors", e.to_string()))?;
+        Ok(self.sensor_buf.clone())
+    }
+
+    /// Update the live world pose of named `<body mocap="true">`.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setMocapPose))]
+    pub fn set_mocap_pose(
+        &mut self,
+        name: &str,
+        px: f64,
+        py: f64,
+        pz: f64,
+        qw: f64,
+        qx: f64,
+        qy: f64,
+        qz: f64,
+    ) -> Result<(), String> {
+        let pose = parse_se3_pose(px, py, pz, qw, qx, qy, qz)?;
+        self.inner
+            .scene
+            .set_mocap_pose_by_name(name, pose)
+            .map_err(|e| flex_err("mocap-set-failed", "mocap", e.to_string()))
+    }
+
+    /// Teleport named `<body mocap="true">` and snap its previous pose for episode resets.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = resetMocapPose))]
+    pub fn reset_mocap_pose(
+        &mut self,
+        name: &str,
+        px: f64,
+        py: f64,
+        pz: f64,
+        qw: f64,
+        qx: f64,
+        qy: f64,
+        qz: f64,
+    ) -> Result<(), String> {
+        let pose = parse_se3_pose(px, py, pz, qw, qx, qy, qz)?;
+        self.inner
+            .scene
+            .reset_mocap_pose_by_name(name, pose)
+            .map_err(|e| flex_err("mocap-reset-failed", "mocap", e.to_string()))
+    }
+
+    /// Reset rigid bodies, actuators, mocap bodies, and all deformables to neutral rest state.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = resetToNeutral))]
+    pub fn reset_to_neutral(&mut self) -> Result<(), String> {
+        self.inner
+            .reset_to_neutral()
+            .map_err(|e| flex_err("reset-failed", "reset", e.to_string()))?;
+        self.steps = 0;
+        self.clear_step_stats();
+        Ok(())
+    }
+
+    /// Reset rigid bodies, actuators, mocap bodies, and deformables to named `<keyframe>`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = resetToKeyframe))]
+    pub fn reset_to_keyframe(&mut self, name: &str) -> Result<(), String> {
+        self.inner
+            .reset_to_keyframe(name)
+            .map_err(|e| flex_err("keyframe-reset-failed", "reset", e.to_string()))?;
+        self.steps = 0;
+        self.clear_step_stats();
+        Ok(())
+    }
+
+    /// Capture a complete deterministic checkpoint covering rigid + deformable state.
+    #[must_use]
+    pub fn checkpoint(&self) -> WasmFlexRoboticsCheckpoint {
+        WasmFlexRoboticsCheckpoint {
+            inner: self.inner.checkpoint_full(),
+            steps: self.steps,
+        }
+    }
+
+    /// Restore a checkpoint captured by [`Self::checkpoint`] with 0-ULP replay parity.
+    pub fn restore(&mut self, cp: &WasmFlexRoboticsCheckpoint) -> Result<(), String> {
+        self.inner
+            .restore_full(&cp.inner)
+            .map_err(|e| flex_err("restore-failed", "restore", e.to_string()))?;
+        self.steps = cp.steps;
+        self.clear_step_stats();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wasm_flex_scene_two_way_sponge_cloth_buffers_and_checkpoint_parity() {
+        let xml = r#"
+<mujoco model="wasm_flex_demo">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.8 0.005 0.0001"/>
+    <body name="scale_tray" pos="0 0 0.18" gravcomp="1.0">
+      <joint name="j_scale" type="slide" axis="0 0 1" stiffness="400.0" damping="50.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+      <geom name="tray_box" type="box" size="0.25 0.25 0.02" friction="0.9 0.005 0.0001"/>
+    </body>
+    <body name="bar" mocap="true" pos="0 1.0 0.50">
+      <flexcomp name="curtain" type="grid" dim="2" count="3 3 1"
+                spacing="0.06 0.06 0.01" pos="0 0 -0.06" euler="0 90 0"
+                mass="0.3" radius="0.003" dof="full">
+        <elasticity young="50000" poisson="0.25" damping="0.03" elastic2d="both" thickness="0.004"/>
+        <contact friction="0.5" passive="true" selfcollide="auto"/>
+        <pin id="0 1 2"/>
+      </flexcomp>
+    </body>
+    <flexcomp name="sponge" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.05 0.05 0.05" pos="0 0 0.260" mass="1.6" radius="0.004"
+              dof="trilinear">
+      <elasticity young="250000" poisson="0.30" damping="0.04"/>
+      <contact friction="0.8" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut scene = WasmFlexRoboticsScene::from_mjcf(xml).expect("load wasm flex scene");
+        assert_eq!(scene.nflex(), 2);
+        assert_eq!(scene.nq(), 1);
+        assert_eq!(scene.nv(), 1);
+        assert_eq!(scene.nu(), 0);
+        assert_eq!(scene.nmocap(), 1);
+        assert!(scene.two_way_rigid_coupling());
+        assert!(scene.enable_self_collision());
+        assert!(scene.enable_flex_to_flex_contact());
+
+        let sponge_idx = scene.flex_index("sponge").expect("sponge index");
+        let curtain_idx = scene.flex_index("curtain").expect("curtain index");
+        assert!(!scene.flex_is_shell(sponge_idx).unwrap());
+        assert!(scene.flex_is_shell(curtain_idx).unwrap());
+
+        let summary = scene.flex_summary_json();
+        assert!(summary.contains("\"name\":\"sponge\""));
+        assert!(summary.contains("\"name\":\"curtain\""));
+
+        // Flat WebGL vertex & index buffers have exact expected sizes!
+        let n_sponge = scene.flex_node_count(sponge_idx).unwrap();
+        assert_eq!(scene.flex_positions_flat(sponge_idx).unwrap().len(), 3 * n_sponge);
+        assert_eq!(scene.flex_velocities_flat(sponge_idx).unwrap().len(), 3 * n_sponge);
+        // 2x2x2 cube tet mesh has 12 exterior boundary triangles -> 36 u32 indices.
+        assert_eq!(scene.flex_surface_triangles_flat(sponge_idx).unwrap().len(), 36);
+        assert_eq!(scene.flex_surface_triangles_flat(curtain_idx).unwrap().len(), 24);
+        assert_eq!(scene.link_poses_flat().unwrap().len(), 7 * scene.nlinks());
+
+        // Out-of-range and invalid pose refusals return JSON RuntimeRefusal strings without mutation.
+        assert!(scene.flex_positions_flat(99).unwrap_err().contains("flex-out-of-range"));
+        assert!(
+            scene
+                .set_mocap_pose("bar", f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+                .unwrap_err()
+                .contains("invalid-pose")
+        );
+
+        let mut cp_mid = None;
+        for step_i in 1..=160 {
+            if step_i == 80 {
+                cp_mid = Some(scene.checkpoint());
+            }
+            let t = (step_i as f64) * scene.default_dt_s();
+            scene
+                .set_mocap_pose("bar", 0.3 * t, 1.0, 0.50, 1.0, 0.0, 0.0, 0.0)
+                .expect("move mocap bar");
+            scene.step_ctrl_default(&[]).expect("step wasm flex");
+        }
+        assert_eq!(scene.steps(), 160);
+        assert!(scene.last_step_summary_json().contains("\"steps\":160"));
+        // Dynamic scale_tray deflected downward under sponge weight!
+        assert!(scene.qpos()[0] < -0.015, "expected tray deflection, got {}", scene.qpos()[0]);
+        assert!(scene.last_flex_reaction_qfrc().len() == 1);
+        // Sponge stays on top of tray (no pass-through).
+        assert!(scene.flex_center_of_mass(sponge_idx).unwrap()[2] > 0.20);
+        // Curtain carried forward by mocap bar.
+        assert!(scene.flex_center_of_mass(curtain_idx).unwrap()[0] > 0.02);
+
+        // 0-ULP checkpoint/restore replay parity!
+        let cp = cp_mid.unwrap();
+        assert_eq!(cp.steps(), 79);
+        let q_final = scene.qpos();
+        let sponge_final = scene.flex_positions_flat(sponge_idx).unwrap();
+        let curtain_final = scene.flex_positions_flat(curtain_idx).unwrap();
+
+        scene.restore(&cp).expect("restore checkpoint");
+        assert_eq!(scene.steps(), 79);
+        for step_i in 80..=160 {
+            let t = (step_i as f64) * scene.default_dt_s();
+            scene
+                .set_mocap_pose("bar", 0.3 * t, 1.0, 0.50, 1.0, 0.0, 0.0, 0.0)
+                .expect("replay move mocap bar");
+            scene.step_ctrl_default(&[]).expect("replay step");
+        }
+        assert_eq!(
+            scene.qpos().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            q_final.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            scene
+                .flex_positions_flat(sponge_idx)
+                .unwrap()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            sponge_final.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            scene
+                .flex_positions_flat(curtain_idx)
+                .unwrap()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            curtain_final.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+
+        // Clean neutral reset!
+        scene.reset_to_neutral().expect("reset neutral");
+        assert_eq!(scene.steps(), 0);
+        assert_eq!(scene.qpos()[0].to_bits(), 0.0_f64.to_bits());
+    }
+}
