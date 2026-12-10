@@ -1350,6 +1350,94 @@ impl TransitionLinearization {
     }
 }
 
+/// Configuration for contact-consistent discrete inverse-dynamics finite-difference
+/// Jacobians ([`RoboticsWorld::inverse_fd`], `LoadedRoboticsScene::inverse_fd`,
+/// matching MuJoCo `mjd_inverseFD`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InverseFdConfig {
+    /// Finite-difference perturbation step size (default `1e-6`, strictly `> 0`).
+    pub eps: f64,
+    /// Use 2-point centered differences (`true` by default) or 1-sided forward differences.
+    pub centered: bool,
+    /// Also assemble sensor output Jacobians `(ds_dq, ds_dv, ds_da)` (`false` by default).
+    pub include_sensors: bool,
+}
+
+impl Default for InverseFdConfig {
+    fn default() -> Self {
+        Self {
+            eps: 1.0e-6,
+            centered: true,
+            include_sensors: false,
+        }
+    }
+}
+
+/// Finite-difference Jacobians of contact-consistent discrete inverse dynamics
+/// `qfrc_inverse(q, v, a)` (and optional sensors `s(q, v, a)`) on the articulated
+/// Lie tangent manifold `R^n × SO(3)^k × SE(3)^m` (matching MuJoCo `mjd_inverseFD`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InverseDynamicsJacobians {
+    /// Generalized velocity / position-tangent dimension `nv`.
+    pub nv: usize,
+    /// Sensor output dimension `ns` (`0` when `include_sensors == false`).
+    pub ns: usize,
+    /// Row-major `nv × nv` Jacobian `DfDq = ∂qfrc_inverse / ∂qpos`.
+    pub df_dq: Vec<f64>,
+    /// Row-major `nv × nv` Jacobian `DfDv = ∂qfrc_inverse / ∂qvel`.
+    pub df_dv: Vec<f64>,
+    /// Row-major `nv × nv` Jacobian `DfDa = ∂qfrc_inverse / ∂qacc`.
+    pub df_da: Vec<f64>,
+    /// Optional row-major `ns × nv` sensor Jacobian `DsDq = ∂s / ∂qpos`.
+    pub ds_dq: Option<Vec<f64>>,
+    /// Optional row-major `ns × nv` sensor Jacobian `DsDv = ∂s / ∂qvel`.
+    pub ds_dv: Option<Vec<f64>>,
+    /// Optional row-major `ns × nv` sensor Jacobian `DsDa = ∂s / ∂qacc`.
+    pub ds_da: Option<Vec<f64>>,
+    /// Whether centered differences were used.
+    pub centered: bool,
+    /// Finite-difference step size `eps` used.
+    pub eps: f64,
+}
+
+impl InverseDynamicsJacobians {
+    /// Read entry `DfDq[row, col]`.
+    #[must_use]
+    pub fn df_dq_at(&self, row: usize, col: usize) -> f64 {
+        self.df_dq[row * self.nv + col]
+    }
+
+    /// Read entry `DfDv[row, col]`.
+    #[must_use]
+    pub fn df_dv_at(&self, row: usize, col: usize) -> f64 {
+        self.df_dv[row * self.nv + col]
+    }
+
+    /// Read entry `DfDa[row, col]`.
+    #[must_use]
+    pub fn df_da_at(&self, row: usize, col: usize) -> f64 {
+        self.df_da[row * self.nv + col]
+    }
+
+    /// Read entry `DsDq[row, col]` when sensor Jacobians were computed.
+    #[must_use]
+    pub fn ds_dq_at(&self, row: usize, col: usize) -> Option<f64> {
+        self.ds_dq.as_ref().map(|m| m[row * self.nv + col])
+    }
+
+    /// Read entry `DsDv[row, col]` when sensor Jacobians were computed.
+    #[must_use]
+    pub fn ds_dv_at(&self, row: usize, col: usize) -> Option<f64> {
+        self.ds_dv.as_ref().map(|m| m[row * self.nv + col])
+    }
+
+    /// Read entry `DsDa[row, col]` when sensor Jacobians were computed.
+    #[must_use]
+    pub fn ds_da_at(&self, row: usize, col: usize) -> Option<f64> {
+        self.ds_da.as_ref().map(|m| m[row * self.nv + col])
+    }
+}
+
 /// Complete Level-1 GPU (`f32`) ↔ CPU (`f64`) referee parity snapshot extracted
 /// non-mutatingly from a live [`RoboticsWorld`] (MuJoCo M1).
 #[derive(Clone, Debug, PartialEq)]
@@ -5262,6 +5350,16 @@ impl RoboticsWorld {
         self.prepared_contacts_stale = false;
     }
 
+    pub(crate) fn set_qpos_qvel_qacc_in_place_for_fd(
+        &mut self,
+        qpos: &[f64],
+        qvel: &[f64],
+        qacc: &[f64],
+    ) {
+        self.set_qpos_qvel_in_place_for_fd(qpos, qvel);
+        self.qacc_last.copy_from_slice(qacc);
+    }
+
     fn build_local_prepared(
         &mut self,
         dt_s: f64,
@@ -6072,6 +6170,213 @@ impl RoboticsWorld {
         })();
 
         // Always restore committed world state (0-ULP clean even if a probe failed).
+        let _ = self.restore(&cp);
+        res
+    }
+
+    /// Compute finite-difference Jacobians `(DfDq, DfDv, DfDa)` of contact-consistent
+    /// discrete inverse dynamics `qfrc_inverse(q, v, a)` on the Lie tangent manifold
+    /// `R^n × SO(3)^k × SE(3)^m` around current `(qpos, qvel)` and `qacc_discrete`
+    /// without mutating committed world state (matching MuJoCo `mjd_inverseFD`).
+    pub fn inverse_fd(
+        &mut self,
+        dt_s: f64,
+        command: &WorldCommand,
+        qacc_discrete: &[f64],
+        config: InverseFdConfig,
+    ) -> Result<InverseDynamicsJacobians, RoboticsWorldError> {
+        self.inverse_fd_with_sensors(dt_s, command, qacc_discrete, config, None)
+    }
+
+    /// Compute finite-difference Jacobians `(DfDq, DfDv, DfDa)` and optional sensor
+    /// Jacobians `(DsDq, DsDv, DsDa)` over `sensor_ctx` (`Some((scene, bindings))` when
+    /// `config.include_sensors == true`) without mutating committed world state.
+    #[allow(clippy::too_many_lines)]
+    pub fn inverse_fd_with_sensors(
+        &mut self,
+        dt_s: f64,
+        command: &WorldCommand,
+        qacc_discrete: &[f64],
+        config: InverseFdConfig,
+        sensor_ctx: Option<(&SensorScene, &[SensorBinding])>,
+    ) -> Result<InverseDynamicsJacobians, RoboticsWorldError> {
+        if !self.config.integrator.supports_discrete_inverse() {
+            return Err(RoboticsWorldError::DiscreteMetric(
+                DiscreteMetricError::UnsupportedIntegrator {
+                    integrator: self.config.integrator,
+                },
+            ));
+        }
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsWorldError::Invalid("dt_s must be finite and > 0"));
+        }
+        if !(config.eps.is_finite() && config.eps > 0.0) {
+            return Err(RoboticsWorldError::Invalid(
+                "InverseFdConfig::eps must be finite and > 0",
+            ));
+        }
+        let nv = self.model.dof_count();
+        if qacc_discrete.len() != nv {
+            return Err(RoboticsWorldError::Invalid(
+                "qacc_discrete length must equal dof_count()",
+            ));
+        }
+        if qacc_discrete.iter().any(|v| !v.is_finite()) {
+            return Err(RoboticsWorldError::Invalid("qacc_discrete must be finite"));
+        }
+        if command.qfrc_applied.len() != nv
+            || command.act_stiffness.len() != nv
+            || command.act_displacement.len() != nv
+            || command.act_damping.len() != nv
+            || command.qfrc_act_other.len() != nv
+        {
+            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
+        }
+        let active_sensors = if config.include_sensors {
+            sensor_ctx
+        } else {
+            None
+        };
+        let ns = match active_sensors {
+            Some((_, bindings)) => bindings
+                .iter()
+                .map(|b| b.offset + b.kind.dim())
+                .max()
+                .unwrap_or(0),
+            None => 0,
+        };
+
+        let cp = self.checkpoint();
+        let model = Arc::clone(&self.model);
+        let q0 = self.qpos.clone();
+        let v0 = self.qvel.clone();
+        let a0 = qacc_discrete.to_vec();
+        let eps = config.eps;
+
+        let res = (|| -> Result<InverseDynamicsJacobians, RoboticsWorldError> {
+            let mut eval_probe = |q_in: &[f64],
+                                  v_in: &[f64],
+                                  a_in: &[f64]|
+             -> Result<(Vec<f64>, Vec<f64>), RoboticsWorldError> {
+                self.set_qpos_qvel_qacc_in_place_for_fd(q_in, v_in, a_in);
+                let inv = self.inverse_discrete(dt_s, command, a_in)?;
+                let mut s_out = vec![0.0_f64; ns];
+                if let Some((scene, bindings)) = active_sensors
+                    && ns > 0
+                {
+                    let _ = self.evaluate_sensors(scene, bindings, SensorStage::Pos, &mut s_out)?;
+                    let _ = self.evaluate_sensors(scene, bindings, SensorStage::Vel, &mut s_out)?;
+                    let _ = self.evaluate_sensors(scene, bindings, SensorStage::Acc, &mut s_out)?;
+                }
+                Ok((inv.qfrc_inverse, s_out))
+            };
+
+            let (f_nom, s_nom) = if config.centered {
+                (Vec::new(), Vec::new())
+            } else {
+                eval_probe(&q0, &v0, &a0)?
+            };
+
+            let mut df_dq = vec![0.0_f64; nv * nv];
+            let mut df_dv = vec![0.0_f64; nv * nv];
+            let mut df_da = vec![0.0_f64; nv * nv];
+            let mut ds_dq = active_sensors.map(|_| vec![0.0_f64; ns * nv]);
+            let mut ds_dv = active_sensors.map(|_| vec![0.0_f64; ns * nv]);
+            let mut ds_da = active_sensors.map(|_| vec![0.0_f64; ns * nv]);
+
+            let mut dir = vec![0.0_f64; nv];
+            let mut q_pert = vec![0.0_f64; q0.len()];
+            let mut v_pert = v0.clone();
+            let mut a_pert = a0.clone();
+
+            // Position tangent columns 0..nv.
+            for col in 0..nv {
+                dir.fill(0.0);
+                dir[col] = 1.0;
+                integrate_pos_into(&model, &q0, &dir, eps, &mut q_pert)
+                    .map_err(RoboticsWorldError::Articulated)?;
+                let (fp, sp) = eval_probe(&q_pert, &v0, &a0)?;
+                let (fm, sm, denom) = if config.centered {
+                    integrate_pos_into(&model, &q0, &dir, -eps, &mut q_pert)
+                        .map_err(RoboticsWorldError::Articulated)?;
+                    let (fm, sm) = eval_probe(&q_pert, &v0, &a0)?;
+                    (fm, sm, 2.0 * eps)
+                } else {
+                    (f_nom.clone(), s_nom.clone(), eps)
+                };
+                let inv_d = 1.0 / denom;
+                for row in 0..nv {
+                    df_dq[row * nv + col] = (fp[row] - fm[row]) * inv_d;
+                }
+                if let Some(ref mut smat) = ds_dq {
+                    for row in 0..ns {
+                        smat[row * nv + col] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            // Velocity columns 0..nv.
+            for col in 0..nv {
+                v_pert.copy_from_slice(&v0);
+                v_pert[col] += eps;
+                let (fp, sp) = eval_probe(&q0, &v_pert, &a0)?;
+                let (fm, sm, denom) = if config.centered {
+                    v_pert.copy_from_slice(&v0);
+                    v_pert[col] -= eps;
+                    let (fm, sm) = eval_probe(&q0, &v_pert, &a0)?;
+                    (fm, sm, 2.0 * eps)
+                } else {
+                    (f_nom.clone(), s_nom.clone(), eps)
+                };
+                let inv_d = 1.0 / denom;
+                for row in 0..nv {
+                    df_dv[row * nv + col] = (fp[row] - fm[row]) * inv_d;
+                }
+                if let Some(ref mut smat) = ds_dv {
+                    for row in 0..ns {
+                        smat[row * nv + col] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            // Acceleration columns 0..nv.
+            for col in 0..nv {
+                a_pert.copy_from_slice(&a0);
+                a_pert[col] += eps;
+                let (fp, sp) = eval_probe(&q0, &v0, &a_pert)?;
+                let (fm, sm, denom) = if config.centered {
+                    a_pert.copy_from_slice(&a0);
+                    a_pert[col] -= eps;
+                    let (fm, sm) = eval_probe(&q0, &v0, &a_pert)?;
+                    (fm, sm, 2.0 * eps)
+                } else {
+                    (f_nom.clone(), s_nom.clone(), eps)
+                };
+                let inv_d = 1.0 / denom;
+                for row in 0..nv {
+                    df_da[row * nv + col] = (fp[row] - fm[row]) * inv_d;
+                }
+                if let Some(ref mut smat) = ds_da {
+                    for row in 0..ns {
+                        smat[row * nv + col] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            Ok(InverseDynamicsJacobians {
+                nv,
+                ns,
+                df_dq,
+                df_dv,
+                df_da,
+                ds_dq,
+                ds_dv,
+                ds_da,
+                centered: config.centered,
+                eps,
+            })
+        })();
+
         let _ = self.restore(&cp);
         res
     }
@@ -13932,5 +14237,147 @@ mod tests {
         assert_eq!(out.geom_ids(), &[floor_gid as i32, hull_gid as i32, -1]);
         assert!((out.distance(0).unwrap() - 1.0).abs() <= 1.0e-12);
         assert!((out.distance(1).unwrap() - 1.3).abs() <= 1.0e-11);
+    }
+
+    #[test]
+    fn inverse_fd_matches_effective_mass_smooth_vel_jacobian_gravity_and_contact() {
+        // Two independent slide links coupled by a fixed tendon with armature + spring + damping,
+        // plus a vertical 1-DoF slider with spring + damping in gravity that can press a floor!
+        let dyn0 = JointDynamicsParams::ZERO
+            .with_stiffness(12.0)
+            .expect("k0")
+            .with_damping(2.5)
+            .expect("d0");
+        let dyn1 = JointDynamicsParams::ZERO
+            .with_stiffness(8.0)
+            .expect("k1")
+            .with_damping(1.5)
+            .expect("d1");
+        let l0 = Link::new(
+            "s0",
+            None,
+            Se3::identity(),
+            JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None)
+                .expect("s0")
+                .with_dynamics(dyn0)
+                .expect("dyn0"),
+            iso_inertia(2.0, 0.05),
+        );
+        let l1 = Link::new(
+            "s1",
+            None,
+            Se3::identity(),
+            JointModel::prismatic(Vec3::new(0.0, 0.0, 1.0), None)
+                .expect("s1")
+                .with_dynamics(dyn1)
+                .expect("dyn1"),
+            iso_inertia(3.0, 0.05),
+        );
+        let model = Arc::new(ArticulatedModel::new(vec![l0, l1]).expect("model"));
+
+        // q0 = [0.40, 0.20] -> tendon length L = 1.0*0.40 - 0.5*0.20 = +0.30 > 0 (strictly outside rest_range).
+        let q0 = vec![0.40, 0.20];
+        let v0 = vec![0.6, -0.4];
+        let a0 = vec![1.2, -0.8];
+        let h = 0.01;
+        let mut w = RoboticsWorld::new(
+            Arc::clone(&model),
+            q0.clone(),
+            v0.clone(),
+            RoboticsWorldConfig {
+                integrator: ArticulatedIntegrator::DiscreteMetric,
+                gravity_world: [0.0, 0.0, -9.81],
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("world");
+        let mut ten = TendonSpec::fixed("coupler", vec![(0, 1.0), (1, -0.5)]);
+        ten.armature = 1.6;
+        ten.cross_tree_armature_policy =
+            fs_mbd::articulated::tendon::CrossTreeArmaturePolicy::AllowAndFlag;
+        ten.spring = TendonSpringLaw::TwoSided {
+            rest_range: [0.0, 0.0],
+            stiffness: 20.0,
+            damping: 3.0,
+        };
+        w.add_tendon(ten).expect("add tendon");
+        let cmd = WorldCommand::zero(2);
+
+        // 1. Unconstrained exact analytical verification:
+        //    M_tot = [[2 + 1.6*1, 1.6*(-0.5)], [1.6*(-0.5), 3 + 1.6*0.25]] = [[3.6, -0.8], [-0.8, 3.4]]
+        //    D_tot = [[2.5 + 3*1, 3*(-0.5)], [3*(-0.5), 1.5 + 3*0.25]] = [[5.5, -1.5], [-1.5, 2.25]]
+        //    K_tot = [[12 + 20*1, 20*(-0.5)], [20*(-0.5), 8 + 20*0.25]] = [[32.0, -10.0], [-10.0, 13.0]]
+        //    Under DiscreteMetric:
+        //      DfDa = M_tot + h*D_tot + h^2*K_tot
+        //      DfDv = D_tot + h*K_tot (= -smooth_vel_jacobian + h*K_tot)
+        //      DfDq = K_tot
+        let jac = w
+            .inverse_fd(h, &cmd, &a0, InverseFdConfig::default())
+            .expect("inverse_fd");
+        assert_eq!(w.qpos(), q0.as_slice(), "inverse_fd must not mutate qpos");
+        assert_eq!(w.qvel(), v0.as_slice(), "inverse_fd must not mutate qvel");
+
+        let sv = w
+            .smooth_vel_jacobian(&cmd, &[], SmoothVelJacobianConfig::default())
+            .expect("smooth_vel_jacobian");
+
+        let m_tot = [[3.6, -0.8], [-0.8, 3.4]];
+        let d_tot = [[5.5, -1.5], [-1.5, 2.25]];
+        let k_tot = [[32.0, -10.0], [-10.0, 13.0]];
+        for r in 0..2 {
+            for c in 0..2 {
+                let exp_da = m_tot[r][c] + h * d_tot[r][c] + h * h * k_tot[r][c];
+                let exp_dv = -sv.at(r, c).unwrap() + h * k_tot[r][c];
+                let exp_dq = k_tot[r][c];
+                assert!(
+                    (jac.df_da_at(r, c) - exp_da).abs() < 1.0e-7,
+                    "DfDa[{r},{c}]={} != {exp_da}",
+                    jac.df_da_at(r, c)
+                );
+                assert!(
+                    (jac.df_dv_at(r, c) - exp_dv).abs() < 1.0e-6,
+                    "DfDv[{r},{c}]={} != {exp_dv}",
+                    jac.df_dv_at(r, c)
+                );
+                assert!(
+                    (jac.df_dq_at(r, c) - exp_dq).abs() < 1.0e-6,
+                    "DfDq[{r},{c}]={} != {exp_dq}",
+                    jac.df_dq_at(r, c)
+                );
+            }
+        }
+
+        // 2. Add a floor plane & sphere on link 1 in active contact (z=0.08, r=0.10 -> 2 cm penetration):
+        //    active contact constraint strictly increases DfDa[1, 1] and DfDq[1, 1]!
+        w.add_geom(WorldGeom::new(
+            None,
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Plane),
+            0.5,
+        ))
+        .expect("floor");
+        w.add_geom(WorldGeom::new(
+            Some(1),
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Sphere { radius: 0.10 }),
+            0.5,
+        ))
+        .expect("foot");
+        w.set_qpos_qvel_in_place_for_fd(&[0.25, 0.08], &[0.0, -0.1]);
+        let jac_con = w
+            .inverse_fd(h, &cmd, &[0.0, -2.0], InverseFdConfig::default())
+            .expect("contact inverse_fd");
+        let free_da11 = m_tot[1][1] + h * d_tot[1][1] + h * h * k_tot[1][1];
+        assert!(
+            jac_con.df_da_at(1, 1) > free_da11 + 1.0,
+            "active floor contact must add positive-definite compliance stiffness to DfDa[1,1]: got {} vs free {free_da11}",
+            jac_con.df_da_at(1, 1)
+        );
+        assert!(
+            jac_con.df_dq_at(1, 1) > k_tot[1][1] + 10.0,
+            "active floor contact must add positive normal stiffness to DfDq[1,1]: got {} vs free {}",
+            jac_con.df_dq_at(1, 1),
+            k_tot[1][1]
+        );
     }
 }

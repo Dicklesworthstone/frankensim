@@ -124,8 +124,8 @@ use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
     ConstraintImpedance, DebugOverlayOptions, DebugScene, EllipsoidFluidCoeffs, EllipsoidFluidGeom,
     ExternalContact, FluidMedium, GeomDistanceOutcome, GeomSurfaceVelocity, InteractiveFrameReport,
-    ObjectDistanceOutcome, OuControlNoise, PgsNesterovConfig, PreparedSubstep, RoboticsSolverLane,
-    RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig, RoboticsWorldError,
+    InverseDynamicsJacobians, InverseFdConfig, ObjectDistanceOutcome, OuControlNoise,
+    PgsNesterovConfig, PreparedSubstep, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig, RoboticsWorldError,
     SimControlError, SimHistory, SmoothVelJacobianConfig, SparseVelDerivRow, StepControl,
     TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
     TouchGridSensor, TransitionFdConfig, TransitionLinearization, WorldCommand, WorldFwdInvAudit,
@@ -2609,6 +2609,215 @@ impl LoadedRoboticsScene {
         })();
 
         // Always restore full scene state (world + actuator activations), even on error.
+        let _ = self.restore_full(&cp);
+        res
+    }
+
+    /// Compute finite-difference Jacobians `(DfDq, DfDv, DfDa)` of contact-consistent
+    /// discrete inverse dynamics `qfrc_inverse(q, v, a)` (and optional sensor Jacobians
+    /// `(DsDq, DsDv, DsDa)` when `config.include_sensors == true`) for this loaded
+    /// MJCF/URDF scene under `ctrl` on the articulated Lie tangent manifold
+    /// `R^n × SO(3)^k × SE(3)^m` without mutating committed world state, actuator
+    /// activations, or geom adhesion settings (matching MuJoCo `mjd_inverseFD`).
+    #[allow(clippy::too_many_lines)]
+    pub fn inverse_fd(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+        qacc_discrete: &[f64],
+        config: InverseFdConfig,
+    ) -> Result<InverseDynamicsJacobians, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("inverse_fd dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if !(config.eps.is_finite() && config.eps > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "eps",
+                detail: format!("inverse_fd eps must be finite and > 0, got {}", config.eps),
+            });
+        }
+        let nu = self.actuators.len();
+        if ctrl.len() != nu {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrl",
+                detail: format!("expected length {nu}, got {}", ctrl.len()),
+            });
+        }
+        for (i, &u) in ctrl.iter().enumerate() {
+            if !u.is_finite() {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "ctrl",
+                    detail: format!("non-finite ctrl[{i}] = {u}"),
+                });
+            }
+        }
+        let nv = self.world.model().dof_count();
+        if qacc_discrete.len() != nv {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "qacc_discrete",
+                detail: format!("expected length {nv}, got {}", qacc_discrete.len()),
+            });
+        }
+        for (i, &a) in qacc_discrete.iter().enumerate() {
+            if !a.is_finite() {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "qacc_discrete",
+                    detail: format!("non-finite qacc_discrete[{i}] = {a}"),
+                });
+            }
+        }
+
+        let cp = self.checkpoint_full();
+        let model = Arc::clone(self.world.model());
+        let q0 = self.world.qpos().to_vec();
+        let v0 = self.world.qvel().to_vec();
+        let a0 = qacc_discrete.to_vec();
+        let ns = if config.include_sensors {
+            self.sensor_bank.total_dim
+        } else {
+            0
+        };
+        let eps = config.eps;
+
+        let res = (|| -> Result<InverseDynamicsJacobians, RoboticsImportError> {
+            let mut eval_probe = |q_in: &[f64],
+                                  v_in: &[f64],
+                                  a_in: &[f64]|
+             -> Result<(Vec<f64>, Vec<f64>), RoboticsImportError> {
+                self.world.set_qpos_qvel_qacc_in_place_for_fd(q_in, v_in, a_in);
+                let eval = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
+                let mut saved_adh: Vec<(usize, f64)> = Vec::new();
+                if !eval.link_adhesions.is_empty() {
+                    let mut gid = 0usize;
+                    while let Some(adh) = self.world.geom_adhesion(gid) {
+                        saved_adh.push((gid, adh));
+                        gid += 1;
+                    }
+                    for (&link, &pull_n) in &eval.link_adhesions {
+                        if let Err(err) = self.world.set_link_adhesion(link, pull_n) {
+                            for &(gid, prev) in &saved_adh {
+                                let _ = self.world.set_geom_adhesion(gid, prev);
+                            }
+                            return Err(err.into());
+                        }
+                    }
+                }
+                let inv_res = self.world.inverse_discrete(dt_s, &eval.command, a_in);
+                for &(gid, prev) in &saved_adh {
+                    let _ = self.world.set_geom_adhesion(gid, prev);
+                }
+                let inv = inv_res?;
+                let mut s_out = vec![0.0_f64; ns];
+                if config.include_sensors && ns > 0 {
+                    self.evaluate_sensors(&mut s_out)?;
+                }
+                Ok((inv.qfrc_inverse, s_out))
+            };
+
+            let (f_nom, s_nom) = if config.centered {
+                (Vec::new(), Vec::new())
+            } else {
+                eval_probe(&q0, &v0, &a0)?
+            };
+
+            let mut df_dq = vec![0.0_f64; nv * nv];
+            let mut df_dv = vec![0.0_f64; nv * nv];
+            let mut df_da = vec![0.0_f64; nv * nv];
+            let mut ds_dq = config.include_sensors.then(|| vec![0.0_f64; ns * nv]);
+            let mut ds_dv = config.include_sensors.then(|| vec![0.0_f64; ns * nv]);
+            let mut ds_da = config.include_sensors.then(|| vec![0.0_f64; ns * nv]);
+
+            let mut dir = vec![0.0_f64; nv];
+            let mut q_pert = vec![0.0_f64; q0.len()];
+            let mut v_pert = v0.clone();
+            let mut a_pert = a0.clone();
+
+            for col in 0..nv {
+                dir.fill(0.0);
+                dir[col] = 1.0;
+                integrate_pos_into(&model, &q0, &dir, eps, &mut q_pert)?;
+                let (fp, sp) = eval_probe(&q_pert, &v0, &a0)?;
+                let (fm, sm, denom) = if config.centered {
+                    integrate_pos_into(&model, &q0, &dir, -eps, &mut q_pert)?;
+                    let (fm, sm) = eval_probe(&q_pert, &v0, &a0)?;
+                    (fm, sm, 2.0 * eps)
+                } else {
+                    (f_nom.clone(), s_nom.clone(), eps)
+                };
+                let inv_d = 1.0 / denom;
+                for row in 0..nv {
+                    df_dq[row * nv + col] = (fp[row] - fm[row]) * inv_d;
+                }
+                if let Some(ref mut smat) = ds_dq {
+                    for row in 0..ns {
+                        smat[row * nv + col] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            for col in 0..nv {
+                v_pert.copy_from_slice(&v0);
+                v_pert[col] += eps;
+                let (fp, sp) = eval_probe(&q0, &v_pert, &a0)?;
+                let (fm, sm, denom) = if config.centered {
+                    v_pert.copy_from_slice(&v0);
+                    v_pert[col] -= eps;
+                    let (fm, sm) = eval_probe(&q0, &v_pert, &a0)?;
+                    (fm, sm, 2.0 * eps)
+                } else {
+                    (f_nom.clone(), s_nom.clone(), eps)
+                };
+                let inv_d = 1.0 / denom;
+                for row in 0..nv {
+                    df_dv[row * nv + col] = (fp[row] - fm[row]) * inv_d;
+                }
+                if let Some(ref mut smat) = ds_dv {
+                    for row in 0..ns {
+                        smat[row * nv + col] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            for col in 0..nv {
+                a_pert.copy_from_slice(&a0);
+                a_pert[col] += eps;
+                let (fp, sp) = eval_probe(&q0, &v0, &a_pert)?;
+                let (fm, sm, denom) = if config.centered {
+                    a_pert.copy_from_slice(&a0);
+                    a_pert[col] -= eps;
+                    let (fm, sm) = eval_probe(&q0, &v0, &a_pert)?;
+                    (fm, sm, 2.0 * eps)
+                } else {
+                    (f_nom.clone(), s_nom.clone(), eps)
+                };
+                let inv_d = 1.0 / denom;
+                for row in 0..nv {
+                    df_da[row * nv + col] = (fp[row] - fm[row]) * inv_d;
+                }
+                if let Some(ref mut smat) = ds_da {
+                    for row in 0..ns {
+                        smat[row * nv + col] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            Ok(InverseDynamicsJacobians {
+                nv,
+                ns,
+                df_dq,
+                df_dv,
+                df_da,
+                ds_dq,
+                ds_dv,
+                ds_da,
+                centered: config.centered,
+                eps,
+            })
+        })();
+
         let _ = self.restore_full(&cp);
         res
     }
@@ -6969,5 +7178,91 @@ endsolid unit_cube
             (corner_depth - 2.00).abs() <= 1.0e-6,
             "corner pixel must hit floor at planar optical-axis depth 2.00 m, got {corner_depth}"
         );
+    }
+
+    #[test]
+    fn mjcf_inverse_fd_matches_analytical_stiffness_damping_and_accelerometer_sensor() {
+        // 1-DoF prismatic slider (m = 2.0 kg, joint damping = 1.5) with a <position kp=40 kv=3>
+        // actuator and a site <accelerometer> aligned with the +X slide axis!
+        let xml = r#"<mujoco model="inverse_fd_scene">
+  <compiler angle="radian"/>
+  <option timestep="0.01" gravity="0 0 0" integrator="implicit"/>
+  <worldbody>
+    <body name="cart" pos="0 0 0">
+      <joint name="slide_x" type="slide" axis="1 0 0" damping="1.5"/>
+      <inertial pos="0 0 0" mass="2.0" diaginertia="0.05 0.05 0.05"/>
+      <geom type="sphere" size="0.05" contype="0" conaffinity="0"/>
+      <site name="imu" pos="0 0 0"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="servo" joint="slide_x" kp="40" kv="3"/>
+  </actuator>
+  <sensor>
+    <jointpos name="sp" joint="slide_x"/>
+    <jointvel name="sv" joint="slide_x"/>
+    <accelerometer name="acc" site="imu"/>
+  </sensor>
+  <keyframe>
+    <key name="state" qpos="0.2" qvel="0.5"/>
+  </keyframe>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions {
+                initial_keyframe: Some("state".to_owned()),
+                ..RoboticsImportOptions::default()
+            },
+        )
+        .expect("load inverse_fd scene");
+
+        let h = 0.01;
+        let ctrl = [0.6];
+        let qacc = [1.5];
+        let q_before = scene.world.qpos().to_vec();
+        let v_before = scene.world.qvel().to_vec();
+
+        let jac = scene
+            .inverse_fd(
+                h,
+                &ctrl,
+                &qacc,
+                InverseFdConfig {
+                    include_sensors: true,
+                    ..InverseFdConfig::default()
+                },
+            )
+            .expect("scene inverse_fd");
+        assert_eq!(scene.world.qpos(), q_before.as_slice());
+        assert_eq!(scene.world.qvel(), v_before.as_slice());
+
+        // Exact analytical DiscreteMetric inverse dynamics with implicit position servo (kp=40, kv=3):
+        // M = 2.0, D = 1.5 + 3.0 = 4.5, K = 40.0
+        // DfDa = M + h*D + h^2*K = 2.0 + 0.045 + 0.004 = 2.049
+        // DfDv = D + h*K         = 4.5 + 0.4           = 4.9
+        // DfDq = K               = 40.0
+        assert!(
+            (jac.df_da_at(0, 0) - 2.049).abs() < 1.0e-7,
+            "DfDa={} != 2.049",
+            jac.df_da_at(0, 0)
+        );
+        assert!(
+            (jac.df_dv_at(0, 0) - 4.9).abs() < 1.0e-6,
+            "DfDv={} != 4.9",
+            jac.df_dv_at(0, 0)
+        );
+        assert!(
+            (jac.df_dq_at(0, 0) - 40.0).abs() < 1.0e-5,
+            "DfDq={} != 40.0",
+            jac.df_dq_at(0, 0)
+        );
+        // Sensor Jacobians: sp = q[0], sv = v[0], acc_x = a[0]!
+        assert!((jac.ds_dq_at(0, 0).unwrap() - 1.0).abs() < 1.0e-7);
+        assert!((jac.ds_dv_at(1, 0).unwrap() - 1.0).abs() < 1.0e-7);
+        assert!((jac.ds_da_at(2, 0).unwrap() - 1.0).abs() < 1.0e-7);
+        assert!(jac.ds_da_at(3, 0).unwrap().abs() < 1.0e-7);
+        assert!(jac.ds_da_at(4, 0).unwrap().abs() < 1.0e-7);
     }
 }
