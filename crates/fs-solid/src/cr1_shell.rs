@@ -648,6 +648,18 @@ impl Cr1ShellModel {
         self.triangles.len()
     }
 
+    /// Compiled triangle vertex triples.
+    #[must_use]
+    pub fn triangles(&self) -> &[[usize; 3]] {
+        &self.triangles
+    }
+
+    /// Per-triangle local edge indices `[e0, e1, e2]` opposite local vertices `[0, 1, 2]`.
+    #[must_use]
+    pub fn tri_edges(&self) -> &[[usize; 3]] {
+        &self.tri_edges
+    }
+
     /// Number of unique edges (interior + boundary) in the shell mesh.
     #[must_use]
     pub fn edge_count(&self) -> usize {

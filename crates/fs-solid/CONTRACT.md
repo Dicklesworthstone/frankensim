@@ -16,10 +16,16 @@ builds the guaranteed-PSD elastic tangent matching central FD of both `StVk` and
 `compile_flexcomp_grid_solid` / `CompiledFlexCompSolid` lower 3D `<flexcomp>` regular-grid
 specifications (`Full`, `Trilinear`, `Quadratic`, MuJoCo `GridID` pins, rigid poses, exact
 total mass, and persistent AL ground-plane contact stepping) directly into executable K5+K3+K6+H2
-solids. Verified by unit tests in `crates/fs-solid/src/flex_contact_step.rs` (FD + inverted PSD
+solids. `compile_flexcomp_shell` / `CompiledFlexCompShell` lower 2D `<flexcomp dim="2">`
+grid and direct curved-rest shell specifications directly into H1 (`Cr1ShellModel`) +
+K2 (`Cr1PlasticState` wrapped dihedral crease plasticity with First-Law dissipation) +
+K3 (`EdgeTriMesh` membrane stretch) + K6 (`flex_passive_contact`) + H2 (`HybridRigidBlockPrecond`)
++ L8 (`BodyBvh` zero-alloc reverse-preorder refit & 3-way self-collision midphase), with
+FD-verified `assemble_edge_tri_spd_tangent` and `assemble_cr1_shell_spd_tangent`. Verified
+by unit tests in `crates/fs-solid/src/flex_contact_step.rs` (FD + inverted PSD
 oracle, 2x2x2 coarse-cage sponge free-fall & settled weight equilibrium, two-jaw
-coupled rigid pinch momentum conservation + H2-vs-Jacobi PCG iteration drop, and
-pinned Dirichlet clamping).
+coupled rigid pinch momentum conservation + H2-vs-Jacobi PCG iteration drop, pinned
+Dirichlet clamping, and 2D cloth weight equilibrium + permanent cardboard crease plasticity).
 
 ## Multi-rung Craig--Bampton component-mode synthesis and fidelity policy (`craig_bampton`)
 

@@ -956,6 +956,30 @@ impl EdgeTriMesh {
         })
     }
 
+    /// Compiled 2D triangle membrane elements.
+    #[must_use]
+    pub fn elements(&self) -> &[EdgeTriElement] {
+        &self.elements
+    }
+
+    /// Constitutive material parameters.
+    #[must_use]
+    pub const fn material(&self) -> EdgeHyperMaterial {
+        self.material
+    }
+
+    /// Shell membrane thickness `[m]`.
+    #[must_use]
+    pub const fn thickness(&self) -> f64 {
+        self.thickness
+    }
+
+    /// Vertex count of the membrane mesh.
+    #[must_use]
+    pub const fn vertex_count(&self) -> usize {
+        self.vertex_count
+    }
+
     /// Evaluate 2D StVK elastic + Kharevych cancellation-free Rayleigh damping forces
     /// and total elastic membrane energy `[J]` without heap allocations.
     ///

@@ -30,6 +30,7 @@
 use core::fmt;
 use std::collections::BTreeMap;
 
+use fs_contact::broad_phase::{BodyBvh, BvhError};
 use fs_contact::flex_passive_contact::{
     FlexContactAssemblyReceipt, FlexContactError, FlexContactSide, FlexPassiveContactConfig,
     FlexPassiveContactEval, FlexPassiveContactSpec, WeightedNode3,
@@ -43,9 +44,13 @@ use fs_solver::precond::hybrid_rigid_block::{
 };
 use fs_sparse::Csr;
 
+use crate::cr1_shell::{
+    Cr1PlasticReceipt, Cr1PlasticState, Cr1ShellError, Cr1ShellEvalReceipt, Cr1ShellMaterial,
+    Cr1ShellModel, Cr1ShellWorkspace, dihedral_angle_grad,
+};
 use crate::edge_hyper::{
     EdgeHyperError, EdgeHyperMaterial, EdgeTetConstitutive, EdgeTetEvalReceipt, EdgeTetMesh,
-    EdgeTetPlasticState, TET_EDGES,
+    EdgeTetPlasticState, EdgeTriMesh, TET_EDGES, TRI_EDGES,
 };
 use crate::flex_interp::{FlexInterpCage, FlexInterpError, FlexInterpMode};
 
@@ -54,6 +59,10 @@ use crate::flex_interp::{FlexInterpCage, FlexInterpError, FlexInterpMode};
 pub enum FlexContactStepError {
     /// Edge-hyperelastic mesh refusal.
     EdgeHyper(EdgeHyperError),
+    /// $CR_1$ curved-rest 2D shell refusal.
+    Cr1Shell(Cr1ShellError),
+    /// Dynamic BVH construction or refit refusal.
+    Bvh(BvhError),
     /// Coarse-cage interpolation refusal.
     FlexInterp(FlexInterpError),
     /// Metric-carried contact refusal.
@@ -94,6 +103,8 @@ impl fmt::Display for FlexContactStepError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EdgeHyper(e) => write!(f, "edge hyperelastic error: {e}"),
+            Self::Cr1Shell(e) => write!(f, "cr1 shell error: {e}"),
+            Self::Bvh(e) => write!(f, "dynamic BVH error: {e}"),
             Self::FlexInterp(e) => write!(f, "flex_interp error: {e}"),
             Self::Contact(e) => write!(f, "flex passive contact error: {e}"),
             Self::Precond(e) => write!(f, "hybrid rigid-block preconditioner error: {e}"),
@@ -118,6 +129,18 @@ impl std::error::Error for FlexContactStepError {}
 impl From<EdgeHyperError> for FlexContactStepError {
     fn from(err: EdgeHyperError) -> Self {
         Self::EdgeHyper(err)
+    }
+}
+
+impl From<Cr1ShellError> for FlexContactStepError {
+    fn from(err: Cr1ShellError) -> Self {
+        Self::Cr1Shell(err)
+    }
+}
+
+impl From<BvhError> for FlexContactStepError {
+    fn from(err: BvhError) -> Self {
+        Self::Bvh(err)
     }
 }
 
@@ -1684,7 +1707,7 @@ impl CompiledFlexCompSolid {
                 self.ground_al_multipliers_n[i] = 0.0;
             }
         }
-        let mult = active_indices.len().max(1);
+        let mult = n_dyn.max(1);
         let quad_w = if n_dyn > 0 { 1.0 / (n_dyn as f64) } else { 1.0 };
         let mut contacts = Vec::with_capacity(active_indices.len());
         for &i in &active_indices {
@@ -1734,6 +1757,1241 @@ impl CompiledFlexCompSolid {
                 gap_post,
                 self.ground_al_multipliers_n[node_idx],
             );
+        }
+        Ok(receipt)
+    }
+}
+
+// ===========================================================================
+// 2D Deformable Shells: H1 (Cr1Shell) + K2 (Crease Plasticity) + K3 (EdgeTri)
+// + K6 (FlexPassiveContact) + L8 (Dynamic BVH Refit & 3-Way Self-Collision)
+// ===========================================================================
+
+/// Active 2D shell elasticity mode matching MJCF `<elasticity elastic2d="..."/>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexCompShellElastic2d {
+    /// Membrane stretching only ([`EdgeTriMesh`]).
+    Stretch,
+    /// Curved-rest $CR_1$ bending only ([`Cr1ShellModel`]).
+    Bend,
+    /// Coupled membrane stretching + curved-rest $CR_1$ bending.
+    Both,
+}
+
+/// Topology generator for a 2D deformable shell ([`CompiledFlexCompShell`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FlexCompShellTopology {
+    /// Centered XY rectangular grid (`count = [nx, ny]`, `nx >= 2`, `ny >= 2`) with
+    /// isotropic alternating-parity diagonals `(ix + iy) & 1` and MuJoCo `GridID`
+    /// ordering `ix * ny + iy`.
+    Grid {
+        /// Grid vertex counts `[nx, ny]` (`>= 2` each).
+        count: [usize; 2],
+        /// Grid spacing `[dx, dy]` `[m]` (`> 0` each).
+        spacing_m: [f64; 2],
+    },
+    /// Explicit 2D surface triangle mesh (supports arbitrary curved-rest shells).
+    Direct {
+        /// Local-frame rest vertex coordinates `[m]`.
+        points: Vec<[f64; 3]>,
+        /// Zero-based triangle vertex index triples.
+        triangles: Vec<[usize; 3]>,
+    },
+}
+
+/// Self-contained specification for compiling a 2D deformable shell from MJCF
+/// `<flexcomp dim="2">` or native callers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlexCompShellSpec {
+    /// Mesh topology (`Grid` or `Direct`).
+    pub topology: FlexCompShellTopology,
+    /// World placement translation `[m]`.
+    pub pos_m: [f64; 3],
+    /// World placement orientation quaternion `[w, x, y, z]`.
+    pub quat_wxyz: [f64; 4],
+    /// Total physical shell mass `[kg]` (`> 0`, conserved identically across vertices).
+    pub total_mass_kg: f64,
+    /// Shell thickness `[m]` (`> 0`).
+    pub thickness_m: f64,
+    /// Nodal contact half-thickness / collision radius `[m]` (`>= 0`).
+    pub contact_radius_m: f64,
+    /// Additional contact activation margin `[m]` (`>= 0`).
+    pub contact_margin_m: f64,
+    /// Coulomb sliding friction coefficient (`>= 0`).
+    pub friction_coeff: f64,
+    /// Isotropic continuum elasticity (`E`, `nu`, Rayleigh damping `beta`).
+    pub material: EdgeHyperMaterial,
+    /// Active 2D elasticity mode (`Stretch`, `Bend`, or `Both`).
+    pub elastic_mode: FlexCompShellElastic2d,
+    /// Optional surface bending yield strain `epsilon_y > 0` activating K2 wrapped
+    /// dihedral-angle crease plasticity with First-Law energy dissipation.
+    pub bend_yield_strain: Option<f64>,
+    /// Uniform gravitational acceleration `[m/s^2]`.
+    pub gravity_m_s2: [f64; 3],
+    /// K6 passive contact compliance / damping parameters.
+    pub contact_config: FlexPassiveContactConfig,
+    /// Dirichlet pin selectors resolved onto shell vertices.
+    pub pins: Vec<FlexCompPinSelector>,
+    /// Whether to run L8 3-way dynamic BVH self-collision candidate detection each step.
+    pub enable_self_collision_bvh: bool,
+}
+
+/// Diagnostic receipt returned by one implicit 2D shell step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlexCompShellStepReceipt {
+    /// Post-step elastic membrane stretch potential energy `[J]`.
+    pub membrane_energy_j: f64,
+    /// Post-step elastic $CR_1$ bending potential energy `[J]`.
+    pub bending_energy_j: f64,
+    /// Pre-step Rayleigh bending dissipation power `[W]`.
+    pub bending_damping_power_w: f64,
+    /// First-Law plastic bending energy dissipated during this step's crease return map `[J]`.
+    pub plastic_dissipated_j: f64,
+    /// Number of interior edges that yielded plastically this step.
+    pub yielded_edges: usize,
+    /// K6 passive contact assembly diagnostics.
+    pub contact: FlexContactAssemblyReceipt,
+    /// H2 preconditioner factorization diagnostics.
+    pub precond: HybridPrecondReceipt,
+    /// PCG linear solve convergence report.
+    pub pcg: HybridPcgReport,
+    /// Total active normal contact force `[N]` across all K6 contacts this step.
+    pub total_normal_force_n: f64,
+    /// Number of non-adjacent overlapping triangle pairs reported by the refitted L8 dynamic BVH.
+    pub self_overlap_candidates: usize,
+}
+
+/// Executable 2D deformable shell combining H1 (`Cr1ShellModel`), K2 (`Cr1PlasticState`),
+/// K3 (`EdgeTriMesh`), K6 (`flex_passive_contact`), H2 (`HybridRigidBlockPrecond`),
+/// and L8 zero-alloc dynamic `BodyBvh` refit & 3-way self-collision midphase.
+#[derive(Clone, Debug)]
+pub struct CompiledFlexCompShell {
+    /// World-frame rest vertex positions `[m]`.
+    pub world_rest_nodes: Vec<[f64; 3]>,
+    /// Zero-based triangle connectivity.
+    pub triangles: Vec<[usize; 3]>,
+    /// Optional K3 2D membrane stretch model (`Stretch` or `Both`).
+    pub membrane: Option<EdgeTriMesh>,
+    /// Optional H1 curved-rest $CR_1$ bending model (`Bend` or `Both`).
+    pub shell: Option<Cr1ShellModel>,
+    /// Optional K2 per-edge wrapped dihedral crease plastic state.
+    pub crease_plastic: Option<Cr1PlasticState>,
+    /// Area-lumped nodal masses `[kg]` summing identically to `total_mass_kg`.
+    pub node_masses: Vec<f64>,
+    /// Per-vertex Dirichlet pin mask.
+    pub pinned: Vec<bool>,
+    /// Current world-frame vertex positions `[m]`.
+    pub pos: Vec<[f64; 3]>,
+    /// Current world-frame vertex velocities `[m/s]`.
+    pub vel: Vec<[f64; 3]>,
+    /// Nodal contact radius `[m]`.
+    pub contact_radius_m: f64,
+    /// Contact activation margin `[m]`.
+    pub contact_margin_m: f64,
+    /// Coulomb friction coefficient.
+    pub friction_coeff: f64,
+    /// Uniform gravitational acceleration `[m/s^2]`.
+    pub gravity_m_s2: [f64; 3],
+    /// K6 passive contact parameters.
+    pub contact_config: FlexPassiveContactConfig,
+    /// Whether L8 3-way dynamic BVH self-collision midphase runs each step.
+    pub enable_self_collision_bvh: bool,
+    /// Persistent augmented-Lagrangian ground normal multipliers `[N]` per vertex.
+    pub ground_al_multipliers_n: Vec<f64>,
+    /// Dynamically refitted triangle BVH (L8).
+    bvh: BodyBvh,
+    bvh_self_stack: Vec<(u32, u32)>,
+    bvh_self_pairs: Vec<(u32, u32)>,
+    shell_ws: Option<Cr1ShellWorkspace>,
+    pcg_ws: HybridPcgWorkspace,
+    precond_cfg: HybridPrecondConfig,
+    pcg_tol: f64,
+    pcg_max_iters: usize,
+    mem_forces: Vec<[f64; 3]>,
+    bend_forces: Vec<[f64; 3]>,
+    total_forces: Vec<[f64; 3]>,
+}
+
+/// Assemble the guaranteed-PSD elastic tangent stiffness `K_mem` (`3N x 3N` CSR) for a
+/// 2D [`EdgeTriMesh`] using material stiffness `2 Σ metric[e][f] g_e g_fᵀ` plus
+/// tensile-only geometric stiffness `Σ max(t_e, 0) E_e ⊗ I₃`.
+///
+/// Matches exact central FD of `EdgeTriMesh::evaluate_into` at rest and stays strictly
+/// symmetric PSD under arbitrary compression or folding.
+///
+/// # Errors
+/// Refuses mismatched or non-finite vertex positions.
+pub fn assemble_edge_tri_spd_tangent(
+    mesh: &EdgeTriMesh,
+    positions: &[[f64; 3]],
+) -> Result<Csr, FlexContactStepError> {
+    let n_nodes = positions.len();
+    if n_nodes != mesh.vertex_count() {
+        return Err(FlexContactStepError::LengthMismatch {
+            field: "positions",
+            expected: mesh.vertex_count(),
+            actual: n_nodes,
+        });
+    }
+    for (i, p) in positions.iter().enumerate() {
+        if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+            return Err(FlexContactStepError::NonFinite {
+                field: "positions",
+                index: i,
+            });
+        }
+    }
+    let n_dof = 3 * n_nodes;
+    let mut entries: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    let mut dummy_kv = vec![0.0_f64; n_dof];
+    accumulate_edge_tri_metric_entries(mesh, positions, None, 1.0, 1.0, 0.0, &mut entries, &mut dummy_kv)?;
+    Ok(btreemap_to_csr(n_dof, &entries))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_edge_tri_metric_entries(
+    mesh: &EdgeTriMesh,
+    positions: &[[f64; 3]],
+    velocities_for_shift: Option<&[[f64; 3]]>,
+    material_weight: f64,
+    geom_weight: f64,
+    rhs_k_vel_scale: f64,
+    entries: &mut BTreeMap<(usize, usize), f64>,
+    rhs_k_vel_out: &mut [f64],
+) -> Result<(), FlexContactStepError> {
+    let n_nodes = positions.len();
+    let mut g_edges = [[0.0_f64; 9]; 3];
+    let mut k_mat_local = [[0.0_f64; 9]; 9];
+    let mut k_local = [[0.0_f64; 9]; 9];
+    let mut v_local = [0.0_f64; 9];
+
+    for elem in mesh.elements() {
+        for &vi in &elem.verts {
+            if vi >= n_nodes {
+                return Err(FlexContactStepError::InvalidConfiguration {
+                    reason: "triangle vertex index exceeds positions.len()",
+                });
+            }
+        }
+        let mut s = [0.0_f64; 3];
+        for e in 0..3 {
+            g_edges[e].fill(0.0);
+            let la = TRI_EDGES[e][0];
+            let lb = TRI_EDGES[e][1];
+            let pa = positions[elem.verts[la]];
+            let pb = positions[elem.verts[lb]];
+            let dx = pa[0] - pb[0];
+            let dy = pa[1] - pb[1];
+            let dz = pa[2] - pb[2];
+            s[e] = (dx * dx + dy * dy + dz * dz) - elem.rest_lengths[e] * elem.rest_lengths[e];
+            g_edges[e][3 * la] = dx;
+            g_edges[e][3 * la + 1] = dy;
+            g_edges[e][3 * la + 2] = dz;
+            g_edges[e][3 * lb] = -dx;
+            g_edges[e][3 * lb + 1] = -dy;
+            g_edges[e][3 * lb + 2] = -dz;
+        }
+
+        for row in &mut k_mat_local {
+            row.fill(0.0);
+        }
+        for e in 0..3 {
+            for f in 0..3 {
+                let c = 2.0 * elem.metric[e][f];
+                if c == 0.0 {
+                    continue;
+                }
+                for r in 0..9 {
+                    let gr = c * g_edges[e][r];
+                    if gr == 0.0 {
+                        continue;
+                    }
+                    for col in 0..9 {
+                        k_mat_local[r][col] += gr * g_edges[f][col];
+                    }
+                }
+            }
+        }
+
+        for r in 0..9 {
+            for c in 0..9 {
+                k_local[r][c] = material_weight * k_mat_local[r][c];
+            }
+        }
+        if geom_weight != 0.0 {
+            for e in 0..3 {
+                let mut tens = 0.0_f64;
+                for a in 0..3 {
+                    tens += elem.metric[e][a] * s[a];
+                }
+                let te = geom_weight * tens.max(0.0);
+                if te <= 0.0 {
+                    continue;
+                }
+                let la = TRI_EDGES[e][0];
+                let lb = TRI_EDGES[e][1];
+                for axis in 0..3 {
+                    let ra = 3 * la + axis;
+                    let rb = 3 * lb + axis;
+                    k_local[ra][ra] += te;
+                    k_local[rb][rb] += te;
+                    k_local[ra][rb] -= te;
+                    k_local[rb][ra] -= te;
+                }
+            }
+        }
+
+        let mut global_dofs = [0usize; 9];
+        for l in 0..3 {
+            let vi = elem.verts[l];
+            global_dofs[3 * l] = 3 * vi;
+            global_dofs[3 * l + 1] = 3 * vi + 1;
+            global_dofs[3 * l + 2] = 3 * vi + 2;
+        }
+        for r in 0..9 {
+            let gr = global_dofs[r];
+            for c in 0..9 {
+                let v = k_local[r][c];
+                if v != 0.0 {
+                    *entries.entry((gr, global_dofs[c])).or_insert(0.0) += v;
+                }
+            }
+        }
+        if let Some(vels) = velocities_for_shift
+            && rhs_k_vel_scale != 0.0
+        {
+            for l in 0..3 {
+                let v = vels[elem.verts[l]];
+                v_local[3 * l] = v[0];
+                v_local[3 * l + 1] = v[1];
+                v_local[3 * l + 2] = v[2];
+            }
+            for r in 0..9 {
+                let mut sum = 0.0_f64;
+                for c in 0..9 {
+                    sum += k_mat_local[r][c] * v_local[c];
+                }
+                rhs_k_vel_out[global_dofs[r]] += rhs_k_vel_scale * sum;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Assemble the exact Gauss–Newton symmetric PSD bending tangent `K_bend = Σ_T G_Tᵀ M_T G_T`
+/// (`3N x 3N` CSR) for a [`Cr1ShellModel`].
+///
+/// Matches exact central FD of `Cr1ShellModel::evaluate_into` at the rest configuration
+/// (where `dθ = 0`) and remains strictly symmetric positive-semidefinite for arbitrary
+/// finite rotations and large folds (`|θ| -> π`).
+///
+/// # Errors
+/// Refuses mismatched or non-finite vertex positions.
+pub fn assemble_cr1_shell_spd_tangent(
+    shell: &Cr1ShellModel,
+    positions: &[[f64; 3]],
+) -> Result<Csr, FlexContactStepError> {
+    let n_nodes = positions.len();
+    if n_nodes != shell.vertex_count() {
+        return Err(FlexContactStepError::LengthMismatch {
+            field: "positions",
+            expected: shell.vertex_count(),
+            actual: n_nodes,
+        });
+    }
+    for (i, p) in positions.iter().enumerate() {
+        if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+            return Err(FlexContactStepError::NonFinite {
+                field: "positions",
+                index: i,
+            });
+        }
+    }
+    let n_dof = 3 * n_nodes;
+    let mut entries: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    let mut dummy_kv = vec![0.0_f64; n_dof];
+    accumulate_cr1_shell_metric_entries(shell, positions, None, 1.0, 0.0, &mut entries, &mut dummy_kv);
+    Ok(btreemap_to_csr(n_dof, &entries))
+}
+
+fn accumulate_cr1_shell_metric_entries(
+    shell: &Cr1ShellModel,
+    positions: &[[f64; 3]],
+    velocities_for_shift: Option<&[[f64; 3]]>,
+    metric_weight: f64,
+    rhs_k_vel_scale: f64,
+    entries: &mut BTreeMap<(usize, usize), f64>,
+    rhs_k_vel_out: &mut [f64],
+) {
+    let flaps = shell.flaps();
+    let nedge = flaps.len();
+    let mut grads = vec![[[0.0_f64; 3]; 4]; nedge];
+    let mut valid = vec![false; nedge];
+    let mut verts_per_edge = vec![[0usize; 4]; nedge];
+
+    for (e, flap) in flaps.iter().enumerate() {
+        let Some(v3) = flap.flap_1 else {
+            continue;
+        };
+        if let Some((_, g)) = dihedral_angle_grad(
+            positions[flap.v0],
+            positions[flap.v1],
+            positions[flap.flap_0],
+            positions[v3],
+            true,
+        ) {
+            valid[e] = true;
+            grads[e] = g;
+            verts_per_edge[e] = [flap.v0, flap.v1, flap.flap_0, v3];
+        }
+    }
+
+    let tri_edges = shell.tri_edges();
+    let tri_stiff = shell.triangle_stiffness();
+    for (t, &[e0, e1, e2]) in tri_edges.iter().enumerate() {
+        let es = [e0, e1, e2];
+        let mt = tri_stiff[t];
+        let m3 = [
+            [mt[0], mt[1], mt[2]],
+            [mt[1], mt[3], mt[4]],
+            [mt[2], mt[4], mt[5]],
+        ];
+
+        // Optional RHS shift `rhs_k_vel_scale * (G_T^T M_T G_T) v`.
+        if let Some(vels) = velocities_for_shift
+            && rhs_k_vel_scale != 0.0
+        {
+            let mut rate = [0.0_f64; 3];
+            for a in 0..3 {
+                let ea = es[a];
+                if !valid[ea] {
+                    continue;
+                }
+                let vs = verts_per_edge[ea];
+                let ga = grads[ea];
+                let mut r = 0.0_f64;
+                for i in 0..4 {
+                    let vv = vels[vs[i]];
+                    r += ga[i][0] * vv[0] + ga[i][1] * vv[1] + ga[i][2] * vv[2];
+                }
+                rate[a] = r;
+            }
+            for a in 0..3 {
+                let ea = es[a];
+                if !valid[ea] {
+                    continue;
+                }
+                let tau = m3[a][0] * rate[0] + m3[a][1] * rate[1] + m3[a][2] * rate[2];
+                if tau == 0.0 {
+                    continue;
+                }
+                let scaled = rhs_k_vel_scale * tau;
+                let vs = verts_per_edge[ea];
+                let ga = grads[ea];
+                for i in 0..4 {
+                    let base = 3 * vs[i];
+                    rhs_k_vel_out[base] += scaled * ga[i][0];
+                    rhs_k_vel_out[base + 1] += scaled * ga[i][1];
+                    rhs_k_vel_out[base + 2] += scaled * ga[i][2];
+                }
+            }
+        }
+
+        if metric_weight == 0.0 {
+            continue;
+        }
+        // Scatter `metric_weight * Σ_{a,b} M_T[a][b] * g_a g_b^T`.
+        for a in 0..3 {
+            let ea = es[a];
+            if !valid[ea] {
+                continue;
+            }
+            let va = verts_per_edge[ea];
+            let ga = grads[ea];
+            for b in 0..3 {
+                let eb = es[b];
+                if !valid[eb] {
+                    continue;
+                }
+                let coeff = metric_weight * m3[a][b];
+                if coeff == 0.0 {
+                    continue;
+                }
+                let vb = verts_per_edge[eb];
+                let gb = grads[eb];
+                for i in 0..4 {
+                    let row_base = 3 * va[i];
+                    for j in 0..4 {
+                        let col_base = 3 * vb[j];
+                        for rx in 0..3 {
+                            let gr = coeff * ga[i][rx];
+                            if gr == 0.0 {
+                                continue;
+                            }
+                            for cx in 0..3 {
+                                let val = gr * gb[j][cx];
+                                if val != 0.0 {
+                                    *entries.entry((row_base + rx, col_base + cx)).or_insert(0.0) +=
+                                        val;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Compile a 2D deformable shell specification ([`FlexCompShellSpec`]) into an executable
+/// [`CompiledFlexCompShell`] wired to H1 (`Cr1ShellModel`), K2 (`Cr1PlasticState`),
+/// K3 (`EdgeTriMesh`), K6 (`flex_passive_contact`), H2 (`HybridRigidBlockPrecond`), and
+/// L8 zero-alloc dynamic `BodyBvh` refit & 3-way self-collision midphase.
+///
+/// # Errors
+/// Refuses degenerate grids/triangles, non-positive mass or thickness, zero-norm quaternions,
+/// invalid material/contact parameters, or out-of-range pin selectors.
+#[allow(clippy::too_many_lines)]
+pub fn compile_flexcomp_shell(
+    spec: &FlexCompShellSpec,
+) -> Result<CompiledFlexCompShell, FlexContactStepError> {
+    spec.contact_config.validate()?;
+    spec.material.validate()?;
+    if !spec.total_mass_kg.is_finite() || spec.total_mass_kg <= 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "total_mass_kg",
+            value: spec.total_mass_kg,
+        });
+    }
+    if !spec.thickness_m.is_finite() || spec.thickness_m <= 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "thickness_m",
+            value: spec.thickness_m,
+        });
+    }
+    if !spec.contact_radius_m.is_finite() || spec.contact_radius_m < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "contact_radius_m",
+            value: spec.contact_radius_m,
+        });
+    }
+    if !spec.contact_margin_m.is_finite() || spec.contact_margin_m < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "contact_margin_m",
+            value: spec.contact_margin_m,
+        });
+    }
+    if !spec.friction_coeff.is_finite() || spec.friction_coeff < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "friction_coeff",
+            value: spec.friction_coeff,
+        });
+    }
+    for axis in 0..3 {
+        if !spec.pos_m[axis].is_finite() {
+            return Err(FlexContactStepError::NonFinite {
+                field: "pos_m",
+                index: axis,
+            });
+        }
+        if !spec.gravity_m_s2[axis].is_finite() {
+            return Err(FlexContactStepError::NonFinite {
+                field: "gravity_m_s2",
+                index: axis,
+            });
+        }
+    }
+    for (i, &c) in spec.quat_wxyz.iter().enumerate() {
+        if !c.is_finite() {
+            return Err(FlexContactStepError::NonFinite {
+                field: "quat_wxyz",
+                index: i,
+            });
+        }
+    }
+    let q_norm2 = spec.quat_wxyz[0] * spec.quat_wxyz[0]
+        + spec.quat_wxyz[1] * spec.quat_wxyz[1]
+        + spec.quat_wxyz[2] * spec.quat_wxyz[2]
+        + spec.quat_wxyz[3] * spec.quat_wxyz[3];
+    if q_norm2 <= 1.0e-24 {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "quat_wxyz must have non-zero norm",
+        });
+    }
+    let q_inv = 1.0 / det::sqrt(q_norm2);
+    let quat = [
+        spec.quat_wxyz[0] * q_inv,
+        spec.quat_wxyz[1] * q_inv,
+        spec.quat_wxyz[2] * q_inv,
+        spec.quat_wxyz[3] * q_inv,
+    ];
+
+    let (local_points, triangles, grid_dims) = match &spec.topology {
+        FlexCompShellTopology::Grid { count, spacing_m } => {
+            let [nx, ny] = *count;
+            if nx < 2 || ny < 2 {
+                return Err(FlexContactStepError::InvalidConfiguration {
+                    reason: "2D shell grid requires count >= 2 on both x and y axes",
+                });
+            }
+            for axis in 0..2 {
+                if !spacing_m[axis].is_finite() || spacing_m[axis] <= 0.0 {
+                    return Err(FlexContactStepError::InvalidParameter {
+                        field: "spacing_m",
+                        value: spacing_m[axis],
+                    });
+                }
+            }
+            let half_x = 0.5 * ((nx - 1) as f64) * spacing_m[0];
+            let half_y = 0.5 * ((ny - 1) as f64) * spacing_m[1];
+            let mut pts = Vec::with_capacity(nx * ny);
+            for ix in 0..nx {
+                for iy in 0..ny {
+                    pts.push([
+                        -half_x + (ix as f64) * spacing_m[0],
+                        -half_y + (iy as f64) * spacing_m[1],
+                        0.0,
+                    ]);
+                }
+            }
+            let gid = |ix: usize, iy: usize| -> usize { ix * ny + iy };
+            let mut tris = Vec::with_capacity(2 * (nx - 1) * (ny - 1));
+            for ix in 0..(nx - 1) {
+                for iy in 0..(ny - 1) {
+                    let v00 = gid(ix, iy);
+                    let v10 = gid(ix + 1, iy);
+                    let v01 = gid(ix, iy + 1);
+                    let v11 = gid(ix + 1, iy + 1);
+                    if ((ix + iy) & 1) == 0 {
+                        tris.push([v00, v10, v11]);
+                        tris.push([v00, v11, v01]);
+                    } else {
+                        tris.push([v00, v10, v01]);
+                        tris.push([v10, v11, v01]);
+                    }
+                }
+            }
+            (pts, tris, Some([nx, ny]))
+        }
+        FlexCompShellTopology::Direct { points, triangles } => {
+            if points.len() < 3 || triangles.is_empty() {
+                return Err(FlexContactStepError::InvalidConfiguration {
+                    reason: "direct 2D shell requires at least 3 vertices and 1 triangle",
+                });
+            }
+            for (i, p) in points.iter().enumerate() {
+                if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+                    return Err(FlexContactStepError::NonFinite {
+                        field: "points",
+                        index: i,
+                    });
+                }
+            }
+            (points.clone(), triangles.clone(), None)
+        }
+    };
+
+    let world_rest_nodes: Vec<[f64; 3]> = local_points
+        .iter()
+        .map(|&p| {
+            let r = rotate_vec3_unit_quat(quat, p);
+            [r[0] + spec.pos_m[0], r[1] + spec.pos_m[1], r[2] + spec.pos_m[2]]
+        })
+        .collect();
+    let n_nodes = world_rest_nodes.len();
+
+    let membrane = match spec.elastic_mode {
+        FlexCompShellElastic2d::Stretch | FlexCompShellElastic2d::Both => Some(
+            EdgeTriMesh::from_rest_mesh(&world_rest_nodes, &triangles, spec.material, spec.thickness_m)?,
+        ),
+        FlexCompShellElastic2d::Bend => None,
+    };
+    let (shell, shell_ws, crease_plastic) = match spec.elastic_mode {
+        FlexCompShellElastic2d::Bend | FlexCompShellElastic2d::Both => {
+            let smat = Cr1ShellMaterial {
+                young_modulus: spec.material.young_modulus,
+                poisson_ratio: spec.material.poisson_ratio,
+                thickness: spec.thickness_m,
+                damping: spec.material.damping,
+                yield_strain: spec.bend_yield_strain,
+            };
+            let sm = Cr1ShellModel::from_rest_mesh(&world_rest_nodes, &triangles, smat)?;
+            let ws = Cr1ShellWorkspace::new(&sm);
+            let ps = Cr1PlasticState::zero_for(&sm);
+            (Some(sm), Some(ws), Some(ps))
+        }
+        FlexCompShellElastic2d::Stretch => (None, None, None),
+    };
+
+    // Exact area-weighted lumped vertex masses summing identically to spec.total_mass_kg.
+    let mut node_areas = vec![0.0_f64; n_nodes];
+    let mut total_area = 0.0_f64;
+    for &[i0, i1, i2] in &triangles {
+        if i0 >= n_nodes || i1 >= n_nodes || i2 >= n_nodes {
+            return Err(FlexContactStepError::InvalidConfiguration {
+                reason: "triangle vertex index out of range",
+            });
+        }
+        let a = world_rest_nodes[i0];
+        let b = world_rest_nodes[i1];
+        let c = world_rest_nodes[i2];
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let cr = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        let area = 0.5 * det::sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]);
+        if !area.is_finite() || area <= 1.0e-15 {
+            return Err(FlexContactStepError::InvalidConfiguration {
+                reason: "degenerate triangle with near-zero rest area",
+            });
+        }
+        total_area += area;
+        let third = area / 3.0;
+        node_areas[i0] += third;
+        node_areas[i1] += third;
+        node_areas[i2] += third;
+    }
+    let areal_density = spec.total_mass_kg / total_area;
+    let mut node_masses = Vec::with_capacity(n_nodes);
+    for (i, &na) in node_areas.iter().enumerate() {
+        let m = areal_density * na;
+        if !m.is_finite() || m <= 0.0 {
+            return Err(FlexContactStepError::InvalidParameter {
+                field: "lumped_node_mass",
+                value: if m.is_finite() { i as f64 } else { m },
+            });
+        }
+        node_masses.push(m);
+    }
+
+    // Resolve Dirichlet pins onto vertices.
+    let mut pinned = vec![false; n_nodes];
+    for &pin in &spec.pins {
+        match pin {
+            FlexCompPinSelector::Id(id) => {
+                if id >= n_nodes {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin id out of range for 2D shell vertex count",
+                    });
+                }
+                pinned[id] = true;
+            }
+            FlexCompPinSelector::Range(start, end) => {
+                if start > end || end >= n_nodes {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin range out of range for 2D shell vertex count",
+                    });
+                }
+                for slot in &mut pinned[start..=end] {
+                    *slot = true;
+                }
+            }
+            FlexCompPinSelector::Grid([ix, iy, iz]) => {
+                let Some([nx, ny]) = grid_dims else {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "grid pin selector requires 2D Grid shell topology",
+                    });
+                };
+                if ix >= nx || iy >= ny || iz != 0 {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "2D shell pin grid coordinate out of range",
+                    });
+                }
+                pinned[ix * ny + iy] = true;
+            }
+            FlexCompPinSelector::GridRange([i0, j0, k0], [i1, j1, k1]) => {
+                let Some([nx, ny]) = grid_dims else {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "gridrange pin selector requires 2D Grid shell topology",
+                    });
+                };
+                if i0 > i1 || j0 > j1 || k0 > k1 || i1 >= nx || j1 >= ny || k1 != 0 {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "2D shell pin gridrange out of range",
+                    });
+                }
+                for ix in i0..=i1 {
+                    for iy in j0..=j1 {
+                        pinned[ix * ny + iy] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let bvh_pad = spec.contact_radius_m + spec.contact_margin_m;
+    let bvh = BodyBvh::build_from_fixed_elements(&world_rest_nodes, &triangles, bvh_pad, 1, 1)?;
+    let n_dof = 3 * n_nodes;
+    let bvh_depth = bvh.max_depth();
+
+    Ok(CompiledFlexCompShell {
+        pos: world_rest_nodes.clone(),
+        vel: vec![[0.0; 3]; n_nodes],
+        world_rest_nodes,
+        triangles,
+        membrane,
+        shell,
+        crease_plastic,
+        node_masses,
+        pinned,
+        contact_radius_m: spec.contact_radius_m,
+        contact_margin_m: spec.contact_margin_m,
+        friction_coeff: spec.friction_coeff,
+        gravity_m_s2: spec.gravity_m_s2,
+        contact_config: spec.contact_config,
+        enable_self_collision_bvh: spec.enable_self_collision_bvh,
+        ground_al_multipliers_n: vec![0.0; n_nodes],
+        bvh,
+        bvh_self_stack: Vec::with_capacity(2 * bvh_depth + 16),
+        bvh_self_pairs: Vec::new(),
+        shell_ws,
+        pcg_ws: HybridPcgWorkspace::with_len(n_dof),
+        precond_cfg: HybridPrecondConfig::default(),
+        pcg_tol: 1.0e-10,
+        pcg_max_iters: 256,
+        mem_forces: vec![[0.0; 3]; n_nodes],
+        bend_forces: vec![[0.0; 3]; n_nodes],
+        total_forces: vec![[0.0; 3]; n_nodes],
+    })
+}
+
+impl CompiledFlexCompShell {
+    /// Total lumped mass `[kg]` across all shell vertices.
+    #[must_use]
+    pub fn total_mass_kg(&self) -> f64 {
+        self.node_masses.iter().sum()
+    }
+
+    /// Current mass-weighted center of mass in world coordinates `[m]`.
+    #[must_use]
+    pub fn center_of_mass_m(&self) -> [f64; 3] {
+        let mut m_sum = 0.0_f64;
+        let mut com = [0.0; 3];
+        for (&m, p) in self.node_masses.iter().zip(self.pos.iter()) {
+            m_sum += m;
+            com[0] += m * p[0];
+            com[1] += m * p[1];
+            com[2] += m * p[2];
+        }
+        if m_sum > 0.0 {
+            [com[0] / m_sum, com[1] / m_sum, com[2] / m_sum]
+        } else {
+            [0.0; 3]
+        }
+    }
+
+    /// Dynamically refitted triangle BVH (updated in place after every step).
+    #[must_use]
+    pub const fn bvh(&self) -> &BodyBvh {
+        &self.bvh
+    }
+
+    /// Non-adjacent overlapping triangle index pairs `(t_a < t_b)` from the most recent
+    /// L8 3-way dynamic BVH self-collision midphase pass.
+    #[must_use]
+    pub fn self_overlap_pairs(&self) -> &[(u32, u32)] {
+        &self.bvh_self_pairs
+    }
+
+    /// Advance the 2D deformable shell by `dt_s` under caller-supplied K6 passive contacts
+    /// and optional external nodal forces.
+    ///
+    /// Solves the strictly SPD backward-Euler velocity-acceleration system
+    /// `(M + (h β + h²) K_mem + (h β + h²) K_bend + ΔM_contact) a = f_total - h (K_mem + K_bend) v - h K_con_n v`
+    /// via H2 block-Cholesky PCG, updates `(v, x)`, applies the K2 wrapped dihedral crease
+    /// plastic return map, and refits the L8 dynamic BVH in place.
+    ///
+    /// # Errors
+    /// Refuses non-positive `dt_s`, mismatched external forces, non-finite inputs, or solver failures.
+    #[allow(clippy::too_many_lines)]
+    pub fn step_with_contacts(
+        &mut self,
+        dt_s: f64,
+        contacts: &[FlexPassiveContactSpec],
+        ext_forces: Option<&[[f64; 3]]>,
+        evals_out: Option<&mut Vec<FlexPassiveContactEval>>,
+    ) -> Result<FlexCompShellStepReceipt, FlexContactStepError> {
+        if !dt_s.is_finite() || dt_s <= 0.0 {
+            return Err(FlexContactStepError::InvalidParameter {
+                field: "dt_s",
+                value: dt_s,
+            });
+        }
+        let n_nodes = self.pos.len();
+        let n_dof = 3 * n_nodes;
+        if let Some(ext) = ext_forces {
+            if ext.len() != n_nodes {
+                return Err(FlexContactStepError::LengthMismatch {
+                    field: "ext_forces",
+                    expected: n_nodes,
+                    actual: ext.len(),
+                });
+            }
+            for (i, f) in ext.iter().enumerate() {
+                if !(f[0].is_finite() && f[1].is_finite() && f[2].is_finite()) {
+                    return Err(FlexContactStepError::NonFinite {
+                        field: "ext_forces",
+                        index: i,
+                    });
+                }
+            }
+        }
+
+        // 1. Evaluate internal elastic + Rayleigh damping forces (membrane + CR1 bending).
+        self.total_forces.fill([0.0; 3]);
+        if let Some(ref mem) = self.membrane {
+            let _ = mem.evaluate_into(&self.pos, Some(&self.vel), dt_s, &mut self.mem_forces)?;
+            for i in 0..n_nodes {
+                self.total_forces[i][0] += self.mem_forces[i][0];
+                self.total_forces[i][1] += self.mem_forces[i][1];
+                self.total_forces[i][2] += self.mem_forces[i][2];
+            }
+        }
+        let mut bending_damping_power_w = 0.0_f64;
+        if let (Some(sh), Some(sws)) = (&self.shell, &mut self.shell_ws) {
+            let rec: Cr1ShellEvalReceipt = sh.evaluate_into(
+                &self.pos,
+                Some(&self.vel),
+                self.crease_plastic.as_ref(),
+                sws,
+                &mut self.bend_forces,
+            )?;
+            bending_damping_power_w = rec.damping_power_w;
+            for i in 0..n_nodes {
+                self.total_forces[i][0] += self.bend_forces[i][0];
+                self.total_forces[i][1] += self.bend_forces[i][1];
+                self.total_forces[i][2] += self.bend_forces[i][2];
+            }
+        }
+
+        // 2. Assemble SPD backward-Euler metric + RHS.
+        let mut entries: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+        for i in 0..n_nodes {
+            let m = self.node_masses[i];
+            for axis in 0..3 {
+                entries.insert((3 * i + axis, 3 * i + axis), m);
+            }
+        }
+        let mut rhs = vec![0.0_f64; n_dof];
+        for i in 0..n_nodes {
+            let m = self.node_masses[i];
+            let ext = ext_forces.map_or([0.0; 3], |f| f[i]);
+            for axis in 0..3 {
+                rhs[3 * i + axis] = self.total_forces[i][axis] + m * self.gravity_m_s2[axis] + ext[axis];
+            }
+        }
+
+        let mut rhs_k_vel = vec![0.0_f64; n_dof];
+        if let Some(ref mem) = self.membrane {
+            let beta = mem.material().damping;
+            let mat_w = dt_s * beta + dt_s * dt_s;
+            let geom_w = dt_s * dt_s;
+            accumulate_edge_tri_metric_entries(
+                mem,
+                &self.pos,
+                Some(&self.vel),
+                mat_w,
+                geom_w,
+                dt_s,
+                &mut entries,
+                &mut rhs_k_vel,
+            )?;
+        }
+        if let Some(ref sh) = self.shell {
+            let beta = sh.material().damping;
+            let bend_w = dt_s * beta + dt_s * dt_s;
+            accumulate_cr1_shell_metric_entries(
+                sh,
+                &self.pos,
+                Some(&self.vel),
+                bend_w,
+                dt_s,
+                &mut entries,
+                &mut rhs_k_vel,
+            );
+        }
+        for d in 0..n_dof {
+            rhs[d] -= rhs_k_vel[d];
+        }
+
+        // 3. Fold K6 metric-carried passive contacts into SPD metric and RHS (including
+        //    exact backward-Euler normal stiffness shift `-h * k * (n · v_rel) * n`).
+        let mut qfrc_contact = vec![0.0_f64; n_dof];
+        let mut local_evals = Vec::with_capacity(contacts.len());
+        let (contact_csr, contact_rec) = assemble_flex_passive_contact_metric_and_rhs(
+            n_dof,
+            contacts,
+            dt_s,
+            self.contact_config,
+            &mut qfrc_contact,
+            Some(&mut local_evals),
+        )?;
+        for d in 0..n_dof {
+            rhs[d] += qfrc_contact[d];
+        }
+        let mut total_normal_force_n = 0.0_f64;
+        let mut stencil = Vec::new();
+        for (spec, ev) in contacts.iter().zip(local_evals.iter()) {
+            if ev.active {
+                total_normal_force_n += ev.normal_force_n;
+            }
+            if ev.active && ev.stiffness_k > 0.0 {
+                let n = spec.normal;
+                let n_norm = det::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if n_norm > 0.0 {
+                    let nu = [n[0] / n_norm, n[1] / n_norm, n[2] / n_norm];
+                    let vn = spec.rel_vel_m_s[0] * nu[0]
+                        + spec.rel_vel_m_s[1] * nu[1]
+                        + spec.rel_vel_m_s[2] * nu[2];
+                    // Critical normal contact damping c_n = 2 * sqrt(k * m_eff) dissipates
+                    // impact bounce on 2D shells (which have zero bulk out-of-plane Rayleigh
+                    // damping) while vanishing identically at static rest (v_n = 0).
+                    let m_eff = fs_contact::flex_passive_contact::flex_contact_effective_mass(
+                        &spec.side_a,
+                        &spec.side_b,
+                        spec.pair_multiplicity.max(1),
+                    );
+                    let c_n = if m_eff > 0.0 {
+                        2.0 * det::sqrt(ev.stiffness_k * m_eff)
+                    } else {
+                        0.0
+                    };
+                    let shift_mag = -(dt_s * ev.stiffness_k + c_n) * vn;
+                    let shift_vec = [shift_mag * nu[0], shift_mag * nu[1], shift_mag * nu[2]];
+                    stencil.clear();
+                    push_side_stencil(&spec.side_a, -1.0, &mut stencil);
+                    push_side_stencil(&spec.side_b, 1.0, &mut stencil);
+                    for &(dof_start, s_p) in &stencil {
+                        rhs[dof_start] += s_p * shift_vec[0];
+                        rhs[dof_start + 1] += s_p * shift_vec[1];
+                        rhs[dof_start + 2] += s_p * shift_vec[2];
+                    }
+                    if c_n > 0.0 {
+                        let hc = dt_s * c_n;
+                        for &(da, sa) in &stencil {
+                            for &(db, sb) in &stencil {
+                                let w = hc * sa * sb;
+                                for r in 0..3 {
+                                    for c in 0..3 {
+                                        let v = w * nu[r] * nu[c];
+                                        if v != 0.0 {
+                                            *entries.entry((da + r, db + c)).or_insert(0.0) += v;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for r in 0..contact_csr.nrows() {
+            let (cols, vals) = contact_csr.row(r);
+            for (&c, &v) in cols.iter().zip(vals.iter()) {
+                if v != 0.0 {
+                    *entries.entry((r, c)).or_insert(0.0) += v;
+                }
+            }
+        }
+        if let Some(out) = evals_out {
+            *out = local_evals;
+        }
+
+        // 4. Enforce Dirichlet pins by row/column elimination (unit diagonal, zero RHS).
+        if self.pinned.iter().any(|&p| p) {
+            entries.retain(|&(r, c), _| !self.pinned[r / 3] && !self.pinned[c / 3]);
+            for i in 0..n_nodes {
+                if self.pinned[i] {
+                    for axis in 0..3 {
+                        let d = 3 * i + axis;
+                        entries.insert((d, d), 1.0);
+                        rhs[d] = 0.0;
+                    }
+                }
+            }
+        }
+
+        // 5. Factor H2 3x3 block Cholesky preconditioner and solve via PCG.
+        let (row_ptr, col_idx, values) = btreemap_to_raw_csr(n_dof, &entries);
+        let raw_csr = RawCsrView {
+            nrows: n_dof,
+            ncols: n_dof,
+            row_ptr: &row_ptr,
+            col_idx: &col_idx,
+            values: &values,
+        };
+        let partition = DofPartition {
+            rigid_blocks: Vec::new(),
+            deformable_triples: (0..n_nodes).map(|i| 3 * i).collect(),
+        };
+        let precond = HybridRigidBlockPrecond::from_raw_csr(raw_csr, &partition, self.precond_cfg)?;
+        let precond_rec = precond.receipt();
+        let mut acc = vec![0.0_f64; n_dof];
+        let pcg = pcg_hybrid_rigid_block(
+            raw_csr,
+            &precond,
+            &rhs,
+            &mut acc,
+            self.pcg_tol,
+            self.pcg_max_iters,
+            &mut self.pcg_ws,
+        )?;
+
+        // 6. Advance semi-implicit backward-Euler velocity and position.
+        for i in 0..n_nodes {
+            if self.pinned[i] {
+                self.vel[i] = [0.0; 3];
+                continue;
+            }
+            for axis in 0..3 {
+                let vn = self.vel[i][axis] + dt_s * acc[3 * i + axis];
+                self.vel[i][axis] = vn;
+                self.pos[i][axis] += dt_s * vn;
+            }
+        }
+
+        // 7. Apply K2 wrapped dihedral crease plasticity return map (First-Law exact dissipation).
+        let mut plastic_dissipated_j = 0.0_f64;
+        let mut yielded_edges = 0usize;
+        if let (Some(sh), Some(ps), Some(sws)) =
+            (&self.shell, &mut self.crease_plastic, &mut self.shell_ws)
+        {
+            let prec: Cr1PlasticReceipt =
+                sh.apply_crease_plastic_return_map(&self.pos, ps, sws)?;
+            plastic_dissipated_j = prec.plastic_dissipated_j;
+            yielded_edges = prec.yielded_edges;
+        }
+
+        // 8. Evaluate post-step energies.
+        let membrane_energy_j = if let Some(ref mem) = self.membrane {
+            mem.evaluate_into(&self.pos, None, 0.0, &mut self.mem_forces)?
+        } else {
+            0.0
+        };
+        let bending_energy_j = if let (Some(sh), Some(sws)) = (&self.shell, &mut self.shell_ws) {
+            sh.bending_energy(&self.pos, self.crease_plastic.as_ref(), sws)?
+        } else {
+            0.0
+        };
+
+        // 9. Zero-alloc L8 reverse-preorder dynamic BVH refit & 3-way self-collision midphase.
+        let bvh_pad = self.contact_radius_m + self.contact_margin_m;
+        self.bvh
+            .refit_from_fixed_elements(&self.pos, &self.triangles, bvh_pad)?;
+        self.bvh_self_pairs.clear();
+        if self.enable_self_collision_bvh {
+            let tris = &self.triangles;
+            let pinned = &self.pinned;
+            self.bvh.query_self_overlaps_with_scratch(
+                0.0,
+                |ta, tb| {
+                    let a = tris[ta as usize];
+                    let b = tris[tb as usize];
+                    // Skip topologically adjacent triangles sharing any vertex or pairs where both are fully pinned.
+                    let adj = a.iter().any(|va| b.contains(va));
+                    let both_pinned = a.iter().all(|&v| pinned[v]) && b.iter().all(|&v| pinned[v]);
+                    adj || both_pinned
+                },
+                &mut self.bvh_self_stack,
+                &mut self.bvh_self_pairs,
+            )?;
+        }
+
+        Ok(FlexCompShellStepReceipt {
+            membrane_energy_j,
+            bending_energy_j,
+            bending_damping_power_w,
+            plastic_dissipated_j,
+            yielded_edges,
+            contact: contact_rec,
+            precond: precond_rec,
+            pcg,
+            total_normal_force_n,
+            self_overlap_candidates: self.bvh_self_pairs.len(),
+        })
+    }
+
+    /// Advance the 2D deformable shell by `dt_s` over a horizontal rigid ground plane
+    /// `z = plane_z_m` (normal `+z`) using K6 metric-carried AL normal + lagged Coulomb
+    /// friction contacts with under-relaxed Uzawa dual updates (`alpha = 0.25`).
+    ///
+    /// # Errors
+    /// Refuses non-finite `plane_z_m`, invalid `dt_s`, or solver failures.
+    pub fn step_with_ground_plane(
+        &mut self,
+        dt_s: f64,
+        plane_z_m: f64,
+        ext_forces: Option<&[[f64; 3]]>,
+    ) -> Result<FlexCompShellStepReceipt, FlexContactStepError> {
+        if !plane_z_m.is_finite() {
+            return Err(FlexContactStepError::InvalidParameter {
+                field: "plane_z_m",
+                value: plane_z_m,
+            });
+        }
+        let n_nodes = self.pos.len();
+        let mut n_dyn = 0usize;
+        let mut total_dyn_mass = 0.0_f64;
+        let mut active_indices = Vec::new();
+        for i in 0..n_nodes {
+            if self.pinned[i] {
+                self.ground_al_multipliers_n[i] = 0.0;
+                continue;
+            }
+            n_dyn += 1;
+            total_dyn_mass += self.node_masses[i];
+            let gap_m = (self.pos[i][2] - self.contact_radius_m) - plane_z_m;
+            if gap_m <= self.contact_margin_m || self.ground_al_multipliers_n[i] > 0.0 {
+                active_indices.push(i);
+            } else {
+                self.ground_al_multipliers_n[i] = 0.0;
+            }
+        }
+        let mult = n_dyn.max(1);
+        let quad_w = if n_dyn > 0 { 1.0 / (n_dyn as f64) } else { 1.0 };
+        let mut contacts = Vec::with_capacity(active_indices.len());
+        for &i in &active_indices {
+            let gap_m = (self.pos[i][2] - self.contact_radius_m) - plane_z_m;
+            contacts.push(FlexPassiveContactSpec {
+                side_a: FlexContactSide::Static,
+                side_b: FlexContactSide::StandardFlex {
+                    nodes: vec![WeightedNode3 {
+                        dof_start: 3 * i,
+                        weight: 1.0,
+                        mass_kg: self.node_masses[i],
+                    }],
+                    dynamic_mass_total_kg: total_dyn_mass,
+                    quadrature_weight: quad_w,
+                },
+                normal: [0.0, 0.0, 1.0],
+                gap_m,
+                rel_vel_m_s: self.vel[i],
+                lambda_n: self.ground_al_multipliers_n[i],
+                friction_mu: self.friction_coeff,
+                pair_multiplicity: mult,
+            });
+        }
+        let mut evals = Vec::with_capacity(contacts.len());
+        let receipt = self.step_with_contacts(dt_s, &contacts, ext_forces, Some(&mut evals))?;
+        // Quasi-static AL dual refinement: update persistent multipliers only once a
+        // vertex has damped below 1e-3 m/s normal speed so lagged dual updates never
+        // pump energy into dynamic impact bounces (while still driving static gap -> 0).
+        const AL_DUAL_RELAXATION: f64 = 0.10;
+        const QUASI_STATIC_VN_M_S: f64 = 1.0e-3;
+        for (&node_idx, ev) in active_indices.iter().zip(evals.iter()) {
+            let gap_post = (self.pos[node_idx][2] - self.contact_radius_m) - plane_z_m;
+            if gap_post > self.contact_margin_m {
+                self.ground_al_multipliers_n[node_idx] = 0.0;
+            } else if self.vel[node_idx][2].abs() <= QUASI_STATIC_VN_M_S {
+                let lam_old = self.ground_al_multipliers_n[node_idx];
+                let lam_target =
+                    flex_contact_al_multiplier_update(ev.stiffness_k, gap_post, lam_old);
+                self.ground_al_multipliers_n[node_idx] =
+                    (1.0 - AL_DUAL_RELAXATION) * lam_old + AL_DUAL_RELAXATION * lam_target;
+            }
         }
         Ok(receipt)
     }
@@ -2353,5 +3611,174 @@ mod tests {
             assert_eq!(state.flex_vel[i], [0.0; 3]);
         }
         assert!(state.flex_pos[3][2] < rest[3][2], "free tip vertex must deflect downward under gravity");
+    }
+
+    #[test]
+    fn edge_tri_and_cr1_shell_spd_tangents_match_central_fd_at_rest() {
+        let rest = [
+            [0.0, 0.0, 0.0],
+            [0.2, 0.0, 0.0],
+            [0.2, 0.2, 0.0],
+            [0.0, 0.2, 0.0],
+        ];
+        let tris = [[0, 1, 2], [0, 2, 3]];
+        let mat = EdgeHyperMaterial {
+            young_modulus: 2.0e5,
+            poisson_ratio: 0.30,
+            damping: 0.01,
+        };
+        let eps = 1.0e-7;
+
+        // 1. EdgeTriMesh rest tangent vs central FD.
+        let tri_mesh = EdgeTriMesh::from_rest_mesh(&rest, &tris, mat, 0.004).unwrap();
+        let k_mem = assemble_edge_tri_spd_tangent(&tri_mesh, &rest).unwrap();
+        let mut fp = [[0.0; 3]; 4];
+        let mut fm = [[0.0; 3]; 4];
+        let mut max_err_m = 0.0_f64;
+        let mut max_ref_m = 0.0_f64;
+        for j in 0..12 {
+            let mut xp = rest;
+            let mut xm = rest;
+            xp[j / 3][j % 3] += eps;
+            xm[j / 3][j % 3] -= eps;
+            tri_mesh.evaluate_into(&xp, None, 0.0, &mut fp).unwrap();
+            tri_mesh.evaluate_into(&xm, None, 0.0, &mut fm).unwrap();
+            for i in 0..12 {
+                let fd = -(fp[i / 3][i % 3] - fm[i / 3][i % 3]) / (2.0 * eps);
+                let ana = k_mem.get(i, j);
+                max_ref_m = max_ref_m.max(fd.abs());
+                max_err_m = max_err_m.max((ana - fd).abs());
+            }
+        }
+        assert!(
+            max_err_m <= 1.0e-6 * max_ref_m.max(1.0),
+            "EdgeTriMesh rest SPD tangent vs FD err={max_err_m:e} (ref={max_ref_m:e})"
+        );
+
+        // 2. Cr1ShellModel Gauss-Newton SPD tangent vs central FD at rest.
+        let smat = Cr1ShellMaterial {
+            young_modulus: 2.0e6,
+            poisson_ratio: 0.30,
+            thickness: 0.005,
+            damping: 0.01,
+            yield_strain: None,
+        };
+        let shell = Cr1ShellModel::from_rest_mesh(&rest, &tris, smat).unwrap();
+        let mut sws = Cr1ShellWorkspace::new(&shell);
+        let k_bend = assemble_cr1_shell_spd_tangent(&shell, &rest).unwrap();
+        let mut max_err_b = 0.0_f64;
+        let mut max_ref_b = 0.0_f64;
+        for j in 0..12 {
+            let mut xp = rest;
+            let mut xm = rest;
+            xp[j / 3][j % 3] += eps;
+            xm[j / 3][j % 3] -= eps;
+            shell.evaluate_into(&xp, None, None, &mut sws, &mut fp).unwrap();
+            shell.evaluate_into(&xm, None, None, &mut sws, &mut fm).unwrap();
+            for i in 0..12 {
+                let fd = -(fp[i / 3][i % 3] - fm[i / 3][i % 3]) / (2.0 * eps);
+                let ana = k_bend.get(i, j);
+                let ana_t = k_bend.get(j, i);
+                assert!((ana - ana_t).abs() <= 1.0e-10 * ana.abs().max(1.0));
+                max_ref_b = max_ref_b.max(fd.abs());
+                max_err_b = max_err_b.max((ana - fd).abs());
+            }
+        }
+        assert!(
+            max_err_b <= 1.0e-6 * max_ref_b.max(1.0),
+            "Cr1Shell rest Gauss-Newton tangent vs FD err={max_err_b:e} (ref={max_ref_b:e})"
+        );
+    }
+
+    #[test]
+    fn compiled_flexcomp_shell_ground_weight_equilibrium_crease_plasticity_and_bvh() {
+        // 1. Flat cloth drop onto z=0 plane converges to exact weight equilibrium M * g.
+        let spec = FlexCompShellSpec {
+            topology: FlexCompShellTopology::Grid {
+                count: [4, 4],
+                spacing_m: [0.06, 0.06],
+            },
+            pos_m: [0.0, 0.0, 0.012],
+            quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+            total_mass_kg: 0.6,
+            thickness_m: 0.003,
+            contact_radius_m: 0.002,
+            contact_margin_m: 0.0,
+            friction_coeff: 0.7,
+            material: EdgeHyperMaterial {
+                young_modulus: 5.0e5,
+                poisson_ratio: 0.30,
+                damping: 0.03,
+            },
+            elastic_mode: FlexCompShellElastic2d::Both,
+            bend_yield_strain: None,
+            gravity_m_s2: [0.0, 0.0, -9.81],
+            contact_config: FlexPassiveContactConfig::default(),
+            pins: Vec::new(),
+            enable_self_collision_bvh: true,
+        };
+        let mut cloth = compile_flexcomp_shell(&spec).expect("compile 2D cloth shell");
+        assert!((cloth.total_mass_kg() - 0.6).abs() < 1.0e-12);
+        let mut last = None;
+        for _ in 0..220 {
+            let r = cloth.step_with_ground_plane(0.002, 0.0, None).expect("cloth step");
+            assert!(r.pcg.converged);
+            last = Some(r);
+        }
+        let rec = last.unwrap();
+        let weight_n = 0.6 * 9.81;
+        let rel = (rec.total_normal_force_n - weight_n).abs() / weight_n;
+        assert!(
+            rel < 0.05,
+            "settled cloth normal force {} N must match weight {} N (rel={rel})",
+            rec.total_normal_force_n,
+            weight_n
+        );
+        let z_min = cloth.pos.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+        assert!(z_min > -0.004, "cloth must rest above ground plane (z_min={z_min})");
+
+        // 2. Cantilever cardboard sheet with K2 crease plasticity yields permanently with positive First-Law dissipation!
+        let mut plastic_spec = spec;
+        plastic_spec.topology = FlexCompShellTopology::Grid {
+            count: [3, 2],
+            spacing_m: [0.10, 0.10],
+        };
+        plastic_spec.pos_m = [0.0, 0.0, 0.5];
+        plastic_spec.thickness_m = 0.006;
+        plastic_spec.material.young_modulus = 2.0e6;
+        plastic_spec.bend_yield_strain = Some(0.002);
+        plastic_spec.pins = vec![FlexCompPinSelector::GridRange([0, 0, 0], [0, 1, 0])];
+        let mut card = compile_flexcomp_shell(&plastic_spec).expect("compile plastic cardboard");
+        let mut total_plastic_j = 0.0_f64;
+        let mut total_yielded = 0usize;
+        let tip_load = vec![
+            [0.0; 3],
+            [0.0; 3],
+            [0.0; 3],
+            [0.0; 3],
+            [0.0, 0.0, -4.0],
+            [0.0, 0.0, -4.0],
+        ];
+        for _ in 0..40 {
+            let r = card
+                .step_with_contacts(0.002, &[], Some(&tip_load), None)
+                .expect("card bend step");
+            assert!(r.pcg.converged);
+            total_plastic_j += r.plastic_dissipated_j;
+            total_yielded += r.yielded_edges;
+        }
+        assert!(
+            total_yielded > 0 && total_plastic_j > 0.0,
+            "cardboard crease must yield with strictly positive First-Law dissipation (yielded={total_yielded}, J={total_plastic_j})"
+        );
+        assert!(
+            card.crease_plastic
+                .as_ref()
+                .unwrap()
+                .bend_plastic()
+                .iter()
+                .any(|&a| a.abs() > 1.0e-3),
+            "permanent plastic crease angle must remain stored after yielding"
+        );
     }
 }
