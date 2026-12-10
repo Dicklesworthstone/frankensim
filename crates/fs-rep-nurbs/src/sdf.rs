@@ -20,8 +20,9 @@ use crate::surface::{
 };
 use crate::trim::{
     AdmittedTrimmedPatch, Classification, TRIM_CLASSIFY_MAX_WORK_UNITS, TrimClassificationRun,
-    TrimmedPatch,
+    TrimmedPatch, TrimmedPatchAdmissionRun,
 };
+use core::ops::ControlFlow;
 use fs_evidence::NumericalCertificate;
 use fs_exec::{AdmittedBudget, BudgetRefusal, Cx};
 use fs_geom::{Aabb, BettiBounds, Chart, ChartSample, Differentiability, Point3, Vec3};
@@ -214,6 +215,39 @@ impl ShellSdf {
         trims: Vec<Option<TrimmedPatch>>,
         orientation: Orientation,
     ) -> Result<ShellSdf, NurbsError> {
+        Self::new_impl(surfaces, trims, orientation, None)?.ok_or_else(|| NurbsError::Structure {
+            what: "non-cancelling NURBS shell construction was interrupted".to_string(),
+        })
+    }
+
+    /// Transfer sealed surfaces and their optional trims into a shell under
+    /// the caller's budget. The same accountant can fund chart construction
+    /// and queries. The existing trim-validation and query ceilings apply.
+    ///
+    /// The caller owns the input storage and executor scope. This synchronous
+    /// restart-only operation drops its private state on a stop.
+    ///
+    /// # Errors
+    /// Refuses inconsistent budget contexts, malformed inputs and checked
+    /// geometry or static work limits.
+    pub fn new_with_cx(
+        surfaces: Vec<NurbsSurface<f64>>,
+        trims: Vec<Option<TrimmedPatch>>,
+        orientation: Orientation,
+        budget: &mut AdmittedBudget<'_>,
+        cx: &Cx<'_>,
+    ) -> Result<ControlFlow<BudgetRefusal, Self>, NurbsError> {
+        require_matching_budget(budget, cx)?;
+        let shell = Self::new_impl(surfaces, trims, orientation, Some((budget, cx)))?;
+        publish_sdf_result(shell, budget)
+    }
+
+    fn new_impl(
+        surfaces: Vec<NurbsSurface<f64>>,
+        trims: Vec<Option<TrimmedPatch>>,
+        orientation: Orientation,
+        mut budget: SdfBudget<'_, '_, '_>,
+    ) -> Result<Option<Self>, NurbsError> {
         if surfaces.is_empty() {
             return Err(NurbsError::Structure {
                 what: "a shell needs at least one surface".to_string(),
@@ -237,8 +271,36 @@ impl ShellSdf {
                 ),
             });
         }
-        for trim in trims.iter().flatten() {
-            trim.validate_live_with_budget(&mut trim_validation_work_remaining)?;
+        // The trim-slot, surface, and zero-split plan scans each visit the
+        // shell once. Exact loop validation reserves its separate work below.
+        let scan_work = sdf_work_units(3 * trims.len() as u128)?;
+        if sdf_checkpoint_refused(&mut budget, "nurbs-shell-admission")
+            || sdf_charge_refused(&mut budget, "nurbs-shell-scan", scan_work)
+        {
+            return Ok(None);
+        }
+        let mut trimmed_surface_count = 0u128;
+        for trim in &trims {
+            if sdf_checkpoint_refused(&mut budget, "nurbs-shell-trim-slot") {
+                return Ok(None);
+            }
+            let Some(trim) = trim else { continue };
+            let mut checkpoint = |work: Option<u64>| {
+                sdf_checkpoint_refused(&mut budget, "nurbs-shell-trim-validation")
+                    || work.is_some_and(|work| {
+                        sdf_charge_refused(&mut budget, "nurbs-shell-trim-work", work)
+                    })
+            };
+            if matches!(
+                trim.admit_with_shared_validation_budget(
+                    &mut trim_validation_work_remaining,
+                    &mut checkpoint,
+                )?,
+                TrimmedPatchAdmissionRun::Cancelled
+            ) {
+                return Ok(None);
+            }
+            trimmed_surface_count += 1;
         }
         let mut base_work_units = 0u128;
         let mut split_work_units_per_round = 0u128;
@@ -246,6 +308,9 @@ impl ShellSdf {
         let mut max_evaluation_work = 0u128;
         let mut control_aabb_work_units = SDF_CONTROL_AABB_PHASE_WORK;
         for surface in &surfaces {
+            if sdf_checkpoint_refused(&mut budget, "nurbs-shell-surface-plan") {
+                return Ok(None);
+            }
             let work = surface_base_work_units(surface)?;
             if work > CLOSEST_MAX_BASE_WORK_UNITS {
                 return Err(NurbsError::Domain {
@@ -294,7 +359,6 @@ impl ShellSdf {
                     what: "NURBS shell control-support work accounting overflows u128".to_string(),
                 })?;
         }
-        let trimmed_surface_count = trims.iter().filter(|trim| trim.is_some()).count() as u128;
         // The winning surface incurs one ordinary gradient/sign evaluation and
         // may evaluate every fixed regular-witness candidate twice (position,
         // then partials). Charge the largest surface coefficient.
@@ -322,15 +386,16 @@ impl ShellSdf {
         };
         // Do not successfully construct a shell for which even a zero-split
         // query is deterministically inadmissible.
-        let _ = shell.query_work_units(0)?;
-        Ok(shell)
-    }
-
-    fn query_work_units(&self, max_splits: u32) -> Result<u128, NurbsError> {
-        self.query_work_units_with_poll(self.default_distance_budget(max_splits)?, &mut || false)?
-            .ok_or_else(|| NurbsError::Structure {
-                what: "non-cancelling shell work planning was interrupted".to_string(),
-            })
+        if shell
+            .query_work_units_with_poll(shell.default_distance_budget(0)?, &mut || {
+                sdf_checkpoint_refused(&mut budget, "nurbs-shell-distance-plan")
+            })?
+            .is_none()
+            || sdf_checkpoint_refused(&mut budget, "nurbs-shell-publication")
+        {
+            return Ok(None);
+        }
+        Ok(Some(shell))
     }
 
     fn default_distance_budget(&self, max_splits: u32) -> Result<SdfDistanceBudget, NurbsError> {
@@ -830,6 +895,7 @@ pub struct ShellSdfChart {
     shell: ShellSdf,
     tol: f64,
     distance_budget: SdfDistanceBudget,
+    distance_work_units: u64,
     support: Aabb,
 }
 
@@ -846,6 +912,39 @@ impl ShellSdfChart {
         max_splits: u32,
         support_pad: f64,
     ) -> Result<ShellSdfChart, NurbsError> {
+        Self::new_impl(shell, tol, max_splits, support_pad, None)?.ok_or_else(|| {
+            NurbsError::Structure {
+                what: "non-cancelling NURBS chart construction was interrupted".to_string(),
+            }
+        })
+    }
+
+    /// Prepare the chart and project its control support using the caller's
+    /// shared budget. A stop exposes neither the chart nor a partial support.
+    ///
+    /// # Errors
+    /// Refuses inconsistent contexts, malformed settings and static geometry
+    /// or work limits.
+    pub fn new_with_cx(
+        shell: ShellSdf,
+        tol: f64,
+        max_splits: u32,
+        support_pad: f64,
+        budget: &mut AdmittedBudget<'_>,
+        cx: &Cx<'_>,
+    ) -> Result<ControlFlow<BudgetRefusal, Self>, NurbsError> {
+        require_matching_budget(budget, cx)?;
+        let chart = Self::new_impl(shell, tol, max_splits, support_pad, Some((budget, cx)))?;
+        publish_sdf_result(chart, budget)
+    }
+
+    fn new_impl(
+        shell: ShellSdf,
+        tol: f64,
+        max_splits: u32,
+        support_pad: f64,
+        mut budget: SdfBudget<'_, '_, '_>,
+    ) -> Result<Option<Self>, NurbsError> {
         if !tol.is_finite() || tol < 0.0 {
             return Err(NurbsError::Domain {
                 what: "NURBS SDF tolerance must be finite and non-negative".to_string(),
@@ -857,24 +956,82 @@ impl ShellSdfChart {
             });
         }
         let distance_budget = shell.default_distance_budget(max_splits)?;
-        let _ = shell.query_work_units_with_poll(distance_budget, &mut || false)?;
-        let support = shell.control_aabb(support_pad)?;
-        Ok(ShellSdfChart {
+        let plan_work = sdf_work_units(shell.surfaces.len() as u128)?;
+        if sdf_checkpoint_refused(&mut budget, "nurbs-chart-admission")
+            || sdf_charge_refused(&mut budget, "nurbs-chart-plan", plan_work)
+        {
+            return Ok(None);
+        }
+        let Some(distance_work) = shell.query_work_units_with_poll(distance_budget, &mut || {
+            sdf_checkpoint_refused(&mut budget, "nurbs-chart-distance-plan")
+        })?
+        else {
+            return Ok(None);
+        };
+        enforce_control_aabb_work(shell.control_aabb_work_units)?;
+        let support_work = sdf_work_units(shell.control_aabb_work_units)?;
+        if sdf_checkpoint_refused(&mut budget, "nurbs-chart-support")
+            || sdf_charge_refused(&mut budget, "nurbs-chart-support-work", support_work)
+        {
+            return Ok(None);
+        }
+        let ControlAabbRun::Complete { aabb: support } = shell
+            .control_aabb_with_poll(support_pad, &mut || {
+                sdf_checkpoint_refused(&mut budget, "nurbs-chart-support")
+            })?
+        else {
+            return Ok(None);
+        };
+        if sdf_checkpoint_refused(&mut budget, "nurbs-chart-publication") {
+            return Ok(None);
+        }
+        Ok(Some(ShellSdfChart {
             shell,
             tol,
             distance_budget,
+            distance_work_units: sdf_work_units(distance_work)?,
             support,
-        })
+        }))
     }
 
-    /// Signed-or-unsigned distance estimate for one point.
-    fn sample_with_poll(
+    /// Evaluate one measured point with the same accountant used for shell,
+    /// chart, or tile work. Cancellation or exhaustion returns a typed stop.
+    ///
+    /// # Errors
+    /// Refuses inconsistent contexts, non-finite points and nested geometry
+    /// errors.
+    pub fn eval_with_cx(
         &self,
         x: Point3,
-        should_cancel: &mut impl FnMut() -> bool,
-    ) -> Result<ChartSample, NurbsError> {
+        budget: &mut AdmittedBudget<'_>,
+        cx: &Cx<'_>,
+    ) -> Result<ControlFlow<BudgetRefusal, ChartSample>, NurbsError> {
+        require_matching_budget(budget, cx)?;
         let q = [x.x, x.y, x.z];
         validate_distance_request(q, self.tol)?;
+        let mut context = Some((&mut *budget, cx));
+        if sdf_checkpoint_refused(&mut context, "nurbs-chart-point-admission")
+            || sdf_charge_refused(
+                &mut context,
+                "nurbs-chart-point-work",
+                self.distance_work_units,
+            )
+        {
+            return publish_sdf_result(None, budget);
+        }
+        let sample = self.sample_with_poll(q, &mut || {
+            sdf_checkpoint_refused(&mut context, "nurbs-chart-point")
+        })?;
+        let reached_publication =
+            !sdf_checkpoint_refused(&mut context, "nurbs-chart-point-publication");
+        publish_sdf_result(reached_publication.then_some(sample), budget)
+    }
+
+    fn sample_with_poll(
+        &self,
+        q: [f64; 3],
+        should_cancel: &mut impl FnMut() -> bool,
+    ) -> Result<ChartSample, NurbsError> {
         let Some((query, admitted_surface)) = self.shell.distance_after_preflight(
             q,
             self.tol,
@@ -1143,8 +1300,12 @@ fn oriented_sign_at(
 
 impl Chart for ShellSdfChart {
     fn eval(&self, x: Point3, cx: &Cx<'_>) -> ChartSample {
+        let q = [x.x, x.y, x.z];
+        if validate_distance_request(q, self.tol).is_err() {
+            return unavailable_chart_sample();
+        }
         let mut cancelled = false;
-        self.sample_with_poll(x, &mut || {
+        self.sample_with_poll(q, &mut || {
             cancelled = cancelled || cx.checkpoint().is_err();
             cancelled
         })
@@ -1553,39 +1714,62 @@ pub fn generate_tile_with_cx(
     budget: &mut AdmittedBudget<'_>,
     cx: &Cx<'_>,
 ) -> Result<SdfTileRun, NurbsError> {
-    if budget.consumption().admitted != cx.budget() {
-        return Err(NurbsError::Domain {
-            what: "SDF tile requires a budget admitted from the supplied Cx".to_string(),
-        });
-    }
-    match generate_tile_impl(chart, aabb, request, Some((budget, cx)))? {
-        Some(tile) => Ok(SdfTileRun::Complete { tile }),
-        None => {
-            let reason = budget
-                .consumption()
-                .refusal
-                .ok_or_else(|| NurbsError::Structure {
-                    what: "SDF tile stopped without an accountant refusal".to_string(),
-                })?;
-            Ok(SdfTileRun::Stopped { reason })
-        }
-    }
+    require_matching_budget(budget, cx)?;
+    let tile = generate_tile_impl(chart, aabb, request, Some((budget, cx)))?;
+    Ok(match publish_sdf_result(tile, budget)? {
+        ControlFlow::Continue(tile) => SdfTileRun::Complete { tile },
+        ControlFlow::Break(reason) => SdfTileRun::Stopped { reason },
+    })
 }
 
-fn tile_checkpoint_refused(
-    budget: &mut Option<(&mut AdmittedBudget<'_>, &Cx<'_>)>,
-    phase: &'static str,
-) -> bool {
+type SdfBudget<'run, 'clock, 'scope> = Option<(&'run mut AdmittedBudget<'clock>, &'run Cx<'scope>)>;
+
+fn require_matching_budget(budget: &AdmittedBudget<'_>, cx: &Cx<'_>) -> Result<(), NurbsError> {
+    if budget.consumption().admitted != cx.budget() {
+        return Err(NurbsError::Domain {
+            what: "NURBS SDF requires a budget admitted from the supplied Cx".to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn publish_sdf_result<T>(
+    result: Option<T>,
+    budget: &AdmittedBudget<'_>,
+) -> Result<ControlFlow<BudgetRefusal, T>, NurbsError> {
+    if let Some(reason) = budget.consumption().refusal {
+        return Ok(ControlFlow::Break(reason));
+    }
+    result
+        .map(ControlFlow::Continue)
+        .ok_or_else(|| NurbsError::Structure {
+            what: "NURBS SDF stopped without an accountant refusal".to_string(),
+        })
+}
+
+fn sdf_work_units(work: u128) -> Result<u64, NurbsError> {
+    u64::try_from(work).map_err(|_| NurbsError::Domain {
+        what: "NURBS SDF work does not fit the caller's u64 accounting".to_string(),
+    })
+}
+
+fn sdf_checkpoint_refused(budget: &mut SdfBudget<'_, '_, '_>, phase: &'static str) -> bool {
     budget
         .as_mut()
         .is_some_and(|(budget, cx)| budget.checkpoint(phase, cx).is_err())
+}
+
+fn sdf_charge_refused(budget: &mut SdfBudget<'_, '_, '_>, phase: &'static str, work: u64) -> bool {
+    budget
+        .as_mut()
+        .is_some_and(|(accountant, _)| accountant.charge_cost(phase, work).is_err())
 }
 
 fn generate_tile_impl(
     chart: &ShellSdfChart,
     aabb: &Aabb,
     request: SdfTileRequest,
-    mut budget: Option<(&mut AdmittedBudget<'_>, &Cx<'_>)>,
+    mut budget: SdfBudget<'_, '_, '_>,
 ) -> Result<Option<SdfTile>, NurbsError> {
     let SdfTileRequest {
         n,
@@ -1657,7 +1841,7 @@ fn generate_tile_impl(
     }
     let coarse_budget = chart.shell.default_distance_budget(max_splits / 4)?;
     let fine_budget = chart.shell.default_distance_budget(max_splits)?;
-    let mut planning_refused = || tile_checkpoint_refused(&mut budget, "nurbs-tile-preflight");
+    let mut planning_refused = || sdf_checkpoint_refused(&mut budget, "nurbs-tile-preflight");
     let Some(coarse_work) = chart
         .shell
         .query_work_units_with_poll(coarse_budget, &mut planning_refused)?
@@ -1713,16 +1897,14 @@ fn generate_tile_impl(
             what: "SDF tile refinement scale is not representable as finite f64".to_string(),
         });
     }
-    if tile_checkpoint_refused(&mut budget, "nurbs-tile-allocation") {
+    if sdf_checkpoint_refused(&mut budget, "nurbs-tile-allocation")
+        || sdf_charge_refused(
+            &mut budget,
+            "nurbs-tile-work",
+            sdf_work_units(worst_case_work)?,
+        )
+    {
         return Ok(None);
-    }
-    if let Some((accountant, _)) = budget.as_mut() {
-        let work = u64::try_from(worst_case_work).map_err(|_| NurbsError::Domain {
-            what: "SDF tile work does not fit the caller's u64 accounting".to_string(),
-        })?;
-        if accountant.charge_cost("nurbs-tile-work", work).is_err() {
-            return Ok(None);
-        }
     }
     let mut values = Vec::new();
     values
@@ -1746,7 +1928,7 @@ fn generate_tile_impl(
     for k in 0..n {
         for j in 0..n {
             for i in 0..n {
-                if tile_checkpoint_refused(&mut budget, "nurbs-tile-cell") {
+                if sdf_checkpoint_refused(&mut budget, "nurbs-tile-cell") {
                     return Ok(None);
                 }
                 #[allow(clippy::cast_precision_loss)]
@@ -1761,7 +1943,7 @@ fn generate_tile_impl(
                     chart
                         .shell
                         .distance_after_preflight(q, tol_far, coarse_budget, &mut || {
-                            tile_checkpoint_refused(&mut budget, "nurbs-tile-coarse")
+                            sdf_checkpoint_refused(&mut budget, "nurbs-tile-coarse")
                         })?
                 else {
                     return Ok(None);
@@ -1771,7 +1953,7 @@ fn generate_tile_impl(
                         q,
                         tol_near,
                         fine_budget,
-                        &mut || tile_checkpoint_refused(&mut budget, "nurbs-tile-fine"),
+                        &mut || sdf_checkpoint_refused(&mut budget, "nurbs-tile-fine"),
                     )?
                     else {
                         return Ok(None);
@@ -1790,7 +1972,7 @@ fn generate_tile_impl(
                     tile.worst_far_width = tile.worst_far_width.max(width);
                 }
                 if query.trim_downgrade {
-                    if tile_checkpoint_refused(&mut budget, "nurbs-tile-storage") {
+                    if sdf_checkpoint_refused(&mut budget, "nurbs-tile-storage") {
                         return Ok(None);
                     }
                     tile.downgraded += 1;
@@ -1806,9 +1988,9 @@ fn generate_tile_impl(
                     continue;
                 }
                 let sign = chart.sign_and_gradient(q, &query, admitted_surface, &mut || {
-                    tile_checkpoint_refused(&mut budget, "nurbs-tile-sign")
+                    sdf_checkpoint_refused(&mut budget, "nurbs-tile-sign")
                 });
-                if tile_checkpoint_refused(&mut budget, "nurbs-tile-storage") {
+                if sdf_checkpoint_refused(&mut budget, "nurbs-tile-storage") {
                     return Ok(None);
                 }
                 let Some((sign, _)) = sign else {
@@ -1849,7 +2031,7 @@ fn generate_tile_impl(
             }
         }
     }
-    if tile_checkpoint_refused(&mut budget, "nurbs-tile-publication") {
+    if sdf_checkpoint_refused(&mut budget, "nurbs-tile-publication") {
         return Ok(None);
     }
     Ok(Some(tile))

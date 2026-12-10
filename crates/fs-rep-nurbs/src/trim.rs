@@ -259,22 +259,27 @@ impl TrimLoop {
         &'a self,
         cx: &Cx<'_>,
     ) -> Result<TrimLoopAdmissionRun<'a>, NurbsError> {
-        let curve = match self.curve.admit_with_cx(cx)? {
+        self.admit_with_poll(&mut || cx.checkpoint().is_err())
+    }
+
+    fn admit_with_poll(
+        &self,
+        should_cancel: &mut impl FnMut() -> bool,
+    ) -> Result<TrimLoopAdmissionRun<'_>, NurbsError> {
+        let curve = match self.curve.admit_with_poll(should_cancel)? {
             CurveAdmissionRun::Complete { admitted } => admitted,
             CurveAdmissionRun::Cancelled => return Ok(TrimLoopAdmissionRun::Cancelled),
         };
         let (lo, hi) = curve.knots().domain();
-        let start = match curve.eval_with_cx(lo, cx)? {
+        let start = match curve.eval_with_poll(lo, should_cancel)? {
             CurveEvaluationRun::Complete { point } => point,
             CurveEvaluationRun::Cancelled => return Ok(TrimLoopAdmissionRun::Cancelled),
         };
-        let end = match curve.eval_with_cx(hi, cx)? {
+        let end = match curve.eval_with_poll(hi, should_cancel)? {
             CurveEvaluationRun::Complete { point } => point,
             CurveEvaluationRun::Cancelled => return Ok(TrimLoopAdmissionRun::Cancelled),
         };
-        match validate_trim_loop_after_endpoints_with_poll(curve, start, end, || {
-            cx.checkpoint().is_err()
-        })? {
+        match validate_trim_loop_after_endpoints_with_poll(curve, start, end, should_cancel)? {
             TrimLoopValidationOutcome::Complete => Ok(TrimLoopAdmissionRun::Complete {
                 admitted: AdmittedTrimLoop { inner: self },
             }),
@@ -699,11 +704,23 @@ fn preflight_trimmed_patch_copy_with_poll(
 }
 
 impl TrimmedPatch {
-    pub(crate) fn validate_live_with_budget(
+    /// Give a compound caller one checkpoint and the admitted exact-work
+    /// charge before opening any of the patch's loop views.
+    pub(crate) fn admit_with_shared_validation_budget(
         &self,
         work_remaining: &mut u128,
-    ) -> Result<(), NurbsError> {
-        self.admit_with_budget(work_remaining).map(|_| ())
+        checkpoint: &mut impl FnMut(Option<u64>) -> bool,
+    ) -> Result<TrimmedPatchAdmissionRun<'_>, NurbsError> {
+        self.admit_with_control(
+            work_remaining,
+            checkpoint,
+            &mut |trim_loop, poll| match trim_loop.admit_with_poll(&mut || poll())? {
+                TrimLoopAdmissionRun::Complete { .. } => {
+                    Ok(TrimmedPatchValidationOutcome::Complete)
+                }
+                TrimLoopAdmissionRun::Cancelled => Ok(TrimmedPatchValidationOutcome::Cancelled),
+            },
+        )
     }
 
     fn admit_with_budget<'a>(
@@ -729,6 +746,22 @@ impl TrimmedPatch {
         should_cancel: &mut impl FnMut() -> bool,
         admit_loop: &mut impl FnMut(&TrimLoop) -> Result<TrimmedPatchValidationOutcome, NurbsError>,
     ) -> Result<TrimmedPatchAdmissionRun<'a>, NurbsError> {
+        self.admit_with_control(
+            work_remaining,
+            &mut |_| should_cancel(),
+            &mut |trim_loop, _| admit_loop(trim_loop),
+        )
+    }
+
+    fn admit_with_control<'a>(
+        &'a self,
+        work_remaining: &mut u128,
+        checkpoint: &mut impl FnMut(Option<u64>) -> bool,
+        admit_loop: &mut impl FnMut(
+            &TrimLoop,
+            &mut dyn FnMut() -> bool,
+        ) -> Result<TrimmedPatchValidationOutcome, NurbsError>,
+    ) -> Result<TrimmedPatchAdmissionRun<'a>, NurbsError> {
         let minimum_work = (self.loops.len() as u128)
             .checked_mul(TRIM_MIN_LOOP_VALIDATION_WORK_UNITS)
             .ok_or_else(|| NurbsError::Domain {
@@ -742,7 +775,7 @@ impl TrimmedPatch {
                 ),
             });
         }
-        if should_cancel() {
+        if checkpoint(None) {
             return Ok(TrimmedPatchAdmissionRun::Cancelled);
         }
         let mut validation_work = 0u128;
@@ -753,27 +786,30 @@ impl TrimmedPatch {
                 .ok_or_else(|| NurbsError::Domain {
                     what: "trim live-validation accounting overflows u128".to_string(),
                 })?;
-            if trim_poll_due(&mut operations_since_poll, should_cancel) {
+            if trim_poll_due(&mut operations_since_poll, &mut || checkpoint(None)) {
                 return Ok(TrimmedPatchAdmissionRun::Cancelled);
             }
         }
         spend_trim_work(work_remaining, validation_work, "live validation")?;
-        if should_cancel() {
+        let planned = u64::try_from(validation_work).map_err(|_| NurbsError::Domain {
+            what: "trim live validation exceeds u64 work accounting".to_string(),
+        })?;
+        if checkpoint(Some(planned)) {
             return Ok(TrimmedPatchAdmissionRun::Cancelled);
         }
         operations_since_poll = 0;
         for trim_loop in &self.loops {
-            match admit_loop(trim_loop)? {
+            match admit_loop(trim_loop, &mut || checkpoint(None))? {
                 TrimmedPatchValidationOutcome::Complete => {}
                 TrimmedPatchValidationOutcome::Cancelled => {
                     return Ok(TrimmedPatchAdmissionRun::Cancelled);
                 }
             }
-            if trim_poll_due(&mut operations_since_poll, should_cancel) {
+            if trim_poll_due(&mut operations_since_poll, &mut || checkpoint(None)) {
                 return Ok(TrimmedPatchAdmissionRun::Cancelled);
             }
         }
-        if should_cancel() {
+        if checkpoint(None) {
             return Ok(TrimmedPatchAdmissionRun::Cancelled);
         }
         Ok(TrimmedPatchAdmissionRun::Complete {
@@ -929,12 +965,9 @@ impl TrimmedPatch {
         cx: &Cx<'_>,
     ) -> Result<TrimmedPatchAdmissionRun<'a>, NurbsError> {
         let mut work_remaining = TRIM_CLASSIFY_MAX_WORK_UNITS;
-        let mut should_cancel = || cx.checkpoint().is_err();
-        let mut admit_loop = |trim_loop: &TrimLoop| match trim_loop.admit_with_cx(cx)? {
-            TrimLoopAdmissionRun::Complete { .. } => Ok(TrimmedPatchValidationOutcome::Complete),
-            TrimLoopAdmissionRun::Cancelled => Ok(TrimmedPatchValidationOutcome::Cancelled),
-        };
-        self.admit_with_budget_and_poll(&mut work_remaining, &mut should_cancel, &mut admit_loop)
+        self.admit_with_shared_validation_budget(&mut work_remaining, &mut |_| {
+            cx.checkpoint().is_err()
+        })
     }
 
     /// Certified classification of a parameter-space point.
@@ -1001,15 +1034,9 @@ impl TrimmedPatch {
         validate_classification_box(min, max)?;
         let mut work_remaining = TRIM_CLASSIFY_MAX_WORK_UNITS;
         let mut should_cancel = || cx.checkpoint().is_err();
-        let mut admit_loop = |trim_loop: &TrimLoop| match trim_loop.admit_with_cx(cx)? {
-            TrimLoopAdmissionRun::Complete { .. } => Ok(TrimmedPatchValidationOutcome::Complete),
-            TrimLoopAdmissionRun::Cancelled => Ok(TrimmedPatchValidationOutcome::Cancelled),
-        };
-        let admitted = match self.admit_with_budget_and_poll(
-            &mut work_remaining,
-            &mut should_cancel,
-            &mut admit_loop,
-        )? {
+        let admitted = match self
+            .admit_with_shared_validation_budget(&mut work_remaining, &mut |_| should_cancel())?
+        {
             TrimmedPatchAdmissionRun::Complete { admitted } => admitted,
             TrimmedPatchAdmissionRun::Cancelled => return Ok(TrimClassificationRun::Cancelled),
         };

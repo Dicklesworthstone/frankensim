@@ -1067,6 +1067,18 @@ existing non-finite `NoClaim` sample. Nested kernels retain their fixed-stride
 polling; destructors, allocators and wall-time preemption remain outside this
 claim.
 
+The caller can carry one `Cx` and `AdmittedBudget` through
+`ShellSdf::new_with_cx`, `ShellSdfChart::new_with_cx`,
+`ShellSdfChart::eval_with_cx`, and `generate_tile_with_cx`. Shell admission
+checks the existing shape caps before it visits any trim slot. Each exact
+trim work charge is reserved before loop, knot, control and endpoint
+validation, against both the existing shell ceiling and the caller's cost
+quota. The kernel checks the same cancellation gate, deadline and poll quota
+through the nested validation. Chart preparation charges its plan scan and
+control support before traversal. Point and tile queries charge the admitted
+search envelopes using that same accountant. Interruption exposes neither
+an unfinished shell or chart nor a measured sample from interrupted work.
+
 The chart retains the control-support box and distance plan validated at
 construction. Each point query checks its coordinates and reuses that plan.
 `generate_tile_with_cx` walks the same x-fastest grid and uses the same

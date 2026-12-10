@@ -10,14 +10,19 @@
 
 use asupersync::time::TimeSource;
 use asupersync::types::{Budget, Time};
+use core::ops::ControlFlow;
 use fs_evidence::NumericalKind;
-use fs_exec::{AdmittedBudget, BudgetRefusal, CancelGate, Cx, ExecMode, StreamKey};
+use fs_exec::{
+    AdmittedBudget, BudgetConsumption, BudgetRefusal, CancelGate, Cancelled, Cx, ExecMode,
+    RunError, RunId, StreamKey, TileKernel, TilePlan, TilePool, TilePoolCompletionDisposition,
+};
 use fs_geom::{Aabb, Chart, Differentiability, Point3};
 use fs_rep_nurbs::sdf::{
-    ControlAabbRun, Orientation, SdfDistanceBudget, SdfDistanceRun, SdfTileRequest, SdfTileRun,
-    ShellSdf, ShellSdfChart, generate_tile, generate_tile_with_cx,
+    ControlAabbRun, Orientation, SdfDistanceBudget, SdfDistanceRun, SdfTile, SdfTileRequest,
+    SdfTileRun, ShellSdf, ShellSdfChart, generate_tile, generate_tile_with_cx,
 };
 use fs_rep_nurbs::{KnotVector, NurbsCurve, NurbsSurface, Rat, TrimLoop, TrimmedPatch};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 fn verdict(case: &str, detail: &str) {
@@ -391,12 +396,16 @@ fn unit_plane() -> NurbsSurface<f64> {
     .expect("plane")
 }
 
-fn plane_with_square_hole() -> ShellSdf {
+fn square_hole_trim() -> TrimmedPatch {
     let outer = poly_loop(&[[0, 0], [4, 0], [4, 4], [0, 4]], 4);
     let hole = poly_loop(&[[1, 1], [1, 3], [3, 3], [3, 1]], 4);
+    TrimmedPatch::new(vec![outer, hole])
+}
+
+fn plane_with_square_hole() -> ShellSdf {
     ShellSdf::new(
         vec![unit_plane()],
-        vec![Some(TrimmedPatch::new(vec![outer, hole]))],
+        vec![Some(square_hole_trim())],
         Orientation::Unknown,
     )
     .expect("plane with a hole")
@@ -1047,6 +1056,321 @@ impl TimeSource for CheckpointClock<'_> {
         }
         Time::from_nanos(tick)
     }
+}
+
+#[derive(Default)]
+struct ShellWorkflowPolls {
+    before_chart: u32,
+    before_point: u32,
+    before_tile: u32,
+}
+
+fn trimmed_shell_workflow(
+    budget: &mut AdmittedBudget<'_>,
+    cx: &Cx<'_>,
+    polls: &mut ShellWorkflowPolls,
+) -> Result<ControlFlow<BudgetRefusal, SdfTile>, fs_rep_nurbs::NurbsError> {
+    let shell = match ShellSdf::new_with_cx(
+        vec![unit_plane()],
+        vec![Some(square_hole_trim())],
+        Orientation::Unknown,
+        budget,
+        cx,
+    )? {
+        ControlFlow::Continue(shell) => shell,
+        ControlFlow::Break(reason) => return Ok(ControlFlow::Break(reason)),
+    };
+    polls.before_chart = budget.consumption().polls_used;
+    let chart = match ShellSdfChart::new_with_cx(shell, 1e-4, 48, 0.125, budget, cx)? {
+        ControlFlow::Continue(chart) => chart,
+        ControlFlow::Break(reason) => return Ok(ControlFlow::Break(reason)),
+    };
+    let min = Point3::new(0.0625, 0.0625, 0.25);
+    polls.before_point = budget.consumption().polls_used;
+    let sample = match chart.eval_with_cx(min, budget, cx)? {
+        ControlFlow::Continue(sample) => sample,
+        ControlFlow::Break(reason) => return Ok(ControlFlow::Break(reason)),
+    };
+    assert_eq!(sample.error.kind, NumericalKind::Estimate);
+    assert!(sample.lipschitz.is_none());
+    assert!((sample.signed_distance - 0.25).abs() < 1e-4, "{sample:?}");
+    let aabb = Aabb::new(min, Point3::new(0.1875, 0.1875, 0.75));
+    polls.before_tile = budget.consumption().polls_used;
+    Ok(
+        match generate_tile_with_cx(&chart, &aabb, TILE_REQUEST, budget, cx)? {
+            SdfTileRun::Complete { tile } => ControlFlow::Continue(tile),
+            SdfTileRun::Stopped { reason } => ControlFlow::Break(reason),
+        },
+    )
+}
+
+fn assert_trimmed_plane_tile(tile: &SdfTile) {
+    assert_eq!(tile.downgraded, 0);
+    assert_eq!(tile.values.len(), 8);
+    for (i, &observed) in tile.values.iter().enumerate() {
+        let analytic = if i < 4 { 0.25 } else { 0.75 };
+        assert!(
+            (f64::from(observed) - analytic).abs() < 1e-4,
+            "{i}: {observed}"
+        );
+    }
+}
+
+#[test]
+fn shell_chart_point_and_tile_share_one_cost_and_poll_budget() {
+    let gate = CancelGate::new();
+    let run = |cost, poll_quota| {
+        with_tile_context(
+            &gate,
+            Budget {
+                cost_quota: cost,
+                poll_quota,
+                ..Budget::INFINITE
+            },
+            None,
+            |cx| {
+                let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("ambient budget");
+                let mut phase_polls = ShellWorkflowPolls::default();
+                let result = trimmed_shell_workflow(&mut budget, cx, &mut phase_polls)
+                    .expect("sealed trimmed plane");
+                (result, budget.consumption())
+            },
+        )
+    };
+    let (ControlFlow::Continue(reference), consumption) = run(None, 500_000) else {
+        panic!("the reference must complete");
+    };
+    assert_trimmed_plane_tile(&reference);
+    let (work, polls) = (consumption.cost_charged, consumption.polls_used);
+    let (ControlFlow::Continue(exact), exact_use) = run(Some(work), polls) else {
+        panic!("the exact allowance must complete");
+    };
+    assert_eq!(exact_use.cost_charged, work);
+    assert_eq!(exact_use.polls_used, polls);
+    assert_eq!(exact.values, reference.values);
+    assert!(matches!(
+        run(Some(work - 1), polls).0,
+        ControlFlow::Break(BudgetRefusal::CostExhausted {
+            phase: "nurbs-tile-work",
+            ..
+        })
+    ));
+    let (stopped, consumed) = run(Some(work), polls - 1);
+    let reason = BudgetRefusal::PollsExhausted {
+        phase: "nurbs-tile-publication",
+        quota: polls - 1,
+    };
+    assert!(matches!(stopped, ControlFlow::Break(observed) if observed == reason));
+    assert_eq!(consumed.refusal, Some(reason));
+    assert!(matches!(
+        run(Some(3), polls).0,
+        ControlFlow::Break(BudgetRefusal::CostExhausted {
+            phase: "nurbs-shell-trim-work",
+            remaining: 0,
+            ..
+        })
+    ));
+    println!("trimmed shell, chart, point and tile consumed {work} work units and {polls} polls");
+}
+
+#[test]
+fn shell_refuses_before_publication_during_large_trim_admission() {
+    with_cx_state(true, |cx| {
+        let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("caller budget");
+        let result = ShellSdf::new_with_cx(
+            vec![unit_plane()],
+            vec![Some(square_hole_trim())],
+            Orientation::Unknown,
+            &mut budget,
+            cx,
+        )
+        .expect("pre-cancel is terminal");
+        assert!(matches!(
+            result,
+            ControlFlow::Break(BudgetRefusal::Cancelled {
+                phase: "nurbs-shell-admission"
+            })
+        ));
+        assert_eq!(budget.consumption().cost_charged, 0);
+        assert!(
+            ShellSdf::new_with_cx(
+                Vec::new(),
+                Vec::new(),
+                Orientation::Unknown,
+                &mut budget,
+                cx,
+            )
+            .is_err(),
+            "empty shell is refused before examining cancellation"
+        );
+    });
+    let gate = CancelGate::new();
+    let clock = CheckpointClock {
+        next: AtomicU64::new(0),
+        cancel: None,
+    };
+    with_tile_context(
+        &gate,
+        Budget {
+            deadline: Some(Time::from_nanos(6)),
+            ..Budget::INFINITE
+        },
+        Some(&clock),
+        |cx| {
+            // A 256-span exact square so the nested knot/control scan is real.
+            let mut vertices: Vec<_> = (0_i64..64).map(|i| [i, 0]).collect();
+            vertices.extend((0_i64..64).map(|i| [64, i]));
+            vertices.extend((0_i64..64).map(|i| [64 - i, 64]));
+            vertices.extend((0_i64..64).map(|i| [0, 64 - i]));
+            let patch = TrimmedPatch::new(vec![poly_loop(&vertices, 64)]);
+            let mut budget =
+                AdmittedBudget::admit_ambient(cx, 0).expect("admission before deadline");
+            let result = ShellSdf::new_with_cx(
+                vec![unit_plane()],
+                vec![Some(patch)],
+                Orientation::Unknown,
+                &mut budget,
+                cx,
+            )
+            .expect("typed deadline stop");
+            assert!(matches!(
+                result,
+                ControlFlow::Break(BudgetRefusal::DeadlineExpired {
+                    phase: "nurbs-shell-trim-validation",
+                    deadline_ns: 6,
+                    observed_ns: 6,
+                })
+            ));
+            assert!(budget.consumption().cost_charged > 3);
+        },
+    );
+}
+
+struct TrimmedShellKernel {
+    cancel_at: Option<u64>,
+    observed: Mutex<Option<(ShellWorkflowPolls, BudgetConsumption)>>,
+}
+
+impl TileKernel for TrimmedShellKernel {
+    type Out = u64;
+
+    fn tiles(&self) -> TilePlan {
+        TilePlan::new("nurbs/trimmed-shell-sampling", 1)
+    }
+
+    fn run(&self, _tile: u64, cx: &Cx<'_>) -> ControlFlow<Cancelled, u64> {
+        let clock = CheckpointClock {
+            next: AtomicU64::new(0),
+            cancel: self.cancel_at.map(|at| (cx.cancel_gate(), at)),
+        };
+        let cx = cx
+            .with_stream_seed(cx.stream_key().seed)
+            .with_time_source(&clock);
+        let mut budget = AdmittedBudget::admit_ambient(&cx, 0).expect("worker admission");
+        let mut phase_polls = ShellWorkflowPolls::default();
+        let result = trimmed_shell_workflow(&mut budget, &cx, &mut phase_polls)
+            .expect("trimmed SDF workflow");
+        *self.observed.lock().expect("worker output") = Some((phase_polls, budget.consumption()));
+        match result {
+            ControlFlow::Continue(tile) => {
+                assert_trimmed_plane_tile(&tile);
+                ControlFlow::Continue(tile.values.iter().fold(0_u64, |hash, value| {
+                    hash.rotate_left(7) ^ u64::from(value.to_bits())
+                }))
+            }
+            ControlFlow::Break(BudgetRefusal::Cancelled { .. }) => ControlFlow::Break(Cancelled),
+            ControlFlow::Break(other) => panic!("unexpected worker budget stop: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn trimmed_shell_cancel_drains_the_executor_and_restarts() {
+    let pool = TilePool::for_host(2, 7);
+    let lease = fs_alloc::OperationMemoryLease::bounded(8 * 1024 * 1024);
+    let run = |ordinal, cancel_at| {
+        let kernel = TrimmedShellKernel {
+            cancel_at,
+            observed: Mutex::new(None),
+        };
+        let gate = CancelGate::new();
+        let result = pool
+            .run_declared_leased_budgeted_witnessed(
+                &kernel,
+                &gate,
+                RunId(ordinal),
+                Budget {
+                    deadline: Some(Time::from_nanos(1_000_000)),
+                    poll_quota: 500_000,
+                    cost_quota: Some(1_073_741_824),
+                    ..Budget::INFINITE
+                },
+                &lease,
+            )
+            .expect("real executor completion");
+        result
+            .verify_bundle()
+            .expect("executor witness must verify");
+        let (outcome, _, witness) = result.into_parts();
+        assert!(witness.launched_workers() > 0);
+        assert_eq!(witness.joined_workers(), witness.launched_workers());
+        assert!(witness.executor_transients_quiescent());
+        assert_eq!(witness.lease_used_after(), witness.lease_used_before());
+        assert_eq!(lease.receipt().used_bytes, 0);
+        let (phase_polls, used) = kernel
+            .observed
+            .into_inner()
+            .expect("observed worker")
+            .expect("real kernel must have run");
+        (outcome, witness, phase_polls, used)
+    };
+    let (reference, _, polls, reference_use) = run(1, None);
+    let reference = reference.expect("normal trimmed tile output");
+    assert!(polls.before_chart > 5);
+    for (ordinal, tick, phase) in [
+        (2, 5, "nurbs-shell-trim-validation"),
+        (
+            3,
+            u64::from(polls.before_chart) - 1,
+            "nurbs-shell-publication",
+        ),
+        (4, u64::from(polls.before_chart) + 4, "nurbs-chart-support"),
+        (5, u64::from(polls.before_point) + 2, "nurbs-chart-point"),
+        (6, u64::from(polls.before_tile) + 5, "nurbs-tile-coarse"),
+        (
+            7,
+            u64::from(reference_use.polls_used) - 1,
+            "nurbs-tile-publication",
+        ),
+    ] {
+        let (outcome, witness, _, used) = run(ordinal, Some(tick));
+        assert!(matches!(
+            outcome,
+            Err(RunError::Cancelled {
+                completed: 0,
+                total: 1,
+                ..
+            })
+        ));
+        assert_eq!(used.refusal, Some(BudgetRefusal::Cancelled { phase }));
+        assert_eq!(
+            witness.disposition(),
+            TilePoolCompletionDisposition::Cancelled
+        );
+        assert!(!witness.cancellation_requested_at_entry());
+        assert!(witness.cancellation_requested_at_terminal());
+        assert_eq!(witness.break_tiles(), 1);
+        println!(
+            "cancelled {phase}, joined {}/{} workers, live scopes {}, lease bytes {}",
+            witness.joined_workers(),
+            witness.launched_workers(),
+            witness.live_tile_scopes_at_seal(),
+            witness.lease_used_after()
+        );
+    }
+    let (restart, _, _, restart_use) = run(8, None);
+    assert_eq!(restart.expect("restarted output"), reference);
+    assert_eq!(restart_use, reference_use);
 }
 
 #[test]

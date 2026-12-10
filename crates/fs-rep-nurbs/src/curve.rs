@@ -1560,7 +1560,14 @@ impl<S: Scalar, const DIM: usize> NurbsCurve<S, DIM> {
         cx: &Cx<'_>,
     ) -> Result<CurveAdmissionRun<'a, S, DIM>, NurbsError> {
         let mut should_cancel = || cx.checkpoint().is_err();
-        match self.validate_live_structure_with_poll(&mut should_cancel)? {
+        self.admit_with_poll(&mut should_cancel)
+    }
+
+    pub(crate) fn admit_with_poll(
+        &self,
+        should_cancel: &mut impl FnMut() -> bool,
+    ) -> Result<CurveAdmissionRun<'_, S, DIM>, NurbsError> {
+        match self.validate_live_structure_with_poll(should_cancel)? {
             CurveWorkRun::Complete(()) => Ok(CurveAdmissionRun::Complete {
                 admitted: self.admitted_after_validation(),
             }),
