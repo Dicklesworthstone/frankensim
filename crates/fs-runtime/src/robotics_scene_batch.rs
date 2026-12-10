@@ -1727,6 +1727,17 @@ fn execute_one(
                     quarantine: false,
                 };
             }
+            for (mname, _) in &mocap_updates[env_id] {
+                if !guard.mocap_index_by_name.contains_key(mname.as_str()) {
+                    return SceneBatchOutcome::StepObserveAndRender {
+                        result: Err(RoboticsImportError::UnresolvedContactReference {
+                            context: "step_mocap_ctrl_observe_and_render_all",
+                            name: mname.clone(),
+                        }),
+                        quarantine: false,
+                    };
+                }
+            }
             match catch_unwind(AssertUnwindSafe(|| {
                 for (mname, mpose) in &mocap_updates[env_id] {
                     guard.set_mocap_pose_by_name(mname, *mpose)?;
@@ -2817,6 +2828,46 @@ endsolid cube
         for env_id in 0..4 {
             assert!(!b4.is_quarantined(env_id).unwrap());
             assert_eq!(b4.with_scene(env_id, |s| s.world.time_s()).unwrap(), 0.0);
+        }
+
+        // Misspelled mocap name in a multi-mocap list must ALSO fail cleanly without
+        // partially mutating earlier mocap entries or quarantining any env!
+        let bad_mocap: Vec<Vec<(String, Se3)>> = (0..4)
+            .map(|_| {
+                vec![
+                    (
+                        "cam_rig".to_owned(),
+                        Se3::from_parts(fs_ga::So3::identity(), fs_ga::Vec3::new(9.0, 0.0, 9.0))
+                            .expect("se3"),
+                    ),
+                    ("missing_mocap".to_owned(), Se3::identity()),
+                ]
+            })
+            .collect();
+        let bad_m = b4
+            .step_mocap_ctrl_observe_and_render_all(
+                0.005,
+                &bad_mocap,
+                &ctrls,
+                "wrist_cam",
+                8,
+                8,
+                10.0,
+                true,
+                CameraOutputMask::ALL,
+            )
+            .expect("dispatch bad mocap");
+        assert!(bad_m.iter().all(Result::is_err));
+        for env_id in 0..4 {
+            assert!(!b4.is_quarantined(env_id).unwrap());
+            assert_eq!(b4.with_scene(env_id, |s| s.world.time_s()).unwrap(), 0.0);
+            let p = b4
+                .with_scene(env_id, |s| s.mocap_pose_by_name("cam_rig").unwrap())
+                .unwrap();
+            assert!(
+                (p.translation().x).abs() < 1e-12,
+                "failed mocap batch must not partially mutate cam_rig pose"
+            );
         }
 
         let r1 = b1

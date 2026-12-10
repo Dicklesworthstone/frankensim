@@ -9470,6 +9470,13 @@ impl RoboticsWorld {
                                 - p_stiff[d] * p_disp[d]
                                 - p_damp[d] * self.qvel[d];
                         }
+                        let unsym_ws = self.unsym_ws.get_or_insert_with(|| {
+                            UnsymImplicitWorkspace::from_pattern(
+                                &self.model,
+                                self.metric_ws.pattern(),
+                            )
+                        });
+                        let unsym_pat = Arc::clone(unsym_ws.system_matrix().pattern());
                         for c in &cross_couplings {
                             let mut ldot = 0.0_f64;
                             for (&d, &j) in c.dof_indices.iter().zip(c.jacobian) {
@@ -9484,15 +9491,13 @@ impl RoboticsWorld {
                                 }
                             }
                             if c.damping > 0.0 {
-                                let same_tree = c
-                                    .dof_indices
-                                    .first()
-                                    .filter(|&&d0| d0 < nv)
-                                    .is_some_and(|&d0| {
-                                        let t0 = dof_tree[d0];
-                                        c.dof_indices.iter().all(|&d| d < nv && dof_tree[d] == t0)
-                                    });
-                                if same_tree {
+                                let in_tree_sparsity = c.dof_indices.iter().all(|&r| {
+                                    r < nv
+                                        && c.dof_indices.iter().all(|&col| {
+                                            col < nv && unsym_pat.find_slot(r, col).is_some()
+                                        })
+                                });
+                                if in_tree_sparsity {
                                     passive_rows.push(SparseVelDerivRow {
                                         dof_indices: c.dof_indices,
                                         jacobian: c.jacobian,
@@ -9507,12 +9512,6 @@ impl RoboticsWorld {
                                 }
                             }
                         }
-                        let unsym_ws = self.unsym_ws.get_or_insert_with(|| {
-                            UnsymImplicitWorkspace::from_pattern(
-                                &self.model,
-                                self.metric_ws.pattern(),
-                            )
-                        });
                         let mut lhs = vec![0.0_f64; nv];
                         unsymmetric_implicit_mul_vec_into(
                             &self.model,
@@ -9627,6 +9626,13 @@ impl RoboticsWorld {
                         qfrc_total[d] =
                             prep.command.qfrc_applied[d] + q_pass + q_act - qfrc_bias[d] + q_con;
                     }
+                    let unsym_ws = self.unsym_ws.get_or_insert_with(|| {
+                        UnsymImplicitWorkspace::from_pattern(
+                            &self.model,
+                            self.metric_ws.pattern(),
+                        )
+                    });
+                    let unsym_pat = Arc::clone(unsym_ws.system_matrix().pattern());
                     for c in &cross_couplings {
                         let mut ldot = 0.0_f64;
                         for (&d, &j) in c.dof_indices.iter().zip(c.jacobian) {
@@ -9641,15 +9647,13 @@ impl RoboticsWorld {
                             }
                         }
                         if c.damping > 0.0 {
-                            let same_tree = c
-                                .dof_indices
-                                .first()
-                                .filter(|&&d0| d0 < nv)
-                                .is_some_and(|&d0| {
-                                    let t0 = dof_tree[d0];
-                                    c.dof_indices.iter().all(|&d| d < nv && dof_tree[d] == t0)
-                                });
-                            if same_tree {
+                            let in_tree_sparsity = c.dof_indices.iter().all(|&r| {
+                                r < nv
+                                    && c.dof_indices.iter().all(|&col| {
+                                        col < nv && unsym_pat.find_slot(r, col).is_some()
+                                    })
+                            });
+                            if in_tree_sparsity {
                                 passive_rows.push(SparseVelDerivRow {
                                     dof_indices: c.dof_indices,
                                     jacobian: c.jacobian,
@@ -9664,12 +9668,6 @@ impl RoboticsWorld {
                             }
                         }
                     }
-                    let unsym_ws = self.unsym_ws.get_or_insert_with(|| {
-                        UnsymImplicitWorkspace::from_pattern(
-                            &self.model,
-                            self.metric_ws.pattern(),
-                        )
-                    });
                     let mut qacc_unsym = vec![0.0_f64; nv];
                     solve_unsymmetric_implicit_acc_into(
                         &self.model,
@@ -17061,5 +17059,63 @@ mod tests {
             world.qpos()[4] > 0.08,
             "sibling box must rest cleanly on floor under ImplicitFull"
         );
+
+        // Fresh-eyes regression: branched 2-finger tree (same tree ID 0, sibling branches!)
+        // coupled by a damped tendon with armature must run cleanly under ImplicitFull
+        // (lumping off-branch couplings onto the diagonal without OutOfSparsity) and
+        // close check_fwdinv to machine precision!
+        let palm = Link::new(
+            "palm",
+            None,
+            Se3::identity(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).expect("palm"),
+            iso_inertia(1.0, 0.02),
+        );
+        let finger_l = Link::new(
+            "finger_l",
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.08, 0.0)).expect("fl"),
+            JointModel::revolute(Vec3::new(1.0, 0.0, 0.0), None).expect("flj"),
+            iso_inertia(0.4, 0.005),
+        );
+        let finger_r = Link::new(
+            "finger_r",
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, -0.08, 0.0)).expect("fr"),
+            JointModel::revolute(Vec3::new(1.0, 0.0, 0.0), None).expect("frj"),
+            iso_inertia(0.4, 0.005),
+        );
+        let gripper = Arc::new(ArticulatedModel::new(vec![palm, finger_l, finger_r]).expect("grip"));
+        let mut gworld = RoboticsWorld::new(
+            Arc::clone(&gripper),
+            vec![0.1, 0.25, -0.2],
+            vec![1.5, -2.0, 2.5],
+            RoboticsWorldConfig {
+                integrator: ArticulatedIntegrator::ImplicitFull,
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("gworld");
+        let mut diff_tendon = TendonSpec::fixed("diff_fingers", vec![(1, 1.0), (2, -1.0)]);
+        diff_tendon.spring = TendonSpringLaw::TwoSided {
+            rest_range: [0.0, 0.0],
+            stiffness: 12.0,
+            damping: 0.8,
+        };
+        diff_tendon.armature = 0.05;
+        gworld.add_tendon(diff_tendon).expect("add cross-branch tendon");
+        let gcmd = WorldCommand::zero(3);
+        let gaud = gworld
+            .check_fwdinv(0.005, &gcmd, 1.0e-8)
+            .expect("branched tendon ImplicitFull fwdinv");
+        assert!(
+            gaud.receipt.passed && gaud.receipt.linf_abs_err < 1.0e-10,
+            "branched tendon ImplicitFull fwdinv failed: {:?}",
+            gaud.receipt
+        );
+        gworld
+            .step(0.005, &gcmd)
+            .expect("branched tendon ImplicitFull step");
+        assert!(gworld.qvel().iter().all(|v| v.is_finite()));
     }
 }

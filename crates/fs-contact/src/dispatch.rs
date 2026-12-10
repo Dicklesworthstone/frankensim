@@ -19,7 +19,7 @@ use fs_query::primitives::{
     ColliderPose, ColliderShape, ContactPoint, ContactQuery, PosedPrimitive,
 };
 use fs_query::sdf::octree_sdf::TriangleBvh;
-use fs_query::sdf::{PosedSdf, SdfGeometry};
+use fs_query::sdf::{ParametricSdf, PosedSdf, SdfGeometry};
 
 use crate::heightfield::{
     DEFAULT_MAX_CONTACTS_PER_PAIR as DEFAULT_HF_MAX_CONTACTS, HeightFieldContactError,
@@ -495,37 +495,62 @@ pub fn collide_geom_pair(
                         swapped: false,
                     });
                 }
-                let g = pa.gradient_world(center);
-                let gn = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
-                if gn.is_finite() && gn > 0.5 {
-                    if out.is_empty() {
-                        return Err(DispatchError::OutputBufferTooSmall {
-                            needed: 1,
-                            available: 0,
+                // Avoid rotational symmetry-axis tie-breaker bias on Torus (rho == 0)
+                // and Bowl upper rim cone (rho == 0 above rim), where a full circular
+                // ring of equidistant contact points exists and collide_sdf_into should
+                // generate symmetric multi-point support instead of a single biased normal.
+                let on_rotational_medial_axis = match sa {
+                    SdfGeometry::Parametric(ParametricSdf::Torus { .. }) => {
+                        let p_loc = a.pose.inverse_transform_point(center);
+                        (p_loc[0] * p_loc[0] + p_loc[1] * p_loc[1]).sqrt() < 1.0e-6
+                    }
+                    SdfGeometry::Parametric(ParametricSdf::Bowl {
+                        radius_m,
+                        rim_height_m,
+                        ..
+                    }) => {
+                        let p_loc = a.pose.inverse_transform_point(center);
+                        let rho = (p_loc[0] * p_loc[0] + p_loc[1] * p_loc[1]).sqrt();
+                        let width = (radius_m * radius_m - rim_height_m * rim_height_m)
+                            .max(0.0)
+                            .sqrt();
+                        rho < 1.0e-6 && rim_height_m * rho < width * p_loc[2]
+                    }
+                    _ => false,
+                };
+                if !on_rotational_medial_axis {
+                    let g = pa.gradient_world(center);
+                    let gn = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+                    if gn.is_finite() && gn > 0.5 {
+                        if out.is_empty() {
+                            return Err(DispatchError::OutputBufferTooSmall {
+                                needed: 1,
+                                available: 0,
+                            });
+                        }
+                        let inv_gn = 1.0 / gn;
+                        let n_unit = [g[0] * inv_gn, g[1] * inv_gn, g[2] * inv_gn];
+                        let [normal, tangent1, tangent2] =
+                            build_frame_safe(n_unit, sdf_cfg.tangent_hint_world);
+                        let mid_offset = 0.5 * (dist_center + radius);
+                        let position = [
+                            center[0] - mid_offset * normal[0],
+                            center[1] - mid_offset * normal[1],
+                            center[2] - mid_offset * normal[2],
+                        ];
+                        out[0] = ContactPoint {
+                            position,
+                            normal,
+                            tangent1,
+                            tangent2,
+                            distance: contact_dist,
+                        };
+                        return Ok(DispatchReceipt {
+                            count: 1,
+                            route: NarrowphaseRoute::SdfPair,
+                            swapped: false,
                         });
                     }
-                    let inv_gn = 1.0 / gn;
-                    let n_unit = [g[0] * inv_gn, g[1] * inv_gn, g[2] * inv_gn];
-                    let [normal, tangent1, tangent2] =
-                        build_frame_safe(n_unit, sdf_cfg.tangent_hint_world);
-                    let mid_offset = 0.5 * (dist_center + radius);
-                    let position = [
-                        center[0] - mid_offset * normal[0],
-                        center[1] - mid_offset * normal[1],
-                        center[2] - mid_offset * normal[2],
-                    ];
-                    out[0] = ContactPoint {
-                        position,
-                        normal,
-                        tangent1,
-                        tangent2,
-                        distance: contact_dist,
-                    };
-                    return Ok(DispatchReceipt {
-                        count: 1,
-                        route: NarrowphaseRoute::SdfPair,
-                        swapped: false,
-                    });
                 }
             }
             // Degenerate medial-axis fallback (e.g. sphere center on torus symmetry axis).
@@ -1131,5 +1156,66 @@ mod tests {
             object_distance(&group_a, &group_b, f64::NAN, &cfg, &mut scratch),
             Err(DispatchError::InvalidDistanceCutoff { .. })
         ));
+    }
+
+    #[test]
+    fn sphere_on_torus_symmetry_axis_uses_multicontact_ring_not_biased_single_normal() {
+        let torus = ParametricSdf::Torus {
+            major_radius_m: 0.20,
+            minor_radius_m: 0.05,
+        };
+        let a = PosedGeom::new(
+            GeomCollider::Sdf(SdfGeometry::Parametric(torus)),
+            ColliderPose::from_translation([0.0, 0.0, 0.0]),
+        );
+        // Sphere centered directly on torus symmetry axis (rho == 0) resting in the torus hole:
+        // dist from (0,0,0.12) to ring at rho=0.20, z=0 is sqrt(0.04 + 0.0144) - 0.05 = 0.18324 m.
+        let b = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.20 }),
+            ColliderPose::from_translation([0.0, 0.0, 0.12]),
+        );
+        let cfg = DispatchConfig::default();
+        let mut scratch = NarrowphaseScratch::for_config(&cfg);
+        let zero_cp = ContactPoint {
+            position: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            tangent1: [1.0, 0.0, 0.0],
+            tangent2: [0.0, 1.0, 0.0],
+            distance: 0.0,
+        };
+        let mut out = [zero_cp; 16];
+        let rec = collide_geom_pair(
+            &a,
+            &b,
+            &ContactQuery::new(0.0),
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out,
+        )
+        .expect("torus-axis sphere contact");
+        assert!(
+            rec.count >= 2,
+            "sphere on torus symmetry axis must fall back to multi-contact ring support, got count={}",
+            rec.count
+        );
+        // Off-axis sphere touching torus wall uses exact 1-contact analytic path.
+        let b_off = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.06 }),
+            ColliderPose::from_translation([0.20, 0.0, 0.10]),
+        );
+        let rec_off = collide_geom_pair(
+            &a,
+            &b_off,
+            &ContactQuery::new(0.0),
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out,
+        )
+        .expect("off-axis torus contact");
+        assert_eq!(rec_off.count, 1);
+        assert!((out[0].normal[2] - 1.0).abs() < 1e-12);
+        assert!((out[0].distance - (0.05 - 0.06)).abs() < 1e-12);
     }
 }

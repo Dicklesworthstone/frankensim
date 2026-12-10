@@ -1137,6 +1137,8 @@ pub struct DiscreteMetricWorkspace {
     rk_zero_wrench: Vec<Wrench>,
     rk_disp_passive: Vec<f64>,
     rk_disp_act: Vec<f64>,
+    // Lazily allocated zero-warm-alloc unsymmetric tree-sparse LU scratch (`ImplicitFull`).
+    unsym_ws: Option<UnsymImplicitWorkspace>,
 }
 
 impl DiscreteMetricWorkspace {
@@ -1329,6 +1331,7 @@ impl DiscreteMetricWorkspace {
             rk_zero_wrench: vec![zero_wrench; model.link_count()],
             rk_disp_passive: vec![0.0; nv],
             rk_disp_act: vec![0.0; nv],
+            unsym_ws: None,
         })
     }
 
@@ -4641,32 +4644,42 @@ pub fn step_integrator_into(
                 ws.rhs_eff[i] = params.qfrc_applied[i] + qp + qa - ws.rk_dv[0][i];
                 ws.tmp_vec_b[i] = params.passive_damping[i] + params.act_damping[i];
             }
-            let mut uws = UnsymImplicitWorkspace::from_pattern(model, ws.pattern());
+            let DiscreteMetricWorkspace {
+                pattern,
+                rhs_eff,
+                tmp_vec_a,
+                tmp_vec_b,
+                qacc,
+                unsym_ws,
+                ..
+            } = ws;
+            let uws = unsym_ws
+                .get_or_insert_with(|| UnsymImplicitWorkspace::from_pattern(model, pattern));
             solve_unsymmetric_implicit_acc_into(
                 model,
                 params.base,
                 qpos,
                 qvel,
                 h,
-                &ws.rhs_eff,
-                &ws.tmp_vec_b,
+                rhs_eff,
+                tmp_vec_b,
                 false,
                 &[],
                 &[],
                 None,
                 articulated_ws,
-                &mut uws,
-                &mut ws.qacc,
+                uws,
+                qacc,
             )?;
             for i in 0..nv {
-                qvel_next[i] = qvel[i] + h * ws.qacc[i];
+                qvel_next[i] = qvel[i] + h * qacc[i];
             }
             check_slice_finite("qvel_next", qvel_next)?;
             integrate_pos_into(model, qpos, qvel_next, h, qpos_next)?;
             let mut kinetic_change_j = 0.0;
-            uws.mass.mul_vec_into(&ws.qacc, &mut ws.tmp_vec_a)?;
+            uws.mass.mul_vec_into(qacc, tmp_vec_a)?;
             for i in 0..nv {
-                kinetic_change_j += 0.5 * h * (qvel[i] + qvel_next[i]) * ws.tmp_vec_a[i];
+                kinetic_change_j += 0.5 * h * (qvel[i] + qvel_next[i]) * tmp_vec_a[i];
             }
             let mut phys_diss = 0.0;
             for i in 0..nv {
@@ -6001,24 +6014,21 @@ pub fn assemble_unsymmetric_implicit_matrix_into(
     )?;
 
     // 4. Fold any explicit tendon/cross-branch armature `a * J^T J` within tree sparsity
-    //    (falling back to diagonal lumping for cross-tree couplings so zero-fill-in LU holds).
+    //    (all `(r, c)` pairs must lie in the ancestor-descendant tree pattern; cross-branch
+    //    or cross-tree couplings use SPD diagonal lumping so zero-fill-in LU holds cleanly).
     for coupling in extra_mass_couplings {
         let a_c = coupling.armature.max(0.0);
         if a_c == 0.0 {
             continue;
         }
-        let same_tree = coupling
-            .dof_indices
-            .first()
-            .filter(|&&d0| d0 < nv)
-            .is_some_and(|&d0| {
-                let t0 = ws.dof_tree[d0];
-                coupling
+        let all_in_pattern = coupling.dof_indices.iter().all(|&r| {
+            r < nv
+                && coupling
                     .dof_indices
                     .iter()
-                    .all(|&d| d < nv && ws.dof_tree[d] == t0)
-            });
-        if same_tree {
+                    .all(|&c| c < nv && ws.unsym_mat.pattern().find_slot(r, c).is_some())
+        });
+        if all_in_pattern {
             for (&r, &jr) in coupling.dof_indices.iter().zip(coupling.jacobian) {
                 if jr == 0.0 {
                     continue;
@@ -6027,9 +6037,7 @@ pub fn assemble_unsymmetric_implicit_matrix_into(
                     if jc == 0.0 {
                         continue;
                     }
-                    if ws.unsym_mat.pattern().find_slot(r, c).is_some() {
-                        ws.unsym_mat.add_entry(r, c, a_c * jr * jc)?;
-                    }
+                    ws.unsym_mat.add_entry(r, c, a_c * jr * jc)?;
                 }
             }
         } else {
