@@ -47,6 +47,10 @@ pub mod actuators;
 /// post-clamp cogging, and optional `Component` v1 bond-graph adapter.
 pub mod dcmotor;
 
+/// Interactive simulation timeline (`SimHistory` branch-on-resume ring), real-time
+/// `StepControl` pacer with divergence guard, OU exploration noise, and solver telemetry.
+pub mod sim_control;
+
 /// Sampled speed regulation and held commands on the composition kernel.
 #[cfg(feature = "component")]
 pub mod component;
