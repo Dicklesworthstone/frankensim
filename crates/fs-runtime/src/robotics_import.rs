@@ -4120,8 +4120,19 @@ fn apply_mjcf_option_to_config(
     if let Some(flag) = opt.flags.get("warmstart") {
         if flag.eq_ignore_ascii_case("disable") {
             cfg.enable_primal_warmstart = false;
+            cfg.enable_manifold_warmstart = false;
+            cfg.enable_narrowphase_warmstart = false;
         } else if flag.eq_ignore_ascii_case("enable") {
             cfg.enable_primal_warmstart = true;
+            cfg.enable_manifold_warmstart = true;
+            cfg.enable_narrowphase_warmstart = true;
+        }
+    }
+    if let Some(flag) = opt.flags.get("island") {
+        if flag.eq_ignore_ascii_case("disable") {
+            cfg.enable_island_decomposition = false;
+        } else if flag.eq_ignore_ascii_case("enable") {
+            cfg.enable_island_decomposition = true;
         }
     }
     if let Some(flag) = opt.flags.get("sleep") {

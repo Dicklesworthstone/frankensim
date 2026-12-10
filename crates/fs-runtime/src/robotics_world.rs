@@ -82,7 +82,8 @@ pub use fs_control::sim_control::{
     DivergenceReason, OuControlNoise, SimControlError, SimHistory, SolverStat, StepControl,
     WarningStat,
 };
-use fs_exec::Cx;
+use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ga::{Quat, Se3, So3, Twist, Vec3, Wrench};
 use fs_geom::heightfield::HeightFieldChart;
 use fs_math::det;
@@ -96,14 +97,17 @@ use fs_mbd::articulated::com_frame::{
     com_point_jacobian_world_into, com_pos_into, com_vel_into, compute_invweight0,
     normalize_qpos_quats_into,
 };
-pub use fs_mbd::articulated::discrete_metric::{PgsNesterovConfig, PgsNesterovReceipt};
+pub use fs_mbd::articulated::discrete_metric::{
+    CoupledIslandStepReceipt, PgsNesterovConfig, PgsNesterovReceipt, QaccSmoothSkipReason,
+};
 use fs_mbd::articulated::discrete_metric::{
-    ArticulatedIntegrator, CompliantConstraintRow, CrossBranchCoupling,
+    ArticulatedIntegrator, CompliantConstraintRow, CoupledConeIslandSolver, CrossBranchCoupling,
     DEFAULT_MAX_CONSTRAINT_ROWS, DEFAULT_MAX_DUAL_MATRIX_BYTES, DiscreteMetricError,
     DiscreteMetricInputs, DiscreteMetricWorkspace, DiscreteStepReceipt,
-    eval_compliant_constraint_forces_into, step_discrete_metric_dual_pgs_seeded_into,
-    step_discrete_metric_into, step_discrete_metric_primal_into,
+    eval_compliant_constraint_forces_into, step_discrete_metric_coupled_islands_into,
+    step_discrete_metric_into,
 };
+use fs_mbd::articulated::parallel_islands::ParallelIslandConfig;
 pub use fs_mbd::articulated::inverse_discrete::FwdInvReceipt;
 use fs_mbd::articulated::inverse_discrete::{
     InverseDiscreteWorkspace, check_fwdinv as check_fwdinv_vectors, discrete_qacc_from_velocities,
@@ -802,6 +806,17 @@ pub struct RoboticsWorldConfig {
     /// Warmstart `PrimalCoupledCones` from the previous committed substep's `qacc_last`
     /// gated by MuJoCo's exact primal cost-comparison guard (default `true`).
     pub enable_primal_warmstart: bool,
+    /// Decompose multi-tree coupled-cone solves (`PrimalCoupledCones` and `DualCoupledCones`)
+    /// into independent canonical-root DSU constraint islands (`fs_mbd::articulated::islands`
+    /// + `parallel_islands`), solving unconstrained awake trees directly (default `true`).
+    pub enable_island_decomposition: bool,
+    /// Worker thread count for parallel constraint-island dispatch (clamped to `1..=8`,
+    /// `1` = inline sequential/WASM-safe default; 0-ULP bit-identical across `1..=8` threads).
+    pub island_solver_threads: usize,
+    /// Opt-in MuJoCo H3 `mj_effSkipQaccSmooth` pre-solve skip on eligible warmstarted
+    /// constrained primal Newton/CG islands, strictly audited by `can_skip_qacc_smooth`
+    /// (default `false`).
+    pub enable_skip_qacc_smooth: bool,
     /// Ambient uniform aerodynamic/hydrodynamic fluid medium (`density`, `viscosity`, `wind`;
     /// defaults to [`FluidMedium::vacuum`] with zero runtime overhead).
     pub fluid_medium: FluidMedium,
@@ -869,6 +884,9 @@ impl Default for RoboticsWorldConfig {
             manifold_cache_config: ManifoldCacheConfig::default(),
             enable_joint_frictionloss: true,
             enable_primal_warmstart: true,
+            enable_island_decomposition: true,
+            island_solver_threads: 1,
+            enable_skip_qacc_smooth: false,
             fluid_medium: FluidMedium::vacuum(),
             enable_fluid_inertia_box_fallback: true,
             enable_implicit_fluid_damping: true,
@@ -1545,6 +1563,7 @@ pub struct RoboticsWorldCheckpoint {
     last_islands: Vec<ConstraintIsland>,
     last_total_adhesion_pull_n: f64,
     last_pgs_receipt: Option<PgsNesterovReceipt>,
+    last_island_step_receipt: CoupledIslandStepReceipt,
     geom_adhesions: Vec<f64>,
     geom_surface_vels: Vec<GeomSurfaceVelocity>,
     fluid_medium: FluidMedium,
@@ -1639,6 +1658,8 @@ pub struct RoboticsWorld {
     last_islands: Vec<ConstraintIsland>,
     last_total_adhesion_pull_n: f64,
     last_pgs_receipt: Option<PgsNesterovReceipt>,
+    last_island_step_receipt: CoupledIslandStepReceipt,
+    island_arena_pool: ArenaPool,
     ellipsoid_fluid_geoms: Vec<EllipsoidFluidGeom>,
     fluid_ws: Option<FluidWorkspace>,
     last_qfrc_fluid: Vec<f64>,
@@ -1842,6 +1863,13 @@ impl RoboticsWorld {
             last_islands: Vec::new(),
             last_total_adhesion_pull_n: 0.0,
             last_pgs_receipt: None,
+            last_island_step_receipt: CoupledIslandStepReceipt::default(),
+            island_arena_pool: ArenaPool::new(ArenaConfig {
+                chunk_bytes: 4096,
+                max_chunk_bytes: 4096,
+                free_list_max_bytes: 4096,
+                ..ArenaConfig::default()
+            }),
             ellipsoid_fluid_geoms: Vec::new(),
             fluid_ws: None,
             last_qfrc_fluid: vec![0.0; nv],
@@ -2660,6 +2688,7 @@ impl RoboticsWorld {
         self.last_islands.clear();
         self.last_total_adhesion_pull_n = 0.0;
         self.last_pgs_receipt = None;
+        self.last_island_step_receipt = CoupledIslandStepReceipt::default();
         self.last_qfrc_fluid.fill(0.0);
         self.last_fluid_receipt = FluidAccumulationReceipt::default();
         self.ccd_warmstarts.clear();
@@ -2747,6 +2776,7 @@ impl RoboticsWorld {
             last_islands: self.last_islands.clone(),
             last_total_adhesion_pull_n: self.last_total_adhesion_pull_n,
             last_pgs_receipt: self.last_pgs_receipt,
+            last_island_step_receipt: self.last_island_step_receipt,
             geom_adhesions: self
                 .geoms
                 .iter()
@@ -2844,6 +2874,7 @@ impl RoboticsWorld {
         self.last_islands = cp.last_islands.clone();
         self.last_total_adhesion_pull_n = cp.last_total_adhesion_pull_n;
         self.last_pgs_receipt = cp.last_pgs_receipt;
+        self.last_island_step_receipt = cp.last_island_step_receipt;
         for (gid, &adh) in cp.geom_adhesions.iter().enumerate() {
             if let Some(ref mut mat) = self.geoms[gid].material {
                 mat.adhesion_n = adh;
@@ -2914,6 +2945,14 @@ impl RoboticsWorld {
     #[must_use]
     pub fn last_manifold_commit_receipt(&self) -> &ManifoldCommitReceipt {
         &self.last_manifold_commit
+    }
+
+    /// Telemetry receipt from the most recently committed substep's coupled-cone island
+    /// decomposition & H3 `can_skip_qacc_smooth` audit (`island_count`, `threads_used`,
+    /// `unconstrained_awake_trees`, `qacc_smooth_skipped_islands`, `skip_reason`).
+    #[must_use]
+    pub const fn last_island_step_receipt(&self) -> CoupledIslandStepReceipt {
+        self.last_island_step_receipt
     }
 
     fn mark_tree_awake(&mut self, tree_id: usize) {
@@ -3985,6 +4024,7 @@ impl RoboticsWorld {
             next_manifold_cache,
             manifold_query_receipt,
             manifold_commit_receipt,
+            island_step_receipt,
         } = solved;
         // Advance elastic-plastic joint spring return map atomically before mutating world state.
         let joint_plastic_update =
@@ -4020,6 +4060,7 @@ impl RoboticsWorld {
             .as_ref()
             .map_or(0.0, |s| s.receipt.total_adhesion_pull);
         self.last_pgs_receipt = rep.pgs_receipt;
+        self.last_island_step_receipt = island_step_receipt;
         self.tendon_plastic = next_plastic;
         self.last_qfrc_actuator = qfrc_actuator;
         self.last_eq_multipliers = eq_multipliers;
@@ -7870,7 +7911,7 @@ impl RoboticsWorld {
                 )
             };
 
-        let (metric_receipt, primal_solution, pgs_receipt, mut contact_outcomes) =
+        let (metric_receipt, primal_solution, pgs_receipt, island_step_receipt, mut contact_outcomes) =
             match self.config.solver_lane {
                 RoboticsSolverLane::PrimalCoupledCones { encoding, .. }
                 | RoboticsSolverLane::DualCoupledCones { encoding, .. } => {
@@ -8066,53 +8107,59 @@ impl RoboticsWorld {
                 let warmstart = (self.config.enable_primal_warmstart
                     && self.has_committed_step)
                     .then_some(self.qacc_last.as_slice());
-                let (rec, sol, pgs_rec) = match self.config.solver_lane {
+                let (island_solver, manifold_seeds) = match self.config.solver_lane {
                     RoboticsSolverLane::PrimalCoupledCones { solver, .. } => {
-                        let (rec, sol) = step_discrete_metric_primal_into(
-                            &self.model,
-                            &self.qpos,
-                            &self.qvel,
-                            &inputs,
-                            &eq_rows,
-                            &friction_loss_rows,
-                            &primal_contacts,
-                            solver,
-                            warmstart,
-                            &mut self.art_ws,
-                            &mut self.metric_ws,
-                            &mut qn,
-                            &mut vn,
-                        )
-                        .map_err(RoboticsWorldError::DiscreteMetric)?;
-                        (rec, sol, None)
+                        (CoupledConeIslandSolver::Primal(solver), None)
                     }
                     RoboticsSolverLane::DualCoupledCones { solver, .. } => {
-                        let manifold_seeds = (self.config.enable_manifold_warmstart
+                        let seeds = (self.config.enable_manifold_warmstart
                             && !manifold_force_seeds.is_empty())
                         .then_some(manifold_force_seeds.as_slice());
-                        let (rec, sol, pgs_rec) = step_discrete_metric_dual_pgs_seeded_into(
-                            &self.model,
-                            &self.qpos,
-                            &self.qvel,
-                            &inputs,
-                            &eq_rows,
-                            &friction_loss_rows,
-                            &primal_contacts,
-                            solver,
-                            warmstart,
-                            manifold_seeds,
-                            &mut self.art_ws,
-                            &mut self.metric_ws,
-                            &mut qn,
-                            &mut vn,
-                        )
-                        .map_err(RoboticsWorldError::DiscreteMetric)?;
-                        (rec, sol, Some(pgs_rec))
+                        (CoupledConeIslandSolver::DualPgs(solver), seeds)
                     }
                     RoboticsSolverLane::DualScalarBox => {
                         unreachable!("DualScalarBox handled by separate match arm")
                     }
                 };
+                let island_cfg = ParallelIslandConfig::with_threads(
+                    self.config.island_solver_threads.max(1),
+                );
+                let gate = CancelGate::new_clock_free();
+                let (rec, sol, pgs_rec, island_rec) = self.island_arena_pool.scope(|arena| {
+                    let cx = Cx::new(
+                        &gate,
+                        arena,
+                        StreamKey {
+                            seed: 0,
+                            kernel_id: 0x4953_4c41_4e44,
+                            tile: 0,
+                            iteration: 0,
+                        },
+                        Budget::unlimited(),
+                        ExecMode::Deterministic,
+                    );
+                    step_discrete_metric_coupled_islands_into(
+                        &self.model,
+                        &self.qpos,
+                        &self.qvel,
+                        &inputs,
+                        &eq_rows,
+                        &friction_loss_rows,
+                        &primal_contacts,
+                        island_solver,
+                        warmstart,
+                        manifold_seeds,
+                        self.config.enable_island_decomposition,
+                        island_cfg,
+                        self.config.enable_skip_qacc_smooth,
+                        &cx,
+                        &mut self.art_ws,
+                        &mut self.metric_ws,
+                        &mut qn,
+                        &mut vn,
+                    )
+                })
+                .map_err(RoboticsWorldError::DiscreteMetric)?;
 
                 let mut outcomes = Vec::with_capacity(prepared_contacts.len());
                 for (ci, pc) in prepared_contacts.iter().enumerate() {
@@ -8172,7 +8219,7 @@ impl RoboticsWorld {
                         }
                     }
                 }
-                (rec, Some(sol), pgs_rec, outcomes)
+                (rec, Some(sol), pgs_rec, island_rec, outcomes)
             }
             RoboticsSolverLane::DualScalarBox => {
                 if !self.grasps.is_empty() {
@@ -8635,7 +8682,7 @@ impl RoboticsWorld {
                         }
                     }
                 }
-                (rec, None, None, outcomes)
+                (rec, None, None, CoupledIslandStepReceipt::default(), outcomes)
             }
         };
 
@@ -8896,6 +8943,7 @@ impl RoboticsWorld {
             next_manifold_cache,
             manifold_query_receipt,
             manifold_commit_receipt,
+            island_step_receipt,
         }))
     }
 }
@@ -8936,6 +8984,7 @@ struct SolvedSubstep {
     next_manifold_cache: ContactManifoldCache,
     manifold_query_receipt: ManifoldQueryReceipt,
     manifold_commit_receipt: ManifoldCommitReceipt,
+    island_step_receipt: CoupledIslandStepReceipt,
 }
 
 /// Deterministic 48-bit FNV-1a spatial feature hash for persistent [`ManifoldKey`]
@@ -14891,5 +14940,207 @@ mod tests {
             "airborne separation must evict all cached witnesses"
         );
         assert!(w_warm.last_manifold_commit_receipt().evicted_count > 0);
+    }
+
+    #[test]
+    fn parallel_islands_matches_monolithic_is_0_ulp_across_threads_and_gates_skip_qacc_smooth() {
+        // 4 independent kinematic trees: 3 dynamic boxes spaced apart on a floor + 1 unconstrained airborne body.
+        let model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new("box_0", None, Se3::identity(), JointModel::free(), iso_inertia(1.5, 0.03)),
+                Link::new("box_1", None, Se3::identity(), JointModel::free(), iso_inertia(2.0, 0.04)),
+                Link::new("box_2", None, Se3::identity(), JointModel::free(), iso_inertia(2.5, 0.05)),
+                Link::new("flyer", None, Se3::identity(), JointModel::free(), iso_inertia(1.0, 0.02)),
+            ])
+            .expect("4-tree model"),
+        );
+        let q0 = vec![
+            -1.0, 0.0, 0.098, 1.0, 0.0, 0.0, 0.0, // box_0 on floor
+             0.0, 0.0, 0.098, 1.0, 0.0, 0.0, 0.0, // box_1 on floor
+             1.0, 0.0, 0.098, 1.0, 0.0, 0.0, 0.0, // box_2 on floor
+             0.0, 2.0, 2.500, 1.0, 0.0, 0.0, 0.0, // flyer airborne (unconstrained)
+        ];
+        let v0 = vec![
+            0.30, 0.0, 0.0, 0.0, 0.0, 0.0, //
+           -0.25, 0.1, 0.0, 0.0, 0.0, 0.0, //
+            0.15,-0.2, 0.0, 0.0, 0.0, 0.0, //
+            0.50, 0.2, 0.3, 0.1,-0.2, 0.4,
+        ];
+        let build_world = |lane: RoboticsSolverLane,
+                           use_spheres: bool,
+                           enable_island_decomposition: bool,
+                           island_solver_threads: usize,
+                           enable_skip_qacc_smooth: bool| {
+            let mut w = RoboticsWorld::new(
+                Arc::clone(&model),
+                q0.clone(),
+                v0.clone(),
+                RoboticsWorldConfig {
+                    gravity_world: [0.0, 0.0, -9.81],
+                    solver_lane: lane,
+                    enable_island_decomposition,
+                    island_solver_threads,
+                    enable_skip_qacc_smooth,
+                    ..RoboticsWorldConfig::default()
+                },
+            )
+            .expect("world");
+            w.add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.5,
+            ))
+            .expect("floor");
+            for li in 0..4 {
+                let shape = if use_spheres {
+                    WorldShape::Primitive(ColliderShape::Sphere { radius: 0.10 })
+                } else {
+                    WorldShape::Primitive(ColliderShape::Box {
+                        half_extents: [0.10, 0.10, 0.10],
+                    })
+                };
+                w.add_geom(WorldGeom::new(Some(li), Se3::identity(), shape, 0.5))
+                    .expect("geom");
+            }
+            w
+        };
+
+        let mut cmd = WorldCommand::zero(24);
+        cmd.qfrc_applied[0] = 4.0;
+        cmd.qfrc_applied[6] = -5.0;
+        cmd.qfrc_applied[12] = 6.0;
+        cmd.qfrc_applied[20] = 9.81; // counter gravity on airborne flyer
+        let h = 0.002;
+
+        // 1. Test:
+        //    (a) PrimalCoupledCones on 4-corner multi-contact boxes (< 1e-9 vs monolithic),
+        //    (b) DualCoupledCones on spheres (exact unique-contact < 1e-11 vs monolithic),
+        //    (c) DualCoupledCones (Nesterov+shuffle) on 4-corner boxes (< 1e-4 vs monolithic, 0-ULP 1 vs 4 threads, exact fwdinv).
+        for (lane, use_spheres, pos_tol) in [
+            (
+                RoboticsSolverLane::PrimalCoupledCones {
+                    encoding: ConeEncoding::Elliptic,
+                    solver: PrimalSolverConfig {
+                        tolerance: 1.0e-12,
+                        ..PrimalSolverConfig::default()
+                    },
+                },
+                false,
+                1.0e-9,
+            ),
+            (
+                RoboticsSolverLane::DualCoupledCones {
+                    encoding: ConeEncoding::Elliptic,
+                    solver: PgsNesterovConfig {
+                        max_iterations: 400,
+                        tolerance: 1.0e-18,
+                        enable_nesterov: false,
+                        enable_shuffle: false,
+                        ..PgsNesterovConfig::default()
+                    },
+                },
+                true,
+                1.0e-11,
+            ),
+            (
+                RoboticsSolverLane::DualCoupledCones {
+                    encoding: ConeEncoding::Elliptic,
+                    solver: PgsNesterovConfig {
+                        max_iterations: 400,
+                        tolerance: 1.0e-14,
+                        ..PgsNesterovConfig::default()
+                    },
+                },
+                false,
+                1.0e-4,
+            ),
+        ] {
+            let mut w_mono = build_world(lane, use_spheres, false, 1, false);
+            let mut w_isl1 = build_world(lane, use_spheres, true, 1, false);
+            let mut w_isl4 = build_world(lane, use_spheres, true, 4, false);
+            for _ in 0..6 {
+                w_mono.step(h, &cmd).expect("mono step");
+                w_isl1.step(h, &cmd).expect("isl1 step");
+                w_isl4.step(h, &cmd).expect("isl4 step");
+            }
+            let r1 = w_isl1.last_island_step_receipt();
+            let r4 = w_isl4.last_island_step_receipt();
+            assert_eq!(r1.island_count, 3);
+            assert_eq!(r1.unconstrained_awake_trees, 1);
+            assert_eq!(r1.threads_used, 1);
+            assert_eq!(r4.island_count, 3);
+            assert_eq!(r4.unconstrained_awake_trees, 1);
+            assert_eq!(r4.threads_used, 3);
+
+            // 0-ULP bit-exactness across 1 vs 4 threads!
+            assert_eq!(
+                w_isl1.qpos().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                w_isl4.qpos().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "0-ULP qpos mismatch across 1 vs 4 island threads ({lane:?})"
+            );
+            assert_eq!(
+                w_isl1.qvel().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                w_isl4.qvel().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "0-ULP qvel mismatch across 1 vs 4 island threads ({lane:?})"
+            );
+            // Physical equivalence against monolithic solve!
+            for i in 0..w_mono.qpos().len() {
+                assert!(
+                    (w_mono.qpos()[i] - w_isl4.qpos()[i]).abs() < pos_tol,
+                    "mono vs island qpos[{i}] mismatch ({lane:?}, spheres={use_spheres}): mono={} isl={}",
+                    w_mono.qpos()[i],
+                    w_isl4.qpos()[i]
+                );
+            }
+            // Algebraic fwdinv parity on PrimalCoupledCones (associated-cone inverse oracle),
+            // and dual cone feasibility + convergence on non-associated DualCoupledCones!
+            match lane {
+                RoboticsSolverLane::PrimalCoupledCones { .. } => {
+                    let audit = w_isl4.check_fwdinv(h, &cmd, 1.0e-5).expect("fwdinv");
+                    assert!(
+                        audit.receipt.passed,
+                        "fwdinv failed on primal island world: linf={}",
+                        audit.receipt.linf_abs_err
+                    );
+                }
+                RoboticsSolverLane::DualCoupledCones { .. } => {
+                    let pgs = w_isl4.last_pgs_receipt().expect("pgs receipt");
+                    assert!(pgs.converged, "dual island PGS must converge");
+                }
+                RoboticsSolverLane::DualScalarBox => {}
+            }
+        }
+
+        // 2. Opt-in MuJoCo H3 `enable_skip_qacc_smooth` fires on ALL 3 constrained awake islands
+        //    under PrimalCoupledCones even while the 4th tree is completely unconstrained!
+        let primal_lane = RoboticsSolverLane::PrimalCoupledCones {
+            encoding: ConeEncoding::Elliptic,
+            solver: PrimalSolverConfig {
+                tolerance: 1.0e-12,
+                ..PrimalSolverConfig::default()
+            },
+        };
+        let mut w_skip = build_world(primal_lane, false, true, 4, true);
+        let mut w_noskip = build_world(primal_lane, false, true, 4, false);
+        for step in 0..5 {
+            w_skip.step(h, &cmd).expect("skip step");
+            w_noskip.step(h, &cmd).expect("noskip step");
+            if step >= 1 {
+                let rec = w_skip.last_island_step_receipt();
+                assert_eq!(rec.island_count, 3);
+                assert_eq!(rec.unconstrained_awake_trees, 1);
+                assert_eq!(rec.qacc_smooth_skipped_islands, 3);
+                assert_eq!(rec.skip_reason, QaccSmoothSkipReason::Eligible);
+            }
+        }
+        for i in 0..w_skip.qpos().len() {
+            assert!(
+                (w_skip.qpos()[i] - w_noskip.qpos()[i]).abs() < 1.0e-9,
+                "skip_qacc_smooth qpos[{i}] drift: {} vs {}",
+                w_skip.qpos()[i],
+                w_noskip.qpos()[i]
+            );
+        }
     }
 }

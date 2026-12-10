@@ -33,8 +33,9 @@
 use core::f64::consts::PI;
 use core::fmt;
 use core::mem::size_of;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use fs_exec::Cx;
 use fs_ga::{Mat3, Quat, Se3, So3, So3Tangent, Vec3, Wrench};
 use fs_math::det;
 use fs_ports::component::Receipt;
@@ -44,6 +45,12 @@ use fs_solver::box_qp::{
 };
 use fs_time::lie::{LieStepError, rkmk4_rigid_body_step, so3_dexp_inv};
 
+use super::islands::{
+    ConstraintCoupling, CouplingKind, IslandWorkspace, NO_ISLAND, TreeDofRange,
+};
+use super::parallel_islands::{
+    ParallelIslandConfig, ParallelIslandError, ParallelIslandScratch, dispatch_islands_parallel,
+};
 use super::tree_sparse::{TreeBoundary, TreeSparseFactor, TreeSparseMatrix, TreeSparsityPattern};
 use super::workspace::{ArticulatedWorkspace, inverse_dynamics_into};
 use super::{
@@ -255,6 +262,8 @@ pub enum DiscreteMetricError {
     },
     /// Coupled primal proximal solver (`fs-contact::primal_proximal`) refused input.
     PrimalSolver(fs_contact::primal_proximal::PrimalProximalError),
+    /// Parallel island dispatch was cancelled via [`fs_exec::Cx`].
+    Cancelled,
 }
 
 impl fmt::Display for DiscreteMetricError {
@@ -338,6 +347,7 @@ impl fmt::Display for DiscreteMetricError {
                 "RKMK4 chart radius exceeded at link {link}: {angle_rad:.4} rad >= {limit_rad:.4} rad"
             ),
             Self::PrimalSolver(err) => write!(f, "primal proximal contact solver error: {err}"),
+            Self::Cancelled => write!(f, "discrete metric step cancelled"),
         }
     }
 }
@@ -1044,6 +1054,9 @@ pub struct DiscreteMetricWorkspace {
     clamp_counts: SpdClampCounts,
     // Precomputed per-DoF tree ownership & effective awake masks for O(nv_awake) sleep skip.
     dof_tree: Vec<usize>,
+    tree_dof_ranges: Option<Vec<TreeDofRange>>,
+    island_ws: IslandWorkspace,
+    parallel_island_scratch: ParallelIslandScratch,
     tree_eff_awake: Vec<bool>,
     dof_awake: Vec<bool>,
     any_sleeping: bool,
@@ -1186,13 +1199,34 @@ impl DiscreteMetricWorkspace {
                 })?;
 
         let mut dof_tree = vec![0usize; nv];
+        let mut per_tree_dofs: Vec<Vec<usize>> = vec![Vec::new(); tree_count];
         for (link_idx, link) in model.links().iter().enumerate() {
             if let (Some(va), Some(tid)) = (model.dof_index(link_idx), model.tree_id(link_idx)) {
                 for slot in va..va + link.joint().dof_count() {
                     dof_tree[slot] = tid;
+                    per_tree_dofs[tid].push(slot);
                 }
             }
         }
+        let mut ranges = Vec::with_capacity(tree_count);
+        let mut contiguous = true;
+        for dofs in &per_tree_dofs {
+            if dofs.is_empty() {
+                ranges.push(TreeDofRange::new(0, 0));
+            } else {
+                let first = dofs[0];
+                let expected_end = first + dofs.len();
+                if dofs.iter().enumerate().all(|(k, &d)| d == first + k) && expected_end <= nv {
+                    ranges.push(TreeDofRange::new(first, dofs.len()));
+                } else {
+                    contiguous = false;
+                    break;
+                }
+            }
+        }
+        let tree_dof_ranges = contiguous.then_some(ranges);
+        let island_ws = IslandWorkspace::with_capacity(tree_count, nv, max_constraints);
+        let parallel_island_scratch = ParallelIslandScratch::new();
 
         let default_refsafe = RefsafeResult {
             stiffness_eff: 0.0,
@@ -1223,6 +1257,9 @@ impl DiscreteMetricWorkspace {
             active_timestep: 0.0,
             clamp_counts: SpdClampCounts::default(),
             dof_tree,
+            tree_dof_ranges,
+            island_ws,
+            parallel_island_scratch,
             tree_eff_awake: vec![true; tree_count],
             dof_awake: vec![true; nv],
             any_sleeping: false,
@@ -3265,6 +3302,712 @@ pub fn step_discrete_metric_dual_pgs_seeded_into(
         qvel_next,
     )?;
     Ok((receipt, sol, pgs_receipt))
+}
+
+/// Solver lane selector for [`step_discrete_metric_coupled_islands_into`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CoupledConeIslandSolver {
+    /// Coupled primal proximal Newton / CG solver (`fs_contact::primal_proximal::solve_primal_proximal`).
+    Primal(fs_contact::primal_proximal::PrimalSolverConfig),
+    /// Coupled non-associated Nesterov-shuffled dual PGS (`solve_dual_pgs_nesterov_seeded`).
+    DualPgs(PgsNesterovConfig),
+}
+
+/// Telemetry receipt returned by [`step_discrete_metric_coupled_islands_into`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoupledIslandStepReceipt {
+    /// Number of discovered constrained/coupled islands dispatched (`0` when fully unconstrained).
+    pub island_count: usize,
+    /// Worker threads used by [`dispatch_islands_parallel`] (`1` for sequential/monolithic).
+    pub threads_used: usize,
+    /// Number of unconstrained awake trees solved directly without entering the constraint solver.
+    pub unconstrained_awake_trees: usize,
+    /// Number of constrained islands where MuJoCo H3 `can_skip_qacc_smooth` fired.
+    pub qacc_smooth_skipped_islands: usize,
+    /// Representative `can_skip_qacc_smooth` audit verdict for the step.
+    pub skip_reason: QaccSmoothSkipReason,
+}
+
+impl Default for CoupledIslandStepReceipt {
+    fn default() -> Self {
+        Self {
+            island_count: 0,
+            threads_used: 1,
+            unconstrained_awake_trees: 0,
+            qacc_smooth_skipped_islands: 0,
+            skip_reason: QaccSmoothSkipReason::WarmstartUnavailable,
+        }
+    }
+}
+
+fn collect_row_awake_trees(
+    row: &[f64],
+    dof_tree: &[usize],
+    dof_awake: &[bool],
+    out: &mut Vec<i32>,
+) {
+    out.clear();
+    for (col, &val) in row.iter().enumerate() {
+        if val != 0.0 && dof_awake[col] {
+            let t = dof_tree[col] as i32;
+            if let Err(pos) = out.binary_search(&t) {
+                out.insert(pos, t);
+            }
+        }
+    }
+}
+
+/// Coupled `condim in {1, 3, 4, 6}` discrete effective-metric step with automatic
+/// canonical-root DSU constraint-island decomposition ([`IslandWorkspace`]),
+/// deterministic parallel per-island dispatch ([`dispatch_islands_parallel`],
+/// 0-ULP bit-identical across `1..=8` threads), direct unconstrained-tree solves,
+/// and MuJoCo H3 `can_skip_qacc_smooth` gating.
+///
+/// When `enable_island_decomposition` is `false`, when all awake trees fall into
+/// a single covering island, or when trees have interleaved DOF ranges, executes
+/// cleanly on the zero-overhead monolithic path.
+///
+/// # Errors
+/// Propagates CRBA, discrete-metric stage validation, cancellation, or constraint-solver errors.
+#[allow(clippy::too_many_arguments)]
+pub fn step_discrete_metric_coupled_islands_into(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    inputs: &DiscreteMetricInputs<'_>,
+    equalities: &[fs_contact::primal_proximal::EqualityRow],
+    friction_loss: &[fs_contact::primal_proximal::FrictionLossRow],
+    contacts: &[fs_contact::primal_proximal::PrimalContact],
+    solver: CoupledConeIslandSolver,
+    initial_qacc: Option<&[f64]>,
+    initial_contact_forces: Option<&[Option<[f64; 3]>]>,
+    enable_island_decomposition: bool,
+    island_cfg: ParallelIslandConfig,
+    enable_skip_qacc_smooth: bool,
+    cx: &Cx<'_>,
+    articulated_ws: &mut ArticulatedWorkspace,
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+) -> Result<
+    (
+        DiscreteStepReceipt,
+        fs_contact::primal_proximal::PrimalSolution,
+        Option<PgsNesterovReceipt>,
+        CoupledIslandStepReceipt,
+    ),
+    DiscreteMetricError,
+> {
+    use fs_contact::primal_proximal::{
+        ConstraintState, EqualityRow, FrictionLossRow, PrimalContact, PrimalProblem,
+        PrimalProximalError, PrimalProximalReceipt, PrimalSolution, PrimalSolverConfig,
+        PrimalSolverMode, solve_dual_pgs_nesterov_seeded, solve_primal_proximal,
+    };
+
+    let nv = model.dof_count();
+    let (backend, mass_dense, add_dense) = prepare_coupled_cone_step(
+        model,
+        qpos,
+        qvel,
+        inputs,
+        equalities,
+        friction_loss,
+        contacts,
+        articulated_ws,
+        ws,
+        qpos_next,
+        qvel_next,
+    )?;
+
+    if let Some(q0) = initial_qacc {
+        if q0.len() != nv {
+            return Err(DiscreteMetricError::LengthMismatch {
+                field: "initial_qacc",
+                expected: nv,
+                actual: q0.len(),
+            });
+        }
+        check_slice_finite("initial_qacc", q0)?;
+    }
+    if let Some(seeds) = initial_contact_forces {
+        if seeds.len() > contacts.len() {
+            return Err(DiscreteMetricError::LengthMismatch {
+                field: "initial_contact_forces",
+                expected: contacts.len(),
+                actual: seeds.len(),
+            });
+        }
+    }
+
+    let ne = equalities.len();
+    let nf = friction_loss.len();
+    let nc = contacts.len();
+    let total_items = ne + nf + nc;
+    let include_k = inputs.integrator.includes_stiffness_metric();
+    let h = inputs.timestep;
+    let nv_awake_global = ws.dof_awake.iter().filter(|&&a| a).count();
+
+    let solver_flavor = match solver {
+        CoupledConeIslandSolver::Primal(cfg) => match cfg.mode {
+            PrimalSolverMode::Newton => PrimalSolveFlavor::Newton,
+            PrimalSolverMode::ConjugateGradient => PrimalSolveFlavor::ConjugateGradient,
+        },
+        CoupledConeIslandSolver::DualPgs(_) => PrimalSolveFlavor::Dual,
+    };
+    let solver_max_iter = match solver {
+        CoupledConeIslandSolver::Primal(cfg) => cfg.max_iterations,
+        CoupledConeIslandSolver::DualPgs(cfg) => cfg.max_iterations,
+    };
+    let solver_tol = match solver {
+        CoupledConeIslandSolver::Primal(cfg) => cfg.tolerance,
+        CoupledConeIslandSolver::DualPgs(cfg) => cfg.tolerance,
+    };
+
+    // Helper: run monolithic global solve with H3 skip-qacc-smooth check.
+    let run_monolithic = |ws: &mut DiscreteMetricWorkspace,
+                          qpos_next: &mut [f64],
+                          qvel_next: &mut [f64],
+                          island_count_hint: usize|
+     -> Result<
+        (
+            DiscreteStepReceipt,
+            PrimalSolution,
+            Option<PgsNesterovReceipt>,
+            CoupledIslandStepReceipt,
+        ),
+        DiscreteMetricError,
+    > {
+        let skip_reason = can_skip_qacc_smooth(&QaccSmoothSkipQuery {
+            effective_metric_active: include_k,
+            solver: solver_flavor,
+            warmstart_enabled: enable_skip_qacc_smooth,
+            has_warmstart_vector: initial_qacc.is_some(),
+            ipc_enabled: false,
+            max_iterations: solver_max_iter,
+            num_constraints: total_items,
+            dual_noslip_enabled: false,
+            flex_bodies: &[],
+            nv_total: nv,
+            nv_awake: nv_awake_global,
+            sleep_enabled: ws.any_sleeping,
+            island_dof_count: nv_awake_global,
+            island_constraint_counts: &[],
+            cg_monolithic: true,
+        });
+        let problem = PrimalProblem {
+            nv,
+            mass_matrix: &mass_dense,
+            metric_addition: Some(&add_dense),
+            qfrc_smooth: &ws.rhs_eff,
+            initial_qacc,
+            equalities,
+            friction_loss,
+            contacts,
+        };
+        let (sol, pgs_opt, constraint_residual) = match solver {
+            CoupledConeIslandSolver::Primal(mut cfg) => {
+                cfg.skip_qacc_smooth = cfg.skip_qacc_smooth || skip_reason.is_eligible();
+                let sol =
+                    solve_primal_proximal(&problem, cfg).map_err(DiscreteMetricError::PrimalSolver)?;
+                let res = sol
+                    .receipt
+                    .final_scaled_gradient
+                    .max(sol.receipt.max_cone_violation);
+                (sol, None, res)
+            }
+            CoupledConeIslandSolver::DualPgs(cfg) => {
+                let (sol, pgs_rec) =
+                    solve_dual_pgs_nesterov_seeded(&problem, cfg, initial_contact_forces)
+                        .map_err(DiscreteMetricError::PrimalSolver)?;
+                let res = pgs_rec
+                    .final_improvement
+                    .max(sol.receipt.final_scaled_gradient)
+                    .max(sol.receipt.max_cone_violation);
+                (sol, Some(pgs_rec), res)
+            }
+        };
+        let island_rec = CoupledIslandStepReceipt {
+            island_count: island_count_hint,
+            threads_used: 1,
+            unconstrained_awake_trees: 0,
+            qacc_smooth_skipped_islands: usize::from(sol.receipt.qacc_smooth_skipped),
+            skip_reason,
+        };
+        let receipt = finalize_coupled_cone_step(
+            model,
+            qpos,
+            qvel,
+            inputs,
+            backend,
+            &sol,
+            constraint_residual,
+            solver_tol,
+            ws,
+            qpos_next,
+            qvel_next,
+        )?;
+        Ok((receipt, sol, pgs_opt, island_rec))
+    };
+
+    let Some(ranges) = ws.tree_dof_ranges.clone() else {
+        return run_monolithic(ws, qpos_next, qvel_next, usize::from(total_items > 0));
+    };
+    if !enable_island_decomposition || total_items == 0 || ws.tree_count <= 1 {
+        return run_monolithic(ws, qpos_next, qvel_next, usize::from(total_items > 0));
+    }
+
+    // Build canonical DSU couplings across equalities, friction-loss, contacts, and cross-tree tendons.
+    let mut tree_lists: Vec<Vec<i32>> = Vec::with_capacity(total_items + inputs.cross_couplings.len());
+    let mut coupling_meta: Vec<(CouplingKind, usize, usize)> =
+        Vec::with_capacity(total_items + inputs.cross_couplings.len());
+    let mut scratch_trees: Vec<i32> = Vec::new();
+
+    for (ei, eq) in equalities.iter().enumerate() {
+        collect_row_awake_trees(&eq.jacobian, &ws.dof_tree, &ws.dof_awake, &mut scratch_trees);
+        if !scratch_trees.is_empty() {
+            tree_lists.push(scratch_trees.clone());
+            coupling_meta.push((CouplingKind::Equality, ei, 1));
+        }
+    }
+    for (fi, fl) in friction_loss.iter().enumerate() {
+        collect_row_awake_trees(&fl.jacobian, &ws.dof_tree, &ws.dof_awake, &mut scratch_trees);
+        if !scratch_trees.is_empty() {
+            tree_lists.push(scratch_trees.clone());
+            coupling_meta.push((CouplingKind::Equality, ne + fi, 1));
+        }
+    }
+    for (ci, con) in contacts.iter().enumerate() {
+        scratch_trees.clear();
+        let d = con.dim.dim();
+        for r in 0..d {
+            let row = &con.jacobian[r * nv..(r + 1) * nv];
+            for (col, &val) in row.iter().enumerate() {
+                if val != 0.0 && ws.dof_awake[col] {
+                    let t = ws.dof_tree[col] as i32;
+                    if let Err(pos) = scratch_trees.binary_search(&t) {
+                        scratch_trees.insert(pos, t);
+                    }
+                }
+            }
+        }
+        if !scratch_trees.is_empty() {
+            tree_lists.push(scratch_trees.clone());
+            coupling_meta.push((CouplingKind::Contact, ne + nf + ci, 1));
+        }
+    }
+    for cc in inputs.cross_couplings {
+        let a_c = cc.armature.max(0.0);
+        let d_pos = cc.damping.max(0.0);
+        let k_pos = if include_k {
+            cc.stiffness.max(0.0)
+        } else {
+            0.0
+        };
+        if a_c == 0.0 && (h * d_pos + h * h * k_pos) == 0.0 {
+            continue;
+        }
+        scratch_trees.clear();
+        for (&col, &val) in cc.dof_indices.iter().zip(cc.jacobian) {
+            if val != 0.0 && ws.dof_awake[col] {
+                let t = ws.dof_tree[col] as i32;
+                if let Err(pos) = scratch_trees.binary_search(&t) {
+                    scratch_trees.insert(pos, t);
+                }
+            }
+        }
+        if scratch_trees.len() >= 2 {
+            tree_lists.push(scratch_trees.clone());
+            coupling_meta.push((CouplingKind::Tendon, 0, 0));
+        }
+    }
+
+    let couplings: Vec<ConstraintCoupling<'_>> = tree_lists
+        .iter()
+        .zip(coupling_meta.iter())
+        .map(|(trees, &(kind, start, count))| {
+            ConstraintCoupling::multi(kind, trees.as_slice(), true, start, count)
+        })
+        .collect();
+
+    let summary = match ws
+        .island_ws
+        .discover(&ranges, nv, total_items, &couplings)
+    {
+        Ok(s) => s,
+        Err(_) => {
+            return run_monolithic(ws, qpos_next, qvel_next, usize::from(total_items > 0));
+        }
+    };
+
+    let nisland = summary.nisland;
+    let mut unconstrained_trees: Vec<usize> = Vec::new();
+    for (tid, range) in ranges.iter().enumerate() {
+        if range.dof_count > 0
+            && ws.tree_eff_awake[tid]
+            && ws.island_ws.tree_island()[tid] == NO_ISLAND
+        {
+            unconstrained_trees.push(tid);
+        }
+    }
+
+    // Zero-overhead fast path when no constrained islands exist or a single island covers the whole world.
+    if nisland == 0
+        || (nisland == 1
+            && unconstrained_trees.is_empty()
+            && ws.island_ws.island_dofs(0).len() == nv)
+    {
+        return run_monolithic(ws, qpos_next, qvel_next, nisland);
+    }
+
+    // Decoupled multi-island + unconstrained-tree solve!
+    let mut global_qacc = vec![0.0_f64; nv];
+    let mut global_qfrc_constraint = vec![0.0_f64; nv];
+    let mut global_efc_force = vec![0.0_f64; ne];
+    let mut global_efc_state: Vec<ConstraintState> = Vec::new();
+    let mut global_contact_forces = vec![[0.0_f64; 6]; nc];
+    let mut global_contact_states = vec![ConstraintState::Satisfied; nc];
+
+    // 1. Directly solve unconstrained awake trees (exact block Cholesky, zero constraint overhead).
+    for &tid in &unconstrained_trees {
+        let range = ranges[tid];
+        let nv_t = range.dof_count;
+        let d0 = range.dof_start;
+        let mut m_t = vec![0.0_f64; nv_t * nv_t];
+        let mut a_t = vec![0.0_f64; nv_t * nv_t];
+        for r in 0..nv_t {
+            let gr = d0 + r;
+            for c in 0..nv_t {
+                let gc = d0 + c;
+                m_t[r * nv_t + c] = mass_dense[gr * nv + gc];
+                a_t[r * nv_t + c] = add_dense[gr * nv + gc];
+            }
+        }
+        let prob_t = PrimalProblem {
+            nv: nv_t,
+            mass_matrix: &m_t,
+            metric_addition: Some(&a_t),
+            qfrc_smooth: &ws.rhs_eff[d0..d0 + nv_t],
+            initial_qacc: None,
+            equalities: &[],
+            friction_loss: &[],
+            contacts: &[],
+        };
+        let sol_t = solve_primal_proximal(&prob_t, PrimalSolverConfig::default())
+            .map_err(DiscreteMetricError::PrimalSolver)?;
+        global_qacc[d0..d0 + nv_t].copy_from_slice(&sol_t.qacc);
+    }
+
+    struct IslandOut {
+        sol: PrimalSolution,
+        pgs: Option<PgsNesterovReceipt>,
+        eq_global_idx: Vec<usize>,
+        con_global_idx: Vec<usize>,
+        skip_reason: QaccSmoothSkipReason,
+    }
+
+    let mut threads_used = 1usize;
+    let mut island_outputs: Vec<Mutex<Option<IslandOut>>> =
+        (0..nisland).map(|_| Mutex::new(None)).collect();
+
+    if nisland > 0 {
+        let mut dummy_efc = vec![0.0_f64; total_items];
+        let dof_awake_ref = ws.dof_awake.as_slice();
+        let rhs_eff_ref = ws.rhs_eff.as_slice();
+        let mass_ref = mass_dense.as_slice();
+        let add_ref = add_dense.as_slice();
+        let island_outputs_ref = island_outputs.as_slice();
+
+        let par_report = dispatch_islands_parallel::<PrimalProximalError, _>(
+            &ws.island_ws,
+            island_cfg,
+            &mut ws.parallel_island_scratch,
+            cx,
+            &mut global_qacc,
+            &mut dummy_efc,
+            |view, local_qacc_out, _local_efc_out| {
+                let nv_k = view.dofs.len();
+                let mut mass_k = vec![0.0_f64; nv_k * nv_k];
+                let mut add_k = vec![0.0_f64; nv_k * nv_k];
+                let mut rhs_k = vec![0.0_f64; nv_k];
+                let mut init_qacc_k: Option<Vec<f64>> =
+                    initial_qacc.map(|_| Vec::with_capacity(nv_k));
+                let mut awake_k = 0usize;
+                for (lr, &gr) in view.dofs.iter().enumerate() {
+                    rhs_k[lr] = rhs_eff_ref[gr];
+                    if dof_awake_ref[gr] {
+                        awake_k += 1;
+                    }
+                    if let (Some(q0), Some(dst)) = (initial_qacc, init_qacc_k.as_mut()) {
+                        dst.push(q0[gr]);
+                    }
+                    for (lc, &gc) in view.dofs.iter().enumerate() {
+                        mass_k[lr * nv_k + lc] = mass_ref[gr * nv + gc];
+                        add_k[lr * nv_k + lc] = add_ref[gr * nv + gc];
+                    }
+                }
+
+                let mut local_eqs = Vec::new();
+                let mut eq_global_idx = Vec::new();
+                let mut local_fls = Vec::new();
+                let mut local_cons = Vec::new();
+                let mut con_global_idx = Vec::new();
+                let mut local_seeds: Vec<Option<[f64; 3]>> = Vec::new();
+
+                for &item in view.efc_rows {
+                    if item < ne {
+                        let eq = &equalities[item];
+                        let mut j_loc = vec![0.0_f64; nv_k];
+                        for (lc, &gc) in view.dofs.iter().enumerate() {
+                            j_loc[lc] = eq.jacobian[gc];
+                        }
+                        local_eqs.push(EqualityRow {
+                            jacobian: j_loc,
+                            aref: eq.aref,
+                            compliance: eq.compliance,
+                        });
+                        eq_global_idx.push(item);
+                    } else if item < ne + nf {
+                        let fl = &friction_loss[item - ne];
+                        let mut j_loc = vec![0.0_f64; nv_k];
+                        for (lc, &gc) in view.dofs.iter().enumerate() {
+                            j_loc[lc] = fl.jacobian[gc];
+                        }
+                        local_fls.push(FrictionLossRow {
+                            jacobian: j_loc,
+                            aref: fl.aref,
+                            compliance: fl.compliance,
+                            limit: fl.limit,
+                        });
+                    } else {
+                        let ci = item - (ne + nf);
+                        let con = &contacts[ci];
+                        let d = con.dim.dim();
+                        let mut j_loc = vec![0.0_f64; d * nv_k];
+                        for r in 0..d {
+                            for (lc, &gc) in view.dofs.iter().enumerate() {
+                                j_loc[r * nv_k + lc] = con.jacobian[r * nv + gc];
+                            }
+                        }
+                        local_cons.push(PrimalContact {
+                            dim: con.dim,
+                            encoding: con.encoding,
+                            friction: con.friction,
+                            normal_compliance: con.normal_compliance,
+                            impratio: con.impratio,
+                            jacobian: j_loc,
+                            aref: con.aref,
+                            adhesion: con.adhesion,
+                        });
+                        con_global_idx.push(ci);
+                        let seed = initial_contact_forces
+                            .and_then(|s| s.get(ci).copied())
+                            .flatten();
+                        local_seeds.push(seed);
+                    }
+                }
+
+                let isl_items = local_eqs.len() + local_fls.len() + local_cons.len();
+                let isl_counts = [isl_items];
+                let skip_reason = can_skip_qacc_smooth(&QaccSmoothSkipQuery {
+                    effective_metric_active: include_k,
+                    solver: solver_flavor,
+                    warmstart_enabled: enable_skip_qacc_smooth,
+                    has_warmstart_vector: init_qacc_k.is_some(),
+                    ipc_enabled: false,
+                    max_iterations: solver_max_iter,
+                    num_constraints: isl_items,
+                    dual_noslip_enabled: false,
+                    flex_bodies: &[],
+                    nv_total: nv_k,
+                    nv_awake: awake_k,
+                    sleep_enabled: awake_k < nv_k,
+                    island_dof_count: awake_k,
+                    island_constraint_counts: &isl_counts,
+                    cg_monolithic: false,
+                });
+
+                let prob_k = PrimalProblem {
+                    nv: nv_k,
+                    mass_matrix: &mass_k,
+                    metric_addition: Some(&add_k),
+                    qfrc_smooth: &rhs_k,
+                    initial_qacc: init_qacc_k.as_deref(),
+                    equalities: &local_eqs,
+                    friction_loss: &local_fls,
+                    contacts: &local_cons,
+                };
+
+                let (sol_k, pgs_k) = match solver {
+                    CoupledConeIslandSolver::Primal(mut cfg) => {
+                        cfg.skip_qacc_smooth = cfg.skip_qacc_smooth || skip_reason.is_eligible();
+                        let sol_k = solve_primal_proximal(&prob_k, cfg)?;
+                        (sol_k, None)
+                    }
+                    CoupledConeIslandSolver::DualPgs(cfg) => {
+                        let seed_slice = (initial_contact_forces.is_some()
+                            && local_seeds.iter().any(Option::is_some))
+                        .then_some(local_seeds.as_slice());
+                        let (sol_k, pgs_k) =
+                            solve_dual_pgs_nesterov_seeded(&prob_k, cfg, seed_slice)?;
+                        (sol_k, Some(pgs_k))
+                    }
+                };
+                local_qacc_out.copy_from_slice(&sol_k.qacc);
+                let mut slot = island_outputs_ref[view.island]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *slot = Some(IslandOut {
+                    sol: sol_k,
+                    pgs: pgs_k,
+                    eq_global_idx,
+                    con_global_idx,
+                    skip_reason,
+                });
+                Ok(())
+            },
+        )
+        .map_err(|err| match err {
+            ParallelIslandError::Cancelled => DiscreteMetricError::Cancelled,
+            ParallelIslandError::IslandFailed { error, .. } => {
+                DiscreteMetricError::PrimalSolver(error)
+            }
+            ParallelIslandError::BufferLengthMismatch {
+                buffer,
+                expected,
+                actual,
+            } => DiscreteMetricError::LengthMismatch {
+                field: buffer,
+                expected,
+                actual,
+            },
+        })?;
+        threads_used = par_report.threads_used;
+    }
+
+    // 2. Deterministically merge island solutions in canonical ascending island order 0..nisland.
+    let mut merged_receipt: Option<PrimalProximalReceipt> = None;
+    let mut merged_pgs: Option<PgsNesterovReceipt> = None;
+    let mut qacc_smooth_skipped_islands = 0usize;
+    let mut rep_skip_reason = QaccSmoothSkipReason::NoActiveConstraints;
+
+    for (island, slot_mu) in island_outputs.iter_mut().enumerate() {
+        let Some(out) = slot_mu
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        else {
+            continue;
+        };
+        let dofs = ws.island_ws.island_dofs(island);
+        for (&g_dof, &fc) in dofs.iter().zip(out.sol.qfrc_constraint.iter()) {
+            global_qfrc_constraint[g_dof] = fc;
+        }
+        for (local_e, &g_e) in out.eq_global_idx.iter().enumerate() {
+            if let Some(&f_eq) = out.sol.efc_force.get(local_e) {
+                global_efc_force[g_e] = f_eq;
+            }
+        }
+        for (local_c, &g_c) in out.con_global_idx.iter().enumerate() {
+            if let Some(&cf) = out.sol.contact_forces.get(local_c) {
+                global_contact_forces[g_c] = cf;
+            }
+            if let Some(&cs) = out.sol.contact_states.get(local_c) {
+                global_contact_states[g_c] = cs;
+            }
+        }
+        global_efc_state.extend_from_slice(&out.sol.efc_state);
+        if out.sol.receipt.qacc_smooth_skipped {
+            qacc_smooth_skipped_islands += 1;
+        }
+        if island == 0 || out.skip_reason.is_eligible() {
+            rep_skip_reason = out.skip_reason;
+        }
+        match merged_receipt.as_mut() {
+            None => merged_receipt = Some(out.sol.receipt),
+            Some(acc) => {
+                acc.inner_iterations = acc.inner_iterations.max(out.sol.receipt.inner_iterations);
+                acc.outer_iterations = acc.outer_iterations.max(out.sol.receipt.outer_iterations);
+                acc.linesearch_evaluations += out.sol.receipt.linesearch_evaluations;
+                acc.rank1_updates += out.sol.receipt.rank1_updates;
+                acc.refactorizations += out.sol.receipt.refactorizations;
+                acc.predictor_steps_accepted += out.sol.receipt.predictor_steps_accepted;
+                acc.final_gradient_norm =
+                    acc.final_gradient_norm.max(out.sol.receipt.final_gradient_norm);
+                acc.final_scaled_gradient = acc
+                    .final_scaled_gradient
+                    .max(out.sol.receipt.final_scaled_gradient);
+                acc.final_newton_decrement = acc
+                    .final_newton_decrement
+                    .max(out.sol.receipt.final_newton_decrement);
+                acc.final_prox_improvement = acc
+                    .final_prox_improvement
+                    .max(out.sol.receipt.final_prox_improvement);
+                acc.final_max_shift_delta = acc
+                    .final_max_shift_delta
+                    .max(out.sol.receipt.final_max_shift_delta);
+                acc.max_cone_violation =
+                    acc.max_cone_violation.max(out.sol.receipt.max_cone_violation);
+                acc.total_adhesion_pull += out.sol.receipt.total_adhesion_pull;
+                acc.fell_back_to_cg |= out.sol.receipt.fell_back_to_cg;
+                acc.cone_fold_used |= out.sol.receipt.cone_fold_used;
+                acc.warmstart_accepted |= out.sol.receipt.warmstart_accepted;
+                acc.qacc_smooth_skipped |= out.sol.receipt.qacc_smooth_skipped;
+                acc.converged &= out.sol.receipt.converged;
+            }
+        }
+        if let Some(pgs_k) = out.pgs {
+            match merged_pgs.as_mut() {
+                None => merged_pgs = Some(pgs_k),
+                Some(acc) => {
+                    acc.iterations = acc.iterations.max(pgs_k.iterations);
+                    acc.nesterov_restarts += pgs_k.nesterov_restarts;
+                    acc.converged &= pgs_k.converged;
+                    acc.final_improvement = acc.final_improvement.max(pgs_k.final_improvement);
+                    acc.final_dual_cost += pgs_k.final_dual_cost;
+                }
+            }
+        }
+    }
+
+    let final_receipt = merged_receipt
+        .expect("nisland >= 1 guarantees at least one island receipt");
+    let sol = PrimalSolution {
+        qacc: global_qacc,
+        qfrc_constraint: global_qfrc_constraint,
+        efc_force: global_efc_force,
+        efc_jar_unshifted: Vec::new(),
+        efc_prox_shift: Vec::new(),
+        efc_state: global_efc_state,
+        contact_forces: global_contact_forces,
+        contact_states: global_contact_states,
+        receipt: final_receipt,
+    };
+
+    let constraint_residual = merged_pgs
+        .map_or(0.0, |p| p.final_improvement)
+        .max(sol.receipt.final_scaled_gradient)
+        .max(sol.receipt.max_cone_violation);
+    let receipt = finalize_coupled_cone_step(
+        model,
+        qpos,
+        qvel,
+        inputs,
+        backend,
+        &sol,
+        constraint_residual,
+        solver_tol,
+        ws,
+        qpos_next,
+        qvel_next,
+    )?;
+    let island_rec = CoupledIslandStepReceipt {
+        island_count: nisland,
+        threads_used,
+        unconstrained_awake_trees: unconstrained_trees.len(),
+        qacc_smooth_skipped_islands,
+        skip_reason: rep_skip_reason,
+    };
+    Ok((receipt, sol, merged_pgs, island_rec))
 }
 
 /// Direct delegation to `fs-time`'s Bortz-corrected 4th-order RKMK rigid-body

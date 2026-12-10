@@ -2874,3 +2874,255 @@ fn cross_branch_tendon_armature_exact_acceleration_energy_and_fwdinv() {
         );
     }
 }
+
+#[test]
+fn parallel_islands_merges_cross_tree_tendons_and_honors_cx_cancellation() {
+    use fs_alloc::{ArenaConfig, ArenaPool};
+    use fs_contact::primal_proximal::{ConeEncoding, ContactDim, PrimalContact, PrimalSolverConfig};
+    use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+    use fs_mbd::articulated::discrete_metric::{
+        CoupledConeIslandSolver, step_discrete_metric_coupled_islands_into,
+    };
+    use fs_mbd::articulated::parallel_islands::ParallelIslandConfig;
+
+    // 3 independent 1-DoF prismatic trees: trees 0 & 1 coupled by a cross-tree tendon (armature +
+    // stiffness + damping); tree 2 independent with its own unilateral contact.
+    let model = ArticulatedModel::new(vec![
+        Link::new(
+            "t0",
+            None,
+            Se3::identity(),
+            JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None).expect("j0"),
+            SpatialInertia::new(2.0, zero_vec3(), Mat3::identity()).expect("i0"),
+        ),
+        Link::new(
+            "t1",
+            None,
+            Se3::identity(),
+            JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None).expect("j1"),
+            SpatialInertia::new(3.0, zero_vec3(), Mat3::identity()).expect("i1"),
+        ),
+        Link::new(
+            "t2",
+            None,
+            Se3::identity(),
+            JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None).expect("j2"),
+            SpatialInertia::new(1.5, zero_vec3(), Mat3::identity()).expect("i2"),
+        ),
+    ])
+    .expect("3-tree model");
+
+    let q0 = [0.2, -0.1, 0.0];
+    let v0 = [0.5, -0.3, -1.0];
+    let tau = [4.0, -2.0, -5.0];
+    let z3 = [0.0; 3];
+    let cc_dofs = [0usize, 1usize];
+    let cc_jac = [1.0, -0.5];
+    let cross = [CrossBranchCoupling {
+        dof_indices: &cc_dofs,
+        jacobian: &cc_jac,
+        armature: 0.8,
+        stiffness: 20.0,
+        damping: 3.0,
+        displacement: 0.25,
+        is_actuation: false,
+    }];
+    let contacts = [
+        PrimalContact {
+            dim: ContactDim::Normal1,
+            encoding: ConeEncoding::Elliptic,
+            friction: [0.0; 5],
+            normal_compliance: 1.0e-4,
+            impratio: 1.0,
+            jacobian: vec![1.0, 0.0, 0.0],
+            aref: [-2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            adhesion: 0.0,
+        },
+        PrimalContact {
+            dim: ContactDim::Normal1,
+            encoding: ConeEncoding::Elliptic,
+            friction: [0.0; 5],
+            normal_compliance: 1.0e-4,
+            impratio: 1.0,
+            jacobian: vec![0.0, 0.0, 1.0],
+            aref: [-3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            adhesion: 0.0,
+        },
+    ];
+    let inputs = DiscreteMetricInputs {
+        timestep: 0.01,
+        integrator: ArticulatedIntegrator::DiscreteMetric,
+        qfrc_applied: &tau,
+        qfrc_bias: &z3,
+        qfrc_passive_other: &z3,
+        qfrc_act_other: &z3,
+        passive_stiffness: &z3,
+        passive_displacement: &z3,
+        passive_damping: &z3,
+        act_stiffness: &z3,
+        act_displacement: &z3,
+        act_damping: &z3,
+        cross_couplings: &cross,
+        constraints: &[],
+        tree_awake: None,
+        refsafe_enabled: true,
+        constraint_tolerance: 1.0e-12,
+    };
+
+    let pool = ArenaPool::new(ArenaConfig::default());
+    let gate = CancelGate::new_clock_free();
+    let mut art_ws = ArticulatedWorkspace::new(&model);
+    let mut ws = DiscreteMetricWorkspace::new(&model, 8).expect("ws");
+    let solver = CoupledConeIslandSolver::Primal(PrimalSolverConfig {
+        tolerance: 1.0e-13,
+        ..PrimalSolverConfig::default()
+    });
+
+    let mut q_mono = [0.0; 3];
+    let mut v_mono = [0.0; 3];
+    let mut q_isl1 = [0.0; 3];
+    let mut v_isl1 = [0.0; 3];
+    let mut q_isl4 = [0.0; 3];
+    let mut v_isl4 = [0.0; 3];
+
+    let (_, _, _, rec_isl4) = pool.scope(|arena| {
+        let cx = Cx::new(
+            &gate,
+            arena,
+            StreamKey {
+                seed: 1,
+                kernel_id: 1,
+                tile: 0,
+                iteration: 0,
+            },
+            Budget::unlimited(),
+            ExecMode::Deterministic,
+        );
+        let _ = step_discrete_metric_coupled_islands_into(
+            &model,
+            &q0,
+            &v0,
+            &inputs,
+            &[],
+            &[],
+            &contacts,
+            solver,
+            None,
+            None,
+            false,
+            ParallelIslandConfig::with_threads(1),
+            false,
+            &cx,
+            &mut art_ws,
+            &mut ws,
+            &mut q_mono,
+            &mut v_mono,
+        )
+        .expect("monolithic");
+        let _ = step_discrete_metric_coupled_islands_into(
+            &model,
+            &q0,
+            &v0,
+            &inputs,
+            &[],
+            &[],
+            &contacts,
+            solver,
+            None,
+            None,
+            true,
+            ParallelIslandConfig::with_threads(1),
+            false,
+            &cx,
+            &mut art_ws,
+            &mut ws,
+            &mut q_isl1,
+            &mut v_isl1,
+        )
+        .expect("isl1");
+        step_discrete_metric_coupled_islands_into(
+            &model,
+            &q0,
+            &v0,
+            &inputs,
+            &[],
+            &[],
+            &contacts,
+            solver,
+            None,
+            None,
+            true,
+            ParallelIslandConfig::with_threads(4),
+            false,
+            &cx,
+            &mut art_ws,
+            &mut ws,
+            &mut q_isl4,
+            &mut v_isl4,
+        )
+        .expect("isl4")
+    });
+
+    // Trees 0 & 1 MUST be merged into 1 island by the cross-tree tendon; tree 2 is island 2!
+    assert_eq!(rec_isl4.island_count, 2);
+    assert_eq!(rec_isl4.threads_used, 2);
+    assert_eq!(rec_isl4.unconstrained_awake_trees, 0);
+    // 0-ULP across 1 vs 4 threads, and < 1e-12 vs monolithic!
+    for i in 0..3 {
+        assert_eq!(q_isl1[i].to_bits(), q_isl4[i].to_bits());
+        assert_eq!(v_isl1[i].to_bits(), v_isl4[i].to_bits());
+        assert!(
+            (q_mono[i] - q_isl4[i]).abs() < 1.0e-12,
+            "q[{i}] mono={} isl={}",
+            q_mono[i],
+            q_isl4[i]
+        );
+        assert!(
+            (v_mono[i] - v_isl4[i]).abs() < 1.0e-11,
+            "v[{i}] mono={} isl={}",
+            v_mono[i],
+            v_isl4[i]
+        );
+    }
+
+    // Pre-cancelled Cx must return DiscreteMetricError::Cancelled cleanly!
+    gate.request();
+    let mut q_c = [0.0; 3];
+    let mut v_c = [0.0; 3];
+    let err = pool.scope(|arena| {
+        let cx = Cx::new(
+            &gate,
+            arena,
+            StreamKey {
+                seed: 1,
+                kernel_id: 1,
+                tile: 0,
+                iteration: 0,
+            },
+            Budget::unlimited(),
+            ExecMode::Deterministic,
+        );
+        step_discrete_metric_coupled_islands_into(
+            &model,
+            &q0,
+            &v0,
+            &inputs,
+            &[],
+            &[],
+            &contacts,
+            solver,
+            None,
+            None,
+            true,
+            ParallelIslandConfig::with_threads(2),
+            false,
+            &cx,
+            &mut art_ws,
+            &mut ws,
+            &mut q_c,
+            &mut v_c,
+        )
+        .unwrap_err()
+    });
+    assert!(matches!(err, DiscreteMetricError::Cancelled));
+}
