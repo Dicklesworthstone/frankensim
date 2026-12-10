@@ -1237,3 +1237,217 @@ fn mjcf_joint_stiffnesspoly_dampingpoly_springyield_lower_and_refuse_invalid() {
         .is_err()
     );
 }
+
+#[test]
+fn mjcf_mocap_bodies_lower_geoms_sites_and_interleaved_equalities_cleanly() {
+    use fs_ga::{Se3, So3, So3Tangent, Vec3};
+    use fs_mbd::articulated::equality::evaluate_equalities;
+    use fs_mbd::articulated::{BaseState, forward_kinematics};
+
+    let mjcf = r#"
+<mujoco model="mocap_lowering">
+  <compiler angle="radian"/>
+  <worldbody>
+    <body name="ee_target" mocap="true" pos="0.5 0.2 0.8" quat="0.7071067811865476 0 0 0.7071067811865476">
+      <geom name="target_box" type="box" pos="0.05 0 0" size="0.04 0.04 0.04"/>
+      <site name="target_site" pos="0 0.1 0" size="0.01"/>
+      <camera name="target_cam" pos="0 0 0.2" fovy="45"/>
+      <body name="target_sub" pos="0 0 -0.1">
+        <geom name="sub_sph" type="sphere" size="0.02"/>
+      </body>
+    </body>
+    <body name="arm" pos="0.5 0.2 0.8" euler="0.3 -0.2 0.4">
+      <joint name="j_free" type="free"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+      <geom name="arm_sph" type="sphere" size="0.05"/>
+      <site name="arm_site" pos="0 0 0" size="0.01"/>
+    </body>
+    <body name="slider" pos="0 0 0">
+      <joint name="j_slide" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.01 0.01 0.01"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="t_slide">
+      <joint joint="j_slide" coef="1.0"/>
+    </fixed>
+  </tendon>
+  <equality>
+    <weld name="w_mocap_first" body1="ee_target" body2="arm"/>
+    <tendon name="t_eq_mid" tendon1="t_slide" polycoef="0 0 0 0 0"/>
+    <connect name="c_site" site1="arm_site" site2="target_site"/>
+    <distance name="d_mocap_first" geom1="target_box" geom2="arm_sph"/>
+    <weld name="w_explicit_rel" body1="arm" body2="ee_target" relpose="0 0 0 1 0 0 0"/>
+  </equality>
+</mujoco>"#;
+
+    let mut imp = import_mjcf_str(
+        mjcf,
+        &MjcfParseOptions::default(),
+        &RobotImportOptions::default(),
+    )
+    .expect("import mocap mjcf");
+
+    // 1) Mocap body lowered without polluting ArticulatedModel links.
+    assert_eq!(imp.mocap_bodies.len(), 1);
+    assert_eq!(imp.mocap_bodies[0].name, "ee_target");
+    assert_eq!(imp.model.link_count(), 2); // arm + slider only
+    assert!(
+        (imp.mocap_bodies[0].initial_pose.translation() - Vec3::new(0.5, 0.2, 0.8)).norm()
+            < 1.0e-12
+    );
+
+    // 2) Mocap geoms (including fixed sub-body), sites, and cameras carry mocap_body == Some(0).
+    let target_box = imp
+        .geoms
+        .iter()
+        .find(|g| g.name.as_deref() == Some("target_box"))
+        .expect("target_box");
+    assert_eq!(target_box.link_index, None);
+    assert_eq!(target_box.mocap_body, Some(0));
+    assert!((target_box.pose_in_link.translation() - Vec3::new(0.05, 0.0, 0.0)).norm() < 1.0e-12);
+    let sub_sph = imp
+        .geoms
+        .iter()
+        .find(|g| g.name.as_deref() == Some("sub_sph"))
+        .expect("sub_sph");
+    assert_eq!(sub_sph.link_index, None);
+    assert_eq!(sub_sph.mocap_body, Some(0));
+    assert!((sub_sph.pose_in_link.translation() - Vec3::new(0.0, 0.0, -0.1)).norm() < 1.0e-12);
+    let target_site = imp
+        .sites
+        .iter()
+        .find(|s| s.name.as_deref() == Some("target_site"))
+        .expect("target_site");
+    assert_eq!(target_site.mocap_body, Some(0));
+    let target_cam = imp
+        .cameras
+        .iter()
+        .find(|c| c.name.as_deref() == Some("target_cam"))
+        .expect("target_cam");
+    assert_eq!(target_cam.mocap_body, Some(0));
+
+    // 3) Equality indices align across the interleaved TendonPoly at slot 1!
+    assert_eq!(imp.equalities.constraints().len(), 5);
+    assert_eq!(imp.mocap_equality_bindings.len(), 4);
+    assert_eq!(
+        imp.mocap_equality_bindings
+            .iter()
+            .map(|b| b.equality_index)
+            .collect::<Vec<_>>(),
+        vec![0, 2, 3, 4]
+    );
+    assert!(matches!(
+        imp.equalities.constraints()[0],
+        EqualityConstraint::Weld { link_a: 0, link_b: None, .. }
+    ));
+    assert!(matches!(
+        imp.equalities.constraints()[1],
+        EqualityConstraint::TendonPoly { .. }
+    ));
+    assert!(matches!(
+        imp.equalities.constraints()[2],
+        EqualityConstraint::Connect { link_a: 0, link_b: None, .. }
+    ));
+    assert!(matches!(
+        imp.equalities.constraints()[3],
+        EqualityConstraint::Distance { link_a: 0, link_b: None, .. }
+    ));
+    assert!(matches!(
+        imp.equalities.constraints()[4],
+        EqualityConstraint::Weld { link_a: 0, link_b: None, .. }
+    ));
+
+    // 4) Default-relpose w_mocap_first (slot 0) has exact zero initial error at neutral q0,
+    //    and rotating the mocap body by delta_R shifts its zero-error orientation by exact delta_R!
+    let base = BaseState::stationary(Se3::identity());
+    let mut q = imp.model.neutral_qpos();
+    let v = vec![0.0; imp.model.dof_count()];
+    // Keep only slot 0 active to verify its exact residual.
+    for i in 1..5 {
+        imp.equalities.set_active(i, false).unwrap();
+    }
+    let ev0 = evaluate_equalities(&imp.model, base, &q, &v, &imp.equalities).expect("ev0");
+    assert!(
+        ev0.cpos_norm() <= 1.0e-13,
+        "default mocap weld must have zero initial error, got {:e}",
+        ev0.cpos_norm()
+    );
+
+    let b0 = imp.mocap_equality_bindings[0];
+    let delta_rot = So3::exp(So3Tangent::new(Vec3::new(0.25, -0.4, 0.6))).expect("delta_rot");
+    let m_new_rot = delta_rot
+        .compose(imp.mocap_bodies[0].initial_pose.rotation())
+        .expect("m_new_rot");
+    let m_new_pos = Vec3::new(0.9, -0.1, 1.3);
+    let m_new = Se3::from_parts(m_new_rot, m_new_pos).expect("m_new");
+    let new_anchor = m_new.transform_point(b0.local_anchor).expect("anchor");
+    let new_rel = b0
+        .local_rel_rot
+        .expect("weld rot")
+        .compose(m_new.rotation().inverse())
+        .expect("rel");
+    imp.equalities
+        .update_world_target(b0.equality_index, new_anchor, Some(new_rel))
+        .expect("update weld target");
+    // Move arm to world pose (m_new_pos, delta_rot * R_arm0) by transforming into
+    // arm's neutral frame: T_world = T_arm0 * T_free_joint.
+    let arm_pfs = forward_kinematics(&imp.model, base, &q, &v)
+        .expect("fk0")
+        .world_from_link[0];
+    let arm_world_target = Se3::from_parts(
+        delta_rot.compose(arm_pfs.rotation()).expect("target rot"),
+        m_new_pos,
+    )
+    .expect("arm world target");
+    let arm_q_se3 = arm_pfs
+        .inverse()
+        .expect("pfs inv")
+        .compose(arm_world_target)
+        .expect("q se3");
+    let dp_q = arm_q_se3.translation();
+    q[0] = dp_q.x;
+    q[1] = dp_q.y;
+    q[2] = dp_q.z;
+    let qd = *arm_q_se3.rotation().as_quat();
+    q[3] = qd.w;
+    q[4] = qd.x;
+    q[5] = qd.y;
+    q[6] = qd.z;
+    let ev1 = evaluate_equalities(&imp.model, base, &q, &v, &imp.equalities).expect("ev1");
+    assert!(
+        ev1.cpos_norm() <= 1.0e-13,
+        "rotated mocap weld must have zero error at exact rigid-body pose, got {:e}",
+        ev1.cpos_norm()
+    );
+
+    // 5) Fail-closed refusals: mocap body with a joint, nested mocap body.
+    let bad_joint = r#"
+<mujoco model="bad_mocap_joint">
+  <worldbody>
+    <body name="m" mocap="true">
+      <joint name="j" type="hinge"/>
+    </body>
+    <body name="b"><joint type="hinge"/><inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/></body>
+  </worldbody>
+</mujoco>"#;
+    assert!(matches!(
+        import_mjcf_str(bad_joint, &MjcfParseOptions::default(), &RobotImportOptions::default()),
+        Err(ImportError::UnsupportedAuxiliary { context: "mocap", .. })
+    ));
+
+    let bad_nested = r#"
+<mujoco model="bad_mocap_nested">
+  <worldbody>
+    <body name="b">
+      <joint type="hinge"/>
+      <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+      <body name="nested_m" mocap="true"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+    assert!(matches!(
+        import_mjcf_str(bad_nested, &MjcfParseOptions::default(), &RobotImportOptions::default()),
+        Err(ImportError::UnsupportedAuxiliary { context: "mocap", .. })
+    ));
+}

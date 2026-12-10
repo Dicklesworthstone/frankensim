@@ -2128,3 +2128,112 @@ fn tendon_poly_fixed_and_spatial_fd_jacobian_jdot_cfd_projection_and_refusals() 
     }]);
     assert!(bad_link.validate(&m_fix).is_err());
 }
+
+#[test]
+fn update_world_target_tracks_mocap_pose_and_refuses_invalid() {
+    let model = ArticulatedModel::new(vec![
+        Link::new(
+            "arm",
+            None,
+            Se3::identity(),
+            JointModel::FREE,
+            diag_inertia(1.0, Vec3::new(0.0, 0.0, 0.0), [0.1, 0.1, 0.1]),
+        ),
+        Link::new(
+            "other",
+            None,
+            Se3::identity(),
+            JointModel::FREE,
+            diag_inertia(1.0, Vec3::new(0.0, 0.0, 0.0), [0.1, 0.1, 0.1]),
+        ),
+    ])
+    .expect("two free links");
+
+    let mut set = EqualitySet::new(vec![
+        EqualityConstraint::Connect {
+            link_a: 0,
+            anchor_a: Vec3::new(0.1, 0.0, 0.0),
+            link_b: None,
+            anchor_b: Vec3::new(0.1, 0.0, 0.0),
+        },
+        EqualityConstraint::Weld {
+            link_a: 0,
+            anchor_a: Vec3::new(0.0, 0.0, 0.0),
+            link_b: None,
+            anchor_b: Vec3::new(0.0, 0.0, 0.0),
+            relpose: So3::identity(),
+            torquescale: 1.0,
+        },
+        EqualityConstraint::Distance {
+            link_a: 0,
+            anchor_a: Vec3::new(0.0, 0.0, 0.0),
+            link_b: None,
+            anchor_b: Vec3::new(1.0, 0.0, 0.0),
+            length: 1.0,
+        },
+        // Body-to-body constraint (must fail closed on update_world_target).
+        EqualityConstraint::Connect {
+            link_a: 0,
+            anchor_a: Vec3::new(0.0, 0.0, 0.0),
+            link_b: Some(1),
+            anchor_b: Vec3::new(0.0, 0.0, 0.0),
+        },
+        // Non-spatial constraint (must fail closed on update_world_target).
+        EqualityConstraint::PfaffianRow {
+            coefficients: vec![1.0; 12],
+            rhs: 0.0,
+        },
+    ]);
+
+    let base = BaseState::stationary(Se3::identity());
+    let v = vec![0.0; 12];
+    let mut q = model.neutral_qpos();
+
+    // Move Weld target to pos = (0.4, -0.3, 0.7), rot = Rot_z(60 deg) * Rot_x(30 deg).
+    let target_rot = So3::exp(So3Tangent::new(Vec3::new(0.0, 0.0, std::f64::consts::FRAC_PI_3)))
+        .expect("rz")
+        .compose(
+            So3::exp(So3Tangent::new(Vec3::new(std::f64::consts::FRAC_PI_6, 0.0, 0.0)))
+                .expect("rx"),
+        )
+        .expect("compose");
+    let target_pos = Vec3::new(0.4, -0.3, 0.7);
+    // For local_rel_rot = I, world-anchored Weld relpose = local_rel_rot * R_target^{-1}.
+    set.update_world_target(0, Vec3::new(0.5, -0.3, 0.7), None)
+        .expect("update connect");
+    set.update_world_target(1, target_pos, Some(target_rot.inverse()))
+        .expect("update weld");
+    set.update_world_target(2, Vec3::new(1.4, -0.3, 0.7), None)
+        .expect("update distance");
+
+    // At neutral q, Weld error is nonzero.
+    let ev_before = evaluate_equalities(&model, base, &q, &v, &set).expect("eval before");
+    assert!(ev_before.cpos_norm() > 0.3);
+
+    // Move link 0 to exact target pose: Weld (rows 3..9) and Distance (row 9) become zero!
+    q[0] = target_pos.x;
+    q[1] = target_pos.y;
+    q[2] = target_pos.z;
+    let qt = *target_rot.as_quat();
+    q[3] = qt.w;
+    q[4] = qt.x;
+    q[5] = qt.y;
+    q[6] = qt.z;
+    let ev_after = evaluate_equalities(&model, base, &q, &v, &set).expect("eval after");
+    for r in 3..10 {
+        assert!(
+            ev_after.cpos[r].abs() <= 1.0e-13,
+            "row {r} expected 0 at exact mocap target pose, got {:e}",
+            ev_after.cpos[r]
+        );
+    }
+
+    // Fail-closed checks: body-to-body, non-spatial, OOB, NaN anchor.
+    assert!(set.update_world_target(3, Vec3::new(0.0, 0.0, 0.0), None).is_err());
+    assert!(set.update_world_target(4, Vec3::new(0.0, 0.0, 0.0), None).is_err());
+    assert!(set.update_world_target(99, Vec3::new(0.0, 0.0, 0.0), None).is_err());
+    assert!(
+        set.update_world_target(0, Vec3::new(f64::NAN, 0.0, 0.0), None)
+            .is_err()
+    );
+}

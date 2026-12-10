@@ -267,6 +267,69 @@ impl EqualitySet {
         Ok(())
     }
 
+    /// Update the world-frame target anchor (and optional relative orientation for
+    /// [`EqualityConstraint::Weld`]) of a world-anchored (`link_b == None`) spatial
+    /// equality constraint at runtime, enabling MuJoCo-style mocap body tracking
+    /// (`d->mocap_pos` / `d->mocap_quat`) without rebuilding the equality set.
+    ///
+    /// # Errors
+    /// Refuses out-of-range `index`, non-finite anchor/orientation, constraints
+    /// anchored to a dynamic `link_b`, or non-spatial constraint variants.
+    pub fn update_world_target(
+        &mut self,
+        index: usize,
+        new_anchor_b: Vec3,
+        new_relpose: Option<So3>,
+    ) -> Result<(), ArticulatedError> {
+        validate_anchor(index, new_anchor_b)?;
+        let c = self
+            .constraints
+            .get_mut(index)
+            .ok_or(ArticulatedError::InvalidEquality {
+                index,
+                reason: "constraint index out of bounds",
+            })?;
+        match c {
+            EqualityConstraint::Connect {
+                link_b, anchor_b, ..
+            }
+            | EqualityConstraint::Distance {
+                link_b, anchor_b, ..
+            } => {
+                if link_b.is_some() {
+                    return Err(ArticulatedError::InvalidEquality {
+                        index,
+                        reason: "update_world_target requires a world-anchored (link_b == None) constraint",
+                    });
+                }
+                *anchor_b = new_anchor_b;
+                Ok(())
+            }
+            EqualityConstraint::Weld {
+                link_b,
+                anchor_b,
+                relpose,
+                ..
+            } => {
+                if link_b.is_some() {
+                    return Err(ArticulatedError::InvalidEquality {
+                        index,
+                        reason: "update_world_target requires a world-anchored (link_b == None) Weld constraint",
+                    });
+                }
+                *anchor_b = new_anchor_b;
+                if let Some(rr) = new_relpose {
+                    *relpose = rr;
+                }
+                Ok(())
+            }
+            _ => Err(ArticulatedError::InvalidEquality {
+                index,
+                reason: "update_world_target only supports Connect, Weld, or Distance constraints",
+            }),
+        }
+    }
+
     /// Caller-supplied active scalar row budget.
     #[must_use]
     pub const fn max_rows(&self) -> usize {

@@ -409,16 +409,18 @@ pub enum LoweredShape {
     },
 }
 
-/// Geom anchored to its surviving `ArticulatedModel` link (or world if `link_index == None`).
+/// Geom anchored to its surviving `ArticulatedModel` link (or world / mocap body if `link_index == None`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoweredGeom {
     /// Optional geom name.
     pub name: Option<String>,
-    /// Surviving link index (`None` for static world geoms).
+    /// Surviving link index (`None` for static world geoms and kinematic mocap geoms).
     pub link_index: Option<usize>,
-    /// Surviving link name (`"world"` for static world geoms).
+    /// Owning mocap body index when anchored to a `<body mocap="true">` (`link_index == None`).
+    pub mocap_body: Option<usize>,
+    /// Surviving link name (`"world"` for static world geoms, or the mocap body name).
     pub link_name: String,
-    /// Pose expressed in the surviving link's body frame (post-`fusestatic`!).
+    /// Pose expressed in the surviving link's body frame (post-`fusestatic`!), or in the owning mocap body's local frame when `mocap_body.is_some()`.
     pub pose_in_link: Se3,
     /// Shape with half-size convention.
     pub shape: LoweredShape,
@@ -454,16 +456,18 @@ pub struct LoweredGeom {
     pub fluid_coef: [f64; 5],
 }
 
-/// Site anchored to its surviving `ArticulatedModel` link (or world if `None`).
+/// Site anchored to its surviving `ArticulatedModel` link (or world / mocap body if `None`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoweredSite {
     /// Optional site name.
     pub name: Option<String>,
-    /// Surviving link index (`None` for world).
+    /// Surviving link index (`None` for world or mocap body).
     pub link_index: Option<usize>,
-    /// Surviving link name.
+    /// Owning mocap body index when anchored to a `<body mocap="true">` (`link_index == None`).
+    pub mocap_body: Option<usize>,
+    /// Surviving link name (`"world"` for world sites, or the mocap body name).
     pub link_name: String,
-    /// Pose in surviving link frame (post-`fusestatic`!).
+    /// Pose in surviving link frame (post-`fusestatic`!), or in the owning mocap body's local frame when `mocap_body.is_some()`.
     pub pose_in_link: Se3,
     /// Site geometric shape type (default `Sphere` in MJCF).
     pub site_type: MjcfGeomType,
@@ -473,16 +477,18 @@ pub struct LoweredSite {
     pub group: i32,
 }
 
-/// Camera anchored to its surviving `ArticulatedModel` link (or world if `None`).
+/// Camera anchored to its surviving `ArticulatedModel` link (or world / mocap body if `None`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoweredCamera {
     /// Optional camera name.
     pub name: Option<String>,
-    /// Surviving link index (`None` for world).
+    /// Surviving link index (`None` for world or mocap body).
     pub link_index: Option<usize>,
+    /// Owning mocap body index when anchored to a `<body mocap="true">` (`link_index == None`).
+    pub mocap_body: Option<usize>,
     /// Surviving link name.
     pub link_name: String,
-    /// Pose in surviving link frame (post-`fusestatic`!).
+    /// Pose in surviving link frame (post-`fusestatic`!), or in the owning mocap body's local frame when `mocap_body.is_some()`.
     pub pose_in_link: Se3,
     /// Vertical field of view `[rad]`.
     pub fovy_rad: f64,
@@ -490,6 +496,33 @@ pub struct LoweredCamera {
     pub mode: String,
     /// Optional target body name.
     pub target: Option<String>,
+}
+
+/// Kinematic mocap body lowered from MJCF `<body mocap="true">`.
+///
+/// Mocap bodies are direct children of `worldbody` with zero joints and
+/// caller-controlled world poses (`d->mocap_pos` / `d->mocap_quat` in MuJoCo).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoweredMocapBody {
+    /// Unique body name from MJCF.
+    pub name: String,
+    /// Initial world pose `T_world_from_mocap` at load time.
+    pub initial_pose: Se3,
+}
+
+/// Binding linking a world-anchored spatial [`EqualityConstraint`] (`Connect`, `Weld`, or `Distance`)
+/// to a [`LoweredMocapBody`], so updating the mocap body's pose at runtime moves the constraint target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoweredMocapEqualityBinding {
+    /// Final index in [`ImportedRobotModel::equalities`].
+    pub equality_index: usize,
+    /// Index in [`ImportedRobotModel::mocap_bodies`].
+    pub mocap_index: usize,
+    /// Target anchor point expressed in the mocap body's local frame `[m]`.
+    pub local_anchor: Vec3,
+    /// Constant relative orientation `R_a0^{-1} * R_m0` for [`EqualityConstraint::Weld`]
+    /// (so at runtime `relpose = local_rel_rot * R_mocap^{-1}`), or `None` for `Connect`/`Distance`.
+    pub local_rel_rot: Option<So3>,
 }
 
 /// Explicit `<contact><pair/>` override lowered with typed [`ComplianceParam`].
@@ -569,6 +602,10 @@ pub struct ImportedRobotModel {
     pub sites: Vec<LoweredSite>,
     /// All cameras anchored in surviving link frames.
     pub cameras: Vec<LoweredCamera>,
+    /// Kinematic mocap bodies lowered from top-level MJCF `<body mocap="true">`.
+    pub mocap_bodies: Vec<LoweredMocapBody>,
+    /// Runtime bindings from spatial equality constraints (`Connect`, `Weld`, `Distance`) to mocap bodies.
+    pub mocap_equality_bindings: Vec<LoweredMocapEqualityBinding>,
     /// Parsed actuator specifications retained for actuator adapters.
     pub actuators: Vec<MjcfActuator>,
     /// Parsed sensor specifications retained for sensor adapters.
@@ -766,7 +803,12 @@ impl ImportedRobotModel {
                                         name: site.clone(),
                                     }
                                 })?;
-                                let p = s.pose_in_link.translation();
+                                let site_pose = if let Some(mid) = s.mocap_body {
+                                    self.mocap_bodies[mid].initial_pose.compose(s.pose_in_link)?
+                                } else {
+                                    s.pose_in_link
+                                };
+                                let p = site_pose.translation();
                                 path.push(SpatialPathItem::Site(SiteAttachment {
                                     link: s.link_index,
                                     local_pos: [p.x, p.y, p.z],
@@ -779,14 +821,19 @@ impl ImportedRobotModel {
                                         name: geom.clone(),
                                     }
                                 })?;
-                                let p = g.pose_in_link.translation();
+                                let geom_pose = if let Some(mid) = g.mocap_body {
+                                    self.mocap_bodies[mid].initial_pose.compose(g.pose_in_link)?
+                                } else {
+                                    g.pose_in_link
+                                };
+                                let p = geom_pose.translation();
                                 let local_pos = [p.x, p.y, p.z];
                                 let wrap_geom = match g.shape {
                                     LoweredShape::Sphere { radius_m } => {
                                         WrapGeomAttachment::sphere(g.link_index, local_pos, radius_m)
                                     }
                                     LoweredShape::Cylinder { radius_m, .. } => {
-                                        let rot = mat3_to_rows(g.pose_in_link.rotation().matrix());
+                                        let rot = mat3_to_rows(geom_pose.rotation().matrix());
                                         WrapGeomAttachment::cylinder(
                                             g.link_index,
                                             local_pos,
@@ -814,7 +861,14 @@ impl ImportedRobotModel {
                                                     name: sn.clone(),
                                                 }
                                             })?;
-                                        let sp = s.pose_in_link.translation();
+                                        let side_pose = if let Some(mid) = s.mocap_body {
+                                            self.mocap_bodies[mid]
+                                                .initial_pose
+                                                .compose(s.pose_in_link)?
+                                        } else {
+                                            s.pose_in_link
+                                        };
+                                        let sp = side_pose.translation();
                                         Some(SiteAttachment {
                                             link: s.link_index,
                                             local_pos: [sp.x, sp.y, sp.z],
@@ -1395,9 +1449,14 @@ impl ImportedRobotModel {
                     ));
                 }
             };
+            let local_pose = if let Some(mid) = s.mocap_body {
+                self.mocap_bodies[mid].initial_pose.compose(s.pose_in_link)?
+            } else {
+                s.pose_in_link
+            };
             scene_sites.push(SensorSiteSpec {
                 body: s.link_index,
-                local_pose: s.pose_in_link,
+                local_pose,
                 shape,
             });
         }
@@ -1440,9 +1499,14 @@ impl ImportedRobotModel {
             if let Some(name) = g.name.as_deref() {
                 geom_idx_by_name.insert(name, scene_idx);
             }
+            let local_pose = if let Some(mid) = g.mocap_body {
+                self.mocap_bodies[mid].initial_pose.compose(g.pose_in_link)?
+            } else {
+                g.pose_in_link
+            };
             scene_geoms.push(GeomSpec {
                 body: g.link_index,
-                local_pose: g.pose_in_link,
+                local_pose,
                 shape,
             });
         }
@@ -1453,9 +1517,14 @@ impl ImportedRobotModel {
             if let Some(name) = c.name.as_deref() {
                 cam_idx_by_name.insert(name, idx);
             }
+            let local_pose = if let Some(mid) = c.mocap_body {
+                self.mocap_bodies[mid].initial_pose.compose(c.pose_in_link)?
+            } else {
+                c.pose_in_link
+            };
             scene_cameras.push(CameraSpec {
                 body: c.link_index,
-                local_pose: c.pose_in_link,
+                local_pose,
                 resolution: DEFAULT_SENSOR_CAMERA_RESOLUTION,
                 fovy_deg: c.fovy_rad.to_degrees(),
                 intrinsic: None,
@@ -2803,6 +2872,7 @@ fn emit_node_recursive(
         state.geoms.push(LoweredGeom {
             name: g.name,
             link_index: Some(body_idx),
+            mocap_body: None,
             link_name: node.name.clone(),
             pose_in_link: g.pose,
             shape: g.shape,
@@ -2827,6 +2897,7 @@ fn emit_node_recursive(
         state.sites.push(LoweredSite {
             name: s.name,
             link_index: Some(body_idx),
+            mocap_body: None,
             link_name: node.name.clone(),
             pose_in_link: s.pose,
             site_type: s.site_type,
@@ -2838,6 +2909,7 @@ fn emit_node_recursive(
         state.cameras.push(LoweredCamera {
             name: c.name,
             link_index: Some(body_idx),
+            mocap_body: None,
             link_name: node.name.clone(),
             pose_in_link: c.pose,
             fovy_rad: c.fovy_rad,
@@ -2893,6 +2965,7 @@ pub fn lower_urdf(
                 world_geoms.push(LoweredGeom {
                     name: pg.name,
                     link_index: None,
+                    mocap_body: None,
                     link_name: "world".to_string(),
                     pose_in_link: pg.pose,
                     shape: pg.shape,
@@ -3039,6 +3112,8 @@ pub fn lower_urdf(
         geoms: state.geoms,
         sites: state.sites,
         cameras: state.cameras,
+        mocap_bodies: Vec::new(),
+        mocap_equality_bindings: Vec::new(),
         actuators: Vec::new(),
         sensors: Vec::new(),
         tendons: Vec::new(),
@@ -3446,6 +3521,7 @@ pub fn lower_mjcf(
         world_geoms.push(LoweredGeom {
             name: pg.name,
             link_index: None,
+            mocap_body: None,
             link_name: "world".to_string(),
             pose_in_link: pg.pose,
             shape: pg.shape,
@@ -3471,6 +3547,7 @@ pub fn lower_mjcf(
         world_sites.push(LoweredSite {
             name: s.name.clone(),
             link_index: None,
+            mocap_body: None,
             link_name: "world".to_string(),
             pose_in_link: mjcf_pose_to_se3(s.pose)?,
             site_type: s.site_type,
@@ -3483,6 +3560,7 @@ pub fn lower_mjcf(
         world_cameras.push(LoweredCamera {
             name: c.name.clone(),
             link_index: None,
+            mocap_body: None,
             link_name: "world".to_string(),
             pose_in_link: mjcf_pose_to_se3(c.pose)?,
             fovy_rad: c.fovy_rad,
@@ -3503,19 +3581,49 @@ pub fn lower_mjcf(
         effective_options.unilateral_joint_limits = true;
     }
 
+    let mut mocap_bodies: Vec<LoweredMocapBody> = Vec::new();
+    let mut mocap_map: BTreeMap<&str, (usize, Se3)> = BTreeMap::new();
     let mut roots = Vec::with_capacity(doc.bodies.len());
     for body in &doc.bodies {
-        roots.push(build_mjcf_node(
-            body,
-            true,
-            ifg,
-            doc.compiler.inertia_group_range,
-            &mesh_asset_map,
-            &inline_meshes,
-            &actuator_armature_by_joint,
-            &effective_options,
-            &mut receipt,
-        )?);
+        if body.mocap {
+            if body.name == "world" {
+                return Err(aux_err(
+                    "mocap",
+                    &body.name,
+                    "mocap body cannot be named 'world'",
+                ));
+            }
+            let initial_pose = mjcf_pose_to_se3(body.pose)?;
+            let mid = mocap_bodies.len();
+            mocap_bodies.push(LoweredMocapBody {
+                name: body.name.clone(),
+                initial_pose,
+            });
+            collect_mjcf_mocap_subtree(
+                body,
+                mid,
+                Se3::identity(),
+                true,
+                &mesh_asset_map,
+                &effective_options,
+                &mut mocap_map,
+                &mut world_geoms,
+                &mut world_sites,
+                &mut world_cameras,
+            )?;
+        } else {
+            roots.push(build_mjcf_node(
+                body,
+                true,
+                ifg,
+                doc.compiler.inertia_group_range,
+                &mesh_asset_map,
+                &inline_meshes,
+                &actuator_armature_by_joint,
+                &effective_options,
+                &mut receipt,
+            )?);
+        }
     }
 
     if roots.is_empty() {
@@ -3547,31 +3655,70 @@ pub fn lower_mjcf(
         emit_node_recursive(root, None, &mut state, &mut receipt)?;
     }
 
+    for &mocap_name in mocap_map.keys() {
+        if state.link_index_by_name.contains_key(mocap_name)
+            || state.welded_frame_map.contains_key(mocap_name)
+        {
+            return Err(aux_err(
+                "mocap",
+                mocap_name,
+                "mocap body name collides with articulated body",
+            ));
+        }
+    }
+
     let model = ArticulatedModel::new(state.links)?;
 
-    // Build site & geom lookup maps (post-fusestatic) for equality lowering.
-    let mut site_map: BTreeMap<&str, (Option<usize>, Se3)> = BTreeMap::new();
-    for s in &state.sites {
-        if let Some(ref sn) = s.name {
-            site_map.insert(sn.as_str(), (s.link_index, s.pose_in_link));
-        }
+    #[derive(Debug, Clone, Copy)]
+    enum ResolvedAnchor {
+        World(Se3),
+        Link(usize, Se3),
+        Mocap(usize, Se3),
     }
-    let mut geom_map: BTreeMap<&str, (Option<usize>, Se3)> = BTreeMap::new();
-    for g in &state.geoms {
-        if let Some(ref gn) = g.name {
-            geom_map.insert(gn.as_str(), (g.link_index, g.pose_in_link));
+    impl ResolvedAnchor {
+        const fn frame(self) -> Se3 {
+            match self {
+                Self::World(f) | Self::Link(_, f) | Self::Mocap(_, f) => f,
+            }
         }
     }
 
-    let resolve_body = |bname: &str| -> Result<(Option<usize>, Se3), ImportError> {
+    // Build site & geom lookup maps (post-fusestatic) for equality lowering.
+    let mut site_map: BTreeMap<&str, ResolvedAnchor> = BTreeMap::new();
+    for s in &state.sites {
+        if let Some(ref sn) = s.name {
+            let anchor = match (s.link_index, s.mocap_body) {
+                (Some(li), _) => ResolvedAnchor::Link(li, s.pose_in_link),
+                (None, Some(mid)) => ResolvedAnchor::Mocap(mid, s.pose_in_link),
+                (None, None) => ResolvedAnchor::World(s.pose_in_link),
+            };
+            site_map.insert(sn.as_str(), anchor);
+        }
+    }
+    let mut geom_map: BTreeMap<&str, ResolvedAnchor> = BTreeMap::new();
+    for g in &state.geoms {
+        if let Some(ref gn) = g.name {
+            let anchor = match (g.link_index, g.mocap_body) {
+                (Some(li), _) => ResolvedAnchor::Link(li, g.pose_in_link),
+                (None, Some(mid)) => ResolvedAnchor::Mocap(mid, g.pose_in_link),
+                (None, None) => ResolvedAnchor::World(g.pose_in_link),
+            };
+            geom_map.insert(gn.as_str(), anchor);
+        }
+    }
+
+    let resolve_body = |bname: &str| -> Result<ResolvedAnchor, ImportError> {
         if bname == "world" {
-            return Ok((None, Se3::identity()));
+            return Ok(ResolvedAnchor::World(Se3::identity()));
         }
         if let Some(&idx) = state.link_index_by_name.get(bname) {
-            return Ok((Some(idx), Se3::identity()));
+            return Ok(ResolvedAnchor::Link(idx, Se3::identity()));
         }
         if let Some(&(idx, frame)) = state.welded_frame_map.get(bname) {
-            return Ok((Some(idx), frame));
+            return Ok(ResolvedAnchor::Link(idx, frame));
+        }
+        if let Some(&(mid, frame)) = mocap_map.get(bname) {
+            return Ok(ResolvedAnchor::Mocap(mid, frame));
         }
         Err(ImportError::UnknownReference {
             context: "body",
@@ -3603,13 +3750,23 @@ pub fn lower_mjcf(
         )?;
         fk0.world_from_link.to_vec()
     };
-    let world_pose_0 = |li: Option<usize>| -> Se3 {
-        li.map_or_else(Se3::identity, |idx| fk0_poses[idx])
+    let owner_world_pose_0 = |ep: ResolvedAnchor| -> Se3 {
+        match ep {
+            ResolvedAnchor::World(_) => Se3::identity(),
+            ResolvedAnchor::Link(idx, _) => fk0_poses[idx],
+            ResolvedAnchor::Mocap(mid, _) => mocap_bodies[mid].initial_pose,
+        }
+    };
+    let anchor_world_pose_0 = |ep: ResolvedAnchor| -> Result<Se3, ImportError> {
+        owner_world_pose_0(ep)
+            .compose(ep.frame())
+            .map_err(ImportError::Geometry)
     };
 
     let mut eq_constraints = Vec::new();
     let mut eq_active = Vec::new();
     let mut eq_params = Vec::new();
+    let mut mocap_equality_bindings: Vec<LoweredMocapEqualityBinding> = Vec::new();
     let mut tendon_equalities = Vec::new();
     let mut tendon_eq_params = Vec::new();
     let mut tendon_eq_positions = Vec::new();
@@ -3620,6 +3777,7 @@ pub fn lower_mjcf(
             compliance: solref_to_compliance(eq_ctx, eq.solref)?,
             impedance: solimp_to_impedance(eq.solimp),
         };
+        let final_eq_idx = eq_constraints.len() + tendon_eq_positions.len();
         match &eq.kind {
             MjcfEqualityKind::Connect {
                 body1,
@@ -3628,51 +3786,80 @@ pub fn lower_mjcf(
                 site2,
                 anchor,
             } => {
-                let (link_a, aa, link_b, anchor_b) = if let Some(s1) = site1 {
-                    let &(la_opt, pa) = site_map.get(s1.as_str()).ok_or_else(|| {
+                let (ep1, p1_local, ep2, p2_local) = if let Some(s1) = site1 {
+                    let &ep1 = site_map.get(s1.as_str()).ok_or_else(|| {
                         ImportError::UnknownReference {
                             context: "site",
                             name: s1.clone(),
                         }
                     })?;
-                    let link_a = la_opt.ok_or_else(|| ImportError::UnknownReference {
-                        context: "non-world body1",
-                        name: "world".to_string(),
-                    })?;
-                    let (link_b, anchor_b) = if let Some(s2) = site2 {
-                        let &(li, p) = site_map.get(s2.as_str()).ok_or_else(|| {
+                    let ep2 = if let Some(s2) = site2 {
+                        *site_map.get(s2.as_str()).ok_or_else(|| {
                             ImportError::UnknownReference {
                                 context: "site",
                                 name: s2.clone(),
                             }
-                        })?;
-                        (li, p.translation())
+                        })?
                     } else {
-                        let p_w = world_pose_0(Some(link_a)).transform_point(pa.translation())?;
-                        (None, p_w)
+                        ResolvedAnchor::World(anchor_world_pose_0(ep1)?)
                     };
-                    (link_a, pa.translation(), link_b, anchor_b)
+                    (ep1, ep1.frame().translation(), ep2, ep2.frame().translation())
                 } else {
                     let b1 = body1.as_deref().unwrap_or("world");
-                    let (la_opt, frame_a) = resolve_body(b1)?;
-                    let link_a = la_opt.ok_or_else(|| ImportError::UnknownReference {
-                        context: "non-world body1",
-                        name: "world".to_string(),
-                    })?;
-                    let a_raw = anchor.unwrap_or([0.0, 0.0, 0.0]);
-                    let aa = frame_a.transform_point(Vec3::new(a_raw[0], a_raw[1], a_raw[2]))?;
-                    let link_b = if let Some(b2) = body2 {
-                        resolve_body(b2)?.0
+                    let ep1 = resolve_body(b1)?;
+                    let ep2 = if let Some(b2) = body2 {
+                        resolve_body(b2)?
                     } else {
-                        None
+                        ResolvedAnchor::World(Se3::identity())
                     };
-                    let p_w = world_pose_0(Some(link_a)).transform_point(aa)?;
-                    let ab = world_pose_0(link_b).inverse()?.transform_point(p_w)?;
-                    (link_a, aa, link_b, ab)
+                    let a_raw = anchor.unwrap_or([0.0, 0.0, 0.0]);
+                    let p1 = ep1
+                        .frame()
+                        .transform_point(Vec3::new(a_raw[0], a_raw[1], a_raw[2]))?;
+                    let p_w = owner_world_pose_0(ep1).transform_point(p1)?;
+                    let p2 = owner_world_pose_0(ep2).inverse()?.transform_point(p_w)?;
+                    (ep1, p1, ep2, p2)
+                };
+                let (link_a, anchor_a, link_b, anchor_b) = match (ep1, ep2) {
+                    (ResolvedAnchor::Link(la, _), ResolvedAnchor::Link(lb, _)) => {
+                        (la, p1_local, Some(lb), p2_local)
+                    }
+                    (ResolvedAnchor::Link(la, _), ResolvedAnchor::World(_)) => {
+                        (la, p1_local, None, p2_local)
+                    }
+                    (ResolvedAnchor::World(_), ResolvedAnchor::Link(lb, _)) => {
+                        (lb, p2_local, None, p1_local)
+                    }
+                    (ResolvedAnchor::Link(la, _), ResolvedAnchor::Mocap(mid, _)) => {
+                        let ab_w = mocap_bodies[mid].initial_pose.transform_point(p2_local)?;
+                        mocap_equality_bindings.push(LoweredMocapEqualityBinding {
+                            equality_index: final_eq_idx,
+                            mocap_index: mid,
+                            local_anchor: p2_local,
+                            local_rel_rot: None,
+                        });
+                        (la, p1_local, None, ab_w)
+                    }
+                    (ResolvedAnchor::Mocap(mid, _), ResolvedAnchor::Link(lb, _)) => {
+                        let ab_w = mocap_bodies[mid].initial_pose.transform_point(p1_local)?;
+                        mocap_equality_bindings.push(LoweredMocapEqualityBinding {
+                            equality_index: final_eq_idx,
+                            mocap_index: mid,
+                            local_anchor: p1_local,
+                            local_rel_rot: None,
+                        });
+                        (lb, p2_local, None, ab_w)
+                    }
+                    _ => {
+                        return Err(ImportError::UnknownReference {
+                            context: "non-world body1",
+                            name: "world".to_string(),
+                        });
+                    }
                 };
                 eq_constraints.push(EqualityConstraint::Connect {
                     link_a,
-                    anchor_a: aa,
+                    anchor_a,
                     link_b,
                     anchor_b,
                 });
@@ -3688,18 +3875,14 @@ pub fn lower_mjcf(
                 relpose,
                 torquescale,
             } => {
-                let (link_a, anchor_a, link_b, anchor_b, rel_rot) = if let Some(s1) = site1 {
-                    let &(la_opt, pa) = site_map.get(s1.as_str()).ok_or_else(|| {
+                let (ep1, p1_local, ep2, p2_local, r12) = if let Some(s1) = site1 {
+                    let &ep1 = site_map.get(s1.as_str()).ok_or_else(|| {
                         ImportError::UnknownReference {
                             context: "site",
                             name: s1.clone(),
                         }
                     })?;
-                    let link_a = la_opt.ok_or_else(|| ImportError::UnknownReference {
-                        context: "non-world body1",
-                        name: "world".to_string(),
-                    })?;
-                    let (link_b, pb) = if let Some(s2) = site2 {
+                    let ep2 = if let Some(s2) = site2 {
                         *site_map.get(s2.as_str()).ok_or_else(|| {
                             ImportError::UnknownReference {
                                 context: "site",
@@ -3707,50 +3890,99 @@ pub fn lower_mjcf(
                             }
                         })?
                     } else {
-                        let pw = world_pose_0(Some(link_a)).compose(pa)?;
-                        (None, pw)
+                        ResolvedAnchor::World(anchor_world_pose_0(ep1)?)
                     };
-                    let rr = pa.rotation().compose(pb.rotation().inverse())?;
-                    (link_a, pa.translation(), link_b, pb.translation(), rr)
+                    let rr = ep1
+                        .frame()
+                        .rotation()
+                        .compose(ep2.frame().rotation().inverse())?;
+                    (
+                        ep1,
+                        ep1.frame().translation(),
+                        ep2,
+                        ep2.frame().translation(),
+                        rr,
+                    )
                 } else {
                     let b1 = body1.as_deref().unwrap_or("world");
-                    let (la_opt, frame_a) = resolve_body(b1)?;
-                    let link_a = la_opt.ok_or_else(|| ImportError::UnknownReference {
-                        context: "non-world body1",
-                        name: "world".to_string(),
-                    })?;
-                    let (link_b, frame_b) = if let Some(b2) = body2 {
+                    let ep1 = resolve_body(b1)?;
+                    let ep2 = if let Some(b2) = body2 {
                         resolve_body(b2)?
                     } else {
-                        (None, Se3::identity())
+                        ResolvedAnchor::World(Se3::identity())
                     };
                     let a_raw = anchor.unwrap_or([0.0, 0.0, 0.0]);
-                    let anchor_b =
-                        frame_b.transform_point(Vec3::new(a_raw[0], a_raw[1], a_raw[2]))?;
+                    let p2 = ep2
+                        .frame()
+                        .transform_point(Vec3::new(a_raw[0], a_raw[1], a_raw[2]))?;
                     let explicit_rel = relpose.filter(|rp| {
                         rp[3] != 0.0 || rp[4] != 0.0 || rp[5] != 0.0 || rp[6] != 0.0
                     });
                     if let Some(rp) = explicit_rel {
-                        let anchor_a =
-                            frame_a.transform_point(Vec3::new(rp[0], rp[1], rp[2]))?;
+                        let p1 = ep1
+                            .frame()
+                            .transform_point(Vec3::new(rp[0], rp[1], rp[2]))?;
                         let q_rel = So3::try_from_quat(Quat {
                             w: rp[3],
                             x: rp[4],
                             y: rp[5],
                             z: rp[6],
                         })?;
-                        let rr = frame_a
+                        let rr = ep1
+                            .frame()
                             .rotation()
                             .compose(q_rel)?
-                            .compose(frame_b.rotation().inverse())?;
-                        (link_a, anchor_a, link_b, anchor_b, rr)
+                            .compose(ep2.frame().rotation().inverse())?;
+                        (ep1, p1, ep2, p2, rr)
                     } else {
-                        let ta0 = world_pose_0(Some(link_a));
-                        let tb0 = world_pose_0(link_b);
-                        let p_w = tb0.transform_point(anchor_b)?;
-                        let anchor_a = ta0.inverse()?.transform_point(p_w)?;
-                        let rr = ta0.rotation().inverse().compose(tb0.rotation())?;
-                        (link_a, anchor_a, link_b, anchor_b, rr)
+                        let t10 = owner_world_pose_0(ep1);
+                        let t20 = owner_world_pose_0(ep2);
+                        let p_w = t20.transform_point(p2)?;
+                        let p1 = t10.inverse()?.transform_point(p_w)?;
+                        let rr = t10.rotation().inverse().compose(t20.rotation())?;
+                        (ep1, p1, ep2, p2, rr)
+                    }
+                };
+                let (link_a, anchor_a, link_b, anchor_b, rel_rot) = match (ep1, ep2) {
+                    (ResolvedAnchor::Link(la, _), ResolvedAnchor::Link(lb, _)) => {
+                        (la, p1_local, Some(lb), p2_local, r12)
+                    }
+                    (ResolvedAnchor::Link(la, _), ResolvedAnchor::World(_)) => {
+                        (la, p1_local, None, p2_local, r12)
+                    }
+                    (ResolvedAnchor::World(_), ResolvedAnchor::Link(lb, _)) => {
+                        (lb, p2_local, None, p1_local, r12.inverse())
+                    }
+                    (ResolvedAnchor::Link(la, _), ResolvedAnchor::Mocap(mid, _)) => {
+                        let m0 = mocap_bodies[mid].initial_pose;
+                        let ab_w = m0.transform_point(p2_local)?;
+                        let rel0 = r12.compose(m0.rotation().inverse())?;
+                        mocap_equality_bindings.push(LoweredMocapEqualityBinding {
+                            equality_index: final_eq_idx,
+                            mocap_index: mid,
+                            local_anchor: p2_local,
+                            local_rel_rot: Some(r12),
+                        });
+                        (la, p1_local, None, ab_w, rel0)
+                    }
+                    (ResolvedAnchor::Mocap(mid, _), ResolvedAnchor::Link(lb, _)) => {
+                        let m0 = mocap_bodies[mid].initial_pose;
+                        let ab_w = m0.transform_point(p1_local)?;
+                        let local_rel = r12.inverse();
+                        let rel0 = local_rel.compose(m0.rotation().inverse())?;
+                        mocap_equality_bindings.push(LoweredMocapEqualityBinding {
+                            equality_index: final_eq_idx,
+                            mocap_index: mid,
+                            local_anchor: p1_local,
+                            local_rel_rot: Some(local_rel),
+                        });
+                        (lb, p2_local, None, ab_w, rel0)
+                    }
+                    _ => {
+                        return Err(ImportError::UnknownReference {
+                            context: "non-world body1",
+                            name: "world".to_string(),
+                        });
                     }
                 };
                 eq_constraints.push(EqualityConstraint::Weld {
@@ -3773,38 +4005,70 @@ pub fn lower_mjcf(
                     context: "distance geom1",
                     name: String::new(),
                 })?;
-                let &(la_opt, pa) = geom_map.get(g1).ok_or_else(|| ImportError::UnknownReference {
+                let &ep1 = geom_map.get(g1).ok_or_else(|| ImportError::UnknownReference {
                     context: "geom",
                     name: g1.to_string(),
                 })?;
-                let link_a = la_opt.ok_or_else(|| ImportError::UnknownReference {
-                    context: "non-world geom1",
-                    name: g1.to_string(),
-                })?;
-                let (link_b, anchor_b) = match geom2 {
-                    Some(g2) => {
-                        let &(li, p) = geom_map.get(g2.as_str()).ok_or_else(|| {
-                            ImportError::UnknownReference {
-                                context: "geom",
-                                name: g2.clone(),
-                            }
-                        })?;
-                        (li, p.translation())
-                    }
-                    None => (None, Vec3::new(0.0, 0.0, 0.0)),
+                let ep2 = match geom2 {
+                    Some(g2) => *geom_map.get(g2.as_str()).ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "geom",
+                            name: g2.clone(),
+                        }
+                    })?,
+                    None => ResolvedAnchor::World(Se3::identity()),
                 };
                 let length = match distance {
                     Some(d) => *d,
                     None => {
-                        let p1 = world_pose_0(Some(link_a)).transform_point(pa.translation())?;
-                        let p2 = world_pose_0(link_b).transform_point(anchor_b)?;
+                        let p1 = anchor_world_pose_0(ep1)?.translation();
+                        let p2 = anchor_world_pose_0(ep2)?.translation();
                         let d = p1 - p2;
                         fs_math::det::sqrt(d.dot(d))
                     }
                 };
+                let p1_local = ep1.frame().translation();
+                let p2_local = ep2.frame().translation();
+                let (link_a, anchor_a, link_b, anchor_b) = match (ep1, ep2) {
+                    (ResolvedAnchor::Link(la, _), ResolvedAnchor::Link(lb, _)) => {
+                        (la, p1_local, Some(lb), p2_local)
+                    }
+                    (ResolvedAnchor::Link(la, _), ResolvedAnchor::World(_)) => {
+                        (la, p1_local, None, p2_local)
+                    }
+                    (ResolvedAnchor::World(_), ResolvedAnchor::Link(lb, _)) => {
+                        (lb, p2_local, None, p1_local)
+                    }
+                    (ResolvedAnchor::Link(la, _), ResolvedAnchor::Mocap(mid, _)) => {
+                        let ab_w = mocap_bodies[mid].initial_pose.transform_point(p2_local)?;
+                        mocap_equality_bindings.push(LoweredMocapEqualityBinding {
+                            equality_index: final_eq_idx,
+                            mocap_index: mid,
+                            local_anchor: p2_local,
+                            local_rel_rot: None,
+                        });
+                        (la, p1_local, None, ab_w)
+                    }
+                    (ResolvedAnchor::Mocap(mid, _), ResolvedAnchor::Link(lb, _)) => {
+                        let ab_w = mocap_bodies[mid].initial_pose.transform_point(p1_local)?;
+                        mocap_equality_bindings.push(LoweredMocapEqualityBinding {
+                            equality_index: final_eq_idx,
+                            mocap_index: mid,
+                            local_anchor: p1_local,
+                            local_rel_rot: None,
+                        });
+                        (lb, p2_local, None, ab_w)
+                    }
+                    _ => {
+                        return Err(ImportError::UnknownReference {
+                            context: "non-world geom1",
+                            name: g1.to_string(),
+                        });
+                    }
+                };
                 eq_constraints.push(EqualityConstraint::Distance {
                     link_a,
-                    anchor_a: pa.translation(),
+                    anchor_a,
                     link_b,
                     anchor_b,
                     length,
@@ -3927,6 +4191,8 @@ pub fn lower_mjcf(
         geoms: state.geoms,
         sites: state.sites,
         cameras: state.cameras,
+        mocap_bodies,
+        mocap_equality_bindings,
         actuators: doc.actuators.clone(),
         sensors: doc.sensors.clone(),
         tendons: doc.tendons.clone(),
@@ -3968,6 +4234,111 @@ pub fn lower_mjcf(
     Ok(imported)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn collect_mjcf_mocap_subtree<'a>(
+    body: &'a MjcfBody,
+    mocap_id: usize,
+    mocap_from_self: Se3,
+    is_mocap_root: bool,
+    mesh_asset_map: &BTreeMap<&str, &fs_io::mjcf::MjcfMeshAsset>,
+    options: &RobotImportOptions,
+    mocap_map: &mut BTreeMap<&'a str, (usize, Se3)>,
+    world_geoms: &mut Vec<LoweredGeom>,
+    world_sites: &mut Vec<LoweredSite>,
+    world_cameras: &mut Vec<LoweredCamera>,
+) -> Result<(), ImportError> {
+    if !is_mocap_root && body.mocap {
+        return Err(aux_err(
+            "mocap",
+            &body.name,
+            "nested mocap bodies are not allowed",
+        ));
+    }
+    if !body.joints.is_empty() {
+        return Err(aux_err(
+            "mocap",
+            &body.name,
+            "mocap bodies cannot have joints",
+        ));
+    }
+    if mocap_map
+        .insert(body.name.as_str(), (mocap_id, mocap_from_self))
+        .is_some()
+    {
+        return Err(aux_err(
+            "mocap",
+            &body.name,
+            "duplicate mocap body name",
+        ));
+    }
+    for g in &body.geoms {
+        let pg = lower_mjcf_geom(g, mesh_asset_map, options)?;
+        world_geoms.push(LoweredGeom {
+            name: pg.name,
+            link_index: None,
+            mocap_body: Some(mocap_id),
+            link_name: body.name.clone(),
+            pose_in_link: mocap_from_self.compose(pg.pose)?,
+            shape: pg.shape,
+            is_visual: pg.is_visual,
+            contype: pg.contype,
+            conaffinity: pg.conaffinity,
+            condim: pg.condim,
+            friction: pg.friction,
+            compliance: pg.compliance,
+            impedance: pg.impedance,
+            margin_m: pg.margin_m,
+            gap_m: pg.gap_m,
+            priority: pg.priority,
+            group: pg.group,
+            rgba: pg.rgba,
+            surface_vel: pg.surface_vel,
+            fluid_shape_ellipsoid: pg.fluid_shape_ellipsoid,
+            fluid_coef: pg.fluid_coef,
+        });
+    }
+    for s in &body.sites {
+        world_sites.push(LoweredSite {
+            name: s.name.clone(),
+            link_index: None,
+            mocap_body: Some(mocap_id),
+            link_name: body.name.clone(),
+            pose_in_link: mocap_from_self.compose(mjcf_pose_to_se3(s.pose)?)?,
+            site_type: s.site_type,
+            size: s.size,
+            group: s.group,
+        });
+    }
+    for c in &body.cameras {
+        world_cameras.push(LoweredCamera {
+            name: c.name.clone(),
+            link_index: None,
+            mocap_body: Some(mocap_id),
+            link_name: body.name.clone(),
+            pose_in_link: mocap_from_self.compose(mjcf_pose_to_se3(c.pose)?)?,
+            fovy_rad: c.fovy_rad,
+            mode: c.mode.clone(),
+            target: c.target.clone(),
+        });
+    }
+    for child in &body.children {
+        let child_pose = mjcf_pose_to_se3(child.pose)?;
+        collect_mjcf_mocap_subtree(
+            child,
+            mocap_id,
+            mocap_from_self.compose(child_pose)?,
+            false,
+            mesh_asset_map,
+            options,
+            mocap_map,
+            world_geoms,
+            world_sites,
+            world_cameras,
+        )?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn build_mjcf_node(
     body: &MjcfBody,
@@ -3980,6 +4351,13 @@ fn build_mjcf_node(
     options: &RobotImportOptions,
     receipt: &mut RobotImportReceipt,
 ) -> Result<PendingNode, ImportError> {
+    if body.mocap {
+        return Err(aux_err(
+            "mocap",
+            &body.name,
+            "mocap bodies must be direct children of worldbody",
+        ));
+    }
     let mut geoms = Vec::with_capacity(body.geoms.len());
     for g in &body.geoms {
         geoms.push(lower_mjcf_geom(g, mesh_asset_map, options)?);
