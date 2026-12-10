@@ -459,6 +459,8 @@ pub struct LoweredSite {
     pub link_name: String,
     /// Pose in surviving link frame (post-`fusestatic`!).
     pub pose_in_link: Se3,
+    /// Site geometric shape type (default `Sphere` in MJCF).
+    pub site_type: MjcfGeomType,
     /// Site half-sizes `[m]`.
     pub size: [f64; 3],
     /// Group ID.
@@ -1139,8 +1141,8 @@ impl ImportedRobotModel {
     ///
     /// Primitive geoms (`Sphere`, `Box`, `Capsule`, `Cylinder`, `Ellipsoid`, `Plane`)
     /// are inserted into [`SensorScene::geoms`] with exact remapped indices; sensors
-    /// targeting `Mesh`/`Hfield` geoms, welded bodies, or opaque kinds (`Rangefinder`,
-    /// `InsideSite`, `Contact`, `Tactile`, `User`) fail closed with
+    /// targeting `Mesh`/`Hfield` geoms, welded bodies, or opaque kinds (`Contact`,
+    /// `Tactile`, `User`, or `InsideSite` with `enclosed="true"`) fail closed with
     /// [`ImportError::UnsupportedAuxiliary`].
     #[allow(clippy::too_many_lines)]
     pub fn lower_sensors(&self) -> Result<LoweredSensorBank, ImportError> {
@@ -1150,17 +1152,89 @@ impl ImportedRobotModel {
             if let Some(name) = s.name.as_deref() {
                 site_idx_by_name.insert(name, idx);
             }
-            let r = s.size[0];
-            let shape = if r.is_finite() && r > 0.0 {
-                SiteShape::Sphere { radius: r }
-            } else if r == 0.0 {
-                SiteShape::Point
-            } else {
-                return Err(aux_err(
-                    "sensor",
-                    s.name.as_deref().unwrap_or("site"),
-                    "site radius size[0] must be finite and >= 0",
-                ));
+            let site_label = s.name.as_deref().unwrap_or("site");
+            let shape = match s.site_type {
+                MjcfGeomType::Sphere => {
+                    let r = s.size[0];
+                    if r.is_finite() && r > 0.0 {
+                        SiteShape::Sphere { radius: r }
+                    } else if r == 0.0 {
+                        SiteShape::Point
+                    } else {
+                        return Err(aux_err(
+                            "sensor",
+                            site_label,
+                            "site radius size[0] must be finite and >= 0",
+                        ));
+                    }
+                }
+                MjcfGeomType::Box => {
+                    if s.size.iter().all(|v| v.is_finite() && *v >= 0.0) {
+                        SiteShape::Box {
+                            half_extents: s.size,
+                        }
+                    } else {
+                        return Err(aux_err(
+                            "sensor",
+                            site_label,
+                            "box site half-extents must be finite and >= 0",
+                        ));
+                    }
+                }
+                MjcfGeomType::Capsule => {
+                    if s.size[0].is_finite()
+                        && s.size[0] >= 0.0
+                        && s.size[1].is_finite()
+                        && s.size[1] >= 0.0
+                    {
+                        SiteShape::Capsule {
+                            radius: s.size[0],
+                            half_length: s.size[1],
+                        }
+                    } else {
+                        return Err(aux_err(
+                            "sensor",
+                            site_label,
+                            "capsule site radius and half_length must be finite and >= 0",
+                        ));
+                    }
+                }
+                MjcfGeomType::Cylinder => {
+                    if s.size[0].is_finite()
+                        && s.size[0] >= 0.0
+                        && s.size[1].is_finite()
+                        && s.size[1] >= 0.0
+                    {
+                        SiteShape::Cylinder {
+                            radius: s.size[0],
+                            half_length: s.size[1],
+                        }
+                    } else {
+                        return Err(aux_err(
+                            "sensor",
+                            site_label,
+                            "cylinder site radius and half_length must be finite and >= 0",
+                        ));
+                    }
+                }
+                MjcfGeomType::Ellipsoid => {
+                    if s.size.iter().all(|v| v.is_finite() && *v > 0.0) {
+                        SiteShape::Ellipsoid { radii: s.size }
+                    } else {
+                        return Err(aux_err(
+                            "sensor",
+                            site_label,
+                            "ellipsoid site radii must be finite and > 0",
+                        ));
+                    }
+                }
+                other => {
+                    return Err(aux_err(
+                        "sensor",
+                        site_label,
+                        format!("unsupported site shape type {other:?}"),
+                    ));
+                }
             };
             scene_sites.push(SensorSiteSpec {
                 body: s.link_index,
@@ -1404,6 +1478,13 @@ impl ImportedRobotModel {
                             Ok(CollisionTarget::WorldGeoms)
                         } else {
                             Ok(CollisionTarget::Body(lookup_body(name, label)?))
+                        }
+                    }
+                    Some("xbody") => {
+                        if name == "world" {
+                            Ok(CollisionTarget::WorldGeoms)
+                        } else {
+                            Ok(CollisionTarget::XBody(lookup_body(name, label)?))
                         }
                     }
                     Some("world") => {
@@ -1666,6 +1747,42 @@ impl ImportedRobotModel {
                 MjcfSensorKind::EPotential => RoboticsSensorKind::PotentialEnergy,
                 MjcfSensorKind::EKinetic => RoboticsSensorKind::KineticEnergy,
                 MjcfSensorKind::Clock => RoboticsSensorKind::Clock,
+                MjcfSensorKind::Rangefinder => RoboticsSensorKind::Rangefinder {
+                    site: lookup_site(req_target(s, &label, "site")?)?,
+                },
+                MjcfSensorKind::InsideSite => {
+                    if s.extra_attrs
+                        .get("enclosed")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                    {
+                        return Err(aux_err(
+                            "sensor",
+                            &label,
+                            "insidesite enclosed=\"true\" Hausdorff mode is not yet lowered; use enclosed=\"false\" for point containment",
+                        ));
+                    }
+                    let site_name = s.refname.as_deref().ok_or_else(|| {
+                        aux_err("sensor", &label, "missing containing site attribute for insidesite")
+                    })?;
+                    if let Some(rt) = s.reftype.as_deref()
+                        && rt != "site"
+                    {
+                        return Err(aux_err(
+                            "sensor",
+                            &label,
+                            format!("insidesite reftype must be \"site\", got {rt:?}"),
+                        ));
+                    }
+                    let site = lookup_site(site_name)?;
+                    let ot = s.objtype.as_deref().unwrap_or("body");
+                    let target = if ot == "world" && s.target.is_none() {
+                        FrameRef::World
+                    } else {
+                        let tname = req_target(s, &label, "objname")?;
+                        lookup_frame(ot, tname, &label)?
+                    };
+                    RoboticsSensorKind::InsideSite { target, site }
+                }
                 other => {
                     return Err(aux_err(
                         "sensor",
@@ -2158,6 +2275,7 @@ struct PendingGeom {
 struct PendingSite {
     name: Option<String>,
     pose: Se3,
+    site_type: MjcfGeomType,
     size: [f64; 3],
     group: i32,
 }
@@ -2529,6 +2647,7 @@ fn emit_node_recursive(
             link_index: Some(body_idx),
             link_name: node.name.clone(),
             pose_in_link: s.pose,
+            site_type: s.site_type,
             size: s.size,
             group: s.group,
         });
@@ -3149,6 +3268,7 @@ pub fn lower_mjcf(
             link_index: None,
             link_name: "world".to_string(),
             pose_in_link: mjcf_pose_to_se3(s.pose)?,
+            site_type: s.site_type,
             size: s.size,
             group: s.group,
         });
@@ -3526,6 +3646,7 @@ fn build_mjcf_node(
         sites.push(PendingSite {
             name: s.name.clone(),
             pose: mjcf_pose_to_se3(s.pose)?,
+            site_type: s.site_type,
             size: s.size,
             group: s.group,
         });

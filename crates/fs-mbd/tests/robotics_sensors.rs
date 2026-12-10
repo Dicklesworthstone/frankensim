@@ -2046,3 +2046,372 @@ fn potential_and_kinetic_energy_sensors_include_springs_stops_and_armature() {
         ke[0]
     );
 }
+
+#[test]
+fn m3_inside_site_rangefinder_and_xbody_proximity_oracles() {
+    // Two-link chain: link 0 (prismatic X) -> link 1 (prismatic Z), with child geom on link 1.
+    let links = vec![
+        Link::new(
+            "carriage",
+            None,
+            Se3::identity(),
+            JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None).unwrap(),
+            SpatialInertia::new(2.0, Vec3::new(0.0, 0.0, 0.0), diag_inertia(0.05, 0.05, 0.05))
+                .unwrap(),
+        ),
+        Link::new(
+            "probe",
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.5)).unwrap(),
+            JointModel::prismatic(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+            SpatialInertia::new(1.0, Vec3::new(0.0, 0.0, 0.0), diag_inertia(0.02, 0.02, 0.02))
+                .unwrap(),
+        ),
+    ];
+    let model = ArticulatedModel::new(links).unwrap();
+    let base = BaseState::stationary(Se3::identity());
+    let gravity = Vec3::new(0.0, 0.0, -9.81);
+
+    // Sites:
+    // 0: World box zone centered at (0, 0, 1.0) half_extents [0.25, 0.25, 0.25]
+    // 1: World sphere zone centered at (0, 0, 1.0) radius 0.30
+    // 2: Rangefinder mounted on link 0 pointing along +Z (origin at (q0, 0, 0))
+    // 3: Rangefinder mounted on link 0 pointing along -Z (rotated pi about X)
+    // 4: Rangefinder mounted on link 1 pointing along +X (rotated +pi/2 about Y)
+    let rot_neg_z = So3::exp(fs_ga::So3Tangent::new(Vec3::new(
+        core::f64::consts::PI,
+        0.0,
+        0.0,
+    )))
+    .unwrap();
+    let rot_pos_x = So3::exp(fs_ga::So3Tangent::new(Vec3::new(
+        0.0,
+        core::f64::consts::FRAC_PI_2,
+        0.0,
+    )))
+    .unwrap();
+    let scene = SensorScene {
+        sites: vec![
+            SiteSpec {
+                body: None,
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 1.0)).unwrap(),
+                shape: SiteShape::Box {
+                    half_extents: [0.25, 0.25, 0.25],
+                },
+            },
+            SiteSpec {
+                body: None,
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 1.0)).unwrap(),
+                shape: SiteShape::Sphere { radius: 0.30 },
+            },
+            SiteSpec {
+                body: Some(0),
+                local_pose: Se3::identity(),
+                shape: SiteShape::Point,
+            },
+            SiteSpec {
+                body: Some(0),
+                local_pose: Se3::from_parts(rot_neg_z, Vec3::new(0.0, 0.0, 0.0)).unwrap(),
+                shape: SiteShape::Point,
+            },
+            SiteSpec {
+                body: Some(1),
+                local_pose: Se3::from_parts(rot_pos_x, Vec3::new(0.0, 0.0, 0.0)).unwrap(),
+                shape: SiteShape::Point,
+            },
+        ],
+        geoms: vec![
+            // 0: Own-body sphere on link 0 (must be excluded by rangefinders on link 0!).
+            GeomSpec {
+                body: Some(0),
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.1)).unwrap(),
+                shape: GeomShape::Sphere { radius: 0.08 },
+            },
+            // 1: Child sphere on link 1 at local (0, 0, 0.5) => world (q0, 0, 1.0 + q1), r = 0.10.
+            GeomSpec {
+                body: Some(1),
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.5)).unwrap(),
+                shape: GeomShape::Sphere { radius: 0.10 },
+            },
+            // 2: World floor plane at z = -0.4 (outward +Z).
+            GeomSpec {
+                body: None,
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, -0.4)).unwrap(),
+                shape: GeomShape::Plane,
+            },
+            // 3: World box at (2.0, 0.0, 0.5) half_extents [0.2, 0.3, 0.4].
+            GeomSpec {
+                body: None,
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(2.0, 0.0, 0.5)).unwrap(),
+                shape: GeomShape::Box {
+                    half_extents: [0.2, 0.3, 0.4],
+                },
+            },
+            // 4: World capsule centered at (0.0, 0.0, 3.0), r = 0.2, half_length = 0.5 (bottom cap at z = 2.3).
+            GeomSpec {
+                body: None,
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 3.0)).unwrap(),
+                shape: GeomShape::Capsule {
+                    radius: 0.2,
+                    half_length: 0.5,
+                },
+            },
+            // 5: World cylinder at (4.0, 0.0, 0.5), r = 0.3, half_length = 0.5.
+            GeomSpec {
+                body: None,
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(4.0, 0.0, 0.5)).unwrap(),
+                shape: GeomShape::Cylinder {
+                    radius: 0.3,
+                    half_length: 0.5,
+                },
+            },
+            // 6: World ellipsoid at (6.0, 0.0, 0.5), radii [0.5, 0.25, 0.25].
+            GeomSpec {
+                body: None,
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(6.0, 0.0, 0.5)).unwrap(),
+                shape: GeomShape::Ellipsoid {
+                    radii: [0.5, 0.25, 0.25],
+                },
+            },
+        ],
+        cameras: vec![],
+    };
+    scene.validate(&model).unwrap();
+
+    // State A: link 1 geom at (0, 0, 1.0) -> INSIDE both box site 0 and sphere site 1!
+    let qpos_a = [0.0, 0.0];
+    let qvel = [0.0, 0.0];
+    let qacc = [0.0, 0.0];
+    let kin_a = forward_kinematics(&model, base, &qpos_a, &qvel).unwrap();
+    let in_a = SensorInputs::minimal(0.0, base, &qpos_a, &qvel, &qacc, gravity, &kin_a);
+    let mut cache = SensorEvalCache::new(&model);
+    let mut out = [0.0];
+
+    // InsideSite = 1.0 when geom 1 origin (0, 0, 1.0) is inside site 0 box.
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_a,
+        RoboticsSensorKind::InsideSite {
+            target: FrameRef::Geom(1),
+            site: 0,
+        },
+        None,
+        &mut cache,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out[0], 1.0);
+
+    // Move link 1 to (0.28, 0, 1.0): OUTSIDE box (hx=0.25) but INSIDE sphere (r=0.30)!
+    let qpos_b = [0.28, 0.0];
+    let kin_b = forward_kinematics(&model, base, &qpos_b, &qvel).unwrap();
+    let in_b = SensorInputs::minimal(0.0, base, &qpos_b, &qvel, &qacc, gravity, &kin_b);
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_b,
+        RoboticsSensorKind::InsideSite {
+            target: FrameRef::Geom(1),
+            site: 0,
+        },
+        None,
+        &mut cache,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out[0], 0.0);
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_b,
+        RoboticsSensorKind::InsideSite {
+            target: FrameRef::Geom(1),
+            site: 1,
+        },
+        None,
+        &mut cache,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out[0], 1.0);
+
+    // Rangefinder site 2 (+Z from link 0 origin (0,0,0)): must SKIP own-body geom 0 at z=0.1,
+    // and hit link 1 sphere (center z=1.0, r=0.10) at exact distance 0.90!
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_a,
+        RoboticsSensorKind::Rangefinder { site: 2 },
+        None,
+        &mut cache,
+        &mut out,
+    )
+    .unwrap();
+    assert!((out[0] - 0.90).abs() <= 1.0e-12, "got {}", out[0]);
+
+    // Rangefinder site 3 (-Z from link 0 origin (0,0,0)): hits world floor plane at z = -0.4 -> dist 0.40!
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_a,
+        RoboticsSensorKind::Rangefinder { site: 3 },
+        None,
+        &mut cache,
+        &mut out,
+    )
+    .unwrap();
+    assert!((out[0] - 0.40).abs() <= 1.0e-12, "got {}", out[0]);
+
+    // Rangefinder site 4 (+X from link 1 at (0,0,0.5)): hits box front face at x = 2.0 - 0.2 = 1.80;
+    // with cutoff = 1.0, upper-caps to 1.0; when moved past all geoms (q0 = 7.0), returns exact -1.0 even WITH cutoff = 1.0!
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_a,
+        RoboticsSensorKind::Rangefinder { site: 4 },
+        None,
+        &mut cache,
+        &mut out,
+    )
+    .unwrap();
+    assert!((out[0] - 1.80).abs() <= 1.0e-12, "got {}", out[0]);
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_a,
+        RoboticsSensorKind::Rangefinder { site: 4 },
+        Some(1.0),
+        &mut cache,
+        &mut out,
+    )
+    .unwrap();
+    assert!((out[0] - 1.0).abs() <= 1.0e-12, "cutoff cap got {}", out[0]);
+
+    // Place site 4 at (2.5, 0, 0.5) -> hits cylinder at x = 4.0 - 0.3 = 3.7 (dist = 1.2).
+    let qpos_cyl = [2.5, 0.0];
+    let kin_cyl = forward_kinematics(&model, base, &qpos_cyl, &qvel).unwrap();
+    let in_cyl = SensorInputs::minimal(0.0, base, &qpos_cyl, &qvel, &qacc, gravity, &kin_cyl);
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_cyl,
+        RoboticsSensorKind::Rangefinder { site: 4 },
+        None,
+        &mut cache,
+        &mut out,
+    )
+    .unwrap();
+    assert!((out[0] - 1.20).abs() <= 1.0e-12, "cyl hit got {}", out[0]);
+
+    // Place site 4 at (4.5, 0, 0.5) -> hits ellipsoid at x = 6.0 - 0.5 = 5.5 (dist = 1.0).
+    let qpos_ell = [4.5, 0.0];
+    let kin_ell = forward_kinematics(&model, base, &qpos_ell, &qvel).unwrap();
+    let in_ell = SensorInputs::minimal(0.0, base, &qpos_ell, &qvel, &qacc, gravity, &kin_ell);
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_ell,
+        RoboticsSensorKind::Rangefinder { site: 4 },
+        None,
+        &mut cache,
+        &mut out,
+    )
+    .unwrap();
+    assert!((out[0] - 1.00).abs() <= 1.0e-12, "ellipsoid hit got {}", out[0]);
+
+    // Place site 4 past everything (q0 = 7.0) -> misses cleanly with exact -1.0 (NOT clamped to 0.0!).
+    let qpos_miss = [7.0, 0.0];
+    let kin_miss = forward_kinematics(&model, base, &qpos_miss, &qvel).unwrap();
+    let in_miss = SensorInputs::minimal(0.0, base, &qpos_miss, &qvel, &qacc, gravity, &kin_miss);
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_miss,
+        RoboticsSensorKind::Rangefinder { site: 4 },
+        Some(5.0),
+        &mut cache,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out[0], -1.0, "rangefinder miss must preserve -1.0 under positive cutoff");
+
+    // Rangefinder interior capsule exit check: place link 1 at z=3.0 (center of capsule 4: hl=0.5, r=0.2)
+    // and aim site 2? Instead put a vertical site on link 1 at (0,0,0) pointing +Z inside capsule 4.
+    let mut cap_scene = SensorScene {
+        sites: vec![SiteSpec {
+            body: Some(1),
+            local_pose: Se3::identity(),
+            shape: SiteShape::Point,
+        }],
+        geoms: vec![GeomSpec {
+            body: None,
+            local_pose: Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 3.0)).unwrap(),
+            shape: GeomShape::Capsule {
+                radius: 0.2,
+                half_length: 0.5,
+            },
+        }],
+        cameras: vec![],
+    };
+    cap_scene.validate(&model).unwrap();
+    // Link 1 origin is at z = 0.5 + q1; set q1 = 2.5 => world origin (0, 0, 3.0), exact capsule center!
+    // Ray along +Z must exit at top hemisphere z = 3.0 + 0.5 + 0.2 = 3.7 (dist = 0.7), NOT interior bottom of top sphere (0.3)!
+    let qpos_cap = [0.0, 2.5];
+    let kin_cap = forward_kinematics(&model, base, &qpos_cap, &qvel).unwrap();
+    let in_cap = SensorInputs::minimal(0.0, base, &qpos_cap, &qvel, &qacc, gravity, &kin_cap);
+    evaluate_sensor(
+        &model,
+        &cap_scene,
+        &in_cap,
+        RoboticsSensorKind::Rangefinder { site: 0 },
+        None,
+        &mut cache,
+        &mut out,
+    )
+    .unwrap();
+    assert!(
+        (out[0] - 0.70).abs() <= 1.0e-12,
+        "interior capsule ray must exit outer hemisphere at 0.70, got {}",
+        out[0]
+    );
+    let _ = &mut cap_scene;
+
+    // CollisionTarget::XBody(0) includes descendant link 1's geom 1!
+    // With qpos_a = [0, 0], link 0 geom 0 is at z=0.1 (r=0.08, dist to capsule 4 bottom at z=2.3 is 2.12),
+    // while descendant link 1 geom 1 is at z=1.0 (r=0.10, dist to capsule 4 bottom at z=2.3 is 1.20!).
+    let mut dist_body = [0.0];
+    let mut dist_xbody = [0.0];
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_a,
+        RoboticsSensorKind::GeomDist {
+            target1: CollisionTarget::Body(0),
+            target2: CollisionTarget::Geom(4),
+        },
+        None,
+        &mut cache,
+        &mut dist_body,
+    )
+    .unwrap();
+    evaluate_sensor(
+        &model,
+        &scene,
+        &in_a,
+        RoboticsSensorKind::GeomDist {
+            target1: CollisionTarget::XBody(0),
+            target2: CollisionTarget::Geom(4),
+        },
+        None,
+        &mut cache,
+        &mut dist_xbody,
+    )
+    .unwrap();
+    assert!((dist_body[0] - 2.12).abs() <= 1.0e-12, "Body(0) got {}", dist_body[0]);
+    assert!(
+        (dist_xbody[0] - 1.20).abs() <= 1.0e-12,
+        "XBody(0) must include descendant link 1 geom, got {}",
+        dist_xbody[0]
+    );
+}

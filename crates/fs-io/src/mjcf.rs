@@ -5607,6 +5607,7 @@ fn parse_sensor_section(
         "interp",
         "delay",
         "interval",
+        "enclosed",
     ];
     for child in &el.children {
         let Some(kind) = sensor_kind_from_tag(&child.name) else {
@@ -5628,32 +5629,105 @@ fn parse_sensor_section(
             .attr("noise")
             .map(|s| parse_nonneg_f64(&child.name, "noise", s, child.span))
             .transpose()?;
-        let target = child
-            .attr("site")
-            .or_else(|| child.attr("joint"))
-            .or_else(|| child.attr("tendon"))
-            .or_else(|| child.attr("actuator"))
-            .or_else(|| child.attr("objname"))
-            .or_else(|| child.attr("body"))
-            .or_else(|| child.attr("geom1"))
-            .or_else(|| child.attr("body1"))
-            .or_else(|| child.attr("subtree1"))
-            .or_else(|| child.attr("geom"))
-            .or_else(|| child.attr("camera"))
-            .map(str::to_string);
-        let refname = child
-            .attr("refname")
-            .or_else(|| child.attr("geom2"))
-            .or_else(|| child.attr("body2"))
-            .or_else(|| child.attr("subtree2"))
-            .or_else(|| {
-                if kind == MjcfSensorKind::CamProjection {
-                    child.attr("camera")
-                } else {
-                    None
-                }
-            })
-            .map(str::to_string);
+        let (target, refname, objtype, reftype) = if kind == MjcfSensorKind::InsideSite {
+            // MuJoCo `<insidesite site="zone" objtype="..." objname="..."/>` (or `reftype="site" refname="zone"`):
+            // `target` is the tested object, `refname` is the containing site.
+            let target = child
+                .attr("objname")
+                .or_else(|| child.attr("body"))
+                .or_else(|| child.attr("geom"))
+                .or_else(|| child.attr("camera"))
+                .or_else(|| child.attr("site"))
+                .map(str::to_string);
+            let refname = child
+                .attr("site")
+                .or_else(|| child.attr("refname"))
+                .map(str::to_string);
+            let objtype = child.attr("objtype").map(str::to_string);
+            let reftype = child
+                .attr("reftype")
+                .or_else(|| child.attr("site").map(|_| "site"))
+                .map(str::to_string);
+            (target, refname, objtype, reftype)
+        } else {
+            let target = child
+                .attr("site")
+                .or_else(|| child.attr("joint"))
+                .or_else(|| child.attr("tendon"))
+                .or_else(|| child.attr("actuator"))
+                .or_else(|| child.attr("objname"))
+                .or_else(|| child.attr("body"))
+                .or_else(|| child.attr("geom1"))
+                .or_else(|| child.attr("body1"))
+                .or_else(|| child.attr("subtree1"))
+                .or_else(|| child.attr("geom"))
+                .or_else(|| child.attr("camera"))
+                .map(str::to_string);
+            let refname = child
+                .attr("refname")
+                .or_else(|| child.attr("geom2"))
+                .or_else(|| child.attr("body2"))
+                .or_else(|| child.attr("subtree2"))
+                .or_else(|| {
+                    if kind == MjcfSensorKind::CamProjection {
+                        child.attr("camera")
+                    } else {
+                        None
+                    }
+                })
+                .map(str::to_string);
+            let objtype = child
+                .attr("objtype")
+                .or_else(|| {
+                    if matches!(
+                        kind,
+                        MjcfSensorKind::Distance
+                            | MjcfSensorKind::Normal
+                            | MjcfSensorKind::FromTo
+                            | MjcfSensorKind::Contact
+                    ) {
+                        if child.attr("site").is_some() {
+                            Some("site")
+                        } else if child.attr("geom1").is_some() {
+                            Some("geom")
+                        } else if child.attr("body1").is_some() {
+                            Some("body")
+                        } else if child.attr("subtree1").is_some() {
+                            Some("xbody")
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                })
+                .map(str::to_string);
+            let reftype = child
+                .attr("reftype")
+                .or_else(|| {
+                    if matches!(
+                        kind,
+                        MjcfSensorKind::Distance
+                            | MjcfSensorKind::Normal
+                            | MjcfSensorKind::FromTo
+                            | MjcfSensorKind::Contact
+                    ) {
+                        if child.attr("geom2").is_some() {
+                            Some("geom")
+                        } else if child.attr("body2").is_some() {
+                            Some("body")
+                        } else if child.attr("subtree2").is_some() {
+                            Some("xbody")
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                })
+                .map(str::to_string);
+            (target, refname, objtype, reftype)
+        };
         let tx = if let Some(j) = child.attr("joint") {
             joint_tx_map
                 .get(j)
@@ -5687,7 +5761,15 @@ fn parse_sensor_section(
         for attr in &child.attributes {
             if matches!(
                 attr.name.as_str(),
-                "data" | "reduce" | "num" | "dim" | "datatype" | "needstage" | "delay" | "interval"
+                "data"
+                    | "reduce"
+                    | "num"
+                    | "dim"
+                    | "datatype"
+                    | "needstage"
+                    | "delay"
+                    | "interval"
+                    | "enclosed"
             ) {
                 extra_attrs.insert(attr.name.clone(), attr.value.clone());
             }
@@ -5696,8 +5778,8 @@ fn parse_sensor_section(
             kind,
             name: child.attr("name").map(str::to_string),
             target,
-            objtype: child.attr("objtype").map(str::to_string),
-            reftype: child.attr("reftype").map(str::to_string),
+            objtype,
+            reftype,
             refname,
             cutoff,
             noise,

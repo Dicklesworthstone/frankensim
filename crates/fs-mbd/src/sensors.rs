@@ -183,6 +183,8 @@ pub enum CollisionTarget {
     Site(usize),
     /// All geometries attached to `Some(link)` in [`SensorScene::geoms`].
     Body(usize),
+    /// All geometries attached to `link` or any descendant in its kinematic subtree.
+    XBody(usize),
     /// All world-fixed geometries (`body == None`) in [`SensorScene::geoms`].
     WorldGeoms,
 }
@@ -910,6 +912,21 @@ pub enum RoboticsSensorKind {
         /// Observing camera index.
         camera: usize,
     },
+    /// Containment indicator (`1.0` if `target`'s origin lies inside `site`'s shape,
+    /// `0.0` otherwise; MuJoCo `mjSENS_INSIDESITE`) (`Pos`, dim 1).
+    InsideSite {
+        /// Observed frame whose origin is tested for containment.
+        target: FrameRef,
+        /// Containing site index in [`SensorScene::sites`].
+        site: usize,
+    },
+    /// Single-ray distance along `site`'s local `+Z` axis to the nearest geom not on
+    /// `site`'s own body (`>= 0.0` on hit, `-1.0` on miss; MuJoCo `mjSENS_RANGEFINDER`)
+    /// (`Pos`, dim 1).
+    Rangefinder {
+        /// Mounting site index (`+Z` is the ray cast direction).
+        site: usize,
+    },
 }
 
 impl RoboticsSensorKind {
@@ -933,7 +950,9 @@ impl RoboticsSensorKind {
             | Self::GeomFromTo { .. }
             | Self::PotentialEnergy
             | Self::Clock
-            | Self::CamProjection { .. } => SensorStage::Pos,
+            | Self::CamProjection { .. }
+            | Self::InsideSite { .. }
+            | Self::Rangefinder { .. } => SensorStage::Pos,
 
             Self::Gyro { .. }
             | Self::Velocimeter { .. }
@@ -988,7 +1007,9 @@ impl RoboticsSensorKind {
             | Self::GeomDist { .. }
             | Self::PotentialEnergy
             | Self::KineticEnergy
-            | Self::Clock => 1,
+            | Self::Clock
+            | Self::InsideSite { .. }
+            | Self::Rangefinder { .. } => 1,
 
             Self::CamProjection { .. } => 2,
 
@@ -1022,7 +1043,11 @@ impl RoboticsSensorKind {
     #[must_use]
     pub const fn data_type(self) -> SensorDataType {
         match self {
-            Self::Touch { .. } | Self::KineticEnergy | Self::Clock => SensorDataType::Positive,
+            Self::Touch { .. }
+            | Self::KineticEnergy
+            | Self::Clock
+            | Self::InsideSite { .. }
+            | Self::Rangefinder { .. } => SensorDataType::Positive,
             Self::FrameAxis { .. } | Self::GeomNormal { .. } => SensorDataType::Axis,
             Self::BallQuat { .. } | Self::FrameQuat { .. } => SensorDataType::Quaternion,
             _ => SensorDataType::Real,
@@ -1072,6 +1097,7 @@ impl RoboticsSensorKind {
             | Self::SubtreeCom { .. }
             | Self::GeomDist { .. }
             | Self::GeomFromTo { .. }
+            | Self::Rangefinder { .. }
             | Self::TendonPos { .. }
             | Self::TendonLimitPos { .. } => [1, 0, 0, 0, 0, 0],
             Self::SubtreeAngMom { .. } => [2, 1, -1, 0, 0, 0],
@@ -1649,7 +1675,9 @@ pub fn rne_post_constraint(
                     );
                     row += 1;
                 }
-                EqualityConstraint::JointPoly { .. } | EqualityConstraint::PfaffianRow { .. } => {
+                EqualityConstraint::JointPoly { .. }
+                | EqualityConstraint::TendonPoly { .. }
+                | EqualityConstraint::PfaffianRow { .. } => {
                     row += 1;
                 }
             }
@@ -2240,6 +2268,16 @@ pub fn evaluate_sensor(
             let uv = project_camera_pixel(target_pos, cam_pos, cam_rot.matrix(), cam);
             dst.copy_from_slice(&uv);
         }
+        RoboticsSensorKind::InsideSite { target, site } => {
+            let s = get_site(scene, site)?;
+            validate_site_shape(s.shape)?;
+            let (target_pos, _) = resolve_frame_pose(model, scene, inputs.kinematics, target)?;
+            let inside = point_inside_site(s, inputs.kinematics, target_pos)?;
+            dst[0] = if inside { 1.0 } else { 0.0 };
+        }
+        RoboticsSensorKind::Rangefinder { site } => {
+            dst[0] = evaluate_rangefinder(scene, inputs.kinematics, site)?;
+        }
     }
 
     apply_cutoff(dst, kind, cutoff);
@@ -2350,7 +2388,7 @@ pub fn apply_cutoff(values: &mut [f64], kind: RoboticsSensorKind, cutoff: Option
         RoboticsSensorKind::Contact(_)
         | RoboticsSensorKind::GeomFromTo { .. }
         | RoboticsSensorKind::GeomNormal { .. } => return,
-        RoboticsSensorKind::GeomDist { .. } => {
+        RoboticsSensorKind::GeomDist { .. } | RoboticsSensorKind::Rangefinder { .. } => {
             for v in values {
                 if *v > c {
                     *v = c;
@@ -3199,6 +3237,198 @@ fn evaluate_touch(site: &SiteSpec, inputs: &SensorInputs<'_>) -> Result<f64, Sen
 }
 
 // ---------------------------------------------------------------------------
+// Rangefinder (MuJoCo `mjSENS_RANGEFINDER` / `mj_ray` over primitive SensorScene)
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn ray_quad_min_nonneg(a: f64, b: f64, c: f64) -> Option<f64> {
+    if a <= DIR_NORM_SQ_FLOOR {
+        return None;
+    }
+    let disc = b * b - a * c;
+    if disc < 0.0 {
+        return None;
+    }
+    let sd = det::sqrt(disc);
+    let t0 = (-b - sd) / a;
+    if t0 >= 0.0 {
+        return Some(t0);
+    }
+    let t1 = (-b + sd) / a;
+    if t1 >= 0.0 {
+        return Some(t1);
+    }
+    None
+}
+
+#[inline]
+fn update_min_hit(best: &mut Option<f64>, cand: f64) {
+    if cand >= 0.0 && cand.is_finite() {
+        *best = Some(match *best {
+            Some(prev) => prev.min(cand),
+            None => cand,
+        });
+    }
+}
+
+fn ray_intersect_geom_local(shape: GeomShape, origin: [f64; 3], dir: [f64; 3]) -> Option<f64> {
+    match shape {
+        GeomShape::Plane => {
+            if dir[2] >= -SENSOR_MIN_VAL {
+                return None;
+            }
+            let t = -origin[2] / dir[2];
+            (t >= 0.0 && t.is_finite()).then_some(t)
+        }
+        GeomShape::Sphere { radius } => {
+            let a = v_dot(dir, dir);
+            let b = v_dot(origin, dir);
+            let c = v_dot(origin, origin) - radius * radius;
+            ray_quad_min_nonneg(a, b, c)
+        }
+        GeomShape::Box { half_extents: h } => {
+            let mut t_min = f64::NEG_INFINITY;
+            let mut t_max = f64::INFINITY;
+            for k in 0..3 {
+                if dir[k].abs() <= SENSOR_MIN_VAL {
+                    if origin[k].abs() > h[k] {
+                        return None;
+                    }
+                } else {
+                    let inv = 1.0 / dir[k];
+                    let mut t1 = (-h[k] - origin[k]) * inv;
+                    let mut t2 = (h[k] - origin[k]) * inv;
+                    if t1 > t2 {
+                        core::mem::swap(&mut t1, &mut t2);
+                    }
+                    t_min = t_min.max(t1);
+                    t_max = t_max.min(t2);
+                    if t_min > t_max {
+                        return None;
+                    }
+                }
+            }
+            if t_min >= 0.0 {
+                Some(t_min)
+            } else if t_max >= 0.0 {
+                Some(t_max)
+            } else {
+                None
+            }
+        }
+        GeomShape::Cylinder {
+            radius,
+            half_length,
+        } => {
+            let mut best = None;
+            let r2 = radius * radius;
+            let a = dir[0] * dir[0] + dir[1] * dir[1];
+            let b = origin[0] * dir[0] + origin[1] * dir[1];
+            let c = origin[0] * origin[0] + origin[1] * origin[1] - r2;
+            if a > DIR_NORM_SQ_FLOOR {
+                let disc = b * b - a * c;
+                if disc >= 0.0 {
+                    let sd = det::sqrt(disc);
+                    for t in [(-b - sd) / a, (-b + sd) / a] {
+                        if t >= 0.0 && (origin[2] + t * dir[2]).abs() <= half_length {
+                            update_min_hit(&mut best, t);
+                        }
+                    }
+                }
+            }
+            if dir[2].abs() > SENSOR_MIN_VAL {
+                for cap_z in [-half_length, half_length] {
+                    let t = (cap_z - origin[2]) / dir[2];
+                    if t >= 0.0 {
+                        let x = origin[0] + t * dir[0];
+                        let y = origin[1] + t * dir[1];
+                        if x * x + y * y <= r2 {
+                            update_min_hit(&mut best, t);
+                        }
+                    }
+                }
+            }
+            best
+        }
+        GeomShape::Capsule {
+            radius,
+            half_length,
+        } => {
+            let mut best = None;
+            let r2 = radius * radius;
+            // Finite cylindrical barrel `|z| <= half_length`.
+            let a_xy = dir[0] * dir[0] + dir[1] * dir[1];
+            let b_xy = origin[0] * dir[0] + origin[1] * dir[1];
+            let c_xy = origin[0] * origin[0] + origin[1] * origin[1] - r2;
+            if a_xy > DIR_NORM_SQ_FLOOR {
+                let disc = b_xy * b_xy - a_xy * c_xy;
+                if disc >= 0.0 {
+                    let sd = det::sqrt(disc);
+                    for t in [(-b_xy - sd) / a_xy, (-b_xy + sd) / a_xy] {
+                        if t >= 0.0 && (origin[2] + t * dir[2]).abs() <= half_length {
+                            update_min_hit(&mut best, t);
+                        }
+                    }
+                }
+            }
+            // Outer hemispherical endcaps (`z >= +half_length` and `z <= -half_length`) so
+            // rays originating inside the capsule never hit the interior half-sphere.
+            let a_sph = v_dot(dir, dir);
+            if a_sph > DIR_NORM_SQ_FLOOR {
+                for &(cap_z, sign) in &[(half_length, 1.0_f64), (-half_length, -1.0_f64)] {
+                    let oc = [origin[0], origin[1], origin[2] - cap_z];
+                    let b_sph = v_dot(oc, dir);
+                    let c_sph = v_dot(oc, oc) - r2;
+                    let disc = b_sph * b_sph - a_sph * c_sph;
+                    if disc >= 0.0 {
+                        let sd = det::sqrt(disc);
+                        for t in [(-b_sph - sd) / a_sph, (-b_sph + sd) / a_sph] {
+                            if t >= 0.0 && sign * (origin[2] + t * dir[2]) >= half_length {
+                                update_min_hit(&mut best, t);
+                            }
+                        }
+                    }
+                }
+            }
+            best
+        }
+        GeomShape::Ellipsoid { radii: r } => {
+            let so = [origin[0] / r[0], origin[1] / r[1], origin[2] / r[2]];
+            let sd = [dir[0] / r[0], dir[1] / r[1], dir[2] / r[2]];
+            ray_quad_min_nonneg(v_dot(sd, sd), v_dot(so, sd), v_dot(so, so) - 1.0)
+        }
+    }
+}
+
+fn evaluate_rangefinder(
+    scene: &SensorScene,
+    kin: &Kinematics,
+    site_id: usize,
+) -> Result<f64, SensorError> {
+    let site = get_site(scene, site_id)?;
+    let (p_s, r_s) = site_world_pose(site, kin)?;
+    // Ray direction is the site's local `+Z` column in world coordinates.
+    let dir_w = [r_s.m[2], r_s.m[5], r_s.m[8]];
+    let mut best: Option<f64> = None;
+
+    for g_idx in 0..scene.geoms.len() {
+        let g = &scene.geoms[g_idx];
+        // Exclude geoms on the sensor's own body (matches MuJoCo `bodyexclude = site_bodyid`).
+        if g.body == site.body {
+            continue;
+        }
+        let leaf = leaf_from_geom(scene, kin, g_idx)?;
+        let origin_l = mat3_mul_t_vec(leaf.rot, v_sub(p_s, leaf.pos));
+        let dir_l = mat3_mul_t_vec(leaf.rot, dir_w);
+        if let Some(t) = ray_intersect_geom_local(leaf.shape, origin_l, dir_l) {
+            update_min_hit(&mut best, t);
+        }
+    }
+
+    Ok(best.unwrap_or(-1.0))
+}
+
+// ---------------------------------------------------------------------------
 // Rich ContactSensor (engine_sensor.c:324-658)
 // ---------------------------------------------------------------------------
 
@@ -3773,6 +4003,20 @@ fn evaluate_collision_targets(
                 }
             }
         }
+        CollisionTarget::XBody(b1) => {
+            check_link(model, b1)?;
+            for id1 in 0..scene.geoms.len() {
+                if scene.geoms[id1]
+                    .body
+                    .is_some_and(|b| is_subtree_descendant(model, b, b1))
+                {
+                    let l1 = leaf_from_geom(scene, inputs.kinematics, id1)?;
+                    for_each_leaf(model, scene, inputs.kinematics, target2, |l2| {
+                        visit_pair(l1, l2)
+                    })?;
+                }
+            }
+        }
         CollisionTarget::WorldGeoms => {
             for id1 in 0..scene.geoms.len() {
                 if scene.geoms[id1].body.is_none() {
@@ -3805,6 +4049,18 @@ fn for_each_leaf(
             check_link(model, b)?;
             for id in 0..scene.geoms.len() {
                 if scene.geoms[id].body == Some(b) {
+                    f(leaf_from_geom(scene, kin, id)?)?;
+                }
+            }
+            Ok(())
+        }
+        CollisionTarget::XBody(root) => {
+            check_link(model, root)?;
+            for id in 0..scene.geoms.len() {
+                if scene.geoms[id]
+                    .body
+                    .is_some_and(|b| is_subtree_descendant(model, b, root))
+                {
                     f(leaf_from_geom(scene, kin, id)?)?;
                 }
             }

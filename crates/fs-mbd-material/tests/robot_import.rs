@@ -878,3 +878,97 @@ fn mjcf_auxiliary_lowering_handles_nonzero_range_and_refuses_bogus_world_frame()
     let bank = imp.lower_sensors().expect("world/world distance lowers");
     assert_eq!(bank.bindings.len(), 1);
 }
+
+#[test]
+fn m3_mjcf_lowers_insidesite_rangefinder_xbody_and_box_site_shapes() {
+    use fs_ga::{Se3, Vec3};
+    use fs_mbd::articulated::{BaseState, forward_kinematics};
+    use fs_mbd::sensors::{
+        CollisionTarget, FrameRef, RoboticsSensorKind, SensorEvalCache, SensorInputs, SiteShape,
+        evaluate_all_stages,
+    };
+
+    let mjcf = r#"
+<mujoco model="m3_sensors">
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 -1" size="5 5 0.1"/>
+    <geom name="wall" type="box" pos="0 0 2.0" size="0.5 0.5 0.2"/>
+    <site name="zone_box" type="box" pos="0 0 0.5" size="0.2 0.2 0.2"/>
+    <body name="base_link" pos="0 0 0">
+      <joint name="j_slide" type="slide" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="base_sph" type="sphere" size="0.05"/>
+      <site name="lidar" pos="0 0 0" size="0.01"/>
+      <body name="tip_link" pos="0 0 0.5">
+        <joint name="j_tip" type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.5" diaginertia="0.005 0.005 0.005"/>
+        <geom name="tip_sph" type="sphere" size="0.1"/>
+      </body>
+    </body>
+  </worldbody>
+  <sensor>
+    <insidesite name="tip_in_box" site="zone_box" objtype="body" objname="tip_link"/>
+    <rangefinder name="rf_up" site="lidar"/>
+    <distance name="sub_dist" subtree1="base_link" geom2="wall"/>
+  </sensor>
+</mujoco>"#;
+
+    let mut imp =
+        import_mjcf_str(mjcf, &MjcfParseOptions::default(), &RobotImportOptions::default())
+            .expect("import ok");
+    let bank = imp.lower_sensors().expect("lower m3 sensors");
+    assert_eq!(bank.bindings.len(), 3);
+    assert_eq!(bank.total_dim, 3);
+    // Box site shape preserved through MJCF -> LoweredSite -> SensorScene!
+    assert_eq!(
+        bank.scene.sites[0].shape,
+        SiteShape::Box {
+            half_extents: [0.2, 0.2, 0.2],
+        }
+    );
+    assert_eq!(
+        bank.bindings[0].kind,
+        RoboticsSensorKind::InsideSite {
+            target: FrameRef::BodyCom(1),
+            site: 0,
+        }
+    );
+    assert_eq!(
+        bank.bindings[1].kind,
+        RoboticsSensorKind::Rangefinder { site: 1 }
+    );
+    assert_eq!(
+        bank.bindings[2].kind,
+        RoboticsSensorKind::GeomDist {
+            target1: CollisionTarget::XBody(0),
+            target2: CollisionTarget::Geom(1),
+        }
+    );
+
+    // Evaluate end-to-end against real forward_kinematics!
+    let base = BaseState::stationary(Se3::identity());
+    let qpos = [0.0, 0.0];
+    let qvel = [0.0, 0.0];
+    let qacc = [0.0, 0.0];
+    let kin = forward_kinematics(&imp.model, base, &qpos, &qvel).unwrap();
+    let inputs = SensorInputs::minimal(0.0, base, &qpos, &qvel, &qacc, Vec3::new(0.0, 0.0, -9.81), &kin);
+    let mut cache = SensorEvalCache::new(&imp.model);
+    let mut data = vec![0.0; bank.total_dim];
+    evaluate_all_stages(&imp.model, &bank.scene, &inputs, &bank.bindings, &mut cache, &mut data)
+        .unwrap();
+    // tip_link at (0,0,0.5) is inside zone_box centered at (0,0,0.5).
+    assert_eq!(data[0], 1.0);
+    // lidar on base_link (z=0) pointing +Z skips base_sph and hits tip_sph (center z=0.5, r=0.1) at 0.40!
+    assert!((data[1] - 0.40).abs() <= 1.0e-12, "rf_up got {}", data[1]);
+    // XBody(base_link) includes tip_sph (z=0.5, r=0.1) to wall bottom (z=1.8): dist = 1.20!
+    assert!((data[2] - 1.20).abs() <= 1.0e-12, "sub_dist got {}", data[2]);
+
+    // enclosed="true" fails closed instead of silently falling back to point mode.
+    imp.sensors[0]
+        .extra_attrs
+        .insert("enclosed".to_string(), "true".to_string());
+    assert!(matches!(
+        imp.lower_sensors(),
+        Err(ImportError::UnsupportedAuxiliary { kind: "sensor", .. })
+    ));
+}
