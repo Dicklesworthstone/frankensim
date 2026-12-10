@@ -40,6 +40,9 @@ pub mod game;
 mod guard;
 mod ir;
 mod product_ops;
+/// Rucker–Wensing (2022) 10-D log-Cholesky pseudo-inertia manifold for strictly
+/// physical rigid-body system identification.
+pub mod pseudo_inertia;
 pub mod reverse;
 mod reverse_problem;
 mod serial;
