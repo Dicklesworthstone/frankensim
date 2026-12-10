@@ -11,8 +11,10 @@ use fs_ga::{Mat3, Quat, Se3, So3, Twist, Vec3, Wrench};
 use fs_mbd::articulated::com_frame::{
     ComFrameError, ComFrameWorkspace, ContactWrenchLocal, ContactWrenchWorld,
     SimpleAwareLdltFactor, SimpleBodyConfig, SimpleBodyLevel, classify_simple_bodies,
-    com_apply_ft_into, com_apply_ft_local_into, com_contact_direction_row_into, com_crb_into,
-    com_crba_into, com_forward_dynamics_into, com_kinetic_energy,
+    com_acc_into, com_apply_ft_into, com_apply_ft_local_into, com_contact_direction_row_into,
+    com_crb_into, com_crba_into, com_forward_dynamics_into, com_jac_dif_pair_local_into,
+    com_jac_dif_pair_world_into, com_jac_point_axis_local_into, com_jac_point_axis_world_into,
+    com_kinetic_energy, com_object_acceleration_into, com_object_velocity_into,
     com_point_jacobian_dot_local_into, com_point_jacobian_dot_world_into,
     com_point_jacobian_local_into, com_point_jacobian_world_into, com_pos_into, com_rne_into,
     com_rne_post_constraint_into, com_subtree_angmom_matrix_into, com_subtree_com_jacobian_into,
@@ -2284,4 +2286,466 @@ fn euler_tour_subtree_com_and_angmom_deep_chain_oracle() {
         assert!(max_abs_diff(&l_jac, &l_ref) <= 1.0e-11, "sub={sub}: {l_jac:?} vs {l_ref:?}");
     }
     assert_eq!(ws.allocation_snapshot(), snap);
+}
+
+#[test]
+fn i3_i4_point_axis_dif_pair_object_vel_acc_and_solve_half_oracle() {
+    // Two-tree articulated forest:
+    // Tree 0: Free base (0) -> Ball torso (1) -> branch A: Revolute (2) -> Prismatic (3)
+    //                                         -> branch B: Revolute (4) -> Ball (5)
+    // Tree 1 (simple leaf): Revolute (6)
+    let links = vec![
+        Link::new(
+            "root0",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            SpatialInertia::new(5.0, Vec3::new(0.02, -0.01, 0.03), diag_mat3(0.08, 0.09, 0.07))
+                .unwrap(),
+        ),
+        Link::new(
+            "torso",
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.25)).unwrap(),
+            JointModel::ball(None).unwrap(),
+            SpatialInertia::new(3.0, Vec3::new(0.0, 0.01, 0.12), diag_mat3(0.05, 0.06, 0.04))
+                .unwrap(),
+        ),
+        Link::new(
+            "arm_a1",
+            Some(1),
+            Se3::from_parts(So3::identity(), Vec3::new(0.2, 0.0, 0.15)).unwrap(),
+            JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).unwrap(),
+            SpatialInertia::new(1.4, Vec3::new(0.15, 0.0, 0.0), diag_mat3(0.01, 0.02, 0.02))
+                .unwrap(),
+        ),
+        Link::new(
+            "arm_a2",
+            Some(2),
+            Se3::from_parts(So3::identity(), Vec3::new(0.3, 0.02, -0.01)).unwrap(),
+            JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None).unwrap(),
+            SpatialInertia::new(0.9, Vec3::new(0.08, -0.01, 0.02), diag_mat3(0.005, 0.007, 0.008))
+                .unwrap(),
+        ),
+        Link::new(
+            "arm_b1",
+            Some(1),
+            Se3::from_parts(So3::identity(), Vec3::new(-0.2, 0.05, 0.15)).unwrap(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+            SpatialInertia::new(1.3, Vec3::new(-0.12, 0.02, 0.0), diag_mat3(0.012, 0.018, 0.02))
+                .unwrap(),
+        ),
+        Link::new(
+            "arm_b2",
+            Some(4),
+            Se3::from_parts(So3::identity(), Vec3::new(-0.25, 0.0, 0.04)).unwrap(),
+            JointModel::ball(None).unwrap(),
+            SpatialInertia::new(0.8, Vec3::new(-0.05, 0.03, -0.02), diag_mat3(0.006, 0.007, 0.005))
+                .unwrap(),
+        ),
+        // Second independent tree: simple leaf revolute body (exercises simple-DoF run in solve_half).
+        Link::new(
+            "simple_leaf",
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(1.5, -0.4, 0.0)).unwrap(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+            SpatialInertia::new(2.0, zero_vec3(), diag_mat3(0.04, 0.05, 0.06)).unwrap(),
+        ),
+    ];
+    let model = ArticulatedModel::new(links).expect("forest");
+    let nv = model.dof_count(); // 6 + 3 + 1 + 1 + 1 + 3 + 1 = 16
+    assert_eq!(nv, 16);
+
+    let q_root = unit_quat_raw(0.9, 0.2, -0.3, 0.25);
+    let q_torso = unit_quat_raw(0.85, -0.25, 0.35, -0.3);
+    let q_b2 = unit_quat_raw(0.8, 0.35, 0.2, -0.45);
+    let qpos = vec![
+        0.4, -0.7, 1.1, q_root.w, q_root.x, q_root.y, q_root.z, // Free(7)
+        q_torso.w, q_torso.x, q_torso.y, q_torso.z, // Ball(4)
+        0.55, // Rev(1)
+        0.18, // Pris(1)
+        -0.42, // Rev(1)
+        q_b2.w, q_b2.x, q_b2.y, q_b2.z, // Ball(4)
+        0.73, // Simple leaf Rev(1)
+    ];
+    let qvel = vec![
+        0.6, -0.4, 0.25, 0.3, -0.5, 0.4, // Free(6)
+        -0.35, 0.2, 0.45, // Ball(3)
+        0.8, // Rev(1)
+        -0.3, // Pris(1)
+        0.65, // Rev(1)
+        -0.25, 0.4, -0.5, // Ball(3)
+        1.1, // Leaf(1)
+    ];
+    let qacc = vec![
+        -0.8, 1.2, -0.4, 0.5, -0.7, 0.9, // Free(6)
+        0.4, -0.6, 0.3, // Ball(3)
+        -1.5, // Rev(1)
+        0.9, // Pris(1)
+        -0.7, // Rev(1)
+        0.6, -0.8, 1.1, // Ball(3)
+        -2.2, // Leaf(1)
+    ];
+    let gravity = Vec3::new(0.15, -0.25, -9.81);
+    let base = BaseState::stationary(Se3::identity());
+
+    let mut ws = ComFrameWorkspace::new(&model);
+    let pat = default_tree_sparsity(&model).expect("pattern");
+    let mut mass = TreeSparseMatrix::new(&pat);
+    let mut fac = SimpleAwareLdltFactor::new(&pat);
+    let snap_ws = ws.allocation_snapshot();
+    let snap_fac = fac.allocation_snapshot();
+
+    com_pos_into(&model, base, &qpos, &mut ws).expect("pos");
+    com_vel_into(&model, base, &qvel, &mut ws).expect("vel");
+    com_crba_into(&model, &pat, &mut ws, &mut mass).expect("crba");
+    fac.factor_into(&mass, ws.classification()).expect("factor");
+
+    // 1) `com_jac_point_axis_{local,world}_into` vs central FD of `R(q) * axis_local`.
+    let ee = 5;
+    let p_loc = Vec3::new(0.07, -0.05, 0.09);
+    let axis_loc = Vec3::new(0.3, -0.4, 0.8660254037844386);
+    let p_world = ws.xpos()[ee] + ws.world_rot()[ee].apply(p_loc);
+    let axis_world = ws.world_rot()[ee].apply(axis_loc);
+    let mut jp_l = vec![[0.0; 3]; nv];
+    let mut ja_l = vec![[0.0; 3]; nv];
+    let mut jp_w = vec![[0.0; 3]; nv];
+    let mut ja_w = vec![[0.0; 3]; nv];
+    assert_eq!(
+        com_jac_point_axis_local_into(&ws, ee, p_loc, axis_loc, Some(&mut jp_l), Some(&mut ja_l))
+            .unwrap(),
+        13 // Free(6) + Ball(3) + Rev(1) + Ball(3)
+    );
+    assert_eq!(
+        com_jac_point_axis_world_into(
+            &ws,
+            ee,
+            p_world,
+            axis_world,
+            Some(&mut jp_w),
+            Some(&mut ja_w),
+        )
+        .unwrap(),
+        13
+    );
+    for d in 0..nv {
+        assert!(max_abs_diff(&jp_l[d], &jp_w[d]) <= 1.0e-13);
+        assert!(max_abs_diff(&ja_l[d], &ja_w[d]) <= 1.0e-13);
+    }
+    let eps = 1.0e-6;
+    let mut ws_fd = ComFrameWorkspace::new(&model);
+    let mut q_p = vec![0.0; qpos.len()];
+    let mut q_m = vec![0.0; qpos.len()];
+    let mut dv = vec![0.0; nv];
+    for d in 0..nv {
+        dv.fill(0.0);
+        dv[d] = 1.0;
+        integrate_pos_into(&model, &qpos, &dv, eps, &mut q_p).unwrap();
+        integrate_pos_into(&model, &qpos, &dv, -eps, &mut q_m).unwrap();
+        com_pos_into(&model, base, &q_p, &mut ws_fd).unwrap();
+        let pt_p = ws_fd.xpos()[ee] + ws_fd.world_rot()[ee].apply(p_loc);
+        let ax_p = ws_fd.world_rot()[ee].apply(axis_loc);
+        com_pos_into(&model, base, &q_m, &mut ws_fd).unwrap();
+        let pt_m = ws_fd.xpos()[ee] + ws_fd.world_rot()[ee].apply(p_loc);
+        let ax_m = ws_fd.world_rot()[ee].apply(axis_loc);
+        let fd_pt = [
+            (pt_p.x - pt_m.x) / (2.0 * eps),
+            (pt_p.y - pt_m.y) / (2.0 * eps),
+            (pt_p.z - pt_m.z) / (2.0 * eps),
+        ];
+        let fd_ax = [
+            (ax_p.x - ax_m.x) / (2.0 * eps),
+            (ax_p.y - ax_m.y) / (2.0 * eps),
+            (ax_p.z - ax_m.z) / (2.0 * eps),
+        ];
+        assert!(max_abs_diff(&jp_l[d], &fd_pt) <= 1.0e-8, "d={d} jp");
+        assert!(max_abs_diff(&ja_l[d], &fd_ax) <= 1.0e-8, "d={d} ja");
+    }
+
+    // 2) `com_jac_dif_pair_{local,world}_into` vs explicit `J_b - J_a` across:
+    //    (a) distinct branches sharing LCA (link 3 vs link 5), distinct points & shared point,
+    //    (b) same link (3 vs 3), (c) disjoint trees (3 vs 6), (d) world vs link (None vs 5).
+    let pa_loc = Vec3::new(0.05, 0.04, -0.02);
+    let pb_loc = Vec3::new(-0.03, 0.06, 0.08);
+    let pa_w = ws.xpos()[3] + ws.world_rot()[3].apply(pa_loc);
+    let pb_w = ws.xpos()[5] + ws.world_rot()[5].apply(pb_loc);
+    let mut ja_a = vec![[0.0; 3]; nv];
+    let mut jl_a = vec![[0.0; 3]; nv];
+    let mut ja_b = vec![[0.0; 3]; nv];
+    let mut jl_b = vec![[0.0; 3]; nv];
+    com_point_jacobian_local_into(&ws, 3, pa_loc, &mut ja_a, &mut jl_a).unwrap();
+    com_point_jacobian_local_into(&ws, 5, pb_loc, &mut ja_b, &mut jl_b).unwrap();
+
+    let mut dif_ang = vec![[0.0; 3]; nv];
+    let mut dif_lin = vec![[0.0; 3]; nv];
+    com_jac_dif_pair_local_into(
+        &ws,
+        Some(3),
+        pa_loc,
+        Some(5),
+        pb_loc,
+        Some(&mut dif_ang),
+        Some(&mut dif_lin),
+    )
+    .unwrap();
+    for d in 0..nv {
+        let ref_ang = [
+            ja_b[d][0] - ja_a[d][0],
+            ja_b[d][1] - ja_a[d][1],
+            ja_b[d][2] - ja_a[d][2],
+        ];
+        let ref_lin = [
+            jl_b[d][0] - jl_a[d][0],
+            jl_b[d][1] - jl_a[d][1],
+            jl_b[d][2] - jl_a[d][2],
+        ];
+        assert!(max_abs_diff(&dif_ang[d], &ref_ang) <= 1.0e-14, "d={d} ang");
+        assert!(max_abs_diff(&dif_lin[d], &ref_lin) <= 1.0e-13, "d={d} lin");
+    }
+    // Common ancestors (DoFs 0..9: Free + torso Ball) have EXACT zero angular column!
+    for d in 0..9 {
+        assert_eq!(dif_ang[d], [0.0; 3], "exact zero ang on common ancestor {d}");
+    }
+
+    // Shared world point between branch A (link 3) and branch B (link 5): LCA skips DoFs 0..9 completely!
+    let shared_pt = Vec3::new(0.25, -0.5, 1.3);
+    let touched_shared = com_jac_dif_pair_world_into(
+        &ws,
+        Some(3),
+        shared_pt,
+        Some(5),
+        shared_pt,
+        Some(&mut dif_ang),
+        Some(&mut dif_lin),
+    )
+    .unwrap();
+    assert_eq!(touched_shared, 6); // arm_a1(1)+arm_a2(1) + arm_b1(1)+arm_b2(3) = 6 (skipped 9 common DoFs!)
+    for d in 0..9 {
+        assert_eq!(dif_ang[d], [0.0; 3]);
+        assert_eq!(dif_lin[d], [0.0; 3]);
+    }
+    com_point_jacobian_world_into(&ws, 3, shared_pt, &mut ja_a, &mut jl_a).unwrap();
+    com_point_jacobian_world_into(&ws, 5, shared_pt, &mut ja_b, &mut jl_b).unwrap();
+    for d in 0..nv {
+        let ref_lin = [
+            jl_b[d][0] - jl_a[d][0],
+            jl_b[d][1] - jl_a[d][1],
+            jl_b[d][2] - jl_a[d][2],
+        ];
+        assert!(max_abs_diff(&dif_lin[d], &ref_lin) <= 1.0e-13);
+    }
+
+    // Disjoint trees (link 3 vs link 6) and world vs link (None vs 5).
+    com_jac_dif_pair_world_into(
+        &ws,
+        Some(3),
+        pa_w,
+        Some(6),
+        ws.xpos()[6],
+        Some(&mut dif_ang),
+        Some(&mut dif_lin),
+    )
+    .unwrap();
+    com_point_jacobian_world_into(&ws, 3, pa_w, &mut ja_a, &mut jl_a).unwrap();
+    com_point_jacobian_world_into(&ws, 6, ws.xpos()[6], &mut ja_b, &mut jl_b).unwrap();
+    for d in 0..nv {
+        let ref_ang = [
+            ja_b[d][0] - ja_a[d][0],
+            ja_b[d][1] - ja_a[d][1],
+            ja_b[d][2] - ja_a[d][2],
+        ];
+        let ref_lin = [
+            jl_b[d][0] - jl_a[d][0],
+            jl_b[d][1] - jl_a[d][1],
+            jl_b[d][2] - jl_a[d][2],
+        ];
+        assert!(max_abs_diff(&dif_ang[d], &ref_ang) <= 1.0e-13);
+        assert!(max_abs_diff(&dif_lin[d], &ref_lin) <= 1.0e-13);
+    }
+    com_jac_dif_pair_world_into(
+        &ws,
+        None,
+        zero_vec3(),
+        Some(5),
+        pb_w,
+        Some(&mut dif_ang),
+        Some(&mut dif_lin),
+    )
+    .unwrap();
+    com_point_jacobian_world_into(&ws, 5, pb_w, &mut ja_b, &mut jl_b).unwrap();
+    for d in 0..nv {
+        assert!(max_abs_diff(&dif_ang[d], &ja_b[d]) <= 1.0e-14);
+        assert!(max_abs_diff(&dif_lin[d], &jl_b[d]) <= 1.0e-14);
+    }
+
+    // 3) `com_object_velocity_into` & `com_object_acceleration_into` (world + local, kinematic + IMU proper).
+    // Calling before `com_acc_into` must refuse cleanly.
+    assert!(matches!(
+        com_object_acceleration_into(&ws, ee, p_loc, None, false, true),
+        Err(ComFrameError::PrerequisiteNotComputed { .. })
+    ));
+    com_acc_into(&model, base, &qvel, &qacc, gravity, &mut ws).expect("acc");
+
+    let r_site = So3::exp(fs_ga::So3Tangent::new(Vec3::new(0.2, -0.3, 0.4)))
+        .unwrap()
+        .matrix();
+    let r_site_world = ws.world_rot()[ee].compose(r_site);
+
+    let obj_vel_w = com_object_velocity_into(&ws, ee, p_loc, Some(r_site), false).unwrap();
+    let obj_vel_l = com_object_velocity_into(&ws, ee, p_loc, Some(r_site), true).unwrap();
+    let obj_acc_kin_w =
+        com_object_acceleration_into(&ws, ee, p_loc, Some(r_site), false, false).unwrap();
+    let obj_acc_imu_w =
+        com_object_acceleration_into(&ws, ee, p_loc, Some(r_site), false, true).unwrap();
+    let obj_acc_imu_l =
+        com_object_acceleration_into(&ws, ee, p_loc, Some(r_site), true, true).unwrap();
+
+    // Oracle: `v = J * qvel`, `a_kin = J * qacc + J_dot * qvel`, `a_imu = a_kin - gravity`.
+    let mut j_ang = vec![[0.0; 3]; nv];
+    let mut j_lin = vec![[0.0; 3]; nv];
+    let mut jd_ang = vec![[0.0; 3]; nv];
+    let mut jd_lin = vec![[0.0; 3]; nv];
+    com_point_jacobian_local_into(&ws, ee, p_loc, &mut j_ang, &mut j_lin).unwrap();
+    com_point_jacobian_dot_local_into(&ws, ee, p_loc, &mut jd_ang, &mut jd_lin).unwrap();
+    let mut w_ref = [0.0; 3];
+    let mut v_ref = [0.0; 3];
+    let mut alpha_ref = [0.0; 3];
+    let mut a_kin_ref = [0.0; 3];
+    for d in 0..nv {
+        for c in 0..3 {
+            w_ref[c] += j_ang[d][c] * qvel[d];
+            v_ref[c] += j_lin[d][c] * qvel[d];
+            alpha_ref[c] += j_ang[d][c] * qacc[d] + jd_ang[d][c] * qvel[d];
+            a_kin_ref[c] += j_lin[d][c] * qacc[d] + jd_lin[d][c] * qvel[d];
+        }
+    }
+    let a_imu_ref = [
+        a_kin_ref[0] - gravity.x,
+        a_kin_ref[1] - gravity.y,
+        a_kin_ref[2] - gravity.z,
+    ];
+    assert!(max_abs_diff(&obj_vel_w[0..3], &w_ref) <= 1.0e-13);
+    assert!(max_abs_diff(&obj_vel_w[3..6], &v_ref) <= 1.0e-13);
+    assert!(max_abs_diff(&obj_acc_kin_w[0..3], &alpha_ref) <= 1.0e-12);
+    assert!(max_abs_diff(&obj_acc_kin_w[3..6], &a_kin_ref) <= 1.0e-12);
+    assert!(max_abs_diff(&obj_acc_imu_w[3..6], &a_imu_ref) <= 1.0e-12);
+
+    // Local frame matches R_site_world^T * world.
+    let w_loc_ref = r_site_world
+        .transpose()
+        .apply(Vec3::new(w_ref[0], w_ref[1], w_ref[2]));
+    let v_loc_ref = r_site_world
+        .transpose()
+        .apply(Vec3::new(v_ref[0], v_ref[1], v_ref[2]));
+    let alpha_loc_ref = r_site_world
+        .transpose()
+        .apply(Vec3::new(alpha_ref[0], alpha_ref[1], alpha_ref[2]));
+    let a_imu_loc_ref = r_site_world
+        .transpose()
+        .apply(Vec3::new(a_imu_ref[0], a_imu_ref[1], a_imu_ref[2]));
+    assert!(max_abs_diff(&obj_vel_l[0..3], &[w_loc_ref.x, w_loc_ref.y, w_loc_ref.z]) <= 1.0e-13);
+    assert!(max_abs_diff(&obj_vel_l[3..6], &[v_loc_ref.x, v_loc_ref.y, v_loc_ref.z]) <= 1.0e-13);
+    assert!(
+        max_abs_diff(
+            &obj_acc_imu_l[0..3],
+            &[alpha_loc_ref.x, alpha_loc_ref.y, alpha_loc_ref.z]
+        ) <= 1.0e-12
+    );
+    assert!(
+        max_abs_diff(
+            &obj_acc_imu_l[3..6],
+            &[a_imu_loc_ref.x, a_imu_loc_ref.y, a_imu_loc_ref.z]
+        ) <= 1.0e-12
+    );
+
+    // 4) `SimpleAwareLdltFactor::solve_half_into`: `Y * Y^T == J * M^{-1} * J^T` across complex + simple DoFs!
+    // Build 3×nv linear Jacobian rows (plus include simple leaf column so simple-DoF run is exercised).
+    let mut rows = vec![vec![0.0; nv]; 4];
+    for d in 0..nv {
+        for c in 0..3 {
+            rows[c][d] = j_lin[d][c];
+        }
+    }
+    rows[3][15] = 2.5; // simple leaf DoF 15
+    rows[3][2] = -0.7; // coupled tree 0 DoF
+    let mut half_rows = vec![vec![0.0; nv]; 4];
+    let mut full_sol = vec![0.0; nv];
+    for r in 0..4 {
+        fac.solve_half_into(&rows[r], ws.classification(), &mut half_rows[r])
+            .expect("solve_half");
+    }
+    for r in 0..4 {
+        fac.solve_into(&rows[r], ws.classification(), &mut full_sol)
+            .expect("solve_full");
+        for c in 0..4 {
+            let yy: f64 = half_rows[r]
+                .iter()
+                .zip(&half_rows[c])
+                .map(|(a, b)| a * b)
+                .sum();
+            let jmj: f64 = rows[c].iter().zip(&full_sol).map(|(a, b)| a * b).sum();
+            assert!(
+                (yy - jmj).abs() <= 1.0e-12 * (1.0 + jmj.abs()),
+                "Delassus ({r},{c}): Y*Y^T={yy} vs J*M^-1*J^T={jmj}"
+            );
+        }
+    }
+
+    // 5) 0-ULP translation invariance at (+1000, -2500, +500) m and zero warm heap allocations!
+    let mut qpos_far = qpos.clone();
+    qpos_far[0] += 1000.0;
+    qpos_far[1] -= 2500.0;
+    qpos_far[2] += 500.0;
+    let mut ws_far = ComFrameWorkspace::new(&model);
+    com_pos_into(&model, base, &qpos_far, &mut ws_far).unwrap();
+    com_vel_into(&model, base, &qvel, &mut ws_far).unwrap();
+    com_acc_into(&model, base, &qvel, &qacc, gravity, &mut ws_far).unwrap();
+
+    let mut jp_far = vec![[0.0; 3]; nv];
+    let mut ja_far = vec![[0.0; 3]; nv];
+    com_jac_point_axis_local_into(&ws_far, ee, p_loc, axis_loc, Some(&mut jp_far), Some(&mut ja_far))
+        .unwrap();
+    assert_eq!(jp_l, jp_far, "0-ULP jac_point_axis point invariance");
+    assert_eq!(ja_l, ja_far, "0-ULP jac_point_axis axis invariance");
+
+    let mut dif_ang_near = vec![[0.0; 3]; nv];
+    let mut dif_lin_near = vec![[0.0; 3]; nv];
+    let mut dif_ang_far = vec![[0.0; 3]; nv];
+    let mut dif_lin_far = vec![[0.0; 3]; nv];
+    com_jac_dif_pair_local_into(
+        &ws,
+        Some(3),
+        pa_loc,
+        Some(5),
+        pb_loc,
+        Some(&mut dif_ang_near),
+        Some(&mut dif_lin_near),
+    )
+    .unwrap();
+    com_jac_dif_pair_local_into(
+        &ws_far,
+        Some(3),
+        pa_loc,
+        Some(5),
+        pb_loc,
+        Some(&mut dif_ang_far),
+        Some(&mut dif_lin_far),
+    )
+    .unwrap();
+    assert_eq!(dif_ang_near, dif_ang_far, "0-ULP jac_dif_pair ang invariance");
+    assert_eq!(dif_lin_near, dif_lin_far, "0-ULP jac_dif_pair lin invariance");
+
+    assert_eq!(
+        com_object_velocity_into(&ws, ee, p_loc, Some(r_site), true).unwrap(),
+        com_object_velocity_into(&ws_far, ee, p_loc, Some(r_site), true).unwrap(),
+        "0-ULP object_velocity invariance"
+    );
+    assert_eq!(
+        com_object_acceleration_into(&ws, ee, p_loc, Some(r_site), true, true).unwrap(),
+        com_object_acceleration_into(&ws_far, ee, p_loc, Some(r_site), true, true).unwrap(),
+        "0-ULP object_acceleration invariance"
+    );
+
+    assert_eq!(ws.allocation_snapshot(), snap_ws);
+    assert_eq!(fac.allocation_snapshot(), snap_fac);
 }

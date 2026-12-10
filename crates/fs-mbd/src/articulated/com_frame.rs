@@ -44,6 +44,7 @@ use core::mem::size_of;
 use std::sync::Arc;
 
 use fs_ga::{Mat3, Quat, So3, So3Tangent, Vec3, Wrench};
+use fs_math::det;
 
 use super::tree_sparse::{TreeBoundary, TreeSparseMatrix, TreeSparsityPattern};
 use super::{ArticulatedError, ArticulatedModel, BaseState, JointKind};
@@ -750,6 +751,8 @@ pub struct ComFrameWorkspace {
     pos_valid: bool,
     vel_valid: bool,
     crb_valid: bool,
+    acc_valid: bool,
+    cacc_gravity_world: Vec3,
     // Static compiled topology maps (zero per-step branching/allocation).
     link_parent: Vec<Option<usize>>,
     link_root: Vec<usize>,
@@ -913,6 +916,8 @@ impl ComFrameWorkspace {
             pos_valid: false,
             vel_valid: false,
             crb_valid: false,
+            acc_valid: false,
+            cacc_gravity_world: z3,
             link_parent,
             link_root,
             link_tree,
@@ -1189,6 +1194,7 @@ pub fn com_pos_into(
     ws.pos_valid = false;
     ws.vel_valid = false;
     ws.crb_valid = false;
+    ws.acc_valid = false;
     check_len_finite("com_pos.qpos", qpos, ws.nq)?;
 
     let r_base = base.world_from_base.rotation().matrix();
@@ -1379,6 +1385,7 @@ pub fn com_vel_into(
         });
     }
     ws.vel_valid = false;
+    ws.acc_valid = false;
     check_len_finite("com_vel.qvel", qvel, ws.nv)?;
     check_vec3_finite("com_vel.base_twist.angular", base.twist_body.angular)?;
     check_vec3_finite("com_vel.base_twist.linear", base.twist_body.linear)?;
@@ -1753,8 +1760,82 @@ pub fn com_rne_into(
         + (ops.wrench_adds as u64) * 6
         + (ops.dot6_ops as u64) * 11;
     ops.estimated_bytes = ((ws.nlink * (10 + 18) + ws.nv * 13) * size_of::<f64>()) as u64;
+    ws.acc_valid = true;
+    ws.cacc_gravity_world = gravity_world;
     ws.last_ops = ops;
     Ok(ops)
+}
+
+/// Forward spatial acceleration sweep in the shared `subtree_com[root]` frame,
+/// populating `ws.cacc()` without performing wrench back-propagation.
+///
+/// Mirrors the forward pass of [`com_rne_into`], enabling zero-allocation
+/// [`com_object_acceleration_into`] queries immediately after a forward-dynamics
+/// solve yields `qacc`. Zero warm heap allocations.
+///
+/// # Errors
+/// Refuses calls before [`com_vel_into`], mismatched slice lengths, or non-finite inputs.
+pub fn com_acc_into(
+    model: &ArticulatedModel,
+    base: BaseState,
+    qvel: &[f64],
+    qacc: &[f64],
+    gravity_world: Vec3,
+    ws: &mut ComFrameWorkspace,
+) -> Result<(), ComFrameError> {
+    ws.check_model(model)?;
+    if !ws.vel_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_vel_into",
+        });
+    }
+    ws.acc_valid = false;
+    check_len_finite("com_acc.qvel", qvel, ws.nv)?;
+    check_len_finite("com_acc.qacc", qacc, ws.nv)?;
+    check_vec3_finite("com_acc.gravity_world", gravity_world)?;
+    check_vec3_finite("com_acc.base_acc.angular", base.acceleration_body.angular)?;
+    check_vec3_finite("com_acc.base_acc.linear", base.acceleration_body.linear)?;
+
+    let r_base = base.world_from_base.rotation().matrix();
+    let has_base_acc = !is_zero_vec3(base.acceleration_body.angular)
+        || !is_zero_vec3(base.acceleration_body.linear);
+    let ab_ang = r_base.apply(base.acceleration_body.angular);
+    let ab_lin = sub_vec3(r_base.apply(base.acceleration_body.linear), gravity_world);
+    let neg_grav = gravity_world.scale(-1.0);
+
+    for (i, link) in model.links().iter().enumerate() {
+        let mut ca = match ws.link_parent[i] {
+            Some(p) => ws.cacc[p],
+            None => {
+                if has_base_acc {
+                    let tree = ws.link_tree[i];
+                    let db = ws.root_offset_in_base_world[tree] + ws.rel_subtree_com[i];
+                    let lin = ab_lin + ab_ang.cross(db);
+                    [ab_ang.x, ab_ang.y, ab_ang.z, lin.x, lin.y, lin.z]
+                } else {
+                    [0.0, 0.0, 0.0, neg_grav.x, neg_grav.y, neg_grav.z]
+                }
+            }
+        };
+        if let Some(va) = model.dof_index(i) {
+            let dnum = link.joint().dof_count();
+            for c in 0..dnum {
+                let d = va + c;
+                let cdot = ws.cdof_dot[d];
+                let axis = ws.cdof[d];
+                let qv = qvel[d];
+                let qa = qacc[d];
+                for k in 0..6 {
+                    ca[k] += cdot[k] * qv + axis[k] * qa;
+                }
+            }
+        }
+        ws.cacc[i] = ca;
+    }
+
+    ws.acc_valid = true;
+    ws.cacc_gravity_world = gravity_world;
+    Ok(())
 }
 
 /// Post-constraint recursive Newton–Euler pass (MuJoCo `mj_rnePostConstraint`):
@@ -1922,6 +2003,8 @@ pub fn com_rne_post_constraint_into(
     ops.estimated_flops =
         (ops.inert_vec_muls as u64) * 42 + (ws.nlink as u64) * 36 + (ops.wrench_adds as u64) * 6;
     ops.estimated_bytes = ((ws.nlink * (10 + 24) + ws.nv * 14) * size_of::<f64>()) as u64;
+    ws.acc_valid = true;
+    ws.cacc_gravity_world = gravity_world;
     ws.last_ops = ops;
     Ok(ops)
 }
@@ -2530,6 +2613,535 @@ fn accumulate_ft_lever(
     Ok(touched)
 }
 
+/// Assemble the `3 × nv` point Jacobian `J_point` and/or `3 × nv` directional axis
+/// Jacobian `J_axis` (`J_axis[:, d] = J_ang[:, d] × axis_world`, MuJoCo `mj_jacPointAxis`)
+/// for a point `point_in_link` and direction `axis_in_link` rigidly attached to
+/// `link_index` (0-ULP translation invariant, zero heap allocations).
+///
+/// Ideal for 5-DoF gaze, pointing, and peg-in-hole insertion tasks where roll about
+/// `axis_in_link` is unconstrained. Either output slice may be `None`.
+///
+/// # Errors
+/// Refuses calls before [`com_pos_into`], invalid `link_index`, non-finite inputs, or
+/// mismatched output slice lengths.
+pub fn com_jac_point_axis_local_into(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    point_in_link: Vec3,
+    axis_in_link: Vec3,
+    jac_point_out: Option<&mut [[f64; 3]]>,
+    jac_axis_out: Option<&mut [[f64; 3]]>,
+) -> Result<usize, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if link_index >= ws.nlink {
+        return Err(ComFrameError::IndexOutOfRange {
+            field: "jac_point_axis.link_index",
+            index: link_index,
+            limit: ws.nlink,
+        });
+    }
+    check_vec3_finite("jac_point_axis.point_in_link", point_in_link)?;
+    check_vec3_finite("jac_point_axis.axis_in_link", axis_in_link)?;
+    let root = ws.link_root[link_index];
+    let rw = ws.world_rot[link_index];
+    let rel_pt = ws.rel_pos[link_index] + rw.apply(point_in_link);
+    let lever = sub_vec3(rel_pt, ws.rel_subtree_com[root]);
+    let axis_world = rw.apply(axis_in_link);
+    fill_point_axis_jacobian(ws, link_index, lever, axis_world, jac_point_out, jac_axis_out)
+}
+
+/// Assemble the `3 × nv` point Jacobian `J_point` and/or `3 × nv` directional axis
+/// Jacobian `J_axis` (`J_axis[:, d] = J_ang[:, d] × axis_world`, MuJoCo `mj_jacPointAxis`)
+/// for a world-space point `point_world` and world-space direction `axis_world` rigidly
+/// attached to `link_index`. Zero heap allocations.
+///
+/// # Errors
+/// Refuses calls before [`com_pos_into`], invalid `link_index`, non-finite inputs, or
+/// mismatched output slice lengths.
+pub fn com_jac_point_axis_world_into(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    point_world: Vec3,
+    axis_world: Vec3,
+    jac_point_out: Option<&mut [[f64; 3]]>,
+    jac_axis_out: Option<&mut [[f64; 3]]>,
+) -> Result<usize, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if link_index >= ws.nlink {
+        return Err(ComFrameError::IndexOutOfRange {
+            field: "jac_point_axis.link_index",
+            index: link_index,
+            limit: ws.nlink,
+        });
+    }
+    check_vec3_finite("jac_point_axis.point_world", point_world)?;
+    check_vec3_finite("jac_point_axis.axis_world", axis_world)?;
+    let tree = ws.link_tree[link_index];
+    let root = ws.link_root[link_index];
+    let rel_pt = sub_vec3(point_world, ws.tree_origin[tree]);
+    let lever = sub_vec3(rel_pt, ws.rel_subtree_com[root]);
+    fill_point_axis_jacobian(ws, link_index, lever, axis_world, jac_point_out, jac_axis_out)
+}
+
+fn fill_point_axis_jacobian(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    lever: Vec3,
+    axis_world: Vec3,
+    mut jac_point_out: Option<&mut [[f64; 3]]>,
+    mut jac_axis_out: Option<&mut [[f64; 3]]>,
+) -> Result<usize, ComFrameError> {
+    if let Some(ref jp) = jac_point_out {
+        if jp.len() != ws.nv {
+            return Err(ComFrameError::LengthMismatch {
+                field: "jac_point_axis.jac_point_out",
+                expected: ws.nv,
+                actual: jp.len(),
+            });
+        }
+    }
+    if let Some(ref ja) = jac_axis_out {
+        if ja.len() != ws.nv {
+            return Err(ComFrameError::LengthMismatch {
+                field: "jac_point_axis.jac_axis_out",
+                expected: ws.nv,
+                actual: ja.len(),
+            });
+        }
+    }
+    if let Some(jp) = jac_point_out.as_deref_mut() {
+        jp.fill([0.0; 3]);
+    }
+    if let Some(ja) = jac_axis_out.as_deref_mut() {
+        ja.fill([0.0; 3]);
+    }
+
+    let mut touched = 0usize;
+    let mut cur = ws.link_last_dof[link_index];
+    while let Some(d) = cur {
+        let axis = ws.cdof[d];
+        let w = Vec3::new(axis[0], axis[1], axis[2]);
+        if let Some(jp) = jac_point_out.as_deref_mut() {
+            let u = Vec3::new(axis[3], axis[4], axis[5]);
+            let v_pt = u + w.cross(lever);
+            jp[d] = [v_pt.x, v_pt.y, v_pt.z];
+        }
+        if let Some(ja) = jac_axis_out.as_deref_mut() {
+            let da = w.cross(axis_world);
+            ja[d] = [da.x, da.y, da.z];
+        }
+        touched += 1;
+        cur = ws.dof_parent[d];
+    }
+    Ok(touched)
+}
+
+/// Assemble the relative Jacobian `J_dif = J_b(point_b) - J_a(point_a)` between
+/// optional links `link_a` and `link_b` (`None` = stationary world) using link-local
+/// points (MuJoCo `mj_jacDifPair`, 0-ULP translation invariant, zero heap allocations).
+///
+/// Uses `O(1)` Euler-tour LCA detection to cancel common ancestor DoFs analytically:
+/// - Common-ancestor angular columns are identically `0.0` (zero floating-point cancellation).
+/// - Common-ancestor linear columns equal `w_d × (point_b - point_a)`, and when
+///   `point_b == point_a` (shared contact/constraint point) the entire common ancestor
+///   chain above the LCA is skipped in `O(1)`.
+///
+/// # Errors
+/// Refuses calls before [`com_pos_into`], invalid link indices, non-finite inputs, or
+/// mismatched output slice lengths.
+#[allow(clippy::too_many_arguments)]
+pub fn com_jac_dif_pair_local_into(
+    ws: &ComFrameWorkspace,
+    link_a: Option<usize>,
+    point_a_local: Vec3,
+    link_b: Option<usize>,
+    point_b_local: Vec3,
+    jac_ang_out: Option<&mut [[f64; 3]]>,
+    jac_lin_out: Option<&mut [[f64; 3]]>,
+) -> Result<usize, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if let Some(la) = link_a {
+        if la >= ws.nlink {
+            return Err(ComFrameError::IndexOutOfRange {
+                field: "jac_dif_pair.link_a",
+                index: la,
+                limit: ws.nlink,
+            });
+        }
+    }
+    if let Some(lb) = link_b {
+        if lb >= ws.nlink {
+            return Err(ComFrameError::IndexOutOfRange {
+                field: "jac_dif_pair.link_b",
+                index: lb,
+                limit: ws.nlink,
+            });
+        }
+    }
+    check_vec3_finite("jac_dif_pair.point_a_local", point_a_local)?;
+    check_vec3_finite("jac_dif_pair.point_b_local", point_b_local)?;
+
+    let (lever_a, rel_a) = match link_a {
+        Some(la) => {
+            let root = ws.link_root[la];
+            let rel = ws.rel_pos[la] + ws.world_rot[la].apply(point_a_local);
+            (sub_vec3(rel, ws.rel_subtree_com[root]), rel)
+        }
+        None => (Vec3::new(0.0, 0.0, 0.0), point_a_local),
+    };
+    let (lever_b, rel_b) = match link_b {
+        Some(lb) => {
+            let root = ws.link_root[lb];
+            let rel = ws.rel_pos[lb] + ws.world_rot[lb].apply(point_b_local);
+            (sub_vec3(rel, ws.rel_subtree_com[root]), rel)
+        }
+        None => (Vec3::new(0.0, 0.0, 0.0), point_b_local),
+    };
+    // `diff_ab` is only ever evaluated on common ancestors (same tree => same tree_origin).
+    let diff_ab = sub_vec3(rel_b, rel_a);
+    fill_dif_pair_jacobian(
+        ws,
+        link_a,
+        lever_a,
+        link_b,
+        lever_b,
+        diff_ab,
+        jac_ang_out,
+        jac_lin_out,
+    )
+}
+
+/// Assemble the relative Jacobian `J_dif = J_b(point_b_world) - J_a(point_a_world)`
+/// between optional links `link_a` and `link_b` (`None` = stationary world) using
+/// world-space points (MuJoCo `mj_jacDifPair`, with `O(1)` Euler-tour LCA skip).
+/// Zero heap allocations.
+///
+/// # Errors
+/// Refuses calls before [`com_pos_into`], invalid link indices, non-finite inputs, or
+/// mismatched output slice lengths.
+#[allow(clippy::too_many_arguments)]
+pub fn com_jac_dif_pair_world_into(
+    ws: &ComFrameWorkspace,
+    link_a: Option<usize>,
+    point_a_world: Vec3,
+    link_b: Option<usize>,
+    point_b_world: Vec3,
+    jac_ang_out: Option<&mut [[f64; 3]]>,
+    jac_lin_out: Option<&mut [[f64; 3]]>,
+) -> Result<usize, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if let Some(la) = link_a {
+        if la >= ws.nlink {
+            return Err(ComFrameError::IndexOutOfRange {
+                field: "jac_dif_pair.link_a",
+                index: la,
+                limit: ws.nlink,
+            });
+        }
+    }
+    if let Some(lb) = link_b {
+        if lb >= ws.nlink {
+            return Err(ComFrameError::IndexOutOfRange {
+                field: "jac_dif_pair.link_b",
+                index: lb,
+                limit: ws.nlink,
+            });
+        }
+    }
+    check_vec3_finite("jac_dif_pair.point_a_world", point_a_world)?;
+    check_vec3_finite("jac_dif_pair.point_b_world", point_b_world)?;
+
+    let lever_a = match link_a {
+        Some(la) => {
+            let tree = ws.link_tree[la];
+            let root = ws.link_root[la];
+            let rel = sub_vec3(point_a_world, ws.tree_origin[tree]);
+            sub_vec3(rel, ws.rel_subtree_com[root])
+        }
+        None => Vec3::new(0.0, 0.0, 0.0),
+    };
+    let lever_b = match link_b {
+        Some(lb) => {
+            let tree = ws.link_tree[lb];
+            let root = ws.link_root[lb];
+            let rel = sub_vec3(point_b_world, ws.tree_origin[tree]);
+            sub_vec3(rel, ws.rel_subtree_com[root])
+        }
+        None => Vec3::new(0.0, 0.0, 0.0),
+    };
+    let diff_ab = sub_vec3(point_b_world, point_a_world);
+    fill_dif_pair_jacobian(
+        ws,
+        link_a,
+        lever_a,
+        link_b,
+        lever_b,
+        diff_ab,
+        jac_ang_out,
+        jac_lin_out,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_dif_pair_jacobian(
+    ws: &ComFrameWorkspace,
+    link_a: Option<usize>,
+    lever_a: Vec3,
+    link_b: Option<usize>,
+    lever_b: Vec3,
+    diff_ab: Vec3,
+    mut jac_ang_out: Option<&mut [[f64; 3]]>,
+    mut jac_lin_out: Option<&mut [[f64; 3]]>,
+) -> Result<usize, ComFrameError> {
+    if let Some(ref ja) = jac_ang_out {
+        if ja.len() != ws.nv {
+            return Err(ComFrameError::LengthMismatch {
+                field: "jac_dif_pair.jac_ang_out",
+                expected: ws.nv,
+                actual: ja.len(),
+            });
+        }
+    }
+    if let Some(ref jl) = jac_lin_out {
+        if jl.len() != ws.nv {
+            return Err(ComFrameError::LengthMismatch {
+                field: "jac_dif_pair.jac_lin_out",
+                expected: ws.nv,
+                actual: jl.len(),
+            });
+        }
+    }
+    if let Some(ja) = jac_ang_out.as_deref_mut() {
+        ja.fill([0.0; 3]);
+    }
+    if let Some(jl) = jac_lin_out.as_deref_mut() {
+        jl.fill([0.0; 3]);
+    }
+
+    let same_point = is_zero_vec3(diff_ab);
+    let mut touched = 0usize;
+
+    // Walk ancestors of `link_b` (+J_b below LCA, analytical cancellation above LCA).
+    if let Some(lb) = link_b {
+        let mut cur = ws.link_last_dof[lb];
+        while let Some(d) = cur {
+            let is_common = link_a.is_some_and(|la| link_is_in_subtree(ws, la, ws.dof_link[d]));
+            if is_common {
+                if same_point || jac_lin_out.is_none() {
+                    break;
+                }
+                if let Some(jl) = jac_lin_out.as_deref_mut() {
+                    let axis = ws.cdof[d];
+                    let w = Vec3::new(axis[0], axis[1], axis[2]);
+                    let v = w.cross(diff_ab);
+                    jl[d] = [v.x, v.y, v.z];
+                    touched += 1;
+                }
+            } else {
+                let axis = ws.cdof[d];
+                let w = Vec3::new(axis[0], axis[1], axis[2]);
+                if let Some(ja) = jac_ang_out.as_deref_mut() {
+                    ja[d] = [w.x, w.y, w.z];
+                }
+                if let Some(jl) = jac_lin_out.as_deref_mut() {
+                    let u = Vec3::new(axis[3], axis[4], axis[5]);
+                    let v = u + w.cross(lever_b);
+                    jl[d] = [v.x, v.y, v.z];
+                }
+                touched += 1;
+            }
+            cur = ws.dof_parent[d];
+        }
+    }
+
+    // Walk strict-non-common ancestors of `link_a` (-J_a below LCA; break at first common ancestor).
+    if let Some(la) = link_a {
+        let mut cur = ws.link_last_dof[la];
+        while let Some(d) = cur {
+            if link_b.is_some_and(|lb| link_is_in_subtree(ws, lb, ws.dof_link[d])) {
+                break;
+            }
+            let axis = ws.cdof[d];
+            let w = Vec3::new(axis[0], axis[1], axis[2]);
+            if let Some(ja) = jac_ang_out.as_deref_mut() {
+                ja[d] = [-w.x, -w.y, -w.z];
+            }
+            if let Some(jl) = jac_lin_out.as_deref_mut() {
+                let u = Vec3::new(axis[3], axis[4], axis[5]);
+                let v = u + w.cross(lever_a);
+                jl[d] = [-v.x, -v.y, -v.z];
+            }
+            touched += 1;
+            cur = ws.dof_parent[d];
+        }
+    }
+
+    Ok(touched)
+}
+
+/// Compute the 6D velocity `[angular(3), linear(3)]` of a frame attached to `link_index`
+/// at link-local offset `point_in_link` with optional local orientation `rot_in_link`
+/// (MuJoCo `mj_objectVelocity`, 0-ULP translation invariant, zero heap allocations).
+///
+/// - When `local_frame == false`, components are expressed in world axes.
+/// - When `local_frame == true`, components are rotated into the object's local axes
+///   (`R_obj = world_rot[link_index] * rot_in_link.unwrap_or(I)`).
+///
+/// # Errors
+/// Refuses calls before [`com_vel_into`], invalid `link_index`, or non-finite inputs.
+pub fn com_object_velocity_into(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    point_in_link: Vec3,
+    rot_in_link: Option<Mat3>,
+    local_frame: bool,
+) -> Result<SpatialVec6, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if !ws.vel_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_vel_into",
+        });
+    }
+    if link_index >= ws.nlink {
+        return Err(ComFrameError::IndexOutOfRange {
+            field: "object_velocity.link_index",
+            index: link_index,
+            limit: ws.nlink,
+        });
+    }
+    check_vec3_finite("object_velocity.point_in_link", point_in_link)?;
+    if let Some(r) = rot_in_link {
+        check_len_finite("object_velocity.rot_in_link", &r.m, 9)?;
+    }
+
+    let root = ws.link_root[link_index];
+    let rw = ws.world_rot[link_index];
+    let rel_pt = ws.rel_pos[link_index] + rw.apply(point_in_link);
+    let lever = sub_vec3(rel_pt, ws.rel_subtree_com[root]);
+
+    let cv = ws.cvel[link_index];
+    let w_world = Vec3::new(cv[0], cv[1], cv[2]);
+    let v_world = Vec3::new(cv[3], cv[4], cv[5]) + w_world.cross(lever);
+
+    let (w_out, v_out) = if local_frame {
+        let r_obj_t = match rot_in_link {
+            Some(r_loc) => rw.compose(r_loc).transpose(),
+            None => rw.transpose(),
+        };
+        (r_obj_t.apply(w_world), r_obj_t.apply(v_world))
+    } else {
+        (w_world, v_world)
+    };
+    Ok([w_out.x, w_out.y, w_out.z, v_out.x, v_out.y, v_out.z])
+}
+
+/// Compute the 6D classical acceleration `[angular(3), linear(3)]` of a frame attached
+/// to `link_index` at link-local offset `point_in_link` with optional local orientation
+/// `rot_in_link` (MuJoCo `mj_objectAcceleration`, 0-ULP translation invariant, zero heap
+/// allocations).
+///
+/// Includes the exact rotating-frame centripetal/Coriolis term `omega × v_point`:
+/// - When `proper_acceleration == true` (IMU accelerometer mode, matching MuJoCo
+///   `mj_objectAcceleration`), returns `a_point - gravity_world` (rotated into local axes
+///   if `local_frame == true`), so a stationary body on Earth reads `[0, 0, +g]`.
+/// - When `proper_acceleration == false` (pure kinematic acceleration mode), adds back
+///   `gravity_world` so the linear component equals exact `d²p/dt² = J_lin * qacc + J_lin_dot * qvel`.
+///
+/// # Errors
+/// Refuses calls before [`com_vel_into`] and [`com_acc_into`]/[`com_rne_into`]/[`com_rne_post_constraint_into`],
+/// invalid `link_index`, or non-finite inputs.
+pub fn com_object_acceleration_into(
+    ws: &ComFrameWorkspace,
+    link_index: usize,
+    point_in_link: Vec3,
+    rot_in_link: Option<Mat3>,
+    local_frame: bool,
+    proper_acceleration: bool,
+) -> Result<SpatialVec6, ComFrameError> {
+    if !ws.pos_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_pos_into",
+        });
+    }
+    if !ws.vel_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_vel_into",
+        });
+    }
+    if !ws.acc_valid {
+        return Err(ComFrameError::PrerequisiteNotComputed {
+            required: "com_acc_into",
+        });
+    }
+    if link_index >= ws.nlink {
+        return Err(ComFrameError::IndexOutOfRange {
+            field: "object_acceleration.link_index",
+            index: link_index,
+            limit: ws.nlink,
+        });
+    }
+    check_vec3_finite("object_acceleration.point_in_link", point_in_link)?;
+    if let Some(r) = rot_in_link {
+        check_len_finite("object_acceleration.rot_in_link", &r.m, 9)?;
+    }
+
+    let root = ws.link_root[link_index];
+    let rw = ws.world_rot[link_index];
+    let rel_pt = ws.rel_pos[link_index] + rw.apply(point_in_link);
+    let lever = sub_vec3(rel_pt, ws.rel_subtree_com[root]);
+
+    let cv = ws.cvel[link_index];
+    let w_world = Vec3::new(cv[0], cv[1], cv[2]);
+    let v_world = Vec3::new(cv[3], cv[4], cv[5]) + w_world.cross(lever);
+
+    let ca = ws.cacc[link_index];
+    let alpha_world = Vec3::new(ca[0], ca[1], ca[2]);
+    let a_spatial = Vec3::new(ca[3], ca[4], ca[5]) + alpha_world.cross(lever);
+    // Classical acceleration = spatial acceleration + omega × v_point.
+    let mut a_world = a_spatial + w_world.cross(v_world);
+    if !proper_acceleration {
+        a_world = a_world + ws.cacc_gravity_world;
+    }
+
+    let (alpha_out, a_out) = if local_frame {
+        let r_obj_t = match rot_in_link {
+            Some(r_loc) => rw.compose(r_loc).transpose(),
+            None => rw.transpose(),
+        };
+        (r_obj_t.apply(alpha_world), r_obj_t.apply(a_world))
+    } else {
+        (alpha_world, a_world)
+    };
+    Ok([
+        alpha_out.x,
+        alpha_out.y,
+        alpha_out.z,
+        a_out.x,
+        a_out.y,
+        a_out.z,
+    ])
+}
+
 // ---------------------------------------------------------------------------
 // Simple-DOF run-skipping backward L^T D L factorization & solve
 // ---------------------------------------------------------------------------
@@ -2541,6 +3153,7 @@ pub struct SimpleAwareLdltFactor {
     pattern: Arc<TreeSparsityPattern>,
     values: Vec<f64>,
     diag_inv: Vec<f64>,
+    sqrt_diag_inv: Vec<f64>,
     factored: bool,
 }
 
@@ -2552,6 +3165,7 @@ impl SimpleAwareLdltFactor {
             pattern: Arc::clone(pattern),
             values: vec![0.0; pattern.col_ind().len()],
             diag_inv: vec![0.0; pattern.dof_count()],
+            sqrt_diag_inv: vec![0.0; pattern.dof_count()],
             factored: false,
         }
     }
@@ -2583,6 +3197,7 @@ impl SimpleAwareLdltFactor {
         let mut bytes: usize = 0;
         mix_vec(&mut h, &mut bytes, &self.values);
         mix_vec(&mut h, &mut bytes, &self.diag_inv);
+        mix_vec(&mut h, &mut bytes, &self.sqrt_diag_inv);
         ComFrameSnapshot {
             total_capacity_bytes: bytes,
             fingerprint: h,
@@ -2627,7 +3242,9 @@ impl SimpleAwareLdltFactor {
                     if !pivot.is_finite() || pivot < MIN_LDLT_PIVOT {
                         return Err(ComFrameError::SingularPivot { dof: d, pivot });
                     }
-                    self.diag_inv[d] = 1.0 / pivot;
+                    let inv = 1.0 / pivot;
+                    self.diag_inv[d] = inv;
+                    self.sqrt_diag_inv[d] = det::sqrt(inv);
                 }
                 ops.ldlt_simple_skips += run;
                 i = end_run;
@@ -2652,6 +3269,7 @@ impl SimpleAwareLdltFactor {
             }
             let inv = 1.0 / pivot;
             self.diag_inv[k] = inv;
+            self.sqrt_diag_inv[k] = det::sqrt(inv);
 
             // Reverse order over `addr_i` keeps `values[start + offset]` raw for all `offset < addr_i - start`.
             for addr_i in (start..diag).rev() {
@@ -2767,6 +3385,86 @@ impl SimpleAwareLdltFactor {
         }
 
         check_len_finite("ldlt.solution", x, nv)
+    }
+
+    /// Solve the half-factor system `x = D^{-1/2} L^{-T} rhs` into `output`
+    /// (MuJoCo `mj_solveM2`), so that `outputᵀ output = rhsᵀ M⁻¹ rhs`.
+    ///
+    /// Used for exact Delassus diagonals `diag(J M⁻¹ Jᵀ)_k = ||solve_half(J_k)||₂²`
+    /// (`diagexact`) and operational-space effective mass (`mjv_perturb` `localmass`).
+    /// Zero warm heap allocations.
+    ///
+    /// # Errors
+    /// Refuses unfactored calls, mismatched lengths, or non-finite inputs/outputs.
+    pub fn solve_half_into(
+        &self,
+        rhs: &[f64],
+        classification: &SimpleBodyClassification,
+        output: &mut [f64],
+    ) -> Result<(), ComFrameError> {
+        let nv = self.pattern.dof_count();
+        check_len_finite("ldlt.half_rhs", rhs, nv)?;
+        if output.len() != nv {
+            return Err(ComFrameError::LengthMismatch {
+                field: "ldlt.half_output",
+                expected: nv,
+                actual: output.len(),
+            });
+        }
+        output.copy_from_slice(rhs);
+        self.solve_half_in_place(output, classification)
+    }
+
+    /// Overwrite `x` with `D^{-1/2} L^{-T} x` (MuJoCo `mj_solveM2`), skipping
+    /// simple leaf DoFs. Zero warm heap allocations.
+    ///
+    /// # Errors
+    /// Refuses unfactored calls, mismatched lengths, or non-finite values.
+    pub fn solve_half_in_place(
+        &self,
+        x: &mut [f64],
+        classification: &SimpleBodyClassification,
+    ) -> Result<(), ComFrameError> {
+        if !self.factored {
+            return Err(ComFrameError::PrerequisiteNotComputed {
+                required: "SimpleAwareLdltFactor::factor_into",
+            });
+        }
+        let nv = self.pattern.dof_count();
+        check_len_finite("ldlt.half_x", x, nv)?;
+        if classification.dof_simplenum.len() != nv {
+            return Err(ComFrameError::Articulated(
+                ArticulatedError::WorkspaceModelMismatch,
+            ));
+        }
+
+        let row_adr = self.pattern.row_adr();
+        let row_nnz = self.pattern.row_nnz();
+        let col_ind = self.pattern.col_ind();
+        let simplenum = &classification.dof_simplenum;
+
+        // Backward sweep: L^T y = b (simple DoFs have no strict-lower entries).
+        for i in (0..nv).rev() {
+            if simplenum[i] > 0 {
+                continue;
+            }
+            let xi = x[i];
+            if xi == 0.0 {
+                continue;
+            }
+            let start = row_adr[i];
+            let diag = start + row_nnz[i] - 1;
+            for addr in start..diag {
+                x[col_ind[addr]] -= self.values[addr] * xi;
+            }
+        }
+
+        // Diagonal half-scaling: x <- D^{-1/2} y.
+        for i in 0..nv {
+            x[i] *= self.sqrt_diag_inv[i];
+        }
+
+        check_len_finite("ldlt.half_solution", x, nv)
     }
 }
 
