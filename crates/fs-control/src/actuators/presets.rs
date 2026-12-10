@@ -173,10 +173,35 @@ pub fn damper(kv: f64, ctrl_max: f64) -> Result<ActuatorSpec, ControlError> {
 /// Pneumatic or hydraulic cylinder (`Filter` + bore `area_m2` + constant bias `bias_n`,
 /// `mjs_setToCylinder`): `da/dt = (ctrl - a) / time_const_s`,
 /// `force = area_m2 * a + bias_n`.
+///
+/// Uses explicit Euler [`ActivationDyn::Filter`] matching MuJoCo's `mjs_setToCylinder`.
+/// For unconditional stability at large timesteps (`dt_s > 2 * time_const_s`), use
+/// [`cylinder_exact`].
 pub fn cylinder(
     time_const_s: f64,
     area_m2: f64,
     bias_n: f64,
+) -> Result<ActuatorSpec, ControlError> {
+    cylinder_with_exact(time_const_s, area_m2, bias_n, false)
+}
+
+/// Exact-exponential pneumatic or hydraulic cylinder (`FilterExact` + bore `area_m2`
+/// + constant bias `bias_n`): integrates `da/dt = (ctrl - a) / time_const_s`
+/// analytically via `exp(-dt_s / time_const_s)`, avoiding explicit-Euler blow-up
+/// when `dt_s > 2 * time_const_s`.
+pub fn cylinder_exact(
+    time_const_s: f64,
+    area_m2: f64,
+    bias_n: f64,
+) -> Result<ActuatorSpec, ControlError> {
+    cylinder_with_exact(time_const_s, area_m2, bias_n, true)
+}
+
+fn cylinder_with_exact(
+    time_const_s: f64,
+    area_m2: f64,
+    bias_n: f64,
+    exact: bool,
 ) -> Result<ActuatorSpec, ControlError> {
     if !(time_const_s.is_finite() && time_const_s > 0.0) {
         return Err(ControlError::InvalidParameter {
@@ -193,11 +218,19 @@ pub fn cylinder(
             what: "cylinder bias_n must be finite",
         });
     }
-    ActuatorSpec::new(
+    let dyn_law = if exact {
+        ActivationDyn::FilterExact {
+            time_const_s,
+            act_range: None,
+        }
+    } else {
         ActivationDyn::Filter {
             time_const_s,
             act_range: None,
-        },
+        }
+    };
+    ActuatorSpec::new(
+        dyn_law,
         ForceLaw {
             gain: GainLaw::Fixed(area_m2),
             bias: BiasLaw::Affine {
@@ -211,11 +244,30 @@ pub fn cylinder(
 
 /// Construct a [`cylinder`] preset from circular bore `diameter_m`
 /// (`area = pi / 4 * diameter_m^2`).
+///
+/// For unconditional stability at `dt_s > 2 * time_const_s`, use
+/// [`cylinder_exact_from_diameter`].
 pub fn cylinder_from_diameter(
     time_const_s: f64,
     diameter_m: f64,
     bias_n: f64,
 ) -> Result<ActuatorSpec, ControlError> {
+    let area = bore_area_from_diameter(diameter_m)?;
+    cylinder(time_const_s, area, bias_n)
+}
+
+/// Construct a [`cylinder_exact`] preset from circular bore `diameter_m`
+/// (`area = pi / 4 * diameter_m^2`).
+pub fn cylinder_exact_from_diameter(
+    time_const_s: f64,
+    diameter_m: f64,
+    bias_n: f64,
+) -> Result<ActuatorSpec, ControlError> {
+    let area = bore_area_from_diameter(diameter_m)?;
+    cylinder_exact(time_const_s, area, bias_n)
+}
+
+fn bore_area_from_diameter(diameter_m: f64) -> Result<f64, ControlError> {
     if !(diameter_m.is_finite() && diameter_m >= 0.0) {
         return Err(ControlError::InvalidParameter {
             what: "cylinder diameter_m must be finite and nonnegative",
@@ -227,7 +279,7 @@ pub fn cylinder_from_diameter(
             what: "cylinder bore area",
         });
     }
-    cylinder(time_const_s, area, bias_n)
+    Ok(area)
 }
 
 /// Millard et al. (2013) muscle actuator preset (`mjs_setToMuscle`), with

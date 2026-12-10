@@ -21,7 +21,7 @@ pub mod muscle;
 /// `damper`, `cylinder`, `muscle`, `adhesion`, `pid`, `so3_orientation`).
 pub mod presets;
 
-use core::f64::consts::LN_2;
+use core::f64::consts::{LN_2, PI, TAU};
 
 use fs_math::dd::Dd;
 use fs_math::det;
@@ -76,6 +76,26 @@ pub fn wrap_setpoint(setpoint: f64, reference: f64, period: f64) -> f64 {
 #[must_use]
 pub fn wrap_error(error: f64, period: f64) -> f64 {
     error - period * (error / period).round()
+}
+
+/// Re-anchor an `SO(3)` exponential-map rotation vector to the canonical ball
+/// `||out|| <= pi` representing the same rotation (`exp(out) == exp(v)`).
+///
+/// Mirrors MuJoCo `mj_advance` (`engine_forward.c:1519-1527`): whenever
+/// `angle = ||v|| > pi`, scales `v` by `(angle - 2*pi*round(angle/(2*pi))) / angle`.
+#[must_use]
+pub fn reanchor_so3_expmap(v: [f64; 3]) -> [f64; 3] {
+    let angle = det::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if angle > PI {
+        let scale = (angle - TAU * (angle / TAU).round()) / angle;
+        if scale == 0.0 {
+            [0.0, 0.0, 0.0]
+        } else {
+            [v[0] * scale, v[1] * scale, v[2] * scale]
+        }
+    } else {
+        v
+    }
 }
 
 /// Compute derivative gain `kv = 2 * dampratio * sqrt(kp * reflected_mass)` for
@@ -1358,6 +1378,61 @@ impl ActuatorSpec {
                 force_saturated = c != force_raw[0];
                 force_clamped[0] = c;
             }
+        }
+
+        // Commit-time projection of rotational setpoints stored in `next_act`
+        // (MuJoCo `mj_advance`, `engine_forward.c:1500-1528`): keeps unbounded
+        // rotational activations from drifting over long continuous-rotation
+        // rollouts without altering `act_dot` or `force_raw`, while preserving
+        // any explicit `act_range` invariant enforced by `validate_state`.
+        match self.dyn_law {
+            ActivationDyn::Integrator { .. }
+            | ActivationDyn::Filter { .. }
+            | ActivationDyn::FilterExact { .. } => {
+                if let Some(p) = self.wrap_period {
+                    if self.force_law.is_scalar_position_servo() && ad > 0 {
+                        let wrapped = wrap_setpoint(next_act[ad - 1], length[0], p);
+                        check_finite_num("wrapped rotational activation", wrapped)?;
+                        if self
+                            .scalar_act_range()
+                            .is_none_or(|[lo, hi]| wrapped >= lo && wrapped <= hi)
+                        {
+                            next_act[ad - 1] = wrapped;
+                        }
+                    }
+                } else if matches!(
+                    self.force_law.gain,
+                    GainLaw::So3Geodesic {
+                        input_chart: So3InputChart::ExpMap,
+                        ..
+                    }
+                ) && ad == 3
+                {
+                    let reanchored = reanchor_so3_expmap([next_act[0], next_act[1], next_act[2]]);
+                    for &c in &reanchored {
+                        check_finite_num("reanchored SO(3) activation", c)?;
+                    }
+                    if self
+                        .scalar_act_range()
+                        .is_none_or(|[lo, hi]| reanchored.iter().all(|&c| c >= lo && c <= hi))
+                    {
+                        next_act[0] = reanchored[0];
+                        next_act[1] = reanchored[1];
+                        next_act[2] = reanchored[2];
+                    }
+                }
+            }
+            ActivationDyn::Pid {
+                slew_rate_max: Some(_),
+                ..
+            } => {
+                if let Some(p) = self.wrap_period {
+                    let wrapped = wrap_setpoint(next_act[0], length[0], p);
+                    check_finite_num("wrapped PID slew activation", wrapped)?;
+                    next_act[0] = wrapped;
+                }
+            }
+            ActivationDyn::None | ActivationDyn::Muscle(_) | ActivationDyn::Pid { .. } => {}
         }
 
         // Commit state & outputs only after every stage has succeeded.

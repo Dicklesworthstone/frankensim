@@ -12,7 +12,7 @@
 //! install a forwarding `GlobalAlloc` counter with `#[allow(unsafe_code)]`. All
 //! production modules under `fs_control::actuators` carry `#![forbid(unsafe_code)]`.
 
-use core::f64::consts::{FRAC_PI_4, TAU};
+use core::f64::consts::{FRAC_PI_4, PI, TAU};
 
 use fs_control::ControlError;
 use fs_control::actuators::muscle::{
@@ -23,7 +23,7 @@ use fs_control::actuators::muscle::{
 use fs_control::actuators::presets;
 use fs_control::actuators::{
     ActivationDyn, ActuatorSpec, BiasLaw, ForceLaw, GainLaw, PidInputSpec, So3InputChart,
-    dampratio_to_kv, wrap_error, wrap_setpoint,
+    dampratio_to_kv, reanchor_so3_expmap, wrap_error, wrap_setpoint,
 };
 use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp};
 use fs_math::det;
@@ -623,6 +623,257 @@ fn g0_presets_and_refusals() {
     assert_eq!(qf, [7.0; 3], "refused step must not modify force_out");
 }
 
+#[test]
+fn j13_so3_expmap_integrator_reanchors_canonical_ball() {
+    // Direct unit checks on `reanchor_so3_expmap`: inside/on ball unchanged,
+    // exact 2*pi maps to zero without -0.0, arbitrary multi-turn maps into ||v|| <= pi.
+    assert_eq!(reanchor_so3_expmap([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+    assert_eq!(reanchor_so3_expmap([PI, 0.0, 0.0]), [PI, 0.0, 0.0]);
+    let zero_2pi = reanchor_so3_expmap([-TAU, 0.0, 0.0]);
+    for c in zero_2pi {
+        assert_eq!(c.to_bits(), 0.0_f64.to_bits());
+    }
+    let axis = [1.0 / 3.0, -2.0 / 3.0, 2.0 / 3.0];
+    let v_big = [
+        axis[0] * (3.7 * PI),
+        axis[1] * (3.7 * PI),
+        axis[2] * (3.7 * PI),
+    ];
+    let v_re = reanchor_so3_expmap(v_big);
+    let norm = det::sqrt(v_re[0] * v_re[0] + v_re[1] * v_re[1] + v_re[2] * v_re[2]);
+    assert!(norm <= PI + 1.0e-15, "norm={norm}");
+    // 3.7*pi - 4*pi = -0.3*pi along `axis`.
+    for k in 0..3 {
+        assert!((v_re[k] - axis[k] * (-0.3 * PI)).abs() <= 1.0e-13);
+    }
+
+    // Long continuous integration past multiple full revolutions stays bounded in ||act|| <= pi
+    // and produces the exact same SO(3) geodesic torque as the analytic total angle.
+    let kp = 20.0;
+    let kv = 1.5;
+    let spec = presets::so3_orientation(kp, kv, So3InputChart::ExpMap)
+        .unwrap()
+        .with_activation_dyn(ActivationDyn::Integrator { act_range: None })
+        .unwrap()
+        .with_act_early(true);
+    let mut state = spec.initial_state().unwrap();
+    let mut next = state.clone();
+    let mut force = [0.0; 3];
+    let rate = [axis[0] * 4.0, axis[1] * 4.0, axis[2] * 4.0];
+    let dt = 0.05;
+    for step in 1..=100 {
+        spec.eval_step(&state, dt, &rate, &[0.0; 3], &[0.0; 3], &mut next, &mut force)
+            .unwrap();
+        let act = next.act(3);
+        let act_norm = det::sqrt(act[0] * act[0] + act[1] * act[1] + act[2] * act[2]);
+        assert!(
+            act_norm <= PI + 1.0e-12,
+            "step {step}: activation norm {act_norm} exceeded pi"
+        );
+        // Analytic total angle `theta = 4.0 * step * dt`, wrapped into (-pi, pi].
+        let theta = 4.0 * (step as f64) * dt;
+        let expected_err_angle = theta - TAU * (theta / TAU).round();
+        // Skip exact +/-pi cut where double-cover sign flips.
+        if (expected_err_angle.abs() - PI).abs() > 1.0e-6 {
+            for k in 0..3 {
+                let expected_f = kp * axis[k] * expected_err_angle;
+                assert!(
+                    (force[k] - expected_f).abs() <= 1.0e-11,
+                    "step {step} k={k}: got {} expected {expected_f}",
+                    force[k]
+                );
+            }
+        }
+        state = next.clone();
+    }
+
+    // Explicit `act_range` is never violated by re-anchoring (next step's `validate_state` passes).
+    let bounded = presets::so3_orientation(kp, kv, So3InputChart::ExpMap)
+        .unwrap()
+        .with_activation_dyn(ActivationDyn::Integrator {
+            act_range: Some([0.0, 4.0]),
+        })
+        .unwrap();
+    let mut bst = bounded.initial_state_with_act(&[3.5, 0.0, 0.0]).unwrap();
+    let mut bnxt = bst.clone();
+    bounded
+        .eval_step(&bst, 0.1, &[1.0, 0.0, 0.0], &[0.0; 3], &[0.0; 3], &mut bnxt, &mut force)
+        .unwrap();
+    bounded.validate_state(&bnxt).unwrap();
+    bst = bnxt.clone();
+    bounded
+        .eval_step(&bst, 0.1, &[0.0; 3], &[0.0; 3], &[0.0; 3], &mut bnxt, &mut force)
+        .unwrap();
+}
+
+#[test]
+fn j13_scalar_wrap_period_keeps_committed_activation_bounded() {
+    // 1. Filtered position servo with wrap_period = TAU driven through 50 revolutions
+    // while reported joint length stays wrapped in [-pi, pi].
+    let kp = 40.0;
+    let kv = 2.0;
+    let spec = presets::position(kp, kv, Some(0.05))
+        .unwrap()
+        .with_activation_dyn(ActivationDyn::FilterExact {
+            time_const_s: 0.05,
+            act_range: None,
+        })
+        .unwrap()
+        .with_wrap_period(TAU)
+        .unwrap()
+        .with_act_early(true);
+
+    let mut st = spec.initial_state().unwrap();
+    let mut nxt = st.clone();
+    let mut force = [0.0];
+    let mut unwrapped_a = 0.0;
+    let dt = 0.02;
+    let alpha = -det::expm1(-dt / 0.05);
+    for step in 1..=500 {
+        let theta_true = 0.6 * (step as f64); // reaches 300 rad (~48 revolutions)
+        let length_wrapped = wrap_error(theta_true - 0.15, TAU);
+        let ctrl_wrapped = wrap_error(theta_true, TAU);
+        spec.eval_step(
+            &st,
+            dt,
+            &[ctrl_wrapped],
+            &[length_wrapped],
+            &[0.0],
+            &mut nxt,
+            &mut force,
+        )
+        .unwrap();
+        let a_committed = nxt.act(1)[0];
+        assert!(
+            (a_committed - length_wrapped).abs() <= 0.5 * TAU + 1.0e-12,
+            "step {step}: committed act {a_committed} drifted away from length {length_wrapped}"
+        );
+        // Compare against continuous unwrapped filter reference.
+        let u_unwrapped = wrap_setpoint(ctrl_wrapped, unwrapped_a, TAU);
+        unwrapped_a += (u_unwrapped - unwrapped_a) * alpha;
+        let expected_f = kp * wrap_error(unwrapped_a - length_wrapped, TAU);
+        assert!(
+            (force[0] - expected_f).abs() <= 1.0e-10,
+            "step {step}: force {} vs expected {expected_f}",
+            force[0]
+        );
+        st = nxt.clone();
+    }
+
+    // 2. PID slew-rate slot with wrap_period stays bounded without corrupting integral slot.
+    let pid = presets::pid(30.0, 2.0, 5.0, Some(10.0), Some(25.0), PidInputSpec::Pos)
+        .unwrap()
+        .with_wrap_period(TAU)
+        .unwrap();
+    let mut pst = pid.initial_state().unwrap();
+    let mut pnxt = pst.clone();
+    for step in 1..=200 {
+        let theta = 0.15 * (step as f64); // 15 rad/s < 25 rad/s slew limit
+        let len_w = wrap_error(theta - 0.05, TAU);
+        let ctrl_w = wrap_error(theta, TAU);
+        pid.eval_step(&pst, 0.01, &[ctrl_w], &[len_w], &[0.0], &mut pnxt, &mut force)
+            .unwrap();
+        let slew_act = pnxt.act(2)[0];
+        assert!(
+            (slew_act - len_w).abs() <= 0.5 * TAU + 1.0e-12,
+            "PID slew act drifted: {slew_act} vs {len_w}"
+        );
+        let expected_int = (step as f64) * 0.01 * 0.05;
+        assert!(
+            (pnxt.act(2)[1] - expected_int).abs() <= 1.0e-12,
+            "PID integral mismatch at step {step}: got {} expected {expected_int}",
+            pnxt.act(2)[1]
+        );
+        pst = pnxt.clone();
+    }
+
+    // 3. Explicit `act_range` is respected if wrapping toward an out-of-range length would exit it.
+    let bounded = presets::position(kp, kv, Some(0.05))
+        .unwrap()
+        .with_activation_dyn(ActivationDyn::FilterExact {
+            time_const_s: 0.05,
+            act_range: Some([-2.0, 2.0]),
+        })
+        .unwrap()
+        .with_wrap_period(TAU)
+        .unwrap();
+    let bst = bounded.initial_state().unwrap();
+    let mut bnxt = bst.clone();
+    bounded
+        .eval_step(&bst, 0.02, &[0.5], &[20.0 * TAU], &[0.0], &mut bnxt, &mut force)
+        .unwrap();
+    bounded.validate_state(&bnxt).unwrap();
+}
+
+#[test]
+fn j13_cylinder_exact_stable_for_large_dt_and_matches_closed_form() {
+    let tau = 0.01;
+    let diam = 0.08;
+    let bias = -12.5;
+    let area = FRAC_PI_4 * diam * diam;
+
+    let euler_cyl = presets::cylinder_from_diameter(tau, diam, bias)
+        .unwrap()
+        .with_act_early(true);
+    let exact_cyl = presets::cylinder_exact_from_diameter(tau, diam, bias)
+        .unwrap()
+        .with_act_early(true);
+
+    // At dt = 5 * tau (> 2 * tau), Euler Filter oscillates & blows up while FilterExact is exact.
+    let dt = 5.0 * tau;
+    let u = 100.0;
+    let mut e_st = euler_cyl.initial_state().unwrap();
+    let mut x_st = exact_cyl.initial_state().unwrap();
+    let mut e_nxt = e_st.clone();
+    let mut x_nxt = x_st.clone();
+    let mut e_f = [0.0];
+    let mut x_f = [0.0];
+
+    for step in 1..=6 {
+        euler_cyl
+            .eval_step(&e_st, dt, &[u], &[0.0], &[0.0], &mut e_nxt, &mut e_f)
+            .unwrap();
+        exact_cyl
+            .eval_step(&x_st, dt, &[u], &[0.0], &[0.0], &mut x_nxt, &mut x_f)
+            .unwrap();
+        let t = (step as f64) * dt;
+        let expected_a = u * (1.0 - det::exp(-t / tau));
+        let expected_f = area * expected_a + bias;
+        assert!(
+            (x_nxt.act(1)[0] - expected_a).abs() <= 1.0e-12,
+            "step {step}: exact act {} vs {expected_a}",
+            x_nxt.act(1)[0]
+        );
+        assert!(
+            (x_f[0] - expected_f).abs() <= 1.0e-12,
+            "step {step}: exact force {} vs {expected_f}",
+            x_f[0]
+        );
+        assert!(
+            x_nxt.act(1)[0] >= x_st.act(1)[0] && x_nxt.act(1)[0] <= u,
+            "exact cylinder must approach setpoint monotonically without overshoot"
+        );
+        e_st = e_nxt.clone();
+        x_st = x_nxt.clone();
+    }
+    // Confirm Euler Filter did diverge at dt = 5 * tau (`(1 - 5)^6 = 4096`).
+    assert!(
+        (e_st.act(1)[0] - u).abs() > 1.0e5,
+        "expected Euler cylinder instability at dt = 5*tau, got {}",
+        e_st.act(1)[0]
+    );
+
+    // Direct `cylinder_exact` refusal checks.
+    assert!(matches!(
+        presets::cylinder_exact(0.0, 1.0, 0.0),
+        Err(ControlError::InvalidParameter { .. })
+    ));
+    assert!(matches!(
+        presets::cylinder_exact_from_diameter(0.01, -0.1, 0.0),
+        Err(ControlError::InvalidParameter { .. })
+    ));
+}
+
 #[cfg(feature = "component")]
 mod component_conformance {
     use std::alloc::{GlobalAlloc, Layout, System as SystemAllocator};
@@ -789,7 +1040,7 @@ mod component_conformance {
             spec: dmp,
         });
 
-        // 7. Cylinder (lagged & act_early)
+        // 7. Cylinder (Euler Filter + exact FilterExact, act_early)
         let cyl = presets::cylinder_from_diameter(0.02, 0.1, 5.0)
             .unwrap()
             .with_act_early(true);
@@ -799,6 +1050,16 @@ mod component_conformance {
             stale: cyl.initial_state_with_act(&[20.0]).unwrap(),
             inputs: vec![250.0, 0.05, 0.12],
             spec: cyl,
+        });
+        let cyl_exact = presets::cylinder_exact_from_diameter(0.02, 0.1, 5.0)
+            .unwrap()
+            .with_act_early(true);
+        cases.push(PresetCase {
+            label: "cylinder_exact_early",
+            state: cyl_exact.initial_state_with_act(&[100.0]).unwrap(),
+            stale: cyl_exact.initial_state_with_act(&[20.0]).unwrap(),
+            inputs: vec![250.0, 0.05, 0.12],
+            spec: cyl_exact,
         });
 
         // 8. Muscle (hard switch + smooth quintic sigmoid, act_early)
