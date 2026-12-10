@@ -108,7 +108,7 @@ use fs_query::hull::{ConvexHull, DEFAULT_COPLANAR_ANGLE_TOL_RAD};
 use fs_query::primitives::{ColliderPose, ColliderShape};
 use fs_query::ray_batch::{
     CameraSpec as RayCameraSpec, MultiRayOptions, MultiRayOutput, MultiRayWorkspace,
-    RayDataFieldMask, generate_camera_directions_into,
+    RayDataFieldMask, generate_camera_directions_into, generate_camera_rays_into,
 };
 use fs_query::sdf::octree_sdf::TriangleBvh;
 use fs_scenario::sensor::robotics::{
@@ -315,6 +315,157 @@ impl Default for RoboticsImportOptions {
     }
 }
 
+/// MuJoCo camera tracking mode (`mjtCamLight`, `<camera mode="..."/>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CameraTrackingMode {
+    /// Fixed rigidly in its owning body's local frame (or world frame).
+    #[default]
+    Fixed,
+    /// Fixed world orientation (`cam_mat0`), translating with its owning body's world position.
+    Track,
+    /// Fixed world orientation (`cam_mat0`), translating with its owning body's subtree CoM.
+    TrackCom,
+    /// Attached to its owning body's position while actively aiming `-Z` at `target` body origin.
+    TargetBody,
+    /// Attached to its owning body's position while actively aiming `-Z` at `target` body's subtree CoM.
+    TargetBodyCom,
+}
+
+impl CameraTrackingMode {
+    fn from_mjcf_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "track" => Self::Track,
+            "trackcom" => Self::TrackCom,
+            "targetbody" => Self::TargetBody,
+            "targetbodycom" => Self::TargetBodyCom,
+            _ => Self::Fixed,
+        }
+    }
+}
+
+/// Bitmask selecting output buffers populated by [`LoadedRoboticsScene::render_camera_channels`]
+/// and [`LoadedRoboticsScene::render_stereo_camera`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CameraOutputMask(u32);
+
+impl CameraOutputMask {
+    /// Empty mask (0 channels requested).
+    pub const EMPTY: Self = Self(0);
+    /// Optical-axis `-Z` depth `[m]` (`-1.0` on miss).
+    pub const DEPTH: Self = Self(1 << 0);
+    /// Euclidean ray hit distance `[m]` (`-1.0` on miss).
+    pub const DISTANCE: Self = Self(1 << 1);
+    /// World outward unit surface normals (`3 * width * height` `f64`, `[0, 0, 0]` on miss).
+    pub const NORMAL: Self = Self(1 << 2);
+    /// Per-pixel hit `geom_ids` and MuJoCo `body_ids` (`-1` on miss, `0` = world, `1..=nlinks` = link, `1+nlinks+mid` = mocap).
+    pub const SEGMENTATION: Self = Self(1 << 3);
+    /// Deterministic MuJoCo-headlight Lambertian shaded RGB (`3 * width * height` `u8`).
+    pub const RGB: Self = Self(1 << 4);
+    /// All five output channels enabled.
+    pub const ALL: Self = Self((1 << 5) - 1);
+
+    /// Raw bit representation.
+    #[inline]
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// True if all bits of `other` are set in `self`.
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Bitwise union of two masks.
+    #[inline]
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl core::ops::BitOr for CameraOutputMask {
+    type Output = Self;
+
+    #[inline]
+    fn bitor(self, rhs: Self) -> Self::Output {
+        self.union(rhs)
+    }
+}
+
+/// Static metadata describing a named MJCF `<camera>` loaded into [`LoadedRoboticsScene`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneCameraInfo {
+    /// Optional camera name.
+    pub name: Option<String>,
+    /// Tracking mode (`Fixed`, `Track`, `TrackCom`, `TargetBody`, `TargetBodyCom`).
+    pub mode: CameraTrackingMode,
+    /// Optional target body name (for `TargetBody` / `TargetBodyCom`).
+    pub target_body: Option<String>,
+    /// Vertical FOV `[rad]` (perspective) or vertical viewport extent `[m]` (`orthographic == true`).
+    pub fovy_rad: f64,
+    /// Stereo inter-pupillary baseline `[m]` (`>= 0`).
+    pub ipd_m: f64,
+    /// Whether this camera uses parallel orthographic projection.
+    pub orthographic: bool,
+    /// Optional authored sensor resolution `[width, height]`.
+    pub resolution: Option<[u32; 2]>,
+}
+
+/// Multi-channel synthetic vision frame rendered in one deterministic pass from a
+/// live [`LoadedRoboticsScene`] camera.
+///
+/// Unrequested channels are returned as empty `Vec`s so callers pay zero memory
+/// bandwidth for unused modalities.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraFrame {
+    /// Image width in pixels.
+    pub width: u32,
+    /// Image height in pixels.
+    pub height: u32,
+    /// Row-major optical-axis `-Z` depth `[m]` (`-1.0` on miss; populated iff `DEPTH`).
+    pub depth_m: Vec<f64>,
+    /// Row-major Euclidean ray distance `[m]` (`-1.0` on miss; populated iff `DISTANCE`).
+    pub distance_m: Vec<f64>,
+    /// Row-major world outward unit normals `[nx, ny, nz, ...]` (`[0,0,0]` on miss; populated iff `NORMAL`).
+    pub normals_flat: Vec<f64>,
+    /// Row-major hit `RoboticsWorld` geom IDs (`-1` on miss; populated iff `SEGMENTATION`).
+    pub geom_ids: Vec<i32>,
+    /// Row-major hit MuJoCo body IDs (`-1` on miss, `0` = world, `1..=nlinks` = link, `1+nlinks+mid` = mocap; populated iff `SEGMENTATION`).
+    pub body_ids: Vec<i32>,
+    /// Row-major Lambertian-shaded RGB `[r, g, b, ...]` (`u8`; populated iff `RGB`).
+    pub rgb_u8: Vec<u8>,
+}
+
+/// Rectified stereo camera pair (`left` at `-0.5 * ipd_m` and `right` at `+0.5 * ipd_m`
+/// along the camera's live `+X` right axis, sharing identical orientation).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StereoCameraPair {
+    /// Left eye multi-channel frame.
+    pub left: CameraFrame,
+    /// Right eye multi-channel frame.
+    pub right: CameraFrame,
+    /// Stereo inter-pupillary baseline `[m]` used to offset the two eyes.
+    pub ipd_m: f64,
+}
+
+#[derive(Clone, Debug)]
+struct SceneCameraMeta {
+    name: Option<String>,
+    mode: CameraTrackingMode,
+    target_body: Option<String>,
+    fovy_rad: f64,
+    ipd_m: f64,
+    orthographic: bool,
+    resolution: Option<[u32; 2]>,
+    mocap_body: Option<usize>,
+    init_world_rot: So3,
+    init_body_offset_world: Vec3,
+    init_com_offset_world: Vec3,
+}
+
 /// Honest accounting receipt describing what [`LoadedRoboticsScene::from_imported`]
 /// registered and skipped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -511,6 +662,8 @@ pub struct LoadedRoboticsScene {
     source_mjcf: Option<MjcfDocument>,
     bundled_assets: Vec<MjzBundleAsset>,
     initial_link_inertias: Vec<SpatialInertia>,
+    camera_meta: Vec<SceneCameraMeta>,
+    geom_rgba: Vec<[f64; 4]>,
 }
 
 impl LoadedRoboticsScene {
@@ -651,6 +804,7 @@ impl LoadedRoboticsScene {
         let mut world = RoboticsWorld::new(Arc::clone(&model), qpos0, qvel0, config)?;
         let mut load_receipt = RoboticsSceneLoadReceipt::default();
         let mut geom_id_by_name = BTreeMap::new();
+        let mut geom_rgba = Vec::new();
         let mut mocap_index_by_name = BTreeMap::new();
         for mb in &imported.mocap_bodies {
             let mid = world.add_mocap_body(mb.initial_pose)?;
@@ -810,6 +964,11 @@ impl LoadedRoboticsScene {
             }
 
             let gid = world.add_geom(wg)?;
+            let rgba = g.rgba.unwrap_or([0.7, 0.7, 0.7, 1.0]);
+            if geom_rgba.len() <= gid {
+                geom_rgba.resize(gid + 1, [0.7, 0.7, 0.7, 1.0]);
+            }
+            geom_rgba[gid] = rgba;
             load_receipt.registered_geoms += 1;
             if let Some(ref name) = g.name {
                 geom_id_by_name.insert(name.clone(), gid);
@@ -1052,6 +1211,20 @@ impl LoadedRoboticsScene {
         }
         let mut mocap_sensor_cameras = Vec::new();
         let mut camera_index_by_name = BTreeMap::new();
+        // Compute neutral `qpos0` kinematics & subtree CoMs once (MuJoCo `mj_setConst`)
+        // to freeze `cam_mat0`, `cam_pos0`, and `cam_poscom0` for `Track`/`TrackCom` modes.
+        let q0_neutral = admissible_neutral_qpos(&model);
+        let v0_neutral = vec![0.0_f64; model.dof_count()];
+        let fk0 = forward_kinematics_into(
+            &model,
+            BaseState::stationary(Se3::identity()),
+            &q0_neutral,
+            &v0_neutral,
+            &mut art_ws,
+        )?;
+        let world_from_link0 = fk0.world_from_link.to_vec();
+        let (sub_com0, world_com0) = subtree_coms_from_fk(&model, &world_from_link0)?;
+        let mut camera_meta = Vec::with_capacity(imported.cameras.len());
         for (idx, cam) in imported.cameras.iter().enumerate() {
             if let Some(ref name) = cam.name {
                 camera_index_by_name.insert(name.clone(), idx);
@@ -1059,6 +1232,55 @@ impl LoadedRoboticsScene {
             if let Some(mid) = cam.mocap_body {
                 mocap_sensor_cameras.push((idx, mid, cam.pose_in_link));
             }
+            let (world_pose0, body_pos0, body_com0) = match (cam.link_index, cam.mocap_body) {
+                (Some(li), _) => {
+                    let wp = world_from_link0[li].compose(cam.pose_in_link).map_err(|_| {
+                        RoboticsImportError::InvalidParameter {
+                            field: "camera.pose",
+                            detail: format!("non-finite initial world pose for camera #{idx}"),
+                        }
+                    })?;
+                    let c = sub_com0[li];
+                    (wp, world_from_link0[li].translation(), Vec3::new(c[0], c[1], c[2]))
+                }
+                (None, Some(mid)) => {
+                    let mp = imported.mocap_bodies[mid].initial_pose;
+                    let wp = mp.compose(cam.pose_in_link).map_err(|_| {
+                        RoboticsImportError::InvalidParameter {
+                            field: "camera.pose",
+                            detail: format!("non-finite initial mocap pose for camera #{idx}"),
+                        }
+                    })?;
+                    (wp, mp.translation(), mp.translation())
+                }
+                (None, None) => (
+                    cam.pose_in_link,
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec3::new(world_com0[0], world_com0[1], world_com0[2]),
+                ),
+            };
+            let wt = world_pose0.translation();
+            camera_meta.push(SceneCameraMeta {
+                name: cam.name.clone(),
+                mode: CameraTrackingMode::from_mjcf_str(&cam.mode),
+                target_body: cam.target.clone(),
+                fovy_rad: cam.fovy_rad,
+                ipd_m: cam.ipd_m,
+                orthographic: cam.orthographic,
+                resolution: cam.resolution,
+                mocap_body: cam.mocap_body,
+                init_world_rot: world_pose0.rotation(),
+                init_body_offset_world: Vec3::new(
+                    wt.x - body_pos0.x,
+                    wt.y - body_pos0.y,
+                    wt.z - body_pos0.z,
+                ),
+                init_com_offset_world: Vec3::new(
+                    wt.x - body_com0.x,
+                    wt.y - body_com0.y,
+                    wt.z - body_com0.z,
+                ),
+            });
         }
 
         let zeros = vec![0.0_f64; actuators.len()];
@@ -1102,6 +1324,8 @@ impl LoadedRoboticsScene {
             source_mjcf: None,
             bundled_assets: Vec::new(),
             initial_link_inertias,
+            camera_meta,
+            geom_rgba,
         };
         scene.sync_mocap_sensor_scene()?;
         Ok(scene)
@@ -1114,6 +1338,17 @@ impl LoadedRoboticsScene {
     #[must_use]
     pub const fn has_source_mjcf(&self) -> bool {
         self.source_mjcf.is_some()
+    }
+
+    /// Borrow the retained source [`MjcfDocument`] if this scene was loaded from MJCF / `.mjz`.
+    #[must_use]
+    pub const fn source_mjcf(&self) -> Option<&MjcfDocument> {
+        self.source_mjcf.as_ref()
+    }
+
+    #[cfg(feature = "robotics-flex")]
+    pub(crate) fn welded_frame_by_name(&self) -> &BTreeMap<String, (usize, Se3)> {
+        &self.welded_frame_by_name
     }
 
     /// Referenced external binary assets (meshes, heightfields, textures) retained
@@ -1793,24 +2028,50 @@ impl LoadedRoboticsScene {
         )?)
     }
 
-    /// Render a deterministic row-major `width × height` optical-axis depth image `[m]`
-    /// from named MJCF `<camera>` (OpenGL `-Z` optical axis, `-1.0` on miss, non-mutating)
-    /// using spherical-grid accelerated [`RoboticsWorld::multi_raycast`].
-    pub fn render_depth_camera(
-        &mut self,
+    /// Inspect static metadata (tracking mode, target body, `fovy`, stereo `ipd_m`,
+    /// `orthographic`, authored `resolution`) of named MJCF `<camera>`.
+    pub fn camera_info_by_name(
+        &self,
         camera_name: &str,
-        width: u32,
-        height: u32,
-        cutoff_m: f64,
-        exclude_camera_body: bool,
-    ) -> Result<Vec<f64>, RoboticsImportError> {
+    ) -> Result<SceneCameraInfo, RoboticsImportError> {
         let &cidx = self.camera_index_by_name.get(camera_name).ok_or_else(|| {
             RoboticsImportError::UnresolvedContactReference {
-                context: "render_depth_camera",
+                context: "camera_info_by_name",
                 name: camera_name.to_owned(),
             }
         })?;
+        let meta = &self.camera_meta[cidx];
+        Ok(SceneCameraInfo {
+            name: meta.name.clone(),
+            mode: meta.mode,
+            target_body: meta.target_body.clone(),
+            fovy_rad: meta.fovy_rad,
+            ipd_m: meta.ipd_m,
+            orthographic: meta.orthographic,
+            resolution: meta.resolution,
+        })
+    }
+
+    /// Resolve the current world pose `T_world_from_camera` of named MJCF `<camera>`,
+    /// honoring all five MuJoCo tracking modes (`Fixed`, `Track`, `TrackCom`,
+    /// `TargetBody`, `TargetBodyCom`, cf. MuJoCo `mj_camlight`).
+    pub fn camera_pose_by_name(&mut self, camera_name: &str) -> Result<Se3, RoboticsImportError> {
+        let &cidx = self.camera_index_by_name.get(camera_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "camera_pose_by_name",
+                name: camera_name.to_owned(),
+            }
+        })?;
+        self.resolve_camera_pose_by_index(cidx, camera_name)
+    }
+
+    fn resolve_camera_pose_by_index(
+        &mut self,
+        cidx: usize,
+        camera_name: &str,
+    ) -> Result<Se3, RoboticsImportError> {
         let cam = self.sensor_bank.scene.cameras[cidx];
+        let meta = self.camera_meta[cidx].clone();
         let model = Arc::clone(self.world.model());
         let base = BaseState::stationary(Se3::identity());
         let fk = forward_kinematics_into(
@@ -1820,15 +2081,111 @@ impl LoadedRoboticsScene {
             self.world.qvel(),
             &mut self.art_ws,
         )?;
-        let world_pose = match cam.body {
+        let world_from_link = fk.world_from_link.to_vec();
+
+        // Fixed-mode base pose (note: mocap cameras already carry composed world pose in `cam.local_pose`).
+        let base_world_pose = match cam.body {
             None => cam.local_pose,
-            Some(li) => fk.world_from_link[li]
-                .compose(cam.local_pose)
-                .map_err(|_| RoboticsImportError::InvalidParameter {
+            Some(li) => world_from_link[li].compose(cam.local_pose).map_err(|_| {
+                RoboticsImportError::InvalidParameter {
                     field: "camera.pose",
                     detail: format!("failed to compose world pose for camera {camera_name:?}"),
-                })?,
+                }
+            })?,
         };
+
+        match meta.mode {
+            CameraTrackingMode::Fixed => Ok(base_world_pose),
+            CameraTrackingMode::Track => {
+                let body_pos = match (cam.body, meta.mocap_body) {
+                    (Some(li), _) => world_from_link[li].translation(),
+                    (None, Some(mid)) => self.world.mocap_pose(mid)?.translation(),
+                    (None, None) => Vec3::new(0.0, 0.0, 0.0),
+                };
+                let off = meta.init_body_offset_world;
+                Se3::from_parts(
+                    meta.init_world_rot,
+                    Vec3::new(body_pos.x + off.x, body_pos.y + off.y, body_pos.z + off.z),
+                )
+                .map_err(|_| RoboticsImportError::InvalidParameter {
+                    field: "camera.pose",
+                    detail: format!("non-finite tracked pose for camera {camera_name:?}"),
+                })
+            }
+            CameraTrackingMode::TrackCom => {
+                let (sub_coms, world_com) = subtree_coms_from_fk(&model, &world_from_link)?;
+                let com = match (cam.body, meta.mocap_body) {
+                    (Some(li), _) => sub_coms[li],
+                    (None, Some(mid)) => {
+                        let t = self.world.mocap_pose(mid)?.translation();
+                        [t.x, t.y, t.z]
+                    }
+                    (None, None) => world_com,
+                };
+                let off = meta.init_com_offset_world;
+                Se3::from_parts(
+                    meta.init_world_rot,
+                    Vec3::new(com[0] + off.x, com[1] + off.y, com[2] + off.z),
+                )
+                .map_err(|_| RoboticsImportError::InvalidParameter {
+                    field: "camera.pose",
+                    detail: format!("non-finite trackcom pose for camera {camera_name:?}"),
+                })
+            }
+            CameraTrackingMode::TargetBody | CameraTrackingMode::TargetBodyCom => {
+                let Some(ref target_name) = meta.target_body else {
+                    return Ok(base_world_pose);
+                };
+                let target_pos = if meta.mode == CameraTrackingMode::TargetBody {
+                    let tp = self.body_pose_by_name(target_name)?.translation();
+                    [tp.x, tp.y, tp.z]
+                } else {
+                    let (sub_coms, world_com) = subtree_coms_from_fk(&model, &world_from_link)?;
+                    if target_name == "world" {
+                        world_com
+                    } else if let Some(&li) = self
+                        .link_index_by_name
+                        .get(target_name)
+                        .or_else(|| self.welded_link_by_name.get(target_name))
+                    {
+                        sub_coms[li]
+                    } else if let Some(&mid) = self.mocap_index_by_name.get(target_name) {
+                        let tp = self.world.mocap_pose(mid)?.translation();
+                        [tp.x, tp.y, tp.z]
+                    } else {
+                        return Err(RoboticsImportError::UnresolvedContactReference {
+                            context: "camera.target",
+                            name: target_name.clone(),
+                        });
+                    }
+                };
+                let cam_pos = base_world_pose.translation();
+                let rot = look_at_camera_rotation(
+                    [cam_pos.x, cam_pos.y, cam_pos.z],
+                    target_pos,
+                    base_world_pose.rotation(),
+                )?;
+                Se3::from_parts(rot, cam_pos).map_err(|_| RoboticsImportError::InvalidParameter {
+                    field: "camera.pose",
+                    detail: format!("non-finite target-tracking pose for camera {camera_name:?}"),
+                })
+            }
+        }
+    }
+
+    fn render_camera_at_pose(
+        &mut self,
+        cidx: usize,
+        camera_name: &str,
+        world_pose: Se3,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<CameraFrame, RoboticsImportError> {
+        let cam = self.sensor_bank.scene.cameras[cidx];
+        let meta = self.camera_meta[cidx].clone();
         let t = world_pose.translation();
         let q = *world_pose.rotation().as_quat();
         let cpose = ColliderPose::from_quaternion([t.x, t.y, t.z], [q.w, q.x, q.y, q.z])
@@ -1843,40 +2200,297 @@ impl LoadedRoboticsScene {
                 field: "camera.rotation",
                 detail: format!("failed to rotate camera Z axis for {camera_name:?}"),
             })?;
-        let ray_cam = RayCameraSpec::pinhole_from_fovy(width, height, cam.fovy_deg.to_radians())
-            .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
-        let npix = (width as usize).saturating_mul(height as usize);
-        let mut dirs = Vec::with_capacity(npix);
-        generate_camera_directions_into(&ray_cam, &cpose, &mut dirs)
-            .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+        let ray_cam = if meta.orthographic {
+            RayCameraSpec::orthographic(width, height, meta.fovy_rad)
+        } else {
+            RayCameraSpec::pinhole_from_fovy(width, height, meta.fovy_rad)
+        }
+        .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
 
-        let mask = RayDataFieldMask::DEPTH;
+        let npix = (width as usize).saturating_mul(height as usize);
+        let mut ray_mask = RayDataFieldMask::EMPTY;
+        if mask.contains(CameraOutputMask::DEPTH) {
+            ray_mask = ray_mask | RayDataFieldMask::DEPTH;
+        }
+        if mask.contains(CameraOutputMask::DISTANCE) {
+            ray_mask = ray_mask | RayDataFieldMask::DIST;
+        }
+        if mask.contains(CameraOutputMask::NORMAL) || mask.contains(CameraOutputMask::RGB) {
+            ray_mask = ray_mask | RayDataFieldMask::NORMAL;
+        }
+
+        let nlinks = self.world.model().link_count();
+        let exclude_body = if exclude_camera_body {
+            match (cam.body, meta.mocap_body) {
+                (Some(li), _) => Some((li + 1) as u32),
+                (None, Some(mid)) => Some((1 + nlinks + mid) as u32),
+                (None, None) => None,
+            }
+        } else {
+            None
+        };
         let opts = MultiRayOptions {
             include_static: true,
-            exclude_body: if exclude_camera_body {
-                cam.body.map(|li| (li + 1) as u32)
-            } else {
-                None
-            },
+            exclude_body,
             cutoff: cutoff_m,
-            field_mask: mask,
+            field_mask: ray_mask,
             camera_depth_axis: Some(([t.x, t.y, t.z], [cam_z_vec.x, cam_z_vec.y, cam_z_vec.z])),
             ..MultiRayOptions::DEFAULT
         };
         let mut ws = MultiRayWorkspace::with_capacity(self.world.geom_count());
-        let mut out = MultiRayOutput::with_capacity(npix, mask);
-        self.world
-            .multi_raycast([t.x, t.y, t.z], &dirs, &opts, &mut ws, &mut out)?;
-        let mut depths = Vec::with_capacity(npix);
-        for i in 0..npix {
-            let d = if out.geom_ids()[i] >= 0 {
-                out.depth(i).unwrap_or(-1.0)
-            } else {
-                -1.0
-            };
-            depths.push(d);
+        let mut out = MultiRayOutput::with_capacity(npix, ray_mask);
+        let mut dirs = Vec::with_capacity(npix);
+        if meta.orthographic {
+            let mut origins = Vec::with_capacity(npix);
+            generate_camera_rays_into(&ray_cam, &cpose, &mut origins, &mut dirs)
+                .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+            self.world
+                .multi_raycast_per_origin(&origins, &dirs, &opts, &mut ws, &mut out)?;
+        } else {
+            generate_camera_directions_into(&ray_cam, &cpose, &mut dirs)
+                .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+            self.world
+                .multi_raycast([t.x, t.y, t.z], &dirs, &opts, &mut ws, &mut out)?;
         }
-        Ok(depths)
+
+        let want_depth = mask.contains(CameraOutputMask::DEPTH);
+        let want_dist = mask.contains(CameraOutputMask::DISTANCE);
+        let want_norm = mask.contains(CameraOutputMask::NORMAL);
+        let want_seg = mask.contains(CameraOutputMask::SEGMENTATION);
+        let want_rgb = mask.contains(CameraOutputMask::RGB);
+
+        let mut depth_m = if want_depth {
+            Vec::with_capacity(npix)
+        } else {
+            Vec::new()
+        };
+        let mut distance_m = if want_dist {
+            Vec::with_capacity(npix)
+        } else {
+            Vec::new()
+        };
+        let mut normals_flat = if want_norm {
+            Vec::with_capacity(npix * 3)
+        } else {
+            Vec::new()
+        };
+        let mut geom_ids = if want_seg {
+            Vec::with_capacity(npix)
+        } else {
+            Vec::new()
+        };
+        let mut body_ids = if want_seg {
+            Vec::with_capacity(npix)
+        } else {
+            Vec::new()
+        };
+        let mut rgb_u8 = if want_rgb {
+            Vec::with_capacity(npix * 3)
+        } else {
+            Vec::new()
+        };
+
+        // Normalized sky key light vector `[0.35, 0.45, 0.82] / norm`.
+        let sky_len = (0.35_f64 * 0.35 + 0.45 * 0.45 + 0.82 * 0.82).sqrt();
+        let l_sky = [0.35 / sky_len, 0.45 / sky_len, 0.82 / sky_len];
+        let bg_rgb = [24_u8, 28_u8, 36_u8];
+
+        let hit_gids = out.geom_ids();
+        for i in 0..npix {
+            let gid_i32 = hit_gids[i];
+            let hit = gid_i32 >= 0;
+            if want_depth {
+                depth_m.push(if hit {
+                    out.depth(i).unwrap_or(-1.0)
+                } else {
+                    -1.0
+                });
+            }
+            if want_dist {
+                distance_m.push(if hit {
+                    out.distance(i).unwrap_or(-1.0)
+                } else {
+                    -1.0
+                });
+            }
+            let normal = if hit {
+                out.normal(i).unwrap_or([0.0; 3])
+            } else {
+                [0.0; 3]
+            };
+            if want_norm {
+                normals_flat.extend_from_slice(&normal);
+            }
+            if want_seg {
+                geom_ids.push(gid_i32);
+                let bid = if hit {
+                    self.world
+                        .geom_body_id(gid_i32 as usize)
+                        .map_or(-1, |b| b as i32)
+                } else {
+                    -1
+                };
+                body_ids.push(bid);
+            }
+            if want_rgb {
+                if hit {
+                    let gid = gid_i32 as usize;
+                    let rgba = self
+                        .geom_rgba
+                        .get(gid)
+                        .copied()
+                        .unwrap_or([0.7, 0.7, 0.7, 1.0]);
+                    let d = dirs[i];
+                    // View/headlight vector points from surface toward the ray origin (-dir).
+                    let ndotl_head = (-(normal[0] * d[0] + normal[1] * d[1] + normal[2] * d[2]))
+                        .abs()
+                        .clamp(0.0, 1.0);
+                    let ndotl_sky =
+                        (normal[0] * l_sky[0] + normal[1] * l_sky[1] + normal[2] * l_sky[2])
+                            .max(0.0);
+                    let shade = (0.20 + 0.55 * ndotl_head + 0.25 * ndotl_sky).clamp(0.0, 1.0);
+                    for c in 0..3 {
+                        let v = (rgba[c].clamp(0.0, 1.0) * shade * 255.0).round();
+                        rgb_u8.push(v.clamp(0.0, 255.0) as u8);
+                    }
+                } else {
+                    rgb_u8.extend_from_slice(&bg_rgb);
+                }
+            }
+        }
+
+        Ok(CameraFrame {
+            width,
+            height,
+            depth_m,
+            distance_m,
+            normals_flat,
+            geom_ids,
+            body_ids,
+            rgb_u8,
+        })
+    }
+
+    /// Render selected multi-channel vision buffers (`DEPTH`, `DISTANCE`, `NORMAL`,
+    /// `SEGMENTATION`, `RGB`) in a single deterministic pass from named MJCF `<camera>`,
+    /// supporting all five MuJoCo tracking modes (`Fixed`, `Track`, `TrackCom`,
+    /// `TargetBody`, `TargetBodyCom`), perspective spherical-grid raycasting, and
+    /// orthographic parallel raycasting (`orthographic="true"`).
+    pub fn render_camera_channels(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<CameraFrame, RoboticsImportError> {
+        let &cidx = self.camera_index_by_name.get(camera_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "render_camera_channels",
+                name: camera_name.to_owned(),
+            }
+        })?;
+        let world_pose = self.resolve_camera_pose_by_index(cidx, camera_name)?;
+        self.render_camera_at_pose(
+            cidx,
+            camera_name,
+            world_pose,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+        )
+    }
+
+    /// Render a rectified stereo camera pair (`±0.5 * ipd_m` along the camera's live
+    /// `+X` right axis with shared orientation) from named MJCF `<camera>`.
+    pub fn render_stereo_camera(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<StereoCameraPair, RoboticsImportError> {
+        let &cidx = self.camera_index_by_name.get(camera_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "render_stereo_camera",
+                name: camera_name.to_owned(),
+            }
+        })?;
+        let ipd_m = self.camera_meta[cidx].ipd_m;
+        let center_pose = self.resolve_camera_pose_by_index(cidx, camera_name)?;
+        let rot = center_pose.rotation();
+        let t = center_pose.translation();
+        let half_right = rot
+            .rotate(Vec3::new(0.5 * ipd_m, 0.0, 0.0))
+            .map_err(|_| RoboticsImportError::InvalidParameter {
+                field: "camera.ipd",
+                detail: format!("failed to offset stereo baseline for camera {camera_name:?}"),
+            })?;
+        let left_pose = Se3::from_parts(
+            rot,
+            Vec3::new(t.x - half_right.x, t.y - half_right.y, t.z - half_right.z),
+        )
+        .map_err(|_| RoboticsImportError::InvalidParameter {
+            field: "camera.pose",
+            detail: format!("non-finite left stereo pose for camera {camera_name:?}"),
+        })?;
+        let right_pose = Se3::from_parts(
+            rot,
+            Vec3::new(t.x + half_right.x, t.y + half_right.y, t.z + half_right.z),
+        )
+        .map_err(|_| RoboticsImportError::InvalidParameter {
+            field: "camera.pose",
+            detail: format!("non-finite right stereo pose for camera {camera_name:?}"),
+        })?;
+        let left = self.render_camera_at_pose(
+            cidx,
+            camera_name,
+            left_pose,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+        )?;
+        let right = self.render_camera_at_pose(
+            cidx,
+            camera_name,
+            right_pose,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+        )?;
+        Ok(StereoCameraPair { left, right, ipd_m })
+    }
+
+    /// Render a deterministic row-major `width × height` optical-axis depth image `[m]`
+    /// from named MJCF `<camera>` (OpenGL `-Z` optical axis, `-1.0` on miss, non-mutating),
+    /// honoring camera tracking mode, perspective spherical-grid raycasting, and
+    /// orthographic parallel raycasting.
+    pub fn render_depth_camera(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<f64>, RoboticsImportError> {
+        let frame = self.render_camera_channels(
+            camera_name,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            CameraOutputMask::DEPTH,
+        )?;
+        Ok(frame.depth_m)
     }
 
     /// Advance the loaded world by one default MJCF `<option timestep=.../>` step.
@@ -2174,14 +2788,46 @@ impl LoadedRoboticsScene {
         dt_s: f64,
         ctrl: &[f64],
     ) -> Result<WorldStepReport, RoboticsImportError> {
+        self.step_ctrl_with_external_qfrc(dt_s, ctrl, &[])
+    }
+
+    /// Advance all compiled actuators and [`Self::world`] by `dt_s` under `ctrl`,
+    /// superposing optional additional generalized external forces `extra_qfrc`
+    /// (empty slice for none, or length `nv` — e.g. two-way deformable contact reactions).
+    pub fn step_ctrl_with_external_qfrc(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+        extra_qfrc: &[f64],
+    ) -> Result<WorldStepReport, RoboticsImportError> {
         if !(dt_s.is_finite() && dt_s > 0.0) {
             return Err(RoboticsImportError::InvalidParameter {
                 field: "dt_s",
                 detail: format!("step_ctrl timestep must be finite and > 0, got {dt_s}"),
             });
         }
+        let nv = self.world.model().dof_count();
+        if !extra_qfrc.is_empty() && extra_qfrc.len() != nv {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "extra_qfrc",
+                detail: format!("expected empty or length {nv}, got {}", extra_qfrc.len()),
+            });
+        }
+        for (i, &f) in extra_qfrc.iter().enumerate() {
+            if !f.is_finite() {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "extra_qfrc",
+                    detail: format!("non-finite extra_qfrc[{i}] = {f}"),
+                });
+            }
+        }
         let eval = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
-        let cmd = eval.command;
+        let mut cmd = eval.command;
+        if !extra_qfrc.is_empty() {
+            for (dst, &src) in cmd.qfrc_applied.iter_mut().zip(extra_qfrc.iter()) {
+                *dst += src;
+            }
+        }
         let next_states = eval.next_states;
         let link_adhesions = eval.link_adhesions;
         let mut saved_geom_adhesions: Vec<(usize, f64)> = Vec::new();
@@ -5434,6 +6080,172 @@ pub const fn mbd_to_scenario_sensor_kind(kind: MbdSensorKind) -> ScenSensorKind 
         },
         MbdSensorKind::Rangefinder { site } => ScenSensorKind::Rangefinder { site },
     }
+}
+
+fn subtree_coms_from_fk(
+    model: &ArticulatedModel,
+    world_from_link: &[Se3],
+) -> Result<(Vec<[f64; 3]>, [f64; 3]), RoboticsImportError> {
+    let n = model.link_count();
+    let mut m_sub = vec![0.0_f64; n];
+    let mut mc_sub = vec![[0.0_f64; 3]; n];
+    for i in (0..n).rev() {
+        let ine = model.links()[i].inertia();
+        let m = ine.mass();
+        let p = world_from_link[i]
+            .transform_point(ine.center_of_mass())
+            .map_err(|_| RoboticsImportError::InvalidParameter {
+                field: "camera.subtree_com",
+                detail: format!("non-finite CoM transform for link {i}"),
+            })?;
+        m_sub[i] += m;
+        mc_sub[i][0] += m * p.x;
+        mc_sub[i][1] += m * p.y;
+        mc_sub[i][2] += m * p.z;
+        if let Some(parent) = model.links()[i].parent() {
+            m_sub[parent] += m_sub[i];
+            for k in 0..3 {
+                mc_sub[parent][k] += mc_sub[i][k];
+            }
+        }
+    }
+    let mut coms = vec![[0.0_f64; 3]; n];
+    let mut total_m = 0.0_f64;
+    let mut total_mc = [0.0_f64; 3];
+    for i in 0..n {
+        if m_sub[i] > 0.0 {
+            for k in 0..3 {
+                coms[i][k] = mc_sub[i][k] / m_sub[i];
+            }
+        }
+        if model.links()[i].parent().is_none() {
+            total_m += m_sub[i];
+            for k in 0..3 {
+                total_mc[k] += mc_sub[i][k];
+            }
+        }
+    }
+    let world_com = if total_m > 0.0 {
+        [
+            total_mc[0] / total_m,
+            total_mc[1] / total_m,
+            total_mc[2] / total_m,
+        ]
+    } else {
+        [0.0; 3]
+    };
+    Ok((coms, world_com))
+}
+
+fn norm3(v: [f64; 3]) -> f64 {
+    let m = v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if m == 0.0 || !m.is_finite() {
+        return m;
+    }
+    let sx = v[0] / m;
+    let sy = v[1] / m;
+    let sz = v[2] / m;
+    m * (sx * sx + sy * sy + sz * sz).sqrt()
+}
+
+fn unit3(v: [f64; 3]) -> Option<[f64; 3]> {
+    let n = norm3(v);
+    if !(n.is_finite() && n > 1.0e-12) {
+        return None;
+    }
+    Some([v[0] / n, v[1] / n, v[2] / n])
+}
+
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Construct an exact `So3` from orthonormal right-handed world columns `(xaxis, yaxis, zaxis)`
+/// via Shepperd's branch-selected rotation-matrix-to-quaternion conversion.
+fn so3_from_basis(
+    xaxis: [f64; 3],
+    yaxis: [f64; 3],
+    zaxis: [f64; 3],
+) -> Result<So3, RoboticsImportError> {
+    let r00 = xaxis[0];
+    let r10 = xaxis[1];
+    let r20 = xaxis[2];
+    let r01 = yaxis[0];
+    let r11 = yaxis[1];
+    let r21 = yaxis[2];
+    let r02 = zaxis[0];
+    let r12 = zaxis[1];
+    let r22 = zaxis[2];
+    let tr = r00 + r11 + r22;
+    let (mut w, mut x, mut y, mut z) = if tr > 0.0 {
+        let s = 2.0 * (tr + 1.0).sqrt();
+        (0.25 * s, (r21 - r12) / s, (r02 - r20) / s, (r10 - r01) / s)
+    } else if r00 >= r11 && r00 >= r22 {
+        let s = 2.0 * (1.0 + r00 - r11 - r22).max(0.0).sqrt();
+        ((r21 - r12) / s, 0.25 * s, (r01 + r10) / s, (r02 + r20) / s)
+    } else if r11 >= r22 {
+        let s = 2.0 * (1.0 + r11 - r00 - r22).max(0.0).sqrt();
+        ((r02 - r20) / s, (r01 + r10) / s, 0.25 * s, (r12 + r21) / s)
+    } else {
+        let s = 2.0 * (1.0 + r22 - r00 - r11).max(0.0).sqrt();
+        ((r10 - r01) / s, (r02 + r20) / s, (r12 + r21) / s, 0.25 * s)
+    };
+    let peak = w.abs().max(x.abs()).max(y.abs()).max(z.abs());
+    if !(peak.is_finite() && peak > 0.0) {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "camera.rotation",
+            detail: "degenerate look-at basis".to_string(),
+        });
+    }
+    w /= peak;
+    x /= peak;
+    y /= peak;
+    z /= peak;
+    let inv_n = 1.0 / (w * w + x * x + y * y + z * z).sqrt();
+    let sign = if w < 0.0 { -1.0 } else { 1.0 };
+    So3::try_from_quat(Quat {
+        w: sign * w * inv_n,
+        x: sign * x * inv_n,
+        y: sign * y * inv_n,
+        z: sign * z * inv_n,
+    })
+    .map_err(|_| RoboticsImportError::InvalidParameter {
+        field: "camera.rotation",
+        detail: "non-unit look-at quaternion".to_string(),
+    })
+}
+
+/// MuJoCo `mj_camlight` look-at frame: camera `-Z` points from `cam_pos` toward `target_pos`,
+/// `+X` is orthogonal to world `+Z` (falling back to world `+Y` when viewing straight along `±Z`),
+/// and `+Y = +Z_cam × +X_cam`.
+fn look_at_camera_rotation(
+    cam_pos: [f64; 3],
+    target_pos: [f64; 3],
+    fallback: So3,
+) -> Result<So3, RoboticsImportError> {
+    let Some(zaxis) = unit3([
+        cam_pos[0] - target_pos[0],
+        cam_pos[1] - target_pos[1],
+        cam_pos[2] - target_pos[2],
+    ]) else {
+        return Ok(fallback);
+    };
+    let up = if zaxis[2].abs() < 0.9999 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let Some(xaxis) = unit3(cross3(up, zaxis)) else {
+        return Ok(fallback);
+    };
+    let Some(yaxis) = unit3(cross3(zaxis, xaxis)) else {
+        return Ok(fallback);
+    };
+    so3_from_basis(xaxis, yaxis, zaxis)
 }
 
 fn spatial_inertia_to_mjcf(inertia: SpatialInertia, anchor_shift: [f64; 3]) -> MjcfInertial {
@@ -9305,5 +10117,151 @@ endsolid unit_cube
             "constraint=disable must bypass floor contact, weld, and joint limit: z={}",
             sc_dis.world.qpos()[0]
         );
+    }
+
+    #[test]
+    fn vla_camera_tracking_orthographic_stereo_and_multichannel_match_exact_geometry() {
+        let xml = r#"
+<mujoco model="vla_vision_rig">
+  <compiler angle="degree"/>
+  <option timestep="0.002" gravity="0 0 0"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1" pos="0 0 0" rgba="0.2 0.2 0.8 1"/>
+    <!-- Fixed pinhole stereo camera at z=2.0 looking straight down (-Z) onto red target box -->
+    <camera name="stereo_top" pos="0 0 2.0" fovy="60" ipd="0.20" resolution="80 60"/>
+    <!-- Orthographic top-down camera with 1.0 m vertical extent at z=2.0 -->
+    <camera name="ortho_top" pos="0 0 2.0" orthographic="true" fovy="1.0"/>
+    <!-- TargetBody world camera tracking moving red_box -->
+    <camera name="look_at_box" mode="targetbody" target="mover" pos="0 -2.0 0.5" fovy="50"/>
+    <!-- Moving articulated body carrying a Track-mode follow camera -->
+    <body name="mover" pos="0 0 0.5">
+      <joint name="jx" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+      <geom name="red_box" type="box" size="0.15 0.15 0.15" rgba="0.95 0.1 0.1 1"/>
+      <camera name="follow_mover" mode="track" pos="0 -1.5 0.0" xyaxes="1 0 0 0 0 1" fovy="50"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load vision rig");
+
+        let info_stereo = scene.camera_info_by_name("stereo_top").expect("stereo info");
+        assert!(!info_stereo.orthographic);
+        assert!((info_stereo.ipd_m - 0.20).abs() < 1e-12);
+        assert_eq!(info_stereo.resolution, Some([80, 60]));
+        let info_ortho = scene.camera_info_by_name("ortho_top").expect("ortho info");
+        assert!(info_ortho.orthographic);
+        assert!((info_ortho.fovy_rad - 1.0).abs() < 1e-12);
+
+        // 1. Multi-channel pinhole render: center pixel hits top face of red_box at z = 0.65 m,
+        //    so optical-axis depth = 2.0 - 0.65 = 1.35 m, normal = [0, 0, +1], red RGB > blue RGB,
+        //    and segmentation matches exact geom_id and body_id = 1 (link 0 + 1).
+        let w = 64u32;
+        let h = 48u32;
+        let frame = scene
+            .render_camera_channels("stereo_top", w, h, 10.0, false, CameraOutputMask::ALL)
+            .expect("render multichannel");
+        let mid = ((h / 2) * w + (w / 2)) as usize;
+        let corner = 0usize;
+        let red_gid = scene.geom_id_by_name["red_box"] as i32;
+        let floor_gid = scene.geom_id_by_name["floor"] as i32;
+        assert!((frame.depth_m[mid] - 1.35).abs() < 1.0e-5, "center depth={}", frame.depth_m[mid]);
+        assert!((frame.depth_m[corner] - 2.0).abs() < 1.0e-5, "floor depth={}", frame.depth_m[corner]);
+        assert!(frame.distance_m[corner] > frame.depth_m[corner] + 0.1, "corner Euclidean distance > Z depth");
+        assert!((frame.normals_flat[mid * 3 + 2] - 1.0).abs() < 1.0e-6);
+        assert_eq!(frame.geom_ids[mid], red_gid);
+        assert_eq!(frame.body_ids[mid], 1);
+        assert_eq!(frame.geom_ids[corner], floor_gid);
+        assert_eq!(frame.body_ids[corner], 0);
+        // Red box center pixel is strongly red; blue floor corner pixel is strongly blue!
+        assert!(frame.rgb_u8[mid * 3] > 180 && frame.rgb_u8[mid * 3 + 2] < 40);
+        assert!(frame.rgb_u8[corner * 3 + 2] > 100 && frame.rgb_u8[corner * 3] < 60);
+
+        // 2. Orthographic camera: parallel rays hit flat floor at EXACT depth == distance == 2.0 m
+        //    at every floor pixel (including far corners!), and red_box spans exact 0.30 m / 1.0 m = 30% of height!
+        let oframe = scene
+            .render_camera_channels("ortho_top", w, h, 10.0, false, CameraOutputMask::ALL)
+            .expect("render ortho");
+        assert!((oframe.depth_m[mid] - 1.35).abs() < 1.0e-6);
+        assert!((oframe.distance_m[mid] - 1.35).abs() < 1.0e-6);
+        assert!((oframe.depth_m[corner] - 2.0).abs() < 1.0e-6);
+        assert!(
+            (oframe.distance_m[corner] - 2.0).abs() < 1.0e-6,
+            "orthographic corner ray must be parallel to -Z: dist={}",
+            oframe.distance_m[corner]
+        );
+        let box_rows = (0..h)
+            .filter(|&r| oframe.geom_ids[(r * w + w / 2) as usize] == red_gid)
+            .count();
+        let expected_rows = (0.30 * (h as f64)).round() as usize;
+        assert!(
+            box_rows.abs_diff(expected_rows) <= 1,
+            "orthographic vertical span rows={box_rows}, expected ~{expected_rows}"
+        );
+
+        // 3. Stereo pinhole pair: exact analytic horizontal disparity Δx = fx * ipd / Z!
+        let stereo = scene
+            .render_stereo_camera(
+                "stereo_top",
+                96,
+                64,
+                10.0,
+                false,
+                CameraOutputMask::DEPTH | CameraOutputMask::SEGMENTATION,
+            )
+            .expect("render stereo");
+        assert!((stereo.ipd_m - 0.20).abs() < 1e-12);
+        let centroid_x = |f: &CameraFrame| -> f64 {
+            let mut sum = 0.0;
+            let mut cnt = 0usize;
+            for r in 0..f.height {
+                for c in 0..f.width {
+                    if f.geom_ids[(r * f.width + c) as usize] == red_gid {
+                        sum += (c as f64) + 0.5;
+                        cnt += 1;
+                    }
+                }
+            }
+            assert!(cnt > 20, "box must be visible in stereo eye");
+            sum / (cnt as f64)
+        };
+        let cx_l = centroid_x(&stereo.left);
+        let cx_r = centroid_x(&stereo.right);
+        let fx = 0.5 * 64.0 / (0.5 * 60.0_f64.to_radians()).tan();
+        let expected_disp = fx * 0.20 / 1.35;
+        let measured_disp = cx_l - cx_r;
+        assert!(
+            (measured_disp - expected_disp).abs() < 0.75,
+            "stereo disparity mismatch: measured={measured_disp:.3} px vs analytic={expected_disp:.3} px"
+        );
+
+        // 4. Move the body to x = +0.8 m and verify BOTH `Track` and `TargetBody` cameras follow it!
+        scene.world.reset_state(0.0, &[0.8], &[0.0]).unwrap();
+        let p_follow = scene.camera_pose_by_name("follow_mover").expect("follow pose");
+        assert!((p_follow.translation().x - 0.8).abs() < 1e-12);
+        assert!((p_follow.translation().y - (-1.5)).abs() < 1e-12);
+        let f_follow = scene
+            .render_camera_channels("follow_mover", 32, 24, 10.0, false, CameraOutputMask::SEGMENTATION)
+            .expect("render follow");
+        assert_eq!(f_follow.geom_ids[(12 * 32 + 16) as usize], red_gid);
+
+        let p_target = scene.camera_pose_by_name("look_at_box").expect("target pose");
+        // Camera stays at (0, -2.0, 0.5) while rotating -Z straight toward (0.8, 0.0, 0.5)!
+        assert!((p_target.translation().x - 0.0).abs() < 1e-12);
+        let optical = p_target.rotation().rotate(Vec3::new(0.0, 0.0, -1.0)).unwrap();
+        let to_box = unit3([0.8, 2.0, 0.0]).unwrap();
+        assert!(
+            (optical.x - to_box[0]).abs() < 1e-12 && (optical.y - to_box[1]).abs() < 1e-12,
+            "targetbody optical axis {optical:?} must point straight at mover {to_box:?}"
+        );
+        let f_target = scene
+            .render_camera_channels("look_at_box", 32, 24, 10.0, false, CameraOutputMask::SEGMENTATION)
+            .expect("render targetbody");
+        assert_eq!(f_target.geom_ids[(12 * 32 + 16) as usize], red_gid);
     }
 }

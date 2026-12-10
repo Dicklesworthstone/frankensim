@@ -177,7 +177,10 @@ pub use fs_query::ray_batch::{
     MultiRayOptions, MultiRayOutput, MultiRayWorkspace, RayBatchError, RayDataFieldMask,
     RayOpticalPolicy, SdfRayConfig,
 };
-use fs_query::ray_batch::{RayGeom, RayGeomShape, multi_ray as query_multi_ray};
+use fs_query::ray_batch::{
+    RayGeom, RayGeomShape, multi_ray as query_multi_ray,
+    multi_ray_per_origin as query_multi_ray_per_origin,
+};
 pub use fs_query::sdf::ParametricSdf;
 use fs_query::sdf::SdfGeometry;
 use fs_query::sdf::octree_sdf::{OctreeSdf, TriangleBvh};
@@ -210,7 +213,7 @@ pub enum WorldShape {
 }
 
 impl WorldShape {
-    fn as_geom_collider(&self) -> GeomCollider<'_> {
+    pub(crate) fn as_geom_collider(&self) -> GeomCollider<'_> {
         match self {
             Self::Primitive(s) => GeomCollider::Primitive(*s),
             Self::Hull(h) => GeomCollider::Hull(h.as_ref()),
@@ -350,7 +353,7 @@ impl WorldShape {
         }
     }
 
-    fn is_unbounded(&self) -> bool {
+    pub(crate) fn is_unbounded(&self) -> bool {
         matches!(
             self,
             Self::Primitive(ColliderShape::Plane)
@@ -359,7 +362,7 @@ impl WorldShape {
         )
     }
 
-    fn bounding_radius(&self) -> f64 {
+    pub(crate) fn bounding_radius(&self) -> f64 {
         match self {
             Self::Primitive(s) | Self::PrimitiveSdf(s) => s.bounding_radius().unwrap_or(0.0),
             Self::Hull(h) => {
@@ -3172,10 +3175,69 @@ impl RoboticsWorld {
         self.geoms.len()
     }
 
+    /// Read-only access to registered collision geom `geom_id`.
+    #[must_use]
+    pub fn geom(&self, geom_id: usize) -> Option<&WorldGeom> {
+        self.geoms.get(geom_id)
+    }
+
+    /// Previous-step pose of kinematic mocap body `mocap_id` (for finite-difference velocity).
+    #[must_use]
+    pub(crate) fn mocap_prev_pose(&self, mocap_id: usize) -> Option<Se3> {
+        self.mocap_prev_poses.get(mocap_id).copied()
+    }
+
+    /// Compute the current world pose `T_world_from_link` and world-frame linear/angular
+    /// velocity `(v_origin_world, omega_world)` of articulated `link` (non-mutating).
+    pub fn body_pose_and_twist(
+        &mut self,
+        link: usize,
+    ) -> Result<(Se3, Vec3, Vec3), RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "body_pose_and_twist link index out of range",
+            ));
+        }
+        let fk = forward_kinematics_into(
+            &self.model,
+            BaseState::stationary(Se3::identity()),
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        let pose = fk.world_from_link[link];
+        let twist = fk.body_twist[link];
+        let lin_w = pose
+            .rotation()
+            .rotate(twist.linear)
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite link linear velocity"))?;
+        let ang_w = pose
+            .rotation()
+            .rotate(twist.angular)
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite link angular velocity"))?;
+        Ok((pose, lin_w, ang_w))
+    }
+
     /// Owning articulated link index of `geom_id`, or `None` for static world / mocap geoms.
     #[must_use]
     pub fn geom_link(&self, geom_id: usize) -> Option<usize> {
         self.geoms.get(geom_id).and_then(|g| g.link)
+    }
+
+    /// Canonical MuJoCo body ID owning `geom_id`:
+    /// - `0` for static worldbody geoms,
+    /// - `1..=nlinks` for articulated links (`link_index + 1`),
+    /// - `1 + nlinks + mocap_id` for kinematic mocap bodies.
+    #[must_use]
+    pub fn geom_body_id(&self, geom_id: usize) -> Option<u32> {
+        let g = self.geoms.get(geom_id)?;
+        let nlink = self.model.link_count();
+        Some(match (g.link, g.mocap_body) {
+            (Some(li), _) => (li + 1) as u32,
+            (None, Some(mid)) => (1 + nlink + mid) as u32,
+            (None, None) => 0u32,
+        })
     }
 
     /// Number of active per-geom-pair GJK/EPA [`CcdWarmStart`] entries cached for narrowphase
@@ -6596,23 +6658,7 @@ impl RoboticsWorld {
         Ok(out)
     }
 
-    /// Cast a batch of rays from shared world `origin_world` along `directions_world`
-    /// against all registered world geoms using spherical-grid acceleration
-    /// (MuJoCo `mj_multiRay`, non-mutating of simulation dynamics).
-    ///
-    /// Supports every [`WorldShape`] variant (`Primitive`, `Hull` via a lazily cached
-    /// triangle BVH, `HeightField`, `PrimitiveSdf`, `ParametricSdf`, `OctreeSdf`, and
-    /// `TriangleMesh`). Body IDs follow MuJoCo convention: `0` for static world fixtures
-    /// and `(link_index + 1) as u32` for articulated links (use `options.exclude_body` to
-    /// skip self-intersections on the mounting link).
-    pub fn multi_raycast(
-        &mut self,
-        origin_world: [f64; 3],
-        directions_world: &[[f64; 3]],
-        options: &MultiRayOptions,
-        workspace: &mut MultiRayWorkspace,
-        out: &mut MultiRayOutput,
-    ) -> Result<(), RoboticsWorldError> {
+    fn prepare_ray_geoms(&mut self) -> Result<Vec<Se3>, RoboticsWorldError> {
         let base = BaseState::stationary(Se3::identity());
         let fk = forward_kinematics_into(
             &self.model,
@@ -6639,10 +6685,14 @@ impl RoboticsWorld {
                 self.hull_ray_bvhs.insert(gid, Arc::new(bvh));
             }
         }
+        Ok(link_poses)
+    }
 
+    fn build_ray_geoms(&self, link_poses: &[Se3]) -> Result<Vec<RayGeom<'_>>, RoboticsWorldError> {
+        let nlink = self.model.link_count();
         let mut ray_geoms: Vec<RayGeom<'_>> = Vec::with_capacity(self.geoms.len());
         for (gid, g) in self.geoms.iter().enumerate() {
-            let world_pose = self.geom_world_pose_with_links(gid, &link_poses)?;
+            let world_pose = self.geom_world_pose_with_links(gid, link_poses)?;
             let cpose = se3_to_collider_pose(world_pose)?;
             let rshape = match &g.shape {
                 WorldShape::Primitive(s) => RayGeomShape::Primitive(*s),
@@ -6658,7 +6708,6 @@ impl RoboticsWorld {
                 WorldShape::OctreeSdf(oct) => RayGeomShape::Sdf(SdfGeometry::Octree(oct.as_ref())),
                 WorldShape::TriangleMesh(bvh) => RayGeomShape::Mesh(bvh.as_ref()),
             };
-            let nlink = self.model.link_count();
             let (body_id, is_static) = match (g.link, g.mocap_body) {
                 (Some(li), _) => ((li + 1) as u32, false),
                 (None, Some(mid)) => ((1 + nlink + mid) as u32, false),
@@ -6666,10 +6715,57 @@ impl RoboticsWorld {
             };
             ray_geoms.push(RayGeom::from_shape(rshape, cpose).with_body(body_id, is_static));
         }
+        Ok(ray_geoms)
+    }
+
+    /// Cast a batch of rays from shared world `origin_world` along `directions_world`
+    /// against all registered world geoms using spherical-grid acceleration
+    /// (MuJoCo `mj_multiRay`, non-mutating of simulation dynamics).
+    ///
+    /// Supports every [`WorldShape`] variant (`Primitive`, `Hull` via a lazily cached
+    /// triangle BVH, `HeightField`, `PrimitiveSdf`, `ParametricSdf`, `OctreeSdf`, and
+    /// `TriangleMesh`). Body IDs follow MuJoCo convention: `0` for static world fixtures,
+    /// `(link_index + 1) as u32` for articulated links, and `(1 + nlinks + mocap_id) as u32`
+    /// for kinematic mocap bodies (use `options.exclude_body` to skip self-intersections).
+    pub fn multi_raycast(
+        &mut self,
+        origin_world: [f64; 3],
+        directions_world: &[[f64; 3]],
+        options: &MultiRayOptions,
+        workspace: &mut MultiRayWorkspace,
+        out: &mut MultiRayOutput,
+    ) -> Result<(), RoboticsWorldError> {
+        let link_poses = self.prepare_ray_geoms()?;
+        let ray_geoms = self.build_ray_geoms(&link_poses)?;
 
         query_multi_ray(
             &ray_geoms,
             origin_world,
+            directions_world,
+            options,
+            workspace,
+            out,
+        )
+        .map_err(RoboticsWorldError::RayBatch)
+    }
+
+    /// Cast a batch of general rays with distinct per-ray origins (e.g. orthographic cameras
+    /// or multi-sensor rigs) using a single forward-kinematics + BVH preparation pass and
+    /// per-ray conservative bounding-sphere culling.
+    pub fn multi_raycast_per_origin(
+        &mut self,
+        origins_world: &[[f64; 3]],
+        directions_world: &[[f64; 3]],
+        options: &MultiRayOptions,
+        workspace: &mut MultiRayWorkspace,
+        out: &mut MultiRayOutput,
+    ) -> Result<(), RoboticsWorldError> {
+        let link_poses = self.prepare_ray_geoms()?;
+        let ray_geoms = self.build_ray_geoms(&link_poses)?;
+
+        query_multi_ray_per_origin(
+            &ray_geoms,
+            origins_world,
             directions_world,
             options,
             workspace,
@@ -10998,7 +11094,7 @@ fn solve_spd_dense_masked(
     Ok(())
 }
 
-fn se3_to_collider_pose(se3: Se3) -> Result<ColliderPose, RoboticsWorldError> {
+pub(crate) fn se3_to_collider_pose(se3: Se3) -> Result<ColliderPose, RoboticsWorldError> {
     let t = se3.translation();
     let q: Quat = *se3.rotation().as_quat();
     ColliderPose::from_quaternion([t.x, t.y, t.z], [q.w, q.x, q.y, q.z])

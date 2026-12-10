@@ -17,7 +17,8 @@ use fs_mbd::articulated::{BaseState, forward_kinematics};
 use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_import::{
-    LoadedRoboticsScene, RoboticsImportOptions, RoboticsSceneCheckpoint, ZipReadLimits,
+    CameraOutputMask, LoadedRoboticsScene, RoboticsImportOptions, RoboticsSceneCheckpoint,
+    ZipReadLimits,
 };
 use fs_runtime::robotics_world::{
     DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
@@ -480,7 +481,7 @@ impl WasmRoboticsScene {
     }
 
     /// Render a row-major `width × height` optical-axis depth image `[m]` (`-1.0` on miss)
-    /// from named MJCF `<camera>` using spherical-grid multi-ray casting.
+    /// from named MJCF `<camera>` (supporting tracking modes, pinhole, and orthographic cameras).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = renderDepthCamera))]
     pub fn render_depth_camera(
         &mut self,
@@ -493,6 +494,114 @@ impl WasmRoboticsScene {
         self.scene
             .render_depth_camera(camera_name, width, height, cutoff_m, exclude_camera_body)
             .map_err(|e| robotics_err("depth-camera-failed", "perception", e.to_string()))
+    }
+
+    /// Render a deterministic Lambertian-shaded row-major RGB image (`3 * width * height` `u8`
+    /// bytes `[r, g, b, ...]`) from named MJCF `<camera>`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = renderCameraRgb))]
+    pub fn render_camera_rgb(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<u8>, String> {
+        let frame = self
+            .scene
+            .render_camera_channels(
+                camera_name,
+                width,
+                height,
+                cutoff_m,
+                exclude_camera_body,
+                CameraOutputMask::RGB,
+            )
+            .map_err(|e| robotics_err("rgb-camera-failed", "perception", e.to_string()))?;
+        Ok(frame.rgb_u8)
+    }
+
+    /// Render world outward unit surface normals (`3 * width * height` `f64` values
+    /// `[nx, ny, nz, ...]`, `[0, 0, 0]` on miss) from named MJCF `<camera>`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = renderCameraNormals))]
+    pub fn render_camera_normals(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<f64>, String> {
+        let frame = self
+            .scene
+            .render_camera_channels(
+                camera_name,
+                width,
+                height,
+                cutoff_m,
+                exclude_camera_body,
+                CameraOutputMask::NORMAL,
+            )
+            .map_err(|e| robotics_err("normal-camera-failed", "perception", e.to_string()))?;
+        Ok(frame.normals_flat)
+    }
+
+    /// Render per-pixel segmentation IDs interleaved as `[geom_id_0, body_id_0, ...]`
+    /// (`2 * width * height` `i32` values; `-1` on miss, `body_id == 0` for world).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = renderCameraSegmentation))]
+    pub fn render_camera_segmentation(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<i32>, String> {
+        let frame = self
+            .scene
+            .render_camera_channels(
+                camera_name,
+                width,
+                height,
+                cutoff_m,
+                exclude_camera_body,
+                CameraOutputMask::SEGMENTATION,
+            )
+            .map_err(|e| robotics_err("seg-camera-failed", "perception", e.to_string()))?;
+        let mut interleaved = Vec::with_capacity(frame.geom_ids.len() * 2);
+        for (&gid, &bid) in frame.geom_ids.iter().zip(frame.body_ids.iter()) {
+            interleaved.push(gid);
+            interleaved.push(bid);
+        }
+        Ok(interleaved)
+    }
+
+    /// Render a rectified stereo depth pair (`±0.5 * ipd_m` along camera `+X`) packed as
+    /// `[left_depth..., right_depth...]` (`2 * width * height` `f64` values `[m]`, `-1.0` on miss).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = renderStereoDepth))]
+    pub fn render_stereo_depth(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<f64>, String> {
+        let pair = self
+            .scene
+            .render_stereo_camera(
+                camera_name,
+                width,
+                height,
+                cutoff_m,
+                exclude_camera_body,
+                CameraOutputMask::DEPTH,
+            )
+            .map_err(|e| robotics_err("stereo-camera-failed", "perception", e.to_string()))?;
+        let mut out = Vec::with_capacity(pair.left.depth_m.len() + pair.right.depth_m.len());
+        out.extend_from_slice(&pair.left.depth_m);
+        out.extend_from_slice(&pair.right.depth_m);
+        Ok(out)
     }
 
     /// Signed geometric surface distance `[m]` between two named geoms (`distmax` cutoff).
@@ -1485,5 +1594,53 @@ mod tests {
         // Unknown body/site fails closed with JSON refusal.
         assert!(rt.site_pose("nonexistent").is_err());
         assert!(rt.solve_mass_matrix(&[1.0]).is_err());
+    }
+
+    #[test]
+    fn wasm_robotics_scene_multichannel_and_stereo_cameras() {
+        let mjcf = r#"
+<mujoco model="wasm_vla_cam">
+  <compiler angle="degree"/>
+  <option timestep="0.002" gravity="0 0 0"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="4 4 0.1" pos="0 0 0" rgba="0.15 0.2 0.85 1"/>
+    <camera name="top" pos="0 0 2.0" fovy="60" ipd="0.16"/>
+    <body name="cube" pos="0 0 0.4">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="red_cube" type="box" size="0.15 0.15 0.15" rgba="0.9 0.1 0.1 1"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut rt = WasmRoboticsScene::from_mjcf(mjcf).expect("load wasm cam");
+        let w = 24u32;
+        let h = 16u32;
+        let npix = (w * h) as usize;
+        let rgb = rt.render_camera_rgb("top", w, h, 10.0, false).expect("rgb");
+        let normals = rt
+            .render_camera_normals("top", w, h, 10.0, false)
+            .expect("normals");
+        let seg = rt
+            .render_camera_segmentation("top", w, h, 10.0, false)
+            .expect("seg");
+        let stereo = rt
+            .render_stereo_depth("top", w, h, 10.0, false)
+            .expect("stereo");
+        assert_eq!(rgb.len(), npix * 3);
+        assert_eq!(normals.len(), npix * 3);
+        assert_eq!(seg.len(), npix * 2);
+        assert_eq!(stereo.len(), npix * 2);
+
+        let mid = ((h / 2) * w + (w / 2)) as usize;
+        // Center pixel hits red_cube top (z = 0.55 => depth = 1.45 m), normal +Z, red channel dominates.
+        assert!(rgb[mid * 3] > 170 && rgb[mid * 3 + 2] < 40);
+        assert!((normals[mid * 3 + 2] - 1.0).abs() < 1e-6);
+        assert_eq!(seg[mid * 2 + 1], 1); // body_id = 1 (cube)
+        assert_eq!(seg[1], 0); // corner hits floor (body_id = 0)
+        // Both stereo eyes see floor at depth 2.0 m at top-left corner and cube closer than 2.0 m.
+        assert!((stereo[0] - 2.0).abs() < 1e-5);
+        assert!((stereo[npix] - 2.0).abs() < 1e-5);
+        assert!(stereo[..npix].iter().any(|&d| (d - 1.45).abs() < 1e-3));
+        assert!(stereo[npix..].iter().any(|&d| (d - 1.45).abs() < 1e-3));
     }
 }

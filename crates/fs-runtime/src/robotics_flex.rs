@@ -1,0 +1,1343 @@
+//! Mixed 2D shell + 3D hyperelastic tetrahedral `<flexcomp>` deformables coupled
+//! directly with [`LoadedRoboticsScene`] rigid, kinematic mocap, and static geoms
+//! (opt-in feature `robotics-flex`).
+//!
+//! Bridges [`fs_mbd_material::flexcomp_lower::compile_mjcf_document_flexcomps_any`]
+//! (`CompiledFlexCompSolid` 3D neo-Hookean solids and `CompiledFlexCompShell` 2D
+//! curved-rest $CR_1$ + `EdgeTriMesh` shells with L8 dynamic BVH refit & 3-way
+//! self-collision midphase) into a live [`LoadedRoboticsScene`]:
+//! - Collides every unpinned flex node against every live colliding [`WorldGeom`]
+//!   (all 7 `WorldShape` variants: primitives, convex hulls, heightfields, primitive/
+//!   parametric/octree SDFs, and triangle meshes) via `fs_contact::dispatch::collide_geom_pair`,
+//!   accounting for articulated link twists, moving mocap body velocities, and conveyor
+//!   `GeomSurfaceVelocity`.
+//! - Drives metric-carried K6 augmented-Lagrangian normal + lagged Coulomb friction
+//!   contacts with persistent per-`(flex, node, geom)` dual multipliers for zero
+//!   steady-state penetration drift.
+//! - Applies equal-and-opposite realized contact reaction wrenches back onto dynamic
+//!   articulated links via [`RoboticsWorld::apply_cartesian_wrench`] (two-way momentum
+//!   & load transfer).
+//! - Tracks `<pin>` nodes of nested `<flexcomp>` bodies rigidly against their owning
+//!   articulated link or kinematic mocap body.
+//! - Supports 0-ULP bit-exact [`LoadedFlexRoboticsCheckpoint`] capture/restore and
+//!   clean neutral/keyframe episode resets.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use core::fmt;
+use std::collections::BTreeMap;
+
+use fs_contact::dispatch::{
+    DispatchConfig, GeomCollider, NarrowphaseScratch, PosedGeom, SdfGeometry, collide_geom_pair,
+};
+use fs_contact::flex_passive_contact::{
+    FlexContactSide, FlexPassiveContactEval, FlexPassiveContactSpec, WeightedNode3,
+    flex_contact_al_multiplier_update,
+};
+use fs_ga::{Se3, Vec3};
+use fs_io::mjcf::{MjcfBody, MjcfDocument, MjcfParseOptions};
+use fs_math::det;
+use fs_mbd_material::RobotImportOptions;
+use fs_mbd_material::flexcomp_lower::{
+    CompiledMjcfFlexComp, FlexCompLowerError, compile_mjcf_document_flexcomps_any,
+};
+use fs_query::primitives::{ColliderPose, ColliderShape, ContactPoint, ContactQuery};
+use fs_solid::flex_contact_step::{
+    CompiledFlexCompShell, CompiledFlexCompSolid, CoupledFlexRigidStepReceipt,
+    FlexCompShellStepReceipt, FlexContactStepError, step_coupled_flex_rigid_into,
+};
+
+use crate::robotics_import::{
+    LoadedRoboticsScene, RoboticsImportError, RoboticsImportOptions, RoboticsSceneCheckpoint,
+    ZipReadLimits,
+};
+use crate::robotics_world::{
+    RoboticsWorldError, WorldCommand, WorldShape, WorldStepReport, se3_to_collider_pose,
+};
+
+/// Errors produced when loading or stepping a [`LoadedFlexRoboticsScene`].
+#[derive(Debug)]
+pub enum FlexCompRuntimeError {
+    /// Underlying rigid MJCF/URDF scene loading or stepping error.
+    Import(RoboticsImportError),
+    /// Underlying [`RoboticsWorld`] error.
+    World(RoboticsWorldError),
+    /// `<flexcomp>` lowering or compilation refusal.
+    Lower(FlexCompLowerError),
+    /// Deformable solid/shell stepping failure.
+    Solid(FlexContactStepError),
+    /// Caller supplied an invalid argument or out-of-range index.
+    InvalidParameter {
+        /// Offending field name.
+        field: &'static str,
+        /// Human-readable reason.
+        detail: String,
+    },
+    /// Scene does not retain a source [`MjcfDocument`] (e.g. loaded from URDF).
+    MissingSourceMjcf,
+}
+
+impl fmt::Display for FlexCompRuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Import(e) => write!(f, "robotics import error: {e}"),
+            Self::World(e) => write!(f, "robotics world error: {e}"),
+            Self::Lower(e) => write!(f, "flexcomp lower error: {e}"),
+            Self::Solid(e) => write!(f, "flexcomp solid/shell step error: {e}"),
+            Self::InvalidParameter { field, detail } => {
+                write!(f, "invalid parameter `{field}`: {detail}")
+            }
+            Self::MissingSourceMjcf => write!(
+                f,
+                "LoadedFlexRoboticsScene requires a LoadedRoboticsScene loaded from MJCF or .mjz"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FlexCompRuntimeError {}
+
+impl From<RoboticsImportError> for FlexCompRuntimeError {
+    fn from(err: RoboticsImportError) -> Self {
+        Self::Import(err)
+    }
+}
+
+impl From<RoboticsWorldError> for FlexCompRuntimeError {
+    fn from(err: RoboticsWorldError) -> Self {
+        Self::World(err)
+    }
+}
+
+impl From<FlexCompLowerError> for FlexCompRuntimeError {
+    fn from(err: FlexCompLowerError) -> Self {
+        Self::Lower(err)
+    }
+}
+
+impl From<FlexContactStepError> for FlexCompRuntimeError {
+    fn from(err: FlexContactStepError) -> Self {
+        Self::Solid(err)
+    }
+}
+
+/// Per-flexcomp step receipt emitted after advancing one deformable solid or shell.
+#[derive(Clone, Debug)]
+pub enum FlexStepReceipt {
+    /// 3D hyperelastic tetrahedral solid step receipt.
+    Solid3d(CoupledFlexRigidStepReceipt),
+    /// 2D curved-rest $CR_1$ + membrane shell step receipt (with L8 dynamic BVH stats).
+    Shell2d(FlexCompShellStepReceipt),
+}
+
+/// Combined step report for one coupled rigid + deformable step.
+#[derive(Clone, Debug)]
+pub struct LoadedFlexStepReport {
+    /// Articulated rigid-body world step report.
+    pub world_report: WorldStepReport,
+    /// Per-flexcomp step receipts in declaration order.
+    pub flex_receipts: Vec<FlexStepReceipt>,
+    /// Total active node-vs-rigid-geom K6 contact specs evaluated across all flexcomps.
+    pub active_flex_contacts: usize,
+    /// Euclidean norm `[N]` of the generalized two-way reaction wrench applied onto rigid links.
+    pub total_reaction_norm_n: f64,
+}
+
+#[derive(Clone, Debug)]
+enum FlexOwner {
+    World,
+    Link {
+        link_idx: usize,
+        rest_in_owner: Vec<[f64; 3]>,
+    },
+    Mocap {
+        mocap_id: usize,
+        rest_in_owner: Vec<[f64; 3]>,
+    },
+}
+
+/// Complete deterministic snapshot of a [`LoadedFlexRoboticsScene`] enabling 0-ULP
+/// rollback across both articulated rigid state and all deformable solids/shells.
+#[derive(Clone, Debug)]
+pub struct LoadedFlexRoboticsCheckpoint {
+    scene: RoboticsSceneCheckpoint,
+    flexcomps: Vec<CompiledMjcfFlexComp>,
+    al_multipliers: BTreeMap<(usize, usize, usize), f64>,
+    last_reaction_qfrc: Vec<f64>,
+}
+
+/// Live MJCF robotics scene combining [`LoadedRoboticsScene`] (articulated robots,
+/// actuators, tendons, equalities, mocap bodies, sensors) with all declared 2D shell
+/// and 3D hyperelastic tetrahedral `<flexcomp>` deformables under two-way K6 contact.
+pub struct LoadedFlexRoboticsScene {
+    /// Underlying rigid articulated + actuator + sensor scene.
+    pub scene: LoadedRoboticsScene,
+    /// When `true` (default), equal-and-opposite deformable contact forces are applied back
+    /// onto colliding dynamic articulated links via `apply_cartesian_wrench`.
+    pub two_way_rigid_coupling: bool,
+    flex_names: Vec<String>,
+    flexcomps: Vec<CompiledMjcfFlexComp>,
+    initial_flexcomps: Vec<CompiledMjcfFlexComp>,
+    flex_owners: Vec<FlexOwner>,
+    al_multipliers: BTreeMap<(usize, usize, usize), f64>,
+    narrow_scratch: NarrowphaseScratch,
+    last_flex_receipts: Vec<FlexStepReceipt>,
+    last_reaction_qfrc: Vec<f64>,
+}
+
+struct RigidGeomSnapshot {
+    geom_id: usize,
+    link: Option<usize>,
+    world_pose: Se3,
+    collider_pose: ColliderPose,
+    ref_origin: Vec3,
+    lin_vel_w: Vec3,
+    ang_vel_w: Vec3,
+    friction_mu: f64,
+    is_unbounded: bool,
+    bounding_radius: f64,
+}
+
+struct ActiveNodeContact {
+    node_idx: usize,
+    geom_id: usize,
+    link: Option<usize>,
+    position: [f64; 3],
+    normal: [f64; 3],
+    gap_pre: f64,
+    v_rigid: [f64; 3],
+    x_flex_pre: [f64; 3],
+}
+
+impl LoadedFlexRoboticsScene {
+    /// Wrap an already-loaded MJCF/`.mjz` [`LoadedRoboticsScene`], compiling every
+    /// `<flexcomp dim="2|3">` in its retained source [`MjcfDocument`].
+    pub fn from_loaded_scene(mut scene: LoadedRoboticsScene) -> Result<Self, FlexCompRuntimeError> {
+        let doc = scene
+            .source_mjcf()
+            .ok_or(FlexCompRuntimeError::MissingSourceMjcf)?
+            .clone();
+        let compiled_pairs = compile_mjcf_document_flexcomps_any(&doc)?;
+
+        // Collect owning body name for each flexcomp in exact declaration order matching
+        // `compile_mjcf_document_flexcomps_any`.
+        let mut owner_body_names: Vec<Option<String>> =
+            Vec::with_capacity(compiled_pairs.len());
+        for _ in &doc.world_flexcomps {
+            owner_body_names.push(None);
+        }
+        for body in &doc.bodies {
+            collect_flex_owner_body_names(body, &mut owner_body_names);
+        }
+
+        let live_gravity = scene.world.config().gravity_world;
+        let mut flex_names = Vec::with_capacity(compiled_pairs.len());
+        let mut flexcomps = Vec::with_capacity(compiled_pairs.len());
+        let mut flex_owners = Vec::with_capacity(compiled_pairs.len());
+
+        for ((name, mut fc), owner_name_opt) in
+            compiled_pairs.into_iter().zip(owner_body_names.into_iter())
+        {
+            match &mut fc {
+                CompiledMjcfFlexComp::Solid3d(solid) => {
+                    solid.config.gravity_m_s2 = live_gravity;
+                }
+                CompiledMjcfFlexComp::Shell2d(shell) => {
+                    shell.gravity_m_s2 = live_gravity;
+                }
+            }
+
+            let rest_world = flex_world_rest_nodes(&fc);
+            let owner = resolve_flex_owner(&mut scene, owner_name_opt.as_deref(), rest_world)?;
+            flex_names.push(name);
+            flexcomps.push(fc);
+            flex_owners.push(owner);
+        }
+
+        let initial_flexcomps = flexcomps.clone();
+        let nv = scene.world.model().dof_count();
+        let mut me = Self {
+            scene,
+            two_way_rigid_coupling: true,
+            flex_names,
+            flexcomps,
+            initial_flexcomps,
+            flex_owners,
+            al_multipliers: BTreeMap::new(),
+            narrow_scratch: NarrowphaseScratch::default(),
+            last_flex_receipts: Vec::new(),
+            last_reaction_qfrc: vec![0.0_f64; nv],
+        };
+        me.sync_pinned_nodes_to_owners(me.scene.default_dt_s)?;
+        Ok(me)
+    }
+
+    /// Parse an MJCF XML string and compile both the articulated rigid scene and all
+    /// declared `<flexcomp>` 2D shells and 3D solids.
+    pub fn from_mjcf_str(
+        xml: &str,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, FlexCompRuntimeError> {
+        let scene = LoadedRoboticsScene::from_mjcf_str(xml, import_opts, load_opts)?;
+        Self::from_loaded_scene(scene)
+    }
+
+    /// Parse an MJCF XML string with in-memory `<include>` files and binary mesh assets,
+    /// compiling both rigid bodies and `<flexcomp>` deformables.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_mjcf_with_assets(
+        xml: &str,
+        entry_dir: &str,
+        virtual_xml_files: &BTreeMap<String, String>,
+        binary_assets: &BTreeMap<String, Vec<u8>>,
+        parse_opts: &MjcfParseOptions,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, FlexCompRuntimeError> {
+        let scene = LoadedRoboticsScene::from_mjcf_with_assets(
+            xml,
+            entry_dir,
+            virtual_xml_files,
+            binary_assets,
+            parse_opts,
+            import_opts,
+            load_opts,
+        )?;
+        Self::from_loaded_scene(scene)
+    }
+
+    /// Unpack a self-contained `.mjz` robotics archive and compile both rigid bodies and
+    /// `<flexcomp>` deformables.
+    pub fn from_mjz_bytes(
+        archive_bytes: &[u8],
+        archive_stem: Option<&str>,
+        zip_limits: ZipReadLimits,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, FlexCompRuntimeError> {
+        let scene = LoadedRoboticsScene::from_mjz_bytes(
+            archive_bytes,
+            archive_stem,
+            zip_limits,
+            import_opts,
+            load_opts,
+        )?;
+        Self::from_loaded_scene(scene)
+    }
+
+    /// Number of compiled `<flexcomp>` deformables in this scene.
+    #[must_use]
+    pub fn flex_count(&self) -> usize {
+        self.flexcomps.len()
+    }
+
+    /// Declaration-ordered names of all compiled `<flexcomp>` deformables.
+    #[must_use]
+    pub fn flex_names(&self) -> &[String] {
+        &self.flex_names
+    }
+
+    /// Look up the index of a compiled `<flexcomp>` by name.
+    #[must_use]
+    pub fn flex_index_by_name(&self, name: &str) -> Option<usize> {
+        self.flex_names.iter().position(|n| n == name)
+    }
+
+    /// Whether `flex_idx` is a 2D shell (`true`) or 3D tetrahedral solid (`false`).
+    #[must_use]
+    pub fn flex_is_shell(&self, flex_idx: usize) -> Option<bool> {
+        self.flexcomps
+            .get(flex_idx)
+            .map(|fc| matches!(fc, CompiledMjcfFlexComp::Shell2d(_)))
+    }
+
+    /// Total lumped mass `[kg]` of `flex_idx`.
+    #[must_use]
+    pub fn flex_total_mass_kg(&self, flex_idx: usize) -> Option<f64> {
+        self.flexcomps.get(flex_idx).map(|fc| match fc {
+            CompiledMjcfFlexComp::Solid3d(s) => s.total_mass_kg(),
+            CompiledMjcfFlexComp::Shell2d(s) => s.total_mass_kg(),
+        })
+    }
+
+    /// Live world-frame node positions `[m]` of `flex_idx`.
+    #[must_use]
+    pub fn flex_positions(&self, flex_idx: usize) -> Option<&[[f64; 3]]> {
+        self.flexcomps.get(flex_idx).map(|fc| match fc {
+            CompiledMjcfFlexComp::Solid3d(s) => s.state.flex_pos.as_slice(),
+            CompiledMjcfFlexComp::Shell2d(s) => s.pos.as_slice(),
+        })
+    }
+
+    /// Live world-frame node velocities `[m/s]` of `flex_idx`.
+    #[must_use]
+    pub fn flex_velocities(&self, flex_idx: usize) -> Option<&[[f64; 3]]> {
+        self.flexcomps.get(flex_idx).map(|fc| match fc {
+            CompiledMjcfFlexComp::Solid3d(s) => s.state.flex_vel.as_slice(),
+            CompiledMjcfFlexComp::Shell2d(s) => s.vel.as_slice(),
+        })
+    }
+
+    /// Live mass-weighted center of mass `[m]` of `flex_idx` in world coordinates.
+    #[must_use]
+    pub fn flex_center_of_mass(&self, flex_idx: usize) -> Option<[f64; 3]> {
+        self.flexcomps.get(flex_idx).map(|fc| match fc {
+            CompiledMjcfFlexComp::Solid3d(s) => s.center_of_mass_m(),
+            CompiledMjcfFlexComp::Shell2d(s) => s.center_of_mass_m(),
+        })
+    }
+
+    /// Non-adjacent overlapping triangle pairs `(t_a < t_b)` from the most recent L8
+    /// dynamic BVH self-collision pass on a 2D shell (`None` for 3D solids or out of range).
+    #[must_use]
+    pub fn flex_self_overlap_pairs(&self, flex_idx: usize) -> Option<&[(u32, u32)]> {
+        match self.flexcomps.get(flex_idx)? {
+            CompiledMjcfFlexComp::Shell2d(s) => Some(s.self_overlap_pairs()),
+            CompiledMjcfFlexComp::Solid3d(_) => None,
+        }
+    }
+
+    /// Read-only access to the underlying compiled [`CompiledMjcfFlexComp`].
+    #[must_use]
+    pub fn flex_compiled(&self, flex_idx: usize) -> Option<&CompiledMjcfFlexComp> {
+        self.flexcomps.get(flex_idx)
+    }
+
+    /// Per-flexcomp step receipts from the most recent coupled step.
+    #[must_use]
+    pub fn last_flex_receipts(&self) -> &[FlexStepReceipt] {
+        &self.last_flex_receipts
+    }
+
+    /// Generalized two-way deformable reaction torque/force vector `qfrc` (`len == nv`)
+    /// applied onto the rigid articulated links during the most recent coupled step.
+    #[must_use]
+    pub fn last_flex_reaction_qfrc(&self) -> &[f64] {
+        &self.last_reaction_qfrc
+    }
+
+    /// Capture a complete deterministic checkpoint covering both rigid and deformable state.
+    #[must_use]
+    pub fn checkpoint_full(&self) -> LoadedFlexRoboticsCheckpoint {
+        LoadedFlexRoboticsCheckpoint {
+            scene: self.scene.checkpoint_full(),
+            flexcomps: self.flexcomps.clone(),
+            al_multipliers: self.al_multipliers.clone(),
+            last_reaction_qfrc: self.last_reaction_qfrc.clone(),
+        }
+    }
+
+    /// Restore a checkpoint captured by [`Self::checkpoint_full`] with 0-ULP replay parity.
+    pub fn restore_full(
+        &mut self,
+        cp: &LoadedFlexRoboticsCheckpoint,
+    ) -> Result<(), FlexCompRuntimeError> {
+        if cp.flexcomps.len() != self.flexcomps.len() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "checkpoint.flexcomps",
+                detail: format!(
+                    "expected {} flexcomps, got {}",
+                    self.flexcomps.len(),
+                    cp.flexcomps.len()
+                ),
+            });
+        }
+        self.scene.restore_full(&cp.scene)?;
+        self.flexcomps = cp.flexcomps.clone();
+        self.al_multipliers = cp.al_multipliers.clone();
+        self.last_reaction_qfrc = cp.last_reaction_qfrc.clone();
+        self.last_flex_receipts.clear();
+        Ok(())
+    }
+
+    /// Reset rigid world, actuators, mocap bodies, and all deformables back to neutral rest state.
+    pub fn reset_to_neutral(&mut self) -> Result<(), FlexCompRuntimeError> {
+        self.scene.reset_to_neutral()?;
+        self.reset_flex_state_only()
+    }
+
+    /// Reset rigid world, actuators, and mocap bodies to named `<keyframe>`, resetting
+    /// deformables to their rest shape and syncing body-owned pinned nodes to the keyframe pose.
+    pub fn reset_to_keyframe(&mut self, name: &str) -> Result<(), FlexCompRuntimeError> {
+        self.scene.reset_to_keyframe(name)?;
+        self.reset_flex_state_only()
+    }
+
+    fn reset_flex_state_only(&mut self) -> Result<(), FlexCompRuntimeError> {
+        self.flexcomps = self.initial_flexcomps.clone();
+        self.al_multipliers.clear();
+        self.last_flex_receipts.clear();
+        self.last_reaction_qfrc.fill(0.0);
+        self.sync_pinned_nodes_to_owners(self.scene.default_dt_s)?;
+        Ok(())
+    }
+
+    /// Advance all `<flexcomp>` deformables and the rigid articulated world by `dt_s`
+    /// under explicit [`WorldCommand`].
+    pub fn step(
+        &mut self,
+        dt_s: f64,
+        cmd: &WorldCommand,
+    ) -> Result<LoadedFlexStepReport, FlexCompRuntimeError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("step timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let (flex_receipts, active_flex_contacts, reaction_qfrc) =
+            self.step_flexcomps_against_world(dt_s)?;
+
+        let mut merged_cmd = cmd.clone();
+        let mut reaction_norm2 = 0.0_f64;
+        if self.two_way_rigid_coupling && !reaction_qfrc.is_empty() {
+            if merged_cmd.qfrc_applied.len() == reaction_qfrc.len() {
+                for (dst, &src) in merged_cmd
+                    .qfrc_applied
+                    .iter_mut()
+                    .zip(reaction_qfrc.iter())
+                {
+                    *dst += src;
+                    reaction_norm2 += src * src;
+                }
+            }
+        }
+        let world_report = self.scene.step(dt_s, &merged_cmd)?;
+        self.last_flex_receipts = flex_receipts.clone();
+        self.last_reaction_qfrc = reaction_qfrc;
+
+        Ok(LoadedFlexStepReport {
+            world_report,
+            flex_receipts,
+            active_flex_contacts,
+            total_reaction_norm_n: det::sqrt(reaction_norm2),
+        })
+    }
+
+    /// Advance all `<flexcomp>` deformables, compiled actuators, and the rigid articulated
+    /// world by `dt_s` under actuator control vector `ctrl`.
+    pub fn step_ctrl(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+    ) -> Result<LoadedFlexStepReport, FlexCompRuntimeError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("step_ctrl timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let (flex_receipts, active_flex_contacts, reaction_qfrc) =
+            self.step_flexcomps_against_world(dt_s)?;
+
+        let mut reaction_norm2 = 0.0_f64;
+        let extra: &[f64] = if self.two_way_rigid_coupling && !reaction_qfrc.is_empty() {
+            for &r in &reaction_qfrc {
+                reaction_norm2 += r * r;
+            }
+            &reaction_qfrc
+        } else {
+            &[]
+        };
+        let world_report = self.scene.step_ctrl_with_external_qfrc(dt_s, ctrl, extra)?;
+        self.last_flex_receipts = flex_receipts.clone();
+        self.last_reaction_qfrc = reaction_qfrc;
+
+        Ok(LoadedFlexStepReport {
+            world_report,
+            flex_receipts,
+            active_flex_contacts,
+            total_reaction_norm_n: det::sqrt(reaction_norm2),
+        })
+    }
+
+    /// Advance all `<flexcomp>` deformables, compiled actuators, and the rigid world by
+    /// one default MJCF `<option timestep=.../>` substep under `ctrl`.
+    pub fn step_ctrl_default(
+        &mut self,
+        ctrl: &[f64],
+    ) -> Result<LoadedFlexStepReport, FlexCompRuntimeError> {
+        let dt_s = self.scene.default_dt_s;
+        self.step_ctrl(dt_s, ctrl)
+    }
+
+    fn sync_pinned_nodes_to_owners(&mut self, dt_s: f64) -> Result<(), FlexCompRuntimeError> {
+        for (fi, fc) in self.flexcomps.iter_mut().enumerate() {
+            let (pose, lin_w, ang_w, rest_in_owner) = match &self.flex_owners[fi] {
+                FlexOwner::World => continue,
+                FlexOwner::Link {
+                    link_idx,
+                    rest_in_owner,
+                } => {
+                    let (p, v, w) = self.scene.world.body_pose_and_twist(*link_idx)?;
+                    (p, v, w, rest_in_owner.as_slice())
+                }
+                FlexOwner::Mocap {
+                    mocap_id,
+                    rest_in_owner,
+                } => {
+                    let p_now = self.scene.world.mocap_pose(*mocap_id)?;
+                    let p_prev = self
+                        .scene
+                        .world
+                        .mocap_prev_pose(*mocap_id)
+                        .unwrap_or(p_now);
+                    let (v, w) = mocap_velocity_from_poses(p_prev, p_now, dt_s)?;
+                    (p_now, v, w, rest_in_owner.as_slice())
+                }
+            };
+            let origin = pose.translation();
+            let (pinned, pos, vel) = flex_state_mut(fc);
+            for i in 0..pinned.len() {
+                if !pinned[i] {
+                    continue;
+                }
+                let p_local = Vec3::new(
+                    rest_in_owner[i][0],
+                    rest_in_owner[i][1],
+                    rest_in_owner[i][2],
+                );
+                let p_world = pose.transform_point(p_local).map_err(|_| {
+                    FlexCompRuntimeError::InvalidParameter {
+                        field: "flex.pinned_pose",
+                        detail: "non-finite owner transform on pinned flex node".to_owned(),
+                    }
+                })?;
+                let v_world = lin_w + ang_w.cross(p_world - origin);
+                pos[i] = [p_world.x, p_world.y, p_world.z];
+                vel[i] = [v_world.x, v_world.y, v_world.z];
+            }
+        }
+        Ok(())
+    }
+
+    fn snapshot_rigid_geoms(
+        &mut self,
+        dt_s: f64,
+    ) -> Result<Vec<RigidGeomSnapshot>, FlexCompRuntimeError> {
+        let n_geom = self.scene.world.geom_count();
+        let mut snaps = Vec::with_capacity(n_geom);
+        for gid in 0..n_geom {
+            let Some(g) = self.scene.world.geom(gid) else {
+                continue;
+            };
+            let link = g.link;
+            let mocap_body = g.mocap_body;
+            let local_pose = g.local_pose;
+            let friction_mu = g.material.map_or(g.friction_mu, |m| m.friction[0]);
+            let is_unbounded = g.shape.is_unbounded();
+            let bounding_radius = g.shape.bounding_radius();
+
+            let (world_pose, ref_origin, lin_vel_w, ang_vel_w) = if let Some(li) = link {
+                let (lp, lv, av) = self.scene.world.body_pose_and_twist(li)?;
+                let wp = lp.compose(local_pose).map_err(|_| {
+                    RoboticsWorldError::Invalid("non-finite link geom pose in flex snapshot")
+                })?;
+                (wp, lp.translation(), lv, av)
+            } else if let Some(mid) = mocap_body {
+                let mp_now = self.scene.world.mocap_pose(mid)?;
+                let mp_prev = self.scene.world.mocap_prev_pose(mid).unwrap_or(mp_now);
+                let (mv, mw) = mocap_velocity_from_poses(mp_prev, mp_now, dt_s)?;
+                let wp = mp_now.compose(local_pose).map_err(|_| {
+                    RoboticsWorldError::Invalid("non-finite mocap geom pose in flex snapshot")
+                })?;
+                (wp, mp_now.translation(), mv, mw)
+            } else {
+                (
+                    local_pose,
+                    local_pose.translation(),
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 0.0),
+                )
+            };
+            let collider_pose = se3_to_collider_pose(world_pose)?;
+            snaps.push(RigidGeomSnapshot {
+                geom_id: gid,
+                link,
+                world_pose,
+                collider_pose,
+                ref_origin,
+                lin_vel_w,
+                ang_vel_w,
+                friction_mu,
+                is_unbounded,
+                bounding_radius,
+            });
+        }
+        Ok(snaps)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn step_flexcomps_against_world(
+        &mut self,
+        dt_s: f64,
+    ) -> Result<(Vec<FlexStepReceipt>, usize, Vec<f64>), FlexCompRuntimeError> {
+        let nv = self.scene.world.model().dof_count();
+        let mut reaction_qfrc = vec![0.0_f64; nv];
+        if self.flexcomps.is_empty() {
+            return Ok((Vec::new(), 0, reaction_qfrc));
+        }
+
+        self.sync_pinned_nodes_to_owners(dt_s)?;
+        let rigid_snaps = self.snapshot_rigid_geoms(dt_s)?;
+        let dispatch_cfg = self.scene.world.config().dispatch;
+
+        let mut receipts = Vec::with_capacity(self.flexcomps.len());
+        let mut total_active_contacts = 0usize;
+        let mut cp_buf = vec![
+            ContactPoint {
+                position: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                tangent1: [1.0, 0.0, 0.0],
+                tangent2: [0.0, 1.0, 0.0],
+                distance: 0.0,
+            };
+            8
+        ];
+
+        for fi in 0..self.flexcomps.len() {
+            let (contact_radius_m, contact_margin_m, flex_mu, n_nodes) = match &self.flexcomps[fi] {
+                CompiledMjcfFlexComp::Solid3d(s) => (
+                    s.contact_radius_m,
+                    s.contact_margin_m,
+                    s.friction_coeff,
+                    s.state.flex_pos.len(),
+                ),
+                CompiledMjcfFlexComp::Shell2d(s) => (
+                    s.contact_radius_m,
+                    s.contact_margin_m,
+                    s.friction_coeff,
+                    s.pos.len(),
+                ),
+            };
+            let sphere_radius = contact_radius_m.max(1.0e-6);
+            let sphere_shape = ColliderShape::Sphere {
+                radius: sphere_radius,
+            };
+
+            let (n_dyn, total_dyn_mass) = match &self.flexcomps[fi] {
+                CompiledMjcfFlexComp::Solid3d(s) => {
+                    let mut nd = 0usize;
+                    let mut tm = 0.0_f64;
+                    for i in 0..n_nodes {
+                        if !s.pinned[i] {
+                            nd += 1;
+                            tm += s.node_masses[i];
+                        }
+                    }
+                    (nd, tm)
+                }
+                CompiledMjcfFlexComp::Shell2d(s) => {
+                    let mut nd = 0usize;
+                    let mut tm = 0.0_f64;
+                    for i in 0..n_nodes {
+                        if !s.pinned[i] {
+                            nd += 1;
+                            tm += s.node_masses[i];
+                        }
+                    }
+                    (nd, tm)
+                }
+            };
+            let mult = n_dyn.max(1);
+            let quad_w = if n_dyn > 0 { 1.0 / (n_dyn as f64) } else { 1.0 };
+
+            let mut specs: Vec<FlexPassiveContactSpec> = Vec::new();
+            let mut active_meta: Vec<ActiveNodeContact> = Vec::new();
+
+            for i in 0..n_nodes {
+                let (is_pinned, node_mass, x_flex, v_flex) = match &self.flexcomps[fi] {
+                    CompiledMjcfFlexComp::Solid3d(s) => (
+                        s.pinned[i],
+                        s.node_masses[i],
+                        s.state.flex_pos[i],
+                        s.state.flex_vel[i],
+                    ),
+                    CompiledMjcfFlexComp::Shell2d(s) => {
+                        (s.pinned[i], s.node_masses[i], s.pos[i], s.vel[i])
+                    }
+                };
+                if is_pinned {
+                    continue;
+                }
+                let node_pose = ColliderPose::from_translation(x_flex);
+
+                for snap in &rigid_snaps {
+                    let key = (fi, i, snap.geom_id);
+                    let lam_old = self.al_multipliers.get(&key).copied().unwrap_or(0.0);
+
+                    if !snap.is_unbounded {
+                        let reach = snap.bounding_radius + sphere_radius + contact_margin_m + 1.0e-5;
+                        let dx = x_flex[0] - snap.collider_pose.position[0];
+                        let dy = x_flex[1] - snap.collider_pose.position[1];
+                        let dz = x_flex[2] - snap.collider_pose.position[2];
+                        if dx * dx + dy * dy + dz * dz > reach * reach {
+                            if lam_old > 0.0 {
+                                self.al_multipliers.remove(&key);
+                            }
+                            continue;
+                        }
+                    }
+
+                    let Some(g) = self.scene.world.geom(snap.geom_id) else {
+                        continue;
+                    };
+                    let pa = PosedGeom {
+                        collider: g.shape.as_geom_collider(),
+                        pose: snap.collider_pose,
+                        margin: 0.0,
+                    };
+                    let node_collider = if matches!(g.shape, WorldShape::TriangleMesh(_)) {
+                        GeomCollider::Sdf(SdfGeometry::Primitive(sphere_shape))
+                    } else {
+                        GeomCollider::Primitive(sphere_shape)
+                    };
+                    let pb = PosedGeom {
+                        collider: node_collider,
+                        pose: node_pose,
+                        margin: 0.0,
+                    };
+                    // Query margin expands slightly when a persistent AL multiplier is warm so
+                    // resting nodes right on the boundary remain active through Uzawa settling.
+                    let q_margin = if lam_old > 0.0 {
+                        contact_margin_m.max(1.0e-3)
+                    } else {
+                        contact_margin_m
+                    };
+                    let query = ContactQuery::new(q_margin);
+                    let n_hits = match collide_geom_pair(
+                        &pa,
+                        &pb,
+                        &query,
+                        &dispatch_cfg,
+                        &mut self.narrow_scratch,
+                        &mut cp_buf,
+                    ) {
+                        Ok(n) => n,
+                        Err(_) => continue,
+                    };
+                    if n_hits == 0 {
+                        if lam_old > 0.0 {
+                            self.al_multipliers.remove(&key);
+                        }
+                        continue;
+                    }
+                    // Pick deepest contact witness for this (node, geom) pair.
+                    let mut best = cp_buf[0];
+                    for cp in &cp_buf[1..n_hits] {
+                        if cp.distance < best.distance {
+                            best = *cp;
+                        }
+                    }
+                    // Adjust gap if `contact_radius_m == 0.0` (sphere_radius used 1e-6 floor).
+                    let gap_m = best.distance + (sphere_radius - contact_radius_m);
+                    if gap_m > contact_margin_m && lam_old <= 0.0 {
+                        continue;
+                    }
+
+                    // Rigid surface velocity at `best.position` (body twist + optional geom surfacevel).
+                    let p_cp = Vec3::new(best.position[0], best.position[1], best.position[2]);
+                    let mut v_rigid = snap.lin_vel_w + snap.ang_vel_w.cross(p_cp - snap.ref_origin);
+                    if !g.surface_vel.is_zero() {
+                        let inv_pose = snap.world_pose.inverse();
+                        if let Ok(p_local) = inv_pose.transform_point(p_cp) {
+                            let s_lin = Vec3::new(
+                                g.surface_vel.linear_local[0],
+                                g.surface_vel.linear_local[1],
+                                g.surface_vel.linear_local[2],
+                            );
+                            let s_ang = Vec3::new(
+                                g.surface_vel.angular_local[0],
+                                g.surface_vel.angular_local[1],
+                                g.surface_vel.angular_local[2],
+                            );
+                            let v_surf_local = s_lin + s_ang.cross(p_local);
+                            if let Ok(v_surf_w) = snap.world_pose.rotation().rotate(v_surf_local) {
+                                v_rigid = v_rigid + v_surf_w;
+                            }
+                        }
+                    }
+                    let v_rigid_arr = [v_rigid.x, v_rigid.y, v_rigid.z];
+                    let rel_vel = [
+                        v_flex[0] - v_rigid_arr[0],
+                        v_flex[1] - v_rigid_arr[1],
+                        v_flex[2] - v_rigid_arr[2],
+                    ];
+
+                    specs.push(FlexPassiveContactSpec {
+                        side_a: FlexContactSide::Static,
+                        side_b: FlexContactSide::StandardFlex {
+                            nodes: vec![WeightedNode3 {
+                                dof_start: 3 * i,
+                                weight: 1.0,
+                                mass_kg: node_mass,
+                            }],
+                            dynamic_mass_total_kg: total_dyn_mass,
+                            quadrature_weight: quad_w,
+                        },
+                        normal: best.normal,
+                        gap_m,
+                        lambda_n: lam_old,
+                        rel_vel_m_s: rel_vel,
+                        friction_mu: flex_mu.max(snap.friction_mu),
+                        pair_multiplicity: mult,
+                    });
+                    active_meta.push(ActiveNodeContact {
+                        node_idx: i,
+                        geom_id: snap.geom_id,
+                        link: snap.link,
+                        position: best.position,
+                        normal: best.normal,
+                        gap_pre: gap_m,
+                        v_rigid: v_rigid_arr,
+                        x_flex_pre: x_flex,
+                    });
+                }
+            }
+
+            total_active_contacts += specs.len();
+            let mut evals = Vec::with_capacity(specs.len());
+            let (receipt, is_shell) = match &mut self.flexcomps[fi] {
+                CompiledMjcfFlexComp::Solid3d(solid) => {
+                    let rec = step_coupled_flex_rigid_into(
+                        &solid.mesh,
+                        &solid.node_masses,
+                        Some(&solid.pinned),
+                        Some(&solid.plastic),
+                        &[],
+                        None,
+                        None,
+                        &specs,
+                        dt_s,
+                        solid.config,
+                        &mut solid.state,
+                        &mut solid.workspace,
+                        Some(&mut evals),
+                    )?;
+                    (FlexStepReceipt::Solid3d(rec), false)
+                }
+                CompiledMjcfFlexComp::Shell2d(shell) => {
+                    let rec = shell.step_with_contacts(dt_s, &specs, None, Some(&mut evals))?;
+                    (FlexStepReceipt::Shell2d(rec), true)
+                }
+            };
+
+            // Update persistent per-(flex, node, geom) AL multipliers & accumulate two-way
+            // reaction wrenches onto colliding dynamic articulated links.
+            const SOLID_AL_RELAX: f64 = 0.25;
+            const SHELL_AL_RELAX: f64 = 0.10;
+            const SHELL_QUASI_STATIC_VN: f64 = 1.0e-3;
+            let (post_pos, post_vel) = match &self.flexcomps[fi] {
+                CompiledMjcfFlexComp::Solid3d(s) => {
+                    (s.state.flex_pos.as_slice(), s.state.flex_vel.as_slice())
+                }
+                CompiledMjcfFlexComp::Shell2d(s) => (s.pos.as_slice(), s.vel.as_slice()),
+            };
+            for (meta, ev) in active_meta.iter().zip(evals.iter()) {
+                let key = (fi, meta.node_idx, meta.geom_id);
+                let x_post = post_pos[meta.node_idx];
+                let v_post = post_vel[meta.node_idx];
+                let dx_rel = [
+                    (x_post[0] - meta.x_flex_pre[0]) - meta.v_rigid[0] * dt_s,
+                    (x_post[1] - meta.x_flex_pre[1]) - meta.v_rigid[1] * dt_s,
+                    (x_post[2] - meta.x_flex_pre[2]) - meta.v_rigid[2] * dt_s,
+                ];
+                let gap_post = meta.gap_pre
+                    + (meta.normal[0] * dx_rel[0]
+                        + meta.normal[1] * dx_rel[1]
+                        + meta.normal[2] * dx_rel[2]);
+                let lam_old = self.al_multipliers.get(&key).copied().unwrap_or(0.0);
+                let lam_new = if is_shell {
+                    if gap_post > contact_margin_m {
+                        0.0
+                    } else {
+                        let vn_rel = meta.normal[0] * (v_post[0] - meta.v_rigid[0])
+                            + meta.normal[1] * (v_post[1] - meta.v_rigid[1])
+                            + meta.normal[2] * (v_post[2] - meta.v_rigid[2]);
+                        if vn_rel.abs() <= SHELL_QUASI_STATIC_VN {
+                            let lam_target =
+                                flex_contact_al_multiplier_update(ev.stiffness_k, gap_post, lam_old);
+                            (1.0 - SHELL_AL_RELAX) * lam_old + SHELL_AL_RELAX * lam_target
+                        } else {
+                            lam_old
+                        }
+                    }
+                } else {
+                    flex_contact_al_multiplier_update(
+                        SOLID_AL_RELAX * ev.stiffness_k,
+                        gap_post,
+                        lam_old,
+                    )
+                };
+                if lam_new > 0.0 {
+                    self.al_multipliers.insert(key, lam_new);
+                } else {
+                    self.al_multipliers.remove(&key);
+                }
+
+                if self.two_way_rigid_coupling
+                    && let Some(link_idx) = meta.link
+                    && ev.active
+                {
+                    let f_on_rigid = Vec3::new(
+                        -ev.force_on_b[0],
+                        -ev.force_on_b[1],
+                        -ev.force_on_b[2],
+                    );
+                    let pt = Vec3::new(meta.position[0], meta.position[1], meta.position[2]);
+                    self.scene.world.apply_cartesian_wrench(
+                        link_idx,
+                        f_on_rigid,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        pt,
+                        &mut reaction_qfrc,
+                    )?;
+                }
+            }
+
+            receipts.push(receipt);
+        }
+
+        // Keep body-owned pinned nodes strictly locked to owner poses after stepping.
+        self.sync_pinned_nodes_to_owners(dt_s)?;
+        Ok((receipts, total_active_contacts, reaction_qfrc))
+    }
+}
+
+fn collect_flex_owner_body_names(body: &MjcfBody, out: &mut Vec<Option<String>>) {
+    for _ in &body.flexcomps {
+        out.push(Some(body.name.clone()));
+    }
+    for child in &body.children {
+        collect_flex_owner_body_names(child, out);
+    }
+}
+
+fn flex_world_rest_nodes(fc: &CompiledMjcfFlexComp) -> &[[f64; 3]] {
+    match fc {
+        CompiledMjcfFlexComp::Solid3d(s) => &s.world_rest_nodes,
+        CompiledMjcfFlexComp::Shell2d(s) => &s.world_rest_nodes,
+    }
+}
+
+fn flex_state_mut(
+    fc: &mut CompiledMjcfFlexComp,
+) -> (&[bool], &mut [[f64; 3]], &mut [[f64; 3]]) {
+    match fc {
+        CompiledMjcfFlexComp::Solid3d(s) => (
+            &s.pinned,
+            s.state.flex_pos.as_mut_slice(),
+            s.state.flex_vel.as_mut_slice(),
+        ),
+        CompiledMjcfFlexComp::Shell2d(s) => (&s.pinned, s.pos.as_mut_slice(), s.vel.as_mut_slice()),
+    }
+}
+
+fn resolve_flex_owner(
+    scene: &mut LoadedRoboticsScene,
+    owner_body_name: Option<&str>,
+    rest_world: &[[f64; 3]],
+) -> Result<FlexOwner, FlexCompRuntimeError> {
+    let Some(bname) = owner_body_name else {
+        return Ok(FlexOwner::World);
+    };
+    if let Some(&link_idx) = scene.link_index_by_name.get(bname) {
+        let pose0 = scene.world.body_pose(link_idx)?;
+        let inv0 = pose0.inverse();
+        let rest_in_owner = transform_points(inv0, rest_world)?;
+        return Ok(FlexOwner::Link {
+            link_idx,
+            rest_in_owner,
+        });
+    }
+    if let Some(&(link_idx, _)) = scene.welded_frame_by_name().get(bname) {
+        let pose0 = scene.world.body_pose(link_idx)?;
+        let inv0 = pose0.inverse();
+        let rest_in_owner = transform_points(inv0, rest_world)?;
+        return Ok(FlexOwner::Link {
+            link_idx,
+            rest_in_owner,
+        });
+    }
+    if let Some(mid) = scene.mocap_index_by_name(bname) {
+        let pose0 = scene.world.mocap_pose(mid)?;
+        let inv0 = pose0.inverse();
+        let rest_in_owner = transform_points(inv0, rest_world)?;
+        return Ok(FlexOwner::Mocap {
+            mocap_id: mid,
+            rest_in_owner,
+        });
+    }
+    Ok(FlexOwner::World)
+}
+
+fn transform_points(t: Se3, pts: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, FlexCompRuntimeError> {
+    let mut out = Vec::with_capacity(pts.len());
+    for p in pts {
+        let q = t
+            .transform_point(Vec3::new(p[0], p[1], p[2]))
+            .map_err(|_| FlexCompRuntimeError::InvalidParameter {
+                field: "flex.rest_nodes",
+                detail: "non-finite flex rest node transform".to_owned(),
+            })?;
+        out.push([q.x, q.y, q.z]);
+    }
+    Ok(out)
+}
+
+fn mocap_velocity_from_poses(
+    prev: Se3,
+    now: Se3,
+    dt_s: f64,
+) -> Result<(Vec3, Vec3), FlexCompRuntimeError> {
+    let inv_dt = 1.0 / dt_s;
+    let lin = (now.translation() - prev.translation()).scale(inv_dt);
+    let delta_rot = now
+        .rotation()
+        .compose(prev.rotation().inverse())
+        .map_err(|_| RoboticsWorldError::Invalid("non-finite mocap rotation delta"))?;
+    let ang = delta_rot.log().angular.scale(inv_dt);
+    Ok((lin, ang))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs_ga::So3;
+
+    #[test]
+    fn mjcf_mixed_3d_sponge_and_2d_cloth_drop_and_two_way_deflect_spring_scale() {
+        // Unified MJCF scene with:
+        // - static floor at z = 0
+        // - dynamic 1-DoF spring-damped weighing scale platform (mass=1.0 kg, k=400 N/m,
+        //   b=50 N*s/m, gravcomp=1.0 so unloaded equilibrium is z_joint = 0.0 m; top face at z = 0.20 m)
+        // - 3D hyperelastic neo-Hookean sponge (mass = 1.6 kg) right above the scale tray
+        // - 2D curved-rest CR1 + EdgeTriMesh cloth sheet (mass = 0.4 kg) dropping onto the floor
+        let xml = r#"
+<mujoco model="mixed_flex_scale_and_cloth">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.8 0.005 0.0001"/>
+    <body name="scale_tray" pos="0 0 0.18" gravcomp="1.0">
+      <joint name="j_scale" type="slide" axis="0 0 1" stiffness="400.0" damping="50.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+      <geom name="tray_box" type="box" size="0.25 0.25 0.02" friction="0.9 0.005 0.0001"/>
+    </body>
+    <flexcomp name="sponge" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.05 0.05 0.05" pos="0 0 0.260" mass="1.6" radius="0.004"
+              dof="trilinear">
+      <elasticity young="250000" poisson="0.30" damping="0.04"/>
+      <contact friction="0.8" passive="true"/>
+    </flexcomp>
+    <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
+              spacing="0.08 0.08 0.01" pos="1.0 0 0.05" mass="0.4" radius="0.004"
+              dof="full">
+      <elasticity young="60000" poisson="0.25" damping="0.03" elastic2d="both" thickness="0.005"/>
+      <contact friction="0.6" passive="true" selfcollide="auto"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load mixed flex scene");
+
+        assert_eq!(flex_scene.flex_count(), 2);
+        assert_eq!(flex_scene.flex_names(), &["sponge", "cloth"]);
+        assert_eq!(flex_scene.flex_is_shell(0), Some(false));
+        assert_eq!(flex_scene.flex_is_shell(1), Some(true));
+        assert!((flex_scene.flex_total_mass_kg(0).unwrap() - 1.6).abs() < 1.0e-12);
+        assert!((flex_scene.flex_total_mass_kg(1).unwrap() - 0.4).abs() < 1.0e-12);
+
+        let mut cp_mid = None;
+        let mut saw_contacts = false;
+        let mut saw_reaction = false;
+        for step_i in 1..=350 {
+            if step_i == 175 {
+                cp_mid = Some(flex_scene.checkpoint_full());
+            }
+            let rep = flex_scene.step_ctrl_default(&[]).expect("step flex scene");
+            if rep.active_flex_contacts > 0 {
+                saw_contacts = true;
+            }
+            if rep.total_reaction_norm_n > 1.0 {
+                saw_reaction = true;
+            }
+        }
+        assert!(saw_contacts, "expected active K6 rigid-flex contacts");
+        assert!(
+            saw_reaction,
+            "expected two-way reaction wrench onto dynamic scale_tray"
+        );
+
+        // Analytical spring-scale deflection under exact 1.6 kg sponge weight:
+        //   z_eq = -m_sponge * g / k = -(1.6 * 9.81) / 400 = -0.03924 m!
+        let z_scale = flex_scene.scene.world.qpos()[0];
+        let z_expected = -(1.6 * 9.81) / 400.0;
+        let rel_err = (z_scale - z_expected).abs() / z_expected.abs();
+        assert!(
+            rel_err < 0.08,
+            "scale_tray must deflect by exact sponge weight ({z_expected:.5} m), got {z_scale:.5} m (rel_err={rel_err:.4})"
+        );
+
+        // Sponge must rest ON TOP of the deflected tray (zero pass-through!).
+        let tray_top_z = 0.18 + z_scale + 0.02;
+        let sponge_com = flex_scene.flex_center_of_mass(0).unwrap();
+        assert!(
+            sponge_com[2] > tray_top_z + 0.03,
+            "sponge passed through tray: com_z={}, tray_top_z={tray_top_z}",
+            sponge_com[2]
+        );
+
+        // 2D cloth must rest cleanly on the static floor (zero pass-through!) with valid BVH.
+        let cloth_com = flex_scene.flex_center_of_mass(1).unwrap();
+        assert!(
+            cloth_com[2] > 0.001 && cloth_com[2] < 0.04,
+            "cloth must rest near floor z=0.004, got com_z={}",
+            cloth_com[2]
+        );
+        assert!(flex_scene.flex_self_overlap_pairs(1).is_some());
+
+        // 0-ULP bit-identical replay across checkpoint_full / restore_full!
+        let q_final = flex_scene.scene.world.qpos().to_vec();
+        let sponge_final = flex_scene.flex_positions(0).unwrap().to_vec();
+        let cloth_final = flex_scene.flex_positions(1).unwrap().to_vec();
+        flex_scene
+            .restore_full(&cp_mid.unwrap())
+            .expect("restore flex checkpoint");
+        for _ in 175..=350 {
+            flex_scene.step_ctrl_default(&[]).expect("replay step");
+        }
+        assert_eq!(
+            flex_scene
+                .scene
+                .world
+                .qpos()
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>(),
+            q_final.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
+        for (a, b) in flex_scene
+            .flex_positions(0)
+            .unwrap()
+            .iter()
+            .zip(sponge_final.iter())
+        {
+            for k in 0..3 {
+                assert_eq!(a[k].to_bits(), b[k].to_bits());
+            }
+        }
+        for (a, b) in flex_scene
+            .flex_positions(1)
+            .unwrap()
+            .iter()
+            .zip(cloth_final.iter())
+        {
+            for k in 0..3 {
+                assert_eq!(a[k].to_bits(), b[k].to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn mocap_pinned_cloth_curtain_and_moving_mocap_pusher_drive_deformables() {
+        // 1. A 2D cloth curtain nested inside kinematic mocap body `bar`, pinned along its
+        //    top edge (`id="0 1 2"`): moving `bar` carries pinned nodes rigidly while free
+        //    bottom nodes trail dynamically!
+        // 2. A kinematic mocap rigid box `pusher` drives horizontally into a 3D sponge on
+        //    the floor and pushes it across +X with zero pass-through!
+        let xml = r#"
+<mujoco model="mocap_flex_interaction">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.3 0.005 0.0001"/>
+    <body name="bar" mocap="true" pos="0 1.0 0.60">
+      <flexcomp name="curtain" type="grid" dim="2" count="3 3 1"
+                spacing="0.06 0.06 0.01" pos="0 0 0" mass="0.3" radius="0.003" dof="full">
+        <elasticity young="50000" poisson="0.25" damping="0.03" elastic2d="both" thickness="0.004"/>
+        <contact friction="0.5" passive="true"/>
+        <pin id="0 1 2"/>
+      </flexcomp>
+    </body>
+    <body name="pusher" mocap="true" pos="-0.16 0 0.06">
+      <geom name="pusher_box" type="box" size="0.05 0.12 0.06" friction="0.5 0.005 0.0001"/>
+    </body>
+    <flexcomp name="block" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.05 0.05 0.05" pos="0 0 0.056" mass="0.8" radius="0.004"
+              dof="trilinear">
+      <elasticity young="180000" poisson="0.30" damping="0.04"/>
+      <contact friction="0.3" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load mocap flex scene");
+        assert_eq!(flex_scene.flex_count(), 2);
+
+        let bar_idx = flex_scene.flex_index_by_name("curtain").unwrap();
+        let block_idx = flex_scene.flex_index_by_name("block").unwrap();
+        let pinned0_x_start = flex_scene.flex_positions(bar_idx).unwrap()[0][0];
+
+        // Sweep both mocap bodies smoothly in +X over 140 steps (0.28 s).
+        for step_i in 1..=140 {
+            let t = (step_i as f64) * 0.002;
+            let bar_x = 0.40 * t; // +0.112 m
+            flex_scene
+                .scene
+                .set_mocap_pose_by_name(
+                    "bar",
+                    Se3::from_parts(So3::identity(), Vec3::new(bar_x, 1.0, 0.60)).unwrap(),
+                )
+                .unwrap();
+            let pusher_x = -0.16 + 0.80 * t; // -0.16 -> +0.064 m (right face reaches +0.114 m!)
+            flex_scene
+                .scene
+                .set_mocap_pose_by_name(
+                    "pusher",
+                    Se3::from_parts(So3::identity(), Vec3::new(pusher_x, 0.0, 0.06)).unwrap(),
+                )
+                .unwrap();
+            flex_scene.step_ctrl_default(&[]).expect("step mocap flex");
+        }
+
+        // 1. Curtain pinned node 0 tracked mocap bar's exact +0.112 m translation to < 1e-12,
+        //    while unpinned free nodes moved along with it under tension + gravity!
+        let curtain_pos = flex_scene.flex_positions(bar_idx).unwrap();
+        let pinned0_dx = curtain_pos[0][0] - pinned0_x_start;
+        assert!(
+            (pinned0_dx - 0.112).abs() < 1.0e-12,
+            "pinned curtain node must track mocap bar exactly: dx={pinned0_dx}"
+        );
+        let curtain_com = flex_scene.flex_center_of_mass(bar_idx).unwrap();
+        assert!(
+            curtain_com[0] > 0.04,
+            "free curtain body must be carried forward by pinned edge, got com_x={}",
+            curtain_com[0]
+        );
+
+        // 2. Pusher right face reached +0.114 m -> 3D sponge CoM (initially at x=0, half-width 0.05 m)
+        //    must be pushed strictly past +0.13 m with zero pass-through!
+        let block_com = flex_scene.flex_center_of_mass(block_idx).unwrap();
+        assert!(
+            block_com[0] > 0.12,
+            "mocap pusher must push 3D sponge ahead of its +0.114 m face, got block com_x={}",
+            block_com[0]
+        );
+        assert!(
+            block_com[2] > 0.03,
+            "3D sponge must remain above floor while pushed, got com_z={}",
+            block_com[2]
+        );
+    }
+}

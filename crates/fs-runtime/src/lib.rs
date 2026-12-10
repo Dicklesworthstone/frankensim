@@ -46,6 +46,11 @@ pub mod robotics_scene_batch;
 /// `LogCholeskyInertia` directly onto live rollouts (opt-in feature `robotics-sysid`).
 #[cfg(feature = "robotics-sysid")]
 pub mod robotics_sysid;
+/// Mixed 2D shell + 3D hyperelastic tetrahedral `<flexcomp>` deformables coupled with
+/// [`robotics_import::LoadedRoboticsScene`] rigid, mocap, and static geoms via K6
+/// metric-carried passive contact and two-way reaction wrenches (opt-in feature `robotics-flex`).
+#[cfg(feature = "robotics-flex")]
+pub mod robotics_flex;
 mod runtime;
 /// Frontier `[F]` octree-SDF vertex `TactileTaxelSensor` and spherical
 /// `TouchGridSensor` (opt-in feature `tactile-sensors`, bead `k6d9k.37`).

@@ -494,8 +494,15 @@ pub struct LoweredCamera {
     pub link_name: String,
     /// Pose in surviving link frame (post-`fusestatic`!), or in the owning mocap body's local frame when `mocap_body.is_some()`.
     pub pose_in_link: Se3,
-    /// Vertical field of view `[rad]`.
+    /// Vertical field of view `[rad]` for perspective cameras, or full vertical viewport
+    /// extent `[m]` when `orthographic == true` (matching MuJoCo `cam_fovy`).
     pub fovy_rad: f64,
+    /// Inter-pupillary stereo baseline `[m]` (`>= 0`, MuJoCo `cam_ipd`, default `0.068`).
+    pub ipd_m: f64,
+    /// Orthographic projection toggle (`true` => parallel rays with vertical extent `fovy_rad` `[m]`).
+    pub orthographic: bool,
+    /// Optional authored sensor resolution `[width, height]` (`<camera resolution="..."/>`).
+    pub resolution: Option<[u32; 2]>,
     /// Tracking mode.
     pub mode: String,
     /// Optional target body name.
@@ -2526,6 +2533,9 @@ struct PendingCamera {
     name: Option<String>,
     pose: Se3,
     fovy_rad: f64,
+    ipd_m: f64,
+    orthographic: bool,
+    resolution: Option<[u32; 2]>,
     mode: String,
     target: Option<String>,
 }
@@ -2925,6 +2935,9 @@ fn emit_node_recursive(
             link_name: node.name.clone(),
             pose_in_link: c.pose,
             fovy_rad: c.fovy_rad,
+            ipd_m: c.ipd_m,
+            orthographic: c.orthographic,
+            resolution: c.resolution,
             mode: c.mode,
             target: c.target,
         });
@@ -3582,6 +3595,9 @@ pub fn lower_mjcf(
             link_name: "world".to_string(),
             pose_in_link: mjcf_pose_to_se3(c.pose)?,
             fovy_rad: c.fovy_rad,
+            ipd_m: c.ipd_m,
+            orthographic: c.orthographic,
+            resolution: c.resolution,
             mode: c.mode.clone(),
             target: c.target.clone(),
         });
@@ -4348,6 +4364,9 @@ fn collect_mjcf_mocap_subtree<'a>(
             link_name: body.name.clone(),
             pose_in_link: mocap_from_self.compose(mjcf_pose_to_se3(c.pose)?)?,
             fovy_rad: c.fovy_rad,
+            ipd_m: c.ipd_m,
+            orthographic: c.orthographic,
+            resolution: c.resolution,
             mode: c.mode.clone(),
             target: c.target.clone(),
         });
@@ -4409,6 +4428,9 @@ fn build_mjcf_node(
             name: c.name.clone(),
             pose: mjcf_pose_to_se3(c.pose)?,
             fovy_rad: c.fovy_rad,
+            ipd_m: c.ipd_m,
+            orthographic: c.orthographic,
+            resolution: c.resolution,
             mode: c.mode.clone(),
             target: c.target.clone(),
         });
