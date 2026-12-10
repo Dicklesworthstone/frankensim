@@ -103,7 +103,11 @@ use fs_mbd_material::robot_import::{
     transform_mjcf_mesh_vertices,
 };
 use fs_query::hull::{ConvexHull, DEFAULT_COPLANAR_ANGLE_TOL_RAD};
-use fs_query::primitives::ColliderShape;
+use fs_query::primitives::{ColliderPose, ColliderShape};
+use fs_query::ray_batch::{
+    CameraSpec as RayCameraSpec, MultiRayOptions, MultiRayOutput, MultiRayWorkspace,
+    RayDataFieldMask, generate_camera_directions_into,
+};
 use fs_query::sdf::octree_sdf::TriangleBvh;
 use fs_scenario::sensor::robotics::{
     CollisionTargetRef as ScenCollisionTargetRef, FrameAxis as ScenFrameAxis,
@@ -125,7 +129,8 @@ use crate::robotics_world::{
     SimControlError, SimHistory, SmoothVelJacobianConfig, SparseVelDerivRow, StepControl,
     TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
     TouchGridSensor, TransitionFdConfig, TransitionLinearization, WorldCommand, WorldFwdInvAudit,
-    WorldGeom, WorldParitySnapshot, WorldShape, WorldSmoothVelJacobian, WorldStepReport,
+    WorldGeom, WorldParitySnapshot, WorldRayHit, WorldShape, WorldSmoothVelJacobian,
+    WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -472,6 +477,8 @@ pub struct LoadedRoboticsScene {
     pub geom_id_by_name: BTreeMap<String, usize>,
     /// Lookup from MJCF/URDF site name -> `sensor_bank.scene.sites` index.
     pub site_index_by_name: BTreeMap<String, usize>,
+    /// Lookup from MJCF camera name -> `sensor_bank.scene.cameras` index.
+    pub camera_index_by_name: BTreeMap<String, usize>,
     /// Lookup from surviving link name -> `ArticulatedModel` link index.
     pub link_index_by_name: BTreeMap<String, usize>,
     /// Lookup from welded child body name -> surviving `ArticulatedModel` link index.
@@ -997,6 +1004,12 @@ impl LoadedRoboticsScene {
                 site_index_by_name.insert(name.clone(), idx);
             }
         }
+        let mut camera_index_by_name = BTreeMap::new();
+        for (idx, cam) in imported.cameras.iter().enumerate() {
+            if let Some(ref name) = cam.name {
+                camera_index_by_name.insert(name.clone(), idx);
+            }
+        }
 
         let zeros = vec![0.0_f64; actuators.len()];
         world.set_actuator_readbacks(&zeros, &zeros, &zeros)?;
@@ -1017,6 +1030,7 @@ impl LoadedRoboticsScene {
             keyframes,
             geom_id_by_name,
             site_index_by_name,
+            camera_index_by_name,
             link_index_by_name: imported.link_index_by_name.clone(),
             welded_link_by_name,
             joint_link_by_name: imported.joint_link_by_name.clone(),
@@ -1090,6 +1104,144 @@ impl LoadedRoboticsScene {
         let la = resolve(body_a)?;
         let lb = resolve(body_b)?;
         Ok(self.world.link_distance(la, lb, distmax)?)
+    }
+
+    /// Cast a single rangefinder ray from named `<site>` along its local `+Z` axis
+    /// (MuJoCo rangefinder convention, non-mutating), optionally excluding geoms attached
+    /// to the site's owning body.
+    pub fn raycast_from_site(
+        &mut self,
+        site_name: &str,
+        cutoff_m: f64,
+        exclude_site_body: bool,
+    ) -> Result<Option<WorldRayHit>, RoboticsImportError> {
+        let &sidx = self.site_index_by_name.get(site_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "raycast_from_site",
+                name: site_name.to_owned(),
+            }
+        })?;
+        let site = self.sensor_bank.scene.sites[sidx];
+        let model = Arc::clone(self.world.model());
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &model,
+            base,
+            self.world.qpos(),
+            self.world.qvel(),
+            &mut self.art_ws,
+        )?;
+        let world_pose = match site.body {
+            None => site.local_pose,
+            Some(li) => fk.world_from_link[li]
+                .compose(site.local_pose)
+                .map_err(|_| RoboticsImportError::InvalidParameter {
+                    field: "site.pose",
+                    detail: format!("failed to compose world pose for site {site_name:?}"),
+                })?,
+        };
+        let t = world_pose.translation();
+        let z_world = world_pose
+            .rotation()
+            .rotate(Vec3::new(0.0, 0.0, 1.0))
+            .map_err(|_| RoboticsImportError::InvalidParameter {
+                field: "site.rotation",
+                detail: format!("failed to rotate +Z axis for site {site_name:?}"),
+            })?;
+        let exclude = if exclude_site_body { site.body } else { None };
+        Ok(self.world.raycast(
+            [t.x, t.y, t.z],
+            [z_world.x, z_world.y, z_world.z],
+            cutoff_m,
+            exclude,
+            true,
+        )?)
+    }
+
+    /// Render a deterministic row-major `width × height` optical-axis depth image `[m]`
+    /// from named MJCF `<camera>` (OpenGL `-Z` optical axis, `-1.0` on miss, non-mutating)
+    /// using spherical-grid accelerated [`RoboticsWorld::multi_raycast`].
+    pub fn render_depth_camera(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<f64>, RoboticsImportError> {
+        let &cidx = self.camera_index_by_name.get(camera_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "render_depth_camera",
+                name: camera_name.to_owned(),
+            }
+        })?;
+        let cam = self.sensor_bank.scene.cameras[cidx];
+        let model = Arc::clone(self.world.model());
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &model,
+            base,
+            self.world.qpos(),
+            self.world.qvel(),
+            &mut self.art_ws,
+        )?;
+        let world_pose = match cam.body {
+            None => cam.local_pose,
+            Some(li) => fk.world_from_link[li]
+                .compose(cam.local_pose)
+                .map_err(|_| RoboticsImportError::InvalidParameter {
+                    field: "camera.pose",
+                    detail: format!("failed to compose world pose for camera {camera_name:?}"),
+                })?,
+        };
+        let t = world_pose.translation();
+        let q = *world_pose.rotation().as_quat();
+        let cpose = ColliderPose::from_quaternion([t.x, t.y, t.z], [q.w, q.x, q.y, q.z])
+            .map_err(|_| RoboticsImportError::InvalidParameter {
+                field: "camera.pose",
+                detail: format!("non-finite or degenerate pose for camera {camera_name:?}"),
+            })?;
+        let cam_z_vec = world_pose
+            .rotation()
+            .rotate(Vec3::new(0.0, 0.0, 1.0))
+            .map_err(|_| RoboticsImportError::InvalidParameter {
+                field: "camera.rotation",
+                detail: format!("failed to rotate camera Z axis for {camera_name:?}"),
+            })?;
+        let ray_cam = RayCameraSpec::pinhole_from_fovy(width, height, cam.fovy_deg.to_radians())
+            .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+        let npix = (width as usize).saturating_mul(height as usize);
+        let mut dirs = Vec::with_capacity(npix);
+        generate_camera_directions_into(&ray_cam, &cpose, &mut dirs)
+            .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+
+        let mask = RayDataFieldMask::DEPTH;
+        let opts = MultiRayOptions {
+            include_static: true,
+            exclude_body: if exclude_camera_body {
+                cam.body.map(|li| (li + 1) as u32)
+            } else {
+                None
+            },
+            cutoff: cutoff_m,
+            field_mask: mask,
+            camera_depth_axis: Some(([t.x, t.y, t.z], [cam_z_vec.x, cam_z_vec.y, cam_z_vec.z])),
+            ..MultiRayOptions::DEFAULT
+        };
+        let mut ws = MultiRayWorkspace::with_capacity(self.world.geom_count());
+        let mut out = MultiRayOutput::with_capacity(npix, mask);
+        self.world
+            .multi_raycast([t.x, t.y, t.z], &dirs, &opts, &mut ws, &mut out)?;
+        let mut depths = Vec::with_capacity(npix);
+        for i in 0..npix {
+            let d = if out.geom_ids()[i] >= 0 {
+                out.depth(i).unwrap_or(-1.0)
+            } else {
+                -1.0
+            };
+            depths.push(d);
+        }
+        Ok(depths)
     }
 
     /// Advance the loaded world by one default MJCF `<option timestep=.../>` step.
@@ -6756,6 +6908,66 @@ endsolid unit_cube
             audit.receipt.passed,
             "fwdinv failed on resting STL cube: linf_abs={}",
             audit.receipt.linf_abs_err
+        );
+    }
+
+    #[test]
+    fn mjcf_raycast_from_site_and_render_depth_camera_measure_exact_geometry() {
+        // Robot body at z = 1.2 with a downward-pointing rangefinder site (local +Z -> world -Z)
+        // and a world-fixed overhead camera at (0, 0, 2.0) looking straight down (-Z) onto
+        // the floor (z = 0) and a pedestal centered at (0, 0, 0.25) with top face at z = 0.50.
+        let xml = r#"<mujoco model="ray_and_depth">
+  <compiler angle="degree"/>
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1"/>
+    <geom name="pedestal" type="box" pos="0 0 0.25" size="0.3 0.3 0.25"/>
+    <camera name="overhead" pos="0 0 2.0" fovy="60"/>
+    <body name="drone" pos="0 0 1.2">
+      <freejoint name="root"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+      <geom name="drone_shell" type="sphere" size="0.1"/>
+      <site name="lidar_down" pos="0 0 0" euler="180 0 0"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load ray scene");
+
+        // 1. Site rangefinder on drone (z=1.2, +Z rotated 180 deg -> world -Z) excluding drone_shell
+        //    hits top of pedestal at z = 0.50 -> exact distance = 0.70 m!
+        let hit = scene
+            .raycast_from_site("lidar_down", 5.0, true)
+            .expect("site raycast")
+            .expect("must hit pedestal");
+        assert_eq!(hit.geom_id, scene.geom_id_by_name["pedestal"]);
+        assert!(
+            (hit.distance_m - 0.70).abs() <= 1.0e-9,
+            "expected 0.70 m to pedestal top, got {}",
+            hit.distance_m
+        );
+
+        // 2. Overhead 5x5 depth camera at z = 2.0 looking down (-Z):
+        //    center pixel (row=2, col=2) hits top of drone sphere at z = 1.30 -> depth = 0.70 m;
+        //    corner pixels hit floor at z = 0.00 -> depth = 2.00 m (planar camera-Z depth!).
+        let depths = scene
+            .render_depth_camera("overhead", 5, 5, 10.0, false)
+            .expect("depth camera");
+        assert_eq!(depths.len(), 25);
+        let center_depth = depths[2 * 5 + 2];
+        assert!(
+            (center_depth - 0.70).abs() <= 1.0e-6,
+            "center pixel must hit drone top at depth 0.70 m, got {center_depth}"
+        );
+        let corner_depth = depths[0];
+        assert!(
+            (corner_depth - 2.00).abs() <= 1.0e-6,
+            "corner pixel must hit floor at planar optical-axis depth 2.00 m, got {corner_depth}"
         );
     }
 }

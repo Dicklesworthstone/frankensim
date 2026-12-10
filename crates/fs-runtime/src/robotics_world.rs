@@ -158,9 +158,14 @@ pub use crate::tactile::{
     TouchGridContact, TouchGridDeposition, TouchGridDescriptor, TouchGridReceipt, TouchGridSensor,
     TouchGridTarget, TouchGridWrenchFrame,
 };
-use fs_query::gjk_epa::ConvexGeom;
+use fs_query::gjk_epa::{CcdWarmStart, ConvexGeom};
 use fs_query::hull::ConvexHull;
 use fs_query::primitives::{ColliderPose, ColliderShape, ContactPoint, ContactQuery};
+pub use fs_query::ray_batch::{
+    MultiRayOptions, MultiRayOutput, MultiRayWorkspace, RayBatchError, RayDataFieldMask,
+    RayOpticalPolicy, SdfRayConfig,
+};
+use fs_query::ray_batch::{RayGeom, RayGeomShape, multi_ray as query_multi_ray};
 pub use fs_query::sdf::ParametricSdf;
 use fs_query::sdf::SdfGeometry;
 use fs_query::sdf::octree_sdf::{OctreeSdf, TriangleBvh};
@@ -772,6 +777,9 @@ pub struct RoboticsWorldConfig {
     /// Enable opt-in `Estimate`-authority rotating-link speculative CCD fallback
     /// (`fs_contact::speculative`) on fast convex pairs missed by discrete narrowphase (default `true`).
     pub enable_speculative_ccd: bool,
+    /// Retain per-geom-pair GJK/EPA [`CcdWarmStart`] support witnesses across committed steps
+    /// for temporal narrowphase coherence (default `true`; checkpointed for 0-ULP replay).
+    pub enable_narrowphase_warmstart: bool,
     /// World uniform magnetic flux density `B_world` `[T]` fed to `Magnetometer`
     /// sensors (default `[0.0, 0.0, 0.0]`).
     pub magnetic_world: [f64; 3],
@@ -843,6 +851,7 @@ impl Default for RoboticsWorldConfig {
             max_contacts_per_pair: DEFAULT_MAX_CONTACTS_PER_PAIR,
             manifold_dedup_tol_m: DEFAULT_MANIFOLD_DEDUP_TOL_M,
             enable_speculative_ccd: true,
+            enable_narrowphase_warmstart: true,
             enable_joint_frictionloss: true,
             enable_primal_warmstart: true,
             fluid_medium: FluidMedium::vacuum(),
@@ -993,6 +1002,7 @@ pub struct PreparedSubstep {
     /// Command cloned for preview/finish purity.
     pub command: WorldCommand,
     detected_meta: Vec<DetectedContactMeta>,
+    ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
 }
 
 /// Forward-evaluation skip stage for [`RoboticsWorld::preview_skip`]
@@ -1165,6 +1175,8 @@ pub enum RoboticsWorldError {
     Fluid(FluidError),
     /// Analytical velocity-Jacobian (`mjd_smooth_vel`) derivative refusal.
     Derivative(DerivativeError),
+    /// Spherical-grid raycast / depth-camera batch query refusal.
+    RayBatch(RayBatchError),
 }
 
 impl fmt::Display for RoboticsWorldError {
@@ -1185,11 +1197,27 @@ impl fmt::Display for RoboticsWorldError {
             Self::Tactile(e) => write!(f, "tactile sensor error: {e}"),
             Self::Fluid(e) => write!(f, "fluid model error: {e}"),
             Self::Derivative(e) => write!(f, "derivative error: {e}"),
+            Self::RayBatch(e) => write!(f, "raycast error: {e}"),
         }
     }
 }
 
 impl std::error::Error for RoboticsWorldError {}
+
+/// Single-ray surface intersection hit returned by [`RoboticsWorld::raycast`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldRayHit {
+    /// Struck [`RoboticsWorld`] geom ID (as returned by [`RoboticsWorld::add_geom`]).
+    pub geom_id: usize,
+    /// Struck articulated link index (`None` for static world fixtures).
+    pub link_index: Option<usize>,
+    /// Distance along the unit ray direction `[m]`.
+    pub distance_m: f64,
+    /// World hit point `[m]`.
+    pub point_world: [f64; 3],
+    /// Unit outward surface normal at the hit point in world coordinates.
+    pub normal_world: [f64; 3],
+}
 
 /// Options for analytical smooth velocity Jacobian assembly (`mjd_smooth_vel`)
 /// via [`RoboticsWorld::smooth_vel_jacobian`].
@@ -1413,6 +1441,7 @@ pub struct RoboticsWorldCheckpoint {
     fluid_medium: FluidMedium,
     last_qfrc_fluid: Vec<f64>,
     last_fluid_receipt: FluidAccumulationReceipt,
+    ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
 }
 
 impl RoboticsWorldCheckpoint {
@@ -1502,6 +1531,8 @@ pub struct RoboticsWorld {
     fluid_ws: Option<FluidWorkspace>,
     last_qfrc_fluid: Vec<f64>,
     last_fluid_receipt: FluidAccumulationReceipt,
+    ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
+    hull_ray_bvhs: BTreeMap<usize, Arc<TriangleBvh>>,
     prepared: Option<PreparedSubstep>,
     prepared_contacts_stale: bool,
 }
@@ -1693,6 +1724,8 @@ impl RoboticsWorld {
             fluid_ws: None,
             last_qfrc_fluid: vec![0.0; nv],
             last_fluid_receipt: FluidAccumulationReceipt::default(),
+            ccd_warmstarts: BTreeMap::new(),
+            hull_ray_bvhs: BTreeMap::new(),
             prepared: None,
             prepared_contacts_stale: false,
         })
@@ -2504,6 +2537,7 @@ impl RoboticsWorld {
         self.last_pgs_receipt = None;
         self.last_qfrc_fluid.fill(0.0);
         self.last_fluid_receipt = FluidAccumulationReceipt::default();
+        self.ccd_warmstarts.clear();
         self.sensor_cache.begin_step();
         Ok(())
     }
@@ -2594,6 +2628,7 @@ impl RoboticsWorld {
             fluid_medium: self.config.fluid_medium,
             last_qfrc_fluid: self.last_qfrc_fluid.clone(),
             last_fluid_receipt: self.last_fluid_receipt,
+            ccd_warmstarts: self.ccd_warmstarts.clone(),
         }
     }
 
@@ -2693,6 +2728,7 @@ impl RoboticsWorld {
         self.config.fluid_medium = cp.fluid_medium;
         self.last_qfrc_fluid.copy_from_slice(&cp.last_qfrc_fluid);
         self.last_fluid_receipt = cp.last_fluid_receipt;
+        self.ccd_warmstarts = cp.ccd_warmstarts.clone();
         self.metric_ws.reset_constraint_warmstart();
         self.prepared = None;
         self.prepared_contacts_stale = false;
@@ -2704,6 +2740,19 @@ impl RoboticsWorld {
     #[must_use]
     pub fn tree_awake(&self) -> &[bool] {
         &self.tree_awake
+    }
+
+    /// Number of registered collision geoms in this world.
+    #[must_use]
+    pub fn geom_count(&self) -> usize {
+        self.geoms.len()
+    }
+
+    /// Number of active per-geom-pair GJK/EPA [`CcdWarmStart`] entries cached for narrowphase
+    /// temporal coherence.
+    #[must_use]
+    pub fn narrowphase_warmstart_count(&self) -> usize {
+        self.ccd_warmstarts.len()
     }
 
     fn mark_tree_awake(&mut self, tree_id: usize) {
@@ -3202,6 +3251,7 @@ impl RoboticsWorld {
             tree_awake: awake_next,
             command: command.clone(),
             detected_meta: batch.meta,
+            ccd_warmstarts: batch.ccd_warmstarts,
         });
         Ok(self.prepared.as_ref().expect("just set"))
     }
@@ -3409,6 +3459,25 @@ impl RoboticsWorld {
             let mut pass_last_np_error: Option<String> = None;
             let mut pass_culled = 0usize;
             let mut pass_speculative_ccd = 0usize;
+            let mut pass_warmstarts: BTreeMap<(usize, usize), CcdWarmStart> = BTreeMap::new();
+            if self.config.enable_narrowphase_warmstart && self.config.enable_sleep {
+                // Preserve cached warmstarts for sleeping geom pairs skipped by SAP broadphase.
+                for (&(ga, gb), &ws) in &self.ccd_warmstarts {
+                    if ga < ngeom && gb < ngeom {
+                        let a_awake = self.geoms[ga]
+                            .link
+                            .and_then(|li| self.model.tree_id(li))
+                            .is_some_and(|tid| awake_next[tid]);
+                        let b_awake = self.geoms[gb]
+                            .link
+                            .and_then(|li| self.model.tree_id(li))
+                            .is_some_and(|tid| awake_next[tid]);
+                        if !a_awake && !b_awake && ws.valid {
+                            pass_warmstarts.insert((ga, gb), ws);
+                        }
+                    }
+                }
+            }
 
             for pair in &body_pairs {
                 let b1 = pair.hi as usize;
@@ -3508,16 +3577,28 @@ impl RoboticsWorld {
                             pose: geom_world_poses[gb],
                             margin: 0.0,
                         };
+                        let mut pair_ws = if self.config.enable_narrowphase_warmstart {
+                            self.ccd_warmstarts.get(&(ga, gb)).copied().unwrap_or_default()
+                        } else {
+                            CcdWarmStart::default()
+                        };
+                        let ws_arg = self
+                            .config
+                            .enable_narrowphase_warmstart
+                            .then_some(&mut pair_ws);
                         match collide_geom_pair(
                             &pa,
                             &pb,
                             &query,
                             &self.config.dispatch,
                             &mut self.narrow_scratch,
-                            None,
+                            ws_arg,
                             &mut cp_buf,
                         ) {
                             Ok(rec) => {
+                                if self.config.enable_narrowphase_warmstart && pair_ws.valid {
+                                    pass_warmstarts.insert((ga, gb), pair_ws);
+                                }
                                 let mut emitted_discrete = 0usize;
                                 for cp in &cp_buf[..rec.count] {
                                     // MuJoCo `gap`: contacts inside `(includemargin, margin]`
@@ -3671,6 +3752,7 @@ impl RoboticsWorld {
                     broadphase_pairs: body_pairs.len(),
                     contacts_culled: pass_culled,
                     speculative_ccd_contacts: pass_speculative_ccd,
+                    ccd_warmstarts: pass_warmstarts,
                 });
             }
             for (li, body) in sap_bodies.iter_mut().skip(1).enumerate() {
@@ -3738,6 +3820,7 @@ impl RoboticsWorld {
             fluid_receipt,
             qfrc_bias: _,
             parity_contacts: _,
+            ccd_warmstarts: next_ccd_warmstarts,
         } = solved;
         // Advance elastic-plastic joint spring return map atomically before mutating world state.
         let joint_plastic_update =
@@ -3784,6 +3867,11 @@ impl RoboticsWorld {
         self.last_tendon_limit_frc = tendon_limit_frc;
         self.last_qfrc_fluid = qfrc_fluid;
         self.last_fluid_receipt = fluid_receipt;
+        if self.config.enable_narrowphase_warmstart {
+            self.ccd_warmstarts = next_ccd_warmstarts;
+        } else {
+            self.ccd_warmstarts.clear();
+        }
         if let Some((next_jp, jp_rec)) = joint_plastic_update {
             self.joint_plastic = next_jp;
             self.last_joint_plastic_return = Some(jp_rec);
@@ -5038,6 +5126,7 @@ impl RoboticsWorld {
             tree_awake: awake_next,
             command: command.clone(),
             detected_meta: batch.meta,
+            ccd_warmstarts: batch.ccd_warmstarts,
         };
         let solved_res = self.solve_prepared(&local_prep, &[], false);
         self.metric_ws.reset_constraint_warmstart();
@@ -5227,6 +5316,7 @@ impl RoboticsWorld {
             tree_awake: awake_next,
             command: command.clone(),
             detected_meta: batch.meta,
+            ccd_warmstarts: batch.ccd_warmstarts,
         })
     }
 
@@ -5646,6 +5736,134 @@ impl RoboticsWorld {
         out.geom_a_index = out.geom_a_index.map(|local| ids_a[local]);
         out.geom_b_index = out.geom_b_index.map(|local| ids_b[local]);
         Ok(out)
+    }
+
+    /// Cast a batch of rays from shared world `origin_world` along `directions_world`
+    /// against all registered world geoms using spherical-grid acceleration
+    /// (MuJoCo `mj_multiRay`, non-mutating of simulation dynamics).
+    ///
+    /// Supports every [`WorldShape`] variant (`Primitive`, `Hull` via a lazily cached
+    /// triangle BVH, `HeightField`, `PrimitiveSdf`, `ParametricSdf`, `OctreeSdf`, and
+    /// `TriangleMesh`). Body IDs follow MuJoCo convention: `0` for static world fixtures
+    /// and `(link_index + 1) as u32` for articulated links (use `options.exclude_body` to
+    /// skip self-intersections on the mounting link).
+    pub fn multi_raycast(
+        &mut self,
+        origin_world: [f64; 3],
+        directions_world: &[[f64; 3]],
+        options: &MultiRayOptions,
+        workspace: &mut MultiRayWorkspace,
+        out: &mut MultiRayOutput,
+    ) -> Result<(), RoboticsWorldError> {
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &self.model,
+            base,
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        let link_poses = fk.world_from_link.to_vec();
+
+        // Lazily cache exact TriangleBvh meshes for any WorldShape::Hull geoms.
+        for (gid, g) in self.geoms.iter().enumerate() {
+            if let WorldShape::Hull(ref hull) = g.shape
+                && !self.hull_ray_bvhs.contains_key(&gid)
+            {
+                let tris: Vec<[usize; 3]> = hull
+                    .triangles()
+                    .iter()
+                    .map(|t| [t[0] as usize, t[1] as usize, t[2] as usize])
+                    .collect();
+                let bvh = TriangleBvh::from_mesh(hull.vertices(), &tris)
+                    .map_err(|_| RoboticsWorldError::Invalid("failed to build ray BVH for hull"))?;
+                self.hull_ray_bvhs.insert(gid, Arc::new(bvh));
+            }
+        }
+
+        let mut ray_geoms: Vec<RayGeom<'_>> = Vec::with_capacity(self.geoms.len());
+        for (gid, g) in self.geoms.iter().enumerate() {
+            let world_pose = match g.link {
+                None => g.local_pose,
+                Some(li) => link_poses[li]
+                    .compose(g.local_pose)
+                    .map_err(|_| RoboticsWorldError::Invalid("failed to compose ray geom pose"))?,
+            };
+            let cpose = se3_to_collider_pose(world_pose)?;
+            let rshape = match &g.shape {
+                WorldShape::Primitive(s) => RayGeomShape::Primitive(*s),
+                WorldShape::Hull(_) => RayGeomShape::Mesh(
+                    self.hull_ray_bvhs
+                        .get(&gid)
+                        .expect("hull ray BVH populated above")
+                        .as_ref(),
+                ),
+                WorldShape::HeightField(hf) => RayGeomShape::HeightField(hf.as_ref()),
+                WorldShape::PrimitiveSdf(s) => RayGeomShape::Sdf(SdfGeometry::Primitive(*s)),
+                WorldShape::ParametricSdf(p) => RayGeomShape::Sdf(SdfGeometry::Parametric(*p)),
+                WorldShape::OctreeSdf(oct) => RayGeomShape::Sdf(SdfGeometry::Octree(oct.as_ref())),
+                WorldShape::TriangleMesh(bvh) => RayGeomShape::Mesh(bvh.as_ref()),
+            };
+            let (body_id, is_static) = match g.link {
+                None => (0u32, true),
+                Some(li) => ((li + 1) as u32, false),
+            };
+            ray_geoms.push(RayGeom::from_shape(rshape, cpose).with_body(body_id, is_static));
+        }
+
+        query_multi_ray(
+            &ray_geoms,
+            origin_world,
+            directions_world,
+            options,
+            workspace,
+            out,
+        )
+        .map_err(RoboticsWorldError::RayBatch)
+    }
+
+    /// Cast a single ray from `origin_world` along `direction_world` up to `cutoff_m`
+    /// (MuJoCo `mj_ray`, non-mutating), optionally excluding all geoms attached to
+    /// `exclude_link` and toggling `include_static` world fixtures.
+    pub fn raycast(
+        &mut self,
+        origin_world: [f64; 3],
+        direction_world: [f64; 3],
+        cutoff_m: f64,
+        exclude_link: Option<usize>,
+        include_static: bool,
+    ) -> Result<Option<WorldRayHit>, RoboticsWorldError> {
+        let mask = RayDataFieldMask::DIST | RayDataFieldMask::POINT | RayDataFieldMask::NORMAL;
+        let opts = MultiRayOptions {
+            include_static,
+            exclude_body: exclude_link.map(|li| (li + 1) as u32),
+            cutoff: cutoff_m,
+            field_mask: mask,
+            ..MultiRayOptions::DEFAULT
+        };
+        let mut ws = MultiRayWorkspace::with_capacity(self.geoms.len());
+        let mut out = MultiRayOutput::with_capacity(1, mask);
+        self.multi_raycast(origin_world, &[direction_world], &opts, &mut ws, &mut out)?;
+        let gid_i32 = *out.geom_ids().first().unwrap_or(&-1);
+        if gid_i32 < 0 {
+            return Ok(None);
+        }
+        let geom_id = gid_i32 as usize;
+        let distance_m = out.distance(0).unwrap_or(-1.0);
+        if !(distance_m.is_finite() && distance_m >= 0.0) {
+            return Ok(None);
+        }
+        let point_world = out.point(0).unwrap_or([0.0; 3]);
+        let normal_world = out.normal(0).unwrap_or([0.0; 3]);
+        let link_index = self.geoms.get(geom_id).and_then(|g| g.link);
+        Ok(Some(WorldRayHit {
+            geom_id,
+            link_index,
+            distance_m,
+            point_world,
+            normal_world,
+        }))
     }
 
     /// Compute discrete-time finite-difference state-transition Jacobians
@@ -8043,6 +8261,9 @@ impl RoboticsWorld {
             fluid_receipt,
             qfrc_bias,
             parity_contacts,
+            ccd_warmstarts: redetected
+                .map(|b| b.ccd_warmstarts)
+                .unwrap_or_else(|| prep.ccd_warmstarts.clone()),
         }))
     }
 }
@@ -8079,6 +8300,7 @@ struct SolvedSubstep {
     fluid_receipt: FluidAccumulationReceipt,
     qfrc_bias: Vec<f64>,
     parity_contacts: Vec<ParityContact>,
+    ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
 }
 
 /// Deterministic 3×3 symmetric Jacobi eigendecomposition (zero FMA, zero heap allocs).
@@ -8169,6 +8391,7 @@ struct DetectedBatch {
     broadphase_pairs: usize,
     contacts_culled: usize,
     speculative_ccd_contacts: usize,
+    ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
 }
 
 fn build_speculative_geom<'a>(
@@ -13527,5 +13750,187 @@ mod tests {
         );
         assert_eq!(d_pen.geom_a_index, Some(a_lo_gid));
         assert_eq!(d_pen.geom_b_index, Some(floor_gid));
+    }
+
+    #[test]
+    fn narrowphase_ccd_warmstart_populates_and_replays_bit_identically_across_checkpoint_restore() {
+        // Two convex hulls (octahedron-like box hulls) resting/sliding against each other so
+        // general convex GJK/EPA + MultiCCD populates and reuses `CcdWarmStart` entries!
+        let b0 = Link::new(
+            "hull_a",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            iso_inertia(1.5, 0.03),
+        );
+        let b1 = Link::new(
+            "hull_b",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            iso_inertia(1.5, 0.03),
+        );
+        let model = Arc::new(ArticulatedModel::new(vec![b0, b1]).expect("model"));
+        let q0 = vec![
+            0.0, 0.0, 0.12, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.34, 1.0, 0.0, 0.0, 0.0,
+        ];
+        let v0 = vec![0.0; 12];
+        let mut w = RoboticsWorld::new(
+            model,
+            q0.clone(),
+            v0.clone(),
+            RoboticsWorldConfig::default(),
+        )
+        .expect("world");
+        let hull = Arc::new(ConvexHull::box_hull([0.10, 0.10, 0.10]).expect("box hull"));
+        w.add_geom(WorldGeom::new(
+            None,
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Plane),
+            0.6,
+        ))
+        .expect("floor");
+        w.add_geom(WorldGeom::new(
+            Some(0),
+            Se3::identity(),
+            WorldShape::Hull(Arc::clone(&hull)),
+            0.6,
+        ))
+        .expect("h0");
+        w.add_geom(WorldGeom::new(
+            Some(1),
+            Se3::identity(),
+            WorldShape::Hull(Arc::clone(&hull)),
+            0.6,
+        ))
+        .expect("h1");
+
+        let cmd = WorldCommand::zero(12);
+        assert_eq!(w.narrowphase_warmstart_count(), 0);
+        for _ in 0..25 {
+            w.step(0.004, &cmd).expect("step");
+        }
+        let ws_count = w.narrowphase_warmstart_count();
+        assert!(
+            ws_count >= 1,
+            "stacked convex hulls must populate GJK/EPA CcdWarmStart cache, got {ws_count}"
+        );
+
+        // Non-mutating dry-runs must preserve warmstart count and checkpoint exactly.
+        let cp = w.checkpoint();
+        let _snap = w
+            .extract_forward_snapshot(0.004, &cmd, &[], &[], &[])
+            .expect("dry-run snapshot");
+        assert_eq!(w.narrowphase_warmstart_count(), ws_count);
+
+        for _ in 0..15 {
+            w.step(0.004, &cmd).expect("branch A");
+        }
+        let q_a = w.qpos().to_vec();
+        let v_a = w.qvel().to_vec();
+
+        w.restore(&cp).expect("restore");
+        assert_eq!(w.narrowphase_warmstart_count(), ws_count);
+        for _ in 0..15 {
+            w.step(0.004, &cmd).expect("branch B");
+        }
+        assert_eq!(w.qpos(), q_a.as_slice(), "0-ULP qpos replay with CcdWarmStart");
+        assert_eq!(w.qvel(), v_a.as_slice(), "0-ULP qvel replay with CcdWarmStart");
+
+        w.reset_state(0.0, &q0, &v0).expect("reset_state");
+        assert_eq!(w.narrowphase_warmstart_count(), 0);
+    }
+
+    #[test]
+    fn raycast_and_multi_raycast_hit_primitives_convex_hulls_and_respect_exclude_link() {
+        let b0 = Link::new(
+            "robot",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            iso_inertia(1.0, 0.02),
+        );
+        let model = Arc::new(ArticulatedModel::new(vec![b0]).expect("model"));
+        // Robot link 0 at (0, 0, 1.0)
+        let q0 = vec![0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+        let v0 = vec![0.0; 6];
+        let mut w =
+            RoboticsWorld::new(model, q0, v0, RoboticsWorldConfig::default()).expect("world");
+
+        let floor_gid = w
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.5,
+            ))
+            .expect("floor");
+        let self_gid = w
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.15 }),
+                0.5,
+            ))
+            .expect("self sphere");
+        let hull = Arc::new(ConvexHull::box_hull([0.2, 0.2, 0.2]).expect("hull"));
+        let hull_gid = w
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(1.5, 0.0, 1.0)).expect("hull pose"),
+                WorldShape::Hull(hull),
+                0.5,
+            ))
+            .expect("target hull");
+
+        // 1. Ray downward from link 0 center (0, 0, 1.0) excluding link 0 hits floor at d = 1.0 m!
+        let hit_floor = w
+            .raycast([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], 10.0, Some(0), true)
+            .expect("ray floor")
+            .expect("must hit floor");
+        assert_eq!(hit_floor.geom_id, floor_gid);
+        assert_eq!(hit_floor.link_index, None);
+        assert!((hit_floor.distance_m - 1.0).abs() <= 1.0e-12);
+        assert!((hit_floor.normal_world[2] - 1.0).abs() <= 1.0e-12);
+
+        // 2. Ray along +X from (0, 0, 1.0) excluding link 0 hits the static ConvexHull face at x = 1.3 m!
+        let hit_hull = w
+            .raycast([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 10.0, Some(0), true)
+            .expect("ray hull")
+            .expect("must hit hull");
+        assert_eq!(hit_hull.geom_id, hull_gid);
+        assert!((hit_hull.distance_m - 1.3).abs() <= 1.0e-11);
+        assert!((hit_hull.point_world[0] - 1.3).abs() <= 1.0e-11);
+
+        // 3. Ray from (-1.0, 0, 1.0) along +X without exclude hits robot sphere at x = -0.15 (d = 0.85)!
+        let hit_self = w
+            .raycast([-1.0, 0.0, 1.0], [1.0, 0.0, 0.0], 10.0, None, true)
+            .expect("ray self")
+            .expect("must hit robot sphere");
+        assert_eq!(hit_self.geom_id, self_gid);
+        assert_eq!(hit_self.link_index, Some(0));
+        assert!((hit_self.distance_m - 0.85).abs() <= 1.0e-12);
+
+        // 4. Multi-ray fan simultaneously hits floor, hull, and misses sky (+Z).
+        let mask = RayDataFieldMask::DIST;
+        let opts = MultiRayOptions {
+            exclude_body: Some(1),
+            cutoff: 5.0,
+            field_mask: mask,
+            ..MultiRayOptions::DEFAULT
+        };
+        let mut ws = MultiRayWorkspace::with_capacity(4);
+        let mut out = MultiRayOutput::with_capacity(3, mask);
+        w.multi_raycast(
+            [0.0, 0.0, 1.0],
+            &[[0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            &opts,
+            &mut ws,
+            &mut out,
+        )
+        .expect("multi_raycast");
+        assert_eq!(out.geom_ids(), &[floor_gid as i32, hull_gid as i32, -1]);
+        assert!((out.distance(0).unwrap() - 1.0).abs() <= 1.0e-12);
+        assert!((out.distance(1).unwrap() - 1.3).abs() <= 1.0e-11);
     }
 }
