@@ -77,6 +77,17 @@ impl fmt::Display for LeaseRefusal {
     }
 }
 
+impl From<LeaseRefusal> for crate::AllocError {
+    fn from(refusal: LeaseRefusal) -> Self {
+        Self::LeaseExhausted {
+            site: refusal.what,
+            requested_bytes: refusal.requested_bytes,
+            used_bytes: refusal.used_bytes,
+            limit_bytes: refusal.limit_bytes,
+        }
+    }
+}
+
 /// Canonically serialized lease accounting snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaseReceipt {
@@ -2264,6 +2275,12 @@ impl fmt::Debug for OperationMemoryLease {
 }
 
 impl OperationMemoryLease {
+    /// Whether both handles govern the same live byte ledger.
+    #[must_use]
+    pub fn shares_ledger_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
     /// A lease enforcing a hard byte limit.
     #[must_use]
     pub fn bounded(limit_bytes: u64) -> Self {
@@ -3386,6 +3403,12 @@ pub struct LeaseCharge {
 }
 
 impl LeaseCharge {
+    /// Whether this reservation is held against the supplied operation lease.
+    #[must_use]
+    pub fn belongs_to(&self, lease: &OperationMemoryLease) -> bool {
+        self.lease.shares_ledger_with(lease)
+    }
+
     /// Bytes held by this charge.
     #[must_use]
     pub fn bytes(&self) -> u64 {

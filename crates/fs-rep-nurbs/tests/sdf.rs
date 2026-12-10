@@ -11,17 +11,19 @@
 use asupersync::time::TimeSource;
 use asupersync::types::{Budget, Time};
 use core::ops::ControlFlow;
+use fs_alloc::{AllocError, OperationMemoryLease};
 use fs_evidence::NumericalKind;
 use fs_exec::{
     AdmittedBudget, BudgetConsumption, BudgetRefusal, CancelGate, Cancelled, Cx, ExecMode,
-    RunError, RunId, StreamKey, TileKernel, TilePlan, TilePool, TilePoolCompletionDisposition,
+    RunError, RunId, StreamKey, TileFailure, TileKernel, TilePlan, TilePool,
+    TilePoolCompletionDisposition,
 };
 use fs_geom::{Aabb, Chart, Differentiability, Point3};
 use fs_rep_nurbs::sdf::{
-    ControlAabbRun, Orientation, SdfDistanceBudget, SdfDistanceRun, SdfTile, SdfTileRequest,
-    SdfTileRun, ShellSdf, ShellSdfChart, generate_tile, generate_tile_with_cx,
+    ControlAabbRun, Orientation, SdfDistanceBudget, SdfDistanceRun, SdfTile, SdfTileOutput,
+    SdfTileRequest, SdfTileRun, ShellSdf, ShellSdfChart, generate_tile, generate_tile_with_cx,
 };
-use fs_rep_nurbs::{KnotVector, NurbsCurve, NurbsSurface, Rat, TrimLoop, TrimmedPatch};
+use fs_rep_nurbs::{KnotVector, NurbsCurve, NurbsError, NurbsSurface, Rat, TrimLoop, TrimmedPatch};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -827,6 +829,24 @@ const TILE_REQUEST: SdfTileRequest = SdfTileRequest {
     max_output_bytes: 32,
 };
 
+struct GeometryLeaseProbe<F>(F);
+
+impl<F: Fn(&Cx<'_>) + Sync> TileKernel for GeometryLeaseProbe<F> {
+    type Out = u64;
+
+    fn tiles(&self) -> TilePlan {
+        TilePlan::new("nurbs/geometry-lease-probe", 1)
+    }
+
+    fn run(&self, _tile: u64, cx: &Cx<'_>) -> ControlFlow<Cancelled, u64> {
+        (self.0)(cx);
+        match cx.checkpoint() {
+            Ok(()) => ControlFlow::Continue(1),
+            Err(cancelled) => ControlFlow::Break(cancelled),
+        }
+    }
+}
+
 fn tile_plane() -> (ShellSdfChart, Aabb) {
     let shell = ShellSdf::new(vec![unit_plane()], vec![None], Orientation::Outward).expect("plane");
     let support = shell.control_aabb(0.125).expect("control support");
@@ -923,26 +943,35 @@ fn budgeted_sphere_tile_passes_geometric_gate_within_the_work_ceiling() {
         max_samples: 512,
         max_output_bytes: 2048,
     };
-    let gate = CancelGate::new();
-    let tile = with_tile_context(
-        &gate,
+    let lease = OperationMemoryLease::bounded(8 * 1024 * 1024);
+    let published = Mutex::new(None);
+    let kernel = GeometryLeaseProbe(|cx: &Cx<'_>| {
+        let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("ambient budget");
+        let SdfTileRun::Complete { tile } =
+            generate_tile_with_cx(&chart, &aabb, request, &mut budget, cx).expect("sphere tile")
+        else {
+            panic!("the admitted sphere tile must complete");
+        };
+        assert!(budget.consumption().cost_charged <= WORK_CEILING);
+        *published.lock().expect("tile result") = Some(tile);
+    });
+    let (outcome, _) = TilePool::for_host(1, 7).run_declared_leased_budgeted(
+        &kernel,
+        &CancelGate::new(),
+        RunId(1),
         Budget {
             cost_quota: Some(WORK_CEILING),
             ..Budget::INFINITE
         },
-        None,
-        |cx| {
-            let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("ambient budget");
-            let SdfTileRun::Complete { tile } =
-                generate_tile_with_cx(&chart, &aabb, request, &mut budget, cx)
-                    .expect("sphere tile")
-            else {
-                panic!("the admitted sphere tile must complete");
-            };
-            assert!(budget.consumption().cost_charged <= WORK_CEILING);
-            tile
-        },
+        &lease,
     );
+    assert_eq!(outcome.expect("native sphere worker"), 1);
+    let tile = published
+        .into_inner()
+        .expect("tile result")
+        .expect("sphere tile");
+    assert_eq!(lease.receipt().used_bytes, 2048);
+    assert!(lease.receipt().peak_bytes > 2048);
     assert_eq!(tile.values.len(), 512);
     assert_eq!(tile.downgraded, 0);
     assert!(
@@ -951,7 +980,7 @@ fn budgeted_sphere_tile_passes_geometric_gate_within_the_work_ceiling() {
         tile.worst_near_width
     );
     let mut worst_error = 0.0_f64;
-    for (index, value) in tile.values.into_iter().enumerate() {
+    for (index, value) in tile.values.iter().copied().enumerate() {
         let index = u32::try_from(index).expect("grid sample index fits u32");
         let [x, y, z] = [index % 8, (index / 8) % 8, index / 64]
             .map(|cell| -1.4 + f64::from(cell) * (2.8 / 7.0));
@@ -970,6 +999,232 @@ fn budgeted_sphere_tile_passes_geometric_gate_within_the_work_ceiling() {
         "512 sphere samples, worst signed distance error {worst_error:.6e}, near width {:.6e}, splits {}",
         tile.worst_near_width, tile.total_splits
     );
+    drop(tile);
+    assert_eq!(lease.receipt().used_bytes, 0);
+}
+
+#[test]
+fn geometry_lease_binds_chart_inputs_and_published_tiles() {
+    let pool = TilePool::for_host(1, 7);
+    let lease = OperationMemoryLease::bounded(8 * 1024 * 1024);
+    let output = Mutex::new(None);
+    let aabb = Aabb::new(
+        Point3::new(0.0625, 0.0625, 0.25),
+        Point3::new(0.1875, 0.1875, 0.75),
+    );
+    let build = GeometryLeaseProbe(|cx: &Cx<'_>| {
+        let lease = cx.lease().expect("pool memory");
+        let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("geometry budget");
+        let at_entry = lease.receipt().used_bytes;
+        let ControlFlow::Continue(small) = ShellSdf::new_with_cx(
+            vec![unit_plane()],
+            vec![Some(square_hole_trim())],
+            Orientation::Unknown,
+            &mut budget,
+            cx,
+        )
+        .expect("small shell") else {
+            panic!("small shell admission stopped");
+        };
+        let small_capacity = lease.receipt().used_bytes - at_entry;
+        assert!(small_capacity > 0);
+        drop(small);
+        assert_eq!(lease.receipt().used_bytes, at_entry);
+
+        let mut surfaces = Vec::with_capacity(5);
+        surfaces.push(unit_plane());
+        let mut trims = Vec::with_capacity(7);
+        trims.push(Some(square_hole_trim()));
+        let extra_capacity = (surfaces.capacity() - 1) * core::mem::size_of::<NurbsSurface<f64>>()
+            + (trims.capacity() - 1) * core::mem::size_of::<Option<TrimmedPatch>>();
+        let unleased = ShellSdf::new(surfaces, trims, Orientation::Unknown).expect("legacy shell");
+        let ControlFlow::Continue(chart) =
+            ShellSdfChart::new_with_cx(unleased, 1e-4, 48, 0.125, &mut budget, cx)
+                .expect("adopt buffered geometry")
+        else {
+            panic!("chart adoption stopped");
+        };
+        let chart_live = lease.receipt().used_bytes;
+        assert_eq!(
+            chart_live - at_entry,
+            small_capacity + extra_capacity as u64
+        );
+
+        let stripped = Cx::new(
+            cx.cancel_gate(),
+            cx.arena(),
+            cx.stream_key(),
+            cx.budget(),
+            cx.mode(),
+        );
+        let stripped = if let Some(clock) = cx.time_source() {
+            stripped.with_time_source(clock)
+        } else {
+            stripped
+        };
+        let before = budget.consumption();
+        assert!(!budget.matches_ambient_context(&stripped));
+        assert!(
+            chart
+                .eval_with_cx(aabb.min, &mut budget, &stripped)
+                .is_err()
+        );
+        assert_eq!(budget.consumption(), before);
+        assert_eq!(
+            chart.eval(aabb.min, &stripped).error.kind,
+            NumericalKind::NoClaim
+        );
+        assert!(matches!(
+            generate_tile(&chart, &aabb, 2, 1e-4, 48),
+            Err(NurbsError::MemoryCapability { .. })
+        ));
+
+        let SdfTileRun::Complete { tile } =
+            generate_tile_with_cx(&chart, &aabb, TILE_REQUEST, &mut budget, cx)
+                .expect("leased tile")
+        else {
+            panic!("leased tile did not finish");
+        };
+        let output_bytes = TILE_REQUEST.max_output_bytes as u64;
+        assert_trimmed_plane_tile(&tile);
+        assert_eq!(lease.receipt().used_bytes, chart_live + output_bytes);
+        let live = lease.receipt();
+        let limit = live.limit_bytes.expect("bounded lease");
+        let pressure = lease
+            .reserve(
+                "test competing geometry",
+                limit - live.used_bytes - (output_bytes - 1),
+            )
+            .expect("leave one byte too little for another tile");
+        match generate_tile_with_cx(&chart, &aabb, TILE_REQUEST, &mut budget, cx) {
+            Err(NurbsError::MemoryLease(refusal)) => {
+                assert_eq!(refusal.what, "nurbs-tile-values");
+                assert_eq!(refusal.requested_bytes, output_bytes);
+                assert_eq!(refusal.used_bytes + output_bytes, limit + 1);
+            }
+            other => panic!("second tile must refuse before allocation: {other:?}"),
+        }
+        drop(pressure);
+        drop(tile);
+        assert_eq!(lease.receipt().used_bytes, chart_live);
+        *output.lock().expect("publish chart") = Some(chart);
+    });
+    let (built, _) = pool.run_declared_leased_budgeted(
+        &build,
+        &CancelGate::new(),
+        RunId(2),
+        Budget::INFINITE,
+        &lease,
+    );
+    assert_eq!(built.expect("geometry worker"), 1);
+    let chart = output
+        .into_inner()
+        .expect("stored chart")
+        .expect("leased chart");
+    let retained = lease.receipt().used_bytes;
+    assert!(retained > 0);
+    let foreign = OperationMemoryLease::bounded(8 * 1024 * 1024);
+    let probe = GeometryLeaseProbe(|cx: &Cx<'_>| {
+        let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("point admission");
+        if cx.lease().expect("pool lease").shares_ledger_with(&lease) {
+            let ControlFlow::Continue(sample) = chart
+                .eval_with_cx(aabb.min, &mut budget, cx)
+                .expect("original lease")
+            else {
+                panic!("original lease did not finish");
+            };
+            assert_eq!(sample.error.kind, NumericalKind::Estimate);
+            assert!((sample.signed_distance - 0.25).abs() < 1e-4);
+        } else {
+            let before = budget.consumption();
+            assert!(matches!(
+                chart.eval_with_cx(aabb.min, &mut budget, cx),
+                Err(NurbsError::MemoryCapability {
+                    stage: "nurbs-chart-point"
+                })
+            ));
+            assert_eq!(budget.consumption(), before);
+            assert_eq!(chart.eval(aabb.min, cx).error.kind, NumericalKind::NoClaim);
+        }
+    });
+    assert_eq!(
+        pool.run_declared_leased_budgeted(
+            &probe,
+            &CancelGate::new(),
+            RunId(3),
+            Budget::INFINITE,
+            &foreign,
+        )
+        .0
+        .expect("foreign executor rejected geometry"),
+        1
+    );
+    assert_eq!(
+        pool.run_declared_leased_budgeted(
+            &probe,
+            &CancelGate::new(),
+            RunId(4),
+            Budget::INFINITE,
+            &lease.clone(),
+        )
+        .0
+        .expect("cloned handle retains capability"),
+        1
+    );
+    assert_eq!(foreign.receipt().used_bytes, 0);
+    assert_eq!(lease.receipt().used_bytes, retained);
+
+    let starved_point = GeometryLeaseProbe(|cx: &Cx<'_>| {
+        let lease = cx.lease().expect("pool lease");
+        let live = lease.receipt();
+        let _pressure = lease
+            .reserve(
+                "test chart allocation pressure",
+                live.limit_bytes.expect("bounded") - live.used_bytes,
+            )
+            .expect("hold remaining space before normal Chart evaluation");
+        let sample = chart.eval(aabb.min, cx);
+        assert!(sample.signed_distance.is_infinite());
+        assert_eq!(sample.error.kind, NumericalKind::NoClaim);
+        assert!(
+            cx.is_cancel_requested(),
+            "the normal chart path requests fault drain"
+        );
+    });
+    let result = pool
+        .run_declared_leased_budgeted_witnessed(
+            &starved_point,
+            &CancelGate::new(),
+            RunId(5),
+            Budget::INFINITE,
+            &lease,
+        )
+        .expect("chart allocation fault witness");
+    result.verify_bundle().expect("chart refusal verifies");
+    let (outcome, _, witness) = result.into_parts();
+    assert!(matches!(
+        outcome,
+        Err(RunError::TileFailed {
+            failure: TileFailure::Allocation(AllocError::LeaseExhausted {
+                site: "nurbs-closest-surface",
+                ..
+            }),
+            completed: 0,
+            ..
+        })
+    ));
+    assert_eq!(
+        witness.lease_refusals_after() - witness.lease_refusals_before(),
+        1
+    );
+    assert_eq!(witness.joined_workers(), witness.launched_workers());
+    assert_eq!(witness.live_tile_scopes_at_seal(), 0);
+    assert_eq!(witness.lease_used_before(), retained);
+    assert_eq!(witness.lease_used_after(), retained);
+    drop(chart);
+    assert_eq!(lease.receipt().used_bytes, 0);
+    assert_eq!(lease.receipt().release_invariant_violations, 0);
+    println!("retained chart {retained} B, retained tile 32 B, missing and foreign leases refused");
 }
 
 #[test]
@@ -1137,7 +1392,7 @@ fn trimmed_shell_workflow(
     budget: &mut AdmittedBudget<'_>,
     cx: &Cx<'_>,
     polls: &mut ShellWorkflowPolls,
-) -> Result<ControlFlow<BudgetRefusal, SdfTile>, fs_rep_nurbs::NurbsError> {
+) -> Result<ControlFlow<BudgetRefusal, SdfTileOutput>, fs_rep_nurbs::NurbsError> {
     let shell = match ShellSdf::new_with_cx(
         vec![unit_plane()],
         vec![Some(square_hole_trim())],
@@ -1336,18 +1591,32 @@ impl TileKernel for TrimmedShellKernel {
             .with_time_source(&clock);
         let mut budget = AdmittedBudget::admit_ambient(&cx, 0).expect("worker admission");
         let mut phase_polls = ShellWorkflowPolls::default();
-        let result = trimmed_shell_workflow(&mut budget, &cx, &mut phase_polls)
-            .expect("trimmed SDF workflow");
+        let result = trimmed_shell_workflow(&mut budget, &cx, &mut phase_polls);
         *self.observed.lock().expect("worker output") = Some((phase_polls, budget.consumption()));
         match result {
-            ControlFlow::Continue(tile) => {
+            Ok(ControlFlow::Continue(tile)) => {
                 assert_trimmed_plane_tile(&tile);
-                ControlFlow::Continue(tile.values.iter().fold(0_u64, |hash, value| {
+                let lease = cx.lease().expect("worker lease");
+                let live = lease.receipt().used_bytes;
+                assert_eq!(tile.leased_bytes(), TILE_REQUEST.max_output_bytes as u64);
+                let fingerprint = tile.values.iter().fold(0_u64, |hash, value| {
                     hash.rotate_left(7) ^ u64::from(value.to_bits())
-                }))
+                });
+                drop(tile);
+                assert_eq!(
+                    live - lease.receipt().used_bytes,
+                    TILE_REQUEST.max_output_bytes as u64
+                );
+                ControlFlow::Continue(fingerprint)
             }
-            ControlFlow::Break(BudgetRefusal::Cancelled { .. }) => ControlFlow::Break(Cancelled),
-            ControlFlow::Break(other) => panic!("unexpected worker budget stop: {other:?}"),
+            Ok(ControlFlow::Break(BudgetRefusal::Cancelled { .. })) => {
+                ControlFlow::Break(Cancelled)
+            }
+            Ok(ControlFlow::Break(other)) => panic!("unexpected worker budget stop: {other:?}"),
+            Err(NurbsError::MemoryLease(fault)) => {
+                ControlFlow::Break(cx.refuse(TileFailure::Allocation(fault.into())))
+            }
+            Err(error) => panic!("trimmed SDF workflow: {error}"),
         }
     }
 }
@@ -1355,8 +1624,8 @@ impl TileKernel for TrimmedShellKernel {
 #[test]
 fn trimmed_shell_cancel_drains_the_executor_and_restarts() {
     let pool = TilePool::for_host(2, 7);
-    let lease = fs_alloc::OperationMemoryLease::bounded(8 * 1024 * 1024);
-    let run = |ordinal, cancel_at| {
+    let lease = OperationMemoryLease::bounded(8 * 1024 * 1024);
+    let run = |lease: &OperationMemoryLease, ordinal, cancel_at| {
         let kernel = TrimmedShellKernel {
             cancel_at,
             observed: Mutex::new(None),
@@ -1373,7 +1642,7 @@ fn trimmed_shell_cancel_drains_the_executor_and_restarts() {
                     cost_quota: Some(1_073_741_824),
                     ..Budget::INFINITE
                 },
-                &lease,
+                lease,
             )
             .expect("real executor completion");
         result
@@ -1392,11 +1661,12 @@ fn trimmed_shell_cancel_drains_the_executor_and_restarts() {
             .expect("real kernel must have run");
         (outcome, witness, phase_polls, used)
     };
-    let (reference, _, polls, reference_use) = run(1, None);
+    let (reference, _, polls, reference_use) = run(&lease, 1, None);
     let reference = reference.expect("normal trimmed tile output");
-    assert!(polls.before_chart > 5);
+    let peak = lease.receipt().peak_bytes;
+    assert!(polls.before_chart > 7);
     for (ordinal, tick, phase) in [
-        (2, 5, "nurbs-shell-trim-validation"),
+        (2, 7, "nurbs-shell-trim-validation"),
         (
             3,
             u64::from(polls.before_chart) - 1,
@@ -1411,7 +1681,7 @@ fn trimmed_shell_cancel_drains_the_executor_and_restarts() {
             "nurbs-tile-publication",
         ),
     ] {
-        let (outcome, witness, _, used) = run(ordinal, Some(tick));
+        let (outcome, witness, _, used) = run(&lease, ordinal, Some(tick));
         assert!(matches!(
             outcome,
             Err(RunError::Cancelled {
@@ -1436,9 +1706,43 @@ fn trimmed_shell_cancel_drains_the_executor_and_restarts() {
             witness.lease_used_after()
         );
     }
-    let (restart, _, _, restart_use) = run(8, None);
+    let (restart, _, _, restart_use) = run(&lease, 8, None);
     assert_eq!(restart.expect("restarted output"), reference);
     assert_eq!(restart_use, reference_use);
+    let exact = OperationMemoryLease::bounded(peak);
+    let (replay, _, _, replay_use) = run(&exact, 9, None);
+    assert_eq!(replay.expect("exact peak admits a full run"), reference);
+    assert_eq!(replay_use, reference_use);
+    assert_eq!(exact.receipt().peak_bytes, peak);
+
+    let short = OperationMemoryLease::bounded(peak - 1);
+    let (outcome, witness, _, _) = run(&short, 10, None);
+    let Err(RunError::TileFailed {
+        failure: TileFailure::Allocation(AllocError::LeaseExhausted { site, .. }),
+        completed: 0,
+        ..
+    }) = outcome
+    else {
+        panic!("one byte below the real peak must drain a typed tile fault: {outcome:?}");
+    };
+    assert!(site.starts_with("nurbs-"));
+    let receipt = short.receipt();
+    let fault = receipt
+        .first_refusal
+        .expect("geometry fault recorded on the lease");
+    assert_eq!(fault.what, site);
+    assert_eq!(fault.requested_bytes + fault.used_bytes, peak);
+    assert_eq!(receipt.refusals, 1);
+    assert_eq!(receipt.release_invariant_violations, 0);
+    assert_eq!(witness.joined_workers(), witness.launched_workers());
+    assert_eq!(witness.live_tile_scopes_at_seal(), 0);
+    println!(
+        "geometry lease peak {peak} B, one-byte-short fault at {site}, joined {}/{} workers, live scopes {}, lease bytes {}",
+        witness.joined_workers(),
+        witness.launched_workers(),
+        witness.live_tile_scopes_at_seal(),
+        receipt.used_bytes
+    );
 }
 
 #[test]

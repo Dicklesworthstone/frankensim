@@ -711,25 +711,20 @@ fn enforce_surface_retained_envelope(
     converted_bytes: u128,
     frontier_bytes: u128,
     final_eval_workspace_bytes: u128,
-) -> Result<(), NurbsError> {
-    let conversion_peak = source_bytes
-        .checked_add(conversion_peak_allocated_bytes)
-        .ok_or_else(|| NurbsError::Domain {
-            what: "closest-surface conversion peak accounting overflows u128".to_string(),
-        })?;
+) -> Result<u128, NurbsError> {
     let traversal_peak = checked_sum(
-        &[source_bytes, converted_bytes, frontier_bytes],
-        "closest-surface traversal retained bytes",
+        &[converted_bytes, frontier_bytes, final_eval_workspace_bytes],
+        "closest-surface traversal and evaluation retained bytes",
     )?;
-    let final_eval_peak = traversal_peak
-        .checked_add(final_eval_workspace_bytes)
-        .ok_or_else(|| NurbsError::Domain {
-            what: "closest-surface final-evaluation peak accounting overflows u128".to_string(),
-        })?;
+    let scratch_bytes = conversion_peak_allocated_bytes.max(traversal_peak);
     enforce_retained_bytes(
-        conversion_peak.max(traversal_peak).max(final_eval_peak),
+        checked_sum(
+            &[source_bytes, scratch_bytes],
+            "closest-surface retained bytes",
+        )?,
         "surface",
-    )
+    )?;
+    Ok(scratch_bytes)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1039,6 +1034,8 @@ struct SurfaceClosestPlan {
 struct SurfaceClosestExecutionPlan {
     base: SurfaceBasePlan,
     subdivision: SurfaceClosestPlan,
+    #[cfg(feature = "nurbs-sdf")]
+    scratch_bytes: u128,
 }
 
 fn surface_queue_shape(
@@ -1171,7 +1168,7 @@ fn preflight_surface_closest_with_poll(
     )?;
     let final_eval_workspace_bytes =
         surface_final_eval_workspace_bytes(base.order_u, base.order_v)?;
-    enforce_surface_retained_envelope(
+    let _scratch_bytes = enforce_surface_retained_envelope(
         base.source_bytes,
         base.conversion_peak_allocated_bytes,
         base.converted_bytes,
@@ -1184,6 +1181,8 @@ fn preflight_surface_closest_with_poll(
     Ok(ClosestWorkRun::Complete(SurfaceClosestExecutionPlan {
         base,
         subdivision,
+        #[cfg(feature = "nurbs-sdf")]
+        scratch_bytes: _scratch_bytes,
     }))
 }
 
@@ -2503,6 +2502,7 @@ pub(crate) fn closest_point_surface_in_region_with_poll(
     tol: f64,
     max_splits: u32,
     region: Option<&mut SurfaceRegionPredicate<'_>>,
+    lease: Option<&fs_alloc::OperationMemoryLease>,
     should_cancel: &mut impl FnMut() -> bool,
 ) -> Result<Option<DistanceBracketEstimate>, NurbsError> {
     validate_closest_request(q, tol, max_splits)?;
@@ -2510,6 +2510,8 @@ pub(crate) fn closest_point_surface_in_region_with_poll(
         ClosestWorkRun::Complete(plan) => plan,
         ClosestWorkRun::Cancelled => return Ok(None),
     };
+    let _scratch =
+        crate::reserve_geometry_bytes(lease, "nurbs-closest-surface", plan.scratch_bytes)?;
     // The conversion, evaluation and orchestration callbacks are invoked
     // sequentially. A checkpoint borrow ends before any nested kernel runs.
     let gate = std::cell::RefCell::new(should_cancel);

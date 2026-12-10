@@ -11,6 +11,7 @@ description = "Rational B-spline charts: i128-bounded exact refinement, certifie
 layer = "L2"
 
 [dependencies]
+fs-alloc = { path = "../fs-alloc" }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
 fs-geom = { path = "../fs-geom" }
@@ -20,7 +21,6 @@ fs-math = { path = "../fs-math" }
 [dev-dependencies]
 asupersync = { path = "../../../asupersync" }
 fs-ad = { path = "../fs-ad" }
-fs-alloc = { path = "../fs-alloc" }
 
 [features]
 # [F]-gated per the Ambition-Tag rule: the NURBS->SDF converter ships

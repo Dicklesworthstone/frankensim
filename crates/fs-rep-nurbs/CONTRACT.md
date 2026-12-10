@@ -1071,16 +1071,28 @@ The caller can carry one `Cx` and `AdmittedBudget` through
 `ShellSdf::new_with_cx`, `ShellSdfChart::new_with_cx`,
 `ShellSdfChart::eval_with_cx`, and `generate_tile_with_cx`. Admit the
 accountant with `AdmittedBudget::admit_ambient`. Each entry point checks the
-cancellation gate, ambient clock and limits against that admission before
-spending quota. Shell admission checks the existing shape caps before it
-visits any trim slot. Each exact
-trim work charge is reserved before loop, knot, control and endpoint
+cancellation gate, ambient clock, limits and memory ledger against that
+admission before spending quota. Shell admission checks the existing shape
+caps before it visits any trim slot. Each exact trim work charge is reserved
+before loop, knot, control and endpoint
 validation, against both the existing shell ceiling and the caller's cost
 quota. The kernel checks the same cancellation gate, deadline and poll quota
 through the nested validation. Chart preparation charges its plan scan and
 control support before traversal. Point and tile queries charge the admitted
 search envelopes using that same accountant. Interruption exposes neither
 an unfinished shell or chart nor a measured sample from interrupted work.
+
+With an operation lease, moving buffers into a shell admits the capacities
+of the surface and trim arrays, knot vectors, control-net rows, trim loops
+and their curves. A budgeted chart adopts existing buffers on the same
+terms. The charge follows the shell into the chart until storage drops.
+Leased geometry requires the same memory ledger, including when the caller
+uses a cloned handle. An unleased chart can still be borrowed as externally
+owned geometry. The execution path reserves the planned closest-search
+frontier and conversion peak, the differential workspace, and exact-trim
+generation and classification scratch on the caller's lease. The upper
+bound covers requested payload, and caller-side allocation before transfer,
+allocator overhead and thread stacks are outside that accounting.
 
 The chart retains the control-support box and distance plan validated at
 construction. Each point query checks its coordinates and reuses that plan.
@@ -1091,8 +1103,12 @@ before allocation. A caller-owned `AdmittedBudget` reserves the conservative
 whole-tile work envelope before sampling, and retains the charge on an
 interrupted run. Reusing one accountant across tiles shares cost and poll
 quotas. Its checkpoints cover planning, both nested searches, sign witnesses,
-storage and the final publication boundary. Cancellation or budget exhaustion
-returns a typed stop with no tile. The tile is restart-only and exposes no
+storage and the final publication boundary. The published
+`SdfTileOutput` holds the quantized sample allocation's lease until drop.
+With a lease, insufficient bytes return a typed memory refusal before the
+affected allocation. The nonfallible `Chart::eval` reports a lease fault
+to its executor and returns a no-claim value. Cancellation or work-budget
+exhaustion returns a typed stop with no tile. The tile is restart-only and exposes no
 checkpoint or partial buffer. The caller still owns executor-scope
 drain/finalize and the nested kernels retain their static frontier caps.
 The individual legacy point and refit routes do not charge this accountant.

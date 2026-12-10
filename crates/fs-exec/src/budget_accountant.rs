@@ -33,6 +33,7 @@
 
 use asupersync::time::TimeSource;
 use asupersync::types::{Budget, Time};
+use fs_alloc::OperationMemoryLease;
 
 use crate::cx::{CancelGate, Cx};
 
@@ -174,11 +175,16 @@ pub struct BudgetConsumption {
 pub struct AdmittedBudget<'clock> {
     admitted: Budget,
     clock: Option<&'clock dyn TimeSource>,
-    ambient_gate: Option<&'clock CancelGate>,
+    ambient: Option<AmbientResources<'clock>>,
     planned_cost: u64,
     polls_used: u32,
     cost_charged: u64,
     refusal: Option<BudgetRefusal>,
+}
+
+struct AmbientResources<'a> {
+    gate: &'a CancelGate,
+    lease: Option<&'a OperationMemoryLease>,
 }
 
 impl core::fmt::Debug for AdmittedBudget<'_> {
@@ -229,14 +235,18 @@ impl<'clock> AdmittedBudget<'clock> {
                 deadline_ns: deadline.as_nanos(),
             });
         }
-        Self::admit_with(admitted, planned_cost, clock, Some(cx.cancel_gate()))
+        let ambient = AmbientResources {
+            gate: cx.cancel_gate(),
+            lease: cx.lease(),
+        };
+        Self::admit_with(admitted, planned_cost, clock, Some(ambient))
     }
 
     fn admit_with(
         admitted: Budget,
         planned_cost: u64,
         clock: Option<&'clock dyn TimeSource>,
-        ambient_gate: Option<&'clock CancelGate>,
+        ambient: Option<AmbientResources<'clock>>,
     ) -> Result<Self, BudgetRefusal> {
         if let (Some(deadline), Some(clock)) = (admitted.deadline, clock) {
             let now = clock.now();
@@ -258,7 +268,7 @@ impl<'clock> AdmittedBudget<'clock> {
         Ok(Self {
             admitted,
             clock,
-            ambient_gate,
+            ambient,
             planned_cost,
             polls_used: 0,
             cost_charged: 0,
@@ -267,14 +277,19 @@ impl<'clock> AdmittedBudget<'clock> {
     }
 
     /// Whether this accountant was admitted from the same invocation's
-    /// cancellation gate, limits, and ambient clock. An explicitly clocked
+    /// cancellation gate, limits, clock, and memory lease. An explicitly clocked
     /// accountant carries no ambient invocation binding.
     #[must_use]
     pub fn matches_ambient_context(&self, cx: &Cx<'_>) -> bool {
         self.admitted == cx.budget()
-            && self
-                .ambient_gate
-                .is_some_and(|gate| core::ptr::eq(gate, cx.cancel_gate()))
+            && self.ambient.as_ref().is_some_and(|ambient| {
+                core::ptr::eq(ambient.gate, cx.cancel_gate())
+                    && match (ambient.lease, cx.lease()) {
+                        (Some(admitted), Some(lease)) => admitted.shares_ledger_with(lease),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
             && match (self.clock, cx.time_source()) {
                 (Some(admitted), Some(ambient)) => core::ptr::eq(admitted, ambient),
                 (None, None) => true,

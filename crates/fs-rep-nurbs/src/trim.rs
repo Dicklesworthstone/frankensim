@@ -8,12 +8,13 @@
 //! Ambiguous points (inside a hull box after bounded exact subdivision)
 //! are honestly `Boundary`, never a guessed in/out.
 
-use crate::NurbsError;
 use crate::curve::{
     AdmittedNurbsCurve, BezierConversionPlan, CurveAdmissionRun, CurveCloneRun, CurveEvaluationRun,
     NurbsCurve, SpanBox,
 };
 use crate::rat::Rat;
+use crate::{NurbsError, reserve_geometry_bytes};
+use fs_alloc::{LeaseCharge, OperationMemoryLease};
 use fs_exec::Cx;
 
 /// Defensive work ceiling for one exact trim classification across all loops.
@@ -54,6 +55,11 @@ struct TrimClassificationQuery {
     max: [Rat; 2],
     witness: [Rat; 2],
     max_depth: u32,
+}
+
+struct TrimGeneration {
+    curve: NurbsCurve<Rat, 2>,
+    memory: Option<LeaseCharge>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1179,6 +1185,18 @@ impl<'a> AdmittedTrimmedPatch<'a> {
         work_remaining: &mut u128,
         should_cancel: &mut impl FnMut() -> bool,
     ) -> Result<TrimClassificationRun, NurbsError> {
+        self.classify_box_with_resources(min, max, max_depth, work_remaining, None, should_cancel)
+    }
+
+    pub(crate) fn classify_box_with_resources(
+        &self,
+        min: [Rat; 2],
+        max: [Rat; 2],
+        max_depth: u32,
+        work_remaining: &mut u128,
+        lease: Option<&OperationMemoryLease>,
+        should_cancel: &mut impl FnMut() -> bool,
+    ) -> Result<TrimClassificationRun, NurbsError> {
         let (persistent_source_bytes, witness) = match prepare_trim_classification_with_poll(
             *self,
             min,
@@ -1203,6 +1221,7 @@ impl<'a> AdmittedTrimmedPatch<'a> {
                 &query,
                 persistent_source_bytes,
                 work_remaining,
+                lease,
                 should_cancel,
             )? {
                 TrimWorkRun::Complete(Some(loop_winding)) => {
@@ -1664,7 +1683,7 @@ fn trim_classification_pass_work(control_count: usize, degree: usize) -> Result<
 fn preflight_trim_span_scratch(
     curve: AdmittedNurbsCurve<'_, Rat, 2>,
     persistent_source_bytes: u128,
-) -> Result<usize, NurbsError> {
+) -> Result<(usize, u128), NurbsError> {
     let knots = curve.knots();
     let control_count = curve.homogeneous_control_points().len();
     let span_capacity =
@@ -1684,16 +1703,20 @@ fn preflight_trim_span_scratch(
         .ok_or_else(|| NurbsError::Domain {
             what: "trim offending-interval retained-byte accounting overflows u128".to_string(),
         })?;
+    let scratch = box_bytes
+        .checked_add(interval_bytes)
+        .ok_or_else(|| NurbsError::Domain {
+            what: "trim span-classification scratch accounting overflows u128".to_string(),
+        })?;
     let peak = curve_bytes
-        .checked_add(box_bytes)
-        .and_then(|bytes| bytes.checked_add(interval_bytes))
+        .checked_add(scratch)
         .and_then(|bytes| bytes.checked_add(persistent_source_bytes))
         .ok_or_else(|| NurbsError::Domain {
             what: "trim span-classification peak retained-byte accounting overflows u128"
                 .to_string(),
         })?;
     enforce_trim_retained_bytes(peak, "span classification")?;
-    Ok(span_capacity)
+    Ok((span_capacity, scratch))
 }
 
 fn projected_subdivision_work(
@@ -1745,7 +1768,7 @@ fn preflight_trim_subdivision_retained(
     offending_count: usize,
     interval_capacity: usize,
     persistent_source_bytes: u128,
-) -> Result<(), NurbsError> {
+) -> Result<(u128, u128), NurbsError> {
     let knots = curve.knots();
     let growth_per_span = knots.degree().max(1);
     let final_growth = offending_count
@@ -1827,10 +1850,9 @@ fn preflight_trim_subdivision_retained(
         .ok_or_else(|| NurbsError::Domain {
             what: "trim projected classification bytes overflow u128".to_string(),
         })?;
-    enforce_trim_retained_bytes(
-        insertion_peak.max(conversion_peak).max(classification_peak),
-        "subdivision/conversion",
-    )
+    let peak = insertion_peak.max(conversion_peak).max(classification_peak);
+    enforce_trim_retained_bytes(peak, "subdivision/conversion")?;
+    Ok((final_bytes, peak - persistent_source_bytes))
 }
 
 fn collect_offending_intervals_with_poll(
@@ -1872,14 +1894,14 @@ fn collect_offending_intervals_with_poll(
 }
 
 fn subdivide_offending_intervals_with_poll(
-    mut work: NurbsCurve<Rat, 2>,
-    boxes: Vec<SpanBox<Rat, 2>>,
+    previous: TrimGeneration,
     offending: Vec<(Rat, Rat)>,
     persistent_source_bytes: u128,
     work_remaining: &mut u128,
+    lease: Option<&OperationMemoryLease>,
     should_cancel: &mut impl FnMut() -> bool,
-) -> Result<TrimWorkRun<NurbsCurve<Rat, 2>>, NurbsError> {
-    let admitted_work = work.admitted_after_validation();
+) -> Result<TrimWorkRun<TrimGeneration>, NurbsError> {
+    let admitted_work = previous.curve.admitted_after_validation();
     let (future_work, next_span_work, expected_conversion_insertions) =
         projected_subdivision_work(admitted_work, offending.len())?;
     require_trim_work(
@@ -1897,18 +1919,32 @@ fn subdivide_offending_intervals_with_poll(
         "midpoint subdivision and Bezier reconversion",
     )?;
     let interval_capacity = offending.capacity();
-    preflight_trim_subdivision_retained(
+    let (final_bytes, peak) = preflight_trim_subdivision_retained(
         admitted_work,
         offending.len(),
         interval_capacity,
         persistent_source_bytes,
     )?;
-    drop(boxes);
     if should_cancel() {
         return Ok(TrimWorkRun::Cancelled);
     }
+    let memory = reserve_geometry_bytes(lease, "nurbs-trim-generation", final_bytes)?;
+    // The old generation and the interval buffer are already held against
+    // this lease. Keep both charges until the new generation is ready.
+    let already_held = u128::from(previous.memory.as_ref().map_or(0, LeaseCharge::bytes))
+        + (interval_capacity as u128) * (core::mem::size_of::<(Rat, Rat)>() as u128);
+    let _scratch = reserve_geometry_bytes(
+        lease,
+        "nurbs-trim-subdivision",
+        peak.saturating_sub(already_held + final_bytes),
+    )?;
+    let _previous_memory = previous.memory;
+    let mut work = TrimGeneration {
+        curve: previous.curve,
+        memory,
+    };
     for (t0, t1) in offending {
-        let admitted_work = work.admitted_after_validation();
+        let admitted_work = work.curve.admitted_after_validation();
         if should_cancel() {
             return Ok(TrimWorkRun::Cancelled);
         }
@@ -1917,7 +1953,7 @@ fn subdivide_offending_intervals_with_poll(
             return Ok(TrimWorkRun::Cancelled);
         }
         // Exact midpoint insertion splits the offending span.
-        work = match admitted_work.insert_knot_with_poll(mid, should_cancel)? {
+        work.curve = match admitted_work.insert_knot_with_poll(mid, should_cancel)? {
             crate::curve::CurveInsertionRun::Complete { curve } => curve,
             crate::curve::CurveInsertionRun::Cancelled => return Ok(TrimWorkRun::Cancelled),
         };
@@ -1927,7 +1963,7 @@ fn subdivide_offending_intervals_with_poll(
             return Ok(TrimWorkRun::Cancelled);
         }
     }
-    let admitted_work = work.admitted_after_validation();
+    let admitted_work = work.curve.admitted_after_validation();
     // The aggregate refinement charge was consumed before the first midpoint
     // insertion and includes this external plan scan.
     let conversion_plan = match trim_bezier_conversion_plan_with_poll(
@@ -1947,7 +1983,7 @@ fn subdivide_offending_intervals_with_poll(
             ),
         });
     }
-    work = match admitted_work.to_bezier_form_with_poll(should_cancel)? {
+    work.curve = match admitted_work.to_bezier_form_with_poll(should_cancel)? {
         crate::curve::CurveBezierRun::Complete { curve } => curve,
         crate::curve::CurveBezierRun::Cancelled => return Ok(TrimWorkRun::Cancelled),
     };
@@ -1962,8 +1998,9 @@ fn initialize_trim_bezier_work_with_poll(
     curve: AdmittedNurbsCurve<'_, Rat, 2>,
     persistent_source_bytes: u128,
     work_remaining: &mut u128,
+    lease: Option<&OperationMemoryLease>,
     should_cancel: &mut impl FnMut() -> bool,
-) -> Result<TrimWorkRun<NurbsCurve<Rat, 2>>, NurbsError> {
+) -> Result<TrimWorkRun<TrimGeneration>, NurbsError> {
     let (initial_plan, initial_conversion_work) = match preflight_trim_bezier_conversion_with_poll(
         curve,
         persistent_source_bytes,
@@ -1993,14 +2030,23 @@ fn initialize_trim_bezier_work_with_poll(
     if should_cancel() {
         return Ok(TrimWorkRun::Cancelled);
     }
-    let work = match curve.to_bezier_form_with_poll(should_cancel)? {
+    let memory =
+        reserve_geometry_bytes(lease, "nurbs-trim-generation", initial_plan.converted_bytes)?;
+    let _scratch = reserve_geometry_bytes(
+        lease,
+        "nurbs-trim-conversion",
+        initial_plan
+            .peak_allocated_bytes
+            .saturating_sub(initial_plan.converted_bytes),
+    )?;
+    let curve = match curve.to_bezier_form_with_poll(should_cancel)? {
         crate::curve::CurveBezierRun::Complete { curve } => curve,
         crate::curve::CurveBezierRun::Cancelled => return Ok(TrimWorkRun::Cancelled),
     };
     if should_cancel() {
         return Ok(TrimWorkRun::Cancelled);
     }
-    Ok(TrimWorkRun::Complete(work))
+    Ok(TrimWorkRun::Complete(TrimGeneration { curve, memory }))
 }
 
 /// Certified winding number of one closed rational curve about `q`, or
@@ -2012,6 +2058,7 @@ fn loop_winding_box_with_poll(
     query: &TrimClassificationQuery,
     persistent_source_bytes: u128,
     work_remaining: &mut u128,
+    lease: Option<&OperationMemoryLease>,
     should_cancel: &mut impl FnMut() -> bool,
 ) -> Result<TrimWorkRun<Option<i64>>, NurbsError> {
     // Work in Bézier form so each span's control hull tightly bounds it.
@@ -2019,6 +2066,7 @@ fn loop_winding_box_with_poll(
         curve,
         persistent_source_bytes,
         work_remaining,
+        lease,
         should_cancel,
     )? {
         TrimWorkRun::Complete(work) => work,
@@ -2026,7 +2074,7 @@ fn loop_winding_box_with_poll(
     };
     let mut depth = 0u32;
     loop {
-        let admitted_work = work.admitted_after_validation();
+        let admitted_work = work.curve.admitted_after_validation();
         spend_trim_work(
             work_remaining,
             trim_classification_pass_work(
@@ -2035,7 +2083,9 @@ fn loop_winding_box_with_poll(
             )?,
             "span-box construction",
         )?;
-        let span_capacity = preflight_trim_span_scratch(admitted_work, persistent_source_bytes)?;
+        let (span_capacity, span_bytes) =
+            preflight_trim_span_scratch(admitted_work, persistent_source_bytes)?;
+        let _span_memory = reserve_geometry_bytes(lease, "nurbs-trim-span-scratch", span_bytes)?;
         let boxes = match admitted_work.span_boxes_with_poll(should_cancel)? {
             crate::curve::CurveSpanBoxesRun::Complete { boxes } => boxes,
             crate::curve::CurveSpanBoxesRun::Cancelled => return Ok(TrimWorkRun::Cancelled),
@@ -2078,12 +2128,13 @@ fn loop_winding_box_with_poll(
             }
             return Ok(TrimWorkRun::Complete(None));
         }
+        drop(boxes);
         work = match subdivide_offending_intervals_with_poll(
             work,
-            boxes,
             offending,
             persistent_source_bytes,
             work_remaining,
+            lease,
             should_cancel,
         )? {
             TrimWorkRun::Complete(work) => work,
@@ -2950,6 +3001,7 @@ mod tests {
                 &request,
                 persistent_source_bytes,
                 &mut healthy_work,
+                None,
                 &mut || {
                     total_polls += 1;
                     false
@@ -2966,6 +3018,7 @@ mod tests {
                 &request,
                 persistent_source_bytes,
                 &mut replay_work,
+                None,
                 &mut || {
                     replay_polls += 1;
                     replay_polls == total_polls

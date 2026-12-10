@@ -15,6 +15,7 @@ use crate::closest::{
     surface_subdivision_work_per_split,
 };
 use crate::rat::Rat;
+use crate::reserve_geometry_bytes;
 use crate::surface::{
     AdmittedNurbsSurface, NurbsSurface, SurfaceEvaluationRun, SurfacePartialsRun,
 };
@@ -22,9 +23,10 @@ use crate::trim::{
     AdmittedTrimmedPatch, Classification, TRIM_CLASSIFY_MAX_WORK_UNITS, TrimClassificationRun,
     TrimmedPatch, TrimmedPatchAdmissionRun,
 };
-use core::ops::ControlFlow;
+use core::ops::{ControlFlow, Deref};
+use fs_alloc::{LeaseCharge, OperationMemoryLease};
 use fs_evidence::NumericalCertificate;
-use fs_exec::{AdmittedBudget, BudgetRefusal, Cx};
+use fs_exec::{AdmittedBudget, BudgetRefusal, Cx, TileFailure};
 use fs_geom::{Aabb, BettiBounds, Chart, ChartSample, Differentiability, Point3, Vec3};
 use fs_math::{next_down, next_up};
 
@@ -110,6 +112,8 @@ pub struct ShellSdf {
     polish_work_units: u128,
     sign_work_units: u128,
     control_aabb_work_units: u128,
+    // Drop the owned input buffers before their shared lease reservation.
+    memory: Option<LeaseCharge>,
 }
 
 /// Gauss–Newton polish iterations (evaluated-distance improvement only).
@@ -225,8 +229,9 @@ impl ShellSdf {
     /// accountant can fund chart construction and queries. The existing
     /// trim-validation and query ceilings apply.
     ///
-    /// The caller owns the input storage and executor scope. This synchronous
-    /// restart-only operation drops its private state on a stop.
+    /// The input buffers were allocated by the caller. A context with a
+    /// memory lease admits their retained capacities before taking ownership.
+    /// This restart-only operation drops unpublished geometry on a stop.
     ///
     /// # Errors
     /// Refuses inconsistent budget contexts, malformed inputs and checked
@@ -280,8 +285,23 @@ impl ShellSdf {
         {
             return Ok(None);
         }
+        let mut shell = ShellSdf {
+            surfaces,
+            trims,
+            orientation,
+            base_work_units: 0,
+            trimmed_surface_count: 0,
+            split_work_units_per_round: 0,
+            polish_work_units: 0,
+            sign_work_units: 0,
+            control_aabb_work_units: 0,
+            memory: None,
+        };
+        if !shell.admit_owned_memory(&mut budget)? {
+            return Ok(None);
+        }
         let mut trimmed_surface_count = 0u128;
-        for trim in &trims {
+        for trim in &shell.trims {
             if sdf_checkpoint_refused(&mut budget, "nurbs-shell-trim-slot") {
                 return Ok(None);
             }
@@ -308,7 +328,7 @@ impl ShellSdf {
         let mut polish_work_units = 0u128;
         let mut max_evaluation_work = 0u128;
         let mut control_aabb_work_units = SDF_CONTROL_AABB_PHASE_WORK;
-        for surface in &surfaces {
+        for surface in &shell.surfaces {
             if sdf_checkpoint_refused(&mut budget, "nurbs-shell-surface-plan") {
                 return Ok(None);
             }
@@ -374,17 +394,12 @@ impl ShellSdf {
         };
         let sign_work_units =
             checked_work_product(&[max_evaluation_work, sign_multiplier], "sign fallback")?;
-        let shell = ShellSdf {
-            surfaces,
-            trims,
-            orientation,
-            base_work_units,
-            trimmed_surface_count,
-            split_work_units_per_round,
-            polish_work_units,
-            sign_work_units,
-            control_aabb_work_units,
-        };
+        shell.base_work_units = base_work_units;
+        shell.trimmed_surface_count = trimmed_surface_count;
+        shell.split_work_units_per_round = split_work_units_per_round;
+        shell.polish_work_units = polish_work_units;
+        shell.sign_work_units = sign_work_units;
+        shell.control_aabb_work_units = control_aabb_work_units;
         // Do not successfully construct a shell for which even a zero-split
         // query is deterministically inadmissible.
         if shell
@@ -397,6 +412,91 @@ impl ShellSdf {
             return Ok(None);
         }
         Ok(Some(shell))
+    }
+
+    fn check_memory_capability(
+        &self,
+        lease: Option<&OperationMemoryLease>,
+        stage: &'static str,
+    ) -> Result<(), NurbsError> {
+        if self
+            .memory
+            .as_ref()
+            .is_some_and(|memory| !lease.is_some_and(|lease| memory.belongs_to(lease)))
+        {
+            return Err(NurbsError::MemoryCapability { stage });
+        }
+        Ok(())
+    }
+
+    fn admit_owned_memory(
+        &mut self,
+        budget: &mut SdfBudget<'_, '_, '_>,
+    ) -> Result<bool, NurbsError> {
+        let lease = sdf_lease(budget);
+        self.check_memory_capability(lease, "nurbs-shell-geometry")?;
+        if lease.is_none() || self.memory.is_some() {
+            return Ok(true);
+        }
+        let Some(bytes) = self.retained_capacity_bytes(budget)? else {
+            return Ok(false);
+        };
+        self.memory = reserve_geometry_bytes(lease, "nurbs-shell-geometry", bytes)?;
+        Ok(true)
+    }
+
+    fn retained_capacity_bytes(
+        &self,
+        budget: &mut SdfBudget<'_, '_, '_>,
+    ) -> Result<Option<u128>, NurbsError> {
+        // Vec capacities describe real caller allocations. Sum them across
+        // both owned arrays, all nested row allocations, and every trim loop.
+        let mut bytes =
+            payload_capacity_bytes(&self.surfaces) + payload_capacity_bytes(&self.trims);
+        let mut entries_since_poll = 0;
+        for surface in &self.surfaces {
+            if sdf_checkpoint_refused(budget, "nurbs-shell-memory-plan")
+                || sdf_charge_refused(
+                    budget,
+                    "nurbs-shell-memory-plan",
+                    sdf_work_units(1 + surface.cpw.len() as u128)?,
+                )
+            {
+                return Ok(None);
+            }
+            bytes += payload_capacity_bytes(&surface.knots_u.knots);
+            bytes += payload_capacity_bytes(&surface.knots_v.knots);
+            bytes += payload_capacity_bytes(&surface.cpw);
+            for row in &surface.cpw {
+                bytes += payload_capacity_bytes(row);
+                if control_aabb_poll_due(&mut entries_since_poll, &mut || {
+                    sdf_checkpoint_refused(budget, "nurbs-shell-memory-plan")
+                }) {
+                    return Ok(None);
+                }
+            }
+        }
+        for trim in &self.trims {
+            let work = 1 + trim.as_ref().map_or(0, |trim| trim.loops.len() as u128);
+            if sdf_checkpoint_refused(budget, "nurbs-shell-memory-plan")
+                || sdf_charge_refused(budget, "nurbs-shell-memory-plan", sdf_work_units(work)?)
+            {
+                return Ok(None);
+            }
+            if let Some(trim) = trim {
+                bytes += payload_capacity_bytes(&trim.loops);
+                for loop_ in &trim.loops {
+                    bytes += payload_capacity_bytes(&loop_.curve.knots.knots);
+                    bytes += payload_capacity_bytes(&loop_.curve.cpw);
+                    if control_aabb_poll_due(&mut entries_since_poll, &mut || {
+                        sdf_checkpoint_refused(budget, "nurbs-shell-memory-plan")
+                    }) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        Ok(Some(bytes))
     }
 
     fn default_distance_budget(&self, max_splits: u32) -> Result<SdfDistanceBudget, NurbsError> {
@@ -499,6 +599,7 @@ impl ShellSdf {
         pad: f64,
         cx: &Cx<'_>,
     ) -> Result<ControlAabbRun, NurbsError> {
+        self.check_memory_capability(cx.lease(), "nurbs-shell-support")?;
         let mut should_cancel = || cx.checkpoint().is_err();
         self.control_aabb_with_poll(pad, &mut should_cancel)
     }
@@ -589,8 +690,9 @@ impl ShellSdf {
         budget: SdfDistanceBudget,
         cx: &Cx<'_>,
     ) -> Result<SdfDistanceRun, NurbsError> {
+        self.check_memory_capability(cx.lease(), "nurbs-shell-distance")?;
         let mut should_cancel = || cx.checkpoint().is_err();
-        match self.distance_with_poll(q, tol, budget, &mut should_cancel)? {
+        match self.distance_with_poll(q, tol, budget, cx.lease(), &mut should_cancel)? {
             Some((query, _)) => Ok(SdfDistanceRun::Complete { query }),
             None => Ok(SdfDistanceRun::Cancelled),
         }
@@ -602,10 +704,12 @@ impl ShellSdf {
         tol: f64,
         max_splits: u32,
     ) -> Result<(SdfQuery, AdmittedNurbsSurface<'_, f64>), NurbsError> {
+        self.check_memory_capability(None, "nurbs-shell-distance")?;
         self.distance_with_poll(
             q,
             tol,
             self.default_distance_budget(max_splits)?,
+            None,
             &mut || false,
         )?
         .ok_or_else(|| NurbsError::Domain {
@@ -618,6 +722,7 @@ impl ShellSdf {
         q: [f64; 3],
         tol: f64,
         budget: SdfDistanceBudget,
+        lease: Option<&OperationMemoryLease>,
         should_cancel: &mut impl FnMut() -> bool,
     ) -> Result<Option<(SdfQuery, AdmittedNurbsSurface<'_, f64>)>, NurbsError> {
         validate_distance_request(q, tol)?;
@@ -627,7 +732,7 @@ impl ShellSdf {
         {
             return Ok(None);
         }
-        self.distance_after_preflight(q, tol, budget, should_cancel)
+        self.distance_after_preflight(q, tol, budget, lease, should_cancel)
     }
 
     fn distance_after_preflight(
@@ -635,6 +740,7 @@ impl ShellSdf {
         q: [f64; 3],
         tol: f64,
         budget: SdfDistanceBudget,
+        lease: Option<&OperationMemoryLease>,
         should_cancel: &mut impl FnMut() -> bool,
     ) -> Result<Option<(SdfQuery, AdmittedNurbsSurface<'_, f64>)>, NurbsError> {
         let max_splits = budget.max_splits_per_surface;
@@ -667,7 +773,9 @@ impl ShellSdf {
                 .map(TrimmedPatch::admitted_after_validation);
             let cd = if let Some(trim) = trim {
                 let mut classify = |min, max, gate: &mut dyn FnMut() -> bool| {
-                    classify_trim_cell(trim, min, max, &mut trim_work_remaining, &mut || gate())
+                    classify_trim_cell(trim, min, max, &mut trim_work_remaining, lease, &mut || {
+                        gate()
+                    })
                 };
                 closest_point_surface_in_region_with_poll(
                     admitted,
@@ -675,6 +783,7 @@ impl ShellSdf {
                     tol,
                     max_splits,
                     Some(&mut classify),
+                    lease,
                     should_cancel,
                 )?
             } else {
@@ -684,6 +793,7 @@ impl ShellSdf {
                     tol,
                     max_splits,
                     None,
+                    lease,
                     should_cancel,
                 )?
             };
@@ -698,6 +808,8 @@ impl ShellSdf {
                         what: "NURBS shell split accounting exceeds u32".to_string(),
                     })?;
             let polished = if cd.upper.is_finite() {
+                let _scratch =
+                    reserve_differential_workspace(lease, "nurbs-surface-polish", admitted)?;
                 let Some(polished) =
                     polish_upper_with_poll(admitted, q, cd.param, cd.upper, should_cancel)
                 else {
@@ -714,6 +826,7 @@ impl ShellSdf {
                         polished.1,
                         polished.1,
                         &mut trim_work_remaining,
+                        lease,
                         should_cancel,
                     )? {
                         TrimClassificationRun::Complete { classification } => {
@@ -791,6 +904,7 @@ fn classify_trim_cell(
     min: [f64; 2],
     max: [f64; 2],
     work_remaining: &mut u128,
+    lease: Option<&OperationMemoryLease>,
     should_cancel: &mut impl FnMut() -> bool,
 ) -> Result<TrimClassificationRun, NurbsError> {
     if should_cancel() {
@@ -803,7 +917,7 @@ fn classify_trim_cell(
         trim_parameter_cell(max[1]),
     ) {
         (Some((umin, _)), Some((vmin, _)), Some((_, umax)), Some((_, vmax))) => trim
-            .classify_box_with_depth_budget_and_poll(
+            .classify_box_with_resources(
                 [umin, vmin],
                 [umax, vmax],
                 // A cell crossing a trim curve cannot become separated by
@@ -811,6 +925,7 @@ fn classify_trim_cell(
                 // promptly and spend the query's effort splitting the cell.
                 if min == max { 4 } else { 2 },
                 work_remaining,
+                lease,
                 should_cancel,
             ),
         // Out-of-range rationalization cannot exclude a cell or authorize a
@@ -819,6 +934,19 @@ fn classify_trim_cell(
             classification: Classification::Boundary,
         }),
     }
+}
+
+fn reserve_differential_workspace(
+    lease: Option<&OperationMemoryLease>,
+    site: &'static str,
+    surface: AdmittedNurbsSurface<'_, f64>,
+) -> Result<Option<LeaseCharge>, NurbsError> {
+    if lease.is_none() {
+        return Ok(None);
+    }
+    let (_, value) = surface.evaluation_envelope()?;
+    let (_, partials) = surface.partials_envelope()?;
+    reserve_geometry_bytes(lease, site, value.max(partials))
 }
 
 /// Damped Gauss–Newton on `min ‖S(u,v) − q‖²`: only an ACCEPTED
@@ -936,12 +1064,13 @@ impl ShellSdfChart {
         cx: &Cx<'_>,
     ) -> Result<ControlFlow<BudgetRefusal, Self>, NurbsError> {
         require_matching_budget(budget, cx)?;
+        shell.check_memory_capability(cx.lease(), "nurbs-chart-admission")?;
         let chart = Self::new_impl(shell, tol, max_splits, support_pad, Some((budget, cx)))?;
         publish_sdf_result(chart, budget)
     }
 
     fn new_impl(
-        shell: ShellSdf,
+        mut shell: ShellSdf,
         tol: f64,
         max_splits: u32,
         support_pad: f64,
@@ -962,6 +1091,9 @@ impl ShellSdfChart {
         if sdf_checkpoint_refused(&mut budget, "nurbs-chart-admission")
             || sdf_charge_refused(&mut budget, "nurbs-chart-plan", plan_work)
         {
+            return Ok(None);
+        }
+        if budget.is_some() && !shell.admit_owned_memory(&mut budget)? {
             return Ok(None);
         }
         let Some(distance_work) = shell.query_work_units_with_poll(distance_budget, &mut || {
@@ -1009,6 +1141,8 @@ impl ShellSdfChart {
         cx: &Cx<'_>,
     ) -> Result<ControlFlow<BudgetRefusal, ChartSample>, NurbsError> {
         require_matching_budget(budget, cx)?;
+        self.shell
+            .check_memory_capability(cx.lease(), "nurbs-chart-point")?;
         let q = [x.x, x.y, x.z];
         validate_distance_request(q, self.tol)?;
         let mut context = Some((&mut *budget, cx));
@@ -1021,7 +1155,7 @@ impl ShellSdfChart {
         {
             return publish_sdf_result(None, budget);
         }
-        let sample = self.sample_with_poll(q, &mut || {
+        let sample = self.sample_with_poll(q, cx.lease(), &mut || {
             sdf_checkpoint_refused(&mut context, "nurbs-chart-point")
         })?;
         let reached_publication =
@@ -1032,12 +1166,14 @@ impl ShellSdfChart {
     fn sample_with_poll(
         &self,
         q: [f64; 3],
+        lease: Option<&OperationMemoryLease>,
         should_cancel: &mut impl FnMut() -> bool,
     ) -> Result<ChartSample, NurbsError> {
         let Some((query, admitted_surface)) = self.shell.distance_after_preflight(
             q,
             self.tol,
             self.distance_budget,
+            lease,
             should_cancel,
         )?
         else {
@@ -1057,7 +1193,7 @@ impl ShellSdfChart {
         }
         let (mut lo, mut hi) = (query.lower, query.upper);
         let Some((sign, gradient)) =
-            self.sign_and_gradient(q, &query, admitted_surface, should_cancel)
+            self.sign_and_gradient(q, &query, admitted_surface, lease, should_cancel)?
         else {
             // A declared orientation cannot assign sign through a singular or
             // contradictory local chart. Preserve no nominal finite value that
@@ -1094,19 +1230,21 @@ impl ShellSdfChart {
         q: [f64; 3],
         query: &SdfQuery,
         surface: AdmittedNurbsSurface<'_, f64>,
+        lease: Option<&OperationMemoryLease>,
         should_cancel: &mut impl FnMut() -> bool,
-    ) -> Option<(f64, Option<Vec3>)> {
+    ) -> Result<Option<(f64, Option<Vec3>)>, NurbsError> {
         if should_cancel() {
-            return None;
+            return Ok(None);
         }
-        match self.shell.orientation {
+        let _scratch = reserve_differential_workspace(lease, "nurbs-surface-sign", surface)?;
+        Ok(match self.shell.orientation {
             Orientation::Unknown => Some((
                 1.0,
                 unsigned_gradient(surface, q, query.param, should_cancel),
             )),
             Orientation::Outward => oriented_sign_at(surface, q, query.param, should_cancel)
                 .or_else(|| self.regular_witness_sign(q, query, surface, should_cancel)),
-        }
+        })
     }
 
     fn regular_witness_sign(
@@ -1303,15 +1441,26 @@ fn oriented_sign_at(
 impl Chart for ShellSdfChart {
     fn eval(&self, x: Point3, cx: &Cx<'_>) -> ChartSample {
         let q = [x.x, x.y, x.z];
-        if validate_distance_request(q, self.tol).is_err() {
+        if self
+            .shell
+            .check_memory_capability(cx.lease(), "nurbs-chart-point")
+            .is_err()
+            || validate_distance_request(q, self.tol).is_err()
+        {
             return unavailable_chart_sample();
         }
         let mut cancelled = false;
-        self.sample_with_poll(q, &mut || {
+        match self.sample_with_poll(q, cx.lease(), &mut || {
             cancelled = cancelled || cx.checkpoint().is_err();
             cancelled
-        })
-        .unwrap_or_else(|_| unavailable_chart_sample())
+        }) {
+            Ok(sample) => sample,
+            Err(NurbsError::MemoryLease(refusal)) => {
+                let _ = cx.refuse(TileFailure::Allocation(refusal.into()));
+                unavailable_chart_sample()
+            }
+            Err(_) => unavailable_chart_sample(),
+        }
     }
 
     fn support(&self) -> Aabb {
@@ -1514,7 +1663,7 @@ mod tests {
         ] {
             let before = remaining;
             assert_eq!(
-                classify_trim_cell(admitted, min, max, &mut remaining, &mut || false)
+                classify_trim_cell(admitted, min, max, &mut remaining, None, &mut || false)
                     .expect("classification"),
                 TrimClassificationRun::Complete {
                     classification: expected
@@ -1522,7 +1671,9 @@ mod tests {
             );
             assert!(remaining < before, "each call spends the same allowance");
         }
-        assert!(classify_trim_cell(admitted, [0.5; 2], [0.5; 2], &mut 0, &mut || false,).is_err());
+        assert!(
+            classify_trim_cell(admitted, [0.5; 2], [0.5; 2], &mut 0, None, &mut || false).is_err()
+        );
     }
 
     #[test]
@@ -1550,7 +1701,7 @@ mod tests {
         };
         let mut polls = 0usize;
         let reference = shell
-            .distance_with_poll([0.3, 0.4, 0.5], 1e-3, budget, &mut || {
+            .distance_with_poll([0.3, 0.4, 0.5], 1e-3, budget, None, &mut || {
                 polls += 1;
                 false
             })
@@ -1562,7 +1713,7 @@ mod tests {
         for boundary in [1, 2, polls / 4, polls / 2, polls - 1, polls] {
             let mut visited = 0usize;
             let cancelled = shell
-                .distance_with_poll([0.3, 0.4, 0.5], 1e-3, budget, &mut || {
+                .distance_with_poll([0.3, 0.4, 0.5], 1e-3, budget, None, &mut || {
                     visited += 1;
                     visited == boundary
                 })
@@ -1649,7 +1800,7 @@ pub enum SdfTileRun {
     /// All samples and storage summaries passed the publication checkpoint.
     Complete {
         /// The finished, measured grid.
-        tile: SdfTile,
+        tile: SdfTileOutput,
     },
     /// The caller's budget latched cancellation, deadline, poll, or cost
     /// refusal. The operation publishes no value buffer or partial summary.
@@ -1657,6 +1808,29 @@ pub enum SdfTileRun {
         /// Exact refusal observed by the caller's shared accountant.
         reason: BudgetRefusal,
     },
+}
+
+/// A completed SDF tile that keeps any operation-lease reservation alive.
+#[derive(Debug)]
+pub struct SdfTileOutput {
+    tile: SdfTile,
+    memory: Option<LeaseCharge>,
+}
+
+impl SdfTileOutput {
+    /// The quantized payload bytes held against the operation lease.
+    #[must_use]
+    pub fn leased_bytes(&self) -> u64 {
+        self.memory.as_ref().map_or(0, LeaseCharge::bytes)
+    }
+}
+
+impl Deref for SdfTileOutput {
+    type Target = SdfTile;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tile
+    }
 }
 
 fn store_f32_with_error(value: f64) -> (f32, f64) {
@@ -1682,6 +1856,9 @@ pub fn generate_tile(
     tol_near: f64,
     max_splits: u32,
 ) -> Result<SdfTile, NurbsError> {
+    chart
+        .shell
+        .check_memory_capability(None, "nurbs-tile-admission")?;
     let request = SdfTileRequest {
         n,
         tol_near,
@@ -1689,9 +1866,11 @@ pub fn generate_tile(
         max_samples: SDF_TILE_MAX_SAMPLES,
         max_output_bytes: SDF_TILE_MAX_SAMPLES * core::mem::size_of::<f32>(),
     };
-    generate_tile_impl(chart, aabb, request, None)?.ok_or_else(|| NurbsError::Structure {
-        what: "non-cancelling SDF tile generation was interrupted".to_string(),
-    })
+    generate_tile_impl(chart, aabb, request, None)?
+        .map(|output| output.tile)
+        .ok_or_else(|| NurbsError::Structure {
+            what: "non-cancelling SDF tile generation was interrupted".to_string(),
+        })
 }
 
 /// Generate a tile using the caller's reusable, admitted budget. The full
@@ -1701,7 +1880,9 @@ pub fn generate_tile(
 /// from the invocation's ambient context.
 ///
 /// Bounds on grid output and on each nested search's temporary frontier are
-/// checked separately. Checkpoints span each admitted surface, nested search,
+/// checked separately. A supplied operation lease admits the grid before
+/// allocation and the output holds that reservation until dropped.
+/// Checkpoints span each admitted surface, nested search,
 /// quantization, and publication. Cancellation drops private scratch and the
 /// partial grid. This synchronous, restart-only function exposes no frontier
 /// or checkpoint and the caller owns executor-scope drain and finalization.
@@ -1717,6 +1898,9 @@ pub fn generate_tile_with_cx(
     cx: &Cx<'_>,
 ) -> Result<SdfTileRun, NurbsError> {
     require_matching_budget(budget, cx)?;
+    chart
+        .shell
+        .check_memory_capability(cx.lease(), "nurbs-tile-admission")?;
     let tile = generate_tile_impl(chart, aabb, request, Some((budget, cx)))?;
     Ok(match publish_sdf_result(tile, budget)? {
         ControlFlow::Continue(tile) => SdfTileRun::Complete { tile },
@@ -1725,6 +1909,14 @@ pub fn generate_tile_with_cx(
 }
 
 type SdfBudget<'run, 'clock, 'scope> = Option<(&'run mut AdmittedBudget<'clock>, &'run Cx<'scope>)>;
+
+fn sdf_lease<'scope>(budget: &SdfBudget<'_, '_, 'scope>) -> Option<&'scope OperationMemoryLease> {
+    budget.as_ref().and_then(|(_, cx)| cx.lease())
+}
+
+fn payload_capacity_bytes<T>(buffer: &Vec<T>) -> u128 {
+    buffer.capacity() as u128 * core::mem::size_of::<T>() as u128
+}
 
 fn require_matching_budget(budget: &AdmittedBudget<'_>, cx: &Cx<'_>) -> Result<(), NurbsError> {
     if !budget.matches_ambient_context(cx) {
@@ -1772,7 +1964,8 @@ fn generate_tile_impl(
     aabb: &Aabb,
     request: SdfTileRequest,
     mut budget: SdfBudget<'_, '_, '_>,
-) -> Result<Option<SdfTile>, NurbsError> {
+) -> Result<Option<SdfTileOutput>, NurbsError> {
+    let lease = sdf_lease(&budget);
     let SdfTileRequest {
         n,
         tol_near,
@@ -1908,25 +2101,30 @@ fn generate_tile_impl(
     {
         return Ok(None);
     }
+    let memory = reserve_geometry_bytes(lease, "nurbs-tile-values", output_bytes as u128)?;
     let mut values = Vec::new();
     values
         .try_reserve_exact(sample_count)
         .map_err(|_| NurbsError::Structure {
             what: format!("SDF tile allocation refused for {sample_count} samples"),
         })?;
-    let mut tile = SdfTile {
-        n,
-        values,
-        worst_near_width: 0.0,
-        worst_far_width: 0.0,
-        worst_near_storage_error: 0.0,
-        worst_far_storage_error: 0.0,
-        total_splits: 0,
-        downgraded: 0,
-        trim_downgraded: 0,
-        sign_downgraded: 0,
-        range_downgraded: 0,
+    let mut output = SdfTileOutput {
+        tile: SdfTile {
+            n,
+            values,
+            worst_near_width: 0.0,
+            worst_far_width: 0.0,
+            worst_near_storage_error: 0.0,
+            worst_far_storage_error: 0.0,
+            total_splits: 0,
+            downgraded: 0,
+            trim_downgraded: 0,
+            sign_downgraded: 0,
+            range_downgraded: 0,
+        },
+        memory,
     };
+    let tile = &mut output.tile;
     for k in 0..n {
         for j in 0..n {
             for i in 0..n {
@@ -1941,12 +2139,13 @@ fn generate_tile_impl(
                 ];
                 validate_distance_request(q, tol_near)?;
                 // Cheap pass first; refine only inside the near band.
-                let Some(coarse) =
-                    chart
-                        .shell
-                        .distance_after_preflight(q, tol_far, coarse_budget, &mut || {
-                            sdf_checkpoint_refused(&mut budget, "nurbs-tile-coarse")
-                        })?
+                let Some(coarse) = chart.shell.distance_after_preflight(
+                    q,
+                    tol_far,
+                    coarse_budget,
+                    lease,
+                    &mut || sdf_checkpoint_refused(&mut budget, "nurbs-tile-coarse"),
+                )?
                 else {
                     return Ok(None);
                 };
@@ -1955,6 +2154,7 @@ fn generate_tile_impl(
                         q,
                         tol_near,
                         fine_budget,
+                        lease,
                         &mut || sdf_checkpoint_refused(&mut budget, "nurbs-tile-fine"),
                     )?
                     else {
@@ -1989,9 +2189,10 @@ fn generate_tile_impl(
                     tile.values.push(f32::INFINITY);
                     continue;
                 }
-                let sign = chart.sign_and_gradient(q, &query, admitted_surface, &mut || {
-                    sdf_checkpoint_refused(&mut budget, "nurbs-tile-sign")
-                });
+                let sign =
+                    chart.sign_and_gradient(q, &query, admitted_surface, lease, &mut || {
+                        sdf_checkpoint_refused(&mut budget, "nurbs-tile-sign")
+                    })?;
                 if sdf_checkpoint_refused(&mut budget, "nurbs-tile-storage") {
                     return Ok(None);
                 }
@@ -2036,5 +2237,5 @@ fn generate_tile_impl(
     if sdf_checkpoint_refused(&mut budget, "nurbs-tile-publication") {
         return Ok(None);
     }
-    Ok(Some(tile))
+    Ok(Some(output))
 }
