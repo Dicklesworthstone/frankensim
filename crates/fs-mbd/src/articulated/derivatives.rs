@@ -6134,9 +6134,9 @@ pub fn inverse_fd(
             value: options.eps,
         });
     }
-    if state.nhistory() > 0 {
+    if !state.history.is_empty() {
         return Err(DerivativeError::DelaysUnsupported {
-            nhistory: state.nhistory(),
+            nhistory: state.history.len(),
         });
     }
     if let Some(awake) = config.tree_awake
