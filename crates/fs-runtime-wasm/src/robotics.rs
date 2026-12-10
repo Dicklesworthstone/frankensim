@@ -17,13 +17,17 @@ use fs_mbd::articulated::{BaseState, forward_kinematics};
 use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_import::{
-    CameraOutputMask, LoadedRoboticsScene, RoboticsImportOptions, RoboticsSceneCheckpoint,
-    ZipReadLimits,
+    CameraOutputMask, CameraTrackingMode, LoadedRoboticsScene, RoboticsImportOptions,
+    RoboticsSceneCheckpoint, ZipReadLimits,
 };
 use fs_runtime::robotics_world::{
     DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
-    GeomSurfaceVelocity, PerturbConfig, PerturbMode, PerturbState, SimHistory, SpatialJacobian,
-    StepControl,
+    GeomSurfaceVelocity, PerturbConfig, PerturbMode, PerturbState, RoboticsWorld, SimHistory,
+    SpatialJacobian, StepControl,
+};
+use fs_runtime::tactile::{
+    TouchGridDeposition, TouchGridDescriptor, TouchGridSensor, TouchGridTarget,
+    TouchGridWrenchFrame,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -1147,6 +1151,143 @@ impl WasmRoboticsScene {
         Ok(se3_to_vec7(p))
     }
 
+    /// Return `[px, py, pz, qw, qx, qy, qz]` live world pose of a named MJCF `<camera>`,
+    /// honoring all five MuJoCo tracking modes (`Fixed`, `Track`, `TrackCom`, `TargetBody`,
+    /// `TargetBodyCom`) and live mocap mounts for Three.js / WebGL viewport sync.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = cameraPose))]
+    pub fn camera_pose(&mut self, camera_name: &str) -> Result<Vec<f64>, String> {
+        let p = self
+            .scene
+            .camera_pose_by_name(camera_name)
+            .map_err(|e| robotics_err("camera-pose-failed", "query", e.to_string()))?;
+        Ok(se3_to_vec7(p))
+    }
+
+    /// Return canonical JSON metadata for a named MJCF `<camera>`:
+    /// `{"name":...,"mode":...,"target_body":...,"fovy_rad":...,"ipd_m":...,"orthographic":...,"resolution":...}`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = cameraInfoJson))]
+    pub fn camera_info_json(&self, camera_name: &str) -> Result<String, String> {
+        let info = self
+            .scene
+            .camera_info_by_name(camera_name)
+            .map_err(|e| robotics_err("camera-info-failed", "query", e.to_string()))?;
+        let mode_str = match info.mode {
+            CameraTrackingMode::Fixed => "fixed",
+            CameraTrackingMode::Track => "track",
+            CameraTrackingMode::TrackCom => "trackcom",
+            CameraTrackingMode::TargetBody => "targetbody",
+            CameraTrackingMode::TargetBodyCom => "targetbodycom",
+        };
+        let mut out = String::with_capacity(192);
+        out.push_str("{\"name\":");
+        if let Some(ref name) = info.name {
+            push_json_str(&mut out, name);
+        } else {
+            out.push_str("null");
+        }
+        out.push_str(",\"mode\":");
+        push_json_str(&mut out, mode_str);
+        out.push_str(",\"target_body\":");
+        if let Some(ref tb) = info.target_body {
+            push_json_str(&mut out, tb);
+        } else {
+            out.push_str("null");
+        }
+        let _ = write!(
+            out,
+            ",\"fovy_rad\":{},\"ipd_m\":{},\"orthographic\":{},\"resolution\":",
+            info.fovy_rad, info.ipd_m, info.orthographic
+        );
+        if let Some([w, h]) = info.resolution {
+            let _ = write!(out, "[{w},{h}]");
+        } else {
+            out.push_str("null");
+        }
+        out.push('}');
+        Ok(out)
+    }
+
+    /// Run a non-mutating forward-vs-inverse algebraic consistency self-check
+    /// (MuJoCo `mj_fwdinv`) under `ctrl` at step `dt_s`, returning
+    /// `[linf_abs_err, l2_abs_err, rel_err]`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = checkFwdinv))]
+    pub fn check_fwdinv(&mut self, dt_s: f64, ctrl: &[f64]) -> Result<Vec<f64>, String> {
+        let audit = self
+            .scene
+            .check_fwdinv(dt_s, ctrl, 1.0e-6)
+            .map_err(|e| robotics_err("fwdinv-failed", "audit", e.to_string()))?;
+        Ok(vec![
+            audit.receipt.linf_abs_err,
+            audit.receipt.l2_abs_err,
+            audit.receipt.rel_err,
+        ])
+    }
+
+    /// Evaluate a spherical foveal tactile `TouchGridSensor` anchored at named
+    /// `<site name="site_name"/>` over the most recently committed substep's contacts,
+    /// returning a flat `channels * n_el * n_az` `f64` buffer.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = evaluateTouchGridAtSite))]
+    pub fn evaluate_touch_grid_at_site(
+        &mut self,
+        site_name: &str,
+        n_az: usize,
+        n_el: usize,
+        fov_az_rad: f64,
+        fov_el_rad: f64,
+        gamma: f64,
+        channels: usize,
+        bilinear: bool,
+        contact_frame: bool,
+    ) -> Result<Vec<f64>, String> {
+        let &site_idx = self.scene.site_index_by_name.get(site_name).ok_or_else(|| {
+            robotics_err(
+                "unknown-site",
+                "tactile",
+                format!("unknown site {site_name:?}"),
+            )
+        })?;
+        let owner_body = self.scene.sensor_bank.scene.sites[site_idx].body;
+        let desc = TouchGridDescriptor {
+            name: site_name.to_owned(),
+            target: TouchGridTarget::Body(RoboticsWorld::tactile_body_id(owner_body)),
+            n_az,
+            n_el,
+            fov_az_rad,
+            fov_el_rad,
+            gamma,
+            channels,
+            deposition: if bilinear {
+                TouchGridDeposition::Bilinear
+            } else {
+                TouchGridDeposition::NearestBin
+            },
+            wrench_frame: if contact_frame {
+                TouchGridWrenchFrame::ContactFrame
+            } else {
+                TouchGridWrenchFrame::SiteFrame
+            },
+        };
+        let sensor = TouchGridSensor::new(desc)
+            .map_err(|e| robotics_err("touch-grid-invalid", "tactile", e.to_string()))?;
+        let mut out = vec![0.0_f64; sensor.output_len()];
+        let _receipt = self
+            .scene
+            .evaluate_touch_grid_at_site(site_name, &sensor, &mut out)
+            .map_err(|e| robotics_err("touch-grid-failed", "tactile", e.to_string()))?;
+        Ok(out)
+    }
+
+    /// Update live world-frame gravity acceleration `[gx, gy, gz]` `[m/s²]`
+    /// without rebuilding the scene.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setGravity))]
+    pub fn set_gravity(&mut self, gx: f64, gy: f64, gz: f64) -> Result<(), String> {
+        self.scene
+            .world
+            .set_gravity([gx, gy, gz])
+            .map_err(|e| robotics_err("set-gravity-failed", "config", e.to_string()))
+    }
+
     /// Return the row-major `6 × nv` world-frame spatial Jacobian `[J_lin (3×nv); J_ang (3×nv)]`
     /// at named body `name` (MuJoCo `mj_jacBody`, exact for welded children).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = bodyJacobianFlat))]
@@ -1994,5 +2135,103 @@ mod tests {
         rt.end_live_drag();
         assert!(!rt.is_live_drag_active());
         assert!(rt.move_live_drag(0.1, 0.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn wasm_camera_info_pose_fwdinv_touch_grid_gravity_and_sdf_bowl() {
+        let mjcf = r#"
+<mujoco model="wasm_full_perception">
+  <compiler angle="degree"/>
+  <option timestep="0.005" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <extension>
+    <plugin plugin="mujoco.sdf.bowl">
+      <instance name="bowl_inst">
+        <config key="radius" value="0.40"/>
+        <config key="height" value="0.0"/>
+        <config key="thickness" value="0.02"/>
+      </instance>
+    </plugin>
+  </extension>
+  <worldbody>
+    <camera name="tracker" pos="0 -1.5 0.8" mode="targetbody" target="ball" fovy="50" ipd="0.065" resolution="64 48"/>
+    <geom name="bowl_geom" type="sdf" pos="0 0 0.50" rgba="0.2 0.7 0.9 1">
+      <plugin instance="bowl_inst"/>
+    </geom>
+    <body name="ball" pos="0 0 0.25">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.002 0.002 0.002"/>
+      <geom name="ball_geom" type="sphere" size="0.06"/>
+      <site name="palm_tactile" pos="0 0 0"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+
+        let mut rt = WasmRoboticsScene::from_mjcf(mjcf).expect("load WASM SDF bowl scene");
+
+        // 1. Live camera metadata & pose (`camera_info_json`, `camera_pose`).
+        let info = rt.camera_info_json("tracker").expect("camera info json");
+        assert!(
+            info.contains("\"name\":\"tracker\"")
+                && info.contains("\"mode\":\"targetbody\"")
+                && info.contains("\"target_body\":\"ball\"")
+                && info.contains("\"resolution\":[64,48]"),
+            "unexpected camera_info_json: {info}"
+        );
+        let cam_pose = rt.camera_pose("tracker").expect("camera pose");
+        assert_eq!(cam_pose.len(), 7);
+        assert!((cam_pose[1] - (-1.5)).abs() < 1e-12 && (cam_pose[2] - 0.8).abs() < 1e-12);
+
+        // 2. Settle sphere inside hollow SDF bowl and audit `check_fwdinv` (< 1e-10, non-mutating).
+        for _ in 0..100 {
+            rt.step_ctrl_default(&[]).expect("step bowl");
+        }
+        let ball_pose = rt.body_pose("ball").expect("ball pose");
+        assert!(
+            ball_pose[2] > 0.14 && ball_pose[2] < 0.23,
+            "ball must settle inside SDF bowl bottom (~0.18 m), got z={}",
+            ball_pose[2]
+        );
+        let q_before = rt.qpos();
+        let fwdinv = rt.check_fwdinv(0.005, &[]).expect("check_fwdinv");
+        assert_eq!(fwdinv.len(), 3);
+        assert!(
+            fwdinv[0] < 1.0e-10,
+            "check_fwdinv linf_abs_err must vanish: {fwdinv:?}"
+        );
+        assert_eq!(rt.qpos(), q_before, "check_fwdinv must be non-mutating");
+
+        // 3. Foveal spherical tactile grid (`evaluate_touch_grid_at_site`) captures the bowl support force!
+        let grid = rt
+            .evaluate_touch_grid_at_site(
+                "palm_tactile",
+                4,
+                4,
+                core::f64::consts::TAU,
+                core::f64::consts::PI,
+                1.0,
+                3,
+                true,
+                true,
+            )
+            .expect("evaluate_touch_grid_at_site");
+        assert_eq!(grid.len(), 3 * 4 * 4);
+        let sum_normal_n: f64 = grid[..16].iter().sum();
+        assert!(
+            sum_normal_n > 5.0,
+            "tactile normal force integral {sum_normal_n} N must reflect bowl support of 1 kg sphere"
+        );
+
+        // 4. Live zero-rebuild `set_gravity` flips gravity upward and lifts the sphere!
+        assert!(rt.set_gravity(f64::NAN, 0.0, 0.0).is_err());
+        rt.set_gravity(0.0, 0.0, 9.81).expect("invert gravity");
+        let z_before = rt.body_pose("ball").unwrap()[2];
+        for _ in 0..30 {
+            rt.step_ctrl_default(&[]).expect("step inverted gravity");
+        }
+        let z_after = rt.body_pose("ball").unwrap()[2];
+        assert!(
+            z_after > z_before + 0.05,
+            "inverted gravity must lift sphere upward: before={z_before}, after={z_after}"
+        );
     }
 }

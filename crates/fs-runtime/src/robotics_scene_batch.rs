@@ -99,6 +99,18 @@ enum SceneBatchTask {
         mask: CameraOutputMask,
         quarantined: Vec<bool>,
     },
+    StepMocapCtrlObserveAndRender {
+        dt_s: f64,
+        mocap_updates: Vec<Vec<(String, Se3)>>,
+        ctrls: Vec<Vec<f64>>,
+        camera_name: String,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+        quarantined: Vec<bool>,
+    },
     BodyPosesByName {
         body_name: String,
         quarantined: Vec<bool>,
@@ -889,6 +901,77 @@ impl LoadedRoboticsSceneBatch {
             .collect())
     }
 
+    /// Fused single-barrier mobile-manipulation / teleop VLA rollout step: update
+    /// per-environment named mocap poses (`mocap_updates[env_id]`), advance physics
+    /// by `dt_s` under `ctrls`, evaluate all declared sensors, and render the
+    /// requested multi-channel vision [`CameraFrame`] from `camera_name` in one
+    /// worker-pool dispatch.
+    ///
+    /// Camera presence is validated prior to mutating mocap poses or stepping, so a
+    /// misspelled `camera_name` fails cleanly without mutating or quarantining any
+    /// environment.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_mocap_ctrl_observe_and_render_all(
+        &mut self,
+        dt_s: f64,
+        mocap_updates: &[Vec<(String, Se3)>],
+        ctrls: &[Vec<f64>],
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<
+        Vec<Result<(WorldStepReport, Vec<f64>, CameraFrame), RoboticsImportError>>,
+        RoboticsImportError,
+    > {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if mocap_updates.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "mocap_updates",
+                detail: format!(
+                    "expected {} mocap update lists, got {}",
+                    self.env_count(),
+                    mocap_updates.len()
+                ),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrls",
+                detail: format!(
+                    "expected {} control vectors, got {}",
+                    self.env_count(),
+                    ctrls.len()
+                ),
+            });
+        }
+        validate_batch_camera_params(width, height, cutoff_m)?;
+        let task = SceneBatchTask::StepMocapCtrlObserveAndRender {
+            dt_s,
+            mocap_updates: mocap_updates.to_vec(),
+            ctrls: ctrls.to_vec(),
+            camera_name: camera_name.to_owned(),
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_step_observe_and_render)
+            .collect())
+    }
+
     /// Evaluate the live world-frame pose of named articulated or `fusestatic`-welded
     /// body `body_name` in parallel across every non-quarantined environment (non-mutating;
     /// query errors do not quarantine environments).
@@ -1585,6 +1668,69 @@ fn execute_one(
                 };
             }
             match catch_unwind(AssertUnwindSafe(|| {
+                let rep = guard.step_ctrl(*dt_s, &ctrls[env_id])?;
+                let mut obs = vec![0.0_f64; guard.sensor_bank.total_dim];
+                if !obs.is_empty() {
+                    guard.evaluate_sensors(&mut obs)?;
+                }
+                let frame = guard.render_camera_channels(
+                    camera_name,
+                    *width,
+                    *height,
+                    *cutoff_m,
+                    *exclude_camera_body,
+                    *mask,
+                )?;
+                Ok((rep, obs, frame))
+            })) {
+                Ok(Ok(tuple)) => SceneBatchOutcome::StepObserveAndRender {
+                    result: Ok(tuple),
+                    quarantine: false,
+                },
+                Ok(Err(err)) => SceneBatchOutcome::StepObserveAndRender {
+                    result: Err(err),
+                    quarantine: true,
+                },
+                Err(_) => SceneBatchOutcome::StepObserveAndRender {
+                    result: Err(panic_err()),
+                    quarantine: true,
+                },
+            }
+        }
+        SceneBatchTask::StepMocapCtrlObserveAndRender {
+            dt_s,
+            mocap_updates,
+            ctrls,
+            camera_name,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::StepObserveAndRender {
+                    result: Err(quarantined_err()),
+                    quarantine: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.camera_index_by_name.contains_key(camera_name.as_str()) {
+                return SceneBatchOutcome::StepObserveAndRender {
+                    result: Err(RoboticsImportError::UnresolvedContactReference {
+                        context: "step_mocap_ctrl_observe_and_render_all",
+                        name: camera_name.clone(),
+                    }),
+                    quarantine: false,
+                };
+            }
+            match catch_unwind(AssertUnwindSafe(|| {
+                for (mname, mpose) in &mocap_updates[env_id] {
+                    guard.set_mocap_pose_by_name(mname, *mpose)?;
+                }
                 let rep = guard.step_ctrl(*dt_s, &ctrls[env_id])?;
                 let mut obs = vec![0.0_f64; guard.sensor_bank.total_dim];
                 if !obs.is_empty() {
@@ -2598,6 +2744,130 @@ endsolid cube
         assert!(bad.iter().all(Result::is_err));
         for env_id in 0..4 {
             assert!(!b4.is_quarantined(env_id).unwrap());
+        }
+    }
+
+    #[test]
+    fn batch_step_mocap_ctrl_observe_and_render_is_0_ulp_exact_across_workers() {
+        let xml = r#"
+<mujoco model="vla_mocap_batch">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1" rgba="0.3 0.4 0.5 1"/>
+    <body name="cam_rig" mocap="true" pos="0 0 1.4">
+      <camera name="wrist_cam" pos="0 0 0" fovy="1.0"/>
+    </body>
+    <body name="box" pos="0 0 0.2">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="box_geom" type="box" size="0.15 0.15 0.15" rgba="0.9 0.2 0.1 1"/>
+      <site name="box_site" pos="0 0 0"/>
+    </body>
+  </worldbody>
+  <sensor>
+    <framepos name="bp" objtype="site" objname="box_site"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut b1 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("1-worker batch");
+        let mut b4 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("4-worker batch");
+
+        let mocap_updates: Vec<Vec<(String, Se3)>> = (0..4)
+            .map(|i| {
+                let z = 1.2 + 0.15 * (i as f64);
+                vec![(
+                    "cam_rig".to_owned(),
+                    Se3::from_parts(fs_ga::So3::identity(), fs_ga::Vec3::new(0.0, 0.0, z))
+                        .expect("se3"),
+                )]
+            })
+            .collect();
+        let ctrls = vec![Vec::new(); 4];
+
+        // Misspelled camera must fail cleanly BEFORE mutating or quarantining any env!
+        let bad = b4
+            .step_mocap_ctrl_observe_and_render_all(
+                0.005,
+                &mocap_updates,
+                &ctrls,
+                "no_such_cam",
+                8,
+                8,
+                10.0,
+                true,
+                CameraOutputMask::ALL,
+            )
+            .expect("dispatch bad cam");
+        assert!(bad.iter().all(Result::is_err));
+        for env_id in 0..4 {
+            assert!(!b4.is_quarantined(env_id).unwrap());
+            assert_eq!(b4.with_scene(env_id, |s| s.world.time_s()).unwrap(), 0.0);
+        }
+
+        let r1 = b1
+            .step_mocap_ctrl_observe_and_render_all(
+                0.005,
+                &mocap_updates,
+                &ctrls,
+                "wrist_cam",
+                12,
+                12,
+                10.0,
+                true,
+                CameraOutputMask::ALL,
+            )
+            .expect("1-worker mocap step+render");
+        let r4 = b4
+            .step_mocap_ctrl_observe_and_render_all(
+                0.005,
+                &mocap_updates,
+                &ctrls,
+                "wrist_cam",
+                12,
+                12,
+                10.0,
+                true,
+                CameraOutputMask::ALL,
+            )
+            .expect("4-worker mocap step+render");
+
+        let mut center_depths = Vec::new();
+        for env_id in 0..4 {
+            let (_, obs1, f1) = r1[env_id].as_ref().expect("env ok 1");
+            let (_, obs4, f4) = r4[env_id].as_ref().expect("env ok 4");
+            assert_eq!(
+                obs1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                obs4.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                f1.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                f4.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(f1.rgb_u8, f4.rgb_u8);
+            assert_eq!(f1.geom_ids, f4.geom_ids);
+            center_depths.push(f4.depth_m[6 * 12 + 6]);
+        }
+        // Higher mocap camera rigs produce strictly larger optical depth to the box top!
+        for i in 1..4 {
+            assert!(
+                center_depths[i] > center_depths[i - 1] + 0.10,
+                "mocap camera rig height must shift rendered depth: {center_depths:?}"
+            );
         }
     }
 }

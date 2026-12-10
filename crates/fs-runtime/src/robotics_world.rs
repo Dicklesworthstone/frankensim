@@ -2272,6 +2272,22 @@ impl RoboticsWorld {
         &self.config
     }
 
+    /// Update the live world-frame gravity acceleration `[gx, gy, gz]` `[m/s²]`
+    /// without rebuilding workspaces, invalidating any staged split-step cache.
+    ///
+    /// # Errors
+    /// Refuses any non-finite gravity component.
+    pub fn set_gravity(&mut self, gravity_world: [f64; 3]) -> Result<(), RoboticsWorldError> {
+        if !gravity_world.iter().all(|g| g.is_finite()) {
+            return Err(RoboticsWorldError::Invalid(
+                "gravity_world components must all be finite",
+            ));
+        }
+        self.config.gravity_world = gravity_world;
+        self.prepared = None;
+        Ok(())
+    }
+
     /// Detailed per-contact force, slip velocity, power dissipation, and stick/slip
     /// regime readback from the most recently committed substep.
     #[must_use]
