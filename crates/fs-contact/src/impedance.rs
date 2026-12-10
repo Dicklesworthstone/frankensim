@@ -598,6 +598,9 @@ pub struct ContactMaterial {
     /// Non-forcing proximity buffer `[m]` (`>= 0`, default `0.0`); active
     /// constraint threshold is `includemargin = margin_m - gap_m`.
     pub gap_m: f64,
+    /// Nonnegative translated-cone contact adhesion pull `[N]` (default `0.0`),
+    /// shifting the friction cone budget to `||f_T / mu||_2 <= f_n + adhesion_n`.
+    pub adhesion_n: f64,
 }
 
 impl Default for ContactMaterial {
@@ -629,6 +632,7 @@ impl ContactMaterial {
             },
             margin_m: 0.0,
             gap_m: 0.0,
+            adhesion_n: 0.0,
         }
     }
 
@@ -688,6 +692,13 @@ impl ContactMaterial {
         self
     }
 
+    /// Set nonnegative translated-cone contact adhesion pull `adhesion_n` `[N]`.
+    #[must_use]
+    pub const fn with_adhesion_n(mut self, adhesion_n: f64) -> Self {
+        self.adhesion_n = adhesion_n;
+        self
+    }
+
     /// Validate all material parameters.
     pub fn validate(&self) -> Result<(), ImpedanceError> {
         validate_friction_tuple(&self.friction)?;
@@ -706,6 +717,11 @@ impl ContactMaterial {
         if !(self.gap_m.is_finite() && self.gap_m >= 0.0) {
             return Err(ImpedanceError::InvalidMaterial {
                 reason: "gap_m must be finite and >= 0",
+            });
+        }
+        if !(self.adhesion_n.is_finite() && self.adhesion_n >= 0.0) {
+            return Err(ImpedanceError::InvalidMaterial {
+                reason: "adhesion_n must be finite and >= 0",
             });
         }
         Ok(())
@@ -731,6 +747,8 @@ pub struct ContactPairOverride {
     pub margin_m: f64,
     /// Explicit pair proximity gap `[m]` (`>= 0`).
     pub gap_m: f64,
+    /// Explicit pair translated-cone contact adhesion pull `[N]` (`>= 0`).
+    pub adhesion_n: f64,
 }
 
 impl Default for ContactPairOverride {
@@ -751,6 +769,7 @@ impl ContactPairOverride {
             solimp: m.solimp,
             margin_m: m.margin_m,
             gap_m: m.gap_m,
+            adhesion_n: m.adhesion_n,
         }
     }
 
@@ -796,6 +815,13 @@ impl ContactPairOverride {
         self
     }
 
+    /// Set explicit pair translated-cone contact adhesion pull `[N]`.
+    #[must_use]
+    pub const fn with_adhesion_n(mut self, adhesion_n: f64) -> Self {
+        self.adhesion_n = adhesion_n;
+        self
+    }
+
     /// Validate all override parameters.
     pub fn validate(&self) -> Result<(), ImpedanceError> {
         validate_friction_tuple(&self.friction)?;
@@ -809,6 +835,11 @@ impl ContactPairOverride {
         if !(self.gap_m.is_finite() && self.gap_m >= 0.0) {
             return Err(ImpedanceError::InvalidMaterial {
                 reason: "pair override gap_m must be finite and >= 0",
+            });
+        }
+        if !(self.adhesion_n.is_finite() && self.adhesion_n >= 0.0) {
+            return Err(ImpedanceError::InvalidMaterial {
+                reason: "pair override adhesion_n must be finite and >= 0",
             });
         }
         Ok(())
@@ -832,6 +863,8 @@ pub struct ResolvedContactParams {
     pub gap_m: f64,
     /// Constraint activation threshold `margin_m - gap_m` `[m]`.
     pub includemargin_m: f64,
+    /// Combined translated-cone contact adhesion pull `[N]` (`>= 0`).
+    pub adhesion_n: f64,
     /// `true` when produced by an explicit [`ContactPairOverride`].
     pub from_explicit_pair: bool,
 }
@@ -854,6 +887,7 @@ pub fn combine_contact_materials(
             margin_m: p.margin_m,
             gap_m: p.gap_m,
             includemargin_m: p.margin_m - p.gap_m,
+            adhesion_n: p.adhesion_n,
             from_explicit_pair: true,
         });
     }
@@ -875,6 +909,7 @@ pub fn combine_contact_materials(
             margin_m,
             gap_m,
             includemargin_m,
+            adhesion_n: dom.adhesion_n,
             from_explicit_pair: false,
         });
     }
@@ -959,6 +994,7 @@ pub fn combine_contact_materials(
         margin_m,
         gap_m,
         includemargin_m,
+        adhesion_n: a.adhesion_n.max(b.adhesion_n),
         from_explicit_pair: false,
     })
 }
@@ -1425,13 +1461,35 @@ mod tests {
         let ov = ContactPairOverride::from_sliding_mu(0.25)
             .with_condim(ContactDim::Spin4)
             .with_margin_m(0.01)
-            .with_gap_m(0.004);
+            .with_gap_m(0.004)
+            .with_adhesion_n(12.5);
         let o_res = combine_contact_materials(&rubber, &oil, Some(&ov), FrictionMix::Max)
             .expect("override combine");
         assert!(o_res.from_explicit_pair);
         assert_eq!(o_res.condim, ContactDim::Spin4);
         assert!((o_res.friction[0] - 0.25).abs() < 1e-15);
         assert!((o_res.includemargin_m - 0.006).abs() < 1e-15);
+        assert!((o_res.adhesion_n - 12.5).abs() < 1e-15);
+
+        // Adhesion precedence without override: higher priority dominates, equal priority takes max.
+        let sticky = rubber.with_adhesion_n(4.0);
+        let oily = oil.with_adhesion_n(0.5);
+        let prio_adh = combine_contact_materials(&sticky, &oily, None, FrictionMix::Max)
+            .expect("priority adhesion");
+        assert!((prio_adh.adhesion_n - 0.5).abs() < 1e-15);
+        let tie_adh = combine_contact_materials(
+            &sticky,
+            &oily.with_priority(0),
+            None,
+            FrictionMix::Max,
+        )
+        .expect("tie adhesion");
+        assert!((tie_adh.adhesion_n - 4.0).abs() < 1e-15);
+
+        // Invalid adhesion_n (< 0 or NaN) fails closed.
+        assert!(rubber.with_adhesion_n(-0.1).validate().is_err());
+        assert!(rubber.with_adhesion_n(f64::NAN).validate().is_err());
+        assert!(ov.with_adhesion_n(-1.0).validate().is_err());
     }
 
     #[test]
