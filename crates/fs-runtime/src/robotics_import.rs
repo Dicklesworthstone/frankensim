@@ -107,7 +107,7 @@ use crate::robotics_world::{
     PgsNesterovConfig, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint,
     RoboticsWorldConfig, RoboticsWorldError, SimControlError, SimHistory, StepControl,
     TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
-    TouchGridSensor, WorldCommand, WorldGeom, WorldShape, WorldStepReport,
+    TouchGridSensor, WorldCommand, WorldGeom, WorldParitySnapshot, WorldShape, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -979,7 +979,10 @@ impl LoadedRoboticsScene {
                 detail: format!("step_ctrl timestep must be finite and > 0, got {dt_s}"),
             });
         }
-        let (cmd, next_states, link_adhesions) = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
+        let eval = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
+        let cmd = eval.command;
+        let next_states = eval.next_states;
+        let link_adhesions = eval.link_adhesions;
         let mut saved_geom_adhesions: Vec<(usize, f64)> = Vec::new();
         if !link_adhesions.is_empty() {
             let mut gid = 0usize;
@@ -1314,6 +1317,56 @@ impl LoadedRoboticsScene {
         Ok(())
     }
 
+    /// Extract a complete six-stage Level-1 GPU (`f32`) ↔ CPU (`f64`) parity
+    /// snapshot ([`WorldParitySnapshot`]) for this loaded scene under `ctrl`
+    /// without advancing committed world state, actuator activations, or geom
+    /// adhesion settings.
+    ///
+    /// Populates all 15 fields of `ForwardSnapshot`, including named `<site>`
+    /// world positions (`site_xpos`), tendon lengths (`ten_length`), scalar
+    /// transmission lengths (`actuator_length`), and scalar actuator outputs
+    /// (`actuator_force`).
+    pub fn extract_forward_snapshot(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+    ) -> Result<WorldParitySnapshot, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("extract_forward_snapshot dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let eval = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
+        let mut saved_geom_adhesions: Vec<(usize, f64)> = Vec::new();
+        if !eval.link_adhesions.is_empty() {
+            let mut gid = 0usize;
+            while let Some(a) = self.world.geom_adhesion(gid) {
+                saved_geom_adhesions.push((gid, a));
+                gid += 1;
+            }
+            for (&link, &pull_n) in &eval.link_adhesions {
+                if let Err(err) = self.world.set_link_adhesion(link, pull_n) {
+                    for &(gid, prev) in &saved_geom_adhesions {
+                        let _ = self.world.set_geom_adhesion(gid, prev);
+                    }
+                    return Err(err.into());
+                }
+            }
+        }
+        let res = self.world.extract_forward_snapshot(
+            dt_s,
+            &eval.command,
+            &self.sensor_bank.scene.sites,
+            &eval.actuator_lengths,
+            &eval.actuator_forces,
+        );
+        for &(gid, prev) in &saved_geom_adhesions {
+            let _ = self.world.set_geom_adhesion(gid, prev);
+        }
+        Ok(res?)
+    }
+
     /// Convert an actuator control vector `ctrl` (length `self.actuators.len()`)
     /// into a [`WorldCommand`] at the world's current `(qpos, qvel)` by evaluating
     /// every lowered [`Transmission`] (`Joint`, `JointInParent`, `Tendon`, `Site`,
@@ -1329,15 +1382,15 @@ impl LoadedRoboticsScene {
         &mut self,
         ctrl: &[f64],
     ) -> Result<WorldCommand, RoboticsImportError> {
-        let (cmd, _, _) = self.evaluate_actuators_inner(None, ctrl)?;
-        Ok(cmd)
+        let eval = self.evaluate_actuators_inner(None, ctrl)?;
+        Ok(eval.command)
     }
 
     fn evaluate_actuators_inner(
         &mut self,
         dt_opt: Option<f64>,
         ctrl: &[f64],
-    ) -> Result<(WorldCommand, Vec<SceneActuatorState>, BTreeMap<usize, f64>), RoboticsImportError> {
+    ) -> Result<EvaluatedSceneActuators, RoboticsImportError> {
         let nu = self.actuators.len();
         if ctrl.len() != nu {
             return Err(RoboticsImportError::InvalidParameter {
@@ -1358,8 +1411,16 @@ impl LoadedRoboticsScene {
         let mut cmd = WorldCommand::zero(nv);
         let mut next_states = self.actuator_states.clone();
         let mut link_adhesions: BTreeMap<usize, f64> = BTreeMap::new();
+        let mut actuator_lengths = vec![0.0_f64; nu];
+        let mut actuator_forces = vec![0.0_f64; nu];
         if nu == 0 {
-            return Ok((cmd, next_states, link_adhesions));
+            return Ok(EvaluatedSceneActuators {
+                command: cmd,
+                next_states,
+                link_adhesions,
+                actuator_lengths,
+                actuator_forces,
+            });
         }
 
         let base = BaseState::stationary(Se3::identity());
@@ -1472,6 +1533,8 @@ impl LoadedRoboticsScene {
                         &mut force,
                     )?;
                     *state_slot = SceneActuatorState::Control(next_st);
+                    actuator_lengths[idx] = len;
+                    actuator_forces[idx] = force[0];
                     eval.accumulate_transpose_into(&force, &mut cmd.qfrc_act_other)?;
                 }
                 CompiledSceneActuator::DcMotor {
@@ -1522,6 +1585,8 @@ impl LoadedRoboticsScene {
                         torque = torque.clamp(lo, hi);
                     }
                     *state_slot = SceneActuatorState::DcMotor(next_st);
+                    actuator_lengths[idx] = len;
+                    actuator_forces[idx] = torque;
                     eval.accumulate_transpose_into(&[torque], &mut cmd.qfrc_act_other)?;
                 }
                 CompiledSceneActuator::BodyAdhesion {
@@ -1547,11 +1612,26 @@ impl LoadedRoboticsScene {
                     }
                     let entry = link_adhesions.entry(*link).or_insert(0.0);
                     *entry += pull.max(0.0);
+                    actuator_forces[idx] = pull.max(0.0);
                 }
             }
         }
-        Ok((cmd, next_states, link_adhesions))
+        Ok(EvaluatedSceneActuators {
+            command: cmd,
+            next_states,
+            link_adhesions,
+            actuator_lengths,
+            actuator_forces,
+        })
     }
+}
+
+struct EvaluatedSceneActuators {
+    command: WorldCommand,
+    next_states: Vec<SceneActuatorState>,
+    link_adhesions: BTreeMap<usize, f64>,
+    actuator_lengths: Vec<f64>,
+    actuator_forces: Vec<f64>,
 }
 
 fn build_initial_actuator_states(
@@ -3532,5 +3612,110 @@ mod tests {
                 .evaluate_touch_grid_at_site("missing_site", &tg, &mut tg_out)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn loaded_scene_extract_forward_snapshot_and_f32_shadow_rollout_parity() {
+        use crate::parity::{
+            DEFAULT_CONTACT_DIST_TOLERANCE_M, ForwardTolerances, ParityRng, RolloutParityVerdict,
+            classify_rollout_parity, compare_forward_stages, float32_shadow_perturbation,
+            has_grazing_contact, round_slice_f32,
+        };
+
+        let xml = r#"
+<mujoco model="parity_arm">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="link1" pos="0 0 1.0">
+      <joint name="j1" type="hinge" axis="0 1 0" damping="0.2"/>
+      <inertial pos="0 0 -0.25" mass="1.5" diaginertia="0.04 0.04 0.04"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -0.5" size="0.03"/>
+      <site name="ee" pos="0 0 -0.5" size="0.01"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="servo1" joint="j1" kp="40" kv="2" timeconst="0.02" actearly="true"/>
+  </actuator>
+</mujoco>"#;
+        let mut ref_scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("ref scene");
+        let mut shadow_scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("shadow scene");
+
+        // Level-1 6-stage snapshot check: non-mutating on both world and actuator activations!
+        let act_before = ref_scene.actuator_activations();
+        let snap = ref_scene
+            .extract_forward_snapshot(0.005, &[0.5])
+            .expect("scene parity snapshot");
+        assert_eq!(ref_scene.actuator_activations(), act_before);
+        assert_eq!(snap.snapshot.site_xpos.len(), 3);
+        assert_eq!(snap.snapshot.actuator_length.len(), 1);
+        assert_eq!(snap.snapshot.actuator_force.len(), 1);
+        assert!(snap.snapshot.actuator_force[0].abs() > 1.0);
+        // Comparing against f32-quantized snapshot passes all 6 stages.
+        let mut cand = snap.snapshot.clone();
+        round_slice_f32(&mut cand.xpos);
+        round_slice_f32(&mut cand.site_xpos);
+        round_slice_f32(&mut cand.mass);
+        round_slice_f32(&mut cand.actuator_force);
+        round_slice_f32(&mut cand.qfrc_actuator);
+        round_slice_f32(&mut cand.qacc_smooth);
+        round_slice_f32(&mut cand.qacc);
+        let l1 = compare_forward_stages(
+            &snap.snapshot,
+            &cand,
+            &ForwardTolerances::default(),
+            &snap.mass_rounding_bounds,
+        );
+        assert!(l1.all_passed(), "Level-1 failed at {:?}", l1.first_failing_stage);
+
+        // Level-3 f32 shadow rollout verdict on 10 open-loop steps: shadow baseline vs tiny perturbation!
+        let mut rng = ParityRng::new(7);
+        let mut qvel_err = Vec::new();
+        let mut baseline = Vec::new();
+        let mut ambiguous = Vec::new();
+        for _ in 0..10 {
+            let s = ref_scene
+                .extract_forward_snapshot(0.005, &[0.3])
+                .expect("step snap");
+            let dqfrc = float32_shadow_perturbation(
+                1,
+                &s.snapshot.mass,
+                &s.mass_rounding_bounds.qacc,
+                &[],
+                &mut rng,
+            );
+            ambiguous.push(has_grazing_contact(
+                &s.contacts,
+                DEFAULT_CONTACT_DIST_TOLERANCE_M,
+            ));
+            ref_scene.step_ctrl(0.005, &[0.3]).expect("ref step");
+            let mut shadow_cmd = shadow_scene
+                .evaluate_actuators_inner(Some(0.005), &[0.3])
+                .expect("shadow act");
+            shadow_cmd.command.qfrc_applied[0] += dqfrc[0];
+            shadow_scene
+                .world
+                .step(0.005, &shadow_cmd.command)
+                .expect("shadow step");
+            shadow_scene.actuator_states = shadow_cmd.next_states;
+            let diff = (ref_scene.world.qvel()[0] - shadow_scene.world.qvel()[0]).abs();
+            baseline.push(diff);
+            // A clean candidate with half the shadow noise classifies as WithinF32Noise.
+            qvel_err.push(0.5 * diff);
+        }
+        assert!(matches!(
+            classify_rollout_parity(&qvel_err, &baseline, &ambiguous, 5.0, 1.0e-5),
+            RolloutParityVerdict::WithinF32Noise { .. }
+        ));
     }
 }

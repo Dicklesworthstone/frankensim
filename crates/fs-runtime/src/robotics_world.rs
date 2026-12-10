@@ -124,6 +124,12 @@ use fs_mbd::sensors::{
     SensorInputs, SensorScene, SensorStage, SiteSpec, evaluate_stage,
 };
 use crate::descriptor::RuntimeRefusal;
+pub use crate::parity::{
+    DEFAULT_CONTACT_DIST_TOLERANCE_M, ExtraRoundingBounds, ForwardParityReport, ForwardSnapshot,
+    ForwardTolerances, ParityContact, ParityRng, ParityStage, RolloutParityVerdict,
+    classify_rollout_parity, compare_forward_stages, contact_mismatches, has_grazing_contact,
+    mass_matrix_scale, mass_rounding_atol, round_slice_f32,
+};
 use crate::robotics_sensors::RoboticsSensorBank;
 pub use crate::tactile::{
     RigidPose as TactileRigidPose, RigidTwist as TactileRigidTwist, SlipReduction,
@@ -1031,6 +1037,20 @@ impl fmt::Display for RoboticsWorldError {
 }
 
 impl std::error::Error for RoboticsWorldError {}
+
+/// Complete Level-1 GPU (`f32`) ↔ CPU (`f64`) referee parity snapshot extracted
+/// non-mutatingly from a live [`RoboticsWorld`] (MuJoCo M1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldParitySnapshot {
+    /// Six-stage forward-dynamics snapshot (`Kinematics` → `ConstraintDynamics`).
+    pub snapshot: ForwardSnapshot,
+    /// Detected geom-pair contacts with signed distance and `include_margin`
+    /// ready for [`contact_mismatches`] and [`has_grazing_contact`].
+    pub contacts: Vec<ParityContact>,
+    /// Automatic CRB parallel-axis and `|M⁻¹|` conditioning bounds for `M`,
+    /// `qacc_smooth`, and `qacc` (`ExtraRoundingBounds`).
+    pub mass_rounding_bounds: ExtraRoundingBounds,
+}
 
 /// Complete dynamic state snapshot of a [`RoboticsWorld`] enabling zero-reallocation
 /// episode resets and deterministic rollback for MPC/RL rollouts or interactive scrubbing.
@@ -3133,6 +3153,8 @@ impl RoboticsWorld {
             tendon_limit_pos,
             tendon_limit_vel,
             tendon_limit_frc,
+            qfrc_bias: _,
+            parity_contacts: _,
         } = solved;
         // Advance elastic-plastic joint spring return map atomically before mutating world state.
         let joint_plastic_update = if self.joint_plastic.is_empty() {
@@ -4126,6 +4148,209 @@ impl RoboticsWorld {
         sensor
             .eval_into(&site_pose, &grid_contacts, out)
             .map_err(RoboticsWorldError::Tactile)
+    }
+
+    /// Extract a complete six-stage Level-1 parity snapshot ([`WorldParitySnapshot`])
+    /// covering `Kinematics`, `TendonsAndLengths`, `MassMatrix`, `VelocityAndForces`,
+    /// `SmoothDynamics`, and `ConstraintDynamics`, plus detected [`ParityContact`]s and
+    /// CRB [`ExtraRoundingBounds`], **without** mutating committed world state or any
+    /// in-flight [`Self::prepare_substep`].
+    pub fn extract_forward_snapshot(
+        &mut self,
+        dt_s: f64,
+        command: &WorldCommand,
+        sites: &[SiteSpec],
+        actuator_lengths: &[f64],
+        actuator_forces: &[f64],
+    ) -> Result<WorldParitySnapshot, RoboticsWorldError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsWorldError::Invalid("dt_s must be finite and > 0"));
+        }
+        let nv = self.model.dof_count();
+        let nlink = self.model.link_count();
+        if command.qfrc_applied.len() != nv
+            || command.act_stiffness.len() != nv
+            || command.act_displacement.len() != nv
+            || command.act_damping.len() != nv
+            || command.qfrc_act_other.len() != nv
+        {
+            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
+        }
+        if actuator_lengths.iter().any(|v| !v.is_finite())
+            || actuator_forces.iter().any(|v| !v.is_finite())
+        {
+            return Err(RoboticsWorldError::Invalid(
+                "actuator_lengths and actuator_forces must be finite",
+            ));
+        }
+
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &self.model,
+            base,
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        let link_poses: Vec<Se3> = fk.world_from_link.to_vec();
+        let link_twists: Vec<Twist> = fk.body_twist.to_vec();
+
+        // Stage 1: xpos, xquat, site_xpos, subtree_com.
+        let mut xpos = Vec::with_capacity(3 * nlink);
+        let mut xquat = Vec::with_capacity(4 * nlink);
+        for pose in &link_poses {
+            let t = pose.translation();
+            let q = *pose.rotation().as_quat();
+            xpos.extend_from_slice(&[t.x, t.y, t.z]);
+            xquat.extend_from_slice(&[q.w, q.x, q.y, q.z]);
+        }
+        let mut site_xpos = Vec::with_capacity(3 * sites.len());
+        for site in sites {
+            let wse3 = match site.body {
+                None => site.local_pose,
+                Some(li) => {
+                    if li >= nlink {
+                        return Err(RoboticsWorldError::Invalid("site body index out of range"));
+                    }
+                    link_poses[li]
+                        .compose(site.local_pose)
+                        .map_err(|_| RoboticsWorldError::Invalid("non-finite site world pose"))?
+                }
+            };
+            let t = wse3.translation();
+            site_xpos.extend_from_slice(&[t.x, t.y, t.z]);
+        }
+
+        // Run a non-mutating local prepare + solve (without overwriting `self.prepared`).
+        let mut awake_next = self.tree_awake.clone();
+        for (tid, awake) in awake_next.iter_mut().enumerate() {
+            if !*awake && tree_has_active_command(&self.model, tid, command) {
+                *awake = true;
+            }
+        }
+        let batch = self.detect_contacts_fixpoint(
+            dt_s,
+            &link_poses,
+            &link_twists,
+            &[],
+            &mut awake_next,
+            false,
+        )?;
+        let local_prep = PreparedSubstep {
+            dt_s,
+            link_poses,
+            link_twists,
+            detected_contacts: batch.contacts,
+            broadphase_pairs: batch.broadphase_pairs,
+            contacts_culled: batch.contacts_culled,
+            speculative_ccd_contacts: batch.speculative_ccd_contacts,
+            tree_awake: awake_next,
+            command: command.clone(),
+            detected_meta: batch.meta,
+        };
+        let solved_res = self.solve_prepared(&local_prep, &[], false);
+        self.metric_ws.reset_constraint_warmstart();
+        let solved = solved_res?;
+
+        // Ensure fresh COM workspace (subtree_com + cdof/cinert for CRB mass_matrix_scale).
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        let mut subtree_com = Vec::with_capacity(3 * nlink);
+        for c in self.com_ws.subtree_com() {
+            subtree_com.extend_from_slice(&[c.x, c.y, c.z]);
+        }
+
+        // Stage 3: Full dense mass matrix M(qpos) (including joint reflected armature).
+        let mut mass = vec![0.0_f64; nv * nv];
+        if nv > 0 {
+            crba_into_masked(
+                &self.model,
+                &self.qpos,
+                None,
+                &mut self.art_ws,
+                &mut self.imp_mass,
+            )
+            .map_err(RoboticsWorldError::Articulated)?;
+            self.imp_mass
+                .full_m_into(&mut mass)
+                .map_err(RoboticsWorldError::Articulated)?;
+        }
+
+        // Stage 4–6: exact force & acceleration vectors from metric_ws + M^{-1} qfrc_smooth.
+        let qfrc_passive = self.metric_ws.qfrc_passive()[..nv].to_vec();
+        let qfrc_actuator = self.metric_ws.qfrc_act()[..nv].to_vec();
+        let qfrc_constraint = self.metric_ws.qfrc_constraint()[..nv].to_vec();
+        let qacc = self.metric_ws.qacc()[..nv].to_vec();
+        let mut dof_awake = vec![true; nv];
+        for (li, link) in self.model.links().iter().enumerate() {
+            let is_awake = self
+                .model
+                .tree_id(li)
+                .is_none_or(|t| solved.awake_after[t]);
+            if let Some(va) = self.model.dof_index(li) {
+                for col in 0..link.joint().dof_count() {
+                    dof_awake[va + col] = is_awake;
+                }
+            }
+        }
+        let mut qfrc_smooth = vec![0.0_f64; nv];
+        for i in 0..nv {
+            if dof_awake[i] {
+                qfrc_smooth[i] = command.qfrc_applied[i] + qfrc_passive[i] + qfrc_actuator[i]
+                    - solved.qfrc_bias[i];
+            }
+        }
+        let mut qacc_smooth = vec![0.0_f64; nv];
+        if nv > 0 {
+            self.imp_factor
+                .factor_into(&self.imp_mass)
+                .map_err(RoboticsWorldError::Articulated)?;
+            self.imp_factor
+                .solve_into_masked(&qfrc_smooth, &dof_awake, &mut qacc_smooth)
+                .map_err(RoboticsWorldError::Articulated)?;
+        }
+
+        let scale = mass_matrix_scale(&self.model, &self.com_ws);
+        let mass_rounding_bounds = match mass_rounding_atol(
+            nv,
+            &mass,
+            &scale,
+            &qacc_smooth,
+            &qfrc_smooth,
+            &qacc,
+            &qfrc_constraint,
+        ) {
+            Some((m_atol, as_atol, a_atol)) => ExtraRoundingBounds {
+                mass: m_atol,
+                qacc_smooth: as_atol,
+                qacc: a_atol,
+                ..ExtraRoundingBounds::default()
+            },
+            None => ExtraRoundingBounds::default(),
+        };
+
+        Ok(WorldParitySnapshot {
+            snapshot: ForwardSnapshot {
+                xpos,
+                xquat,
+                site_xpos,
+                subtree_com,
+                ten_length: solved.tendon_lengths,
+                actuator_length: actuator_lengths.to_vec(),
+                mass,
+                actuator_force: actuator_forces.to_vec(),
+                qfrc_actuator,
+                qfrc_bias: solved.qfrc_bias,
+                qfrc_passive,
+                qfrc_smooth,
+                qacc_smooth,
+                qfrc_constraint,
+                qacc,
+            },
+            contacts: solved.parity_contacts,
+            mass_rounding_bounds,
+        })
     }
 
     #[allow(clippy::too_many_lines)]
@@ -5847,6 +6072,18 @@ impl RoboticsWorld {
             qfrc_actuator[d] = prep.command.qfrc_act_other[d] + spring_f + damp_f;
         }
 
+        let mut parity_contacts = Vec::with_capacity(detected_contacts.len());
+        for (&c, &m) in detected_contacts.iter().zip(detected_meta.iter()) {
+            if let (Some(ga), Some(gb)) = (m.geom_a, m.geom_b) {
+                parity_contacts.push(ParityContact {
+                    geom_a: ga,
+                    geom_b: gb,
+                    dist_m: c.distance,
+                    include_margin_m: m.params.includemargin_m,
+                });
+            }
+        }
+
         let report = WorldStepReport {
             time_s: self.time_s + h,
             contact_count: total_contacts,
@@ -5877,6 +6114,8 @@ impl RoboticsWorld {
             tendon_limit_pos,
             tendon_limit_vel,
             tendon_limit_frc,
+            qfrc_bias,
+            parity_contacts,
         })
     }
 }
@@ -5899,6 +6138,8 @@ struct SolvedSubstep {
     tendon_limit_pos: Vec<f64>,
     tendon_limit_vel: Vec<f64>,
     tendon_limit_frc: Vec<f64>,
+    qfrc_bias: Vec<f64>,
+    parity_contacts: Vec<ParityContact>,
 }
 
 /// Deterministic 3×3 symmetric Jacobi eigendecomposition (zero FMA, zero heap allocs).
@@ -10120,5 +10361,105 @@ mod tests {
         );
         // Out-of-range owner_link fails closed.
         assert!(wg.evaluate_touch_grid(&tg, Some(99), Se3::identity(), &mut tg_out).is_err());
+    }
+
+    #[test]
+    fn extract_forward_snapshot_populates_all_6_stages_without_mutating_world() {
+        let model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "crate",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(2.0, 0.05),
+            )])
+            .expect("model"),
+        );
+        let mut w = RoboticsWorld::new(
+            Arc::clone(&model),
+            vec![0.0, 0.0, 0.095, 1.0, 0.0, 0.0, 0.0],
+            vec![0.3, 0.0, -0.1, 0.0, 0.0, 0.0],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("world");
+        w.add_geom(WorldGeom::new(
+            None,
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Plane),
+            0.6,
+        ))
+        .expect("floor");
+        w.add_geom(WorldGeom::new(
+            Some(0),
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Box {
+                half_extents: [0.1, 0.1, 0.1],
+            }),
+            0.6,
+        ))
+        .expect("box");
+        let cmd = WorldCommand::zero(6);
+        let qpos_before = w.qpos().to_vec();
+        let qvel_before = w.qvel().to_vec();
+        let t_before = w.time_s();
+
+        let snap = w
+            .extract_forward_snapshot(0.004, &cmd, &[], &[], &[])
+            .expect("snapshot");
+        // Strictly non-mutating on committed state.
+        assert_eq!(w.qpos(), qpos_before.as_slice());
+        assert_eq!(w.qvel(), qvel_before.as_slice());
+        assert_eq!(w.time_s(), t_before);
+
+        // Verify Newton-Euler smooth identity M * qacc_smooth == qfrc_smooth and nonzero contact constraint!
+        assert_eq!(snap.snapshot.xpos.len(), 3);
+        assert_eq!(snap.snapshot.xquat.len(), 4);
+        assert_eq!(snap.snapshot.subtree_com.len(), 3);
+        assert_eq!(snap.snapshot.mass.len(), 36);
+        assert!(!snap.contacts.is_empty(), "resting box must emit parity contacts");
+        assert!(
+            snap.snapshot.qfrc_constraint[2] > 5.0,
+            "floor contact must exert positive +z constraint force, got {}",
+            snap.snapshot.qfrc_constraint[2]
+        );
+        for i in 0..6 {
+            let mut m_a = 0.0;
+            for j in 0..6 {
+                m_a += snap.snapshot.mass[i * 6 + j] * snap.snapshot.qacc_smooth[j];
+            }
+            assert!(
+                (m_a - snap.snapshot.qfrc_smooth[i]).abs() < 1.0e-11,
+                "M*qacc_smooth[{i}] must match qfrc_smooth[{i}]"
+            );
+        }
+
+        // Self-comparison passes all 15 fields with zero normalized error; an f32-rounded
+        // candidate also passes all 6 stages under Default tolerances + CRB rounding bounds!
+        let mut f32_cand = snap.snapshot.clone();
+        round_slice_f32(&mut f32_cand.xpos);
+        round_slice_f32(&mut f32_cand.xquat);
+        round_slice_f32(&mut f32_cand.subtree_com);
+        round_slice_f32(&mut f32_cand.mass);
+        round_slice_f32(&mut f32_cand.qfrc_bias);
+        round_slice_f32(&mut f32_cand.qfrc_passive);
+        round_slice_f32(&mut f32_cand.qfrc_smooth);
+        round_slice_f32(&mut f32_cand.qacc_smooth);
+        round_slice_f32(&mut f32_cand.qfrc_constraint);
+        round_slice_f32(&mut f32_cand.qacc);
+        let rep = compare_forward_stages(
+            &snap.snapshot,
+            &f32_cand,
+            &ForwardTolerances::default(),
+            &snap.mass_rounding_bounds,
+        );
+        assert!(
+            rep.all_passed(),
+            "f32-rounded snapshot must pass Level-1 parity: first_failing={:?}",
+            rep.first_failing_stage
+        );
+        assert!(
+            contact_mismatches(&snap.contacts, &snap.contacts, DEFAULT_CONTACT_DIST_TOLERANCE_M)
+                .is_empty()
+        );
     }
 }
