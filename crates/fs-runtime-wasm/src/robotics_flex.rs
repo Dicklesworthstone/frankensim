@@ -18,10 +18,10 @@ use fs_mbd::articulated::{BaseState, forward_kinematics};
 use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_flex::{
-    CavityGasState, FlexRayHit, FlexSpringDrag, LoadedFlexRoboticsCheckpoint,
-    LoadedFlexRoboticsScene, PolytropicGasCard,
+    CavityGasState, FLEX_SEGMENTATION_ID_OFFSET, FlexRayHit, FlexSpringDrag,
+    LoadedFlexRoboticsCheckpoint, LoadedFlexRoboticsScene, PolytropicGasCard,
 };
-use fs_runtime::robotics_import::{RoboticsImportOptions, ZipReadLimits};
+use fs_runtime::robotics_import::{CameraOutputMask, RoboticsImportOptions, ZipReadLimits};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -758,6 +758,168 @@ impl WasmFlexRoboticsScene {
         Ok(out)
     }
 
+    /// Base segmentation `geom_id` offset assigned to `<flexcomp>` deformables in
+    /// [`Self::render_camera_segmentation`] (`geom_id = offset + flex_idx`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexSegmentationIdOffset))]
+    #[must_use]
+    pub const fn flex_segmentation_id_offset(&self) -> i32 {
+        FLEX_SEGMENTATION_ID_OFFSET
+    }
+
+    /// Update the display RGBA color `[r, g, b, a]` of `flex_idx` for RGB camera rendering.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setFlexRgba))]
+    pub fn set_flex_rgba(
+        &mut self,
+        flex_idx: usize,
+        r: f64,
+        g: f64,
+        b: f64,
+        a: f64,
+    ) -> Result<(), String> {
+        self.inner
+            .set_flex_rgba(flex_idx, [r, g, b, a])
+            .map_err(|e| flex_err("flex-rgba-failed", "appearance", e.to_string()))
+    }
+
+    /// Update the collision `(contype, conaffinity)` bitmasks of `flex_idx` at runtime.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setFlexContactMask))]
+    pub fn set_flex_contact_mask(
+        &mut self,
+        flex_idx: usize,
+        contype: u32,
+        conaffinity: u32,
+    ) -> Result<(), String> {
+        self.inner
+            .set_flex_contact_mask(flex_idx, contype, conaffinity)
+            .map_err(|e| flex_err("flex-mask-failed", "contact", e.to_string()))
+    }
+
+    /// Render a deterministic row-major `width × height` optical-axis depth image `[m]`
+    /// (`-1.0` on miss) compositing both rigid geoms and live `<flexcomp>` deformables.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = renderDepthCamera))]
+    pub fn render_depth_camera(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<f64>, String> {
+        self.inner
+            .render_depth_camera(camera_name, width, height, cutoff_m, exclude_camera_body)
+            .map_err(|e| flex_err("depth-camera-failed", "perception", e.to_string()))
+    }
+
+    /// Render a deterministic Lambertian-shaded row-major RGB image (`3 * width * height`
+    /// `u8` bytes `[r, g, b, ...]`) compositing both rigid geoms and live `<flexcomp>` deformables.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = renderCameraRgb))]
+    pub fn render_camera_rgb(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<u8>, String> {
+        let frame = self
+            .inner
+            .render_camera_channels(
+                camera_name,
+                width,
+                height,
+                cutoff_m,
+                exclude_camera_body,
+                CameraOutputMask::RGB,
+            )
+            .map_err(|e| flex_err("rgb-camera-failed", "perception", e.to_string()))?;
+        Ok(frame.rgb_u8)
+    }
+
+    /// Render world outward unit surface normals (`3 * width * height` `f64` values
+    /// `[nx, ny, nz, ...]`, `[0, 0, 0]` on miss) compositing both rigid geoms and deformables.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = renderCameraNormals))]
+    pub fn render_camera_normals(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<f64>, String> {
+        let frame = self
+            .inner
+            .render_camera_channels(
+                camera_name,
+                width,
+                height,
+                cutoff_m,
+                exclude_camera_body,
+                CameraOutputMask::NORMAL,
+            )
+            .map_err(|e| flex_err("normal-camera-failed", "perception", e.to_string()))?;
+        Ok(frame.normals_flat)
+    }
+
+    /// Render per-pixel segmentation IDs interleaved as `[geom_id_0, body_id_0, ...]`
+    /// (`2 * width * height` `i32` values; `-1` on miss, `geom_id >= flexSegmentationIdOffset()`
+    /// identifies deformable `flex_idx = geom_id - flexSegmentationIdOffset()`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = renderCameraSegmentation))]
+    pub fn render_camera_segmentation(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<i32>, String> {
+        let frame = self
+            .inner
+            .render_camera_channels(
+                camera_name,
+                width,
+                height,
+                cutoff_m,
+                exclude_camera_body,
+                CameraOutputMask::SEGMENTATION,
+            )
+            .map_err(|e| flex_err("seg-camera-failed", "perception", e.to_string()))?;
+        let mut interleaved = Vec::with_capacity(frame.geom_ids.len() * 2);
+        for (&gid, &bid) in frame.geom_ids.iter().zip(frame.body_ids.iter()) {
+            interleaved.push(gid);
+            interleaved.push(bid);
+        }
+        Ok(interleaved)
+    }
+
+    /// Render a rectified stereo depth pair (`±0.5 * ipd_m` along camera `+X`) packed as
+    /// `[left_depth..., right_depth...]` (`2 * width * height` `f64` values `[m]`, `-1.0` on miss),
+    /// compositing both rigid geoms and live `<flexcomp>` deformables.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = renderStereoDepth))]
+    pub fn render_stereo_depth(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<f64>, String> {
+        let pair = self
+            .inner
+            .render_stereo_camera(
+                camera_name,
+                width,
+                height,
+                cutoff_m,
+                exclude_camera_body,
+                CameraOutputMask::DEPTH,
+            )
+            .map_err(|e| flex_err("stereo-camera-failed", "perception", e.to_string()))?;
+        let mut out = Vec::with_capacity(pair.left.depth_m.len() + pair.right.depth_m.len());
+        out.extend_from_slice(&pair.left.depth_m);
+        out.extend_from_slice(&pair.right.depth_m);
+        Ok(out)
+    }
+
     /// Evaluate all declared MJCF sensors and return their packed scalar vector.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = evaluateSensors))]
     pub fn evaluate_sensors(&mut self) -> Result<Vec<f64>, String> {
@@ -1090,5 +1252,58 @@ mod tests {
         assert!(pos[4 * 3 + 2] > 0.18, "center node must lift, got z={}", pos[4 * 3 + 2]);
         scene.clear_flex_spring_drag();
         assert!(!scene.is_flex_spring_drag_active());
+    }
+
+    #[test]
+    fn wasm_flex_scene_renders_deformables_across_rgb_depth_normals_seg_and_stereo() {
+        let xml = r#"
+<mujoco model="wasm_flex_vla_camera">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" rgba="0.3 0.3 0.3 1"/>
+    <camera name="vla_cam" pos="0 0 0.90" quat="1 0 0 0" fovy="45" ipd="0.06"/>
+    <body name="ref_body" pos="-2 0 0.2">
+      <joint name="j_ref" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="ref_box" type="box" size="0.03 0.03 0.03"/>
+    </body>
+    <flexcomp name="red_sheet" type="grid" dim="2" count="3 3 1"
+              spacing="0.08 0.08 0.01" pos="0 0 0.20" mass="0.25" radius="0.004"
+              dof="full" rgba="0.95 0.10 0.10 1.0">
+      <elasticity young="60000" poisson="0.25" damping="0.04" elastic2d="both" thickness="0.004"/>
+      <contact friction="0.6" passive="true"/>
+      <pin id="0 2"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut scene = WasmFlexRoboticsScene::from_mjcf(xml).expect("load wasm flex camera");
+        let w = 32_u32;
+        let h = 24_u32;
+        let npix = (w * h) as usize;
+        let depth = scene.render_depth_camera("vla_cam", w, h, 5.0, false).unwrap();
+        let rgb = scene.render_camera_rgb("vla_cam", w, h, 5.0, false).unwrap();
+        let normals = scene.render_camera_normals("vla_cam", w, h, 5.0, false).unwrap();
+        let seg = scene.render_camera_segmentation("vla_cam", w, h, 5.0, false).unwrap();
+        let stereo = scene.render_stereo_depth("vla_cam", w, h, 5.0, false).unwrap();
+        assert_eq!(depth.len(), npix);
+        assert_eq!(rgb.len(), 3 * npix);
+        assert_eq!(normals.len(), 3 * npix);
+        assert_eq!(seg.len(), 2 * npix);
+        assert_eq!(stereo.len(), 2 * npix);
+
+        let flex_seg = scene.flex_segmentation_id_offset();
+        let center = (h as usize / 2) * (w as usize) + (w as usize / 2);
+        assert_eq!(seg[2 * center], flex_seg);
+        assert_eq!(seg[2 * center + 1], 0);
+        // Sheet is at z=0.20 below camera at z=0.90 -> depth ~ 0.70 m (floor is 0.90 m).
+        assert!((depth[center] - 0.70).abs() < 0.03, "got depth={}", depth[center]);
+        assert!(normals[3 * center + 2] > 0.95);
+        assert!(rgb[3 * center] > rgb[3 * center + 2] + 60);
+
+        // Runtime color update immediately reflects in RGB output (flip red -> green).
+        scene.set_flex_rgba(0, 0.08, 0.92, 0.12, 1.0).unwrap();
+        let rgb2 = scene.render_camera_rgb("vla_cam", w, h, 5.0, false).unwrap();
+        assert!(rgb2[3 * center + 1] > rgb2[3 * center] + 60);
     }
 }

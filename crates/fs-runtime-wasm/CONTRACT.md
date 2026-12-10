@@ -56,6 +56,10 @@
   (`raycast_flex_json`, `pick_flex_camera_pixel_json`, `set_flex_spring_drag`,
   `clear_flex_spring_drag`, `is_flex_spring_drag_active`,
   `set_flex_node_external_force`, `clear_flex_external_forces`),
+  Z-buffered deformable+rigid VLA camera rendering (`render_depth_camera`,
+  `render_camera_rgb`, `render_camera_normals`, `render_camera_segmentation`,
+  `render_stereo_depth`, `flex_segmentation_id_offset`), runtime appearance &
+  contact-bitmask controls (`set_flex_rgba`, `set_flex_contact_mask`),
   `step_ctrl`, `step_ctrl_default`, `set_two_way_rigid_coupling`,
   `set_enable_self_collision`, `set_enable_flex_to_flex_contact`,
   `set_mocap_pose`/`reset_mocap_pose`, `qpos`/`qvel`/`link_poses_flat`/

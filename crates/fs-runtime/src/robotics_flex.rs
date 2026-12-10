@@ -35,7 +35,7 @@ use fs_contact::flex_passive_contact::{
 };
 use fs_query::sdf::SdfGeometry;
 use fs_ga::{Se3, Vec3};
-use fs_io::mjcf::{MjcfBody, MjcfParseOptions};
+use fs_io::mjcf::{MjcfBody, MjcfDocument, MjcfFlexComp, MjcfParseOptions};
 use fs_math::det;
 use fs_mbd_material::RobotImportOptions;
 use fs_mbd_material::flexcomp_lower::{
@@ -50,9 +50,13 @@ use fs_solid::flex_contact_step::{
 };
 
 use crate::robotics_import::{
-    LoadedRoboticsScene, RoboticsImportError, RoboticsImportOptions, RoboticsSceneCheckpoint,
-    ZipReadLimits,
+    CameraFrame, CameraOutputMask, LoadedRoboticsScene, RoboticsImportError, RoboticsImportOptions,
+    RoboticsSceneCheckpoint, StereoCameraPair, ZipReadLimits,
 };
+
+/// Base segmentation `geom_id` offset assigned to `<flexcomp>` deformables in
+/// [`LoadedFlexRoboticsScene::render_camera_channels`] (`geom_id = FLEX_SEGMENTATION_ID_OFFSET + flex_idx`).
+pub const FLEX_SEGMENTATION_ID_OFFSET: i32 = 1_000_000;
 use crate::robotics_world::{
     RoboticsWorldError, WorldCommand, WorldShape, WorldStepReport, se3_to_collider_pose,
 };
@@ -212,6 +216,8 @@ pub struct FlexSpringDrag {
 pub struct LoadedFlexRoboticsCheckpoint {
     scene: RoboticsSceneCheckpoint,
     flexcomps: Vec<CompiledMjcfFlexComp>,
+    flex_rgba: Vec<[f64; 4]>,
+    flex_contact_mask: Vec<(u32, u32)>,
     al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     self_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     flex_flex_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
@@ -248,6 +254,8 @@ pub struct LoadedFlexRoboticsScene {
     flexcomps: Vec<CompiledMjcfFlexComp>,
     initial_flexcomps: Vec<CompiledMjcfFlexComp>,
     flex_owners: Vec<FlexOwner>,
+    flex_rgba: Vec<[f64; 4]>,
+    flex_contact_mask: Vec<(u32, u32)>,
     surface_triangles: Vec<Vec<[usize; 3]>>,
     al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     self_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
@@ -262,6 +270,8 @@ pub struct LoadedFlexRoboticsScene {
 struct RigidGeomSnapshot {
     geom_id: usize,
     link: Option<usize>,
+    contype: u32,
+    conaffinity: u32,
     world_pose: Se3,
     collider_pose: ColliderPose,
     ref_origin: Vec3,
@@ -320,26 +330,20 @@ impl LoadedFlexRoboticsScene {
             .clone();
         let compiled_pairs = compile_mjcf_document_flexcomps_any(&doc)?;
 
-        // Collect owning body name for each flexcomp in exact declaration order matching
+        // Collect owning body name, resolved RGBA color, and `(contype, conaffinity)`
+        // bitmasks for each flexcomp in exact declaration order matching
         // `compile_mjcf_document_flexcomps_any`.
-        let mut owner_body_names: Vec<Option<String>> =
-            Vec::with_capacity(compiled_pairs.len());
-        for _ in &doc.world_flexcomps {
-            owner_body_names.push(None);
-        }
-        for body in &doc.bodies {
-            collect_flex_owner_body_names(body, &mut owner_body_names);
-        }
+        let decl_meta = collect_flex_decl_meta(&doc);
 
         let live_gravity = scene.world.config().gravity_world;
         let mut flex_names = Vec::with_capacity(compiled_pairs.len());
         let mut flexcomps = Vec::with_capacity(compiled_pairs.len());
         let mut flex_owners = Vec::with_capacity(compiled_pairs.len());
+        let mut flex_rgba = Vec::with_capacity(compiled_pairs.len());
+        let mut flex_contact_mask = Vec::with_capacity(compiled_pairs.len());
         let mut surface_triangles = Vec::with_capacity(compiled_pairs.len());
 
-        for ((name, mut fc), owner_name_opt) in
-            compiled_pairs.into_iter().zip(owner_body_names.into_iter())
-        {
+        for ((name, mut fc), meta) in compiled_pairs.into_iter().zip(decl_meta.into_iter()) {
             match &mut fc {
                 CompiledMjcfFlexComp::Solid3d(solid) => {
                     solid.config.gravity_m_s2 = live_gravity;
@@ -354,10 +358,12 @@ impl LoadedFlexRoboticsScene {
                 CompiledMjcfFlexComp::Shell2d(shell) => shell.triangles.clone(),
             };
             let rest_world = flex_world_rest_nodes(&fc);
-            let owner = resolve_flex_owner(&mut scene, owner_name_opt.as_deref(), rest_world)?;
+            let owner = resolve_flex_owner(&mut scene, meta.owner_body_name.as_deref(), rest_world)?;
             flex_names.push(name);
             flexcomps.push(fc);
             flex_owners.push(owner);
+            flex_rgba.push(meta.rgba);
+            flex_contact_mask.push((meta.contype, meta.conaffinity));
             surface_triangles.push(tris);
         }
 
@@ -372,6 +378,8 @@ impl LoadedFlexRoboticsScene {
             flexcomps,
             initial_flexcomps,
             flex_owners,
+            flex_rgba,
+            flex_contact_mask,
             surface_triangles,
             al_multipliers: BTreeMap::new(),
             self_al_multipliers: BTreeMap::new(),
@@ -518,6 +526,61 @@ impl LoadedFlexRoboticsScene {
     #[must_use]
     pub fn flex_surface_triangles(&self, flex_idx: usize) -> Option<&[[usize; 3]]> {
         self.surface_triangles.get(flex_idx).map(Vec::as_slice)
+    }
+
+    /// Display RGBA color `[r, g, b, a]` of `flex_idx` (resolved from `<flexcomp rgba>`
+    /// or `<asset><material>`).
+    #[must_use]
+    pub fn flex_rgba(&self, flex_idx: usize) -> Option<[f64; 4]> {
+        self.flex_rgba.get(flex_idx).copied()
+    }
+
+    /// Update the display RGBA color `[r, g, b, a]` of `flex_idx` for RGB camera rendering.
+    pub fn set_flex_rgba(
+        &mut self,
+        flex_idx: usize,
+        rgba: [f64; 4],
+    ) -> Result<(), FlexCompRuntimeError> {
+        let n = self.flex_rgba.len();
+        let slot = self.flex_rgba.get_mut(flex_idx).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!("flex_idx {flex_idx} out of range (nflex={n})"),
+            }
+        })?;
+        if !rgba.iter().all(|v| v.is_finite()) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "rgba",
+                detail: "flex RGBA color channels must be finite".to_owned(),
+            });
+        }
+        *slot = rgba;
+        Ok(())
+    }
+
+    /// Collision `(contype, conaffinity)` bitmasks of `flex_idx` (default `(1, 1)`).
+    #[must_use]
+    pub fn flex_contact_mask(&self, flex_idx: usize) -> Option<(u32, u32)> {
+        self.flex_contact_mask.get(flex_idx).copied()
+    }
+
+    /// Update the collision `(contype, conaffinity)` bitmasks of `flex_idx` at runtime
+    /// (MuJoCo rule: two bodies collide iff `(contype_a & conaffinity_b) != 0 || (contype_b & conaffinity_a) != 0`).
+    pub fn set_flex_contact_mask(
+        &mut self,
+        flex_idx: usize,
+        contype: u32,
+        conaffinity: u32,
+    ) -> Result<(), FlexCompRuntimeError> {
+        let n = self.flex_contact_mask.len();
+        let slot = self.flex_contact_mask.get_mut(flex_idx).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!("flex_idx {flex_idx} out of range (nflex={n})"),
+            }
+        })?;
+        *slot = (contype, conaffinity);
+        Ok(())
     }
 
     /// Read-only access to the underlying compiled [`CompiledMjcfFlexComp`].
@@ -802,6 +865,273 @@ impl LoadedFlexRoboticsScene {
         self.raycast_flex(origin, dir, cutoff_m)
     }
 
+    /// Render selected multi-channel VLA vision buffers (`DEPTH`, `DISTANCE`, `NORMAL`,
+    /// `SEGMENTATION`, `RGB`) from named MJCF `<camera>` with exact Z-buffered compositing
+    /// of every live 2D shell and 3D solid `<flexcomp>` surface mesh alongside rigid geoms.
+    ///
+    /// Deformable pixels receive `geom_id = FLEX_SEGMENTATION_ID_OFFSET + flex_idx`,
+    /// `body_id` matching the owning body (`0` = world, `1..=nlinks` = articulated link,
+    /// `1+nlinks..` = mocap), exact optical-axis depth `-dot(p - cam_origin, cam_z)`,
+    /// facing world surface normals, and two-light Lambertian RGB shaded from
+    /// [`Self::flex_rgba`].
+    pub fn render_camera_channels(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<CameraFrame, FlexCompRuntimeError> {
+        let internal_mask = mask | CameraOutputMask::DISTANCE;
+        let (mut frame, cam_origin, cam_z_unit, exclude_body, origins, dirs) =
+            self.scene.render_camera_with_rays(
+                camera_name,
+                None,
+                width,
+                height,
+                cutoff_m,
+                exclude_camera_body,
+                internal_mask,
+            )?;
+        self.composite_flex_into_camera_frame(
+            &mut frame,
+            cam_origin,
+            cam_z_unit,
+            exclude_body,
+            &origins,
+            &dirs,
+            cutoff_m,
+            mask,
+        );
+        if !mask.contains(CameraOutputMask::DISTANCE) {
+            frame.distance_m = Vec::new();
+        }
+        Ok(frame)
+    }
+
+    /// Render a rectified stereo camera pair (`±0.5 * ipd_m` along camera `+X`) with exact
+    /// Z-buffered compositing of both rigid geoms and live `<flexcomp>` deformables.
+    pub fn render_stereo_camera(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<StereoCameraPair, FlexCompRuntimeError> {
+        let (left_pose, right_pose, ipd_m) = self.scene.resolve_stereo_camera_poses(camera_name)?;
+        let internal_mask = mask | CameraOutputMask::DISTANCE;
+        let (mut left, l_origin, l_z, l_excl, l_origins, l_dirs) =
+            self.scene.render_camera_with_rays(
+                camera_name,
+                Some(left_pose),
+                width,
+                height,
+                cutoff_m,
+                exclude_camera_body,
+                internal_mask,
+            )?;
+        self.composite_flex_into_camera_frame(
+            &mut left,
+            l_origin,
+            l_z,
+            l_excl,
+            &l_origins,
+            &l_dirs,
+            cutoff_m,
+            mask,
+        );
+        if !mask.contains(CameraOutputMask::DISTANCE) {
+            left.distance_m = Vec::new();
+        }
+
+        let (mut right, r_origin, r_z, r_excl, r_origins, r_dirs) =
+            self.scene.render_camera_with_rays(
+                camera_name,
+                Some(right_pose),
+                width,
+                height,
+                cutoff_m,
+                exclude_camera_body,
+                internal_mask,
+            )?;
+        self.composite_flex_into_camera_frame(
+            &mut right,
+            r_origin,
+            r_z,
+            r_excl,
+            &r_origins,
+            &r_dirs,
+            cutoff_m,
+            mask,
+        );
+        if !mask.contains(CameraOutputMask::DISTANCE) {
+            right.distance_m = Vec::new();
+        }
+        Ok(StereoCameraPair { left, right, ipd_m })
+    }
+
+    /// Render a deterministic row-major `width × height` optical-axis depth image `[m]`
+    /// (`-1.0` on miss) including both rigid geoms and live `<flexcomp>` deformables.
+    pub fn render_depth_camera(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Vec<f64>, FlexCompRuntimeError> {
+        let frame = self.render_camera_channels(
+            camera_name,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            CameraOutputMask::DEPTH,
+        )?;
+        Ok(frame.depth_m)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn composite_flex_into_camera_frame(
+        &self,
+        frame: &mut CameraFrame,
+        cam_origin: [f64; 3],
+        cam_z_unit: [f64; 3],
+        exclude_body: Option<u32>,
+        origins: &[[f64; 3]],
+        dirs: &[[f64; 3]],
+        cutoff_m: f64,
+        mask: CameraOutputMask,
+    ) {
+        if self.flexcomps.is_empty() || dirs.is_empty() {
+            return;
+        }
+        let nlinks = self.scene.world.model().link_count();
+        let mut active_flex: Vec<(usize, u32, ([f64; 3], [f64; 3]))> =
+            Vec::with_capacity(self.flexcomps.len());
+        for (fi, fc) in self.flexcomps.iter().enumerate() {
+            if self.surface_triangles[fi].is_empty() {
+                continue;
+            }
+            let body_id = match self.flex_owners[fi] {
+                FlexOwner::World => 0_u32,
+                FlexOwner::Link { link_idx, .. } => (link_idx + 1) as u32,
+                FlexOwner::Mocap { mocap_id, .. } => (1 + nlinks + mocap_id) as u32,
+            };
+            if exclude_body == Some(body_id) {
+                continue;
+            }
+            let pos = match fc {
+                CompiledMjcfFlexComp::Solid3d(s) => s.state.flex_pos.as_slice(),
+                CompiledMjcfFlexComp::Shell2d(s) => s.pos.as_slice(),
+            };
+            let (mut lo, mut hi) = compute_points_aabb(pos);
+            for k in 0..3 {
+                lo[k] -= 1.0e-9;
+                hi[k] += 1.0e-9;
+            }
+            active_flex.push((fi, body_id, (lo, hi)));
+        }
+        if active_flex.is_empty() {
+            return;
+        }
+
+        let want_depth = mask.contains(CameraOutputMask::DEPTH);
+        let want_dist = mask.contains(CameraOutputMask::DISTANCE);
+        let want_norm = mask.contains(CameraOutputMask::NORMAL);
+        let want_seg = mask.contains(CameraOutputMask::SEGMENTATION);
+        let want_rgb = mask.contains(CameraOutputMask::RGB);
+        let sky_len = det::sqrt(0.35_f64 * 0.35 + 0.45 * 0.45 + 0.82 * 0.82);
+        let l_sky = [0.35 / sky_len, 0.45 / sky_len, 0.82 / sky_len];
+        let ortho = !origins.is_empty();
+
+        for (pix, &dir) in dirs.iter().enumerate() {
+            let origin = if ortho { origins[pix] } else { cam_origin };
+            let rigid_dist = frame.distance_m[pix];
+            let has_rigid = rigid_dist >= 0.0;
+            let mut best_t = if has_rigid {
+                rigid_dist.min(cutoff_m)
+            } else {
+                cutoff_m
+            };
+            let mut best_hit: Option<(usize, u32, f64, [f64; 3])> = None;
+
+            for &(fi, body_id, aabb) in &active_flex {
+                if !ray_aabb_intersects(origin, dir, aabb, best_t) {
+                    continue;
+                }
+                let pos = match &self.flexcomps[fi] {
+                    CompiledMjcfFlexComp::Solid3d(s) => s.state.flex_pos.as_slice(),
+                    CompiledMjcfFlexComp::Shell2d(s) => s.pos.as_slice(),
+                };
+                for &tri in &self.surface_triangles[fi] {
+                    let p0 = pos[tri[0]];
+                    let p1 = pos[tri[1]];
+                    let p2 = pos[tri[2]];
+                    let Some((t, _, _)) = ray_triangle_intersect(origin, dir, p0, p1, p2) else {
+                        continue;
+                    };
+                    let closer = if has_rigid || best_hit.is_some() {
+                        t < best_t
+                    } else {
+                        t <= best_t
+                    };
+                    if t >= 0.0 && closer {
+                        let mut face_n = unit_tri_normal(p0, p1, p2);
+                        if dot3(face_n, dir) > 0.0 {
+                            face_n = [-face_n[0], -face_n[1], -face_n[2]];
+                        }
+                        best_t = t;
+                        best_hit = Some((fi, body_id, t, face_n));
+                    }
+                }
+            }
+
+            let Some((hit_fi, hit_body_id, t, face_n)) = best_hit else {
+                continue;
+            };
+            if want_depth {
+                let point = [
+                    origin[0] + t * dir[0],
+                    origin[1] + t * dir[1],
+                    origin[2] + t * dir[2],
+                ];
+                let d_raw = -dot3(sub3(point, cam_origin), cam_z_unit);
+                frame.depth_m[pix] = if d_raw == 0.0 { 0.0 } else { d_raw };
+            }
+            if want_dist {
+                frame.distance_m[pix] = if t == 0.0 { 0.0 } else { t };
+            }
+            if want_norm {
+                let base = pix * 3;
+                frame.normals_flat[base] = face_n[0];
+                frame.normals_flat[base + 1] = face_n[1];
+                frame.normals_flat[base + 2] = face_n[2];
+            }
+            if want_seg {
+                frame.geom_ids[pix] = FLEX_SEGMENTATION_ID_OFFSET + (hit_fi as i32);
+                frame.body_ids[pix] = hit_body_id as i32;
+            }
+            if want_rgb {
+                let rgba = self.flex_rgba[hit_fi];
+                let ndotl_head = (-(face_n[0] * dir[0] + face_n[1] * dir[1] + face_n[2] * dir[2]))
+                    .abs()
+                    .clamp(0.0, 1.0);
+                let ndotl_sky =
+                    (face_n[0] * l_sky[0] + face_n[1] * l_sky[1] + face_n[2] * l_sky[2]).max(0.0);
+                let shade = (0.20 + 0.55 * ndotl_head + 0.25 * ndotl_sky).clamp(0.0, 1.0);
+                let base = pix * 3;
+                for c in 0..3 {
+                    let v = (rgba[c].clamp(0.0, 1.0) * shade * 255.0).round();
+                    frame.rgb_u8[base + c] = v.clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+
     /// Activate or update an interactive 3D spring-damper pull handle on one deformable node.
     pub fn set_flex_spring_drag(&mut self, drag: FlexSpringDrag) -> Result<(), FlexCompRuntimeError> {
         let n = self.flexcomps.len();
@@ -908,6 +1238,8 @@ impl LoadedFlexRoboticsScene {
         LoadedFlexRoboticsCheckpoint {
             scene: self.scene.checkpoint_full(),
             flexcomps: self.flexcomps.clone(),
+            flex_rgba: self.flex_rgba.clone(),
+            flex_contact_mask: self.flex_contact_mask.clone(),
             al_multipliers: self.al_multipliers.clone(),
             self_al_multipliers: self.self_al_multipliers.clone(),
             flex_flex_al_multipliers: self.flex_flex_al_multipliers.clone(),
@@ -934,6 +1266,8 @@ impl LoadedFlexRoboticsScene {
         }
         self.scene.restore_full(&cp.scene)?;
         self.flexcomps = cp.flexcomps.clone();
+        self.flex_rgba = cp.flex_rgba.clone();
+        self.flex_contact_mask = cp.flex_contact_mask.clone();
         self.al_multipliers = cp.al_multipliers.clone();
         self.self_al_multipliers = cp.self_al_multipliers.clone();
         self.flex_flex_al_multipliers = cp.flex_flex_al_multipliers.clone();
@@ -1169,6 +1503,8 @@ impl LoadedFlexRoboticsScene {
             };
             let link = g.link;
             let mocap_body = g.mocap_body;
+            let contype = g.contype;
+            let conaffinity = g.conaffinity;
             let local_pose = g.local_pose;
             let friction_mu = g.material.map_or(g.friction_mu, |m| m.friction[0]);
             let is_unbounded = g.shape.is_unbounded();
@@ -1200,6 +1536,8 @@ impl LoadedFlexRoboticsScene {
             snaps.push(RigidGeomSnapshot {
                 geom_id: gid,
                 link,
+                contype,
+                conaffinity,
                 world_pose,
                 collider_pose,
                 ref_origin,
@@ -1319,8 +1657,13 @@ impl LoadedFlexRoboticsScene {
                 let v_flex = pre_vel[fi][i];
                 let node_pose = ColliderPose::from_translation(x_flex);
 
+                let (flex_ct, flex_ca) = self.flex_contact_mask[fi];
                 for snap in &rigid_snaps {
                     let key = (fi, i, snap.geom_id);
+                    if !contact_masks_compatible(flex_ct, flex_ca, snap.contype, snap.conaffinity) {
+                        self.al_multipliers.remove(&key);
+                        continue;
+                    }
                     let lam_old = self.al_multipliers.get(&key).copied().unwrap_or(0.0);
 
                     if !snap.is_unbounded {
@@ -1583,7 +1926,12 @@ impl LoadedFlexRoboticsScene {
         // 2. Watertight multi-flex deformable-to-deformable K6 contacts (3D-3D, 2D-3D, 2D-2D).
         if self.enable_flex_to_flex_contact && n_flex >= 2 {
             for fi in 0..n_flex {
+                let (ct_i, ca_i) = self.flex_contact_mask[fi];
                 for fj in (fi + 1)..n_flex {
+                    let (ct_j, ca_j) = self.flex_contact_mask[fj];
+                    if !contact_masks_compatible(ct_i, ca_i, ct_j, ca_j) {
+                        continue;
+                    }
                     let pad = flex_meta[fi].0
                         + flex_meta[fj].0
                         + flex_meta[fi].1.max(flex_meta[fj].1)
@@ -2140,6 +2488,48 @@ impl LoadedFlexRoboticsScene {
     }
 }
 
+/// MuJoCo contact bitmask compatibility: `(contype_a & conaffinity_b) != 0 || (contype_b & conaffinity_a) != 0`.
+#[inline]
+const fn contact_masks_compatible(ct_a: u32, ca_a: u32, ct_b: u32, ca_b: u32) -> bool {
+    (ct_a & ca_b) != 0 || (ct_b & ca_a) != 0
+}
+
+/// Exact slab ray-vs-AABB intersection check over `[0, t_max]` (safe for axis-parallel rays).
+fn ray_aabb_intersects(
+    origin: [f64; 3],
+    dir: [f64; 3],
+    aabb: ([f64; 3], [f64; 3]),
+    t_max: f64,
+) -> bool {
+    let mut tmin = 0.0_f64;
+    let mut tmax = t_max;
+    for k in 0..3 {
+        let d = dir[k];
+        if d.abs() <= 1.0e-15 {
+            if origin[k] < aabb.0[k] || origin[k] > aabb.1[k] {
+                return false;
+            }
+        } else {
+            let inv_d = 1.0 / d;
+            let mut t0 = (aabb.0[k] - origin[k]) * inv_d;
+            let mut t1 = (aabb.1[k] - origin[k]) * inv_d;
+            if t0 > t1 {
+                core::mem::swap(&mut t0, &mut t1);
+            }
+            if t0 > tmin {
+                tmin = t0;
+            }
+            if t1 < tmax {
+                tmax = t1;
+            }
+            if tmin > tmax {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Exact two-sided Möller–Trumbore ray-triangle intersection returning `(t, w1, w2)`.
 fn ray_triangle_intersect(
     origin: [f64; 3],
@@ -2423,13 +2813,61 @@ fn point_inside_tet_mesh(
     false
 }
 
-fn collect_flex_owner_body_names(body: &MjcfBody, out: &mut Vec<Option<String>>) {
-    for _ in &body.flexcomps {
-        out.push(Some(body.name.clone()));
+struct FlexDeclMeta {
+    owner_body_name: Option<String>,
+    rgba: [f64; 4],
+    contype: u32,
+    conaffinity: u32,
+}
+
+fn resolve_flex_rgba(doc: &MjcfDocument, fc: &MjcfFlexComp) -> [f64; 4] {
+    const DEFAULT_FLEX_RGBA: [f64; 4] = [0.5, 0.5, 0.5, 1.0];
+    if fc.rgba == DEFAULT_FLEX_RGBA
+        && let Some(ref mat_name) = fc.material
+        && let Some(mat) = doc.assets.materials.iter().find(|m| m.name == *mat_name)
+    {
+        return mat.rgba;
+    }
+    fc.rgba
+}
+
+fn push_flex_decl_meta(
+    doc: &MjcfDocument,
+    owner_body_name: Option<&str>,
+    fc: &MjcfFlexComp,
+    out: &mut Vec<FlexDeclMeta>,
+) {
+    let (contype, conaffinity) = fc.contact.map_or((1, 1), |c| (c.contype, c.conaffinity));
+    out.push(FlexDeclMeta {
+        owner_body_name: owner_body_name.map(str::to_owned),
+        rgba: resolve_flex_rgba(doc, fc),
+        contype,
+        conaffinity,
+    });
+}
+
+fn collect_body_flex_decl_meta(
+    doc: &MjcfDocument,
+    body: &MjcfBody,
+    out: &mut Vec<FlexDeclMeta>,
+) {
+    for fc in &body.flexcomps {
+        push_flex_decl_meta(doc, Some(&body.name), fc, out);
     }
     for child in &body.children {
-        collect_flex_owner_body_names(child, out);
+        collect_body_flex_decl_meta(doc, child, out);
     }
+}
+
+fn collect_flex_decl_meta(doc: &MjcfDocument) -> Vec<FlexDeclMeta> {
+    let mut out = Vec::new();
+    for fc in &doc.world_flexcomps {
+        push_flex_decl_meta(doc, None, fc, &mut out);
+    }
+    for body in &doc.bodies {
+        collect_body_flex_decl_meta(doc, body, &mut out);
+    }
+    out
 }
 
 fn flex_world_rest_nodes(fc: &CompiledMjcfFlexComp) -> &[[f64; 3]] {
@@ -3487,5 +3925,235 @@ mod tests {
                 assert_eq!(a[k].to_bits(), b[k].to_bits());
             }
         }
+    }
+
+    #[test]
+    fn flex_camera_channels_and_stereo_composite_cloth_and_sponge_inside_sdf_bowl() {
+        let xml = r#"
+<mujoco model="flex_vla_camera_sdf_bowl">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <extension>
+    <plugin plugin="mujoco.sdf.bowl">
+      <instance name="bowl_sdf">
+        <config key="radius" value="0.22"/>
+        <config key="height" value="0.14"/>
+        <config key="thickness" value="0.02"/>
+      </instance>
+    </plugin>
+  </extension>
+  <asset>
+    <material name="red_cloth_mat" rgba="0.92 0.12 0.10 1.0"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" rgba="0.35 0.35 0.38 1.0"/>
+    <geom name="bowl" type="sdf" pos="0 0 0.02" rgba="0.20 0.72 0.25 1.0">
+      <plugin instance="bowl_sdf"/>
+    </geom>
+    <camera name="top_stereo" pos="0 0 1.10" quat="1 0 0 0" fovy="45" ipd="0.08"/>
+    <body name="ref_body" pos="-2.0 0 0.2">
+      <joint name="j_ref" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="ref_box" type="box" size="0.03 0.03 0.03"/>
+    </body>
+    <flexcomp name="red_cloth" type="grid" dim="2" count="3 3 1"
+              spacing="0.06 0.06 0.01" pos="-0.06 0 0.20" mass="0.20" radius="0.004"
+              dof="full" material="red_cloth_mat">
+      <elasticity young="60000" poisson="0.25" damping="0.04" elastic2d="both" thickness="0.004"/>
+      <contact friction="0.7" passive="true"/>
+    </flexcomp>
+    <flexcomp name="blue_sponge" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.035 0.035 0.035" pos="0.07 0 0.14" mass="0.35" radius="0.004"
+              dof="trilinear" rgba="0.10 0.22 0.94 1.0">
+      <elasticity young="180000" poisson="0.30" damping="0.05"/>
+      <contact friction="0.8" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load flex + SDF bowl camera scene");
+        let cloth_idx = flex_scene.flex_index_by_name("red_cloth").unwrap();
+        let sponge_idx = flex_scene.flex_index_by_name("blue_sponge").unwrap();
+        assert_eq!(flex_scene.flex_rgba(cloth_idx), Some([0.92, 0.12, 0.10, 1.0]));
+        assert_eq!(flex_scene.flex_rgba(sponge_idx), Some([0.10, 0.22, 0.94, 1.0]));
+
+        // Let cloth and sponge fall into the hollow parametric SDF bowl!
+        for _ in 0..80 {
+            flex_scene.step_ctrl_default(&[]).expect("step into bowl");
+        }
+        assert!(
+            flex_scene.flex_center_of_mass(sponge_idx).unwrap()[2] > 0.02,
+            "sponge must be caught inside SDF bowl, not fall through floor"
+        );
+
+        let w = 64_u32;
+        let h = 48_u32;
+        let rigid_only = flex_scene
+            .scene
+            .render_camera_channels("top_stereo", w, h, 5.0, false, CameraOutputMask::ALL)
+            .expect("render rigid-only");
+        let combined = flex_scene
+            .render_camera_channels("top_stereo", w, h, 5.0, false, CameraOutputMask::ALL)
+            .expect("render rigid+flex");
+
+        let cloth_seg = FLEX_SEGMENTATION_ID_OFFSET + (cloth_idx as i32);
+        let sponge_seg = FLEX_SEGMENTATION_ID_OFFSET + (sponge_idx as i32);
+        let mut cloth_pixels = 0usize;
+        let mut sponge_pixels = 0usize;
+        let mut cloth_closer_than_rigid = 0usize;
+        let mut sponge_closer_than_rigid = 0usize;
+        for pix in 0..(w as usize * h as usize) {
+            let gid = combined.geom_ids[pix];
+            if gid == cloth_seg {
+                cloth_pixels += 1;
+                assert_eq!(combined.body_ids[pix], 0);
+                // Red channel strictly dominates blue channel on red cloth.
+                let r = combined.rgb_u8[3 * pix];
+                let b = combined.rgb_u8[3 * pix + 2];
+                assert!(r > b + 40, "cloth pixel must be red-dominant: r={r}, b={b}");
+                // Normal faces camera (+Z upward) and depth is strictly closer than bowl/floor behind it.
+                assert!(combined.normals_flat[3 * pix + 2] > 0.2);
+                if rigid_only.depth_m[pix] > 0.0 && combined.depth_m[pix] < rigid_only.depth_m[pix]
+                {
+                    cloth_closer_than_rigid += 1;
+                }
+            } else if gid == sponge_seg {
+                sponge_pixels += 1;
+                assert_eq!(combined.body_ids[pix], 0);
+                let r = combined.rgb_u8[3 * pix];
+                let b = combined.rgb_u8[3 * pix + 2];
+                assert!(b > r + 40, "sponge pixel must be blue-dominant: r={r}, b={b}");
+                assert!(combined.normals_flat[3 * pix + 2] > 0.2);
+                if rigid_only.depth_m[pix] > 0.0 && combined.depth_m[pix] < rigid_only.depth_m[pix]
+                {
+                    sponge_closer_than_rigid += 1;
+                }
+            } else {
+                // Non-flex pixels match rigid-only render to 0 ULP!
+                assert_eq!(combined.depth_m[pix].to_bits(), rigid_only.depth_m[pix].to_bits());
+                assert_eq!(combined.geom_ids[pix], rigid_only.geom_ids[pix]);
+            }
+        }
+        assert!(cloth_pixels >= 12, "expected visible red cloth pixels, got {cloth_pixels}");
+        assert!(sponge_pixels >= 12, "expected visible blue sponge pixels, got {sponge_pixels}");
+        assert!(cloth_closer_than_rigid >= 12);
+        assert!(sponge_closer_than_rigid >= 12);
+
+        // DEPTH-only request must NOT leak extra distance_m buffer!
+        let depth_only = flex_scene
+            .render_camera_channels("top_stereo", w, h, 5.0, false, CameraOutputMask::DEPTH)
+            .expect("depth only");
+        assert_eq!(depth_only.depth_m.len(), (w * h) as usize);
+        assert!(depth_only.distance_m.is_empty());
+        assert_eq!(depth_only.depth_m, combined.depth_m);
+
+        // Stereo pair produces genuine horizontal disparity across left vs right cameras on the sponge!
+        let stereo = flex_scene
+            .render_stereo_camera(
+                "top_stereo",
+                w,
+                h,
+                5.0,
+                false,
+                CameraOutputMask::DEPTH | CameraOutputMask::SEGMENTATION,
+            )
+            .expect("render stereo");
+        assert!((stereo.ipd_m - 0.08).abs() < 1.0e-12);
+        let centroid_col = |frame: &CameraFrame, seg_id: i32| -> f64 {
+            let mut sum_c = 0.0;
+            let mut cnt = 0usize;
+            for r in 0..h as usize {
+                for c in 0..w as usize {
+                    if frame.geom_ids[r * w as usize + c] == seg_id {
+                        sum_c += c as f64;
+                        cnt += 1;
+                    }
+                }
+            }
+            assert!(cnt > 0, "seg_id {seg_id} must be visible in stereo view");
+            sum_c / (cnt as f64)
+        };
+        let col_left = centroid_col(&stereo.left, sponge_seg);
+        let col_right = centroid_col(&stereo.right, sponge_seg);
+        // Right camera is shifted +X, so the object shifts left (smaller column index) in right view!
+        assert!(
+            col_left - col_right > 2.0,
+            "expected positive stereo disparity (col_left={col_left:.2}, col_right={col_right:.2})"
+        );
+    }
+
+    #[test]
+    fn flex_contact_bitmask_filters_rigid_and_flex_to_flex_collisions() {
+        let xml = r#"
+<mujoco model="flex_contact_bitmasks">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" contype="1" conaffinity="1"/>
+    <!-- Ghost shelf has bitmask (2, 2): blocks bit-2 bodies, ignores bit-1 bodies! -->
+    <geom name="ghost_shelf" type="box" pos="0 0 0.20" size="0.40 0.40 0.015" contype="2" conaffinity="2"/>
+    <body name="ref_body" pos="-2.0 0 0.2">
+      <joint name="j_ref" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="ref_box" type="box" size="0.03 0.03 0.03"/>
+    </body>
+    <!-- Bit-1 sponge: passes straight through ghost_shelf (2,2) and lands on floor (1,1). -->
+    <flexcomp name="sponge_pass" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.03 0.03 0.03" pos="-0.12 0 0.30" mass="0.3" radius="0.004" dof="trilinear">
+      <elasticity young="200000" poisson="0.30" damping="0.04"/>
+      <contact contype="1" conaffinity="1" friction="0.7" passive="true"/>
+    </flexcomp>
+    <!-- Bit-2 sponge: collides with ghost_shelf (2,2) and stays elevated above z = 0.215! -->
+    <flexcomp name="sponge_catch" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.03 0.03 0.03" pos="0.12 0 0.30" mass="0.3" radius="0.004" dof="trilinear">
+      <elasticity young="200000" poisson="0.30" damping="0.04"/>
+      <contact contype="2" conaffinity="2" friction="0.7" passive="true"/>
+    </flexcomp>
+    <!-- Two vertically stacked bit-4 vs bit-8 cloths over the floor: disjoint masks -> 0 flex-flex contacts! -->
+    <flexcomp name="cloth_lower" type="grid" dim="2" count="3 3 1"
+              spacing="0.04 0.04 0.01" pos="0 0.35 0.04" mass="0.15" radius="0.004" dof="full">
+      <elasticity young="60000" poisson="0.25" damping="0.04" elastic2d="both" thickness="0.004"/>
+      <contact contype="4" conaffinity="1" friction="0.6" passive="true"/>
+    </flexcomp>
+    <flexcomp name="cloth_upper" type="grid" dim="2" count="3 3 1"
+              spacing="0.04 0.04 0.01" pos="0 0.35 0.09" mass="0.15" radius="0.004" dof="full">
+      <elasticity young="60000" poisson="0.25" damping="0.04" elastic2d="both" thickness="0.004"/>
+      <contact contype="8" conaffinity="1" friction="0.6" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load bitmask scene");
+        let pass_idx = flex_scene.flex_index_by_name("sponge_pass").unwrap();
+        let catch_idx = flex_scene.flex_index_by_name("sponge_catch").unwrap();
+        assert_eq!(flex_scene.flex_contact_mask(pass_idx), Some((1, 1)));
+        assert_eq!(flex_scene.flex_contact_mask(catch_idx), Some((2, 2)));
+
+        let mut total_ff = 0usize;
+        for _ in 0..160 {
+            let rep = flex_scene.step_ctrl_default(&[]).expect("step bitmask");
+            total_ff += rep.active_flex_flex_contacts;
+        }
+        // Disjoint masks (1,1) vs (2,2) and (4,1) vs (8,1) must produce zero flex-flex contacts!
+        assert_eq!(total_ff, 0, "disjoint flex masks must produce zero flex-flex contacts");
+
+        let z_pass = flex_scene.flex_center_of_mass(pass_idx).unwrap()[2];
+        let z_catch = flex_scene.flex_center_of_mass(catch_idx).unwrap()[2];
+        assert!(
+            z_pass < 0.08,
+            "bit-1 sponge must pass through bit-2 ghost_shelf onto floor, got z={z_pass:.4}"
+        );
+        assert!(
+            z_catch > 0.23,
+            "bit-2 sponge must rest atop bit-2 ghost_shelf, got z={z_catch:.4}"
+        );
     }
 }

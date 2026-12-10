@@ -675,6 +675,8 @@ pub struct LoadedRoboticsScene {
     pub actuator_specs: Vec<MjcfActuator>,
     /// Validated keyframes lowered from MJCF `<keyframe>`.
     pub keyframes: Vec<LoweredKeyframe>,
+    /// Parsed `<custom>` numeric, text, and tuple metadata from MJCF.
+    pub custom: fs_io::mjcf::MjcfCustom,
     /// Lookup from MJCF geom name -> `RoboticsWorld` geom ID (colliding geoms only).
     pub geom_id_by_name: BTreeMap<String, usize>,
     /// Lookup from MJCF/URDF site name -> `sensor_bank.scene.sites` index.
@@ -1350,6 +1352,7 @@ impl LoadedRoboticsScene {
             actuators,
             actuator_specs: imported.actuators.clone(),
             keyframes,
+            custom: imported.custom.clone(),
             geom_id_by_name,
             site_index_by_name,
             camera_index_by_name,
@@ -2075,6 +2078,36 @@ impl LoadedRoboticsScene {
         )?)
     }
 
+    /// Look up a named `<custom><numeric name="..." data="..."/>` array.
+    #[must_use]
+    pub fn custom_numeric(&self, name: &str) -> Option<&[f64]> {
+        self.custom
+            .numeric
+            .iter()
+            .find(|n| n.name == name)
+            .map(|n| n.data.as_slice())
+    }
+
+    /// Look up a named `<custom><text name="..." data="..."/>` string.
+    #[must_use]
+    pub fn custom_text(&self, name: &str) -> Option<&str> {
+        self.custom
+            .text
+            .iter()
+            .find(|t| t.name == name)
+            .map(|t| t.data.as_str())
+    }
+
+    /// Look up a named `<custom><tuple name="...">...</tuple>` element slice.
+    #[must_use]
+    pub fn custom_tuple(&self, name: &str) -> Option<&[fs_io::mjcf::MjcfCustomTupleElement]> {
+        self.custom
+            .tuple
+            .iter()
+            .find(|t| t.name == name)
+            .map(|t| t.elements.as_slice())
+    }
+
     /// Inspect static metadata (tracking mode, target body, `fovy`, stereo `ipd_m`,
     /// `orthographic`, authored `resolution`) of named MJCF `<camera>`.
     pub fn camera_info_by_name(
@@ -2240,6 +2273,39 @@ impl LoadedRoboticsScene {
         exclude_camera_body: bool,
         mask: CameraOutputMask,
     ) -> Result<CameraFrame, RoboticsImportError> {
+        let (frame, _) = self.render_camera_at_pose_internal(
+            cidx,
+            camera_name,
+            world_pose,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            false,
+        )?;
+        Ok(frame)
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn render_camera_at_pose_internal(
+        &mut self,
+        cidx: usize,
+        camera_name: &str,
+        world_pose: Se3,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+        return_rays: bool,
+    ) -> Result<
+        (
+            CameraFrame,
+            Option<([f64; 3], [f64; 3], Option<u32>, Vec<[f64; 3]>, Vec<[f64; 3]>)>,
+        ),
+        RoboticsImportError,
+    > {
         let cam = self.sensor_bank.scene.cameras[cidx];
         let meta = self.camera_meta[cidx].clone();
         let t = world_pose.translation();
@@ -2295,9 +2361,10 @@ impl LoadedRoboticsScene {
         };
         let mut ws = MultiRayWorkspace::with_capacity(self.world.geom_count());
         let mut out = MultiRayOutput::with_capacity(npix, ray_mask);
+        let mut origins = Vec::new();
         let mut dirs = Vec::with_capacity(npix);
         if meta.orthographic {
-            let mut origins = Vec::with_capacity(npix);
+            origins.reserve(npix);
             generate_camera_rays_into(&ray_cam, &cpose, &mut origins, &mut dirs)
                 .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
             self.world
@@ -2415,7 +2482,7 @@ impl LoadedRoboticsScene {
             }
         }
 
-        Ok(CameraFrame {
+        let frame = CameraFrame {
             width,
             height,
             depth_m,
@@ -2424,7 +2491,114 @@ impl LoadedRoboticsScene {
             geom_ids,
             body_ids,
             rgb_u8,
-        })
+        };
+        let ray_bundle = if return_rays {
+            let cz_len = (cam_z_vec.x * cam_z_vec.x
+                + cam_z_vec.y * cam_z_vec.y
+                + cam_z_vec.z * cam_z_vec.z)
+                .sqrt();
+            let cam_z_unit = if cz_len > 1.0e-15 {
+                [
+                    cam_z_vec.x / cz_len,
+                    cam_z_vec.y / cz_len,
+                    cam_z_vec.z / cz_len,
+                ]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            Some(([t.x, t.y, t.z], cam_z_unit, exclude_body, origins, dirs))
+        } else {
+            None
+        };
+        Ok((frame, ray_bundle))
+    }
+
+    #[cfg(feature = "robotics-flex")]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn render_camera_with_rays(
+        &mut self,
+        camera_name: &str,
+        pose_override: Option<Se3>,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<
+        (
+            CameraFrame,
+            [f64; 3],
+            [f64; 3],
+            Option<u32>,
+            Vec<[f64; 3]>,
+            Vec<[f64; 3]>,
+        ),
+        RoboticsImportError,
+    > {
+        let &cidx = self.camera_index_by_name.get(camera_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "render_camera_channels",
+                name: camera_name.to_owned(),
+            }
+        })?;
+        let world_pose = match pose_override {
+            Some(p) => p,
+            None => self.resolve_camera_pose_by_index(cidx, camera_name)?,
+        };
+        let (frame, rays) = self.render_camera_at_pose_internal(
+            cidx,
+            camera_name,
+            world_pose,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            true,
+        )?;
+        let (cam_origin, cam_z_unit, exclude_body, origins, dirs) =
+            rays.expect("return_rays=true always produces camera ray bundle");
+        Ok((frame, cam_origin, cam_z_unit, exclude_body, origins, dirs))
+    }
+
+    #[cfg(feature = "robotics-flex")]
+    pub(crate) fn resolve_stereo_camera_poses(
+        &mut self,
+        camera_name: &str,
+    ) -> Result<(Se3, Se3, f64), RoboticsImportError> {
+        let &cidx = self.camera_index_by_name.get(camera_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "render_stereo_camera",
+                name: camera_name.to_owned(),
+            }
+        })?;
+        let ipd_m = self.camera_meta[cidx].ipd_m;
+        let center_pose = self.resolve_camera_pose_by_index(cidx, camera_name)?;
+        let rot = center_pose.rotation();
+        let t = center_pose.translation();
+        let half_right = rot
+            .rotate(Vec3::new(0.5 * ipd_m, 0.0, 0.0))
+            .map_err(|_| RoboticsImportError::InvalidParameter {
+                field: "camera.ipd",
+                detail: format!("failed to offset stereo baseline for camera {camera_name:?}"),
+            })?;
+        let left_pose = Se3::from_parts(
+            rot,
+            Vec3::new(t.x - half_right.x, t.y - half_right.y, t.z - half_right.z),
+        )
+        .map_err(|_| RoboticsImportError::InvalidParameter {
+            field: "camera.pose",
+            detail: format!("non-finite left stereo pose for camera {camera_name:?}"),
+        })?;
+        let right_pose = Se3::from_parts(
+            rot,
+            Vec3::new(t.x + half_right.x, t.y + half_right.y, t.z + half_right.z),
+        )
+        .map_err(|_| RoboticsImportError::InvalidParameter {
+            field: "camera.pose",
+            detail: format!("non-finite right stereo pose for camera {camera_name:?}"),
+        })?;
+        Ok((left_pose, right_pose, ipd_m))
     }
 
     /// Render selected multi-channel vision buffers (`DEPTH`, `DISTANCE`, `NORMAL`,
@@ -11161,5 +11335,104 @@ endsolid unit_cube
         )
         .expect("load SDF override");
         let _ = sc_ov.step_ctrl(0.005, &[]).expect("step override");
+    }
+
+    #[test]
+    fn mjcf_custom_section_and_freejoint_align_principal_diagonal_mass_matrix() {
+        // Off-center CoM & rotated full inertia tensor under <freejoint align="true"/>
+        // plus Menagerie-style <custom> numeric/text/tuple metadata!
+        let xml = r#"
+<mujoco model="custom_and_align">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <worldbody>
+    <body name="block" pos="0.4 -0.2 1.0">
+      <freejoint name="root_free" align="true"/>
+      <inertial pos="0.12 -0.05 0.08" mass="2.5" fullinertia="0.09 0.06 0.04 0.015 -0.01 0.008"/>
+      <geom name="block_geom" type="box" size="0.1 0.1 0.1" pos="0.02 0.03 -0.01"/>
+      <site name="tip_site" pos="0.20 0.0 0.0"/>
+    </body>
+  </worldbody>
+  <custom>
+    <numeric name="task.weights" size="4" data="1.5 2.5"/>
+    <text name="scene.tag" data="manipulation_bench"/>
+    <tuple name="targets">
+      <element objtype="body" objname="block" prm="0.75"/>
+      <element objtype="site" objname="tip_site"/>
+    </tuple>
+  </custom>
+</mujoco>"#;
+
+        let xml_unaligned = xml.replace("align=\"true\"", "align=\"false\"");
+        let mut sc_aligned = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load aligned");
+        let mut sc_unaligned = LoadedRoboticsScene::from_mjcf_str(
+            &xml_unaligned,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load unaligned");
+
+        // 1. `<custom>` numeric (zero-padded to size=4), text, and tuple preserved!
+        assert_eq!(
+            sc_aligned.custom_numeric("task.weights"),
+            Some([1.5, 2.5, 0.0, 0.0].as_slice())
+        );
+        assert_eq!(
+            sc_aligned.custom_text("scene.tag"),
+            Some("manipulation_bench")
+        );
+        let tup = sc_aligned.custom_tuple("targets").expect("tuple targets");
+        assert_eq!(tup.len(), 2);
+        assert_eq!(tup[0].objtype, "body");
+        assert_eq!(tup[0].objname, "block");
+        assert!((tup[0].prm - 0.75).abs() < 1e-15);
+        assert_eq!(tup[1].objname, "tip_site");
+        assert_eq!(tup[1].prm, 0.0);
+
+        // 2. `<freejoint align="true"/>` diagonalizes the 6x6 free-body mass matrix identically!
+        let m_al = sc_aligned.world.full_mass_matrix().expect("mass aligned");
+        assert_eq!(m_al.len(), 36);
+        for r in 0..6 {
+            for c in 0..6 {
+                if r != c {
+                    assert!(
+                        m_al[r * 6 + c].abs() < 1.0e-12,
+                        "aligned free-body mass matrix must be diagonal: M[{r},{c}] = {}",
+                        m_al[r * 6 + c]
+                    );
+                }
+            }
+        }
+        // Translational mass diagonal == 2.5 kg!
+        for i in 0..3 {
+            assert!((m_al[i * 6 + i] - 2.5).abs() < 1.0e-12);
+        }
+
+        // 3. Exact physical equivalence: world poses of geom & site match unaligned scene before AND after stepping!
+        let p_site_al0 = sc_aligned.site_pose_by_name("tip_site").unwrap();
+        let p_site_un0 = sc_unaligned.site_pose_by_name("tip_site").unwrap();
+        let p_geom_al0 = sc_aligned.geom_pose_by_name("block_geom").unwrap();
+        let p_geom_un0 = sc_unaligned.geom_pose_by_name("block_geom").unwrap();
+        assert!((p_site_al0.translation().x - p_site_un0.translation().x).abs() < 1e-12);
+        assert!((p_site_al0.translation().y - p_site_un0.translation().y).abs() < 1e-12);
+        assert!((p_site_al0.translation().z - p_site_un0.translation().z).abs() < 1e-12);
+        assert!((p_geom_al0.translation().x - p_geom_un0.translation().x).abs() < 1e-12);
+        assert!((p_geom_al0.translation().y - p_geom_un0.translation().y).abs() < 1e-12);
+        assert!((p_geom_al0.translation().z - p_geom_un0.translation().z).abs() < 1e-12);
+
+        for _ in 0..20 {
+            sc_aligned.step_ctrl(0.005, &[]).unwrap();
+            sc_unaligned.step_ctrl(0.005, &[]).unwrap();
+        }
+        let p_site_al1 = sc_aligned.site_pose_by_name("tip_site").unwrap();
+        let p_site_un1 = sc_unaligned.site_pose_by_name("tip_site").unwrap();
+        assert!((p_site_al1.translation().x - p_site_un1.translation().x).abs() < 1e-10);
+        assert!((p_site_al1.translation().y - p_site_un1.translation().y).abs() < 1e-10);
+        assert!((p_site_al1.translation().z - p_site_un1.translation().z).abs() < 1e-10);
     }
 }
