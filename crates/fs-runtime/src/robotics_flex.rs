@@ -147,6 +147,10 @@ pub struct LoadedFlexStepReport {
     pub active_flex_flex_contacts: usize,
     /// Euclidean norm `[N]` of the generalized two-way reaction wrench applied onto rigid links.
     pub total_reaction_norm_n: f64,
+    /// Total First-Law plastic energy dissipated `[J]` across all 3D solids (K4) and 2D shells (K2).
+    pub total_plastic_dissipated_j: f64,
+    /// Total tetrahedra (K4) plus interior shell edges (K2) that yielded plastically this step.
+    pub total_yielded_elements: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -1015,6 +1019,8 @@ impl LoadedFlexRoboticsScene {
             }
         }
         let world_report = self.scene.step(dt_s, &merged_cmd)?;
+        let (total_plastic_dissipated_j, total_yielded_elements) =
+            summarize_flex_plasticity(&flex_receipts);
         self.last_flex_receipts = flex_receipts.clone();
         self.last_reaction_qfrc = reaction_qfrc;
 
@@ -1025,6 +1031,8 @@ impl LoadedFlexRoboticsScene {
             active_self_contacts,
             active_flex_flex_contacts,
             total_reaction_norm_n: det::sqrt(reaction_norm2),
+            total_plastic_dissipated_j,
+            total_yielded_elements,
         })
     }
 
@@ -1072,6 +1080,8 @@ impl LoadedFlexRoboticsScene {
             &[]
         };
         let world_report = self.scene.step_ctrl_with_external_qfrc(dt_s, ctrl, extra)?;
+        let (total_plastic_dissipated_j, total_yielded_elements) =
+            summarize_flex_plasticity(&flex_receipts);
         self.last_flex_receipts = flex_receipts.clone();
         self.last_reaction_qfrc = reaction_qfrc;
 
@@ -1082,6 +1092,8 @@ impl LoadedFlexRoboticsScene {
             active_self_contacts,
             active_flex_flex_contacts,
             total_reaction_norm_n: det::sqrt(reaction_norm2),
+            total_plastic_dissipated_j,
+            total_yielded_elements,
         })
     }
 
@@ -1795,7 +1807,7 @@ impl LoadedFlexRoboticsScene {
             );
             let (receipt, is_shell) = match &mut self.flexcomps[fi] {
                 CompiledMjcfFlexComp::Solid3d(solid) => {
-                    let rec = step_coupled_flex_rigid_into(
+                    let mut rec = step_coupled_flex_rigid_into(
                         &solid.mesh,
                         &solid.node_masses,
                         Some(&solid.pinned),
@@ -1810,6 +1822,19 @@ impl LoadedFlexRoboticsScene {
                         &mut solid.workspace,
                         Some(&mut evals),
                     )?;
+                    if let Some(yield_strain) = solid.stretch_yield_strain {
+                        let prec = solid
+                            .mesh
+                            .apply_stretch_plastic_return_map(
+                                &solid.state.flex_pos,
+                                yield_strain,
+                                &mut solid.plastic,
+                            )
+                            .map_err(FlexContactStepError::from)?;
+                        rec.elastic_after.elastic_energy_j = prec.energy_after_j;
+                        rec.plastic_dissipated_j = prec.plastic_dissipated_j;
+                        rec.yielded_tets = prec.yielded_elements;
+                    }
                     (FlexStepReceipt::Solid3d(rec), false)
                 }
                 CompiledMjcfFlexComp::Shell2d(shell) => {
@@ -2147,6 +2172,24 @@ fn ray_triangle_intersect(
         return None;
     }
     Some((t, u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
+}
+
+fn summarize_flex_plasticity(receipts: &[FlexStepReceipt]) -> (f64, usize) {
+    let mut dissipated_j = 0.0_f64;
+    let mut yielded = 0usize;
+    for rec in receipts {
+        match rec {
+            FlexStepReceipt::Solid3d(r) => {
+                dissipated_j += r.plastic_dissipated_j;
+                yielded = yielded.saturating_add(r.yielded_tets);
+            }
+            FlexStepReceipt::Shell2d(r) => {
+                dissipated_j += r.plastic_dissipated_j;
+                yielded = yielded.saturating_add(r.yielded_edges);
+            }
+        }
+    }
+    (dissipated_j, yielded)
 }
 
 fn flex_pos_vel_slices(fc: &CompiledMjcfFlexComp) -> (&[[f64; 3]], &[[f64; 3]]) {
@@ -3263,5 +3306,186 @@ mod tests {
         );
         flex_scene.reset_to_neutral().expect("reset neutral");
         assert!(flex_scene.active_flex_spring_drag().is_none());
+    }
+
+    #[test]
+    fn mjcf_plastic_clay_solid_crush_and_foil_crease_retain_permanent_deformation_and_replay_0_ulp() {
+        // Unified MJCF scene exercising BOTH K4 3D isochoric plasticity and K2 2D crease
+        // plasticity via declarative `<elasticity yield="..."/>`:
+        // 1. A plastic 3D clay cube (`yield="0.015"`) crushed downward by a kinematic mocap press,
+        //    then unloaded -> must yield (`yielded_tets > 0`, `plastic_dissipated_j > 0`) and
+        //    remain permanently flattened below its original 0.10 m height!
+        // 2. A plastic 2D foil strip (`yield="0.02"`) pinned on one edge and bent upward by a
+        //    spring drag, then released -> must crease (`yielded_edges > 0`, `plastic_dissipated_j > 0`)!
+        let xml = r#"
+<mujoco model="plastic_clay_and_foil">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.7 0.005 0.0001"/>
+    <body name="ref_post" pos="-2 0 0.5">
+      <joint name="j_ref" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="ref_box" type="box" size="0.04 0.04 0.04"/>
+    </body>
+    <body name="press" mocap="true" pos="0 0 0.150">
+      <geom name="press_plate" type="box" size="0.12 0.12 0.02" friction="0.6 0.005 0.0001"/>
+    </body>
+    <flexcomp name="clay" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.05 0.05 0.05" pos="0 0 0.055" mass="0.8" radius="0.004" dof="trilinear">
+      <elasticity young="150000" poisson="0.30" damping="0.04" yield="0.015"/>
+      <contact friction="0.6" passive="true"/>
+    </flexcomp>
+    <flexcomp name="foil" type="grid" dim="2" count="3 2 1"
+              spacing="0.06 0.06 0.01" pos="0.8 0 0.20" mass="0.2" radius="0.003" dof="full">
+      <elasticity young="120000" poisson="0.28" damping="0.04" elastic2d="both" thickness="0.006" yield="0.02"/>
+      <contact friction="0.5" passive="true"/>
+      <pin id="0 3"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load plastic flex scene");
+        let clay_idx = flex_scene.flex_index_by_name("clay").unwrap();
+        let foil_idx = flex_scene.flex_index_by_name("foil").unwrap();
+
+        let clay_height_0 = flex_scene
+            .flex_positions(clay_idx)
+            .unwrap()
+            .iter()
+            .map(|p| p[2])
+            .fold(f64::NEG_INFINITY, f64::max)
+            - flex_scene
+                .flex_positions(clay_idx)
+                .unwrap()
+                .iter()
+                .map(|p| p[2])
+                .fold(f64::INFINITY, f64::min);
+
+        // Phase 1 (steps 1..=90): Crush clay downward by 35 mm with mocap press AND bend foil tip
+        // node 2 sharply upward with spring drag!
+        flex_scene
+            .set_flex_spring_drag(FlexSpringDrag {
+                flex_idx: foil_idx,
+                node_idx: 2,
+                target_world: [0.80, -0.03, 0.34],
+                stiffness_n_m: 350.0,
+                damping_n_s_m: 4.0,
+                max_force_n: 40.0,
+            })
+            .expect("bend foil");
+
+        let mut cp_mid = None;
+        let mut solid_yielded = 0usize;
+        let mut shell_yielded = 0usize;
+        let mut total_diss = 0.0_f64;
+
+        for step_i in 1..=150 {
+            if step_i == 75 {
+                cp_mid = Some(flex_scene.checkpoint_full());
+            }
+            // Lower press from z=0.150 -> z=0.090 (bottom face 0.130 -> 0.070), then lift back up!
+            let press_z = if step_i <= 80 {
+                0.150 - 0.060 * (step_i as f64 / 80.0)
+            } else {
+                0.200
+            };
+            if step_i == 81 {
+                flex_scene.clear_flex_spring_drag();
+            }
+            flex_scene
+                .scene
+                .set_mocap_pose_by_name(
+                    "press",
+                    Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, press_z)).unwrap(),
+                )
+                .unwrap();
+            let rep = flex_scene.step_ctrl_default(&[]).expect("step plastic");
+            total_diss += rep.total_plastic_dissipated_j;
+            if let FlexStepReceipt::Solid3d(r) = &rep.flex_receipts[clay_idx] {
+                solid_yielded += r.yielded_tets;
+            }
+            if let FlexStepReceipt::Shell2d(r) = &rep.flex_receipts[foil_idx] {
+                shell_yielded += r.yielded_edges;
+            }
+        }
+
+        assert!(
+            solid_yielded > 0,
+            "K4 3D isochoric plasticity must yield crushed clay tetrahedra"
+        );
+        assert!(
+            shell_yielded > 0,
+            "K2 2D crease plasticity must yield bent foil interior edges"
+        );
+        assert!(
+            total_diss > 1.0e-4,
+            "plastic yielding must dissipate strictly positive First-Law energy, got {total_diss}"
+        );
+
+        // After unloading, crushed clay stays permanently flatter than its original 0.10 m height!
+        let clay_height_after = flex_scene
+            .flex_positions(clay_idx)
+            .unwrap()
+            .iter()
+            .map(|p| p[2])
+            .fold(f64::NEG_INFINITY, f64::max)
+            - flex_scene
+                .flex_positions(clay_idx)
+                .unwrap()
+                .iter()
+                .map(|p| p[2])
+                .fold(f64::INFINITY, f64::min);
+        assert!(
+            clay_height_after < clay_height_0 - 0.010,
+            "crushed plastic clay must retain permanent flattening: before={clay_height_0:.4}, after={clay_height_after:.4}"
+        );
+
+        // 0-ULP checkpoint/restore replay across K4 + K2 plastic return maps!
+        let clay_final = flex_scene.flex_positions(clay_idx).unwrap().to_vec();
+        let foil_final = flex_scene.flex_positions(foil_idx).unwrap().to_vec();
+        flex_scene.restore_full(&cp_mid.unwrap()).expect("restore");
+        for step_i in 75..=150 {
+            let press_z = if step_i <= 80 {
+                0.150 - 0.060 * (step_i as f64 / 80.0)
+            } else {
+                0.200
+            };
+            if step_i == 81 {
+                flex_scene.clear_flex_spring_drag();
+            }
+            flex_scene
+                .scene
+                .set_mocap_pose_by_name(
+                    "press",
+                    Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, press_z)).unwrap(),
+                )
+                .unwrap();
+            flex_scene.step_ctrl_default(&[]).expect("replay plastic");
+        }
+        for (a, b) in flex_scene
+            .flex_positions(clay_idx)
+            .unwrap()
+            .iter()
+            .zip(clay_final.iter())
+        {
+            for k in 0..3 {
+                assert_eq!(a[k].to_bits(), b[k].to_bits());
+            }
+        }
+        for (a, b) in flex_scene
+            .flex_positions(foil_idx)
+            .unwrap()
+            .iter()
+            .zip(foil_final.iter())
+        {
+            for k in 0..3 {
+                assert_eq!(a[k].to_bits(), b[k].to_bits());
+            }
+        }
     }
 }

@@ -169,6 +169,8 @@ pub struct WasmFlexRoboticsScene {
     last_active_self_contacts: usize,
     last_active_flex_flex_contacts: usize,
     last_total_reaction_norm_n: f64,
+    last_total_plastic_dissipated_j: f64,
+    last_total_yielded_elements: usize,
 }
 
 impl WasmFlexRoboticsScene {
@@ -182,6 +184,8 @@ impl WasmFlexRoboticsScene {
             last_active_self_contacts: 0,
             last_active_flex_flex_contacts: 0,
             last_total_reaction_norm_n: 0.0,
+            last_total_plastic_dissipated_j: 0.0,
+            last_total_yielded_elements: 0,
         }
     }
 
@@ -190,6 +194,8 @@ impl WasmFlexRoboticsScene {
         self.last_active_self_contacts = 0;
         self.last_active_flex_flex_contacts = 0;
         self.last_total_reaction_norm_n = 0.0;
+        self.last_total_plastic_dissipated_j = 0.0;
+        self.last_total_yielded_elements = 0;
     }
 }
 
@@ -678,15 +684,18 @@ impl WasmFlexRoboticsScene {
         let mut out = String::with_capacity(192);
         let _ = write!(
             out,
-            "{{\"steps\":{},\"active_flex_contacts\":{},\"active_self_contacts\":{},\"active_flex_flex_contacts\":{},\"time_s\":",
+            "{{\"steps\":{},\"active_flex_contacts\":{},\"active_self_contacts\":{},\"active_flex_flex_contacts\":{},\"total_yielded_elements\":{},\"time_s\":",
             self.steps,
             self.last_active_flex_contacts,
             self.last_active_self_contacts,
-            self.last_active_flex_flex_contacts
+            self.last_active_flex_flex_contacts,
+            self.last_total_yielded_elements
         );
         push_json_f64(&mut out, self.time_s());
         out.push_str(",\"total_reaction_norm_n\":");
         push_json_f64(&mut out, self.last_total_reaction_norm_n);
+        out.push_str(",\"total_plastic_dissipated_j\":");
+        push_json_f64(&mut out, self.last_total_plastic_dissipated_j);
         out.push('}');
         out
     }
@@ -703,6 +712,8 @@ impl WasmFlexRoboticsScene {
         self.last_active_self_contacts = rep.active_self_contacts;
         self.last_active_flex_flex_contacts = rep.active_flex_flex_contacts;
         self.last_total_reaction_norm_n = rep.total_reaction_norm_n;
+        self.last_total_plastic_dissipated_j = rep.total_plastic_dissipated_j;
+        self.last_total_yielded_elements = rep.total_yielded_elements;
         Ok(self.steps)
     }
 
