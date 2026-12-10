@@ -2459,3 +2459,274 @@ fn step_fd_workspace_into_is_bit_exact_and_zero_allocation_on_warm_calls() {
         );
     }
 }
+
+#[test]
+fn i6_closed_form_inverse_skip_and_inverse_fd_match_forward_and_analytic_hessian() {
+    use fs_mbd::articulated::derivatives::{
+        InverseFdOptions, inverse_fd, inverse_skip,
+    };
+
+    // Mixed Free + Ball + Revolute chain (nv = 10) + decoupled spinning Free rigid body (nv = 6) => nv = 16!
+    let model = ArticulatedModel::new(vec![
+        Link::new(
+            "pelvis",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            SpatialInertia::new(2.0, zero_vec3(), diag_mat3(0.15, 0.18, 0.12)).unwrap(),
+        ),
+        Link::new(
+            "shoulder",
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.3)).unwrap(),
+            JointModel::ball(),
+            SpatialInertia::new(1.0, zero_vec3(), diag_mat3(0.05, 0.06, 0.04)).unwrap(),
+        ),
+        Link::new(
+            "elbow",
+            Some(1),
+            Se3::from_parts(So3::identity(), Vec3::new(0.4, 0.0, 0.0)).unwrap(),
+            JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).unwrap(),
+            SpatialInertia::new(0.8, zero_vec3(), diag_mat3(0.03, 0.04, 0.02)).unwrap(),
+        ),
+        Link::new(
+            "free_gyro_brick",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            SpatialInertia::new(1.5, zero_vec3(), diag_mat3(0.08, 0.14, 0.22)).unwrap(),
+        ),
+    ])
+    .unwrap();
+    let nv = model.dof_count();
+    assert_eq!(nv, 16);
+
+    let actuators = [
+        StepActuator::joint_motor(6, 1.5, 0, Some([-6.0, 6.0])),
+        StepActuator::exact_filtered_servo(
+            9,
+            1.0,
+            1,
+            0,
+            0.02,
+            10.0,
+            1.2,
+            Some([-3.0, 3.0]),
+            Some([-2.5, 2.5]),
+        ),
+    ];
+    // Add an active compliant constraint row on the elbow joint (DOF 9) so closed-form
+    // constraint force inversion AND its DfDa = Mtilde + J^T R_eff^{-1} J contribution are tested!
+    let r_eff_con = 0.04_f64;
+    let extra_constraints = [OwnedConstraintRow {
+        dof_indices: vec![9],
+        jacobian: vec![1.0],
+        base_aref: 2.0,
+        vel_damping: 0.5,
+        stiffness: 0.0,
+        damping: 0.5,
+        impedance: 0.9,
+        timeconst: 0.02,
+        resistance: r_eff_con,
+        min_resistance: 1.0e-12,
+        force_lower: -50.0,
+        force_upper: 50.0,
+        is_unilateral: false,
+    }];
+
+    let scene = SensorScene {
+        sites: vec![SiteSpec {
+            body: Some(2),
+            local_pose: Se3::identity(),
+            shape: SiteShape::Point,
+        }],
+        ..SensorScene::default()
+    };
+    let bindings = [
+        SensorBinding::new(RoboticsSensorKind::JointPos { link: 2 }, None, 0),
+        SensorBinding::new(RoboticsSensorKind::JointVel { link: 2 }, None, 1),
+        SensorBinding::new(RoboticsSensorKind::ActuatorFrc { actuator: 1 }, None, 2),
+    ];
+    let ns = total_sensor_dim(&bindings);
+
+    let mut config = StepSkipConfig::minimal(0.005, Vec3::new(0.0, 0.0, -9.81), &actuators);
+    config.extra_constraints = &extra_constraints;
+    config.sensors = Some(StepSensorSuite {
+        scene: &scene,
+        bindings: &bindings,
+        magnetic_world: [0.0_f64; 3],
+    });
+
+    let mut state = StepSkipState::new(&model, 2, 1);
+    state.qpos[2] = 0.8;
+    state.qpos[14] = 1.2;
+    // Spin the decoupled free_gyro_brick rapidly around all 3 axes to exercise unsymmetric Mhat!
+    state.qvel[0] = 0.25;
+    state.qvel[6] = -0.35;
+    state.qvel[9] = 0.6;
+    state.qvel[13] = 3.5;
+    state.qvel[14] = -2.2;
+    state.qvel[15] = 4.1;
+    state.ctrl[0] = 0.7;
+    state.ctrl[1] = -0.45;
+    state.act[0] = 0.2;
+    state.qfrc_applied[0] = 1.25;
+    state.qfrc_applied[9] = -0.8;
+    state.qfrc_applied[13] = 0.4;
+
+    let mut ws = StepSkipWorkspace::new(&model, 2, 4, ns).expect("ws");
+
+    // 1. Run one forward step_skip to obtain the exact discrete forward acceleration qacc_fwd,
+    //    then verify inverse_skip recovers qfrc_applied (+ qfrc_act) to <= 1e-11 (including gyro!).
+    let mut fwd_state = state.clone();
+    let fwd_rec = step_skip(&model, &mut fwd_state, &config, StepStage::None, false, &mut ws)
+        .expect("forward step_skip");
+    assert_eq!(fwd_rec.gyro_patches_applied, 1);
+    let qacc_fwd = ws.qacc().to_vec();
+    let qfrc_act_fwd = ws.qfrc_act().to_vec();
+
+    let mut qfrc_inv_total = vec![0.0_f64; nv];
+    let inv_rec_total = inverse_skip(
+        &model,
+        &state,
+        &qacc_fwd,
+        &config,
+        StepStage::None,
+        false,
+        false,
+        &mut ws,
+        &mut qfrc_inv_total,
+    )
+    .expect("inverse_skip total");
+    assert_eq!(inv_rec_total.gyro_patches_applied, 1);
+    assert_eq!(inv_rec_total.active_constraints, 1);
+
+    let mut qfrc_inv_sub = vec![0.0_f64; nv];
+    let _ = inverse_skip(
+        &model,
+        &state,
+        &qacc_fwd,
+        &config,
+        StepStage::Velocity,
+        false,
+        true,
+        &mut ws,
+        &mut qfrc_inv_sub,
+    )
+    .expect("inverse_skip subtract_actuation");
+
+    for i in 0..nv {
+        let expected_total = state.qfrc_applied[i] + qfrc_act_fwd[i];
+        assert!(
+            (qfrc_inv_total[i] - expected_total).abs() <= 1.0e-11,
+            "dof {i}: inverse total {} != applied+act {}",
+            qfrc_inv_total[i],
+            expected_total
+        );
+        assert!(
+            (qfrc_inv_sub[i] - state.qfrc_applied[i]).abs() <= 1.0e-11,
+            "dof {i}: inverse sub_act {} != applied {}",
+            qfrc_inv_sub[i],
+            state.qfrc_applied[i]
+        );
+    }
+
+    // 2. Run inverse_fd with skip_stages=true vs skip_stages=false: MUST be bit-identical
+    //    AND telemetry must reflect exact stage-skipping counts!
+    let saved_qpos = state.qpos.clone();
+    let saved_qvel = state.qvel.clone();
+    let opts_skip = InverseFdOptions {
+        eps: 1.0e-6,
+        centered: true,
+        subtract_actuation: true,
+        skip_stages: true,
+        skip_sensors: false,
+        df_dq: true,
+        df_dv: true,
+        df_da: true,
+        ds_dq: true,
+        ds_dv: true,
+        ds_da: true,
+        dm_dq: true,
+    };
+    let res_skip =
+        inverse_fd(&model, &mut state, &qacc_fwd, &config, &opts_skip, &mut ws).expect("inv_fd");
+    // Exact state restoration.
+    assert_eq!(state.qpos, saved_qpos);
+    assert_eq!(state.qvel, saved_qvel);
+    // Exact stage-skipping counts: 1 center + 2*nv qpos = 1 + 2*16 = 33 None, 32 Pos, 32 Vel!
+    assert_eq!(res_skip.telemetry.stage_none_calls, 1 + 2 * nv);
+    assert_eq!(res_skip.telemetry.stage_pos_calls, 2 * nv);
+    assert_eq!(res_skip.telemetry.stage_vel_calls, 2 * nv);
+
+    let opts_full = InverseFdOptions {
+        skip_stages: false,
+        ..opts_skip
+    };
+    let res_full = inverse_fd(&model, &mut state, &qacc_fwd, &config, &opts_full, &mut ws)
+        .expect("inv_fd unskipped");
+    assert_eq!(res_full.telemetry.stage_pos_calls, 0);
+    assert_eq!(res_full.telemetry.stage_vel_calls, 0);
+    assert_eq!(res_skip.df_dq, res_full.df_dq);
+    assert_eq!(res_skip.df_dv, res_full.df_dv);
+    assert_eq!(res_skip.df_da, res_full.df_da);
+    assert_eq!(res_skip.ds_dq, res_full.ds_dq);
+    assert_eq!(res_skip.ds_dv, res_full.ds_dv);
+    assert_eq!(res_skip.ds_da, res_full.ds_da);
+    assert_eq!(res_skip.dm_dq, res_full.dm_dq);
+
+    // 3. Analytic oracle for DfDa on the elbow DOF (DOF 9):
+    //    DfDa[9, 9] == M_99 + h*kd_act + h^2*kp_act + 1/r_eff_con (since bilateral constraint is active)!
+    let _ = inverse_skip(
+        &model,
+        &state,
+        &qacc_fwd,
+        &config,
+        StepStage::None,
+        true,
+        true,
+        &mut ws,
+        &mut qfrc_inv_sub,
+    )
+    .expect("refresh raw_mass");
+    let m99 = ws.raw_mass().entry(9, 9);
+    let h = config.timestep;
+    let expected_df_da_99 = m99 + h * 1.2 + (h * h) * 10.0 + (1.0 / r_eff_con);
+    let df_da = res_skip.df_da.as_ref().expect("df_da");
+    assert!(
+        (df_da[9 * nv + 9] - expected_df_da_99).abs() <= 1.0e-7,
+        "DfDa[9,9] = {} != analytic {}",
+        df_da[9 * nv + 9],
+        expected_df_da_99
+    );
+    // Coupled chain block (DOFs 0..10) has symmetric DfDa = Mtilde + J^T R^{-1} J!
+    for i in 0..10 {
+        for j in 0..10 {
+            assert!(
+                (df_da[i * nv + j] - df_da[j * nv + i]).abs() <= 1.0e-7,
+                "DfDa asymmetry at ({i},{j}): {} vs {}",
+                df_da[i * nv + j],
+                df_da[j * nv + i]
+            );
+        }
+    }
+    // Decoupled spinning gyro brick (DOFs 13..16) MUST exhibit the unsymmetric gyroscopic
+    // contribution h * ∂(ω × Iω)/∂ω inside DfDa (row != col)!
+    let mut max_gyro_asym = 0.0_f64;
+    for i in 13..16 {
+        for j in 13..16 {
+            max_gyro_asym = max_gyro_asym.max((df_da[i * nv + j] - df_da[j * nv + i]).abs());
+        }
+    }
+    assert!(
+        max_gyro_asym > 1.0e-4,
+        "expected unsymmetric gyroscopic Mhat in DfDa[13..16], got max asym {max_gyro_asym}"
+    );
+    // DmDq must be non-trivial (elbow joint angle changes pelvis-elbow off-diagonal inertia)!
+    let dm_dq = res_skip.dm_dq.as_ref().expect("dm_dq");
+    let max_dm_dq = dm_dq.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
+    assert!(
+        max_dm_dq > 1.0e-3,
+        "expected non-zero mass-matrix Jacobian DmDq, got {max_dm_dq}"
+    );
+}
