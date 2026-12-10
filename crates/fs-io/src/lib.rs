@@ -38,9 +38,11 @@ pub mod xml;
 
 pub use asset_cache::{
     AssetCache, AssetCacheError, AssetPathError, DEFAULT_MAX_ZIP_ENTRIES,
-    DEFAULT_MAX_ZIP_TOTAL_BYTES, ResolvedAssetPath, ZipReadError, ZipReadLimits, crc32_ieee,
-    package_roots_from_path_list, resolve_asset_uri, strip_asset_path_validated, unpack_stored_zip,
-    validate_asset_subdir, validate_relative_asset_path,
+    DEFAULT_MAX_ZIP_TOTAL_BYTES, MjzBundleAsset, MjzEntryError, MjzPackReceipt, ResolvedAssetPath,
+    ZipReadError, ZipReadLimits, ZipWriteError, crc32_ieee, pack_mjz_bundle, pack_stored_zip,
+    package_roots_from_path_list, resolve_asset_uri, resolve_mjz_entry_xml,
+    strip_asset_path_validated, unpack_stored_zip, validate_asset_subdir,
+    validate_relative_asset_path,
 };
 pub use association::{
     AddedRegion, AssociationDecision, AssociationDrift, AssociationPolicy, AssociationReceipt,

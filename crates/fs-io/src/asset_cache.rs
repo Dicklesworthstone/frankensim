@@ -926,3 +926,581 @@ impl AssetCache {
         seq
     }
 }
+
+// ---------------------------------------------------------------------------
+// Byte-deterministic STORED .mjz / .zip writer, bundler, and 4-candidate probe
+// ---------------------------------------------------------------------------
+
+/// Refusal from [`pack_stored_zip`] or [`pack_mjz_bundle`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZipWriteError {
+    /// An entry path failed quarantine relative-path validation (e.g. `..` or absolute).
+    InvalidPath {
+        /// Original offending path.
+        path: String,
+        /// Validation diagnostic.
+        detail: String,
+    },
+    /// Two entries normalized to the same relative path.
+    DuplicateEntry {
+        /// Conflicting normalized path.
+        entry: String,
+    },
+    /// Entry filename exceeded ZIP32 `u16::MAX` bytes.
+    EntryNameTooLong {
+        /// Offending entry path.
+        entry: String,
+        /// Byte length of the path.
+        len: usize,
+    },
+    /// Entry count exceeded `limits.max_entries` or ZIP32 `u16::MAX`.
+    TooManyEntries {
+        /// Requested entry count.
+        count: usize,
+        /// Effective cap.
+        max: usize,
+    },
+    /// Archive payload or offset exceeded `limits.max_total_bytes` or ZIP32 `u32::MAX`.
+    SizeOverflow {
+        /// Stage or field that overflowed.
+        what: &'static str,
+    },
+    /// Invalid MJCF XML or entry filename when bundling `.mjz`.
+    InvalidBundle {
+        /// Diagnostic reason.
+        reason: &'static str,
+    },
+}
+
+impl fmt::Display for ZipWriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPath { path, detail } => {
+                write!(f, "invalid zip entry path {path:?}: {detail}")
+            }
+            Self::DuplicateEntry { entry } => write!(f, "duplicate zip entry {entry:?}"),
+            Self::EntryNameTooLong { entry, len } => {
+                write!(f, "zip entry name {entry:?} too long ({len} bytes)")
+            }
+            Self::TooManyEntries { count, max } => {
+                write!(f, "too many zip entries: {count} exceeds limit {max}")
+            }
+            Self::SizeOverflow { what } => write!(f, "zip size/offset overflow in {what}"),
+            Self::InvalidBundle { reason } => write!(f, "invalid .mjz bundle: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ZipWriteError {}
+
+/// Pack a deterministic, pure-Rust `STORED` (method 0) `.mjz`/`.zip` archive from
+/// relative paths and payloads, validating every path against zip-slip traversal and
+/// enforcing `limits` and ZIP32 bounds.
+///
+/// Timestamps are fixed to zero and entries are emitted in canonical lexicographic path
+/// order so identical inputs produce bit-identical archives across runs and hosts.
+/// Round-trips losslessly through [`unpack_stored_zip`].
+///
+/// # Errors
+/// Refuses invalid or duplicate normalized paths, oversized entry counts/names, or
+/// total payloads exceeding `limits.max_total_bytes` / `u32::MAX`.
+pub fn pack_stored_zip(
+    entries: &BTreeMap<String, Vec<u8>>,
+    limits: ZipReadLimits,
+) -> Result<Vec<u8>, ZipWriteError> {
+    let max_entries = limits.max_entries.min(usize::from(u16::MAX));
+    if entries.len() > max_entries {
+        return Err(ZipWriteError::TooManyEntries {
+            count: entries.len(),
+            max: max_entries,
+        });
+    }
+
+    let mut normalized: BTreeMap<String, &[u8]> = BTreeMap::new();
+    let mut total_payload_bytes = 0usize;
+    for (raw_name, data) in entries {
+        let norm =
+            validate_relative_asset_path(raw_name).map_err(|e| ZipWriteError::InvalidPath {
+                path: raw_name.clone(),
+                detail: e.to_string(),
+            })?;
+        if norm.len() > usize::from(u16::MAX) {
+            return Err(ZipWriteError::EntryNameTooLong {
+                entry: norm,
+                len: raw_name.len(),
+            });
+        }
+        total_payload_bytes = total_payload_bytes
+            .checked_add(data.len())
+            .ok_or(ZipWriteError::SizeOverflow {
+                what: "total_payload_bytes",
+            })?;
+        if total_payload_bytes > limits.max_total_bytes {
+            return Err(ZipWriteError::SizeOverflow {
+                what: "limits.max_total_bytes",
+            });
+        }
+        if normalized.insert(norm.clone(), data.as_slice()).is_some() {
+            return Err(ZipWriteError::DuplicateEntry { entry: norm });
+        }
+    }
+
+    struct CentralRecord<'a> {
+        name: &'a str,
+        offset: u32,
+        crc: u32,
+        len: u32,
+    }
+
+    let mut out = Vec::with_capacity(total_payload_bytes.saturating_add(entries.len() * 128 + 32));
+    let mut records = Vec::with_capacity(normalized.len());
+
+    for (name, data) in &normalized {
+        let offset =
+            u32::try_from(out.len()).map_err(|_| ZipWriteError::SizeOverflow {
+                what: "local_header_offset",
+            })?;
+        let len = u32::try_from(data.len()).map_err(|_| ZipWriteError::SizeOverflow {
+            what: "entry_payload_len",
+        })?;
+        let name_len =
+            u16::try_from(name.len()).map_err(|_| ZipWriteError::EntryNameTooLong {
+                entry: name.clone(),
+                len: name.len(),
+            })?;
+        let crc = crc32_ieee(data);
+
+        // 30-byte Local File Header + filename + raw STORED payload.
+        out.extend_from_slice(&[0x50, 0x4B, 0x03, 0x04]); // LFH signature
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed: 2.0
+        out.extend_from_slice(&0u16.to_le_bytes()); // general purpose flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // compression method: STORED
+        out.extend_from_slice(&[0u8; 4]); // fixed zero DOS time/date (deterministic)
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra field length
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+
+        records.push(CentralRecord {
+            name: name.as_str(),
+            offset,
+            crc,
+            len,
+        });
+    }
+
+    let cd_start = u32::try_from(out.len()).map_err(|_| ZipWriteError::SizeOverflow {
+        what: "central_directory_offset",
+    })?;
+    for rec in &records {
+        let name_len = u16::try_from(rec.name.len()).expect("validated above");
+        // 46-byte Central Directory File Header + filename.
+        out.extend_from_slice(&[0x50, 0x4B, 0x01, 0x02]); // CD signature
+        out.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // STORED
+        out.extend_from_slice(&[0u8; 4]); // fixed zero DOS time/date
+        out.extend_from_slice(&rec.crc.to_le_bytes());
+        out.extend_from_slice(&rec.len.to_le_bytes());
+        out.extend_from_slice(&rec.len.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&[0u8; 8]); // extra(2)+comment(2)+disk(2)+internal(2)
+        out.extend_from_slice(&[0u8; 4]); // external attrs
+        out.extend_from_slice(&rec.offset.to_le_bytes());
+        out.extend_from_slice(rec.name.as_bytes());
+    }
+    let cd_end = u32::try_from(out.len()).map_err(|_| ZipWriteError::SizeOverflow {
+        what: "central_directory_end",
+    })?;
+    let cd_len = cd_end - cd_start;
+    let count_u16 = u16::try_from(records.len()).expect("validated above");
+
+    // 22-byte End of Central Directory record.
+    out.extend_from_slice(&[0x50, 0x4B, 0x05, 0x06]);
+    out.extend_from_slice(&[0u8; 4]); // disk numbers
+    out.extend_from_slice(&count_u16.to_le_bytes());
+    out.extend_from_slice(&count_u16.to_le_bytes());
+    out.extend_from_slice(&cd_len.to_le_bytes());
+    out.extend_from_slice(&cd_start.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment length
+
+    Ok(out)
+}
+
+/// One external asset (mesh, texture, heightfield, skin, etc.) to embed into a
+/// self-contained `.mjz` robot bundle via [`pack_mjz_bundle`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MjzBundleAsset {
+    /// Original `file="..."` reference as authored in the MJCF XML.
+    pub original_ref: String,
+    /// Raw asset payload bytes.
+    pub bytes: Vec<u8>,
+}
+
+/// Receipt emitted by [`pack_mjz_bundle`] documenting canonical entry path,
+/// rewritten asset paths, deduplication, and total archived size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MjzPackReceipt {
+    /// Normalized root MJCF XML path stored in the archive (e.g. `"model.xml"`).
+    pub entry_xml_path: String,
+    /// Map from each authored `original_ref` to its sanitized archive-relative path.
+    pub rewritten_refs: BTreeMap<String, String>,
+    /// Number of unique assets archived (after BLAKE3 content deduplication).
+    pub unique_assets: usize,
+    /// Number of duplicate-content asset references deduplicated to an existing archive entry.
+    pub deduplicated_refs: usize,
+    /// Number of filename collisions disambiguated with deterministic `_N` suffixes.
+    pub renamed_collisions: usize,
+    /// Total entries written into the `.mjz` archive (XML + unique assets).
+    pub entry_count: usize,
+    /// Final `.mjz` archive byte length.
+    pub archive_bytes: usize,
+}
+
+fn sanitize_mjz_asset_basename(raw_ref: &str) -> String {
+    let trimmed = raw_ref.trim();
+    // Strip URI scheme if present (e.g. `package://pkg/meshes/foo.stl` -> `foo.stl`).
+    let tail = trimmed
+        .rsplit(['/', '\\', ':'])
+        .find(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
+        .unwrap_or("asset.bin");
+    let mut clean = String::with_capacity(tail.len());
+    for ch in tail.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            clean.push(ch);
+        } else {
+            clean.push('_');
+        }
+    }
+    let clean = clean.trim_matches('.').to_string();
+    if clean.is_empty() {
+        "asset.bin".to_string()
+    } else {
+        clean
+    }
+}
+
+fn split_filename_stem_ext(filename: &str) -> (&str, &str) {
+    match filename.rfind('.') {
+        Some(dot) if dot > 0 => (&filename[..dot], &filename[dot..]),
+        _ => (filename, ""),
+    }
+}
+
+fn rewrite_xml_file_attributes(xml: &str, mapping: &BTreeMap<String, String>) -> String {
+    if mapping.is_empty() {
+        return xml.to_string();
+    }
+    let mut out = String::with_capacity(xml.len() + 64);
+    let bytes = xml.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // Look for `file=` preceded by XML whitespace (or start of attribute token).
+        if i + 6 <= bytes.len()
+            && &bytes[i..i + 5] == b"file="
+            && (i == 0 || bytes[i - 1].is_ascii_whitespace())
+            && (bytes[i + 5] == b'"' || bytes[i + 5] == b'\'')
+        {
+            let quote = bytes[i + 5];
+            let val_start = i + 6;
+            if let Some(rel_end) = bytes[val_start..].iter().position(|&b| b == quote) {
+                let val_end = val_start + rel_end;
+                let orig = &xml[val_start..val_end];
+                out.push_str("file=");
+                out.push(quote as char);
+                if let Some(rewritten) = mapping.get(orig) {
+                    out.push_str(rewritten);
+                } else {
+                    out.push_str(orig);
+                }
+                out.push(quote as char);
+                i = val_end + 1;
+                continue;
+            }
+        }
+        let ch = xml[i..].chars().next().expect("valid utf-8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Package an MJCF XML document and its referenced binary assets into a self-contained,
+/// byte-deterministic STORED `.mjz` archive.
+///
+/// - Sanitizes every asset reference into `assets/<basename>` (stripping `../`, absolute
+///   prefixes, and `package://` URIs).
+/// - Deduplicates byte-identical assets via BLAKE3 (`fs_blake3::hash_bytes`).
+/// - Disambiguates filename collisions deterministically (`foo.stl` -> `foo_1.stl`, ...).
+/// - Rewrites matching `file="..."` / `file='...'` attributes in `mjcf_xml` to point at
+///   their archived relative paths.
+///
+/// # Errors
+/// Refuses empty XML, non-`.xml` or invalid `entry_xml_name`, or archives violating
+/// `limits`.
+pub fn pack_mjz_bundle(
+    entry_xml_name: &str,
+    mjcf_xml: &str,
+    assets: &[MjzBundleAsset],
+    limits: ZipReadLimits,
+) -> Result<(Vec<u8>, MjzPackReceipt), ZipWriteError> {
+    if mjcf_xml.trim().is_empty() {
+        return Err(ZipWriteError::InvalidBundle {
+            reason: "mjcf_xml must be non-empty",
+        });
+    }
+    let entry_xml_path =
+        validate_relative_asset_path(entry_xml_name).map_err(|e| ZipWriteError::InvalidPath {
+            path: entry_xml_name.to_string(),
+            detail: e.to_string(),
+        })?;
+    if !entry_xml_path.to_ascii_lowercase().ends_with(".xml") {
+        return Err(ZipWriteError::InvalidBundle {
+            reason: "entry_xml_name must end with .xml",
+        });
+    }
+
+    let mut archive_entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut hash_to_path: BTreeMap<ContentHash, String> = BTreeMap::new();
+    let mut rewritten_refs: BTreeMap<String, String> = BTreeMap::new();
+    let mut deduplicated_refs = 0usize;
+    let mut renamed_collisions = 0usize;
+
+    for asset in assets {
+        let hash = hash_bytes(&asset.bytes);
+        if let Some(existing) = hash_to_path.get(&hash) {
+            rewritten_refs.insert(asset.original_ref.clone(), existing.clone());
+            deduplicated_refs += 1;
+            continue;
+        }
+
+        let base = sanitize_mjz_asset_basename(&asset.original_ref);
+        let mut candidate = format!("assets/{base}");
+        if archive_entries.contains_key(&candidate) || candidate == entry_xml_path {
+            let (stem, ext) = split_filename_stem_ext(&base);
+            let mut suffix = 1usize;
+            loop {
+                let alt = format!("assets/{stem}_{suffix}{ext}");
+                if !archive_entries.contains_key(&alt) && alt != entry_xml_path {
+                    candidate = alt;
+                    renamed_collisions += 1;
+                    break;
+                }
+                suffix += 1;
+            }
+        }
+        hash_to_path.insert(hash, candidate.clone());
+        rewritten_refs.insert(asset.original_ref.clone(), candidate.clone());
+        archive_entries.insert(candidate, asset.bytes.clone());
+    }
+
+    let unique_assets = archive_entries.len();
+    let rewritten_xml = rewrite_xml_file_attributes(mjcf_xml, &rewritten_refs);
+    archive_entries.insert(entry_xml_path.clone(), rewritten_xml.into_bytes());
+    let entry_count = archive_entries.len();
+
+    let archive = pack_stored_zip(&archive_entries, limits)?;
+    let receipt = MjzPackReceipt {
+        entry_xml_path,
+        rewritten_refs,
+        unique_assets,
+        deduplicated_refs,
+        renamed_collisions,
+        entry_count,
+        archive_bytes: archive.len(),
+    };
+    Ok((archive, receipt))
+}
+
+/// Refusal from [`resolve_mjz_entry_xml`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MjzEntryError {
+    /// Archive contained no `.xml` files.
+    NotFound,
+    /// Multiple `.xml` files matched with no canonical entry winner.
+    Ambiguous {
+        /// Sorted candidate `.xml` entry paths.
+        candidates: Vec<String>,
+    },
+}
+
+impl fmt::Display for MjzEntryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => write!(f, "no .xml entry found in .mjz archive"),
+            Self::Ambiguous { candidates } => {
+                write!(f, "ambiguous .mjz entry xml candidates: {candidates:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for MjzEntryError {}
+
+/// Resolve the canonical root MJCF XML entry inside an unpacked `.mjz` archive using
+/// MuJoCo's 4-candidate probe order (fail-closed on ambiguity):
+///
+/// 1. Exact root `"model.xml"`.
+/// 2. Exact root `"<archive_stem>.xml"` when `archive_stem` is supplied (e.g. `"panda"`
+///    for `panda.mjz`).
+/// 3. Unambiguous single top-level (no `/`) `.xml` file.
+/// 4. Unambiguous single `.xml` file anywhere in the archive.
+///
+/// # Errors
+/// Returns [`MjzEntryError::NotFound`] if no `.xml` entry exists, or
+/// [`MjzEntryError::Ambiguous`] if multiple candidates remain tied.
+pub fn resolve_mjz_entry_xml<'a>(
+    entries: &'a BTreeMap<String, Vec<u8>>,
+    archive_stem: Option<&str>,
+) -> Result<(&'a str, &'a [u8]), MjzEntryError> {
+    if let Some((k, v)) = entries.get_key_value("model.xml") {
+        return Ok((k.as_str(), v.as_slice()));
+    }
+    if let Some(stem) = archive_stem {
+        let stem_trimmed = stem.trim();
+        if !stem_trimmed.is_empty() {
+            let candidate = format!("{stem_trimmed}.xml");
+            if let Some((k, v)) = entries.get_key_value(&candidate) {
+                return Ok((k.as_str(), v.as_slice()));
+            }
+        }
+    }
+    let root_xmls: Vec<(&'a str, &'a [u8])> = entries
+        .iter()
+        .filter(|(k, _)| !k.contains('/') && k.to_ascii_lowercase().ends_with(".xml"))
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+        .collect();
+    if root_xmls.len() == 1 {
+        return Ok(root_xmls[0]);
+    }
+    if root_xmls.len() > 1 {
+        return Err(MjzEntryError::Ambiguous {
+            candidates: root_xmls.into_iter().map(|(k, _)| k.to_string()).collect(),
+        });
+    }
+    let all_xmls: Vec<(&'a str, &'a [u8])> = entries
+        .iter()
+        .filter(|(k, _)| k.to_ascii_lowercase().ends_with(".xml"))
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+        .collect();
+    match all_xmls.len() {
+        0 => Err(MjzEntryError::NotFound),
+        1 => Ok(all_xmls[0]),
+        _ => Err(MjzEntryError::Ambiguous {
+            candidates: all_xmls.into_iter().map(|(k, _)| k.to_string()).collect(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod mjz_writer_tests {
+    use super::*;
+
+    #[test]
+    fn pack_mjz_bundle_sanitizes_dedups_resolves_collisions_and_roundtrips() {
+        let xml = r#"<mujoco model="demo">
+  <asset>
+    <mesh name="m1" file="../outside/link.stl"/>
+    <mesh name="m2" file="/abs/path/link.stl"/>
+    <mesh name="m3" file="package://robot/meshes/link.stl"/>
+    <texture name="t1" type="2d" file='textures/wood.png'/>
+  </asset>
+  <worldbody><body name="b"/></worldbody>
+</mujoco>"#;
+
+        let mesh_a = b"SOLID_MESH_A_BYTES".to_vec();
+        let mesh_b = b"SOLID_MESH_B_DIFFERENT".to_vec();
+        let tex = b"PNG_BYTES".to_vec();
+
+        let assets = vec![
+            MjzBundleAsset {
+                original_ref: "../outside/link.stl".to_string(),
+                bytes: mesh_a.clone(),
+            },
+            // Different payload with colliding basename -> renamed deterministically to link_1.stl!
+            MjzBundleAsset {
+                original_ref: "/abs/path/link.stl".to_string(),
+                bytes: mesh_b.clone(),
+            },
+            // Identical payload to mesh_a -> deduplicated to assets/link.stl!
+            MjzBundleAsset {
+                original_ref: "package://robot/meshes/link.stl".to_string(),
+                bytes: mesh_a.clone(),
+            },
+            MjzBundleAsset {
+                original_ref: "textures/wood.png".to_string(),
+                bytes: tex.clone(),
+            },
+        ];
+
+        let (bytes_1, rec) =
+            pack_mjz_bundle("model.xml", xml, &assets, ZipReadLimits::default()).unwrap();
+        let (bytes_2, _) =
+            pack_mjz_bundle("model.xml", xml, &assets, ZipReadLimits::default()).unwrap();
+        assert_eq!(bytes_1, bytes_2, ".mjz encoding must be bit-deterministic");
+
+        assert_eq!(rec.entry_xml_path, "model.xml");
+        assert_eq!(rec.unique_assets, 3);
+        assert_eq!(rec.deduplicated_refs, 1);
+        assert_eq!(rec.renamed_collisions, 1);
+        assert_eq!(rec.entry_count, 4);
+        assert_eq!(rec.rewritten_refs["../outside/link.stl"], "assets/link.stl");
+        assert_eq!(
+            rec.rewritten_refs["/abs/path/link.stl"],
+            "assets/link_1.stl"
+        );
+        assert_eq!(
+            rec.rewritten_refs["package://robot/meshes/link.stl"],
+            "assets/link.stl"
+        );
+        assert_eq!(rec.rewritten_refs["textures/wood.png"], "assets/wood.png");
+
+        // Round-trip through unpack_stored_zip + 4-candidate probe.
+        let unpacked = unpack_stored_zip(&bytes_1, ZipReadLimits::default()).unwrap();
+        assert_eq!(unpacked.len(), 4);
+        assert_eq!(unpacked["assets/link.stl"], mesh_a);
+        assert_eq!(unpacked["assets/link_1.stl"], mesh_b);
+        assert_eq!(unpacked["assets/wood.png"], tex);
+
+        let (entry_name, entry_bytes) = resolve_mjz_entry_xml(&unpacked, Some("other")).unwrap();
+        assert_eq!(entry_name, "model.xml");
+        let rewritten = std::str::from_utf8(entry_bytes).unwrap();
+        assert!(rewritten.contains(r#"file="assets/link.stl""#));
+        assert!(rewritten.contains(r#"file="assets/link_1.stl""#));
+        assert!(rewritten.contains("file='assets/wood.png'"));
+        assert!(!rewritten.contains("../outside"));
+        assert!(!rewritten.contains("package://"));
+    }
+
+    #[test]
+    fn resolve_mjz_entry_xml_follows_four_candidate_probe_and_refuses_ambiguity() {
+        // Candidate 2: <stem>.xml wins over another root xml.
+        let mut entries = BTreeMap::new();
+        entries.insert("panda.xml".to_string(), b"<mujoco/>".to_vec());
+        entries.insert("include_hand.xml".to_string(), b"<mujocoinclude/>".to_vec());
+        let (name, _) = resolve_mjz_entry_xml(&entries, Some("panda")).unwrap();
+        assert_eq!(name, "panda.xml");
+
+        // Without matching stem, 2 root xmls fail closed as Ambiguous.
+        let err = resolve_mjz_entry_xml(&entries, Some("other")).unwrap_err();
+        assert!(matches!(err, MjzEntryError::Ambiguous { candidates } if candidates.len() == 2));
+
+        // Candidate 4: single nested xml resolves cleanly.
+        let mut nested = BTreeMap::new();
+        nested.insert("sub/robot.xml".to_string(), b"<mujoco/>".to_vec());
+        let (name_n, _) = resolve_mjz_entry_xml(&nested, None).unwrap();
+        assert_eq!(name_n, "sub/robot.xml");
+
+        // Reject zip-slip paths in pack_stored_zip.
+        let mut bad = BTreeMap::new();
+        bad.insert("../evil.xml".to_string(), b"<mujoco/>".to_vec());
+        assert!(matches!(
+            pack_stored_zip(&bad, ZipReadLimits::default()),
+            Err(ZipWriteError::InvalidPath { .. })
+        ));
+    }
+}

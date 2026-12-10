@@ -20,6 +20,16 @@ L6. Consumers: the P4 frame flagship (AISC catalogs), fs-fab.
 
 ## Public types and semantics
 
+- **Self-contained `.mjz` / STORED `.zip` robot bundling** (`asset_cache` module):
+  `pack_stored_zip` writes byte-deterministic, fixed-zero-timestamp STORED ZIP32
+  archives in lexicographic entry order with zip-slip and `ZipReadLimits` enforcement
+  matching `unpack_stored_zip`. `pack_mjz_bundle` packages an MJCF XML entry and binary
+  assets with path sanitization (`assets/<basename>`), BLAKE3 content deduplication,
+  deterministic `_N` collision renaming, and `file="..."` / `file='...'` XML attribute
+  rewriting. `resolve_mjz_entry_xml` implements MuJoCo's 4-candidate entry probe
+  (`model.xml` -> `<stem>.xml` -> single root `.xml` -> single nested `.xml`) and fails
+  closed (`MjzEntryError::Ambiguous` / `NotFound`) on ambiguity.
+
 - **Imports** (`stl`, `obj`, `ply` modules): binary STL (auto-detected
   by exact sizing, so binary files beginning with "solid" still parse)
   + ASCII STL; OBJ subset (`v`/`f`, fan triangulation, negative indices,
