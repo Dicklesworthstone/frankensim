@@ -77,7 +77,7 @@ use super::discrete_metric::{
     DiscreteMetricError, FactorBackend, MIN_CHOLESKY_PIVOT, MIN_DENOMINATOR, RefsafeInput,
     StandaloneFreeSubtree, WorkspaceAllocationSnapshot, compute_refsafe_factor,
     discover_standalone_free_subtrees, factor_lu_6x6, free_bias_vel_jacobian_6x6,
-    free_body_mhat_6x6, solve_lu_6x6,
+    free_body_mhat_6x6, mul_6x6_vec, solve_lu_6x6,
 };
 use super::joint_dynamics::{odd_poly_damping_coeff, odd_poly_damping_derivative};
 use super::transmission::{
@@ -2792,7 +2792,9 @@ pub struct StepSkipWorkspace {
 
     // Stage cache validity guards.
     pos_ready: bool,
+    pos_factored: bool,
     vel_ready: bool,
+    vel_factored: bool,
     cached_timestep: f64,
     cached_integrator: ArticulatedIntegrator,
     cached_has_sensors: bool,
@@ -2859,6 +2861,7 @@ pub struct StepSkipWorkspace {
     efm_ca: Vec<f64>,
     act_vel: Vec<f64>,
     con_aref: Vec<f64>,
+    free_mhat_raw: Vec<[f64; 36]>,
     free_mhat_lu: Vec<[f64; 36]>,
     free_mhat_piv: Vec<[usize; 6]>,
 
@@ -2945,7 +2948,9 @@ impl StepSkipWorkspace {
             max_actuators,
             enable_dense_fallback: enable_dense,
             pos_ready: false,
+            pos_factored: false,
             vel_ready: false,
+            vel_factored: false,
             cached_timestep: 0.0,
             cached_integrator: ArticulatedIntegrator::DiscreteMetric,
             cached_has_sensors: false,
@@ -3009,6 +3014,7 @@ impl StepSkipWorkspace {
             efm_ca: vec![0.0_f64; nv],
             act_vel: vec![0.0_f64; max_actuators],
             con_aref: vec![0.0_f64; max_constraints],
+            free_mhat_raw: vec![[0.0_f64; 36]; nfree],
             free_mhat_lu: vec![[0.0_f64; 36]; nfree],
             free_mhat_piv: vec![[0usize; 6]; nfree],
             act_frc: vec![0.0_f64; max_actuators],
@@ -3301,6 +3307,7 @@ fn validate_config_and_state(
     ws: &StepSkipWorkspace,
     skip_stage: StepStage,
     skip_sensors: bool,
+    require_factored: bool,
 ) -> Result<usize, DerivativeError> {
     ws.check_model(model)?;
     state.validate_internal_lengths(model)?;
@@ -3369,6 +3376,7 @@ fn validate_config_and_state(
         StepStage::None => {}
         StepStage::Position => {
             if !ws.pos_ready
+                || (require_factored && !ws.pos_factored)
                 || ws.cached_timestep.to_bits() != config.timestep.to_bits()
                 || ws.cached_integrator != config.integrator
                 || ws.cached_num_actuators != config.actuators.len()
@@ -3391,6 +3399,7 @@ fn validate_config_and_state(
         StepStage::Velocity => {
             if !ws.pos_ready
                 || !ws.vel_ready
+                || (require_factored && (!ws.pos_factored || !ws.vel_factored))
                 || ws.cached_timestep.to_bits() != config.timestep.to_bits()
                 || ws.cached_integrator != config.integrator
                 || ws.cached_num_actuators != config.actuators.len()
@@ -3421,6 +3430,7 @@ fn run_position_stage(
     config: &StepSkipConfig<'_>,
     skip_sensors: bool,
     sensor_dim: usize,
+    for_forward: bool,
     ws: &mut StepSkipWorkspace,
 ) -> Result<(), DerivativeError> {
     let nv = ws.nv;
@@ -3990,7 +4000,9 @@ fn run_position_stage(
                 }
             }
         }
-        ws.metric_factor.factor_into(&ws.metric_sparse)?;
+        if for_forward {
+            ws.metric_factor.factor_into(&ws.metric_sparse)?;
+        }
         ws.cached_backend = FactorBackend::TreeSparseLdlt;
     } else {
         if !ws.enable_dense_fallback {
@@ -4036,12 +4048,14 @@ fn run_position_stage(
                 }
             }
         }
-        factor_dense_cholesky(nv, &ws.dense_metric, &mut ws.dense_chol)?;
+        if for_forward {
+            factor_dense_cholesky(nv, &ws.dense_metric, &mut ws.dense_chol)?;
+        }
         ws.cached_backend = FactorBackend::DenseCholesky;
     }
 
-    // 9. Precompute Delassus matrix A = J Mtilde^{-1} J^T + diag(R_eff) ONCE per position stage.
-    if nc > 0 {
+    // 9. Precompute Delassus matrix A = J Mtilde^{-1} J^T + diag(R_eff) ONCE per position stage (forward only).
+    if for_forward && nc > 0 {
         for r in 0..nc {
             let meta = ws.con_meta[r];
             let s = meta.row_start;
@@ -4099,6 +4113,7 @@ fn run_position_stage(
     }
 
     ws.pos_ready = true;
+    ws.pos_factored = for_forward;
     ws.cached_timestep = h;
     ws.cached_integrator = config.integrator;
     ws.cached_num_actuators = config.actuators.len();
@@ -4114,6 +4129,7 @@ fn run_velocity_stage(
     config: &StepSkipConfig<'_>,
     skip_sensors: bool,
     sensor_dim: usize,
+    for_forward: bool,
     ws: &mut StepSkipWorkspace,
 ) -> Result<(), DerivativeError> {
     let nv = ws.nv;
@@ -4213,18 +4229,21 @@ fn run_velocity_stage(
         }
         let d_block: [f64; 6] = core::array::from_fn(|r| ws.efm_diag_total[va + r]);
         let mut mhat = free_body_mhat_6x6(&m_block, &d_block, &bias_jac, h);
-        let mut piv = [0usize; 6];
-        if let Err(row) = factor_lu_6x6(&mut mhat, &mut piv) {
-            return Err(DerivativeError::DiscreteMetric(
-                DiscreteMetricError::SingularGyroBlock {
-                    link: subtree.root_link,
-                    dof_start: va,
-                    row,
-                },
-            ));
+        ws.free_mhat_raw[slot] = mhat;
+        if for_forward {
+            let mut piv = [0usize; 6];
+            if let Err(row) = factor_lu_6x6(&mut mhat, &mut piv) {
+                return Err(DerivativeError::DiscreteMetric(
+                    DiscreteMetricError::SingularGyroBlock {
+                        link: subtree.root_link,
+                        dof_start: va,
+                        row,
+                    },
+                ));
+            }
+            ws.free_mhat_lu[slot] = mhat;
+            ws.free_mhat_piv[slot] = piv;
         }
-        ws.free_mhat_lu[slot] = mhat;
-        ws.free_mhat_piv[slot] = piv;
     }
 
     // 6. Evaluate Velocity-stage robotics sensors (`SensorStage::Vel`), keeping `flg_subtree_com` warm.
@@ -4257,6 +4276,7 @@ fn run_velocity_stage(
     }
 
     ws.vel_ready = true;
+    ws.vel_factored = for_forward;
     Ok(())
 }
 
@@ -4279,18 +4299,22 @@ pub fn step_skip(
     skip_sensors: bool,
     ws: &mut StepSkipWorkspace,
 ) -> Result<StepSkipReceipt, DerivativeError> {
-    let sensor_dim = validate_config_and_state(model, state, config, ws, skip_stage, skip_sensors)?;
+    let sensor_dim =
+        validate_config_and_state(model, state, config, ws, skip_stage, skip_sensors, true)?;
 
     match skip_stage {
         StepStage::None => {
             ws.pos_ready = false;
+            ws.pos_factored = false;
             ws.vel_ready = false;
-            run_position_stage(model, state, config, skip_sensors, sensor_dim, ws)?;
-            run_velocity_stage(model, state, config, skip_sensors, sensor_dim, ws)?;
+            ws.vel_factored = false;
+            run_position_stage(model, state, config, skip_sensors, sensor_dim, true, ws)?;
+            run_velocity_stage(model, state, config, skip_sensors, sensor_dim, true, ws)?;
         }
         StepStage::Position => {
             ws.vel_ready = false;
-            run_velocity_stage(model, state, config, skip_sensors, sensor_dim, ws)?;
+            ws.vel_factored = false;
+            run_velocity_stage(model, state, config, skip_sensors, sensor_dim, true, ws)?;
         }
         StepStage::Velocity => {}
     }
@@ -5737,4 +5761,742 @@ pub fn transition_fd(
     let mut fd_ws = StepFdWorkspace::for_state(model, state, ns);
     let _ = transition_fd_into(model, state, config, options, ws, &mut fd_ws)?;
     Ok(fd_ws.to_transition_fd_result())
+}
+
+// ---------------------------------------------------------------------------
+// Closed-form `inverse_skip` & `inverse_fd` (MuJoCo `mj_inverseSkip` / `mjd_inverseFD`, I6)
+// ---------------------------------------------------------------------------
+
+/// Receipt returned by closed-form [`inverse_skip`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InverseSkipReceipt {
+    /// Stage-skipping mode executed.
+    pub skip_stage: StepStage,
+    /// Whether sensor evaluation was skipped.
+    pub sensors_skipped: bool,
+    /// Whether `qfrc_actuator` was subtracted from `qfrc_inverse` (`flg_actuation`).
+    pub actuation_subtracted: bool,
+    /// Effective-metric representation used for `Mtilde * qacc` (unfactored).
+    pub backend: FactorBackend,
+    /// Number of compliant constraint rows evaluated in closed form.
+    pub constraint_rows: usize,
+    /// Number of active constraint rows (`f_i != 0`).
+    pub active_constraints: usize,
+    /// Number of decoupled standalone `Free` subtrees evaluated with exact 6×6 `Mhat * a`.
+    pub gyro_patches_applied: usize,
+}
+
+/// Closed-form stage-skipping discrete inverse dynamics matching MuJoCo
+/// `mj_inverseSkip` / `inverseSkip` (`engine_derivative_fd.c:196-226`).
+///
+/// Computes the generalized force required to realize `qacc` at `(state.qpos, state.qvel)`
+/// **without running any iterative constraint solver, Cholesky factorization, or Delassus build**:
+///
+/// ```text
+/// f_i          = clamp(-(J_i · qacc - aref_i) / R_eff_i, f_lo_i, f_hi_i)
+/// qfrc_inverse = Mtilde · qacc - efm_c - efm_ca + qfrc_bias - qfrc_passive - Jᵀ f
+///                [- qfrc_actuator  (when subtract_actuation == true)]
+/// ```
+///
+/// Decoupled standalone `Free` subtrees replace `Mtilde · qacc` with exact local
+/// 6×6 unsymmetric `Mhat · qacc`, giving exact forward-inverse consistency with
+/// [`step_skip`] to floating-point roundoff.
+///
+/// # Errors
+/// Refuses invalid lengths/non-finite inputs, missing prerequisite stages on
+/// [`StepStage::Position`] / [`StepStage::Velocity`], or unsupported integrators.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn inverse_skip(
+    model: &ArticulatedModel,
+    state: &StepSkipState,
+    qacc: &[f64],
+    config: &StepSkipConfig<'_>,
+    skip_stage: StepStage,
+    skip_sensors: bool,
+    subtract_actuation: bool,
+    ws: &mut StepSkipWorkspace,
+    qfrc_inverse_out: &mut [f64],
+) -> Result<InverseSkipReceipt, DerivativeError> {
+    let sensor_dim =
+        validate_config_and_state(model, state, config, ws, skip_stage, skip_sensors, false)?;
+    let nv = ws.nv;
+    check_len("inverse_skip.qacc", qacc.len(), nv)?;
+    check_slice_finite("inverse_skip.qacc", qacc)?;
+    check_len("inverse_skip.qfrc_inverse_out", qfrc_inverse_out.len(), nv)?;
+
+    match skip_stage {
+        StepStage::None => {
+            ws.pos_ready = false;
+            ws.pos_factored = false;
+            ws.vel_ready = false;
+            ws.vel_factored = false;
+            run_position_stage(model, state, config, skip_sensors, sensor_dim, false, ws)?;
+            run_velocity_stage(model, state, config, skip_sensors, sensor_dim, false, ws)?;
+        }
+        StepStage::Position => {
+            ws.vel_ready = false;
+            ws.vel_factored = false;
+            run_velocity_stage(model, state, config, skip_sensors, sensor_dim, false, ws)?;
+        }
+        StepStage::Velocity => {}
+    }
+
+    // 1. Unfactored effective-metric matrix-vector product `ma = Mtilde * qacc`.
+    match ws.cached_backend {
+        FactorBackend::TreeSparseLdlt => {
+            ws.metric_sparse.mul_vec_into(qacc, &mut ws.total_rhs)?;
+        }
+        FactorBackend::DenseCholesky => {
+            for r in 0..nv {
+                let row_off = r * nv;
+                let mut acc = 0.0_f64;
+                for c in 0..nv {
+                    acc += ws.dense_metric[row_off + c] * qacc[c];
+                }
+                ws.total_rhs[r] = acc;
+            }
+        }
+        FactorBackend::None => {
+            return Err(DerivativeError::StagePrerequisiteMissing {
+                skip_stage,
+                required: "assembled effective metric (StepStage::None)",
+            });
+        }
+    }
+
+    // Overwrite decoupled standalone Free subtrees with exact 6×6 unsymmetric `Mhat * qacc6`.
+    let mut gyro_patches_applied = 0usize;
+    for (slot, subtree) in ws.free_subtrees.iter().enumerate() {
+        if !ws.free_decoupled[slot] {
+            continue;
+        }
+        let va = subtree.dof_adr;
+        let a6: [f64; 6] = core::array::from_fn(|r| qacc[va + r]);
+        let ma6 = mul_6x6_vec(&ws.free_mhat_raw[slot], &a6);
+        ws.total_rhs[va..va + 6].copy_from_slice(&ma6);
+        gyro_patches_applied += 1;
+    }
+
+    // 2. Closed-form compliant constraint forces (zero iterative solver).
+    let nc = ws.cached_num_constraints;
+    let mut active_constraints = 0usize;
+    ws.qfrc_constraint.fill(0.0);
+    for i in 0..nc {
+        let meta = ws.con_meta[i];
+        let s = meta.row_start;
+        let e = s + meta.row_len;
+        let jar =
+            sparse_dot(&ws.con_dof_indices[s..e], &ws.con_jacobian[s..e], qacc) - ws.con_aref[i];
+        let f_i = (-jar / meta.r_eff).clamp(meta.force_lower, meta.force_upper);
+        ws.dual_force[i] = f_i;
+        if let Some(c_slot) = meta.contact_slot {
+            ws.sensor_contacts[c_slot].force_local = [f_i, 0.0_f64, 0.0_f64];
+        }
+        if f_i != 0.0 {
+            active_constraints += 1;
+            for (&d, &jv) in ws.con_dof_indices[s..e].iter().zip(&ws.con_jacobian[s..e]) {
+                ws.qfrc_constraint[d] += jv * f_i;
+            }
+        }
+    }
+
+    // 3. Actuator forces when subtracting actuation or evaluating Acc-stage sensors.
+    let nact = config.actuators.len();
+    let need_act = subtract_actuation || (!skip_sensors && config.sensors.is_some());
+    if need_act {
+        let h = config.timestep;
+        ws.qfrc_act.copy_from_slice(&ws.qfrc_gravcomp_act);
+        for (idx, act) in config.actuators.iter().enumerate() {
+            let mut u = state.ctrl[act.ctrl_index];
+            if let Some([lo, hi]) = act.ctrl_range {
+                u = u.clamp(lo, hi);
+            }
+            let input = if let Some(ai) = act.act_index {
+                let a_cur = match act.act_range {
+                    Some([lo, hi]) => state.act[ai].clamp(lo, hi),
+                    None => state.act[ai],
+                };
+                if act.act_early {
+                    let a_raw = match act.act_dyn {
+                        StepActuatorDyn::EulerOrFilter => {
+                            if act.act_tau_s > 0.0 {
+                                a_cur + (h / act.act_tau_s) * (u - a_cur)
+                            } else {
+                                a_cur + h * u
+                            }
+                        }
+                        StepActuatorDyn::FilterExact => {
+                            let r = h / act.act_tau_s;
+                            let alpha = if r < EXACT_FILTER_SPLIT {
+                                -det::expm1(-r)
+                            } else {
+                                1.0 - det::exp(-r)
+                            };
+                            a_cur + alpha * (u - a_cur)
+                        }
+                    };
+                    match act.act_range {
+                        Some([lo, hi]) => a_raw.clamp(lo, hi),
+                        None => a_raw,
+                    }
+                } else {
+                    a_cur
+                }
+            } else {
+                u
+            };
+            let len = ws.act_pos[idx];
+            let vel = ws.act_vel[idx];
+            let gain = act.gain_prm[0] + act.gain_prm[1] * len + act.gain_prm[2] * vel;
+            let bias = act.bias_prm[0] + act.bias_prm[1] * len + act.bias_prm[2] * vel;
+            let mut f_act = gain * input + bias;
+            if let Some([lo, hi]) = act.force_range {
+                f_act = f_act.clamp(lo, hi);
+            }
+            ws.act_frc[idx] = f_act;
+            let s = ws.act_row_start[idx];
+            let e = s + ws.act_row_len[idx];
+            for (&d, &jv) in ws.act_dof_indices[s..e].iter().zip(&ws.act_jacobian[s..e]) {
+                ws.qfrc_act[d] += jv * f_act;
+            }
+        }
+    }
+
+    // 4. Assemble qfrc_inverse (optionally subtracting qfrc_actuator).
+    ws.qacc.copy_from_slice(qacc);
+    for i in 0..nv {
+        let mut val = ws.total_rhs[i] - ws.efm_c[i] - ws.efm_ca[i] + ws.qfrc_bias[i]
+            - ws.qfrc_passive[i]
+            - ws.qfrc_constraint[i];
+        if subtract_actuation {
+            val -= ws.qfrc_act[i];
+        }
+        if !val.is_finite() {
+            return Err(DerivativeError::NonFinite {
+                field: "inverse_skip.qfrc_inverse_out",
+                index: i,
+            });
+        }
+        qfrc_inverse_out[i] = val;
+    }
+
+    // 5. Optional Acceleration-stage sensors.
+    ws.sensor_cache.flg_rnepost = false;
+    if !skip_sensors && let Some(suite) = config.sensors {
+        let mut s_in = SensorInputs::minimal(
+            state.time,
+            config.base,
+            &state.qpos,
+            &state.qvel,
+            qacc,
+            config.gravity_world,
+            &ws.kinematics,
+        );
+        s_in.magnetic_world = suite.magnetic_world;
+        s_in.xfrc_applied_body = &ws.xfrc_body_scratch;
+        s_in.contacts = &ws.sensor_contacts;
+        s_in.actuator_pos = &ws.act_pos[..nact];
+        s_in.actuator_vel = &ws.act_vel[..nact];
+        s_in.actuator_frc = &ws.act_frc[..nact];
+        s_in.qfrc_actuator = &ws.qfrc_act;
+        let _ = evaluate_stage(
+            model,
+            suite.scene,
+            &s_in,
+            suite.bindings,
+            SensorStage::Acc,
+            &mut ws.sensor_cache,
+            &mut ws.sensordata[..sensor_dim],
+        )?;
+    }
+
+    Ok(InverseSkipReceipt {
+        skip_stage,
+        sensors_skipped: skip_sensors,
+        actuation_subtracted: subtract_actuation,
+        backend: ws.cached_backend,
+        constraint_rows: nc,
+        active_constraints,
+        gyro_patches_applied,
+    })
+}
+
+/// Configuration for closed-form inverse-dynamics finite-difference Jacobians [`inverse_fd`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InverseFdOptions {
+    /// Finite-difference perturbation step `eps > 0` (default [`DEFAULT_FD_EPS`] = `1e-6`).
+    pub eps: f64,
+    /// When `false` (default, matching MuJoCo `mjd_inverseFD`), uses one-sided forward FD;
+    /// when `true`, uses two-sided centered FD (`O(eps^2)` accuracy).
+    pub centered: bool,
+    /// When `true` (MuJoCo `flg_actuation`), differentiates `qfrc_inverse - qfrc_actuator`.
+    pub subtract_actuation: bool,
+    /// When `true` (default), skips `Velocity` for `qacc` probes and `Position` for `qvel` probes.
+    pub skip_stages: bool,
+    /// Force sensor evaluation off even when `config.sensors` is `Some`.
+    pub skip_sensors: bool,
+    /// Compute `DfDq` (`nv × nv`, row `i` = `∂f / ∂q_i`).
+    pub df_dq: bool,
+    /// Compute `DfDv` (`nv × nv`, row `i` = `∂f / ∂v_i`).
+    pub df_dv: bool,
+    /// Compute `DfDa` (`nv × nv`, row `i` = `∂f / ∂a_i`).
+    pub df_da: bool,
+    /// Compute `DsDq` (`nv × ns`, row `i` = `∂s / ∂q_i`).
+    pub ds_dq: bool,
+    /// Compute `DsDv` (`nv × ns`, row `i` = `∂s / ∂v_i`).
+    pub ds_dv: bool,
+    /// Compute `DsDa` (`nv × ns`, row `i` = `∂s / ∂a_i`).
+    pub ds_da: bool,
+    /// Compute `DmDq` (`nv × mass_nnz`, row `i` = `∂M_sparse / ∂q_i` in `TreeSparsityPattern` order).
+    pub dm_dq: bool,
+}
+
+impl Default for InverseFdOptions {
+    fn default() -> Self {
+        Self {
+            eps: DEFAULT_FD_EPS,
+            centered: false,
+            subtract_actuation: false,
+            skip_stages: true,
+            skip_sensors: false,
+            df_dq: true,
+            df_dv: true,
+            df_da: true,
+            ds_dq: false,
+            ds_dv: false,
+            ds_da: false,
+            dm_dq: false,
+        }
+    }
+}
+
+/// Stage-skipping call counts collected during [`inverse_fd`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InverseFdTelemetry {
+    /// Count of [`StepStage::None`] calls executed (base + `qpos` probes, or all when unskipped).
+    pub stage_none_calls: usize,
+    /// Count of [`StepStage::Position`] calls executed (`qvel` probes when `skip_stages == true`).
+    pub stage_pos_calls: usize,
+    /// Count of [`StepStage::Velocity`] calls executed (`qacc` probes when `skip_stages == true`).
+    pub stage_vel_calls: usize,
+}
+
+/// Result of [`inverse_fd`] matching MuJoCo `mjd_inverseFD` layout (`nv × output_dim`,
+/// where row `i` holds the derivative with respect to perturbation `i`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InverseFdResult {
+    /// Generalized velocity / tangent dimension `nv`.
+    pub nv: usize,
+    /// Flattened sensor vector dimension `ns`.
+    pub ns: usize,
+    /// Number of stored nonzeros in the tree-sparse mass matrix `M` (`pattern.nnz()`).
+    pub mass_nnz: usize,
+    /// `∂qfrc_inv / ∂qpos` in row-major `nv × nv` (`row i` = derivative w.r.t. tangent coord `i`).
+    pub df_dq: Option<Vec<f64>>,
+    /// `∂qfrc_inv / ∂qvel` in row-major `nv × nv`.
+    pub df_dv: Option<Vec<f64>>,
+    /// `∂qfrc_inv / ∂qacc` in row-major `nv × nv` (equals `Mtilde + J_activeᵀ R_eff⁻¹ J_active`!).
+    pub df_da: Option<Vec<f64>>,
+    /// `∂sensordata / ∂qpos` in row-major `nv × ns`.
+    pub ds_dq: Option<Vec<f64>>,
+    /// `∂sensordata / ∂qvel` in row-major `nv × ns`.
+    pub ds_dv: Option<Vec<f64>>,
+    /// `∂sensordata / ∂qacc` in row-major `nv × ns`.
+    pub ds_da: Option<Vec<f64>>,
+    /// `∂M_tree_sparse / ∂qpos` in row-major `nv × mass_nnz`.
+    pub dm_dq: Option<Vec<f64>>,
+    /// Stage-skipping execution telemetry.
+    pub telemetry: InverseFdTelemetry,
+}
+
+/// Closed-form finite-differenced inverse-dynamics Jacobians matching MuJoCo
+/// `mjd_inverseFD` (`engine_derivative_fd.c:697-831`), executing **zero iterative
+/// constraint solves** and exploiting stage-skipping across `qacc` (`Velocity`),
+/// `qvel` (`Position`), and `qpos` (`None`).
+///
+/// Restores `state.qpos` and `state.qvel` bit-identically before returning (including on error).
+///
+/// # Errors
+/// Refuses non-positive/non-finite `eps`, delayed history (`nhistory > 0`), sleeping
+/// trees, invalid `qacc`, or any propagated [`inverse_skip`] error.
+#[allow(clippy::too_many_lines)]
+pub fn inverse_fd(
+    model: &ArticulatedModel,
+    state: &mut StepSkipState,
+    qacc: &[f64],
+    config: &StepSkipConfig<'_>,
+    options: &InverseFdOptions,
+    ws: &mut StepSkipWorkspace,
+) -> Result<InverseFdResult, DerivativeError> {
+    if !options.eps.is_finite() || options.eps <= 0.0 {
+        return Err(DerivativeError::InvalidParameter {
+            field: "inverse_fd.eps",
+            value: options.eps,
+        });
+    }
+    if state.nhistory() > 0 {
+        return Err(DerivativeError::DelaysUnsupported {
+            nhistory: state.nhistory(),
+        });
+    }
+    if let Some(awake) = config.tree_awake
+        && let Some(tree) = awake.iter().position(|&a| !a)
+    {
+        return Err(DerivativeError::SleepUnsupported { tree });
+    }
+
+    let nv = model.dof_count();
+    let ns = config.sensors.map_or(0, |suite| total_sensor_dim(suite.bindings));
+    let mass_nnz = ws.raw_mass.values().len();
+    check_len("inverse_fd.qacc", qacc.len(), nv)?;
+    check_slice_finite("inverse_fd.qacc", qacc)?;
+
+    let want_ds_dq = !options.skip_sensors && options.ds_dq && ns > 0;
+    let want_ds_dv = !options.skip_sensors && options.ds_dv && ns > 0;
+    let want_ds_da = !options.skip_sensors && options.ds_da && ns > 0;
+    let skip_sensors = !(want_ds_dq || want_ds_dv || want_ds_da);
+
+    let saved_qpos = state.qpos.clone();
+    let saved_qvel = state.qvel.clone();
+    let eps = options.eps;
+    let centered = options.centered;
+    let sub_act = options.subtract_actuation;
+
+    let mut telemetry = InverseFdTelemetry::default();
+    let mut force_base = vec![0.0_f64; nv];
+    let mut force_plus = vec![0.0_f64; nv];
+    let mut force_minus = vec![0.0_f64; nv];
+    let mut sensor_base = if skip_sensors { Vec::new() } else { vec![0.0_f64; ns] };
+    let mut sensor_plus = if skip_sensors { Vec::new() } else { vec![0.0_f64; ns] };
+    let mut sensor_minus = if skip_sensors { Vec::new() } else { vec![0.0_f64; ns] };
+    let mut mass_base = if options.dm_dq {
+        vec![0.0_f64; mass_nnz]
+    } else {
+        Vec::new()
+    };
+    let mut mass_plus = if options.dm_dq {
+        vec![0.0_f64; mass_nnz]
+    } else {
+        Vec::new()
+    };
+    let mut mass_minus = if options.dm_dq && centered {
+        vec![0.0_f64; mass_nnz]
+    } else {
+        Vec::new()
+    };
+
+    let mut df_dq = options.df_dq.then(|| vec![0.0_f64; nv * nv]);
+    let mut df_dv = options.df_dv.then(|| vec![0.0_f64; nv * nv]);
+    let mut df_da = options.df_da.then(|| vec![0.0_f64; nv * nv]);
+    let mut ds_dq = want_ds_dq.then(|| vec![0.0_f64; nv * ns]);
+    let mut ds_dv = want_ds_dv.then(|| vec![0.0_f64; nv * ns]);
+    let mut ds_da = want_ds_da.then(|| vec![0.0_f64; nv * ns]);
+    let mut dm_dq = options.dm_dq.then(|| vec![0.0_f64; nv * mass_nnz]);
+
+    let body: Result<(), DerivativeError> = (|| {
+        // 0. Center evaluation at StepStage::None (primes Position & Velocity caches).
+        let _ = inverse_skip(
+            model,
+            state,
+            qacc,
+            config,
+            StepStage::None,
+            skip_sensors,
+            sub_act,
+            ws,
+            &mut force_base,
+        )?;
+        telemetry.stage_none_calls += 1;
+        if !skip_sensors {
+            sensor_base.copy_from_slice(&ws.sensordata[..ns]);
+        }
+        if options.dm_dq {
+            mass_base.copy_from_slice(ws.raw_mass.values());
+        }
+
+        // 1. Acceleration derivatives (skip = StepStage::Velocity).
+        if options.df_da || want_ds_da {
+            let stage = if options.skip_stages {
+                StepStage::Velocity
+            } else {
+                StepStage::None
+            };
+            let mut qacc_buf = qacc.to_vec();
+            for i in 0..nv {
+                let orig = qacc_buf[i];
+                qacc_buf[i] = orig + eps;
+                let _ = inverse_skip(
+                    model,
+                    state,
+                    &qacc_buf,
+                    config,
+                    stage,
+                    skip_sensors,
+                    sub_act,
+                    ws,
+                    &mut force_plus,
+                )?;
+                if stage == StepStage::Velocity {
+                    telemetry.stage_vel_calls += 1;
+                } else {
+                    telemetry.stage_none_calls += 1;
+                }
+                if want_ds_da {
+                    sensor_plus.copy_from_slice(&ws.sensordata[..ns]);
+                }
+
+                if centered {
+                    qacc_buf[i] = orig - eps;
+                    let _ = inverse_skip(
+                        model,
+                        state,
+                        &qacc_buf,
+                        config,
+                        stage,
+                        skip_sensors,
+                        sub_act,
+                        ws,
+                        &mut force_minus,
+                    )?;
+                    if stage == StepStage::Velocity {
+                        telemetry.stage_vel_calls += 1;
+                    } else {
+                        telemetry.stage_none_calls += 1;
+                    }
+                    if want_ds_da {
+                        sensor_minus.copy_from_slice(&ws.sensordata[..ns]);
+                    }
+                }
+                qacc_buf[i] = orig;
+
+                if let Some(ref mut out) = df_da {
+                    let row = &mut out[i * nv..(i + 1) * nv];
+                    if centered {
+                        let inv_2eps = 0.5 / eps;
+                        for k in 0..nv {
+                            row[k] = (force_plus[k] - force_minus[k]) * inv_2eps;
+                        }
+                    } else {
+                        let inv_eps = 1.0 / eps;
+                        for k in 0..nv {
+                            row[k] = (force_plus[k] - force_base[k]) * inv_eps;
+                        }
+                    }
+                }
+                if let Some(ref mut out) = ds_da {
+                    let row = &mut out[i * ns..(i + 1) * ns];
+                    if centered {
+                        let inv_2eps = 0.5 / eps;
+                        for k in 0..ns {
+                            row[k] = (sensor_plus[k] - sensor_minus[k]) * inv_2eps;
+                        }
+                    } else {
+                        let inv_eps = 1.0 / eps;
+                        for k in 0..ns {
+                            row[k] = (sensor_plus[k] - sensor_base[k]) * inv_eps;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Velocity derivatives (skip = StepStage::Position).
+        if options.df_dv || want_ds_dv {
+            let stage = if options.skip_stages {
+                StepStage::Position
+            } else {
+                StepStage::None
+            };
+            for i in 0..nv {
+                let orig = state.qvel[i];
+                state.qvel[i] = orig + eps;
+                let _ = inverse_skip(
+                    model,
+                    state,
+                    qacc,
+                    config,
+                    stage,
+                    skip_sensors,
+                    sub_act,
+                    ws,
+                    &mut force_plus,
+                )?;
+                if stage == StepStage::Position {
+                    telemetry.stage_pos_calls += 1;
+                } else {
+                    telemetry.stage_none_calls += 1;
+                }
+                if want_ds_dv {
+                    sensor_plus.copy_from_slice(&ws.sensordata[..ns]);
+                }
+
+                if centered {
+                    state.qvel[i] = orig - eps;
+                    let _ = inverse_skip(
+                        model,
+                        state,
+                        qacc,
+                        config,
+                        stage,
+                        skip_sensors,
+                        sub_act,
+                        ws,
+                        &mut force_minus,
+                    )?;
+                    if stage == StepStage::Position {
+                        telemetry.stage_pos_calls += 1;
+                    } else {
+                        telemetry.stage_none_calls += 1;
+                    }
+                    if want_ds_dv {
+                        sensor_minus.copy_from_slice(&ws.sensordata[..ns]);
+                    }
+                }
+                state.qvel[i] = orig;
+
+                if let Some(ref mut out) = df_dv {
+                    let row = &mut out[i * nv..(i + 1) * nv];
+                    if centered {
+                        let inv_2eps = 0.5 / eps;
+                        for k in 0..nv {
+                            row[k] = (force_plus[k] - force_minus[k]) * inv_2eps;
+                        }
+                    } else {
+                        let inv_eps = 1.0 / eps;
+                        for k in 0..nv {
+                            row[k] = (force_plus[k] - force_base[k]) * inv_eps;
+                        }
+                    }
+                }
+                if let Some(ref mut out) = ds_dv {
+                    let row = &mut out[i * ns..(i + 1) * ns];
+                    if centered {
+                        let inv_2eps = 0.5 / eps;
+                        for k in 0..ns {
+                            row[k] = (sensor_plus[k] - sensor_minus[k]) * inv_2eps;
+                        }
+                    } else {
+                        let inv_eps = 1.0 / eps;
+                        for k in 0..ns {
+                            row[k] = (sensor_plus[k] - sensor_base[k]) * inv_eps;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Position derivatives (skip = StepStage::None, Lie-manifold qpos nudge).
+        if options.df_dq || want_ds_dq || options.dm_dq {
+            let mut dpos = vec![0.0_f64; nv];
+            for i in 0..nv {
+                dpos[i] = 1.0;
+                integrate_pos_into(model, &saved_qpos, &dpos, eps, &mut state.qpos)?;
+                let _ = inverse_skip(
+                    model,
+                    state,
+                    qacc,
+                    config,
+                    StepStage::None,
+                    skip_sensors,
+                    sub_act,
+                    ws,
+                    &mut force_plus,
+                )?;
+                telemetry.stage_none_calls += 1;
+                if want_ds_dq {
+                    sensor_plus.copy_from_slice(&ws.sensordata[..ns]);
+                }
+                if options.dm_dq {
+                    mass_plus.copy_from_slice(ws.raw_mass.values());
+                }
+
+                if centered {
+                    integrate_pos_into(model, &saved_qpos, &dpos, -eps, &mut state.qpos)?;
+                    let _ = inverse_skip(
+                        model,
+                        state,
+                        qacc,
+                        config,
+                        StepStage::None,
+                        skip_sensors,
+                        sub_act,
+                        ws,
+                        &mut force_minus,
+                    )?;
+                    telemetry.stage_none_calls += 1;
+                    if want_ds_dq {
+                        sensor_minus.copy_from_slice(&ws.sensordata[..ns]);
+                    }
+                    if options.dm_dq {
+                        mass_minus.copy_from_slice(ws.raw_mass.values());
+                    }
+                }
+                dpos[i] = 0.0;
+                state.qpos.copy_from_slice(&saved_qpos);
+
+                if let Some(ref mut out) = df_dq {
+                    let row = &mut out[i * nv..(i + 1) * nv];
+                    if centered {
+                        let inv_2eps = 0.5 / eps;
+                        for k in 0..nv {
+                            row[k] = (force_plus[k] - force_minus[k]) * inv_2eps;
+                        }
+                    } else {
+                        let inv_eps = 1.0 / eps;
+                        for k in 0..nv {
+                            row[k] = (force_plus[k] - force_base[k]) * inv_eps;
+                        }
+                    }
+                }
+                if let Some(ref mut out) = ds_dq {
+                    let row = &mut out[i * ns..(i + 1) * ns];
+                    if centered {
+                        let inv_2eps = 0.5 / eps;
+                        for k in 0..ns {
+                            row[k] = (sensor_plus[k] - sensor_minus[k]) * inv_2eps;
+                        }
+                    } else {
+                        let inv_eps = 1.0 / eps;
+                        for k in 0..ns {
+                            row[k] = (sensor_plus[k] - sensor_base[k]) * inv_eps;
+                        }
+                    }
+                }
+                if let Some(ref mut out) = dm_dq {
+                    let row = &mut out[i * mass_nnz..(i + 1) * mass_nnz];
+                    if centered {
+                        let inv_2eps = 0.5 / eps;
+                        for k in 0..mass_nnz {
+                            row[k] = (mass_plus[k] - mass_minus[k]) * inv_2eps;
+                        }
+                    } else {
+                        let inv_eps = 1.0 / eps;
+                        for k in 0..mass_nnz {
+                            row[k] = (mass_plus[k] - mass_base[k]) * inv_eps;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    })();
+
+    state.qpos.copy_from_slice(&saved_qpos);
+    state.qvel.copy_from_slice(&saved_qvel);
+    body?;
+
+    Ok(InverseFdResult {
+        nv,
+        ns,
+        mass_nnz,
+        df_dq,
+        df_dv,
+        df_da,
+        ds_dq,
+        ds_dv,
+        ds_da,
+        dm_dq,
+        telemetry,
+    })
 }
