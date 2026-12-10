@@ -762,7 +762,7 @@ impl WasmFlexRoboticsScene {
     /// [`Self::render_camera_segmentation`] (`geom_id = offset + flex_idx`).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexSegmentationIdOffset))]
     #[must_use]
-    pub const fn flex_segmentation_id_offset(&self) -> i32 {
+    pub fn flex_segmentation_id_offset(&self) -> i32 {
         FLEX_SEGMENTATION_ID_OFFSET
     }
 
