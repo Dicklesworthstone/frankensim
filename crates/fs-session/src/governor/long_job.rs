@@ -12,7 +12,9 @@ use crate::{
     SessionError, SessionGrant, SessionId,
 };
 use fs_blake3::{ContentHash, hash_bytes, hash_domain};
-use fs_exec::{DrainFinalizeReport, solver::envelope};
+use fs_exec::{
+    DrainFinalizeError, DrainFinalizeReport, DrainTracker, DrainWorker, RunId, solver::envelope,
+};
 use fs_ledger::session_registry::{
     SOLVER_STATE_ARTIFACT_KIND, SolverCheckpointClaim, SolverCheckpointReceipt,
 };
@@ -30,6 +32,95 @@ const BINDING_BYTES: usize = HASH_BYTES * 2;
 const MAX_BINDING_ENVELOPE_BYTES: u64 = (envelope::HEADER_LEN + BINDING_BYTES) as u64;
 const RESUME_KEY_DOMAIN: &str = "org.frankensim.fs-session.long-job-resume-key.v1";
 const STATE_SLOT_DOMAIN: &str = "org.frankensim.fs-session.long-job-state-slot.v1";
+
+/// The live cancellation and drain authority of one admitted long-job callback.
+pub struct LongJobExecution<'a> {
+    governor: &'a Governor,
+    request: SubmissionRequestId,
+    gate: &'a CancelGate,
+}
+
+impl LongJobExecution<'_> {
+    /// The cancellation gate for this admitted generation.
+    #[must_use]
+    pub const fn gate(&self) -> &CancelGate {
+        self.gate
+    }
+
+    /// Track workers of this callback under its exact generation's gate.
+    #[must_use]
+    pub fn drain_tracker(&self, run: RunId) -> LongJobDrainTracker<'_> {
+        LongJobDrainTracker {
+            governor: self.governor,
+            source: self.request,
+            workers: DrainTracker::new(run, self.gate),
+        }
+    }
+}
+
+/// Worker drain tracking bound to an admitted long-job callback.
+pub struct LongJobDrainTracker<'a> {
+    governor: &'a Governor,
+    source: SubmissionRequestId,
+    workers: DrainTracker<'a>,
+}
+
+impl LongJobDrainTracker<'_> {
+    /// Register a worker and retain its guard until it has stopped accessing the state.
+    ///
+    /// # Errors
+    /// A finalized tracker or an unrepresentable worker count refuses registration.
+    pub fn register_worker(&self) -> Result<DrainWorker<'_, '_>, DrainFinalizeError> {
+        self.workers.register_worker()
+    }
+
+    /// Bind the owner state to the live pause and a fully drained worker set.
+    ///
+    /// # Errors
+    /// Refuses a foreign or stale pause, an unrequested gate, or a missing or
+    /// incompletely drained worker set.
+    pub fn finalize<S>(
+        self,
+        pause: PauseRequestId,
+        state: S,
+    ) -> Result<DrainedLongJobState<S>, SessionError> {
+        let inner = self.governor.inner.lock().expect("governor lock");
+        if pause.governor_id != self.source.governor_id
+            || pause.session != self.source.session
+            || pause.gate_generation != self.source.generation
+            || !inner
+                .pending_pause
+                .get(&pause.session.0)
+                .is_some_and(|row| row.request_id == pause)
+        {
+            return Err(pause_mismatch(
+                pause,
+                "long-job drain does not match the pending pause",
+            ));
+        }
+        drop(inner);
+        let report = self
+            .workers
+            .finalize()
+            .map_err(|error| SessionError::Submission {
+                what: format!("long job {} drain: {error}", self.source.content_hash),
+            })?;
+        Ok(DrainedLongJobState {
+            source: self.source,
+            pause,
+            state,
+            report,
+        })
+    }
+}
+
+/// Owner state captured at the exact admitted submission's fully drained pause.
+pub struct DrainedLongJobState<S> {
+    source: SubmissionRequestId,
+    pause: PauseRequestId,
+    state: S,
+    report: DrainFinalizeReport,
+}
 
 pub(super) struct LongJobAdmission<'a> {
     pub(super) budget: LongJobBudget,
@@ -233,6 +324,38 @@ impl Governor {
         now_ns: i64,
         work: impl FnOnce(&CancelGate, LongJobBudget) -> Charge,
     ) -> Result<SubmitOutcome, SessionError> {
+        self.submit_checkpointed_long_job_once_durable(
+            ledger,
+            job,
+            agent_key,
+            canonical_program,
+            grant,
+            policy,
+            leases,
+            now_ns,
+            |execution, budget| work(execution.gate(), budget),
+        )
+    }
+
+    /// Run or replay a long job whose owner needs to capture a resumable pause.
+    /// Worker drain tracking comes from the admitted callback's execution.
+    ///
+    /// # Errors
+    /// The same admission and durable publication refusals as
+    /// [Self::submit_long_job_once_durable].
+    #[allow(clippy::too_many_arguments)] // Same authority boundary as a plain long job.
+    pub fn submit_checkpointed_long_job_once_durable(
+        &self,
+        ledger: &Ledger,
+        job: &LongJobRequest,
+        agent_key: &str,
+        canonical_program: &str,
+        grant: &SessionGrant,
+        policy: &dyn IssuerPolicy,
+        leases: &CoreLeaseBook,
+        now_ns: i64,
+        work: impl FnOnce(LongJobExecution<'_>, LongJobBudget) -> Charge,
+    ) -> Result<SubmitOutcome, SessionError> {
         let request_id =
             self.authorize_long_job(job, agent_key, canonical_program, grant, policy, now_ns)?;
         let ledger_instance_id = self.recovery_ledger(ledger)?;
@@ -247,13 +370,21 @@ impl Governor {
                 grant,
                 leases,
             }),
-            |gate| Ok(work(gate.expect("admitted long job owns a gate"), budget)),
+            |gate| {
+                let execution = LongJobExecution {
+                    governor: self,
+                    request: request_id,
+                    gate: gate.expect("admitted long job owns a gate"),
+                };
+                Ok(work(execution, budget))
+            },
         )
     }
 
     /// Persist an owner's typed state and attest it at one requested pause.
     ///
-    /// Flush the drained job's submission terminal before calling this
+    /// Capture `drained` from this job's admitted callback while handling
+    /// the pending pause. Flush the submission terminal before calling this
     /// method. The returned solver receipt is the evidence to pass to
     /// [Self::acknowledge_pause]. Repeating the same write is idempotent.
     ///
@@ -268,11 +399,15 @@ impl Governor {
         agent_key: &str,
         pause: PauseRequestId,
         owner: &O,
-        state: &O::State,
-        report: &DrainFinalizeReport,
+        drained: &DrainedLongJobState<O::State>,
     ) -> Result<SolverCheckpointReceipt, SessionError> {
         self.recovery_ledger(ledger)?;
-        let (known, limit) = owner_contract(job, owner)?;
+        if drained.pause != pause {
+            return Err(pause_mismatch(
+                pause,
+                "long-job drain belongs to a different pause",
+            ));
+        }
         let session_open = {
             let inner = self.inner.lock().expect("governor lock");
             let session = pause.session.0;
@@ -293,10 +428,20 @@ impl Governor {
             Self::current_open_identity(&inner, pause.session)?
         };
         let key_hash = long_job_key(agent_key)?;
-        let source =
-            self.verified_long_job_source(ledger, job, key_hash, session_open, pause, None)?;
+        let source = drained.source.content_hash;
+        if drained.source.request_hash != job.content_hash()
+            || (drained.source.key_hash != key_hash
+                && drained.source.key_hash != resume_key(key_hash, pause.gate_generation))
+        {
+            return Err(pause_mismatch(
+                pause,
+                "long-job drain belongs to a different submission",
+            ));
+        }
+        self.verified_long_job_source(ledger, job, key_hash, session_open, pause, source)?;
+        let (known, limit) = owner_contract(job, owner)?;
         let encoded = owner
-            .encode(state)
+            .encode(&drained.state)
             .map_err(|error| checkpoint_failure(job, error))?;
         if u64::try_from(encoded.len()).unwrap_or(u64::MAX) > limit {
             return Err(SessionError::LimitExceeded {
@@ -316,7 +461,12 @@ impl Governor {
             })
             .map_err(|error| checkpoint_failure(job, error))?;
         let binding = hash_pair(source, checkpoint.content_hash());
-        let snapshot = envelope::seal(CHECKPOINT_TYPE, CHECKPOINT_SCHEMA, report.run().0, &binding);
+        let snapshot = envelope::seal(
+            CHECKPOINT_TYPE,
+            CHECKPOINT_SCHEMA,
+            drained.report.run().0,
+            &binding,
+        );
         let solver_artifact = ledger
             .put_artifact(SOLVER_STATE_ARTIFACT_KIND, &snapshot, None)
             .map_err(|error| checkpoint_failure(job, error))?;
@@ -326,7 +476,7 @@ impl Governor {
                 pause_authority: pause.checkpoint_authority(),
                 gate_generation: pause.gate_generation,
                 solver_state_artifact: solver_artifact.hash,
-                drain_report: report,
+                drain_report: &drained.report,
             })
             .map_err(|error| checkpoint_failure(job, error))
     }
@@ -337,7 +487,7 @@ impl Governor {
     /// Call this after the acknowledgement and activation are durable. On
     /// reopen, pass the acknowledgement recovered against the retained
     /// solver checkpoint. New work decodes under the resource reservation
-    /// and receives the admitted generation's live cancellation gate.
+    /// and receives the admitted generation's live drain authority.
     ///
     /// # Errors
     /// Refuses changed authority, source job, model, owner, or pause before
@@ -356,7 +506,7 @@ impl Governor {
         now_ns: i64,
         acknowledgement: &PauseAcknowledgement,
         owner: &O,
-        work: impl FnOnce(O::State, &CancelGate, LongJobBudget) -> Charge,
+        work: impl FnOnce(O::State, LongJobExecution<'_>, LongJobBudget) -> Charge,
     ) -> Result<SubmitOutcome, SessionError> {
         let base =
             self.authorize_long_job(job, agent_key, canonical_program, grant, policy, now_ns)?;
@@ -393,7 +543,7 @@ impl Governor {
             base.key_hash,
             base.session_open,
             pause,
-            Some(source),
+            source,
         )?;
         let state_slot = checkpoint_slot(source, pause);
         let state_receipt = ledger
@@ -468,7 +618,12 @@ impl Governor {
                         generation,
                     });
                 }
-                Ok(work(state, gate, budget))
+                let execution = LongJobExecution {
+                    governor: self,
+                    request: request_id,
+                    gate,
+                };
+                Ok(work(state, execution, budget))
             },
         )
     }
@@ -549,12 +704,12 @@ impl Governor {
         key_hash: ContentHash,
         session_open: ContentHash,
         pause: PauseRequestId,
-        expected: Option<ContentHash>,
-    ) -> Result<ContentHash, SessionError> {
+        expected: ContentHash,
+    ) -> Result<(), SessionError> {
         let generation = pause.gate_generation;
         for key in [key_hash, resume_key(key_hash, generation)] {
             let id = self.long_job_id_at(pause.session, session_open, generation, key, job);
-            if expected.is_some_and(|hash| hash != id.content_hash) {
+            if expected != id.content_hash {
                 continue;
             }
             if ledger
@@ -568,7 +723,7 @@ impl Governor {
                 self.recover_submission_bound(ledger, id, id.request_hash)?,
                 SubmitOutcome::Duplicate { .. }
             ) {
-                return Ok(id.content_hash);
+                return Ok(());
             }
             return Err(checkpoint_failure(
                 job,
@@ -579,6 +734,14 @@ impl Governor {
             job,
             "prior long job has no matching durable terminal",
         ))
+    }
+}
+
+fn pause_mismatch(pause: PauseRequestId, reason: &'static str) -> SessionError {
+    SessionError::PauseCheckpointMismatch {
+        id: pause.session.0,
+        requested_ordinal: pause.requested_ordinal,
+        reason,
     }
 }
 

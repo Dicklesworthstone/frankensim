@@ -245,15 +245,19 @@ Consumers: the P2 marquee demo, the HELM e2e suite (gp3.11).
   durable claim. Terminal publication or a failed claim releases pending
   reservations. The cooperative owner receives the current cancellation gate
   and admitted budget and reports observed charges to the session meter.
-  After cooperative drain and durable submission publication,
-  `Governor::record_long_job_checkpoint` records the canonical owner state and
-  attests its binding to the exact submission and pause. Its solver receipt
+  `Governor::submit_checkpointed_long_job_once_durable` gives the owner a live
+  execution that can register workers and finalize their drain at the exact
+  pending pause. Finalization carries the owner state together with the
+  admitted submission and pause authorities. After durable submission
+  publication, `Governor::record_long_job_checkpoint` checks those authorities
+  before encoding or writing any artifacts. Its solver receipt
   enters the regular acknowledgement and activation transitions. Once both
   transitions are durable, `Governor::resume_long_job_once_durable` re-verifies
   the ledger binding and the owner's model, descriptor, and law tuple.
   Ledger reads enforce the declared checkpoint byte limit before decoding.
   The decoder runs under the new generation's reservation and work receives
-  that generation's gate. The original caller key selects one dedicated slot
+  a fresh execution that can track its own workers and later pause. The
+  original caller key selects one dedicated slot
   per resumed generation. An exact replay returns the original terminal
   without another decode, execution, or charge.
 - `estimate(study, cost_models, cores)` — the dry run: p10/p50/p90 wall

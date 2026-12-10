@@ -5,15 +5,16 @@ use fs_exec::solver::{
     LegacySnapshotV1Adapter, LegacySolverStateV1, ResumableSolverV1, SolverProgress, StepVerdict,
     codec, drive_v1, envelope,
 };
-use fs_exec::{Budget, Cx, DrainFinalizeReport, DrainTracker, ExecMode, RunId, StreamKey};
+use fs_exec::{Budget, Cx, ExecMode, RunId, StreamKey};
 use fs_ledger::session_registry::SolverCheckpointReceipt;
 use fs_ledger::{KnownStateSemantics, LedgerError};
 use fs_qty::json::{decode_json, to_json};
 use fs_session::long_job::LongJobCheckpointOwner;
-use fs_session::{PauseAcknowledgement, PauseRequestId};
+use fs_session::{DrainedLongJobState, LongJobExecution, PauseAcknowledgement, PauseRequestId};
 use std::cell::Cell;
 
 const KEY: &str = "ballistic-impact-run";
+const SIBLING_KEY: &str = "ballistic-impact-sibling";
 const INPUT: &str = "(machine.run ballistic-impact)";
 const FIRST_PAUSE: &str = "first-impact-pause";
 const SECOND_PAUSE: &str = "second-impact-pause";
@@ -57,6 +58,7 @@ struct ImpactOwner {
     law_version: u32,
     schema: u32,
     decodes: Cell<u64>,
+    encodes: Cell<u64>,
 }
 
 impl LongJobCheckpointOwner for ImpactOwner {
@@ -92,6 +94,7 @@ impl LongJobCheckpointOwner for ImpactOwner {
     }
 
     fn encode(&self, state: &ImpactState) -> Result<Vec<u8>, String> {
+        self.encodes.set(self.encodes.get() + 1);
         Ok(LegacySnapshotV1Adapter::seal(state, 0))
     }
 
@@ -189,24 +192,23 @@ fn independent_state(steps: u64) -> ImpactState {
 }
 
 struct PausedImpact {
-    state: ImpactState,
     request: PauseRequestId,
-    drain: DrainFinalizeReport,
+    drained: DrainedLongJobState<ImpactState>,
 }
 
 fn pause_at(
     governor: &Governor,
     session: SessionId,
-    gate: &CancelGate,
+    execution: &LongJobExecution<'_>,
     state: ImpactState,
     tick: u64,
     label: &str,
 ) -> PausedImpact {
-    let tracker = DrainTracker::new(RunId(tick), gate);
+    let tracker = execution.drain_tracker(RunId(tick));
     let worker = tracker.register_worker().unwrap();
     let action = governor.pressure_action_id(session, label).unwrap();
     let request = Cell::new(None);
-    let paused = drive(gate, state, |completed| {
+    let paused = drive(execution.gate(), state, |completed| {
         if completed == tick {
             let pressure = governor.apply_memory_pressure(action, 3).unwrap();
             request.set(
@@ -222,16 +224,9 @@ fn pause_at(
     };
     assert_eq!(state.tick, tick);
     drop(worker);
-    let drain = tracker.finalize().unwrap();
-    assert_eq!(
-        (drain.registered_workers(), drain.drained_workers()),
-        (1, 1)
-    );
-    PausedImpact {
-        state,
-        request: request.get().unwrap(),
-        drain,
-    }
+    let request = request.get().unwrap();
+    let drained = tracker.finalize(request, state).unwrap();
+    PausedImpact { request, drained }
 }
 
 fn persist_pause(
@@ -246,27 +241,15 @@ fn persist_pause(
         .flush_scope_to_ledger(&open.flush_permit(), ledger)
         .unwrap();
     let retained = governor
-        .record_long_job_checkpoint(
-            ledger,
-            job,
-            KEY,
-            paused.request,
-            owner,
-            &paused.state,
-            &paused.drain,
-        )
+        .record_long_job_checkpoint(ledger, job, KEY, paused.request, owner, &paused.drained)
         .unwrap();
     assert_eq!(
+        (retained.registered_workers(), retained.drained_workers()),
+        (1, 1)
+    );
+    assert_eq!(
         governor
-            .record_long_job_checkpoint(
-                ledger,
-                job,
-                KEY,
-                paused.request,
-                owner,
-                &paused.state,
-                &paused.drain
-            )
+            .record_long_job_checkpoint(ledger, job, KEY, paused.request, owner, &paused.drained,)
             .unwrap(),
         retained,
     );
@@ -374,6 +357,7 @@ fn ledger_package_migration() {
         law_version: 1,
         schema: 1,
         decodes: Cell::new(0),
+        encodes: Cell::new(0),
     };
     assert_eq!(job.receipt_catalog_hash(), catalog.content_hash());
 
@@ -400,6 +384,41 @@ fn ledger_package_migration() {
             .deduped()
     );
 
+    // A different successful submission in the same generation shares the
+    // session gate. Its terminal must never inherit this job's owner state.
+    let sibling = executed_receipt(
+        governor
+            .submit_long_job_once_durable(
+                &ledger,
+                &job,
+                SIBLING_KEY,
+                INPUT,
+                &grant,
+                &issuer,
+                &leases,
+                NOW,
+                |_, _| Charge::default(),
+            )
+            .unwrap(),
+    );
+    let replay_initial = |governor: &Governor, ledger: &Ledger, key, receipt| {
+        duplicate(
+            governor
+                .submit_long_job_once_durable(
+                    ledger,
+                    &job,
+                    key,
+                    INPUT,
+                    &grant,
+                    &issuer,
+                    &leases,
+                    NOW,
+                    |_, _| panic!("initial replay ran"),
+                )
+                .unwrap(),
+            receipt,
+        );
+    };
     let bank = Cell::new(None);
     let initial_id = governor
         .submission_request_id(session, KEY, INPUT)
@@ -407,7 +426,7 @@ fn ledger_package_migration() {
         .content_hash();
     let initial = executed_receipt(
         governor
-            .submit_long_job_once_durable(
+            .submit_checkpointed_long_job_once_durable(
                 &ledger,
                 &job,
                 KEY,
@@ -416,12 +435,12 @@ fn ledger_package_migration() {
                 &issuer,
                 &leases,
                 NOW,
-                |gate, budget| {
+                |execution, budget| {
                     assert_eq!(budget, job.budget());
                     bank.set(Some(pause_at(
                         &governor,
                         session,
-                        gate,
+                        &execution,
                         INITIAL,
                         2,
                         FIRST_PAUSE,
@@ -432,10 +451,47 @@ fn ledger_package_migration() {
             .unwrap(),
     );
     let first = bank.take().unwrap();
+    governor
+        .flush_scope_to_ledger(&open.flush_permit(), &ledger)
+        .unwrap();
+    let sibling_slot = governor
+        .submission_request_id(session, SIBLING_KEY, INPUT)
+        .unwrap();
+    assert!(
+        ledger
+            .session_terminal(&sibling_slot.content_hash())
+            .unwrap()
+            .is_some()
+    );
+    let artifact_count = ledger.table_count("artifacts").unwrap();
+    assert!(matches!(
+        governor.record_long_job_checkpoint(
+            &ledger,
+            &job,
+            SIBLING_KEY,
+            first.request,
+            &owner,
+            &first.drained
+        ),
+        Err(SessionError::PauseCheckpointMismatch {
+            reason: "long-job drain belongs to a different submission",
+            ..
+        })
+    ));
+    assert_eq!(owner.encodes.get(), 0);
+    assert_eq!(ledger.table_count("artifacts").unwrap(), artifact_count);
+    assert!(
+        ledger
+            .solver_checkpoint_receipt(first.request.checkpoint_authority())
+            .unwrap()
+            .is_none()
+    );
     let (first_checkpoint, first_ack) =
         persist_pause(&governor, &ledger, &open, &job, &owner, &first);
     let first_activation = governor.activate_resume(&first_ack).unwrap();
-    let refuse_work = |_, _: &CancelGate, _| panic!("a refusal or replay called the owner work");
+    fn refuse_work(_: ImpactState, _: LongJobExecution<'_>, _: LongJobBudget) -> Charge {
+        panic!("a refusal or replay called the owner work");
+    }
     assert!(matches!(
         governor.resume_long_job_once_durable(
             &ledger,
@@ -472,22 +528,8 @@ fn ledger_package_migration() {
             Some(Arc::new(CancelGate::new_clock_free())),
         )
         .unwrap();
-    duplicate(
-        governor
-            .submit_long_job_once_durable(
-                &ledger,
-                &job,
-                KEY,
-                INPUT,
-                &grant,
-                &issuer,
-                &leases,
-                NOW,
-                |_, _| panic!("initial replay ran"),
-            )
-            .unwrap(),
-        initial,
-    );
+    replay_initial(&governor, &ledger, SIBLING_KEY, sibling);
+    replay_initial(&governor, &ledger, KEY, initial);
     let restored_ack = recover_pause(&governor, &ledger, session, FIRST_PAUSE, first_checkpoint);
     assert_eq!(restored_ack.content_hash(), first_ack.content_hash());
 
@@ -573,16 +615,19 @@ fn ledger_package_migration() {
                 NOW,
                 &restored_ack,
                 &owner,
-                |state, gate, _| {
+                |state, execution, _| {
                     assert_eq!(
                         owner.encode(&state).unwrap(),
                         owner.encode(&independent_state(2)).unwrap()
                     );
-                    assert!(std::ptr::eq(gate, restored_ack.resume_gate().as_ref()));
+                    assert!(std::ptr::eq(
+                        execution.gate(),
+                        restored_ack.resume_gate().as_ref()
+                    ));
                     bank.set(Some(pause_at(
                         &governor,
                         session,
-                        gate,
+                        &execution,
                         state,
                         5,
                         SECOND_PAUSE,
@@ -594,6 +639,24 @@ fn ledger_package_migration() {
     );
     assert_eq!(owner.decodes.get(), 1);
     let second = bank.take().unwrap();
+    let artifact_count = ledger.table_count("artifacts").unwrap();
+    let encodes = owner.encodes.get();
+    assert!(matches!(
+        governor.record_long_job_checkpoint(
+            &ledger,
+            &job,
+            KEY,
+            second.request,
+            &owner,
+            &first.drained
+        ),
+        Err(SessionError::PauseCheckpointMismatch {
+            reason: "long-job drain belongs to a different pause",
+            ..
+        })
+    ));
+    assert_eq!(owner.encodes.get(), encodes);
+    assert_eq!(ledger.table_count("artifacts").unwrap(), artifact_count);
     let (second_checkpoint, second_ack) =
         persist_pause(&governor, &ledger, &open, &job, &owner, &second);
     let second_activation = governor.activate_resume(&second_ack).unwrap();
@@ -633,13 +696,17 @@ fn ledger_package_migration() {
                 NOW,
                 &second_ack,
                 &owner,
-                |state, gate, _| {
+                |state, execution, _| {
                     assert_eq!(
                         owner.encode(&state).unwrap(),
                         owner.encode(&independent_state(5)).unwrap()
                     );
-                    assert!(std::ptr::eq(gate, second_ack.resume_gate().as_ref()));
-                    let SolverProgress::Done(final_state) = drive(gate, state, |_| {}) else {
+                    assert!(std::ptr::eq(
+                        execution.gate(),
+                        second_ack.resume_gate().as_ref()
+                    ));
+                    let SolverProgress::Done(final_state) = drive(execution.gate(), state, |_| {})
+                    else {
                         panic!("resumed solve did not complete")
                     };
                     result.set(Some(final_state));
@@ -673,22 +740,8 @@ fn ledger_package_migration() {
             Some(Arc::new(CancelGate::new_clock_free())),
         )
         .unwrap();
-    duplicate(
-        governor
-            .submit_long_job_once_durable(
-                &ledger,
-                &job,
-                KEY,
-                INPUT,
-                &grant,
-                &issuer,
-                &leases,
-                NOW,
-                |_, _| panic!("initial replay ran"),
-            )
-            .unwrap(),
-        initial,
-    );
+    replay_initial(&governor, &ledger, SIBLING_KEY, sibling);
+    replay_initial(&governor, &ledger, KEY, initial);
     let first = recover_pause(&governor, &ledger, session, FIRST_PAUSE, first_checkpoint);
     duplicate(
         governor

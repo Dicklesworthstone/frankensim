@@ -21,6 +21,7 @@ use long_job::{LongJobAdmission, LongJobResources};
 pub use freeze_receipt::{
     RecordedSnapshotFreezeReceipt, SnapshotFreezePublicationDisposition, SnapshotFreezeReceiptWrite,
 };
+pub use long_job::{DrainedLongJobState, LongJobDrainTracker, LongJobExecution};
 /// Hard-bound ratio: past 6/5 of a grant the session pauses. Float and exact
 /// integer resource paths derive from this one policy definition.
 const HARD_FACTOR_NUMERATOR: u32 = 6;

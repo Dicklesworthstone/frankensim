@@ -53,8 +53,9 @@ pub use gemm_tune::{
     gemm_tune_key_with_pool_budgeted, gemm_tune_metadata_plan_bytes,
 };
 pub use governor::{
-    Charge, DegradationEvent, DegradationStep, DurableGovernorNonce, Enforcement, FlushReport,
-    Governor, MAX_CHECKPOINT_CLAIM_BYTES, MAX_DEGRADATION_EVENTS_PER_SCOPE, MAX_EVENT_PAGE_ROWS,
+    Charge, DegradationEvent, DegradationStep, DrainedLongJobState, DurableGovernorNonce,
+    Enforcement, FlushReport, Governor, LongJobDrainTracker, LongJobExecution,
+    MAX_CHECKPOINT_CLAIM_BYTES, MAX_DEGRADATION_EVENTS_PER_SCOPE, MAX_EVENT_PAGE_ROWS,
     MAX_FLUSH_ENCODED_BYTES, MAX_FLUSH_ROWS, MAX_IDEMPOTENCY_INPUT_BYTES,
     MAX_IDEMPOTENCY_KEYS_PER_SESSION, MAX_METER_REPORTS_PER_SESSION,
     MAX_PRESSURE_ACTIONS_PER_SESSION, MAX_RETAINED_BYTES_PER_GOVERNOR,
