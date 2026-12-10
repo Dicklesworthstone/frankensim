@@ -1047,17 +1047,17 @@ mod tests {
         let torso_i = SpatialInertia::new(
             40.0,
             Vec3::new(0.0, 0.0, 0.0),
-            Mat3::from_rows([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]]),
+            Mat3 {
+                m: [2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0],
+            },
         )
         .unwrap();
         let finger_i = SpatialInertia::new(
             0.01,
             Vec3::new(0.02, 0.0, 0.0),
-            Mat3::from_rows([
-                [1.0e-5, 0.0, 0.0],
-                [0.0, 1.0e-5, 0.0],
-                [0.0, 0.0, 1.0e-5],
-            ]),
+            Mat3 {
+                m: [1.0e-5, 0.0, 0.0, 0.0, 1.0e-5, 0.0, 0.0, 0.0, 1.0e-5],
+            },
         )
         .unwrap();
         let model = ArticulatedModel::new(vec![

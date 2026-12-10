@@ -65,7 +65,7 @@ use fs_ga::{Quat, Se3, So3, Twist, Vec3, Wrench};
 use fs_geom::heightfield::HeightFieldChart;
 use fs_math::det;
 use fs_mbd::articulated::com_frame::{
-    ComFrameError, ComFrameWorkspace, com_point_jacobian_world_into, com_pos_into, com_vel_into,
+    ComFrameError, ComFrameWorkspace, com_jac_dif_pair_world_into, com_pos_into, com_vel_into,
 };
 use fs_mbd::articulated::discrete_metric::{
     ArticulatedIntegrator, CompliantConstraintRow, CrossBranchCoupling,
@@ -75,7 +75,11 @@ use fs_mbd::articulated::discrete_metric::{
 };
 pub use fs_mbd::articulated::equality::EqualityConstraint;
 use fs_mbd::articulated::equality::{EqualityEvaluation, EqualitySet, evaluate_equalities_into};
-use fs_mbd::articulated::joint_dynamics::evaluate_gravcomp;
+pub use fs_mbd::articulated::joint_dynamics::{JointPlasticState, PlasticReturnReceipt};
+use fs_mbd::articulated::joint_dynamics::{
+    apply_joint_plastic_return_map, evaluate_gravcomp, poly_spring_force_coeff,
+    poly_spring_tangent_stiffness,
+};
 pub use fs_mbd::articulated::tendon::{
     SiteAttachment, SpatialPathItem, SpoolAttachment, TendonKind, TendonLimits, TendonPlasticSpec,
     TendonSpec, TendonSpringLaw, WrapGeomAttachment,
@@ -853,6 +857,8 @@ pub struct RoboticsWorld {
     tendon_ws: Vec<TendonWorkspace>,
     last_tendon_lengths: Vec<f64>,
     last_tendon_velocities: Vec<f64>,
+    joint_plastic: JointPlasticState,
+    last_joint_plastic_return: Option<PlasticReturnReceipt>,
     tree_awake: Vec<bool>,
     tree_dormant_steps: Vec<u32>,
     broad_phase: SapBroadPhase,
@@ -964,6 +970,7 @@ impl RoboticsWorld {
         let art_ws = ArticulatedWorkspace::new(&model);
         let com_ws = ComFrameWorkspace::new(&model);
         let sensor_cache = SensorEvalCache::new(&model);
+        let joint_plastic = JointPlasticState::from_model(&model);
         let narrow_scratch = NarrowphaseScratch::for_config(&config.dispatch);
         let spec_scratch = SpeculativeScratch::default();
         Ok(Self {
@@ -988,6 +995,8 @@ impl RoboticsWorld {
             tendon_ws: Vec::new(),
             last_tendon_lengths: Vec::new(),
             last_tendon_velocities: Vec::new(),
+            joint_plastic,
+            last_joint_plastic_return: None,
             tree_awake: vec![true; ntree],
             tree_dormant_steps: vec![0; ntree],
             broad_phase: SapBroadPhase::default(),
@@ -1056,6 +1065,30 @@ impl RoboticsWorld {
     #[must_use]
     pub fn last_tendon_velocities(&self) -> &[f64] {
         &self.last_tendon_velocities
+    }
+
+    /// Borrow the current elastic-plastic joint spring reference state (`StateMask::PLASTIC`).
+    #[must_use]
+    pub const fn joint_plastic(&self) -> &JointPlasticState {
+        &self.joint_plastic
+    }
+
+    /// Atomically restore elastic-plastic joint spring references from a canonical
+    /// `StateMask::PLASTIC` slice. Refuses mismatched lengths, non-finite values, or
+    /// non-unit ball quaternions without mutating the world.
+    pub fn set_joint_plastic_slice(&mut self, values: &[f64]) -> Result<(), RoboticsWorldError> {
+        self.joint_plastic
+            .decode_from(&self.model, values)
+            .map_err(RoboticsWorldError::Articulated)?;
+        self.last_joint_plastic_return = None;
+        Ok(())
+    }
+
+    /// Receipt from the most recently committed elastic-plastic joint return mapping
+    /// (`None` if the model has no plastic joints or no substep has committed yet).
+    #[must_use]
+    pub const fn last_joint_plastic_return(&self) -> Option<PlasticReturnReceipt> {
+        self.last_joint_plastic_return
     }
 
     /// Current simulation clock `[s]`.
@@ -1975,6 +2008,25 @@ impl RoboticsWorld {
                 return Err(err);
             }
         };
+        // Advance elastic-plastic joint spring return map atomically before mutating world state.
+        let joint_plastic_update = if self.joint_plastic.is_empty() {
+            None
+        } else {
+            let mut next_jp = self.joint_plastic.clone();
+            let jp_rec = match apply_joint_plastic_return_map(
+                &self.model,
+                &qn,
+                &mut next_jp,
+                Some(&awake_after),
+            ) {
+                Ok(rec) => rec,
+                Err(err) => {
+                    self.prepared = Some(prep);
+                    return Err(RoboticsWorldError::Articulated(err));
+                }
+            };
+            Some((next_jp, jp_rec))
+        };
         self.prepared_contacts_stale = false;
         self.qpos_next.copy_from_slice(&qn);
         self.qvel_next.copy_from_slice(&vn);
@@ -1984,6 +2036,12 @@ impl RoboticsWorld {
         self.last_contacts = outcomes;
         self.last_islands = islands;
         self.tendon_plastic = next_plastic;
+        if let Some((next_jp, jp_rec)) = joint_plastic_update {
+            self.joint_plastic = next_jp;
+            self.last_joint_plastic_return = Some(jp_rec);
+        } else {
+            self.last_joint_plastic_return = None;
+        }
         if self.tendons.is_empty() {
             self.last_tendon_lengths = tendon_lengths;
             self.last_tendon_velocities = tendon_vels;
@@ -2382,7 +2440,13 @@ impl RoboticsWorld {
         .generalized_force
         .to_vec();
 
-        // Passive linear + odd-polynomial spring/damper arrays from ArticulatedModel joint dynamics.
+        // Per-body gravity compensation (`body_gravcomp`) + polynomial joint spring
+        // forces + nonlinear pull-only tendon residuals (sleeping DoFs masked to 0).
+        let mut qfrc_passive_other = evaluate_gravcomp(&self.model, base, &self.qpos, gravity)
+            .map_err(RoboticsWorldError::Articulated)?;
+
+        // Passive linear + polynomial spring (`stiffness_poly`, plastic refs) and
+        // linear + odd-polynomial damper (`damping_poly`) arrays from ArticulatedModel.
         let mut p_stiff = vec![0.0; nv];
         let mut p_disp = vec![0.0; nv];
         let mut p_damp = vec![0.0; nv];
@@ -2396,6 +2460,8 @@ impl RoboticsWorld {
             let is_awake = self.model.tree_id(li).is_none_or(|t| tree_awake[t]);
             let dp = link.joint().dynamics();
             let k = dp.stiffness();
+            let spoly = dp.stiffness_poly();
+            let linear_spring_only = spoly[0] == 0.0 && spoly[1] == 0.0;
             let b = dp.damping();
             let [b1, b2] = dp.damping_poly();
             for col in 0..link.joint().dof_count() {
@@ -2407,44 +2473,106 @@ impl RoboticsWorld {
                     0.0
                 };
                 p_damp[d] = b + b_poly;
-                p_stiff[d] = k;
+                p_stiff[d] = if linear_spring_only { k } else { 0.0 };
                 dof_awake[d] = is_awake;
                 dof_tree[d] = tid;
+                if !is_awake {
+                    qfrc_passive_other[d] = 0.0;
+                }
             }
-            if k != 0.0
+            if dp.has_spring()
                 && let Some(qa) = self.model.qpos_adr(li)
             {
                 match link.joint().kind() {
                     JointKind::Fixed => {}
                     JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
-                        p_disp[va] = self.qpos[qa] - dp.spring_ref();
+                        let q_ref = self
+                            .joint_plastic
+                            .scalar_spring_ref(li)
+                            .unwrap_or_else(|| dp.spring_ref());
+                        let x = self.qpos[qa] - q_ref;
+                        if linear_spring_only {
+                            p_disp[va] = x;
+                        } else {
+                            let k_eff = poly_spring_force_coeff(k, spoly, x);
+                            let k_tan = poly_spring_tangent_stiffness(k, spoly, x);
+                            p_stiff[va] = k_tan.max(0.0);
+                            p_disp[va] = 0.0;
+                            if is_awake {
+                                qfrc_passive_other[va] += -k_eff * x;
+                            }
+                        }
                     }
                     JointKind::Ball => {
-                        let d = quat_spring_disp(&self.qpos[qa..qa + 4], dp.spring_ref_quat())?;
-                        p_disp[va] = d.x;
-                        p_disp[va + 1] = d.y;
-                        p_disp[va + 2] = d.z;
+                        let q_ref = self
+                            .joint_plastic
+                            .ball_spring_ref_quat(li)
+                            .unwrap_or_else(|| dp.spring_ref_quat());
+                        let d = quat_spring_disp(&self.qpos[qa..qa + 4], q_ref)?;
+                        if linear_spring_only {
+                            p_disp[va] = d.x;
+                            p_disp[va + 1] = d.y;
+                            p_disp[va + 2] = d.z;
+                        } else {
+                            let r = det::sqrt(d.dot(d));
+                            let k_eff = poly_spring_force_coeff(k, spoly, r);
+                            let k_tan = poly_spring_tangent_stiffness(k, spoly, r)
+                                .max(k_eff)
+                                .max(0.0);
+                            for c in 0..3 {
+                                p_stiff[va + c] = k_tan;
+                                p_disp[va + c] = 0.0;
+                            }
+                            if is_awake {
+                                qfrc_passive_other[va] += -k_eff * d.x;
+                                qfrc_passive_other[va + 1] += -k_eff * d.y;
+                                qfrc_passive_other[va + 2] += -k_eff * d.z;
+                            }
+                        }
                     }
                     JointKind::Free => {
                         let t_ref = dp.spring_ref_translation();
-                        p_disp[va] = self.qpos[qa] - t_ref.x;
-                        p_disp[va + 1] = self.qpos[qa + 1] - t_ref.y;
-                        p_disp[va + 2] = self.qpos[qa + 2] - t_ref.z;
+                        let dt_vec = Vec3::new(
+                            self.qpos[qa] - t_ref.x,
+                            self.qpos[qa + 1] - t_ref.y,
+                            self.qpos[qa + 2] - t_ref.z,
+                        );
                         let d = quat_spring_disp(&self.qpos[qa + 3..qa + 7], dp.spring_ref_quat())?;
-                        p_disp[va + 3] = d.x;
-                        p_disp[va + 4] = d.y;
-                        p_disp[va + 5] = d.z;
+                        if linear_spring_only {
+                            p_disp[va] = dt_vec.x;
+                            p_disp[va + 1] = dt_vec.y;
+                            p_disp[va + 2] = dt_vec.z;
+                            p_disp[va + 3] = d.x;
+                            p_disp[va + 4] = d.y;
+                            p_disp[va + 5] = d.z;
+                        } else {
+                            let r_t = det::sqrt(dt_vec.dot(dt_vec));
+                            let k_t = poly_spring_force_coeff(k, spoly, r_t);
+                            let k_t_tan = poly_spring_tangent_stiffness(k, spoly, r_t)
+                                .max(k_t)
+                                .max(0.0);
+                            let r_r = det::sqrt(d.dot(d));
+                            let k_r = poly_spring_force_coeff(k, spoly, r_r);
+                            let k_r_tan = poly_spring_tangent_stiffness(k, spoly, r_r)
+                                .max(k_r)
+                                .max(0.0);
+                            for c in 0..3 {
+                                p_stiff[va + c] = k_t_tan;
+                                p_disp[va + c] = 0.0;
+                                p_stiff[va + 3 + c] = k_r_tan;
+                                p_disp[va + 3 + c] = 0.0;
+                            }
+                            if is_awake {
+                                qfrc_passive_other[va] += -k_t * dt_vec.x;
+                                qfrc_passive_other[va + 1] += -k_t * dt_vec.y;
+                                qfrc_passive_other[va + 2] += -k_t * dt_vec.z;
+                                qfrc_passive_other[va + 3] += -k_r * d.x;
+                                qfrc_passive_other[va + 4] += -k_r * d.y;
+                                qfrc_passive_other[va + 5] += -k_r * d.z;
+                            }
+                        }
                     }
                 }
-            }
-        }
-
-        // Per-body gravity compensation (`body_gravcomp`) + nonlinear pull-only tendon residuals.
-        let mut qfrc_passive_other = evaluate_gravcomp(&self.model, base, &self.qpos, gravity)
-            .map_err(RoboticsWorldError::Articulated)?;
-        for d in 0..nv {
-            if !dof_awake[d] {
-                qfrc_passive_other[d] = 0.0;
             }
         }
 
@@ -2639,10 +2767,8 @@ impl RoboticsWorld {
         let islands = discover_contact_islands(self.model.tree_count(), &island_edges)
             .map_err(|_| RoboticsWorldError::Invalid("failed to build contact islands"))?;
 
-        let mut ja_ang = vec![[0.0; 3]; nv];
-        let mut ja_lin = vec![[0.0; 3]; nv];
-        let mut jb_ang = vec![[0.0; 3]; nv];
-        let mut jb_lin = vec![[0.0; 3]; nv];
+        let mut dif_ang = vec![[0.0; 3]; nv];
+        let mut dif_lin = vec![[0.0; 3]; nv];
 
         let mut qn = vec![0.0; self.qpos.len()];
         let mut vn = vec![0.0; nv];
@@ -2663,36 +2789,24 @@ impl RoboticsWorld {
                     "contact friction_mu must be finite >= 0 and distance must be finite",
                 ));
             }
-            let pt = Vec3::new(c.position[0], c.position[1], c.position[2]);
-            if let Some(la) = c.link_a {
-                com_point_jacobian_world_into(&self.com_ws, la, pt, &mut ja_ang, &mut ja_lin)
-                    .map_err(RoboticsWorldError::ComFrame)?;
-            } else {
-                ja_ang.fill([0.0; 3]);
-                ja_lin.fill([0.0; 3]);
-            }
-            if let Some(lb) = c.link_b {
-                com_point_jacobian_world_into(&self.com_ws, lb, pt, &mut jb_ang, &mut jb_lin)
-                    .map_err(RoboticsWorldError::ComFrame)?;
-            } else {
-                jb_ang.fill([0.0; 3]);
-                jb_lin.fill([0.0; 3]);
-            }
             let dim = if meta.params.friction[0] <= 0.0 {
                 ContactDim::Normal1
             } else {
                 meta.params.condim
             };
             let d_usize = dim as usize;
-            let jac = build_contact_jacobian(
-                nv,
-                d_usize,
-                &c,
-                &ja_ang,
-                &ja_lin,
-                &jb_ang,
-                &jb_lin,
-            );
+            let pt = Vec3::new(c.position[0], c.position[1], c.position[2]);
+            com_jac_dif_pair_world_into(
+                &self.com_ws,
+                c.link_a,
+                pt,
+                c.link_b,
+                pt,
+                (d_usize >= 4).then_some(dif_ang.as_mut_slice()),
+                Some(dif_lin.as_mut_slice()),
+            )
+            .map_err(RoboticsWorldError::ComFrame)?;
+            let jac = build_contact_jacobian(nv, d_usize, &c, &dif_ang, &dif_lin);
             let mut vn_rel = 0.0;
             for col in 0..nv {
                 vn_rel += jac[col] * self.qvel[col];
@@ -3126,16 +3240,22 @@ impl RoboticsWorld {
                     let pb_w = prep.link_poses[g.link_b]
                         .transform_point(g.local_point_b)
                         .map_err(|_| RoboticsWorldError::Invalid("non-finite grasp point"))?;
-                    com_point_jacobian_world_into(&self.com_ws, g.link_a, pa_w, &mut ja_ang, &mut ja_lin)
-                        .map_err(RoboticsWorldError::ComFrame)?;
-                    com_point_jacobian_world_into(&self.com_ws, g.link_b, pb_w, &mut jb_ang, &mut jb_lin)
-                        .map_err(RoboticsWorldError::ComFrame)?;
+                    com_jac_dif_pair_world_into(
+                        &self.com_ws,
+                        Some(g.link_a),
+                        pa_w,
+                        Some(g.link_b),
+                        pb_w,
+                        Some(dif_ang.as_mut_slice()),
+                        Some(dif_lin.as_mut_slice()),
+                    )
+                    .map_err(RoboticsWorldError::ComFrame)?;
                     let perr = [pb_w.x - pa_w.x, pb_w.y - pa_w.y, pb_w.z - pa_w.z];
                     for axis in 0..3 {
                         let mut jrow = vec![0.0; nv];
                         let mut vel = 0.0;
                         for col in 0..nv {
-                            let v = jb_lin[col][axis] - ja_lin[col][axis];
+                            let v = dif_lin[col][axis];
                             jrow[col] = v;
                             vel += v * self.qvel[col];
                         }
@@ -3180,7 +3300,7 @@ impl RoboticsWorld {
                         let mut jrow = vec![0.0; nv];
                         let mut vel = 0.0;
                         for col in 0..nv {
-                            let v = jb_ang[col][axis] - ja_ang[col][axis];
+                            let v = dif_ang[col][axis];
                             jrow[col] = v;
                             vel += v * self.qvel[col];
                         }
@@ -3748,42 +3868,28 @@ fn build_contact_jacobian(
     nv: usize,
     d_usize: usize,
     c: &ExternalContact,
-    ja_ang: &[[f64; 3]],
-    ja_lin: &[[f64; 3]],
-    jb_ang: &[[f64; 3]],
-    jb_lin: &[[f64; 3]],
+    dif_ang: &[[f64; 3]],
+    dif_lin: &[[f64; 3]],
 ) -> Vec<f64> {
     let mut jac = vec![0.0; d_usize * nv];
     let axes = [c.normal, c.tangent1, c.tangent2];
     for r in 0..d_usize.min(3) {
         let ax = axes[r];
         for col in 0..nv {
-            let dv = [
-                jb_lin[col][0] - ja_lin[col][0],
-                jb_lin[col][1] - ja_lin[col][1],
-                jb_lin[col][2] - ja_lin[col][2],
-            ];
+            let dv = dif_lin[col];
             jac[r * nv + col] = dv[0] * ax[0] + dv[1] * ax[1] + dv[2] * ax[2];
         }
     }
     if d_usize >= 4 {
         for col in 0..nv {
-            let dw = [
-                jb_ang[col][0] - ja_ang[col][0],
-                jb_ang[col][1] - ja_ang[col][1],
-                jb_ang[col][2] - ja_ang[col][2],
-            ];
+            let dw = dif_ang[col];
             jac[3 * nv + col] = dw[0] * c.normal[0] + dw[1] * c.normal[1] + dw[2] * c.normal[2];
         }
     }
     if d_usize == 6 {
         for (r, ax) in [(4, c.tangent1), (5, c.tangent2)] {
             for col in 0..nv {
-                let dw = [
-                    jb_ang[col][0] - ja_ang[col][0],
-                    jb_ang[col][1] - ja_ang[col][1],
-                    jb_ang[col][2] - ja_ang[col][2],
-                ];
+                let dw = dif_ang[col];
                 jac[r * nv + col] = dw[0] * ax[0] + dw[1] * ax[1] + dw[2] * ax[2];
             }
         }
@@ -5996,5 +6102,128 @@ mod tests {
                 "deactivated TendonPoly must leave unactuated finger_b velocity unchanged in {lane:?}"
             );
         }
+    }
+
+    #[test]
+    fn polynomial_joint_stiffness_and_elastic_plastic_yield_wire_through_robotics_world() {
+        // 1. Pure cubic hardening spring (k0 = 0, k2 = 200) drives exact initial torque -k2 * x^3.
+        let cubic_joint = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None)
+            .expect("rev")
+            .with_stiffness_poly([0.0, 200.0])
+            .expect("stiffness_poly");
+        let inertia_z = 0.5_f64;
+        let model_poly = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "cubic_arm",
+                None,
+                Se3::identity(),
+                cubic_joint,
+                iso_inertia(1.0, inertia_z),
+            )])
+            .expect("model_poly"),
+        );
+        let cfg = RoboticsWorldConfig {
+            gravity_world: [0.0; 3],
+            ..RoboticsWorldConfig::default()
+        };
+        let x0 = 0.5_f64;
+        let dt = 1.0e-4;
+        let mut w_poly = RoboticsWorld::new(model_poly, vec![x0], vec![0.0], cfg).expect("w_poly");
+        let cmd1 = WorldCommand::zero(1);
+        w_poly.step(dt, &cmd1).expect("poly step");
+        // Expected torque = -200 * 0.5^3 = -25 N*m -> a0 = -50 rad/s^2 (with tiny implicit tangent term).
+        let a_obs = w_poly.qvel()[0] / dt;
+        let a_expected = -200.0 * x0 * x0 * x0 / inertia_z;
+        assert!(
+            (a_obs - a_expected).abs() < 0.05 * a_expected.abs(),
+            "cubic stiffness_poly accel mismatch: observed={a_obs}, expected={a_expected}"
+        );
+        assert!(w_poly.joint_plastic().is_empty());
+        assert!(w_poly.last_joint_plastic_return().is_none());
+
+        // 2. Elastic-plastic Revolute + Ball joints: preview stays rollback-pure, commit yields
+        //    onto the yield surface and preserves permanent plastic offset after unloading.
+        let plastic_rev = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None)
+            .expect("rev")
+            .with_stiffness(100.0)
+            .expect("k")
+            .with_damping(2.0)
+            .expect("d")
+            .with_spring_yield(0.20)
+            .expect("yield");
+        let plastic_ball = JointModel::ball()
+            .with_stiffness(80.0)
+            .expect("k")
+            .with_damping(1.5)
+            .expect("d")
+            .with_spring_yield(0.15)
+            .expect("yield");
+        let model_pl = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new(
+                    "pl_rev",
+                    None,
+                    Se3::identity(),
+                    plastic_rev,
+                    iso_inertia(1.0, 0.2),
+                ),
+                Link::new(
+                    "pl_ball",
+                    None,
+                    Se3::identity(),
+                    plastic_ball,
+                    iso_inertia(1.0, 0.2),
+                ),
+            ])
+            .expect("model_pl"),
+        );
+        let q_ball_init = fs_ga::So3::exp(fs_ga::So3Tangent {
+            angular: Vec3::new(0.40, 0.0, 0.0),
+        })
+        .expect("exp");
+        let qb = *q_ball_init.as_quat();
+        let mut w_pl = RoboticsWorld::new(
+            model_pl,
+            vec![0.50, qb.w, qb.x, qb.y, qb.z],
+            vec![0.0, 0.0, 0.0, 0.0],
+            cfg,
+        )
+        .expect("w_pl");
+        assert_eq!(w_pl.joint_plastic().len(), 5); // 1 scalar + 4 quat
+
+        // preview_substep MUST NOT mutate joint_plastic or last_joint_plastic_return.
+        let jp_before = w_pl.joint_plastic().as_slice().to_vec();
+        let cmd4 = WorldCommand::zero(4);
+        let _prep = w_pl.prepare_substep(0.002, &cmd4).expect("prepare");
+        let _preview = w_pl.preview_substep(&[]).expect("preview");
+        assert_eq!(w_pl.joint_plastic().as_slice(), jp_before.as_slice());
+        assert!(w_pl.last_joint_plastic_return().is_none());
+
+        // finish_substep commits return mapping onto both scalar (0.20) and ball (0.15) yield surfaces.
+        w_pl.finish_substep(&[]).expect("finish");
+        let jp_rec = w_pl
+            .last_joint_plastic_return()
+            .expect("plastic return receipt recorded");
+        assert_eq!(jp_rec.yielded_joints, 2);
+        assert!(jp_rec.plastic_dissipated_j > 0.0);
+        let rev_ref = w_pl.joint_plastic().scalar_spring_ref(0).expect("rev ref");
+        assert!(
+            rev_ref > 0.25 && (w_pl.qpos()[0] - rev_ref).abs() <= 0.20 + 1.0e-9,
+            "revolute plastic ref must shift onto yield surface: q={}, ref={rev_ref}",
+            w_pl.qpos()[0]
+        );
+        let ball_ref = w_pl.joint_plastic().ball_spring_ref_quat(1).expect("ball ref");
+        assert!(
+            ball_ref.x.abs() > 0.05,
+            "ball plastic quaternion ref must rotate toward deformed pose: {ball_ref:?}"
+        );
+
+        // Atomic validation rejects wrong length / non-unit quaternion without mutating state.
+        let snap = w_pl.joint_plastic().as_slice().to_vec();
+        assert!(w_pl.set_joint_plastic_slice(&[0.0, 1.0]).is_err());
+        assert!(w_pl.set_joint_plastic_slice(&[0.0, 0.0, 0.0, 0.0, 0.0]).is_err());
+        assert_eq!(w_pl.joint_plastic().as_slice(), snap.as_slice());
+        w_pl.set_joint_plastic_slice(&snap).expect("valid restore");
+        assert!(w_pl.last_joint_plastic_return().is_none());
     }
 }
