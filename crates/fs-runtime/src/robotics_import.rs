@@ -11,12 +11,16 @@
 //!   `refsafe`, `sleep`);
 //! - lowered `fs-mbd` [`LoweredSensorBank`] (`SensorScene` + contiguous
 //!   [`fs_mbd::sensors::SensorBinding`]s) ready for [`LoadedRoboticsScene::evaluate_sensors`];
-//! - lowered [`LoweredActuator`] transmissions and stateless MuJoCo control-to-
-//!   [`WorldCommand`] evaluation (`Motor`, `Position`, `Velocity`, `Damper`,
-//!   stateless `General`) across `Joint`, `JointInParent`, `Tendon`, `Site`, and
-//!   `SliderCrank` transmissions;
-//! - validated [`LoweredKeyframe`] snapshots selectable at load time via
-//!   [`RoboticsImportOptions::initial_keyframe`].
+//! - lowered [`LoweredActuator`] transmissions compiled into live `fs-control`
+//!   [`fs_control::actuators::ActuatorSpec`] / [`fs_control::dcmotor::DcMotorSpec`]
+//!   controllers covering stateless (`Motor`, `Position`, `Velocity`, `Damper`,
+//!   stateless `General`) and stateful (`Position` with `timeconst`/`dampratio`,
+//!   `IntVelocity`, `Cylinder`, `Muscle` with `qpos0` `acc0` scaling, `DcMotor`,
+//!   and stateful `General`) presets across `Joint`, `JointInParent`, `Tendon`,
+//!   `Site`, and `SliderCrank` transmissions;
+//! - validated [`LoweredKeyframe`] snapshots (`time_s`, `qpos`, `qvel`, `act`)
+//!   selectable at load time via [`RoboticsImportOptions::initial_keyframe`] and
+//!   re-applied via [`LoadedRoboticsScene::reset_to_keyframe`].
 //!
 //! # Honest authority & refusal boundaries
 //! - Inherits `Estimate` authority from `RoboticsWorld`.
@@ -26,13 +30,17 @@
 //!   in [`RoboticsImportOptions::mesh_geoms`] / [`RoboticsImportOptions::heightfields`]
 //!   refuse fail-closed unless [`RoboticsImportOptions::skip_unsupported_shapes`]
 //!   is explicitly enabled.
-//! - Stateful actuators (`Muscle`, `Cylinder`, `IntVelocity`, `DcMotor`,
-//!   `Adhesion`, `<position timeconst=...>` or non-`"none"` `dyntype`) refuse
-//!   explicitly in [`LoadedRoboticsScene::command_from_ctrl`] rather than
-//!   silently dropping activation dynamics.
+//! - Stateless [`LoadedRoboticsScene::command_from_ctrl`] refuses stateful
+//!   actuators (`act_dim > 0` or `DcMotor`); callers with stateful actuators
+//!   use [`LoadedRoboticsScene::step_ctrl`] / [`LoadedRoboticsScene::step_ctrl_default`]
+//!   and [`LoadedRoboticsScene::checkpoint_full`] / [`LoadedRoboticsScene::restore_full`].
+//! - `BodyAdhesion`, `"user"` custom callbacks, and unmapped `DcMotor` thermal /
+//!   cogging / controller / saturation extensions refuse explicitly rather than
+//!   silently dropping dynamics.
 
 #![forbid(unsafe_code)]
 
+use core::f64::consts::PI;
 use core::fmt;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -40,6 +48,10 @@ use std::sync::Arc;
 use fs_contact::impedance::{ContactPairOverride, SolverImp, SolverRef};
 use fs_contact::interface_binding::pair_mixing::{ComplianceParam, ContactImpedance};
 use fs_contact::primal_proximal::{ConeEncoding, ContactDim, PrimalSolverConfig, PrimalSolverMode};
+use fs_control::ControlError;
+use fs_control::actuators::muscle::{MuscleDynParams, MuscleForceParams};
+use fs_control::actuators::{ActivationDyn, ActuatorSpec, ActuatorState, BiasLaw, ForceLaw, GainLaw};
+use fs_control::dcmotor::{DcMotorCommand, DcMotorSpec, DcMotorState};
 use fs_ga::Se3;
 use fs_geom::heightfield::HeightFieldChart;
 use fs_io::mjcf::{
@@ -51,11 +63,16 @@ use fs_mbd::articulated::tendon::{
     CompiledTendon, SpatialPathItem, TendonError, TendonKind, TendonWorkspace, evaluate_tendon_into,
 };
 use fs_mbd::articulated::transmission::{
-    TendonSnapshot, Transmission, TransmissionContext, TransmissionError, TransmissionEval,
-    TransmissionKinematics, evaluate_transmission_into,
+    JointGear, TendonSnapshot, Transmission, TransmissionContext, TransmissionError,
+    TransmissionEval, TransmissionKinematics, actuator_acc0_from_factor, dampratio_kv,
+    evaluate_transmission_into, reflected_mass_from_factor,
+};
+use fs_mbd::articulated::tree_sparse::{
+    TreeBoundary, TreeSparseFactor, TreeSparseMatrix, crba_into,
 };
 use fs_mbd::articulated::{
-    ArticulatedError, ArticulatedWorkspace, BaseState, KinematicsRef, forward_kinematics_into,
+    ArticulatedError, ArticulatedModel, ArticulatedWorkspace, BaseState, KinematicsRef,
+    forward_kinematics_into,
 };
 use fs_mbd::sensors::{
     CollisionTarget as MbdCollisionTarget, ContactMatchTarget as MbdContactMatchTarget,
@@ -100,6 +117,8 @@ pub enum RoboticsImportError {
     Tendon(TendonError),
     /// Actuator transmission evaluation failed.
     Transmission(TransmissionError),
+    /// `fs-control` actuator specification or state step failed.
+    Control(ControlError),
     /// Delayed/multi-rate [`RoboticsSensorBank`] construction failed.
     SensorBank(RuntimeRefusal),
     /// A requested named keyframe was not found in the imported model.
@@ -146,6 +165,7 @@ impl fmt::Display for RoboticsImportError {
             Self::Articulated(e) => write!(f, "articulated error: {e}"),
             Self::Tendon(e) => write!(f, "tendon error: {e}"),
             Self::Transmission(e) => write!(f, "transmission error: {e}"),
+            Self::Control(e) => write!(f, "control actuator error: {e}"),
             Self::SensorBank(e) => write!(f, "sensor bank refusal: {e:?}"),
             Self::UnknownKeyframe(name) => write!(f, "unknown keyframe {name:?}"),
             Self::MissingCollisionAsset { geom, kind, asset } => write!(
@@ -199,6 +219,12 @@ impl From<TendonError> for RoboticsImportError {
 impl From<TransmissionError> for RoboticsImportError {
     fn from(value: TransmissionError) -> Self {
         Self::Transmission(value)
+    }
+}
+
+impl From<ControlError> for RoboticsImportError {
+    fn from(value: ControlError) -> Self {
+        Self::Control(value)
     }
 }
 
@@ -269,6 +295,112 @@ pub struct RoboticsSceneLoadReceipt {
     pub lowered_keyframes: usize,
 }
 
+#[derive(Clone, Debug)]
+enum CompiledSceneActuator {
+    Control(ActuatorSpec),
+    DcMotor {
+        spec: DcMotorSpec,
+        ctrl_range: Option<[f64; 2]>,
+        force_range: Option<[f64; 2]>,
+    },
+    Unsupported(&'static str),
+}
+
+impl CompiledSceneActuator {
+    fn act_dim(&self) -> usize {
+        match self {
+            Self::Control(spec) => spec.act_dim(),
+            Self::DcMotor { spec, .. } => spec.slots().num_slots,
+            Self::Unsupported(_) => 0,
+        }
+    }
+
+    fn initial_state(&self) -> Result<SceneActuatorState, RoboticsImportError> {
+        match self {
+            Self::Control(spec) => Ok(SceneActuatorState::Control(spec.initial_state()?)),
+            Self::DcMotor { spec, .. } => Ok(SceneActuatorState::DcMotor(spec.initial_state()?)),
+            Self::Unsupported(_) => Ok(SceneActuatorState::None),
+        }
+    }
+
+    fn state_from_act(&self, act: &[f64]) -> Result<SceneActuatorState, RoboticsImportError> {
+        match self {
+            Self::Control(spec) => {
+                if spec.act_dim() == 0 {
+                    Ok(SceneActuatorState::Control(spec.initial_state()?))
+                } else {
+                    Ok(SceneActuatorState::Control(
+                        spec.initial_state_with_act(act)?,
+                    ))
+                }
+            }
+            Self::DcMotor { spec, .. } => Ok(SceneActuatorState::DcMotor(
+                DcMotorState::from_active_slice(spec, act)?,
+            )),
+            Self::Unsupported(_) => Ok(SceneActuatorState::None),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum SceneActuatorState {
+    Control(ActuatorState),
+    DcMotor(DcMotorState),
+    None,
+}
+
+impl SceneActuatorState {
+    fn append_activations(&self, compiled: &CompiledSceneActuator, out: &mut Vec<f64>) {
+        match (self, compiled) {
+            (Self::Control(st), CompiledSceneActuator::Control(spec)) => {
+                out.extend_from_slice(st.act(spec.act_dim()));
+            }
+            (Self::DcMotor(st), CompiledSceneActuator::DcMotor { .. }) => {
+                out.extend_from_slice(st.as_slice());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Complete rollback snapshot of a [`LoadedRoboticsScene`], capturing both the
+/// underlying [`RoboticsWorldCheckpoint`] and every stateful actuator activation
+/// (`Filter`, `FilterExact`, `Integrator`, `Muscle`, `DcMotor`).
+#[derive(Clone, Debug)]
+pub struct RoboticsSceneCheckpoint {
+    world: RoboticsWorldCheckpoint,
+    actuator_states: Vec<SceneActuatorState>,
+    act_dims: Vec<usize>,
+}
+
+impl RoboticsSceneCheckpoint {
+    /// Captured physics world checkpoint.
+    #[must_use]
+    pub const fn world(&self) -> &RoboticsWorldCheckpoint {
+        &self.world
+    }
+
+    /// Captured simulation clock `[s]`.
+    #[must_use]
+    pub const fn time_s(&self) -> f64 {
+        self.world.time_s()
+    }
+
+    /// Packed actuator activation vector captured at this checkpoint.
+    #[must_use]
+    pub fn activations(&self) -> Vec<f64> {
+        let mut out = Vec::new();
+        for (st, &dim) in self.actuator_states.iter().zip(self.act_dims.iter()) {
+            match st {
+                SceneActuatorState::Control(s) => out.extend_from_slice(s.act(dim)),
+                SceneActuatorState::DcMotor(s) => out.extend_from_slice(s.as_slice()),
+                SceneActuatorState::None => {}
+            }
+        }
+        out
+    }
+}
+
 /// Live robotics simulation scene loaded directly from MJCF or URDF.
 pub struct LoadedRoboticsScene {
     /// Live multi-body physics world with collision geoms, equalities, and tendons.
@@ -298,6 +430,8 @@ pub struct LoadedRoboticsScene {
     compiled_tendons: Vec<CompiledTendon>,
     tendon_ws: Vec<TendonWorkspace>,
     art_ws: ArticulatedWorkspace,
+    compiled_actuators: Vec<CompiledSceneActuator>,
+    actuator_states: Vec<SceneActuatorState>,
 }
 
 impl LoadedRoboticsScene {
@@ -344,11 +478,16 @@ impl LoadedRoboticsScene {
         };
 
         let keyframes = imported.lower_keyframes()?;
-        let (qpos0, qvel0) = if let Some(ref kf_name) = opts.initial_keyframe {
+        let initial_kf = if let Some(ref kf_name) = opts.initial_keyframe {
             let kf = keyframes
                 .iter()
                 .find(|k| k.name.as_deref() == Some(kf_name.as_str()))
                 .ok_or_else(|| RoboticsImportError::UnknownKeyframe(kf_name.clone()))?;
+            Some(kf.clone())
+        } else {
+            None
+        };
+        let (qpos0, qvel0) = if let Some(ref kf) = initial_kf {
             (kf.qpos.clone(), kf.qvel.clone())
         } else {
             (
@@ -482,7 +621,24 @@ impl LoadedRoboticsScene {
         load_receipt.lowered_actuators = actuators.len();
         load_receipt.lowered_sensors = sensor_bank.bindings.len();
         load_receipt.lowered_keyframes = keyframes.len();
-        let art_ws = ArticulatedWorkspace::new(&model);
+        let mut art_ws = ArticulatedWorkspace::new(&model);
+
+        let compiled_actuators = compile_scene_actuators(
+            &model,
+            &actuators,
+            &imported.actuators,
+            &compiled_tendons,
+            &mut tendon_ws,
+            &mut art_ws,
+        )?;
+        let actuator_states = if let Some(ref kf) = initial_kf {
+            if kf.time_s != 0.0 {
+                world.reset_state(kf.time_s, &kf.qpos, &kf.qvel)?;
+            }
+            build_actuator_states_from_act(&compiled_actuators, &kf.act)?
+        } else {
+            build_initial_actuator_states(&compiled_actuators)?
+        };
 
         Ok(Self {
             world,
@@ -500,6 +656,8 @@ impl LoadedRoboticsScene {
             compiled_tendons,
             tendon_ws,
             art_ws,
+            compiled_actuators,
+            actuator_states,
         })
     }
 
@@ -594,9 +752,10 @@ impl LoadedRoboticsScene {
             .record_sensor_bank(&self.sensor_bank.scene, &self.sensor_bank.bindings, bank)
     }
 
-    /// Reset [`Self::world`] to the named MJCF `<keyframe>` (`time_s`, `qpos`, `qvel`)
-    /// without reallocating workspaces or re-registering geometry/constraints,
-    /// returning a reference to the matched [`LoweredKeyframe`] (for reading `ctrl`/`act`).
+    /// Reset [`Self::world`] and internal actuator activation states to the named
+    /// MJCF `<keyframe>` (`time_s`, `qpos`, `qvel`, `act`) without reallocating
+    /// workspaces or re-registering geometry/constraints, returning a reference
+    /// to the matched [`LoweredKeyframe`].
     pub fn reset_to_keyframe(
         &mut self,
         name: &str,
@@ -607,15 +766,20 @@ impl LoadedRoboticsScene {
             .position(|k| k.name.as_deref() == Some(name))
             .ok_or_else(|| RoboticsImportError::UnknownKeyframe(name.to_owned()))?;
         let kf = &self.keyframes[idx];
+        let next_act_states = build_actuator_states_from_act(&self.compiled_actuators, &kf.act)?;
         self.world.reset_state(kf.time_s, &kf.qpos, &kf.qvel)?;
+        self.actuator_states = next_act_states;
         Ok(&self.keyframes[idx])
     }
 
-    /// Reset [`Self::world`] to its admissible neutral `(time_s = 0, qpos0, qvel = 0)` state.
+    /// Reset [`Self::world`] and all actuator activation states to their
+    /// admissible neutral `(time_s = 0, qpos0, qvel = 0, act = 0)` state.
     pub fn reset_to_neutral(&mut self) -> Result<(), RoboticsImportError> {
         let q0 = admissible_neutral_qpos(self.world.model());
         let v0 = vec![0.0_f64; self.world.model().dof_count()];
+        let next_act_states = build_initial_actuator_states(&self.compiled_actuators)?;
         self.world.reset_state(0.0, &q0, &v0)?;
+        self.actuator_states = next_act_states;
         Ok(())
     }
 
@@ -630,6 +794,120 @@ impl LoadedRoboticsScene {
         self.world.restore(cp)
     }
 
+    /// Capture a complete [`RoboticsSceneCheckpoint`] covering both the live
+    /// [`RoboticsWorld`] and every stateful actuator activation (`Filter`,
+    /// `FilterExact`, `Integrator`, `Muscle`, `DcMotor`).
+    #[must_use]
+    pub fn checkpoint_full(&self) -> RoboticsSceneCheckpoint {
+        RoboticsSceneCheckpoint {
+            world: self.world.checkpoint(),
+            actuator_states: self.actuator_states.clone(),
+            act_dims: self
+                .compiled_actuators
+                .iter()
+                .map(CompiledSceneActuator::act_dim)
+                .collect(),
+        }
+    }
+
+    /// Atomically restore both the live [`RoboticsWorld`] and all stateful
+    /// actuator activations from a [`RoboticsSceneCheckpoint`].
+    pub fn restore_full(
+        &mut self,
+        cp: &RoboticsSceneCheckpoint,
+    ) -> Result<(), RoboticsImportError> {
+        let expected_dims: Vec<usize> = self
+            .compiled_actuators
+            .iter()
+            .map(CompiledSceneActuator::act_dim)
+            .collect();
+        if cp.actuator_states.len() != self.compiled_actuators.len()
+            || cp.act_dims != expected_dims
+        {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "checkpoint.actuator_states",
+                detail: "actuator state layout mismatch with LoadedRoboticsScene".to_owned(),
+            });
+        }
+        for (st, compiled) in cp.actuator_states.iter().zip(self.compiled_actuators.iter()) {
+            match (st, compiled) {
+                (SceneActuatorState::Control(s), CompiledSceneActuator::Control(spec)) => {
+                    spec.validate_state(s)?;
+                }
+                (SceneActuatorState::DcMotor(s), CompiledSceneActuator::DcMotor { spec, .. }) => {
+                    spec.validate_state(s)?;
+                }
+                (SceneActuatorState::None, CompiledSceneActuator::Unsupported(_)) => {}
+                _ => {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "checkpoint.actuator_states",
+                        detail: "actuator state variant mismatch with LoadedRoboticsScene"
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+        self.world.restore(&cp.world)?;
+        self.actuator_states = cp.actuator_states.clone();
+        Ok(())
+    }
+
+    /// Total scalar activation dimension across all compiled actuators (MuJoCo `na`).
+    #[must_use]
+    pub fn act_dim(&self) -> usize {
+        self.compiled_actuators
+            .iter()
+            .map(CompiledSceneActuator::act_dim)
+            .sum()
+    }
+
+    /// Packed contiguous actuator activation vector (aligned with MJCF `<keyframe act=.../>`).
+    #[must_use]
+    pub fn actuator_activations(&self) -> Vec<f64> {
+        let mut out = Vec::with_capacity(self.act_dim());
+        for (st, compiled) in self
+            .actuator_states
+            .iter()
+            .zip(self.compiled_actuators.iter())
+        {
+            st.append_activations(compiled, &mut out);
+        }
+        out
+    }
+
+    /// Advance all compiled actuators (stateless and stateful: `Motor`, `Position`
+    /// including `timeconst`/`dampratio`, `Velocity`, `Damper`, `IntVelocity`,
+    /// `Cylinder`, `Muscle`, `DcMotor`, and `General`) and the live
+    /// [`RoboticsWorld`] by `dt_s` under `ctrl`.
+    ///
+    /// Atomic on error: neither world state nor actuator activation states are
+    /// mutated if validation, actuator stepping, or physics stepping fails.
+    pub fn step_ctrl(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+    ) -> Result<WorldStepReport, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("step_ctrl timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let (cmd, next_states) = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
+        let report = self.world.step(dt_s, &cmd)?;
+        self.actuator_states = next_states;
+        Ok(report)
+    }
+
+    /// Advance all compiled actuators and [`Self::world`] by one default MJCF
+    /// `<option timestep=.../>` substep under `ctrl`.
+    pub fn step_ctrl_default(
+        &mut self,
+        ctrl: &[f64],
+    ) -> Result<WorldStepReport, RoboticsImportError> {
+        self.step_ctrl(self.default_dt_s, ctrl)
+    }
+
     /// Convert an actuator control vector `ctrl` (length `self.actuators.len()`)
     /// into a [`WorldCommand`] at the world's current `(qpos, qvel)` by evaluating
     /// every lowered [`Transmission`] (`Joint`, `JointInParent`, `Tendon`, `Site`,
@@ -637,14 +915,23 @@ impl LoadedRoboticsScene {
     /// `J^T * force` into `qfrc_act_other`.
     ///
     /// Supports stateless MuJoCo presets: `Motor`, `Position` (without `timeconst`
-    /// activation filter), `Velocity`, `Damper`, and stateless `General`
-    /// (`dyntype = "none"`, `gaintype` in `{"fixed", "affine"}`, `biastype` in
-    /// `{"none", "affine"}`). Stateful presets refuse explicitly with
-    /// [`RoboticsImportError::UnsupportedActuator`].
+    /// activation filter, including `dampratio`), `Velocity`, `Damper`, and
+    /// stateless `General`. Stateful presets (`act_dim > 0` or `DcMotor`) refuse
+    /// explicitly with [`RoboticsImportError::UnsupportedActuator`]; use
+    /// [`Self::step_ctrl`] / [`Self::step_ctrl_default`] for stateful actuation.
     pub fn command_from_ctrl(
         &mut self,
         ctrl: &[f64],
     ) -> Result<WorldCommand, RoboticsImportError> {
+        let (cmd, _) = self.evaluate_actuators_inner(None, ctrl)?;
+        Ok(cmd)
+    }
+
+    fn evaluate_actuators_inner(
+        &mut self,
+        dt_opt: Option<f64>,
+        ctrl: &[f64],
+    ) -> Result<(WorldCommand, Vec<SceneActuatorState>), RoboticsImportError> {
         let nu = self.actuators.len();
         if ctrl.len() != nu {
             return Err(RoboticsImportError::InvalidParameter {
@@ -663,8 +950,9 @@ impl LoadedRoboticsScene {
         let model = Arc::clone(self.world.model());
         let nv = model.dof_count();
         let mut cmd = WorldCommand::zero(nv);
+        let mut next_states = self.actuator_states.clone();
         if nu == 0 {
-            return Ok(cmd);
+            return Ok((cmd, next_states));
         }
 
         let base = BaseState::stationary(Se3::identity());
@@ -724,157 +1012,724 @@ impl LoadedRoboticsScene {
         };
 
         let mut eval = TransmissionEval::new(1, nv);
-        for (idx, (lowered, spec)) in self
+        let eval_dt = dt_opt.unwrap_or(self.default_dt_s.max(1.0e-6));
+        for (idx, ((lowered, compiled), state_slot)) in self
             .actuators
             .iter()
-            .zip(self.actuator_specs.iter())
+            .zip(self.compiled_actuators.iter())
+            .zip(next_states.iter_mut())
             .enumerate()
         {
-            if lowered.transmission.out_dim() != 1 {
-                return Err(RoboticsImportError::UnsupportedActuator {
-                    index: idx,
-                    name: lowered.name.clone(),
-                    reason: "multi-output SO(3) transmission requires vector control",
-                });
+            match compiled {
+                CompiledSceneActuator::Unsupported(reason) => {
+                    return Err(RoboticsImportError::UnsupportedActuator {
+                        index: idx,
+                        name: lowered.name.clone(),
+                        reason,
+                    });
+                }
+                CompiledSceneActuator::Control(spec) => {
+                    if dt_opt.is_none() && spec.act_dim() > 0 {
+                        return Err(RoboticsImportError::UnsupportedActuator {
+                            index: idx,
+                            name: lowered.name.clone(),
+                            reason: "stateful actuator requires step_ctrl / step_ctrl_default",
+                        });
+                    }
+                    evaluate_transmission_into(
+                        &model,
+                        &prepared,
+                        qpos,
+                        qvel,
+                        &lowered.transmission,
+                        &ctx,
+                        &mut eval,
+                    )?;
+                    let len = eval.lengths()[0];
+                    let vel = eval.velocities()[0];
+                    let SceneActuatorState::Control(old_state) = &self.actuator_states[idx] else {
+                        return Err(RoboticsImportError::InvalidParameter {
+                            field: "actuator_states",
+                            detail: format!("internal state mismatch at actuator #{idx}"),
+                        });
+                    };
+                    let mut next_st = old_state.clone();
+                    let mut force = [0.0_f64; 1];
+                    let _ = spec.eval_step(
+                        old_state,
+                        eval_dt,
+                        &[ctrl[idx]],
+                        &[len],
+                        &[vel],
+                        &mut next_st,
+                        &mut force,
+                    )?;
+                    *state_slot = SceneActuatorState::Control(next_st);
+                    eval.accumulate_transpose_into(&force, &mut cmd.qfrc_act_other)?;
+                }
+                CompiledSceneActuator::DcMotor {
+                    spec,
+                    ctrl_range,
+                    force_range,
+                } => {
+                    let Some(dt_s) = dt_opt else {
+                        return Err(RoboticsImportError::UnsupportedActuator {
+                            index: idx,
+                            name: lowered.name.clone(),
+                            reason: "dcmotor actuator requires step_ctrl / step_ctrl_default",
+                        });
+                    };
+                    evaluate_transmission_into(
+                        &model,
+                        &prepared,
+                        qpos,
+                        qvel,
+                        &lowered.transmission,
+                        &ctx,
+                        &mut eval,
+                    )?;
+                    let len = eval.lengths()[0];
+                    let vel = eval.velocities()[0];
+                    let SceneActuatorState::DcMotor(old_state) = self.actuator_states[idx] else {
+                        return Err(RoboticsImportError::InvalidParameter {
+                            field: "actuator_states",
+                            detail: format!("internal dcmotor state mismatch at actuator #{idx}"),
+                        });
+                    };
+                    let mut u = ctrl[idx];
+                    if let Some([lo, hi]) = *ctrl_range {
+                        u = u.clamp(lo, hi);
+                    }
+                    let mut next_st = old_state;
+                    let out = spec.step(
+                        &old_state,
+                        dt_s,
+                        DcMotorCommand::voltage(u),
+                        len,
+                        vel,
+                        spec.thermal.t_ref_k,
+                        &mut next_st,
+                    )?;
+                    let mut torque = out.torque_total_nm;
+                    if let Some([lo, hi]) = *force_range {
+                        torque = torque.clamp(lo, hi);
+                    }
+                    *state_slot = SceneActuatorState::DcMotor(next_st);
+                    eval.accumulate_transpose_into(&[torque], &mut cmd.qfrc_act_other)?;
+                }
             }
-            if matches!(lowered.transmission, Transmission::BodyAdhesion { .. }) {
-                return Err(RoboticsImportError::UnsupportedActuator {
-                    index: idx,
-                    name: lowered.name.clone(),
-                    reason: "BodyAdhesion transmission requires live contact-normal context",
-                });
-            }
-            evaluate_transmission_into(
-                &model,
-                &prepared,
-                qpos,
-                qvel,
-                &lowered.transmission,
-                &ctx,
-                &mut eval,
-            )?;
-            let mut u = ctrl[idx];
-            if let Some([lo, hi]) = lowered.ctrl_range {
-                u = u.clamp(lo, hi);
-            }
-            let len = eval.lengths()[0];
-            let vel = eval.velocities()[0];
-            let mut force = eval_stateless_actuator_force(idx, lowered, spec, u, len, vel)?;
-            if let Some([lo, hi]) = lowered.force_range {
-                force = force.clamp(lo, hi);
-            }
-            eval.accumulate_transpose_into(&[force], &mut cmd.qfrc_act_other)?;
         }
-        Ok(cmd)
+        Ok((cmd, next_states))
     }
 }
 
-fn eval_stateless_actuator_force(
-    index: usize,
+fn build_initial_actuator_states(
+    compiled: &[CompiledSceneActuator],
+) -> Result<Vec<SceneActuatorState>, RoboticsImportError> {
+    compiled.iter().map(CompiledSceneActuator::initial_state).collect()
+}
+
+fn build_actuator_states_from_act(
+    compiled: &[CompiledSceneActuator],
+    act: &[f64],
+) -> Result<Vec<SceneActuatorState>, RoboticsImportError> {
+    if act.is_empty() {
+        return build_initial_actuator_states(compiled);
+    }
+    let total_dim: usize = compiled.iter().map(CompiledSceneActuator::act_dim).sum();
+    if act.len() != total_dim {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "keyframe.act",
+            detail: format!("expected length {total_dim}, got {}", act.len()),
+        });
+    }
+    let mut out = Vec::with_capacity(compiled.len());
+    let mut offset = 0usize;
+    for c in compiled {
+        let dim = c.act_dim();
+        out.push(c.state_from_act(&act[offset..offset + dim])?);
+        offset += dim;
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_lines)]
+fn compile_scene_actuators(
+    model: &ArticulatedModel,
+    actuators: &[LoweredActuator],
+    specs: &[MjcfActuator],
+    compiled_tendons: &[CompiledTendon],
+    tendon_ws: &mut [TendonWorkspace],
+    art_ws: &mut ArticulatedWorkspace,
+) -> Result<Vec<CompiledSceneActuator>, RoboticsImportError> {
+    let mut out = Vec::with_capacity(actuators.len());
+    if actuators.is_empty() {
+        return Ok(out);
+    }
+    let nv = model.dof_count();
+    let q0 = admissible_neutral_qpos(model);
+    let v0 = vec![0.0_f64; nv];
+    let base = BaseState::stationary(Se3::identity());
+
+    // Pre-factor M(qpos0) once for exact reflected mass (dampratio) and actuator_acc0 (muscle).
+    let m0_factor = if nv > 0 {
+        let max_entries = nv.saturating_mul(nv.saturating_add(1)) / 2;
+        let pattern = model.tree_sparsity(TreeBoundary::Prescribed, max_entries)?;
+        let mut mass = TreeSparseMatrix::new(&pattern);
+        crba_into(model, &q0, art_ws, &mut mass)?;
+        let mut factor = TreeSparseFactor::new(&pattern);
+        factor.factor_into(&mass)?;
+        Some(factor)
+    } else {
+        None
+    };
+
+    let prepared0 = TransmissionKinematics::prepare(model, base, &q0, &v0)?;
+    let needs_tendons = actuators
+        .iter()
+        .any(|a| matches!(a.transmission, Transmission::Tendon { .. }));
+    let mut t_len = Vec::new();
+    let mut t_jac = Vec::new();
+    if needs_tendons {
+        let fk = forward_kinematics_into(model, base, &q0, &v0, art_ws)?;
+        let kin_ref = KinematicsRef {
+            world_from_link: fk.world_from_link,
+            body_twist: fk.body_twist,
+        };
+        for (ti, tendon) in compiled_tendons.iter().enumerate() {
+            let ev = evaluate_tendon_into(
+                model,
+                base,
+                &kin_ref,
+                &q0,
+                &v0,
+                tendon,
+                0.0,
+                &mut tendon_ws[ti],
+                None,
+            )?;
+            let mut dense = vec![0.0_f64; nv];
+            for (&c, &v) in tendon_ws[ti]
+                .sparse_colind()
+                .iter()
+                .zip(tendon_ws[ti].sparse_values().iter())
+            {
+                dense[c] = v;
+            }
+            t_len.push(ev.length);
+            t_jac.push(dense);
+        }
+    }
+    let snapshots: Vec<TendonSnapshot<'_>> = (0..t_len.len())
+        .map(|ti| TendonSnapshot {
+            length: t_len[ti],
+            jacobian: &t_jac[ti],
+            act_force_range: compiled_tendons[ti].spec().act_force_range,
+        })
+        .collect();
+    let ctx0 = TransmissionContext {
+        tendons: &snapshots,
+        contacts: &[],
+    };
+
+    let mut eval0 = TransmissionEval::new(1, nv);
+    let mut solve_scratch = vec![0.0_f64; nv];
+
+    for (lowered, spec) in actuators.iter().zip(specs.iter()) {
+        if lowered.transmission.out_dim() != 1 {
+            out.push(CompiledSceneActuator::Unsupported(
+                "multi-output SO(3) transmission requires vector control",
+            ));
+            continue;
+        }
+        if matches!(lowered.transmission, Transmission::BodyAdhesion { .. }) {
+            out.push(CompiledSceneActuator::Unsupported(
+                "BodyAdhesion transmission requires live contact-normal context",
+            ));
+            continue;
+        }
+
+        let (reflected_mass, acc0) = if let Some(ref factor) = m0_factor {
+            evaluate_transmission_into(
+                model,
+                &prepared0,
+                &q0,
+                &v0,
+                &lowered.transmission,
+                &ctx0,
+                &mut eval0,
+            )?;
+            let m_ref = reflected_mass_from_factor(factor, &eval0).ok();
+            let mut acc_buf = [0.0_f64; 1];
+            let acc = actuator_acc0_from_factor(
+                factor,
+                &eval0,
+                &mut solve_scratch,
+                &mut acc_buf,
+            )
+            .ok()
+            .map(|()| acc_buf[0])
+            .filter(|&a| a.is_finite() && a > 1.0e-12)
+            .unwrap_or(1.0);
+            (m_ref, acc)
+        } else {
+            (None, 1.0)
+        };
+
+        out.push(compile_single_actuator(
+            model,
+            lowered,
+            spec,
+            reflected_mass,
+            acc0,
+        )?);
+    }
+    Ok(out)
+}
+
+fn derive_muscle_dyn(lowered: &LoweredActuator, spec: &MjcfActuator) -> Result<MuscleDynParams, RoboticsImportError> {
+    let mut dyn_p = MuscleDynParams::default();
+    if let Some(&ta) = spec.dyn_prm.first() {
+        dyn_p.tau_act_s = ta;
+    } else if let Some(tc) = spec.timeconst {
+        dyn_p.tau_act_s = tc;
+    }
+    if let Some(&td) = spec.dyn_prm.get(1) {
+        dyn_p.tau_deact_s = td;
+    }
+    if let Some(&ts) = spec.dyn_prm.get(2) {
+        dyn_p.tau_smooth = ts;
+    }
+    if let Some(ar) = lowered.act_range {
+        dyn_p.act_range = ar;
+    }
+    dyn_p.validate()?;
+    Ok(dyn_p)
+}
+
+fn derive_muscle_force(
+    model: &ArticulatedModel,
     lowered: &LoweredActuator,
     spec: &MjcfActuator,
-    u: f64,
-    length: f64,
-    velocity: f64,
-) -> Result<f64, RoboticsImportError> {
-    let unsupported = |reason: &'static str| RoboticsImportError::UnsupportedActuator {
-        index,
-        name: lowered.name.clone(),
-        reason,
+    acc0: f64,
+) -> Result<MuscleForceParams, RoboticsImportError> {
+    let mut fp = MuscleForceParams {
+        acc0,
+        ..MuscleForceParams::default()
     };
+    if let Some(r) = spec.extra_params.get("range")
+        && r.len() >= 2
+    {
+        fp.range = [r[0], r[1]];
+    } else if spec.gain_prm.len() >= 2 && spec.gain_prm[0] > 0.0 && spec.gain_prm[0] < spec.gain_prm[1] {
+        fp.range = [spec.gain_prm[0], spec.gain_prm[1]];
+    }
+    if let Some(lr) = spec.extra_params.get("lengthrange")
+        && lr.len() >= 2
+    {
+        fp.length_range = [lr[0], lr[1]];
+    } else if let Transmission::Joint {
+        link,
+        gear: JointGear::Scalar(g),
+    }
+    | Transmission::JointInParent {
+        link,
+        gear: JointGear::Scalar(g),
+    } = lowered.transmission
+        && let Some(lim) = model.links().get(link).and_then(|l| l.joint().limits())
+        && g.is_finite()
+        && g != 0.0
+    {
+        let a = g * lim.lower();
+        let b = g * lim.upper();
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        if lo.is_finite() && hi.is_finite() && lo < hi {
+            fp.length_range = [lo, hi];
+        } else {
+            fp.length_range = fp.range;
+        }
+    } else {
+        fp.length_range = fp.range;
+    }
+    if let Some(f) = spec.extra_params.get("force").and_then(|v| v.first().copied()) {
+        if f >= 0.0 {
+            fp.peak_force_n = Some(f);
+        }
+    } else if let Some(&f) = spec.gain_prm.get(2)
+        && f >= 0.0
+    {
+        fp.peak_force_n = Some(f);
+    }
+    if let Some(s) = spec.extra_params.get("scale").and_then(|v| v.first().copied()) {
+        fp.scale = s;
+    } else if let Some(&s) = spec.gain_prm.get(3) {
+        fp.scale = s;
+    }
+    if let Some(v) = spec.extra_params.get("lmin").and_then(|v| v.first().copied()) {
+        fp.lmin = v;
+    } else if let Some(&v) = spec.gain_prm.get(4) {
+        fp.lmin = v;
+    }
+    if let Some(v) = spec.extra_params.get("lmax").and_then(|v| v.first().copied()) {
+        fp.lmax = v;
+    } else if let Some(&v) = spec.gain_prm.get(5) {
+        fp.lmax = v;
+    }
+    if let Some(v) = spec.extra_params.get("vmax").and_then(|v| v.first().copied()) {
+        fp.vmax = v;
+    } else if let Some(&v) = spec.gain_prm.get(6) {
+        fp.vmax = v;
+    }
+    if let Some(v) = spec.extra_params.get("fpmax").and_then(|v| v.first().copied()) {
+        fp.fpmax = v;
+    } else if let Some(&v) = spec.gain_prm.get(7) {
+        fp.fpmax = v;
+    }
+    if let Some(v) = spec.extra_params.get("fvmax").and_then(|v| v.first().copied()) {
+        fp.fvmax = v;
+    } else if let Some(&v) = spec.gain_prm.get(8) {
+        fp.fvmax = v;
+    }
+    fp.validate()?;
+    Ok(fp)
+}
+
+fn attach_ranges(
+    mut spec: ActuatorSpec,
+    ctrl_range: Option<[f64; 2]>,
+    force_range: Option<[f64; 2]>,
+) -> Result<ActuatorSpec, RoboticsImportError> {
+    if let Some(r) = ctrl_range {
+        spec = spec.with_ctrl_range(r)?;
+    }
+    if let Some(r) = force_range {
+        spec = spec.with_force_range(r)?;
+    }
+    Ok(spec)
+}
+
+#[allow(clippy::too_many_lines)]
+fn compile_single_actuator(
+    model: &ArticulatedModel,
+    lowered: &LoweredActuator,
+    spec: &MjcfActuator,
+    reflected_mass: Option<f64>,
+    acc0: f64,
+) -> Result<CompiledSceneActuator, RoboticsImportError> {
+    let resolve_kv = |kp: f64| -> Result<f64, RoboticsImportError> {
+        if let Some(kv) = spec.kv {
+            Ok(kv)
+        } else if let Some(dr) = spec.dampratio {
+            let Some(m_ref) = reflected_mass else {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "actuator.dampratio",
+                    detail: "zero reflected mobility prevents dampratio kv derivation".to_owned(),
+                });
+            };
+            Ok(dampratio_kv(kp, dr, m_ref)?)
+        } else {
+            Ok(spec.bias_prm.get(2).copied().map_or(0.0, |b2| -b2))
+        }
+    };
+
     match spec.kind {
         MjcfActuatorKind::Motor => {
             let g0 = spec.gain_prm.first().copied().unwrap_or(1.0);
-            Ok(g0 * u)
+            let act = ActuatorSpec::new(
+                ActivationDyn::None,
+                ForceLaw {
+                    gain: GainLaw::Fixed(g0),
+                    bias: BiasLaw::None,
+                },
+            )?;
+            Ok(CompiledSceneActuator::Control(attach_ranges(
+                act,
+                lowered.ctrl_range,
+                lowered.force_range,
+            )?))
         }
         MjcfActuatorKind::Position => {
-            if spec.timeconst.is_some_and(|tc| tc > 0.0) {
-                return Err(unsupported(
-                    "position actuator with nonzero timeconst requires activation state",
-                ));
-            }
-            if spec.dampratio.is_some() && spec.kv.is_none() {
-                return Err(unsupported(
-                    "position actuator with dampratio requires reflected-inertia kv derivation",
-                ));
-            }
             let kp = spec
                 .kp
                 .unwrap_or_else(|| spec.gain_prm.first().copied().unwrap_or(1.0));
-            let kv = spec
-                .kv
-                .unwrap_or_else(|| spec.bias_prm.get(2).copied().map_or(0.0, |b2| -b2));
-            Ok(kp * (u - length) - kv * velocity)
+            let kv = resolve_kv(kp)?;
+            let dyn_law = if let Some(tc) = spec.timeconst
+                && tc > 0.0
+            {
+                ActivationDyn::FilterExact {
+                    time_const_s: tc,
+                    act_range: lowered.act_range,
+                }
+            } else {
+                ActivationDyn::None
+            };
+            let act = ActuatorSpec::new(
+                dyn_law,
+                ForceLaw {
+                    gain: GainLaw::Fixed(kp),
+                    bias: BiasLaw::Affine {
+                        constant: 0.0,
+                        kp: -kp,
+                        kv: -kv,
+                    },
+                },
+            )?;
+            Ok(CompiledSceneActuator::Control(attach_ranges(
+                act,
+                lowered.ctrl_range,
+                lowered.force_range,
+            )?))
         }
         MjcfActuatorKind::Velocity => {
             let kv = spec
                 .kv
                 .unwrap_or_else(|| spec.gain_prm.first().copied().unwrap_or(1.0));
-            Ok(kv * (u - velocity))
+            let act = ActuatorSpec::new(
+                ActivationDyn::None,
+                ForceLaw {
+                    gain: GainLaw::Fixed(kv),
+                    bias: BiasLaw::Affine {
+                        constant: 0.0,
+                        kp: 0.0,
+                        kv: -kv,
+                    },
+                },
+            )?;
+            Ok(CompiledSceneActuator::Control(attach_ranges(
+                act,
+                lowered.ctrl_range,
+                lowered.force_range,
+            )?))
         }
         MjcfActuatorKind::Damper => {
             let kv = spec
                 .kv
                 .unwrap_or_else(|| spec.gain_prm.get(2).copied().map_or(0.0, |g2| -g2));
-            Ok(-kv * u * velocity)
+            let act = ActuatorSpec::new(
+                ActivationDyn::None,
+                ForceLaw {
+                    gain: GainLaw::Affine {
+                        constant: 0.0,
+                        kp: 0.0,
+                        kv: -kv,
+                    },
+                    bias: BiasLaw::None,
+                },
+            )?;
+            Ok(CompiledSceneActuator::Control(attach_ranges(
+                act,
+                lowered.ctrl_range,
+                lowered.force_range,
+            )?))
+        }
+        MjcfActuatorKind::IntVelocity => {
+            let kp = spec
+                .kp
+                .unwrap_or_else(|| spec.gain_prm.first().copied().unwrap_or(1.0));
+            let kv = resolve_kv(kp)?;
+            let act = ActuatorSpec::new(
+                ActivationDyn::Integrator {
+                    act_range: lowered.act_range,
+                },
+                ForceLaw {
+                    gain: GainLaw::Fixed(kp),
+                    bias: BiasLaw::Affine {
+                        constant: 0.0,
+                        kp: -kp,
+                        kv: -kv,
+                    },
+                },
+            )?;
+            Ok(CompiledSceneActuator::Control(attach_ranges(
+                act,
+                lowered.ctrl_range,
+                lowered.force_range,
+            )?))
+        }
+        MjcfActuatorKind::Cylinder => {
+            let area = if let Some(a) = spec.extra_params.get("area").and_then(|v| v.first().copied()) {
+                a
+            } else if let Some(d) = spec
+                .extra_params
+                .get("diameter")
+                .and_then(|v| v.first().copied())
+            {
+                0.25 * PI * d * d
+            } else {
+                spec.gain_prm.first().copied().unwrap_or(1.0)
+            };
+            let bias_vec = spec
+                .extra_params
+                .get("bias")
+                .map(Vec::as_slice)
+                .unwrap_or(spec.bias_prm.as_slice());
+            let b0 = bias_vec.first().copied().unwrap_or(0.0);
+            let b1 = bias_vec.get(1).copied().unwrap_or(0.0);
+            let b2 = bias_vec.get(2).copied().unwrap_or(0.0);
+            let tc = spec
+                .timeconst
+                .or_else(|| spec.dyn_prm.first().copied())
+                .unwrap_or(1.0);
+            let dyn_law = if tc > 0.0 {
+                ActivationDyn::Filter {
+                    time_const_s: tc,
+                    act_range: lowered.act_range,
+                }
+            } else {
+                ActivationDyn::None
+            };
+            let act = ActuatorSpec::new(
+                dyn_law,
+                ForceLaw {
+                    gain: GainLaw::Fixed(area),
+                    bias: BiasLaw::Affine {
+                        constant: b0,
+                        kp: b1,
+                        kv: b2,
+                    },
+                },
+            )?;
+            Ok(CompiledSceneActuator::Control(attach_ranges(
+                act,
+                lowered.ctrl_range,
+                lowered.force_range,
+            )?))
+        }
+        MjcfActuatorKind::Muscle => {
+            let dyn_p = derive_muscle_dyn(lowered, spec)?;
+            let force_p = derive_muscle_force(model, lowered, spec, acc0)?;
+            let act = ActuatorSpec::new(
+                ActivationDyn::Muscle(dyn_p),
+                ForceLaw {
+                    gain: GainLaw::Muscle(force_p),
+                    bias: BiasLaw::Muscle(force_p),
+                },
+            )?;
+            Ok(CompiledSceneActuator::Control(attach_ranges(
+                act,
+                lowered.ctrl_range.or(Some([0.0, 1.0])),
+                lowered.force_range,
+            )?))
+        }
+        MjcfActuatorKind::DcMotor => {
+            for unsupported_key in [
+                "thermal",
+                "cogging",
+                "controller",
+                "saturation",
+                "nominal",
+                "damping",
+            ] {
+                if spec.extra_params.contains_key(unsupported_key) {
+                    return Ok(CompiledSceneActuator::Unsupported(
+                        "dcmotor thermal/cogging/controller/saturation extras are not yet lowered in LoadedRoboticsScene",
+                    ));
+                }
+            }
+            let (Some(r0), Some(k)) = (spec.resistance, spec.motor_const) else {
+                return Ok(CompiledSceneActuator::Unsupported(
+                    "dcmotor requires explicit positive resistance and motorconst",
+                ));
+            };
+            let mut dm = DcMotorSpec::new(r0, k)?;
+            if let Some(ind) = spec.inductance
+                && ind > 0.0
+            {
+                dm.tau_e_s = ind / r0;
+                dm.validate()?;
+            }
+            Ok(CompiledSceneActuator::DcMotor {
+                spec: dm,
+                ctrl_range: lowered.ctrl_range,
+                force_range: lowered.force_range,
+            })
         }
         MjcfActuatorKind::General => {
-            if let Some(dt) = spec.dyn_type.as_deref()
-                && !dt.eq_ignore_ascii_case("none")
-            {
-                return Err(unsupported(
-                    "general actuator with non-'none' dyntype requires activation state",
-                ));
-            }
-            let gain = match spec.gain_type.as_deref() {
-                None => spec.gain_prm.first().copied().unwrap_or(1.0),
-                Some(gt) if gt.eq_ignore_ascii_case("fixed") => {
-                    spec.gain_prm.first().copied().unwrap_or(1.0)
+            let dyn_law = match spec.dyn_type.as_deref() {
+                None => ActivationDyn::None,
+                Some(dt) if dt.eq_ignore_ascii_case("none") => ActivationDyn::None,
+                Some(dt) if dt.eq_ignore_ascii_case("integrator") => ActivationDyn::Integrator {
+                    act_range: lowered.act_range,
+                },
+                Some(dt) if dt.eq_ignore_ascii_case("filter") => {
+                    let tc = spec
+                        .dyn_prm
+                        .first()
+                        .copied()
+                        .or(spec.timeconst)
+                        .unwrap_or(1.0);
+                    ActivationDyn::Filter {
+                        time_const_s: tc,
+                        act_range: lowered.act_range,
+                    }
                 }
-                Some(gt) if gt.eq_ignore_ascii_case("affine") => {
-                    let g0 = spec.gain_prm.first().copied().unwrap_or(0.0);
-                    let g1 = spec.gain_prm.get(1).copied().unwrap_or(0.0);
-                    let g2 = spec.gain_prm.get(2).copied().unwrap_or(0.0);
-                    g0 + g1 * length + g2 * velocity
+                Some(dt) if dt.eq_ignore_ascii_case("filterexact") => {
+                    let tc = spec
+                        .dyn_prm
+                        .first()
+                        .copied()
+                        .or(spec.timeconst)
+                        .unwrap_or(1.0);
+                    ActivationDyn::FilterExact {
+                        time_const_s: tc,
+                        act_range: lowered.act_range,
+                    }
+                }
+                Some(dt) if dt.eq_ignore_ascii_case("muscle") => {
+                    ActivationDyn::Muscle(derive_muscle_dyn(lowered, spec)?)
                 }
                 Some(_) => {
-                    return Err(unsupported(
-                        "general actuator gaintype must be 'fixed' or 'affine'",
+                    return Ok(CompiledSceneActuator::Unsupported(
+                        "general actuator dyntype must be none, integrator, filter, filterexact, or muscle",
+                    ));
+                }
+            };
+            let gain = match spec.gain_type.as_deref() {
+                None => GainLaw::Fixed(spec.gain_prm.first().copied().unwrap_or(1.0)),
+                Some(gt) if gt.eq_ignore_ascii_case("fixed") => {
+                    GainLaw::Fixed(spec.gain_prm.first().copied().unwrap_or(1.0))
+                }
+                Some(gt) if gt.eq_ignore_ascii_case("affine") => GainLaw::Affine {
+                    constant: spec.gain_prm.first().copied().unwrap_or(0.0),
+                    kp: spec.gain_prm.get(1).copied().unwrap_or(0.0),
+                    kv: spec.gain_prm.get(2).copied().unwrap_or(0.0),
+                },
+                Some(gt) if gt.eq_ignore_ascii_case("muscle") => {
+                    GainLaw::Muscle(derive_muscle_force(model, lowered, spec, acc0)?)
+                }
+                Some(_) => {
+                    return Ok(CompiledSceneActuator::Unsupported(
+                        "general actuator gaintype must be fixed, affine, or muscle",
                     ));
                 }
             };
             let bias = match spec.bias_type.as_deref() {
-                None => 0.0,
-                Some(bt) if bt.eq_ignore_ascii_case("none") => 0.0,
-                Some(bt) if bt.eq_ignore_ascii_case("affine") => {
-                    let b0 = spec.bias_prm.first().copied().unwrap_or(0.0);
-                    let b1 = spec.bias_prm.get(1).copied().unwrap_or(0.0);
-                    let b2 = spec.bias_prm.get(2).copied().unwrap_or(0.0);
-                    b0 + b1 * length + b2 * velocity
+                None => BiasLaw::None,
+                Some(bt) if bt.eq_ignore_ascii_case("none") => BiasLaw::None,
+                Some(bt) if bt.eq_ignore_ascii_case("affine") => BiasLaw::Affine {
+                    constant: spec.bias_prm.first().copied().unwrap_or(0.0),
+                    kp: spec.bias_prm.get(1).copied().unwrap_or(0.0),
+                    kv: spec.bias_prm.get(2).copied().unwrap_or(0.0),
+                },
+                Some(bt) if bt.eq_ignore_ascii_case("muscle") => {
+                    BiasLaw::Muscle(derive_muscle_force(model, lowered, spec, acc0)?)
                 }
                 Some(_) => {
-                    return Err(unsupported(
-                        "general actuator biastype must be 'none' or 'affine'",
+                    return Ok(CompiledSceneActuator::Unsupported(
+                        "general actuator biastype must be none, affine, or muscle",
                     ));
                 }
             };
-            Ok(gain * u + bias)
+            let act = ActuatorSpec::new(dyn_law, ForceLaw { gain, bias })?;
+            Ok(CompiledSceneActuator::Control(attach_ranges(
+                act,
+                lowered.ctrl_range,
+                lowered.force_range,
+            )?))
         }
-        MjcfActuatorKind::IntVelocity => {
-            Err(unsupported("intvelocity requires integrator activation state"))
-        }
-        MjcfActuatorKind::Cylinder => {
-            Err(unsupported("cylinder requires pneumatic filter activation state"))
-        }
-        MjcfActuatorKind::Muscle => {
-            Err(unsupported("muscle requires Hill activation dynamics state"))
-        }
-        MjcfActuatorKind::Adhesion => {
-            Err(unsupported("adhesion requires live contact-normal context"))
-        }
-        MjcfActuatorKind::DcMotor => {
-            Err(unsupported("dcmotor requires electrical/thermal activation state"))
-        }
+        MjcfActuatorKind::Adhesion => Ok(CompiledSceneActuator::Unsupported(
+            "adhesion requires live contact-normal context",
+        )),
     }
 }
 
@@ -1616,5 +2471,123 @@ mod tests {
         assert_eq!(n1[1].to_bits(), delayed[1].to_bits());
         assert_ne!(n1[2].to_bits(), delayed[2].to_bits());
         assert_eq!(n1[2].to_bits(), n2[2].to_bits());
+    }
+
+    #[test]
+    fn stateful_actuators_position_filter_intvelocity_cylinder_muscle_and_dcmotor_step_and_replay_bit_exact() {
+        let xml = r#"
+<mujoco model="stateful_actuators">
+  <compiler angle="radian" coordinate="local"/>
+  <option timestep="0.004" gravity="0 0 0"/>
+  <worldbody>
+    <body name="b_pos" pos="0 0 0">
+      <joint name="j_pos" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+    </body>
+    <body name="b_intv" pos="1 0 0">
+      <joint name="j_intv" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+    </body>
+    <body name="b_cyl" pos="2 0 0">
+      <joint name="j_cyl" type="slide" axis="0 0 1" damping="0.5"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+    </body>
+    <body name="b_mus" pos="3 0 0">
+      <joint name="j_mus" type="slide" axis="0 0 1" range="0.6 1.2" damping="1.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+    </body>
+    <body name="b_dc" pos="4 0 0">
+      <joint name="j_dc" type="hinge" axis="0 0 1" damping="0.05"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="pos_f" joint="j_pos" kp="20" dampratio="1.0" timeconst="0.05"/>
+    <intvelocity name="intv_a" joint="j_intv" kp="25" kv="2.0" actrange="-1 1"/>
+    <cylinder name="cyl_a" joint="j_cyl" area="4.0" timeconst="0.04"/>
+    <muscle name="mus_a" joint="j_mus" scale="80.0"/>
+    <dcmotor name="dc_a" joint="j_dc" resistance="2.0" motorconst="0.6" inductance="0.02"/>
+  </actuator>
+  <keyframe>
+    <key name="seeded" time="0.0" qpos="0 0 0 0.9 0" qvel="0 0 0 0 0" act="0 0 0 0.25 0"/>
+  </keyframe>
+</mujoco>
+"#;
+        let opts = RoboticsImportOptions {
+            initial_keyframe: Some("seeded".to_owned()),
+            ..RoboticsImportOptions::default()
+        };
+        let mut scene =
+            LoadedRoboticsScene::from_mjcf_str(xml, &RobotImportOptions::default(), &opts)
+                .expect("load stateful actuator scene");
+        assert_eq!(scene.act_dim(), 5, "5 scalar activation slots across 5 actuators");
+        assert!((scene.actuator_activations()[3] - 0.25).abs() < 1.0e-15);
+
+        // Stateless helper must still refuse stateful actuators honestly.
+        assert!(matches!(
+            scene.command_from_ctrl(&[0.5, 1.0, 2.0, 0.8, 12.0]),
+            Err(RoboticsImportError::UnsupportedActuator { .. })
+        ));
+
+        // Invalid step_ctrl (NaN) must be atomic across world and actuator activations.
+        let act_before = scene.actuator_activations();
+        let t_before = scene.world.time_s();
+        assert!(scene.step_ctrl_default(&[0.5, f64::NAN, 2.0, 0.8, 12.0]).is_err());
+        assert_eq!(scene.actuator_activations(), act_before);
+        assert_eq!(scene.world.time_s().to_bits(), t_before.to_bits());
+
+        // Step 25 times under active commands; verify every actuator evolves physics physically.
+        let ctrl = [0.6, 1.5, 2.0, 0.9, 10.0];
+        for _ in 0..25 {
+            scene.step_ctrl_default(&ctrl).expect("step_ctrl_default");
+        }
+        let acts = scene.actuator_activations();
+        let q = scene.world.qpos();
+        // 0: FilterExact position activation moved smoothly toward 0.6 and rotated j_pos > 0.
+        assert!(acts[0] > 0.3 && acts[0] < 0.6, "filtered pos act = {}", acts[0]);
+        assert!(q[0] > 0.05, "j_pos should rotate toward target: {}", q[0]);
+        // 1: IntVelocity integrated 1.5 * 0.1 s = 0.15 rad and pulled j_intv > 0.
+        assert!((acts[1] - 0.15).abs() < 1.0e-12, "intvelocity act = {}", acts[1]);
+        assert!(q[1] > 0.01, "j_intv should track integrated target: {}", q[1]);
+        // 2: Cylinder filtered pressure rose toward 2.0 and pushed j_cyl > 0.
+        assert!(acts[2] > 1.0 && acts[2] < 2.0, "cylinder act = {}", acts[2]);
+        assert!(q[2] > 0.01, "j_cyl should slide under pneumatic force: {}", q[2]);
+        // 3: Muscle activation rose from 0.25 toward 0.9 and contracted j_mus below 0.9.
+        assert!(acts[3] > 0.7 && acts[3] <= 0.95, "muscle act = {}", acts[3]);
+        assert!(q[3] < 0.89, "muscle must contract (pull negative): q = {}", q[3]);
+        // 4: DC motor inductive winding current built up (> 0 A) and spun j_dc > 0.
+        assert!(acts[4] > 0.1, "dcmotor current = {}", acts[4]);
+        assert!(q[4] > 0.05, "j_dc should spin under DC motor torque: {}", q[4]);
+
+        // Full checkpoint/restore must replay both world state and all 5 actuator states 0-ULP identically.
+        let cp = scene.checkpoint_full();
+        for _ in 0..15 {
+            scene.step_ctrl_default(&ctrl).expect("roll a");
+        }
+        let ref_q: Vec<u64> = scene.world.qpos().iter().copied().map(f64::to_bits).collect();
+        let ref_a: Vec<u64> = scene
+            .actuator_activations()
+            .into_iter()
+            .map(f64::to_bits)
+            .collect();
+
+        scene.restore_full(&cp).expect("restore_full");
+        for _ in 0..15 {
+            scene.step_ctrl_default(&ctrl).expect("roll b");
+        }
+        let got_q: Vec<u64> = scene.world.qpos().iter().copied().map(f64::to_bits).collect();
+        let got_a: Vec<u64> = scene
+            .actuator_activations()
+            .into_iter()
+            .map(f64::to_bits)
+            .collect();
+        assert_eq!(got_q, ref_q, "checkpoint_full replay qpos must be 0-ULP identical");
+        assert_eq!(got_a, ref_a, "checkpoint_full replay activations must be 0-ULP identical");
+
+        // reset_to_keyframe restores both pose and keyframe act = 0.25 on muscle.
+        scene.reset_to_keyframe("seeded").expect("reset_to_keyframe");
+        assert!((scene.world.qpos()[3] - 0.9).abs() < 1.0e-12);
+        assert!((scene.actuator_activations()[3] - 0.25).abs() < 1.0e-15);
+        assert_eq!(scene.actuator_activations()[0], 0.0);
     }
 }

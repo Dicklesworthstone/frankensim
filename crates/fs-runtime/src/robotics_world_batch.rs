@@ -92,7 +92,10 @@ enum BatchOutcome {
         result: Result<usize, RoboticsWorldError>,
         panicked: bool,
     },
-    Unit(Result<(), RoboticsWorldError>),
+    Unit {
+        result: Result<(), RoboticsWorldError>,
+        panicked: bool,
+    },
 }
 
 impl BatchOutcome {
@@ -133,13 +136,21 @@ impl BatchOutcome {
                     None
                 }
             }
-            Self::Unit(res) => Some(res.is_err()),
+            Self::Unit { result, panicked } => {
+                if *panicked {
+                    Some(true)
+                } else if result.is_ok() {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
         }
     }
 
     fn into_unit(self) -> Result<(), RoboticsWorldError> {
         match self {
-            Self::Unit(res) => res,
+            Self::Unit { result, .. } => result,
             _ => unreachable!("reset/restore dispatch always produces Unit outcomes"),
         }
     }
@@ -633,7 +644,8 @@ impl RoboticsWorldBatch {
     /// persistent worker pool via [`RoboticsWorld::reset_state`].
     ///
     /// Worlds whose reset succeeds have their quarantine flag cleared; worlds
-    /// whose reset fails remain quarantined.
+    /// whose reset fails atomically preserve their prior quarantine flag (while
+    /// an unexpected worker panic quarantines that world).
     ///
     /// # Errors
     /// Returns a top-level [`RoboticsWorldError::Invalid`] without mutating any
@@ -661,7 +673,8 @@ impl RoboticsWorldBatch {
     /// parallel on the persistent worker pool via [`RoboticsWorld::restore`].
     ///
     /// Worlds whose restore succeeds have their quarantine flag cleared; worlds
-    /// whose restore fails remain quarantined.
+    /// whose restore fails atomically preserve their prior quarantine flag
+    /// (while an unexpected worker panic quarantines that world).
     ///
     /// # Errors
     /// Returns a top-level [`RoboticsWorldError::Invalid`] without mutating any
@@ -954,22 +967,38 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
         }
         BatchTask::ResetAll { states } => {
             let (t, ref q, ref v) = states[idx];
-            let res = catch_unwind(AssertUnwindSafe(|| {
+            match catch_unwind(AssertUnwindSafe(|| {
                 let mut guard = lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.reset_state(t, q, v)
-            }));
-            BatchOutcome::Unit(res.unwrap_or(Err(RoboticsWorldError::Invalid(PANIC_MSG))))
+            })) {
+                Ok(result) => BatchOutcome::Unit {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => BatchOutcome::Unit {
+                    result: Err(RoboticsWorldError::Invalid(PANIC_MSG)),
+                    panicked: true,
+                },
+            }
         }
         BatchTask::RestoreAll { checkpoints } => {
-            let res = catch_unwind(AssertUnwindSafe(|| {
+            match catch_unwind(AssertUnwindSafe(|| {
                 let mut guard = lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.restore(&checkpoints[idx])
-            }));
-            BatchOutcome::Unit(res.unwrap_or(Err(RoboticsWorldError::Invalid(PANIC_MSG))))
+            })) {
+                Ok(result) => BatchOutcome::Unit {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => BatchOutcome::Unit {
+                    result: Err(RoboticsWorldError::Invalid(PANIC_MSG)),
+                    panicked: true,
+                },
+            }
         }
     }
 }
@@ -1471,6 +1500,21 @@ mod tests {
             assert_eq!(got1, ref_q[i], "world {i} single-worker restore replay drift");
             assert_eq!(got4, ref_q[i], "world {i} multi-worker restore replay drift");
         }
+
+        // Atomic reset failure on a healthy world must NOT quarantine it.
+        let bad_reset = vec![
+            (f64::NAN, vec![0.0, 0.0, 0.15, 1.0, 0.0, 0.0, 0.0], vec![0.0; 6]),
+            (0.0, vec![0.0], vec![0.0]),
+            (0.0, vec![0.0, 0.0, 0.20, 1.0, 0.0, 0.0, 0.0], vec![0.0; 6]),
+            (0.0, vec![0.0], vec![0.0]),
+        ];
+        let bad_res = b4.reset_all(&bad_reset).expect("bad_reset dispatch");
+        assert!(bad_res[0].is_err());
+        assert!(bad_res[1..].iter().all(Result::is_ok));
+        assert!(
+            !b4.is_quarantined(0).expect("q0"),
+            "atomic reset_all validation failure must not quarantine healthy world 0"
+        );
 
         // reset_all resets every world cleanly to t=0 and clears quarantine.
         let reset_states = vec![
