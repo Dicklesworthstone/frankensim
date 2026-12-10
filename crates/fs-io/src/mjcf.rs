@@ -1161,6 +1161,342 @@ pub struct MjcfAttach {
     pub pose: MjcfPose,
 }
 
+/// Procedural or mesh geometry generator type for MJCF `<flexcomp type="...">`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfFlexCompType {
+    /// Regular 1D/2D/3D lattice grid (`type="grid"`, default).
+    #[default]
+    Grid,
+    /// Volumetric or shell box (`type="box"`).
+    Box,
+    /// Volumetric or shell cylinder (`type="cylinder"`).
+    Cylinder,
+    /// Volumetric or shell ellipsoid (`type="ellipsoid"`).
+    Ellipsoid,
+    /// 2D square patch (`type="square"`).
+    Square,
+    /// 2D circular disc (`type="disc"`).
+    Disc,
+    /// 1D closed loop (`type="circle"`).
+    Circle,
+    /// External or asset mesh (`type="mesh"`).
+    Mesh,
+    /// Gmsh `.msh` mesh (`type="gmsh"`).
+    Gmsh,
+    /// Explicit inline `point` + `element` arrays (`type="direct"`).
+    Direct,
+}
+
+impl MjcfFlexCompType {
+    /// Canonical MuJoCo XML attribute value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::Box => "box",
+            Self::Cylinder => "cylinder",
+            Self::Ellipsoid => "ellipsoid",
+            Self::Square => "square",
+            Self::Disc => "disc",
+            Self::Circle => "circle",
+            Self::Mesh => "mesh",
+            Self::Gmsh => "gmsh",
+            Self::Direct => "direct",
+        }
+    }
+}
+
+/// Degree-of-freedom parameterization for MJCF `<flexcomp dof="...">`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfFlexDof {
+    /// Every vertex carries independent 3-DOF translation (`dof="full"`, default).
+    #[default]
+    Full,
+    /// Radial shell DOFs around a pinned center (`dof="radial"`).
+    Radial,
+    /// Coarse trilinear hex-cage interpolation (`dof="trilinear"`, K5 `FlexInterpCage`).
+    Trilinear,
+    /// Coarse triquadratic 27-node hex-cage interpolation (`dof="quadratic"`).
+    Quadratic,
+    /// 2D planar interpolation (`dof="2d"`).
+    TwoD,
+}
+
+impl MjcfFlexDof {
+    /// Canonical MuJoCo XML attribute value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Radial => "radial",
+            Self::Trilinear => "trilinear",
+            Self::Quadratic => "quadratic",
+            Self::TwoD => "2d",
+        }
+    }
+}
+
+/// 2D shell elasticity mode for `<flexcomp><elasticity elastic2d="..."/></flexcomp>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfFlexElastic2d {
+    /// No 2D shell elasticity (`"none"`, default).
+    #[default]
+    None,
+    /// Bending only (`"bend"`).
+    Bend,
+    /// Membrane stretching only (`"stretch"`).
+    Stretch,
+    /// Both membrane stretching and bending (`"both"`).
+    Both,
+}
+
+impl MjcfFlexElastic2d {
+    /// Canonical MuJoCo XML attribute value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Bend => "bend",
+            Self::Stretch => "stretch",
+            Self::Both => "both",
+        }
+    }
+}
+
+/// Self-collision acceleration mode for `<flexcomp><contact selfcollide="..."/></flexcomp>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfFlexSelfCollide {
+    /// No self-collision (`"none"`).
+    None,
+    /// Brute-force narrowphase (`"narrow"`).
+    Narrow,
+    /// Midphase BVH (`"bvh"`).
+    Bvh,
+    /// Sweep-and-prune (`"sap"`).
+    Sap,
+    /// Automatic selection (`"auto"`, default).
+    #[default]
+    Auto,
+}
+
+impl MjcfFlexSelfCollide {
+    /// Canonical MuJoCo XML attribute value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Narrow => "narrow",
+            Self::Bvh => "bvh",
+            Self::Sap => "sap",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+/// Edge-constraint mode for `<flexcomp><edge equality="..."/></flexcomp>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfFlexEdgeEquality {
+    /// No edge equality constraints (`"false"`, default).
+    #[default]
+    False,
+    /// Edge-length equality constraints (`"true"`).
+    True,
+    /// Volumetric / strain equality constraints (`"strain"`).
+    Strain,
+}
+
+impl MjcfFlexEdgeEquality {
+    /// Canonical MuJoCo XML attribute value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::False => "false",
+            Self::True => "true",
+            Self::Strain => "strain",
+        }
+    }
+}
+
+/// Continuum elasticity parameters inside `<flexcomp><elasticity .../></flexcomp>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MjcfFlexElasticity {
+    /// Young's modulus `E` `[Pa]` (`>= 0`).
+    pub young: f64,
+    /// Poisson's ratio `nu` (`-1 < nu < 0.5`).
+    pub poisson: f64,
+    /// Optional explicit shear modulus `[Pa]` (`>= 0`, `0` = derive from `young`/`poisson`).
+    pub shear: f64,
+    /// Rayleigh / Kelvin-Voigt material damping `[s]` (`>= 0`).
+    pub damping: f64,
+    /// Optional 2D shell thickness `[m]` (`> 0` when set).
+    pub thickness: Option<f64>,
+    /// 2D shell elasticity mode.
+    pub elastic2d: MjcfFlexElastic2d,
+}
+
+impl Default for MjcfFlexElasticity {
+    fn default() -> Self {
+        Self {
+            young: 0.0,
+            poisson: 0.0,
+            shear: 0.0,
+            damping: 0.0,
+            thickness: None,
+            elastic2d: MjcfFlexElastic2d::None,
+        }
+    }
+}
+
+/// Contact parameters inside `<flexcomp><contact .../></flexcomp>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MjcfFlexContact {
+    /// Contact bitmask `contype` (default `1`).
+    pub contype: u32,
+    /// Contact affinity bitmask `conaffinity` (default `1`).
+    pub conaffinity: u32,
+    /// Contact dimensionality (`1 | 3 | 4 | 6`, default `3`).
+    pub condim: u8,
+    /// Contact priority (default `0`).
+    pub priority: i32,
+    /// Friction triple `[slide, spin, roll]` (default `[1.0, 0.005, 0.0001]`).
+    pub friction: [f64; 3],
+    /// Contact solver reference `solref`.
+    pub solref: MjcfSolRef,
+    /// Contact solver impedance `solimp`.
+    pub solimp: [f64; 5],
+    /// Contact activation margin `[m]` (default `0.0`).
+    pub margin: f64,
+    /// Contact detection gap `[m]` (default `0.0`).
+    pub gap: f64,
+    /// Self-collision mode (default `Auto`).
+    pub selfcollide: MjcfFlexSelfCollide,
+    /// Passive penalty contact mode (MuJoCo 4.x `passive="true"`, K6 `flex_passive_contact`).
+    pub passive: bool,
+    /// Internal-element contact flag (default `true`).
+    pub internal: bool,
+    /// Number of active outer layers for 3D flex contact (default `1`).
+    pub activelayers: i32,
+}
+
+impl Default for MjcfFlexContact {
+    fn default() -> Self {
+        Self {
+            contype: 1,
+            conaffinity: 1,
+            condim: 3,
+            priority: 0,
+            friction: [1.0, 0.005, 0.0001],
+            solref: MjcfSolRef::default(),
+            solimp: [0.9, 0.95, 0.001, 0.5, 2.0],
+            margin: 0.0,
+            gap: 0.0,
+            selfcollide: MjcfFlexSelfCollide::Auto,
+            passive: false,
+            internal: true,
+            activelayers: 1,
+        }
+    }
+}
+
+/// Edge-constraint and spring parameters inside `<flexcomp><edge .../></flexcomp>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MjcfFlexEdge {
+    /// Edge equality mode (`false | true | strain`).
+    pub equality: MjcfFlexEdgeEquality,
+    /// Edge spring stiffness `[N/m]` (`>= 0`).
+    pub stiffness: f64,
+    /// Edge spring damping `[N·s/m]` (`>= 0`).
+    pub damping: f64,
+    /// Edge equality solver reference `solref`.
+    pub solref: MjcfSolRef,
+    /// Edge equality solver impedance `solimp`.
+    pub solimp: [f64; 5],
+}
+
+impl Default for MjcfFlexEdge {
+    fn default() -> Self {
+        Self {
+            equality: MjcfFlexEdgeEquality::False,
+            stiffness: 0.0,
+            damping: 0.0,
+            solref: MjcfSolRef::default(),
+            solimp: [0.9, 0.95, 0.001, 0.5, 2.0],
+        }
+    }
+}
+
+/// One `<pin .../>` child of `<flexcomp>`, fixing vertices/nodes to the parent body.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MjcfFlexPin {
+    /// Explicit vertex/node indices.
+    pub id: Vec<u32>,
+    /// Inclusive `[start, end]` index ranges (flattened pairs).
+    pub range: Vec<u32>,
+    /// Explicit grid coordinates (`dim`-tuples `[ix, iy]` or `[ix, iy, iz]`).
+    pub grid: Vec<u32>,
+    /// Inclusive grid box ranges (`2*dim`-tuples `[ix0, iy0, iz0, ix1, iy1, iz1]`).
+    pub gridrange: Vec<u32>,
+}
+
+/// Parsed MJCF `<flexcomp>` deformable body specification (MuJoCo 3.x / 4.x).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfFlexComp {
+    /// Required flexcomp name (suffixed if expanded inside `<replicate>`).
+    pub name: String,
+    /// Geometry generator / source type.
+    pub comp_type: MjcfFlexCompType,
+    /// Pose relative to parent body (or world), composed with enclosing `<frame>`/`<replicate>`.
+    pub pose: MjcfPose,
+    /// Procedural vertex counts `[nx, ny, nz]` (default `[10, 10, 10]`).
+    pub count: [usize; 3],
+    /// Optional coarse interpolation cell counts `[cx, cy, cz]` for `trilinear`/`quadratic` DOFs.
+    pub cellcount: Option<[usize; 3]>,
+    /// Procedural grid spacing `[dx, dy, dz]` `[m]` (default `[0.02, 0.02, 0.02]`).
+    pub spacing: [f64; 3],
+    /// Mesh/direct geometry scale `[sx, sy, sz]` (default `[1, 1, 1]`).
+    pub scale: [f64; 3],
+    /// Optional origin point `[m]` (required by MuJoCo for 3D surface `type="mesh"` from `file`).
+    pub origin: Option<[f64; 3]>,
+    /// Total deformable mass `[kg]` (`> 0`, default `1.0`).
+    pub mass: f64,
+    /// Vertex inertia box half-size `[m]` (`> 0`, default `0.005`).
+    pub inertiabox: f64,
+    /// Element topological dimensionality (`1` = cable, `2` = shell, `3` = tet solid; default `2`).
+    pub dim: u8,
+    /// Element collision capsule/tet radius `[m]` (`>= 0`, default `0.005`).
+    pub radius: f64,
+    /// Kinematic DOF parameterization (`full | radial | trilinear | quadratic | 2d`).
+    pub dof: MjcfFlexDof,
+    /// Whether all vertices are welded rigidly (`rigid="true"`).
+    pub rigid: bool,
+    /// Flat-skin visual flag.
+    pub flatskin: bool,
+    /// Visual/collision group index (default `0`).
+    pub group: i32,
+    /// Display RGBA color (default `[0.5, 0.5, 0.5, 1.0]`).
+    pub rgba: [f64; 4],
+    /// Optional `<asset><material>` name.
+    pub material: Option<String>,
+    /// Optional external mesh/gmsh asset path (`file="..."`).
+    pub file: Option<String>,
+    /// Optional `<asset><mesh>` name (`mesh="..."`).
+    pub mesh: Option<String>,
+    /// Inline vertex positions `[x0, y0, z0, ...]` (`type="direct"`).
+    pub point: Vec<f64>,
+    /// Inline element vertex indices (`dim + 1` per element).
+    pub element: Vec<u32>,
+    /// Inline UV texture coordinates (`2` per vertex).
+    pub texcoord: Vec<f64>,
+    /// Optional `<elasticity .../>` child.
+    pub elasticity: Option<MjcfFlexElasticity>,
+    /// Optional `<contact .../>` child.
+    pub contact: Option<MjcfFlexContact>,
+    /// Optional `<edge .../>` child.
+    pub edge: Option<MjcfFlexEdge>,
+    /// Zero or more `<pin .../>` children.
+    pub pins: Vec<MjcfFlexPin>,
+}
+
 /// One recursive `<body>` node in the MJCF kinematic tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MjcfBody {
@@ -1186,6 +1522,8 @@ pub struct MjcfBody {
     pub cameras: Vec<MjcfCamera>,
     /// Pure-data `<attach>` references inside this body.
     pub attaches: Vec<MjcfAttach>,
+    /// Deformable `<flexcomp>` specifications attached to this body.
+    pub flexcomps: Vec<MjcfFlexComp>,
     /// Direct child bodies (already expanded from `<frame>` and `<replicate>`).
     pub children: Vec<MjcfBody>,
 }
@@ -1681,6 +2019,8 @@ pub struct MjcfDocument {
     pub world_cameras: Vec<MjcfCamera>,
     /// Top-level `<attach>` directives in `<worldbody>`.
     pub world_attaches: Vec<MjcfAttach>,
+    /// Top-level deformable `<flexcomp>` specifications in `<worldbody>`.
+    pub world_flexcomps: Vec<MjcfFlexComp>,
     /// Top-level kinematic bodies inside `<worldbody>`.
     pub bodies: Vec<MjcfBody>,
     /// Explicit `<contact><pair/>` overrides.
@@ -1798,6 +2138,7 @@ pub fn parse_mjcf_bytes(
     let mut world_sites = Vec::new();
     let mut world_cameras = Vec::new();
     let mut world_attaches = Vec::new();
+    let mut world_flexcomps = Vec::new();
     let mut bodies = Vec::new();
     let mut unnamed_body_counter = 0usize;
     let mut joint_tx_map: BTreeMap<String, TransmissionKind> = BTreeMap::new();
@@ -1839,6 +2180,7 @@ pub fn parse_mjcf_bytes(
                 &mut world_sites,
                 &mut world_cameras,
                 &mut world_attaches,
+                &mut world_flexcomps,
                 None,
                 None,
                 &mut ctx,
@@ -2033,6 +2375,7 @@ pub fn parse_mjcf_bytes(
         world_sites,
         world_cameras,
         world_attaches,
+        world_flexcomps,
         bodies,
         contact_pairs,
         contact_excludes,
@@ -3366,6 +3709,7 @@ fn parse_body_children(
     out_sites: &mut Vec<MjcfSite>,
     out_cameras: &mut Vec<MjcfCamera>,
     out_attaches: &mut Vec<MjcfAttach>,
+    out_flexcomps: &mut Vec<MjcfFlexComp>,
     mut out_joints: Option<&mut Vec<MjcfJoint>>,
     mut out_inertial: Option<&mut Option<MjcfInertial>>,
     ctx: &mut BodyParseCtx<'_>,
@@ -3417,6 +3761,7 @@ fn parse_body_children(
                     out_sites,
                     out_cameras,
                     out_attaches,
+                    out_flexcomps,
                     out_joints.as_deref_mut(),
                     out_inertial.as_deref_mut(),
                     ctx,
@@ -3477,6 +3822,7 @@ fn parse_body_children(
                         out_sites,
                         out_cameras,
                         out_attaches,
+                        out_flexcomps,
                         out_joints.as_deref_mut(),
                         out_inertial.as_deref_mut(),
                         ctx,
@@ -3562,6 +3908,19 @@ fn parse_body_children(
                     n.push_str(name_suffix);
                 }
                 out_cameras.push(cam);
+            }
+            "flexcomp" => {
+                let mut fc = parse_mjcf_flexcomp(
+                    child,
+                    ctx.compiler,
+                    ctx.options.parse_mode,
+                    ctx.receipt,
+                )?;
+                fc.pose = frame_pose.compose(fc.pose);
+                if !name_suffix.is_empty() {
+                    fc.name.push_str(name_suffix);
+                }
+                out_flexcomps.push(fc);
             }
             "light" => {
                 // Scene lighting is non-physical; allow known Menagerie attributes cleanly.
@@ -3800,6 +4159,7 @@ fn parse_body(
     let mut sites = Vec::new();
     let mut cameras = Vec::new();
     let mut attaches = Vec::new();
+    let mut flexcomps = Vec::new();
     let mut children = Vec::new();
 
     parse_body_children(
@@ -3812,6 +4172,7 @@ fn parse_body(
         &mut sites,
         &mut cameras,
         &mut attaches,
+        &mut flexcomps,
         Some(&mut joints),
         Some(&mut inertial),
         ctx,
@@ -3829,6 +4190,7 @@ fn parse_body(
         sites,
         cameras,
         attaches,
+        flexcomps,
         children,
     })
 }
@@ -4760,6 +5122,713 @@ fn parse_mjcf_camera(
         target: merged.get("target").cloned(),
         resolution,
         orthographic,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_mjcf_flexcomp(
+    el: &XmlElement,
+    compiler: &MjcfCompiler,
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+) -> Result<MjcfFlexComp, MjcfError> {
+    check_allowed_attrs_raw(
+        el,
+        &[
+            "name",
+            "type",
+            "count",
+            "cellcount",
+            "spacing",
+            "scale",
+            "mass",
+            "inertiabox",
+            "file",
+            "mesh",
+            "material",
+            "rgba",
+            "flatskin",
+            "dim",
+            "radius",
+            "group",
+            "origin",
+            "pos",
+            "quat",
+            "axisangle",
+            "euler",
+            "xyaxes",
+            "zaxis",
+            "rigid",
+            "point",
+            "element",
+            "texcoord",
+            "dof",
+        ],
+        mode,
+        receipt,
+    )?;
+
+    let name = el
+        .attr("name")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| MjcfError::MissingAttribute {
+            element: "flexcomp".to_string(),
+            attribute: "name",
+            at: el.span,
+        })?
+        .to_string();
+
+    let file = el
+        .attr("file")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mesh = el
+        .attr("mesh")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if file.is_some() && mesh.is_some() {
+        return Err(MjcfError::InvalidValue {
+            element: "flexcomp".to_string(),
+            attribute: "file".to_string(),
+            detail: "cannot specify both 'file' and 'mesh' on <flexcomp>".to_string(),
+            at: el.span,
+        });
+    }
+
+    let comp_type = match el.attr("type") {
+        Some("grid") => MjcfFlexCompType::Grid,
+        Some("box") => MjcfFlexCompType::Box,
+        Some("cylinder") => MjcfFlexCompType::Cylinder,
+        Some("ellipsoid") => MjcfFlexCompType::Ellipsoid,
+        Some("square") => MjcfFlexCompType::Square,
+        Some("disc") => MjcfFlexCompType::Disc,
+        Some("circle") => MjcfFlexCompType::Circle,
+        Some("mesh") => MjcfFlexCompType::Mesh,
+        Some("gmsh") => MjcfFlexCompType::Gmsh,
+        Some("direct") => MjcfFlexCompType::Direct,
+        Some(other) => {
+            return Err(MjcfError::InvalidValue {
+                element: "flexcomp".to_string(),
+                attribute: "type".to_string(),
+                detail: format!("unknown flexcomp type {other:?}"),
+                at: el.span,
+            });
+        }
+        None => {
+            if mesh.is_some() {
+                MjcfFlexCompType::Mesh
+            } else {
+                MjcfFlexCompType::Grid
+            }
+        }
+    };
+
+    let parse_pos_triple_usize = |attr: &str, raw: &str| -> Result<[usize; 3], MjcfError> {
+        let vals = parse_i32_exact::<3>("flexcomp", attr, raw, el.span)?;
+        let mut out = [0usize; 3];
+        for (i, &v) in vals.iter().enumerate() {
+            if v <= 0 {
+                return Err(MjcfError::InvalidValue {
+                    element: "flexcomp".to_string(),
+                    attribute: attr.to_string(),
+                    detail: format!("{attr} components must be positive, got {v}"),
+                    at: el.span,
+                });
+            }
+            out[i] = v as usize;
+        }
+        Ok(out)
+    };
+
+    let count = match el.attr("count") {
+        Some(s) => parse_pos_triple_usize("count", s)?,
+        None => [10, 10, 10],
+    };
+    let cellcount = match el.attr("cellcount") {
+        Some(s) => Some(parse_pos_triple_usize("cellcount", s)?),
+        None => None,
+    };
+
+    let spacing = match el.attr("spacing") {
+        Some(s) => {
+            let v = parse_f64_exact::<3>("flexcomp", "spacing", s, el.span)?;
+            if v.iter().any(|&x| x <= 0.0) {
+                return Err(MjcfError::InvalidValue {
+                    element: "flexcomp".to_string(),
+                    attribute: "spacing".to_string(),
+                    detail: format!("spacing components must be > 0, got {v:?}"),
+                    at: el.span,
+                });
+            }
+            v
+        }
+        None => [0.02, 0.02, 0.02],
+    };
+
+    let scale = match el.attr("scale") {
+        Some(s) => {
+            let v = parse_f64_exact::<3>("flexcomp", "scale", s, el.span)?;
+            if v.iter().any(|&x| x <= 0.0) {
+                return Err(MjcfError::InvalidValue {
+                    element: "flexcomp".to_string(),
+                    attribute: "scale".to_string(),
+                    detail: format!("scale components must be > 0, got {v:?}"),
+                    at: el.span,
+                });
+            }
+            v
+        }
+        None => [1.0, 1.0, 1.0],
+    };
+
+    let mass = match el.attr("mass") {
+        Some(s) => {
+            let v = parse_f64_scalar("flexcomp", "mass", s, el.span)?;
+            if v <= 0.0 {
+                return Err(MjcfError::InvalidValue {
+                    element: "flexcomp".to_string(),
+                    attribute: "mass".to_string(),
+                    detail: format!("mass must be > 0, got {v}"),
+                    at: el.span,
+                });
+            }
+            v
+        }
+        None => 1.0,
+    };
+
+    let inertiabox = match el.attr("inertiabox") {
+        Some(s) => {
+            let v = parse_f64_scalar("flexcomp", "inertiabox", s, el.span)?;
+            if v <= 0.0 {
+                return Err(MjcfError::InvalidValue {
+                    element: "flexcomp".to_string(),
+                    attribute: "inertiabox".to_string(),
+                    detail: format!("inertiabox must be > 0, got {v}"),
+                    at: el.span,
+                });
+            }
+            v
+        }
+        None => 0.005,
+    };
+
+    let dim = match el.attr("dim") {
+        Some(s) => {
+            let d = parse_i32_scalar("flexcomp", "dim", s, el.span)?;
+            if !(1..=3).contains(&d) {
+                return Err(MjcfError::InvalidValue {
+                    element: "flexcomp".to_string(),
+                    attribute: "dim".to_string(),
+                    detail: format!("flexcomp dim must be 1, 2, or 3, got {d}"),
+                    at: el.span,
+                });
+            }
+            d as u8
+        }
+        None => match comp_type {
+            MjcfFlexCompType::Box | MjcfFlexCompType::Cylinder | MjcfFlexCompType::Ellipsoid => 3,
+            MjcfFlexCompType::Circle => 1,
+            _ => 2,
+        },
+    };
+
+    let radius = match el.attr("radius") {
+        Some(s) => parse_nonneg_f64("flexcomp", "radius", s, el.span)?,
+        None => 0.005,
+    };
+
+    let group = match el.attr("group") {
+        Some(s) => parse_i32_scalar("flexcomp", "group", s, el.span)?,
+        None => 0,
+    };
+
+    let origin = match el.attr("origin") {
+        Some(s) => Some(parse_f64_exact::<3>("flexcomp", "origin", s, el.span)?),
+        None => None,
+    };
+    if origin.is_none() && comp_type == MjcfFlexCompType::Mesh && mesh.is_none() && dim == 3 {
+        return Err(MjcfError::MissingAttribute {
+            element: "flexcomp".to_string(),
+            attribute: "origin",
+            at: el.span,
+        });
+    }
+
+    let rgba = match el.attr("rgba") {
+        Some(s) => parse_f64_exact::<4>("flexcomp", "rgba", s, el.span)?,
+        None => [0.5, 0.5, 0.5, 1.0],
+    };
+
+    let flatskin = match el.attr("flatskin") {
+        Some(s) => parse_bool("flexcomp", "flatskin", s, el.span)?,
+        None => false,
+    };
+    let rigid = match el.attr("rigid") {
+        Some(s) => parse_bool("flexcomp", "rigid", s, el.span)?,
+        None => false,
+    };
+
+    let dof = match el.attr("dof") {
+        Some("full") | None => MjcfFlexDof::Full,
+        Some("radial") => MjcfFlexDof::Radial,
+        Some("trilinear") => MjcfFlexDof::Trilinear,
+        Some("quadratic") => MjcfFlexDof::Quadratic,
+        Some("2d") => MjcfFlexDof::TwoD,
+        Some(other) => {
+            return Err(MjcfError::InvalidValue {
+                element: "flexcomp".to_string(),
+                attribute: "dof".to_string(),
+                detail: format!("unknown flexcomp dof {other:?}"),
+                at: el.span,
+            });
+        }
+    };
+
+    let mut pose_map = BTreeMap::new();
+    for attr in &el.attributes {
+        pose_map.insert(attr.name.clone(), attr.value.clone());
+    }
+    let pose = parse_pose_from_map("flexcomp", el.span, &pose_map, compiler)?;
+
+    let point = match el.attr("point") {
+        Some(s) => {
+            let pts = parse_f64_vec("flexcomp", "point", s, el.span)?;
+            if pts.len() % 3 != 0 {
+                return Err(MjcfError::InvalidValue {
+                    element: "flexcomp".to_string(),
+                    attribute: "point".to_string(),
+                    detail: format!("point length must be a multiple of 3, got {}", pts.len()),
+                    at: el.span,
+                });
+            }
+            pts
+        }
+        None => Vec::new(),
+    };
+
+    let element = match el.attr("element") {
+        Some(s) => {
+            let elems = parse_u32_vec("flexcomp", "element", s, el.span)?;
+            let stride = usize::from(dim) + 1;
+            if elems.len() % stride != 0 {
+                return Err(MjcfError::InvalidValue {
+                    element: "flexcomp".to_string(),
+                    attribute: "element".to_string(),
+                    detail: format!(
+                        "element length must be a multiple of dim+1 ({stride}), got {}",
+                        elems.len()
+                    ),
+                    at: el.span,
+                });
+            }
+            if !point.is_empty() {
+                let nvert = point.len() / 3;
+                for &idx in &elems {
+                    if (idx as usize) >= nvert {
+                        return Err(MjcfError::InvalidValue {
+                            element: "flexcomp".to_string(),
+                            attribute: "element".to_string(),
+                            detail: format!(
+                                "element vertex index {idx} out of range for {nvert} points"
+                            ),
+                            at: el.span,
+                        });
+                    }
+                }
+            }
+            elems
+        }
+        None => Vec::new(),
+    };
+
+    let texcoord = match el.attr("texcoord") {
+        Some(s) => {
+            let uvs = parse_f64_vec("flexcomp", "texcoord", s, el.span)?;
+            if uvs.len() % 2 != 0 {
+                return Err(MjcfError::InvalidValue {
+                    element: "flexcomp".to_string(),
+                    attribute: "texcoord".to_string(),
+                    detail: format!("texcoord length must be a multiple of 2, got {}", uvs.len()),
+                    at: el.span,
+                });
+            }
+            uvs
+        }
+        None => Vec::new(),
+    };
+
+    let mut elasticity = None;
+    let mut contact = None;
+    let mut edge = None;
+    let mut pins = Vec::new();
+
+    for child in &el.children {
+        match child.name.as_str() {
+            "elasticity" => {
+                check_allowed_attrs_raw(
+                    child,
+                    &[
+                        "young",
+                        "poisson",
+                        "shear",
+                        "damping",
+                        "thickness",
+                        "elastic2d",
+                        "yield",
+                        "section",
+                        "sectionsize",
+                    ],
+                    mode,
+                    receipt,
+                )?;
+                let young = match child.attr("young") {
+                    Some(s) => parse_nonneg_f64("elasticity", "young", s, child.span)?,
+                    None => 0.0,
+                };
+                let poisson = match child.attr("poisson") {
+                    Some(s) => {
+                        let nu = parse_f64_scalar("elasticity", "poisson", s, child.span)?;
+                        if !(nu > -1.0 && nu < 0.5) {
+                            return Err(MjcfError::InvalidValue {
+                                element: "elasticity".to_string(),
+                                attribute: "poisson".to_string(),
+                                detail: format!("poisson ratio must satisfy -1 < nu < 0.5, got {nu}"),
+                                at: child.span,
+                            });
+                        }
+                        nu
+                    }
+                    None => 0.0,
+                };
+                let shear = match child.attr("shear") {
+                    Some(s) => parse_nonneg_f64("elasticity", "shear", s, child.span)?,
+                    None => 0.0,
+                };
+                let damping = match child.attr("damping") {
+                    Some(s) => parse_nonneg_f64("elasticity", "damping", s, child.span)?,
+                    None => 0.0,
+                };
+                let thickness = match child.attr("thickness") {
+                    Some(s) => {
+                        let t = parse_f64_scalar("elasticity", "thickness", s, child.span)?;
+                        if t <= 0.0 {
+                            return Err(MjcfError::InvalidValue {
+                                element: "elasticity".to_string(),
+                                attribute: "thickness".to_string(),
+                                detail: format!("thickness must be > 0, got {t}"),
+                                at: child.span,
+                            });
+                        }
+                        Some(t)
+                    }
+                    None => None,
+                };
+                let elastic2d = match child.attr("elastic2d") {
+                    Some("none") | None => MjcfFlexElastic2d::None,
+                    Some("bend") => MjcfFlexElastic2d::Bend,
+                    Some("stretch") => MjcfFlexElastic2d::Stretch,
+                    Some("both") => MjcfFlexElastic2d::Both,
+                    Some(other) => {
+                        return Err(MjcfError::InvalidValue {
+                            element: "elasticity".to_string(),
+                            attribute: "elastic2d".to_string(),
+                            detail: format!("unknown elastic2d mode {other:?}"),
+                            at: child.span,
+                        });
+                    }
+                };
+                elasticity = Some(MjcfFlexElasticity {
+                    young,
+                    poisson,
+                    shear,
+                    damping,
+                    thickness,
+                    elastic2d,
+                });
+            }
+            "contact" => {
+                check_allowed_attrs_raw(
+                    child,
+                    &[
+                        "contype",
+                        "conaffinity",
+                        "condim",
+                        "priority",
+                        "friction",
+                        "solref",
+                        "solimp",
+                        "margin",
+                        "gap",
+                        "selfcollide",
+                        "passive",
+                        "internal",
+                        "activelayers",
+                    ],
+                    mode,
+                    receipt,
+                )?;
+                let mut c = MjcfFlexContact::default();
+                if let Some(s) = child.attr("contype") {
+                    c.contype = parse_u32_scalar("contact", "contype", s, child.span)?;
+                }
+                if let Some(s) = child.attr("conaffinity") {
+                    c.conaffinity = parse_u32_scalar("contact", "conaffinity", s, child.span)?;
+                }
+                if let Some(s) = child.attr("condim") {
+                    c.condim = parse_condim("contact", s, child.span)?;
+                }
+                if let Some(s) = child.attr("priority") {
+                    c.priority = parse_i32_scalar("contact", "priority", s, child.span)?;
+                }
+                if let Some(s) = child.attr("friction") {
+                    let vals = parse_f64_vec("contact", "friction", s, child.span)?;
+                    if vals.is_empty() || vals.len() > 3 || vals.iter().any(|&v| v < 0.0) {
+                        return Err(MjcfError::InvalidValue {
+                            element: "contact".to_string(),
+                            attribute: "friction".to_string(),
+                            detail: format!("friction expects 1..=3 non-negative floats, got {s:?}"),
+                            at: child.span,
+                        });
+                    }
+                    for (i, &v) in vals.iter().enumerate() {
+                        c.friction[i] = v;
+                    }
+                }
+                if let Some(s) = child.attr("solref") {
+                    c.solref = parse_solref("contact", "solref", s, child.span)?;
+                }
+                if let Some(s) = child.attr("solimp") {
+                    c.solimp = parse_solimp("contact", "solimp", s, child.span)?;
+                }
+                if let Some(s) = child.attr("margin") {
+                    c.margin = parse_f64_scalar("contact", "margin", s, child.span)?;
+                }
+                if let Some(s) = child.attr("gap") {
+                    c.gap = parse_f64_scalar("contact", "gap", s, child.span)?;
+                }
+                if let Some(s) = child.attr("selfcollide") {
+                    c.selfcollide = match s {
+                        "none" => MjcfFlexSelfCollide::None,
+                        "narrow" => MjcfFlexSelfCollide::Narrow,
+                        "bvh" => MjcfFlexSelfCollide::Bvh,
+                        "sap" => MjcfFlexSelfCollide::Sap,
+                        "auto" => MjcfFlexSelfCollide::Auto,
+                        other => {
+                            return Err(MjcfError::InvalidValue {
+                                element: "contact".to_string(),
+                                attribute: "selfcollide".to_string(),
+                                detail: format!("unknown selfcollide mode {other:?}"),
+                                at: child.span,
+                            });
+                        }
+                    };
+                }
+                if let Some(s) = child.attr("passive") {
+                    c.passive = parse_bool("contact", "passive", s, child.span)?;
+                }
+                if let Some(s) = child.attr("internal") {
+                    c.internal = parse_bool("contact", "internal", s, child.span)?;
+                }
+                if let Some(s) = child.attr("activelayers") {
+                    c.activelayers = parse_i32_scalar("contact", "activelayers", s, child.span)?;
+                }
+                contact = Some(c);
+            }
+            "edge" => {
+                check_allowed_attrs_raw(
+                    child,
+                    &["equality", "stiffness", "damping", "solref", "solimp"],
+                    mode,
+                    receipt,
+                )?;
+                let mut e = MjcfFlexEdge::default();
+                if let Some(s) = child.attr("equality") {
+                    e.equality = match s {
+                        "false" => MjcfFlexEdgeEquality::False,
+                        "true" => MjcfFlexEdgeEquality::True,
+                        "strain" => MjcfFlexEdgeEquality::Strain,
+                        other => {
+                            return Err(MjcfError::InvalidValue {
+                                element: "edge".to_string(),
+                                attribute: "equality".to_string(),
+                                detail: format!("unknown edge equality mode {other:?}"),
+                                at: child.span,
+                            });
+                        }
+                    };
+                }
+                if let Some(s) = child.attr("stiffness") {
+                    e.stiffness = parse_nonneg_f64("edge", "stiffness", s, child.span)?;
+                }
+                if let Some(s) = child.attr("damping") {
+                    e.damping = parse_nonneg_f64("edge", "damping", s, child.span)?;
+                }
+                if let Some(s) = child.attr("solref") {
+                    e.solref = parse_solref("edge", "solref", s, child.span)?;
+                }
+                if let Some(s) = child.attr("solimp") {
+                    e.solimp = parse_solimp("edge", "solimp", s, child.span)?;
+                }
+                edge = Some(e);
+            }
+            "pin" => {
+                check_allowed_attrs_raw(
+                    child,
+                    &["id", "range", "grid", "gridrange"],
+                    mode,
+                    receipt,
+                )?;
+                let id = match child.attr("id") {
+                    Some(s) => parse_u32_vec("pin", "id", s, child.span)?,
+                    None => Vec::new(),
+                };
+                let range = match child.attr("range") {
+                    Some(s) => {
+                        let r = parse_u32_vec("pin", "range", s, child.span)?;
+                        if r.len() % 2 != 0 {
+                            return Err(MjcfError::InvalidValue {
+                                element: "pin".to_string(),
+                                attribute: "range".to_string(),
+                                detail: format!("pin range length must be even, got {}", r.len()),
+                                at: child.span,
+                            });
+                        }
+                        for pair in r.chunks_exact(2) {
+                            if pair[0] > pair[1] {
+                                return Err(MjcfError::InvalidValue {
+                                    element: "pin".to_string(),
+                                    attribute: "range".to_string(),
+                                    detail: format!(
+                                        "pin range start {} exceeds end {}",
+                                        pair[0], pair[1]
+                                    ),
+                                    at: child.span,
+                                });
+                            }
+                        }
+                        r
+                    }
+                    None => Vec::new(),
+                };
+                let grid = match child.attr("grid") {
+                    Some(s) => {
+                        let g = parse_u32_vec("pin", "grid", s, child.span)?;
+                        if !g.is_empty() && dim == 1 {
+                            return Err(MjcfError::InvalidValue {
+                                element: "pin".to_string(),
+                                attribute: "grid".to_string(),
+                                detail: "pin grid cannot be used with dim=1".to_string(),
+                                at: child.span,
+                            });
+                        }
+                        let stride = usize::from(dim);
+                        if g.len() % stride != 0 {
+                            return Err(MjcfError::InvalidValue {
+                                element: "pin".to_string(),
+                                attribute: "grid".to_string(),
+                                detail: format!(
+                                    "pin grid length must be a multiple of dim ({stride}), got {}",
+                                    g.len()
+                                ),
+                                at: child.span,
+                            });
+                        }
+                        g
+                    }
+                    None => Vec::new(),
+                };
+                let gridrange = match child.attr("gridrange") {
+                    Some(s) => {
+                        let gr = parse_u32_vec("pin", "gridrange", s, child.span)?;
+                        if !gr.is_empty() && dim == 1 {
+                            return Err(MjcfError::InvalidValue {
+                                element: "pin".to_string(),
+                                attribute: "gridrange".to_string(),
+                                detail: "pin gridrange cannot be used with dim=1".to_string(),
+                                at: child.span,
+                            });
+                        }
+                        let stride = 2 * usize::from(dim);
+                        if gr.len() % stride != 0 {
+                            return Err(MjcfError::InvalidValue {
+                                element: "pin".to_string(),
+                                attribute: "gridrange".to_string(),
+                                detail: format!(
+                                    "pin gridrange length must be a multiple of 2*dim ({stride}), got {}",
+                                    gr.len()
+                                ),
+                                at: child.span,
+                            });
+                        }
+                        for chunk in gr.chunks_exact(stride) {
+                            let d = usize::from(dim);
+                            for k in 0..d {
+                                if chunk[k] > chunk[k + d] {
+                                    return Err(MjcfError::InvalidValue {
+                                        element: "pin".to_string(),
+                                        attribute: "gridrange".to_string(),
+                                        detail: format!(
+                                            "pin gridrange axis {k} start {} exceeds end {}",
+                                            chunk[k],
+                                            chunk[k + d]
+                                        ),
+                                        at: child.span,
+                                    });
+                                }
+                            }
+                        }
+                        gr
+                    }
+                    None => Vec::new(),
+                };
+                pins.push(MjcfFlexPin {
+                    id,
+                    range,
+                    grid,
+                    gridrange,
+                });
+            }
+            _ => {
+                handle_unknown_element(
+                    "flexcomp",
+                    child,
+                    mode,
+                    receipt,
+                    "unsupported child inside MJCF <flexcomp>",
+                )?;
+            }
+        }
+    }
+
+    Ok(MjcfFlexComp {
+        name,
+        comp_type,
+        pose,
+        count,
+        cellcount,
+        spacing,
+        scale,
+        origin,
+        mass,
+        inertiabox,
+        dim,
+        radius,
+        dof,
+        rigid,
+        flatskin,
+        group,
+        rgba,
+        material: el.attr("material").map(str::to_string),
+        file,
+        mesh,
+        point,
+        element,
+        texcoord,
+        elasticity,
+        contact,
+        edge,
+        pins,
     })
 }
 

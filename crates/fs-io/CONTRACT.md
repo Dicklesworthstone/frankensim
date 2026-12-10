@@ -20,6 +20,17 @@ L6. Consumers: the P4 frame flagship (AISC catalogs), fs-fab.
 
 ## Public types and semantics
 
+- **MJCF `<flexcomp>` deformable specification & canonical round-trip**
+  (`mjcf`, `mjcf_writer` modules): parses MuJoCo 3.x/4.x `<flexcomp>`
+  declarations in `<worldbody>` and `<body>` (propagating enclosing `<frame>`
+  poses and `<replicate>` suffixes), including `type`, `count`, `cellcount`,
+  `spacing`, `scale`, `origin`, `mass`, `inertiabox`, `dim`, `radius`, `dof`
+  (`full|radial|trilinear|quadratic|2d`), inline `point`/`element`/`texcoord`,
+  and child `<elasticity>`, `<contact>` (including `passive="true"`), `<edge>`,
+  and repeatable `<pin id|range|grid|gridrange/>` specifications, with
+  fail-closed physical/indexing validation and byte-idempotent canonical XML
+  re-emission via `write_mjcf_str`.
+
 - **Self-contained `.mjz` / STORED `.zip` robot bundling** (`asset_cache` module):
   `pack_stored_zip` writes byte-deterministic, fixed-zero-timestamp STORED ZIP32
   archives in lexicographic entry order with zip-slip and `ZipReadLimits` enforcement

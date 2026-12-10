@@ -23,9 +23,11 @@ use std::collections::BTreeMap;
 use crate::mjcf::{
     MjcfActuator, MjcfActuatorKind, MjcfActuatorTarget, MjcfAngleUnit, MjcfAssets, MjcfAttach,
     MjcfBody, MjcfCamera, MjcfCompiler, MjcfContactExclude, MjcfContactPair, MjcfDefaultClass,
-    MjcfDocument, MjcfEquality, MjcfEqualityKind, MjcfGeom, MjcfGeomType, MjcfHfieldAsset,
-    MjcfInertial, MjcfJoint, MjcfJointType, MjcfKeyframe, MjcfMaterialAsset, MjcfMeshAsset,
-    MjcfMeshInertia, MjcfOption, MjcfPose, MjcfSensor, MjcfSensorKind, MjcfSite, MjcfSolRef,
+    MjcfDocument, MjcfEquality, MjcfEqualityKind, MjcfFlexComp, MjcfFlexCompType, MjcfFlexContact,
+    MjcfFlexDof, MjcfFlexEdge, MjcfFlexEdgeEquality, MjcfFlexElastic2d, MjcfFlexElasticity,
+    MjcfFlexPin, MjcfFlexSelfCollide, MjcfGeom, MjcfGeomType, MjcfHfieldAsset, MjcfInertial,
+    MjcfJoint, MjcfJointType, MjcfKeyframe, MjcfMaterialAsset, MjcfMeshAsset, MjcfMeshInertia,
+    MjcfOption, MjcfPose, MjcfSensor, MjcfSensorKind, MjcfSite, MjcfSolRef,
     MjcfSpatialTendonNode, MjcfTendon, MjcfTendonKind, MjcfTextureAsset,
 };
 use crate::urdf::InertiaFromGeom;
@@ -785,6 +787,9 @@ fn write_worldbody(
     for att in &doc.world_attaches {
         write_attach(w, att, 2)?;
     }
+    for fc in &doc.world_flexcomps {
+        write_flexcomp(w, fc, 2)?;
+    }
     for body in &doc.bodies {
         write_body(w, body, angle_unit, auto_limits, 2)?;
     }
@@ -825,6 +830,7 @@ fn write_body(
         && b.sites.is_empty()
         && b.cameras.is_empty()
         && b.attaches.is_empty()
+        && b.flexcomps.is_empty()
         && b.children.is_empty();
     if empty {
         w.push_str("/>\n");
@@ -849,6 +855,9 @@ fn write_body(
     }
     for att in &b.attaches {
         write_attach(w, att, depth + 1)?;
+    }
+    for fc in &b.flexcomps {
+        write_flexcomp(w, fc, depth + 1)?;
     }
     for child in &b.children {
         write_body(w, child, angle_unit, auto_limits, depth + 1)?;
@@ -1149,6 +1158,235 @@ fn write_attach(w: &mut XmlWriter, a: &MjcfAttach, depth: usize) -> Result<(), M
     w.attr_pose("attach", a.pose)?;
     w.push_str("/>\n");
     Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn write_flexcomp(
+    w: &mut XmlWriter,
+    fc: &MjcfFlexComp,
+    depth: usize,
+) -> Result<(), MjcfWriteError> {
+    let omit = w.options.omit_defaults;
+    w.indent(depth);
+    w.push_str("<flexcomp");
+    w.attr_str("name", &fc.name);
+    if !omit || fc.comp_type != MjcfFlexCompType::Grid {
+        w.attr_str("type", fc.comp_type.as_str());
+    }
+    w.attr_pose("flexcomp", fc.pose)?;
+    if !omit || fc.count != [10, 10, 10] {
+        w.attr_u32_slice(
+            "count",
+            &[fc.count[0] as u32, fc.count[1] as u32, fc.count[2] as u32],
+        );
+    }
+    if let Some(cc) = fc.cellcount {
+        w.attr_u32_slice("cellcount", &[cc[0] as u32, cc[1] as u32, cc[2] as u32]);
+    }
+    if !omit || !slice_close(&fc.spacing, &[0.02, 0.02, 0.02]) {
+        w.attr_f64_slice("flexcomp", "spacing", &fc.spacing)?;
+    }
+    if !omit || !slice_close(&fc.scale, &[1.0, 1.0, 1.0]) {
+        w.attr_f64_slice("flexcomp", "scale", &fc.scale)?;
+    }
+    if let Some(origin) = fc.origin {
+        w.attr_f64_slice("flexcomp", "origin", &origin)?;
+    }
+    if !omit || !scalar_close(fc.mass, 1.0) {
+        w.attr_f64("flexcomp", "mass", fc.mass)?;
+    }
+    if !omit || !scalar_close(fc.inertiabox, 0.005) {
+        w.attr_f64("flexcomp", "inertiabox", fc.inertiabox)?;
+    }
+    let default_dim = match fc.comp_type {
+        MjcfFlexCompType::Box | MjcfFlexCompType::Cylinder | MjcfFlexCompType::Ellipsoid => 3,
+        MjcfFlexCompType::Circle => 1,
+        _ => 2,
+    };
+    if !omit || fc.dim != default_dim {
+        w.attr_u32("dim", u32::from(fc.dim));
+    }
+    if !omit || !scalar_close(fc.radius, 0.005) {
+        w.attr_f64("flexcomp", "radius", fc.radius)?;
+    }
+    if !omit || fc.dof != MjcfFlexDof::Full {
+        w.attr_str("dof", fc.dof.as_str());
+    }
+    if !omit || fc.rigid {
+        w.attr_bool("rigid", fc.rigid);
+    }
+    if !omit || fc.flatskin {
+        w.attr_bool("flatskin", fc.flatskin);
+    }
+    if !omit || fc.group != 0 {
+        w.attr_i32("group", fc.group);
+    }
+    if !omit || !slice_close(&fc.rgba, &[0.5, 0.5, 0.5, 1.0]) {
+        w.attr_f64_slice("flexcomp", "rgba", &fc.rgba)?;
+    }
+    if let Some(ref mat) = fc.material {
+        w.attr_str("material", mat);
+    }
+    if let Some(ref file) = fc.file {
+        w.attr_str("file", file);
+    }
+    if let Some(ref mesh) = fc.mesh {
+        w.attr_str("mesh", mesh);
+    }
+    if !fc.point.is_empty() {
+        w.attr_f64_slice("flexcomp", "point", &fc.point)?;
+    }
+    if !fc.element.is_empty() {
+        w.attr_u32_slice("element", &fc.element);
+    }
+    if !fc.texcoord.is_empty() {
+        w.attr_f64_slice("flexcomp", "texcoord", &fc.texcoord)?;
+    }
+
+    let has_children = fc.elasticity.is_some()
+        || fc.contact.is_some()
+        || fc.edge.is_some()
+        || !fc.pins.is_empty();
+    if !has_children {
+        w.push_str("/>\n");
+        return Ok(());
+    }
+    w.push_str(">\n");
+
+    if let Some(el) = fc.elasticity {
+        write_flex_elasticity(w, el, depth + 1)?;
+    }
+    if let Some(ct) = fc.contact {
+        write_flex_contact(w, ct, depth + 1)?;
+    }
+    if let Some(ed) = fc.edge {
+        write_flex_edge(w, ed, depth + 1)?;
+    }
+    for pin in &fc.pins {
+        write_flex_pin(w, pin, depth + 1);
+    }
+
+    w.indent(depth);
+    w.push_str("</flexcomp>\n");
+    Ok(())
+}
+
+fn write_flex_elasticity(
+    w: &mut XmlWriter,
+    el: MjcfFlexElasticity,
+    depth: usize,
+) -> Result<(), MjcfWriteError> {
+    let omit = w.options.omit_defaults;
+    w.indent(depth);
+    w.push_str("<elasticity");
+    if !omit || !scalar_close(el.young, 0.0) {
+        w.attr_f64("elasticity", "young", el.young)?;
+    }
+    if !omit || !scalar_close(el.poisson, 0.0) {
+        w.attr_f64("elasticity", "poisson", el.poisson)?;
+    }
+    if !omit || !scalar_close(el.shear, 0.0) {
+        w.attr_f64("elasticity", "shear", el.shear)?;
+    }
+    if !omit || !scalar_close(el.damping, 0.0) {
+        w.attr_f64("elasticity", "damping", el.damping)?;
+    }
+    if let Some(t) = el.thickness {
+        w.attr_f64("elasticity", "thickness", t)?;
+    }
+    if !omit || el.elastic2d != MjcfFlexElastic2d::None {
+        w.attr_str("elastic2d", el.elastic2d.as_str());
+    }
+    w.push_str("/>\n");
+    Ok(())
+}
+
+fn write_flex_contact(
+    w: &mut XmlWriter,
+    c: MjcfFlexContact,
+    depth: usize,
+) -> Result<(), MjcfWriteError> {
+    let omit = w.options.omit_defaults;
+    w.indent(depth);
+    w.push_str("<contact");
+    if !omit || c.contype != 1 {
+        w.attr_u32("contype", c.contype);
+    }
+    if !omit || c.conaffinity != 1 {
+        w.attr_u32("conaffinity", c.conaffinity);
+    }
+    if !omit || c.condim != 3 {
+        w.attr_u32("condim", u32::from(c.condim));
+    }
+    if !omit || c.priority != 0 {
+        w.attr_i32("priority", c.priority);
+    }
+    if !omit || !slice_close(&c.friction, &DEFAULT_GEOM_FRICTION) {
+        w.attr_f64_slice("contact", "friction", &c.friction)?;
+    }
+    w.attr_solref("contact", "solref", c.solref, true)?;
+    w.attr_solimp("contact", "solimp", c.solimp, true)?;
+    if !omit || !scalar_close(c.margin, 0.0) {
+        w.attr_f64("contact", "margin", c.margin)?;
+    }
+    if !omit || !scalar_close(c.gap, 0.0) {
+        w.attr_f64("contact", "gap", c.gap)?;
+    }
+    if !omit || c.selfcollide != MjcfFlexSelfCollide::Auto {
+        w.attr_str("selfcollide", c.selfcollide.as_str());
+    }
+    if !omit || c.passive {
+        w.attr_bool("passive", c.passive);
+    }
+    if !omit || !c.internal {
+        w.attr_bool("internal", c.internal);
+    }
+    if !omit || c.activelayers != 1 {
+        w.attr_i32("activelayers", c.activelayers);
+    }
+    w.push_str("/>\n");
+    Ok(())
+}
+
+fn write_flex_edge(
+    w: &mut XmlWriter,
+    e: MjcfFlexEdge,
+    depth: usize,
+) -> Result<(), MjcfWriteError> {
+    let omit = w.options.omit_defaults;
+    w.indent(depth);
+    w.push_str("<edge");
+    if !omit || e.equality != MjcfFlexEdgeEquality::False {
+        w.attr_str("equality", e.equality.as_str());
+    }
+    if !omit || !scalar_close(e.stiffness, 0.0) {
+        w.attr_f64("edge", "stiffness", e.stiffness)?;
+    }
+    if !omit || !scalar_close(e.damping, 0.0) {
+        w.attr_f64("edge", "damping", e.damping)?;
+    }
+    w.attr_solref("edge", "solref", e.solref, true)?;
+    w.attr_solimp("edge", "solimp", e.solimp, true)?;
+    w.push_str("/>\n");
+    Ok(())
+}
+
+fn write_flex_pin(w: &mut XmlWriter, pin: &MjcfFlexPin, depth: usize) {
+    w.indent(depth);
+    w.push_str("<pin");
+    if !pin.id.is_empty() {
+        w.attr_u32_slice("id", &pin.id);
+    }
+    if !pin.range.is_empty() {
+        w.attr_u32_slice("range", &pin.range);
+    }
+    if !pin.grid.is_empty() {
+        w.attr_u32_slice("grid", &pin.grid);
+    }
+    if !pin.gridrange.is_empty() {
+        w.attr_u32_slice("gridrange", &pin.gridrange);
+    }
+    w.push_str("/>\n");
 }
 
 fn write_contact(
@@ -2014,5 +2252,78 @@ mod tests {
                 index: 0,
             })
         ));
+    }
+
+    #[test]
+    fn flexcomp_parse_roundtrip_idempotence_and_refusals() {
+        let xml = r#"
+<mujoco model="flexcomp_roundtrip">
+  <compiler angle="radian"/>
+  <worldbody>
+    <flexcomp name="sponge" type="grid" dim="3" count="3 3 3" cellcount="2 2 2"
+              spacing="0.05 0.05 0.05" pos="0 0 0.3" mass="1.5" inertiabox="0.01"
+              radius="0.004" dof="trilinear" rgba="0.2 0.6 0.9 1">
+      <elasticity young="250000" poisson="0.32" damping="0.02"/>
+      <contact condim="3" friction="0.8 0.01 0.001" solref="0.01 1.0"
+               margin="0.002" selfcollide="bvh" passive="true" internal="false" activelayers="2"/>
+      <edge equality="strain" stiffness="10" damping="0.5"/>
+      <pin grid="0 0 0 0 0 2" gridrange="0 0 0 0 2 2"/>
+    </flexcomp>
+    <body name="mount" pos="1 0 0">
+      <frame pos="0 0 0.2">
+        <flexcomp name="patch" type="direct" dim="2" dof="2d" mass="0.4"
+                  point="0 0 0 0.1 0 0 0 0.1 0" element="0 1 2">
+          <elasticity young="50000" poisson="0.25" thickness="0.003" elastic2d="both"/>
+          <pin id="0 2" range="0 1"/>
+        </flexcomp>
+      </frame>
+    </body>
+  </worldbody>
+</mujoco>
+"#;
+        let doc1 = parse_mjcf_str(xml).expect("parse flexcomp xml");
+        assert_eq!(doc1.world_flexcomps.len(), 1);
+        let sponge = &doc1.world_flexcomps[0];
+        assert_eq!(sponge.name, "sponge");
+        assert_eq!(sponge.comp_type, MjcfFlexCompType::Grid);
+        assert_eq!(sponge.dim, 3);
+        assert_eq!(sponge.count, [3, 3, 3]);
+        assert_eq!(sponge.cellcount, Some([2, 2, 2]));
+        assert_eq!(sponge.dof, MjcfFlexDof::Trilinear);
+        assert_eq!(sponge.elasticity.unwrap().young, 250_000.0);
+        assert!(sponge.contact.unwrap().passive);
+        assert!(!sponge.contact.unwrap().internal);
+        assert_eq!(sponge.contact.unwrap().selfcollide, MjcfFlexSelfCollide::Bvh);
+        assert_eq!(sponge.edge.unwrap().equality, MjcfFlexEdgeEquality::Strain);
+        assert_eq!(sponge.pins.len(), 1);
+        assert_eq!(sponge.pins[0].gridrange, vec![0, 0, 0, 0, 2, 2]);
+
+        assert_eq!(doc1.bodies[0].flexcomps.len(), 1);
+        let patch = &doc1.bodies[0].flexcomps[0];
+        assert_eq!(patch.pose.pos, [0.0, 0.0, 0.2]);
+        assert_eq!(patch.comp_type, MjcfFlexCompType::Direct);
+        assert_eq!(patch.dof, MjcfFlexDof::TwoD);
+        assert_eq!(patch.elasticity.unwrap().elastic2d, MjcfFlexElastic2d::Both);
+
+        // Canonical round-trip and byte-level idempotence.
+        let canonical1 = write_mjcf_str(&doc1).expect("write canonical pass 1");
+        let doc2 = parse_mjcf_str(&canonical1).expect("reparse canonical");
+        let canonical2 = write_mjcf_str(&doc2).expect("write canonical pass 2");
+        assert_eq!(canonical1, canonical2, "flexcomp export must be idempotent");
+        assert_eq!(doc2.world_flexcomps, doc1.world_flexcomps);
+        assert_eq!(doc2.bodies[0].flexcomps, doc1.bodies[0].flexcomps);
+
+        // Refusal checks: invalid Poisson, both file+mesh, out-of-range direct element index, inverted pin range.
+        for bad_xml in [
+            r#"<mujoco><worldbody><flexcomp name="a"><elasticity poisson="0.5"/></flexcomp></worldbody></mujoco>"#,
+            r#"<mujoco><worldbody><flexcomp name="a" file="x.obj" mesh="m"/></worldbody></mujoco>"#,
+            r#"<mujoco><worldbody><flexcomp name="a" type="direct" dim="2" point="0 0 0 1 0 0" element="0 1 2"/></worldbody></mujoco>"#,
+            r#"<mujoco><worldbody><flexcomp name="a"><pin range="3 1"/></flexcomp></worldbody></mujoco>"#,
+        ] {
+            assert!(
+                parse_mjcf_str(bad_xml).is_err(),
+                "expected invalid flexcomp XML to fail closed: {bad_xml}"
+            );
+        }
     }
 }
