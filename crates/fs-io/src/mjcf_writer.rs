@@ -1144,7 +1144,11 @@ fn write_camera(
         w.attr_str("mode", &c.mode);
     }
     w.attr_pose("camera", c.pose)?;
-    if !omit || !scalar_close(c.fovy_rad, DEFAULT_FOVY_RAD) {
+    if c.orthographic {
+        if !omit || !scalar_close(c.fovy_rad, 2.0) {
+            w.attr_f64("camera", "fovy", c.fovy_rad)?;
+        }
+    } else if !omit || !scalar_close(c.fovy_rad, DEFAULT_FOVY_RAD) {
         w.attr_f64("camera", "fovy", format_angle(c.fovy_rad, angle_unit))?;
     }
     if !omit || !scalar_close(c.ipd_m, 0.068) {
@@ -2406,5 +2410,40 @@ mod tests {
         ] {
             assert!(parse_mjcf_str(bad).is_err(), "expected refusal for {bad}");
         }
+    }
+
+    #[test]
+    fn orthographic_and_projection_camera_fovy_meters_roundtrip() {
+        let xml = r#"
+<mujoco model="ortho_cam">
+  <compiler angle="degree"/>
+  <worldbody>
+    <camera name="top_ortho" pos="0 0 2" orthographic="true" fovy="1.75" ipd="0.08" resolution="64 48"/>
+    <camera name="side_ortho" pos="2 0 0" projection="orthographic" fovy="3.25"/>
+    <camera name="persp" pos="0 -2 1" fovy="60" ipd="0.064"/>
+  </worldbody>
+</mujoco>"#;
+        let doc1 = parse_mjcf_str(xml).expect("parse ortho cameras");
+        assert!(doc1.world_cameras[0].orthographic);
+        assert!((doc1.world_cameras[0].fovy_rad - 1.75).abs() < 1e-15);
+        assert!(doc1.world_cameras[1].orthographic);
+        assert!((doc1.world_cameras[1].fovy_rad - 3.25).abs() < 1e-15);
+        assert!(!doc1.world_cameras[2].orthographic);
+        assert!((doc1.world_cameras[2].fovy_rad - 60.0_f64.to_radians()).abs() < 1e-15);
+
+        let xml_deg = write_mjcf_with_options(
+            &doc1,
+            MjcfWriteOptions {
+                force_radian: false,
+                ..MjcfWriteOptions::canonical()
+            },
+        )
+        .expect("export degree mode");
+        let doc2 = parse_mjcf_str(&xml_deg).expect("reparse degree mode");
+        assert_eq!(doc2.world_cameras, doc1.world_cameras);
+
+        let xml_rad = write_mjcf_str(&doc1).expect("export canonical radian mode");
+        let doc3 = parse_mjcf_str(&xml_rad).expect("reparse canonical radian mode");
+        assert_eq!(doc3.world_cameras, doc1.world_cameras);
     }
 }

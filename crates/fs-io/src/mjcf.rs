@@ -1136,7 +1136,9 @@ pub struct MjcfCamera {
     pub mode: String,
     /// Pose relative to owning body.
     pub pose: MjcfPose,
-    /// Vertical field of view `[rad]` (converted using `compiler.angle` when specified; default `45°`).
+    /// Vertical field of view `[rad]` for perspective cameras (converted via `compiler.angle`,
+    /// default `45°`), or vertical extent `[m]` when `orthographic == true` (unscaled, matching
+    /// MuJoCo `cam_fovy`).
     pub fovy_rad: f64,
     /// Inter-pupilary distance `[m]`.
     pub ipd_m: f64,
@@ -5073,6 +5075,7 @@ fn parse_mjcf_camera(
             "principalpixel",
             "target",
             "orthographic",
+            "projection",
             "user",
         ],
         mode,
@@ -5083,6 +5086,24 @@ fn parse_mjcf_camera(
         .get("mode")
         .cloned()
         .unwrap_or_else(|| "fixed".to_string());
+    let mut orthographic = match merged.get("orthographic") {
+        Some(s) => parse_bool("camera", "orthographic", s, el.span)?,
+        None => false,
+    };
+    if let Some(proj) = merged.get("projection") {
+        match proj.trim().to_ascii_lowercase().as_str() {
+            "perspective" => orthographic = false,
+            "orthographic" => orthographic = true,
+            other => {
+                return Err(MjcfError::InvalidValue {
+                    element: "camera".to_string(),
+                    attribute: "projection".to_string(),
+                    detail: format!("unsupported projection {other:?} (expected 'perspective' or 'orthographic')"),
+                    at: el.span,
+                });
+            }
+        }
+    }
     let fovy_rad = match merged.get("fovy") {
         Some(s) => {
             let v = parse_f64_scalar("camera", "fovy", s, el.span)?;
@@ -5094,11 +5115,21 @@ fn parse_mjcf_camera(
                     at: el.span,
                 });
             }
-            // In MuJoCo, camera fovy is always in degrees in XML unless compiler specifies otherwise;
-            // honor compiler.angle when Radian vs Degree explicitly.
-            compiler.angle.to_radians(v)
+            if orthographic {
+                // In MuJoCo, orthographic `fovy` is vertical viewport extent [m], NOT an angle.
+                v
+            } else {
+                // Perspective `fovy` follows compiler.angle (degrees by default in MuJoCo).
+                compiler.angle.to_radians(v)
+            }
         }
-        None => 45.0 * DEG_TO_RAD,
+        None => {
+            if orthographic {
+                2.0
+            } else {
+                45.0 * DEG_TO_RAD
+            }
+        }
     };
     let ipd_m = match merged.get("ipd") {
         Some(s) => parse_nonneg_f64("camera", "ipd", s, el.span)?,
@@ -5118,10 +5149,6 @@ fn parse_mjcf_camera(
             Some([v[0], v[1]])
         }
         None => None,
-    };
-    let orthographic = match merged.get("orthographic") {
-        Some(s) => parse_bool("camera", "orthographic", s, el.span)?,
-        None => false,
     };
     Ok(MjcfCamera {
         name: merged.get("name").cloned(),
