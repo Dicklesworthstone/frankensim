@@ -2421,7 +2421,47 @@ impl LoadedRoboticsScene {
                     actuator_lengths[idx] = len;
                     actuator_velocities[idx] = vel;
                     actuator_forces[idx] = force[0];
-                    eval.accumulate_transpose_into(&force, &mut cmd.qfrc_act_other)?;
+                    // Fold exact analytical actuator velocity damping (`-∂f/∂v >= 0`) and
+                    // restoring stiffness (`-∂f/∂l >= 0`) into `WorldCommand::{act_damping,
+                    // act_stiffness}` for single-DOF transmissions with exact linearization
+                    // offset so `qfrc_act` is unchanged at `(q_t, v_t)` while `DiscreteMetric` /
+                    // `ImplicitFast` unconditionally stabilize high-gain servos & dampers.
+                    let mut folded_single_dof = false;
+                    if dt_opt.is_some() && self.world.config().enable_actuation {
+                        let row = eval.row(0);
+                        let mut single: Option<(usize, f64)> = None;
+                        let mut multi = false;
+                        for (d, &g) in row.iter().enumerate() {
+                            if g != 0.0 {
+                                if single.is_none() {
+                                    single = Some((d, g));
+                                } else {
+                                    multi = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !multi {
+                            if let Some((d, g)) = single {
+                                let derivs = spec.eval_derivatives(
+                                    old_state,
+                                    eval_dt,
+                                    &[ctrl[idx]],
+                                    &[len],
+                                    &[vel],
+                                )?;
+                                let kd_dof = g * g * (-derivs.d_force_d_vel[0][0]).max(0.0);
+                                let kp_dof = g * g * (-derivs.d_force_d_len[0][0]).max(0.0);
+                                cmd.act_damping[d] += kd_dof;
+                                cmd.act_stiffness[d] += kp_dof;
+                                cmd.qfrc_act_other[d] += g * force[0] + kd_dof * qvel[d];
+                                folded_single_dof = true;
+                            }
+                        }
+                    }
+                    if !folded_single_dof {
+                        eval.accumulate_transpose_into(&force, &mut cmd.qfrc_act_other)?;
+                    }
                 }
                 CompiledSceneActuator::DcMotor {
                     spec,
@@ -2474,7 +2514,8 @@ impl LoadedRoboticsScene {
                         spec.thermal.t_amb_k,
                         &mut next_st,
                     )?;
-                    let mut torque = out.torque_total_nm;
+                    let raw_tau = out.torque_total_nm;
+                    let mut torque = raw_tau;
                     if let Some([lo, hi]) = *force_range {
                         torque = torque.clamp(lo, hi);
                     }
@@ -2486,7 +2527,57 @@ impl LoadedRoboticsScene {
                     actuator_lengths[idx] = len;
                     actuator_velocities[idx] = vel;
                     actuator_forces[idx] = torque;
-                    eval.accumulate_transpose_into(&[torque], &mut cmd.qfrc_act_other)?;
+                    let mut folded_single_dof = false;
+                    if self.world.config().enable_actuation {
+                        let row = eval.row(0);
+                        let mut single: Option<(usize, f64)> = None;
+                        let mut multi = false;
+                        for (d, &g) in row.iter().enumerate() {
+                            if g != 0.0 {
+                                if single.is_none() {
+                                    single = Some((d, g));
+                                } else {
+                                    multi = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !multi {
+                            if let Some((d, g)) = single {
+                                let derivs = spec.derivatives(
+                                    &old_state,
+                                    dt_s,
+                                    dc_cmd,
+                                    len,
+                                    vel,
+                                    spec.thermal.t_amb_k,
+                                )?;
+                                let clamped_out = force_range
+                                    .is_some_and(|[lo, hi]| raw_tau <= lo || raw_tau >= hi);
+                                let d_elec_l = if clamped_out {
+                                    0.0
+                                } else {
+                                    derivs.d_torque_total[4]
+                                };
+                                let d_elec_v = if clamped_out {
+                                    0.0
+                                } else {
+                                    derivs.d_torque_total[5]
+                                };
+                                let d_damp_v =
+                                    -(b0 + 2.0 * b1 * vel.abs() + 3.0 * b2 * (vel * vel));
+                                let kd_dof = g * g * (-(d_elec_v + d_damp_v)).max(0.0);
+                                let kp_dof = g * g * (-d_elec_l).max(0.0);
+                                cmd.act_damping[d] += kd_dof;
+                                cmd.act_stiffness[d] += kp_dof;
+                                cmd.qfrc_act_other[d] += g * torque + kd_dof * qvel[d];
+                                folded_single_dof = true;
+                            }
+                        }
+                    }
+                    if !folded_single_dof {
+                        eval.accumulate_transpose_into(&[torque], &mut cmd.qfrc_act_other)?;
+                    }
                 }
                 CompiledSceneActuator::BodyAdhesion {
                     link,
@@ -5972,5 +6063,220 @@ mod tests {
             max_err < 1.0e-5,
             "scene analytical smooth_vel_jacobian must match central FD (position + damper + dcmotor + tendon + wing + bias), max_err={max_err}"
         );
+    }
+
+    #[test]
+    fn mjcf_tendon_and_actuator_armature_wire_inertia_coriolis_mass_snapshot_and_fwdinv() {
+        // Two independent slide bodies (cross-tree!) coupled by:
+        // 1) a fixed tendon with direct `armature="1.0"` AND a tendon motor with
+        //    `gear="2"` and `armature="0.5"` -> total tendon armature = 1.0 + 0.5 * 4 = 3.0!
+        //    J_fixed = [1.0, -0.5] -> adds 3.0 * [[1.0, -0.5], [-0.5, 0.25]] to M!
+        // 2) a spatial tendon from world site (0, 1, 0) to a moving hinge body site,
+        //    with `armature="0.8"` -> nonzero Jdot_t * qvel Coriolis bias in `qfrc_bias`!
+        let xml = r#"<mujoco model="tendon_armature_e2e">
+  <option timestep="0.01" gravity="0 0 0"/>
+  <worldbody>
+    <site name="w_anchor" pos="0 1 0"/>
+    <body name="b0" pos="0 0 0">
+      <joint name="s0" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="2.0" diaginertia="0.1 0.1 0.1"/>
+      <geom type="sphere" size="0.05" contype="0" conaffinity="0"/>
+    </body>
+    <body name="b1" pos="0 0 0">
+      <joint name="s1" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="3.0" diaginertia="0.1 0.1 0.1"/>
+      <geom type="sphere" size="0.05" contype="0" conaffinity="0"/>
+    </body>
+    <body name="arm" pos="0 0 0">
+      <joint name="h0" type="hinge" axis="0 0 1"/>
+      <inertial pos="0.5 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+      <site name="arm_tip" pos="1 0 0"/>
+      <geom type="sphere" size="0.05" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="t_cross" armature="1.0">
+      <joint joint="s0" coef="1.0"/>
+      <joint joint="s1" coef="-0.5"/>
+    </fixed>
+    <spatial name="t_spatial" armature="0.8">
+      <site site="w_anchor"/>
+      <site site="arm_tip"/>
+    </spatial>
+  </tendon>
+  <actuator>
+    <motor name="m_cross" tendon="t_cross" gear="2.0" armature="0.5"/>
+  </actuator>
+  <keyframe>
+    <key name="spin" qpos="0 0 0.25" qvel="0 0 1.5"/>
+  </keyframe>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions {
+                initial_keyframe: Some("spin".to_owned()),
+                ..RoboticsImportOptions::default()
+            },
+        )
+        .expect("load tendon armature scene");
+
+        // ctrl = [3.0] on gear=2.0 tendon actuator -> tendon force = 6.0 ->
+        // qfrc_act = [6.0 * 1.0, 6.0 * (-0.5), 0.0] = [6.0, -3.0, 0.0].
+        // Total cross-tree M[0..2, 0..2] = [[2 + 3*1, 3*(-0.5)], [3*(-0.5), 3 + 3*0.25]]
+        //                                = [[5.0, -1.5], [-1.5, 3.75]].
+        let ctrl = [3.0];
+        let snap = scene
+            .extract_forward_snapshot(0.01, &ctrl)
+            .expect("snapshot with tendon armature");
+        let nv = 3usize;
+        let m = &snap.snapshot.mass;
+        assert!((m[0 * nv + 0] - 5.0).abs() <= 1.0e-12, "M[0,0]={}", m[0]);
+        assert!((m[0 * nv + 1] - (-1.5)).abs() <= 1.0e-12, "M[0,1]={}", m[1]);
+        assert!((m[1 * nv + 0] - (-1.5)).abs() <= 1.0e-12, "M[1,0]={}", m[nv]);
+        assert!(
+            (m[1 * nv + 1] - 3.75).abs() <= 1.0e-12,
+            "M[1,1]={}",
+            m[nv + 1]
+        );
+        // Spatial tendon on moving hinge link has nonzero Coriolis bias in qfrc_bias[2]!
+        assert!(
+            snap.snapshot.qfrc_bias[2].abs() > 1.0e-3,
+            "spatial tendon armature must contribute nonzero Coriolis bias, got {}",
+            snap.snapshot.qfrc_bias[2]
+        );
+        // Verify M * qacc_smooth == qfrc_smooth to machine precision!
+        for r in 0..nv {
+            let mut ma = 0.0;
+            for c in 0..nv {
+                ma += m[r * nv + c] * snap.snapshot.qacc_smooth[c];
+            }
+            assert!(
+                (ma - snap.snapshot.qfrc_smooth[r]).abs() <= 1.0e-12,
+                "M*qacc_smooth[{r}] = {ma} != qfrc_smooth = {}",
+                snap.snapshot.qfrc_smooth[r]
+            );
+        }
+        // Check analytic acceleration on the 2x2 cross-tree block:
+        // [[5.0, -1.5], [-1.5, 3.75]] * [a0, a1] = [6.0, -3.0]
+        // det = 18.75 - 2.25 = 16.5; a0 = (3.75*6 + 1.5*(-3))/16.5 = 18/16.5;
+        // a1 = (1.5*6 + 5*(-3))/16.5 = -6/16.5.
+        let exp_a0 = 18.0 / 16.5;
+        let exp_a1 = -6.0 / 16.5;
+        assert!(
+            (snap.snapshot.qacc[0] - exp_a0).abs() <= 1.0e-12,
+            "qacc[0]={} != {exp_a0}",
+            snap.snapshot.qacc[0]
+        );
+        assert!(
+            (snap.snapshot.qacc[1] - exp_a1).abs() <= 1.0e-12,
+            "qacc[1]={} != {exp_a1}",
+            snap.snapshot.qacc[1]
+        );
+        // Exact fwdinv round-trip!
+        let audit = scene
+            .check_fwdinv(0.01, &ctrl, 1.0e-11)
+            .expect("check_fwdinv with cross-tree + spatial tendon armature");
+        assert!(
+            audit.receipt.passed,
+            "fwdinv failed: linf_abs={}",
+            audit.receipt.linf_abs_err
+        );
+    }
+
+    #[test]
+    fn mjcf_high_gain_position_damper_and_dcmotor_stabilized_implicitly_and_close_fwdinv() {
+        // Light wrist link (I = 0.005 kg*m^2) with very stiff PD position servo
+        // (kp = 2000, kv = 100) stepped at large dt = 0.02 s:
+        // explicit stability ratios h*kv/I = 400 >> 2 and h^2*kp/I = 160 >> 4 would blow up
+        // catastrophically under explicit actuation, whereas folding `ActuatorSpec::eval_derivatives`
+        // into `WorldCommand::{act_stiffness, act_damping}` converges smoothly to q_des = 0.5 rad
+        // and closes `check_fwdinv` to machine precision!
+        let xml = r#"
+<mujoco model="stiff_implicit_servo">
+  <compiler angle="radian"/>
+  <option timestep="0.02" gravity="0 0 0"/>
+  <worldbody>
+    <body name="wrist" pos="0 0 0">
+      <joint name="j0" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="0.2" diaginertia="0.005 0.005 0.005"/>
+      <geom type="sphere" size="0.03"/>
+    </body>
+    <body name="wheel" pos="0.5 0 0">
+      <joint name="j1" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="0.2" diaginertia="0.005 0.005 0.005"/>
+      <geom type="sphere" size="0.03"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="stiff_servo" joint="j0" kp="2000" kv="100" forcelimited="true" forcerange="-5000 5000"/>
+    <damper name="stiff_damper" joint="j1" kv="80"/>
+  </actuator>
+</mujoco>
+"#;
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load");
+        scene
+            .world
+            .set_qpos_qvel_in_place_for_fd(&[0.0, 0.0], &[0.0, 10.0]);
+
+        // Verify evaluated command populates exact implicit gains with zero force double-counting.
+        let ev = scene
+            .evaluate_actuators_inner(Some(0.02), &[0.5, 1.0])
+            .expect("eval");
+        assert!((ev.command.act_stiffness[0] - 2000.0).abs() < 1.0e-9);
+        assert!((ev.command.act_damping[0] - 100.0).abs() < 1.0e-9);
+        assert!((ev.command.act_damping[1] - 80.0).abs() < 1.0e-9);
+        let qfrc_act_1 = ev.command.qfrc_act_other[1] - ev.command.act_damping[1] * 10.0;
+        assert!(
+            (qfrc_act_1 - (-800.0)).abs() < 1.0e-9,
+            "damper force at v=10 must equal exact -800 N*m with zero double-counting, got {qfrc_act_1}"
+        );
+
+        // Step 50 times at huge dt = 0.02 s -> smooth unconditional convergence!
+        for _ in 0..50 {
+            scene.step_ctrl(0.02, &[0.5, 1.0]).expect("stiff implicit step");
+            assert!(
+                scene.world.qpos()[0].is_finite() && scene.world.qvel()[0].is_finite(),
+                "stiff servo must remain finite"
+            );
+            assert!(
+                scene.world.qvel()[1].is_finite() && scene.world.qvel()[1].abs() <= 10.0,
+                "stiff damper must decay monotonically without overshoot, got v={}",
+                scene.world.qvel()[1]
+            );
+        }
+        assert!(
+            (scene.world.qpos()[0] - 0.5).abs() < 0.01,
+            "stiff servo must converge to q_des=0.5 rad, got {}",
+            scene.world.qpos()[0]
+        );
+        assert!(
+            scene.world.qvel()[1].abs() < 1.0e-3,
+            "stiff damper must damp wheel velocity to ~0, got {}",
+            scene.world.qvel()[1]
+        );
+
+        // Algebraic forward-vs-inverse self-check closes cleanly with implicit actuator gains!
+        let audit = scene
+            .check_fwdinv(0.02, &[0.5, 1.0], 1.0e-10)
+            .expect("fwdinv stiff servo");
+        assert!(
+            audit.receipt.passed,
+            "stiff implicit actuator fwdinv must pass, err={}",
+            audit.receipt.linf_abs_err
+        );
+
+        // Force-saturated servo drops implicit derivatives cleanly to 0!
+        let ev_sat = scene
+            .evaluate_actuators_inner(Some(0.02), &[100.0, 1.0])
+            .expect("sat eval");
+        assert_eq!(ev_sat.command.act_stiffness[0], 0.0);
+        assert_eq!(ev_sat.command.act_damping[0], 0.0);
     }
 }

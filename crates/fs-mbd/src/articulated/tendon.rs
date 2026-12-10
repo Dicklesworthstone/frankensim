@@ -1671,6 +1671,28 @@ impl TendonWorkspace {
             dof_indices: &self.j_colind,
             jacobian: &self.j_values,
             displacement: eval.force.displacement,
+            armature: 0.0_f64,
+            stiffness: eval.force.dt_dl.max(0.0_f64),
+            damping: eval.force.dt_dldot.max(0.0_f64),
+            is_actuation,
+        }
+    }
+
+    /// Borrow a [`CrossBranchCoupling`] compatible with `discrete_metric::DiscreteMetric`
+    /// (`M + a Jᵀ J + h D + h^2 K`) including `tendon`'s reflected scalar `armature`.
+    #[inline]
+    #[must_use]
+    pub fn as_cross_branch_coupling_for_tendon(
+        &self,
+        tendon: &CompiledTendon,
+        eval: &TendonEvalResult,
+        is_actuation: bool,
+    ) -> CrossBranchCoupling<'_> {
+        CrossBranchCoupling {
+            dof_indices: &self.j_colind,
+            jacobian: &self.j_values,
+            displacement: eval.force.displacement,
+            armature: tendon.spec.armature,
             stiffness: eval.force.dt_dl.max(0.0_f64),
             damping: eval.force.dt_dldot.max(0.0_f64),
             is_actuation,

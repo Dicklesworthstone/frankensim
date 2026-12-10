@@ -911,16 +911,29 @@ impl ImportedRobotModel {
                 None
             };
 
+            let mut reflected_act_armature = 0.0_f64;
+            if let Some(ref tname) = t.name {
+                for act in &self.actuators {
+                    if act.armature.is_finite()
+                        && act.armature > 0.0
+                        && matches!(&act.target, MjcfActuatorTarget::Tendon(target) if target == tname)
+                    {
+                        let g = act.gear[0];
+                        reflected_act_armature += act.armature * (g * g);
+                    }
+                }
+            }
+
             out.push(TendonSpec {
                 name: label,
                 kind,
                 spring,
-                armature: t.armature,
+                armature: t.armature + reflected_act_armature,
                 frictionloss: t.frictionloss,
                 limits,
                 plastic: None,
                 act_force_range: None,
-                cross_tree_armature_policy: CrossTreeArmaturePolicy::Refuse,
+                cross_tree_armature_policy: CrossTreeArmaturePolicy::AllowAndFlag,
             });
         }
         Ok(out)

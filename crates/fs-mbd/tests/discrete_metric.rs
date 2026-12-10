@@ -941,6 +941,7 @@ fn g0_fwdinv_35_dof_g1_standing_with_contacts_pd_damping_and_free_prop() {
             dof_indices: &[9, 15],
             jacobian: &[0.75, -0.75],
             displacement: 0.025,
+            armature: 0.0,
             stiffness: 650.0,
             damping: 9.0,
             is_actuation: false,
@@ -949,6 +950,7 @@ fn g0_fwdinv_35_dof_g1_standing_with_contacts_pd_damping_and_free_prop() {
             dof_indices: &[20, 24, 31],
             jacobian: &[0.5, -0.4, 0.4],
             displacement: -0.018,
+            armature: 0.0,
             stiffness: 420.0,
             damping: 6.5,
             is_actuation: true,
@@ -1169,6 +1171,7 @@ fn g0_first_law_energy_ledger_exact_closure_and_oh_numerical_loss() {
                 dof_indices: &[0, 2],
                 jacobian: &[0.6, -0.5],
                 displacement: coupling_disp,
+                armature: 0.0,
                 stiffness: 35.0,
                 damping: 0.2,
                 is_actuation: false,
@@ -1486,6 +1489,7 @@ fn g0_spd_clamping_keeps_metric_positive_definite_and_preserves_explicit_force()
         dof_indices: &[0, 1],
         jacobian: &[1.0, -1.0],
         displacement: q[0] - q[1],
+        armature: 0.0,
         stiffness: -4.0e4,
         damping: -150.0,
         is_actuation: false,
@@ -1856,6 +1860,7 @@ fn g5_zero_warm_heap_allocations_stage_guards_and_determinism() {
         dof_indices: &[9, 15],
         jacobian: &[0.5, -0.5],
         displacement: 0.01,
+        armature: 0.0,
         stiffness: 200.0,
         damping: 4.0,
         is_actuation: false,
@@ -2719,4 +2724,153 @@ fn step_discrete_metric_dual_pgs_matches_primal_and_balances_energy_ledger() {
     assert!((sol_d.qacc[0] - sol_p.qacc[0]).abs() <= 1.0e-9);
     assert!((vn_pgs[0] - vn_primal[0]).abs() <= 1.0e-10);
     assert!((qn_pgs[0] - qn_primal[0]).abs() <= 1.0e-11);
+}
+
+#[test]
+fn cross_branch_tendon_armature_exact_acceleration_energy_and_fwdinv() {
+    // Three independent slide links (3 trees):
+    // - trees 0 & 1 are coupled by a cross-branch tendon with nonzero reflected inertia `armature`
+    // - tree 2 is sleeping (verifies DenseCholesky sleeping-DoF identity diagonal fix too!)
+    let inertia_box = Mat3::identity();
+    let zero_v = Vec3::new(0.0, 0.0, 0.0);
+    let link0 = Link::new(
+        "s0",
+        None,
+        Se3::identity(),
+        JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None).expect("slide 0"),
+        SpatialInertia::new(2.0, zero_v, inertia_box).expect("inertia"),
+    );
+    let link1 = Link::new(
+        "s1",
+        None,
+        Se3::identity(),
+        JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None).expect("slide 1"),
+        SpatialInertia::new(3.0, zero_v, inertia_box).expect("inertia"),
+    );
+    let link2 = Link::new(
+        "s2_sleep",
+        None,
+        Se3::identity(),
+        JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None).expect("slide 2"),
+        SpatialInertia::new(1.5, zero_v, inertia_box).expect("inertia"),
+    );
+    let model = ArticulatedModel::new(vec![link0, link1, link2]).expect("model");
+
+    let q0 = [0.1, -0.2, 0.0];
+    let v0 = [0.4, -0.3, 0.0];
+    let tau = [5.0, -2.0, 0.0];
+    let z3 = [0.0; 3];
+    let h = 0.01;
+    let j0 = 1.0;
+    let j1 = -0.5;
+    let arm = 4.0;
+    let tree_awake = [true, true, false];
+
+    // Pure-armature coupling (k = 0, d = 0): exact M_tot on awake 2x2 block is
+    // [[m0 + a*j0^2, a*j0*j1], [a*j0*j1, m1 + a*j1^2]] = [[6.0, -2.0], [-2.0, 4.0]].
+    let couplings = [CrossBranchCoupling {
+        dof_indices: &[0, 1],
+        jacobian: &[j0, j1],
+        displacement: 0.0,
+        armature: arm,
+        stiffness: 0.0,
+        damping: 0.0,
+        is_actuation: false,
+    }];
+
+    // Exact analytic solution of [[6, -2], [-2, 4]] * [a0, a1] = [5, -2]:
+    // det = 24 - 4 = 20; a0 = (4*5 + 2*(-2))/20 = 16/20 = 0.8; a1 = (2*5 + 6*(-2))/20 = -2/20 = -0.1.
+    let expected_a0 = 0.8;
+    let expected_a1 = -0.1;
+
+    let mut art_ws = ArticulatedWorkspace::new(&model);
+    let mut metric_ws = DiscreteMetricWorkspace::new(&model, 4).expect("metric_ws");
+    let mut inv_ws = InverseDiscreteWorkspace::for_model(&model, 4);
+
+    for integrator in [
+        ArticulatedIntegrator::DiscreteMetric,
+        ArticulatedIntegrator::ImplicitFast,
+    ] {
+        let inputs = DiscreteMetricInputs {
+            timestep: h,
+            integrator,
+            qfrc_applied: &tau,
+            qfrc_bias: &z3,
+            qfrc_passive_other: &z3,
+            qfrc_act_other: &z3,
+            passive_stiffness: &z3,
+            passive_displacement: &z3,
+            passive_damping: &z3,
+            act_stiffness: &z3,
+            act_displacement: &z3,
+            act_damping: &z3,
+            cross_couplings: &couplings,
+            constraints: &[],
+            tree_awake: Some(&tree_awake),
+            refsafe_enabled: false,
+            constraint_tolerance: DEFAULT_CONSTRAINT_TOL,
+        };
+        let mut qn = [0.0; 3];
+        let mut vn = [0.0; 3];
+        let rec = step_discrete_metric_into(
+            &model,
+            &q0,
+            &v0,
+            &inputs,
+            &mut art_ws,
+            &mut metric_ws,
+            &mut qn,
+            &mut vn,
+        )
+        .expect("step with cross-branch armature and sleeping tree 2");
+        assert_eq!(rec.backend, FactorBackend::DenseCholesky);
+        assert!(
+            (metric_ws.qacc()[0] - expected_a0).abs() <= 1.0e-13,
+            "a0 mismatch: got {}, expected {expected_a0}",
+            metric_ws.qacc()[0]
+        );
+        assert!(
+            (metric_ws.qacc()[1] - expected_a1).abs() <= 1.0e-13,
+            "a1 mismatch: got {}, expected {expected_a1}",
+            metric_ws.qacc()[1]
+        );
+        assert_eq!(metric_ws.qacc()[2], 0.0, "sleeping tree 2 must stay 0");
+        assert!(
+            rec.energy.energy_residual_j.abs() <= rec.energy.energy_tolerance_j,
+            "energy residual {} > tol {} for {integrator:?}",
+            rec.energy.energy_residual_j,
+            rec.energy.energy_tolerance_j
+        );
+        // Verify reflected tendon kinetic energy is counted in kinetic_before_j!
+        let jv0 = j0 * v0[0] + j1 * v0[1];
+        let expected_ke0 = 0.5 * (2.0 * v0[0] * v0[0] + 3.0 * v0[1] * v0[1] + arm * jv0 * jv0);
+        assert!(
+            (rec.energy.kinetic_before_j - expected_ke0).abs() <= 1.0e-13,
+            "kinetic_before_j {} != expected {expected_ke0}",
+            rec.energy.kinetic_before_j
+        );
+
+        // Exact fwdinv round-trip with inverse_discrete_step_into.
+        let mut qacc_d = [0.0; 3];
+        discrete_qacc_from_velocities(&v0, &vn, h, &mut qacc_d).expect("qacc_d");
+        let mut qfrc_inv = [0.0; 3];
+        inverse_discrete_step_into(
+            &model,
+            &q0,
+            &v0,
+            &qacc_d,
+            &inputs,
+            &mut art_ws,
+            &mut metric_ws,
+            &mut inv_ws,
+            &mut qfrc_inv,
+        )
+        .expect("inverse_discrete");
+        let fwdinv = check_fwdinv(&qfrc_inv, &tau, 1.0e-12).expect("check_fwdinv");
+        assert!(
+            fwdinv.passed,
+            "fwdinv failed for {integrator:?}: linf_abs={}",
+            fwdinv.linf_abs_err
+        );
+    }
 }

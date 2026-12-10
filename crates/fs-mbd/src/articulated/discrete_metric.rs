@@ -520,6 +520,9 @@ pub struct CrossBranchCoupling<'a> {
     pub jacobian: &'a [f64],
     /// Current signed spring displacement `l(q) - l_ref`.
     pub displacement: f64,
+    /// Non-negative reflected scalar inertia `a >= 0` (e.g. tendon armature)
+    /// adding `a * Jᵀ J` directly into `M` and `Mtilde`.
+    pub armature: f64,
     /// Signed spring stiffness `k`. Clamped to `max(0, k)` inside `Mtilde`.
     pub stiffness: f64,
     /// Signed viscous damping `d`. Clamped to `max(0, d)` inside `Mtilde`.
@@ -2178,6 +2181,10 @@ impl DiscreteMetricWorkspace {
             let col_ind = self.pattern.col_ind();
             let raw_vals = self.raw_mass.values();
             for row in 0..nv {
+                if self.any_sleeping && !self.dof_awake[row] {
+                    self.dense_metric[row * nv + row] = 1.0;
+                    continue;
+                }
                 let start = row_adr[row];
                 let end = start + row_nnz[row];
                 for slot in start..end {
@@ -2947,8 +2954,15 @@ fn prepare_coupled_cone_step(
         }
     }
     for coupling in inputs.cross_couplings {
-        let w = coupling_metric_weight(coupling, h, include_k);
-        if w == 0.0 {
+        let a_c = coupling.armature.max(0.0);
+        let d_pos = coupling.damping.max(0.0);
+        let k_pos = if include_k {
+            coupling.stiffness.max(0.0)
+        } else {
+            0.0
+        };
+        let w_add = h * d_pos + h * h * k_pos;
+        if a_c == 0.0 && w_add == 0.0 {
             continue;
         }
         for (&ra, &ja) in coupling.dof_indices.iter().zip(coupling.jacobian) {
@@ -2957,7 +2971,13 @@ fn prepare_coupled_cone_step(
             }
             for (&rb, &jb) in coupling.dof_indices.iter().zip(coupling.jacobian) {
                 if jb != 0.0 {
-                    add_dense[ra * nv + rb] += w * ja * jb;
+                    let prod = ja * jb;
+                    if a_c != 0.0 {
+                        mass_dense[ra * nv + rb] += a_c * prod;
+                    }
+                    if w_add != 0.0 {
+                        add_dense[ra * nv + rb] += w_add * prod;
+                    }
                 }
             }
         }
@@ -4104,6 +4124,14 @@ fn compute_discrete_energy_ledger(
     for coupling in inputs.cross_couplings {
         let jv0 = sparse_dot(coupling.dof_indices, coupling.jacobian, qvel);
         let jv1 = sparse_dot(coupling.dof_indices, coupling.jacobian, qvel_next);
+        let a = coupling.armature;
+        if a > 0.0 {
+            let ja = sparse_dot(coupling.dof_indices, coupling.jacobian, &ws.qacc);
+            kinetic_before_j += 0.5 * a * jv0 * jv0;
+            kinetic_after_j += 0.5 * a * jv1 * jv1;
+            kinetic_change_j += 0.5 * h * (jv0 + jv1) * (a * ja);
+            num_loss_m += 0.5 * hh * a * ja * ja;
+        }
         let k = coupling.stiffness;
         if k > 0.0 {
             let du = 0.5 * h * (2.0 * coupling.displacement + h * jv1) * k * jv1;
@@ -4171,13 +4199,14 @@ fn compute_discrete_energy_ledger(
 }
 
 fn coupling_metric_weight(coupling: &CrossBranchCoupling<'_>, h: f64, include_k: bool) -> f64 {
+    let a_pos = coupling.armature.max(0.0);
     let k_pos = if include_k {
         coupling.stiffness.max(0.0)
     } else {
         0.0
     };
     let d_pos = coupling.damping.max(0.0);
-    h * d_pos + h * h * k_pos
+    a_pos + h * d_pos + h * h * k_pos
 }
 
 fn find_csr_slot(pattern: &TreeSparsityPattern, row: usize, col: usize) -> Option<usize> {
@@ -4614,6 +4643,18 @@ fn validate_coupling(
         return Err(DiscreteMetricError::NonFinite {
             field: "cross_coupling.displacement",
             index: 0,
+        });
+    }
+    if !coupling.armature.is_finite() {
+        return Err(DiscreteMetricError::NonFinite {
+            field: "cross_coupling.armature",
+            index: 0,
+        });
+    }
+    if coupling.armature < 0.0 {
+        return Err(DiscreteMetricError::InvalidConstraint {
+            row: 0,
+            reason: "cross_coupling.armature must be >= 0",
         });
     }
     if !coupling.stiffness.is_finite() {

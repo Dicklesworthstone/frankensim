@@ -125,7 +125,8 @@ pub use fs_mbd::articulated::tendon::{
     TendonSpec, TendonSpringLaw, WrapGeomAttachment,
 };
 use fs_mbd::articulated::tendon::{
-    CompiledTendon, TendonError, TendonEvalResult, TendonWorkspace, evaluate_tendon_into,
+    CompiledTendon, TendonError, TendonEvalResult, TendonWorkspace,
+    accumulate_armature_coriolis_bias, accumulate_armature_mass_dense, evaluate_tendon_into,
     update_plastic_yield,
 };
 use fs_mbd::articulated::tree_sparse::{TreeSparseFactor, TreeSparseMatrix, crba_into_masked};
@@ -784,6 +785,11 @@ pub struct RoboticsWorldConfig {
     /// Enable MuJoCo equivalent inertia-box fluid fallback on awake links that have no
     /// registered [`EllipsoidFluidGeom`]s when `fluid_medium.is_active()` (default `true`).
     pub enable_fluid_inertia_box_fallback: bool,
+    /// Fold diagonal dissipative fluid drag velocity derivatives (`-∂qfrc_fluid/∂qvel >= 0`
+    /// from `FluidJacobianMode::DragOnlyDissipative`) implicitly into `M + h D` under
+    /// `DiscreteMetric` and `ImplicitFast` (default `true`), preventing explicit fluid
+    /// instability on lightweight or high-viscosity bodies while preserving exact `fwdinv`.
+    pub enable_implicit_fluid_damping: bool,
     /// Enable unilateral joint and tendon limit constraints (default `true`; maps to
     /// MuJoCo `<flag limit="enable|disable"/>`).
     pub enable_limits: bool,
@@ -839,6 +845,7 @@ impl Default for RoboticsWorldConfig {
             enable_primal_warmstart: true,
             fluid_medium: FluidMedium::vacuum(),
             enable_fluid_inertia_box_fallback: true,
+            enable_implicit_fluid_damping: true,
             enable_limits: true,
             enable_equalities: true,
             enable_passive_springs: true,
@@ -3084,16 +3091,8 @@ impl RoboticsWorld {
 
     /// Compile and register a fixed or spatial MuJoCo tendon (`TwoSided` or
     /// `PullOnlyDampedCable`, optional unilateral length limits, dry `frictionloss`,
-    /// and elasto-plastic `spring_yield`).
-    ///
-    /// Refuses nonzero `spec.armature` because `DiscreteMetricInputs` does not yet
-    /// fold reflected tendon inertia `a * J^T J` into the sparse mass matrix.
+    /// reflected `armature` inertia + Coriolis bias, and elasto-plastic `spring_yield`).
     pub fn add_tendon(&mut self, spec: TendonSpec) -> Result<usize, RoboticsWorldError> {
-        if spec.armature > 0.0 {
-            return Err(RoboticsWorldError::Invalid(
-                "nonzero tendon armature is not yet supported by RoboticsWorld",
-            ));
-        }
         let compiled =
             CompiledTendon::compile(&self.model, spec).map_err(RoboticsWorldError::Tendon)?;
         let mut ws = TendonWorkspace::for_model(&self.model, 8);
@@ -5050,8 +5049,9 @@ impl RoboticsWorld {
             subtree_com.extend_from_slice(&[c.x, c.y, c.z]);
         }
 
-        // Stage 3: Full dense mass matrix M(qpos) (including joint reflected armature).
+        // Stage 3: Full dense mass matrix M(qpos) (including joint + tendon reflected armature).
         let mut mass = vec![0.0_f64; nv * nv];
+        let mut has_tendon_armature = false;
         if nv > 0 {
             crba_into_masked(
                 &self.model,
@@ -5064,6 +5064,20 @@ impl RoboticsWorld {
             self.imp_mass
                 .full_m_into(&mut mass)
                 .map_err(RoboticsWorldError::Articulated)?;
+            for (ti, tendon) in self.tendons.iter().enumerate() {
+                let arm = tendon.spec().armature;
+                if arm > 0.0 {
+                    has_tendon_armature = true;
+                    accumulate_armature_mass_dense(
+                        nv,
+                        arm,
+                        self.tendon_ws[ti].sparse_colind(),
+                        self.tendon_ws[ti].sparse_values(),
+                        &mut mass,
+                    )
+                    .map_err(RoboticsWorldError::Tendon)?;
+                }
+            }
         }
 
         // Stage 4–6: exact force & acceleration vectors from metric_ws + M^{-1} qfrc_smooth.
@@ -5092,12 +5106,16 @@ impl RoboticsWorld {
         }
         let mut qacc_smooth = vec![0.0_f64; nv];
         if nv > 0 {
-            self.imp_factor
-                .factor_into(&self.imp_mass)
-                .map_err(RoboticsWorldError::Articulated)?;
-            self.imp_factor
-                .solve_into_masked(&qfrc_smooth, &dof_awake, &mut qacc_smooth)
-                .map_err(RoboticsWorldError::Articulated)?;
+            if has_tendon_armature {
+                solve_spd_dense_masked(nv, &mass, &dof_awake, &qfrc_smooth, &mut qacc_smooth)?;
+            } else {
+                self.imp_factor
+                    .factor_into(&self.imp_mass)
+                    .map_err(RoboticsWorldError::Articulated)?;
+                self.imp_factor
+                    .solve_into_masked(&qfrc_smooth, &dof_awake, &mut qacc_smooth)
+                    .map_err(RoboticsWorldError::Articulated)?;
+            }
         }
 
         let scale = mass_matrix_scale(&self.model, &self.com_ws);
@@ -5874,10 +5892,10 @@ impl RoboticsWorld {
             ),
         };
 
-        // RNEA bias (gravity + Coriolis + centrifugal).
+        // RNEA bias (gravity + Coriolis + centrifugal + tendon armature Coriolis bias).
         let zero_acc = vec![0.0; nv];
         let zero_w = vec![Wrench::default(); nlink];
-        let qfrc_bias: Vec<f64> = inverse_dynamics_into(
+        let mut qfrc_bias: Vec<f64> = inverse_dynamics_into(
             &self.model,
             base,
             &self.qpos,
@@ -6085,6 +6103,17 @@ impl RoboticsWorld {
                 continue;
             }
             let ev = &tendon_evals[ti];
+            let tendon_armature = tendon.spec().armature;
+            if tendon_armature > 0.0 && ev.jdot_qvel != 0.0 {
+                accumulate_armature_coriolis_bias(
+                    tendon_armature,
+                    ev.jdot_qvel,
+                    cols,
+                    vals,
+                    &mut qfrc_bias,
+                )
+                .map_err(RoboticsWorldError::Tendon)?;
+            }
             let has_spring_or_damp = (self.config.enable_passive_springs
                 && (ev.force.dt_dl > 0.0 || ev.force.frc_spring != 0.0))
                 || (self.config.enable_passive_dampers
@@ -6092,8 +6121,9 @@ impl RoboticsWorld {
                 || (self.config.enable_passive_springs
                     && self.config.enable_passive_dampers
                     && ev.force.tension != 0.0);
-            if has_spring_or_damp {
-                let mut coupling = self.tendon_ws[ti].as_cross_branch_coupling(ev, false);
+            if has_spring_or_damp || tendon_armature > 0.0 {
+                let mut coupling =
+                    self.tendon_ws[ti].as_cross_branch_coupling_for_tendon(tendon, ev, false);
                 if !self.config.enable_passive_springs {
                     coupling.stiffness = 0.0;
                 }
@@ -6106,7 +6136,9 @@ impl RoboticsWorld {
                 // residual `(-tension) - (-dt_dl * displacement - dt_dldot * Ldot)` to
                 // `qfrc_passive_other` so the explicit RHS equals exact `-tension` with zero
                 // double-counting!
-                if matches!(tendon.spec().spring, TendonSpringLaw::PullOnlyDampedCable { .. }) {
+                if has_spring_or_damp
+                    && matches!(tendon.spec().spring, TendonSpringLaw::PullOnlyDampedCable { .. })
+                {
                     let linear_f = -coupling.stiffness * coupling.displacement
                         - coupling.damping * ev.velocity;
                     let exact_f = match (
@@ -6127,14 +6159,16 @@ impl RoboticsWorld {
                         }
                     }
                 }
-                if coupling.stiffness != 0.0 || coupling.damping != 0.0 {
+                if coupling.armature > 0.0 || coupling.stiffness != 0.0 || coupling.damping != 0.0 {
                     cross_couplings.push(coupling);
                 }
             }
         }
 
         // Aerodynamic & hydrodynamic fluid forces (`InertiaBoxFluidBody` fallback +
-        // per-geom `EllipsoidFluidGeom` drag, Lamb added-mass, Kutta-Joukowski & Magnus lift).
+        // per-geom `EllipsoidFluidGeom` drag, Lamb added-mass, Kutta-Joukowski & Magnus lift),
+        // with optional implicit diagonal dissipative drag stabilization under
+        // `DiscreteMetric` / `ImplicitFast`.
         let mut qfrc_fluid = vec![0.0_f64; nv];
         let mut fluid_receipt = FluidAccumulationReceipt::default();
         if self.config.enable_passive_fluid && self.config.fluid_medium.is_active() && nv > 0 {
@@ -6149,25 +6183,60 @@ impl RoboticsWorld {
                 body_twist: prep.link_twists.clone(),
             };
             let fluid_awake = self.config.enable_sleep.then_some(tree_awake.as_slice());
-            fluid_receipt = accumulate_fluid_forces_and_jacobians(
-                &self.model,
-                &self.qpos,
-                &kin,
-                &self.config.fluid_medium,
-                &self.ellipsoid_fluid_geoms,
-                self.config.enable_fluid_inertia_box_fallback,
-                fluid_awake,
-                FluidJacobianMode::None,
-                fluid_ws,
-                &mut qfrc_fluid,
-                None,
-            )
-            .map_err(RoboticsWorldError::Fluid)?;
-            for d in 0..nv {
-                if dof_awake[d] {
-                    qfrc_passive_other[d] += qfrc_fluid[d];
-                } else {
-                    qfrc_fluid[d] = 0.0;
+            let use_implicit_fluid = self.config.enable_implicit_fluid_damping
+                && matches!(
+                    self.config.integrator,
+                    ArticulatedIntegrator::DiscreteMetric | ArticulatedIntegrator::ImplicitFast
+                );
+            if use_implicit_fluid {
+                let mut fluid_vel_jac = vec![0.0_f64; nv * nv];
+                fluid_receipt = accumulate_fluid_forces_and_jacobians(
+                    &self.model,
+                    &self.qpos,
+                    &kin,
+                    &self.config.fluid_medium,
+                    &self.ellipsoid_fluid_geoms,
+                    self.config.enable_fluid_inertia_box_fallback,
+                    fluid_awake,
+                    FluidJacobianMode::DragOnlyDissipative,
+                    fluid_ws,
+                    &mut qfrc_fluid,
+                    Some(&mut fluid_vel_jac),
+                )
+                .map_err(RoboticsWorldError::Fluid)?;
+                for d in 0..nv {
+                    if dof_awake[d] {
+                        let b_fluid = (-fluid_vel_jac[d * nv + d]).max(0.0);
+                        p_damp[d] += b_fluid;
+                        // Offset by `+b_fluid * qvel[d]` so `qfrc_passive[d] = qfrc_passive_other[d]
+                        // - p_damp[d] * qvel[d]` equals exact `qfrc_fluid[d]` with zero double-counting,
+                        // while `M_eff` gains `+h * b_fluid` for unconditional viscous stability!
+                        qfrc_passive_other[d] += qfrc_fluid[d] + b_fluid * self.qvel[d];
+                    } else {
+                        qfrc_fluid[d] = 0.0;
+                    }
+                }
+            } else {
+                fluid_receipt = accumulate_fluid_forces_and_jacobians(
+                    &self.model,
+                    &self.qpos,
+                    &kin,
+                    &self.config.fluid_medium,
+                    &self.ellipsoid_fluid_geoms,
+                    self.config.enable_fluid_inertia_box_fallback,
+                    fluid_awake,
+                    FluidJacobianMode::None,
+                    fluid_ws,
+                    &mut qfrc_fluid,
+                    None,
+                )
+                .map_err(RoboticsWorldError::Fluid)?;
+                for d in 0..nv {
+                    if dof_awake[d] {
+                        qfrc_passive_other[d] += qfrc_fluid[d];
+                    } else {
+                        qfrc_fluid[d] = 0.0;
+                    }
                 }
             }
         }
@@ -6217,6 +6286,7 @@ impl RoboticsWorld {
                 }
             }
             for coupling in &cross_couplings {
+                let a_c = coupling.armature.max(0.0);
                 let d_c = coupling.damping.max(0.0);
                 let k_c = if include_k {
                     coupling.stiffness.max(0.0)
@@ -6226,7 +6296,7 @@ impl RoboticsWorld {
                 for (&dof, &j) in coupling.dof_indices.iter().zip(coupling.jacobian) {
                     if dof < nv && dof_awake[dof] {
                         let diag_idx = row_adr[dof] + row_nnz[dof] - 1;
-                        vals[diag_idx] += (h * d_c + (h * h) * k_c) * (j * j);
+                        vals[diag_idx] += (a_c + h * d_c + (h * h) * k_c) * (j * j);
                     }
                 }
             }
@@ -8534,6 +8604,71 @@ fn world_shape_to_tactile_shape(shape: &WorldShape) -> TactileTargetShape<'_> {
     }
 }
 
+fn solve_spd_dense_masked(
+    nv: usize,
+    mass: &[f64],
+    dof_awake: &[bool],
+    rhs: &[f64],
+    out: &mut [f64],
+) -> Result<(), RoboticsWorldError> {
+    let mut chol = vec![0.0_f64; nv * nv];
+    for i in 0..nv {
+        if !dof_awake[i] {
+            chol[i * nv + i] = 1.0;
+            continue;
+        }
+        for j in 0..=i {
+            if !dof_awake[j] {
+                continue;
+            }
+            let mut sum = mass[i * nv + j];
+            for k in 0..j {
+                if dof_awake[k] {
+                    sum -= chol[i * nv + k] * chol[j * nv + k];
+                }
+            }
+            if i == j {
+                if !(sum.is_finite() && sum > 0.0) {
+                    return Err(RoboticsWorldError::Invalid(
+                        "non-positive-definite mass matrix with tendon armature",
+                    ));
+                }
+                chol[i * nv + i] = det::sqrt(sum);
+            } else {
+                chol[i * nv + j] = sum / chol[j * nv + j];
+            }
+        }
+    }
+    let mut y = vec![0.0_f64; nv];
+    for i in 0..nv {
+        if !dof_awake[i] {
+            y[i] = 0.0;
+            continue;
+        }
+        let mut sum = rhs[i];
+        for k in 0..i {
+            if dof_awake[k] {
+                sum -= chol[i * nv + k] * y[k];
+            }
+        }
+        y[i] = sum / chol[i * nv + i];
+    }
+    for i in (0..nv).rev() {
+        if !dof_awake[i] {
+            out[i] = 0.0;
+            continue;
+        }
+        let mut sum = y[i];
+        for k in (i + 1)..nv {
+            if dof_awake[k] {
+                sum -= chol[k * nv + i] * out[k];
+            }
+        }
+        out[i] = sum / chol[i * nv + i];
+    }
+    Ok(())
+}
+
 fn se3_to_collider_pose(se3: Se3) -> Result<ColliderPose, RoboticsWorldError> {
     let t = se3.translation();
     let q: Quat = *se3.rotation().as_quat();
@@ -10216,10 +10351,37 @@ mod tests {
             w_fl.qvel()[0]
         );
 
-        // 3. Explicit refusal of unsupported nonzero tendon armature.
-        let mut arm_spec = TendonSpec::fixed("bad_armature", vec![(0, 1.0)]);
-        arm_spec.armature = 0.2;
-        assert!(w_fl.add_tendon(arm_spec).is_err());
+        // 3. Live nonzero tendon armature: adds reflected inertia a * c^2 into M and Mtilde.
+        let mut arm_spec = TendonSpec::fixed("pulley_armature", vec![(0, 2.0)]);
+        arm_spec.armature = 1.5; // reflected inertia = 1.5 * 2^2 = 6.0 kg on m=1.0 -> M_eff=7.0 kg
+        let mut w_arm = RoboticsWorld::new(
+            Arc::clone(&model),
+            vec![0.0],
+            vec![0.0],
+            RoboticsWorldConfig {
+                gravity_world: [0.0, 0.0, 0.0],
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("arm world");
+        w_arm.add_tendon(arm_spec).expect("add tendon with armature");
+        let mut arm_cmd = WorldCommand::zero(1);
+        arm_cmd.qfrc_applied[0] = 14.0;
+        w_arm.step(0.01, &arm_cmd).expect("step with tendon armature");
+        // Exact analytical a = 14.0 / (1.0 + 1.5 * 4.0) = 2.0 m/s^2 -> v = 0.02 m/s.
+        assert!(
+            (w_arm.qvel()[0] - 0.02).abs() <= 1.0e-12,
+            "reflected tendon armature acceleration mismatch: got v={}, expected 0.02",
+            w_arm.qvel()[0]
+        );
+        let audit = w_arm
+            .check_fwdinv(0.01, &arm_cmd, 1.0e-11)
+            .expect("fwdinv with tendon armature");
+        assert!(
+            audit.receipt.passed,
+            "fwdinv must pass with tendon armature: linf_abs={}",
+            audit.receipt.linf_abs_err
+        );
     }
 
     #[test]
@@ -13038,6 +13200,91 @@ mod tests {
         assert!(
             jac_fast.at(2, 2).unwrap().abs() < 1.0e-12 && jac.at(2, 2).unwrap() < -1.0e-2,
             "fluid velocity Jacobian must contribute strictly negative diagonal drag on glider"
+        );
+    }
+
+    #[test]
+    fn implicit_fluid_damping_stabilizes_stiff_viscous_micro_sphere_and_closes_fwdinv() {
+        // Lightweight micro-sphere (m = 1e-4 kg, r = 0.05 m) in high-viscosity fluid
+        // (viscosity = 50 Pa*s -> Stokes drag b ~ 47 N*s/m -> explicit dt limit ~ 4.2 us).
+        // Stepping at dt = 0.01 s (~2,300x larger than explicit stability limit!):
+        // explicit fluid drag explodes exponentially, whereas implicit dissipative fluid
+        // damping remains unconditionally stable and closes check_fwdinv to < 1e-11!
+        let inertia = iso_inertia(1.0e-4, 1.0e-7);
+        let model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "micro_bead",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                inertia,
+            )])
+            .expect("model"),
+        );
+        let q0 = vec![0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+        let v0 = vec![0.0, 0.0, -1.0, 0.0, 0.0, 0.0];
+        let cmd = WorldCommand::zero(6);
+        let viscous = FluidMedium {
+            density_kg_m3: 1000.0,
+            viscosity_pa_s: 50.0,
+            wind_world_m_s: Vec3::new(0.0, 0.0, 0.0),
+        };
+        let geom = EllipsoidFluidGeom::new(
+            0,
+            Se3::identity(),
+            [0.05, 0.05, 0.05],
+            EllipsoidFluidCoeffs::mujoco_default(),
+        )
+        .expect("ellipsoid");
+
+        let mut w_exp = RoboticsWorld::new(
+            Arc::clone(&model),
+            q0.clone(),
+            v0.clone(),
+            RoboticsWorldConfig {
+                fluid_medium: viscous,
+                enable_implicit_fluid_damping: false,
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("explicit fluid world");
+        w_exp.add_ellipsoid_fluid_geom(geom).unwrap();
+
+        let mut w_imp = RoboticsWorld::new(
+            Arc::clone(&model),
+            q0,
+            v0,
+            RoboticsWorldConfig {
+                fluid_medium: viscous,
+                enable_implicit_fluid_damping: true,
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("implicit fluid world");
+        w_imp.add_ellipsoid_fluid_geom(geom).unwrap();
+
+        let dt = 0.01;
+        for _ in 0..10 {
+            let _ = w_exp.step(dt, &cmd);
+            w_imp.step(dt, &cmd).expect("implicit viscous step must stay finite");
+        }
+        assert!(
+            !w_exp.qvel()[2].is_finite() || w_exp.qvel()[2].abs() > 1.0e6,
+            "explicit fluid drag must blow up at 2300x stability limit, got vz={}",
+            w_exp.qvel()[2]
+        );
+        assert!(
+            w_imp.qvel()[2].is_finite() && w_imp.qvel()[2] < 0.0 && w_imp.qvel()[2] > -0.1,
+            "implicit fluid drag must settle smoothly near terminal velocity, got vz={}",
+            w_imp.qvel()[2]
+        );
+        let audit = w_imp
+            .check_fwdinv(dt, &cmd, 1.0e-10)
+            .expect("fwdinv with implicit fluid damping");
+        assert!(
+            audit.receipt.passed,
+            "implicit fluid fwdinv must close algebraically, err={}",
+            audit.receipt.linf_abs_err
         );
     }
 }
