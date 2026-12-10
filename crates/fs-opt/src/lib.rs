@@ -46,6 +46,9 @@ pub mod pseudo_inertia;
 pub mod reverse;
 mod reverse_problem;
 mod serial;
+/// Robotics system identification: time series, bound-fixed delayed windowing,
+/// robust box-constrained Levenberg–Marquardt, and nullspace-aware confidence intervals.
+pub mod sysid;
 
 pub use product_ops::ProductDifferentialError;
 pub use reverse_problem::{AugmentedLagrangian, ProblemEvaluation, ReverseProblem, ReverseProblemError};
