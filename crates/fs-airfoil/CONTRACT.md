@@ -116,6 +116,43 @@ continuous-memory rebasing against an independent lag solution, physical
 midpoint separation, and fourfold error reduction on halving the physical step
 for both circulation and separation under `s(t)=t+t²/4`.
 
+## Analytical section-polar derivatives
+
+`SectionPolar::eval_with_derivatives` returns the original coefficient values
+and regime together with analytical partials with respect to incidence and
+Reynolds number. Alpha and log-Re interpolation, moving stall/separation
+angles, the held stall-drag interpolation, flat-plate trigonometry, symmetric
+half-range reflection and strict tensor B-spline residuals are differentiated
+on their selected pieces. No input perturbations or query allocations are used.
+The original `eval`, `eval_with_regime`, identity bytes and source-card admission
+are unchanged. Nonrepresentable slopes refuse explicitly rather than returning
+nonfinite tangent data.
+
+At a linear-table knot the lower interval supplies the slope, except at an
+admitted lower edge, where the interior upper interval is used. Alpha reflection
+happens before this selection. At an exact Reynolds slice with unequal alpha
+coverage, an unavailable side is not sampled: the other admitted side is used,
+or the Reynolds partial is zero for an isolated admitted point. Singleton table
+axes contribute zero interpolation partial. The flat-plate transition uses the same admitted
+Reynolds direction for its drag anchor and moving regime boundaries, including
+the original fallback to the current stall angle outside a curve's Re coverage.
+These choices do not claim differentiability across a kink, an isolated point,
+or a discontinuous regime change.
+
+`ResidualSurface::gradient` differentiates its existing clamped tensor-product
+cubic spline analytically using quadratic basis functions. Box endpoints use
+the interior derivative; an axis clamped outside its box has zero derivative.
+`CoefficientTable::gradient_strict` preserves strict fitted-domain admission and
+the first covering patch at a shared alpha boundary. A C0 patch seam therefore
+retains its selected one-sided slope. Polar residuals convert log-Re partials
+to Re partials using `1/(Re ln(10))`.
+
+The existing `fit_battery` and `polar_cards` targets check cubic and multilinear
+polynomial derivatives, C0 seams, table knots, symmetry, moving transition
+boundaries, strict refusals, unequal/singleton domain directions and intervals
+narrower than the previous consumer's finite-difference stencil. Coefficients
+are compared with the unchanged value path; the existing golden checks remain.
+
 ## Invariants
 
 - Angles in radians everywhere (units rule, frame-conventions-v1).

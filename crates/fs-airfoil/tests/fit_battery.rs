@@ -89,6 +89,59 @@ fn basis_partitions_unity_and_reproduces_linears() {
 }
 
 #[test]
+fn spline_gradients_match_tensor_polynomials_and_endpoint_limits() {
+    let axes = [axis("alpha_rad", -0.3, 0.4, 7), axis("log10_re", 5.0, 7.0, 5), axis("delta_rad", -0.5, 0.5, 4)];
+    let mut coef = Vec::new();
+    for i in 0..axes[0].n_coef {
+        for j in 0..axes[1].n_coef {
+            for k in 0..axes[2].n_coef {
+                coef.push((1.0 + 2.0 * axes[0].greville(i)) * (3.0 - 0.2 * axes[1].greville(j)) * (0.7 + 0.4 * axes[2].greville(k)));
+            }
+        }
+    }
+    let surface = ResidualSurface { axes, coef, constraints: vec![] };
+    for a in [-0.3, -0.13, 0.05, 0.4] {
+        for r in [5.0, 5.7, 7.0] {
+            for d in [-0.5, 0.12, 0.5] {
+                let got = surface.gradient([a, r, d]);
+                let want = [2.0 * (3.0 - 0.2 * r) * (0.7 + 0.4 * d), -0.2 * (1.0 + 2.0 * a) * (0.7 + 0.4 * d), 0.4 * (1.0 + 2.0 * a) * (3.0 - 0.2 * r)];
+                for (g, w) in got.into_iter().zip(want) {
+                    assert!((g - w).abs() < 2e-13, "{got:?} vs {want:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(surface.gradient([-0.4, 6.0, 0.0])[0], 0.0);
+    assert_eq!(surface.gradient([0.0, 8.0, 0.0])[1], 0.0);
+    let cubic = ResidualSurface {
+        axes: [axis("alpha_rad", 0.0, 1.0, 4), axis("log10_re", 5.0, 7.0, 1), axis("delta_rad", -1.0, 1.0, 1)],
+        coef: vec![0.0, 0.0, 0.0, 1.0], constraints: vec![],
+    };
+    for x in [0.0, 0.1, 0.45, 0.8, 1.0] {
+        let g = cubic.gradient([x, 6.0, 0.0]);
+        assert!((g[0] - 3.0 * x * x).abs() < 1e-14);
+        assert_eq!([g[1], g[2]], [0.0, 0.0]);
+    }
+}
+
+#[test]
+fn strict_table_gradient_uses_the_selected_patch_at_a_c0_seam() {
+    let patch = |lo: f64, hi: f64, slope: f64| {
+        let a = axis("alpha_rad", lo, hi, 4);
+        let coef = (0..4).map(|i| 1.0 + slope * (a.greville(i) - 1.0)).collect();
+        RegimePatch { regime: "fixture", surface: ResidualSurface {
+            axes: [a, axis("log10_re", 5.0, 7.0, 1), axis("delta_rad", -1.0, 1.0, 1)],
+            coef, constraints: vec![],
+        } }
+    };
+    let table = CoefficientTable { kind: SurfaceKind::Wing, channel: "cl-residual", dossier_record: "test-fixture:piecewise-linear".into(), conventions: good_block(), patches: vec![patch(0.0, 1.0, 1.0), patch(1.0, 2.0, 3.0)] };
+    table.validate(1e-12).unwrap();
+    assert_eq!(table.gradient_strict([1.0, 6.0, 0.0]).unwrap(), [1.0, 0.0, 0.0]);
+    assert!((table.gradient_strict([1.1, 6.0, 0.0]).unwrap()[0] - 3.0).abs() < 1e-14);
+    assert_eq!(table.gradient_strict([-0.1, 6.0, 0.0]).unwrap_err().code, table.eval_strict([-0.1, 6.0, 0.0]).unwrap_err().code);
+}
+
+#[test]
 fn fit_round_trips_synthetic_data() {
     // Ground truth: a smooth deterministic function over (α, logRe, δ).
     let truth = |x: [f64; 3]| 0.4 * x[0] - 0.05 * (x[1] - 6.0) + 0.2 * x[0] * x[2] + 0.1;

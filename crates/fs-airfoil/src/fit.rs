@@ -112,6 +112,44 @@ impl BsplineAxis {
         (k - 3, nvals)
     }
 
+    /// Derivatives of the same four cubic basis functions. The degree-two
+    /// basis gives `N'_{i,3} = 3 N_{i,2}/(t[i+3]-t[i])
+    /// - 3 N_{i+1,2}/(t[i+4]-t[i+1])`. Endpoints use the interior limit;
+    /// outside the box the evaluated surface is constant because of clamping.
+    fn basis_derivative(&self, x: f64) -> [f64; 4] {
+        if self.n_coef == 1 || x < self.lo || x > self.hi {
+            return [0.0; 4];
+        }
+        let interior = self.n_coef - 3;
+        let step = (self.hi - self.lo) / interior as f64;
+        let k = (((x - self.lo) / step) as usize).min(interior - 1) + 3;
+        let mut quadratic = [1.0, 0.0, 0.0];
+        let mut left = [0.0; 3];
+        let mut right = [0.0; 3];
+        for degree in 1..=2 {
+            left[degree] = x - self.knot(k + 1 - degree);
+            right[degree] = self.knot(k + degree) - x;
+            let mut saved = 0.0;
+            for r in 0..degree {
+                let temp = quadratic[r] / (right[r + 1] + left[degree - r]);
+                quadratic[r] = saved + right[r + 1] * temp;
+                saved = left[degree - r] * temp;
+            }
+            quadratic[degree] = saved;
+        }
+        let mut derivative = [0.0; 4];
+        for (r, value) in derivative.iter_mut().enumerate() {
+            let i = k - 3 + r;
+            if r > 0 {
+                *value += 3.0 * quadratic[r - 1] / (self.knot(i + 3) - self.knot(i));
+            }
+            if r < 3 {
+                *value -= 3.0 * quadratic[r] / (self.knot(i + 4) - self.knot(i + 1));
+            }
+        }
+        derivative
+    }
+
     /// Greville abscissa of coefficient `i` (the x where a linear function's
     /// exact-reproduction coefficient lives).
     #[must_use]
@@ -235,6 +273,34 @@ impl ResidualSurface {
             }
         }
         acc
+    }
+
+    /// Analytical partial derivatives with respect to `(alpha, log10 Re, delta)`.
+    /// This differentiates the same clamped tensor-product spline as [`Self::eval`].
+    /// A degenerate axis has zero derivative; at a box endpoint the derivative
+    /// is the interior one-sided limit. No perturbations or allocations are used.
+    #[must_use]
+    pub fn gradient(&self, x: [f64; 3]) -> [f64; 3] {
+        let (i0, b0) = self.axes[0].basis(x[0]);
+        let (i1, b1) = self.axes[1].basis(x[1]);
+        let (i2, b2) = self.axes[2].basis(x[2]);
+        let d0 = self.axes[0].basis_derivative(x[0]);
+        let d1 = self.axes[1].basis_derivative(x[1]);
+        let d2 = self.axes[2].basis_derivative(x[2]);
+        let (n1, n2) = (self.axes[1].n_coef, self.axes[2].n_coef);
+        let width = |axis: &BsplineAxis| if axis.n_coef == 1 { 1 } else { 4 };
+        let mut gradient = [0.0; 3];
+        for (a, &w_a) in b0.iter().enumerate().take(width(&self.axes[0])) {
+            for (b, &w_b) in b1.iter().enumerate().take(width(&self.axes[1])) {
+                for (c, &w_c) in b2.iter().enumerate().take(width(&self.axes[2])) {
+                    let coef = self.coef[((i0 + a) * n1 + (i1 + b)) * n2 + (i2 + c)];
+                    gradient[0] += d0[a] * w_b * w_c * coef;
+                    gradient[1] += w_a * d1[b] * w_c * coef;
+                    gradient[2] += w_a * w_b * d2[c] * coef;
+                }
+            }
+        }
+        gradient
     }
 
     /// Verify every declared coefficient-difference constraint.
