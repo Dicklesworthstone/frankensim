@@ -300,11 +300,12 @@ impl<'a> TrimDomain<'a> {
         };
         let before = meter.limit - meter.used;
         let mut remaining = before;
-        let result = self.source.classify_box_with_depth_budget_and_poll(
-            [u0, v0],
-            [u1, v1],
+        let result = self.source.classify_box_with_resources(
+            [[u0, v0], [u1, v1]],
             if min == max { 4 } else { 2 },
             &mut remaining,
+            None,
+            min[0] < max[0] && min[1] < max[1],
             cancel,
         );
         meter.used += before - remaining;

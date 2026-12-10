@@ -9,9 +9,10 @@
 //! estimate. A successor interval/Taylor path owns certified distance and sign.
 
 use crate::NurbsError;
+use crate::basis::KnotSpanRun;
 use crate::closest::{
     CLOSEST_MAX_BASE_WORK_UNITS, CLOSEST_MAX_SPLITS, closest_point_surface_in_region_with_poll,
-    norm3, preflight_surface_subdivision, surface_base_work_units,
+    norm3, preflight_surface_subdivision_with_poll, surface_base_work_units_with_poll,
     surface_subdivision_work_per_split,
 };
 use crate::rat::Rat;
@@ -69,6 +70,12 @@ pub struct SdfDistanceBudget {
     pub max_splits_per_surface: u32,
     /// Maximum exact trim-classification work units over the complete query.
     pub max_trim_work_units: u128,
+}
+
+struct SdfDistanceState<'a> {
+    query: SdfQuery,
+    surface: AdmittedNurbsSurface<'a, f64>,
+    remaining_trim_work: u128,
 }
 
 /// Transactional result of a cancellation-aware measured distance query.
@@ -329,10 +336,15 @@ impl ShellSdf {
         let mut max_evaluation_work = 0u128;
         let mut control_aabb_work_units = SDF_CONTROL_AABB_PHASE_WORK;
         for surface in &shell.surfaces {
-            if sdf_checkpoint_refused(&mut budget, "nurbs-shell-surface-plan") {
+            let Some(work) = surface_base_work_units_with_poll(surface, &mut |work| {
+                sdf_checkpoint_refused(&mut budget, "nurbs-shell-surface-plan")
+                    || work.is_some_and(|work| {
+                        sdf_charge_refused(&mut budget, "nurbs-shell-surface-plan-work", work)
+                    })
+            })?
+            else {
                 return Ok(None);
-            }
-            let work = surface_base_work_units(surface)?;
+            };
             if work > CLOSEST_MAX_BASE_WORK_UNITS {
                 return Err(NurbsError::Domain {
                     what: format!(
@@ -531,10 +543,15 @@ impl ShellSdf {
         // surfaces execute sequentially, so each must fit the per-query cap;
         // summing their retained bytes would overstate simultaneous memory.
         for surface in &self.surfaces {
-            if should_cancel() {
+            if preflight_surface_subdivision_with_poll(
+                surface.admitted_after_validation(),
+                max_splits,
+                should_cancel,
+            )?
+            .is_none()
+            {
                 return Ok(None);
             }
-            preflight_surface_subdivision(surface, max_splits)?;
         }
         let split_work = u128::from(max_splits)
             .checked_mul(self.split_work_units_per_round)
@@ -668,7 +685,7 @@ impl ShellSdf {
     /// admitted work, and propagates surface/trim evaluation errors.
     pub fn distance(&self, q: [f64; 3], tol: f64, max_splits: u32) -> Result<SdfQuery, NurbsError> {
         self.distance_with_admission(q, tol, max_splits)
-            .map(|(query, _)| query)
+            .map(|result| result.query)
     }
 
     /// Query a shell under caller-owned split/trim limits and one cancellation
@@ -693,7 +710,9 @@ impl ShellSdf {
         self.check_memory_capability(cx.lease(), "nurbs-shell-distance")?;
         let mut should_cancel = || cx.checkpoint().is_err();
         match self.distance_with_poll(q, tol, budget, cx.lease(), &mut should_cancel)? {
-            Some((query, _)) => Ok(SdfDistanceRun::Complete { query }),
+            Some(result) => Ok(SdfDistanceRun::Complete {
+                query: result.query,
+            }),
             None => Ok(SdfDistanceRun::Cancelled),
         }
     }
@@ -703,7 +722,7 @@ impl ShellSdf {
         q: [f64; 3],
         tol: f64,
         max_splits: u32,
-    ) -> Result<(SdfQuery, AdmittedNurbsSurface<'_, f64>), NurbsError> {
+    ) -> Result<SdfDistanceState<'_>, NurbsError> {
         self.check_memory_capability(None, "nurbs-shell-distance")?;
         self.distance_with_poll(
             q,
@@ -724,7 +743,7 @@ impl ShellSdf {
         budget: SdfDistanceBudget,
         lease: Option<&OperationMemoryLease>,
         should_cancel: &mut impl FnMut() -> bool,
-    ) -> Result<Option<(SdfQuery, AdmittedNurbsSurface<'_, f64>)>, NurbsError> {
+    ) -> Result<Option<SdfDistanceState<'_>>, NurbsError> {
         validate_distance_request(q, tol)?;
         if self
             .query_work_units_with_poll(budget, should_cancel)?
@@ -742,7 +761,7 @@ impl ShellSdf {
         budget: SdfDistanceBudget,
         lease: Option<&OperationMemoryLease>,
         should_cancel: &mut impl FnMut() -> bool,
-    ) -> Result<Option<(SdfQuery, AdmittedNurbsSurface<'_, f64>)>, NurbsError> {
+    ) -> Result<Option<SdfDistanceState<'_>>, NurbsError> {
         let max_splits = budget.max_splits_per_surface;
         let surface_count = u64::try_from(self.surfaces.len()).map_err(|_| NurbsError::Domain {
             what: "NURBS shell surface count cannot be represented as u64".to_string(),
@@ -874,7 +893,11 @@ impl ShellSdf {
         if should_cancel() {
             return Ok(None);
         }
-        Ok(Some((out, admitted)))
+        Ok(Some(SdfDistanceState {
+            query: out,
+            surface: admitted,
+            remaining_trim_work: trim_work_remaining,
+        }))
     }
 }
 
@@ -918,14 +941,14 @@ fn classify_trim_cell(
     ) {
         (Some((umin, _)), Some((vmin, _)), Some((_, umax)), Some((_, vmax))) => trim
             .classify_box_with_resources(
-                [umin, vmin],
-                [umax, vmax],
+                [[umin, vmin], [umax, vmax]],
                 // A cell crossing a trim curve cannot become separated by
                 // endlessly refining the curve. Retain its Boundary verdict
                 // promptly and spend the query's effort splitting the cell.
                 if min == max { 4 } else { 2 },
                 work_remaining,
                 lease,
+                min[0] < max[0] && min[1] < max[1],
                 should_cancel,
             ),
         // Out-of-range rationalization cannot exclude a cell or authorize a
@@ -1169,7 +1192,7 @@ impl ShellSdfChart {
         lease: Option<&OperationMemoryLease>,
         should_cancel: &mut impl FnMut() -> bool,
     ) -> Result<ChartSample, NurbsError> {
-        let Some((query, admitted_surface)) = self.shell.distance_after_preflight(
+        let Some(mut result) = self.shell.distance_after_preflight(
             q,
             self.tol,
             self.distance_budget,
@@ -1179,6 +1202,7 @@ impl ShellSdfChart {
         else {
             return Ok(unavailable_chart_sample());
         };
+        let query = result.query;
         if query.trim_downgrade {
             // The found point is trimmed away, so it is not a witness on the
             // kept surface. Do not retain its finite value as the chart's
@@ -1193,7 +1217,7 @@ impl ShellSdfChart {
         }
         let (mut lo, mut hi) = (query.lower, query.upper);
         let Some((sign, gradient)) =
-            self.sign_and_gradient(q, &query, admitted_surface, lease, should_cancel)?
+            self.sign_and_gradient(q, &mut result, lease, should_cancel)?
         else {
             // A declared orientation cannot assign sign through a singular or
             // contradictory local chart. Preserve no nominal finite value that
@@ -1222,58 +1246,83 @@ impl ShellSdfChart {
 
     /// Sign from declared orientation (unit normal · unit offset); gradient from
     /// the offset direction when it is well-defined. A singular closest
-    /// parameter triggers a deterministic nearby regular-witness search on an
-    /// untrimmed surface. If no consistent regular witness stays within the
-    /// measured upper-distance tolerance, oriented sign fails closed.
+    /// parameter triggers a deterministic nearby regular-witness search. On a
+    /// trimmed surface the connecting closed parameter box must be kept.
     fn sign_and_gradient(
         &self,
         q: [f64; 3],
-        query: &SdfQuery,
-        surface: AdmittedNurbsSurface<'_, f64>,
+        result: &mut SdfDistanceState<'_>,
         lease: Option<&OperationMemoryLease>,
         should_cancel: &mut impl FnMut() -> bool,
     ) -> Result<Option<(f64, Option<Vec3>)>, NurbsError> {
         if should_cancel() {
             return Ok(None);
         }
-        let _scratch = reserve_differential_workspace(lease, "nurbs-surface-sign", surface)?;
-        Ok(match self.shell.orientation {
-            Orientation::Unknown => Some((
+        let _scratch = reserve_differential_workspace(lease, "nurbs-surface-sign", result.surface)?;
+        match self.shell.orientation {
+            Orientation::Unknown => Ok(Some((
                 1.0,
-                unsigned_gradient(surface, q, query.param, should_cancel),
-            )),
-            Orientation::Outward => oriented_sign_at(surface, q, query.param, should_cancel)
-                .or_else(|| self.regular_witness_sign(q, query, surface, should_cancel)),
-        })
+                unsigned_gradient(result.surface, q, result.query.param, should_cancel),
+            ))),
+            Orientation::Outward => {
+                if let Some(sign) =
+                    oriented_sign_at(result.surface, q, result.query.param, should_cancel)
+                {
+                    return Ok(Some(sign));
+                }
+                self.regular_witness_sign(q, result, lease, should_cancel)
+            }
+        }
     }
 
     fn regular_witness_sign(
         &self,
         q: [f64; 3],
-        query: &SdfQuery,
-        surface: AdmittedNurbsSurface<'_, f64>,
+        result: &mut SdfDistanceState<'_>,
+        lease: Option<&OperationMemoryLease>,
         should_cancel: &mut impl FnMut() -> bool,
-    ) -> Option<(f64, Option<Vec3>)> {
+    ) -> Result<Option<(f64, Option<Vec3>)>, NurbsError> {
         if should_cancel() {
-            return None;
+            return Ok(None);
         }
-        // A nearby parameter could cross a trim curve. Until the trim path can
-        // certify a connected kept neighborhood, do not use it for sign repair.
-        if self.shell.trims[query.surface].is_some() {
-            return None;
-        }
+        let surface = result.surface;
+        let query = result.query;
+        let trim = self.shell.trims[query.surface]
+            .as_ref()
+            .map(TrimmedPatch::admitted_after_validation);
+        let spans_at_witness = if trim.is_some() {
+            // An admitted surface may break across a full knot. Keep the
+            // substitute on the same owned span on both axes.
+            let mut bounds = [(0.0, 0.0, false); 2];
+            for (axis, knots) in [surface.knots_u(), surface.knots_v()]
+                .into_iter()
+                .enumerate()
+            {
+                let KnotSpanRun::Complete { span } =
+                    knots.span_with_poll(query.param[axis], should_cancel)?
+                else {
+                    return Ok(None);
+                };
+                let lo = knots.knots()[span];
+                let hi = knots.knots()[span + 1];
+                bounds[axis] = (lo, hi, hi == knots.domain().1);
+            }
+            Some(bounds)
+        } else {
+            None
+        };
         let (ulo, uhi) = surface.knots_u().domain();
         let (vlo, vhi) = surface.knots_v().domain();
         let spans = [uhi - ulo, vhi - vlo];
         if spans.iter().any(|span| !span.is_finite() || *span <= 0.0) {
-            return None;
+            return Ok(None);
         }
         let slack = self
             .tol
             .max(256.0 * f64::EPSILON * query.upper.abs().max(1.0));
         let admitted_upper = query.upper + slack;
         if !admitted_upper.is_finite() {
-            return None;
+            return Ok(None);
         }
         let mut best: Option<(f64, [f64; 2], f64, Option<Vec3>)> = None;
         let mut observed_sign = None;
@@ -1304,27 +1353,54 @@ impl ShellSdfChart {
                 ],
             ] {
                 if should_cancel() {
-                    return None;
+                    return Ok(None);
                 }
-                if candidate == query.param {
+                if candidate == query.param
+                    || spans_at_witness.is_some_and(|bounds| {
+                        candidate
+                            .into_iter()
+                            .zip(bounds)
+                            .any(|(value, (lo, hi, includes_hi))| {
+                                value < lo || value > hi || (value == hi && !includes_hi)
+                            })
+                    })
+                {
                     continue;
                 }
                 let position =
                     match surface.eval_with_poll(candidate[0], candidate[1], should_cancel) {
                         Ok(SurfaceEvaluationRun::Complete { point }) => point,
-                        Ok(SurfaceEvaluationRun::Cancelled) => return None,
+                        Ok(SurfaceEvaluationRun::Cancelled) => return Ok(None),
                         Err(_) => continue,
                     };
                 let distance = norm3([position[0] - q[0], position[1] - q[1], position[2] - q[2]]);
                 if !distance.is_finite() || distance > admitted_upper {
                     continue;
                 }
+                if let Some(trim) = trim {
+                    let min = core::array::from_fn(|axis| query.param[axis].min(candidate[axis]));
+                    let max = core::array::from_fn(|axis| query.param[axis].max(candidate[axis]));
+                    match classify_trim_cell(
+                        trim,
+                        min,
+                        max,
+                        &mut result.remaining_trim_work,
+                        lease,
+                        should_cancel,
+                    )? {
+                        TrimClassificationRun::Complete {
+                            classification: Classification::Inside,
+                        } => {}
+                        TrimClassificationRun::Complete { .. } => continue,
+                        TrimClassificationRun::Cancelled => return Ok(None),
+                    }
+                }
                 let Some((sign, gradient)) = oriented_sign_at(surface, q, candidate, should_cancel)
                 else {
                     continue;
                 };
                 if observed_sign.is_some_and(|seen| seen != sign) {
-                    return None;
+                    return Ok(None);
                 }
                 observed_sign = Some(sign);
                 let replace = best.as_ref().is_none_or(|current| {
@@ -1341,7 +1417,7 @@ impl ShellSdfChart {
                 }
             }
         }
-        best.map(|(_, _, sign, gradient)| (sign, gradient))
+        Ok(best.map(|(_, _, sign, gradient)| (sign, gradient)))
     }
 }
 
@@ -1707,7 +1783,7 @@ mod tests {
             })
             .expect("complete reference")
             .expect("not cancelled")
-            .0;
+            .query;
         assert!(reference.upper.is_finite());
         assert!(polls > 10);
         for boundary in [1, 2, polls / 4, polls / 2, polls - 1, polls] {
@@ -2149,7 +2225,7 @@ fn generate_tile_impl(
                 else {
                     return Ok(None);
                 };
-                let (query, admitted_surface) = if coarse.0.lower <= refine_band {
+                let mut result = if coarse.query.lower <= refine_band {
                     let Some(fine) = chart.shell.distance_after_preflight(
                         q,
                         tol_near,
@@ -2160,11 +2236,12 @@ fn generate_tile_impl(
                     else {
                         return Ok(None);
                     };
-                    tile.total_splits += u64::from(coarse.0.splits);
+                    tile.total_splits += u64::from(coarse.query.splits);
                     fine
                 } else {
                     coarse
                 };
+                let query = result.query;
                 tile.total_splits += u64::from(query.splits);
                 let width = query.upper - query.lower;
                 let near_cell = query.upper <= near_band;
@@ -2189,10 +2266,9 @@ fn generate_tile_impl(
                     tile.values.push(f32::INFINITY);
                     continue;
                 }
-                let sign =
-                    chart.sign_and_gradient(q, &query, admitted_surface, lease, &mut || {
-                        sdf_checkpoint_refused(&mut budget, "nurbs-tile-sign")
-                    })?;
+                let sign = chart.sign_and_gradient(q, &mut result, lease, &mut || {
+                    sdf_checkpoint_refused(&mut budget, "nurbs-tile-sign")
+                })?;
                 if sdf_checkpoint_refused(&mut budget, "nurbs-tile-storage") {
                     return Ok(None);
                 }

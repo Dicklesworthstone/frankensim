@@ -404,6 +404,35 @@ fn square_hole_trim() -> TrimmedPatch {
     TrimmedPatch::new(vec![outer, hole])
 }
 
+fn curved_square_hole_trim() -> TrimmedPatch {
+    // A quadratic outer curve with the bottom edge bowed outward. This
+    // exercises actual Bézier subdivision beyond the piecewise-linear lane.
+    let knots = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4].map(|knot| Rat::new(knot, 4));
+    let points = [
+        [0, 0],
+        [16, -1],
+        [32, 0],
+        [32, 16],
+        [32, 32],
+        [16, 32],
+        [0, 32],
+        [0, 16],
+        [0, 0],
+    ]
+    .map(|point| point.map(|coordinate| Rat::new(coordinate, 32)));
+    let outer = NurbsCurve::new(
+        KnotVector::new(knots.to_vec(), 2).expect("quadratic trim knots"),
+        &points,
+        &[Rat::int(1); 9],
+    )
+    .expect("curved outer trim");
+    let hole = poly_loop(&[[1, 1], [1, 3], [3, 3], [3, 1]], 4);
+    TrimmedPatch::new(vec![
+        TrimLoop::new(outer).expect("closed curved trim"),
+        hole,
+    ])
+}
+
 fn plane_with_square_hole() -> ShellSdf {
     ShellSdf::new(
         vec![unit_plane()],
@@ -679,7 +708,14 @@ fn ns_005_adaptive_tile_generation() {
     )
     .expect("admissible adaptive chart settings");
     let aabb = fs_geom::Aabb::new(Point3::new(-1.4, -1.4, -1.4), Point3::new(1.4, 1.4, 1.4));
-    let tile = generate_tile(&chart, &aabb, 8, 1e-5, 2000).expect("tile");
+    let oversized = generate_tile(&chart, &aabb, 8, 1e-5, 2000)
+        .expect_err("the original 2,000-split request exceeds the tile work ceiling");
+    assert!(
+        matches!(oversized, NurbsError::Domain { ref what }
+        if what.contains("1738725376") && what.contains("1073741824")),
+        "{oversized}"
+    );
+    let tile = generate_tile(&chart, &aabb, 8, 1e-5, 1000).expect("tile within the work ceiling");
     assert_eq!(tile.values.len(), 512);
     assert_eq!(tile.downgraded, 0, "untrimmed shell never downgrades");
     assert_eq!(
@@ -704,24 +740,30 @@ fn ns_005_adaptive_tile_generation() {
         .is_err(),
         "chart construction must reject a configured query that can only fail its work ceiling"
     );
-    let line = KnotVector::new(vec![0.0, 0.0, 1.0, 1.0], 1).expect("linear knots");
-    let linear_surface = NurbsSurface::new(
-        line.clone(),
-        line,
-        &vec![vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]; 2],
-        &vec![vec![1.0; 2]; 2],
+    // A biquadratic patch at this split count crosses the retained frontier
+    // ceiling before it crosses the work ceiling.
+    let quadratic =
+        KnotVector::new(vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2).expect("quadratic knots");
+    let row = vec![[0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 1.0, 0.0]];
+    let frontier_surface = NurbsSurface::new(
+        quadratic.clone(),
+        quadratic,
+        &vec![row; 3],
+        &vec![vec![1.0; 3]; 3],
     )
-    .expect("linear surface");
+    .expect("quadratic surface");
     let envelope_error = ShellSdfChart::new(
-        ShellSdf::new(vec![linear_surface], vec![None], Orientation::Unknown)
-            .expect("linear shell"),
+        ShellSdf::new(vec![frontier_surface], vec![None], Orientation::Unknown)
+            .expect("quadratic shell"),
         1e-5,
-        1_048_576,
+        800_000,
         0.0,
     )
     .expect_err("chart admission must share the delegated closest frontier envelope");
     assert!(
-        envelope_error.to_string().contains("retained"),
+        matches!(envelope_error, NurbsError::Domain { ref what }
+            if what.starts_with("closest-surface request can retain ")
+                && what.ends_with("bytes above defensive ceiling 268435456")),
         "closest frontier refusal must happen at chart construction: {envelope_error}"
     );
     assert!(
@@ -748,13 +790,8 @@ fn ns_005_adaptive_tile_generation() {
         extreme_shell.control_aabb(0.0).is_err(),
         "one-ULP outward support at f64::MAX must refuse infinity rather than admit an unbounded chart"
     );
-    // Adaptive contract: near-surface cells are TIGHT; far cells may be
-    // loose (that is the budget being spent where it matters).
-    // The adaptive CONTRACT at the documented budget (2000 splits/cell):
-    // near-band widths bounded and far cells strictly cheaper/looser.
-    // Achieved widths are LEDGERED below; hull lower bounds near the
-    // pole parameterization converge slowly, so the tight-claim budget
-    // is a documented trade (2.6e-4 at 8000 splits, ~1e-3 at 2000).
+    // The admitted 1,000-split request must meet the original near-band
+    // width and concentrate refinement near the surface.
     assert!(
         tile.worst_near_width < 5e-3,
         "near band bounded at the documented budget: {}",
@@ -1389,13 +1426,14 @@ struct ShellWorkflowPolls {
 }
 
 fn trimmed_shell_workflow(
+    trim: TrimmedPatch,
     budget: &mut AdmittedBudget<'_>,
     cx: &Cx<'_>,
     polls: &mut ShellWorkflowPolls,
 ) -> Result<ControlFlow<BudgetRefusal, SdfTileOutput>, fs_rep_nurbs::NurbsError> {
     let shell = match ShellSdf::new_with_cx(
         vec![unit_plane()],
-        vec![Some(square_hole_trim())],
+        vec![Some(trim)],
         Orientation::Unknown,
         budget,
         cx,
@@ -1454,8 +1492,9 @@ fn shell_chart_point_and_tile_share_one_cost_and_poll_budget() {
             |cx| {
                 let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("ambient budget");
                 let mut phase_polls = ShellWorkflowPolls::default();
-                let result = trimmed_shell_workflow(&mut budget, cx, &mut phase_polls)
-                    .expect("sealed trimmed plane");
+                let result =
+                    trimmed_shell_workflow(square_hole_trim(), &mut budget, cx, &mut phase_polls)
+                        .expect("sealed trimmed plane");
                 (result, budget.consumption())
             },
         )
@@ -1569,6 +1608,102 @@ fn shell_refuses_before_publication_during_large_trim_admission() {
     );
 }
 
+#[test]
+fn shell_surface_planning_polls_inside_validation_and_span_scans() {
+    let mut u_knots = vec![0.0, 0.0];
+    u_knots.extend((1..160).map(|entry| f64::from(entry) / 160.0));
+    u_knots.extend([1.0, 1.0]);
+    let controls: Vec<_> = (0..161)
+        .map(|row| {
+            vec![
+                [f64::from(row), 0.0, 0.0, 1.0],
+                [f64::from(row), 1.0, 0.0, 1.0],
+            ]
+        })
+        .collect();
+    let surface = NurbsSurface::from_homogeneous(
+        KnotVector::new(u_knots, 1).expect("long U knot vector"),
+        KnotVector::new(vec![0.0, 0.0, 1.0, 1.0], 1).expect("linear V knots"),
+        controls,
+    )
+    .expect("long plane");
+    let gate = CancelGate::new();
+    let clock = CheckpointClock {
+        next: AtomicU64::new(0),
+        cancel: None,
+    };
+    with_tile_context(
+        &gate,
+        Budget {
+            deadline: Some(Time::from_nanos(6)),
+            ..Budget::INFINITE
+        },
+        Some(&clock),
+        |cx| {
+            let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("planning budget");
+            let result = ShellSdf::new_with_cx(
+                vec![surface.try_clone().expect("copy long plane")],
+                vec![None],
+                Orientation::Unknown,
+                &mut budget,
+                cx,
+            )
+            .expect("surface planning");
+            assert!(
+                matches!(
+                    result,
+                    ControlFlow::Break(BudgetRefusal::DeadlineExpired {
+                        phase: "nurbs-shell-surface-plan",
+                        deadline_ns: 6,
+                        observed_ns: 6,
+                    })
+                ),
+                "{result:?}"
+            );
+            assert!(budget.consumption().cost_charged > 3);
+        },
+    );
+
+    let shell =
+        ShellSdf::new(vec![surface], vec![None], Orientation::Unknown).expect("sealed shell");
+    let chart = ShellSdfChart::new(shell, 1e-4, 48, 0.125).expect("chart");
+    let aabb = Aabb::new(
+        Point3::new(0.125, 0.125, 0.25),
+        Point3::new(0.875, 0.875, 0.75),
+    );
+    let clock = CheckpointClock {
+        next: AtomicU64::new(0),
+        cancel: None,
+    };
+    with_tile_context(
+        &gate,
+        Budget {
+            deadline: Some(Time::from_nanos(2)),
+            ..Budget::INFINITE
+        },
+        Some(&clock),
+        |cx| {
+            let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("tile planning budget");
+            let result = generate_tile_with_cx(&chart, &aabb, TILE_REQUEST, &mut budget, cx)
+                .expect("cancellable subdivision preflight");
+            assert!(
+                matches!(
+                    result,
+                    SdfTileRun::Stopped {
+                        reason: BudgetRefusal::DeadlineExpired {
+                            phase: "nurbs-tile-preflight",
+                            deadline_ns: 2,
+                            observed_ns: 2,
+                        }
+                    }
+                ),
+                "{result:?}"
+            );
+            assert_eq!(budget.consumption().cost_charged, 0);
+        },
+    );
+}
+
 struct TrimmedShellKernel {
     cancel_at: Option<u64>,
     observed: Mutex<Option<(ShellWorkflowPolls, BudgetConsumption)>>,
@@ -1591,7 +1726,12 @@ impl TileKernel for TrimmedShellKernel {
             .with_time_source(&clock);
         let mut budget = AdmittedBudget::admit_ambient(&cx, 0).expect("worker admission");
         let mut phase_polls = ShellWorkflowPolls::default();
-        let result = trimmed_shell_workflow(&mut budget, &cx, &mut phase_polls);
+        let result = trimmed_shell_workflow(
+            curved_square_hole_trim(),
+            &mut budget,
+            &cx,
+            &mut phase_polls,
+        );
         *self.observed.lock().expect("worker output") = Some((phase_polls, budget.consumption()));
         match result {
             Ok(ControlFlow::Continue(tile)) => {
@@ -1672,9 +1812,9 @@ fn trimmed_shell_cancel_drains_the_executor_and_restarts() {
             u64::from(polls.before_chart) - 1,
             "nurbs-shell-publication",
         ),
-        (4, u64::from(polls.before_chart) + 4, "nurbs-chart-support"),
+        (4, u64::from(polls.before_chart) + 7, "nurbs-chart-support"),
         (5, u64::from(polls.before_point) + 2, "nurbs-chart-point"),
-        (6, u64::from(polls.before_tile) + 5, "nurbs-tile-coarse"),
+        (6, u64::from(polls.before_tile) + 11, "nurbs-tile-coarse"),
         (
             7,
             u64::from(reference_use.polls_used) - 1,
@@ -1768,9 +1908,9 @@ fn tile_stops_inside_the_real_nested_search_on_cancel_or_deadline() {
         let gate = CancelGate::new();
         let clock = CheckpointClock {
             next: AtomicU64::new(0),
-            cancel: cancel.then_some((&gate, 5)),
+            cancel: cancel.then_some((&gate, 11)),
         };
-        let deadline = Time::from_nanos(if cancel { 100 } else { 5 });
+        let deadline = Time::from_nanos(if cancel { 100 } else { 11 });
         with_tile_context(
             &gate,
             Budget {
@@ -1797,8 +1937,8 @@ fn tile_stops_inside_the_real_nested_search_on_cancel_or_deadline() {
                         reason,
                         BudgetRefusal::DeadlineExpired {
                             phase: "nurbs-tile-coarse",
-                            deadline_ns: 5,
-                            observed_ns: 5,
+                            deadline_ns: 11,
+                            observed_ns: 11,
                         }
                     );
                 }

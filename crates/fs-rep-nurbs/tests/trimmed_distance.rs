@@ -267,24 +267,37 @@ fn g2_full_surface_break_never_turns_an_unkept_left_limit_into_a_witness() {
     let surface = NurbsSurface::new(ku, kv, &points, &vec![vec![1.0; 2]; 4]).unwrap();
     let trim = TrimmedPatch::new(vec![fractional_rectangle([1, 0], [2, 2], 2)]);
     with_cx(false, |cx| {
-        let TrimmedSurfaceDistanceRun::Unresolved { distance, .. } = surface
-            .admit()
-            .unwrap()
-            .trimmed_distance_enclosure_with_cx(
-                trim.admit().unwrap(),
-                [1.0, 0.5, 0.0],
-                0.01,
-                budget(128),
-                cx,
-            )
-            .unwrap()
-        else {
-            panic!("a retained unkept span limit must not manufacture width closure")
+        let run = |splits| {
+            surface
+                .admit()
+                .unwrap()
+                .trimmed_distance_enclosure_with_cx(
+                    trim.admit().unwrap(),
+                    [1.0, 0.5, 0.0],
+                    0.01,
+                    budget(splits),
+                    cx,
+                )
+                .unwrap()
         };
-        assert!(distance.bounds().unwrap().contains(9.0));
-        assert!(distance.bounds().unwrap().hi() >= 9.0);
+        let TrimmedSurfaceDistanceRun::Unresolved {
+            distance: coarse, ..
+        } = run(0)
+        else {
+            panic!("excluding the left span does not close the coarse right-span witness")
+        };
+        assert!(coarse.bounds().unwrap().contains(9.0));
+        assert!(coarse.bounds().unwrap().width() > 0.01);
+        let TrimmedSurfaceDistanceRun::Complete { distance } = run(128) else {
+            panic!("the kept right span should close after exact left-span exclusion")
+        };
+        let bounds = distance.bounds().unwrap();
+        assert!(bounds.contains(9.0), "{bounds:?}");
+        assert!(bounds.width() <= 0.01);
+        assert!(bounds.lo() >= 8.99);
         assert!(distance.witness_param().unwrap()[0] > 0.5);
         assert_eq!(distance.work().search.original_span_cells, 2);
+        assert!(distance.work().outside_cells > 0);
     });
 }
 

@@ -27,19 +27,21 @@ fn gcd(a: i128, b: i128) -> i128 {
         .expect("Rat gcd magnitude exceeds i128 after denominator-bounded reduction")
 }
 
-fn signed_magnitude(magnitude: u128, negative: bool, op: &str) -> i128 {
+fn checked_signed_magnitude(magnitude: u128, negative: bool) -> Option<i128> {
     if negative && magnitude == (1u128 << 127) {
-        return i128::MIN;
+        return Some(i128::MIN);
     }
-    let positive = i128::try_from(magnitude)
-        .unwrap_or_else(|_| panic!("Rat {op}: i128 overflow — exactness domain exceeded"));
+    let positive = i128::try_from(magnitude).ok()?;
     if negative {
-        positive
-            .checked_neg()
-            .unwrap_or_else(|| panic!("Rat {op}: i128 overflow — exactness domain exceeded"))
+        positive.checked_neg()
     } else {
-        positive
+        Some(positive)
     }
+}
+
+fn signed_magnitude(magnitude: u128, negative: bool, op: &str) -> i128 {
+    checked_signed_magnitude(magnitude, negative)
+        .unwrap_or_else(|| panic!("Rat {op}: i128 overflow — exactness domain exceeded"))
 }
 
 /// Minimal unsigned 256-bit scratch used to keep fallible rational midpoint
@@ -276,6 +278,47 @@ impl Rat {
         Some(Rat::new(numerator, denominator))
     }
 
+    pub(crate) fn checked_sub(self, other: Rat) -> Option<Rat> {
+        let common = gcd(self.den, other.den);
+        let left_den = self.den / common;
+        let right_den = other.den / common;
+        let numerator = self
+            .num
+            .checked_mul(right_den)?
+            .checked_sub(other.num.checked_mul(left_den)?)?;
+        let reduction = gcd(numerator, common);
+        Some(Rat::new(
+            numerator / reduction,
+            (self.den / reduction).checked_mul(right_den)?,
+        ))
+    }
+
+    pub(crate) fn checked_mul(self, other: Rat) -> Option<Rat> {
+        let left = gcd(self.num, other.den);
+        let right = gcd(other.num, self.den);
+        Some(Rat::new(
+            (self.num / left).checked_mul(other.num / right)?,
+            (self.den / right).checked_mul(other.den / left)?,
+        ))
+    }
+
+    pub(crate) fn checked_div(self, other: Rat) -> Option<Rat> {
+        if other.num == 0 {
+            return None;
+        }
+        // Reduce the magnitudes without forming a reciprocal first. A
+        // divisor numerator of i128::MIN can still yield a valid quotient.
+        let left = gcd_unsigned(self.num.unsigned_abs(), other.num.unsigned_abs());
+        let right = gcd_unsigned(other.den as u128, self.den as u128);
+        let magnitude = (self.num.unsigned_abs() / left).checked_mul(other.den as u128 / right)?;
+        let denominator =
+            (self.den as u128 / right).checked_mul(other.num.unsigned_abs() / left)?;
+        Some(Rat {
+            num: checked_signed_magnitude(magnitude, (self.num < 0) ^ (other.num < 0))?,
+            den: i128::try_from(denominator).ok()?,
+        })
+    }
+
     fn checked(num: Option<i128>, den: Option<i128>, op: &str) -> Rat {
         let (Some(n), Some(d)) = (num, den) else {
             panic!("Rat {op}: i128 overflow — exactness domain exceeded");
@@ -314,37 +357,16 @@ impl core::ops::Add for Rat {
 impl core::ops::Sub for Rat {
     type Output = Rat;
     fn sub(self, o: Rat) -> Rat {
-        let g = gcd(self.den, o.den);
-        let (db, dd) = (self.den / g, o.den / g);
-        let numerator = self
-            .num
-            .checked_mul(dd)
-            .and_then(|left| {
-                o.num
-                    .checked_mul(db)
-                    .and_then(|right| left.checked_sub(right))
-            })
-            .unwrap_or_else(|| panic!("Rat sub: i128 overflow — exactness domain exceeded"));
-        let post_gcd = gcd(numerator, g);
-        Rat::checked(
-            Some(numerator / post_gcd),
-            (self.den / post_gcd).checked_mul(dd),
-            "sub",
-        )
+        self.checked_sub(o)
+            .unwrap_or_else(|| panic!("Rat sub: i128 overflow — exactness domain exceeded"))
     }
 }
 
 impl core::ops::Mul for Rat {
     type Output = Rat;
     fn mul(self, o: Rat) -> Rat {
-        // Cross-reduce before multiplying.
-        let g1 = gcd(self.num, o.den);
-        let g2 = gcd(o.num, self.den);
-        Rat::checked(
-            (self.num / g1).checked_mul(o.num / g2),
-            (self.den / g2).checked_mul(o.den / g1),
-            "mul",
-        )
+        self.checked_mul(o)
+            .unwrap_or_else(|| panic!("Rat mul: i128 overflow — exactness domain exceeded"))
     }
 }
 
@@ -352,22 +374,8 @@ impl core::ops::Div for Rat {
     type Output = Rat;
     fn div(self, o: Rat) -> Rat {
         assert!(o.num != 0, "Rat division by zero");
-        // (a/b) / (c/d) = (a*d)/(b*c). Cross-reduce magnitudes directly
-        // rather than constructing d/c first: c may be i128::MIN even when
-        // the final reduced quotient is perfectly representable.
-        let g1 = gcd_unsigned(self.num.unsigned_abs(), o.num.unsigned_abs());
-        let g2 = gcd_unsigned(o.den as u128, self.den as u128);
-        let numerator_magnitude = (self.num.unsigned_abs() / g1)
-            .checked_mul((o.den as u128) / g2)
-            .unwrap_or_else(|| panic!("Rat div: i128 overflow — exactness domain exceeded"));
-        let denominator_magnitude = ((self.den as u128) / g2)
-            .checked_mul(o.num.unsigned_abs() / g1)
-            .unwrap_or_else(|| panic!("Rat div: i128 overflow — exactness domain exceeded"));
-        Rat {
-            num: signed_magnitude(numerator_magnitude, (self.num < 0) ^ (o.num < 0), "div"),
-            den: i128::try_from(denominator_magnitude)
-                .unwrap_or_else(|_| panic!("Rat div: i128 overflow — exactness domain exceeded")),
-        }
+        self.checked_div(o)
+            .unwrap_or_else(|| panic!("Rat div: i128 overflow — exactness domain exceeded"))
     }
 }
 

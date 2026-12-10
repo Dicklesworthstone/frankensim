@@ -30,9 +30,7 @@
 use crate::NurbsError;
 use crate::basis::{AdmittedKnotVector, BASIS_MAX_WORK_UNITS, BasisRun, KnotVector};
 use crate::closest::norm3;
-use crate::surface::{
-    AdmittedNurbsSurface, NurbsSurface, SurfaceEvaluationRun, SurfacePartialsRun,
-};
+use crate::surface::{AdmittedNurbsSurface, NurbsSurface, SurfaceEvaluationRun};
 use core::mem::size_of;
 use fs_exec::Cx;
 use fs_math::det;
@@ -3073,12 +3071,13 @@ fn preflight_refit_seam_g1(surface: AdmittedNurbsSurface<'_, f64>) -> Result<(),
 
 /// Measure the fitted surface's fixed interior paired-side G1 seam diagnostic.
 ///
-/// The exact envelope for one admitted surface-partials evaluation is composed
-/// across all 46 nested evaluations before the first checkpoint. One caller
-/// gate then spans U=0/U=1 partials at 23 deterministic interior V parameters,
+/// The admitted surface-partials envelope bounds all 46 directional
+/// evaluations before the first checkpoint. One caller gate spans the U
+/// partials at U=0/U=1 for 23 deterministic interior V parameters,
 /// stable tangent normalization, degeneracy accounting, and final tuple
-/// publication. Nested evaluators retain their own parameter, continuity,
-/// allocation, and finite-arithmetic refusals. Cancellation publishes neither
+/// publication. Tangential knots use the V value basis. The nested evaluator
+/// retains its parameter, continuity, allocation, and finite-arithmetic
+/// refusals. Cancellation publishes neither
 /// the running maximum nor a partial degenerate count.
 ///
 /// The primitive allocates no owned numerical output. Its ordinary-f64 result
@@ -3118,13 +3117,11 @@ fn measure_refit_seam_g1_with_poll(
     for b in 1..=REFIT_SEAM_G1_SAMPLE_COUNT {
         #[allow(clippy::cast_precision_loss)]
         let v = b as f64 / (REFIT_SEAM_G1_SAMPLE_COUNT + 1) as f64;
-        let (_, du0, _) = match surface.partials_with_poll(0.0, v, should_cancel)? {
-            SurfacePartialsRun::Complete { partials } => partials,
-            SurfacePartialsRun::Cancelled => return Ok(RefitSeamG1DiagnosticRun::Cancelled),
+        let Some(du0) = surface.partial_u_with_poll(0.0, v, should_cancel)? else {
+            return Ok(RefitSeamG1DiagnosticRun::Cancelled);
         };
-        let (_, du1, _) = match surface.partials_with_poll(1.0, v, should_cancel)? {
-            SurfacePartialsRun::Complete { partials } => partials,
-            SurfacePartialsRun::Cancelled => return Ok(RefitSeamG1DiagnosticRun::Cancelled),
+        let Some(du1) = surface.partial_u_with_poll(1.0, v, should_cancel)? else {
+            return Ok(RefitSeamG1DiagnosticRun::Cancelled);
         };
         let n0 = norm3(du0);
         let n1 = norm3(du1);
@@ -4177,7 +4174,15 @@ mod tests {
         let retained_controls = REFIT_MAX_ALLOC_BYTES / (3 * size_of::<f64>()) + 1;
         let retained = preflight_refit_right_hand_sides_counts(1, 1, retained_controls)
             .expect_err("unbounded three-vector output payload must be refused");
-        assert!(retained.to_string().contains("retains"));
+        let requested_bytes = retained_controls * 3 * size_of::<f64>();
+        assert!(
+            matches!(
+                retained,
+                NurbsError::Structure { ref what }
+                    if what.contains(&format!("{requested_bytes} requested bytes above static cap {REFIT_MAX_ALLOC_BYTES}"))
+            ),
+            "{retained}"
+        );
 
         let malformed = assemble_refit_right_hand_sides_with_poll(
             &[vec![1.0, 2.0], vec![3.0]],
@@ -4835,6 +4840,14 @@ mod tests {
         let weights = vec![vec![1.0; 9]; 9];
         let surface = NurbsSurface::new(knots.clone(), knots, &net, &weights).expect("surface");
         let admitted = surface.admit().expect("admitted surface");
+        let both_partials = admitted
+            .partials(0.0, 0.5)
+            .expect_err("V is at an interior linear knot");
+        assert!(
+            both_partials
+                .to_string()
+                .contains("ordinary derivative order 1 is undefined")
+        );
         let run = |cancel_at: Option<usize>| {
             let polls = Cell::new(0usize);
             let outcome = measure_refit_seam_g1_with_poll(admitted, &mut || {
@@ -4846,10 +4859,15 @@ mod tests {
         };
 
         let (complete, healthy_polls) = run(None);
-        assert!(matches!(
-            complete,
-            RefitSeamG1DiagnosticRun::Complete { .. }
-        ));
+        let RefitSeamG1DiagnosticRun::Complete {
+            max_deviation,
+            degenerate_samples,
+        } = complete
+        else {
+            panic!("the admitted U partial exists at the tangential knot");
+        };
+        assert!(max_deviation <= 2.0 * f64::EPSILON, "{max_deviation}");
+        assert_eq!(degenerate_samples, 0);
         assert!(healthy_polls > REFIT_SEAM_G1_SAMPLE_COUNT * 2);
         for cancel_at in [1, healthy_polls / 2, healthy_polls] {
             assert_eq!(

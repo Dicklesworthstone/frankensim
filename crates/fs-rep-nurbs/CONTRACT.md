@@ -185,11 +185,12 @@ fs-iga (geometry basis = analysis basis), fs-render NURBS tracing
   Aggregate loop-count/structure validation is admitted before the first deep
   scan and spends the same defensive classification budget;
   shell ingestion shares a bounded construction-validation ledger across all
-  trims. `classify` is CERTIFIED:
-  outside every Bézier span hull ⇒ the exactly-computed control-polygon
-  winding equals the curve winding (hull-homotopy argument); ambiguous
-  points subdivide EXACTLY (rational midpoints) and become `Boundary`
-  after the budget — never a guessed in/out.
+  trims. For degree-one trims with positive weights, `classify` evaluates
+  the exact Cartesian segments. Closed-box contact is `Boundary`; after
+  separation, half-open ray crossings give the box's winding. Higher-degree
+  trims separate from Bézier span hulls before using exact polygon winding.
+  Ambiguous hulls subdivide at rational midpoints and return `Boundary`
+  at the admitted depth limit.
 - `closest_point_curve`/`closest_point_surface` — best-first
   branch-and-bound over rational-Bézier hull boxes (positive weights
   survive de Casteljau, so every sub-segment hull bounds it), one local
@@ -828,6 +829,20 @@ admitted under a 64 MiB defensive peak before allocation. Offending intervals
 use fallible reservation and winding projects controls on demand without
 retaining a second polygon. An admitted patch can classify repeatedly without
 revalidating its immutable source.
+Degree-one loops use one ordered pass over projected vertices, with work
+reserved for the edge scan and any diagonal determinants. After proving
+separation from the loop, linear-only patches use a box corner as their
+winding witness. Checked determinants that cannot separate the box retain
+`Boundary`. This path requires no derived curve, span table or interval
+allocation. Higher-degree loops retain their midpoint, subdivision, and
+lease-admitted scratch path.
+For positive-area search cells, a straight edge coincident with a cell side
+or touching a corner can leave the open interior disjoint. If every loop
+separates from that interior and its total winding is zero, the cell can be
+excluded. Kept points disjoint from the trim have an open neighborhood,
+which would intersect the cell interior even for a point on a cell edge.
+The closed-box classifier retains boundary contact, and both distance
+searches still require a strict inside verdict for each point witness.
 Curve closest-point execution now validates its immutable source once, consumes
 the exact Bezier conversion plan, pre-reserves the admitted heap extent, and
 reuses the admitted source for optional derivative polish. Its 256 MiB payload
@@ -1036,9 +1051,10 @@ enclosures and grant no field regularity, certified Lipschitz, distance,
 sphere-tracing, or no-tunneling authority. The primitive does not consume a
 caller budget, migrate the report/refit pipeline, own drain/finalize, or promise
 wall-time preemption.
-`measure_refit_seam_g1_with_cx` composes the exact enforced work envelope for
-one admitted surface-partials request across all 46 nested evaluations before
-its first checkpoint. The same caller gate spans U=0 then U=1 partials at the
+`measure_refit_seam_g1_with_cx` bounds its 46 U-partial evaluations with the
+admitted surface-partials envelope before its first checkpoint. It contracts
+the V value basis, so tangential knots need only a well-defined value at the
+fixed V parameter. The same caller gate spans U=0 then U=1 partials at the
 23 fixed interior V parameters, stable tangent normalization, finite-angle and
 degeneracy reduction, and final tuple publication; nested partials retain their
 existing parameter, continuity, temporary-payload, allocation, and
@@ -1061,9 +1077,12 @@ which even a zero-split query exceeds the ceiling is not constructible. The SDF
 control-support primitive has an effective fixed-stride `Cx` checkpoint and
 final publication gate. `distance_with_budget_and_cx` carries one gate through
 conversion, kept-region search, trim classification, polish and publication.
-`ShellSdfChart::eval` now carries the caller's Cx through that query, gradient
-partials and regular-witness sign fallback; cancellation returns only the
-existing non-finite `NoClaim` sample. Nested kernels retain their fixed-stride
+`ShellSdfChart::eval` carries the caller's Cx through that query, gradient
+partials and regular-witness sign fallback. For trimmed surfaces the
+substitute stays on the original owning spans and an exact inside verdict
+must cover its entire connecting parameter box. This classification spends
+the query's remaining trim allowance. Cancellation returns the non-finite
+`NoClaim` sample. Nested kernels retain their fixed-stride
 polling; destructors, allocators and wall-time preemption remain outside this
 claim.
 
@@ -1074,10 +1093,12 @@ accountant with `AdmittedBudget::admit_ambient`. Each entry point checks the
 cancellation gate, ambient clock, limits and memory ledger against that
 admission before spending quota. Shell admission checks the existing shape
 caps before it visits any trim slot. Each exact trim work charge is reserved
-before loop, knot, control and endpoint
-validation, against both the existing shell ceiling and the caller's cost
-quota. The kernel checks the same cancellation gate, deadline and poll quota
-through the nested validation. Chart preparation charges its plan scan and
+before loop, knot, control and endpoint validation, against both the existing
+shell ceiling and the caller's cost quota. Shell surface planning charges its
+validation and knot scans before reading the source. Its nested knots,
+control-net validation, Bézier plan, and query subdivision span counts observe
+the same cancellation gate, deadline and poll quota. Chart preparation
+charges its plan scan and
 control support before traversal. Point and tile queries charge the admitted
 search envelopes using that same accountant. Interruption exposes neither
 an unfinished shell or chart nor a measured sample from interrupted work.

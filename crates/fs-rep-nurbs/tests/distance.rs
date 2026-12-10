@@ -6,8 +6,8 @@ use asupersync::types::Budget;
 use fs_exec::{CancelGate, Cx, ExecMode, StreamKey};
 use fs_ivl::Interval;
 use fs_rep_nurbs::{
-    KnotVector, NurbsSurface, SurfaceDistanceBudget, SurfaceDistanceEnclosure, SurfaceDistanceRun,
-    SurfaceDistanceStop,
+    KnotVector, NurbsError, NurbsSurface, SurfaceDistanceBudget, SurfaceDistanceEnclosure,
+    SurfaceDistanceRun, SurfaceDistanceStop,
 };
 
 fn with_cx<R>(cancelled: bool, f: impl FnOnce(&Cx<'_>) -> R) -> R {
@@ -377,19 +377,24 @@ fn g4_parameter_resolution_and_finite_range_refusals_are_explicit() {
         };
         assert!(enclosure.bounds().contains(0.5));
         assert_eq!(enclosure.witness_param(), [1.0, 1.0]);
-        let knots = KnotVector::new(vec![0.0, 1.0], 0).unwrap();
+        // A constant patch in the admitted degree-one representation reaches
+        // the arithmetic gate with the extreme coordinate intact.
+        let knots = KnotVector::new(vec![0.0, 0.0, 1.0, 1.0], 1).unwrap();
         let extreme = NurbsSurface::from_homogeneous(
             knots.clone(),
             knots,
-            vec![vec![[f64::MAX, 0.0, 0.0, 1.0]]],
+            vec![vec![[f64::MAX, 0.0, 0.0, 1.0]; 2]; 2],
         )
-        .unwrap();
+        .expect("finite extreme source patch is admissible");
+        let error = extreme
+            .admit()
+            .unwrap()
+            .distance_enclosure_with_cx([0.0; 3], 1.0, budget(0), cx)
+            .expect_err("outward rounding must refuse an unbounded enclosure");
         assert!(
-            extreme
-                .admit()
-                .unwrap()
-                .distance_enclosure_with_cx([0.0; 3], 1.0, budget(0), cx)
-                .is_err()
+            matches!(error, NurbsError::Domain { ref what }
+            if what.contains("outward arithmetic exceeds the finite range")),
+            "{error}"
         );
     });
 }
