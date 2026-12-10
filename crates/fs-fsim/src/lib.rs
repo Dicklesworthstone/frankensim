@@ -14,6 +14,8 @@ pub mod codec;
 pub mod json;
 /// Transactional stable-ID-keyed `.fsim` recompile with atomic rollback on error.
 pub mod recompile;
+/// Transactional semantic attach option conflict resolver (`Min`/`Max`/`BitOr`/`RequireEqual`).
+pub mod resolver;
 pub mod sexpr;
 
 pub use ast::{CountUnit, CountValue, Node, NodeKind, Span};
