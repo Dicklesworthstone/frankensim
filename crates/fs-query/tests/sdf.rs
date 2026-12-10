@@ -14,8 +14,8 @@
 use fs_query::primitives::{ColliderPose, ColliderShape};
 use fs_query::sdf::octree_sdf::{OctreeSdf, OctreeSdfConfig};
 use fs_query::sdf::{
-    CompositeSdf, CompositeSdfOp, PosedSdf, SdfGeometry, box_distance_exact, box_gradient_exact,
-    halton, primitive_distance, primitive_gradient,
+    CompositeSdf, CompositeSdfOp, ParametricSdf, PosedSdf, SdfGeometry, box_distance_exact,
+    box_gradient_exact, halton, primitive_distance, primitive_gradient,
 };
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -316,4 +316,201 @@ fn reexported_octree_and_halton_work() {
     assert!((halton(3, 2) - 0.75).abs() < 1.0e-15);
     assert!((halton(1, 3) - (1.0 / 3.0)).abs() < 1.0e-15);
     assert!((halton(1, 5) - 0.2).abs() < 1.0e-15);
+}
+
+#[test]
+fn parametric_torus_and_bowl_exact_distance_and_analytic_gradient() {
+    let torus = ParametricSdf::Torus {
+        major_radius_m: 0.12,
+        minor_radius_m: 0.03,
+    };
+    torus.validate().expect("valid torus");
+    assert!(SdfGeometry::Parametric(torus).is_exact_signed_distance());
+    assert!(SdfGeometry::Parametric(torus).is_exact_exterior_distance());
+
+    // Exact surface, centerline, hole-center, and exterior probes.
+    assert!((torus.distance_local([0.15, 0.0, 0.0])).abs() < 1e-15);
+    assert!((torus.distance_local([0.09, 0.0, 0.0])).abs() < 1e-15);
+    assert!((torus.distance_local([0.12, 0.0, 0.03])).abs() < 1e-15);
+    assert!((torus.distance_local([0.12, 0.0, 0.0]) + 0.03).abs() < 1e-15);
+    assert!((torus.distance_local([0.0, 0.0, 0.0]) - 0.09).abs() < 1e-15);
+
+    let h = 1.0e-7;
+    for p in [
+        [0.14, 0.05, 0.02],
+        [0.08, -0.06, -0.015],
+        [0.12, 0.01, 0.01],
+        [0.20, 0.10, -0.04],
+    ] {
+        let g = torus.gradient_local(p);
+        let fd = central_fd(|q| torus.distance_local(q), p, h);
+        assert!((norm3(g) - 1.0).abs() < 1e-13);
+        for k in 0..3 {
+            assert!(
+                (g[k] - fd[k]).abs() < 1e-7,
+                "torus grad mismatch at {p:?} axis {k}: {} vs {}",
+                g[k],
+                fd[k]
+            );
+        }
+    }
+
+    // Hollow hemispherical bowl (open above z = 0.02, R = 0.10, wall thickness = 0.01).
+    let bowl = ParametricSdf::Bowl {
+        radius_m: 0.10,
+        rim_height_m: 0.02,
+        wall_half_thickness_m: 0.005,
+    };
+    bowl.validate().expect("valid bowl");
+    assert!(SdfGeometry::Parametric(bowl).is_exact_signed_distance());
+
+    // Bottom wall mid-surface is at -t = -0.005; outer bottom at 0; inner cavity at > 0.
+    assert!((bowl.distance_local([0.0, 0.0, -0.10]) + 0.005).abs() < 1e-15);
+    assert!((bowl.distance_local([0.0, 0.0, -0.105])).abs() < 1e-15);
+    assert!((bowl.distance_local([0.0, 0.0, -0.095])).abs() < 1e-15);
+    assert!((bowl.distance_local([0.0, 0.0, 0.0]) - 0.095).abs() < 1e-15);
+
+    // Check analytic gradient in BOTH rim-cone region (above rim) and sphere region (below rim).
+    for p in [
+        [0.04, 0.03, -0.08], // interior cavity (below rim)
+        [0.06, -0.05, -0.11], // exterior shell (below rim)
+        [0.05, 0.04, 0.08], // above rim opening (rim-closest region)
+        [0.12, 0.02, 0.04], // outside rim lip
+    ] {
+        let g = bowl.gradient_local(p);
+        let fd = central_fd(|q| bowl.distance_local(q), p, h);
+        assert!((norm3(g) - 1.0).abs() < 1e-13);
+        for k in 0..3 {
+            assert!(
+                (g[k] - fd[k]).abs() < 1e-7,
+                "bowl grad mismatch at {p:?} axis {k}: {} vs {}",
+                g[k],
+                fd[k]
+            );
+        }
+    }
+}
+
+#[test]
+fn parametric_bolt_nut_helical_mating_and_involute_gear_mesh_oracles() {
+    let pitch = 0.004; // 4 mm thread pitch
+    let depth = 0.002; // 2 mm radial thread depth
+    let clearance = 0.0004; // 0.4 mm radial clearance
+    let (bolt, nut) = ParametricSdf::matched_bolt_and_nut(
+        0.010, // pitch radius 10 mm
+        pitch,
+        depth,
+        0.040, // 40 mm shank
+        0.016, // 32 mm across-flats hex
+        0.008, // 8 mm head height
+        0.010, // 10 mm nut height
+        clearance,
+        0.0005, // 0.5 mm chamfer
+        true,
+    );
+    bolt.validate().expect("valid bolt");
+    nut.validate().expect("valid nut");
+
+    // Helical mating oracle: rotating the nut by phi and translating by z = z0 + pitch*phi/(2*pi)
+    // keeps strict clearance (no simultaneous bolt<0 && nut<0) across a full revolution.
+    let z_base = -0.020;
+    for step in 0..12 {
+        let phi = (step as f64) * (std::f64::consts::TAU / 12.0);
+        let z_nut = z_base + pitch * (phi / std::f64::consts::TAU);
+        let c = phi.cos();
+        let s = phi.sin();
+        let nut_pose = ColliderPose::from_rotation_matrix(
+            [0.0, 0.0, z_nut],
+            [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
+        )
+        .expect("nut pose");
+        let posed_nut = PosedSdf::from_parametric(nut, nut_pose).expect("posed nut");
+
+        // Sample points around the thread pitch cylinder inside the nut height.
+        for k in 0..16 {
+            let ang = (k as f64) * (std::f64::consts::TAU / 16.0);
+            for dz in [-0.002, 0.0, 0.002] {
+                let p_world = [
+                    0.010 * ang.cos(),
+                    0.010 * ang.sin(),
+                    z_nut + dz,
+                ];
+                let d_bolt = bolt.distance_local(p_world);
+                let d_nut = posed_nut.distance_world(p_world);
+                assert!(
+                    d_bolt + d_nut > 0.0,
+                    "helical mating overlap at phi={phi}, p={p_world:?}: d_bolt={d_bolt}, d_nut={d_nut}"
+                );
+            }
+        }
+    }
+
+    // Axial half-pitch misalignment WITHOUT rotation MUST cause physical thread crest interference.
+    let misaligned_nut = PosedSdf::from_parametric(
+        nut,
+        ColliderPose::from_translation([0.0, 0.0, z_base + 0.5 * pitch]),
+    )
+    .expect("misaligned nut");
+    let mut found_overlap = false;
+    for k in 0..64 {
+        let z_probe = z_base + 0.5 * pitch - 0.003 + 0.006 * (k as f64 / 63.0);
+        let p = [0.0105, 0.0, z_probe];
+        if bolt.distance_local(p) < -1e-5 && misaligned_nut.distance_world(p) < -1e-5 {
+            found_overlap = true;
+            break;
+        }
+    }
+    assert!(
+        found_overlap,
+        "half-pitch axial misalignment without rotation should cause thread interference"
+    );
+
+    // Involute spur gear oracle: explicit 20° pressure angle, exact N-fold rotational symmetry,
+    // solid hub vs bore, AND high-tooth (N = 120) gear where root_radius > base_radius.
+    let gear = ParametricSdf::iso_involute_gear(0.08, 16, 0.012, 0.016);
+    gear.validate().expect("valid 16-tooth gear");
+    // Center bore is empty (distance > 0), pitch-circle material alternates tooth/gap cleanly.
+    assert!((gear.distance_local([0.0, 0.0, 0.0]) - 0.008).abs() < 1e-12);
+
+    // Verify exact 16-fold rotational periodicity around +z on the pitch circle.
+    let stride = std::f64::consts::TAU / 16.0;
+    let r_pitch = 0.04;
+    let mut min_pitch = f64::INFINITY;
+    let mut max_pitch = f64::NEG_INFINITY;
+    for s in 0..64 {
+        let theta = (s as f64) * (stride / 64.0);
+        let d0 = gear.distance_local([r_pitch * theta.cos(), r_pitch * theta.sin(), 0.0]);
+        let d1 = gear.distance_local([
+            r_pitch * (theta + stride).cos(),
+            r_pitch * (theta + stride).sin(),
+            0.0,
+        ]);
+        assert!(
+            (d0 - d1).abs() < 1e-12,
+            "gear rotational symmetry violated: {d0} vs {d1}"
+        );
+        min_pitch = min_pitch.min(d0);
+        max_pitch = max_pitch.max(d0);
+    }
+    assert!(
+        min_pitch < -1e-3 && max_pitch > 1e-3,
+        "pitch circle must traverse both solid teeth ({min_pitch}) and open valleys ({max_pitch})"
+    );
+
+    // High-tooth gear (N = 120, root_radius > base_radius) must also alternate teeth & valleys cleanly.
+    let bull_gear = ParametricSdf::iso_involute_gear(0.24, 120, 0.015, 0.04);
+    bull_gear.validate().expect("valid 120-tooth gear");
+    let bull_stride = std::f64::consts::TAU / 120.0;
+    let mut b_min = f64::INFINITY;
+    let mut b_max = f64::NEG_INFINITY;
+    for s in 0..32 {
+        let th = (s as f64) * (bull_stride / 32.0);
+        let d = bull_gear.distance_local([0.12 * th.cos(), 0.12 * th.sin(), 0.0]);
+        b_min = b_min.min(d);
+        b_max = b_max.max(d);
+    }
+    assert!(
+        b_min < -1e-4 && b_max > 1e-4,
+        "120-tooth gear pitch circle must have distinct teeth ({b_min}) and gaps ({b_max})"
+    );
 }

@@ -2682,3 +2682,535 @@ fn polytope4(
     }
     EpaStatus::Success
 }
+
+// ===========================================================================
+// Post-EPA smooth analytic contact normal refinement (`mjc_fixNormal`) and
+// 6-seed Riemannian S^2 directed Hausdorff enclosure (`mjc_hausdorff`).
+// ===========================================================================
+
+#[inline]
+fn normalize3_checked(v: [f64; 3]) -> Option<[f64; 3]> {
+    let n2 = dot(v, v);
+    if !(n2.is_finite() && n2 > MIN_VAL2) {
+        return None;
+    }
+    let inv = 1.0 / n2.sqrt();
+    Some([v[0] * inv, v[1] * inv, v[2] * inv])
+}
+
+/// Compute outward surface normal on an ellipsoid for a local point inside
+/// (`x^T S^{-2} x <= 1`) via ray-projection SQP (MuJoCo `mjc_ellipsoidInside`).
+fn ellipsoid_inside_normal(pos: [f64; 3], radii: [f64; 3], initial_nrm: [f64; 3]) -> Option<[f64; 3]> {
+    const MAX_ITER: usize = 30;
+    const TOL: f64 = 1.0e-12;
+
+    let s2_inv = [
+        1.0 / (radii[0] * radii[0]),
+        1.0 / (radii[1] * radii[1]),
+        1.0 / (radii[2] * radii[2]),
+    ];
+    let c = pos[0] * pos[0] * s2_inv[0]
+        + pos[1] * pos[1] * s2_inv[1]
+        + pos[2] * pos[2] * s2_inv[2]
+        - 1.0;
+    if !(c <= 0.0 && c.is_finite()) {
+        return None;
+    }
+
+    let mut nrm = normalize3_checked(initial_nrm)?;
+    for iter in 0..MAX_ITER {
+        let a = nrm[0] * nrm[0] * s2_inv[0]
+            + nrm[1] * nrm[1] * s2_inv[1]
+            + nrm[2] * nrm[2] * s2_inv[2];
+        let b = pos[0] * nrm[0] * s2_inv[0]
+            + pos[1] * nrm[1] * s2_inv[1]
+            + pos[2] * nrm[2] * s2_inv[2];
+        let det = b * b - a * c;
+        if !(det >= MIN_VAL && a >= MIN_VAL && det.is_finite()) {
+            return if iter > 0 { Some(nrm) } else { None };
+        }
+        let x = (-b + det.sqrt()) / a;
+        if !(x >= 0.0 && x.is_finite()) {
+            return if iter > 0 { Some(nrm) } else { None };
+        }
+        let pnt = add_scaled(pos, nrm, x);
+        let raw_new = [pnt[0] * s2_inv[0], pnt[1] * s2_inv[1], pnt[2] * s2_inv[2]];
+        let new_nrm = match normalize3_checked(raw_new) {
+            Some(v) => v,
+            None => return if iter > 0 { Some(nrm) } else { None },
+        };
+        let diff = sub(nrm, new_nrm);
+        let change = dot(diff, diff).sqrt();
+        nrm = new_nrm;
+        if change < TOL {
+            break;
+        }
+    }
+    Some(nrm)
+}
+
+/// Compute outward surface normal on an ellipsoid for a local point outside
+/// (`x^T S^{-2} x > 1`) via exact diagonal QCQP Newton iteration
+/// (MuJoCo `mjc_ellipsoidOutside`).
+fn ellipsoid_outside_normal(pos: [f64; 3], radii: [f64; 3]) -> Option<[f64; 3]> {
+    const MAX_ITER: usize = 30;
+    const TOL: f64 = 1.0e-12;
+
+    let s2 = [
+        radii[0] * radii[0],
+        radii[1] * radii[1],
+        radii[2] * radii[2],
+    ];
+    let ps2 = [
+        pos[0] * pos[0] * s2[0],
+        pos[1] * pos[1] * s2[1],
+        pos[2] * pos[2] * s2[2],
+    ];
+
+    let mut la = 0.0_f64;
+    for _ in 0..MAX_ITER {
+        let r0 = 1.0 / (s2[0] + la);
+        let r1 = 1.0 / (s2[1] + la);
+        let r2 = 1.0 / (s2[2] + la);
+        let val = ps2[0] * r0 * r0 + ps2[1] * r1 * r1 + ps2[2] * r2 * r2 - 1.0;
+        if !(val.is_finite()) || val < TOL {
+            break;
+        }
+        let deriv = -2.0 * (ps2[0] * r0 * r0 * r0 + ps2[1] * r1 * r1 * r1 + ps2[2] * r2 * r2 * r2);
+        if !(deriv < -MIN_VAL && deriv.is_finite()) {
+            break;
+        }
+        let delta = -val / deriv;
+        if !(delta >= TOL && delta.is_finite()) {
+            break;
+        }
+        la += delta;
+    }
+
+    normalize3_checked([
+        pos[0] / (s2[0] + la),
+        pos[1] / (s2[1] + la),
+        pos[2] / (s2[2] + la),
+    ])
+}
+
+/// Compute exact smooth outward world-space normal for a single smooth primitive
+/// (`Sphere`, `Capsule`, `Ellipsoid`, or `Cylinder` barrel with 95% / 4x guard),
+/// or `None` when the geom is polygonal or near a cylinder endcap.
+fn smooth_geom_outward_normal_world(
+    obj: &PosedConvex<'_>,
+    contact_pos_world: [f64; 3],
+    initial_outward_world: [f64; 3],
+) -> Option<[f64; 3]> {
+    let pos_local = obj.pose.inverse_transform_point(contact_pos_world);
+    let nrm_local_init = obj.pose.inverse_transform_vector(initial_outward_world);
+
+    let local_out = match obj.geom {
+        ConvexGeom::Sphere { .. } => normalize3_checked(pos_local)?,
+        ConvexGeom::Capsule { half_length, .. } => {
+            let dz = if pos_local[2] < -half_length {
+                pos_local[2] + half_length
+            } else if pos_local[2] > half_length {
+                pos_local[2] - half_length
+            } else {
+                0.0
+            };
+            normalize3_checked([pos_local[0], pos_local[1], dz])?
+        }
+        ConvexGeom::Ellipsoid { radii } => {
+            if radii[0] < MIN_VAL || radii[1] < MIN_VAL || radii[2] < MIN_VAL {
+                return None;
+            }
+            let elliptic_sq = pos_local[0] * pos_local[0] / (radii[0] * radii[0])
+                + pos_local[1] * pos_local[1] / (radii[1] * radii[1])
+                + pos_local[2] * pos_local[2] / (radii[2] * radii[2]);
+            if elliptic_sq <= 1.0 {
+                ellipsoid_inside_normal(pos_local, radii, nrm_local_init)?
+            } else {
+                ellipsoid_outside_normal(pos_local, radii)?
+            }
+        }
+        ConvexGeom::Cylinder {
+            radius,
+            half_length,
+        } => {
+            // MuJoCo 95% / 4x barrel guard: skip near flat endcaps so cap contacts
+            // preserve exact flat cap normals.
+            if pos_local[2].abs() > 0.95 * half_length {
+                return None;
+            }
+            let dist_flat = (half_length - pos_local[2].abs()).abs();
+            let rho = (pos_local[0] * pos_local[0] + pos_local[1] * pos_local[1]).sqrt();
+            let dist_round = (radius - rho).abs();
+            if dist_flat < 0.25 * dist_round {
+                return None;
+            }
+            normalize3_checked([pos_local[0], pos_local[1], 0.0])?
+        }
+        ConvexGeom::Plane
+        | ConvexGeom::Box { .. }
+        | ConvexGeom::Hull(_)
+        | ConvexGeom::HFieldPrism { .. } => return None,
+    };
+
+    Some(obj.pose.transform_vector(local_out))
+}
+
+/// Refine a post-EPA convex contact normal (`a -> b`) using exact analytic
+/// smooth surface normals on `Sphere`, `Capsule`, `Ellipsoid`, and `Cylinder`
+/// barrels (MuJoCo `mjc_fixNormal`, `engine_collision_convex.c:1428-1571`).
+///
+/// Eliminates polytope facet jitter when rolling wheels, capsules, cylinders,
+/// or ellipsoids contact arbitrary meshes or each other. If neither geom is a
+/// qualifying smooth surface (or if the smooth normals cancel out), returns
+/// `initial_normal` normalized (or unchanged if degenerate).
+#[must_use]
+pub fn fix_convex_contact_normal(
+    a: &PosedConvex<'_>,
+    b: &PosedConvex<'_>,
+    contact_pos_world: [f64; 3],
+    initial_normal: [f64; 3],
+) -> [f64; 3] {
+    let fallback = normalize3_checked(initial_normal).unwrap_or(initial_normal);
+    let n_a = smooth_geom_outward_normal_world(a, contact_pos_world, fallback);
+    let n_b = smooth_geom_outward_normal_world(b, contact_pos_world, neg(fallback));
+
+    match (n_a, n_b) {
+        (Some(na), Some(nb)) => normalize3_checked(sub(na, nb)).unwrap_or(fallback),
+        (Some(na), None) => na,
+        (None, Some(nb)) => neg(nb),
+        (None, None) => fallback,
+    }
+}
+
+/// Configuration for 6-seed Riemannian `S^2` directed Hausdorff distance
+/// estimation between two compact convex shapes (MuJoCo `mjc_hausdorff`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HausdorffConfig {
+    /// Maximum Riemannian ascent iterations across all 6 seeds.
+    pub max_iterations: usize,
+    /// Initial tangent step size on the unit sphere `S^2` `[rad]`.
+    pub initial_step_size: f64,
+    /// Scale-invariant angular gradient & step convergence tolerance.
+    pub tolerance: f64,
+}
+
+impl Default for HausdorffConfig {
+    fn default() -> Self {
+        Self {
+            max_iterations: 64,
+            initial_step_size: 1.0,
+            tolerance: 1.0e-9,
+        }
+    }
+}
+
+/// Result of [`directed_hausdorff_convex`] estimating
+/// `d_H(inner -> outer) = max_{||u||=1} (h_inner(u) - h_outer(u))`.
+///
+/// By support-function duality, `inner` is enclosed in `outer` if and only if
+/// `d_H(inner -> outer) <= 0`. Because every evaluated direction `u in S^2`
+/// provides a rigorous lower bound on the supremum, `lower_bound_m > 0`
+/// certifies that `inner` is **not** enclosed in `outer` with the concrete
+/// separating witness `(witness_direction_world, support_inner_world, support_outer_world)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HausdorffResult {
+    /// Best lower bound `max_u (h_inner(u) - h_outer(u))` `[m]`.
+    pub lower_bound_m: f64,
+    /// Unit world direction `u*` achieving `lower_bound_m`.
+    pub witness_direction_world: [f64; 3],
+    /// Support point of `inner` (including its `margin`) along `witness_direction_world`.
+    pub support_inner_world: [f64; 3],
+    /// Support point of `outer` (including its `margin`) along `witness_direction_world`.
+    pub support_outer_world: [f64; 3],
+    /// `true` iff `lower_bound_m > 0.0` (certified non-enclosure).
+    pub is_strictly_outside: bool,
+    /// Number of ascent iterations executed before all seeds converged or hit budget.
+    pub iterations: usize,
+}
+
+/// Compute a 6-seed Riemannian `S^2` lower bound on the directed Hausdorff
+/// distance `max_{||u||=1} (h_inner(u) - h_outer(u))` between two compact
+/// convex geometries (MuJoCo `mjc_hausdorff`, `engine_collision_convex.c:1647-1737`).
+///
+/// Seeds start from `outer`'s `±x, ±y, ±z` world axes and step along the
+/// projected spherical subgradient with halving and subgradient averaging on
+/// ridge overshoots. Zero heap allocations.
+///
+/// # Errors
+/// Refuses unbounded `ConvexGeom::Plane`, invalid geometries/poses, or invalid
+/// [`HausdorffConfig`] parameters.
+pub fn directed_hausdorff_convex(
+    inner: &PosedConvex<'_>,
+    outer: &PosedConvex<'_>,
+    config: HausdorffConfig,
+) -> Result<HausdorffResult, GjkEpaError> {
+    inner.validate()?;
+    outer.validate()?;
+    if matches!(inner.geom, ConvexGeom::Plane) || matches!(outer.geom, ConvexGeom::Plane) {
+        return Err(GjkEpaError::UnboundedPlane);
+    }
+    if config.max_iterations == 0 {
+        return Err(GjkEpaError::InvalidConfig {
+            reason: "hausdorff max_iterations must be > 0",
+        });
+    }
+    if !(config.initial_step_size.is_finite() && config.initial_step_size > 0.0) {
+        return Err(GjkEpaError::InvalidConfig {
+            reason: "hausdorff initial_step_size must be finite and positive",
+        });
+    }
+    if !(config.tolerance.is_finite() && config.tolerance > 0.0) {
+        return Err(GjkEpaError::InvalidConfig {
+            reason: "hausdorff tolerance must be finite and positive",
+        });
+    }
+
+    let r = &outer.pose.rotation;
+    let mut x_k = [[0.0_f64; 3]; 6];
+    let mut best_x = [[0.0_f64; 3]; 6];
+    let mut best_grad = [[0.0_f64; 3]; 6];
+    let mut best_val = [f64::NEG_INFINITY; 6];
+    let mut best_s1 = [[0.0_f64; 3]; 6];
+    let mut best_s2 = [[0.0_f64; 3]; 6];
+    let mut step = [config.initial_step_size; 6];
+    let mut active = [true; 6];
+
+    // Seed with outer's six local ±axis directions in world space.
+    for s in 0..6 {
+        let axis = s / 2;
+        let sgn = if s % 2 == 1 { -1.0 } else { 1.0 };
+        let dir = [sgn * r[0][axis], sgn * r[1][axis], sgn * r[2][axis]];
+        x_k[s] = normalize3_checked(dir).unwrap_or([1.0, 0.0, 0.0]);
+        best_x[s] = x_k[s];
+    }
+
+    let mut iters_run = 0usize;
+    for k in 0..config.max_iterations {
+        iters_run = k + 1;
+        let mut any_active = false;
+        for s in 0..6 {
+            if !active[s] {
+                continue;
+            }
+            let u = x_k[s];
+            let (raw_s1, _) = inner.support_world(u, false, None);
+            let (raw_s2, _) = outer.support_world(u, false, None);
+            let s1 = if inner.margin > 0.0 {
+                add_scaled(raw_s1, u, inner.margin)
+            } else {
+                raw_s1
+            };
+            let s2 = if outer.margin > 0.0 {
+                add_scaled(raw_s2, u, outer.margin)
+            } else {
+                raw_s2
+            };
+            let vert = sub(s1, s2);
+            let val = dot(vert, u);
+
+            // Tangent gradient on S^2: grad = vert - (vert · u) * u.
+            let grad = sub(vert, scale(u, val));
+            let grad_norm = dot(grad, grad).sqrt();
+
+            if val > best_val[s] {
+                best_val[s] = val;
+                best_x[s] = u;
+                best_s1[s] = s1;
+                best_s2[s] = s2;
+
+                if grad_norm <= MIN_VAL || grad_norm <= config.tolerance * val.abs() {
+                    active[s] = false;
+                    continue;
+                }
+                best_grad[s] = scale(grad, 1.0 / grad_norm);
+            } else {
+                // Overshot a ridge/peak: halve step and average tangent subgradients.
+                step[s] *= 0.5;
+                if step[s] < config.tolerance {
+                    active[s] = false;
+                    continue;
+                }
+                if grad_norm > MIN_VAL {
+                    best_grad[s] = add_scaled(best_grad[s], grad, 1.0 / grad_norm);
+                }
+                let proj = dot(best_grad[s], best_x[s]);
+                best_grad[s] = add_scaled(best_grad[s], best_x[s], -proj);
+                let avg_norm = dot(best_grad[s], best_grad[s]).sqrt();
+                if avg_norm <= config.tolerance {
+                    active[s] = false;
+                    continue;
+                }
+                best_grad[s] = scale(best_grad[s], 1.0 / avg_norm);
+            }
+
+            let next_raw = add_scaled(best_x[s], best_grad[s], step[s]);
+            match normalize3_checked(next_raw) {
+                Some(next_u) => {
+                    x_k[s] = next_u;
+                    any_active = true;
+                }
+                None => {
+                    active[s] = false;
+                }
+            }
+        }
+        if !any_active {
+            break;
+        }
+    }
+
+    let mut best_seed = 0usize;
+    for s in 1..6 {
+        if best_val[s] > best_val[best_seed] {
+            best_seed = s;
+        }
+    }
+
+    Ok(HausdorffResult {
+        lower_bound_m: best_val[best_seed],
+        witness_direction_world: best_x[best_seed],
+        support_inner_world: best_s1[best_seed],
+        support_outer_world: best_s2[best_seed],
+        is_strictly_outside: best_val[best_seed] > 0.0,
+        iterations: iters_run,
+    })
+}
+
+#[cfg(test)]
+mod polish_tests {
+    use super::*;
+
+    #[test]
+    fn fix_convex_contact_normal_refines_smooth_shapes_and_preserves_cylinder_endcaps() {
+        // 1. Ellipsoid vs Box: noisy EPA normal refined to exact ellipsoid outward normal.
+        let ell = PosedConvex::new(
+            ConvexGeom::Ellipsoid {
+                radii: [0.3, 0.2, 0.1],
+            },
+            ColliderPose::IDENTITY,
+        );
+        let box_b = PosedConvex::new(
+            ConvexGeom::Box {
+                half_extents: [0.5, 0.5, 0.5],
+            },
+            ColliderPose::from_translation([0.8, 0.0, 0.0]),
+        );
+        // Point strictly on ellipsoid surface: (0.3*cos(a), 0.2*sin(a), 0), slightly perturbed inside.
+        let ang = 0.6_f64;
+        let p_surface = [0.3 * ang.cos(), 0.2 * ang.sin(), 0.0];
+        let true_n = normalize3_checked([
+            p_surface[0] / (0.3 * 0.3),
+            p_surface[1] / (0.2 * 0.2),
+            0.0,
+        ])
+        .unwrap();
+        let noisy_epa = normalize3_checked([true_n[0] + 0.15, true_n[1] - 0.12, 0.08]).unwrap();
+
+        // Slightly inside ellipsoid strictly along -true_n (within radius of curvature
+        // b^2/a = 0.133 m -> exact closest surface point is p_surface, normal = true_n).
+        let p_in = add_scaled(p_surface, true_n, -0.01);
+        let fixed_in = fix_convex_contact_normal(&ell, &box_b, p_in, noisy_epa);
+        assert!(
+            dot(fixed_in, true_n) > 0.99999999,
+            "inside ellipsoid normal mismatch: fixed={fixed_in:?}, true={true_n:?}"
+        );
+
+        // Slightly outside ellipsoid (x^T S^-2 x > 1) -> ellipsoid_outside_normal.
+        let p_out = add_scaled(p_surface, true_n, 0.02);
+        let fixed_out = fix_convex_contact_normal(&ell, &box_b, p_out, noisy_epa);
+        assert!(
+            dot(fixed_out, true_n) > 0.99999999,
+            "outside ellipsoid normal mismatch: fixed={fixed_out:?}, true={true_n:?}"
+        );
+
+        // 2. Cylinder barrel vs endcap 95% / 4x guard.
+        let cyl = PosedConvex::new(
+            ConvexGeom::Cylinder {
+                radius: 0.1,
+                half_length: 0.4,
+            },
+            ColliderPose::IDENTITY,
+        );
+        let noisy_barrel = normalize3_checked([0.92, 0.3, 0.25]).unwrap();
+        let barrel_pos = [0.1, 0.0, 0.1]; // |z| = 0.1 < 0.95*0.4 and much closer to round wall
+        let fixed_barrel = fix_convex_contact_normal(&cyl, &box_b, barrel_pos, noisy_barrel);
+        assert!((fixed_barrel[0] - 1.0).abs() < 1e-12 && fixed_barrel[2].abs() < 1e-12);
+
+        // Near top endcap (|z| = 0.39 > 0.95*0.4 = 0.38): MUST preserve flat cap normal!
+        let cap_normal = [0.0, 0.0, 1.0];
+        let fixed_cap = fix_convex_contact_normal(&cyl, &box_b, [0.05, 0.0, 0.39], cap_normal);
+        assert!((fixed_cap[2] - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn directed_hausdorff_convex_detects_enclosure_and_protrusion_accurately() {
+        // Inner sphere of radius 0.25 inside outer box of half-extents 0.30 -> enclosed (<= 0).
+        let sphere = PosedConvex::new(
+            ConvexGeom::Sphere { radius: 0.25 },
+            ColliderPose::IDENTITY,
+        );
+        let outer_box = PosedConvex::new(
+            ConvexGeom::Box {
+                half_extents: [0.30, 0.30, 0.30],
+            },
+            ColliderPose::IDENTITY,
+        );
+        let res_in = directed_hausdorff_convex(&sphere, &outer_box, HausdorffConfig::default())
+            .expect("hausdorff enclosed");
+        assert!(!res_in.is_strictly_outside);
+        // Exact max_u (0.25 - 0.30 * (|ux|+|uy|+|uz|)) = 0.25 - 0.30 = -0.05 along ±axes!
+        assert!(
+            (res_in.lower_bound_m - (-0.05)).abs() < 1e-9,
+            "expected -0.05, got {}",
+            res_in.lower_bound_m
+        );
+
+        // Shift sphere by [0.08, 0.0, 0.0]: protrudes by 0.25 + 0.08 - 0.30 = +0.03 along +x!
+        let shifted = PosedConvex::new(
+            ConvexGeom::Sphere { radius: 0.25 },
+            ColliderPose::from_translation([0.08, 0.0, 0.0]),
+        );
+        let res_out = directed_hausdorff_convex(&shifted, &outer_box, HausdorffConfig::default())
+            .expect("hausdorff protruding");
+        assert!(res_out.is_strictly_outside);
+        assert!(
+            (res_out.lower_bound_m - 0.03).abs() < 1e-9,
+            "expected +0.03, got {}",
+            res_out.lower_bound_m
+        );
+        assert!(res_out.witness_direction_world[0] > 0.999999);
+
+        // Rotated inner cube (half-extent 0.22, diagonal corner at 0.22*sqrt(3) = 0.38105)
+        // inside outer sphere of radius 0.35 -> corner protrudes by 0.22*sqrt(3) - 0.35!
+        // Note: all 6 axis seeds start at 0.22 - 0.35 = -0.13 < 0, so ONLY Riemannian
+        // ascent on S^2 discovers the diagonal corner protrusion!
+        let inner_box = PosedConvex::new(
+            ConvexGeom::Box {
+                half_extents: [0.22, 0.22, 0.22],
+            },
+            ColliderPose::IDENTITY,
+        );
+        let outer_sphere = PosedConvex::new(
+            ConvexGeom::Sphere { radius: 0.35 },
+            ColliderPose::IDENTITY,
+        );
+        let res_diag =
+            directed_hausdorff_convex(&inner_box, &outer_sphere, HausdorffConfig::default())
+                .expect("hausdorff diagonal corner");
+        let expected_protrusion = 0.22 * 3.0_f64.sqrt() - 0.35;
+        assert!(res_diag.is_strictly_outside);
+        assert!(
+            (res_diag.lower_bound_m - expected_protrusion).abs() < 1e-6,
+            "expected {expected_protrusion}, got {}",
+            res_diag.lower_bound_m
+        );
+
+        // Unbounded plane must fail closed.
+        let plane = PosedConvex::new(ConvexGeom::Plane, ColliderPose::IDENTITY);
+        assert!(matches!(
+            directed_hausdorff_convex(&sphere, &plane, HausdorffConfig::default()),
+            Err(GjkEpaError::UnboundedPlane)
+        ));
+    }
+}

@@ -944,6 +944,7 @@ impl RayGeomShape<'_> {
             }
             Self::Sdf(sdf) => match sdf {
                 SdfGeometry::Primitive(shape) => shape.bounding_radius().map(|r| ([0.0; 3], r)),
+                SdfGeometry::Parametric(shape) => Some(shape.local_bounding_sphere()),
                 SdfGeometry::Octree(oct) => {
                     let (lo, hi) = oct.root_aabb();
                     Some(aabb_bounding_sphere(lo, hi))
@@ -1826,6 +1827,7 @@ fn ray_sdf_unit_unchecked(
 
     let bounds = match sdf {
         SdfGeometry::Primitive(shape) => crate::sdf::primitive_local_aabb(shape),
+        SdfGeometry::Parametric(shape) => Some(shape.local_aabb()),
         SdfGeometry::Octree(oct) => Some(oct.root_aabb()),
     };
 
