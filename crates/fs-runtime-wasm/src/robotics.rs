@@ -21,7 +21,7 @@ use fs_runtime::robotics_import::{
 };
 use fs_runtime::robotics_world::{
     DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
-    GeomSurfaceVelocity, PerturbMode, SimHistory, StepControl,
+    GeomSurfaceVelocity, PerturbMode, SimHistory, SpatialJacobian, StepControl,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -729,6 +729,136 @@ impl WasmRoboticsScene {
         Ok(root_idx)
     }
 
+    /// Return `[px, py, pz, qw, qx, qy, qz]` world pose of a named body (`"world"`,
+    /// articulated link, `fusestatic`-welded child, or kinematic mocap body).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = bodyPose))]
+    pub fn body_pose(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let p = self
+            .scene
+            .body_pose_by_name(name)
+            .map_err(|e| robotics_err("body-pose-failed", "query", e.to_string()))?;
+        Ok(se3_to_vec7(p))
+    }
+
+    /// Return `[px, py, pz, qw, qx, qy, qz]` world pose of a named colliding geom.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = geomPose))]
+    pub fn geom_pose(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let p = self
+            .scene
+            .geom_pose_by_name(name)
+            .map_err(|e| robotics_err("geom-pose-failed", "query", e.to_string()))?;
+        Ok(se3_to_vec7(p))
+    }
+
+    /// Return `[px, py, pz, qw, qx, qy, qz]` world pose of a named `<site>`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = sitePose))]
+    pub fn site_pose(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let p = self
+            .scene
+            .site_pose_by_name(name)
+            .map_err(|e| robotics_err("site-pose-failed", "query", e.to_string()))?;
+        Ok(se3_to_vec7(p))
+    }
+
+    /// Return the row-major `6 × nv` world-frame spatial Jacobian `[J_lin (3×nv); J_ang (3×nv)]`
+    /// at named body `name` (MuJoCo `mj_jacBody`, exact for welded children).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = bodyJacobianFlat))]
+    pub fn body_jacobian_flat(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let jac = self
+            .scene
+            .body_jacobian_by_name(name)
+            .map_err(|e| robotics_err("body-jacobian-failed", "query", e.to_string()))?;
+        Ok(spatial_jacobian_to_row_major(&jac))
+    }
+
+    /// Return the row-major `6 × nv` world-frame spatial Jacobian `[J_lin (3×nv); J_ang (3×nv)]`
+    /// at named `<site>` (MuJoCo `mj_jacSite`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = siteJacobianFlat))]
+    pub fn site_jacobian_flat(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let jac = self
+            .scene
+            .site_jacobian_by_name(name)
+            .map_err(|e| robotics_err("site-jacobian-failed", "query", e.to_string()))?;
+        Ok(spatial_jacobian_to_row_major(&jac))
+    }
+
+    /// Return the row-major `6 × nv` Jacobian time derivative `dJ/dt` at named `<site>`
+    /// (MuJoCo `mj_jacDot`, for OSC/WBC `x_ddot = J * qacc + J_dot * qvel`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = siteJacobianDotFlat))]
+    pub fn site_jacobian_dot_flat(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let jdot = self
+            .scene
+            .site_jacobian_dot_by_name(name)
+            .map_err(|e| robotics_err("site-jacobian-dot-failed", "query", e.to_string()))?;
+        Ok(spatial_jacobian_to_row_major(&jdot))
+    }
+
+    /// Return the row-major `6 × nv` world-frame spatial Jacobian at named colliding `<geom>`
+    /// (MuJoCo `mj_jacGeom`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = geomJacobianFlat))]
+    pub fn geom_jacobian_flat(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let jac = self
+            .scene
+            .geom_jacobian_by_name(name)
+            .map_err(|e| robotics_err("geom-jacobian-failed", "query", e.to_string()))?;
+        Ok(spatial_jacobian_to_row_major(&jac))
+    }
+
+    /// Return the row-major `3 × nv` world-frame subtree center-of-mass Jacobian `J_com`
+    /// for named articulated body (MuJoCo `mj_jacSubtreeCom`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = subtreeComJacobianFlat))]
+    pub fn subtree_com_jacobian_flat(&mut self, body_name: &str) -> Result<Vec<f64>, String> {
+        let cols = self
+            .scene
+            .subtree_com_jacobian_by_name(body_name)
+            .map_err(|e| robotics_err("subtree-com-jac-failed", "query", e.to_string()))?;
+        Ok(cols_3xnv_to_row_major(&cols))
+    }
+
+    /// Return the row-major `3 × nv` centroidal angular momentum matrix `H_G` about
+    /// `subtree_com[body_name]` (MuJoCo `mj_angmomMat`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = subtreeAngmomMatrixFlat))]
+    pub fn subtree_angmom_matrix_flat(&mut self, body_name: &str) -> Result<Vec<f64>, String> {
+        let cols = self
+            .scene
+            .subtree_angmom_matrix_by_name(body_name)
+            .map_err(|e| robotics_err("subtree-angmom-failed", "query", e.to_string()))?;
+        Ok(cols_3xnv_to_row_major(&cols))
+    }
+
+    /// Return the row-major `nv × nv` symmetric positive-definite mass matrix `M(q)`
+    /// including link inertias, joint armature, and reflected tendon armature (MuJoCo `mj_fullM`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fullMassMatrix))]
+    pub fn full_mass_matrix(&mut self) -> Result<Vec<f64>, String> {
+        self.scene
+            .full_mass_matrix()
+            .map_err(|e| robotics_err("full-mass-failed", "query", e.to_string()))
+    }
+
+    /// Solve `M(q) x = rhs` for `x = M(q)⁻¹ rhs` (MuJoCo `mj_solveM`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = solveMassMatrix))]
+    pub fn solve_mass_matrix(&mut self, rhs: &[f64]) -> Result<Vec<f64>, String> {
+        self.scene
+            .solve_mass_matrix(rhs)
+            .map_err(|e| robotics_err("solve-mass-failed", "query", e.to_string()))
+    }
+
+    /// Return generalized bias forces `qfrc_bias = C(q, v) v + g(q)` (MuJoCo `qfrc_bias`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = biasForces))]
+    pub fn bias_forces(&mut self) -> Result<Vec<f64>, String> {
+        self.scene
+            .bias_forces()
+            .map_err(|e| robotics_err("bias-forces-failed", "query", e.to_string()))
+    }
+
+    /// Evaluate smooth inverse dynamics `τ = M(q) qacc + C(q, v) v + g(q)` (MuJoCo `mj_rne`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = inverseDynamicsRne))]
+    pub fn inverse_dynamics_rne(&mut self, qacc: &[f64]) -> Result<Vec<f64>, String> {
+        self.scene
+            .inverse_dynamics_rne(qacc)
+            .map_err(|e| robotics_err("rne-failed", "query", e.to_string()))
+    }
+
     /// Export the live scene (synchronized via `mj_copyBack`, optionally including
     /// a `"live_state"` `<keyframe>` with current `(time, qpos, qvel, act, mpos, mquat)`)
     /// to canonical radian MJCF XML.
@@ -774,6 +904,40 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("debug-scene-failed", "viz", e.to_string()))?;
         Ok(serialize_debug_scene_json(&self.debug_scene))
     }
+}
+
+fn se3_to_vec7(p: Se3) -> Vec<f64> {
+    let t = p.translation();
+    let rot = p.rotation();
+    let q = rot.as_quat();
+    vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z]
+}
+
+fn spatial_jacobian_to_row_major(jac: &SpatialJacobian) -> Vec<f64> {
+    let nv = jac.dof_count();
+    let mut out = vec![0.0_f64; 6 * nv];
+    for d in 0..nv {
+        let jl = jac.jac_lin[d];
+        let ja = jac.jac_ang[d];
+        out[d] = jl[0];
+        out[nv + d] = jl[1];
+        out[2 * nv + d] = jl[2];
+        out[3 * nv + d] = ja[0];
+        out[4 * nv + d] = ja[1];
+        out[5 * nv + d] = ja[2];
+    }
+    out
+}
+
+fn cols_3xnv_to_row_major(cols: &[[f64; 3]]) -> Vec<f64> {
+    let nv = cols.len();
+    let mut out = vec![0.0_f64; 3 * nv];
+    for (d, c) in cols.iter().enumerate() {
+        out[d] = c[0];
+        out[nv + d] = c[1];
+        out[2 * nv + d] = c[2];
+    }
+    out
 }
 
 fn parse_se3_pose(
@@ -1245,5 +1409,81 @@ mod tests {
         for i in 0..q1.len() {
             assert!((q1[i] - q2[i]).abs() < 1.0e-12, "qpos[{i}] drift");
         }
+    }
+
+    #[test]
+    fn wasm_robotics_scene_osc_wbc_poses_jacobians_mass_solve_and_rne() {
+        let mjcf = r#"
+<mujoco model="wasm_osc_wbc">
+  <compiler angle="radian"/>
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="link1" pos="0 0 0.5">
+      <joint name="j1" type="hinge" axis="0 1 0" armature="0.04"/>
+      <inertial pos="0.2 0 0" mass="1.5" diaginertia="0.02 0.03 0.03"/>
+      <geom name="g1" type="capsule" fromto="0 0 0 0.4 0 0" size="0.03"/>
+      <body name="link2" pos="0.4 0 0">
+        <joint name="j2" type="hinge" axis="0 0 1" armature="0.02"/>
+        <inertial pos="0.15 0 0" mass="1.0" diaginertia="0.01 0.02 0.02"/>
+        <geom name="g2" type="capsule" fromto="0 0 0 0.3 0 0" size="0.025"/>
+        <site name="ee" pos="0.3 0 0" size="0.01"/>
+      </body>
+    </body>
+  </worldbody>
+  <keyframe>
+    <key name="pose0" qpos="0.35 -0.5" qvel="0.6 -0.8"/>
+  </keyframe>
+</mujoco>"#;
+
+        let mut rt = WasmRoboticsScene::from_mjcf(mjcf).expect("load osc mjcf");
+        rt.reset_to_keyframe("pose0").expect("reset pose0");
+        assert_eq!(rt.nv(), 2);
+
+        let p_body = rt.body_pose("link2").expect("body_pose");
+        let p_geom = rt.geom_pose("g2").expect("geom_pose");
+        let p_site = rt.site_pose("ee").expect("site_pose");
+        assert_eq!(p_body.len(), 7);
+        assert_eq!(p_geom.len(), 7);
+        assert_eq!(p_site.len(), 7);
+
+        let j_site = rt.site_jacobian_flat("ee").expect("site_jac");
+        let jdot_site = rt.site_jacobian_dot_flat("ee").expect("site_jdot");
+        let j_body = rt.body_jacobian_flat("link2").expect("body_jac");
+        let j_geom = rt.geom_jacobian_flat("g2").expect("geom_jac");
+        let j_com = rt.subtree_com_jacobian_flat("link1").expect("j_com");
+        let h_g = rt.subtree_angmom_matrix_flat("link1").expect("h_g");
+        assert_eq!(j_site.len(), 12);
+        assert_eq!(jdot_site.len(), 12);
+        assert_eq!(j_body.len(), 12);
+        assert_eq!(j_geom.len(), 12);
+        assert_eq!(j_com.len(), 6);
+        assert_eq!(h_g.len(), 6);
+        // All entries finite and site linear Jacobian non-trivial.
+        assert!(j_site.iter().all(|v| v.is_finite()));
+        assert!(jdot_site.iter().all(|v| v.is_finite()));
+        assert!(j_site[..6].iter().any(|v| v.abs() > 0.1));
+
+        // Verify M*qacc + bias == RNE(qacc) and M^{-1}(M*qacc) == qacc!
+        let m = rt.full_mass_matrix().expect("mass");
+        assert_eq!(m.len(), 4);
+        assert!((m[1] - m[2]).abs() < 1.0e-13);
+        let bias = rt.bias_forces().expect("bias");
+        let qacc = [1.2, -0.7];
+        let rne = rt.inverse_dynamics_rne(&qacc).expect("rne");
+        let mq = [
+            m[0] * qacc[0] + m[1] * qacc[1],
+            m[2] * qacc[0] + m[3] * qacc[1],
+        ];
+        for r in 0..2 {
+            assert!((rne[r] - (mq[r] + bias[r])).abs() < 1.0e-11);
+        }
+        let solved = rt.solve_mass_matrix(&mq).expect("solve_M");
+        for r in 0..2 {
+            assert!((solved[r] - qacc[r]).abs() < 1.0e-11);
+        }
+
+        // Unknown body/site fails closed with JSON refusal.
+        assert!(rt.site_pose("nonexistent").is_err());
+        assert!(rt.solve_mass_matrix(&[1.0]).is_err());
     }
 }
