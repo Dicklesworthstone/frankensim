@@ -19,6 +19,7 @@ pub mod export;
 pub mod gmsh;
 pub mod inp_bdf;
 pub mod mjcf;
+pub mod mjcf_writer;
 pub mod obj;
 pub mod ply;
 pub mod power_table;
