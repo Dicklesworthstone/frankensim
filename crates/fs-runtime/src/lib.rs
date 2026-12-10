@@ -13,6 +13,11 @@ pub mod descriptor;
 mod draft;
 pub mod live_source;
 mod probes;
+/// Three-level GPU (`f32`) ↔ CPU (`f64`) physics referee parity harness
+/// (stage-by-stage isolation, stiff-actuator & CRB parallel-axis conditioning bounds,
+/// order-insensitive contact matching, and `f32` shadow-rollout verdicts; Round-2 M1).
+#[cfg(feature = "robotics-world")]
+pub mod parity;
 /// Delayed, multi-rate robotics sensor bank wiring over `fs-control` history rings.
 #[path = "runtime/robotics_sensors.rs"]
 pub mod robotics_sensors;
