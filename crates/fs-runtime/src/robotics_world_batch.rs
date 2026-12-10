@@ -22,6 +22,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
+use fs_mbd::sensors::{CameraSpec, SensorBinding, SensorScene, SensorStage, SiteSpec};
+
+use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
     ExternalContact, PreparedSubstep, RoboticsWorld, RoboticsWorldError, WorldCommand,
     WorldStepReport,
@@ -45,32 +48,93 @@ enum BatchTask {
         extra_contacts: Vec<Vec<ExternalContact>>,
         quarantined: Vec<bool>,
     },
+    EvalSensors {
+        scenes: Vec<SensorScene>,
+        bindings: Vec<Vec<SensorBinding>>,
+        widths: Vec<usize>,
+        quarantined: Vec<bool>,
+    },
+    StepAndEvalSensors {
+        dt_s: f64,
+        commands: Vec<WorldCommand>,
+        scenes: Vec<SensorScene>,
+        bindings: Vec<Vec<SensorBinding>>,
+        widths: Vec<usize>,
+        quarantined: Vec<bool>,
+    },
+    RecordSensorBanks {
+        scenes: Vec<SensorScene>,
+        bindings: Vec<Vec<SensorBinding>>,
+        banks: Vec<Mutex<Option<RoboticsSensorBank>>>,
+        quarantined: Vec<bool>,
+    },
 }
 
 enum BatchOutcome {
     Step(Result<WorldStepReport, RoboticsWorldError>),
     Prepare(Result<PreparedSubstep, RoboticsWorldError>),
+    EvalSensors {
+        result: Result<Vec<f64>, RoboticsWorldError>,
+        panicked: bool,
+    },
+    StepAndEvalSensors {
+        result: Result<(WorldStepReport, Vec<f64>), RoboticsWorldError>,
+        step_failed: bool,
+    },
+    RecordBank {
+        bank: RoboticsSensorBank,
+        result: Result<usize, RoboticsWorldError>,
+        panicked: bool,
+    },
 }
 
 impl BatchOutcome {
-    const fn is_err(&self) -> bool {
+    const fn should_quarantine(&self) -> bool {
         match self {
             Self::Step(res) => res.is_err(),
             Self::Prepare(res) => res.is_err(),
+            Self::EvalSensors { panicked, .. } => *panicked,
+            Self::StepAndEvalSensors { step_failed, .. } => *step_failed,
+            Self::RecordBank { panicked, .. } => *panicked,
         }
     }
 
     fn into_step(self) -> Result<WorldStepReport, RoboticsWorldError> {
         match self {
             Self::Step(res) => res,
-            Self::Prepare(_) => unreachable!("step dispatch always produces Step outcomes"),
+            _ => unreachable!("step dispatch always produces Step outcomes"),
         }
     }
 
     fn into_prepare(self) -> Result<PreparedSubstep, RoboticsWorldError> {
         match self {
             Self::Prepare(res) => res,
-            Self::Step(_) => unreachable!("prepare dispatch always produces Prepare outcomes"),
+            _ => unreachable!("prepare dispatch always produces Prepare outcomes"),
+        }
+    }
+
+    fn into_eval_sensors(self) -> Result<Vec<f64>, RoboticsWorldError> {
+        match self {
+            Self::EvalSensors { result, .. } => result,
+            _ => unreachable!("eval_sensors dispatch always produces EvalSensors outcomes"),
+        }
+    }
+
+    fn into_step_and_eval_sensors(
+        self,
+    ) -> Result<(WorldStepReport, Vec<f64>), RoboticsWorldError> {
+        match self {
+            Self::StepAndEvalSensors { result, .. } => result,
+            _ => unreachable!(
+                "step_and_eval_sensors dispatch always produces StepAndEvalSensors outcomes"
+            ),
+        }
+    }
+
+    fn into_record_bank(self) -> (RoboticsSensorBank, Result<usize, RoboticsWorldError>) {
+        match self {
+            Self::RecordBank { bank, result, .. } => (bank, result),
+            _ => unreachable!("record_sensor_banks dispatch always produces RecordBank outcomes"),
         }
     }
 }
@@ -357,6 +421,155 @@ impl RoboticsWorldBatch {
             .collect())
     }
 
+    /// Build a live primitive-backed [`SensorScene`] and geom index map for every
+    /// world in the batch via [`RoboticsWorld::build_sensor_scene`].
+    ///
+    /// # Errors
+    /// Returns [`RoboticsWorldError::Invalid`] if `sites.len() != world_count()`
+    /// or `cameras.len() != world_count()`.
+    pub fn build_sensor_scenes_all(
+        &self,
+        sites: &[Vec<SiteSpec>],
+        cameras: &[Vec<CameraSpec>],
+    ) -> Result<Vec<(SensorScene, Vec<Option<usize>>)>, RoboticsWorldError> {
+        let n = self.world_count();
+        if sites.len() != n || cameras.len() != n {
+            return Err(RoboticsWorldError::Invalid(
+                "sites and cameras lengths must match world_count",
+            ));
+        }
+        let mut out = Vec::with_capacity(n);
+        for idx in 0..n {
+            let guard = self.shared.worlds[idx]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            out.push(guard.build_sensor_scene(sites[idx].clone(), cameras[idx].clone()));
+        }
+        Ok(out)
+    }
+
+    /// Evaluate all three sensor stages (`Pos`, `Vel`, `Acc`) in parallel across
+    /// every non-quarantined world using the persistent worker pool.
+    ///
+    /// Pure sensor-read errors (for example buffer width or binding mismatches)
+    /// are returned in their world's slot without quarantining healthy physics
+    /// state; unexpected panics quarantine only the panicking world. Results are
+    /// bit-identical across worker counts.
+    ///
+    /// # Errors
+    /// Returns a top-level [`RoboticsWorldError::Invalid`] without mutating any
+    /// world if `scenes`, `bindings`, or `widths` lengths disagree with `world_count()`.
+    pub fn evaluate_sensors_all(
+        &mut self,
+        scenes: &[SensorScene],
+        bindings: &[&[SensorBinding]],
+        widths: &[usize],
+    ) -> Result<Vec<Result<Vec<f64>, RoboticsWorldError>>, RoboticsWorldError> {
+        let n = self.world_count();
+        if scenes.len() != n || bindings.len() != n || widths.len() != n {
+            return Err(RoboticsWorldError::Invalid(
+                "scenes, bindings, and widths lengths must match world_count",
+            ));
+        }
+        let task = BatchTask::EvalSensors {
+            scenes: scenes.to_vec(),
+            bindings: bindings.iter().map(|s| (*s).to_vec()).collect(),
+            widths: widths.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(BatchOutcome::into_eval_sensors)
+            .collect())
+    }
+
+    /// Advance every non-quarantined world by `dt_s` and immediately evaluate all
+    /// three sensor stages (`Pos`, `Vel`, `Acc`) in a single persistent-pool
+    /// barrier wakeup.
+    ///
+    /// Physics step failures or unexpected panics quarantine only the failing
+    /// world; pure sensor-read errors after a successful step are returned in that
+    /// world's slot without quarantining its healthy physics state.
+    ///
+    /// # Errors
+    /// Returns a top-level [`RoboticsWorldError::Invalid`] without mutating any
+    /// world if `dt_s` is non-positive/non-finite or any slice length disagrees
+    /// with `world_count()`.
+    pub fn step_and_evaluate_sensors_all(
+        &mut self,
+        dt_s: f64,
+        commands: &[WorldCommand],
+        scenes: &[SensorScene],
+        bindings: &[&[SensorBinding]],
+        widths: &[usize],
+    ) -> Result<Vec<Result<(WorldStepReport, Vec<f64>), RoboticsWorldError>>, RoboticsWorldError>
+    {
+        if !dt_s.is_finite() || dt_s <= 0.0 {
+            return Err(RoboticsWorldError::Invalid("dt_s must be finite and > 0"));
+        }
+        let n = self.world_count();
+        if commands.len() != n || scenes.len() != n || bindings.len() != n || widths.len() != n {
+            return Err(RoboticsWorldError::Invalid(
+                "commands, scenes, bindings, and widths lengths must match world_count",
+            ));
+        }
+        let task = BatchTask::StepAndEvalSensors {
+            dt_s,
+            commands: commands.to_vec(),
+            scenes: scenes.to_vec(),
+            bindings: bindings.iter().map(|s| (*s).to_vec()).collect(),
+            widths: widths.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(BatchOutcome::into_step_and_eval_sensors)
+            .collect())
+    }
+
+    /// Evaluate all three sensor stages and commit samples into each world's
+    /// delayed/multi-rate [`RoboticsSensorBank`] in parallel across the persistent
+    /// worker pool with zero bank clones.
+    ///
+    /// Every supplied bank is always returned in exact world index order (even
+    /// for quarantined or failing worlds) alongside each world's committed sample
+    /// count result. Pure sensor/bank errors do not quarantine healthy physics
+    /// worlds; unexpected panics quarantine only the panicking world.
+    ///
+    /// # Errors
+    /// Returns a top-level [`RoboticsWorldError::Invalid`] without mutating any
+    /// world if `scenes`, `bindings`, or `banks` lengths disagree with `world_count()`.
+    pub fn record_sensor_banks_all(
+        &mut self,
+        scenes: &[SensorScene],
+        bindings: &[&[SensorBinding]],
+        banks: Vec<RoboticsSensorBank>,
+    ) -> Result<(Vec<RoboticsSensorBank>, Vec<Result<usize, RoboticsWorldError>>), RoboticsWorldError>
+    {
+        let n = self.world_count();
+        if scenes.len() != n || bindings.len() != n || banks.len() != n {
+            return Err(RoboticsWorldError::Invalid(
+                "scenes, bindings, and banks lengths must match world_count",
+            ));
+        }
+        let task = BatchTask::RecordSensorBanks {
+            scenes: scenes.to_vec(),
+            bindings: bindings.iter().map(|s| (*s).to_vec()).collect(),
+            banks: banks.into_iter().map(|b| Mutex::new(Some(b))).collect(),
+            quarantined: self.quarantined.clone(),
+        };
+        let mut out_banks = Vec::with_capacity(n);
+        let mut out_results = Vec::with_capacity(n);
+        for outcome in self.dispatch(task) {
+            let (bank, res) = outcome.into_record_bank();
+            out_banks.push(bank);
+            out_results.push(res);
+        }
+        Ok((out_banks, out_results))
+    }
+
     fn dispatch(&mut self, task: BatchTask) -> Vec<BatchOutcome> {
         let n = self.world_count();
         if n == 0 {
@@ -394,7 +607,7 @@ impl RoboticsWorldBatch {
                 .collect()
         };
         for (idx, outcome) in outcomes.iter().enumerate() {
-            if outcome.is_err() {
+            if outcome.should_quarantine() {
                 self.quarantined[idx] = true;
             }
         }
@@ -520,7 +733,124 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
             }));
             BatchOutcome::Step(res.unwrap_or(Err(RoboticsWorldError::Invalid(PANIC_MSG))))
         }
+        BatchTask::EvalSensors {
+            scenes,
+            bindings,
+            widths,
+            quarantined,
+        } => {
+            if quarantined[idx] {
+                return BatchOutcome::EvalSensors {
+                    result: Err(RoboticsWorldError::Invalid(QUARANTINED_MSG)),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                eval_all_three_stages(&mut guard, &scenes[idx], &bindings[idx], widths[idx])
+            }));
+            match res {
+                Ok(inner) => BatchOutcome::EvalSensors {
+                    result: inner,
+                    panicked: false,
+                },
+                Err(_) => BatchOutcome::EvalSensors {
+                    result: Err(RoboticsWorldError::Invalid(PANIC_MSG)),
+                    panicked: true,
+                },
+            }
+        }
+        BatchTask::StepAndEvalSensors {
+            dt_s,
+            commands,
+            scenes,
+            bindings,
+            widths,
+            quarantined,
+        } => {
+            if quarantined[idx] {
+                return BatchOutcome::StepAndEvalSensors {
+                    result: Err(RoboticsWorldError::Invalid(QUARANTINED_MSG)),
+                    step_failed: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let report = match guard.step(*dt_s, &commands[idx]) {
+                    Ok(rep) => rep,
+                    Err(err) => return (Err(err), true),
+                };
+                match eval_all_three_stages(&mut guard, &scenes[idx], &bindings[idx], widths[idx]) {
+                    Ok(obs) => (Ok((report, obs)), false),
+                    Err(err) => (Err(err), false),
+                }
+            }));
+            match res {
+                Ok((result, step_failed)) => BatchOutcome::StepAndEvalSensors {
+                    result,
+                    step_failed,
+                },
+                Err(_) => BatchOutcome::StepAndEvalSensors {
+                    result: Err(RoboticsWorldError::Invalid(PANIC_MSG)),
+                    step_failed: true,
+                },
+            }
+        }
+        BatchTask::RecordSensorBanks {
+            scenes,
+            bindings,
+            banks,
+            quarantined,
+        } => {
+            let mut bank = banks[idx]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .expect("each world index is visited by exactly one worker");
+            if quarantined[idx] {
+                return BatchOutcome::RecordBank {
+                    bank,
+                    result: Err(RoboticsWorldError::Invalid(QUARANTINED_MSG)),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.record_sensor_bank(&scenes[idx], &bindings[idx], &mut bank)
+            }));
+            match res {
+                Ok(inner) => BatchOutcome::RecordBank {
+                    bank,
+                    result: inner,
+                    panicked: false,
+                },
+                Err(_) => BatchOutcome::RecordBank {
+                    bank,
+                    result: Err(RoboticsWorldError::Invalid(PANIC_MSG)),
+                    panicked: true,
+                },
+            }
+        }
     }
+}
+
+fn eval_all_three_stages(
+    world: &mut RoboticsWorld,
+    scene: &SensorScene,
+    bindings: &[SensorBinding],
+    width: usize,
+) -> Result<Vec<f64>, RoboticsWorldError> {
+    let mut out = vec![0.0_f64; width];
+    for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
+        world.evaluate_sensors(scene, bindings, stage, &mut out)?;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -711,5 +1041,226 @@ mod tests {
         assert!(!batch.is_quarantined(1).expect("q1 cleared"));
         let res3 = batch.step_all(0.005, &good_cmds).expect("dispatch 3");
         assert!(res3.iter().all(Result::is_ok));
+    }
+
+    #[test]
+    fn parallel_sensor_evaluation_and_bank_recording_are_bit_exact_across_worker_counts() {
+        use fs_ga::{So3, So3Tangent};
+        use fs_mbd::sensors::{RoboticsSensorKind, SiteShape};
+        use fs_scenario::sensor::robotics::SensorHistoryInterp;
+        use fs_scenario::sensor::{
+            RoboticsSensorKind as ScenSensorKind, RoboticsSensorSpec, SensorSamplingSpec,
+        };
+
+        let build_batch = |workers: usize| {
+            let worlds = vec![
+                make_dropping_sphere(0.105, 1.0),
+                make_hinge_world(0.45),
+                make_dropping_sphere(0.115, 2.0),
+                make_hinge_world(-0.65),
+            ];
+            RoboticsWorldBatch::new(worlds, workers).expect("batch")
+        };
+
+        let mut single = build_batch(1);
+        let mut multi = build_batch(4);
+
+        let down_rot = So3::exp(So3Tangent {
+            angular: Vec3::new(core::f64::consts::PI, 0.0, 0.0),
+        })
+        .expect("rot");
+        let down_pose = Se3::from_parts(down_rot, Vec3::new(0.0, 0.0, 0.0)).expect("se3");
+        let sites: Vec<Vec<SiteSpec>> = vec![
+            vec![SiteSpec {
+                body: Some(0),
+                local_pose: down_pose,
+                shape: SiteShape::Sphere { radius: 0.02 },
+            }],
+            Vec::new(),
+            vec![SiteSpec {
+                body: Some(0),
+                local_pose: down_pose,
+                shape: SiteShape::Sphere { radius: 0.02 },
+            }],
+            Vec::new(),
+        ];
+        let cameras: Vec<Vec<CameraSpec>> = vec![Vec::new(); 4];
+        let built1 = single
+            .build_sensor_scenes_all(&sites, &cameras)
+            .expect("scenes 1");
+        let built4 = multi
+            .build_sensor_scenes_all(&sites, &cameras)
+            .expect("scenes 4");
+        assert_eq!(built1.len(), 4);
+        assert_eq!(built1[0].1, vec![Some(0), Some(1)]);
+        assert_eq!(built1[1].1, Vec::<Option<usize>>::new());
+
+        let scenes1: Vec<SensorScene> = built1.into_iter().map(|(s, _)| s).collect();
+        let scenes4: Vec<SensorScene> = built4.into_iter().map(|(s, _)| s).collect();
+
+        let b_sphere = [
+            SensorBinding::new(RoboticsSensorKind::Rangefinder { site: 0 }, Some(5.0), 0),
+            SensorBinding::new(RoboticsSensorKind::Touch { site: 0 }, None, 1),
+        ];
+        let b_sphere_bank = [
+            SensorBinding::new(RoboticsSensorKind::Touch { site: 0 }, None, 0),
+            SensorBinding::new(RoboticsSensorKind::Accelerometer { site: 0 }, None, 1),
+        ];
+        let b_hinge = [
+            SensorBinding::new(RoboticsSensorKind::JointPos { link: 0 }, None, 0),
+            SensorBinding::new(RoboticsSensorKind::JointVel { link: 0 }, None, 1),
+            SensorBinding::new(RoboticsSensorKind::JointActFrc { link: 0 }, None, 2),
+        ];
+        let bindings: [&[SensorBinding]; 4] = [&b_sphere, &b_hinge, &b_sphere, &b_hinge];
+        let bank_bindings: [&[SensorBinding]; 4] =
+            [&b_sphere_bank, &b_hinge, &b_sphere_bank, &b_hinge];
+        let widths = [2_usize, 3, 2, 3];
+        let bank_widths = [4_usize, 3, 4, 3];
+
+        let mut cmds = vec![
+            WorldCommand::zero(6),
+            WorldCommand::zero(1),
+            WorldCommand::zero(6),
+            WorldCommand::zero(1),
+        ];
+        cmds[1].qfrc_act_other[0] = 1.8;
+        cmds[3].qfrc_act_other[0] = -2.2;
+
+        let make_banks = || {
+            let sampling = SensorSamplingSpec {
+                capacity: 16,
+                delay_s: 0.008,
+                interval_s: 0.004,
+                phase_s: 0.0,
+                interp: SensorHistoryInterp::ZeroOrderHold,
+            };
+            vec![
+                RoboticsSensorBank::new(
+                    vec![
+                        RoboticsSensorSpec::new(1, "touch0", ScenSensorKind::Touch { site: 0 })
+                            .with_sampling(sampling),
+                        RoboticsSensorSpec::new(
+                            2,
+                            "acc0",
+                            ScenSensorKind::Accelerometer { site: 0 },
+                        ),
+                    ],
+                    0.0,
+                    &[0.0; 4],
+                )
+                .expect("bank 0"),
+                RoboticsSensorBank::new(
+                    vec![
+                        RoboticsSensorSpec::new(1, "q1", ScenSensorKind::JointPos { link: 0 }),
+                        RoboticsSensorSpec::new(2, "v1", ScenSensorKind::JointVel { link: 0 }),
+                        RoboticsSensorSpec::new(3, "a1", ScenSensorKind::JointActFrc { link: 0 }),
+                    ],
+                    0.0,
+                    &[0.45, 0.0, 0.0],
+                )
+                .expect("bank 1"),
+                RoboticsSensorBank::new(
+                    vec![
+                        RoboticsSensorSpec::new(1, "touch2", ScenSensorKind::Touch { site: 0 })
+                            .with_sampling(sampling),
+                        RoboticsSensorSpec::new(
+                            2,
+                            "acc2",
+                            ScenSensorKind::Accelerometer { site: 0 },
+                        ),
+                    ],
+                    0.0,
+                    &[0.0; 4],
+                )
+                .expect("bank 2"),
+                RoboticsSensorBank::new(
+                    vec![
+                        RoboticsSensorSpec::new(1, "q3", ScenSensorKind::JointPos { link: 0 }),
+                        RoboticsSensorSpec::new(2, "v3", ScenSensorKind::JointVel { link: 0 }),
+                        RoboticsSensorSpec::new(3, "a3", ScenSensorKind::JointActFrc { link: 0 }),
+                    ],
+                    0.0,
+                    &[-0.65, 0.0, 0.0],
+                )
+                .expect("bank 3"),
+            ]
+        };
+
+        let mut banks1 = make_banks();
+        let mut banks4 = make_banks();
+
+        for _ in 0..12 {
+            let out1 = single
+                .step_and_evaluate_sensors_all(0.004, &cmds, &scenes1, &bindings, &widths)
+                .expect("step+eval 1");
+            let out4 = multi
+                .step_and_evaluate_sensors_all(0.004, &cmds, &scenes4, &bindings, &widths)
+                .expect("step+eval 4");
+            for i in 0..4 {
+                let (rep1, obs1) = out1[i].as_ref().expect("ok 1");
+                let (rep4, obs4) = out4[i].as_ref().expect("ok 4");
+                assert_eq!(rep1.time_s.to_bits(), rep4.time_s.to_bits());
+                let bits1: Vec<u64> = obs1.iter().copied().map(f64::to_bits).collect();
+                let bits4: Vec<u64> = obs4.iter().copied().map(f64::to_bits).collect();
+                assert_eq!(bits1, bits4, "world {i} step_and_evaluate_sensors_all drift");
+            }
+
+            let (b1, r1) = single
+                .record_sensor_banks_all(&scenes1, &bank_bindings, banks1)
+                .expect("record 1");
+            let (b4, r4) = multi
+                .record_sensor_banks_all(&scenes4, &bank_bindings, banks4)
+                .expect("record 4");
+            banks1 = b1;
+            banks4 = b4;
+            for i in 0..4 {
+                assert_eq!(r1[i].as_ref().expect("rec 1"), r4[i].as_ref().expect("rec 4"));
+            }
+        }
+
+        // Verify direct standalone evaluate_sensors_all parity and physical readouts.
+        let ev1 = single
+            .evaluate_sensors_all(&scenes1, &bindings, &widths)
+            .expect("eval 1");
+        let ev4 = multi
+            .evaluate_sensors_all(&scenes4, &bindings, &widths)
+            .expect("eval 4");
+        for i in 0..4 {
+            let o1 = ev1[i].as_ref().expect("ev1 ok");
+            let o4 = ev4[i].as_ref().expect("ev4 ok");
+            let b1: Vec<u64> = o1.iter().copied().map(f64::to_bits).collect();
+            let b4: Vec<u64> = o4.iter().copied().map(f64::to_bits).collect();
+            assert_eq!(b1, b4, "world {i} evaluate_sensors_all drift");
+        }
+        // Spheres settled onto the z=0 plane: Rangefinder reads ~0.1 m height, hinge reads live JointActFrc.
+        assert!((ev1[0].as_ref().unwrap()[0] - 0.1).abs() < 0.02);
+        assert!((ev1[1].as_ref().unwrap()[2] - 1.8).abs() < 1.0e-12);
+        assert!((ev1[3].as_ref().unwrap()[2] - (-2.2)).abs() < 1.0e-12);
+
+        // Delayed bank readouts at final clock must be bit-exact between 1 and 4 workers.
+        let t_now = single.with_world(0, |w| w.time_s()).expect("t_now");
+        for i in 0..4 {
+            let mut d1 = vec![0.0_f64; bank_widths[i]];
+            let mut d4 = vec![0.0_f64; bank_widths[i]];
+            banks1[i].read_delayed(t_now, &mut d1).expect("read 1");
+            banks4[i].read_delayed(t_now, &mut d4).expect("read 4");
+            let b1: Vec<u64> = d1.into_iter().map(f64::to_bits).collect();
+            let b4: Vec<u64> = d4.into_iter().map(f64::to_bits).collect();
+            assert_eq!(b1, b4, "world {i} delayed bank readout drift");
+        }
+
+        // Pure sensor-read width mismatch on world 1 must fail ONLY world 1 without quarantining it.
+        let bad_widths = [2_usize, 1, 2, 3];
+        let bad_ev = multi
+            .evaluate_sensors_all(&scenes4, &bindings, &bad_widths)
+            .expect("dispatch ok");
+        assert!(bad_ev[0].is_ok());
+        assert!(bad_ev[1].is_err());
+        assert!(bad_ev[2].is_ok());
+        assert!(bad_ev[3].is_ok());
+        assert!(
+            !multi.is_quarantined(1).expect("q1"),
+            "benign sensor-read error must not quarantine healthy physics world"
+        );
     }
 }
