@@ -1351,6 +1351,89 @@ impl TimeSource for CheckpointClock<'_> {
 }
 
 #[test]
+fn chart_deadline_stops_normal_evaluation_and_drains_the_executor() {
+    let chart = ShellSdfChart::new(plane_with_square_hole(), 1e-4, 48, 0.125).expect("chart");
+    let point = Point3::new(0.125, 0.125, 0.25);
+    let reference = with_cx(|cx| chart.eval(point, cx));
+    assert_eq!(reference.error.kind, NumericalKind::Estimate);
+
+    let limits = Budget {
+        deadline: Some(Time::from_nanos(10_000)),
+        ..Budget::INFINITE
+    };
+    let expired_clock = CheckpointClock {
+        next: AtomicU64::new(10_000),
+        cancel: None,
+    };
+    for clock in [Some(&expired_clock as &dyn TimeSource), None] {
+        let gate = CancelGate::new();
+        with_tile_context(&gate, limits, clock, |cx| {
+            let sample = chart.eval(point, cx);
+            assert_eq!(sample.error.kind, NumericalKind::NoClaim);
+            assert!(sample.signed_distance.is_infinite() && sample.gradient.is_none());
+            assert!(cx.is_cancel_requested());
+        });
+    }
+
+    let clock = CheckpointClock {
+        next: AtomicU64::new(0),
+        cancel: None,
+    };
+    with_tile_context(&CancelGate::new(), limits, Some(&clock), |cx| {
+        let sample = chart.eval(point, cx);
+        assert_eq!(
+            sample.signed_distance.to_bits(),
+            reference.signed_distance.to_bits()
+        );
+        assert_eq!(sample.error.kind, NumericalKind::Estimate);
+        assert!(!cx.is_cancel_requested());
+    });
+    let live_reads = clock.next.swap(0, Ordering::Relaxed);
+    assert!(live_reads > 8 && live_reads < 10_000, "{live_reads}");
+    let expires_at = live_reads / 2;
+
+    let pool = TilePool::for_host(2, 7);
+    let lease = OperationMemoryLease::bounded(8 * 1024 * 1024);
+    let kernel = GeometryLeaseProbe(|cx: &Cx<'_>| {
+        let cx = cx
+            .with_stream_seed(cx.stream_key().seed)
+            .with_time_source(&clock);
+        let sample = chart.eval(point, &cx);
+        assert_eq!(sample.error.kind, NumericalKind::NoClaim);
+        assert!(sample.signed_distance.is_infinite() && sample.gradient.is_none());
+    });
+    let run = pool
+        .run_declared_leased_budgeted_witnessed(
+            &kernel,
+            &CancelGate::new(),
+            RunId(17),
+            Budget {
+                deadline: Some(Time::from_nanos(expires_at)),
+                ..limits
+            },
+            &lease,
+        )
+        .expect("real executor deadline run");
+    run.verify_bundle().expect("executor witness");
+    let (outcome, _, witness) = run.into_parts();
+    assert!(matches!(
+        outcome,
+        Err(RunError::Cancelled {
+            completed: 0,
+            total: 1,
+            ..
+        })
+    ));
+    assert_eq!(clock.next.load(Ordering::Relaxed), expires_at + 1);
+    assert_eq!(witness.joined_workers(), witness.launched_workers());
+    assert_eq!(witness.live_tile_scopes_at_seal(), 0);
+    assert_eq!(lease.receipt().used_bytes, 0);
+    println!(
+        "Chart deadline at tick {expires_at}, zero published tiles, all workers joined and lease bytes released"
+    );
+}
+
+#[test]
 fn shell_budget_refuses_a_replaced_cancellation_gate_or_deadline_clock() {
     let gate = CancelGate::new();
     let other_gate = CancelGate::new();

@@ -1525,11 +1525,29 @@ impl Chart for ShellSdfChart {
         {
             return unavailable_chart_sample();
         }
-        let mut cancelled = false;
-        match self.sample_with_poll(q, cx.lease(), &mut || {
-            cancelled = cancelled || cx.checkpoint().is_err();
-            cancelled
-        }) {
+        // Chart callers cannot pass a mutable quota ledger. The absolute
+        // deadline can still be enforced without issuing a new work or poll
+        // allowance for every sample.
+        let mut deadline_budget = if cx.budget().deadline.is_some() {
+            let Ok(admitted) = AdmittedBudget::admit_ambient(cx, 0) else {
+                cx.cancel_gate().request();
+                return unavailable_chart_sample();
+            };
+            Some(admitted)
+        } else {
+            None
+        };
+        let mut should_stop = || {
+            let Some(budget) = &mut deadline_budget else {
+                return cx.checkpoint().is_err();
+            };
+            let stop = budget.observe_deadline("nurbs-chart-point", cx).is_err();
+            if stop {
+                cx.cancel_gate().request();
+            }
+            stop
+        };
+        match self.sample_with_poll(q, cx.lease(), &mut should_stop) {
             Ok(sample) => sample,
             Err(NurbsError::MemoryLease(refusal)) => {
                 let _ = cx.refuse(TileFailure::Allocation(refusal.into()));

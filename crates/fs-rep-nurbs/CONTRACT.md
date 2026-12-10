@@ -1085,6 +1085,11 @@ the query's remaining trim allowance. Cancellation returns the non-finite
 `NoClaim` sample. Nested kernels retain their fixed-stride
 polling; destructors, allocators and wall-time preemption remain outside this
 claim.
+Normal Chart evaluation checks the caller's absolute deadline at those same
+checkpoints. A missed deadline or a timed context without an ambient clock
+returns the non-finite `NoClaim` sample and requests executor drain through
+the caller's cancellation gate. Use `eval_with_cx` for a typed deadline or
+quota stop and a caller-owned shared work and poll ledger.
 
 The caller can carry one `Cx` and `AdmittedBudget` through
 `ShellSdf::new_with_cx`, `ShellSdfChart::new_with_cx`,
