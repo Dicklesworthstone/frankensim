@@ -829,7 +829,7 @@ fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
 pub struct ShellSdfChart {
     shell: ShellSdf,
     tol: f64,
-    max_splits: u32,
+    distance_budget: SdfDistanceBudget,
     support: Aabb,
 }
 
@@ -856,12 +856,13 @@ impl ShellSdfChart {
                 what: "NURBS SDF support padding must be finite and non-negative".to_string(),
             });
         }
-        let _ = shell.query_work_units(max_splits)?;
+        let distance_budget = shell.default_distance_budget(max_splits)?;
+        let _ = shell.query_work_units_with_poll(distance_budget, &mut || false)?;
         let support = shell.control_aabb(support_pad)?;
         Ok(ShellSdfChart {
             shell,
             tol,
-            max_splits,
+            distance_budget,
             support,
         })
     }
@@ -873,10 +874,11 @@ impl ShellSdfChart {
         should_cancel: &mut impl FnMut() -> bool,
     ) -> Result<ChartSample, NurbsError> {
         let q = [x.x, x.y, x.z];
-        let Some((query, admitted_surface)) = self.shell.distance_with_poll(
+        validate_distance_request(q, self.tol)?;
+        let Some((query, admitted_surface)) = self.shell.distance_after_preflight(
             q,
             self.tol,
-            self.shell.default_distance_budget(self.max_splits)?,
+            self.distance_budget,
             should_cancel,
         )?
         else {

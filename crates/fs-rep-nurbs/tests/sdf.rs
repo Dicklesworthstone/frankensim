@@ -8,15 +8,17 @@
 //! throughput evidence.
 #![cfg(feature = "nurbs-sdf")]
 
-use asupersync::types::Budget;
+use asupersync::time::TimeSource;
+use asupersync::types::{Budget, Time};
 use fs_evidence::NumericalKind;
-use fs_exec::{CancelGate, Cx, ExecMode, StreamKey};
-use fs_geom::{Chart, Differentiability, Point3};
+use fs_exec::{AdmittedBudget, BudgetRefusal, CancelGate, Cx, ExecMode, StreamKey};
+use fs_geom::{Aabb, Chart, Differentiability, Point3};
 use fs_rep_nurbs::sdf::{
-    ControlAabbRun, Orientation, SdfDistanceBudget, SdfDistanceRun, ShellSdf, ShellSdfChart,
-    generate_tile,
+    ControlAabbRun, Orientation, SdfDistanceBudget, SdfDistanceRun, SdfTileRequest, SdfTileRun,
+    ShellSdf, ShellSdfChart, generate_tile, generate_tile_with_cx,
 };
 use fs_rep_nurbs::{KnotVector, NurbsCurve, NurbsSurface, Rat, TrimLoop, TrimmedPatch};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn verdict(case: &str, detail: &str) {
     println!(
@@ -34,10 +36,19 @@ fn with_cx_state<R>(cancelled: bool, f: impl FnOnce(&Cx<'_>) -> R) -> R {
     if cancelled {
         gate.request();
     }
+    with_tile_context(&gate, Budget::INFINITE, None, f)
+}
+
+fn with_tile_context<R>(
+    gate: &CancelGate,
+    budget: Budget,
+    clock: Option<&dyn TimeSource>,
+    f: impl FnOnce(&Cx<'_>) -> R,
+) -> R {
     let pool = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
     pool.scope(|arena| {
         let cx = Cx::new(
-            &gate,
+            gate,
             arena,
             StreamKey {
                 seed: 7,
@@ -45,10 +56,13 @@ fn with_cx_state<R>(cancelled: bool, f: impl FnOnce(&Cx<'_>) -> R) -> R {
                 tile: 0,
                 iteration: 0,
             },
-            Budget::INFINITE,
+            budget,
             ExecMode::Deterministic,
         );
-        f(&cx)
+        match clock {
+            Some(clock) => f(&cx.with_time_source(clock)),
+            None => f(&cx),
+        }
     })
 }
 
@@ -794,4 +808,307 @@ fn ns_005_adaptive_tile_generation() {
         "ns-005",
         "8^3 adaptive tile: near band tight, signs correct, splits ledgered",
     );
+}
+
+const TILE_REQUEST: SdfTileRequest = SdfTileRequest {
+    n: 2,
+    tol_near: 1e-4,
+    max_splits: 48,
+    max_samples: 8,
+    max_output_bytes: 32,
+};
+
+fn tile_plane() -> (ShellSdfChart, Aabb) {
+    let shell = ShellSdf::new(vec![unit_plane()], vec![None], Orientation::Outward).expect("plane");
+    let support = shell.control_aabb(0.125).expect("control support");
+    let chart = ShellSdfChart::new(shell, 1e-4, 48, 0.125).expect("chart");
+    assert_eq!(chart.support(), support);
+    let aabb = Aabb::new(
+        Point3::new(0.125, 0.125, 0.25),
+        Point3::new(0.875, 0.875, 0.75),
+    );
+    (chart, aabb)
+}
+
+#[test]
+fn budgeted_tile_matches_legacy_samples_and_the_analytic_plane() {
+    let (chart, aabb) = tile_plane();
+    let trimmed =
+        ShellSdfChart::new(plane_with_square_hole(), 1e-4, 48, 0.125).expect("trimmed chart");
+    with_cx(|cx| {
+        let malformed = chart.eval(Point3::new(f64::NAN, 0.5, 0.5), cx);
+        assert!(malformed.signed_distance.is_infinite() && malformed.gradient.is_none());
+        assert_eq!(malformed.error.kind, NumericalKind::NoClaim);
+        let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("ambient budget");
+        for chart in [&chart, &trimmed] {
+            let legacy = generate_tile(chart, &aabb, 2, 1e-4, 48).expect("legacy tile");
+            let SdfTileRun::Complete { tile } =
+                generate_tile_with_cx(chart, &aabb, TILE_REQUEST, &mut budget, cx).expect("tile")
+            else {
+                panic!("the real grid conversion must complete");
+            };
+            assert_eq!(tile.n, legacy.n);
+            assert_eq!(tile.values.len(), legacy.values.len());
+            for (sample, old) in tile.values.iter().zip(&legacy.values) {
+                assert_eq!(sample.to_bits(), old.to_bits());
+            }
+            assert_eq!(
+                tile.worst_near_width.to_bits(),
+                legacy.worst_near_width.to_bits()
+            );
+            assert_eq!(
+                tile.worst_far_width.to_bits(),
+                legacy.worst_far_width.to_bits()
+            );
+            assert_eq!(
+                tile.worst_near_storage_error.to_bits(),
+                legacy.worst_near_storage_error.to_bits()
+            );
+            assert_eq!(
+                tile.worst_far_storage_error.to_bits(),
+                legacy.worst_far_storage_error.to_bits()
+            );
+            assert_eq!(tile.total_splits, legacy.total_splits);
+            assert_eq!(tile.downgraded, legacy.downgraded);
+            assert_eq!(tile.trim_downgraded, legacy.trim_downgraded);
+            assert_eq!(tile.sign_downgraded, legacy.sign_downgraded);
+            assert_eq!(tile.range_downgraded, legacy.range_downgraded);
+        }
+        let answer = generate_tile(&chart, &aabb, 2, 1e-4, 48).expect("plane tile");
+        assert_eq!(
+            answer.values,
+            [0.25, 0.25, 0.25, 0.25, 0.75, 0.75, 0.75, 0.75]
+        );
+        for request in [
+            SdfTileRequest {
+                max_output_bytes: 31,
+                ..TILE_REQUEST
+            },
+            SdfTileRequest {
+                max_samples: 7,
+                ..TILE_REQUEST
+            },
+        ] {
+            let before = budget.consumption();
+            assert!(generate_tile_with_cx(&chart, &aabb, request, &mut budget, cx).is_err());
+            assert_eq!(budget.consumption(), before);
+        }
+    });
+}
+
+#[test]
+fn budgeted_sphere_tile_passes_geometric_gate_within_the_work_ceiling() {
+    const WORK_CEILING: u64 = 1_073_741_824;
+    let chart = ShellSdfChart::new(
+        ShellSdf::new(vec![sphere()], vec![None], Orientation::Outward).expect("sphere"),
+        1e-5,
+        1000,
+        0.5,
+    )
+    .expect("chart");
+    let aabb = Aabb::new(Point3::new(-1.4, -1.4, -1.4), Point3::new(1.4, 1.4, 1.4));
+    let request = SdfTileRequest {
+        n: 8,
+        tol_near: 1e-5,
+        max_splits: 1000,
+        max_samples: 512,
+        max_output_bytes: 2048,
+    };
+    let gate = CancelGate::new();
+    let tile = with_tile_context(
+        &gate,
+        Budget {
+            cost_quota: Some(WORK_CEILING),
+            ..Budget::INFINITE
+        },
+        None,
+        |cx| {
+            let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("ambient budget");
+            let SdfTileRun::Complete { tile } =
+                generate_tile_with_cx(&chart, &aabb, request, &mut budget, cx)
+                    .expect("sphere tile")
+            else {
+                panic!("the admitted sphere tile must complete");
+            };
+            assert!(budget.consumption().cost_charged <= WORK_CEILING);
+            tile
+        },
+    );
+    assert_eq!(tile.values.len(), 512);
+    assert_eq!(tile.downgraded, 0);
+    assert!(
+        tile.worst_near_width < 5e-3,
+        "near-band width {}",
+        tile.worst_near_width
+    );
+    let mut worst_error = 0.0_f64;
+    for (index, value) in tile.values.into_iter().enumerate() {
+        let index = u32::try_from(index).expect("grid sample index fits u32");
+        let [x, y, z] = [index % 8, (index / 8) % 8, index / 64]
+            .map(|cell| -1.4 + f64::from(cell) * (2.8 / 7.0));
+        let truth = (x * x + y * y + z * z).sqrt() - 1.0;
+        assert_eq!(
+            f64::from(value).is_sign_negative(),
+            truth.is_sign_negative()
+        );
+        worst_error = worst_error.max((f64::from(value) - truth).abs());
+    }
+    assert!(
+        worst_error < 5e-3,
+        "max spherical sample error {worst_error}"
+    );
+    println!(
+        "512 sphere samples, worst signed distance error {worst_error:.6e}, near width {:.6e}, splits {}",
+        tile.worst_near_width, tile.total_splits
+    );
+}
+
+#[test]
+fn tile_budget_is_shared_across_tiles_and_enforced_at_publication() {
+    let (chart, aabb) = tile_plane();
+    let gate = CancelGate::new();
+    let (work, polls) = with_tile_context(
+        &gate,
+        Budget {
+            poll_quota: 10_000,
+            ..Budget::INFINITE
+        },
+        None,
+        |cx| {
+            let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("ambient budget");
+            assert!(matches!(
+                generate_tile_with_cx(&chart, &aabb, TILE_REQUEST, &mut budget, cx).expect("tile"),
+                SdfTileRun::Complete { .. },
+            ));
+            let used = budget.consumption();
+            assert!(used.cost_charged > 0 && used.polls_used > 5);
+            (used.cost_charged, used.polls_used)
+        },
+    );
+    with_tile_context(
+        &gate,
+        Budget {
+            cost_quota: Some(work),
+            ..Budget::INFINITE
+        },
+        None,
+        |cx| {
+            let mut budget = AdmittedBudget::admit_ambient(cx, work).expect("exact one-tile work");
+            assert!(matches!(
+                generate_tile_with_cx(&chart, &aabb, TILE_REQUEST, &mut budget, cx)
+                    .expect("first tile"),
+                SdfTileRun::Complete { .. },
+            ));
+            assert!(matches!(
+                generate_tile_with_cx(&chart, &aabb, TILE_REQUEST, &mut budget, cx)
+                    .expect("next tile"),
+                SdfTileRun::Stopped {
+                    reason: BudgetRefusal::CostExhausted { remaining: 0, .. }
+                },
+            ));
+            assert_eq!(budget.consumption().cost_charged, work);
+        },
+    );
+    with_tile_context(
+        &gate,
+        Budget {
+            poll_quota: polls - 1,
+            ..Budget::INFINITE
+        },
+        None,
+        |cx| {
+            let mut budget = AdmittedBudget::admit_ambient(cx, work).expect("finite polls");
+            assert!(matches!(
+                generate_tile_with_cx(&chart, &aabb, TILE_REQUEST, &mut budget, cx).expect("tile"),
+                SdfTileRun::Stopped {
+                    reason: BudgetRefusal::PollsExhausted {
+                        phase: "nurbs-tile-publication",
+                        ..
+                    }
+                },
+            ));
+            assert_eq!(budget.consumption().cost_charged, work);
+        },
+    );
+}
+
+struct CheckpointClock<'a> {
+    next: AtomicU64,
+    cancel: Option<(&'a CancelGate, u64)>,
+}
+
+impl TimeSource for CheckpointClock<'_> {
+    fn now(&self) -> Time {
+        let tick = self.next.fetch_add(1, Ordering::Relaxed);
+        if let Some((gate, at)) = self.cancel
+            && at == tick
+        {
+            gate.request();
+        }
+        Time::from_nanos(tick)
+    }
+}
+
+#[test]
+fn tile_stops_inside_the_real_nested_search_on_cancel_or_deadline() {
+    let (chart, aabb) = tile_plane();
+    with_cx_state(true, |cx| {
+        let sample = chart.eval(Point3::new(0.5, 0.5, 0.5), cx);
+        assert!(sample.signed_distance.is_infinite() && sample.gradient.is_none());
+        assert_eq!(sample.error.kind, NumericalKind::NoClaim);
+        let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("admitted budget");
+        assert!(matches!(
+            generate_tile_with_cx(&chart, &aabb, TILE_REQUEST, &mut budget, cx)
+                .expect("pre-cancel"),
+            SdfTileRun::Stopped {
+                reason: BudgetRefusal::Cancelled {
+                    phase: "nurbs-tile-preflight"
+                }
+            }
+        ));
+        assert_eq!(budget.consumption().cost_charged, 0);
+    });
+    for cancel in [false, true] {
+        let gate = CancelGate::new();
+        let clock = CheckpointClock {
+            next: AtomicU64::new(0),
+            cancel: cancel.then_some((&gate, 5)),
+        };
+        let deadline = Time::from_nanos(if cancel { 100 } else { 5 });
+        with_tile_context(
+            &gate,
+            Budget {
+                deadline: Some(deadline),
+                ..Budget::INFINITE
+            },
+            Some(&clock),
+            |cx| {
+                let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("future deadline");
+                let result = generate_tile_with_cx(&chart, &aabb, TILE_REQUEST, &mut budget, cx)
+                    .expect("cooperative stop");
+                let SdfTileRun::Stopped { reason } = result else {
+                    panic!("an interrupted search cannot publish a tile");
+                };
+                if cancel {
+                    assert_eq!(
+                        reason,
+                        BudgetRefusal::Cancelled {
+                            phase: "nurbs-tile-coarse"
+                        }
+                    );
+                } else {
+                    assert_eq!(
+                        reason,
+                        BudgetRefusal::DeadlineExpired {
+                            phase: "nurbs-tile-coarse",
+                            deadline_ns: 5,
+                            observed_ns: 5,
+                        }
+                    );
+                }
+                assert_eq!(budget.consumption().refusal, Some(reason));
+                assert!(budget.consumption().cost_charged > 0);
+            },
+        );
+    }
 }

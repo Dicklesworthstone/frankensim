@@ -1065,9 +1065,23 @@ conversion, kept-region search, trim classification, polish and publication.
 partials and regular-witness sign fallback; cancellation returns only the
 existing non-finite `NoClaim` sample. Nested kernels retain their fixed-stride
 polling; destructors, allocators and wall-time preemption remain outside this
-claim. The legacy tile generator and refit paths still lack a workflow-wide
-Cx. None of these APIs owns executor scope drain/finalize or charges the
-executor's budget, so the complete P4/P7 orchestration gate remains open.
+claim.
+
+The chart retains the control-support box and distance plan validated at
+construction. Each point query checks its coordinates and reuses that plan.
+`generate_tile_with_cx` walks the same x-fastest grid and uses the same
+coarse and fine distance estimates and f32 storage as `generate_tile`. The tile
+validates both search plans once and checks its sample and value-buffer limits
+before allocation. A caller-owned `AdmittedBudget` reserves the conservative
+whole-tile work envelope before sampling, and retains the charge on an
+interrupted run. Reusing one accountant across tiles shares cost and poll
+quotas. Its checkpoints cover planning, both nested searches, sign witnesses,
+storage and the final publication boundary. Cancellation or budget exhaustion
+returns a typed stop with no tile. The tile is restart-only and exposes no
+checkpoint or partial buffer. The caller still owns executor-scope
+drain/finalize and the nested kernels retain their static frontier caps.
+The individual legacy point and refit routes do not charge this accountant.
+The complete P4/P7 orchestration gate remains open.
 
 Structural admission proves representation well-formedness only. It does not
 grant enclosure, geometric certification, cancellation, caller-budget,
