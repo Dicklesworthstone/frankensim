@@ -37,7 +37,10 @@ use crate::robotics_import::{
     RoboticsSceneCheckpoint, StereoCameraPair, ZipReadLimits, parse_and_lower_mjcf_with_assets,
     parse_and_lower_mjz,
 };
-use crate::robotics_world::{SpatialJacobian, WorldStepReport};
+use crate::robotics_world::{
+    InverseDynamicsJacobians, InverseFdConfig, SpatialJacobian, TransitionFdConfig,
+    TransitionLinearization, WorldFwdInvAudit, WorldParitySnapshot, WorldStepReport,
+};
 use crate::robotics_world_batch::{BatchPoolStats, DEFAULT_SPIN_BEFORE_PARK_US};
 
 const SPIN_CHECK_STRIDE: u32 = 32;
@@ -133,6 +136,30 @@ enum SceneBatchTask {
         qaccs: Vec<Vec<f64>>,
         quarantined: Vec<bool>,
     },
+    TransitionFd {
+        dt_s: f64,
+        ctrls: Vec<Vec<f64>>,
+        config: TransitionFdConfig,
+        quarantined: Vec<bool>,
+    },
+    InverseFd {
+        dt_s: f64,
+        ctrls: Vec<Vec<f64>>,
+        qaccs: Vec<Vec<f64>>,
+        config: InverseFdConfig,
+        quarantined: Vec<bool>,
+    },
+    ExtractForwardSnapshot {
+        dt_s: f64,
+        ctrls: Vec<Vec<f64>>,
+        quarantined: Vec<bool>,
+    },
+    CheckFwdInv {
+        dt_s: f64,
+        ctrls: Vec<Vec<f64>>,
+        tolerance: f64,
+        quarantined: Vec<bool>,
+    },
     ResetNeutralAll,
     ResetKeyframeAll {
         names: Vec<String>,
@@ -144,7 +171,10 @@ enum SceneBatchTask {
 
 enum SceneBatchOutcome {
     Step(Result<WorldStepReport, RoboticsImportError>),
-    StepAndObserve(Result<(WorldStepReport, Vec<f64>), RoboticsImportError>),
+    StepAndObserve {
+        result: Result<(WorldStepReport, Vec<f64>), RoboticsImportError>,
+        quarantine: bool,
+    },
     Sensors(Result<Vec<f64>, RoboticsImportError>),
     CameraFrame {
         result: Result<CameraFrame, RoboticsImportError>,
@@ -178,19 +208,39 @@ enum SceneBatchOutcome {
         result: Result<(), RoboticsImportError>,
         panicked: bool,
     },
+    TransitionLinearization {
+        result: Result<TransitionLinearization, RoboticsImportError>,
+        panicked: bool,
+    },
+    InverseDynamicsJacobians {
+        result: Result<InverseDynamicsJacobians, RoboticsImportError>,
+        panicked: bool,
+    },
+    ParitySnapshot {
+        result: Result<WorldParitySnapshot, RoboticsImportError>,
+        panicked: bool,
+    },
+    FwdInvAudit {
+        result: Result<WorldFwdInvAudit, RoboticsImportError>,
+        panicked: bool,
+    },
 }
 
 impl SceneBatchOutcome {
     fn quarantine_update(&self) -> Option<bool> {
         match self {
             Self::Step(res) => res.is_err().then_some(true),
-            Self::StepAndObserve(res) => res.is_err().then_some(true),
+            Self::StepAndObserve { quarantine, .. } => (*quarantine).then_some(true),
             Self::Sensors(_) => None,
             Self::CameraFrame { panicked, .. }
             | Self::StereoCameraPair { panicked, .. }
             | Self::Pose { panicked, .. }
             | Self::Jacobian { panicked, .. }
-            | Self::VecF64 { panicked, .. } => panicked.then_some(true),
+            | Self::VecF64 { panicked, .. }
+            | Self::TransitionLinearization { panicked, .. }
+            | Self::InverseDynamicsJacobians { panicked, .. }
+            | Self::ParitySnapshot { panicked, .. }
+            | Self::FwdInvAudit { panicked, .. } => panicked.then_some(true),
             Self::StepObserveAndRender { quarantine, .. } => (*quarantine).then_some(true),
             Self::Unit { result, panicked } => {
                 if *panicked {
@@ -214,7 +264,7 @@ impl SceneBatchOutcome {
 
     fn into_step_and_observe(self) -> Result<(WorldStepReport, Vec<f64>), RoboticsImportError> {
         match self {
-            Self::StepAndObserve(r) => r,
+            Self::StepAndObserve { result, .. } => result,
             _ => unreachable!("step_and_observe dispatch always produces StepAndObserve outcomes"),
         }
     }
@@ -276,6 +326,38 @@ impl SceneBatchOutcome {
         match self {
             Self::Unit { result, .. } | Self::MocapSet { result, .. } => result,
             _ => unreachable!("reset/restore/mocap dispatch always produces Unit outcomes"),
+        }
+    }
+
+    fn into_transition_fd(self) -> Result<TransitionLinearization, RoboticsImportError> {
+        match self {
+            Self::TransitionLinearization { result, .. } => result,
+            _ => unreachable!(
+                "transition_fd dispatch always produces TransitionLinearization outcomes"
+            ),
+        }
+    }
+
+    fn into_inverse_fd(self) -> Result<InverseDynamicsJacobians, RoboticsImportError> {
+        match self {
+            Self::InverseDynamicsJacobians { result, .. } => result,
+            _ => unreachable!(
+                "inverse_fd dispatch always produces InverseDynamicsJacobians outcomes"
+            ),
+        }
+    }
+
+    fn into_parity_snapshot(self) -> Result<WorldParitySnapshot, RoboticsImportError> {
+        match self {
+            Self::ParitySnapshot { result, .. } => result,
+            _ => unreachable!("parity snapshot dispatch always produces ParitySnapshot outcomes"),
+        }
+    }
+
+    fn into_fwdinv_audit(self) -> Result<WorldFwdInvAudit, RoboticsImportError> {
+        match self {
+            Self::FwdInvAudit { result, .. } => result,
+            _ => unreachable!("fwdinv dispatch always produces FwdInvAudit outcomes"),
         }
     }
 }
@@ -1075,6 +1157,202 @@ impl LoadedRoboticsSceneBatch {
             .collect())
     }
 
+    /// Compute non-mutating discrete-time finite-difference state-transition
+    /// Jacobians `(A, B [, C, D])` (MuJoCo `mjd_transitionFD`) in parallel across
+    /// every non-quarantined environment (e.g., knot points along a trajectory for
+    /// batched iLQR / DDP / MPC).
+    ///
+    /// Strictly non-mutating and `0`-ULP bit-identical across worker counts;
+    /// per-environment parameter/validation errors do not quarantine the env.
+    pub fn transition_fd_all(
+        &mut self,
+        dt_s: f64,
+        ctrls: &[Vec<f64>],
+        config: TransitionFdConfig,
+    ) -> Result<Vec<Result<TransitionLinearization, RoboticsImportError>>, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("transition_fd_all dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if !(config.eps.is_finite() && config.eps > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "eps",
+                detail: format!(
+                    "transition_fd_all eps must be finite and > 0, got {}",
+                    config.eps
+                ),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrls",
+                detail: format!(
+                    "expected {} control vectors, got {}",
+                    self.env_count(),
+                    ctrls.len()
+                ),
+            });
+        }
+        let task = SceneBatchTask::TransitionFd {
+            dt_s,
+            ctrls: ctrls.to_vec(),
+            config,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_transition_fd)
+            .collect())
+    }
+
+    /// Compute non-mutating contact-consistent discrete inverse-dynamics
+    /// finite-difference Jacobians `(DfDq, DfDv, DfDa [, DsDq, DsDv, DsDa])`
+    /// (MuJoCo `mjd_inverseFD`) in parallel across every non-quarantined
+    /// environment for direct collocation and batched system identification.
+    ///
+    /// Strictly non-mutating and `0`-ULP bit-identical across worker counts;
+    /// per-environment parameter/validation errors do not quarantine the env.
+    pub fn inverse_fd_all(
+        &mut self,
+        dt_s: f64,
+        ctrls: &[Vec<f64>],
+        qaccs: &[Vec<f64>],
+        config: InverseFdConfig,
+    ) -> Result<Vec<Result<InverseDynamicsJacobians, RoboticsImportError>>, RoboticsImportError>
+    {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("inverse_fd_all dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if !(config.eps.is_finite() && config.eps > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "eps",
+                detail: format!("inverse_fd_all eps must be finite and > 0, got {}", config.eps),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrls",
+                detail: format!(
+                    "expected {} control vectors, got {}",
+                    self.env_count(),
+                    ctrls.len()
+                ),
+            });
+        }
+        if qaccs.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "qaccs",
+                detail: format!(
+                    "expected {} qacc vectors, got {}",
+                    self.env_count(),
+                    qaccs.len()
+                ),
+            });
+        }
+        let task = SceneBatchTask::InverseFd {
+            dt_s,
+            ctrls: ctrls.to_vec(),
+            qaccs: qaccs.to_vec(),
+            config,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_inverse_fd)
+            .collect())
+    }
+
+    /// Extract six-stage Level-2 batched GPU (`f32`) ↔ CPU (`f64`) referee parity
+    /// snapshots ([`WorldParitySnapshot`], MuJoCo M1) in parallel across every
+    /// non-quarantined environment without advancing committed scene state.
+    pub fn extract_forward_snapshot_all(
+        &mut self,
+        dt_s: f64,
+        ctrls: &[Vec<f64>],
+    ) -> Result<Vec<Result<WorldParitySnapshot, RoboticsImportError>>, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!(
+                    "extract_forward_snapshot_all dt_s must be finite and > 0, got {dt_s}"
+                ),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrls",
+                detail: format!(
+                    "expected {} control vectors, got {}",
+                    self.env_count(),
+                    ctrls.len()
+                ),
+            });
+        }
+        let task = SceneBatchTask::ExtractForwardSnapshot {
+            dt_s,
+            ctrls: ctrls.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_parity_snapshot)
+            .collect())
+    }
+
+    /// Run non-mutating algebraic forward-vs-inverse consistency self-checks
+    /// ([`WorldFwdInvAudit`], MuJoCo `mj_fwdinv`) in parallel across every
+    /// non-quarantined environment under `ctrls[env_id]` within `tolerance`.
+    pub fn check_fwdinv_all(
+        &mut self,
+        dt_s: f64,
+        ctrls: &[Vec<f64>],
+        tolerance: f64,
+    ) -> Result<Vec<Result<WorldFwdInvAudit, RoboticsImportError>>, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("check_fwdinv_all dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if !(tolerance.is_finite() && tolerance >= 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "tolerance",
+                detail: format!(
+                    "check_fwdinv_all tolerance must be finite and >= 0, got {tolerance}"
+                ),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrls",
+                detail: format!(
+                    "expected {} control vectors, got {}",
+                    self.env_count(),
+                    ctrls.len()
+                ),
+            });
+        }
+        let task = SceneBatchTask::CheckFwdInv {
+            dt_s,
+            ctrls: ctrls.to_vec(),
+            tolerance,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_fwdinv_audit)
+            .collect())
+    }
+
     /// Reset every environment in parallel to its neutral state and clear quarantine on success.
     pub fn reset_to_neutral_all(&mut self) -> Vec<Result<(), RoboticsImportError>> {
         self.dispatch(SceneBatchTask::ResetNeutralAll)
@@ -1471,21 +1749,35 @@ fn execute_one(
             quarantined,
         } => {
             if quarantined[env_id] {
-                return SceneBatchOutcome::StepAndObserve(Err(quarantined_err()));
+                return SceneBatchOutcome::StepAndObserve {
+                    result: Err(quarantined_err()),
+                    quarantine: false,
+                };
             }
             let mut guard = lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let res = catch_unwind(AssertUnwindSafe(|| {
+            match catch_unwind(AssertUnwindSafe(|| {
                 let rep = guard.step_ctrl(*dt_s, &ctrls[env_id])?;
                 let mut obs = vec![0.0_f64; guard.sensor_bank.total_dim];
                 if !obs.is_empty() {
                     guard.evaluate_sensors(&mut obs)?;
                 }
                 Ok((rep, obs))
-            }))
-            .unwrap_or_else(|_| Err(panic_err()));
-            SceneBatchOutcome::StepAndObserve(res)
+            })) {
+                Ok(Ok(pair)) => SceneBatchOutcome::StepAndObserve {
+                    result: Ok(pair),
+                    quarantine: false,
+                },
+                Ok(Err(err)) => SceneBatchOutcome::StepAndObserve {
+                    result: Err(err),
+                    quarantine: true,
+                },
+                Err(_) => SceneBatchOutcome::StepAndObserve {
+                    result: Err(panic_err()),
+                    quarantine: true,
+                },
+            }
         }
         SceneBatchTask::StepMocapCtrlAndObserve {
             dt_s,
@@ -1494,12 +1786,26 @@ fn execute_one(
             quarantined,
         } => {
             if quarantined[env_id] {
-                return SceneBatchOutcome::StepAndObserve(Err(quarantined_err()));
+                return SceneBatchOutcome::StepAndObserve {
+                    result: Err(quarantined_err()),
+                    quarantine: false,
+                };
             }
             let mut guard = lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let res = catch_unwind(AssertUnwindSafe(|| {
+            for (mname, _) in &mocap_updates[env_id] {
+                if !guard.mocap_index_by_name.contains_key(mname.as_str()) {
+                    return SceneBatchOutcome::StepAndObserve {
+                        result: Err(RoboticsImportError::UnresolvedContactReference {
+                            context: "step_mocap_ctrl_and_observe_all",
+                            name: mname.clone(),
+                        }),
+                        quarantine: false,
+                    };
+                }
+            }
+            match catch_unwind(AssertUnwindSafe(|| {
                 for (mname, mpose) in &mocap_updates[env_id] {
                     guard.set_mocap_pose_by_name(mname, *mpose)?;
                 }
@@ -1509,9 +1815,20 @@ fn execute_one(
                     guard.evaluate_sensors(&mut obs)?;
                 }
                 Ok((rep, obs))
-            }))
-            .unwrap_or_else(|_| Err(panic_err()));
-            SceneBatchOutcome::StepAndObserve(res)
+            })) {
+                Ok(Ok(pair)) => SceneBatchOutcome::StepAndObserve {
+                    result: Ok(pair),
+                    quarantine: false,
+                },
+                Ok(Err(err)) => SceneBatchOutcome::StepAndObserve {
+                    result: Err(err),
+                    quarantine: true,
+                },
+                Err(_) => SceneBatchOutcome::StepAndObserve {
+                    result: Err(panic_err()),
+                    quarantine: true,
+                },
+            }
         }
         SceneBatchTask::SetMocapPoseAll {
             name,
@@ -1903,6 +2220,118 @@ fn execute_one(
                     panicked: false,
                 },
                 Err(_) => SceneBatchOutcome::VecF64 {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::TransitionFd {
+            dt_s,
+            ctrls,
+            config,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::TransitionLinearization {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| {
+                guard.transition_fd(*dt_s, &ctrls[env_id], *config)
+            })) {
+                Ok(result) => SceneBatchOutcome::TransitionLinearization {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::TransitionLinearization {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::InverseFd {
+            dt_s,
+            ctrls,
+            qaccs,
+            config,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::InverseDynamicsJacobians {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| {
+                guard.inverse_fd(*dt_s, &ctrls[env_id], &qaccs[env_id], *config)
+            })) {
+                Ok(result) => SceneBatchOutcome::InverseDynamicsJacobians {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::InverseDynamicsJacobians {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::ExtractForwardSnapshot {
+            dt_s,
+            ctrls,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::ParitySnapshot {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| {
+                guard.extract_forward_snapshot(*dt_s, &ctrls[env_id])
+            })) {
+                Ok(result) => SceneBatchOutcome::ParitySnapshot {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::ParitySnapshot {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::CheckFwdInv {
+            dt_s,
+            ctrls,
+            tolerance,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::FwdInvAudit {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| {
+                guard.check_fwdinv(*dt_s, &ctrls[env_id], *tolerance)
+            })) {
+                Ok(result) => SceneBatchOutcome::FwdInvAudit {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::FwdInvAudit {
                     result: Err(panic_err()),
                     panicked: true,
                 },
@@ -2870,6 +3299,24 @@ endsolid cube
             );
         }
 
+        // Misspelled mocap name in step_mocap_and_ctrl_and_observe_all must ALSO fail
+        // cleanly without partially mutating earlier mocap entries or quarantining!
+        let bad_obs_m = b4
+            .step_mocap_and_ctrl_and_observe_all(0.005, &bad_mocap, &ctrls)
+            .expect("dispatch bad mocap obs");
+        assert!(bad_obs_m.iter().all(Result::is_err));
+        for env_id in 0..4 {
+            assert!(!b4.is_quarantined(env_id).unwrap());
+            assert_eq!(b4.with_scene(env_id, |s| s.world.time_s()).unwrap(), 0.0);
+            let p = b4
+                .with_scene(env_id, |s| s.mocap_pose_by_name("cam_rig").unwrap())
+                .unwrap();
+            assert!(
+                (p.translation().x).abs() < 1e-12,
+                "failed step_mocap_and_ctrl_and_observe_all must not mutate cam_rig pose"
+            );
+        }
+
         let r1 = b1
             .step_mocap_ctrl_observe_and_render_all(
                 0.005,
@@ -2919,6 +3366,292 @@ endsolid cube
                 center_depths[i] > center_depths[i - 1] + 0.10,
                 "mocap camera rig height must shift rendered depth: {center_depths:?}"
             );
+        }
+    }
+
+    #[test]
+    fn batch_transition_fd_inverse_fd_parity_snapshot_and_fwdinv_are_0_ulp_exact_across_workers() {
+        let xml = r#"
+<mujoco model="batched_fd_parity_fwdinv">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <worldbody>
+    <body name="link1" pos="0 0 1.0">
+      <joint name="j1" type="hinge" axis="0 1 0" damping="0.15"/>
+      <inertial pos="0 0 -0.25" mass="1.5" diaginertia="0.03 0.03 0.01"/>
+      <geom name="g1" type="capsule" fromto="0 0 0 0 0 -0.5" size="0.03"/>
+      <body name="link2" pos="0 0 -0.5">
+        <joint name="j2" type="hinge" axis="0 1 0" damping="0.1"/>
+        <inertial pos="0 0 -0.2" mass="1.0" diaginertia="0.02 0.02 0.008"/>
+        <geom name="g2" type="capsule" fromto="0 0 0 0 0 -0.4" size="0.025"/>
+        <site name="tip" pos="0 0 -0.4"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="m1" joint="j1" gear="1.0"/>
+    <motor name="m2" joint="j2" gear="1.0"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_q1" joint="j1"/>
+    <jointvel name="s_v1" joint="j1"/>
+    <framepos name="s_tip" objtype="site" objname="tip"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut b1 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("1-worker batch");
+        let mut b4 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("4-worker batch");
+
+        // Advance each env to a distinct dynamic state so every knot point has non-trivial Jacobians.
+        let step_ctrls = vec![
+            vec![0.8, -0.4],
+            vec![-0.6, 0.7],
+            vec![1.2, 0.3],
+            vec![-0.9, -0.5],
+        ];
+        for _ in 0..8 {
+            assert!(
+                b1.step_ctrl_all(0.005, &step_ctrls)
+                    .unwrap()
+                    .iter()
+                    .all(Result::is_ok)
+            );
+            assert!(
+                b4.step_ctrl_all(0.005, &step_ctrls)
+                    .unwrap()
+                    .iter()
+                    .all(Result::is_ok)
+            );
+        }
+
+        // Snapshot committed state before running all 4 non-mutating batched queries.
+        let before_states: Vec<(Vec<f64>, Vec<f64>, f64)> = (0..4)
+            .map(|id| {
+                b4.with_scene(id, |s| {
+                    (
+                        s.world.qpos().to_vec(),
+                        s.world.qvel().to_vec(),
+                        s.world.time_s(),
+                    )
+                })
+                .unwrap()
+            })
+            .collect();
+
+        let fd_cfg = TransitionFdConfig {
+            eps: 1.0e-6,
+            centered: true,
+            include_sensors: true,
+        };
+        let t1 = b1.transition_fd_all(0.005, &step_ctrls, fd_cfg).unwrap();
+        let t4 = b4.transition_fd_all(0.005, &step_ctrls, fd_cfg).unwrap();
+
+        let qaccs = vec![
+            vec![1.2, -0.8],
+            vec![-0.5, 1.4],
+            vec![0.7, 0.6],
+            vec![-1.1, -0.3],
+        ];
+        let inv_cfg = InverseFdConfig {
+            eps: 1.0e-6,
+            centered: true,
+            include_sensors: true,
+        };
+        let i1 = b1
+            .inverse_fd_all(0.005, &step_ctrls, &qaccs, inv_cfg)
+            .unwrap();
+        let i4 = b4
+            .inverse_fd_all(0.005, &step_ctrls, &qaccs, inv_cfg)
+            .unwrap();
+        let mm4 = b4.full_mass_matrices_all();
+
+        let s1 = b1
+            .extract_forward_snapshot_all(0.005, &step_ctrls)
+            .unwrap();
+        let s4 = b4
+            .extract_forward_snapshot_all(0.005, &step_ctrls)
+            .unwrap();
+
+        let f1 = b1.check_fwdinv_all(0.005, &step_ctrls, 1.0e-9).unwrap();
+        let f4 = b4.check_fwdinv_all(0.005, &step_ctrls, 1.0e-9).unwrap();
+
+        for env_id in 0..4 {
+            // 1. transition_fd_all: 0-ULP bit-exact across 1 vs 4 workers + sensor Jacobians populated.
+            let lin1 = t1[env_id].as_ref().expect("t1 ok");
+            let lin4 = t4[env_id].as_ref().expect("t4 ok");
+            assert_eq!(lin1.nx, 4);
+            assert_eq!(lin1.nu, 2);
+            assert_eq!(lin1.ns, 5);
+            assert_eq!(
+                lin1.a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                lin4.a.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                lin1.b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                lin4.b.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                lin1.c
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                lin4.c
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>()
+            );
+            assert!(lin4.b.iter().any(|&v| v.abs() > 1.0e-4));
+
+            // 2. inverse_fd_all: 0-ULP bit-exact + DfDa matches exact mass matrix M + h*D!
+            let id1 = i1[env_id].as_ref().expect("i1 ok");
+            let id4 = i4[env_id].as_ref().expect("i4 ok");
+            assert_eq!(
+                id1.df_dq.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                id4.df_dq.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                id1.df_dv.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                id4.df_dv.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                id1.df_da.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                id4.df_da.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            let m = mm4[env_id].as_ref().expect("mass ok");
+            // Under ImplicitFast with damping d = [0.15, 0.10], effective inertia is M + dt * diag(d)!
+            let damp = [0.15, 0.10];
+            for r in 0..2 {
+                for c in 0..2 {
+                    let expected = m[r * 2 + c] + if r == c { 0.005 * damp[r] } else { 0.0 };
+                    assert!(
+                        (id4.df_da_at(r, c) - expected).abs() < 1.0e-6,
+                        "env {env_id} DfDa[{r},{c}]={} != M_eff={expected}",
+                        id4.df_da_at(r, c)
+                    );
+                }
+            }
+
+            // 3. extract_forward_snapshot_all: 0-ULP bit-exact Level-2 parity snapshot!
+            let snap1 = s1[env_id].as_ref().expect("s1 ok");
+            let snap4 = s4[env_id].as_ref().expect("s4 ok");
+            assert_eq!(
+                snap1
+                    .snapshot
+                    .qacc
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                snap4
+                    .snapshot
+                    .qacc
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                snap1
+                    .snapshot
+                    .actuator_force
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                snap4
+                    .snapshot
+                    .actuator_force
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(snap4.snapshot.site_xpos.len(), 3);
+            assert_eq!(
+                snap1
+                    .snapshot
+                    .site_xpos
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                snap4
+                    .snapshot
+                    .site_xpos
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>()
+            );
+
+            // 4. check_fwdinv_all: 0-ULP bit-exact & algebraic discrepancy < 1e-10!
+            let fi1 = f1[env_id].as_ref().expect("f1 ok");
+            let fi4 = f4[env_id].as_ref().expect("f4 ok");
+            assert_eq!(
+                fi1.qacc_discrete
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                fi4.qacc_discrete
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                fi4.receipt.passed && fi4.receipt.linf_abs_err < 1.0e-10,
+                "env {env_id} check_fwdinv failed: {:?}",
+                fi4.receipt
+            );
+
+            // 5. All 4 queries left committed scene state 0-ULP untouched!
+            let (q_after, v_after, t_after) = b4
+                .with_scene(env_id, |s| {
+                    (
+                        s.world.qpos().to_vec(),
+                        s.world.qvel().to_vec(),
+                        s.world.time_s(),
+                    )
+                })
+                .unwrap();
+            assert_eq!(q_after, before_states[env_id].0);
+            assert_eq!(v_after, before_states[env_id].1);
+            assert_eq!(t_after.to_bits(), before_states[env_id].2.to_bits());
+        }
+
+        // 6. Per-env control mismatch in non-mutating queries fails cleanly without quarantining!
+        let bad_ctrls = vec![vec![0.0]; 4];
+        assert!(
+            b4.transition_fd_all(0.005, &bad_ctrls, fd_cfg)
+                .unwrap()
+                .iter()
+                .all(Result::is_err)
+        );
+        assert!(
+            b4.extract_forward_snapshot_all(0.005, &bad_ctrls)
+                .unwrap()
+                .iter()
+                .all(Result::is_err)
+        );
+        assert!(
+            b4.check_fwdinv_all(0.005, &bad_ctrls, 1.0e-9)
+                .unwrap()
+                .iter()
+                .all(Result::is_err)
+        );
+        for env_id in 0..4 {
+            assert!(!b4.is_quarantined(env_id).unwrap());
         }
     }
 }
