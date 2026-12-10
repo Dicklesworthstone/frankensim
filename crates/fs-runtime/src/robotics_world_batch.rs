@@ -26,8 +26,8 @@ use fs_mbd::sensors::{CameraSpec, SensorBinding, SensorScene, SensorStage, SiteS
 
 use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
-    ExternalContact, PreparedSubstep, RoboticsWorld, RoboticsWorldError, WorldCommand,
-    WorldStepReport,
+    ExternalContact, PreparedSubstep, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldError,
+    WorldCommand, WorldStepReport,
 };
 
 const QUARANTINED_MSG: &str = "world is quarantined after prior step failure";
@@ -68,6 +68,12 @@ enum BatchTask {
         banks: Vec<Mutex<Option<RoboticsSensorBank>>>,
         quarantined: Vec<bool>,
     },
+    ResetAll {
+        states: Vec<(f64, Vec<f64>, Vec<f64>)>,
+    },
+    RestoreAll {
+        checkpoints: Vec<RoboticsWorldCheckpoint>,
+    },
 }
 
 enum BatchOutcome {
@@ -86,16 +92,55 @@ enum BatchOutcome {
         result: Result<usize, RoboticsWorldError>,
         panicked: bool,
     },
+    Unit(Result<(), RoboticsWorldError>),
 }
 
 impl BatchOutcome {
-    const fn should_quarantine(&self) -> bool {
+    const fn quarantine_update(&self) -> Option<bool> {
         match self {
-            Self::Step(res) => res.is_err(),
-            Self::Prepare(res) => res.is_err(),
-            Self::EvalSensors { panicked, .. } => *panicked,
-            Self::StepAndEvalSensors { step_failed, .. } => *step_failed,
-            Self::RecordBank { panicked, .. } => *panicked,
+            Self::Step(res) => {
+                if res.is_err() {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            Self::Prepare(res) => {
+                if res.is_err() {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            Self::EvalSensors { panicked, .. } => {
+                if *panicked {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            Self::StepAndEvalSensors { step_failed, .. } => {
+                if *step_failed {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            Self::RecordBank { panicked, .. } => {
+                if *panicked {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            Self::Unit(res) => Some(res.is_err()),
+        }
+    }
+
+    fn into_unit(self) -> Result<(), RoboticsWorldError> {
+        match self {
+            Self::Unit(res) => res,
+            _ => unreachable!("reset/restore dispatch always produces Unit outcomes"),
         }
     }
 
@@ -570,6 +615,76 @@ impl RoboticsWorldBatch {
         Ok((out_banks, out_results))
     }
 
+    /// Capture a [`RoboticsWorldCheckpoint`] for every world in canonical index order.
+    #[must_use]
+    pub fn checkpoint_all(&self) -> Vec<RoboticsWorldCheckpoint> {
+        let n = self.world_count();
+        let mut out = Vec::with_capacity(n);
+        for idx in 0..n {
+            let guard = self.shared.worlds[idx]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            out.push(guard.checkpoint());
+        }
+        out
+    }
+
+    /// Atomically reset every world's `(time_s, qpos, qvel)` in parallel on the
+    /// persistent worker pool via [`RoboticsWorld::reset_state`].
+    ///
+    /// Worlds whose reset succeeds have their quarantine flag cleared; worlds
+    /// whose reset fails remain quarantined.
+    ///
+    /// # Errors
+    /// Returns a top-level [`RoboticsWorldError::Invalid`] without mutating any
+    /// world if `states.len() != world_count()`.
+    pub fn reset_all(
+        &mut self,
+        states: &[(f64, Vec<f64>, Vec<f64>)],
+    ) -> Result<Vec<Result<(), RoboticsWorldError>>, RoboticsWorldError> {
+        if states.len() != self.world_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "states length must match world_count",
+            ));
+        }
+        let task = BatchTask::ResetAll {
+            states: states.to_vec(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(BatchOutcome::into_unit)
+            .collect())
+    }
+
+    /// Restore every world from its matching [`RoboticsWorldCheckpoint`] in
+    /// parallel on the persistent worker pool via [`RoboticsWorld::restore`].
+    ///
+    /// Worlds whose restore succeeds have their quarantine flag cleared; worlds
+    /// whose restore fails remain quarantined.
+    ///
+    /// # Errors
+    /// Returns a top-level [`RoboticsWorldError::Invalid`] without mutating any
+    /// world if `checkpoints.len() != world_count()`.
+    pub fn restore_all(
+        &mut self,
+        checkpoints: &[RoboticsWorldCheckpoint],
+    ) -> Result<Vec<Result<(), RoboticsWorldError>>, RoboticsWorldError> {
+        if checkpoints.len() != self.world_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "checkpoints length must match world_count",
+            ));
+        }
+        let task = BatchTask::RestoreAll {
+            checkpoints: checkpoints.to_vec(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(BatchOutcome::into_unit)
+            .collect())
+    }
+
     fn dispatch(&mut self, task: BatchTask) -> Vec<BatchOutcome> {
         let n = self.world_count();
         if n == 0 {
@@ -607,8 +722,8 @@ impl RoboticsWorldBatch {
                 .collect()
         };
         for (idx, outcome) in outcomes.iter().enumerate() {
-            if outcome.should_quarantine() {
-                self.quarantined[idx] = true;
+            if let Some(q) = outcome.quarantine_update() {
+                self.quarantined[idx] = q;
             }
         }
         outcomes
@@ -836,6 +951,25 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
                     panicked: true,
                 },
             }
+        }
+        BatchTask::ResetAll { states } => {
+            let (t, ref q, ref v) = states[idx];
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.reset_state(t, q, v)
+            }));
+            BatchOutcome::Unit(res.unwrap_or(Err(RoboticsWorldError::Invalid(PANIC_MSG))))
+        }
+        BatchTask::RestoreAll { checkpoints } => {
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.restore(&checkpoints[idx])
+            }));
+            BatchOutcome::Unit(res.unwrap_or(Err(RoboticsWorldError::Invalid(PANIC_MSG))))
         }
     }
 }
@@ -1262,5 +1396,93 @@ mod tests {
             !multi.is_quarantined(1).expect("q1"),
             "benign sensor-read error must not quarantine healthy physics world"
         );
+    }
+
+    #[test]
+    fn batch_checkpoint_restore_and_reset_all_are_bit_exact_and_clear_quarantine() {
+        let build = |workers: usize| {
+            RoboticsWorldBatch::new(
+                vec![
+                    make_dropping_sphere(0.11, 1.2),
+                    make_hinge_world(0.35),
+                    make_dropping_sphere(0.12, 1.8),
+                    make_hinge_world(-0.55),
+                ],
+                workers,
+            )
+            .expect("batch")
+        };
+        let mut b1 = build(1);
+        let mut b4 = build(4);
+        let mut cmds = vec![
+            WorldCommand::zero(6),
+            WorldCommand::zero(1),
+            WorldCommand::zero(6),
+            WorldCommand::zero(1),
+        ];
+        cmds[1].qfrc_applied[0] = 1.5;
+        cmds[3].qfrc_applied[0] = -1.1;
+
+        for _ in 0..5 {
+            let _ = b1.step_all(0.004, &cmds).expect("warmup 1");
+            let _ = b4.step_all(0.004, &cmds).expect("warmup 4");
+        }
+        let cps1 = b1.checkpoint_all();
+        let cps4 = b4.checkpoint_all();
+
+        for _ in 0..10 {
+            let _ = b1.step_all(0.004, &cmds).expect("roll 1a");
+            let _ = b4.step_all(0.004, &cmds).expect("roll 4a");
+        }
+        let ref_q: Vec<Vec<u64>> = (0..4)
+            .map(|i| {
+                b1.with_world(i, |w| w.qpos().iter().copied().map(f64::to_bits).collect())
+                    .expect("q")
+            })
+            .collect();
+
+        // Poison world 1 into quarantine, then restore_all -> clears quarantine and replays 0-ULP identically.
+        let bad_cmds = vec![
+            WorldCommand::zero(6),
+            WorldCommand::zero(9),
+            WorldCommand::zero(6),
+            WorldCommand::zero(1),
+        ];
+        let _ = b4.step_all(0.004, &bad_cmds).expect("quarantine world 1");
+        assert!(b4.is_quarantined(1).expect("q1 true"));
+
+        let res1 = b1.restore_all(&cps1).expect("restore 1");
+        let res4 = b4.restore_all(&cps4).expect("restore 4");
+        assert!(res1.iter().all(Result::is_ok));
+        assert!(res4.iter().all(Result::is_ok));
+        assert!(!b4.is_quarantined(1).expect("q1 cleared by restore_all"));
+
+        for _ in 0..10 {
+            let _ = b1.step_all(0.004, &cmds).expect("roll 1b");
+            let _ = b4.step_all(0.004, &cmds).expect("roll 4b");
+        }
+        for i in 0..4 {
+            let got1: Vec<u64> = b1
+                .with_world(i, |w| w.qpos().iter().copied().map(f64::to_bits).collect())
+                .expect("got1");
+            let got4: Vec<u64> = b4
+                .with_world(i, |w| w.qpos().iter().copied().map(f64::to_bits).collect())
+                .expect("got4");
+            assert_eq!(got1, ref_q[i], "world {i} single-worker restore replay drift");
+            assert_eq!(got4, ref_q[i], "world {i} multi-worker restore replay drift");
+        }
+
+        // reset_all resets every world cleanly to t=0 and clears quarantine.
+        let reset_states = vec![
+            (0.0, vec![0.0, 0.0, 0.15, 1.0, 0.0, 0.0, 0.0], vec![0.0; 6]),
+            (0.0, vec![0.0], vec![0.0]),
+            (0.0, vec![0.0, 0.0, 0.20, 1.0, 0.0, 0.0, 0.0], vec![0.0; 6]),
+            (0.0, vec![0.0], vec![0.0]),
+        ];
+        let r_res = b4.reset_all(&reset_states).expect("reset_all");
+        assert!(r_res.iter().all(Result::is_ok));
+        for i in 0..4 {
+            assert_eq!(b4.with_world(i, |w| w.time_s()).expect("t"), 0.0);
+        }
     }
 }

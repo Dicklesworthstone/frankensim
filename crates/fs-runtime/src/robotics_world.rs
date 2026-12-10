@@ -66,6 +66,7 @@ use fs_geom::heightfield::HeightFieldChart;
 use fs_math::det;
 use fs_mbd::articulated::com_frame::{
     ComFrameError, ComFrameWorkspace, com_jac_dif_pair_world_into, com_pos_into, com_vel_into,
+    normalize_qpos_quats_into,
 };
 use fs_mbd::articulated::discrete_metric::{
     ArticulatedIntegrator, CompliantConstraintRow, CrossBranchCoupling,
@@ -842,6 +843,63 @@ impl fmt::Display for RoboticsWorldError {
 
 impl std::error::Error for RoboticsWorldError {}
 
+/// Complete dynamic state snapshot of a [`RoboticsWorld`] enabling zero-reallocation
+/// episode resets and deterministic rollback for MPC/RL rollouts or interactive scrubbing.
+#[derive(Clone, Debug)]
+pub struct RoboticsWorldCheckpoint {
+    nq: usize,
+    nv: usize,
+    nlink: usize,
+    ntree: usize,
+    ntendon: usize,
+    neq: usize,
+    time_s: f64,
+    qpos: Vec<f64>,
+    qvel: Vec<f64>,
+    qacc_last: Vec<f64>,
+    has_committed_step: bool,
+    joint_plastic: JointPlasticState,
+    last_joint_plastic_return: Option<PlasticReturnReceipt>,
+    tendon_plastic: Vec<f64>,
+    last_tendon_lengths: Vec<f64>,
+    last_tendon_velocities: Vec<f64>,
+    tree_awake: Vec<bool>,
+    tree_dormant_steps: Vec<u32>,
+    grasps: Vec<GraspWeld>,
+    next_grasp_id: u64,
+    equality_active: Vec<bool>,
+    last_qfrc_actuator: Vec<f64>,
+    last_eq_multipliers: Vec<f64>,
+    last_joint_limit_pos: Vec<f64>,
+    last_joint_limit_vel: Vec<f64>,
+    last_joint_limit_frc: Vec<f64>,
+    last_tendon_limit_pos: Vec<f64>,
+    last_tendon_limit_vel: Vec<f64>,
+    last_tendon_limit_frc: Vec<f64>,
+    last_contacts: Vec<ContactOutcome>,
+    last_islands: Vec<ConstraintIsland>,
+}
+
+impl RoboticsWorldCheckpoint {
+    /// Captured simulation clock `[s]`.
+    #[must_use]
+    pub const fn time_s(&self) -> f64 {
+        self.time_s
+    }
+
+    /// Captured generalized positions `qpos`.
+    #[must_use]
+    pub fn qpos(&self) -> &[f64] {
+        &self.qpos
+    }
+
+    /// Captured generalized velocities `qvel`.
+    #[must_use]
+    pub fn qvel(&self) -> &[f64] {
+        &self.qvel
+    }
+}
+
 /// Single-owner articulated multi-robot & dynamic-prop physics world.
 pub struct RoboticsWorld {
     model: Arc<ArticulatedModel>,
@@ -1206,6 +1264,199 @@ impl RoboticsWorld {
     #[must_use]
     pub fn qvel(&self) -> &[f64] {
         &self.qvel
+    }
+
+    /// Atomically reset dynamic state `(time_s, qpos, qvel)` without reallocating
+    /// solver workspaces or re-registering geoms, `<pair>` overrides, `<exclude>`
+    /// filters, equalities, or tendons (MuJoCo `mj_resetData` / keyframe reset).
+    ///
+    /// Normalizes `Ball`/`Free` quaternions via `normalize_qpos_quats_into`,
+    /// validates forward kinematics and joint limits before mutating any field,
+    /// clears warmstarts and transient readbacks, wakes all trees, resets elastic-
+    /// plastic joint/tendon yield state, and re-evaluates tendon kinematics at
+    /// the reset pose. Fails atomically on invalid inputs.
+    pub fn reset_state(
+        &mut self,
+        time_s: f64,
+        qpos: &[f64],
+        qvel: &[f64],
+    ) -> Result<(), RoboticsWorldError> {
+        if !time_s.is_finite() {
+            return Err(RoboticsWorldError::Invalid("reset time_s must be finite"));
+        }
+        if qpos.len() != self.qpos.len() || qvel.len() != self.qvel.len() {
+            return Err(RoboticsWorldError::Invalid(
+                "reset qpos/qvel length mismatch with ArticulatedModel",
+            ));
+        }
+        if !qpos.iter().all(|v| v.is_finite()) || !qvel.iter().all(|v| v.is_finite()) {
+            return Err(RoboticsWorldError::Invalid(
+                "reset qpos/qvel entries must be finite",
+            ));
+        }
+        let mut q_norm = qpos.to_vec();
+        normalize_qpos_quats_into(&self.model, &mut q_norm)
+            .map_err(RoboticsWorldError::Articulated)?;
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(&self.model, base, &q_norm, qvel, &mut self.art_ws)
+            .map_err(RoboticsWorldError::Articulated)?;
+        let mut next_t_len = Vec::with_capacity(self.tendons.len());
+        let mut next_t_vel = Vec::with_capacity(self.tendons.len());
+        if !self.tendons.is_empty() {
+            let kin_ref = KinematicsRef {
+                world_from_link: fk.world_from_link,
+                body_twist: fk.body_twist,
+            };
+            for (ti, tendon) in self.tendons.iter().enumerate() {
+                let ev = evaluate_tendon_into(
+                    &self.model,
+                    base,
+                    &kin_ref,
+                    &q_norm,
+                    qvel,
+                    tendon,
+                    0.0,
+                    &mut self.tendon_ws[ti],
+                    None,
+                )
+                .map_err(RoboticsWorldError::Tendon)?;
+                next_t_len.push(ev.length);
+                next_t_vel.push(ev.velocity);
+            }
+        }
+
+        // All validation passed; commit atomically.
+        self.time_s = time_s;
+        self.qpos.copy_from_slice(&q_norm);
+        self.qvel.copy_from_slice(qvel);
+        self.qpos_next.copy_from_slice(&q_norm);
+        self.qvel_next.copy_from_slice(qvel);
+        self.qacc_last.fill(0.0);
+        self.has_committed_step = false;
+        self.metric_ws.reset_constraint_warmstart();
+        self.prepared = None;
+        self.prepared_contacts_stale = false;
+        self.joint_plastic = JointPlasticState::from_model(&self.model);
+        self.last_joint_plastic_return = None;
+        self.tendon_plastic.fill(0.0);
+        self.last_tendon_lengths = next_t_len;
+        self.last_tendon_velocities = next_t_vel;
+        self.tree_awake.fill(true);
+        self.tree_dormant_steps.fill(0);
+        self.last_qfrc_actuator.fill(0.0);
+        self.last_eq_multipliers = vec![0.0; self.equalities.active_row_count()];
+        self.last_joint_limit_pos.fill(0.0);
+        self.last_joint_limit_vel.fill(0.0);
+        self.last_joint_limit_frc.fill(0.0);
+        self.last_tendon_limit_pos.fill(0.0);
+        self.last_tendon_limit_vel.fill(0.0);
+        self.last_tendon_limit_frc.fill(0.0);
+        self.last_contacts.clear();
+        self.last_islands.clear();
+        self.sensor_cache.begin_step();
+        Ok(())
+    }
+
+    /// Capture a reusable [`RoboticsWorldCheckpoint`] of the complete dynamic state
+    /// (`time_s`, `qpos`, `qvel`, `qacc_last`, plasticity, sleep/dormancy, grasps,
+    /// equality active flags, and committed sensor/contact readbacks).
+    #[must_use]
+    pub fn checkpoint(&self) -> RoboticsWorldCheckpoint {
+        RoboticsWorldCheckpoint {
+            nq: self.qpos.len(),
+            nv: self.qvel.len(),
+            nlink: self.model.link_count(),
+            ntree: self.tree_awake.len(),
+            ntendon: self.tendons.len(),
+            neq: self.equalities.constraints().len(),
+            time_s: self.time_s,
+            qpos: self.qpos.clone(),
+            qvel: self.qvel.clone(),
+            qacc_last: self.qacc_last.clone(),
+            has_committed_step: self.has_committed_step,
+            joint_plastic: self.joint_plastic.clone(),
+            last_joint_plastic_return: self.last_joint_plastic_return,
+            tendon_plastic: self.tendon_plastic.clone(),
+            last_tendon_lengths: self.last_tendon_lengths.clone(),
+            last_tendon_velocities: self.last_tendon_velocities.clone(),
+            tree_awake: self.tree_awake.clone(),
+            tree_dormant_steps: self.tree_dormant_steps.clone(),
+            grasps: self.grasps.clone(),
+            next_grasp_id: self.next_grasp_id,
+            equality_active: self.equalities.eq_active().to_vec(),
+            last_qfrc_actuator: self.last_qfrc_actuator.clone(),
+            last_eq_multipliers: self.last_eq_multipliers.clone(),
+            last_joint_limit_pos: self.last_joint_limit_pos.clone(),
+            last_joint_limit_vel: self.last_joint_limit_vel.clone(),
+            last_joint_limit_frc: self.last_joint_limit_frc.clone(),
+            last_tendon_limit_pos: self.last_tendon_limit_pos.clone(),
+            last_tendon_limit_vel: self.last_tendon_limit_vel.clone(),
+            last_tendon_limit_frc: self.last_tendon_limit_frc.clone(),
+            last_contacts: self.last_contacts.clone(),
+            last_islands: self.last_islands.clone(),
+        }
+    }
+
+    /// Atomically restore dynamic state from a [`RoboticsWorldCheckpoint`].
+    ///
+    /// Refuses checkpoints whose model dimensions, link/tree/tendon/equality
+    /// counts, or plastic layout disagree with this world without mutating live
+    /// state. Under `PrimalCoupledCones`, restoring a checkpoint and replaying
+    /// identical commands reproduces trajectories 0-ULP bit-identically.
+    pub fn restore(
+        &mut self,
+        cp: &RoboticsWorldCheckpoint,
+    ) -> Result<(), RoboticsWorldError> {
+        if cp.nq != self.qpos.len()
+            || cp.nv != self.qvel.len()
+            || cp.nlink != self.model.link_count()
+            || cp.ntree != self.tree_awake.len()
+            || cp.ntendon != self.tendons.len()
+            || cp.neq != self.equalities.constraints().len()
+            || cp.equality_active.len() != self.equalities.constraints().len()
+            || cp.joint_plastic.as_slice().len() != self.joint_plastic.as_slice().len()
+            || cp.grasps.iter().any(|g| g.link_a >= cp.nlink || g.link_b >= cp.nlink)
+        {
+            return Err(RoboticsWorldError::Invalid(
+                "checkpoint dimensions or topology mismatch with RoboticsWorld",
+            ));
+        }
+        for (idx, &active) in cp.equality_active.iter().enumerate() {
+            self.equalities
+                .set_active(idx, active)
+                .map_err(RoboticsWorldError::Articulated)?;
+        }
+        self.time_s = cp.time_s;
+        self.qpos.copy_from_slice(&cp.qpos);
+        self.qvel.copy_from_slice(&cp.qvel);
+        self.qpos_next.copy_from_slice(&cp.qpos);
+        self.qvel_next.copy_from_slice(&cp.qvel);
+        self.qacc_last.copy_from_slice(&cp.qacc_last);
+        self.has_committed_step = cp.has_committed_step;
+        self.joint_plastic = cp.joint_plastic.clone();
+        self.last_joint_plastic_return = cp.last_joint_plastic_return;
+        self.tendon_plastic.copy_from_slice(&cp.tendon_plastic);
+        self.last_tendon_lengths = cp.last_tendon_lengths.clone();
+        self.last_tendon_velocities = cp.last_tendon_velocities.clone();
+        self.tree_awake.copy_from_slice(&cp.tree_awake);
+        self.tree_dormant_steps.copy_from_slice(&cp.tree_dormant_steps);
+        self.grasps = cp.grasps.clone();
+        self.next_grasp_id = cp.next_grasp_id;
+        self.last_qfrc_actuator.copy_from_slice(&cp.last_qfrc_actuator);
+        self.last_eq_multipliers = cp.last_eq_multipliers.clone();
+        self.last_joint_limit_pos.copy_from_slice(&cp.last_joint_limit_pos);
+        self.last_joint_limit_vel.copy_from_slice(&cp.last_joint_limit_vel);
+        self.last_joint_limit_frc.copy_from_slice(&cp.last_joint_limit_frc);
+        self.last_tendon_limit_pos.copy_from_slice(&cp.last_tendon_limit_pos);
+        self.last_tendon_limit_vel.copy_from_slice(&cp.last_tendon_limit_vel);
+        self.last_tendon_limit_frc.copy_from_slice(&cp.last_tendon_limit_frc);
+        self.last_contacts = cp.last_contacts.clone();
+        self.last_islands = cp.last_islands.clone();
+        self.metric_ws.reset_constraint_warmstart();
+        self.prepared = None;
+        self.prepared_contacts_stale = false;
+        self.sensor_cache.begin_step();
+        Ok(())
     }
 
     /// Per-tree awake flags (length `model.tree_count()`).
@@ -2838,6 +3089,7 @@ impl RoboticsWorld {
                         margin_m: 0.0,
                         gap_m: 0.0,
                         includemargin_m: 0.0,
+                        adhesion_n: 0.0,
                         from_explicit_pair: false,
                     },
                     speculative_ccd: false,
@@ -6863,5 +7115,165 @@ mod tests {
         for (&a, &b) in vp2.iter().zip(w_warm.qvel().iter()) {
             assert_eq!(a.to_bits(), b.to_bits());
         }
+    }
+
+    #[test]
+    fn checkpoint_restore_is_bit_exact_and_reset_state_is_atomic_across_contacts_plasticity_and_equalities() {
+        let dp = JointDynamicsParams::default()
+            .with_stiffness(20.0)
+            .expect("stiff")
+            .with_spring_yield(0.05)
+            .expect("yield");
+        let model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new(
+                    "ball",
+                    None,
+                    Se3::identity(),
+                    JointModel::free(),
+                    iso_inertia(1.5, 0.02),
+                ),
+                Link::new(
+                    "arm",
+                    None,
+                    Se3::from_parts(So3::identity(), Vec3::new(1.0, 0.0, 0.5)).expect("se3"),
+                    JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None)
+                        .expect("rev")
+                        .with_dynamics(dp)
+                        .expect("dyn"),
+                    iso_inertia(1.0, 0.05),
+                ),
+            ])
+            .expect("model"),
+        );
+        let q0 = vec![0.0, 0.0, 0.12, 1.0, 0.0, 0.0, 0.0, 0.0];
+        let v0 = vec![0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mut w = RoboticsWorld::new(Arc::clone(&model), q0.clone(), v0.clone(), RoboticsWorldConfig::default())
+            .expect("world");
+        w.add_geom(WorldGeom::new(
+            None,
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Plane),
+            0.7,
+        ))
+        .expect("floor");
+        w.add_geom(WorldGeom::new(
+            Some(0),
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Sphere { radius: 0.10 }),
+            0.7,
+        ))
+        .expect("sphere");
+        let eq_idx = w
+            .add_equality(EqualityConstraint::JointPoly {
+                link_a: 1,
+                link_b: None,
+                coeffs: [0.0, 1.0, 0.0, 0.0, 0.0],
+                ref0: 0.0,
+                ref1: 0.0,
+            })
+            .expect("eq");
+        w.set_equality_active(eq_idx, false).expect("eq off");
+
+        let mut cmd = WorldCommand::zero(model.dof_count());
+        cmd.qfrc_applied[6] = 6.0;
+        for _ in 0..10 {
+            w.step(0.004, &cmd).expect("warmup");
+        }
+
+        // Capture checkpoint after warmup (with active floor contact, warmstart qacc_last, and plastic yield).
+        let cp = w.checkpoint();
+        assert_eq!(cp.time_s().to_bits(), w.time_s().to_bits());
+        assert!(w.joint_plastic().as_slice()[0].abs() > 0.0);
+
+        // Toggle equality on and advance 20 steps -> record reference final state.
+        w.set_equality_active(eq_idx, true).expect("eq on");
+        for _ in 0..20 {
+            w.step(0.004, &cmd).expect("run 1");
+        }
+        let ref_q: Vec<u64> = w.qpos().iter().copied().map(f64::to_bits).collect();
+        let ref_v: Vec<u64> = w.qvel().iter().copied().map(f64::to_bits).collect();
+        let ref_jp: Vec<u64> = w
+            .joint_plastic()
+            .as_slice()
+            .iter()
+            .copied()
+            .map(f64::to_bits)
+            .collect();
+        let ref_eq: Vec<u64> = w
+            .last_eq_multipliers()
+            .iter()
+            .copied()
+            .map(f64::to_bits)
+            .collect();
+
+        // Restore checkpoint, repeat the exact same toggle + 20 steps -> must be 0-ULP bit-identical.
+        w.restore(&cp).expect("restore");
+        assert_eq!(w.time_s().to_bits(), cp.time_s().to_bits());
+        assert!(w.last_eq_multipliers().is_empty());
+        w.set_equality_active(eq_idx, true).expect("eq on replay");
+        for _ in 0..20 {
+            w.step(0.004, &cmd).expect("run 2");
+        }
+        let got_q: Vec<u64> = w.qpos().iter().copied().map(f64::to_bits).collect();
+        let got_v: Vec<u64> = w.qvel().iter().copied().map(f64::to_bits).collect();
+        let got_jp: Vec<u64> = w
+            .joint_plastic()
+            .as_slice()
+            .iter()
+            .copied()
+            .map(f64::to_bits)
+            .collect();
+        let got_eq: Vec<u64> = w
+            .last_eq_multipliers()
+            .iter()
+            .copied()
+            .map(f64::to_bits)
+            .collect();
+        assert_eq!(got_q, ref_q, "checkpoint replay qpos must be 0-ULP identical");
+        assert_eq!(got_v, ref_v, "checkpoint replay qvel must be 0-ULP identical");
+        assert_eq!(got_jp, ref_jp, "checkpoint replay joint_plastic must be 0-ULP identical");
+        assert_eq!(got_eq, ref_eq, "checkpoint replay eq multipliers must be 0-ULP identical");
+
+        // Foreign-topology checkpoint must refuse atomically without mutating state.
+        let other_model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "solo",
+                None,
+                Se3::identity(),
+                JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).expect("r"),
+                iso_inertia(1.0, 0.01),
+            )])
+            .expect("other"),
+        );
+        let other_cp = RoboticsWorld::new(
+            other_model,
+            vec![0.0],
+            vec![0.0],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("other w")
+        .checkpoint();
+        let before_t = w.time_s();
+        assert!(w.restore(&other_cp).is_err());
+        assert_eq!(w.time_s().to_bits(), before_t.to_bits());
+
+        // Atomic reset_state failure checks (NaN, wrong len, zero quaternion) must leave state intact.
+        let mut zero_quat = q0.clone();
+        zero_quat[3] = 0.0;
+        assert!(w.reset_state(f64::NAN, &q0, &v0).is_err());
+        assert!(w.reset_state(0.0, &q0[..3], &v0).is_err());
+        assert!(w.reset_state(0.0, &zero_quat, &v0).is_err());
+        assert_eq!(w.time_s().to_bits(), before_t.to_bits());
+
+        // Valid reset_state normalizes unnormalized free quaternion, resets plasticity, clears warmstart.
+        let mut unnorm = q0.clone();
+        unnorm[3] = 2.0; // quat (2, 0, 0, 0) -> normalized to (1, 0, 0, 0)
+        w.reset_state(0.0, &unnorm, &v0).expect("reset");
+        assert_eq!(w.time_s(), 0.0);
+        assert!((w.qpos()[3] - 1.0).abs() < 1.0e-15);
+        assert_eq!(w.joint_plastic().as_slice()[0], 0.0);
+        assert!(!w.has_committed_step);
+        assert!(w.last_contacts().is_empty());
     }
 }

@@ -82,8 +82,8 @@ use fs_scenario::sensor::{
 use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
-    RoboticsSolverLane, RoboticsWorld, RoboticsWorldConfig, RoboticsWorldError, WorldCommand,
-    WorldGeom, WorldShape, WorldStepReport,
+    RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig,
+    RoboticsWorldError, WorldCommand, WorldGeom, WorldShape, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -418,6 +418,7 @@ impl LoadedRoboticsScene {
                 solimp: convert_impedance(pair.impedance)?,
                 margin_m: pair.margin_m,
                 gap_m: pair.gap_m,
+                adhesion_n: 0.0,
             };
             world.add_pair_override(gid1, gid2, ov)?;
             load_receipt.registered_pairs += 1;
@@ -591,6 +592,42 @@ impl LoadedRoboticsScene {
     ) -> Result<usize, RoboticsWorldError> {
         self.world
             .record_sensor_bank(&self.sensor_bank.scene, &self.sensor_bank.bindings, bank)
+    }
+
+    /// Reset [`Self::world`] to the named MJCF `<keyframe>` (`time_s`, `qpos`, `qvel`)
+    /// without reallocating workspaces or re-registering geometry/constraints,
+    /// returning a reference to the matched [`LoweredKeyframe`] (for reading `ctrl`/`act`).
+    pub fn reset_to_keyframe(
+        &mut self,
+        name: &str,
+    ) -> Result<&LoweredKeyframe, RoboticsImportError> {
+        let idx = self
+            .keyframes
+            .iter()
+            .position(|k| k.name.as_deref() == Some(name))
+            .ok_or_else(|| RoboticsImportError::UnknownKeyframe(name.to_owned()))?;
+        let kf = &self.keyframes[idx];
+        self.world.reset_state(kf.time_s, &kf.qpos, &kf.qvel)?;
+        Ok(&self.keyframes[idx])
+    }
+
+    /// Reset [`Self::world`] to its admissible neutral `(time_s = 0, qpos0, qvel = 0)` state.
+    pub fn reset_to_neutral(&mut self) -> Result<(), RoboticsImportError> {
+        let q0 = admissible_neutral_qpos(self.world.model());
+        let v0 = vec![0.0_f64; self.world.model().dof_count()];
+        self.world.reset_state(0.0, &q0, &v0)?;
+        Ok(())
+    }
+
+    /// Capture a [`RoboticsWorldCheckpoint`] of the underlying live world.
+    #[must_use]
+    pub fn checkpoint(&self) -> RoboticsWorldCheckpoint {
+        self.world.checkpoint()
+    }
+
+    /// Restore the underlying live world from a [`RoboticsWorldCheckpoint`].
+    pub fn restore(&mut self, cp: &RoboticsWorldCheckpoint) -> Result<(), RoboticsWorldError> {
+        self.world.restore(cp)
     }
 
     /// Convert an actuator control vector `ctrl` (length `self.actuators.len()`)
@@ -1363,6 +1400,24 @@ mod tests {
             "framepos z ({}) must match world z ({z_world})",
             sdata[9]
         );
+
+        // Reset back to the named MJCF keyframe and verify checkpoint/restore 0-ULP replay.
+        let kf = scene.reset_to_keyframe("settled").expect("reset to keyframe");
+        assert_eq!(kf.time_s, 0.0);
+        assert!((scene.world.qpos()[2] - (-0.148)).abs() < 1.0e-12);
+        let cp = scene.checkpoint();
+        for _ in 0..15 {
+            let cmd = scene.command_from_ctrl(&[0.25, 0.5]).expect("ctrl");
+            scene.step_default(&cmd).expect("step a");
+        }
+        let q_ref: Vec<u64> = scene.world.qpos().iter().copied().map(f64::to_bits).collect();
+        scene.restore(&cp).expect("restore");
+        for _ in 0..15 {
+            let cmd = scene.command_from_ctrl(&[0.25, 0.5]).expect("ctrl");
+            scene.step_default(&cmd).expect("step b");
+        }
+        let q_got: Vec<u64> = scene.world.qpos().iter().copied().map(f64::to_bits).collect();
+        assert_eq!(q_got, q_ref, "LoadedRoboticsScene checkpoint replay must be 0-ULP identical");
     }
 
     #[test]
