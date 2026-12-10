@@ -190,6 +190,7 @@ pub fn mjcf_flexcomp_to_grid_spec(
         dof,
         material,
         constitutive: EdgeTetConstitutive::StableNeoHookean,
+        stretch_yield_strain: el.stress_yield.and_then(|[s, _]| (s > 0.0).then_some(s)),
         gravity_m_s2,
         contact_config,
         pins,
@@ -425,7 +426,7 @@ pub fn mjcf_flexcomp_to_shell_spec(
             damping: el.damping,
         },
         elastic_mode,
-        bend_yield_strain: None,
+        bend_yield_strain: el.stress_yield.and_then(|[_, b]| (b > 0.0).then_some(b)),
         gravity_m_s2,
         contact_config,
         pins,
@@ -733,5 +734,91 @@ mod tests {
         assert_eq!(panel.pos[0], panel.world_rest_nodes[0]);
         assert_eq!(panel.pos[2], panel.world_rest_nodes[2]);
         assert!(panel.pos[3][2] < panel.world_rest_nodes[3][2]);
+    }
+
+    #[test]
+    fn mjcf_elasticity_yield_wires_k4_3d_clay_and_k2_2d_cardboard_plasticity() {
+        let xml = r#"
+<mujoco model="plastic_clay_and_cardboard">
+  <option timestep="0.002" gravity="0 0 0"/>
+  <worldbody>
+    <flexcomp name="clay_block" type="grid" dim="3" count="2 2 2" spacing="0.10 0.10 0.10"
+              pos="0 0 0.2" mass="0.5" radius="0.005" dof="full">
+      <elasticity young="120000" poisson="0.30" damping="0.03" yield="0.005"/>
+      <pin gridrange="0 0 0 1 1 0"/>
+    </flexcomp>
+    <flexcomp name="cardboard" type="grid" dim="2" count="3 2 1" spacing="0.10 0.10 0.10"
+              pos="0 0 0.6" mass="0.4" radius="0.002">
+      <elasticity young="2000000" poisson="0.30" damping="0.03" thickness="0.006" elastic2d="both" yield="0.002"/>
+      <pin gridrange="0 0 0 1"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+        let doc = parse_mjcf_str(xml).expect("parse plastic flexcomp MJCF");
+        let mut items =
+            compile_mjcf_document_flexcomps_any(&doc).expect("compile plastic flexcomps");
+        assert_eq!(items.len(), 2);
+
+        // 1. 3D clay block lowers yield="0.005" -> stretch_yield_strain = Some(0.005) and yields permanently under shear/compression!
+        let CompiledMjcfFlexComp::Solid3d(clay) = &mut items[0].1 else {
+            panic!("expected Solid3d for clay_block");
+        };
+        assert_eq!(clay.stretch_yield_strain, Some(0.005));
+        let mut ext_clay = vec![[0.0; 3]; clay.state.flex_pos.len()];
+        // Push unpinned top face (z-index 1) strongly in +X shear & -Z compression.
+        for (i, &is_pinned) in clay.pinned.iter().enumerate() {
+            if !is_pinned {
+                ext_clay[i] = [80.0, 0.0, -40.0];
+            }
+        }
+        let mut total_clay_j = 0.0_f64;
+        let mut total_clay_tets = 0usize;
+        for _ in 0..35 {
+            let rec = clay
+                .step_with_contacts(0.002, &[], Some(&ext_clay))
+                .expect("clay step");
+            assert!(rec.pcg.converged);
+            total_clay_j += rec.plastic_dissipated_j;
+            total_clay_tets += rec.yielded_tets;
+        }
+        assert!(
+            total_clay_tets > 0 && total_clay_j > 0.0,
+            "3D clay must yield plastically with positive First-Law dissipation (tets={total_clay_tets}, J={total_clay_j})"
+        );
+        assert!(
+            clay.plastic
+                .offsets()
+                .iter()
+                .flat_map(|o| o.iter())
+                .any(|&v| v.abs() > 1.0e-5),
+            "permanent isochoric edge-metric plastic strain must be retained"
+        );
+
+        // 2. 2D cardboard sheet lowers single yield="0.002" -> bend_yield_strain = Some(0.002) and creases permanently!
+        let CompiledMjcfFlexComp::Shell2d(card) = &mut items[1].1 else {
+            panic!("expected Shell2d for cardboard");
+        };
+        let tip_load = vec![
+            [0.0; 3],
+            [0.0; 3],
+            [0.0; 3],
+            [0.0; 3],
+            [0.0, 0.0, -5.0],
+            [0.0, 0.0, -5.0],
+        ];
+        let mut total_card_j = 0.0_f64;
+        let mut total_card_edges = 0usize;
+        for _ in 0..35 {
+            let rec = card
+                .step_with_contacts(0.002, &[], Some(&tip_load), None)
+                .expect("cardboard step");
+            assert!(rec.pcg.converged);
+            total_card_j += rec.plastic_dissipated_j;
+            total_card_edges += rec.yielded_edges;
+        }
+        assert!(
+            total_card_edges > 0 && total_card_j > 0.0,
+            "2D cardboard must yield plastically with positive First-Law dissipation (edges={total_card_edges}, J={total_card_j})"
+        );
     }
 }

@@ -1327,6 +1327,15 @@ fn write_flex_elasticity(
     if !omit || el.elastic2d != MjcfFlexElastic2d::None {
         w.attr_str("elastic2d", el.elastic2d.as_str());
     }
+    if let Some([s_stretch, s_bend]) = el.stress_yield {
+        if !omit || s_stretch > 0.0 || s_bend > 0.0 {
+            if s_bend > 0.0 {
+                w.attr_f64_slice("elasticity", "yield", &[s_stretch, s_bend])?;
+            } else {
+                w.attr_f64("elasticity", "yield", s_stretch)?;
+            }
+        }
+    }
     w.push_str("/>\n");
     Ok(())
 }
@@ -2306,7 +2315,7 @@ mod tests {
       <frame pos="0 0 0.2">
         <flexcomp name="patch" type="direct" dim="2" dof="2d" mass="0.4"
                   point="0 0 0 0.1 0 0 0 0.1 0" element="0 1 2">
-          <elasticity young="50000" poisson="0.25" thickness="0.003" elastic2d="both"/>
+          <elasticity young="50000" poisson="0.25" thickness="0.003" elastic2d="both" yield="0.02 0.005"/>
           <pin id="0 2" range="0 1"/>
         </flexcomp>
       </frame>
@@ -2337,6 +2346,7 @@ mod tests {
         assert_eq!(patch.comp_type, MjcfFlexCompType::Direct);
         assert_eq!(patch.dof, MjcfFlexDof::TwoD);
         assert_eq!(patch.elasticity.unwrap().elastic2d, MjcfFlexElastic2d::Both);
+        assert_eq!(patch.elasticity.unwrap().stress_yield, Some([0.02, 0.005]));
 
         // Canonical round-trip and byte-level idempotence.
         let canonical1 = write_mjcf_str(&doc1).expect("write canonical pass 1");

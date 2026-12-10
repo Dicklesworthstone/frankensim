@@ -1336,6 +1336,9 @@ pub struct MjcfFlexElasticity {
     pub thickness: Option<f64>,
     /// 2D shell elasticity mode.
     pub elastic2d: MjcfFlexElastic2d,
+    /// Optional elastic-plastic yield strain `[stretch_yield, bend_yield]` (dimensionless,
+    /// each `>= 0`; `0` disables plasticity on that channel; MuJoCo `<elasticity yield="..."/>`).
+    pub stress_yield: Option<[f64; 2]>,
 }
 
 impl Default for MjcfFlexElasticity {
@@ -1347,6 +1350,7 @@ impl Default for MjcfFlexElasticity {
             damping: 0.0,
             thickness: None,
             elastic2d: MjcfFlexElastic2d::None,
+            stress_yield: None,
         }
     }
 }
@@ -5575,6 +5579,48 @@ fn parse_mjcf_flexcomp(
                         });
                     }
                 };
+                let stress_yield = match child.attr("yield") {
+                    Some(s) => {
+                        let vals = parse_f64_vec("elasticity", "yield", s, child.span)?;
+                        if vals.is_empty() || vals.len() > 2 {
+                            return Err(MjcfError::InvalidValue {
+                                element: "elasticity".to_string(),
+                                attribute: "yield".to_string(),
+                                detail: format!(
+                                    "yield expects 1 or 2 nonnegative scalars, got {}",
+                                    vals.len()
+                                ),
+                                at: child.span,
+                            });
+                        }
+                        for &v in &vals {
+                            if !(v.is_finite() && v >= 0.0) {
+                                return Err(MjcfError::InvalidValue {
+                                    element: "elasticity".to_string(),
+                                    attribute: "yield".to_string(),
+                                    detail: format!(
+                                        "yield strain must be finite and >= 0, got {v}"
+                                    ),
+                                    at: child.span,
+                                });
+                            }
+                        }
+                        // MuJoCo 4.x (`xml_native_reader.cc:623,1484`, `user_flexcomp.cc:591`):
+                        // a single yield strain sets both stretch and bend yield on 2D shells,
+                        // and stretch yield only (`[s, 0]`) on 3D/1D flexcomps.
+                        let pair = if vals.len() == 1 {
+                            if dim == 2 {
+                                [vals[0], vals[0]]
+                            } else {
+                                [vals[0], 0.0]
+                            }
+                        } else {
+                            [vals[0], vals[1]]
+                        };
+                        Some(pair)
+                    }
+                    None => None,
+                };
                 elasticity = Some(MjcfFlexElasticity {
                     young,
                     poisson,
@@ -5582,6 +5628,7 @@ fn parse_mjcf_flexcomp(
                     damping,
                     thickness,
                     elastic2d,
+                    stress_yield,
                 });
             }
             "contact" => {

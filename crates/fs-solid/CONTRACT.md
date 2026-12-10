@@ -15,7 +15,8 @@ builds the guaranteed-PSD elastic tangent matching central FD of both `StVk` and
 `StableNeoHookean` at rest while staying PSD under full tet inversion (`J <= 0`); and
 `compile_flexcomp_grid_solid` / `CompiledFlexCompSolid` lower 3D `<flexcomp>` regular-grid
 specifications (`Full`, `Trilinear`, `Quadratic`, MuJoCo `GridID` pins, rigid poses, exact
-total mass, and persistent AL ground-plane contact stepping) directly into executable K5+K3+K6+H2
+total mass, K4 exact volume-preserving Gram-cubic 3D stretch plasticity with First-Law
+dissipation via `stretch_yield_strain`, and persistent AL ground-plane contact stepping) directly into executable K5+K3+K4+K6+H2
 solids. `compile_flexcomp_shell` / `CompiledFlexCompShell` lower 2D `<flexcomp dim="2">`
 grid and direct curved-rest shell specifications directly into H1 (`Cr1ShellModel`) +
 K2 (`Cr1PlasticState` wrapped dihedral crease plasticity with First-Law dissipation) +

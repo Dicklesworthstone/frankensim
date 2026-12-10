@@ -806,6 +806,10 @@ pub struct CoupledFlexRigidStepReceipt {
     pub total_normal_force_n: f64,
     /// Maximum absolute AL complementarity residual across all contacts `[m]`.
     pub max_al_residual_m: f64,
+    /// First-Law plastic stretch energy dissipated during this step's K4 return map `[J]`.
+    pub plastic_dissipated_j: f64,
+    /// Number of tetrahedra whose von Mises deviatoric strain yielded plastically this step.
+    pub yielded_tets: usize,
 }
 
 /// Advance a coupled deformable (`EdgeTetMesh`) + rigid-block (`RigidBlockSpec`) system by
@@ -1224,6 +1228,8 @@ pub fn step_coupled_flex_rigid_into(
         kinetic_energy_after_j,
         total_normal_force_n,
         max_al_residual_m,
+        plastic_dissipated_j: 0.0,
+        yielded_tets: 0,
     })
 }
 
@@ -1320,6 +1326,9 @@ pub struct FlexCompGridSpec {
     pub material: EdgeHyperMaterial,
     /// Tetrahedral constitutive model (`StableNeoHookean` default).
     pub constitutive: EdgeTetConstitutive,
+    /// Optional K4 von Mises deviatoric stretch yield strain (dimensionless, `> 0` enables
+    /// exact isochoric Gram-cubic 3D plasticity with First-Law energy dissipation).
+    pub stretch_yield_strain: Option<f64>,
     /// Gravity acceleration vector `[m/s²]`.
     pub gravity_m_s2: [f64; 3],
     /// K6 metric-carried contact stiffness/AL configuration.
@@ -1347,6 +1356,7 @@ impl Default for FlexCompGridSpec {
                 damping: 0.02,
             },
             constitutive: EdgeTetConstitutive::StableNeoHookean,
+            stretch_yield_strain: None,
             gravity_m_s2: [0.0, 0.0, -9.81],
             contact_config: FlexPassiveContactConfig::default(),
             pins: Vec::new(),
@@ -1381,6 +1391,9 @@ pub struct CompiledFlexCompSolid {
     pub state: CoupledFlexRigidState,
     /// Per-tet plastic state (elastic when yield is inactive).
     pub plastic: EdgeTetPlasticState,
+    /// Optional K4 von Mises deviatoric stretch yield strain (`Some(> 0.0)` activates
+    /// volume-preserving Gram-cubic plastic return mapping after every step).
+    pub stretch_yield_strain: Option<f64>,
     /// Implicit solver + gravity + contact configuration.
     pub config: CoupledFlexRigidConfig,
     /// Reusable solver scratch workspace.
@@ -1462,6 +1475,14 @@ pub fn compile_flexcomp_grid_solid(
             field: "friction_coeff",
             value: spec.friction_coeff,
         });
+    }
+    if let Some(y) = spec.stretch_yield_strain {
+        if !y.is_finite() || y <= 0.0 {
+            return Err(FlexContactStepError::InvalidParameter {
+                field: "stretch_yield_strain",
+                value: y,
+            });
+        }
     }
     for (i, &c) in spec.quat_wxyz.iter().enumerate() {
         if !c.is_finite() {
@@ -1624,6 +1645,7 @@ pub fn compile_flexcomp_grid_solid(
         ground_al_multipliers_n: vec![0.0; n_nodes],
         state,
         plastic,
+        stretch_yield_strain: spec.stretch_yield_strain,
         config,
         workspace,
     })
@@ -1664,11 +1686,11 @@ impl CompiledFlexCompSolid {
         contacts: &[FlexPassiveContactSpec],
         flex_ext_forces: Option<&[[f64; 3]]>,
     ) -> Result<CoupledFlexRigidStepReceipt, FlexContactStepError> {
-        step_coupled_flex_rigid_into(
+        let mut receipt = step_coupled_flex_rigid_into(
             &self.mesh,
             &self.node_masses,
             Some(&self.pinned),
-            Some(&mut self.plastic),
+            Some(&self.plastic),
             &[],
             flex_ext_forces,
             None,
@@ -1678,7 +1700,18 @@ impl CompiledFlexCompSolid {
             &mut self.state,
             &mut self.workspace,
             None,
-        )
+        )?;
+        if let Some(yield_strain) = self.stretch_yield_strain {
+            let prec = self.mesh.apply_stretch_plastic_return_map(
+                &self.state.flex_pos,
+                yield_strain,
+                &mut self.plastic,
+            )?;
+            receipt.elastic_after.elastic_energy_j = prec.energy_after_j;
+            receipt.plastic_dissipated_j = prec.plastic_dissipated_j;
+            receipt.yielded_tets = prec.yielded_elements;
+        }
+        Ok(receipt)
     }
 
     /// Advance the compiled deformable solid by `dt_s` over a horizontal rigid ground plane
@@ -1745,11 +1778,11 @@ impl CompiledFlexCompSolid {
             });
         }
         let mut evals = Vec::with_capacity(contacts.len());
-        let receipt = step_coupled_flex_rigid_into(
+        let mut receipt = step_coupled_flex_rigid_into(
             &self.mesh,
             &self.node_masses,
             Some(&self.pinned),
-            Some(&mut self.plastic),
+            Some(&self.plastic),
             &[],
             flex_ext_forces,
             None,
@@ -1760,6 +1793,16 @@ impl CompiledFlexCompSolid {
             &mut self.workspace,
             Some(&mut evals),
         )?;
+        if let Some(yield_strain) = self.stretch_yield_strain {
+            let prec = self.mesh.apply_stretch_plastic_return_map(
+                &self.state.flex_pos,
+                yield_strain,
+                &mut self.plastic,
+            )?;
+            receipt.elastic_after.elastic_energy_j = prec.energy_after_j;
+            receipt.plastic_dissipated_j = prec.plastic_dissipated_j;
+            receipt.yielded_tets = prec.yielded_elements;
+        }
         // Under-relaxed Uzawa dual update (alpha = 0.25) preserves the exact complementarity
         // fixed point (g* = 0, lambda* = support load) while preventing single-step impact overshoot.
         const AL_DUAL_RELAXATION: f64 = 0.25;
