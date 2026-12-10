@@ -1,9 +1,15 @@
 //! Gauntlet G0/G1/G5 oracles for prepared articulated dynamics and mass solves.
 
 use fs_ga::{Mat3, Se3, So3, So3Tangent, Twist, Vec3, Wrench};
+use fs_mbd::articulated::com_frame::ComFrameWorkspace;
+use fs_mbd::articulated::derivatives::{
+    SmoothVelInputs, SmoothVelWorkspace, SparseVelocityJacobian, VelocityJacobianPattern,
+    smooth_vel_jacobian_into,
+};
 use fs_mbd::articulated::generalized::free_floating_terms;
 use fs_mbd::articulated::tree_sparse::{
-    MIN_PIVOT, TreeBoundary, TreeSparseFactor, TreeSparseMatrix, crba_into,
+    MIN_PIVOT, TreeBoundary, TreeSparseFactor, TreeSparseLuFactor, TreeSparseMatrix,
+    TreeUnsymMatrix, TreeUnsymSparsityPattern, crba_into,
 };
 use fs_mbd::articulated::{
     ArticulatedError, ArticulatedModel, ArticulatedWorkspace, BaseState, FreeFloatingBaseState,
@@ -570,5 +576,192 @@ fn repeated_sparse_calls_overwrite_nan_and_failed_factor_storage_bitwise() {
         output.fill(f64::NAN);
         factor.solve_half_into(&rhs, &mut output).unwrap();
         assert_eq!(snapshot(&output), expected_half);
+    }
+}
+
+fn dense_solve_gepp(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
+    let n = b.len();
+    for k in 0..n {
+        let mut piv_row = k;
+        let mut piv_abs = a[k][k].abs();
+        for r in (k + 1)..n {
+            if a[r][k].abs() > piv_abs {
+                piv_abs = a[r][k].abs();
+                piv_row = r;
+            }
+        }
+        assert!(piv_abs > 1.0e-12, "singular dense oracle at col {k}");
+        a.swap(k, piv_row);
+        b.swap(k, piv_row);
+        let piv = a[k][k];
+        for r in (k + 1)..n {
+            let f = a[r][k] / piv;
+            if f != 0.0 {
+                for c in (k + 1)..n {
+                    a[r][c] -= f * a[k][c];
+                }
+                b[r] -= f * b[k];
+            }
+        }
+    }
+    let mut x = vec![0.0; n];
+    for k in (0..n).rev() {
+        let mut s = b[k];
+        for c in (k + 1)..n {
+            s -= a[k][c] * x[c];
+        }
+        x[k] = s / a[k][k];
+    }
+    x
+}
+
+#[test]
+fn tree_sparse_unsym_lu_matches_dense_oracle_and_is_zero_alloc_on_g1_implicit_operator() {
+    // 1. Branching articulated tree with strong Coriolis/centrifugal unsymmetry in M - h * qDeriv.
+    let model = fixture([0, 1, 0, 2, 3, 5, 1, 7], true);
+    let nv = model.dof_count();
+    let q = position(&model);
+    let qvel: Vec<f64> = (0..nv).map(|i| 3.5 * sample(i + 3) + 1.2).collect();
+    let lower_pat = model.tree_sparsity(TreeBoundary::Prescribed, 1024).unwrap();
+    let unsym_pat = TreeUnsymSparsityPattern::from_lower(&lower_pat);
+
+    let mut work = ArticulatedWorkspace::new(&model);
+    let mut mass = TreeSparseMatrix::new(&lower_pat);
+    crba_into(&model, &q, &mut work, &mut mass).unwrap();
+
+    let deriv_pat = VelocityJacobianPattern::from_model(&model);
+    let mut com_ws = ComFrameWorkspace::new(&model);
+    let mut vel_ws = SmoothVelWorkspace::new(&deriv_pat);
+    let mut qderiv = SparseVelocityJacobian::new(&deriv_pat);
+    let inputs = SmoothVelInputs::stationary(true);
+    smooth_vel_jacobian_into(
+        &model,
+        &q,
+        &qvel,
+        &inputs,
+        &mut com_ws,
+        &mut vel_ws,
+        &mut qderiv,
+    )
+    .unwrap();
+
+    let dt = 0.05;
+    let mut a_mat = TreeUnsymMatrix::new(&unsym_pat);
+    a_mat.set_from_symmetric(&mass).unwrap();
+    a_mat
+        .add_scaled_csr(
+            -dt,
+            deriv_pat.row_adr(),
+            deriv_pat.row_nnz(),
+            deriv_pat.col_ind(),
+            qderiv.values(),
+        )
+        .unwrap();
+
+    // Verify genuine unsymmetry from Coriolis/gyroscopic velocity derivatives.
+    let mut max_asym = 0.0_f64;
+    let mut dense = vec![vec![0.0; nv]; nv];
+    for i in 0..nv {
+        for j in 0..nv {
+            let aij = a_mat.entry(i, j);
+            let aji = a_mat.entry(j, i);
+            dense[i][j] = aij;
+            max_asym = max_asym.max((aij - aji).abs());
+        }
+    }
+    assert!(
+        max_asym > 1.0e-3,
+        "expected genuinely unsymmetric M - h*qDeriv, got max_asym = {max_asym:e}"
+    );
+
+    let rhs: Vec<f64> = (0..nv).map(|i| 0.7 * sample(i + 1) - 0.3).collect();
+    let x_dense = dense_solve_gepp(dense, rhs.clone());
+
+    let mut lu = TreeSparseLuFactor::new(&unsym_pat);
+    lu.factor_into(&a_mat).unwrap();
+    let mut x_sparse = vec![0.0; nv];
+    lu.solve_into(&rhs, &mut x_sparse).unwrap();
+
+    let mut check_rhs = vec![0.0; nv];
+    a_mat.mul_vec_into(&x_sparse, &mut check_rhs).unwrap();
+    for i in 0..nv {
+        close(x_sparse[i], x_dense[i], 1.0e-11);
+        close(check_rhs[i], rhs[i], 1.0e-11);
+    }
+
+    // In-place solve must be bitwise identical to solve_into.
+    let mut x_inplace = rhs.clone();
+    lu.solve_in_place(&mut x_inplace).unwrap();
+    for i in 0..nv {
+        assert_eq!(x_inplace[i].to_bits(), x_sparse[i].to_bits());
+    }
+
+    // Refuses singular pivot instead of silently clamping.
+    let mut singular = TreeUnsymMatrix::new(&unsym_pat);
+    singular.set_from_symmetric(&mass).unwrap();
+    let diag_last = unsym_pat.diag_pos()[nv - 1];
+    singular.values_mut()[diag_last] = 0.0;
+    assert_eq!(
+        lu.factor_into(&singular),
+        Err(ArticulatedError::SingularInertia {
+            dof: nv - 1,
+            pivot: 0.0
+        })
+    );
+
+    // 2. Full 29-DoF Unitree G1 humanoid: zero heap allocations on warm implicit LU solve!
+    let g1_robot = unitree_g1_29dof().unwrap();
+    let g1 = g1_robot.model();
+    let g1_nv = g1.dof_count();
+    let g1_q: Vec<f64> = position(g1)
+        .into_iter()
+        .zip(g1_robot.joints())
+        .map(|(qi, joint)| qi.clamp(joint.lower_position_rad, joint.upper_position_rad))
+        .collect();
+    let g1_v: Vec<f64> = (0..g1_nv).map(|i| 2.0 * sample(i + 4)).collect();
+    let g1_lower = g1.tree_sparsity(TreeBoundary::Prescribed, 4096).unwrap();
+    let g1_unsym = TreeUnsymSparsityPattern::from_lower(&g1_lower);
+    let g1_dpat = VelocityJacobianPattern::from_model(g1);
+
+    let mut g1_work = ArticulatedWorkspace::new(g1);
+    let mut g1_mass = TreeSparseMatrix::new(&g1_lower);
+    let mut g1_com_ws = ComFrameWorkspace::new(g1);
+    let mut g1_vel_ws = SmoothVelWorkspace::new(&g1_dpat);
+    let mut g1_qderiv = SparseVelocityJacobian::new(&g1_dpat);
+    let mut g1_a = TreeUnsymMatrix::new(&g1_unsym);
+    let mut g1_lu = TreeSparseLuFactor::new(&g1_unsym);
+    let g1_rhs: Vec<f64> = (0..g1_nv).map(|i| sample(i + 2)).collect();
+    let mut g1_x = vec![0.0; g1_nv];
+    let mut g1_verify = vec![0.0; g1_nv];
+
+    crba_into(g1, &g1_q, &mut g1_work, &mut g1_mass).unwrap();
+    smooth_vel_jacobian_into(
+        g1,
+        &g1_q,
+        &g1_v,
+        &inputs,
+        &mut g1_com_ws,
+        &mut g1_vel_ws,
+        &mut g1_qderiv,
+    )
+    .unwrap();
+
+    zero_alloc(|| {
+        g1_a.set_from_symmetric(&g1_mass).unwrap();
+        g1_a.add_scaled_csr(
+            -0.01,
+            g1_dpat.row_adr(),
+            g1_dpat.row_nnz(),
+            g1_dpat.col_ind(),
+            g1_qderiv.values(),
+        )
+        .unwrap();
+        g1_lu.factor_into(&g1_a).unwrap();
+        g1_lu.solve_into(&g1_rhs, &mut g1_x).unwrap();
+    });
+
+    g1_a.mul_vec_into(&g1_x, &mut g1_verify).unwrap();
+    for i in 0..g1_nv {
+        close(g1_verify[i], g1_rhs[i], 1.0e-11);
     }
 }

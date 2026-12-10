@@ -937,3 +937,505 @@ fn eliminate_chain_pair(
     }
     Ok(parent_inv)
 }
+
+/// Immutable full unsymmetric CSR pattern `S ∪ Sᵀ` compiled from a lower-triangle
+/// [`TreeSparsityPattern`].
+///
+/// Every row `i` holds its strict ancestors (`col < i`), its diagonal (`col == i`),
+/// and its strict descendants (`col > i`), all in strictly ascending column order.
+/// Eliminating in reverse tree order (`i = n - 1` down to `0`) produces the exact
+/// factorization `A = (U + I) * L` with **zero fill-in** (MuJoCo `mju_factorLUSparse`),
+/// enabling O(nnz) full unsymmetric implicit solves `(M - h * qDeriv) * a = f`.
+#[derive(Debug)]
+pub struct TreeUnsymSparsityPattern {
+    lower_pattern: Arc<TreeSparsityPattern>,
+    row_adr: Vec<usize>,
+    row_nnz: Vec<usize>,
+    col_ind: Vec<usize>,
+    diag_pos: Vec<usize>,
+    // CSC index of strict upper-triangle entries: for each column `i`, the ascending
+    // list of ancestor rows `j < i` where `(j, i)` is in the pattern.
+    upper_col_adr: Vec<usize>,
+    upper_col_len: Vec<usize>,
+    upper_rows: Vec<usize>,
+    // Direct scatter maps from `lower_pattern` value slots into unsymmetric value slots.
+    lower_to_unsym_lo: Vec<usize>,
+    lower_to_unsym_hi: Vec<usize>,
+}
+
+impl TreeUnsymSparsityPattern {
+    /// Compile the symmetric-sparsity unsymmetric pattern `S ∪ Sᵀ` from a lower
+    /// tree pattern in `O(nnz)` time.
+    #[must_use]
+    pub fn from_lower(lower_pattern: &Arc<TreeSparsityPattern>) -> Arc<Self> {
+        let n = lower_pattern.dof_count();
+        let lower_nnz = lower_pattern.col_ind.len();
+
+        // Count strict upper entries per row (= number of descendants whose lower row contains `j`).
+        let mut upper_count = vec![0usize; n];
+        for i in 0..n {
+            let row = lower_pattern.row(i);
+            for &j in &lower_pattern.col_ind[row.start..row.end - 1] {
+                upper_count[j] += 1;
+            }
+        }
+
+        let mut row_adr = Vec::with_capacity(n);
+        let mut row_nnz = Vec::with_capacity(n);
+        let mut diag_pos = Vec::with_capacity(n);
+        let mut total_nnz = 0usize;
+        for i in 0..n {
+            let lower_len = lower_pattern.row_nnz[i];
+            let nnz = lower_len + upper_count[i];
+            row_adr.push(total_nnz);
+            row_nnz.push(nnz);
+            diag_pos.push(total_nnz + lower_len - 1);
+            total_nnz += nnz;
+        }
+
+        let mut col_ind = vec![0usize; total_nnz];
+        let mut lower_to_unsym_lo = vec![0usize; lower_nnz];
+        let mut lower_to_unsym_hi = vec![0usize; lower_nnz];
+        let mut upper_cursor: Vec<usize> = diag_pos.iter().map(|&d| d + 1).collect();
+
+        // Build CSC for strict upper entries: column `i` receives all strict lower
+        // entries `j < i` of row `i` in ascending order.
+        let mut upper_col_adr = Vec::with_capacity(n);
+        let mut upper_col_len = Vec::with_capacity(n);
+        let mut upper_rows = Vec::with_capacity(lower_nnz.saturating_sub(n));
+
+        for i in 0..n {
+            let lower_row = lower_pattern.row(i);
+            let dst_base = row_adr[i];
+            let off_count = lower_row.len() - 1;
+            upper_col_adr.push(upper_rows.len());
+            upper_col_len.push(off_count);
+
+            for (offset, lower_slot) in lower_row.enumerate() {
+                let col = lower_pattern.col_ind[lower_slot];
+                let lo_dst = dst_base + offset;
+                col_ind[lo_dst] = col;
+                lower_to_unsym_lo[lower_slot] = lo_dst;
+                if col < i {
+                    let hi_dst = upper_cursor[col];
+                    upper_cursor[col] = hi_dst + 1;
+                    col_ind[hi_dst] = i;
+                    lower_to_unsym_hi[lower_slot] = hi_dst;
+                    upper_rows.push(col);
+                } else {
+                    // Diagonal entry maps identically to itself.
+                    lower_to_unsym_hi[lower_slot] = lo_dst;
+                }
+            }
+        }
+
+        Arc::new(Self {
+            lower_pattern: Arc::clone(lower_pattern),
+            row_adr,
+            row_nnz,
+            col_ind,
+            diag_pos,
+            upper_col_adr,
+            upper_col_len,
+            upper_rows,
+            lower_to_unsym_lo,
+            lower_to_unsym_hi,
+        })
+    }
+
+    /// Number of generalized coordinates.
+    #[must_use]
+    pub fn dof_count(&self) -> usize {
+        self.row_adr.len()
+    }
+
+    /// Total structural nonzero count across lower, diagonal, and upper entries.
+    #[must_use]
+    pub fn nnz(&self) -> usize {
+        self.col_ind.len()
+    }
+
+    /// Underlying lower-triangle tree sparsity pattern.
+    #[must_use]
+    pub fn lower_pattern(&self) -> &Arc<TreeSparsityPattern> {
+        &self.lower_pattern
+    }
+
+    /// CSR row start addresses (length `n`).
+    #[must_use]
+    pub fn row_adr(&self) -> &[usize] {
+        &self.row_adr
+    }
+
+    /// CSR row nonzero counts (length `n`).
+    #[must_use]
+    pub fn row_nnz(&self) -> &[usize] {
+        &self.row_nnz
+    }
+
+    /// Sorted column indices across all rows (length `nnz`).
+    #[must_use]
+    pub fn col_ind(&self) -> &[usize] {
+        &self.col_ind
+    }
+
+    /// Flat index of diagonal entry `(i, i)` for every row `i`.
+    #[must_use]
+    pub fn diag_pos(&self) -> &[usize] {
+        &self.diag_pos
+    }
+
+    /// Locate the flat CSR value slot for `(row, col)`, or `None` if absent.
+    #[must_use]
+    pub fn find_slot(&self, row: usize, col: usize) -> Option<usize> {
+        if row >= self.row_adr.len() || col >= self.row_adr.len() {
+            return None;
+        }
+        let start = self.row_adr[row];
+        let end = start + self.row_nnz[row];
+        self.col_ind[start..end]
+            .binary_search(&col)
+            .ok()
+            .map(|offset| start + offset)
+    }
+
+    fn row(&self, i: usize) -> Range<usize> {
+        let start = self.row_adr[i];
+        start..start + self.row_nnz[i]
+    }
+}
+
+/// Unsymmetric tree-sparse matrix `A` stored in full row-major CSR over a
+/// compiled [`TreeUnsymSparsityPattern`] (e.g. `A = M - h * qDeriv`).
+pub struct TreeUnsymMatrix {
+    pattern: Arc<TreeUnsymSparsityPattern>,
+    values: Vec<f64>,
+}
+
+impl TreeUnsymMatrix {
+    /// Allocate a zero unsymmetric matrix over `pattern`.
+    #[must_use]
+    pub fn new(pattern: &Arc<TreeUnsymSparsityPattern>) -> Self {
+        Self {
+            pattern: Arc::clone(pattern),
+            values: vec![0.0; pattern.col_ind.len()],
+        }
+    }
+
+    /// Borrow the compiled unsymmetric sparsity pattern.
+    #[must_use]
+    pub fn pattern(&self) -> &Arc<TreeUnsymSparsityPattern> {
+        &self.pattern
+    }
+
+    /// Borrow all CSR values.
+    #[must_use]
+    pub fn values(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// Mutably borrow all CSR values.
+    pub fn values_mut(&mut self) -> &mut [f64] {
+        &mut self.values
+    }
+
+    /// Zero all entries without allocating.
+    pub fn zero(&mut self) {
+        self.values.fill(0.0);
+    }
+
+    /// Read entry `(row, col)`. Structurally absent entries are zero.
+    #[must_use]
+    pub fn entry(&self, row: usize, col: usize) -> f64 {
+        self.pattern
+            .find_slot(row, col)
+            .map_or(0.0, |slot| self.values[slot])
+    }
+
+    /// Accumulate `delta` into structural entry `(row, col)`.
+    ///
+    /// # Errors
+    /// Refuses non-finite `delta` or any `(row, col)` outside the compiled pattern.
+    pub fn add_entry(
+        &mut self,
+        row: usize,
+        col: usize,
+        delta: f64,
+    ) -> Result<(), ArticulatedError> {
+        if !delta.is_finite() {
+            return Err(ArticulatedError::NonFinite {
+                field: "tree_sparse.unsym_delta",
+                index: row,
+            });
+        }
+        let Some(slot) = self.pattern.find_slot(row, col) else {
+            return Err(ArticulatedError::WorkspaceModelMismatch);
+        };
+        self.values[slot] += delta;
+        Ok(())
+    }
+
+    /// Populate this unsymmetric matrix from a symmetric lower-CSR [`TreeSparseMatrix`]
+    /// over the matching lower pattern in `O(nnz)` time without allocating.
+    ///
+    /// # Errors
+    /// Refuses pattern mismatch or non-finite entries in `mass`.
+    pub fn set_from_symmetric(&mut self, mass: &TreeSparseMatrix) -> Result<(), ArticulatedError> {
+        if !Arc::ptr_eq(&self.pattern.lower_pattern, &mass.pattern) {
+            return Err(ArticulatedError::WorkspaceModelMismatch);
+        }
+        validate_slice(&mass.values, "tree_sparse.mass")?;
+        for (slot, &val) in mass.values.iter().enumerate() {
+            self.values[self.pattern.lower_to_unsym_lo[slot]] = val;
+            self.values[self.pattern.lower_to_unsym_hi[slot]] = val;
+        }
+        Ok(())
+    }
+
+    /// Accumulate `scale * B` from any sorted row-major CSR matrix `B` whose nonzero
+    /// sparsity is a subset of `self.pattern` (for example `-h * qDeriv` from
+    /// [`crate::articulated::derivatives::VelocityJacobianMatrix`]), in `O(nnz)` with
+    /// zero heap allocations.
+    ///
+    /// # Errors
+    /// Refuses dimension mismatches, non-finite inputs, or any nonzero entry of `B`
+    /// that falls outside `self.pattern`.
+    pub fn add_scaled_csr(
+        &mut self,
+        scale: f64,
+        row_adr: &[usize],
+        row_nnz: &[usize],
+        col_ind: &[usize],
+        values: &[f64],
+    ) -> Result<(), ArticulatedError> {
+        if !scale.is_finite() {
+            return Err(ArticulatedError::NonFinite {
+                field: "tree_sparse.csr_scale",
+                index: 0,
+            });
+        }
+        let n = self.pattern.dof_count();
+        require_len("tree_sparse.csr_row_adr", row_adr.len(), n)?;
+        require_len("tree_sparse.csr_row_nnz", row_nnz.len(), n)?;
+        require_len("tree_sparse.csr_values", values.len(), col_ind.len())?;
+        validate_slice(values, "tree_sparse.csr_values")?;
+
+        for row in 0..n {
+            let src_start = row_adr[row];
+            let src_end = src_start
+                .checked_add(row_nnz[row])
+                .filter(|&end| end <= col_ind.len())
+                .ok_or(ArticulatedError::WorkspaceModelMismatch)?;
+            let dst_range = self.pattern.row(row);
+            let mut dst = dst_range.start;
+            let dst_end = dst_range.end;
+
+            for src in src_start..src_end {
+                let col = col_ind[src];
+                while dst < dst_end && self.pattern.col_ind[dst] < col {
+                    dst += 1;
+                }
+                if dst < dst_end && self.pattern.col_ind[dst] == col {
+                    self.values[dst] += scale * values[src];
+                    dst += 1;
+                } else if values[src] != 0.0 {
+                    return Err(ArticulatedError::WorkspaceModelMismatch);
+                }
+            }
+        }
+        validate_slice(&self.values, "tree_sparse.unsym_matrix")
+    }
+
+    /// Multiply `output = A * input` in `O(nnz)` time without allocating.
+    ///
+    /// # Errors
+    /// Refuses length mismatches or non-finite inputs/outputs.
+    pub fn mul_vec_into(&self, input: &[f64], output: &mut [f64]) -> Result<(), ArticulatedError> {
+        let n = self.pattern.dof_count();
+        check_vectors(n, input, output)?;
+        for (i, out_i) in output.iter_mut().enumerate() {
+            let mut sum = 0.0;
+            for slot in self.pattern.row(i) {
+                sum += self.values[slot] * input[self.pattern.col_ind[slot]];
+            }
+            *out_i = sum;
+        }
+        validate_slice(output, "tree_sparse.unsym_product")
+    }
+}
+
+/// Reusable zero-fill-in reverse-order tree-sparse LU factor `A = (U + I) * L`
+/// (MuJoCo `mju_factorLUSparse` / `mju_solveLUSparse`).
+///
+/// Pre-allocates all CSR value storage and row-remaining scratch once at construction;
+/// repeated [`Self::factor_into`], [`Self::solve_into`], and [`Self::solve_in_place`]
+/// calls perform zero heap allocations.
+pub struct TreeSparseLuFactor {
+    pattern: Arc<TreeUnsymSparsityPattern>,
+    values: Vec<f64>,
+    remaining: Vec<usize>,
+    factored: bool,
+}
+
+impl TreeSparseLuFactor {
+    /// Allocate reusable unsymmetric LU storage for `pattern`.
+    #[must_use]
+    pub fn new(pattern: &Arc<TreeUnsymSparsityPattern>) -> Self {
+        Self {
+            pattern: Arc::clone(pattern),
+            values: vec![0.0; pattern.col_ind.len()],
+            remaining: vec![0usize; pattern.dof_count()],
+            factored: false,
+        }
+    }
+
+    /// Borrow packed `LU = L + U` values from the last successful factorization.
+    ///
+    /// # Errors
+    /// Refuses if [`Self::factor_into`] has not yet succeeded.
+    pub fn lu_values(&self) -> Result<&[f64], ArticulatedError> {
+        self.require_factor()?;
+        Ok(&self.values)
+    }
+
+    /// Factor `matrix` in reverse tree order (`A = (U + I) * L`) with zero fill-in
+    /// and zero heap allocations.
+    ///
+    /// # Errors
+    /// Refuses pattern mismatches, non-finite inputs/outputs, or any pivot with
+    /// `|pivot| < MIN_PIVOT` (never silently clamps near-singular pivots).
+    pub fn factor_into(&mut self, matrix: &TreeUnsymMatrix) -> Result<(), ArticulatedError> {
+        self.factored = false;
+        if !Arc::ptr_eq(&self.pattern, &matrix.pattern) {
+            return Err(ArticulatedError::WorkspaceModelMismatch);
+        }
+        validate_slice(&matrix.values, "tree_sparse.unsym_matrix")?;
+        self.values.copy_from_slice(&matrix.values);
+        self.remaining.copy_from_slice(&self.pattern.row_nnz);
+
+        let n = self.pattern.dof_count();
+        let pattern = &self.pattern;
+
+        for i in (0..n).rev() {
+            let rem_i = self.remaining[i];
+            if rem_i == 0 {
+                return Err(ArticulatedError::WorkspaceModelMismatch);
+            }
+            let ii = pattern.row_adr[i] + rem_i - 1;
+            self.remaining[i] = rem_i - 1;
+            if pattern.col_ind[ii] != i {
+                return Err(ArticulatedError::WorkspaceModelMismatch);
+            }
+
+            let pivot = self.values[ii];
+            if !pivot.is_finite() || pivot.abs() < MIN_PIVOT {
+                return Err(ArticulatedError::SingularInertia { dof: i, pivot });
+            }
+            let inv_pivot = pivot.recip();
+
+            let i_start = pattern.row_adr[i];
+            let i_end = i_start + self.remaining[i];
+            let u_start = pattern.upper_col_adr[i];
+            let u_end = u_start + pattern.upper_col_len[i];
+
+            for &j in pattern.upper_rows[u_start..u_end].iter().rev() {
+                let rem_j = self.remaining[j];
+                if rem_j == 0 {
+                    return Err(ArticulatedError::WorkspaceModelMismatch);
+                }
+                let ji = pattern.row_adr[j] + rem_j - 1;
+                if pattern.col_ind[ji] != i {
+                    return Err(ArticulatedError::WorkspaceModelMismatch);
+                }
+                self.remaining[j] = rem_j - 1;
+
+                let lu_ji = self.values[ji] * inv_pivot;
+                self.values[ji] = lu_ji;
+
+                let mut icnt = i_start;
+                let mut jcnt = pattern.row_adr[j];
+                let j_end = jcnt + self.remaining[j];
+                while icnt < i_end && jcnt < j_end {
+                    let ci = pattern.col_ind[icnt];
+                    let cj = pattern.col_ind[jcnt];
+                    if ci == cj {
+                        self.values[jcnt] -= self.values[icnt] * lu_ji;
+                        icnt += 1;
+                        jcnt += 1;
+                    } else if ci > cj {
+                        jcnt += 1;
+                    } else {
+                        return Err(ArticulatedError::WorkspaceModelMismatch);
+                    }
+                }
+                if icnt != i_end {
+                    return Err(ArticulatedError::WorkspaceModelMismatch);
+                }
+            }
+        }
+
+        validate_slice(&self.values, "tree_sparse.lu_factor")?;
+        self.factored = true;
+        Ok(())
+    }
+
+    /// Solve `A * output = rhs` using the factored `(U + I) * L` decomposition
+    /// without allocating.
+    ///
+    /// # Errors
+    /// Refuses if unfactored, on length mismatches, or on non-finite inputs/outputs.
+    pub fn solve_into(&self, rhs: &[f64], output: &mut [f64]) -> Result<(), ArticulatedError> {
+        self.require_factor()?;
+        check_vectors(self.pattern.dof_count(), rhs, output)?;
+        output.copy_from_slice(rhs);
+        self.solve_in_place_unchecked(output)
+    }
+
+    /// Solve `A * x = b` in place without allocating.
+    ///
+    /// # Errors
+    /// Refuses if unfactored, on length mismatch, or on non-finite inputs/outputs.
+    pub fn solve_in_place(&self, x: &mut [f64]) -> Result<(), ArticulatedError> {
+        self.require_factor()?;
+        require_len("tree_sparse.lu_rhs", x.len(), self.pattern.dof_count())?;
+        validate_slice(x, "tree_sparse.lu_rhs")?;
+        self.solve_in_place_unchecked(x)
+    }
+
+    fn require_factor(&self) -> Result<(), ArticulatedError> {
+        if self.factored {
+            Ok(())
+        } else {
+            Err(ArticulatedError::UnfactoredInertia)
+        }
+    }
+
+    fn solve_in_place_unchecked(&self, x: &mut [f64]) -> Result<(), ArticulatedError> {
+        let n = x.len();
+        let pattern = &self.pattern;
+
+        // 1. Backward substitution: solve (U + I) * y = b.
+        for i in (0..n).rev() {
+            let diag = pattern.diag_pos[i];
+            let end = pattern.row_adr[i] + pattern.row_nnz[i];
+            let mut sum = x[i];
+            for slot in (diag + 1)..end {
+                sum -= self.values[slot] * x[pattern.col_ind[slot]];
+            }
+            x[i] = sum;
+        }
+
+        // 2. Forward substitution: solve L * x = y.
+        for i in 0..n {
+            let start = pattern.row_adr[i];
+            let diag = pattern.diag_pos[i];
+            let mut sum = x[i];
+            for slot in start..diag {
+                sum -= self.values[slot] * x[pattern.col_ind[slot]];
+            }
+            x[i] = sum / self.values[diag];
+        }
+
+        validate_slice(x, "tree_sparse.lu_solution")
+    }
+}
