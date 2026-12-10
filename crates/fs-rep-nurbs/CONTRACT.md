@@ -354,6 +354,9 @@ fs-iga (geometry basis = analysis basis), fs-render NURBS tracing
   The new Cx path is restart-only: `SdfDistanceRun::Cancelled` publishes no
   query, frontier or resumable checkpoint. Exact-trim work exhaustion,
   allocation and arithmetic failures remain typed `NurbsError` refusals.
+  The direct Cx query checks the caller's ambient deadline during admission
+  and at nested checkpoints. An expired or unenforceable deadline requests
+  drain and returns `Cancelled`.
   `ShellSdfChart` construction validates the configured aggregate query work
   and support padding and returns a structured error if it could only refuse at
   evaluation time. `ShellSdf::control_aabb` likewise rejects malformed padding

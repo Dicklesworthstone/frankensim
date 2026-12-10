@@ -1434,6 +1434,53 @@ fn chart_deadline_stops_normal_evaluation_and_drains_the_executor() {
 }
 
 #[test]
+fn direct_shell_distance_stops_at_the_ambient_deadline() {
+    let shell = plane_with_square_hole();
+    let work = SdfDistanceBudget {
+        max_splits_per_surface: 48,
+        max_trim_work_units: 8_388_608,
+    };
+    let point = [0.125, 0.125, 0.25];
+    let reference = shell.distance(point, 1e-4, 48).expect("reference query");
+    assert!(reference.upper.is_finite() && !reference.trim_downgrade);
+    let limits = Budget {
+        deadline: Some(Time::from_nanos(10_000)),
+        ..Budget::INFINITE
+    };
+    let clock = CheckpointClock {
+        next: AtomicU64::new(0),
+        cancel: None,
+    };
+    let gate = CancelGate::new();
+    with_tile_context(&gate, limits, Some(&clock), |cx| {
+        assert_eq!(
+            shell
+                .distance_with_budget_and_cx(point, 1e-4, work, cx)
+                .unwrap(),
+            SdfDistanceRun::Complete { query: reference }
+        );
+        assert!(!cx.is_cancel_requested());
+    });
+    let live_reads = clock.next.swap(0, Ordering::Relaxed);
+    assert!(live_reads > 8);
+    let expires_at = live_reads / 2;
+    let limits = Budget {
+        deadline: Some(Time::from_nanos(expires_at)),
+        ..limits
+    };
+    with_tile_context(&gate, limits, Some(&clock), |cx| {
+        assert_eq!(
+            shell
+                .distance_with_budget_and_cx(point, 1e-4, work, cx)
+                .unwrap(),
+            SdfDistanceRun::Cancelled
+        );
+    });
+    assert!(gate.is_requested());
+    assert_eq!(clock.next.load(Ordering::Relaxed), expires_at + 1);
+}
+
+#[test]
 fn shell_budget_refuses_a_replaced_cancellation_gate_or_deadline_clock() {
     let gate = CancelGate::new();
     let other_gate = CancelGate::new();

@@ -688,14 +688,15 @@ impl ShellSdf {
             .map(|result| result.query)
     }
 
-    /// Query a shell under caller-owned split/trim limits and one cancellation
-    /// gate spanning conversion, cell classification, refinement and polish.
+    /// Query a shell under caller-owned split/trim limits and one checkpoint
+    /// spanning conversion, cell classification, refinement and polish.
     ///
     /// This restart-only operation retains no resumable frontier. Cancellation
     /// publishes no partial query; a completed search without a kept witness
     /// returns `trim_downgrade` and an infinite upper estimate, never a miss.
-    /// Static memory/work ceilings still apply. The caller owns scope drain
-    /// and finalization; this method does not consume the executor's budget.
+    /// An expired or unenforceable ambient deadline requests drain and returns
+    /// `Cancelled`. Static memory and work ceilings still apply. The caller
+    /// owns scope drain and finalization and supplies the per-query quotas.
     ///
     /// # Errors
     /// Returns request, work/memory, exact trim arithmetic or allocation
@@ -708,8 +709,11 @@ impl ShellSdf {
         cx: &Cx<'_>,
     ) -> Result<SdfDistanceRun, NurbsError> {
         self.check_memory_capability(cx.lease(), "nurbs-shell-distance")?;
-        let mut should_cancel = || cx.checkpoint().is_err();
-        match self.distance_with_poll(q, tol, budget, cx.lease(), &mut should_cancel)? {
+        validate_distance_request(q, tol)?;
+        let Some(mut should_stop) = sdf_deadline_checkpoint(cx, "nurbs-shell-distance") else {
+            return Ok(SdfDistanceRun::Cancelled);
+        };
+        match self.distance_with_poll(q, tol, budget, cx.lease(), &mut should_stop)? {
             Some(result) => Ok(SdfDistanceRun::Complete {
                 query: result.query,
             }),
@@ -724,6 +728,7 @@ impl ShellSdf {
         max_splits: u32,
     ) -> Result<SdfDistanceState<'_>, NurbsError> {
         self.check_memory_capability(None, "nurbs-shell-distance")?;
+        validate_distance_request(q, tol)?;
         self.distance_with_poll(
             q,
             tol,
@@ -744,7 +749,6 @@ impl ShellSdf {
         lease: Option<&OperationMemoryLease>,
         should_cancel: &mut impl FnMut() -> bool,
     ) -> Result<Option<SdfDistanceState<'_>>, NurbsError> {
-        validate_distance_request(q, tol)?;
         if self
             .query_work_units_with_poll(budget, should_cancel)?
             .is_none()
@@ -1525,27 +1529,8 @@ impl Chart for ShellSdfChart {
         {
             return unavailable_chart_sample();
         }
-        // Chart callers cannot pass a mutable quota ledger. The absolute
-        // deadline can still be enforced without issuing a new work or poll
-        // allowance for every sample.
-        let mut deadline_budget = if cx.budget().deadline.is_some() {
-            let Ok(admitted) = AdmittedBudget::admit_ambient(cx, 0) else {
-                cx.cancel_gate().request();
-                return unavailable_chart_sample();
-            };
-            Some(admitted)
-        } else {
-            None
-        };
-        let mut should_stop = || {
-            let Some(budget) = &mut deadline_budget else {
-                return cx.checkpoint().is_err();
-            };
-            let stop = budget.observe_deadline("nurbs-chart-point", cx).is_err();
-            if stop {
-                cx.cancel_gate().request();
-            }
-            stop
+        let Some(mut should_stop) = sdf_deadline_checkpoint(cx, "nurbs-chart-point") else {
+            return unavailable_chart_sample();
         };
         match self.sample_with_poll(q, cx.lease(), &mut should_stop) {
             Ok(sample) => sample,
@@ -1584,6 +1569,32 @@ fn unavailable_chart_sample() -> ChartSample {
         lipschitz: None,
         error: NumericalCertificate::no_claim(),
     }
+}
+
+/// Enforce an absolute deadline for entry points that take no shared quota ledger.
+fn sdf_deadline_checkpoint<'a>(
+    cx: &'a Cx<'_>,
+    phase: &'static str,
+) -> Option<impl FnMut() -> bool + 'a> {
+    let mut deadline = if cx.budget().deadline.is_some() {
+        let Ok(admitted) = AdmittedBudget::admit_ambient(cx, 0) else {
+            cx.cancel_gate().request();
+            return None;
+        };
+        Some(admitted)
+    } else {
+        None
+    };
+    Some(move || {
+        let Some(budget) = &mut deadline else {
+            return cx.checkpoint().is_err();
+        };
+        let stop = budget.observe_deadline(phase, cx).is_err();
+        if stop {
+            cx.cancel_gate().request();
+        }
+        stop
+    })
 }
 
 #[cfg(test)]
