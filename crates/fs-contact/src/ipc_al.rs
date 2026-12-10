@@ -82,6 +82,15 @@ pub const DEFAULT_OMEGA_SQ: f64 = 5.0e7_f64;
 /// Fallback mass [kg] when every vertex in a contact pair is pinned with mass `0`.
 pub const ALL_PINNED_FALLBACK_MASS_KG: f64 = 1.0e-9_f64;
 
+/// Elastic stiffness mass-floor factor (`IPC_ELASTIC_MU_SCALE = 20.0`, MuJoCo `engine_ipc.c:774`).
+///
+/// Ensures contact AL penalty stiffness `omega^2 * m_node >= (20/3) * sum tr(K_aa)`
+/// on stiff lightweight deformable nodes without h*damping inflation.
+pub const IPC_ELASTIC_MU_SCALE: f64 = 20.0_f64;
+
+/// Maximum effective vertex mass cap relative to the largest dynamic node mass (`1e4 * m_dyn_max`).
+pub const IPC_EFFECTIVE_MASS_CAP_MULT: f64 = 1.0e4_f64;
+
 /// Quiet-step stiffness decay base (`IPC_DECAY = 0.9`, `scale = 0.9^cexp * mu`).
 pub const PENALTY_DECAY_FACTOR: f64 = 0.9_f64;
 
@@ -1995,6 +2004,259 @@ pub fn pair_penalty_mu(pair: ContactPair, masses: &[f64], omega_sq: f64) -> f64 
         m_min = ALL_PINNED_FALLBACK_MASS_KG;
     }
     omega_sq * m_min
+}
+
+/// Compute corotation-invariant per-node elastic stiffness mass floors
+/// `m_elastic[j] = (IPC_ELASTIC_MU_SCALE / (3 * omega_sq)) * sum_{e ni j} max(0, tr(K_e[a, a]))`
+/// (MuJoCo `ipc_flexNodeElasticMass`, H4).
+///
+/// Each element entry `(node_ids, k_elem)` supplies the element's `npe` global node
+/// indices and its unscaled rest-configuration positive-semidefinite element stiffness
+/// matrix `K_e = +d^2 U / dx^2` in row-major `(3 * npe) x (3 * npe)` layout.
+///
+/// Reading the unscaled rest stiffness avoids `h * damping` inflation and solver-CSR
+/// differences, and because `tr(R K_aa R^T) == tr(K_aa)` identically for all `R in SO(3)`,
+/// the resulting floor is **exact under arbitrary rigid-body corotation**.
+///
+/// # Errors
+/// Fails closed on non-positive/non-finite `omega_sq`, out-of-range node indices,
+/// mismatched `k_elem.len()`, or non-finite diagonal entries.
+pub fn ipc_node_elastic_mass_floor(
+    n_nodes: usize,
+    elements: &[(&[usize], &[f64])],
+    omega_sq: f64,
+) -> Result<Vec<f64>, IpcAlError> {
+    if !(omega_sq.is_finite() && omega_sq > 0.0_f64) {
+        return Err(IpcAlError::InvalidConfig("omega_sq must be finite and > 0"));
+    }
+    let scale = IPC_ELASTIC_MU_SCALE / (3.0_f64 * omega_sq);
+    let mut emass = vec![0.0_f64; n_nodes];
+
+    for &(node_ids, k_elem) in elements {
+        let npe = node_ids.len();
+        let dim_e = npe.saturating_mul(3);
+        let expected_len = dim_e.saturating_mul(dim_e);
+        if k_elem.len() != expected_len {
+            return Err(IpcAlError::IndexOutOfBounds {
+                context: "ipc_node_elastic_mass_floor.k_elem",
+                index: k_elem.len(),
+                len: expected_len,
+            });
+        }
+        for (a, &node) in node_ids.iter().enumerate() {
+            if node >= n_nodes {
+                return Err(IpcAlError::IndexOutOfBounds {
+                    context: "ipc_node_elastic_mass_floor.node_id",
+                    index: node,
+                    len: n_nodes,
+                });
+            }
+            let i0 = 3 * a;
+            let k00 = k_elem[i0 * dim_e + i0];
+            let k11 = k_elem[(i0 + 1) * dim_e + (i0 + 1)];
+            let k22 = k_elem[(i0 + 2) * dim_e + (i0 + 2)];
+            if !(k00.is_finite() && k11.is_finite() && k22.is_finite()) {
+                return Err(IpcAlError::NonFiniteInput(
+                    "ipc_node_elastic_mass_floor.k_elem_diag",
+                ));
+            }
+            let tr = k00 + k11 + k22;
+            if tr > 0.0_f64 {
+                emass[node] += scale * tr;
+            }
+        }
+    }
+    Ok(emass)
+}
+
+/// Apply the per-node elastic mass floor to dynamic nodes:
+/// `m_eff[j] = if is_dynamic[j] { max(inertial[j], elastic_floor[j]) } else { 0.0 }`.
+///
+/// # Errors
+/// Fails closed on mismatched lengths or negative/non-finite masses.
+pub fn ipc_effective_node_masses(
+    inertial_masses: &[f64],
+    elastic_floor: &[f64],
+    is_dynamic: &[bool],
+) -> Result<Vec<f64>, IpcAlError> {
+    let n = inertial_masses.len();
+    check_exact_len("ipc_effective_node_masses.elastic_floor", elastic_floor.len(), n)?;
+    check_exact_len("ipc_effective_node_masses.is_dynamic", is_dynamic.len(), n)?;
+    let mut out = vec![0.0_f64; n];
+    for j in 0..n {
+        let mi = inertial_masses[j];
+        let me = elastic_floor[j];
+        if !(mi.is_finite() && mi >= 0.0_f64) {
+            return Err(IpcAlError::NonFiniteInput("inertial_masses"));
+        }
+        if !(me.is_finite() && me >= 0.0_f64) {
+            return Err(IpcAlError::NonFiniteInput("elastic_floor"));
+        }
+        if is_dynamic[j] {
+            out[j] = mi.max(me);
+        }
+    }
+    Ok(out)
+}
+
+/// Compute rest-configuration boundary dual area per vertex (`area(tri) / 3` summed over
+/// incident triangles, MuJoCo `ipc_flexVertArea`, H4).
+///
+/// # Errors
+/// Fails closed on out-of-range triangle vertex indices or non-finite rest coordinates.
+pub fn ipc_vertex_dual_areas(
+    rest_positions: &[[f64; 3]],
+    boundary_triangles: &[[usize; 3]],
+) -> Result<Vec<f64>, IpcAlError> {
+    let nv = rest_positions.len();
+    for &p in rest_positions {
+        if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+            return Err(IpcAlError::NonFiniteInput("ipc_vertex_dual_areas.rest_positions"));
+        }
+    }
+    let mut varea = vec![0.0_f64; nv];
+    for &[a, b, c] in boundary_triangles {
+        check_vert(a, nv)?;
+        check_vert(b, nv)?;
+        check_vert(c, nv)?;
+        let ab = vsub(rest_positions[b], rest_positions[a]);
+        let ac = vsub(rest_positions[c], rest_positions[a]);
+        let cr = vcross(ab, ac);
+        let norm_cr = det::sqrt(vdot(cr, cr));
+        let a3 = (1.0_f64 / 6.0_f64) * norm_cr;
+        varea[a] += a3;
+        varea[b] += a3;
+        varea[c] += a3;
+    }
+    Ok(varea)
+}
+
+/// Identify boundary vertices actively participating in near/engaged AL IPC contacts
+/// (`lambda > 0` or `dist - delta <= 3 * delta` with `|w_p| > SEAM_WEIGHT_ACTIVE_TOL`),
+/// matching MuJoCo `ipc_updateActiveAreaMass` (`engine_ipc.c:927-938`).
+#[must_use]
+pub fn ipc_mark_active_contact_vertices(
+    active_set: &[ActiveContactPair],
+    radii: &[f64],
+    body_ids: &[usize],
+    body_dims: &[FlexDim],
+    config: &IpcAlConfig,
+    n_verts: usize,
+) -> Vec<bool> {
+    let mut vact = vec![false; n_verts];
+    for con in active_set {
+        if con.dup_rep.is_some() {
+            continue;
+        }
+        let delta = pair_standoff(con.pair, radii, body_ids, body_dims, config);
+        if con.lambda > 0.0_f64 || (con.lin.dist_m - delta) <= 3.0_f64 * delta {
+            for p in 0..con.lin.n_verts {
+                if con.lin.weights[p].abs() <= SEAM_WEIGHT_ACTIVE_TOL {
+                    continue;
+                }
+                let v = con.lin.verts[p];
+                if v < n_verts {
+                    vact[v] = true;
+                }
+            }
+        }
+    }
+    vact
+}
+
+/// Active-area effective vertex mass for interpolated deformable IPC flexes
+/// (MuJoCo `ipc_updateActiveAreaMass`, H4):
+///
+/// ```text
+/// S_j^act = sum_{u active} |w_{u,j}| A_u
+/// m_v     = min(A_v / sum_{j dyn} (|w_{v,j}| S_j^act / m_j),  1e4 * max_{j dyn} m_j)
+/// ```
+///
+/// Reduces **identically** to the point-contact effective mass `1 / sum_j (w_{v,j}^2 / m_j)`
+/// for an isolated point contact (preserving stiffness on sharp bumps and ridges), while
+/// giving uniform surface-density stiffness `m_v / A_v = m / S^act` across flat, refined,
+/// or non-uniformly triangulated contact patches. Inactive vertices fall back to
+/// `min(1 / sum_j (w_{v,j}^2 / m_j), 1e4 * max_{j dyn} m_j)`.
+///
+/// # Errors
+/// Fails closed on mismatched slice lengths, out-of-range node indices, or negative/non-finite inputs.
+pub fn ipc_active_area_effective_mass(
+    vertex_dual_areas: &[f64],
+    vertex_active: &[bool],
+    interp_weights: &[&[(usize, f64)]],
+    node_masses: &[f64],
+    node_is_dynamic: &[bool],
+) -> Result<Vec<f64>, IpcAlError> {
+    let nv = vertex_dual_areas.len();
+    let nn = node_masses.len();
+    check_exact_len("ipc_active_area.vertex_active", vertex_active.len(), nv)?;
+    check_exact_len("ipc_active_area.interp_weights", interp_weights.len(), nv)?;
+    check_exact_len("ipc_active_area.node_is_dynamic", node_is_dynamic.len(), nn)?;
+
+    for &m in node_masses {
+        if !(m.is_finite() && m >= 0.0_f64) {
+            return Err(IpcAlError::NonFiniteInput("ipc_active_area.node_masses"));
+        }
+    }
+
+    // Pass 1: accumulate active dual area S_j^act = sum_{u active} |w_{u,j}| A_u per node.
+    let mut node_area = vec![0.0_f64; nn];
+    for v in 0..nv {
+        let av = vertex_dual_areas[v];
+        if !(av.is_finite() && av >= 0.0_f64) {
+            return Err(IpcAlError::NonFiniteInput("ipc_active_area.vertex_dual_areas"));
+        }
+        for &(ni, wq) in interp_weights[v] {
+            if ni >= nn {
+                return Err(IpcAlError::IndexOutOfBounds {
+                    context: "ipc_active_area.node_index",
+                    index: ni,
+                    len: nn,
+                });
+            }
+            if !wq.is_finite() {
+                return Err(IpcAlError::NonFiniteInput("ipc_active_area.interp_weights"));
+            }
+            if vertex_active[v] && av > 0.0_f64 && wq != 0.0_f64 {
+                node_area[ni] += wq.abs() * av;
+            }
+        }
+    }
+
+    // Pass 2: compute capped active-area (or isolated-point fallback) effective mass per vertex.
+    let mut out_mass = vec![0.0_f64; nv];
+    for v in 0..nv {
+        let av = vertex_dual_areas[v];
+        let mut inv_m = 0.0_f64;
+        let mut inv_m_act = 0.0_f64;
+        let mut m_dyn_max = 0.0_f64;
+        for &(ni, wq) in interp_weights[v] {
+            if wq == 0.0_f64 || !node_is_dynamic[ni] {
+                continue;
+            }
+            let mj = node_masses[ni];
+            if mj > 0.0_f64 {
+                inv_m += (wq * wq) / mj;
+                if mj > m_dyn_max {
+                    m_dyn_max = mj;
+                }
+                if vertex_active[v] && node_area[ni] > 0.0_f64 {
+                    inv_m_act += (wq.abs() * node_area[ni]) / mj;
+                }
+            }
+        }
+        let mcap = IPC_EFFECTIVE_MASS_CAP_MULT * m_dyn_max;
+        if vertex_active[v] && inv_m_act > 0.0_f64 && av > 0.0_f64 {
+            let mv = av / inv_m_act;
+            out_mass[v] = if mv < mcap { mv } else { mcap };
+        } else if inv_m > 0.0_f64 {
+            let mv = 1.0_f64 / inv_m;
+            out_mass[v] = if mv < mcap { mv } else { mcap };
+        } else {
+            out_mass[v] = 0.0_f64;
+        }
+    }
+    Ok(out_mass)
 }
 
 /// Decay exponent `cexp` from quiet age and prior engagement (`ipc_cntExp`).

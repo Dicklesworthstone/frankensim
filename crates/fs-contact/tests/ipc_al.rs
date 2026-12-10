@@ -1294,3 +1294,138 @@ fn g0_typed_refusals_and_no_claim_contract() {
         Err(IpcAlError::InvalidConfig(_))
     ));
 }
+
+#[test]
+fn h4_elastic_mass_floor_is_corotation_invariant_and_active_area_mass_preserves_surface_density() {
+    use fs_contact::ipc_al::{
+        DEFAULT_OMEGA_SQ, IPC_EFFECTIVE_MASS_CAP_MULT, IPC_ELASTIC_MU_SCALE,
+        ipc_active_area_effective_mass, ipc_effective_node_masses, ipc_node_elastic_mass_floor,
+        ipc_vertex_dual_areas,
+    };
+
+    // 1. Corotation invariance of elastic mass floor: tr(R K_aa R^T) == tr(K_aa) to machine precision.
+    let mut k_rest = vec![0.0_f64; 36]; // 2-node element (6x6)
+    // Anisotropic SPD 3x3 block for node 0 and node 1.
+    let k0 = [
+        [1200.0, 150.0, -80.0],
+        [150.0, 2500.0, 210.0],
+        [-80.0, 210.0, 900.0],
+    ];
+    let k1 = [
+        [700.0, -40.0, 60.0],
+        [-40.0, 1100.0, -90.0],
+        [60.0, -90.0, 1600.0],
+    ];
+    for r in 0..3 {
+        for c in 0..3 {
+            k_rest[r * 6 + c] = k0[r][c];
+            k_rest[(r + 3) * 6 + (c + 3)] = k1[r][c];
+        }
+    }
+    // Arbitrary exact SO(3) rotation (3-4-5 / orthogonal triad).
+    let rot = [
+        [0.36, -0.48, 0.80],
+        [0.80, 0.60, 0.00],
+        [-0.48, 0.64, 0.60],
+    ];
+    let rotate_block = |blk: [[f64; 3]; 3]| -> [[f64; 3]; 3] {
+        let mut tmp = [[0.0_f64; 3]; 3];
+        let mut out = [[0.0_f64; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                for k in 0..3 {
+                    tmp[i][j] += rot[i][k] * blk[k][j];
+                }
+            }
+        }
+        for i in 0..3 {
+            for j in 0..3 {
+                for k in 0..3 {
+                    out[i][j] += tmp[i][k] * rot[j][k];
+                }
+            }
+        }
+        out
+    };
+    let k0_rot = rotate_block(k0);
+    let k1_rot = rotate_block(k1);
+    let mut k_rotated = vec![0.0_f64; 36];
+    for r in 0..3 {
+        for c in 0..3 {
+            k_rotated[r * 6 + c] = k0_rot[r][c];
+            k_rotated[(r + 3) * 6 + (c + 3)] = k1_rot[r][c];
+        }
+    }
+
+    let omega_sq = DEFAULT_OMEGA_SQ;
+    let nodes = [0usize, 1usize];
+    let f_rest = ipc_node_elastic_mass_floor(2, &[(&nodes, &k_rest)], omega_sq).expect("rest floor");
+    let f_rot =
+        ipc_node_elastic_mass_floor(2, &[(&nodes, &k_rotated)], omega_sq).expect("rot floor");
+    let expected0 = (IPC_ELASTIC_MU_SCALE / (3.0 * omega_sq)) * (1200.0 + 2500.0 + 900.0);
+    let expected1 = (IPC_ELASTIC_MU_SCALE / (3.0 * omega_sq)) * (700.0 + 1100.0 + 1600.0);
+    assert!((f_rest[0] - expected0).abs() <= 1e-15);
+    assert!((f_rest[1] - expected1).abs() <= 1e-15);
+    assert!((f_rest[0] - f_rot[0]).abs() <= 1e-14);
+    assert!((f_rest[1] - f_rot[1]).abs() <= 1e-14);
+
+    // Lightweight stiff dynamic node gets floored; pinned node stays 0.
+    let eff = ipc_effective_node_masses(&[1e-6, 0.5], &f_rest, &[true, false]).expect("eff");
+    assert!((eff[0] - expected0).abs() <= 1e-15);
+    assert_eq!(eff[1], 0.0);
+
+    // 2. Non-uniformly triangulated flat unit square patch: total dual area == 1.0 exactly.
+    // Split [0,1]^2 at asymmetric interior vertex (0.2, 0.3) into 4 triangles of unequal areas.
+    let rest_pts = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.2, 0.3, 0.0],
+    ];
+    let tris = [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]];
+    let areas = ipc_vertex_dual_areas(&rest_pts, &tris).expect("dual areas");
+    let area_sum: f64 = areas.iter().sum();
+    assert!((area_sum - 1.0).abs() <= 1e-14, "total area {area_sum}");
+
+    // 3. Single rigid/coarse dynamic node carrying the entire non-uniform patch (all w = 1.0):
+    //    every active vertex MUST get m_v / A_v == m_node / S^act identically!
+    let w_one = [(0usize, 1.0_f64)];
+    let weights_all: Vec<&[(usize, f64)]> = vec![&w_one; 5];
+    let active_all = [true; 5];
+    let m_patch = ipc_active_area_effective_mass(&areas, &active_all, &weights_all, &[2.5], &[true])
+        .expect("flat patch mass");
+    for v in 0..5 {
+        let density = m_patch[v] / areas[v];
+        assert!(
+            (density - 2.5).abs() <= 1e-13,
+            "v={v} surface mass density {density} != 2.5"
+        );
+    }
+    let total_m: f64 = m_patch.iter().sum();
+    assert!((total_m - 2.5).abs() <= 1e-13);
+
+    // 4. Isolated point contact: active-area formula reduces IDENTICALLY to 1 / sum(w_j^2 / m_j).
+    let w_iso = [(0usize, 0.3_f64), (1usize, 0.7_f64)];
+    let m_iso = ipc_active_area_effective_mass(
+        &[0.42],
+        &[true],
+        &[&w_iso],
+        &[2.0, 5.0],
+        &[true, true],
+    )
+    .expect("isolated point");
+    let expected_iso = 1.0 / (0.09 / 2.0 + 0.49 / 5.0);
+    assert!(
+        (m_iso[0] - expected_iso).abs() <= 1e-14,
+        "got {} vs {}",
+        m_iso[0],
+        expected_iso
+    );
+
+    // 5. Tiny weight near a pinned edge triggers the 1e4 * m_dyn_max cap cleanly.
+    let w_tiny = [(0usize, 1e-4_f64)];
+    let m_capped = ipc_active_area_effective_mass(&[0.1], &[false], &[&w_tiny], &[3.0], &[true])
+        .expect("capped");
+    assert!((m_capped[0] - IPC_EFFECTIVE_MASS_CAP_MULT * 3.0).abs() <= 1e-12);
+}
