@@ -44,6 +44,10 @@ use fs_solver::precond::hybrid_rigid_block::{
 };
 use fs_sparse::Csr;
 
+use crate::cavity_gas::{
+    CavityGasError, CavityGasState, CavityGasWorkspace, ClosedCavityMesh, PolytropicGasCard,
+    accumulate_cavity_gas_forces_into, evaluate_cavity_gas_state,
+};
 use crate::cr1_shell::{
     Cr1PlasticReceipt, Cr1PlasticState, Cr1ShellError, Cr1ShellEvalReceipt, Cr1ShellMaterial,
     Cr1ShellModel, Cr1ShellWorkspace, dihedral_angle_grad,
@@ -61,6 +65,8 @@ pub enum FlexContactStepError {
     EdgeHyper(EdgeHyperError),
     /// $CR_1$ curved-rest 2D shell refusal.
     Cr1Shell(Cr1ShellError),
+    /// K7 closed-cavity polytropic gas law refusal.
+    CavityGas(CavityGasError),
     /// Dynamic BVH construction or refit refusal.
     Bvh(BvhError),
     /// Coarse-cage interpolation refusal.
@@ -104,6 +110,7 @@ impl fmt::Display for FlexContactStepError {
         match self {
             Self::EdgeHyper(e) => write!(f, "edge hyperelastic error: {e}"),
             Self::Cr1Shell(e) => write!(f, "cr1 shell error: {e}"),
+            Self::CavityGas(e) => write!(f, "cavity gas error: {e}"),
             Self::Bvh(e) => write!(f, "dynamic BVH error: {e}"),
             Self::FlexInterp(e) => write!(f, "flex_interp error: {e}"),
             Self::Contact(e) => write!(f, "flex passive contact error: {e}"),
@@ -135,6 +142,12 @@ impl From<EdgeHyperError> for FlexContactStepError {
 impl From<Cr1ShellError> for FlexContactStepError {
     fn from(err: Cr1ShellError) -> Self {
         Self::Cr1Shell(err)
+    }
+}
+
+impl From<CavityGasError> for FlexContactStepError {
+    fn from(err: CavityGasError) -> Self {
+        Self::CavityGas(err)
     }
 }
 
@@ -1859,6 +1872,12 @@ pub struct FlexCompShellStepReceipt {
     pub total_normal_force_n: f64,
     /// Number of non-adjacent overlapping triangle pairs reported by the refitted L8 dynamic BVH.
     pub self_overlap_candidates: usize,
+    /// Post-step enclosed cavity volume `[m^3]` when a K7 polytropic gas cavity is attached.
+    pub cavity_volume_m3: Option<f64>,
+    /// Post-step cavity gauge pressure `p_abs(V) - p_atm` `[Pa]` when a K7 gas cavity is attached.
+    pub cavity_gauge_pressure_pa: Option<f64>,
+    /// Post-step conservative PV potential energy `[J]` when a K7 gas cavity is attached.
+    pub cavity_gas_energy_j: Option<f64>,
 }
 
 /// Executable 2D deformable shell combining H1 (`Cr1ShellModel`), K2 (`Cr1PlasticState`),
@@ -1910,6 +1929,11 @@ pub struct CompiledFlexCompShell {
     mem_forces: Vec<[f64; 3]>,
     bend_forces: Vec<[f64; 3]>,
     total_forces: Vec<[f64; 3]>,
+    cavity_mesh: Option<ClosedCavityMesh>,
+    cavity_card: Option<PolytropicGasCard>,
+    cavity_ws: CavityGasWorkspace,
+    cavity_rank1_u: Vec<f64>,
+    cavity_rank1_z: Vec<f64>,
 }
 
 /// Assemble the guaranteed-PSD elastic tangent stiffness `K_mem` (`3N x 3N` CSR) for a
@@ -2555,6 +2579,11 @@ pub fn compile_flexcomp_shell(
         mem_forces: vec![[0.0; 3]; n_nodes],
         bend_forces: vec![[0.0; 3]; n_nodes],
         total_forces: vec![[0.0; 3]; n_nodes],
+        cavity_mesh: None,
+        cavity_card: None,
+        cavity_ws: CavityGasWorkspace::default(),
+        cavity_rank1_u: Vec::new(),
+        cavity_rank1_z: Vec::new(),
     })
 }
 
@@ -2594,6 +2623,75 @@ impl CompiledFlexCompShell {
     #[must_use]
     pub fn self_overlap_pairs(&self) -> &[(u32, u32)] {
         &self.bvh_self_pairs
+    }
+
+    /// Attach a K7 closed-cavity polytropic gas law (`p * V^gamma = const`) to this 2D shell.
+    ///
+    /// Validates that the shell triangle mesh forms a closed, consistently outward-oriented
+    /// manifold with strictly positive current enclosed volume before activating pneumatic
+    /// pressure forces and the exact rank-1 implicit bulk tangent (solved via Sherman-Morrison).
+    ///
+    /// # Errors
+    /// Refuses open/non-manifold meshes, invalid gas parameters, or non-positive enclosed volume.
+    pub fn attach_cavity_gas(
+        &mut self,
+        card: PolytropicGasCard,
+    ) -> Result<CavityGasState, FlexContactStepError> {
+        let n_nodes = self.pos.len();
+        let mesh = ClosedCavityMesh::new(n_nodes, self.triangles.clone())?;
+        let mut ws = CavityGasWorkspace::with_vertex_capacity(n_nodes);
+        let state = evaluate_cavity_gas_state(&mesh, &card, &self.pos, &mut ws)?;
+        self.cavity_mesh = Some(mesh);
+        self.cavity_card = Some(card);
+        self.cavity_ws = ws;
+        self.cavity_rank1_u.resize(3 * n_nodes, 0.0);
+        self.cavity_rank1_z.resize(3 * n_nodes, 0.0);
+        Ok(state)
+    }
+
+    /// Update the active K7 polytropic gas card at runtime (e.g. pneumatic inflation/deflation
+    /// actuation of soft robotic fingers, bellows, or cushions).
+    ///
+    /// # Errors
+    /// Refuses if no cavity gas is currently attached, or if `card` or current volume is invalid.
+    pub fn set_cavity_gas_card(
+        &mut self,
+        card: PolytropicGasCard,
+    ) -> Result<CavityGasState, FlexContactStepError> {
+        let Some(ref mesh) = self.cavity_mesh else {
+            return Err(FlexContactStepError::InvalidConfiguration {
+                reason: "cannot update cavity gas card before attach_cavity_gas",
+            });
+        };
+        let state = evaluate_cavity_gas_state(mesh, &card, &self.pos, &mut self.cavity_ws)?;
+        self.cavity_card = Some(card);
+        Ok(state)
+    }
+
+    /// Detach any active K7 polytropic gas cavity from this shell.
+    pub fn detach_cavity_gas(&mut self) {
+        self.cavity_mesh = None;
+        self.cavity_card = None;
+    }
+
+    /// Currently attached K7 polytropic gas card, if any.
+    #[must_use]
+    pub const fn cavity_gas_card(&self) -> Option<PolytropicGasCard> {
+        self.cavity_card
+    }
+
+    /// Evaluate the current K7 polytropic gas state (`volume`, `pressure`, `energy`, `bulk_modulus`),
+    /// returning `Ok(None)` when no cavity gas is attached.
+    ///
+    /// # Errors
+    /// Refuses non-finite positions or collapsed/inverted cavity volume.
+    pub fn cavity_gas_state(&mut self) -> Result<Option<CavityGasState>, FlexContactStepError> {
+        match (&self.cavity_mesh, &self.cavity_card) {
+            (Some(mesh), Some(card)) => {
+                Ok(Some(evaluate_cavity_gas_state(mesh, card, &self.pos, &mut self.cavity_ws)?))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Advance the 2D deformable shell by `dt_s` under caller-supplied K6 passive contacts
@@ -2667,6 +2765,18 @@ impl CompiledFlexCompShell {
             }
         }
 
+        let mut cavity_bulk_over_v = 0.0_f64;
+        if let (Some(cmesh), Some(ccard)) = (&self.cavity_mesh, &self.cavity_card) {
+            let pre_cav = accumulate_cavity_gas_forces_into(
+                cmesh,
+                ccard,
+                &self.pos,
+                &mut self.cavity_ws,
+                &mut self.total_forces,
+            )?;
+            cavity_bulk_over_v = pre_cav.bulk_modulus_pa / pre_cav.volume_m3;
+        }
+
         // 2. Assemble SPD backward-Euler metric + RHS.
         let mut entries: BTreeMap<(usize, usize), f64> = BTreeMap::new();
         for i in 0..n_nodes {
@@ -2715,6 +2825,42 @@ impl CompiledFlexCompShell {
         }
         for d in 0..n_dof {
             rhs[d] -= rhs_k_vel[d];
+        }
+
+        // 2b. Fold K7 rank-1 pneumatic bulk gas RHS velocity shift `-h * k_bulk * (g · v) * g`
+        //     and prepare exact Sherman-Morrison rank-1 vector `u = (h * sqrt(k_bulk)) * g`
+        //     (zeroed on pinned DOFs) for `(A + u u^T) a = rhs`.
+        let mut cavity_u_norm_sq = 0.0_f64;
+        if cavity_bulk_over_v > 0.0 {
+            let g_vec = self.cavity_ws.volume_grad();
+            let mut g_dot_v = 0.0_f64;
+            for i in 0..n_nodes {
+                if self.pinned[i] {
+                    continue;
+                }
+                g_dot_v += g_vec[i][0] * self.vel[i][0]
+                    + g_vec[i][1] * self.vel[i][1]
+                    + g_vec[i][2] * self.vel[i][2];
+            }
+            let rhs_shift = dt_s * cavity_bulk_over_v * g_dot_v;
+            let u_scale = dt_s * det::sqrt(cavity_bulk_over_v);
+            self.cavity_rank1_u.resize(n_dof, 0.0);
+            self.cavity_rank1_z.resize(n_dof, 0.0);
+            for i in 0..n_nodes {
+                if self.pinned[i] {
+                    self.cavity_rank1_u[3 * i] = 0.0;
+                    self.cavity_rank1_u[3 * i + 1] = 0.0;
+                    self.cavity_rank1_u[3 * i + 2] = 0.0;
+                    continue;
+                }
+                for axis in 0..3 {
+                    let g = g_vec[i][axis];
+                    rhs[3 * i + axis] -= rhs_shift * g;
+                    let u = u_scale * g;
+                    self.cavity_rank1_u[3 * i + axis] = u;
+                    cavity_u_norm_sq += u * u;
+                }
+            }
         }
 
         // 3. Fold K6 metric-carried passive contacts into SPD metric and RHS (including
@@ -2830,7 +2976,7 @@ impl CompiledFlexCompShell {
         let precond = HybridRigidBlockPrecond::from_raw_csr(raw_csr, &partition, self.precond_cfg)?;
         let precond_rec = precond.receipt();
         let mut acc = vec![0.0_f64; n_dof];
-        let pcg = pcg_hybrid_rigid_block(
+        let mut pcg = pcg_hybrid_rigid_block(
             raw_csr,
             &precond,
             &rhs,
@@ -2839,6 +2985,39 @@ impl CompiledFlexCompShell {
             self.pcg_max_iters,
             &mut self.pcg_ws,
         )?;
+        if cavity_u_norm_sq > 0.0 {
+            // Exact Sherman-Morrison solve for `(A + u u^T) a = rhs`:
+            //   A a_0 = rhs, A z = u  =>  a = a_0 - ((u · a_0) / (1 + u · z)) z.
+            // Because A is strictly SPD, u · z = u^T A^{-1} u >= 0, so the denominator
+            // is strictly >= 1.0 and zero dense CSR fill-in is introduced for any mesh size.
+            self.cavity_rank1_z.fill(0.0);
+            let pcg_z = pcg_hybrid_rigid_block(
+                raw_csr,
+                &precond,
+                &self.cavity_rank1_u,
+                &mut self.cavity_rank1_z,
+                self.pcg_tol,
+                self.pcg_max_iters,
+                &mut self.pcg_ws,
+            )?;
+            let mut u_dot_a0 = 0.0_f64;
+            let mut u_dot_z = 0.0_f64;
+            for d in 0..n_dof {
+                let u = self.cavity_rank1_u[d];
+                u_dot_a0 += u * acc[d];
+                u_dot_z += u * self.cavity_rank1_z[d];
+            }
+            let denom = 1.0 + u_dot_z.max(0.0);
+            let alpha = u_dot_a0 / denom;
+            for d in 0..n_dof {
+                acc[d] -= alpha * self.cavity_rank1_z[d];
+            }
+            pcg.iterations += pcg_z.iterations;
+            pcg.converged = pcg.converged && pcg_z.converged;
+            if pcg_z.relative_residual > pcg.relative_residual {
+                pcg.relative_residual = pcg_z.relative_residual;
+            }
+        }
 
         // 6. Advance semi-implicit backward-Euler velocity and position.
         for i in 0..n_nodes {
@@ -2877,6 +3056,19 @@ impl CompiledFlexCompShell {
             0.0
         };
 
+        let (cavity_volume_m3, cavity_gauge_pressure_pa, cavity_gas_energy_j) =
+            if let (Some(cmesh), Some(ccard)) = (&self.cavity_mesh, &self.cavity_card) {
+                let post_cav =
+                    evaluate_cavity_gas_state(cmesh, ccard, &self.pos, &mut self.cavity_ws)?;
+                (
+                    Some(post_cav.volume_m3),
+                    Some(post_cav.gauge_pressure_pa),
+                    Some(post_cav.potential_energy_j),
+                )
+            } else {
+                (None, None, None)
+            };
+
         // 9. Zero-alloc L8 reverse-preorder dynamic BVH refit & 3-way self-collision midphase.
         let bvh_pad = self.contact_radius_m + self.contact_margin_m;
         self.bvh
@@ -2911,6 +3103,9 @@ impl CompiledFlexCompShell {
             pcg,
             total_normal_force_n,
             self_overlap_candidates: self.bvh_self_pairs.len(),
+            cavity_volume_m3,
+            cavity_gauge_pressure_pa,
+            cavity_gas_energy_j,
         })
     }
 
@@ -3779,6 +3974,155 @@ mod tests {
                 .iter()
                 .any(|&a| a.abs() > 1.0e-3),
             "permanent plastic crease angle must remain stored after yielding"
+        );
+    }
+
+    #[test]
+    fn flexcomp_shell_closed_cavity_polytropic_gas_inflates_and_supports_weight() {
+        // Closed outward-oriented (CCW) cube membrane bladder (L = 0.20 m, V0 = 0.008 m^3).
+        let h = 0.10_f64;
+        let cube_verts = vec![
+            [-h, -h, -h], // 0
+            [h, -h, -h],  // 1
+            [h, h, -h],   // 2
+            [-h, h, -h],  // 3
+            [-h, -h, h],  // 4
+            [h, -h, h],   // 5
+            [h, h, h],    // 6
+            [-h, h, h],   // 7
+        ];
+        let cube_tris = vec![
+            [0, 2, 1],
+            [0, 3, 2], // -Z bottom
+            [4, 5, 6],
+            [4, 6, 7], // +Z top
+            [0, 1, 5],
+            [0, 5, 4], // -Y front
+            [2, 3, 7],
+            [2, 7, 6], // +Y back
+            [0, 4, 7],
+            [0, 7, 3], // -X left
+            [1, 2, 6],
+            [1, 6, 5], // +X right
+        ];
+        let bladder_spec = FlexCompShellSpec {
+            topology: FlexCompShellTopology::Direct {
+                points: cube_verts,
+                triangles: cube_tris,
+            },
+            pos_m: [0.0, 0.0, 0.25],
+            quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+            total_mass_kg: 0.4,
+            thickness_m: 0.002,
+            contact_radius_m: 0.004,
+            contact_margin_m: 0.0,
+            friction_coeff: 0.6,
+            material: EdgeHyperMaterial {
+                young_modulus: 6.0e6,
+                poisson_ratio: 0.35,
+                damping: 0.04,
+            },
+            elastic_mode: FlexCompShellElastic2d::Both,
+            bend_yield_strain: None,
+            gravity_m_s2: [0.0, 0.0, 0.0],
+            contact_config: FlexPassiveContactConfig::default(),
+            pins: Vec::new(),
+            enable_self_collision_bvh: false,
+        };
+        let mut bladder = compile_flexcomp_shell(&bladder_spec).expect("compile closed cube shell");
+        let v0 = 0.20 * 0.20 * 0.20;
+        let card_1 = PolytropicGasCard {
+            reference_pressure_pa: 180_000.0,
+            ambient_pressure_pa: 101_325.0,
+            polytropic_index: 1.4,
+            reference_volume_m3: v0,
+        };
+        let init_state = bladder.attach_cavity_gas(card_1).expect("attach K7 gas cavity");
+        assert!((init_state.volume_m3 - v0).abs() < 1.0e-12);
+        assert!((init_state.gauge_pressure_pa - (180_000.0 - 101_325.0)).abs() < 1.0e-9);
+
+        // 1. Zero-gravity inflation must expand volume symmetrically with zero net COM drift.
+        let com0 = bladder.center_of_mass_m();
+        let mut last_rec = None;
+        for _ in 0..80 {
+            let rec = bladder.step_with_contacts(0.002, &[], None, None).expect("inflate step");
+            assert!(rec.pcg.converged, "Sherman-Morrison PCG must converge");
+            last_rec = Some(rec);
+        }
+        let rec1 = last_rec.unwrap();
+        let v1 = rec1.cavity_volume_m3.expect("cavity volume reported");
+        let p1 = rec1.cavity_gauge_pressure_pa.expect("cavity gauge pressure reported");
+        assert!(v1 > v0 * 1.02, "overpressurized bladder must inflate (v1={v1}, v0={v0})");
+        assert!(
+            p1 < init_state.gauge_pressure_pa && p1 > 0.0,
+            "adiabatic expansion must lower positive gauge pressure (p1={p1})"
+        );
+        let com1 = bladder.center_of_mass_m();
+        let drift = det::sqrt(
+            (com1[0] - com0[0]) * (com1[0] - com0[0])
+                + (com1[1] - com0[1]) * (com1[1] - com0[1])
+                + (com1[2] - com0[2]) * (com1[2] - com0[2]),
+        );
+        assert!(
+            drift < 1.0e-11,
+            "closed-cavity gas must exert exact zero net thrust (COM drift={drift})"
+        );
+
+        // 2. Runtime pneumatic pressure modulation further inflates the bladder monotonically.
+        let card_2 = PolytropicGasCard {
+            reference_pressure_pa: 320_000.0,
+            ..card_1
+        };
+        let _ = bladder.set_cavity_gas_card(card_2).expect("modulate pneumatic pressure");
+        for _ in 0..80 {
+            let rec = bladder.step_with_contacts(0.002, &[], None, None).expect("re-inflate");
+            assert!(rec.pcg.converged);
+            last_rec = Some(rec);
+        }
+        let v2 = last_rec.unwrap().cavity_volume_m3.unwrap();
+        assert!(
+            v2 > v1 * 1.02,
+            "increasing reference pressure must further inflate bladder (v2={v2}, v1={v1})"
+        );
+
+        // 3. Under gravity onto ground plane z = 0, settled normal force matches weight while pressurized.
+        bladder.gravity_m_s2 = [0.0, 0.0, -9.81];
+        bladder.pos.iter_mut().for_each(|p| p[2] -= 0.14);
+        bladder.vel.fill([0.0; 3]);
+        for _ in 0..260 {
+            let rec = bladder.step_with_ground_plane(0.002, 0.0, None).expect("ground step");
+            assert!(rec.pcg.converged);
+            last_rec = Some(rec);
+        }
+        let settled = last_rec.unwrap();
+        let weight_n = 0.4 * 9.81;
+        let rel = (settled.total_normal_force_n - weight_n).abs() / weight_n;
+        assert!(
+            rel < 0.06,
+            "settled pneumatic bladder normal force {} N must match weight {} N (rel={rel})",
+            settled.total_normal_force_n,
+            weight_n
+        );
+        assert!(
+            settled.cavity_volume_m3.unwrap() > v0,
+            "inflated cushion stays pressurized on ground"
+        );
+
+        // 4. Open 2D grid sheet must refuse cavity gas attachment (prevents non-conservative thrust).
+        let open_spec = FlexCompShellSpec {
+            topology: FlexCompShellTopology::Grid {
+                count: [3, 3],
+                spacing_m: [0.05, 0.05],
+            },
+            ..bladder_spec
+        };
+        let mut open_sheet = compile_flexcomp_shell(&open_spec).expect("compile open sheet");
+        assert!(
+            matches!(
+                open_sheet.attach_cavity_gas(card_1),
+                Err(FlexContactStepError::CavityGas(CavityGasError::OpenOrNonManifoldEdge { .. }))
+            ),
+            "open 2D cloth must fail closed on attach_cavity_gas"
         );
     }
 }

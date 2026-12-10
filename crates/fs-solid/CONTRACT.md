@@ -20,12 +20,17 @@ solids. `compile_flexcomp_shell` / `CompiledFlexCompShell` lower 2D `<flexcomp d
 grid and direct curved-rest shell specifications directly into H1 (`Cr1ShellModel`) +
 K2 (`Cr1PlasticState` wrapped dihedral crease plasticity with First-Law dissipation) +
 K3 (`EdgeTriMesh` membrane stretch) + K6 (`flex_passive_contact`) + H2 (`HybridRigidBlockPrecond`)
-+ L8 (`BodyBvh` zero-alloc reverse-preorder refit & 3-way self-collision midphase), with
++ L8 (`BodyBvh` zero-alloc reverse-preorder refit & 3-way self-collision midphase)
++ K7 (`cavity_gas` closed-cavity polytropic gas law `p * V^gamma = const` with exact
+Sherman-Morrison rank-1 implicit bulk tangent `(A + u u^T) a = rhs` via `attach_cavity_gas` /
+`set_cavity_gas_card` / `detach_cavity_gas` / `cavity_gas_state`), with
 FD-verified `assemble_edge_tri_spd_tangent` and `assemble_cr1_shell_spd_tangent`. Verified
 by unit tests in `crates/fs-solid/src/flex_contact_step.rs` (FD + inverted PSD
 oracle, 2x2x2 coarse-cage sponge free-fall & settled weight equilibrium, two-jaw
 coupled rigid pinch momentum conservation + H2-vs-Jacobi PCG iteration drop, pinned
-Dirichlet clamping, and 2D cloth weight equilibrium + permanent cardboard crease plasticity).
+Dirichlet clamping, 2D cloth weight equilibrium + permanent cardboard crease plasticity,
+and closed-cavity pneumatic bladder inflation, zero-thrust COM invariance, pressure
+modulation, weight equilibrium, and open-mesh refusal).
 
 ## Multi-rung Craig--Bampton component-mode synthesis and fidelity policy (`craig_bampton`)
 

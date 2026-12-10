@@ -378,6 +378,30 @@ pub fn cavity_volume_and_grad_into(
     Ok(volume)
 }
 
+/// Evaluate the thermodynamic and geometric state of a closed polytropic gas cavity
+/// without accumulating forces into an external buffer.
+///
+/// Warm calls with a pre-sized `ws` perform zero heap allocations and leave
+/// `ws.volume_grad()` populated with `dV / dx_a`.
+pub fn evaluate_cavity_gas_state(
+    mesh: &ClosedCavityMesh,
+    card: &PolytropicGasCard,
+    positions: &[[f64; 3]],
+    ws: &mut CavityGasWorkspace,
+) -> Result<CavityGasState, CavityGasError> {
+    ws.volume_grad.resize(mesh.vertex_count, [0.0; 3]);
+    let volume_m3 = cavity_volume_and_grad_into(mesh, positions, &mut ws.volume_grad)?;
+    let (absolute_pressure_pa, gauge_pressure_pa, potential_energy_j, bulk_modulus_pa) =
+        card.evaluate_at_volume(volume_m3)?;
+    Ok(CavityGasState {
+        volume_m3,
+        absolute_pressure_pa,
+        gauge_pressure_pa,
+        potential_energy_j,
+        bulk_modulus_pa,
+    })
+}
+
 /// Evaluate polytropic gas cavity state and **accumulate** conservative nodal
 /// pressure forces `f_a += p_gauge(V) * (dV / dx_a)` into `forces_accum`.
 ///
