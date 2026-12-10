@@ -12,12 +12,14 @@ use core::fmt;
 
 use fs_contact::flex_passive_contact::FlexPassiveContactConfig;
 use fs_io::mjcf::{
-    MjcfBody, MjcfDocument, MjcfFlexComp, MjcfFlexCompType, MjcfFlexDof, MjcfPose, MjcfSolRef,
+    MjcfBody, MjcfDocument, MjcfFlexComp, MjcfFlexCompType, MjcfFlexDof, MjcfFlexElastic2d,
+    MjcfFlexSelfCollide, MjcfPose, MjcfSolRef,
 };
 use fs_solid::edge_hyper::{EdgeHyperMaterial, EdgeTetConstitutive};
 use fs_solid::flex_contact_step::{
-    CompiledFlexCompSolid, FlexCompGridDof, FlexCompGridSpec, FlexCompPinSelector,
-    FlexContactStepError, compile_flexcomp_grid_solid,
+    CompiledFlexCompShell, CompiledFlexCompSolid, FlexCompGridDof, FlexCompGridSpec,
+    FlexCompPinSelector, FlexCompShellElastic2d, FlexCompShellSpec, FlexCompShellTopology,
+    FlexContactStepError, compile_flexcomp_grid_solid, compile_flexcomp_shell,
 };
 
 /// Refusal errors when lowering an MJCF `<flexcomp>` into a [`CompiledFlexCompSolid`].
@@ -248,6 +250,263 @@ pub fn compile_mjcf_document_flexcomps(
     Ok(out)
 }
 
+/// Unified compiled deformable returned when lowering a mixed-dimension MJCF document
+/// containing 3D tetrahedral solids and/or 2D $CR_1$ + membrane shells.
+#[derive(Clone, Debug)]
+pub enum CompiledMjcfFlexComp {
+    /// Executable 3D tetrahedral solid (`dim="3"`).
+    Solid3d(Box<CompiledFlexCompSolid>),
+    /// Executable 2D curved-rest $CR_1$ + `EdgeTriMesh` + dynamic-BVH shell (`dim="2"`).
+    Shell2d(Box<CompiledFlexCompShell>),
+}
+
+fn lower_contact_and_pins(
+    fc: &MjcfFlexComp,
+) -> (FlexPassiveContactConfig, f64, f64, Vec<FlexCompPinSelector>) {
+    let mut contact_config = FlexPassiveContactConfig::default();
+    let mut friction_coeff = 1.0_f64;
+    let mut contact_margin_m = 0.0_f64;
+    if let Some(ct) = fc.contact {
+        friction_coeff = ct.friction[0];
+        contact_margin_m = ct.margin.max(0.0);
+        match ct.solref {
+            MjcfSolRef::DirectStiffnessDamping { stiffness, .. } if stiffness > 0.0 => {
+                contact_config.omega2 = stiffness;
+            }
+            MjcfSolRef::TimeConstDampRatio {
+                timeconst_s,
+                dampratio,
+            } => {
+                let default_sr = MjcfSolRef::default();
+                if ct.solref != default_sr && timeconst_s > 0.0 && dampratio > 0.0 {
+                    let omega = 1.0 / (timeconst_s * dampratio);
+                    contact_config.omega2 = omega * omega;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut pins = Vec::new();
+    for pin in &fc.pins {
+        for &id in &pin.id {
+            pins.push(FlexCompPinSelector::Id(id as usize));
+        }
+        for pair in pin.range.chunks_exact(2) {
+            pins.push(FlexCompPinSelector::Range(
+                pair[0] as usize,
+                pair[1] as usize,
+            ));
+        }
+        for triple in pin.grid.chunks_exact(3) {
+            pins.push(FlexCompPinSelector::Grid([
+                triple[0] as usize,
+                triple[1] as usize,
+                triple[2] as usize,
+            ]));
+        }
+        for sextet in pin.gridrange.chunks_exact(6) {
+            pins.push(FlexCompPinSelector::GridRange(
+                [sextet[0] as usize, sextet[1] as usize, sextet[2] as usize],
+                [sextet[3] as usize, sextet[4] as usize, sextet[5] as usize],
+            ));
+        }
+    }
+    (contact_config, friction_coeff, contact_margin_m, pins)
+}
+
+/// Translate one parsed 2D [`MjcfFlexComp`] (`dim == 2`, `type="grid|square|direct"`)
+/// and its parent world pose into a pure-physics [`FlexCompShellSpec`].
+///
+/// # Errors
+/// Refuses non-2D flexcomps, unsupported generator/DOF variants, missing/non-positive
+/// Young's modulus, malformed inline direct meshes, or invalid grid counts.
+pub fn mjcf_flexcomp_to_shell_spec(
+    fc: &MjcfFlexComp,
+    parent_world_pose: MjcfPose,
+    gravity_m_s2: [f64; 3],
+) -> Result<FlexCompShellSpec, FlexCompLowerError> {
+    if fc.dim != 2 {
+        return Err(FlexCompLowerError::Unsupported {
+            name: fc.name.clone(),
+            reason: "only 2D shell <flexcomp dim=\"2\"> is supported by CompiledFlexCompShell",
+        });
+    }
+    if !matches!(fc.dof, MjcfFlexDof::Full | MjcfFlexDof::TwoD) {
+        return Err(FlexCompLowerError::Unsupported {
+            name: fc.name.clone(),
+            reason: "2D shell lowering supports dof=\"full\" or dof=\"2d\"",
+        });
+    }
+    let Some(el) = fc.elasticity else {
+        return Err(FlexCompLowerError::InvalidMaterial {
+            name: fc.name.clone(),
+            reason: "missing <elasticity young=\"...\" poisson=\"...\"/> child element",
+        });
+    };
+    if !el.young.is_finite() || el.young <= 0.0 {
+        return Err(FlexCompLowerError::InvalidMaterial {
+            name: fc.name.clone(),
+            reason: "<elasticity young=\"...\"/> must be strictly positive",
+        });
+    }
+
+    let topology = match fc.comp_type {
+        MjcfFlexCompType::Grid | MjcfFlexCompType::Square => {
+            if fc.count[2] > 1 {
+                return Err(FlexCompLowerError::Unsupported {
+                    name: fc.name.clone(),
+                    reason: "2D grid/square shell requires count[2] == 1",
+                });
+            }
+            FlexCompShellTopology::Grid {
+                count: [fc.count[0], fc.count[1]],
+                spacing_m: [fc.spacing[0], fc.spacing[1]],
+            }
+        }
+        MjcfFlexCompType::Direct => {
+            if fc.point.len() < 9 || fc.point.len() % 3 != 0 {
+                return Err(FlexCompLowerError::Unsupported {
+                    name: fc.name.clone(),
+                    reason: "direct 2D shell requires point attribute with 3*N coordinates (N >= 3)",
+                });
+            }
+            if fc.element.len() < 3 || fc.element.len() % 3 != 0 {
+                return Err(FlexCompLowerError::Unsupported {
+                    name: fc.name.clone(),
+                    reason: "direct 2D shell requires element attribute with 3*T vertex indices",
+                });
+            }
+            let points: Vec<[f64; 3]> = fc
+                .point
+                .chunks_exact(3)
+                .map(|c| [c[0], c[1], c[2]])
+                .collect();
+            let triangles: Vec<[usize; 3]> = fc
+                .element
+                .chunks_exact(3)
+                .map(|c| [c[0] as usize, c[1] as usize, c[2] as usize])
+                .collect();
+            FlexCompShellTopology::Direct { points, triangles }
+        }
+        _ => {
+            return Err(FlexCompLowerError::Unsupported {
+                name: fc.name.clone(),
+                reason: "only type=\"grid\", \"square\", or \"direct\" lower to FlexCompShellSpec",
+            });
+        }
+    };
+
+    let elastic_mode = match el.elastic2d {
+        MjcfFlexElastic2d::Stretch => FlexCompShellElastic2d::Stretch,
+        MjcfFlexElastic2d::Bend => FlexCompShellElastic2d::Bend,
+        MjcfFlexElastic2d::Both | MjcfFlexElastic2d::None => FlexCompShellElastic2d::Both,
+    };
+    let thickness_m = el
+        .thickness
+        .unwrap_or_else(|| if fc.radius > 0.0 { 2.0 * fc.radius } else { 0.005 });
+    let (contact_config, friction_coeff, contact_margin_m, pins) = lower_contact_and_pins(fc);
+    let enable_self_collision_bvh = fc
+        .contact
+        .map_or(true, |ct| !matches!(ct.selfcollide, MjcfFlexSelfCollide::None));
+    let world_pose = parent_world_pose.compose(fc.pose);
+
+    Ok(FlexCompShellSpec {
+        topology,
+        pos_m: world_pose.pos,
+        quat_wxyz: world_pose.quat,
+        total_mass_kg: fc.mass,
+        thickness_m,
+        contact_radius_m: fc.radius,
+        contact_margin_m,
+        friction_coeff,
+        material: EdgeHyperMaterial {
+            young_modulus: el.young,
+            poisson_ratio: el.poisson,
+            damping: el.damping,
+        },
+        elastic_mode,
+        bend_yield_strain: None,
+        gravity_m_s2,
+        contact_config,
+        pins,
+        enable_self_collision_bvh,
+    })
+}
+
+/// Compile one parsed 2D [`MjcfFlexComp`] into an executable [`CompiledFlexCompShell`].
+///
+/// # Errors
+/// Propagates translation or `fs-solid` compilation refusals.
+pub fn compile_mjcf_flexcomp_shell(
+    fc: &MjcfFlexComp,
+    parent_world_pose: MjcfPose,
+    gravity_m_s2: [f64; 3],
+) -> Result<CompiledFlexCompShell, FlexCompLowerError> {
+    let spec = mjcf_flexcomp_to_shell_spec(fc, parent_world_pose, gravity_m_s2)?;
+    compile_flexcomp_shell(&spec).map_err(|source| FlexCompLowerError::Compile {
+        name: fc.name.clone(),
+        source,
+    })
+}
+
+/// Compile any supported 2D shell or 3D solid [`MjcfFlexComp`] into [`CompiledMjcfFlexComp`].
+///
+/// # Errors
+/// Refuses unsupported dimensions (`dim == 1`) or invalid specifications fail-closed.
+pub fn compile_mjcf_flexcomp_any(
+    fc: &MjcfFlexComp,
+    parent_world_pose: MjcfPose,
+    gravity_m_s2: [f64; 3],
+) -> Result<CompiledMjcfFlexComp, FlexCompLowerError> {
+    match fc.dim {
+        3 => compile_mjcf_flexcomp(fc, parent_world_pose, gravity_m_s2)
+            .map(|s| CompiledMjcfFlexComp::Solid3d(Box::new(s))),
+        2 => compile_mjcf_flexcomp_shell(fc, parent_world_pose, gravity_m_s2)
+            .map(|s| CompiledMjcfFlexComp::Shell2d(Box::new(s))),
+        _ => Err(FlexCompLowerError::Unsupported {
+            name: fc.name.clone(),
+            reason: "only dim=\"2\" shells and dim=\"3\" solids are currently lowered",
+        }),
+    }
+}
+
+fn collect_body_flexcomps_any(
+    body: &MjcfBody,
+    parent_pose: MjcfPose,
+    gravity_m_s2: [f64; 3],
+    out: &mut Vec<(String, CompiledMjcfFlexComp)>,
+) -> Result<(), FlexCompLowerError> {
+    let body_pose = parent_pose.compose(body.pose);
+    for fc in &body.flexcomps {
+        let compiled = compile_mjcf_flexcomp_any(fc, body_pose, gravity_m_s2)?;
+        out.push((fc.name.clone(), compiled));
+    }
+    for child in &body.children {
+        collect_body_flexcomps_any(child, body_pose, gravity_m_s2, out)?;
+    }
+    Ok(())
+}
+
+/// Lower every 2D shell and 3D solid `<flexcomp>` in `doc` (both `<worldbody>` and
+/// nested `<body>` subtrees) in declaration order into [`CompiledMjcfFlexComp`].
+///
+/// # Errors
+/// Fails closed if any `<flexcomp>` in the document is unsupported or invalid.
+pub fn compile_mjcf_document_flexcomps_any(
+    doc: &MjcfDocument,
+) -> Result<Vec<(String, CompiledMjcfFlexComp)>, FlexCompLowerError> {
+    let gravity = doc.option.gravity_m_s2;
+    let mut out = Vec::new();
+    for fc in &doc.world_flexcomps {
+        let compiled = compile_mjcf_flexcomp_any(fc, MjcfPose::default(), gravity)?;
+        out.push((fc.name.clone(), compiled));
+    }
+    for body in &doc.bodies {
+        collect_body_flexcomps_any(body, MjcfPose::default(), gravity, &mut out)?;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +640,98 @@ mod tests {
             compile_mjcf_document_flexcomps(&shell_2d),
             Err(FlexCompLowerError::Unsupported { .. })
         ));
+    }
+
+    #[test]
+    fn mjcf_mixed_2d_shell_and_3d_solid_document_lowers_and_simulates_end_to_end() {
+        let xml = r#"
+<mujoco model="mixed_cloth_and_sponge">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <flexcomp name="napkin" type="grid" dim="2" count="4 4 1"
+              spacing="0.06 0.06 0.01" pos="0 0 0.012" mass="0.4" radius="0.002" dof="2d">
+      <elasticity young="400000" poisson="0.30" damping="0.03" thickness="0.003" elastic2d="both"/>
+      <contact friction="0.6" selfcollide="bvh" passive="true"/>
+    </flexcomp>
+    <body name="rack" pos="0.5 0 0.8">
+      <flexcomp name="folded_panel" type="direct" dim="2" mass="0.25" radius="0.002"
+                point="0 0 0 0.12 0 0 0 0.12 0 0.12 0.12 0.05"
+                element="0 1 2 1 3 2">
+        <elasticity young="1000000" poisson="0.28" damping="0.02" thickness="0.004" elastic2d="both"/>
+        <pin id="0 2"/>
+      </flexcomp>
+    </body>
+    <flexcomp name="sponge" type="grid" dim="3" count="2 2 2" cellcount="1 1 1"
+              spacing="0.08 0.08 0.08" pos="-0.5 0 0.2" mass="0.5" dof="trilinear">
+      <elasticity young="200000" poisson="0.30" damping="0.02"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>
+"#;
+        let doc = parse_mjcf_str(xml).expect("parse mixed flexcomp MJCF");
+        let mut items =
+            compile_mjcf_document_flexcomps_any(&doc).expect("compile mixed 2D+3D flexcomps");
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].0, "napkin");
+        assert_eq!(items[1].0, "sponge");
+        assert_eq!(items[2].0, "folded_panel");
+
+        // 1. 2D napkin drops onto z=0 plane and settles to exact weight 0.4 * 9.81 = 3.924 N.
+        let CompiledMjcfFlexComp::Shell2d(napkin) = &mut items[0].1 else {
+            panic!("expected Shell2d for napkin");
+        };
+        assert!((napkin.total_mass_kg() - 0.4).abs() < 1.0e-12);
+        let mut last_napkin = None;
+        for _ in 0..220 {
+            let rec = napkin
+                .step_with_ground_plane(doc.option.timestep_s, 0.0, None)
+                .expect("napkin step");
+            assert!(rec.pcg.converged);
+            last_napkin = Some(rec);
+        }
+        let w_napkin = 0.4 * 9.81;
+        let rel = (last_napkin.unwrap().total_normal_force_n - w_napkin).abs() / w_napkin;
+        assert!(
+            rel < 0.05,
+            "2D napkin settled weight rel_err={rel} (got {} vs {w_napkin})",
+            last_napkin.unwrap().total_normal_force_n
+        );
+
+        // 2. 3D sponge compiles alongside 2D shells in the same document.
+        let CompiledMjcfFlexComp::Solid3d(sponge) = &mut items[1].1 else {
+            panic!("expected Solid3d for sponge");
+        };
+        assert!((sponge.total_mass_kg() - 0.5).abs() < 1.0e-12);
+        let rs = sponge.step_with_contacts(0.002, &[], None).expect("sponge step");
+        assert!(rs.pcg.converged);
+
+        // 3. Curved-rest direct 2D shell inside a child body has exact zero bending energy at rest
+        //    and pins vertices 0,2!
+        let CompiledMjcfFlexComp::Shell2d(panel) = &mut items[2].1 else {
+            panic!("expected Shell2d for folded_panel");
+        };
+        assert!((panel.total_mass_kg() - 0.25).abs() < 1.0e-12);
+        assert_eq!(panel.pinned, vec![true, false, true, false]);
+        // At zero gravity, curved rest shell must stay strictly at rest (zero rest-state force)!
+        panel.gravity_m_s2 = [0.0; 3];
+        let r_rest = panel
+            .step_with_contacts(0.002, &[], None, None)
+            .expect("curved-rest equilibrium step");
+        assert!(r_rest.pcg.converged);
+        assert!(
+            r_rest.bending_energy_j < 1.0e-20 && r_rest.membrane_energy_j < 1.0e-20,
+            "curved-rest shell must have zero rest elastic energy: bend={}, mem={}",
+            r_rest.bending_energy_j,
+            r_rest.membrane_energy_j
+        );
+        // Under gravity, pinned edge stays fixed while free vertices deflect downward.
+        panel.gravity_m_s2 = doc.option.gravity_m_s2;
+        for _ in 0..30 {
+            let r = panel.step_with_contacts(0.002, &[], None, None).unwrap();
+            assert!(r.pcg.converged);
+        }
+        assert_eq!(panel.pos[0], panel.world_rest_nodes[0]);
+        assert_eq!(panel.pos[2], panel.world_rest_nodes[2]);
+        assert!(panel.pos[3][2] < panel.world_rest_nodes[3][2]);
     }
 }

@@ -57,8 +57,9 @@ pub mod thermal;
 mod geometry;
 #[cfg(feature = "flexcomp-deformables")]
 pub use flexcomp_lower::{
-    FlexCompLowerError, compile_mjcf_document_flexcomps, compile_mjcf_flexcomp,
-    mjcf_flexcomp_to_grid_spec,
+    CompiledMjcfFlexComp, FlexCompLowerError, compile_mjcf_document_flexcomps,
+    compile_mjcf_document_flexcomps_any, compile_mjcf_flexcomp, compile_mjcf_flexcomp_any,
+    compile_mjcf_flexcomp_shell, mjcf_flexcomp_to_grid_spec, mjcf_flexcomp_to_shell_spec,
 };
 pub use geometry::{MeshMomentBounds, VolumeMoments};
 pub use mesh_inertia::{

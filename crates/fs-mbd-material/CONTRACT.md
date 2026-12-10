@@ -45,9 +45,13 @@ Unsafe Rust is denied by the crate root.
 `electrothermal-coupling`, `thermoelastic-coupling` and `flexcomp-deformables`
 enable their respective solver-backed composition surfaces (`flexcomp-deformables`
 exposes `flexcomp_lower::{mjcf_flexcomp_to_grid_spec, compile_mjcf_flexcomp,
-compile_mjcf_document_flexcomps}` lowering 3D MJCF `<flexcomp>` grids into
-`fs-solid::flex_contact_step::CompiledFlexCompSolid` with exact pose composition,
-MuJoCo `GridID` pins, total mass conservation, and persistent AL ground contact).
+compile_mjcf_document_flexcomps, mjcf_flexcomp_to_shell_spec, compile_mjcf_flexcomp_shell,
+CompiledMjcfFlexComp, compile_mjcf_flexcomp_any, compile_mjcf_document_flexcomps_any}`
+lowering 3D MJCF `<flexcomp dim="3">` grids into `CompiledFlexCompSolid` and 2D
+`<flexcomp dim="2" type="grid|square|direct">` shells into `CompiledFlexCompShell`
+(H1 $CR_1$ bending + K2 crease plasticity + K3 `EdgeTriMesh` + K6 persistent AL contact
++ L8 dynamic BVH refit/self-collision) with exact pose composition, MuJoCo `GridID` pins,
+and conserved total mass.
 
 ## Conformance tests
 
