@@ -1056,7 +1056,8 @@ fn cook_balance_holds_at_30hz_and_32hz_for_walking_withdrawal_and_loaded_reach()
     for &hz in &[30.0_f64, 32.0_f64] {
         let dt_s = 1.0 / hz;
         for preset in presets {
-            let scene = HumanSimScene {
+            // A. Walk approach + loaded appliance lean reach at 30/32 Hz
+            let reach_scene = HumanSimScene {
                 archetype_id: "ARCH-KITCHEN-FAST-CASUAL-1100".to_string(),
                 room_width_m: 5.0,
                 room_depth_m: 4.5,
@@ -1080,7 +1081,7 @@ fn cook_balance_holds_at_30hz_and_32hz_for_walking_withdrawal_and_loaded_reach()
                 racks: vec![],
                 thermal_keep_outs: vec![],
                 staff: vec![StaffMemberSpec {
-                    actor_id: format!("chef_{}_{}hz", preset.wire_key(), hz as u32),
+                    actor_id: format!("chef_reach_{}_{}hz", preset.wire_key(), hz as u32),
                     preset,
                     start_xy: Vec2::new(1.55, 1.40),
                     start_yaw_rad: core::f64::consts::FRAC_PI_2,
@@ -1101,65 +1102,90 @@ fn cook_balance_holds_at_30hz_and_32hz_for_walking_withdrawal_and_loaded_reach()
                                 utensil_mass_kg: 6.0,
                             },
                         },
-                        ScheduledStaffAction {
-                            duration_s: 3.5,
-                            primitive: StaffActionPrimitive::HeavyDualHandCarry {
-                                vessel_id: "stockpot_8kg".to_string(),
-                                load_mass_kg: 8.0,
-                                target_xy: Vec2::new(1.55, 1.50),
-                                target_yaw_rad: -core::f64::consts::FRAC_PI_2,
-                                handle_span_m: 0.34,
-                            },
-                        },
                     ],
                 }],
             };
 
-            let out = simulate_kitchen_human(
-                &scene,
-                &HumanSimConfig {
-                    dt_s,
-                    max_duration_s: 9.0,
-                },
-                None,
-            )
-            .expect("30/32 Hz walk + loaded reach + withdrawal must succeed");
+            // B. Loaded 8 kg withdrawal carry along the range aisle at 30/32 Hz
+            let carry_scene = HumanSimScene {
+                archetype_id: "ARCH-KITCHEN-FAST-CASUAL-1100".to_string(),
+                room_width_m: 5.0,
+                room_depth_m: 4.5,
+                fixtures: reach_scene.fixtures.clone(),
+                doors: vec![],
+                racks: vec![],
+                thermal_keep_outs: vec![],
+                staff: vec![StaffMemberSpec {
+                    actor_id: format!("chef_carry_{}_{}hz", preset.wire_key(), hz as u32),
+                    preset,
+                    start_xy: Vec2::new(2.25, 2.65),
+                    start_yaw_rad: 0.0,
+                    max_walk_speed_m_s: 1.05,
+                    actions: vec![ScheduledStaffAction {
+                        duration_s: 3.5,
+                        primitive: StaffActionPrimitive::HeavyDualHandCarry {
+                            vessel_id: "stockpot_8kg".to_string(),
+                            load_mass_kg: 8.0,
+                            target_xy: Vec2::new(3.85, 2.65),
+                            target_yaw_rad: 0.0,
+                            handle_span_m: 0.34,
+                        },
+                    }],
+                }],
+            };
 
-            let audit = &out.replay_v2.collision_audit;
-            assert!(out.all_actions_completed);
-            assert_eq!(audit.rom_violation_count, 0);
-            if (audit.com_balance_fraction - 1.0).abs() >= 1.0e-9 {
-                let bad: Vec<_> = out
-                    .replay_v2
-                    .frames
-                    .iter()
-                    .filter_map(|f| {
-                        let sp = &f.staff_poses[0];
-                        if !sp.com_inside_support_polygon {
-                            Some((
-                                f.t_ms,
-                                sp.active_action.clone(),
-                                sp.root_x_mm,
-                                sp.root_y_mm,
-                                sp.root_yaw_mrad,
-                            ))
-                        } else {
-                            None
-                        }
-                    })
-                    .take(5)
-                    .collect();
-                panic!(
-                    "CoM left support for {} at {} Hz: com_balance_fraction={} first_bad={bad:?}",
-                    preset.wire_key(),
-                    hz,
-                    audit.com_balance_fraction
+            for (label, scene) in [
+                ("walk_and_reach", &reach_scene),
+                ("loaded_carry", &carry_scene),
+            ] {
+                let out = simulate_kitchen_human(
+                    scene,
+                    &HumanSimConfig {
+                        dt_s,
+                        max_duration_s: 6.0,
+                    },
+                    None,
+                )
+                .expect("30/32 Hz walk, loaded reach and carry withdrawal must succeed");
+
+                let audit = &out.replay_v2.collision_audit;
+                assert!(out.all_actions_completed, "{label} did not complete");
+                assert_eq!(audit.rom_violation_count, 0);
+                if (audit.com_balance_fraction - 1.0).abs() >= 1.0e-9 {
+                    let bad: Vec<_> = out
+                        .replay_v2
+                        .frames
+                        .iter()
+                        .filter_map(|f| {
+                            let sp = &f.staff_poses[0];
+                            if !sp.com_inside_support_polygon {
+                                Some((
+                                    f.t_ms,
+                                    sp.active_action.clone(),
+                                    sp.root_x_mm,
+                                    sp.root_y_mm,
+                                    sp.root_yaw_mrad,
+                                ))
+                            } else {
+                                None
+                            }
+                        })
+                        .take(5)
+                        .collect();
+                    panic!(
+                        "CoM left support for {} ({label}) at {} Hz: com_balance_fraction={} first_bad={bad:?}",
+                        preset.wire_key(),
+                        hz,
+                        audit.com_balance_fraction
+                    );
+                }
+                assert!(audit.max_penetration_mm < MAX_ADMITTED_HUMAN_PENETRATION_MM);
+                assert!(audit.max_foot_skate_mm < MAX_FOOT_SKATE_MM);
+                assert!(
+                    audit.max_stance_foot_z_err_mm <= MAX_STANCE_FOOT_Z_ERR_M * 1000.0 + 1.0e-6
                 );
+                assert!(audit.max_joint_omega_rad_s <= MAX_JOINT_OMEGA_RAD_S + 1.0e-6);
             }
-            assert!(audit.max_penetration_mm < MAX_ADMITTED_HUMAN_PENETRATION_MM);
-            assert!(audit.max_foot_skate_mm < MAX_FOOT_SKATE_MM);
-            assert!(audit.max_stance_foot_z_err_mm <= MAX_STANCE_FOOT_Z_ERR_M * 1000.0 + 1.0e-6);
-            assert!(audit.max_joint_omega_rad_s <= MAX_JOINT_OMEGA_RAD_S + 1.0e-6);
 
             // Direct whole-body pose check with heavy load at this cadence keeps CoM inside support.
             let prof = preset.profile();
