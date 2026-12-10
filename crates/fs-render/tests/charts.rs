@@ -2188,6 +2188,123 @@ fn rb_003e_nurbs_miss_composes_in_mixed_scene_and_cancellation_wins() {
     });
 }
 
+#[test]
+fn rb_003g_nurbs_span_gap_reveals_mesh_and_keeps_rational_boundary() {
+    let u = fs_rep_nurbs::KnotVector::new(vec![0.0, 0.0, 0.5, 0.5, 1.0, 1.0], 1).unwrap();
+    let v = fs_rep_nurbs::KnotVector::new(vec![0.0, 0.0, 1.0, 1.0], 1).unwrap();
+    // The two original spans have disjoint x support. Their global hull
+    // straddles the gap, and their common height is exactly 1/3.
+    let surface = fs_rep_nurbs::NurbsSurface::from_homogeneous(
+        u,
+        v,
+        [-12.0, -9.0, 0.0, 3.0]
+            .map(|x| vec![[x, 0.0, 1.0, 3.0], [x, 3.0, 1.0, 3.0]])
+            .to_vec(),
+    )
+    .unwrap();
+    let mesh = TriMesh::new(
+        vec![[-2.0, 0.0, -1.0], [-1.0, 0.0, -1.0], [-1.5, 1.0, -1.0]],
+        vec![[0, 1, 2]],
+    );
+    let in_gap = Ray {
+        origin: Point3::new(-1.5, 0.5, 1.0),
+        dir: Vec3::new(0.0, 0.0, -1.0),
+    };
+    with_cx(|cx| {
+        let (index, hit) = trace_scene(
+            &[Backend::Nurbs(&surface), Backend::Mesh(&mesh)],
+            cx,
+            &in_gap,
+            3.0,
+            1e-12,
+        )
+        .unwrap()
+        .expect("mesh is visible through the original knot-span gap");
+        assert_eq!(index, 1);
+        assert_eq!(hit.point, mesh.intersect(&in_gap).unwrap().point);
+
+        let mut tight = NurbsRayBudget {
+            max_work_units: 0,
+            ..NurbsRayBudget::default()
+        };
+        let Err(NurbsRayError::WorkLimit { requested, .. }) =
+            ray_intersect_nurbs_with_budget(&surface, cx, &in_gap, 8, 1e-12, tight)
+        else {
+            panic!("zero work must refuse before traversing the surface");
+        };
+        tight.max_work_units = requested;
+        // The original search fits exactly. An optional box sweep must not
+        // spend beyond that cap or turn skipped coverage into a miss.
+        assert!(matches!(
+            ray_intersect_nurbs_with_budget(&surface, cx, &in_gap, 8, 1e-12, tight),
+            Err(NurbsRayError::IterationLimit { .. })
+        ));
+    });
+    assert_eq!(ray_intersect_nurbs(&surface, &in_gap, 8, 1e-12), Ok(None));
+
+    // The right span owns this full-break seam contact. An ordinary
+    // derivative may refuse here, but exclusion must never erase it.
+    let at_seam = Ray {
+        origin: Point3::new(-1.0, 0.5, 0.0),
+        dir: Vec3::new(3.0, 0.0, 1.0),
+    };
+    assert!(matches!(
+        ray_intersect_nurbs(&surface, &at_seam, 8, 1e-12),
+        Ok(Some(_))
+            | Err(NurbsRayError::InvalidSurface(
+                fs_rep_nurbs::NurbsError::Domain { .. }
+            ))
+    ));
+
+    // A rounded z bound at 1/3 could exclude the outer endpoint just
+    // before x reaches one. Its ordinary partials are available.
+    let at_endpoint = Ray {
+        origin: Point3::new(2.0, 0.5, 0.0),
+        dir: Vec3::new(-3.0, 0.0, 1.0),
+    };
+    let hit = ray_intersect_nurbs(&surface, &at_endpoint, 8, 1e-12)
+        .unwrap()
+        .expect("the outward box retains the rational endpoint");
+    assert!((hit.t - 1.0 / 3.0).abs() < 1e-12);
+    assert!((hit.point.x - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn rb_003h_nurbs_finite_miss_needs_coverage_inside_the_ray_budget() {
+    let knots = fs_rep_nurbs::KnotVector::new(vec![0.0, 0.0, 1.0, 1.0], 1).unwrap();
+    let tilted = fs_rep_nurbs::NurbsSurface::new(
+        knots.clone(),
+        knots,
+        &[
+            vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            vec![[1.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+        ],
+        &[vec![1.0; 2], vec![1.0; 2]],
+    )
+    .unwrap();
+    let ray = Ray {
+        origin: Point3::new(0.75, 0.5, -1.0),
+        dir: Vec3::new(0.0, 0.0, 2.0),
+    };
+    let scene = [Backend::Nurbs(&tilted)];
+    let t_at_surface = 0.875;
+    with_cx(|cx| {
+        // Disjoint finite segment, even though the same positive ray hits.
+        assert_eq!(trace_scene(&scene, cx, &ray, 0.25, 1e-12), Ok(None));
+        // The hull overlaps this segment. Finding a witness beyond it cannot
+        // establish that no in-range hit was overlooked by Newton.
+        assert_eq!(
+            trace_scene(&scene, cx, &ray, 0.75, 1e-12),
+            Err(SceneTraceError::BackendFailure(TraceTermination::StepLimit)),
+        );
+        let (index, hit) = trace_scene(&scene, cx, &ray, t_at_surface, 1e-12)
+            .unwrap()
+            .expect("the original ray parameter's endpoint is inclusive");
+        assert_eq!(index, 0);
+        assert!((hit.t - t_at_surface).abs() < 1e-12);
+    });
+}
+
 /// An octahedron-subdivision icosphere-ish mesh of the unit sphere.
 fn sphere_mesh(subdiv: usize) -> TriMesh {
     // Start from an octahedron, subdivide, project to the sphere.

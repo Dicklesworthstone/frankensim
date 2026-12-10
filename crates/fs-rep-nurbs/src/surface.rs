@@ -2415,11 +2415,66 @@ impl<'a, S: Scalar> AdmittedNurbsSurface<'a, S> {
             .map_err(|_| NurbsError::Domain {
                 what: "surface span-box allocation was refused".to_string(),
             })?;
+        let run = self.match_span_boxes_with_poll(should_cancel, |span_box| {
+            out.push(span_box);
+            true
+        });
+        match run {
+            SurfaceWorkRun::Complete(_) => Ok(SurfaceSpanBoxesRun::Complete { boxes: out }),
+            SurfaceWorkRun::Cancelled => Ok(SurfaceSpanBoxesRun::Cancelled),
+        }
+    }
+
+    /// Test the Cartesian control boxes of the nonempty original knot spans
+    /// in U-major, V-minor order, without allocating a span table.
+    ///
+    /// `Some(true)` means every box satisfied `predicate`. `Some(false)`
+    /// stops at the first nonmatching box. `None` means cancellation was
+    /// observed, including immediately before returning a predicate result.
+    /// The boxes use the scalar's ordinary division. Floating-point callers
+    /// that need outward enclosures must widen the bounds before using them.
+    ///
+    /// # Errors
+    /// Returns a structured refusal if the traversal exceeds the defensive
+    /// work envelope. The caller bounds the work done by its predicate.
+    pub fn all_span_boxes_match(
+        &self,
+        cx: Option<&Cx<'_>>,
+        predicate: impl FnMut(SurfaceSpanBox<S>) -> bool,
+    ) -> Result<Option<bool>, NurbsError> {
+        let knots_u = self.knots_u();
+        let knots_v = self.knots_v();
+        preflight_span_boxes(
+            knots_u.control_count(),
+            knots_v.control_count(),
+            knots_u.degree(),
+            knots_v.degree(),
+            0,
+        )?;
+        let mut should_cancel = || cx.is_some_and(|cx| cx.checkpoint().is_err());
+        if should_cancel() {
+            return Ok(None);
+        }
+        match self.match_span_boxes_with_poll(&mut should_cancel, predicate) {
+            SurfaceWorkRun::Complete(all_match) => Ok(Some(all_match)),
+            SurfaceWorkRun::Cancelled => Ok(None),
+        }
+    }
+
+    fn match_span_boxes_with_poll(
+        &self,
+        should_cancel: &mut impl FnMut() -> bool,
+        mut predicate: impl FnMut(SurfaceSpanBox<S>) -> bool,
+    ) -> SurfaceWorkRun<bool> {
+        let knots_u = self.knots_u();
+        let knots_v = self.knots_v();
+        let (pu, pv) = (knots_u.degree(), knots_v.degree());
         let mut operations_since_poll = 0usize;
-        for su in pu..knots_u.control_count() {
+        let mut all_match = true;
+        'spans: for su in pu..knots_u.control_count() {
             let (u0, u1) = (knots_u.knots()[su], knots_u.knots()[su + 1]);
             if surface_poll_due(&mut operations_since_poll, should_cancel) {
-                return Ok(SurfaceSpanBoxesRun::Cancelled);
+                return SurfaceWorkRun::Cancelled;
             }
             if u1 <= u0 {
                 continue;
@@ -2427,7 +2482,7 @@ impl<'a, S: Scalar> AdmittedNurbsSurface<'a, S> {
             for sv in pv..knots_v.control_count() {
                 let (v0, v1) = (knots_v.knots()[sv], knots_v.knots()[sv + 1]);
                 if surface_poll_due(&mut operations_since_poll, should_cancel) {
-                    return Ok(SurfaceSpanBoxesRun::Cancelled);
+                    return SurfaceWorkRun::Cancelled;
                 }
                 if v1 <= v0 {
                     continue;
@@ -2437,7 +2492,7 @@ impl<'a, S: Scalar> AdmittedNurbsSurface<'a, S> {
                 let mut first = true;
                 for row in &self.inner.cpw[su - pu..=su] {
                     if surface_poll_due(&mut operations_since_poll, should_cancel) {
-                        return Ok(SurfaceSpanBoxesRun::Cancelled);
+                        return SurfaceWorkRun::Cancelled;
                     }
                     for cp in &row[sv - pv..=sv] {
                         let w = cp[3];
@@ -2455,25 +2510,28 @@ impl<'a, S: Scalar> AdmittedNurbsSurface<'a, S> {
                                 }
                             }
                             if surface_poll_due(&mut operations_since_poll, should_cancel) {
-                                return Ok(SurfaceSpanBoxesRun::Cancelled);
+                                return SurfaceWorkRun::Cancelled;
                             }
                         }
                         first = false;
                         if surface_poll_due(&mut operations_since_poll, should_cancel) {
-                            return Ok(SurfaceSpanBoxesRun::Cancelled);
+                            return SurfaceWorkRun::Cancelled;
                         }
                     }
                 }
-                out.push((min, max, (u0, u1), (v0, v1)));
+                if !predicate((min, max, (u0, u1), (v0, v1))) {
+                    all_match = false;
+                    break 'spans;
+                }
                 if surface_poll_due(&mut operations_since_poll, should_cancel) {
-                    return Ok(SurfaceSpanBoxesRun::Cancelled);
+                    return SurfaceWorkRun::Cancelled;
                 }
             }
         }
         if should_cancel() {
-            return Ok(SurfaceSpanBoxesRun::Cancelled);
+            return SurfaceWorkRun::Cancelled;
         }
-        Ok(SurfaceSpanBoxesRun::Complete { boxes: out })
+        SurfaceWorkRun::Complete(all_match)
     }
 }
 
@@ -4426,6 +4484,50 @@ mod tests {
                 }
             );
         });
+    }
+
+    #[test]
+    fn streamed_span_boxes_match_collected_order_and_gate_publication() {
+        let surface = long_linear_surface();
+        let admitted = surface.admit().unwrap();
+        let boxes = admitted.span_boxes().unwrap();
+        let mut expected = boxes.into_iter();
+        assert_eq!(
+            admitted
+                .all_span_boxes_match(None, |span_box| {
+                    assert_eq!(expected.next(), Some(span_box));
+                    true
+                })
+                .unwrap(),
+            Some(true)
+        );
+        assert!(expected.next().is_none());
+
+        let mut visits = 0;
+        assert_eq!(
+            admitted
+                .all_span_boxes_match(None, |_| {
+                    visits += 1;
+                    false
+                })
+                .unwrap(),
+            Some(false)
+        );
+        assert_eq!(visits, 1);
+
+        for matches in [true, false] {
+            with_surface_cx(false, |cx| {
+                assert_eq!(
+                    admitted
+                        .all_span_boxes_match(Some(cx), |_| {
+                            cx.cancel_gate().request();
+                            matches
+                        })
+                        .unwrap(),
+                    None
+                );
+            });
+        }
     }
 
     #[test]

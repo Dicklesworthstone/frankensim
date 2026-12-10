@@ -6,8 +6,8 @@
 //! the rigorous field enclosure's zero-nearest magnitude divided by certified
 //! `L` bounds a ball around `p` in which the field cannot change sign —
 //! the certificate machinery earning visual credibility; short rigorously
-//! sign-changing residual brackets certify transverse hits), Bézier-seeded
-//! Newton intersection for NURBS patches, native triangle tracing over
+//! sign-changing residual brackets certify transverse hits), bounded
+//! hull exclusion and Newton witnesses for NURBS, native triangle tracing over
 //! a deterministic median-split BVH, and mixed-chart scenes: one scene,
 //! three backend kinds, one image.
 //!
@@ -1632,17 +1632,15 @@ impl Default for NurbsRayBudget {
 
 type NurbsRaySeed = (f64, f64, f64, f64); // (distance, u, v, ray parameter)
 
-/// NURBS ray intersection: coarse-grid seeds ranked by distance to the
-/// ray line, then 3×3 Newton on `F(u, v, t) = S(u, v) − o − t·d = 0`
-/// with the Jacobian `[S_u, S_v, −d]` — the Bézier-clipping-seeded
-/// Newton the plan names, adapted from the closest-point machinery.
+/// NURBS ray intersection after outward control-box exclusion. A coarse grid
+/// ranks seeds by distance to the ray line, then 3×3 Newton solves
+/// `F(u, v, t) = S(u, v) − o − t·d = 0` with Jacobian `[S_u, S_v, −d]`.
 ///
-/// `Ok(None)` proves that the entire positive ray misses the outward Cartesian
-/// control hull of the admitted rational surface. Otherwise a failed Newton
-/// search remains [`NurbsRayError::IterationLimit`]. Hits retain the existing
-/// numerical Newton witness; neither existence nor nearest-hit isolation is
-/// upgraded by the hull exclusion test.
-#[allow(clippy::too_many_lines)]
+/// `Ok(None)` proves that the entire positive ray misses the admitted
+/// surface. When the whole control box overlaps, spare work can exclude the
+/// original knot-span boxes individually. Failed searches with remaining
+/// overlap return [`NurbsRayError::IterationLimit`]. A hit is a numerical
+/// Newton witness; existence and nearest-hit isolation remain uncertified.
 pub fn ray_intersect_nurbs(
     surface: &NurbsSurface<f64>,
     ray: &Ray,
@@ -1653,6 +1651,7 @@ pub fn ray_intersect_nurbs(
         surface,
         None,
         ray,
+        f64::INFINITY,
         seeds_per_axis,
         eps,
         NurbsRayBudget::default(),
@@ -1689,7 +1688,15 @@ pub fn ray_intersect_nurbs_with_budget(
     eps: f64,
     budget: NurbsRayBudget,
 ) -> Result<Option<Hit>, NurbsRayError> {
-    ray_intersect_nurbs_impl(surface, Some(cx), ray, seeds_per_axis, eps, budget)
+    ray_intersect_nurbs_impl(
+        surface,
+        Some(cx),
+        ray,
+        f64::INFINITY,
+        seeds_per_axis,
+        eps,
+        budget,
+    )
 }
 
 /// Defensive cap for coarse-grid evaluations. Only the bounded best starts
@@ -1699,11 +1706,16 @@ const NURBS_RAY_MAX_SEEDS: usize = 65_536;
 /// Structure-sensitive defensive ceiling, in addition to the caller allowance.
 const NURBS_RAY_MAX_WORK_UNITS: u128 = 67_108_864;
 
+struct NurbsRayWork {
+    retained_seeds: usize,
+    scan_span_boxes: bool,
+}
+
 fn preflight_nurbs_ray_work(
     surface: &NurbsSurface<f64>,
     seed_count: usize,
     budget: NurbsRayBudget,
-) -> Result<usize, NurbsRayError> {
+) -> Result<NurbsRayWork, NurbsRayError> {
     if !(1..=64).contains(&budget.max_newton_starts)
         || !(1..=1024).contains(&budget.max_iterations_per_start)
     {
@@ -1775,19 +1787,31 @@ fn preflight_nurbs_ray_work(
             cap: work_cap,
         });
     }
-    Ok(retained_seeds)
+    // Optional disjoint-span exclusion draws only on work beyond the
+    // historical search envelope. Price every candidate span, including
+    // repeated knots, every active control visit and each outward slab test.
+    let spans_u = knots_u.control_count().saturating_sub(knots_u.degree()) as u128;
+    let spans_v = knots_v.control_count().saturating_sub(knots_v.degree()) as u128;
+    let span_pairs = spans_u.saturating_mul(spans_v);
+    let per_pair = order_u
+        .saturating_mul(order_v)
+        .saturating_mul(16)
+        .saturating_add(64);
+    let span_work = spans_u.saturating_add(span_pairs.saturating_mul(per_pair));
+    Ok(NurbsRayWork {
+        retained_seeds,
+        scan_span_boxes: span_pairs > 1 && span_work <= work_cap - requested,
+    })
 }
 
 /// A rational B-spline with admitted positive weights is a convex combination
 /// of its Cartesian controls on every original span, including one-sided
 /// limits. Project the STORED homogeneous controls with outward intervals;
 /// using rounded Cartesian points here would lose the exclusion theorem.
-/// Slab intersection uses the original ray, since normalizing a direction can
-/// underflow a nonzero component. Infinite interval bounds are conservative.
-#[allow(clippy::float_cmp)] // Exact zero identifies a parallel ray/slab pair.
 fn nurbs_control_hull_excludes_ray(
     surface: AdmittedNurbsSurface<'_, f64>,
     ray: &Ray,
+    t_max: f64,
     cx: Option<&Cx<'_>>,
 ) -> Result<bool, NurbsRayError> {
     use fs_ivl::Interval;
@@ -1806,16 +1830,27 @@ fn nurbs_control_hull_excludes_ray(
             }
         }
     }
+    let excluded = nurbs_bounds_exclude_ray(lower, upper, ray, t_max);
+    if let Some(cx) = cx {
+        cx.checkpoint()?;
+    }
+    Ok(excluded)
+}
+
+/// Use the original ray to retain even nonzero subnormal components.
+/// Infinite outward bounds keep a span eligible for search.
+#[allow(clippy::float_cmp)] // Exact zero identifies a parallel ray/slab pair.
+fn nurbs_bounds_exclude_ray(lower: [f64; 3], upper: [f64; 3], ray: &Ray, t_max: f64) -> bool {
+    use fs_ivl::Interval;
+
     let origin = [ray.origin.x, ray.origin.y, ray.origin.z];
     let direction = [ray.dir.x, ray.dir.y, ray.dir.z];
     let mut first = 0.0_f64;
-    let mut last = f64::INFINITY;
-    let mut excluded = false;
+    let mut last = t_max;
     for axis in 0..3 {
         if direction[axis] == 0.0 {
             if origin[axis] < lower[axis] || origin[axis] > upper[axis] {
-                excluded = true;
-                break;
+                return true;
             }
         } else {
             let slab = (Interval::new(lower[axis], upper[axis]) - Interval::point(origin[axis]))
@@ -1823,15 +1858,11 @@ fn nurbs_control_hull_excludes_ray(
             first = first.max(slab.lo());
             last = last.min(slab.hi());
             if first > last {
-                excluded = true;
-                break;
+                return true;
             }
         }
     }
-    if let Some(cx) = cx {
-        cx.checkpoint()?;
-    }
-    Ok(excluded)
+    false
 }
 
 /// Preserve the legacy stable ranking (distance, then ray parameter, then
@@ -1859,6 +1890,7 @@ fn ray_intersect_nurbs_impl(
     surface: &NurbsSurface<f64>,
     cx: Option<&Cx<'_>>,
     input_ray: &Ray,
+    t_max: f64,
     seeds_per_axis: usize,
     eps: f64,
     budget: NurbsRayBudget,
@@ -1886,7 +1918,8 @@ fn ray_intersect_nurbs_impl(
             cap: NURBS_RAY_MAX_SEEDS,
         });
     }
-    let retained_seeds = preflight_nurbs_ray_work(surface, seed_count, budget)?;
+    let work = preflight_nurbs_ray_work(surface, seed_count, budget)?;
+    let retained_seeds = work.retained_seeds;
     if let Some(cx) = cx {
         cx.checkpoint().map_err(NurbsRayError::from)?;
     }
@@ -1915,8 +1948,26 @@ fn ray_intersect_nurbs_impl(
     if let Some(cx) = cx {
         cx.checkpoint().map_err(NurbsRayError::from)?;
     }
-    if nurbs_control_hull_excludes_ray(surface, input_ray, cx)? {
+    if nurbs_control_hull_excludes_ray(surface, input_ray, t_max, cx)? {
         return Ok(None);
+    }
+    if work.scan_span_boxes {
+        let excluded = surface
+            .all_span_boxes_match(cx, |(lower, upper, _, _)| {
+                // Each extremum came from one correctly rounded homogeneous
+                // division. Widen it before using it as a geometric bound.
+                nurbs_bounds_exclude_ray(
+                    lower.map(f64::next_down),
+                    upper.map(f64::next_up),
+                    input_ray,
+                    t_max,
+                )
+            })
+            .map_err(NurbsRayError::InvalidSurface)?
+            .ok_or(NurbsRayError::Cancelled)?;
+        if excluded {
+            return Ok(None);
+        }
     }
     let (ulo, uhi) = surface.knots_u().domain();
     let (vlo, vhi) = surface.knots_v().domain();
@@ -2017,6 +2068,7 @@ fn ray_intersect_nurbs_impl(
                 };
                 if parameter_t.is_finite()
                     && parameter_t > 0.0
+                    && parameter_t <= t_max
                     && hit.point.x.is_finite()
                     && hit.point.y.is_finite()
                     && hit.point.z.is_finite()
@@ -2795,6 +2847,8 @@ impl core::fmt::Display for SceneTraceError {
 impl core::error::Error for SceneTraceError {}
 
 /// Trace a mixed-chart scene; returns (instance index, hit).
+/// An overlapping NURBS box without an in-range Newton witness can refuse
+/// the trace with `StepLimit` even when a farther numerical witness exists.
 #[allow(clippy::float_cmp)] // Exact all-zero direction is structurally invalid.
 pub fn trace_scene(
     backends: &[Backend<'_>],
@@ -2843,7 +2897,15 @@ pub fn trace_scene(
                     termination => return Err(SceneTraceError::BackendFailure(termination)),
                 }
             }
-            Backend::Nurbs(surface) => ray_intersect_nurbs_with_cx(surface, cx, ray, 8, eps)?,
+            Backend::Nurbs(surface) => ray_intersect_nurbs_impl(
+                surface,
+                Some(cx),
+                ray,
+                t_max,
+                8,
+                eps,
+                NurbsRayBudget::default(),
+            )?,
             Backend::Mesh(mesh) => mesh.intersect_with_cx_bounded(cx, ray, t_max)?,
         };
         if let Some(h) = hit.filter(|hit| hit.t > 0.0 && hit.t <= t_max)

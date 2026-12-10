@@ -1671,6 +1671,15 @@ angular power integrals; native scalar/polarized controls exercise shared use.
   a direct-call preview surface, never a production geometry decision.
   Mixed-scene tracing returns `Result`, propagates cancellation and chart
   refusal, and enforces `t_max` uniformly across charts, NURBS, and meshes.
+  The NURBS backend checks the whole outward control box against the original
+  ray parameters through the inclusive cutoff. When work remains after
+  reserving the Newton search, it can also exclude every original knot-span box
+  individually, with bounded cancellation polling and no retained span table.
+  A mixed-scene NURBS miss applies to that finite interval. Standalone
+  positive-ray calls require the same exclusion over the entire positive ray.
+  Newton exhaustion with overlapping boxes returns `StepLimit` in a scene.
+  Invalid arithmetic or unavailable ordinary partials can refuse evaluation.
+  An admitted Newton witness is numerical.
   `TriMesh` uses Woop/Benthin/Wald shear-space intersections over a
   deterministic median-split BVH with outward-rounded slab pruning;
   `bvh_fingerprint` is a stable diagnostic receipt over its sorted layout.
