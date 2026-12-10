@@ -363,13 +363,24 @@ fn solve_spd_small<const M: usize>(
     dim: usize,
 ) -> Option<[f64; 5]> {
     debug_assert!(dim <= M && M <= 5);
+    let mut max_diag = 0.0_f64;
+    for j in 0..dim {
+        let d = (h[j][j] + lambda).abs();
+        if !d.is_finite() {
+            return None;
+        }
+        if d > max_diag {
+            max_diag = d;
+        }
+    }
+    let min_pivot = (1.0e-30 * max_diag.max(MIN_DIAG)).max(1.0e-300);
     let mut l = [[0.0_f64; 5]; 5];
     for j in 0..dim {
         let mut s = h[j][j] + lambda;
         for k in 0..j {
             s -= l[j][k] * l[j][k];
         }
-        if !(s > MIN_DIAG && s.is_finite()) {
+        if !(s > min_pivot && s.is_finite()) {
             return None;
         }
         let ljj = s.sqrt();
@@ -412,7 +423,7 @@ fn solve_unit_ball_qcqp(h: &[[f64; 5]; 5], c: &[f64; 5], td: usize) -> [f64; 5] 
         neg_c[k] = -c[k];
         c_norm_sq += c[k] * c[k];
     }
-    if c_norm_sq <= MIN_DIAG * MIN_DIAG {
+    if !(c_norm_sq > 0.0 && c_norm_sq.is_finite()) {
         return [0.0; 5];
     }
 
@@ -477,10 +488,15 @@ fn solve_unit_ball_qcqp(h: &[[f64; 5]; 5], c: &[f64; 5], td: usize) -> [f64; 5] 
                 y_dy += y[k] * dy[k];
             }
             let dphi = -2.0 * y_dy;
-            if dphi < -MIN_DIAG {
-                let cand = la - phi / dphi;
-                if cand > lo && cand < hi {
-                    cand
+            if dphi < 0.0 && dphi.is_finite() {
+                let step = phi / dphi;
+                if step.is_finite() {
+                    let cand = la - step;
+                    if cand > lo && cand < hi {
+                        cand
+                    } else {
+                        0.5 * (lo + hi)
+                    }
                 } else {
                     0.5 * (lo + hi)
                 }
@@ -506,6 +522,16 @@ fn solve_unit_ball_qcqp(h: &[[f64; 5]; 5], c: &[f64; 5], td: usize) -> [f64; 5] 
         let inv = 1.0 / n2.sqrt();
         for v in &mut best_y[..td] {
             *v *= inv;
+        }
+        let mut n2_after = 0.0;
+        for &v in &best_y[..td] {
+            n2_after += v * v;
+        }
+        if n2_after > 1.0 {
+            let inv2 = 1.0_f64.next_down() / n2_after.sqrt();
+            for v in &mut best_y[..td] {
+                *v *= inv2;
+            }
         }
     }
     best_y
@@ -611,6 +637,19 @@ fn pgs_sweep_dense(
                     let y = solve_unit_ball_qcqp(&h_scaled, &c_scaled, td);
                     for i in 0..td {
                         force[start + 1 + i] = mu[i] * new_fn * y[i];
+                    }
+                    // Guard 1-ULP roundoff in `(mu[i] * new_fn * y[i]) / mu[i]`.
+                    let mut scaled_sq = 0.0;
+                    for i in 0..td {
+                        let s = force[start + 1 + i] / mu[i];
+                        scaled_sq += s * s;
+                    }
+                    let scaled_n = scaled_sq.sqrt();
+                    if scaled_n > new_fn {
+                        let tighten = new_fn.next_down() / scaled_n;
+                        for i in 0..td {
+                            force[start + 1 + i] *= tighten;
+                        }
                     }
                 }
 
@@ -872,8 +911,8 @@ pub fn solve_pgs_nesterov(
 
         // 4. O'Donoghue–Candès adaptive gradient restart:
         //    restart when correction (f_new - f_mom) opposes extrapolation (f_mom - f_prev).
+        let mut restart = false;
         if config.enable_nesterov {
-            let mut restart = false;
             if iter > 0 {
                 let mut dot_ce = 0.0;
                 for i in 0..n {
@@ -891,7 +930,7 @@ pub fn solve_pgs_nesterov(
             }
         }
 
-        if scaled_imp < config.tolerance {
+        if !restart && scaled_imp < config.tolerance {
             converged = true;
             break;
         }
@@ -1112,5 +1151,49 @@ mod tests {
             ),
             Err(PgsNesterovError::InvalidBlock { .. })
         ));
+    }
+
+    #[test]
+    fn pgs_nesterov_handles_condim6_tiny_rolling_friction_on_heavy_body() {
+        // Heavy-body Delassus A_ii = 1e-8 with MuJoCo default rolling friction mu_roll = 1e-4:
+        // scaled Hessian diagonal mu_roll^2 * A_ii = 1e-16 (below MIN_DIAG = 1e-15).
+        // Sticking contact must still solve to exact interior solution f = -A^{-1} b.
+        let n = 6;
+        let mut a = vec![0.0; n * n];
+        for i in 0..n {
+            a[i * n + i] = 1.0e-8;
+        }
+        // Normal push yields f_n = 1000 N; gentle tangential/rolling loads stay well inside cone.
+        let b = [-1.0e-5, 1.0e-6, -5.0e-7, 1.0e-8, -2.0e-10, 1.5e-10];
+        let mu = [1.0, 1.0, 0.005, 1.0e-4, 1.0e-4];
+        let blocks = [ConstraintBlock::EllipticCone {
+            start: 0,
+            dim: 6,
+            mu,
+        }];
+        let mut f = vec![0.0; n];
+        let mut ws = PgsNesterovWorkspace::with_capacity(n, 1);
+        let cfg = PgsNesterovConfig {
+            max_iterations: 50,
+            tolerance: 1.0e-18,
+            ..PgsNesterovConfig::default()
+        };
+        let rec = solve_pgs_nesterov(&a, &b, &blocks, &cfg, &mut f, &mut ws).unwrap();
+        assert!(rec.converged);
+        // Exact unconstrained interior optimum: f[k] = -b[k] / a[k,k] = [1000, -100, 50, -1, 0.02, -0.015].
+        let expected = [1000.0, -100.0, 50.0, -1.0, 0.02, -0.015];
+        for k in 0..6 {
+            assert!(
+                (f[k] - expected[k]).abs() <= 1.0e-9,
+                "row {k}: got {}, expected {}",
+                f[k],
+                expected[k]
+            );
+        }
+        let mut scaled_sq = 0.0;
+        for k in 0..5 {
+            scaled_sq += (f[1 + k] / mu[k]).powi(2);
+        }
+        assert!(scaled_sq.sqrt() <= f[0]);
     }
 }

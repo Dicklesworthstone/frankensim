@@ -1470,3 +1470,311 @@ fn pyramid_encode_decode_roundtrip_and_nonnegative_inscribed_projection() {
     assert!((dec[1] / outside[1] - 10.0 / 14.0).abs() < 1e-12);
     assert!((dec[2] / outside[2] - 10.0 / 14.0).abs() < 1e-12);
 }
+
+#[test]
+fn dual_pgs_nesterov_strong_duality_on_sticking_mixed_problem() {
+    use fs_contact::primal_proximal::{
+        DUAL_PGS_MODEL_FORM, PgsNesterovConfig, solve_dual_pgs_nesterov,
+    };
+
+    // 4-DoF SPD mass matrix with off-diagonal inertial coupling.
+    let nv = 4;
+    let mass = vec![
+        2.5, 0.3, 0.0, 0.05, //
+        0.3, 1.8, -0.2, 0.0, //
+        0.0, -0.2, 3.0, 0.05, //
+        0.05, 0.0, 0.05, 1.4,
+    ];
+    let qfrc_smooth = vec![-12.0, 2.0, -1.5, 3.5];
+
+    let eq = EqualityRow {
+        jacobian: vec![0.0, 0.5, -0.5, 0.0],
+        aref: 0.0,
+        compliance: 2.0e-3,
+    };
+    let fl = FrictionLossRow {
+        jacobian: vec![0.0, 0.0, 1.0, 0.0],
+        aref: 0.0,
+        compliance: 1.0e-3,
+        limit: 4.0,
+    };
+    // Contact 0: sticking elliptic Slide3 with anisotropic friction & impratio = 2.0.
+    let c_stick = PrimalContact {
+        dim: ContactDim::Slide3,
+        encoding: ConeEncoding::Elliptic,
+        friction: [0.8, 0.5, 0.01, 0.001, 0.001],
+        normal_compliance: 1.0e-3,
+        impratio: 2.0,
+        jacobian: vec![
+            1.0, 0.0, 0.0, 0.0, // normal
+            0.0, 1.0, 0.0, 0.0, // slide1
+            0.0, 0.0, 1.0, 0.0, // slide2
+        ],
+        aref: [0.0; 6],
+        adhesion: 0.0,
+    };
+    // Contact 1: adhesive Normal1 contact pulling in tension (f_n < 0) against +3.5 N pull.
+    let c_adh = PrimalContact {
+        dim: ContactDim::Normal1,
+        encoding: ConeEncoding::Elliptic,
+        friction: [0.0; 5],
+        normal_compliance: 2.0e-3,
+        impratio: 1.0,
+        jacobian: vec![0.0, 0.0, 0.0, 1.0],
+        aref: [0.0; 6],
+        adhesion: 6.0,
+    };
+    // Contact 2: pyramidal Slide3 contact.
+    let c_pyr = PrimalContact {
+        dim: ContactDim::Slide3,
+        encoding: ConeEncoding::Pyramidal,
+        friction: [0.6, 0.6, 0.01, 0.001, 0.001],
+        normal_compliance: 1.5e-3,
+        impratio: 1.0,
+        jacobian: vec![
+            0.5, 0.0, 0.5, 0.0, //
+            0.0, 0.5, 0.0, 0.0, //
+            0.0, 0.0, 0.5, 0.0,
+        ],
+        aref: [-0.1, 0.0, 0.0, 0.0, 0.0, 0.0],
+        adhesion: 1.5,
+    };
+
+    let problem = PrimalProblem {
+        nv,
+        mass_matrix: &mass,
+        metric_addition: None,
+        qfrc_smooth: &qfrc_smooth,
+        initial_qacc: None,
+        equalities: &[eq],
+        friction_loss: &[fl],
+        contacts: &[c_stick, c_adh, c_pyr],
+    };
+
+    let primal_sol = solve_primal_proximal(
+        &problem,
+        PrimalSolverConfig {
+            tolerance: 1.0e-13,
+            max_iterations: 200,
+            ..PrimalSolverConfig::default()
+        },
+    )
+    .expect("primal solve");
+    let pgs_cfg = PgsNesterovConfig {
+        max_iterations: 2000,
+        tolerance: 1.0e-15,
+        ..PgsNesterovConfig::default()
+    };
+    let (dual_sol, pgs_rec) = solve_dual_pgs_nesterov(&problem, pgs_cfg).expect("dual PGS solve");
+
+    assert!(pgs_rec.converged, "PGS did not converge: {pgs_rec:?}");
+    assert_eq!(dual_sol.receipt.authority, NumericalKind::Estimate);
+    assert_eq!(dual_sol.receipt.color_rank, ColorRank::Estimated);
+    assert_eq!(dual_sol.receipt.model_form, DUAL_PGS_MODEL_FORM);
+    assert!(dual_sol.receipt.converged);
+    assert!(
+        dual_sol.receipt.max_cone_violation <= 1.0e-12,
+        "cone violated: {}",
+        dual_sol.receipt.max_cone_violation
+    );
+    // Contact 1 pulls in genuine adhesion tension.
+    assert!(
+        dual_sol.contact_forces[1][0] < -1.0,
+        "expected tensile adhesion force, got {}",
+        dual_sol.contact_forces[1][0]
+    );
+    assert!(dual_sol.receipt.total_adhesion_pull > 1.0);
+
+    // Contact 0 must be strictly sticking (Quadratic) so primal & dual obey exact strong duality.
+    assert_eq!(primal_sol.contact_states[0], ConstraintState::Quadratic);
+    assert_eq!(dual_sol.contact_states[0], ConstraintState::Quadratic);
+    // Exact strong duality on sticking contacts + equalities + frictionloss + pyramidal.
+    for i in 0..nv {
+        assert!(
+            (dual_sol.qacc[i] - primal_sol.qacc[i]).abs() < 1.0e-5,
+            "qacc[{i}] mismatch: dual={} primal={}",
+            dual_sol.qacc[i],
+            primal_sol.qacc[i]
+        );
+    }
+    for (ci, (df, pf)) in dual_sol
+        .contact_forces
+        .iter()
+        .zip(primal_sol.contact_forces.iter())
+        .enumerate()
+    {
+        for k in 0..3 {
+            assert!(
+                (df[k] - pf[k]).abs() < 1.0e-4,
+                "contact {ci}[{k}] force mismatch: dual={} primal={}",
+                df[k],
+                pf[k]
+            );
+        }
+    }
+    assert!(
+        (dual_sol.receipt.total_adhesion_pull - primal_sol.receipt.total_adhesion_pull).abs()
+            < 1.0e-4
+    );
+
+    // Bitwise determinism across repeated solves.
+    let (dual_repeat, pgs_repeat) = solve_dual_pgs_nesterov(&problem, pgs_cfg).unwrap();
+    assert_eq!(dual_repeat, dual_sol);
+    assert_eq!(pgs_repeat, pgs_rec);
+}
+
+#[test]
+fn dual_pgs_nesterov_eliminates_sliding_normal_dilation_vs_associated_primal() {
+    use fs_contact::primal_proximal::{PgsNesterovConfig, solve_dual_pgs_nesterov};
+
+    // Single 1 kg particle on a horizontal plane: normal axis = DoF 0, tangents = DoFs 1, 2.
+    // Pressed downward with 10 N while sliding rapidly along +t1 at 8 m/s (1-step impulse form).
+    let mass = vec![
+        1.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, //
+        0.0, 0.0, 1.0,
+    ];
+    let qfrc_smooth = vec![-10.0, 8.0, 0.0];
+    let mu = 0.5;
+    let r0 = 1.0e-6;
+    let contact = PrimalContact {
+        dim: ContactDim::Slide3,
+        encoding: ConeEncoding::Elliptic,
+        friction: [mu, mu, 0.005, 1.0e-4, 1.0e-4],
+        normal_compliance: r0,
+        impratio: 1.0,
+        jacobian: vec![
+            1.0, 0.0, 0.0, // normal
+            0.0, 1.0, 0.0, // slide1
+            0.0, 0.0, 1.0, // slide2
+        ],
+        aref: [0.0; 6],
+        adhesion: 0.0,
+    };
+    let problem = PrimalProblem {
+        nv: 3,
+        mass_matrix: &mass,
+        metric_addition: None,
+        qfrc_smooth: &qfrc_smooth,
+        initial_qacc: None,
+        equalities: &[],
+        friction_loss: &[],
+        contacts: &[contact],
+    };
+
+    let primal_sol =
+        solve_primal_proximal(&problem, PrimalSolverConfig::default()).expect("primal solve");
+    let (dual_sol, pgs_rec) =
+        solve_dual_pgs_nesterov(&problem, PgsNesterovConfig::default()).expect("dual PGS solve");
+
+    assert!(pgs_rec.converged);
+    // Associated-cone primal exhibits classic normal dilation v_n ~ mu * v_t > 1.0.
+    assert!(
+        primal_sol.qacc[0] > 1.0,
+        "expected associated-cone normal dilation, got v_n={}",
+        primal_sol.qacc[0]
+    );
+    // Non-associated dual PGS has ZERO artificial sliding normal dilation:
+    // f_n = 10 / (1 + R0), f_t1 = -mu * f_n, v_n = -R0 * f_n ~ -1e-5.
+    let expected_fn = 10.0 / (1.0 + r0);
+    let expected_vn = -r0 * expected_fn;
+    let expected_ft1 = -mu * expected_fn;
+    assert!(
+        (dual_sol.qacc[0] - expected_vn).abs() < 1.0e-9,
+        "dual PGS normal velocity drifted: got {}, expected {}",
+        dual_sol.qacc[0],
+        expected_vn
+    );
+    assert!((dual_sol.contact_forces[0][0] - expected_fn).abs() < 1.0e-8);
+    assert!((dual_sol.contact_forces[0][1] - expected_ft1).abs() < 1.0e-8);
+    assert!(dual_sol.contact_forces[0][2].abs() < 1.0e-12);
+    assert_eq!(dual_sol.contact_states[0], ConstraintState::Cone);
+    assert!(dual_sol.receipt.max_cone_violation <= 1.0e-12);
+
+    // Invalid PgsNesterovConfig fails closed even on unconstrained (nefc == 0) problems.
+    let empty_prob = PrimalProblem {
+        nv: 3,
+        mass_matrix: &mass,
+        metric_addition: None,
+        qfrc_smooth: &qfrc_smooth,
+        initial_qacc: None,
+        equalities: &[],
+        friction_loss: &[],
+        contacts: &[],
+    };
+    assert!(solve_dual_pgs_nesterov(
+        &empty_prob,
+        PgsNesterovConfig {
+            max_iterations: 0,
+            ..PgsNesterovConfig::default()
+        },
+    )
+    .is_err());
+    assert!(solve_dual_pgs_nesterov(
+        &empty_prob,
+        PgsNesterovConfig {
+            tolerance: -1.0,
+            ..PgsNesterovConfig::default()
+        },
+    )
+    .is_err());
+
+    // Condim = 6 with MuJoCo default tiny rolling friction (1e-4) on a heavy body (m = 1e4 kg)
+    // exercises scaled Hessian entries mu_roll^2 * A_ii ~ 1e-16 < 1e-15 in `pgs_nesterov`.
+    let mut heavy_mass = vec![0.0_f64; 36];
+    for i in 0..6 {
+        heavy_mass[i * 6 + i] = 1.0e4;
+    }
+    let heavy_qfrc = vec![-1.0e3, 50.0, -25.0, 0.5, -0.01, 0.008];
+    let mut id6 = vec![0.0_f64; 36];
+    for i in 0..6 {
+        id6[i * 6 + i] = 1.0;
+    }
+    let roll6 = PrimalContact {
+        dim: ContactDim::Roll6,
+        encoding: ConeEncoding::Elliptic,
+        friction: [1.0, 1.0, 0.005, 1.0e-4, 1.0e-4],
+        normal_compliance: 1.0e-8,
+        impratio: 1.0,
+        jacobian: id6,
+        aref: [0.0; 6],
+        adhesion: 0.0,
+    };
+    let heavy_prob = PrimalProblem {
+        nv: 6,
+        mass_matrix: &heavy_mass,
+        metric_addition: None,
+        qfrc_smooth: &heavy_qfrc,
+        initial_qacc: None,
+        equalities: &[],
+        friction_loss: &[],
+        contacts: &[roll6],
+    };
+    let primal_roll = solve_primal_proximal(
+        &heavy_prob,
+        PrimalSolverConfig {
+            tolerance: 1.0e-13,
+            ..PrimalSolverConfig::default()
+        },
+    )
+    .expect("primal roll6");
+    let (dual_roll, roll_rec) = solve_dual_pgs_nesterov(
+        &heavy_prob,
+        PgsNesterovConfig {
+            max_iterations: 200,
+            tolerance: 1.0e-18,
+            ..PgsNesterovConfig::default()
+        },
+    )
+    .expect("dual roll6");
+    assert!(roll_rec.converged);
+    assert!(dual_roll.receipt.max_cone_violation <= 1.0e-12);
+    for k in 0..6 {
+        assert!(
+            (dual_roll.contact_forces[0][k] - primal_roll.contact_forces[0][k]).abs() <= 1.0e-5,
+            "heavy roll6 force[{k}] mismatch: dual={} primal={}",
+            dual_roll.contact_forces[0][k],
+            primal_roll.contact_forces[0][k]
+        );
+    }
+}

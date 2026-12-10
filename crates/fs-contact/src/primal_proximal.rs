@@ -58,6 +58,10 @@ use fs_sparse::chol_update::{
     SparseRank1Op, SparseUpdateKind, chol_factor_sparse_reverse, chol_solve_sparse_reverse,
     chol_update_sparse_reverse, should_fold_cones_sparse,
 };
+pub use fs_solver::pgs_nesterov::{PgsNesterovConfig, PgsNesterovReceipt};
+use fs_solver::pgs_nesterov::{
+    ConstraintBlock, PgsNesterovError, PgsNesterovWorkspace, evaluate_dual_cost, solve_pgs_nesterov,
+};
 
 use crate::frictional_multicontact::{
     FrictionalContact, FrictionalContactConfig, NormalVelocityLaw, compute_inertia_scale,
@@ -69,6 +73,9 @@ pub const PRIMAL_PROXIMAL_ESTIMATOR_ID: &str = "fs-contact::primal_proximal";
 
 /// Machine-readable model-form label declaring soft-normal associated-cone physics.
 pub const PRIMAL_PROXIMAL_MODEL_FORM: &str = "soft-normal associated-cone";
+
+/// Machine-readable model-form label declaring soft-normal non-associated dual-PGS physics.
+pub const DUAL_PGS_MODEL_FORM: &str = "soft-normal non-associated dual-PGS";
 
 /// Default 5-tuple friction `[slide1, slide2, spin, roll1, roll2]` (MuJoCo convention).
 pub const DEFAULT_FRICTION_TUPLE: FrictionTuple = [1.0_f64, 1.0, 0.005, 0.0001, 0.0001];
@@ -4126,6 +4133,332 @@ pub fn solve_primal_proximal(
         last_max_ds,
         outer_converged,
     ))
+}
+
+fn map_pgs_error(err: PgsNesterovError) -> PrimalProximalError {
+    match err {
+        PgsNesterovError::DimensionMismatch { .. } => PrimalProximalError::InvalidDimension {
+            reason: "dual PGS buffer dimension mismatch",
+        },
+        PgsNesterovError::InvalidConfig { reason }
+        | PgsNesterovError::InvalidBlock { reason, .. } => {
+            PrimalProximalError::InvalidConfig { reason }
+        }
+        PgsNesterovError::NonFinite { label, .. } => {
+            PrimalProximalError::NonFiniteInput { field: label }
+        }
+        PgsNesterovError::NonPositiveDiagonal { row, .. } => {
+            PrimalProximalError::MetricNotSpd { index: row }
+        }
+    }
+}
+
+/// Solve the unified soft-normal **non-associated** coupled-cone dual problem
+/// using Nesterov-accelerated shuffled Projected Gauss-Seidel with
+/// O'Donoghue–Candès adaptive gradient restart ([`fs_solver::pgs_nesterov::solve_pgs_nesterov`],
+/// matching MuJoCo `mj_solPGS`).
+///
+/// Shares the exact `encode_system` representation (`M_tilde = M + S`, `impratio`,
+/// anisotropic 5-tuple friction, `condim in {1, 3, 4, 6}`, `Elliptic`/`Pyramidal`,
+/// equalities, dry `frictionloss`, and translated-cone `adhesion >= 0`) with
+/// [`solve_primal_proximal`], while solving each `Elliptic` contact via a normal
+/// complementarity update followed by an exact tangent unit-ball QCQP (holding
+/// `f_n` fixed) — eliminating associated-cone normal dilation on sliding contacts.
+///
+/// Authority is strictly [`NumericalKind::Estimate`] with
+/// `model_form = DUAL_PGS_MODEL_FORM`.
+pub fn solve_dual_pgs_nesterov(
+    problem: &PrimalProblem<'_>,
+    cfg: PgsNesterovConfig,
+) -> Result<(PrimalSolution, PgsNesterovReceipt), PrimalProximalError> {
+    if cfg.max_iterations == 0 {
+        return Err(PrimalProximalError::InvalidConfig {
+            reason: "max_iterations must be > 0",
+        });
+    }
+    if !(cfg.tolerance.is_finite() && cfg.tolerance >= 0.0) {
+        return Err(PrimalProximalError::InvalidConfig {
+            reason: "tolerance must be finite and nonnegative",
+        });
+    }
+    if !(cfg.improvement_scale.is_finite() && cfg.improvement_scale > 0.0) {
+        return Err(PrimalProximalError::InvalidConfig {
+            reason: "improvement_scale must be finite and positive",
+        });
+    }
+
+    let enc = encode_system(problem)?;
+    let nv = enc.nv;
+    let nefc = enc.nefc;
+
+    if nefc == 0 {
+        let mut sol = unconstrained_solution(&enc, PrimalSolverConfig::default());
+        sol.receipt.model_form = DUAL_PGS_MODEL_FORM;
+        return Ok((
+            sol,
+            PgsNesterovReceipt {
+                iterations: 0,
+                nesterov_restarts: 0,
+                converged: true,
+                final_improvement: 0.0,
+                final_dual_cost: 0.0,
+            },
+        ));
+    }
+
+    let scaled_imp = cfg.improvement_scale * enc.scale;
+    if !(scaled_imp.is_finite() && scaled_imp > 0.0) {
+        return Err(PrimalProximalError::InvalidConfig {
+            reason: "scaled improvement_scale out of finite positive range",
+        });
+    }
+    let eff_cfg = PgsNesterovConfig {
+        improvement_scale: scaled_imp,
+        ..cfg
+    };
+
+    let nn_efc = nefc
+        .checked_mul(nefc)
+        .ok_or(PrimalProximalError::InvalidDimension {
+            reason: "nefc * nefc overflow in dual PGS Delassus matrix",
+        })?;
+    let w_len = nefc
+        .checked_mul(nv)
+        .ok_or(PrimalProximalError::InvalidDimension {
+            reason: "nefc * nv overflow in dual PGS mobility workspace",
+        })?;
+    let mut qacc_smooth = vec![0.0_f64; nv];
+    enc.solve_metric_precond(&enc.qfrc_smooth, &mut qacc_smooth);
+
+    let mut b = vec![0.0_f64; nefc];
+    enc.mul_j(&qacc_smooth, &mut b);
+    for (bi, &ai) in b.iter_mut().zip(enc.aref.iter()) {
+        *bi -= ai;
+    }
+
+    // Build W = M_tilde^{-1} * J^T (nefc columns of length nv) and symmetric SPD
+    // Delassus matrix A = J * W + diag(R).
+    let mut w_cols = vec![0.0_f64; w_len];
+    let mut rhs_row = vec![0.0_f64; nv];
+    for r in 0..nefc {
+        rhs_row.fill(0.0);
+        for (&c, &v) in enc.row_cols[r].iter().zip(enc.row_vals[r].iter()) {
+            rhs_row[c] = v;
+        }
+        enc.solve_metric_precond(&rhs_row, &mut w_cols[(r * nv)..((r + 1) * nv)]);
+    }
+
+    let mut a_dense = vec![0.0_f64; nn_efc];
+    for r in 0..nefc {
+        let cols_r = &enc.row_cols[r];
+        let vals_r = &enc.row_vals[r];
+        for c in 0..=r {
+            let wc = &w_cols[(c * nv)..((c + 1) * nv)];
+            let mut sum = 0.0_f64;
+            for (&col, &val) in cols_r.iter().zip(vals_r.iter()) {
+                sum += val * wc[col];
+            }
+            if r == c {
+                sum += enc.r_vec[r];
+            }
+            a_dense[r * nefc + c] = sum;
+            a_dense[c * nefc + r] = sum;
+        }
+    }
+
+    let mut blocks = Vec::with_capacity(enc.ne + enc.nf + enc.groups.len());
+    for row in 0..enc.ne {
+        blocks.push(ConstraintBlock::Equality { row });
+    }
+    for k in 0..enc.nf {
+        let row = enc.ne + k;
+        let lim = enc.floss[k];
+        blocks.push(ConstraintBlock::BoxBounded {
+            row,
+            lower: -lim,
+            upper: lim,
+        });
+    }
+    for g in &enc.groups {
+        match g.kind {
+            ContactGroupKind::Unilateral | ContactGroupKind::Pyramidal => {
+                for k in 0..g.row_count {
+                    blocks.push(ConstraintBlock::NonNegative {
+                        row: g.row_start + k,
+                    });
+                }
+            }
+            ContactGroupKind::Elliptic => {
+                blocks.push(ConstraintBlock::EllipticCone {
+                    start: g.row_start,
+                    dim: g.dim.dim(),
+                    mu: g.friction,
+                });
+            }
+        }
+    }
+
+    // Optional cost-guarded warmstart from `initial_qacc`: adopt iff dual cost beats g = 0 (0.0).
+    let mut g_force = vec![0.0_f64; nefc];
+    let mut warmstart_accepted = false;
+    if let Some(q0) = problem.initial_qacc {
+        let mut jaref0 = vec![0.0_f64; nefc];
+        enc.mul_j(q0, &mut jaref0);
+        for (j, &a) in jaref0.iter_mut().zip(enc.aref.iter()) {
+            *j -= a;
+        }
+        let mut st0 = vec![ConstraintState::Satisfied; nefc];
+        let mut g_cand = vec![0.0_f64; nefc];
+        let _ = enc.update_constraints(&jaref0, &mut st0, &mut g_cand);
+        let cost_cand = evaluate_dual_cost(&a_dense, &b, &g_cand);
+        if cost_cand.is_finite() && cost_cand < 0.0 {
+            g_force.copy_from_slice(&g_cand);
+            warmstart_accepted = true;
+        }
+    }
+
+    let mut pgs_ws = PgsNesterovWorkspace::with_capacity(nefc, blocks.len());
+    let pgs_receipt = solve_pgs_nesterov(
+        &a_dense,
+        &b,
+        &blocks,
+        &eff_cfg,
+        &mut g_force,
+        &mut pgs_ws,
+    )
+    .map_err(map_pgs_error)?;
+
+    // Recover primal qacc = M_tilde^{-1} (enc.qfrc_smooth + J^T g_force) and physical forces.
+    let mut jt_g = vec![0.0_f64; nv];
+    enc.mul_jt(&g_force, &mut jt_g);
+    let mut total_rhs = vec![0.0_f64; nv];
+    for i in 0..nv {
+        total_rhs[i] = enc.qfrc_smooth[i] + jt_g[i];
+    }
+    let mut qacc = vec![0.0_f64; nv];
+    enc.solve_metric_precond(&total_rhs, &mut qacc);
+
+    let mut qfrc_constraint = jt_g;
+    if enc.has_adhesion {
+        for (dst, &adh) in qfrc_constraint.iter_mut().zip(enc.qfrc_adhesion.iter()) {
+            *dst += adh;
+        }
+    }
+
+    let mut ma = vec![0.0_f64; nv];
+    enc.mul_m(&qacc, &mut ma);
+    let mut grad = vec![0.0_f64; nv];
+    enc.update_grad(&ma, &g_force, &mut grad);
+    let final_gradient_norm = scaled_norm(&grad);
+    let final_scaled_gradient = enc.scale * final_gradient_norm;
+
+    let mut efc_jar_unshifted = vec![0.0_f64; nefc];
+    enc.mul_j(&qacc, &mut efc_jar_unshifted);
+    for (j, &a) in efc_jar_unshifted.iter_mut().zip(enc.aref.iter()) {
+        *j -= a;
+    }
+
+    // Classify constraint active-set states directly from solved dual forces g_force.
+    let mut efc_state = vec![ConstraintState::Satisfied; nefc];
+    for st in efc_state.iter_mut().take(enc.ne) {
+        *st = ConstraintState::Quadratic;
+    }
+    for k in 0..enc.nf {
+        let r = enc.ne + k;
+        let lim = enc.floss[k];
+        let f = g_force[r];
+        efc_state[r] = if lim == 0.0 {
+            if efc_jar_unshifted[r] <= 0.0 {
+                ConstraintState::LinearNeg
+            } else {
+                ConstraintState::LinearPos
+            }
+        } else if f >= lim * (1.0 - 1.0e-9) {
+            ConstraintState::LinearNeg
+        } else if f <= -lim * (1.0 - 1.0e-9) {
+            ConstraintState::LinearPos
+        } else {
+            ConstraintState::Quadratic
+        };
+    }
+    for g in &enc.groups {
+        let st = g.row_start;
+        match g.kind {
+            ContactGroupKind::Unilateral | ContactGroupKind::Pyramidal => {
+                for k in 0..g.row_count {
+                    let r = st + k;
+                    efc_state[r] = if g_force[r] > 0.0 {
+                        ConstraintState::Quadratic
+                    } else {
+                        ConstraintState::Satisfied
+                    };
+                }
+            }
+            ContactGroupKind::Elliptic => {
+                let d = g.dim.dim();
+                let fn_val = g_force[st];
+                let cs = if fn_val <= 0.0 {
+                    ConstraintState::Satisfied
+                } else {
+                    let m = g.dim.friction_dim();
+                    let tn = cone_normalized_tangent_norm(
+                        m,
+                        g.friction,
+                        &g_force[(st + 1)..(st + d)],
+                    );
+                    if tn >= fn_val * (1.0 - 1.0e-6) {
+                        ConstraintState::Cone
+                    } else {
+                        ConstraintState::Quadratic
+                    }
+                };
+                for k in 0..d {
+                    efc_state[st + k] = cs;
+                }
+            }
+        }
+    }
+
+    let (contact_forces, contact_states, max_cone_violation, total_adhesion_pull) =
+        assemble_physical_contacts(&enc, &g_force, &efc_state);
+
+    let sol = PrimalSolution {
+        qacc,
+        qfrc_constraint,
+        efc_force: g_force,
+        efc_jar_unshifted,
+        efc_prox_shift: vec![0.0_f64; nefc],
+        efc_state,
+        contact_forces,
+        contact_states,
+        receipt: PrimalProximalReceipt {
+            authority: NumericalKind::Estimate,
+            color_rank: ColorRank::Estimated,
+            model_form: DUAL_PGS_MODEL_FORM,
+            solver_mode: PrimalSolverMode::Newton,
+            backend: HessianBackend::Dense,
+            inner_iterations: pgs_receipt.iterations,
+            outer_iterations: 0,
+            linesearch_evaluations: 0,
+            rank1_updates: 0,
+            refactorizations: 0,
+            predictor_steps_accepted: 0,
+            final_gradient_norm,
+            final_scaled_gradient,
+            final_newton_decrement: 0.0,
+            final_prox_improvement: 0.0,
+            final_max_shift_delta: 0.0,
+            max_cone_violation,
+            total_adhesion_pull,
+            inertia_scale: enc.scale,
+            fell_back_to_cg: false,
+            cone_fold_used: false,
+            warmstart_accepted,
+            qacc_smooth_skipped: false,
+            converged: pgs_receipt.converged,
+        },
+    };
+    Ok((sol, pgs_receipt))
 }
 
 // ---------------------------------------------------------------------------

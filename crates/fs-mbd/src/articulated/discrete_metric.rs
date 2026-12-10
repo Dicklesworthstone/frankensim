@@ -38,6 +38,7 @@ use std::sync::Arc;
 use fs_ga::{Mat3, Quat, Se3, So3, So3Tangent, Vec3, Wrench};
 use fs_math::det;
 use fs_ports::component::Receipt;
+pub use fs_contact::primal_proximal::{PgsNesterovConfig, PgsNesterovReceipt};
 use fs_solver::box_qp::{
     BoxQpError, BoxQpOptions, BoxQpReport, BoxQpStatus, BoxQpWorkspace, solve_box_qp,
 };
@@ -2718,19 +2719,8 @@ pub fn step_discrete_metric_into(
     step_discrete_metric_from_mass_into(model, qpos, qvel, inputs, ws, qpos_next, qvel_next)
 }
 
-/// Coupled `condim in {1, 3, 4, 6}` discrete effective-metric step backed by
-/// [`fs_contact::primal_proximal::solve_primal_proximal`] (`Estimate` authority,
-/// associated elliptic or pyramidal friction cones with optional `primalnoslip`).
-///
-/// Unlike the scalar box-constrained dual path in [`step_discrete_metric_into`],
-/// this avoids forming any dense `nc × nc` Delassus matrix and solves normal +
-/// tangential/spin/rolling friction cones simultaneously in one pass (no two-pass
-/// scalar box-friction approximation).
-///
-/// # Errors
-/// Propagates CRBA, discrete-metric stage validation, or primal-proximal errors.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-pub fn step_discrete_metric_primal_into(
+fn prepare_coupled_cone_step(
     model: &ArticulatedModel,
     qpos: &[f64],
     qvel: &[f64],
@@ -2738,14 +2728,11 @@ pub fn step_discrete_metric_primal_into(
     equalities: &[fs_contact::primal_proximal::EqualityRow],
     friction_loss: &[fs_contact::primal_proximal::FrictionLossRow],
     contacts: &[fs_contact::primal_proximal::PrimalContact],
-    primal_cfg: fs_contact::primal_proximal::PrimalSolverConfig,
-    initial_qacc: Option<&[f64]>,
     articulated_ws: &mut ArticulatedWorkspace,
     ws: &mut DiscreteMetricWorkspace,
     qpos_next: &mut [f64],
     qvel_next: &mut [f64],
-) -> Result<(DiscreteStepReceipt, fs_contact::primal_proximal::PrimalSolution), DiscreteMetricError>
-{
+) -> Result<(FactorBackend, Vec<f64>, Vec<f64>), DiscreteMetricError> {
     let nv = model.dof_count();
     let nq = model.qpos_count();
     if ws.nv != nv || ws.nq != nq || ws.tree_count != model.tree_count() {
@@ -2763,7 +2750,7 @@ pub fn step_discrete_metric_primal_into(
         check_len("tree_awake", flags.len(), model.tree_count())?;
     }
 
-    // Wake any tree touched by a primal equality, frictionloss, or contact row.
+    // Wake any tree touched by a coupled-cone equality, frictionloss, or contact row.
     let effective_tree_awake: Option<Vec<bool>> = inputs.tree_awake.map(|flags| {
         let mut eff = flags.to_vec();
         for coupling in inputs.cross_couplings {
@@ -2831,7 +2818,7 @@ pub fn step_discrete_metric_primal_into(
         false,
     )?;
 
-    // Disable decoupled standalone Free 6x6 overwrite for any body touched by a primal row.
+    // Disable decoupled standalone Free 6x6 overwrite for any body touched by a constraint row.
     for (slot, subtree) in ws.free_subtrees.iter().enumerate() {
         if !ws.free_decoupled[slot] {
             continue;
@@ -2926,19 +2913,25 @@ pub fn step_discrete_metric_primal_into(
 
     ws.last_dual_nc = 0;
     ws.last_box_qp_report = None;
-    let problem = fs_contact::primal_proximal::PrimalProblem {
-        nv,
-        mass_matrix: &mass_dense,
-        metric_addition: Some(&add_dense),
-        qfrc_smooth: &ws.rhs_eff,
-        initial_qacc,
-        equalities,
-        friction_loss,
-        contacts,
-    };
-    let sol = fs_contact::primal_proximal::solve_primal_proximal(&problem, primal_cfg)
-        .map_err(DiscreteMetricError::PrimalSolver)?;
+    Ok((backend, mass_dense, add_dense))
+}
 
+#[allow(clippy::too_many_arguments)]
+fn finalize_coupled_cone_step(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    inputs: &DiscreteMetricInputs<'_>,
+    backend: FactorBackend,
+    sol: &fs_contact::primal_proximal::PrimalSolution,
+    constraint_residual: f64,
+    constraint_tolerance: f64,
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+) -> Result<DiscreteStepReceipt, DiscreteMetricError> {
+    let nv = model.dof_count();
+    let h = inputs.timestep;
     for i in 0..nv {
         if ws.dof_awake[i] {
             ws.qacc[i] = sol.qacc[i];
@@ -2979,10 +2972,9 @@ pub fn step_discrete_metric_primal_into(
         .iter()
         .filter(|&&st| st != fs_contact::primal_proximal::ConstraintState::Satisfied)
         .count();
-    let constraint_residual = sol.receipt.final_scaled_gradient.max(sol.receipt.max_cone_violation);
     let energy = compute_discrete_energy_ledger(qvel, qvel_next, inputs, ws)?;
-    let port_receipt = energy.to_port_receipt(constraint_residual, primal_cfg.tolerance);
-    let receipt = DiscreteStepReceipt {
+    let port_receipt = energy.to_port_receipt(constraint_residual, constraint_tolerance);
+    Ok(DiscreteStepReceipt {
         integrator: inputs.integrator,
         backend,
         spd_clamps: ws.clamp_counts,
@@ -2993,8 +2985,161 @@ pub fn step_discrete_metric_primal_into(
         constraint_residual,
         energy,
         port_receipt,
+    })
+}
+
+/// Coupled `condim in {1, 3, 4, 6}` discrete effective-metric step backed by
+/// [`fs_contact::primal_proximal::solve_primal_proximal`] (`Estimate` authority,
+/// associated elliptic or pyramidal friction cones with optional `primalnoslip`).
+///
+/// Unlike the scalar box-constrained dual path in [`step_discrete_metric_into`],
+/// this avoids forming any dense `nc × nc` Delassus matrix and solves normal +
+/// tangential/spin/rolling friction cones simultaneously in one pass (no two-pass
+/// scalar box-friction approximation).
+///
+/// # Errors
+/// Propagates CRBA, discrete-metric stage validation, or primal-proximal errors.
+#[allow(clippy::too_many_arguments)]
+pub fn step_discrete_metric_primal_into(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    inputs: &DiscreteMetricInputs<'_>,
+    equalities: &[fs_contact::primal_proximal::EqualityRow],
+    friction_loss: &[fs_contact::primal_proximal::FrictionLossRow],
+    contacts: &[fs_contact::primal_proximal::PrimalContact],
+    primal_cfg: fs_contact::primal_proximal::PrimalSolverConfig,
+    initial_qacc: Option<&[f64]>,
+    articulated_ws: &mut ArticulatedWorkspace,
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+) -> Result<(DiscreteStepReceipt, fs_contact::primal_proximal::PrimalSolution), DiscreteMetricError>
+{
+    let nv = model.dof_count();
+    let (backend, mass_dense, add_dense) = prepare_coupled_cone_step(
+        model,
+        qpos,
+        qvel,
+        inputs,
+        equalities,
+        friction_loss,
+        contacts,
+        articulated_ws,
+        ws,
+        qpos_next,
+        qvel_next,
+    )?;
+    let problem = fs_contact::primal_proximal::PrimalProblem {
+        nv,
+        mass_matrix: &mass_dense,
+        metric_addition: Some(&add_dense),
+        qfrc_smooth: &ws.rhs_eff,
+        initial_qacc,
+        equalities,
+        friction_loss,
+        contacts,
     };
+    let sol = fs_contact::primal_proximal::solve_primal_proximal(&problem, primal_cfg)
+        .map_err(DiscreteMetricError::PrimalSolver)?;
+    let constraint_residual = sol
+        .receipt
+        .final_scaled_gradient
+        .max(sol.receipt.max_cone_violation);
+    let receipt = finalize_coupled_cone_step(
+        model,
+        qpos,
+        qvel,
+        inputs,
+        backend,
+        &sol,
+        constraint_residual,
+        primal_cfg.tolerance,
+        ws,
+        qpos_next,
+        qvel_next,
+    )?;
     Ok((receipt, sol))
+}
+
+/// Coupled `condim in {1, 3, 4, 6}` discrete effective-metric step backed by
+/// [`fs_contact::primal_proximal::solve_dual_pgs_nesterov`] (`Estimate` authority,
+/// Nesterov-accelerated shuffled dual PGS with O'Donoghue–Candès adaptive gradient
+/// restart — non-associated Coulomb friction with zero sliding normal dilation).
+///
+/// Shares the exact effective metric (`M + h D₊ + h² K₊`), sleep masking, standalone
+/// gyroscopic patching, Lie-group integration, and discrete energy ledger with
+/// [`step_discrete_metric_primal_into`].
+///
+/// # Errors
+/// Propagates CRBA, discrete-metric stage validation, or dual-PGS errors.
+#[allow(clippy::too_many_arguments)]
+pub fn step_discrete_metric_dual_pgs_into(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    inputs: &DiscreteMetricInputs<'_>,
+    equalities: &[fs_contact::primal_proximal::EqualityRow],
+    friction_loss: &[fs_contact::primal_proximal::FrictionLossRow],
+    contacts: &[fs_contact::primal_proximal::PrimalContact],
+    pgs_cfg: PgsNesterovConfig,
+    initial_qacc: Option<&[f64]>,
+    articulated_ws: &mut ArticulatedWorkspace,
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+) -> Result<
+    (
+        DiscreteStepReceipt,
+        fs_contact::primal_proximal::PrimalSolution,
+        PgsNesterovReceipt,
+    ),
+    DiscreteMetricError,
+> {
+    let nv = model.dof_count();
+    let (backend, mass_dense, add_dense) = prepare_coupled_cone_step(
+        model,
+        qpos,
+        qvel,
+        inputs,
+        equalities,
+        friction_loss,
+        contacts,
+        articulated_ws,
+        ws,
+        qpos_next,
+        qvel_next,
+    )?;
+    let problem = fs_contact::primal_proximal::PrimalProblem {
+        nv,
+        mass_matrix: &mass_dense,
+        metric_addition: Some(&add_dense),
+        qfrc_smooth: &ws.rhs_eff,
+        initial_qacc,
+        equalities,
+        friction_loss,
+        contacts,
+    };
+    let (sol, pgs_receipt) = fs_contact::primal_proximal::solve_dual_pgs_nesterov(&problem, pgs_cfg)
+        .map_err(DiscreteMetricError::PrimalSolver)?;
+    let constraint_residual = pgs_receipt
+        .final_improvement
+        .max(sol.receipt.final_scaled_gradient)
+        .max(sol.receipt.max_cone_violation);
+    let receipt = finalize_coupled_cone_step(
+        model,
+        qpos,
+        qvel,
+        inputs,
+        backend,
+        &sol,
+        constraint_residual,
+        pgs_cfg.tolerance,
+        ws,
+        qpos_next,
+        qvel_next,
+    )?;
+    Ok((receipt, sol, pgs_receipt))
 }
 
 /// Direct delegation to `fs-time`'s Bortz-corrected 4th-order RKMK rigid-body

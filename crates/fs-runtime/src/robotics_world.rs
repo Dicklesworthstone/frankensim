@@ -21,6 +21,10 @@
 //!     or pyramidal `condim ∈ {1, 3, 4, 6}` Coulomb cones via
 //!     [`step_discrete_metric_primal_into`] (opt-in `Estimate` authority, optional
 //!     `primalnoslip`, no two-pass scalar box-friction hack).
+//!   - [`RoboticsSolverLane::DualCoupledCones`] — single-pass Nesterov-accelerated
+//!     shuffled coupled elliptic/pyramidal dual PGS via
+//!     [`step_discrete_metric_dual_pgs_into`] (MuJoCo `mj_solPGS`, non-associated
+//!     Coulomb friction with zero sliding normal dilation).
 //!   - [`RoboticsSolverLane::DualScalarBox`] — warmstarted scalar box-constrained
 //!     dual solve via [`step_discrete_metric_into`] with bounded dynamic capacity
 //!     doubling ([`DEFAULT_MAX_CONSTRAINT_ROWS`] = `2048`, `64 MiB` WASM-safe).
@@ -74,11 +78,13 @@ use fs_mbd::articulated::com_frame::{
     com_point_jacobian_world_into, com_pos_into, com_vel_into, compute_invweight0,
     normalize_qpos_quats_into,
 };
+pub use fs_mbd::articulated::discrete_metric::{PgsNesterovConfig, PgsNesterovReceipt};
 use fs_mbd::articulated::discrete_metric::{
     ArticulatedIntegrator, CompliantConstraintRow, CrossBranchCoupling,
     DEFAULT_MAX_CONSTRAINT_ROWS, DEFAULT_MAX_DUAL_MATRIX_BYTES, DiscreteMetricError,
     DiscreteMetricInputs, DiscreteMetricWorkspace, DiscreteStepReceipt,
-    step_discrete_metric_into, step_discrete_metric_primal_into,
+    step_discrete_metric_dual_pgs_into, step_discrete_metric_into,
+    step_discrete_metric_primal_into,
 };
 pub use fs_mbd::articulated::equality::EqualityConstraint;
 use fs_mbd::articulated::equality::{EqualityEvaluation, EqualitySet, evaluate_equalities_into};
@@ -568,9 +574,18 @@ pub enum RoboticsSolverLane {
         /// Primal solver tolerances, iteration limits, and `primalnoslip` toggle.
         solver: PrimalSolverConfig,
     },
+    /// Single-pass Nesterov-accelerated shuffled coupled elliptic/pyramidal dual PGS
+    /// via `step_discrete_metric_dual_pgs_into` (`Estimate` authority, MuJoCo `mj_solPGS`
+    /// non-associated Coulomb friction with zero sliding normal dilation).
+    DualCoupledCones {
+        /// Cone encoding (`Elliptic` or `Pyramidal`).
+        encoding: ConeEncoding,
+        /// Dual PGS iterations, tolerance, Nesterov momentum, and deterministic shuffle seed.
+        solver: PgsNesterovConfig,
+    },
     /// Warmstarted scalar box-constrained dual solve via `step_discrete_metric_into`
-    /// (unilateral normal contacts and scalar joint limits; bilateral grasp welds
-    /// require [`Self::PrimalCoupledCones`]).
+    /// (unilateral normal contacts and scalar joint limits; bilateral grasp welds and
+    /// adhesive contacts require [`Self::PrimalCoupledCones`] or [`Self::DualCoupledCones`]).
     DualScalarBox,
 }
 
@@ -865,8 +880,11 @@ pub struct WorldStepReport {
     pub awake_trees: usize,
     /// Discrete effective-metric receipt (energy ledger + residuals).
     pub metric_receipt: DiscreteStepReceipt,
-    /// Primal solution details when running [`RoboticsSolverLane::PrimalCoupledCones`].
+    /// Coupled-cone solution details when running [`RoboticsSolverLane::PrimalCoupledCones`]
+    /// or [`RoboticsSolverLane::DualCoupledCones`].
     pub primal_solution: Option<PrimalSolution>,
+    /// Dual PGS receipt when running [`RoboticsSolverLane::DualCoupledCones`].
+    pub pgs_receipt: Option<PgsNesterovReceipt>,
 }
 
 /// Typed refusal from [`RoboticsWorld`].
@@ -952,6 +970,7 @@ pub struct RoboticsWorldCheckpoint {
     last_contacts: Vec<ContactOutcome>,
     last_islands: Vec<ConstraintIsland>,
     last_total_adhesion_pull_n: f64,
+    last_pgs_receipt: Option<PgsNesterovReceipt>,
     geom_adhesions: Vec<f64>,
 }
 
@@ -1027,6 +1046,7 @@ pub struct RoboticsWorld {
     last_contacts: Vec<ContactOutcome>,
     last_islands: Vec<ConstraintIsland>,
     last_total_adhesion_pull_n: f64,
+    last_pgs_receipt: Option<PgsNesterovReceipt>,
     prepared: Option<PreparedSubstep>,
     prepared_contacts_stale: bool,
 }
@@ -1097,8 +1117,18 @@ impl RoboticsWorld {
         {
             return Err(RoboticsWorldError::Invalid("invalid default_solimp configuration"));
         }
+        if let RoboticsSolverLane::DualCoupledCones { solver, .. } = config.solver_lane
+            && (solver.max_iterations == 0
+                || !(solver.tolerance.is_finite() && solver.tolerance >= 0.0)
+                || !(solver.improvement_scale.is_finite() && solver.improvement_scale > 0.0))
+        {
+            return Err(RoboticsWorldError::Invalid(
+                "invalid DualCoupledCones PgsNesterovConfig",
+            ));
+        }
         let init_rows = match config.solver_lane {
-            RoboticsSolverLane::PrimalCoupledCones { .. } => 0,
+            RoboticsSolverLane::PrimalCoupledCones { .. }
+            | RoboticsSolverLane::DualCoupledCones { .. } => 0,
             RoboticsSolverLane::DualScalarBox => {
                 DEFAULT_INITIAL_CONSTRAINT_ROWS.min(config.max_constraint_rows)
             }
@@ -1192,6 +1222,7 @@ impl RoboticsWorld {
             last_contacts: Vec::new(),
             last_islands: Vec::new(),
             last_total_adhesion_pull_n: 0.0,
+            last_pgs_receipt: None,
             prepared: None,
             prepared_contacts_stale: false,
         })
@@ -1545,6 +1576,13 @@ impl RoboticsWorld {
         Ok(root_link)
     }
 
+    /// Receipt from the most recently committed [`RoboticsSolverLane::DualCoupledCones`]
+    /// step (`None` on other lanes or before any committed step).
+    #[must_use]
+    pub const fn last_pgs_receipt(&self) -> Option<PgsNesterovReceipt> {
+        self.last_pgs_receipt
+    }
+
     /// Number of registered MuJoCo equality constraints.
     #[must_use]
     pub fn equality_count(&self) -> usize {
@@ -1774,6 +1812,7 @@ impl RoboticsWorld {
         self.last_contacts.clear();
         self.last_islands.clear();
         self.last_total_adhesion_pull_n = 0.0;
+        self.last_pgs_receipt = None;
         self.sensor_cache.begin_step();
         Ok(())
     }
@@ -1851,6 +1890,7 @@ impl RoboticsWorld {
             last_contacts: self.last_contacts.clone(),
             last_islands: self.last_islands.clone(),
             last_total_adhesion_pull_n: self.last_total_adhesion_pull_n,
+            last_pgs_receipt: self.last_pgs_receipt,
             geom_adhesions: self
                 .geoms
                 .iter()
@@ -1932,6 +1972,7 @@ impl RoboticsWorld {
         self.last_contacts = cp.last_contacts.clone();
         self.last_islands = cp.last_islands.clone();
         self.last_total_adhesion_pull_n = cp.last_total_adhesion_pull_n;
+        self.last_pgs_receipt = cp.last_pgs_receipt;
         for (gid, &adh) in cp.geom_adhesions.iter().enumerate() {
             if let Some(ref mut mat) = self.geoms[gid].material {
                 mat.adhesion_n = adh;
@@ -2969,6 +3010,7 @@ impl RoboticsWorld {
             .primal_solution
             .as_ref()
             .map_or(0.0, |s| s.receipt.total_adhesion_pull);
+        self.last_pgs_receipt = rep.pgs_receipt;
         self.tendon_plastic = next_plastic;
         self.last_qfrc_actuator = qfrc_actuator;
         self.last_eq_multipliers = eq_multipliers;
@@ -4221,8 +4263,10 @@ impl RoboticsWorld {
         let mut tendon_limit_vel = vec![0.0_f64; self.tendons.len()];
         let mut tendon_limit_frc = vec![0.0_f64; self.tendons.len()];
 
-        let (metric_receipt, primal_solution, contact_outcomes) = match self.config.solver_lane {
-            RoboticsSolverLane::PrimalCoupledCones { encoding, solver } => {
+        let (metric_receipt, primal_solution, pgs_receipt, contact_outcomes) =
+            match self.config.solver_lane {
+                RoboticsSolverLane::PrimalCoupledCones { encoding, .. }
+                | RoboticsSolverLane::DualCoupledCones { encoding, .. } => {
                 let mut primal_contacts =
                     Vec::with_capacity(prepared_contacts.len() + unilateral_rows.len());
                 for pc in &prepared_contacts {
@@ -4387,25 +4431,52 @@ impl RoboticsWorld {
                     refsafe_enabled: self.config.refsafe_enabled,
                     constraint_tolerance: self.config.constraint_tolerance,
                 };
-                let primal_warmstart = (self.config.enable_primal_warmstart
+                let warmstart = (self.config.enable_primal_warmstart
                     && self.has_committed_step)
                     .then_some(self.qacc_last.as_slice());
-                let (rec, sol) = step_discrete_metric_primal_into(
-                    &self.model,
-                    &self.qpos,
-                    &self.qvel,
-                    &inputs,
-                    &eq_rows,
-                    &friction_loss_rows,
-                    &primal_contacts,
-                    solver,
-                    primal_warmstart,
-                    &mut self.art_ws,
-                    &mut self.metric_ws,
-                    &mut qn,
-                    &mut vn,
-                )
-                .map_err(RoboticsWorldError::DiscreteMetric)?;
+                let (rec, sol, pgs_rec) = match self.config.solver_lane {
+                    RoboticsSolverLane::PrimalCoupledCones { solver, .. } => {
+                        let (rec, sol) = step_discrete_metric_primal_into(
+                            &self.model,
+                            &self.qpos,
+                            &self.qvel,
+                            &inputs,
+                            &eq_rows,
+                            &friction_loss_rows,
+                            &primal_contacts,
+                            solver,
+                            warmstart,
+                            &mut self.art_ws,
+                            &mut self.metric_ws,
+                            &mut qn,
+                            &mut vn,
+                        )
+                        .map_err(RoboticsWorldError::DiscreteMetric)?;
+                        (rec, sol, None)
+                    }
+                    RoboticsSolverLane::DualCoupledCones { solver, .. } => {
+                        let (rec, sol, pgs_rec) = step_discrete_metric_dual_pgs_into(
+                            &self.model,
+                            &self.qpos,
+                            &self.qvel,
+                            &inputs,
+                            &eq_rows,
+                            &friction_loss_rows,
+                            &primal_contacts,
+                            solver,
+                            warmstart,
+                            &mut self.art_ws,
+                            &mut self.metric_ws,
+                            &mut qn,
+                            &mut vn,
+                        )
+                        .map_err(RoboticsWorldError::DiscreteMetric)?;
+                        (rec, sol, Some(pgs_rec))
+                    }
+                    RoboticsSolverLane::DualScalarBox => {
+                        unreachable!("DualScalarBox handled by separate match arm")
+                    }
+                };
 
                 let mut outcomes = Vec::with_capacity(prepared_contacts.len());
                 for (ci, pc) in prepared_contacts.iter().enumerate() {
@@ -4464,12 +4535,12 @@ impl RoboticsWorld {
                         }
                     }
                 }
-                (rec, Some(sol), outcomes)
+                (rec, Some(sol), pgs_rec, outcomes)
             }
             RoboticsSolverLane::DualScalarBox => {
                 if !self.grasps.is_empty() {
                     return Err(RoboticsWorldError::Invalid(
-                        "bilateral grasp welds require RoboticsSolverLane::PrimalCoupledCones",
+                        "bilateral grasp welds require PrimalCoupledCones or DualCoupledCones",
                     ));
                 }
                 if prepared_contacts
@@ -4477,7 +4548,7 @@ impl RoboticsWorld {
                     .any(|pc| pc.meta.params.adhesion_n > 0.0)
                 {
                     return Err(RoboticsWorldError::Invalid(
-                        "adhesive contacts (adhesion_n > 0) require RoboticsSolverLane::PrimalCoupledCones",
+                        "adhesive contacts (adhesion_n > 0) require PrimalCoupledCones or DualCoupledCones",
                     ));
                 }
                 struct OwnedRow {
@@ -4784,7 +4855,7 @@ impl RoboticsWorld {
                         }
                     }
                 }
-                (rec, None, outcomes)
+                (rec, None, None, outcomes)
             }
         };
 
@@ -4882,6 +4953,7 @@ impl RoboticsWorld {
             awake_trees,
             metric_receipt,
             primal_solution,
+            pgs_receipt,
         };
         Ok(SolvedSubstep {
             qpos_next: qn,
@@ -8301,5 +8373,151 @@ mod tests {
             .init_perturb(2, [0.0, 0.0, 0.0], PerturbMode::TRANSLATE)
             .expect("init post");
         assert!(w_arm.apply_paused_perturb_pose(2, &p_post).is_err());
+    }
+
+    #[test]
+    fn dual_coupled_cones_sliding_adhesion_grasp_and_checkpoint_replay() {
+        // 1. Fail-closed invalid PgsNesterovConfig at construction.
+        let cube_model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "cube",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.0, 0.01),
+            )])
+            .expect("cube model"),
+        );
+        let bad_cfg = RoboticsWorldConfig {
+            solver_lane: RoboticsSolverLane::DualCoupledCones {
+                encoding: ConeEncoding::Elliptic,
+                solver: PgsNesterovConfig {
+                    max_iterations: 0,
+                    ..PgsNesterovConfig::default()
+                },
+            },
+            ..RoboticsWorldConfig::default()
+        };
+        assert!(RoboticsWorld::new(
+            Arc::clone(&cube_model),
+            vec![0.0, 0.0, 0.2, 1.0, 0.0, 0.0, 0.0],
+            vec![0.0; 6],
+            bad_cfg,
+        )
+        .is_err());
+
+        // 2. Fast sliding box on a floor under Elliptic DualCoupledCones:
+        //    non-associated dual PGS resists slip via Coulomb friction without artificial
+        //    normal-dilation pop-up, emits PgsNesterovReceipt, and replays 0-ULP via checkpoint.
+        let mut cfg = RoboticsWorldConfig::default();
+        cfg.solver_lane = RoboticsSolverLane::DualCoupledCones {
+            encoding: ConeEncoding::Elliptic,
+            solver: PgsNesterovConfig {
+                max_iterations: 200,
+                tolerance: 1.0e-12,
+                ..PgsNesterovConfig::default()
+            },
+        };
+        let mut w = RoboticsWorld::new(
+            Arc::clone(&cube_model),
+            vec![0.0, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0],
+            vec![4.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            cfg,
+        )
+        .expect("dual pgs world");
+        w.add_geom(WorldGeom::new(
+            None,
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Plane),
+            0.5,
+        ))
+        .expect("floor");
+        w.add_geom(WorldGeom::new(
+            Some(0),
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Box {
+                half_extents: [0.1, 0.1, 0.1],
+            }),
+            0.5,
+        ))
+        .expect("box");
+        let cmd = WorldCommand::zero(6);
+        let mut last_rep = None;
+        for _ in 0..40 {
+            last_rep = Some(w.step(0.004, &cmd).expect("dual pgs step"));
+        }
+        let rep = last_rep.expect("rep");
+        let pgs_rec = rep.pgs_receipt.expect("pgs_receipt must be populated");
+        assert_eq!(w.last_pgs_receipt(), Some(pgs_rec));
+        assert!(pgs_rec.converged);
+        // Box slowed down under mu = 0.5 friction (~0.5 * 9.81 * 0.16s ~ 0.78 m/s loss -> vx ~ 3.22 m/s)
+        // and stayed seated on the floor (z ~ 0.10, zero normal-dilation hop!).
+        assert!(
+            w.qvel()[0] < 3.45 && w.qvel()[0] > 2.95,
+            "sliding vx should decelerate under Coulomb friction: vx = {}",
+            w.qvel()[0]
+        );
+        assert!(
+            (w.qpos()[2] - 0.1).abs() < 0.01,
+            "non-associated dual PGS must stay seated without normal-dilation lift: z = {}",
+            w.qpos()[2]
+        );
+
+        let cp = w.checkpoint();
+        for _ in 0..10 {
+            w.step(0.004, &cmd).expect("rollout a");
+        }
+        let ref_q: Vec<u64> = w.qpos().iter().copied().map(f64::to_bits).collect();
+        let ref_pgs = w.last_pgs_receipt();
+        w.restore(&cp).expect("restore");
+        assert_eq!(w.last_pgs_receipt(), Some(pgs_rec));
+        for _ in 0..10 {
+            w.step(0.004, &cmd).expect("rollout b");
+        }
+        let got_q: Vec<u64> = w.qpos().iter().copied().map(f64::to_bits).collect();
+        assert_eq!(got_q, ref_q, "DualCoupledCones checkpoint replay must be 0-ULP identical");
+        assert_eq!(w.last_pgs_receipt(), ref_pgs);
+
+        // 3. Translated-cone adhesion works directly in DualCoupledCones (hanging cube against ceiling).
+        let mut adh_cfg = cfg;
+        adh_cfg.gravity_world = [0.0, 0.0, 9.81];
+        let mut w_adh = RoboticsWorld::new(
+            Arc::clone(&cube_model),
+            vec![0.0, 0.0, 0.0995, 1.0, 0.0, 0.0, 0.0],
+            vec![0.0; 6],
+            adh_cfg,
+        )
+        .expect("w_adh");
+        w_adh
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.6,
+            ))
+            .expect("ceiling");
+        let gid = w_adh
+            .add_geom(
+                WorldGeom::new(
+                    Some(0),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Box {
+                        half_extents: [0.1, 0.1, 0.1],
+                    }),
+                    0.6,
+                )
+                .with_margin_m(0.005),
+            )
+            .expect("pad");
+        w_adh.set_geom_adhesion(gid, 25.0).expect("engage suction");
+        for _ in 0..25 {
+            w_adh.step(0.004, &cmd).expect("adh step");
+        }
+        assert!(
+            w_adh.last_total_adhesion_pull_n() > 8.0,
+            "DualCoupledCones must exert tensile adhesion pull, got {}",
+            w_adh.last_total_adhesion_pull_n()
+        );
+        assert!(w_adh.qpos()[2] < 0.105);
     }
 }

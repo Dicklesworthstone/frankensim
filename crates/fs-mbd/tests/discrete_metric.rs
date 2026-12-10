@@ -2613,3 +2613,110 @@ fn h3_qacc_smooth_skip_guard_enforces_der_rod_rule_and_matches_primal_step() {
         assert!((qn_skip[0] - qn_ref[0]).abs() <= 1.0e-11);
     }
 }
+
+#[test]
+fn step_discrete_metric_dual_pgs_matches_primal_and_balances_energy_ledger() {
+    use fs_contact::primal_proximal::{
+        ConeEncoding, ContactDim, PrimalContact, PrimalSolverConfig,
+    };
+    use fs_mbd::articulated::discrete_metric::{
+        PgsNesterovConfig, step_discrete_metric_dual_pgs_into, step_discrete_metric_primal_into,
+    };
+
+    let model = build_single_revolute_arm(0.4);
+    let q0 = [0.25_f64];
+    let v0 = [-0.6_f64];
+    let bias = [0.15_f64];
+    let applied = [-2.0_f64];
+    let k_pas = [10.0_f64];
+    let d_pas = [0.5_f64];
+    let disp = [0.25_f64];
+    let zeros = [0.0_f64];
+    let inputs = DiscreteMetricInputs {
+        integrator: ArticulatedIntegrator::DiscreteMetric,
+        timestep: 0.01,
+        qfrc_applied: &applied,
+        qfrc_bias: &bias,
+        passive_stiffness: &k_pas,
+        passive_displacement: &disp,
+        passive_damping: &d_pas,
+        qfrc_passive_other: &zeros,
+        act_stiffness: &zeros,
+        act_displacement: &zeros,
+        act_damping: &zeros,
+        qfrc_act_other: &zeros,
+        cross_couplings: &[],
+        constraints: &[],
+        refsafe_enabled: true,
+        constraint_tolerance: DEFAULT_CONSTRAINT_TOL,
+        tree_awake: None,
+    };
+    let contacts = [PrimalContact {
+        dim: ContactDim::Normal1,
+        encoding: ConeEncoding::Elliptic,
+        friction: [0.5, 0.5, 0.005, 0.0001, 0.0001],
+        normal_compliance: 1.0e-3,
+        impratio: 1.0,
+        jacobian: vec![1.0],
+        aref: [0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+        adhesion: 0.0,
+    }];
+
+    let mut art_ws = ArticulatedWorkspace::new(&model);
+    let mut ws = DiscreteMetricWorkspace::new(&model, 4).expect("ws");
+    let mut qn_primal = [0.0_f64];
+    let mut vn_primal = [0.0_f64];
+    let (_rec_p, sol_p) = step_discrete_metric_primal_into(
+        &model,
+        &q0,
+        &v0,
+        &inputs,
+        &[],
+        &[],
+        &contacts,
+        PrimalSolverConfig {
+            tolerance: 1.0e-13,
+            ..PrimalSolverConfig::default()
+        },
+        None,
+        &mut art_ws,
+        &mut ws,
+        &mut qn_primal,
+        &mut vn_primal,
+    )
+    .expect("primal step");
+
+    let mut qn_pgs = [0.0_f64];
+    let mut vn_pgs = [0.0_f64];
+    let (rec_d, sol_d, pgs_rec) = step_discrete_metric_dual_pgs_into(
+        &model,
+        &q0,
+        &v0,
+        &inputs,
+        &[],
+        &[],
+        &contacts,
+        PgsNesterovConfig {
+            tolerance: 1.0e-14,
+            ..PgsNesterovConfig::default()
+        },
+        None,
+        &mut art_ws,
+        &mut ws,
+        &mut qn_pgs,
+        &mut vn_pgs,
+    )
+    .expect("dual PGS step");
+
+    assert!(pgs_rec.converged);
+    assert!(sol_d.receipt.converged);
+    assert!(
+        rec_d.energy.energy_residual_j.abs() <= rec_d.energy.energy_tolerance_j,
+        "discrete energy ledger residual {} > tol {}",
+        rec_d.energy.energy_residual_j,
+        rec_d.energy.energy_tolerance_j
+    );
+    assert!((sol_d.qacc[0] - sol_p.qacc[0]).abs() <= 1.0e-9);
+    assert!((vn_pgs[0] - vn_primal[0]).abs() <= 1.0e-10);
+    assert!((qn_pgs[0] - qn_primal[0]).abs() <= 1.0e-11);
+}

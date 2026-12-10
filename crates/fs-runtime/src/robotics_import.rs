@@ -102,8 +102,8 @@ use fs_scenario::sensor::{
 use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
-    RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig,
-    RoboticsWorldError, WorldCommand, WorldGeom, WorldShape, WorldStepReport,
+    PgsNesterovConfig, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint,
+    RoboticsWorldConfig, RoboticsWorldError, WorldCommand, WorldGeom, WorldShape, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -1866,14 +1866,29 @@ fn apply_mjcf_option_to_config(
         });
     }
 
-    if opt.solver.eq_ignore_ascii_case("PGS") {
-        cfg.solver_lane = RoboticsSolverLane::DualScalarBox;
+    let encoding = if opt.cone.eq_ignore_ascii_case("elliptic") {
+        ConeEncoding::Elliptic
     } else {
-        let encoding = if opt.cone.eq_ignore_ascii_case("elliptic") {
-            ConeEncoding::Elliptic
-        } else {
-            ConeEncoding::Pyramidal
+        ConeEncoding::Pyramidal
+    };
+    if opt.solver.eq_ignore_ascii_case("PGS") {
+        let base_pgs = match cfg.solver_lane {
+            RoboticsSolverLane::DualCoupledCones { solver, .. } => solver,
+            RoboticsSolverLane::PrimalCoupledCones { .. } | RoboticsSolverLane::DualScalarBox => {
+                PgsNesterovConfig::default()
+            }
         };
+        let solver = PgsNesterovConfig {
+            max_iterations: opt.iterations.max(1),
+            tolerance: if opt.tolerance.is_finite() && opt.tolerance >= 0.0 {
+                opt.tolerance
+            } else {
+                base_pgs.tolerance
+            },
+            ..base_pgs
+        };
+        cfg.solver_lane = RoboticsSolverLane::DualCoupledCones { encoding, solver };
+    } else {
         let mode = if opt.solver.eq_ignore_ascii_case("CG") {
             PrimalSolverMode::ConjugateGradient
         } else {
@@ -1881,7 +1896,9 @@ fn apply_mjcf_option_to_config(
         };
         let base_solver = match cfg.solver_lane {
             RoboticsSolverLane::PrimalCoupledCones { solver, .. } => solver,
-            RoboticsSolverLane::DualScalarBox => PrimalSolverConfig::default(),
+            RoboticsSolverLane::DualCoupledCones { .. } | RoboticsSolverLane::DualScalarBox => {
+                PrimalSolverConfig::default()
+            }
         };
         let solver = PrimalSolverConfig {
             mode,
@@ -2726,6 +2743,60 @@ mod tests {
         assert!(
             scene.world.qpos()[2] > 0.15,
             "block must detach and fall away once ctrl = 0, got z = {}",
+            scene.world.qpos()[2]
+        );
+    }
+
+    #[test]
+    fn mjcf_option_solver_pgs_routes_to_dual_coupled_cones_and_steps_elliptic_sliding() {
+        let xml = r#"
+<mujoco model="pgs_slider">
+  <compiler angle="radian" coordinate="local"/>
+  <option timestep="0.004" gravity="0 0 -9.81" solver="PGS" cone="elliptic" iterations="150" tolerance="1e-11"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1" friction="0.5 0.005 0.0001"/>
+    <body name="block" pos="0 0 0">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="box" type="box" size="0.1 0.1 0.1" friction="0.5 0.005 0.0001"/>
+    </body>
+  </worldbody>
+  <keyframe>
+    <key name="slide" time="0.0" qpos="0 0 0.1 1 0 0 0" qvel="3.5 0 0 0 0 0"/>
+  </keyframe>
+</mujoco>
+"#;
+        let opts = RoboticsImportOptions {
+            initial_keyframe: Some("slide".to_owned()),
+            ..RoboticsImportOptions::default()
+        };
+        let mut scene =
+            LoadedRoboticsScene::from_mjcf_str(xml, &RobotImportOptions::default(), &opts)
+                .expect("load PGS scene");
+        match scene.world.config().solver_lane {
+            RoboticsSolverLane::DualCoupledCones { encoding, solver } => {
+                assert_eq!(encoding, ConeEncoding::Elliptic);
+                assert_eq!(solver.max_iterations, 150);
+                assert!((solver.tolerance - 1.0e-11).abs() < 1.0e-18);
+            }
+            other => panic!("expected DualCoupledCones for solver=\"PGS\", got {other:?}"),
+        }
+        let mut last_rep = None;
+        for _ in 0..30 {
+            last_rep = Some(scene.step_ctrl_default(&[]).expect("step PGS"));
+        }
+        let rep = last_rep.expect("rep");
+        let pgs = rep.pgs_receipt.expect("PGS receipt populated");
+        assert!(pgs.converged);
+        assert_eq!(scene.world.last_pgs_receipt(), Some(pgs));
+        assert!(
+            scene.world.qvel()[0] < 3.1 && scene.world.qvel()[0] > 2.6,
+            "sliding block should decelerate cleanly under PGS friction: vx = {}",
+            scene.world.qvel()[0]
+        );
+        assert!(
+            (scene.world.qpos()[2] - 0.1).abs() < 0.01,
+            "block should stay seated on floor: z = {}",
             scene.world.qpos()[2]
         );
     }
