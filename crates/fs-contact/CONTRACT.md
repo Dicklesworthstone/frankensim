@@ -1,5 +1,17 @@
 # CONTRACT: fs-contact
 
+## Dynamic BVH refit & 3-way self-collision midphase (`broad_phase::mid_phase::BodyBvh`)
+
+`BodyBvh` supports zero-allocation, single-pass reverse-DFS-preorder bottom-up dynamic
+refitting (`refit_from_bounds`, `refit_from_fixed_elements<K>` matching MuJoCo
+`flexElemAABB` + `updateDynamicBVH`), fixed-arity deformable element construction
+(`build_from_fixed_elements<K>` for 1D rods, 2D shell triangles, and 3D tetrahedra),
+iterative AABB overlap queries (`query_aabb_overlaps[_with_scratch]`), and MuJoCo-style
+3-way self-collision midphase (`query_self_overlaps[_with_scratch]`) with topological
+adjacency skipping, `(contype, conaffinity)` pruning, canonical ascending output, and
+atomic fail-closed validation. Verified against exact `O(N^2)` brute-force oracles in
+`crates/fs-contact/tests/sap_broad_phase.rs`.
+
 ## Unified signed surface distance & multi-geom proximity (`dispatch::{geom_distance, object_distance}`)
 
 `dispatch::geom_distance` computes exact signed surface distance (`< 0` penetrating,

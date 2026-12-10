@@ -1937,3 +1937,146 @@ fn budget_safety_and_malformed_input_refusals() {
     ));
     assert!(out.is_empty());
 }
+
+#[test]
+fn dynamic_bvh_reverse_preorder_refit_and_3way_self_collision_match_brute_force() {
+    use fs_contact::broad_phase::BvhError;
+
+    // Build a 6x6 triangulated 2D cloth grid (36 vertices, 50 triangles) laid flat in XY.
+    let nx = 6usize;
+    let ny = 6usize;
+    let mut rest_verts = Vec::with_capacity(nx * ny);
+    for iy in 0..ny {
+        for ix in 0..nx {
+            rest_verts.push([(ix as f64) * 0.1, (iy as f64) * 0.1, 0.0]);
+        }
+    }
+    let mut tris = Vec::new();
+    for iy in 0..(ny - 1) {
+        for ix in 0..(nx - 1) {
+            let v00 = iy * nx + ix;
+            let v10 = v00 + 1;
+            let v01 = v00 + nx;
+            let v11 = v01 + 1;
+            tris.push([v00, v10, v11]);
+            tris.push([v00, v11, v01]);
+        }
+    }
+    let shares_vertex = |a: u32, b: u32| -> bool {
+        let ta = tris[a as usize];
+        let tb = tris[b as usize];
+        ta.iter().any(|va| tb.contains(va))
+    };
+
+    let pad = 0.004;
+    let mut bvh = BodyBvh::build_from_fixed_elements(&rest_verts, &tris, pad, 1, 1)
+        .expect("build cloth BVH");
+    assert_eq!(bvh.collidable_count(), tris.len());
+
+    // Flat sheet: verify 3-way BVH self-collision matches exact O(N^2) brute-force bit-for-bit
+    // (only cell-edge-adjacent non-vertex-sharing AABBs overlap on the flat grid).
+    let mut self_stack = Vec::with_capacity(64);
+    let mut flat_pairs = Vec::new();
+    bvh.query_self_overlaps_with_scratch(0.0, shares_vertex, &mut self_stack, &mut flat_pairs)
+        .expect("flat self query");
+    let flat_bounds: Vec<GeomLocalBounds> = tris
+        .iter()
+        .map(|t| {
+            GeomLocalBounds::from_points(
+                &[rest_verts[t[0]], rest_verts[t[1]], rest_verts[t[2]]],
+                pad,
+            )
+            .unwrap()
+        })
+        .collect();
+    let mut flat_brute = Vec::new();
+    for i in 0..tris.len() {
+        for j in (i + 1)..tris.len() {
+            if !shares_vertex(i as u32, j as u32) && flat_bounds[i].overlaps(&flat_bounds[j], 0.0) {
+                flat_brute.push((i as u32, j as u32));
+            }
+        }
+    }
+    assert_eq!(
+        flat_pairs, flat_brute,
+        "flat 3-way BVH self-collision must match brute-force O(N^2) identically"
+    );
+
+    // Fold the right half (x >= 0.3) 180 degrees back onto the left half (z = 0.005 m)
+    // and refit the BVH in place with zero rebuilds!
+    let mut folded = rest_verts.clone();
+    for p in &mut folded {
+        if p[0] > 0.25 {
+            p[0] = 0.50 - p[0];
+            p[2] = 0.005;
+        }
+    }
+    bvh.refit_from_fixed_elements(&folded, &tris, pad)
+        .expect("refit folded cloth BVH");
+
+    // Verify 3-way BVH self-collision matches exact O(N^2) brute-force bit-for-bit
+    // and finds strictly more overlaps once folded!
+    let mut self_pairs = Vec::new();
+    bvh.query_self_overlaps_with_scratch(0.0, shares_vertex, &mut self_stack, &mut self_pairs)
+        .expect("folded self query");
+    let leaf_bounds: Vec<GeomLocalBounds> = tris
+        .iter()
+        .map(|t| {
+            GeomLocalBounds::from_points(&[folded[t[0]], folded[t[1]], folded[t[2]]], pad).unwrap()
+        })
+        .collect();
+    let mut brute_pairs = Vec::new();
+    for i in 0..tris.len() {
+        for j in (i + 1)..tris.len() {
+            if !shares_vertex(i as u32, j as u32) && leaf_bounds[i].overlaps(&leaf_bounds[j], 0.0) {
+                brute_pairs.push((i as u32, j as u32));
+            }
+        }
+    }
+    assert!(
+        self_pairs.len() > flat_pairs.len(),
+        "folding cloth onto itself must increase self-overlap count ({} vs {})",
+        self_pairs.len(),
+        flat_pairs.len()
+    );
+    assert_eq!(
+        self_pairs, brute_pairs,
+        "folded 3-way dynamic BVH self-collision must match brute-force O(N^2) identically"
+    );
+
+    // Verify AABB query against refitted BVH also matches brute-force identically!
+    let probe = GeomLocalBounds::from_min_max([0.05, 0.15, -0.01], [0.18, 0.35, 0.02]);
+    let mut aabb_stack = Vec::with_capacity(64);
+    let mut bvh_hits = Vec::new();
+    bvh.query_aabb_overlaps_with_scratch(&probe, 0.002, &mut aabb_stack, &mut bvh_hits)
+        .expect("aabb query");
+    let brute_hits: Vec<u32> = leaf_bounds
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.overlaps(&probe, 0.002))
+        .map(|(i, _)| i as u32)
+        .collect();
+    assert_eq!(bvh_hits, brute_hits);
+
+    // Atomic fail-closed validation: bad NaN vertex leaves BVH untouched!
+    let snapshot_nodes = bvh.nodes().to_vec();
+    let mut bad_verts = folded.clone();
+    bad_verts[7][1] = f64::NAN;
+    assert!(matches!(
+        bvh.refit_from_fixed_elements(&bad_verts, &tris, pad),
+        Err(BvhError::InvalidGeom { .. })
+    ));
+    assert_eq!(
+        bvh.nodes(),
+        snapshot_nodes.as_slice(),
+        "failed refit must not mutate BVH nodes"
+    );
+    assert!(matches!(
+        bvh.refit_from_fixed_elements(&folded, &tris, -0.001),
+        Err(BvhError::InvalidPadding { .. })
+    ));
+    assert!(matches!(
+        bvh.refit_from_bounds(&leaf_bounds[..tris.len() - 1]),
+        Err(BvhError::RefitOutOfBounds { .. })
+    ));
+}

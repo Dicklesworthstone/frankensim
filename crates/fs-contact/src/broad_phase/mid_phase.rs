@@ -241,6 +241,60 @@ impl GeomLocalBounds {
             half_extents: out_half,
         }
     }
+
+    /// Construct tight bounds enclosing `points`, expanded outward on all 3 axes by
+    /// nonnegative `pad_m` (`None` if `points` is empty, `pad_m` is invalid, or any
+    /// coordinate is non-finite).
+    #[must_use]
+    pub fn from_points(points: &[[f64; 3]], pad_m: f64) -> Option<Self> {
+        if points.is_empty() || !pad_m.is_finite() || pad_m < 0.0 {
+            return None;
+        }
+        let p0 = points[0];
+        if !(p0[0].is_finite() && p0[1].is_finite() && p0[2].is_finite()) {
+            return None;
+        }
+        let mut lo = p0;
+        let mut hi = p0;
+        for p in &points[1..] {
+            if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+                return None;
+            }
+            for k in 0..3 {
+                if p[k] < lo[k] {
+                    lo[k] = p[k];
+                }
+                if p[k] > hi[k] {
+                    hi[k] = p[k];
+                }
+            }
+        }
+        for k in 0..3 {
+            lo[k] -= pad_m;
+            hi[k] += pad_m;
+        }
+        Some(Self::from_min_max(lo, hi))
+    }
+
+    /// Closed-interval AABB overlap test expanded by nonnegative `padding_m`.
+    ///
+    /// Infinite axes always overlap. Non-finite finite centers return `false`.
+    #[inline]
+    #[must_use]
+    pub fn overlaps(&self, other: &Self, padding_m: f64) -> bool {
+        let pad = if padding_m > 0.0 { padding_m } else { 0.0 };
+        for k in 0..3 {
+            if self.half_extents[k].is_infinite() || other.half_extents[k].is_infinite() {
+                continue;
+            }
+            let dist = (self.center[k] - other.center[k]).abs();
+            let limit = self.half_extents[k] + other.half_extents[k] + pad;
+            if !(dist <= limit) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// Geom descriptor consumed by [`BodyBvh`] construction and dual-BVH midphase.
@@ -343,8 +397,8 @@ fn is_identity_rot(r: &[[f64; 3]; 3]) -> bool {
         && (r[2][2] - 1.0).abs() <= TOL
 }
 
-/// Refusal while constructing a [`BodyBvh`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Refusal while constructing, refitting, or querying a [`BodyBvh`].
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BvhError {
     /// A geom had invalid shape parameters, pose, margin, or bounds.
     InvalidGeom {
@@ -358,6 +412,27 @@ pub enum BvhError {
         /// Supplied geom count.
         count: usize,
     },
+    /// Dynamic BVH refit leaf slot exceeded the supplied element or bounds slice length.
+    RefitOutOfBounds {
+        /// Leaf slot stored in the BVH.
+        leaf_slot: usize,
+        /// Length of the supplied slice.
+        len: usize,
+    },
+    /// Dynamic element refit referenced a vertex index beyond `vertices.len()`.
+    InvalidVertexIndex {
+        /// Element index.
+        element: usize,
+        /// Out-of-range vertex index.
+        vertex: usize,
+        /// Length of the supplied vertex slice.
+        vertex_count: usize,
+    },
+    /// Non-finite or negative padding supplied to refit or overlap query.
+    InvalidPadding {
+        /// Offending padding `[m]`.
+        pad_m: f64,
+    },
 }
 
 impl core::fmt::Display for BvhError {
@@ -368,6 +443,25 @@ impl core::fmt::Display for BvhError {
             }
             Self::TooManyGeoms { count } => {
                 write!(f, "{count} geoms exceed u32 BVH indexing limit")
+            }
+            Self::RefitOutOfBounds { leaf_slot, len } => {
+                write!(
+                    f,
+                    "BVH refit leaf slot {leaf_slot} out of bounds for slice length {len}"
+                )
+            }
+            Self::InvalidVertexIndex {
+                element,
+                vertex,
+                vertex_count,
+            } => {
+                write!(
+                    f,
+                    "BVH element {element} references vertex {vertex} >= {vertex_count}"
+                )
+            }
+            Self::InvalidPadding { pad_m } => {
+                write!(f, "BVH padding must be finite and nonnegative, got {pad_m}")
             }
         }
     }
@@ -673,6 +767,376 @@ impl BodyBvh {
     pub const fn root_conaffinity(&self) -> u32 {
         self.root_conaffinity
     }
+
+    /// Build a BVH directly over fixed-arity deformable mesh elements (1D rod segments `K = 2`,
+    /// 2D shell triangles `K = 3`, or 3D tetrahedra `K = 4`) padded by `pad_m >= 0`.
+    ///
+    /// Leaf slot `e` corresponds directly to `elements[e]`, enabling zero-allocation
+    /// in-place [`Self::refit_from_fixed_elements`] updates as vertices deform.
+    ///
+    /// # Errors
+    /// Refuses `K == 0`, invalid `pad_m`, out-of-range vertex indices, or non-finite vertices.
+    pub fn build_from_fixed_elements<const K: usize>(
+        vertices: &[[f64; 3]],
+        elements: &[[usize; K]],
+        pad_m: f64,
+        contype: u32,
+        conaffinity: u32,
+    ) -> Result<Self, BvhError> {
+        if K == 0 {
+            return Err(BvhError::InvalidGeom {
+                index: 0,
+                reason: "element arity K must be >= 1",
+            });
+        }
+        if !pad_m.is_finite() || pad_m < 0.0 {
+            return Err(BvhError::InvalidPadding { pad_m });
+        }
+        if elements.len() >= u32::MAX as usize {
+            return Err(BvhError::TooManyGeoms {
+                count: elements.len(),
+            });
+        }
+        let mut entries = Vec::with_capacity(elements.len());
+        for (e, elem) in elements.iter().enumerate() {
+            let bounds = fixed_element_bounds(e, vertices, elem, pad_m)?;
+            entries.push((e as u32, bounds, contype, conaffinity, 0.0));
+        }
+        Self::build_from_bounds(&entries)
+    }
+
+    /// Zero-allocation reverse-DFS-preorder bottom-up dynamic BVH refit from updated
+    /// per-slot bounding boxes (MuJoCo `updateDynamicBVH`, `engine_core_smooth.c:605-646`).
+    ///
+    /// Because [`Self::build`] and [`Self::build_from_bounds`] emit nodes in strict DFS
+    /// preorder (`left > i` and `right > i` for every internal node `i`), a single backward
+    /// pass over `nodes` updates all leaves and internal unions in `O(N)` time with zero
+    /// scratch stack and zero heap allocations. Atomic on failure: validates all referenced
+    /// leaves before modifying any node.
+    ///
+    /// # Errors
+    /// Refuses out-of-bounds leaf slots or invalid/infinite leaf bounds.
+    pub fn refit_from_bounds(&mut self, leaf_bounds: &[GeomLocalBounds]) -> Result<(), BvhError> {
+        for node in &self.nodes {
+            if node.is_leaf() {
+                let slot = node.leaf_geom as usize;
+                let Some(b) = leaf_bounds.get(slot) else {
+                    return Err(BvhError::RefitOutOfBounds {
+                        leaf_slot: slot,
+                        len: leaf_bounds.len(),
+                    });
+                };
+                if !b.is_valid() || b.is_infinite() {
+                    return Err(BvhError::InvalidGeom {
+                        index: slot,
+                        reason: "dynamic BVH leaf bounds must be finite and valid",
+                    });
+                }
+            }
+        }
+        for i in (0..self.nodes.len()).rev() {
+            if self.nodes[i].is_leaf() {
+                let slot = self.nodes[i].leaf_geom as usize;
+                self.nodes[i].bounds = leaf_bounds[slot];
+            } else {
+                let l = self.nodes[i].left as usize;
+                let r = self.nodes[i].right as usize;
+                debug_assert!(l > i && r > i, "BodyBvh must preserve strict DFS preorder");
+                let merged = self.nodes[l].bounds.union(&self.nodes[r].bounds);
+                self.nodes[i].bounds = merged;
+            }
+        }
+        Ok(())
+    }
+
+    /// Zero-allocation reverse-DFS-preorder bottom-up dynamic BVH refit directly from
+    /// deformed mesh vertex positions and fixed-arity elements (`K = 2, 3, 4`) padded by `pad_m`
+    /// (MuJoCo `flexElemAABB` + `updateDynamicBVH`).
+    ///
+    /// Atomic on failure: validates `pad_m`, element slots, vertex indices, and finiteness
+    /// before mutating any BVH node.
+    ///
+    /// # Errors
+    /// Refuses `K == 0`, invalid `pad_m`, out-of-range element or vertex indices, or non-finite vertices.
+    pub fn refit_from_fixed_elements<const K: usize>(
+        &mut self,
+        vertices: &[[f64; 3]],
+        elements: &[[usize; K]],
+        pad_m: f64,
+    ) -> Result<(), BvhError> {
+        if K == 0 {
+            return Err(BvhError::InvalidGeom {
+                index: 0,
+                reason: "element arity K must be >= 1",
+            });
+        }
+        if !pad_m.is_finite() || pad_m < 0.0 {
+            return Err(BvhError::InvalidPadding { pad_m });
+        }
+        for node in &self.nodes {
+            if node.is_leaf() {
+                let slot = node.leaf_geom as usize;
+                let Some(elem) = elements.get(slot) else {
+                    return Err(BvhError::RefitOutOfBounds {
+                        leaf_slot: slot,
+                        len: elements.len(),
+                    });
+                };
+                let _ = fixed_element_bounds(slot, vertices, elem, pad_m)?;
+            }
+        }
+        for i in (0..self.nodes.len()).rev() {
+            if self.nodes[i].is_leaf() {
+                let slot = self.nodes[i].leaf_geom as usize;
+                // Already validated above.
+                self.nodes[i].bounds =
+                    fixed_element_bounds(slot, vertices, &elements[slot], pad_m)?;
+            } else {
+                let l = self.nodes[i].left as usize;
+                let r = self.nodes[i].right as usize;
+                debug_assert!(l > i && r > i, "BodyBvh must preserve strict DFS preorder");
+                let merged = self.nodes[l].bounds.union(&self.nodes[r].bounds);
+                self.nodes[i].bounds = merged;
+            }
+        }
+        Ok(())
+    }
+
+    /// Query all collidable leaf slots whose bounding box overlaps `query` expanded by
+    /// `padding_m`, using caller-supplied `stack` scratch for zero warm heap allocations.
+    ///
+    /// Results are cleared and sorted deterministically ascending. Unbounded plane leaves
+    /// are included unconditionally.
+    ///
+    /// # Errors
+    /// Refuses invalid `query` bounds or invalid `padding_m`.
+    pub fn query_aabb_overlaps_with_scratch(
+        &self,
+        query: &GeomLocalBounds,
+        padding_m: f64,
+        stack: &mut Vec<u32>,
+        out: &mut Vec<u32>,
+    ) -> Result<(), BvhError> {
+        if !query.is_valid() {
+            return Err(BvhError::InvalidGeom {
+                index: 0,
+                reason: "query bounds must be valid",
+            });
+        }
+        if !padding_m.is_finite() || padding_m < 0.0 {
+            return Err(BvhError::InvalidPadding { pad_m: padding_m });
+        }
+        out.clear();
+        out.extend_from_slice(&self.unbounded_leaves);
+        if self.nodes.is_empty() {
+            out.sort_unstable();
+            return Ok(());
+        }
+        stack.clear();
+        stack.push(0);
+        while let Some(idx) = stack.pop() {
+            let node = &self.nodes[idx as usize];
+            if !node.bounds.overlaps(query, padding_m + node.max_margin) {
+                continue;
+            }
+            if node.is_leaf() {
+                out.push(node.leaf_geom);
+            } else {
+                if node.right != BodyBvhNode::NONE {
+                    stack.push(node.right);
+                }
+                if node.left != BodyBvhNode::NONE {
+                    stack.push(node.left);
+                }
+            }
+        }
+        out.sort_unstable();
+        Ok(())
+    }
+
+    /// Convenience wrapper around [`Self::query_aabb_overlaps_with_scratch`].
+    pub fn query_aabb_overlaps(
+        &self,
+        query: &GeomLocalBounds,
+        padding_m: f64,
+        out: &mut Vec<u32>,
+    ) -> Result<(), BvhError> {
+        let mut stack = Vec::with_capacity(self.max_depth + 4);
+        self.query_aabb_overlaps_with_scratch(query, padding_m, &mut stack, out)
+    }
+
+    /// MuJoCo-style 3-way BVH self-collision midphase (`(left, left)`, `(right, right)`,
+    /// `(left, right)`) over finite leaves, reusing `stack` scratch for zero warm allocations.
+    ///
+    /// Emits every unordered overlapping finite leaf pair `(lo, hi)` with `lo < hi` that
+    /// satisfies `(contype, conaffinity)` bitmask compatibility and `!should_skip(lo, hi)`
+    /// (for instance, skipping topologically adjacent mesh elements sharing a vertex or
+    /// all-pinned element pairs). Every pair is visited at most once and sorted canonically
+    /// ascending in `out`.
+    ///
+    /// # Errors
+    /// Refuses non-finite or negative `padding_m`.
+    pub fn query_self_overlaps_with_scratch(
+        &self,
+        padding_m: f64,
+        mut should_skip: impl FnMut(u32, u32) -> bool,
+        stack: &mut Vec<(u32, u32)>,
+        out: &mut Vec<(u32, u32)>,
+    ) -> Result<(), BvhError> {
+        if !padding_m.is_finite() || padding_m < 0.0 {
+            return Err(BvhError::InvalidPadding { pad_m: padding_m });
+        }
+        out.clear();
+        if self.nodes.len() < 3 {
+            return Ok(());
+        }
+        stack.clear();
+        stack.push((0, 0));
+        while let Some((ia, ib)) = stack.pop() {
+            if ia == ib {
+                let node = &self.nodes[ia as usize];
+                if node.is_leaf() {
+                    continue;
+                }
+                if !bitmask_allows(node.contype, node.conaffinity, node.contype, node.conaffinity) {
+                    continue;
+                }
+                let l = node.left;
+                let r = node.right;
+                if r != BodyBvhNode::NONE {
+                    stack.push((r, r));
+                }
+                if l != BodyBvhNode::NONE {
+                    stack.push((l, l));
+                }
+                if l != BodyBvhNode::NONE && r != BodyBvhNode::NONE {
+                    stack.push((l, r));
+                }
+                continue;
+            }
+            let na = &self.nodes[ia as usize];
+            let nb = &self.nodes[ib as usize];
+            if !bitmask_allows(na.contype, na.conaffinity, nb.contype, nb.conaffinity) {
+                continue;
+            }
+            if !na
+                .bounds
+                .overlaps(&nb.bounds, padding_m + na.max_margin + nb.max_margin)
+            {
+                continue;
+            }
+            match (na.is_leaf(), nb.is_leaf()) {
+                (true, true) => {
+                    let sa = na.leaf_geom;
+                    let sb = nb.leaf_geom;
+                    if sa != sb {
+                        let (lo, hi) = if sa < sb { (sa, sb) } else { (sb, sa) };
+                        if !should_skip(lo, hi) {
+                            out.push((lo, hi));
+                        }
+                    }
+                }
+                (true, false) => {
+                    if nb.right != BodyBvhNode::NONE {
+                        stack.push((ia, nb.right));
+                    }
+                    if nb.left != BodyBvhNode::NONE {
+                        stack.push((ia, nb.left));
+                    }
+                }
+                (false, true) => {
+                    if na.right != BodyBvhNode::NONE {
+                        stack.push((na.right, ib));
+                    }
+                    if na.left != BodyBvhNode::NONE {
+                        stack.push((na.left, ib));
+                    }
+                }
+                (false, false) => {
+                    if na.bounds.half_surface_area() >= nb.bounds.half_surface_area() {
+                        if na.right != BodyBvhNode::NONE {
+                            stack.push((na.right, ib));
+                        }
+                        if na.left != BodyBvhNode::NONE {
+                            stack.push((na.left, ib));
+                        }
+                    } else {
+                        if nb.right != BodyBvhNode::NONE {
+                            stack.push((ia, nb.right));
+                        }
+                        if nb.left != BodyBvhNode::NONE {
+                            stack.push((ia, nb.left));
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        Ok(())
+    }
+
+    /// Convenience wrapper around [`Self::query_self_overlaps_with_scratch`].
+    pub fn query_self_overlaps(
+        &self,
+        padding_m: f64,
+        should_skip: impl FnMut(u32, u32) -> bool,
+        out: &mut Vec<(u32, u32)>,
+    ) -> Result<(), BvhError> {
+        let mut stack = Vec::with_capacity(2 * self.max_depth + 8);
+        self.query_self_overlaps_with_scratch(padding_m, should_skip, &mut stack, out)
+    }
+}
+
+fn fixed_element_bounds<const K: usize>(
+    elem_idx: usize,
+    vertices: &[[f64; 3]],
+    elem: &[usize; K],
+    pad_m: f64,
+) -> Result<GeomLocalBounds, BvhError> {
+    let v0_idx = elem[0];
+    let Some(&p0) = vertices.get(v0_idx) else {
+        return Err(BvhError::InvalidVertexIndex {
+            element: elem_idx,
+            vertex: v0_idx,
+            vertex_count: vertices.len(),
+        });
+    };
+    if !(p0[0].is_finite() && p0[1].is_finite() && p0[2].is_finite()) {
+        return Err(BvhError::InvalidGeom {
+            index: elem_idx,
+            reason: "element vertex coordinate must be finite",
+        });
+    }
+    let mut lo = p0;
+    let mut hi = p0;
+    for &vi in &elem[1..] {
+        let Some(&p) = vertices.get(vi) else {
+            return Err(BvhError::InvalidVertexIndex {
+                element: elem_idx,
+                vertex: vi,
+                vertex_count: vertices.len(),
+            });
+        };
+        if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+            return Err(BvhError::InvalidGeom {
+                index: elem_idx,
+                reason: "element vertex coordinate must be finite",
+            });
+        }
+        for k in 0..3 {
+            if p[k] < lo[k] {
+                lo[k] = p[k];
+            }
+            if p[k] > hi[k] {
+                hi[k] = p[k];
+            }
+        }
+    }
+    for k in 0..3 {
+        lo[k] -= pad_m;
+        hi[k] += pad_m;
+    }
+    Ok(GeomLocalBounds::from_min_max(lo, hi))
 }
 
 fn build_recursive(
