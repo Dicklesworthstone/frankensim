@@ -141,6 +141,8 @@ pub struct NarrowphaseScratch {
     pub sdf: SdfContactScratch,
     /// Reusable staging vector for converting [`SdfContact`] into [`ContactPoint`].
     pub sdf_out: Vec<SdfContact>,
+    /// Reusable contact staging buffer for [`geom_distance`] and [`object_distance`].
+    pub distance_buf: Vec<ContactPoint>,
 }
 
 impl Default for NarrowphaseScratch {
@@ -154,6 +156,10 @@ impl NarrowphaseScratch {
     /// `ScratchTooSmall` refusals against `config.convex.max_iterations`).
     #[must_use]
     pub fn for_config(config: &DispatchConfig) -> Self {
+        let dist_cap = config
+            .heightfield_max_contacts
+            .max(config.sdf.max_contacts_per_pair)
+            .max(32);
         Self {
             gjk: GjkEpaScratch::new(config.convex.max_iterations),
             heightfield: HeightFieldWorkspace::with_capacity(
@@ -166,6 +172,16 @@ impl NarrowphaseScratch {
                 128,
             ),
             sdf_out: Vec::with_capacity(config.sdf.max_contacts_per_pair),
+            distance_buf: vec![
+                ContactPoint {
+                    position: [0.0; 3],
+                    normal: [0.0, 0.0, 1.0],
+                    tangent1: [1.0, 0.0, 0.0],
+                    tangent2: [0.0, 1.0, 0.0],
+                    distance: 0.0,
+                };
+                dist_cap
+            ],
         }
     }
 }
@@ -207,6 +223,11 @@ pub enum DispatchError {
         /// Second collider kind label.
         second: &'static str,
     },
+    /// Invalid signed-distance search cutoff `distmax` (must be finite and `>= 0.0`).
+    InvalidDistanceCutoff {
+        /// Rejected cutoff value `[m]`.
+        distmax: f64,
+    },
 }
 
 impl fmt::Display for DispatchError {
@@ -222,6 +243,9 @@ impl fmt::Display for DispatchError {
             ),
             Self::UnsupportedPair { first, second } => {
                 write!(f, "no narrowphase contact model for {first}-{second}")
+            }
+            Self::InvalidDistanceCutoff { distmax } => {
+                write!(f, "invalid distance cutoff distmax={distmax} (must be finite >= 0)")
             }
         }
     }
@@ -502,6 +526,247 @@ pub fn collide_geom_pair(
     }
 }
 
+/// Closest-point signed surface distance outcome returned by [`geom_distance`]
+/// (MuJoCo `mj_geomDistance` semantics).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeomDistanceOutcome {
+    /// Signed surface distance `[m]` (`< 0` penetrating, `0` touching, `> 0` separated).
+    /// Equals `distmax` when [`Self::within_cutoff`] is `false`.
+    pub distance_m: f64,
+    /// `true` when the two geometries lie within `distmax` and witness points are valid.
+    pub within_cutoff: bool,
+    /// Closest surface witness point on geom `a` in world coordinates `[m]`
+    /// (`[0.0; 3]` when `!within_cutoff`).
+    pub from_a: [f64; 3],
+    /// Closest surface witness point on geom `b` in world coordinates `[m]`
+    /// (`[0.0; 3]` when `!within_cutoff`).
+    pub to_b: [f64; 3],
+    /// Unit normal pointing from `a` toward `b` (`[0.0; 3]` when `!within_cutoff`).
+    pub normal_a_to_b: [f64; 3],
+    /// Underlying narrowphase kernel executed for this pair.
+    pub route: NarrowphaseRoute,
+}
+
+impl GeomDistanceOutcome {
+    /// Pack `[from_a, to_b]` into MuJoCo's canonical `fromto[6]` layout.
+    #[must_use]
+    pub const fn fromto(&self) -> [f64; 6] {
+        [
+            self.from_a[0],
+            self.from_a[1],
+            self.from_a[2],
+            self.to_b[0],
+            self.to_b[1],
+            self.to_b[2],
+        ]
+    }
+}
+
+/// Compute the exact signed surface distance and closest-point witness pair `fromto[6]`
+/// between two posed geometries `(a, b)` up to search cutoff `distmax >= 0`
+/// (MuJoCo `mj_geomDistance`, Round-2 L8).
+///
+/// Per-geom solver margins on `a` and `b` are stripped during evaluation so the returned
+/// quantity is pure geometric surface distance `[m]`. Swapping `(a, b)` preserves
+/// `distance_m`, flips `normal_a_to_b`, and swaps `(from_a, to_b)`.
+///
+/// # Errors
+/// Refuses non-finite or negative `distmax`, unsupported collider pairs, or invalid poses.
+pub fn geom_distance(
+    a: &PosedGeom<'_>,
+    b: &PosedGeom<'_>,
+    distmax: f64,
+    config: &DispatchConfig,
+    scratch: &mut NarrowphaseScratch,
+) -> Result<GeomDistanceOutcome, DispatchError> {
+    if !distmax.is_finite() || distmax < 0.0 {
+        return Err(DispatchError::InvalidDistanceCutoff { distmax });
+    }
+    let min_cap = config
+        .heightfield_max_contacts
+        .max(config.sdf.max_contacts_per_pair)
+        .max(32);
+    if scratch.distance_buf.len() < min_cap {
+        scratch.distance_buf.resize(
+            min_cap,
+            ContactPoint {
+                position: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                tangent1: [1.0, 0.0, 0.0],
+                tangent2: [0.0, 1.0, 0.0],
+                distance: 0.0,
+            },
+        );
+    }
+
+    // Strip solver margins so geom_distance measures pure surface separation/penetration.
+    let pure_a = PosedGeom { margin: 0.0, ..*a };
+    let pure_b = PosedGeom { margin: 0.0, ..*b };
+    let query = ContactQuery::new(distmax);
+
+    // Temporarily move distance_buf out of scratch to avoid aliasing `scratch` borrows.
+    let mut buf = core::mem::take(&mut scratch.distance_buf);
+    let res = collide_geom_pair(&pure_a, &pure_b, &query, config, scratch, None, &mut buf);
+    let receipt = match res {
+        Ok(r) => r,
+        Err(e) => {
+            scratch.distance_buf = buf;
+            return Err(e);
+        }
+    };
+
+    let mut best_idx: Option<usize> = None;
+    let mut best_dist = distmax;
+    for (idx, cp) in buf[..receipt.count].iter().enumerate() {
+        if cp.distance.is_finite()
+            && cp.distance <= distmax
+            && (best_idx.is_none() || cp.distance < best_dist)
+        {
+            best_dist = cp.distance;
+            best_idx = Some(idx);
+        }
+    }
+
+    let outcome = if let Some(idx) = best_idx {
+        let cp = buf[idx];
+        let half = 0.5 * cp.distance;
+        let from_a = [
+            cp.position[0] - half * cp.normal[0],
+            cp.position[1] - half * cp.normal[1],
+            cp.position[2] - half * cp.normal[2],
+        ];
+        let to_b = [
+            cp.position[0] + half * cp.normal[0],
+            cp.position[1] + half * cp.normal[1],
+            cp.position[2] + half * cp.normal[2],
+        ];
+        GeomDistanceOutcome {
+            distance_m: cp.distance,
+            within_cutoff: true,
+            from_a,
+            to_b,
+            normal_a_to_b: cp.normal,
+            route: receipt.route,
+        }
+    } else {
+        GeomDistanceOutcome {
+            distance_m: distmax,
+            within_cutoff: false,
+            from_a: [0.0; 3],
+            to_b: [0.0; 3],
+            normal_a_to_b: [0.0; 3],
+            route: receipt.route,
+        }
+    };
+    scratch.distance_buf = buf;
+    Ok(outcome)
+}
+
+/// Minimum signed surface distance outcome across two multi-geom bodies/subtrees
+/// returned by [`object_distance`] (MuJoCo `mj_objectDistance` / body-to-body semantics).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectDistanceOutcome {
+    /// Minimum signed surface distance `[m]` across all supported pairs (`== distmax` if none within cutoff).
+    pub distance_m: f64,
+    /// `true` when at least one pair lies within `distmax`.
+    pub within_cutoff: bool,
+    /// Index of the winning geom in `group_a` (`None` when `!within_cutoff`).
+    pub geom_a_index: Option<usize>,
+    /// Index of the winning geom in `group_b` (`None` when `!within_cutoff`).
+    pub geom_b_index: Option<usize>,
+    /// Closest witness point on `group_a[geom_a_index]` in world coordinates `[m]`.
+    pub from_a: [f64; 3],
+    /// Closest witness point on `group_b[geom_b_index]` in world coordinates `[m]`.
+    pub to_b: [f64; 3],
+    /// Unit normal pointing from `group_a` toward `group_b`.
+    pub normal_a_to_b: [f64; 3],
+    /// Underlying narrowphase route of the winning pair (`None` when `!within_cutoff`).
+    pub route: Option<NarrowphaseRoute>,
+}
+
+impl ObjectDistanceOutcome {
+    /// Pack `[from_a, to_b]` into MuJoCo's canonical `fromto[6]` layout.
+    #[must_use]
+    pub const fn fromto(&self) -> [f64; 6] {
+        [
+            self.from_a[0],
+            self.from_a[1],
+            self.from_a[2],
+            self.to_b[0],
+            self.to_b[1],
+            self.to_b[2],
+        ]
+    }
+}
+
+/// Compute the minimum signed surface distance and closest-point witness pair between
+/// two multi-geom bodies or subtrees (`group_a` × `group_b`) up to search cutoff
+/// `distmax >= 0` (MuJoCo `mj_objectDistance` semantics).
+///
+/// Dynamically tightens the active positive search cutoff as closer pairs are found.
+/// Non-collidable pair combinations (`DispatchError::UnsupportedPair`, e.g. plane–plane)
+/// are skipped cleanly while invalid cutoffs or malformed poses still fail closed.
+///
+/// # Errors
+/// Refuses non-finite or negative `distmax` or any non-`UnsupportedPair` narrowphase refusal.
+pub fn object_distance(
+    group_a: &[PosedGeom<'_>],
+    group_b: &[PosedGeom<'_>],
+    distmax: f64,
+    config: &DispatchConfig,
+    scratch: &mut NarrowphaseScratch,
+) -> Result<ObjectDistanceOutcome, DispatchError> {
+    if !distmax.is_finite() || distmax < 0.0 {
+        return Err(DispatchError::InvalidDistanceCutoff { distmax });
+    }
+    let mut best = ObjectDistanceOutcome {
+        distance_m: distmax,
+        within_cutoff: false,
+        geom_a_index: None,
+        geom_b_index: None,
+        from_a: [0.0; 3],
+        to_b: [0.0; 3],
+        normal_a_to_b: [0.0; 3],
+        route: None,
+    };
+
+    for (ia, ga) in group_a.iter().enumerate() {
+        for (ib, gb) in group_b.iter().enumerate() {
+            // Tighten the positive search radius to the best separation found so far;
+            // once penetration (`best.distance_m < 0`) is found, clamp query cutoff to `0.0`
+            // so deeper penetrations are still detected without paying for separated queries.
+            let cur_cutoff = if best.within_cutoff {
+                best.distance_m.max(0.0)
+            } else {
+                distmax
+            };
+            let res = match geom_distance(ga, gb, cur_cutoff, config, scratch) {
+                Ok(r) => r,
+                Err(
+                    DispatchError::UnsupportedPair { .. }
+                    | DispatchError::Convex(GeneralContactError::NoContactModel)
+                    | DispatchError::Primitive(PrimitiveContactError::NoContactModel { .. }),
+                ) => continue,
+                Err(e) => return Err(e),
+            };
+            if res.within_cutoff && (!best.within_cutoff || res.distance_m < best.distance_m) {
+                best = ObjectDistanceOutcome {
+                    distance_m: res.distance_m,
+                    within_cutoff: true,
+                    geom_a_index: Some(ia),
+                    geom_b_index: Some(ib),
+                    from_a: res.from_a,
+                    to_b: res.to_b,
+                    normal_a_to_b: res.normal_a_to_b,
+                    route: Some(res.route),
+                };
+            }
+        }
+    }
+
+    Ok(best)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,5 +943,123 @@ mod tests {
         assert!(
             collide_geom_pair(&nan_sdf, &bx, &q, &cfg, &mut scratch, None, &mut out_ab).is_err()
         );
+    }
+
+    #[test]
+    fn geom_distance_and_object_distance_match_analytic_witnesses_and_swap_symmetry() {
+        let cfg = DispatchConfig::default();
+        let mut scratch = NarrowphaseScratch::for_config(&cfg);
+
+        // 1. Separated sphere (center x=0, r=0.5) vs sphere (center x=2.0, r=0.3):
+        //    true gap = 1.2 m, from_a = (0.5,0,0), to_b = (1.7,0,0), normal = (+1,0,0).
+        let s_a = PosedGeom {
+            collider: GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.5 }),
+            pose: ColliderPose::IDENTITY,
+            margin: 0.25, // must be ignored by pure geom_distance!
+        };
+        let s_b = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.3 }),
+            ColliderPose::from_translation([2.0, 0.0, 0.0]),
+        );
+
+        let d_ab = geom_distance(&s_a, &s_b, 2.0, &cfg, &mut scratch).expect("sep ab");
+        let d_ba = geom_distance(&s_b, &s_a, 2.0, &cfg, &mut scratch).expect("sep ba");
+        assert!(d_ab.within_cutoff && d_ba.within_cutoff);
+        assert!((d_ab.distance_m - 1.2).abs() < 1.0e-12);
+        assert!((d_ba.distance_m - 1.2).abs() < 1.0e-12);
+        assert!((d_ab.from_a[0] - 0.5).abs() < 1.0e-12);
+        assert!((d_ab.to_b[0] - 1.7).abs() < 1.0e-12);
+        assert!((d_ab.fromto()[0] - 0.5).abs() < 1.0e-12);
+        assert!((d_ab.fromto()[3] - 1.7).abs() < 1.0e-12);
+        // Swap symmetry: normal flips, from_a <-> to_b swap!
+        assert!((d_ab.normal_a_to_b[0] + d_ba.normal_a_to_b[0]).abs() < 1.0e-12);
+        assert!((d_ba.from_a[0] - d_ab.to_b[0]).abs() < 1.0e-12);
+        assert!((d_ba.to_b[0] - d_ab.from_a[0]).abs() < 1.0e-12);
+
+        // 2. Beyond cutoff (distmax = 1.0 < 1.2) -> within_cutoff == false, distance == distmax.
+        let miss = geom_distance(&s_a, &s_b, 1.0, &cfg, &mut scratch).expect("beyond cutoff");
+        assert!(!miss.within_cutoff);
+        assert_eq!(miss.distance_m, 1.0);
+        assert_eq!(miss.fromto(), [0.0; 6]);
+
+        // 3. Penetrating cylinder vs box (GeneralConvex route) + swap symmetry.
+        let bx = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Box {
+                half_extents: [0.5, 0.5, 0.5],
+            }),
+            ColliderPose::IDENTITY,
+        );
+        let cyl = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Cylinder {
+                radius: 0.2,
+                half_length: 0.3,
+            }),
+            ColliderPose::from_translation([0.0, 0.0, 0.72]),
+        );
+        let p_ab = geom_distance(&bx, &cyl, 0.5, &cfg, &mut scratch).expect("pen bx-cyl");
+        let p_ba = geom_distance(&cyl, &bx, 0.5, &cfg, &mut scratch).expect("pen cyl-bx");
+        assert!(p_ab.within_cutoff && p_ba.within_cutoff);
+        // Box top at z=0.5, cyl bottom at z=0.72-0.3=0.42 -> penetration = -0.08 m!
+        assert!((p_ab.distance_m + 0.08).abs() < 1.0e-6, "got {}", p_ab.distance_m);
+        assert!((p_ab.distance_m - p_ba.distance_m).abs() < 1.0e-12);
+        assert!((p_ab.from_a[2] - 0.5).abs() < 1.0e-6);
+        assert!((p_ab.to_b[2] - 0.42).abs() < 1.0e-6);
+        assert!((p_ab.normal_a_to_b[2] + p_ba.normal_a_to_b[2]).abs() < 1.0e-12);
+
+        // 4. Multi-geom object_distance with branch-and-bound tightening and Plane-Plane skip!
+        let plane = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Plane),
+            ColliderPose::IDENTITY,
+        );
+        let far_sphere = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.2 }),
+            ColliderPose::from_translation([5.0, 0.0, 1.0]),
+        );
+        let near_sphere = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.2 }),
+            ColliderPose::from_translation([1.4, 0.0, 0.0]),
+        );
+        let group_a = [plane, s_a];
+        let group_b = [plane, far_sphere, near_sphere];
+        let obj = object_distance(&group_a, &group_b, 3.0, &cfg, &mut scratch).expect("obj dist");
+        assert!(obj.within_cutoff);
+        // `s_a` (r=0.5 at z=0) vs `plane` (z=0) penetrates by -0.5 m, beating `plane` vs `near_sphere` (-0.2 m)!
+        assert_eq!(obj.geom_a_index, Some(1));
+        assert_eq!(obj.geom_b_index, Some(0));
+        assert!((obj.distance_m + 0.5).abs() < 1.0e-12);
+
+        // Lifting s_a out of the plane makes `plane` (0) vs `near_sphere` (2) the global winner (-0.2 m).
+        let s_a_lifted = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.5 }),
+            ColliderPose::from_translation([0.0, 0.0, 2.0]),
+        );
+        let obj_lifted = object_distance(&[plane, s_a_lifted], &group_b, 3.0, &cfg, &mut scratch)
+            .expect("obj lifted dist");
+        assert!(obj_lifted.within_cutoff);
+        assert_eq!(obj_lifted.geom_a_index, Some(0));
+        assert_eq!(obj_lifted.geom_b_index, Some(2));
+        assert!((obj_lifted.distance_m + 0.2).abs() < 1.0e-12);
+
+        // Also test separated positive distance branch-and-bound tightening (group_a = [s_a], group_b = [far_sphere, mid_sphere]).
+        let mid_sphere = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.2 }),
+            ColliderPose::from_translation([1.4, 0.0, 0.0]),
+        );
+        let obj_sep = object_distance(&[s_a], &[far_sphere, mid_sphere], 10.0, &cfg, &mut scratch)
+            .expect("obj sep dist");
+        assert!(obj_sep.within_cutoff);
+        assert_eq!(obj_sep.geom_a_index, Some(0));
+        assert_eq!(obj_sep.geom_b_index, Some(1));
+        assert!((obj_sep.distance_m - 0.7).abs() < 1.0e-12);
+
+        // 5. Invalid distmax refusals.
+        assert!(matches!(
+            geom_distance(&s_a, &s_b, -0.1, &cfg, &mut scratch),
+            Err(DispatchError::InvalidDistanceCutoff { .. })
+        ));
+        assert!(matches!(
+            object_distance(&group_a, &group_b, f64::NAN, &cfg, &mut scratch),
+            Err(DispatchError::InvalidDistanceCutoff { .. })
+        ));
     }
 }

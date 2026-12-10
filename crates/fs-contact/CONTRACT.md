@@ -1,5 +1,17 @@
 # CONTRACT: fs-contact
 
+## Unified signed surface distance & multi-geom proximity (`dispatch::{geom_distance, object_distance}`)
+
+`dispatch::geom_distance` computes exact signed surface distance (`< 0` penetrating,
+`> 0` separated up to `distmax >= 0`, `== distmax` beyond cutoff) and MuJoCo-compatible
+`fromto[6]` closest witness points (`from_a`, `to_b`) across all `GeomCollider` shapes
+(analytic primitives, general convex hulls, heightfields, SDFs, and mesh-SDFs) with
+pure geometric surfaces (stripping per-geom solver margins) and exact swap symmetry.
+`dispatch::object_distance` computes the minimum signed distance across two multi-geom
+bodies/subtrees with dynamic cutoff tightening, skipping `UnsupportedPair` combinations
+while failing closed on invalid cutoffs or malformed poses. Verified in
+`crates/fs-contact/src/dispatch.rs`.
+
 ## Original source history after admitted finite contact motion
 
 `SourceThermalEllipticCoulomb::accept_postcontact_motion` accepts an independently resolved finite phase without solving another impulse, compliance or traction response. Its declared first-order quadrature uses delta-slip = h v_post and unsigned path = |h v_post|. The original source query owner replaces speed and accumulated-distance coordinates from that motion, retains each principal source's accepted path origin and pinned claims, and refreshes coefficients for the next phase. Explicit temperature/pressure conditions retain their original schema and range checks. The original native law records the same resolved slip.
