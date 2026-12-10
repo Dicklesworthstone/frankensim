@@ -51,6 +51,9 @@ pub mod dcmotor;
 /// `StepControl` pacer with divergence guard, OU exploration noise, and solver telemetry.
 pub mod sim_control;
 
+/// Inertia-normalized 3D interactive spring-damper drag perturbation (`mjv_perturb`).
+pub mod perturb;
+
 /// Sampled speed regulation and held commands on the composition kernel.
 #[cfg(feature = "component")]
 pub mod component;
