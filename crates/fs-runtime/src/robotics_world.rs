@@ -96,8 +96,8 @@ use fs_mbd::articulated::{
     ArticulatedError, ArticulatedModel, BaseState, JointKind, JointLimitPolicy, Kinematics,
 };
 use fs_mbd::sensors::{
-    SensorBinding, SensorContact, SensorError, SensorEvalCache, SensorInputs, SensorScene,
-    SensorStage, evaluate_stage,
+    CameraSpec, GeomShape, GeomSpec, SensorBinding, SensorContact, SensorError, SensorEvalCache,
+    SensorInputs, SensorScene, SensorStage, SiteSpec, evaluate_stage,
 };
 use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
@@ -592,6 +592,9 @@ pub struct RoboticsWorldConfig {
     /// Enable opt-in `Estimate`-authority rotating-link speculative CCD fallback
     /// (`fs_contact::speculative`) on fast convex pairs missed by discrete narrowphase (default `true`).
     pub enable_speculative_ccd: bool,
+    /// World uniform magnetic flux density `B_world` `[T]` fed to `Magnetometer`
+    /// sensors (default `[0.0, 0.0, 0.0]`).
+    pub magnetic_world: [f64; 3],
     /// Wire dry joint bearing `frictionloss` rows from `ArticulatedModel` into both
     /// solver lanes (default `true`).
     pub enable_joint_frictionloss: bool,
@@ -601,6 +604,7 @@ impl Default for RoboticsWorldConfig {
     fn default() -> Self {
         Self {
             gravity_world: [0.0, 0.0, -9.81],
+            magnetic_world: [0.0, 0.0, 0.0],
             integrator: ArticulatedIntegrator::DiscreteMetric,
             solver_lane: RoboticsSolverLane::default(),
             contact_impedance: 0.90,
@@ -857,6 +861,14 @@ pub struct RoboticsWorld {
     tendon_ws: Vec<TendonWorkspace>,
     last_tendon_lengths: Vec<f64>,
     last_tendon_velocities: Vec<f64>,
+    last_tendon_limit_pos: Vec<f64>,
+    last_tendon_limit_vel: Vec<f64>,
+    last_tendon_limit_frc: Vec<f64>,
+    last_qfrc_actuator: Vec<f64>,
+    last_eq_multipliers: Vec<f64>,
+    last_joint_limit_pos: Vec<f64>,
+    last_joint_limit_vel: Vec<f64>,
+    last_joint_limit_frc: Vec<f64>,
     joint_plastic: JointPlasticState,
     last_joint_plastic_return: Option<PlasticReturnReceipt>,
     tree_awake: Vec<bool>,
@@ -901,6 +913,9 @@ impl RoboticsWorld {
         }
         if !config.gravity_world.iter().all(|g| g.is_finite()) {
             return Err(RoboticsWorldError::Invalid("gravity_world must be finite"));
+        }
+        if !config.magnetic_world.iter().all(|b| b.is_finite()) {
+            return Err(RoboticsWorldError::Invalid("magnetic_world must be finite"));
         }
         if !config.contact_impedance.is_finite()
             || config.contact_impedance <= 0.0
@@ -969,6 +984,7 @@ impl RoboticsWorld {
         let ntree = model.tree_count();
         let art_ws = ArticulatedWorkspace::new(&model);
         let com_ws = ComFrameWorkspace::new(&model);
+        let nlink = model.link_count();
         let sensor_cache = SensorEvalCache::new(&model);
         let joint_plastic = JointPlasticState::from_model(&model);
         let narrow_scratch = NarrowphaseScratch::for_config(&config.dispatch);
@@ -995,6 +1011,14 @@ impl RoboticsWorld {
             tendon_ws: Vec::new(),
             last_tendon_lengths: Vec::new(),
             last_tendon_velocities: Vec::new(),
+            last_tendon_limit_pos: Vec::new(),
+            last_tendon_limit_vel: Vec::new(),
+            last_tendon_limit_frc: Vec::new(),
+            last_qfrc_actuator: vec![0.0; nv],
+            last_eq_multipliers: Vec::new(),
+            last_joint_limit_pos: vec![0.0; nlink],
+            last_joint_limit_vel: vec![0.0; nlink],
+            last_joint_limit_frc: vec![0.0; nlink],
             joint_plastic,
             last_joint_plastic_return: None,
             tree_awake: vec![true; ntree],
@@ -1089,6 +1113,75 @@ impl RoboticsWorld {
     #[must_use]
     pub const fn last_joint_plastic_return(&self) -> Option<PlasticReturnReceipt> {
         self.last_joint_plastic_return
+    }
+
+    /// Most recently committed net actuator generalized forces `qfrc_actuator` (length `nv`).
+    #[must_use]
+    pub fn last_qfrc_actuator(&self) -> &[f64] {
+        &self.last_qfrc_actuator
+    }
+
+    /// Most recently committed solved multipliers `lambda` for active `EqualitySet` rows.
+    #[must_use]
+    pub fn last_eq_multipliers(&self) -> &[f64] {
+        &self.last_eq_multipliers
+    }
+
+    /// Most recently committed per-link unilateral joint-limit reaction forces `[N or N·m]`.
+    #[must_use]
+    pub fn last_joint_limit_forces(&self) -> &[f64] {
+        &self.last_joint_limit_frc
+    }
+
+    /// Most recently committed per-tendon unilateral length-limit reaction forces `[N]`.
+    #[must_use]
+    pub fn last_tendon_limit_forces(&self) -> &[f64] {
+        &self.last_tendon_limit_frc
+    }
+
+    /// Build a [`SensorScene`] populated with every primitive [`WorldGeom`] registered
+    /// in this world (`Plane`, `Sphere`, `Box`, `Capsule`, `Cylinder`, `Ellipsoid`)
+    /// paired with caller-supplied `sites` and `cameras`.
+    ///
+    /// Returns `(scene, world_geom_to_sensor_geom)` where `world_geom_to_sensor_geom[gid]`
+    /// is `Some(sensor_geom_idx)` for primitive geoms and `None` for non-primitive shapes
+    /// (`Hull`, `HeightField`, `OctreeSdf`, `TriangleMesh`).
+    #[must_use]
+    pub fn build_sensor_scene(
+        &self,
+        sites: Vec<SiteSpec>,
+        cameras: Vec<CameraSpec>,
+    ) -> (SensorScene, Vec<Option<usize>>) {
+        let mut geoms = Vec::with_capacity(self.geoms.len());
+        let mut map = Vec::with_capacity(self.geoms.len());
+        for g in &self.geoms {
+            let primitive = match &g.shape {
+                WorldShape::Primitive(s) | WorldShape::PrimitiveSdf(s) => Some(*s),
+                WorldShape::Hull(_)
+                | WorldShape::HeightField(_)
+                | WorldShape::OctreeSdf(_)
+                | WorldShape::TriangleMesh(_) => None,
+            };
+            if let Some(shape) = primitive.map(collider_to_sensor_shape) {
+                let idx = geoms.len();
+                geoms.push(GeomSpec {
+                    body: g.link,
+                    local_pose: g.local_pose,
+                    shape,
+                });
+                map.push(Some(idx));
+            } else {
+                map.push(None);
+            }
+        }
+        (
+            SensorScene {
+                sites,
+                geoms,
+                cameras,
+            },
+            map,
+        )
     }
 
     /// Current simulation clock `[s]`.
@@ -1352,6 +1445,7 @@ impl RoboticsWorld {
             .map_err(RoboticsWorldError::Articulated)?;
         self.equalities = candidate;
         self.equality_compliances.push(explicit_compliance);
+        self.last_eq_multipliers = vec![0.0; self.equalities.active_row_count()];
         for tid in equality_trees(&self.model, &constraint) {
             self.mark_tree_awake(tid);
         }
@@ -1367,6 +1461,7 @@ impl RoboticsWorld {
         self.equalities
             .set_active(index, active)
             .map_err(RoboticsWorldError::Articulated)?;
+        self.last_eq_multipliers = vec![0.0; self.equalities.active_row_count()];
         let c = self.equalities.constraints()[index].clone();
         for tid in equality_trees(&self.model, &c) {
             self.mark_tree_awake(tid);
@@ -1420,6 +1515,9 @@ impl RoboticsWorld {
         self.tendon_ws.push(ws);
         self.last_tendon_lengths.push(ev.length);
         self.last_tendon_velocities.push(ev.velocity);
+        self.last_tendon_limit_pos.push(0.0);
+        self.last_tendon_limit_vel.push(0.0);
+        self.last_tendon_limit_frc.push(0.0);
         Ok(idx)
     }
 
@@ -1977,8 +2075,8 @@ impl RoboticsWorld {
         // Never leak a speculative preview's dual warmstart into the committed finish_substep,
         // even when `solve_prepared` fails mid-step.
         self.metric_ws.reset_constraint_warmstart();
-        let (qn, vn, rep, _, _, _, _, _, _) = res?;
-        Ok((qn, vn, rep))
+        let solved = res?;
+        Ok((solved.qpos_next, solved.qvel_next, solved.report))
     }
 
     /// Commit the currently prepared substep with caller-supplied `extra_contacts`
@@ -1991,23 +2089,32 @@ impl RoboticsWorld {
             .prepared
             .take()
             .ok_or(RoboticsWorldError::NoPreparedSubstep)?;
-        let (
-            qn,
-            vn,
-            rep,
-            mut awake_after,
-            outcomes,
-            islands,
-            tendon_lengths,
-            tendon_vels,
-            next_plastic,
-        ) = match self.solve_prepared(&prep, extra_contacts, true) {
+        let solved = match self.solve_prepared(&prep, extra_contacts, true) {
             Ok(res) => res,
             Err(err) => {
                 self.prepared = Some(prep);
                 return Err(err);
             }
         };
+        let SolvedSubstep {
+            qpos_next: qn,
+            qvel_next: vn,
+            report: rep,
+            mut awake_after,
+            outcomes,
+            islands,
+            tendon_lengths,
+            tendon_vels,
+            next_tendon_plastic: next_plastic,
+            qfrc_actuator,
+            eq_multipliers,
+            joint_limit_pos,
+            joint_limit_vel,
+            joint_limit_frc,
+            tendon_limit_pos,
+            tendon_limit_vel,
+            tendon_limit_frc,
+        } = solved;
         // Advance elastic-plastic joint spring return map atomically before mutating world state.
         let joint_plastic_update = if self.joint_plastic.is_empty() {
             None
@@ -2036,6 +2143,14 @@ impl RoboticsWorld {
         self.last_contacts = outcomes;
         self.last_islands = islands;
         self.tendon_plastic = next_plastic;
+        self.last_qfrc_actuator = qfrc_actuator;
+        self.last_eq_multipliers = eq_multipliers;
+        self.last_joint_limit_pos = joint_limit_pos;
+        self.last_joint_limit_vel = joint_limit_vel;
+        self.last_joint_limit_frc = joint_limit_frc;
+        self.last_tendon_limit_pos = tendon_limit_pos;
+        self.last_tendon_limit_vel = tendon_limit_vel;
+        self.last_tendon_limit_frc = tendon_limit_frc;
         if let Some((next_jp, jp_rec)) = joint_plastic_update {
             self.joint_plastic = next_jp;
             self.last_joint_plastic_return = Some(jp_rec);
@@ -2190,9 +2305,22 @@ impl RoboticsWorld {
             gravity,
             &kin,
         );
+        inputs.magnetic_world = self.config.magnetic_world;
         inputs.contacts = &sensor_contacts;
+        if self.equalities.active_row_count() > 0
+            && self.last_eq_multipliers.len() == self.equalities.active_row_count()
+        {
+            inputs.equalities = Some((&self.equalities, &self.last_eq_multipliers));
+        }
+        inputs.qfrc_actuator = &self.last_qfrc_actuator;
+        inputs.joint_limit_pos = &self.last_joint_limit_pos;
+        inputs.joint_limit_vel = &self.last_joint_limit_vel;
+        inputs.joint_limit_frc = &self.last_joint_limit_frc;
         inputs.tendon_pos = &self.last_tendon_lengths;
         inputs.tendon_vel = &self.last_tendon_velocities;
+        inputs.tendon_limit_pos = &self.last_tendon_limit_pos;
+        inputs.tendon_limit_vel = &self.last_tendon_limit_vel;
+        inputs.tendon_limit_frc = &self.last_tendon_limit_frc;
         evaluate_stage(
             &self.model,
             scene,
@@ -2249,9 +2377,22 @@ impl RoboticsWorld {
             gravity,
             &kin,
         );
+        inputs.magnetic_world = self.config.magnetic_world;
         inputs.contacts = &sensor_contacts;
+        if self.equalities.active_row_count() > 0
+            && self.last_eq_multipliers.len() == self.equalities.active_row_count()
+        {
+            inputs.equalities = Some((&self.equalities, &self.last_eq_multipliers));
+        }
+        inputs.qfrc_actuator = &self.last_qfrc_actuator;
+        inputs.joint_limit_pos = &self.last_joint_limit_pos;
+        inputs.joint_limit_vel = &self.last_joint_limit_vel;
+        inputs.joint_limit_frc = &self.last_joint_limit_frc;
         inputs.tendon_pos = &self.last_tendon_lengths;
         inputs.tendon_vel = &self.last_tendon_velocities;
+        inputs.tendon_limit_pos = &self.last_tendon_limit_pos;
+        inputs.tendon_limit_vel = &self.last_tendon_limit_vel;
+        inputs.tendon_limit_frc = &self.last_tendon_limit_frc;
         for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
             evaluate_stage(
                 &self.model,
@@ -2274,20 +2415,7 @@ impl RoboticsWorld {
         prep: &PreparedSubstep,
         extra_contacts: &[ExternalContact],
         record_np_errors: bool,
-    ) -> Result<
-        (
-            Vec<f64>,
-            Vec<f64>,
-            WorldStepReport,
-            Vec<bool>,
-            Vec<ContactOutcome>,
-            Vec<ConstraintIsland>,
-            Vec<f64>,
-            Vec<f64>,
-            Vec<f64>,
-        ),
-        RoboticsWorldError,
-    > {
+    ) -> Result<SolvedSubstep, RoboticsWorldError> {
         let h = prep.dt_s;
         let nv = self.model.dof_count();
         let nlink = self.model.link_count();
@@ -2849,11 +2977,25 @@ impl RoboticsWorld {
         }
 
         // Pre-assemble shared unilateral limit rows (scalar limits + Ball cone limits + tendon limits).
+        #[derive(Clone, Copy)]
+        enum UnilateralOwner {
+            Joint {
+                link: usize,
+                violation_pos: f64,
+                vel: f64,
+            },
+            Tendon {
+                index: usize,
+                violation_pos: f64,
+                vel: f64,
+            },
+        }
         struct PreparedUnilateralRow {
             jac: Vec<f64>,
             imp: ImpedanceResult,
             aref: f64,
             compliance: f64,
+            owner: UnilateralOwner,
         }
         let mut unilateral_rows: Vec<PreparedUnilateralRow> = Vec::new();
         let lim_margin = self.config.limit_engage_margin;
@@ -2893,6 +3035,11 @@ impl RoboticsWorld {
                         imp,
                         aref: imp.aref_normal,
                         compliance: self.config.limit_compliance,
+                        owner: UnilateralOwner::Joint {
+                            link: li,
+                            violation_pos: d_lo - lim_margin,
+                            vel: v,
+                        },
                     });
                 }
                 let d_hi = limits.upper() - q;
@@ -2918,6 +3065,11 @@ impl RoboticsWorld {
                         imp,
                         aref: imp.aref_normal,
                         compliance: self.config.limit_compliance,
+                        owner: UnilateralOwner::Joint {
+                            link: li,
+                            violation_pos: d_hi - lim_margin,
+                            vel: vn_lim,
+                        },
                     });
                 }
             } else if link.joint().kind() == JointKind::Ball
@@ -2993,6 +3145,11 @@ impl RoboticsWorld {
                             imp,
                             aref: imp.aref_normal - jdot_qvel,
                             compliance: imp.compliance_r,
+                            owner: UnilateralOwner::Joint {
+                                link: li,
+                                violation_pos: dist - ball_margin,
+                                vel: vn_ball,
+                            },
                         });
                     }
                 }
@@ -3036,6 +3193,11 @@ impl RoboticsWorld {
                     imp,
                     aref: imp.aref_normal - ev.jdot_qvel,
                     compliance: imp.compliance_r,
+                    owner: UnilateralOwner::Tendon {
+                        index: ti,
+                        violation_pos: d_lo - lim_margin,
+                        vel: ev.velocity,
+                    },
                 });
             }
             let d_hi = tlim.range[1] - ev.length;
@@ -3062,6 +3224,11 @@ impl RoboticsWorld {
                     imp,
                     aref: imp.aref_normal + ev.jdot_qvel,
                     compliance: imp.compliance_r,
+                    owner: UnilateralOwner::Tendon {
+                        index: ti,
+                        violation_pos: d_hi - lim_margin,
+                        vel: -ev.velocity,
+                    },
                 });
             }
         }
@@ -3148,13 +3315,15 @@ impl RoboticsWorld {
         // Pre-assemble MuJoCo `EqualitySet` bilateral rows (`Connect`, `Weld`, `Distance`,
         // `JointPoly`, `BodyPointNoSlip`, `PfaffianRow`) for active awake constraints.
         struct PreparedEqualityRow {
+            active_row: usize,
             jac: Vec<f64>,
             imp: ImpedanceResult,
             aref: f64,
             compliance: f64,
         }
         let mut prepared_eq_rows: Vec<PreparedEqualityRow> = Vec::new();
-        if self.equalities.active_row_count() > 0 {
+        let active_eq_rows = self.equalities.active_row_count();
+        if active_eq_rows > 0 {
             evaluate_equalities_into(
                 &self.model,
                 base,
@@ -3191,6 +3360,7 @@ impl RoboticsWorld {
                 )?;
                 let aref = -jdot_qvel - imp.damping_b * cvel - imp.stiffness_k * imp.impedance_d * cpos;
                 prepared_eq_rows.push(PreparedEqualityRow {
+                    active_row: row_idx,
                     jac: jrow,
                     imp,
                     aref,
@@ -3198,6 +3368,14 @@ impl RoboticsWorld {
                 });
             }
         }
+
+        let mut eq_multipliers = vec![0.0_f64; active_eq_rows];
+        let mut joint_limit_pos = vec![0.0_f64; nlink];
+        let mut joint_limit_vel = vec![0.0_f64; nlink];
+        let mut joint_limit_frc = vec![0.0_f64; nlink];
+        let mut tendon_limit_pos = vec![0.0_f64; self.tendons.len()];
+        let mut tendon_limit_vel = vec![0.0_f64; self.tendons.len()];
+        let mut tendon_limit_frc = vec![0.0_f64; self.tendons.len()];
 
         let (metric_receipt, primal_solution, contact_outcomes) = match self.config.solver_lane {
             RoboticsSolverLane::PrimalCoupledCones { encoding, solver } => {
@@ -3324,6 +3502,7 @@ impl RoboticsWorld {
                         });
                     }
                 }
+                let grasp_eq_offset = eq_rows.len();
                 for eq in &prepared_eq_rows {
                     eq_rows.push(EqualityRow {
                         jacobian: eq.jac.clone(),
@@ -3399,6 +3578,43 @@ impl RoboticsWorld {
                         false,
                     ));
                 }
+                for (k, eq) in prepared_eq_rows.iter().enumerate() {
+                    if let Some(&lam) = sol.efc_force.get(grasp_eq_offset + k)
+                        && eq.active_row < eq_multipliers.len()
+                    {
+                        eq_multipliers[eq.active_row] = lam;
+                    }
+                }
+                for (ui, ul) in unilateral_rows.iter().enumerate() {
+                    let f_lim = sol
+                        .contact_forces
+                        .get(prepared_contacts.len() + ui)
+                        .map_or(0.0, |cf| cf[0].max(0.0));
+                    match ul.owner {
+                        UnilateralOwner::Joint {
+                            link,
+                            violation_pos,
+                            vel,
+                        } => {
+                            if f_lim >= joint_limit_frc[link] {
+                                joint_limit_pos[link] = violation_pos;
+                                joint_limit_vel[link] = vel;
+                            }
+                            joint_limit_frc[link] += f_lim;
+                        }
+                        UnilateralOwner::Tendon {
+                            index,
+                            violation_pos,
+                            vel,
+                        } => {
+                            if f_lim >= tendon_limit_frc[index] {
+                                tendon_limit_pos[index] = violation_pos;
+                                tendon_limit_vel[index] = vel;
+                            }
+                            tendon_limit_frc[index] += f_lim;
+                        }
+                    }
+                }
                 (rec, Some(sol), outcomes)
             }
             RoboticsSolverLane::DualScalarBox => {
@@ -3458,9 +3674,11 @@ impl RoboticsWorld {
                         });
                     }
                 }
-                for ul in &unilateral_rows {
+                let mut ul_dual_row: Vec<Option<usize>> = vec![None; unilateral_rows.len()];
+                for (ui, ul) in unilateral_rows.iter().enumerate() {
                     let (dofs, jac) = sparse_row_from_dense(&ul.jac);
                     if !dofs.is_empty() {
+                        ul_dual_row[ui] = Some(owned_rows.len());
                         owned_rows.push(OwnedRow {
                             dofs,
                             jac,
@@ -3494,9 +3712,11 @@ impl RoboticsWorld {
                         });
                     }
                 }
-                for eq in &prepared_eq_rows {
+                let mut eq_dual_row: Vec<Option<usize>> = vec![None; prepared_eq_rows.len()];
+                for (k, eq) in prepared_eq_rows.iter().enumerate() {
                     let (dofs, jac) = sparse_row_from_dense(&eq.jac);
                     if !dofs.is_empty() {
+                        eq_dual_row[k] = Some(owned_rows.len());
                         owned_rows.push(OwnedRow {
                             dofs,
                             jac,
@@ -3673,6 +3893,40 @@ impl RoboticsWorld {
                         true,
                     ));
                 }
+                for (k, eq) in prepared_eq_rows.iter().enumerate() {
+                    if let Some(r) = eq_dual_row[k]
+                        && eq.active_row < eq_multipliers.len()
+                    {
+                        eq_multipliers[eq.active_row] = final_forces[r];
+                    }
+                }
+                for (ui, ul) in unilateral_rows.iter().enumerate() {
+                    let f_lim = ul_dual_row[ui].map_or(0.0, |r| final_forces[r].max(0.0));
+                    match ul.owner {
+                        UnilateralOwner::Joint {
+                            link,
+                            violation_pos,
+                            vel,
+                        } => {
+                            if f_lim >= joint_limit_frc[link] {
+                                joint_limit_pos[link] = violation_pos;
+                                joint_limit_vel[link] = vel;
+                            }
+                            joint_limit_frc[link] += f_lim;
+                        }
+                        UnilateralOwner::Tendon {
+                            index,
+                            violation_pos,
+                            vel,
+                        } => {
+                            if f_lim >= tendon_limit_frc[index] {
+                                tendon_limit_pos[index] = violation_pos;
+                                tendon_limit_vel[index] = vel;
+                            }
+                            tendon_limit_frc[index] += f_lim;
+                        }
+                    }
+                }
                 (rec, None, outcomes)
             }
         };
@@ -3737,6 +3991,30 @@ impl RoboticsWorld {
             }
         }
 
+        // Exact post-kick actuator generalized forces `qfrc_actuator` on awake DoFs
+        // matching the implicit effective-metric step (`qfrc_act_other - kp_pos*(disp + h*v_{t+1})
+        // - kp_neg*disp - kd_pos*v_{t+1} - kd_neg*v_t`).
+        let mut qfrc_actuator = vec![0.0_f64; nv];
+        for d in 0..nv {
+            if !dof_awake[d] {
+                continue;
+            }
+            let kp = prep.command.act_stiffness[d];
+            let kd = prep.command.act_damping[d];
+            let disp = prep.command.act_displacement[d];
+            let spring_f = if kp >= 0.0 {
+                -kp * (disp + h * vn[d])
+            } else {
+                -kp * disp
+            };
+            let damp_f = if kd >= 0.0 {
+                -kd * vn[d]
+            } else {
+                -kd * self.qvel[d]
+            };
+            qfrc_actuator[d] = prep.command.qfrc_act_other[d] + spring_f + damp_f;
+        }
+
         let report = WorldStepReport {
             time_s: self.time_s + h,
             contact_count: total_contacts,
@@ -3748,17 +4026,68 @@ impl RoboticsWorld {
             metric_receipt,
             primal_solution,
         };
-        Ok((
-            qn,
-            vn,
+        Ok(SolvedSubstep {
+            qpos_next: qn,
+            qvel_next: vn,
             report,
-            tree_awake,
-            contact_outcomes,
+            awake_after: tree_awake,
+            outcomes: contact_outcomes,
             islands,
             tendon_lengths,
             tendon_vels,
-            next_plastic,
-        ))
+            next_tendon_plastic: next_plastic,
+            qfrc_actuator,
+            eq_multipliers,
+            joint_limit_pos,
+            joint_limit_vel,
+            joint_limit_frc,
+            tendon_limit_pos,
+            tendon_limit_vel,
+            tendon_limit_frc,
+        })
+    }
+}
+
+struct SolvedSubstep {
+    qpos_next: Vec<f64>,
+    qvel_next: Vec<f64>,
+    report: WorldStepReport,
+    awake_after: Vec<bool>,
+    outcomes: Vec<ContactOutcome>,
+    islands: Vec<ConstraintIsland>,
+    tendon_lengths: Vec<f64>,
+    tendon_vels: Vec<f64>,
+    next_tendon_plastic: Vec<f64>,
+    qfrc_actuator: Vec<f64>,
+    eq_multipliers: Vec<f64>,
+    joint_limit_pos: Vec<f64>,
+    joint_limit_vel: Vec<f64>,
+    joint_limit_frc: Vec<f64>,
+    tendon_limit_pos: Vec<f64>,
+    tendon_limit_vel: Vec<f64>,
+    tendon_limit_frc: Vec<f64>,
+}
+
+fn collider_to_sensor_shape(shape: ColliderShape) -> GeomShape {
+    match shape {
+        ColliderShape::Plane => GeomShape::Plane,
+        ColliderShape::Sphere { radius } => GeomShape::Sphere { radius },
+        ColliderShape::Capsule {
+            radius,
+            half_length,
+        } => GeomShape::Capsule {
+            radius,
+            half_length,
+        },
+        ColliderShape::Ellipsoid { radii } => GeomShape::Ellipsoid { radii },
+        ColliderShape::Cylinder {
+            radius,
+            half_length,
+        } => GeomShape::Cylinder {
+            radius,
+            half_length,
+        },
+        ColliderShape::Box { half_extents } => GeomShape::Box { half_extents },
     }
 }
 
@@ -6225,5 +6554,164 @@ mod tests {
         assert_eq!(w_pl.joint_plastic().as_slice(), snap.as_slice());
         w_pl.set_joint_plastic_slice(&snap).expect("valid restore");
         assert!(w_pl.last_joint_plastic_return().is_none());
+    }
+
+    #[test]
+    fn live_sensor_feeds_and_build_sensor_scene_work_across_both_solver_lanes() {
+        use fs_mbd::articulated::JointLimits;
+        use fs_mbd::sensors::{RoboticsSensorKind, SensorBinding, SiteShape, SiteSpec};
+
+        for lane in [
+            RoboticsSolverLane::default(),
+            RoboticsSolverLane::DualScalarBox,
+        ] {
+            // Link 0: prismatic slider with upper limit 0.05 and a coupled tendon limit + equality.
+            // Link 1: prismatic follower coupled to Link 0 via JointPoly equality.
+            let j0 = JointModel::prismatic(
+                Vec3::new(0.0, 0.0, 1.0),
+                Some(JointLimits::new(-0.5, 0.05, 100.0, 500.0).expect("lim")),
+            )
+            .expect("p0");
+            let j1 = JointModel::prismatic(Vec3::new(0.0, 0.0, 1.0), None).expect("p1");
+            let model = Arc::new(
+                ArticulatedModel::new(vec![
+                    Link::new("slider_a", None, Se3::identity(), j0, iso_inertia(1.0, 0.05)),
+                    Link::new("slider_b", None, Se3::identity(), j1, iso_inertia(1.0, 0.05)),
+                ])
+                .expect("model"),
+            );
+            let cfg = RoboticsWorldConfig {
+                gravity_world: [0.0; 3],
+                magnetic_world: [0.0, 2.0e-5, -4.0e-5],
+                solver_lane: lane,
+                ..RoboticsWorldConfig::default()
+            };
+            let mut w =
+                RoboticsWorld::new(model, vec![0.050, 0.050], vec![0.0, 0.0], cfg).expect("w");
+
+            // Register floor plane at z = -0.50 and sphere on link 0 -> build_sensor_scene maps both.
+            let floor_gid = w
+                .add_geom(WorldGeom::new(
+                    None,
+                    Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, -0.50)).expect("se3"),
+                    WorldShape::Primitive(ColliderShape::Plane),
+                    0.5,
+                ))
+                .expect("floor");
+            let ball_gid = w
+                .add_geom(WorldGeom::new(
+                    Some(0),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Sphere { radius: 0.05 }),
+                    0.5,
+                ))
+                .expect("ball");
+
+            // Equality coupling q1 = q0 + Tendon with upper limit 0.050 on link 1.
+            let eq_idx = w
+                .add_equality(EqualityConstraint::JointPoly {
+                    link_a: 1,
+                    link_b: Some(0),
+                    coeffs: [0.0, 1.0, 0.0, 0.0, 0.0],
+                    ref0: 0.0,
+                    ref1: 0.0,
+                })
+                .expect("eq");
+            let mut tspec = TendonSpec::fixed("t_lim", vec![(1, 1.0)]);
+            tspec.limits = Some(TendonLimits {
+                range: [-0.5, 0.050],
+            });
+            w.add_tendon(tspec).expect("tendon");
+
+            // Drive both sliders upward (+Z) via actuator force + PD stiffness so link 0 presses
+            // into its joint upper limit (0.050) and link 1 presses into the tendon upper limit
+            // (0.050) while the JointPoly equality shares load across both trees.
+            let mut cmd = WorldCommand::zero(2);
+            cmd.qfrc_act_other[0] = 35.0;
+            cmd.qfrc_act_other[1] = 15.0;
+            cmd.act_stiffness[0] = 20.0;
+            cmd.act_displacement[0] = -0.10; // target above current -> +2 N extra
+            for _ in 0..8 {
+                w.step(0.002, &cmd).expect("step");
+            }
+
+            assert!(w.last_qfrc_actuator()[0] > 30.0);
+            assert_eq!(w.last_eq_multipliers().len(), 1);
+            assert!(
+                w.last_eq_multipliers()[0].abs() > 1.0e-3,
+                "active JointPoly equality must carry nonzero multiplier in {lane:?}: {:?}",
+                w.last_eq_multipliers()
+            );
+            assert!(
+                w.last_joint_limit_forces()[0] > 0.0,
+                "upper joint limit must carry positive reaction force in {lane:?}"
+            );
+            assert!(
+                w.last_tendon_limit_forces()[0] > 0.0,
+                "upper tendon limit must carry positive reaction force in {lane:?}"
+            );
+
+            // Build SensorScene straight from live RoboticsWorld geoms + one downward rangefinder site.
+            // Site local +Z points along world -Z (180 deg about X) so rangefinder hits floor at z=-0.50.
+            let site_down = SiteSpec {
+                body: Some(0),
+                local_pose: Se3::from_parts(
+                    So3::exp(fs_ga::So3Tangent {
+                        angular: Vec3::new(core::f64::consts::PI, 0.0, 0.0),
+                    })
+                    .expect("rot"),
+                    Vec3::new(0.0, 0.0, 0.0),
+                )
+                .expect("site pose"),
+                shape: SiteShape::Sphere { radius: 0.01 },
+            };
+            let (scene, gmap) = w.build_sensor_scene(vec![site_down], vec![]);
+            assert_eq!(gmap.len(), 2);
+            assert_eq!(gmap[floor_gid], Some(0));
+            assert_eq!(gmap[ball_gid], Some(1));
+
+            let bindings = [
+                SensorBinding::new(RoboticsSensorKind::Rangefinder { site: 0 }, Some(5.0), 0),
+                SensorBinding::new(RoboticsSensorKind::JointActFrc { link: 0 }, None, 1),
+                SensorBinding::new(RoboticsSensorKind::JointLimitPos { link: 0 }, None, 2),
+                SensorBinding::new(RoboticsSensorKind::JointLimitFrc { link: 0 }, None, 3),
+                SensorBinding::new(RoboticsSensorKind::TendonLimitPos { tendon: 0 }, None, 4),
+                SensorBinding::new(RoboticsSensorKind::TendonLimitFrc { tendon: 0 }, None, 5),
+                SensorBinding::new(RoboticsSensorKind::Magnetometer { site: 0 }, None, 6),
+                SensorBinding::new(RoboticsSensorKind::Force { site: 0 }, None, 9),
+            ];
+            let mut out = vec![0.0; 12];
+            for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
+                w.evaluate_sensors(&scene, &bindings, stage, &mut out)
+                    .expect("eval stage");
+            }
+            let expected_rf = w.qpos()[0] - (-0.50);
+            assert!(
+                (out[0] - expected_rf).abs() < 1.0e-9,
+                "Rangefinder against build_sensor_scene floor mismatch: got {}, expected {expected_rf}",
+                out[0]
+            );
+            assert!(out[1] > 30.0, "JointActFrc must report live actuator force: {}", out[1]);
+            assert!(out[2] < 0.0, "JointLimitPos must report active negative margin: {}", out[2]);
+            assert!(out[3] > 0.0, "JointLimitFrc must report positive limit force: {}", out[3]);
+            assert!(out[4] < 0.0, "TendonLimitPos must report active negative margin: {}", out[4]);
+            assert!(out[5] > 0.0, "TendonLimitFrc must report positive limit force: {}", out[5]);
+            // Site is rotated 180 deg around X -> (Bx, -By, -Bz) = (0, -2e-5, +4e-5).
+            assert!((out[6] - 0.0).abs() < 1.0e-12);
+            assert!((out[7] - (-2.0e-5)).abs() < 1.0e-12);
+            assert!((out[8] - 4.0e-5).abs() < 1.0e-12);
+            // Force sensor must be finite and reflect equality load cleanly.
+            assert!(out[9].is_finite() && out[10].is_finite() && out[11].is_finite());
+
+            // Toggling equality off between steps must NOT trigger stale multiplier length error.
+            w.set_equality_active(eq_idx, false).expect("deactivate");
+            assert!(w.last_eq_multipliers().is_empty());
+            w.evaluate_sensors(&scene, &bindings, SensorStage::Pos, &mut out)
+                .expect("pos after eq toggle");
+            w.evaluate_sensors(&scene, &bindings, SensorStage::Vel, &mut out)
+                .expect("vel after eq toggle");
+            w.evaluate_sensors(&scene, &bindings, SensorStage::Acc, &mut out)
+                .expect("acc after eq toggle");
+        }
     }
 }
