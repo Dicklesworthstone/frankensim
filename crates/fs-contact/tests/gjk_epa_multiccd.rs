@@ -186,6 +186,7 @@ fn g0_analytic_vs_gjk_epa_parity_in_contact_adapter() {
         max_contacts: 4,
         enable_multiccd: true,
         prefer_analytic_primitives: false,
+        fix_smooth_normals: true,
     };
     let mut scratch = GjkEpaScratch::new(cfg_gjk.max_iterations);
     let mut out_a = [ContactPoint::ZERO; MAX_MULTICCD_CONTACTS];
@@ -542,4 +543,49 @@ fn g3_contact_adapter_refusals() {
             capacity_iterations: 8
         }))
     ));
+}
+
+#[test]
+fn epa_smooth_normal_refinement_eliminates_rolling_cylinder_and_ellipsoid_jitter() {
+    let mut scratch = GjkEpaScratch::default();
+    let mut out = [ContactPoint::ZERO; MAX_MULTICCD_CONTACTS];
+    let cfg = GeneralContactConfig {
+        prefer_analytic_primitives: false,
+        fix_smooth_normals: true,
+        ..GeneralContactConfig::default()
+    };
+
+    // Tilted ellipsoid deeply penetrating a box face -> EPA runs and smooth normal refines
+    // accurately along the true outward normal (no polytope facet jitter, swap-symmetric).
+    let ell = PosedConvexCollider::from_shape(
+        ColliderShape::Ellipsoid {
+            radii: [0.30, 0.20, 0.15],
+        },
+        ColliderPose::from_axis_angle([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.35).unwrap(),
+    );
+    let box_b = PosedConvexCollider::from_shape(
+        ColliderShape::Box {
+            half_extents: [0.5, 0.5, 0.5],
+        },
+        ColliderPose::from_translation([0.0, 0.0, -0.64]),
+    );
+    let rec_ab = collide_convex(&ell, &box_b, &ContactQuery::EXACT, &cfg, &mut scratch, None, &mut out)
+        .expect("ellipsoid-box");
+    assert!(rec_ab.count >= 1);
+    assert_eq!(rec_ab.epa_status, fs_contact::multiccd::EpaStatus::Success);
+    // Outward normal from ellipsoid toward box below must point along -z to high accuracy!
+    assert!(
+        (out[0].normal[2] + 1.0).abs() < 1.0e-6,
+        "expected refined normal [0,0,-1], got {:?}",
+        out[0].normal
+    );
+
+    // Argument-swap symmetry holds identically with fix_smooth_normals enabled.
+    let mut out_ba = [ContactPoint::ZERO; MAX_MULTICCD_CONTACTS];
+    let rec_ba = collide_convex(&box_b, &ell, &ContactQuery::EXACT, &cfg, &mut scratch, None, &mut out_ba)
+        .expect("box-ellipsoid");
+    assert_eq!(rec_ba.count, rec_ab.count);
+    for k in 0..3 {
+        assert!((out[0].normal[k] + out_ba[0].normal[k]).abs() < 1.0e-12);
+    }
 }

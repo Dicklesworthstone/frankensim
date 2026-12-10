@@ -18,7 +18,7 @@ use crate::primitives::{self, PairRoute, PrimitiveContactError};
 use fs_evidence::NumericalKind;
 pub use fs_query::gjk_epa::{
     CcdConfig, CcdWarmStart, ConvexGeom, DEFAULT_CCD_ITERATIONS, DEFAULT_CCD_TOLERANCE, EpaStatus,
-    GjkEpaError, GjkEpaScratch, MAX_EPA_ITERATIONS, PosedConvex,
+    GjkEpaError, GjkEpaScratch, MAX_EPA_ITERATIONS, PosedConvex, fix_convex_contact_normal,
 };
 pub use fs_query::hull::{ConvexHull, HullEdgeBlocks4, HullError, HullPolygon};
 pub use fs_query::multiccd::{
@@ -146,6 +146,10 @@ pub struct GeneralContactConfig {
     ///
     /// Set to `false` to route even analytic primitive pairs through GJK/EPA + MultiCCD.
     pub prefer_analytic_primitives: bool,
+    /// Refine post-EPA convex normals on smooth surfaces (`Sphere`, `Capsule`,
+    /// `Ellipsoid`, and `Cylinder` barrels with the 95%/4x endcap guard) via
+    /// [`fix_convex_contact_normal`] (`mjc_fixNormal`, default `true`).
+    pub fix_smooth_normals: bool,
 }
 
 impl Default for GeneralContactConfig {
@@ -156,6 +160,7 @@ impl Default for GeneralContactConfig {
             max_contacts: 4,
             enable_multiccd: true,
             prefer_analytic_primitives: true,
+            fix_smooth_normals: true,
         }
     }
 }
@@ -405,7 +410,7 @@ pub fn collide_convex(
             dist_cutoff: query.margin,
             run_epa: true,
         };
-        let ccd = fs_query::gjk_epa::ccd_query(
+        let mut ccd = fs_query::gjk_epa::ccd_query(
             &first,
             &second,
             &ccd_cfg,
@@ -427,49 +432,68 @@ pub fn collide_convex(
                 authority: ccd.authority,
                 swapped: swap,
             }
-        } else if config.enable_multiccd && config.max_contacts > 1 {
-            let patch = multi_contact_patch(
-                &first,
-                &second,
-                &ccd,
-                eff_margin,
-                config.max_contacts,
-                scratch,
-                &mut witnesses,
-            );
-            write_contact_points(&witnesses[..patch.count], patch.normal, query, out)?;
-            GeneralContactReceipt {
-                count: patch.count,
-                used_analytic: false,
-                used_shrunk_core: ccd.used_shrunk_core,
-                gjk_iterations: ccd.gjk_iterations,
-                epa_iterations: ccd.epa_iterations,
-                epa_status: ccd.epa_status,
-                patch_kind: patch.kind,
-                dual_gap: ccd.dual_gap,
-                converged: ccd.converged,
-                authority: ccd.authority,
-                swapped: swap,
-            }
         } else {
-            witnesses[0] = PatchWitness {
-                x1: ccd.x1,
-                x2: ccd.x2,
-                distance: ccd.distance,
-            };
-            write_contact_points(&witnesses[..1], ccd.normal, query, out)?;
-            GeneralContactReceipt {
-                count: 1,
-                used_analytic: false,
-                used_shrunk_core: ccd.used_shrunk_core,
-                gjk_iterations: ccd.gjk_iterations,
-                epa_iterations: ccd.epa_iterations,
-                epa_status: ccd.epa_status,
-                patch_kind: PatchKind::Single,
-                dual_gap: ccd.dual_gap,
-                converged: ccd.converged,
-                authority: ccd.authority,
-                swapped: swap,
+            // Refine post-EPA polytope facet normals on smooth shapes (`Sphere`,
+            // `Capsule`, `Ellipsoid`, `Cylinder` barrels), guarding against
+            // 180-degree flips under catastrophic deep center-crossing penetration.
+            if config.fix_smooth_normals && ccd.epa_status == EpaStatus::Success {
+                let contact_pos = [
+                    0.5 * (ccd.x1[0] + ccd.x2[0]),
+                    0.5 * (ccd.x1[1] + ccd.x2[1]),
+                    0.5 * (ccd.x1[2] + ccd.x2[2]),
+                ];
+                let refined = fix_convex_contact_normal(&first, &second, contact_pos, ccd.normal);
+                let align = refined[0] * ccd.normal[0]
+                    + refined[1] * ccd.normal[1]
+                    + refined[2] * ccd.normal[2];
+                if align > 0.0 {
+                    ccd.normal = refined;
+                }
+            }
+            if config.enable_multiccd && config.max_contacts > 1 {
+                let patch = multi_contact_patch(
+                    &first,
+                    &second,
+                    &ccd,
+                    eff_margin,
+                    config.max_contacts,
+                    scratch,
+                    &mut witnesses,
+                );
+                write_contact_points(&witnesses[..patch.count], patch.normal, query, out)?;
+                GeneralContactReceipt {
+                    count: patch.count,
+                    used_analytic: false,
+                    used_shrunk_core: ccd.used_shrunk_core,
+                    gjk_iterations: ccd.gjk_iterations,
+                    epa_iterations: ccd.epa_iterations,
+                    epa_status: ccd.epa_status,
+                    patch_kind: patch.kind,
+                    dual_gap: ccd.dual_gap,
+                    converged: ccd.converged,
+                    authority: ccd.authority,
+                    swapped: swap,
+                }
+            } else {
+                witnesses[0] = PatchWitness {
+                    x1: ccd.x1,
+                    x2: ccd.x2,
+                    distance: ccd.distance,
+                };
+                write_contact_points(&witnesses[..1], ccd.normal, query, out)?;
+                GeneralContactReceipt {
+                    count: 1,
+                    used_analytic: false,
+                    used_shrunk_core: ccd.used_shrunk_core,
+                    gjk_iterations: ccd.gjk_iterations,
+                    epa_iterations: ccd.epa_iterations,
+                    epa_status: ccd.epa_status,
+                    patch_kind: PatchKind::Single,
+                    dual_gap: ccd.dual_gap,
+                    converged: ccd.converged,
+                    authority: ccd.authority,
+                    swapped: swap,
+                }
             }
         }
     };
