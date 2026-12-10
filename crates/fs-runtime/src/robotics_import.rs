@@ -37,9 +37,12 @@
 //! - `BodyAdhesion` (`<adhesion body="..." gain="..."/>`) actuators drive live
 //!   translated-cone normal adhesion on all geoms attached to the target link
 //!   during [`LoadedRoboticsScene::step_ctrl`] (atomic rollback on step failure);
-//!   `"user"` custom callbacks and unmapped `DcMotor` thermal / cogging /
-//!   controller / saturation extensions refuse explicitly rather than silently
-//!   dropping dynamics.
+//!   full `<dcmotor>` datasheet `nominal`, `motorconst`, `inductance`, `thermal`,
+//!   `saturation`, `cogging`, `lugre`, `controller`, `damping`, and single-channel
+//!   `input` (`voltage`/`pos`/`vel`/`ff`) lower directly onto
+//!   [`fs_control::dcmotor::DcMotorSpec`], while `"user"` custom callbacks and
+//!   multi-input / zero-input `dcmotor` signatures refuse explicitly rather than
+//!   silently dropping dynamics.
 
 #![forbid(unsafe_code)]
 
@@ -54,7 +57,11 @@ use fs_contact::primal_proximal::{ConeEncoding, ContactDim, PrimalSolverConfig, 
 use fs_control::ControlError;
 use fs_control::actuators::muscle::{MuscleDynParams, MuscleForceParams};
 use fs_control::actuators::{ActivationDyn, ActuatorSpec, ActuatorState, BiasLaw, ForceLaw, GainLaw};
-use fs_control::dcmotor::{DcMotorCommand, DcMotorSpec, DcMotorState};
+use fs_control::dcmotor::{
+    CoggingParams, ControllerParams, DcMotorCommand, DcMotorControlMode, DcMotorSpec, DcMotorState,
+    LugreParams, SaturationParams, ThermalParams, motor_constant_geometric_mean,
+    solve_datasheet_ke_from_resistance,
+};
 use fs_exec::Cx;
 use fs_ga::Se3;
 use fs_geom::heightfield::HeightFieldChart;
@@ -306,11 +313,21 @@ pub struct RoboticsSceneLoadReceipt {
     pub lowered_keyframes: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DcMotorInputChannel {
+    Voltage,
+    Position,
+    Velocity,
+    Feedforward,
+}
+
 #[derive(Clone, Debug)]
 enum CompiledSceneActuator {
     Control(ActuatorSpec),
     DcMotor {
         spec: DcMotorSpec,
+        input_channel: DcMotorInputChannel,
+        damping_poly: [f64; 3],
         ctrl_range: Option<[f64; 2]>,
         force_range: Option<[f64; 2]>,
     },
@@ -1525,9 +1542,17 @@ impl LoadedRoboticsScene {
                         act_ranges.push(lowered.act_range);
                     }
                 }
-                CompiledSceneActuator::DcMotor { .. } => {
-                    for _ in 0..dim {
-                        act_ranges.push(None);
+                CompiledSceneActuator::DcMotor { spec, .. } => {
+                    let slots = spec.slots();
+                    for slot_i in 0..slots.num_slots {
+                        let r = if slots.integral == Some(slot_i)
+                            && spec.controller.integral_max > 0.0
+                        {
+                            Some([-spec.controller.integral_max, spec.controller.integral_max])
+                        } else {
+                            None
+                        };
+                        act_ranges.push(r);
                     }
                 }
                 CompiledSceneActuator::BodyAdhesion { .. } | CompiledSceneActuator::Unsupported(_) => {}
@@ -1937,6 +1962,8 @@ impl LoadedRoboticsScene {
                 }
                 CompiledSceneActuator::DcMotor {
                     spec,
+                    input_channel,
+                    damping_poly,
                     ctrl_range,
                     force_range,
                 } => {
@@ -1968,19 +1995,29 @@ impl LoadedRoboticsScene {
                     if let Some([lo, hi]) = *ctrl_range {
                         u = u.clamp(lo, hi);
                     }
+                    let dc_cmd = match input_channel {
+                        DcMotorInputChannel::Voltage => DcMotorCommand::voltage(u),
+                        DcMotorInputChannel::Position => DcMotorCommand::pid(u, 0.0, 0.0),
+                        DcMotorInputChannel::Velocity => DcMotorCommand::pid(0.0, u, 0.0),
+                        DcMotorInputChannel::Feedforward => DcMotorCommand::pid(0.0, 0.0, u),
+                    };
                     let mut next_st = old_state;
                     let out = spec.step(
                         &old_state,
                         dt_s,
-                        DcMotorCommand::voltage(u),
+                        dc_cmd,
                         len,
                         vel,
-                        spec.thermal.t_ref_k,
+                        spec.thermal.t_amb_k,
                         &mut next_st,
                     )?;
                     let mut torque = out.torque_total_nm;
                     if let Some([lo, hi]) = *force_range {
                         torque = torque.clamp(lo, hi);
+                    }
+                    let [b0, b1, b2] = *damping_poly;
+                    if b0 != 0.0 || b1 != 0.0 || b2 != 0.0 {
+                        torque -= vel * (b0 + b1 * vel.abs() + b2 * (vel * vel));
                     }
                     *state_slot = SceneActuatorState::DcMotor(next_st);
                     actuator_lengths[idx] = len;
@@ -2267,6 +2304,285 @@ fn compile_scene_actuators(
         )?);
     }
     Ok(out)
+}
+
+fn compile_dcmotor_actuator(
+    lowered: &LoweredActuator,
+    spec: &MjcfActuator,
+) -> Result<CompiledSceneActuator, RoboticsImportError> {
+    // 1. Parse optional polynomial viscous drag `damping="b0 [b1 [b2]]"`.
+    let mut damping_poly = [0.0_f64; 3];
+    if let Some(v) = spec.extra_params.get("damping") {
+        if v.is_empty() || v.len() > 3 || v.iter().any(|x| !x.is_finite() || *x < 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dcmotor.damping",
+                detail: "expected 1..=3 finite non-negative damping coefficients".to_owned(),
+            });
+        }
+        for (dst, &src) in damping_poly.iter_mut().zip(v.iter()) {
+            *dst = src;
+        }
+    }
+
+    // 2. Derive `(R0, K)` from `resistance`, `motorconst="Kt [Ke]"`, and `nominal="V_nom tau_stall omega_noload"`.
+    let mut r0 = spec.resistance.unwrap_or(0.0);
+    let kt = spec.motor_const.unwrap_or(0.0);
+    let mut ke = spec.motor_const_ke.unwrap_or(0.0);
+    let mut nom = [0.0_f64; 3];
+    if let Some(v) = spec.extra_params.get("nominal") {
+        if v.is_empty() || v.len() > 3 || v.iter().any(|x| !x.is_finite() || *x < 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dcmotor.nominal",
+                detail: "expected 1..=3 finite non-negative values [voltage stall_torque no_load_speed]"
+                    .to_owned(),
+            });
+        }
+        for (dst, &src) in nom.iter_mut().zip(v.iter()) {
+            *dst = src;
+        }
+    }
+    let [vn, tau0, omega0] = nom;
+    if vn > 0.0 && ke == 0.0 && omega0 > 0.0 {
+        let b0 = damping_poly[0];
+        if b0 > 0.0 && r0 > 0.0 {
+            ke = solve_datasheet_ke_from_resistance(vn, r0, omega0, b0)?;
+        } else if b0 > 0.0 && tau0 > 0.0 {
+            let ke_exact = vn / omega0 - vn * b0 / tau0;
+            if !ke_exact.is_finite() || ke_exact <= 0.0 {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "dcmotor.nominal",
+                    detail: "datasheet viscous torque damping[0] * no_load_speed >= stall_torque"
+                        .to_owned(),
+                });
+            }
+            ke = ke_exact;
+        } else {
+            ke = vn / omega0;
+        }
+    }
+    let k = if kt > 0.0 && ke > 0.0 {
+        motor_constant_geometric_mean(kt, ke)?
+    } else if kt > 0.0 {
+        kt
+    } else {
+        ke
+    };
+    if r0 == 0.0 && vn > 0.0 && tau0 > 0.0 && k > 0.0 {
+        r0 = k * vn / tau0;
+    }
+    if !(r0.is_finite() && r0 > 0.0 && k.is_finite() && k > 0.0) {
+        return Ok(CompiledSceneActuator::Unsupported(
+            "dcmotor requires positive resistance and motorconst (explicitly or via nominal)",
+        ));
+    }
+
+    let mut dm = DcMotorSpec::new(r0, k)?;
+    dm.act_early = spec.act_early;
+
+    // 3. Electrical dynamics `inductance="L [te]"` (`L` takes precedence over `te`).
+    let l_h = spec.inductance.unwrap_or(0.0);
+    let te_s = spec.inductance_timeconst.unwrap_or(0.0);
+    if l_h > 0.0 {
+        dm = dm.with_inductance(l_h)?;
+    } else if te_s > 0.0 {
+        dm = dm.with_electrical_time_constant(te_s)?;
+    }
+
+    // 4. Lumped thermal model `thermal="RT C tth alpha T0_c Ta_c"` (T0, Ta in °C per MJCF).
+    if let Some(v) = spec.extra_params.get("thermal") {
+        if v.is_empty() || v.len() > 6 || v.iter().any(|x| !x.is_finite()) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dcmotor.thermal",
+                detail: "expected 1..=6 finite values [RT C tth alpha T0_c Ta_c]".to_owned(),
+            });
+        }
+        let mut rt = v[0];
+        let mut c_th = v.get(1).copied().unwrap_or(0.0);
+        let tth = v.get(2).copied().unwrap_or(0.0);
+        let alpha = v.get(3).copied().unwrap_or(0.0);
+        let t0_c = v.get(4).copied().unwrap_or(0.0);
+        let ta_c = v.get(5).copied().unwrap_or(0.0);
+        if rt < 0.0 || c_th < 0.0 || tth < 0.0 {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dcmotor.thermal",
+                detail: "RT, C, and tth must be >= 0".to_owned(),
+            });
+        }
+        let t_ref_k = 273.15 + t0_c;
+        let t_amb_k = 273.15 + ta_c;
+        if t_ref_k <= 0.0 || t_amb_k <= 0.0 {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dcmotor.thermal",
+                detail: "thermal reference/ambient temperatures must exceed -273.15 C".to_owned(),
+            });
+        }
+        if rt > 0.0 || c_th > 0.0 || tth > 0.0 {
+            if tth > 0.0 && rt > 0.0 {
+                c_th = tth / rt;
+            } else if tth > 0.0 && c_th > 0.0 && rt == 0.0 {
+                rt = tth / c_th;
+            }
+            if rt <= 0.0 || c_th <= 0.0 {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "dcmotor.thermal",
+                    detail: "thermal model requires at least two positive values among (RT, C, tth)"
+                        .to_owned(),
+                });
+            }
+        }
+        dm = dm.with_thermal(ThermalParams {
+            alpha_per_k: alpha,
+            t_ref_k,
+            r_th_k_per_w: rt,
+            c_th_j_per_k: c_th,
+            t_amb_k,
+        })?;
+        // Verify ambient temperature produces strictly positive winding resistance.
+        let _ = dm.resistance_at(t_amb_k)?;
+    }
+
+    // 5. Saturation `saturation="tau_max i_max di_dt_max"` (authored saturation supersedes inherited force_range).
+    let mut effective_force_range = lowered.force_range;
+    if let Some(v) = spec.extra_params.get("saturation") {
+        if v.is_empty() || v.len() > 3 || v.iter().any(|x| !x.is_finite() || *x < 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dcmotor.saturation",
+                detail: "expected 1..=3 finite non-negative values [tau_max i_max di_dt_max]"
+                    .to_owned(),
+            });
+        }
+        let tau_max_raw = v[0];
+        let i_max_raw = v.get(1).copied().unwrap_or(0.0);
+        let di_dt_raw = v.get(2).copied().unwrap_or(0.0);
+        let tau_max = if tau_max_raw > 0.0 {
+            Some(tau_max_raw)
+        } else if i_max_raw > 0.0 {
+            Some(k * i_max_raw)
+        } else {
+            None
+        };
+        let di_dt_max = (di_dt_raw > 0.0).then_some(di_dt_raw);
+        if tau_max.is_some() {
+            // MuJoCo: authored saturation bounds electromagnetic torque before post-clamp cogging/LuGre.
+            effective_force_range = None;
+        }
+        dm = dm.with_saturation(SaturationParams { tau_max, di_dt_max })?;
+    }
+
+    // 6. Post-clamp cogging `cogging="amplitude poles phase"`.
+    if let Some(v) = spec.extra_params.get("cogging") {
+        if v.is_empty() || v.len() > 3 || v.iter().any(|x| !x.is_finite()) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dcmotor.cogging",
+                detail: "expected 1..=3 finite values [amplitude poles phase]".to_owned(),
+            });
+        }
+        dm = dm.with_cogging(CoggingParams {
+            amplitude_nm: v[0],
+            pole_pairs: v.get(1).copied().unwrap_or(0.0),
+            phase_rad: v.get(2).copied().unwrap_or(0.0),
+        })?;
+    }
+
+    // 7. Post-clamp LuGre friction `lugre="sigma0 sigma1 f_coulomb f_static v_stribeck"`.
+    if let Some(v) = spec.extra_params.get("lugre") {
+        if v.is_empty() || v.len() > 5 || v.iter().any(|x| !x.is_finite() || *x < 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dcmotor.lugre",
+                detail: "expected 1..=5 finite non-negative values [sigma0 sigma1 f_coulomb f_static v_stribeck]"
+                    .to_owned(),
+            });
+        }
+        if v[0] > 0.0 {
+            if v.len() < 5 {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "dcmotor.lugre",
+                    detail: "active lugre (sigma0 > 0) requires all 5 parameters [sigma0 sigma1 f_coulomb f_static v_stribeck]"
+                        .to_owned(),
+                });
+            }
+            dm = dm.with_lugre(LugreParams {
+                sigma0: v[0],
+                sigma1: v[1],
+                f_coulomb: v[2],
+                f_static: v[3],
+                v_stribeck: v[4],
+            })?;
+        }
+    }
+
+    // 8. Input signature `input="voltage"|"pos"|"vel"|"ff"` and on-board `controller="kp ki kd slewmax Imax Vmax"`.
+    let input_channel = match spec.input.as_deref() {
+        None | Some("") | Some("voltage") => DcMotorInputChannel::Voltage,
+        Some("pos") => DcMotorInputChannel::Position,
+        Some("vel") => DcMotorInputChannel::Velocity,
+        Some("ff") => DcMotorInputChannel::Feedforward,
+        Some(_) => {
+            return Ok(CompiledSceneActuator::Unsupported(
+                "dcmotor input must be a single scalar channel: voltage, pos, vel, or ff",
+            ));
+        }
+    };
+    let control_mode = match input_channel {
+        DcMotorInputChannel::Voltage => DcMotorControlMode::DirectVoltage,
+        DcMotorInputChannel::Position
+        | DcMotorInputChannel::Velocity
+        | DcMotorInputChannel::Feedforward => DcMotorControlMode::TorquePid,
+    };
+    let mut ctrl_params = ControllerParams {
+        mode: control_mode,
+        ..ControllerParams::DIRECT
+    };
+    if let Some(v) = spec.extra_params.get("controller") {
+        if v.is_empty() || v.len() > 6 || v.iter().any(|x| !x.is_finite() || *x < 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dcmotor.controller",
+                detail: "expected 1..=6 finite non-negative values [kp ki kd slewmax Imax Vmax]"
+                    .to_owned(),
+            });
+        }
+        ctrl_params.kp = v[0];
+        ctrl_params.ki = v.get(1).copied().unwrap_or(0.0);
+        ctrl_params.kd = v.get(2).copied().unwrap_or(0.0);
+        ctrl_params.slew_max = v.get(3).copied().unwrap_or(0.0);
+        ctrl_params.integral_max = v.get(4).copied().unwrap_or(0.0);
+        let vmax = v.get(5).copied().unwrap_or(0.0);
+        ctrl_params.v_max = (vmax > 0.0).then_some(vmax);
+    }
+    if input_channel == DcMotorInputChannel::Voltage
+        && (ctrl_params.kp > 0.0 || ctrl_params.ki > 0.0 || ctrl_params.kd > 0.0)
+    {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "dcmotor.controller",
+            detail: "PID gains (kp, ki, kd) require input=\"pos\", \"vel\", or \"ff\"".to_owned(),
+        });
+    }
+    if ctrl_params.ki > 0.0 && input_channel != DcMotorInputChannel::Position {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "dcmotor.controller",
+            detail: "integral gain ki > 0 requires input=\"pos\"".to_owned(),
+        });
+    }
+    if ctrl_params.slew_max > 0.0
+        && matches!(
+            input_channel,
+            DcMotorInputChannel::Velocity | DcMotorInputChannel::Feedforward
+        )
+    {
+        return Ok(CompiledSceneActuator::Unsupported(
+            "dcmotor slewmax > 0 is currently supported for input=\"voltage\" or input=\"pos\"",
+        ));
+    }
+    dm = dm.with_controller(ctrl_params)?;
+    dm.validate()?;
+
+    Ok(CompiledSceneActuator::DcMotor {
+        spec: dm,
+        input_channel,
+        damping_poly,
+        ctrl_range: lowered.ctrl_range,
+        force_range: effective_force_range,
+    })
 }
 
 fn derive_muscle_dyn(lowered: &LoweredActuator, spec: &MjcfActuator) -> Result<MuscleDynParams, RoboticsImportError> {
@@ -2604,40 +2920,7 @@ fn compile_single_actuator(
                 spec.act_early,
             )?))
         }
-        MjcfActuatorKind::DcMotor => {
-            for unsupported_key in [
-                "thermal",
-                "cogging",
-                "controller",
-                "saturation",
-                "nominal",
-                "damping",
-            ] {
-                if spec.extra_params.contains_key(unsupported_key) {
-                    return Ok(CompiledSceneActuator::Unsupported(
-                        "dcmotor thermal/cogging/controller/saturation extras are not yet lowered in LoadedRoboticsScene",
-                    ));
-                }
-            }
-            let (Some(r0), Some(k)) = (spec.resistance, spec.motor_const) else {
-                return Ok(CompiledSceneActuator::Unsupported(
-                    "dcmotor requires explicit positive resistance and motorconst",
-                ));
-            };
-            let mut dm = DcMotorSpec::new(r0, k)?;
-            dm.act_early = spec.act_early;
-            if let Some(ind) = spec.inductance
-                && ind > 0.0
-            {
-                dm.tau_e_s = ind / r0;
-            }
-            dm.validate()?;
-            Ok(CompiledSceneActuator::DcMotor {
-                spec: dm,
-                ctrl_range: lowered.ctrl_range,
-                force_range: lowered.force_range,
-            })
-        }
+        MjcfActuatorKind::DcMotor => compile_dcmotor_actuator(lowered, spec),
         MjcfActuatorKind::General => {
             let dyn_law = match spec.dyn_type.as_deref() {
                 None => ActivationDyn::None,
@@ -4403,5 +4686,260 @@ mod tests {
         assert_eq!(rep.contact_count, 0);
         assert!((sc_ng.world.qpos()[2] - z0).abs() < 1.0e-12);
         assert!(sc_ng.world.qvel()[2].abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn mjcf_actuatorgravcomp_routes_gravcomp_between_qfrc_actuator_and_qfrc_passive() {
+        let make_xml = |act_gc: &str| {
+            format!(
+                r#"
+<mujoco model="gravcomp_routing">
+  <compiler angle="radian" coordinate="local"/>
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="arm" pos="0 0 0" gravcomp="1.0">
+      <joint name="shoulder" type="hinge" axis="0 1 0" actuatorgravcomp="{act_gc}"/>
+      <inertial pos="0.5 0 0" mass="2.0" diaginertia="0.05 0.05 0.05"/>
+    </body>
+  </worldbody>
+  <sensor>
+    <jointactuatorfrc name="jaf" joint="shoulder"/>
+  </sensor>
+</mujoco>"#
+            )
+        };
+        let expected_tau = -2.0 * 9.81 * 0.5;
+
+        // 1. actuatorgravcomp="true": torque routes into qfrc_actuator & <jointactuatorfrc>, NOT qfrc_passive!
+        let mut sc_act = LoadedRoboticsScene::from_mjcf_str(
+            &make_xml("true"),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load act_gravcomp=true");
+        let snap_act = sc_act
+            .extract_forward_snapshot(0.004, &[])
+            .expect("snapshot act_gravcomp=true");
+        assert!(
+            (snap_act.snapshot.qfrc_actuator[0] - expected_tau).abs() < 1.0e-9,
+            "qfrc_actuator[0] must carry gravcomp {expected_tau}, got {}",
+            snap_act.snapshot.qfrc_actuator[0]
+        );
+        assert!(
+            snap_act.snapshot.qfrc_passive[0].abs() < 1.0e-12,
+            "qfrc_passive[0] must be 0 when actuatorgravcomp=true, got {}",
+            snap_act.snapshot.qfrc_passive[0]
+        );
+        for _ in 0..10 {
+            sc_act.step_ctrl_default(&[]).expect("step act_gravcomp=true");
+        }
+        assert!(sc_act.world.qpos()[0].abs() < 1.0e-11);
+        assert!(sc_act.world.qvel()[0].abs() < 1.0e-11);
+        let mut s_act = [0.0_f64; 1];
+        sc_act.evaluate_sensors(&mut s_act).expect("eval sensor act");
+        assert!(
+            (s_act[0] - expected_tau).abs() < 1.0e-9,
+            "<jointactuatorfrc> must report gravcomp torque {expected_tau}, got {}",
+            s_act[0]
+        );
+
+        // 2. actuatorgravcomp="false": torque routes into qfrc_passive, NOT qfrc_actuator!
+        let mut sc_pas = LoadedRoboticsScene::from_mjcf_str(
+            &make_xml("false"),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load act_gravcomp=false");
+        let snap_pas = sc_pas
+            .extract_forward_snapshot(0.004, &[])
+            .expect("snapshot act_gravcomp=false");
+        assert!(
+            snap_pas.snapshot.qfrc_actuator[0].abs() < 1.0e-12,
+            "qfrc_actuator[0] must be 0 when actuatorgravcomp=false, got {}",
+            snap_pas.snapshot.qfrc_actuator[0]
+        );
+        assert!(
+            (snap_pas.snapshot.qfrc_passive[0] - expected_tau).abs() < 1.0e-9,
+            "qfrc_passive[0] must carry gravcomp {expected_tau}, got {}",
+            snap_pas.snapshot.qfrc_passive[0]
+        );
+        for _ in 0..10 {
+            sc_pas
+                .step_ctrl_default(&[])
+                .expect("step act_gravcomp=false");
+        }
+        assert!(sc_pas.world.qpos()[0].abs() < 1.0e-11);
+        let mut s_pas = [0.0_f64; 1];
+        sc_pas.evaluate_sensors(&mut s_pas).expect("eval sensor pas");
+        assert!(
+            s_pas[0].abs() < 1.0e-12,
+            "<jointactuatorfrc> must be 0 when actuatorgravcomp=false, got {}",
+            s_pas[0]
+        );
+    }
+
+    #[test]
+    fn mjcf_full_dcmotor_nominal_thermal_saturation_cogging_lugre_pid_and_damping_end_to_end() {
+        // Motor 0: datasheet `nominal="24 6 120"` + `inductance="0 0.01"` + `thermal="2.0 5.0 0 0.004 20 25"`
+        //          + `saturation="0 2.0 500"` + `cogging="0.35 4 1.5707963267948966"` + `lugre="40 0.5 0.1 0.15 0.05"`
+        //          + `damping="0.02"` (direct voltage mode).
+        //   Verify:
+        //   - nominal derives K and R0 cleanly (with B=0.02 viscous correction);
+        //   - electromagnetic torque saturates at K*i_max while cogging (+0.35 N*m at q=0) survives post-clamp!
+        //   - Joule heating raises winding temperature T > t_amb_k (298.15 K) and boosts R(T)!
+        // Motor 1: `motorconst="0.4 0.9"` (K = sqrt(0.36) = 0.6) + `input="pos"`
+        //          + `controller="12 4 1.5 5.0 0.5 24"` + `inductance="0.006"` + `actearly="true"`.
+        //   Verify:
+        //   - on-board TorquePid + slewmax + integral tracks target angle `0.4 rad` accurately!
+        //   - 0-ULP checkpoint/restore and `transition_fd` work cleanly across all 6 activation slots!
+        let xml = r#"
+<mujoco model="full_dcmotor_suite">
+  <compiler angle="radian" coordinate="local"/>
+  <option timestep="0.004" gravity="0 0 0"/>
+  <worldbody>
+    <body name="rotor0" pos="0 0 0">
+      <joint name="j0" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+    </body>
+    <body name="rotor1" pos="1 0 0">
+      <joint name="j1" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <dcmotor name="dc_full" joint="j0"
+             nominal="24 6 120"
+             inductance="0 0.01"
+             thermal="2.0 5.0 0 0.004 20 25"
+             saturation="0 2.0 500"
+             cogging="0.35 4 1.5707963267948966"
+             lugre="40 0.5 0.1 0.15 0.05"
+             damping="0.02"
+             actearly="true"/>
+    <dcmotor name="dc_pid" joint="j1"
+             resistance="1.2"
+             motorconst="0.4 0.9"
+             inductance="0.006"
+             input="pos"
+             controller="12 4 1.5 5.0 0.5 24"
+             actearly="true"/>
+  </actuator>
+  <sensor>
+    <actuatorfrc name="f0" actuator="dc_full"/>
+    <actuatorfrc name="f1" actuator="dc_pid"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load full dcmotor scene");
+        // dc_full slots: [temperature, bristle, current] (3)
+        // dc_pid  slots: [slew, integral, current] (3) -> total act_dim = 6.
+        assert_eq!(scene.act_dim(), 6);
+        let init_acts = scene.actuator_activations();
+        assert!(
+            (init_acts[0] - 298.15).abs() < 1.0e-12,
+            "initial winding temp must be 25 C = 298.15 K, got {}",
+            init_acts[0]
+        );
+
+        // Step 1 with V=0 on dc_full: electromagnetic torque is 0, yet post-clamp cogging (+0.35 N*m at q=0, phase=pi/2) acts!
+        scene.step_ctrl_default(&[0.0, 0.0]).expect("step 0V");
+        let mut s_frc = [0.0_f64; 2];
+        scene.evaluate_sensors(&mut s_frc).expect("eval sensors 0V");
+        assert!(
+            (s_frc[0] - 0.35).abs() < 0.02,
+            "post-clamp cogging torque must act at 0 V, got {}",
+            s_frc[0]
+        );
+
+        // Reset and drive dc_full at high voltage (24 V -> hits current/torque saturation + heats winding)
+        // and command dc_pid to position setpoint 0.4 rad.
+        scene.reset_to_neutral().expect("reset");
+        let cp0 = scene.checkpoint_full();
+        for _ in 0..120 {
+            scene.step_ctrl_default(&[24.0, 0.4]).expect("step driven");
+        }
+        let acts_end = scene.actuator_activations();
+        // Thermal self-heating must raise winding temperature strictly above 298.15 K.
+        assert!(
+            acts_end[0] > 298.16,
+            "Joule heating must warm winding above 298.15 K, got {}",
+            acts_end[0]
+        );
+        // LuGre bristle slot must be nonzero and bounded.
+        assert!(acts_end[1].abs() > 1.0e-5, "LuGre bristle must deflect: {}", acts_end[1]);
+        // PID motor must converge close to target 0.4 rad.
+        let q1 = scene.world.qpos()[1];
+        assert!(
+            (q1 - 0.4).abs() < 0.06,
+            "on-board TorquePid dcmotor must track 0.4 rad, got q1={q1}"
+        );
+        // Slew limiter converged to 0.4 rad.
+        assert!((acts_end[3] - 0.4).abs() < 1.0e-9, "slew slot={}", acts_end[3]);
+
+        // 0-ULP checkpoint/restore replay.
+        let q_snap = scene.world.qpos().to_vec();
+        let act_snap = scene.actuator_activations();
+        scene.restore_full(&cp0).expect("restore");
+        for _ in 0..120 {
+            scene.step_ctrl_default(&[24.0, 0.4]).expect("replay");
+        }
+        for (a, b) in scene.world.qpos().iter().zip(q_snap.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        for (a, b) in scene.actuator_activations().iter().zip(act_snap.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+
+        // transition_fd works cleanly across the 6-slot stateful dcmotor scene (nx = 2*2 + 6 = 10, ns = 2).
+        // At 12 V right after 24 V steady-state, delta_i hits -di_dt_max * dt so d(i_next)/dV == 0;
+        // from rest at unsaturated 1.0 V, both d(i_next)/dV and d(actuatorfrc)/dV are strictly positive!
+        let lin_sat = scene
+            .transition_fd(
+                0.004,
+                &[12.0, 0.4],
+                TransitionFdConfig {
+                    include_sensors: true,
+                    ..TransitionFdConfig::default()
+                },
+            )
+            .expect("transition_fd saturated on 6-slot dcmotor scene");
+        assert_eq!((lin_sat.nx, lin_sat.nu, lin_sat.ns), (10, 2, 2));
+        assert!(lin_sat.a.iter().chain(&lin_sat.b).all(|v| v.is_finite()));
+        assert!(lin_sat.c.as_ref().expect("C").iter().all(|v| v.is_finite()));
+        assert!(lin_sat.d.as_ref().expect("D").iter().all(|v| v.is_finite()));
+        assert!(
+            lin_sat.b_at(4 + 2, 0).abs() < 1.0e-12,
+            "di_dt_max clamp at 24->12 V step must zero d(i_next)/dV, got {}",
+            lin_sat.b_at(6, 0)
+        );
+
+        scene.reset_to_neutral().expect("reset for unsaturated FD");
+        let lin = scene
+            .transition_fd(
+                0.004,
+                &[1.0, 0.2],
+                TransitionFdConfig {
+                    include_sensors: true,
+                    ..TransitionFdConfig::default()
+                },
+            )
+            .expect("transition_fd unsaturated on 6-slot dcmotor scene");
+        assert_eq!((lin.nx, lin.nu, lin.ns), (10, 2, 2));
+        assert!(lin.a.iter().chain(&lin.b).all(|v| v.is_finite()));
+        assert!(
+            lin.b_at(4 + 2, 0) > 0.0,
+            "unsaturated d(i_next)/d(V) must be positive, got {}",
+            lin.b_at(6, 0)
+        );
+        assert!(
+            lin.d_at(0, 0).expect("D[0,0]") > 0.0,
+            "unsaturated actearly d(actuatorfrc)/d(V) must be positive, got {}",
+            lin.d_at(0, 0).expect("D[0,0]")
+        );
     }
 }

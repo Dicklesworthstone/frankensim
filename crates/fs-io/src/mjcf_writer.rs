@@ -1531,6 +1531,9 @@ fn write_actuators(
         if let Some(r) = a.act_range {
             w.attr_f64_slice(tag, "actrange", &r)?;
         }
+        if a.act_early {
+            w.attr_bool("actearly", true);
+        }
         if !omit || !scalar_close(a.armature, 0.0) {
             w.attr_f64(tag, "armature", a.armature)?;
         }
@@ -1570,14 +1573,25 @@ fn write_actuators(
         if let Some(v) = a.crank_length {
             w.attr_f64(tag, "cranklength", v)?;
         }
-        if let Some(v) = a.motor_const {
-            w.attr_f64(tag, "motorconst", v)?;
+        if let Some(kt) = a.motor_const {
+            if let Some(ke) = a.motor_const_ke {
+                w.attr_f64_slice(tag, "motorconst", &[kt, ke])?;
+            } else {
+                w.attr_f64(tag, "motorconst", kt)?;
+            }
         }
         if let Some(v) = a.resistance {
             w.attr_f64(tag, "resistance", v)?;
         }
-        if let Some(v) = a.inductance {
-            w.attr_f64(tag, "inductance", v)?;
+        if let Some(l) = a.inductance {
+            if let Some(te) = a.inductance_timeconst {
+                w.attr_f64_slice(tag, "inductance", &[l, te])?;
+            } else {
+                w.attr_f64(tag, "inductance", l)?;
+            }
+        }
+        if let Some(ref inp) = a.input {
+            w.attr_str("input", inp);
         }
         for (k, vals) in &a.extra_params {
             if !vals.is_empty() {
@@ -1905,7 +1919,7 @@ mod tests {
   </tendon>
   <actuator>
     <position name="shoulder_pos" joint="shoulder" kp="50" kv="5" ctrlrange="-1.5 1.5"/>
-    <dcmotor name="wrist_dc" tendon="t_fixed" motorconst="0.8" resistance="1.2" inductance="0.01"/>
+    <dcmotor name="wrist_dc" tendon="t_fixed" motorconst="0.4 0.9" resistance="1.2" inductance="0 0.01" input="pos" actearly="true" thermal="2 5 0 0.004 20 25" cogging="0.2 4 0.5" lugre="40 0.5 0.1 0.15 0.05" controller="10 2 1 5 0.5 24" saturation="0 2 500"/>
   </actuator>
   <sensor>
     <rangefinder name="rf" site="lidar_site" cutoff="4.0"/>

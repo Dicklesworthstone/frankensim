@@ -1484,11 +1484,17 @@ pub struct MjcfActuator {
     pub crank_length: Option<f64>,
     /// Optional `dcmotor` motor constant `K_t` `[N·m/A]` / `[V·s/rad]`.
     pub motor_const: Option<f64>,
+    /// Optional second `dcmotor` motor constant `K_e` `[V·s/rad]` when `motorconst="Kt Ke"` has 2 values.
+    pub motor_const_ke: Option<f64>,
     /// Optional `dcmotor` armature resistance `[Ω]`.
     pub resistance: Option<f64>,
     /// Optional `dcmotor` armature inductance `[H]`.
     pub inductance: Option<f64>,
-    /// Remaining validated preset numeric attributes (e.g. muscle/cylinder/dcmotor thermal).
+    /// Optional `dcmotor` electrical time constant `t_e = L/R` `[s]` when `inductance="L te"` has 2 values.
+    pub inductance_timeconst: Option<f64>,
+    /// Optional actuator input signature string (e.g. `dcmotor` `input="voltage"|"pos"|"vel"|"ff"|"none"`).
+    pub input: Option<String>,
+    /// Remaining validated preset numeric attributes (e.g. muscle/cylinder/dcmotor thermal/cogging/lugre).
     pub extra_params: BTreeMap<String, Vec<f64>>,
     /// Inferred transmission kind (`Rotational` or `Translational`) for `fs-qty` dims.
     pub transmission_kind: TransmissionKind,
@@ -5411,6 +5417,7 @@ fn parse_actuator_section(
         "saturation",
         "thermal",
         "cogging",
+        "lugre",
         "controller",
         "damping",
         "input",
@@ -5628,19 +5635,46 @@ fn parse_actuator_section(
             .get("cranklength")
             .map(|s| parse_nonneg_f64(&child.name, "cranklength", s, child.span))
             .transpose()?;
-        let motor_const = merged
-            .get("motorconst")
-            .map(|s| parse_f64_vec(&child.name, "motorconst", s, child.span))
-            .transpose()?
-            .and_then(|v| v.first().copied());
+        let (motor_const, motor_const_ke) = match merged.get("motorconst") {
+            Some(s) => {
+                let v = parse_f64_vec(&child.name, "motorconst", s, child.span)?;
+                if v.is_empty() || v.len() > 2 || v.iter().any(|x| !x.is_finite() || *x < 0.0) {
+                    return Err(MjcfError::InvalidValue {
+                        element: child.name.clone(),
+                        attribute: "motorconst".to_owned(),
+                        detail: "expected 1 or 2 finite non-negative numbers".to_owned(),
+                        at: child.span,
+                    });
+                }
+                (Some(v[0]), v.get(1).copied())
+            }
+            None => (None, None),
+        };
         let resistance = merged
             .get("resistance")
             .map(|s| parse_nonneg_f64(&child.name, "resistance", s, child.span))
             .transpose()?;
-        let inductance = merged
-            .get("inductance")
-            .map(|s| parse_nonneg_f64(&child.name, "inductance", s, child.span))
-            .transpose()?;
+        let (inductance, inductance_timeconst) = match merged.get("inductance") {
+            Some(s) => {
+                let v = parse_f64_vec(&child.name, "inductance", s, child.span)?;
+                if v.is_empty() || v.len() > 2 || v.iter().any(|x| !x.is_finite() || *x < 0.0) {
+                    return Err(MjcfError::InvalidValue {
+                        element: child.name.clone(),
+                        attribute: "inductance".to_owned(),
+                        detail: "expected 1 or 2 finite non-negative numbers".to_owned(),
+                        at: child.span,
+                    });
+                }
+                (Some(v[0]), v.get(1).copied())
+            }
+            None => (None, None),
+        };
+        let input = merged.get("input").map(|s| {
+            s.split_ascii_whitespace()
+                .map(str::to_ascii_lowercase)
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
         let dyn_prm = match merged.get("dynprm") {
             Some(s) => parse_f64_vec(&child.name, "dynprm", s, child.span)?,
             None => Vec::new(),
@@ -5671,6 +5705,7 @@ fn parse_actuator_section(
             "saturation",
             "thermal",
             "cogging",
+            "lugre",
             "controller",
             "damping",
             "lengthrange",
@@ -5721,8 +5756,11 @@ fn parse_actuator_section(
             inherit_range,
             crank_length,
             motor_const,
+            motor_const_ke,
             resistance,
             inductance,
+            inductance_timeconst,
+            input,
             extra_params,
             transmission_kind: tx,
             force_dims: tx.f_dims(),

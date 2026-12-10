@@ -4892,10 +4892,15 @@ impl RoboticsWorld {
         .generalized_force
         .to_vec();
 
-        // Per-body gravity compensation (`body_gravcomp`) + polynomial joint spring
-        // forces + nonlinear pull-only tendon residuals (sleeping DoFs masked to 0).
-        let mut qfrc_passive_other = evaluate_gravcomp(&self.model, base, &self.qpos, gravity)
+        // Per-body gravity compensation (`body_gravcomp`) split per DoF according to
+        // `joint.act_gravcomp()` (matching MuJoCo `mj_gravcomp`: `act_gravcomp == true`
+        // routes gravity compensation into `qfrc_actuator`, whereas `false` routes it into
+        // `qfrc_passive`) + polynomial joint spring forces + nonlinear pull-only tendon
+        // residuals (sleeping DoFs masked to 0).
+        let raw_gravcomp = evaluate_gravcomp(&self.model, base, &self.qpos, gravity)
             .map_err(RoboticsWorldError::Articulated)?;
+        let mut qfrc_passive_other = vec![0.0_f64; nv];
+        let mut qfrc_act_other_eff = prep.command.qfrc_act_other.clone();
 
         // Passive linear + polynomial spring (`stiffness_poly`, plastic refs) and
         // linear + odd-polynomial damper (`damping_poly`) arrays from ArticulatedModel.
@@ -4910,6 +4915,7 @@ impl RoboticsWorld {
             };
             let tid = self.model.tree_id(li).unwrap_or(0);
             let is_awake = self.model.tree_id(li).is_none_or(|t| tree_awake[t]);
+            let act_gc = link.joint().act_gravcomp();
             let dp = link.joint().dynamics();
             let k = dp.stiffness();
             let spoly = dp.stiffness_poly();
@@ -4928,8 +4934,14 @@ impl RoboticsWorld {
                 p_stiff[d] = if linear_spring_only { k } else { 0.0 };
                 dof_awake[d] = is_awake;
                 dof_tree[d] = tid;
-                if !is_awake {
-                    qfrc_passive_other[d] = 0.0;
+                if is_awake {
+                    if act_gc {
+                        qfrc_act_other_eff[d] += raw_gravcomp[d];
+                    } else {
+                        qfrc_passive_other[d] = raw_gravcomp[d];
+                    }
+                } else {
+                    qfrc_act_other_eff[d] = 0.0;
                 }
             }
             if dp.has_spring()
@@ -5925,7 +5937,7 @@ impl RoboticsWorld {
                     qfrc_applied: &prep.command.qfrc_applied,
                     qfrc_bias: &qfrc_bias,
                     qfrc_passive_other: &qfrc_passive_other,
-                    qfrc_act_other: &prep.command.qfrc_act_other,
+                    qfrc_act_other: &qfrc_act_other_eff,
                     passive_stiffness: &p_stiff,
                     passive_displacement: &p_disp,
                     passive_damping: &p_damp,
@@ -6201,7 +6213,7 @@ impl RoboticsWorld {
                         qfrc_applied: &prep.command.qfrc_applied,
                         qfrc_bias: &qfrc_bias,
                         qfrc_passive_other: &qfrc_passive_other,
-                        qfrc_act_other: &prep.command.qfrc_act_other,
+                        qfrc_act_other: &qfrc_act_other_eff,
                         passive_stiffness: &p_stiff,
                         passive_displacement: &p_disp,
                         passive_damping: &p_damp,
@@ -6449,7 +6461,7 @@ impl RoboticsWorld {
             } else {
                 -kd * self.qvel[d]
             };
-            qfrc_actuator[d] = prep.command.qfrc_act_other[d] + spring_f + damp_f;
+            qfrc_actuator[d] = qfrc_act_other_eff[d] + spring_f + damp_f;
         }
 
         let mut parity_contacts = Vec::with_capacity(detected_contacts.len());
@@ -10949,5 +10961,81 @@ mod tests {
             "contact stiffness dv_z/dz must be strongly negative, got {}",
             lin6.a_at(6 + 2, 2)
         );
+    }
+
+    #[test]
+    fn act_gravcomp_splits_gravcomp_into_qfrc_actuator_across_all_solver_lanes() {
+        for (lane, name) in [
+            (
+                RoboticsSolverLane::PrimalCoupledCones {
+                    solver: PrimalSolverConfig::default(),
+                    encoding: ConeEncoding::Elliptic,
+                },
+                "primal",
+            ),
+            (
+                RoboticsSolverLane::DualCoupledCones {
+                    solver: PgsNesterovConfig::default(),
+                    encoding: ConeEncoding::Elliptic,
+                },
+                "dual_cones",
+            ),
+            (RoboticsSolverLane::DualScalarBox, "dual_box"),
+        ] {
+            for act_gc in [true, false] {
+                let joint = JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None)
+                    .expect("hinge")
+                    .with_act_gravcomp(act_gc);
+                let link = Link::new(
+                    "arm",
+                    None,
+                    Se3::identity(),
+                    joint,
+                    SpatialInertia::new(
+                        2.0,
+                        Vec3::new(0.5, 0.0, 0.0),
+                        Mat3 {
+                            m: [0.05, 0.0, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 0.05],
+                        },
+                    )
+                    .expect("inertia"),
+                )
+                .with_gravcomp(1.0)
+                .expect("gravcomp");
+                let model = Arc::new(ArticulatedModel::new(vec![link]).expect("model"));
+                let cfg = RoboticsWorldConfig {
+                    solver_lane: lane,
+                    ..RoboticsWorldConfig::default()
+                };
+                let mut w = RoboticsWorld::new(model, vec![0.0], vec![0.0], cfg).expect("world");
+                let cmd = WorldCommand::zero(1);
+                let expected = -2.0 * 9.81 * 0.5;
+                let snap = w
+                    .extract_forward_snapshot(0.004, &cmd, &[], &[], &[])
+                    .expect("snapshot");
+                w.step(0.004, &cmd).expect("step");
+                assert!(
+                    w.qpos()[0].abs() < 1.0e-11 && w.qvel()[0].abs() < 1.0e-11,
+                    "{name}/act_gc={act_gc}: gravcomp must hold arm stationary"
+                );
+                if act_gc {
+                    assert!(
+                        (w.last_qfrc_actuator()[0] - expected).abs() < 1.0e-9,
+                        "{name}: last_qfrc_actuator={} != {expected}",
+                        w.last_qfrc_actuator()[0]
+                    );
+                    assert!((snap.snapshot.qfrc_actuator[0] - expected).abs() < 1.0e-9);
+                    assert!(snap.snapshot.qfrc_passive[0].abs() < 1.0e-12);
+                } else {
+                    assert!(
+                        w.last_qfrc_actuator()[0].abs() < 1.0e-12,
+                        "{name}: last_qfrc_actuator must be 0, got {}",
+                        w.last_qfrc_actuator()[0]
+                    );
+                    assert!(snap.snapshot.qfrc_actuator[0].abs() < 1.0e-12);
+                    assert!((snap.snapshot.qfrc_passive[0] - expected).abs() < 1.0e-9);
+                }
+            }
+        }
     }
 }
