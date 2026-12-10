@@ -2230,3 +2230,167 @@ fn ensure_constraint_capacity_clamps_small_caps_below_64() {
     );
     assert!(capped_ws.ensure_constraint_capacity(17, 16).is_err());
 }
+
+#[test]
+fn box_qp_projected_newton_warmstart_report_and_zero_warm_alloc() {
+    let model = build_serial_revolute_arm(4);
+    let nv = model.dof_count();
+    let nq = model.qpos_count();
+    let mut art_ws = ArticulatedWorkspace::new(&model);
+    let mut ws = DiscreteMetricWorkspace::new(&model, 8).expect("ws");
+    assert!(ws.last_box_qp_report().is_none());
+
+    let q0 = vec![0.1, -0.2, 0.15, -0.05];
+    let v0 = vec![0.4, -0.3, 0.25, -0.15];
+    let z = vec![0.0; nv];
+    let tau = vec![2.5, -1.8, 1.2, -0.9];
+    let kp = vec![40.0; nv];
+    let kd = vec![4.0; nv];
+
+    // Mix bilateral equality + unilateral active/inactive + finite box friction rows.
+    let constraints = [
+        CompliantConstraintRow {
+            dof_indices: &[0, 1],
+            jacobian: &[1.0, -0.5],
+            reference_accel: -1.5,
+            resistance: 0.02,
+            stiffness: 2.0e4,
+            damping: 30.0,
+            impedance: 0.9,
+            timeconst: 0.01,
+            min_resistance: 1.0e-4,
+            is_unilateral: false,
+            force_lower: f64::NEG_INFINITY,
+            force_upper: f64::INFINITY,
+        },
+        CompliantConstraintRow {
+            dof_indices: &[1, 2],
+            jacobian: &[0.8, 0.6],
+            reference_accel: -3.0,
+            resistance: 0.01,
+            stiffness: 5.0e4,
+            damping: 40.0,
+            impedance: 0.9,
+            timeconst: 0.008,
+            min_resistance: 1.0e-4,
+            is_unilateral: true,
+            force_lower: 0.0,
+            force_upper: f64::INFINITY,
+        },
+        CompliantConstraintRow {
+            dof_indices: &[2, 3],
+            jacobian: &[1.0, -1.0],
+            reference_accel: 25.0, // strongly separating -> clamps to 0
+            resistance: 0.02,
+            stiffness: 1.0e4,
+            damping: 20.0,
+            impedance: 0.9,
+            timeconst: 0.01,
+            min_resistance: 1.0e-4,
+            is_unilateral: true,
+            force_lower: 0.0,
+            force_upper: f64::INFINITY,
+        },
+        CompliantConstraintRow {
+            dof_indices: &[3],
+            jacobian: &[1.0],
+            reference_accel: -12.0,
+            resistance: 0.015,
+            stiffness: 3.0e4,
+            damping: 25.0,
+            impedance: 0.9,
+            timeconst: 0.01,
+            min_resistance: 1.0e-4,
+            is_unilateral: false,
+            force_lower: -0.25,
+            force_upper: 0.25,
+        },
+    ];
+
+    let inputs = DiscreteMetricInputs {
+        timestep: 0.002,
+        integrator: ArticulatedIntegrator::DiscreteMetric,
+        qfrc_applied: &tau,
+        qfrc_bias: &z,
+        qfrc_passive_other: &z,
+        qfrc_act_other: &z,
+        passive_stiffness: &z,
+        passive_displacement: &z,
+        passive_damping: &z,
+        act_stiffness: &kp,
+        act_displacement: &q0,
+        act_damping: &kd,
+        cross_couplings: &[],
+        constraints: &constraints,
+        tree_awake: None,
+        refsafe_enabled: true,
+        constraint_tolerance: 1.0e-11,
+    };
+
+    let mut qn = vec![0.0; nq];
+    let mut vn = vec![0.0; nv];
+    let snap_before = ws.allocation_snapshot();
+
+    // Cold step: projected-Newton solves mixed bilateral/unilateral/box QP cleanly.
+    let rec_cold =
+        step_discrete_metric_into(&model, &q0, &v0, &inputs, &mut art_ws, &mut ws, &mut qn, &mut vn)
+            .expect("cold box_qp step");
+    let rep_cold = ws
+        .last_box_qp_report()
+        .expect("constrained step records BoxQpReport");
+    assert!(
+        rep_cold.status.is_converged(),
+        "expected converged BoxQpStatus, got {:?}",
+        rep_cold.status
+    );
+    assert!(rec_cold.constraint_residual <= 1.0e-10);
+    assert!(rec_cold.energy.energy_residual_j.abs() <= 1.0e-11);
+    let qn_cold = qn.clone();
+    let vn_cold = vn.clone();
+
+    // Warm step on identical state starts at the exact optimal iterate -> converges in <= 1 iter.
+    let rec_warm =
+        step_discrete_metric_into(&model, &q0, &v0, &inputs, &mut art_ws, &mut ws, &mut qn, &mut vn)
+            .expect("warm box_qp step");
+    let rep_warm = ws
+        .last_box_qp_report()
+        .expect("warm constrained step records BoxQpReport");
+    assert!(
+        rep_warm.status.is_converged(),
+        "warm-started box_qp should converge cleanly, got {:?}",
+        rep_warm.status
+    );
+    assert!(
+        rep_warm.iterations <= 1,
+        "warm-started box_qp should converge in <= 1 iteration on identical problem, got {}",
+        rep_warm.iterations
+    );
+    assert!(rec_warm.constraint_residual <= 1.0e-10);
+    for i in 0..nv {
+        assert!((vn[i] - vn_cold[i]).abs() <= 1.0e-11);
+    }
+    for i in 0..nq {
+        assert!((qn[i] - qn_cold[i]).abs() <= 1.0e-11);
+    }
+
+    // Unconstrained step clears last_box_qp_report cleanly.
+    let unconstrained = DiscreteMetricInputs {
+        constraints: &[],
+        ..inputs
+    };
+    step_discrete_metric_into(
+        &model,
+        &q0,
+        &v0,
+        &unconstrained,
+        &mut art_ws,
+        &mut ws,
+        &mut qn,
+        &mut vn,
+    )
+    .expect("unconstrained step");
+    assert!(ws.last_box_qp_report().is_none());
+
+    // Zero heap allocations across cold + warm + unconstrained steps (including BoxQpWorkspace).
+    assert_eq!(ws.allocation_snapshot(), snap_before);
+}

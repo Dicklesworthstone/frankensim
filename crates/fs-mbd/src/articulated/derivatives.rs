@@ -58,6 +58,7 @@ use fs_ga::{
     so3_right_jacobian, so3_right_jacobian_inverse,
 };
 use fs_math::det;
+use fs_solver::box_qp::BoxQpWorkspace;
 
 use crate::model_data::ArticulatedData;
 use crate::sensors::{
@@ -2873,14 +2874,11 @@ pub struct StepSkipWorkspace {
     qvel_next: Vec<f64>,
     qpos_next: Vec<f64>,
     dual_b: Vec<f64>,
-    dual_state: Vec<i8>,
+    dual_g: Vec<f64>,
+    dual_lo: Vec<f64>,
+    dual_hi: Vec<f64>,
     dual_force: Vec<f64>,
-    dual_trial: Vec<f64>,
-    dual_free_idx: Vec<usize>,
-    dual_sub_a: Vec<f64>,
-    dual_sub_b: Vec<f64>,
-    dual_sub_x: Vec<f64>,
-    dual_grad: Vec<f64>,
+    box_qp_ws: BoxQpWorkspace,
 
     // 3-stage sensor cache and flat output vector.
     sensor_cache: SensorEvalCache,
@@ -3024,14 +3022,11 @@ impl StepSkipWorkspace {
             qvel_next: vec![0.0_f64; nv],
             qpos_next: vec![0.0_f64; nq],
             dual_b: vec![0.0_f64; max_constraints],
-            dual_state: vec![0i8; max_constraints],
+            dual_g: vec![0.0_f64; max_constraints],
+            dual_lo: vec![0.0_f64; max_constraints],
+            dual_hi: vec![0.0_f64; max_constraints],
             dual_force: vec![0.0_f64; max_constraints],
-            dual_trial: vec![0.0_f64; max_constraints],
-            dual_free_idx: vec![0usize; max_constraints],
-            dual_sub_a: vec![0.0_f64; max_constraints.saturating_mul(max_constraints)],
-            dual_sub_b: vec![0.0_f64; max_constraints],
-            dual_sub_x: vec![0.0_f64; max_constraints],
-            dual_grad: vec![0.0_f64; max_constraints],
+            box_qp_ws: BoxQpWorkspace::new(max_constraints),
             sensor_cache,
             sensordata: vec![0.0_f64; sensor_dim],
             xfrc_body_scratch: vec![Wrench::default(); nlink],
@@ -3074,24 +3069,41 @@ impl StepSkipWorkspace {
         &self.qacc
     }
 
-    /// Allocation fingerprint across core step-skip buffers for `#![forbid(unsafe_code)]`
+    /// Allocation fingerprint across core step-skip buffers (including the
+    /// `fs_solver::box_qp` dual QP workspace) for `#![forbid(unsafe_code)]`
     /// zero-warm-allocation assertions.
     #[must_use]
     pub fn allocation_fingerprint(&self) -> [usize; 4] {
+        let qp_fp = self.box_qp_ws.allocation_fingerprint();
+        let mut qp_mix = 0usize;
+        for (i, &w) in qp_fp.iter().enumerate() {
+            qp_mix ^= w.rotate_left(((i * 7) % 32) as u32);
+        }
         let cap = self.act_next.capacity()
             + self.act_dof_indices.capacity()
             + self.con_dof_indices.capacity()
             + self.qacc.capacity()
             + self.qpos_next.capacity()
             + self.qvel_next.capacity()
-            + self.sensordata.capacity();
+            + self.sensordata.capacity()
+            + self.dual_g.capacity()
+            + self.dual_lo.capacity()
+            + self.dual_hi.capacity();
         let ptr_a = (self.act_next.as_ptr() as usize)
             ^ (self.act_dof_indices.as_ptr() as usize).rotate_left(5)
-            ^ (self.con_dof_indices.as_ptr() as usize).rotate_left(11);
+            ^ (self.con_dof_indices.as_ptr() as usize).rotate_left(11)
+            ^ (self.dual_g.as_ptr() as usize).rotate_left(17);
         let ptr_b = (self.qacc.as_ptr() as usize)
             ^ (self.qpos_next.as_ptr() as usize).rotate_left(5)
-            ^ (self.qvel_next.as_ptr() as usize).rotate_left(11);
-        [cap, ptr_a, ptr_b, self.sensordata.as_ptr() as usize]
+            ^ (self.qvel_next.as_ptr() as usize).rotate_left(11)
+            ^ (self.dual_lo.as_ptr() as usize).rotate_left(17)
+            ^ (self.dual_hi.as_ptr() as usize).rotate_left(23);
+        [
+            cap,
+            ptr_a,
+            ptr_b,
+            (self.sensordata.as_ptr() as usize) ^ qp_mix,
+        ]
     }
 
     /// Borrow the last solved constraint generalized force `Jᵀ f`.
@@ -3253,36 +3265,32 @@ fn solve_box_qp_spd(
     b: &[f64],
     meta: &[CachedConstraintMeta],
     tol: f64,
-    state: &mut [i8],
     force: &mut [f64],
-    trial: &mut [f64],
-    free_idx: &mut [usize],
-    sub_a: &mut [f64],
-    sub_b: &mut [f64],
-    sub_x: &mut [f64],
-    _grad: &mut [f64],
+    g_buf: &mut [f64],
+    lo_buf: &mut [f64],
+    hi_buf: &mut [f64],
+    box_qp_ws: &mut BoxQpWorkspace,
 ) -> Result<usize, DerivativeError> {
-    super::discrete_metric::solve_box_qp_spd_bounds(
+    let (iters, _) = super::discrete_metric::solve_box_qp_spd_bounds(
         nc,
         a,
         b,
         |i| (meta[i].force_lower, meta[i].force_upper),
         tol,
         false,
-        state,
         force,
-        trial,
-        free_idx,
-        sub_a,
-        sub_b,
-        sub_x,
+        g_buf,
+        lo_buf,
+        hi_buf,
+        box_qp_ws,
     )
     .map_err(|err| match err {
         super::discrete_metric::DiscreteMetricError::NotPositiveDefinite { index, pivot } => {
             DerivativeError::NotPositiveDefinite { index, pivot }
         }
         other => DerivativeError::DiscreteMetric(other),
-    })
+    })?;
+    Ok(iters)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -4389,14 +4397,11 @@ pub fn step_skip(
             &ws.dual_b[..nc],
             &ws.con_meta,
             config.constraint_tolerance,
-            &mut ws.dual_state,
-            &mut ws.dual_force,
-            &mut ws.dual_trial,
-            &mut ws.dual_free_idx,
-            &mut ws.dual_sub_a,
-            &mut ws.dual_sub_b,
-            &mut ws.dual_sub_x,
-            &mut ws.dual_grad,
+            &mut ws.dual_force[..nc],
+            &mut ws.dual_g[..nc],
+            &mut ws.dual_lo[..nc],
+            &mut ws.dual_hi[..nc],
+            &mut ws.box_qp_ws,
         )?;
 
         for i in 0..nc {

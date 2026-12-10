@@ -38,6 +38,9 @@ use std::sync::Arc;
 use fs_ga::{Mat3, Quat, Se3, So3, So3Tangent, Vec3, Wrench};
 use fs_math::det;
 use fs_ports::component::Receipt;
+use fs_solver::box_qp::{
+    BoxQpError, BoxQpOptions, BoxQpReport, BoxQpStatus, BoxQpWorkspace, solve_box_qp,
+};
 use fs_time::lie::{LieStepError, rkmk4_rigid_body_step, so3_dexp_inv};
 
 use super::tree_sparse::{TreeBoundary, TreeSparseFactor, TreeSparseMatrix, TreeSparsityPattern};
@@ -1071,17 +1074,16 @@ pub struct DiscreteMetricWorkspace {
     // Active standalone free-body 6x6 blocks (parallel to free_subtrees).
     free_bias_jac: Vec<[f64; 36]>,
     free_mhat: Vec<[f64; 36]>,
-    // Compliant constraint dual solver scratch.
+    // Compliant constraint dual solver scratch (incremental-Cholesky projected-Newton `fs-solver::box_qp`).
     dual_a: Vec<f64>,
     dual_b: Vec<f64>,
-    dual_sub_a: Vec<f64>,
-    dual_sub_b: Vec<f64>,
-    dual_sub_x: Vec<f64>,
-    dual_free_idx: Vec<usize>,
-    dual_state: Vec<i8>,
+    dual_g: Vec<f64>,
+    dual_lo: Vec<f64>,
+    dual_hi: Vec<f64>,
+    box_qp_ws: BoxQpWorkspace,
+    last_box_qp_report: Option<BoxQpReport>,
     dual_w_cols: Vec<f64>,
     dual_force: Vec<f64>,
-    dual_force_trial: Vec<f64>,
     dual_r_eff: Vec<f64>,
     dual_refsafe: Vec<RefsafeResult>,
     dual_rhs_col: Vec<f64>,
@@ -1244,14 +1246,13 @@ impl DiscreteMetricWorkspace {
             free_mhat: vec![[0.0; 36]; nfree],
             dual_a: vec![0.0; dual_mat_len],
             dual_b: vec![0.0; max_constraints],
-            dual_sub_a: vec![0.0; dual_mat_len],
-            dual_sub_b: vec![0.0; max_constraints],
-            dual_sub_x: vec![0.0; max_constraints],
-            dual_free_idx: vec![0; max_constraints],
-            dual_state: vec![0; max_constraints],
+            dual_g: vec![0.0; max_constraints],
+            dual_lo: vec![0.0; max_constraints],
+            dual_hi: vec![0.0; max_constraints],
+            box_qp_ws: BoxQpWorkspace::new(max_constraints),
+            last_box_qp_report: None,
             dual_w_cols: vec![0.0; dual_w_len],
             dual_force: vec![0.0; max_constraints],
-            dual_force_trial: vec![0.0; max_constraints],
             dual_r_eff: vec![0.0; max_constraints],
             dual_refsafe: vec![default_refsafe; max_constraints],
             dual_rhs_col: vec![0.0; nv],
@@ -1273,16 +1274,25 @@ impl DiscreteMetricWorkspace {
         self.nv
     }
 
-    /// Clear cached active-set warmstart state so the next box-QP constraint
-    /// solve starts cold from all-free rows.
+    /// Clear cached warmstart multipliers so the next box-QP constraint
+    /// solve starts cold from zero.
     pub fn reset_constraint_warmstart(&mut self) {
         self.last_dual_nc = 0;
-        self.dual_state.fill(0);
+        self.dual_force.fill(0.0);
+        self.last_box_qp_report = None;
     }
 
-    /// Seed the box-QP active-set tags (`-1`, `0`, `+1`) from serialized
-    /// constraint multiplier values for `rows`, keeping `initial_state` zeros
-    /// cold and never clamping infinite bounds so `propose` stays retry-pure.
+    /// Diagnostic report from the most recent `fs_solver::box_qp::solve_box_qp`
+    /// compliant constraint solve (`None` if the last step was unconstrained,
+    /// used the coupled primal lane, or had its warmstart reset).
+    #[must_use]
+    pub const fn last_box_qp_report(&self) -> Option<BoxQpReport> {
+        self.last_box_qp_report
+    }
+
+    /// Seed the box-QP warmstart iterate (`dual_force`) from serialized
+    /// constraint multiplier values for `rows`, clamping into `[force_lower, force_upper]`
+    /// and never clamping infinite bounds so `propose` stays retry-pure.
     pub(crate) fn seed_constraint_warmstart_from_slice(
         &mut self,
         values: &[f64],
@@ -1293,27 +1303,18 @@ impl DiscreteMetricWorkspace {
             self.reset_constraint_warmstart();
             return;
         }
-        self.dual_state.fill(0);
-        for ((dst, &val), row) in self.dual_state[..nc]
+        self.dual_force.fill(0.0);
+        for ((dst, &val), row) in self.dual_force[..nc]
             .iter_mut()
             .zip(&values[..nc])
             .zip(rows)
         {
-            if !val.is_finite() {
-                *dst = 0;
-            } else if row.force_lower.is_finite()
-                && (row.force_lower != 0.0 || val < -1.0e-12)
-                && val <= row.force_lower + 1.0e-12
-            {
-                *dst = -1;
-            } else if row.force_upper.is_finite()
-                && (row.force_upper != 0.0 || val > 1.0e-12)
-                && val >= row.force_upper - 1.0e-12
-            {
-                *dst = 1;
+            let clamped = if val.is_finite() {
+                val.clamp(row.force_lower, row.force_upper)
             } else {
-                *dst = 0;
-            }
+                0.0_f64.clamp(row.force_lower, row.force_upper)
+            };
+            *dst = if clamped == 0.0 { 0.0 } else { clamped };
         }
         self.last_dual_nc = nc;
     }
@@ -1379,18 +1380,17 @@ impl DiscreteMetricWorkspace {
         };
         self.dual_a.resize(dual_mat_len, 0.0);
         self.dual_b.resize(new_cap, 0.0);
-        self.dual_sub_a.resize(dual_mat_len, 0.0);
-        self.dual_sub_b.resize(new_cap, 0.0);
-        self.dual_sub_x.resize(new_cap, 0.0);
-        self.dual_free_idx.resize(new_cap, 0);
-        self.dual_state.resize(new_cap, 0);
+        self.dual_g.resize(new_cap, 0.0);
+        self.dual_lo.resize(new_cap, 0.0);
+        self.dual_hi.resize(new_cap, 0.0);
+        self.box_qp_ws.ensure_capacity(new_cap);
         self.dual_w_cols.resize(dual_w_len, 0.0);
         self.dual_force.resize(new_cap, 0.0);
-        self.dual_force_trial.resize(new_cap, 0.0);
         self.dual_r_eff.resize(new_cap, 0.0);
         self.dual_refsafe.resize(new_cap, default_refsafe);
         self.max_constraints = new_cap;
         self.last_dual_nc = 0;
+        self.last_box_qp_report = None;
         Ok(true)
     }
 
@@ -1669,12 +1669,11 @@ impl DiscreteMetricWorkspace {
             &self.tmp_vec_b,
             &self.dual_a,
             &self.dual_b,
-            &self.dual_sub_a,
-            &self.dual_sub_b,
-            &self.dual_sub_x,
+            &self.dual_g,
+            &self.dual_lo,
+            &self.dual_hi,
             &self.dual_w_cols,
             &self.dual_force,
-            &self.dual_force_trial,
             &self.dual_r_eff,
             &self.dual_rhs_col,
             &self.rk_q_stage,
@@ -1714,20 +1713,21 @@ impl DiscreteMetricWorkspace {
             self.free_mhat.capacity(),
             size_of::<[f64; 36]>(),
         );
-        mix(
-            &mut h,
-            &mut bytes,
-            self.dual_free_idx.as_ptr() as usize,
-            self.dual_free_idx.capacity(),
-            size_of::<usize>(),
-        );
-        mix(
-            &mut h,
-            &mut bytes,
-            self.dual_state.as_ptr() as usize,
-            self.dual_state.capacity(),
-            size_of::<i8>(),
-        );
+        let bqp_fp = self.box_qp_ws.allocation_fingerprint();
+        for pair_idx in 0..8 {
+            let elem_size = match pair_idx {
+                0..=4 => size_of::<f64>(),
+                5 | 6 => size_of::<bool>(),
+                _ => size_of::<usize>(),
+            };
+            mix(
+                &mut h,
+                &mut bytes,
+                bqp_fp[2 * pair_idx],
+                bqp_fp[2 * pair_idx + 1],
+                elem_size,
+            );
+        }
         mix(
             &mut h,
             &mut bytes,
@@ -2510,6 +2510,7 @@ pub fn step_discrete_metric_from_mass_into(
     ws.qfrc_constraint.fill(0.0);
     if nc == 0 {
         ws.last_dual_nc = 0;
+        ws.last_box_qp_report = None;
         ws.qacc.copy_from_slice(&ws.qacc_smooth);
     } else {
         for (row_idx, row) in inputs.constraints.iter().enumerate() {
@@ -2568,21 +2569,21 @@ pub fn step_discrete_metric_from_mass_into(
         }
 
         let warm = nc == ws.last_dual_nc;
-        constraint_iterations = solve_box_qp_spd_bounds(
+        let (iters, rep) = solve_box_qp_spd_bounds(
             nc,
             &ws.dual_a[..nc * nc],
             &ws.dual_b[..nc],
             |i| (inputs.constraints[i].force_lower, inputs.constraints[i].force_upper),
             inputs.constraint_tolerance,
             warm,
-            &mut ws.dual_state[..nc],
             &mut ws.dual_force[..nc],
-            &mut ws.dual_force_trial[..nc],
-            &mut ws.dual_free_idx[..nc],
-            &mut ws.dual_sub_a[..nc * nc],
-            &mut ws.dual_sub_b[..nc],
-            &mut ws.dual_sub_x[..nc],
+            &mut ws.dual_g[..nc],
+            &mut ws.dual_lo[..nc],
+            &mut ws.dual_hi[..nc],
+            &mut ws.box_qp_ws,
         )?;
+        constraint_iterations = iters;
+        ws.last_box_qp_report = Some(rep);
         ws.last_dual_nc = nc;
 
         for i in 0..nc {
@@ -2924,6 +2925,7 @@ pub fn step_discrete_metric_primal_into(
     }
 
     ws.last_dual_nc = 0;
+    ws.last_box_qp_report = None;
     let problem = fs_contact::primal_proximal::PrimalProblem {
         nv,
         mass_matrix: &mass_dense,
@@ -3403,6 +3405,8 @@ pub fn step_integrator_into(
             ws.qfrc_constraint.fill(0.0);
             let mut constraint_residual = 0.0_f64;
             if nc == 0 {
+                ws.last_dual_nc = 0;
+                ws.last_box_qp_report = None;
                 ws.qacc.copy_from_slice(&ws.qacc_smooth);
             } else {
                 for (row_idx, row) in params.constraints.iter().enumerate() {
@@ -3449,7 +3453,7 @@ pub fn step_integrator_into(
                     ws.dual_a[i * nc + i] += ws.dual_r_eff[i];
                 }
                 ws.last_dual_nc = 0;
-                let iters = solve_box_qp_spd_bounds(
+                let (iters, rep) = solve_box_qp_spd_bounds(
                     nc,
                     &ws.dual_a[..nc * nc],
                     &ws.dual_b[..nc],
@@ -3461,14 +3465,13 @@ pub fn step_integrator_into(
                     },
                     DEFAULT_CONSTRAINT_TOL,
                     false,
-                    &mut ws.dual_state[..nc],
                     &mut ws.dual_force[..nc],
-                    &mut ws.dual_force_trial[..nc],
-                    &mut ws.dual_free_idx[..nc],
-                    &mut ws.dual_sub_a[..nc * nc],
-                    &mut ws.dual_sub_b[..nc],
-                    &mut ws.dual_sub_x[..nc],
+                    &mut ws.dual_g[..nc],
+                    &mut ws.dual_lo[..nc],
+                    &mut ws.dual_hi[..nc],
+                    &mut ws.box_qp_ws,
                 )?;
+                ws.last_box_qp_report = Some(rep);
                 for i in 0..nc {
                     let f_i = ws.dual_force[i];
                     if f_i != 0.0 {
@@ -4140,13 +4143,11 @@ fn checked_dual_matrix_len(
 /// Strictly-SPD box-constrained QP solver shared across `discrete_metric` and
 /// `derivatives`: `min_{lo <= f <= hi} 0.5 fᵀ A f - bᵀ f`.
 ///
-/// Phase 1: block principal pivoting with exact lower-triangular Cholesky on the free set.
-/// Phase 2: smallest-index Bland/Murty fallback if block pivoting cycles.
-/// Phase 3: projected Gauss–Seidel polish if needed.
-///
-/// When `warm_start` is `true`, preserves valid `state[i] in {-1, 0, 1}` entries
-/// whose bound is finite (`-1` needs finite `lo`, `+1` needs finite `hi`).
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+/// Delegates to `fs_solver::box_qp::solve_box_qp` (MuJoCo projected-Newton with
+/// incremental rank-1 Cholesky updates, warmstartable from `force`, zero warm heap
+/// allocations), followed by an exact projected KKT check and automatic PGS polish
+/// fallback only if the KKT residual still exceeds `0.1 * tol * f_scale`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_box_qp_spd_bounds(
     nc: usize,
     a: &[f64],
@@ -4154,174 +4155,112 @@ pub(crate) fn solve_box_qp_spd_bounds(
     bounds: impl Fn(usize) -> (f64, f64),
     tol: f64,
     warm_start: bool,
-    state: &mut [i8],
     force: &mut [f64],
-    trial: &mut [f64],
-    free_idx: &mut [usize],
-    sub_a: &mut [f64],
-    sub_b: &mut [f64],
-    sub_x: &mut [f64],
-) -> Result<usize, DiscreteMetricError> {
-    if warm_start {
-        for (i, st) in state[..nc].iter_mut().enumerate() {
-            let (lo, hi) = bounds(i);
-            *st = match *st {
-                -1 if lo.is_finite() => -1,
-                1 if hi.is_finite() => 1,
-                _ => 0,
-            };
-        }
-    } else {
-        state[..nc].fill(0);
-    }
-    force[..nc].fill(0.0);
-    let dual_tol = (0.01 * tol).min(1.0e-13);
-    let max_block = (4 * nc).clamp(16, 512);
-    let max_single = (4 * nc).clamp(16, 512);
-    let mut total_iters = 0usize;
-
-    for phase in 0..2 {
-        let limit = if phase == 0 { max_block } else { max_single };
-        let single_flip = phase == 1;
-        for _ in 0..limit {
-            total_iters += 1;
-            let mut nf = 0usize;
-            for i in 0..nc {
-                let (lo, hi) = bounds(i);
-                match state[i] {
-                    -1 => trial[i] = lo,
-                    1 => trial[i] = hi,
-                    _ => {
-                        trial[i] = 0.0;
-                        free_idx[nf] = i;
-                        nf += 1;
-                    }
-                }
-            }
-
-            if nf > 0 {
-                for r in 0..nf {
-                    let gi = free_idx[r];
-                    let mut rhs_val = b[gi];
-                    for gj in 0..nc {
-                        if state[gj] != 0 {
-                            rhs_val -= a[gi * nc + gj] * trial[gj];
-                        }
-                    }
-                    sub_b[r] = rhs_val;
-                    for c in 0..=r {
-                        let gj = free_idx[c];
-                        let val = a[gi * nc + gj];
-                        sub_a[r * nf + c] = val;
-                        sub_a[c * nf + r] = val;
-                    }
-                }
-                // In-place lower-triangular Cholesky on nf x nf submatrix.
-                for r in 0..nf {
-                    for c in 0..=r {
-                        let mut sum = sub_a[r * nf + c];
-                        for k in 0..c {
-                            sum -= sub_a[r * nf + k] * sub_a[c * nf + k];
-                        }
-                        if r == c {
-                            if !sum.is_finite() || sum < MIN_CHOLESKY_PIVOT {
-                                return Err(DiscreteMetricError::NotPositiveDefinite {
-                                    index: free_idx[r],
-                                    pivot: sum,
-                                });
-                            }
-                            sub_a[r * nf + c] = det::sqrt(sum);
-                        } else {
-                            sub_a[r * nf + c] = sum / sub_a[c * nf + c];
-                        }
-                    }
-                }
-                solve_cholesky_dense(nf, &sub_a[..nf * nf], &sub_b[..nf], &mut sub_x[..nf]);
-                for r in 0..nf {
-                    trial[free_idx[r]] = sub_x[r];
-                }
-            }
-
-            let mut changed = false;
-            for i in 0..nc {
-                let (lo, hi) = bounds(i);
-                if state[i] == 0 {
-                    if trial[i] < lo {
-                        state[i] = -1;
-                        trial[i] = lo;
-                        changed = true;
-                        if single_flip {
-                            break;
-                        }
-                    } else if trial[i] > hi {
-                        state[i] = 1;
-                        trial[i] = hi;
-                        changed = true;
-                        if single_flip {
-                            break;
-                        }
-                    }
-                }
-            }
-            if !changed {
-                let mut f_scale = 1.0_f64;
-                for &v in &trial[..nc] {
-                    f_scale = f_scale.max(v.abs());
-                }
-                for i in 0..nc {
-                    if state[i] == 0 {
-                        continue;
-                    }
-                    let mut g = -b[i];
-                    for j in 0..nc {
-                        g += a[i * nc + j] * trial[j];
-                    }
-                    let eps_kkt = dual_tol * f_scale.max(g.abs());
-                    if (state[i] == -1 && g < -eps_kkt) || (state[i] == 1 && g > eps_kkt) {
-                        state[i] = 0;
-                        changed = true;
-                        if single_flip {
-                            break;
-                        }
-                    }
-                }
-            }
-            force[..nc].copy_from_slice(&trial[..nc]);
-            if !changed {
-                return Ok(total_iters);
-            }
-        }
-    }
-
-    // Phase 3: Projected Gauss-Seidel fallback (guaranteed convergent for SPD A).
+    g_buf: &mut [f64],
+    lo_buf: &mut [f64],
+    hi_buf: &mut [f64],
+    box_qp_ws: &mut BoxQpWorkspace,
+) -> Result<(usize, BoxQpReport), DiscreteMetricError> {
+    let mut min_diag = 1.0_f64;
     for i in 0..nc {
         let (lo, hi) = bounds(i);
-        force[i] = force[i].clamp(lo, hi);
+        g_buf[i] = -b[i];
+        lo_buf[i] = lo;
+        hi_buf[i] = hi;
+        if !warm_start {
+            force[i] = 0.0_f64.clamp(lo, hi);
+        } else if !force[i].is_finite() {
+            force[i] = 0.0_f64.clamp(lo, hi);
+        } else {
+            force[i] = force[i].clamp(lo, hi);
+        }
+        let d = a[i * nc + i];
+        if d > 0.0 && d < min_diag {
+            min_diag = d;
+        }
     }
-    let max_pgs = (200 * nc).clamp(256, 4096);
-    for _ in 0..max_pgs {
-        total_iters += 1;
-        let mut max_delta = 0.0_f64;
-        let mut f_scale = 1.0_f64;
-        for i in 0..nc {
-            let (lo, hi) = bounds(i);
-            let diag = a[i * nc + i];
-            let mut sum = b[i];
-            for j in 0..nc {
-                if j != i {
-                    sum -= a[i * nc + j] * force[j];
-                }
+
+    // Scale gradient tolerance with min_diag so |grad_i| / R_eff_i stays strictly below `tol`.
+    let grad_tol = (0.01 * tol * min_diag).clamp(1.0e-18, 1.0e-10);
+    let opts = BoxQpOptions {
+        max_iter: (4 * nc).clamp(64, 512),
+        min_grad_sq: grad_tol * grad_tol,
+        min_pivot: MIN_CHOLESKY_PIVOT,
+        ..BoxQpOptions::default()
+    };
+
+    let rep = solve_box_qp(
+        &a[..nc * nc],
+        &g_buf[..nc],
+        Some(&lo_buf[..nc]),
+        Some(&hi_buf[..nc]),
+        opts,
+        &mut force[..nc],
+        box_qp_ws,
+    )
+    .map_err(|err| match err {
+        BoxQpError::NonFiniteInput { field } => DiscreteMetricError::NonFinite { field, index: 0 },
+        _ => DiscreteMetricError::NotPositiveDefinite {
+            index: 0,
+            pivot: 0.0,
+        },
+    })?;
+
+    if rep.status == BoxQpStatus::NotSpd {
+        return Err(DiscreteMetricError::NotPositiveDefinite {
+            index: 0,
+            pivot: 0.0,
+        });
+    }
+
+    let mut total_iters = rep.iterations;
+
+    // Verify projected KKT residual directly so stiff/ill-scaled rows never escape
+    // tolerance, while skipping PGS polish completely whenever projected-Newton
+    // already hit the KKT target.
+    let mut f_scale = 1.0_f64;
+    for &v in &force[..nc] {
+        f_scale = f_scale.max(v.abs());
+    }
+    let mut max_kkt = 0.0_f64;
+    for i in 0..nc {
+        let mut sum = b[i];
+        for j in 0..nc {
+            if j != i {
+                sum -= a[i * nc + j] * force[j];
             }
-            let updated = (sum / diag).clamp(lo, hi);
-            max_delta = max_delta.max((updated - force[i]).abs());
-            force[i] = updated;
-            f_scale = f_scale.max(updated.abs());
         }
-        if max_delta <= 0.01 * tol * f_scale {
-            break;
+        let updated = (sum / a[i * nc + i]).clamp(lo_buf[i], hi_buf[i]);
+        max_kkt = max_kkt.max((updated - force[i]).abs());
+    }
+    let needs_polish = max_kkt > 0.1 * tol * f_scale;
+
+    if needs_polish {
+        let max_pgs = (200 * nc).clamp(256, 4096);
+        for _ in 0..max_pgs {
+            total_iters += 1;
+            let mut max_delta = 0.0_f64;
+            let mut f_scale = 1.0_f64;
+            for i in 0..nc {
+                let diag = a[i * nc + i];
+                let mut sum = b[i];
+                for j in 0..nc {
+                    if j != i {
+                        sum -= a[i * nc + j] * force[j];
+                    }
+                }
+                let updated = (sum / diag).clamp(lo_buf[i], hi_buf[i]);
+                max_delta = max_delta.max((updated - force[i]).abs());
+                force[i] = updated;
+                f_scale = f_scale.max(updated.abs());
+            }
+            if max_delta <= 0.01 * tol * f_scale {
+                break;
+            }
         }
     }
-    Ok(total_iters)
+
+    Ok((total_iters, rep))
 }
 
 fn compose_rkmk4_chart(
