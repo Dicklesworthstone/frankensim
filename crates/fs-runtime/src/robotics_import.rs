@@ -65,16 +65,18 @@ use fs_control::dcmotor::{
 use fs_exec::Cx;
 use fs_ga::{Quat, Se3, So3, Vec3};
 use fs_geom::heightfield::HeightFieldChart;
-pub use fs_io::asset_cache::ZipReadLimits;
+pub use fs_io::asset_cache::{MjzBundleAsset, MjzPackReceipt, ZipReadLimits};
 use fs_io::asset_cache::{
-    resolve_mjz_entry_xml, unpack_stored_zip, validate_relative_asset_path,
+    pack_mjz_bundle, resolve_mjz_entry_xml, unpack_stored_zip, validate_relative_asset_path,
 };
 use fs_io::mjcf::{
-    MjcfActuator, MjcfActuatorKind, MjcfOption, MjcfParseOptions, MjcfSensor, MjcfSolRef,
-    parse_mjcf_str_with_options,
+    MjcfActuator, MjcfActuatorKind, MjcfBody, MjcfDocument, MjcfGeom, MjcfInertial, MjcfKeyframe,
+    MjcfOption, MjcfParseOptions, MjcfPose, MjcfSensor, MjcfSolRef, parse_mjcf_str_with_options,
 };
+pub use fs_io::mjcf_writer::MjcfWriteOptions;
+use fs_io::mjcf_writer::{write_mjcf_str, write_mjcf_with_options};
 use fs_io::{obj, ply, stl};
-use fs_io::urdf::{RobotImportReceipt, UrdfParseOptions};
+use fs_io::urdf::{InertiaFromGeom, RobotImportReceipt, UrdfParseOptions};
 use fs_mbd::articulated::discrete_metric::ArticulatedIntegrator;
 use fs_mbd::articulated::tendon::{
     CompiledTendon, SpatialPathItem, TendonError, TendonKind, TendonWorkspace, evaluate_tendon_into,
@@ -89,7 +91,7 @@ use fs_mbd::articulated::tree_sparse::{
 };
 use fs_mbd::articulated::{
     ArticulatedError, ArticulatedModel, ArticulatedWorkspace, BaseState, KinematicsRef,
-    differentiate_pos_into, forward_kinematics_into, integrate_pos_into,
+    SpatialInertia, differentiate_pos_into, forward_kinematics_into, integrate_pos_into,
 };
 use fs_mbd::sensors::{
     CollisionTarget as MbdCollisionTarget, ContactMatchTarget as MbdContactMatchTarget,
@@ -190,6 +192,8 @@ pub enum RoboticsImportError {
     },
     /// `.mjz` archive unpacking, entry XML resolution, or embedded STL/OBJ/PLY mesh decoding failed.
     Archive(String),
+    /// Canonical MJCF / `.mjz` copy-back export failed (e.g. missing source MJCF, non-finite parameter, or zip packing error).
+    Export(String),
 }
 
 impl fmt::Display for RoboticsImportError {
@@ -223,6 +227,7 @@ impl fmt::Display for RoboticsImportError {
                 "actuator #{index} ({name:?}) unsupported in stateless command_from_ctrl: {reason}"
             ),
             Self::Archive(detail) => write!(f, "archive/asset load error: {detail}"),
+            Self::Export(detail) => write!(f, "MJCF/MJZ export error: {detail}"),
         }
     }
 }
@@ -503,6 +508,9 @@ pub struct LoadedRoboticsScene {
     mocap_sensor_geoms: Vec<(usize, usize, Se3)>,
     mocap_sensor_cameras: Vec<(usize, usize, Se3)>,
     welded_frame_by_name: BTreeMap<String, (usize, Se3)>,
+    source_mjcf: Option<MjcfDocument>,
+    bundled_assets: Vec<MjzBundleAsset>,
+    initial_link_inertias: Vec<SpatialInertia>,
 }
 
 impl LoadedRoboticsScene {
@@ -545,7 +553,7 @@ impl LoadedRoboticsScene {
         import_opts: &RobotImportOptions,
         load_opts: &RoboticsImportOptions,
     ) -> Result<Self, RoboticsImportError> {
-        let (imported, eff_load) = parse_and_lower_mjcf_with_assets(
+        let (imported, eff_load, source_doc, bundled_assets) = parse_and_lower_mjcf_with_source(
             xml,
             entry_dir,
             virtual_xml_files,
@@ -554,7 +562,10 @@ impl LoadedRoboticsScene {
             import_opts,
             load_opts,
         )?;
-        Self::from_imported(&imported, &eff_load)
+        let mut scene = Self::from_imported(&imported, &eff_load)?;
+        scene.source_mjcf = Some(source_doc);
+        scene.bundled_assets = bundled_assets;
+        Ok(scene)
     }
 
     /// Unpack a pure-Rust `STORED` `.mjz` robotics bundle directly into a live
@@ -572,9 +583,17 @@ impl LoadedRoboticsScene {
         import_opts: &RobotImportOptions,
         load_opts: &RoboticsImportOptions,
     ) -> Result<Self, RoboticsImportError> {
-        let (imported, eff_load) =
-            parse_and_lower_mjz(archive_bytes, archive_stem, zip_limits, import_opts, load_opts)?;
-        Self::from_imported(&imported, &eff_load)
+        let (imported, eff_load, source_doc, bundled_assets) = parse_and_lower_mjz_with_source(
+            archive_bytes,
+            archive_stem,
+            zip_limits,
+            import_opts,
+            load_opts,
+        )?;
+        let mut scene = Self::from_imported(&imported, &eff_load)?;
+        scene.source_mjcf = Some(source_doc);
+        scene.bundled_assets = bundled_assets;
+        Ok(scene)
     }
 
     /// Parse and load a URDF XML string directly into a live [`LoadedRoboticsScene`].
@@ -648,9 +667,20 @@ impl LoadedRoboticsScene {
                 .get("override")
                 .is_some_and(|f| f.eq_ignore_ascii_case("enable"))
         });
-        let disable_contacts = active_mjcf_opt.is_some_and(|o| {
+        let disable_constraints = active_mjcf_opt.is_some_and(|o| {
             o.flags
-                .get("contact")
+                .get("constraint")
+                .is_some_and(|f| f.eq_ignore_ascii_case("disable"))
+        });
+        let disable_contacts = disable_constraints
+            || active_mjcf_opt.is_some_and(|o| {
+                o.flags
+                    .get("contact")
+                    .is_some_and(|f| f.eq_ignore_ascii_case("disable"))
+            });
+        let disable_clampctrl = active_mjcf_opt.is_some_and(|o| {
+            o.flags
+                .get("clampctrl")
                 .is_some_and(|f| f.eq_ignore_ascii_case("disable"))
         });
         let ov_margin = if override_contacts {
@@ -706,6 +736,18 @@ impl LoadedRoboticsScene {
             None
         };
 
+        // MuJoCo geoms with `contype="0" conaffinity="0"` are marked `is_visual`, yet may
+        // still participate in explicit `<contact><pair>` overrides (which bypass bitmasks).
+        let pair_referenced_geoms: std::collections::BTreeSet<&str> = if disable_contacts {
+            std::collections::BTreeSet::new()
+        } else {
+            imported
+                .contact_pairs
+                .iter()
+                .flat_map(|p| [p.geom1.as_str(), p.geom2.as_str()])
+                .collect()
+        };
+
         for (idx, g) in imported.geoms.iter().enumerate() {
             if g.fluid_shape_ellipsoid
                 && let Some(link_idx) = g.link_index
@@ -720,7 +762,11 @@ impl LoadedRoboticsScene {
                 .map_err(RoboticsWorldError::Fluid)?;
                 world.add_ellipsoid_fluid_geom(fg)?;
             }
-            if g.is_visual {
+            let referenced_by_pair = g
+                .name
+                .as_deref()
+                .is_some_and(|n| pair_referenced_geoms.contains(n));
+            if g.is_visual && !referenced_by_pair {
                 load_receipt.skipped_visual_geoms += 1;
                 continue;
             }
@@ -788,6 +834,10 @@ impl LoadedRoboticsScene {
                     condim: convert_condim(pair.condim)?,
                     friction: ov_friction.unwrap_or_else(|| pair.friction.to_si()),
                     solref: ov_solref.unwrap_or(convert_compliance(pair.compliance)?),
+                    solref_friction: pair
+                        .friction_compliance
+                        .map(convert_compliance)
+                        .transpose()?,
                     solimp: ov_solimp.unwrap_or(convert_impedance(pair.impedance)?),
                     margin_m: ov_margin.unwrap_or(pair.margin_m),
                     gap_m: pair.gap_m,
@@ -945,7 +995,12 @@ impl LoadedRoboticsScene {
             load_receipt.registered_tendons += 1;
         }
 
-        let actuators = imported.lower_actuators()?;
+        let mut actuators = imported.lower_actuators()?;
+        if disable_clampctrl {
+            for act in &mut actuators {
+                act.ctrl_range = None;
+            }
+        }
         let sensor_bank = imported.lower_sensors()?;
         load_receipt.lowered_actuators = actuators.len();
         load_receipt.lowered_sensors = sensor_bank.bindings.len();
@@ -959,6 +1014,7 @@ impl LoadedRoboticsScene {
             &compiled_tendons,
             &mut tendon_ws,
             &mut art_ws,
+            disable_clampctrl,
         )?;
         let actuator_states = if let Some(ref kf) = initial_kf {
             let kf_mocap = extract_keyframe_mocap_poses(&world, kf)?;
@@ -1014,6 +1070,9 @@ impl LoadedRoboticsScene {
             .map(|(k, &(li, _))| (k.clone(), li))
             .collect();
 
+        let initial_link_inertias: Vec<SpatialInertia> =
+            model.links().iter().map(|l| l.inertia()).collect();
+
         let mut scene = Self {
             world,
             default_dt_s,
@@ -1040,9 +1099,257 @@ impl LoadedRoboticsScene {
             mocap_sensor_geoms,
             mocap_sensor_cameras,
             welded_frame_by_name: imported.welded_frame_map.clone(),
+            source_mjcf: None,
+            bundled_assets: Vec::new(),
+            initial_link_inertias,
         };
         scene.sync_mocap_sensor_scene()?;
         Ok(scene)
+    }
+
+    /// Whether this scene retained its parsed source [`MjcfDocument`] for
+    /// [`Self::sync_mjcf_from_live_model`], [`Self::export_mjcf_str`], and
+    /// [`Self::export_mjz_bytes`]. (`true` when loaded from MJCF or `.mjz`;
+    /// `false` for URDF or direct [`Self::from_imported`].)
+    #[must_use]
+    pub const fn has_source_mjcf(&self) -> bool {
+        self.source_mjcf.is_some()
+    }
+
+    /// Referenced external binary assets (meshes, heightfields, textures) retained
+    /// for self-contained `.mjz` re-bundling via [`Self::export_mjz_bytes`].
+    #[must_use]
+    pub fn bundled_assets(&self) -> &[MjzBundleAsset] {
+        &self.bundled_assets
+    }
+
+    /// Synchronize a fresh copy of the retained [`MjcfDocument`] with live
+    /// articulated model parameters, world options, geom adhesion/surface velocity,
+    /// equality activations, and optional live state keyframe (MuJoCo `mj_copyBack`
+    /// equivalent).
+    ///
+    /// Copies back:
+    /// - `<option>` (`timestep`, `gravity`, `impratio`, `density`, `viscosity`, `wind`);
+    /// - per-link `gravcomp` and, whenever any surviving link's live [`SpatialInertia`]
+    ///   differs from load time (e.g. after system identification or
+    ///   [`Self::replace_model_preserving_topology`]), full 10-DoF `<inertial>` tensors
+    ///   (restoring any joint anchor `pos` offset and suppressing duplicate mass on
+    ///   `fusestatic`-welded child bodies under `inertiafromgeom="false"`);
+    /// - per-joint dynamics (`damping`, `dampingpoly`, `stiffness`, `stiffnesspoly`,
+    ///   joint-local `armature`, `frictionloss`, scalar `springref`, `springyield`);
+    /// - live colliding geom `adhesion` and `surfacevel`;
+    /// - live `<equality>` `active` flags when equality counts match;
+    /// - when `include_live_keyframe` is `true`, inserts/replaces `<key name="live_state"/>`
+    ///   carrying current `(time, qpos, qvel, act, mpos, mquat)`.
+    ///
+    /// # Errors
+    /// Refuses fail-closed with [`RoboticsImportError::Export`] if this scene was
+    /// not loaded from MJCF / `.mjz`.
+    pub fn sync_mjcf_from_live_model(
+        &self,
+        include_live_keyframe: bool,
+    ) -> Result<MjcfDocument, RoboticsImportError> {
+        let mut doc = self.source_mjcf.clone().ok_or_else(|| {
+            RoboticsImportError::Export(
+                "scene has no retained source MjcfDocument (loaded from URDF or from_imported)"
+                    .to_string(),
+            )
+        })?;
+
+        // 1. World <option> settings.
+        let cfg = self.world.config();
+        doc.option.timestep_s = self.default_dt_s;
+        doc.option.gravity_m_s2 = cfg.gravity_world;
+        doc.option.impratio = cfg.impratio;
+        doc.option.density_kg_m3 = cfg.fluid_medium.density_kg_m3;
+        doc.option.viscosity_pa_s = cfg.fluid_medium.viscosity_pa_s;
+        doc.option.wind_m_s = [
+            cfg.fluid_medium.wind_world_m_s.x,
+            cfg.fluid_medium.wind_world_m_s.y,
+            cfg.fluid_medium.wind_world_m_s.z,
+        ];
+
+        // 2. Determine whether any surviving link's live inertia diverged from load time.
+        let model = self.world.model();
+        let any_inertia_changed = model
+            .links()
+            .iter()
+            .zip(self.initial_link_inertias.iter())
+            .any(|(link, init)| link.inertia() != *init);
+        if any_inertia_changed {
+            // Explicit <inertial> tags are emitted on every surviving link and cleared
+            // on fusestatic-welded children so reload reproduces live SpatialInertia verbatim.
+            doc.compiler.inertia_from_geom = InertiaFromGeom::False;
+        }
+
+        // 3. Copy live geom adhesion / surfacevel on worldbody geoms.
+        for g in &mut doc.world_geoms {
+            self.copyback_geom_attrs(g);
+        }
+
+        // 4. Recursively synchronize articulated bodies, joints, and geoms.
+        for body in &mut doc.bodies {
+            self.copyback_body_recursive(body, any_inertia_changed);
+        }
+
+        // 5. Synchronize runtime equality activation flags when declaration count matches.
+        if doc.equalities.len() == self.world.equality_count() {
+            for (idx, eq) in doc.equalities.iter_mut().enumerate() {
+                if let Some(active) = self.world.equality_active(idx) {
+                    eq.active = active;
+                }
+            }
+        }
+
+        // 6. Optional live state keyframe (time, qpos, qvel, act, mpos, mquat).
+        if include_live_keyframe {
+            let nmocap = self.world.mocap_count();
+            let mut mpos = Vec::with_capacity(nmocap * 3);
+            let mut mquat = Vec::with_capacity(nmocap * 4);
+            for mid in 0..nmocap {
+                let pose = self.world.mocap_pose(mid)?;
+                let t = pose.translation();
+                let q = *pose.rotation().as_quat();
+                mpos.extend_from_slice(&[t.x, t.y, t.z]);
+                mquat.extend_from_slice(&[q.w, q.x, q.y, q.z]);
+            }
+            let live_kf = MjcfKeyframe {
+                name: Some("live_state".to_string()),
+                time_s: self.world.time_s(),
+                qpos: self.world.qpos().to_vec(),
+                qvel: self.world.qvel().to_vec(),
+                act: self.actuator_activations(),
+                ctrl: Vec::new(),
+                mpos,
+                mquat,
+            };
+            if let Some(existing) = doc
+                .keyframes
+                .iter_mut()
+                .find(|k| k.name.as_deref() == Some("live_state"))
+            {
+                *existing = live_kf;
+            } else {
+                doc.keyframes.push(live_kf);
+            }
+        }
+
+        Ok(doc)
+    }
+
+    fn copyback_geom_attrs(&self, g: &mut MjcfGeom) {
+        if let Some(ref name) = g.name
+            && let Some(&gid) = self.geom_id_by_name.get(name)
+        {
+            if let Some(adh) = self.world.geom_adhesion(gid) {
+                g.adhesion = adh;
+            }
+            if let Some(svel) = self.world.geom_surface_velocity(gid) {
+                g.surface_vel = [
+                    svel.linear_local[0],
+                    svel.linear_local[1],
+                    svel.linear_local[2],
+                    svel.angular_local[0],
+                    svel.angular_local[1],
+                    svel.angular_local[2],
+                ];
+            }
+        }
+    }
+
+    fn copyback_body_recursive(&self, body: &mut MjcfBody, emit_explicit_inertias: bool) {
+        let model = self.world.model();
+        let link_opt = self.link_index_by_name.get(&body.name).copied();
+        let is_welded_child = link_opt.is_none() && self.welded_link_by_name.contains_key(&body.name);
+
+        if let Some(li) = link_opt {
+            let link = &model.links()[li];
+            body.gravcomp = link.body_gravcomp();
+            if emit_explicit_inertias {
+                let anchor_shift = body.joints.first().map_or([0.0; 3], |j| j.pos);
+                body.inertial = Some(spatial_inertia_to_mjcf(link.inertia(), anchor_shift));
+            }
+        } else if is_welded_child && emit_explicit_inertias {
+            // Welded child mass/inertia is already absorbed into its surviving ancestor link.
+            body.inertial = None;
+        }
+
+        // Copy live joint dynamics back onto each declared MJCF joint.
+        let single_unnamed = body.joints.len() == 1;
+        for j in &mut body.joints {
+            let j_link = j
+                .name
+                .as_deref()
+                .and_then(|n| self.joint_link_by_name.get(n).copied())
+                .or(if single_unnamed { link_opt } else { None });
+            if let Some(jli) = j_link {
+                let jm = model.links()[jli].joint();
+                let dp = jm.dynamics();
+                j.damping = dp.damping();
+                j.damping_poly = dp.damping_poly();
+                j.stiffness = dp.stiffness();
+                j.stiffness_poly = dp.stiffness_poly();
+                j.armature = dp.armature();
+                j.frictionloss = dp.frictionloss();
+                if jm.is_scalar() {
+                    j.spring_ref = dp.spring_ref();
+                }
+                j.spring_yield = dp.spring_yield();
+            }
+        }
+
+        for g in &mut body.geoms {
+            self.copyback_geom_attrs(g);
+        }
+        for child in &mut body.children {
+            self.copyback_body_recursive(child, emit_explicit_inertias);
+        }
+    }
+
+    /// Export this live scene (including any SysID/runtime model updates and
+    /// optional `"live_state"` keyframe) to canonical radian MJCF XML via
+    /// [`fs_io::mjcf_writer::write_mjcf_str`].
+    pub fn export_mjcf_str(
+        &self,
+        include_live_keyframe: bool,
+    ) -> Result<String, RoboticsImportError> {
+        self.export_mjcf_with_options(include_live_keyframe, MjcfWriteOptions::canonical())
+    }
+
+    /// Export this live scene to MJCF XML using explicit [`MjcfWriteOptions`].
+    pub fn export_mjcf_with_options(
+        &self,
+        include_live_keyframe: bool,
+        options: MjcfWriteOptions,
+    ) -> Result<String, RoboticsImportError> {
+        let doc = self.sync_mjcf_from_live_model(include_live_keyframe)?;
+        write_mjcf_with_options(&doc, options)
+            .map_err(|e| RoboticsImportError::Export(e.to_string()))
+    }
+
+    /// Export this live scene and all retained binary assets into a self-contained,
+    /// byte-deterministic `STORED` `.mjz` archive via
+    /// [`fs_io::asset_cache::pack_mjz_bundle`].
+    ///
+    /// When external assets are bundled, `<compiler meshdir/texturedir/assetdir/strippath>`
+    /// are normalized out of the exported XML so the rewritten `assets/<basename>` paths
+    /// reload identically through [`Self::from_mjz_bytes`] and MuJoCo C++.
+    pub fn export_mjz_bytes(
+        &self,
+        entry_xml_name: &str,
+        include_live_keyframe: bool,
+        zip_limits: ZipReadLimits,
+    ) -> Result<(Vec<u8>, MjzPackReceipt), RoboticsImportError> {
+        let mut doc = self.sync_mjcf_from_live_model(include_live_keyframe)?;
+        if !self.bundled_assets.is_empty() {
+            doc.compiler.mesh_dir = None;
+            doc.compiler.texture_dir = None;
+            doc.compiler.asset_dir = None;
+            doc.compiler.strip_path = false;
+        }
+        let xml = write_mjcf_str(&doc).map_err(|e| RoboticsImportError::Export(e.to_string()))?;
+        pack_mjz_bundle(entry_xml_name, &xml, &self.bundled_assets, zip_limits)
+            .map_err(|e| RoboticsImportError::Export(e.to_string()))
     }
 
     fn sync_mocap_sensor_scene(&mut self) -> Result<(), RoboticsImportError> {
@@ -3649,6 +3956,7 @@ fn compile_scene_actuators(
     compiled_tendons: &[CompiledTendon],
     tendon_ws: &mut [TendonWorkspace],
     art_ws: &mut ArticulatedWorkspace,
+    disable_clampctrl: bool,
 ) -> Result<Vec<CompiledSceneActuator>, RoboticsImportError> {
     let mut out = Vec::with_capacity(actuators.len());
     if actuators.is_empty() {
@@ -3785,6 +4093,7 @@ fn compile_scene_actuators(
             spec,
             reflected_mass,
             acc0,
+            disable_clampctrl,
         )?);
     }
     Ok(out)
@@ -4201,6 +4510,7 @@ fn compile_single_actuator(
     spec: &MjcfActuator,
     reflected_mass: Option<f64>,
     acc0: f64,
+    disable_clampctrl: bool,
 ) -> Result<CompiledSceneActuator, RoboticsImportError> {
     let resolve_kv = |kp: f64| -> Result<f64, RoboticsImportError> {
         if let Some(kv) = spec.kv {
@@ -4399,7 +4709,11 @@ fn compile_single_actuator(
             )?;
             Ok(CompiledSceneActuator::Control(attach_ranges(
                 act,
-                lowered.ctrl_range.or(Some([0.0, 1.0])),
+                if disable_clampctrl {
+                    None
+                } else {
+                    lowered.ctrl_range.or(Some([0.0, 1.0]))
+                },
                 lowered.force_range,
                 spec.act_early,
             )?))
@@ -4677,12 +4991,36 @@ fn apply_mjcf_option_to_config(
             cfg.enable_passive_dampers = true;
         }
     }
-    if opt.integrator.eq_ignore_ascii_case("Euler")
-        || opt.integrator.eq_ignore_ascii_case("implicitfast")
+    if let Some(flag) = opt.flags.get("multiccd") {
+        if flag.eq_ignore_ascii_case("disable") {
+            cfg.dispatch.convex.enable_multiccd = false;
+        } else if flag.eq_ignore_ascii_case("enable") {
+            cfg.dispatch.convex.enable_multiccd = true;
+        }
+    }
+    if let Some(flag) = opt.flags.get("constraint")
+        && flag.eq_ignore_ascii_case("disable")
     {
-        // MuJoCo's default `Euler` integrator is semi-implicit Euler with implicit
-        // velocity damping (`M + h D`), matching `ImplicitFast`.
+        // MuJoCo `mjDSBL_CONSTRAINT` overrides all constraint families at once
+        // (contacts are additionally disabled at geom/pair registration time).
+        cfg.enable_limits = false;
+        cfg.enable_equalities = false;
+        cfg.enable_joint_frictionloss = false;
+    }
+    if opt.integrator.eq_ignore_ascii_case("Euler") {
+        // MuJoCo `Euler` folds velocity damping implicitly (`M + h D`, `ImplicitFast`)
+        // unless `<flag eulerdamp="disable"/>` requests explicit velocity damping.
         cfg.integrator = ArticulatedIntegrator::ImplicitFast;
+        if let Some(flag) = opt.flags.get("eulerdamp") {
+            if flag.eq_ignore_ascii_case("disable") {
+                cfg.enable_euler_damp = false;
+            } else if flag.eq_ignore_ascii_case("enable") {
+                cfg.enable_euler_damp = true;
+            }
+        }
+    } else if opt.integrator.eq_ignore_ascii_case("implicitfast") {
+        cfg.integrator = ArticulatedIntegrator::ImplicitFast;
+        cfg.enable_euler_damp = true;
     } else if opt.integrator.eq_ignore_ascii_case("implicit") {
         cfg.integrator = ArticulatedIntegrator::DiscreteMetric;
     } else if opt.integrator.eq_ignore_ascii_case("RK4") {
@@ -5098,6 +5436,37 @@ pub const fn mbd_to_scenario_sensor_kind(kind: MbdSensorKind) -> ScenSensorKind 
     }
 }
 
+fn spatial_inertia_to_mjcf(inertia: SpatialInertia, anchor_shift: [f64; 3]) -> MjcfInertial {
+    let com = inertia.center_of_mass();
+    let ic = inertia.inertia_com();
+    let ixx = ic.m[0];
+    let ixy = 0.5 * (ic.m[1] + ic.m[3]);
+    let ixz = 0.5 * (ic.m[2] + ic.m[6]);
+    let iyy = ic.m[4];
+    let iyz = 0.5 * (ic.m[5] + ic.m[7]);
+    let izz = ic.m[8];
+    let diag_scale = ixx.abs().max(iyy.abs()).max(izz.abs()).max(1.0);
+    let off_diag = ixy.abs().max(ixz.abs()).max(iyz.abs());
+    let (diag_inertia, full_inertia_upper) = if off_diag <= 1.0e-14 * diag_scale {
+        (Some([ixx, iyy, izz]), None)
+    } else {
+        (None, Some([ixx, ixy, ixz, iyy, iyz, izz]))
+    };
+    MjcfInertial {
+        pose: MjcfPose {
+            pos: [
+                com.x + anchor_shift[0],
+                com.y + anchor_shift[1],
+                com.z + anchor_shift[2],
+            ],
+            quat: [1.0, 0.0, 0.0, 0.0],
+        },
+        mass_kg: inertia.mass(),
+        diag_inertia,
+        full_inertia_upper,
+    }
+}
+
 pub(crate) fn parse_and_lower_mjcf_with_assets(
     xml: &str,
     entry_dir: &str,
@@ -5107,6 +5476,35 @@ pub(crate) fn parse_and_lower_mjcf_with_assets(
     import_opts: &RobotImportOptions,
     load_opts: &RoboticsImportOptions,
 ) -> Result<(ImportedRobotModel, RoboticsImportOptions), RoboticsImportError> {
+    let (imported, eff_load, _, _) = parse_and_lower_mjcf_with_source(
+        xml,
+        entry_dir,
+        virtual_xml_files,
+        binary_assets,
+        parse_opts,
+        import_opts,
+        load_opts,
+    )?;
+    Ok((imported, eff_load))
+}
+
+fn parse_and_lower_mjcf_with_source(
+    xml: &str,
+    entry_dir: &str,
+    virtual_xml_files: &BTreeMap<String, String>,
+    binary_assets: &BTreeMap<String, Vec<u8>>,
+    parse_opts: &MjcfParseOptions,
+    import_opts: &RobotImportOptions,
+    load_opts: &RoboticsImportOptions,
+) -> Result<
+    (
+        ImportedRobotModel,
+        RoboticsImportOptions,
+        MjcfDocument,
+        Vec<MjzBundleAsset>,
+    ),
+    RoboticsImportError,
+> {
     let mut eff_parse = parse_opts.clone();
     for (k, v) in virtual_xml_files {
         eff_parse
@@ -5117,23 +5515,37 @@ pub(crate) fn parse_and_lower_mjcf_with_assets(
     let mut doc = parse_mjcf_str_with_options(xml, &eff_parse)
         .map_err(|e| RoboticsImportError::Import(ImportError::Mjcf(e)))?;
 
+    // Preserve the pre-decoded AST so external binary mesh `file="..."` references remain
+    // intact for canonical MJCF / `.mjz` re-export instead of bloating into inline vertex arrays.
+    let source_doc = doc.clone();
+
     let mut eff_load = load_opts.clone();
     let mesh_subdir = doc
         .compiler
         .mesh_dir
         .as_deref()
         .or(doc.compiler.asset_dir.as_deref());
+    let tex_subdir = doc
+        .compiler
+        .texture_dir
+        .as_deref()
+        .or(doc.compiler.asset_dir.as_deref());
     let strip_path = doc.compiler.strip_path;
 
+    let mut bundled_by_ref: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for mesh in &mut doc.assets.meshes {
-        if mesh.vertices.is_empty()
-            && let Some(ref raw_file) = mesh.file
+        if let Some(ref raw_file) = mesh.file
             && let Some((matched_path, bytes)) =
                 lookup_binary_asset(binary_assets, entry_dir, mesh_subdir, strip_path, raw_file)
         {
-            let (verts, faces) = decode_mesh_asset_bytes(matched_path, bytes)?;
-            mesh.vertices = verts;
-            mesh.faces = faces;
+            bundled_by_ref
+                .entry(raw_file.clone())
+                .or_insert_with(|| bytes.to_vec());
+            if mesh.vertices.is_empty() {
+                let (verts, faces) = decode_mesh_asset_bytes(matched_path, bytes)?;
+                mesh.vertices = verts;
+                mesh.faces = faces;
+            }
         }
         if !mesh.vertices.is_empty()
             && !eff_load.mesh_geoms.contains_key(&mesh.name)
@@ -5150,9 +5562,36 @@ pub(crate) fn parse_and_lower_mjcf_with_assets(
             }
         }
     }
+    for hf in &doc.assets.hfields {
+        if let Some(ref raw_file) = hf.file
+            && let Some((_, bytes)) =
+                lookup_binary_asset(binary_assets, entry_dir, mesh_subdir, strip_path, raw_file)
+        {
+            bundled_by_ref
+                .entry(raw_file.clone())
+                .or_insert_with(|| bytes.to_vec());
+        }
+    }
+    for tex in &doc.assets.textures {
+        if let Some(ref raw_file) = tex.file
+            && let Some((_, bytes)) =
+                lookup_binary_asset(binary_assets, entry_dir, tex_subdir, strip_path, raw_file)
+        {
+            bundled_by_ref
+                .entry(raw_file.clone())
+                .or_insert_with(|| bytes.to_vec());
+        }
+    }
+    let bundled_assets: Vec<MjzBundleAsset> = bundled_by_ref
+        .into_iter()
+        .map(|(original_ref, bytes)| MjzBundleAsset {
+            original_ref,
+            bytes,
+        })
+        .collect();
 
     let imported = lower_mjcf(&doc, import_opts)?;
-    Ok((imported, eff_load))
+    Ok((imported, eff_load, source_doc, bundled_assets))
 }
 
 pub(crate) fn parse_and_lower_mjz(
@@ -5162,6 +5601,31 @@ pub(crate) fn parse_and_lower_mjz(
     import_opts: &RobotImportOptions,
     load_opts: &RoboticsImportOptions,
 ) -> Result<(ImportedRobotModel, RoboticsImportOptions), RoboticsImportError> {
+    let (imported, eff_load, _, _) = parse_and_lower_mjz_with_source(
+        archive_bytes,
+        archive_stem,
+        zip_limits,
+        import_opts,
+        load_opts,
+    )?;
+    Ok((imported, eff_load))
+}
+
+fn parse_and_lower_mjz_with_source(
+    archive_bytes: &[u8],
+    archive_stem: Option<&str>,
+    zip_limits: ZipReadLimits,
+    import_opts: &RobotImportOptions,
+    load_opts: &RoboticsImportOptions,
+) -> Result<
+    (
+        ImportedRobotModel,
+        RoboticsImportOptions,
+        MjcfDocument,
+        Vec<MjzBundleAsset>,
+    ),
+    RoboticsImportError,
+> {
     let entries = unpack_stored_zip(archive_bytes, zip_limits)
         .map_err(|e| RoboticsImportError::Archive(e.to_string()))?;
     let (entry_path, entry_bytes) = resolve_mjz_entry_xml(&entries, archive_stem)
@@ -5191,7 +5655,7 @@ pub(crate) fn parse_and_lower_mjz(
             }
         }
     }
-    parse_and_lower_mjcf_with_assets(
+    parse_and_lower_mjcf_with_source(
         entry_xml,
         entry_dir,
         &virtual_xml,
@@ -8436,5 +8900,410 @@ endsolid unit_cube
                 );
             }
         }
+    }
+
+    #[test]
+    fn mjcf_copyback_and_mjz_export_roundtrips_binary_mesh_params_adhesion_mocap_and_live_keyframe()
+    {
+        // Build a minimal ASCII OBJ tetrahedron mesh stored under `meshes/tip.obj` so the
+        // scene exercises binary asset preservation + compiler meshdir normalization in `.mjz`.
+        let tip_obj = b"v 0 0 0\nv 0.08 0 0\nv 0 0.08 0\nv 0 0 0.08\nf 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4\n";
+        let xml = r#"
+<mujoco model="copyback_roundtrip">
+  <compiler angle="degree" meshdir="meshes" inertiafromgeom="auto"/>
+  <option timestep="0.002" gravity="0 0 -9.81" impratio="1.5"/>
+  <asset>
+    <mesh name="tip_mesh" file="tip.obj"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1" pos="0 0 0"/>
+    <body name="ee_target" mocap="true" pos="0.3 0 0.6">
+      <geom name="target_vis" type="sphere" size="0.02" contype="0" conaffinity="0"/>
+    </body>
+    <body name="arm" pos="0 0 0.8">
+      <joint name="j_arm" type="hinge" pos="0 0 0.1" axis="0 1 0"
+             damping="0.2" stiffness="1.0" armature="0.01" frictionloss="0.05" springref="0"/>
+      <inertial pos="0 0 -0.15" mass="1.0" diaginertia="0.02 0.03 0.01"/>
+      <geom name="arm_hull" type="mesh" mesh="tip_mesh" pos="0 0 -0.25" adhesion="2.0"/>
+      <body name="welded_cap" pos="0 0 -0.35">
+        <inertial pos="0 0 0" mass="0.2" diaginertia="0.002 0.002 0.002"/>
+        <geom name="cap_box" type="box" size="0.02 0.02 0.02"/>
+      </body>
+    </body>
+  </worldbody>
+  <equality>
+    <weld name="w_arm" body1="ee_target" body2="arm" active="true" solref="0.02 1.0"/>
+  </equality>
+  <actuator>
+    <motor name="m_arm" joint="j_arm" gear="2.0" armature="0.03"/>
+  </actuator>
+</mujoco>"#;
+
+        let mut bin_assets = BTreeMap::new();
+        bin_assets.insert("meshes/tip.obj".to_string(), tip_obj.to_vec());
+        let mut scene = LoadedRoboticsScene::from_mjcf_with_assets(
+            xml,
+            "",
+            &BTreeMap::new(),
+            &bin_assets,
+            &MjcfParseOptions::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load MJCF with binary OBJ mesh");
+        assert!(scene.has_source_mjcf());
+        assert_eq!(scene.bundled_assets().len(), 1);
+
+        // 1. Mutate live articulated parameters (10-DoF full inertia with off-diagonals +
+        //    joint damping/stiffness/armature/frictionloss/springref + gravcomp),
+        //    preserving inherited actuator armature separation!
+        let mut links = scene.world.model().links().to_vec();
+        let arm_idx = scene.link_index_by_name["arm"];
+        let base_link = &links[arm_idx];
+        let new_inertia = SpatialInertia::new(
+            2.35,
+            Vec3::new(0.015, -0.008, -0.22),
+            fs_ga::Mat3 {
+                m: [
+                    0.065, 0.004, -0.003,
+                    0.004, 0.082, 0.002,
+                    -0.003, 0.002, 0.031,
+                ],
+            },
+        )
+        .expect("valid full 10-DoF inertia");
+        let new_joint = base_link
+            .joint()
+            .with_damping(0.47)
+            .unwrap()
+            .with_stiffness(3.25)
+            .unwrap()
+            .with_armature(0.055)
+            .unwrap()
+            .with_frictionloss(0.18)
+            .unwrap()
+            .with_spring_ref(0.12)
+            .unwrap();
+        links[arm_idx] = fs_mbd::articulated::Link::new(
+            base_link.name().to_string(),
+            base_link.parent(),
+            base_link.parent_from_child_zero(),
+            new_joint,
+            new_inertia,
+        )
+        .with_gravcomp(0.35)
+        .unwrap();
+        let updated_model = Arc::new(ArticulatedModel::new(links).expect("rebuild model"));
+        scene
+            .replace_model_preserving_topology(updated_model)
+            .expect("replace model");
+
+        // 2. Mutate runtime adhesion, conveyor surface velocity, equality active, and mocap pose,
+        //    then step forward under motor torque to reach a nontrivial dynamic state.
+        let hull_gid = scene.geom_id_by_name["arm_hull"];
+        scene.world.set_geom_adhesion(hull_gid, 14.5).unwrap();
+        scene
+            .world
+            .set_geom_surface_velocity(
+                hull_gid,
+                GeomSurfaceVelocity {
+                    linear_local: [0.3, -0.1, 0.0],
+                    angular_local: [0.0, 0.0, 0.5],
+                },
+            )
+            .unwrap();
+        scene.world.set_equality_active(0, false).unwrap();
+        let new_mocap_pose = Se3::from_parts(
+            So3::try_from_quat(Quat {
+                w: (0.225_f64).cos(),
+                x: 0.0,
+                y: 0.0,
+                z: (0.225_f64).sin(),
+            })
+            .unwrap(),
+            Vec3::new(0.42, -0.18, 0.77),
+        )
+        .unwrap();
+        scene
+            .set_mocap_pose_by_name("ee_target", new_mocap_pose)
+            .unwrap();
+        for _ in 0..25 {
+            scene.step_ctrl_default(&[1.8]).expect("step original");
+        }
+
+        // 3. Export self-contained `.mjz` archive with live_state keyframe & reload!
+        let (mjz_bytes, pack_rcpt) = scene
+            .export_mjz_bytes("model.xml", true, ZipReadLimits::default())
+            .expect("export mjz");
+        assert_eq!(pack_rcpt.entry_xml_path, "model.xml");
+        assert_eq!(pack_rcpt.unique_assets, 1);
+
+        let mut reloaded = LoadedRoboticsScene::from_mjz_bytes(
+            &mjz_bytes,
+            Some("copyback_roundtrip"),
+            ZipReadLimits::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload exported mjz");
+        reloaded
+            .reset_to_keyframe("live_state")
+            .expect("reset to live_state keyframe");
+
+        // 4. Assert exact parameter + state parity on the reloaded scene.
+        let r_link = &reloaded.world.model().links()[arm_idx];
+        assert!((r_link.inertia().mass() - 2.35).abs() < 1.0e-12);
+        let r_com = r_link.inertia().center_of_mass();
+        assert!((r_com.x - 0.015).abs() < 1.0e-12);
+        assert!((r_com.y - (-0.008)).abs() < 1.0e-12);
+        assert!((r_com.z - (-0.22)).abs() < 1.0e-12);
+        for k in 0..9 {
+            assert!(
+                (r_link.inertia().inertia_com().m[k] - new_inertia.inertia_com().m[k]).abs()
+                    < 1.0e-12,
+                "inertia_com[{k}] mismatch"
+            );
+        }
+        assert!((r_link.body_gravcomp() - 0.35).abs() < 1.0e-12);
+        let r_dp = r_link.joint().dynamics();
+        assert!((r_dp.damping() - 0.47).abs() < 1.0e-12);
+        assert!((r_dp.stiffness() - 3.25).abs() < 1.0e-12);
+        assert!((r_dp.armature() - 0.055).abs() < 1.0e-12);
+        // Inherited actuator armature (gear=2.0, armature=0.03 => 0.12) preserved without double-counting!
+        assert!((r_dp.inherited_armature() - 0.12).abs() < 1.0e-12);
+        assert!((r_dp.frictionloss() - 0.18).abs() < 1.0e-12);
+        assert!((r_dp.spring_ref() - 0.12).abs() < 1.0e-12);
+
+        let r_hull_gid = reloaded.geom_id_by_name["arm_hull"];
+        assert!((reloaded.world.geom_adhesion(r_hull_gid).unwrap() - 14.5).abs() < 1.0e-12);
+        let r_svel = reloaded.world.geom_surface_velocity(r_hull_gid).unwrap();
+        assert!((r_svel.linear_local[0] - 0.3).abs() < 1.0e-12);
+        assert!((r_svel.angular_local[2] - 0.5).abs() < 1.0e-12);
+        assert_eq!(reloaded.world.equality_active(0), Some(false));
+        let r_mp = reloaded.mocap_pose_by_name("ee_target").unwrap();
+        assert!((r_mp.translation().x - 0.42).abs() < 1.0e-12);
+        assert!((r_mp.translation().y - (-0.18)).abs() < 1.0e-12);
+        assert!((r_mp.translation().z - 0.77).abs() < 1.0e-12);
+        assert!((reloaded.world.time_s() - scene.world.time_s()).abs() < 1.0e-12);
+
+        // 5. Continue stepping BOTH scenes identically for 25 steps and verify rollout parity!
+        for step_i in 0..25 {
+            let u = 1.2 * ((step_i as f64) * 0.2).sin();
+            scene.step_ctrl_default(&[u]).expect("step orig cont");
+            reloaded.step_ctrl_default(&[u]).expect("step reload cont");
+            assert!(
+                (scene.world.qpos()[0] - reloaded.world.qpos()[0]).abs() < 1.0e-12,
+                "qpos drift at step {step_i}: {} vs {}",
+                scene.world.qpos()[0],
+                reloaded.world.qpos()[0]
+            );
+            assert!(
+                (scene.world.qvel()[0] - reloaded.world.qvel()[0]).abs() < 1.0e-12,
+                "qvel drift at step {step_i}: {} vs {}",
+                scene.world.qvel()[0],
+                reloaded.world.qvel()[0]
+            );
+        }
+
+        // 6. URDF-loaded scene refuses export_mjcf_str fail-closed with Export error.
+        let urdf = r#"<robot name="u"><link name="base"><inertial><mass value="1"/><inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/></inertial></link></robot>"#;
+        let urdf_scene = LoadedRoboticsScene::from_urdf_str(
+            urdf,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load urdf");
+        assert!(!urdf_scene.has_source_mjcf());
+        assert!(matches!(
+            urdf_scene.export_mjcf_str(false),
+            Err(RoboticsImportError::Export(_))
+        ));
+    }
+
+    #[test]
+    fn mjcf_pair_solreffriction_controls_tangential_braking_independently_of_normal_solref() {
+        // Two identical sliding pucks on a floor with identical soft normal `solref="0.06 1.0"`
+        // and high friction `mu=2.0` (sticking regime under gravity):
+        //   - puck_inherit: inherits slow tangential damping `b = 2/(0.95*0.06) ~= 35.1 s^-1`
+        //   - puck_crisp:   overrides `solreffriction="0.004 1.0"` -> `b_f = 2/(0.95*0.004) ~= 526 s^-1`
+        // Both must settle to the EXACT same normal penetration while `puck_crisp` brakes
+        // tangential sliding far faster, and `check_fwdinv` closes algebraically!
+        let make_xml = |pair_extra: &str| {
+            format!(
+                r#"
+<mujoco model="solreffriction_oracle">
+  <option timestep="0.002" gravity="0 0 -9.81" cone="elliptic" solver="Newton"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" contype="0" conaffinity="0"/>
+    <body name="puck" pos="0 0 0.05">
+      <joint name="jx" type="slide" axis="1 0 0"/>
+      <joint name="jz" type="slide" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.002 0.002 0.002"/>
+      <geom name="g_puck" type="sphere" size="0.05" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+  <contact>
+    <pair geom1="floor" geom2="g_puck" condim="3" friction="2.0 2.0 0.005 0.0001 0.0001"
+          solref="0.06 1.0" {pair_extra}/>
+  </contact>
+</mujoco>"#
+            )
+        };
+
+        let mut sc_inherit = LoadedRoboticsScene::from_mjcf_str(
+            &make_xml(""),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load inherit");
+        let mut sc_crisp = LoadedRoboticsScene::from_mjcf_str(
+            &make_xml(r#"solreffriction="0.004 1.0""#),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load crisp");
+
+        let cmd = WorldCommand::zero(2);
+        // First settle vertically for 200 steps so normal contact is in exact steady state.
+        for _ in 0..200 {
+            sc_inherit.step(0.002, &cmd).expect("settle inherit");
+            sc_crisp.step(0.002, &cmd).expect("settle crisp");
+        }
+        let z_inherit = sc_inherit.world.qpos()[1];
+        let z_crisp = sc_crisp.world.qpos()[1];
+        assert!(
+            (z_inherit - z_crisp).abs() < 1.0e-12,
+            "solreffriction must not alter normal equilibrium: {z_inherit:e} vs {z_crisp:e}"
+        );
+
+        // Give both pucks an identical gentle tangential velocity (0.04 m/s, well inside sticking cone).
+        let q_i = sc_inherit.world.qpos().to_vec();
+        let q_c = sc_crisp.world.qpos().to_vec();
+        sc_inherit.world.reset_state(0.0, &q_i, &[0.04, 0.0]).unwrap();
+        sc_crisp.world.reset_state(0.0, &q_c, &[0.04, 0.0]).unwrap();
+
+        // Check algebraic fwdinv closure on the crisp solreffriction pair!
+        let audit = sc_crisp
+            .world
+            .check_fwdinv(0.002, &cmd, 1.0e-9)
+            .expect("fwdinv");
+        assert!(
+            audit.receipt.passed,
+            "fwdinv failed with solreffriction: max_err={:e}",
+            audit.receipt.linf_abs_err
+        );
+
+        for _ in 0..10 {
+            sc_inherit.step(0.002, &cmd).expect("slide inherit");
+            sc_crisp.step(0.002, &cmd).expect("slide crisp");
+        }
+        let vx_inherit = sc_inherit.world.qvel()[0];
+        let vx_crisp = sc_crisp.world.qvel()[0];
+        assert!(
+            vx_inherit > 0.015 && vx_crisp < 0.005 && vx_crisp < 0.25 * vx_inherit,
+            "solreffriction=0.004 must brake tangential slip far faster than inherited 0.06: vx_inherit={vx_inherit:e}, vx_crisp={vx_crisp:e}"
+        );
+    }
+
+    #[test]
+    fn mjcf_option_flags_eulerdamp_constraint_clampctrl_and_multiccd_take_physical_effect() {
+        // 1. `<flag eulerdamp="disable"/>` switches Euler from ImplicitFast to SemiImplicitEuler
+        //    and `<flag multiccd="disable"/>` disables MultiCCD patch generation.
+        let xml_euler = |eulerdamp_flag: &str| {
+            format!(
+                r#"
+<mujoco model="eulerdamp_flag">
+  <option timestep="0.02" integrator="Euler" gravity="0 0 0">
+    <flag eulerdamp="{eulerdamp_flag}" multiccd="disable"/>
+  </option>
+  <worldbody>
+    <body name="rotor" pos="0 0 0">
+      <joint name="j" type="hinge" axis="0 0 1" damping="40.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="1.0 1.0 1.0"/>
+      <geom type="sphere" size="0.1"/>
+    </body>
+  </worldbody>
+</mujoco>"#
+            )
+        };
+        let mut sc_imp = LoadedRoboticsScene::from_mjcf_str(
+            &xml_euler("enable"),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load eulerdamp=enable");
+        let mut sc_exp = LoadedRoboticsScene::from_mjcf_str(
+            &xml_euler("disable"),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load eulerdamp=disable");
+        assert_eq!(sc_imp.world.config().integrator, ArticulatedIntegrator::ImplicitFast);
+        assert!(sc_imp.world.config().enable_euler_damp);
+        assert_eq!(sc_exp.world.config().integrator, ArticulatedIntegrator::ImplicitFast);
+        assert!(!sc_exp.world.config().enable_euler_damp);
+        assert!(!sc_imp.world.config().dispatch.convex.enable_multiccd);
+        sc_imp.world.reset_state(0.0, &[0.0], &[1.0]).unwrap();
+        sc_exp.world.reset_state(0.0, &[0.0], &[1.0]).unwrap();
+        let zcmd = WorldCommand::zero(1);
+        sc_imp.step(0.02, &zcmd).unwrap();
+        sc_exp.step(0.02, &zcmd).unwrap();
+        // Implicit damping: v1 = 1 / (1 + 0.02*40) = 1/1.8 = 0.5556 rad/s.
+        // Explicit damping: v1 = 1 - 0.02*40 = 0.2000 rad/s.
+        assert!((sc_imp.world.qvel()[0] - (1.0 / 1.8)).abs() < 1.0e-12);
+        assert!((sc_exp.world.qvel()[0] - 0.2).abs() < 1.0e-12);
+
+        // 2. `<flag constraint="disable" clampctrl="disable"/>` disables contacts, limits,
+        //    equalities, frictionloss, AND actuator ctrlrange clamping!
+        let xml_flags = r#"
+<mujoco model="flags_disable">
+  <option timestep="0.002" gravity="0 0 -9.81">
+    <flag constraint="disable" clampctrl="disable"/>
+  </option>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1"/>
+    <body name="box" pos="0 0 0.05">
+      <joint name="jz" type="slide" axis="0 0 1" limited="true" range="0.0 1.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="gbox" type="box" size="0.05 0.05 0.05"/>
+    </body>
+  </worldbody>
+  <equality>
+    <weld body1="box"/>
+  </equality>
+  <actuator>
+    <motor name="m" joint="jz" gear="1.0" ctrllimited="true" ctrlrange="-1 1"/>
+  </actuator>
+</mujoco>"#;
+        let mut sc_dis = LoadedRoboticsScene::from_mjcf_str(
+            xml_flags,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load disabled flags");
+        assert!(!sc_dis.world.config().enable_limits);
+        assert!(!sc_dis.world.config().enable_equalities);
+        assert!(!sc_dis.world.config().enable_joint_frictionloss);
+        assert!(sc_dis.actuators[0].ctrl_range.is_none());
+
+        // With ctrl = +100.0 (unclamped because clampctrl="disable") and no weld/contact/limit,
+        // 1 kg box accelerates upward at (100 - 9.81) = 90.19 m/s^2!
+        sc_dis.step_ctrl_default(&[100.0]).expect("step unclamped");
+        let expected_vz = (100.0 - 9.81) * 0.002;
+        assert!(
+            (sc_dis.world.qvel()[0] - expected_vz).abs() < 1.0e-9,
+            "expected unclamped unconstrained vz={expected_vz}, got {}",
+            sc_dis.world.qvel()[0]
+        );
+        // Now drop with ctrl = 0: box falls straight through floor & lower limit z=0!
+        sc_dis.world.reset_state(0.0, &[0.0], &[0.0]).unwrap();
+        for _ in 0..50 {
+            sc_dis.step_ctrl_default(&[0.0]).expect("fall through");
+        }
+        assert!(
+            sc_dis.world.qpos()[0] < -0.04,
+            "constraint=disable must bypass floor contact, weld, and joint limit: z={}",
+            sc_dis.world.qpos()[0]
+        );
     }
 }

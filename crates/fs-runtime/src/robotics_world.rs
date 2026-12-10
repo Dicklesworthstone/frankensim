@@ -60,7 +60,7 @@ pub use fs_contact::impedance::{
 use fs_contact::impedance::{
     DEFAULT_MANIFOLD_DEDUP_TOL_M, DEFAULT_MAX_CONTACTS_PER_PAIR, ImpedanceResult, MIN_COMPLIANCE,
     ResolvedContactParams, combine_contact_materials, cull_contact_manifold,
-    discover_contact_islands, joint_space_diag_approx, make_impedance,
+    discover_contact_islands, joint_space_diag_approx, make_friction_damping_b, make_impedance,
 };
 pub use fs_contact::manifold_cache::{
     ContactManifoldCache, FrictionBound, ManifoldCacheConfig, ManifoldCommitReceipt, ManifoldKey,
@@ -946,6 +946,9 @@ pub struct RoboticsWorldConfig {
     /// Enable passive joint/tendon viscous damping forces (default `true`; maps to MuJoCo
     /// `<flag damper="enable|disable"/>` and `<flag passive="disable"/>`).
     pub enable_passive_dampers: bool,
+    /// Fold passive joint damping implicitly into `M + h D` under `ImplicitFast` (`Euler`,
+    /// default `true`; set `false` for MuJoCo `<flag eulerdamp="disable"/>` explicit damping).
+    pub enable_euler_damp: bool,
     /// Enable passive fluid interaction and passive-routed gravity compensation (default
     /// `true`; maps to MuJoCo `<flag passive="enable|disable"/>`).
     pub enable_passive_fluid: bool,
@@ -1001,6 +1004,7 @@ impl Default for RoboticsWorldConfig {
             enable_equalities: true,
             enable_passive_springs: true,
             enable_passive_dampers: true,
+            enable_euler_damp: true,
             enable_passive_fluid: true,
             enable_actuation: true,
         }
@@ -2608,6 +2612,12 @@ impl RoboticsWorld {
     #[must_use]
     pub fn equality_count(&self) -> usize {
         self.equalities.constraints().len()
+    }
+
+    /// Whether registered MuJoCo equality constraint `index` is currently active (`eq_active[index]`).
+    #[must_use]
+    pub fn equality_active(&self, index: usize) -> Option<bool> {
+        self.equalities.eq_active().get(index).copied()
     }
 
     /// Number of registered fixed/spatial tendons.
@@ -4355,6 +4365,7 @@ impl RoboticsWorld {
                                         speed_threshold_ratio: speed_ratio,
                                         condim: resolved.condim as u8,
                                         distance_mode: SpeculativeDistanceMode::GapAtStart,
+                                        enable_multiccd: self.config.dispatch.convex.enable_multiccd,
                                         ..SpeculativeConfig::default()
                                     };
                                     if let Ok(srec) = speculative_advance_pair_into(
@@ -7947,6 +7958,9 @@ impl RoboticsWorld {
             } else {
                 [0.0, 0.0]
             };
+            let explicit_euler_damp = self.config.integrator
+                == ArticulatedIntegrator::ImplicitFast
+                && !self.config.enable_euler_damp;
             for col in 0..link.joint().dof_count() {
                 let d = va + col;
                 let v = self.qvel[d];
@@ -7955,7 +7969,14 @@ impl RoboticsWorld {
                 } else {
                     0.0
                 };
-                p_damp[d] = b + b_poly;
+                if explicit_euler_damp {
+                    p_damp[d] = 0.0;
+                    if is_awake {
+                        qfrc_passive_other[d] -= (b + b_poly) * v;
+                    }
+                } else {
+                    p_damp[d] = b + b_poly;
+                }
                 p_stiff[d] = if linear_spring_only { k } else { 0.0 };
                 dof_awake[d] = is_awake;
                 dof_tree[d] = tid;
@@ -7965,7 +7986,7 @@ impl RoboticsWorld {
                             qfrc_act_other_eff[d] += raw_gravcomp[d];
                         }
                     } else if self.config.enable_passive_fluid {
-                        qfrc_passive_other[d] = raw_gravcomp[d];
+                        qfrc_passive_other[d] += raw_gravcomp[d];
                     }
                 } else {
                     qfrc_act_other_eff[d] = 0.0;
@@ -8307,6 +8328,7 @@ impl RoboticsWorld {
                         condim: c.condim,
                         friction: [mu, mu, 0.005 * mu, 1.0e-4 * mu, 1.0e-4 * mu],
                         solref: default_solref,
+                        solref_friction: None,
                         solimp: default_solimp,
                         margin_m: 0.0,
                         gap_m: 0.0,
@@ -8389,6 +8411,7 @@ impl RoboticsWorld {
             dim: ContactDim,
             jac: Vec<f64>,
             imp: ImpedanceResult,
+            friction_damping_b: f64,
             aref: [f64; 6],
             surface_vel: [f64; 3],
         }
@@ -8488,6 +8511,18 @@ impl RoboticsWorld {
             } else {
                 [0.0; 3]
             };
+            let friction_damping_b = match meta.params.solref_friction {
+                Some(sr_f) => make_friction_damping_b(
+                    sr_f,
+                    meta.params.solimp,
+                    h,
+                    self.config.refsafe_enabled,
+                )
+                .map_err(|_| {
+                    RoboticsWorldError::Invalid("failed to compute pair solreffriction damping")
+                })?,
+                None => imp.damping_b,
+            };
             let mut aref = [0.0_f64; 6];
             aref[0] = imp.aref_normal;
             for r in 1..d_usize {
@@ -8496,7 +8531,7 @@ impl RoboticsWorld {
                     vt += jac[r * nv + col] * self.qvel[col];
                 }
                 let v_surf = if r <= 3 { surface_vel[r - 1] } else { 0.0 };
-                aref[r] = imp.aref_tangent(vt + v_surf);
+                aref[r] = -friction_damping_b * (vt + v_surf);
             }
             prepared_contacts.push(PreparedContactRow {
                 contact: c,
@@ -8504,6 +8539,7 @@ impl RoboticsWorld {
                 dim,
                 jac,
                 imp,
+                friction_damping_b,
                 aref,
                 surface_vel,
             });
@@ -9609,7 +9645,7 @@ impl RoboticsWorld {
                                 hi: bound,
                                 r: r_j,
                                 k: pc.imp.stiffness_k,
-                                b: pc.imp.damping_b,
+                                b: pc.friction_damping_b,
                                 d: pc.imp.impedance_d,
                                 tc: row_tc(pc.imp),
                                 unilateral: false,
@@ -9794,7 +9830,7 @@ impl RoboticsWorld {
                             hi: bound,
                             r: r_j,
                             k: pc.imp.stiffness_k,
-                            b: pc.imp.damping_b,
+                            b: pc.friction_damping_b,
                             d: pc.imp.impedance_d,
                             tc: row_tc(pc.imp),
                             unilateral: false,

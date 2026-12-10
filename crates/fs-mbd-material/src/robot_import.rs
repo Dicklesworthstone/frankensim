@@ -544,6 +544,8 @@ pub struct LoweredContactPair {
     pub friction: ContactFriction,
     /// Typed normal compliance converted from sign-dependent `solref`.
     pub compliance: ComplianceParam,
+    /// Optional typed tangential/spin/roll friction compliance (`solreffriction`).
+    pub friction_compliance: Option<ComplianceParam>,
     /// Typed contact impedance.
     pub impedance: ContactImpedance,
     /// Margin `[m]`.
@@ -3591,9 +3593,15 @@ pub fn lower_mjcf(
         .flags
         .get("limit")
         .is_some_and(|f| f.eq_ignore_ascii_case("disable"))
+        || doc
+            .option
+            .flags
+            .get("constraint")
+            .is_some_and(|f| f.eq_ignore_ascii_case("disable"))
     {
-        // Under `<flag limit="disable"/>`, joints must not carry HardReject FK range checks
-        // so the runtime solver can freely integrate past declared joint bounds.
+        // Under `<flag limit="disable"/>` or `<flag constraint="disable"/>`, joints must
+        // not carry HardReject FK range checks so the runtime solver can freely integrate
+        // past declared joint bounds.
         effective_options.unilateral_joint_limits = true;
     }
 
@@ -4162,6 +4170,10 @@ pub fn lower_mjcf(
             condim: pair.condim,
             friction: ContactFriction::from_si(pair.friction),
             compliance: solref_to_compliance(ctx_label, pair.solref)?,
+            friction_compliance: pair
+                .solref_friction
+                .map(|sr| solref_to_compliance(ctx_label, sr))
+                .transpose()?,
             impedance: solimp_to_impedance(pair.solimp),
             margin_m: pair.margin,
             gap_m: pair.gap,

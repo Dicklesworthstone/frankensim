@@ -394,6 +394,42 @@ impl ImpedanceResult {
     }
 }
 
+/// Compute tangential/spin/roll friction damping coefficient `b_f` `[1/s]` from an
+/// explicit pair `solreffriction` override (MuJoCo `engine_core_constraint.c`),
+/// matching `make_impedance` (`b = 2 / (dmax * tc)` for `Standard`, or `damping` for `Direct`).
+pub fn make_friction_damping_b(
+    solref_friction: SolverRef,
+    solimp: SolverImp,
+    dt_s: f64,
+    refsafe: bool,
+) -> Result<f64, ImpedanceError> {
+    solref_friction.validate()?;
+    solimp.validate()?;
+    if !(dt_s.is_finite() && dt_s > 0.0) {
+        return Err(ImpedanceError::InvalidInput {
+            reason: "dt_s must be finite and > 0",
+        });
+    }
+    let dmax = solimp.dmax_clamped();
+    let b = match solref_friction {
+        SolverRef::Standard { timeconst_s, .. } => {
+            let tc = if refsafe {
+                timeconst_s.max(2.0 * dt_s)
+            } else {
+                timeconst_s
+            };
+            2.0 / (dmax * tc)
+        }
+        SolverRef::Direct { damping, .. } => damping,
+    };
+    if !b.is_finite() {
+        return Err(ImpedanceError::InvalidInput {
+            reason: "computed friction damping coefficient overflowed finite f64 range",
+        });
+    }
+    Ok(b)
+}
+
 /// Compute MuJoCo depth-dependent impedance `d(r)`, mass-scaled compliance `R`,
 /// spring-damper `(k, b)`, and normal reference acceleration `aref_n`.
 ///
@@ -739,8 +775,10 @@ pub struct ContactPairOverride {
     pub condim: ContactDim,
     /// Explicit 5-tuple friction `[slide1, slide2, spin, roll1, roll2]`.
     pub friction: FrictionTuple,
-    /// Explicit pair `solref`.
+    /// Explicit pair `solref` (normal contact spring-damper).
     pub solref: SolverRef,
+    /// Optional explicit pair tangential/spin/roll friction `solreffriction` override.
+    pub solref_friction: Option<SolverRef>,
     /// Explicit pair `solimp`.
     pub solimp: SolverImp,
     /// Explicit pair detection margin `[m]` (`>= 0`).
@@ -766,6 +804,7 @@ impl ContactPairOverride {
             condim: m.condim,
             friction: m.friction,
             solref: m.solref,
+            solref_friction: None,
             solimp: m.solimp,
             margin_m: m.margin_m,
             gap_m: m.gap_m,
@@ -791,6 +830,13 @@ impl ContactPairOverride {
     #[must_use]
     pub const fn with_solref(mut self, solref: SolverRef) -> Self {
         self.solref = solref;
+        self
+    }
+
+    /// Set explicit pair tangential/spin/roll `solreffriction` override.
+    #[must_use]
+    pub const fn with_solref_friction(mut self, solref_friction: SolverRef) -> Self {
+        self.solref_friction = Some(solref_friction);
         self
     }
 
@@ -826,6 +872,9 @@ impl ContactPairOverride {
     pub fn validate(&self) -> Result<(), ImpedanceError> {
         validate_friction_tuple(&self.friction)?;
         self.solref.validate()?;
+        if let Some(srf) = self.solref_friction {
+            srf.validate()?;
+        }
         self.solimp.validate()?;
         if !(self.margin_m.is_finite() && self.margin_m >= 0.0) {
             return Err(ImpedanceError::InvalidMaterial {
@@ -853,8 +902,10 @@ pub struct ResolvedContactParams {
     pub condim: ContactDim,
     /// Combined 5-tuple friction `[slide1, slide2, spin, roll1, roll2]`.
     pub friction: FrictionTuple,
-    /// Combined `solref`.
+    /// Combined normal `solref`.
     pub solref: SolverRef,
+    /// Optional explicit pair tangential/spin/roll `solreffriction` override.
+    pub solref_friction: Option<SolverRef>,
     /// Combined `solimp`.
     pub solimp: SolverImp,
     /// Combined detection margin `[m]`.
@@ -883,6 +934,7 @@ pub fn combine_contact_materials(
             condim: p.condim,
             friction: p.friction,
             solref: p.solref,
+            solref_friction: p.solref_friction,
             solimp: p.solimp,
             margin_m: p.margin_m,
             gap_m: p.gap_m,
@@ -905,6 +957,7 @@ pub fn combine_contact_materials(
             condim: dom.condim,
             friction: dom.friction,
             solref: dom.solref,
+            solref_friction: None,
             solimp: dom.solimp,
             margin_m,
             gap_m,
@@ -990,6 +1043,7 @@ pub fn combine_contact_materials(
         condim,
         friction,
         solref,
+        solref_friction: None,
         solimp,
         margin_m,
         gap_m,
@@ -1458,8 +1512,13 @@ mod tests {
         }
 
         // Explicit <pair> override supersedes both geoms completely.
+        let fric_sr = SolverRef::Standard {
+            timeconst_s: 0.005,
+            dampratio: 1.0,
+        };
         let ov = ContactPairOverride::from_sliding_mu(0.25)
             .with_condim(ContactDim::Spin4)
+            .with_solref_friction(fric_sr)
             .with_margin_m(0.01)
             .with_gap_m(0.004)
             .with_adhesion_n(12.5);
@@ -1467,9 +1526,39 @@ mod tests {
             .expect("override combine");
         assert!(o_res.from_explicit_pair);
         assert_eq!(o_res.condim, ContactDim::Spin4);
+        assert_eq!(o_res.solref_friction, Some(fric_sr));
         assert!((o_res.friction[0] - 0.25).abs() < 1e-15);
         assert!((o_res.includemargin_m - 0.006).abs() < 1e-15);
         assert!((o_res.adhesion_n - 12.5).abs() < 1e-15);
+
+        // make_friction_damping_b matches make_impedance's damping_b for Standard (with refsafe) & Direct.
+        let b_std = make_friction_damping_b(fric_sr, SolverImp::default(), 0.004, true)
+            .expect("std friction b");
+        let b_std_expected = 2.0 / (SolverImp::default().dmax_clamped() * 0.008);
+        assert!((b_std - b_std_expected).abs() < 1e-12);
+        let b_std_nosafe = make_friction_damping_b(fric_sr, SolverImp::default(), 0.004, false)
+            .expect("std friction b no refsafe");
+        let b_std_nosafe_expected = 2.0 / (SolverImp::default().dmax_clamped() * 0.005);
+        assert!((b_std_nosafe - b_std_nosafe_expected).abs() < 1e-12);
+        let b_dir = make_friction_damping_b(
+            SolverRef::Direct {
+                stiffness: 100.0,
+                damping: 42.5,
+            },
+            SolverImp::default(),
+            0.004,
+            true,
+        )
+        .expect("direct friction b");
+        assert!((b_dir - 42.5).abs() < 1e-15);
+        assert!(
+            ov.with_solref_friction(SolverRef::Standard {
+                timeconst_s: -1.0,
+                dampratio: 1.0,
+            })
+            .validate()
+            .is_err()
+        );
 
         // Adhesion precedence without override: higher priority dominates, equal priority takes max.
         let sticky = rubber.with_adhesion_n(4.0);

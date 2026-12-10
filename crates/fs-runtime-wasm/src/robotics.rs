@@ -729,6 +729,28 @@ impl WasmRoboticsScene {
         Ok(root_idx)
     }
 
+    /// Export the live scene (synchronized via `mj_copyBack`, optionally including
+    /// a `"live_state"` `<keyframe>` with current `(time, qpos, qvel, act, mpos, mquat)`)
+    /// to canonical radian MJCF XML.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = exportMjcf))]
+    pub fn export_mjcf(&self, include_live_keyframe: bool) -> Result<String, String> {
+        self.scene
+            .export_mjcf_str(include_live_keyframe)
+            .map_err(|e| robotics_err("mjcf-export-failed", "export", e.to_string()))
+    }
+
+    /// Export the live scene and any retained binary assets to a self-contained,
+    /// deterministic `STORED` `.mjz` archive (`model.xml` + `assets/*`) suitable for
+    /// lossless re-import via [`Self::from_mjz`].
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = exportMjz))]
+    pub fn export_mjz(&self, include_live_keyframe: bool) -> Result<Vec<u8>, String> {
+        let (bytes, _receipt) = self
+            .scene
+            .export_mjz_bytes("model.xml", include_live_keyframe, ZipReadLimits::default())
+            .map_err(|e| robotics_err("mjz-export-failed", "export", e.to_string()))?;
+        Ok(bytes)
+    }
+
     /// Populate and export a canonical JSON array of [`DebugPrimitive`] overlays
     /// (contact discs/arrows/friction cones, inertia boxes, tendons, camera frustums)
     /// ready for WebGL / Three.js / Canvas rendering.
@@ -1196,5 +1218,32 @@ mod tests {
             rt.reset_mocap_pose("missing", 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
                 .is_err()
         );
+
+        // Export live scene (with live_state keyframe, adhesion, surfacevel, disabled equality,
+        // and updated mocap pose) as canonical MJCF and self-contained `.mjz`, then reload via
+        // `from_mjz` + `reset_to_keyframe("live_state")` and verify bit-tight rollout parity!
+        let xml_out = rt.export_mjcf(true).expect("export mjcf");
+        assert!(xml_out.contains("name=\"live_state\""));
+        assert!(xml_out.contains("adhesion=\"12\""));
+        let mjz_bytes = rt.export_mjz(true).expect("export mjz");
+        let mut rt2 = WasmRoboticsScene::from_mjz(&mjz_bytes, "wasm_mocap_controls")
+            .expect("reload exported mjz");
+        rt2.reset_to_keyframe("live_state")
+            .expect("restore live_state keyframe");
+        assert_eq!(rt2.nmocap(), 1);
+        let mp2 = rt2.mocap_pose("ee_target").expect("reloaded mocap_pose");
+        for k in 0..7 {
+            assert!((mp2[k] - mp[k]).abs() < 1.0e-12, "mocap[{k}] mismatch");
+        }
+        for _ in 0..10 {
+            rt.step_ctrl_default(&[]).expect("orig step");
+            rt2.step_ctrl_default(&[]).expect("reload step");
+        }
+        let q1 = rt.qpos();
+        let q2 = rt2.qpos();
+        assert_eq!(q1.len(), q2.len());
+        for i in 0..q1.len() {
+            assert!((q1[i] - q2[i]).abs() < 1.0e-12, "qpos[{i}] drift");
+        }
     }
 }

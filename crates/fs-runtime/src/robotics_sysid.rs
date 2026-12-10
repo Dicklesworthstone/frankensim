@@ -1176,5 +1176,54 @@ mod tests {
         guess_scene
             .replace_model_preserving_topology(pseudo_res.applied_model)
             .expect("install identified model");
+
+        // Closed-loop mj_copyBack export -> fresh reload reproduces identified 10-DoF inertia & rollout!
+        let exported_xml = guess_scene
+            .export_mjcf_str(false)
+            .expect("export identified MJCF");
+        let mut reloaded_scene = LoadedRoboticsScene::from_mjcf_str(
+            &exported_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload exported SysID MJCF");
+        let reloaded_inertia = reloaded_scene.world.model().links()[0].inertia();
+        assert!((reloaded_inertia.mass() - identified_inertia.mass()).abs() < 1.0e-11);
+        for k in 0..9 {
+            assert!(
+                (reloaded_inertia.inertia_com().m[k] - identified_inertia.inertia_com().m[k]).abs()
+                    < 1.0e-11,
+                "reloaded 10-DoF inertia_com[{k}] mismatch"
+            );
+        }
+        let cp_after = guess_scene.checkpoint_full();
+        let cp_reloaded = reloaded_scene.checkpoint_full();
+        let ts_a = simulate_scene_timeseries(
+            &mut guess_scene,
+            &cp_after,
+            &ctrl_ts,
+            0.0,
+            0.25,
+            0.002,
+            SysidObservation::Qpos,
+        )
+        .expect("rollout installed");
+        let ts_b = simulate_scene_timeseries(
+            &mut reloaded_scene,
+            &cp_reloaded,
+            &ctrl_ts,
+            0.0,
+            0.25,
+            0.002,
+            SysidObservation::Qpos,
+        )
+        .expect("rollout reloaded");
+        assert_eq!(ts_a.len(), ts_b.len());
+        for i in 0..ts_a.len() {
+            assert!(
+                (ts_a.row(i)[0] - ts_b.row(i)[0]).abs() < 1.0e-10,
+                "SysID->MJCF reload rollout mismatch at sample {i}"
+            );
+        }
     }
 }

@@ -31,6 +31,7 @@
   `render_depth_camera`, `raycast_from_site`, `geom_distance`/`body_distance`,
   live runtime controls (`set_geom_adhesion`, `set_geom_surface_velocity`,
   `set_equality_active`, `apply_paused_drag_delta`),
+  canonical copy-back export (`export_mjcf`, `export_mjz`),
   and canonical JSON `debug_scene_json` overlays.
 
 ## Invariants
