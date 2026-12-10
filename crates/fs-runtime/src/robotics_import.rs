@@ -34,9 +34,12 @@
 //!   actuators (`act_dim > 0` or `DcMotor`); callers with stateful actuators
 //!   use [`LoadedRoboticsScene::step_ctrl`] / [`LoadedRoboticsScene::step_ctrl_default`]
 //!   and [`LoadedRoboticsScene::checkpoint_full`] / [`LoadedRoboticsScene::restore_full`].
-//! - `BodyAdhesion`, `"user"` custom callbacks, and unmapped `DcMotor` thermal /
-//!   cogging / controller / saturation extensions refuse explicitly rather than
-//!   silently dropping dynamics.
+//! - `BodyAdhesion` (`<adhesion body="..." gain="..."/>`) actuators drive live
+//!   translated-cone normal adhesion on all geoms attached to the target link
+//!   during [`LoadedRoboticsScene::step_ctrl`] (atomic rollback on step failure);
+//!   `"user"` custom callbacks and unmapped `DcMotor` thermal / cogging /
+//!   controller / saturation extensions refuse explicitly rather than silently
+//!   dropping dynamics.
 
 #![forbid(unsafe_code)]
 
@@ -303,6 +306,12 @@ enum CompiledSceneActuator {
         ctrl_range: Option<[f64; 2]>,
         force_range: Option<[f64; 2]>,
     },
+    BodyAdhesion {
+        link: usize,
+        gain: f64,
+        ctrl_range: Option<[f64; 2]>,
+        force_range: Option<[f64; 2]>,
+    },
     Unsupported(&'static str),
 }
 
@@ -311,7 +320,7 @@ impl CompiledSceneActuator {
         match self {
             Self::Control(spec) => spec.act_dim(),
             Self::DcMotor { spec, .. } => spec.slots().num_slots,
-            Self::Unsupported(_) => 0,
+            Self::BodyAdhesion { .. } | Self::Unsupported(_) => 0,
         }
     }
 
@@ -319,7 +328,7 @@ impl CompiledSceneActuator {
         match self {
             Self::Control(spec) => Ok(SceneActuatorState::Control(spec.initial_state()?)),
             Self::DcMotor { spec, .. } => Ok(SceneActuatorState::DcMotor(spec.initial_state()?)),
-            Self::Unsupported(_) => Ok(SceneActuatorState::None),
+            Self::BodyAdhesion { .. } | Self::Unsupported(_) => Ok(SceneActuatorState::None),
         }
     }
 
@@ -337,7 +346,7 @@ impl CompiledSceneActuator {
             Self::DcMotor { spec, .. } => Ok(SceneActuatorState::DcMotor(
                 DcMotorState::from_active_slice(spec, act)?,
             )),
-            Self::Unsupported(_) => Ok(SceneActuatorState::None),
+            Self::BodyAdhesion { .. } | Self::Unsupported(_) => Ok(SceneActuatorState::None),
         }
     }
 }
@@ -837,7 +846,11 @@ impl LoadedRoboticsScene {
                 (SceneActuatorState::DcMotor(s), CompiledSceneActuator::DcMotor { spec, .. }) => {
                     spec.validate_state(s)?;
                 }
-                (SceneActuatorState::None, CompiledSceneActuator::Unsupported(_)) => {}
+                (
+                    SceneActuatorState::None,
+                    CompiledSceneActuator::BodyAdhesion { .. }
+                    | CompiledSceneActuator::Unsupported(_),
+                ) => {}
                 _ => {
                     return Err(RoboticsImportError::InvalidParameter {
                         field: "checkpoint.actuator_states",
@@ -877,11 +890,12 @@ impl LoadedRoboticsScene {
 
     /// Advance all compiled actuators (stateless and stateful: `Motor`, `Position`
     /// including `timeconst`/`dampratio`, `Velocity`, `Damper`, `IntVelocity`,
-    /// `Cylinder`, `Muscle`, `DcMotor`, and `General`) and the live
+    /// `Cylinder`, `Muscle`, `DcMotor`, `Adhesion`, and `General`) and the live
     /// [`RoboticsWorld`] by `dt_s` under `ctrl`.
     ///
-    /// Atomic on error: neither world state nor actuator activation states are
-    /// mutated if validation, actuator stepping, or physics stepping fails.
+    /// Atomic on error: neither world state, geom adhesion values, nor actuator
+    /// activation states are mutated if validation, actuator stepping, or physics
+    /// stepping fails.
     pub fn step_ctrl(
         &mut self,
         dt_s: f64,
@@ -893,10 +907,35 @@ impl LoadedRoboticsScene {
                 detail: format!("step_ctrl timestep must be finite and > 0, got {dt_s}"),
             });
         }
-        let (cmd, next_states) = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
-        let report = self.world.step(dt_s, &cmd)?;
-        self.actuator_states = next_states;
-        Ok(report)
+        let (cmd, next_states, link_adhesions) = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
+        let mut saved_geom_adhesions: Vec<(usize, f64)> = Vec::new();
+        if !link_adhesions.is_empty() {
+            let mut gid = 0usize;
+            while let Some(a) = self.world.geom_adhesion(gid) {
+                saved_geom_adhesions.push((gid, a));
+                gid += 1;
+            }
+        }
+        for (&link, &pull_n) in &link_adhesions {
+            if let Err(err) = self.world.set_link_adhesion(link, pull_n) {
+                for &(gid, prev) in &saved_geom_adhesions {
+                    let _ = self.world.set_geom_adhesion(gid, prev);
+                }
+                return Err(err.into());
+            }
+        }
+        match self.world.step(dt_s, &cmd) {
+            Ok(report) => {
+                self.actuator_states = next_states;
+                Ok(report)
+            }
+            Err(err) => {
+                for &(gid, prev) in &saved_geom_adhesions {
+                    let _ = self.world.set_geom_adhesion(gid, prev);
+                }
+                Err(err.into())
+            }
+        }
     }
 
     /// Advance all compiled actuators and [`Self::world`] by one default MJCF
@@ -923,7 +962,7 @@ impl LoadedRoboticsScene {
         &mut self,
         ctrl: &[f64],
     ) -> Result<WorldCommand, RoboticsImportError> {
-        let (cmd, _) = self.evaluate_actuators_inner(None, ctrl)?;
+        let (cmd, _, _) = self.evaluate_actuators_inner(None, ctrl)?;
         Ok(cmd)
     }
 
@@ -931,7 +970,7 @@ impl LoadedRoboticsScene {
         &mut self,
         dt_opt: Option<f64>,
         ctrl: &[f64],
-    ) -> Result<(WorldCommand, Vec<SceneActuatorState>), RoboticsImportError> {
+    ) -> Result<(WorldCommand, Vec<SceneActuatorState>, BTreeMap<usize, f64>), RoboticsImportError> {
         let nu = self.actuators.len();
         if ctrl.len() != nu {
             return Err(RoboticsImportError::InvalidParameter {
@@ -951,8 +990,9 @@ impl LoadedRoboticsScene {
         let nv = model.dof_count();
         let mut cmd = WorldCommand::zero(nv);
         let mut next_states = self.actuator_states.clone();
+        let mut link_adhesions: BTreeMap<usize, f64> = BTreeMap::new();
         if nu == 0 {
-            return Ok((cmd, next_states));
+            return Ok((cmd, next_states, link_adhesions));
         }
 
         let base = BaseState::stationary(Se3::identity());
@@ -1117,9 +1157,33 @@ impl LoadedRoboticsScene {
                     *state_slot = SceneActuatorState::DcMotor(next_st);
                     eval.accumulate_transpose_into(&[torque], &mut cmd.qfrc_act_other)?;
                 }
+                CompiledSceneActuator::BodyAdhesion {
+                    link,
+                    gain,
+                    ctrl_range,
+                    force_range,
+                } => {
+                    if dt_opt.is_none() {
+                        return Err(RoboticsImportError::UnsupportedActuator {
+                            index: idx,
+                            name: lowered.name.clone(),
+                            reason: "BodyAdhesion actuator updates live contact adhesion via step_ctrl",
+                        });
+                    }
+                    let mut u = ctrl[idx];
+                    if let Some([lo, hi]) = *ctrl_range {
+                        u = u.clamp(lo, hi);
+                    }
+                    let mut pull = gain * u;
+                    if let Some([lo, hi]) = *force_range {
+                        pull = pull.clamp(lo, hi);
+                    }
+                    let entry = link_adhesions.entry(*link).or_insert(0.0);
+                    *entry += pull.max(0.0);
+                }
             }
         }
-        Ok((cmd, next_states))
+        Ok((cmd, next_states, link_adhesions))
     }
 }
 
@@ -1236,15 +1300,30 @@ fn compile_scene_actuators(
     let mut solve_scratch = vec![0.0_f64; nv];
 
     for (lowered, spec) in actuators.iter().zip(specs.iter()) {
+        if let Transmission::BodyAdhesion { link } = lowered.transmission {
+            let gain = spec
+                .extra_params
+                .get("gain")
+                .and_then(|v| v.first().copied())
+                .or_else(|| spec.gain_prm.first().copied())
+                .unwrap_or(1.0);
+            if !(gain.is_finite() && gain >= 0.0) {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "actuator.adhesion.gain",
+                    detail: format!("adhesion gain must be finite and >= 0, got {gain}"),
+                });
+            }
+            out.push(CompiledSceneActuator::BodyAdhesion {
+                link,
+                gain,
+                ctrl_range: lowered.ctrl_range,
+                force_range: lowered.force_range,
+            });
+            continue;
+        }
         if lowered.transmission.out_dim() != 1 {
             out.push(CompiledSceneActuator::Unsupported(
                 "multi-output SO(3) transmission requires vector control",
-            ));
-            continue;
-        }
-        if matches!(lowered.transmission, Transmission::BodyAdhesion { .. }) {
-            out.push(CompiledSceneActuator::Unsupported(
-                "BodyAdhesion transmission requires live contact-normal context",
             ));
             continue;
         }
@@ -2589,5 +2668,65 @@ mod tests {
         assert!((scene.world.qpos()[3] - 0.9).abs() < 1.0e-12);
         assert!((scene.actuator_activations()[3] - 0.25).abs() < 1.0e-15);
         assert_eq!(scene.actuator_activations()[0], 0.0);
+    }
+
+    #[test]
+    fn mjcf_adhesion_actuator_holds_hanging_body_and_releases_when_ctrl_drops_to_zero() {
+        let xml = r#"
+<mujoco model="suction_gripper">
+  <compiler angle="radian" coordinate="local"/>
+  <option timestep="0.004" gravity="0 0 9.81"/>
+  <worldbody>
+    <geom name="ceiling" type="plane" size="5 5 0.1" friction="0.6 0.005 0.0001"/>
+    <body name="suction_block" pos="0 0 0">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="pad" type="box" size="0.1 0.1 0.1" margin="0.005" friction="0.6 0.005 0.0001"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <adhesion name="suction" body="suction_block" gain="30" ctrlrange="0 1"/>
+  </actuator>
+  <keyframe>
+    <key name="engaged" time="0.0" qpos="0 0 0.0995 1 0 0 0" qvel="0 0 0 0 0 0"/>
+  </keyframe>
+</mujoco>
+"#;
+        let opts = RoboticsImportOptions {
+            initial_keyframe: Some("engaged".to_owned()),
+            ..RoboticsImportOptions::default()
+        };
+        let mut scene =
+            LoadedRoboticsScene::from_mjcf_str(xml, &RobotImportOptions::default(), &opts)
+                .expect("load adhesion scene");
+        // Stateless helper refuses BodyAdhesion honestly.
+        assert!(matches!(
+            scene.command_from_ctrl(&[1.0]),
+            Err(RoboticsImportError::UnsupportedActuator { index: 0, .. })
+        ));
+        // Engage suction via ctrl = [1.0] -> holds 1 kg block against +9.81 m/s^2 gravity.
+        for _ in 0..30 {
+            scene.step_ctrl_default(&[1.0]).expect("suction on");
+        }
+        assert!(
+            scene.world.last_total_adhesion_pull_n() > 8.0,
+            "suction actuator must exert tensile hold force, got {}",
+            scene.world.last_total_adhesion_pull_n()
+        );
+        assert!(
+            scene.world.qpos()[2] < 0.105,
+            "block should stay suspended against ceiling: z = {}",
+            scene.world.qpos()[2]
+        );
+        // Release suction via ctrl = [0.0] -> block detaches and accelerates in +z.
+        for _ in 0..40 {
+            scene.step_ctrl_default(&[0.0]).expect("suction off");
+        }
+        assert_eq!(scene.world.last_total_adhesion_pull_n(), 0.0);
+        assert!(
+            scene.world.qpos()[2] > 0.15,
+            "block must detach and fall away once ctrl = 0, got z = {}",
+            scene.world.qpos()[2]
+        );
     }
 }

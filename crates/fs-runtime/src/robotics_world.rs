@@ -51,7 +51,7 @@ pub use fs_contact::impedance::{
 use fs_contact::impedance::{
     DEFAULT_MANIFOLD_DEDUP_TOL_M, DEFAULT_MAX_CONTACTS_PER_PAIR, ImpedanceResult, MIN_COMPLIANCE,
     ResolvedContactParams, combine_contact_materials, cull_contact_manifold,
-    discover_contact_islands, make_impedance,
+    discover_contact_islands, joint_space_diag_approx, make_impedance,
 };
 use fs_contact::primal_proximal::{
     ConeEncoding, ContactDim, EqualityRow, FrictionLossRow, PrimalContact, PrimalSolution,
@@ -62,7 +62,9 @@ use fs_contact::speculative::{
     SpeculativeScratch, speculative_advance_pair_into,
 };
 pub use fs_control::perturb::{PerturbConfig, PerturbMode, PerturbState, PerturbWrench, RigidPose};
-use fs_control::perturb::{SelectedBodyKinematics, effective_mass_from_inv_trace};
+use fs_control::perturb::{
+    SelectedBodyKinematics, effective_mass_from_inv_trace, paused_free_root_pose_for_child_drag,
+};
 use fs_ga::{Quat, Se3, So3, Twist, Vec3, Wrench};
 use fs_geom::heightfield::HeightFieldChart;
 use fs_math::det;
@@ -581,6 +583,21 @@ impl Default for RoboticsSolverLane {
     }
 }
 
+/// Strategy for computing the diagonal inverse inertia `diagApprox` used by
+/// MuJoCo mass-scaled impedance (`use_mass_scaled_impedance = true`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ImpedanceDiagMode {
+    /// Factor `M_eff = M(q) + h D + h^2 K` once per step via `TreeSparseFactor`
+    /// and evaluate exact `J M_eff^{-1} J^T` per constraint row (default).
+    #[default]
+    ExactTreeFactor,
+    /// Use precomputed reference `InvWeight0` (`body_invweight0` `O(1)` lookup
+    /// for contacts and `dof_invweight0` dot product for joint/tendon/equality
+    /// rows), skipping per-step CRBA and tree factorization for impedance
+    /// (MuJoCo's classic `diagApprox` fast path).
+    InvWeight0Approx,
+}
+
 /// Physical impedance, speculative margin, budget, and sleep settings for [`RoboticsWorld`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoboticsWorldConfig {
@@ -628,6 +645,9 @@ pub struct RoboticsWorldConfig {
     /// via MuJoCo `mj_makeImpedance` (default `true`). Ensures consistent contact
     /// stiffness and equilibrium sag across huge mass ratios (e.g. `0.1 kg` props on `200 kg` robots).
     pub use_mass_scaled_impedance: bool,
+    /// Diagonal inverse-inertia strategy when `use_mass_scaled_impedance` is `true`
+    /// (`ExactTreeFactor` default, or fast `O(1)` `InvWeight0Approx`).
+    pub impedance_diag_mode: ImpedanceDiagMode,
     /// Optional explicit default `solref` overriding `contact_timeconst_s` (default `None`).
     pub default_solref: Option<SolverRef>,
     /// Optional explicit default 5-parameter `solimp` overriding `contact_impedance` (default `None`).
@@ -676,6 +696,7 @@ impl Default for RoboticsWorldConfig {
             sleep_vel_tol: 1.0e-3,
             sleep_steps_required: 20,
             use_mass_scaled_impedance: true,
+            impedance_diag_mode: ImpedanceDiagMode::ExactTreeFactor,
             default_solref: None,
             default_solimp: None,
             friction_mix: FrictionMix::Max,
@@ -931,6 +952,7 @@ pub struct RoboticsWorldCheckpoint {
     last_contacts: Vec<ContactOutcome>,
     last_islands: Vec<ConstraintIsland>,
     last_total_adhesion_pull_n: f64,
+    geom_adhesions: Vec<f64>,
 }
 
 impl RoboticsWorldCheckpoint {
@@ -997,6 +1019,7 @@ pub struct RoboticsWorld {
     metric_ws: DiscreteMetricWorkspace,
     imp_mass: TreeSparseMatrix,
     imp_factor: TreeSparseFactor,
+    invweight0: InvWeight0,
     sensor_cache: SensorEvalCache,
     sensor_raw_buf: Vec<f64>,
     narrowphase_error_count: u64,
@@ -1098,6 +1121,18 @@ impl RoboticsWorld {
                 .map_err(RoboticsWorldError::DiscreteMetric)?;
         let imp_mass = TreeSparseMatrix::new(metric_ws.pattern());
         let imp_factor = TreeSparseFactor::new(metric_ws.pattern());
+        let invweight0 = compute_invweight0(&model, BaseState::stationary(Se3::identity()), &qpos)
+            .or_else(|_| {
+                compute_invweight0(
+                    &model,
+                    BaseState::stationary(Se3::identity()),
+                    &model.neutral_qpos(),
+                )
+            })
+            .unwrap_or_else(|_| InvWeight0 {
+                body_invweight0: vec![[0.0; 2]; model.link_count()],
+                dof_invweight0: vec![0.0; nv],
+            });
         let ntree = model.tree_count();
         let art_ws = ArticulatedWorkspace::new(&model);
         let com_ws = ComFrameWorkspace::new(&model);
@@ -1149,6 +1184,7 @@ impl RoboticsWorld {
             metric_ws,
             imp_mass,
             imp_factor,
+            invweight0,
             sensor_cache,
             sensor_raw_buf: Vec::new(),
             narrowphase_error_count: 0,
@@ -1191,6 +1227,14 @@ impl RoboticsWorld {
     #[must_use]
     pub const fn last_total_adhesion_pull_n(&self) -> f64 {
         self.last_total_adhesion_pull_n
+    }
+
+    /// Borrow the reference diagonal inverse inertia weights (`InvWeight0`)
+    /// precomputed at world construction (used directly by
+    /// [`ImpedanceDiagMode::InvWeight0Approx`]).
+    #[must_use]
+    pub const fn invweight0(&self) -> &InvWeight0 {
+        &self.invweight0
     }
 
     /// Precompute MuJoCo-class reference diagonal inverse inertia weights (`invweight0`)
@@ -1264,6 +1308,9 @@ impl RoboticsWorld {
         }
         let body = self.selected_body_kinematics(link)?;
         let nv = self.model.dof_count();
+        if nv == 0 {
+            return Ok(PerturbState::init(mode, &body, local_grab_point, 1.0, 1.0));
+        }
         let base = BaseState::stationary(Se3::identity());
         com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
             .map_err(RoboticsWorldError::ComFrame)?;
@@ -1387,7 +1434,115 @@ impl RoboticsWorld {
             qfrc_out,
         )
         .map_err(RoboticsWorldError::ComFrame)?;
+        if (wrench.force_world_n.iter().any(|&v| v != 0.0)
+            || wrench.torque_com_world_nm.iter().any(|&v| v != 0.0))
+            && let Some(tid) = self.model.tree_id(link)
+        {
+            self.mark_tree_awake(tid);
+        }
         Ok(wrench)
+    }
+
+    /// Apply a paused-simulation interactive 3D drag target ([`PerturbState`]) on
+    /// `link` by rigidly moving its floating ancestor root body (`JointKind::Free`)
+    /// via `root_new = ref * inv(child) * root_current` (MuJoCo `mjv_applyPerturbPose`),
+    /// returning the updated root link index.
+    ///
+    /// Preserves all other trees' state and fails closed without mutating `qpos` if
+    /// `link` is out of range or belongs to a fixed/pinned tree without a `Free` root.
+    pub fn apply_paused_perturb_pose(
+        &mut self,
+        link: usize,
+        perturb: &PerturbState,
+    ) -> Result<usize, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "perturb link index out of range",
+            ));
+        }
+        let mut root_link = link;
+        while let Some(parent) = self.model.links()[root_link].parent() {
+            root_link = parent;
+        }
+        if self.model.links()[root_link].joint().kind() != JointKind::Free {
+            return Err(RoboticsWorldError::Invalid(
+                "paused perturb pose requires an ancestor JointKind::Free root",
+            ));
+        }
+        let Some(root_qa) = self.model.qpos_adr(root_link) else {
+            return Err(RoboticsWorldError::Invalid(
+                "free root link missing qpos address",
+            ));
+        };
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(&self.model, base, &self.qpos, &self.qvel, &mut self.art_ws)
+            .map_err(RoboticsWorldError::Articulated)?;
+        let child_se3 = fk.world_from_link[link];
+        let root_se3 = fk.world_from_link[root_link];
+        let se3_to_rigid = |s: Se3| -> RigidPose {
+            let p = s.translation();
+            let q = *s.rotation().as_quat();
+            RigidPose {
+                pos: [p.x, p.y, p.z],
+                quat: [q.w, q.x, q.y, q.z],
+            }
+        };
+        let com_local = self.model.links()[link].inertia().center_of_mass();
+        let child_target = perturb.target_body_xpose(
+            [com_local.x, com_local.y, com_local.z],
+            [1.0, 0.0, 0.0, 0.0],
+        );
+        let root_new_rigid = paused_free_root_pose_for_child_drag(
+            child_target,
+            se3_to_rigid(child_se3),
+            se3_to_rigid(root_se3),
+        );
+        let root_new_world = Se3::from_parts(
+            So3::try_from_quat(Quat {
+                w: root_new_rigid.quat[0],
+                x: root_new_rigid.quat[1],
+                y: root_new_rigid.quat[2],
+                z: root_new_rigid.quat[3],
+            })
+            .map_err(ArticulatedError::from)
+            .map_err(RoboticsWorldError::Articulated)?,
+            Vec3::new(
+                root_new_rigid.pos[0],
+                root_new_rigid.pos[1],
+                root_new_rigid.pos[2],
+            ),
+        )
+        .map_err(|_| RoboticsWorldError::Invalid("non-finite paused perturb root pose"))?;
+        let parent_zero_inv = self.model.links()[root_link]
+            .parent_from_child_zero()
+            .inverse()
+            .map_err(|_| RoboticsWorldError::Invalid("non-invertible free root offset"))?;
+        let joint_se3 = parent_zero_inv
+            .compose(root_new_world)
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite free joint pose"))?;
+        let jt = joint_se3.translation();
+        let jq = *joint_se3.rotation().as_quat();
+        let mut next_q = self.qpos.clone();
+        next_q[root_qa] = jt.x;
+        next_q[root_qa + 1] = jt.y;
+        next_q[root_qa + 2] = jt.z;
+        next_q[root_qa + 3] = jq.w;
+        next_q[root_qa + 4] = jq.x;
+        next_q[root_qa + 5] = jq.y;
+        next_q[root_qa + 6] = jq.z;
+        normalize_qpos_quats_into(&self.model, &mut next_q)
+            .map_err(RoboticsWorldError::Articulated)?;
+        let _ = forward_kinematics_into(&self.model, base, &next_q, &self.qvel, &mut self.art_ws)
+            .map_err(RoboticsWorldError::Articulated)?;
+        self.qpos.copy_from_slice(&next_q);
+        self.qpos_next.copy_from_slice(&next_q);
+        self.prepared = None;
+        self.prepared_contacts_stale = true;
+        self.sensor_cache.begin_step();
+        if let Some(tid) = self.model.tree_id(root_link) {
+            self.mark_tree_awake(tid);
+        }
+        Ok(root_link)
     }
 
     /// Number of registered MuJoCo equality constraints.
@@ -1696,6 +1851,11 @@ impl RoboticsWorld {
             last_contacts: self.last_contacts.clone(),
             last_islands: self.last_islands.clone(),
             last_total_adhesion_pull_n: self.last_total_adhesion_pull_n,
+            geom_adhesions: self
+                .geoms
+                .iter()
+                .map(|g| g.material.map_or(0.0, |m| m.adhesion_n))
+                .collect(),
         }
     }
 
@@ -1732,6 +1892,7 @@ impl RoboticsWorld {
                 c.geom_a.is_some_and(|g| g >= self.geoms.len())
                     || c.geom_b.is_some_and(|g| g >= self.geoms.len())
             })
+            || cp.geom_adhesions.len() > self.geoms.len()
         {
             return Err(RoboticsWorldError::Invalid(
                 "checkpoint dimensions or topology mismatch with RoboticsWorld",
@@ -1771,6 +1932,15 @@ impl RoboticsWorld {
         self.last_contacts = cp.last_contacts.clone();
         self.last_islands = cp.last_islands.clone();
         self.last_total_adhesion_pull_n = cp.last_total_adhesion_pull_n;
+        for (gid, &adh) in cp.geom_adhesions.iter().enumerate() {
+            if let Some(ref mut mat) = self.geoms[gid].material {
+                mat.adhesion_n = adh;
+            } else if adh > 0.0 {
+                let mut mat = self.geoms[gid].effective_material(&self.config);
+                mat.adhesion_n = adh;
+                self.geoms[gid].material = Some(mat);
+            }
+        }
         self.metric_ws.reset_constraint_warmstart();
         self.prepared = None;
         self.prepared_contacts_stale = false;
@@ -1862,6 +2032,77 @@ impl RoboticsWorld {
         let id = self.geoms.len();
         self.geoms.push(geom);
         Ok(id)
+    }
+
+    /// Read the active translated-cone normal adhesion pull `[N]` on `geom_id`.
+    #[must_use]
+    pub fn geom_adhesion(&self, geom_id: usize) -> Option<f64> {
+        self.geoms
+            .get(geom_id)
+            .map(|g| g.material.map_or(0.0, |m| m.adhesion_n))
+    }
+
+    /// Update the translated-cone normal adhesion pull `adhesion_n` `[N]` (`>= 0`)
+    /// on registered `geom_id` at runtime (e.g. toggling a suction gripper on/off),
+    /// waking the owning tree so release drops immediately.
+    pub fn set_geom_adhesion(
+        &mut self,
+        geom_id: usize,
+        adhesion_n: f64,
+    ) -> Result<(), RoboticsWorldError> {
+        if !(adhesion_n.is_finite() && adhesion_n >= 0.0) {
+            return Err(RoboticsWorldError::Invalid(
+                "geom adhesion_n must be finite and >= 0",
+            ));
+        }
+        let Some(geom) = self.geoms.get_mut(geom_id) else {
+            return Err(RoboticsWorldError::Invalid("geom_id out of range"));
+        };
+        let mut mat = geom.effective_material(&self.config);
+        mat.adhesion_n = adhesion_n;
+        geom.material = Some(mat);
+        let owner_link = geom.link;
+        if let Some(li) = owner_link
+            && let Some(tid) = self.model.tree_id(li)
+        {
+            self.mark_tree_awake(tid);
+        }
+        self.prepared_contacts_stale = true;
+        Ok(())
+    }
+
+    /// Set the translated-cone normal adhesion pull `adhesion_n` `[N]` (`>= 0`)
+    /// on every registered geom owned by `link` (backing MuJoCo `<adhesion body=.../>`),
+    /// waking `link`'s tree and returning the number of updated geoms.
+    pub fn set_link_adhesion(
+        &mut self,
+        link: usize,
+        adhesion_n: f64,
+    ) -> Result<usize, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid("adhesion link index out of range"));
+        }
+        if !(adhesion_n.is_finite() && adhesion_n >= 0.0) {
+            return Err(RoboticsWorldError::Invalid(
+                "link adhesion_n must be finite and >= 0",
+            ));
+        }
+        let mut count = 0usize;
+        for geom in &mut self.geoms {
+            if geom.link == Some(link) {
+                let mut mat = geom.effective_material(&self.config);
+                mat.adhesion_n = adhesion_n;
+                geom.material = Some(mat);
+                count += 1;
+            }
+        }
+        if let Some(tid) = self.model.tree_id(link) {
+            self.mark_tree_awake(tid);
+        }
+        if count > 0 {
+            self.prepared_contacts_stale = true;
+        }
+        Ok(count)
     }
 
     /// Register an explicit MuJoCo `<pair>` contact override between `geom_a` and `geom_b`.
@@ -3342,8 +3583,15 @@ impl RoboticsWorld {
         let awake_trees = tree_awake.iter().filter(|&&a| a).count();
 
         // Pre-factor M_eff = M(q) + h D + h^2 K once per step in O(nv_awake) for exact
-        // MuJoCo mass-scaled `diagApprox = J M_eff^{-1} J^T`.
-        let has_mass_factor = if self.config.use_mass_scaled_impedance && nv > 0 {
+        // MuJoCo mass-scaled `diagApprox = J M_eff^{-1} J^T`, or skip factorization
+        // under `ImpedanceDiagMode::InvWeight0Approx`.
+        let use_invweight0_diag = self.config.use_mass_scaled_impedance
+            && self.config.impedance_diag_mode == ImpedanceDiagMode::InvWeight0Approx
+            && nv > 0;
+        let has_mass_factor = if self.config.use_mass_scaled_impedance
+            && self.config.impedance_diag_mode == ImpedanceDiagMode::ExactTreeFactor
+            && nv > 0
+        {
             crba_into_masked(
                 &self.model,
                 &self.qpos,
@@ -3531,6 +3779,13 @@ impl RoboticsWorld {
             } else {
                 c.distance - meta.params.includemargin_m
             };
+            let contact_diag = if has_mass_factor {
+                RowDiagSource::Exact(&self.imp_factor, &dof_awake)
+            } else if use_invweight0_diag {
+                RowDiagSource::Scalar(self.invweight0.contact_diag_approx(c.link_a, c.link_b)[0])
+            } else {
+                RowDiagSource::None
+            };
             let imp = eval_row_impedance(
                 meta.params.solref,
                 meta.params.solimp,
@@ -3538,8 +3793,7 @@ impl RoboticsWorld {
                 vn_rel,
                 h,
                 &jac[..nv],
-                has_mass_factor.then_some(&self.imp_factor),
-                &dof_awake,
+                contact_diag,
                 &mut diag_buf,
                 self.config.refsafe_enabled,
                 self.config.normal_compliance,
@@ -3584,6 +3838,13 @@ impl RoboticsWorld {
             compliance: f64,
             owner: UnilateralOwner,
         }
+        let dof_diag_source = if has_mass_factor {
+            RowDiagSource::Exact(&self.imp_factor, &dof_awake)
+        } else if use_invweight0_diag {
+            RowDiagSource::DofWeights(&self.invweight0.dof_invweight0)
+        } else {
+            RowDiagSource::None
+        };
         let mut unilateral_rows: Vec<PreparedUnilateralRow> = Vec::new();
         let lim_margin = self.config.limit_engage_margin;
         for (li, link) in self.model.links().iter().enumerate() {
@@ -3611,8 +3872,7 @@ impl RoboticsWorld {
                         v,
                         h,
                         &jrow,
-                        None,
-                        &dof_awake,
+                        RowDiagSource::None,
                         &mut diag_buf,
                         self.config.refsafe_enabled,
                         self.config.limit_compliance,
@@ -3641,8 +3901,7 @@ impl RoboticsWorld {
                         vn_lim,
                         h,
                         &jrow,
-                        None,
-                        &dof_awake,
+                        RowDiagSource::None,
                         &mut diag_buf,
                         self.config.refsafe_enabled,
                         self.config.limit_compliance,
@@ -3721,8 +3980,7 @@ impl RoboticsWorld {
                             vn_ball,
                             h,
                             &jrow,
-                            has_mass_factor.then_some(&self.imp_factor),
-                            &dof_awake,
+                            dof_diag_source,
                             &mut diag_buf,
                             self.config.refsafe_enabled,
                             ball_comp,
@@ -3769,8 +4027,7 @@ impl RoboticsWorld {
                     ev.velocity,
                     h,
                     &jrow,
-                    has_mass_factor.then_some(&self.imp_factor),
-                    &dof_awake,
+                    dof_diag_source,
                     &mut diag_buf,
                     self.config.refsafe_enabled,
                     self.config.limit_compliance,
@@ -3800,8 +4057,7 @@ impl RoboticsWorld {
                     -ev.velocity,
                     h,
                     &jrow,
-                    has_mass_factor.then_some(&self.imp_factor),
-                    &dof_awake,
+                    dof_diag_source,
                     &mut diag_buf,
                     self.config.refsafe_enabled,
                     self.config.limit_compliance,
@@ -3848,8 +4104,7 @@ impl RoboticsWorld {
                             self.qvel[d],
                             h,
                             &jrow,
-                            has_mass_factor.then_some(&self.imp_factor),
-                            &dof_awake,
+                            dof_diag_source,
                             &mut diag_buf,
                             self.config.refsafe_enabled,
                             self.config.normal_compliance,
@@ -3884,8 +4139,7 @@ impl RoboticsWorld {
                     ev.velocity,
                     h,
                     &jrow,
-                    has_mass_factor.then_some(&self.imp_factor),
-                    &dof_awake,
+                    dof_diag_source,
                     &mut diag_buf,
                     self.config.refsafe_enabled,
                     self.config.normal_compliance,
@@ -3939,8 +4193,11 @@ impl RoboticsWorld {
                     cvel,
                     h,
                     &jrow,
-                    (has_mass_factor && explicit_r.is_none()).then_some(&self.imp_factor),
-                    &dof_awake,
+                    if explicit_r.is_none() {
+                        dof_diag_source
+                    } else {
+                        RowDiagSource::None
+                    },
                     &mut diag_buf,
                     self.config.refsafe_enabled,
                     fallback_r,
@@ -4032,8 +4289,7 @@ impl RoboticsWorld {
                             vel,
                             h,
                             &jrow,
-                            None,
-                            &dof_awake,
+                            RowDiagSource::None,
                             &mut diag_buf,
                             self.config.refsafe_enabled,
                             g.compliance,
@@ -4077,8 +4333,7 @@ impl RoboticsWorld {
                             vel,
                             h,
                             &jrow,
-                            None,
-                            &dof_awake,
+                            RowDiagSource::None,
                             &mut diag_buf,
                             self.config.refsafe_enabled,
                             g.compliance,
@@ -4738,6 +4993,14 @@ fn build_speculative_geom<'a>(
     }
 }
 
+#[derive(Clone, Copy)]
+enum RowDiagSource<'a> {
+    None,
+    Exact(&'a TreeSparseFactor, &'a [bool]),
+    Scalar(f64),
+    DofWeights(&'a [f64]),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_row_impedance(
     solref: SolverRef,
@@ -4746,24 +5009,30 @@ fn eval_row_impedance(
     normal_vel: f64,
     dt_s: f64,
     jac_row: &[f64],
-    factor: Option<&TreeSparseFactor>,
-    dof_awake: &[bool],
+    diag_source: RowDiagSource<'_>,
     diag_buf: &mut [f64],
     refsafe: bool,
     fallback_compliance: f64,
 ) -> Result<ImpedanceResult, RoboticsWorldError> {
-    let diag_opt = if let Some(fac) = factor
-        && !jac_row.is_empty()
-    {
-        fac.solve_into_masked(jac_row, dof_awake, diag_buf)
-            .map_err(RoboticsWorldError::Articulated)?;
-        let mut diag = 0.0_f64;
-        for (&j, &w) in jac_row.iter().zip(diag_buf.iter()) {
-            diag += j * w;
+    let diag_opt = match diag_source {
+        RowDiagSource::None => None,
+        RowDiagSource::Exact(fac, dof_awake) if !jac_row.is_empty() => {
+            fac.solve_into_masked(jac_row, dof_awake, diag_buf)
+                .map_err(RoboticsWorldError::Articulated)?;
+            let mut diag = 0.0_f64;
+            for (&j, &w) in jac_row.iter().zip(diag_buf.iter()) {
+                diag += j * w;
+            }
+            (diag.is_finite() && diag > 1.0e-15).then_some(diag)
         }
-        (diag.is_finite() && diag > 1.0e-15).then_some(diag)
-    } else {
-        None
+        RowDiagSource::Exact(_, _) => None,
+        RowDiagSource::Scalar(diag) => (diag.is_finite() && diag > 1.0e-15).then_some(diag),
+        RowDiagSource::DofWeights(weights) if !jac_row.is_empty() => {
+            joint_space_diag_approx(jac_row, weights)
+                .ok()
+                .filter(|&d| d.is_finite() && d > 1.0e-15)
+        }
+        RowDiagSource::DofWeights(_) => None,
     };
 
     if let Some(diag) = diag_opt {
@@ -7851,5 +8120,186 @@ mod tests {
             (accel_mug - accel_heavy).abs() <= 1.0e-10 * accel_mug.abs(),
             "inertia-normalized drag must give identical acceleration on 0.05 kg ({accel_mug}) vs 50 kg ({accel_heavy})"
         );
+    }
+
+    #[test]
+    fn runtime_adhesion_toggle_invweight0_diag_approx_and_paused_child_drag_work_end_to_end() {
+        // 1. Runtime adhesion toggle: engage suction (25 N) -> hold hanging 1 kg cube against
+        //    +z gravity for 25 steps -> checkpoint -> release suction (0 N) -> cube drops away
+        //    -> restore checkpoint -> suction holds again 0-ULP bit-identically!
+        let cube_model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "suction_cube",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.0, 0.01),
+            )])
+            .expect("cube model"),
+        );
+        let mut cfg_adh = RoboticsWorldConfig::default();
+        cfg_adh.gravity_world = [0.0, 0.0, 9.81]; // pulls away from z=0 plane in +z
+        let mut w_adh = RoboticsWorld::new(
+            Arc::clone(&cube_model),
+            vec![0.0, 0.0, 0.0995, 1.0, 0.0, 0.0, 0.0],
+            vec![0.0; 6],
+            cfg_adh,
+        )
+        .expect("w_adh");
+        w_adh
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.6,
+            ))
+            .expect("ceiling");
+        let gid = w_adh
+            .add_geom(
+                WorldGeom::new(
+                    Some(0),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Box {
+                        half_extents: [0.1, 0.1, 0.1],
+                    }),
+                    0.6,
+                )
+                .with_margin_m(0.005),
+            )
+            .expect("cube geom");
+        assert_eq!(w_adh.geom_adhesion(gid), Some(0.0));
+        assert_eq!(w_adh.set_link_adhesion(0, 25.0).expect("engage suction"), 1);
+        assert_eq!(w_adh.geom_adhesion(gid), Some(25.0));
+
+        let zcmd = WorldCommand::zero(6);
+        for _ in 0..25 {
+            w_adh.step(0.004, &zcmd).expect("hold step");
+        }
+        assert!(w_adh.last_total_adhesion_pull_n() > 8.0);
+        assert!(w_adh.qpos()[2] < 0.105, "suction must hold cube near ceiling");
+
+        let cp = w_adh.checkpoint();
+        for _ in 0..10 {
+            w_adh.step(0.004, &zcmd).expect("hold ref");
+        }
+        let held_ref_z = w_adh.qpos()[2].to_bits();
+
+        // Release suction at runtime -> cube drops away under +9.81 m/s^2 gravity!
+        w_adh.set_geom_adhesion(gid, 0.0).expect("release suction");
+        for _ in 0..40 {
+            w_adh.step(0.004, &zcmd).expect("drop step");
+        }
+        assert_eq!(w_adh.last_total_adhesion_pull_n(), 0.0);
+        assert!(
+            w_adh.qpos()[2] > 0.15,
+            "released cube must fall away from ceiling, got z = {}",
+            w_adh.qpos()[2]
+        );
+
+        // Restore checkpoint -> geom_adhesion restored to 25 N and replays 0-ULP identically!
+        w_adh.restore(&cp).expect("restore suction cp");
+        assert_eq!(w_adh.geom_adhesion(gid), Some(25.0));
+        for _ in 0..10 {
+            w_adh.step(0.004, &zcmd).expect("hold replay");
+        }
+        assert_eq!(w_adh.qpos()[2].to_bits(), held_ref_z);
+
+        // 2. ImpedanceDiagMode::InvWeight0Approx matches ExactTreeFactor resting equilibrium closely
+        //    while skipping per-step CRBA/LDL^T impedance factorization.
+        let run_settle = |mode: ImpedanceDiagMode| -> f64 {
+            let mut cfg = RoboticsWorldConfig::default();
+            cfg.impedance_diag_mode = mode;
+            let mut w = RoboticsWorld::new(
+                Arc::clone(&cube_model),
+                vec![0.0, 0.0, 0.12, 1.0, 0.0, 0.0, 0.0],
+                vec![0.0; 6],
+                cfg,
+            )
+            .expect("w");
+            assert!((w.invweight0().body_invweight0[0][0] - 1.0).abs() < 1.0e-12);
+            w.add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.7,
+            ))
+            .expect("floor");
+            w.add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+                0.7,
+            ))
+            .expect("sphere");
+            let cmd = WorldCommand::zero(6);
+            for _ in 0..80 {
+                w.step(0.004, &cmd).expect("settle");
+            }
+            w.qpos()[2]
+        };
+        let z_exact = run_settle(ImpedanceDiagMode::ExactTreeFactor);
+        let z_approx = run_settle(ImpedanceDiagMode::InvWeight0Approx);
+        assert!(
+            (z_exact - z_approx).abs() < 1.0e-4 && (z_approx - 0.1).abs() < 5.0e-3,
+            "InvWeight0Approx ({z_approx}) must match ExactTreeFactor ({z_exact}) equilibrium"
+        );
+
+        // 3. Paused 3D child-drag rigidly moves ancestor Free root (including non-identity root offset)
+        //    so child reaches exact target pose, and refuses fixed-base chains fail-closed.
+        let arm_model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new(
+                    "torso",
+                    None,
+                    Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.25)).expect("se3"),
+                    JointModel::free(),
+                    iso_inertia(5.0, 0.1),
+                ),
+                Link::new(
+                    "hand",
+                    Some(0),
+                    Se3::from_parts(So3::identity(), Vec3::new(0.4, 0.0, 0.0)).expect("se3"),
+                    JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).expect("rev"),
+                    iso_inertia(0.8, 0.01),
+                ),
+                Link::new(
+                    "fixed_post",
+                    None,
+                    Se3::identity(),
+                    JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).expect("rev2"),
+                    iso_inertia(1.0, 0.02),
+                ),
+            ])
+            .expect("arm model"),
+        );
+        let mut w_arm = RoboticsWorld::new(
+            arm_model,
+            vec![0.1, -0.2, 0.5, 1.0, 0.0, 0.0, 0.0, 0.4, 0.0],
+            vec![0.0; 8],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("w_arm");
+        let mut p_hand = w_arm
+            .init_perturb(1, [0.0, 0.0, 0.0], PerturbMode::BOTH)
+            .expect("init hand perturb");
+        p_hand.move_translation([0.35, -0.15, 0.20]);
+        let root_idx = w_arm
+            .apply_paused_perturb_pose(1, &p_hand)
+            .expect("paused child drag");
+        assert_eq!(root_idx, 0);
+        let hand_after = w_arm.selected_body_kinematics(1).expect("hand kin after");
+        for axis in 0..3 {
+            assert!(
+                (hand_after.xipos[axis] - p_hand.ref_pos[axis]).abs() < 1.0e-12,
+                "child axis {axis} mismatch: {} vs {}",
+                hand_after.xipos[axis],
+                p_hand.ref_pos[axis]
+            );
+        }
+        // Fixed/revolute-root tree must be refused fail-closed.
+        let p_post = w_arm
+            .init_perturb(2, [0.0, 0.0, 0.0], PerturbMode::TRANSLATE)
+            .expect("init post");
+        assert!(w_arm.apply_paused_perturb_pose(2, &p_post).is_err());
     }
 }
