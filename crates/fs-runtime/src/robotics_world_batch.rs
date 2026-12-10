@@ -19,8 +19,17 @@
 
 use core::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// Default hybrid spin-before-park window (`50 µs`, matching MuJoCo `mju_threadPool`)
+/// to avoid OS futex wakeup jitter during tight sub-millisecond RL rollout loops.
+pub const DEFAULT_SPIN_BEFORE_PARK_US: u64 = 50;
+
+/// Maximum atomic-load iterations between `Instant::now()` checks during spinning.
+const SPIN_CHECK_STRIDE: u32 = 32;
 
 use fs_mbd::sensors::{CameraSpec, SensorBinding, SensorScene, SensorStage, SiteSpec};
 
@@ -195,17 +204,35 @@ impl BatchOutcome {
     }
 }
 
-struct PoolState {
-    generation: u64,
-    shutdown: bool,
-    remaining_workers: usize,
-    task: Option<Arc<BatchTask>>,
-    outcomes: Vec<Option<BatchOutcome>>,
+/// Lightweight observability counters for [`RoboticsWorldBatch`] hybrid
+/// spin-then-park dispatch synchronization.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BatchPoolStats {
+    /// Total parallel dispatches executed through the persistent worker pool.
+    pub dispatches: u64,
+    /// Cumulative number of times a worker thread transitioned past the spin
+    /// window into an OS `Condvar` sleep.
+    pub worker_parks: u64,
+    /// Cumulative number of times the coordinator thread transitioned past the
+    /// spin window into an OS `Condvar` sleep awaiting worker completion.
+    pub main_parks: u64,
 }
 
 struct PoolShared {
     worlds: Vec<Mutex<RoboticsWorld>>,
-    state: Mutex<PoolState>,
+    worker_ranges: Vec<Range<usize>>,
+    worker_outcomes: Vec<Mutex<Vec<BatchOutcome>>>,
+    task: RwLock<Option<Arc<BatchTask>>>,
+    generation: AtomicU64,
+    remaining_workers: AtomicUsize,
+    shutdown: AtomicBool,
+    parked_workers: AtomicUsize,
+    main_parked: AtomicBool,
+    spin_before_park_ns: AtomicU64,
+    dispatches: AtomicU64,
+    worker_parks: AtomicU64,
+    main_parks: AtomicU64,
+    park_mu: Mutex<()>,
     start_cv: Condvar,
     done_cv: Condvar,
 }
@@ -236,47 +263,58 @@ impl RoboticsWorldBatch {
             return Err(RoboticsWorldError::Invalid("num_workers must be >= 1"));
         }
         let n = worlds.len();
-        let locked_worlds: Vec<Mutex<RoboticsWorld>> = worlds.into_iter().map(Mutex::new).collect();
-        let outcomes = (0..n).map(|_| None).collect();
-        let shared = Arc::new(PoolShared {
-            worlds: locked_worlds,
-            state: Mutex::new(PoolState {
-                generation: 0,
-                shutdown: false,
-                remaining_workers: 0,
-                task: None,
-                outcomes,
-            }),
-            start_cv: Condvar::new(),
-            done_cv: Condvar::new(),
-        });
-
         let effective = if n <= 1 || num_workers == 1 {
             0
         } else {
             num_workers.min(n)
         };
-        let mut workers = Vec::with_capacity(effective);
+        let mut worker_ranges = Vec::with_capacity(effective);
+        let mut worker_outcomes = Vec::with_capacity(effective);
         if effective > 0 {
             let base = n / effective;
             let rem = n % effective;
             let mut cursor = 0usize;
             for wid in 0..effective {
                 let len = base + usize::from(wid < rem);
-                let range = cursor..cursor + len;
+                worker_ranges.push(cursor..cursor + len);
+                worker_outcomes.push(Mutex::new(Vec::with_capacity(len)));
                 cursor += len;
-                let shared_clone = Arc::clone(&shared);
-                let spawn_res = thread::Builder::new()
-                    .name(format!("fs-robotics-batch-{wid}"))
-                    .spawn(move || worker_loop(&shared_clone, range));
-                match spawn_res {
-                    Ok(handle) => workers.push(handle),
-                    Err(_) => {
-                        shutdown_workers(&shared, &mut workers);
-                        return Err(RoboticsWorldError::Invalid(
-                            "failed to spawn persistent RoboticsWorldBatch worker thread",
-                        ));
-                    }
+            }
+        }
+        let locked_worlds: Vec<Mutex<RoboticsWorld>> = worlds.into_iter().map(Mutex::new).collect();
+        let shared = Arc::new(PoolShared {
+            worlds: locked_worlds,
+            worker_ranges,
+            worker_outcomes,
+            task: RwLock::new(None),
+            generation: AtomicU64::new(0),
+            remaining_workers: AtomicUsize::new(0),
+            shutdown: AtomicBool::new(false),
+            parked_workers: AtomicUsize::new(0),
+            main_parked: AtomicBool::new(false),
+            spin_before_park_ns: AtomicU64::new(DEFAULT_SPIN_BEFORE_PARK_US.saturating_mul(1_000)),
+            dispatches: AtomicU64::new(0),
+            worker_parks: AtomicU64::new(0),
+            main_parks: AtomicU64::new(0),
+            park_mu: Mutex::new(()),
+            start_cv: Condvar::new(),
+            done_cv: Condvar::new(),
+        });
+
+        let mut workers = Vec::with_capacity(effective);
+        for wid in 0..effective {
+            let range = shared.worker_ranges[wid].clone();
+            let shared_clone = Arc::clone(&shared);
+            let spawn_res = thread::Builder::new()
+                .name(format!("fs-robotics-batch-{wid}"))
+                .spawn(move || worker_loop(&shared_clone, wid, range));
+            match spawn_res {
+                Ok(handle) => workers.push(handle),
+                Err(_) => {
+                    shutdown_workers(&shared, &mut workers);
+                    return Err(RoboticsWorldError::Invalid(
+                        "failed to spawn persistent RoboticsWorldBatch worker thread",
+                    ));
                 }
             }
         }
@@ -286,6 +324,37 @@ impl RoboticsWorldBatch {
             quarantined: vec![false; n],
             workers,
         })
+    }
+
+    /// Configure the bounded spin-before-park duration used by workers and the
+    /// coordinator before falling back to OS `Condvar` parking (default `50 µs`;
+    /// pass `Duration::ZERO` for immediate OS parking).
+    #[must_use]
+    pub fn with_spin_before_park(self, duration: Duration) -> Self {
+        self.set_spin_before_park(duration);
+        self
+    }
+
+    /// Update the hybrid spin-before-park duration at runtime.
+    pub fn set_spin_before_park(&self, duration: Duration) {
+        let ns = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+        self.shared.spin_before_park_ns.store(ns, Ordering::Relaxed);
+    }
+
+    /// Current hybrid spin-before-park duration.
+    #[must_use]
+    pub fn spin_before_park(&self) -> Duration {
+        Duration::from_nanos(self.shared.spin_before_park_ns.load(Ordering::Relaxed))
+    }
+
+    /// Snapshot of cumulative dispatch and parking counters.
+    #[must_use]
+    pub fn stats(&self) -> BatchPoolStats {
+        BatchPoolStats {
+            dispatches: self.shared.dispatches.load(Ordering::Relaxed),
+            worker_parks: self.shared.worker_parks.load(Ordering::Relaxed),
+            main_parks: self.shared.main_parks.load(Ordering::Relaxed),
+        }
     }
 
     /// Number of worlds held in this batch.
@@ -708,31 +777,53 @@ impl RoboticsWorldBatch {
                 .map(|idx| eval_world(&self.shared.worlds[idx], idx, &task))
                 .collect()
         } else {
-            let mut state = self
-                .shared
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for slot in &mut state.outcomes {
+            {
+                let mut slot = self
+                    .shared
+                    .task
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *slot = Some(Arc::new(task));
+            }
+            self.shared.dispatches.fetch_add(1, Ordering::Relaxed);
+            self.shared
+                .remaining_workers
+                .store(self.workers.len(), Ordering::Release);
+            let next_gen = self.shared.generation.load(Ordering::Relaxed).wrapping_add(1);
+            self.shared.generation.store(next_gen, Ordering::SeqCst);
+
+            // Dekker SeqCst check: only acquire `park_mu` & issue `notify_all` if at least
+            // one worker is parked or entering park. Hot-spinning workers wake with 0 syscalls.
+            if self.shared.parked_workers.load(Ordering::SeqCst) > 0 {
+                let _guard = self
+                    .shared
+                    .park_mu
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.shared.start_cv.notify_all();
+            }
+
+            // Coordinator hybrid spin-then-park wait for `remaining_workers == 0`.
+            wait_for_workers_done(&self.shared);
+
+            {
+                let mut slot = self
+                    .shared
+                    .task
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 *slot = None;
             }
-            state.task = Some(Arc::new(task));
-            state.remaining_workers = self.workers.len();
-            state.generation = state.generation.wrapping_add(1);
-            self.shared.start_cv.notify_all();
-            while state.remaining_workers > 0 {
-                state = self
-                    .shared
-                    .done_cv
-                    .wait(state)
+
+            let mut collected = Vec::with_capacity(n);
+            for w_out in &self.shared.worker_outcomes {
+                let mut guard = w_out
+                    .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                collected.extend(guard.drain(..));
             }
-            state.task = None;
-            state
-                .outcomes
-                .iter_mut()
-                .map(|slot| slot.take().expect("every world index is assigned to one worker"))
-                .collect()
+            debug_assert_eq!(collected.len(), n);
+            collected
         };
         for (idx, outcome) in outcomes.iter().enumerate() {
             if let Some(q) = outcome.quarantine_update() {
@@ -749,16 +840,54 @@ impl Drop for RoboticsWorldBatch {
     }
 }
 
+fn wait_for_workers_done(shared: &PoolShared) {
+    if shared.remaining_workers.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let spin_ns = shared.spin_before_park_ns.load(Ordering::Relaxed);
+    if spin_ns > 0 {
+        let start = Instant::now();
+        loop {
+            for _ in 0..SPIN_CHECK_STRIDE {
+                if shared.remaining_workers.load(Ordering::Acquire) == 0 {
+                    return;
+                }
+                core::hint::spin_loop();
+            }
+            if start.elapsed().as_nanos() >= u128::from(spin_ns) {
+                break;
+            }
+        }
+    }
+    let mut guard = shared
+        .park_mu
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    shared.main_parked.store(true, Ordering::SeqCst);
+    let mut parked_once = false;
+    while shared.remaining_workers.load(Ordering::SeqCst) > 0 {
+        if !parked_once {
+            shared.main_parks.fetch_add(1, Ordering::Relaxed);
+            parked_once = true;
+        }
+        guard = shared
+            .done_cv
+            .wait(guard)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    shared.main_parked.store(false, Ordering::SeqCst);
+}
+
 fn shutdown_workers(shared: &PoolShared, workers: &mut Vec<JoinHandle<()>>) {
     if workers.is_empty() {
         return;
     }
+    shared.shutdown.store(true, Ordering::SeqCst);
     {
-        let mut state = shared
-            .state
+        let _guard = shared
+            .park_mu
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.shutdown = true;
         shared.start_cv.notify_all();
     }
     for handle in workers.drain(..) {
@@ -766,47 +895,91 @@ fn shutdown_workers(shared: &PoolShared, workers: &mut Vec<JoinHandle<()>>) {
     }
 }
 
-fn worker_loop(shared: &PoolShared, range: Range<usize>) {
+fn worker_loop(shared: &PoolShared, worker_id: usize, range: Range<usize>) {
     let mut seen_gen = 0u64;
     let mut local = Vec::with_capacity(range.len());
     loop {
-        let task = {
-            let mut state = shared
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while !state.shutdown && state.generation == seen_gen {
-                state = shared
-                    .start_cv
-                    .wait(state)
+        // Hybrid spin-then-park wait for next generation or shutdown.
+        let mut next_gen = shared.generation.load(Ordering::Acquire);
+        if next_gen == seen_gen && !shared.shutdown.load(Ordering::Acquire) {
+            let spin_ns = shared.spin_before_park_ns.load(Ordering::Relaxed);
+            if spin_ns > 0 {
+                let start = Instant::now();
+                'spin: loop {
+                    for _ in 0..SPIN_CHECK_STRIDE {
+                        next_gen = shared.generation.load(Ordering::Acquire);
+                        if next_gen != seen_gen || shared.shutdown.load(Ordering::Acquire) {
+                            break 'spin;
+                        }
+                        core::hint::spin_loop();
+                    }
+                    if start.elapsed().as_nanos() >= u128::from(spin_ns) {
+                        break;
+                    }
+                }
+            }
+            if next_gen == seen_gen && !shared.shutdown.load(Ordering::Acquire) {
+                let mut guard = shared
+                    .park_mu
+                    .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                shared.parked_workers.fetch_add(1, Ordering::SeqCst);
+                let mut parked_once = false;
+                loop {
+                    if shared.shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    next_gen = shared.generation.load(Ordering::SeqCst);
+                    if next_gen != seen_gen {
+                        break;
+                    }
+                    if !parked_once {
+                        shared.worker_parks.fetch_add(1, Ordering::Relaxed);
+                        parked_once = true;
+                    }
+                    guard = shared
+                        .start_cv
+                        .wait(guard)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                shared.parked_workers.fetch_sub(1, Ordering::SeqCst);
             }
-            if state.shutdown {
-                break;
-            }
-            seen_gen = state.generation;
+        }
+        if shared.shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        seen_gen = next_gen;
+
+        let task = {
+            let slot = shared
+                .task
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             Arc::clone(
-                state
-                    .task
-                    .as_ref()
+                slot.as_ref()
                     .expect("task is always installed before advancing generation"),
             )
         };
 
         local.clear();
         for idx in range.clone() {
-            local.push((idx, eval_world(&shared.worlds[idx], idx, &task)));
+            local.push(eval_world(&shared.worlds[idx], idx, &task));
+        }
+        {
+            let mut out_guard = shared.worker_outcomes[worker_id]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            out_guard.clear();
+            out_guard.extend(local.drain(..));
         }
 
-        let mut state = shared
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (idx, outcome) in local.drain(..) {
-            state.outcomes[idx] = Some(outcome);
-        }
-        state.remaining_workers -= 1;
-        if state.remaining_workers == 0 {
+        if shared.remaining_workers.fetch_sub(1, Ordering::SeqCst) == 1
+            && shared.main_parked.load(Ordering::SeqCst)
+        {
+            let _guard = shared
+                .park_mu
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             shared.done_cv.notify_one();
         }
     }
@@ -1527,6 +1700,75 @@ mod tests {
         assert!(r_res.iter().all(Result::is_ok));
         for i in 0..4 {
             assert_eq!(b4.with_world(i, |w| w.time_s()).expect("t"), 0.0);
+        }
+    }
+
+    #[test]
+    fn hybrid_spin_then_park_preserves_bit_exact_parity_and_clean_park_wake() {
+        let make_worlds = || {
+            vec![
+                make_dropping_sphere(0.18, 1.5),
+                make_hinge_world(0.45),
+                make_dropping_sphere(0.24, 1.8),
+                make_hinge_world(-0.35),
+            ]
+        };
+        let mut b_seq = RoboticsWorldBatch::new(make_worlds(), 1).expect("seq");
+        let mut b_park = RoboticsWorldBatch::new(make_worlds(), 4)
+            .expect("park")
+            .with_spin_before_park(Duration::ZERO);
+        let mut b_hybrid = RoboticsWorldBatch::new(make_worlds(), 4)
+            .expect("hybrid")
+            .with_spin_before_park(Duration::from_micros(DEFAULT_SPIN_BEFORE_PARK_US));
+        assert_eq!(
+            b_hybrid.spin_before_park(),
+            Duration::from_micros(DEFAULT_SPIN_BEFORE_PARK_US)
+        );
+
+        let mut cmds = vec![
+            WorldCommand::zero(6),
+            WorldCommand::zero(1),
+            WorldCommand::zero(6),
+            WorldCommand::zero(1),
+        ];
+        cmds[1].qfrc_applied[0] = 0.8;
+        cmds[3].qfrc_applied[0] = -0.6;
+
+        // Burst of 12 back-to-back dispatches, an explicit idle gap past the 50 us spin window
+        // so workers cleanly transition to OS Condvar parking, then 8 more dispatches after wake.
+        for step in 0..20 {
+            if step == 12 {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let r_seq = b_seq.step_all(0.004, &cmds).expect("seq step");
+            let r_park = b_park.step_all(0.004, &cmds).expect("park step");
+            let r_hyb = b_hybrid.step_all(0.004, &cmds).expect("hyb step");
+            assert!(r_seq.iter().all(Result::is_ok));
+            assert!(r_park.iter().all(Result::is_ok));
+            assert!(r_hyb.iter().all(Result::is_ok));
+        }
+
+        let st_hyb = b_hybrid.stats();
+        assert_eq!(st_hyb.dispatches, 20);
+        assert!(
+            st_hyb.worker_parks >= 1,
+            "workers should park cleanly during idle gap > 50 us (stats={st_hyb:?})"
+        );
+        let st_park = b_park.stats();
+        assert_eq!(st_park.dispatches, 20);
+
+        for i in 0..4 {
+            let q_seq: Vec<u64> = b_seq
+                .with_world(i, |w| w.qpos().iter().copied().map(f64::to_bits).collect())
+                .expect("q_seq");
+            let q_park: Vec<u64> = b_park
+                .with_world(i, |w| w.qpos().iter().copied().map(f64::to_bits).collect())
+                .expect("q_park");
+            let q_hyb: Vec<u64> = b_hybrid
+                .with_world(i, |w| w.qpos().iter().copied().map(f64::to_bits).collect())
+                .expect("q_hyb");
+            assert_eq!(q_park, q_seq, "world {i} pure-park parity drift");
+            assert_eq!(q_hyb, q_seq, "world {i} hybrid spin-park parity drift");
         }
     }
 }
