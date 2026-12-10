@@ -2521,8 +2521,8 @@ fn i6_closed_form_inverse_skip_and_inverse_fd_match_forward_and_analytic_hessian
     let extra_constraints = [OwnedConstraintRow {
         dof_indices: vec![9],
         jacobian: vec![1.0],
-        base_aref: 2.0,
-        vel_damping: 0.5,
+        base_reference_accel: 2.0,
+        vel_damping_gain: 0.5,
         stiffness: 0.0,
         damping: 0.5,
         impedance: 0.9,
@@ -2550,7 +2550,7 @@ fn i6_closed_form_inverse_skip_and_inverse_fd_match_forward_and_analytic_hessian
     let ns = total_sensor_dim(&bindings);
 
     let mut config = StepSkipConfig::minimal(0.005, Vec3::new(0.0, 0.0, -9.81), &actuators);
-    config.extra_constraints = &extra_constraints;
+    config.static_constraints = &extra_constraints;
     config.sensors = Some(StepSensorSuite {
         scene: &scene,
         bindings: &bindings,
@@ -2691,7 +2691,9 @@ fn i6_closed_form_inverse_skip_and_inverse_fd_match_forward_and_analytic_hessian
     .expect("refresh raw_mass");
     let m99 = ws.raw_mass().entry(9, 9);
     let h = config.timestep;
-    let expected_df_da_99 = m99 + h * 1.2 + (h * h) * 10.0 + (1.0 / r_eff_con);
+    // DiscreteMetric constraint compliance folds `h * b_con` into `r_eff = R / (1 + h * b_con)`:
+    let inv_r_eff_con = (1.0 + h * extra_constraints[0].damping) / r_eff_con;
+    let expected_df_da_99 = m99 + h * 1.2 + (h * h) * 10.0 + inv_r_eff_con;
     let df_da = res_skip.df_da.as_ref().expect("df_da");
     assert!(
         (df_da[9 * nv + 9] - expected_df_da_99).abs() <= 1.0e-7,
