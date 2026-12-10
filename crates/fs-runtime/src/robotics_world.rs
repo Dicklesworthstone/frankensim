@@ -49,6 +49,8 @@ use fs_contact::broad_phase::sap::{SapBodyInput, SapBroadPhase, SapGeomInput, Sa
 use fs_contact::dispatch::{
     DispatchConfig, DispatchError, GeomCollider, NarrowphaseScratch, PosedGeom, collide_geom_pair,
 };
+pub use fs_contact::frictional_multicontact::surfacevel::GeomSurfaceVelocity;
+use fs_contact::frictional_multicontact::surfacevel::relative_contact_surface_velocity;
 pub use fs_contact::impedance::{
     ConstraintIsland, ContactMaterial, ContactPairOverride, FrictionMix, SolverImp, SolverRef,
 };
@@ -372,6 +374,10 @@ pub struct WorldGeom {
     /// static geoms sharing `id`. When `None`, each static geom is culled
     /// independently so a floor, wall, and counter never crowd each other out.
     pub fixture_group: Option<u32>,
+    /// Local-frame 6D tangential/spin surface velocity (`linear_local [m/s]`,
+    /// `angular_local [rad/s]`) for conveyor belts, powered rollers, and
+    /// spinning turntables (MuJoCo `geom_surfacevel[6]`).
+    pub surface_vel: GeomSurfaceVelocity,
 }
 
 impl WorldGeom {
@@ -389,7 +395,16 @@ impl WorldGeom {
             margin_m: 0.0,
             material: None,
             fixture_group: None,
+            surface_vel: GeomSurfaceVelocity::ZERO,
         }
+    }
+
+    /// Assign a 6D local surface velocity (`linear_local`, `angular_local`) for
+    /// conveyor belts, powered rollers, or spinning turntables.
+    #[must_use]
+    pub const fn with_surface_velocity(mut self, surface_vel: GeomSurfaceVelocity) -> Self {
+        self.surface_vel = surface_vel;
+        self
     }
 
     /// Assign a static fixture group ID so multi-box fixtures cull together.
@@ -1047,6 +1062,7 @@ pub struct RoboticsWorldCheckpoint {
     last_total_adhesion_pull_n: f64,
     last_pgs_receipt: Option<PgsNesterovReceipt>,
     geom_adhesions: Vec<f64>,
+    geom_surface_vels: Vec<GeomSurfaceVelocity>,
 }
 
 impl RoboticsWorldCheckpoint {
@@ -1973,6 +1989,7 @@ impl RoboticsWorld {
                 .iter()
                 .map(|g| g.material.map_or(0.0, |m| m.adhesion_n))
                 .collect(),
+            geom_surface_vels: self.geoms.iter().map(|g| g.surface_vel).collect(),
         }
     }
 
@@ -2010,6 +2027,7 @@ impl RoboticsWorld {
                     || c.geom_b.is_some_and(|g| g >= self.geoms.len())
             })
             || cp.geom_adhesions.len() > self.geoms.len()
+            || cp.geom_surface_vels.len() > self.geoms.len()
         {
             return Err(RoboticsWorldError::Invalid(
                 "checkpoint dimensions or topology mismatch with RoboticsWorld",
@@ -2058,6 +2076,9 @@ impl RoboticsWorld {
                 mat.adhesion_n = adh;
                 self.geoms[gid].material = Some(mat);
             }
+        }
+        for (gid, &svel) in cp.geom_surface_vels.iter().enumerate() {
+            self.geoms[gid].surface_vel = svel;
         }
         self.metric_ws.reset_constraint_warmstart();
         self.prepared = None;
@@ -2130,6 +2151,11 @@ impl RoboticsWorld {
             && mat.validate().is_err()
         {
             return Err(RoboticsWorldError::Invalid("invalid geom ContactMaterial"));
+        }
+        if !geom.surface_vel.is_finite() {
+            return Err(RoboticsWorldError::Invalid(
+                "geom surface_vel must be finite",
+            ));
         }
         let _ = se3_to_collider_pose(geom.local_pose)?;
         match &geom.shape {
@@ -2221,6 +2247,48 @@ impl RoboticsWorld {
             self.prepared_contacts_stale = true;
         }
         Ok(count)
+    }
+
+    /// Return the configured 6D local surface velocity of registered geom `geom_id`.
+    #[must_use]
+    pub fn geom_surface_velocity(&self, geom_id: usize) -> Option<GeomSurfaceVelocity> {
+        self.geoms.get(geom_id).map(|g| g.surface_vel)
+    }
+
+    /// Update the 6D local surface velocity of registered geom `geom_id` at runtime
+    /// (e.g. conveyor belt speed or turntable angular rate).
+    ///
+    /// Wakes the owning tree (or all dynamic trees when activating a moving static
+    /// world conveyor) and marks any cached prepared contacts stale.
+    pub fn set_geom_surface_velocity(
+        &mut self,
+        geom_id: usize,
+        surface_vel: GeomSurfaceVelocity,
+    ) -> Result<(), RoboticsWorldError> {
+        if !surface_vel.is_finite() {
+            return Err(RoboticsWorldError::Invalid(
+                "geom surface_vel must be finite",
+            ));
+        }
+        let Some(geom) = self.geoms.get_mut(geom_id) else {
+            return Err(RoboticsWorldError::Invalid("geom_id out of range"));
+        };
+        let changed = geom.surface_vel != surface_vel;
+        geom.surface_vel = surface_vel;
+        let owner_link = geom.link;
+        if changed || !surface_vel.is_zero() {
+            if let Some(li) = owner_link {
+                if let Some(tid) = self.model.tree_id(li) {
+                    self.mark_tree_awake(tid);
+                }
+            } else {
+                for tid in 0..self.tree_awake.len() {
+                    self.mark_tree_awake(tid);
+                }
+            }
+            self.prepared_contacts_stale = true;
+        }
+        Ok(())
     }
 
     /// Register an explicit MuJoCo `<pair>` contact override between `geom_a` and `geom_b`.
@@ -3159,8 +3227,24 @@ impl RoboticsWorld {
                 if !awake_after[tid] {
                     continue;
                 }
+                let on_moving_surface = self.last_contacts.iter().any(|c| {
+                    if matches!(c.regime, ContactRegime::Separated) {
+                        return false;
+                    }
+                    let touches_tid = c.link_a.and_then(|l| self.model.tree_id(l)) == Some(tid)
+                        || c.link_b.and_then(|l| self.model.tree_id(l)) == Some(tid);
+                    touches_tid
+                        && (c
+                            .geom_a
+                            .and_then(|g| self.geoms.get(g))
+                            .is_some_and(|g| !g.surface_vel.is_zero())
+                            || c.geom_b
+                                .and_then(|g| self.geoms.get(g))
+                                .is_some_and(|g| !g.surface_vel.is_zero()))
+                });
                 if !self.tree_awake[tid]
                     || tree_has_active_command(&self.model, tid, &prep.command)
+                    || on_moving_surface
                 {
                     self.tree_dormant_steps[tid] = 0;
                     continue;
@@ -4355,6 +4439,7 @@ impl RoboticsWorld {
             jac: Vec<f64>,
             imp: ImpedanceResult,
             aref: [f64; 6],
+            surface_vel: [f64; 3],
         }
         let mut prepared_contacts: Vec<PreparedContactRow> = Vec::with_capacity(total_contacts);
         for &(c, meta) in &unified_contacts {
@@ -4409,6 +4494,55 @@ impl RoboticsWorld {
                 self.config.refsafe_enabled,
                 self.config.normal_compliance,
             )?;
+            // Project optional per-geom moving surface velocities (`geom_b - geom_a`)
+            // onto `[tangent1, tangent2, normal_spin]`, matching MuJoCo `surfacevel[3]`.
+            let svel_a = meta
+                .geom_a
+                .and_then(|gid| self.geoms.get(gid))
+                .map_or(GeomSurfaceVelocity::ZERO, |g| g.surface_vel);
+            let svel_b = meta
+                .geom_b
+                .and_then(|gid| self.geoms.get(gid))
+                .map_or(GeomSurfaceVelocity::ZERO, |g| g.surface_vel);
+            let surface_vel = if d_usize >= 3 && (!svel_a.is_zero() || !svel_b.is_zero()) {
+                let geom_world_frame = |gid_opt: Option<usize>| -> Result<([f64; 3], [[f64; 3]; 3]), RoboticsWorldError> {
+                    let Some(gid) = gid_opt else {
+                        return Ok(([0.0; 3], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]));
+                    };
+                    let g = &self.geoms[gid];
+                    let wse3 = match g.link {
+                        None => g.local_pose,
+                        Some(li) => prep.link_poses[li]
+                            .compose(g.local_pose)
+                            .map_err(|_| RoboticsWorldError::Invalid("non-finite geom world pose"))?,
+                    };
+                    let t = wse3.translation();
+                    let rm = wse3.rotation().matrix().m;
+                    Ok((
+                        [t.x, t.y, t.z],
+                        [
+                            [rm[0], rm[1], rm[2]],
+                            [rm[3], rm[4], rm[5]],
+                            [rm[6], rm[7], rm[8]],
+                        ],
+                    ))
+                };
+                let (pos_a, rot_a) = geom_world_frame(meta.geom_a)?;
+                let (pos_b, rot_b) = geom_world_frame(meta.geom_b)?;
+                relative_contact_surface_velocity(
+                    svel_a,
+                    pos_a,
+                    rot_a,
+                    svel_b,
+                    pos_b,
+                    rot_b,
+                    c.position,
+                    [c.normal, c.tangent1, c.tangent2],
+                )
+                .map_err(|_| RoboticsWorldError::Invalid("non-finite contact surface velocity"))?
+            } else {
+                [0.0; 3]
+            };
             let mut aref = [0.0_f64; 6];
             aref[0] = imp.aref_normal;
             for r in 1..d_usize {
@@ -4416,7 +4550,8 @@ impl RoboticsWorld {
                 for col in 0..nv {
                     vt += jac[r * nv + col] * self.qvel[col];
                 }
-                aref[r] = imp.aref_tangent(vt);
+                let v_surf = if r <= 3 { surface_vel[r - 1] } else { 0.0 };
+                aref[r] = imp.aref_tangent(vt + v_surf);
             }
             prepared_contacts.push(PreparedContactRow {
                 contact: c,
@@ -4425,6 +4560,7 @@ impl RoboticsWorld {
                 jac,
                 imp,
                 aref,
+                surface_vel,
             });
         }
 
@@ -5065,6 +5201,7 @@ impl RoboticsWorld {
                         friction_force,
                         cone_ref_fn,
                         false,
+                        pc.surface_vel,
                     ));
                 }
                 for (k, eq) in prepared_eq_rows.iter().enumerate() {
@@ -5388,6 +5525,7 @@ impl RoboticsWorld {
                         ft,
                         fn_ref,
                         true,
+                        pc.surface_vel,
                     ));
                 }
                 for (k, eq) in prepared_eq_rows.iter().enumerate() {
@@ -5821,6 +5959,7 @@ fn build_contact_outcome(
     friction_force: [f64; 5],
     cone_ref_fn: f64,
     box_cone: bool,
+    surface_vel: [f64; 3],
 ) -> ContactOutcome {
     let d_usize = dim as usize;
     let mut v_post = [0.0_f64; 6];
@@ -5832,8 +5971,16 @@ fn build_contact_outcome(
         }
         v_post[r] = s;
     }
+    let mut v_slip = v_post;
+    if d_usize >= 3 {
+        v_slip[1] += surface_vel[0];
+        v_slip[2] += surface_vel[1];
+    }
+    if d_usize >= 4 {
+        v_slip[3] += surface_vel[2];
+    }
     let slip_velocity_m_s = if d_usize >= 3 {
-        [v_post[1], v_post[2]]
+        [v_slip[1], v_slip[2]]
     } else {
         [0.0, 0.0]
     };
@@ -5842,7 +5989,7 @@ fn build_contact_outcome(
     );
     let mut fric_dot_v = 0.0_f64;
     for j in 0..dim.friction_dim() {
-        fric_dot_v += friction_force[j] * v_post[j + 1];
+        fric_dot_v += friction_force[j] * v_slip[j + 1];
     }
     let dissipated_power_w = (-fric_dot_v).max(0.0);
 
@@ -9318,5 +9465,152 @@ mod tests {
         assert_eq!(f_div.steps_executed, 1);
         // Diverged frame is NOT pushed onto history so scrub-back stays clean.
         assert_eq!(f_div.history_len, 4);
+    }
+
+    #[test]
+    fn conveyor_surface_velocity_captures_sleeping_box_spins_turntable_and_replays_0_ulp() {
+        let model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "crate",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.0, 0.01),
+            )])
+            .expect("model"),
+        );
+
+        // 1. Box settles to sleep on stationary floor, then conveyor turns on at +1.2 m/s along +x
+        //    -> wakes box, accelerates it via friction up to exact belt speed 1.2 m/s (zero slip, Sticking!).
+        for lane in [
+            RoboticsSolverLane::default(),
+            RoboticsSolverLane::DualCoupledCones {
+                encoding: ConeEncoding::Elliptic,
+                solver: PgsNesterovConfig::default(),
+            },
+            RoboticsSolverLane::DualScalarBox,
+        ] {
+            let mut cfg = RoboticsWorldConfig::default();
+            cfg.solver_lane = lane;
+            cfg.enable_sleep = true;
+            cfg.sleep_steps_required = 5;
+            let mut w = RoboticsWorld::new(
+                Arc::clone(&model),
+                vec![0.0, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0],
+                vec![0.0; 6],
+                cfg,
+            )
+            .expect("world");
+            let belt_gid = w
+                .add_geom(WorldGeom::new(
+                    None,
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Plane),
+                    0.6,
+                ))
+                .expect("belt");
+            w.add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.1, 0.1, 0.1],
+                }),
+                0.6,
+            ))
+            .expect("box");
+            let cmd = WorldCommand::zero(6);
+            for _ in 0..60 {
+                w.step(0.004, &cmd).expect("settle");
+            }
+            assert!(!w.tree_awake()[0], "box should be asleep before belt starts");
+
+            // Turn on conveyor belt at +1.2 m/s!
+            w.set_geom_surface_velocity(belt_gid, GeomSurfaceVelocity::linear([1.2, 0.0, 0.0]))
+                .expect("start belt");
+            assert!(w.tree_awake()[0], "starting static conveyor must wake resting trees");
+
+            let cp = w.checkpoint();
+            for _ in 0..120 {
+                w.step(0.004, &cmd).expect("ride belt");
+            }
+            assert!(
+                (w.qvel()[0] - 1.2).abs() < 0.05,
+                "lane={lane:?}: box must accelerate to belt speed 1.2 m/s, got vx={}",
+                w.qvel()[0]
+            );
+            assert!(w.qpos()[0] > 0.35, "box must translate along belt: x={}", w.qpos()[0]);
+            // Once captured at belt speed, relative slip speed is near zero and contacts are Sticking!
+            assert!(!w.last_contacts().is_empty());
+            for c in w.last_contacts() {
+                assert!(
+                    c.slip_speed_m_s < 0.05,
+                    "lane={lane:?}: captured box should have near-zero relative slip, got {}",
+                    c.slip_speed_m_s
+                );
+            }
+
+            // Checkpoint restore replays conveyor speed 0-ULP identically on coupled-cone lanes.
+            if !matches!(lane, RoboticsSolverLane::DualScalarBox) {
+                let ref_x = w.qpos()[0].to_bits();
+                w.set_geom_surface_velocity(belt_gid, GeomSurfaceVelocity::ZERO)
+                    .expect("stop belt");
+                w.restore(&cp).expect("restore belt cp");
+                assert_eq!(
+                    w.geom_surface_velocity(belt_gid),
+                    Some(GeomSurfaceVelocity::linear([1.2, 0.0, 0.0]))
+                );
+                for _ in 0..120 {
+                    w.step(0.004, &cmd).expect("replay belt");
+                }
+                assert_eq!(w.qpos()[0].to_bits(), ref_x);
+            }
+        }
+
+        // 2. Spinning turntable (angular_local = [0, 0, +2.0] rad/s) with condim = 4 spins a centered box!
+        let mut w_spin = RoboticsWorld::new(
+            Arc::clone(&model),
+            vec![0.0, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0],
+            vec![0.0; 6],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("w_spin");
+        w_spin
+            .add_geom(
+                WorldGeom::new(
+                    None,
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Plane),
+                    0.8,
+                )
+                .with_condim(ContactDim::Spin4)
+                .with_surface_velocity(GeomSurfaceVelocity::angular([0.0, 0.0, 2.0])),
+            )
+            .expect("turntable");
+        w_spin
+            .add_geom(
+                WorldGeom::new(
+                    Some(0),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+                    0.8,
+                )
+                .with_condim(ContactDim::Spin4),
+            )
+            .expect("sphere");
+        let cmd = WorldCommand::zero(6);
+        for _ in 0..80 {
+            w_spin.step(0.004, &cmd).expect("spin step");
+        }
+        assert!(
+            w_spin.qvel()[5] > 0.1,
+            "turntable spin surface velocity must spin condim=4 contact about +z: wz={}",
+            w_spin.qvel()[5]
+        );
+        // Fail-closed non-finite surface velocity refused.
+        assert!(
+            w_spin
+                .set_geom_surface_velocity(0, GeomSurfaceVelocity::linear([f64::NAN, 0.0, 0.0]))
+                .is_err()
+        );
     }
 }
