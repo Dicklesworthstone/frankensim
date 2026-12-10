@@ -43,6 +43,9 @@ pub mod continuation;
 /// Component-mode synthesis (Craig--Bampton + Rubin residual flexibility),
 /// multi-rung solid fidelity policy, and energy-conserving rung handover.
 pub mod craig_bampton;
+/// Area-weighted dependent-normal Crouzeix–Raviart (CR1) curved-rest 2D shell
+/// bending and large-angle wrapped dihedral-angle crease plasticity.
+pub mod cr1_shell;
 pub mod cutfront;
 /// Atkins blade cutting, rotary slicing, grating/shredding, PSD comminution & topological splits.
 pub mod cutting;
@@ -56,6 +59,9 @@ pub mod der_rod;
 pub mod ductile;
 /// Complete-coordinate exact held/affine force dynamics on the original solid pencil.
 pub mod dynamics;
+/// Inversion-safe edge-length-squared hyperelasticity (Stable Neo-Hookean 3D tetrahedra
+/// and StVK 2D/3D) with Kharevych cancellation-free Rayleigh damping.
+pub mod edge_hyper;
 /// Signed stress-life histories driven by the original tetrahedral load solver.
 pub mod fatigue;
 pub mod fiber;
