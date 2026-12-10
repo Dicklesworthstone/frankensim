@@ -44,12 +44,15 @@ Unsafe Rust is denied by the crate root.
 `hydrostatic-equilibrium`, `dissipative-coupling`,
 `electrothermal-coupling`, `thermoelastic-coupling` and `flexcomp-deformables`
 enable their respective solver-backed composition surfaces (`flexcomp-deformables`
-exposes `flexcomp_lower::{mjcf_flexcomp_to_grid_spec, compile_mjcf_flexcomp,
-compile_mjcf_document_flexcomps, mjcf_flexcomp_to_shell_spec, compile_mjcf_flexcomp_shell,
-CompiledMjcfFlexComp, compile_mjcf_flexcomp_any, compile_mjcf_document_flexcomps_any}`
-lowering 3D MJCF `<flexcomp dim="3">` grids into `CompiledFlexCompSolid` (with K4
+exposes `flexcomp_lower::{mjcf_flexcomp_to_grid_spec, mjcf_flexcomp_to_direct_solid_spec,
+compile_mjcf_flexcomp, compile_mjcf_flexcomp_with_meshes, compile_mjcf_document_flexcomps,
+mjcf_flexcomp_to_shell_spec, mjcf_flexcomp_to_shell_spec_with_meshes, compile_mjcf_flexcomp_shell,
+compile_mjcf_flexcomp_shell_with_meshes, CompiledMjcfFlexComp, compile_mjcf_flexcomp_any,
+compile_mjcf_flexcomp_any_with_meshes, compile_mjcf_document_flexcomps_any}`
+lowering 3D MJCF `<flexcomp dim="3" type="grid|box|direct|mesh">` grids, inline tetrahedral meshes,
+and star-shaped `<asset><mesh>` + `origin` solids into `CompiledFlexCompSolid` (with K4
 isochoric 3D stretch plasticity from `<elasticity yield="..."/>`) and 2D
-`<flexcomp dim="2" type="grid|square|box|ellipsoid|cylinder|disc|direct">` shells into `CompiledFlexCompShell`
+`<flexcomp dim="2" type="grid|square|box|ellipsoid|cylinder|disc|direct|mesh">` shells into `CompiledFlexCompShell`
 (including watertight zero-pole-singularity closed manifold `box`/`ellipsoid`/`cylinder` shells ready for K7 pneumatic cavity gas, circular/elliptical `disc` membranes, `scale` on `direct`, H1 $CR_1$ bending + K2 crease plasticity from `<elasticity yield="..."/>` + K3 `EdgeTriMesh` + K6 persistent AL contact
 + L8 dynamic BVH refit/self-collision) with exact pose composition, 2D and 3D MuJoCo `GridID` pins,
 and conserved total mass.

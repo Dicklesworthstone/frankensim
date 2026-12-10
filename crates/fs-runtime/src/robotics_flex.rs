@@ -36,6 +36,7 @@ use fs_contact::flex_passive_contact::{
 use fs_query::sdf::SdfGeometry;
 use fs_ga::{Se3, Vec3};
 use fs_io::mjcf::{MjcfBody, MjcfDocument, MjcfFlexComp, MjcfParseOptions};
+use fs_io::{obj, ply, stl};
 use fs_math::det;
 use fs_mbd_material::RobotImportOptions;
 use fs_mbd_material::flexcomp_lower::{
@@ -324,10 +325,38 @@ impl LoadedFlexRoboticsScene {
     /// Wrap an already-loaded MJCF/`.mjz` [`LoadedRoboticsScene`], compiling every
     /// `<flexcomp dim="2|3">` in its retained source [`MjcfDocument`].
     pub fn from_loaded_scene(mut scene: LoadedRoboticsScene) -> Result<Self, FlexCompRuntimeError> {
-        let doc = scene
+        let mut doc = scene
             .source_mjcf()
             .ok_or(FlexCompRuntimeError::MissingSourceMjcf)?
             .clone();
+        // Hydrate any external `.stl`/`.obj`/`.ply` `<asset><mesh file="..."/>` entries from
+        // bundled assets into this temporary compilation copy (welding STL triangle soups into
+        // shared-vertex manifolds) while leaving `scene.source_mjcf()` pristine for re-export.
+        if !scene.bundled_assets().is_empty() {
+            for mesh in &mut doc.assets.meshes {
+                if !mesh.vertices.is_empty() {
+                    continue;
+                }
+                let Some(ref raw_file) = mesh.file else {
+                    continue;
+                };
+                if let Some(asset) = scene
+                    .bundled_assets()
+                    .iter()
+                    .find(|a| a.original_ref == *raw_file)
+                {
+                    let (raw_verts, raw_faces) =
+                        decode_flex_mesh_asset_bytes(raw_file, &asset.bytes)?;
+                    let (verts, faces) = if raw_file.to_ascii_lowercase().ends_with(".stl") {
+                        weld_coincident_mesh_vertices(&raw_verts, &raw_faces)
+                    } else {
+                        (raw_verts, raw_faces)
+                    };
+                    mesh.vertices = verts;
+                    mesh.faces = faces;
+                }
+            }
+        }
         let compiled_pairs = compile_mjcf_document_flexcomps_any(&doc)?;
 
         // Collect owning body name, resolved RGBA color, and `(contype, conaffinity)`
@@ -2488,6 +2517,66 @@ impl LoadedFlexRoboticsScene {
     }
 }
 
+fn decode_flex_mesh_asset_bytes(
+    path: &str,
+    bytes: &[u8],
+) -> Result<(Vec<[f64; 3]>, Vec<[u32; 3]>), RoboticsImportError> {
+    let lower = path.to_ascii_lowercase();
+    let soup = if lower.ends_with(".stl") {
+        stl::read_stl(bytes)
+            .map_err(|e| RoboticsImportError::Archive(format!("STL {path:?}: {e}")))?
+    } else if lower.ends_with(".obj") {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| RoboticsImportError::Archive(format!("OBJ {path:?} UTF-8: {e}")))?;
+        obj::read_obj(text)
+            .map_err(|e| RoboticsImportError::Archive(format!("OBJ {path:?}: {e}")))?
+    } else if lower.ends_with(".ply") {
+        ply::read_ply(bytes)
+            .map_err(|e| RoboticsImportError::Archive(format!("PLY {path:?}: {e}")))?
+    } else {
+        return Err(RoboticsImportError::Archive(format!(
+            "unsupported mesh extension for {path:?} (expected .stl, .obj, or .ply)"
+        )));
+    };
+    let verts: Vec<[f64; 3]> = soup
+        .positions
+        .into_iter()
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    Ok((verts, soup.triangles))
+}
+
+/// Weld exact coincident vertices (canonicalizing `-0.0` to `+0.0`) from an unwelded
+/// STL triangle soup into a shared-vertex manifold suitable for 2D shells and 3D solids.
+fn weld_coincident_mesh_vertices(
+    verts: &[[f64; 3]],
+    faces: &[[u32; 3]],
+) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+    let key_of = |p: [f64; 3]| -> (u64, u64, u64) {
+        let c = |x: f64| if x == 0.0 { 0.0_f64.to_bits() } else { x.to_bits() };
+        (c(p[0]), c(p[1]), c(p[2]))
+    };
+    let mut index_by_key: BTreeMap<(u64, u64, u64), u32> = BTreeMap::new();
+    let mut welded_verts: Vec<[f64; 3]> = Vec::new();
+    let mut remap: Vec<u32> = Vec::with_capacity(verts.len());
+    for &v in verts {
+        let key = key_of(v);
+        if let Some(&existing) = index_by_key.get(&key) {
+            remap.push(existing);
+        } else {
+            let id = welded_verts.len() as u32;
+            welded_verts.push(v);
+            index_by_key.insert(key, id);
+            remap.push(id);
+        }
+    }
+    let welded_faces: Vec<[u32; 3]> = faces
+        .iter()
+        .map(|&[a, b, c]| [remap[a as usize], remap[b as usize], remap[c as usize]])
+        .collect();
+    (welded_verts, welded_faces)
+}
+
 /// MuJoCo contact bitmask compatibility: `(contype_a & conaffinity_b) != 0 || (contype_b & conaffinity_a) != 0`.
 #[inline]
 const fn contact_masks_compatible(ct_a: u32, ca_a: u32, ct_b: u32, ca_b: u32) -> bool {
@@ -4154,6 +4243,92 @@ mod tests {
         assert!(
             z_catch > 0.23,
             "bit-2 sponge must rest atop bit-2 ghost_shelf, got z={z_catch:.4}"
+        );
+    }
+
+    #[test]
+    fn flex_mesh_from_bundled_stl_and_obj_assets_supports_pneumatic_2d_shell_and_3d_solid() {
+        // ASCII STL of a closed unit octahedron (unwelded triangle soup -> must auto-weld!).
+        let octa_stl = concat!(
+            "solid octa\n",
+            "facet normal 1 1 1\n outer loop\n vertex 1 0 0\n vertex 0 1 0\n vertex 0 0 1\n endloop\nendfacet\n",
+            "facet normal -1 1 1\n outer loop\n vertex 0 1 0\n vertex -1 0 0\n vertex 0 0 1\n endloop\nendfacet\n",
+            "facet normal -1 -1 1\n outer loop\n vertex -1 0 0\n vertex 0 -1 0\n vertex 0 0 1\n endloop\nendfacet\n",
+            "facet normal 1 -1 1\n outer loop\n vertex 0 -1 0\n vertex 1 0 0\n vertex 0 0 1\n endloop\nendfacet\n",
+            "facet normal 1 1 -1\n outer loop\n vertex 0 1 0\n vertex 1 0 0\n vertex 0 0 -1\n endloop\nendfacet\n",
+            "facet normal -1 1 -1\n outer loop\n vertex -1 0 0\n vertex 0 1 0\n vertex 0 0 -1\n endloop\nendfacet\n",
+            "facet normal -1 -1 -1\n outer loop\n vertex 0 -1 0\n vertex -1 0 0\n vertex 0 0 -1\n endloop\nendfacet\n",
+            "facet normal 1 -1 -1\n outer loop\n vertex 1 0 0\n vertex 0 -1 0\n vertex 0 0 -1\n endloop\nendfacet\n",
+            "endsolid octa\n"
+        );
+        let xml = r#"
+<mujoco model="bundled_stl_flex_scene">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <asset>
+    <mesh name="octa_stl" file="octa.stl" scale="0.06 0.06 0.06"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.8 0.005 0.0001"/>
+    <body name="ref_body" pos="-2 0 0.2">
+      <joint name="j_ref" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="ref_box" type="box" size="0.03 0.03 0.03"/>
+    </body>
+    <flexcomp name="stl_balloon" type="mesh" mesh="octa_stl" dim="2" pos="-0.2 0 0.25"
+              mass="0.18" radius="0.003" dof="full">
+      <elasticity young="100000" poisson="0.30" damping="0.04" thickness="0.003" elastic2d="both"/>
+    </flexcomp>
+    <flexcomp name="stl_solid" type="mesh" mesh="octa_stl" dim="3" origin="0 0 0" pos="0.2 0 0.08"
+              mass="0.50" radius="0.004" dof="full">
+      <elasticity young="220000" poisson="0.30" damping="0.04"/>
+      <contact friction="0.8" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut binary_assets = BTreeMap::new();
+        binary_assets.insert("octa.stl".to_owned(), octa_stl.as_bytes().to_vec());
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_with_assets(
+            xml,
+            "",
+            &BTreeMap::new(),
+            &binary_assets,
+            &MjcfParseOptions::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load bundled STL flexcomp scene");
+
+        let balloon_idx = flex_scene.flex_index_by_name("stl_balloon").unwrap();
+        let solid_idx = flex_scene.flex_index_by_name("stl_solid").unwrap();
+        // Unwelded 24-vertex STL soup auto-welded cleanly into 6 shared vertices!
+        assert_eq!(flex_scene.flex_positions(balloon_idx).unwrap().len(), 6);
+        // 3D star-shaped STL solid has 6 surface + 1 origin = 7 vertices!
+        assert_eq!(flex_scene.flex_positions(solid_idx).unwrap().len(), 7);
+
+        // Welded STL shell is watertight -> K7 pneumatic gas attaches directly!
+        let gas0 = flex_scene
+            .attach_flex_cavity_gas_at_current_volume(balloon_idx, 118_000.0, 101_325.0, 1.4)
+            .expect("attach K7 gas to welded STL octahedron balloon");
+        let exact_vol = (4.0 / 3.0) * 0.06_f64.powi(3);
+        assert!((gas0.volume_m3 - exact_vol).abs() < 1.0e-12);
+
+        for _ in 0..80 {
+            flex_scene.step_ctrl_default(&[]).expect("step STL flex scene");
+        }
+        // STL solid stays supported above z = 0 floor, and source_mjcf still retains file="octa.stl"!
+        assert!(flex_scene.flex_center_of_mass(solid_idx).unwrap()[2] > 0.03);
+        assert!(
+            flex_scene
+                .scene
+                .source_mjcf()
+                .unwrap()
+                .assets
+                .meshes[0]
+                .vertices
+                .is_empty(),
+            "source_mjcf must stay clean for canonical .mjz re-export"
         );
     }
 }

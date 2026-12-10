@@ -14,15 +14,18 @@ use std::collections::BTreeMap;
 use fs_contact::flex_passive_contact::FlexPassiveContactConfig;
 use fs_io::mjcf::{
     MjcfBody, MjcfDocument, MjcfFlexComp, MjcfFlexCompType, MjcfFlexDof, MjcfFlexElastic2d,
-    MjcfFlexSelfCollide, MjcfPose, MjcfSolRef,
+    MjcfFlexSelfCollide, MjcfMeshAsset, MjcfPose, MjcfSolRef,
 };
 use fs_math::det;
 use fs_solid::edge_hyper::{EdgeHyperMaterial, EdgeTetConstitutive};
 use fs_solid::flex_contact_step::{
-    CompiledFlexCompShell, CompiledFlexCompSolid, FlexCompGridDof, FlexCompGridSpec,
-    FlexCompPinSelector, FlexCompShellElastic2d, FlexCompShellSpec, FlexCompShellTopology,
-    FlexContactStepError, compile_flexcomp_grid_solid, compile_flexcomp_shell,
+    CompiledFlexCompShell, CompiledFlexCompSolid, FlexCompDirectSolidSpec, FlexCompGridDof,
+    FlexCompGridSpec, FlexCompPinSelector, FlexCompShellElastic2d, FlexCompShellSpec,
+    FlexCompShellTopology, FlexContactStepError, compile_flexcomp_direct_solid,
+    compile_flexcomp_grid_solid, compile_flexcomp_shell,
 };
+
+use crate::robot_import::{mjcf_mesh_transform, transform_mjcf_mesh_vertices};
 
 /// Refusal errors when lowering an MJCF `<flexcomp>` into a [`CompiledFlexCompSolid`].
 #[derive(Clone, Debug, PartialEq)]
@@ -215,6 +218,233 @@ pub fn mjcf_flexcomp_to_grid_spec(
     })
 }
 
+fn resolve_flexcomp_mesh_geometry(
+    fc: &MjcfFlexComp,
+    meshes: &[MjcfMeshAsset],
+) -> Result<(Vec<[f64; 3]>, Vec<[usize; 3]>), FlexCompLowerError> {
+    if !fc.scale.iter().all(|v| v.is_finite() && *v > 0.0) {
+        return Err(FlexCompLowerError::InvalidMaterial {
+            name: fc.name.clone(),
+            reason: "mesh flexcomp scale components must be finite and > 0",
+        });
+    }
+    let asset = if let Some(ref mesh_name) = fc.mesh {
+        meshes.iter().find(|m| m.name == *mesh_name).ok_or_else(|| {
+            FlexCompLowerError::Unsupported {
+                name: fc.name.clone(),
+                reason: "flexcomp type=\"mesh\" references unknown <asset><mesh> name",
+            }
+        })?
+    } else if let Some(ref raw_file) = fc.file {
+        let stem = raw_file
+            .rsplit('/')
+            .next()
+            .unwrap_or(raw_file)
+            .split('.')
+            .next()
+            .unwrap_or(raw_file);
+        meshes
+            .iter()
+            .find(|m| m.file.as_deref() == Some(raw_file.as_str()) || m.name == stem)
+            .ok_or_else(|| FlexCompLowerError::Unsupported {
+                name: fc.name.clone(),
+                reason: "flexcomp type=\"mesh\" file=\"...\" has no matching decoded mesh asset",
+            })?
+    } else {
+        return Err(FlexCompLowerError::Unsupported {
+            name: fc.name.clone(),
+            reason: "flexcomp type=\"mesh\" requires mesh=\"...\" or file=\"...\"",
+        });
+    };
+
+    if asset.vertices.len() < 3 || asset.faces.is_empty() {
+        return Err(FlexCompLowerError::Unsupported {
+            name: fc.name.clone(),
+            reason: "referenced <asset><mesh> has no decoded vertices/faces",
+        });
+    }
+    let xform = mjcf_mesh_transform(asset);
+    let aligned = transform_mjcf_mesh_vertices(&asset.vertices, &xform).map_err(|_| {
+        FlexCompLowerError::InvalidMaterial {
+            name: fc.name.clone(),
+            reason: "invalid <asset><mesh> scale/refpos/refquat or non-finite vertex",
+        }
+    })?;
+    let [sx, sy, sz] = fc.scale;
+    let points: Vec<[f64; 3]> = aligned
+        .into_iter()
+        .map(|p| [p[0] * sx, p[1] * sy, p[2] * sz])
+        .collect();
+    let flip_winding = asset.scale[0] * asset.scale[1] * asset.scale[2] < 0.0;
+    let triangles: Vec<[usize; 3]> = asset
+        .faces
+        .iter()
+        .map(|&[a, b, c]| {
+            if flip_winding {
+                [a as usize, c as usize, b as usize]
+            } else {
+                [a as usize, b as usize, c as usize]
+            }
+        })
+        .collect();
+    Ok((points, triangles))
+}
+
+/// Translate a 3D unstructured [`MjcfFlexComp`] (`dim == 3`, `type="direct"` or
+/// star-shaped `type="mesh"` with `origin="..."`) into a [`FlexCompDirectSolidSpec`].
+///
+/// # Errors
+/// Refuses non-3D flexcomps, non-`full` DOFs, missing/invalid elasticity, missing
+/// `origin` on `type="mesh"`, malformed inline point/element arrays, or invalid scales.
+pub fn mjcf_flexcomp_to_direct_solid_spec(
+    fc: &MjcfFlexComp,
+    meshes: &[MjcfMeshAsset],
+    parent_world_pose: MjcfPose,
+    gravity_m_s2: [f64; 3],
+) -> Result<FlexCompDirectSolidSpec, FlexCompLowerError> {
+    if fc.dim != 3 {
+        return Err(FlexCompLowerError::Unsupported {
+            name: fc.name.clone(),
+            reason: "direct/mesh 3D solid lowering requires dim=\"3\"",
+        });
+    }
+    if !matches!(fc.dof, MjcfFlexDof::Full) {
+        return Err(FlexCompLowerError::Unsupported {
+            name: fc.name.clone(),
+            reason: "direct/mesh 3D tetrahedral solid requires dof=\"full\"",
+        });
+    }
+    let Some(el) = fc.elasticity else {
+        return Err(FlexCompLowerError::InvalidMaterial {
+            name: fc.name.clone(),
+            reason: "missing <elasticity young=\"...\" poisson=\"...\"/> child element",
+        });
+    };
+    if !el.young.is_finite() || el.young <= 0.0 {
+        return Err(FlexCompLowerError::InvalidMaterial {
+            name: fc.name.clone(),
+            reason: "<elasticity young=\"...\"/> must be strictly positive",
+        });
+    }
+
+    let (points, tets) = match fc.comp_type {
+        MjcfFlexCompType::Direct => {
+            if !fc.scale.iter().all(|v| v.is_finite() && *v > 0.0) {
+                return Err(FlexCompLowerError::InvalidMaterial {
+                    name: fc.name.clone(),
+                    reason: "direct 3D solid scale components must be finite and > 0",
+                });
+            }
+            if fc.point.len() < 12 || fc.point.len() % 3 != 0 {
+                return Err(FlexCompLowerError::Unsupported {
+                    name: fc.name.clone(),
+                    reason: "direct 3D solid requires point attribute with 3*N coordinates (N >= 4)",
+                });
+            }
+            if fc.element.len() < 4 || fc.element.len() % 4 != 0 {
+                return Err(FlexCompLowerError::Unsupported {
+                    name: fc.name.clone(),
+                    reason: "direct 3D solid requires element attribute with 4*T vertex indices",
+                });
+            }
+            let [sx, sy, sz] = fc.scale;
+            let pts: Vec<[f64; 3]> = fc
+                .point
+                .chunks_exact(3)
+                .map(|c| [c[0] * sx, c[1] * sy, c[2] * sz])
+                .collect();
+            let elems: Vec<[usize; 4]> = fc
+                .element
+                .chunks_exact(4)
+                .map(|c| [c[0] as usize, c[1] as usize, c[2] as usize, c[3] as usize])
+                .collect();
+            (pts, elems)
+        }
+        MjcfFlexCompType::Mesh => {
+            let Some(origin) = fc.origin else {
+                return Err(FlexCompLowerError::Unsupported {
+                    name: fc.name.clone(),
+                    reason: "3D flexcomp type=\"mesh\" requires origin=\"x y z\" interior apex point",
+                });
+            };
+            if !origin.iter().all(|v| v.is_finite()) {
+                return Err(FlexCompLowerError::InvalidMaterial {
+                    name: fc.name.clone(),
+                    reason: "3D flexcomp type=\"mesh\" origin must contain finite coordinates",
+                });
+            }
+            let (mut pts, tris) = resolve_flexcomp_mesh_geometry(fc, meshes)?;
+            let origin_vid = pts.len();
+            pts.push(origin);
+            let elems: Vec<[usize; 4]> = tris
+                .into_iter()
+                .map(|[a, b, c]| [a, b, c, origin_vid])
+                .collect();
+            (pts, elems)
+        }
+        _ => {
+            return Err(FlexCompLowerError::Unsupported {
+                name: fc.name.clone(),
+                reason: "direct 3D solid spec requires type=\"direct\" or type=\"mesh\"",
+            });
+        }
+    };
+
+    let (contact_config, friction_coeff, contact_margin_m, pins) = lower_contact_and_pins(fc);
+    let world_pose = parent_world_pose.compose(fc.pose);
+
+    Ok(FlexCompDirectSolidSpec {
+        points,
+        tets,
+        pos_m: world_pose.pos,
+        quat_wxyz: world_pose.quat,
+        total_mass_kg: fc.mass,
+        contact_radius_m: fc.radius,
+        contact_margin_m,
+        friction_coeff,
+        material: EdgeHyperMaterial {
+            young_modulus: el.young,
+            poisson_ratio: el.poisson,
+            damping: el.damping,
+        },
+        constitutive: EdgeTetConstitutive::StableNeoHookean,
+        stretch_yield_strain: el.stress_yield.and_then(|[s, _]| (s > 0.0).then_some(s)),
+        gravity_m_s2,
+        contact_config,
+        pins,
+    })
+}
+
+/// Compile one parsed 3D [`MjcfFlexComp`] (`type="grid|box|direct|mesh"`) into an
+/// executable [`CompiledFlexCompSolid`], resolving `<asset><mesh>` references from `meshes`.
+///
+/// # Errors
+/// Propagates translation or `fs-solid` compilation refusals.
+pub fn compile_mjcf_flexcomp_with_meshes(
+    fc: &MjcfFlexComp,
+    meshes: &[MjcfMeshAsset],
+    parent_world_pose: MjcfPose,
+    gravity_m_s2: [f64; 3],
+) -> Result<CompiledFlexCompSolid, FlexCompLowerError> {
+    match fc.comp_type {
+        MjcfFlexCompType::Direct | MjcfFlexCompType::Mesh => {
+            let spec =
+                mjcf_flexcomp_to_direct_solid_spec(fc, meshes, parent_world_pose, gravity_m_s2)?;
+            compile_flexcomp_direct_solid(&spec).map_err(|source| FlexCompLowerError::Compile {
+                name: fc.name.clone(),
+                source,
+            })
+        }
+        _ => {
+            let spec = mjcf_flexcomp_to_grid_spec(fc, parent_world_pose, gravity_m_s2)?;
+            compile_flexcomp_grid_solid(&spec).map_err(|source| FlexCompLowerError::Compile {
+                name: fc.name.clone(),
+                source,
+            })
+        }
+    }
+}
+
 /// Compile one parsed [`MjcfFlexComp`] into an executable [`CompiledFlexCompSolid`].
 ///
 /// # Errors
@@ -224,26 +454,23 @@ pub fn compile_mjcf_flexcomp(
     parent_world_pose: MjcfPose,
     gravity_m_s2: [f64; 3],
 ) -> Result<CompiledFlexCompSolid, FlexCompLowerError> {
-    let spec = mjcf_flexcomp_to_grid_spec(fc, parent_world_pose, gravity_m_s2)?;
-    compile_flexcomp_grid_solid(&spec).map_err(|source| FlexCompLowerError::Compile {
-        name: fc.name.clone(),
-        source,
-    })
+    compile_mjcf_flexcomp_with_meshes(fc, &[], parent_world_pose, gravity_m_s2)
 }
 
 fn collect_body_flexcomps(
     body: &MjcfBody,
+    meshes: &[MjcfMeshAsset],
     parent_pose: MjcfPose,
     gravity_m_s2: [f64; 3],
     out: &mut Vec<(String, CompiledFlexCompSolid)>,
 ) -> Result<(), FlexCompLowerError> {
     let body_pose = parent_pose.compose(body.pose);
     for fc in &body.flexcomps {
-        let compiled = compile_mjcf_flexcomp(fc, body_pose, gravity_m_s2)?;
+        let compiled = compile_mjcf_flexcomp_with_meshes(fc, meshes, body_pose, gravity_m_s2)?;
         out.push((fc.name.clone(), compiled));
     }
     for child in &body.children {
-        collect_body_flexcomps(child, body_pose, gravity_m_s2, out)?;
+        collect_body_flexcomps(child, meshes, body_pose, gravity_m_s2, out)?;
     }
     Ok(())
 }
@@ -258,13 +485,15 @@ pub fn compile_mjcf_document_flexcomps(
     doc: &MjcfDocument,
 ) -> Result<Vec<(String, CompiledFlexCompSolid)>, FlexCompLowerError> {
     let gravity = doc.option.gravity_m_s2;
+    let meshes = &doc.assets.meshes;
     let mut out = Vec::new();
     for fc in &doc.world_flexcomps {
-        let compiled = compile_mjcf_flexcomp(fc, MjcfPose::default(), gravity)?;
+        let compiled =
+            compile_mjcf_flexcomp_with_meshes(fc, meshes, MjcfPose::default(), gravity)?;
         out.push((fc.name.clone(), compiled));
     }
     for body in &doc.bodies {
-        collect_body_flexcomps(body, MjcfPose::default(), gravity, &mut out)?;
+        collect_body_flexcomps(body, meshes, MjcfPose::default(), gravity, &mut out)?;
     }
     Ok(out)
 }
@@ -568,18 +797,20 @@ fn resolve_procedural_shell_pins(
 }
 
 /// Translate one parsed 2D [`MjcfFlexComp`]
-/// (`dim == 2`, `type="grid|square|box|ellipsoid|cylinder|disc|direct"`)
-/// and its parent world pose into a pure-physics [`FlexCompShellSpec`].
+/// (`dim == 2`, `type="grid|square|box|ellipsoid|cylinder|disc|direct|mesh"`)
+/// and its parent world pose into a pure-physics [`FlexCompShellSpec`], resolving
+/// `<asset><mesh>` references from `meshes`.
 ///
-/// Closed procedural shapes (`box`, `ellipsoid`, `cylinder`) generate watertight,
-/// outward-oriented 2-manifold triangulations with zero polar singularities so they
-/// compile directly into K7 Sherman-Morrison pneumatic cavities as well as $CR_1$ shells.
+/// Closed procedural shapes (`box`, `ellipsoid`, `cylinder`) and closed `<asset><mesh>`
+/// manifolds compile directly into K7 Sherman-Morrison pneumatic cavities as well as $CR_1$ shells.
 ///
 /// # Errors
 /// Refuses non-2D flexcomps, unsupported generator/DOF variants, missing/non-positive
-/// Young's modulus, invalid scale/spacing, malformed inline direct meshes, or invalid grid counts.
-pub fn mjcf_flexcomp_to_shell_spec(
+/// Young's modulus, invalid scale/spacing, unresolved mesh references, malformed inline
+/// direct meshes, or invalid grid counts.
+pub fn mjcf_flexcomp_to_shell_spec_with_meshes(
     fc: &MjcfFlexComp,
+    meshes: &[MjcfMeshAsset],
     parent_world_pose: MjcfPose,
     gravity_m_s2: [f64; 3],
 ) -> Result<FlexCompShellSpec, FlexCompLowerError> {
@@ -688,10 +919,14 @@ pub fn mjcf_flexcomp_to_shell_spec(
                 .collect();
             FlexCompShellTopology::Direct { points, triangles }
         }
+        MjcfFlexCompType::Mesh => {
+            let (points, triangles) = resolve_flexcomp_mesh_geometry(fc, meshes)?;
+            FlexCompShellTopology::Direct { points, triangles }
+        }
         _ => {
             return Err(FlexCompLowerError::Unsupported {
                 name: fc.name.clone(),
-                reason: "only type=\"grid|square|box|ellipsoid|cylinder|disc|direct\" lower to FlexCompShellSpec",
+                reason: "only type=\"grid|square|box|ellipsoid|cylinder|disc|direct|mesh\" lower to FlexCompShellSpec",
             });
         }
     };
@@ -738,6 +973,37 @@ pub fn mjcf_flexcomp_to_shell_spec(
     })
 }
 
+/// Translate one parsed 2D [`MjcfFlexComp`] (`dim == 2`) without external `<asset><mesh>` table.
+///
+/// # Errors
+/// Propagates [`mjcf_flexcomp_to_shell_spec_with_meshes`] refusals.
+pub fn mjcf_flexcomp_to_shell_spec(
+    fc: &MjcfFlexComp,
+    parent_world_pose: MjcfPose,
+    gravity_m_s2: [f64; 3],
+) -> Result<FlexCompShellSpec, FlexCompLowerError> {
+    mjcf_flexcomp_to_shell_spec_with_meshes(fc, &[], parent_world_pose, gravity_m_s2)
+}
+
+/// Compile one parsed 2D [`MjcfFlexComp`] into an executable [`CompiledFlexCompShell`],
+/// resolving `<asset><mesh>` references from `meshes`.
+///
+/// # Errors
+/// Propagates translation or `fs-solid` compilation refusals.
+pub fn compile_mjcf_flexcomp_shell_with_meshes(
+    fc: &MjcfFlexComp,
+    meshes: &[MjcfMeshAsset],
+    parent_world_pose: MjcfPose,
+    gravity_m_s2: [f64; 3],
+) -> Result<CompiledFlexCompShell, FlexCompLowerError> {
+    let spec =
+        mjcf_flexcomp_to_shell_spec_with_meshes(fc, meshes, parent_world_pose, gravity_m_s2)?;
+    compile_flexcomp_shell(&spec).map_err(|source| FlexCompLowerError::Compile {
+        name: fc.name.clone(),
+        source,
+    })
+}
+
 /// Compile one parsed 2D [`MjcfFlexComp`] into an executable [`CompiledFlexCompShell`].
 ///
 /// # Errors
@@ -747,11 +1013,30 @@ pub fn compile_mjcf_flexcomp_shell(
     parent_world_pose: MjcfPose,
     gravity_m_s2: [f64; 3],
 ) -> Result<CompiledFlexCompShell, FlexCompLowerError> {
-    let spec = mjcf_flexcomp_to_shell_spec(fc, parent_world_pose, gravity_m_s2)?;
-    compile_flexcomp_shell(&spec).map_err(|source| FlexCompLowerError::Compile {
-        name: fc.name.clone(),
-        source,
-    })
+    compile_mjcf_flexcomp_shell_with_meshes(fc, &[], parent_world_pose, gravity_m_s2)
+}
+
+/// Compile any supported 2D shell or 3D solid [`MjcfFlexComp`] into [`CompiledMjcfFlexComp`],
+/// resolving `<asset><mesh>` references from `meshes`.
+///
+/// # Errors
+/// Refuses unsupported dimensions (`dim == 1`) or invalid specifications fail-closed.
+pub fn compile_mjcf_flexcomp_any_with_meshes(
+    fc: &MjcfFlexComp,
+    meshes: &[MjcfMeshAsset],
+    parent_world_pose: MjcfPose,
+    gravity_m_s2: [f64; 3],
+) -> Result<CompiledMjcfFlexComp, FlexCompLowerError> {
+    match fc.dim {
+        3 => compile_mjcf_flexcomp_with_meshes(fc, meshes, parent_world_pose, gravity_m_s2)
+            .map(|s| CompiledMjcfFlexComp::Solid3d(Box::new(s))),
+        2 => compile_mjcf_flexcomp_shell_with_meshes(fc, meshes, parent_world_pose, gravity_m_s2)
+            .map(|s| CompiledMjcfFlexComp::Shell2d(Box::new(s))),
+        _ => Err(FlexCompLowerError::Unsupported {
+            name: fc.name.clone(),
+            reason: "only dim=\"2\" shells and dim=\"3\" solids are currently lowered",
+        }),
+    }
 }
 
 /// Compile any supported 2D shell or 3D solid [`MjcfFlexComp`] into [`CompiledMjcfFlexComp`].
@@ -763,31 +1048,24 @@ pub fn compile_mjcf_flexcomp_any(
     parent_world_pose: MjcfPose,
     gravity_m_s2: [f64; 3],
 ) -> Result<CompiledMjcfFlexComp, FlexCompLowerError> {
-    match fc.dim {
-        3 => compile_mjcf_flexcomp(fc, parent_world_pose, gravity_m_s2)
-            .map(|s| CompiledMjcfFlexComp::Solid3d(Box::new(s))),
-        2 => compile_mjcf_flexcomp_shell(fc, parent_world_pose, gravity_m_s2)
-            .map(|s| CompiledMjcfFlexComp::Shell2d(Box::new(s))),
-        _ => Err(FlexCompLowerError::Unsupported {
-            name: fc.name.clone(),
-            reason: "only dim=\"2\" shells and dim=\"3\" solids are currently lowered",
-        }),
-    }
+    compile_mjcf_flexcomp_any_with_meshes(fc, &[], parent_world_pose, gravity_m_s2)
 }
 
 fn collect_body_flexcomps_any(
     body: &MjcfBody,
+    meshes: &[MjcfMeshAsset],
     parent_pose: MjcfPose,
     gravity_m_s2: [f64; 3],
     out: &mut Vec<(String, CompiledMjcfFlexComp)>,
 ) -> Result<(), FlexCompLowerError> {
     let body_pose = parent_pose.compose(body.pose);
     for fc in &body.flexcomps {
-        let compiled = compile_mjcf_flexcomp_any(fc, body_pose, gravity_m_s2)?;
+        let compiled =
+            compile_mjcf_flexcomp_any_with_meshes(fc, meshes, body_pose, gravity_m_s2)?;
         out.push((fc.name.clone(), compiled));
     }
     for child in &body.children {
-        collect_body_flexcomps_any(child, body_pose, gravity_m_s2, out)?;
+        collect_body_flexcomps_any(child, meshes, body_pose, gravity_m_s2, out)?;
     }
     Ok(())
 }
@@ -801,13 +1079,15 @@ pub fn compile_mjcf_document_flexcomps_any(
     doc: &MjcfDocument,
 ) -> Result<Vec<(String, CompiledMjcfFlexComp)>, FlexCompLowerError> {
     let gravity = doc.option.gravity_m_s2;
+    let meshes = &doc.assets.meshes;
     let mut out = Vec::new();
     for fc in &doc.world_flexcomps {
-        let compiled = compile_mjcf_flexcomp_any(fc, MjcfPose::default(), gravity)?;
+        let compiled =
+            compile_mjcf_flexcomp_any_with_meshes(fc, meshes, MjcfPose::default(), gravity)?;
         out.push((fc.name.clone(), compiled));
     }
     for body in &doc.bodies {
-        collect_body_flexcomps_any(body, MjcfPose::default(), gravity, &mut out)?;
+        collect_body_flexcomps_any(body, meshes, MjcfPose::default(), gravity, &mut out)?;
     }
     Ok(out)
 }
@@ -1274,5 +1554,94 @@ mod tests {
         };
         assert!((patch.pos[3][0] - 0.10).abs() < 1.0e-12);
         assert!((patch.pos[3][1] - (-0.4 + 0.15)).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn mjcf_flexcomp_mesh_2d_shell_mesh_3d_origin_and_direct_3d_tet_lower_and_settle() {
+        use fs_solid::cavity_gas::{ClosedCavityMesh, cavity_volume_and_grad_into};
+
+        let xml = r#"
+<mujoco model="mesh_and_direct_flex">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <asset>
+    <!-- Closed octahedron surface mesh (6 verts, 8 outward faces) -->
+    <mesh name="octa" scale="0.06 0.06 0.06"
+          vertex="1 0 0  -1 0 0  0 1 0  0 -1 0  0 0 1  0 0 -1"
+          face="0 2 4  2 1 4  1 3 4  3 0 4  2 0 5  1 2 5  3 1 5  0 3 5"/>
+  </asset>
+  <worldbody>
+    <!-- 1. 2D closed pneumatic shell directly from <asset><mesh> -->
+    <flexcomp name="octa_balloon" type="mesh" mesh="octa" dim="2" pos="0 0 0.20"
+              mass="0.18" radius="0.003" dof="full">
+      <elasticity young="120000" poisson="0.30" damping="0.04" thickness="0.003" elastic2d="both"/>
+    </flexcomp>
+    <!-- 2. 3D star-shaped tetrahedral solid directly from <asset><mesh> + origin="0 0 0" -->
+    <flexcomp name="octa_solid" type="mesh" mesh="octa" dim="3" origin="0 0 0" pos="0.3 0 0.070"
+              mass="0.60" radius="0.004" dof="full">
+      <elasticity young="240000" poisson="0.30" damping="0.04"/>
+      <contact friction="0.7" passive="true"/>
+    </flexcomp>
+    <!-- 3. 3D custom inline tetrahedral mesh (single regular-ish pyramid of 2 tets) -->
+    <flexcomp name="direct_tet" type="direct" dim="3" scale="0.08 0.08 0.08" pos="-0.3 0 0.25"
+              mass="0.40" radius="0.004" dof="full"
+              point="0 0 0  1 0 0  0 1 0  0 0 1  1 1 1"
+              element="0 1 2 3  1 2 3 4">
+      <elasticity young="200000" poisson="0.28" damping="0.04"/>
+      <pin id="0 1 2"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let doc = parse_mjcf_str(xml).expect("parse mesh/direct flexcomp MJCF");
+        let mut items =
+            compile_mjcf_document_flexcomps_any(&doc).expect("compile mesh + direct flexcomps");
+        assert_eq!(items.len(), 3);
+
+        // 1. 2D mesh shell is a watertight closed octahedron with exact volume (4/3)*r^3!
+        let CompiledMjcfFlexComp::Shell2d(balloon) = &mut items[0].1 else {
+            panic!("expected Shell2d for octa_balloon");
+        };
+        assert_eq!(balloon.pos.len(), 6);
+        assert_eq!(balloon.triangles.len(), 8);
+        let cm = ClosedCavityMesh::new(balloon.pos.len(), balloon.triangles.clone())
+            .expect("octahedron mesh shell must be watertight");
+        let mut grad = vec![[0.0; 3]; 6];
+        let vol = cavity_volume_and_grad_into(&cm, &balloon.pos, &mut grad).unwrap();
+        let exact_octa_vol = (4.0 / 3.0) * 0.06_f64.powi(3);
+        assert!((vol - exact_octa_vol).abs() < 1.0e-12, "got vol={vol} vs {exact_octa_vol}");
+
+        // 2. 3D star-shaped mesh solid has 7 nodes (6 surface + 1 origin) and 8 tets,
+        //    conserves exact mass 0.60 kg, and settles cleanly on z = 0 ground plane!
+        let CompiledMjcfFlexComp::Solid3d(octa_solid) = &mut items[1].1 else {
+            panic!("expected Solid3d for octa_solid");
+        };
+        assert_eq!(octa_solid.state.flex_pos.len(), 7);
+        assert_eq!(octa_solid.mesh.elements().len(), 8);
+        assert!((octa_solid.total_mass_kg() - 0.60).abs() < 1.0e-12);
+        let mut last_rec = None;
+        for _ in 0..180 {
+            let rec = octa_solid.step_with_ground_plane(0.002, 0.0, None).unwrap();
+            assert!(rec.pcg.converged);
+            last_rec = Some(rec);
+        }
+        let expected_w = 0.60 * 9.81;
+        let rel = (last_rec.unwrap().total_normal_force_n - expected_w).abs() / expected_w;
+        assert!(rel < 0.08, "3D mesh solid settled ground force rel_err={rel}");
+
+        // 3. Direct 3D tetrahedral solid applies scale="0.08 0.08 0.08", pins base 0..=2,
+        //    and sags free apex nodes under gravity!
+        let CompiledMjcfFlexComp::Solid3d(dtet) = &mut items[2].1 else {
+            panic!("expected Solid3d for direct_tet");
+        };
+        assert_eq!(dtet.state.flex_pos.len(), 5);
+        assert_eq!(dtet.mesh.elements().len(), 2);
+        assert_eq!(dtet.pinned, vec![true, true, true, false, false]);
+        assert!((dtet.total_mass_kg() - 0.40).abs() < 1.0e-12);
+        for _ in 0..40 {
+            let rec = dtet.step_with_contacts(0.002, &[], None).unwrap();
+            assert!(rec.pcg.converged);
+        }
+        assert_eq!(dtet.state.flex_pos[0], dtet.world_rest_nodes[0]);
+        assert!(dtet.state.flex_pos[4][2] < dtet.world_rest_nodes[4][2]);
     }
 }
