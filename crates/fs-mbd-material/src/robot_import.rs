@@ -643,6 +643,11 @@ pub struct ImportedRobotModel {
     pub keyframes: Vec<MjcfKeyframe>,
     /// Parsed `<custom>` numeric, text, and tuple metadata (`MjcfCustom::default()` for URDF).
     pub custom: fs_io::mjcf::MjcfCustom,
+    /// Principal-inertia frame shift `iframe = authored_from_aligned` applied to
+    /// single-body floating roots aligned via `<freejoint align="true"/>` or
+    /// `<compiler alignfree="true"/>` (needed to map aligned inertias back into
+    /// the authored MJCF body frame during `export_mjcf_str` copyback).
+    pub aligned_free_body_iframes: BTreeMap<String, Se3>,
     /// Parsed simulation options (`MjcfOption::default()` for URDF).
     pub option: MjcfOption,
     /// Total mass added by synthetic intermediate carrier links (`planar` / multi-joint MJCF bodies) `[kg]`.
@@ -3161,6 +3166,7 @@ pub fn lower_urdf(
         tendons: Vec::new(),
         keyframes: Vec::new(),
         custom: fs_io::mjcf::MjcfCustom::default(),
+        aligned_free_body_iframes: BTreeMap::new(),
         option: MjcfOption::default(),
         carrier_mass_kg: state.carrier_mass_kg,
         receipt,
@@ -3646,6 +3652,7 @@ pub fn lower_mjcf(
     let mut mocap_bodies: Vec<LoweredMocapBody> = Vec::new();
     let mut mocap_map: BTreeMap<&str, (usize, Se3)> = BTreeMap::new();
     let mut roots = Vec::with_capacity(doc.bodies.len());
+    let mut aligned_free_body_iframes: BTreeMap<String, Se3> = BTreeMap::new();
     for body in &doc.bodies {
         if body.mocap {
             if body.name == "world" {
@@ -3681,6 +3688,7 @@ pub fn lower_mjcf(
                 ifg,
                 doc.compiler.inertia_group_range,
                 doc.compiler.align_free,
+                &mut aligned_free_body_iframes,
                 &mesh_asset_map,
                 &plugin_map,
                 &inline_meshes,
@@ -4268,6 +4276,7 @@ pub fn lower_mjcf(
         tendons: doc.tendons.clone(),
         keyframes: doc.keyframes.clone(),
         custom: doc.custom.clone(),
+        aligned_free_body_iframes,
         option: doc.option.clone(),
         carrier_mass_kg: state.carrier_mass_kg,
         receipt,
@@ -4424,6 +4433,7 @@ fn build_mjcf_node(
     ifg: InertiaFromGeom,
     group_range: Option<[i32; 2]>,
     align_free_compiler: bool,
+    aligned_free_body_iframes: &mut BTreeMap<String, Se3>,
     mesh_asset_map: &BTreeMap<&str, &fs_io::mjcf::MjcfMeshAsset>,
     plugin_map: &BTreeMap<&str, &fs_io::mjcf::MjcfPluginInstance>,
     inline_meshes: &BTreeMap<String, TriangleMeshData>,
@@ -4598,6 +4608,7 @@ fn build_mjcf_node(
             ifg,
             group_range,
             align_free_compiler,
+            aligned_free_body_iframes,
             mesh_asset_map,
             plugin_map,
             inline_meshes,
@@ -4630,6 +4641,7 @@ fn build_mjcf_node(
         })?;
         let iframe = Se3::from_parts(eig.rotation, si.center_of_mass())?;
         let inv_iframe = iframe.inverse()?;
+        aligned_free_body_iframes.insert(body.name.clone(), iframe);
         parent_from_self = parent_from_self.compose(iframe)?;
         inertia = Some(SpatialInertia::new(
             si.mass(),

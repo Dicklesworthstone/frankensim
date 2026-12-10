@@ -1008,7 +1008,6 @@ where
     let mut x_trial = vec![0.0_f64; p];
 
     for iter in 0..config.max_iterations {
-        iterations = iter + 1;
         if cost <= 1.0e-30 {
             stop_reason = SysIdStopReason::ZeroResidual;
             break;
@@ -1043,6 +1042,7 @@ where
             stop_reason = SysIdStopReason::GradientTol;
             break;
         }
+        iterations = iter + 1;
 
         // Assemble H = J^T J.
         for i in 0..p {
@@ -1199,7 +1199,9 @@ where
     let lower_owned = lower.to_vec();
     let upper_owned = upper.to_vec();
     let mut x_work = vec![0.0_f64; p];
-    sysid_lm_solve(x0, lower, upper, config, |x| {
+    let mut actual_res_evals = 0usize;
+    let mut sol = sysid_lm_solve(x0, lower, upper, config, |x| {
+        actual_res_evals += 1;
         let r0 = eval_residual(x)?;
         let m = r0.len();
         let mut jac = vec![0.0_f64; m * p];
@@ -1215,8 +1217,10 @@ where
             if h_plus > 0.0 && h_minus > 0.0 {
                 let h = h_plus.min(h_minus);
                 x_work[c] = x[c] + h;
+                actual_res_evals += 1;
                 let rp = eval_residual(&x_work)?;
                 x_work[c] = x[c] - h;
+                actual_res_evals += 1;
                 let rm = eval_residual(&x_work)?;
                 x_work[c] = x[c];
                 if rp.len() != m || rm.len() != m {
@@ -1228,6 +1232,7 @@ where
                 }
             } else if h_plus > 0.0 {
                 x_work[c] = x[c] + h_plus;
+                actual_res_evals += 1;
                 let rp = eval_residual(&x_work)?;
                 x_work[c] = x[c];
                 if rp.len() != m {
@@ -1239,6 +1244,7 @@ where
                 }
             } else if h_minus > 0.0 {
                 x_work[c] = x[c] - h_minus;
+                actual_res_evals += 1;
                 let rm = eval_residual(&x_work)?;
                 x_work[c] = x[c];
                 if rm.len() != m {
@@ -1251,7 +1257,9 @@ where
             }
         }
         Ok((r0, jac))
-    })
+    })?;
+    sol.residual_evals = actual_res_evals;
+    Ok(sol)
 }
 
 // ---------------------------------------------------------------------------
@@ -1677,5 +1685,18 @@ mod tests {
         );
         assert!(cov.std_err[1].is_infinite(), "param 1 is unidentifiable");
         assert!(cov.std_err[2].is_infinite(), "param 2 is unidentifiable");
+
+        // Zero-residual initial guess reports 0 iterations and exact FD residual count (1 + 2*p = 5).
+        let sol_zero = sysid_lm_solve_fd(
+            &[2.0, -3.0],
+            &[-10.0, -10.0],
+            &[10.0, 10.0],
+            SysIdLmConfig::default(),
+            |x| Ok(vec![x[0] - 2.0, x[1] + 3.0]),
+        )
+        .expect("zero-residual initial guess");
+        assert_eq!(sol_zero.stop_reason, SysIdStopReason::ZeroResidual);
+        assert_eq!(sol_zero.iterations, 0);
+        assert_eq!(sol_zero.residual_evals, 5);
     }
 }

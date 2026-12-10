@@ -704,6 +704,7 @@ pub struct LoadedRoboticsScene {
     mocap_sensor_geoms: Vec<(usize, usize, Se3)>,
     mocap_sensor_cameras: Vec<(usize, usize, Se3)>,
     welded_frame_by_name: BTreeMap<String, (usize, Se3)>,
+    aligned_free_body_iframes: BTreeMap<String, Se3>,
     source_mjcf: Option<MjcfDocument>,
     bundled_assets: Vec<MjzBundleAsset>,
     initial_link_inertias: Vec<SpatialInertia>,
@@ -1381,6 +1382,7 @@ impl LoadedRoboticsScene {
             mocap_sensor_geoms,
             mocap_sensor_cameras,
             welded_frame_by_name: imported.welded_frame_map.clone(),
+            aligned_free_body_iframes: imported.aligned_free_body_iframes.clone(),
             source_mjcf: None,
             bundled_assets: Vec::new(),
             initial_link_inertias,
@@ -1562,7 +1564,33 @@ impl LoadedRoboticsScene {
             body.gravcomp = link.body_gravcomp();
             if emit_explicit_inertias {
                 let anchor_shift = body.joints.first().map_or([0.0; 3], |j| j.pos);
-                body.inertial = Some(spatial_inertia_to_mjcf(link.inertia(), anchor_shift));
+                let authored_inertia =
+                    if let Some(&iframe) = self.aligned_free_body_iframes.get(&body.name) {
+                        // Un-align from principal link frame back into the authored MJCF body frame
+                        // (`authored_from_aligned = iframe`) so exported `<inertial>` preserves the
+                        // exact off-center CoM and inertia tensor orientation.
+                        let si = link.inertia();
+                        let r = iframe.rotation().matrix();
+                        let com_authored = r.apply(si.center_of_mass()) + iframe.translation();
+                        let ic_rot = r.compose(si.inertia_com()).compose(r.transpose());
+                        let ic_sym = fs_ga::Mat3 {
+                            m: [
+                                ic_rot.m[0],
+                                0.5 * (ic_rot.m[1] + ic_rot.m[3]),
+                                0.5 * (ic_rot.m[2] + ic_rot.m[6]),
+                                0.5 * (ic_rot.m[1] + ic_rot.m[3]),
+                                ic_rot.m[4],
+                                0.5 * (ic_rot.m[5] + ic_rot.m[7]),
+                                0.5 * (ic_rot.m[2] + ic_rot.m[6]),
+                                0.5 * (ic_rot.m[5] + ic_rot.m[7]),
+                                ic_rot.m[8],
+                            ],
+                        };
+                        SpatialInertia::new(si.mass(), com_authored, ic_sym).unwrap_or(si)
+                    } else {
+                        link.inertia()
+                    };
+                body.inertial = Some(spatial_inertia_to_mjcf(authored_inertia, anchor_shift));
             }
         } else if is_welded_child && emit_explicit_inertias {
             // Welded child mass/inertia is already absorbed into its surviving ancestor link.
@@ -11444,5 +11472,30 @@ endsolid unit_cube
         assert!((p_site_al1.translation().x - p_site_un1.translation().x).abs() < 1e-10);
         assert!((p_site_al1.translation().y - p_site_un1.translation().y).abs() < 1e-10);
         assert!((p_site_al1.translation().z - p_site_un1.translation().z).abs() < 1e-10);
+
+        // 4. `export_mjcf_str` on an aligned free-body scene preserves the exact authored
+        //    off-center CoM & rotated inertia tensor (round-trip reload stays physically identical!).
+        let exported_xml = sc_aligned
+            .export_mjcf_str(false)
+            .expect("export aligned scene");
+        let mut sc_reloaded = LoadedRoboticsScene::from_mjcf_str(
+            &exported_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload exported aligned scene");
+        let m_re = sc_reloaded.world.full_mass_matrix().expect("mass reloaded");
+        for i in 0..36 {
+            assert!(
+                (m_re[i] - m_al[i]).abs() < 1.0e-9,
+                "reloaded aligned mass matrix M[{i}]={} != original {}",
+                m_re[i],
+                m_al[i]
+            );
+        }
+        let p_site_re0 = sc_reloaded.site_pose_by_name("tip_site").unwrap();
+        assert!((p_site_re0.translation().x - p_site_al0.translation().x).abs() < 1e-9);
+        assert!((p_site_re0.translation().y - p_site_al0.translation().y).abs() < 1e-9);
+        assert!((p_site_re0.translation().z - p_site_al0.translation().z).abs() < 1e-9);
     }
 }

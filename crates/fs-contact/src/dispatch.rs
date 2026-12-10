@@ -511,10 +511,11 @@ pub fn collide_geom_pair(
                     }) => {
                         let p_loc = a.pose.inverse_transform_point(center);
                         let rho = (p_loc[0] * p_loc[0] + p_loc[1] * p_loc[1]).sqrt();
+                        let pnorm = (rho * rho + p_loc[2] * p_loc[2]).sqrt();
                         let width = (radius_m * radius_m - rim_height_m * rim_height_m)
                             .max(0.0)
                             .sqrt();
-                        rho < 1.0e-6 && rim_height_m * rho < width * p_loc[2]
+                        pnorm < 1.0e-6 || (rho < 1.0e-6 && rim_height_m * rho < width * p_loc[2])
                     }
                     _ => false,
                 };
@@ -1217,5 +1218,35 @@ mod tests {
         assert_eq!(rec_off.count, 1);
         assert!((out[0].normal[2] - 1.0).abs() < 1e-12);
         assert!((out[0].distance - (0.05 - 0.06)).abs() < 1e-12);
+
+        // Sphere centered directly at a Bowl's spherical cavity center `(0, 0, 0)` must
+        // fall back to multi-contact hemisphere support (not a single biased normal!).
+        let bowl = PosedGeom::new(
+            GeomCollider::Sdf(SdfGeometry::Parametric(ParametricSdf::Bowl {
+                radius_m: 0.22,
+                wall_half_thickness_m: 0.02,
+                rim_height_m: 0.0,
+            })),
+            ColliderPose::from_translation([0.0, 0.0, 0.0]),
+        );
+        let sphere_center = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.21 }),
+            ColliderPose::from_translation([0.0, 0.0, 0.0]),
+        );
+        let rec_bowl = collide_geom_pair(
+            &bowl,
+            &sphere_center,
+            &ContactQuery::new(0.0),
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out,
+        )
+        .expect("bowl cavity-center sphere contact");
+        assert!(
+            rec_bowl.count >= 2,
+            "sphere at bowl cavity center must use multi-contact fallback, got count={}",
+            rec_bowl.count
+        );
     }
 }

@@ -946,7 +946,7 @@ impl ParametricSdf {
                 } else {
                     let pnorm = norm3(p);
                     if pnorm < SDF_MIN_VAL {
-                        return [0.0, 0.0, -1.0];
+                        return [0.0, 0.0, 1.0];
                     }
                     let sgn = if pnorm >= radius_m { 1.0 } else { -1.0 };
                     let inv = sgn / pnorm;
