@@ -350,9 +350,20 @@ pub struct PrimalContact {
     pub jacobian: Vec<f64>,
     /// Physical contact-frame reference targets `aref[0..dim]` (trailing slots ignored).
     pub aref: [f64; 6],
+    /// Nonnegative normal adhesion capacity `a >= 0` `[N]` (translated friction cone
+    /// `f_N >= -a` and `||f_T / mu||_2 <= f_N + a` with compression-invariant penetration;
+    /// `0.0` recovers the exact standard unilateral cone).
+    pub adhesion: f64,
 }
 
 impl PrimalContact {
+    /// Builder helper returning a copy of this contact with the specified adhesion `[N]`.
+    #[must_use]
+    pub const fn with_adhesion(mut self, adhesion: f64) -> Self {
+        self.adhesion = adhesion;
+        self
+    }
+
     /// Compute elliptic regularized scalar `mu`, compliance vector `R[0..dim]`,
     /// and stiffness weights `D[0..dim]` matching MuJoCo `engine_core_constraint.c:3204-3256`.
     pub fn elliptic_weights(&self) -> Result<([f64; 6], [f64; 6], f64), PrimalProximalError> {
@@ -548,14 +559,19 @@ pub struct PrimalProximalReceipt {
     pub final_prox_improvement: f64,
     /// Maximum active-row shift increment `max |ds|` on the last outer pass.
     pub final_max_shift_delta: f64,
-    /// Worst elliptic/pyramidal friction-cone violation `max(0, ||f_T / mu||_2 - f_n)`.
+    /// Worst elliptic/pyramidal friction-cone violation `max(0, ||f_T / mu||_2 - (f_n + adhesion))`.
     pub max_cone_violation: f64,
+    /// Total realized tensile pull-off force `sum max(0, -f_n)` across adhesive contacts `[N]`.
+    pub total_adhesion_pull: f64,
     /// Dynamic inverse inertia trace `1 / max(MIN_VAL, trace(M_tilde))`.
     pub inertia_scale: f64,
     /// Whether `Newton` fell back to Hager–Zhang `ConjugateGradient` due to rank loss.
     pub fell_back_to_cg: bool,
     /// Whether `HessianConeFoldFaster` selected folded cone refactorization at least once.
     pub cone_fold_used: bool,
+    /// Whether caller-supplied `initial_qacc` strictly lowered the initial primal objective
+    /// relative to unconstrained `qacc_smooth` (MuJoCo cost-comparison guard) and was adopted.
+    pub warmstart_accepted: bool,
     /// Whether requested inner (and outer, if opted in) convergence criteria were satisfied.
     pub converged: bool,
 }
@@ -1766,6 +1782,7 @@ struct ContactGroup {
     dim: ContactDim,
     mu: f64,
     friction: FrictionTuple,
+    adhesion: f64,
     /// Union of nonzero column indices across this contact's rows (strictly ascending).
     clique_cols: Vec<usize>,
     /// First nonzero column in dense layout, if any.
@@ -1780,6 +1797,8 @@ struct EncodedSystem {
     m_tilde: Vec<f64>,
     m_chol: Vec<f64>,
     qfrc_smooth: Vec<f64>,
+    qfrc_adhesion: Vec<f64>,
+    has_adhesion: bool,
     j_dense: Vec<f64>,
     row_cols: Vec<Vec<usize>>,
     row_vals: Vec<Vec<f64>>,
@@ -1853,6 +1872,12 @@ fn validate_contact_scalars(c: &PrimalContact, index: usize) -> Result<(), Prima
         return Err(PrimalProximalError::InvalidContact {
             index,
             reason: "active aref entries must be finite",
+        });
+    }
+    if !(c.adhesion.is_finite() && c.adhesion >= 0.0) {
+        return Err(PrimalProximalError::InvalidContact {
+            index,
+            reason: "adhesion must be finite and nonnegative",
         });
     }
     Ok(())
@@ -2010,7 +2035,12 @@ fn encode_contact_group(
     let row_start = rb.aref.len();
     let (kind, mu) = if con.dim == ContactDim::Normal1 {
         let r0 = con.normal_compliance;
-        rb.push(&con.jacobian[..nv], con.aref[0], r0, 1.0 / r0);
+        let aref0 = if con.adhesion > 0.0 {
+            con.aref[0] + r0 * con.adhesion
+        } else {
+            con.aref[0]
+        };
+        rb.push(&con.jacobian[..nv], aref0, r0, 1.0 / r0);
         (ContactGroupKind::Unilateral, 0.0)
     } else {
         match con.encoding {
@@ -2022,9 +2052,14 @@ fn encode_contact_group(
                             reason: "elliptic compliance weights out of finite f64 range",
                         })?;
                 for k in 0..d {
+                    let aref_k = if k == 0 && con.adhesion > 0.0 {
+                        con.aref[0] + ra[0] * con.adhesion
+                    } else {
+                        con.aref[k]
+                    };
                     rb.push(
                         &con.jacobian[(k * nv)..((k + 1) * nv)],
-                        con.aref[k],
+                        aref_k,
                         ra[k],
                         da[k],
                     );
@@ -2038,6 +2073,11 @@ fn encode_contact_group(
                             index: c_idx,
                             reason: "pyramidal compliance weight out of finite f64 range",
                         })?;
+                let edge_shift = if con.adhesion > 0.0 {
+                    r_py * (con.adhesion / (2.0 * con.dim.friction_dim() as f64))
+                } else {
+                    0.0
+                };
                 let j_n = &con.jacobian[..nv];
                 for k in 0..con.dim.friction_dim() {
                     let fk = con.friction[k];
@@ -2045,11 +2085,21 @@ fn encode_contact_group(
                     for col in 0..nv {
                         facet_buf[col] = j_n[col] + fk * j_t[col];
                     }
-                    rb.push(facet_buf, con.aref[0] + fk * con.aref[k + 1], r_py, d_py);
+                    rb.push(
+                        facet_buf,
+                        con.aref[0] + fk * con.aref[k + 1] + edge_shift,
+                        r_py,
+                        d_py,
+                    );
                     for col in 0..nv {
                         facet_buf[col] = j_n[col] - fk * j_t[col];
                     }
-                    rb.push(facet_buf, con.aref[0] - fk * con.aref[k + 1], r_py, d_py);
+                    rb.push(
+                        facet_buf,
+                        con.aref[0] - fk * con.aref[k + 1] + edge_shift,
+                        r_py,
+                        d_py,
+                    );
                 }
                 (ContactGroupKind::Pyramidal, mu_reg)
             }
@@ -2072,6 +2122,7 @@ fn encode_contact_group(
         dim: con.dim,
         mu,
         friction: con.friction,
+        adhesion: con.adhesion,
         clique_cols,
         first_col,
     })
@@ -2112,10 +2163,22 @@ fn encode_system(problem: &PrimalProblem<'_>) -> Result<EncodedSystem, PrimalPro
     let mut groups = Vec::with_capacity(problem.contacts.len());
     let mut facet_buf = vec![0.0_f64; nv];
     let mut has_friction = !problem.friction_loss.is_empty();
+    let mut qfrc_smooth = problem.qfrc_smooth.to_vec();
+    let mut qfrc_adhesion = vec![0.0_f64; nv];
+    let mut has_adhesion = false;
     for (c_idx, con) in problem.contacts.iter().enumerate() {
         let g = encode_contact_group(nv, c_idx, con, &mut facet_buf, &mut rb)?;
         if !matches!(g.kind, ContactGroupKind::Unilateral) {
             has_friction = true;
+        }
+        if con.adhesion > 0.0 {
+            has_adhesion = true;
+            let j_n = &con.jacobian[..nv];
+            for col in 0..nv {
+                let pull = -con.adhesion * j_n[col];
+                qfrc_adhesion[col] += pull;
+                qfrc_smooth[col] += pull;
+            }
         }
         groups.push(g);
     }
@@ -2127,7 +2190,9 @@ fn encode_system(problem: &PrimalProblem<'_>) -> Result<EncodedSystem, PrimalPro
         nefc,
         m_tilde,
         m_chol,
-        qfrc_smooth: problem.qfrc_smooth.to_vec(),
+        qfrc_smooth,
+        qfrc_adhesion,
+        has_adhesion,
         j_dense: rb.j_dense,
         row_cols: rb.row_cols,
         row_vals: rb.row_vals,
@@ -2170,6 +2235,45 @@ impl EncodedSystem {
                 }
             }
         }
+    }
+
+    fn constraint_cost(&self, jaref: &[f64]) -> f64 {
+        let mut cost = 0.0_f64;
+        for r in 0..self.ne {
+            let x = jaref[r];
+            cost += 0.5 * self.d_vec[r] * x * x;
+        }
+        for k in 0..self.nf {
+            let r = self.ne + k;
+            let lim = self.floss[k];
+            cost += huber_cost(jaref[r], lim, self.r_vec[r] * lim, self.d_vec[r]);
+        }
+        for g in &self.groups {
+            let st = g.row_start;
+            match g.kind {
+                ContactGroupKind::Unilateral | ContactGroupKind::Pyramidal => {
+                    for k in 0..g.row_count {
+                        let r = st + k;
+                        let x = jaref[r];
+                        if x < 0.0 {
+                            cost += 0.5 * self.d_vec[r] * x * x;
+                        }
+                    }
+                }
+                ContactGroupKind::Elliptic => {
+                    let d = g.dim.dim();
+                    let (_, _, c_cost) = evaluate_elliptic_contact(
+                        g.dim,
+                        g.mu,
+                        g.friction,
+                        &self.d_vec[st..(st + d)],
+                        &jaref[st..(st + d)],
+                    );
+                    cost += c_cost;
+                }
+            }
+        }
+        cost
     }
 
     fn update_constraints(
@@ -3095,6 +3199,7 @@ struct SolverState {
     pred_accepted: usize,
     mode: PrimalSolverMode,
     fell_back_to_cg: bool,
+    warmstart_accepted: bool,
     hessian: Option<HessianState>,
 }
 
@@ -3562,10 +3667,11 @@ fn assemble_physical_contacts(
     enc: &EncodedSystem,
     force: &[f64],
     state: &[ConstraintState],
-) -> (Vec<[f64; 6]>, Vec<ConstraintState>, f64) {
+) -> (Vec<[f64; 6]>, Vec<ConstraintState>, f64, f64) {
     let mut contact_forces = Vec::with_capacity(enc.groups.len());
     let mut contact_states = Vec::with_capacity(enc.groups.len());
     let mut max_viol = 0.0_f64;
+    let mut total_adhesion_pull = 0.0_f64;
 
     for g in &enc.groups {
         let st = g.row_start;
@@ -3605,15 +3711,23 @@ fn assemble_physical_contacts(
                 }
             }
         };
+        // Check cone violation on shifted force f_hat = (f_n + adhesion, f_T) which
+        // enforces both f_n >= -adhesion and ||f_T / mu||_2 <= f_n + adhesion.
         let viol = contact_cone_violation(g.dim, g.friction, &pf);
         if viol > max_viol {
             max_viol = viol;
+        }
+        if g.adhesion > 0.0 {
+            pf[0] -= g.adhesion;
+            if pf[0] < 0.0 {
+                total_adhesion_pull += -pf[0];
+            }
         }
         contact_forces.push(pf);
         contact_states.push(rep_state);
     }
 
-    (contact_forces, contact_states, max_viol)
+    (contact_forces, contact_states, max_viol, total_adhesion_pull)
 }
 
 // ---------------------------------------------------------------------------
@@ -3650,9 +3764,11 @@ fn unconstrained_solution(enc: &EncodedSystem, cfg: PrimalSolverConfig) -> Prima
             final_prox_improvement: 0.0,
             final_max_shift_delta: 0.0,
             max_cone_violation: 0.0,
+            total_adhesion_pull: 0.0,
             inertia_scale: enc.scale,
             fell_back_to_cg: false,
             cone_fold_used: false,
+            warmstart_accepted: false,
             converged: true,
         },
     }
@@ -3665,19 +3781,43 @@ fn init_solver_state(
 ) -> (SolverState, bool) {
     let nv = enc.nv;
     let nefc = enc.nefc;
-    let mut qacc = vec![0.0_f64; nv];
-    if let Some(q0) = initial_qacc {
-        qacc.copy_from_slice(q0);
-    } else {
-        enc.solve_metric_precond(&enc.qfrc_smooth, &mut qacc);
-    }
-    let mut ma = vec![0.0_f64; nv];
-    let mut jaref = vec![0.0_f64; nefc];
-    enc.mul_m(&qacc, &mut ma);
-    enc.mul_j(&qacc, &mut jaref);
-    for (j, &a) in jaref.iter_mut().zip(enc.aref.iter()) {
+    let mut q_smooth = vec![0.0_f64; nv];
+    enc.solve_metric_precond(&enc.qfrc_smooth, &mut q_smooth);
+    let mut jaref_smooth = vec![0.0_f64; nefc];
+    enc.mul_j(&q_smooth, &mut jaref_smooth);
+    for (j, &a) in jaref_smooth.iter_mut().zip(enc.aref.iter()) {
         *j -= a;
     }
+
+    // MuJoCo cost-comparison warmstart guard (`mj_fwdConstraint` / `mj_solPrimal`):
+    // adopt `initial_qacc` iff its total primal objective strictly beats unconstrained
+    // `q_smooth`; otherwise fall back bit-identically to `q_smooth`.
+    let (qacc, ma, jaref, warmstart_accepted) = if let Some(q0) = initial_qacc {
+        let cost_smooth = enc.constraint_cost(&jaref_smooth);
+        let mut ma_warm = vec![0.0_f64; nv];
+        let mut jaref_warm = vec![0.0_f64; nefc];
+        enc.mul_m(q0, &mut ma_warm);
+        enc.mul_j(q0, &mut jaref_warm);
+        for (j, &a) in jaref_warm.iter_mut().zip(enc.aref.iter()) {
+            *j -= a;
+        }
+        let mut gauss_warm = 0.0_f64;
+        for i in 0..nv {
+            gauss_warm += (q0[i] - q_smooth[i]) * (ma_warm[i] - enc.qfrc_smooth[i]);
+        }
+        let cost_warm = 0.5 * gauss_warm.max(0.0) + enc.constraint_cost(&jaref_warm);
+        if cost_warm.is_finite() && cost_warm < cost_smooth {
+            (q0.to_vec(), ma_warm, jaref_warm, true)
+        } else {
+            let mut ma_smooth = vec![0.0_f64; nv];
+            enc.mul_m(&q_smooth, &mut ma_smooth);
+            (q_smooth, ma_smooth, jaref_smooth, false)
+        }
+    } else {
+        let mut ma_smooth = vec![0.0_f64; nv];
+        enc.mul_m(&q_smooth, &mut ma_smooth);
+        (q_smooth, ma_smooth, jaref_smooth, false)
+    };
     let mut state = vec![ConstraintState::Satisfied; nefc];
     let mut force = vec![0.0_f64; nefc];
     let ncone = enc.update_constraints(&jaref, &mut state, &mut force);
@@ -3717,6 +3857,7 @@ fn init_solver_state(
         pred_accepted: 0,
         mode: cfg.mode,
         fell_back_to_cg: false,
+        warmstart_accepted,
         hessian: None,
     };
     let flg_gap = (0.5 * enc.scale * dot(&ss.grad, &ss.mgrad)).max(0.0) < cfg.tolerance;
@@ -3793,12 +3934,17 @@ fn finalize_solution(
 ) -> PrimalSolution {
     let mut qfrc_constraint = vec![0.0_f64; enc.nv];
     enc.mul_jt(&ss.force, &mut qfrc_constraint);
+    if enc.has_adhesion {
+        for (dst, &adh) in qfrc_constraint.iter_mut().zip(enc.qfrc_adhesion.iter()) {
+            *dst += adh;
+        }
+    }
     let mut efc_jar_unshifted = vec![0.0_f64; enc.nefc];
     enc.mul_j(&ss.qacc, &mut efc_jar_unshifted);
     for (j, &a) in efc_jar_unshifted.iter_mut().zip(enc.aref.iter()) {
         *j -= a;
     }
-    let (contact_forces, contact_states, max_cone_violation) =
+    let (contact_forces, contact_states, max_cone_violation, total_adhesion_pull) =
         assemble_physical_contacts(enc, &ss.force, &ss.state);
     let (rank1_updates, refactorizations, cone_fold_used) = ss
         .hessian
@@ -3840,9 +3986,11 @@ fn finalize_solution(
             final_prox_improvement: last_prox_imp,
             final_max_shift_delta: last_max_ds,
             max_cone_violation,
+            total_adhesion_pull,
             inertia_scale: enc.scale,
             fell_back_to_cg: ss.fell_back_to_cg,
             cone_fold_used,
+            warmstart_accepted: ss.warmstart_accepted,
             converged: inner_ok && outer_converged,
         },
     }
@@ -3970,6 +4118,12 @@ fn build_referee_system(
             return Err(PrimalProximalError::InvalidContact {
                 index: i,
                 reason: "discrepancy audit requires ContactDim::Slide3 contacts",
+            });
+        }
+        if con.adhesion > 0.0 {
+            return Err(PrimalProximalError::InvalidContact {
+                index: i,
+                reason: "Signorini-Coulomb discrepancy audit requires non-adhesive contacts (adhesion == 0)",
             });
         }
         let mu = con.friction[0];

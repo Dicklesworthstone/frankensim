@@ -2165,6 +2165,7 @@ fn discrete_metric_primal_solves_coupled_elliptic_cone_in_one_pass() {
             0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
         ],
         aref: [0.0; 6],
+        adhesion: 0.0,
     };
     let mut art_ws = ArticulatedWorkspace::new(&model);
     let mut ws = DiscreteMetricWorkspace::new(&model, 0).expect("zero dual rows needed");

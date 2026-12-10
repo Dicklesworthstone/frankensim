@@ -598,6 +598,9 @@ pub struct RoboticsWorldConfig {
     /// Wire dry joint bearing `frictionloss` rows from `ArticulatedModel` into both
     /// solver lanes (default `true`).
     pub enable_joint_frictionloss: bool,
+    /// Warmstart `PrimalCoupledCones` from the previous committed substep's `qacc_last`
+    /// gated by MuJoCo's exact primal cost-comparison guard (default `true`).
+    pub enable_primal_warmstart: bool,
 }
 
 impl Default for RoboticsWorldConfig {
@@ -631,6 +634,7 @@ impl Default for RoboticsWorldConfig {
             manifold_dedup_tol_m: DEFAULT_MANIFOLD_DEDUP_TOL_M,
             enable_speculative_ccd: true,
             enable_joint_frictionloss: true,
+            enable_primal_warmstart: true,
         }
     }
 }
@@ -848,6 +852,7 @@ pub struct RoboticsWorld {
     qpos_next: Vec<f64>,
     qvel_next: Vec<f64>,
     qacc_last: Vec<f64>,
+    has_committed_step: bool,
     geoms: Vec<WorldGeom>,
     excluded_link_pairs: BTreeSet<(usize, usize)>,
     explicit_pairs: BTreeMap<(usize, usize), ContactPairOverride>,
@@ -998,6 +1003,7 @@ impl RoboticsWorld {
             qpos_next: vec![0.0; nq],
             qvel_next: vec![0.0; nv],
             qacc_last: vec![0.0; nv],
+            has_committed_step: false,
             geoms: Vec::new(),
             excluded_link_pairs: BTreeSet::new(),
             explicit_pairs: BTreeMap::new(),
@@ -2140,6 +2146,7 @@ impl RoboticsWorld {
         self.qpos.copy_from_slice(&qn);
         self.qvel.copy_from_slice(&vn);
         self.qacc_last.copy_from_slice(self.metric_ws.qacc());
+        self.has_committed_step = true;
         self.last_contacts = outcomes;
         self.last_islands = islands;
         self.tendon_plastic = next_plastic;
@@ -3396,6 +3403,7 @@ impl RoboticsWorld {
                         impratio: self.config.impratio,
                         jacobian: pc.jac.clone(),
                         aref: pc.aref,
+                        adhesion: 0.0,
                     });
                 }
 
@@ -3521,6 +3529,7 @@ impl RoboticsWorld {
                         impratio: 1.0,
                         jacobian: ul.jac.clone(),
                         aref: [ul.aref, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        adhesion: 0.0,
                     });
                 }
 
@@ -3543,6 +3552,9 @@ impl RoboticsWorld {
                     refsafe_enabled: self.config.refsafe_enabled,
                     constraint_tolerance: self.config.constraint_tolerance,
                 };
+                let primal_warmstart = (self.config.enable_primal_warmstart
+                    && self.has_committed_step)
+                    .then_some(self.qacc_last.as_slice());
                 let (rec, sol) = step_discrete_metric_primal_into(
                     &self.model,
                     &self.qpos,
@@ -3552,7 +3564,7 @@ impl RoboticsWorld {
                     &friction_loss_rows,
                     &primal_contacts,
                     solver,
-                    None,
+                    primal_warmstart,
                     &mut self.art_ws,
                     &mut self.metric_ws,
                     &mut qn,
@@ -6712,6 +6724,144 @@ mod tests {
                 .expect("vel after eq toggle");
             w.evaluate_sensors(&scene, &bindings, SensorStage::Acc, &mut out)
                 .expect("acc after eq toggle");
+        }
+    }
+
+    #[test]
+    fn primal_warmstart_accelerates_resting_contact_stack_and_keeps_preview_rollback_pure() {
+        let model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new(
+                    "lower",
+                    None,
+                    Se3::identity(),
+                    JointModel::free(),
+                    iso_inertia(2.0, 0.032),
+                ),
+                Link::new(
+                    "upper",
+                    None,
+                    Se3::identity(),
+                    JointModel::free(),
+                    iso_inertia(1.5, 0.024),
+                ),
+            ])
+            .expect("model"),
+        );
+        let radius = 0.20;
+        let qpos0 = vec![
+            0.0, 0.0, radius - 0.002, 1.0, 0.0, 0.0, 0.0, // lower sphere resting on floor
+            0.0, 0.0, 3.0 * radius - 0.004, 1.0, 0.0, 0.0, 0.0, // upper sphere resting on lower
+        ];
+        let qvel0 = vec![
+            0.15, 0.0, 0.0, 0.0, 0.0, 0.0, // gentle tangential slide
+            0.05, -0.05, 0.0, 0.0, 0.0, 0.0,
+        ];
+        let build_world = |enable_primal_warmstart: bool| {
+            let cfg = RoboticsWorldConfig {
+                enable_primal_warmstart,
+                solver_lane: RoboticsSolverLane::PrimalCoupledCones {
+                    encoding: ConeEncoding::Elliptic,
+                    solver: PrimalSolverConfig {
+                        tolerance: 1.0e-12,
+                        ..PrimalSolverConfig::default()
+                    },
+                },
+                ..RoboticsWorldConfig::default()
+            };
+            let mut w =
+                RoboticsWorld::new(Arc::clone(&model), qpos0.clone(), qvel0.clone(), cfg)
+                    .expect("world");
+            w.add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.7,
+            ))
+            .expect("floor");
+            for li in 0..2 {
+                w.add_geom(WorldGeom::new(
+                    Some(li),
+                    Se3::identity(),
+                    WorldShape::Primitive(ColliderShape::Sphere { radius }),
+                    0.7,
+                ))
+                .expect("sphere");
+            }
+            w
+        };
+
+        let mut w_warm = build_world(true);
+        let mut w_cold = build_world(false);
+        let cmd = WorldCommand::zero(model.dof_count());
+        let dt = 0.004;
+
+        // Before step 0 is committed, preview_substep must not flip has_committed_step
+        // and must match finish_substep bit-identically.
+        w_warm.prepare_substep(dt, &cmd).expect("prep 0");
+        let (q_prev, v_prev, rep_prev) = w_warm.preview_substep(&[]).expect("preview 0");
+        assert!(!w_warm.has_committed_step);
+        assert!(
+            !rep_prev
+                .primal_solution
+                .as_ref()
+                .expect("primal sol")
+                .receipt
+                .warmstart_accepted
+        );
+        let rep0 = w_warm.finish_substep(&[]).expect("finish 0");
+        assert!(w_warm.has_committed_step);
+        for (&a, &b) in q_prev.iter().zip(w_warm.qpos().iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        for (&a, &b) in v_prev.iter().zip(w_warm.qvel().iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        let rep0_cold = w_cold.step(dt, &cmd).expect("cold 0");
+        assert_eq!(
+            rep0.primal_solution.as_ref().unwrap().receipt.inner_iterations,
+            rep0_cold.primal_solution.as_ref().unwrap().receipt.inner_iterations
+        );
+
+        let mut warm_iters = 0_usize;
+        let mut cold_iters = 0_usize;
+        let mut warm_accepts = 0_usize;
+        for _ in 0..25 {
+            let rw = w_warm.step(dt, &cmd).expect("warm step");
+            let rc = w_cold.step(dt, &cmd).expect("cold step");
+            let sw = rw.primal_solution.as_ref().expect("warm sol");
+            let sc = rc.primal_solution.as_ref().expect("cold sol");
+            assert!(sw.receipt.converged && sc.receipt.converged);
+            assert!(!sc.receipt.warmstart_accepted);
+            if sw.receipt.warmstart_accepted {
+                warm_accepts += 1;
+            }
+            warm_iters += sw.receipt.inner_iterations;
+            cold_iters += sc.receipt.inner_iterations;
+        }
+        assert!(
+            warm_accepts >= 15,
+            "expected cost-guarded warmstart acceptance on resting stack: {warm_accepts}/25"
+        );
+        assert!(
+            warm_iters < cold_iters,
+            "warmstart total iterations ({warm_iters}) should beat cold ({cold_iters})"
+        );
+        for (&a, &b) in w_warm.qpos().iter().zip(w_cold.qpos().iter()) {
+            assert!((a - b).abs() <= 1.0e-8, "qpos drift warm vs cold: {a} vs {b}");
+        }
+        for (&a, &b) in w_warm.qvel().iter().zip(w_cold.qvel().iter()) {
+            assert!((a - b).abs() <= 1.0e-7, "qvel drift warm vs cold: {a} vs {b}");
+        }
+        // Preview after committed steps must still match finish_substep 0-ULP bit-identically.
+        w_warm.prepare_substep(dt, &cmd).expect("prep post");
+        let (qp2, vp2, _) = w_warm.preview_substep(&[]).expect("preview post");
+        let _ = w_warm.finish_substep(&[]).expect("finish post");
+        for (&a, &b) in qp2.iter().zip(w_warm.qpos().iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        for (&a, &b) in vp2.iter().zip(w_warm.qvel().iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
         }
     }
 }

@@ -177,6 +177,7 @@ fn g0_cone_hessian_factor_matches_central_fd_for_dim_3_4_6() {
             impratio,
             jacobian: vec![0.0_f64; d],
             aref: [0.0_f64; 6],
+            adhesion: 0.0,
         };
         let (_, d_arr, mu) = dummy.elliptic_weights().expect("valid weights");
 
@@ -301,6 +302,7 @@ fn g0_elliptic_cost_dif_all_9_transitions_and_3tier_linesearch() {
         impratio: 1.0,
         jacobian: vec![0.0_f64; 3],
         aref: [0.0_f64; 6],
+        adhesion: 0.0,
     };
     let (_, d_arr, mu) = con.elliptic_weights().expect("weights");
     let samples = [
@@ -491,6 +493,7 @@ fn g2_static_roman_arch_holds_with_zero_tangential_creep_under_primalnoslip() {
                 impratio: 1.0,
                 jacobian: planar_contact_jacobian(nv, ba, ra, bb, rb, n, t),
                 aref: [0.0_f64; 6],
+                adhesion: 0.0,
             })
             .collect()
     };
@@ -615,6 +618,7 @@ fn g2_house_of_cards_aframe_holds_without_foot_creep() {
                 [1.0_f64, 0.0],
             ),
             aref: [0.0_f64; 6],
+            adhesion: 0.0,
         },
         PrimalContact {
             dim: ContactDim::Slide3,
@@ -632,6 +636,7 @@ fn g2_house_of_cards_aframe_holds_without_foot_creep() {
                 [1.0_f64, 0.0],
             ),
             aref: [0.0_f64; 6],
+            adhesion: 0.0,
         },
         PrimalContact {
             dim: ContactDim::Slide3,
@@ -649,6 +654,7 @@ fn g2_house_of_cards_aframe_holds_without_foot_creep() {
                 [0.0_f64, 1.0],
             ),
             aref: [0.0_f64; 6],
+            adhesion: 0.0,
         },
     ];
     let qfrc = [0.0_f64, -mc * g * dt, 0.0, 0.0, -mc * g * dt, 0.0];
@@ -722,6 +728,7 @@ fn g2_spinning_and_rolling_sphere_condim_4_and_6_with_tiny_rolling_mu() {
         impratio: 1.0,
         jacobian: j6[..(4 * 6)].to_vec(),
         aref: [0.0_f64; 6],
+        adhesion: 0.0,
     }];
     let mut vel = [0.0_f64, 0.0, 0.0, 0.0, 0.0, 5.0];
     for _ in 0..30 {
@@ -767,6 +774,7 @@ fn g2_spinning_and_rolling_sphere_condim_4_and_6_with_tiny_rolling_mu() {
         impratio: 1.0,
         jacobian: j6,
         aref: [0.0_f64; 6],
+        adhesion: 0.0,
     }];
     let wy0 = 4.0_f64;
     let mut vel6 = [rs * wy0, 0.0, 0.0, 0.0, wy0, 0.0];
@@ -823,6 +831,7 @@ fn g0_model_form_normal_dilation_audit_against_non_associated_referee() {
         impratio: 1.0,
         jacobian: vec![1.0_f64, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
         aref: [0.0_f64; 6],
+        adhesion: 0.0,
     }];
     let prob = PrimalProblem {
         nv: 3,
@@ -921,6 +930,7 @@ fn g5_determinism_dense_vs_sparse_newton_vs_cg_and_discrete_metric() {
                 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, // t2
             ],
             aref: [0.0_f64; 6],
+            adhesion: 0.0,
         },
         PrimalContact {
             dim: ContactDim::Normal1,
@@ -930,6 +940,7 @@ fn g5_determinism_dense_vs_sparse_newton_vs_cg_and_discrete_metric() {
             impratio: 1.0,
             jacobian: vec![0.0_f64, 0.0, 0.0, 1.0, 0.0, 0.0],
             aref: [0.0_f64; 6],
+            adhesion: 0.0,
         },
     ];
     let qfrc = [-4.0_f64, 5.0, -1.5, -2.0, -1.0, 1.2];
@@ -1033,4 +1044,377 @@ fn g5_determinism_dense_vs_sparse_newton_vs_cg_and_discrete_metric() {
             "Newton vs Hager-Zhang CG drift: {a} vs {b}"
         );
     }
+}
+
+#[test]
+fn cost_guarded_primal_warmstart_accelerates_good_seed_and_rejects_hostile_seed() {
+    let nv = 6_usize;
+    let diag = [3.0_f64, 2.5, 2.0, 0.4, 0.5, 0.35];
+    let mut mass = vec![0.0_f64; nv * nv];
+    for (i, &d) in diag.iter().enumerate() {
+        mass[i * nv + i] = d;
+    }
+    let qfrc_smooth = [18.0_f64, -9.0, -24.0, 1.8, -1.2, 0.9];
+    let eqs = [EqualityRow {
+        jacobian: vec![0.0, 0.0, 0.0, 1.0, -1.0, 0.0],
+        aref: 0.0,
+        compliance: 5.0e-3,
+    }];
+    let floss = [FrictionLossRow {
+        jacobian: vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        aref: 0.0,
+        compliance: 2.0e-3,
+        limit: 0.5,
+    }];
+    let contacts = [
+        PrimalContact {
+            dim: ContactDim::Slide3,
+            encoding: ConeEncoding::Elliptic,
+            friction: [0.55, 0.45, 0.0, 0.0, 0.0],
+            normal_compliance: 1.0e-3,
+            impratio: 1.5,
+            jacobian: vec![
+                0.0, 0.0, 1.0, 0.0, -0.25, 0.0, // normal
+                1.0, 0.0, 0.0, 0.0, 0.0, 0.15, // slide 1
+                0.0, 1.0, 0.0, -0.2, 0.0, 0.0, // slide 2
+            ],
+            aref: [0.05, 0.0, 0.0, 0.0, 0.0, 0.0],
+            adhesion: 0.0,
+        },
+        PrimalContact {
+            dim: ContactDim::Normal1,
+            encoding: ConeEncoding::Elliptic,
+            friction: [0.0; 5],
+            normal_compliance: 2.0e-3,
+            impratio: 1.0,
+            jacobian: vec![0.0, 0.0, 1.0, 0.15, 0.0, 0.0],
+            aref: [0.02, 0.0, 0.0, 0.0, 0.0, 0.0],
+            adhesion: 0.0,
+        },
+    ];
+    let cfg = PrimalSolverConfig {
+        tolerance: 1.0e-12,
+        ..PrimalSolverConfig::default()
+    };
+
+    // 1. Cold start baseline.
+    let prob_cold = PrimalProblem {
+        nv,
+        mass_matrix: &mass,
+        metric_addition: None,
+        qfrc_smooth: &qfrc_smooth,
+        initial_qacc: None,
+        equalities: &eqs,
+        friction_loss: &floss,
+        contacts: &contacts,
+    };
+    let sol_cold = solve_primal_proximal(&prob_cold, cfg).expect("cold solve");
+    assert!(sol_cold.receipt.converged);
+    assert!(!sol_cold.receipt.warmstart_accepted);
+    assert!(
+        sol_cold.receipt.inner_iterations >= 2,
+        "cold solve should need multiple Newton iterations: {}",
+        sol_cold.receipt.inner_iterations
+    );
+
+    // 2. Converged optimal warmstart must be accepted and take <= 1 polish step (0 once grad < tol).
+    let prob_exact = PrimalProblem {
+        initial_qacc: Some(&sol_cold.qacc),
+        ..prob_cold.clone()
+    };
+    let sol_exact = solve_primal_proximal(&prob_exact, cfg).expect("exact warmstart");
+    assert!(sol_exact.receipt.converged);
+    assert!(sol_exact.receipt.warmstart_accepted);
+    assert!(
+        sol_exact.receipt.inner_iterations <= 1
+            && sol_exact.receipt.inner_iterations < sol_cold.receipt.inner_iterations,
+        "exact warmstart ({}) should terminate in <= 1 step (< cold {})",
+        sol_exact.receipt.inner_iterations,
+        sol_cold.receipt.inner_iterations
+    );
+    for (&a, &b) in sol_cold.qacc.iter().zip(sol_exact.qacc.iter()) {
+        assert!((a - b).abs() <= 1.0e-8, "exact warm vs cold drift: {a} vs {b}");
+    }
+    let prob_polished = PrimalProblem {
+        initial_qacc: Some(&sol_exact.qacc),
+        ..prob_cold.clone()
+    };
+    let sol_polished = solve_primal_proximal(&prob_polished, cfg).expect("polished warmstart");
+    assert!(sol_polished.receipt.converged);
+    assert!(sol_polished.receipt.warmstart_accepted);
+    assert_eq!(sol_polished.receipt.inner_iterations, 0);
+    for (&a, &b) in sol_exact.qacc.iter().zip(sol_polished.qacc.iter()) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    // 3. Slightly perturbed warmstart must be accepted and take fewer iterations than cold.
+    let near_seed: Vec<f64> = sol_cold
+        .qacc
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| v + if i % 2 == 0 { 1.0e-2 } else { -1.0e-2 })
+        .collect();
+    let prob_near = PrimalProblem {
+        initial_qacc: Some(&near_seed),
+        ..prob_cold.clone()
+    };
+    let sol_near = solve_primal_proximal(&prob_near, cfg).expect("near warmstart");
+    assert!(sol_near.receipt.converged);
+    assert!(sol_near.receipt.warmstart_accepted);
+    assert!(
+        sol_near.receipt.inner_iterations < sol_cold.receipt.inner_iterations,
+        "warmstart ({}) should beat cold ({})",
+        sol_near.receipt.inner_iterations,
+        sol_cold.receipt.inner_iterations
+    );
+    for (&a, &b) in sol_cold.qacc.iter().zip(sol_near.qacc.iter()) {
+        assert!((a - b).abs() <= 1.0e-8, "warm vs cold drift: {a} vs {b}");
+    }
+
+    // 4. Hostile warmstart must be rejected and fall back 0-ULP bit-identically to cold start.
+    let hostile = [1.0e4_f64, -1.0e4, 2.0e4, -5.0e3, 7.0e3, -8.0e3];
+    let prob_hostile = PrimalProblem {
+        initial_qacc: Some(&hostile),
+        ..prob_cold.clone()
+    };
+    let sol_hostile = solve_primal_proximal(&prob_hostile, cfg).expect("hostile warmstart");
+    assert!(sol_hostile.receipt.converged);
+    assert!(!sol_hostile.receipt.warmstart_accepted);
+    assert_eq!(
+        sol_hostile.receipt.inner_iterations,
+        sol_cold.receipt.inner_iterations
+    );
+    for (&a, &b) in sol_cold.qacc.iter().zip(sol_hostile.qacc.iter()) {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "rejected warmstart must be 0-ULP bit-identical to cold start"
+        );
+    }
+    for (&a, &b) in sol_cold.efc_force.iter().zip(sol_hostile.efc_force.iter()) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    // 5. Unconstrained problem must report warmstart_accepted == false and exact M^{-1} qfrc.
+    let prob_unconstrained = PrimalProblem {
+        equalities: &[],
+        friction_loss: &[],
+        contacts: &[],
+        initial_qacc: Some(&hostile),
+        ..prob_cold
+    };
+    let sol_unc = solve_primal_proximal(&prob_unconstrained, cfg).expect("unconstrained");
+    assert!(!sol_unc.receipt.warmstart_accepted);
+    assert_eq!(sol_unc.receipt.inner_iterations, 0);
+}
+
+#[test]
+fn translated_cone_adhesion_preserves_compression_and_shifts_friction_budget() {
+    let mass = [
+        2.0_f64, 0.0, 0.0,
+        0.0, 2.0, 0.0,
+        0.0, 0.0, 2.0,
+    ];
+    let j_id = vec![
+        1.0_f64, 0.0, 0.0, // normal (+z)
+        0.0, 1.0, 0.0, // tangent 1 (+x)
+        0.0, 0.0, 1.0, // tangent 2 (+y)
+    ];
+    let mu = 0.5_f64;
+    let adhesion = 12.0_f64;
+    let r0 = 1.0e-5_f64;
+
+    for encoding in [ConeEncoding::Elliptic, ConeEncoding::Pyramidal] {
+        let base_contact = PrimalContact {
+            dim: ContactDim::Slide3,
+            encoding,
+            friction: [mu, mu, 0.0, 0.0, 0.0],
+            normal_compliance: r0,
+            impratio: 1.0,
+            jacobian: j_id.clone(),
+            aref: [0.0_f64; 6],
+            adhesion: 0.0,
+        };
+        let adh_contact = base_contact.clone().with_adhesion(adhesion);
+
+        // 1. Resting compression invariance: pushing into floor (qfrc_n = -10 N) with zero slip
+        //    must produce IDENTICAL acceleration and net contact force whether adhesion is 0 or 12 N.
+        let qfrc_comp = [-10.0_f64, 2.0, 0.0];
+        let cfg = PrimalSolverConfig {
+            tolerance: 1.0e-13,
+            ..PrimalSolverConfig::default()
+        };
+        let sol_no_adh = solve_primal_proximal(
+            &PrimalProblem {
+                nv: 3,
+                mass_matrix: &mass,
+                metric_addition: None,
+                qfrc_smooth: &qfrc_comp,
+                initial_qacc: None,
+                equalities: &[],
+                friction_loss: &[],
+                contacts: std::slice::from_ref(&base_contact),
+            },
+            cfg,
+        )
+        .expect("comp no adh");
+        let sol_adh = solve_primal_proximal(
+            &PrimalProblem {
+                nv: 3,
+                mass_matrix: &mass,
+                metric_addition: None,
+                qfrc_smooth: &qfrc_comp,
+                initial_qacc: None,
+                equalities: &[],
+                friction_loss: &[],
+                contacts: std::slice::from_ref(&adh_contact),
+            },
+            cfg,
+        )
+        .expect("comp with adh");
+        for i in 0..3 {
+            assert!(
+                (sol_no_adh.qacc[i] - sol_adh.qacc[i]).abs() < 1.0e-9,
+                "{encoding:?} compression qacc[{i}] changed with adhesion: {} vs {}",
+                sol_no_adh.qacc[i],
+                sol_adh.qacc[i]
+            );
+            assert!(
+                (sol_no_adh.contact_forces[0][i] - sol_adh.contact_forces[0][i]).abs() < 1.0e-9,
+                "{encoding:?} compression force[{i}] changed with adhesion: {} vs {}",
+                sol_no_adh.contact_forces[0][i],
+                sol_adh.contact_forces[0][i]
+            );
+        }
+        assert_eq!(sol_adh.receipt.total_adhesion_pull, 0.0);
+
+        // 2. Tensile pull-off below threshold (F_pull = +8 N < adhesion = 12 N):
+        //    surface holds attached with f_n = -8 N and near-zero normal acceleration!
+        let qfrc_hold = [8.0_f64, 0.0, 0.0];
+        let sol_hold = solve_primal_proximal(
+            &PrimalProblem {
+                nv: 3,
+                mass_matrix: &mass,
+                metric_addition: None,
+                qfrc_smooth: &qfrc_hold,
+                initial_qacc: None,
+                equalities: &[],
+                friction_loss: &[],
+                contacts: std::slice::from_ref(&adh_contact),
+            },
+            cfg,
+        )
+        .expect("tensile hold");
+        assert!((sol_hold.contact_forces[0][0] + 8.0).abs() < 1.0e-3);
+        assert!(sol_hold.qacc[0].abs() < 1.0e-3);
+        assert!((sol_hold.receipt.total_adhesion_pull - 8.0).abs() < 1.0e-3);
+        assert!(sol_hold.receipt.max_cone_violation < 1.0e-11);
+        // Exact generalized force balance: M * qacc == qfrc_smooth + qfrc_constraint.
+        for i in 0..3 {
+            let bal = 2.0 * sol_hold.qacc[i] - qfrc_hold[i] - sol_hold.qfrc_constraint[i];
+            assert!(bal.abs() < 1.0e-9, "{encoding:?} hold balance[{i}] = {bal:e}");
+        }
+
+        // 3. Tensile breakaway above threshold (F_pull = +20 N > adhesion = 12 N):
+        //    normal force saturates at f_n = -12 N and body accelerates away at (20 - 12)/2 = 4 m/s^2!
+        let qfrc_break = [20.0_f64, 0.0, 0.0];
+        let sol_break = solve_primal_proximal(
+            &PrimalProblem {
+                nv: 3,
+                mass_matrix: &mass,
+                metric_addition: None,
+                qfrc_smooth: &qfrc_break,
+                initial_qacc: None,
+                equalities: &[],
+                friction_loss: &[],
+                contacts: std::slice::from_ref(&adh_contact),
+            },
+            cfg,
+        )
+        .expect("tensile breakaway");
+        assert!((sol_break.contact_forces[0][0] + adhesion).abs() < 1.0e-10);
+        assert!((sol_break.qacc[0] - 4.0).abs() < 1.0e-10);
+        assert!((sol_break.receipt.total_adhesion_pull - adhesion).abs() < 1.0e-10);
+        assert!(sol_break.receipt.max_cone_violation < 1.0e-11);
+
+        // 4. Zero-normal-load adhesive shear stick & translated-cone slide:
+        //    At qfrc_n = 0, friction budget is mu * (0 + 12) = 6 N.
+        //    Lateral pull 4 N (< 6 N) must stick cleanly; 10 N (> 6 N) must slide on cone!
+        let qfrc_stick = [0.0_f64, 4.0, 0.0];
+        let sol_stick = solve_primal_proximal(
+            &PrimalProblem {
+                nv: 3,
+                mass_matrix: &mass,
+                metric_addition: None,
+                qfrc_smooth: &qfrc_stick,
+                initial_qacc: None,
+                equalities: &[],
+                friction_loss: &[],
+                contacts: std::slice::from_ref(&adh_contact),
+            },
+            PrimalSolverConfig::with_primal_noslip(20, 1.0e-12),
+        )
+        .expect("zero-normal stick");
+        assert!(
+            sol_stick.qacc[1].abs() < 1.0e-3,
+            "{encoding:?} adhesive shear should stick, got qacc_t = {}",
+            sol_stick.qacc[1]
+        );
+        assert!((sol_stick.contact_forces[0][1] + 4.0).abs() < 1.0e-2);
+        assert!(sol_stick.receipt.max_cone_violation < 1.0e-10);
+
+        let qfrc_slide = [0.0_f64, 10.0, 0.0];
+        let sol_slide = solve_primal_proximal(
+            &PrimalProblem {
+                nv: 3,
+                mass_matrix: &mass,
+                metric_addition: None,
+                qfrc_smooth: &qfrc_slide,
+                initial_qacc: None,
+                equalities: &[],
+                friction_loss: &[],
+                contacts: std::slice::from_ref(&adh_contact),
+            },
+            cfg,
+        )
+        .expect("zero-normal slide");
+        let f = sol_slide.contact_forces[0];
+        let budget = mu * (f[0] + adhesion);
+        assert!(
+            (f[1].abs() - budget).abs() < 1.0e-2,
+            "{encoding:?} sliding shear |f_t|={} vs translated budget mu*(f_n+a)={budget}",
+            f[1].abs()
+        );
+        assert!(sol_slide.receipt.max_cone_violation < 1.0e-10);
+        for i in 0..3 {
+            let bal = 2.0 * sol_slide.qacc[i] - qfrc_slide[i] - sol_slide.qfrc_constraint[i];
+            assert!(bal.abs() < 1.0e-9, "{encoding:?} slide balance[{i}] = {bal:e}");
+        }
+    }
+
+    // 5. Fail-closed refusal on negative or NaN adhesion.
+    let bad = PrimalContact {
+        dim: ContactDim::Normal1,
+        encoding: ConeEncoding::Elliptic,
+        friction: [0.0; 5],
+        normal_compliance: r0,
+        impratio: 1.0,
+        jacobian: vec![1.0, 0.0, 0.0],
+        aref: [0.0; 6],
+        adhesion: -1.0,
+    };
+    assert!(solve_primal_proximal(
+        &PrimalProblem {
+            nv: 3,
+            mass_matrix: &mass,
+            metric_addition: None,
+            qfrc_smooth: &[0.0, 0.0, 0.0],
+            initial_qacc: None,
+            equalities: &[],
+            friction_loss: &[],
+            contacts: &[bad],
+        },
+        PrimalSolverConfig::default(),
+    )
+    .is_err());
 }
