@@ -67,6 +67,8 @@ pub mod edge_hyper;
 /// Signed stress-life histories driven by the original tetrahedral load solver.
 pub mod fatigue;
 pub mod fiber;
+/// Coarse-cage interpolated deformables (`flex_interp`): Lagrange solid cages and Coons TFI shell cages.
+pub mod flex_interp;
 pub mod frame2d;
 pub mod hyper2d;
 /// Three-dimensional finite-strain hyperelasticity on linear tetrahedra.
