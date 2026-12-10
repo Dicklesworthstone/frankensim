@@ -668,6 +668,8 @@ pub struct MjcfCompiler {
     pub set_total_mass: Option<f64>,
     /// Optional `exactmeshinertia` legacy alias.
     pub exact_mesh_inertia: Option<bool>,
+    /// Align free-joint root bodies to their principal inertial frames (`alignfree="true"`, default `false`).
+    pub align_free: bool,
 }
 
 impl Default for MjcfCompiler {
@@ -690,6 +692,7 @@ impl Default for MjcfCompiler {
             discard_visual: false,
             set_total_mass: None,
             exact_mesh_inertia: None,
+            align_free: false,
         }
     }
 }
@@ -1022,6 +1025,8 @@ pub struct MjcfJoint {
     pub actuator_frc_limited: bool,
     /// Route gravity compensation through actuator forces (`actuatorgravcomp`).
     pub actuator_gravcomp: bool,
+    /// Optional `<freejoint align="true|false|auto"/>` (`None` = `"auto"`).
+    pub align_free: Option<bool>,
     /// Group ID.
     pub group: i32,
     /// Explicit SI coordinate dimension `Q`.
@@ -2023,6 +2028,63 @@ pub struct MjcfKeyframe {
     pub mquat: Vec<f64>,
 }
 
+/// `<custom><numeric name="..." size="..." data="..."/></custom>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfCustomNumeric {
+    /// Entry name.
+    pub name: String,
+    /// Finite `f64` payload values (zero-padded to `size` if authored shorter).
+    pub data: Vec<f64>,
+}
+
+/// `<custom><text name="..." data="..."/></custom>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MjcfCustomText {
+    /// Entry name.
+    pub name: String,
+    /// String payload.
+    pub data: String,
+}
+
+/// `<custom><tuple><element objtype="..." objname="..." prm="..."/></tuple></custom>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfCustomTupleElement {
+    /// Referenced MuJoCo object type (e.g. `"body"`, `"joint"`, `"geom"`, `"site"`).
+    pub objtype: String,
+    /// Referenced object name.
+    pub objname: String,
+    /// Optional scalar real parameter (default `0.0`).
+    pub prm: f64,
+}
+
+/// `<custom><tuple name="...">...</tuple></custom>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfCustomTuple {
+    /// Tuple name.
+    pub name: String,
+    /// Ordered tuple elements.
+    pub elements: Vec<MjcfCustomTupleElement>,
+}
+
+/// Parsed `<custom>` section (`<numeric>`, `<text>`, `<tuple>`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MjcfCustom {
+    /// `<numeric>` entries in declaration order.
+    pub numeric: Vec<MjcfCustomNumeric>,
+    /// `<text>` entries in declaration order.
+    pub text: Vec<MjcfCustomText>,
+    /// `<tuple>` entries in declaration order.
+    pub tuple: Vec<MjcfCustomTuple>,
+}
+
+impl MjcfCustom {
+    /// Returns `true` when no `<numeric>`, `<text>`, or `<tuple>` entries exist.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.numeric.is_empty() && self.text.is_empty() && self.tuple.is_empty()
+    }
+}
+
 /// Neutral pure-data MJCF AST emitted by `fs-io` with its provenance receipt.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MjcfDocument {
@@ -2064,6 +2126,8 @@ pub struct MjcfDocument {
     pub sensors: Vec<MjcfSensor>,
     /// `<keyframe>` entries.
     pub keyframes: Vec<MjcfKeyframe>,
+    /// `<custom>` numeric, text, and tuple metadata.
+    pub custom: MjcfCustom,
     /// Quarantine & provenance receipt including `fs-qty` dimension records.
     pub receipt: RobotImportReceipt,
 }
@@ -2238,6 +2302,7 @@ pub fn parse_mjcf_bytes(
     let mut actuator_tx_map: BTreeMap<String, TransmissionKind> = BTreeMap::new();
     let mut sensors = Vec::new();
     let mut keyframes = Vec::new();
+    let mut custom = MjcfCustom::default();
 
     // Parse tendons before actuators/sensors so transmission kind propagates accurately.
     for child in &top_children {
@@ -2368,6 +2433,9 @@ pub fn parse_mjcf_bytes(
             "keyframe" => {
                 parse_keyframe_section(child, options.parse_mode, &mut keyframes, &mut receipt)?;
             }
+            "custom" => {
+                parse_custom_section(child, options.parse_mode, &mut custom, &mut receipt)?;
+            }
             _ => handle_unknown_element(
                 "mujoco",
                 child,
@@ -2426,6 +2494,7 @@ pub fn parse_mjcf_bytes(
         actuators,
         sensors,
         keyframes,
+        custom,
         receipt,
     })
 }
@@ -2812,6 +2881,9 @@ fn parse_compiler(
     }
     if let Some(v) = el.attr("exactmeshinertia") {
         compiler.exact_mesh_inertia = Some(parse_bool("compiler", "exactmeshinertia", v, el.span)?);
+    }
+    if let Some(v) = el.attr("alignfree") {
+        compiler.align_free = parse_bool("compiler", "alignfree", v, el.span)?;
     }
     Ok(())
 }
@@ -3275,6 +3347,144 @@ fn handle_unknown_element(
             Ok(())
         }
     }
+}
+
+fn parse_custom_section(
+    el: &XmlElement,
+    mode: ParseMode,
+    custom: &mut MjcfCustom,
+    receipt: &mut RobotImportReceipt,
+) -> Result<(), MjcfError> {
+    check_allowed_attrs_raw(el, &[], mode, receipt)?;
+    for child in &el.children {
+        match child.name.as_str() {
+            "numeric" => {
+                check_allowed_attrs_raw(child, &["name", "size", "data"], mode, receipt)?;
+                let name = child
+                    .attr("name")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| MjcfError::InvalidValue {
+                        element: "numeric".to_string(),
+                        attribute: "name".to_string(),
+                        detail: "<custom><numeric> requires non-empty name".to_string(),
+                        at: child.span,
+                    })?
+                    .to_string();
+                let mut data = match child.attr("data") {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        parse_f64_vec("numeric", "data", raw, child.span)?
+                    }
+                    _ => Vec::new(),
+                };
+                if let Some(raw_size) = child.attr("size") {
+                    let size = parse_usize_scalar("numeric", "size", raw_size, child.span)?;
+                    if data.len() > size {
+                        return Err(MjcfError::InvalidValue {
+                            element: "numeric".to_string(),
+                            attribute: "data".to_string(),
+                            detail: format!(
+                                "numeric {name:?} has {} values exceeding size={size}",
+                                data.len()
+                            ),
+                            at: child.span,
+                        });
+                    }
+                    data.resize(size, 0.0);
+                }
+                custom.numeric.push(MjcfCustomNumeric { name, data });
+            }
+            "text" => {
+                check_allowed_attrs_raw(child, &["name", "data"], mode, receipt)?;
+                let name = child
+                    .attr("name")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| MjcfError::InvalidValue {
+                        element: "text".to_string(),
+                        attribute: "name".to_string(),
+                        detail: "<custom><text> requires non-empty name".to_string(),
+                        at: child.span,
+                    })?
+                    .to_string();
+                let data = child.attr("data").unwrap_or("").to_string();
+                custom.text.push(MjcfCustomText { name, data });
+            }
+            "tuple" => {
+                check_allowed_attrs_raw(child, &["name"], mode, receipt)?;
+                let name = child
+                    .attr("name")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| MjcfError::InvalidValue {
+                        element: "tuple".to_string(),
+                        attribute: "name".to_string(),
+                        detail: "<custom><tuple> requires non-empty name".to_string(),
+                        at: child.span,
+                    })?
+                    .to_string();
+                let mut elements = Vec::with_capacity(child.children.len());
+                for elem in &child.children {
+                    if elem.name == "element" {
+                        check_allowed_attrs_raw(
+                            elem,
+                            &["objtype", "objname", "prm"],
+                            mode,
+                            receipt,
+                        )?;
+                        let objtype = elem
+                            .attr("objtype")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| MjcfError::InvalidValue {
+                                element: "element".to_string(),
+                                attribute: "objtype".to_string(),
+                                detail: "<tuple><element> requires non-empty objtype".to_string(),
+                                at: elem.span,
+                            })?
+                            .to_string();
+                        let objname = elem
+                            .attr("objname")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| MjcfError::InvalidValue {
+                                element: "element".to_string(),
+                                attribute: "objname".to_string(),
+                                detail: "<tuple><element> requires non-empty objname".to_string(),
+                                at: elem.span,
+                            })?
+                            .to_string();
+                        let prm = match elem.attr("prm") {
+                            Some(raw) => parse_f64_scalar("element", "prm", raw, elem.span)?,
+                            None => 0.0,
+                        };
+                        elements.push(MjcfCustomTupleElement {
+                            objtype,
+                            objname,
+                            prm,
+                        });
+                    } else {
+                        handle_unknown_element(
+                            "tuple",
+                            elem,
+                            mode,
+                            receipt,
+                            "unsupported child inside <custom><tuple>",
+                        )?;
+                    }
+                }
+                custom.tuple.push(MjcfCustomTuple { name, elements });
+            }
+            _ => handle_unknown_element(
+                "custom",
+                child,
+                mode,
+                receipt,
+                "unsupported child inside <custom>",
+            )?,
+        }
+    }
+    Ok(())
 }
 
 fn parse_extension_section(
@@ -4211,6 +4421,19 @@ fn parse_body_children(
                     Some(s) => parse_i32_scalar("freejoint", "group", s, child.span)?,
                     None => 0,
                 };
+                let align_free = match child.attr("align").map(str::trim) {
+                    None | Some("auto") => None,
+                    Some("true") => Some(true),
+                    Some("false") => Some(false),
+                    Some(other) => {
+                        return Err(MjcfError::InvalidValue {
+                            element: "freejoint".to_string(),
+                            attribute: "align".to_string(),
+                            detail: format!("expected auto|true|false, got {other:?}"),
+                            at: child.attr_span("align").unwrap_or(child.span),
+                        });
+                    }
+                };
                 if let Some(ref jname) = name {
                     ctx.joint_tx_map
                         .insert(jname.clone(), TransmissionKind::Rotational);
@@ -4242,6 +4465,7 @@ fn parse_body_children(
                     actuator_frc_range: None,
                     actuator_frc_limited: false,
                     actuator_gravcomp: false,
+                    align_free,
                     group,
                     q_dims: Dimensionless::DIMS,
                     f_dims: Energy::DIMS,
@@ -4816,6 +5040,7 @@ fn parse_mjcf_joint(
         actuator_frc_range,
         actuator_frc_limited,
         actuator_gravcomp,
+        align_free: None,
         group,
         q_dims: tx.q_dims(),
         f_dims: tx.f_dims(),

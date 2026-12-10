@@ -641,6 +641,8 @@ pub struct ImportedRobotModel {
     pub tendons: Vec<MjcfTendon>,
     /// Parsed keyframes.
     pub keyframes: Vec<MjcfKeyframe>,
+    /// Parsed `<custom>` numeric, text, and tuple metadata (`MjcfCustom::default()` for URDF).
+    pub custom: fs_io::mjcf::MjcfCustom,
     /// Parsed simulation options (`MjcfOption::default()` for URDF).
     pub option: MjcfOption,
     /// Total mass added by synthetic intermediate carrier links (`planar` / multi-joint MJCF bodies) `[kg]`.
@@ -3158,6 +3160,7 @@ pub fn lower_urdf(
         sensors: Vec::new(),
         tendons: Vec::new(),
         keyframes: Vec::new(),
+        custom: fs_io::mjcf::MjcfCustom::default(),
         option: MjcfOption::default(),
         carrier_mass_kg: state.carrier_mass_kg,
         receipt,
@@ -3677,6 +3680,7 @@ pub fn lower_mjcf(
                 true,
                 ifg,
                 doc.compiler.inertia_group_range,
+                doc.compiler.align_free,
                 &mesh_asset_map,
                 &plugin_map,
                 &inline_meshes,
@@ -4263,6 +4267,7 @@ pub fn lower_mjcf(
         sensors: doc.sensors.clone(),
         tendons: doc.tendons.clone(),
         keyframes: doc.keyframes.clone(),
+        custom: doc.custom.clone(),
         option: doc.option.clone(),
         carrier_mass_kg: state.carrier_mass_kg,
         receipt,
@@ -4418,6 +4423,7 @@ fn build_mjcf_node(
     is_root: bool,
     ifg: InertiaFromGeom,
     group_range: Option<[i32; 2]>,
+    align_free_compiler: bool,
     mesh_asset_map: &BTreeMap<&str, &fs_io::mjcf::MjcfMeshAsset>,
     plugin_map: &BTreeMap<&str, &fs_io::mjcf::MjcfPluginInstance>,
     inline_meshes: &BTreeMap<String, TriangleMeshData>,
@@ -4591,6 +4597,7 @@ fn build_mjcf_node(
             false,
             ifg,
             group_range,
+            align_free_compiler,
             mesh_asset_map,
             plugin_map,
             inline_meshes,
@@ -4602,6 +4609,54 @@ fn build_mjcf_node(
             child_node.parent_from_self = inv.compose(child_node.parent_from_self)?;
         }
         children.push(child_node);
+    }
+
+    // MuJoCo `<freejoint align="true"/>` (or `<compiler alignfree="true"/>` with default
+    // `align="auto"`): align single-body floating roots to their principal inertial frame
+    // so the 6x6 free-body mass matrix is diagonal `[m, m, m, I0, I1, I2]` while preserving
+    // exact world-frame geom/site/camera poses!
+    let align_free = body.joints.len() == 1
+        && body.joints[0].joint_type == MjcfJointType::Free
+        && children.is_empty()
+        && body.joints[0].align_free.unwrap_or(align_free_compiler);
+    if align_free
+        && let Some(si) = inertia
+    {
+        let eig = jacobi_symmetric_3x3(si.inertia_com()).map_err(|source| {
+            ImportError::MeshInertia {
+                link: body.name.clone(),
+                source,
+            }
+        })?;
+        let iframe = Se3::from_parts(eig.rotation, si.center_of_mass())?;
+        let inv_iframe = iframe.inverse()?;
+        parent_from_self = parent_from_self.compose(iframe)?;
+        inertia = Some(SpatialInertia::new(
+            si.mass(),
+            Vec3::new(0.0, 0.0, 0.0),
+            Mat3 {
+                m: [
+                    eig.moments[0],
+                    0.0,
+                    0.0,
+                    0.0,
+                    eig.moments[1],
+                    0.0,
+                    0.0,
+                    0.0,
+                    eig.moments[2],
+                ],
+            },
+        )?);
+        for g in &mut geoms {
+            g.pose = inv_iframe.compose(g.pose)?;
+        }
+        for s in &mut sites {
+            s.pose = inv_iframe.compose(s.pose)?;
+        }
+        for c in &mut cameras {
+            c.pose = inv_iframe.compose(c.pose)?;
+        }
     }
 
     Ok(PendingNode {

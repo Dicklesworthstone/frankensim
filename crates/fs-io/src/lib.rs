@@ -125,7 +125,8 @@ pub use tabular_export::{
 };
 pub use mjcf::{
     MjcfActuator, MjcfActuatorKind, MjcfActuatorTarget, MjcfAngleUnit, MjcfAssets, MjcfAttach,
-    MjcfBody, MjcfCamera, MjcfCompiler, MjcfContactExclude, MjcfContactPair, MjcfDefaultClass,
+    MjcfBody, MjcfCamera, MjcfCompiler, MjcfContactExclude, MjcfContactPair, MjcfCustom,
+    MjcfCustomNumeric, MjcfCustomText, MjcfCustomTuple, MjcfCustomTupleElement, MjcfDefaultClass,
     MjcfDocument, MjcfEquality, MjcfEqualityKind, MjcfError, MjcfFixedTendonJoint, MjcfFlexComp,
     MjcfFlexCompType, MjcfFlexContact, MjcfFlexDof, MjcfFlexEdge, MjcfFlexEdgeEquality,
     MjcfFlexElastic2d, MjcfFlexElasticity, MjcfFlexPin, MjcfFlexSelfCollide, MjcfGeom,

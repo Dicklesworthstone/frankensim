@@ -11348,7 +11348,7 @@ endsolid unit_cube
   <worldbody>
     <body name="block" pos="0.4 -0.2 1.0">
       <freejoint name="root_free" align="true"/>
-      <inertial pos="0.12 -0.05 0.08" mass="2.5" fullinertia="0.09 0.06 0.04 0.015 -0.01 0.008"/>
+      <inertial pos="0.12 -0.05 0.08" mass="2.5" fullinertia="0.09 0.07 0.05 0.015 -0.01 0.008"/>
       <geom name="block_geom" type="box" size="0.1 0.1 0.1" pos="0.02 0.03 -0.01"/>
       <site name="tip_site" pos="0.20 0.0 0.0"/>
     </body>

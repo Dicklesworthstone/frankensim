@@ -1288,6 +1288,59 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("set-gravity-failed", "config", e.to_string()))
     }
 
+    /// Return canonical JSON encoding all parsed MJCF `<custom>` metadata:
+    /// `{"numeric":{...},"text":{...},"tuple":{...}}`.
+    #[must_use]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = customDataJson))]
+    pub fn custom_data_json(&self) -> String {
+        let mut out = String::with_capacity(256);
+        out.push_str("{\"numeric\":{");
+        for (i, num) in self.scene.custom.numeric.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            push_json_str(&mut out, &num.name);
+            out.push_str(":[");
+            for (j, &v) in num.data.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{v}");
+            }
+            out.push(']');
+        }
+        out.push_str("},\"text\":{");
+        for (i, txt) in self.scene.custom.text.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            push_json_str(&mut out, &txt.name);
+            out.push(':');
+            push_json_str(&mut out, &txt.data);
+        }
+        out.push_str("},\"tuple\":{");
+        for (i, tup) in self.scene.custom.tuple.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            push_json_str(&mut out, &tup.name);
+            out.push_str(":[");
+            for (j, el) in tup.elements.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"objtype\":");
+                push_json_str(&mut out, &el.objtype);
+                out.push_str(",\"objname\":");
+                push_json_str(&mut out, &el.objname);
+                let _ = write!(out, ",\"prm\":{}}}", el.prm);
+            }
+            out.push(']');
+        }
+        out.push_str("}}");
+        out
+    }
+
     /// Return the row-major `6 × nv` world-frame spatial Jacobian `[J_lin (3×nv); J_ang (3×nv)]`
     /// at named body `name` (MuJoCo `mj_jacBody`, exact for welded children).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = bodyJacobianFlat))]
@@ -2158,15 +2211,24 @@ mod tests {
       <plugin instance="bowl_inst"/>
     </geom>
     <body name="ball" pos="0 0 0.25">
-      <freejoint/>
+      <freejoint align="true"/>
       <inertial pos="0 0 0" mass="1.0" diaginertia="0.002 0.002 0.002"/>
       <geom name="ball_geom" type="sphere" size="0.06"/>
       <site name="palm_tactile" pos="0 0 0"/>
     </body>
   </worldbody>
+  <custom>
+    <numeric name="fog.density" data="0.15"/>
+    <text name="env.tag" data="bowl_demo"/>
+  </custom>
 </mujoco>"#;
 
         let mut rt = WasmRoboticsScene::from_mjcf(mjcf).expect("load WASM SDF bowl scene");
+        let cjson = rt.custom_data_json();
+        assert!(
+            cjson.contains("\"fog.density\":[0.15]") && cjson.contains("\"env.tag\":\"bowl_demo\""),
+            "unexpected custom_data_json: {cjson}"
+        );
 
         // 1. Live camera metadata & pose (`camera_info_json`, `camera_pose`).
         let info = rt.camera_info_json("tracker").expect("camera info json");

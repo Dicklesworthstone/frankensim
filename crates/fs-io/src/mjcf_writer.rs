@@ -153,6 +153,7 @@ pub fn write_mjcf_with_options(
     write_actuators(&mut w, &doc.actuators, auto_limits)?;
     write_sensors(&mut w, &doc.sensors)?;
     write_keyframes(&mut w, &doc.keyframes)?;
+    write_custom(&mut w, &doc.custom)?;
 
     w.push_str("</mujoco>\n");
     Ok(w.buf)
@@ -465,6 +466,9 @@ fn write_compiler(
     if let Some(exact) = c.exact_mesh_inertia {
         attrs.attr_bool("exactmeshinertia", exact);
     }
+    if !omit || c.align_free != def.align_free {
+        attrs.attr_bool("alignfree", c.align_free);
+    }
 
     if !attrs.buf.is_empty() {
         w.indent(1);
@@ -606,6 +610,56 @@ fn write_default_node(
     }
     w.indent(depth);
     w.push_str("</default>\n");
+}
+
+fn write_custom(w: &mut XmlWriter, custom: &crate::mjcf::MjcfCustom) -> Result<(), MjcfWriteError> {
+    if custom.is_empty() {
+        return Ok(());
+    }
+    w.indent(1);
+    w.push_str("<custom>\n");
+    for num in &custom.numeric {
+        w.indent(2);
+        w.push_str("<numeric");
+        w.attr_str("name", &num.name);
+        if !num.data.is_empty() {
+            w.attr_usize("size", num.data.len());
+            w.attr_f64_slice("numeric", "data", &num.data)?;
+        }
+        w.push_str("/>\n");
+    }
+    for txt in &custom.text {
+        w.indent(2);
+        w.push_str("<text");
+        w.attr_str("name", &txt.name);
+        w.attr_str("data", &txt.data);
+        w.push_str("/>\n");
+    }
+    for tup in &custom.tuple {
+        w.indent(2);
+        w.push_str("<tuple");
+        w.attr_str("name", &tup.name);
+        if tup.elements.is_empty() {
+            w.push_str("/>\n");
+        } else {
+            w.push_str(">\n");
+            for el in &tup.elements {
+                w.indent(3);
+                w.push_str("<element");
+                w.attr_str("objtype", &el.objtype);
+                w.attr_str("objname", &el.objname);
+                if !w.options.omit_defaults || !scalar_close(el.prm, 0.0) {
+                    w.attr_f64("element", "prm", el.prm)?;
+                }
+                w.push_str("/>\n");
+            }
+            w.indent(2);
+            w.push_str("</tuple>\n");
+        }
+    }
+    w.indent(1);
+    w.push_str("</custom>\n");
+    Ok(())
 }
 
 fn write_extensions(w: &mut XmlWriter, instances: &[crate::mjcf::MjcfPluginInstance]) {
@@ -953,6 +1007,20 @@ fn write_joint(
     let to_xml_q = |v: f64| if is_angular { format_angle(v, angle_unit) } else { v };
 
     w.indent(depth);
+    if j.joint_type == MjcfJointType::Free && j.align_free.is_some() {
+        w.push_str("<freejoint");
+        if let Some(ref name) = j.name {
+            w.attr_str("name", name);
+        }
+        if !omit || j.group != 0 {
+            w.attr_i32("group", j.group);
+        }
+        if let Some(align) = j.align_free {
+            w.attr_bool("align", align);
+        }
+        w.push_str("/>\n");
+        return Ok(());
+    }
     w.push_str("<joint");
     if let Some(ref name) = j.name {
         w.attr_str("name", name);
@@ -2578,5 +2646,42 @@ mod tests {
         assert_eq!(doc2.assets.meshes, doc1.assets.meshes);
         assert_eq!(doc2.world_geoms, doc1.world_geoms);
         assert_eq!(doc2.bodies[0].geoms, doc1.bodies[0].geoms);
+    }
+
+    #[test]
+    fn custom_section_and_freejoint_align_roundtrip() {
+        let xml = r#"
+<mujoco model="custom_rt">
+  <compiler angle="radian" alignfree="true"/>
+  <worldbody>
+    <body name="root" pos="0 0 1">
+      <freejoint name="fj" group="2" align="true"/>
+      <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+      <geom type="sphere" size="0.1"/>
+    </body>
+  </worldbody>
+  <custom>
+    <numeric name="gains" size="3" data="1.5 2.5"/>
+    <text name="label" data="hello_world"/>
+    <tuple name="pair">
+      <element objtype="body" objname="root" prm="0.5"/>
+      <element objtype="joint" objname="fj"/>
+    </tuple>
+  </custom>
+</mujoco>"#;
+        let doc1 = parse_mjcf_str(xml).expect("parse custom+align");
+        assert!(doc1.compiler.align_free);
+        assert_eq!(doc1.bodies[0].joints[0].align_free, Some(true));
+        assert_eq!(doc1.custom.numeric[0].data, vec![1.5, 2.5, 0.0]);
+        assert_eq!(doc1.custom.text[0].data, "hello_world");
+        assert_eq!(doc1.custom.tuple[0].elements.len(), 2);
+
+        let canonical1 = write_mjcf_str(&doc1).expect("export custom+align pass 1");
+        let doc2 = parse_mjcf_str(&canonical1).expect("reparse custom+align");
+        let canonical2 = write_mjcf_str(&doc2).expect("export custom+align pass 2");
+        assert_eq!(canonical1, canonical2, "custom+align export must be idempotent");
+        assert_eq!(doc2.compiler.align_free, doc1.compiler.align_free);
+        assert_eq!(doc2.bodies[0].joints[0].align_free, doc1.bodies[0].joints[0].align_free);
+        assert_eq!(doc2.custom, doc1.custom);
     }
 }
