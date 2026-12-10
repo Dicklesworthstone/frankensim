@@ -89,6 +89,11 @@ pub mod wrap;
 #[path = "articulated/tendon.rs"]
 pub mod tendon;
 
+/// Aerodynamic and hydrodynamic ellipsoid and inertia-box fluid models with
+/// exact 6×6 analytical velocity Jacobians (I8).
+#[path = "articulated/fluid.rs"]
+pub mod fluid;
+
 #[path = "articulated/mass_moments.rs"]
 mod mass_moments;
 
@@ -1504,10 +1509,104 @@ impl Link {
     }
 }
 
+/// Precomputed static frame specialization for a link's `parent_from_child_zero`
+/// offset (MuJoCo `SameFrame` equivalent for articulated forward kinematics).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkFrameKind {
+    /// Exact identity transform (`rotation == I` with `q.w == +1` and `translation == 0`).
+    Identity,
+    /// Pure translation (`rotation == I` with `q.w == +1`, nonzero `translation`).
+    TranslationOnly,
+    /// Pure rotation (`translation == 0`, non-identity `rotation`).
+    RotationOnly,
+    /// General rigid transform with both rotation and translation.
+    General,
+}
+
+#[inline]
+fn classify_se3_exact(pose: Se3) -> LinkFrameKind {
+    let rot = pose.rotation();
+    let q = rot.as_quat();
+    let t = pose.translation();
+    let rot_id = q.w == 1.0 && q.x == 0.0 && q.y == 0.0 && q.z == 0.0;
+    let trans_zero = t.x == 0.0 && t.y == 0.0 && t.z == 0.0;
+    match (rot_id, trans_zero) {
+        (true, true) => LinkFrameKind::Identity,
+        (true, false) => LinkFrameKind::TranslationOnly,
+        (false, true) => LinkFrameKind::RotationOnly,
+        (false, false) => LinkFrameKind::General,
+    }
+}
+
+#[inline]
+fn twist_is_exact_zero(t: Twist) -> bool {
+    t.angular.x == 0.0
+        && t.angular.y == 0.0
+        && t.angular.z == 0.0
+        && t.linear.x == 0.0
+        && t.linear.y == 0.0
+        && t.linear.z == 0.0
+}
+
+#[inline]
+fn compose_static_frame(
+    kind: LinkFrameKind,
+    static_frame: Se3,
+    joint_motion: Se3,
+) -> Result<Se3, ArticulatedError> {
+    match kind {
+        LinkFrameKind::Identity => Ok(joint_motion),
+        LinkFrameKind::TranslationOnly => Ok(Se3::from_parts(
+            joint_motion.rotation(),
+            static_frame.translation() + joint_motion.translation(),
+        )?),
+        LinkFrameKind::RotationOnly => {
+            let jt = joint_motion.translation();
+            if jt.x == 0.0 && jt.y == 0.0 && jt.z == 0.0 {
+                let rot = static_frame.rotation().compose(joint_motion.rotation())?;
+                Ok(Se3::from_parts(rot, Vec3::new(0.0, 0.0, 0.0))?)
+            } else {
+                Ok(static_frame.compose(joint_motion)?)
+            }
+        }
+        LinkFrameKind::General => Ok(static_frame.compose(joint_motion)?),
+    }
+}
+
+#[inline]
+fn apply_inv_adjoint_twist_fast(pose: Se3, twist: Twist) -> Result<Twist, ArticulatedError> {
+    if twist_is_exact_zero(twist) {
+        return Ok(Twist::zero());
+    }
+    match classify_se3_exact(pose) {
+        LinkFrameKind::Identity => Ok(twist),
+        LinkFrameKind::TranslationOnly => Ok(Twist::new(
+            twist.angular,
+            twist.linear + twist.angular.cross(pose.translation()),
+        )),
+        LinkFrameKind::RotationOnly => {
+            let inv = pose.rotation().inverse();
+            Ok(Twist::new(
+                inv.rotate(twist.angular)?,
+                inv.rotate(twist.linear)?,
+            ))
+        }
+        LinkFrameKind::General => {
+            let inv = pose.rotation().inverse();
+            let shifted_linear = twist.linear + twist.angular.cross(pose.translation());
+            Ok(Twist::new(
+                inv.rotate(twist.angular)?,
+                inv.rotate(shifted_linear)?,
+            ))
+        }
+    }
+}
+
 /// Validated topologically ordered articulated body tree or multi-tree forest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArticulatedModel {
     links: Vec<Link>,
+    link_frame_kind: Vec<LinkFrameKind>,
     qpos_adr: Vec<Option<usize>>,
     dof_index: Vec<Option<usize>>,
     qpos_count: usize,
@@ -1531,6 +1630,7 @@ impl ArticulatedModel {
         if links.is_empty() {
             return Err(ArticulatedError::EmptyModel);
         }
+        let mut link_frame_kind = Vec::with_capacity(links.len());
         let mut qpos_adr = Vec::with_capacity(links.len());
         let mut dof_index = Vec::with_capacity(links.len());
         let mut tree_id = Vec::with_capacity(links.len());
@@ -1540,6 +1640,7 @@ impl ArticulatedModel {
         let mut has_multi_dof = false;
         let mut tree_count = 0usize;
         for (index, link) in links.iter().enumerate() {
+            link_frame_kind.push(classify_se3_exact(link.parent_from_child_zero));
             if link.name.trim().is_empty()
                 || links[..index]
                     .iter()
@@ -1590,6 +1691,7 @@ impl ArticulatedModel {
         let topology = Arc::new(TreeTopology::new(&links, &dof_index, dof_count));
         Ok(Self {
             links,
+            link_frame_kind,
             qpos_adr,
             dof_index,
             qpos_count,
@@ -1600,6 +1702,12 @@ impl ArticulatedModel {
             tree_count,
             topology,
         })
+    }
+
+    /// Precomputed static `parent_from_child_zero` frame specialization for `link`.
+    #[must_use]
+    pub fn link_frame_kind(&self, link: usize) -> Option<LinkFrameKind> {
+        self.link_frame_kind.get(link).copied()
     }
 
     /// Links in root-first topological order.
@@ -2188,16 +2296,28 @@ fn forward_kinematics_scratch(
     validate_twist(base.twist_body, "base.twist_body")?;
     validate_twist(base.acceleration_body, "base.acceleration_body")?;
 
+    let base_is_identity = classify_se3_exact(base.world_from_base) == LinkFrameKind::Identity;
+    let base_twist_zero = twist_is_exact_zero(base.twist_body);
+
     let poses = &mut output.world_from_link;
     let velocities = &mut output.body_twist;
     for (link_index, link) in model.links.iter().enumerate() {
+        let frame_kind = model.link_frame_kind[link_index];
         let nv = link.joint.dof_count();
-        let (parent_from_child, joint_velocity_body) = if nv <= 1 {
+        let (parent_from_child, joint_velocity_body) = if nv == 0 {
+            (link.parent_from_child_zero, Twist::zero())
+        } else if nv == 1 {
             let coordinate = model.qpos_adr[link_index].map_or(0.0, |adr| joint_position[adr]);
             let rate = model.dof_index[link_index].map_or(0.0, |dof| joint_velocity[dof]);
-            let pfc = link
-                .parent_from_child_zero
-                .compose(link.joint.motion(coordinate)?)?;
+            let pfc = if coordinate == 0.0 {
+                link.parent_from_child_zero
+            } else {
+                compose_static_frame(
+                    frame_kind,
+                    link.parent_from_child_zero,
+                    link.joint.motion(coordinate)?,
+                )?
+            };
             (pfc, link.joint.motion_subspace().scale(rate))
         } else {
             let q_slice = model.link_qpos(link_index, joint_position);
@@ -2205,19 +2325,45 @@ fn forward_kinematics_scratch(
             let (joint_motion, subspace) =
                 link.joint.eval_pose_and_subspace(link_index, q_slice)?;
             let (v_j, _) = link.joint.velocity_and_bias(&subspace, v_slice);
-            (link.parent_from_child_zero.compose(joint_motion)?, v_j)
+            let pfc = compose_static_frame(frame_kind, link.parent_from_child_zero, joint_motion)?;
+            (pfc, v_j)
         };
-        let motion_parent_to_child = parent_from_child.inverse()?.adjoint();
 
-        let (world_from_parent, parent_velocity) = match link.parent {
-            Some(parent) => (poses[parent], velocities[parent]),
-            None => (base.world_from_base, base.twist_body),
+        let (pose, velocity) = match link.parent {
+            Some(parent) => {
+                let pose = if classify_se3_exact(parent_from_child) == LinkFrameKind::Identity {
+                    poses[parent]
+                } else {
+                    poses[parent].compose(parent_from_child)?
+                };
+                let parent_v = velocities[parent];
+                let vel = if twist_is_exact_zero(parent_v) {
+                    joint_velocity_body
+                } else {
+                    apply_inv_adjoint_twist_fast(parent_from_child, parent_v)?
+                        .plus(joint_velocity_body)
+                };
+                (pose, vel)
+            }
+            None => {
+                let pose = if base_is_identity {
+                    parent_from_child
+                } else if classify_se3_exact(parent_from_child) == LinkFrameKind::Identity {
+                    base.world_from_base
+                } else {
+                    base.world_from_base.compose(parent_from_child)?
+                };
+                let vel = if base_twist_zero {
+                    joint_velocity_body
+                } else {
+                    apply_inv_adjoint_twist_fast(parent_from_child, base.twist_body)?
+                        .plus(joint_velocity_body)
+                };
+                (pose, vel)
+            }
         };
-        poses[link_index] = world_from_parent.compose(parent_from_child)?;
-        let velocity = motion_parent_to_child
-            .apply_twist(parent_velocity)
-            .plus(joint_velocity_body);
         validate_twist(velocity, "forward_kinematics.body_twist")?;
+        poses[link_index] = pose;
         velocities[link_index] = velocity;
     }
     Ok(())
@@ -5239,5 +5385,124 @@ mod tests {
             ),
             Err(ArticulatedError::JointEffortLimitViolation { link: 0, .. })
         ));
+    }
+
+    #[test]
+    fn sameframe_fk_fast_path_matches_explicit_se3_adjoint_reference() {
+        let r1 = So3::exp(So3Tangent::new(Vec3::new(0.3, -0.5, 0.2))).unwrap();
+        let r2 = So3::exp(So3Tangent::new(Vec3::new(-0.4, 0.25, 0.6))).unwrap();
+        let inertia = test_inertia(Vec3::new(0.1, 0.0, 0.0));
+        let model = ArticulatedModel::new(vec![
+            // 0: Identity Free root prop
+            Link::new("root_free", None, Se3::identity(), JointModel::free(), inertia),
+            // 1: TranslationOnly Revolute child
+            Link::new(
+                "arm_trans",
+                Some(0),
+                Se3::from_parts(So3::identity(), Vec3::new(0.4, -0.1, 0.2)).unwrap(),
+                JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).unwrap(),
+                inertia,
+            ),
+            // 2: RotationOnly Ball child
+            Link::new(
+                "wrist_rot",
+                Some(1),
+                Se3::from_parts(r1, Vec3::new(0.0, 0.0, 0.0)).unwrap(),
+                JointModel::ball(),
+                inertia,
+            ),
+            // 3: General Fixed sensor child
+            Link::new(
+                "sensor_gen",
+                Some(2),
+                Se3::from_parts(r2, Vec3::new(0.15, 0.05, -0.08)).unwrap(),
+                JointModel::FIXED,
+                inertia,
+            ),
+            // 4: Second root tree with General offset and Prismatic joint
+            Link::new(
+                "slider_root",
+                None,
+                Se3::from_parts(r1, Vec3::new(-0.3, 0.7, 0.1)).unwrap(),
+                JointModel::prismatic(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+                inertia,
+            ),
+        ])
+        .unwrap();
+
+        assert_eq!(model.link_frame_kind(0), Some(LinkFrameKind::Identity));
+        assert_eq!(model.link_frame_kind(1), Some(LinkFrameKind::TranslationOnly));
+        assert_eq!(model.link_frame_kind(2), Some(LinkFrameKind::RotationOnly));
+        assert_eq!(model.link_frame_kind(3), Some(LinkFrameKind::General));
+        assert_eq!(model.link_frame_kind(4), Some(LinkFrameKind::General));
+
+        let r_free = So3::exp(So3Tangent::new(Vec3::new(0.2, 0.35, -0.4))).unwrap();
+        let q_free = *r_free.as_quat();
+        let r_ball = So3::exp(So3Tangent::new(Vec3::new(-0.25, 0.4, 0.15))).unwrap();
+        let q_ball = *r_ball.as_quat();
+        let qpos = vec![
+            0.5, -0.3, 1.1, q_free.w, q_free.x, q_free.y, q_free.z, // Free
+            0.65, // Revolute
+            q_ball.w, q_ball.x, q_ball.y, q_ball.z, // Ball
+            -0.22, // Prismatic
+        ];
+        let qvel = vec![
+            1.2, -0.6, 0.4, 0.3, -0.8, 0.5, // Free
+            -1.4, // Revolute
+            0.7, -0.3, 0.9, // Ball
+            0.85, // Prismatic
+        ];
+
+        let bases = [
+            BaseState::stationary(Se3::identity()),
+            BaseState::prescribed(
+                Se3::from_parts(r2, Vec3::new(1.0, -2.0, 0.5)).unwrap(),
+                Twist::new(Vec3::new(0.2, -0.4, 0.3), Vec3::new(-1.1, 0.7, 0.25)),
+                Twist::zero(),
+            ),
+        ];
+
+        for base in bases {
+            let fast = forward_kinematics(&model, base, &qpos, &qvel).unwrap();
+            // Compute unoptimized explicit Se3::compose + inverse().adjoint() reference.
+            let mut ref_poses = vec![Se3::identity(); model.link_count()];
+            let mut ref_twists = vec![Twist::zero(); model.link_count()];
+            for (li, link) in model.links().iter().enumerate() {
+                let (pfc, vj) = if link.joint().dof_count() <= 1 {
+                    let coord = model.qpos_adr(li).map_or(0.0, |a| qpos[a]);
+                    let rate = model.dof_index(li).map_or(0.0, |d| qvel[d]);
+                    (
+                        link.parent_from_child_zero()
+                            .compose(link.joint().motion(coord).unwrap())
+                            .unwrap(),
+                        link.joint().motion_subspace().scale(rate),
+                    )
+                } else {
+                    let (jm, sub) = link
+                        .joint()
+                        .eval_pose_and_subspace(li, model.link_qpos(li, &qpos))
+                        .unwrap();
+                    let (v_j, _) = link.joint().velocity_and_bias(&sub, model.link_qvel(li, &qvel));
+                    (link.parent_from_child_zero().compose(jm).unwrap(), v_j)
+                };
+                let (wp, vp) = match link.parent() {
+                    Some(p) => (ref_poses[p], ref_twists[p]),
+                    None => (base.world_from_base, base.twist_body),
+                };
+                ref_poses[li] = wp.compose(pfc).unwrap();
+                ref_twists[li] = pfc.inverse().unwrap().adjoint().apply_twist(vp).plus(vj);
+
+                let dp = fast.world_from_link[li].translation() - ref_poses[li].translation();
+                assert!(dp.dot(dp) < 1.0e-28, "link {li} translation drift");
+                let r_diff = fast.world_from_link[li]
+                    .rotation()
+                    .inverse()
+                    .compose(ref_poses[li].rotation())
+                    .unwrap()
+                    .log();
+                assert!(r_diff.angular.dot(r_diff.angular) < 1.0e-28, "link {li} rotation drift");
+                assert_twist_close(fast.body_twist[li], ref_twists[li], 1.0e-13);
+            }
+        }
     }
 }
