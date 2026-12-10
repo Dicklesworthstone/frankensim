@@ -8,16 +8,17 @@
 # never weakens a phase's scientific acceptance criteria.
 #
 # CLI:
+#   Select exactly one --phase or --manifest in every mode.
 #   --phase <e0a|e0b|e0c|e0d|e1|e2|e3|e4|e5|e6|e7|e8>
 #   --case <id>            (repeatable; selects semantic case IDs)
-#   --manifest <path>      (explicit manifest instead of phase discovery)
+#   --manifest <path>      (explicit repository-relative manifest)
 #   --list                 (list selected cases, run nothing)
 #   --check                (canonical validate spelling: source, manifest,
 #                          route, capability, path, and schema closure
 #                          WITHOUT production execution)
 #   --validate-only        (compatibility alias of --check)
 #   --self-test            (run only the source-closed runner fixtures)
-#   --run smoke|full       (canonical run modes; bare invocation = full;
+#   --run smoke|full       (canonical run modes; full is the default;
 #                          smoke executes only cases whose manifest
 #                          declaration includes profiles = ["smoke"])
 #   --output-dir <path>    (default: a fresh directory under the repo-local
@@ -34,8 +35,8 @@
 #                           disjoint; equality, overlap, traversal, symlink
 #                           escape, or preexisting output refuses BEFORE
 #                           payload bytes are read)
-#   --cancel-after <s>     (cancel each case after s seconds through TERM,
-#                           10s drain grace, then KILL = drain failure)
+#   --cancel-after <s>     (cancel each case at a monotonic deadline, with
+#                           TERM, bounded drain, and KILL escalation)
 #   --determinism-repeat   (run repo-deterministic cases twice; stdout must
 #                           agree byte-for-byte)
 # EXIT CLASSES (stable):
@@ -67,6 +68,7 @@ set -u -o pipefail
 
 SCHEMA_VERSION="frankensim.new-domains.case-manifest.v1"
 LOG_SCHEMA="frankensim.new-domains.runner-log.v1"
+SUMMARY_SCHEMA="frankensim.new-domains.runner-summary.v2"
 OBS_IDENTITY_DOMAIN="org.frankensim.fs-obs.event-content.v10"
 PHASES="e0a e0b e0c e0d e1 e2 e3 e4 e5 e6 e7 e8"
 
@@ -96,10 +98,10 @@ CAP_ARTIFACTS_PER_RUN=16384
 CAP_ARTIFACT_INDEX_BYTES=16777216
 CAP_CHILD_OUTPUT_BYTES=67108864
 
-REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-MANIFEST_DIR="$REPO_ROOT/tests/e2e/new_domains"
+REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 
 RUNNER_PATH="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+CHILD_SUPERVISOR="$REPO_ROOT/scripts/ci/new_domains_child.py"
 die() { # class message
   local class="$1"; shift
   printf 'new-domains-e2e: ERROR class=%s: %s\n' "$class" "$*" >&2
@@ -108,15 +110,19 @@ die() { # class message
 
 command -v python3 >/dev/null 2>&1 || die "$EXIT_UNQUALIFIED" "python3 (tomllib) is required"
 
-PHASE="" MANIFEST="" LIST=0 CHECK=0 OUTPUT_DIR="" SEED="" MAX_WALL="" REPLAY=""
+PHASE="" MANIFEST="" SELECTOR="" LIST=0 CHECK=0 OUTPUT_DIR="" SEED="" MAX_WALL="" REPLAY=""
 REPLAY_IN_ROOT="" REPLAY_OUT_ROOT="" CANCEL_AFTER="" DETERMINISM_REPEAT=0
 RUN_MODE="" NEGATIVE="" SELFTEST=0
 declare -a CASES=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --phase) [ $# -ge 2 ] || die "$EXIT_USAGE" "--phase needs a value"; PHASE="$2"; shift 2 ;;
+    --phase|--manifest)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "$EXIT_USAGE" "$1 needs a value"
+      [ -z "$SELECTOR" ] || die "$EXIT_USAGE" "select exactly one --phase or --manifest"
+      SELECTOR="$1"
+      if [ "$1" = "--phase" ]; then PHASE="$2"; else MANIFEST="$2"; fi
+      shift 2 ;;
     --case) [ $# -ge 2 ] || die "$EXIT_USAGE" "--case needs a value"; CASES+=("$2"); shift 2 ;;
-    --manifest) [ $# -ge 2 ] || die "$EXIT_USAGE" "--manifest needs a value"; MANIFEST="$2"; shift 2 ;;
     --list) LIST=1; shift ;;
     --check) CHECK=1; shift ;;
     --validate-only) CHECK=1; shift ;;  # compatibility alias of --check
@@ -144,14 +150,16 @@ fi
 if [ -n "$CANCEL_AFTER" ] && ! printf '%s' "$CANCEL_AFTER" | grep -Eq '^[1-9][0-9]{0,4}$'; then
   die "$EXIT_USAGE" "--cancel-after must be a positive integer (seconds)"
 fi
-if [ -n "$PHASE" ]; then
+[ -n "$SELECTOR" ] || die "$EXIT_USAGE" "select exactly one --phase or --manifest"
+if [ "$SELECTOR" = "--phase" ]; then
+  case "$PHASE" in
+    *[!a-z0-9]*) die "$EXIT_USAGE" "phase must be one admitted slug" ;;
+  esac
   case " $PHASES " in
     *" $PHASE "*) : ;;
     *) die "$EXIT_USAGE" "unknown phase: $PHASE (admitted: $PHASES)" ;;
   esac
-fi
-if [ -n "$PHASE" ] && [ -n "$MANIFEST" ]; then
-  die "$EXIT_USAGE" "--phase and --manifest are mutually exclusive"
+  MANIFEST="tests/e2e/new_domains/$PHASE.toml"
 fi
 if [ -n "$RUN_MODE" ]; then
   case "$RUN_MODE" in
@@ -171,24 +179,58 @@ if [ -z "$REPLAY" ]; then
   [ -z "$REPLAY_OUT_ROOT" ] || die "$EXIT_USAGE" "--replay-output-root is only valid with --replay"
 fi
 
-# ------------------------------------------------------------- self-test --
-# Source-closed runner fixtures only: the battery executes the real runner
-# against synthetic manifests in a scratch directory and never runs phase
-# production entries.
-if [ "$SELFTEST" -eq 1 ]; then
-  exec bash "$REPO_ROOT/scripts/ci/new_domains_e2e_selftest.sh"
-fi
+# Validate path components before opening any manifest or reserving output.
+# Explicit manifests use paths relative to the physical repository root.
+repository_path() {
+  python3 - "$REPO_ROOT" "$1" "$2" <<'PYEOF'
+from pathlib import Path
+import sys
+
+root, purpose, raw = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+is_output = purpose == "output"
+
+def refuse(cls, reason):
+    print(f"new-domains-e2e: ERROR class={cls}: {reason}", file=sys.stderr)
+    sys.exit(cls)
+
+path = Path(raw)
+if (path.is_absolute() and not is_output) or ".." in path.parts or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+    refuse(18 if is_output else 10, f"invalid repository {purpose} path")
+path = root / path
+if path == root or not path.is_relative_to(root):
+    refuse(18 if is_output else 10, f"{purpose} path must stay inside the repository")
+current = root
+for part in path.relative_to(root).parts:
+    current /= part
+    if current.is_symlink():
+        refuse(18 if is_output else 10, f"{purpose} path contains a symbolic link")
+if is_output:
+    try:
+        path.mkdir(parents=True)
+    except OSError:
+        refuse(18, "could not reserve a fresh output directory")
+elif path.suffix != ".toml":
+    refuse(10, "manifest path must name a .toml file")
+elif purpose == "manifest" and not path.is_file():
+    refuse(18, "manifest is not a regular file")
+print(path)
+PYEOF
+}
 
 # ---------------------------------------------------------------- replay --
 # Artifact-only replay. The input root is read-only and must contain the
 # receipt; the output root must be a fresh, repository-contained, disjoint
-# destination. Every refusal below happens BEFORE any payload byte is read
-# and before the output root is created.
+# destination. Refuse paths before reading payloads. Reserve output only
+# after the case identities and retained verdicts agree.
 if [ -n "$REPLAY" ]; then
-  python3 - "$REPLAY" "$REPO_ROOT" "$REPLAY_IN_ROOT" "$REPLAY_OUT_ROOT" "$LOG_SCHEMA" "$OBS_IDENTITY_DOMAIN" "$CAP_RECORDS_PER_RUN" <<'PYEOF'
-import json, sys, os, hashlib
+  REPLAY_MANIFEST="$(repository_path replay-manifest "$MANIFEST")" || exit $?
+  python3 - "$REPLAY" "$REPO_ROOT" "$REPLAY_IN_ROOT" "$REPLAY_OUT_ROOT" "$LOG_SCHEMA" "$SUMMARY_SCHEMA" \
+    "$OBS_IDENTITY_DOMAIN" "${REPLAY_MANIFEST#"$REPO_ROOT"/}" "$CAP_RECORDS_PER_RUN" \
+    "$CAP_RECORDS_PER_CASE" "$CAP_EVENT_BYTES" "$CAP_SELECTED_CASES" "$CAP_ARTIFACT_INDEX_BYTES" <<'PYEOF'
+import collections, hashlib, json, os, sys
 
-receipt_arg, repo_root, in_root, out_root, log_schema, obs_domain, cap_records = sys.argv[1:8]
+receipt_arg, repo_root, in_root, out_root, log_schema, summary_schema, obs_domain, manifest = sys.argv[1:9]
+run_cap, case_cap, event_cap, case_count_cap, summary_cap = map(int, sys.argv[9:])
 
 def refuse(cls, msg):
     print(f"replay refusal class={cls}: {msg}", file=sys.stderr)
@@ -211,132 +253,153 @@ if not os.path.isdir(in_root):
 if os.path.lexists(out_root):
     refuse(18, f"replay output root already exists (must be fresh): {out_root}")
 
-receipt_path = os.path.abspath(receipt_arg)
-if not (receipt_path == ri or receipt_path.startswith(ri + os.sep)):
+receipt_path = real(receipt_arg)
+if not receipt_path.startswith(ri + os.sep):
     refuse(18, "receipt must live inside the replay input root")
 if not os.path.isfile(receipt_path):
     refuse(18, f"replay receipt not found: {receipt_arg}")
 
-# Payload is read only after every containment/disjointness precondition.
-with open(receipt_path) as fh:
+# Payload is read only after the containment/disjointness preconditions.
+def object_from_bytes(data, role):
     try:
-        summary = json.load(fh)
-    except json.JSONDecodeError as error:
-        refuse(17, f"receipt is not valid JSON: {error}")
+        value = json.loads(data)
+    except (TypeError, ValueError, RecursionError):
+        refuse(17, f"{role} is not valid JSON")
+    if not isinstance(value, dict):
+        refuse(17, f"{role} must be a JSON object")
+    return value
+
+with open(receipt_path, "rb") as fh:
+    summary_bytes = fh.read(summary_cap + 1)
+if len(summary_bytes) > summary_cap:
+    refuse(14, "retained summary exceeds its byte cap")
+summary = object_from_bytes(summary_bytes, "retained summary")
+if summary.get("schema") != summary_schema:
+    refuse(17, "unknown retained summary schema")
+if summary.get("truncated"):
+    refuse(14, "retained summary is truncated")
 log_rel = summary.get("log_file", "")
+if not isinstance(log_rel, str) or not log_rel or os.path.isabs(log_rel) or "\0" in log_rel:
+    refuse(17, "invalid retained log path")
 log_path = os.path.realpath(os.path.join(os.path.dirname(receipt_path), log_rel))
-if not (log_path == ri or log_path.startswith(ri + os.sep)):
+if not log_path.startswith(ri + os.sep):
     refuse(17, "recorded log path escapes the replay input root")
 if not os.path.isfile(log_path):
     refuse(17, "recorded log file missing")
 
-raw = open(log_path, "rb").read()
-if hashlib.sha256(raw).hexdigest() != summary.get("log_sha256"):
-    refuse(17, "log digest mismatch (tamper or truncation)")
-
-events = []
-for line in raw.decode().splitlines():
-    if not line.strip():
-        continue
-    try:
-        events.append(json.loads(line))
-    except json.JSONDecodeError as error:
-        refuse(17, f"malformed log line: {error}")
-if len(events) > int(cap_records):
-    refuse(14, "record cap exceeded in retained log")
-if not events:
-    refuse(17, "empty log")
-
-KNOWN = {"run-start", "run-terminal", "case-selected", "case-terminal",
-         "attempt-started", "attempt-terminal", "stage-started",
-         "stage-terminal", "summary", "first-divergence",
-         "case-cancel-request", "case-cancel-drained"}
-
-seq = 0
-heads = set()
-for event in events:
-    if event.get("schema") != log_schema:
-        refuse(17, f"unknown log schema revision: {event.get('schema')!r}")
-    if event.get("obs_identity_domain") != obs_domain:
-        refuse(17, "obs identity domain mismatch")
-    s = event.get("seq")
-    if not isinstance(s, int) or s <= seq:
-        refuse(17, "non-monotonic sequence")
-    seq = s
-    heads.add(event.get("head_sha"))
-    if event.get("event") not in KNOWN:
-        refuse(17, f"unknown event kind: {event.get('event')!r}")
-if len(heads) > 1:
-    refuse(17, "mixed-run log: head identity changes within one log")
-
-kinds = [e["event"] for e in events]
-if kinds[0] != "run-start":
-    refuse(17, "first event is not run-start")
-if kinds.count("run-start") != 1:
-    refuse(17, "exactly one run-start required")
-if kinds[-1] != "run-terminal":
-    refuse(17, "last event is not run-terminal (truncated?)")
-if kinds.count("run-terminal") != 1:
-    refuse(17, "exactly one run-terminal required")
-if kinds.count("summary") != 1:
-    refuse(17, "exactly one summary required")
-term_idx = len(kinds) - 1
-sum_idx = kinds.index("summary")
-case_term_idxs = [i for i, k in enumerate(kinds) if k == "case-terminal"]
-if not case_term_idxs or sum_idx < case_term_idxs[-1] or sum_idx > term_idx:
-    refuse(17, "summary must follow all case terminals and precede run-terminal")
-
-state = {}
-for event in events[1:-1]:  # skip run-start and run-terminal
-    kind, case = event["event"], event.get("case")
-    if kind == "summary":
-        continue
-    st = state.get(case)
-    if st is None:
-        if kind == "case-selected":
-            state[case] = {"attempts": 0, "open_attempt": False,
-                           "stage_open": False, "terminal": None}
-            continue
-        refuse(17, f"{kind} before case-selected for {case!r}")
+def case_event(event, kind, cases):
+    case = event.get("case")
+    if not isinstance(case, str) or not 3 <= len(case) <= 64:
+        refuse(17, "invalid retained case id")
     if kind == "case-selected":
-        refuse(17, f"duplicate case-selected for {case!r}")
-    elif kind == "attempt-started":
-        if st["open_attempt"]:
-            refuse(17, f"nested attempt-started for {case!r}")
+        if case in cases or event.get("manifest") != manifest:
+            refuse(17, "duplicate retained case or different manifest")
+        if len(cases) >= case_count_cap:
+            refuse(14, "selected case cap exceeded in retained log")
+        cases[case] = {"records": 1, "attempts": 0, "open_attempt": None,
+                       "stage": None, "terminal": None, "diverged": False}
+        return
+    if case not in cases or cases[case]["terminal"] is not None:
+        refuse(17, "case event outside its selected lifecycle")
+    st = cases[case]
+    st["records"] += 1
+    if st["records"] > case_cap:
+        refuse(14, "record cap exceeded for a retained case")
+    if kind == "attempt-started":
         st["attempts"] += 1
-        st["open_attempt"] = True
-        st["stage_open"] = False
+        if st["open_attempt"] is not None or event.get("attempt") != str(st["attempts"]):
+            refuse(17, "misplaced attempt-started")
+        st["open_attempt"] = event["attempt"]
     elif kind == "attempt-terminal":
-        if not st["open_attempt"]:
-            refuse(17, f"unpaired attempt-terminal for {case!r}")
-        st["open_attempt"] = False
-        st["stage_open"] = False
+        if st["open_attempt"] is None or st["stage"] is not None or event.get("attempt") != st["open_attempt"]:
+            refuse(17, "unpaired attempt-terminal")
+        st["open_attempt"] = None
     elif kind == "stage-started":
-        if not st["open_attempt"] or st["stage_open"]:
-            refuse(17, f"misplaced stage-started for {case!r}")
-        st["stage_open"] = True
+        stage = event.get("stage")
+        if st["open_attempt"] is None or st["stage"] is not None or not isinstance(stage, str) or not stage:
+            refuse(17, "misplaced stage-started")
+        st["stage"] = stage
     elif kind == "stage-terminal":
-        if not st["stage_open"]:
-            refuse(17, f"unpaired stage-terminal for {case!r}")
-        st["stage_open"] = False
-    elif kind in ("first-divergence", "case-cancel-request", "case-cancel-drained"):
-        if not st["open_attempt"]:
-            refuse(17, f"{kind} outside an open attempt for {case!r}")
+        if st["stage"] is None or event.get("stage") != st["stage"]:
+            refuse(17, "unpaired stage-terminal")
+        st["stage"] = None
+    elif kind == "first-divergence":
+        if st["open_attempt"] is None or st["diverged"]:
+            refuse(17, "duplicate or misplaced first-divergence")
+        st["diverged"] = True
+    elif kind in ("case-cancel-request", "case-cancel-drained"):
+        if st["open_attempt"] is None:
+            refuse(17, "cancellation evidence outside an open attempt")
     elif kind == "case-terminal":
-        if st["open_attempt"] or st["terminal"] is not None:
-            refuse(17, f"misplaced case-terminal for {case!r}")
-        st["terminal"] = event.get("status")
+        status = event.get("status")
+        if st["open_attempt"] is not None or status not in ("passed", "expected-refused", "failed", "cancelled", "unqualified", "not-run"):
+            refuse(17, "misplaced case-terminal or unsupported disposition")
+        st["terminal"] = status
     else:
-        refuse(17, f"unexpected event placement: {kind}")
-for case, st in state.items():
-    if st["terminal"] is None:
-        refuse(17, f"case selected without terminal: {case!r}")
+        refuse(17, "unsupported case event")
+
+digest = hashlib.sha256()
+cases = {}
+head = None
+declared_count = None
+log_summary = None
+terminal = None
+with open(log_path, "rb") as log:
+    for seq, line in enumerate(iter(lambda: log.readline(event_cap + 1), b""), 1):
+        if seq > run_cap or len(line) > event_cap:
+            refuse(14, "retained log exceeds a record or event byte cap")
+        if not line.endswith(b"\n"):
+            refuse(17, "unterminated retained log record")
+        digest.update(line)
+        event = object_from_bytes(line, "retained log record")
+        if event.get("schema") != log_schema or event.get("obs_identity_domain") != obs_domain:
+            refuse(17, "retained event schema or identity domain mismatch")
+        if type(event.get("seq")) is not int or event["seq"] != seq:
+            refuse(17, "noncontiguous retained event sequence")
+        kind = event.get("event")
+        if seq == 1:
+            head = event.get("head_sha")
+            declared_count = event.get("case_count")
+            if kind != "run-start" or not isinstance(head, str):
+                refuse(17, "first retained event must declare the run and its source")
+        elif event.get("head_sha") != head or terminal is not None:
+            refuse(17, "mixed-run or post-terminal retained event")
+        elif log_summary is not None:
+            if kind != "run-terminal":
+                refuse(17, "summary must immediately precede run-terminal")
+            terminal = event
+        elif kind == "summary":
+            if not cases or declared_count != str(len(cases)) or any(row["terminal"] is None for row in cases.values()):
+                refuse(17, "summary precedes the complete set of declared case terminals")
+            log_summary = event
+        else:
+            case_event(event, kind, cases)
+if terminal is None:
+    refuse(17, "retained run has no terminal")
+if digest.hexdigest() != summary.get("log_sha256"):
+    refuse(17, "retained log digest mismatch")
+
 recorded = {}
-for row in summary.get("cases", []):
-    recorded[row["case"]] = row["status"]
-logged = {c: st["terminal"] for c, st in state.items() if st["terminal"]}
+rows = summary.get("cases")
+if not isinstance(rows, list) or len(rows) != len(cases):
+    refuse(17, "retained summary case count disagrees")
+for row in rows:
+    if not isinstance(row, dict) or not isinstance(row.get("case"), str) or row["case"] in recorded:
+        refuse(17, "malformed or duplicate retained summary case")
+    recorded[row["case"]] = row.get("status")
+logged = {case: row["terminal"] for case, row in cases.items()}
 if logged != recorded:
-    refuse(17, f"terminal statuses disagree: log={logged} summary={recorded}")
+    refuse(17, "retained terminal statuses disagree")
+counts = dict(collections.Counter(logged.values()))
+recorded_class = summary.get("worst_exit_class")
+if (summary.get("counts") != counts
+    or object_from_bytes(log_summary.get("counts", ""), "summary event counts") != counts
+    or type(recorded_class) is not int
+    or recorded_class not in (0, *range(10, 19))
+    or (recorded_class == 0 and set(counts) - {"passed", "expected-refused"})
+    or log_summary.get("worst_class") != str(recorded_class)
+    or terminal.get("worst_class") != str(recorded_class)):
+    refuse(17, "retained summary counts or exit class disagree")
 
 os.makedirs(out_root)
 with open(os.path.join(out_root, "replay-verdict.json"), "w") as fh:
@@ -350,29 +413,14 @@ PYEOF
   exit $?
 fi
 
-# ------------------------------------------------------------- discovery --
-declare -a MANIFESTS=()
-if [ -n "$MANIFEST" ]; then
-  [ -f "$MANIFEST" ] || die "$EXIT_UNQUALIFIED" "manifest is not a file: $MANIFEST"
-  MANIFESTS+=("$MANIFEST")
-else
-  [ -d "$MANIFEST_DIR" ] || die "$EXIT_UNQUALIFIED" "manifest directory missing: $MANIFEST_DIR"
-  # Deterministic discovery: bytewise-sorted phase manifests.
-  while IFS= read -r file; do
-    base="$(basename "$file" .toml)"
-    if [ -n "$PHASE" ] && [ "$base" != "$PHASE" ]; then continue; fi
-    MANIFESTS+=("$file")
-  done < <(LC_ALL=C ls "$MANIFEST_DIR"/*.toml 2>/dev/null | LC_ALL=C sort)
-  if [ "${#MANIFESTS[@]}" -eq 0 ]; then
-    die "$EXIT_USAGE" "no manifests selected (phase=${PHASE:-<all>}) in $MANIFEST_DIR"
-  fi
-fi
+MANIFEST_PATH="$(repository_path manifest "$MANIFEST")" || exit $?
+MANIFEST="${MANIFEST_PATH#"$REPO_ROOT"/}"
 
 # ------------------------------------------- validation and case listing --
 # Parses every selected manifest, applies the schema, and emits one JSON
 # object per admitted case on stdout. Any violation is a typed refusal.
 validate_and_project() {
-  python3 - "$SCHEMA_VERSION" "$REPO_ROOT" "$CAP_CASES_PER_MANIFEST" "$CAP_CHILD_OUTPUT_BYTES" "${MANIFESTS[@]}" <<'PYEOF'
+  python3 - "$SCHEMA_VERSION" "$REPO_ROOT" "$CAP_CASES_PER_MANIFEST" "$CAP_CHILD_OUTPUT_BYTES" "$MANIFEST_PATH" <<'PYEOF'
 import json, sys, os, re
 try:
     import tomllib
@@ -533,6 +581,11 @@ PYEOF
 }
 
 PROJECTED="$(validate_and_project)" || exit $?
+# The source-closed self-test exercises the runner under fixture manifests.
+# Selecting a phase here never invokes that phase's production entries.
+if [ "$SELFTEST" -eq 1 ]; then
+  exec bash "$REPO_ROOT/scripts/ci/new_domains_e2e_selftest.sh"
+fi
 NEGATIVES_JSON="$(printf '%s' "$PROJECTED" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["negatives"]))')"
 PROJECTED="$(printf '%s' "$PROJECTED" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["cases"]))')"
 
@@ -572,7 +625,8 @@ fi
 # Canonical --check (and its --validate-only alias): source, manifest,
 # route, capability, path, and schema closure WITHOUT production execution.
 if [ "$CHECK" -eq 1 ]; then
-  command -v timeout >/dev/null 2>&1 || die "$EXIT_UNQUALIFIED" "capability closure: timeout(1) is required"
+  python3 "$CHILD_SUPERVISOR" --check ||
+    die "$EXIT_UNQUALIFIED" "capability closure: POSIX child supervision is unavailable"
   CHECK_FAILURES="$(printf '%s' "$PROJECTED" | CHECK_REPO_ROOT="$REPO_ROOT" python3 -c '
 import json, os, shutil, sys
 repo = os.environ["CHECK_REPO_ROOT"]
@@ -594,7 +648,7 @@ print("; ".join(failures))
 ')"
   [ -z "$CHECK_FAILURES" ] || die "$EXIT_USAGE" "closure failures: $CHECK_FAILURES"
   NEG_COUNT="$(printf '%s' "$NEGATIVES_JSON" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
-  echo "check OK: ${#MANIFESTS[@]} manifest(s), $COUNT case(s), $NEG_COUNT negative(s) admitted; route/capability/path/schema closure verified"
+  echo "check OK: 1 manifest(s), $COUNT case(s), $NEG_COUNT negative(s) admitted; route/capability/path/schema closure verified"
   exit "$EXIT_OK"
 fi
 
@@ -615,8 +669,8 @@ for n in json.load(sys.stdin):
   PROBE="$(printf '%s' "$DECLARED" | python3 -c 'import json,sys; print(json.load(sys.stdin)["probe"])')"
   EXPECT="$(printf '%s' "$DECLARED" | python3 -c 'import json,sys; print(json.load(sys.stdin)["expect_exit"])')"
   NEG_DIR="$REPO_ROOT/.e2e-out/negative-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-  mkdir -p "$NEG_DIR" || die "$EXIT_UNQUALIFIED" "cannot create negative scratch dir"
-  M="$NEG_DIR/fixture-phase.toml"
+  NEG_DIR="$(repository_path output "$NEG_DIR")" || exit $?
+  M="$NEG_DIR/fixture.toml"
   CASE_HEADER='schema = "frankensim.new-domains.case-manifest.v1"'
   good_case() { # id extra-lines...
     local id="$1"; shift
@@ -629,7 +683,7 @@ for n in json.load(sys.stdin):
     local got=$?
     [ "$got" -eq "$EXPECT" ] || { rm -rf "$NEG_DIR"; die 17 "negative $NEGATIVE ($desc): expected exit $EXPECT, got $got"; }
   }
-  R=(bash "$RUNNER_PATH" --manifest "$M")
+  R=(bash "$RUNNER_PATH" --manifest "${M#"$REPO_ROOT"/}")
   case "$PROBE" in
     schema-mismatch)
       { printf '%s\n' 'schema = "wrong.schema.v9"' 'phase = "fixture"'; } > "$M"
@@ -680,12 +734,7 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 if [ -z "$OUTPUT_DIR" ]; then
   OUTPUT_DIR="$REPO_ROOT/.e2e-out/new-domains-$STAMP-$$"
 fi
-case "$OUTPUT_DIR" in
-  "$REPO_ROOT"/*) : ;;
-  *) die "$EXIT_UNQUALIFIED" "--output-dir must stay inside the repository: $OUTPUT_DIR" ;;
-esac
-[ -e "$OUTPUT_DIR" ] && die "$EXIT_UNQUALIFIED" "output dir already exists (no reuse): $OUTPUT_DIR"
-mkdir -p "$OUTPUT_DIR" || die "$EXIT_UNQUALIFIED" "cannot create output dir"
+OUTPUT_DIR="$(repository_path output "$OUTPUT_DIR")" || exit $?
 
 # Redaction by construction: credential-shaped variables never reach a
 # child process, so no log or retained artifact can leak them.
@@ -758,7 +807,89 @@ repro_command() {
   printf ' %q' "${args[@]}"
 }
 
-emit run-start "manifest_count=${#MANIFESTS[@]}" "case_count=$COUNT" \
+RUN_INTERRUPTED=0
+ACTIVE_WRAPPER=0
+interrupt_runner() {
+  RUN_INTERRUPTED=1
+  if [ "$ACTIVE_WRAPPER" -eq 1 ]; then
+    # Refer to Bash's live job so a reaped numeric PID cannot be reused.
+    kill -TERM %+ 2>/dev/null || true
+  fi
+}
+trap 'interrupt_runner' HUP INT TERM
+
+run_case_stage() {
+  local stage="$1" directory="$2" prefix="$3"
+  local receipt="$directory/$stage-supervision.tsv" wrapper status reason retained drain elapsed_ns
+  shift 3
+  STAGE_CODE=-1 STAGE_CLASS="$EXIT_OK" STAGE_REASON="" STAGE_RESULT="failed"
+  reason="interrupted" retained=0 drain="not-started" elapsed_ns=0
+  emit stage-started "case=$ID" "stage=$stage"
+  if [ "$RUN_INTERRUPTED" -eq 0 ]; then
+    (
+      cd "$REPO_ROOT" || exit 1
+      exec env "${ENV_SCRUB[@]}" NEW_DOMAINS_SEED="$CASE_SEED" NEW_DOMAINS_CASE_DIR="$directory" \
+        python3 "$CHILD_SUPERVISOR" "$receipt" "$directory/${prefix}stdout.txt" \
+          "$directory/${prefix}stderr.txt" "$OUTPUT_CAP" "$WALL" "$CASE_CANCEL_NS" "$@"
+    ) &
+    wrapper=$!
+    ACTIVE_WRAPPER=1
+    if [ "$RUN_INTERRUPTED" -ne 0 ]; then interrupt_runner; fi
+    while :; do
+      wait "$wrapper"
+      status=$?
+      if [ "$RUN_INTERRUPTED" -ne 0 ] &&
+         [[ $'\n'"$(jobs -pr)"$'\n' == *$'\n'"${wrapper}"$'\n'* ]]; then
+        continue
+      fi
+      break
+    done
+    ACTIVE_WRAPPER=0
+    if { [ "$status" -eq 0 ] || [ "$RUN_INTERRUPTED" -eq 1 ]; } &&
+       [ -f "$receipt" ] && [ ! -L "$receipt" ] &&
+       IFS=$'\t' read -r reason STAGE_CODE retained drain elapsed_ns < "$receipt"; then
+      :
+    elif [ "$RUN_INTERRUPTED" -eq 1 ] && [ ! -e "$receipt" ]; then
+      reason="interrupted" drain="not-started"
+    else
+      reason="supervisor-failure" drain="incomplete"
+    fi
+  fi
+
+  case "$reason" in
+    exit) ;;
+    wall-budget|output-budget)
+      STAGE_CLASS="$EXIT_BUDGET"; STAGE_REASON="$reason-exhausted" ;;
+    cancelled|interrupted)
+      if [ "$drain" != "not-started" ]; then
+        emit case-cancel-request "case=$ID" "stage=$stage" "trigger=$reason"
+        if [ "$drain" != "incomplete" ]; then
+          emit case-cancel-drained "case=$ID" "stage=$stage" "drain=$drain"
+        fi
+      fi
+      STAGE_CLASS="$EXIT_CANCEL"
+      if [ "$drain" = "killed" ]; then
+        STAGE_REASON="cancel-drain-failure"
+      else
+        STAGE_RESULT="cancelled"; STAGE_REASON="operator-cancellation"
+      fi ;;
+    left-descendants|unowned-output)
+      STAGE_CLASS="$EXIT_CANCEL"; STAGE_REASON="$reason" ;;
+    *)
+      STAGE_CLASS="$EXIT_UNQUALIFIED"; STAGE_REASON="child-$reason" ;;
+  esac
+  if [ "$drain" = "incomplete" ]; then
+    STAGE_CLASS="$EXIT_CANCEL"; STAGE_RESULT="failed"; STAGE_REASON="child-drain-incomplete"
+  fi
+  if [ "$stage" != "production" ] && [ -n "$STAGE_REASON" ]; then
+    STAGE_REASON="$stage-$STAGE_REASON"
+  fi
+  emit stage-terminal "case=$ID" "stage=$stage" "status=${STAGE_REASON:-exit-$STAGE_CODE}" \
+    "trigger=$reason" "drain=$drain"
+  volatile_note "stage=$stage" "captured_bytes=$retained" "exit_code=$STAGE_CODE" "elapsed_ns=$elapsed_ns"
+}
+
+emit run-start "manifest_count=1" "case_count=$COUNT" \
   "seed_override=${SEED:-none}" "max_wall_override=${MAX_WALL:-none}"
 
 WORST="$EXIT_OK"
@@ -777,6 +908,11 @@ while IFS= read -r case_json; do
   # Cardinality: exactly one CaseSelected per selected case, emitted before
   # any disposition (including unqualified) is decided.
   emit case-selected "case=$ID" "expected=$EXPECTED" "manifest=$MANIFEST_REL"
+  if [ "$RUN_INTERRUPTED" -eq 1 ]; then
+    emit case-terminal "case=$ID" "status=not-run" "reason=operator-interruption" "repro_cmd=$REPRO"
+    [ "$WORST" -lt "$EXIT_CANCEL" ] && WORST="$EXIT_CANCEL"
+    continue
+  fi
 
   # Budget overrides only tighten the admitted manifest.
   if [ -n "$MAX_WALL" ] && [ "$MAX_WALL" -lt "$WALL" ]; then WALL="$MAX_WALL"; fi
@@ -793,9 +929,12 @@ while IFS= read -r case_json; do
   fi
 
   CASE_DIR="$OUTPUT_DIR/$ID"
-  mkdir -p "$CASE_DIR"
+  if ! mkdir "$CASE_DIR"; then
+    emit case-terminal "case=$ID" "status=unqualified" "reason=case-directory-unavailable" "repro_cmd=$REPRO"
+    [ "$WORST" -lt "$EXIT_UNQUALIFIED" ] && WORST="$EXIT_UNQUALIFIED"
+    continue
+  fi
   emit attempt-started "case=$ID" "attempt=1"
-  emit stage-started "case=$ID" "stage=production"
 
   # One word per line, read into an array so multi-word arguments (e.g. a
   # bash -c body) keep their boundaries. Newlines inside words are refused
@@ -807,91 +946,32 @@ while IFS= read -r case_json; do
 for word in json.load(sys.stdin)["entry_command"]:
     print(word)')
   OUTPUT_CAP="$(printf '%s' "$case_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("max_output_bytes", 1048576))')"
-  START=$(date +%s)
-  ( cd "$REPO_ROOT" && NEW_DOMAINS_SEED="$CASE_SEED" NEW_DOMAINS_CASE_DIR="$CASE_DIR" \
-      env "${ENV_SCRUB[@]}" timeout "$WALL" "${ENTRY_WORDS[@]}" ) \
-      >"$CASE_DIR/stdout.txt" 2>"$CASE_DIR/stderr.txt" &
-  CHILD=$!
-  # Forward operator signals to the child instead of orphaning it.
-  trap 'kill -TERM "$CHILD" 2>/dev/null' TERM INT
-  CANCELLED=0
+  CASE_CANCEL_NS=0
   if [ -n "$CANCEL_AFTER" ]; then
-    DEADLINE=$(( $(date +%s) + CANCEL_AFTER ))
-    while kill -0 "$CHILD" 2>/dev/null && [ "$(date +%s)" -lt "$DEADLINE" ]; do
-      sleep 1
-    done
-    if kill -0 "$CHILD" 2>/dev/null; then
-      CANCELLED=1
-      emit case-cancel-request "case=$ID"
-      kill -TERM "$CHILD" 2>/dev/null
-      GRACE=$(( $(date +%s) + 10 ))
-      while kill -0 "$CHILD" 2>/dev/null && [ "$(date +%s)" -lt "$GRACE" ]; do
-        sleep 1
-      done
-      if kill -0 "$CHILD" 2>/dev/null; then
-        kill -KILL "$CHILD" 2>/dev/null
-        wait "$CHILD" 2>/dev/null
-        trap - TERM INT
-        emit stage-terminal "case=$ID" "stage=production" "status=drain-failure"
-        emit attempt-terminal "case=$ID" "attempt=1" "status=drain-failure"
-        volatile_note "elapsed_seconds=$(( $(date +%s) - START ))" "exit_code=signal"
-        emit case-terminal "case=$ID" "status=failed" "reason=cancel-drain-failure" \
-          "wall_budget=$WALL" "repro_cmd=$REPRO"
-        [ "$WORST" -lt "$EXIT_CANCEL" ] && WORST="$EXIT_CANCEL"
-        continue
-      fi
-      emit case-cancel-drained "case=$ID"
-    fi
+    CASE_CANCEL_NS="$(python3 -c 'import sys,time; print(time.monotonic_ns() + int(sys.argv[1]) * 10**9)' "$CANCEL_AFTER")"
   fi
-  wait "$CHILD"
-  STATUS_CODE=$?
-  trap - TERM INT
-  ELAPSED=$(( $(date +%s) - START ))
-  if [ "$CANCELLED" -eq 1 ]; then
-    emit stage-terminal "case=$ID" "stage=production" "status=cancelled"
-    emit attempt-terminal "case=$ID" "attempt=1" "status=cancelled"
-    volatile_note "elapsed_seconds=$ELAPSED" "exit_code=$STATUS_CODE"
-    emit case-terminal "case=$ID" "status=cancelled" "reason=operator-cancellation" \
-      "wall_budget=$WALL" "repro_cmd=$REPRO"
-    [ "$WORST" -lt "$EXIT_CANCEL" ] && WORST="$EXIT_CANCEL"
-    continue
-  fi
-  OUT_BYTES=$(( $(wc -c < "$CASE_DIR/stdout.txt") + $(wc -c < "$CASE_DIR/stderr.txt") ))
-  emit stage-terminal "case=$ID" "stage=production" "status=exit-$STATUS_CODE"
-  volatile_note "elapsed_seconds=$ELAPSED" "exit_code=$STATUS_CODE"
-  if [ "$OUT_BYTES" -gt "$OUTPUT_CAP" ]; then
-    # Bounded retention: keep a capped prefix, never the unbounded stream.
-    head -c "$OUTPUT_CAP" "$CASE_DIR/stdout.txt" > "$CASE_DIR/stdout.capped.txt"
-    mv "$CASE_DIR/stdout.capped.txt" "$CASE_DIR/stdout.txt"
-    head -c "$OUTPUT_CAP" "$CASE_DIR/stderr.txt" > "$CASE_DIR/stderr.capped.txt"
-    mv "$CASE_DIR/stderr.capped.txt" "$CASE_DIR/stderr.txt"
-    emit attempt-terminal "case=$ID" "attempt=1" "status=output-budget-exhausted"
-    emit case-terminal "case=$ID" "status=failed" "reason=output-budget-exhausted" \
-      "wall_budget=$WALL" "repro_cmd=$REPRO"
-    [ "$WORST" -lt "$EXIT_BUDGET" ] && WORST="$EXIT_BUDGET"
-    continue
-  fi
+  run_case_stage production "$CASE_DIR" "" "${ENTRY_WORDS[@]}"
 
   RESULT="" REASON=""
-  if [ "$STATUS_CODE" -eq 124 ]; then
-    RESULT="failed"; REASON="wall-budget-exhausted"; CLASS="$EXIT_BUDGET"
+  if [ "$STAGE_CLASS" -ne "$EXIT_OK" ]; then
+    RESULT="$STAGE_RESULT"; REASON="$STAGE_REASON"; CLASS="$STAGE_CLASS"
   elif [ "$EXPECTED" = "authority" ]; then
-    if [ "$STATUS_CODE" -eq 0 ]; then
+    if [ "$STAGE_CODE" -eq 0 ]; then
       if [ -n "$OUTPUT_PATTERN" ] && ! grep -Eq "$OUTPUT_PATTERN" "$CASE_DIR/stdout.txt" "$CASE_DIR/stderr.txt"; then
         RESULT="failed"; REASON="authority-output-pattern-unmatched"; CLASS="$EXIT_ACCEPTANCE"
       else
         RESULT="passed"; REASON="authority"; CLASS="$EXIT_OK"
       fi
     else
-      RESULT="failed"; REASON="production-exit-$STATUS_CODE"; CLASS="$EXIT_PRODUCTION"
+      RESULT="failed"; REASON="production-exit-$STAGE_CODE"; CLASS="$EXIT_PRODUCTION"
     fi
   else # expected refusal
-    if [ "$STATUS_CODE" -ne 0 ] && grep -Eq "$REFUSAL_PATTERN" "$CASE_DIR/stdout.txt" "$CASE_DIR/stderr.txt"; then
+    if [ "$STAGE_CODE" -ne 0 ] && grep -Eq "$REFUSAL_PATTERN" "$CASE_DIR/stdout.txt" "$CASE_DIR/stderr.txt"; then
       RESULT="expected-refused"; REASON="refusal-matched"; CLASS="$EXIT_OK"
-    elif [ "$STATUS_CODE" -eq 0 ]; then
+    elif [ "$STAGE_CODE" -eq 0 ]; then
       RESULT="failed"; REASON="expected-refusal-but-authority"; CLASS="$EXIT_ADMISSION"
     else
-      RESULT="failed"; REASON="refusal-pattern-unmatched-exit-$STATUS_CODE"; CLASS="$EXIT_ADMISSION"
+      RESULT="failed"; REASON="refusal-pattern-unmatched-exit-$STAGE_CODE"; CLASS="$EXIT_ADMISSION"
     fi
   fi
 
@@ -902,15 +982,20 @@ for word in json.load(sys.stdin)["entry_command"]:
     DET_CLASS_DECL="$(printf '%s' "$case_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("determinism_class", ""))')"
     case "$DET_CLASS_DECL" in
       repo-deterministic*)
-        mkdir -p "$CASE_DIR/repeat"
-        ( cd "$REPO_ROOT" && NEW_DOMAINS_SEED="$CASE_SEED" NEW_DOMAINS_CASE_DIR="$CASE_DIR/repeat" \
-            env "${ENV_SCRUB[@]}" timeout "$WALL" "${ENTRY_WORDS[@]}" ) \
-            >"$CASE_DIR/repeat/stdout.txt" 2>"$CASE_DIR/repeat/stderr.txt"
-        DIVERGENCE="$(cmp "$CASE_DIR/stdout.txt" "$CASE_DIR/repeat/stdout.txt" 2>/dev/null | head -1)"
-        if [ -n "$DIVERGENCE" ]; then
-          DIV_OFFSET="$(printf '%s' "$DIVERGENCE" | sed -n 's/.*byte \([0-9][0-9]*\).*/\1/p')"
-          emit first-divergence "case=$ID" "offset=${DIV_OFFSET:-unknown}"
-          RESULT="failed"; REASON="determinism-mismatch"; CLASS="$EXIT_DETERMINISM"
+        if ! REPEAT_DIR="$(repository_path output "$CASE_DIR/repeat")"; then
+          RESULT="unqualified"; REASON="repeat-directory-unavailable"; CLASS="$EXIT_UNQUALIFIED"
+        else
+          run_case_stage repeat "$REPEAT_DIR" "" "${ENTRY_WORDS[@]}"
+          if [ "$STAGE_CLASS" -ne "$EXIT_OK" ]; then
+            RESULT="$STAGE_RESULT"; REASON="$STAGE_REASON"; CLASS="$STAGE_CLASS"
+          elif [ "$STAGE_CODE" -ne 0 ]; then
+            RESULT="failed"; REASON="determinism-repeat-exit-$STAGE_CODE"; CLASS="$EXIT_DETERMINISM"
+          elif ! cmp -s "$CASE_DIR/stdout.txt" "$REPEAT_DIR/stdout.txt"; then
+            DIV_OFFSET="$(LC_ALL=C cmp "$CASE_DIR/stdout.txt" "$REPEAT_DIR/stdout.txt" 2>/dev/null |
+              sed -n 's/.*byte \([0-9][0-9]*\).*/\1/p')"
+            emit first-divergence "case=$ID" "offset=${DIV_OFFSET:-unknown}"
+            RESULT="failed"; REASON="determinism-mismatch"; CLASS="$EXIT_DETERMINISM"
+          fi
         fi
         ;;
     esac
@@ -926,12 +1011,10 @@ for word in json.load(sys.stdin)["entry_command"]:
       done < <(printf '%s' "$case_json" | python3 -c 'import json,sys
 for word in json.load(sys.stdin).get("checker_command", []):
     print(word)')
-      emit stage-started "case=$ID" "stage=checker"
-      ( cd "$REPO_ROOT" && NEW_DOMAINS_CASE_DIR="$CASE_DIR" timeout "$WALL" "${CHECKER_WORDS[@]}" ) \
-        >"$CASE_DIR/checker-stdout.txt" 2>"$CASE_DIR/checker-stderr.txt"
-      CHECKER_CODE=$?
-      emit stage-terminal "case=$ID" "stage=checker" "status=exit-$CHECKER_CODE"
-      if [ "$CHECKER_CODE" -ne 0 ]; then
+      run_case_stage checker "$CASE_DIR" "checker-" "${CHECKER_WORDS[@]}"
+      if [ "$STAGE_CLASS" -ne "$EXIT_OK" ]; then
+        RESULT="$STAGE_RESULT"; REASON="$STAGE_REASON"; CLASS="$STAGE_CLASS"
+      elif [ "$STAGE_CODE" -ne 0 ]; then
         RESULT="failed"; REASON="checker-refused"; CLASS="$EXIT_ACCEPTANCE"
       fi
     fi
@@ -971,10 +1054,10 @@ fi
 
 # Copy-pasteable repository-relative reproduction command for the run.
 declare -a RUN_SELECTION=()
-if [ -n "$MANIFEST" ]; then
-  RUN_SELECTION+=(--manifest "${MANIFEST#"$REPO_ROOT"/}")
-elif [ -n "$PHASE" ]; then
+if [ "$SELECTOR" = "--phase" ]; then
   RUN_SELECTION+=(--phase "$PHASE")
+else
+  RUN_SELECTION+=(--manifest "$MANIFEST")
 fi
 for c in "${CASES[@]}"; do RUN_SELECTION+=(--case "$c"); done
 RUN_REPRO="$(repro_command "${RUN_SELECTION[@]}")"
@@ -994,7 +1077,7 @@ PYEOF
 emit summary "counts=$COUNTS_JSON" "worst_class=$WORST" "repro_cmd=$RUN_REPRO"
 emit run-terminal "worst_class=$WORST" "repro_cmd=$RUN_REPRO"
 
-python3 - "$SUMMARY" "$LOG" "$WORST" "$CAP_ARTIFACT_INDEX_BYTES" <<'PYEOF'
+python3 - "$SUMMARY" "$LOG" "$WORST" "$CAP_ARTIFACT_INDEX_BYTES" "$SUMMARY_SCHEMA" <<'PYEOF'
 import json, sys, hashlib, os, collections
 summary_path, log_path = sys.argv[1], sys.argv[2]
 worst, index_cap = int(sys.argv[3]), int(sys.argv[4])
@@ -1006,10 +1089,12 @@ for line in open(log_path):
                      "reason": event.get("reason", ""),
                      "repro_cmd": event.get("repro_cmd", "")})
 counts = dict(collections.Counter(row["status"] for row in rows))
+with open(log_path, "rb") as fh:
+    log_digest = hashlib.file_digest(fh, "sha256").hexdigest()
 summary = {
-    "schema": "frankensim.new-domains.runner-summary.v2",
+    "schema": sys.argv[5],
     "log_file": os.path.basename(log_path),
-    "log_sha256": hashlib.sha256(open(log_path, "rb").read()).hexdigest(),
+    "log_sha256": log_digest,
     "worst_exit_class": worst,
     "counts": counts,
     "cases": rows,
