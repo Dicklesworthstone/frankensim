@@ -27,6 +27,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use fs_ga::Se3;
 use fs_io::mjcf::MjcfParseOptions;
 use fs_io::urdf::UrdfParseOptions;
 use fs_mbd_material::robot_import::{ImportedRobotModel, RobotImportOptions, import_urdf_str};
@@ -53,6 +54,18 @@ enum SceneBatchTask {
         ctrls: Vec<Vec<f64>>,
         quarantined: Vec<bool>,
     },
+    StepMocapCtrlAndObserve {
+        dt_s: f64,
+        mocap_updates: Vec<Vec<(String, Se3)>>,
+        ctrls: Vec<Vec<f64>>,
+        quarantined: Vec<bool>,
+    },
+    SetMocapPoseAll {
+        name: String,
+        poses: Vec<Se3>,
+        snap_prev: bool,
+        quarantined: Vec<bool>,
+    },
     EvalSensors {
         quarantined: Vec<bool>,
     },
@@ -73,6 +86,10 @@ enum SceneBatchOutcome {
         result: Result<(), RoboticsImportError>,
         panicked: bool,
     },
+    MocapSet {
+        result: Result<(), RoboticsImportError>,
+        panicked: bool,
+    },
 }
 
 impl SceneBatchOutcome {
@@ -90,6 +107,7 @@ impl SceneBatchOutcome {
                     None
                 }
             }
+            Self::MocapSet { panicked, .. } => panicked.then_some(true),
         }
     }
 
@@ -116,8 +134,8 @@ impl SceneBatchOutcome {
 
     fn into_unit(self) -> Result<(), RoboticsImportError> {
         match self {
-            Self::Unit { result, .. } => result,
-            _ => unreachable!("reset/restore dispatch always produces Unit outcomes"),
+            Self::Unit { result, .. } | Self::MocapSet { result, .. } => result,
+            _ => unreachable!("reset/restore/mocap dispatch always produces Unit outcomes"),
         }
     }
 }
@@ -497,6 +515,118 @@ impl LoadedRoboticsSceneBatch {
             .into_iter()
             .map(SceneBatchOutcome::into_step_and_observe)
             .collect())
+    }
+
+    /// Fused single-barrier RL manipulation step: update per-environment named mocap
+    /// targets (`mocap_updates[env_id]`), step each environment by `dt_s` under `ctrls`,
+    /// and evaluate all declared sensors into observation vectors in one worker-pool dispatch.
+    pub fn step_mocap_and_ctrl_and_observe_all(
+        &mut self,
+        dt_s: f64,
+        mocap_updates: &[Vec<(String, Se3)>],
+        ctrls: &[Vec<f64>],
+    ) -> Result<Vec<Result<(WorldStepReport, Vec<f64>), RoboticsImportError>>, RoboticsImportError>
+    {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if mocap_updates.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "mocap_updates",
+                detail: format!(
+                    "expected {} mocap update lists, got {}",
+                    self.env_count(),
+                    mocap_updates.len()
+                ),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrls",
+                detail: format!("expected {} control vectors, got {}", self.env_count(), ctrls.len()),
+            });
+        }
+        let task = SceneBatchTask::StepMocapCtrlAndObserve {
+            dt_s,
+            mocap_updates: mocap_updates.to_vec(),
+            ctrls: ctrls.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_step_and_observe)
+            .collect())
+    }
+
+    /// Update the live world pose of named kinematic mocap body `name` in parallel across
+    /// all non-quarantined environments.
+    pub fn set_mocap_poses_by_name_all(
+        &mut self,
+        name: &str,
+        poses: &[Se3],
+    ) -> Result<Vec<Result<(), RoboticsImportError>>, RoboticsImportError> {
+        if poses.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "poses",
+                detail: format!("expected {} mocap poses, got {}", self.env_count(), poses.len()),
+            });
+        }
+        let task = SceneBatchTask::SetMocapPoseAll {
+            name: name.to_owned(),
+            poses: poses.to_vec(),
+            snap_prev: false,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_unit)
+            .collect())
+    }
+
+    /// Teleport named kinematic mocap body `name` (snapping previous pose for episode reset)
+    /// in parallel across all non-quarantined environments.
+    pub fn reset_mocap_poses_by_name_all(
+        &mut self,
+        name: &str,
+        poses: &[Se3],
+    ) -> Result<Vec<Result<(), RoboticsImportError>>, RoboticsImportError> {
+        if poses.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "poses",
+                detail: format!("expected {} mocap poses, got {}", self.env_count(), poses.len()),
+            });
+        }
+        let task = SceneBatchTask::SetMocapPoseAll {
+            name: name.to_owned(),
+            poses: poses.to_vec(),
+            snap_prev: true,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_unit)
+            .collect())
+    }
+
+    /// Read the current world pose of named kinematic mocap body `name` across every environment.
+    #[must_use]
+    pub fn mocap_poses_by_name_all(&self, name: &str) -> Vec<Result<Se3, RoboticsImportError>> {
+        self.shared
+            .scenes
+            .iter()
+            .map(|lock| {
+                let guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.mocap_pose_by_name(name)
+            })
+            .collect()
     }
 
     /// Evaluate all declared sensors in parallel across every non-quarantined environment.
@@ -904,6 +1034,64 @@ fn execute_one(
             .unwrap_or_else(|_| Err(panic_err()));
             SceneBatchOutcome::StepAndObserve(res)
         }
+        SceneBatchTask::StepMocapCtrlAndObserve {
+            dt_s,
+            mocap_updates,
+            ctrls,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::StepAndObserve(Err(quarantined_err()));
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                for (mname, mpose) in &mocap_updates[env_id] {
+                    guard.set_mocap_pose_by_name(mname, *mpose)?;
+                }
+                let rep = guard.step_ctrl(*dt_s, &ctrls[env_id])?;
+                let mut obs = vec![0.0_f64; guard.sensor_bank.total_dim];
+                if !obs.is_empty() {
+                    guard.evaluate_sensors(&mut obs)?;
+                }
+                Ok((rep, obs))
+            }))
+            .unwrap_or_else(|_| Err(panic_err()));
+            SceneBatchOutcome::StepAndObserve(res)
+        }
+        SceneBatchTask::SetMocapPoseAll {
+            name,
+            poses,
+            snap_prev,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::MocapSet {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| {
+                if *snap_prev {
+                    guard.reset_mocap_pose_by_name(name, poses[env_id])
+                } else {
+                    guard.set_mocap_pose_by_name(name, poses[env_id])
+                }
+            })) {
+                Ok(result) => SceneBatchOutcome::MocapSet {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::MocapSet {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
         SceneBatchTask::EvalSensors { quarantined } => {
             if quarantined[env_id] {
                 return SceneBatchOutcome::Sensors(Err(quarantined_err()));
@@ -1264,5 +1452,187 @@ endsolid cube
         assert!(!batch.is_quarantined(2).unwrap());
         let res3 = batch.step_ctrl_all(0.004, &good_ctrls).expect("dispatch 3");
         assert!(res3.iter().all(Result::is_ok));
+    }
+
+    #[test]
+    fn fused_mocap_ctrl_and_observe_batch_is_0_ulp_across_1_vs_4_workers() {
+        use fs_ga::{So3, So3Tangent, Vec3};
+
+        let xml = r#"
+<mujoco model="batch_mocap_rl">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 0"/>
+  <worldbody>
+    <body name="ee_target" mocap="true" pos="0 0 0.5">
+      <site name="t_site" pos="0 0 0" size="0.01"/>
+    </body>
+    <body name="gripper" pos="0 0 0.5">
+      <joint name="j_free" type="free" damping="2.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+      <site name="g_site" pos="0 0 0" size="0.01"/>
+    </body>
+  </worldbody>
+  <equality>
+    <weld body1="ee_target" body2="gripper" solref="0.02 1.0"/>
+  </equality>
+  <sensor>
+    <framepos name="grip_pos" objtype="site" objname="g_site"/>
+    <framepos name="targ_pos" objtype="site" objname="t_site"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut b1 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("b1");
+        let mut b4 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("b4");
+
+        let targets = [
+            Se3::from_parts(
+                So3::exp(So3Tangent::new(Vec3::new(0.0, 0.0, 0.4))).unwrap(),
+                Vec3::new(0.30, 0.10, 0.70),
+            )
+            .unwrap(),
+            Se3::from_parts(
+                So3::exp(So3Tangent::new(Vec3::new(0.0, 0.0, -0.5))).unwrap(),
+                Vec3::new(-0.25, 0.35, 0.60),
+            )
+            .unwrap(),
+            Se3::from_parts(
+                So3::exp(So3Tangent::new(Vec3::new(0.2, -0.3, 0.1))).unwrap(),
+                Vec3::new(0.15, -0.40, 0.85),
+            )
+            .unwrap(),
+            Se3::from_parts(
+                So3::identity(),
+                Vec3::new(-0.10, -0.20, 0.40),
+            )
+            .unwrap(),
+        ];
+        let ctrls: Vec<Vec<f64>> = vec![Vec::new(); 4];
+        let mut cp4_mid = None;
+        let mut obs1_final = Vec::new();
+        let mut obs4_final = Vec::new();
+
+        for step in 1..=60 {
+            let alpha = (step as f64 / 40.0).min(1.0);
+            let updates: Vec<Vec<(String, Se3)>> = targets
+                .iter()
+                .map(|t| {
+                    let p0 = Vec3::new(0.0, 0.0, 0.5);
+                    let p = p0 + (t.translation() - p0).scale(alpha);
+                    let r = So3::exp(So3Tangent::new(t.rotation().log().angular.scale(alpha)))
+                        .unwrap();
+                    vec![("ee_target".to_owned(), Se3::from_parts(r, p).unwrap())]
+                })
+                .collect();
+            let o1 = b1
+                .step_mocap_and_ctrl_and_observe_all(0.005, &updates, &ctrls)
+                .expect("b1 fused");
+            let o4 = b4
+                .step_mocap_and_ctrl_and_observe_all(0.005, &updates, &ctrls)
+                .expect("b4 fused");
+            if step == 30 {
+                cp4_mid = Some(b4.checkpoint_full_all());
+            }
+            if step == 60 {
+                obs1_final = o1.into_iter().map(|r| r.unwrap().1).collect();
+                obs4_final = o4.into_iter().map(|r| r.unwrap().1).collect();
+            }
+        }
+
+        // 0-ULP bit-exact parity across 1 vs 4 workers AND physical convergence to each env's target!
+        for env_id in 0..4 {
+            assert_eq!(
+                obs1_final[env_id]
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .collect::<Vec<_>>(),
+                obs4_final[env_id]
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .collect::<Vec<_>>(),
+                "env {env_id} 1 vs 4 worker fused mocap rollout mismatch"
+            );
+            let grip = Vec3::new(
+                obs4_final[env_id][0],
+                obs4_final[env_id][1],
+                obs4_final[env_id][2],
+            );
+            let targ = Vec3::new(
+                obs4_final[env_id][3],
+                obs4_final[env_id][4],
+                obs4_final[env_id][5],
+            );
+            assert!(
+                (targ - targets[env_id].translation()).norm() < 1.0e-12,
+                "env {env_id} target sensor mismatch"
+            );
+            assert!(
+                (grip - targ).norm() < 0.01,
+                "env {env_id} gripper failed to track mocap target: dist={}",
+                (grip - targ).norm()
+            );
+        }
+
+        // Verify set_mocap_poses_by_name_all + mocap_poses_by_name_all + 0-ULP checkpoint replay!
+        let perturbed = vec![Se3::from_parts(So3::identity(), Vec3::new(2.0, 2.0, 2.0)).unwrap(); 4];
+        let set_res = b4
+            .set_mocap_poses_by_name_all("ee_target", &perturbed)
+            .expect("set mocap all");
+        assert!(set_res.iter().all(Result::is_ok));
+        let read_back = b4.mocap_poses_by_name_all("ee_target");
+        for r in read_back {
+            assert!((r.unwrap().translation() - Vec3::new(2.0, 2.0, 2.0)).norm() < 1.0e-12);
+        }
+
+        let rest = b4
+            .restore_full_all(&cp4_mid.unwrap())
+            .expect("restore_full_all");
+        assert!(rest.iter().all(Result::is_ok));
+        let mut obs4_replay = Vec::new();
+        for step in 31..=60 {
+            let alpha = (step as f64 / 40.0).min(1.0);
+            let updates: Vec<Vec<(String, Se3)>> = targets
+                .iter()
+                .map(|t| {
+                    let p0 = Vec3::new(0.0, 0.0, 0.5);
+                    let p = p0 + (t.translation() - p0).scale(alpha);
+                    let r = So3::exp(So3Tangent::new(t.rotation().log().angular.scale(alpha)))
+                        .unwrap();
+                    vec![("ee_target".to_owned(), Se3::from_parts(r, p).unwrap())]
+                })
+                .collect();
+            let o4 = b4
+                .step_mocap_and_ctrl_and_observe_all(0.005, &updates, &ctrls)
+                .expect("b4 replay");
+            if step == 60 {
+                obs4_replay = o4.into_iter().map(|r| r.unwrap().1).collect();
+            }
+        }
+        for env_id in 0..4 {
+            assert_eq!(
+                obs4_replay[env_id]
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .collect::<Vec<_>>(),
+                obs4_final[env_id]
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .collect::<Vec<_>>(),
+                "env {env_id} checkpoint replay diverged"
+            );
+        }
     }
 }

@@ -25,8 +25,12 @@
   `step_interactive_frame` (driven by `StepControl` and recording into an `O(1)`
   4 MiB `SimHistory` ring), `set_paused`/`is_paused`/`request_single_step`/`set_speed_scale`,
   `scrub_history_to`/`scrub_history_by`, `qpos`/`qvel`/`actuator_activations`/
-  `link_poses_flat`/`evaluate_sensors`, `reset_to_neutral`/`reset_to_keyframe`,
-  `checkpoint`/`restore`, `render_depth_camera`, `geom_distance`/`body_distance`,
+  `link_poses_flat`/`evaluate_sensors`, kinematic mocap controls (`nmocap`,
+  `mocap_poses_flat`, `mocap_pose`, `set_mocap_pose`, `reset_mocap_pose`),
+  `reset_to_neutral`/`reset_to_keyframe`, `checkpoint`/`restore`,
+  `render_depth_camera`, `raycast_from_site`, `geom_distance`/`body_distance`,
+  live runtime controls (`set_geom_adhesion`, `set_geom_surface_velocity`,
+  `set_equality_active`, `apply_paused_drag_delta`),
   and canonical JSON `debug_scene_json` overlays.
 
 ## Invariants

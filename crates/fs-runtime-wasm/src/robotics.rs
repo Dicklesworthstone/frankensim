@@ -12,7 +12,7 @@
 
 use core::fmt::Write as _;
 
-use fs_ga::Se3;
+use fs_ga::{Quat, Se3, So3, Vec3};
 use fs_mbd::articulated::{BaseState, forward_kinematics};
 use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
@@ -20,8 +20,8 @@ use fs_runtime::robotics_import::{
     LoadedRoboticsScene, RoboticsImportOptions, RoboticsSceneCheckpoint, ZipReadLimits,
 };
 use fs_runtime::robotics_world::{
-    DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene, SimHistory,
-    StepControl,
+    DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
+    GeomSurfaceVelocity, PerturbMode, SimHistory, StepControl,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -186,6 +186,12 @@ impl WasmRoboticsScene {
         self.scene.world.model().link_count()
     }
 
+    /// Kinematic `<body mocap="true">` count.
+    #[must_use]
+    pub fn nmocap(&self) -> usize {
+        self.scene.mocap_count()
+    }
+
     /// Total flattened scalar sensor output dimension.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = sensorDim))]
     #[must_use]
@@ -221,11 +227,12 @@ impl WasmRoboticsScene {
         let mut out = String::with_capacity(512);
         let _ = write!(
             out,
-            "{{\"nq\":{},\"nv\":{},\"nu\":{},\"nlinks\":{},\"sensor_dim\":{},\"default_dt_s\":",
+            "{{\"nq\":{},\"nv\":{},\"nu\":{},\"nlinks\":{},\"nmocap\":{},\"sensor_dim\":{},\"default_dt_s\":",
             self.nq(),
             self.nv(),
             self.nu(),
             self.nlinks(),
+            self.nmocap(),
             self.sensor_dim()
         );
         push_json_f64(&mut out, self.default_dt_s());
@@ -255,6 +262,11 @@ impl WasmRoboticsScene {
         push_json_str_list(
             &mut out,
             self.scene.keyframes.iter().filter_map(|k| k.name.as_deref()),
+        );
+        out.push_str(",\"mocaps\":");
+        push_json_str_list(
+            &mut out,
+            self.scene.mocap_index_by_name.keys().map(String::as_str),
         );
         out.push('}');
         out
@@ -513,6 +525,210 @@ impl WasmRoboticsScene {
         Ok(out.distance_m)
     }
 
+    /// Return current world-frame poses for every kinematic mocap body as a flat
+    /// `7 * nmocap()` vector `[px, py, pz, qw, qx, qy, qz, ...]`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = mocapPosesFlat))]
+    pub fn mocap_poses_flat(&self) -> Result<Vec<f64>, String> {
+        let nm = self.scene.mocap_count();
+        let mut out = Vec::with_capacity(nm * 7);
+        for mid in 0..nm {
+            let pose = self
+                .scene
+                .world
+                .mocap_pose(mid)
+                .map_err(|e| robotics_err("mocap-read-failed", "mocap", e.to_string()))?;
+            let t = pose.translation();
+            let q = *pose.rotation().as_quat();
+            out.extend_from_slice(&[t.x, t.y, t.z, q.w, q.x, q.y, q.z]);
+        }
+        Ok(out)
+    }
+
+    /// Return the current world pose `[px, py, pz, qw, qx, qy, qz]` of named `<body mocap="true">`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = mocapPose))]
+    pub fn mocap_pose(&self, name: &str) -> Result<Vec<f64>, String> {
+        let pose = self
+            .scene
+            .mocap_pose_by_name(name)
+            .map_err(|e| robotics_err("mocap-read-failed", "mocap", e.to_string()))?;
+        let t = pose.translation();
+        let q = *pose.rotation().as_quat();
+        Ok(vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z])
+    }
+
+    /// Update the live world pose of named `<body mocap="true">` (`d->mocap_pos` /
+    /// `d->mocap_quat`), normalizing finite nonzero quaternions to unit length.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setMocapPose))]
+    pub fn set_mocap_pose(
+        &mut self,
+        name: &str,
+        px: f64,
+        py: f64,
+        pz: f64,
+        qw: f64,
+        qx: f64,
+        qy: f64,
+        qz: f64,
+    ) -> Result<(), String> {
+        let pose = parse_se3_pose(px, py, pz, qw, qx, qy, qz)?;
+        self.scene
+            .set_mocap_pose_by_name(name, pose)
+            .map_err(|e| robotics_err("mocap-set-failed", "mocap", e.to_string()))
+    }
+
+    /// Teleport named `<body mocap="true">` and snap its previous pose for episode resets.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = resetMocapPose))]
+    pub fn reset_mocap_pose(
+        &mut self,
+        name: &str,
+        px: f64,
+        py: f64,
+        pz: f64,
+        qw: f64,
+        qx: f64,
+        qy: f64,
+        qz: f64,
+    ) -> Result<(), String> {
+        let pose = parse_se3_pose(px, py, pz, qw, qx, qy, qz)?;
+        self.scene
+            .reset_mocap_pose_by_name(name, pose)
+            .map_err(|e| robotics_err("mocap-reset-failed", "mocap", e.to_string()))
+    }
+
+    /// Cast a single rangefinder ray from named `<site>` along its local `+Z` axis.
+    ///
+    /// Returns an empty `Vec` on miss, or an 8-element vector
+    /// `[geom_id, distance_m, hit_x, hit_y, hit_z, normal_x, normal_y, normal_z]` on hit.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = raycastFromSite))]
+    pub fn raycast_from_site(
+        &mut self,
+        site_name: &str,
+        cutoff_m: f64,
+        exclude_site_body: bool,
+    ) -> Result<Vec<f64>, String> {
+        let hit = self
+            .scene
+            .raycast_from_site(site_name, cutoff_m, exclude_site_body)
+            .map_err(|e| robotics_err("raycast-failed", "perception", e.to_string()))?;
+        Ok(match hit {
+            None => Vec::new(),
+            Some(h) => vec![
+                h.geom_id as f64,
+                h.distance_m,
+                h.point_world[0],
+                h.point_world[1],
+                h.point_world[2],
+                h.normal_world[0],
+                h.normal_world[1],
+                h.normal_world[2],
+            ],
+        })
+    }
+
+    /// Update the live translated-cone normal adhesion pull `[N]` on named colliding geom.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setGeomAdhesion))]
+    pub fn set_geom_adhesion(&mut self, geom_name: &str, adhesion_n: f64) -> Result<(), String> {
+        let &gid = self.scene.geom_id_by_name.get(geom_name).ok_or_else(|| {
+            robotics_err(
+                "unknown-geom",
+                "control",
+                format!("unknown colliding geom {geom_name:?}"),
+            )
+        })?;
+        self.scene
+            .world
+            .set_geom_adhesion(gid, adhesion_n)
+            .map_err(|e| robotics_err("adhesion-failed", "control", e.to_string()))
+    }
+
+    /// Update the live 6D local surface velocity (`[vx, vy, vz, wx, wy, wz]`) on named
+    /// conveyor/turntable colliding geom.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setGeomSurfaceVelocity))]
+    pub fn set_geom_surface_velocity(
+        &mut self,
+        geom_name: &str,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        wx: f64,
+        wy: f64,
+        wz: f64,
+    ) -> Result<(), String> {
+        let &gid = self.scene.geom_id_by_name.get(geom_name).ok_or_else(|| {
+            robotics_err(
+                "unknown-geom",
+                "control",
+                format!("unknown colliding geom {geom_name:?}"),
+            )
+        })?;
+        let svel = GeomSurfaceVelocity {
+            linear_local: [vx, vy, vz],
+            angular_local: [wx, wy, wz],
+        };
+        self.scene
+            .world
+            .set_geom_surface_velocity(gid, svel)
+            .map_err(|e| robotics_err("surfacevel-failed", "control", e.to_string()))
+    }
+
+    /// Toggle a bilateral equality constraint active or inactive at runtime.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setEqualityActive))]
+    pub fn set_equality_active(&mut self, eq_index: usize, active: bool) -> Result<(), String> {
+        self.scene
+            .world
+            .set_equality_active(eq_index, active)
+            .map_err(|e| robotics_err("equality-toggle-failed", "control", e.to_string()))
+    }
+
+    /// Translate the ancestor free-root body of named `link_name` by world delta
+    /// `[dx, dy, dz]` `[m]` while paused (MuJoCo paused interactive 3D drag), returning
+    /// the updated free-root link index.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = applyPausedDragDelta))]
+    pub fn apply_paused_drag_delta(
+        &mut self,
+        link_name: &str,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+    ) -> Result<usize, String> {
+        if !(dx.is_finite() && dy.is_finite() && dz.is_finite()) {
+            return Err(robotics_err(
+                "invalid-drag-delta",
+                "control",
+                "drag delta components must be finite",
+            ));
+        }
+        let link_idx = self
+            .scene
+            .link_index_by_name
+            .get(link_name)
+            .or_else(|| self.scene.welded_link_by_name.get(link_name))
+            .copied()
+            .ok_or_else(|| {
+                robotics_err(
+                    "unknown-link",
+                    "control",
+                    format!("unknown articulated link {link_name:?}"),
+                )
+            })?;
+        let mut perturb = self
+            .scene
+            .world
+            .init_perturb(link_idx, [0.0, 0.0, 0.0], PerturbMode::TRANSLATE)
+            .map_err(|e| robotics_err("drag-init-failed", "control", e.to_string()))?;
+        perturb.move_translation([dx, dy, dz]);
+        let root_idx = self
+            .scene
+            .world
+            .apply_paused_perturb_pose(link_idx, &perturb)
+            .map_err(|e| robotics_err("drag-apply-failed", "control", e.to_string()))?;
+        self.record_current_history_frame()?;
+        Ok(root_idx)
+    }
+
     /// Populate and export a canonical JSON array of [`DebugPrimitive`] overlays
     /// (contact discs/arrows/friction cones, inertia boxes, tendons, camera frustums)
     /// ready for WebGL / Three.js / Canvas rendering.
@@ -536,6 +752,46 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("debug-scene-failed", "viz", e.to_string()))?;
         Ok(serialize_debug_scene_json(&self.debug_scene))
     }
+}
+
+fn parse_se3_pose(
+    px: f64,
+    py: f64,
+    pz: f64,
+    qw: f64,
+    qx: f64,
+    qy: f64,
+    qz: f64,
+) -> Result<Se3, String> {
+    if ![px, py, pz, qw, qx, qy, qz].iter().all(|v| v.is_finite()) {
+        return Err(robotics_err(
+            "invalid-pose",
+            "mocap",
+            "pose position and quaternion entries must be finite",
+        ));
+    }
+    let peak = qw.abs().max(qx.abs()).max(qy.abs()).max(qz.abs());
+    if peak == 0.0 {
+        return Err(robotics_err(
+            "invalid-pose",
+            "mocap",
+            "quaternion norm must be positive",
+        ));
+    }
+    let sw = qw / peak;
+    let sx = qx / peak;
+    let sy = qy / peak;
+    let sz = qz / peak;
+    let inv_n = 1.0 / (sw * sw + sx * sx + sy * sy + sz * sz).sqrt();
+    let rot = So3::try_from_quat(Quat {
+        w: sw * inv_n,
+        x: sx * inv_n,
+        y: sy * inv_n,
+        z: sz * inv_n,
+    })
+    .map_err(|e| robotics_err("invalid-pose", "mocap", e.to_string()))?;
+    Se3::from_parts(rot, Vec3::new(px, py, pz))
+        .map_err(|e| robotics_err("invalid-pose", "mocap", e.to_string()))
 }
 
 fn push_json_f64(out: &mut String, v: f64) {
@@ -861,5 +1117,84 @@ mod tests {
         rt.step_ctrl(0.002, &[]).expect("step URDF");
         assert_eq!(rt.steps(), 1);
         assert!(rt.time_s() > 0.0);
+    }
+
+    #[test]
+    fn wasm_robotics_scene_mocap_raycast_live_controls_and_paused_drag() {
+        let mjcf = r#"
+<mujoco model="wasm_mocap_controls">
+  <compiler angle="radian"/>
+  <option timestep="0.004" gravity="0 0 0"/>
+  <worldbody>
+    <body name="ee_target" mocap="true" pos="0 0 0.5">
+      <geom name="target_box" type="box" size="0.04 0.04 0.04"/>
+      <site name="target_lidar" pos="0 0 -0.05" zaxis="0 0 -1" size="0.005"/>
+    </body>
+    <body name="crate" pos="0 0 0.1">
+      <joint name="j_free" type="free" damping="2.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="crate_box" type="box" size="0.05 0.05 0.05"/>
+    </body>
+  </worldbody>
+  <equality>
+    <weld name="w_track" body1="ee_target" body2="crate" solref="0.02 1.0"/>
+  </equality>
+</mujoco>"#;
+
+        let mut rt = WasmRoboticsScene::from_mjcf(mjcf).expect("load mocap mjcf");
+        assert_eq!(rt.nmocap(), 1);
+        let summary = rt.scene_summary_json();
+        assert!(summary.contains("\"nmocap\":1"));
+        assert!(summary.contains("\"ee_target\""));
+
+        // Raycast from mocap-mounted lidar downward (-Z) hits crate_box at 0.30 m
+        // (site at z=0.45, crate top at z=0.15 => dist = 0.30 m).
+        let hit0 = rt
+            .raycast_from_site("target_lidar", 5.0, true)
+            .expect("raycast0");
+        assert_eq!(hit0.len(), 8);
+        assert!((hit0[1] - 0.30).abs() < 1.0e-6, "hit0 dist={}", hit0[1]);
+
+        // Live mocap pose update moves ee_target and pulls welded crate upward!
+        rt.set_mocap_pose("ee_target", 0.25, -0.15, 0.70, 1.0, 0.0, 0.0, 0.0)
+            .expect("set mocap");
+        let mp = rt.mocap_pose("ee_target").expect("mocap_pose");
+        assert_eq!(mp.len(), 7);
+        assert!((mp[0] - 0.25).abs() < 1.0e-12 && (mp[2] - 0.70).abs() < 1.0e-12);
+        assert_eq!(rt.mocap_poses_flat().expect("flat").len(), 7);
+        for _ in 0..40 {
+            rt.step_ctrl_default(&[]).expect("step track");
+        }
+        let poses_after = rt.link_poses_flat().expect("link poses");
+        assert!(
+            poses_after[0] > 0.15 && poses_after[2] > 0.20,
+            "crate must track moved mocap target: {:?}",
+            &poses_after[..3]
+        );
+
+        // Toggle equality off, set adhesion/surface velocity, and apply paused 3D drag!
+        rt.set_equality_active(0, false).expect("disable eq");
+        rt.set_geom_adhesion("crate_box", 12.0).expect("set adhesion");
+        rt.set_geom_surface_velocity("crate_box", 0.5, 0.0, 0.0, 0.0, 0.0, 0.0)
+            .expect("set surface vel");
+        let before_drag = rt.link_poses_flat().expect("before drag");
+        let root_idx = rt
+            .apply_paused_drag_delta("crate", 0.10, 0.20, -0.05)
+            .expect("paused drag");
+        assert_eq!(root_idx, 0);
+        let after_drag = rt.link_poses_flat().expect("after drag");
+        assert!((after_drag[0] - (before_drag[0] + 0.10)).abs() < 1.0e-12);
+        assert!((after_drag[1] - (before_drag[1] + 0.20)).abs() < 1.0e-12);
+        assert!((after_drag[2] - (before_drag[2] - 0.05)).abs() < 1.0e-12);
+
+        // Fail-closed invalid quaternion (zero norm) and unknown mocap name.
+        assert!(
+            rt.set_mocap_pose("ee_target", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+                .is_err()
+        );
+        assert!(
+            rt.reset_mocap_pose("missing", 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+                .is_err()
+        );
     }
 }
