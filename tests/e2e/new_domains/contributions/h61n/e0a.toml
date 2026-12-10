@@ -1,6 +1,7 @@
 # h61n's release case contribution. The E0a phase owns promotion into its manifest.
 schema = "frankensim.new-domains.case-manifest.v1"
 phase = "e0a"
+obs_event_identity_version = 10
 
 [[case]]
 id = "e0a.ledger_package_migration"
