@@ -766,6 +766,16 @@ impl LoadedRoboticsScene {
         Ok(scene)
     }
 
+    #[cfg(feature = "robotics-flex")]
+    pub(crate) fn attach_source_mjcf(
+        &mut self,
+        source_doc: MjcfDocument,
+        bundled_assets: Vec<MjzBundleAsset>,
+    ) {
+        self.source_mjcf = Some(source_doc);
+        self.bundled_assets = bundled_assets;
+    }
+
     /// Unpack a pure-Rust `STORED` `.mjz` robotics bundle directly into a live
     /// [`LoadedRoboticsScene`] with zero filesystem I/O.
     ///
@@ -7141,7 +7151,7 @@ pub(crate) fn parse_and_lower_mjcf_with_assets(
     Ok((imported, eff_load))
 }
 
-fn parse_and_lower_mjcf_with_source(
+pub(crate) fn parse_and_lower_mjcf_with_source(
     xml: &str,
     entry_dir: &str,
     virtual_xml_files: &BTreeMap<String, String>,
@@ -7264,7 +7274,7 @@ pub(crate) fn parse_and_lower_mjz(
     Ok((imported, eff_load))
 }
 
-fn parse_and_lower_mjz_with_source(
+pub(crate) fn parse_and_lower_mjz_with_source(
     archive_bytes: &[u8],
     archive_stem: Option<&str>,
     zip_limits: ZipReadLimits,

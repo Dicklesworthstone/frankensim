@@ -51,6 +51,12 @@ pub mod robotics_sysid;
 /// metric-carried passive contact and two-way reaction wrenches (opt-in feature `robotics-flex`).
 #[cfg(feature = "robotics-flex")]
 pub mod robotics_flex;
+/// Persistent worker-pool parallel RL & VLA rollout executor over
+/// [`robotics_flex::LoadedFlexRoboticsScene`] environments with shared `Arc` rigid assets,
+/// fused mocap+control+observe+deformable-camera steps, targeted subset resets, and 0-ULP
+/// parity across worker counts (opt-in feature `robotics-flex`).
+#[cfg(feature = "robotics-flex")]
+pub mod robotics_flex_batch;
 mod runtime;
 /// Frontier `[F]` octree-SDF vertex `TactileTaxelSensor` and spherical
 /// `TouchGridSensor` (opt-in feature `tactile-sensors`, bead `k6d9k.37`).

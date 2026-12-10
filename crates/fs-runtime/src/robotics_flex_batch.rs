@@ -1,0 +1,1653 @@
+//! Persistent worker-pool vectorized RL & VLA rollout executor over
+//! [`LoadedFlexRoboticsScene`] environments (coupled rigid articulated robots +
+//! 2D curved-rest $CR_1$ shells + 3D hyperelastic tetrahedral `<flexcomp>`
+//! deformables, `feature = "robotics-flex"`).
+//!
+//! Parses and lowers the MJCF/asset bundle **once**, shares immutable `Arc`
+//! rigid mesh/hull assets across all `env_count` independent environments, and
+//! executes parallel coupled deformable rollouts + Z-buffered deformable+rigid
+//! VLA camera rendering with a persistent hybrid spin-before-park worker pool
+//! (`0`-ULP bit-exact across `1` vs `N` workers).
+//!
+//! Faulting environments (e.g. `NaN` action or solver refusal) are quarantined
+//! independently without stalling healthy peer environments and recover cleanly
+//! via [`LoadedFlexRoboticsSceneBatch::reset_subset_to_neutral`],
+//! [`LoadedFlexRoboticsSceneBatch::reset_subset_to_keyframe`],
+//! [`LoadedFlexRoboticsSceneBatch::reset_to_neutral_all`],
+//! [`LoadedFlexRoboticsSceneBatch::reset_to_keyframe_all`], or
+//! [`LoadedFlexRoboticsSceneBatch::restore_full_all`].
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use core::ops::Range;
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use fs_ga::Se3;
+use fs_io::mjcf::MjcfParseOptions;
+use fs_mbd_material::RobotImportOptions;
+
+use crate::robotics_flex::{
+    FlexCompRuntimeError, LoadedFlexRoboticsCheckpoint, LoadedFlexRoboticsScene,
+    LoadedFlexStepReport,
+};
+use crate::robotics_import::{
+    CameraFrame, CameraOutputMask, LoadedRoboticsScene, RoboticsImportOptions, StereoCameraPair,
+    ZipReadLimits, parse_and_lower_mjcf_with_source, parse_and_lower_mjz_with_source,
+};
+use crate::robotics_world_batch::{BatchPoolStats, DEFAULT_SPIN_BEFORE_PARK_US};
+
+const SPIN_CHECK_STRIDE: u32 = 32;
+const QUARANTINED_MSG: &str = "environment is quarantined after prior step failure";
+const PANIC_MSG: &str = "worker panicked while stepping LoadedFlexRoboticsScene";
+
+enum FlexBatchTask {
+    StepCtrl {
+        dt_s: Option<f64>,
+        ctrls: Vec<Vec<f64>>,
+        quarantined: Vec<bool>,
+    },
+    StepCtrlAndObserve {
+        dt_s: f64,
+        ctrls: Vec<Vec<f64>>,
+        quarantined: Vec<bool>,
+    },
+    StepMocapCtrlObserveAndRender {
+        dt_s: f64,
+        mocap_updates: Vec<Vec<(String, Se3)>>,
+        ctrls: Vec<Vec<f64>>,
+        camera_name: String,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+        quarantined: Vec<bool>,
+    },
+    RenderCameraChannels {
+        camera_name: String,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+        quarantined: Vec<bool>,
+    },
+    RenderStereoCamera {
+        camera_name: String,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+        quarantined: Vec<bool>,
+    },
+    FlexCentersOfMass {
+        flex_idx: usize,
+        quarantined: Vec<bool>,
+    },
+    ResetNeutralAll,
+    ResetKeyframeAll {
+        names: Vec<String>,
+    },
+    RestoreFullAll {
+        checkpoints: Vec<LoadedFlexRoboticsCheckpoint>,
+    },
+}
+
+enum FlexBatchOutcome {
+    Step(Result<LoadedFlexStepReport, FlexCompRuntimeError>),
+    StepAndObserve(Result<(LoadedFlexStepReport, Vec<f64>), FlexCompRuntimeError>),
+    StepObserveAndRender {
+        result: Result<(LoadedFlexStepReport, Vec<f64>, CameraFrame), FlexCompRuntimeError>,
+        quarantine: bool,
+    },
+    CameraFrame {
+        result: Result<CameraFrame, FlexCompRuntimeError>,
+        panicked: bool,
+    },
+    StereoCameraPair {
+        result: Result<StereoCameraPair, FlexCompRuntimeError>,
+        panicked: bool,
+    },
+    Point3 {
+        result: Result<[f64; 3], FlexCompRuntimeError>,
+        panicked: bool,
+    },
+    Unit {
+        result: Result<(), FlexCompRuntimeError>,
+        panicked: bool,
+    },
+}
+
+impl FlexBatchOutcome {
+    fn quarantine_update(&self) -> Option<bool> {
+        match self {
+            Self::Step(res) => res.is_err().then_some(true),
+            Self::StepAndObserve(res) => res.is_err().then_some(true),
+            Self::StepObserveAndRender { quarantine, .. } => (*quarantine).then_some(true),
+            Self::CameraFrame { panicked, .. }
+            | Self::StereoCameraPair { panicked, .. }
+            | Self::Point3 { panicked, .. } => panicked.then_some(true),
+            Self::Unit { result, panicked } => {
+                if *panicked {
+                    Some(true)
+                } else if result.is_ok() {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn into_step(self) -> Result<LoadedFlexStepReport, FlexCompRuntimeError> {
+        match self {
+            Self::Step(r) => r,
+            _ => unreachable!("step dispatch always produces Step outcomes"),
+        }
+    }
+
+    fn into_step_and_observe(
+        self,
+    ) -> Result<(LoadedFlexStepReport, Vec<f64>), FlexCompRuntimeError> {
+        match self {
+            Self::StepAndObserve(r) => r,
+            _ => unreachable!("step_and_observe dispatch always produces StepAndObserve outcomes"),
+        }
+    }
+
+    fn into_step_observe_and_render(
+        self,
+    ) -> Result<(LoadedFlexStepReport, Vec<f64>, CameraFrame), FlexCompRuntimeError> {
+        match self {
+            Self::StepObserveAndRender { result, .. } => result,
+            _ => unreachable!(
+                "step_observe_and_render dispatch always produces StepObserveAndRender outcomes"
+            ),
+        }
+    }
+
+    fn into_camera_frame(self) -> Result<CameraFrame, FlexCompRuntimeError> {
+        match self {
+            Self::CameraFrame { result, .. } => result,
+            _ => unreachable!("camera render dispatch always produces CameraFrame outcomes"),
+        }
+    }
+
+    fn into_stereo_pair(self) -> Result<StereoCameraPair, FlexCompRuntimeError> {
+        match self {
+            Self::StereoCameraPair { result, .. } => result,
+            _ => unreachable!("stereo render dispatch always produces StereoCameraPair outcomes"),
+        }
+    }
+
+    fn into_point3(self) -> Result<[f64; 3], FlexCompRuntimeError> {
+        match self {
+            Self::Point3 { result, .. } => result,
+            _ => unreachable!("point3 dispatch always produces Point3 outcomes"),
+        }
+    }
+
+    fn into_unit(self) -> Result<(), FlexCompRuntimeError> {
+        match self {
+            Self::Unit { result, .. } => result,
+            _ => unreachable!("reset/restore dispatch always produces Unit outcomes"),
+        }
+    }
+}
+
+struct FlexPoolShared {
+    scenes: Vec<Mutex<LoadedFlexRoboticsScene>>,
+    worker_ranges: Vec<Range<usize>>,
+    worker_outcomes: Vec<Mutex<Vec<FlexBatchOutcome>>>,
+    task: RwLock<Option<Arc<FlexBatchTask>>>,
+    generation: AtomicU64,
+    remaining_workers: AtomicUsize,
+    shutdown: AtomicBool,
+    parked_workers: AtomicUsize,
+    main_parked: AtomicBool,
+    spin_before_park_ns: AtomicU64,
+    dispatches: AtomicU64,
+    worker_parks: AtomicU64,
+    main_parks: AtomicU64,
+    park_mu: Mutex<()>,
+    start_cv: Condvar,
+    done_cv: Condvar,
+}
+
+/// Persistent worker-pool executor for independent (homogeneous or heterogeneous)
+/// [`LoadedFlexRoboticsScene`] deformable robotics RL & VLA environments.
+pub struct LoadedFlexRoboticsSceneBatch {
+    shared: Arc<FlexPoolShared>,
+    quarantined: Vec<bool>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl LoadedFlexRoboticsSceneBatch {
+    /// Construct a batch owning `scenes` backed by up to `num_workers` persistent
+    /// background threads.
+    ///
+    /// When `num_workers == 1` or `scenes.len() <= 1`, no background threads are
+    /// spawned and batches run inline on the calling thread.
+    pub fn new(
+        scenes: Vec<LoadedFlexRoboticsScene>,
+        num_workers: usize,
+    ) -> Result<Self, FlexCompRuntimeError> {
+        if num_workers == 0 {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "num_workers",
+                detail: "num_workers must be >= 1".to_owned(),
+            });
+        }
+        let n = scenes.len();
+        let effective = if n <= 1 || num_workers == 1 {
+            0
+        } else {
+            num_workers.min(n)
+        };
+        let mut worker_ranges = Vec::with_capacity(effective);
+        let mut worker_outcomes = Vec::with_capacity(effective);
+        if effective > 0 {
+            let base = n / effective;
+            let rem = n % effective;
+            let mut cursor = 0usize;
+            for wid in 0..effective {
+                let len = base + usize::from(wid < rem);
+                worker_ranges.push(cursor..cursor + len);
+                worker_outcomes.push(Mutex::new(Vec::with_capacity(len)));
+                cursor += len;
+            }
+        }
+        let locked_scenes: Vec<Mutex<LoadedFlexRoboticsScene>> =
+            scenes.into_iter().map(Mutex::new).collect();
+        let shared = Arc::new(FlexPoolShared {
+            scenes: locked_scenes,
+            worker_ranges,
+            worker_outcomes,
+            task: RwLock::new(None),
+            generation: AtomicU64::new(0),
+            remaining_workers: AtomicUsize::new(0),
+            shutdown: AtomicBool::new(false),
+            parked_workers: AtomicUsize::new(0),
+            main_parked: AtomicBool::new(false),
+            spin_before_park_ns: AtomicU64::new(DEFAULT_SPIN_BEFORE_PARK_US.saturating_mul(1_000)),
+            dispatches: AtomicU64::new(0),
+            worker_parks: AtomicU64::new(0),
+            main_parks: AtomicU64::new(0),
+            park_mu: Mutex::new(()),
+            start_cv: Condvar::new(),
+            done_cv: Condvar::new(),
+        });
+
+        let mut workers = Vec::with_capacity(effective);
+        for wid in 0..effective {
+            let range = shared.worker_ranges[wid].clone();
+            let shared_clone = Arc::clone(&shared);
+            let spawn_res = thread::Builder::new()
+                .name(format!("fs-flex-batch-{wid}"))
+                .spawn(move || worker_loop(&shared_clone, wid, range));
+            match spawn_res {
+                Ok(handle) => workers.push(handle),
+                Err(e) => {
+                    shutdown_workers(&shared, &mut workers);
+                    return Err(FlexCompRuntimeError::InvalidParameter {
+                        field: "num_workers",
+                        detail: format!("failed to spawn flex batch worker thread: {e}"),
+                    });
+                }
+            }
+        }
+
+        Ok(Self {
+            shared,
+            quarantined: vec![false; n],
+            workers,
+        })
+    }
+
+    /// Parse and lower an MJCF XML string **once**, then materialize `env_count`
+    /// independent coupled rigid+deformable environments sharing all compiled `Arc`
+    /// rigid hull/mesh assets.
+    pub fn from_mjcf_str(
+        xml: &str,
+        env_count: usize,
+        num_workers: usize,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, FlexCompRuntimeError> {
+        Self::from_mjcf_with_assets(
+            xml,
+            "",
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &MjcfParseOptions::default(),
+            env_count,
+            num_workers,
+            import_opts,
+            load_opts,
+        )
+    }
+
+    /// Parse and lower an MJCF XML string with in-memory `<include>` files and binary
+    /// mesh assets **once**, then materialize `env_count` independent coupled
+    /// rigid+deformable environments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_mjcf_with_assets(
+        xml: &str,
+        entry_dir: &str,
+        virtual_xml_files: &BTreeMap<String, String>,
+        binary_assets: &BTreeMap<String, Vec<u8>>,
+        parse_opts: &MjcfParseOptions,
+        env_count: usize,
+        num_workers: usize,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, FlexCompRuntimeError> {
+        let (imported, eff_load, source_doc, bundled_assets) = parse_and_lower_mjcf_with_source(
+            xml,
+            entry_dir,
+            virtual_xml_files,
+            binary_assets,
+            parse_opts,
+            import_opts,
+            load_opts,
+        )?;
+        let mut scenes = Vec::with_capacity(env_count);
+        for _ in 0..env_count {
+            let mut rigid = LoadedRoboticsScene::from_imported(&imported, &eff_load)?;
+            rigid.attach_source_mjcf(source_doc.clone(), bundled_assets.clone());
+            scenes.push(LoadedFlexRoboticsScene::from_loaded_scene(rigid)?);
+        }
+        Self::new(scenes, num_workers)
+    }
+
+    /// Unpack a self-contained `STORED` `.mjz` robotics bundle **once**, then
+    /// materialize `env_count` independent coupled rigid+deformable environments
+    /// sharing all `Arc` rigid hull/mesh assets.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_mjz_bytes(
+        archive_bytes: &[u8],
+        archive_stem: Option<&str>,
+        zip_limits: ZipReadLimits,
+        env_count: usize,
+        num_workers: usize,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, FlexCompRuntimeError> {
+        let (imported, eff_load, source_doc, bundled_assets) = parse_and_lower_mjz_with_source(
+            archive_bytes,
+            archive_stem,
+            zip_limits,
+            import_opts,
+            load_opts,
+        )?;
+        let mut scenes = Vec::with_capacity(env_count);
+        for _ in 0..env_count {
+            let mut rigid = LoadedRoboticsScene::from_imported(&imported, &eff_load)?;
+            rigid.attach_source_mjcf(source_doc.clone(), bundled_assets.clone());
+            scenes.push(LoadedFlexRoboticsScene::from_loaded_scene(rigid)?);
+        }
+        Self::new(scenes, num_workers)
+    }
+
+    /// Configure the hybrid spin-before-park duration (`Duration::ZERO` parks immediately).
+    #[must_use]
+    pub fn with_spin_before_park(self, duration: Duration) -> Self {
+        self.set_spin_before_park(duration);
+        self
+    }
+
+    /// Update the hybrid spin-before-park duration at runtime.
+    pub fn set_spin_before_park(&self, duration: Duration) {
+        let ns = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+        self.shared.spin_before_park_ns.store(ns, Ordering::Relaxed);
+    }
+
+    /// Snapshot of cumulative dispatch and parking counters.
+    #[must_use]
+    pub fn stats(&self) -> BatchPoolStats {
+        BatchPoolStats {
+            dispatches: self.shared.dispatches.load(Ordering::Relaxed),
+            worker_parks: self.shared.worker_parks.load(Ordering::Relaxed),
+            main_parks: self.shared.main_parks.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Number of environments held in this batch.
+    #[must_use]
+    pub fn env_count(&self) -> usize {
+        self.shared.scenes.len()
+    }
+
+    /// Number of persistent background worker threads (`0` when running inline).
+    #[must_use]
+    pub fn worker_count(&self) -> usize {
+        self.workers.len()
+    }
+
+    /// Whether environment `env_id` is currently quarantined following a prior failure.
+    pub fn is_quarantined(&self, env_id: usize) -> Result<bool, FlexCompRuntimeError> {
+        self.quarantined
+            .get(env_id)
+            .copied()
+            .ok_or_else(|| FlexCompRuntimeError::InvalidParameter {
+                field: "env_id",
+                detail: format!("env_id {env_id} out of range (env_count={})", self.env_count()),
+            })
+    }
+
+    /// Clear the quarantine flag for environment `env_id`.
+    pub fn clear_quarantine(&mut self, env_id: usize) -> Result<(), FlexCompRuntimeError> {
+        let n = self.env_count();
+        let slot = self.quarantined.get_mut(env_id).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "env_id",
+                detail: format!("env_id {env_id} out of range (env_count={n})"),
+            }
+        })?;
+        *slot = false;
+        Ok(())
+    }
+
+    /// Borrow environment `env_id` immutably between batch dispatches.
+    pub fn with_scene<R>(
+        &self,
+        env_id: usize,
+        f: impl FnOnce(&LoadedFlexRoboticsScene) -> R,
+    ) -> Result<R, FlexCompRuntimeError> {
+        let lock = self.shared.scenes.get(env_id).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "env_id",
+                detail: format!("env_id {env_id} out of range (env_count={})", self.env_count()),
+            }
+        })?;
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(f(&guard))
+    }
+
+    /// Borrow environment `env_id` mutably between batch dispatches (e.g. to attach
+    /// K7 pneumatic cavity gas cards, update spring drags, or randomize flex RGBA/masks).
+    pub fn with_scene_mut<R>(
+        &mut self,
+        env_id: usize,
+        f: impl FnOnce(&mut LoadedFlexRoboticsScene) -> R,
+    ) -> Result<R, FlexCompRuntimeError> {
+        let n = self.env_count();
+        let lock = self.shared.scenes.get(env_id).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "env_id",
+                detail: format!("env_id {env_id} out of range (env_count={n})"),
+            }
+        })?;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(f(&mut guard))
+    }
+
+    /// Advance every non-quarantined coupled rigid+deformable environment by `dt_s`
+    /// under per-environment actuator controls `ctrls[env_id]`.
+    pub fn step_ctrl_all(
+        &mut self,
+        dt_s: f64,
+        ctrls: &[Vec<f64>],
+    ) -> Result<Vec<Result<LoadedFlexStepReport, FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("step_ctrl_all timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "ctrls",
+                detail: format!(
+                    "expected {} control vectors, got {}",
+                    self.env_count(),
+                    ctrls.len()
+                ),
+            });
+        }
+        let task = FlexBatchTask::StepCtrl {
+            dt_s: Some(dt_s),
+            ctrls: ctrls.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_step)
+            .collect())
+    }
+
+    /// Advance every non-quarantined environment by its MJCF `<option timestep=.../>`
+    /// under per-environment actuator controls `ctrls[env_id]`.
+    pub fn step_ctrl_default_all(
+        &mut self,
+        ctrls: &[Vec<f64>],
+    ) -> Result<Vec<Result<LoadedFlexStepReport, FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if ctrls.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "ctrls",
+                detail: format!(
+                    "expected {} control vectors, got {}",
+                    self.env_count(),
+                    ctrls.len()
+                ),
+            });
+        }
+        let task = FlexBatchTask::StepCtrl {
+            dt_s: None,
+            ctrls: ctrls.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_step)
+            .collect())
+    }
+
+    /// Fused single-barrier deformable RL rollout step: advance coupled rigid+deformable
+    /// physics under `ctrls` and evaluate every declared MJCF sensor in one parallel pass.
+    pub fn step_ctrl_and_observe_all(
+        &mut self,
+        dt_s: f64,
+        ctrls: &[Vec<f64>],
+    ) -> Result<
+        Vec<Result<(LoadedFlexStepReport, Vec<f64>), FlexCompRuntimeError>>,
+        FlexCompRuntimeError,
+    > {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "dt_s",
+                detail: format!(
+                    "step_ctrl_and_observe_all timestep must be finite and > 0, got {dt_s}"
+                ),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "ctrls",
+                detail: format!(
+                    "expected {} control vectors, got {}",
+                    self.env_count(),
+                    ctrls.len()
+                ),
+            });
+        }
+        let task = FlexBatchTask::StepCtrlAndObserve {
+            dt_s,
+            ctrls: ctrls.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_step_and_observe)
+            .collect())
+    }
+
+    /// Fused single-barrier deformable VLA rollout step: apply per-environment kinematic
+    /// mocap pose updates, advance coupled rigid+deformable physics by `dt_s` under `ctrls`,
+    /// evaluate sensors, and render a Z-buffered deformable+rigid multi-channel camera frame.
+    ///
+    /// Pre-validates `camera_name` across non-quarantined environments before mutating any
+    /// state so a misspelled camera name fails atomically without quarantining environments.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub fn step_mocap_ctrl_observe_and_render_all(
+        &mut self,
+        dt_s: f64,
+        mocap_updates: &[Vec<(String, Se3)>],
+        ctrls: &[Vec<f64>],
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<
+        Vec<Result<(LoadedFlexStepReport, Vec<f64>, CameraFrame), FlexCompRuntimeError>>,
+        FlexCompRuntimeError,
+    > {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if mocap_updates.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "mocap_updates",
+                detail: format!(
+                    "expected {} mocap update lists, got {}",
+                    self.env_count(),
+                    mocap_updates.len()
+                ),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "ctrls",
+                detail: format!(
+                    "expected {} control vectors, got {}",
+                    self.env_count(),
+                    ctrls.len()
+                ),
+            });
+        }
+        if width == 0 || height == 0 {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "resolution",
+                detail: format!("camera resolution must be non-zero, got {width}x{height}"),
+            });
+        }
+        if !(cutoff_m.is_finite() && cutoff_m > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "cutoff_m",
+                detail: format!("cutoff_m must be finite and > 0, got {cutoff_m}"),
+            });
+        }
+        // Validate camera presence on all non-quarantined environments prior to mutation.
+        for (env_id, lock) in self.shared.scenes.iter().enumerate() {
+            if self.quarantined[env_id] {
+                continue;
+            }
+            let guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = guard.scene.camera_info_by_name(camera_name)?;
+        }
+
+        let task = FlexBatchTask::StepMocapCtrlObserveAndRender {
+            dt_s,
+            mocap_updates: mocap_updates.to_vec(),
+            ctrls: ctrls.to_vec(),
+            camera_name: camera_name.to_owned(),
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_step_observe_and_render)
+            .collect())
+    }
+
+    /// Render Z-buffered rigid+deformable multi-channel VLA camera frames in parallel
+    /// across all non-quarantined environments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_camera_channels_all(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<Vec<Result<CameraFrame, FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if width == 0 || height == 0 {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "resolution",
+                detail: format!("camera resolution must be non-zero, got {width}x{height}"),
+            });
+        }
+        if !(cutoff_m.is_finite() && cutoff_m > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "cutoff_m",
+                detail: format!("cutoff_m must be finite and > 0, got {cutoff_m}"),
+            });
+        }
+        let task = FlexBatchTask::RenderCameraChannels {
+            camera_name: camera_name.to_owned(),
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_camera_frame)
+            .collect())
+    }
+
+    /// Render Z-buffered rigid+deformable rectified stereo camera pairs in parallel
+    /// across all non-quarantined environments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_stereo_camera_all(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<Vec<Result<StereoCameraPair, FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if width == 0 || height == 0 {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "resolution",
+                detail: format!("camera resolution must be non-zero, got {width}x{height}"),
+            });
+        }
+        if !(cutoff_m.is_finite() && cutoff_m > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "cutoff_m",
+                detail: format!("cutoff_m must be finite and > 0, got {cutoff_m}"),
+            });
+        }
+        let task = FlexBatchTask::RenderStereoCamera {
+            camera_name: camera_name.to_owned(),
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_stereo_pair)
+            .collect())
+    }
+
+    /// Read mass-weighted world-frame center of mass `[m]` of deformable `flex_idx`
+    /// in parallel across all non-quarantined environments.
+    pub fn flex_centers_of_mass_all(
+        &mut self,
+        flex_idx: usize,
+    ) -> Vec<Result<[f64; 3], FlexCompRuntimeError>> {
+        let task = FlexBatchTask::FlexCentersOfMass {
+            flex_idx,
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_point3)
+            .collect()
+    }
+
+    /// Reset every environment in parallel to its neutral state and clear quarantine on success.
+    pub fn reset_to_neutral_all(&mut self) -> Vec<Result<(), FlexCompRuntimeError>> {
+        self.dispatch(FlexBatchTask::ResetNeutralAll)
+            .into_iter()
+            .map(FlexBatchOutcome::into_unit)
+            .collect()
+    }
+
+    /// Reset every environment in parallel to its named `<keyframe>` and clear quarantine on success.
+    pub fn reset_to_keyframe_all(
+        &mut self,
+        keyframe_names: &[&str],
+    ) -> Result<Vec<Result<(), FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if keyframe_names.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "keyframe_names",
+                detail: format!(
+                    "expected {} keyframe names, got {}",
+                    self.env_count(),
+                    keyframe_names.len()
+                ),
+            });
+        }
+        let task = FlexBatchTask::ResetKeyframeAll {
+            names: keyframe_names.iter().map(|&s| s.to_owned()).collect(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_unit)
+            .collect())
+    }
+
+    /// Reset ONLY the listed `env_indices` to neutral (leaving all other running
+    /// environments untouched) and clear quarantine on every reset environment.
+    pub fn reset_subset_to_neutral(
+        &mut self,
+        env_indices: &[usize],
+    ) -> Result<(), FlexCompRuntimeError> {
+        let n = self.env_count();
+        for &env_id in env_indices {
+            if env_id >= n {
+                return Err(FlexCompRuntimeError::InvalidParameter {
+                    field: "env_indices",
+                    detail: format!("env_id {env_id} out of range (env_count={n})"),
+                });
+            }
+        }
+        for &env_id in env_indices {
+            let mut guard = self.shared.scenes[env_id]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.reset_to_neutral()?;
+            self.quarantined[env_id] = false;
+        }
+        Ok(())
+    }
+
+    /// Reset ONLY the listed `(env_id, keyframe_name)` environments (leaving all other
+    /// running environments untouched) and clear quarantine on every reset environment.
+    pub fn reset_subset_to_keyframe(
+        &mut self,
+        resets: &[(usize, &str)],
+    ) -> Result<(), FlexCompRuntimeError> {
+        let n = self.env_count();
+        for &(env_id, _) in resets {
+            if env_id >= n {
+                return Err(FlexCompRuntimeError::InvalidParameter {
+                    field: "resets",
+                    detail: format!("env_id {env_id} out of range (env_count={n})"),
+                });
+            }
+        }
+        for &(env_id, kf_name) in resets {
+            let mut guard = self.shared.scenes[env_id]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.reset_to_keyframe(kf_name)?;
+            self.quarantined[env_id] = false;
+        }
+        Ok(())
+    }
+
+    /// Capture complete deterministic rigid+deformable checkpoints for every environment.
+    #[must_use]
+    pub fn checkpoint_full_all(&self) -> Vec<LoadedFlexRoboticsCheckpoint> {
+        self.shared
+            .scenes
+            .iter()
+            .map(|lock| {
+                let guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.checkpoint_full()
+            })
+            .collect()
+    }
+
+    /// Restore every environment in parallel from checkpoints and clear quarantine on success.
+    pub fn restore_full_all(
+        &mut self,
+        checkpoints: &[LoadedFlexRoboticsCheckpoint],
+    ) -> Result<Vec<Result<(), FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if checkpoints.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "checkpoints",
+                detail: format!(
+                    "expected {} checkpoints, got {}",
+                    self.env_count(),
+                    checkpoints.len()
+                ),
+            });
+        }
+        let task = FlexBatchTask::RestoreFullAll {
+            checkpoints: checkpoints.to_vec(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_unit)
+            .collect())
+    }
+
+    fn dispatch(&mut self, task: FlexBatchTask) -> Vec<FlexBatchOutcome> {
+        let n = self.shared.scenes.len();
+        let outcomes = if self.workers.is_empty() {
+            let mut local = Vec::with_capacity(n);
+            for env_id in 0..n {
+                local.push(execute_one(&self.shared.scenes[env_id], env_id, &task));
+            }
+            local
+        } else {
+            {
+                let mut slot = self
+                    .shared
+                    .task
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *slot = Some(Arc::new(task));
+            }
+            self.shared.dispatches.fetch_add(1, Ordering::Relaxed);
+            self.shared
+                .remaining_workers
+                .store(self.workers.len(), Ordering::Release);
+            let next_gen = self.shared.generation.load(Ordering::Relaxed).wrapping_add(1);
+            self.shared.generation.store(next_gen, Ordering::SeqCst);
+
+            if self.shared.parked_workers.load(Ordering::SeqCst) > 0 {
+                let _guard = self
+                    .shared
+                    .park_mu
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.shared.start_cv.notify_all();
+            }
+
+            wait_for_workers_done(&self.shared);
+
+            {
+                let mut slot = self
+                    .shared
+                    .task
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *slot = None;
+            }
+
+            let mut collected = Vec::with_capacity(n);
+            for w_out in &self.shared.worker_outcomes {
+                let mut guard = w_out
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                collected.extend(guard.drain(..));
+            }
+            debug_assert_eq!(collected.len(), n);
+            collected
+        };
+        for (idx, outcome) in outcomes.iter().enumerate() {
+            if let Some(q) = outcome.quarantine_update() {
+                self.quarantined[idx] = q;
+            }
+        }
+        outcomes
+    }
+}
+
+impl Drop for LoadedFlexRoboticsSceneBatch {
+    fn drop(&mut self) {
+        shutdown_workers(&self.shared, &mut self.workers);
+    }
+}
+
+fn wait_for_workers_done(shared: &FlexPoolShared) {
+    if shared.remaining_workers.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let spin_ns = shared.spin_before_park_ns.load(Ordering::Relaxed);
+    if spin_ns > 0 {
+        let start = Instant::now();
+        loop {
+            for _ in 0..SPIN_CHECK_STRIDE {
+                if shared.remaining_workers.load(Ordering::Acquire) == 0 {
+                    return;
+                }
+                core::hint::spin_loop();
+            }
+            if start.elapsed().as_nanos() >= u128::from(spin_ns) {
+                break;
+            }
+        }
+    }
+    let mut guard = shared
+        .park_mu
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    shared.main_parked.store(true, Ordering::SeqCst);
+    let mut parked_once = false;
+    while shared.remaining_workers.load(Ordering::SeqCst) > 0 {
+        if !parked_once {
+            shared.main_parks.fetch_add(1, Ordering::Relaxed);
+            parked_once = true;
+        }
+        guard = shared
+            .done_cv
+            .wait(guard)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    shared.main_parked.store(false, Ordering::SeqCst);
+}
+
+fn shutdown_workers(shared: &FlexPoolShared, workers: &mut Vec<JoinHandle<()>>) {
+    if workers.is_empty() {
+        return;
+    }
+    shared.shutdown.store(true, Ordering::SeqCst);
+    {
+        let _guard = shared
+            .park_mu
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        shared.start_cv.notify_all();
+    }
+    for handle in workers.drain(..) {
+        let _ = handle.join();
+    }
+}
+
+fn worker_loop(shared: &FlexPoolShared, worker_id: usize, range: Range<usize>) {
+    let mut seen_gen = 0u64;
+    let mut local = Vec::with_capacity(range.len());
+    loop {
+        let mut next_gen = shared.generation.load(Ordering::Acquire);
+        if next_gen == seen_gen && !shared.shutdown.load(Ordering::Acquire) {
+            let spin_ns = shared.spin_before_park_ns.load(Ordering::Relaxed);
+            if spin_ns > 0 {
+                let start = Instant::now();
+                'spin: loop {
+                    for _ in 0..SPIN_CHECK_STRIDE {
+                        next_gen = shared.generation.load(Ordering::Acquire);
+                        if next_gen != seen_gen || shared.shutdown.load(Ordering::Acquire) {
+                            break 'spin;
+                        }
+                        core::hint::spin_loop();
+                    }
+                    if start.elapsed().as_nanos() >= u128::from(spin_ns) {
+                        break;
+                    }
+                }
+            }
+            if next_gen == seen_gen && !shared.shutdown.load(Ordering::Acquire) {
+                let mut guard = shared
+                    .park_mu
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                shared.parked_workers.fetch_add(1, Ordering::SeqCst);
+                let mut parked_once = false;
+                loop {
+                    if shared.shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    next_gen = shared.generation.load(Ordering::SeqCst);
+                    if next_gen != seen_gen {
+                        break;
+                    }
+                    if !parked_once {
+                        shared.worker_parks.fetch_add(1, Ordering::Relaxed);
+                        parked_once = true;
+                    }
+                    guard = shared
+                        .start_cv
+                        .wait(guard)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                shared.parked_workers.fetch_sub(1, Ordering::SeqCst);
+                drop(guard);
+            }
+        }
+        if shared.shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        seen_gen = next_gen;
+
+        let task = {
+            let guard = shared
+                .task
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(guard.as_ref().expect("dispatched flex batch task missing"))
+        };
+
+        local.clear();
+        for env_id in range.clone() {
+            local.push(execute_one(&shared.scenes[env_id], env_id, &task));
+        }
+
+        {
+            let mut out_guard = shared.worker_outcomes[worker_id]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            out_guard.clear();
+            out_guard.append(&mut local);
+        }
+
+        if shared.remaining_workers.fetch_sub(1, Ordering::SeqCst) == 1
+            && shared.main_parked.load(Ordering::SeqCst)
+        {
+            let _guard = shared
+                .park_mu
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            shared.done_cv.notify_one();
+        }
+    }
+}
+
+fn quarantined_err() -> FlexCompRuntimeError {
+    FlexCompRuntimeError::InvalidParameter {
+        field: "env_id",
+        detail: QUARANTINED_MSG.to_owned(),
+    }
+}
+
+fn panic_err() -> FlexCompRuntimeError {
+    FlexCompRuntimeError::InvalidParameter {
+        field: "worker",
+        detail: PANIC_MSG.to_owned(),
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn execute_one(
+    scene_lock: &Mutex<LoadedFlexRoboticsScene>,
+    env_id: usize,
+    task: &FlexBatchTask,
+) -> FlexBatchOutcome {
+    match task {
+        FlexBatchTask::StepCtrl {
+            dt_s,
+            ctrls,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::Step(Err(quarantined_err()));
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match dt_s {
+                    Some(dt) => scene.step_ctrl(*dt, &ctrls[env_id]),
+                    None => scene.step_ctrl_default(&ctrls[env_id]),
+                }
+            }));
+            FlexBatchOutcome::Step(match res {
+                Ok(r) => r,
+                Err(_) => Err(panic_err()),
+            })
+        }
+        FlexBatchTask::StepCtrlAndObserve {
+            dt_s,
+            ctrls,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::StepAndObserve(Err(quarantined_err()));
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let rep = scene.step_ctrl(*dt_s, &ctrls[env_id])?;
+                let mut obs = vec![0.0_f64; scene.scene.sensor_bank.total_dim];
+                if !obs.is_empty() {
+                    scene.scene.evaluate_sensors(&mut obs)?;
+                }
+                Ok((rep, obs))
+            }));
+            FlexBatchOutcome::StepAndObserve(match res {
+                Ok(r) => r,
+                Err(_) => Err(panic_err()),
+            })
+        }
+        FlexBatchTask::StepMocapCtrlObserveAndRender {
+            dt_s,
+            mocap_updates,
+            ctrls,
+            camera_name,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::StepObserveAndRender {
+                    result: Err(quarantined_err()),
+                    quarantine: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for (name, pose) in &mocap_updates[env_id] {
+                    if let Err(e) = scene.scene.set_mocap_pose_by_name(name, *pose) {
+                        return (Err(FlexCompRuntimeError::from(e)), true);
+                    }
+                }
+                let rep = match scene.step_ctrl(*dt_s, &ctrls[env_id]) {
+                    Ok(r) => r,
+                    Err(e) => return (Err(e), true),
+                };
+                let mut obs = vec![0.0_f64; scene.scene.sensor_bank.total_dim];
+                if !obs.is_empty()
+                    && let Err(e) = scene.scene.evaluate_sensors(&mut obs)
+                {
+                    return (Err(FlexCompRuntimeError::from(e)), true);
+                }
+                match scene.render_camera_channels(
+                    camera_name,
+                    *width,
+                    *height,
+                    *cutoff_m,
+                    *exclude_camera_body,
+                    *mask,
+                ) {
+                    Ok(frame) => (Ok((rep, obs, frame)), false),
+                    Err(e) => (Err(e), false),
+                }
+            }));
+            match res {
+                Ok((result, quarantine)) => FlexBatchOutcome::StepObserveAndRender {
+                    result,
+                    quarantine,
+                },
+                Err(_) => FlexBatchOutcome::StepObserveAndRender {
+                    result: Err(panic_err()),
+                    quarantine: true,
+                },
+            }
+        }
+        FlexBatchTask::RenderCameraChannels {
+            camera_name,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::CameraFrame {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene.render_camera_channels(
+                    camera_name,
+                    *width,
+                    *height,
+                    *cutoff_m,
+                    *exclude_camera_body,
+                    *mask,
+                )
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::CameraFrame {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::CameraFrame {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::RenderStereoCamera {
+            camera_name,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::StereoCameraPair {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene.render_stereo_camera(
+                    camera_name,
+                    *width,
+                    *height,
+                    *cutoff_m,
+                    *exclude_camera_body,
+                    *mask,
+                )
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::StereoCameraPair {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::StereoCameraPair {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::FlexCentersOfMass {
+            flex_idx,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::Point3 {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene.flex_center_of_mass(*flex_idx).ok_or_else(|| {
+                    FlexCompRuntimeError::InvalidParameter {
+                        field: "flex_idx",
+                        detail: format!(
+                            "flex_idx {} out of range (nflex={})",
+                            *flex_idx,
+                            scene.flex_count()
+                        ),
+                    }
+                })
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::Point3 {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::Point3 {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::ResetNeutralAll => {
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene.reset_to_neutral()
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::Unit {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::Unit {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::ResetKeyframeAll { names } => {
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene.reset_to_keyframe(&names[env_id])
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::Unit {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::Unit {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::RestoreFullAll { checkpoints } => {
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene.restore_full(&checkpoints[env_id])
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::Unit {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::Unit {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::robotics_flex::FLEX_SEGMENTATION_ID_OFFSET;
+    use fs_ga::{So3, Vec3};
+
+    const BATCH_FLEX_XML: &str = r#"
+<mujoco model="flex_batch_rl_vla">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" rgba="0.3 0.3 0.35 1"/>
+    <camera name="vla_top" pos="0 0 0.85" quat="1 0 0 0" fovy="45" ipd="0.06"/>
+    <body name="pusher" mocap="true" pos="0 0 0.25">
+      <geom name="pusher_ball" type="sphere" size="0.03" rgba="0.8 0.8 0.2 1"/>
+    </body>
+    <body name="tray" pos="0 0 0.08" gravcomp="1.0">
+      <joint name="j_tray" type="slide" axis="0 0 1" stiffness="300.0" damping="35.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="tray_box" type="box" size="0.18 0.18 0.015" rgba="0.2 0.6 0.2 1"/>
+    </body>
+    <flexcomp name="balloon" type="ellipsoid" dim="2" count="3 3 3"
+              spacing="0.05 0.05 0.05" pos="0 0 0.16" mass="0.25" radius="0.004"
+              dof="full" rgba="0.92 0.15 0.12 1.0">
+      <elasticity young="90000" poisson="0.30" damping="0.04" elastic2d="both" thickness="0.003"/>
+      <contact friction="0.7" passive="true"/>
+    </flexcomp>
+  </worldbody>
+  <actuator>
+    <motor name="m_tray" joint="j_tray" gear="1.0"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_tray_z" joint="j_tray"/>
+  </sensor>
+</mujoco>
+"#;
+
+    #[test]
+    fn flex_batch_1_vs_4_workers_is_0_ulp_exact_across_step_vla_render_quarantine_and_reset() {
+        let import_opts = RobotImportOptions::default();
+        let load_opts = RoboticsImportOptions::default();
+        let n_envs = 4usize;
+
+        let mut b1 = LoadedFlexRoboticsSceneBatch::from_mjcf_str(
+            BATCH_FLEX_XML,
+            n_envs,
+            1,
+            &import_opts,
+            &load_opts,
+        )
+        .expect("build 1-worker flex batch");
+        let mut b4 = LoadedFlexRoboticsSceneBatch::from_mjcf_str(
+            BATCH_FLEX_XML,
+            n_envs,
+            4,
+            &import_opts,
+            &load_opts,
+        )
+        .expect("build 4-worker flex batch");
+        assert_eq!(b1.env_count(), n_envs);
+        assert_eq!(b1.worker_count(), 0);
+        assert_eq!(b4.worker_count(), 4);
+
+        // Attach distinct pneumatic inflation pressures per env (domain randomization!) on the
+        // procedural 2D ellipsoid balloon in both batches identically!
+        for env_id in 0..n_envs {
+            let p_ref = 101_325.0 + (env_id as f64) * 5_000.0;
+            b1.with_scene_mut(env_id, |s| {
+                s.attach_flex_cavity_gas_at_current_volume(0, p_ref, 101_325.0, 1.4)
+                    .unwrap()
+            })
+            .unwrap();
+            b4.with_scene_mut(env_id, |s| {
+                s.attach_flex_cavity_gas_at_current_volume(0, p_ref, 101_325.0, 1.4)
+                    .unwrap()
+            })
+            .unwrap();
+        }
+
+        // Run 40 heterogeneous coupled deformable+mocap+actuator steps in lockstep.
+        let dt = 0.002;
+        let mut cp1_mid = None;
+        let mut cp4_mid = None;
+        for step_i in 0..40 {
+            if step_i == 20 {
+                cp1_mid = Some(b1.checkpoint_full_all());
+                cp4_mid = Some(b4.checkpoint_full_all());
+            }
+            let ctrls: Vec<Vec<f64>> = (0..n_envs)
+                .map(|e| vec![((e as f64) - 1.5) * 2.0])
+                .collect();
+            let r1 = b1.step_ctrl_and_observe_all(dt, &ctrls).unwrap();
+            let r4 = b4.step_ctrl_and_observe_all(dt, &ctrls).unwrap();
+            for e in 0..n_envs {
+                let (rep1, obs1) = r1[e].as_ref().unwrap();
+                let (rep4, obs4) = r4[e].as_ref().unwrap();
+                assert_eq!(
+                    rep1.total_reaction_norm_n.to_bits(),
+                    rep4.total_reaction_norm_n.to_bits()
+                );
+                assert_eq!(obs1[0].to_bits(), obs4[0].to_bits());
+            }
+        }
+
+        // Fused single-barrier mocap + ctrl + observe + Z-buffered deformable VLA render!
+        let mocap_updates: Vec<Vec<(String, Se3)>> = (0..n_envs)
+            .map(|e| {
+                vec![(
+                    "pusher".to_owned(),
+                    Se3::from_parts(
+                        So3::identity(),
+                        Vec3::new(0.01 * (e as f64), 0.0, 0.24),
+                    )
+                    .unwrap(),
+                )]
+            })
+            .collect();
+        let ctrls: Vec<Vec<f64>> = vec![vec![0.0]; n_envs];
+        let vla1 = b1
+            .step_mocap_ctrl_observe_and_render_all(
+                dt,
+                &mocap_updates,
+                &ctrls,
+                "vla_top",
+                24,
+                24,
+                4.0,
+                false,
+                CameraOutputMask::DEPTH | CameraOutputMask::SEGMENTATION | CameraOutputMask::RGB,
+            )
+            .unwrap();
+        let vla4 = b4
+            .step_mocap_ctrl_observe_and_render_all(
+                dt,
+                &mocap_updates,
+                &ctrls,
+                "vla_top",
+                24,
+                24,
+                4.0,
+                false,
+                CameraOutputMask::DEPTH | CameraOutputMask::SEGMENTATION | CameraOutputMask::RGB,
+            )
+            .unwrap();
+
+        for e in 0..n_envs {
+            let (_, obs1, f1) = vla1[e].as_ref().unwrap();
+            let (_, obs4, f4) = vla4[e].as_ref().unwrap();
+            assert_eq!(obs1[0].to_bits(), obs4[0].to_bits());
+            assert_eq!(f1.rgb_u8, f4.rgb_u8);
+            assert_eq!(f1.geom_ids, f4.geom_ids);
+            assert_eq!(
+                f1.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                f4.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            // Ellipsoid balloon must actually be visible in every env's VLA segmentation mask!
+            assert!(
+                f4.geom_ids
+                    .iter()
+                    .any(|&gid| gid == FLEX_SEGMENTATION_ID_OFFSET),
+                "env {e} must render deformable balloon pixels"
+            );
+        }
+
+        // Parallel CoM query matches 0-ULP across 1 vs 4 workers.
+        let com1 = b1.flex_centers_of_mass_all(0);
+        let com4 = b4.flex_centers_of_mass_all(0);
+        for e in 0..n_envs {
+            let c1 = com1[e].as_ref().unwrap();
+            let c4 = com4[e].as_ref().unwrap();
+            for k in 0..3 {
+                assert_eq!(c1[k].to_bits(), c4[k].to_bits());
+            }
+        }
+
+        // Misspelled camera name fails atomically without quarantining any env!
+        assert!(
+            b4.step_mocap_ctrl_observe_and_render_all(
+                dt,
+                &mocap_updates,
+                &ctrls,
+                "no_such_cam",
+                16,
+                16,
+                4.0,
+                false,
+                CameraOutputMask::DEPTH,
+            )
+            .is_err()
+        );
+        for e in 0..n_envs {
+            assert!(!b4.is_quarantined(e).unwrap());
+        }
+
+        // Fault isolation: NaN action on env 2 quarantines ONLY env 2; envs 0, 1, 3 keep stepping!
+        let bad_ctrls = vec![vec![0.0], vec![0.0], vec![f64::NAN], vec![0.0]];
+        let step_fault = b4.step_ctrl_all(dt, &bad_ctrls).unwrap();
+        assert!(step_fault[0].is_ok());
+        assert!(step_fault[1].is_ok());
+        assert!(step_fault[2].is_err());
+        assert!(step_fault[3].is_ok());
+        assert!(b4.is_quarantined(2).unwrap());
+        assert!(!b4.is_quarantined(0).unwrap());
+
+        // Targeted subset reset recovers ONLY env 2 without resetting env 0's clock!
+        let t0_before = b4.with_scene(0, |s| s.scene.world.time_s()).unwrap();
+        b4.reset_subset_to_neutral(&[2]).unwrap();
+        assert!(!b4.is_quarantined(2).unwrap());
+        assert_eq!(
+            b4.with_scene(0, |s| s.scene.world.time_s()).unwrap().to_bits(),
+            t0_before.to_bits()
+        );
+        assert_eq!(
+            b4.with_scene(2, |s| s.scene.world.time_s()).unwrap().to_bits(),
+            0.0_f64.to_bits()
+        );
+
+        // Full checkpoint restore replays 0-ULP bit-identically across 1 vs 4 workers!
+        for r in b1.restore_full_all(&cp1_mid.unwrap()).unwrap() {
+            r.unwrap();
+        }
+        for r in b4.restore_full_all(&cp4_mid.unwrap()).unwrap() {
+            r.unwrap();
+        }
+        for _ in 0..10 {
+            let c: Vec<Vec<f64>> = vec![vec![0.5]; n_envs];
+            let r1 = b1.step_ctrl_default_all(&c).unwrap();
+            let r4 = b4.step_ctrl_default_all(&c).unwrap();
+            for e in 0..n_envs {
+                assert_eq!(
+                    r1[e].as_ref().unwrap().total_reaction_norm_n.to_bits(),
+                    r4[e].as_ref().unwrap().total_reaction_norm_n.to_bits()
+                );
+            }
+        }
+    }
+}
