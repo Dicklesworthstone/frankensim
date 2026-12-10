@@ -67,6 +67,9 @@ pub mod edge_hyper;
 /// Signed stress-life histories driven by the original tetrahedral load solver.
 pub mod fatigue;
 pub mod fiber;
+/// Coupled implicit deformable–rigid contact stepping wiring K3 (`edge_hyper`),
+/// K5 (`flex_interp`), K6 (`fs_contact::flex_passive_contact`), and H2 (`HybridRigidBlockPrecond`).
+pub mod flex_contact_step;
 /// Coarse-cage interpolated deformables (`flex_interp`): Lagrange solid cages and Coons TFI shell cages.
 pub mod flex_interp;
 pub mod frame2d;

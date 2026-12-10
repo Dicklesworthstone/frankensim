@@ -1,5 +1,23 @@
 # fs-solid CONTRACT
 
+## Coupled implicit deformable–rigid contact stepping (`flex_contact_step`)
+
+`flex_contact_step::step_coupled_flex_rigid_into` wires K3 (`edge_hyper::EdgeTetMesh`),
+K5 (`flex_interp::FlexInterpCage`), K6 (`fs_contact::flex_passive_contact`), and H2
+(`fs_solver::precond::hybrid_rigid_block`) into a single `#![forbid(unsafe_code)]`,
+zero-FMA backward-Euler velocity-acceleration solver `(M + h (D_flex + D_rigid) +
+h^2 K_flex + Delta M_contact) a = f_total - h K_flex v - h K_con_n v`.
+`hex_cage_to_tet_mesh` splits `FlexInterpMode::Solid` coarse cages into watertight,
+positive-volume 5-tet-per-hex meshes via alternating cell parity; `lumped_tet_masses`
+computes exact volume-conserving nodal masses; `cage_point_contact_side` maps arbitrary
+rest surface points onto K6 `InterpolatedFlex` stencils; `assemble_edge_tet_spd_tangent`
+builds the guaranteed-PSD elastic tangent matching central FD of both `StVk` and
+`StableNeoHookean` at rest while staying PSD under full tet inversion (`J <= 0`).
+Verified by 4 tests in `crates/fs-solid/src/flex_contact_step.rs` (FD + inverted PSD
+oracle, 2x2x2 coarse-cage sponge free-fall & settled weight equilibrium, two-jaw
+coupled rigid pinch momentum conservation + H2-vs-Jacobi PCG iteration drop, and
+pinned Dirichlet clamping).
+
 ## Multi-rung Craig--Bampton component-mode synthesis and fidelity policy (`craig_bampton`)
 
 `craig_bampton::SolidPartModel` owns a single symmetric `(K, M, C)` finite-element solid description
