@@ -519,6 +519,73 @@ impl LoadedRoboticsScene {
         let mut world = RoboticsWorld::new(Arc::clone(&model), qpos0, qvel0, config)?;
         let mut load_receipt = RoboticsSceneLoadReceipt::default();
         let mut geom_id_by_name = BTreeMap::new();
+        let active_mjcf_opt = if opts.apply_mjcf_options {
+            Some(&imported.option)
+        } else {
+            None
+        };
+        let override_contacts = active_mjcf_opt.is_some_and(|o| {
+            o.flags
+                .get("override")
+                .is_some_and(|f| f.eq_ignore_ascii_case("enable"))
+        });
+        let disable_contacts = active_mjcf_opt.is_some_and(|o| {
+            o.flags
+                .get("contact")
+                .is_some_and(|f| f.eq_ignore_ascii_case("disable"))
+        });
+        let ov_margin = if override_contacts {
+            if let Some(m) = active_mjcf_opt.and_then(|o| o.o_margin) {
+                if !(m.is_finite() && m >= 0.0) {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "option.o_margin",
+                        detail: format!("must be finite and >= 0, got {m}"),
+                    });
+                }
+                Some(m)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let ov_friction = if override_contacts {
+            active_mjcf_opt.and_then(|o| o.o_friction)
+        } else {
+            None
+        };
+        let ov_solref = if override_contacts {
+            active_mjcf_opt.and_then(|o| o.o_solref).map(|o_sr| match o_sr {
+                MjcfSolRef::TimeConstDampRatio {
+                    timeconst_s,
+                    dampratio,
+                } => SolverRef::Standard {
+                    timeconst_s,
+                    dampratio,
+                },
+                MjcfSolRef::DirectStiffnessDamping { stiffness, damping } => SolverRef::Direct {
+                    stiffness,
+                    damping,
+                },
+            })
+        } else {
+            None
+        };
+        let ov_solimp = if override_contacts {
+            active_mjcf_opt
+                .and_then(|o| o.o_solimp)
+                .map(|o_si| {
+                    SolverImp::from_mj_array(o_si).map_err(|e| {
+                        RoboticsImportError::InvalidParameter {
+                            field: "option.o_solimp",
+                            detail: format!("{e}"),
+                        }
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
 
         for (idx, g) in imported.geoms.iter().enumerate() {
             if g.is_visual {
@@ -534,15 +601,16 @@ impl LoadedRoboticsScene {
                 continue;
             };
             let condim = convert_condim(g.condim)?;
-            let fric = g.friction.to_si();
-            let solref = convert_compliance(g.compliance)?;
-            let solimp = convert_impedance(g.impedance)?;
+            let fric = ov_friction.unwrap_or_else(|| g.friction.to_si());
+            let solref = ov_solref.unwrap_or(convert_compliance(g.compliance)?);
+            let solimp = ov_solimp.unwrap_or(convert_impedance(g.impedance)?);
+            let margin_m = ov_margin.unwrap_or(g.margin_m);
 
             let mut wg = WorldGeom::new(g.link_index, g.pose_in_link, shape, fric[0])
                 .with_condim(condim)
                 .with_friction_tuple(fric)
                 .with_priority(g.priority)
-                .with_margin_m(g.margin_m)
+                .with_margin_m(margin_m)
                 .with_gap_m(g.gap_m)
                 .with_solref(solref)
                 .with_solimp(solimp)
@@ -550,8 +618,13 @@ impl LoadedRoboticsScene {
                     linear_local: [g.surface_vel[0], g.surface_vel[1], g.surface_vel[2]],
                     angular_local: [g.surface_vel[3], g.surface_vel[4], g.surface_vel[5]],
                 });
-            wg.contype = g.contype;
-            wg.conaffinity = g.conaffinity;
+            if disable_contacts {
+                wg.contype = 0;
+                wg.conaffinity = 0;
+            } else {
+                wg.contype = g.contype;
+                wg.conaffinity = g.conaffinity;
+            }
 
             let gid = world.add_geom(wg)?;
             load_receipt.registered_geoms += 1;
@@ -560,30 +633,32 @@ impl LoadedRoboticsScene {
             }
         }
 
-        for pair in &imported.contact_pairs {
-            let Some(&gid1) = geom_id_by_name.get(&pair.geom1) else {
-                return Err(RoboticsImportError::UnresolvedContactReference {
-                    context: "pair",
-                    name: pair.geom1.clone(),
-                });
-            };
-            let Some(&gid2) = geom_id_by_name.get(&pair.geom2) else {
-                return Err(RoboticsImportError::UnresolvedContactReference {
-                    context: "pair",
-                    name: pair.geom2.clone(),
-                });
-            };
-            let ov = ContactPairOverride {
-                condim: convert_condim(pair.condim)?,
-                friction: pair.friction.to_si(),
-                solref: convert_compliance(pair.compliance)?,
-                solimp: convert_impedance(pair.impedance)?,
-                margin_m: pair.margin_m,
-                gap_m: pair.gap_m,
-                adhesion_n: 0.0,
-            };
-            world.add_pair_override(gid1, gid2, ov)?;
-            load_receipt.registered_pairs += 1;
+        if !disable_contacts {
+            for pair in &imported.contact_pairs {
+                let Some(&gid1) = geom_id_by_name.get(&pair.geom1) else {
+                    return Err(RoboticsImportError::UnresolvedContactReference {
+                        context: "pair",
+                        name: pair.geom1.clone(),
+                    });
+                };
+                let Some(&gid2) = geom_id_by_name.get(&pair.geom2) else {
+                    return Err(RoboticsImportError::UnresolvedContactReference {
+                        context: "pair",
+                        name: pair.geom2.clone(),
+                    });
+                };
+                let ov = ContactPairOverride {
+                    condim: convert_condim(pair.condim)?,
+                    friction: ov_friction.unwrap_or_else(|| pair.friction.to_si()),
+                    solref: ov_solref.unwrap_or(convert_compliance(pair.compliance)?),
+                    solimp: ov_solimp.unwrap_or(convert_impedance(pair.impedance)?),
+                    margin_m: ov_margin.unwrap_or(pair.margin_m),
+                    gap_m: pair.gap_m,
+                    adhesion_n: 0.0,
+                };
+                world.add_pair_override(gid1, gid2, ov)?;
+                load_receipt.registered_pairs += 1;
+            }
         }
 
         for (b1, b2) in &imported.contact_excludes {
@@ -2685,6 +2760,18 @@ fn apply_mjcf_option_to_config(
             cfg.refsafe_enabled = true;
         }
     }
+    if let Some(flag) = opt.flags.get("gravity")
+        && flag.eq_ignore_ascii_case("disable")
+    {
+        cfg.gravity_world = [0.0, 0.0, 0.0];
+    }
+    if let Some(flag) = opt.flags.get("warmstart") {
+        if flag.eq_ignore_ascii_case("disable") {
+            cfg.enable_primal_warmstart = false;
+        } else if flag.eq_ignore_ascii_case("enable") {
+            cfg.enable_primal_warmstart = true;
+        }
+    }
     if let Some(flag) = opt.flags.get("sleep") {
         if flag.eq_ignore_ascii_case("enable") {
             cfg.enable_sleep = true;
@@ -2741,17 +2828,36 @@ fn apply_mjcf_option_to_config(
                 PrimalSolverConfig::default()
             }
         };
-        let solver = PrimalSolverConfig {
+        let mut solver = PrimalSolverConfig {
             mode,
             tolerance: if opt.tolerance.is_finite() && opt.tolerance >= 0.0 {
                 opt.tolerance
             } else {
                 base_solver.tolerance
             },
+            ls_tolerance: if opt.ls_tolerance.is_finite() && opt.ls_tolerance > 0.0 {
+                opt.ls_tolerance
+            } else {
+                base_solver.ls_tolerance
+            },
             max_iterations: opt.iterations.max(1),
             ls_iterations: opt.ls_iterations.max(2),
             ..base_solver
         };
+        if opt.noslip_iterations > 0 {
+            solver.enable_primal_noslip = true;
+            solver.noslip_iterations = opt.noslip_iterations;
+            solver.noslip_tolerance = if opt.noslip_tolerance.is_finite()
+                && opt.noslip_tolerance >= 0.0
+            {
+                opt.noslip_tolerance
+            } else {
+                base_solver.noslip_tolerance
+            };
+            solver.max_iterations = solver
+                .max_iterations
+                .max(opt.noslip_iterations.saturating_mul(6));
+        }
         cfg.solver_lane = RoboticsSolverLane::PrimalCoupledCones { encoding, solver };
     }
 
@@ -4188,5 +4294,114 @@ mod tests {
             "boundary d(actuatorfrc)/du must stay exact, got {}",
             lin_bnd.d_at(2, 0).expect("bnd D20")
         );
+    }
+
+    #[test]
+    fn mjcf_option_noslip_flags_and_global_contact_override_wire_end_to_end() {
+        // 1. <option noslip_iterations="25" noslip_tolerance="1e-10" ls_tolerance="0.02">
+        //    plus <flag warmstart="disable"/> activates primalnoslip static stick straight from XML!
+        let noslip_xml = r#"
+<mujoco model="noslip_opt">
+  <option timestep="0.004" gravity="0 0 -9.81" solver="Newton" cone="elliptic"
+          noslip_iterations="25" noslip_tolerance="1e-10" ls_tolerance="0.02">
+    <flag warmstart="disable"/>
+  </option>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1" friction="0.8 0.005 0.0001"/>
+    <body name="block" pos="0 0 0.1">
+      <freejoint/>
+      <geom type="box" size="0.1 0.1 0.1" mass="1.0" friction="0.8 0.005 0.0001"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut sc_ns = LoadedRoboticsScene::from_mjcf_str(
+            noslip_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("noslip scene");
+        assert!(!sc_ns.world.config().enable_primal_warmstart);
+        match sc_ns.world.config().solver_lane {
+            RoboticsSolverLane::PrimalCoupledCones { solver, .. } => {
+                assert!(solver.enable_primal_noslip);
+                assert_eq!(solver.noslip_iterations, 25);
+                assert!((solver.noslip_tolerance - 1.0e-10).abs() < 1.0e-18);
+                assert!((solver.ls_tolerance - 0.02).abs() < 1.0e-15);
+            }
+            other => panic!("expected PrimalCoupledCones, got {other:?}"),
+        }
+        // Apply sub-threshold tangential pull (3.0 N < mu*mg = 7.85 N): primalnoslip holds zero drift!
+        let mut cmd = WorldCommand::zero(6);
+        cmd.qfrc_applied[0] = 3.0;
+        for _ in 0..40 {
+            sc_ns.world.step(0.004, &cmd).expect("noslip step");
+        }
+        assert!(
+            sc_ns.world.qpos()[0].abs() < 1.0e-4,
+            "MJCF noslip_iterations must hold static stick, got x={}",
+            sc_ns.world.qpos()[0]
+        );
+
+        // 2. <option o_margin="0.02" o_friction="0.05 0.05 0.001 0.0001 0.0001"><flag override="enable"/></option>
+        //    overrides per-geom friction="0.9" down to 0.05 (so 3.0 N slides!) and engages contact at z=0.115!
+        let ov_xml = r#"
+<mujoco model="override_opt">
+  <option timestep="0.004" gravity="0 0 -9.81"
+          o_margin="0.02" o_friction="0.05 0.05 0.001 0.0001 0.0001">
+    <flag override="enable"/>
+  </option>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1" friction="0.9 0.005 0.0001"/>
+    <body name="block" pos="0 0 0.115">
+      <freejoint/>
+      <geom type="box" size="0.1 0.1 0.1" mass="1.0" friction="0.9 0.005 0.0001"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut sc_ov = LoadedRoboticsScene::from_mjcf_str(
+            ov_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("override scene");
+        for _ in 0..50 {
+            sc_ov.world.step(0.004, &cmd).expect("override step");
+        }
+        assert!(
+            !sc_ov.world.last_contacts().is_empty(),
+            "o_margin=0.02 override must engage contact on hovering box"
+        );
+        assert!(
+            sc_ov.world.qvel()[0] > 0.3,
+            "o_friction=0.05 override must allow 3 N pull to slide, got vx={}",
+            sc_ov.world.qvel()[0]
+        );
+
+        // 3. <flag gravity="disable" contact="disable"/> disables gravity & collision cleanly!
+        let nograv_xml = r#"
+<mujoco model="nograv_nocontact">
+  <option timestep="0.004" gravity="0 0 -9.81">
+    <flag gravity="disable" contact="disable"/>
+  </option>
+  <worldbody>
+    <geom type="plane" size="5 5 0.1"/>
+    <body name="block" pos="0 0 0.05">
+      <freejoint/>
+      <geom type="box" size="0.1 0.1 0.1" mass="1.0"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut sc_ng = LoadedRoboticsScene::from_mjcf_str(
+            nograv_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("nograv scene");
+        assert_eq!(sc_ng.world.config().gravity_world, [0.0, 0.0, 0.0]);
+        let z0 = sc_ng.world.qpos()[2];
+        let rep = sc_ng.step_ctrl_default(&[]).expect("step nograv");
+        assert_eq!(rep.contact_count, 0);
+        assert!((sc_ng.world.qpos()[2] - z0).abs() < 1.0e-12);
+        assert!(sc_ng.world.qvel()[2].abs() < 1.0e-12);
     }
 }

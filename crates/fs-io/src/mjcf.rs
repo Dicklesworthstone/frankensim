@@ -721,14 +721,22 @@ pub struct MjcfOption {
     pub ls_iterations: usize,
     /// Relative solver tolerance (default `1e-8`).
     pub tolerance: f64,
+    /// Line-search slope tolerance (default `0.01`).
+    pub ls_tolerance: f64,
     /// Normal-to-friction impedance ratio (default `1.0`).
     pub impratio: f64,
+    /// No-slip outer post-solver / proximal iteration budget (default `0`, disabled).
+    pub noslip_iterations: usize,
+    /// No-slip stopping tolerance (default `1e-6`).
+    pub noslip_tolerance: f64,
     /// Optional override contact margin `[m]`.
     pub o_margin: Option<f64>,
     /// Optional override `solref`.
     pub o_solref: Option<MjcfSolRef>,
     /// Optional override `solimp`.
     pub o_solimp: Option<[f64; 5]>,
+    /// Optional override 5-component contact friction `[slide1, slide2, spin, roll1, roll2]`.
+    pub o_friction: Option<[f64; 5]>,
     /// Optional `<flag .../>` boolean switches.
     pub flags: BTreeMap<String, String>,
 }
@@ -748,10 +756,14 @@ impl Default for MjcfOption {
             iterations: 100,
             ls_iterations: 50,
             tolerance: 1.0e-8,
+            ls_tolerance: 0.01,
             impratio: 1.0,
+            noslip_iterations: 0,
+            noslip_tolerance: 1.0e-6,
             o_margin: None,
             o_solref: None,
             o_solimp: None,
+            o_friction: None,
             flags: BTreeMap::new(),
         }
     }
@@ -2538,6 +2550,15 @@ fn parse_option(
     if let Some(v) = el.attr("tolerance") {
         option.tolerance = parse_nonneg_f64("option", "tolerance", v, el.span)?;
     }
+    if let Some(v) = el.attr("ls_tolerance") {
+        option.ls_tolerance = parse_nonneg_f64("option", "ls_tolerance", v, el.span)?;
+    }
+    if let Some(v) = el.attr("noslip_iterations") {
+        option.noslip_iterations = parse_usize_scalar("option", "noslip_iterations", v, el.span)?;
+    }
+    if let Some(v) = el.attr("noslip_tolerance") {
+        option.noslip_tolerance = parse_nonneg_f64("option", "noslip_tolerance", v, el.span)?;
+    }
     if let Some(v) = el.attr("impratio") {
         let r = parse_f64_scalar("option", "impratio", v, el.span)?;
         if r <= 0.0 {
@@ -2567,6 +2588,22 @@ fn parse_option(
     }
     if let Some(v) = el.attr("o_solimp") {
         option.o_solimp = Some(parse_solimp("option", "o_solimp", v, el.span)?);
+    }
+    if let Some(v) = el.attr("o_friction") {
+        let vals = parse_f64_vec("option", "o_friction", v, el.span)?;
+        if vals.is_empty() || vals.len() > 5 || vals.iter().any(|&x| x < 0.0) {
+            return Err(MjcfError::InvalidValue {
+                element: "option".to_string(),
+                attribute: "o_friction".to_string(),
+                detail: "o_friction expects 1..=5 non-negative floats".to_string(),
+                at: el.span,
+            });
+        }
+        let mut fr = [1.0, 1.0, 0.005, 0.0001, 0.0001];
+        for (i, &val) in vals.iter().enumerate() {
+            fr[i] = val;
+        }
+        option.o_friction = Some(fr);
     }
     for sub in &el.children {
         if sub.name == "flag" {
