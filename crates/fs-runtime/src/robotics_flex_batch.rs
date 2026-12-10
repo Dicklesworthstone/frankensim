@@ -1175,7 +1175,7 @@ fn execute_one(
                 let rep = scene.step_ctrl(*dt_s, &ctrls[env_id])?;
                 let mut obs = vec![0.0_f64; scene.scene.sensor_bank.total_dim];
                 if !obs.is_empty() {
-                    scene.scene.evaluate_sensors(&mut obs)?;
+                    scene.evaluate_sensors(&mut obs)?;
                 }
                 Ok((rep, obs))
             }));
@@ -1217,7 +1217,7 @@ fn execute_one(
                 };
                 let mut obs = vec![0.0_f64; scene.scene.sensor_bank.total_dim];
                 if !obs.is_empty()
-                    && let Err(e) = scene.scene.evaluate_sensors(&mut obs)
+                    && let Err(e) = scene.evaluate_sensors(&mut obs)
                 {
                     return (Err(FlexCompRuntimeError::from(e)), true);
                 }

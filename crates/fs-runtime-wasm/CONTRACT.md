@@ -33,6 +33,7 @@
   `raycast_from_site`, `geom_distance`/`body_distance`,
   `last_contact_count`/`last_contacts_flat`,
   live runtime controls (`set_geom_adhesion`, `set_geom_surface_velocity`,
+  `set_gravity`, `set_fluid_medium`, `fluid_medium_json`,
   `set_equality_active`, `apply_paused_drag_delta`, `begin_live_drag`,
   `move_live_drag`, `rotate_live_drag`, `end_live_drag`, `is_live_drag_active`),
   operational-space / whole-body control queries (`body_pose`, `geom_pose`,
@@ -71,7 +72,7 @@
   `step_ctrl`, `step_ctrl_default`, `set_two_way_rigid_coupling`,
   `set_enable_self_collision`, `set_enable_flex_to_flex_contact`,
   `set_mocap_pose`/`reset_mocap_pose`, `qpos`/`qvel`/`link_poses_flat`/
-  `evaluate_sensors`, `reset_to_neutral`/`reset_to_keyframe`, and
+  `evaluate_sensors` (deformable-aware `<touch>` + `<rangefinder>` + rigid sensors), `reset_to_neutral`/`reset_to_keyframe`, and
   0-ULP `checkpoint`/`restore`.
 
 ## Invariants

@@ -38,6 +38,7 @@ use fs_ga::{Se3, Vec3};
 use fs_io::mjcf::{MjcfBody, MjcfDocument, MjcfFlexComp, MjcfParseOptions};
 use fs_io::{obj, ply, stl};
 use fs_math::det;
+use fs_mbd::sensors::{RoboticsSensorKind, SiteShape};
 use fs_mbd_material::RobotImportOptions;
 use fs_mbd_material::flexcomp_lower::{
     CompiledMjcfFlexComp, FlexCompLowerError, compile_mjcf_document_flexcomps_any,
@@ -60,9 +61,11 @@ use crate::robotics_import::{
 /// [`LoadedFlexRoboticsScene::render_camera_channels`] (`geom_id = FLEX_SEGMENTATION_ID_OFFSET + flex_idx`).
 pub const FLEX_SEGMENTATION_ID_OFFSET: i32 = 1_000_000;
 use crate::robotics_world::{
-    DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
-    RoboticsWorldError, WorldCommand, WorldShape, WorldStepReport, se3_to_collider_pose,
+    ContactRegime, DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind,
+    DebugScene, RoboticsWorld, RoboticsWorldError, TactileRigidPose, WorldCommand, WorldShape,
+    WorldStepReport, se3_to_collider_pose,
 };
+use crate::tactile::{TouchGridContact, TouchGridReceipt, TouchGridSensor};
 
 /// Errors produced when loading or stepping a [`LoadedFlexRoboticsScene`].
 #[derive(Debug)]
@@ -1086,13 +1089,23 @@ impl LoadedFlexRoboticsScene {
     }
 
     /// Cast a ray `(origin, dir)` up to `cutoff_m` against every live deformable
-    /// surface triangle (2D shells and 3D solid exterior boundary faces) via exact
-    /// two-sided Möller–Trumbore intersection, returning the closest [`FlexRayHit`].
+    /// surface triangle (2D shells and 3D solid exterior boundary faces) and 1D DER
+    /// rod capsule segment, returning the closest [`FlexRayHit`].
     pub fn raycast_flex(
         &self,
         origin: [f64; 3],
         dir: [f64; 3],
         cutoff_m: f64,
+    ) -> Result<Option<FlexRayHit>, FlexCompRuntimeError> {
+        self.raycast_flex_excluding_link(origin, dir, cutoff_m, None)
+    }
+
+    fn raycast_flex_excluding_link(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        cutoff_m: f64,
+        exclude_link: Option<usize>,
     ) -> Result<Option<FlexRayHit>, FlexCompRuntimeError> {
         if !origin.iter().all(|v| v.is_finite()) {
             return Err(FlexCompRuntimeError::InvalidParameter {
@@ -1124,6 +1137,12 @@ impl LoadedFlexRoboticsScene {
         let mut best_t = cutoff_m;
 
         for (fi, fc) in self.flexcomps.iter().enumerate() {
+            if let (Some(excl), FlexOwner::Link { link_idx, .. }) =
+                (exclude_link, &self.flex_owners[fi])
+                && *link_idx == excl
+            {
+                continue;
+            }
             if let CompiledMjcfFlexComp::Rod1d(rod) = fc {
                 let pos = rod.state.positions.as_slice();
                 let pinned = rod.pinned.as_slice();
@@ -1636,6 +1655,238 @@ impl LoadedFlexRoboticsScene {
     /// Clear all persistent external nodal forces across all deformable bodies.
     pub fn clear_flex_external_forces(&mut self) {
         self.external_nodal_forces.clear();
+    }
+
+    /// Evaluate all declared MJCF sensors (rigid + deformable-aware `<touch>` and
+    /// `<rangefinder>` augmentations) into contiguous slice `out`.
+    ///
+    /// - `<touch site="..."/>` sums realized deformable-vs-rigid normal forces from
+    ///   [`Self::last_flex_contacts`] hitting the site's owning body within the site's
+    ///   volume/normal-ray envelope on top of rigid contacts.
+    /// - `<rangefinder site="..."/>` casts along the site's world `+Z` axis against all
+    ///   live 1D/2D/3D `<flexcomp>` deformables (excluding flexcomps owned by the site's
+    ///   own articulated link) and takes the nearest hit alongside rigid geoms.
+    pub fn evaluate_sensors(&mut self, out: &mut [f64]) -> Result<(), FlexCompRuntimeError> {
+        self.scene.evaluate_sensors(out)?;
+        if self.flexcomps.is_empty() {
+            return Ok(());
+        }
+        let n_bindings = self.scene.sensor_bank.bindings.len();
+        for bi in 0..n_bindings {
+            let binding = self.scene.sensor_bank.bindings[bi];
+            match binding.kind {
+                RoboticsSensorKind::Touch { site } => {
+                    if self.last_flex_contacts.is_empty() {
+                        continue;
+                    }
+                    let spec = self.scene.sensor_bank.scene.sites[site];
+                    let site_world = match spec.body {
+                        None => spec.local_pose,
+                        Some(li) => self
+                            .scene
+                            .world
+                            .body_pose(li)?
+                            .compose(spec.local_pose)
+                            .map_err(|_| {
+                                RoboticsWorldError::Invalid("non-finite touch site world pose")
+                            })?,
+                    };
+                    let p_s = site_world.translation();
+                    let rm = site_world.rotation().matrix().m;
+                    let mut extra_n = 0.0_f64;
+                    for c in &self.last_flex_contacts {
+                        if !(c.normal_force_n > 0.0) {
+                            continue;
+                        }
+                        let Some(wg) = self.scene.world.geom(c.geom_id) else {
+                            continue;
+                        };
+                        if wg.link != spec.body {
+                            continue;
+                        }
+                        let dp = [
+                            c.position[0] - p_s.x,
+                            c.position[1] - p_s.y,
+                            c.position[2] - p_s.z,
+                        ];
+                        let origin_l = [
+                            rm[0] * dp[0] + rm[3] * dp[1] + rm[6] * dp[2],
+                            rm[1] * dp[0] + rm[4] * dp[1] + rm[7] * dp[2],
+                            rm[2] * dp[0] + rm[5] * dp[1] + rm[8] * dp[2],
+                        ];
+                        let dir_l = [
+                            rm[0] * c.normal[0] + rm[3] * c.normal[1] + rm[6] * c.normal[2],
+                            rm[1] * c.normal[0] + rm[4] * c.normal[1] + rm[7] * c.normal[2],
+                            rm[2] * c.normal[0] + rm[5] * c.normal[1] + rm[8] * c.normal[2],
+                        ];
+                        if site_contains_or_ray_hits_local(spec.shape, origin_l, dir_l) {
+                            extra_n += c.normal_force_n;
+                        }
+                    }
+                    if extra_n > 0.0 {
+                        let mut val = out[binding.offset] + extra_n;
+                        if let Some(c) = binding.cutoff
+                            && c > 0.0
+                        {
+                            val = val.clamp(-c, c);
+                        }
+                        out[binding.offset] = val;
+                    }
+                }
+                RoboticsSensorKind::Rangefinder { site } => {
+                    let spec = self.scene.sensor_bank.scene.sites[site];
+                    let site_world = match spec.body {
+                        None => spec.local_pose,
+                        Some(li) => self
+                            .scene
+                            .world
+                            .body_pose(li)?
+                            .compose(spec.local_pose)
+                            .map_err(|_| {
+                                RoboticsWorldError::Invalid(
+                                    "non-finite rangefinder site world pose",
+                                )
+                            })?,
+                    };
+                    let p_s = site_world.translation();
+                    let rm = site_world.rotation().matrix().m;
+                    let origin = [p_s.x, p_s.y, p_s.z];
+                    let dir_z = [rm[2], rm[5], rm[8]];
+                    let rigid_d = out[binding.offset];
+                    let max_cutoff = match binding.cutoff {
+                        Some(c) if c > 0.0 => c,
+                        _ => 1.0e6,
+                    };
+                    let search_cutoff = if rigid_d >= 0.0 {
+                        rigid_d.min(max_cutoff)
+                    } else {
+                        max_cutoff
+                    };
+                    if search_cutoff > 0.0
+                        && let Some(hit) = self.raycast_flex_excluding_link(
+                            origin,
+                            dir_z,
+                            search_cutoff,
+                            spec.body,
+                        )?
+                    {
+                        if rigid_d < 0.0 || hit.distance_m < rigid_d {
+                            let mut val = hit.distance_m;
+                            if let Some(c) = binding.cutoff
+                                && c > 0.0
+                            {
+                                val = val.min(c);
+                            }
+                            out[binding.offset] = val;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Evaluate a spherical foveal [`TouchGridSensor`] anchored at named MJCF `<site>`
+    /// against BOTH active rigid contacts (`scene.world.last_contacts()`) AND realized
+    /// deformable-vs-rigid contacts (`self.last_flex_contacts`).
+    ///
+    /// Deformable contacts supply entity 1 = rigid geom (`body1_id = tactile_body_id(link)`,
+    /// `geom1_id = geom_id`) and entity 2 = deformable (`body2_id = geom2_id =
+    /// FLEX_SEGMENTATION_ID_OFFSET + flex_idx`) with exact Newton-3rd-law contact wrenches.
+    pub fn evaluate_touch_grid_at_site(
+        &mut self,
+        site_name: &str,
+        sensor: &TouchGridSensor,
+        out: &mut [f64],
+    ) -> Result<TouchGridReceipt, FlexCompRuntimeError> {
+        let site_world_se3 = self.scene.site_pose_by_name(site_name)?;
+        let t = site_world_se3.translation();
+        let rm = site_world_se3.rotation().matrix().m;
+        if !(t.x.is_finite() && t.y.is_finite() && t.z.is_finite())
+            || rm.iter().any(|v| !v.is_finite())
+        {
+            return Err(RoboticsWorldError::Invalid("non-finite touch_grid site pose").into());
+        }
+        let site_pose = TactileRigidPose {
+            position: [t.x, t.y, t.z],
+            rotation: [
+                [rm[0], rm[1], rm[2]],
+                [rm[3], rm[4], rm[5]],
+                [rm[6], rm[7], rm[8]],
+            ],
+        };
+
+        let rigid_contacts = self.scene.world.last_contacts();
+        let mut grid_contacts =
+            Vec::with_capacity(rigid_contacts.len() + self.last_flex_contacts.len());
+        for c in rigid_contacts {
+            if matches!(c.regime, ContactRegime::Separated) {
+                continue;
+            }
+            grid_contacts.push(TouchGridContact {
+                body1_id: RoboticsWorld::tactile_body_id(c.link_a),
+                body2_id: RoboticsWorld::tactile_body_id(c.link_b),
+                geom1_id: c.geom_a.map_or(u32::MAX, |g| g as u32),
+                geom2_id: c.geom_b.map_or(u32::MAX, |g| g as u32),
+                position_world: c.position,
+                normal_world: c.normal,
+                tangent1_world: c.tangent1,
+                tangent2_world: c.tangent2,
+                wrench_contact: [
+                    c.normal_force_n,
+                    c.friction_force[0],
+                    c.friction_force[1],
+                    c.friction_force[2],
+                    c.friction_force[3],
+                    c.friction_force[4],
+                ],
+            });
+        }
+        for c in &self.last_flex_contacts {
+            if !(c.normal_force_n > 0.0) {
+                continue;
+            }
+            let rigid_link = self.scene.world.geom(c.geom_id).and_then(|g| g.link);
+            let n = c.normal;
+            let n_len = det::sqrt(dot3(n, n));
+            if n_len <= 1.0e-15 {
+                continue;
+            }
+            let nu = [n[0] / n_len, n[1] / n_len, n[2] / n_len];
+            let ref_axis = if nu[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let t1_raw = cross3(nu, ref_axis);
+            let t1_len = det::sqrt(dot3(t1_raw, t1_raw));
+            let t1 = [t1_raw[0] / t1_len, t1_raw[1] / t1_len, t1_raw[2] / t1_len];
+            let t2 = cross3(nu, t1);
+            let flex_entity_id = (FLEX_SEGMENTATION_ID_OFFSET as u32) + (c.flex_idx as u32);
+            grid_contacts.push(TouchGridContact {
+                body1_id: RoboticsWorld::tactile_body_id(rigid_link),
+                body2_id: flex_entity_id,
+                geom1_id: c.geom_id as u32,
+                geom2_id: flex_entity_id,
+                position_world: c.position,
+                normal_world: nu,
+                tangent1_world: t1,
+                tangent2_world: t2,
+                wrench_contact: [
+                    c.normal_force_n,
+                    dot3(c.tangent_force_world, t1),
+                    dot3(c.tangent_force_world, t2),
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            });
+        }
+
+        sensor
+            .eval_into(&site_pose, &grid_contacts, out)
+            .map_err(|e| FlexCompRuntimeError::World(RoboticsWorldError::Tactile(e)))
     }
 
     /// Capture a complete deterministic checkpoint covering both rigid and deformable state.
@@ -3217,6 +3468,121 @@ fn ray_capsule_intersect(
     }
 
     best
+}
+
+fn point_inside_site_local(shape: SiteShape, p: [f64; 3]) -> bool {
+    match shape {
+        SiteShape::Point => dot3(p, p) <= 1.0e-18,
+        SiteShape::Sphere { radius } => dot3(p, p) <= radius * radius,
+        SiteShape::Box { half_extents: h } => {
+            p[0].abs() <= h[0] && p[1].abs() <= h[1] && p[2].abs() <= h[2]
+        }
+        SiteShape::Cylinder {
+            radius,
+            half_length,
+        } => p[2].abs() <= half_length && p[0] * p[0] + p[1] * p[1] <= radius * radius,
+        SiteShape::Capsule {
+            radius,
+            half_length,
+        } => {
+            let dz = p[2] - p[2].clamp(-half_length, half_length);
+            p[0] * p[0] + p[1] * p[1] + dz * dz <= radius * radius
+        }
+        SiteShape::Ellipsoid { radii: r } => {
+            let nx = p[0] / r[0];
+            let ny = p[1] / r[1];
+            let nz = p[2] / r[2];
+            nx * nx + ny * ny + nz * nz <= 1.0
+        }
+    }
+}
+
+fn site_contains_or_ray_hits_local(shape: SiteShape, origin: [f64; 3], dir: [f64; 3]) -> bool {
+    if point_inside_site_local(shape, origin) {
+        return true;
+    }
+    match shape {
+        SiteShape::Point => {
+            let t = -dot3(origin, dir);
+            if t < 0.0 {
+                return false;
+            }
+            let q = [
+                origin[0] + t * dir[0],
+                origin[1] + t * dir[1],
+                origin[2] + t * dir[2],
+            ];
+            dot3(q, q) <= 1.0e-18
+        }
+        SiteShape::Sphere { radius } => {
+            ray_sphere_intersect(origin, dir, [0.0, 0.0, 0.0], radius).is_some()
+        }
+        SiteShape::Box { half_extents: h } => {
+            ray_aabb_intersects(origin, dir, ([-h[0], -h[1], -h[2]], h), f64::INFINITY)
+        }
+        SiteShape::Capsule {
+            radius,
+            half_length,
+        } => ray_capsule_intersect(
+            origin,
+            dir,
+            [0.0, 0.0, -half_length],
+            [0.0, 0.0, half_length],
+            radius,
+        )
+        .is_some(),
+        SiteShape::Cylinder {
+            radius,
+            half_length,
+        } => {
+            let qa = dir[0] * dir[0] + dir[1] * dir[1];
+            if qa > 1.0e-24 {
+                let qb = origin[0] * dir[0] + origin[1] * dir[1];
+                let qc = origin[0] * origin[0] + origin[1] * origin[1] - radius * radius;
+                let disc = qb * qb - qa * qc;
+                if disc >= 0.0 {
+                    let sq = det::sqrt(disc);
+                    for t in [(-qb - sq) / qa, (-qb + sq) / qa] {
+                        if t >= 0.0 && (origin[2] + t * dir[2]).abs() <= half_length {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if dir[2].abs() > 1.0e-15 {
+                for z_cap in [-half_length, half_length] {
+                    let t = (z_cap - origin[2]) / dir[2];
+                    if t >= 0.0 {
+                        let x = origin[0] + t * dir[0];
+                        let y = origin[1] + t * dir[1];
+                        if x * x + y * y <= radius * radius {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        SiteShape::Ellipsoid { radii: r } => {
+            let ox = origin[0] / r[0];
+            let oy = origin[1] / r[1];
+            let oz = origin[2] / r[2];
+            let dx = dir[0] / r[0];
+            let dy = dir[1] / r[1];
+            let dz = dir[2] / r[2];
+            let qa = dx * dx + dy * dy + dz * dz;
+            if qa <= 1.0e-24 {
+                return false;
+            }
+            let qb = ox * dx + oy * dy + oz * dz;
+            let qc = ox * ox + oy * oy + oz * oz - 1.0;
+            let disc = qb * qb - qa * qc;
+            if disc < 0.0 {
+                return false;
+            }
+            (-qb + det::sqrt(disc)) >= 0.0
+        }
+    }
 }
 
 fn summarize_flex_plasticity(receipts: &[FlexStepReceipt]) -> (f64, usize) {
@@ -5112,6 +5478,129 @@ mod tests {
         assert!(
             tip_up_z > 0.16,
             "inverted +9.81 m/s^2 gravity must lift free 1D cable tip upward, got z={tip_up_z}"
+        );
+    }
+
+    #[test]
+    fn flex_sensors_touch_rangefinder_and_touch_grid_sense_deformables_and_1d_rods() {
+        use crate::tactile::{
+            TouchGridDeposition, TouchGridDescriptor, TouchGridTarget, TouchGridWrenchFrame,
+        };
+
+        // 1. Static floor with a <touch> pad site & spherical foveal TouchGridSensor underneath
+        //    a 2D CR1 cloth sheet (critical normal damping -> dead-flat steady-state weight),
+        //    plus <rangefinder> beams targeting a 3D sponge AND a 1D DER cable!
+        let xml = r#"
+<mujoco model="flex_tactile_and_lidar">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.8 0.005 0.0001"/>
+    <site name="floor_pad" type="box" pos="0 0 0" size="0.30 0.30 0.03"/>
+    <site name="floor_grid_eye" type="sphere" pos="0 0 -0.15" size="0.01" quat="0 1 0 0"/>
+    <site name="lidar_sponge" type="sphere" pos="-0.60 0 0.80" size="0.01" quat="0 1 0 0"/>
+    <site name="lidar_cable" type="sphere" pos="0.60 0 0.80" size="0.01" quat="0 1 0 0"/>
+    <body name="post" pos="-1.20 0 0.20" gravcomp="1.0">
+      <joint name="j_post" type="slide" axis="0 0 1" stiffness="400.0" damping="50.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+      <geom name="post_geom" type="box" size="0.02 0.02 0.02"/>
+    </body>
+    <flexcomp name="cloth" type="grid" dim="2" count="3 3 1" spacing="0.06 0.06 0.01"
+              pos="0 0 0.010" mass="1.2" radius="0.004" dof="full">
+      <elasticity young="60000" poisson="0.25" damping="0.04" elastic2d="both" thickness="0.005"/>
+      <contact friction="0.7" passive="true"/>
+    </flexcomp>
+    <flexcomp name="sponge" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.05 0.05 0.05" pos="-0.60 0 0.055" mass="1.2" radius="0.004"
+              dof="trilinear">
+      <elasticity young="250000" poisson="0.30" damping="0.05"/>
+      <contact friction="0.8" passive="true"/>
+    </flexcomp>
+    <flexcomp name="cable" type="grid" dim="1" count="5 1 1" spacing="0.05 0.01 0.01"
+              pos="0.60 0 0.25" mass="0.15" radius="0.010">
+      <elasticity young="400000" poisson="0.30" damping="0.02"/>
+      <contact friction="0.6" passive="true"/>
+      <pin id="0 4"/>
+    </flexcomp>
+  </worldbody>
+  <sensor>
+    <touch name="s_touch" site="floor_pad"/>
+    <rangefinder name="s_lidar_sponge" site="lidar_sponge"/>
+    <rangefinder name="s_lidar_cable" site="lidar_cable"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load flex tactile+lidar scene");
+        assert_eq!(flex_scene.scene.sensor_bank.total_dim, 3);
+
+        // Before stepping:
+        // - lidar_sponge at (-0.60, 0, 0.80) hits 3D sponge top at z = 0.055 + 0.05 = 0.105 -> d = 0.695 m!
+        // - lidar_cable at (0.60, 0, 0.80) hits 1D DER rod capsule top at z = 0.25 + 0.010 = 0.260 -> d = 0.540 m!
+        let mut sdata = vec![0.0_f64; 3];
+        flex_scene.evaluate_sensors(&mut sdata).expect("eval rest sensors");
+        assert!(
+            (sdata[1] - 0.695).abs() < 1.0e-3,
+            "rangefinder must hit 3D sponge top at 0.695 m (not floor at 0.80 m), got {}",
+            sdata[1]
+        );
+        assert!(
+            (sdata[2] - 0.540).abs() < 1.0e-3,
+            "rangefinder must hit 1D DER cable capsule at 0.540 m (not floor at 0.80 m), got {}",
+            sdata[2]
+        );
+
+        // Step until 1.2 kg 2D cloth settles dead-flat onto floor_pad -> exact steady-state weight = 11.772 N!
+        for _ in 0..250 {
+            flex_scene.step_ctrl_default(&[]).expect("step settled cloth");
+        }
+        flex_scene.evaluate_sensors(&mut sdata).expect("eval settled sensors");
+        let expected_weight = 1.2 * 9.81;
+        assert!(
+            (sdata[0] - expected_weight).abs() < 0.8,
+            "<touch> on floor_pad must sense settled 1.2 kg cloth weight (~{expected_weight:.2} N), got {}",
+            sdata[0]
+        );
+        assert!(
+            sdata[1] > 0.694 && sdata[1] < 0.72,
+            "rangefinder must track settled 3D sponge top surface, got {}",
+            sdata[1]
+        );
+        assert!(
+            sdata[2] > 0.540 && sdata[2] < 0.60,
+            "rangefinder must track sagging 1D DER cable, got {}",
+            sdata[2]
+        );
+
+        // Spherical foveal TouchGridSensor anchored at floor_grid_eye (targeting world body 0,
+        // looking up along -Z in site frame -> world +Z toward the cloth contacts on floor_pad!)
+        // must match and deposit the exact deformable normal load (~11.77 N)!
+        let desc = TouchGridDescriptor {
+            name: "floor_touch_grid".to_owned(),
+            target: TouchGridTarget::Body(RoboticsWorld::tactile_body_id(None)),
+            channels: 3,
+            n_az: 4,
+            n_el: 4,
+            fov_az_rad: core::f64::consts::FRAC_PI_2,
+            fov_el_rad: core::f64::consts::FRAC_PI_2,
+            gamma: 1.0,
+            deposition: TouchGridDeposition::Bilinear,
+            wrench_frame: TouchGridWrenchFrame::SiteFrame,
+        };
+        let grid_sensor = TouchGridSensor::new(desc).expect("build TouchGridSensor");
+        let mut grid_out = vec![0.0_f64; grid_sensor.output_len()];
+        let rec = flex_scene
+            .evaluate_touch_grid_at_site("floor_grid_eye", &grid_sensor, &mut grid_out)
+            .expect("evaluate_touch_grid_at_site against deformable cloth");
+        assert!(rec.matched_contact_count >= 1, "TouchGrid must match deformable contacts on floor");
+        assert!(rec.deposited_contact_count >= 1, "TouchGrid must deposit deformable contacts into FOV");
+        let sum_normal_ch: f64 = grid_out[..16].iter().sum();
+        assert!(
+            (sum_normal_ch.abs() - expected_weight).abs() < 0.8,
+            "TouchGrid normal channel sum must match ~{expected_weight:.2} N deformable cloth load, got {sum_normal_ch}"
         );
     }
 }

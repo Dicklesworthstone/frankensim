@@ -959,7 +959,6 @@ impl WasmFlexRoboticsScene {
             return Ok(Vec::new());
         }
         self.inner
-            .scene
             .evaluate_sensors(&mut self.sensor_buf)
             .map_err(|e| flex_err("sensor-eval-failed", "sensors", e.to_string()))?;
         Ok(self.sensor_buf.clone())
