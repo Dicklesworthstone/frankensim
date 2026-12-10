@@ -448,6 +448,10 @@ pub struct LoweredGeom {
     pub rgba: Option<[f64; 4]>,
     /// Local-frame 6D moving surface velocity `[vx, vy, vz, wx, wy, wz]` (`[m/s, rad/s]`).
     pub surface_vel: [f64; 6],
+    /// Whether this geom uses MuJoCo's ellipsoid fluid interaction model (`fluidshape="ellipsoid"`).
+    pub fluid_shape_ellipsoid: bool,
+    /// Ellipsoid fluid coefficients `[blunt_drag, slender_drag, angular_drag, kutta_lift, magnus_lift]`.
+    pub fluid_coef: [f64; 5],
 }
 
 /// Site anchored to its surviving `ArticulatedModel` link (or world if `None`).
@@ -2379,6 +2383,8 @@ struct PendingGeom {
     group: i32,
     rgba: Option<[f64; 4]>,
     surface_vel: [f64; 6],
+    fluid_shape_ellipsoid: bool,
+    fluid_coef: [f64; 5],
     explicit_mass: Option<f64>,
     density: f64,
     shell_inertia: bool,
@@ -2756,6 +2762,8 @@ fn emit_node_recursive(
             group: g.group,
             rgba: g.rgba,
             surface_vel: g.surface_vel,
+            fluid_shape_ellipsoid: g.fluid_shape_ellipsoid,
+            fluid_coef: g.fluid_coef,
         });
     }
     for s in node.sites {
@@ -2844,6 +2852,8 @@ pub fn lower_urdf(
                     group: pg.group,
                     rgba: pg.rgba,
                     surface_vel: pg.surface_vel,
+                    fluid_shape_ellipsoid: pg.fluid_shape_ellipsoid,
+                    fluid_coef: pg.fluid_coef,
                 });
             }
             if let Some(kids) = child_joints.get("world") {
@@ -3261,6 +3271,8 @@ fn lower_urdf_geom(
         group: 0,
         rgba: ug.rgba,
         surface_vel: [0.0; 6],
+        fluid_shape_ellipsoid: false,
+        fluid_coef: [0.5, 0.25, 1.5, 1.0, 1.0],
         explicit_mass: None,
         density,
         shell_inertia: false,
@@ -3379,6 +3391,8 @@ pub fn lower_mjcf(
             group: pg.group,
             rgba: pg.rgba,
             surface_vel: pg.surface_vel,
+            fluid_shape_ellipsoid: pg.fluid_shape_ellipsoid,
+            fluid_coef: pg.fluid_coef,
         });
     }
     let mut world_sites = Vec::with_capacity(doc.world_sites.len());
@@ -4144,6 +4158,8 @@ fn lower_mjcf_geom(
         group: g.group,
         rgba: g.rgba,
         surface_vel: g.surface_vel,
+        fluid_shape_ellipsoid: g.fluid_shape_ellipsoid,
+        fluid_coef: g.fluid_coef,
         explicit_mass: g.mass,
         density: g.density,
         shell_inertia: g.shell_inertia,

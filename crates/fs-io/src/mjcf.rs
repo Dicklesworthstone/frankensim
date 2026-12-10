@@ -1097,6 +1097,11 @@ pub struct MjcfGeom {
     /// Local-frame 6D moving surface velocity `[vx, vy, vz, wx, wy, wz]` (`[m/s, rad/s]`)
     /// for conveyor belts, powered rollers, and spinning turntables (MuJoCo `geom_surfacevel`).
     pub surface_vel: [f64; 6],
+    /// Whether this geom uses MuJoCo's ellipsoid fluid interaction model (`fluidshape="ellipsoid"`).
+    pub fluid_shape_ellipsoid: bool,
+    /// Ellipsoid fluid coefficients `[blunt_drag, slender_drag, angular_drag, kutta_lift, magnus_lift]`
+    /// (MuJoCo default `[0.5, 0.25, 1.5, 1.0, 1.0]`).
+    pub fluid_coef: [f64; 5],
 }
 
 /// Parsed `<site>`.
@@ -4509,6 +4514,42 @@ fn parse_mjcf_geom(
         }
         None => [0.0; 6],
     };
+    let fluid_shape_ellipsoid = match merged.get("fluidshape").map(String::as_str) {
+        None => false,
+        Some(s) if s.eq_ignore_ascii_case("none") => false,
+        Some(s) if s.eq_ignore_ascii_case("ellipsoid") => true,
+        Some(other) => {
+            return Err(MjcfError::InvalidValue {
+                element: "geom".to_string(),
+                attribute: "fluidshape".to_string(),
+                detail: format!("fluidshape must be 'none' or 'ellipsoid', got '{other}'"),
+                at: el.span,
+            });
+        }
+    };
+    let fluid_coef = match merged.get("fluidcoef") {
+        Some(s) => {
+            let vals = parse_f64_vec("geom", "fluidcoef", s, el.span)?;
+            if vals.is_empty() || vals.len() > 5 || vals.iter().any(|v| !v.is_finite() || *v < 0.0)
+            {
+                return Err(MjcfError::InvalidValue {
+                    element: "geom".to_string(),
+                    attribute: "fluidcoef".to_string(),
+                    detail: format!(
+                        "fluidcoef expects 1..=5 finite non-negative floats, got {}",
+                        vals.len()
+                    ),
+                    at: el.span,
+                });
+            }
+            let mut out = [0.5_f64, 0.25, 1.5, 1.0, 1.0];
+            for (i, &v) in vals.iter().enumerate() {
+                out[i] = v;
+            }
+            out
+        }
+        None => [0.5, 0.25, 1.5, 1.0, 1.0],
+    };
 
     Ok(MjcfGeom {
         name: merged.get("name").cloned(),
@@ -4537,6 +4578,8 @@ fn parse_mjcf_geom(
         mesh: merged.get("mesh").cloned(),
         hfield: merged.get("hfield").cloned(),
         surface_vel,
+        fluid_shape_ellipsoid,
+        fluid_coef,
     })
 }
 
