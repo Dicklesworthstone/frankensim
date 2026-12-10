@@ -844,10 +844,11 @@ and no new exit codes:
   `solve-conduction-solution` (`frankensim.cli.solve-conduction-solution.v1`),
   builds a `TabularDataset` (`node_index`, `temperature`), exports via
   `fs_io::tabular_export::{export_tabular_csv, export_arrow_ipc_stream}`, and
-  writes `<path>` via `write_retained`. No-claim: `export_tabular_csv` formats
-  `Float64` at fixed `{:.10e}` precision (~1e-10 rel) rather than bit-exact
-  IEEE-754 round-trip; `--format arrow` writes `fs-io` `ARROW1` binary buffers
-  with bit-exact little-endian IEEE-754 `f64` values.
+  writes `<path>` via `write_retained`. CSV formats `Float64` at fixed
+  `{:.10e}` precision (~1e-10 rel) and its v2 receipt binds the exported bytes.
+  `--format arrow` writes the private FrankenSim `ARROW1` layout with bit-exact
+  little-endian IEEE-754 `f64` values. Apache Arrow IPC and Feather
+  interoperability are staged.
 
 ## Ledger Lineage, Replay Audit, and Package Standards Coverage (bead `frankensim-dhqf7`)
 

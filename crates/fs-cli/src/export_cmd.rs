@@ -99,7 +99,7 @@ impl TableExportFormat {
                 "fs_io::export_tabular_csv formats Float64 columns at fixed {:.10e} scientific precision (~1e-10 rel), not bit-exact IEEE-754 round-trip; use --format arrow or the retained solve-conduction-solution artifact for bit-exact f64 values"
             }
             Self::Arrow => {
-                "fs_io::export_arrow_ipc_stream writes fs-io ARROW1 binary columnar buffers carrying bit-exact little-endian IEEE-754 f64 values from the retained solve-conduction-solution artifact"
+                "This export writes the private FrankenSim ARROW1 layout with bit-exact little-endian IEEE-754 f64 values. Apache Arrow IPC and Feather interoperability are staged."
             }
         }
     }

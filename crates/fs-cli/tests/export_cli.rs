@@ -371,6 +371,15 @@ fn binary_table_export_csv_and_arrow_match_retained_solution_and_enforce_guards(
         jstr(&cj, "content_hash"),
         hash_bytes(csv_text.as_bytes()).to_hex()
     );
+    let table_name = jstr(&cj, "table_name");
+    let mut receipt_hasher = fs_blake3::DomainHasher::new("org.frankensim.tabular.receipt.v2");
+    receipt_hasher.update(&(table_name.len() as u64).to_le_bytes());
+    receipt_hasher.update(table_name.as_bytes());
+    receipt_hasher.update(csv_text.as_bytes());
+    assert_eq!(
+        jstr(&cj, "receipt_hash"),
+        receipt_hasher.finalize().to_hex()
+    );
     let lines: Vec<&str> = csv_text.lines().collect();
     assert_eq!(lines[0], "node_index,temperature");
     assert_eq!(lines[1], "1,K");
@@ -379,7 +388,7 @@ fn binary_table_export_csv_and_arrow_match_retained_solution_and_enforce_guards(
         assert_eq!(lines[idx + 2], format!("{idx},{t:.10e}"));
     }
 
-    // 2. Arrow binary export: ARROW1 magic + 8-byte EOS trailer + bit-exact IEEE-754 f64 bytes.
+    // 2. Legacy binary export keeps its header, trailer and exact f64 values.
     let arrow_out = dir.join("temps.arrow");
     let (aj, _) = run_bin(
         &[
@@ -396,6 +405,9 @@ fn binary_table_export_csv_and_arrow_match_retained_solution_and_enforce_guards(
         exit::SUCCESS,
     );
     let arrow_bytes = std::fs::read(&arrow_out).unwrap();
+    let disclosure = jstr(&aj, "no_claim");
+    assert!(disclosure.contains("private FrankenSim ARROW1 layout"));
+    assert!(disclosure.contains("Apache Arrow IPC and Feather interoperability are staged"));
     assert!(arrow_bytes.starts_with(b"ARROW1\0\0"));
     assert_eq!(
         &arrow_bytes[arrow_bytes.len() - 8..],

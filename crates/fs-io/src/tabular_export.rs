@@ -1,13 +1,13 @@
-//! Deterministic Arrow / Feather IPC and tabular data export.
+//! Deterministic CSV and legacy FrankenSim columnar export.
 //!
 //! Bead: `frankensim-extreal-program-f85xj.11.5`
 //!
-//! Provides zero-dependency, bit-reproducible emission of Arrow IPC stream buffers
-//! and schema-validated tabular CSV results (nodal temperatures, element flux vectors,
-//! QoI convergence histories, Monte Carlo sample batches).
+//! Emits bit-reproducible column buffers and schema-validated tabular CSV
+//! results (nodal temperatures, element flux vectors, QoI convergence histories,
+//! Monte Carlo sample batches).
 
 use core::fmt::Write as _;
-use fs_blake3::{ContentHash, hash_domain};
+use fs_blake3::{ContentHash, DomainHasher, hash_domain};
 
 /// Column scalar data types in a tabular dataset.
 #[derive(Debug, Clone, PartialEq)]
@@ -132,11 +132,29 @@ pub struct TabularReceipt {
     pub column_count: usize,
     /// Row count.
     pub row_count: usize,
-    /// Content hash of the dataset.
+    /// Hash of the table export in the format's receipt domain.
     pub content_hash: ContentHash,
 }
 
+fn push_csv_field(out: &mut String, field: &str) {
+    if !field.is_empty() && !field.contains([',', '"', '\r', '\n']) {
+        out.push_str(field);
+        return;
+    }
+    out.push('"');
+    for segment in field.split_inclusive('"') {
+        out.push_str(segment);
+        if segment.ends_with('"') {
+            out.push('"');
+        }
+    }
+    out.push('"');
+}
+
 /// Export a tabular dataset to deterministic CSV with unit headers.
+///
+/// The `org.frankensim.tabular.receipt.v2` preimage is the table name's byte
+/// length as a little-endian u64, the UTF-8 table name, and the emitted CSV.
 #[must_use]
 pub fn export_tabular_csv(dataset: &TabularDataset) -> (String, TabularReceipt) {
     let mut out = String::with_capacity(dataset.row_count * dataset.columns.len() * 16 + 1024);
@@ -146,7 +164,7 @@ pub fn export_tabular_csv(dataset: &TabularDataset) -> (String, TabularReceipt) 
         if i > 0 {
             out.push(',');
         }
-        out.push_str(&col.name);
+        push_csv_field(&mut out, &col.name);
     }
     out.push('\n');
 
@@ -155,7 +173,7 @@ pub fn export_tabular_csv(dataset: &TabularDataset) -> (String, TabularReceipt) 
         if i > 0 {
             out.push(',');
         }
-        out.push_str(&col.unit);
+        push_csv_field(&mut out, &col.unit);
     }
     out.push('\n');
 
@@ -176,42 +194,36 @@ pub fn export_tabular_csv(dataset: &TabularDataset) -> (String, TabularReceipt) 
                     let _ = write!(out, "{}", vals[r]);
                 }
                 TabularData::Utf8(vals) => {
-                    out.push_str(&vals[r]);
+                    push_csv_field(&mut out, &vals[r]);
                 }
             }
         }
         out.push('\n');
     }
 
-    let mut hash_text = String::with_capacity(4096);
-    let _ = write!(
-        hash_text,
-        "table={};cols={};rows={}",
-        dataset.table_name,
-        dataset.columns.len(),
-        dataset.row_count
-    );
-    for col in &dataset.columns {
-        let _ = write!(hash_text, ";col={}:{}", col.name, col.unit);
-    }
-    let content_hash = hash_domain("org.frankensim.tabular.receipt.v1", hash_text.as_bytes());
-
+    let mut hash = DomainHasher::new("org.frankensim.tabular.receipt.v2");
+    hash.update(&(dataset.table_name.len() as u64).to_le_bytes());
+    hash.update(dataset.table_name.as_bytes());
+    hash.update(out.as_bytes());
     let receipt = TabularReceipt {
         table_name: dataset.table_name.clone(),
         column_count: dataset.columns.len(),
         row_count: dataset.row_count,
-        content_hash,
+        content_hash: hash.finalize(),
     };
 
     (out, receipt)
 }
 
-/// Export a tabular dataset to deterministic Arrow IPC Streaming binary format.
+/// Export a tabular dataset to the legacy FrankenSim columnar binary format.
+///
+/// This private byte layout starts with the legacy `ARROW1` header. Standard
+/// Apache Arrow IPC and Feather interoperability are staged.
 #[must_use]
 pub fn export_arrow_ipc_stream(dataset: &TabularDataset) -> (Vec<u8>, TabularReceipt) {
     let mut bytes = Vec::with_capacity(dataset.row_count * dataset.columns.len() * 8 + 4096);
 
-    // Arrow IPC Stream header magic: "ARROW1"
+    // Legacy columnar header.
     bytes.extend_from_slice(b"ARROW1\0\0");
 
     // Metadata block: table name, column count, row count

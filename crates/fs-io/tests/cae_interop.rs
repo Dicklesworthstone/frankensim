@@ -1,9 +1,9 @@
 //! Conformance tests for CAE ecosystem interchange tiers (bead frankensim-extreal-program-f85xj.11.5).
 
 use fs_io::{
-    CAE_CAPABILITY_MATRIX, CaeDirection, CaeQuarantineStatus, GmshElement, GmshElementType,
-    GmshMesh, GmshNode, TabularColumn, TabularDataset, export_arrow_ipc_stream, export_tabular_csv,
-    parse_abaqus_inp, parse_gmsh, parse_nastran_bdf, write_gmsh_msh2,
+    CAE_CAPABILITY_MATRIX, CaeDirection, CaeEvidenceClass, CaeQuarantineStatus, GmshElement,
+    GmshElementType, GmshMesh, GmshNode, TabularColumn, TabularDataset, export_arrow_ipc_stream,
+    export_tabular_csv, parse_abaqus_inp, parse_gmsh, parse_nastran_bdf, write_gmsh_msh2,
 };
 
 #[test]
@@ -241,6 +241,49 @@ fn test_tabular_csv_and_arrow_ipc_export() {
 }
 
 #[test]
+fn tabular_csv_quotes_header_unit_and_text_fields() {
+    let dataset = TabularDataset::new(
+        "probe_samples",
+        vec![
+            TabularColumn::new_utf8(
+                "probe,name",
+                "line\runit",
+                vec!["North \"A\"\nsecond".to_owned(), String::new()],
+            ),
+            TabularColumn::new_i64("sample", "id", vec![1, 2]),
+        ],
+    )
+    .expect("valid dataset");
+
+    let (csv, _) = export_tabular_csv(&dataset);
+    assert_eq!(
+        csv,
+        "\"probe,name\",sample\n\"line\runit\",id\n\"North \"\"A\"\"\nsecond\",1\n\"\",2\n"
+    );
+}
+
+#[test]
+fn tabular_csv_receipt_binds_table_identity_and_values() {
+    let export = |table, value| {
+        let dataset = TabularDataset::new(
+            table,
+            vec![TabularColumn::new_i64("sample", "id", vec![value])],
+        )
+        .expect("valid dataset");
+        export_tabular_csv(&dataset)
+    };
+
+    let (first_bytes, first_receipt) = export("probe_samples", 4);
+    let (changed_bytes, changed_receipt) = export("probe_samples", 5);
+    let (same_bytes, other_table) = export("other_probe_samples", 4);
+    assert_ne!(first_bytes, changed_bytes);
+    assert_ne!(first_receipt.content_hash, changed_receipt.content_hash);
+    assert_eq!(first_bytes, same_bytes);
+    assert_ne!(first_receipt.content_hash, other_table.content_hash);
+    assert_eq!(export("probe_samples", 4), (first_bytes, first_receipt));
+}
+
+#[test]
 fn test_cae_capability_matrix_completeness() {
     assert!(CAE_CAPABILITY_MATRIX.len() >= 8);
 
@@ -253,6 +296,16 @@ fn test_cae_capability_matrix_completeness() {
         CaeQuarantineStatus::NativeCertified
     );
     assert_eq!(gmsh_entry.direction, CaeDirection::Bidirectional);
+
+    let arrow_entry = CAE_CAPABILITY_MATRIX
+        .iter()
+        .find(|e| e.format_id == "Arrow-IPC")
+        .expect("Arrow IPC in matrix");
+    assert_eq!(
+        arrow_entry.quarantine_status,
+        CaeQuarantineStatus::StagedRuling
+    );
+    assert_eq!(arrow_entry.evidence_class, CaeEvidenceClass::Waived);
 
     let exo_entry = CAE_CAPABILITY_MATRIX
         .iter()
