@@ -52,6 +52,10 @@
   K7 pneumatic closed-cavity polytropic gas (`attach_flex_cavity_gas`,
   `attach_flex_cavity_gas_at_current_volume`, `set_flex_cavity_gas_card`,
   `detach_flex_cavity_gas`, `flex_cavity_gas_state_json`),
+  interactive 3D deformable picking and spring-damper nodal manipulation
+  (`raycast_flex_json`, `pick_flex_camera_pixel_json`, `set_flex_spring_drag`,
+  `clear_flex_spring_drag`, `is_flex_spring_drag_active`,
+  `set_flex_node_external_force`, `clear_flex_external_forces`),
   `step_ctrl`, `step_ctrl_default`, `set_two_way_rigid_coupling`,
   `set_enable_self_collision`, `set_enable_flex_to_flex_contact`,
   `set_mocap_pose`/`reset_mocap_pose`, `qpos`/`qvel`/`link_poses_flat`/

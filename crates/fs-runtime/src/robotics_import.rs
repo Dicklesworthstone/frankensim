@@ -2542,19 +2542,17 @@ impl LoadedRoboticsScene {
     ///
     /// Uses [`fs_query::ray_batch::unproject_camera_pixel`] so the ray matches pixel
     /// `row * width + col` of [`Self::render_camera_channels`] across all 5 tracking modes
-    /// and both perspective and orthographic projections, and transforms the world hit
-    /// point into `local_grab_point` ready for [`RoboticsWorld::init_perturb`].
-    #[allow(clippy::too_many_arguments)]
-    pub fn pick_camera_pixel(
+    /// Unproject pixel `(col, row)` of named MJCF `<camera>` at resolution `width × height`
+    /// into a live world-frame `(origin, unit_dir)` ray, honoring all 5 camera tracking modes
+    /// and both perspective and orthographic projections.
+    pub fn camera_pixel_ray(
         &mut self,
         camera_name: &str,
         width: u32,
         height: u32,
         col: u32,
         row: u32,
-        cutoff_m: f64,
-        exclude_camera_body: bool,
-    ) -> Result<Option<CameraPickHit>, RoboticsImportError> {
+    ) -> Result<([f64; 3], [f64; 3]), RoboticsImportError> {
         if width == 0 || height == 0 || col >= width || row >= height {
             return Err(RoboticsImportError::InvalidParameter {
                 field: "pick_pixel",
@@ -2563,20 +2561,13 @@ impl LoadedRoboticsScene {
                 ),
             });
         }
-        if !(cutoff_m.is_finite() && cutoff_m > 0.0) {
-            return Err(RoboticsImportError::InvalidParameter {
-                field: "cutoff_m",
-                detail: format!("cutoff_m must be finite and > 0, got {cutoff_m}"),
-            });
-        }
         let &cidx = self.camera_index_by_name.get(camera_name).ok_or_else(|| {
             RoboticsImportError::UnresolvedContactReference {
-                context: "pick_camera_pixel",
+                context: "camera_pixel_ray",
                 name: camera_name.to_owned(),
             }
         })?;
         let world_pose = self.resolve_camera_pose_by_index(cidx, camera_name)?;
-        let cam = self.sensor_bank.scene.cameras[cidx];
         let meta = self.camera_meta[cidx].clone();
         let t = world_pose.translation();
         let q = *world_pose.rotation().as_quat();
@@ -2591,8 +2582,41 @@ impl LoadedRoboticsScene {
             RayCameraSpec::pinhole_from_fovy(width, height, meta.fovy_rad)
         }
         .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
-        let (origin, dir) = unproject_camera_pixel(&ray_cam, &cpose, col, row)
-            .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+        unproject_camera_pixel(&ray_cam, &cpose, col, row)
+            .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))
+    }
+
+    /// Cast a single picking ray through pixel `(col, row)` of named MJCF `<camera>`
+    /// at resolution `width × height` (MuJoCo `mjv_select` bridge), honoring all 5
+    /// tracking modes (`Fixed`, `Track`, `TrackCom`, `TargetBody`, `TargetBodyCom`)
+    /// and both perspective and orthographic projections, and transforms the world hit
+    /// point into `local_grab_point` ready for [`RoboticsWorld::init_perturb`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn pick_camera_pixel(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        col: u32,
+        row: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Option<CameraPickHit>, RoboticsImportError> {
+        if !(cutoff_m.is_finite() && cutoff_m > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "cutoff_m",
+                detail: format!("cutoff_m must be finite and > 0, got {cutoff_m}"),
+            });
+        }
+        let (origin, dir) = self.camera_pixel_ray(camera_name, width, height, col, row)?;
+        let &cidx = self.camera_index_by_name.get(camera_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "pick_camera_pixel",
+                name: camera_name.to_owned(),
+            }
+        })?;
+        let cam = self.sensor_bank.scene.cameras[cidx];
+        let meta = self.camera_meta[cidx].clone();
 
         let nlinks = self.world.model().link_count();
         let exclude_body = if exclude_camera_body {

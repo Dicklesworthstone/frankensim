@@ -18,7 +18,8 @@ use fs_mbd::articulated::{BaseState, forward_kinematics};
 use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_flex::{
-    CavityGasState, LoadedFlexRoboticsCheckpoint, LoadedFlexRoboticsScene, PolytropicGasCard,
+    CavityGasState, FlexRayHit, FlexSpringDrag, LoadedFlexRoboticsCheckpoint,
+    LoadedFlexRoboticsScene, PolytropicGasCard,
 };
 use fs_runtime::robotics_import::{RoboticsImportOptions, ZipReadLimits};
 
@@ -52,6 +53,42 @@ fn cavity_gas_state_to_json(state: CavityGasState) -> String {
     out.push_str(",\"bulk_modulus_pa\":");
     push_json_f64(&mut out, state.bulk_modulus_pa);
     out.push('}');
+    out
+}
+
+fn flex_ray_hit_to_json(hit: &FlexRayHit) -> String {
+    let mut out = String::with_capacity(256);
+    let _ = write!(
+        out,
+        "{{\"flex_idx\":{},\"flex_name\":",
+        hit.flex_idx
+    );
+    push_json_str(&mut out, &hit.flex_name);
+    let _ = write!(
+        out,
+        ",\"triangle_idx\":{},\"nearest_node_idx\":{},\"distance_m\":",
+        hit.triangle_idx, hit.nearest_node_idx
+    );
+    push_json_f64(&mut out, hit.distance_m);
+    out.push_str(",\"barycentric\":[");
+    push_json_f64(&mut out, hit.barycentric[0]);
+    out.push(',');
+    push_json_f64(&mut out, hit.barycentric[1]);
+    out.push(',');
+    push_json_f64(&mut out, hit.barycentric[2]);
+    out.push_str("],\"point_world\":[");
+    push_json_f64(&mut out, hit.point_world[0]);
+    out.push(',');
+    push_json_f64(&mut out, hit.point_world[1]);
+    out.push(',');
+    push_json_f64(&mut out, hit.point_world[2]);
+    out.push_str("],\"normal_world\":[");
+    push_json_f64(&mut out, hit.normal_world[0]);
+    out.push(',');
+    push_json_f64(&mut out, hit.normal_world[1]);
+    out.push(',');
+    push_json_f64(&mut out, hit.normal_world[2]);
+    out.push_str("]}");
     out
 }
 
@@ -534,6 +571,106 @@ impl WasmFlexRoboticsScene {
         Ok(state_opt.map_or_else(|| "null".to_owned(), cavity_gas_state_to_json))
     }
 
+    /// Cast a world ray `(ox, oy, oz) + t * (dx, dy, dz)` up to `cutoff_m` against all live
+    /// deformable surface triangles, returning `"null"` or canonical JSON [`FlexRayHit`].
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = raycastFlexJson))]
+    pub fn raycast_flex_json(
+        &self,
+        ox: f64,
+        oy: f64,
+        oz: f64,
+        dx: f64,
+        dy: f64,
+        dz: f64,
+        cutoff_m: f64,
+    ) -> Result<String, String> {
+        let hit = self
+            .inner
+            .raycast_flex([ox, oy, oz], [dx, dy, dz], cutoff_m)
+            .map_err(|e| flex_err("flex-raycast-failed", "picking", e.to_string()))?;
+        Ok(hit.as_ref().map_or_else(|| "null".to_owned(), flex_ray_hit_to_json))
+    }
+
+    /// Pick a live deformable surface triangle and nearest node through pixel `(col, row)`
+    /// of named MJCF `<camera>` at resolution `width × height`, returning `"null"` or JSON.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = pickFlexCameraPixelJson))]
+    pub fn pick_flex_camera_pixel_json(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        col: u32,
+        row: u32,
+        cutoff_m: f64,
+    ) -> Result<String, String> {
+        let hit = self
+            .inner
+            .pick_flex_camera_pixel(camera_name, width, height, col, row, cutoff_m)
+            .map_err(|e| flex_err("flex-pick-failed", "picking", e.to_string()))?;
+        Ok(hit.as_ref().map_or_else(|| "null".to_owned(), flex_ray_hit_to_json))
+    }
+
+    /// Activate or update an interactive 3D spring-damper pull handle on `(flex_idx, node_idx)`.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setFlexSpringDrag))]
+    pub fn set_flex_spring_drag(
+        &mut self,
+        flex_idx: usize,
+        node_idx: usize,
+        tx: f64,
+        ty: f64,
+        tz: f64,
+        stiffness_n_m: f64,
+        damping_n_s_m: f64,
+        max_force_n: f64,
+    ) -> Result<(), String> {
+        self.inner
+            .set_flex_spring_drag(FlexSpringDrag {
+                flex_idx,
+                node_idx,
+                target_world: [tx, ty, tz],
+                stiffness_n_m,
+                damping_n_s_m,
+                max_force_n,
+            })
+            .map_err(|e| flex_err("flex-drag-failed", "picking", e.to_string()))
+    }
+
+    /// Release any active interactive deformable spring-damper pull handle.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = clearFlexSpringDrag))]
+    pub fn clear_flex_spring_drag(&mut self) {
+        self.inner.clear_flex_spring_drag();
+    }
+
+    /// Whether an interactive deformable spring-damper pull handle is currently active.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = isFlexSpringDragActive))]
+    #[must_use]
+    pub fn is_flex_spring_drag_active(&self) -> bool {
+        self.inner.active_flex_spring_drag().is_some()
+    }
+
+    /// Set a persistent world-frame external force `[fx, fy, fz]` `[N]` on `(flex_idx, node_idx)`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setFlexNodeExternalForce))]
+    pub fn set_flex_node_external_force(
+        &mut self,
+        flex_idx: usize,
+        node_idx: usize,
+        fx: f64,
+        fy: f64,
+        fz: f64,
+    ) -> Result<(), String> {
+        self.inner
+            .set_flex_node_external_force(flex_idx, node_idx, [fx, fy, fz])
+            .map_err(|e| flex_err("flex-force-failed", "forces", e.to_string()))
+    }
+
+    /// Clear all persistent external nodal forces across all deformable bodies.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = clearFlexExternalForces))]
+    pub fn clear_flex_external_forces(&mut self) {
+        self.inner.clear_flex_external_forces();
+    }
+
     /// Canonical JSON summary of contact counts and reaction norm from the most recent step.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = lastStepSummaryJson))]
     #[must_use]
@@ -899,5 +1036,48 @@ mod tests {
         );
         scene.detach_flex_cavity_gas(0).expect("detach");
         assert_eq!(scene.flex_cavity_gas_state_json(0).unwrap(), "null");
+    }
+
+    #[test]
+    fn wasm_flex_scene_camera_pick_and_spring_drag_lifts_cloth() {
+        let xml = r#"
+<mujoco model="wasm_flex_pick">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1"/>
+    <camera name="top_cam" pos="0 0 1.2" quat="1 0 0 0" fovy="45"/>
+    <body name="ref_post" pos="-2 0 0.5">
+      <joint name="j_ref" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="ref_box" type="box" size="0.04 0.04 0.04"/>
+    </body>
+    <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
+              spacing="0.08 0.08 0.01" pos="0 0 0.10" mass="0.3" radius="0.004" dof="full">
+      <elasticity young="60000" poisson="0.25" damping="0.04" elastic2d="both" thickness="0.004"/>
+      <contact friction="0.6" passive="true"/>
+      <pin id="0 2"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut scene = WasmFlexRoboticsScene::from_mjcf(xml).expect("load");
+        let hit_json = scene
+            .pick_flex_camera_pixel_json("top_cam", 64, 64, 32, 32, 5.0)
+            .expect("pick");
+        assert!(hit_json.contains("\"flex_name\":\"cloth\""));
+        assert!(!scene.is_flex_spring_drag_active());
+
+        // Drag center node 4 upward toward z = 0.30 m!
+        scene
+            .set_flex_spring_drag(0, 4, 0.0, 0.0, 0.30, 120.0, 6.0, 30.0)
+            .expect("start drag");
+        assert!(scene.is_flex_spring_drag_active());
+        for _ in 0..80 {
+            scene.step_ctrl_default(&[]).expect("step drag");
+        }
+        let pos = scene.flex_positions_flat(0).unwrap();
+        assert!(pos[4 * 3 + 2] > 0.18, "center node must lift, got z={}", pos[4 * 3 + 2]);
+        scene.clear_flex_spring_drag();
+        assert!(!scene.is_flex_spring_drag_active());
     }
 }

@@ -37,7 +37,7 @@ use crate::robotics_import::{
     RoboticsSceneCheckpoint, StereoCameraPair, ZipReadLimits, parse_and_lower_mjcf_with_assets,
     parse_and_lower_mjz,
 };
-use crate::robotics_world::WorldStepReport;
+use crate::robotics_world::{SpatialJacobian, WorldStepReport};
 use crate::robotics_world_batch::{BatchPoolStats, DEFAULT_SPIN_BEFORE_PARK_US};
 
 const SPIN_CHECK_STRIDE: u32 = 32;
@@ -99,6 +99,28 @@ enum SceneBatchTask {
         mask: CameraOutputMask,
         quarantined: Vec<bool>,
     },
+    BodyPosesByName {
+        body_name: String,
+        quarantined: Vec<bool>,
+    },
+    SitePosesByName {
+        site_name: String,
+        quarantined: Vec<bool>,
+    },
+    SiteJacobiansByName {
+        site_name: String,
+        quarantined: Vec<bool>,
+    },
+    FullMassMatrices {
+        quarantined: Vec<bool>,
+    },
+    BiasForces {
+        quarantined: Vec<bool>,
+    },
+    InverseDynamicsRne {
+        qaccs: Vec<Vec<f64>>,
+        quarantined: Vec<bool>,
+    },
     ResetNeutralAll,
     ResetKeyframeAll {
         names: Vec<String>,
@@ -124,6 +146,18 @@ enum SceneBatchOutcome {
         result: Result<(WorldStepReport, Vec<f64>, CameraFrame), RoboticsImportError>,
         quarantine: bool,
     },
+    Pose {
+        result: Result<Se3, RoboticsImportError>,
+        panicked: bool,
+    },
+    Jacobian {
+        result: Result<SpatialJacobian, RoboticsImportError>,
+        panicked: bool,
+    },
+    VecF64 {
+        result: Result<Vec<f64>, RoboticsImportError>,
+        panicked: bool,
+    },
     Unit {
         result: Result<(), RoboticsImportError>,
         panicked: bool,
@@ -140,9 +174,11 @@ impl SceneBatchOutcome {
             Self::Step(res) => res.is_err().then_some(true),
             Self::StepAndObserve(res) => res.is_err().then_some(true),
             Self::Sensors(_) => None,
-            Self::CameraFrame { panicked, .. } | Self::StereoCameraPair { panicked, .. } => {
-                panicked.then_some(true)
-            }
+            Self::CameraFrame { panicked, .. }
+            | Self::StereoCameraPair { panicked, .. }
+            | Self::Pose { panicked, .. }
+            | Self::Jacobian { panicked, .. }
+            | Self::VecF64 { panicked, .. } => panicked.then_some(true),
             Self::StepObserveAndRender { quarantine, .. } => (*quarantine).then_some(true),
             Self::Unit { result, panicked } => {
                 if *panicked {
@@ -189,6 +225,27 @@ impl SceneBatchOutcome {
         match self {
             Self::StereoCameraPair { result, .. } => result,
             _ => unreachable!("stereo render dispatch always produces StereoCameraPair outcomes"),
+        }
+    }
+
+    fn into_pose(self) -> Result<Se3, RoboticsImportError> {
+        match self {
+            Self::Pose { result, .. } => result,
+            _ => unreachable!("pose dispatch always produces Pose outcomes"),
+        }
+    }
+
+    fn into_jacobian(self) -> Result<SpatialJacobian, RoboticsImportError> {
+        match self {
+            Self::Jacobian { result, .. } => result,
+            _ => unreachable!("jacobian dispatch always produces Jacobian outcomes"),
+        }
+    }
+
+    fn into_vec_f64(self) -> Result<Vec<f64>, RoboticsImportError> {
+        match self {
+            Self::VecF64 { result, .. } => result,
+            _ => unreachable!("dynamics dispatch always produces VecF64 outcomes"),
         }
     }
 
@@ -832,6 +889,109 @@ impl LoadedRoboticsSceneBatch {
             .collect())
     }
 
+    /// Evaluate the live world-frame pose of named articulated or `fusestatic`-welded
+    /// body `body_name` in parallel across every non-quarantined environment (non-mutating;
+    /// query errors do not quarantine environments).
+    pub fn body_poses_by_name_all(
+        &mut self,
+        body_name: &str,
+    ) -> Vec<Result<Se3, RoboticsImportError>> {
+        let task = SceneBatchTask::BodyPosesByName {
+            body_name: body_name.to_owned(),
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_pose)
+            .collect()
+    }
+
+    /// Evaluate the live world-frame pose of named MJCF `<site>` `site_name` in parallel
+    /// across every non-quarantined environment.
+    pub fn site_poses_by_name_all(
+        &mut self,
+        site_name: &str,
+    ) -> Vec<Result<Se3, RoboticsImportError>> {
+        let task = SceneBatchTask::SitePosesByName {
+            site_name: site_name.to_owned(),
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_pose)
+            .collect()
+    }
+
+    /// Compute the exact world-aligned `6 × nv` spatial Jacobian (`[v_w; ω_w] = J * qvel`)
+    /// of named `<site>` `site_name` in parallel across every non-quarantined environment
+    /// for batched Operational-Space / Whole-Body Control policies.
+    pub fn site_jacobians_by_name_all(
+        &mut self,
+        site_name: &str,
+    ) -> Vec<Result<SpatialJacobian, RoboticsImportError>> {
+        let task = SceneBatchTask::SiteJacobiansByName {
+            site_name: site_name.to_owned(),
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_jacobian)
+            .collect()
+    }
+
+    /// Compute the dense symmetric row-major `nv × nv` joint-space mass matrix `M(q)`
+    /// (including joint armature and reflected spatial-tendon inertia) in parallel across
+    /// every non-quarantined environment.
+    pub fn full_mass_matrices_all(&mut self) -> Vec<Result<Vec<f64>, RoboticsImportError>> {
+        let task = SceneBatchTask::FullMassMatrices {
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_vec_f64)
+            .collect()
+    }
+
+    /// Compute the Coriolis, centrifugal, gravitational, and reflected-tendon bias vector
+    /// `C(q, q̇) q̇ + g(q)` (`len == nv`) in parallel across every non-quarantined environment.
+    pub fn bias_forces_all(&mut self) -> Vec<Result<Vec<f64>, RoboticsImportError>> {
+        let task = SceneBatchTask::BiasForces {
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_vec_f64)
+            .collect()
+    }
+
+    /// Evaluate smooth Recursive Newton–Euler inverse dynamics `τ = M(q) q̈ + C(q, q̇) q̇ + g(q)`
+    /// in parallel across every non-quarantined environment for per-environment target
+    /// accelerations `qaccs[env_id]`.
+    pub fn inverse_dynamics_rne_all(
+        &mut self,
+        qaccs: &[Vec<f64>],
+    ) -> Result<Vec<Result<Vec<f64>, RoboticsImportError>>, RoboticsImportError> {
+        if qaccs.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "qaccs",
+                detail: format!(
+                    "expected {} qacc vectors, got {}",
+                    self.env_count(),
+                    qaccs.len()
+                ),
+            });
+        }
+        let task = SceneBatchTask::InverseDynamicsRne {
+            qaccs: qaccs.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_vec_f64)
+            .collect())
+    }
+
     /// Reset every environment in parallel to its neutral state and clear quarantine on success.
     pub fn reset_to_neutral_all(&mut self) -> Vec<Result<(), RoboticsImportError>> {
         self.dispatch(SceneBatchTask::ResetNeutralAll)
@@ -1451,6 +1611,143 @@ fn execute_one(
                 Err(_) => SceneBatchOutcome::StepObserveAndRender {
                     result: Err(panic_err()),
                     quarantine: true,
+                },
+            }
+        }
+        SceneBatchTask::BodyPosesByName {
+            body_name,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::Pose {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| guard.body_pose_by_name(body_name))) {
+                Ok(result) => SceneBatchOutcome::Pose {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::Pose {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::SitePosesByName {
+            site_name,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::Pose {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| guard.site_pose_by_name(site_name))) {
+                Ok(result) => SceneBatchOutcome::Pose {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::Pose {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::SiteJacobiansByName {
+            site_name,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::Jacobian {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| guard.site_jacobian_by_name(site_name))) {
+                Ok(result) => SceneBatchOutcome::Jacobian {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::Jacobian {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::FullMassMatrices { quarantined } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::VecF64 {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| guard.full_mass_matrix())) {
+                Ok(result) => SceneBatchOutcome::VecF64 {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::VecF64 {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::BiasForces { quarantined } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::VecF64 {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| guard.bias_forces())) {
+                Ok(result) => SceneBatchOutcome::VecF64 {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::VecF64 {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::InverseDynamicsRne { qaccs, quarantined } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::VecF64 {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| {
+                guard.inverse_dynamics_rne(&qaccs[env_id])
+            })) {
+                Ok(result) => SceneBatchOutcome::VecF64 {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::VecF64 {
+                    result: Err(panic_err()),
+                    panicked: true,
                 },
             }
         }
@@ -2151,6 +2448,156 @@ endsolid cube
                 ps4.left.depth_m, ps4.right.depth_m,
                 "stereo baseline 0.10 m must yield distinct left/right parallax depths"
             );
+        }
+    }
+
+    #[test]
+    fn parallel_osc_wbc_poses_jacobians_mass_bias_and_rne_are_0_ulp_across_workers() {
+        let xml = r#"
+<mujoco model="batch_osc_2link">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="link1" pos="0 0 1.0">
+      <joint name="j1" type="hinge" axis="0 1 0" damping="0.1"/>
+      <inertial pos="0 0 -0.25" mass="1.2" diaginertia="0.03 0.03 0.01"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -0.5" size="0.03"/>
+      <body name="link2" pos="0 0 -0.5">
+        <joint name="j2" type="hinge" axis="0 1 0" damping="0.05"/>
+        <inertial pos="0 0 -0.20" mass="0.8" diaginertia="0.02 0.02 0.01"/>
+        <geom type="capsule" fromto="0 0 0 0 0 -0.4" size="0.025"/>
+        <site name="ee_tip" pos="0 0 -0.4" size="0.01"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="m1" joint="j1" gear="1"/>
+    <motor name="m2" joint="j2" gear="1"/>
+  </actuator>
+</mujoco>"#;
+
+        let mut b1 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("1-worker batch");
+        let mut b4 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("4-worker batch");
+
+        let ctrls = vec![
+            vec![1.5, -0.5],
+            vec![-2.0, 1.0],
+            vec![0.4, 2.2],
+            vec![-1.2, -1.8],
+        ];
+        for _ in 0..25 {
+            let r1 = b1.step_ctrl_all(0.002, &ctrls).unwrap();
+            let r4 = b4.step_ctrl_all(0.002, &ctrls).unwrap();
+            assert!(r1.iter().all(Result::is_ok) && r4.iter().all(Result::is_ok));
+        }
+
+        let qaccs = vec![
+            vec![1.0, -2.0],
+            vec![-0.5, 3.0],
+            vec![2.5, 0.25],
+            vec![-1.5, -1.0],
+        ];
+        let bp1 = b1.body_poses_by_name_all("link2");
+        let bp4 = b4.body_poses_by_name_all("link2");
+        let sp1 = b1.site_poses_by_name_all("ee_tip");
+        let sp4 = b4.site_poses_by_name_all("ee_tip");
+        let sj1 = b1.site_jacobians_by_name_all("ee_tip");
+        let sj4 = b4.site_jacobians_by_name_all("ee_tip");
+        let mm1 = b1.full_mass_matrices_all();
+        let mm4 = b4.full_mass_matrices_all();
+        let bf1 = b1.bias_forces_all();
+        let bf4 = b4.bias_forces_all();
+        let rne1 = b1.inverse_dynamics_rne_all(&qaccs).unwrap();
+        let rne4 = b4.inverse_dynamics_rne_all(&qaccs).unwrap();
+
+        for env_id in 0..4 {
+            let p1 = bp1[env_id].as_ref().unwrap().translation();
+            let p4 = bp4[env_id].as_ref().unwrap().translation();
+            assert_eq!(p1.x.to_bits(), p4.x.to_bits());
+            assert_eq!(p1.y.to_bits(), p4.y.to_bits());
+            assert_eq!(p1.z.to_bits(), p4.z.to_bits());
+
+            let s1 = sp1[env_id].as_ref().unwrap().translation();
+            let s4 = sp4[env_id].as_ref().unwrap().translation();
+            assert_eq!(s1.x.to_bits(), s4.x.to_bits());
+            assert_eq!(s1.z.to_bits(), s4.z.to_bits());
+
+            let j1 = sj1[env_id].as_ref().unwrap();
+            let j4 = sj4[env_id].as_ref().unwrap();
+            assert_eq!(j1.jac_lin.len(), 2);
+            assert_eq!(
+                j1.jac_lin
+                    .iter()
+                    .flatten()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                j4.jac_lin
+                    .iter()
+                    .flatten()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                j1.jac_ang
+                    .iter()
+                    .flatten()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                j4.jac_ang
+                    .iter()
+                    .flatten()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>()
+            );
+
+            let m1 = mm1[env_id].as_ref().unwrap();
+            let m4 = mm4[env_id].as_ref().unwrap();
+            let bias1 = bf1[env_id].as_ref().unwrap();
+            let bias4 = bf4[env_id].as_ref().unwrap();
+            let tau1 = rne1[env_id].as_ref().unwrap();
+            let tau4 = rne4[env_id].as_ref().unwrap();
+            assert_eq!(
+                m1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                m4.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                bias1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                bias4.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                tau1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                tau4.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+
+            // Exact algebraic consistency: tau = M(q) * qacc + bias(q, qvel)!
+            let qa = &qaccs[env_id];
+            for row in 0..2 {
+                let lhs = m4[row * 2] * qa[0] + m4[row * 2 + 1] * qa[1] + bias4[row];
+                assert!(
+                    (lhs - tau4[row]).abs() < 1.0e-11,
+                    "env {env_id} row {row}: M*qacc+bias={lhs} vs rne={}",
+                    tau4[row]
+                );
+            }
+        }
+        // Misspelled name refuses without quarantining any environment.
+        let bad = b4.site_jacobians_by_name_all("missing_site");
+        assert!(bad.iter().all(Result::is_err));
+        for env_id in 0..4 {
+            assert!(!b4.is_quarantined(env_id).unwrap());
         }
     }
 }

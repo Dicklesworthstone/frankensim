@@ -162,6 +162,46 @@ enum FlexOwner {
     },
 }
 
+/// Hit record returned by [`LoadedFlexRoboticsScene::raycast_flex`] and
+/// [`LoadedFlexRoboticsScene::pick_flex_camera_pixel`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlexRayHit {
+    /// Index of the hit `<flexcomp>` deformable body.
+    pub flex_idx: usize,
+    /// Declared name of the hit `<flexcomp>` body.
+    pub flex_name: String,
+    /// Index into [`LoadedFlexRoboticsScene::flex_surface_triangles`] for `flex_idx`.
+    pub triangle_idx: usize,
+    /// Nearest deformable vertex index on the hit triangle (preferring unpinned nodes).
+    pub nearest_node_idx: usize,
+    /// Barycentric coordinates `[w0, w1, w2]` on the hit triangle.
+    pub barycentric: [f64; 3],
+    /// Ray hit distance `[m]` along the normalized ray direction.
+    pub distance_m: f64,
+    /// World-frame hit point `[m]`.
+    pub point_world: [f64; 3],
+    /// Unit world-frame surface normal oriented facing the incoming ray.
+    pub normal_world: [f64; 3],
+}
+
+/// Interactive spring-damper 3D manipulation handle pulling one deformable node
+/// toward `target_world` (`F = clamp(k * (target - x) - c * v, max_force_n)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlexSpringDrag {
+    /// Target `<flexcomp>` index.
+    pub flex_idx: usize,
+    /// Target deformable vertex index within `flex_idx`.
+    pub node_idx: usize,
+    /// World-frame target pull point `[m]`.
+    pub target_world: [f64; 3],
+    /// Spring stiffness `k >= 0` `[N/m]`.
+    pub stiffness_n_m: f64,
+    /// Viscous damping `c >= 0` `[N·s/m]`.
+    pub damping_n_s_m: f64,
+    /// Euclidean force cap `max_force_n > 0` `[N]`.
+    pub max_force_n: f64,
+}
+
 /// Complete deterministic snapshot of a [`LoadedFlexRoboticsScene`] enabling 0-ULP
 /// rollback across both articulated rigid state and all deformable solids/shells.
 #[derive(Clone, Debug)]
@@ -171,6 +211,8 @@ pub struct LoadedFlexRoboticsCheckpoint {
     al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     self_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     flex_flex_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
+    spring_drag: Option<FlexSpringDrag>,
+    external_nodal_forces: BTreeMap<(usize, usize), [f64; 3]>,
     last_reaction_qfrc: Vec<f64>,
 }
 
@@ -206,6 +248,8 @@ pub struct LoadedFlexRoboticsScene {
     al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     self_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     flex_flex_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
+    spring_drag: Option<FlexSpringDrag>,
+    external_nodal_forces: BTreeMap<(usize, usize), [f64; 3]>,
     narrow_scratch: NarrowphaseScratch,
     last_flex_receipts: Vec<FlexStepReceipt>,
     last_reaction_qfrc: Vec<f64>,
@@ -328,6 +372,8 @@ impl LoadedFlexRoboticsScene {
             al_multipliers: BTreeMap::new(),
             self_al_multipliers: BTreeMap::new(),
             flex_flex_al_multipliers: BTreeMap::new(),
+            spring_drag: None,
+            external_nodal_forces: BTreeMap::new(),
             narrow_scratch: NarrowphaseScratch::default(),
             last_flex_receipts: Vec::new(),
             last_reaction_qfrc: vec![0.0_f64; nv],
@@ -639,6 +685,219 @@ impl LoadedFlexRoboticsScene {
         }
     }
 
+    /// Cast a ray `(origin, dir)` up to `cutoff_m` against every live deformable
+    /// surface triangle (2D shells and 3D solid exterior boundary faces) via exact
+    /// two-sided Möller–Trumbore intersection, returning the closest [`FlexRayHit`].
+    pub fn raycast_flex(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        cutoff_m: f64,
+    ) -> Result<Option<FlexRayHit>, FlexCompRuntimeError> {
+        if !origin.iter().all(|v| v.is_finite()) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "origin",
+                detail: "ray origin must contain finite coordinates".to_owned(),
+            });
+        }
+        if !dir.iter().all(|v| v.is_finite()) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "dir",
+                detail: "ray direction must contain finite components".to_owned(),
+            });
+        }
+        let d_len = det::sqrt(dot3(dir, dir));
+        if d_len <= 1.0e-15 {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "dir",
+                detail: "ray direction must have nonzero norm".to_owned(),
+            });
+        }
+        if !(cutoff_m.is_finite() && cutoff_m > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "cutoff_m",
+                detail: format!("cutoff_m must be finite and > 0, got {cutoff_m}"),
+            });
+        }
+        let udir = [dir[0] / d_len, dir[1] / d_len, dir[2] / d_len];
+        let mut best: Option<FlexRayHit> = None;
+        let mut best_t = cutoff_m;
+
+        for (fi, fc) in self.flexcomps.iter().enumerate() {
+            let (pos, pinned) = match fc {
+                CompiledMjcfFlexComp::Solid3d(s) => (s.state.flex_pos.as_slice(), s.pinned.as_slice()),
+                CompiledMjcfFlexComp::Shell2d(s) => (s.pos.as_slice(), s.pinned.as_slice()),
+            };
+            let tris = &self.surface_triangles[fi];
+            for (ti, &tri) in tris.iter().enumerate() {
+                let p0 = pos[tri[0]];
+                let p1 = pos[tri[1]];
+                let p2 = pos[tri[2]];
+                let Some((t, w1, w2)) = ray_triangle_intersect(origin, udir, p0, p1, p2) else {
+                    continue;
+                };
+                if t < 0.0 || t > best_t {
+                    continue;
+                }
+                let w0 = (1.0 - w1 - w2).max(0.0);
+                let weights = [w0, w1, w2];
+                let mut face_n = unit_tri_normal(p0, p1, p2);
+                if dot3(face_n, udir) > 0.0 {
+                    face_n = [-face_n[0], -face_n[1], -face_n[2]];
+                }
+                // Pick the highest-weight unpinned vertex on the hit triangle (falling back to
+                // highest-weight overall if all 3 vertices are pinned).
+                let mut chosen_node = tri[0];
+                let mut chosen_w = -1.0_f64;
+                let mut found_unpinned = false;
+                for (&vi, &wk) in tri.iter().zip(weights.iter()) {
+                    let is_free = !pinned[vi];
+                    if (is_free && !found_unpinned)
+                        || (is_free == found_unpinned && wk > chosen_w)
+                    {
+                        chosen_node = vi;
+                        chosen_w = wk;
+                        found_unpinned = is_free;
+                    }
+                }
+                best_t = t;
+                best = Some(FlexRayHit {
+                    flex_idx: fi,
+                    flex_name: self.flex_names[fi].clone(),
+                    triangle_idx: ti,
+                    nearest_node_idx: chosen_node,
+                    barycentric: weights,
+                    distance_m: t,
+                    point_world: [
+                        origin[0] + t * udir[0],
+                        origin[1] + t * udir[1],
+                        origin[2] + t * udir[2],
+                    ],
+                    normal_world: face_n,
+                });
+            }
+        }
+        Ok(best)
+    }
+
+    /// Pick a deformable surface triangle and nearest node through pixel `(col, row)` of
+    /// named MJCF `<camera>` at resolution `width × height`, honoring all 5 camera tracking
+    /// modes and both perspective and orthographic projections.
+    pub fn pick_flex_camera_pixel(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        col: u32,
+        row: u32,
+        cutoff_m: f64,
+    ) -> Result<Option<FlexRayHit>, FlexCompRuntimeError> {
+        let (origin, dir) = self
+            .scene
+            .camera_pixel_ray(camera_name, width, height, col, row)?;
+        self.raycast_flex(origin, dir, cutoff_m)
+    }
+
+    /// Activate or update an interactive 3D spring-damper pull handle on one deformable node.
+    pub fn set_flex_spring_drag(&mut self, drag: FlexSpringDrag) -> Result<(), FlexCompRuntimeError> {
+        let n = self.flexcomps.len();
+        let Some(pos) = self.flex_positions(drag.flex_idx) else {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "drag.flex_idx",
+                detail: format!("flex_idx {} out of range (nflex={n})", drag.flex_idx),
+            });
+        };
+        if drag.node_idx >= pos.len() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "drag.node_idx",
+                detail: format!(
+                    "node_idx {} out of range for flex {} (n_nodes={})",
+                    drag.node_idx,
+                    drag.flex_idx,
+                    pos.len()
+                ),
+            });
+        }
+        if !drag.target_world.iter().all(|v| v.is_finite()) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "drag.target_world",
+                detail: "target_world must contain finite coordinates".to_owned(),
+            });
+        }
+        if !(drag.stiffness_n_m.is_finite() && drag.stiffness_n_m >= 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "drag.stiffness_n_m",
+                detail: format!("stiffness_n_m must be finite and >= 0, got {}", drag.stiffness_n_m),
+            });
+        }
+        if !(drag.damping_n_s_m.is_finite() && drag.damping_n_s_m >= 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "drag.damping_n_s_m",
+                detail: format!("damping_n_s_m must be finite and >= 0, got {}", drag.damping_n_s_m),
+            });
+        }
+        if !(drag.max_force_n.is_finite() && drag.max_force_n > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "drag.max_force_n",
+                detail: format!("max_force_n must be finite and > 0, got {}", drag.max_force_n),
+            });
+        }
+        self.spring_drag = Some(drag);
+        Ok(())
+    }
+
+    /// Release any active interactive deformable spring-damper drag handle.
+    pub fn clear_flex_spring_drag(&mut self) {
+        self.spring_drag = None;
+    }
+
+    /// Currently active interactive deformable spring-damper drag handle, if any.
+    #[must_use]
+    pub const fn active_flex_spring_drag(&self) -> Option<FlexSpringDrag> {
+        self.spring_drag
+    }
+
+    /// Set a persistent external world-frame force `[N]` applied to `(flex_idx, node_idx)`
+    /// during every subsequent step (setting `[0, 0, 0]` removes the entry).
+    pub fn set_flex_node_external_force(
+        &mut self,
+        flex_idx: usize,
+        node_idx: usize,
+        force_world_n: [f64; 3],
+    ) -> Result<(), FlexCompRuntimeError> {
+        let n = self.flexcomps.len();
+        let Some(pos) = self.flex_positions(flex_idx) else {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!("flex_idx {flex_idx} out of range (nflex={n})"),
+            });
+        };
+        if node_idx >= pos.len() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "node_idx",
+                detail: format!("node_idx {node_idx} out of range (n_nodes={})", pos.len()),
+            });
+        }
+        if !force_world_n.iter().all(|v| v.is_finite()) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "force_world_n",
+                detail: "force_world_n must contain finite entries".to_owned(),
+            });
+        }
+        if force_world_n == [0.0, 0.0, 0.0] {
+            self.external_nodal_forces.remove(&(flex_idx, node_idx));
+        } else {
+            self.external_nodal_forces
+                .insert((flex_idx, node_idx), force_world_n);
+        }
+        Ok(())
+    }
+
+    /// Clear all persistent external nodal forces across all deformable bodies.
+    pub fn clear_flex_external_forces(&mut self) {
+        self.external_nodal_forces.clear();
+    }
+
     /// Capture a complete deterministic checkpoint covering both rigid and deformable state.
     #[must_use]
     pub fn checkpoint_full(&self) -> LoadedFlexRoboticsCheckpoint {
@@ -648,6 +907,8 @@ impl LoadedFlexRoboticsScene {
             al_multipliers: self.al_multipliers.clone(),
             self_al_multipliers: self.self_al_multipliers.clone(),
             flex_flex_al_multipliers: self.flex_flex_al_multipliers.clone(),
+            spring_drag: self.spring_drag,
+            external_nodal_forces: self.external_nodal_forces.clone(),
             last_reaction_qfrc: self.last_reaction_qfrc.clone(),
         }
     }
@@ -672,6 +933,8 @@ impl LoadedFlexRoboticsScene {
         self.al_multipliers = cp.al_multipliers.clone();
         self.self_al_multipliers = cp.self_al_multipliers.clone();
         self.flex_flex_al_multipliers = cp.flex_flex_al_multipliers.clone();
+        self.spring_drag = cp.spring_drag;
+        self.external_nodal_forces = cp.external_nodal_forces.clone();
         self.last_reaction_qfrc = cp.last_reaction_qfrc.clone();
         self.last_flex_receipts.clear();
         Ok(())
@@ -695,6 +958,8 @@ impl LoadedFlexRoboticsScene {
         self.al_multipliers.clear();
         self.self_al_multipliers.clear();
         self.flex_flex_al_multipliers.clear();
+        self.spring_drag = None;
+        self.external_nodal_forces.clear();
         self.last_flex_receipts.clear();
         self.last_reaction_qfrc.fill(0.0);
         self.sync_pinned_nodes_to_owners(self.scene.default_dt_s)?;
@@ -1519,8 +1784,15 @@ impl LoadedFlexRoboticsScene {
 
         for fi in 0..n_flex {
             let contact_margin_m = flex_meta[fi].1;
+            let n_nodes = flex_meta[fi].3;
             let specs = &per_flex_specs[fi];
             let mut evals = Vec::with_capacity(specs.len());
+            let ext_forces_opt = self.build_external_nodal_forces(
+                fi,
+                n_nodes,
+                &pre_pos[fi],
+                &pre_vel[fi],
+            );
             let (receipt, is_shell) = match &mut self.flexcomps[fi] {
                 CompiledMjcfFlexComp::Solid3d(solid) => {
                     let rec = step_coupled_flex_rigid_into(
@@ -1529,7 +1801,7 @@ impl LoadedFlexRoboticsScene {
                         Some(&solid.pinned),
                         Some(&solid.plastic),
                         &[],
-                        None,
+                        ext_forces_opt.as_deref(),
                         None,
                         specs,
                         dt_s,
@@ -1541,7 +1813,12 @@ impl LoadedFlexRoboticsScene {
                     (FlexStepReceipt::Solid3d(rec), false)
                 }
                 CompiledMjcfFlexComp::Shell2d(shell) => {
-                    let rec = shell.step_with_contacts(dt_s, specs, None, Some(&mut evals))?;
+                    let rec = shell.step_with_contacts(
+                        dt_s,
+                        specs,
+                        ext_forces_opt.as_deref(),
+                        Some(&mut evals),
+                    )?;
                     (FlexStepReceipt::Shell2d(rec), true)
                 }
             };
@@ -1784,6 +2061,92 @@ impl LoadedFlexRoboticsScene {
             reaction_qfrc,
         ))
     }
+
+    fn build_external_nodal_forces(
+        &self,
+        flex_idx: usize,
+        n_nodes: usize,
+        pre_pos: &[[f64; 3]],
+        pre_vel: &[[f64; 3]],
+    ) -> Option<Vec<[f64; 3]>> {
+        let drag_matches = self.spring_drag.filter(|d| d.flex_idx == flex_idx);
+        let has_ext = self
+            .external_nodal_forces
+            .range((flex_idx, 0)..=(flex_idx, usize::MAX))
+            .next()
+            .is_some();
+        if drag_matches.is_none() && !has_ext {
+            return None;
+        }
+        let mut forces = vec![[0.0_f64; 3]; n_nodes];
+        for (&(_, ni), &f) in self
+            .external_nodal_forces
+            .range((flex_idx, 0)..=(flex_idx, usize::MAX))
+        {
+            if ni < n_nodes {
+                forces[ni][0] += f[0];
+                forces[ni][1] += f[1];
+                forces[ni][2] += f[2];
+            }
+        }
+        if let Some(drag) = drag_matches
+            && drag.node_idx < n_nodes
+        {
+            let x = pre_pos[drag.node_idx];
+            let v = pre_vel[drag.node_idx];
+            let mut fx = drag.stiffness_n_m * (drag.target_world[0] - x[0])
+                - drag.damping_n_s_m * v[0];
+            let mut fy = drag.stiffness_n_m * (drag.target_world[1] - x[1])
+                - drag.damping_n_s_m * v[1];
+            let mut fz = drag.stiffness_n_m * (drag.target_world[2] - x[2])
+                - drag.damping_n_s_m * v[2];
+            let mag = det::sqrt(fx * fx + fy * fy + fz * fz);
+            if mag > drag.max_force_n && mag > 1.0e-15 {
+                let s = drag.max_force_n / mag;
+                fx *= s;
+                fy *= s;
+                fz *= s;
+            }
+            forces[drag.node_idx][0] += fx;
+            forces[drag.node_idx][1] += fy;
+            forces[drag.node_idx][2] += fz;
+        }
+        Some(forces)
+    }
+}
+
+/// Exact two-sided Möller–Trumbore ray-triangle intersection returning `(t, w1, w2)`.
+fn ray_triangle_intersect(
+    origin: [f64; 3],
+    dir: [f64; 3],
+    a: [f64; 3],
+    b: [f64; 3],
+    c: [f64; 3],
+) -> Option<(f64, f64, f64)> {
+    const EPS: f64 = 1.0e-12;
+    let e1 = sub3(b, a);
+    let e2 = sub3(c, a);
+    let h = cross3(dir, e2);
+    let det_val = dot3(e1, h);
+    if det_val.abs() <= EPS {
+        return None;
+    }
+    let inv_det = 1.0 / det_val;
+    let s = sub3(origin, a);
+    let u = inv_det * dot3(s, h);
+    if !(-EPS..=1.0 + EPS).contains(&u) {
+        return None;
+    }
+    let q = cross3(s, e1);
+    let v = inv_det * dot3(dir, q);
+    if v < -EPS || u + v > 1.0 + EPS {
+        return None;
+    }
+    let t = inv_det * dot3(e2, q);
+    if t < 0.0 || !t.is_finite() {
+        return None;
+    }
+    Some((t, u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
 }
 
 fn flex_pos_vel_slices(fc: &CompiledMjcfFlexComp) -> (&[[f64; 3]], &[[f64; 3]]) {
@@ -2768,5 +3131,137 @@ mod tests {
         assert!(gas_reset.gauge_pressure_pa.abs() < 1.0e-9);
         flex_scene.detach_flex_cavity_gas(bladder_idx).expect("detach");
         assert!(flex_scene.flex_cavity_gas_state(bladder_idx).unwrap().is_none());
+    }
+
+    #[test]
+    fn camera_pick_and_spring_drag_lifts_cloth_and_pulls_sponge_with_0_ulp_replay() {
+        let xml = r#"
+<mujoco model="interactive_flex_pick_and_drag">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.4 0.005 0.0001"/>
+    <camera name="top_cam" pos="0 0 1.2" quat="1 0 0 0" fovy="45"/>
+    <body name="ref_post" pos="-2 0 0.5">
+      <joint name="j_ref" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="ref_box" type="box" size="0.04 0.04 0.04"/>
+    </body>
+    <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
+              spacing="0.08 0.08 0.01" pos="0 0 0.10" mass="0.3" radius="0.004" dof="full">
+      <elasticity young="60000" poisson="0.25" damping="0.04" elastic2d="both" thickness="0.004"/>
+      <contact friction="0.6" passive="true"/>
+      <pin id="0 2"/>
+    </flexcomp>
+    <flexcomp name="sponge" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.05 0.05 0.05" pos="0.60 0 0.055" mass="0.6" radius="0.004" dof="trilinear">
+      <elasticity young="200000" poisson="0.30" damping="0.04"/>
+      <contact friction="0.3" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load interactive flex scene");
+        let cloth_idx = flex_scene.flex_index_by_name("cloth").unwrap();
+        let sponge_idx = flex_scene.flex_index_by_name("sponge").unwrap();
+
+        // Pick center pixel of top_cam (looking straight down -Z from z=1.2 onto cloth at z=0.10).
+        let hit = flex_scene
+            .pick_flex_camera_pixel("top_cam", 64, 64, 32, 32, 5.0)
+            .expect("pick camera pixel")
+            .expect("center pixel must hit cloth");
+        assert_eq!(hit.flex_idx, cloth_idx);
+        assert_eq!(hit.flex_name, "cloth");
+        assert!((hit.distance_m - 1.10).abs() < 0.02, "got d={}", hit.distance_m);
+        assert!((hit.point_world[2] - 0.10).abs() < 1.0e-6);
+        assert!(hit.normal_world[2] > 0.99);
+        let picked_node = hit.nearest_node_idx;
+        let z_before = flex_scene.flex_positions(cloth_idx).unwrap()[picked_node][2];
+
+        // Pull the picked cloth node upward with an interactive spring-damper handle AND pull
+        // the 3D sponge horizontally in +X with an explicit nodal force!
+        flex_scene
+            .set_flex_spring_drag(FlexSpringDrag {
+                flex_idx: cloth_idx,
+                node_idx: picked_node,
+                target_world: [0.0, 0.0, 0.30],
+                stiffness_n_m: 120.0,
+                damping_n_s_m: 6.0,
+                max_force_n: 30.0,
+            })
+            .expect("set spring drag");
+        flex_scene
+            .set_flex_node_external_force(sponge_idx, 0, [8.0, 0.0, 0.0])
+            .expect("set sponge nodal pull");
+
+        let mut cp_mid = None;
+        for step_i in 1..=100 {
+            if step_i == 50 {
+                cp_mid = Some(flex_scene.checkpoint_full());
+            }
+            flex_scene.step_ctrl_default(&[]).expect("step drag");
+        }
+        let z_after = flex_scene.flex_positions(cloth_idx).unwrap()[picked_node][2];
+        assert!(
+            z_after > z_before + 0.08,
+            "spring drag must lift picked cloth node substantially: before={z_before:.4}, after={z_after:.4}"
+        );
+        // Pinned corner node 0 stays strictly anchored at z = 0.10!
+        assert!((flex_scene.flex_positions(cloth_idx).unwrap()[0][2] - 0.10).abs() < 1.0e-12);
+        // 3D sponge pulled in +X across the floor!
+        assert!(
+            flex_scene.flex_center_of_mass(sponge_idx).unwrap()[0] > 0.62,
+            "external nodal force must pull sponge in +X, got com_x={}",
+            flex_scene.flex_center_of_mass(sponge_idx).unwrap()[0]
+        );
+
+        // 0-ULP checkpoint/restore replay parity across active spring-drag & external forces!
+        let cloth_final = flex_scene.flex_positions(cloth_idx).unwrap().to_vec();
+        let sponge_final = flex_scene.flex_positions(sponge_idx).unwrap().to_vec();
+        flex_scene.restore_full(&cp_mid.unwrap()).expect("restore");
+        assert!(flex_scene.active_flex_spring_drag().is_some());
+        for _ in 50..=100 {
+            flex_scene.step_ctrl_default(&[]).expect("replay");
+        }
+        for (a, b) in flex_scene
+            .flex_positions(cloth_idx)
+            .unwrap()
+            .iter()
+            .zip(cloth_final.iter())
+        {
+            for k in 0..3 {
+                assert_eq!(a[k].to_bits(), b[k].to_bits());
+            }
+        }
+        for (a, b) in flex_scene
+            .flex_positions(sponge_idx)
+            .unwrap()
+            .iter()
+            .zip(sponge_final.iter())
+        {
+            for k in 0..3 {
+                assert_eq!(a[k].to_bits(), b[k].to_bits());
+            }
+        }
+
+        // Fail-closed validation & clean reset clearing.
+        assert!(
+            flex_scene
+                .set_flex_spring_drag(FlexSpringDrag {
+                    flex_idx: cloth_idx,
+                    node_idx: picked_node,
+                    target_world: [0.0, 0.0, 0.3],
+                    stiffness_n_m: -1.0,
+                    damping_n_s_m: 1.0,
+                    max_force_n: 10.0,
+                })
+                .is_err()
+        );
+        flex_scene.reset_to_neutral().expect("reset neutral");
+        assert!(flex_scene.active_flex_spring_drag().is_none());
     }
 }
