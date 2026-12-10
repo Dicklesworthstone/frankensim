@@ -666,6 +666,21 @@ name = "fs-iface"
 version = "0.0.1"
 
 [[package]]
+name = "fs-io"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
+ "fs-evidence",
+ "fs-exec",
+ "fs-geom",
+ "fs-math",
+ "fs-obs",
+ "fs-qty",
+ "fs-rep-mesh",
+ "fs-rep-sdf",
+]
+
+[[package]]
 name = "fs-ivl"
 version = "0.0.1"
 dependencies = [
@@ -735,6 +750,28 @@ dependencies = [
  "fs-ports",
  "fs-simd",
  "fs-solver",
+ "fs-time",
+ "fs-tribo",
+]
+
+[[package]]
+name = "fs-mbd-material"
+version = "0.0.1"
+dependencies = [
+ "fs-contact",
+ "fs-exec",
+ "fs-ga",
+ "fs-geom",
+ "fs-io",
+ "fs-la",
+ "fs-matdb",
+ "fs-material",
+ "fs-math",
+ "fs-mbd",
+ "fs-qty",
+ "fs-query",
+ "fs-rep-mesh",
+ "fs-thermal",
  "fs-time",
  "fs-tribo",
 ]
@@ -882,6 +919,7 @@ dependencies = [
  "fs-exec",
  "fs-geom",
  "fs-ivl",
+ "fs-math",
  "fs-mesh",
  "fs-obs",
  "fs-rep-frep",
@@ -950,14 +988,24 @@ name = "fs-runtime"
 version = "0.0.1"
 dependencies = [
  "fs-alloc",
+ "fs-contact",
  "fs-control",
  "fs-exec",
  "fs-fsim",
+ "fs-ga",
+ "fs-geom",
+ "fs-io",
  "fs-matdb",
+ "fs-math",
+ "fs-mbd",
+ "fs-mbd-material",
  "fs-ports",
  "fs-qty",
+ "fs-query",
+ "fs-rep-sdf",
  "fs-scenario",
  "fs-system",
+ "fs-viz",
 ]
 
 [[package]]
@@ -965,6 +1013,9 @@ name = "fs-runtime-wasm"
 version = "0.0.1"
 dependencies = [
  "asupersync",
+ "fs-ga",
+ "fs-mbd",
+ "fs-mbd-material",
  "fs-runtime",
  "wasm-bindgen",
 ]
@@ -1130,6 +1181,14 @@ dependencies = [
  "fs-ports",
  "fs-qty",
  "fs-rand",
+]
+
+[[package]]
+name = "fs-viz"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
+ "fs-exec",
 ]
 
 [[package]]

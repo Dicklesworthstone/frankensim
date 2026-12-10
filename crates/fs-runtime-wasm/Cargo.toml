@@ -14,7 +14,21 @@ crate-type = ["cdylib", "rlib"]
 [package.metadata.frankensim]
 layer = "L6"
 
+[features]
+default = []
+# Opt in to MJCF/URDF/.mjz robotics simulation, interactive Studio pacing/history,
+# depth-camera rendering, signed distance queries, and DebugScene JSON overlays.
+robotics = [
+    "fs-runtime/robotics-import",
+    "dep:fs-ga",
+    "dep:fs-mbd",
+    "dep:fs-mbd-material",
+]
+
 [dependencies]
+fs-ga = { path = "../fs-ga", optional = true }
+fs-mbd = { path = "../fs-mbd", optional = true }
+fs-mbd-material = { path = "../fs-mbd-material", optional = true }
 fs-runtime = { path = "../fs-runtime" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

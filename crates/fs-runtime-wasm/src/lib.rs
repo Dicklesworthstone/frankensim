@@ -13,6 +13,14 @@ use fs_runtime::{
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+/// Browser / Node `wasm-bindgen` robotics simulation surface (`WasmRoboticsScene`,
+/// `WasmRoboticsCheckpoint`; opt-in feature `robotics`).
+#[cfg(feature = "robotics")]
+pub mod robotics;
+
+#[cfg(feature = "robotics")]
+pub use robotics::{WasmRoboticsCheckpoint, WasmRoboticsScene};
+
 /// Browser / Node / AudioWorklet wrapper around [`AssemblyRuntime`].
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WasmRuntime {

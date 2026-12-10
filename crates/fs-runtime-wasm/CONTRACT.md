@@ -18,6 +18,17 @@
   callbacks; these objects are not serialized saves and should be freed by the
   JavaScript host when no longer needed.
 
+- **`robotics` opt-in feature (`WasmRoboticsScene`, `WasmRoboticsCheckpoint`)**:
+  wraps `fs_runtime::robotics_import::LoadedRoboticsScene` for browser/Node hosts
+  with zero bloat to the default `WasmRuntime` build. Exposes `from_mjcf`,
+  `from_urdf`, `from_mjz`, `scene_summary_json`, `step_ctrl`, `step_ctrl_default`,
+  `step_interactive_frame` (driven by `StepControl` and recording into an `O(1)`
+  4 MiB `SimHistory` ring), `set_paused`/`is_paused`/`request_single_step`/`set_speed_scale`,
+  `scrub_history_to`/`scrub_history_by`, `qpos`/`qvel`/`actuator_activations`/
+  `link_poses_flat`/`evaluate_sensors`, `reset_to_neutral`/`reset_to_keyframe`,
+  `checkpoint`/`restore`, `render_depth_camera`, `geom_distance`/`body_distance`,
+  and canonical JSON `debug_scene_json` overlays.
+
 ## Invariants
 Pure Rust (`#![forbid(unsafe_code)]`); delegates all physics, lowering, energy accounting, and admission to `fs-runtime`, `fs-fsim`, and `fs-system`. `slice_packs` validates pack counts (`<= MAX_PACKS = 128`), byte ranges, and exact consumption before forwarding to `AssemblyRuntime::load`.
 
@@ -34,7 +45,9 @@ Delegates to `AssemblyRuntime`'s private `CancelGate::new_clock_free()`; no `Was
 `#![forbid(unsafe_code)]`. Zero `unsafe` blocks.
 
 ## Feature flags
-None. `wasm-bindgen` is confined to `cfg(target_arch = "wasm32")`.
+- Default (`default = []`): exposes `WasmRuntime` and `WasmCheckpoint` only (zero robotics deps).
+- `robotics`: enables `WasmRoboticsScene` and `WasmRoboticsCheckpoint` via `fs-runtime/robotics-import`.
+`wasm-bindgen` is confined to `cfg(target_arch = "wasm32")`.
 
 ## Conformance tests
 Native unit test in `src/lib.rs` and `node --test tests/runtime.test.mjs` verifying dynamic descriptor lookup, bit-for-bit parity on `forced_oscillator.fsim`, `render_f32`, ledger closure, and halt/refusal once-delivery.
