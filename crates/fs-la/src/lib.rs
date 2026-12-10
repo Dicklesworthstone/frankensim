@@ -6,6 +6,8 @@
 //! `cargo run -p xtask -- check-all`.
 
 pub mod batched;
+/// Band-plus-dense-border symmetric positive-definite Cholesky factorization.
+pub mod band_chol;
 pub mod batched_f32;
 pub mod canonical_check;
 pub mod canonical_qr;
