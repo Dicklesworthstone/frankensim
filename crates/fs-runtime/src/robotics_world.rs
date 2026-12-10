@@ -75,6 +75,7 @@ pub use fs_control::sim_control::{
     DivergenceReason, OuControlNoise, SimControlError, SimHistory, SolverStat, StepControl,
     WarningStat,
 };
+use fs_exec::Cx;
 use fs_ga::{Quat, Se3, So3, Twist, Vec3, Wrench};
 use fs_geom::heightfield::HeightFieldChart;
 use fs_math::det;
@@ -124,6 +125,13 @@ use fs_mbd::sensors::{
 };
 use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
+pub use crate::tactile::{
+    RigidPose as TactileRigidPose, RigidTwist as TactileRigidTwist, SlipReduction,
+    TactileChannelMode, TactileError, TactileEvalConfig, TactileEvalReceipt, TactileScratch,
+    TactileTargetGeom, TactileTargetShape, TactileTaxelDescriptor, TactileTaxelSensor,
+    TouchGridContact, TouchGridDeposition, TouchGridDescriptor, TouchGridReceipt, TouchGridSensor,
+    TouchGridTarget, TouchGridWrenchFrame,
+};
 use fs_query::gjk_epa::ConvexGeom;
 use fs_query::hull::ConvexHull;
 use fs_query::primitives::{ColliderPose, ColliderShape, ContactPoint, ContactQuery};
@@ -998,6 +1006,8 @@ pub enum RoboticsWorldError {
     SimControl(SimControlError),
     /// Headless debug overlay scene refusal.
     DebugScene(DebugSceneError),
+    /// Frontier tactile taxel or spherical touch-grid sensor refusal.
+    Tactile(TactileError),
 }
 
 impl fmt::Display for RoboticsWorldError {
@@ -1015,6 +1025,7 @@ impl fmt::Display for RoboticsWorldError {
             Self::SensorBank(e) => write!(f, "sensor bank refusal: {e}"),
             Self::SimControl(e) => write!(f, "sim control error: {e}"),
             Self::DebugScene(e) => write!(f, "debug scene error: {e}"),
+            Self::Tactile(e) => write!(f, "tactile sensor error: {e}"),
         }
     }
 }
@@ -3931,6 +3942,192 @@ impl RoboticsWorld {
             .map_err(RoboticsWorldError::SensorBank)
     }
 
+    /// Map an optional [`RoboticsWorld`] link index (`None` = static world, `Some(li)` =
+    /// articulated link) to the canonical `body_id` used by [`TactileTaxelDescriptor`]
+    /// and [`TouchGridTarget::Body`] (`0` for static world, `li + 1` for dynamic link).
+    #[must_use]
+    pub const fn tactile_body_id(link: Option<usize>) -> u32 {
+        match link {
+            None => 0,
+            Some(li) => (li + 1) as u32,
+        }
+    }
+
+    /// Evaluate a vertex-based [`TactileTaxelSensor`] (`mjSENS_TACTILE`) mounted on
+    /// `(owner_link, local_pose)` against all colliding primitives and [`OctreeSdf`]
+    /// geoms registered in this world.
+    ///
+    /// - Visual-only geoms (`contype == 0 && conaffinity == 0`) and sibling collision
+    ///   geoms welded onto the same dynamic `owner_link` are excluded automatically
+    ///   (while the sensor's own `sensor_geom_id` is passed through so `skipped_self_count`
+    ///   is reported honestly).
+    /// - Moving-surface [`GeomSurfaceVelocity`] on conveyor belts, powered rollers, and
+    ///   turntables is folded into each target's world [`TactileRigidTwist`] so 3-channel
+    ///   taxels measure true surface slip velocity.
+    /// - Unsupported shapes (`HeightField`, `Hull`, `ParametricSdf`, `TriangleMesh`) are
+    ///   gracefully skipped and tallied in the returned [`TactileEvalReceipt`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_tactile_taxels(
+        &mut self,
+        sensor: &TactileTaxelSensor,
+        owner_link: Option<usize>,
+        local_pose: Se3,
+        config: TactileEvalConfig,
+        scratch: &mut TactileScratch,
+        cx: &Cx<'_>,
+        out: &mut [f64],
+    ) -> Result<TactileEvalReceipt, RoboticsWorldError> {
+        if let Some(li) = owner_link
+            && li >= self.model.link_count()
+        {
+            return Err(RoboticsWorldError::Invalid(
+                "tactile sensor owner_link out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &self.model,
+            base,
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        let link_poses = fk.world_from_link;
+        let link_twists = fk.body_twist;
+
+        let sensor_world_se3 = match owner_link {
+            None => local_pose,
+            Some(li) => link_poses[li]
+                .compose(local_pose)
+                .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile sensor world pose"))?,
+        };
+        let sensor_pose = se3_to_tactile_pose(sensor_world_se3)?;
+        let sensor_twist = world_twist_for_local_frame(
+            link_poses,
+            link_twists,
+            owner_link,
+            local_pose,
+            &sensor_pose,
+            GeomSurfaceVelocity::ZERO,
+        )?;
+
+        let self_geom_id = sensor.descriptor().sensor_geom_id;
+        let mut targets: Vec<TactileTargetGeom<'_>> = Vec::with_capacity(self.geoms.len());
+        for (gid, g) in self.geoms.iter().enumerate() {
+            let gid_u32 = gid as u32;
+            let is_self_geom = gid_u32 == self_geom_id;
+            if !is_self_geom {
+                if g.contype == 0 && g.conaffinity == 0 {
+                    continue;
+                }
+                if owner_link.is_some() && g.link == owner_link {
+                    continue;
+                }
+            }
+            let geom_world_se3 = match g.link {
+                None => g.local_pose,
+                Some(li) => link_poses[li]
+                    .compose(g.local_pose)
+                    .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile target pose"))?,
+            };
+            let pose = se3_to_tactile_pose(geom_world_se3)?;
+            let twist = world_twist_for_local_frame(
+                link_poses,
+                link_twists,
+                g.link,
+                g.local_pose,
+                &pose,
+                g.surface_vel,
+            )?;
+            targets.push(TactileTargetGeom {
+                geom_id: gid_u32,
+                body_id: Self::tactile_body_id(g.link),
+                pose,
+                twist,
+                shape: world_shape_to_tactile_shape(&g.shape),
+            });
+        }
+
+        sensor
+            .eval_into(
+                &sensor_pose,
+                &sensor_twist,
+                &targets,
+                config,
+                scratch,
+                cx,
+                out,
+            )
+            .map_err(RoboticsWorldError::Tactile)
+    }
+
+    /// Evaluate a spherical foveal contact-wrench [`TouchGridSensor`] mounted at
+    /// `(owner_link, site_local_pose)` against all active (non-separated) contacts in
+    /// [`Self::last_contacts`].
+    ///
+    /// Uses [`Self::tactile_body_id`] (`0` = static world, `link + 1` = dynamic link)
+    /// and registered geom IDs (`geom_id as u32`, or `u32::MAX` for external contacts).
+    pub fn evaluate_touch_grid(
+        &mut self,
+        sensor: &TouchGridSensor,
+        owner_link: Option<usize>,
+        site_local_pose: Se3,
+        out: &mut [f64],
+    ) -> Result<TouchGridReceipt, RoboticsWorldError> {
+        if let Some(li) = owner_link
+            && li >= self.model.link_count()
+        {
+            return Err(RoboticsWorldError::Invalid(
+                "touch_grid owner_link out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &self.model,
+            base,
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        let site_world_se3 = match owner_link {
+            None => site_local_pose,
+            Some(li) => fk.world_from_link[li]
+                .compose(site_local_pose)
+                .map_err(|_| RoboticsWorldError::Invalid("non-finite touch_grid site pose"))?,
+        };
+        let site_pose = se3_to_tactile_pose(site_world_se3)?;
+
+        let mut grid_contacts: Vec<TouchGridContact> = Vec::with_capacity(self.last_contacts.len());
+        for c in &self.last_contacts {
+            if matches!(c.regime, ContactRegime::Separated) {
+                continue;
+            }
+            grid_contacts.push(TouchGridContact {
+                body1_id: Self::tactile_body_id(c.link_a),
+                body2_id: Self::tactile_body_id(c.link_b),
+                geom1_id: c.geom_a.map_or(u32::MAX, |g| g as u32),
+                geom2_id: c.geom_b.map_or(u32::MAX, |g| g as u32),
+                position_world: c.position,
+                normal_world: c.normal,
+                tangent1_world: c.tangent1,
+                tangent2_world: c.tangent2,
+                wrench_contact: [
+                    c.normal_force_n,
+                    c.friction_force[0],
+                    c.friction_force[1],
+                    c.friction_force[2],
+                    c.friction_force[3],
+                    c.friction_force[4],
+                ],
+            });
+        }
+        sensor
+            .eval_into(&site_pose, &grid_contacts, out)
+            .map_err(RoboticsWorldError::Tactile)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn solve_prepared(
         &mut self,
@@ -6252,6 +6449,107 @@ fn quat_spring_disp(q_wxyz: &[f64], ref_q: Quat) -> Result<Vec3, RoboticsWorldEr
         .compose(cur)
         .map_err(|_| RoboticsWorldError::Invalid("non-finite joint spring rotation diff"))?;
     Ok(rel.log().angular)
+}
+
+fn se3_to_tactile_pose(se3: Se3) -> Result<TactileRigidPose, RoboticsWorldError> {
+    let t = se3.translation();
+    let rm = se3.rotation().matrix().m;
+    if !(t.x.is_finite() && t.y.is_finite() && t.z.is_finite())
+        || rm.iter().any(|v| !v.is_finite())
+    {
+        return Err(RoboticsWorldError::Invalid("non-finite SE(3) pose"));
+    }
+    Ok(TactileRigidPose {
+        position: [t.x, t.y, t.z],
+        rotation: [
+            [rm[0], rm[1], rm[2]],
+            [rm[3], rm[4], rm[5]],
+            [rm[6], rm[7], rm[8]],
+        ],
+    })
+}
+
+fn world_twist_for_local_frame(
+    link_poses: &[Se3],
+    link_twists: &[Twist],
+    link: Option<usize>,
+    local_pose: Se3,
+    world_pose: &TactileRigidPose,
+    surface_vel: GeomSurfaceVelocity,
+) -> Result<TactileRigidTwist, RoboticsWorldError> {
+    let (mut lin_w, mut ang_w) = match link {
+        None => ([0.0_f64; 3], [0.0_f64; 3]),
+        Some(li) => {
+            let tw = link_twists[li];
+            let p_loc = local_pose.translation();
+            let wxp = Vec3::new(
+                tw.angular.y * p_loc.z - tw.angular.z * p_loc.y,
+                tw.angular.z * p_loc.x - tw.angular.x * p_loc.z,
+                tw.angular.x * p_loc.y - tw.angular.y * p_loc.x,
+            );
+            let v_in_link = Vec3::new(
+                tw.linear.x + wxp.x,
+                tw.linear.y + wxp.y,
+                tw.linear.z + wxp.z,
+            );
+            let rot = link_poses[li].rotation();
+            let vw = rot
+                .rotate(v_in_link)
+                .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile rigid twist"))?;
+            let ww = rot
+                .rotate(tw.angular)
+                .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile rigid twist"))?;
+            ([vw.x, vw.y, vw.z], [ww.x, ww.y, ww.z])
+        }
+    };
+    if !surface_vel.is_zero() {
+        let s_lin = world_pose.rotate_vec(surface_vel.linear_local);
+        let s_ang = world_pose.rotate_vec(surface_vel.angular_local);
+        for k in 0..3 {
+            lin_w[k] += s_lin[k];
+            ang_w[k] += s_ang[k];
+        }
+    }
+    if lin_w.iter().chain(&ang_w).any(|v| !v.is_finite()) {
+        return Err(RoboticsWorldError::Invalid(
+            "non-finite tactile rigid twist",
+        ));
+    }
+    Ok(TactileRigidTwist {
+        origin: world_pose.position,
+        linear: lin_w,
+        angular: ang_w,
+    })
+}
+
+fn world_shape_to_tactile_shape(shape: &WorldShape) -> TactileTargetShape<'_> {
+    match shape {
+        WorldShape::Primitive(s) | WorldShape::PrimitiveSdf(s) => match *s {
+            ColliderShape::Plane => TactileTargetShape::Plane,
+            ColliderShape::Sphere { radius } => TactileTargetShape::Sphere { radius },
+            ColliderShape::Box { half_extents } => TactileTargetShape::Box { half_extents },
+            ColliderShape::Capsule {
+                radius,
+                half_length,
+            } => TactileTargetShape::Capsule {
+                radius,
+                half_length,
+            },
+            ColliderShape::Cylinder {
+                radius,
+                half_length,
+            } => TactileTargetShape::Cylinder {
+                radius,
+                half_length,
+            },
+            ColliderShape::Ellipsoid { radii } => TactileTargetShape::Ellipsoid { radii },
+        },
+        WorldShape::OctreeSdf(oct) => TactileTargetShape::OctreeSdf(oct.as_ref()),
+        WorldShape::HeightField(_) => TactileTargetShape::HeightField,
+        WorldShape::Hull(_) | WorldShape::ParametricSdf(_) | WorldShape::TriangleMesh(_) => {
+            TactileTargetShape::MeshWithoutSdf
+        }
+    }
 }
 
 fn se3_to_collider_pose(se3: Se3) -> Result<ColliderPose, RoboticsWorldError> {
@@ -9612,5 +9910,215 @@ mod tests {
                 .set_geom_surface_velocity(0, GeomSurfaceVelocity::linear([f64::NAN, 0.0, 0.0]))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn tactile_taxel_octree_conveyor_slip_and_touch_grid_foveal_wrench_work_live() {
+        use fs_alloc::{ArenaConfig, ArenaPool};
+        use fs_exec::{Budget, CancelGate, ExecMode, StreamKey};
+        use fs_query::sdf::octree_sdf::{OctreeSdf, OctreeSdfConfig};
+
+        let model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "finger_pad",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.0, 0.01),
+            )])
+            .expect("model"),
+        );
+        // Box rests on z=0 plane at z=0.095 (0.005 m into z<=0 plane and overlapping an OctreeSdf cube).
+        let mut w = RoboticsWorld::new(
+            Arc::clone(&model),
+            vec![0.0, 0.0, 0.095, 1.0, 0.0, 0.0, 0.0],
+            vec![0.0; 6],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("world");
+        // Geom 0: moving conveyor belt along +x at 1.2 m/s.
+        w.add_geom(
+            WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.7,
+            )
+            .with_surface_velocity(GeomSurfaceVelocity::linear([1.2, 0.0, 0.0])),
+        )
+        .expect("belt");
+        // Geom 1: finger pad collision box on link 0.
+        let pad_gid = w
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.1, 0.1, 0.1],
+                }),
+                0.7,
+            ))
+            .expect("pad");
+        // Geom 2: visual-only sibling geom on world overlapping the pad (must NOT trigger tactile depth!).
+        let mut vis_geom = WorldGeom::new(
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.095)).expect("vis pose"),
+            WorldShape::Primitive(ColliderShape::Sphere { radius: 0.5 }),
+            0.0,
+        );
+        vis_geom.contype = 0;
+        vis_geom.conaffinity = 0;
+        w.add_geom(vis_geom).expect("visual");
+        // Geom 3: crack-free OctreeSdf static cube centered at (0, 0, -0.04) with half-extent 0.05
+        // (top face at z = +0.01, indenting taxels at z = -0.005 by 0.015 m > plane's 0.005 m).
+        let h = 0.05_f64;
+        let verts = [
+            [-h, -h, -h],
+            [h, -h, -h],
+            [h, h, -h],
+            [-h, h, -h],
+            [-h, -h, h],
+            [h, -h, h],
+            [h, h, h],
+            [-h, h, h],
+        ];
+        let tris = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 3, 7],
+            [2, 7, 6],
+            [1, 2, 6],
+            [1, 6, 5],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let oct = Arc::new(
+            OctreeSdf::from_triangle_mesh(&verts, &tris, OctreeSdfConfig::default())
+                .expect("octree"),
+        );
+        w.add_geom(WorldGeom::new(
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, -0.04)).expect("oct pose"),
+            WorldShape::OctreeSdf(oct),
+            0.5,
+        ))
+        .expect("octree geom");
+
+        // 3x3 tactile patch on bottom face of finger pad (plane_z = -0.1 in pad frame -> z = -0.005 world).
+        let desc = TactileTaxelDescriptor::flat_grid_patch(
+            "pad_skin",
+            pad_gid as u32,
+            RoboticsWorld::tactile_body_id(Some(0)),
+            3,
+            3,
+            0.08,
+            0.08,
+            -0.1,
+            true,
+        )
+        .expect("taxel desc");
+        let taxel_sensor = TactileTaxelSensor::new(desc).expect("taxel sensor");
+        let mut scratch = TactileScratch::new();
+        let mut taxel_out = vec![0.0_f64; taxel_sensor.output_len()];
+        let pool = ArenaPool::new(ArenaConfig::default());
+        let gate = CancelGate::new_clock_free();
+        let rec = pool.scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 1,
+                    kernel_id: 1,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::unlimited(),
+                ExecMode::Deterministic,
+            );
+            w.evaluate_tactile_taxels(
+                &taxel_sensor,
+                Some(0),
+                Se3::identity(),
+                TactileEvalConfig::default(),
+                &mut scratch,
+                &cx,
+                &mut taxel_out,
+            )
+            .expect("eval taxels")
+        });
+        assert_eq!(rec.skipped_self_count, 1, "sensor's own pad geom must be self-skipped");
+        assert_eq!(rec.evaluated_target_count, 2, "belt plane + OctreeSdf cube only (visual excluded)");
+        assert_eq!(rec.active_taxel_count, 9);
+        // Center taxel (idx 4, x=0,y=0,z=-0.005) is indented 0.015 m by the OctreeSdf cube;
+        // corner taxel (idx 0, x=-0.08,y=-0.08,z=-0.005) is outside the cube and indented 0.005 m by belt!
+        let depths = taxel_sensor.depth_channel(&taxel_out);
+        let slip1 = taxel_sensor.slip_t1_channel(&taxel_out).expect("slip1");
+        assert!((depths[4] - 0.015).abs() < 2.0e-3, "OctreeSdf center depth={}", depths[4]);
+        assert!((depths[0] - 0.005).abs() < 1.0e-9, "conveyor corner depth={}", depths[0]);
+        assert!(
+            (slip1[0] - 1.2).abs() < 1.0e-9,
+            "corner taxel on stationary finger must see +1.2 m/s conveyor slip, got {}",
+            slip1[0]
+        );
+
+        // Now step gravity contact on a clean plane+box world and verify TouchGridSensor foveal wrench conservation!
+        let mut wg = RoboticsWorld::new(
+            Arc::clone(&model),
+            vec![0.0, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0],
+            vec![0.0; 6],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("touch grid world");
+        wg.add_geom(WorldGeom::new(
+            None,
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Plane),
+            0.5,
+        ))
+        .expect("floor");
+        wg.add_geom(WorldGeom::new(
+            Some(0),
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Box {
+                half_extents: [0.1, 0.1, 0.1],
+            }),
+            0.5,
+        ))
+        .expect("box");
+        let cmd = WorldCommand::zero(6);
+        for _ in 0..40 {
+            wg.step(0.004, &cmd).expect("settle box");
+        }
+        let tg = TouchGridSensor::new(TouchGridDescriptor {
+            name: "pad_grid".to_owned(),
+            target: TouchGridTarget::Body(RoboticsWorld::tactile_body_id(Some(0))),
+            n_az: 5,
+            n_el: 5,
+            fov_az_rad: core::f64::consts::PI,
+            fov_el_rad: core::f64::consts::PI * 0.9,
+            gamma: 1.5,
+            channels: 3,
+            deposition: TouchGridDeposition::Bilinear,
+            wrench_frame: TouchGridWrenchFrame::SiteFrame,
+        })
+        .expect("touch grid");
+        let mut tg_out = vec![0.0_f64; tg.output_len()];
+        let tg_rec = wg
+            .evaluate_touch_grid(&tg, Some(0), Se3::identity(), &mut tg_out)
+            .expect("eval touch grid");
+        assert!(tg_rec.matched_contact_count >= 1);
+        assert_eq!(tg_rec.deposited_contact_count, tg_rec.matched_contact_count);
+        assert_eq!(tg_rec.out_of_fov_count, 0);
+        let ch0 = tg.channel_slice(&tg_out, 0).expect("ch0");
+        let sum_fz: f64 = ch0.iter().sum();
+        assert!(
+            (sum_fz - 9.81).abs() < 0.25,
+            "bilinear foveal TouchGrid normal force must conserve weight ~9.81 N, got {sum_fz}"
+        );
+        // Out-of-range owner_link fails closed.
+        assert!(wg.evaluate_touch_grid(&tg, Some(99), Se3::identity(), &mut tg_out).is_err());
     }
 }

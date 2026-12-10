@@ -55,6 +55,7 @@ use fs_control::ControlError;
 use fs_control::actuators::muscle::{MuscleDynParams, MuscleForceParams};
 use fs_control::actuators::{ActivationDyn, ActuatorSpec, ActuatorState, BiasLaw, ForceLaw, GainLaw};
 use fs_control::dcmotor::{DcMotorCommand, DcMotorSpec, DcMotorState};
+use fs_exec::Cx;
 use fs_ga::Se3;
 use fs_geom::heightfield::HeightFieldChart;
 use fs_io::mjcf::{
@@ -103,10 +104,10 @@ use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
     DebugOverlayOptions, DebugScene, GeomSurfaceVelocity, InteractiveFrameReport, OuControlNoise,
-    PgsNesterovConfig,
-    RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig,
-    RoboticsWorldError, SimControlError, SimHistory, StepControl, WorldCommand, WorldGeom,
-    WorldShape, WorldStepReport,
+    PgsNesterovConfig, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint,
+    RoboticsWorldConfig, RoboticsWorldError, SimControlError, SimHistory, StepControl,
+    TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
+    TouchGridSensor, WorldCommand, WorldGeom, WorldShape, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -434,6 +435,8 @@ pub struct LoadedRoboticsScene {
     pub keyframes: Vec<LoweredKeyframe>,
     /// Lookup from MJCF geom name -> `RoboticsWorld` geom ID (colliding geoms only).
     pub geom_id_by_name: BTreeMap<String, usize>,
+    /// Lookup from MJCF/URDF site name -> `sensor_bank.scene.sites` index.
+    pub site_index_by_name: BTreeMap<String, usize>,
     /// Lookup from surviving link name -> `ArticulatedModel` link index.
     pub link_index_by_name: BTreeMap<String, usize>,
     /// Lookup from source joint name -> `ArticulatedModel` link index.
@@ -659,6 +662,13 @@ impl LoadedRoboticsScene {
             build_initial_actuator_states(&compiled_actuators)?
         };
 
+        let mut site_index_by_name = BTreeMap::new();
+        for (idx, site) in imported.sites.iter().enumerate() {
+            if let Some(ref name) = site.name {
+                site_index_by_name.insert(name.clone(), idx);
+            }
+        }
+
         Ok(Self {
             world,
             default_dt_s,
@@ -668,6 +678,7 @@ impl LoadedRoboticsScene {
             actuator_specs: imported.actuators.clone(),
             keyframes,
             geom_id_by_name,
+            site_index_by_name,
             link_index_by_name: imported.link_index_by_name.clone(),
             joint_link_by_name: imported.joint_link_by_name.clone(),
             import_receipt: imported.receipt.clone(),
@@ -769,6 +780,57 @@ impl LoadedRoboticsScene {
     ) -> Result<usize, RoboticsWorldError> {
         self.world
             .record_sensor_bank(&self.sensor_bank.scene, &self.sensor_bank.bindings, bank)
+    }
+
+    /// Evaluate a vertex-based [`TactileTaxelSensor`] anchored at named MJCF/URDF
+    /// `<site name="site_name"/>` against all colliding primitives and `OctreeSdf`
+    /// geoms in [`Self::world`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_tactile_taxels_at_site(
+        &mut self,
+        site_name: &str,
+        sensor: &TactileTaxelSensor,
+        config: TactileEvalConfig,
+        scratch: &mut TactileScratch,
+        cx: &Cx<'_>,
+        out: &mut [f64],
+    ) -> Result<TactileEvalReceipt, RoboticsImportError> {
+        let Some(&site_idx) = self.site_index_by_name.get(site_name) else {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "site_name",
+                detail: format!("unknown site {site_name:?}"),
+            });
+        };
+        let site = self.sensor_bank.scene.sites[site_idx];
+        Ok(self.world.evaluate_tactile_taxels(
+            sensor,
+            site.body,
+            site.local_pose,
+            config,
+            scratch,
+            cx,
+            out,
+        )?)
+    }
+
+    /// Evaluate a spherical foveal [`TouchGridSensor`] anchored at named MJCF/URDF
+    /// `<site name="site_name"/>` against all active contacts in [`Self::world`].
+    pub fn evaluate_touch_grid_at_site(
+        &mut self,
+        site_name: &str,
+        sensor: &TouchGridSensor,
+        out: &mut [f64],
+    ) -> Result<TouchGridReceipt, RoboticsImportError> {
+        let Some(&site_idx) = self.site_index_by_name.get(site_name) else {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "site_name",
+                detail: format!("unknown site {site_name:?}"),
+            });
+        };
+        let site = self.sensor_bank.scene.sites[site_idx];
+        Ok(self
+            .world
+            .evaluate_touch_grid(sensor, site.body, site.local_pose, out)?)
     }
 
     /// Reset [`Self::world`] and internal actuator activation states to the named
@@ -3361,6 +3423,114 @@ mod tests {
             dc_early.world.last_qfrc_actuator()[0] > 0.5,
             "dcmotor actearly=true must output immediate nonzero torque on step 1, got {}",
             dc_early.world.last_qfrc_actuator()[0]
+        );
+    }
+
+    #[test]
+    fn loaded_scene_evaluates_tactile_taxels_and_touch_grid_at_named_mjcf_site() {
+        use fs_alloc::{ArenaConfig, ArenaPool};
+        use fs_exec::{Budget, CancelGate, ExecMode, StreamKey};
+        use crate::robotics_world::{
+            TactileTaxelDescriptor, TouchGridDeposition, TouchGridDescriptor, TouchGridTarget,
+            TouchGridWrenchFrame,
+        };
+
+        let xml = r#"
+<mujoco model="tactile_site_scene">
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="belt" type="plane" size="5 5 0.1" friction="0.6 0.005 0.0001" surfacevel="0.8 0 0"/>
+    <body name="tip" pos="0 0 0.098">
+      <freejoint/>
+      <geom name="pad" type="box" size="0.1 0.1 0.1" mass="1.0" friction="0.6 0.005 0.0001"/>
+      <site name="fingertip" pos="0 0 0" size="0.01"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load tactile scene");
+        let pad_gid = *scene.geom_id_by_name.get("pad").expect("pad geom");
+        let tip_link = *scene.link_index_by_name.get("tip").expect("tip link");
+        let taxel = TactileTaxelSensor::new(
+            TactileTaxelDescriptor::flat_grid_patch(
+                "tip_skin",
+                pad_gid as u32,
+                RoboticsWorld::tactile_body_id(Some(tip_link)),
+                2,
+                2,
+                0.05,
+                0.05,
+                -0.1,
+                true,
+            )
+            .expect("desc"),
+        )
+        .expect("sensor");
+        let mut scratch = TactileScratch::new();
+        let mut out = vec![0.0_f64; taxel.output_len()];
+        let pool = ArenaPool::new(ArenaConfig::default());
+        let gate = CancelGate::new_clock_free();
+        let rec = pool.scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 1,
+                    kernel_id: 2,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::unlimited(),
+                ExecMode::Deterministic,
+            );
+            scene
+                .evaluate_tactile_taxels_at_site(
+                    "fingertip",
+                    &taxel,
+                    TactileEvalConfig::default(),
+                    &mut scratch,
+                    &cx,
+                    &mut out,
+                )
+                .expect("eval at site")
+        });
+        assert_eq!(rec.active_taxel_count, 4);
+        assert!((taxel.depth_channel(&out)[0] - 0.002).abs() < 1.0e-9);
+        assert!((taxel.slip_t1_channel(&out).expect("s1")[0] - 0.8).abs() < 1.0e-9);
+
+        // Step contact and read TouchGrid at named MJCF site.
+        for _ in 0..30 {
+            scene.step_ctrl_default(&[]).expect("step");
+        }
+        let tg = TouchGridSensor::new(TouchGridDescriptor {
+            name: "tip_grid".to_owned(),
+            target: TouchGridTarget::Geom(pad_gid as u32),
+            n_az: 4,
+            n_el: 4,
+            fov_az_rad: core::f64::consts::PI,
+            fov_el_rad: core::f64::consts::PI * 0.9,
+            gamma: 1.0,
+            channels: 3,
+            deposition: TouchGridDeposition::NearestBin,
+            wrench_frame: TouchGridWrenchFrame::SiteFrame,
+        })
+        .expect("tg");
+        let mut tg_out = vec![0.0_f64; tg.output_len()];
+        let tg_rec = scene
+            .evaluate_touch_grid_at_site("fingertip", &tg, &mut tg_out)
+            .expect("tg at site");
+        assert!(tg_rec.matched_contact_count >= 1);
+        assert!(tg.channel_slice(&tg_out, 0).expect("ch0").iter().sum::<f64>() > 5.0);
+
+        // Unknown site fails closed.
+        assert!(
+            scene
+                .evaluate_touch_grid_at_site("missing_site", &tg, &mut tg_out)
+                .is_err()
         );
     }
 }

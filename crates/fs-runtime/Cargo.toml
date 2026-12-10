@@ -23,6 +23,7 @@ aero-slices = ["fs-system/aero-slices"]
 tactile-sensors = ["dep:fs-math", "dep:fs-rep-sdf"]
 # Opt in to unified multi-robot / dynamic-prop RoboticsWorld facade (SAP + dispatch + discrete_metric + primal_proximal + sensors).
 robotics-world = [
+    "tactile-sensors",
     "dep:fs-contact",
     "dep:fs-ga",
     "dep:fs-geom",
