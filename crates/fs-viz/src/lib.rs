@@ -32,6 +32,8 @@
 // Boxing them would erase that contract for a lint-size heuristic, so the
 // large-Err warning is waived crate-wide by design.
 #![allow(clippy::result_large_err)]
+/// Backend-neutral headless physics debug overlay scene protocol (M4).
+pub mod debug_scene;
 pub mod field_registry;
 mod isosurface;
 mod scalar_field;
