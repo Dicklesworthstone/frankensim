@@ -52,6 +52,11 @@ use crate::cr1_shell::{
     Cr1PlasticReceipt, Cr1PlasticState, Cr1ShellError, Cr1ShellEvalReceipt, Cr1ShellMaterial,
     Cr1ShellModel, Cr1ShellWorkspace, dihedral_angle_grad,
 };
+#[cfg(feature = "der-rods")]
+use crate::der_rod::{
+    DerBoundaryConditions, DerCableComponent, DerCableSpec, DerCableState, DerDamping,
+    DerMaterial, DerRodError, DerStepReport, RodCrossSection,
+};
 use crate::edge_hyper::{
     EdgeHyperError, EdgeHyperMaterial, EdgeTetConstitutive, EdgeTetEvalReceipt, EdgeTetMesh,
     EdgeTetPlasticState, EdgeTriMesh, TET_EDGES, TRI_EDGES,
@@ -65,6 +70,9 @@ pub enum FlexContactStepError {
     EdgeHyper(EdgeHyperError),
     /// $CR_1$ curved-rest 2D shell refusal.
     Cr1Shell(Cr1ShellError),
+    /// 1D Discrete Elastic Rod (`der-rods`) refusal.
+    #[cfg(feature = "der-rods")]
+    DerRod(DerRodError),
     /// K7 closed-cavity polytropic gas law refusal.
     CavityGas(CavityGasError),
     /// Dynamic BVH construction or refit refusal.
@@ -110,6 +118,8 @@ impl fmt::Display for FlexContactStepError {
         match self {
             Self::EdgeHyper(e) => write!(f, "edge hyperelastic error: {e}"),
             Self::Cr1Shell(e) => write!(f, "cr1 shell error: {e}"),
+            #[cfg(feature = "der-rods")]
+            Self::DerRod(e) => write!(f, "1D DER rod error: {e}"),
             Self::CavityGas(e) => write!(f, "cavity gas error: {e}"),
             Self::Bvh(e) => write!(f, "dynamic BVH error: {e}"),
             Self::FlexInterp(e) => write!(f, "flex_interp error: {e}"),
@@ -142,6 +152,13 @@ impl From<EdgeHyperError> for FlexContactStepError {
 impl From<Cr1ShellError> for FlexContactStepError {
     fn from(err: Cr1ShellError) -> Self {
         Self::Cr1Shell(err)
+    }
+}
+
+#[cfg(feature = "der-rods")]
+impl From<DerRodError> for FlexContactStepError {
+    fn from(err: DerRodError) -> Self {
+        Self::DerRod(err)
     }
 }
 
@@ -3521,6 +3538,477 @@ impl CompiledFlexCompShell {
         }
         Ok(receipt)
     }
+}
+
+#[cfg(feature = "der-rods")]
+/// Declarative specification for compiling a 1D Discrete Elastic Rod (`<flexcomp dim="1">`)
+/// into an executable [`CompiledFlexCompRod`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlexCompRodSpec {
+    /// Ordered centerline vertex positions in world frame `[m]` (`len >= 3`).
+    pub rest_positions: Vec<[f64; 3]>,
+    /// Circular cable/rod cross-section radius `[m]` (`> 0`).
+    pub radius_m: f64,
+    /// Total rod mass `[kg]` (`> 0`).
+    pub total_mass_kg: f64,
+    /// Young's modulus `E` `[Pa]` (`> 0`).
+    pub young_modulus_pa: f64,
+    /// Poisson's ratio `nu` in `(-1, 0.5)` (`G = E / (2 (1 + nu))`).
+    pub poisson_ratio: f64,
+    /// Stiffness-proportional Rayleigh damping `beta` `[s]` (`>= 0`).
+    pub damping_beta_s: f64,
+    /// Mass-proportional Rayleigh damping `alpha` `[1/s]` (`>= 0`).
+    pub damping_alpha_per_s: f64,
+    /// Uniform gravity acceleration `[m/s^2]`.
+    pub gravity_m_s2: [f64; 3],
+    /// Contact margin `[m]` (`>= 0`).
+    pub contact_margin_m: f64,
+    /// Coulomb friction coefficient (`>= 0`).
+    pub friction_coeff: f64,
+    /// Metric-carried passive contact tuning parameters.
+    pub contact_config: FlexPassiveContactConfig,
+    /// Vertex indices pinned to the parent body (or world).
+    pub pinned_vertices: Vec<usize>,
+}
+
+#[cfg(feature = "der-rods")]
+/// Step diagnostic receipt for [`CompiledFlexCompRod::step_with_contacts`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlexCompRodStepReceipt {
+    /// Underlying `DerCableComponent` banded-Cholesky step receipt.
+    pub der: DerStepReport,
+    /// Number of active contacts this step.
+    pub active_contacts: usize,
+    /// Total normal contact force magnitude `[N]` summed over active contacts.
+    pub total_normal_force_n: f64,
+}
+
+#[cfg(feature = "der-rods")]
+/// Executable 1D Discrete Elastic Rod (`fs-solid::der_rod`) coupled with K6
+/// metric-carried passive contacts and moving rigid-body `<pin>` anchors.
+#[derive(Clone, Debug)]
+pub struct CompiledFlexCompRod {
+    /// Underlying Bergou/Bishop-frame 1D DER component.
+    pub component: DerCableComponent,
+    /// Current dynamic rod state (positions, velocities, axial twists, Bishop frames).
+    pub state: DerCableState,
+    /// Scratch buffer for pure zero-warm-alloc stepping.
+    scratch_next: DerCableState,
+    /// Lumped translational vertex masses `[kg]` (`len == n_vert`).
+    pub node_masses: Vec<f64>,
+    /// Per-vertex pin mask (`true` = kinematically prescribed by parent body or world).
+    pub pinned: Vec<bool>,
+    /// Circular cross-section & contact capsule radius `[m]`.
+    pub contact_radius_m: f64,
+    /// Contact activation margin `[m]`.
+    pub contact_margin_m: f64,
+    /// Coulomb friction coefficient.
+    pub friction_coeff: f64,
+    /// K6 passive contact configuration.
+    pub contact_config: FlexPassiveContactConfig,
+    /// Uniform gravity acceleration `[m/s^2]`.
+    pub gravity_m_s2: [f64; 3],
+    /// Pre-allocated per-step contact/external nodal forces buffer.
+    force_buf: Vec<[f64; 3]>,
+    /// Pre-allocated per-step `3×3` implicit contact metric blocks buffer.
+    metric_buf: Vec<[[f64; 3]; 3]>,
+    /// Pre-allocated persistent ground-plane AL multipliers (for standalone ground stepping).
+    al_multipliers: Vec<f64>,
+}
+
+#[cfg(feature = "der-rods")]
+impl CompiledFlexCompRod {
+    /// Total lumped mass of the rod `[kg]`.
+    #[must_use]
+    pub fn total_mass_kg(&self) -> f64 {
+        self.component.total_mass_kg()
+    }
+
+    /// Current mass-weighted center of mass `[m]`.
+    #[must_use]
+    pub fn center_of_mass_m(&self) -> [f64; 3] {
+        let mut total_m = 0.0_f64;
+        let mut sum = [0.0_f64; 3];
+        for (i, &p) in self.state.positions.iter().enumerate() {
+            let m = self.node_masses[i];
+            total_m += m;
+            sum[0] += m * p[0];
+            sum[1] += m * p[1];
+            sum[2] += m * p[2];
+        }
+        if total_m > 0.0 {
+            [sum[0] / total_m, sum[1] / total_m, sum[2] / total_m]
+        } else {
+            [0.0; 3]
+        }
+    }
+
+    /// Reset dynamic positions, velocities, twists, and Bishop frames to rest state.
+    pub fn reset_to_rest(&mut self) {
+        self.state = self.component.initial_state();
+        self.al_multipliers.fill(0.0);
+    }
+
+    /// Canonical bit-exact checkpoint words (`StateIdentityCharterV2` durable state).
+    #[must_use]
+    pub fn encode_state_words(&self) -> Vec<u64> {
+        let mut words = Vec::new();
+        let _ = self.component.encode_state_words(&self.state, &mut words);
+        words
+    }
+
+    /// Restore bit-exact dynamic state (positions, velocities, twists, Bishop frames)
+    /// from words produced by [`Self::encode_state_words`].
+    pub fn restore_state_words(&mut self, words: &[u64]) -> Result<(), FlexContactStepError> {
+        let decoded = self
+            .component
+            .decode_state_words(words)
+            .ok_or(FlexContactStepError::InvalidConfiguration {
+                reason: "incompatible or corrupted 1D DER rod checkpoint words",
+            })?;
+        self.state = decoded;
+        Ok(())
+    }
+
+    /// Advance the 1D DER rod by `dt_s` under external K6 contacts and optional
+    /// per-node external forces (plus optional edge twist torques).
+    pub fn step_with_contacts(
+        &mut self,
+        dt_s: f64,
+        contacts: &[FlexPassiveContactSpec],
+        ext_forces: Option<&[[f64; 3]]>,
+        evals_out: Option<&mut Vec<FlexPassiveContactEval>>,
+    ) -> Result<FlexCompRodStepReceipt, FlexContactStepError> {
+        self.step_with_contacts_and_torques(dt_s, contacts, ext_forces, &[], evals_out)
+    }
+
+    /// Advance the 1D DER rod by `dt_s` under external K6 contacts, optional per-node
+    /// external forces, and optional per-edge axial twist torques `[N·m]`.
+    pub fn step_with_contacts_and_torques(
+        &mut self,
+        dt_s: f64,
+        contacts: &[FlexPassiveContactSpec],
+        ext_forces: Option<&[[f64; 3]]>,
+        edge_torques_nm: &[f64],
+        evals_out: Option<&mut Vec<FlexPassiveContactEval>>,
+    ) -> Result<FlexCompRodStepReceipt, FlexContactStepError> {
+        if !dt_s.is_finite() || dt_s <= 0.0 {
+            return Err(FlexContactStepError::InvalidParameter {
+                field: "dt_s",
+                value: dt_s,
+            });
+        }
+        let n_nodes = self.state.positions.len();
+        let n_dof = 3 * n_nodes;
+        if let Some(ext) = ext_forces {
+            if ext.len() != n_nodes {
+                return Err(FlexContactStepError::LengthMismatch {
+                    field: "ext_forces",
+                    expected: n_nodes,
+                    actual: ext.len(),
+                });
+            }
+            for (i, f) in ext.iter().enumerate() {
+                if !(f[0].is_finite() && f[1].is_finite() && f[2].is_finite()) {
+                    return Err(FlexContactStepError::NonFinite {
+                        field: "ext_forces",
+                        index: i,
+                    });
+                }
+            }
+        }
+
+        self.force_buf.resize(n_nodes, [0.0; 3]);
+        self.force_buf.fill([0.0; 3]);
+        self.metric_buf.resize(n_nodes, [[0.0; 3]; 3]);
+        self.metric_buf.fill([[0.0; 3]; 3]);
+
+        if let Some(ext) = ext_forces {
+            for i in 0..n_nodes {
+                self.force_buf[i] = ext[i];
+            }
+        }
+
+        let mut qfrc_contact = vec![0.0_f64; n_dof];
+        let mut local_evals = Vec::with_capacity(contacts.len());
+        let (_csr, _crec) = assemble_flex_passive_contact_metric_and_rhs(
+            n_dof,
+            contacts,
+            dt_s,
+            self.contact_config,
+            &mut qfrc_contact,
+            Some(&mut local_evals),
+        )?;
+        for i in 0..n_nodes {
+            self.force_buf[i][0] += qfrc_contact[3 * i];
+            self.force_buf[i][1] += qfrc_contact[3 * i + 1];
+            self.force_buf[i][2] += qfrc_contact[3 * i + 2];
+        }
+
+        let mut active_contacts = 0usize;
+        let mut total_normal_force_n = 0.0_f64;
+        let mut stencil = Vec::new();
+        for (spec, ev) in contacts.iter().zip(local_evals.iter()) {
+            if ev.active {
+                active_contacts += 1;
+                total_normal_force_n += ev.normal_force_n;
+            }
+            if ev.active && ev.stiffness_k > 0.0 {
+                let n = spec.normal;
+                let n_norm = det::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if n_norm > 0.0 {
+                    let nu = [n[0] / n_norm, n[1] / n_norm, n[2] / n_norm];
+                    let m_eff = fs_contact::flex_passive_contact::flex_contact_effective_mass(
+                        &spec.side_a,
+                        &spec.side_b,
+                        spec.pair_multiplicity.max(1),
+                    );
+                    let c_n = if m_eff > 0.0 {
+                        2.0 * det::sqrt(ev.stiffness_k * m_eff)
+                    } else {
+                        0.0
+                    };
+                    let w_imp = dt_s * ev.stiffness_k + c_n;
+                    let rel_vn = spec.rel_vel_m_s[0] * nu[0]
+                        + spec.rel_vel_m_s[1] * nu[1]
+                        + spec.rel_vel_m_s[2] * nu[2];
+                    stencil.clear();
+                    push_side_stencil(&spec.side_a, -1.0, &mut stencil);
+                    push_side_stencil(&spec.side_b, 1.0, &mut stencil);
+                    for &(dof_start, s_p) in &stencil {
+                        let v_idx = dof_start / 3;
+                        if v_idx >= n_nodes || self.pinned[v_idx] {
+                            continue;
+                        }
+                        let blk_scale = dt_s * w_imp * s_p * s_p;
+                        for r in 0..3 {
+                            for c in 0..3 {
+                                self.metric_buf[v_idx][r][c] += blk_scale * nu[r] * nu[c];
+                            }
+                        }
+                        let v_node = self.state.velocities[v_idx];
+                        let v_node_n = v_node[0] * nu[0] + v_node[1] * nu[1] + v_node[2] * nu[2];
+                        let v_rigid_n = v_node_n - rel_vn;
+                        let rhs_shift = w_imp * s_p * v_rigid_n;
+                        self.force_buf[v_idx][0] += rhs_shift * nu[0];
+                        self.force_buf[v_idx][1] += rhs_shift * nu[1];
+                        self.force_buf[v_idx][2] += rhs_shift * nu[2];
+                    }
+                }
+            }
+        }
+
+        let der = self.component.step_with_nodal_loads_into(
+            &self.state,
+            dt_s,
+            &self.force_buf,
+            edge_torques_nm,
+            &self.metric_buf,
+            &mut self.scratch_next,
+        )?;
+        core::mem::swap(&mut self.state, &mut self.scratch_next);
+
+        if let Some(out) = evals_out {
+            *out = local_evals;
+        }
+        Ok(FlexCompRodStepReceipt {
+            der,
+            active_contacts,
+            total_normal_force_n,
+        })
+    }
+
+    /// Advance the 1D DER rod by `dt_s` over a horizontal rigid ground plane `z = plane_z_m`.
+    pub fn step_with_ground_plane(
+        &mut self,
+        dt_s: f64,
+        plane_z_m: f64,
+        ext_forces: Option<&[[f64; 3]]>,
+    ) -> Result<FlexCompRodStepReceipt, FlexContactStepError> {
+        if !plane_z_m.is_finite() {
+            return Err(FlexContactStepError::InvalidParameter {
+                field: "plane_z_m",
+                value: plane_z_m,
+            });
+        }
+        let n_nodes = self.state.positions.len();
+        self.al_multipliers.resize(n_nodes, 0.0);
+        let mut n_dyn = 0usize;
+        let mut dyn_mass = 0.0_f64;
+        for i in 0..n_nodes {
+            if !self.pinned[i] {
+                n_dyn += 1;
+                dyn_mass += self.node_masses[i];
+            }
+        }
+        let mult = n_dyn.max(1);
+        let quad_w = if n_dyn > 0 { 1.0 / (n_dyn as f64) } else { 1.0 };
+        let mut specs = Vec::new();
+        let mut indices = Vec::new();
+        for i in 0..n_nodes {
+            if self.pinned[i] {
+                continue;
+            }
+            let gap = (self.state.positions[i][2] - plane_z_m) - self.contact_radius_m;
+            if gap <= self.contact_margin_m || self.al_multipliers[i] > 0.0 {
+                specs.push(FlexPassiveContactSpec {
+                    side_a: FlexContactSide::Static,
+                    side_b: FlexContactSide::StandardFlex {
+                        nodes: vec![WeightedNode3 {
+                            dof_start: 3 * i,
+                            weight: 1.0,
+                            mass_kg: self.node_masses[i],
+                        }],
+                        dynamic_mass_total_kg: dyn_mass,
+                        quadrature_weight: quad_w,
+                    },
+                    normal: [0.0, 0.0, 1.0],
+                    gap_m: gap,
+                    lambda_n: self.al_multipliers[i],
+                    rel_vel_m_s: self.state.velocities[i],
+                    friction_mu: self.friction_coeff,
+                    pair_multiplicity: mult,
+                });
+                indices.push(i);
+            }
+        }
+        let mut evals = Vec::new();
+        let rec = self.step_with_contacts(dt_s, &specs, ext_forces, Some(&mut evals))?;
+        const AL_DUAL_RELAXATION: f64 = 0.10;
+        const QUASI_STATIC_VN_M_S: f64 = 1.0e-3;
+        for (&idx, ev) in indices.iter().zip(evals.iter()) {
+            let gap_post = (self.state.positions[idx][2] - plane_z_m) - self.contact_radius_m;
+            if gap_post > self.contact_margin_m {
+                self.al_multipliers[idx] = 0.0;
+            } else if self.state.velocities[idx][2].abs() <= QUASI_STATIC_VN_M_S {
+                let target = flex_contact_al_multiplier_update(
+                    ev.stiffness_k,
+                    gap_post,
+                    self.al_multipliers[idx],
+                );
+                self.al_multipliers[idx] =
+                    (1.0 - AL_DUAL_RELAXATION) * self.al_multipliers[idx]
+                        + AL_DUAL_RELAXATION * target;
+            }
+        }
+        Ok(rec)
+    }
+}
+
+#[cfg(feature = "der-rods")]
+/// Compile a [`FlexCompRodSpec`] into an executable [`CompiledFlexCompRod`].
+pub fn compile_flexcomp_rod(
+    spec: &FlexCompRodSpec,
+) -> Result<CompiledFlexCompRod, FlexContactStepError> {
+    let n_vert = spec.rest_positions.len();
+    if n_vert < 3 {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "1D DER rod requires at least 3 centerline vertices",
+        });
+    }
+    if !(spec.radius_m.is_finite() && spec.radius_m > 0.0) {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "radius_m",
+            value: spec.radius_m,
+        });
+    }
+    if !(spec.total_mass_kg.is_finite() && spec.total_mass_kg > 0.0) {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "total_mass_kg",
+            value: spec.total_mass_kg,
+        });
+    }
+    if !(spec.contact_margin_m.is_finite() && spec.contact_margin_m >= 0.0) {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "contact_margin_m",
+            value: spec.contact_margin_m,
+        });
+    }
+    if !(spec.friction_coeff.is_finite() && spec.friction_coeff >= 0.0) {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "friction_coeff",
+            value: spec.friction_coeff,
+        });
+    }
+
+    let mut total_len = 0.0_f64;
+    for e in 0..(n_vert - 1) {
+        let a = spec.rest_positions[e];
+        let b = spec.rest_positions[e + 1];
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let dz = b[2] - a[2];
+        let l = det::sqrt(dx * dx + dy * dy + dz * dz);
+        if !(l.is_finite() && l > 1.0e-12) {
+            return Err(FlexContactStepError::InvalidConfiguration {
+                reason: "1D DER rod has degenerate zero-length segment",
+            });
+        }
+        total_len += l;
+    }
+
+    let section = RodCrossSection::Circular {
+        radius_m: spec.radius_m,
+    };
+    let props = section.properties()?;
+    let density_kg_m3 = spec.total_mass_kg / (props.area_m2 * total_len);
+    let material =
+        DerMaterial::from_young_poisson(spec.young_modulus_pa, spec.poisson_ratio, density_kg_m3)?;
+    let damping = DerDamping::new(spec.damping_alpha_per_s, spec.damping_beta_s)?;
+
+    let mut pinned = vec![false; n_vert];
+    for &idx in &spec.pinned_vertices {
+        if idx >= n_vert {
+            return Err(FlexContactStepError::InvalidConfiguration {
+                reason: "1D DER rod pin index out of range",
+            });
+        }
+        pinned[idx] = true;
+    }
+    let fixed_vertex_axes: Vec<[bool; 3]> = pinned
+        .iter()
+        .map(|&p| if p { [true, true, true] } else { [false, false, false] })
+        .collect();
+    let n_edge = n_vert - 1;
+    let mut fixed_edge_twists: Vec<Option<f64>> = vec![None; n_edge];
+    for e in 0..n_edge {
+        if pinned[e] && pinned[e + 1] {
+            fixed_edge_twists[e] = Some(0.0);
+        }
+    }
+
+    let der_spec = DerCableSpec {
+        rest_positions: spec.rest_positions.clone(),
+        section,
+        material,
+        damping,
+        gravity_m_s2: spec.gravity_m_s2,
+        boundary: DerBoundaryConditions::Custom {
+            fixed_vertex_axes,
+            fixed_edge_twists,
+            clamped_root_frame: false,
+            clamped_tail_frame: false,
+        },
+    };
+    let component = DerCableComponent::new(&der_spec)?;
+    let state = component.initial_state();
+    let scratch_next = component.initial_state();
+    let node_masses = component.vertex_masses().to_vec();
+    Ok(CompiledFlexCompRod {
+        component,
+        state,
+        scratch_next,
+        node_masses,
+        pinned,
+        contact_radius_m: spec.radius_m,
+        contact_margin_m: spec.contact_margin_m,
+        friction_coeff: spec.friction_coeff,
+        contact_config: spec.contact_config,
+        gravity_m_s2: spec.gravity_m_s2,
+        force_buf: vec![[0.0; 3]; n_vert],
+        metric_buf: vec![[[0.0; 3]; 3]; n_vert],
+        al_multipliers: vec![0.0; n_vert],
+    })
 }
 
 #[cfg(test)]

@@ -19,10 +19,11 @@ use fs_io::mjcf::{
 use fs_math::det;
 use fs_solid::edge_hyper::{EdgeHyperMaterial, EdgeTetConstitutive};
 use fs_solid::flex_contact_step::{
-    CompiledFlexCompShell, CompiledFlexCompSolid, FlexCompDirectSolidSpec, FlexCompGridDof,
-    FlexCompGridSpec, FlexCompPinSelector, FlexCompShellElastic2d, FlexCompShellSpec,
-    FlexCompShellTopology, FlexContactStepError, compile_flexcomp_direct_solid,
-    compile_flexcomp_grid_solid, compile_flexcomp_shell,
+    CompiledFlexCompRod, CompiledFlexCompShell, CompiledFlexCompSolid, FlexCompDirectSolidSpec,
+    FlexCompGridDof, FlexCompGridSpec, FlexCompPinSelector, FlexCompRodSpec,
+    FlexCompShellElastic2d, FlexCompShellSpec, FlexCompShellTopology, FlexContactStepError,
+    compile_flexcomp_direct_solid, compile_flexcomp_grid_solid, compile_flexcomp_rod,
+    compile_flexcomp_shell,
 };
 
 use crate::robot_import::{mjcf_mesh_transform, transform_mjcf_mesh_vertices};
@@ -506,6 +507,8 @@ pub enum CompiledMjcfFlexComp {
     Solid3d(Box<CompiledFlexCompSolid>),
     /// Executable 2D curved-rest $CR_1$ + `EdgeTriMesh` + dynamic-BVH shell (`dim="2"`).
     Shell2d(Box<CompiledFlexCompShell>),
+    /// Executable 1D Bergou/Bishop-frame Discrete Elastic Rod (`dim="1"`).
+    Rod1d(Box<CompiledFlexCompRod>),
 }
 
 fn lower_contact_and_pins(
@@ -1016,11 +1019,214 @@ pub fn compile_mjcf_flexcomp_shell(
     compile_mjcf_flexcomp_shell_with_meshes(fc, &[], parent_world_pose, gravity_m_s2)
 }
 
-/// Compile any supported 2D shell or 3D solid [`MjcfFlexComp`] into [`CompiledMjcfFlexComp`],
-/// resolving `<asset><mesh>` references from `meshes`.
+/// Translate one parsed 1D [`MjcfFlexComp`] (`dim == 1`, `type="grid|direct"`) and its
+/// parent world pose into a pure-physics [`FlexCompRodSpec`] backed by `fs-solid::der_rod`.
 ///
 /// # Errors
-/// Refuses unsupported dimensions (`dim == 1`) or invalid specifications fail-closed.
+/// Refuses non-1D flexcomps, unsupported generator/DOF variants, missing/non-positive
+/// elasticity or cross-section radius, malformed direct polylines, or out-of-range pins.
+pub fn mjcf_flexcomp_to_rod_spec(
+    fc: &MjcfFlexComp,
+    parent_world_pose: MjcfPose,
+    gravity_m_s2: [f64; 3],
+) -> Result<FlexCompRodSpec, FlexCompLowerError> {
+    if fc.dim != 1 {
+        return Err(FlexCompLowerError::Unsupported {
+            name: fc.name.clone(),
+            reason: "only 1D rod/cable <flexcomp dim=\"1\"> is supported by CompiledFlexCompRod",
+        });
+    }
+    if fc.dof != MjcfFlexDof::Full {
+        return Err(FlexCompLowerError::Unsupported {
+            name: fc.name.clone(),
+            reason: "only dof=\"full\" is supported for 1D DER rods",
+        });
+    }
+    let Some(el) = fc.elasticity else {
+        return Err(FlexCompLowerError::InvalidMaterial {
+            name: fc.name.clone(),
+            reason: "missing <elasticity young=\"...\" poisson=\"...\"/> child element",
+        });
+    };
+    if !el.young.is_finite() || el.young <= 0.0 {
+        return Err(FlexCompLowerError::InvalidMaterial {
+            name: fc.name.clone(),
+            reason: "<elasticity young=\"...\"/> must be strictly positive",
+        });
+    }
+    if !fc.mass.is_finite() || fc.mass <= 0.0 {
+        return Err(FlexCompLowerError::InvalidMaterial {
+            name: fc.name.clone(),
+            reason: "<flexcomp mass=\"...\"/> must be strictly positive",
+        });
+    }
+    if !fc.radius.is_finite() || fc.radius <= 0.0 {
+        return Err(FlexCompLowerError::InvalidMaterial {
+            name: fc.name.clone(),
+            reason: "1D DER rod requires strictly positive radius",
+        });
+    }
+
+    let world_pose = parent_world_pose.compose(fc.pose);
+    let transform_pt = |local: [f64; 3]| -> [f64; 3] {
+        let [w, x, y, z] = world_pose.quat;
+        let qn = det::sqrt(w * w + x * x + y * y + z * z);
+        let (qw, qx, qy, qz) = if qn > 0.0 {
+            (w / qn, x / qn, y / qn, z / qn)
+        } else {
+            (1.0, 0.0, 0.0, 0.0)
+        };
+        let tx = 2.0 * (qy * local[2] - qz * local[1]);
+        let ty = 2.0 * (qz * local[0] - qx * local[2]);
+        let tz = 2.0 * (qx * local[1] - qy * local[0]);
+        [
+            world_pose.pos[0] + local[0] + qw * tx + (qy * tz - qz * ty),
+            world_pose.pos[1] + local[1] + qw * ty + (qz * tx - qx * tz),
+            world_pose.pos[2] + local[2] + qw * tz + (qx * ty - qy * tx),
+        ]
+    };
+
+    let local_positions: Vec<[f64; 3]> = match fc.comp_type {
+        MjcfFlexCompType::Grid => {
+            let n = fc.count[0];
+            if n < 3 {
+                return Err(FlexCompLowerError::Unsupported {
+                    name: fc.name.clone(),
+                    reason: "1D grid rod requires count[0] >= 3 vertices",
+                });
+            }
+            if !fc.spacing[0].is_finite() || fc.spacing[0] <= 0.0 {
+                return Err(FlexCompLowerError::InvalidMaterial {
+                    name: fc.name.clone(),
+                    reason: "1D grid rod requires strictly positive spacing[0]",
+                });
+            }
+            let half = 0.5 * ((n - 1) as f64);
+            (0..n)
+                .map(|i| [((i as f64) - half) * fc.spacing[0], 0.0, 0.0])
+                .collect()
+        }
+        MjcfFlexCompType::Direct => {
+            if fc.point.len() < 9 || !fc.point.len().is_multiple_of(3) {
+                return Err(FlexCompLowerError::Unsupported {
+                    name: fc.name.clone(),
+                    reason: "1D direct rod requires at least 3 points (9 coordinates)",
+                });
+            }
+            for &s in &fc.scale {
+                if !s.is_finite() || s <= 0.0 {
+                    return Err(FlexCompLowerError::InvalidMaterial {
+                        name: fc.name.clone(),
+                        reason: "1D direct rod scale entries must be finite and > 0",
+                    });
+                }
+            }
+            let raw: Vec<[f64; 3]> = fc
+                .point
+                .chunks_exact(3)
+                .map(|c| [c[0] * fc.scale[0], c[1] * fc.scale[1], c[2] * fc.scale[2]])
+                .collect();
+            if !fc.element.is_empty() {
+                if !fc.element.len().is_multiple_of(2) || fc.element.len() / 2 != raw.len() - 1 {
+                    return Err(FlexCompLowerError::Unsupported {
+                        name: fc.name.clone(),
+                        reason: "1D direct rod element list must define an open chain of n_vert - 1 edges",
+                    });
+                }
+                for (e, seg) in fc.element.chunks_exact(2).enumerate() {
+                    if seg[0] as usize != e || seg[1] as usize != e + 1 {
+                        return Err(FlexCompLowerError::Unsupported {
+                            name: fc.name.clone(),
+                            reason: "1D direct rod element indices must form sequential chain [0,1, 1,2, ...]",
+                        });
+                    }
+                }
+            }
+            raw
+        }
+        _ => {
+            return Err(FlexCompLowerError::Unsupported {
+                name: fc.name.clone(),
+                reason: "only type=\"grid\" and type=\"direct\" lower to 1D DER rods",
+            });
+        }
+    };
+
+    let n_vert = local_positions.len();
+    let rest_positions: Vec<[f64; 3]> = local_positions.into_iter().map(transform_pt).collect();
+    let (contact_config, friction_coeff, contact_margin_m, pin_selectors) =
+        lower_contact_and_pins(fc);
+
+    let mut pinned_vertices = Vec::new();
+    for pin in pin_selectors {
+        match pin {
+            FlexCompPinSelector::Id(v) => {
+                if v >= n_vert {
+                    return Err(FlexCompLowerError::Unsupported {
+                        name: fc.name.clone(),
+                        reason: "1D rod pin id out of bounds",
+                    });
+                }
+                if !pinned_vertices.contains(&v) {
+                    pinned_vertices.push(v);
+                }
+            }
+            FlexCompPinSelector::Range(lo, hi) => {
+                if lo > hi || hi >= n_vert {
+                    return Err(FlexCompLowerError::Unsupported {
+                        name: fc.name.clone(),
+                        reason: "1D rod pin range out of bounds",
+                    });
+                }
+                for v in lo..=hi {
+                    if !pinned_vertices.contains(&v) {
+                        pinned_vertices.push(v);
+                    }
+                }
+            }
+            FlexCompPinSelector::Grid(_) | FlexCompPinSelector::GridRange(_, _) => {
+                return Err(FlexCompLowerError::Unsupported {
+                    name: fc.name.clone(),
+                    reason: "grid pin selectors are unsupported on 1D rods",
+                });
+            }
+        }
+    }
+
+    Ok(FlexCompRodSpec {
+        rest_positions,
+        radius_m: fc.radius,
+        total_mass_kg: fc.mass,
+        young_modulus_pa: el.young,
+        poisson_ratio: el.poisson,
+        damping_beta_s: el.damping.max(0.0),
+        damping_alpha_per_s: 0.0,
+        gravity_m_s2,
+        contact_margin_m,
+        friction_coeff,
+        contact_config,
+        pinned_vertices,
+    })
+}
+
+/// Compile one parsed 1D [`MjcfFlexComp`] (`dim == 1`) into an executable [`CompiledFlexCompRod`].
+pub fn compile_mjcf_flexcomp_rod(
+    fc: &MjcfFlexComp,
+    parent_world_pose: MjcfPose,
+    gravity_m_s2: [f64; 3],
+) -> Result<CompiledFlexCompRod, FlexCompLowerError> {
+    let spec = mjcf_flexcomp_to_rod_spec(fc, parent_world_pose, gravity_m_s2)?;
+    compile_flexcomp_rod(&spec).map_err(|source| FlexCompLowerError::Compile {
+        name: fc.name.clone(),
+        source,
+    })
+}
+
+/// Compile any supported 1D DER rod, 2D shell, or 3D solid [`MjcfFlexComp`] into
+/// [`CompiledMjcfFlexComp`], resolving `<asset><mesh>` references from `meshes`.
+///
+/// # Errors
+/// Refuses unsupported dimensions or invalid specifications fail-closed.
 pub fn compile_mjcf_flexcomp_any_with_meshes(
     fc: &MjcfFlexComp,
     meshes: &[MjcfMeshAsset],
@@ -1032,9 +1238,11 @@ pub fn compile_mjcf_flexcomp_any_with_meshes(
             .map(|s| CompiledMjcfFlexComp::Solid3d(Box::new(s))),
         2 => compile_mjcf_flexcomp_shell_with_meshes(fc, meshes, parent_world_pose, gravity_m_s2)
             .map(|s| CompiledMjcfFlexComp::Shell2d(Box::new(s))),
+        1 => compile_mjcf_flexcomp_rod(fc, parent_world_pose, gravity_m_s2)
+            .map(|r| CompiledMjcfFlexComp::Rod1d(Box::new(r))),
         _ => Err(FlexCompLowerError::Unsupported {
             name: fc.name.clone(),
-            reason: "only dim=\"2\" shells and dim=\"3\" solids are currently lowered",
+            reason: "only dim=\"1\" rods, dim=\"2\" shells, and dim=\"3\" solids are supported",
         }),
     }
 }
@@ -1643,5 +1851,94 @@ mod tests {
         }
         assert_eq!(dtet.state.flex_pos[0], dtet.world_rest_nodes[0]);
         assert!(dtet.state.flex_pos[4][2] < dtet.world_rest_nodes[4][2]);
+    }
+
+    #[test]
+    fn mjcf_flexcomp_dim1_der_rod_cantilever_sag_twist_and_ground_contact() {
+        let xml = r#"
+<mujoco model="der_cable_bench">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <flexcomp name="cantilever_cable" type="grid" dim="1" count="9 1 1"
+              spacing="0.05 0.05 0.05" pos="0 0 0.5" mass="0.25" radius="0.008" dof="full">
+      <elasticity young="5000000" poisson="0.30" damping="0.005"/>
+      <pin id="0 1"/>
+      <contact friction="0.6" passive="true"/>
+    </flexcomp>
+    <flexcomp name="drop_rope" type="direct" dim="1" pos="0 0.2 0.03"
+              mass="0.30" radius="0.01" dof="full"
+              point="-0.12 0 0  -0.06 0 0  0 0 0  0.06 0 0  0.12 0 0">
+      <elasticity young="2000000" poisson="0.30" damping="0.01"/>
+      <contact friction="0.7" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+        let doc = parse_mjcf_str(xml).expect("parse dim=1 flexcomp MJCF");
+        let mut items =
+            compile_mjcf_document_flexcomps_any(&doc).expect("compile dim=1 DER rods");
+        assert_eq!(items.len(), 2);
+
+        // 1. Cantilever rod: exact mass conservation, clamped root stays fixed, tip sags & twists!
+        let CompiledMjcfFlexComp::Rod1d(cant) = &mut items[0].1 else {
+            panic!("expected Rod1d for cantilever_cable");
+        };
+        assert_eq!(cant.state.positions.len(), 9);
+        assert!((cant.total_mass_kg() - 0.25).abs() < 1.0e-12);
+        assert!(cant.pinned[0] && cant.pinned[1] && !cant.pinned[8]);
+        let p0_rest = cant.state.positions[0];
+        let p1_rest = cant.state.positions[1];
+        let tip_z0 = cant.state.positions[8][2];
+        let mut edge_torques = vec![0.0_f64; cant.component.edge_count()];
+        edge_torques[7] = 0.05;
+        for _ in 0..120 {
+            let rec = cant
+                .step_with_contacts_and_torques(0.002, &[], None, &edge_torques, None)
+                .expect("cantilever DER step");
+            assert!(rec.der.linear_residual_inf < 1.0e-9);
+        }
+        assert_eq!(cant.state.positions[0], p0_rest);
+        assert_eq!(cant.state.positions[1], p1_rest);
+        assert!(
+            cant.state.positions[8][2] < tip_z0 - 0.005,
+            "cantilever tip must sag under gravity: {} vs {tip_z0}",
+            cant.state.positions[8][2]
+        );
+        assert!(
+            cant.state.twist[7] > 0.01,
+            "axial tip torque must twist DER cable: twist[7]={}",
+            cant.state.twist[7]
+        );
+        // 0-ULP checkpoint/restore round-trip!
+        let words = cant.encode_state_words();
+        let mut clone_rod = cant.clone();
+        clone_rod.reset_to_rest();
+        clone_rod.restore_state_words(&words).expect("restore rod");
+        assert!(cant.state.bit_eq(&clone_rod.state));
+
+        // 2. Direct free rope drops onto ground plane z = 0 and settles at exact weight equilibrium!
+        let CompiledMjcfFlexComp::Rod1d(rope) = &mut items[1].1 else {
+            panic!("expected Rod1d for drop_rope");
+        };
+        assert_eq!(rope.state.positions.len(), 5);
+        assert!((rope.total_mass_kg() - 0.30).abs() < 1.0e-12);
+        let mut last_rec = None;
+        for _ in 0..240 {
+            let rec = rope
+                .step_with_ground_plane(0.002, 0.0, None)
+                .expect("rope ground step");
+            last_rec = Some(rec);
+        }
+        let settled = last_rec.unwrap();
+        let expected_w = 0.30 * 9.81;
+        let rel = (settled.total_normal_force_n - expected_w).abs() / expected_w;
+        assert!(
+            rel < 0.08,
+            "settled 1D DER rope ground force {} N must match weight {} N (rel={rel})",
+            settled.total_normal_force_n,
+            expected_w
+        );
+        for &p in &rope.state.positions {
+            assert!(p[2] > 0.004, "rope centerline must stay above floor z=0: {p:?}");
+        }
     }
 }

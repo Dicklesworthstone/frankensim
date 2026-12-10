@@ -1213,6 +1213,33 @@ impl DerCableComponent {
         self.total_mass_kg
     }
 
+    /// Lumped translational mass per vertex `[kg]` (`len == vertex_count()`).
+    #[must_use]
+    pub fn vertex_masses(&self) -> &[f64] {
+        &self.vertex_mass
+    }
+
+    /// Rest-state centerline vertex positions `[m]` (`len == vertex_count()`).
+    #[must_use]
+    pub fn rest_positions(&self) -> &[[f64; 3]] {
+        &self.rest_positions
+    }
+
+    /// Uniform gravity acceleration `[m/s^2]` baked into potential energy.
+    #[must_use]
+    pub const fn gravity_m_s2(&self) -> [f64; 3] {
+        self.gravity_m_s2
+    }
+
+    /// Update live uniform gravity acceleration `[m/s^2]` without rebuilding the rod.
+    pub fn set_gravity(&mut self, gravity_m_s2: [f64; 3]) -> Result<(), DerRodError> {
+        for &g in &gravity_m_s2 {
+            check_finite(g, "gravity_m_s2")?;
+        }
+        self.gravity_m_s2 = gravity_m_s2;
+        Ok(())
+    }
+
     /// Rest-state edge lengths `l0_e` [m].
     #[must_use]
     pub fn rest_lengths(&self) -> &[f64] {
@@ -1612,6 +1639,250 @@ impl DerCableComponent {
         let external_work_j = dt_s
             * (vdot(loads.force_n, new.velocities[tip_v])
                 + loads.twist_torque_nm * new.twist_vel[tip_e]);
+        let numerical_loss_j = (external_work_j - dissipated_j) - (energy_after - energy_before);
+
+        if !(energy_after.is_finite()
+            && dissipated_j.is_finite()
+            && external_work_j.is_finite()
+            && numerical_loss_j.is_finite()
+            && linear_residual_inf.is_finite())
+        {
+            return Err(DerRodError::Invalid("step diagnostic quantity overflowed"));
+        }
+
+        Ok(DerStepReport {
+            energy_before_j: energy_before,
+            energy_after_j: energy_after,
+            dissipated_j,
+            external_work_j,
+            numerical_loss_j,
+            linear_residual_inf,
+            rhs_inf,
+        })
+    }
+
+    /// Advance the rod by `dt_s` under general per-vertex external forces
+    /// `vertex_forces_n` (`len == n_vert`), optional per-edge axial twist torques
+    /// `edge_torques_nm` (empty or `len == n_edge`), and optional symmetric PSD
+    /// `3×3` per-vertex implicit contact metric blocks `vertex_metric_blocks_3x3`
+    /// (empty or `len == n_vert`, already scaled to velocity form `h * (h K_c + C_c)`
+    /// and folded straight into the banded SPD metric without widening half-bandwidth).
+    ///
+    /// Moving pinned vertices (whose `fixed_dof` entries are `true`) prescribe
+    /// `v_new = old.velocities[v]` via exact non-homogeneous banded Dirichlet
+    /// elimination and keep `new.positions[v] = old.positions[v]`.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn step_with_nodal_loads_into(
+        &self,
+        old: &DerCableState,
+        dt_s: f64,
+        vertex_forces_n: &[[f64; 3]],
+        edge_torques_nm: &[f64],
+        vertex_metric_blocks_3x3: &[[[f64; 3]; 3]],
+        new: &mut DerCableState,
+    ) -> Result<DerStepReport, DerRodError> {
+        check_pos(dt_s, "dt_s")?;
+        if vertex_forces_n.len() != self.n_vert {
+            return Err(DerRodError::Invalid(
+                "vertex_forces_n length does not match vertex_count",
+            ));
+        }
+        if !edge_torques_nm.is_empty() && edge_torques_nm.len() != self.n_edge {
+            return Err(DerRodError::Invalid(
+                "edge_torques_nm length must be 0 or edge_count",
+            ));
+        }
+        if !vertex_metric_blocks_3x3.is_empty() && vertex_metric_blocks_3x3.len() != self.n_vert {
+            return Err(DerRodError::Invalid(
+                "vertex_metric_blocks_3x3 length must be 0 or vertex_count",
+            ));
+        }
+        for &f in vertex_forces_n {
+            if !vec3_is_finite(f) {
+                return Err(DerRodError::Invalid("non-finite vertex external force"));
+            }
+        }
+        for &t in edge_torques_nm {
+            if !t.is_finite() {
+                return Err(DerRodError::Invalid("non-finite edge twist torque"));
+            }
+        }
+        for blk in vertex_metric_blocks_3x3 {
+            for row in blk {
+                if !vec3_is_finite(*row) {
+                    return Err(DerRodError::Invalid("non-finite vertex contact metric block"));
+                }
+            }
+        }
+        self.validate_state(old)?;
+        let energy_before = self.energy_breakdown(old)?.total_j();
+
+        new.ensure_sized(self.n_vert);
+        let scratch = &mut new.scratch;
+
+        // 1. Evaluate exact analytical elastic gradient & SPD Gauss-Newton stiffness K_spd.
+        let _u_old =
+            self.eval_potential_and_grad(&old.positions, &old.twist, old, scratch, true)?;
+
+        // 2. Assemble discrete effective metric A = (1 + h alpha) M + (h beta + h^2) K_spd + B_c.
+        let m_scale = 1.0_f64 + dt_s * self.damping.alpha_mass_per_s;
+        let k_scale = dt_s * self.damping.beta_stiff_s + dt_s * dt_s;
+        for (a, &k) in scratch.a_band.iter_mut().zip(&scratch.k_spd_band) {
+            *a = k_scale * k;
+        }
+        for i in 0..self.n_dof {
+            scratch.a_band[i * BAND_STRIDE] += m_scale * self.mass_diag[i];
+        }
+        if !vertex_metric_blocks_3x3.is_empty() {
+            for (v, blk) in vertex_metric_blocks_3x3.iter().enumerate() {
+                let d0 = vert_dof(v, 0);
+                let b10 = 0.5 * (blk[1][0] + blk[0][1]);
+                let b20 = 0.5 * (blk[2][0] + blk[0][2]);
+                let b21 = 0.5 * (blk[2][1] + blk[1][2]);
+                scratch.a_band[d0 * BAND_STRIDE] += blk[0][0];
+                scratch.a_band[(d0 + 1) * BAND_STRIDE + 1] += b10;
+                scratch.a_band[(d0 + 1) * BAND_STRIDE] += blk[1][1];
+                scratch.a_band[(d0 + 2) * BAND_STRIDE + 2] += b20;
+                scratch.a_band[(d0 + 2) * BAND_STRIDE + 1] += b21;
+                scratch.a_band[(d0 + 2) * BAND_STRIDE] += blk[2][2];
+            }
+        }
+
+        for v in 0..self.n_vert {
+            for c in 0..3 {
+                let d = vert_dof(v, c);
+                scratch.rhs[d] = self.mass_diag[d] * old.velocities[v][c]
+                    + dt_s * (vertex_forces_n[v][c] - scratch.grad[d]);
+            }
+        }
+        for e in 0..self.n_edge {
+            let d = twist_dof(e);
+            let tau = edge_torques_nm.get(e).copied().unwrap_or(0.0_f64);
+            scratch.rhs[d] = self.mass_diag[d] * old.twist_vel[e] + dt_s * (tau - scratch.grad[d]);
+        }
+
+        // Enforce (possibly moving) Dirichlet velocities on pinned DOFs.
+        let mut prescribed_v = vec![0.0_f64; self.n_dof];
+        for v in 0..self.n_vert {
+            for c in 0..3 {
+                let d = vert_dof(v, c);
+                if self.fixed_dof[d] {
+                    prescribed_v[d] = old.velocities[v][c];
+                }
+            }
+        }
+        apply_band_dirichlet_values(
+            &self.fixed_dof,
+            &prescribed_v,
+            &mut scratch.a_band,
+            &mut scratch.rhs,
+        );
+
+        let mut rhs_inf = 0.0_f64;
+        for &r in &scratch.rhs {
+            rhs_inf = rhs_inf.max(r.abs());
+        }
+
+        // 3. Banded Cholesky factorization & solve (O(n_vert), strictly SPD).
+        banded_cholesky_factor(self.n_dof, &scratch.a_band, &mut scratch.chol_band)?;
+        banded_cholesky_solve(
+            self.n_dof,
+            &scratch.chol_band,
+            &scratch.rhs,
+            &mut scratch.v_new,
+        );
+        let linear_residual_inf =
+            banded_sym_residual_inf(self.n_dof, &scratch.a_band, &scratch.v_new, &scratch.rhs);
+
+        // 4. Exact non-negative Rayleigh dissipation.
+        let mut v_m_v = 0.0_f64;
+        for i in 0..self.n_dof {
+            let vi = scratch.v_new[i];
+            if !vi.is_finite() {
+                return Err(DerRodError::Invalid("non-finite solved velocity"));
+            }
+            v_m_v += self.mass_diag[i] * vi * vi;
+        }
+        let v_k_v = if self.damping.beta_stiff_s > 0.0_f64 {
+            banded_sym_quad_form(self.n_dof, &scratch.k_spd_band, &scratch.v_new).max(0.0_f64)
+        } else {
+            0.0_f64
+        };
+        let dissipated_j =
+            dt_s * (self.damping.alpha_mass_per_s * v_m_v + self.damping.beta_stiff_s * v_k_v);
+
+        // 5. Advance free positions/twists; keep pinned positions/velocities at prescribed values.
+        for v in 0..self.n_vert {
+            for c in 0..3 {
+                let d = vert_dof(v, c);
+                if self.fixed_dof[d] {
+                    new.velocities[v][c] = canon_f64(old.velocities[v][c]);
+                    new.positions[v][c] = canon_f64(old.positions[v][c]);
+                } else {
+                    let vn = scratch.v_new[d];
+                    let pn = old.positions[v][c] + dt_s * vn;
+                    if !pn.is_finite() {
+                        return Err(DerRodError::Invalid("position update overflowed"));
+                    }
+                    new.velocities[v][c] = canon_f64(vn);
+                    new.positions[v][c] = canon_f64(pn);
+                }
+            }
+        }
+        for e in 0..self.n_edge {
+            let d = twist_dof(e);
+            if self.fixed_dof[d] {
+                new.twist_vel[e] = 0.0_f64;
+                new.twist[e] = canon_f64(old.twist[e]);
+            } else {
+                let wn = scratch.v_new[d];
+                let tn = old.twist[e] + dt_s * wn;
+                if !tn.is_finite() {
+                    return Err(DerRodError::Invalid("twist update overflowed"));
+                }
+                new.twist_vel[e] = canon_f64(wn);
+                new.twist[e] = canon_f64(tn);
+            }
+        }
+
+        // 6. Time-parallel transport of Bishop reference frames & continuous unwrapped ref_twist.
+        for e in 0..self.n_edge {
+            let diff = vsub(new.positions[e + 1], new.positions[e]);
+            let len = vnorm(diff);
+            if !(len.is_finite() && len > MIN_EDGE_LENGTH_M) {
+                return Err(DerRodError::DegenerateEdge {
+                    edge: e,
+                    length_m: len,
+                });
+            }
+            let te = [diff[0] / len, diff[1] / len, diff[2] / len];
+            let (ue, ve) = self.transport_edge_frame(e, old, te)?;
+            new.ref_tangents[e] = canon_vec3(te);
+            new.ref_u[e] = canon_vec3(ue);
+            new.ref_v[e] = canon_vec3(ve);
+        }
+        for h in 0..self.n_hinge {
+            let dpsi = unwrap_reference_twist(
+                h,
+                new.ref_tangents[h],
+                new.ref_tangents[h + 1],
+                new.ref_u[h],
+                new.ref_u[h + 1],
+                old.ref_twist[h],
+            )?;
+            new.ref_twist[h] = canon_f64(dpsi);
+        }
+
+        // 7. Post-step mechanical energy & external work audit.
+        let energy_after = self.energy_breakdown(new)?.total_j();
+        let mut ext_power_w = 0.0_f64;
+        for v in 0..self.n_vert {
+            ext_power_w += vdot(vertex_forces_n[v], new.velocities[v]);
+        }
+        for (e, &tau) in edge_torques_nm.iter().enumerate() {
+            ext_power_w += tau * new.twist_vel[e];
+        }
+        let external_work_j = dt_s * ext_power_w;
         let numerical_loss_j = (external_work_j - dissipated_j) - (energy_after - energy_before);
 
         if !(energy_after.is_finite()
@@ -2929,6 +3200,44 @@ fn apply_band_dirichlet(fixed: &[bool], band: &mut [f64], rhs: &mut [f64]) {
         if fixed[i] {
             rhs[i] = 0.0_f64;
             let row_off = i * BAND_STRIDE;
+            for k in 0..BAND_STRIDE {
+                band[row_off + k] = 0.0_f64;
+            }
+            band[row_off] = 1.0_f64;
+            let r_end = (i + BAND_HALF_WIDTH + 1).min(n);
+            for r in (i + 1)..r_end {
+                band[r * BAND_STRIDE + (r - i)] = 0.0_f64;
+            }
+        }
+    }
+}
+
+fn apply_band_dirichlet_values(
+    fixed: &[bool],
+    prescribed: &[f64],
+    band: &mut [f64],
+    rhs: &mut [f64],
+) {
+    let n = fixed.len();
+    for i in 0..n {
+        if fixed[i] {
+            let vi = prescribed[i];
+            let row_off = i * BAND_STRIDE;
+            if vi != 0.0_f64 {
+                let j_start = i.saturating_sub(BAND_HALF_WIDTH);
+                for j in j_start..i {
+                    if !fixed[j] {
+                        rhs[j] -= band[row_off + (i - j)] * vi;
+                    }
+                }
+                let r_end = (i + BAND_HALF_WIDTH + 1).min(n);
+                for r in (i + 1)..r_end {
+                    if !fixed[r] {
+                        rhs[r] -= band[r * BAND_STRIDE + (r - i)] * vi;
+                    }
+                }
+            }
+            rhs[i] = vi;
             for k in 0..BAND_STRIDE {
                 band[row_off + k] = 0.0_f64;
             }

@@ -42,11 +42,12 @@
   canonical copy-back export (`export_mjcf`, `export_mjz`),
   and canonical JSON `debug_scene_json` overlays.
 - **`robotics-flex` opt-in feature (`WasmFlexRoboticsScene`, `WasmFlexRoboticsCheckpoint`)**:
-  wraps `fs_runtime::robotics_flex::LoadedFlexRoboticsScene` (mixed 2D curved-rest
-  $CR_1$ shells with L8 dynamic-BVH self-collision + 3D hyperelastic tetrahedral
-  solids under two-way rigid contact and multi-flex deformable-to-deformable contact)
+  wraps `fs_runtime::robotics_flex::LoadedFlexRoboticsScene` (mixed 1D Bergou/Bishop-frame
+  DER rods, 2D curved-rest $CR_1$ shells with L8 dynamic-BVH self-collision, and 3D
+  hyperelastic tetrahedral solids under two-way rigid contact and multi-flex
+  deformable-to-deformable contact)
   for browser/Three.js/Node hosts. Exposes `from_mjcf`, `from_mjz`, `nflex`,
-  `flex_summary_json`, `flex_index`, `flex_is_shell`, `flex_node_count`,
+  `flex_summary_json`, `flex_index`, `flex_dim`, `flex_is_rod`, `flex_is_shell`, `flex_node_count`,
   `flex_positions_flat`, `flex_velocities_flat`, `flex_surface_triangles_flat`,
   `flex_center_of_mass`, `last_flex_reaction_qfrc`, `last_step_summary_json`,
   K7 pneumatic closed-cavity polytropic gas (`attach_flex_cavity_gas`,
@@ -58,8 +59,12 @@
   `set_flex_node_external_force`, `clear_flex_external_forces`),
   Z-buffered deformable+rigid VLA camera rendering (`render_depth_camera`,
   `render_camera_rgb`, `render_camera_normals`, `render_camera_segmentation`,
-  `render_stereo_depth`, `flex_segmentation_id_offset`), runtime appearance &
-  contact-bitmask controls (`set_flex_rgba`, `set_flex_contact_mask`),
+  `render_stereo_depth`, `flex_segmentation_id_offset`), runtime appearance,
+  gravity & contact-bitmask controls (`set_flex_rgba`, `set_flex_contact_mask`,
+  `set_gravity`), viewport & copy-back studio parity (`camera_pose`,
+  `camera_info_json`, `export_mjcf`, `export_mjz`, `debug_scene_json` emitting
+  live `StressTriangle` strain heatmaps, flex contact friction cones, pins, and
+  drag arrows),
   `step_ctrl`, `step_ctrl_default`, `set_two_way_rigid_coupling`,
   `set_enable_self_collision`, `set_enable_flex_to_flex_contact`,
   `set_mocap_pose`/`reset_mocap_pose`, `qpos`/`qvel`/`link_poses_flat`/

@@ -18,15 +18,19 @@ use fs_mbd::articulated::{BaseState, forward_kinematics};
 use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_flex::{
-    CavityGasState, FLEX_SEGMENTATION_ID_OFFSET, FlexRayHit, FlexSpringDrag,
-    LoadedFlexRoboticsCheckpoint, LoadedFlexRoboticsScene, PolytropicGasCard,
+    CavityGasState, FLEX_SEGMENTATION_ID_OFFSET, FlexDebugOverlayOptions, FlexRayHit,
+    FlexSpringDrag, LoadedFlexRoboticsCheckpoint, LoadedFlexRoboticsScene, PolytropicGasCard,
 };
-use fs_runtime::robotics_import::{CameraOutputMask, RoboticsImportOptions, ZipReadLimits};
+use fs_runtime::robotics_import::{
+    CameraOutputMask, CameraTrackingMode, RoboticsImportOptions, ZipReadLimits,
+};
+use fs_runtime::robotics_world::{DebugOverlayOptions, DebugScene};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
 use crate::push_json_str;
+use crate::robotics::serialize_debug_scene_json;
 
 fn flex_err(code: &'static str, stage: &'static str, detail: impl Into<String>) -> String {
     RuntimeRefusal::new(code, stage, detail).to_json()
@@ -164,6 +168,7 @@ impl WasmFlexRoboticsCheckpoint {
 pub struct WasmFlexRoboticsScene {
     inner: LoadedFlexRoboticsScene,
     sensor_buf: Vec<f64>,
+    debug_scene: DebugScene,
     steps: u64,
     last_active_flex_contacts: usize,
     last_active_self_contacts: usize,
@@ -179,6 +184,7 @@ impl WasmFlexRoboticsScene {
         Self {
             inner,
             sensor_buf: vec![0.0_f64; sensor_dim],
+            debug_scene: DebugScene::default(),
             steps: 0,
             last_active_flex_contacts: 0,
             last_active_self_contacts: 0,
@@ -347,7 +353,9 @@ impl WasmFlexRoboticsScene {
             if i > 0 {
                 out.push(',');
             }
+            let dim = self.inner.flex_dim(i).unwrap_or(0);
             let is_shell = self.inner.flex_is_shell(i).unwrap_or(false);
+            let is_rod = self.inner.flex_is_rod(i).unwrap_or(false);
             let node_count = self.inner.flex_positions(i).map_or(0, <[[f64; 3]]>::len);
             let tri_count = self.inner.flex_surface_triangles(i).map_or(0, |t| t.len());
             let mass_kg = self.inner.flex_total_mass_kg(i).unwrap_or(0.0);
@@ -355,7 +363,7 @@ impl WasmFlexRoboticsScene {
             push_json_str(&mut out, name);
             let _ = write!(
                 out,
-                ",\"is_shell\":{is_shell},\"node_count\":{node_count},\"triangle_count\":{tri_count},\"mass_kg\":"
+                ",\"dim\":{dim},\"is_rod\":{is_rod},\"is_shell\":{is_shell},\"node_count\":{node_count},\"triangle_count\":{tri_count},\"mass_kg\":"
             );
             push_json_f64(&mut out, mass_kg);
             out.push('}');
@@ -371,7 +379,31 @@ impl WasmFlexRoboticsScene {
         self.inner.flex_index_by_name(name)
     }
 
-    /// Whether `flex_idx` is a 2D shell (`true`) or 3D tetrahedral solid (`false`).
+    /// Topological dimensionality of `flex_idx` (`1` = 1D DER rod, `2` = 2D shell, `3` = 3D solid).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexDim))]
+    pub fn flex_dim(&self, flex_idx: usize) -> Result<u8, String> {
+        self.inner.flex_dim(flex_idx).ok_or_else(|| {
+            flex_err(
+                "flex-out-of-range",
+                "query",
+                format!("flex index {flex_idx} out of range (nflex={})", self.nflex()),
+            )
+        })
+    }
+
+    /// Whether `flex_idx` is a 1D Discrete Elastic Rod/cable (`true`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexIsRod))]
+    pub fn flex_is_rod(&self, flex_idx: usize) -> Result<bool, String> {
+        self.inner.flex_is_rod(flex_idx).ok_or_else(|| {
+            flex_err(
+                "flex-out-of-range",
+                "query",
+                format!("flex index {flex_idx} out of range (nflex={})", self.nflex()),
+            )
+        })
+    }
+
+    /// Whether `flex_idx` is a 2D shell (`true`) or 1D/3D deformable (`false`).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexIsShell))]
     pub fn flex_is_shell(&self, flex_idx: usize) -> Result<bool, String> {
         self.inner.flex_is_shell(flex_idx).ok_or_else(|| {
@@ -1006,6 +1038,133 @@ impl WasmFlexRoboticsScene {
         }
     }
 
+    /// Update the live world gravity vector `[gx, gy, gz]` `[m/s^2]` across both rigid
+    /// bodies and all compiled 2D/3D `<flexcomp>` deformables.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setGravity))]
+    pub fn set_gravity(&mut self, gx: f64, gy: f64, gz: f64) -> Result<(), String> {
+        self.inner
+            .set_gravity([gx, gy, gz])
+            .map_err(|e| flex_err("set-gravity-failed", "control", e.to_string()))
+    }
+
+    /// Return `[px, py, pz, qw, qx, qy, qz]` live world pose of named MJCF `<camera>`,
+    /// honoring all 5 tracking modes and live mocap mounts for Three.js viewport sync.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = cameraPose))]
+    pub fn camera_pose(&mut self, camera_name: &str) -> Result<Vec<f64>, String> {
+        let p = self
+            .inner
+            .scene
+            .camera_pose_by_name(camera_name)
+            .map_err(|e| flex_err("camera-pose-failed", "query", e.to_string()))?;
+        let t = p.translation();
+        let q = *p.rotation().as_quat();
+        Ok(vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z])
+    }
+
+    /// Return canonical JSON metadata for named MJCF `<camera>`:
+    /// `{"name":...,"mode":...,"target_body":...,"fovy_rad":...,"ipd_m":...,"orthographic":...,"resolution":...}`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = cameraInfoJson))]
+    pub fn camera_info_json(&self, camera_name: &str) -> Result<String, String> {
+        let info = self
+            .inner
+            .scene
+            .camera_info_by_name(camera_name)
+            .map_err(|e| flex_err("camera-info-failed", "query", e.to_string()))?;
+        let mode_str = match info.mode {
+            CameraTrackingMode::Fixed => "fixed",
+            CameraTrackingMode::Track => "track",
+            CameraTrackingMode::TrackCom => "trackcom",
+            CameraTrackingMode::TargetBody => "targetbody",
+            CameraTrackingMode::TargetBodyCom => "targetbodycom",
+        };
+        let mut out = String::with_capacity(192);
+        out.push_str("{\"name\":");
+        if let Some(ref name) = info.name {
+            push_json_str(&mut out, name);
+        } else {
+            out.push_str("null");
+        }
+        out.push_str(",\"mode\":");
+        push_json_str(&mut out, mode_str);
+        out.push_str(",\"target_body\":");
+        if let Some(ref tb) = info.target_body {
+            push_json_str(&mut out, tb);
+        } else {
+            out.push_str("null");
+        }
+        out.push_str(",\"fovy_rad\":");
+        push_json_f64(&mut out, info.fovy_rad);
+        out.push_str(",\"ipd_m\":");
+        push_json_f64(&mut out, info.ipd_m);
+        let _ = write!(out, ",\"orthographic\":{},\"resolution\":", info.orthographic);
+        if let Some([w, h]) = info.resolution {
+            let _ = write!(out, "[{w},{h}]");
+        } else {
+            out.push_str("null");
+        }
+        out.push('}');
+        Ok(out)
+    }
+
+    /// Export the live scene back to canonical MJCF XML (`mj_copyBack` bridge).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = exportMjcf))]
+    pub fn export_mjcf(&self, include_live_keyframe: bool) -> Result<String, String> {
+        self.inner
+            .scene
+            .export_mjcf_str(include_live_keyframe)
+            .map_err(|e| flex_err("mjcf-export-failed", "export", e.to_string()))
+    }
+
+    /// Export the live scene and any retained binary mesh assets to a deterministic
+    /// `STORED` `.mjz` archive (`model.xml` + `assets/*`) reloadable via [`Self::from_mjz`].
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = exportMjz))]
+    pub fn export_mjz(&self, include_live_keyframe: bool) -> Result<Vec<u8>, String> {
+        let (bytes, _receipt) = self
+            .inner
+            .scene
+            .export_mjz_bytes("model.xml", include_live_keyframe, ZipReadLimits::default())
+            .map_err(|e| flex_err("mjz-export-failed", "export", e.to_string()))?;
+        Ok(bytes)
+    }
+
+    /// Populate and export a canonical JSON array of [`DebugPrimitive`] overlays including
+    /// rigid contacts/inertia/tendons/cameras PLUS live deformable viridis `StressTriangle`
+    /// strain heatmaps, flex contact discs/friction cones, pin markers, and spring-drag arrows.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = debugSceneJson))]
+    pub fn debug_scene_json(
+        &mut self,
+        show_contacts: bool,
+        show_inertia_boxes: bool,
+        show_tendons: bool,
+        show_cameras: bool,
+        show_flex_stress: bool,
+        flex_strain_scale: f64,
+        show_flex_contacts: bool,
+        show_flex_pins: bool,
+        show_flex_drag: bool,
+    ) -> Result<String, String> {
+        let opts = FlexDebugOverlayOptions {
+            rigid: DebugOverlayOptions {
+                show_contacts,
+                show_inertia_boxes,
+                show_tendons,
+                show_cameras,
+                ..DebugOverlayOptions::default()
+            },
+            show_flex_stress,
+            flex_strain_scale,
+            flex_stress_alpha: 0.90,
+            show_flex_contacts,
+            show_flex_pins,
+            show_flex_drag,
+        };
+        self.inner
+            .populate_debug_scene(&mut self.debug_scene, &opts)
+            .map_err(|e| flex_err("debug-scene-failed", "viz", e.to_string()))?;
+        Ok(serialize_debug_scene_json(&self.debug_scene))
+    }
+
     /// Restore a checkpoint captured by [`Self::checkpoint`] with 0-ULP replay parity.
     pub fn restore(&mut self, cp: &WasmFlexRoboticsCheckpoint) -> Result<(), String> {
         self.inner
@@ -1305,5 +1464,64 @@ mod tests {
         scene.set_flex_rgba(0, 0.08, 0.92, 0.12, 1.0).unwrap();
         let rgb2 = scene.render_camera_rgb("vla_cam", w, h, 5.0, false).unwrap();
         assert!(rgb2[3 * center + 1] > rgb2[3 * center] + 60);
+    }
+
+    #[test]
+    fn wasm_flex_scene_debug_stress_heatmap_gravity_camera_info_and_mjz_roundtrip() {
+        let xml = r#"
+<mujoco model="wasm_flex_studio">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1"/>
+    <camera name="studio_cam" pos="0.5 0 0.6" quat="1 0 0 0" fovy="50" ipd="0.065"/>
+    <body name="box_b" pos="0.2 0 0.12">
+      <joint name="j_z" type="slide" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="box_g" type="box" size="0.04 0.04 0.04"/>
+    </body>
+    <flexcomp name="balloon" type="ellipsoid" dim="2" count="3 3 3" spacing="0.05 0.05 0.05"
+              pos="-0.15 0 0.12" mass="0.20" radius="0.004" dof="full">
+      <elasticity young="80000" poisson="0.30" damping="0.04" elastic2d="both" thickness="0.003"/>
+      <contact friction="0.7" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut scene = WasmFlexRoboticsScene::from_mjcf(xml).expect("load studio scene");
+        let cam_pose = scene.camera_pose("studio_cam").expect("camera pose");
+        assert_eq!(cam_pose.len(), 7);
+        assert!((cam_pose[0] - 0.5).abs() < 1e-12);
+        let cam_info = scene.camera_info_json("studio_cam").expect("camera info");
+        assert!(cam_info.contains("\"name\":\"studio_cam\""));
+        assert!(cam_info.contains("\"ipd_m\":0.065"));
+
+        scene
+            .attach_flex_cavity_gas_at_current_volume(0, 120_000.0, 101_325.0, 1.4)
+            .expect("inflate procedural ellipsoid balloon");
+        for _ in 0..40 {
+            scene.step_ctrl_default(&[]).expect("step");
+        }
+        let dbg_json = scene
+            .debug_scene_json(true, true, true, true, true, 0.15, true, true, true)
+            .expect("debug scene json");
+        assert!(dbg_json.contains("\"category\":\"solid_stress\""));
+        assert!(dbg_json.contains("\"kind\":\"stress_triangle\""));
+        assert!(dbg_json.contains("\"category\":\"camera_frustum\""));
+
+        // Live gravity inversion moves both rigid box and deformable balloon upward!
+        let z_b0 = scene.flex_center_of_mass(0).unwrap()[2];
+        scene.set_gravity(0.0, 0.0, 9.81).expect("invert gravity");
+        for _ in 0..50 {
+            scene.step_ctrl_default(&[]).expect("step inverted");
+        }
+        assert!(scene.flex_center_of_mass(0).unwrap()[2] > z_b0 + 0.01);
+
+        // Canonical MJCF & .mjz round-trip reload preserves both rigid bodies and <flexcomp>!
+        let mjcf_out = scene.export_mjcf(true).expect("export mjcf");
+        assert!(mjcf_out.contains("balloon"));
+        let mjz_bytes = scene.export_mjz(true).expect("export mjz");
+        let reloaded = WasmFlexRoboticsScene::from_mjz(&mjz_bytes, "model").expect("reload mjz");
+        assert_eq!(reloaded.nflex(), 1);
+        assert_eq!(reloaded.nq(), 1);
     }
 }

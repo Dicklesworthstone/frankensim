@@ -46,9 +46,10 @@ use fs_query::primitives::{ColliderPose, ColliderShape, ContactPoint, ContactQue
 pub use fs_solid::cavity_gas::{CavityGasState, PolytropicGasCard};
 use fs_solid::cavity_gas::{ClosedCavityMesh, cavity_volume_and_grad_into};
 use fs_solid::flex_contact_step::{
-    CompiledFlexCompSolid, CoupledFlexRigidStepReceipt, FlexCompShellStepReceipt,
-    FlexContactStepError, step_coupled_flex_rigid_into,
+    CompiledFlexCompSolid, CoupledFlexRigidStepReceipt, FlexCompRodStepReceipt,
+    FlexCompShellStepReceipt, FlexContactStepError, step_coupled_flex_rigid_into,
 };
+use fs_viz::debug_scene::perceptual_heatmap_rgba;
 
 use crate::robotics_import::{
     CameraFrame, CameraOutputMask, LoadedRoboticsScene, RoboticsImportError, RoboticsImportOptions,
@@ -59,6 +60,7 @@ use crate::robotics_import::{
 /// [`LoadedFlexRoboticsScene::render_camera_channels`] (`geom_id = FLEX_SEGMENTATION_ID_OFFSET + flex_idx`).
 pub const FLEX_SEGMENTATION_ID_OFFSET: i32 = 1_000_000;
 use crate::robotics_world::{
+    DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
     RoboticsWorldError, WorldCommand, WorldShape, WorldStepReport, se3_to_collider_pose,
 };
 
@@ -135,6 +137,8 @@ pub enum FlexStepReceipt {
     Solid3d(CoupledFlexRigidStepReceipt),
     /// 2D curved-rest $CR_1$ + membrane shell step receipt (with L8 dynamic BVH stats).
     Shell2d(FlexCompShellStepReceipt),
+    /// 1D Bergou/Bishop-frame Discrete Elastic Rod step receipt.
+    Rod1d(FlexCompRodStepReceipt),
 }
 
 /// Combined step report for one coupled rigid + deformable step.
@@ -211,6 +215,63 @@ pub struct FlexSpringDrag {
     pub max_force_n: f64,
 }
 
+/// Realized deformable-node vs rigid-geom contact record from the most recent coupled step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlexContactRecord {
+    /// Contacting `<flexcomp>` index.
+    pub flex_idx: usize,
+    /// Contacting deformable vertex index.
+    pub node_idx: usize,
+    /// Colliding rigid `WorldGeom` index.
+    pub geom_id: usize,
+    /// World-frame contact point `[m]`.
+    pub position: [f64; 3],
+    /// Unit contact normal pointing from rigid geom toward deformable node.
+    pub normal: [f64; 3],
+    /// Realized backward-Euler normal contact force `[N]` (`>= 0`).
+    pub normal_force_n: f64,
+    /// Realized tangential friction force `[N]` acting on the deformable node in world frame.
+    pub tangent_force_world: [f64; 3],
+    /// Combined sliding Coulomb friction coefficient `mu >= 0`.
+    pub friction_mu: f64,
+}
+
+/// Overlay controls for [`LoadedFlexRoboticsScene::populate_debug_scene`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlexDebugOverlayOptions {
+    /// Underlying rigid-world + camera-frustum debug overlay options.
+    pub rigid: DebugOverlayOptions,
+    /// Emit perceptual viridis [`DebugPrimitiveKind::StressTriangle`] heatmaps over every
+    /// 2D shell and 3D solid exterior triangle colored by live RMS edge-stretch strain.
+    pub show_flex_stress: bool,
+    /// Engineering strain (`> 0`, default `0.15` = 15% RMS edge stretch) mapped to
+    /// `normalized_stress = 1.0` in the viridis stress heatmap.
+    pub flex_strain_scale: f64,
+    /// Opacity `[0, 1]` for emitted `StressTriangle` primitives (default `0.90`).
+    pub flex_stress_alpha: f32,
+    /// Emit contact discs, force arrows, and 3D Coulomb friction cones for realized
+    /// deformable-vs-rigid contacts.
+    pub show_flex_contacts: bool,
+    /// Emit sphere markers at pinned deformable nodes (`DebugCategory::JointLimit`).
+    pub show_flex_pins: bool,
+    /// Emit a cyan pull vector arrow for any active [`FlexSpringDrag`] handle.
+    pub show_flex_drag: bool,
+}
+
+impl Default for FlexDebugOverlayOptions {
+    fn default() -> Self {
+        Self {
+            rigid: DebugOverlayOptions::default(),
+            show_flex_stress: true,
+            flex_strain_scale: 0.15,
+            flex_stress_alpha: 0.90,
+            show_flex_contacts: true,
+            show_flex_pins: true,
+            show_flex_drag: true,
+        }
+    }
+}
+
 /// Complete deterministic snapshot of a [`LoadedFlexRoboticsScene`] enabling 0-ULP
 /// rollback across both articulated rigid state and all deformable solids/shells.
 #[derive(Clone, Debug)]
@@ -265,6 +326,7 @@ pub struct LoadedFlexRoboticsScene {
     external_nodal_forces: BTreeMap<(usize, usize), [f64; 3]>,
     narrow_scratch: NarrowphaseScratch,
     last_flex_receipts: Vec<FlexStepReceipt>,
+    last_flex_contacts: Vec<FlexContactRecord>,
     last_reaction_qfrc: Vec<f64>,
 }
 
@@ -380,11 +442,15 @@ impl LoadedFlexRoboticsScene {
                 CompiledMjcfFlexComp::Shell2d(shell) => {
                     shell.gravity_m_s2 = live_gravity;
                 }
+                CompiledMjcfFlexComp::Rod1d(rod) => {
+                    rod.gravity_m_s2 = live_gravity;
+                }
             }
 
             let tris = match &fc {
                 CompiledMjcfFlexComp::Solid3d(solid) => extract_solid_boundary_triangles(solid),
                 CompiledMjcfFlexComp::Shell2d(shell) => shell.triangles.clone(),
+                CompiledMjcfFlexComp::Rod1d(_) => Vec::new(),
             };
             let rest_world = flex_world_rest_nodes(&fc);
             let owner = resolve_flex_owner(&mut scene, meta.owner_body_name.as_deref(), rest_world)?;
@@ -417,6 +483,7 @@ impl LoadedFlexRoboticsScene {
             external_nodal_forces: BTreeMap::new(),
             narrow_scratch: NarrowphaseScratch::default(),
             last_flex_receipts: Vec::new(),
+            last_flex_contacts: Vec::new(),
             last_reaction_qfrc: vec![0.0_f64; nv],
         };
         me.sync_pinned_nodes_to_owners(me.scene.default_dt_s)?;
@@ -495,7 +562,25 @@ impl LoadedFlexRoboticsScene {
         self.flex_names.iter().position(|n| n == name)
     }
 
-    /// Whether `flex_idx` is a 2D shell (`true`) or 3D tetrahedral solid (`false`).
+    /// Topological dimensionality (`1` = 1D DER rod/cable, `2` = 2D shell, `3` = 3D solid).
+    #[must_use]
+    pub fn flex_dim(&self, flex_idx: usize) -> Option<u8> {
+        self.flexcomps.get(flex_idx).map(|fc| match fc {
+            CompiledMjcfFlexComp::Rod1d(_) => 1,
+            CompiledMjcfFlexComp::Shell2d(_) => 2,
+            CompiledMjcfFlexComp::Solid3d(_) => 3,
+        })
+    }
+
+    /// Whether `flex_idx` is a 1D Discrete Elastic Rod/cable (`true`).
+    #[must_use]
+    pub fn flex_is_rod(&self, flex_idx: usize) -> Option<bool> {
+        self.flexcomps
+            .get(flex_idx)
+            .map(|fc| matches!(fc, CompiledMjcfFlexComp::Rod1d(_)))
+    }
+
+    /// Whether `flex_idx` is a 2D shell (`true`) or 1D/3D deformable (`false`).
     #[must_use]
     pub fn flex_is_shell(&self, flex_idx: usize) -> Option<bool> {
         self.flexcomps
@@ -509,6 +594,7 @@ impl LoadedFlexRoboticsScene {
         self.flexcomps.get(flex_idx).map(|fc| match fc {
             CompiledMjcfFlexComp::Solid3d(s) => s.total_mass_kg(),
             CompiledMjcfFlexComp::Shell2d(s) => s.total_mass_kg(),
+            CompiledMjcfFlexComp::Rod1d(r) => r.total_mass_kg(),
         })
     }
 
@@ -518,6 +604,7 @@ impl LoadedFlexRoboticsScene {
         self.flexcomps.get(flex_idx).map(|fc| match fc {
             CompiledMjcfFlexComp::Solid3d(s) => s.state.flex_pos.as_slice(),
             CompiledMjcfFlexComp::Shell2d(s) => s.pos.as_slice(),
+            CompiledMjcfFlexComp::Rod1d(r) => r.state.positions.as_slice(),
         })
     }
 
@@ -527,6 +614,7 @@ impl LoadedFlexRoboticsScene {
         self.flexcomps.get(flex_idx).map(|fc| match fc {
             CompiledMjcfFlexComp::Solid3d(s) => s.state.flex_vel.as_slice(),
             CompiledMjcfFlexComp::Shell2d(s) => s.vel.as_slice(),
+            CompiledMjcfFlexComp::Rod1d(r) => r.state.velocities.as_slice(),
         })
     }
 
@@ -536,16 +624,17 @@ impl LoadedFlexRoboticsScene {
         self.flexcomps.get(flex_idx).map(|fc| match fc {
             CompiledMjcfFlexComp::Solid3d(s) => s.center_of_mass_m(),
             CompiledMjcfFlexComp::Shell2d(s) => s.center_of_mass_m(),
+            CompiledMjcfFlexComp::Rod1d(r) => r.center_of_mass_m(),
         })
     }
 
     /// Non-adjacent overlapping triangle pairs `(t_a < t_b)` from the most recent L8
-    /// dynamic BVH self-collision pass on a 2D shell (`None` for 3D solids or out of range).
+    /// dynamic BVH self-collision pass on a 2D shell (`None` for 1D rods / 3D solids).
     #[must_use]
     pub fn flex_self_overlap_pairs(&self, flex_idx: usize) -> Option<&[(u32, u32)]> {
         match self.flexcomps.get(flex_idx)? {
             CompiledMjcfFlexComp::Shell2d(s) => Some(s.self_overlap_pairs()),
-            CompiledMjcfFlexComp::Solid3d(_) => None,
+            CompiledMjcfFlexComp::Solid3d(_) | CompiledMjcfFlexComp::Rod1d(_) => None,
         }
     }
 
@@ -624,6 +713,221 @@ impl LoadedFlexRoboticsScene {
         &self.last_flex_receipts
     }
 
+    /// Realized deformable-node vs rigid-geom contact records from the most recent coupled step.
+    #[must_use]
+    pub fn last_flex_contacts(&self) -> &[FlexContactRecord] {
+        &self.last_flex_contacts
+    }
+
+    /// Update the live world gravity vector `[gx, gy, gz]` `[m/s^2]` across both the
+    /// articulated rigid world and every compiled 2D/3D `<flexcomp>` deformable.
+    pub fn set_gravity(&mut self, gravity_world: [f64; 3]) -> Result<(), FlexCompRuntimeError> {
+        self.scene.world.set_gravity(gravity_world)?;
+        for fc in self
+            .flexcomps
+            .iter_mut()
+            .chain(self.initial_flexcomps.iter_mut())
+        {
+            match fc {
+                CompiledMjcfFlexComp::Solid3d(s) => s.config.gravity_m_s2 = gravity_world,
+                CompiledMjcfFlexComp::Shell2d(s) => s.gravity_m_s2 = gravity_world,
+                CompiledMjcfFlexComp::Rod1d(r) => r.gravity_m_s2 = gravity_world,
+            }
+        }
+        Ok(())
+    }
+
+    /// Populate a backend-neutral [`DebugScene`] with rigid-world overlays, camera frustums,
+    /// live deformable viridis strain heatmaps (`DebugCategory::SolidStress`), realized
+    /// deformable-vs-rigid contact discs/arrows/3D friction cones, pinned vertex markers,
+    /// and any active [`FlexSpringDrag`] pull vector.
+    pub fn populate_debug_scene(
+        &mut self,
+        scene: &mut DebugScene,
+        opts: &FlexDebugOverlayOptions,
+    ) -> Result<(), FlexCompRuntimeError> {
+        if !(opts.flex_strain_scale.is_finite() && opts.flex_strain_scale > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "opts.flex_strain_scale",
+                detail: format!(
+                    "flex_strain_scale must be finite and > 0, got {}",
+                    opts.flex_strain_scale
+                ),
+            });
+        }
+        if !(opts.flex_stress_alpha.is_finite()
+            && (0.0_f32..=1.0_f32).contains(&opts.flex_stress_alpha))
+        {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "opts.flex_stress_alpha",
+                detail: format!(
+                    "flex_stress_alpha must be finite in [0, 1], got {}",
+                    opts.flex_stress_alpha
+                ),
+            });
+        }
+        self.scene.populate_debug_scene(scene, &opts.rigid)?;
+
+        if opts.show_flex_stress {
+            for (fi, fc) in self.flexcomps.iter().enumerate() {
+                let obj_id = Some((FLEX_SEGMENTATION_ID_OFFSET as u32) + (fi as u32));
+                match fc {
+                    CompiledMjcfFlexComp::Rod1d(rod) => {
+                        let pos = rod.state.positions.as_slice();
+                        let rest_lens = rod.component.rest_lengths();
+                        let radius = rod.contact_radius_m.max(0.003);
+                        for (ei, &l_rest) in rest_lens.iter().enumerate() {
+                            if ei + 1 >= pos.len() {
+                                break;
+                            }
+                            let a = pos[ei];
+                            let b = pos[ei + 1];
+                            let d = sub3(b, a);
+                            let l_live = det::sqrt(dot3(d, d));
+                            let eps = if l_rest > 1.0e-15 {
+                                ((l_live - l_rest) / l_rest).abs()
+                            } else {
+                                0.0
+                            };
+                            let norm_stress = (eps / opts.flex_strain_scale).clamp(0.0, 1.0);
+                            scene
+                                .push(DebugPrimitive {
+                                    category: DebugCategory::SolidStress,
+                                    object_id: obj_id,
+                                    color: perceptual_heatmap_rgba(
+                                        norm_stress,
+                                        opts.flex_stress_alpha,
+                                    ),
+                                    kind: DebugPrimitiveKind::Capsule {
+                                        start: a,
+                                        end: b,
+                                        radius,
+                                    },
+                                })
+                                .map_err(RoboticsWorldError::DebugScene)?;
+                        }
+                    }
+                    CompiledMjcfFlexComp::Solid3d(_) | CompiledMjcfFlexComp::Shell2d(_) => {
+                        let (pos, rest) = match fc {
+                            CompiledMjcfFlexComp::Solid3d(s) => {
+                                (s.state.flex_pos.as_slice(), s.world_rest_nodes.as_slice())
+                            }
+                            CompiledMjcfFlexComp::Shell2d(s) => {
+                                (s.pos.as_slice(), s.world_rest_nodes.as_slice())
+                            }
+                            CompiledMjcfFlexComp::Rod1d(_) => unreachable!(),
+                        };
+                        for &[i0, i1, i2] in &self.surface_triangles[fi] {
+                            let x0 = pos[i0];
+                            let x1 = pos[i1];
+                            let x2 = pos[i2];
+                            let rms_strain = triangle_rms_edge_strain(
+                                [x0, x1, x2],
+                                [rest[i0], rest[i1], rest[i2]],
+                            );
+                            let norm_stress = (rms_strain / opts.flex_strain_scale).clamp(0.0, 1.0);
+                            scene
+                                .add_stress_triangle(
+                                    [x0, x1, x2],
+                                    norm_stress,
+                                    opts.flex_stress_alpha,
+                                    obj_id,
+                                )
+                                .map_err(RoboticsWorldError::DebugScene)?;
+                        }
+                    }
+                }
+            }
+        }
+
+        if opts.show_flex_contacts {
+            for c in &self.last_flex_contacts {
+                if c.normal_force_n.abs() <= 1.0e-12 {
+                    continue;
+                }
+                let obj_id = Some((FLEX_SEGMENTATION_ID_OFFSET as u32) + (c.flex_idx as u32));
+                scene
+                    .add_contact_overlay(
+                        c.position,
+                        c.normal,
+                        c.normal_force_n,
+                        c.tangent_force_world,
+                        c.friction_mu,
+                        opts.rigid.contact_disc_radius_m,
+                        opts.rigid.force_scale_m_per_n,
+                        obj_id,
+                    )
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        if opts.show_flex_pins {
+            for (fi, fc) in self.flexcomps.iter().enumerate() {
+                let (pos, pinned, radius) = match fc {
+                    CompiledMjcfFlexComp::Solid3d(s) => (
+                        s.state.flex_pos.as_slice(),
+                        s.pinned.as_slice(),
+                        s.contact_radius_m.max(0.004),
+                    ),
+                    CompiledMjcfFlexComp::Shell2d(s) => (
+                        s.pos.as_slice(),
+                        s.pinned.as_slice(),
+                        s.contact_radius_m.max(0.004),
+                    ),
+                    CompiledMjcfFlexComp::Rod1d(r) => (
+                        r.state.positions.as_slice(),
+                        r.pinned.as_slice(),
+                        r.contact_radius_m.max(0.004),
+                    ),
+                };
+                let obj_id = Some((FLEX_SEGMENTATION_ID_OFFSET as u32) + (fi as u32));
+                for (ni, &is_pinned) in pinned.iter().enumerate() {
+                    if !is_pinned {
+                        continue;
+                    }
+                    scene
+                        .push(DebugPrimitive {
+                            category: DebugCategory::JointLimit,
+                            object_id: obj_id,
+                            color: [0.95, 0.20, 0.75, 0.90],
+                            kind: DebugPrimitiveKind::Sphere {
+                                center: pos[ni],
+                                radius,
+                            },
+                        })
+                        .map_err(RoboticsWorldError::DebugScene)?;
+                }
+            }
+        }
+
+        if opts.show_flex_drag
+            && let Some(drag) = self.spring_drag
+            && let Some(pos) = self.flex_positions(drag.flex_idx)
+            && drag.node_idx < pos.len()
+        {
+            let origin = pos[drag.node_idx];
+            let d = sub3(drag.target_world, origin);
+            if dot3(d, d) > 1.0e-12 {
+                scene
+                    .push(DebugPrimitive {
+                        category: DebugCategory::Contact,
+                        object_id: Some(
+                            (FLEX_SEGMENTATION_ID_OFFSET as u32) + (drag.flex_idx as u32),
+                        ),
+                        color: [0.10, 0.90, 1.0, 0.95],
+                        kind: DebugPrimitiveKind::Arrow {
+                            origin,
+                            tip: drag.target_world,
+                            radius: 0.004,
+                        },
+                    })
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        Ok(())
+    }
+
     /// Generalized two-way deformable reaction torque/force vector `qfrc` (`len == nv`)
     /// applied onto the rigid articulated links during the most recent coupled step.
     #[must_use]
@@ -657,7 +961,7 @@ impl LoadedFlexRoboticsScene {
             return Err(FlexCompRuntimeError::InvalidParameter {
                 field: "flex_idx",
                 detail: format!(
-                    "flexcomp `{}` (index {flex_idx}) is a 3D solid; K7 cavity gas requires a closed 2D shell",
+                    "flexcomp `{}` (index {flex_idx}) is not a 2D shell; K7 cavity gas requires a closed 2D shell",
                     self.flex_names[flex_idx]
                 ),
             });
@@ -689,7 +993,7 @@ impl LoadedFlexRoboticsScene {
             return Err(FlexCompRuntimeError::InvalidParameter {
                 field: "flex_idx",
                 detail: format!(
-                    "flexcomp `{}` (index {flex_idx}) is a 3D solid; K7 cavity gas requires a closed 2D shell",
+                    "flexcomp `{}` (index {flex_idx}) is not a 2D shell; K7 cavity gas requires a closed 2D shell",
                     self.flex_names[flex_idx]
                 ),
             });
@@ -726,7 +1030,7 @@ impl LoadedFlexRoboticsScene {
             return Err(FlexCompRuntimeError::InvalidParameter {
                 field: "flex_idx",
                 detail: format!(
-                    "flexcomp `{}` (index {flex_idx}) is a 3D solid; K7 cavity gas requires a closed 2D shell",
+                    "flexcomp `{}` (index {flex_idx}) is not a 2D shell; K7 cavity gas requires a closed 2D shell",
                     self.flex_names[flex_idx]
                 ),
             });
@@ -757,13 +1061,13 @@ impl LoadedFlexRoboticsScene {
     pub fn flex_cavity_gas_card(&self, flex_idx: usize) -> Option<PolytropicGasCard> {
         match self.flexcomps.get(flex_idx)? {
             CompiledMjcfFlexComp::Shell2d(shell) => shell.cavity_gas_card(),
-            CompiledMjcfFlexComp::Solid3d(_) => None,
+            CompiledMjcfFlexComp::Solid3d(_) | CompiledMjcfFlexComp::Rod1d(_) => None,
         }
     }
 
     /// Evaluate the live K7 cavity gas thermodynamic state (`volume_m3`, `absolute_pressure_pa`,
     /// `gauge_pressure_pa`, `potential_energy_j`, `bulk_modulus_pa`) for `flex_idx`, returning
-    /// `Ok(None)` if no cavity gas is attached or `flex_idx` is a 3D solid.
+    /// `Ok(None)` if no cavity gas is attached or `flex_idx` is not a 2D shell.
     pub fn flex_cavity_gas_state(
         &mut self,
         flex_idx: usize,
@@ -777,7 +1081,7 @@ impl LoadedFlexRoboticsScene {
         })?;
         match fc {
             CompiledMjcfFlexComp::Shell2d(shell) => Ok(shell.cavity_gas_state()?),
-            CompiledMjcfFlexComp::Solid3d(_) => Ok(None),
+            CompiledMjcfFlexComp::Solid3d(_) | CompiledMjcfFlexComp::Rod1d(_) => Ok(None),
         }
     }
 
@@ -820,9 +1124,54 @@ impl LoadedFlexRoboticsScene {
         let mut best_t = cutoff_m;
 
         for (fi, fc) in self.flexcomps.iter().enumerate() {
+            if let CompiledMjcfFlexComp::Rod1d(rod) = fc {
+                let pos = rod.state.positions.as_slice();
+                let pinned = rod.pinned.as_slice();
+                let radius = rod.contact_radius_m.max(1.0e-4);
+                for ei in 0..pos.len().saturating_sub(1) {
+                    let Some((t, s, normal)) =
+                        ray_capsule_intersect(origin, udir, pos[ei], pos[ei + 1], radius)
+                    else {
+                        continue;
+                    };
+                    if t < 0.0 || t > best_t {
+                        continue;
+                    }
+                    let w0 = (1.0 - s).clamp(0.0, 1.0);
+                    let w1 = s.clamp(0.0, 1.0);
+                    let chosen_node = match (!pinned[ei], !pinned[ei + 1]) {
+                        (true, false) => ei,
+                        (false, true) => ei + 1,
+                        _ => {
+                            if w0 >= w1 {
+                                ei
+                            } else {
+                                ei + 1
+                            }
+                        }
+                    };
+                    best_t = t;
+                    best = Some(FlexRayHit {
+                        flex_idx: fi,
+                        flex_name: self.flex_names[fi].clone(),
+                        triangle_idx: ei,
+                        nearest_node_idx: chosen_node,
+                        barycentric: [w0, w1, 0.0],
+                        distance_m: t,
+                        point_world: [
+                            origin[0] + t * udir[0],
+                            origin[1] + t * udir[1],
+                            origin[2] + t * udir[2],
+                        ],
+                        normal_world: normal,
+                    });
+                }
+                continue;
+            }
             let (pos, pinned) = match fc {
                 CompiledMjcfFlexComp::Solid3d(s) => (s.state.flex_pos.as_slice(), s.pinned.as_slice()),
                 CompiledMjcfFlexComp::Shell2d(s) => (s.pos.as_slice(), s.pinned.as_slice()),
+                CompiledMjcfFlexComp::Rod1d(_) => unreachable!(),
             };
             let tris = &self.surface_triangles[fi];
             for (ti, &tri) in tris.iter().enumerate() {
@@ -1042,7 +1391,11 @@ impl LoadedFlexRoboticsScene {
         let mut active_flex: Vec<(usize, u32, ([f64; 3], [f64; 3]))> =
             Vec::with_capacity(self.flexcomps.len());
         for (fi, fc) in self.flexcomps.iter().enumerate() {
-            if self.surface_triangles[fi].is_empty() {
+            let rod_pad = match fc {
+                CompiledMjcfFlexComp::Rod1d(r) => Some(r.contact_radius_m.max(1.0e-4)),
+                _ => None,
+            };
+            if rod_pad.is_none() && self.surface_triangles[fi].is_empty() {
                 continue;
             }
             let body_id = match self.flex_owners[fi] {
@@ -1056,11 +1409,13 @@ impl LoadedFlexRoboticsScene {
             let pos = match fc {
                 CompiledMjcfFlexComp::Solid3d(s) => s.state.flex_pos.as_slice(),
                 CompiledMjcfFlexComp::Shell2d(s) => s.pos.as_slice(),
+                CompiledMjcfFlexComp::Rod1d(r) => r.state.positions.as_slice(),
             };
             let (mut lo, mut hi) = compute_points_aabb(pos);
+            let pad = rod_pad.unwrap_or(0.0) + 1.0e-9;
             for k in 0..3 {
-                lo[k] -= 1.0e-9;
-                hi[k] += 1.0e-9;
+                lo[k] -= pad;
+                hi[k] += pad;
             }
             active_flex.push((fi, body_id, (lo, hi)));
         }
@@ -1092,9 +1447,31 @@ impl LoadedFlexRoboticsScene {
                 if !ray_aabb_intersects(origin, dir, aabb, best_t) {
                     continue;
                 }
+                if let CompiledMjcfFlexComp::Rod1d(rod) = &self.flexcomps[fi] {
+                    let pos = rod.state.positions.as_slice();
+                    let radius = rod.contact_radius_m.max(1.0e-4);
+                    for ei in 0..pos.len().saturating_sub(1) {
+                        let Some((t, _, normal)) =
+                            ray_capsule_intersect(origin, dir, pos[ei], pos[ei + 1], radius)
+                        else {
+                            continue;
+                        };
+                        let closer = if has_rigid || best_hit.is_some() {
+                            t < best_t
+                        } else {
+                            t <= best_t
+                        };
+                        if t >= 0.0 && closer {
+                            best_t = t;
+                            best_hit = Some((fi, body_id, t, normal));
+                        }
+                    }
+                    continue;
+                }
                 let pos = match &self.flexcomps[fi] {
                     CompiledMjcfFlexComp::Solid3d(s) => s.state.flex_pos.as_slice(),
                     CompiledMjcfFlexComp::Shell2d(s) => s.pos.as_slice(),
+                    CompiledMjcfFlexComp::Rod1d(_) => unreachable!(),
                 };
                 for &tri in &self.surface_triangles[fi] {
                     let p0 = pos[tri[0]];
@@ -1304,6 +1681,7 @@ impl LoadedFlexRoboticsScene {
         self.external_nodal_forces = cp.external_nodal_forces.clone();
         self.last_reaction_qfrc = cp.last_reaction_qfrc.clone();
         self.last_flex_receipts.clear();
+        self.last_flex_contacts.clear();
         Ok(())
     }
 
@@ -1328,6 +1706,7 @@ impl LoadedFlexRoboticsScene {
         self.spring_drag = None;
         self.external_nodal_forces.clear();
         self.last_flex_receipts.clear();
+        self.last_flex_contacts.clear();
         self.last_reaction_qfrc.fill(0.0);
         self.sync_pinned_nodes_to_owners(self.scene.default_dt_s)?;
         Ok(())
@@ -1588,8 +1967,19 @@ impl LoadedFlexRoboticsScene {
         let nv = self.scene.world.model().dof_count();
         let mut reaction_qfrc = vec![0.0_f64; nv];
         let n_flex = self.flexcomps.len();
+        self.last_flex_contacts.clear();
         if n_flex == 0 {
             return Ok((Vec::new(), 0, 0, 0, reaction_qfrc));
+        }
+
+        // Keep every deformable's gravity strictly synchronized with live world gravity.
+        let live_gravity = self.scene.world.config().gravity_world;
+        for fc in &mut self.flexcomps {
+            match fc {
+                CompiledMjcfFlexComp::Solid3d(s) => s.config.gravity_m_s2 = live_gravity,
+                CompiledMjcfFlexComp::Shell2d(s) => s.gravity_m_s2 = live_gravity,
+                CompiledMjcfFlexComp::Rod1d(r) => r.gravity_m_s2 = live_gravity,
+            }
         }
 
         self.sync_pinned_nodes_to_owners(dt_s)?;
@@ -1624,6 +2014,16 @@ impl LoadedFlexRoboticsScene {
                     s.pos.as_slice(),
                     s.vel.as_slice(),
                     true,
+                ),
+                CompiledMjcfFlexComp::Rod1d(r) => (
+                    r.contact_radius_m,
+                    r.contact_margin_m,
+                    r.friction_coeff,
+                    r.pinned.as_slice(),
+                    r.node_masses.as_slice(),
+                    r.state.positions.as_slice(),
+                    r.state.velocities.as_slice(),
+                    false,
                 ),
             };
             let mut nd = 0usize;
@@ -1678,6 +2078,7 @@ impl LoadedFlexRoboticsScene {
                 let (is_pinned, node_mass) = match &self.flexcomps[fi] {
                     CompiledMjcfFlexComp::Solid3d(s) => (s.pinned[i], s.node_masses[i]),
                     CompiledMjcfFlexComp::Shell2d(s) => (s.pinned[i], s.node_masses[i]),
+                    CompiledMjcfFlexComp::Rod1d(r) => (r.pinned[i], r.node_masses[i]),
                 };
                 if is_pinned {
                     continue;
@@ -1994,6 +2395,9 @@ impl LoadedFlexRoboticsScene {
                                 CompiledMjcfFlexComp::Shell2d(s) => {
                                     (s.pinned[v_idx], s.node_masses[v_idx])
                                 }
+                                CompiledMjcfFlexComp::Rod1d(r) => {
+                                    (r.pinned[v_idx], r.node_masses[v_idx])
+                                }
                             };
                             if v_pinned {
                                 continue;
@@ -2030,7 +2434,9 @@ impl LoadedFlexRoboticsScene {
                                 CompiledMjcfFlexComp::Solid3d(s) => {
                                     point_inside_tet_mesh(p_v, &pre_pos[t_flex], &s.mesh)
                                 }
-                                CompiledMjcfFlexComp::Shell2d(_) => false,
+                                CompiledMjcfFlexComp::Shell2d(_) | CompiledMjcfFlexComp::Rod1d(_) => {
+                                    false
+                                }
                             };
                             let signed_dist = if inside_solid { -dist } else { dist };
                             let gap_m = signed_dist - sum_r;
@@ -2107,6 +2513,9 @@ impl LoadedFlexRoboticsScene {
                                         }
                                         CompiledMjcfFlexComp::Shell2d(s) => {
                                             (s.pinned[ti_v], s.node_masses[ti_v])
+                                        }
+                                        CompiledMjcfFlexComp::Rod1d(r) => {
+                                            (r.pinned[ti_v], r.node_masses[ti_v])
                                         }
                                     };
                                     if !tp {
@@ -2223,6 +2632,37 @@ impl LoadedFlexRoboticsScene {
                     )?;
                     (FlexStepReceipt::Shell2d(rec), true)
                 }
+                CompiledMjcfFlexComp::Rod1d(rod) => {
+                    let baked_g = rod.component.gravity_m_s2();
+                    let dg = [
+                        rod.gravity_m_s2[0] - baked_g[0],
+                        rod.gravity_m_s2[1] - baked_g[1],
+                        rod.gravity_m_s2[2] - baked_g[2],
+                    ];
+                    let ext_rod = if dg != [0.0, 0.0, 0.0] {
+                        let mut buf = ext_forces_opt.unwrap_or_else(|| vec![[0.0; 3]; n_nodes]);
+                        for i in 0..n_nodes {
+                            if !rod.pinned[i] {
+                                let m = rod.node_masses[i];
+                                buf[i][0] += m * dg[0];
+                                buf[i][1] += m * dg[1];
+                                buf[i][2] += m * dg[2];
+                            }
+                        }
+                        Some(buf)
+                    } else {
+                        ext_forces_opt
+                    };
+                    let rec = rod.step_with_contacts(
+                        dt_s,
+                        specs,
+                        ext_rod.as_deref(),
+                        Some(&mut evals),
+                    )?;
+                    // CompiledFlexCompRod applies critical normal damping c_n = 2 sqrt(k * m_eff),
+                    // matching CompiledFlexCompShell for realized reaction & AL multiplier updates.
+                    (FlexStepReceipt::Rod1d(rec), true)
+                }
             };
 
             let (post_pos, post_vel) = match &self.flexcomps[fi] {
@@ -2230,6 +2670,9 @@ impl LoadedFlexRoboticsScene {
                     (s.state.flex_pos.as_slice(), s.state.flex_vel.as_slice())
                 }
                 CompiledMjcfFlexComp::Shell2d(s) => (s.pos.as_slice(), s.vel.as_slice()),
+                CompiledMjcfFlexComp::Rod1d(r) => {
+                    (r.state.positions.as_slice(), r.state.velocities.as_slice())
+                }
             };
 
             // 3a. Rigid-contact AL dual updates + exact two-way Newton-3rd-law reaction wrenches.
@@ -2277,10 +2720,7 @@ impl LoadedFlexRoboticsScene {
                     self.al_multipliers.remove(&key);
                 }
 
-                if self.two_way_rigid_coupling
-                    && let Some(link_idx) = meta.link
-                    && ev.active
-                {
+                if ev.active {
                     let dn = meta.normal[0] * dx_rel[0]
                         + meta.normal[1] * dx_rel[1]
                         + meta.normal[2] * dx_rel[2];
@@ -2309,20 +2749,41 @@ impl LoadedFlexRoboticsScene {
                         v_rel_post[1] - vn_post * meta.normal[1],
                         v_rel_post[2] - vn_post * meta.normal[2],
                     ];
-                    let f_on_b = [
-                        fn_realized * meta.normal[0] - ev.friction_coeff * vt_post[0],
-                        fn_realized * meta.normal[1] - ev.friction_coeff * vt_post[1],
-                        fn_realized * meta.normal[2] - ev.friction_coeff * vt_post[2],
+                    let ft_on_b = [
+                        -ev.friction_coeff * vt_post[0],
+                        -ev.friction_coeff * vt_post[1],
+                        -ev.friction_coeff * vt_post[2],
                     ];
-                    let f_on_rigid = Vec3::new(-f_on_b[0], -f_on_b[1], -f_on_b[2]);
-                    let pt = Vec3::new(meta.position[0], meta.position[1], meta.position[2]);
-                    self.scene.world.apply_cartesian_wrench(
-                        link_idx,
-                        f_on_rigid,
-                        Vec3::new(0.0, 0.0, 0.0),
-                        pt,
-                        &mut reaction_qfrc,
-                    )?;
+                    if fn_realized > 0.0 {
+                        self.last_flex_contacts.push(FlexContactRecord {
+                            flex_idx: fi,
+                            node_idx: meta.node_idx,
+                            geom_id: meta.geom_id,
+                            position: meta.position,
+                            normal: meta.normal,
+                            normal_force_n: fn_realized,
+                            tangent_force_world: ft_on_b,
+                            friction_mu: spec.friction_mu,
+                        });
+                    }
+                    if self.two_way_rigid_coupling
+                        && let Some(link_idx) = meta.link
+                    {
+                        let f_on_b = [
+                            fn_realized * meta.normal[0] + ft_on_b[0],
+                            fn_realized * meta.normal[1] + ft_on_b[1],
+                            fn_realized * meta.normal[2] + ft_on_b[2],
+                        ];
+                        let f_on_rigid = Vec3::new(-f_on_b[0], -f_on_b[1], -f_on_b[2]);
+                        let pt = Vec3::new(meta.position[0], meta.position[1], meta.position[2]);
+                        self.scene.world.apply_cartesian_wrench(
+                            link_idx,
+                            f_on_rigid,
+                            Vec3::new(0.0, 0.0, 0.0),
+                            pt,
+                            &mut reaction_qfrc,
+                        )?;
+                    }
                 }
             }
 
@@ -2619,6 +3080,23 @@ fn ray_aabb_intersects(
     true
 }
 
+/// RMS engineering edge-stretch strain over the 3 edges of a triangle (`0.0` at rest).
+fn triangle_rms_edge_strain(live: [[f64; 3]; 3], rest: [[f64; 3]; 3]) -> f64 {
+    let mut sum_sq = 0.0_f64;
+    for &(a, b) in &[(0usize, 1usize), (1, 2), (2, 0)] {
+        let d_rest = sub3(rest[b], rest[a]);
+        let l_rest = det::sqrt(dot3(d_rest, d_rest));
+        if l_rest <= 1.0e-15 {
+            continue;
+        }
+        let d_live = sub3(live[b], live[a]);
+        let l_live = det::sqrt(dot3(d_live, d_live));
+        let eps = (l_live - l_rest) / l_rest;
+        sum_sq += eps * eps;
+    }
+    det::sqrt(sum_sq / 3.0)
+}
+
 /// Exact two-sided Möller–Trumbore ray-triangle intersection returning `(t, w1, w2)`.
 fn ray_triangle_intersect(
     origin: [f64; 3],
@@ -2653,6 +3131,113 @@ fn ray_triangle_intersect(
     Some((t, u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
 }
 
+/// Nearest non-negative entry intersection of unit ray `(origin, dir)` with a sphere.
+fn ray_sphere_intersect(
+    origin: [f64; 3],
+    dir: [f64; 3],
+    center: [f64; 3],
+    radius: f64,
+) -> Option<(f64, [f64; 3])> {
+    let oc = sub3(origin, center);
+    let b = dot3(oc, dir);
+    let c = dot3(oc, oc) - radius * radius;
+    let disc = b * b - c;
+    if disc < 0.0 {
+        return None;
+    }
+    let t = -b - det::sqrt(disc);
+    if t < 0.0 || !t.is_finite() {
+        return None;
+    }
+    let hit = [
+        origin[0] + t * dir[0],
+        origin[1] + t * dir[1],
+        origin[2] + t * dir[2],
+    ];
+    let n = sub3(hit, center);
+    let n_len = det::sqrt(dot3(n, n));
+    let normal = if n_len > 1.0e-15 {
+        [n[0] / n_len, n[1] / n_len, n[2] / n_len]
+    } else {
+        [-dir[0], -dir[1], -dir[2]]
+    };
+    Some((t, normal))
+}
+
+/// Exact deterministic intersection of unit ray `(origin, dir)` with a 3D capsule segment
+/// `(a, b, radius)`, returning `(distance_t, s_along_ab_in_0_1, outward_unit_normal)`.
+fn ray_capsule_intersect(
+    origin: [f64; 3],
+    dir: [f64; 3],
+    a: [f64; 3],
+    b: [f64; 3],
+    radius: f64,
+) -> Option<(f64, f64, [f64; 3])> {
+    let ab = sub3(b, a);
+    let ab2 = dot3(ab, ab);
+    if ab2 <= 1.0e-24 {
+        return ray_sphere_intersect(origin, dir, a, radius).map(|(t, n)| (t, 0.0, n));
+    }
+    let seg_len = det::sqrt(ab2);
+    let u = [ab[0] / seg_len, ab[1] / seg_len, ab[2] / seg_len];
+    let ao = sub3(origin, a);
+    let d_dot_u = dot3(dir, u);
+    let ao_dot_u = dot3(ao, u);
+    let d_perp = [
+        dir[0] - d_dot_u * u[0],
+        dir[1] - d_dot_u * u[1],
+        dir[2] - d_dot_u * u[2],
+    ];
+    let ao_perp = [
+        ao[0] - ao_dot_u * u[0],
+        ao[1] - ao_dot_u * u[1],
+        ao[2] - ao_dot_u * u[2],
+    ];
+
+    let mut best: Option<(f64, f64, [f64; 3])> = None;
+
+    // 1. Cylindrical barrel over axial coordinate h in [0, seg_len].
+    let qa = dot3(d_perp, d_perp);
+    if qa > 1.0e-24 {
+        let qb = dot3(d_perp, ao_perp);
+        let qc = dot3(ao_perp, ao_perp) - radius * radius;
+        let disc = qb * qb - qa * qc;
+        if disc >= 0.0 {
+            let t = (-qb - det::sqrt(disc)) / qa;
+            if t >= 0.0 && t.is_finite() {
+                let h = ao_dot_u + t * d_dot_u;
+                if (0.0..=seg_len).contains(&h) {
+                    let hit = [
+                        origin[0] + t * dir[0],
+                        origin[1] + t * dir[1],
+                        origin[2] + t * dir[2],
+                    ];
+                    let axis_pt = [a[0] + h * u[0], a[1] + h * u[1], a[2] + h * u[2]];
+                    let n = sub3(hit, axis_pt);
+                    let n_len = det::sqrt(dot3(n, n));
+                    let normal = if n_len > 1.0e-15 {
+                        [n[0] / n_len, n[1] / n_len, n[2] / n_len]
+                    } else {
+                        [-dir[0], -dir[1], -dir[2]]
+                    };
+                    best = Some((t, (h / seg_len).clamp(0.0, 1.0), normal));
+                }
+            }
+        }
+    }
+
+    // 2. Hemispherical end-caps at a (s = 0.0) and b (s = 1.0).
+    for &(center, s_end) in &[(a, 0.0_f64), (b, 1.0_f64)] {
+        if let Some((t, normal)) = ray_sphere_intersect(origin, dir, center, radius) {
+            if best.is_none_or(|(bt, _, _)| t < bt) {
+                best = Some((t, s_end, normal));
+            }
+        }
+    }
+
+    best
+}
+
 fn summarize_flex_plasticity(receipts: &[FlexStepReceipt]) -> (f64, usize) {
     let mut dissipated_j = 0.0_f64;
     let mut yielded = 0usize;
@@ -2666,6 +3251,7 @@ fn summarize_flex_plasticity(receipts: &[FlexStepReceipt]) -> (f64, usize) {
                 dissipated_j += r.plastic_dissipated_j;
                 yielded = yielded.saturating_add(r.yielded_edges);
             }
+            FlexStepReceipt::Rod1d(_) => {}
         }
     }
     (dissipated_j, yielded)
@@ -2675,6 +3261,7 @@ fn flex_pos_vel_slices(fc: &CompiledMjcfFlexComp) -> (&[[f64; 3]], &[[f64; 3]]) 
     match fc {
         CompiledMjcfFlexComp::Solid3d(s) => (s.state.flex_pos.as_slice(), s.state.flex_vel.as_slice()),
         CompiledMjcfFlexComp::Shell2d(s) => (s.pos.as_slice(), s.vel.as_slice()),
+        CompiledMjcfFlexComp::Rod1d(r) => (r.state.positions.as_slice(), r.state.velocities.as_slice()),
     }
 }
 
@@ -2963,6 +3550,7 @@ fn flex_world_rest_nodes(fc: &CompiledMjcfFlexComp) -> &[[f64; 3]] {
     match fc {
         CompiledMjcfFlexComp::Solid3d(s) => &s.world_rest_nodes,
         CompiledMjcfFlexComp::Shell2d(s) => &s.world_rest_nodes,
+        CompiledMjcfFlexComp::Rod1d(r) => r.component.rest_positions(),
     }
 }
 
@@ -2976,6 +3564,11 @@ fn flex_state_mut(
             s.state.flex_vel.as_mut_slice(),
         ),
         CompiledMjcfFlexComp::Shell2d(s) => (&s.pinned, s.pos.as_mut_slice(), s.vel.as_mut_slice()),
+        CompiledMjcfFlexComp::Rod1d(r) => (
+            &r.pinned,
+            r.state.positions.as_mut_slice(),
+            r.state.velocities.as_mut_slice(),
+        ),
     }
 }
 
@@ -4329,6 +4922,215 @@ mod tests {
                 .vertices
                 .is_empty(),
             "source_mjcf must stay clean for canonical .mjz re-export"
+        );
+    }
+
+    #[test]
+    fn flex_debug_scene_stress_heatmap_contacts_drag_and_live_gravity_sync() {
+        let xml = r#"
+<mujoco model="flex_debug_and_gravity">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.8 0.005 0.0001"/>
+    <camera name="view" pos="0.6 0 0.4" quat="1 0 0 0" fovy="45"/>
+    <body name="rigid_cube" pos="0.3 0 0.15">
+      <joint name="j_z" type="slide" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="cube_g" type="box" size="0.04 0.04 0.04"/>
+    </body>
+    <flexcomp name="cloth" type="grid" dim="2" count="3 3 1" spacing="0.06 0.06 0.01"
+              pos="0 0 0.18" mass="0.25" radius="0.004" dof="full">
+      <elasticity young="40000" poisson="0.25" damping="0.04" elastic2d="both" thickness="0.004"/>
+      <contact friction="0.7" passive="true"/>
+      <pin id="0 2"/>
+    </flexcomp>
+    <flexcomp name="sponge" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.04 0.04 0.04" pos="-0.25 0 0.048" mass="0.50" radius="0.004"
+              dof="trilinear">
+      <elasticity young="180000" poisson="0.30" damping="0.04"/>
+      <contact friction="0.8" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load debug+gravity scene");
+        let cloth_idx = flex_scene.flex_index_by_name("cloth").unwrap();
+        let sponge_idx = flex_scene.flex_index_by_name("sponge").unwrap();
+        let expected_tris = flex_scene.flex_surface_triangles(cloth_idx).unwrap().len()
+            + flex_scene.flex_surface_triangles(sponge_idx).unwrap().len();
+
+        // 1. At undeformed rest, DebugScene emits exact surface_triangles.len() StressTriangles
+        //    with exact 0.0 normalized strain + 2 pinned vertex spheres!
+        let mut dbg = DebugScene::default();
+        let opts = FlexDebugOverlayOptions::default();
+        flex_scene.populate_debug_scene(&mut dbg, &opts).unwrap();
+        assert_eq!(dbg.count_by_category(DebugCategory::SolidStress), expected_tris);
+        for p in dbg.primitives() {
+            if let DebugPrimitiveKind::StressTriangle { normalized_stress, .. } = p.kind {
+                assert!(normalized_stress < 1.0e-12, "rest stress must be zero, got {normalized_stress}");
+            }
+        }
+        assert!(dbg.count_by_category(DebugCategory::JointLimit) >= 2);
+
+        // 2. Stretch cloth center node 4 downward with a spring-drag while sponge rests on floor.
+        flex_scene
+            .set_flex_spring_drag(FlexSpringDrag {
+                flex_idx: cloth_idx,
+                node_idx: 4,
+                target_world: [0.0, 0.0, 0.04],
+                stiffness_n_m: 150.0,
+                damping_n_s_m: 4.0,
+                max_force_n: 30.0,
+            })
+            .unwrap();
+        for _ in 0..80 {
+            flex_scene.step_ctrl_default(&[]).expect("step stressed");
+        }
+        assert!(
+            !flex_scene.last_flex_contacts().is_empty(),
+            "settled sponge must record realized flex-vs-rigid contacts"
+        );
+        flex_scene.populate_debug_scene(&mut dbg, &opts).unwrap();
+        let max_strain = dbg
+            .primitives()
+            .iter()
+            .filter_map(|p| match p.kind {
+                DebugPrimitiveKind::StressTriangle { normalized_stress, .. } => {
+                    Some(normalized_stress)
+                }
+                _ => None,
+            })
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_strain > 0.02,
+            "stretched cloth + compressed sponge must show real positive strain heatmap, got {max_strain}"
+        );
+        assert!(dbg.count_by_category(DebugCategory::Contact) > 0);
+
+        // 3. Live gravity inversion lifts BOTH rigid cube AND 3D sponge upward!
+        flex_scene.clear_flex_spring_drag();
+        let z_rigid_0 = flex_scene.scene.world.qpos()[0];
+        let z_sponge_0 = flex_scene.flex_center_of_mass(sponge_idx).unwrap()[2];
+        flex_scene.set_gravity([0.0, 0.0, 9.81]).unwrap();
+        for _ in 0..60 {
+            flex_scene.step_ctrl_default(&[]).expect("step inverted gravity");
+        }
+        assert!(
+            flex_scene.scene.world.qpos()[0] > z_rigid_0 + 0.02,
+            "rigid cube must rise under +9.81 m/s^2 gravity"
+        );
+        assert!(
+            flex_scene.flex_center_of_mass(sponge_idx).unwrap()[2] > z_sponge_0 + 0.02,
+            "3D sponge must rise under synced +9.81 m/s^2 gravity"
+        );
+    }
+
+    #[test]
+    fn mjcf_1d_der_rod_camera_pick_debug_gravity_and_replay() {
+        let xml = r#"
+<mujoco model="der_cable_runtime">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.7 0.005 0.0001"/>
+    <camera name="top" pos="0 0 0.8" quat="1 0 0 0" fovy="45"/>
+    <body name="anchor_post" pos="-0.40 0 0.14" gravcomp="1.0">
+      <joint name="j_post" type="slide" axis="0 0 1" stiffness="500.0" damping="20.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="post_box" type="box" size="0.02 0.02 0.02"/>
+    </body>
+    <flexcomp name="cable" type="grid" dim="1" count="6 1 1" spacing="0.06 0.01 0.01"
+              pos="0 0 0.14" mass="0.18" radius="0.012" rgba="0.9 0.25 0.15 1">
+      <elasticity young="500000" poisson="0.30" damping="0.02"/>
+      <contact friction="0.6" passive="true"/>
+      <pin id="0"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load 1D DER rod scene");
+
+        assert_eq!(flex_scene.flex_count(), 1);
+        assert_eq!(flex_scene.flex_dim(0), Some(1));
+        assert_eq!(flex_scene.flex_is_rod(0), Some(true));
+        assert_eq!(flex_scene.flex_is_shell(0), Some(false));
+        assert_eq!(flex_scene.flex_positions(0).unwrap().len(), 6);
+
+        // 1. Raycast & camera pick + VLA RGB/Depth/Segmentation rendering hit the 1D rod capsule!
+        let pick = flex_scene
+            .pick_flex_camera_pixel("top", 33, 33, 16, 16, 5.0)
+            .expect("pick 1D cable")
+            .expect("center pixel must hit horizontal 1D cable at (0,0,0.14)");
+        assert_eq!(pick.flex_idx, 0);
+        assert!(
+            (pick.distance_m - (0.8 - 0.14 - 0.012)).abs() < 1.0e-3,
+            "expected capsule top surface distance ~0.648 m, got {}",
+            pick.distance_m
+        );
+
+        let frame = flex_scene
+            .render_camera_channels(
+                "top",
+                33,
+                33,
+                5.0,
+                false,
+                CameraOutputMask::DEPTH
+                    | CameraOutputMask::NORMAL
+                    | CameraOutputMask::SEGMENTATION
+                    | CameraOutputMask::RGB,
+            )
+            .expect("render 1D cable camera");
+        let center_pix = 16 * 33 + 16;
+        assert_eq!(frame.geom_ids[center_pix], FLEX_SEGMENTATION_ID_OFFSET);
+        assert!((frame.depth_m[center_pix] - pick.distance_m).abs() < 1.0e-6);
+        assert!(frame.rgb_u8[center_pix * 3] > frame.rgb_u8[center_pix * 3 + 2]);
+
+        // 2. Step under gravity: free tip drops below anchor while anchor stays pinned;
+        //    DebugScene emits 5 axial-strain Capsules + 1 pinned sphere!
+        let cp0 = flex_scene.checkpoint_full();
+        for _ in 0..80 {
+            flex_scene.step_ctrl_default(&[]).expect("step 1D cable");
+        }
+        let tip_down_z = flex_scene.flex_positions(0).unwrap()[5][2];
+        let root_z = flex_scene.flex_positions(0).unwrap()[0][2];
+        assert!((root_z - 0.14).abs() < 1.0e-12, "pinned root node must stay fixed");
+        assert!(tip_down_z < 0.12, "free cable tip must sag under gravity, got z={tip_down_z}");
+
+        let mut dbg = DebugScene::default();
+        flex_scene
+            .populate_debug_scene(&mut dbg, &FlexDebugOverlayOptions::default())
+            .expect("populate 1D rod debug scene");
+        assert_eq!(dbg.count_by_category(DebugCategory::SolidStress), 5);
+        assert_eq!(dbg.count_by_category(DebugCategory::JointLimit), 1);
+
+        // 3. 0-ULP checkpoint/restore replay parity on 1D DER rod (positions + twists + Bishop frames)!
+        let pos_after = flex_scene.flex_positions(0).unwrap().to_vec();
+        flex_scene.restore_full(&cp0).expect("restore 1D checkpoint");
+        for _ in 0..80 {
+            flex_scene.step_ctrl_default(&[]).expect("replay 1D cable");
+        }
+        assert_eq!(flex_scene.flex_positions(0).unwrap(), pos_after.as_slice());
+
+        // 4. Live gravity inversion (+9.81 m/s^2) lifts the 1D DER rod upward!
+        flex_scene.restore_full(&cp0).expect("restore for gravity flip");
+        flex_scene.set_gravity([0.0, 0.0, 9.81]).expect("invert gravity");
+        for _ in 0..80 {
+            flex_scene.step_ctrl_default(&[]).expect("step inverted 1D cable");
+        }
+        let tip_up_z = flex_scene.flex_positions(0).unwrap()[5][2];
+        assert!(
+            tip_up_z > 0.16,
+            "inverted +9.81 m/s^2 gravity must lift free 1D cable tip upward, got z={tip_up_z}"
         );
     }
 }

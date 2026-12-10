@@ -1721,7 +1721,7 @@ fn serialize_debug_primitive(out: &mut String, p: &DebugPrimitive) {
     out.push('}');
 }
 
-fn serialize_debug_scene_json(scene: &DebugScene) -> String {
+pub(crate) fn serialize_debug_scene_json(scene: &DebugScene) -> String {
     let mut out = String::with_capacity(scene.primitives().len() * 128 + 32);
     out.push('[');
     for (i, prim) in scene.primitives().iter().enumerate() {
