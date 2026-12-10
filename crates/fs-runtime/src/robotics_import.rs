@@ -461,6 +461,7 @@ struct SceneCameraMeta {
     orthographic: bool,
     resolution: Option<[u32; 2]>,
     mocap_body: Option<usize>,
+    local_pose_in_body: Se3,
     init_world_rot: So3,
     init_body_offset_world: Vec3,
     init_com_offset_world: Vec3,
@@ -1269,6 +1270,7 @@ impl LoadedRoboticsScene {
                 orthographic: cam.orthographic,
                 resolution: cam.resolution,
                 mocap_body: cam.mocap_body,
+                local_pose_in_body: cam.pose_in_link,
                 init_world_rot: world_pose0.rotation(),
                 init_body_offset_world: Vec3::new(
                     wt.x - body_pos0.x,
@@ -2083,15 +2085,24 @@ impl LoadedRoboticsScene {
         )?;
         let world_from_link = fk.world_from_link.to_vec();
 
-        // Fixed-mode base pose (note: mocap cameras already carry composed world pose in `cam.local_pose`).
-        let base_world_pose = match cam.body {
-            None => cam.local_pose,
-            Some(li) => world_from_link[li].compose(cam.local_pose).map_err(|_| {
+        // Fixed-mode base pose: compose live mocap world pose directly so even callers
+        // mutating `self.world.set_mocap_pose(...)` directly observe exact live camera poses.
+        let base_world_pose = match (cam.body, meta.mocap_body) {
+            (Some(li), _) => world_from_link[li].compose(cam.local_pose).map_err(|_| {
                 RoboticsImportError::InvalidParameter {
                     field: "camera.pose",
                     detail: format!("failed to compose world pose for camera {camera_name:?}"),
                 }
             })?,
+            (None, Some(mid)) => self
+                .world
+                .mocap_pose(mid)?
+                .compose(meta.local_pose_in_body)
+                .map_err(|_| RoboticsImportError::InvalidParameter {
+                    field: "camera.pose",
+                    detail: format!("failed to compose mocap world pose for camera {camera_name:?}"),
+                })?,
+            (None, None) => cam.local_pose,
         };
 
         match meta.mode {
@@ -10140,6 +10151,10 @@ endsolid unit_cube
       <geom name="red_box" type="box" size="0.15 0.15 0.15" rgba="0.95 0.1 0.1 1"/>
       <camera name="follow_mover" mode="track" pos="0 -1.5 0.0" xyaxes="1 0 0 0 0 1" fovy="50"/>
     </body>
+    <body name="cam_rig" mocap="true" pos="3.0 0 1.5">
+      <geom name="rig_body" type="sphere" size="0.04"/>
+      <camera name="rig_cam" pos="0 0 -0.05" fovy="60"/>
+    </body>
   </worldbody>
 </mujoco>"#;
 
@@ -10263,5 +10278,25 @@ endsolid unit_cube
             .render_camera_channels("look_at_box", 32, 24, 10.0, false, CameraOutputMask::SEGMENTATION)
             .expect("render targetbody");
         assert_eq!(f_target.geom_ids[(12 * 32 + 16) as usize], red_gid);
+
+        // 5. Direct `world.set_mocap_pose` moves mocap-mounted camera live & self-excludes rig_body!
+        let rig_mid = scene.mocap_index_by_name["cam_rig"];
+        scene
+            .world
+            .set_mocap_pose(
+                rig_mid,
+                Se3::from_parts(So3::identity(), Vec3::new(0.8, 0.0, 1.8)).unwrap(),
+            )
+            .unwrap();
+        let p_rig = scene.camera_pose_by_name("rig_cam").expect("rig cam pose");
+        assert!((p_rig.translation().x - 0.8).abs() < 1e-12);
+        assert!((p_rig.translation().z - 1.75).abs() < 1e-12);
+        let f_rig = scene
+            .render_camera_channels("rig_cam", 16, 16, 10.0, true, CameraOutputMask::DEPTH | CameraOutputMask::SEGMENTATION)
+            .expect("render mocap rig cam");
+        let mid16 = (8 * 16 + 8) as usize;
+        // Camera at z=1.75 looking down at red_box top (z=0.65) -> exact depth 1.10 m!
+        assert_eq!(f_rig.geom_ids[mid16], red_gid);
+        assert!((f_rig.depth_m[mid16] - 1.10).abs() < 1e-5);
     }
 }
