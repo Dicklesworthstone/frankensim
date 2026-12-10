@@ -742,6 +742,7 @@ impl LoadedRoboticsScene {
                 .with_priority(g.priority)
                 .with_margin_m(margin_m)
                 .with_gap_m(g.gap_m)
+                .with_adhesion_n(g.adhesion_n)
                 .with_solref(solref)
                 .with_solimp(solimp)
                 .with_surface_velocity(GeomSurfaceVelocity {
@@ -787,7 +788,7 @@ impl LoadedRoboticsScene {
                     solimp: ov_solimp.unwrap_or(convert_impedance(pair.impedance)?),
                     margin_m: ov_margin.unwrap_or(pair.margin_m),
                     gap_m: pair.gap_m,
-                    adhesion_n: 0.0,
+                    adhesion_n: pair.adhesion_n,
                 };
                 world.add_pair_override(gid1, gid2, ov)?;
                 load_receipt.registered_pairs += 1;
@@ -7884,6 +7885,84 @@ endsolid unit_cube
         assert_eq!(
             scene.world.qpos().iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
             q_after_push.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn mjcf_geom_and_pair_adhesion_holds_sphere_against_inverted_gravity() {
+        let make_xml = |geom_adh: f64, pair_xml: &str| {
+            format!(
+                r#"
+<mujoco model="adhesion_ceiling_oracle">
+  <option timestep="0.002" gravity="0 0 9.81"/>
+  <worldbody>
+    <geom name="ceiling" type="plane" size="2 2 0.1"/>
+    <body name="puck" pos="0 0 0.099">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.004 0.004 0.004"/>
+      <geom name="ball" type="sphere" size="0.1" margin="0.02" gap="0.02" adhesion="{geom_adh}"/>
+    </body>
+  </worldbody>
+  {pair_xml}
+</mujoco>
+"#
+            )
+        };
+        let imp_opts = RobotImportOptions::default();
+        let load_opts = RoboticsImportOptions::default();
+        let cmd = WorldCommand::zero(6);
+
+        // 1. Control case (adhesion = 0): inverted gravity (+9.81 m/s^2) launches the ball upward
+        //    by exact semi-implicit Euler free-fall displacement 0.5 * g * T * (T + dt) ~= 0.19816 m.
+        let mut free_scene =
+            LoadedRoboticsScene::from_mjcf_str(&make_xml(0.0, ""), &imp_opts, &load_opts)
+                .expect("load free scene");
+        for _ in 0..100 {
+            free_scene.step(0.002, &cmd).expect("step free");
+        }
+        let dz_free = free_scene.world.qpos()[2];
+        assert!(
+            dz_free > 0.18,
+            "zero-adhesion sphere must detach under +9.81 m/s^2 gravity, got dz={dz_free}"
+        );
+
+        // 2. <geom adhesion="25.0"/>: 25 N tensile capacity exceeds 9.81 N weight and holds contact.
+        let mut geom_adh_scene =
+            LoadedRoboticsScene::from_mjcf_str(&make_xml(25.0, ""), &imp_opts, &load_opts)
+                .expect("load geom adhesion");
+        let mut max_pull_geom = 0.0_f64;
+        for _ in 0..100 {
+            geom_adh_scene.step(0.002, &cmd).expect("step geom adh");
+            max_pull_geom = max_pull_geom.max(geom_adh_scene.world.last_total_adhesion_pull_n());
+        }
+        let dz_geom = geom_adh_scene.world.qpos()[2];
+        assert!(
+            dz_geom.abs() < 0.01,
+            "geom adhesion=25 N must hold 1 kg sphere near contact (dz~=0), got dz={dz_geom}"
+        );
+        assert!(
+            max_pull_geom > 5.0,
+            "expected active tensile adhesion pull > 5 N, got {max_pull_geom}"
+        );
+
+        // 3. Explicit <contact><pair adhesion="25.0"/> overrides zero geom adhesion.
+        let pair_xml = r#"<contact><pair geom1="ceiling" geom2="ball" margin="0.02" gap="0.02" adhesion="25.0"/></contact>"#;
+        let mut pair_adh_scene =
+            LoadedRoboticsScene::from_mjcf_str(&make_xml(0.0, pair_xml), &imp_opts, &load_opts)
+                .expect("load pair adhesion");
+        let mut max_pull_pair = 0.0_f64;
+        for _ in 0..100 {
+            pair_adh_scene.step(0.002, &cmd).expect("step pair adh");
+            max_pull_pair = max_pull_pair.max(pair_adh_scene.world.last_total_adhesion_pull_n());
+        }
+        let dz_pair = pair_adh_scene.world.qpos()[2];
+        assert!(
+            dz_pair.abs() < 0.01,
+            "pair adhesion=25 N must hold 1 kg sphere near contact (dz~=0), got dz={dz_pair}"
+        );
+        assert!(
+            max_pull_pair > 5.0,
+            "expected active pair tensile adhesion pull > 5 N, got {max_pull_pair}"
         );
     }
 }

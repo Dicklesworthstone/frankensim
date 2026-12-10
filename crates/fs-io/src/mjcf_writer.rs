@@ -36,6 +36,8 @@ const RAD_TO_DEG: f64 = 180.0 / core::f64::consts::PI;
 const DEFAULT_SOLIMP: [f64; 5] = [0.9, 0.95, 0.001, 0.5, 2.0];
 const DEFAULT_GEOM_FRICTION: [f64; 3] = [1.0, 0.005, 0.0001];
 const DEFAULT_PAIR_FRICTION: [f64; 5] = [1.0, 1.0, 0.005, 0.0001, 0.0001];
+const DEFAULT_SURFACE_VEL: [f64; 6] = [0.0; 6];
+const DEFAULT_FLUID_COEF: [f64; 5] = [0.5, 0.25, 1.5, 1.0, 1.0];
 const DEFAULT_GEAR: [f64; 6] = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 const DEFAULT_POLYCOEF: [f64; 5] = [0.0, 1.0, 0.0, 0.0, 0.0];
 const DEFAULT_FOVY_RAD: f64 = 45.0 * core::f64::consts::PI / 180.0;
@@ -1056,6 +1058,9 @@ fn write_geom(w: &mut XmlWriter, g: &MjcfGeom, depth: usize) -> Result<(), MjcfW
     if !omit || !scalar_close(g.gap, 0.0) {
         w.attr_f64("geom", "gap", g.gap)?;
     }
+    if !omit || !scalar_close(g.adhesion, 0.0) {
+        w.attr_f64("geom", "adhesion", g.adhesion)?;
+    }
     if let Some(mass) = g.mass {
         w.attr_f64("geom", "mass", mass)?;
     } else if !omit || !scalar_close(g.density, 1000.0) {
@@ -1069,6 +1074,22 @@ fn write_geom(w: &mut XmlWriter, g: &MjcfGeom, depth: usize) -> Result<(), MjcfW
     }
     if let Some(rgba) = g.rgba {
         w.attr_f64_slice("geom", "rgba", &rgba)?;
+    }
+    if !omit || !slice_close(&g.surface_vel, &DEFAULT_SURFACE_VEL) {
+        w.attr_f64_slice("geom", "surfacevel", &g.surface_vel)?;
+    }
+    if !omit || g.fluid_shape_ellipsoid {
+        w.attr_str(
+            "fluidshape",
+            if g.fluid_shape_ellipsoid {
+                "ellipsoid"
+            } else {
+                "none"
+            },
+        );
+    }
+    if !omit || !slice_close(&g.fluid_coef, &DEFAULT_FLUID_COEF) {
+        w.attr_f64_slice("geom", "fluidcoef", &g.fluid_coef)?;
     }
     w.push_str("/>\n");
     Ok(())
@@ -1429,6 +1450,9 @@ fn write_contact(
         }
         if !omit || !scalar_close(p.gap, 0.0) {
             w.attr_f64("pair", "gap", p.gap)?;
+        }
+        if !omit || !scalar_close(p.adhesion, 0.0) {
+            w.attr_f64("pair", "adhesion", p.adhesion)?;
         }
         w.push_str("/>\n");
     }
@@ -2329,6 +2353,58 @@ mod tests {
                 parse_mjcf_str(bad_xml).is_err(),
                 "expected invalid flexcomp XML to fail closed: {bad_xml}"
             );
+        }
+    }
+
+    #[test]
+    fn geom_and_pair_adhesion_surfacevel_and_fluid_roundtrip() {
+        let xml = r#"
+<mujoco model="sticky_conveyor">
+  <default>
+    <geom adhesion="3.5"/>
+    <pair adhesion="11.25"/>
+  </default>
+  <worldbody>
+    <geom name="belt" type="plane" size="2 2 0.1" surfacevel="0.5 0 0 0 0 0.25"/>
+    <body name="puck" pos="0 0 0.1">
+      <freejoint/>
+      <geom name="pad" type="box" size="0.05 0.05 0.02" adhesion="7.5" gap="0.003"
+            fluidshape="ellipsoid" fluidcoef="0.6 0.3 1.4 0.9 0.8"/>
+    </body>
+  </worldbody>
+  <contact>
+    <pair name="belt_pad" geom1="belt" geom2="pad" condim="4"/>
+    <pair name="belt_pad_explicit" geom1="belt" geom2="pad" adhesion="19.0"/>
+  </contact>
+</mujoco>
+"#;
+        let doc1 = parse_mjcf_str(xml).expect("parse adhesion xml");
+        assert!((doc1.world_geoms[0].adhesion - 3.5).abs() < 1e-15);
+        assert_eq!(doc1.world_geoms[0].surface_vel, [0.5, 0.0, 0.0, 0.0, 0.0, 0.25]);
+        let pad = &doc1.bodies[0].geoms[0];
+        assert!((pad.adhesion - 7.5).abs() < 1e-15);
+        assert!(pad.fluid_shape_ellipsoid);
+        assert_eq!(pad.fluid_coef, [0.6, 0.3, 1.4, 0.9, 0.8]);
+        assert!((doc1.contact_pairs[0].adhesion - 11.25).abs() < 1e-15);
+        assert!((doc1.contact_pairs[1].adhesion - 19.0).abs() < 1e-15);
+
+        let canonical1 = write_mjcf_str(&doc1).expect("export pass 1");
+        let doc2 = parse_mjcf_str(&canonical1).expect("reparse canonical");
+        let canonical2 = write_mjcf_str(&doc2).expect("export pass 2");
+        assert_eq!(
+            canonical1, canonical2,
+            "adhesion/fluid/surfacevel export must be idempotent"
+        );
+        assert_eq!(doc2.world_geoms, doc1.world_geoms);
+        assert_eq!(doc2.bodies[0].geoms, doc1.bodies[0].geoms);
+        assert_eq!(doc2.contact_pairs, doc1.contact_pairs);
+
+        // Negative adhesion fails closed on both <geom> and <pair>.
+        for bad in [
+            r#"<mujoco><worldbody><geom type="sphere" size="0.1" adhesion="-1"/></worldbody></mujoco>"#,
+            r#"<mujoco><worldbody><geom name="a" size="0.1"/><geom name="b" size="0.1"/></worldbody><contact><pair geom1="a" geom2="b" adhesion="-0.5"/></contact></mujoco>"#,
+        ] {
+            assert!(parse_mjcf_str(bad).is_err(), "expected refusal for {bad}");
         }
     }
 }

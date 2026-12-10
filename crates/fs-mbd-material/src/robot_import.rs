@@ -442,6 +442,8 @@ pub struct LoweredGeom {
     pub margin_m: f64,
     /// Detection gap `[m]`.
     pub gap_m: f64,
+    /// Nonnegative translated-cone contact adhesion pull `[N]` (MuJoCo `geom/adhesion`).
+    pub adhesion_n: f64,
     /// Contact priority.
     pub priority: i32,
     /// Display/collision group.
@@ -546,6 +548,8 @@ pub struct LoweredContactPair {
     pub margin_m: f64,
     /// Gap `[m]`.
     pub gap_m: f64,
+    /// Nonnegative translated-cone contact adhesion pull `[N]` (MuJoCo `pair/adhesion`).
+    pub adhesion_n: f64,
 }
 
 /// Per-joint constraint impedance parameters lowered from MJCF `solreflimit`/`solimplimit`
@@ -2488,6 +2492,7 @@ struct PendingGeom {
     impedance: ContactImpedance,
     margin_m: f64,
     gap_m: f64,
+    adhesion_n: f64,
     priority: i32,
     group: i32,
     rgba: Option<[f64; 4]>,
@@ -2885,6 +2890,7 @@ fn emit_node_recursive(
             impedance: g.impedance,
             margin_m: g.margin_m,
             gap_m: g.gap_m,
+            adhesion_n: g.adhesion_n,
             priority: g.priority,
             group: g.group,
             rgba: g.rgba,
@@ -2978,6 +2984,7 @@ pub fn lower_urdf(
                     impedance: pg.impedance,
                     margin_m: pg.margin_m,
                     gap_m: pg.gap_m,
+                    adhesion_n: pg.adhesion_n,
                     priority: pg.priority,
                     group: pg.group,
                     rgba: pg.rgba,
@@ -3413,6 +3420,7 @@ fn lower_urdf_geom(
         impedance: default_impedance(),
         margin_m: 0.0,
         gap_m: 0.0,
+        adhesion_n: 0.0,
         priority: 0,
         group: 0,
         rgba: ug.rgba,
@@ -3534,6 +3542,7 @@ pub fn lower_mjcf(
             impedance: pg.impedance,
             margin_m: pg.margin_m,
             gap_m: pg.gap_m,
+            adhesion_n: pg.adhesion_n,
             priority: pg.priority,
             group: pg.group,
             rgba: pg.rgba,
@@ -4149,6 +4158,7 @@ pub fn lower_mjcf(
             impedance: solimp_to_impedance(pair.solimp),
             margin_m: pair.margin,
             gap_m: pair.gap,
+            adhesion_n: pair.adhesion,
         });
     }
     let contact_excludes = doc
@@ -4289,6 +4299,7 @@ fn collect_mjcf_mocap_subtree<'a>(
             impedance: pg.impedance,
             margin_m: pg.margin_m,
             gap_m: pg.gap_m,
+            adhesion_n: pg.adhesion_n,
             priority: pg.priority,
             group: pg.group,
             rgba: pg.rgba,
@@ -4728,6 +4739,7 @@ fn lower_mjcf_geom(
         impedance: solimp_to_impedance(g.solimp),
         margin_m: g.margin,
         gap_m: g.gap,
+        adhesion_n: g.adhesion,
         priority: g.priority,
         group: g.group,
         rgba: g.rgba,

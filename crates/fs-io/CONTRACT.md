@@ -29,7 +29,10 @@ L6. Consumers: the P4 frame flagship (AISC catalogs), fs-fab.
   and child `<elasticity>`, `<contact>` (including `passive="true"`), `<edge>`,
   and repeatable `<pin id|range|grid|gridrange/>` specifications, with
   fail-closed physical/indexing validation and byte-idempotent canonical XML
-  re-emission via `write_mjcf_str`.
+  re-emission via `write_mjcf_str`. `<geom>` and `<contact><pair>` also parse
+  and canonically round-trip nonnegative translated-cone contact `adhesion` `[N]`
+  (including `<default>` inheritance), and `write_mjcf_str` preserves geom
+  `surfacevel`, `fluidshape`, and `fluidcoef`.
 
 - **Self-contained `.mjz` / STORED `.zip` robot bundling** (`asset_cache` module):
   `pack_stored_zip` writes byte-deterministic, fixed-zero-timestamp STORED ZIP32

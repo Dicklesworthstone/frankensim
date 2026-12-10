@@ -4207,17 +4207,26 @@ impl RoboticsWorld {
                                 let mut emitted_discrete = 0usize;
                                 for cp in &cp_buf[..rec.count] {
                                     // MuJoCo `gap`: contacts inside `(includemargin, margin]`
-                                    // are proximity-only and emit no active constraint force.
-                                    if resolved.gap_m > 0.0 && cp.distance > resolved.includemargin_m
-                                    {
+                                    // are proximity-only and emit no active constraint force,
+                                    // EXCEPT adhesive contacts (`adhesion_n > 0`) which attract
+                                    // across the gap as normal-only (`condim = 1`) rows so
+                                    // there is no phantom tangential friction across open air
+                                    // (MuJoCo `engine_collision_driver.c:3073-3082`).
+                                    let in_gap = resolved.gap_m > 0.0
+                                        && cp.distance > resolved.includemargin_m;
+                                    if in_gap && resolved.adhesion_n <= 0.0 {
                                         continue;
+                                    }
+                                    let mut params = resolved;
+                                    if in_gap && params.adhesion_n > 0.0 {
+                                        params.condim = ContactDim::Normal1;
                                     }
                                     let entry = pair_buckets.entry(bucket_key).or_default();
                                     entry.0.push(*cp);
                                     entry.1.push(DetectedContactMeta {
                                         geom_a: Some(ga),
                                         geom_b: Some(gb),
-                                        params: resolved,
+                                        params,
                                         speculative_ccd: false,
                                     });
                                     emitted_discrete += 1;

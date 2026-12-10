@@ -1080,6 +1080,8 @@ pub struct MjcfGeom {
     pub margin: f64,
     /// Detection gap `[m]`.
     pub gap: f64,
+    /// Nonnegative translated-cone contact adhesion pull `[N]` (MuJoCo `geom/adhesion`, default `0.0`).
+    pub adhesion: f64,
     /// Explicit mass override `[kg]` (takes precedence over `density` when `Some`).
     pub mass: Option<f64>,
     /// Density `[kg/m³]` (default `1000.0`).
@@ -1551,6 +1553,8 @@ pub struct MjcfContactPair {
     pub margin: f64,
     /// Detection gap `[m]`.
     pub gap: f64,
+    /// Nonnegative translated-cone contact adhesion pull `[N]` (MuJoCo `pair/adhesion`, default `0.0`).
+    pub adhesion: f64,
 }
 
 /// `<contact><exclude .../></contact>`.
@@ -4684,6 +4688,7 @@ fn parse_mjcf_geom(
             "solimp",
             "margin",
             "gap",
+            "adhesion",
             "fromto",
             "pos",
             "quat",
@@ -4845,6 +4850,10 @@ fn parse_mjcf_geom(
         Some(s) => parse_nonneg_f64("geom", "gap", s, el.span)?,
         None => 0.0,
     };
+    let adhesion = match merged.get("adhesion") {
+        Some(s) => parse_nonneg_f64("geom", "adhesion", s, el.span)?,
+        None => 0.0,
+    };
     let mass = merged
         .get("mass")
         .map(|s| parse_nonneg_f64("geom", "mass", s, el.span))
@@ -4936,6 +4945,7 @@ fn parse_mjcf_geom(
         solimp,
         margin,
         gap,
+        adhesion,
         mass,
         density,
         shell_inertia,
@@ -5860,6 +5870,7 @@ fn parse_contact_section(
                         "solimp",
                         "margin",
                         "gap",
+                        "adhesion",
                     ],
                     mode,
                     receipt,
@@ -5951,6 +5962,10 @@ fn parse_contact_section(
                     Some(s) => parse_nonneg_f64("pair", "gap", s, child.span)?,
                     None => 0.0,
                 };
+                let adhesion = match merged.get("adhesion") {
+                    Some(s) => parse_nonneg_f64("pair", "adhesion", s, child.span)?,
+                    None => 0.0,
+                };
                 pairs.push(MjcfContactPair {
                     name: merged.get("name").cloned(),
                     geom1,
@@ -5962,6 +5977,7 @@ fn parse_contact_section(
                     solimp,
                     margin,
                     gap,
+                    adhesion,
                 });
             }
             "exclude" => {
