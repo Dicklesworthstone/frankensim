@@ -23,7 +23,7 @@ use crate::trim::{
     TrimmedPatch,
 };
 use fs_evidence::NumericalCertificate;
-use fs_exec::Cx;
+use fs_exec::{AdmittedBudget, BudgetRefusal, Cx};
 use fs_geom::{Aabb, BettiBounds, Chart, ChartSample, Differentiability, Point3, Vec3};
 use fs_math::{next_down, next_up};
 
@@ -327,7 +327,10 @@ impl ShellSdf {
     }
 
     fn query_work_units(&self, max_splits: u32) -> Result<u128, NurbsError> {
-        self.query_work_units_with_budget(self.default_distance_budget(max_splits)?)
+        self.query_work_units_with_poll(self.default_distance_budget(max_splits)?, &mut || false)?
+            .ok_or_else(|| NurbsError::Structure {
+                what: "non-cancelling shell work planning was interrupted".to_string(),
+            })
     }
 
     fn default_distance_budget(&self, max_splits: u32) -> Result<SdfDistanceBudget, NurbsError> {
@@ -345,7 +348,11 @@ impl ShellSdf {
         })
     }
 
-    fn query_work_units_with_budget(&self, budget: SdfDistanceBudget) -> Result<u128, NurbsError> {
+    fn query_work_units_with_poll(
+        &self,
+        budget: SdfDistanceBudget,
+        should_cancel: &mut impl FnMut() -> bool,
+    ) -> Result<Option<u128>, NurbsError> {
         let max_splits = budget.max_splits_per_surface;
         if max_splits > CLOSEST_MAX_SPLITS {
             return Err(NurbsError::Domain {
@@ -358,6 +365,9 @@ impl ShellSdf {
         // surfaces execute sequentially, so each must fit the per-query cap;
         // summing their retained bytes would overstate simultaneous memory.
         for surface in &self.surfaces {
+            if should_cancel() {
+                return Ok(None);
+            }
             preflight_surface_subdivision(surface, max_splits)?;
         }
         let split_work = u128::from(max_splits)
@@ -384,7 +394,7 @@ impl ShellSdf {
                 ),
             });
         }
-        Ok(requested)
+        Ok(Some(requested))
     }
 
     /// One-ULP-outward control-net support, padded outward by one further ULP.
@@ -545,7 +555,22 @@ impl ShellSdf {
         should_cancel: &mut impl FnMut() -> bool,
     ) -> Result<Option<(SdfQuery, AdmittedNurbsSurface<'_, f64>)>, NurbsError> {
         validate_distance_request(q, tol)?;
-        let _ = self.query_work_units_with_budget(budget)?;
+        if self
+            .query_work_units_with_poll(budget, should_cancel)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        self.distance_after_preflight(q, tol, budget, should_cancel)
+    }
+
+    fn distance_after_preflight(
+        &self,
+        q: [f64; 3],
+        tol: f64,
+        budget: SdfDistanceBudget,
+        should_cancel: &mut impl FnMut() -> bool,
+    ) -> Result<Option<(SdfQuery, AdmittedNurbsSurface<'_, f64>)>, NurbsError> {
         let max_splits = budget.max_splits_per_surface;
         let surface_count = u64::try_from(self.surfaces.len()).map_err(|_| NurbsError::Domain {
             what: "NURBS shell surface count cannot be represented as u64".to_string(),
@@ -805,7 +830,7 @@ pub struct ShellSdfChart {
     shell: ShellSdf,
     tol: f64,
     max_splits: u32,
-    support_pad: f64,
+    support: Aabb,
 }
 
 impl ShellSdfChart {
@@ -832,12 +857,12 @@ impl ShellSdfChart {
             });
         }
         let _ = shell.query_work_units(max_splits)?;
-        let _ = shell.control_aabb(support_pad)?;
+        let support = shell.control_aabb(support_pad)?;
         Ok(ShellSdfChart {
             shell,
             tol,
             max_splits,
-            support_pad,
+            support,
         })
     }
 
@@ -1125,9 +1150,7 @@ impl Chart for ShellSdfChart {
     }
 
     fn support(&self) -> Aabb {
-        self.shell
-            .control_aabb(self.support_pad)
-            .expect("ShellSdfChart constructor validates its private support padding")
+        self.support
     }
 
     fn topology_hint(&self) -> BettiBounds {
@@ -1439,6 +1462,38 @@ pub struct SdfTile {
     pub range_downgraded: usize,
 }
 
+/// Settings and output limits for one transactional grid conversion.
+#[derive(Debug, Clone, Copy)]
+pub struct SdfTileRequest {
+    /// Samples per axis.
+    pub n: usize,
+    /// Requested near-surface distance tolerance.
+    pub tol_near: f64,
+    /// Maximum splits in each fine per-surface search.
+    pub max_splits: u32,
+    /// Highest admitted grid sample count across all three axes.
+    pub max_samples: usize,
+    /// Maximum requested value-buffer bytes (four bytes per grid sample).
+    pub max_output_bytes: usize,
+}
+
+/// Terminal result from sampling a complete tile under a shared budget.
+#[must_use]
+#[derive(Debug)]
+pub enum SdfTileRun {
+    /// All samples and storage summaries passed the publication checkpoint.
+    Complete {
+        /// The finished, measured grid.
+        tile: SdfTile,
+    },
+    /// The caller's budget latched cancellation, deadline, poll, or cost
+    /// refusal. The operation publishes no value buffer or partial summary.
+    Stopped {
+        /// Exact refusal observed by the caller's shared accountant.
+        reason: BudgetRefusal,
+    },
+}
+
 fn store_f32_with_error(value: f64) -> (f32, f64) {
     #[allow(clippy::cast_possible_truncation)]
     let stored = value as f32;
@@ -1462,6 +1517,81 @@ pub fn generate_tile(
     tol_near: f64,
     max_splits: u32,
 ) -> Result<SdfTile, NurbsError> {
+    let request = SdfTileRequest {
+        n,
+        tol_near,
+        max_splits,
+        max_samples: SDF_TILE_MAX_SAMPLES,
+        max_output_bytes: SDF_TILE_MAX_SAMPLES * core::mem::size_of::<f32>(),
+    };
+    generate_tile_impl(chart, aabb, request, None)?.ok_or_else(|| NurbsError::Structure {
+        what: "non-cancelling SDF tile generation was interrupted".to_string(),
+    })
+}
+
+/// Generate a tile using the caller's reusable, admitted budget. The full
+/// coarse-plus-fine work envelope is charged before grid allocation and kept
+/// charged on interruption. Reuse the accountant across tiles to share poll
+/// and work quotas without renewing them. The same context must have been used
+/// to admit the accountant.
+///
+/// Bounds on grid output and on each nested search's temporary frontier are
+/// checked separately. Checkpoints span each admitted surface, nested search,
+/// quantization, and publication. Cancellation drops private scratch and the
+/// partial grid. This synchronous, restart-only function exposes no frontier
+/// or checkpoint and the caller owns executor-scope drain and finalization.
+///
+/// # Errors
+/// Returns a structured error for inconsistent contexts, malformed or
+/// excessive requests, allocation failure, or nested numerical refusals.
+pub fn generate_tile_with_cx(
+    chart: &ShellSdfChart,
+    aabb: &Aabb,
+    request: SdfTileRequest,
+    budget: &mut AdmittedBudget<'_>,
+    cx: &Cx<'_>,
+) -> Result<SdfTileRun, NurbsError> {
+    if budget.consumption().admitted != cx.budget() {
+        return Err(NurbsError::Domain {
+            what: "SDF tile requires a budget admitted from the supplied Cx".to_string(),
+        });
+    }
+    match generate_tile_impl(chart, aabb, request, Some((budget, cx)))? {
+        Some(tile) => Ok(SdfTileRun::Complete { tile }),
+        None => {
+            let reason = budget
+                .consumption()
+                .refusal
+                .ok_or_else(|| NurbsError::Structure {
+                    what: "SDF tile stopped without an accountant refusal".to_string(),
+                })?;
+            Ok(SdfTileRun::Stopped { reason })
+        }
+    }
+}
+
+fn tile_checkpoint_refused(
+    budget: &mut Option<(&mut AdmittedBudget<'_>, &Cx<'_>)>,
+    phase: &'static str,
+) -> bool {
+    budget
+        .as_mut()
+        .is_some_and(|(budget, cx)| budget.checkpoint(phase, cx).is_err())
+}
+
+fn generate_tile_impl(
+    chart: &ShellSdfChart,
+    aabb: &Aabb,
+    request: SdfTileRequest,
+    mut budget: Option<(&mut AdmittedBudget<'_>, &Cx<'_>)>,
+) -> Result<Option<SdfTile>, NurbsError> {
+    let SdfTileRequest {
+        n,
+        tol_near,
+        max_splits,
+        max_samples,
+        max_output_bytes,
+    } = request;
     if n < 2 {
         return Err(NurbsError::Domain {
             what: "an SDF tile needs at least 2 samples per axis".to_string(),
@@ -1488,11 +1618,22 @@ pub fn generate_tile(
         .ok_or_else(|| NurbsError::Domain {
             what: "SDF tile sample count overflows usize".to_string(),
         })?;
-    if sample_count > SDF_TILE_MAX_SAMPLES {
+    let sample_limit = SDF_TILE_MAX_SAMPLES.min(max_samples);
+    if sample_count > sample_limit {
         return Err(NurbsError::Domain {
             what: format!(
-                "SDF tile sample count {sample_count} exceeds defensive ceiling {SDF_TILE_MAX_SAMPLES}"
+                "SDF tile sample count {sample_count} exceeds admitted ceiling {sample_limit}"
             ),
+        });
+    }
+    let output_bytes = sample_count
+        .checked_mul(core::mem::size_of::<f32>())
+        .ok_or_else(|| NurbsError::Domain {
+            what: "SDF tile output byte count overflows usize".to_string(),
+        })?;
+    if output_bytes > max_output_bytes {
+        return Err(NurbsError::Domain {
+            what: format!("SDF tile needs {output_bytes} output bytes, limit {max_output_bytes}"),
         });
     }
     let sample_count_u128 = u128::try_from(sample_count).map_err(|_| NurbsError::Domain {
@@ -1512,8 +1653,21 @@ pub fn generate_tile(
             what: "SDF shell per-query split accounting exceeds u32".to_string(),
         });
     }
-    let coarse_work = chart.shell.query_work_units(max_splits / 4)?;
-    let fine_work = chart.shell.query_work_units(max_splits)?;
+    let coarse_budget = chart.shell.default_distance_budget(max_splits / 4)?;
+    let fine_budget = chart.shell.default_distance_budget(max_splits)?;
+    let mut planning_refused = || tile_checkpoint_refused(&mut budget, "nurbs-tile-preflight");
+    let Some(coarse_work) = chart
+        .shell
+        .query_work_units_with_poll(coarse_budget, &mut planning_refused)?
+    else {
+        return Ok(None);
+    };
+    let Some(fine_work) = chart
+        .shell
+        .query_work_units_with_poll(fine_budget, &mut planning_refused)?
+    else {
+        return Ok(None);
+    };
     let worst_case_work = sample_count_u128
         .checked_mul(
             coarse_work
@@ -1557,6 +1711,17 @@ pub fn generate_tile(
             what: "SDF tile refinement scale is not representable as finite f64".to_string(),
         });
     }
+    if tile_checkpoint_refused(&mut budget, "nurbs-tile-allocation") {
+        return Ok(None);
+    }
+    if let Some((accountant, _)) = budget.as_mut() {
+        let work = u64::try_from(worst_case_work).map_err(|_| NurbsError::Domain {
+            what: "SDF tile work does not fit the caller's u64 accounting".to_string(),
+        })?;
+        if accountant.charge_cost("nurbs-tile-work", work).is_err() {
+            return Ok(None);
+        }
+    }
     let mut values = Vec::new();
     values
         .try_reserve_exact(sample_count)
@@ -1579,20 +1744,36 @@ pub fn generate_tile(
     for k in 0..n {
         for j in 0..n {
             for i in 0..n {
+                if tile_checkpoint_refused(&mut budget, "nurbs-tile-cell") {
+                    return Ok(None);
+                }
                 #[allow(clippy::cast_precision_loss)]
                 let q = [
                     aabb.min.x + i as f64 * step[0],
                     aabb.min.y + j as f64 * step[1],
                     aabb.min.z + k as f64 * step[2],
                 ];
+                validate_distance_request(q, tol_near)?;
                 // Cheap pass first; refine only inside the near band.
-                let coarse = chart
-                    .shell
-                    .distance_with_admission(q, tol_far, max_splits / 4)?;
-                let (query, admitted_surface) = if coarse.0.lower <= refine_band {
-                    let fine = chart
+                let Some(coarse) =
+                    chart
                         .shell
-                        .distance_with_admission(q, tol_near, max_splits)?;
+                        .distance_after_preflight(q, tol_far, coarse_budget, &mut || {
+                            tile_checkpoint_refused(&mut budget, "nurbs-tile-coarse")
+                        })?
+                else {
+                    return Ok(None);
+                };
+                let (query, admitted_surface) = if coarse.0.lower <= refine_band {
+                    let Some(fine) = chart.shell.distance_after_preflight(
+                        q,
+                        tol_near,
+                        fine_budget,
+                        &mut || tile_checkpoint_refused(&mut budget, "nurbs-tile-fine"),
+                    )?
+                    else {
+                        return Ok(None);
+                    };
                     tile.total_splits += u64::from(coarse.0.splits);
                     fine
                 } else {
@@ -1607,6 +1788,9 @@ pub fn generate_tile(
                     tile.worst_far_width = tile.worst_far_width.max(width);
                 }
                 if query.trim_downgrade {
+                    if tile_checkpoint_refused(&mut budget, "nurbs-tile-storage") {
+                        return Ok(None);
+                    }
                     tile.downgraded += 1;
                     tile.trim_downgraded += 1;
                     if near_cell {
@@ -1619,9 +1803,13 @@ pub fn generate_tile(
                     tile.values.push(f32::INFINITY);
                     continue;
                 }
-                let Some((sign, _)) =
-                    chart.sign_and_gradient(q, &query, admitted_surface, &mut || false)
-                else {
+                let sign = chart.sign_and_gradient(q, &query, admitted_surface, &mut || {
+                    tile_checkpoint_refused(&mut budget, "nurbs-tile-sign")
+                });
+                if tile_checkpoint_refused(&mut budget, "nurbs-tile-storage") {
+                    return Ok(None);
+                }
+                let Some((sign, _)) = sign else {
                     tile.downgraded += 1;
                     tile.sign_downgraded += 1;
                     if near_cell {
@@ -1659,5 +1847,8 @@ pub fn generate_tile(
             }
         }
     }
-    Ok(tile)
+    if tile_checkpoint_refused(&mut budget, "nurbs-tile-publication") {
+        return Ok(None);
+    }
+    Ok(Some(tile))
 }
