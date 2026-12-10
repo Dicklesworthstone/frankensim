@@ -5010,6 +5010,19 @@ fn parse_mjcf_joint(
         Some(s) => parse_bool("joint", "actuatorgravcomp", s, el.span)?,
         None => false,
     };
+    let align_free = match merged.get("align").map(|s| s.trim()) {
+        None | Some("auto") => None,
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(other) => {
+            return Err(MjcfError::InvalidValue {
+                element: "joint".to_string(),
+                attribute: "align".to_string(),
+                detail: format!("expected auto|true|false, got {other:?}"),
+                at: el.span,
+            });
+        }
+    };
     let group = match merged.get("group") {
         Some(s) => parse_i32_scalar("joint", "group", s, el.span)?,
         None => 0,
@@ -5040,7 +5053,7 @@ fn parse_mjcf_joint(
         actuator_frc_range,
         actuator_frc_limited,
         actuator_gravcomp,
-        align_free: None,
+        align_free,
         group,
         q_dims: tx.q_dims(),
         f_dims: tx.f_dims(),

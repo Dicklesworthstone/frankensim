@@ -1305,7 +1305,11 @@ impl WasmRoboticsScene {
                 if j > 0 {
                     out.push(',');
                 }
-                let _ = write!(out, "{v}");
+                if v.is_finite() {
+                    let _ = write!(out, "{v}");
+                } else {
+                    out.push_str("null");
+                }
             }
             out.push(']');
         }
@@ -1333,7 +1337,12 @@ impl WasmRoboticsScene {
                 push_json_str(&mut out, &el.objtype);
                 out.push_str(",\"objname\":");
                 push_json_str(&mut out, &el.objname);
-                let _ = write!(out, ",\"prm\":{}}}", el.prm);
+                out.push_str(",\"prm\":");
+                if el.prm.is_finite() {
+                    let _ = write!(out, "{}}}", el.prm);
+                } else {
+                    out.push_str("null}");
+                }
             }
             out.push(']');
         }

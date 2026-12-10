@@ -2683,5 +2683,18 @@ mod tests {
         assert_eq!(doc2.compiler.align_free, doc1.compiler.align_free);
         assert_eq!(doc2.bodies[0].joints[0].align_free, doc1.bodies[0].joints[0].align_free);
         assert_eq!(doc2.custom, doc1.custom);
+
+        // `<joint type="free" align="true"/>` must also preserve `align_free` (not silently drop).
+        let explicit_joint_xml = r#"
+<mujoco model="joint_align_free">
+  <worldbody>
+    <body name="b" pos="0 0 1">
+      <joint name="j_free" type="free" align="true"/>
+      <geom type="sphere" size="0.1"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let doc_j = parse_mjcf_str(explicit_joint_xml).expect("parse joint align=true");
+        assert_eq!(doc_j.bodies[0].joints[0].align_free, Some(true));
     }
 }
