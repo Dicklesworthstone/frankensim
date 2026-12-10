@@ -2749,3 +2749,155 @@ fn i3_i4_point_axis_dif_pair_object_vel_acc_and_solve_half_oracle() {
     assert_eq!(ws.allocation_snapshot(), snap_ws);
     assert_eq!(fac.allocation_snapshot(), snap_fac);
 }
+
+#[test]
+fn invweight0_diagexact_full_m_and_normalize_qpos_match_dense_inverse() {
+    use fs_mbd::articulated::com_frame::{
+        compute_invweight0, exact_delassus_diag_into, normalize_qpos_quats_into,
+    };
+
+    // Build a 3-link floating-base + revolute + ball chain.
+    let links = vec![
+        Link::new(
+            "base".to_string(),
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            SpatialInertia::new(
+                4.0,
+                Vec3::new(0.05, -0.02, 0.01),
+                diag_mat3(0.25, 0.30, 0.40),
+            )
+            .unwrap(),
+        ),
+        Link::new(
+            "arm".to_string(),
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.3, 0.0, 0.0)).unwrap(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+            SpatialInertia::new(
+                1.5,
+                Vec3::new(0.15, 0.0, 0.0),
+                diag_mat3(0.02, 0.05, 0.06),
+            )
+            .unwrap(),
+        ),
+        Link::new(
+            "wrist".to_string(),
+            Some(1),
+            Se3::from_parts(So3::identity(), Vec3::new(0.35, 0.0, 0.0)).unwrap(),
+            JointModel::ball(),
+            SpatialInertia::new(
+                0.8,
+                Vec3::new(0.05, 0.02, 0.0),
+                diag_mat3(0.01, 0.012, 0.015),
+            )
+            .unwrap(),
+        ),
+    ];
+    let model = ArticulatedModel::new(links).expect("model");
+    let nv = model.dof_count();
+    assert_eq!(nv, 10);
+
+    // Perturb Free and Ball quaternions away from unit norm, then normalize in place.
+    let mut qpos = vec![
+        0.5, -0.3, 1.2, // free pos
+        2.0, 0.2, -0.4, 0.1, // unnormalized free quat
+        0.35, // revolute angle
+        0.0, 1.5, 0.5, -0.5, // unnormalized ball quat
+    ];
+    normalize_qpos_quats_into(&model, &mut qpos).expect("normalize quats");
+    let q_free_n2 = qpos[3] * qpos[3] + qpos[4] * qpos[4] + qpos[5] * qpos[5] + qpos[6] * qpos[6];
+    let q_ball_n2 = qpos[8] * qpos[8] + qpos[9] * qpos[9] + qpos[10] * qpos[10] + qpos[11] * qpos[11];
+    assert!((q_free_n2 - 1.0).abs() < 1e-14);
+    assert!((q_ball_n2 - 1.0).abs() < 1e-14);
+
+    // Compute InvWeight0 and verify against explicit dense M * x = J^T solves.
+    let base = BaseState::stationary(Se3::identity());
+    let iw0 = compute_invweight0(&model, base, &qpos).expect("invweight0");
+    assert_eq!(iw0.body_invweight0.len(), 3);
+    assert_eq!(iw0.dof_invweight0.len(), nv);
+
+    let pattern = default_tree_sparsity(&model).unwrap();
+    let mut ws = ComFrameWorkspace::new(&model);
+    let mut mass = TreeSparseMatrix::new(&pattern);
+    let mut fac = SimpleAwareLdltFactor::new(&pattern);
+    com_pos_into(&model, base, &qpos, &mut ws).unwrap();
+    com_crba_into(&model, &pattern, &mut ws, &mut mass).unwrap();
+    fac.factor_into(&mass, ws.classification()).unwrap();
+
+    // Verify TreeSparseMatrix::full_m_into & add_scaled_into.
+    let mut dense_m = vec![0.0; nv * nv];
+    mass.full_m_into(&mut dense_m).unwrap();
+    for i in 0..nv {
+        for j in 0..nv {
+            assert!((dense_m[i * nv + j] - mass.entry(i, j)).abs() < 1e-15);
+            assert!((dense_m[i * nv + j] - dense_m[j * nv + i]).abs() < 1e-15);
+        }
+    }
+    let mut mass2 = TreeSparseMatrix::new(&pattern);
+    mass2.values_mut().copy_from_slice(mass.values());
+    mass2.add_scaled_into(&mass, 0.5).unwrap();
+    for i in 0..nv {
+        for j in 0..nv {
+            assert!((mass2.entry(i, j) - 1.5 * mass.entry(i, j)).abs() < 1e-14);
+        }
+    }
+
+    // Verify dof_invweight0[i] == (M^{-1})_{i,i} via direct factor.solve_into.
+    let mut rhs = vec![0.0; nv];
+    let mut sol = vec![0.0; nv];
+    for i in 0..nv {
+        rhs.fill(0.0);
+        rhs[i] = 1.0;
+        fac.solve_into(&rhs, ws.classification(), &mut sol).unwrap();
+        assert!(
+            (iw0.dof_invweight0[i] - sol[i]).abs() < 1e-12,
+            "dof_invweight0[{i}] mismatch: {} vs {}",
+            iw0.dof_invweight0[i],
+            sol[i]
+        );
+    }
+
+    // Verify exact_delassus_diag_into == J_r * M^{-1} * J_r^T on 4 multi-link rows,
+    // and check body_invweight0[2] matches trace(J_lin M^{-1} J_lin^T) / 3!
+    let mut jac_ang = vec![[0.0; 3]; nv];
+    let mut jac_lin = vec![[0.0; 3]; nv];
+    com_point_jacobian_world_into(&ws, 2, ws.xipos()[2], &mut jac_ang, &mut jac_lin).unwrap();
+    let mut j_rows = vec![0.0; 6 * nv];
+    for axis in 0..3 {
+        for d in 0..nv {
+            j_rows[axis * nv + d] = jac_lin[d][axis];
+            j_rows[(3 + axis) * nv + d] = jac_ang[d][axis];
+        }
+    }
+    let mut half_scratch = vec![0.0; nv];
+    let mut diag_exact = vec![0.0; 6];
+    exact_delassus_diag_into(
+        &fac,
+        ws.classification(),
+        &j_rows,
+        6,
+        &mut half_scratch,
+        &mut diag_exact,
+    )
+    .unwrap();
+
+    for r in 0..6 {
+        let row = &j_rows[(r * nv)..((r + 1) * nv)];
+        fac.solve_into(row, ws.classification(), &mut sol).unwrap();
+        let ref_diag: f64 = row.iter().zip(&sol).map(|(a, b)| a * b).sum();
+        assert!(
+            (diag_exact[r] - ref_diag).abs() < 1e-12,
+            "diagexact[{r}] mismatch: {} vs {ref_diag}",
+            diag_exact[r]
+        );
+    }
+    let mean_lin = (diag_exact[0] + diag_exact[1] + diag_exact[2]) / 3.0;
+    let mean_ang = (diag_exact[3] + diag_exact[4] + diag_exact[5]) / 3.0;
+    assert!((iw0.body_invweight0[2][0] - mean_lin).abs() < 1e-12);
+    assert!((iw0.body_invweight0[2][1] - mean_ang).abs() < 1e-12);
+    assert!(iw0.body_effective_mass(2).unwrap() > 0.0);
+    assert!(iw0.body_effective_rotational_inertia(2).unwrap() > 0.0);
+    assert_eq!(iw0.contact_diag_approx(Some(2), None), iw0.body_invweight0[2]);
+}

@@ -253,6 +253,57 @@ impl TreeSparseMatrix {
         }
         validate_slice(output, "tree_sparse.product")
     }
+
+    /// Expand the symmetric packed tree-sparse matrix into a full row-major
+    /// `nv × nv` dense buffer `dense_out` (MuJoCo `mj_fullM`). Zero allocations.
+    pub fn full_m_into(&self, dense_out: &mut [f64]) -> Result<(), ArticulatedError> {
+        let nv = self.pattern.dof_count();
+        let expected = nv.checked_mul(nv).ok_or(ArticulatedError::SparseEntryBudget {
+            required: usize::MAX,
+            limit: isize::MAX as usize,
+        })?;
+        require_len("tree_sparse.full_m_out", dense_out.len(), expected)?;
+        dense_out.fill(0.0);
+        for i in 0..nv {
+            let row = self.pattern.row(i);
+            let diag = row.end - 1;
+            dense_out[i * nv + i] = self.values[diag];
+            for address in row.start..diag {
+                let j = self.pattern.col_ind[address];
+                let value = self.values[address];
+                dense_out[i * nv + j] = value;
+                dense_out[j * nv + i] = value;
+            }
+        }
+        Ok(())
+    }
+
+    /// Accumulate `self += scale * other` for two matrices sharing an identical
+    /// [`TreeSparsityPattern`] (MuJoCo `mj_addM`). Zero allocations.
+    pub fn add_scaled_into(
+        &mut self,
+        other: &Self,
+        scale: f64,
+    ) -> Result<(), ArticulatedError> {
+        if !scale.is_finite() {
+            return Err(ArticulatedError::NonFinite {
+                field: "tree_sparse.add_scaled.scale",
+                index: 0,
+            });
+        }
+        let same_pattern = Arc::ptr_eq(&self.pattern, &other.pattern)
+            || (self.pattern.dof_count() == other.pattern.dof_count()
+                && self.pattern.row_adr == other.pattern.row_adr
+                && self.pattern.row_nnz == other.pattern.row_nnz
+                && self.pattern.col_ind == other.pattern.col_ind);
+        if !same_pattern {
+            return Err(ArticulatedError::WorkspaceModelMismatch);
+        }
+        for (dst, &src) in self.values.iter_mut().zip(&other.values) {
+            *dst += scale * src;
+        }
+        validate_slice(&self.values, "tree_sparse.add_scaled.values")
+    }
 }
 
 /// Assemble the fixed- or free-base composite rigid-body mass at `position`,

@@ -1418,3 +1418,55 @@ fn translated_cone_adhesion_preserves_compression_and_shifts_friction_budget() {
     )
     .is_err());
 }
+
+#[test]
+fn pyramid_encode_decode_roundtrip_and_nonnegative_inscribed_projection() {
+    use fs_contact::primal_proximal::{decode_pyramid_force, encode_pyramid_force};
+
+    let mu = [0.6, 0.4, 0.1, 0.05, 0.02];
+
+    // 1. Exact roundtrip across Normal1, Slide3, Torsion4, Rolling6 including
+    //    asymmetric & negative tangent loads (where MuJoCo's naive equal-split fails!).
+    let cases: &[(ContactDim, [f64; 6])] = &[
+        (ContactDim::Normal1, [12.5, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        // |f1/mu0| + |f2/mu1| = 8.0 + 1.0 = 9.0 <= 10.0 (inside L1 pyramid, but |f1/mu0| = 8 > 10/2 = 5!)
+        (ContactDim::Slide3, [10.0, -4.8, 0.4, 0.0, 0.0, 0.0]),
+        (ContactDim::Spin4, [15.0, -3.6, 2.0, -0.35, 0.0, 0.0]),
+        (ContactDim::Roll6, [25.0, 4.2, -2.4, 0.4, -0.15, 0.06]),
+    ];
+
+    for &(dim, force) in cases {
+        let mut edges = [0.0_f64; 10];
+        let n_edges = encode_pyramid_force(dim, mu, &force, &mut edges).expect("encode");
+        assert_eq!(n_edges, dim.pyramidal_rows());
+        for &e in &edges[..n_edges] {
+            assert!(e >= 0.0, "{dim:?} produced negative pyramid edge {e}");
+        }
+        let mut decoded = [0.0_f64; 6];
+        let d = decode_pyramid_force(dim, mu, &edges, &mut decoded).expect("decode");
+        assert_eq!(d, dim.dim());
+        for k in 0..d {
+            assert!(
+                (decoded[k] - force[k]).abs() < 1.0e-12,
+                "{dim:?} roundtrip mismatch[{k}]: got {}, expected {}",
+                decoded[k],
+                force[k]
+            );
+        }
+    }
+
+    // 2. Force outside inscribed L1 pyramid (e.g. diagonal of L2 circle) stays >= 0
+    //    and preserves normal force and tangent direction.
+    let outside = [10.0, -4.2, 2.8, 0.0, 0.0, 0.0]; // L1 = 7 + 7 = 14 > 10
+    let mut edges = [0.0_f64; 10];
+    encode_pyramid_force(ContactDim::Slide3, mu, &outside, &mut edges).unwrap();
+    for &e in &edges[..4] {
+        assert!(e >= 0.0);
+    }
+    let mut dec = [0.0_f64; 6];
+    decode_pyramid_force(ContactDim::Slide3, mu, &edges, &mut dec).unwrap();
+    assert!((dec[0] - 10.0).abs() < 1e-12);
+    // Direction preserved: dec[1]/outside[1] == dec[2]/outside[2] == 10/14.
+    assert!((dec[1] / outside[1] - 10.0 / 14.0).abs() < 1e-12);
+    assert!((dec[2] / outside[2] - 10.0 / 14.0).abs() < 1e-12);
+}

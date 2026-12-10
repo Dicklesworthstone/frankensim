@@ -3541,6 +3541,242 @@ pub fn default_tree_sparsity(
     Ok(model.tree_sparsity(TreeBoundary::Prescribed, max_entries)?)
 }
 
+/// Precomputed reference inverse spatial inertia (`body_invweight0`, `dof_invweight0`)
+/// evaluated at a reference configuration `qpos0` (MuJoCo `engine_setconst.c:1341-1482`, J7).
+///
+/// - `body_invweight0[link] = [mean_trans_inv_mass, mean_rot_inv_inertia]`, where
+///   `mean_trans_inv_mass = trace(J_lin M^{-1} J_lin^T) / 3` `[1/kg]` and
+///   `mean_rot_inv_inertia = trace(J_ang M^{-1} J_ang^T) / 3` `[1/(kg*m^2)]`
+///   at the link's center of mass (`xipos[link]`).
+/// - `dof_invweight0[dof] = (M^{-1})_{dof, dof}` for each generalized DoF.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InvWeight0 {
+    /// Per-link `[translational, rotational]` mean inverse inertia at `qpos0`.
+    pub body_invweight0: Vec<[f64; 2]>,
+    /// Per-DoF diagonal inverse mass `(M^{-1})_{ii}` at `qpos0`.
+    pub dof_invweight0: Vec<f64>,
+}
+
+impl InvWeight0 {
+    /// Combined `[translational, rotational]` approximate Delassus diagonal
+    /// `diagApprox` for a contact or constraint pairing two optional dynamic links
+    /// (`None` denotes the static world body with zero inverse inertia).
+    #[must_use]
+    pub fn contact_diag_approx(&self, link_a: Option<usize>, link_b: Option<usize>) -> [f64; 2] {
+        let a = link_a
+            .and_then(|idx| self.body_invweight0.get(idx).copied())
+            .unwrap_or([0.0, 0.0]);
+        let b = link_b
+            .and_then(|idx| self.body_invweight0.get(idx).copied())
+            .unwrap_or([0.0, 0.0]);
+        [a[0] + b[0], a[1] + b[1]]
+    }
+
+    /// Reference effective translational mass `1 / body_invweight0[link][0]` `[kg]`,
+    /// or `None` if `link` is out of bounds or kinetically immovable.
+    #[must_use]
+    pub fn body_effective_mass(&self, link: usize) -> Option<f64> {
+        let inv = self.body_invweight0.get(link)?[0];
+        if inv > MIN_LDLT_PIVOT {
+            Some(1.0 / inv)
+        } else {
+            None
+        }
+    }
+
+    /// Reference effective rotational inertia `1 / body_invweight0[link][1]` `[kg*m^2]`,
+    /// or `None` if `link` is out of bounds or rotationally immovable.
+    #[must_use]
+    pub fn body_effective_rotational_inertia(&self, link: usize) -> Option<f64> {
+        let inv = self.body_invweight0.get(link)?[1];
+        if inv > MIN_LDLT_PIVOT {
+            Some(1.0 / inv)
+        } else {
+            None
+        }
+    }
+}
+
+/// Precompute [`InvWeight0`] (`body_invweight0` and `dof_invweight0`) for `model`
+/// at reference pose `qpos0` via `SimpleAwareLdltFactor::solve_half_into`.
+///
+/// # Errors
+/// Refuses invalid poses, singular inertia matrices, or mismatched dimensions.
+pub fn compute_invweight0(
+    model: &ArticulatedModel,
+    base: BaseState,
+    qpos0: &[f64],
+) -> Result<InvWeight0, ComFrameError> {
+    let nlink = model.link_count();
+    let nv = model.dof_count();
+    let mut body_invweight0 = vec![[0.0; 2]; nlink];
+    let mut dof_invweight0 = vec![0.0; nv];
+    if nv == 0 {
+        return Ok(InvWeight0 {
+            body_invweight0,
+            dof_invweight0,
+        });
+    }
+
+    let pattern = default_tree_sparsity(model)?;
+    let mut ws = ComFrameWorkspace::new(model);
+    let mut mass = TreeSparseMatrix::new(&pattern);
+    let mut factor = SimpleAwareLdltFactor::new(&pattern);
+
+    com_pos_into(model, base, qpos0, &mut ws)?;
+    com_crba_into(model, &pattern, &mut ws, &mut mass)?;
+    factor.factor_into(&mass, &ws.classification)?;
+
+    let mut rhs = vec![0.0; nv];
+    let mut half = vec![0.0; nv];
+
+    // 1. Per-DoF diagonal inverse mass: (M^{-1})_{i,i} = ||D^{-1/2} L^{-T} e_i||_2^2.
+    for i in 0..nv {
+        rhs.fill(0.0);
+        rhs[i] = 1.0;
+        factor.solve_half_into(&rhs, &ws.classification, &mut half)?;
+        let mut sq = 0.0;
+        for &v in &half {
+            sq += v * v;
+        }
+        dof_invweight0[i] = sq;
+    }
+
+    // 2. Per-link mean translational & rotational inverse inertia at each link's CoM.
+    let mut jac_ang = vec![[0.0; 3]; nv];
+    let mut jac_lin = vec![[0.0; 3]; nv];
+    for link in 0..nlink {
+        let com_world = ws.xipos()[link];
+        com_point_jacobian_world_into(&ws, link, com_world, &mut jac_ang, &mut jac_lin)?;
+
+        let mut trans_trace = 0.0;
+        let mut rot_trace = 0.0;
+        for axis in 0..3 {
+            for d in 0..nv {
+                rhs[d] = jac_lin[d][axis];
+            }
+            factor.solve_half_into(&rhs, &ws.classification, &mut half)?;
+            for &v in &half {
+                trans_trace += v * v;
+            }
+
+            for d in 0..nv {
+                rhs[d] = jac_ang[d][axis];
+            }
+            factor.solve_half_into(&rhs, &ws.classification, &mut half)?;
+            for &v in &half {
+                rot_trace += v * v;
+            }
+        }
+        body_invweight0[link] = [trans_trace / 3.0, rot_trace / 3.0];
+    }
+
+    Ok(InvWeight0 {
+        body_invweight0,
+        dof_invweight0,
+    })
+}
+
+/// Compute exact Delassus diagonals `diag(J M^{-1} J^T)_r = ||D^{-1/2} L^{-T} J_r^T||_2^2`
+/// (`diagexact`, MuJoCo 3.9+ `71d1014e`) for `nrows` row-major constraint Jacobian rows
+/// `jac_rows[r * nv .. (r + 1) * nv]` into `diag_out`.
+///
+/// Warm calls perform zero heap allocations using caller-supplied `half_scratch` (`len == nv`).
+///
+/// # Errors
+/// Refuses unfactored factors, mismatched slice lengths, or non-finite values.
+pub fn exact_delassus_diag_into(
+    factor: &SimpleAwareLdltFactor,
+    classification: &SimpleBodyClassification,
+    jac_rows: &[f64],
+    nrows: usize,
+    half_scratch: &mut [f64],
+    diag_out: &mut [f64],
+) -> Result<(), ComFrameError> {
+    let nv = factor.pattern().dof_count();
+    let expected_jac = nrows.checked_mul(nv).ok_or(ComFrameError::LengthMismatch {
+        field: "diagexact.jac_rows",
+        expected: usize::MAX,
+        actual: jac_rows.len(),
+    })?;
+    if jac_rows.len() != expected_jac {
+        return Err(ComFrameError::LengthMismatch {
+            field: "diagexact.jac_rows",
+            expected: expected_jac,
+            actual: jac_rows.len(),
+        });
+    }
+    if half_scratch.len() != nv {
+        return Err(ComFrameError::LengthMismatch {
+            field: "diagexact.half_scratch",
+            expected: nv,
+            actual: half_scratch.len(),
+        });
+    }
+    if diag_out.len() != nrows {
+        return Err(ComFrameError::LengthMismatch {
+            field: "diagexact.diag_out",
+            expected: nrows,
+            actual: diag_out.len(),
+        });
+    }
+
+    for r in 0..nrows {
+        let row = &jac_rows[(r * nv)..((r + 1) * nv)];
+        factor.solve_half_into(row, classification, half_scratch)?;
+        let mut sq = 0.0;
+        for &v in half_scratch.iter() {
+            sq += v * v;
+        }
+        diag_out[r] = sq;
+    }
+    Ok(())
+}
+
+/// Normalize every `Ball` and `Free` joint quaternion in `qpos` to unit length
+/// in place (MuJoCo `mj_normalizeQuat`, I9). Zero heap allocations.
+///
+/// # Errors
+/// Refuses mismatched `qpos` length or any zero/non-finite quaternion.
+pub fn normalize_qpos_quats_into(
+    model: &ArticulatedModel,
+    qpos: &mut [f64],
+) -> Result<(), ArticulatedError> {
+    let expected = model.qpos_count();
+    if qpos.len() != expected {
+        return Err(ArticulatedError::LengthMismatch {
+            field: "normalize_qpos.qpos",
+            expected,
+            got: qpos.len(),
+        });
+    }
+    for (link_idx, link) in model.links().iter().enumerate() {
+        let quat_offset = match link.joint().kind() {
+            JointKind::Ball => model.qpos_adr(link_idx),
+            JointKind::Free => model.qpos_adr(link_idx).map(|a| a + 3),
+            JointKind::Fixed | JointKind::Revolute | JointKind::Prismatic | JointKind::Helical => {
+                None
+            }
+        };
+        if let Some(adr) = quat_offset {
+            let (w, x, y, z) = (qpos[adr], qpos[adr + 1], qpos[adr + 2], qpos[adr + 3]);
+            let norm_sq = w * w + x * x + y * y + z * z;
+            if !(norm_sq.is_finite() && norm_sq > MIN_LDLT_PIVOT) {
+                return Err(ArticulatedError::InvalidQuaternion {
+                    link: link_idx,
+                    norm_squared: norm_sq,
+                });
+            }
+            let inv = 1.0 / norm_sq.sqrt();
+            qpos[adr] = w * inv;
+            qpos[adr + 1] = x * inv;
+            qpos[adr + 2] = y * inv;
+            qpos[adr + 3] = z * inv;
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Internal deterministic helpers
 // ---------------------------------------------------------------------------

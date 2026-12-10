@@ -4285,3 +4285,140 @@ pub fn audit_normal_dilation_discrepancy(
         primal_receipt: primal_sol.receipt,
     })
 }
+
+/// Convert a physical contact force `[f_n, f_t1, ...]` (`dim` entries) into
+/// nonnegative pyramidal cone edge multipliers (`dim.pyramidal_rows()` entries),
+/// fixing MuJoCo's `mju_encodePyramid` negative-edge bug via exact slack allocation.
+///
+/// For any force inside the inscribed pyramid (`sum_k |f_{k+1} / mu_k| <= f_n`),
+/// every encoded edge is guaranteed nonnegative and [`decode_pyramid_force`]
+/// recovers `force` to machine precision. If `sum_k |f_{k+1} / mu_k| > f_n`
+/// (e.g. a point outside the inscribed pyramid), the tangential components are
+/// radially scaled onto the inscribed pyramid boundary while preserving `f_n >= 0`
+/// and tangent direction. Zero heap allocations.
+///
+/// Returns the number of edge entries written into `out_edges`.
+pub fn encode_pyramid_force(
+    dim: ContactDim,
+    friction: [f64; 5],
+    force: &[f64],
+    out_edges: &mut [f64],
+) -> Result<usize, PrimalProximalError> {
+    let d = dim.dim();
+    let n_edges = dim.pyramidal_rows();
+    if force.len() < d {
+        return Err(PrimalProximalError::InvalidDimension {
+            reason: "encode_pyramid_force: force slice shorter than contact dim",
+        });
+    }
+    if out_edges.len() < n_edges {
+        return Err(PrimalProximalError::InvalidDimension {
+            reason: "encode_pyramid_force: out_edges slice shorter than pyramidal_rows",
+        });
+    }
+    for &v in &force[..d] {
+        if !v.is_finite() {
+            return Err(PrimalProximalError::NonFiniteInput { field: "force" });
+        }
+    }
+    if dim == ContactDim::Normal1 {
+        out_edges[0] = force[0].max(0.0);
+        return Ok(1);
+    }
+
+    let td = dim.friction_dim();
+    for k in 0..td {
+        if !(friction[k].is_finite() && friction[k] > 0.0) {
+            return Err(PrimalProximalError::InvalidContact {
+                index: 0,
+                reason: "pyramidal friction coefficients must be finite and positive",
+            });
+        }
+    }
+
+    let fn_pos = force[0].max(0.0);
+    let mut scaled_t = [0.0_f64; 5];
+    let mut l1_sum = 0.0_f64;
+    for k in 0..td {
+        let tk = force[1 + k] / friction[k];
+        scaled_t[k] = tk;
+        l1_sum += tk.abs();
+    }
+
+    if l1_sum <= fn_pos {
+        let slack_each = (fn_pos - l1_sum) / (td as f64);
+        for k in 0..td {
+            let tk = scaled_t[k];
+            let ak = tk.abs() + slack_each;
+            out_edges[2 * k] = (0.5 * (ak + tk)).max(0.0);
+            out_edges[2 * k + 1] = (0.5 * (ak - tk)).max(0.0);
+        }
+    } else {
+        // Radially project tangential scaled vector onto inscribed L1 pyramid boundary.
+        let scale = if l1_sum > 0.0 { fn_pos / l1_sum } else { 0.0 };
+        for k in 0..td {
+            let tk = scaled_t[k] * scale;
+            let ak = tk.abs();
+            out_edges[2 * k] = (0.5 * (ak + tk)).max(0.0);
+            out_edges[2 * k + 1] = (0.5 * (ak - tk)).max(0.0);
+        }
+    }
+
+    Ok(n_edges)
+}
+
+/// Convert pyramidal cone edge multipliers (`dim.pyramidal_rows()` entries) back
+/// into a physical contact force `[f_n, f_t1, ...]` (`dim` entries), matching
+/// MuJoCo `mju_decodePyramid`:
+/// - `f_n = sum_r edges[r]`
+/// - `f_t[k] = friction[k] * (edges[2*k] - edges[2*k + 1])`
+///
+/// Zero heap allocations. Returns the number of force components written (`dim.dim()`).
+pub fn decode_pyramid_force(
+    dim: ContactDim,
+    friction: [f64; 5],
+    edges: &[f64],
+    out_force: &mut [f64],
+) -> Result<usize, PrimalProximalError> {
+    let d = dim.dim();
+    let n_edges = dim.pyramidal_rows();
+    if edges.len() < n_edges {
+        return Err(PrimalProximalError::InvalidDimension {
+            reason: "decode_pyramid_force: edges slice shorter than pyramidal_rows",
+        });
+    }
+    if out_force.len() < d {
+        return Err(PrimalProximalError::InvalidDimension {
+            reason: "decode_pyramid_force: out_force slice shorter than contact dim",
+        });
+    }
+    for &e in &edges[..n_edges] {
+        if !e.is_finite() {
+            return Err(PrimalProximalError::NonFiniteInput { field: "edges" });
+        }
+    }
+    if dim == ContactDim::Normal1 {
+        out_force[0] = edges[0];
+        return Ok(1);
+    }
+
+    let td = dim.friction_dim();
+    for k in 0..td {
+        if !(friction[k].is_finite() && friction[k] > 0.0) {
+            return Err(PrimalProximalError::InvalidContact {
+                index: 0,
+                reason: "pyramidal friction coefficients must be finite and positive",
+            });
+        }
+    }
+
+    let mut fn_sum = 0.0_f64;
+    for k in 0..td {
+        let ep = edges[2 * k];
+        let em = edges[2 * k + 1];
+        fn_sum += ep + em;
+        out_force[1 + k] = friction[k] * (ep - em);
+    }
+    out_force[0] = fn_sum;
+    Ok(d)
+}
