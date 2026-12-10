@@ -104,6 +104,12 @@ use fs_mbd::articulated::inverse_discrete::{
 };
 pub use fs_mbd::articulated::equality::EqualityConstraint;
 use fs_mbd::articulated::equality::{EqualityEvaluation, EqualitySet, evaluate_equalities_into};
+pub use fs_mbd::articulated::fluid::{
+    EllipsoidFluidCoeffs, EllipsoidFluidGeom, FluidAccumulationReceipt, FluidError, FluidMedium,
+};
+use fs_mbd::articulated::fluid::{
+    FluidJacobianMode, FluidWorkspace, accumulate_fluid_forces_and_jacobians,
+};
 pub use fs_mbd::articulated::joint_dynamics::{JointPlasticState, PlasticReturnReceipt};
 use fs_mbd::articulated::joint_dynamics::{
     apply_joint_plastic_return_map, evaluate_gravcomp, poly_spring_force_coeff,
@@ -728,6 +734,12 @@ pub struct RoboticsWorldConfig {
     /// Warmstart `PrimalCoupledCones` from the previous committed substep's `qacc_last`
     /// gated by MuJoCo's exact primal cost-comparison guard (default `true`).
     pub enable_primal_warmstart: bool,
+    /// Ambient uniform aerodynamic/hydrodynamic fluid medium (`density`, `viscosity`, `wind`;
+    /// defaults to [`FluidMedium::vacuum`] with zero runtime overhead).
+    pub fluid_medium: FluidMedium,
+    /// Enable MuJoCo equivalent inertia-box fluid fallback on awake links that have no
+    /// registered [`EllipsoidFluidGeom`]s when `fluid_medium.is_active()` (default `true`).
+    pub enable_fluid_inertia_box_fallback: bool,
 }
 
 impl Default for RoboticsWorldConfig {
@@ -763,6 +775,8 @@ impl Default for RoboticsWorldConfig {
             enable_speculative_ccd: true,
             enable_joint_frictionloss: true,
             enable_primal_warmstart: true,
+            fluid_medium: FluidMedium::vacuum(),
+            enable_fluid_inertia_box_fallback: true,
         }
     }
 }
@@ -1020,6 +1034,8 @@ pub enum RoboticsWorldError {
     DebugScene(DebugSceneError),
     /// Frontier tactile taxel or spherical touch-grid sensor refusal.
     Tactile(TactileError),
+    /// Aerodynamic/hydrodynamic fluid model refusal.
+    Fluid(FluidError),
 }
 
 impl fmt::Display for RoboticsWorldError {
@@ -1038,6 +1054,7 @@ impl fmt::Display for RoboticsWorldError {
             Self::SimControl(e) => write!(f, "sim control error: {e}"),
             Self::DebugScene(e) => write!(f, "debug scene error: {e}"),
             Self::Tactile(e) => write!(f, "tactile sensor error: {e}"),
+            Self::Fluid(e) => write!(f, "fluid model error: {e}"),
         }
     }
 }
@@ -1211,6 +1228,9 @@ pub struct RoboticsWorldCheckpoint {
     last_pgs_receipt: Option<PgsNesterovReceipt>,
     geom_adhesions: Vec<f64>,
     geom_surface_vels: Vec<GeomSurfaceVelocity>,
+    fluid_medium: FluidMedium,
+    last_qfrc_fluid: Vec<f64>,
+    last_fluid_receipt: FluidAccumulationReceipt,
 }
 
 impl RoboticsWorldCheckpoint {
@@ -1290,6 +1310,10 @@ pub struct RoboticsWorld {
     last_islands: Vec<ConstraintIsland>,
     last_total_adhesion_pull_n: f64,
     last_pgs_receipt: Option<PgsNesterovReceipt>,
+    ellipsoid_fluid_geoms: Vec<EllipsoidFluidGeom>,
+    fluid_ws: Option<FluidWorkspace>,
+    last_qfrc_fluid: Vec<f64>,
+    last_fluid_receipt: FluidAccumulationReceipt,
     prepared: Option<PreparedSubstep>,
     prepared_contacts_stale: bool,
 }
@@ -1360,6 +1384,7 @@ impl RoboticsWorld {
         {
             return Err(RoboticsWorldError::Invalid("invalid default_solimp configuration"));
         }
+        config.fluid_medium.validate().map_err(RoboticsWorldError::Fluid)?;
         if let RoboticsSolverLane::DualCoupledCones { solver, .. } = config.solver_lane
             && (solver.max_iterations == 0
                 || !(solver.tolerance.is_finite() && solver.tolerance >= 0.0)
@@ -1470,9 +1495,86 @@ impl RoboticsWorld {
             last_islands: Vec::new(),
             last_total_adhesion_pull_n: 0.0,
             last_pgs_receipt: None,
+            ellipsoid_fluid_geoms: Vec::new(),
+            fluid_ws: None,
+            last_qfrc_fluid: vec![0.0; nv],
+            last_fluid_receipt: FluidAccumulationReceipt::default(),
             prepared: None,
             prepared_contacts_stale: false,
         })
+    }
+
+    /// Active ambient fluid medium (`density`, `viscosity`, `wind`).
+    #[must_use]
+    pub const fn fluid_medium(&self) -> FluidMedium {
+        self.config.fluid_medium
+    }
+
+    /// Update the ambient aerodynamic/hydrodynamic fluid medium at runtime (e.g., wind gusts
+    /// or underwater transition). Wakes sleeping trees if active wind or fluid medium changes.
+    pub fn set_fluid_medium(&mut self, medium: FluidMedium) -> Result<(), RoboticsWorldError> {
+        medium.validate().map_err(RoboticsWorldError::Fluid)?;
+        let prev = self.config.fluid_medium;
+        self.config.fluid_medium = medium;
+        if prev != medium && (self.fluid_has_active_wind() || prev.is_active() || medium.is_active())
+        {
+            let mut woke_any = false;
+            for tid in 0..self.tree_awake.len() {
+                if !self.tree_awake[tid] {
+                    woke_any = true;
+                }
+                self.mark_tree_awake(tid);
+            }
+            if woke_any && self.prepared.is_some() {
+                self.prepared_contacts_stale = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Register an ellipsoid aerodynamic/hydrodynamic fluid geom attached to an articulated
+    /// link (works for both colliding and visual-only wings/fins/rotors).
+    pub fn add_ellipsoid_fluid_geom(
+        &mut self,
+        geom: EllipsoidFluidGeom,
+    ) -> Result<usize, RoboticsWorldError> {
+        if geom.link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "ellipsoid fluid geom link index out of range",
+            ));
+        }
+        geom.coeffs.validate().map_err(RoboticsWorldError::Fluid)?;
+        let idx = self.ellipsoid_fluid_geoms.len();
+        self.ellipsoid_fluid_geoms.push(geom);
+        Ok(idx)
+    }
+
+    /// Registered ellipsoid fluid geoms.
+    #[must_use]
+    pub fn ellipsoid_fluid_geoms(&self) -> &[EllipsoidFluidGeom] {
+        &self.ellipsoid_fluid_geoms
+    }
+
+    /// Generalized aerodynamic/hydrodynamic forces `qfrc_fluid` (length `nv`) from the most
+    /// recently committed substep.
+    #[must_use]
+    pub fn last_qfrc_fluid(&self) -> &[f64] {
+        &self.last_qfrc_fluid
+    }
+
+    /// Fluid evaluation receipt (ellipsoid geoms & inertia-box fallback links evaluated) from
+    /// the most recently committed substep.
+    #[must_use]
+    pub const fn last_fluid_receipt(&self) -> FluidAccumulationReceipt {
+        self.last_fluid_receipt
+    }
+
+    fn fluid_has_active_wind(&self) -> bool {
+        let m = &self.config.fluid_medium;
+        m.is_active()
+            && (m.wind_world_m_s.x != 0.0
+                || m.wind_world_m_s.y != 0.0
+                || m.wind_world_m_s.z != 0.0)
     }
 
     /// Borrow the underlying articulated forest model.
@@ -2115,6 +2217,8 @@ impl RoboticsWorld {
         self.last_islands.clear();
         self.last_total_adhesion_pull_n = 0.0;
         self.last_pgs_receipt = None;
+        self.last_qfrc_fluid.fill(0.0);
+        self.last_fluid_receipt = FluidAccumulationReceipt::default();
         self.sensor_cache.begin_step();
         Ok(())
     }
@@ -2202,6 +2306,9 @@ impl RoboticsWorld {
                 .map(|g| g.material.map_or(0.0, |m| m.adhesion_n))
                 .collect(),
             geom_surface_vels: self.geoms.iter().map(|g| g.surface_vel).collect(),
+            fluid_medium: self.config.fluid_medium,
+            last_qfrc_fluid: self.last_qfrc_fluid.clone(),
+            last_fluid_receipt: self.last_fluid_receipt,
         }
     }
 
@@ -2298,6 +2405,9 @@ impl RoboticsWorld {
         for (gid, &svel) in cp.geom_surface_vels.iter().enumerate() {
             self.geoms[gid].surface_vel = svel;
         }
+        self.config.fluid_medium = cp.fluid_medium;
+        self.last_qfrc_fluid.copy_from_slice(&cp.last_qfrc_fluid);
+        self.last_fluid_receipt = cp.last_fluid_receipt;
         self.metric_ws.reset_constraint_warmstart();
         self.prepared = None;
         self.prepared_contacts_stale = false;
@@ -2782,9 +2892,10 @@ impl RoboticsWorld {
 
         // Wake any sleeping tree receiving a nonzero feedforward/actuator command BEFORE
         // SAP broadphase so newly driven bodies immediately test sleeping neighbors.
+        let active_wind = self.fluid_has_active_wind();
         let mut awake_next = self.tree_awake.clone();
         for (tid, awake) in awake_next.iter_mut().enumerate() {
-            if !*awake && tree_has_active_command(&self.model, tid, command) {
+            if !*awake && (active_wind || tree_has_active_command(&self.model, tid, command)) {
                 *awake = true;
             }
         }
@@ -3340,6 +3451,8 @@ impl RoboticsWorld {
             tendon_limit_pos,
             tendon_limit_vel,
             tendon_limit_frc,
+            qfrc_fluid,
+            fluid_receipt,
             qfrc_bias: _,
             parity_contacts: _,
         } = solved;
@@ -3385,6 +3498,8 @@ impl RoboticsWorld {
         self.last_tendon_limit_pos = tendon_limit_pos;
         self.last_tendon_limit_vel = tendon_limit_vel;
         self.last_tendon_limit_frc = tendon_limit_frc;
+        self.last_qfrc_fluid = qfrc_fluid;
+        self.last_fluid_receipt = fluid_receipt;
         if let Some((next_jp, jp_rec)) = joint_plastic_update {
             self.joint_plastic = next_jp;
             self.last_joint_plastic_return = Some(jp_rec);
@@ -3443,6 +3558,7 @@ impl RoboticsWorld {
         self.time_s = rep.time_s;
 
         if self.config.enable_sleep {
+            let active_wind = self.fluid_has_active_wind();
             for tid in 0..awake_after.len() {
                 if !awake_after[tid] {
                     continue;
@@ -3463,6 +3579,7 @@ impl RoboticsWorld {
                                 .is_some_and(|g| !g.surface_vel.is_zero()))
                 });
                 if !self.tree_awake[tid]
+                    || active_wind
                     || tree_has_active_command(&self.model, tid, &prep.command)
                     || on_moving_surface
                 {
@@ -4416,9 +4533,10 @@ impl RoboticsWorld {
         }
 
         // Run a non-mutating local prepare + solve (without overwriting `self.prepared`).
+        let active_wind = self.fluid_has_active_wind();
         let mut awake_next = self.tree_awake.clone();
         for (tid, awake) in awake_next.iter_mut().enumerate() {
-            if !*awake && tree_has_active_command(&self.model, tid, command) {
+            if !*awake && (active_wind || tree_has_active_command(&self.model, tid, command)) {
                 *awake = true;
             }
         }
@@ -4585,9 +4703,10 @@ impl RoboticsWorld {
         .map_err(RoboticsWorldError::Articulated)?;
         let link_poses: Vec<Se3> = fk.world_from_link.to_vec();
         let link_twists: Vec<Twist> = fk.body_twist.to_vec();
+        let active_wind = self.fluid_has_active_wind();
         let mut awake_next = self.tree_awake.clone();
         for (tid, awake) in awake_next.iter_mut().enumerate() {
-            if !*awake && tree_has_active_command(&self.model, tid, command) {
+            if !*awake && (active_wind || tree_has_active_command(&self.model, tid, command)) {
                 *awake = true;
             }
         }
@@ -5302,6 +5421,45 @@ impl RoboticsWorld {
                     }
                 }
                 cross_couplings.push(coupling);
+            }
+        }
+
+        // Aerodynamic & hydrodynamic fluid forces (`InertiaBoxFluidBody` fallback +
+        // per-geom `EllipsoidFluidGeom` drag, Lamb added-mass, Kutta-Joukowski & Magnus lift).
+        let mut qfrc_fluid = vec![0.0_f64; nv];
+        let mut fluid_receipt = FluidAccumulationReceipt::default();
+        if self.config.fluid_medium.is_active() && nv > 0 {
+            if self.fluid_ws.is_none() {
+                self.fluid_ws = Some(
+                    FluidWorkspace::for_model(&self.model).map_err(RoboticsWorldError::Fluid)?,
+                );
+            }
+            let fluid_ws = self.fluid_ws.as_mut().expect("initialized above");
+            let kin = Kinematics {
+                world_from_link: prep.link_poses.clone(),
+                body_twist: prep.link_twists.clone(),
+            };
+            let fluid_awake = self.config.enable_sleep.then_some(tree_awake.as_slice());
+            fluid_receipt = accumulate_fluid_forces_and_jacobians(
+                &self.model,
+                &self.qpos,
+                &kin,
+                &self.config.fluid_medium,
+                &self.ellipsoid_fluid_geoms,
+                self.config.enable_fluid_inertia_box_fallback,
+                fluid_awake,
+                FluidJacobianMode::None,
+                fluid_ws,
+                &mut qfrc_fluid,
+                None,
+            )
+            .map_err(RoboticsWorldError::Fluid)?;
+            for d in 0..nv {
+                if dof_awake[d] {
+                    qfrc_passive_other[d] += qfrc_fluid[d];
+                } else {
+                    qfrc_fluid[d] = 0.0;
+                }
             }
         }
 
@@ -6896,6 +7054,8 @@ impl RoboticsWorld {
             tendon_limit_pos,
             tendon_limit_vel,
             tendon_limit_frc,
+            qfrc_fluid,
+            fluid_receipt,
             qfrc_bias,
             parity_contacts,
         }))
@@ -6930,6 +7090,8 @@ struct SolvedSubstep {
     tendon_limit_pos: Vec<f64>,
     tendon_limit_vel: Vec<f64>,
     tendon_limit_frc: Vec<f64>,
+    qfrc_fluid: Vec<f64>,
+    fluid_receipt: FluidAccumulationReceipt,
     qfrc_bias: Vec<f64>,
     parity_contacts: Vec<ParityContact>,
 }
@@ -11637,5 +11799,172 @@ mod tests {
                     .expect("bad check");
             assert!(!bad_rec.passed && bad_rec.linf_abs_err > 0.1);
         }
+    }
+
+    #[test]
+    fn aerodynamic_and_hydrodynamic_fluid_models_drag_wind_magnus_lift_sleep_checkpoint_and_fwdinv() {
+        // 1. Inertia-box drag + crosswind vs vacuum baseline.
+        let sphere_inertia = iso_inertia(0.2, 0.002);
+        let model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "ball",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                sphere_inertia,
+            )])
+            .expect("model"),
+        );
+        let q0 = vec![0.0, 0.0, 10.0, 1.0, 0.0, 0.0, 0.0];
+        let v0 = vec![0.0; 6];
+        let cmd = WorldCommand::zero(6);
+
+        let mut w_vac = RoboticsWorld::new(
+            Arc::clone(&model),
+            q0.clone(),
+            v0.clone(),
+            RoboticsWorldConfig::default(),
+        )
+        .expect("vac");
+        let mut w_water = RoboticsWorld::new(
+            Arc::clone(&model),
+            q0.clone(),
+            v0.clone(),
+            RoboticsWorldConfig {
+                fluid_medium: FluidMedium::water(Vec3::new(3.0, 0.0, 0.0)),
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("water");
+        for _ in 0..40 {
+            w_vac.step(0.004, &cmd).expect("vac step");
+            w_water.step(0.004, &cmd).expect("water step");
+        }
+        assert_eq!(w_vac.last_fluid_receipt().inertia_box_links_evaluated, 0);
+        assert_eq!(w_water.last_fluid_receipt().inertia_box_links_evaluated, 1);
+        assert!(
+            w_water.qvel()[2] > w_vac.qvel()[2] + 0.3,
+            "water drag must slow free-fall: water vz={} vs vac vz={}",
+            w_water.qvel()[2],
+            w_vac.qvel()[2]
+        );
+        assert!(
+            w_water.qvel()[0] > 0.5,
+            "water current +3 m/s along +x must push ball downwind: vx={}",
+            w_water.qvel()[0]
+        );
+
+        // 2. Ellipsoid Magnus spin lift: ball moving +x while spinning around +z curves laterally!
+        let mut w_mag = RoboticsWorld::new(
+            Arc::clone(&model),
+            q0.clone(),
+            vec![12.0, 0.0, 0.0, 0.0, 0.0, 40.0],
+            RoboticsWorldConfig {
+                gravity_world: [0.0, 0.0, 0.0],
+                fluid_medium: FluidMedium::air(Vec3::new(0.0, 0.0, 0.0)),
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("magnus");
+        w_mag
+            .add_ellipsoid_fluid_geom(
+                EllipsoidFluidGeom::new(
+                    0,
+                    Se3::identity(),
+                    [0.11, 0.11, 0.11],
+                    EllipsoidFluidCoeffs::mujoco_default(),
+                )
+                .expect("ellipsoid"),
+            )
+            .expect("add fluid geom");
+        let cp = w_mag.checkpoint();
+        for _ in 0..25 {
+            w_mag.step(0.004, &cmd).expect("magnus step");
+        }
+        assert_eq!(w_mag.last_fluid_receipt().ellipsoid_geoms_evaluated, 1);
+        assert_eq!(w_mag.last_fluid_receipt().inertia_box_links_evaluated, 0);
+        assert!(
+            w_mag.qvel()[1].abs() > 0.05,
+            "Magnus spin lift must deflect spinning sphere laterally, got vy={}",
+            w_mag.qvel()[1]
+        );
+        assert!(
+            w_mag.last_qfrc_fluid()[0] < -0.1,
+            "aerodynamic drag must oppose +x motion, got fx={}",
+            w_mag.last_qfrc_fluid()[0]
+        );
+
+        // 3. check_fwdinv and ForwardSnapshot::qfrc_passive agree with active fluid forces!
+        let audit = w_mag.check_fwdinv(0.004, &cmd, 1.0e-11).expect("fwdinv fluid");
+        assert!(
+            audit.receipt.passed,
+            "fluid fwdinv failed: err={}",
+            audit.receipt.linf_abs_err
+        );
+        let snap = w_mag
+            .extract_forward_snapshot(0.004, &cmd, &[], &[], &[])
+            .expect("fluid snap");
+        assert!(snap.snapshot.qfrc_passive[0] < -0.1);
+
+        // 4. 0-ULP checkpoint/restore replay including runtime set_fluid_medium!
+        let q_end = w_mag.qpos().to_vec();
+        w_mag
+            .set_fluid_medium(FluidMedium::air(Vec3::new(0.0, 5.0, 0.0)))
+            .expect("gust");
+        w_mag.step(0.004, &cmd).expect("gust step");
+        w_mag.restore(&cp).expect("restore");
+        assert_eq!(w_mag.fluid_medium(), FluidMedium::air(Vec3::new(0.0, 0.0, 0.0)));
+        for _ in 0..25 {
+            w_mag.step(0.004, &cmd).expect("replay");
+        }
+        for (a, b) in w_mag.qpos().iter().zip(q_end.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+
+        // 5. Runtime wind gust wakes a sleeping body cleanly.
+        let mut w_sleep = RoboticsWorld::new(
+            Arc::clone(&model),
+            vec![0.0, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0],
+            vec![0.0; 6],
+            RoboticsWorldConfig {
+                enable_sleep: true,
+                sleep_steps_required: 2,
+                fluid_medium: FluidMedium::air(Vec3::new(0.0, 0.0, 0.0)),
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("sleep world");
+        w_sleep
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.8,
+            ))
+            .expect("floor");
+        w_sleep
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+                0.8,
+            ))
+            .expect("ball");
+        for _ in 0..80 {
+            w_sleep.step(0.004, &cmd).expect("settle in still air");
+        }
+        assert!(
+            !w_sleep.tree_awake()[0],
+            "body in still air (wind=0) must settle into sleep"
+        );
+        w_sleep
+            .set_fluid_medium(FluidMedium::air(Vec3::new(15.0, 0.0, 0.0)))
+            .expect("turn on wind");
+        assert!(w_sleep.tree_awake()[0], "wind gust must wake sleeping body");
+        for _ in 0..10 {
+            w_sleep.step(0.004, &cmd).expect("wind push");
+        }
+        assert!(w_sleep.tree_awake()[0], "active wind keeps body awake");
+        assert!(w_sleep.qvel()[0] > 0.01, "wind gust accelerates awakened body");
     }
 }

@@ -63,7 +63,7 @@ use fs_control::dcmotor::{
     solve_datasheet_ke_from_resistance,
 };
 use fs_exec::Cx;
-use fs_ga::Se3;
+use fs_ga::{Se3, Vec3};
 use fs_geom::heightfield::HeightFieldChart;
 use fs_io::mjcf::{
     MjcfActuator, MjcfActuatorKind, MjcfOption, MjcfParseOptions, MjcfSensor, MjcfSolRef,
@@ -110,12 +110,13 @@ use fs_scenario::sensor::{
 use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
-    DebugOverlayOptions, DebugScene, GeomSurfaceVelocity, InteractiveFrameReport, OuControlNoise,
-    PgsNesterovConfig, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint,
-    RoboticsWorldConfig, RoboticsWorldError, SimControlError, SimHistory, StepControl,
-    TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
-    TouchGridSensor, TransitionFdConfig, TransitionLinearization, WorldCommand, WorldFwdInvAudit,
-    WorldGeom, WorldParitySnapshot, WorldShape, WorldStepReport,
+    DebugOverlayOptions, DebugScene, EllipsoidFluidCoeffs, EllipsoidFluidGeom, FluidMedium,
+    GeomSurfaceVelocity, InteractiveFrameReport, OuControlNoise, PgsNesterovConfig,
+    RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig,
+    RoboticsWorldError, SimControlError, SimHistory, StepControl, TactileEvalConfig,
+    TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt, TouchGridSensor,
+    TransitionFdConfig, TransitionLinearization, WorldCommand, WorldFwdInvAudit, WorldGeom,
+    WorldParitySnapshot, WorldShape, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -605,6 +606,19 @@ impl LoadedRoboticsScene {
         };
 
         for (idx, g) in imported.geoms.iter().enumerate() {
+            if g.fluid_shape_ellipsoid
+                && let Some(link_idx) = g.link_index
+                && let Some(semiaxes_m) = lowered_shape_fluid_semiaxes(&g.shape, opts)
+            {
+                let fg = EllipsoidFluidGeom::new(
+                    link_idx,
+                    g.pose_in_link,
+                    semiaxes_m,
+                    EllipsoidFluidCoeffs::from_mujoco_array(g.fluid_coef),
+                )
+                .map_err(RoboticsWorldError::Fluid)?;
+                world.add_ellipsoid_fluid_geom(fg)?;
+            }
             if g.is_visual {
                 load_receipt.skipped_visual_geoms += 1;
                 continue;
@@ -3068,6 +3082,14 @@ fn apply_mjcf_option_to_config(
 ) -> Result<RoboticsWorldConfig, RoboticsImportError> {
     cfg.gravity_world = opt.gravity_m_s2;
     cfg.magnetic_world = opt.magnetic_t;
+    cfg.fluid_medium = FluidMedium {
+        density_kg_m3: opt.density_kg_m3,
+        viscosity_pa_s: opt.viscosity_pa_s,
+        wind_world_m_s: Vec3::new(opt.wind_m_s[0], opt.wind_m_s[1], opt.wind_m_s[2]),
+    };
+    cfg.fluid_medium
+        .validate()
+        .map_err(RoboticsWorldError::Fluid)?;
     if !(opt.impratio.is_finite() && opt.impratio > 0.0) {
         return Err(RoboticsImportError::InvalidParameter {
             field: "option.impratio",
@@ -3207,6 +3229,33 @@ fn apply_mjcf_option_to_config(
         })?);
     }
     Ok(cfg)
+}
+
+fn lowered_shape_fluid_semiaxes(
+    shape: &LoweredShape,
+    opts: &RoboticsImportOptions,
+) -> Option<[f64; 3]> {
+    match shape {
+        LoweredShape::Sphere { radius_m } => Some([*radius_m, *radius_m, *radius_m]),
+        LoweredShape::Box { half_extents_m } => Some(*half_extents_m),
+        LoweredShape::Ellipsoid { semiaxes_m } => Some(*semiaxes_m),
+        LoweredShape::Capsule {
+            radius_m,
+            half_length_m,
+        } => Some([*radius_m, *radius_m, *half_length_m + *radius_m]),
+        LoweredShape::Cylinder {
+            radius_m,
+            half_length_m,
+        } => Some([*radius_m, *radius_m, *half_length_m]),
+        LoweredShape::Mesh { name, .. } => opts.mesh_geoms.get(name).and_then(|mesh| {
+            let (lo, hi) = mesh.root_aabb();
+            let sx = lo[0].abs().max(hi[0].abs());
+            let sy = lo[1].abs().max(hi[1].abs());
+            let sz = lo[2].abs().max(hi[2].abs());
+            (sx > 0.0 && sy > 0.0 && sz > 0.0).then_some([sx, sy, sz])
+        }),
+        LoweredShape::Plane | LoweredShape::Hfield { .. } => None,
+    }
 }
 
 fn convert_shape(
@@ -5036,5 +5085,80 @@ mod tests {
         assert_eq!(scene.world.qvel(), v_before.as_slice());
         assert_eq!(scene.actuator_activations(), act_before);
         assert_eq!(scene.world.geom_adhesion(1), adh_before);
+    }
+
+    #[test]
+    fn mjcf_option_fluid_and_visual_ellipsoid_wing_wire_end_to_end() {
+        // Glider wing pitched at 15 deg flying into +x wind (density=1.225, wind="12 0 0"):
+        // - Visual-only aerodynamic wing (`contype="0" conaffinity="0" fluidshape="ellipsoid"`)
+        //   still registers as an EllipsoidFluidGeom without adding spurious collision shapes!
+        // - Kutta-Joukowski lift generates vertical aerodynamic force (`qfrc_fluid[2] != 0`)
+        //   and drag slows/pushes the glider downwind, closing `check_fwdinv` to <= 1e-11!
+        let xml = r#"
+<mujoco model="aerodynamic_glider">
+  <compiler angle="radian" coordinate="local"/>
+  <option timestep="0.004" gravity="0 0 0" density="1.225" viscosity="1.81e-5" wind="-12 0 0"/>
+  <worldbody>
+    <body name="wing" pos="0 0 2">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.02 0.02 0.02"/>
+      <geom name="airfoil" type="box" size="0.15 0.60 0.01" euler="0 -0.26 0"
+            contype="0" conaffinity="0" fluidshape="ellipsoid" fluidcoef="0.5 0.25 1.5 1.0 1.0"/>
+    </body>
+    <body name="probe" pos="3 0 2">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.01 0.01 0.01"/>
+      <geom name="hull" type="sphere" size="0.1"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load aerodynamic glider");
+        assert_eq!(scene.world.fluid_medium().density_kg_m3, 1.225);
+        assert_eq!(scene.world.fluid_medium().wind_world_m_s.x, -12.0);
+        assert_eq!(
+            scene.world.ellipsoid_fluid_geoms().len(),
+            1,
+            "visual-only fluidshape=ellipsoid wing must register cleanly"
+        );
+        assert_eq!(scene.load_receipt.skipped_visual_geoms, 1);
+        assert_eq!(scene.load_receipt.registered_geoms, 1);
+
+        for _ in 0..10 {
+            scene.step_ctrl_default(&[]).expect("step glider");
+        }
+        let rec = scene.world.last_fluid_receipt();
+        assert_eq!(rec.ellipsoid_geoms_evaluated, 1);
+        assert_eq!(rec.inertia_box_links_evaluated, 1);
+        // Wind along -x pushes both bodies toward -x; pitched airfoil generates positive +z lift!
+        assert!(
+            scene.world.qvel()[0] < -0.1,
+            "airfoil drag must accelerate downwind (-x), got vx={}",
+            scene.world.qvel()[0]
+        );
+        assert!(
+            scene.world.qvel()[2] > 0.1,
+            "pitched airfoil must generate upward (+z) Kutta-Joukowski lift, got vz={}",
+            scene.world.qvel()[2]
+        );
+        assert!(
+            scene.world.qvel()[6] < -0.1,
+            "inertia-box fallback sphere must experience wind drag along -x, got vx={}",
+            scene.world.qvel()[6]
+        );
+
+        let audit = scene
+            .check_fwdinv(0.004, &[], 1.0e-11)
+            .expect("glider check_fwdinv");
+        assert!(
+            audit.receipt.passed,
+            "aerodynamic scene fwdinv failed: err={}",
+            audit.receipt.linf_abs_err
+        );
     }
 }
