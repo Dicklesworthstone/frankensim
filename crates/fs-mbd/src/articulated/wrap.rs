@@ -192,8 +192,88 @@ fn length_circle_2d(p0: [f64; 2], p1: [f64; 2], ccw: bool, radius: f64) -> f64 {
     radius * angle
 }
 
+/// Bound `atan2(y, x)` to `[oct * pi/4, (oct + 1) * pi/4]` with `oct in [-4, 3]`
+/// using only comparisons (zero transcendentals). Returns `None` at the negative
+/// x-axis branch cut (`y == 0 && x <= 0`) or on `NaN`, instructing the caller to
+/// fall back to [`det::atan2`].
+///
+/// Direct safe-Rust port of MuJoCo `241af7b` `winding_octant` (`engine_util_misc.c:94-119`).
+#[inline]
+fn winding_octant_2d(y: f64, x: f64) -> Option<i32> {
+    if y > 0.0_f64 {
+        if x >= 0.0_f64 {
+            Some(if y <= x { 0 } else { 1 })
+        } else if x < 0.0_f64 {
+            Some(if y >= -x { 2 } else { 3 })
+        } else {
+            None
+        }
+    } else if y < 0.0_f64 {
+        if x >= 0.0_f64 {
+            Some(if -y <= x { -1 } else { -2 })
+        } else if x < 0.0_f64 {
+            Some(if -y >= -x { -3 } else { -4 })
+        } else {
+            None
+        }
+    } else if y == 0.0_f64 && x > 0.0_f64 {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// Homotopic `sidesite` winding decision with octant fast path (MuJoCo `241af7b`
+/// `wrap_side_winding`, `engine_util_misc.c:122-153`).
+///
+/// Returns `Some(wside)` where `wside = winding(end0, side) + winding(side, end1)`
+/// when the homotopic path wraps the circle, or `None` when the chord is clear
+/// and homotopically straight (`|w1 + w2 - w3| < pi`).
+///
+/// For clear straight chords whose octant bound proves `|w1 + w2 - w3| <= 3*pi/4 < pi`,
+/// returns `None` with **zero** `det::atan2` evaluations.
+#[inline]
+fn wrap_side_winding_2d(
+    end0: [f64; 2],
+    end1: [f64; 2],
+    side: [f64; 2],
+    clear: bool,
+) -> Option<f64> {
+    let y1 = end0[0] * side[1] - end0[1] * side[0];
+    let x1 = end0[0] * side[0] + end0[1] * side[1];
+    let y2 = side[0] * end1[1] - side[1] * end1[0];
+    let x2 = side[0] * end1[0] + side[1] * end1[1];
+
+    if clear {
+        let y3 = end0[0] * end1[1] - end0[1] * end1[0];
+        let x3 = end0[0] * end1[0] + end0[1] * end1[1];
+        let octs = match (
+            winding_octant_2d(y1, x1),
+            winding_octant_2d(y2, x2),
+            winding_octant_2d(y3, x3),
+        ) {
+            (Some(o1), Some(o2), Some(o3)) => Some(o1 + o2 - o3),
+            _ => None,
+        };
+        if let Some(diff) = octs {
+            if (-2..=1).contains(&diff) {
+                return None;
+            }
+        }
+        let wside = det::atan2(y1, x1) + det::atan2(y2, x2);
+        let definitely_wraps = octs.is_some_and(|diff| !(-6..=5).contains(&diff));
+        if !definitely_wraps && (wside - det::atan2(y3, x3)).abs() < PI {
+            return None;
+        }
+        return Some(wside);
+    }
+
+    Some(det::atan2(y1, x1) + det::atan2(y2, x2))
+}
+
 /// 2D circle wrap around the origin of radius `radius` using MuJoCo 4.0.0's
-/// homotopic `sidesite` winding rule (`a65050166`).
+/// homotopic `sidesite` winding rule (`a65050166`) with `241af7b`'s octant-based
+/// `atan2`-free fast path for clear non-wrapping chords.
 ///
 /// Supports arbitrary wraps up to `< 2*pi` (`> 180°`, `> 270°`) with zero
 /// discontinuity when the straight chord separates from the circle.
@@ -223,10 +303,7 @@ pub fn wrap_circle_2d(
     let clear = near[0] * near[0] + near[1] * near[1] > sqrad;
 
     let (ccw, wside) = if let Some(s) = side {
-        let ws = winding_angle_2d(end0, s) + winding_angle_2d(s, end1);
-        if clear && (ws - winding_angle_2d(end0, end1)).abs() < PI {
-            return None;
-        }
+        let ws = wrap_side_winding_2d(end0, end1, s, clear)?;
         (ws > 0.0_f64, ws)
     } else {
         if clear {

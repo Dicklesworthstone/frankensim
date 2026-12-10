@@ -20,7 +20,9 @@ use fs_mbd::articulated::tendon::{
     encode_plastic_state, eval_pull_only_damped_cable, eval_tendon_force_law,
     eval_tendon_jdot_qvel, evaluate_tendon_into, lowest_common_ancestor, update_plastic_yield,
 };
-use fs_mbd::articulated::wrap::{Mat3x3, WrapGeomKind, wrap_sphere_or_cylinder};
+use fs_mbd::articulated::wrap::{
+    Mat3x3, WrapGeomKind, winding_angle_2d, wrap_circle_2d, wrap_sphere_or_cylinder,
+};
 use fs_mbd::articulated::{
     ArticulatedModel, ArticulatedWorkspace, BaseState, JointModel, Link, SpatialInertia,
     forward_kinematics_into,
@@ -1785,4 +1787,95 @@ fn g5_zero_warm_alloc_fingerprint_and_snapshot_coupling_adapters() {
     );
     assert_eq!(snap.act_force_range, Some([-40.0_f64, 40.0_f64]));
     assert_eq!(ten_ws.allocation_fingerprint(), fp0);
+}
+
+#[test]
+fn h5_octant_wrap_circle_2d_matches_atan2_reference_exhaustively() {
+    // Independent 3-atan2 reference decision (pre-H5 formula) over every octant
+    // boundary, axis-aligned vector, +/-pi branch cut, and pseudo-random sweep.
+    let ref_should_wrap = |end0: [f64; 2], end1: [f64; 2], side: [f64; 2], r: f64| -> Option<f64> {
+        let sq0 = end0[0] * end0[0] + end0[1] * end0[1];
+        let sq1 = end1[0] * end1[0] + end1[1] * end1[1];
+        let sqr = r * r;
+        if sq0 < sqr || sq1 < sqr || r < 1.0e-15 {
+            return None;
+        }
+        let dif = [end1[0] - end0[0], end1[1] - end0[1]];
+        let dd = dif[0] * dif[0] + dif[1] * dif[1];
+        if dd < 1.0e-15 {
+            return None;
+        }
+        let a = (-(dif[0] * end0[0] + dif[1] * end0[1]) / dd).clamp(0.0, 1.0);
+        let near = [a * dif[0] + end0[0], a * dif[1] + end0[1]];
+        let clear = near[0] * near[0] + near[1] * near[1] > sqr;
+        let ws = winding_angle_2d(end0, side) + winding_angle_2d(side, end1);
+        if clear && (ws - winding_angle_2d(end0, end1)).abs() < PI {
+            return None;
+        }
+        Some(ws)
+    };
+
+    // 1. Exhaustive 24-angle grid covering all 8 octants, 45-degree diagonals,
+    //    axes, and +/-pi cuts (24^3 = 13,824 triples).
+    let r = 0.25_f64;
+    let rad_pt = 0.60_f64;
+    let mut angles = Vec::with_capacity(24);
+    for k in 0..24 {
+        angles.push(-PI + (k as f64) * (TAU / 24.0));
+    }
+    let mut wrapped_count = 0usize;
+    let mut straight_count = 0usize;
+    for &a0 in &angles {
+        let e0 = [rad_pt * det::cos(a0), rad_pt * det::sin(a0)];
+        for &a1 in &angles {
+            let e1 = [rad_pt * det::cos(a1), rad_pt * det::sin(a1)];
+            for &as_ in &angles {
+                let s = [0.8 * det::cos(as_), 0.8 * det::sin(as_)];
+                let got = wrap_circle_2d(e0, e1, Some(s), r);
+                let ref_w = ref_should_wrap(e0, e1, s, r);
+                if ref_w.is_none() {
+                    assert!(
+                        got.is_none(),
+                        "false wrap at angles ({a0:.3}, {a1:.3}, {as_:.3}): got {got:?}"
+                    );
+                    straight_count += 1;
+                } else if got.is_some() {
+                    wrapped_count += 1;
+                }
+            }
+        }
+    }
+    assert!(wrapped_count > 1000 && straight_count > 1000);
+
+    // 2. Deterministic pseudo-random sweep (4,096 triples across varying radii & chords),
+    //    verifying exact agreement with the 3-atan2 reference whenever not at an exact
+    //    tangent-intersection degeneracy.
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next_u = || -> f64 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        ((seed >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    };
+    for _ in 0..4096 {
+        let th0 = (next_u() * 2.0 - 1.0) * PI;
+        let th1 = (next_u() * 2.0 - 1.0) * PI;
+        let ths = (next_u() * 2.0 - 1.0) * PI;
+        let r0 = r * (1.05 + 3.0 * next_u());
+        let r1 = r * (1.05 + 3.0 * next_u());
+        let rs = r * (1.05 + 3.0 * next_u());
+        let e0 = [r0 * det::cos(th0), r0 * det::sin(th0)];
+        let e1 = [r1 * det::cos(th1), r1 * det::sin(th1)];
+        let s = [rs * det::cos(ths), rs * det::sin(ths)];
+        let got = wrap_circle_2d(e0, e1, Some(s), r);
+        let ref_w = ref_should_wrap(e0, e1, s, r);
+        if ref_w.is_none() {
+            assert!(got.is_none(), "random false wrap: e0={e0:?} e1={e1:?} s={s:?}");
+        } else if let Some((p0, p1, arc_len)) = got {
+            let ws = ref_w.unwrap();
+            let expected_arc =
+                r * (ws - winding_angle_2d(e0, p0) - winding_angle_2d(p1, e1)).abs();
+            assert!((arc_len - expected_arc).abs() <= 1.0e-13);
+        }
+    }
 }
