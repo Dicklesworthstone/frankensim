@@ -9,12 +9,14 @@
 #![forbid(unsafe_code)]
 
 use core::fmt;
+use std::collections::BTreeMap;
 
 use fs_contact::flex_passive_contact::FlexPassiveContactConfig;
 use fs_io::mjcf::{
     MjcfBody, MjcfDocument, MjcfFlexComp, MjcfFlexCompType, MjcfFlexDof, MjcfFlexElastic2d,
     MjcfFlexSelfCollide, MjcfPose, MjcfSolRef,
 };
+use fs_math::det;
 use fs_solid::edge_hyper::{EdgeHyperMaterial, EdgeTetConstitutive};
 use fs_solid::flex_contact_step::{
     CompiledFlexCompShell, CompiledFlexCompSolid, FlexCompGridDof, FlexCompGridSpec,
@@ -160,18 +162,34 @@ pub fn mjcf_flexcomp_to_grid_spec(
                 pair[1] as usize,
             ));
         }
-        for triple in pin.grid.chunks_exact(3) {
-            pins.push(FlexCompPinSelector::Grid([
-                triple[0] as usize,
-                triple[1] as usize,
-                triple[2] as usize,
-            ]));
-        }
-        for sextet in pin.gridrange.chunks_exact(6) {
-            pins.push(FlexCompPinSelector::GridRange(
-                [sextet[0] as usize, sextet[1] as usize, sextet[2] as usize],
-                [sextet[3] as usize, sextet[4] as usize, sextet[5] as usize],
-            ));
+        if fc.dim == 2 {
+            for pair in pin.grid.chunks_exact(2) {
+                pins.push(FlexCompPinSelector::Grid([
+                    pair[0] as usize,
+                    pair[1] as usize,
+                    0,
+                ]));
+            }
+            for quad in pin.gridrange.chunks_exact(4) {
+                pins.push(FlexCompPinSelector::GridRange(
+                    [quad[0] as usize, quad[1] as usize, 0],
+                    [quad[2] as usize, quad[3] as usize, 0],
+                ));
+            }
+        } else {
+            for triple in pin.grid.chunks_exact(3) {
+                pins.push(FlexCompPinSelector::Grid([
+                    triple[0] as usize,
+                    triple[1] as usize,
+                    triple[2] as usize,
+                ]));
+            }
+            for sextet in pin.gridrange.chunks_exact(6) {
+                pins.push(FlexCompPinSelector::GridRange(
+                    [sextet[0] as usize, sextet[1] as usize, sextet[2] as usize],
+                    [sextet[3] as usize, sextet[4] as usize, sextet[5] as usize],
+                ));
+            }
         }
     }
 
@@ -298,29 +316,268 @@ fn lower_contact_and_pins(
                 pair[1] as usize,
             ));
         }
-        for triple in pin.grid.chunks_exact(3) {
-            pins.push(FlexCompPinSelector::Grid([
-                triple[0] as usize,
-                triple[1] as usize,
-                triple[2] as usize,
-            ]));
-        }
-        for sextet in pin.gridrange.chunks_exact(6) {
-            pins.push(FlexCompPinSelector::GridRange(
-                [sextet[0] as usize, sextet[1] as usize, sextet[2] as usize],
-                [sextet[3] as usize, sextet[4] as usize, sextet[5] as usize],
-            ));
+        if fc.dim == 2 {
+            for pair in pin.grid.chunks_exact(2) {
+                pins.push(FlexCompPinSelector::Grid([
+                    pair[0] as usize,
+                    pair[1] as usize,
+                    0,
+                ]));
+            }
+            for quad in pin.gridrange.chunks_exact(4) {
+                pins.push(FlexCompPinSelector::GridRange(
+                    [quad[0] as usize, quad[1] as usize, 0],
+                    [quad[2] as usize, quad[3] as usize, 0],
+                ));
+            }
+        } else {
+            for triple in pin.grid.chunks_exact(3) {
+                pins.push(FlexCompPinSelector::Grid([
+                    triple[0] as usize,
+                    triple[1] as usize,
+                    triple[2] as usize,
+                ]));
+            }
+            for sextet in pin.gridrange.chunks_exact(6) {
+                pins.push(FlexCompPinSelector::GridRange(
+                    [sextet[0] as usize, sextet[1] as usize, sextet[2] as usize],
+                    [sextet[3] as usize, sextet[4] as usize, sextet[5] as usize],
+                ));
+            }
         }
     }
     (contact_config, friction_coeff, contact_margin_m, pins)
 }
 
-/// Translate one parsed 2D [`MjcfFlexComp`] (`dim == 2`, `type="grid|square|direct"`)
+/// Build a watertight outward-oriented closed 2D manifold shell from the boundary
+/// faces of an `[nx, ny, nz]` lattice mapped through `map_vertex(u_in_unit_cube, half_extents)`.
+///
+/// Vertices are ordered in `(iz, ix, iy)` order so the entire bottom face (`iz == 0`)
+/// occupies contiguous indices `0 .. nx * ny` and the top face occupies the final `nx * ny`.
+fn build_closed_procedural_shell<F>(
+    name: &str,
+    count: [usize; 3],
+    spacing: [f64; 3],
+    map_vertex: F,
+) -> Result<(Vec<[f64; 3]>, Vec<[usize; 3]>, BTreeMap<(usize, usize, usize), usize>), FlexCompLowerError>
+where
+    F: Fn([f64; 3], [f64; 3]) -> [f64; 3],
+{
+    let [nx, ny, nz] = count;
+    if nx < 2 || ny < 2 || nz < 2 {
+        return Err(FlexCompLowerError::Unsupported {
+            name: name.to_owned(),
+            reason: "closed 2D box/ellipsoid/cylinder shell requires count >= [2, 2, 2]",
+        });
+    }
+    if !spacing.iter().all(|v| v.is_finite() && *v > 0.0) {
+        return Err(FlexCompLowerError::InvalidMaterial {
+            name: name.to_owned(),
+            reason: "flexcomp spacing components must be finite and > 0",
+        });
+    }
+    let half_extents = [
+        0.5 * ((nx - 1) as f64) * spacing[0],
+        0.5 * ((ny - 1) as f64) * spacing[1],
+        0.5 * ((nz - 1) as f64) * spacing[2],
+    ];
+    let mut points = Vec::new();
+    let mut index_map = BTreeMap::new();
+    for iz in 0..nz {
+        let uz = -1.0 + 2.0 * (iz as f64) / ((nz - 1) as f64);
+        for ix in 0..nx {
+            let ux = -1.0 + 2.0 * (ix as f64) / ((nx - 1) as f64);
+            for iy in 0..ny {
+                let is_boundary = ix == 0
+                    || ix + 1 == nx
+                    || iy == 0
+                    || iy + 1 == ny
+                    || iz == 0
+                    || iz + 1 == nz;
+                if !is_boundary {
+                    continue;
+                }
+                let uy = -1.0 + 2.0 * (iy as f64) / ((ny - 1) as f64);
+                let vid = points.len();
+                points.push(map_vertex([ux, uy, uz], half_extents));
+                index_map.insert((ix, iy, iz), vid);
+            }
+        }
+    }
+
+    let n_quads = 2 * ((nx - 1) * (ny - 1) + (nx - 1) * (nz - 1) + (ny - 1) * (nz - 1));
+    let mut triangles = Vec::with_capacity(2 * n_quads);
+    let vid = |ix: usize, iy: usize, iz: usize| -> usize { index_map[&(ix, iy, iz)] };
+
+    // -Z face (iz = 0, outward normal -Z) and +Z face (iz = nz - 1, outward normal +Z).
+    for ix in 0..(nx - 1) {
+        for iy in 0..(ny - 1) {
+            let v00 = vid(ix, iy, 0);
+            let v10 = vid(ix + 1, iy, 0);
+            let v01 = vid(ix, iy + 1, 0);
+            let v11 = vid(ix + 1, iy + 1, 0);
+            triangles.push([v00, v01, v11]);
+            triangles.push([v00, v11, v10]);
+
+            let t00 = vid(ix, iy, nz - 1);
+            let t10 = vid(ix + 1, iy, nz - 1);
+            let t01 = vid(ix, iy + 1, nz - 1);
+            let t11 = vid(ix + 1, iy + 1, nz - 1);
+            triangles.push([t00, t10, t11]);
+            triangles.push([t00, t11, t01]);
+        }
+    }
+    // -Y face (iy = 0, outward normal -Y) and +Y face (iy = ny - 1, outward normal +Y).
+    for ix in 0..(nx - 1) {
+        for iz in 0..(nz - 1) {
+            let v00 = vid(ix, 0, iz);
+            let v10 = vid(ix + 1, 0, iz);
+            let v01 = vid(ix, 0, iz + 1);
+            let v11 = vid(ix + 1, 0, iz + 1);
+            triangles.push([v00, v10, v11]);
+            triangles.push([v00, v11, v01]);
+
+            let t00 = vid(ix, ny - 1, iz);
+            let t10 = vid(ix + 1, ny - 1, iz);
+            let t01 = vid(ix, ny - 1, iz + 1);
+            let t11 = vid(ix + 1, ny - 1, iz + 1);
+            triangles.push([t00, t01, t11]);
+            triangles.push([t00, t11, t10]);
+        }
+    }
+    // -X face (ix = 0, outward normal -X) and +X face (ix = nx - 1, outward normal +X).
+    for iy in 0..(ny - 1) {
+        for iz in 0..(nz - 1) {
+            let v00 = vid(0, iy, iz);
+            let v10 = vid(0, iy + 1, iz);
+            let v01 = vid(0, iy, iz + 1);
+            let v11 = vid(0, iy + 1, iz + 1);
+            triangles.push([v00, v01, v11]);
+            triangles.push([v00, v11, v10]);
+
+            let t00 = vid(nx - 1, iy, iz);
+            let t10 = vid(nx - 1, iy + 1, iz);
+            let t01 = vid(nx - 1, iy, iz + 1);
+            let t11 = vid(nx - 1, iy + 1, iz + 1);
+            triangles.push([t00, t10, t11]);
+            triangles.push([t00, t11, t01]);
+        }
+    }
+
+    Ok((points, triangles, index_map))
+}
+
+/// Build an open planar circular/elliptical 2D membrane in the XY plane (`z = 0`)
+/// using the singularity-free elliptical-grid diffeomorphism `[-1,1]^2 -> unit disk`.
+fn build_disc_procedural_shell(
+    name: &str,
+    count: [usize; 3],
+    spacing: [f64; 3],
+) -> Result<(Vec<[f64; 3]>, Vec<[usize; 3]>, BTreeMap<(usize, usize, usize), usize>), FlexCompLowerError>
+{
+    if count[2] > 1 {
+        return Err(FlexCompLowerError::Unsupported {
+            name: name.to_owned(),
+            reason: "2D disc shell requires count[2] == 1",
+        });
+    }
+    let [nx, ny, _] = count;
+    if nx < 2 || ny < 2 {
+        return Err(FlexCompLowerError::Unsupported {
+            name: name.to_owned(),
+            reason: "2D disc shell requires count[0] >= 2 and count[1] >= 2",
+        });
+    }
+    if !(spacing[0].is_finite() && spacing[0] > 0.0 && spacing[1].is_finite() && spacing[1] > 0.0) {
+        return Err(FlexCompLowerError::InvalidMaterial {
+            name: name.to_owned(),
+            reason: "2D disc spacing[0..2] must be finite and > 0",
+        });
+    }
+    let rx = 0.5 * ((nx - 1) as f64) * spacing[0];
+    let ry = 0.5 * ((ny - 1) as f64) * spacing[1];
+    let mut points = Vec::with_capacity(nx * ny);
+    let mut index_map = BTreeMap::new();
+    for ix in 0..nx {
+        let ux = -1.0 + 2.0 * (ix as f64) / ((nx - 1) as f64);
+        let sy = det::sqrt((1.0 - 0.5 * ux * ux).max(0.0));
+        for iy in 0..ny {
+            let uy = -1.0 + 2.0 * (iy as f64) / ((ny - 1) as f64);
+            let sx = det::sqrt((1.0 - 0.5 * uy * uy).max(0.0));
+            let vid = points.len();
+            points.push([rx * ux * sx, ry * uy * sy, 0.0]);
+            index_map.insert((ix, iy, 0), vid);
+        }
+    }
+    let mut triangles = Vec::with_capacity(2 * (nx - 1) * (ny - 1));
+    for ix in 0..(nx - 1) {
+        for iy in 0..(ny - 1) {
+            let v00 = ix * ny + iy;
+            let v10 = (ix + 1) * ny + iy;
+            let v01 = ix * ny + (iy + 1);
+            let v11 = (ix + 1) * ny + (iy + 1);
+            triangles.push([v00, v10, v11]);
+            triangles.push([v00, v11, v01]);
+        }
+    }
+    Ok((points, triangles, index_map))
+}
+
+fn resolve_procedural_shell_pins(
+    name: &str,
+    dims: [usize; 3],
+    index_map: &BTreeMap<(usize, usize, usize), usize>,
+    pins: Vec<FlexCompPinSelector>,
+) -> Result<Vec<FlexCompPinSelector>, FlexCompLowerError> {
+    let [nx, ny, nz] = dims;
+    let mut resolved = Vec::with_capacity(pins.len());
+    for pin in pins {
+        match pin {
+            FlexCompPinSelector::Id(_) | FlexCompPinSelector::Range(_, _) => resolved.push(pin),
+            FlexCompPinSelector::Grid([ix, iy, iz]) => {
+                if ix >= nx || iy >= ny || iz >= nz {
+                    return Err(FlexCompLowerError::Unsupported {
+                        name: name.to_owned(),
+                        reason: "2D procedural shell pin grid coordinate out of bounds",
+                    });
+                }
+                if let Some(&vid) = index_map.get(&(ix, iy, iz)) {
+                    resolved.push(FlexCompPinSelector::Id(vid));
+                }
+            }
+            FlexCompPinSelector::GridRange([i0, j0, k0], [i1, j1, k1]) => {
+                if i0 > i1 || j0 > j1 || k0 > k1 || i1 >= nx || j1 >= ny || k1 >= nz {
+                    return Err(FlexCompLowerError::Unsupported {
+                        name: name.to_owned(),
+                        reason: "2D procedural shell pin gridrange out of bounds",
+                    });
+                }
+                for ix in i0..=i1 {
+                    for iy in j0..=j1 {
+                        for iz in k0..=k1 {
+                            if let Some(&vid) = index_map.get(&(ix, iy, iz)) {
+                                resolved.push(FlexCompPinSelector::Id(vid));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+/// Translate one parsed 2D [`MjcfFlexComp`]
+/// (`dim == 2`, `type="grid|square|box|ellipsoid|cylinder|disc|direct"`)
 /// and its parent world pose into a pure-physics [`FlexCompShellSpec`].
+///
+/// Closed procedural shapes (`box`, `ellipsoid`, `cylinder`) generate watertight,
+/// outward-oriented 2-manifold triangulations with zero polar singularities so they
+/// compile directly into K7 Sherman-Morrison pneumatic cavities as well as $CR_1$ shells.
 ///
 /// # Errors
 /// Refuses non-2D flexcomps, unsupported generator/DOF variants, missing/non-positive
-/// Young's modulus, malformed inline direct meshes, or invalid grid counts.
+/// Young's modulus, invalid scale/spacing, malformed inline direct meshes, or invalid grid counts.
 pub fn mjcf_flexcomp_to_shell_spec(
     fc: &MjcfFlexComp,
     parent_world_pose: MjcfPose,
@@ -351,6 +608,8 @@ pub fn mjcf_flexcomp_to_shell_spec(
         });
     }
 
+    let mut procedural_index_map: Option<([usize; 3], BTreeMap<(usize, usize, usize), usize>)> =
+        None;
     let topology = match fc.comp_type {
         MjcfFlexCompType::Grid | MjcfFlexCompType::Square => {
             if fc.count[2] > 1 {
@@ -364,7 +623,46 @@ pub fn mjcf_flexcomp_to_shell_spec(
                 spacing_m: [fc.spacing[0], fc.spacing[1]],
             }
         }
+        MjcfFlexCompType::Box => {
+            let (points, triangles, map) =
+                build_closed_procedural_shell(&fc.name, fc.count, fc.spacing, |u, h| {
+                    [u[0] * h[0], u[1] * h[1], u[2] * h[2]]
+                })?;
+            procedural_index_map = Some((fc.count, map));
+            FlexCompShellTopology::Direct { points, triangles }
+        }
+        MjcfFlexCompType::Ellipsoid => {
+            let (points, triangles, map) =
+                build_closed_procedural_shell(&fc.name, fc.count, fc.spacing, |u, h| {
+                    let inv = 1.0 / det::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+                    [h[0] * u[0] * inv, h[1] * u[1] * inv, h[2] * u[2] * inv]
+                })?;
+            procedural_index_map = Some((fc.count, map));
+            FlexCompShellTopology::Direct { points, triangles }
+        }
+        MjcfFlexCompType::Cylinder => {
+            let (points, triangles, map) =
+                build_closed_procedural_shell(&fc.name, fc.count, fc.spacing, |u, h| {
+                    let sx = det::sqrt((1.0 - 0.5 * u[1] * u[1]).max(0.0));
+                    let sy = det::sqrt((1.0 - 0.5 * u[0] * u[0]).max(0.0));
+                    [h[0] * u[0] * sx, h[1] * u[1] * sy, h[2] * u[2]]
+                })?;
+            procedural_index_map = Some((fc.count, map));
+            FlexCompShellTopology::Direct { points, triangles }
+        }
+        MjcfFlexCompType::Disc => {
+            let (points, triangles, map) =
+                build_disc_procedural_shell(&fc.name, fc.count, fc.spacing)?;
+            procedural_index_map = Some(([fc.count[0], fc.count[1], 1], map));
+            FlexCompShellTopology::Direct { points, triangles }
+        }
         MjcfFlexCompType::Direct => {
+            if !fc.scale.iter().all(|v| v.is_finite() && *v > 0.0) {
+                return Err(FlexCompLowerError::InvalidMaterial {
+                    name: fc.name.clone(),
+                    reason: "direct 2D shell scale components must be finite and > 0",
+                });
+            }
             if fc.point.len() < 9 || fc.point.len() % 3 != 0 {
                 return Err(FlexCompLowerError::Unsupported {
                     name: fc.name.clone(),
@@ -377,10 +675,11 @@ pub fn mjcf_flexcomp_to_shell_spec(
                     reason: "direct 2D shell requires element attribute with 3*T vertex indices",
                 });
             }
+            let [sx, sy, sz] = fc.scale;
             let points: Vec<[f64; 3]> = fc
                 .point
                 .chunks_exact(3)
-                .map(|c| [c[0], c[1], c[2]])
+                .map(|c| [c[0] * sx, c[1] * sy, c[2] * sz])
                 .collect();
             let triangles: Vec<[usize; 3]> = fc
                 .element
@@ -392,7 +691,7 @@ pub fn mjcf_flexcomp_to_shell_spec(
         _ => {
             return Err(FlexCompLowerError::Unsupported {
                 name: fc.name.clone(),
-                reason: "only type=\"grid\", \"square\", or \"direct\" lower to FlexCompShellSpec",
+                reason: "only type=\"grid|square|box|ellipsoid|cylinder|disc|direct\" lower to FlexCompShellSpec",
             });
         }
     };
@@ -405,7 +704,12 @@ pub fn mjcf_flexcomp_to_shell_spec(
     let thickness_m = el
         .thickness
         .unwrap_or_else(|| if fc.radius > 0.0 { 2.0 * fc.radius } else { 0.005 });
-    let (contact_config, friction_coeff, contact_margin_m, pins) = lower_contact_and_pins(fc);
+    let (contact_config, friction_coeff, contact_margin_m, raw_pins) = lower_contact_and_pins(fc);
+    let pins = if let Some((dims, ref map)) = procedural_index_map {
+        resolve_procedural_shell_pins(&fc.name, dims, map, raw_pins)?
+    } else {
+        raw_pins
+    };
     let enable_self_collision_bvh = fc
         .contact
         .map_or(true, |ct| !matches!(ct.selfcollide, MjcfFlexSelfCollide::None));
@@ -794,10 +1098,16 @@ mod tests {
             "permanent isochoric edge-metric plastic strain must be retained"
         );
 
-        // 2. 2D cardboard sheet lowers single yield="0.002" -> bend_yield_strain = Some(0.002) and creases permanently!
+        // 2. 2D cardboard sheet lowers single yield="0.002" -> bend_yield_strain = Some(0.002)
+        //    and properly pins gridrange="0 0 0 1" (indices 0, 1) while creasing permanently!
         let CompiledMjcfFlexComp::Shell2d(card) = &mut items[1].1 else {
             panic!("expected Shell2d for cardboard");
         };
+        assert_eq!(
+            card.pinned,
+            vec![true, true, false, false, false, false],
+            "2D <pin gridrange=\"0 0 0 1\"/> must pin ix=0 edge vertices 0 and 1"
+        );
         let tip_load = vec![
             [0.0; 3],
             [0.0; 3],
@@ -820,5 +1130,149 @@ mod tests {
             total_card_edges > 0 && total_card_j > 0.0,
             "2D cardboard must yield plastically with positive First-Law dissipation (edges={total_card_edges}, J={total_card_j})"
         );
+    }
+
+    #[test]
+    fn mjcf_procedural_2d_box_ellipsoid_cylinder_disc_and_scaled_direct_shells_are_watertight_and_pneumatic()
+    {
+        use fs_solid::cavity_gas::{ClosedCavityMesh, PolytropicGasCard, cavity_volume_and_grad_into};
+
+        let xml = r#"
+<mujoco model="procedural_2d_shells">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <flexcomp name="cushion" type="box" dim="2" count="3 3 2" spacing="0.08 0.06 0.05"
+              pos="0 0 0.20" mass="0.20" radius="0.003" dof="full">
+      <elasticity young="100000" poisson="0.30" damping="0.04" thickness="0.003" elastic2d="both"/>
+      <pin gridrange="0 0 2 2"/>
+    </flexcomp>
+    <flexcomp name="balloon" type="ellipsoid" dim="2" count="4 4 4" spacing="0.04 0.03 0.03"
+              pos="0.4 0 0.25" mass="0.15" radius="0.003" dof="full">
+      <elasticity young="80000" poisson="0.30" damping="0.04" thickness="0.003" elastic2d="both"/>
+    </flexcomp>
+    <flexcomp name="bellows" type="cylinder" dim="2" count="4 4 3" spacing="0.04 0.04 0.05"
+              pos="-0.4 0 0.25" mass="0.22" radius="0.003" dof="full">
+      <elasticity young="120000" poisson="0.30" damping="0.04" thickness="0.003" elastic2d="both"/>
+      <pin gridrange="0 0 3 3"/>
+    </flexcomp>
+    <flexcomp name="drumhead" type="disc" dim="2" count="4 4 1" spacing="0.04 0.04 0.01"
+              pos="0 0.4 0.20" mass="0.12" radius="0.003" dof="full">
+      <elasticity young="90000" poisson="0.28" damping="0.04" thickness="0.003" elastic2d="both"/>
+      <pin grid="0 0 0 3 3 0 3 3"/>
+    </flexcomp>
+    <flexcomp name="scaled_patch" type="direct" dim="2" scale="2.0 3.0 1.0"
+              pos="0 -0.4 0.20" mass="0.10" radius="0.003" dof="full"
+              point="0 0 0  0.05 0 0  0 0.05 0  0.05 0.05 0"
+              element="0 1 3  0 3 2">
+      <elasticity young="90000" poisson="0.28" damping="0.04" thickness="0.003" elastic2d="both"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let doc = parse_mjcf_str(xml).expect("parse procedural shells MJCF");
+        let mut items =
+            compile_mjcf_document_flexcomps_any(&doc).expect("compile procedural 2D shells");
+        assert_eq!(items.len(), 5);
+
+        // 1. Box cushion: exact closed volume = (2*0.08) * (2*0.06) * (1*0.05) = 0.00096 m^3,
+        //    all 9 bottom-face vertices (iz=0) pinned by gridrange="0 0 2 2"!
+        let CompiledMjcfFlexComp::Shell2d(cushion) = &mut items[0].1 else {
+            panic!("expected box Shell2d");
+        };
+        assert_eq!(cushion.pos.len(), 18);
+        assert_eq!(cushion.pinned.iter().filter(|&&p| p).count(), 9);
+        assert!(cushion.pinned[0..9].iter().all(|&p| p));
+        let cm_box = ClosedCavityMesh::new(cushion.pos.len(), cushion.triangles.clone())
+            .expect("box shell must be a watertight closed 2-manifold");
+        let mut grad = vec![[0.0; 3]; cushion.pos.len()];
+        let vol_box = cavity_volume_and_grad_into(&cm_box, &cushion.pos, &mut grad).unwrap();
+        assert!(
+            (vol_box - 0.16 * 0.12 * 0.05).abs() < 1.0e-12,
+            "box cavity volume exact: got {vol_box}"
+        );
+
+        // 2. Ellipsoid balloon: watertight closed manifold, every vertex lies exactly on
+        //    (x/rx)^2 + (y/ry)^2 + (z/rz)^2 = 1, and inflates under K7 pneumatic overpressure!
+        let CompiledMjcfFlexComp::Shell2d(balloon) = &mut items[1].1 else {
+            panic!("expected ellipsoid Shell2d");
+        };
+        let (rx, ry, rz) = (0.06_f64, 0.045_f64, 0.045_f64);
+        for p in &balloon.pos {
+            let dx = (p[0] - 0.4) / rx;
+            let dy = p[1] / ry;
+            let dz = (p[2] - 0.25) / rz;
+            assert!(
+                ((dx * dx + dy * dy + dz * dz) - 1.0).abs() < 1.0e-12,
+                "ellipsoid vertex must lie strictly on exact ellipsoid surface: {p:?}"
+            );
+        }
+        let cm_ell = ClosedCavityMesh::new(balloon.pos.len(), balloon.triangles.clone())
+            .expect("ellipsoid shell must be watertight");
+        let mut grad_e = vec![[0.0; 3]; balloon.pos.len()];
+        let v0_ell = cavity_volume_and_grad_into(&cm_ell, &balloon.pos, &mut grad_e).unwrap();
+        let analytic_ell = (4.0 / 3.0) * core::f64::consts::PI * rx * ry * rz;
+        assert!(
+            v0_ell > 0.70 * analytic_ell && v0_ell < analytic_ell,
+            "coarse cube-sphere ellipsoid volume must approach analytic: {v0_ell} vs {analytic_ell}"
+        );
+        // Attach +15 kPa overpressure gas card & confirm zero-gravity radial inflation!
+        balloon.gravity_m_s2 = [0.0; 3];
+        balloon
+            .attach_cavity_gas(PolytropicGasCard {
+                reference_pressure_pa: 116_325.0,
+                ambient_pressure_pa: 101_325.0,
+                polytropic_index: 1.4,
+                reference_volume_m3: v0_ell,
+            })
+            .expect("attach K7 gas to procedural ellipsoid balloon");
+        for _ in 0..40 {
+            let rec = balloon.step_with_contacts(0.002, &[], None, None).unwrap();
+            assert!(rec.pcg.converged);
+        }
+        let gas_after = balloon.cavity_gas_state().unwrap().unwrap();
+        assert!(
+            gas_after.volume_m3 > v0_ell * 1.005,
+            "pressurized procedural ellipsoid balloon must expand: {} vs {v0_ell}",
+            gas_after.volume_m3
+        );
+
+        // 3. Cylinder bellows: watertight closed manifold, rim vertices sit exactly on r = 0.06,
+        //    all 16 bottom cap vertices pinned by gridrange="0 0 3 3"!
+        let CompiledMjcfFlexComp::Shell2d(bellows) = &mut items[2].1 else {
+            panic!("expected cylinder Shell2d");
+        };
+        assert_eq!(bellows.pinned.iter().filter(|&&p| p).count(), 16);
+        let cm_cyl = ClosedCavityMesh::new(bellows.pos.len(), bellows.triangles.clone())
+            .expect("cylinder shell must be watertight");
+        let mut grad_c = vec![[0.0; 3]; bellows.pos.len()];
+        let v0_cyl = cavity_volume_and_grad_into(&cm_cyl, &bellows.pos, &mut grad_c).unwrap();
+        let analytic_cyl = core::f64::consts::PI * 0.06 * 0.06 * 0.10;
+        assert!(
+            v0_cyl > 0.80 * analytic_cyl && v0_cyl < analytic_cyl,
+            "cylinder volume must approach pi*r^2*h: {v0_cyl} vs {analytic_cyl}"
+        );
+
+        // 4. Disc drumhead: open planar circular sheet with 4 corner pins on boundary radius 0.06 m.
+        let CompiledMjcfFlexComp::Shell2d(drum) = &mut items[3].1 else {
+            panic!("expected disc Shell2d");
+        };
+        assert_eq!(drum.pos.len(), 16);
+        assert_eq!(drum.pinned.iter().filter(|&&p| p).count(), 4);
+        for p in &drum.pos {
+            let dx = p[0];
+            let dy = p[1] - 0.4;
+            assert!((p[2] - 0.20).abs() < 1.0e-12);
+            assert!(
+                det::sqrt(dx * dx + dy * dy) <= 0.06 + 1.0e-12,
+                "disc vertex outside circle radius: {p:?}"
+            );
+        }
+
+        // 5. Direct shell applies scale="2.0 3.0 1.0" -> corner (0.05, 0.05, 0) becomes (0.10, 0.15, 0)!
+        let CompiledMjcfFlexComp::Shell2d(patch) = &mut items[4].1 else {
+            panic!("expected scaled direct Shell2d");
+        };
+        assert!((patch.pos[3][0] - 0.10).abs() < 1.0e-12);
+        assert!((patch.pos[3][1] - (-0.4 + 0.15)).abs() < 1.0e-12);
     }
 }

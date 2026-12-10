@@ -49,9 +49,9 @@ compile_mjcf_document_flexcomps, mjcf_flexcomp_to_shell_spec, compile_mjcf_flexc
 CompiledMjcfFlexComp, compile_mjcf_flexcomp_any, compile_mjcf_document_flexcomps_any}`
 lowering 3D MJCF `<flexcomp dim="3">` grids into `CompiledFlexCompSolid` (with K4
 isochoric 3D stretch plasticity from `<elasticity yield="..."/>`) and 2D
-`<flexcomp dim="2" type="grid|square|direct">` shells into `CompiledFlexCompShell`
-(H1 $CR_1$ bending + K2 crease plasticity from `<elasticity yield="..."/>` + K3 `EdgeTriMesh` + K6 persistent AL contact
-+ L8 dynamic BVH refit/self-collision) with exact pose composition, MuJoCo `GridID` pins,
+`<flexcomp dim="2" type="grid|square|box|ellipsoid|cylinder|disc|direct">` shells into `CompiledFlexCompShell`
+(including watertight zero-pole-singularity closed manifold `box`/`ellipsoid`/`cylinder` shells ready for K7 pneumatic cavity gas, circular/elliptical `disc` membranes, `scale` on `direct`, H1 $CR_1$ bending + K2 crease plasticity from `<elasticity yield="..."/>` + K3 `EdgeTriMesh` + K6 persistent AL contact
++ L8 dynamic BVH refit/self-collision) with exact pose composition, 2D and 3D MuJoCo `GridID` pins,
 and conserved total mass.
 
 ## Conformance tests
