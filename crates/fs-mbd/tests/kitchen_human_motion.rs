@@ -950,7 +950,7 @@ fn cook_projected_com_honors_winter_mass_moments_mass_invariance_and_support_bou
 
     // 3. Exact mass-scaling invariance at zero carried load across arbitrary body masses.
     let masses = [40.0_f64, 52.0, 74.0, 75.0, 96.0, 180.0];
-    let unloaded_poses = [(0.0, 0.100), (28.0, -0.060), (-8.0, -0.090)];
+    let unloaded_poses: [(f64, f64); 3] = [(0.0, 0.100), (28.0, -0.060), (-8.0, -0.090)];
     for &(tf_deg, shift_y) in &unloaded_poses {
         let (st, _) = fs_math::det::sin_cos(tf_deg.to_radians());
         let expected = PELVIS_MASS_FRACTION * shift_y
@@ -1103,11 +1103,12 @@ fn cook_balance_holds_at_30hz_and_32hz_for_walking_withdrawal_and_loaded_reach()
                         },
                         ScheduledStaffAction {
                             duration_s: 3.5,
-                            primitive: StaffActionPrimitive::CarryTwoHanded {
+                            primitive: StaffActionPrimitive::HeavyDualHandCarry {
+                                vessel_id: "stockpot_8kg".to_string(),
+                                load_mass_kg: 8.0,
                                 target_xy: Vec2::new(1.55, 1.50),
                                 target_yaw_rad: -core::f64::consts::FRAC_PI_2,
-                                load_mass_kg: 8.0,
-                                load_label: "stockpot_8kg".to_string(),
+                                handle_span_m: 0.34,
                             },
                         },
                     ],
@@ -1152,7 +1153,7 @@ fn cook_balance_holds_at_30hz_and_32hz_for_walking_withdrawal_and_loaded_reach()
                     right_hand_target: Some(Vec3::new(2.40, 3.22, 0.98)),
                     gaze_target: Vec3::new(2.25, 3.22, 0.98),
                     carried_mass_kg: 8.0,
-                    socket_kind: HeldSocketKind::DualCarry,
+                    socket_kind: HeldSocketKind::DualHandCarry,
                     action_label: "loaded_reach_balance".to_string(),
                     knife_blade_guard: None,
                 },
