@@ -536,51 +536,15 @@ impl LoadedRoboticsScene {
         import_opts: &RobotImportOptions,
         load_opts: &RoboticsImportOptions,
     ) -> Result<Self, RoboticsImportError> {
-        let mut eff_parse = parse_opts.clone();
-        for (k, v) in virtual_xml_files {
-            eff_parse
-                .virtual_files
-                .entry(k.clone())
-                .or_insert_with(|| v.clone());
-        }
-        let mut doc = parse_mjcf_str_with_options(xml, &eff_parse)
-            .map_err(|e| RoboticsImportError::Import(ImportError::Mjcf(e)))?;
-
-        let mut eff_load = load_opts.clone();
-        let mesh_subdir = doc
-            .compiler
-            .mesh_dir
-            .as_deref()
-            .or(doc.compiler.asset_dir.as_deref());
-        let strip_path = doc.compiler.strip_path;
-
-        for mesh in &mut doc.assets.meshes {
-            if mesh.vertices.is_empty()
-                && let Some(ref raw_file) = mesh.file
-                && let Some((matched_path, bytes)) =
-                    lookup_binary_asset(binary_assets, entry_dir, mesh_subdir, strip_path, raw_file)
-            {
-                let (verts, faces) = decode_mesh_asset_bytes(matched_path, bytes)?;
-                mesh.vertices = verts;
-                mesh.faces = faces;
-            }
-            if !mesh.vertices.is_empty()
-                && !eff_load.mesh_geoms.contains_key(&mesh.name)
-                && !eff_load.hull_geoms.contains_key(&mesh.name)
-            {
-                let xform = mjcf_mesh_transform(mesh);
-                let aligned = transform_mjcf_mesh_vertices(&mesh.vertices, &xform)?;
-                if let Ok(hull) = ConvexHull::from_points_capped(
-                    &aligned,
-                    xform.max_hull_vert,
-                    DEFAULT_COPLANAR_ANGLE_TOL_RAD,
-                ) {
-                    eff_load.hull_geoms.insert(mesh.name.clone(), Arc::new(hull));
-                }
-            }
-        }
-
-        let imported = lower_mjcf(&doc, import_opts)?;
+        let (imported, eff_load) = parse_and_lower_mjcf_with_assets(
+            xml,
+            entry_dir,
+            virtual_xml_files,
+            binary_assets,
+            parse_opts,
+            import_opts,
+            load_opts,
+        )?;
         Self::from_imported(&imported, &eff_load)
     }
 
@@ -599,46 +563,9 @@ impl LoadedRoboticsScene {
         import_opts: &RobotImportOptions,
         load_opts: &RoboticsImportOptions,
     ) -> Result<Self, RoboticsImportError> {
-        let entries = unpack_stored_zip(archive_bytes, zip_limits)
-            .map_err(|e| RoboticsImportError::Archive(e.to_string()))?;
-        let (entry_path, entry_bytes) = resolve_mjz_entry_xml(&entries, archive_stem)
-            .map_err(|e| RoboticsImportError::Archive(e.to_string()))?;
-        let entry_xml = std::str::from_utf8(entry_bytes).map_err(|e| {
-            RoboticsImportError::Archive(format!("entry XML {entry_path:?} is not valid UTF-8: {e}"))
-        })?;
-        let entry_dir = entry_path
-            .rsplit_once('/')
-            .map_or("", |(dir, _)| dir);
-        let dir_prefix = if entry_dir.is_empty() {
-            String::new()
-        } else {
-            format!("{entry_dir}/")
-        };
-
-        let mut virtual_xml = BTreeMap::new();
-        for (path, bytes) in &entries {
-            if path.to_ascii_lowercase().ends_with(".xml")
-                && let Ok(text) = std::str::from_utf8(bytes)
-            {
-                virtual_xml.insert(path.clone(), text.to_owned());
-                if !dir_prefix.is_empty()
-                    && let Some(rel) = path.strip_prefix(&dir_prefix)
-                {
-                    virtual_xml
-                        .entry(rel.to_owned())
-                        .or_insert_with(|| text.to_owned());
-                }
-            }
-        }
-        Self::from_mjcf_with_assets(
-            entry_xml,
-            entry_dir,
-            &virtual_xml,
-            &entries,
-            &MjcfParseOptions::default(),
-            import_opts,
-            load_opts,
-        )
+        let (imported, eff_load) =
+            parse_and_lower_mjz(archive_bytes, archive_stem, zip_limits, import_opts, load_opts)?;
+        Self::from_imported(&imported, &eff_load)
     }
 
     /// Parse and load a URDF XML string directly into a live [`LoadedRoboticsScene`].
@@ -4676,6 +4603,110 @@ pub const fn mbd_to_scenario_sensor_kind(kind: MbdSensorKind) -> ScenSensorKind 
         },
         MbdSensorKind::Rangefinder { site } => ScenSensorKind::Rangefinder { site },
     }
+}
+
+pub(crate) fn parse_and_lower_mjcf_with_assets(
+    xml: &str,
+    entry_dir: &str,
+    virtual_xml_files: &BTreeMap<String, String>,
+    binary_assets: &BTreeMap<String, Vec<u8>>,
+    parse_opts: &MjcfParseOptions,
+    import_opts: &RobotImportOptions,
+    load_opts: &RoboticsImportOptions,
+) -> Result<(ImportedRobotModel, RoboticsImportOptions), RoboticsImportError> {
+    let mut eff_parse = parse_opts.clone();
+    for (k, v) in virtual_xml_files {
+        eff_parse
+            .virtual_files
+            .entry(k.clone())
+            .or_insert_with(|| v.clone());
+    }
+    let mut doc = parse_mjcf_str_with_options(xml, &eff_parse)
+        .map_err(|e| RoboticsImportError::Import(ImportError::Mjcf(e)))?;
+
+    let mut eff_load = load_opts.clone();
+    let mesh_subdir = doc
+        .compiler
+        .mesh_dir
+        .as_deref()
+        .or(doc.compiler.asset_dir.as_deref());
+    let strip_path = doc.compiler.strip_path;
+
+    for mesh in &mut doc.assets.meshes {
+        if mesh.vertices.is_empty()
+            && let Some(ref raw_file) = mesh.file
+            && let Some((matched_path, bytes)) =
+                lookup_binary_asset(binary_assets, entry_dir, mesh_subdir, strip_path, raw_file)
+        {
+            let (verts, faces) = decode_mesh_asset_bytes(matched_path, bytes)?;
+            mesh.vertices = verts;
+            mesh.faces = faces;
+        }
+        if !mesh.vertices.is_empty()
+            && !eff_load.mesh_geoms.contains_key(&mesh.name)
+            && !eff_load.hull_geoms.contains_key(&mesh.name)
+        {
+            let xform = mjcf_mesh_transform(mesh);
+            let aligned = transform_mjcf_mesh_vertices(&mesh.vertices, &xform)?;
+            if let Ok(hull) = ConvexHull::from_points_capped(
+                &aligned,
+                xform.max_hull_vert,
+                DEFAULT_COPLANAR_ANGLE_TOL_RAD,
+            ) {
+                eff_load.hull_geoms.insert(mesh.name.clone(), Arc::new(hull));
+            }
+        }
+    }
+
+    let imported = lower_mjcf(&doc, import_opts)?;
+    Ok((imported, eff_load))
+}
+
+pub(crate) fn parse_and_lower_mjz(
+    archive_bytes: &[u8],
+    archive_stem: Option<&str>,
+    zip_limits: ZipReadLimits,
+    import_opts: &RobotImportOptions,
+    load_opts: &RoboticsImportOptions,
+) -> Result<(ImportedRobotModel, RoboticsImportOptions), RoboticsImportError> {
+    let entries = unpack_stored_zip(archive_bytes, zip_limits)
+        .map_err(|e| RoboticsImportError::Archive(e.to_string()))?;
+    let (entry_path, entry_bytes) = resolve_mjz_entry_xml(&entries, archive_stem)
+        .map_err(|e| RoboticsImportError::Archive(e.to_string()))?;
+    let entry_xml = std::str::from_utf8(entry_bytes).map_err(|e| {
+        RoboticsImportError::Archive(format!("entry XML {entry_path:?} is not valid UTF-8: {e}"))
+    })?;
+    let entry_dir = entry_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let dir_prefix = if entry_dir.is_empty() {
+        String::new()
+    } else {
+        format!("{entry_dir}/")
+    };
+
+    let mut virtual_xml = BTreeMap::new();
+    for (path, bytes) in &entries {
+        if path.to_ascii_lowercase().ends_with(".xml")
+            && let Ok(text) = std::str::from_utf8(bytes)
+        {
+            virtual_xml.insert(path.clone(), text.to_owned());
+            if !dir_prefix.is_empty()
+                && let Some(rel) = path.strip_prefix(&dir_prefix)
+            {
+                virtual_xml
+                    .entry(rel.to_owned())
+                    .or_insert_with(|| text.to_owned());
+            }
+        }
+    }
+    parse_and_lower_mjcf_with_assets(
+        entry_xml,
+        entry_dir,
+        &virtual_xml,
+        &entries,
+        &MjcfParseOptions::default(),
+        import_opts,
+        load_opts,
+    )
 }
 
 fn lookup_binary_asset<'a>(

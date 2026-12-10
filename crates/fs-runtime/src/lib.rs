@@ -36,6 +36,11 @@ pub mod robotics_world_batch;
 /// (opt-in feature `robotics-import`).
 #[cfg(feature = "robotics-import")]
 pub mod robotics_import;
+/// Persistent worker-pool parallel RL rollout runner over [`robotics_import::LoadedRoboticsScene`]
+/// instances with shared `Arc` mesh/hull assets, fused step+observe, and targeted subset resets
+/// (opt-in feature `robotics-import`).
+#[cfg(feature = "robotics-import")]
+pub mod robotics_scene_batch;
 mod runtime;
 /// Frontier `[F]` octree-SDF vertex `TactileTaxelSensor` and spherical
 /// `TouchGridSensor` (opt-in feature `tactile-sensors`, bead `k6d9k.37`).

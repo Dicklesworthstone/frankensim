@@ -1,0 +1,1268 @@
+//! Persistent worker-pool vectorized RL rollout executor over
+//! [`LoadedRoboticsScene`] environments (`MJCF` / `URDF` / `.mjz`,
+//! `feature = "robotics-import"`).
+//!
+//! Parses and lowers the robot model (including `.mjz` archive unpacking,
+//! `<include>` expansion, STL/OBJ/PLY decoding, and `ConvexHull` compilation)
+//! **once**, shares immutable `Arc` mesh/hull/model assets across all `env_count`
+//! environments, and executes parallel rollouts with a persistent hybrid
+//! spin-before-park worker pool (`0`-ULP bit-exact across `1` vs `N` workers).
+//!
+//! Faulting environments (e.g., `NaN` action or solver refusal) are quarantined
+//! independently without stalling healthy peer environments, and recover cleanly
+//! via [`LoadedRoboticsSceneBatch::reset_subset_to_neutral`],
+//! [`LoadedRoboticsSceneBatch::reset_subset_to_keyframe`],
+//! [`LoadedRoboticsSceneBatch::reset_to_neutral_all`],
+//! [`LoadedRoboticsSceneBatch::reset_to_keyframe_all`],
+//! [`LoadedRoboticsSceneBatch::restore_full_all`], or
+//! [`LoadedRoboticsSceneBatch::replace_scene`].
+
+#![forbid(unsafe_code)]
+
+use core::ops::Range;
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use fs_io::mjcf::MjcfParseOptions;
+use fs_io::urdf::UrdfParseOptions;
+use fs_mbd_material::robot_import::{ImportedRobotModel, RobotImportOptions, import_urdf_str};
+
+use crate::robotics_import::{
+    LoadedRoboticsScene, RoboticsImportError, RoboticsImportOptions, RoboticsSceneCheckpoint,
+    ZipReadLimits, parse_and_lower_mjcf_with_assets, parse_and_lower_mjz,
+};
+use crate::robotics_world::WorldStepReport;
+use crate::robotics_world_batch::{BatchPoolStats, DEFAULT_SPIN_BEFORE_PARK_US};
+
+const SPIN_CHECK_STRIDE: u32 = 32;
+const QUARANTINED_MSG: &str = "environment is quarantined after prior step failure";
+const PANIC_MSG: &str = "worker panicked while stepping LoadedRoboticsScene";
+
+enum SceneBatchTask {
+    StepCtrl {
+        dt_s: Option<f64>,
+        ctrls: Vec<Vec<f64>>,
+        quarantined: Vec<bool>,
+    },
+    StepCtrlAndObserve {
+        dt_s: f64,
+        ctrls: Vec<Vec<f64>>,
+        quarantined: Vec<bool>,
+    },
+    EvalSensors {
+        quarantined: Vec<bool>,
+    },
+    ResetNeutralAll,
+    ResetKeyframeAll {
+        names: Vec<String>,
+    },
+    RestoreFullAll {
+        checkpoints: Vec<RoboticsSceneCheckpoint>,
+    },
+}
+
+enum SceneBatchOutcome {
+    Step(Result<WorldStepReport, RoboticsImportError>),
+    StepAndObserve(Result<(WorldStepReport, Vec<f64>), RoboticsImportError>),
+    Sensors(Result<Vec<f64>, RoboticsImportError>),
+    Unit {
+        result: Result<(), RoboticsImportError>,
+        panicked: bool,
+    },
+}
+
+impl SceneBatchOutcome {
+    fn quarantine_update(&self) -> Option<bool> {
+        match self {
+            Self::Step(res) => res.is_err().then_some(true),
+            Self::StepAndObserve(res) => res.is_err().then_some(true),
+            Self::Sensors(_) => None,
+            Self::Unit { result, panicked } => {
+                if *panicked {
+                    Some(true)
+                } else if result.is_ok() {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn into_step(self) -> Result<WorldStepReport, RoboticsImportError> {
+        match self {
+            Self::Step(r) => r,
+            _ => unreachable!("step dispatch always produces Step outcomes"),
+        }
+    }
+
+    fn into_step_and_observe(self) -> Result<(WorldStepReport, Vec<f64>), RoboticsImportError> {
+        match self {
+            Self::StepAndObserve(r) => r,
+            _ => unreachable!("step_and_observe dispatch always produces StepAndObserve outcomes"),
+        }
+    }
+
+    fn into_sensors(self) -> Result<Vec<f64>, RoboticsImportError> {
+        match self {
+            Self::Sensors(r) => r,
+            _ => unreachable!("sensors dispatch always produces Sensors outcomes"),
+        }
+    }
+
+    fn into_unit(self) -> Result<(), RoboticsImportError> {
+        match self {
+            Self::Unit { result, .. } => result,
+            _ => unreachable!("reset/restore dispatch always produces Unit outcomes"),
+        }
+    }
+}
+
+struct ScenePoolShared {
+    scenes: Vec<Mutex<LoadedRoboticsScene>>,
+    worker_ranges: Vec<Range<usize>>,
+    worker_outcomes: Vec<Mutex<Vec<SceneBatchOutcome>>>,
+    task: RwLock<Option<Arc<SceneBatchTask>>>,
+    generation: AtomicU64,
+    remaining_workers: AtomicUsize,
+    shutdown: AtomicBool,
+    parked_workers: AtomicUsize,
+    main_parked: AtomicBool,
+    spin_before_park_ns: AtomicU64,
+    dispatches: AtomicU64,
+    worker_parks: AtomicU64,
+    main_parks: AtomicU64,
+    park_mu: Mutex<()>,
+    start_cv: Condvar,
+    done_cv: Condvar,
+}
+
+/// Persistent worker-pool executor for independent (homogeneous or heterogeneous)
+/// [`LoadedRoboticsScene`] RL environments.
+pub struct LoadedRoboticsSceneBatch {
+    shared: Arc<ScenePoolShared>,
+    quarantined: Vec<bool>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl LoadedRoboticsSceneBatch {
+    /// Construct a batch owning `scenes` backed by up to `num_workers` persistent
+    /// background threads.
+    ///
+    /// When `num_workers == 1` or `scenes.len() <= 1`, no background threads are
+    /// spawned and batches run inline on the calling thread.
+    pub fn new(
+        scenes: Vec<LoadedRoboticsScene>,
+        num_workers: usize,
+    ) -> Result<Self, RoboticsImportError> {
+        if num_workers == 0 {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "num_workers",
+                detail: "num_workers must be >= 1".to_owned(),
+            });
+        }
+        let n = scenes.len();
+        let effective = if n <= 1 || num_workers == 1 {
+            0
+        } else {
+            num_workers.min(n)
+        };
+        let mut worker_ranges = Vec::with_capacity(effective);
+        let mut worker_outcomes = Vec::with_capacity(effective);
+        if effective > 0 {
+            let base = n / effective;
+            let rem = n % effective;
+            let mut cursor = 0usize;
+            for wid in 0..effective {
+                let len = base + usize::from(wid < rem);
+                worker_ranges.push(cursor..cursor + len);
+                worker_outcomes.push(Mutex::new(Vec::with_capacity(len)));
+                cursor += len;
+            }
+        }
+        let locked_scenes: Vec<Mutex<LoadedRoboticsScene>> =
+            scenes.into_iter().map(Mutex::new).collect();
+        let shared = Arc::new(ScenePoolShared {
+            scenes: locked_scenes,
+            worker_ranges,
+            worker_outcomes,
+            task: RwLock::new(None),
+            generation: AtomicU64::new(0),
+            remaining_workers: AtomicUsize::new(0),
+            shutdown: AtomicBool::new(false),
+            parked_workers: AtomicUsize::new(0),
+            main_parked: AtomicBool::new(false),
+            spin_before_park_ns: AtomicU64::new(DEFAULT_SPIN_BEFORE_PARK_US.saturating_mul(1_000)),
+            dispatches: AtomicU64::new(0),
+            worker_parks: AtomicU64::new(0),
+            main_parks: AtomicU64::new(0),
+            park_mu: Mutex::new(()),
+            start_cv: Condvar::new(),
+            done_cv: Condvar::new(),
+        });
+
+        let mut workers = Vec::with_capacity(effective);
+        for wid in 0..effective {
+            let range = shared.worker_ranges[wid].clone();
+            let shared_clone = Arc::clone(&shared);
+            let spawn_res = thread::Builder::new()
+                .name(format!("fs-scene-batch-{wid}"))
+                .spawn(move || worker_loop(&shared_clone, wid, range));
+            match spawn_res {
+                Ok(handle) => workers.push(handle),
+                Err(e) => {
+                    shutdown_workers(&shared, &mut workers);
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "num_workers",
+                        detail: format!("failed to spawn scene batch worker thread: {e}"),
+                    });
+                }
+            }
+        }
+
+        Ok(Self {
+            shared,
+            quarantined: vec![false; n],
+            workers,
+        })
+    }
+
+    /// Materialize `env_count` independent environments from one lowered
+    /// [`ImportedRobotModel`], sharing immutable `Arc` assets in `load_opts`.
+    pub fn from_imported(
+        imported: &ImportedRobotModel,
+        env_count: usize,
+        num_workers: usize,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        let mut scenes = Vec::with_capacity(env_count);
+        for _ in 0..env_count {
+            scenes.push(LoadedRoboticsScene::from_imported(imported, load_opts)?);
+        }
+        Self::new(scenes, num_workers)
+    }
+
+    /// Parse and lower an MJCF XML string **once**, then materialize `env_count`
+    /// independent parallel environments sharing all compiled `Arc<ConvexHull>` assets.
+    pub fn from_mjcf_str(
+        xml: &str,
+        env_count: usize,
+        num_workers: usize,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        let (imported, eff_load) = parse_and_lower_mjcf_with_assets(
+            xml,
+            "",
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &MjcfParseOptions::default(),
+            import_opts,
+            load_opts,
+        )?;
+        Self::from_imported(&imported, env_count, num_workers, &eff_load)
+    }
+
+    /// Parse and lower a URDF XML string **once**, then materialize `env_count`
+    /// independent parallel environments.
+    pub fn from_urdf_str(
+        xml: &str,
+        env_count: usize,
+        num_workers: usize,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        let imported = import_urdf_str(xml, &UrdfParseOptions::default(), import_opts)?;
+        Self::from_imported(&imported, env_count, num_workers, load_opts)
+    }
+
+    /// Unpack a self-contained `STORED` `.mjz` robotics bundle **once** (decoding
+    /// embedded STL/OBJ/PLY meshes and building `ConvexHull`s once), then materialize
+    /// `env_count` independent parallel environments sharing all `Arc` mesh/hull assets.
+    pub fn from_mjz_bytes(
+        archive_bytes: &[u8],
+        archive_stem: Option<&str>,
+        zip_limits: ZipReadLimits,
+        env_count: usize,
+        num_workers: usize,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        let (imported, eff_load) =
+            parse_and_lower_mjz(archive_bytes, archive_stem, zip_limits, import_opts, load_opts)?;
+        Self::from_imported(&imported, env_count, num_workers, &eff_load)
+    }
+
+    /// Configure the hybrid spin-before-park duration (`Duration::ZERO` parks immediately).
+    #[must_use]
+    pub fn with_spin_before_park(self, duration: Duration) -> Self {
+        self.set_spin_before_park(duration);
+        self
+    }
+
+    /// Update the hybrid spin-before-park duration at runtime.
+    pub fn set_spin_before_park(&self, duration: Duration) {
+        let ns = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+        self.shared.spin_before_park_ns.store(ns, Ordering::Relaxed);
+    }
+
+    /// Snapshot of cumulative dispatch and parking counters.
+    #[must_use]
+    pub fn stats(&self) -> BatchPoolStats {
+        BatchPoolStats {
+            dispatches: self.shared.dispatches.load(Ordering::Relaxed),
+            worker_parks: self.shared.worker_parks.load(Ordering::Relaxed),
+            main_parks: self.shared.main_parks.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Number of environments held in this batch.
+    #[must_use]
+    pub fn env_count(&self) -> usize {
+        self.shared.scenes.len()
+    }
+
+    /// Number of persistent background worker threads (`0` when running inline).
+    #[must_use]
+    pub fn worker_count(&self) -> usize {
+        self.workers.len()
+    }
+
+    /// Whether environment `env_id` is currently quarantined following a prior failure.
+    pub fn is_quarantined(&self, env_id: usize) -> Result<bool, RoboticsImportError> {
+        self.quarantined
+            .get(env_id)
+            .copied()
+            .ok_or_else(|| RoboticsImportError::InvalidParameter {
+                field: "env_id",
+                detail: format!("env_id {env_id} out of range (env_count={})", self.env_count()),
+            })
+    }
+
+    /// Clear the quarantine flag for environment `env_id`.
+    pub fn clear_quarantine(&mut self, env_id: usize) -> Result<(), RoboticsImportError> {
+        let n = self.env_count();
+        let slot = self.quarantined.get_mut(env_id).ok_or_else(|| {
+            RoboticsImportError::InvalidParameter {
+                field: "env_id",
+                detail: format!("env_id {env_id} out of range (env_count={n})"),
+            }
+        })?;
+        *slot = false;
+        Ok(())
+    }
+
+    /// Borrow environment `env_id` immutably between batch dispatches.
+    pub fn with_scene<R>(
+        &self,
+        env_id: usize,
+        f: impl FnOnce(&LoadedRoboticsScene) -> R,
+    ) -> Result<R, RoboticsImportError> {
+        let lock = self.shared.scenes.get(env_id).ok_or_else(|| {
+            RoboticsImportError::InvalidParameter {
+                field: "env_id",
+                detail: format!("env_id {env_id} out of range (env_count={})", self.env_count()),
+            }
+        })?;
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(f(&guard))
+    }
+
+    /// Borrow environment `env_id` mutably between batch dispatches.
+    pub fn with_scene_mut<R>(
+        &mut self,
+        env_id: usize,
+        f: impl FnOnce(&mut LoadedRoboticsScene) -> R,
+    ) -> Result<R, RoboticsImportError> {
+        let lock = self.shared.scenes.get(env_id).ok_or_else(|| {
+            RoboticsImportError::InvalidParameter {
+                field: "env_id",
+                detail: format!("env_id {env_id} out of range (env_count={})", self.env_count()),
+            }
+        })?;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(f(&mut guard))
+    }
+
+    /// Replace environment `env_id` atomically and clear its quarantine status.
+    pub fn replace_scene(
+        &mut self,
+        env_id: usize,
+        scene: LoadedRoboticsScene,
+    ) -> Result<LoadedRoboticsScene, RoboticsImportError> {
+        let n = self.env_count();
+        let lock = self.shared.scenes.get(env_id).ok_or_else(|| {
+            RoboticsImportError::InvalidParameter {
+                field: "env_id",
+                detail: format!("env_id {env_id} out of range (env_count={n})"),
+            }
+        })?;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = core::mem::replace(&mut *guard, scene);
+        self.quarantined[env_id] = false;
+        Ok(prev)
+    }
+
+    /// Advance every non-quarantined environment by `dt_s` under its actuator control vector.
+    pub fn step_ctrl_all(
+        &mut self,
+        dt_s: f64,
+        ctrls: &[Vec<f64>],
+    ) -> Result<Vec<Result<WorldStepReport, RoboticsImportError>>, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrls",
+                detail: format!("expected {} control vectors, got {}", self.env_count(), ctrls.len()),
+            });
+        }
+        let task = SceneBatchTask::StepCtrl {
+            dt_s: Some(dt_s),
+            ctrls: ctrls.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_step)
+            .collect())
+    }
+
+    /// Advance every non-quarantined environment by its own MJCF `<option timestep>` under `ctrls`.
+    pub fn step_ctrl_default_all(
+        &mut self,
+        ctrls: &[Vec<f64>],
+    ) -> Result<Vec<Result<WorldStepReport, RoboticsImportError>>, RoboticsImportError> {
+        if ctrls.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrls",
+                detail: format!("expected {} control vectors, got {}", self.env_count(), ctrls.len()),
+            });
+        }
+        let task = SceneBatchTask::StepCtrl {
+            dt_s: None,
+            ctrls: ctrls.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_step)
+            .collect())
+    }
+
+    /// Fused single-barrier RL hot loop: advance every non-quarantined environment by
+    /// `dt_s` under `ctrls` and immediately evaluate all declared sensors into an
+    /// observation vector (`sensor_bank.total_dim`).
+    pub fn step_ctrl_and_observe_all(
+        &mut self,
+        dt_s: f64,
+        ctrls: &[Vec<f64>],
+    ) -> Result<Vec<Result<(WorldStepReport, Vec<f64>), RoboticsImportError>>, RoboticsImportError>
+    {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrls",
+                detail: format!("expected {} control vectors, got {}", self.env_count(), ctrls.len()),
+            });
+        }
+        let task = SceneBatchTask::StepCtrlAndObserve {
+            dt_s,
+            ctrls: ctrls.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_step_and_observe)
+            .collect())
+    }
+
+    /// Evaluate all declared sensors in parallel across every non-quarantined environment.
+    pub fn evaluate_sensors_all(
+        &mut self,
+    ) -> Vec<Result<Vec<f64>, RoboticsImportError>> {
+        let task = SceneBatchTask::EvalSensors {
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_sensors)
+            .collect()
+    }
+
+    /// Reset every environment in parallel to its neutral state and clear quarantine on success.
+    pub fn reset_to_neutral_all(&mut self) -> Vec<Result<(), RoboticsImportError>> {
+        self.dispatch(SceneBatchTask::ResetNeutralAll)
+            .into_iter()
+            .map(SceneBatchOutcome::into_unit)
+            .collect()
+    }
+
+    /// Reset every environment in parallel to its named `<keyframe>` and clear quarantine on success.
+    pub fn reset_to_keyframe_all(
+        &mut self,
+        keyframe_names: &[&str],
+    ) -> Result<Vec<Result<(), RoboticsImportError>>, RoboticsImportError> {
+        if keyframe_names.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "keyframe_names",
+                detail: format!(
+                    "expected {} keyframe names, got {}",
+                    self.env_count(),
+                    keyframe_names.len()
+                ),
+            });
+        }
+        let task = SceneBatchTask::ResetKeyframeAll {
+            names: keyframe_names.iter().map(|&s| s.to_owned()).collect(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_unit)
+            .collect())
+    }
+
+    /// Reset ONLY the listed `env_indices` to neutral (leaving all other running
+    /// environments untouched) and clear quarantine on every reset environment.
+    pub fn reset_subset_to_neutral(
+        &mut self,
+        env_indices: &[usize],
+    ) -> Result<(), RoboticsImportError> {
+        let n = self.env_count();
+        for &env_id in env_indices {
+            if env_id >= n {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "env_indices",
+                    detail: format!("env_id {env_id} out of range (env_count={n})"),
+                });
+            }
+        }
+        for &env_id in env_indices {
+            let mut guard = self.shared.scenes[env_id]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.reset_to_neutral()?;
+            self.quarantined[env_id] = false;
+        }
+        Ok(())
+    }
+
+    /// Reset ONLY the listed `(env_id, keyframe_name)` environments (leaving all other
+    /// running environments untouched) and clear quarantine on every reset environment.
+    pub fn reset_subset_to_keyframe(
+        &mut self,
+        resets: &[(usize, &str)],
+    ) -> Result<(), RoboticsImportError> {
+        let n = self.env_count();
+        for &(env_id, _) in resets {
+            if env_id >= n {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "resets",
+                    detail: format!("env_id {env_id} out of range (env_count={n})"),
+                });
+            }
+        }
+        for &(env_id, kf_name) in resets {
+            let mut guard = self.shared.scenes[env_id]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.reset_to_keyframe(kf_name)?;
+            self.quarantined[env_id] = false;
+        }
+        Ok(())
+    }
+
+    /// Capture full checkpoints (world + stateful actuator activations) for every environment.
+    #[must_use]
+    pub fn checkpoint_full_all(&self) -> Vec<RoboticsSceneCheckpoint> {
+        self.shared
+            .scenes
+            .iter()
+            .map(|lock| {
+                let guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.checkpoint_full()
+            })
+            .collect()
+    }
+
+    /// Restore every environment in parallel from full checkpoints and clear quarantine on success.
+    pub fn restore_full_all(
+        &mut self,
+        checkpoints: &[RoboticsSceneCheckpoint],
+    ) -> Result<Vec<Result<(), RoboticsImportError>>, RoboticsImportError> {
+        if checkpoints.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "checkpoints",
+                detail: format!(
+                    "expected {} checkpoints, got {}",
+                    self.env_count(),
+                    checkpoints.len()
+                ),
+            });
+        }
+        let task = SceneBatchTask::RestoreFullAll {
+            checkpoints: checkpoints.to_vec(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_unit)
+            .collect())
+    }
+
+    fn dispatch(&mut self, task: SceneBatchTask) -> Vec<SceneBatchOutcome> {
+        let n = self.shared.scenes.len();
+        let outcomes = if self.workers.is_empty() {
+            let mut local = Vec::with_capacity(n);
+            for env_id in 0..n {
+                local.push(execute_one(&self.shared.scenes[env_id], env_id, &task));
+            }
+            local
+        } else {
+            {
+                let mut slot = self
+                    .shared
+                    .task
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *slot = Some(Arc::new(task));
+            }
+            self.shared.dispatches.fetch_add(1, Ordering::Relaxed);
+            self.shared
+                .remaining_workers
+                .store(self.workers.len(), Ordering::Release);
+            let next_gen = self.shared.generation.load(Ordering::Relaxed).wrapping_add(1);
+            self.shared.generation.store(next_gen, Ordering::SeqCst);
+
+            if self.shared.parked_workers.load(Ordering::SeqCst) > 0 {
+                let _guard = self
+                    .shared
+                    .park_mu
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.shared.start_cv.notify_all();
+            }
+
+            wait_for_workers_done(&self.shared);
+
+            {
+                let mut slot = self
+                    .shared
+                    .task
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *slot = None;
+            }
+
+            let mut collected = Vec::with_capacity(n);
+            for w_out in &self.shared.worker_outcomes {
+                let mut guard = w_out
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                collected.extend(guard.drain(..));
+            }
+            debug_assert_eq!(collected.len(), n);
+            collected
+        };
+        for (idx, outcome) in outcomes.iter().enumerate() {
+            if let Some(q) = outcome.quarantine_update() {
+                self.quarantined[idx] = q;
+            }
+        }
+        outcomes
+    }
+}
+
+impl Drop for LoadedRoboticsSceneBatch {
+    fn drop(&mut self) {
+        shutdown_workers(&self.shared, &mut self.workers);
+    }
+}
+
+fn wait_for_workers_done(shared: &ScenePoolShared) {
+    if shared.remaining_workers.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let spin_ns = shared.spin_before_park_ns.load(Ordering::Relaxed);
+    if spin_ns > 0 {
+        let start = Instant::now();
+        loop {
+            for _ in 0..SPIN_CHECK_STRIDE {
+                if shared.remaining_workers.load(Ordering::Acquire) == 0 {
+                    return;
+                }
+                core::hint::spin_loop();
+            }
+            if start.elapsed().as_nanos() >= u128::from(spin_ns) {
+                break;
+            }
+        }
+    }
+    let mut guard = shared
+        .park_mu
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    shared.main_parked.store(true, Ordering::SeqCst);
+    let mut parked_once = false;
+    while shared.remaining_workers.load(Ordering::SeqCst) > 0 {
+        if !parked_once {
+            shared.main_parks.fetch_add(1, Ordering::Relaxed);
+            parked_once = true;
+        }
+        guard = shared
+            .done_cv
+            .wait(guard)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    shared.main_parked.store(false, Ordering::SeqCst);
+}
+
+fn shutdown_workers(shared: &ScenePoolShared, workers: &mut Vec<JoinHandle<()>>) {
+    if workers.is_empty() {
+        return;
+    }
+    shared.shutdown.store(true, Ordering::SeqCst);
+    {
+        let _guard = shared
+            .park_mu
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        shared.start_cv.notify_all();
+    }
+    for handle in workers.drain(..) {
+        let _ = handle.join();
+    }
+}
+
+fn worker_loop(shared: &ScenePoolShared, worker_id: usize, range: Range<usize>) {
+    let mut seen_gen = 0u64;
+    let mut local = Vec::with_capacity(range.len());
+    loop {
+        let mut next_gen = shared.generation.load(Ordering::Acquire);
+        if next_gen == seen_gen && !shared.shutdown.load(Ordering::Acquire) {
+            let spin_ns = shared.spin_before_park_ns.load(Ordering::Relaxed);
+            if spin_ns > 0 {
+                let start = Instant::now();
+                'spin: loop {
+                    for _ in 0..SPIN_CHECK_STRIDE {
+                        next_gen = shared.generation.load(Ordering::Acquire);
+                        if next_gen != seen_gen || shared.shutdown.load(Ordering::Acquire) {
+                            break 'spin;
+                        }
+                        core::hint::spin_loop();
+                    }
+                    if start.elapsed().as_nanos() >= u128::from(spin_ns) {
+                        break;
+                    }
+                }
+            }
+            if next_gen == seen_gen && !shared.shutdown.load(Ordering::Acquire) {
+                let mut guard = shared
+                    .park_mu
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                shared.parked_workers.fetch_add(1, Ordering::SeqCst);
+                let mut parked_once = false;
+                loop {
+                    if shared.shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    next_gen = shared.generation.load(Ordering::SeqCst);
+                    if next_gen != seen_gen {
+                        break;
+                    }
+                    if !parked_once {
+                        shared.worker_parks.fetch_add(1, Ordering::Relaxed);
+                        parked_once = true;
+                    }
+                    guard = shared
+                        .start_cv
+                        .wait(guard)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                shared.parked_workers.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        if shared.shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        seen_gen = next_gen;
+
+        let task = {
+            let slot = shared
+                .task
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.as_ref().map(Arc::clone)
+        };
+        if let Some(task) = task {
+            local.clear();
+            for env_id in range.clone() {
+                local.push(execute_one(&shared.scenes[env_id], env_id, &task));
+            }
+            let mut dst = shared.worker_outcomes[worker_id]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            dst.clear();
+            dst.append(&mut local);
+        }
+
+        if shared.remaining_workers.fetch_sub(1, Ordering::SeqCst) == 1
+            && shared.main_parked.load(Ordering::SeqCst)
+        {
+            let _guard = shared
+                .park_mu
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            shared.done_cv.notify_one();
+        }
+    }
+}
+
+fn quarantined_err() -> RoboticsImportError {
+    RoboticsImportError::InvalidParameter {
+        field: "quarantine",
+        detail: QUARANTINED_MSG.to_owned(),
+    }
+}
+
+fn panic_err() -> RoboticsImportError {
+    RoboticsImportError::InvalidParameter {
+        field: "worker_panic",
+        detail: PANIC_MSG.to_owned(),
+    }
+}
+
+fn execute_one(
+    lock: &Mutex<LoadedRoboticsScene>,
+    env_id: usize,
+    task: &SceneBatchTask,
+) -> SceneBatchOutcome {
+    match task {
+        SceneBatchTask::StepCtrl {
+            dt_s,
+            ctrls,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::Step(Err(quarantined_err()));
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let res = catch_unwind(AssertUnwindSafe(|| match *dt_s {
+                Some(dt) => guard.step_ctrl(dt, &ctrls[env_id]),
+                None => guard.step_ctrl_default(&ctrls[env_id]),
+            }))
+            .unwrap_or_else(|_| Err(panic_err()));
+            SceneBatchOutcome::Step(res)
+        }
+        SceneBatchTask::StepCtrlAndObserve {
+            dt_s,
+            ctrls,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::StepAndObserve(Err(quarantined_err()));
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let rep = guard.step_ctrl(*dt_s, &ctrls[env_id])?;
+                let mut obs = vec![0.0_f64; guard.sensor_bank.total_dim];
+                if !obs.is_empty() {
+                    guard.evaluate_sensors(&mut obs)?;
+                }
+                Ok((rep, obs))
+            }))
+            .unwrap_or_else(|_| Err(panic_err()));
+            SceneBatchOutcome::StepAndObserve(res)
+        }
+        SceneBatchTask::EvalSensors { quarantined } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::Sensors(Err(quarantined_err()));
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut obs = vec![0.0_f64; guard.sensor_bank.total_dim];
+                if !obs.is_empty() {
+                    guard.evaluate_sensors(&mut obs)?;
+                }
+                Ok(obs)
+            }))
+            .unwrap_or_else(|_| Err(panic_err()));
+            SceneBatchOutcome::Sensors(res)
+        }
+        SceneBatchTask::ResetNeutralAll => {
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| guard.reset_to_neutral())) {
+                Ok(result) => SceneBatchOutcome::Unit {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::Unit {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::ResetKeyframeAll { names } => {
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| {
+                guard.reset_to_keyframe(&names[env_id]).map(|_| ())
+            })) {
+                Ok(result) => SceneBatchOutcome::Unit {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::Unit {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::RestoreFullAll { checkpoints } => {
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| guard.restore_full(&checkpoints[env_id]))) {
+                Ok(result) => SceneBatchOutcome::Unit {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::Unit {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs_io::asset_cache::{MjzBundleAsset, pack_mjz_bundle};
+
+    const BATCH_CUBE_STL: &str = r#"solid cube
+facet normal 0 0 -1
+  outer loop
+    vertex -1 -1 -1
+    vertex -1 1 -1
+    vertex 1 1 -1
+  endloop
+endfacet
+facet normal 0 0 -1
+  outer loop
+    vertex -1 -1 -1
+    vertex 1 1 -1
+    vertex 1 -1 -1
+  endloop
+endfacet
+facet normal 0 0 1
+  outer loop
+    vertex -1 -1 1
+    vertex 1 1 1
+    vertex -1 1 1
+  endloop
+endfacet
+facet normal 0 0 1
+  outer loop
+    vertex -1 -1 1
+    vertex 1 -1 1
+    vertex 1 1 1
+  endloop
+endfacet
+facet normal -1 0 0
+  outer loop
+    vertex -1 -1 -1
+    vertex -1 -1 1
+    vertex -1 1 1
+  endloop
+endfacet
+facet normal -1 0 0
+  outer loop
+    vertex -1 -1 -1
+    vertex -1 1 1
+    vertex -1 1 -1
+  endloop
+endfacet
+facet normal 1 0 0
+  outer loop
+    vertex 1 -1 -1
+    vertex 1 1 1
+    vertex 1 -1 1
+  endloop
+endfacet
+facet normal 1 0 0
+  outer loop
+    vertex 1 -1 -1
+    vertex 1 1 -1
+    vertex 1 1 1
+  endloop
+endfacet
+facet normal 0 -1 0
+  outer loop
+    vertex -1 -1 -1
+    vertex 1 -1 -1
+    vertex 1 -1 1
+  endloop
+endfacet
+facet normal 0 -1 0
+  outer loop
+    vertex -1 -1 -1
+    vertex 1 -1 1
+    vertex -1 -1 1
+  endloop
+endfacet
+facet normal 0 1 0
+  outer loop
+    vertex -1 1 -1
+    vertex 1 1 1
+    vertex 1 1 -1
+  endloop
+endfacet
+facet normal 0 1 0
+  outer loop
+    vertex -1 1 -1
+    vertex -1 1 1
+    vertex 1 1 1
+  endloop
+endfacet
+endsolid cube
+"#;
+
+    const BATCH_FLOOR_INCLUDE: &str = r#"<mujocoinclude>
+  <geom name="floor" type="plane" size="5 5 0.1" friction="0.7 0.005 0.0001"/>
+</mujocoinclude>"#;
+
+    const BATCH_MAIN_XML: &str = r#"<mujoco model="rl_scene_batch">
+  <compiler angle="radian" inertiafromgeom="true"/>
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <asset>
+    <mesh name="sled_mesh" file="meshes/cube.stl" scale="0.08 0.08 0.08"/>
+  </asset>
+  <worldbody>
+    <include file="parts/floor.xml"/>
+    <body name="sled" pos="0 0 0.08">
+      <joint name="slide_x" type="slide" axis="1 0 0" damping="0.8"/>
+      <geom name="sled_geom" type="mesh" mesh="sled_mesh" density="500"/>
+      <body name="arm" pos="0 0 0.08">
+        <joint name="hinge_y" type="hinge" axis="0 1 0" damping="0.1"/>
+        <geom name="arm_geom" type="capsule" fromto="0 0 0 0 0 0.25" size="0.025" density="500"/>
+        <site name="tip" pos="0 0 0.25"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="drive" joint="slide_x" kp="25" kv="2.5"/>
+    <dcmotor name="elbow" joint="hinge_y" nominal="24 4 40" damping="0.02 0.01 0.005" input="voltage"/>
+  </actuator>
+  <sensor>
+    <jointpos name="sx" joint="slide_x"/>
+    <jointvel name="svx" joint="slide_x"/>
+    <jointpos name="sy" joint="hinge_y"/>
+    <framepos name="tip_pos" objtype="site" objname="tip"/>
+  </sensor>
+  <keyframe>
+    <key name="init" qpos="0.15 -0.25" qvel="0.0 0.0"/>
+  </keyframe>
+</mujoco>"#;
+
+    fn build_test_mjz() -> Vec<u8> {
+        let assets = vec![
+            MjzBundleAsset {
+                original_ref: "meshes/cube.stl".to_owned(),
+                bytes: BATCH_CUBE_STL.as_bytes().to_vec(),
+            },
+            MjzBundleAsset {
+                original_ref: "parts/floor.xml".to_owned(),
+                bytes: BATCH_FLOOR_INCLUDE.as_bytes().to_vec(),
+            },
+        ];
+        pack_mjz_bundle("model.xml", BATCH_MAIN_XML, &assets, ZipReadLimits::default())
+            .expect("pack mjz")
+            .0
+    }
+
+    #[test]
+    fn from_mjz_bytes_parallel_batch_matches_single_worker_bit_for_bit_with_fused_sensors_and_subset_reset() {
+        let mjz = build_test_mjz();
+        let env_count = 6usize;
+        let load_opts = RoboticsImportOptions {
+            initial_keyframe: Some("init".to_owned()),
+            ..RoboticsImportOptions::default()
+        };
+        let mut batch_1 = LoadedRoboticsSceneBatch::from_mjz_bytes(
+            &mjz,
+            Some("rl_scene_batch"),
+            ZipReadLimits::default(),
+            env_count,
+            1,
+            &RobotImportOptions::default(),
+            &load_opts,
+        )
+        .expect("1-worker batch");
+        let mut batch_4 = LoadedRoboticsSceneBatch::from_mjz_bytes(
+            &mjz,
+            Some("rl_scene_batch"),
+            ZipReadLimits::default(),
+            env_count,
+            4,
+            &RobotImportOptions::default(),
+            &load_opts,
+        )
+        .expect("4-worker batch");
+        assert_eq!(batch_1.worker_count(), 0);
+        assert_eq!(batch_4.worker_count(), 4);
+
+        let mut ctrls: Vec<Vec<f64>> = (0..env_count)
+            .map(|e| vec![-0.4 + 0.25 * (e as f64), -3.0 + 1.5 * (e as f64)])
+            .collect();
+
+        // 1. Run 25 fused step+observe steps and assert 0-ULP bit-exact parity across 1 vs 4 workers!
+        for step in 0..25 {
+            if step == 12 {
+                for (e, c) in ctrls.iter_mut().enumerate() {
+                    c[0] = -c[0];
+                    c[1] += 0.5 * (e as f64);
+                }
+            }
+            let out_1 = batch_1
+                .step_ctrl_and_observe_all(0.004, &ctrls)
+                .expect("step 1");
+            let out_4 = batch_4
+                .step_ctrl_and_observe_all(0.004, &ctrls)
+                .expect("step 4");
+            for e in 0..env_count {
+                let (_, obs1) = out_1[e].as_ref().expect("env ok 1");
+                let (_, obs4) = out_4[e].as_ref().expect("env ok 4");
+                assert_eq!(obs1.len(), 6);
+                assert_eq!(
+                    obs1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    obs4.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "0-ULP sensor mismatch at step {step} env {e}"
+                );
+            }
+        }
+        assert!(batch_4.stats().dispatches >= 25);
+
+        // 2. Full checkpoint + diverge + restore_full_all reproduces 0-ULP bit-exact trajectory!
+        let cps = batch_4.checkpoint_full_all();
+        let ref_out = batch_4
+            .step_ctrl_and_observe_all(0.004, &ctrls)
+            .expect("ref branch");
+        let restore_res = batch_4.restore_full_all(&cps).expect("restore");
+        assert!(restore_res.iter().all(Result::is_ok));
+        let replay_out = batch_4
+            .step_ctrl_and_observe_all(0.004, &ctrls)
+            .expect("replay branch");
+        for e in 0..env_count {
+            let (_, obs_a) = ref_out[e].as_ref().expect("ref");
+            let (_, obs_b) = replay_out[e].as_ref().expect("replay");
+            assert_eq!(
+                obs_a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                obs_b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "0-ULP checkpoint replay mismatch at env {e}"
+            );
+        }
+
+        // 3. Targeted vectorized-RL subset reset: reset ONLY envs 1 & 4 back to keyframe "init"
+        //    while envs 0, 2, 3, 5 keep their exact mid-episode state!
+        let q_env0_before = batch_4.with_scene(0, |s| s.world.qpos().to_vec()).unwrap();
+        let q_env2_before = batch_4.with_scene(2, |s| s.world.qpos().to_vec()).unwrap();
+        batch_4
+            .reset_subset_to_keyframe(&[(1, "init"), (4, "init")])
+            .expect("subset reset");
+        assert_eq!(
+            batch_4.with_scene(0, |s| s.world.qpos().to_vec()).unwrap(),
+            q_env0_before
+        );
+        assert_eq!(
+            batch_4.with_scene(2, |s| s.world.qpos().to_vec()).unwrap(),
+            q_env2_before
+        );
+        assert_eq!(
+            batch_4.with_scene(1, |s| s.world.qpos().to_vec()).unwrap(),
+            vec![0.15, -0.25]
+        );
+        assert_eq!(
+            batch_4.with_scene(4, |s| s.world.qpos().to_vec()).unwrap(),
+            vec![0.15, -0.25]
+        );
+    }
+
+    #[test]
+    fn bad_ctrl_quarantines_faulting_env_without_blocking_healthy_peers_and_recovers_on_reset() {
+        let mjz = build_test_mjz();
+        let mut batch = LoadedRoboticsSceneBatch::from_mjz_bytes(
+            &mjz,
+            Some("rl_scene_batch"),
+            ZipReadLimits::default(),
+            4,
+            2,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("batch");
+
+        // Inject NaN into env 2 while envs 0, 1, 3 receive valid controls.
+        let bad_ctrls = vec![
+            vec![0.2, 1.0],
+            vec![-0.2, -1.0],
+            vec![f64::NAN, 0.0],
+            vec![0.3, 0.5],
+        ];
+        let res = batch.step_ctrl_all(0.004, &bad_ctrls).expect("dispatch");
+        assert!(res[0].is_ok());
+        assert!(res[1].is_ok());
+        assert!(res[2].is_err());
+        assert!(res[3].is_ok());
+        assert!(!batch.is_quarantined(0).unwrap());
+        assert!(batch.is_quarantined(2).unwrap());
+
+        // Subsequent step skips quarantined env 2 even with valid controls.
+        let good_ctrls = vec![vec![0.1, 0.5]; 4];
+        let res2 = batch.step_ctrl_all(0.004, &good_ctrls).expect("dispatch 2");
+        assert!(res2[0].is_ok());
+        assert!(res2[2].is_err());
+
+        // Targeted subset reset on env 2 clears quarantine and resumes stepping cleanly!
+        batch.reset_subset_to_neutral(&[2]).expect("reset env 2");
+        assert!(!batch.is_quarantined(2).unwrap());
+        let res3 = batch.step_ctrl_all(0.004, &good_ctrls).expect("dispatch 3");
+        assert!(res3.iter().all(Result::is_ok));
+    }
+}
