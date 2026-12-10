@@ -126,8 +126,9 @@ use crate::robotics_world::{
     ExternalContact, FluidMedium, GeomDistanceOutcome, GeomSurfaceVelocity, InteractiveFrameReport,
     InverseDynamicsJacobians, InverseFdConfig, ObjectDistanceOutcome, OuControlNoise,
     PgsNesterovConfig, PreparedSubstep, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig, RoboticsWorldError,
-    SimControlError, SimHistory, SmoothVelJacobianConfig, SparseVelDerivRow, StepControl,
-    TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
+    SimControlError, SimHistory, SmoothVelJacobianConfig, SparseVelDerivRow, SpatialJacobian,
+    StepControl, SubtreeKinematics, TactileEvalConfig, TactileEvalReceipt, TactileScratch,
+    TactileTaxelSensor, TouchGridReceipt,
     TouchGridSensor, TransitionFdConfig, TransitionLinearization, WorldCommand, WorldFwdInvAudit,
     WorldGeom, WorldParitySnapshot, WorldRayHit, WorldShape, WorldSmoothVelJacobian,
     WorldStepReport,
@@ -501,6 +502,7 @@ pub struct LoadedRoboticsScene {
     mocap_sensor_sites: Vec<(usize, usize, Se3)>,
     mocap_sensor_geoms: Vec<(usize, usize, Se3)>,
     mocap_sensor_cameras: Vec<(usize, usize, Se3)>,
+    welded_frame_by_name: BTreeMap<String, (usize, Se3)>,
 }
 
 impl LoadedRoboticsScene {
@@ -740,6 +742,7 @@ impl LoadedRoboticsScene {
                 .with_condim(condim)
                 .with_friction_tuple(fric)
                 .with_priority(g.priority)
+                .with_solmix(g.solmix)
                 .with_margin_m(margin_m)
                 .with_gap_m(g.gap_m)
                 .with_adhesion_n(g.adhesion_n)
@@ -1036,6 +1039,7 @@ impl LoadedRoboticsScene {
             mocap_sensor_sites,
             mocap_sensor_geoms,
             mocap_sensor_cameras,
+            welded_frame_by_name: imported.welded_frame_map.clone(),
         };
         scene.sync_mocap_sensor_scene()?;
         Ok(scene)
@@ -1129,6 +1133,204 @@ impl LoadedRoboticsScene {
         })?;
         self.world.reset_mocap_pose(mid, pose)?;
         self.sync_mocap_sensor_scene()
+    }
+
+    /// Compute the current world pose of a named body (`"world"`, surviving articulated link,
+    /// `fusestatic`-welded child body with its exact welded frame offset, or kinematic mocap body).
+    pub fn body_pose_by_name(&mut self, body_name: &str) -> Result<Se3, RoboticsImportError> {
+        if body_name == "world" {
+            return Ok(Se3::identity());
+        }
+        if let Some(&li) = self.link_index_by_name.get(body_name) {
+            return Ok(self.world.body_pose(li)?);
+        }
+        if let Some(&(li, local_frame)) = self.welded_frame_by_name.get(body_name) {
+            let parent_pose = self.world.body_pose(li)?;
+            return parent_pose.compose(local_frame).map_err(|_| {
+                RoboticsImportError::InvalidParameter {
+                    field: "body.pose",
+                    detail: format!("non-finite composed pose for welded body {body_name:?}"),
+                }
+            });
+        }
+        if let Some(&mid) = self.mocap_index_by_name.get(body_name) {
+            return Ok(self.world.mocap_pose(mid)?);
+        }
+        Err(RoboticsImportError::UnresolvedContactReference {
+            context: "body_pose",
+            name: body_name.to_owned(),
+        })
+    }
+
+    /// Compute the current world pose of a named colliding geom (articulated, mocap, or world).
+    pub fn geom_pose_by_name(&mut self, geom_name: &str) -> Result<Se3, RoboticsImportError> {
+        let &gid = self.geom_id_by_name.get(geom_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "geom_pose",
+                name: geom_name.to_owned(),
+            }
+        })?;
+        Ok(self.world.geom_pose(gid)?)
+    }
+
+    /// Compute the current world pose of a named `<site>` (articulated, live mocap, or world).
+    pub fn site_pose_by_name(&mut self, site_name: &str) -> Result<Se3, RoboticsImportError> {
+        let &sidx = self.site_index_by_name.get(site_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "site_pose",
+                name: site_name.to_owned(),
+            }
+        })?;
+        let site = self.sensor_bank.scene.sites[sidx];
+        match site.body {
+            None => Ok(site.local_pose),
+            Some(li) => {
+                let link_pose = self.world.body_pose(li)?;
+                link_pose.compose(site.local_pose).map_err(|_| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "site.pose",
+                        detail: format!("non-finite composed pose for site {site_name:?}"),
+                    }
+                })
+            }
+        }
+    }
+
+    /// Assemble the world-frame 6D spatial Jacobian (`3×nv` linear + `3×nv` angular) at the
+    /// origin of named `body_name` (exact for welded child bodies; all-zero for `"world"` or
+    /// kinematic mocap bodies; MuJoCo `mj_jacBody`).
+    pub fn body_jacobian_by_name(
+        &mut self,
+        body_name: &str,
+    ) -> Result<SpatialJacobian, RoboticsImportError> {
+        if body_name == "world" || self.mocap_index_by_name.contains_key(body_name) {
+            return Ok(SpatialJacobian::zeros(self.world.model().dof_count()));
+        }
+        if let Some(&li) = self.link_index_by_name.get(body_name) {
+            return Ok(self.world.body_jacobian(li)?);
+        }
+        if let Some(&(li, local_frame)) = self.welded_frame_by_name.get(body_name) {
+            return Ok(self
+                .world
+                .point_jacobian_local(li, local_frame.translation())?);
+        }
+        Err(RoboticsImportError::UnresolvedContactReference {
+            context: "body_jacobian",
+            name: body_name.to_owned(),
+        })
+    }
+
+    /// Assemble the world-frame 6D spatial Jacobian at named `<site>` (MuJoCo `mj_jacSite`).
+    pub fn site_jacobian_by_name(
+        &mut self,
+        site_name: &str,
+    ) -> Result<SpatialJacobian, RoboticsImportError> {
+        let &sidx = self.site_index_by_name.get(site_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "site_jacobian",
+                name: site_name.to_owned(),
+            }
+        })?;
+        let site = self.sensor_bank.scene.sites[sidx];
+        match site.body {
+            None => Ok(SpatialJacobian::zeros(self.world.model().dof_count())),
+            Some(li) => Ok(self
+                .world
+                .point_jacobian_local(li, site.local_pose.translation())?),
+        }
+    }
+
+    /// Assemble the exact time derivative `dJ/dt` of the 6D spatial Jacobian at named `<site>`
+    /// (MuJoCo `mj_jacDot`, for operational-space WBC `x_ddot = J * qacc + J_dot * qvel`).
+    pub fn site_jacobian_dot_by_name(
+        &mut self,
+        site_name: &str,
+    ) -> Result<SpatialJacobian, RoboticsImportError> {
+        let &sidx = self.site_index_by_name.get(site_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "site_jacobian_dot",
+                name: site_name.to_owned(),
+            }
+        })?;
+        let site = self.sensor_bank.scene.sites[sidx];
+        match site.body {
+            None => Ok(SpatialJacobian::zeros(self.world.model().dof_count())),
+            Some(li) => Ok(self
+                .world
+                .point_jacobian_dot_local(li, site.local_pose.translation())?),
+        }
+    }
+
+    /// Assemble the world-frame 6D spatial Jacobian at named colliding `<geom>` (MuJoCo `mj_jacGeom`).
+    pub fn geom_jacobian_by_name(
+        &mut self,
+        geom_name: &str,
+    ) -> Result<SpatialJacobian, RoboticsImportError> {
+        let &gid = self.geom_id_by_name.get(geom_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "geom_jacobian",
+                name: geom_name.to_owned(),
+            }
+        })?;
+        Ok(self.world.geom_jacobian(gid)?)
+    }
+
+    /// Assemble the `3 × nv` world-frame subtree center-of-mass Jacobian for named articulated body
+    /// (MuJoCo `mj_jacSubtreeCom`).
+    pub fn subtree_com_jacobian_by_name(
+        &mut self,
+        body_name: &str,
+    ) -> Result<Vec<[f64; 3]>, RoboticsImportError> {
+        let &li = self.link_index_by_name.get(body_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "subtree_com_jacobian",
+                name: body_name.to_owned(),
+            }
+        })?;
+        Ok(self.world.subtree_com_jacobian(li)?)
+    }
+
+    /// Assemble the `3 × nv` centroidal angular momentum matrix `H_G` about `subtree_com[body]`
+    /// for named articulated body (MuJoCo `mj_angmomMat`).
+    pub fn subtree_angmom_matrix_by_name(
+        &mut self,
+        body_name: &str,
+    ) -> Result<Vec<[f64; 3]>, RoboticsImportError> {
+        let &li = self.link_index_by_name.get(body_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "subtree_angmom_matrix",
+                name: body_name.to_owned(),
+            }
+        })?;
+        Ok(self.world.subtree_angmom_matrix(li)?)
+    }
+
+    /// Evaluate subtree masses, centers of mass, linear velocities, and centroidal angular
+    /// momenta across all links (MuJoCo `mj_subtreeVel`).
+    pub fn subtree_kinematics(&mut self) -> Result<SubtreeKinematics, RoboticsImportError> {
+        Ok(self.world.subtree_kinematics()?)
+    }
+
+    /// Assemble the full row-major `nv × nv` symmetric positive-definite mass matrix `M(q)`
+    /// including link inertias, joint armature, and reflected tendon armature (MuJoCo `mj_fullM`).
+    pub fn full_mass_matrix(&mut self) -> Result<Vec<f64>, RoboticsImportError> {
+        Ok(self.world.full_mass_matrix()?)
+    }
+
+    /// Solve `M(q) x = rhs` for `x = M(q)⁻¹ rhs` (MuJoCo `mj_solveM`).
+    pub fn solve_mass_matrix(&mut self, rhs: &[f64]) -> Result<Vec<f64>, RoboticsImportError> {
+        Ok(self.world.solve_mass_matrix(rhs)?)
+    }
+
+    /// Evaluate generalized bias forces `qfrc_bias = C(q, v) v + g(q)` including reflected
+    /// spatial tendon Coriolis bias (MuJoCo `qfrc_bias`).
+    pub fn bias_forces(&mut self) -> Result<Vec<f64>, RoboticsImportError> {
+        Ok(self.world.bias_forces()?)
+    }
+
+    /// Evaluate smooth inverse dynamics `τ = M(q) qacc + C(q, v) v + g(q)` (MuJoCo `mj_rne`).
+    pub fn inverse_dynamics_rne(&mut self, qacc: &[f64]) -> Result<Vec<f64>, RoboticsImportError> {
+        Ok(self.world.inverse_dynamics_rne(qacc)?)
     }
 
     /// Advance the loaded world by `dt_s` under `cmd`.
@@ -7964,5 +8166,275 @@ endsolid unit_cube
             max_pull_pair > 5.0,
             "expected active pair tensile adhesion pull > 5 N, got {max_pull_pair}"
         );
+    }
+
+    #[test]
+    fn mjcf_solmix_weighting_biases_equal_priority_contact_compliance() {
+        // Three identical 2 kg spheres (default mu=1.0, pyramidal cone -> R_eff = 0.5 * R0,
+        // solimp=[0.9, 0.95, 0.001, 0.5, 2]) resting on a stiff floor (solref=0.004, solmix=1.0):
+        //   - ball_stiff: solref=0.06, solmix=0.0  -> 100% floor -> effective tc = 0.004 s
+        //   - ball_even:  solref=0.06, solmix=1.0  -> 50/50 blend -> effective tc = 0.032 s
+        //   - ball_soft:  solref=0.06, solmix=99.0 -> 99:1 blend  -> effective tc = 0.05944 s
+        // Exact analytical static equilibrium under pyramidal cone (mu=1.0, g=9.81):
+        //   pen = 0.5 * ((1 - d(pen)) / d(pen)^2) * dmax^2 * tc^2 * g.
+        let xml = r#"
+<mujoco model="solmix_oracle">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" solref="0.004 1.0" solmix="1.0"/>
+    <body name="ball_stiff" pos="-1.0 0 0.1">
+      <joint name="j_stiff" type="slide" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="2.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="g_stiff" type="sphere" size="0.1" solref="0.06 1.0" solmix="0.0"/>
+    </body>
+    <body name="ball_even" pos="0.0 0 0.1">
+      <joint name="j_even" type="slide" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="2.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="g_even" type="sphere" size="0.1" solref="0.06 1.0" solmix="1.0"/>
+    </body>
+    <body name="ball_soft" pos="1.0 0 0.1">
+      <joint name="j_soft" type="slide" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="2.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="g_soft" type="sphere" size="0.1" solref="0.06 1.0" solmix="99.0"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load solmix scene");
+
+        let cmd = WorldCommand::zero(3);
+        for _ in 0..300 {
+            scene.step(0.002, &cmd).expect("step solmix");
+        }
+        let pen_stiff = -scene.world.qpos()[0];
+        let pen_even = -scene.world.qpos()[1];
+        let pen_soft = -scene.world.qpos()[2];
+        assert!(
+            pen_stiff > 0.0 && pen_even > 40.0 * pen_stiff && pen_soft > 2.0 * pen_even,
+            "solmix must monotonically bias blended timeconst: stiff={pen_stiff:e}, even={pen_even:e}, soft={pen_soft:e}"
+        );
+
+        let default_imp = SolverImp::default();
+        let dmax = default_imp.dmax_clamped();
+        for (label, pen, tc) in [
+            ("stiff(solmix=0)", pen_stiff, 0.004_f64),
+            ("even(solmix=1)", pen_even, 0.032_f64),
+            ("soft(solmix=99)", pen_soft, (0.004 + 99.0 * 0.06) / 100.0),
+        ] {
+            let d = default_imp.impedance_at(pen);
+            let expected = 0.5 * ((1.0 - d) / (d * d)) * (dmax * dmax) * (tc * tc) * 9.81;
+            let rel_err = (pen - expected).abs() / expected;
+            assert!(
+                rel_err < 0.02,
+                "{label}: observed pen={pen:e} vs exact pyramidal impedance oracle {expected:e} (rel_err={rel_err:.4})"
+            );
+        }
+    }
+
+    #[test]
+    fn osc_wbc_jacobians_jdot_mass_solve_rne_and_centroidal_momentum_match_exact_oracles() {
+        let xml = r#"
+<mujoco model="osc_wbc_oracle">
+  <compiler angle="radian" fusestatic="true"/>
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <worldbody>
+    <site name="w_anchor" pos="0.0 0.0 1.2"/>
+    <body name="torso" pos="0 0 0.6">
+      <joint name="j_root" type="free"/>
+      <inertial pos="0.02 -0.01 0.03" mass="3.0" diaginertia="0.08 0.09 0.07"/>
+      <geom name="torso_box" type="box" size="0.12 0.10 0.15"/>
+      <body name="upper_arm" pos="0.15 0 0.05">
+        <joint name="j_shoulder" type="hinge" axis="0 1 0" armature="0.05"/>
+        <inertial pos="0.15 0 0" mass="1.2" diaginertia="0.01 0.02 0.02"/>
+        <geom name="upper_cap" type="capsule" fromto="0 0 0 0.30 0 0" size="0.03"/>
+        <body name="forearm" pos="0.30 0 0">
+          <joint name="j_elbow" type="hinge" axis="0 0 1" armature="0.03"/>
+          <inertial pos="0.12 0 0" mass="0.8" diaginertia="0.008 0.012 0.012"/>
+          <geom name="fore_cap" type="capsule" fromto="0 0 0 0.25 0 0" size="0.025"/>
+          <body name="ee_tip" pos="0.25 0.02 -0.01">
+            <site name="ee_site" pos="0.03 0 0" size="0.01"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <tendon>
+    <spatial name="t_cable" armature="0.25">
+      <site site="w_anchor"/>
+      <site site="ee_site"/>
+    </spatial>
+  </tendon>
+  <keyframe>
+    <key name="k0" qpos="0.1 -0.2 0.65 0.96 0.12 -0.18 0.18 0.45 -0.60"
+         qvel="0.3 -0.2 0.1 0.4 -0.5 0.2 0.8 -0.7"/>
+  </keyframe>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions {
+                initial_keyframe: Some("k0".to_owned()),
+                ..RoboticsImportOptions::default()
+            },
+        )
+        .expect("load osc scene");
+
+        let nv = scene.world.model().dof_count();
+        assert_eq!(nv, 8);
+        // ee_tip was welded into forearm by fusestatic="true"!
+        assert!(scene.welded_link_by_name.contains_key("ee_tip"));
+
+        // 1. Site Jacobian J * qvel matches central Lie-manifold FD of site_pose_by_name!
+        let q0 = scene.world.qpos().to_vec();
+        let v0 = scene.world.qvel().to_vec();
+        let j_site = scene.site_jacobian_by_name("ee_site").expect("j_site");
+        let (v_lin_jac, v_ang_jac) = j_site.multiply_qvel(&v0).expect("j*v");
+        let model = Arc::clone(scene.world.model());
+        let eps = 1.0e-6;
+        let mut qp = q0.clone();
+        let mut qm = q0.clone();
+        integrate_pos_into(&model, &q0, &v0, eps, &mut qp).unwrap();
+        integrate_pos_into(&model, &q0, &v0, -eps, &mut qm).unwrap();
+        let cp_orig = scene.checkpoint_full();
+        scene.world.reset_state(0.0, &qp, &v0).unwrap();
+        let p_plus = scene.site_pose_by_name("ee_site").unwrap();
+        let j_plus = scene.site_jacobian_by_name("ee_site").unwrap();
+        scene.world.reset_state(0.0, &qm, &v0).unwrap();
+        let p_minus = scene.site_pose_by_name("ee_site").unwrap();
+        let j_minus = scene.site_jacobian_by_name("ee_site").unwrap();
+        scene.restore_full(&cp_orig).unwrap();
+
+        let dp_fd = (p_plus.translation() - p_minus.translation()).scale(1.0 / (2.0 * eps));
+        let dr_fd = p_plus
+            .rotation()
+            .compose(p_minus.rotation().inverse())
+            .unwrap()
+            .log()
+            .angular
+            .scale(1.0 / (2.0 * eps));
+        assert!(
+            (Vec3::new(v_lin_jac[0], v_lin_jac[1], v_lin_jac[2]) - dp_fd).norm() < 1.0e-7,
+            "site J_lin * v mismatch vs FD"
+        );
+        assert!(
+            (Vec3::new(v_ang_jac[0], v_ang_jac[1], v_ang_jac[2]) - dr_fd).norm() < 1.0e-7,
+            "site J_ang * v mismatch vs FD"
+        );
+
+        // 2. Site Jdot matches central FD (J(q+hv) - J(q-hv)) / (2h) to < 1e-6!
+        let jdot_site = scene
+            .site_jacobian_dot_by_name("ee_site")
+            .expect("jdot_site");
+        for d in 0..nv {
+            for k in 0..3 {
+                let fd_l = (j_plus.jac_lin[d][k] - j_minus.jac_lin[d][k]) / (2.0 * eps);
+                let fd_a = (j_plus.jac_ang[d][k] - j_minus.jac_ang[d][k]) / (2.0 * eps);
+                assert!(
+                    (jdot_site.jac_lin[d][k] - fd_l).abs() < 1.0e-6,
+                    "Jdot_lin[{d}][{k}]: an={} vs fd={fd_l}",
+                    jdot_site.jac_lin[d][k]
+                );
+                assert!(
+                    (jdot_site.jac_ang[d][k] - fd_a).abs() < 1.0e-6,
+                    "Jdot_ang[{d}][{k}]: an={} vs fd={fd_a}",
+                    jdot_site.jac_ang[d][k]
+                );
+            }
+        }
+
+        // 3. Welded child body pose & Jacobian + apply_cartesian_wrench == J^T * [f; tau]!
+        let p_ee = scene.body_pose_by_name("ee_tip").expect("p_ee");
+        let j_ee = scene.body_jacobian_by_name("ee_tip").expect("j_ee");
+        let f_w = [12.0, -7.5, 4.0];
+        let t_w = [-2.0, 3.5, 1.5];
+        let qfrc_jac = j_ee.transpose_multiply_wrench(f_w, t_w);
+        let mut qfrc_ft = vec![0.0; nv];
+        let forearm_idx = scene.welded_link_by_name["ee_tip"];
+        scene
+            .world
+            .apply_cartesian_wrench(
+                forearm_idx,
+                Vec3::new(f_w[0], f_w[1], f_w[2]),
+                Vec3::new(t_w[0], t_w[1], t_w[2]),
+                p_ee.translation(),
+                &mut qfrc_ft,
+            )
+            .expect("apply_ft");
+        for d in 0..nv {
+            assert!(
+                (qfrc_jac[d] - qfrc_ft[d]).abs() < 1.0e-12,
+                "apply_ft[{d}] {} vs J^T*w {}",
+                qfrc_ft[d],
+                qfrc_jac[d]
+            );
+        }
+
+        // 4. full_mass_matrix (incl. spatial tendon armature), solve_mass_matrix, bias_forces,
+        //    and inverse_dynamics_rne satisfy M*qacc + bias == RNE(qacc) and M^{-1}(M*x) == x!
+        let mass = scene.full_mass_matrix().expect("mass");
+        let bias = scene.bias_forces().expect("bias");
+        let qacc = [0.5, -0.3, 0.8, -0.4, 0.6, -0.2, 1.1, -0.9];
+        let tau_rne = scene.inverse_dynamics_rne(&qacc).expect("rne");
+        let mut m_qacc = vec![0.0; nv];
+        for r in 0..nv {
+            for c in 0..nv {
+                assert!(
+                    (mass[r * nv + c] - mass[c * nv + r]).abs() < 1.0e-13,
+                    "M not symmetric at ({r},{c})"
+                );
+                m_qacc[r] += mass[r * nv + c] * qacc[c];
+            }
+            let rhs_sum = m_qacc[r] + bias[r];
+            assert!(
+                (tau_rne[r] - rhs_sum).abs() < 1.0e-11,
+                "RNE[{r}]={} != (M*a + bias)={rhs_sum}",
+                tau_rne[r]
+            );
+        }
+        let solved = scene.solve_mass_matrix(&m_qacc).expect("solve_M");
+        for d in 0..nv {
+            assert!(
+                (solved[d] - qacc[d]).abs() < 1.0e-11,
+                "solve_mass_matrix[{d}]={} != qacc={}",
+                solved[d],
+                qacc[d]
+            );
+        }
+
+        // 5. Subtree kinematics match subtree_com_jacobian * qvel and subtree_angmom_matrix * qvel
+        //    to < 1e-12 on BOTH root torso AND child upper_arm/forearm links!
+        let sub = scene.subtree_kinematics().expect("subtree_kinematics");
+        for (li, name) in ["torso", "upper_arm", "forearm"].iter().enumerate() {
+            let j_com = scene.subtree_com_jacobian_by_name(name).expect("j_com");
+            let h_g = scene.subtree_angmom_matrix_by_name(name).expect("h_g");
+            let mut v_com_j = [0.0; 3];
+            let mut l_sub_h = [0.0; 3];
+            for d in 0..nv {
+                for k in 0..3 {
+                    v_com_j[k] += j_com[d][k] * v0[d];
+                    l_sub_h[k] += h_g[d][k] * v0[d];
+                }
+            }
+            for k in 0..3 {
+                assert!(
+                    (sub.linvel_world[li][k] - v_com_j[k]).abs() < 1.0e-12,
+                    "link {name} linvel[{k}] mismatch: {} vs {}",
+                    sub.linvel_world[li][k],
+                    v_com_j[k]
+                );
+                assert!(
+                    (sub.angmom_world[li][k] - l_sub_h[k]).abs() < 1.0e-12,
+                    "link {name} angmom[{k}] mismatch: {} vs {}",
+                    sub.angmom_world[li][k],
+                    l_sub_h[k]
+                );
+            }
+        }
     }
 }

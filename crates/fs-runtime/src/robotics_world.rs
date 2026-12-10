@@ -94,9 +94,11 @@ pub use fs_viz::debug_scene::{
 use fs_viz::debug_scene::perceptual_heatmap_rgba;
 pub use fs_mbd::articulated::com_frame::InvWeight0;
 use fs_mbd::articulated::com_frame::{
-    ComFrameError, ComFrameWorkspace, com_apply_ft_into, com_jac_dif_pair_world_into,
-    com_point_jacobian_world_into, com_pos_into, com_vel_into, compute_invweight0,
-    normalize_qpos_quats_into,
+    ComFrameError, ComFrameWorkspace, com_apply_ft_into, com_crb_into, com_jac_dif_pair_world_into,
+    com_point_jacobian_dot_local_into, com_point_jacobian_dot_world_into,
+    com_point_jacobian_local_into, com_point_jacobian_world_into, com_pos_into, com_rne_into,
+    com_subtree_angmom_matrix_into, com_subtree_com_jacobian_into, com_subtree_momentum_into,
+    com_vel_into, compute_invweight0, normalize_qpos_quats_into,
 };
 pub use fs_mbd::articulated::discrete_metric::{
     CoupledIslandStepReceipt, PgsNesterovConfig, PgsNesterovReceipt, QaccSmoothSkipReason,
@@ -735,6 +737,92 @@ impl ConstraintImpedance {
             self.solimp.unwrap_or(default_solimp),
         )
     }
+}
+
+/// World-frame 6D spatial Jacobian (`3×nv` linear `jac_lin` + `3×nv` angular `jac_ang`,
+/// stored per DoF column `0..nv`) for a point rigidly attached to an articulated link
+/// (MuJoCo `mj_jac` / `mj_jacBody` / `mj_jacSite` / `mj_jacGeom` / `mj_jacDot`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpatialJacobian {
+    /// Linear velocity (or `dJ_p/dt`) columns `J_p[:, d]` (`[m/s per qvel_d]`, length `nv`).
+    pub jac_lin: Vec<[f64; 3]>,
+    /// Angular velocity (or `dJ_r/dt`) columns `J_r[:, d]` (`[rad/s per qvel_d]`, length `nv`).
+    pub jac_ang: Vec<[f64; 3]>,
+}
+
+impl SpatialJacobian {
+    /// Construct an all-zero spatial Jacobian of dimension `nv` (e.g. for static world or mocap mounts).
+    #[must_use]
+    pub fn zeros(nv: usize) -> Self {
+        Self {
+            jac_lin: vec![[0.0; 3]; nv],
+            jac_ang: vec![[0.0; 3]; nv],
+        }
+    }
+
+    /// Number of generalized velocity columns (`nv`).
+    #[must_use]
+    pub fn dof_count(&self) -> usize {
+        self.jac_lin.len()
+    }
+
+    /// Multiply `(J_lin * qvel, J_ang * qvel)` in world coordinates.
+    pub fn multiply_qvel(&self, qvel: &[f64]) -> Result<([f64; 3], [f64; 3]), RoboticsWorldError> {
+        if qvel.len() != self.jac_lin.len() || self.jac_ang.len() != self.jac_lin.len() {
+            return Err(RoboticsWorldError::Invalid(
+                "SpatialJacobian::multiply_qvel length mismatch",
+            ));
+        }
+        let mut v_lin = [0.0_f64; 3];
+        let mut v_ang = [0.0_f64; 3];
+        for (d, &qd) in qvel.iter().enumerate() {
+            let jl = self.jac_lin[d];
+            let ja = self.jac_ang[d];
+            v_lin[0] += jl[0] * qd;
+            v_lin[1] += jl[1] * qd;
+            v_lin[2] += jl[2] * qd;
+            v_ang[0] += ja[0] * qd;
+            v_ang[1] += ja[1] * qd;
+            v_ang[2] += ja[2] * qd;
+        }
+        Ok((v_lin, v_ang))
+    }
+
+    /// Map a world-frame Cartesian wrench `(force_world [N], torque_world [N·m])` to
+    /// generalized joint torques `Jᵀ [f; τ]` (`len == nv`).
+    #[must_use]
+    pub fn transpose_multiply_wrench(
+        &self,
+        force_world: [f64; 3],
+        torque_world: [f64; 3],
+    ) -> Vec<f64> {
+        let nv = self.jac_lin.len().min(self.jac_ang.len());
+        let mut qfrc = Vec::with_capacity(nv);
+        for d in 0..nv {
+            let jl = self.jac_lin[d];
+            let ja = self.jac_ang[d];
+            let f_dot = jl[0] * force_world[0] + jl[1] * force_world[1] + jl[2] * force_world[2];
+            let t_dot = ja[0] * torque_world[0] + ja[1] * torque_world[1] + ja[2] * torque_world[2];
+            qfrc.push(f_dot + t_dot);
+        }
+        qfrc
+    }
+}
+
+/// World-frame subtree center-of-mass kinematics and centroidal angular momentum
+/// about each link's subtree CoM (MuJoCo `subtree_mass`, `subtree_com`,
+/// `subtree_linvel`, `subtree_angmom`, length `link_count()`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubtreeKinematics {
+    /// Total mass `[kg]` of the subtree rooted at each link.
+    pub mass_kg: Vec<f64>,
+    /// World-frame center of mass `[m]` of each link's subtree.
+    pub com_world: Vec<[f64; 3]>,
+    /// World-frame linear velocity `[m/s]` of each link's subtree CoM.
+    pub linvel_world: Vec<[f64; 3]>,
+    /// World-frame centroidal angular momentum `[kg·m²/s]` of each link's subtree
+    /// expressed about its own `com_world[link]`.
+    pub angmom_world: Vec<[f64; 3]>,
 }
 
 /// Physical impedance, speculative margin, budget, and sleep settings for [`RoboticsWorld`].
@@ -6620,6 +6708,586 @@ impl RoboticsWorld {
             point_world,
             normal_world,
         }))
+    }
+
+    /// Compute the current world pose `T_world_from_link` of articulated `link`
+    /// (MuJoCo `xpos`/`xquat`, non-mutating).
+    pub fn body_pose(&mut self, link: usize) -> Result<Se3, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid("body_pose link index out of range"));
+        }
+        let fk = forward_kinematics_into(
+            &self.model,
+            BaseState::stationary(Se3::identity()),
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        Ok(fk.world_from_link[link])
+    }
+
+    /// Compute the current world pose `T_world_from_geom` of registered `geom_id`
+    /// (articulated, kinematic mocap, or static world; MuJoCo `geom_xpos`/`geom_xmat`).
+    pub fn geom_pose(&mut self, geom_id: usize) -> Result<Se3, RoboticsWorldError> {
+        if geom_id >= self.geoms.len() {
+            return Err(RoboticsWorldError::Invalid("geom_pose geom_id out of range"));
+        }
+        let fk = forward_kinematics_into(
+            &self.model,
+            BaseState::stationary(Se3::identity()),
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        resolve_geom_world_pose(&self.geoms[geom_id], fk.world_from_link, &self.mocap_poses)
+    }
+
+    /// Assemble the world-frame 6D spatial Jacobian (`3×nv` linear + `3×nv` angular) for
+    /// a world-space point `point_world` rigidly attached to `link` (MuJoCo `mj_jac`).
+    pub fn point_jacobian(
+        &mut self,
+        link: usize,
+        point_world: Vec3,
+    ) -> Result<SpatialJacobian, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "point_jacobian link index out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        let nv = self.model.dof_count();
+        let mut jac_ang = vec![[0.0_f64; 3]; nv];
+        let mut jac_lin = vec![[0.0_f64; 3]; nv];
+        com_point_jacobian_world_into(&self.com_ws, link, point_world, &mut jac_ang, &mut jac_lin)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        Ok(SpatialJacobian { jac_lin, jac_ang })
+    }
+
+    /// Assemble the 0-ULP translation-invariant world-frame 6D spatial Jacobian for a
+    /// link-local point `point_in_link` attached to `link`.
+    pub fn point_jacobian_local(
+        &mut self,
+        link: usize,
+        point_in_link: Vec3,
+    ) -> Result<SpatialJacobian, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "point_jacobian_local link index out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        let nv = self.model.dof_count();
+        let mut jac_ang = vec![[0.0_f64; 3]; nv];
+        let mut jac_lin = vec![[0.0_f64; 3]; nv];
+        com_point_jacobian_local_into(
+            &self.com_ws,
+            link,
+            point_in_link,
+            &mut jac_ang,
+            &mut jac_lin,
+        )
+        .map_err(RoboticsWorldError::ComFrame)?;
+        Ok(SpatialJacobian { jac_lin, jac_ang })
+    }
+
+    /// Assemble the exact time derivative `dJ/dt` of the world-frame 6D spatial Jacobian
+    /// for a world-space point `point_world` attached to `link` (MuJoCo `mj_jacDot`,
+    /// for operational-space WBC `x_ddot = J * qacc + J_dot * qvel`).
+    pub fn point_jacobian_dot(
+        &mut self,
+        link: usize,
+        point_world: Vec3,
+    ) -> Result<SpatialJacobian, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "point_jacobian_dot link index out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        com_vel_into(&self.model, base, &self.qvel, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        let nv = self.model.dof_count();
+        let mut jac_ang = vec![[0.0_f64; 3]; nv];
+        let mut jac_lin = vec![[0.0_f64; 3]; nv];
+        com_point_jacobian_dot_world_into(
+            &self.com_ws,
+            link,
+            point_world,
+            &mut jac_ang,
+            &mut jac_lin,
+        )
+        .map_err(RoboticsWorldError::ComFrame)?;
+        Ok(SpatialJacobian { jac_lin, jac_ang })
+    }
+
+    /// Assemble the exact time derivative `dJ/dt` of the 6D spatial Jacobian for a
+    /// link-local point `point_in_link` attached to `link` (0-ULP translation invariant).
+    pub fn point_jacobian_dot_local(
+        &mut self,
+        link: usize,
+        point_in_link: Vec3,
+    ) -> Result<SpatialJacobian, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "point_jacobian_dot_local link index out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        com_vel_into(&self.model, base, &self.qvel, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        let nv = self.model.dof_count();
+        let mut jac_ang = vec![[0.0_f64; 3]; nv];
+        let mut jac_lin = vec![[0.0_f64; 3]; nv];
+        com_point_jacobian_dot_local_into(
+            &self.com_ws,
+            link,
+            point_in_link,
+            &mut jac_ang,
+            &mut jac_lin,
+        )
+        .map_err(RoboticsWorldError::ComFrame)?;
+        Ok(SpatialJacobian { jac_lin, jac_ang })
+    }
+
+    /// Assemble the world-frame 6D spatial Jacobian at the frame origin of `link`
+    /// (MuJoCo `mj_jacBody`).
+    pub fn body_jacobian(&mut self, link: usize) -> Result<SpatialJacobian, RoboticsWorldError> {
+        self.point_jacobian_local(link, Vec3::new(0.0, 0.0, 0.0))
+    }
+
+    /// Assemble the world-frame 6D spatial Jacobian at the center of mass `xipos[link]`
+    /// of `link` (MuJoCo `mj_jacBodyCom`).
+    pub fn body_com_jacobian(&mut self, link: usize) -> Result<SpatialJacobian, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "body_com_jacobian link index out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        let com_world = self.com_ws.xipos()[link];
+        let nv = self.model.dof_count();
+        let mut jac_ang = vec![[0.0_f64; 3]; nv];
+        let mut jac_lin = vec![[0.0_f64; 3]; nv];
+        com_point_jacobian_world_into(&self.com_ws, link, com_world, &mut jac_ang, &mut jac_lin)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        Ok(SpatialJacobian { jac_lin, jac_ang })
+    }
+
+    /// Assemble the world-frame 6D spatial Jacobian at the origin of registered `geom_id`
+    /// (MuJoCo `mj_jacGeom`; returns all-zero columns for static world and mocap geoms).
+    pub fn geom_jacobian(&mut self, geom_id: usize) -> Result<SpatialJacobian, RoboticsWorldError> {
+        let Some(g) = self.geoms.get(geom_id) else {
+            return Err(RoboticsWorldError::Invalid("geom_jacobian geom_id out of range"));
+        };
+        match g.link {
+            Some(li) => {
+                let pt = g.local_pose.translation();
+                self.point_jacobian_local(li, pt)
+            }
+            None => Ok(SpatialJacobian::zeros(self.model.dof_count())),
+        }
+    }
+
+    /// Assemble the `3 × nv` world-frame subtree center-of-mass Jacobian `J_com`
+    /// (`v_com[link] = J_com * qvel`, MuJoCo `mj_jacSubtreeCom`) in `O(nv)`.
+    pub fn subtree_com_jacobian(
+        &mut self,
+        link: usize,
+    ) -> Result<Vec<[f64; 3]>, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "subtree_com_jacobian link index out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        com_crb_into(&mut self.com_ws).map_err(RoboticsWorldError::ComFrame)?;
+        let mut out = vec![[0.0_f64; 3]; self.model.dof_count()];
+        com_subtree_com_jacobian_into(&self.com_ws, link, &mut out)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        Ok(out)
+    }
+
+    /// Assemble the `3 × nv` centroidal angular momentum matrix `H_G` about
+    /// `subtree_com[link]` (`L_subtree = H_G * qvel`, MuJoCo `mj_angmomMat`) in `O(nv)`.
+    pub fn subtree_angmom_matrix(
+        &mut self,
+        link: usize,
+    ) -> Result<Vec<[f64; 3]>, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "subtree_angmom_matrix link index out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        com_crb_into(&mut self.com_ws).map_err(RoboticsWorldError::ComFrame)?;
+        let mut out = vec![[0.0_f64; 3]; self.model.dof_count()];
+        com_subtree_angmom_matrix_into(&self.com_ws, link, &mut out)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        Ok(out)
+    }
+
+    /// Evaluate subtree masses, centers of mass, linear velocities, and centroidal
+    /// angular momenta about each subtree's own CoM (MuJoCo `mj_subtreeVel`).
+    pub fn subtree_kinematics(&mut self) -> Result<SubtreeKinematics, RoboticsWorldError> {
+        let base = BaseState::stationary(Se3::identity());
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        com_vel_into(&self.model, base, &self.qvel, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        com_subtree_momentum_into(&mut self.com_ws).map_err(RoboticsWorldError::ComFrame)?;
+
+        let nlink = self.model.link_count();
+        let mut mass_kg = Vec::with_capacity(nlink);
+        let mut com_world = Vec::with_capacity(nlink);
+        let mut linvel_world = Vec::with_capacity(nlink);
+        let mut angmom_world = Vec::with_capacity(nlink);
+        let masses = self.com_ws.subtree_mass();
+        let coms = self.com_ws.subtree_com();
+        let rel_coms = self.com_ws.rel_subtree_com();
+        let moms = self.com_ws.subtree_momentum();
+
+        for i in 0..nlink {
+            let mut root = i;
+            while let Some(p) = self.model.links()[root].parent() {
+                root = p;
+            }
+            let m = masses[i];
+            let c = coms[i];
+            let mom = moms[i];
+            let l_root = Vec3::new(mom[0], mom[1], mom[2]);
+            let p_lin = Vec3::new(mom[3], mom[4], mom[5]);
+            let shift = rel_coms[i] - rel_coms[root];
+            let l_sub = l_root - shift.cross(p_lin);
+            let v_lin = if m > 1.0e-12 {
+                p_lin.scale(1.0 / m)
+            } else {
+                Vec3::new(0.0, 0.0, 0.0)
+            };
+            mass_kg.push(m);
+            com_world.push([c.x, c.y, c.z]);
+            linvel_world.push([v_lin.x, v_lin.y, v_lin.z]);
+            angmom_world.push([l_sub.x, l_sub.y, l_sub.z]);
+        }
+        Ok(SubtreeKinematics {
+            mass_kg,
+            com_world,
+            linvel_world,
+            angmom_world,
+        })
+    }
+
+    /// Accumulate generalized torques `qfrc_out += Jᵀ [torque_world; force_world]` for a
+    /// world-frame wrench applied at `point_world` on `link` in `O(depth)` (MuJoCo `mj_applyFT`).
+    pub fn apply_cartesian_wrench(
+        &mut self,
+        link: usize,
+        force_world: Vec3,
+        torque_world: Vec3,
+        point_world: Vec3,
+        qfrc_out: &mut [f64],
+    ) -> Result<(), RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "apply_cartesian_wrench link index out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        com_apply_ft_into(
+            &self.com_ws,
+            link,
+            force_world,
+            torque_world,
+            point_world,
+            qfrc_out,
+        )
+        .map_err(RoboticsWorldError::ComFrame)?;
+        Ok(())
+    }
+
+    /// Assemble the full row-major `nv × nv` symmetric positive-definite generalized mass
+    /// matrix `M(q)` including link spatial inertias, joint armature, and reflected tendon
+    /// armature `Σ a_t J_tᵀ J_t` (MuJoCo `mj_fullM`, non-mutating).
+    pub fn full_mass_matrix(&mut self) -> Result<Vec<f64>, RoboticsWorldError> {
+        let nv = self.model.dof_count();
+        let mut mass = vec![0.0_f64; nv * nv];
+        if nv == 0 {
+            return Ok(mass);
+        }
+        crba_into_masked(&self.model, &self.qpos, None, &mut self.art_ws, &mut self.imp_mass)
+            .map_err(RoboticsWorldError::Articulated)?;
+        let pattern = self.metric_ws.pattern();
+        let row_adr = pattern.row_adr();
+        let row_nnz = pattern.row_nnz();
+        let col_ind = pattern.col_ind();
+        let vals = self.imp_mass.values();
+        for row in 0..nv {
+            let start = row_adr[row];
+            let end = start + row_nnz[row];
+            for k in start..end {
+                let col = col_ind[k];
+                let v = vals[k];
+                mass[row * nv + col] = v;
+                mass[col * nv + row] = v;
+            }
+        }
+        let has_tendon_armature = self.tendons.iter().any(|t| t.spec().armature > 0.0);
+        if has_tendon_armature {
+            let base = BaseState::stationary(Se3::identity());
+            let fk = forward_kinematics_into(
+                &self.model,
+                base,
+                &self.qpos,
+                &self.qvel,
+                &mut self.art_ws,
+            )
+            .map_err(RoboticsWorldError::Articulated)?;
+            let kin_ref = KinematicsRef {
+                world_from_link: fk.world_from_link,
+                body_twist: fk.body_twist,
+            };
+            for (ti, tendon) in self.tendons.iter().enumerate() {
+                let arm = tendon.spec().armature;
+                if arm > 0.0 {
+                    let _ = evaluate_tendon_into(
+                        &self.model,
+                        base,
+                        &kin_ref,
+                        &self.qpos,
+                        &self.qvel,
+                        tendon,
+                        self.tendon_plastic[ti],
+                        &mut self.tendon_ws[ti],
+                        None,
+                    )
+                    .map_err(RoboticsWorldError::Tendon)?;
+                    accumulate_armature_mass_dense(
+                        nv,
+                        arm,
+                        self.tendon_ws[ti].sparse_colind(),
+                        self.tendon_ws[ti].sparse_values(),
+                        &mut mass,
+                    )
+                    .map_err(RoboticsWorldError::Tendon)?;
+                }
+            }
+        }
+        Ok(mass)
+    }
+
+    /// Solve `M(q) x = rhs` for `x = M(q)⁻¹ rhs` using `O(n)` sparse tree LDLᵀ when no
+    /// reflected tendon armature is present, or exact deterministic dense Cholesky when
+    /// reflected tendon armature `Σ a_t J_tᵀ J_t` couples across branches (MuJoCo `mj_solveM`).
+    pub fn solve_mass_matrix(&mut self, rhs: &[f64]) -> Result<Vec<f64>, RoboticsWorldError> {
+        let nv = self.model.dof_count();
+        if rhs.len() != nv {
+            return Err(RoboticsWorldError::Invalid(
+                "solve_mass_matrix rhs length mismatch",
+            ));
+        }
+        if !rhs.iter().all(|v| v.is_finite()) {
+            return Err(RoboticsWorldError::Invalid(
+                "solve_mass_matrix rhs must be finite",
+            ));
+        }
+        if nv == 0 {
+            return Ok(Vec::new());
+        }
+        let has_tendon_armature = self.tendons.iter().any(|t| t.spec().armature > 0.0);
+        let mut out = vec![0.0_f64; nv];
+        if has_tendon_armature {
+            let mass = self.full_mass_matrix()?;
+            let all_active = vec![true; nv];
+            solve_spd_dense_masked(nv, &mass, &all_active, rhs, &mut out)?;
+        } else {
+            crba_into_masked(&self.model, &self.qpos, None, &mut self.art_ws, &mut self.imp_mass)
+                .map_err(RoboticsWorldError::Articulated)?;
+            self.imp_factor
+                .factor_into(&self.imp_mass)
+                .map_err(RoboticsWorldError::Articulated)?;
+            self.imp_factor
+                .solve_into(rhs, &mut out)
+                .map_err(RoboticsWorldError::Articulated)?;
+        }
+        Ok(out)
+    }
+
+    /// Evaluate the exact generalized bias force vector `qfrc_bias = C(q, v) v + g(q)`
+    /// (including reflected spatial tendon armature Coriolis bias `Σ a_t J_tᵀ (Jdot_t v)`)
+    /// via CoM-frame RNE (MuJoCo `qfrc_bias`, non-mutating).
+    pub fn bias_forces(&mut self) -> Result<Vec<f64>, RoboticsWorldError> {
+        let nv = self.model.dof_count();
+        let mut bias = vec![0.0_f64; nv];
+        if nv == 0 {
+            return Ok(bias);
+        }
+        let base = BaseState::stationary(Se3::identity());
+        let gravity = Vec3::new(
+            self.config.gravity_world[0],
+            self.config.gravity_world[1],
+            self.config.gravity_world[2],
+        );
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        com_vel_into(&self.model, base, &self.qvel, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        com_rne_into(
+            &self.model,
+            base,
+            &self.qvel,
+            None,
+            gravity,
+            None,
+            &mut self.com_ws,
+            &mut bias,
+        )
+        .map_err(RoboticsWorldError::ComFrame)?;
+        let has_tendon_armature = self.tendons.iter().any(|t| t.spec().armature > 0.0);
+        if has_tendon_armature {
+            let fk = forward_kinematics_into(
+                &self.model,
+                base,
+                &self.qpos,
+                &self.qvel,
+                &mut self.art_ws,
+            )
+            .map_err(RoboticsWorldError::Articulated)?;
+            let kin_ref = KinematicsRef {
+                world_from_link: fk.world_from_link,
+                body_twist: fk.body_twist,
+            };
+            for (ti, tendon) in self.tendons.iter().enumerate() {
+                let arm = tendon.spec().armature;
+                if arm > 0.0 {
+                    let ev = evaluate_tendon_into(
+                        &self.model,
+                        base,
+                        &kin_ref,
+                        &self.qpos,
+                        &self.qvel,
+                        tendon,
+                        self.tendon_plastic[ti],
+                        &mut self.tendon_ws[ti],
+                        None,
+                    )
+                    .map_err(RoboticsWorldError::Tendon)?;
+                    if ev.jdot_qvel != 0.0 {
+                        accumulate_armature_coriolis_bias(
+                            arm,
+                            ev.jdot_qvel,
+                            self.tendon_ws[ti].sparse_colind(),
+                            self.tendon_ws[ti].sparse_values(),
+                            &mut bias,
+                        )
+                        .map_err(RoboticsWorldError::Tendon)?;
+                    }
+                }
+            }
+        }
+        Ok(bias)
+    }
+
+    /// Evaluate exact smooth inverse dynamics `τ = M(q) qacc + C(q, v) v + g(q)`
+    /// (including link inertias, joint armature, and reflected tendon inertia + spatial
+    /// Coriolis bias) via CoM-frame RNE (MuJoCo `mj_rne` with `flg_acc = 1`, for
+    /// computed-torque / operational-space control; non-mutating).
+    pub fn inverse_dynamics_rne(&mut self, qacc: &[f64]) -> Result<Vec<f64>, RoboticsWorldError> {
+        let nv = self.model.dof_count();
+        if qacc.len() != nv {
+            return Err(RoboticsWorldError::Invalid(
+                "inverse_dynamics_rne qacc length mismatch",
+            ));
+        }
+        if !qacc.iter().all(|v| v.is_finite()) {
+            return Err(RoboticsWorldError::Invalid(
+                "inverse_dynamics_rne qacc must be finite",
+            ));
+        }
+        let mut tau = vec![0.0_f64; nv];
+        if nv == 0 {
+            return Ok(tau);
+        }
+        let base = BaseState::stationary(Se3::identity());
+        let gravity = Vec3::new(
+            self.config.gravity_world[0],
+            self.config.gravity_world[1],
+            self.config.gravity_world[2],
+        );
+        com_pos_into(&self.model, base, &self.qpos, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        com_vel_into(&self.model, base, &self.qvel, &mut self.com_ws)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        com_rne_into(
+            &self.model,
+            base,
+            &self.qvel,
+            Some(qacc),
+            gravity,
+            None,
+            &mut self.com_ws,
+            &mut tau,
+        )
+        .map_err(RoboticsWorldError::ComFrame)?;
+        let has_tendon_armature = self.tendons.iter().any(|t| t.spec().armature > 0.0);
+        if has_tendon_armature {
+            let fk = forward_kinematics_into(
+                &self.model,
+                base,
+                &self.qpos,
+                &self.qvel,
+                &mut self.art_ws,
+            )
+            .map_err(RoboticsWorldError::Articulated)?;
+            let kin_ref = KinematicsRef {
+                world_from_link: fk.world_from_link,
+                body_twist: fk.body_twist,
+            };
+            for (ti, tendon) in self.tendons.iter().enumerate() {
+                let arm = tendon.spec().armature;
+                if arm > 0.0 {
+                    let ev = evaluate_tendon_into(
+                        &self.model,
+                        base,
+                        &kin_ref,
+                        &self.qpos,
+                        &self.qvel,
+                        tendon,
+                        self.tendon_plastic[ti],
+                        &mut self.tendon_ws[ti],
+                        None,
+                    )
+                    .map_err(RoboticsWorldError::Tendon)?;
+                    let cols = self.tendon_ws[ti].sparse_colind();
+                    let vals = self.tendon_ws[ti].sparse_values();
+                    let mut jt_a = 0.0_f64;
+                    for (&c, &v) in cols.iter().zip(vals.iter()) {
+                        jt_a += v * qacc[c];
+                    }
+                    let scalar = arm * (jt_a + ev.jdot_qvel);
+                    for (&c, &v) in cols.iter().zip(vals.iter()) {
+                        tau[c] += scalar * v;
+                    }
+                }
+            }
+        }
+        Ok(tau)
     }
 
     /// Compute discrete-time finite-difference state-transition Jacobians
