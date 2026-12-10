@@ -65,9 +65,15 @@ use fs_control::dcmotor::{
 use fs_exec::Cx;
 use fs_ga::{Se3, Vec3};
 use fs_geom::heightfield::HeightFieldChart;
+pub use fs_io::asset_cache::ZipReadLimits;
+use fs_io::asset_cache::{
+    resolve_mjz_entry_xml, unpack_stored_zip, validate_relative_asset_path,
+};
 use fs_io::mjcf::{
     MjcfActuator, MjcfActuatorKind, MjcfOption, MjcfParseOptions, MjcfSensor, MjcfSolRef,
+    parse_mjcf_str_with_options,
 };
+use fs_io::{obj, ply, stl};
 use fs_io::urdf::{RobotImportReceipt, UrdfParseOptions};
 use fs_mbd::articulated::discrete_metric::ArticulatedIntegrator;
 use fs_mbd::articulated::tendon::{
@@ -93,8 +99,10 @@ use fs_mbd::sensors::{
 };
 use fs_mbd_material::robot_import::{
     ImportError, ImportedRobotModel, LoweredActuator, LoweredKeyframe, LoweredSensorBank,
-    LoweredShape, RobotImportOptions, import_mjcf_str, import_urdf_str,
+    LoweredShape, RobotImportOptions, import_urdf_str, lower_mjcf, mjcf_mesh_transform,
+    transform_mjcf_mesh_vertices,
 };
+use fs_query::hull::{ConvexHull, DEFAULT_COPLANAR_ANGLE_TOL_RAD};
 use fs_query::primitives::ColliderShape;
 use fs_query::sdf::octree_sdf::TriangleBvh;
 use fs_scenario::sensor::robotics::{
@@ -111,13 +119,13 @@ use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
     ConstraintImpedance, DebugOverlayOptions, DebugScene, EllipsoidFluidCoeffs, EllipsoidFluidGeom,
-    ExternalContact, FluidMedium, GeomSurfaceVelocity, InteractiveFrameReport, OuControlNoise,
-    PgsNesterovConfig, PreparedSubstep, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint,
-    RoboticsWorldConfig, RoboticsWorldError, SimControlError, SimHistory, SmoothVelJacobianConfig,
-    SparseVelDerivRow, StepControl, TactileEvalConfig, TactileEvalReceipt, TactileScratch,
-    TactileTaxelSensor, TouchGridReceipt, TouchGridSensor, TransitionFdConfig,
-    TransitionLinearization, WorldCommand, WorldFwdInvAudit, WorldGeom, WorldParitySnapshot,
-    WorldShape, WorldSmoothVelJacobian, WorldStepReport,
+    ExternalContact, FluidMedium, GeomDistanceOutcome, GeomSurfaceVelocity, InteractiveFrameReport,
+    ObjectDistanceOutcome, OuControlNoise, PgsNesterovConfig, PreparedSubstep, RoboticsSolverLane,
+    RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig, RoboticsWorldError,
+    SimControlError, SimHistory, SmoothVelJacobianConfig, SparseVelDerivRow, StepControl,
+    TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
+    TouchGridSensor, TransitionFdConfig, TransitionLinearization, WorldCommand, WorldFwdInvAudit,
+    WorldGeom, WorldParitySnapshot, WorldShape, WorldSmoothVelJacobian, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -174,6 +182,8 @@ pub enum RoboticsImportError {
         /// Reason the actuator requires an explicit stateful controller.
         reason: &'static str,
     },
+    /// `.mjz` archive unpacking, entry XML resolution, or embedded STL/OBJ/PLY mesh decoding failed.
+    Archive(String),
 }
 
 impl fmt::Display for RoboticsImportError {
@@ -206,6 +216,7 @@ impl fmt::Display for RoboticsImportError {
                 f,
                 "actuator #{index} ({name:?}) unsupported in stateless command_from_ctrl: {reason}"
             ),
+            Self::Archive(detail) => write!(f, "archive/asset load error: {detail}"),
         }
     }
 }
@@ -266,8 +277,11 @@ pub struct RoboticsImportOptions {
     pub apply_mjcf_options: bool,
     /// Optional named keyframe selecting the initial `(qpos, qvel)` state.
     pub initial_keyframe: Option<String>,
-    /// Caller-supplied triangle mesh BVHs keyed by MJCF mesh asset name.
+    /// Caller-supplied triangle mesh BVHs keyed by MJCF mesh asset name (for Mesh-vs-SDF).
     pub mesh_geoms: BTreeMap<String, Arc<TriangleBvh>>,
+    /// Caller-supplied or auto-built convex hulls keyed by MJCF mesh asset name
+    /// (collides against planes, primitives, hulls, heightfields, and SDFs via GJK/EPA + MultiCCD).
+    pub hull_geoms: BTreeMap<String, Arc<ConvexHull>>,
     /// Caller-supplied heightfield charts keyed by MJCF hfield asset name.
     pub heightfields: BTreeMap<String, Arc<HeightFieldChart>>,
     /// When `false` (default), colliding `Mesh`/`Hfield` geoms without a
@@ -283,6 +297,7 @@ impl Default for RoboticsImportOptions {
             apply_mjcf_options: true,
             initial_keyframe: None,
             mesh_geoms: BTreeMap::new(),
+            hull_geoms: BTreeMap::new(),
             heightfields: BTreeMap::new(),
             skip_unsupported_shapes: false,
         }
@@ -459,6 +474,8 @@ pub struct LoadedRoboticsScene {
     pub site_index_by_name: BTreeMap<String, usize>,
     /// Lookup from surviving link name -> `ArticulatedModel` link index.
     pub link_index_by_name: BTreeMap<String, usize>,
+    /// Lookup from welded child body name -> surviving `ArticulatedModel` link index.
+    pub welded_link_by_name: BTreeMap<String, usize>,
     /// Lookup from source joint name -> `ArticulatedModel` link index.
     pub joint_link_by_name: BTreeMap<String, usize>,
     /// Upstream MJCF/URDF import and quarantine receipt.
@@ -474,13 +491,147 @@ pub struct LoadedRoboticsScene {
 
 impl LoadedRoboticsScene {
     /// Parse and load an MJCF XML string directly into a live [`LoadedRoboticsScene`].
+    ///
+    /// Inline `<mesh name="..." vertex="..." face="..."/>` assets automatically construct
+    /// MuJoCo-aligned [`ConvexHull`] colliders (honoring `scale`, `refpos`, `refquat`, and
+    /// `maxhullvert`) when not overridden by `load_opts.mesh_geoms` / `load_opts.hull_geoms`.
     pub fn from_mjcf_str(
         xml: &str,
         import_opts: &RobotImportOptions,
         load_opts: &RoboticsImportOptions,
     ) -> Result<Self, RoboticsImportError> {
-        let imported = import_mjcf_str(xml, &MjcfParseOptions::default(), import_opts)?;
-        Self::from_imported(&imported, load_opts)
+        Self::from_mjcf_with_assets(
+            xml,
+            "",
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &MjcfParseOptions::default(),
+            import_opts,
+            load_opts,
+        )
+    }
+
+    /// Parse and load an MJCF XML string together with deterministic in-memory `<include>`
+    /// XML files (`virtual_xml_files`) and binary `.stl`/`.obj`/`.ply` mesh assets
+    /// (`binary_assets`), with zero hidden filesystem reads.
+    ///
+    /// Every referenced `<mesh file="..."/>` found in `binary_assets` is decoded into raw
+    /// vertices/triangles before lowering (so `inertiafromgeom` computes exact mesh mass
+    /// and inertia) and compiled into a MuJoCo-aligned [`ConvexHull`] collider in
+    /// `RoboticsImportOptions::hull_geoms` (honoring `scale`, `refpos`, `refquat`, and
+    /// `maxhullvert`).
+    pub fn from_mjcf_with_assets(
+        xml: &str,
+        entry_dir: &str,
+        virtual_xml_files: &BTreeMap<String, String>,
+        binary_assets: &BTreeMap<String, Vec<u8>>,
+        parse_opts: &MjcfParseOptions,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        let mut eff_parse = parse_opts.clone();
+        for (k, v) in virtual_xml_files {
+            eff_parse
+                .virtual_files
+                .entry(k.clone())
+                .or_insert_with(|| v.clone());
+        }
+        let mut doc = parse_mjcf_str_with_options(xml, &eff_parse)
+            .map_err(|e| RoboticsImportError::Import(ImportError::Mjcf(e)))?;
+
+        let mut eff_load = load_opts.clone();
+        let mesh_subdir = doc
+            .compiler
+            .mesh_dir
+            .as_deref()
+            .or(doc.compiler.asset_dir.as_deref());
+        let strip_path = doc.compiler.strip_path;
+
+        for mesh in &mut doc.assets.meshes {
+            if mesh.vertices.is_empty()
+                && let Some(ref raw_file) = mesh.file
+                && let Some((matched_path, bytes)) =
+                    lookup_binary_asset(binary_assets, entry_dir, mesh_subdir, strip_path, raw_file)
+            {
+                let (verts, faces) = decode_mesh_asset_bytes(matched_path, bytes)?;
+                mesh.vertices = verts;
+                mesh.faces = faces;
+            }
+            if !mesh.vertices.is_empty()
+                && !eff_load.mesh_geoms.contains_key(&mesh.name)
+                && !eff_load.hull_geoms.contains_key(&mesh.name)
+            {
+                let xform = mjcf_mesh_transform(mesh);
+                let aligned = transform_mjcf_mesh_vertices(&mesh.vertices, &xform)?;
+                if let Ok(hull) = ConvexHull::from_points_capped(
+                    &aligned,
+                    xform.max_hull_vert,
+                    DEFAULT_COPLANAR_ANGLE_TOL_RAD,
+                ) {
+                    eff_load.hull_geoms.insert(mesh.name.clone(), Arc::new(hull));
+                }
+            }
+        }
+
+        let imported = lower_mjcf(&doc, import_opts)?;
+        Self::from_imported(&imported, &eff_load)
+    }
+
+    /// Unpack a pure-Rust `STORED` `.mjz` robotics bundle directly into a live
+    /// [`LoadedRoboticsScene`] with zero filesystem I/O.
+    ///
+    /// Uses [`fs_io::asset_cache::unpack_stored_zip`] (zip-slip, duplicate, CRC-32, and
+    /// size/count hardened) + MuJoCo's 4-candidate [`fs_io::asset_cache::resolve_mjz_entry_xml`]
+    /// probe, automatically wires all UTF-8 `.xml` archive members into `<include>` virtual
+    /// files, and decodes referenced `.stl`/`.obj`/`.ply` meshes for both exact mesh inertia
+    /// inference and GJK/EPA + MultiCCD convex-hull collision.
+    pub fn from_mjz_bytes(
+        archive_bytes: &[u8],
+        archive_stem: Option<&str>,
+        zip_limits: ZipReadLimits,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        let entries = unpack_stored_zip(archive_bytes, zip_limits)
+            .map_err(|e| RoboticsImportError::Archive(e.to_string()))?;
+        let (entry_path, entry_bytes) = resolve_mjz_entry_xml(&entries, archive_stem)
+            .map_err(|e| RoboticsImportError::Archive(e.to_string()))?;
+        let entry_xml = std::str::from_utf8(entry_bytes).map_err(|e| {
+            RoboticsImportError::Archive(format!("entry XML {entry_path:?} is not valid UTF-8: {e}"))
+        })?;
+        let entry_dir = entry_path
+            .rsplit_once('/')
+            .map_or("", |(dir, _)| dir);
+        let dir_prefix = if entry_dir.is_empty() {
+            String::new()
+        } else {
+            format!("{entry_dir}/")
+        };
+
+        let mut virtual_xml = BTreeMap::new();
+        for (path, bytes) in &entries {
+            if path.to_ascii_lowercase().ends_with(".xml")
+                && let Ok(text) = std::str::from_utf8(bytes)
+            {
+                virtual_xml.insert(path.clone(), text.to_owned());
+                if !dir_prefix.is_empty()
+                    && let Some(rel) = path.strip_prefix(&dir_prefix)
+                {
+                    virtual_xml
+                        .entry(rel.to_owned())
+                        .or_insert_with(|| text.to_owned());
+                }
+            }
+        }
+        Self::from_mjcf_with_assets(
+            entry_xml,
+            entry_dir,
+            &virtual_xml,
+            &entries,
+            &MjcfParseOptions::default(),
+            import_opts,
+            load_opts,
+        )
     }
 
     /// Parse and load a URDF XML string directly into a live [`LoadedRoboticsScene`].
@@ -850,6 +1001,12 @@ impl LoadedRoboticsScene {
         let zeros = vec![0.0_f64; actuators.len()];
         world.set_actuator_readbacks(&zeros, &zeros, &zeros)?;
 
+        let welded_link_by_name: BTreeMap<String, usize> = imported
+            .welded_frame_map
+            .iter()
+            .map(|(k, &(li, _))| (k.clone(), li))
+            .collect();
+
         Ok(Self {
             world,
             default_dt_s,
@@ -861,6 +1018,7 @@ impl LoadedRoboticsScene {
             geom_id_by_name,
             site_index_by_name,
             link_index_by_name: imported.link_index_by_name.clone(),
+            welded_link_by_name,
             joint_link_by_name: imported.joint_link_by_name.clone(),
             import_receipt: imported.receipt.clone(),
             load_receipt,
@@ -879,6 +1037,59 @@ impl LoadedRoboticsScene {
         cmd: &WorldCommand,
     ) -> Result<WorldStepReport, RoboticsWorldError> {
         self.world.step(dt_s, cmd)
+    }
+
+    /// Compute the exact signed geometric surface distance and closest-point witness pair
+    /// `fromto[6]` between two named colliding geoms up to cutoff `distmax >= 0`
+    /// (MuJoCo `mj_geomDistance`, non-mutating).
+    pub fn geom_distance_by_name(
+        &mut self,
+        geom_a: &str,
+        geom_b: &str,
+        distmax: f64,
+    ) -> Result<GeomDistanceOutcome, RoboticsImportError> {
+        let &ga = self.geom_id_by_name.get(geom_a).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "geom_distance",
+                name: geom_a.to_owned(),
+            }
+        })?;
+        let &gb = self.geom_id_by_name.get(geom_b).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "geom_distance",
+                name: geom_b.to_owned(),
+            }
+        })?;
+        Ok(self.world.geom_distance(ga, gb, distmax)?)
+    }
+
+    /// Compute the minimum signed geometric surface distance and closest-point witness pair
+    /// between two named bodies (`"world"`, surviving body name, or welded child body name)
+    /// up to cutoff `distmax >= 0` (MuJoCo `mj_objectDistance`, non-mutating).
+    pub fn body_distance(
+        &mut self,
+        body_a: &str,
+        body_b: &str,
+        distmax: f64,
+    ) -> Result<ObjectDistanceOutcome, RoboticsImportError> {
+        let resolve = |name: &str| -> Result<Option<usize>, RoboticsImportError> {
+            if name == "world" {
+                return Ok(None);
+            }
+            if let Some(&li) = self.link_index_by_name.get(name) {
+                return Ok(Some(li));
+            }
+            if let Some(&li) = self.welded_link_by_name.get(name) {
+                return Ok(Some(li));
+            }
+            Err(RoboticsImportError::UnresolvedContactReference {
+                context: "body_distance",
+                name: name.to_owned(),
+            })
+        };
+        let la = resolve(body_a)?;
+        let lb = resolve(body_b)?;
+        Ok(self.world.link_distance(la, lb, distmax)?)
     }
 
     /// Advance the loaded world by one default MJCF `<option timestep=.../>` step.
@@ -3867,6 +4078,8 @@ fn convert_shape(
         LoweredShape::Mesh { name, .. } => {
             if let Some(mesh) = opts.mesh_geoms.get(name) {
                 WorldShape::TriangleMesh(Arc::clone(mesh))
+            } else if let Some(hull) = opts.hull_geoms.get(name) {
+                WorldShape::Hull(Arc::clone(hull))
             } else if opts.skip_unsupported_shapes {
                 return Ok(None);
             } else {
@@ -4102,6 +4315,78 @@ pub const fn mbd_to_scenario_sensor_kind(kind: MbdSensorKind) -> ScenSensorKind 
         },
         MbdSensorKind::Rangefinder { site } => ScenSensorKind::Rangefinder { site },
     }
+}
+
+fn lookup_binary_asset<'a>(
+    binary_assets: &'a BTreeMap<String, Vec<u8>>,
+    entry_dir: &str,
+    mesh_subdir: Option<&str>,
+    strip_path: bool,
+    raw_file: &str,
+) -> Option<(&'a str, &'a [u8])> {
+    let trimmed = raw_file.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let effective = if strip_path {
+        trimmed
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let mut candidates = Vec::with_capacity(4);
+    if !entry_dir.is_empty()
+        && let Some(sub) = mesh_subdir
+    {
+        candidates.push(format!("{entry_dir}/{sub}/{effective}"));
+    }
+    if let Some(sub) = mesh_subdir {
+        candidates.push(format!("{sub}/{effective}"));
+    }
+    if !entry_dir.is_empty() {
+        candidates.push(format!("{entry_dir}/{effective}"));
+    }
+    candidates.push(effective.to_owned());
+
+    for cand in candidates {
+        if let Ok(norm) = validate_relative_asset_path(&cand)
+            && let Some((k, v)) = binary_assets.get_key_value(&norm)
+        {
+            return Some((k.as_str(), v.as_slice()));
+        }
+    }
+    None
+}
+
+fn decode_mesh_asset_bytes(
+    path: &str,
+    bytes: &[u8],
+) -> Result<(Vec<[f64; 3]>, Vec<[u32; 3]>), RoboticsImportError> {
+    let lower = path.to_ascii_lowercase();
+    let soup = if lower.ends_with(".stl") {
+        stl::read_stl(bytes)
+            .map_err(|e| RoboticsImportError::Archive(format!("STL {path:?}: {e}")))?
+    } else if lower.ends_with(".obj") {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| RoboticsImportError::Archive(format!("OBJ {path:?} UTF-8: {e}")))?;
+        obj::read_obj(text)
+            .map_err(|e| RoboticsImportError::Archive(format!("OBJ {path:?}: {e}")))?
+    } else if lower.ends_with(".ply") {
+        ply::read_ply(bytes)
+            .map_err(|e| RoboticsImportError::Archive(format!("PLY {path:?}: {e}")))?
+    } else {
+        return Err(RoboticsImportError::Archive(format!(
+            "unsupported mesh extension for {path:?} (expected .stl, .obj, or .ply)"
+        )));
+    };
+    let verts: Vec<[f64; 3]> = soup
+        .positions
+        .into_iter()
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    Ok((verts, soup.triangles))
 }
 
 #[cfg(test)]
@@ -6278,5 +6563,199 @@ mod tests {
             .expect("sat eval");
         assert_eq!(ev_sat.command.act_stiffness[0], 0.0);
         assert_eq!(ev_sat.command.act_damping[0], 0.0);
+    }
+
+    #[test]
+    fn mjz_bundle_with_include_stl_mesh_collides_on_floor_and_reports_exact_body_distance() {
+        use fs_io::asset_cache::{MjzBundleAsset, pack_mjz_bundle};
+
+        // 2x2x2 cube centered at origin in ASCII STL -> scaled by 0.1 -> 0.2 m cube (half-extent 0.1 m).
+        let cube_stl = r#"solid unit_cube
+facet normal 0 0 -1
+  outer loop
+    vertex -1 -1 -1
+    vertex -1 1 -1
+    vertex 1 1 -1
+  endloop
+endfacet
+facet normal 0 0 -1
+  outer loop
+    vertex -1 -1 -1
+    vertex 1 1 -1
+    vertex 1 -1 -1
+  endloop
+endfacet
+facet normal 0 0 1
+  outer loop
+    vertex -1 -1 1
+    vertex 1 1 1
+    vertex -1 1 1
+  endloop
+endfacet
+facet normal 0 0 1
+  outer loop
+    vertex -1 -1 1
+    vertex 1 -1 1
+    vertex 1 1 1
+  endloop
+endfacet
+facet normal -1 0 0
+  outer loop
+    vertex -1 -1 -1
+    vertex -1 -1 1
+    vertex -1 1 1
+  endloop
+endfacet
+facet normal -1 0 0
+  outer loop
+    vertex -1 -1 -1
+    vertex -1 1 1
+    vertex -1 1 -1
+  endloop
+endfacet
+facet normal 1 0 0
+  outer loop
+    vertex 1 -1 -1
+    vertex 1 1 1
+    vertex 1 -1 1
+  endloop
+endfacet
+facet normal 1 0 0
+  outer loop
+    vertex 1 -1 -1
+    vertex 1 1 -1
+    vertex 1 1 1
+  endloop
+endfacet
+facet normal 0 -1 0
+  outer loop
+    vertex -1 -1 -1
+    vertex 1 -1 -1
+    vertex 1 -1 1
+  endloop
+endfacet
+facet normal 0 -1 0
+  outer loop
+    vertex -1 -1 -1
+    vertex 1 -1 1
+    vertex -1 -1 1
+  endloop
+endfacet
+facet normal 0 1 0
+  outer loop
+    vertex -1 1 -1
+    vertex 1 1 1
+    vertex 1 1 -1
+  endloop
+endfacet
+facet normal 0 1 0
+  outer loop
+    vertex -1 1 -1
+    vertex -1 1 1
+    vertex 1 1 1
+  endloop
+endfacet
+endsolid unit_cube
+"#;
+        let include_xml = r#"<mujocoinclude>
+  <geom name="floor" type="plane" size="5 5 0.1" friction="0.7 0.005 0.0001"/>
+</mujocoinclude>"#;
+
+        let main_xml = r#"<mujoco model="mjz_mesh_drop">
+  <compiler angle="radian" inertiafromgeom="true"/>
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <asset>
+    <mesh name="cube_mesh" file="meshes/cube.stl" scale="0.1 0.1 0.1"/>
+  </asset>
+  <worldbody>
+    <include file="parts/floor.xml"/>
+    <body name="cube_body" pos="0 0 0.35">
+      <freejoint name="root"/>
+      <geom name="cube_geom" type="mesh" mesh="cube_mesh" density="1000"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+
+        let assets = vec![
+            MjzBundleAsset {
+                original_ref: "meshes/cube.stl".to_owned(),
+                bytes: cube_stl.as_bytes().to_vec(),
+            },
+            MjzBundleAsset {
+                original_ref: "parts/floor.xml".to_owned(),
+                bytes: include_xml.as_bytes().to_vec(),
+            },
+        ];
+        let (mjz_bytes, pack_rec) =
+            pack_mjz_bundle("model.xml", main_xml, &assets, ZipReadLimits::default())
+                .expect("pack .mjz bundle");
+        assert_eq!(pack_rec.entry_xml_path, "model.xml");
+
+        let mut scene = LoadedRoboticsScene::from_mjz_bytes(
+            &mjz_bytes,
+            Some("mjz_mesh_drop"),
+            ZipReadLimits::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load .mjz bundle end-to-end");
+
+        // 1. Exact STL mesh inertia inferred automatically: 0.2^3 m^3 * 1000 kg/m^3 = 8.0 kg!
+        let cube_mass = scene.world.model().links()[0].inertia().mass();
+        assert!(
+            (cube_mass - 8.0).abs() <= 1.0e-6,
+            "expected STL cube mass 8.0 kg, got {cube_mass}"
+        );
+
+        // 2. Exact initial geometric clearance via body_distance & geom_distance_by_name:
+        //    cube center at z = 0.35, half-extent 0.10 -> bottom at z = 0.25 -> clearance 0.25 m!
+        let d_body = scene
+            .body_distance("cube_body", "world", 2.0)
+            .expect("body_distance");
+        assert!(d_body.within_cutoff);
+        assert!(
+            (d_body.distance_m - 0.25).abs() <= 1.0e-6,
+            "expected initial clearance 0.25 m, got {}",
+            d_body.distance_m
+        );
+        let d_geom = scene
+            .geom_distance_by_name("cube_geom", "floor", 2.0)
+            .expect("geom_distance_by_name");
+        assert!((d_geom.distance_m - d_body.distance_m).abs() <= 1.0e-12);
+
+        // 3. Drop the STL convex hull onto the included floor: real MultiCCD contact arrests it near z = 0.10!
+        let mut saw_contact = false;
+        for _ in 0..140 {
+            let rep = scene.step_ctrl(0.004, &[]).expect("drop step");
+            if rep.contact_count > 0 {
+                saw_contact = true;
+            }
+        }
+        assert!(saw_contact, "STL hull must collide with included floor plane");
+        // Free-joint qpos is relative to body `pos="0 0 0.35"`, so check world xpos[2] AND live body_distance!
+        let snap = scene
+            .extract_forward_snapshot(0.004, &[])
+            .expect("resting snapshot");
+        let z_world = snap.snapshot.xpos[2];
+        assert!(
+            z_world > 0.09 && z_world < 0.115,
+            "STL cube (half-extent 0.10) must rest on floor at world z ~ 0.10, got z_world={z_world}"
+        );
+        let d_rest = scene
+            .body_distance("cube_body", "world", 1.0)
+            .expect("resting body_distance");
+        assert!(
+            d_rest.within_cutoff && d_rest.distance_m.abs() < 0.01,
+            "resting STL cube surface must sit flush on floor (|d| < 1 cm), got {}",
+            d_rest.distance_m
+        );
+        let audit = scene
+            .check_fwdinv(0.004, &[], 1.0e-9)
+            .expect("fwdinv resting STL cube");
+        assert!(
+            audit.receipt.passed,
+            "fwdinv failed on resting STL cube: linf_abs={}",
+            audit.receipt.linf_abs_err
+        );
     }
 }

@@ -46,8 +46,10 @@ use fs_contact::broad_phase::filter::{
     SleepState as FilterSleep,
 };
 use fs_contact::broad_phase::sap::{SapBodyInput, SapBroadPhase, SapGeomInput, SapGeomShape};
+pub use fs_contact::dispatch::{GeomDistanceOutcome, ObjectDistanceOutcome};
 use fs_contact::dispatch::{
     DispatchConfig, DispatchError, GeomCollider, NarrowphaseScratch, PosedGeom, collide_geom_pair,
+    geom_distance as dispatch_geom_distance, object_distance as dispatch_object_distance,
 };
 pub use fs_contact::frictional_multicontact::surfacevel::GeomSurfaceVelocity;
 use fs_contact::frictional_multicontact::surfacevel::relative_contact_surface_velocity;
@@ -5518,6 +5520,132 @@ impl RoboticsWorld {
             sparse,
             fluid_receipt,
         })
+    }
+
+    /// Compute the exact signed geometric surface distance and closest-point witness pair
+    /// `fromto[6]` between two registered world geoms `(geom_a, geom_b)` up to cutoff
+    /// `distmax >= 0` (MuJoCo `mj_geomDistance`, non-mutating).
+    ///
+    /// Solver contact margins are stripped so the returned value is pure geometric surface
+    /// distance `[m]` (`< 0` penetrating, `0` touching, `> 0` separated).
+    pub fn geom_distance(
+        &mut self,
+        geom_a: usize,
+        geom_b: usize,
+        distmax: f64,
+    ) -> Result<GeomDistanceOutcome, RoboticsWorldError> {
+        let ng = self.geoms.len();
+        if geom_a >= ng || geom_b >= ng {
+            return Err(RoboticsWorldError::Invalid(
+                "geom_distance geom index out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &self.model,
+            base,
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        let ga = &self.geoms[geom_a];
+        let gb = &self.geoms[geom_b];
+        let pose_a = match ga.link {
+            None => ga.local_pose,
+            Some(li) => fk.world_from_link[li]
+                .compose(ga.local_pose)
+                .map_err(|_| RoboticsWorldError::Invalid("failed to compose geom_a pose"))?,
+        };
+        let pose_b = match gb.link {
+            None => gb.local_pose,
+            Some(li) => fk.world_from_link[li]
+                .compose(gb.local_pose)
+                .map_err(|_| RoboticsWorldError::Invalid("failed to compose geom_b pose"))?,
+        };
+        let pa = PosedGeom {
+            collider: ga.shape.as_geom_collider(),
+            pose: se3_to_collider_pose(pose_a)?,
+            margin: 0.0,
+        };
+        let pb = PosedGeom {
+            collider: gb.shape.as_geom_collider(),
+            pose: se3_to_collider_pose(pose_b)?,
+            margin: 0.0,
+        };
+        dispatch_geom_distance(&pa, &pb, distmax, &self.config.dispatch, &mut self.narrow_scratch)
+            .map_err(RoboticsWorldError::NarrowPhase)
+    }
+
+    /// Compute the minimum signed geometric surface distance and closest-point witness pair
+    /// across all geoms attached to `link_a` (`None` = static world geoms) versus all geoms
+    /// attached to `link_b` (`None` = static world geoms), up to cutoff `distmax >= 0`
+    /// (MuJoCo `mj_objectDistance`, non-mutating).
+    ///
+    /// Returned `geom_a_index` and `geom_b_index` are mapped directly to [`RoboticsWorld`]
+    /// geom IDs (as returned by [`Self::add_geom`]).
+    pub fn link_distance(
+        &mut self,
+        link_a: Option<usize>,
+        link_b: Option<usize>,
+        distmax: f64,
+    ) -> Result<ObjectDistanceOutcome, RoboticsWorldError> {
+        let nlink = self.model.links().len();
+        if link_a.is_some_and(|li| li >= nlink) || link_b.is_some_and(|li| li >= nlink) {
+            return Err(RoboticsWorldError::Invalid(
+                "link_distance link index out of range",
+            ));
+        }
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &self.model,
+            base,
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        let mut ids_a = Vec::new();
+        let mut group_a = Vec::new();
+        let mut ids_b = Vec::new();
+        let mut group_b = Vec::new();
+        for (gid, g) in self.geoms.iter().enumerate() {
+            let need_a = g.link == link_a;
+            let need_b = g.link == link_b;
+            if !need_a && !need_b {
+                continue;
+            }
+            let world_pose = match g.link {
+                None => g.local_pose,
+                Some(li) => fk.world_from_link[li]
+                    .compose(g.local_pose)
+                    .map_err(|_| RoboticsWorldError::Invalid("failed to compose geom pose"))?,
+            };
+            let posed = PosedGeom {
+                collider: g.shape.as_geom_collider(),
+                pose: se3_to_collider_pose(world_pose)?,
+                margin: 0.0,
+            };
+            if need_a {
+                ids_a.push(gid);
+                group_a.push(posed);
+            }
+            if need_b {
+                ids_b.push(gid);
+                group_b.push(posed);
+            }
+        }
+        let mut out = dispatch_object_distance(
+            &group_a,
+            &group_b,
+            distmax,
+            &self.config.dispatch,
+            &mut self.narrow_scratch,
+        )
+        .map_err(RoboticsWorldError::NarrowPhase)?;
+        out.geom_a_index = out.geom_a_index.map(|local| ids_a[local]);
+        out.geom_b_index = out.geom_b_index.map(|local| ids_b[local]);
+        Ok(out)
     }
 
     /// Compute discrete-time finite-difference state-transition Jacobians
@@ -13286,5 +13414,118 @@ mod tests {
             "implicit fluid fwdinv must close algebraically, err={}",
             audit.receipt.linf_abs_err
         );
+    }
+
+    #[test]
+    fn geom_distance_and_link_distance_report_exact_clearance_penetration_and_world_geom_ids() {
+        let body_a = Link::new(
+            "body_a",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            iso_inertia(1.0, 0.02),
+        );
+        let body_b = Link::new(
+            "body_b",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            iso_inertia(1.0, 0.02),
+        );
+        let model = Arc::new(ArticulatedModel::new(vec![body_a, body_b]).expect("model"));
+        // body_a at (0, 0, 0.5), body_b at (0, 0, 1.35)
+        let q0 = vec![
+            0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.35, 1.0, 0.0, 0.0, 0.0,
+        ];
+        let v0 = vec![0.0; 12];
+        let mut w =
+            RoboticsWorld::new(model, q0, v0, RoboticsWorldConfig::default()).expect("world");
+
+        // gid 0: floor plane z = 0 (world)
+        let floor_gid = w
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.5,
+            ))
+            .expect("floor");
+        // gid 1: body_a upper sphere (r=0.1, local z=+0.2 -> world z=0.7)
+        let a_hi_gid = w
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.2)).expect("a_hi pose"),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+                0.5,
+            ))
+            .expect("a_hi");
+        // gid 2: body_a lower sphere (r=0.1, local z=-0.1 -> world z=0.4)
+        let a_lo_gid = w
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, -0.1)).expect("a_lo pose"),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 }),
+                0.5,
+            ))
+            .expect("a_lo");
+        // gid 3: body_b box (half_extents=0.15 -> bottom at z=1.20)
+        let b_gid = w
+            .add_geom(WorldGeom::new(
+                Some(1),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.15, 0.15, 0.15],
+                }),
+                0.5,
+            ))
+            .expect("b_box");
+
+        // 1. Separated pair: a_hi (top z=0.80) vs b_box (bottom z=1.20) -> d = 0.40 m.
+        let d_ab = w.geom_distance(a_hi_gid, b_gid, 2.0).expect("d_ab");
+        assert!(d_ab.within_cutoff);
+        assert!(
+            (d_ab.distance_m - 0.40).abs() <= 1.0e-12,
+            "expected 0.40 m, got {}",
+            d_ab.distance_m
+        );
+        assert!((d_ab.from_a[2] - 0.80).abs() <= 1.0e-12);
+        assert!((d_ab.to_b[2] - 1.20).abs() <= 1.0e-12);
+        // Swap symmetry.
+        let d_ba = w.geom_distance(b_gid, a_hi_gid, 2.0).expect("d_ba");
+        assert!((d_ba.distance_m - d_ab.distance_m).abs() <= 1.0e-12);
+        assert!((d_ba.from_a[2] - d_ab.to_b[2]).abs() <= 1.0e-12);
+        // Tight cutoff misses cleanly.
+        let d_miss = w.geom_distance(a_hi_gid, b_gid, 0.25).expect("d_miss");
+        assert!(!d_miss.within_cutoff);
+        assert_eq!(d_miss.distance_m, 0.25);
+
+        // 2. Multi-geom link_distance(body_a, world): picks lower sphere `a_lo_gid` (bottom z=0.30)
+        //    vs `floor_gid` (z=0.0) and reports real world geom IDs!
+        let d_aw = w.link_distance(Some(0), None, 2.0).expect("link_distance");
+        assert!(d_aw.within_cutoff);
+        assert!(
+            (d_aw.distance_m - 0.30).abs() <= 1.0e-12,
+            "expected 0.30 m, got {}",
+            d_aw.distance_m
+        );
+        assert_eq!(d_aw.geom_a_index, Some(a_lo_gid));
+        assert_eq!(d_aw.geom_b_index, Some(floor_gid));
+
+        // 3. Penetrating overlap: move body_a down so a_lo (center z=-0.05, r=0.10) penetrates floor by 0.15 m.
+        w.set_qpos_qvel_in_place_for_fd(
+            &[
+                0.0, 0.0, 0.05, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.35, 1.0, 0.0, 0.0, 0.0,
+            ],
+            &[0.0; 12],
+        );
+        let d_pen = w.link_distance(Some(0), None, 0.5).expect("d_pen");
+        assert!(d_pen.within_cutoff);
+        assert!(
+            (d_pen.distance_m - (-0.15)).abs() <= 1.0e-12,
+            "expected -0.15 m penetration, got {}",
+            d_pen.distance_m
+        );
+        assert_eq!(d_pen.geom_a_index, Some(a_lo_gid));
+        assert_eq!(d_pen.geom_b_index, Some(floor_gid));
     }
 }
