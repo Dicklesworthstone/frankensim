@@ -1341,6 +1341,19 @@ impl LoadedRoboticsScene {
         self.world.checkpoint()
     }
 
+    /// Atomically replace the underlying [`ArticulatedModel`] with a parameter-updated
+    /// model preserving exact link count, parent topology, and per-link joint kinds,
+    /// refreshing both world and scene-level kinematics workspaces.
+    pub fn replace_model_preserving_topology(
+        &mut self,
+        new_model: Arc<ArticulatedModel>,
+    ) -> Result<(), RoboticsImportError> {
+        self.world
+            .replace_model_preserving_topology(Arc::clone(&new_model))?;
+        self.art_ws = ArticulatedWorkspace::new(&new_model);
+        Ok(())
+    }
+
     /// Restore the underlying live world from a [`RoboticsWorldCheckpoint`].
     pub fn restore(&mut self, cp: &RoboticsWorldCheckpoint) -> Result<(), RoboticsWorldError> {
         self.world.restore(cp)

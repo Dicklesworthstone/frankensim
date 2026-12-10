@@ -1,0 +1,1180 @@
+//! Trajectory-level robotics system identification over [`LoadedRoboticsScene`]
+//! (opt-in feature `robotics-sysid`), wiring [`fs_opt::sysid`] and
+//! [`fs_opt::pseudo_inertia::LogCholeskyInertia`] directly onto live multi-body
+//! rollouts.
+//!
+//! Supports simultaneous identification of:
+//! - joint dynamics parameters (`damping`, `stiffness`, `armature`, `frictionloss`, `spring_ref`),
+//! - rigid-body mass (`LinkMass`, with optional proportional inertia scaling) and
+//!   physically realizable 10-DoF Rucker–Wensing log-Cholesky pseudo-inertia
+//!   (`LinkPseudoInertia`, guaranteed positive mass + SPD inertia + triangle inequality
+//!   at every optimizer iterate), and
+//! - continuous actuator/command time delay (`ControlDelayS`), evaluated on a fixed
+//!   un-clamped comparison window via [`fs_opt::sysid::apply_delayed_ts_window`].
+//!
+//! # Safety & Determinism
+//! - `#![forbid(unsafe_code)]`, zero `.mul_add` / FMA, zero `HashMap`.
+//! - Fail-closed rollback: [`identify_robotics_scene`] always restores the caller's
+//!   original `ArticulatedModel` and [`RoboticsSceneCheckpoint`] before returning
+//!   (both on success and on error), returning the identified `Arc<ArticulatedModel>`
+//!   so callers can inspect residuals and confidence intervals before committing.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use core::fmt;
+use std::sync::Arc;
+
+use fs_ga::{Mat3, Vec3};
+use fs_math::det;
+use fs_mbd::articulated::{ArticulatedError, ArticulatedModel, Link, SpatialInertia};
+pub use fs_opt::pseudo_inertia::{
+    LogCholeskyInertia, PseudoInertiaBoundsSpec, PseudoInertiaError, RigidBodyInertia,
+};
+pub use fs_opt::sysid::{
+    ConfidenceIntervalConfig, ConfidenceIntervalReport, FiniteDiffMode, LeastSquaresConfig,
+    LeastSquaresReport, LeastSquaresStatus, ParameterScaling, ResidualNorm, SysidError, TimeSeries,
+    apply_delayed_ts_window, least_squares_box, parameter_confidence_intervals,
+};
+
+use crate::robotics_import::{
+    LoadedRoboticsScene, RoboticsImportError, RoboticsSceneCheckpoint,
+};
+use crate::robotics_world::RoboticsWorldError;
+
+/// Refusal errors for trajectory-level robotics system identification.
+#[derive(Debug)]
+pub enum RoboticsSysidError {
+    /// Underlying `fs-opt::sysid` error.
+    Sysid(SysidError),
+    /// Underlying Rucker–Wensing pseudo-inertia error.
+    PseudoInertia(PseudoInertiaError),
+    /// Underlying `fs-mbd` model rebuild refusal.
+    Articulated(ArticulatedError),
+    /// Underlying `RoboticsWorld` refusal.
+    World(RoboticsWorldError),
+    /// Underlying `LoadedRoboticsScene` refusal.
+    Scene(RoboticsImportError),
+    /// Unknown link or joint name referenced by a [`SysidTarget`].
+    UnknownLink {
+        /// Referenced link name.
+        link_name: String,
+    },
+    /// Invalid configuration, duplicate delay target, or malformed bounds.
+    InvalidConfig {
+        /// Human-readable reason.
+        detail: String,
+    },
+}
+
+impl fmt::Display for RoboticsSysidError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sysid(e) => write!(f, "sysid optimizer error: {e}"),
+            Self::PseudoInertia(e) => write!(f, "pseudo-inertia parameterization error: {e}"),
+            Self::Articulated(e) => write!(f, "articulated model rebuild error: {e}"),
+            Self::World(e) => write!(f, "robotics world error: {e}"),
+            Self::Scene(e) => write!(f, "robotics scene error: {e}"),
+            Self::UnknownLink { link_name } => {
+                write!(f, "sysid target references unknown link {link_name:?}")
+            }
+            Self::InvalidConfig { detail } => write!(f, "invalid robotics sysid config: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for RoboticsSysidError {}
+
+impl From<SysidError> for RoboticsSysidError {
+    fn from(err: SysidError) -> Self {
+        Self::Sysid(err)
+    }
+}
+
+impl From<PseudoInertiaError> for RoboticsSysidError {
+    fn from(err: PseudoInertiaError) -> Self {
+        Self::PseudoInertia(err)
+    }
+}
+
+impl From<ArticulatedError> for RoboticsSysidError {
+    fn from(err: ArticulatedError) -> Self {
+        Self::Articulated(err)
+    }
+}
+
+impl From<RoboticsWorldError> for RoboticsSysidError {
+    fn from(err: RoboticsWorldError) -> Self {
+        Self::World(err)
+    }
+}
+
+impl From<RoboticsImportError> for RoboticsSysidError {
+    fn from(err: RoboticsImportError) -> Self {
+        Self::Scene(err)
+    }
+}
+
+/// Physical parameter block to identify on a [`LoadedRoboticsScene`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SysidTarget {
+    /// Viscous joint damping `[N·m·s/rad]` or `[N·s/m]` (`bounds[0] >= 0`).
+    JointDamping {
+        /// Surviving link name owning the joint.
+        link_name: String,
+        /// Inclusive box bounds `[min, max]`.
+        bounds: [f64; 2],
+    },
+    /// Passive linear joint spring stiffness `[N·m/rad]` or `[N/m]` (`bounds[0] >= 0`).
+    JointStiffness {
+        /// Surviving link name owning the joint.
+        link_name: String,
+        /// Inclusive box bounds `[min, max]`.
+        bounds: [f64; 2],
+    },
+    /// Joint rotor armature inertia `[kg·m²]` or `[kg]` (`bounds[0] >= 0`).
+    JointArmature {
+        /// Surviving link name owning the joint.
+        link_name: String,
+        /// Inclusive box bounds `[min, max]`.
+        bounds: [f64; 2],
+    },
+    /// Dry joint friction loss `[N·m]` or `[N]` (`bounds[0] >= 0`).
+    JointFrictionLoss {
+        /// Surviving link name owning the joint.
+        link_name: String,
+        /// Inclusive box bounds `[min, max]`.
+        bounds: [f64; 2],
+    },
+    /// Joint passive spring rest position `[rad]` or `[m]`.
+    JointSpringRef {
+        /// Surviving link name owning the joint.
+        link_name: String,
+        /// Inclusive box bounds `[min, max]`.
+        bounds: [f64; 2],
+    },
+    /// Link mass `[kg]` (`bounds[0] > 0`); when `scale_inertia` is `true`, scales
+    /// `inertia_com` proportionally (`m / m_0`, preserving uniform-density geometry).
+    LinkMass {
+        /// Surviving link name.
+        link_name: String,
+        /// Inclusive positive mass bounds `[min_kg, max_kg]`.
+        bounds: [f64; 2],
+        /// Scale rotational inertia about CoM proportionally to mass ratio.
+        scale_inertia: bool,
+    },
+    /// Full 10-DoF physically consistent Rucker–Wensing log-Cholesky pseudo-inertia
+    /// parameterization on `link_name` (mass, CoM, and 6-entry SPD inertia tensor).
+    LinkPseudoInertia {
+        /// Surviving link name.
+        link_name: String,
+        /// Physical-space relative/additive box bounds mapped to `θ ∈ ℝ¹⁰`.
+        bounds: PseudoInertiaBoundsSpec,
+    },
+    /// Continuous command/actuator latency `delay_s` (`u_applied(t) = u_cmd(t - delay_s)`).
+    /// At most one `ControlDelayS` target may be present per identification problem.
+    ControlDelayS {
+        /// Initial guess `[s]` inside `bounds`.
+        initial_s: f64,
+        /// Inclusive box bounds `[min_delay_s, max_delay_s]`.
+        bounds: [f64; 2],
+    },
+}
+
+/// Measured trajectory channels compared against simulated rollouts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SysidObservation {
+    /// Generalized joint positions `qpos` (`nq` channels).
+    #[default]
+    Qpos,
+    /// Generalized joint velocities `qvel` (`nv` channels).
+    Qvel,
+    /// Concatenated `[qpos | qvel]` (`nq + nv` channels).
+    QposAndQvel,
+    /// Declared MJCF sensor outputs (`scene.sensor_bank.total_dim` channels).
+    Sensors,
+}
+
+/// Configuration for [`identify_robotics_scene`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoboticsSysidConfig {
+    /// Box-constrained Gauss–Newton / Levenberg–Marquardt solver configuration
+    /// (supports Huber/Cauchy robust M-estimator norms via `least_squares.norm`).
+    pub least_squares: LeastSquaresConfig,
+    /// Optional asymptotic covariance / Student-t confidence-interval configuration.
+    pub confidence: Option<ConfidenceIntervalConfig>,
+    /// Observed trajectory channels to match against `measured_ts`.
+    pub observation: SysidObservation,
+    /// Optional per-channel positive residual weights (`len == obs_dim`, empty = all `1.0`).
+    pub channel_weights: Vec<f64>,
+    /// Optional fixed integration substep `[s]` (defaults to `scene.default_dt_s`).
+    pub substep_dt_s: Option<f64>,
+}
+
+impl Default for RoboticsSysidConfig {
+    fn default() -> Self {
+        Self {
+            least_squares: LeastSquaresConfig::default(),
+            confidence: Some(ConfidenceIntervalConfig::default()),
+            observation: SysidObservation::Qpos,
+            channel_weights: Vec::new(),
+            substep_dt_s: None,
+        }
+    }
+}
+
+/// Output of [`identify_robotics_scene`].
+#[derive(Clone, Debug)]
+pub struct RoboticsSysidResult {
+    /// Optimal flat parameter vector matching [`Self::parameter_names`].
+    pub identified_values: Vec<f64>,
+    /// Deterministic human-readable name for each scalar parameter in [`Self::identified_values`].
+    pub parameter_names: Vec<String>,
+    /// Full [`LeastSquaresReport`] from [`least_squares_box`].
+    pub report: LeastSquaresReport,
+    /// Optional asymptotic covariance and identifiability diagnostics.
+    pub confidence_intervals: Option<ConfidenceIntervalReport>,
+    /// Weighted RMS residual before optimization (`sqrt(mean(r(x_0)^2))`).
+    pub rms_residual_before: f64,
+    /// Weighted RMS residual at `x*` (`sqrt(mean(r(x*)^2))`).
+    pub rms_residual_after: f64,
+    /// Parameter-updated [`ArticulatedModel`] at `x*` ready to install via
+    /// `scene.world.replace_model_preserving_topology(result.applied_model)`.
+    pub applied_model: Arc<ArticulatedModel>,
+    /// Identified continuous control delay `[s]` if a [`SysidTarget::ControlDelayS`] was included.
+    pub identified_control_delay_s: Option<f64>,
+}
+
+/// Convert `fs_mbd::articulated::SpatialInertia` into `fs_opt::pseudo_inertia::RigidBodyInertia`.
+#[must_use]
+pub fn spatial_to_rigid_body_inertia(si: SpatialInertia) -> RigidBodyInertia {
+    let c = si.center_of_mass();
+    let m = si.inertia_com().m;
+    RigidBodyInertia {
+        mass: si.mass(),
+        com: [c.x, c.y, c.z],
+        inertia_com: [[m[0], m[1], m[2]], [m[3], m[4], m[5]], [m[6], m[7], m[8]]],
+    }
+}
+
+/// Convert `fs_opt::pseudo_inertia::RigidBodyInertia` into a validated
+/// `fs_mbd::articulated::SpatialInertia`.
+///
+/// # Errors
+/// Refuses non-positive mass or non-SPD rotational inertia tensors.
+pub fn rigid_body_to_spatial_inertia(
+    rbi: RigidBodyInertia,
+) -> Result<SpatialInertia, ArticulatedError> {
+    let i = rbi.inertia_com;
+    let mat = Mat3 {
+        m: [
+            i[0][0], i[0][1], i[0][2], i[1][0], i[1][1], i[1][2], i[2][0], i[2][1], i[2][2],
+        ],
+    };
+    SpatialInertia::new(rbi.mass, Vec3::new(rbi.com[0], rbi.com[1], rbi.com[2]), mat)
+}
+
+fn observation_dim(scene: &LoadedRoboticsScene, obs: SysidObservation) -> usize {
+    match obs {
+        SysidObservation::Qpos => scene.world.qpos().len(),
+        SysidObservation::Qvel => scene.world.qvel().len(),
+        SysidObservation::QposAndQvel => scene.world.qpos().len() + scene.world.qvel().len(),
+        SysidObservation::Sensors => scene.sensor_bank.total_dim,
+    }
+}
+
+fn capture_observation_into(
+    scene: &mut LoadedRoboticsScene,
+    obs: SysidObservation,
+    out: &mut [f64],
+) -> Result<(), RoboticsSysidError> {
+    match obs {
+        SysidObservation::Qpos => out.copy_from_slice(scene.world.qpos()),
+        SysidObservation::Qvel => out.copy_from_slice(scene.world.qvel()),
+        SysidObservation::QposAndQvel => {
+            let nq = scene.world.qpos().len();
+            out[..nq].copy_from_slice(scene.world.qpos());
+            out[nq..].copy_from_slice(scene.world.qvel());
+        }
+        SysidObservation::Sensors => {
+            scene.evaluate_sensors(out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Advance `scene` from its CURRENT committed state up to `end_time_s`,
+/// applying linearly interpolated `control_ts` shifted by `control_delay_s`
+/// (`u(t) = control_ts(t - control_delay_s)`) at each fixed substep `substep_dt_s`,
+/// returning the recorded [`TimeSeries`].
+fn rollout_from_current_state(
+    scene: &mut LoadedRoboticsScene,
+    control_ts: &TimeSeries,
+    control_delay_s: f64,
+    end_time_s: f64,
+    substep_dt_s: f64,
+    observation: SysidObservation,
+) -> Result<TimeSeries, RoboticsSysidError> {
+    let t0 = scene.world.time_s();
+    if !end_time_s.is_finite() || end_time_s <= t0 {
+        return Err(RoboticsSysidError::InvalidConfig {
+            detail: format!("end_time_s ({end_time_s}) must be strictly greater than start ({t0})"),
+        });
+    }
+    let nu = scene.actuators.len();
+    if nu > 0 && control_ts.channels() != nu {
+        return Err(RoboticsSysidError::InvalidConfig {
+            detail: format!(
+                "control_ts has {} channels, expected scene nu={nu}",
+                control_ts.channels()
+            ),
+        });
+    }
+    let obs_dim = observation_dim(scene, observation);
+    if obs_dim == 0 {
+        return Err(RoboticsSysidError::InvalidConfig {
+            detail: "selected observation has zero channels".to_string(),
+        });
+    }
+    let n_steps = (((end_time_s - t0) / substep_dt_s).ceil() as usize).max(1);
+    let mut times = Vec::with_capacity(n_steps + 1);
+    let mut data = Vec::with_capacity((n_steps + 1) * obs_dim);
+    let mut obs_buf = vec![0.0_f64; obs_dim];
+    let mut ctrl_buf = vec![0.0_f64; nu];
+
+    times.push(scene.world.time_s());
+    capture_observation_into(scene, observation, &mut obs_buf)?;
+    data.extend_from_slice(&obs_buf);
+
+    for _ in 0..n_steps {
+        let t_now = scene.world.time_s();
+        if nu > 0 {
+            control_ts.interpolate_at_into(t_now - control_delay_s, &mut ctrl_buf)?;
+        }
+        scene.step_ctrl(substep_dt_s, &ctrl_buf)?;
+        times.push(scene.world.time_s());
+        capture_observation_into(scene, observation, &mut obs_buf)?;
+        data.extend_from_slice(&obs_buf);
+    }
+    Ok(TimeSeries::from_flat(times, data, obs_dim)?)
+}
+
+/// Deterministically roll out `scene` from `initial_state` up to `end_time_s`,
+/// applying linearly interpolated `control_ts` shifted by `control_delay_s`
+/// (`u(t) = control_ts(t - control_delay_s)`) at each fixed substep `substep_dt_s`,
+/// and return the resulting trajectory as a [`TimeSeries`].
+///
+/// Restores `initial_state` after rollout so callers observe no residual mutation.
+///
+/// # Errors
+/// Refuses non-positive `substep_dt_s`, invalid `end_time_s < initial_state.time_s()`,
+/// mismatched control channel width, or simulation stepping failures.
+pub fn simulate_scene_timeseries(
+    scene: &mut LoadedRoboticsScene,
+    initial_state: &RoboticsSceneCheckpoint,
+    control_ts: &TimeSeries,
+    control_delay_s: f64,
+    end_time_s: f64,
+    substep_dt_s: f64,
+    observation: SysidObservation,
+) -> Result<TimeSeries, RoboticsSysidError> {
+    if !substep_dt_s.is_finite() || substep_dt_s <= 0.0 {
+        return Err(RoboticsSysidError::InvalidConfig {
+            detail: format!("substep_dt_s must be finite and > 0, got {substep_dt_s}"),
+        });
+    }
+    if !control_delay_s.is_finite() {
+        return Err(RoboticsSysidError::InvalidConfig {
+            detail: format!("control_delay_s must be finite, got {control_delay_s}"),
+        });
+    }
+    let result = (|| -> Result<TimeSeries, RoboticsSysidError> {
+        scene.restore_full(initial_state)?;
+        rollout_from_current_state(
+            scene,
+            control_ts,
+            control_delay_s,
+            end_time_s,
+            substep_dt_s,
+            observation,
+        )
+    })();
+
+    let _ = scene.restore_full(initial_state);
+    result
+}
+
+enum CompiledTarget {
+    JointDamping { link_idx: usize, offset: usize },
+    JointStiffness { link_idx: usize, offset: usize },
+    JointArmature { link_idx: usize, offset: usize },
+    JointFrictionLoss { link_idx: usize, offset: usize },
+    JointSpringRef { link_idx: usize, offset: usize },
+    LinkMass {
+        link_idx: usize,
+        offset: usize,
+        base_mass: f64,
+        scale_inertia: bool,
+    },
+    LinkPseudoInertia { link_idx: usize, offset: usize },
+    ControlDelayS { offset: usize },
+}
+
+fn build_model_from_params(
+    base_model: &ArticulatedModel,
+    compiled: &[CompiledTarget],
+    x: &[f64],
+) -> Result<(Arc<ArticulatedModel>, Option<f64>), RoboticsSysidError> {
+    let mut links: Vec<Link> = base_model.links().to_vec();
+    let mut control_delay = None;
+
+    for target in compiled {
+        match *target {
+            CompiledTarget::JointDamping { link_idx, offset } => {
+                let l = &links[link_idx];
+                let j = l.joint().with_damping(x[offset])?;
+                links[link_idx] = Link::new(
+                    l.name().to_string(),
+                    l.parent(),
+                    l.parent_from_child_zero(),
+                    j,
+                    l.inertia(),
+                )
+                .with_gravcomp(l.body_gravcomp())?;
+            }
+            CompiledTarget::JointStiffness { link_idx, offset } => {
+                let l = &links[link_idx];
+                let j = l.joint().with_stiffness(x[offset])?;
+                links[link_idx] = Link::new(
+                    l.name().to_string(),
+                    l.parent(),
+                    l.parent_from_child_zero(),
+                    j,
+                    l.inertia(),
+                )
+                .with_gravcomp(l.body_gravcomp())?;
+            }
+            CompiledTarget::JointArmature { link_idx, offset } => {
+                let l = &links[link_idx];
+                let j = l.joint().with_armature(x[offset])?;
+                links[link_idx] = Link::new(
+                    l.name().to_string(),
+                    l.parent(),
+                    l.parent_from_child_zero(),
+                    j,
+                    l.inertia(),
+                )
+                .with_gravcomp(l.body_gravcomp())?;
+            }
+            CompiledTarget::JointFrictionLoss { link_idx, offset } => {
+                let l = &links[link_idx];
+                let j = l.joint().with_frictionloss(x[offset])?;
+                links[link_idx] = Link::new(
+                    l.name().to_string(),
+                    l.parent(),
+                    l.parent_from_child_zero(),
+                    j,
+                    l.inertia(),
+                )
+                .with_gravcomp(l.body_gravcomp())?;
+            }
+            CompiledTarget::JointSpringRef { link_idx, offset } => {
+                let l = &links[link_idx];
+                let j = l.joint().with_spring_ref(x[offset])?;
+                links[link_idx] = Link::new(
+                    l.name().to_string(),
+                    l.parent(),
+                    l.parent_from_child_zero(),
+                    j,
+                    l.inertia(),
+                )
+                .with_gravcomp(l.body_gravcomp())?;
+            }
+            CompiledTarget::LinkMass {
+                link_idx,
+                offset,
+                base_mass,
+                scale_inertia,
+            } => {
+                let l = &links[link_idx];
+                let m_new = x[offset];
+                let si0 = l.inertia();
+                let mut mat = si0.inertia_com();
+                if scale_inertia {
+                    let ratio = m_new / base_mass;
+                    for entry in &mut mat.m {
+                        *entry *= ratio;
+                    }
+                }
+                let si_new = SpatialInertia::new(m_new, si0.center_of_mass(), mat)?;
+                links[link_idx] = Link::new(
+                    l.name().to_string(),
+                    l.parent(),
+                    l.parent_from_child_zero(),
+                    l.joint(),
+                    si_new,
+                )
+                .with_gravcomp(l.body_gravcomp())?;
+            }
+            CompiledTarget::LinkPseudoInertia { link_idx, offset } => {
+                let l = &links[link_idx];
+                let mut theta = [0.0_f64; 10];
+                theta.copy_from_slice(&x[offset..offset + 10]);
+                let lc = LogCholeskyInertia::from_array(theta)?;
+                let rbi = lc.to_rigid_body_inertia()?;
+                let si_new = rigid_body_to_spatial_inertia(rbi)?;
+                links[link_idx] = Link::new(
+                    l.name().to_string(),
+                    l.parent(),
+                    l.parent_from_child_zero(),
+                    l.joint(),
+                    si_new,
+                )
+                .with_gravcomp(l.body_gravcomp())?;
+            }
+            CompiledTarget::ControlDelayS { offset } => {
+                control_delay = Some(x[offset]);
+            }
+        }
+    }
+
+    Ok((Arc::new(ArticulatedModel::new(links)?), control_delay))
+}
+
+fn rms_norm(v: &[f64]) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = v.iter().map(|&x| x * x).sum();
+    det::sqrt(sum_sq / (v.len() as f64))
+}
+
+/// Identify physical dynamics, Rucker–Wensing pseudo-inertia, and/or continuous
+/// control-delay parameters on a live [`LoadedRoboticsScene`] against measured
+/// trajectory data using box-constrained Gauss–Newton / Levenberg–Marquardt
+/// (`fs_opt::sysid::least_squares_box`).
+///
+/// Always restores the original model and `initial_state` before returning.
+///
+/// # Errors
+/// Refuses empty/invalid targets, unknown links, invalid bounds, channel
+/// mismatches, or optimizer / rollout failures.
+#[allow(clippy::too_many_lines)]
+pub fn identify_robotics_scene(
+    scene: &mut LoadedRoboticsScene,
+    initial_state: &RoboticsSceneCheckpoint,
+    control_ts: &TimeSeries,
+    measured_ts: &TimeSeries,
+    targets: &[SysidTarget],
+    config: &RoboticsSysidConfig,
+) -> Result<RoboticsSysidResult, RoboticsSysidError> {
+    if targets.is_empty() {
+        return Err(RoboticsSysidError::InvalidConfig {
+            detail: "targets must be non-empty".to_string(),
+        });
+    }
+    let substep_dt_s = config.substep_dt_s.unwrap_or(scene.default_dt_s);
+    if !substep_dt_s.is_finite() || substep_dt_s <= 0.0 {
+        return Err(RoboticsSysidError::InvalidConfig {
+            detail: format!("substep_dt_s must be finite and > 0, got {substep_dt_s}"),
+        });
+    }
+    let obs_dim = observation_dim(scene, config.observation);
+    if measured_ts.channels() != obs_dim {
+        return Err(RoboticsSysidError::InvalidConfig {
+            detail: format!(
+                "measured_ts has {} channels, expected observation width {obs_dim}",
+                measured_ts.channels()
+            ),
+        });
+    }
+    let weights = if config.channel_weights.is_empty() {
+        vec![1.0_f64; obs_dim]
+    } else {
+        if config.channel_weights.len() != obs_dim {
+            return Err(RoboticsSysidError::InvalidConfig {
+                detail: format!(
+                    "channel_weights len {} != observation width {obs_dim}",
+                    config.channel_weights.len()
+                ),
+            });
+        }
+        for &w in &config.channel_weights {
+            if !w.is_finite() || w <= 0.0 {
+                return Err(RoboticsSysidError::InvalidConfig {
+                    detail: format!("channel_weights entries must be finite and > 0, got {w}"),
+                });
+            }
+        }
+        config.channel_weights.clone()
+    };
+
+    let base_model = Arc::clone(scene.world.model());
+    let resolve_link = |name: &str| -> Result<usize, RoboticsSysidError> {
+        scene
+            .link_index_by_name
+            .get(name)
+            .copied()
+            .ok_or_else(|| RoboticsSysidError::UnknownLink {
+                link_name: name.to_string(),
+            })
+    };
+
+    let mut compiled = Vec::with_capacity(targets.len());
+    let mut x0 = Vec::new();
+    let mut lower = Vec::new();
+    let mut upper = Vec::new();
+    let mut parameter_names = Vec::new();
+    let mut delay_bounds: Option<[f64; 2]> = None;
+
+    let check_bounds = |label: &str, b: [f64; 2], min_lo: f64| -> Result<(), RoboticsSysidError> {
+        if !b[0].is_finite() || !b[1].is_finite() || b[0] > b[1] || b[0] < min_lo {
+            return Err(RoboticsSysidError::InvalidConfig {
+                detail: format!("invalid bounds {b:?} for {label} (min allowed {min_lo})"),
+            });
+        }
+        Ok(())
+    };
+
+    for target in targets {
+        let offset = x0.len();
+        match target {
+            SysidTarget::JointDamping { link_name, bounds } => {
+                check_bounds("JointDamping", *bounds, 0.0)?;
+                let link_idx = resolve_link(link_name)?;
+                let val = base_model.links()[link_idx]
+                    .joint()
+                    .dynamics()
+                    .damping()
+                    .clamp(bounds[0], bounds[1]);
+                x0.push(val);
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("{link_name}.damping"));
+                compiled.push(CompiledTarget::JointDamping { link_idx, offset });
+            }
+            SysidTarget::JointStiffness { link_name, bounds } => {
+                check_bounds("JointStiffness", *bounds, 0.0)?;
+                let link_idx = resolve_link(link_name)?;
+                let val = base_model.links()[link_idx]
+                    .joint()
+                    .dynamics()
+                    .stiffness()
+                    .clamp(bounds[0], bounds[1]);
+                x0.push(val);
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("{link_name}.stiffness"));
+                compiled.push(CompiledTarget::JointStiffness { link_idx, offset });
+            }
+            SysidTarget::JointArmature { link_name, bounds } => {
+                check_bounds("JointArmature", *bounds, 0.0)?;
+                let link_idx = resolve_link(link_name)?;
+                let val = base_model.links()[link_idx]
+                    .joint()
+                    .dynamics()
+                    .armature()
+                    .clamp(bounds[0], bounds[1]);
+                x0.push(val);
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("{link_name}.armature"));
+                compiled.push(CompiledTarget::JointArmature { link_idx, offset });
+            }
+            SysidTarget::JointFrictionLoss { link_name, bounds } => {
+                check_bounds("JointFrictionLoss", *bounds, 0.0)?;
+                let link_idx = resolve_link(link_name)?;
+                let val = base_model.links()[link_idx]
+                    .joint()
+                    .dynamics()
+                    .frictionloss()
+                    .clamp(bounds[0], bounds[1]);
+                x0.push(val);
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("{link_name}.frictionloss"));
+                compiled.push(CompiledTarget::JointFrictionLoss { link_idx, offset });
+            }
+            SysidTarget::JointSpringRef { link_name, bounds } => {
+                check_bounds("JointSpringRef", *bounds, f64::NEG_INFINITY)?;
+                let link_idx = resolve_link(link_name)?;
+                let val = base_model.links()[link_idx]
+                    .joint()
+                    .dynamics()
+                    .spring_ref()
+                    .clamp(bounds[0], bounds[1]);
+                x0.push(val);
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("{link_name}.spring_ref"));
+                compiled.push(CompiledTarget::JointSpringRef { link_idx, offset });
+            }
+            SysidTarget::LinkMass {
+                link_name,
+                bounds,
+                scale_inertia,
+            } => {
+                check_bounds("LinkMass", *bounds, 1.0e-12)?;
+                let link_idx = resolve_link(link_name)?;
+                let base_mass = base_model.links()[link_idx].inertia().mass();
+                x0.push(base_mass.clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("{link_name}.mass"));
+                compiled.push(CompiledTarget::LinkMass {
+                    link_idx,
+                    offset,
+                    base_mass,
+                    scale_inertia: *scale_inertia,
+                });
+            }
+            SysidTarget::LinkPseudoInertia { link_name, bounds } => {
+                let link_idx = resolve_link(link_name)?;
+                let rbi = spatial_to_rigid_body_inertia(base_model.links()[link_idx].inertia());
+                let lc = LogCholeskyInertia::from_rigid_body_inertia(rbi)?;
+                let (lo10, hi10) = lc.theta_box_bounds(*bounds)?;
+                let th = lc.to_array();
+                for k in 0..10 {
+                    x0.push(th[k]);
+                    lower.push(lo10[k]);
+                    upper.push(hi10[k]);
+                    parameter_names.push(format!("{link_name}.pseudo_inertia[{k}]"));
+                }
+                compiled.push(CompiledTarget::LinkPseudoInertia { link_idx, offset });
+            }
+            SysidTarget::ControlDelayS { initial_s, bounds } => {
+                if delay_bounds.is_some() {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: "at most one ControlDelayS target is allowed".to_string(),
+                    });
+                }
+                check_bounds("ControlDelayS", *bounds, f64::NEG_INFINITY)?;
+                if !initial_s.is_finite() || *initial_s < bounds[0] || *initial_s > bounds[1] {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "ControlDelayS initial_s ({initial_s}) must lie inside {bounds:?}"
+                        ),
+                    });
+                }
+                delay_bounds = Some(*bounds);
+                x0.push(*initial_s);
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push("control_delay_s".to_string());
+                compiled.push(CompiledTarget::ControlDelayS { offset });
+            }
+        }
+    }
+
+    // Lock comparison window from delay bounds (MuJoCo apply_delayed_ts_window) so residual
+    // dimensionality stays constant across every delay iterate without boundary-clamping bias.
+    let comparison_ts = if let Some([dmin, dmax]) = delay_bounds {
+        apply_delayed_ts_window(measured_ts, control_ts, dmin, dmax)?
+    } else {
+        measured_ts.clone()
+    };
+    let end_time_s = comparison_ts.end_time();
+    if end_time_s <= initial_state.time_s() {
+        return Err(RoboticsSysidError::InvalidConfig {
+            detail: format!(
+                "comparison window end ({end_time_s}) must exceed initial_state time ({})",
+                initial_state.time_s()
+            ),
+        });
+    }
+
+    let n_samples = comparison_ts.len();
+    let n_res = n_samples * obs_dim;
+
+    let run_result = (|| -> Result<RoboticsSysidResult, RoboticsSysidError> {
+        let mut inner_err: Option<RoboticsSysidError> = None;
+        let mut eval_residual = |x: &[f64]| -> Result<Vec<f64>, SysidError> {
+            // Restore base model + full initial checkpoint first so topology_hash matches
+            // cleanly, then swap in the candidate parameter model before rolling out.
+            if let Err(e) = scene.replace_model_preserving_topology(Arc::clone(&base_model)) {
+                inner_err = Some(e.into());
+                return Err(SysidError::NonFinite {
+                    field: "restore_base_model",
+                    index: 0,
+                });
+            }
+            if let Err(e) = scene.restore_full(initial_state) {
+                inner_err = Some(e.into());
+                return Err(SysidError::NonFinite {
+                    field: "restore_initial_state",
+                    index: 0,
+                });
+            }
+            let (cand_model, delay_opt) = match build_model_from_params(&base_model, &compiled, x) {
+                Ok(v) => v,
+                Err(e) => {
+                    inner_err = Some(e);
+                    return Err(SysidError::NonFinite {
+                        field: "candidate_model",
+                        index: 0,
+                    });
+                }
+            };
+            if let Err(e) = scene.replace_model_preserving_topology(cand_model) {
+                inner_err = Some(e.into());
+                return Err(SysidError::NonFinite {
+                    field: "replace_model",
+                    index: 0,
+                });
+            }
+            let sim_ts = match rollout_from_current_state(
+                scene,
+                control_ts,
+                delay_opt.unwrap_or(0.0),
+                end_time_s,
+                substep_dt_s,
+                config.observation,
+            ) {
+                Ok(ts) => ts,
+                Err(e) => {
+                    inner_err = Some(e);
+                    return Err(SysidError::NonFinite {
+                        field: "rollout",
+                        index: 0,
+                    });
+                }
+            };
+            let mut sim_interp = vec![0.0_f64; n_res];
+            sim_ts.interpolate_into(comparison_ts.times(), &mut sim_interp)?;
+            let meas = comparison_ts.data();
+            let mut res = vec![0.0_f64; n_res];
+            for s in 0..n_samples {
+                let row = s * obs_dim;
+                for c in 0..obs_dim {
+                    res[row + c] = weights[c] * (sim_interp[row + c] - meas[row + c]);
+                }
+            }
+            Ok(res)
+        };
+
+        let r0 = match eval_residual(&x0) {
+            Ok(r) => r,
+            Err(e) => return Err(inner_err.unwrap_or_else(|| e.into())),
+        };
+        let rms_residual_before = rms_norm(&r0);
+
+        let report = match least_squares_box(&x0, &lower, &upper, &config.least_squares, eval_residual)
+        {
+            Ok(rep) => rep,
+            Err(e) => return Err(inner_err.unwrap_or_else(|| e.into())),
+        };
+        let rms_residual_after = rms_norm(&report.residual);
+        let confidence_intervals = match config.confidence {
+            Some(ci_cfg) if report.residual.len() > report.x.len() => Some(
+                parameter_confidence_intervals(
+                    &report.jacobian,
+                    &report.residual,
+                    report.x.len(),
+                    &ci_cfg,
+                )?,
+            ),
+            _ => None,
+        };
+        let (applied_model, identified_control_delay_s) =
+            build_model_from_params(&base_model, &compiled, &report.x)?;
+
+        Ok(RoboticsSysidResult {
+            identified_values: report.x.clone(),
+            parameter_names,
+            report,
+            confidence_intervals,
+            rms_residual_before,
+            rms_residual_after,
+            applied_model,
+            identified_control_delay_s,
+        })
+    })();
+
+    // Always restore caller's original model and checkpoint state before returning.
+    let _ = scene.replace_model_preserving_topology(base_model);
+    let _ = scene.restore_full(initial_state);
+
+    run_result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::robotics_import::RoboticsImportOptions;
+    use fs_mbd_material::RobotImportOptions;
+
+    fn build_driven_pendulum_mjcf(damping: f64, stiffness: f64, mass: f64) -> String {
+        format!(
+            r#"
+<mujoco model="sysid_pendulum">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="arm" pos="0 0 1.0">
+      <joint name="hinge" type="hinge" axis="0 1 0" damping="{damping}" stiffness="{stiffness}"/>
+      <inertial pos="0 0 -0.35" mass="{mass}" diaginertia="0.04 0.04 0.02"/>
+      <geom name="bob" type="sphere" pos="0 0 -0.35" size="0.05"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="drive" joint="hinge" gear="1.0"/>
+  </actuator>
+</mujoco>
+"#
+        )
+    }
+
+    #[test]
+    fn sysid_recovers_damping_stiffness_and_control_delay_under_outliers() {
+        // Ground truth physical parameters + 15 ms actuator latency.
+        let true_damping = 0.42;
+        let true_stiffness = 2.8;
+        let true_delay_s = 0.015;
+        let true_xml = build_driven_pendulum_mjcf(true_damping, true_stiffness, 1.5);
+        let mut true_scene = LoadedRoboticsScene::from_mjcf_str(
+            &true_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load true pendulum");
+        let init_cp = true_scene.checkpoint_full();
+
+        // Rich multi-frequency excitation torque over [-0.05s, 0.80s] so delay window is un-clamped.
+        let mut u_times = Vec::new();
+        let mut u_data = Vec::new();
+        let dt_u = 0.005;
+        for k in 0..=170 {
+            let t = -0.05 + (k as f64) * dt_u;
+            let tau = 3.5 * det::sin(2.0 * core::f64::consts::PI * 1.4 * t)
+                + 1.8 * det::cos(2.0 * core::f64::consts::PI * 3.1 * t);
+            u_times.push(t);
+            u_data.push(tau);
+        }
+        let ctrl_ts = TimeSeries::from_flat(u_times, u_data, 1).expect("ctrl ts");
+
+        let true_rollout = simulate_scene_timeseries(
+            &mut true_scene,
+            &init_cp,
+            &ctrl_ts,
+            true_delay_s,
+            0.75,
+            0.005,
+            SysidObservation::QposAndQvel,
+        )
+        .expect("true rollout");
+
+        // Subsample at 10ms intervals and corrupt two samples with gross sensor spikes.
+        let mut meas_times = Vec::new();
+        let mut meas_data = Vec::new();
+        for (idx, &t) in true_rollout.times().iter().enumerate() {
+            if idx % 2 == 0 && t >= 0.02 && t <= 0.72 {
+                meas_times.push(t);
+                let mut row = true_rollout.row(idx).to_vec();
+                if idx == 30 {
+                    row[0] += 0.8; // gross outlier
+                }
+                if idx == 70 {
+                    row[1] -= 2.5; // gross velocity spike
+                }
+                meas_data.extend_from_slice(&row);
+            }
+        }
+        let measured_ts = TimeSeries::from_flat(meas_times, meas_data, 2).expect("measured ts");
+
+        // Perturbed initial guess model (damping off by 2.4x, stiffness off by 2.8x, delay off by 15ms).
+        let guess_xml = build_driven_pendulum_mjcf(0.18, 1.0, 1.5);
+        let mut guess_scene = LoadedRoboticsScene::from_mjcf_str(
+            &guess_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load guess pendulum");
+        let guess_cp = guess_scene.checkpoint_full();
+
+        let targets = vec![
+            SysidTarget::JointDamping {
+                link_name: "arm".to_string(),
+                bounds: [0.0, 5.0],
+            },
+            SysidTarget::JointStiffness {
+                link_name: "arm".to_string(),
+                bounds: [0.0, 20.0],
+            },
+            SysidTarget::ControlDelayS {
+                initial_s: 0.0,
+                bounds: [-0.01, 0.04],
+            },
+        ];
+        let cfg = RoboticsSysidConfig {
+            least_squares: LeastSquaresConfig {
+                max_iters: 40,
+                norm: ResidualNorm::Huber { delta: 0.02 },
+                fd_mode: FiniteDiffMode::Central,
+                fd_eps: 1.0e-5,
+                ..LeastSquaresConfig::default()
+            },
+            confidence: Some(ConfidenceIntervalConfig::default()),
+            observation: SysidObservation::QposAndQvel,
+            channel_weights: vec![1.0, 0.25],
+            substep_dt_s: Some(0.005),
+        };
+
+        let res = identify_robotics_scene(
+            &mut guess_scene,
+            &guess_cp,
+            &ctrl_ts,
+            &measured_ts,
+            &targets,
+            &cfg,
+        )
+        .expect("identify damping + stiffness + delay");
+
+        // Caller's scene must remain cleanly restored to initial model and state.
+        assert!((guess_scene.world.model().links()[0].joint().dynamics().damping() - 0.18).abs() < 1e-12);
+        assert_eq!(guess_scene.world.time_s(), guess_cp.time_s());
+
+        // Identified values must recover truth tightly despite gross outliers!
+        let est_damping = res.identified_values[0];
+        let est_stiffness = res.identified_values[1];
+        let est_delay = res.identified_control_delay_s.expect("delay present");
+        assert!(
+            (est_damping - true_damping).abs() < 0.015,
+            "damping: got {est_damping}, expected {true_damping}"
+        );
+        assert!(
+            (est_stiffness - true_stiffness).abs() < 0.05,
+            "stiffness: got {est_stiffness}, expected {true_stiffness}"
+        );
+        assert!(
+            (est_delay - true_delay_s).abs() < 0.002,
+            "control delay: got {est_delay}, expected {true_delay_s}"
+        );
+        // Huber cost must converge right onto the theoretical irreducible floor of the two
+        // injected outliers (delta * (|0.8| - delta/2) + delta * (|0.625| - delta/2) = 0.0281),
+        // and the 95th-percentile inlier residual must be tiny (< 2e-3).
+        let outlier_huber_floor = 0.02 * (0.8 - 0.01) + 0.02 * (0.625 - 0.01);
+        assert!(
+            res.report.cost < outlier_huber_floor + 1.0e-3,
+            "Huber cost {} must converge to theoretical outlier floor {outlier_huber_floor} (from {})",
+            res.report.cost,
+            res.report.initial_cost
+        );
+        let mut abs_res: Vec<f64> = res.report.residual.iter().map(|r| r.abs()).collect();
+        abs_res.sort_by(|a, b| a.total_cmp(b));
+        let p95_inlier = abs_res[(abs_res.len() * 95) / 100];
+        assert!(
+            p95_inlier < 2.0e-3,
+            "95th-percentile inlier residual must be tiny despite outliers, got {p95_inlier}"
+        );
+        let ci = res.confidence_intervals.expect("CI report");
+        assert_eq!(ci.identifiable, vec![true, true, true]);
+    }
+
+    #[test]
+    fn sysid_recovers_link_mass_and_rucker_wensing_pseudo_inertia() {
+        let true_mass = 2.4;
+        let true_xml = build_driven_pendulum_mjcf(0.25, 1.2, true_mass);
+        let mut true_scene = LoadedRoboticsScene::from_mjcf_str(
+            &true_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load true mass pendulum");
+        let init_cp = true_scene.checkpoint_full();
+
+        let mut u_times = Vec::new();
+        let mut u_data = Vec::new();
+        for k in 0..=120 {
+            let t = (k as f64) * 0.005;
+            u_times.push(t);
+            u_data.push(4.5 * det::sin(2.0 * core::f64::consts::PI * 1.2 * t) + 1.5);
+        }
+        let ctrl_ts = TimeSeries::from_flat(u_times, u_data, 1).expect("ctrl ts");
+        let measured_ts = simulate_scene_timeseries(
+            &mut true_scene,
+            &init_cp,
+            &ctrl_ts,
+            0.0,
+            0.60,
+            0.005,
+            SysidObservation::Qpos,
+        )
+        .expect("true mass rollout");
+
+        // Wrong initial mass (1.3 kg vs true 2.4 kg).
+        let guess_xml = build_driven_pendulum_mjcf(0.25, 1.2, 1.3);
+        let mut guess_scene = LoadedRoboticsScene::from_mjcf_str(
+            &guess_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load guess mass pendulum");
+        let guess_cp = guess_scene.checkpoint_full();
+
+        let mass_res = identify_robotics_scene(
+            &mut guess_scene,
+            &guess_cp,
+            &ctrl_ts,
+            &measured_ts,
+            &[SysidTarget::LinkMass {
+                link_name: "arm".to_string(),
+                bounds: [0.3, 8.0],
+                scale_inertia: false,
+            }],
+            &RoboticsSysidConfig::default(),
+        )
+        .expect("identify link mass");
+        let est_mass = mass_res.identified_values[0];
+        assert!(
+            (est_mass - true_mass).abs() < 1.0e-3,
+            "mass recovery: got {est_mass}, expected {true_mass}"
+        );
+        assert!(
+            mass_res.rms_residual_after < 1.0e-5,
+            "noiseless mass residual should vanish, got {}",
+            mass_res.rms_residual_after
+        );
+
+        // Also exercise full 10-D Rucker-Wensing LogCholeskyInertia parameterization:
+        // every iterate remains strictly physically realizable and slashes rollout residual.
+        let pseudo_res = identify_robotics_scene(
+            &mut guess_scene,
+            &guess_cp,
+            &ctrl_ts,
+            &measured_ts,
+            &[SysidTarget::LinkPseudoInertia {
+                link_name: "arm".to_string(),
+                bounds: PseudoInertiaBoundsSpec::default(),
+            }],
+            &RoboticsSysidConfig {
+                least_squares: LeastSquaresConfig {
+                    max_iters: 25,
+                    fd_mode: FiniteDiffMode::OneSided,
+                    ..LeastSquaresConfig::default()
+                },
+                ..RoboticsSysidConfig::default()
+            },
+        )
+        .expect("identify pseudo-inertia");
+        assert_eq!(pseudo_res.identified_values.len(), 10);
+        assert!(
+            pseudo_res.rms_residual_after < 0.02 * pseudo_res.rms_residual_before,
+            "LogCholeskyInertia should shrink residual >50x ({} -> {})",
+            pseudo_res.rms_residual_before,
+            pseudo_res.rms_residual_after
+        );
+        // On a 1-axis Y-hinge, off-axis inertia components lie in the J^T J nullspace,
+        // which parameter_confidence_intervals must explicitly detect (nullspace_dim > 0).
+        let pseudo_ci = pseudo_res.confidence_intervals.expect("pseudo-inertia CI");
+        assert!(
+            pseudo_ci.nullspace_dim > 0,
+            "1-DOF hinge must exhibit unidentifiable off-axis inertia nullspace"
+        );
+        // Returned model installs cleanly into RoboticsWorld and satisfies physical inertia validation.
+        let identified_inertia = pseudo_res.applied_model.links()[0].inertia();
+        assert!(identified_inertia.mass() > 0.0);
+        guess_scene
+            .replace_model_preserving_topology(pseudo_res.applied_model)
+            .expect("install identified model");
+    }
+}

@@ -41,6 +41,11 @@ pub mod robotics_import;
 /// (opt-in feature `robotics-import`).
 #[cfg(feature = "robotics-import")]
 pub mod robotics_scene_batch;
+/// Trajectory-level system identification over [`robotics_import::LoadedRoboticsScene`]
+/// wiring `fs-opt::sysid` (box-LM, Huber/Cauchy, delay windows, CIs) and Rucker–Wensing
+/// `LogCholeskyInertia` directly onto live rollouts (opt-in feature `robotics-sysid`).
+#[cfg(feature = "robotics-sysid")]
+pub mod robotics_sysid;
 mod runtime;
 /// Frontier `[F]` octree-SDF vertex `TactileTaxelSensor` and spherical
 /// `TouchGridSensor` (opt-in feature `tactile-sensors`, bead `k6d9k.37`).

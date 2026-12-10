@@ -38,6 +38,12 @@ robotics-import = [
     "dep:fs-io",
     "dep:fs-mbd-material",
 ]
+# Opt in to trajectory-level system identification over LoadedRoboticsScene
+# (fs-opt::sysid box-LM/Huber/Cauchy + apply_delayed_ts_window + Rucker-Wensing LogCholeskyInertia).
+robotics-sysid = [
+    "robotics-import",
+    "dep:fs-opt",
+]
 
 [dependencies]
 fs-alloc = { path = "../fs-alloc" }
@@ -53,6 +59,7 @@ fs-matdb = { path = "../fs-matdb" }
 fs-math = { path = "../fs-math", optional = true }
 fs-mbd = { path = "../fs-mbd", optional = true }
 fs-mbd-material = { path = "../fs-mbd-material", optional = true }
+fs-opt = { path = "../fs-opt", optional = true }
 fs-ports = { path = "../fs-ports" }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query", optional = true }

@@ -2060,6 +2060,77 @@ impl RoboticsWorld {
         &self.model
     }
 
+    /// Atomically replace the underlying [`ArticulatedModel`] with a parameter-updated
+    /// model that preserves exact link count, tree topology, and per-link joint kinds
+    /// (for system identification, domain randomization, and online inertia updates).
+    ///
+    /// Recomputes reference diagonal inverse inertia weights (`invweight0`) at the
+    /// current `qpos` and refuses any structural topology mismatch without mutating state.
+    pub fn replace_model_preserving_topology(
+        &mut self,
+        new_model: Arc<ArticulatedModel>,
+    ) -> Result<(), RoboticsWorldError> {
+        if new_model.link_count() != self.model.link_count()
+            || new_model.qpos_count() != self.model.qpos_count()
+            || new_model.dof_count() != self.model.dof_count()
+        {
+            return Err(RoboticsWorldError::Invalid(
+                "replacement model dimensions do not match existing ArticulatedModel",
+            ));
+        }
+        for (old_link, new_link) in self.model.links().iter().zip(new_model.links().iter()) {
+            if old_link.parent() != new_link.parent()
+                || old_link.joint().kind() != new_link.joint().kind()
+            {
+                return Err(RoboticsWorldError::Invalid(
+                    "replacement model changes link parent topology or joint kind",
+                ));
+            }
+        }
+        let nv = new_model.dof_count();
+        let init_rows = match self.config.solver_lane {
+            RoboticsSolverLane::PrimalCoupledCones { .. }
+            | RoboticsSolverLane::DualCoupledCones { .. } => 0,
+            RoboticsSolverLane::DualScalarBox => {
+                DEFAULT_INITIAL_CONSTRAINT_ROWS.min(self.config.max_constraint_rows)
+            }
+        };
+        let byte_budget = self
+            .config
+            .max_constraint_rows
+            .checked_mul(self.config.max_constraint_rows)
+            .and_then(|sq| sq.checked_mul(2 * core::mem::size_of::<f64>()))
+            .ok_or(RoboticsWorldError::Invalid(
+                "max_constraint_rows dual matrix byte size overflow",
+            ))?;
+        let next_metric_ws = DiscreteMetricWorkspace::with_budget(
+            &new_model,
+            init_rows,
+            byte_budget,
+            nv <= 256,
+        )
+        .map_err(RoboticsWorldError::DiscreteMetric)?;
+        let next_imp_mass = TreeSparseMatrix::new(next_metric_ws.pattern());
+        let next_imp_factor = TreeSparseFactor::new(next_metric_ws.pattern());
+        let next_invweight0 = compute_invweight0(
+            &new_model,
+            BaseState::stationary(Se3::identity()),
+            &self.qpos,
+        )
+        .map_err(RoboticsWorldError::ComFrame)?;
+        self.art_ws = ArticulatedWorkspace::new(&new_model);
+        self.com_ws = ComFrameWorkspace::new(&new_model);
+        self.metric_ws = next_metric_ws;
+        self.imp_mass = next_imp_mass;
+        self.imp_factor = next_imp_factor;
+        self.sensor_cache = SensorEvalCache::new(&new_model);
+        self.fluid_ws = None;
+        self.prepared = None;
+        self.model = new_model;
+        self.invweight0 = next_invweight0;
+        Ok(())
+    }
+
     /// Borrow the active world configuration.
     #[must_use]
     pub const fn config(&self) -> &RoboticsWorldConfig {
