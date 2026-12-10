@@ -42,6 +42,8 @@ use fs_mbd_material::flexcomp_lower::{
     CompiledMjcfFlexComp, FlexCompLowerError, compile_mjcf_document_flexcomps_any,
 };
 use fs_query::primitives::{ColliderPose, ColliderShape, ContactPoint, ContactQuery};
+pub use fs_solid::cavity_gas::{CavityGasState, PolytropicGasCard};
+use fs_solid::cavity_gas::{ClosedCavityMesh, cavity_volume_and_grad_into};
 use fs_solid::flex_contact_step::{
     CompiledFlexCompSolid, CoupledFlexRigidStepReceipt, FlexCompShellStepReceipt,
     FlexContactStepError, step_coupled_flex_rigid_into,
@@ -485,6 +487,156 @@ impl LoadedFlexRoboticsScene {
     #[must_use]
     pub fn last_flex_reaction_qfrc(&self) -> &[f64] {
         &self.last_reaction_qfrc
+    }
+
+    /// Attach a K7 closed-cavity polytropic gas law (`p * V^gamma = const`) to closed
+    /// 2D shell `flex_idx`, enabling implicit Sherman-Morrison pneumatic pressure forces
+    /// and bulk-modulus stiffness (balloons, bellows, inflatable cushions, soft grippers).
+    ///
+    /// Also attaches the initial card to the saved neutral rest state when admissible so
+    /// [`Self::reset_to_neutral`] / [`Self::reset_to_keyframe`] restore the rest bladder.
+    ///
+    /// # Errors
+    /// Refuses out-of-range `flex_idx`, 3D solid flexcomps, open/non-manifold 2D shells,
+    /// invalid gas parameters, or non-positive enclosed volume.
+    pub fn attach_flex_cavity_gas(
+        &mut self,
+        flex_idx: usize,
+        card: PolytropicGasCard,
+    ) -> Result<CavityGasState, FlexCompRuntimeError> {
+        let n = self.flexcomps.len();
+        let fc = self.flexcomps.get_mut(flex_idx).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!("flex_idx {flex_idx} out of range (nflex={n})"),
+            }
+        })?;
+        let CompiledMjcfFlexComp::Shell2d(shell) = fc else {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!(
+                    "flexcomp `{}` (index {flex_idx}) is a 3D solid; K7 cavity gas requires a closed 2D shell",
+                    self.flex_names[flex_idx]
+                ),
+            });
+        };
+        let state = shell.attach_cavity_gas(card)?;
+        if let CompiledMjcfFlexComp::Shell2d(init_shell) = &mut self.initial_flexcomps[flex_idx] {
+            let _ = init_shell.attach_cavity_gas(card);
+        }
+        Ok(state)
+    }
+
+    /// Convenience wrapper that measures the current exact enclosed volume `V_0` of
+    /// closed 2D shell `flex_idx` and attaches a K7 [`PolytropicGasCard`] referenced to `V_0`.
+    pub fn attach_flex_cavity_gas_at_current_volume(
+        &mut self,
+        flex_idx: usize,
+        reference_pressure_pa: f64,
+        ambient_pressure_pa: f64,
+        polytropic_index: f64,
+    ) -> Result<CavityGasState, FlexCompRuntimeError> {
+        let n = self.flexcomps.len();
+        let fc = self.flexcomps.get(flex_idx).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!("flex_idx {flex_idx} out of range (nflex={n})"),
+            }
+        })?;
+        let CompiledMjcfFlexComp::Shell2d(shell) = fc else {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!(
+                    "flexcomp `{}` (index {flex_idx}) is a 3D solid; K7 cavity gas requires a closed 2D shell",
+                    self.flex_names[flex_idx]
+                ),
+            });
+        };
+        let mesh = ClosedCavityMesh::new(shell.pos.len(), shell.triangles.clone())
+            .map_err(FlexContactStepError::from)?;
+        let mut grad = vec![[0.0; 3]; shell.pos.len()];
+        let v0 = cavity_volume_and_grad_into(&mesh, &shell.pos, &mut grad)
+            .map_err(FlexContactStepError::from)?;
+        let card = PolytropicGasCard {
+            reference_pressure_pa,
+            ambient_pressure_pa,
+            polytropic_index,
+            reference_volume_m3: v0,
+        };
+        self.attach_flex_cavity_gas(flex_idx, card)
+    }
+
+    /// Update the active K7 polytropic gas card on closed 2D shell `flex_idx` at runtime
+    /// (e.g. pneumatic inflation/deflation actuation).
+    pub fn set_flex_cavity_gas_card(
+        &mut self,
+        flex_idx: usize,
+        card: PolytropicGasCard,
+    ) -> Result<CavityGasState, FlexCompRuntimeError> {
+        let n = self.flexcomps.len();
+        let fc = self.flexcomps.get_mut(flex_idx).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!("flex_idx {flex_idx} out of range (nflex={n})"),
+            }
+        })?;
+        let CompiledMjcfFlexComp::Shell2d(shell) = fc else {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!(
+                    "flexcomp `{}` (index {flex_idx}) is a 3D solid; K7 cavity gas requires a closed 2D shell",
+                    self.flex_names[flex_idx]
+                ),
+            });
+        };
+        Ok(shell.set_cavity_gas_card(card)?)
+    }
+
+    /// Detach any active K7 polytropic cavity gas law from 2D shell `flex_idx`.
+    pub fn detach_flex_cavity_gas(&mut self, flex_idx: usize) -> Result<(), FlexCompRuntimeError> {
+        let n = self.flexcomps.len();
+        let fc = self.flexcomps.get_mut(flex_idx).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!("flex_idx {flex_idx} out of range (nflex={n})"),
+            }
+        })?;
+        if let CompiledMjcfFlexComp::Shell2d(shell) = fc {
+            shell.detach_cavity_gas();
+        }
+        if let CompiledMjcfFlexComp::Shell2d(init_shell) = &mut self.initial_flexcomps[flex_idx] {
+            init_shell.detach_cavity_gas();
+        }
+        Ok(())
+    }
+
+    /// Currently attached K7 [`PolytropicGasCard`] for `flex_idx`, if any.
+    #[must_use]
+    pub fn flex_cavity_gas_card(&self, flex_idx: usize) -> Option<PolytropicGasCard> {
+        match self.flexcomps.get(flex_idx)? {
+            CompiledMjcfFlexComp::Shell2d(shell) => shell.cavity_gas_card(),
+            CompiledMjcfFlexComp::Solid3d(_) => None,
+        }
+    }
+
+    /// Evaluate the live K7 cavity gas thermodynamic state (`volume_m3`, `absolute_pressure_pa`,
+    /// `gauge_pressure_pa`, `potential_energy_j`, `bulk_modulus_pa`) for `flex_idx`, returning
+    /// `Ok(None)` if no cavity gas is attached or `flex_idx` is a 3D solid.
+    pub fn flex_cavity_gas_state(
+        &mut self,
+        flex_idx: usize,
+    ) -> Result<Option<CavityGasState>, FlexCompRuntimeError> {
+        let n = self.flexcomps.len();
+        let fc = self.flexcomps.get_mut(flex_idx).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!("flex_idx {flex_idx} out of range (nflex={n})"),
+            }
+        })?;
+        match fc {
+            CompiledMjcfFlexComp::Shell2d(shell) => Ok(shell.cavity_gas_state()?),
+            CompiledMjcfFlexComp::Solid3d(_) => Ok(None),
+        }
     }
 
     /// Capture a complete deterministic checkpoint covering both rigid and deformable state.
@@ -2434,5 +2586,187 @@ mod tests {
                 assert_eq!(a[k].to_bits(), b[k].to_bits());
             }
         }
+    }
+
+    #[test]
+    fn pneumatic_cavity_gas_bladder_supports_and_lifts_dynamic_rigid_platform_with_0_ulp_replay() {
+        // Closed outward-oriented 8-vertex, 12-triangle pneumatic cushion (0.16 x 0.16 x 0.08 m,
+        // V_0 = 0.002048 m^3) pinned along its bottom face at z = 0, supporting a dynamic 1-DoF
+        // vertical rigid lifting platform (mass = 0.4 kg, top/bottom box half-z = 0.015 m,
+        // resting directly on top of the cushion at bottom face z = 0.084 m), alongside an open
+        // 2D cloth sheet and a 3D solid used to verify fail-closed cavity attachment.
+        let xml = r#"
+<mujoco model="pneumatic_bladder_lifter">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.8 0.005 0.0001"/>
+    <body name="lift_plate" pos="0 0 0.099">
+      <joint name="j_lift" type="slide" axis="0 0 1" stiffness="25.0" damping="18.0"/>
+      <inertial pos="0 0 0" mass="0.4" diaginertia="0.01 0.01 0.01"/>
+      <geom name="plate_box" type="box" size="0.14 0.14 0.015" friction="0.8 0.005 0.0001"/>
+    </body>
+    <flexcomp name="bladder" type="direct" dim="2" pos="0 0 0" mass="0.25" radius="0.004" dof="full"
+              point="-0.08 -0.08 0.00  0.08 -0.08 0.00  0.08 0.08 0.00 -0.08 0.08 0.00
+                     -0.08 -0.08 0.08  0.08 -0.08 0.08  0.08 0.08 0.08 -0.08 0.08 0.08"
+              element="0 3 2  0 2 1
+                       4 5 6  4 6 7
+                       0 1 5  0 5 4
+                       2 3 7  2 7 6
+                       1 2 6  1 6 5
+                       3 0 4  3 4 7">
+      <elasticity young="120000" poisson="0.30" damping="0.04" elastic2d="both" thickness="0.004"/>
+      <contact friction="0.7" passive="true"/>
+      <pin id="0 1 2 3"/>
+    </flexcomp>
+    <flexcomp name="open_cloth" type="grid" dim="2" count="3 3 1"
+              spacing="0.05 0.05 0.01" pos="1.0 0 0.05" mass="0.1" radius="0.003" dof="full">
+      <elasticity young="50000" poisson="0.25" damping="0.03" elastic2d="both" thickness="0.004"/>
+      <contact friction="0.5" passive="true"/>
+    </flexcomp>
+    <flexcomp name="side_solid" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.04 0.04 0.04" pos="-1.0 0 0.05" mass="0.5" radius="0.003" dof="trilinear">
+      <elasticity young="200000" poisson="0.30" damping="0.04"/>
+      <contact friction="0.6" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load pneumatic bladder scene");
+        let bladder_idx = flex_scene.flex_index_by_name("bladder").unwrap();
+        let cloth_idx = flex_scene.flex_index_by_name("open_cloth").unwrap();
+        let solid_idx = flex_scene.flex_index_by_name("side_solid").unwrap();
+
+        // Fail-closed checks: open 2D cloth and 3D solid must both refuse cavity gas attachment!
+        assert!(
+            flex_scene
+                .attach_flex_cavity_gas_at_current_volume(cloth_idx, 101_325.0, 101_325.0, 1.4)
+                .is_err(),
+            "open 2D cloth must fail closed on attach_flex_cavity_gas"
+        );
+        assert!(
+            flex_scene
+                .attach_flex_cavity_gas_at_current_volume(solid_idx, 101_325.0, 101_325.0, 1.4)
+                .is_err(),
+            "3D solid must fail closed on attach_flex_cavity_gas"
+        );
+        assert!(flex_scene.flex_cavity_gas_state(bladder_idx).unwrap().is_none());
+
+        // Attach adiabatic air (gamma = 1.4) at exact rest enclosed volume V_0 = 0.002048 m^3.
+        let init_gas = flex_scene
+            .attach_flex_cavity_gas_at_current_volume(bladder_idx, 101_325.0, 101_325.0, 1.4)
+            .expect("attach adiabatic air cavity");
+        let v0 = init_gas.volume_m3;
+        assert!(
+            (v0 - 0.16 * 0.16 * 0.08).abs() < 1.0e-12,
+            "exact closed-box volume expected 0.002048, got {v0}"
+        );
+        assert!(init_gas.gauge_pressure_pa.abs() < 1.0e-9);
+
+        // Phase 1: Settle under platform weight at ambient fill pressure -> cavity compresses and
+        // develops positive gauge pressure supporting the dynamic platform!
+        let mut last_rep = None;
+        for _ in 0..140 {
+            last_rep = Some(flex_scene.step_ctrl_default(&[]).expect("step ambient bladder"));
+        }
+        let gas_loaded = flex_scene
+            .flex_cavity_gas_state(bladder_idx)
+            .unwrap()
+            .expect("attached cavity state");
+        let z_loaded = flex_scene.scene.world.qpos()[0];
+        assert!(
+            gas_loaded.volume_m3 < v0 && gas_loaded.gauge_pressure_pa > 5.0,
+            "loaded bladder must compress and build positive gauge pressure: V={:.6} vs V0={:.6}, p_g={:.2} Pa",
+            gas_loaded.volume_m3,
+            v0,
+            gas_loaded.gauge_pressure_pa
+        );
+        if let FlexStepReceipt::Shell2d(shell_rep) = &last_rep.unwrap().flex_receipts[bladder_idx] {
+            assert!((shell_rep.cavity_volume_m3.unwrap() - gas_loaded.volume_m3).abs() < 1.0e-12);
+            assert!(shell_rep.cavity_gauge_pressure_pa.unwrap() > 5.0);
+            assert!(shell_rep.cavity_gas_energy_j.unwrap() > 0.0);
+        } else {
+            panic!("expected Shell2d receipt for pneumatic bladder");
+        }
+
+        // Phase 2: Pneumatic inflation (+20 kPa / ~0.2 bar gauge at same V_0) -> bladder expands
+        // and physically lifts the dynamic rigid platform upward via two-way K6 contact wrenches!
+        let inflated_card = PolytropicGasCard {
+            reference_pressure_pa: 121_325.0,
+            ambient_pressure_pa: 101_325.0,
+            polytropic_index: 1.4,
+            reference_volume_m3: v0,
+        };
+        flex_scene
+            .set_flex_cavity_gas_card(bladder_idx, inflated_card)
+            .expect("inflate pneumatic bladder");
+
+        let mut cp_mid = None;
+        for step_i in 1..=160 {
+            if step_i == 80 {
+                cp_mid = Some(flex_scene.checkpoint_full());
+            }
+            flex_scene
+                .step_ctrl_default(&[])
+                .expect("step inflated pneumatic bladder");
+        }
+        let gas_inflated = flex_scene
+            .flex_cavity_gas_state(bladder_idx)
+            .unwrap()
+            .expect("inflated cavity state");
+        let z_inflated = flex_scene.scene.world.qpos()[0];
+        assert!(
+            gas_inflated.volume_m3 > gas_loaded.volume_m3,
+            "pneumatic inflation must expand cavity volume: {:.6} vs {:.6}",
+            gas_inflated.volume_m3,
+            gas_loaded.volume_m3
+        );
+        assert!(
+            z_inflated > z_loaded + 0.002,
+            "inflated pneumatic bladder must lift dynamic rigid platform strictly upward: z_loaded={z_loaded:.5}, z_inflated={z_inflated:.5}"
+        );
+
+        // 0-ULP checkpoint/restore replay parity across inflated pneumatic cavity & rigid lift!
+        let q_final = flex_scene.scene.world.qpos()[0];
+        let bladder_final = flex_scene.flex_positions(bladder_idx).unwrap().to_vec();
+        flex_scene.restore_full(&cp_mid.unwrap()).expect("restore");
+        for _ in 80..=160 {
+            flex_scene.step_ctrl_default(&[]).expect("replay");
+        }
+        assert_eq!(flex_scene.scene.world.qpos()[0].to_bits(), q_final.to_bits());
+        assert_eq!(
+            flex_scene
+                .flex_cavity_gas_state(bladder_idx)
+                .unwrap()
+                .unwrap()
+                .volume_m3
+                .to_bits(),
+            gas_inflated.volume_m3.to_bits()
+        );
+        for (a, b) in flex_scene
+            .flex_positions(bladder_idx)
+            .unwrap()
+            .iter()
+            .zip(bladder_final.iter())
+        {
+            for k in 0..3 {
+                assert_eq!(a[k].to_bits(), b[k].to_bits());
+            }
+        }
+
+        // Clean neutral reset restores initial rest geometry AND initial ambient gas card!
+        flex_scene.reset_to_neutral().expect("reset neutral");
+        let gas_reset = flex_scene
+            .flex_cavity_gas_state(bladder_idx)
+            .unwrap()
+            .expect("restored ambient gas");
+        assert!((gas_reset.volume_m3 - v0).abs() < 1.0e-12);
+        assert!(gas_reset.gauge_pressure_pa.abs() < 1.0e-9);
+        flex_scene.detach_flex_cavity_gas(bladder_idx).expect("detach");
+        assert!(flex_scene.flex_cavity_gas_state(bladder_idx).unwrap().is_none());
     }
 }

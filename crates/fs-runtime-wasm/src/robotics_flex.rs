@@ -17,7 +17,9 @@ use fs_ga::{Quat, Se3, So3, Vec3};
 use fs_mbd::articulated::{BaseState, forward_kinematics};
 use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
-use fs_runtime::robotics_flex::{LoadedFlexRoboticsCheckpoint, LoadedFlexRoboticsScene};
+use fs_runtime::robotics_flex::{
+    CavityGasState, LoadedFlexRoboticsCheckpoint, LoadedFlexRoboticsScene, PolytropicGasCard,
+};
 use fs_runtime::robotics_import::{RoboticsImportOptions, ZipReadLimits};
 
 #[cfg(target_arch = "wasm32")]
@@ -35,6 +37,22 @@ fn push_json_f64(out: &mut String, v: f64) {
     } else {
         out.push_str("null");
     }
+}
+
+fn cavity_gas_state_to_json(state: CavityGasState) -> String {
+    let mut out = String::with_capacity(192);
+    out.push_str("{\"volume_m3\":");
+    push_json_f64(&mut out, state.volume_m3);
+    out.push_str(",\"absolute_pressure_pa\":");
+    push_json_f64(&mut out, state.absolute_pressure_pa);
+    out.push_str(",\"gauge_pressure_pa\":");
+    push_json_f64(&mut out, state.gauge_pressure_pa);
+    out.push_str(",\"potential_energy_j\":");
+    push_json_f64(&mut out, state.potential_energy_j);
+    out.push_str(",\"bulk_modulus_pa\":");
+    push_json_f64(&mut out, state.bulk_modulus_pa);
+    out.push('}');
+    out
 }
 
 fn parse_se3_pose(
@@ -424,6 +442,98 @@ impl WasmFlexRoboticsScene {
         self.inner.last_flex_reaction_qfrc().to_vec()
     }
 
+    /// Attach a K7 closed-cavity polytropic gas law (`p * V^gamma = const`) to closed
+    /// 2D shell `flex_idx`, returning the initial thermodynamic gas state as canonical JSON.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = attachFlexCavityGas))]
+    pub fn attach_flex_cavity_gas(
+        &mut self,
+        flex_idx: usize,
+        reference_pressure_pa: f64,
+        ambient_pressure_pa: f64,
+        polytropic_index: f64,
+        reference_volume_m3: f64,
+    ) -> Result<String, String> {
+        let card = PolytropicGasCard {
+            reference_pressure_pa,
+            ambient_pressure_pa,
+            polytropic_index,
+            reference_volume_m3,
+        };
+        let state = self
+            .inner
+            .attach_flex_cavity_gas(flex_idx, card)
+            .map_err(|e| flex_err("cavity-gas-attach-failed", "pneumatics", e.to_string()))?;
+        Ok(cavity_gas_state_to_json(state))
+    }
+
+    /// Measure the exact current enclosed volume `V_0` of closed 2D shell `flex_idx` and
+    /// attach a K7 polytropic gas cavity referenced to `V_0`, returning canonical JSON state.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        wasm_bindgen(js_name = attachFlexCavityGasAtCurrentVolume)
+    )]
+    pub fn attach_flex_cavity_gas_at_current_volume(
+        &mut self,
+        flex_idx: usize,
+        reference_pressure_pa: f64,
+        ambient_pressure_pa: f64,
+        polytropic_index: f64,
+    ) -> Result<String, String> {
+        let state = self
+            .inner
+            .attach_flex_cavity_gas_at_current_volume(
+                flex_idx,
+                reference_pressure_pa,
+                ambient_pressure_pa,
+                polytropic_index,
+            )
+            .map_err(|e| flex_err("cavity-gas-attach-failed", "pneumatics", e.to_string()))?;
+        Ok(cavity_gas_state_to_json(state))
+    }
+
+    /// Update the active K7 polytropic gas card on closed 2D shell `flex_idx` at runtime
+    /// (pneumatic inflation/deflation actuation), returning updated JSON state.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setFlexCavityGasCard))]
+    pub fn set_flex_cavity_gas_card(
+        &mut self,
+        flex_idx: usize,
+        reference_pressure_pa: f64,
+        ambient_pressure_pa: f64,
+        polytropic_index: f64,
+        reference_volume_m3: f64,
+    ) -> Result<String, String> {
+        let card = PolytropicGasCard {
+            reference_pressure_pa,
+            ambient_pressure_pa,
+            polytropic_index,
+            reference_volume_m3,
+        };
+        let state = self
+            .inner
+            .set_flex_cavity_gas_card(flex_idx, card)
+            .map_err(|e| flex_err("cavity-gas-update-failed", "pneumatics", e.to_string()))?;
+        Ok(cavity_gas_state_to_json(state))
+    }
+
+    /// Detach any active K7 polytropic cavity gas law from 2D shell `flex_idx`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = detachFlexCavityGas))]
+    pub fn detach_flex_cavity_gas(&mut self, flex_idx: usize) -> Result<(), String> {
+        self.inner
+            .detach_flex_cavity_gas(flex_idx)
+            .map_err(|e| flex_err("cavity-gas-detach-failed", "pneumatics", e.to_string()))
+    }
+
+    /// Live K7 cavity gas thermodynamic state for `flex_idx` as canonical JSON (`"null"`
+    /// when detached or when `flex_idx` is a 3D solid).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexCavityGasStateJson))]
+    pub fn flex_cavity_gas_state_json(&mut self, flex_idx: usize) -> Result<String, String> {
+        let state_opt = self
+            .inner
+            .flex_cavity_gas_state(flex_idx)
+            .map_err(|e| flex_err("cavity-gas-query-failed", "pneumatics", e.to_string()))?;
+        Ok(state_opt.map_or_else(|| "null".to_owned(), cavity_gas_state_to_json))
+    }
+
     /// Canonical JSON summary of contact counts and reaction norm from the most recent step.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = lastStepSummaryJson))]
     #[must_use]
@@ -732,5 +842,62 @@ mod tests {
         scene.reset_to_neutral().expect("reset neutral");
         assert_eq!(scene.steps(), 0);
         assert_eq!(scene.qpos()[0].to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn wasm_flex_scene_pneumatic_cavity_gas_inflates_and_lifts_platform() {
+        let xml = r#"
+<mujoco model="wasm_pneumatic_lifter">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.8 0.005 0.0001"/>
+    <body name="lift_plate" pos="0 0 0.099">
+      <joint name="j_lift" type="slide" axis="0 0 1" stiffness="25.0" damping="18.0"/>
+      <inertial pos="0 0 0" mass="0.4" diaginertia="0.01 0.01 0.01"/>
+      <geom name="plate_box" type="box" size="0.14 0.14 0.015" friction="0.8 0.005 0.0001"/>
+    </body>
+    <flexcomp name="bladder" type="direct" dim="2" pos="0 0 0" mass="0.25" radius="0.004" dof="full"
+              point="-0.08 -0.08 0.00  0.08 -0.08 0.00  0.08 0.08 0.00 -0.08 0.08 0.00
+                     -0.08 -0.08 0.08  0.08 -0.08 0.08  0.08 0.08 0.08 -0.08 0.08 0.08"
+              element="0 3 2  0 2 1
+                       4 5 6  4 6 7
+                       0 1 5  0 5 4
+                       2 3 7  2 7 6
+                       1 2 6  1 6 5
+                       3 0 4  3 4 7">
+      <elasticity young="120000" poisson="0.30" damping="0.04" elastic2d="both" thickness="0.004"/>
+      <contact friction="0.7" passive="true"/>
+      <pin id="0 1 2 3"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut scene = WasmFlexRoboticsScene::from_mjcf(xml).expect("load wasm pneumatic scene");
+        assert_eq!(scene.flex_cavity_gas_state_json(0).unwrap(), "null");
+        let init_json = scene
+            .attach_flex_cavity_gas_at_current_volume(0, 101_325.0, 101_325.0, 1.4)
+            .expect("attach gas cavity");
+        assert!(init_json.contains("\"volume_m3\":0.002048"));
+
+        for _ in 0..80 {
+            scene.step_ctrl_default(&[]).expect("settle");
+        }
+        let z_loaded = scene.qpos()[0];
+        let v0 = 0.16 * 0.16 * 0.08;
+        let infl_json = scene
+            .set_flex_cavity_gas_card(0, 121_325.0, 101_325.0, 1.4, v0)
+            .expect("inflate");
+        assert!(infl_json.contains("\"gauge_pressure_pa\":"));
+        for _ in 0..120 {
+            scene.step_ctrl_default(&[]).expect("step inflated");
+        }
+        assert!(
+            scene.qpos()[0] > z_loaded + 0.002,
+            "inflated bladder must lift rigid plate: {} vs {}",
+            scene.qpos()[0],
+            z_loaded
+        );
+        scene.detach_flex_cavity_gas(0).expect("detach");
+        assert_eq!(scene.flex_cavity_gas_state_json(0).unwrap(), "null");
     }
 }

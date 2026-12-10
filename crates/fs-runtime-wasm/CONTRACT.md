@@ -49,6 +49,9 @@
   `flex_summary_json`, `flex_index`, `flex_is_shell`, `flex_node_count`,
   `flex_positions_flat`, `flex_velocities_flat`, `flex_surface_triangles_flat`,
   `flex_center_of_mass`, `last_flex_reaction_qfrc`, `last_step_summary_json`,
+  K7 pneumatic closed-cavity polytropic gas (`attach_flex_cavity_gas`,
+  `attach_flex_cavity_gas_at_current_volume`, `set_flex_cavity_gas_card`,
+  `detach_flex_cavity_gas`, `flex_cavity_gas_state_json`),
   `step_ctrl`, `step_ctrl_default`, `set_two_way_rigid_coupling`,
   `set_enable_self_collision`, `set_enable_flex_to_flex_contact`,
   `set_mocap_pose`/`reset_mocap_pose`, `qpos`/`qvel`/`link_poses_flat`/
