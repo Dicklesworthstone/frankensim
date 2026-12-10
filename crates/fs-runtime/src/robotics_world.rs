@@ -118,6 +118,7 @@ use fs_mbd::articulated::workspace::{
 };
 use fs_mbd::articulated::{
     ArticulatedError, ArticulatedModel, BaseState, JointKind, JointLimitPolicy, Kinematics,
+    differentiate_pos_into, integrate_pos_into,
 };
 use fs_mbd::sensors::{
     CameraSpec, GeomShape, GeomSpec, SensorBinding, SensorContact, SensorError, SensorEvalCache,
@@ -1038,6 +1039,85 @@ impl fmt::Display for RoboticsWorldError {
 
 impl std::error::Error for RoboticsWorldError {}
 
+/// Configuration for finite-difference discrete-time linearization
+/// ([`RoboticsWorld::transition_fd`] / `LoadedRoboticsScene::transition_fd`,
+/// matching MuJoCo `mjd_transitionFD`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransitionFdConfig {
+    /// Finite-difference perturbation step size (default `1e-6`, strictly `> 0`).
+    pub eps: f64,
+    /// Use 2-point centered differences when interior to bounds (`true` by default;
+    /// automatically falls back to exact 1-sided stencils near clamping boundaries).
+    pub centered: bool,
+    /// Also assemble sensor output Jacobians `C = ds / dx` and `D = ds / du` (`false` by default).
+    pub include_sensors: bool,
+}
+
+impl Default for TransitionFdConfig {
+    fn default() -> Self {
+        Self {
+            eps: 1.0e-6,
+            centered: true,
+            include_sensors: false,
+        }
+    }
+}
+
+/// Discrete-time linearized state transition `dx_{k+1} = A dx_k + B du_k`
+/// (and optional sensor output linearization `dy_k = C dx_k + D du_k`) on the
+/// articulated tangent manifold `[dq (nv) | dv (nv) | da (na)]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransitionLinearization {
+    /// Total state tangent dimension `2 * nv + na`.
+    pub nx: usize,
+    /// Generalized velocity / position-tangent dimension `nv`.
+    pub nv: usize,
+    /// Actuator activation state dimension `na` (`0` for raw [`RoboticsWorld`]).
+    pub na: usize,
+    /// Control input dimension `nu` (`nv` for `RoboticsWorld::transition_fd`, `actuators.len()` for `LoadedRoboticsScene::transition_fd`).
+    pub nu: usize,
+    /// Sensor output dimension `ns` (`0` when `include_sensors == false`).
+    pub ns: usize,
+    /// Row-major `nx × nx` state-transition Jacobian `A = dx_{k+1} / dx_k`.
+    pub a: Vec<f64>,
+    /// Row-major `nx × nu` control-input Jacobian `B = dx_{k+1} / du_k`.
+    pub b: Vec<f64>,
+    /// Optional row-major `ns × nx` sensor state Jacobian `C = ds / dx_k`.
+    pub c: Option<Vec<f64>>,
+    /// Optional row-major `ns × nu` sensor input Jacobian `D = ds / du_k`.
+    pub d: Option<Vec<f64>>,
+    /// Whether centered differences were requested.
+    pub centered: bool,
+    /// Finite-difference step size `eps` used.
+    pub eps: f64,
+}
+
+impl TransitionLinearization {
+    /// Read entry `A[row, col]`.
+    #[must_use]
+    pub fn a_at(&self, row: usize, col: usize) -> f64 {
+        self.a[row * self.nx + col]
+    }
+
+    /// Read entry `B[row, col]`.
+    #[must_use]
+    pub fn b_at(&self, row: usize, col: usize) -> f64 {
+        self.b[row * self.nu + col]
+    }
+
+    /// Read entry `C[row, col]` when sensor Jacobians were computed.
+    #[must_use]
+    pub fn c_at(&self, row: usize, col: usize) -> Option<f64> {
+        self.c.as_ref().map(|c| c[row * self.nx + col])
+    }
+
+    /// Read entry `D[row, col]` when sensor Jacobians were computed.
+    #[must_use]
+    pub fn d_at(&self, row: usize, col: usize) -> Option<f64> {
+        self.d.as_ref().map(|d| d[row * self.nu + col])
+    }
+}
+
 /// Complete Level-1 GPU (`f32`) ↔ CPU (`f64`) referee parity snapshot extracted
 /// non-mutatingly from a live [`RoboticsWorld`] (MuJoCo M1).
 #[derive(Clone, Debug, PartialEq)]
@@ -1079,6 +1159,9 @@ pub struct RoboticsWorldCheckpoint {
     next_grasp_id: u64,
     equality_active: Vec<bool>,
     last_qfrc_actuator: Vec<f64>,
+    last_actuator_pos: Vec<f64>,
+    last_actuator_vel: Vec<f64>,
+    last_actuator_frc: Vec<f64>,
     last_eq_multipliers: Vec<f64>,
     last_joint_limit_pos: Vec<f64>,
     last_joint_limit_vel: Vec<f64>,
@@ -1144,6 +1227,9 @@ pub struct RoboticsWorld {
     last_tendon_limit_vel: Vec<f64>,
     last_tendon_limit_frc: Vec<f64>,
     last_qfrc_actuator: Vec<f64>,
+    last_actuator_pos: Vec<f64>,
+    last_actuator_vel: Vec<f64>,
+    last_actuator_frc: Vec<f64>,
     last_eq_multipliers: Vec<f64>,
     last_joint_limit_pos: Vec<f64>,
     last_joint_limit_vel: Vec<f64>,
@@ -1321,6 +1407,9 @@ impl RoboticsWorld {
             last_tendon_limit_vel: Vec::new(),
             last_tendon_limit_frc: Vec::new(),
             last_qfrc_actuator: vec![0.0; nv],
+            last_actuator_pos: Vec::new(),
+            last_actuator_vel: Vec::new(),
+            last_actuator_frc: Vec::new(),
             last_eq_multipliers: Vec::new(),
             last_joint_limit_pos: vec![0.0; nlink],
             last_joint_limit_vel: vec![0.0; nlink],
@@ -1761,6 +1850,58 @@ impl RoboticsWorld {
         &self.last_qfrc_actuator
     }
 
+    /// Most recently recorded scalar actuator transmission lengths `actuator_pos` (`nu`).
+    #[must_use]
+    pub fn last_actuator_pos(&self) -> &[f64] {
+        &self.last_actuator_pos
+    }
+
+    /// Most recently recorded scalar actuator transmission velocities `actuator_vel` (`nu`).
+    #[must_use]
+    pub fn last_actuator_vel(&self) -> &[f64] {
+        &self.last_actuator_vel
+    }
+
+    /// Most recently recorded scalar actuator output forces/torques `actuator_frc` (`nu`).
+    #[must_use]
+    pub fn last_actuator_frc(&self) -> &[f64] {
+        &self.last_actuator_frc
+    }
+
+    /// Record scalar actuator readbacks (`actuator_pos`, `actuator_vel`, `actuator_frc`,
+    /// equal lengths `nu`) so `<actuatorpos>`, `<actuatorvel>`, and `<actuatorfrc>`
+    /// sensors read live actuator telemetry in [`Self::evaluate_sensors`] and
+    /// [`Self::record_sensor_bank`].
+    pub fn set_actuator_readbacks(
+        &mut self,
+        pos: &[f64],
+        vel: &[f64],
+        frc: &[f64],
+    ) -> Result<(), RoboticsWorldError> {
+        if pos.len() != vel.len() || pos.len() != frc.len() {
+            return Err(RoboticsWorldError::Invalid(
+                "actuator readback pos/vel/frc slice lengths must match",
+            ));
+        }
+        if pos
+            .iter()
+            .chain(vel.iter())
+            .chain(frc.iter())
+            .any(|v| !v.is_finite())
+        {
+            return Err(RoboticsWorldError::Invalid(
+                "actuator readback pos/vel/frc must be finite",
+            ));
+        }
+        self.last_actuator_pos.clear();
+        self.last_actuator_pos.extend_from_slice(pos);
+        self.last_actuator_vel.clear();
+        self.last_actuator_vel.extend_from_slice(vel);
+        self.last_actuator_frc.clear();
+        self.last_actuator_frc.extend_from_slice(frc);
+        Ok(())
+    }
+
     /// Most recently committed solved multipliers `lambda` for active `EqualitySet` rows.
     #[must_use]
     pub fn last_eq_multipliers(&self) -> &[f64] {
@@ -1924,6 +2065,9 @@ impl RoboticsWorld {
         self.tree_awake.fill(true);
         self.tree_dormant_steps.fill(0);
         self.last_qfrc_actuator.fill(0.0);
+        self.last_actuator_pos.fill(0.0);
+        self.last_actuator_vel.fill(0.0);
+        self.last_actuator_frc.fill(0.0);
         self.last_eq_multipliers = vec![0.0; self.equalities.active_row_count()];
         self.last_joint_limit_pos.fill(0.0);
         self.last_joint_limit_vel.fill(0.0);
@@ -2002,6 +2146,9 @@ impl RoboticsWorld {
             next_grasp_id: self.next_grasp_id,
             equality_active: self.equalities.eq_active().to_vec(),
             last_qfrc_actuator: self.last_qfrc_actuator.clone(),
+            last_actuator_pos: self.last_actuator_pos.clone(),
+            last_actuator_vel: self.last_actuator_vel.clone(),
+            last_actuator_frc: self.last_actuator_frc.clone(),
             last_eq_multipliers: self.last_eq_multipliers.clone(),
             last_joint_limit_pos: self.last_joint_limit_pos.clone(),
             last_joint_limit_vel: self.last_joint_limit_vel.clone(),
@@ -2086,6 +2233,12 @@ impl RoboticsWorld {
         self.grasps = cp.grasps.clone();
         self.next_grasp_id = cp.next_grasp_id;
         self.last_qfrc_actuator.copy_from_slice(&cp.last_qfrc_actuator);
+        self.last_actuator_pos.clear();
+        self.last_actuator_pos.extend_from_slice(&cp.last_actuator_pos);
+        self.last_actuator_vel.clear();
+        self.last_actuator_vel.extend_from_slice(&cp.last_actuator_vel);
+        self.last_actuator_frc.clear();
+        self.last_actuator_frc.extend_from_slice(&cp.last_actuator_frc);
         self.last_eq_multipliers = cp.last_eq_multipliers.clone();
         self.last_joint_limit_pos.copy_from_slice(&cp.last_joint_limit_pos);
         self.last_joint_limit_vel.copy_from_slice(&cp.last_joint_limit_vel);
@@ -3867,6 +4020,9 @@ impl RoboticsWorld {
         {
             inputs.equalities = Some((&self.equalities, &self.last_eq_multipliers));
         }
+        inputs.actuator_pos = &self.last_actuator_pos;
+        inputs.actuator_vel = &self.last_actuator_vel;
+        inputs.actuator_frc = &self.last_actuator_frc;
         inputs.qfrc_actuator = &self.last_qfrc_actuator;
         inputs.joint_limit_pos = &self.last_joint_limit_pos;
         inputs.joint_limit_vel = &self.last_joint_limit_vel;
@@ -3939,6 +4095,9 @@ impl RoboticsWorld {
         {
             inputs.equalities = Some((&self.equalities, &self.last_eq_multipliers));
         }
+        inputs.actuator_pos = &self.last_actuator_pos;
+        inputs.actuator_vel = &self.last_actuator_vel;
+        inputs.actuator_frc = &self.last_actuator_frc;
         inputs.qfrc_actuator = &self.last_qfrc_actuator;
         inputs.joint_limit_pos = &self.last_joint_limit_pos;
         inputs.joint_limit_vel = &self.last_joint_limit_vel;
@@ -4351,6 +4510,227 @@ impl RoboticsWorld {
             contacts: solved.parity_contacts,
             mass_rounding_bounds,
         })
+    }
+
+    /// Overwrite `(qpos, qvel)` directly in place (preserving sleep flags) during
+    /// checkpoint-guarded finite-difference probing.
+    pub(crate) fn set_qpos_qvel_in_place_for_fd(&mut self, qpos: &[f64], qvel: &[f64]) {
+        self.qpos.copy_from_slice(qpos);
+        self.qvel.copy_from_slice(qvel);
+        self.qpos_next.copy_from_slice(qpos);
+        self.qvel_next.copy_from_slice(qvel);
+        self.prepared = None;
+        self.prepared_contacts_stale = false;
+    }
+
+    /// Compute discrete-time finite-difference state-transition Jacobians
+    /// `(A, B)` on the Lie tangent manifold `[dq (nv) | dv (nv)]` around the
+    /// world's current `(qpos, qvel)` and `command` (treating `command.qfrc_applied`
+    /// as the `nu = nv` control input), without mutating committed world state.
+    ///
+    /// Uses [`integrate_pos_into`] / [`differentiate_pos_into`] so `Ball` and `Free`
+    /// unit quaternions are perturbed and differenced exactly on `SO(3)` / `SE(3)`.
+    /// Always restores the world to its exact pre-call [`RoboticsWorldCheckpoint`],
+    /// even if a perturbed probe returns an error.
+    pub fn transition_fd(
+        &mut self,
+        dt_s: f64,
+        command: &WorldCommand,
+        config: TransitionFdConfig,
+    ) -> Result<TransitionLinearization, RoboticsWorldError> {
+        self.transition_fd_with_sensors(dt_s, command, config, None)
+    }
+
+    /// Compute discrete-time finite-difference Jacobians `(A, B)` and optional
+    /// sensor output Jacobians `(C, D)` over `sensor_ctx` (`Some((scene, bindings))`
+    /// when `config.include_sensors == true`) without mutating committed world state.
+    #[allow(clippy::too_many_lines)]
+    pub fn transition_fd_with_sensors(
+        &mut self,
+        dt_s: f64,
+        command: &WorldCommand,
+        config: TransitionFdConfig,
+        sensor_ctx: Option<(&SensorScene, &[SensorBinding])>,
+    ) -> Result<TransitionLinearization, RoboticsWorldError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsWorldError::Invalid("dt_s must be finite and > 0"));
+        }
+        if !(config.eps.is_finite() && config.eps > 0.0) {
+            return Err(RoboticsWorldError::Invalid(
+                "TransitionFdConfig::eps must be finite and > 0",
+            ));
+        }
+        let nv = self.model.dof_count();
+        if command.qfrc_applied.len() != nv
+            || command.act_stiffness.len() != nv
+            || command.act_displacement.len() != nv
+            || command.act_damping.len() != nv
+            || command.qfrc_act_other.len() != nv
+        {
+            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
+        }
+        let active_sensors = if config.include_sensors {
+            sensor_ctx
+        } else {
+            None
+        };
+        let ns = match active_sensors {
+            Some((_, bindings)) => bindings
+                .iter()
+                .map(|b| b.offset + b.kind.dim())
+                .max()
+                .unwrap_or(0),
+            None => 0,
+        };
+
+        let cp = self.checkpoint();
+        let q0 = self.qpos.clone();
+        let v0 = self.qvel.clone();
+        let model = Arc::clone(&self.model);
+        let nx = 2 * nv;
+        let nu = nv;
+        let eps = config.eps;
+
+        let res = (|| -> Result<TransitionLinearization, RoboticsWorldError> {
+            let mut eval_probe = |q_in: &[f64],
+                                  v_in: &[f64],
+                                  cmd_in: &WorldCommand|
+             -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), RoboticsWorldError> {
+                self.restore(&cp)?;
+                self.set_qpos_qvel_in_place_for_fd(q_in, v_in);
+                self.step(dt_s, cmd_in)?;
+                let qn = self.qpos.clone();
+                let vn = self.qvel.clone();
+                let mut sn = vec![0.0_f64; ns];
+                if let Some((scene, bindings)) = active_sensors
+                    && ns > 0
+                {
+                    for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
+                        self.evaluate_sensors(scene, bindings, stage, &mut sn)?;
+                    }
+                }
+                Ok((qn, vn, sn))
+            };
+
+            let (q_nom, v_nom, s_nom) = if config.centered {
+                (Vec::new(), Vec::new(), Vec::new())
+            } else {
+                eval_probe(&q0, &v0, command)?
+            };
+
+            let mut a = vec![0.0_f64; nx * nx];
+            let mut b = vec![0.0_f64; nx * nu];
+            let mut c = active_sensors.map(|_| vec![0.0_f64; ns * nx]);
+            let mut d = active_sensors.map(|_| vec![0.0_f64; ns * nu]);
+
+            let mut dir = vec![0.0_f64; nv];
+            let mut q_pert = vec![0.0_f64; q0.len()];
+            let mut dq_col = vec![0.0_f64; nv];
+
+            // Position tangent columns 0..nv.
+            for col in 0..nv {
+                dir.fill(0.0);
+                dir[col] = 1.0;
+                integrate_pos_into(&model, &q0, &dir, eps, &mut q_pert)
+                    .map_err(RoboticsWorldError::Articulated)?;
+                let (qp, vp, sp) = eval_probe(&q_pert, &v0, command)?;
+                let (qm, vm, sm, denom) = if config.centered {
+                    integrate_pos_into(&model, &q0, &dir, -eps, &mut q_pert)
+                        .map_err(RoboticsWorldError::Articulated)?;
+                    let (qm, vm, sm) = eval_probe(&q_pert, &v0, command)?;
+                    (qm, vm, sm, 2.0 * eps)
+                } else {
+                    (q_nom.clone(), v_nom.clone(), s_nom.clone(), eps)
+                };
+                differentiate_pos_into(&model, &qm, &qp, denom, &mut dq_col)
+                    .map_err(RoboticsWorldError::Articulated)?;
+                let inv_d = 1.0 / denom;
+                for row in 0..nv {
+                    a[row * nx + col] = dq_col[row];
+                    a[(nv + row) * nx + col] = (vp[row] - vm[row]) * inv_d;
+                }
+                if let Some(ref mut c_mat) = c {
+                    for row in 0..ns {
+                        c_mat[row * nx + col] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            // Velocity columns nv..2*nv.
+            let mut v_pert = v0.clone();
+            for col in 0..nv {
+                v_pert.copy_from_slice(&v0);
+                v_pert[col] += eps;
+                let (qp, vp, sp) = eval_probe(&q0, &v_pert, command)?;
+                let (qm, vm, sm, denom) = if config.centered {
+                    v_pert.copy_from_slice(&v0);
+                    v_pert[col] -= eps;
+                    let (qm, vm, sm) = eval_probe(&q0, &v_pert, command)?;
+                    (qm, vm, sm, 2.0 * eps)
+                } else {
+                    (q_nom.clone(), v_nom.clone(), s_nom.clone(), eps)
+                };
+                differentiate_pos_into(&model, &qm, &qp, denom, &mut dq_col)
+                    .map_err(RoboticsWorldError::Articulated)?;
+                let inv_d = 1.0 / denom;
+                let xcol = nv + col;
+                for row in 0..nv {
+                    a[row * nx + xcol] = dq_col[row];
+                    a[(nv + row) * nx + xcol] = (vp[row] - vm[row]) * inv_d;
+                }
+                if let Some(ref mut c_mat) = c {
+                    for row in 0..ns {
+                        c_mat[row * nx + xcol] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            // Control columns 0..nu (`qfrc_applied`).
+            let mut cmd_pert = command.clone();
+            for col in 0..nu {
+                cmd_pert.qfrc_applied.copy_from_slice(&command.qfrc_applied);
+                cmd_pert.qfrc_applied[col] += eps;
+                let (qp, vp, sp) = eval_probe(&q0, &v0, &cmd_pert)?;
+                let (qm, vm, sm, denom) = if config.centered {
+                    cmd_pert.qfrc_applied.copy_from_slice(&command.qfrc_applied);
+                    cmd_pert.qfrc_applied[col] -= eps;
+                    let (qm, vm, sm) = eval_probe(&q0, &v0, &cmd_pert)?;
+                    (qm, vm, sm, 2.0 * eps)
+                } else {
+                    (q_nom.clone(), v_nom.clone(), s_nom.clone(), eps)
+                };
+                differentiate_pos_into(&model, &qm, &qp, denom, &mut dq_col)
+                    .map_err(RoboticsWorldError::Articulated)?;
+                let inv_d = 1.0 / denom;
+                for row in 0..nv {
+                    b[row * nu + col] = dq_col[row];
+                    b[(nv + row) * nu + col] = (vp[row] - vm[row]) * inv_d;
+                }
+                if let Some(ref mut d_mat) = d {
+                    for row in 0..ns {
+                        d_mat[row * nu + col] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            Ok(TransitionLinearization {
+                nx,
+                nv,
+                na: 0,
+                nu,
+                ns,
+                a,
+                b,
+                c,
+                d,
+                centered: config.centered,
+                eps,
+            })
+        })();
+
+        // Always restore committed world state (0-ULP clean even if a probe failed).
+        let _ = self.restore(&cp);
+        res
     }
 
     #[allow(clippy::too_many_lines)]
@@ -10460,6 +10840,114 @@ mod tests {
         assert!(
             contact_mismatches(&snap.contacts, &snap.contacts, DEFAULT_CONTACT_DIST_TOLERANCE_M)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn transition_fd_matches_analytical_spring_damper_and_free_body_contact_jacobian() {
+        // 1. 1-DoF damped spring-mass hinge: verify A and B against exact implicit-Euler formulas!
+        //    m = I = 0.5, k = 10.0, b = 1.0, h = 0.01, g = 0:
+        //    M_eff = I + h*b + h^2*k = 0.5 + 0.01 + 0.001 = 0.511
+        //    v_{k+1} = v_k + h * (u - k*q_k - (b + h*k)*v_k) / M_eff
+        //            => dv_{k+1}/dq_k = -h*k / M_eff
+        //            => dv_{k+1}/dv_k = 1 - h*(b + h*k) / M_eff = I / M_eff
+        //            => dv_{k+1}/du   = h / M_eff
+        //    q_{k+1} = q_k + h * v_{k+1}
+        let dyn_p = JointDynamicsParams::ZERO
+            .with_stiffness(10.0)
+            .expect("k")
+            .with_damping(1.0)
+            .expect("b");
+        let jm = JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None)
+            .expect("rev")
+            .with_dynamics(dyn_p)
+            .expect("dyn");
+        let model1 = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "pend",
+                None,
+                Se3::identity(),
+                jm,
+                iso_inertia(1.0, 0.5),
+            )])
+            .expect("model1"),
+        );
+        let mut cfg1 = RoboticsWorldConfig::default();
+        cfg1.gravity_world = [0.0, 0.0, 0.0];
+        let mut w1 = RoboticsWorld::new(Arc::clone(&model1), vec![0.2], vec![-0.4], cfg1)
+            .expect("w1");
+        let mut cmd1 = WorldCommand::zero(1);
+        cmd1.qfrc_applied[0] = 0.7;
+        let q_before = w1.qpos().to_vec();
+        let v_before = w1.qvel().to_vec();
+
+        let h = 0.01_f64;
+        let lin = w1
+            .transition_fd(h, &cmd1, TransitionFdConfig::default())
+            .expect("transition_fd");
+        // Strictly non-mutating.
+        assert_eq!(w1.qpos(), q_before.as_slice());
+        assert_eq!(w1.qvel(), v_before.as_slice());
+        assert_eq!((lin.nx, lin.nu, lin.ns), (2, 1, 0));
+
+        let m_eff = 0.5 + h * 1.0 + h * h * 10.0;
+        let dv_dq = -h * 10.0 / m_eff;
+        let dv_dv = 0.5 / m_eff;
+        let dv_du = h / m_eff;
+        let dq_dq = 1.0 + h * dv_dq;
+        let dq_dv = h * dv_dv;
+        let dq_du = h * dv_du;
+        assert!((lin.a_at(0, 0) - dq_dq).abs() < 1.0e-7, "A[0,0]={}", lin.a_at(0, 0));
+        assert!((lin.a_at(0, 1) - dq_dv).abs() < 1.0e-7, "A[0,1]={}", lin.a_at(0, 1));
+        assert!((lin.a_at(1, 0) - dv_dq).abs() < 1.0e-7, "A[1,0]={}", lin.a_at(1, 0));
+        assert!((lin.a_at(1, 1) - dv_dv).abs() < 1.0e-7, "A[1,1]={}", lin.a_at(1, 1));
+        assert!((lin.b_at(0, 0) - dq_du).abs() < 1.0e-7, "B[0,0]={}", lin.b_at(0, 0));
+        assert!((lin.b_at(1, 0) - dv_du).abs() < 1.0e-7, "B[1,0]={}", lin.b_at(1, 0));
+
+        // 2. 6-DoF Free body in contact with a plane: Lie SO(3) tangent columns finite + nonzero contact stiffness!
+        let model6 = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "box",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.0, 0.02),
+            )])
+            .expect("model6"),
+        );
+        let mut w6 = RoboticsWorld::new(
+            Arc::clone(&model6),
+            vec![0.0, 0.0, 0.098, 1.0, 0.0, 0.0, 0.0],
+            vec![0.0; 6],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("w6");
+        w6.add_geom(WorldGeom::new(
+            None,
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Plane),
+            0.5,
+        ))
+        .expect("floor");
+        w6.add_geom(WorldGeom::new(
+            Some(0),
+            Se3::identity(),
+            WorldShape::Primitive(ColliderShape::Box {
+                half_extents: [0.1, 0.1, 0.1],
+            }),
+            0.5,
+        ))
+        .expect("box");
+        let lin6 = w6
+            .transition_fd(0.004, &WorldCommand::zero(6), TransitionFdConfig::default())
+            .expect("lin6");
+        assert_eq!((lin6.nx, lin6.nu), (12, 6));
+        assert!(lin6.a.iter().chain(&lin6.b).all(|v| v.is_finite()));
+        // Pushing the box deeper (-dz) increases upward contact velocity (+dv_z) => dv_z/dz < 0!
+        assert!(
+            lin6.a_at(6 + 2, 2) < -0.5,
+            "contact stiffness dv_z/dz must be strongly negative, got {}",
+            lin6.a_at(6 + 2, 2)
         );
     }
 }

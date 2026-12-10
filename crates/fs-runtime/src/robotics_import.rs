@@ -76,7 +76,7 @@ use fs_mbd::articulated::tree_sparse::{
 };
 use fs_mbd::articulated::{
     ArticulatedError, ArticulatedModel, ArticulatedWorkspace, BaseState, KinematicsRef,
-    forward_kinematics_into,
+    differentiate_pos_into, forward_kinematics_into, integrate_pos_into,
 };
 use fs_mbd::sensors::{
     CollisionTarget as MbdCollisionTarget, ContactMatchTarget as MbdContactMatchTarget,
@@ -107,7 +107,8 @@ use crate::robotics_world::{
     PgsNesterovConfig, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint,
     RoboticsWorldConfig, RoboticsWorldError, SimControlError, SimHistory, StepControl,
     TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
-    TouchGridSensor, WorldCommand, WorldGeom, WorldParitySnapshot, WorldShape, WorldStepReport,
+    TouchGridSensor, TransitionFdConfig, TransitionLinearization, WorldCommand, WorldGeom,
+    WorldParitySnapshot, WorldShape, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -669,6 +670,9 @@ impl LoadedRoboticsScene {
             }
         }
 
+        let zeros = vec![0.0_f64; actuators.len()];
+        world.set_actuator_readbacks(&zeros, &zeros, &zeros)?;
+
         Ok(Self {
             world,
             default_dt_s,
@@ -1002,6 +1006,11 @@ impl LoadedRoboticsScene {
         match self.world.step(dt_s, &cmd) {
             Ok(report) => {
                 self.actuator_states = next_states;
+                self.world.set_actuator_readbacks(
+                    &eval.actuator_lengths,
+                    &eval.actuator_velocities,
+                    &eval.actuator_forces,
+                )?;
                 Ok(report)
             }
             Err(err) => {
@@ -1367,6 +1376,317 @@ impl LoadedRoboticsScene {
         Ok(res?)
     }
 
+    /// Compute discrete-time finite-difference state-transition Jacobians `(A, B)`
+    /// (and optional sensor Jacobians `(C, D)` when `config.include_sensors == true`)
+    /// on the full MuJoCo state tangent `[dq (nv) | dv (nv) | da (na)]` with respect
+    /// to actuator control vector `ctrl` (`nu = self.actuators.len()`), matching
+    /// MuJoCo `mjd_transitionFD`.
+    ///
+    /// - Perturbs `qpos` and differences outputs on `R^n × SO(3)^k × SE(3)^m` via
+    ///   [`integrate_pos_into`] / [`differentiate_pos_into`].
+    /// - Automatically switches centered stencils to exact one-sided forward or
+    ///   backward stencils whenever `ctrl[i]` or `act[k]` lies within `config.eps`
+    ///   of its clamping boundary (`ctrlrange` / `actrange`), avoiding biased
+    ///   `0.5 * deriv` saturation artifacts.
+    /// - Strictly non-mutating: always restores the scene to its exact pre-call
+    ///   [`RoboticsSceneCheckpoint`], even on error.
+    #[allow(clippy::too_many_lines)]
+    pub fn transition_fd(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+        config: TransitionFdConfig,
+    ) -> Result<TransitionLinearization, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("transition_fd dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if !(config.eps.is_finite() && config.eps > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "eps",
+                detail: format!("transition_fd eps must be finite and > 0, got {}", config.eps),
+            });
+        }
+        let nu = self.actuators.len();
+        if ctrl.len() != nu {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrl",
+                detail: format!("expected length {nu}, got {}", ctrl.len()),
+            });
+        }
+        for (i, &u) in ctrl.iter().enumerate() {
+            if !u.is_finite() {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "ctrl",
+                    detail: format!("non-finite ctrl[{i}] = {u}"),
+                });
+            }
+        }
+
+        let cp = self.checkpoint_full();
+        let model = Arc::clone(self.world.model());
+        let nv = model.dof_count();
+        let na = self.act_dim();
+        let nx = 2 * nv + na;
+        let ns = if config.include_sensors {
+            self.sensor_bank.total_dim
+        } else {
+            0
+        };
+        let eps = config.eps;
+        let q0 = self.world.qpos().to_vec();
+        let v0 = self.world.qvel().to_vec();
+        let act0 = self.actuator_activations();
+
+        // Collect per-activation-slot optional clamp ranges aligned with `act0`.
+        let mut act_ranges: Vec<Option<[f64; 2]>> = Vec::with_capacity(na);
+        for (lowered, compiled) in self.actuators.iter().zip(self.compiled_actuators.iter()) {
+            let dim = compiled.act_dim();
+            match compiled {
+                CompiledSceneActuator::Control(_) => {
+                    for _ in 0..dim {
+                        act_ranges.push(lowered.act_range);
+                    }
+                }
+                CompiledSceneActuator::DcMotor { .. } => {
+                    for _ in 0..dim {
+                        act_ranges.push(None);
+                    }
+                }
+                CompiledSceneActuator::BodyAdhesion { .. } | CompiledSceneActuator::Unsupported(_) => {}
+            }
+        }
+        let ctrl_ranges: Vec<Option<[f64; 2]>> = self.actuators.iter().map(|a| a.ctrl_range).collect();
+
+        let res = (|| -> Result<TransitionLinearization, RoboticsImportError> {
+            let mut eval_probe = |q_in: &[f64],
+                                  v_in: &[f64],
+                                  act_in: &[f64],
+                                  ctrl_in: &[f64]|
+             -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>), RoboticsImportError> {
+                self.restore_full(&cp)?;
+                self.world.set_qpos_qvel_in_place_for_fd(q_in, v_in);
+                if na > 0 {
+                    self.actuator_states =
+                        build_actuator_states_from_act(&self.compiled_actuators, act_in)?;
+                }
+                self.step_ctrl(dt_s, ctrl_in)?;
+                let qn = self.world.qpos().to_vec();
+                let vn = self.world.qvel().to_vec();
+                let an = self.actuator_activations();
+                let mut sn = vec![0.0_f64; ns];
+                if config.include_sensors && ns > 0 {
+                    self.evaluate_sensors(&mut sn)?;
+                }
+                Ok((qn, vn, an, sn))
+            };
+
+            // Nominal probe is always evaluated when `!centered` or any boundary stencil falls back to 1-sided.
+            let mut nom_cache: Option<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> = None;
+            if !config.centered {
+                nom_cache = Some(eval_probe(&q0, &v0, &act0, ctrl)?);
+            }
+
+            let mut a = vec![0.0_f64; nx * nx];
+            let mut b = vec![0.0_f64; nx * nu];
+            let mut c = config.include_sensors.then(|| vec![0.0_f64; ns * nx]);
+            let mut d = config.include_sensors.then(|| vec![0.0_f64; ns * nu]);
+
+            let mut dir = vec![0.0_f64; nv];
+            let mut q_pert = vec![0.0_f64; q0.len()];
+            let mut dq_col = vec![0.0_f64; nv];
+
+            // Position tangent columns 0..nv.
+            for col in 0..nv {
+                dir.fill(0.0);
+                dir[col] = 1.0;
+                integrate_pos_into(&model, &q0, &dir, eps, &mut q_pert)?;
+                let (qp, vp, ap, sp) = eval_probe(&q_pert, &v0, &act0, ctrl)?;
+                let (qm, vm, am, sm, denom) = if config.centered {
+                    integrate_pos_into(&model, &q0, &dir, -eps, &mut q_pert)?;
+                    let (qm, vm, am, sm) = eval_probe(&q_pert, &v0, &act0, ctrl)?;
+                    (qm, vm, am, sm, 2.0 * eps)
+                } else {
+                    let (qm, vm, am, sm) = nom_cache.as_ref().expect("nom").clone();
+                    (qm, vm, am, sm, eps)
+                };
+                differentiate_pos_into(&model, &qm, &qp, denom, &mut dq_col)?;
+                let inv_d = 1.0 / denom;
+                for row in 0..nv {
+                    a[row * nx + col] = dq_col[row];
+                    a[(nv + row) * nx + col] = (vp[row] - vm[row]) * inv_d;
+                }
+                for row in 0..na {
+                    a[(2 * nv + row) * nx + col] = (ap[row] - am[row]) * inv_d;
+                }
+                if let Some(ref mut c_mat) = c {
+                    for row in 0..ns {
+                        c_mat[row * nx + col] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            // Velocity columns nv..2*nv.
+            let mut v_pert = v0.clone();
+            for col in 0..nv {
+                v_pert.copy_from_slice(&v0);
+                v_pert[col] += eps;
+                let (qp, vp, ap, sp) = eval_probe(&q0, &v_pert, &act0, ctrl)?;
+                let (qm, vm, am, sm, denom) = if config.centered {
+                    v_pert.copy_from_slice(&v0);
+                    v_pert[col] -= eps;
+                    let (qm, vm, am, sm) = eval_probe(&q0, &v_pert, &act0, ctrl)?;
+                    (qm, vm, am, sm, 2.0 * eps)
+                } else {
+                    let (qm, vm, am, sm) = nom_cache.as_ref().expect("nom").clone();
+                    (qm, vm, am, sm, eps)
+                };
+                differentiate_pos_into(&model, &qm, &qp, denom, &mut dq_col)?;
+                let inv_d = 1.0 / denom;
+                let xcol = nv + col;
+                for row in 0..nv {
+                    a[row * nx + xcol] = dq_col[row];
+                    a[(nv + row) * nx + xcol] = (vp[row] - vm[row]) * inv_d;
+                }
+                for row in 0..na {
+                    a[(2 * nv + row) * nx + xcol] = (ap[row] - am[row]) * inv_d;
+                }
+                if let Some(ref mut c_mat) = c {
+                    for row in 0..ns {
+                        c_mat[row * nx + xcol] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            // Activation columns 2*nv..2*nv+na (boundary-clamped against `act_range`).
+            let mut act_pert = act0.clone();
+            for col in 0..na {
+                let Some(stencil) = clamped_fd_stencil(act0[col], eps, act_ranges[col], config.centered) else {
+                    continue;
+                };
+                let (qp, vp, ap, sp, qm, vm, am, sm, denom) = match stencil {
+                    FdStencil::TwoSided { hi, lo, denom } => {
+                        act_pert.copy_from_slice(&act0);
+                        act_pert[col] = hi;
+                        let (qp, vp, ap, sp) = eval_probe(&q0, &v0, &act_pert, ctrl)?;
+                        act_pert.copy_from_slice(&act0);
+                        act_pert[col] = lo;
+                        let (qm, vm, am, sm) = eval_probe(&q0, &v0, &act_pert, ctrl)?;
+                        (qp, vp, ap, sp, qm, vm, am, sm, denom)
+                    }
+                    FdStencil::Forward { hi, denom } => {
+                        if nom_cache.is_none() {
+                            nom_cache = Some(eval_probe(&q0, &v0, &act0, ctrl)?);
+                        }
+                        let (qm, vm, am, sm) = nom_cache.as_ref().expect("nom").clone();
+                        act_pert.copy_from_slice(&act0);
+                        act_pert[col] = hi;
+                        let (qp, vp, ap, sp) = eval_probe(&q0, &v0, &act_pert, ctrl)?;
+                        (qp, vp, ap, sp, qm, vm, am, sm, denom)
+                    }
+                    FdStencil::Backward { lo, denom } => {
+                        if nom_cache.is_none() {
+                            nom_cache = Some(eval_probe(&q0, &v0, &act0, ctrl)?);
+                        }
+                        let (qp, vp, ap, sp) = nom_cache.as_ref().expect("nom").clone();
+                        act_pert.copy_from_slice(&act0);
+                        act_pert[col] = lo;
+                        let (qm, vm, am, sm) = eval_probe(&q0, &v0, &act_pert, ctrl)?;
+                        (qp, vp, ap, sp, qm, vm, am, sm, denom)
+                    }
+                };
+                differentiate_pos_into(&model, &qm, &qp, denom, &mut dq_col)?;
+                let inv_d = 1.0 / denom;
+                let xcol = 2 * nv + col;
+                for row in 0..nv {
+                    a[row * nx + xcol] = dq_col[row];
+                    a[(nv + row) * nx + xcol] = (vp[row] - vm[row]) * inv_d;
+                }
+                for row in 0..na {
+                    a[(2 * nv + row) * nx + xcol] = (ap[row] - am[row]) * inv_d;
+                }
+                if let Some(ref mut c_mat) = c {
+                    for row in 0..ns {
+                        c_mat[row * nx + xcol] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            // Control columns 0..nu (boundary-clamped against `ctrl_range`).
+            let mut ctrl_pert = ctrl.to_vec();
+            for col in 0..nu {
+                let Some(stencil) = clamped_fd_stencil(ctrl[col], eps, ctrl_ranges[col], config.centered) else {
+                    continue;
+                };
+                let (qp, vp, ap, sp, qm, vm, am, sm, denom) = match stencil {
+                    FdStencil::TwoSided { hi, lo, denom } => {
+                        ctrl_pert.copy_from_slice(ctrl);
+                        ctrl_pert[col] = hi;
+                        let (qp, vp, ap, sp) = eval_probe(&q0, &v0, &act0, &ctrl_pert)?;
+                        ctrl_pert.copy_from_slice(ctrl);
+                        ctrl_pert[col] = lo;
+                        let (qm, vm, am, sm) = eval_probe(&q0, &v0, &act0, &ctrl_pert)?;
+                        (qp, vp, ap, sp, qm, vm, am, sm, denom)
+                    }
+                    FdStencil::Forward { hi, denom } => {
+                        if nom_cache.is_none() {
+                            nom_cache = Some(eval_probe(&q0, &v0, &act0, ctrl)?);
+                        }
+                        let (qm, vm, am, sm) = nom_cache.as_ref().expect("nom").clone();
+                        ctrl_pert.copy_from_slice(ctrl);
+                        ctrl_pert[col] = hi;
+                        let (qp, vp, ap, sp) = eval_probe(&q0, &v0, &act0, &ctrl_pert)?;
+                        (qp, vp, ap, sp, qm, vm, am, sm, denom)
+                    }
+                    FdStencil::Backward { lo, denom } => {
+                        if nom_cache.is_none() {
+                            nom_cache = Some(eval_probe(&q0, &v0, &act0, ctrl)?);
+                        }
+                        let (qp, vp, ap, sp) = nom_cache.as_ref().expect("nom").clone();
+                        ctrl_pert.copy_from_slice(ctrl);
+                        ctrl_pert[col] = lo;
+                        let (qm, vm, am, sm) = eval_probe(&q0, &v0, &act0, &ctrl_pert)?;
+                        (qp, vp, ap, sp, qm, vm, am, sm, denom)
+                    }
+                };
+                differentiate_pos_into(&model, &qm, &qp, denom, &mut dq_col)?;
+                let inv_d = 1.0 / denom;
+                for row in 0..nv {
+                    b[row * nu + col] = dq_col[row];
+                    b[(nv + row) * nu + col] = (vp[row] - vm[row]) * inv_d;
+                }
+                for row in 0..na {
+                    b[(2 * nv + row) * nu + col] = (ap[row] - am[row]) * inv_d;
+                }
+                if let Some(ref mut d_mat) = d {
+                    for row in 0..ns {
+                        d_mat[row * nu + col] = (sp[row] - sm[row]) * inv_d;
+                    }
+                }
+            }
+
+            Ok(TransitionLinearization {
+                nx,
+                nv,
+                na,
+                nu,
+                ns,
+                a,
+                b,
+                c,
+                d,
+                centered: config.centered,
+                eps,
+            })
+        })();
+
+        // Always restore full scene state (world + actuator activations), even on error.
+        let _ = self.restore_full(&cp);
+        res
+    }
+
     /// Convert an actuator control vector `ctrl` (length `self.actuators.len()`)
     /// into a [`WorldCommand`] at the world's current `(qpos, qvel)` by evaluating
     /// every lowered [`Transmission`] (`Joint`, `JointInParent`, `Tendon`, `Site`,
@@ -1412,6 +1732,7 @@ impl LoadedRoboticsScene {
         let mut next_states = self.actuator_states.clone();
         let mut link_adhesions: BTreeMap<usize, f64> = BTreeMap::new();
         let mut actuator_lengths = vec![0.0_f64; nu];
+        let mut actuator_velocities = vec![0.0_f64; nu];
         let mut actuator_forces = vec![0.0_f64; nu];
         if nu == 0 {
             return Ok(EvaluatedSceneActuators {
@@ -1419,6 +1740,7 @@ impl LoadedRoboticsScene {
                 next_states,
                 link_adhesions,
                 actuator_lengths,
+                actuator_velocities,
                 actuator_forces,
             });
         }
@@ -1534,6 +1856,7 @@ impl LoadedRoboticsScene {
                     )?;
                     *state_slot = SceneActuatorState::Control(next_st);
                     actuator_lengths[idx] = len;
+                    actuator_velocities[idx] = vel;
                     actuator_forces[idx] = force[0];
                     eval.accumulate_transpose_into(&force, &mut cmd.qfrc_act_other)?;
                 }
@@ -1586,6 +1909,7 @@ impl LoadedRoboticsScene {
                     }
                     *state_slot = SceneActuatorState::DcMotor(next_st);
                     actuator_lengths[idx] = len;
+                    actuator_velocities[idx] = vel;
                     actuator_forces[idx] = torque;
                     eval.accumulate_transpose_into(&[torque], &mut cmd.qfrc_act_other)?;
                 }
@@ -1621,6 +1945,7 @@ impl LoadedRoboticsScene {
             next_states,
             link_adhesions,
             actuator_lengths,
+            actuator_velocities,
             actuator_forces,
         })
     }
@@ -1631,7 +1956,63 @@ struct EvaluatedSceneActuators {
     next_states: Vec<SceneActuatorState>,
     link_adhesions: BTreeMap<usize, f64>,
     actuator_lengths: Vec<f64>,
+    actuator_velocities: Vec<f64>,
     actuator_forces: Vec<f64>,
+}
+
+enum FdStencil {
+    TwoSided { hi: f64, lo: f64, denom: f64 },
+    Forward { hi: f64, denom: f64 },
+    Backward { lo: f64, denom: f64 },
+}
+
+fn clamped_fd_stencil(
+    val: f64,
+    eps: f64,
+    range: Option<[f64; 2]>,
+    centered: bool,
+) -> Option<FdStencil> {
+    let Some([lo_b, hi_b]) = range else {
+        return Some(if centered {
+            FdStencil::TwoSided {
+                hi: val + eps,
+                lo: val - eps,
+                denom: 2.0 * eps,
+            }
+        } else {
+            FdStencil::Forward {
+                hi: val + eps,
+                denom: eps,
+            }
+        });
+    };
+    if hi_b <= lo_b || val < lo_b || val > hi_b {
+        return None;
+    }
+    let can_plus = val + eps <= hi_b;
+    let can_minus = val - eps >= lo_b;
+    if centered && can_plus && can_minus {
+        Some(FdStencil::TwoSided {
+            hi: val + eps,
+            lo: val - eps,
+            denom: 2.0 * eps,
+        })
+    } else if can_plus {
+        Some(FdStencil::Forward {
+            hi: val + eps,
+            denom: eps,
+        })
+    } else if can_minus {
+        Some(FdStencil::Backward {
+            lo: val - eps,
+            denom: eps,
+        })
+    } else {
+        let hi = (val + eps).min(hi_b);
+        let lo = (val - eps).max(lo_b);
+        let denom = hi - lo;
+        (denom > 0.0).then_some(FdStencil::TwoSided { hi, lo, denom })
+    }
 }
 
 fn build_initial_actuator_states(
@@ -3717,5 +4098,95 @@ mod tests {
             classify_rollout_parity(&qvel_err, &baseline, &ambiguous, 5.0, 1.0e-5),
             RolloutParityVerdict::WithinF32Noise { .. }
         ));
+    }
+
+    #[test]
+    fn loaded_scene_transition_fd_computes_exact_abcd_and_clamped_boundary_stencils() {
+        let xml = r#"
+<mujoco model="fd_servo_arm">
+  <compiler angle="radian"/>
+  <option timestep="0.01" gravity="0 0 0"/>
+  <worldbody>
+    <body name="arm" pos="0 0 0">
+      <joint name="hinge" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.5 0.5 0.5"/>
+      <geom type="sphere" size="0.05"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="servo" joint="hinge" kp="40" kv="2" timeconst="0.05"
+              ctrllimited="true" ctrlrange="-1 1" actlimited="true" actrange="-1 1"
+              actearly="true"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_pos" joint="hinge"/>
+    <jointvel name="s_vel" joint="hinge"/>
+    <actuatorfrc name="s_frc" actuator="servo"/>
+  </sensor>
+</mujoco>"#;
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load fd scene");
+        let dt = 0.01_f64;
+        let tc = 0.05_f64;
+        let kp = 40.0_f64;
+        let alpha = (-dt / tc).exp();
+
+        let fd_cfg = TransitionFdConfig {
+            eps: 1.0e-6,
+            centered: true,
+            include_sensors: true,
+        };
+        let q0 = scene.world.qpos().to_vec();
+        let v0 = scene.world.qvel().to_vec();
+        let act0 = scene.actuator_activations();
+
+        // 1. Interior point ctrl = 0.0: exact FilterExact activation Jacobian + sensor (C, D)!
+        let lin_int = scene.transition_fd(dt, &[0.0], fd_cfg).expect("lin_int");
+        assert_eq!(scene.world.qpos(), q0.as_slice());
+        assert_eq!(scene.world.qvel(), v0.as_slice());
+        assert_eq!(scene.actuator_activations(), act0);
+        assert_eq!((lin_int.nx, lin_int.nv, lin_int.na, lin_int.nu, lin_int.ns), (3, 1, 1, 1, 3));
+        // da_{k+1}/da_k = exp(-dt/tc), da_{k+1}/du = 1 - exp(-dt/tc)
+        assert!(
+            (lin_int.a_at(2, 2) - alpha).abs() < 1.0e-7,
+            "da/da={} vs {}",
+            lin_int.a_at(2, 2),
+            alpha
+        );
+        assert!(
+            (lin_int.b_at(2, 0) - (1.0 - alpha)).abs() < 1.0e-7,
+            "da/du={} vs {}",
+            lin_int.b_at(2, 0),
+            1.0 - alpha
+        );
+        // Sensor D[2, 0] = d(actuatorfrc)/du = kp * (1 - exp(-dt/tc)) because actearly=true!
+        let d_frc_du = lin_int.d_at(2, 0).expect("D[2,0]");
+        assert!(
+            (d_frc_du - kp * (1.0 - alpha)).abs() < 1.0e-5,
+            "D[actuatorfrc, u]={d_frc_du} vs {}",
+            kp * (1.0 - alpha)
+        );
+        // Sensor C[0, 0] = d(q_{k+1})/dq_k, C[1, 1] = d(v_{k+1})/dv_k match A!
+        assert!((lin_int.c_at(0, 0).expect("C00") - lin_int.a_at(0, 0)).abs() < 1.0e-9);
+        assert!((lin_int.c_at(1, 1).expect("C11") - lin_int.a_at(1, 1)).abs() < 1.0e-9);
+
+        // 2. Upper clamping boundary ctrl = 1.0 (ctrlrange=[-1, 1]): automatic 1-sided backward
+        //    stencil matches exact interior slope (NOT 0.5 * slope from naive clamped centered FD!).
+        let lin_bnd = scene.transition_fd(dt, &[1.0], fd_cfg).expect("lin_bnd");
+        assert!(
+            (lin_bnd.b_at(2, 0) - (1.0 - alpha)).abs() < 1.0e-6,
+            "boundary da/du must stay exact (not halved): got {} vs {}",
+            lin_bnd.b_at(2, 0),
+            1.0 - alpha
+        );
+        assert!(
+            (lin_bnd.d_at(2, 0).expect("bnd D20") - kp * (1.0 - alpha)).abs() < 1.0e-4,
+            "boundary d(actuatorfrc)/du must stay exact, got {}",
+            lin_bnd.d_at(2, 0).expect("bnd D20")
+        );
     }
 }
