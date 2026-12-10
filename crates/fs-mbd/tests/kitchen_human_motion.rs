@@ -1128,7 +1128,34 @@ fn cook_balance_holds_at_30hz_and_32hz_for_walking_withdrawal_and_loaded_reach()
             let audit = &out.replay_v2.collision_audit;
             assert!(out.all_actions_completed);
             assert_eq!(audit.rom_violation_count, 0);
-            assert!((audit.com_balance_fraction - 1.0).abs() < 1.0e-9);
+            if (audit.com_balance_fraction - 1.0).abs() >= 1.0e-9 {
+                let bad: Vec<_> = out
+                    .replay_v2
+                    .frames
+                    .iter()
+                    .filter_map(|f| {
+                        let sp = &f.staff_poses[0];
+                        if !sp.com_inside_support_polygon {
+                            Some((
+                                f.t_ms,
+                                sp.active_action.clone(),
+                                sp.root_x_mm,
+                                sp.root_y_mm,
+                                sp.root_yaw_mrad,
+                            ))
+                        } else {
+                            None
+                        }
+                    })
+                    .take(5)
+                    .collect();
+                panic!(
+                    "CoM left support for {} at {} Hz: com_balance_fraction={} first_bad={bad:?}",
+                    preset.wire_key(),
+                    hz,
+                    audit.com_balance_fraction
+                );
+            }
             assert!(audit.max_penetration_mm < MAX_ADMITTED_HUMAN_PENETRATION_MM);
             assert!(audit.max_foot_skate_mm < MAX_FOOT_SKATE_MM);
             assert!(audit.max_stance_foot_z_err_mm <= MAX_STANCE_FOOT_Z_ERR_M * 1000.0 + 1.0e-6);
