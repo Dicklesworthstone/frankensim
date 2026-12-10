@@ -33,8 +33,9 @@ use fs_io::urdf::UrdfParseOptions;
 use fs_mbd_material::robot_import::{ImportedRobotModel, RobotImportOptions, import_urdf_str};
 
 use crate::robotics_import::{
-    LoadedRoboticsScene, RoboticsImportError, RoboticsImportOptions, RoboticsSceneCheckpoint,
-    ZipReadLimits, parse_and_lower_mjcf_with_assets, parse_and_lower_mjz,
+    CameraFrame, CameraOutputMask, LoadedRoboticsScene, RoboticsImportError, RoboticsImportOptions,
+    RoboticsSceneCheckpoint, StereoCameraPair, ZipReadLimits, parse_and_lower_mjcf_with_assets,
+    parse_and_lower_mjz,
 };
 use crate::robotics_world::WorldStepReport;
 use crate::robotics_world_batch::{BatchPoolStats, DEFAULT_SPIN_BEFORE_PARK_US};
@@ -69,6 +70,35 @@ enum SceneBatchTask {
     EvalSensors {
         quarantined: Vec<bool>,
     },
+    RenderCameraChannels {
+        camera_name: String,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+        quarantined: Vec<bool>,
+    },
+    RenderStereoCamera {
+        camera_name: String,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+        quarantined: Vec<bool>,
+    },
+    StepCtrlObserveAndRender {
+        dt_s: f64,
+        ctrls: Vec<Vec<f64>>,
+        camera_name: String,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+        quarantined: Vec<bool>,
+    },
     ResetNeutralAll,
     ResetKeyframeAll {
         names: Vec<String>,
@@ -82,6 +112,18 @@ enum SceneBatchOutcome {
     Step(Result<WorldStepReport, RoboticsImportError>),
     StepAndObserve(Result<(WorldStepReport, Vec<f64>), RoboticsImportError>),
     Sensors(Result<Vec<f64>, RoboticsImportError>),
+    CameraFrame {
+        result: Result<CameraFrame, RoboticsImportError>,
+        panicked: bool,
+    },
+    StereoCameraPair {
+        result: Result<StereoCameraPair, RoboticsImportError>,
+        panicked: bool,
+    },
+    StepObserveAndRender {
+        result: Result<(WorldStepReport, Vec<f64>, CameraFrame), RoboticsImportError>,
+        quarantine: bool,
+    },
     Unit {
         result: Result<(), RoboticsImportError>,
         panicked: bool,
@@ -98,6 +140,10 @@ impl SceneBatchOutcome {
             Self::Step(res) => res.is_err().then_some(true),
             Self::StepAndObserve(res) => res.is_err().then_some(true),
             Self::Sensors(_) => None,
+            Self::CameraFrame { panicked, .. } | Self::StereoCameraPair { panicked, .. } => {
+                panicked.then_some(true)
+            }
+            Self::StepObserveAndRender { quarantine, .. } => (*quarantine).then_some(true),
             Self::Unit { result, panicked } => {
                 if *panicked {
                     Some(true)
@@ -129,6 +175,31 @@ impl SceneBatchOutcome {
         match self {
             Self::Sensors(r) => r,
             _ => unreachable!("sensors dispatch always produces Sensors outcomes"),
+        }
+    }
+
+    fn into_camera_frame(self) -> Result<CameraFrame, RoboticsImportError> {
+        match self {
+            Self::CameraFrame { result, .. } => result,
+            _ => unreachable!("camera render dispatch always produces CameraFrame outcomes"),
+        }
+    }
+
+    fn into_stereo_pair(self) -> Result<StereoCameraPair, RoboticsImportError> {
+        match self {
+            Self::StereoCameraPair { result, .. } => result,
+            _ => unreachable!("stereo render dispatch always produces StereoCameraPair outcomes"),
+        }
+    }
+
+    fn into_step_observe_and_render(
+        self,
+    ) -> Result<(WorldStepReport, Vec<f64>, CameraFrame), RoboticsImportError> {
+        match self {
+            Self::StepObserveAndRender { result, .. } => result,
+            _ => unreachable!(
+                "step_observe_and_render dispatch always produces StepObserveAndRender outcomes"
+            ),
         }
     }
 
@@ -642,6 +713,125 @@ impl LoadedRoboticsSceneBatch {
             .collect()
     }
 
+    /// Render selected multi-channel VLA/RL vision buffers (`DEPTH`, `DISTANCE`,
+    /// `NORMAL`, `SEGMENTATION`, `RGB`) in parallel across every non-quarantined
+    /// environment from named MJCF `<camera>`.
+    ///
+    /// Guarantees `0`-ULP bit-exact parity across `1` vs `N` workers. Read-only
+    /// lookup errors (e.g. unknown camera name) return `Err` for the affected
+    /// environment without quarantining healthy environments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_camera_channels_all(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<Vec<Result<CameraFrame, RoboticsImportError>>, RoboticsImportError> {
+        validate_batch_camera_params(width, height, cutoff_m)?;
+        let task = SceneBatchTask::RenderCameraChannels {
+            camera_name: camera_name.to_owned(),
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_camera_frame)
+            .collect())
+    }
+
+    /// Render a rectified stereo camera pair (`±0.5 * ipd_m` along each camera's
+    /// live `+X` right axis) in parallel across every non-quarantined environment.
+    ///
+    /// Guarantees `0`-ULP bit-exact parity across `1` vs `N` workers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_stereo_camera_all(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<Vec<Result<StereoCameraPair, RoboticsImportError>>, RoboticsImportError> {
+        validate_batch_camera_params(width, height, cutoff_m)?;
+        let task = SceneBatchTask::RenderStereoCamera {
+            camera_name: camera_name.to_owned(),
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_stereo_pair)
+            .collect())
+    }
+
+    /// Fused single-barrier vectorized VLA/RL rollout step: advance physics by
+    /// `dt_s` under `ctrls`, evaluate all declared proprioceptive/exteroceptive
+    /// sensors, and render multi-channel vision from named `<camera>` in one
+    /// persistent worker-pool dispatch.
+    ///
+    /// Guarantees `0`-ULP bit-exact parity across `1` vs `N` workers. Checks
+    /// camera presence prior to stepping so a misspelled camera name refuses
+    /// without mutating or quarantining healthy environments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_ctrl_observe_and_render_all(
+        &mut self,
+        dt_s: f64,
+        ctrls: &[Vec<f64>],
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+    ) -> Result<
+        Vec<Result<(WorldStepReport, Vec<f64>, CameraFrame), RoboticsImportError>>,
+        RoboticsImportError,
+    > {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        if ctrls.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrls",
+                detail: format!("expected {} control vectors, got {}", self.env_count(), ctrls.len()),
+            });
+        }
+        validate_batch_camera_params(width, height, cutoff_m)?;
+        let task = SceneBatchTask::StepCtrlObserveAndRender {
+            dt_s,
+            ctrls: ctrls.to_vec(),
+            camera_name: camera_name.to_owned(),
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_step_observe_and_render)
+            .collect())
+    }
+
     /// Reset every environment in parallel to its neutral state and clear quarantine on success.
     pub fn reset_to_neutral_all(&mut self) -> Vec<Result<(), RoboticsImportError>> {
         self.dispatch(SceneBatchTask::ResetNeutralAll)
@@ -988,6 +1178,26 @@ fn panic_err() -> RoboticsImportError {
     }
 }
 
+fn validate_batch_camera_params(
+    width: u32,
+    height: u32,
+    cutoff_m: f64,
+) -> Result<(), RoboticsImportError> {
+    if width == 0 || height == 0 {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "camera.resolution",
+            detail: format!("camera width and height must be > 0, got {width}x{height}"),
+        });
+    }
+    if !(cutoff_m.is_finite() && cutoff_m > 0.0) {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "cutoff_m",
+            detail: format!("camera cutoff_m must be finite and > 0, got {cutoff_m}"),
+        });
+    }
+    Ok(())
+}
+
 fn execute_one(
     lock: &Mutex<LoadedRoboticsScene>,
     env_id: usize,
@@ -1108,6 +1318,141 @@ fn execute_one(
             }))
             .unwrap_or_else(|_| Err(panic_err()));
             SceneBatchOutcome::Sensors(res)
+        }
+        SceneBatchTask::RenderCameraChannels {
+            camera_name,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::CameraFrame {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| {
+                guard.render_camera_channels(
+                    camera_name,
+                    *width,
+                    *height,
+                    *cutoff_m,
+                    *exclude_camera_body,
+                    *mask,
+                )
+            })) {
+                Ok(result) => SceneBatchOutcome::CameraFrame {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::CameraFrame {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::RenderStereoCamera {
+            camera_name,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::StereoCameraPair {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| {
+                guard.render_stereo_camera(
+                    camera_name,
+                    *width,
+                    *height,
+                    *cutoff_m,
+                    *exclude_camera_body,
+                    *mask,
+                )
+            })) {
+                Ok(result) => SceneBatchOutcome::StereoCameraPair {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::StereoCameraPair {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::StepCtrlObserveAndRender {
+            dt_s,
+            ctrls,
+            camera_name,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::StepObserveAndRender {
+                    result: Err(quarantined_err()),
+                    quarantine: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.camera_index_by_name.contains_key(camera_name.as_str()) {
+                return SceneBatchOutcome::StepObserveAndRender {
+                    result: Err(RoboticsImportError::UnresolvedContactReference {
+                        context: "step_ctrl_observe_and_render_all",
+                        name: camera_name.clone(),
+                    }),
+                    quarantine: false,
+                };
+            }
+            match catch_unwind(AssertUnwindSafe(|| {
+                let rep = guard.step_ctrl(*dt_s, &ctrls[env_id])?;
+                let mut obs = vec![0.0_f64; guard.sensor_bank.total_dim];
+                if !obs.is_empty() {
+                    guard.evaluate_sensors(&mut obs)?;
+                }
+                let frame = guard.render_camera_channels(
+                    camera_name,
+                    *width,
+                    *height,
+                    *cutoff_m,
+                    *exclude_camera_body,
+                    *mask,
+                )?;
+                Ok((rep, obs, frame))
+            })) {
+                Ok(Ok(tuple)) => SceneBatchOutcome::StepObserveAndRender {
+                    result: Ok(tuple),
+                    quarantine: false,
+                },
+                Ok(Err(err)) => SceneBatchOutcome::StepObserveAndRender {
+                    result: Err(err),
+                    quarantine: true,
+                },
+                Err(_) => SceneBatchOutcome::StepObserveAndRender {
+                    result: Err(panic_err()),
+                    quarantine: true,
+                },
+            }
         }
         SceneBatchTask::ResetNeutralAll => {
             let mut guard = lock
@@ -1632,6 +1977,179 @@ endsolid cube
                     .map(|x| x.to_bits())
                     .collect::<Vec<_>>(),
                 "env {env_id} checkpoint replay diverged"
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_vla_camera_channels_stereo_and_fused_step_zero_ulp_parity() {
+        let mjcf = r#"
+        <mujoco model="vla_batch_vision">
+          <option timestep="0.005" gravity="0 0 -9.81"/>
+          <worldbody>
+            <geom name="floor" type="plane" size="5 5 0.1" rgba="0.3 0.35 0.4 1"/>
+            <camera name="stereo_top" pos="0 0 1.4" xyaxes="1 0 0 0 1 0" fovy="55" ipd="0.10"/>
+            <camera name="ortho_top" pos="0 0 1.4" xyaxes="1 0 0 0 1 0" orthographic="true" fovy="1.0"/>
+            <body name="slider" pos="0 0 0.15">
+              <joint name="slide_x" type="slide" axis="1 0 0" damping="1.5"/>
+              <geom name="target_box" type="box" size="0.12 0.12 0.12" mass="1.0" rgba="0.9 0.2 0.1 1"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <motor name="push_x" joint="slide_x" gear="1"/>
+          </actuator>
+          <sensor>
+            <jointpos name="jpos_x" joint="slide_x"/>
+          </sensor>
+        </mujoco>
+        "#;
+
+        let load_opts = RoboticsImportOptions::default();
+        let mut b1 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            mjcf,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &load_opts,
+        )
+        .expect("build 1-worker VLA batch");
+        let mut b4 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            mjcf,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &load_opts,
+        )
+        .expect("build 4-worker VLA batch");
+
+        let ctrls = vec![vec![-12.0], vec![-4.0], vec![4.0], vec![12.0]];
+
+        // Misspelled camera must refuse without advancing or quarantining any env.
+        let bad = b4
+            .step_ctrl_observe_and_render_all(
+                0.005,
+                &ctrls,
+                "no_such_cam",
+                12,
+                10,
+                5.0,
+                true,
+                CameraOutputMask::ALL,
+            )
+            .expect("dispatch ok");
+        assert!(bad.iter().all(Result::is_err));
+        for env_id in 0..4 {
+            assert!(!b4.is_quarantined(env_id).unwrap());
+            let t_s = b4.with_scene(env_id, |s| s.world.time_s()).unwrap();
+            assert_eq!(t_s, 0.0, "misspelled camera must not advance env {env_id}");
+        }
+
+        // Run 20 fused step+observe+render ticks on 1 worker vs 4 workers.
+        let mut final_1 = Vec::new();
+        let mut final_4 = Vec::new();
+        for step in 0..20 {
+            let r1 = b1
+                .step_ctrl_observe_and_render_all(
+                    0.005,
+                    &ctrls,
+                    "stereo_top",
+                    16,
+                    12,
+                    5.0,
+                    true,
+                    CameraOutputMask::ALL,
+                )
+                .expect("b1 fused VLA step");
+            let r4 = b4
+                .step_ctrl_observe_and_render_all(
+                    0.005,
+                    &ctrls,
+                    "stereo_top",
+                    16,
+                    12,
+                    5.0,
+                    true,
+                    CameraOutputMask::ALL,
+                )
+                .expect("b4 fused VLA step");
+            if step == 19 {
+                final_1 = r1.into_iter().map(Result::unwrap).collect();
+                final_4 = r4.into_iter().map(Result::unwrap).collect();
+            }
+        }
+
+        // 0-ULP bit-exact parity across 1 vs 4 workers for observations + all 6 vision buffers!
+        for env_id in 0..4 {
+            let (_, ref obs1, ref f1) = final_1[env_id];
+            let (_, ref obs4, ref f4) = final_4[env_id];
+            assert_eq!(
+                obs1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                obs4.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "env {env_id} obs mismatch"
+            );
+            assert_eq!(
+                f1.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                f4.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "env {env_id} depth_m mismatch"
+            );
+            assert_eq!(
+                f1.distance_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                f4.distance_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "env {env_id} distance_m mismatch"
+            );
+            assert_eq!(
+                f1.normals_flat.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                f4.normals_flat.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "env {env_id} normals_flat mismatch"
+            );
+            assert_eq!(f1.geom_ids, f4.geom_ids, "env {env_id} geom_ids mismatch");
+            assert_eq!(f1.body_ids, f4.body_ids, "env {env_id} body_ids mismatch");
+            assert_eq!(f1.rgb_u8, f4.rgb_u8, "env {env_id} rgb_u8 mismatch");
+            assert_eq!(f4.depth_m.len(), 16 * 12);
+            assert_eq!(f4.rgb_u8.len(), 16 * 12 * 3);
+        }
+
+        // Opposite push controls must shift the box to distinct image columns across envs!
+        assert!(final_4[0].1[0] < -0.02 && final_4[3].1[0] > 0.02);
+        assert_ne!(
+            final_4[0].2.geom_ids, final_4[3].2.geom_ids,
+            "env 0 and env 3 must render the displaced box in different image pixels"
+        );
+
+        // Parallel orthographic camera + parallel rectified stereo camera parity (1 vs 4 workers).
+        let o1 = b1
+            .render_camera_channels_all("ortho_top", 12, 12, 5.0, true, CameraOutputMask::DEPTH | CameraOutputMask::SEGMENTATION)
+            .expect("b1 ortho");
+        let o4 = b4
+            .render_camera_channels_all("ortho_top", 12, 12, 5.0, true, CameraOutputMask::DEPTH | CameraOutputMask::SEGMENTATION)
+            .expect("b4 ortho");
+        let s1 = b1
+            .render_stereo_camera_all("stereo_top", 16, 12, 5.0, true, CameraOutputMask::DEPTH | CameraOutputMask::RGB)
+            .expect("b1 stereo");
+        let s4 = b4
+            .render_stereo_camera_all("stereo_top", 16, 12, 5.0, true, CameraOutputMask::DEPTH | CameraOutputMask::RGB)
+            .expect("b4 stereo");
+        for env_id in 0..4 {
+            let fo1 = o1[env_id].as_ref().unwrap();
+            let fo4 = o4[env_id].as_ref().unwrap();
+            assert_eq!(
+                fo1.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                fo4.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            );
+            let ps1 = s1[env_id].as_ref().unwrap();
+            let ps4 = s4[env_id].as_ref().unwrap();
+            assert!((ps4.ipd_m - 0.10).abs() < 1.0e-12);
+            assert_eq!(
+                ps1.left.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                ps4.left.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            );
+            assert_eq!(
+                ps1.right.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                ps4.right.depth_m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            );
+            assert_ne!(
+                ps4.left.depth_m, ps4.right.depth_m,
+                "stereo baseline 0.10 m must yield distinct left/right parallax depths"
             );
         }
     }
