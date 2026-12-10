@@ -51,7 +51,7 @@ use fs_la::chol_update::{
     chol_solve_dense_f64, chol_update_dense_f64, dense_row_update_cost, first_nonzero_col_f64,
     should_fold_cones_dense,
 };
-use fs_math::det::sqrt as det_sqrt;
+use fs_math::det::{hypot as det_hypot, sqrt as det_sqrt};
 use fs_sparse::Coo;
 use fs_sparse::chol_update::{
     DEFAULT_MIN_DIAG as SPARSE_MIN_DIAG, ReverseCholeskyPattern, SparseIncrementalCholesky,
@@ -4153,6 +4153,47 @@ fn map_pgs_error(err: PgsNesterovError) -> PrimalProximalError {
     }
 }
 
+/// Encode one physical contact force seed `[f_n, f_t1, f_t2]` (`[N]`) into the
+/// dual force rows of contact group `g`, strictly inside the dual cone (using
+/// `f_hat_n = (f_n + g.adhesion).max(0.0)` so translated adhesive cones preserve
+/// tensile pull-off).
+fn encode_contact_force_seed(g: &ContactGroup, seed: [f64; 3], g_buf: &mut [f64]) {
+    let st = g.row_start;
+    let end = st + g.row_count;
+    g_buf[st..end].fill(0.0);
+    let f_hat_n = (seed[0] + g.adhesion).max(0.0);
+    if !(f_hat_n.is_finite() && f_hat_n > 0.0) {
+        return;
+    }
+    match g.kind {
+        ContactGroupKind::Unilateral => {
+            g_buf[st] = f_hat_n;
+        }
+        ContactGroupKind::Elliptic => {
+            let mu0 = g.friction[0];
+            let mu1 = g.friction[1];
+            let mut ft1 = seed[1];
+            let mut ft2 = seed[2];
+            let gauge = det_hypot(ft1 / mu0, ft2 / mu1);
+            if gauge > f_hat_n {
+                let s = (f_hat_n * (1.0 - 1.0e-12)) / gauge;
+                ft1 *= s;
+                ft2 *= s;
+            }
+            g_buf[st] = f_hat_n;
+            g_buf[st + 1] = ft1;
+            g_buf[st + 2] = ft2;
+        }
+        ContactGroupKind::Pyramidal => {
+            let mut phys6 = [0.0_f64; 6];
+            phys6[0] = f_hat_n;
+            phys6[1] = seed[1];
+            phys6[2] = seed[2];
+            let _ = encode_pyramid_force(g.dim, g.friction, &phys6[..g.dim.dim()], &mut g_buf[st..end]);
+        }
+    }
+}
+
 /// Solve the unified soft-normal **non-associated** coupled-cone dual problem
 /// using Nesterov-accelerated shuffled Projected Gauss-Seidel with
 /// O'Donoghue–Candès adaptive gradient restart ([`fs_solver::pgs_nesterov::solve_pgs_nesterov`],
@@ -4171,6 +4212,25 @@ pub fn solve_dual_pgs_nesterov(
     problem: &PrimalProblem<'_>,
     cfg: PgsNesterovConfig,
 ) -> Result<(PrimalSolution, PgsNesterovReceipt), PrimalProximalError> {
+    solve_dual_pgs_nesterov_seeded(problem, cfg, None)
+}
+
+/// Solve the unified soft-normal **non-associated** coupled-cone dual problem
+/// via [`solve_dual_pgs_nesterov`] with optional per-contact physical force
+/// warmstart seeds `[f_n, f_t1, f_t2]` (`[N]`, e.g., parallel-transported by
+/// [`crate::manifold_cache::ContactManifoldCache`]).
+///
+/// `initial_contact_forces` may cover a prefix of `problem.contacts` (for example,
+/// physical contacts preceding unilateral joint/tendon limits). Every candidate
+/// (`g = 0`, `initial_qacc`, `initial_contact_forces`, and hybrid `qacc + contact`
+/// merge) is strictly dual-feasible and evaluated under the exact dual objective
+/// `0.5 * g^T A g + b^T g`; the lowest-cost candidate is adopted, guaranteeing
+/// zero warmstart regression.
+pub fn solve_dual_pgs_nesterov_seeded(
+    problem: &PrimalProblem<'_>,
+    cfg: PgsNesterovConfig,
+    initial_contact_forces: Option<&[Option<[f64; 3]>]>,
+) -> Result<(PrimalSolution, PgsNesterovReceipt), PrimalProximalError> {
     if cfg.max_iterations == 0 {
         return Err(PrimalProximalError::InvalidConfig {
             reason: "max_iterations must be > 0",
@@ -4185,6 +4245,20 @@ pub fn solve_dual_pgs_nesterov(
         return Err(PrimalProximalError::InvalidConfig {
             reason: "improvement_scale must be finite and positive",
         });
+    }
+    if let Some(seeds) = initial_contact_forces {
+        if seeds.len() > problem.contacts.len() {
+            return Err(PrimalProximalError::InvalidDimension {
+                reason: "initial_contact_forces length exceeds contacts.len()",
+            });
+        }
+        for seed in seeds.iter().flatten() {
+            if !seed.iter().all(|v| v.is_finite()) {
+                return Err(PrimalProximalError::NonFiniteInput {
+                    field: "initial_contact_forces",
+                });
+            }
+        }
     }
 
     let enc = encode_system(problem)?;
@@ -4298,9 +4372,13 @@ pub fn solve_dual_pgs_nesterov(
         }
     }
 
-    // Optional cost-guarded warmstart from `initial_qacc`: adopt iff dual cost beats g = 0 (0.0).
+    // Optional cost-guarded warmstart comparing g = 0 (cost 0.0), `initial_qacc`,
+    // parallel-transported `initial_contact_forces`, and hybrid merge: strictly adopt
+    // the lowest-dual-cost feasible candidate so warmstarting can never regress.
     let mut g_force = vec![0.0_f64; nefc];
+    let mut best_cost = 0.0_f64;
     let mut warmstart_accepted = false;
+    let mut g_qacc_opt: Option<Vec<f64>> = None;
     if let Some(q0) = problem.initial_qacc {
         let mut jaref0 = vec![0.0_f64; nefc];
         enc.mul_j(q0, &mut jaref0);
@@ -4311,9 +4389,40 @@ pub fn solve_dual_pgs_nesterov(
         let mut g_cand = vec![0.0_f64; nefc];
         let _ = enc.update_constraints(&jaref0, &mut st0, &mut g_cand);
         let cost_cand = evaluate_dual_cost(&a_dense, &b, &g_cand);
-        if cost_cand.is_finite() && cost_cand < 0.0 {
+        if cost_cand.is_finite() && cost_cand < best_cost {
             g_force.copy_from_slice(&g_cand);
+            best_cost = cost_cand;
             warmstart_accepted = true;
+        }
+        g_qacc_opt = Some(g_cand);
+    }
+    if let Some(seeds) = initial_contact_forces
+        && seeds.iter().any(Option::is_some)
+    {
+        let mut g_manifold = vec![0.0_f64; nefc];
+        for (g, seed_opt) in enc.groups.iter().zip(seeds.iter()) {
+            if let Some(seed) = *seed_opt {
+                encode_contact_force_seed(g, seed, &mut g_manifold);
+            }
+        }
+        let cost_man = evaluate_dual_cost(&a_dense, &b, &g_manifold);
+        if cost_man.is_finite() && cost_man < best_cost {
+            g_force.copy_from_slice(&g_manifold);
+            best_cost = cost_man;
+            warmstart_accepted = true;
+        }
+        if let Some(ref g_qacc) = g_qacc_opt {
+            let mut g_hybrid = g_qacc.clone();
+            for (g, seed_opt) in enc.groups.iter().zip(seeds.iter()) {
+                if let Some(seed) = *seed_opt {
+                    encode_contact_force_seed(g, seed, &mut g_hybrid);
+                }
+            }
+            let cost_hyb = evaluate_dual_cost(&a_dense, &b, &g_hybrid);
+            if cost_hyb.is_finite() && cost_hyb < best_cost {
+                g_force.copy_from_slice(&g_hybrid);
+                warmstart_accepted = true;
+            }
         }
     }
 

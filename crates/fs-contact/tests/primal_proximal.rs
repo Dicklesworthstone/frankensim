@@ -1778,3 +1778,92 @@ fn dual_pgs_nesterov_eliminates_sliding_normal_dilation_vs_associated_primal() {
         );
     }
 }
+
+#[test]
+fn dual_pgs_seeded_accelerates_elliptic_pyramidal_adhesion_and_guards_hostile_seed() {
+    use fs_contact::primal_proximal::{
+        PgsNesterovConfig, solve_dual_pgs_nesterov, solve_dual_pgs_nesterov_seeded,
+    };
+
+    let mass = [
+        2.0, 0.0, 0.0, //
+        0.0, 2.0, 0.0, //
+        0.0, 0.0, 2.0,
+    ];
+    // Sliding + normal load so normal & tangential reactions are both active.
+    let qfrc = [-12.0, 5.0, -3.5];
+    let jac = vec![
+        1.0, 0.0, 0.0, // normal
+        0.0, 1.0, 0.0, // t1
+        0.0, 0.0, 1.0, // t2
+    ];
+    for (encoding, adhesion) in [
+        (ConeEncoding::Elliptic, 0.0),
+        (ConeEncoding::Pyramidal, 0.0),
+        (ConeEncoding::Elliptic, 4.0),
+        (ConeEncoding::Pyramidal, 4.0),
+    ] {
+        let con = PrimalContact {
+            dim: ContactDim::Slide3,
+            encoding,
+            friction: [0.6, 0.4, 0.0, 0.0, 0.0],
+            normal_compliance: 1.0e-4,
+            impratio: 1.0,
+            jacobian: jac.clone(),
+            aref: [0.0; 6],
+            adhesion,
+        };
+        let prob = PrimalProblem {
+            nv: 3,
+            mass_matrix: &mass,
+            metric_addition: None,
+            qfrc_smooth: &qfrc,
+            initial_qacc: None,
+            equalities: &[],
+            friction_loss: &[],
+            contacts: &[con],
+        };
+        let cfg = PgsNesterovConfig {
+            max_iterations: 200,
+            tolerance: 1.0e-16,
+            ..PgsNesterovConfig::default()
+        };
+        let (cold_sol, cold_rec) = solve_dual_pgs_nesterov(&prob, cfg).expect("cold dual pgs");
+        assert!(cold_rec.converged);
+        let exact_seed = [
+            cold_sol.contact_forces[0][0],
+            cold_sol.contact_forces[0][1],
+            cold_sol.contact_forces[0][2],
+        ];
+        // Near-exact transported seed must be accepted and require <= cold iterations.
+        let near_seed = [exact_seed[0] * 0.98, exact_seed[1] * 0.95, exact_seed[2] * 0.95];
+        let (warm_sol, warm_rec) =
+            solve_dual_pgs_nesterov_seeded(&prob, cfg, Some(&[Some(near_seed)]))
+                .expect("seeded dual pgs");
+        assert!(warm_rec.converged);
+        assert!(warm_sol.receipt.warmstart_accepted);
+        assert!(
+            warm_rec.iterations <= cold_rec.iterations,
+            "seeded dual PGS iterations {} exceeded cold {} ({encoding:?}, adhesion={adhesion})",
+            warm_rec.iterations,
+            cold_rec.iterations
+        );
+        for k in 0..3 {
+            assert!(
+                (warm_sol.contact_forces[0][k] - cold_sol.contact_forces[0][k]).abs() <= 1.0e-6,
+                "seeded vs cold mismatch[{k}] ({encoding:?}, adhesion={adhesion}): {} vs {}",
+                warm_sol.contact_forces[0][k],
+                cold_sol.contact_forces[0][k]
+            );
+        }
+
+        // Hostile seed (massive wrong force) must be rejected by the dual cost guard (0-regression!).
+        let hostile = [1.0e6, -5.0e5, 5.0e5];
+        let (guarded_sol, guarded_rec) =
+            solve_dual_pgs_nesterov_seeded(&prob, cfg, Some(&[Some(hostile)]))
+                .expect("guarded dual pgs");
+        assert!(guarded_rec.converged);
+        assert!(!guarded_sol.receipt.warmstart_accepted);
+        assert_eq!(guarded_rec.iterations, cold_rec.iterations);
+    }
+}

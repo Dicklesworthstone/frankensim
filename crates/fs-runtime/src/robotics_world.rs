@@ -61,6 +61,11 @@ use fs_contact::impedance::{
     ResolvedContactParams, combine_contact_materials, cull_contact_manifold,
     discover_contact_islands, joint_space_diag_approx, make_impedance,
 };
+pub use fs_contact::manifold_cache::{
+    ContactManifoldCache, FrictionBound, ManifoldCacheConfig, ManifoldCommitReceipt, ManifoldKey,
+    ManifoldMatchKind, ManifoldQueryReceipt,
+};
+use fs_contact::manifold_cache::{ContactFrame, WitnessQuery};
 use fs_contact::primal_proximal::{
     ConeEncoding, ContactDim, EqualityRow, FrictionLossRow, PrimalContact, PrimalSolution,
     PrimalSolverConfig,
@@ -96,7 +101,7 @@ use fs_mbd::articulated::discrete_metric::{
     ArticulatedIntegrator, CompliantConstraintRow, CrossBranchCoupling,
     DEFAULT_MAX_CONSTRAINT_ROWS, DEFAULT_MAX_DUAL_MATRIX_BYTES, DiscreteMetricError,
     DiscreteMetricInputs, DiscreteMetricWorkspace, DiscreteStepReceipt,
-    eval_compliant_constraint_forces_into, step_discrete_metric_dual_pgs_into,
+    eval_compliant_constraint_forces_into, step_discrete_metric_dual_pgs_seeded_into,
     step_discrete_metric_into, step_discrete_metric_primal_into,
 };
 pub use fs_mbd::articulated::inverse_discrete::FwdInvReceipt;
@@ -780,6 +785,14 @@ pub struct RoboticsWorldConfig {
     /// Retain per-geom-pair GJK/EPA [`CcdWarmStart`] support witnesses across committed steps
     /// for temporal narrowphase coherence (default `true`; checkpointed for 0-ULP replay).
     pub enable_narrowphase_warmstart: bool,
+    /// Maintain a retry-pure [`ContactManifoldCache`] across committed steps for minimal-rotation
+    /// parallel transport of tangential friction impulses, dual PGS contact-force warmstarting,
+    /// and persistent contact age tracking (`ContactOutcome::persistence_age_steps`,
+    /// default `true`; checkpointed for 0-ULP replay).
+    pub enable_manifold_warmstart: bool,
+    /// Configuration for the persistent [`ContactManifoldCache`] (proximity handoff tolerance,
+    /// migration thresholds, and entry ceiling).
+    pub manifold_cache_config: ManifoldCacheConfig,
     /// World uniform magnetic flux density `B_world` `[T]` fed to `Magnetometer`
     /// sensors (default `[0.0, 0.0, 0.0]`).
     pub magnetic_world: [f64; 3],
@@ -852,6 +865,8 @@ impl Default for RoboticsWorldConfig {
             manifold_dedup_tol_m: DEFAULT_MANIFOLD_DEDUP_TOL_M,
             enable_speculative_ccd: true,
             enable_narrowphase_warmstart: true,
+            enable_manifold_warmstart: true,
+            manifold_cache_config: ManifoldCacheConfig::default(),
             enable_joint_frictionloss: true,
             enable_primal_warmstart: true,
             fluid_medium: FluidMedium::vacuum(),
@@ -969,6 +984,12 @@ pub struct ContactOutcome {
     pub regime: ContactRegime,
     /// `true` when emitted by rotating-link speculative CCD rather than discrete narrowphase.
     pub speculative_ccd: bool,
+    /// Consecutive active steps this contact witness (including migrated rolling/sliding
+    /// lineage) has persisted in [`ContactManifoldCache`] (`1` on first active step,
+    /// `0` when separated or when `enable_manifold_warmstart` is `false`).
+    pub persistence_age_steps: u64,
+    /// Classification of how this contact matched the prior step's [`ContactManifoldCache`].
+    pub manifold_match: ManifoldMatchKind,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1530,6 +1551,9 @@ pub struct RoboticsWorldCheckpoint {
     last_qfrc_fluid: Vec<f64>,
     last_fluid_receipt: FluidAccumulationReceipt,
     ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
+    manifold_cache: ContactManifoldCache,
+    last_manifold_query: ManifoldQueryReceipt,
+    last_manifold_commit: ManifoldCommitReceipt,
 }
 
 impl RoboticsWorldCheckpoint {
@@ -1620,6 +1644,9 @@ pub struct RoboticsWorld {
     last_qfrc_fluid: Vec<f64>,
     last_fluid_receipt: FluidAccumulationReceipt,
     ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
+    manifold_cache: ContactManifoldCache,
+    last_manifold_query: ManifoldQueryReceipt,
+    last_manifold_commit: ManifoldCommitReceipt,
     hull_ray_bvhs: BTreeMap<usize, Arc<TriangleBvh>>,
     prepared: Option<PreparedSubstep>,
     prepared_contacts_stale: bool,
@@ -1651,6 +1678,13 @@ impl RoboticsWorld {
         if !config.magnetic_world.iter().all(|b| b.is_finite()) {
             return Err(RoboticsWorldError::Invalid("magnetic_world must be finite"));
         }
+        if config.manifold_cache_config.validate().is_err() {
+            return Err(RoboticsWorldError::Invalid(
+                "invalid manifold_cache_config",
+            ));
+        }
+        let manifold_cache = ContactManifoldCache::new(config.manifold_cache_config)
+            .map_err(|_| RoboticsWorldError::Invalid("invalid manifold_cache_config"))?;
         if !config.contact_impedance.is_finite()
             || config.contact_impedance <= 0.0
             || config.contact_impedance >= 1.0
@@ -1813,6 +1847,9 @@ impl RoboticsWorld {
             last_qfrc_fluid: vec![0.0; nv],
             last_fluid_receipt: FluidAccumulationReceipt::default(),
             ccd_warmstarts: BTreeMap::new(),
+            manifold_cache,
+            last_manifold_query: ManifoldQueryReceipt::default(),
+            last_manifold_commit: ManifoldCommitReceipt::default(),
             hull_ray_bvhs: BTreeMap::new(),
             prepared: None,
             prepared_contacts_stale: false,
@@ -2626,6 +2663,9 @@ impl RoboticsWorld {
         self.last_qfrc_fluid.fill(0.0);
         self.last_fluid_receipt = FluidAccumulationReceipt::default();
         self.ccd_warmstarts.clear();
+        self.manifold_cache.clear();
+        self.last_manifold_query = ManifoldQueryReceipt::default();
+        self.last_manifold_commit = ManifoldCommitReceipt::default();
         self.sensor_cache.begin_step();
         Ok(())
     }
@@ -2717,6 +2757,9 @@ impl RoboticsWorld {
             last_qfrc_fluid: self.last_qfrc_fluid.clone(),
             last_fluid_receipt: self.last_fluid_receipt,
             ccd_warmstarts: self.ccd_warmstarts.clone(),
+            manifold_cache: self.manifold_cache.clone(),
+            last_manifold_query: self.last_manifold_query.clone(),
+            last_manifold_commit: self.last_manifold_commit.clone(),
         }
     }
 
@@ -2817,6 +2860,9 @@ impl RoboticsWorld {
         self.last_qfrc_fluid.copy_from_slice(&cp.last_qfrc_fluid);
         self.last_fluid_receipt = cp.last_fluid_receipt;
         self.ccd_warmstarts = cp.ccd_warmstarts.clone();
+        self.manifold_cache = cp.manifold_cache.clone();
+        self.last_manifold_query = cp.last_manifold_query.clone();
+        self.last_manifold_commit = cp.last_manifold_commit.clone();
         self.metric_ws.reset_constraint_warmstart();
         self.prepared = None;
         self.prepared_contacts_stale = false;
@@ -2841,6 +2887,33 @@ impl RoboticsWorld {
     #[must_use]
     pub fn narrowphase_warmstart_count(&self) -> usize {
         self.ccd_warmstarts.len()
+    }
+
+    /// Inspect the persistent [`ContactManifoldCache`] holding minimal-rotation-transportable
+    /// contact witnesses and persistence ages from the most recently committed substep.
+    #[must_use]
+    pub fn manifold_cache(&self) -> &ContactManifoldCache {
+        &self.manifold_cache
+    }
+
+    /// Number of active persistent contact witnesses currently stored in [`Self::manifold_cache`].
+    #[must_use]
+    pub fn manifold_cache_len(&self) -> usize {
+        self.manifold_cache.len()
+    }
+
+    /// Receipt from the most recently committed substep's [`ContactManifoldCache::query_seeds`]
+    /// lookup (exact/migrated/clamped/new/evicted counts and per-contact match kinds).
+    #[must_use]
+    pub fn last_manifold_query_receipt(&self) -> &ManifoldQueryReceipt {
+        &self.last_manifold_query
+    }
+
+    /// Receipt from the most recently committed substep's [`ContactManifoldCache::commit_next`]
+    /// update (retained/evicted/exact/migrated/inserted witness counts).
+    #[must_use]
+    pub fn last_manifold_commit_receipt(&self) -> &ManifoldCommitReceipt {
+        &self.last_manifold_commit
     }
 
     fn mark_tree_awake(&mut self, tree_id: usize) {
@@ -3909,6 +3982,9 @@ impl RoboticsWorld {
             qfrc_bias: _,
             parity_contacts: _,
             ccd_warmstarts: next_ccd_warmstarts,
+            next_manifold_cache,
+            manifold_query_receipt,
+            manifold_commit_receipt,
         } = solved;
         // Advance elastic-plastic joint spring return map atomically before mutating world state.
         let joint_plastic_update =
@@ -3959,6 +4035,15 @@ impl RoboticsWorld {
             self.ccd_warmstarts = next_ccd_warmstarts;
         } else {
             self.ccd_warmstarts.clear();
+        }
+        if self.config.enable_manifold_warmstart {
+            self.manifold_cache = next_manifold_cache;
+            self.last_manifold_query = manifold_query_receipt;
+            self.last_manifold_commit = manifold_commit_receipt;
+        } else {
+            self.manifold_cache.clear();
+            self.last_manifold_query = ManifoldQueryReceipt::default();
+            self.last_manifold_commit = ManifoldCommitReceipt::default();
         }
         if let Some((next_jp, jp_rec)) = joint_plastic_update {
             self.joint_plastic = next_jp;
@@ -7669,7 +7754,123 @@ impl RoboticsWorld {
         let mut tendon_limit_vel = vec![0.0_f64; self.tendons.len()];
         let mut tendon_limit_frc = vec![0.0_f64; self.tendons.len()];
 
-        let (metric_receipt, primal_solution, pgs_receipt, contact_outcomes) =
+        // Retry-pure persistent contact manifold cache query (minimal-rotation parallel
+        // transport of tangential friction impulses + persistence lineage lookup).
+        let (witness_queries, witness_t2_signs, manifold_query_receipt, manifold_force_seeds) =
+            if self.config.enable_manifold_warmstart
+                && matches!(mode, SolveOrInvert::Forward)
+                && !prepared_contacts.is_empty()
+            {
+                let mut queries = Vec::with_capacity(prepared_contacts.len());
+                let mut t2_signs = Vec::with_capacity(prepared_contacts.len());
+                let mut tag_slots: BTreeMap<(u64, u64, u64), u16> = BTreeMap::new();
+                for pc in &prepared_contacts {
+                    let c = &pc.contact;
+                    let geom_a_id = pc.meta.geom_a.map_or_else(
+                        || (1u64 << 63) | c.link_a.map_or(u64::MAX >> 1, |l| l as u64),
+                        |g| g as u64,
+                    );
+                    let geom_b_id = pc.meta.geom_b.map_or_else(
+                        || (1u64 << 63) | c.link_b.map_or(u64::MAX >> 1, |l| l as u64),
+                        |g| g as u64,
+                    );
+                    let pt = Vec3::new(c.position[0], c.position[1], c.position[2]);
+                    let local_a = c
+                        .link_a
+                        .and_then(|la| prep.link_poses.get(la))
+                        .and_then(|pose| pose.inverse().ok())
+                        .and_then(|inv| inv.transform_point(pt).ok())
+                        .map_or(c.position, |p| [p.x, p.y, p.z]);
+                    let local_b = c
+                        .link_b
+                        .and_then(|lb| prep.link_poses.get(lb))
+                        .and_then(|pose| pose.inverse().ok())
+                        .and_then(|inv| inv.transform_point(pt).ok())
+                        .map_or(c.position, |p| [p.x, p.y, p.z]);
+                    let base48 = manifold_feature_hash(c.link_a, c.link_b, local_a, local_b, c.position);
+                    let slot = tag_slots.entry((geom_a_id, geom_b_id, base48)).or_insert(0);
+                    let feature_tag = (base48 << 16) | u64::from(*slot);
+                    *slot = slot.saturating_add(1);
+                    let frame_world = ContactFrame::from_normal_and_tangent_hint(c.normal, c.tangent1)
+                        .or_else(|_| ContactFrame::from_normal_canonical(c.normal))
+                        .unwrap_or(ContactFrame {
+                            normal: [0.0, 0.0, 1.0],
+                            tangent1: [1.0, 0.0, 0.0],
+                            tangent2: [0.0, 1.0, 0.0],
+                        });
+                    let t2_dot = frame_world.tangent2[0] * c.tangent2[0]
+                        + frame_world.tangent2[1] * c.tangent2[1]
+                        + frame_world.tangent2[2] * c.tangent2[2];
+                    let t2_sign = if t2_dot < 0.0 { -1.0 } else { 1.0 };
+                    let friction = if pc.dim == ContactDim::Normal1 || pc.meta.params.friction[0] <= 0.0 {
+                        FrictionBound::Circular { mu: 0.0 }
+                    } else if (pc.meta.params.friction[0] - pc.meta.params.friction[1]).abs() == 0.0 {
+                        FrictionBound::Circular {
+                            mu: pc.meta.params.friction[0],
+                        }
+                    } else {
+                        FrictionBound::Elliptic {
+                            mu: [pc.meta.params.friction[0], pc.meta.params.friction[1]],
+                        }
+                    };
+                    let eff_dist = if pc.meta.speculative_ccd {
+                        (c.distance - pc.meta.params.includemargin_m).max(0.0)
+                    } else {
+                        c.distance - pc.meta.params.includemargin_m
+                    };
+                    queries.push(WitnessQuery {
+                        key: ManifoldKey::new(geom_a_id, geom_b_id, feature_tag),
+                        gap: eff_dist,
+                        activation_tolerance: eff_dist.max(0.0),
+                        local_point_a: local_a,
+                        local_point_b: local_b,
+                        frame_world,
+                        friction,
+                    });
+                    t2_signs.push(t2_sign);
+                }
+                let q_rec = self
+                    .manifold_cache
+                    .query_seeds(&queries)
+                    .unwrap_or_default();
+                let mut f_seeds = Vec::with_capacity(queries.len());
+                for (ci, pc) in prepared_contacts.iter().enumerate() {
+                    let matched = matches!(
+                        q_rec.match_kinds.get(ci).copied(),
+                        Some(
+                            ManifoldMatchKind::ExactStationary
+                                | ManifoldMatchKind::ExactMigrated
+                                | ManifoldMatchKind::ProximityMigrated
+                        )
+                    );
+                    let seed_opt = if matched
+                        && let Some(&imp) = q_rec.seeds.get(ci)
+                        && imp[0] > 0.0
+                    {
+                        let f_n_phys = (imp[0] / h) - pc.meta.params.adhesion_n;
+                        let f_t1 = imp[1] / h;
+                        let f_t2 = (imp[2] / h) * t2_signs[ci];
+                        if f_n_phys.is_finite() && f_t1.is_finite() && f_t2.is_finite() {
+                            Some([f_n_phys, f_t1, f_t2])
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    f_seeds.push(seed_opt);
+                }
+                (queries, t2_signs, q_rec, f_seeds)
+            } else {
+                (
+                    Vec::new(),
+                    Vec::new(),
+                    ManifoldQueryReceipt::default(),
+                    Vec::new(),
+                )
+            };
+
+        let (metric_receipt, primal_solution, pgs_receipt, mut contact_outcomes) =
             match self.config.solver_lane {
                 RoboticsSolverLane::PrimalCoupledCones { encoding, .. }
                 | RoboticsSolverLane::DualCoupledCones { encoding, .. } => {
@@ -7886,7 +8087,10 @@ impl RoboticsWorld {
                         (rec, sol, None)
                     }
                     RoboticsSolverLane::DualCoupledCones { solver, .. } => {
-                        let (rec, sol, pgs_rec) = step_discrete_metric_dual_pgs_into(
+                        let manifold_seeds = (self.config.enable_manifold_warmstart
+                            && !manifold_force_seeds.is_empty())
+                        .then_some(manifold_force_seeds.as_slice());
+                        let (rec, sol, pgs_rec) = step_discrete_metric_dual_pgs_seeded_into(
                             &self.model,
                             &self.qpos,
                             &self.qvel,
@@ -7896,6 +8100,7 @@ impl RoboticsWorld {
                             &primal_contacts,
                             solver,
                             warmstart,
+                            manifold_seeds,
                             &mut self.art_ws,
                             &mut self.metric_ws,
                             &mut qn,
@@ -8434,6 +8639,125 @@ impl RoboticsWorld {
             }
         };
 
+        // Retry-pure post-solve manifold cache commit + contact persistence age readback
+        // (shared across PrimalCoupledCones, DualCoupledCones, and DualScalarBox).
+        let (next_manifold_cache, manifold_commit_receipt) = if self.config.enable_manifold_warmstart {
+            let max_entries = self.config.manifold_cache_config.max_entries;
+            let mut commit_queries: Vec<WitnessQuery> =
+                Vec::with_capacity(witness_queries.len().min(max_entries));
+            let mut commit_impulses: Vec<[f64; 3]> =
+                Vec::with_capacity(witness_queries.len().min(max_entries));
+            let mut active_pairs: BTreeSet<(u64, u64)> = BTreeSet::new();
+            for (ci, (pc, outcome)) in prepared_contacts
+                .iter()
+                .zip(contact_outcomes.iter_mut())
+                .enumerate()
+            {
+                let f_hat_n = (outcome.normal_force_n + pc.meta.params.adhesion_n).max(0.0);
+                let kind = manifold_query_receipt
+                    .match_kinds
+                    .get(ci)
+                    .copied()
+                    .unwrap_or(ManifoldMatchKind::New);
+                outcome.manifold_match = if f_hat_n > 0.0 {
+                    kind
+                } else {
+                    ManifoldMatchKind::Separated
+                };
+                outcome.persistence_age_steps = if f_hat_n > 0.0 {
+                    manifold_query_receipt
+                        .matched_ages
+                        .get(ci)
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_add(1)
+                } else {
+                    0
+                };
+                if ci < witness_queries.len() && commit_queries.len() < max_entries {
+                    let q = witness_queries[ci];
+                    active_pairs.insert(q.key.geom_pair());
+                    commit_queries.push(q);
+                    commit_impulses.push([
+                        f_hat_n * h,
+                        outcome.friction_force[0] * h,
+                        outcome.friction_force[1] * h * witness_t2_signs[ci],
+                    ]);
+                }
+            }
+            if self.config.enable_sleep && commit_queries.len() < max_entries {
+                for entry in self.manifold_cache.entries() {
+                    if commit_queries.len() >= max_entries {
+                        break;
+                    }
+                    if active_pairs.contains(&entry.key.geom_pair()) {
+                        continue;
+                    }
+                    let (Ok(ga), Ok(gb)) = (
+                        usize::try_from(entry.key.geom_a),
+                        usize::try_from(entry.key.geom_b),
+                    ) else {
+                        continue;
+                    };
+                    if ga >= self.geoms.len() || gb >= self.geoms.len() {
+                        continue;
+                    }
+                    let link_a = self.geoms[ga].link;
+                    let link_b = self.geoms[gb].link;
+                    let a_awake = link_a
+                        .and_then(|l| self.model.tree_id(l))
+                        .is_some_and(|tid| tree_awake[tid]);
+                    let b_awake = link_b
+                        .and_then(|l| self.model.tree_id(l))
+                        .is_some_and(|tid| tree_awake[tid]);
+                    if !a_awake && !b_awake && (link_a.is_some() || link_b.is_some()) {
+                        let pn = entry.impulse[0];
+                        let pt_norm = det::hypot(entry.impulse[1], entry.impulse[2]);
+                        let mu_keep = if pn > 0.0 {
+                            ((pt_norm / pn) * 1.001).max(1.0)
+                        } else {
+                            0.0
+                        };
+                        commit_queries.push(WitnessQuery {
+                            key: entry.key,
+                            gap: 0.0,
+                            activation_tolerance: 0.0,
+                            local_point_a: entry.local_point_a,
+                            local_point_b: entry.local_point_b,
+                            frame_world: entry.frame_world,
+                            friction: FrictionBound::Circular { mu: mu_keep },
+                        });
+                        commit_impulses.push(entry.impulse);
+                    }
+                }
+            }
+            match self
+                .manifold_cache
+                .commit_next(&commit_queries, &commit_impulses)
+            {
+                Ok(pair) => pair,
+                Err(_) => (
+                    ContactManifoldCache::new(self.config.manifold_cache_config)
+                        .unwrap_or_default(),
+                    ManifoldCommitReceipt::default(),
+                ),
+            }
+        } else {
+            for (pc, outcome) in prepared_contacts.iter().zip(contact_outcomes.iter_mut()) {
+                let f_hat_n = (outcome.normal_force_n + pc.meta.params.adhesion_n).max(0.0);
+                outcome.manifold_match = if f_hat_n > 0.0 {
+                    ManifoldMatchKind::New
+                } else {
+                    ManifoldMatchKind::Separated
+                };
+                outcome.persistence_age_steps = 0;
+            }
+            (
+                ContactManifoldCache::new(self.config.manifold_cache_config).unwrap_or_default(),
+                ManifoldCommitReceipt::default(),
+            )
+        };
+
         // For scalar and Ball joints with strict range policies (`!is_unilateral()`),
         // compliant stops can overshoot the nominal bound by a few microradians
         // under sustained torque; project strictly onto the admissible range and
@@ -8569,6 +8893,9 @@ impl RoboticsWorld {
             ccd_warmstarts: redetected
                 .map(|b| b.ccd_warmstarts)
                 .unwrap_or_else(|| prep.ccd_warmstarts.clone()),
+            next_manifold_cache,
+            manifold_query_receipt,
+            manifold_commit_receipt,
         }))
     }
 }
@@ -8606,6 +8933,39 @@ struct SolvedSubstep {
     qfrc_bias: Vec<f64>,
     parity_contacts: Vec<ParityContact>,
     ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
+    next_manifold_cache: ContactManifoldCache,
+    manifold_query_receipt: ManifoldQueryReceipt,
+    manifold_commit_receipt: ManifoldCommitReceipt,
+}
+
+/// Deterministic 48-bit FNV-1a spatial feature hash for persistent [`ManifoldKey`]
+/// identity across steps (uses 1 cm body-local quantization on the dynamic body so
+/// sliding contacts retain exact Pass-1 lineage while distinct corners stay separated).
+fn manifold_feature_hash(
+    link_a: Option<usize>,
+    link_b: Option<usize>,
+    local_a: [f64; 3],
+    local_b: [f64; 3],
+    world_pos: [f64; 3],
+) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix_pt = |p: [f64; 3]| {
+        for &c in &p {
+            let q = (c * 100.0).round().clamp(-1.0e12, 1.0e12) as i64;
+            h ^= q as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    match (link_a, link_b) {
+        (Some(_), None) => mix_pt(local_a),
+        (None, Some(_)) => mix_pt(local_b),
+        (Some(_), Some(_)) => {
+            mix_pt(local_a);
+            mix_pt(local_b);
+        }
+        (None, None) => mix_pt(world_pos),
+    }
+    h & 0x0000_ffff_ffff_ffff
 }
 
 /// Deterministic 3×3 symmetric Jacobi eigendecomposition (zero FMA, zero heap allocs).
@@ -8955,6 +9315,8 @@ fn build_contact_outcome(
         dissipated_power_w,
         regime,
         speculative_ccd: meta.speculative_ccd,
+        persistence_age_steps: 0,
+        manifold_match: ManifoldMatchKind::New,
     }
 }
 
@@ -14379,5 +14741,155 @@ mod tests {
             jac_con.df_dq_at(1, 1),
             k_tot[1][1]
         );
+    }
+
+    #[test]
+    fn manifold_cache_tracks_persistence_accelerates_dual_pgs_evicts_on_liftoff_and_replays_0_ulp() {
+        let model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "sliding_box",
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(2.0, 0.04),
+            )])
+            .expect("box model"),
+        );
+        let make_world = |enable_manifold_warmstart: bool| {
+            let mut w = RoboticsWorld::new(
+                Arc::clone(&model),
+                vec![0.0, 0.0, 0.098, 1.0, 0.0, 0.0, 0.0],
+                vec![0.35, 0.0, 0.0, 0.0, 0.0, 0.0],
+                RoboticsWorldConfig {
+                    gravity_world: [0.0, 0.0, -9.81],
+                    solver_lane: RoboticsSolverLane::DualCoupledCones {
+                        encoding: ConeEncoding::Elliptic,
+                        solver: PgsNesterovConfig {
+                            max_iterations: 200,
+                            tolerance: 1.0e-11,
+                            ..PgsNesterovConfig::default()
+                        },
+                    },
+                    enable_primal_warmstart: false,
+                    enable_manifold_warmstart,
+                    ..RoboticsWorldConfig::default()
+                },
+            )
+            .expect("world");
+            w.add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.6,
+            ))
+            .expect("floor");
+            w.add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.10, 0.10, 0.10],
+                }),
+                0.6,
+            ))
+            .expect("box");
+            w
+        };
+
+        let mut w_warm = make_world(true);
+        let mut w_cold = make_world(false);
+        let h = 0.002;
+        // Steady tangential push keeps all 4 box corners sliding/sticking across steps.
+        let mut push_cmd = WorldCommand::zero(6);
+        push_cmd.qfrc_applied[0] = 6.0;
+
+        let mut warm_iters = 0usize;
+        let mut cold_iters = 0usize;
+        for step in 0..15 {
+            let rep_w = w_warm.step(h, &push_cmd).expect("warm step");
+            let rep_c = w_cold.step(h, &push_cmd).expect("cold step");
+            warm_iters += rep_w.pgs_receipt.expect("pgs").iterations;
+            cold_iters += rep_c.pgs_receipt.expect("pgs").iterations;
+            let active_w: Vec<&ContactOutcome> = w_warm
+                .last_contacts()
+                .iter()
+                .filter(|c| c.normal_force_n > 0.0)
+                .collect();
+            assert!(!active_w.is_empty(), "box must stay on floor at step {step}");
+            if step == 0 {
+                assert!(active_w.iter().all(|c| c.persistence_age_steps == 1));
+                assert!(active_w.iter().all(|c| c.manifold_match == ManifoldMatchKind::New));
+            } else {
+                // Every persistent corner increments age monotonically across sliding steps.
+                assert!(
+                    active_w.iter().any(|c| c.persistence_age_steps >= (step as u64) + 1),
+                    "expected persistent age >= {} at step {step}, got {:?}",
+                    step + 1,
+                    active_w
+                        .iter()
+                        .map(|c| (c.persistence_age_steps, c.manifold_match))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+        assert!(
+            w_warm.manifold_cache_len() > 0,
+            "manifold cache must retain active box corners"
+        );
+        assert_eq!(w_cold.manifold_cache_len(), 0);
+        assert!(
+            warm_iters < cold_iters,
+            "parallel-transported manifold warmstart must strictly cut dual PGS iterations: warm={warm_iters} vs cold={cold_iters}"
+        );
+        assert!(
+            (w_warm.qpos()[0] - w_cold.qpos()[0]).abs() < 1.0e-5,
+            "warmstarted trajectory must match cold trajectory: warm={} cold={}",
+            w_warm.qpos()[0],
+            w_cold.qpos()[0]
+        );
+
+        // Non-mutating dry-run check: preview_substep and check_fwdinv must NOT mutate manifold_cache!
+        let cache_before = w_warm.manifold_cache().clone();
+        w_warm.prepare_substep(h, &push_cmd).expect("prepare");
+        let _ = w_warm.preview_substep(&[]).expect("preview");
+        assert_eq!(w_warm.manifold_cache(), &cache_before);
+        let _ = w_warm.check_fwdinv(h, &push_cmd, 1.0e-5).expect("fwdinv");
+        assert_eq!(w_warm.manifold_cache(), &cache_before);
+
+        // 0-ULP checkpoint/restore replay across DualCoupledCones + ContactManifoldCache!
+        let cp = w_warm.checkpoint();
+        for _ in 0..5 {
+            w_warm.step(h, &push_cmd).expect("branch A");
+        }
+        let q_a: Vec<u64> = w_warm.qpos().iter().map(|v| v.to_bits()).collect();
+        let ages_a: Vec<u64> = w_warm
+            .last_contacts()
+            .iter()
+            .map(|c| c.persistence_age_steps)
+            .collect();
+        w_warm.restore(&cp).expect("restore");
+        for _ in 0..5 {
+            w_warm.step(h, &push_cmd).expect("branch B");
+        }
+        let q_b: Vec<u64> = w_warm.qpos().iter().map(|v| v.to_bits()).collect();
+        let ages_b: Vec<u64> = w_warm
+            .last_contacts()
+            .iter()
+            .map(|c| c.persistence_age_steps)
+            .collect();
+        assert_eq!(q_a, q_b, "DualCoupledCones + ContactManifoldCache must replay 0-ULP");
+        assert_eq!(ages_a, ages_b);
+
+        // Lift off floor -> all witnesses cleanly evicted (zero sticky ghost impulse).
+        w_warm
+            .set_qpos_qvel_in_place_for_fd(&[0.0, 0.0, 0.50, 1.0, 0.0, 0.0, 0.0], &[0.0; 6]);
+        w_warm
+            .step(h, &WorldCommand::zero(6))
+            .expect("airborne step");
+        assert_eq!(
+            w_warm.manifold_cache_len(),
+            0,
+            "airborne separation must evict all cached witnesses"
+        );
+        assert!(w_warm.last_manifold_commit_receipt().evicted_count > 0);
     }
 }

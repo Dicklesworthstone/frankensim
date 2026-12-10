@@ -3168,6 +3168,55 @@ pub fn step_discrete_metric_dual_pgs_into(
     ),
     DiscreteMetricError,
 > {
+    step_discrete_metric_dual_pgs_seeded_into(
+        model,
+        qpos,
+        qvel,
+        inputs,
+        equalities,
+        friction_loss,
+        contacts,
+        pgs_cfg,
+        initial_qacc,
+        None,
+        articulated_ws,
+        ws,
+        qpos_next,
+        qvel_next,
+    )
+}
+
+/// Coupled `condim in {1, 3, 4, 6}` discrete effective-metric step backed by
+/// [`fs_contact::primal_proximal::solve_dual_pgs_nesterov_seeded`] with optional
+/// parallel-transported per-contact physical force warmstart seeds (`[f_n, f_t1, f_t2]`
+/// in `[N]`).
+///
+/// # Errors
+/// Propagates CRBA, discrete-metric stage validation, or dual-PGS errors.
+#[allow(clippy::too_many_arguments)]
+pub fn step_discrete_metric_dual_pgs_seeded_into(
+    model: &ArticulatedModel,
+    qpos: &[f64],
+    qvel: &[f64],
+    inputs: &DiscreteMetricInputs<'_>,
+    equalities: &[fs_contact::primal_proximal::EqualityRow],
+    friction_loss: &[fs_contact::primal_proximal::FrictionLossRow],
+    contacts: &[fs_contact::primal_proximal::PrimalContact],
+    pgs_cfg: PgsNesterovConfig,
+    initial_qacc: Option<&[f64]>,
+    initial_contact_forces: Option<&[Option<[f64; 3]>]>,
+    articulated_ws: &mut ArticulatedWorkspace,
+    ws: &mut DiscreteMetricWorkspace,
+    qpos_next: &mut [f64],
+    qvel_next: &mut [f64],
+) -> Result<
+    (
+        DiscreteStepReceipt,
+        fs_contact::primal_proximal::PrimalSolution,
+        PgsNesterovReceipt,
+    ),
+    DiscreteMetricError,
+> {
     let nv = model.dof_count();
     let (backend, mass_dense, add_dense) = prepare_coupled_cone_step(
         model,
@@ -3192,8 +3241,12 @@ pub fn step_discrete_metric_dual_pgs_into(
         friction_loss,
         contacts,
     };
-    let (sol, pgs_receipt) = fs_contact::primal_proximal::solve_dual_pgs_nesterov(&problem, pgs_cfg)
-        .map_err(DiscreteMetricError::PrimalSolver)?;
+    let (sol, pgs_receipt) = fs_contact::primal_proximal::solve_dual_pgs_nesterov_seeded(
+        &problem,
+        pgs_cfg,
+        initial_contact_forces,
+    )
+    .map_err(DiscreteMetricError::PrimalSolver)?;
     let constraint_residual = pgs_receipt
         .final_improvement
         .max(sol.receipt.final_scaled_gradient)
