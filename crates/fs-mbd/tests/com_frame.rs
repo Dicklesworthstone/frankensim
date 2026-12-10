@@ -2307,7 +2307,7 @@ fn i3_i4_point_axis_dif_pair_object_vel_acc_and_solve_half_oracle() {
             "torso",
             Some(0),
             Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 0.25)).unwrap(),
-            JointModel::ball(None).unwrap(),
+            JointModel::ball(),
             SpatialInertia::new(3.0, Vec3::new(0.0, 0.01, 0.12), diag_mat3(0.05, 0.06, 0.04))
                 .unwrap(),
         ),
@@ -2339,7 +2339,7 @@ fn i3_i4_point_axis_dif_pair_object_vel_acc_and_solve_half_oracle() {
             "arm_b2",
             Some(4),
             Se3::from_parts(So3::identity(), Vec3::new(-0.25, 0.0, 0.04)).unwrap(),
-            JointModel::ball(None).unwrap(),
+            JointModel::ball(),
             SpatialInertia::new(0.8, Vec3::new(-0.05, 0.03, -0.02), diag_mat3(0.006, 0.007, 0.005))
                 .unwrap(),
         ),
@@ -2360,12 +2360,12 @@ fn i3_i4_point_axis_dif_pair_object_vel_acc_and_solve_half_oracle() {
     let q_torso = unit_quat_raw(0.85, -0.25, 0.35, -0.3);
     let q_b2 = unit_quat_raw(0.8, 0.35, 0.2, -0.45);
     let qpos = vec![
-        0.4, -0.7, 1.1, q_root.w, q_root.x, q_root.y, q_root.z, // Free(7)
-        q_torso.w, q_torso.x, q_torso.y, q_torso.z, // Ball(4)
+        0.4, -0.7, 1.1, q_root[0], q_root[1], q_root[2], q_root[3], // Free(7)
+        q_torso[0], q_torso[1], q_torso[2], q_torso[3], // Ball(4)
         0.55, // Rev(1)
         0.18, // Pris(1)
         -0.42, // Rev(1)
-        q_b2.w, q_b2.x, q_b2.y, q_b2.z, // Ball(4)
+        q_b2[0], q_b2[1], q_b2[2], q_b2[3], // Ball(4)
         0.73, // Simple leaf Rev(1)
     ];
     let qvel = vec![
