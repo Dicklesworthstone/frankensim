@@ -21,6 +21,8 @@ pub mod factor;
 pub mod gemm;
 pub mod mixed;
 pub mod nonlinear_eig;
+/// 3×3 polar `SO(3)` rotation extraction and right-handed symmetric eigendecomposition.
+pub mod polar3;
 /// Prepared force residues and analytic parameter tangents of resolved poles.
 pub mod pole_response;
 pub mod rand_nla;
