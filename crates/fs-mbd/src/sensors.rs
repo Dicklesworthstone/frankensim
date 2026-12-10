@@ -913,11 +913,25 @@ pub enum RoboticsSensorKind {
         camera: usize,
     },
     /// Containment indicator (`1.0` if `target`'s origin lies inside `site`'s shape,
-    /// `0.0` otherwise; MuJoCo `mjSENS_INSIDESITE`) (`Pos`, dim 1).
+    /// `0.0` otherwise; MuJoCo `mjSENS_INSIDESITE`, `enclosed="false"`) (`Pos`, dim 1).
     InsideSite {
         /// Observed frame whose origin is tested for containment.
         target: FrameRef,
         /// Containing site index in [`SensorScene::sites`].
+        site: usize,
+    },
+    /// Signed directed Hausdorff convex-enclosure distance `d_H(target -> site)` `[m]`
+    /// via 6-seed Riemannian `S^2` ascent (`mjc_hausdorff`; MuJoCo `mjSENS_INSIDESITE`
+    /// with `enclosed="true"`): `<= 0.0` when `target` is fully enclosed inside `site`,
+    /// `> 0.0` by exact protrusion distance `[m]` when any point of `target` lies outside
+    /// (`Pos`, dim 1, `Real`).
+    ///
+    /// Supports `FrameRef::Geom`, `FrameRef::Site`, `FrameRef::BodyCom` (max over owning
+    /// link's geoms), and `FrameRef::XBody` (max over subtree geoms).
+    InsideSiteEnclosed {
+        /// Observed convex geom, site, body, or subtree whose full convex enclosure is measured.
+        target: FrameRef,
+        /// Containing convex site index in [`SensorScene::sites`].
         site: usize,
     },
     /// Single-ray distance along `site`'s local `+Z` axis to the nearest geom not on
@@ -952,6 +966,7 @@ impl RoboticsSensorKind {
             | Self::Clock
             | Self::CamProjection { .. }
             | Self::InsideSite { .. }
+            | Self::InsideSiteEnclosed { .. }
             | Self::Rangefinder { .. } => SensorStage::Pos,
 
             Self::Gyro { .. }
@@ -1009,6 +1024,7 @@ impl RoboticsSensorKind {
             | Self::KineticEnergy
             | Self::Clock
             | Self::InsideSite { .. }
+            | Self::InsideSiteEnclosed { .. }
             | Self::Rangefinder { .. } => 1,
 
             Self::CamProjection { .. } => 2,
@@ -1097,6 +1113,7 @@ impl RoboticsSensorKind {
             | Self::SubtreeCom { .. }
             | Self::GeomDist { .. }
             | Self::GeomFromTo { .. }
+            | Self::InsideSiteEnclosed { .. }
             | Self::Rangefinder { .. }
             | Self::TendonPos { .. }
             | Self::TendonLimitPos { .. } => [1, 0, 0, 0, 0, 0],
@@ -2275,6 +2292,9 @@ pub fn evaluate_sensor(
             let inside = point_inside_site(s, inputs.kinematics, target_pos)?;
             dst[0] = if inside { 1.0 } else { 0.0 };
         }
+        RoboticsSensorKind::InsideSiteEnclosed { target, site } => {
+            dst[0] = evaluate_inside_site_enclosed(model, scene, inputs.kinematics, target, site)?;
+        }
         RoboticsSensorKind::Rangefinder { site } => {
             dst[0] = evaluate_rangefinder(scene, inputs.kinematics, site)?;
         }
@@ -3064,6 +3084,225 @@ fn site_world_pose(site: &SiteSpec, kin: &Kinematics) -> Result<([f64; 3], Mat3)
                 .compose(site.local_pose.rotation().matrix());
             Ok((p_w, r_w))
         }
+    }
+}
+
+fn mat3_to_rows(r: Mat3) -> [[f64; 3]; 3] {
+    [
+        [r.m[0], r.m[1], r.m[2]],
+        [r.m[3], r.m[4], r.m[5]],
+        [r.m[6], r.m[7], r.m[8]],
+    ]
+}
+
+fn site_to_posed_convex(
+    site: &SiteSpec,
+    kin: &Kinematics,
+) -> Result<fs_contact::multiccd::PosedConvex<'static>, SensorError> {
+    use fs_contact::multiccd::{ColliderPose, ConvexGeom, PosedConvex};
+    validate_site_shape(site.shape)?;
+    let geom = match site.shape {
+        SiteShape::Point => {
+            return Err(SensorError::InvalidParameter {
+                what: "InsideSiteEnclosed requires a non-Point convex SiteShape",
+            });
+        }
+        SiteShape::Sphere { radius } => ConvexGeom::Sphere { radius },
+        SiteShape::Box { half_extents } => ConvexGeom::Box { half_extents },
+        SiteShape::Capsule {
+            radius,
+            half_length,
+        } => ConvexGeom::Capsule {
+            radius,
+            half_length,
+        },
+        SiteShape::Cylinder {
+            radius,
+            half_length,
+        } => ConvexGeom::Cylinder {
+            radius,
+            half_length,
+        },
+        SiteShape::Ellipsoid { radii } => ConvexGeom::Ellipsoid { radii },
+    };
+    let (p, r) = site_world_pose(site, kin)?;
+    let pose = ColliderPose::from_rotation_matrix(p, mat3_to_rows(r)).map_err(|_| {
+        SensorError::InvalidParameter {
+            what: "non-finite or non-orthonormal site pose for InsideSiteEnclosed",
+        }
+    })?;
+    Ok(PosedConvex::new(geom, pose))
+}
+
+fn geom_to_posed_convex(
+    geom_spec: &GeomSpec,
+    kin: &Kinematics,
+) -> Result<fs_contact::multiccd::PosedConvex<'static>, SensorError> {
+    use fs_contact::multiccd::{ColliderPose, ConvexGeom, PosedConvex};
+    let geom = match geom_spec.shape {
+        GeomShape::Plane => {
+            return Err(SensorError::InvalidParameter {
+                what: "InsideSiteEnclosed cannot enclose an unbounded Plane geom",
+            });
+        }
+        GeomShape::Sphere { radius } => ConvexGeom::Sphere { radius },
+        GeomShape::Box { half_extents } => ConvexGeom::Box { half_extents },
+        GeomShape::Capsule {
+            radius,
+            half_length,
+        } => ConvexGeom::Capsule {
+            radius,
+            half_length,
+        },
+        GeomShape::Cylinder {
+            radius,
+            half_length,
+        } => ConvexGeom::Cylinder {
+            radius,
+            half_length,
+        },
+        GeomShape::Ellipsoid { radii } => ConvexGeom::Ellipsoid { radii },
+    };
+    let (p, r) = match geom_spec.body {
+        None => (
+            to_arr(geom_spec.local_pose.translation()),
+            geom_spec.local_pose.rotation().matrix(),
+        ),
+        Some(b) => {
+            if b >= kin.world_from_link.len() {
+                return Err(SensorError::InvalidIndex {
+                    kind: "link",
+                    index: b,
+                    count: kin.world_from_link.len(),
+                });
+            }
+            let bp = kin.world_from_link[b];
+            let p_w = body_point_to_world(bp, to_arr(geom_spec.local_pose.translation()));
+            let r_w = bp
+                .rotation()
+                .matrix()
+                .compose(geom_spec.local_pose.rotation().matrix());
+            (p_w, r_w)
+        }
+    };
+    let pose = ColliderPose::from_rotation_matrix(p, mat3_to_rows(r)).map_err(|_| {
+        SensorError::InvalidParameter {
+            what: "non-finite or non-orthonormal geom pose for InsideSiteEnclosed",
+        }
+    })?;
+    Ok(PosedConvex::new(geom, pose))
+}
+
+fn is_link_in_subtree(model: &ArticulatedModel, candidate: usize, root: usize) -> bool {
+    let mut cur = Some(candidate);
+    while let Some(b) = cur {
+        if b == root {
+            return true;
+        }
+        if b < root {
+            return false;
+        }
+        cur = model.links()[b].parent();
+    }
+    false
+}
+
+fn evaluate_inside_site_enclosed(
+    model: &ArticulatedModel,
+    scene: &SensorScene,
+    kin: &Kinematics,
+    target: FrameRef,
+    site_idx: usize,
+) -> Result<f64, SensorError> {
+    use fs_contact::multiccd::{HausdorffConfig, directed_hausdorff_convex};
+
+    let outer_site = get_site(scene, site_idx)?;
+    let outer = site_to_posed_convex(outer_site, kin)?;
+    let cfg = HausdorffConfig::default();
+
+    let eval_pair = |inner: &fs_contact::multiccd::PosedConvex<'_>| -> Result<f64, SensorError> {
+        let res = directed_hausdorff_convex(inner, &outer, cfg).map_err(|_| {
+            SensorError::InvalidParameter {
+                what: "directed_hausdorff_convex refused shape or pose in InsideSiteEnclosed",
+            }
+        })?;
+        Ok(res.lower_bound_m)
+    };
+
+    match target {
+        FrameRef::Geom(gid) => {
+            let g = scene.geoms.get(gid).ok_or(SensorError::InvalidIndex {
+                kind: "geom",
+                index: gid,
+                count: scene.geoms.len(),
+            })?;
+            let inner = geom_to_posed_convex(g, kin)?;
+            eval_pair(&inner)
+        }
+        FrameRef::Site(sid) => {
+            let s = get_site(scene, sid)?;
+            let inner = site_to_posed_convex(s, kin)?;
+            eval_pair(&inner)
+        }
+        FrameRef::BodyCom(link) => {
+            if link >= model.link_count() {
+                return Err(SensorError::InvalidIndex {
+                    kind: "link",
+                    index: link,
+                    count: model.link_count(),
+                });
+            }
+            let mut max_d = f64::NEG_INFINITY;
+            let mut found = false;
+            for g in &scene.geoms {
+                if g.body == Some(link) {
+                    let inner = geom_to_posed_convex(g, kin)?;
+                    let d = eval_pair(&inner)?;
+                    if !found || d > max_d {
+                        max_d = d;
+                    }
+                    found = true;
+                }
+            }
+            if !found {
+                return Err(SensorError::InvalidParameter {
+                    what: "InsideSiteEnclosed body target owns zero convex geoms",
+                });
+            }
+            Ok(max_d)
+        }
+        FrameRef::XBody(root) => {
+            if root >= model.link_count() {
+                return Err(SensorError::InvalidIndex {
+                    kind: "link",
+                    index: root,
+                    count: model.link_count(),
+                });
+            }
+            let mut max_d = f64::NEG_INFINITY;
+            let mut found = false;
+            for g in &scene.geoms {
+                if let Some(gb) = g.body
+                    && is_link_in_subtree(model, gb, root)
+                {
+                    let inner = geom_to_posed_convex(g, kin)?;
+                    let d = eval_pair(&inner)?;
+                    if !found || d > max_d {
+                        max_d = d;
+                    }
+                    found = true;
+                }
+            }
+            if !found {
+                return Err(SensorError::InvalidParameter {
+                    what: "InsideSiteEnclosed xbody subtree target owns zero convex geoms",
+                });
+            }
+            Ok(max_d)
+        }
+        FrameRef::World | FrameRef::Camera(_) => Err(SensorError::InvalidParameter {
+            what: "InsideSiteEnclosed requires Geom, Site, BodyCom, or XBody target",
+        }),
     }
 }
 

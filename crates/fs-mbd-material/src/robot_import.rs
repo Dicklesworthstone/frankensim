@@ -1370,8 +1370,9 @@ impl ImportedRobotModel {
     /// Primitive geoms (`Sphere`, `Box`, `Capsule`, `Cylinder`, `Ellipsoid`, `Plane`)
     /// are inserted into [`SensorScene::geoms`] with exact remapped indices; sensors
     /// targeting `Mesh`/`Hfield` geoms, welded bodies, or opaque kinds (`Contact`,
-    /// `Tactile`, `User`, or `InsideSite` with `enclosed="true"`) fail closed with
-    /// [`ImportError::UnsupportedAuxiliary`].
+    /// `Tactile`, or `User`) fail closed with [`ImportError::UnsupportedAuxiliary`].
+    /// `InsideSite` supports both point-in-site (`enclosed="false"`) and full convex
+    /// Hausdorff enclosure (`enclosed="true"` -> `RoboticsSensorKind::InsideSiteEnclosed`).
     #[allow(clippy::too_many_lines)]
     pub fn lower_sensors(&self) -> Result<LoweredSensorBank, ImportError> {
         let mut site_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1994,16 +1995,10 @@ impl ImportedRobotModel {
                     site: lookup_site(req_target(s, &label, "site")?)?,
                 },
                 MjcfSensorKind::InsideSite => {
-                    if s.extra_attrs
+                    let enclosed = s
+                        .extra_attrs
                         .get("enclosed")
-                        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-                    {
-                        return Err(aux_err(
-                            "sensor",
-                            &label,
-                            "insidesite enclosed=\"true\" Hausdorff mode is not yet lowered; use enclosed=\"false\" for point containment",
-                        ));
-                    }
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
                     let site_name = s.refname.as_deref().ok_or_else(|| {
                         aux_err("sensor", &label, "missing containing site attribute for insidesite")
                     })?;
@@ -2024,7 +2019,11 @@ impl ImportedRobotModel {
                         let tname = req_target(s, &label, "objname")?;
                         lookup_frame(ot, tname, &label)?
                     };
-                    RoboticsSensorKind::InsideSite { target, site }
+                    if enclosed {
+                        RoboticsSensorKind::InsideSiteEnclosed { target, site }
+                    } else {
+                        RoboticsSensorKind::InsideSite { target, site }
+                    }
                 }
                 other => {
                     return Err(aux_err(

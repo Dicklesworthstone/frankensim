@@ -963,17 +963,73 @@ fn m3_mjcf_lowers_insidesite_rangefinder_xbody_and_box_site_shapes() {
     // XBody(base_link) includes tip_sph (z=0.5, r=0.1) to wall bottom (z=1.8): dist = 1.20!
     assert!((data[2] - 1.20).abs() <= 1.0e-12, "sub_dist got {}", data[2]);
 
-    // enclosed="true" fails closed instead of silently falling back to point mode.
+    // enclosed="true" lowers into Hausdorff convex-enclosure InsideSiteEnclosed:
+    // tip_link owns tip_sph (r=0.10 centered at (0,0,0.5)) inside zone_box (half=0.20 at (0,0,0.5)),
+    // so directed Hausdorff distance d_H(tip_sph -> zone_box) = 0.10 - 0.20 = -0.10 m (strictly enclosed)!
     imp.sensors[0]
         .extra_attrs
         .insert("enclosed".to_string(), "true".to_string());
-    assert!(matches!(
-        imp.lower_sensors(),
-        Err(ImportError::UnsupportedAuxiliary {
-            context: "sensor",
-            ..
-        })
-    ));
+    let enc_bank = imp.lower_sensors().expect("lower enclosed insidesite");
+    assert_eq!(
+        enc_bank.bindings[0].kind,
+        RoboticsSensorKind::InsideSiteEnclosed {
+            target: FrameRef::BodyCom(1),
+            site: 0,
+        }
+    );
+    let mut enc_data = vec![0.0; enc_bank.total_dim];
+    evaluate_all_stages(
+        &imp.model,
+        &enc_bank.scene,
+        &inputs,
+        &enc_bank.bindings,
+        &mut cache,
+        &mut enc_data,
+    )
+    .expect("eval enclosed inside");
+    assert!(
+        (enc_data[0] - (-0.10)).abs() < 1.0e-6,
+        "sphere r=0.10 centered in box half=0.20 must have d_H = -0.10 m, got {}",
+        enc_data[0]
+    );
+
+    // Shift tip_link up by +0.15 m: its center (z=0.65) is STILL inside the box (z<=0.70),
+    // so point-mode returns 1.0, yet the top of tip_sph (z=0.75) protrudes by +0.05 m!
+    let q_shift = [0.0, 0.15];
+    let kin_shift = forward_kinematics(&imp.model, base, &q_shift, &qvel).unwrap();
+    let inputs_shift = SensorInputs::minimal(
+        0.0,
+        base,
+        &q_shift,
+        &qvel,
+        &qacc,
+        Vec3::new(0.0, 0.0, -9.81),
+        &kin_shift,
+    );
+    evaluate_all_stages(
+        &imp.model,
+        &bank.scene,
+        &inputs_shift,
+        &bank.bindings,
+        &mut cache,
+        &mut data,
+    )
+    .unwrap();
+    assert_eq!(data[0], 1.0, "center is still inside box in point mode");
+    evaluate_all_stages(
+        &imp.model,
+        &enc_bank.scene,
+        &inputs_shift,
+        &enc_bank.bindings,
+        &mut cache,
+        &mut enc_data,
+    )
+    .unwrap();
+    assert!(
+        (enc_data[0] - 0.05).abs() < 1.0e-6,
+        "sphere protruding 0.05 m past +Z face must report d_H = +0.05 m, got {}",
+        enc_data[0]
+    );
 }
 
 #[test]

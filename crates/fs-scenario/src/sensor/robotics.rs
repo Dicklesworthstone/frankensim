@@ -613,6 +613,15 @@ pub enum RoboticsSensorKind {
         /// Site volume index.
         site: usize,
     },
+    /// Signed directed Hausdorff convex-enclosure distance `d_H(target -> site)` `[m]`
+    /// (`<= 0.0` when fully enclosed, `> 0.0` on protrusion; MuJoCo `insidesite enclosed="true"`,
+    /// `Pos`, dim 1, `Real`).
+    InsideSiteEnclosed {
+        /// Observed convex geom, site, body, or subtree target.
+        target: FrameTargetRef,
+        /// Containing convex site index.
+        site: usize,
+    },
     /// Distance along site `+Z` ray to nearest primitive geom (`-1.0` on miss; `Pos`, dim 1, [m]).
     Rangefinder {
         /// Ray origin / boresight site index.
@@ -643,6 +652,7 @@ impl RoboticsSensorKind {
             | Self::Clock
             | Self::CamProjection { .. }
             | Self::InsideSite { .. }
+            | Self::InsideSiteEnclosed { .. }
             | Self::Rangefinder { .. } => SensorStage::Pos,
 
             Self::Gyro { .. }
@@ -700,6 +710,7 @@ impl RoboticsSensorKind {
             | Self::KineticEnergy
             | Self::Clock
             | Self::InsideSite { .. }
+            | Self::InsideSiteEnclosed { .. }
             | Self::Rangefinder { .. } => 1,
 
             Self::CamProjection { .. } => 2,
@@ -773,6 +784,7 @@ impl RoboticsSensorKind {
             | Self::GeomFromTo { .. }
             | Self::TendonPos { .. }
             | Self::TendonLimitPos { .. }
+            | Self::InsideSiteEnclosed { .. }
             | Self::Rangefinder { .. } => [1, 0, 0, 0, 0, 0],
             Self::SubtreeAngMom { .. } => [2, 1, -1, 0, 0, 0],
             Self::Clock => [0, 0, 1, 0, 0, 0],
@@ -805,6 +817,7 @@ impl RoboticsSensorKind {
             | Self::GeomFromTo { .. }
             | Self::TendonPos { .. }
             | Self::TendonLimitPos { .. }
+            | Self::InsideSiteEnclosed { .. }
             | Self::Rangefinder { .. } => "m",
             Self::SubtreeAngMom { .. } => "kg*m^2/s",
             Self::Clock => "s",
@@ -860,6 +873,7 @@ impl RoboticsSensorKind {
             Self::Clock => "clock",
             Self::CamProjection { .. } => "cam-projection",
             Self::InsideSite { .. } => "inside-site",
+            Self::InsideSiteEnclosed { .. } => "inside-site-enclosed",
             Self::Rangefinder { .. } => "rangefinder",
         }
     }
@@ -910,6 +924,7 @@ impl RoboticsSensorKind {
             Self::CamProjection { .. } => 42,
             Self::InsideSite { .. } => 43,
             Self::Rangefinder { .. } => 44,
+            Self::InsideSiteEnclosed { .. } => 45,
         }
     }
 }
@@ -1781,7 +1796,8 @@ fn absorb_raw_physics(h: &mut DomainHasher, spec: &RoboticsSensorSpec) {
             absorb_u64(h, site as u64);
             absorb_u64(h, camera as u64);
         }
-        RoboticsSensorKind::InsideSite { target, site } => {
+        RoboticsSensorKind::InsideSite { target, site }
+        | RoboticsSensorKind::InsideSiteEnclosed { target, site } => {
             absorb_frame_ref(h, target);
             absorb_u64(h, site as u64);
         }

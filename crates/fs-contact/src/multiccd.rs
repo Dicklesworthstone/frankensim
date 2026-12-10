@@ -18,7 +18,8 @@ use crate::primitives::{self, PairRoute, PrimitiveContactError};
 use fs_evidence::NumericalKind;
 pub use fs_query::gjk_epa::{
     CcdConfig, CcdWarmStart, ConvexGeom, DEFAULT_CCD_ITERATIONS, DEFAULT_CCD_TOLERANCE, EpaStatus,
-    GjkEpaError, GjkEpaScratch, MAX_EPA_ITERATIONS, PosedConvex, fix_convex_contact_normal,
+    GjkEpaError, GjkEpaScratch, HausdorffConfig, HausdorffResult, MAX_EPA_ITERATIONS, PosedConvex,
+    directed_hausdorff_convex, fix_convex_contact_normal,
 };
 pub use fs_query::hull::{ConvexHull, HullEdgeBlocks4, HullError, HullPolygon};
 pub use fs_query::multiccd::{

@@ -6089,6 +6089,10 @@ pub const fn mbd_to_scenario_sensor_kind(kind: MbdSensorKind) -> ScenSensorKind 
             target: map_frame_ref(target),
             site,
         },
+        MbdSensorKind::InsideSiteEnclosed { target, site } => ScenSensorKind::InsideSiteEnclosed {
+            target: map_frame_ref(target),
+            site,
+        },
         MbdSensorKind::Rangefinder { site } => ScenSensorKind::Rangefinder { site },
     }
 }
