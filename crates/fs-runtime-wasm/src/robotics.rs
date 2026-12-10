@@ -22,7 +22,8 @@ use fs_runtime::robotics_import::{
 };
 use fs_runtime::robotics_world::{
     DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
-    GeomSurfaceVelocity, PerturbMode, SimHistory, SpatialJacobian, StepControl,
+    GeomSurfaceVelocity, PerturbConfig, PerturbMode, PerturbState, SimHistory, SpatialJacobian,
+    StepControl,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -74,6 +75,7 @@ pub struct WasmRoboticsScene {
     snap_buf: Vec<f64>,
     sensor_buf: Vec<f64>,
     steps: u64,
+    active_drag: Option<(usize, PerturbState, PerturbConfig)>,
 }
 
 impl WasmRoboticsScene {
@@ -102,6 +104,7 @@ impl WasmRoboticsScene {
             snap_buf,
             sensor_buf: vec![0.0_f64; sensor_dim],
             steps: 0,
+            active_drag: None,
         })
     }
 
@@ -273,12 +276,17 @@ impl WasmRoboticsScene {
         out
     }
 
-    /// Advance the scene by explicit `dt_s` under actuator control vector `ctrl`,
-    /// recording the resulting state into the built-in scrub history ring.
+    /// Advance the scene by explicit `dt_s` under actuator control vector `ctrl`
+    /// (folding any active live 3D drag spring-damper perturbation), recording the
+    /// resulting state into the built-in scrub history ring.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = stepCtrl))]
     pub fn step_ctrl(&mut self, dt_s: f64, ctrl: &[f64]) -> Result<u64, String> {
+        let perturb = self
+            .active_drag
+            .as_ref()
+            .map(|(link, state, cfg)| (*link, state, cfg));
         self.scene
-            .step_ctrl(dt_s, ctrl)
+            .step_ctrl_with_perturb(dt_s, ctrl, perturb)
             .map_err(|e| robotics_err("step-failed", "step", e.to_string()))?;
         self.steps = self.steps.saturating_add(1);
         self.record_current_history_frame()?;
@@ -293,14 +301,19 @@ impl WasmRoboticsScene {
     }
 
     /// Execute one wall-clock-paced interactive render frame using [`StepControl`]
+    /// (folding any active live 3D drag spring-damper perturbation on every substep)
     /// and record every executed step into [`SimHistory`]. Returns the number of
     /// physics substeps executed during this frame.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = stepInteractiveFrame))]
     pub fn step_interactive_frame(&mut self, wall_dt_s: f64, ctrl: &[f64]) -> Result<usize, String> {
         let has_hist = !self.snap_buf.is_empty();
+        let perturb = self
+            .active_drag
+            .as_ref()
+            .map(|(link, state, cfg)| (*link, state, cfg));
         let report = self
             .scene
-            .step_interactive_frame_ctrl(
+            .step_interactive_frame_ctrl_with_perturb(
                 wall_dt_s,
                 &mut self.pacer,
                 ctrl,
@@ -310,6 +323,7 @@ impl WasmRoboticsScene {
                 } else {
                     None
                 },
+                perturb,
             )
             .map_err(|e| robotics_err("interactive-step-failed", "step", e.to_string()))?;
         self.steps = self.steps.saturating_add(report.steps_executed as u64);
@@ -375,9 +389,14 @@ impl WasmRoboticsScene {
         if self.snap_buf.is_empty() {
             return Ok(false);
         }
-        self.scene
+        let ok = self
+            .scene
             .scrub_history_to(&mut self.history, logical_idx, Some(&mut self.pacer))
-            .map_err(|e| robotics_err("history-scrub-failed", "history", e.to_string()))
+            .map_err(|e| robotics_err("history-scrub-failed", "history", e.to_string()))?;
+        if ok {
+            self.active_drag = None;
+        }
+        Ok(ok)
     }
 
     /// Scrub the live scene by signed offset `delta` frames and pause pacing.
@@ -386,9 +405,14 @@ impl WasmRoboticsScene {
         if self.snap_buf.is_empty() {
             return Ok(false);
         }
-        self.scene
+        let ok = self
+            .scene
             .scrub_history_by(&mut self.history, delta, Some(&mut self.pacer))
-            .map_err(|e| robotics_err("history-scrub-failed", "history", e.to_string()))
+            .map_err(|e| robotics_err("history-scrub-failed", "history", e.to_string()))?;
+        if ok {
+            self.active_drag = None;
+        }
+        Ok(ok)
     }
 
     /// Copy current generalized positions `qpos` into a flat `Vec<f64>` (`Float64Array`).
@@ -446,6 +470,7 @@ impl WasmRoboticsScene {
         self.scene
             .reset_to_neutral()
             .map_err(|e| robotics_err("reset-failed", "reset", e.to_string()))?;
+        self.active_drag = None;
         self.steps = 0;
         self.history.clear();
         self.record_current_history_frame()
@@ -458,6 +483,7 @@ impl WasmRoboticsScene {
         self.scene
             .reset_to_keyframe(name)
             .map_err(|e| robotics_err("keyframe-reset-failed", "reset", e.to_string()))?;
+        self.active_drag = None;
         self.history.clear();
         self.record_current_history_frame()
     }
@@ -476,6 +502,7 @@ impl WasmRoboticsScene {
         self.scene
             .restore_full(&checkpoint.inner)
             .map_err(|e| robotics_err("checkpoint-restore-failed", "restore", e.to_string()))?;
+        self.active_drag = None;
         self.steps = checkpoint.steps;
         Ok(())
     }
@@ -836,6 +863,257 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("drag-apply-failed", "control", e.to_string()))?;
         self.record_current_history_frame()?;
         Ok(root_idx)
+    }
+
+    /// Cast a single 3D viewport selection ray through pixel `(col, row)` of named
+    /// MJCF `<camera>` at resolution `(width, height)` (MuJoCo `mjv_select` bridge).
+    ///
+    /// Returns an empty string `""` on miss, or a canonical JSON object containing
+    /// `geom_id`, `geom_name`, `body_id`, `link_index`, `link_name`, `mocap_body`,
+    /// `mocap_name`, `distance_m`, `point_world`, `normal_world`, and
+    /// `local_grab_point` (ready to pass directly into [`Self::begin_live_drag`]).
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = pickCameraPixel))]
+    pub fn pick_camera_pixel(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        col: u32,
+        row: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<String, String> {
+        let hit = self
+            .scene
+            .pick_camera_pixel(
+                camera_name,
+                width,
+                height,
+                col,
+                row,
+                cutoff_m,
+                exclude_camera_body,
+            )
+            .map_err(|e| robotics_err("pick-camera-failed", "perception", e.to_string()))?;
+        let Some(h) = hit else {
+            return Ok(String::new());
+        };
+        let mut out = String::with_capacity(256);
+        let _ = write!(out, "{{\"geom_id\":{},\"geom_name\":", h.geom_id);
+        match h.geom_name.as_deref() {
+            Some(s) => push_json_str(&mut out, s),
+            None => out.push_str("null"),
+        }
+        let _ = write!(out, ",\"body_id\":{},\"link_index\":", h.body_id);
+        match h.link_index {
+            Some(i) => {
+                let _ = write!(out, "{i}");
+            }
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"link_name\":");
+        match h.link_name.as_deref() {
+            Some(s) => push_json_str(&mut out, s),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"mocap_body\":");
+        match h.mocap_body {
+            Some(i) => {
+                let _ = write!(out, "{i}");
+            }
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"mocap_name\":");
+        match h.mocap_name.as_deref() {
+            Some(s) => push_json_str(&mut out, s),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"distance_m\":");
+        push_json_f64(&mut out, h.distance_m);
+        out.push_str(",\"point_world\":");
+        push_json_vec3(&mut out, h.point_world);
+        out.push_str(",\"normal_world\":");
+        push_json_vec3(&mut out, h.normal_world);
+        out.push_str(",\"local_grab_point\":");
+        push_json_vec3(&mut out, h.local_grab_point);
+        out.push('}');
+        Ok(out)
+    }
+
+    /// Begin a live inertia-normalized 3D spring-damper drag on named articulated
+    /// `link_name` grabbing body-local point `[gx, gy, gz]` `[m]` (MuJoCo
+    /// `mjv_applyPerturbForce`). Subsequent calls to [`Self::step_ctrl`],
+    /// [`Self::step_ctrl_default`], and [`Self::step_interactive_frame`] fold this
+    /// live spring-damper wrench into physics automatically until [`Self::end_live_drag`].
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = beginLiveDrag))]
+    pub fn begin_live_drag(
+        &mut self,
+        link_name: &str,
+        gx: f64,
+        gy: f64,
+        gz: f64,
+        translate: bool,
+        rotate: bool,
+    ) -> Result<(), String> {
+        if !(gx.is_finite() && gy.is_finite() && gz.is_finite()) {
+            return Err(robotics_err(
+                "invalid-grab-point",
+                "control",
+                "local grab point coordinates must be finite",
+            ));
+        }
+        let mode = match (translate, rotate) {
+            (true, true) => PerturbMode::BOTH,
+            (true, false) => PerturbMode::TRANSLATE,
+            (false, true) => PerturbMode::ROTATE,
+            (false, false) => {
+                return Err(robotics_err(
+                    "invalid-drag-mode",
+                    "control",
+                    "beginLiveDrag requires translate and/or rotate enabled",
+                ));
+            }
+        };
+        let link_idx = self
+            .scene
+            .link_index_by_name
+            .get(link_name)
+            .or_else(|| self.scene.welded_link_by_name.get(link_name))
+            .copied()
+            .ok_or_else(|| {
+                robotics_err(
+                    "unknown-link",
+                    "control",
+                    format!("unknown articulated link {link_name:?}"),
+                )
+            })?;
+        let state = self
+            .scene
+            .world
+            .init_perturb(link_idx, [gx, gy, gz], mode)
+            .map_err(|e| robotics_err("drag-init-failed", "control", e.to_string()))?;
+        self.active_drag = Some((link_idx, state, PerturbConfig::default()));
+        Ok(())
+    }
+
+    /// Translate the active live 3D drag target by world delta `[dx, dy, dz]` `[m]`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = moveLiveDrag))]
+    pub fn move_live_drag(&mut self, dx: f64, dy: f64, dz: f64) -> Result<(), String> {
+        if !(dx.is_finite() && dy.is_finite() && dz.is_finite()) {
+            return Err(robotics_err(
+                "invalid-drag-delta",
+                "control",
+                "drag translation delta must be finite",
+            ));
+        }
+        let Some((_, ref mut state, _)) = self.active_drag else {
+            return Err(robotics_err(
+                "no-active-drag",
+                "control",
+                "cannot moveLiveDrag before beginLiveDrag",
+            ));
+        };
+        state.move_translation([dx, dy, dz]);
+        Ok(())
+    }
+
+    /// Rotate the active live 3D drag target about world axis `[ax, ay, az]` by
+    /// `angle_rad`, clamped smoothly within `±90°` of the grabbed body's live
+    /// orientation along the shortest `SO(3)` geodesic.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = rotateLiveDrag))]
+    pub fn rotate_live_drag(
+        &mut self,
+        ax: f64,
+        ay: f64,
+        az: f64,
+        angle_rad: f64,
+    ) -> Result<(), String> {
+        if !(ax.is_finite() && ay.is_finite() && az.is_finite() && angle_rad.is_finite()) {
+            return Err(robotics_err(
+                "invalid-drag-rotation",
+                "control",
+                "drag rotation axis and angle must be finite",
+            ));
+        }
+        let norm = (ax * ax + ay * ay + az * az).sqrt();
+        if norm <= 1.0e-12 {
+            return Err(robotics_err(
+                "invalid-drag-rotation",
+                "control",
+                "drag rotation axis must be non-zero",
+            ));
+        }
+        let Some((link_idx, ref mut state, cfg)) = self.active_drag else {
+            return Err(robotics_err(
+                "no-active-drag",
+                "control",
+                "cannot rotateLiveDrag before beginLiveDrag",
+            ));
+        };
+        let fk = forward_kinematics(
+            self.scene.world.model(),
+            BaseState::stationary(Se3::identity()),
+            self.scene.world.qpos(),
+            self.scene.world.qvel(),
+        )
+        .map_err(|e| robotics_err("fk-failed", "control", e.to_string()))?;
+        let q = *fk.world_from_link[link_idx].rotation().as_quat();
+        state.move_rotation_clamped(
+            [ax / norm, ay / norm, az / norm],
+            angle_rad,
+            [q.w, q.x, q.y, q.z],
+            cfg.max_rotation_rad,
+        );
+        Ok(())
+    }
+
+    /// Release any active live 3D drag perturbation.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = endLiveDrag))]
+    pub fn end_live_drag(&mut self) {
+        self.active_drag = None;
+    }
+
+    /// Whether a live 3D spring-damper drag perturbation is currently active.
+    #[must_use]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = isLiveDragActive))]
+    pub fn is_live_drag_active(&self) -> bool {
+        self.active_drag.is_some()
+    }
+
+    /// Number of active contacts from the most recently committed physics substep.
+    #[must_use]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = lastContactCount))]
+    pub fn last_contact_count(&self) -> usize {
+        self.scene.world.last_contacts().len()
+    }
+
+    /// Flat contact telemetry buffer from the most recently committed physics substep:
+    /// `13 * ncon` `f64`s packed as
+    /// `[geom_a, geom_b, px, py, pz, nx, ny, nz, normal_force_n, ft1_n, ft2_n, slip_speed_m_s, distance_m, ...]`
+    /// (using `-1.0` when `geom_a`/`geom_b` is `None`).
+    #[must_use]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = lastContactsFlat))]
+    pub fn last_contacts_flat(&self) -> Vec<f64> {
+        let contacts = self.scene.world.last_contacts();
+        let mut out = Vec::with_capacity(contacts.len() * 13);
+        for c in contacts {
+            out.push(c.geom_a.map_or(-1.0, |g| g as f64));
+            out.push(c.geom_b.map_or(-1.0, |g| g as f64));
+            out.push(c.position[0]);
+            out.push(c.position[1]);
+            out.push(c.position[2]);
+            out.push(c.normal[0]);
+            out.push(c.normal[1]);
+            out.push(c.normal[2]);
+            out.push(c.normal_force_n);
+            out.push(c.friction_force[0]);
+            out.push(c.friction_force[1]);
+            out.push(c.slip_speed_m_s);
+            out.push(c.distance_m);
+        }
+        out
     }
 
     /// Return `[px, py, pz, qw, qx, qy, qz]` world pose of a named body (`"world"`,
@@ -1642,5 +1920,79 @@ mod tests {
         assert!((stereo[npix] - 2.0).abs() < 1e-5);
         assert!(stereo[..npix].iter().any(|&d| (d - 1.45).abs() < 1e-3));
         assert!(stereo[npix..].iter().any(|&d| (d - 1.45).abs() < 1e-3));
+    }
+
+    #[test]
+    fn wasm_robotics_scene_live_picking_running_drag_and_contacts() {
+        let mjcf = r#"
+<mujoco model="wasm_pick_drag_contacts">
+  <compiler angle="degree"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1" pos="0 0 0" friction="0.7 0.005 0.0001"/>
+    <camera name="top_cam" pos="0 0 2.0" fovy="60"/>
+    <body name="box_body" pos="0 0 0.16">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="target_box" type="box" size="0.15 0.15 0.15"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut rt = WasmRoboticsScene::from_mjcf(mjcf).expect("load wasm pick+drag");
+
+        // 1. Settle box on floor and verify live contact force telemetry (`last_contacts_flat`).
+        for _ in 0..80 {
+            rt.step_ctrl_default(&[]).expect("settle step");
+        }
+        let ncon = rt.last_contact_count();
+        let contacts = rt.last_contacts_flat();
+        assert!(ncon >= 1, "settled box must report floor contacts");
+        assert_eq!(contacts.len(), ncon * 13);
+        let total_fn: f64 = (0..ncon).map(|i| contacts[i * 13 + 8]).sum();
+        let weight = 9.81;
+        assert!(
+            (total_fn - weight).abs() / weight < 0.08,
+            "total normal contact force {total_fn} N must support box weight {weight} N"
+        );
+        // Floor normal points +Z.
+        assert!(contacts[7] > 0.99);
+
+        // 2. Click-pick center pixel through `top_cam` (`pick_camera_pixel`).
+        let pick_json = rt
+            .pick_camera_pixel("top_cam", 32, 24, 16, 12, 10.0, false)
+            .expect("pick center");
+        assert!(
+            pick_json.contains("\"geom_name\":\"target_box\"")
+                && pick_json.contains("\"link_name\":\"box_body\"")
+                && pick_json.contains("\"link_index\":0"),
+            "pick JSON missing target metadata: {pick_json}"
+        );
+        // Miss far away beyond short cutoff returns empty string "".
+        let miss = rt
+            .pick_camera_pixel("top_cam", 32, 24, 16, 12, 0.2, false)
+            .expect("pick miss");
+        assert!(miss.is_empty());
+
+        // 3. Begin live running spring-damper 3D drag, lift & pull box in +X/+Z, verify motion & release!
+        assert!(!rt.is_live_drag_active());
+        rt.begin_live_drag("box_body", 0.0, 0.0, 0.15, true, true)
+            .expect("begin live drag");
+        assert!(rt.is_live_drag_active());
+        rt.move_live_drag(0.45, 0.0, 0.40).expect("move live drag");
+        rt.rotate_live_drag(0.0, 0.0, 1.0, 0.4)
+            .expect("rotate live drag");
+        let q_before = rt.qpos();
+        for _ in 0..50 {
+            rt.step_interactive_frame(0.01, &[])
+                .expect("step interactive with drag");
+        }
+        let q_after = rt.qpos();
+        assert!(
+            q_after[0] > q_before[0] + 0.10 && q_after[2] > q_before[2] + 0.10,
+            "live 3D drag must lift and pull box toward target: before={q_before:?} after={q_after:?}"
+        );
+        rt.end_live_drag();
+        assert!(!rt.is_live_drag_active());
+        assert!(rt.move_live_drag(0.1, 0.0, 0.0).is_err());
     }
 }

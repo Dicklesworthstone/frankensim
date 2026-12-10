@@ -109,6 +109,7 @@ use fs_query::primitives::{ColliderPose, ColliderShape};
 use fs_query::ray_batch::{
     CameraSpec as RayCameraSpec, MultiRayOptions, MultiRayOutput, MultiRayWorkspace,
     RayDataFieldMask, generate_camera_directions_into, generate_camera_rays_into,
+    unproject_camera_pixel,
 };
 use fs_query::sdf::octree_sdf::TriangleBvh;
 use fs_scenario::sensor::robotics::{
@@ -127,7 +128,7 @@ use crate::robotics_world::{
     ConstraintImpedance, DebugOverlayOptions, DebugScene, EllipsoidFluidCoeffs, EllipsoidFluidGeom,
     ExternalContact, FluidMedium, GeomDistanceOutcome, GeomSurfaceVelocity, InteractiveFrameReport,
     InverseDynamicsJacobians, InverseFdConfig, ObjectDistanceOutcome, OuControlNoise,
-    PgsNesterovConfig, PreparedSubstep, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig, RoboticsWorldError,
+    PerturbConfig, PerturbState, PgsNesterovConfig, PreparedSubstep, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig, RoboticsWorldError,
     SimControlError, SimHistory, SmoothVelJacobianConfig, SparseVelDerivRow, SpatialJacobian,
     StepControl, SubtreeKinematics, TactileEvalConfig, TactileEvalReceipt, TactileScratch,
     TactileTaxelSensor, TouchGridReceipt,
@@ -449,6 +450,38 @@ pub struct StereoCameraPair {
     pub right: CameraFrame,
     /// Stereo inter-pupillary baseline `[m]` used to offset the two eyes.
     pub ipd_m: f64,
+}
+
+/// Result of casting a 3D selection ray through one pixel `(col, row)` of a named
+/// MJCF `<camera>` (MuJoCo `mjv_select` bridge).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraPickHit {
+    /// Colliding geom index hit by the selection ray.
+    pub geom_id: usize,
+    /// Optional declared MJCF `<geom name="..."/>`.
+    pub geom_name: Option<String>,
+    /// Segmentation body ID matching [`CameraFrame::body_ids`]
+    /// (`0` = static world, `1..=nlinks` = articulated link `body_id - 1`,
+    /// `1 + nlinks..` = mocap body `body_id - 1 - nlinks`).
+    pub body_id: usize,
+    /// Owning articulated link index (`0..nlinks`), if the hit geom belongs to a dynamic link.
+    pub link_index: Option<usize>,
+    /// Optional declared MJCF `<body name="..."/>` of `link_index`.
+    pub link_name: Option<String>,
+    /// Owning kinematic mocap body index (`0..nmocap`), if the hit geom belongs to a mocap body.
+    pub mocap_body: Option<usize>,
+    /// Optional declared MJCF `<body mocap="true" name="..."/>` of `mocap_body`.
+    pub mocap_name: Option<String>,
+    /// Euclidean ray travel distance from ray origin to hit point `[m]`.
+    pub distance_m: f64,
+    /// Hit point in world coordinates `[m]`.
+    pub point_world: [f64; 3],
+    /// Outward unit surface normal at hit point in world coordinates.
+    pub normal_world: [f64; 3],
+    /// Hit point expressed in the owning link or mocap body's local frame `[m]`
+    /// (world coordinates for static world geoms), ready to pass directly into
+    /// [`RoboticsWorld::init_perturb`].
+    pub local_grab_point: [f64; 3],
 }
 
 #[derive(Clone, Debug)]
@@ -2504,6 +2537,174 @@ impl LoadedRoboticsScene {
         Ok(frame.depth_m)
     }
 
+    /// Cast a single 3D selection ray through pixel center `(col + 0.5, row + 0.5)` of
+    /// named MJCF `<camera>` at resolution `(width, height)` (MuJoCo `mjv_select` bridge).
+    ///
+    /// Uses [`fs_query::ray_batch::unproject_camera_pixel`] so the ray matches pixel
+    /// `row * width + col` of [`Self::render_camera_channels`] across all 5 tracking modes
+    /// and both perspective and orthographic projections, and transforms the world hit
+    /// point into `local_grab_point` ready for [`RoboticsWorld::init_perturb`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn pick_camera_pixel(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        col: u32,
+        row: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+    ) -> Result<Option<CameraPickHit>, RoboticsImportError> {
+        if width == 0 || height == 0 || col >= width || row >= height {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "pick_pixel",
+                detail: format!(
+                    "pixel ({col}, {row}) out of bounds for resolution {width}x{height}"
+                ),
+            });
+        }
+        if !(cutoff_m.is_finite() && cutoff_m > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "cutoff_m",
+                detail: format!("cutoff_m must be finite and > 0, got {cutoff_m}"),
+            });
+        }
+        let &cidx = self.camera_index_by_name.get(camera_name).ok_or_else(|| {
+            RoboticsImportError::UnresolvedContactReference {
+                context: "pick_camera_pixel",
+                name: camera_name.to_owned(),
+            }
+        })?;
+        let world_pose = self.resolve_camera_pose_by_index(cidx, camera_name)?;
+        let cam = self.sensor_bank.scene.cameras[cidx];
+        let meta = self.camera_meta[cidx].clone();
+        let t = world_pose.translation();
+        let q = *world_pose.rotation().as_quat();
+        let cpose = ColliderPose::from_quaternion([t.x, t.y, t.z], [q.w, q.x, q.y, q.z])
+            .map_err(|_| RoboticsImportError::InvalidParameter {
+                field: "camera.pose",
+                detail: format!("non-finite or degenerate pose for camera {camera_name:?}"),
+            })?;
+        let ray_cam = if meta.orthographic {
+            RayCameraSpec::orthographic(width, height, meta.fovy_rad)
+        } else {
+            RayCameraSpec::pinhole_from_fovy(width, height, meta.fovy_rad)
+        }
+        .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+        let (origin, dir) = unproject_camera_pixel(&ray_cam, &cpose, col, row)
+            .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+
+        let nlinks = self.world.model().link_count();
+        let exclude_body = if exclude_camera_body {
+            match (cam.body, meta.mocap_body) {
+                (Some(li), _) => Some((li + 1) as u32),
+                (None, Some(mid)) => Some((1 + nlinks + mid) as u32),
+                (None, None) => None,
+            }
+        } else {
+            None
+        };
+        let ray_mask = RayDataFieldMask::DIST | RayDataFieldMask::NORMAL;
+        let opts = MultiRayOptions {
+            include_static: true,
+            exclude_body,
+            cutoff: cutoff_m,
+            field_mask: ray_mask,
+            ..MultiRayOptions::DEFAULT
+        };
+        let mut ws = MultiRayWorkspace::with_capacity(self.world.geom_count());
+        let mut out = MultiRayOutput::with_capacity(1, ray_mask);
+        self.world
+            .multi_raycast_per_origin(&[origin], &[dir], &opts, &mut ws, &mut out)?;
+        let gid_i32 = out.geom_ids()[0];
+        if gid_i32 < 0 {
+            return Ok(None);
+        }
+        let geom_id = gid_i32 as usize;
+        let distance_m = out.distance(0).unwrap_or(0.0);
+        let normal_world = out.normal(0).unwrap_or([0.0; 3]);
+        let point_world = [
+            origin[0] + distance_m * dir[0],
+            origin[1] + distance_m * dir[1],
+            origin[2] + distance_m * dir[2],
+        ];
+        let body_id = self.world.geom_body_id(geom_id).unwrap_or(0) as usize;
+        let geom_name = self
+            .geom_id_by_name
+            .iter()
+            .find_map(|(name, &id)| (id == geom_id).then(|| name.clone()));
+        let (link_index, link_name, mocap_body, mocap_name, local_grab_point) = if body_id == 0 {
+            (None, None, None, None, point_world)
+        } else if body_id <= nlinks {
+            let li = body_id - 1;
+            let lname = self
+                .link_index_by_name
+                .iter()
+                .find_map(|(name, &idx)| (idx == li).then(|| name.clone()));
+            let mut art_ws = ArticulatedWorkspace::new(self.world.model());
+            let fk = forward_kinematics_into(
+                self.world.model(),
+                BaseState::stationary(Se3::identity()),
+                self.world.qpos(),
+                self.world.qvel(),
+                &mut art_ws,
+            )
+            .map_err(RoboticsWorldError::Articulated)?;
+            let lpose = fk.world_from_link[li];
+            let lt = lpose.translation();
+            let rel = Vec3::new(
+                point_world[0] - lt.x,
+                point_world[1] - lt.y,
+                point_world[2] - lt.z,
+            );
+            let loc = lpose
+                .rotation()
+                .inverse()
+                .rotate(rel)
+                .map_err(|_| RoboticsImportError::InvalidParameter {
+                    field: "pick_camera_pixel",
+                    detail: "non-finite link inverse transform for local_grab_point".to_owned(),
+                })?;
+            (Some(li), lname, None, None, [loc.x, loc.y, loc.z])
+        } else {
+            let mid = body_id - 1 - nlinks;
+            let mname = self
+                .mocap_index_by_name
+                .iter()
+                .find_map(|(name, &idx)| (idx == mid).then(|| name.clone()));
+            let mpose = self.world.mocap_pose(mid)?;
+            let mt = mpose.translation();
+            let rel = Vec3::new(
+                point_world[0] - mt.x,
+                point_world[1] - mt.y,
+                point_world[2] - mt.z,
+            );
+            let loc = mpose
+                .rotation()
+                .inverse()
+                .rotate(rel)
+                .map_err(|_| RoboticsImportError::InvalidParameter {
+                    field: "pick_camera_pixel",
+                    detail: "non-finite mocap inverse transform for local_grab_point".to_owned(),
+                })?;
+            (None, None, Some(mid), mname, [loc.x, loc.y, loc.z])
+        };
+
+        Ok(Some(CameraPickHit {
+            geom_id,
+            geom_name,
+            body_id,
+            link_index,
+            link_name,
+            mocap_body,
+            mocap_name,
+            distance_m,
+            point_world,
+            normal_world,
+            local_grab_point,
+        }))
+    }
+
     /// Advance the loaded world by one default MJCF `<option timestep=.../>` step.
     pub fn step_default(&mut self, cmd: &WorldCommand) -> Result<WorldStepReport, RoboticsWorldError> {
         self.world.step(self.default_dt_s, cmd)
@@ -2885,6 +3086,25 @@ impl LoadedRoboticsScene {
         self.step_ctrl(self.default_dt_s, ctrl)
     }
 
+    /// Advance all compiled actuators and [`Self::world`] by `dt_s` under `ctrl`,
+    /// folding an optional live inertia-normalized 3D interactive drag perturbation
+    /// `(link, perturb, cfg)` (MuJoCo `mjv_applyPerturbForce`) into `qfrc_applied`.
+    pub fn step_ctrl_with_perturb(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+        perturb: Option<(usize, &PerturbState, &PerturbConfig)>,
+    ) -> Result<WorldStepReport, RoboticsImportError> {
+        let Some((link, state, cfg)) = perturb else {
+            return self.step_ctrl(dt_s, ctrl);
+        };
+        let mut extra_qfrc = vec![0.0_f64; self.world.model().dof_count()];
+        let _ = self
+            .world
+            .accumulate_perturb_qfrc(link, state, cfg, &mut extra_qfrc)?;
+        self.step_ctrl_with_external_qfrc(dt_s, ctrl, &extra_qfrc)
+    }
+
     /// Command-free Phase 1 of a MuJoCo-style split step (`mj_step1`): compute FK
     /// and collision detection on [`Self::world`] before evaluating actuator
     /// commands in [`Self::step2_ctrl`].
@@ -3108,8 +3328,25 @@ impl LoadedRoboticsScene {
         wall_dt_s: f64,
         pacer: &mut StepControl,
         base_ctrl: &[f64],
+        noise: Option<&mut OuControlNoise>,
+        history: Option<&mut SimHistory>,
+    ) -> Result<InteractiveFrameReport, RoboticsImportError> {
+        self.step_interactive_frame_ctrl_with_perturb(
+            wall_dt_s, pacer, base_ctrl, noise, history, None,
+        )
+    }
+
+    /// Execute one wall-clock paced interactive frame tick driven by [`StepControl`],
+    /// recomputing and applying an optional live 3D interactive drag perturbation
+    /// `(link, perturb, cfg)` on every physics substep within the frame.
+    pub fn step_interactive_frame_ctrl_with_perturb(
+        &mut self,
+        wall_dt_s: f64,
+        pacer: &mut StepControl,
+        base_ctrl: &[f64],
         mut noise: Option<&mut OuControlNoise>,
         mut history: Option<&mut SimHistory>,
+        perturb: Option<(usize, &PerturbState, &PerturbConfig)>,
     ) -> Result<InteractiveFrameReport, RoboticsImportError> {
         let nu = self.actuators.len();
         if base_ctrl.len() != nu {
@@ -3169,9 +3406,9 @@ impl LoadedRoboticsScene {
                 for (dst, &b) in noisy_buf.iter_mut().zip(base_ctrl.iter()) {
                     *dst += b;
                 }
-                self.step_ctrl(dt_s, &noisy_buf)?
+                self.step_ctrl_with_perturb(dt_s, &noisy_buf, perturb)?
             } else {
-                self.step_ctrl(dt_s, base_ctrl)?
+                self.step_ctrl_with_perturb(dt_s, base_ctrl, perturb)?
             };
             steps_executed += 1;
             last_report = Some(rep);
@@ -10302,5 +10539,46 @@ endsolid unit_cube
         // Camera at z=1.75 looking down at red_box top (z=0.65) -> exact depth 1.10 m!
         assert_eq!(f_rig.geom_ids[mid16], red_gid);
         assert!((f_rig.depth_m[mid16] - 1.10).abs() < 1e-5);
+
+        // 6. Live 3D picking (`pick_camera_pixel`) on both perspective and orthographic cameras!
+        let pick_persp = scene
+            .pick_camera_pixel("rig_cam", 16, 16, 8, 8, 10.0, true)
+            .expect("pick persp")
+            .expect("must hit red_box");
+        assert_eq!(pick_persp.geom_id, red_gid as usize);
+        assert_eq!(pick_persp.geom_name.as_deref(), Some("red_box"));
+        assert_eq!(pick_persp.link_index, Some(0));
+        assert_eq!(pick_persp.link_name.as_deref(), Some("mover"));
+        assert!((pick_persp.point_world[2] - 0.65).abs() < 1e-5);
+        assert!((pick_persp.local_grab_point[2] - 0.15).abs() < 1e-5);
+        assert!((pick_persp.normal_world[2] - 1.0).abs() < 1e-5);
+
+        // Orthographic pick at box center (at x=0.8 m, look_at_box or ortho_top at origin hits floor).
+        let pick_floor = scene
+            .pick_camera_pixel("ortho_top", 20, 20, 0, 0, 10.0, false)
+            .expect("pick ortho")
+            .expect("must hit floor");
+        assert_eq!(pick_floor.geom_name.as_deref(), Some("floor"));
+        assert_eq!(pick_floor.body_id, 0);
+        assert!(pick_floor.link_index.is_none());
+
+        // 7. Live running spring-damper 3D drag (`step_ctrl_with_perturb`) pulls mover along +X!
+        let mut pstate = scene
+            .world
+            .init_perturb(0, pick_persp.local_grab_point, crate::robotics_world::PerturbMode::TRANSLATE)
+            .expect("init perturb");
+        pstate.move_translation([0.5, 0.0, 0.0]);
+        let pcfg = PerturbConfig::default();
+        let x_before = scene.world.qpos()[0];
+        for _ in 0..40 {
+            scene
+                .step_ctrl_with_perturb(0.005, &[], Some((0, &pstate, &pcfg)))
+                .expect("step with perturb");
+        }
+        let x_after = scene.world.qpos()[0];
+        assert!(
+            x_after > x_before + 0.10,
+            "live spring-damper drag must pull mover toward +X target (before={x_before}, after={x_after})"
+        );
     }
 }
