@@ -39,7 +39,8 @@
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use fs_contact::broad_phase::filter::{
     BodyFilterState, BodyPairExclude, CanonicalPair, CollisionFilter, PairOverride,
@@ -813,6 +814,10 @@ pub struct RoboticsWorldConfig {
     /// Worker thread count for parallel constraint-island dispatch (clamped to `1..=8`,
     /// `1` = inline sequential/WASM-safe default; 0-ULP bit-identical across `1..=8` threads).
     pub island_solver_threads: usize,
+    /// Worker thread count for strict prefix-ordered parallel narrowphase collision detection
+    /// (clamped to `1..=8`, `1` = inline zero-alloc sequential/WASM-safe default; 0-ULP
+    /// bit-identical contacts, warmstarts, and trajectories across `1..=8` threads).
+    pub narrowphase_threads: usize,
     /// Opt-in MuJoCo H3 `mj_effSkipQaccSmooth` pre-solve skip on eligible warmstarted
     /// constrained primal Newton/CG islands, strictly audited by `can_skip_qacc_smooth`
     /// (default `false`).
@@ -886,6 +891,7 @@ impl Default for RoboticsWorldConfig {
             enable_primal_warmstart: true,
             enable_island_decomposition: true,
             island_solver_threads: 1,
+            narrowphase_threads: 1,
             enable_skip_qacc_smooth: false,
             fluid_medium: FluidMedium::vacuum(),
             enable_fluid_inertia_box_fallback: true,
@@ -3679,7 +3685,29 @@ impl RoboticsWorld {
                 }
             }
 
-            for pair in &body_pairs {
+            let np_threads = self
+                .config
+                .narrowphase_threads
+                .clamp(1, 8)
+                .min(body_pairs.len().max(1));
+
+            let process_one_pair = |pair: CanonicalPair,
+                                    narrow_scratch: &mut NarrowphaseScratch,
+                                    spec_scratch: &mut SpeculativeScratch,
+                                    cp_buf: &mut [ContactPoint],
+                                    spec_out: &mut Vec<SpeculativeContact>,
+                                    pair_buckets: &mut BTreeMap<
+                u64,
+                (Vec<ContactPoint>, Vec<DetectedContactMeta>),
+            >,
+                                    out_contacts: &mut Vec<ExternalContact>,
+                                    out_meta: &mut Vec<DetectedContactMeta>,
+                                    out_warmstarts: &mut Vec<((usize, usize), CcdWarmStart)>,
+                                    out_culled: &mut usize,
+                                    out_spec_ccd: &mut usize,
+                                    out_np_errors: &mut u64,
+                                    out_last_np_error: &mut Option<String>|
+             -> Result<(), RoboticsWorldError> {
                 let b1 = pair.hi as usize;
                 let b2 = pair.lo as usize;
                 let body_pair_dynamic_allowed = if b1 == b2 {
@@ -3791,13 +3819,13 @@ impl RoboticsWorld {
                             &pb,
                             &query,
                             &self.config.dispatch,
-                            &mut self.narrow_scratch,
+                            narrow_scratch,
                             ws_arg,
-                            &mut cp_buf,
+                            cp_buf,
                         ) {
                             Ok(rec) => {
                                 if self.config.enable_narrowphase_warmstart && pair_ws.valid {
-                                    pass_warmstarts.insert((ga, gb), pair_ws);
+                                    out_warmstarts.push(((ga, gb), pair_ws));
                                 }
                                 let mut emitted_discrete = 0usize;
                                 for cp in &cp_buf[..rec.count] {
@@ -3817,14 +3845,8 @@ impl RoboticsWorld {
                                     });
                                     emitted_discrete += 1;
                                 }
-                                if emitted_discrete > 0 {
-                                    propagate_wake(
-                                        &self.model,
-                                        geom_a.link,
-                                        geom_b.link,
-                                        awake_next,
-                                    );
-                                } else if self.config.enable_speculative_ccd
+                                if emitted_discrete == 0
+                                    && self.config.enable_speculative_ccd
                                     && pair_sweep > 1.0e-6
                                     && (geom_a.link.is_some() || geom_b.link.is_some())
                                     && let (Some(ca), Some(cb)) = (
@@ -3867,17 +3889,11 @@ impl RoboticsWorld {
                                         &[],
                                         &excludes,
                                         &spec_cfg,
-                                        &mut self.spec_scratch,
-                                        &mut spec_out,
+                                        spec_scratch,
+                                        spec_out,
                                     ) && srec.emitted_contacts > 0
                                     {
-                                        propagate_wake(
-                                            &self.model,
-                                            geom_a.link,
-                                            geom_b.link,
-                                            awake_next,
-                                        );
-                                        pass_speculative_ccd += srec.emitted_contacts;
+                                        *out_spec_ccd += srec.emitted_contacts;
                                         let entry = pair_buckets.entry(bucket_key).or_default();
                                         for sc in &spec_out[..srec.emitted_contacts] {
                                             entry.0.push(sc.to_contact_point());
@@ -3892,8 +3908,8 @@ impl RoboticsWorld {
                                 }
                             }
                             Err(err) => {
-                                pass_np_errors += 1;
-                                pass_last_np_error = Some(err.to_string());
+                                *out_np_errors += 1;
+                                *out_last_np_error = Some(err.to_string());
                             }
                         }
                     }
@@ -3911,11 +3927,11 @@ impl RoboticsWorld {
                         self.config.manifold_dedup_tol_m,
                     )
                     .map_err(|_| RoboticsWorldError::Invalid("invalid contact manifold"))?;
-                    pass_culled += cull.culled_count;
+                    *out_culled += cull.culled_count;
                     for idx in cull.kept_indices {
                         let cp = bucket_cps[idx];
                         let meta = bucket_meta[idx];
-                        detected.push(ExternalContact {
+                        out_contacts.push(ExternalContact {
                             link_a,
                             link_b,
                             position: cp.position,
@@ -3926,7 +3942,140 @@ impl RoboticsWorld {
                             friction_mu: meta.params.friction[0],
                             condim: meta.params.condim,
                         });
-                        detected_meta.push(meta);
+                        out_meta.push(meta);
+                    }
+                }
+                Ok(())
+            };
+
+            if np_threads <= 1 {
+                let mut seq_ws = Vec::new();
+                for &pair in &body_pairs {
+                    seq_ws.clear();
+                    process_one_pair(
+                        pair,
+                        &mut self.narrow_scratch,
+                        &mut self.spec_scratch,
+                        &mut cp_buf,
+                        &mut spec_out,
+                        &mut pair_buckets,
+                        &mut detected,
+                        &mut detected_meta,
+                        &mut seq_ws,
+                        &mut pass_culled,
+                        &mut pass_speculative_ccd,
+                        &mut pass_np_errors,
+                        &mut pass_last_np_error,
+                    )?;
+                    for (k, ws) in seq_ws.drain(..) {
+                        pass_warmstarts.insert(k, ws);
+                    }
+                }
+            } else {
+                #[derive(Default)]
+                struct PairSlot {
+                    contacts: Vec<ExternalContact>,
+                    meta: Vec<DetectedContactMeta>,
+                    warmstarts: Vec<((usize, usize), CcdWarmStart)>,
+                    culled: usize,
+                    spec_ccd: usize,
+                    np_errors: u64,
+                    last_np_error: Option<String>,
+                }
+                let n_pairs = body_pairs.len();
+                let slots: Vec<Mutex<Option<PairSlot>>> =
+                    (0..n_pairs).map(|_| Mutex::new(None)).collect();
+                let next_pair = AtomicUsize::new(0);
+                let first_err: Mutex<Option<(usize, RoboticsWorldError)>> = Mutex::new(None);
+                let pairs_ref = body_pairs.as_slice();
+                let slots_ref = slots.as_slice();
+                let process_ref = &process_one_pair;
+                std::thread::scope(|scope| {
+                    for _ in 0..np_threads {
+                        let cursor = &next_pair;
+                        let err_slot = &first_err;
+                        scope.spawn(move || {
+                            let mut t_narrow = NarrowphaseScratch::default();
+                            let mut t_spec = SpeculativeScratch::default();
+                            let mut t_cp_buf = vec![
+                                ContactPoint {
+                                    position: [0.0; 3],
+                                    normal: [0.0, 0.0, 1.0],
+                                    tangent1: [1.0, 0.0, 0.0],
+                                    tangent2: [0.0, 1.0, 0.0],
+                                    distance: 0.0,
+                                };
+                                cp_cap
+                            ];
+                            let mut t_spec_out: Vec<SpeculativeContact> = Vec::with_capacity(4);
+                            let mut t_buckets: BTreeMap<
+                                u64,
+                                (Vec<ContactPoint>, Vec<DetectedContactMeta>),
+                            > = BTreeMap::new();
+                            loop {
+                                let pi = cursor.fetch_add(1, Ordering::Relaxed);
+                                if pi >= n_pairs {
+                                    break;
+                                }
+                                let mut slot = PairSlot::default();
+                                match process_ref(
+                                    pairs_ref[pi],
+                                    &mut t_narrow,
+                                    &mut t_spec,
+                                    &mut t_cp_buf,
+                                    &mut t_spec_out,
+                                    &mut t_buckets,
+                                    &mut slot.contacts,
+                                    &mut slot.meta,
+                                    &mut slot.warmstarts,
+                                    &mut slot.culled,
+                                    &mut slot.spec_ccd,
+                                    &mut slot.np_errors,
+                                    &mut slot.last_np_error,
+                                ) {
+                                    Ok(()) => {
+                                        let mut g = slots_ref[pi]
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                        *g = Some(slot);
+                                    }
+                                    Err(err) => {
+                                        let mut g = err_slot
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                        if g.as_ref().is_none_or(|(prev, _)| pi < *prev) {
+                                            *g = Some((pi, err));
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+                if let Some((_, err)) = first_err
+                    .into_inner()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                {
+                    return Err(err);
+                }
+                // Strict 0..n_pairs canonical prefix commit -> 0-ULP bit-identical across 1..=8 threads.
+                for slot_mu in slots {
+                    if let Some(slot) = slot_mu
+                        .into_inner()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    {
+                        detected.extend(slot.contacts);
+                        detected_meta.extend(slot.meta);
+                        for (k, ws) in slot.warmstarts {
+                            pass_warmstarts.insert(k, ws);
+                        }
+                        pass_culled += slot.culled;
+                        pass_speculative_ccd += slot.spec_ccd;
+                        pass_np_errors += slot.np_errors;
+                        if slot.last_np_error.is_some() {
+                            pass_last_np_error = slot.last_np_error;
+                        }
                     }
                 }
             }
@@ -15142,5 +15291,156 @@ mod tests {
                 w_noskip.qpos()[i]
             );
         }
+    }
+
+    #[test]
+    fn parallel_narrowphase_is_0_ulp_bit_exact_across_1_vs_4_threads_with_hulls_and_warmstart() {
+        let hull = Arc::new(
+            ConvexHull::from_points(&[
+                [-0.08, -0.08, -0.08],
+                [0.08, -0.08, -0.08],
+                [-0.08, 0.08, -0.08],
+                [0.08, 0.08, -0.08],
+                [-0.08, -0.08, 0.08],
+                [0.08, -0.08, 0.08],
+                [-0.08, 0.08, 0.08],
+                [0.08, 0.08, 0.08],
+            ])
+            .expect("hull"),
+        );
+        let model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new("b0", None, Se3::identity(), JointModel::free(), iso_inertia(1.5, 0.03)),
+                Link::new("b1", None, Se3::identity(), JointModel::free(), iso_inertia(1.8, 0.03)),
+                Link::new("b2", None, Se3::identity(), JointModel::free(), iso_inertia(2.0, 0.04)),
+                Link::new("b3", None, Se3::identity(), JointModel::free(), iso_inertia(1.2, 0.02)),
+                Link::new("b4", None, Se3::identity(), JointModel::free(), iso_inertia(1.6, 0.03)),
+                Link::new("b5", None, Se3::identity(), JointModel::free(), iso_inertia(1.4, 0.02)),
+            ])
+            .expect("6-body model"),
+        );
+        let q0 = vec![
+            -0.12, 0.0, 0.095, 1.0, 0.0, 0.0, 0.0, // b0 colliding with floor & approaching b1
+             0.12, 0.0, 0.095, 1.0, 0.0, 0.0, 0.0, // b1 colliding with floor & b0
+             0.80, 0.0, 0.078, 1.0, 0.0, 0.0, 0.0, // b2 hull on floor
+             0.80, 0.0, 0.235, 1.0, 0.0, 0.0, 0.0, // b3 hull stacked on b2
+            -0.80, 0.0, 0.095, 1.0, 0.0, 0.0, 0.0, // b4 capsule on floor
+             0.00, 0.8, 0.095, 1.0, 0.0, 0.0, 0.0, // b5 sphere on floor
+        ];
+        let v0 = vec![
+             0.8, 0.0, 0.0, 0.0, 0.0, 0.0, // b0 moves +X into b1
+            -0.8, 0.0, 0.0, 0.0, 0.0, 0.0, // b1 moves -X into b0
+             0.1, 0.0, 0.0, 0.0, 0.0, 0.0, // b2
+            -0.1, 0.1, 0.0, 0.0, 0.0, 0.0, // b3
+             0.3,-0.2, 0.0, 0.0, 0.0, 0.0, // b4
+            -0.2, 0.3, 0.0, 0.0, 0.0, 0.0, // b5
+        ];
+        let build = |threads: usize| {
+            let mut w = RoboticsWorld::new(
+                Arc::clone(&model),
+                q0.clone(),
+                v0.clone(),
+                RoboticsWorldConfig {
+                    gravity_world: [0.0, 0.0, -9.81],
+                    narrowphase_threads: threads,
+                    island_solver_threads: threads,
+                    enable_narrowphase_warmstart: true,
+                    enable_manifold_warmstart: true,
+                    ..RoboticsWorldConfig::default()
+                },
+            )
+            .expect("world");
+            w.add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.5,
+            ))
+            .expect("floor");
+            w.add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.10, 0.10, 0.10],
+                }),
+                0.5,
+            ))
+            .expect("b0");
+            w.add_geom(WorldGeom::new(
+                Some(1),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.10, 0.10, 0.10],
+                }),
+                0.5,
+            ))
+            .expect("b1");
+            w.add_geom(WorldGeom::new(
+                Some(2),
+                Se3::identity(),
+                WorldShape::Hull(Arc::clone(&hull)),
+                0.5,
+            ))
+            .expect("b2");
+            w.add_geom(WorldGeom::new(
+                Some(3),
+                Se3::identity(),
+                WorldShape::Hull(Arc::clone(&hull)),
+                0.5,
+            ))
+            .expect("b3");
+            w.add_geom(WorldGeom::new(
+                Some(4),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Capsule {
+                    radius: 0.05,
+                    half_length: 0.05,
+                }),
+                0.5,
+            ))
+            .expect("b4");
+            w.add_geom(WorldGeom::new(
+                Some(5),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.10 }),
+                0.5,
+            ))
+            .expect("b5");
+            w
+        };
+
+        let mut w1 = build(1);
+        let mut w4 = build(4);
+        let cmd = WorldCommand::zero(36);
+        for step in 0..20 {
+            let r1 = w1.step(0.003, &cmd).expect("step 1");
+            let r4 = w4.step(0.003, &cmd).expect("step 4");
+            assert_eq!(r1.contact_count, r4.contact_count, "step {step} contact_count");
+            assert_eq!(r1.contacts_culled, r4.contacts_culled, "step {step} culled");
+            assert_eq!(
+                w1.narrowphase_warmstart_count(),
+                w4.narrowphase_warmstart_count(),
+                "step {step} ccd_warmstarts"
+            );
+            assert_eq!(
+                w1.manifold_cache_len(),
+                w4.manifold_cache_len(),
+                "step {step} manifold_cache"
+            );
+            assert_eq!(
+                w1.qpos().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                w4.qpos().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "0-ULP qpos mismatch across 1 vs 4 narrowphase+island threads at step {step}"
+            );
+            assert_eq!(
+                w1.qvel().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                w4.qvel().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "0-ULP qvel mismatch across 1 vs 4 narrowphase+island threads at step {step}"
+            );
+        }
+        assert!(w4.narrowphase_warmstart_count() > 0);
+        assert!(w4.manifold_cache_len() > 0);
+        // Boxes b0 and b1 collided head-on and did NOT pass through each other!
+        assert!(w4.qpos()[0] < w4.qpos()[7] - 0.18);
     }
 }
