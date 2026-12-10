@@ -221,8 +221,9 @@ impl ShellSdf {
     }
 
     /// Transfer sealed surfaces and their optional trims into a shell under
-    /// the caller's budget. The same accountant can fund chart construction
-    /// and queries. The existing trim-validation and query ceilings apply.
+    /// an accountant admitted from the caller's ambient context. The same
+    /// accountant can fund chart construction and queries. The existing
+    /// trim-validation and query ceilings apply.
     ///
     /// The caller owns the input storage and executor scope. This synchronous
     /// restart-only operation drops its private state on a stop.
@@ -920,7 +921,8 @@ impl ShellSdfChart {
     }
 
     /// Prepare the chart and project its control support using the caller's
-    /// shared budget. A stop exposes neither the chart nor a partial support.
+    /// shared ambient budget. A stop exposes neither the chart nor a partial
+    /// support.
     ///
     /// # Errors
     /// Refuses inconsistent contexts, malformed settings and static geometry
@@ -994,8 +996,8 @@ impl ShellSdfChart {
         }))
     }
 
-    /// Evaluate one measured point with the same accountant used for shell,
-    /// chart, or tile work. Cancellation or exhaustion returns a typed stop.
+    /// Evaluate one measured point with the same ambient accountant used for
+    /// shell, chart, or tile work. Cancellation or exhaustion returns a typed stop.
     ///
     /// # Errors
     /// Refuses inconsistent contexts, non-finite points and nested geometry
@@ -1695,8 +1697,8 @@ pub fn generate_tile(
 /// Generate a tile using the caller's reusable, admitted budget. The full
 /// coarse-plus-fine work envelope is charged before grid allocation and kept
 /// charged on interruption. Reuse the accountant across tiles to share poll
-/// and work quotas without renewing them. The same context must have been used
-/// to admit the accountant.
+/// and work quotas without renewing them. The accountant must be admitted
+/// from the invocation's ambient context.
 ///
 /// Bounds on grid output and on each nested search's temporary frontier are
 /// checked separately. Checkpoints span each admitted surface, nested search,
@@ -1725,9 +1727,9 @@ pub fn generate_tile_with_cx(
 type SdfBudget<'run, 'clock, 'scope> = Option<(&'run mut AdmittedBudget<'clock>, &'run Cx<'scope>)>;
 
 fn require_matching_budget(budget: &AdmittedBudget<'_>, cx: &Cx<'_>) -> Result<(), NurbsError> {
-    if budget.consumption().admitted != cx.budget() {
+    if !budget.matches_ambient_context(cx) {
         return Err(NurbsError::Domain {
-            what: "NURBS SDF requires a budget admitted from the supplied Cx".to_string(),
+            what: "NURBS SDF requires a budget admitted from the supplied ambient Cx".to_string(),
         });
     }
     Ok(())

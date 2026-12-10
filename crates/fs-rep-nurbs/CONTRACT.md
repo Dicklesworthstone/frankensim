@@ -1069,8 +1069,11 @@ claim.
 
 The caller can carry one `Cx` and `AdmittedBudget` through
 `ShellSdf::new_with_cx`, `ShellSdfChart::new_with_cx`,
-`ShellSdfChart::eval_with_cx`, and `generate_tile_with_cx`. Shell admission
-checks the existing shape caps before it visits any trim slot. Each exact
+`ShellSdfChart::eval_with_cx`, and `generate_tile_with_cx`. Admit the
+accountant with `AdmittedBudget::admit_ambient`. Each entry point checks the
+cancellation gate, ambient clock and limits against that admission before
+spending quota. Shell admission checks the existing shape caps before it
+visits any trim slot. Each exact
 trim work charge is reserved before loop, knot, control and endpoint
 validation, against both the existing shell ceiling and the caller's cost
 quota. The kernel checks the same cancellation gate, deadline and poll quota

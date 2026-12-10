@@ -1058,6 +1058,74 @@ impl TimeSource for CheckpointClock<'_> {
     }
 }
 
+#[test]
+fn shell_budget_refuses_a_replaced_cancellation_gate_or_deadline_clock() {
+    let gate = CancelGate::new();
+    let other_gate = CancelGate::new();
+    let clock = CheckpointClock {
+        next: AtomicU64::new(0),
+        cancel: None,
+    };
+    let expired_clock = CheckpointClock {
+        next: AtomicU64::new(100),
+        cancel: None,
+    };
+    let limits = Budget {
+        deadline: Some(Time::from_nanos(100)),
+        poll_quota: 100,
+        ..Budget::INFINITE
+    };
+    let (chart, aabb) = tile_plane();
+    with_tile_context(&gate, limits, Some(&clock), |cx| {
+        let mut budget = AdmittedBudget::admit_ambient(cx, 0).expect("ambient budget");
+        let admitted = budget.consumption();
+        let replaced_gate = Cx::new(&other_gate, cx.arena(), cx.stream_key(), limits, cx.mode())
+            .with_time_source(&clock);
+        let replaced_clock = Cx::new(&gate, cx.arena(), cx.stream_key(), limits, cx.mode())
+            .with_time_source(&expired_clock);
+        for (replacement, cancel_original) in [(&replaced_clock, false), (&replaced_gate, true)] {
+            if cancel_original {
+                gate.request();
+            }
+            assert!(
+                ShellSdf::new_with_cx(
+                    vec![unit_plane()],
+                    vec![None],
+                    Orientation::Outward,
+                    &mut budget,
+                    replacement,
+                )
+                .is_err()
+            );
+            assert!(
+                ShellSdfChart::new_with_cx(
+                    plane_with_square_hole(),
+                    1e-4,
+                    48,
+                    0.125,
+                    &mut budget,
+                    replacement,
+                )
+                .is_err()
+            );
+            assert!(
+                chart
+                    .eval_with_cx(aabb.min, &mut budget, replacement)
+                    .is_err()
+            );
+            assert!(
+                generate_tile_with_cx(&chart, &aabb, TILE_REQUEST, &mut budget, replacement)
+                    .is_err()
+            );
+            assert_eq!(admitted, budget.consumption());
+        }
+        assert!(matches!(
+            chart.eval_with_cx(aabb.min, &mut budget, &cx.with_stream_seed(19)),
+            Ok(ControlFlow::Break(BudgetRefusal::Cancelled { .. }))
+        ));
+    });
+}
+
 #[derive(Default)]
 struct ShellWorkflowPolls {
     before_chart: u32,

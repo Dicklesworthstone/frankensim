@@ -34,7 +34,7 @@
 use asupersync::time::TimeSource;
 use asupersync::types::{Budget, Time};
 
-use crate::cx::Cx;
+use crate::cx::{CancelGate, Cx};
 
 /// Why the accountant refused admission or further work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +174,7 @@ pub struct BudgetConsumption {
 pub struct AdmittedBudget<'clock> {
     admitted: Budget,
     clock: Option<&'clock dyn TimeSource>,
+    ambient_gate: Option<&'clock CancelGate>,
     planned_cost: u64,
     polls_used: u32,
     cost_charged: u64,
@@ -205,7 +206,7 @@ impl<'clock> AdmittedBudget<'clock> {
         planned_cost: u64,
         clock: &'clock dyn TimeSource,
     ) -> Result<Self, BudgetRefusal> {
-        Self::admit_with(cx.budget(), planned_cost, Some(clock))
+        Self::admit_with(cx.budget(), planned_cost, Some(clock), None)
     }
 
     /// Admit against the context's ambient time source (bead sj31i.6).
@@ -228,13 +229,14 @@ impl<'clock> AdmittedBudget<'clock> {
                 deadline_ns: deadline.as_nanos(),
             });
         }
-        Self::admit_with(admitted, planned_cost, clock)
+        Self::admit_with(admitted, planned_cost, clock, Some(cx.cancel_gate()))
     }
 
     fn admit_with(
         admitted: Budget,
         planned_cost: u64,
         clock: Option<&'clock dyn TimeSource>,
+        ambient_gate: Option<&'clock CancelGate>,
     ) -> Result<Self, BudgetRefusal> {
         if let (Some(deadline), Some(clock)) = (admitted.deadline, clock) {
             let now = clock.now();
@@ -256,11 +258,28 @@ impl<'clock> AdmittedBudget<'clock> {
         Ok(Self {
             admitted,
             clock,
+            ambient_gate,
             planned_cost,
             polls_used: 0,
             cost_charged: 0,
             refusal: None,
         })
+    }
+
+    /// Whether this accountant was admitted from the same invocation's
+    /// cancellation gate, limits, and ambient clock. An explicitly clocked
+    /// accountant carries no ambient invocation binding.
+    #[must_use]
+    pub fn matches_ambient_context(&self, cx: &Cx<'_>) -> bool {
+        self.admitted == cx.budget()
+            && self
+                .ambient_gate
+                .is_some_and(|gate| core::ptr::eq(gate, cx.cancel_gate()))
+            && match (self.clock, cx.time_source()) {
+                (Some(admitted), Some(ambient)) => core::ptr::eq(admitted, ambient),
+                (None, None) => true,
+                _ => false,
+            }
     }
 
     /// Enforce the admitted contract at a deterministic tile boundary.
