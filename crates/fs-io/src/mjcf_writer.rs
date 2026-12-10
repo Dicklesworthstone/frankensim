@@ -1170,7 +1170,12 @@ fn write_flexcomp(
     w.indent(depth);
     w.push_str("<flexcomp");
     w.attr_str("name", &fc.name);
-    if !omit || fc.comp_type != MjcfFlexCompType::Grid {
+    let default_type = if fc.mesh.is_some() {
+        MjcfFlexCompType::Mesh
+    } else {
+        MjcfFlexCompType::Grid
+    };
+    if !omit || fc.comp_type != default_type {
         w.attr_str("type", fc.comp_type.as_str());
     }
     w.attr_pose("flexcomp", fc.pose)?;
