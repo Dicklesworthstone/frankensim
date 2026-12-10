@@ -403,6 +403,30 @@ impl StepControl {
         Ok(self)
     }
 
+    /// Configured fixed physics step size `[s]`.
+    #[must_use]
+    pub const fn sim_dt_s(&self) -> f64 {
+        self.sim_dt_s
+    }
+
+    /// Configured maximum wall-clock interval consumed per frame `[s]`.
+    #[must_use]
+    pub const fn max_wall_dt_s(&self) -> f64 {
+        self.max_wall_dt_s
+    }
+
+    /// Configured real-time playback speed multiplier.
+    #[must_use]
+    pub const fn speed_scale(&self) -> f64 {
+        self.speed_scale
+    }
+
+    /// Configured hard cap on physics steps executed per frame tick.
+    #[must_use]
+    pub const fn max_steps_per_frame(&self) -> usize {
+        self.max_steps_per_frame
+    }
+
     /// Whether continuous stepping is paused.
     #[must_use]
     pub const fn is_paused(&self) -> bool {

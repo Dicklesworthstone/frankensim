@@ -102,8 +102,10 @@ use fs_scenario::sensor::{
 use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
-    PgsNesterovConfig, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint,
-    RoboticsWorldConfig, RoboticsWorldError, WorldCommand, WorldGeom, WorldShape, WorldStepReport,
+    DebugOverlayOptions, DebugScene, InteractiveFrameReport, OuControlNoise, PgsNesterovConfig,
+    RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig,
+    RoboticsWorldError, SimControlError, SimHistory, StepControl, WorldCommand, WorldGeom,
+    WorldShape, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -122,6 +124,8 @@ pub enum RoboticsImportError {
     Transmission(TransmissionError),
     /// `fs-control` actuator specification or state step failed.
     Control(ControlError),
+    /// Interactive timeline / pacer / OU noise refusal.
+    SimControl(SimControlError),
     /// Delayed/multi-rate [`RoboticsSensorBank`] construction failed.
     SensorBank(RuntimeRefusal),
     /// A requested named keyframe was not found in the imported model.
@@ -169,6 +173,7 @@ impl fmt::Display for RoboticsImportError {
             Self::Tendon(e) => write!(f, "tendon error: {e}"),
             Self::Transmission(e) => write!(f, "transmission error: {e}"),
             Self::Control(e) => write!(f, "control actuator error: {e}"),
+            Self::SimControl(e) => write!(f, "sim control error: {e}"),
             Self::SensorBank(e) => write!(f, "sensor bank refusal: {e:?}"),
             Self::UnknownKeyframe(name) => write!(f, "unknown keyframe {name:?}"),
             Self::MissingCollisionAsset { geom, kind, asset } => write!(
@@ -945,6 +950,301 @@ impl LoadedRoboticsScene {
         ctrl: &[f64],
     ) -> Result<WorldStepReport, RoboticsImportError> {
         self.step_ctrl(self.default_dt_s, ctrl)
+    }
+
+    /// Packed scalar length `[world_state | actuator_activations]` stored in a
+    /// [`SimHistory`] scrub frame for this loaded scene.
+    #[must_use]
+    pub fn scene_state_vector_len(&self) -> usize {
+        self.world.state_vector_len() + self.act_dim()
+    }
+
+    /// Pack `[world_state | actuator_activations]` into `out` (length
+    /// [`Self::scene_state_vector_len`]) for [`SimHistory::push`].
+    pub fn pack_scene_state_vector_into(&self, out: &mut [f64]) -> Result<(), RoboticsImportError> {
+        let expected = self.scene_state_vector_len();
+        if out.len() != expected {
+            return Err(RoboticsImportError::SimControl(
+                SimControlError::LengthMismatch {
+                    field: "scene_state_vector",
+                    expected,
+                    actual: out.len(),
+                },
+            ));
+        }
+        let wlen = self.world.state_vector_len();
+        self.world.pack_state_vector_into(&mut out[..wlen])?;
+        let mut off = wlen;
+        for (st, compiled) in self
+            .actuator_states
+            .iter()
+            .zip(self.compiled_actuators.iter())
+        {
+            match (st, compiled) {
+                (SceneActuatorState::Control(s), CompiledSceneActuator::Control(spec)) => {
+                    let sl = s.act(spec.act_dim());
+                    out[off..off + sl.len()].copy_from_slice(sl);
+                    off += sl.len();
+                }
+                (SceneActuatorState::DcMotor(s), CompiledSceneActuator::DcMotor { .. }) => {
+                    let sl = s.as_slice();
+                    out[off..off + sl.len()].copy_from_slice(sl);
+                    off += sl.len();
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Atomically restore `[world_state | actuator_activations]` at `time_s`, leaving
+    /// both `self.world` and `self.actuator_states` untouched on any validation failure.
+    pub fn restore_scene_state_vector(
+        &mut self,
+        time_s: f64,
+        state: &[f64],
+    ) -> Result<(), RoboticsImportError> {
+        let expected = self.scene_state_vector_len();
+        if state.len() != expected {
+            return Err(RoboticsImportError::SimControl(
+                SimControlError::LengthMismatch {
+                    field: "scene_state_vector",
+                    expected,
+                    actual: state.len(),
+                },
+            ));
+        }
+        let wlen = self.world.state_vector_len();
+        let act_slice = &state[wlen..];
+        let mut next_states = Vec::with_capacity(self.compiled_actuators.len());
+        let mut off = 0usize;
+        for compiled in &self.compiled_actuators {
+            let d = compiled.act_dim();
+            let st = if d == 0 {
+                compiled.initial_state()?
+            } else {
+                compiled.state_from_act(&act_slice[off..off + d])?
+            };
+            off += d;
+            next_states.push(st);
+        }
+        self.world.restore_state_vector(time_s, &state[..wlen])?;
+        self.actuator_states = next_states;
+        Ok(())
+    }
+
+    /// Advance all compiled actuators and [`Self::world`] by `dt_s` under
+    /// `base_ctrl + ou_sample` where `ou_sample` is drawn deterministically from
+    /// [`OuControlNoise`] (`dt_s`).
+    pub fn step_ctrl_with_ou_noise(
+        &mut self,
+        dt_s: f64,
+        base_ctrl: &[f64],
+        noise: &mut OuControlNoise,
+    ) -> Result<WorldStepReport, RoboticsImportError> {
+        let nu = self.actuators.len();
+        if base_ctrl.len() != nu {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrl",
+                detail: format!("expected length {nu}, got {}", base_ctrl.len()),
+            });
+        }
+        if base_ctrl.iter().any(|v| !v.is_finite()) {
+            return Err(RoboticsImportError::SimControl(SimControlError::NonFinite {
+                field: "base_ctrl",
+            }));
+        }
+        if nu == 0 {
+            return self.step_ctrl(dt_s, base_ctrl);
+        }
+        let mut noisy = vec![0.0_f64; nu];
+        noise
+            .sample_into(dt_s, &mut noisy)
+            .map_err(RoboticsImportError::SimControl)?;
+        for (dst, &b) in noisy.iter_mut().zip(base_ctrl.iter()) {
+            *dst += b;
+        }
+        self.step_ctrl(dt_s, &noisy)
+    }
+
+    /// Execute one wall-clock paced interactive frame tick driven by [`StepControl`]
+    /// with optional deterministic [`OuControlNoise`] excitation and [`SimHistory`]
+    /// recording (capturing both world state and stateful actuator activations).
+    pub fn step_interactive_frame_ctrl(
+        &mut self,
+        wall_dt_s: f64,
+        pacer: &mut StepControl,
+        base_ctrl: &[f64],
+        mut noise: Option<&mut OuControlNoise>,
+        mut history: Option<&mut SimHistory>,
+    ) -> Result<InteractiveFrameReport, RoboticsImportError> {
+        let nu = self.actuators.len();
+        if base_ctrl.len() != nu {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrl",
+                detail: format!("expected length {nu}, got {}", base_ctrl.len()),
+            });
+        }
+        if base_ctrl.iter().any(|v| !v.is_finite()) {
+            return Err(RoboticsImportError::SimControl(SimControlError::NonFinite {
+                field: "base_ctrl",
+            }));
+        }
+        if let Some(ref ou) = noise
+            && nu > 0
+            && ou.state().len() != nu
+        {
+            return Err(RoboticsImportError::SimControl(
+                SimControlError::LengthMismatch {
+                    field: "ou_noise",
+                    expected: nu,
+                    actual: ou.state().len(),
+                },
+            ));
+        }
+        let slen = self.scene_state_vector_len();
+        if let Some(ref hist) = history
+            && hist.state_len() != slen
+        {
+            return Err(RoboticsImportError::SimControl(
+                SimControlError::LengthMismatch {
+                    field: "history.state_len",
+                    expected: slen,
+                    actual: hist.state_len(),
+                },
+            ));
+        }
+
+        let steps_requested = pacer.steps_for_frame(wall_dt_s);
+        let dt_s = pacer.sim_dt_s();
+        let mut steps_executed = 0usize;
+        let mut last_report = None;
+        let mut divergence = pacer.divergence();
+        let mut noisy_buf = vec![0.0_f64; nu];
+        let mut snap_buf = if history.is_some() {
+            vec![0.0_f64; slen]
+        } else {
+            Vec::new()
+        };
+
+        for _ in 0..steps_requested {
+            let rep = if let Some(ref mut ou) = noise
+                && nu > 0
+            {
+                ou.sample_into(dt_s, &mut noisy_buf)
+                    .map_err(RoboticsImportError::SimControl)?;
+                for (dst, &b) in noisy_buf.iter_mut().zip(base_ctrl.iter()) {
+                    *dst += b;
+                }
+                self.step_ctrl(dt_s, &noisy_buf)?
+            } else {
+                self.step_ctrl(dt_s, base_ctrl)?
+            };
+            steps_executed += 1;
+            last_report = Some(rep);
+            if let Some(div) = pacer
+                .check_state(self.world.qpos())
+                .or_else(|| pacer.check_state(self.world.qvel()))
+            {
+                divergence = Some(div);
+                break;
+            }
+            if let Some(ref mut hist) = history {
+                self.pack_scene_state_vector_into(&mut snap_buf)?;
+                hist.push(self.world.time_s(), &snap_buf)
+                    .map_err(RoboticsImportError::SimControl)?;
+            }
+        }
+
+        let (history_len, history_cursor) = history
+            .as_deref()
+            .map_or((0, 0), |h| (h.len(), h.cursor()));
+        Ok(InteractiveFrameReport {
+            steps_executed,
+            last_report,
+            divergence,
+            paused: pacer.is_paused(),
+            history_len,
+            history_cursor,
+        })
+    }
+
+    /// Scrub `history` to `logical_idx`, atomically restoring both [`Self::world`] and
+    /// all stateful actuator activations, and pause `pacer` if supplied.
+    pub fn scrub_history_to(
+        &mut self,
+        history: &mut SimHistory,
+        logical_idx: usize,
+        pacer: Option<&mut StepControl>,
+    ) -> Result<bool, RoboticsImportError> {
+        let slen = self.scene_state_vector_len();
+        if history.state_len() != slen {
+            return Err(RoboticsImportError::SimControl(
+                SimControlError::LengthMismatch {
+                    field: "history.state_len",
+                    expected: slen,
+                    actual: history.state_len(),
+                },
+            ));
+        }
+        let old_cursor = history.cursor();
+        let Some((t, snap)) = history.scrub_to(logical_idx) else {
+            return Ok(false);
+        };
+        let snap_owned = snap.to_vec();
+        if let Err(err) = self.restore_scene_state_vector(t, &snap_owned) {
+            let _ = history.scrub_to(old_cursor);
+            return Err(err);
+        }
+        if let Some(p) = pacer {
+            p.pause();
+        }
+        Ok(true)
+    }
+
+    /// Scrub `history` by signed `delta` frames, atomically restoring both [`Self::world`]
+    /// and all stateful actuator activations, and pause `pacer` if supplied.
+    pub fn scrub_history_by(
+        &mut self,
+        history: &mut SimHistory,
+        delta: isize,
+        pacer: Option<&mut StepControl>,
+    ) -> Result<bool, RoboticsImportError> {
+        let slen = self.scene_state_vector_len();
+        if history.state_len() != slen {
+            return Err(RoboticsImportError::SimControl(
+                SimControlError::LengthMismatch {
+                    field: "history.state_len",
+                    expected: slen,
+                    actual: history.state_len(),
+                },
+            ));
+        }
+        let old_cursor = history.cursor();
+        let Some((t, snap)) = history.scrub_by(delta) else {
+            return Ok(false);
+        };
+        let snap_owned = snap.to_vec();
+        if let Err(err) = self.restore_scene_state_vector(t, &snap_owned) {
+            let _ = history.scrub_to(old_cursor);
+            return Err(err);
+        }
+        if let Some(p) = pacer {
+            p.pause();
+        }
+        Ok(true)
+    }
+
+    /// Populate a backend-neutral [`DebugScene`] with all live world overlays plus
+    /// frustum wireframes for every MJCF `<camera>` loaded in [`Self::sensor_bank`].
+    pub fn populate_debug_scene(
+        &mut self,
+        scene: &mut DebugScene,
+        opts: &DebugOverlayOptions,
+    ) -> Result<(), RoboticsImportError> {
+        self.world
+            .populate_debug_scene_with_cameras(scene, opts, &self.sensor_bank.scene.cameras)?;
+        Ok(())
     }
 
     /// Convert an actuator control vector `ctrl` (length `self.actuators.len()`)
@@ -2799,5 +3099,88 @@ mod tests {
             "block should stay seated on floor: z = {}",
             scene.world.qpos()[2]
         );
+    }
+
+    #[test]
+    fn loaded_scene_interactive_ou_noise_history_scrub_and_camera_debug_scene() {
+        use crate::robotics_world::{DebugCategory, DebugOverlayOptions, DebugScene};
+
+        let xml = r#"
+<mujoco model="interactive_arm">
+  <compiler angle="radian" coordinate="local"/>
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <worldbody>
+    <camera name="eye" pos="0 -1.5 0.6" fovy="1.0"/>
+    <geom name="floor" type="plane" size="5 5 0.1" friction="0.6 0.005 0.0001"/>
+    <body name="arm" pos="0 0 0.5">
+      <joint name="shoulder" type="hinge" axis="0 1 0" range="-1.2 1.2"/>
+      <inertial pos="0.2 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+      <geom name="link" type="capsule" fromto="0 0 0 0.4 0 0" size="0.04"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="pos_act" joint="shoulder" kp="40" kv="4" timeconst="0.05" ctrlrange="-1 1"/>
+  </actuator>
+</mujoco>
+"#;
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load interactive scene");
+
+        let slen = scene.scene_state_vector_len();
+        assert_eq!(slen, scene.world.state_vector_len() + 1);
+        let mut hist = SimHistory::with_capacity(slen, 32).expect("hist");
+        let mut pacer = StepControl::new(scene.default_dt_s).expect("pacer");
+        let mut ou = OuControlNoise::new(1, 0.1, 0.25, 42).expect("ou");
+
+        // Run 4 interactive frames (4 * 3 = 12 steps) with deterministic OU exploration noise.
+        for _ in 0..4 {
+            let f = scene
+                .step_interactive_frame_ctrl(
+                    0.012,
+                    &mut pacer,
+                    &[0.4],
+                    Some(&mut ou),
+                    Some(&mut hist),
+                )
+                .expect("interactive ctrl frame");
+            assert_eq!(f.steps_executed, 3);
+        }
+        assert_eq!(hist.len(), 12);
+        let act_tip = scene.actuator_activations()[0];
+        assert!(act_tip.abs() > 1.0e-3, "OU + filtered pos activation must be nonzero");
+
+        // Scrub back to frame 3 -> restores BOTH joint pose AND exact activation at frame 3!
+        let snap3 = hist.get(3).expect("frame 3");
+        let q3_expected = snap3.1[0];
+        let act3_expected = snap3.1[slen - 1];
+        assert!(
+            scene
+                .scrub_history_to(&mut hist, 3, Some(&mut pacer))
+                .expect("scrub to 3")
+        );
+        assert!(pacer.is_paused());
+        assert!((scene.world.qpos()[0] - q3_expected).abs() < 1.0e-15);
+        assert!((scene.actuator_activations()[0] - act3_expected).abs() < 1.0e-15);
+
+        // Resume with single-step branches history cleanly from cursor 3 -> len = 5.
+        pacer.request_single_steps(1);
+        let f_br = scene
+            .step_interactive_frame_ctrl(0.012, &mut pacer, &[0.0], None, Some(&mut hist))
+            .expect("branch step");
+        assert_eq!(f_br.steps_executed, 1);
+        assert_eq!(f_br.history_len, 5);
+
+        // Populate headless DebugScene: inertia box + joint limit + MJCF <camera> frustum (12 lines).
+        let mut dbg = DebugScene::default();
+        scene
+            .populate_debug_scene(&mut dbg, &DebugOverlayOptions::default())
+            .expect("populate debug scene");
+        assert_eq!(dbg.count_by_category(DebugCategory::Inertia), 1);
+        assert_eq!(dbg.count_by_category(DebugCategory::JointLimit), 1);
+        assert_eq!(dbg.count_by_category(DebugCategory::CameraFrustum), 12);
     }
 }

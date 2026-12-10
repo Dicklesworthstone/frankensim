@@ -29,6 +29,7 @@ robotics-world = [
     "dep:fs-math",
     "dep:fs-mbd",
     "dep:fs-query",
+    "dep:fs-viz",
 ]
 # Opt in to direct MJCF/URDF -> RoboticsWorld scene loading (geoms, pairs, excludes, equalities, tendons, actuators, sensors, keyframes).
 robotics-import = [
@@ -57,6 +58,7 @@ fs-query = { path = "../fs-query", optional = true }
 fs-rep-sdf = { path = "../fs-rep-sdf", optional = true }
 fs-scenario = { path = "../fs-scenario" }
 fs-system = { path = "../fs-system", features = ["plate-slices"] }
+fs-viz = { path = "../fs-viz", optional = true }
 
 [lints]
 workspace = true
@@ -73,6 +75,7 @@ fs-mbd = { path = "../fs-mbd" }
 fs-mbd-material = { path = "../fs-mbd-material" }
 fs-query = { path = "../fs-query" }
 fs-roofline = { path = "../fs-roofline" }
+fs-viz = { path = "../fs-viz" }
 
 [[test]]
 name = "fuel_pin_reactivity_step"

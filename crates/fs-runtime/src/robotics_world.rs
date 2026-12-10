@@ -69,9 +69,17 @@ pub use fs_control::perturb::{PerturbConfig, PerturbMode, PerturbState, PerturbW
 use fs_control::perturb::{
     SelectedBodyKinematics, effective_mass_from_inv_trace, paused_free_root_pose_for_child_drag,
 };
+pub use fs_control::sim_control::{
+    DivergenceReason, OuControlNoise, SimControlError, SimHistory, SolverStat, StepControl,
+    WarningStat,
+};
 use fs_ga::{Quat, Se3, So3, Twist, Vec3, Wrench};
 use fs_geom::heightfield::HeightFieldChart;
 use fs_math::det;
+pub use fs_viz::debug_scene::{
+    DebugCategory, DebugPrimitive, DebugPrimitiveKind, DebugScene, DebugSceneError, Rgba,
+};
+use fs_viz::debug_scene::perceptual_heatmap_rgba;
 pub use fs_mbd::articulated::com_frame::InvWeight0;
 use fs_mbd::articulated::com_frame::{
     ComFrameError, ComFrameWorkspace, com_apply_ft_into, com_jac_dif_pair_world_into,
@@ -887,6 +895,67 @@ pub struct WorldStepReport {
     pub pgs_receipt: Option<PgsNesterovReceipt>,
 }
 
+/// Outcome of one wall-clock paced interactive frame tick via
+/// [`RoboticsWorld::step_interactive_frame`] or
+/// `LoadedRoboticsScene::step_interactive_frame_ctrl`.
+#[derive(Clone, Debug)]
+pub struct InteractiveFrameReport {
+    /// Number of fixed physics steps executed during this frame tick.
+    pub steps_executed: usize,
+    /// Step report from the final executed physics step (`None` if zero steps ran).
+    pub last_report: Option<WorldStepReport>,
+    /// Automatic divergence fault latched during this tick, if any.
+    pub divergence: Option<DivergenceReason>,
+    /// Whether the pacer is paused at the end of this tick.
+    pub paused: bool,
+    /// Number of retained frames in the attached [`SimHistory`] (`0` if none).
+    pub history_len: usize,
+    /// Logical scrub cursor of the attached [`SimHistory`] (`0` if empty/none).
+    pub history_cursor: usize,
+}
+
+/// Layer toggles and geometric scales for [`RoboticsWorld::populate_debug_scene`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DebugOverlayOptions {
+    /// Emit contact discs, split normal/tangent force arrows, and 3D Coulomb friction cones.
+    pub show_contacts: bool,
+    /// Emit island/sleep-colored equivalent rigid-body inertia boxes.
+    pub show_inertia_boxes: bool,
+    /// Scale inertia boxes isotropically to water-density volume (`1000 kg/m³`).
+    pub scale_inertia_by_water_density: bool,
+    /// Emit scalar joint-limit engagement indicators.
+    pub show_joint_limits: bool,
+    /// Emit spatial tendon waypoint polylines colored by normalized tension/limit ratio.
+    pub show_tendons: bool,
+    /// Emit camera frustum wireframes when cameras are provided.
+    pub show_cameras: bool,
+    /// Contact disc radius `[m]` (default `0.015`).
+    pub contact_disc_radius_m: f64,
+    /// Force-arrow & 3D friction-cone length scale `[m/N]` (default `0.02`).
+    pub force_scale_m_per_n: f64,
+    /// Spatial tendon capsule radius `[m]` (default `0.004`).
+    pub tendon_radius_m: f64,
+    /// Camera frustum `[near, far]` clip distances `[m]` (default `[0.05, 0.6]`).
+    pub camera_clip_m: [f64; 2],
+}
+
+impl Default for DebugOverlayOptions {
+    fn default() -> Self {
+        Self {
+            show_contacts: true,
+            show_inertia_boxes: true,
+            scale_inertia_by_water_density: false,
+            show_joint_limits: true,
+            show_tendons: true,
+            show_cameras: true,
+            contact_disc_radius_m: 0.015,
+            force_scale_m_per_n: 0.02,
+            tendon_radius_m: 0.004,
+            camera_clip_m: [0.05, 0.6],
+        }
+    }
+}
+
 /// Typed refusal from [`RoboticsWorld`].
 #[derive(Debug)]
 pub enum RoboticsWorldError {
@@ -910,6 +979,10 @@ pub enum RoboticsWorldError {
     Tendon(TendonError),
     /// Delayed/multi-rate [`RoboticsSensorBank`] recording refusal.
     SensorBank(RuntimeRefusal),
+    /// Interactive simulation timeline / pacer / OU noise refusal.
+    SimControl(SimControlError),
+    /// Headless debug overlay scene refusal.
+    DebugScene(DebugSceneError),
 }
 
 impl fmt::Display for RoboticsWorldError {
@@ -925,6 +998,8 @@ impl fmt::Display for RoboticsWorldError {
             Self::Sensor(e) => write!(f, "sensor error: {e}"),
             Self::Tendon(e) => write!(f, "tendon error: {e}"),
             Self::SensorBank(e) => write!(f, "sensor bank refusal: {e}"),
+            Self::SimControl(e) => write!(f, "sim control error: {e}"),
+            Self::DebugScene(e) => write!(f, "debug scene error: {e}"),
         }
     }
 }
@@ -1041,6 +1116,7 @@ pub struct RoboticsWorld {
     invweight0: InvWeight0,
     sensor_cache: SensorEvalCache,
     sensor_raw_buf: Vec<f64>,
+    state_pack_scratch: Vec<f64>,
     narrowphase_error_count: u64,
     last_narrowphase_error: Option<String>,
     last_contacts: Vec<ContactOutcome>,
@@ -1217,6 +1293,7 @@ impl RoboticsWorld {
             invweight0,
             sensor_cache,
             sensor_raw_buf: Vec::new(),
+            state_pack_scratch: vec![0.0; nq + nv],
             narrowphase_error_count: 0,
             last_narrowphase_error: None,
             last_contacts: Vec::new(),
@@ -3133,6 +3210,498 @@ impl RoboticsWorld {
         self.finish_substep(&[])
     }
 
+    /// Packed scalar length `[qpos | qvel | joint_plastic | tendon_plastic]` stored in a
+    /// [`SimHistory`] scrub frame for this world.
+    #[must_use]
+    pub fn state_vector_len(&self) -> usize {
+        self.qpos.len()
+            + self.qvel.len()
+            + self.joint_plastic.as_slice().len()
+            + self.tendon_plastic.len()
+    }
+
+    /// Pack `[qpos | qvel | joint_plastic | tendon_plastic]` into `out` with zero heap
+    /// allocations (for feeding [`SimHistory::push`]).
+    pub fn pack_state_vector_into(&self, out: &mut [f64]) -> Result<(), RoboticsWorldError> {
+        let expected = self.state_vector_len();
+        if out.len() != expected {
+            return Err(RoboticsWorldError::SimControl(
+                SimControlError::LengthMismatch {
+                    field: "world_state_vector",
+                    expected,
+                    actual: out.len(),
+                },
+            ));
+        }
+        let nq = self.qpos.len();
+        let nv = self.qvel.len();
+        let jp = self.joint_plastic.as_slice();
+        let np = jp.len();
+        let nt = self.tendon_plastic.len();
+        out[..nq].copy_from_slice(&self.qpos);
+        out[nq..nq + nv].copy_from_slice(&self.qvel);
+        out[nq + nv..nq + nv + np].copy_from_slice(jp);
+        out[nq + nv + np..nq + nv + np + nt].copy_from_slice(&self.tendon_plastic);
+        Ok(())
+    }
+
+    /// Atomically restore `[qpos | qvel | joint_plastic | tendon_plastic]` at `time_s`
+    /// (from a [`SimHistory`] scrub snapshot), leaving live state untouched on any error.
+    pub fn restore_state_vector(
+        &mut self,
+        time_s: f64,
+        state: &[f64],
+    ) -> Result<(), RoboticsWorldError> {
+        let expected = self.state_vector_len();
+        if state.len() != expected {
+            return Err(RoboticsWorldError::SimControl(
+                SimControlError::LengthMismatch {
+                    field: "world_state_vector",
+                    expected,
+                    actual: state.len(),
+                },
+            ));
+        }
+        if !time_s.is_finite() {
+            return Err(RoboticsWorldError::SimControl(SimControlError::NonFinite {
+                field: "time_s",
+            }));
+        }
+        if state.iter().any(|v| !v.is_finite()) {
+            return Err(RoboticsWorldError::SimControl(SimControlError::NonFinite {
+                field: "world_state_vector",
+            }));
+        }
+        let nq = self.qpos.len();
+        let nv = self.qvel.len();
+        let np = self.joint_plastic.as_slice().len();
+        let nt = self.tendon_plastic.len();
+        let qpos = &state[..nq];
+        let qvel = &state[nq..nq + nv];
+        let jp_slice = &state[nq + nv..nq + nv + np];
+        let tp_slice = &state[nq + nv + np..nq + nv + np + nt];
+
+        // Validate plastic layout before mutating live state.
+        let mut next_jp = self.joint_plastic.clone();
+        if np > 0 {
+            next_jp
+                .decode_from(&self.model, jp_slice)
+                .map_err(RoboticsWorldError::Articulated)?;
+        }
+        self.reset_state(time_s, qpos, qvel)?;
+        self.joint_plastic = next_jp;
+        self.tendon_plastic.copy_from_slice(tp_slice);
+        if !self.tendons.is_empty() && tp_slice.iter().any(|&v| v != 0.0) {
+            let base = BaseState::stationary(Se3::identity());
+            let fk = forward_kinematics_into(
+                &self.model,
+                base,
+                &self.qpos,
+                &self.qvel,
+                &mut self.art_ws,
+            )
+            .map_err(RoboticsWorldError::Articulated)?;
+            let kin_ref = KinematicsRef {
+                world_from_link: fk.world_from_link,
+                body_twist: fk.body_twist,
+            };
+            for (ti, tendon) in self.tendons.iter().enumerate() {
+                let ev = evaluate_tendon_into(
+                    &self.model,
+                    base,
+                    &kin_ref,
+                    &self.qpos,
+                    &self.qvel,
+                    tendon,
+                    self.tendon_plastic[ti],
+                    &mut self.tendon_ws[ti],
+                    None,
+                )
+                .map_err(RoboticsWorldError::Tendon)?;
+                self.last_tendon_lengths[ti] = ev.length;
+                self.last_tendon_velocities[ti] = ev.velocity;
+            }
+        }
+        Ok(())
+    }
+
+    /// Execute one wall-clock paced interactive frame tick driven by [`StepControl`]
+    /// (`12 ms` default spiral-of-death cap, pause/resume/single-step, automatic
+    /// divergence latch) and optionally record every healthy step into [`SimHistory`]
+    /// (zero warm heap allocations and `O(1)` branch-on-resume).
+    pub fn step_interactive_frame(
+        &mut self,
+        wall_dt_s: f64,
+        pacer: &mut StepControl,
+        command: &WorldCommand,
+        mut history: Option<&mut SimHistory>,
+    ) -> Result<InteractiveFrameReport, RoboticsWorldError> {
+        let slen = self.state_vector_len();
+        if let Some(ref hist) = history
+            && hist.state_len() != slen
+        {
+            return Err(RoboticsWorldError::SimControl(
+                SimControlError::LengthMismatch {
+                    field: "history.state_len",
+                    expected: slen,
+                    actual: hist.state_len(),
+                },
+            ));
+        }
+        if self.state_pack_scratch.len() != slen {
+            self.state_pack_scratch.resize(slen, 0.0);
+        }
+        let steps_requested = pacer.steps_for_frame(wall_dt_s);
+        let dt_s = pacer.sim_dt_s();
+        let mut steps_executed = 0usize;
+        let mut last_report = None;
+        let mut divergence = pacer.divergence();
+
+        for _ in 0..steps_requested {
+            let rep = self.step(dt_s, command)?;
+            steps_executed += 1;
+            last_report = Some(rep);
+            if let Some(div) = pacer
+                .check_state(&self.qpos)
+                .or_else(|| pacer.check_state(&self.qvel))
+            {
+                divergence = Some(div);
+                break;
+            }
+            if let Some(ref mut hist) = history {
+                let mut buf = core::mem::take(&mut self.state_pack_scratch);
+                let pack_res = self.pack_state_vector_into(&mut buf);
+                let push_res = pack_res.and_then(|()| {
+                    hist.push(self.time_s, &buf)
+                        .map_err(RoboticsWorldError::SimControl)
+                });
+                self.state_pack_scratch = buf;
+                push_res?;
+            }
+        }
+
+        let (history_len, history_cursor) = history
+            .as_deref()
+            .map_or((0, 0), |h| (h.len(), h.cursor()));
+        Ok(InteractiveFrameReport {
+            steps_executed,
+            last_report,
+            divergence,
+            paused: pacer.is_paused(),
+            history_len,
+            history_cursor,
+        })
+    }
+
+    /// Scrub `history` to `logical_idx`, atomically restore this world's state to that
+    /// snapshot, and pause `pacer` (if supplied). Returns `Ok(false)` if `history` is empty.
+    pub fn scrub_history_to(
+        &mut self,
+        history: &mut SimHistory,
+        logical_idx: usize,
+        pacer: Option<&mut StepControl>,
+    ) -> Result<bool, RoboticsWorldError> {
+        let slen = self.state_vector_len();
+        if history.state_len() != slen {
+            return Err(RoboticsWorldError::SimControl(
+                SimControlError::LengthMismatch {
+                    field: "history.state_len",
+                    expected: slen,
+                    actual: history.state_len(),
+                },
+            ));
+        }
+        let old_cursor = history.cursor();
+        let Some((t, snap)) = history.scrub_to(logical_idx) else {
+            return Ok(false);
+        };
+        let snap_owned = snap.to_vec();
+        if let Err(err) = self.restore_state_vector(t, &snap_owned) {
+            let _ = history.scrub_to(old_cursor);
+            return Err(err);
+        }
+        if let Some(p) = pacer {
+            p.pause();
+        }
+        Ok(true)
+    }
+
+    /// Scrub `history` by signed `delta` frames (`< 0` backward, `> 0` forward),
+    /// atomically restore this world's state, and pause `pacer` (if supplied).
+    /// Returns `Ok(false)` if `history` is empty.
+    pub fn scrub_history_by(
+        &mut self,
+        history: &mut SimHistory,
+        delta: isize,
+        pacer: Option<&mut StepControl>,
+    ) -> Result<bool, RoboticsWorldError> {
+        let slen = self.state_vector_len();
+        if history.state_len() != slen {
+            return Err(RoboticsWorldError::SimControl(
+                SimControlError::LengthMismatch {
+                    field: "history.state_len",
+                    expected: slen,
+                    actual: history.state_len(),
+                },
+            ));
+        }
+        let old_cursor = history.cursor();
+        let Some((t, snap)) = history.scrub_by(delta) else {
+            return Ok(false);
+        };
+        let snap_owned = snap.to_vec();
+        if let Err(err) = self.restore_state_vector(t, &snap_owned) {
+            let _ = history.scrub_to(old_cursor);
+            return Err(err);
+        }
+        if let Some(p) = pacer {
+            p.pause();
+        }
+        Ok(true)
+    }
+
+    /// Populate a backend-neutral headless [`DebugScene`] (`fs_viz::debug_scene`)
+    /// with active contacts (discs, normal/tangent force arrows, 3D Coulomb friction cones),
+    /// island/sleep-colored equivalent rigid-body inertia boxes, scalar joint-limit
+    /// engagement indicators, and spatial tendon polylines.
+    pub fn populate_debug_scene(
+        &mut self,
+        scene: &mut DebugScene,
+        opts: &DebugOverlayOptions,
+    ) -> Result<(), RoboticsWorldError> {
+        self.populate_debug_scene_with_cameras(scene, opts, &[])
+    }
+
+    /// Populate a backend-neutral headless [`DebugScene`] with all live world overlays
+    /// plus optional pinhole camera frustum wireframes from `cameras`.
+    #[allow(clippy::too_many_lines)]
+    pub fn populate_debug_scene_with_cameras(
+        &mut self,
+        scene: &mut DebugScene,
+        opts: &DebugOverlayOptions,
+        cameras: &[CameraSpec],
+    ) -> Result<(), RoboticsWorldError> {
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &self.model,
+            base,
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        let link_poses: Vec<Se3> = fk.world_from_link.to_vec();
+
+        if opts.show_contacts {
+            for (ci, c) in self.last_contacts.iter().enumerate() {
+                if c.regime == ContactRegime::Separated {
+                    continue;
+                }
+                let tan_world = [
+                    c.friction_force[0] * c.tangent1[0] + c.friction_force[1] * c.tangent2[0],
+                    c.friction_force[0] * c.tangent1[1] + c.friction_force[1] * c.tangent2[1],
+                    c.friction_force[0] * c.tangent1[2] + c.friction_force[1] * c.tangent2[2],
+                ];
+                let mu = if c.condim != ContactDim::Normal1 {
+                    c.friction[0].max(0.0)
+                } else {
+                    0.0
+                };
+                scene
+                    .add_contact_overlay(
+                        c.position,
+                        c.normal,
+                        c.normal_force_n,
+                        tan_world,
+                        mu,
+                        opts.contact_disc_radius_m,
+                        opts.force_scale_m_per_n,
+                        Some(ci as u32),
+                    )
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        if opts.show_inertia_boxes {
+            let ntree = self.model.tree_count();
+            let mut tree_island = vec![usize::MAX; ntree];
+            for (iid, island) in self.last_islands.iter().enumerate() {
+                for &tid in &island.trees {
+                    if tid < ntree {
+                        tree_island[tid] = iid;
+                    }
+                }
+            }
+            let base_unconstrained = self.last_islands.len();
+            for (li, link) in self.model.links().iter().enumerate() {
+                let inertia = link.inertia();
+                let pose = link_poses[li];
+                let com_world_v = pose
+                    .transform_point(inertia.center_of_mass())
+                    .map_err(|_| RoboticsWorldError::Invalid("non-finite link CoM world pos"))?;
+                let (principal, local_axes) = sym3_eigen(inertia.inertia_com().m);
+                let rot = pose.rotation();
+                let mut world_axes = [[0.0_f64; 3]; 3];
+                for k in 0..3 {
+                    let a_loc = Vec3::new(local_axes[k][0], local_axes[k][1], local_axes[k][2]);
+                    let a_w = rot.rotate(a_loc).map_err(|_| {
+                        RoboticsWorldError::Invalid("non-finite principal inertia axis")
+                    })?;
+                    world_axes[k] = [a_w.x, a_w.y, a_w.z];
+                }
+                let (island_id, is_sleeping) = match self.model.tree_id(li) {
+                    Some(tid) => {
+                        let iid = if tree_island[tid] != usize::MAX {
+                            tree_island[tid]
+                        } else {
+                            base_unconstrained + tid
+                        };
+                        (iid, !self.tree_awake[tid])
+                    }
+                    None => (base_unconstrained + ntree, true),
+                };
+                scene
+                    .add_inertia_box(
+                        [com_world_v.x, com_world_v.y, com_world_v.z],
+                        world_axes,
+                        inertia.mass(),
+                        principal,
+                        opts.scale_inertia_by_water_density,
+                        island_id,
+                        is_sleeping,
+                        Some(li as u32),
+                    )
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        if opts.show_joint_limits {
+            let margin = self.config.limit_engage_margin.max(1.0e-6);
+            for (li, link) in self.model.links().iter().enumerate() {
+                if !link.joint().is_scalar() {
+                    continue;
+                }
+                let (Some(lim), Some(qa)) = (link.joint().limits(), self.model.qpos_adr(li)) else {
+                    continue;
+                };
+                let q = self.qpos[qa];
+                let min_clear = (q - lim.lower()).min(lim.upper() - q);
+                let frc = self.last_joint_limit_frc.get(li).copied().unwrap_or(0.0);
+                let engage = if frc > 0.0 || min_clear <= 0.0 {
+                    1.0
+                } else if min_clear < margin {
+                    (1.0 - min_clear / margin).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let p = link_poses[li].translation();
+                scene
+                    .push(DebugPrimitive {
+                        category: DebugCategory::JointLimit,
+                        object_id: Some(li as u32),
+                        color: perceptual_heatmap_rgba(engage, 0.90),
+                        kind: DebugPrimitiveKind::Sphere {
+                            center: [p.x, p.y, p.z],
+                            radius: (0.65 * opts.contact_disc_radius_m).max(0.004),
+                        },
+                    })
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        if opts.show_tendons {
+            for (ti, tendon) in self.tendons.iter().enumerate() {
+                let TendonKind::Spatial { path, .. } = &tendon.spec().kind else {
+                    continue;
+                };
+                let mut pts = Vec::with_capacity(path.len());
+                for item in path {
+                    if let SpatialPathItem::Site(site) = item {
+                        let p_loc =
+                            Vec3::new(site.local_pos[0], site.local_pos[1], site.local_pos[2]);
+                        let p_w = match site.link {
+                            Some(li) => link_poses[li].transform_point(p_loc).map_err(|_| {
+                                RoboticsWorldError::Invalid("non-finite tendon site pose")
+                            })?,
+                            None => p_loc,
+                        };
+                        pts.push([p_w.x, p_w.y, p_w.z]);
+                    }
+                }
+                let lim_frc = self.last_tendon_limit_frc.get(ti).copied().unwrap_or(0.0);
+                let tension_ratio = if lim_frc > 0.0 {
+                    (lim_frc / (lim_frc + 10.0)).clamp(0.0, 1.0)
+                } else if let Some(lim) = tendon.spec().limits {
+                    let span = (lim.range[1] - lim.range[0]).abs();
+                    let cur = self.last_tendon_lengths.get(ti).copied().unwrap_or(lim.range[0]);
+                    if span > 1.0e-12 {
+                        ((cur - lim.range[0]) / span).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                scene
+                    .add_tendon_polyline(&pts, opts.tendon_radius_m, tension_ratio, Some(ti as u32))
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        if opts.show_cameras {
+            for (ci, cam) in cameras.iter().enumerate() {
+                if cam.resolution[0] == 0 || cam.resolution[1] == 0 {
+                    continue;
+                }
+                let world_cam = match cam.body {
+                    Some(li) if li < link_poses.len() => link_poses[li]
+                        .compose(cam.local_pose)
+                        .map_err(|_| RoboticsWorldError::Invalid("non-finite camera pose"))?,
+                    None => cam.local_pose,
+                    Some(_) => {
+                        return Err(RoboticsWorldError::Invalid(
+                            "camera body link index out of range",
+                        ));
+                    }
+                };
+                let o = world_cam.translation();
+                let rot = world_cam.rotation();
+                let rx = rot
+                    .rotate(Vec3::new(1.0, 0.0, 0.0))
+                    .map_err(|_| RoboticsWorldError::Invalid("non-finite camera right axis"))?;
+                let ry = rot
+                    .rotate(Vec3::new(0.0, 1.0, 0.0))
+                    .map_err(|_| RoboticsWorldError::Invalid("non-finite camera up axis"))?;
+                let rz = rot
+                    .rotate(Vec3::new(0.0, 0.0, -1.0))
+                    .map_err(|_| RoboticsWorldError::Invalid("non-finite camera forward axis"))?;
+                let aspect = f64::from(cam.resolution[0]) / f64::from(cam.resolution[1]);
+                let fovy_rad = match (cam.intrinsic, cam.sensor_size) {
+                    (Some([_, fy]), Some([_, sy])) if fy > 0.0 && sy > 0.0 => {
+                        2.0 * det::atan2(0.5 * sy, fy)
+                    }
+                    _ => cam.fovy_deg * (core::f64::consts::PI / 180.0),
+                };
+                scene
+                    .add_camera_frustum(
+                        [o.x, o.y, o.z],
+                        [rx.x, rx.y, rx.z],
+                        [ry.x, ry.y, ry.z],
+                        [rz.x, rz.y, rz.z],
+                        fovy_rad,
+                        aspect,
+                        opts.camera_clip_m[0],
+                        opts.camera_clip_m[1],
+                        [0.35, 0.85, 0.98, 0.90],
+                        Some(ci as u32),
+                    )
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        Ok(())
+    }
+
     /// Evaluate one stage (`Pos`, `Vel`, or `Acc`) of `fs_mbd::sensors` at the
     /// current world state, supplying live solved contact forces (`last_contacts`)
     /// and tendon states (`last_tendon_lengths`, `last_tendon_velocities`).
@@ -4995,6 +5564,65 @@ struct SolvedSubstep {
     tendon_limit_pos: Vec<f64>,
     tendon_limit_vel: Vec<f64>,
     tendon_limit_frc: Vec<f64>,
+}
+
+/// Deterministic 3×3 symmetric Jacobi eigendecomposition (zero FMA, zero heap allocs).
+/// Returns `(eigenvalues, [e0, e1, e2])` with orthonormal right-handed eigenvectors.
+fn sym3_eigen(m: [f64; 9]) -> ([f64; 3], [[f64; 3]; 3]) {
+    let mut a = [
+        [m[0], 0.5 * (m[1] + m[3]), 0.5 * (m[2] + m[6])],
+        [0.5 * (m[1] + m[3]), m[4], 0.5 * (m[5] + m[7])],
+        [0.5 * (m[2] + m[6]), 0.5 * (m[5] + m[7]), m[8]],
+    ];
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    const PAIRS: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
+    for _ in 0..12 {
+        let mut rotated = false;
+        for (p, q) in PAIRS {
+            let apq = a[p][q];
+            let thresh = 1.0e-15 * (a[p][p].abs() + a[q][q].abs()).max(1.0e-30);
+            if apq.abs() <= thresh {
+                continue;
+            }
+            rotated = true;
+            let tau = (a[q][q] - a[p][p]) / (2.0 * apq);
+            let t = if tau >= 0.0 {
+                1.0 / (tau + det::sqrt(1.0 + tau * tau))
+            } else {
+                -1.0 / (-tau + det::sqrt(1.0 + tau * tau))
+            };
+            let c = 1.0 / det::sqrt(1.0 + t * t);
+            let s = t * c;
+            a[p][p] -= t * apq;
+            a[q][q] += t * apq;
+            a[p][q] = 0.0;
+            a[q][p] = 0.0;
+            let r = 3 - p - q;
+            let arp = a[r][p];
+            let arq = a[r][q];
+            a[r][p] = c * arp - s * arq;
+            a[p][r] = a[r][p];
+            a[r][q] = s * arp + c * arq;
+            a[q][r] = a[r][q];
+            for row in &mut v {
+                let vip = row[p];
+                let viq = row[q];
+                row[p] = c * vip - s * viq;
+                row[q] = s * vip + c * viq;
+            }
+        }
+        if !rotated {
+            break;
+        }
+    }
+    (
+        [a[0][0], a[1][1], a[2][2]],
+        [
+            [v[0][0], v[1][0], v[2][0]],
+            [v[0][1], v[1][1], v[2][1]],
+            [v[0][2], v[1][2], v[2][2]],
+        ],
+    )
 }
 
 fn collider_to_sensor_shape(shape: ColliderShape) -> GeomShape {
@@ -8519,5 +9147,176 @@ mod tests {
             w_adh.last_total_adhesion_pull_n()
         );
         assert!(w_adh.qpos()[2] < 0.105);
+    }
+
+    #[test]
+    fn interactive_frame_pacing_scrub_branch_divergence_and_debug_scene_overlays() {
+        use fs_mbd::articulated::JointLimits;
+
+        // Multi-tree world: tree 0 = sliding box on floor, tree 1 = limited revolute arm + spatial tendon.
+        let model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new(
+                    "slider",
+                    None,
+                    Se3::identity(),
+                    JointModel::free(),
+                    iso_inertia(1.0, 0.01),
+                ),
+                Link::new(
+                    "hinge",
+                    None,
+                    Se3::from_parts(So3::identity(), Vec3::new(1.0, 0.0, 0.5)).expect("se3"),
+                    JointModel::revolute(
+                        Vec3::new(0.0, 1.0, 0.0),
+                        Some(JointLimits::new(-0.5, 0.5, 50.0, 50.0).expect("lim")),
+                    )
+                    .expect("rev"),
+                    iso_inertia(0.8, 0.02),
+                ),
+            ])
+            .expect("model"),
+        );
+        let mut cfg = RoboticsWorldConfig::default();
+        cfg.enable_sleep = true;
+        cfg.sleep_steps_required = 5;
+        let mut world = RoboticsWorld::new(
+            model,
+            vec![0.0, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0, 0.49],
+            vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            cfg,
+        )
+        .expect("world");
+        world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Plane),
+                0.5,
+            ))
+            .expect("floor");
+        world
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.1, 0.1, 0.1],
+                }),
+                0.5,
+            ))
+            .expect("box");
+        let mut cable = TendonSpec::spatial(
+            "cable",
+            vec![
+                SpatialPathItem::Site(SiteAttachment::world([1.0, 0.0, 0.9])),
+                SpatialPathItem::Site(SiteAttachment::on_link(1, [0.2, 0.0, 0.0])),
+            ],
+        );
+        cable.spring = TendonSpringLaw::TwoSided {
+            rest_range: [0.3, 0.3],
+            stiffness: 10.0,
+            damping: 0.2,
+        };
+        cable.limits = Some(TendonLimits { range: [0.1, 0.8] });
+        world.add_tendon(cable).expect("tendon");
+
+        let slen = world.state_vector_len();
+        let mut hist = SimHistory::with_capacity(slen, 64).expect("hist");
+        let mut pacer = StepControl::new(0.004)
+            .expect("pacer")
+            .with_divergence_limit(Some(50.0))
+            .expect("div lim");
+        let cmd = WorldCommand::zero(7);
+
+        // 1. Default 12 ms wall cap caps a 100 ms stalled frame to exactly 3 steps (3 * 4 ms = 12 ms).
+        let f1 = world
+            .step_interactive_frame(0.100, &mut pacer, &cmd, Some(&mut hist))
+            .expect("frame 1");
+        assert_eq!(f1.steps_executed, 3);
+        assert_eq!(f1.history_len, 3);
+        assert_eq!(f1.history_cursor, 2);
+        assert!(!f1.paused);
+
+        // Run a few more frames so tree 1 (hinge) sleeps while tree 0 slides on the floor.
+        for _ in 0..4 {
+            world
+                .step_interactive_frame(0.012, &mut pacer, &cmd, Some(&mut hist))
+                .expect("frame");
+        }
+        assert_eq!(hist.len(), 15);
+        let tip_x = world.qpos()[0];
+
+        // 2. Populate DebugScene: active contacts (with 3D friction cones!), island/sleep inertia boxes,
+        //    joint-limit sphere, spatial tendon capsule, and pinhole camera frustum (12 lines).
+        let cam = CameraSpec {
+            body: None,
+            local_pose: Se3::from_parts(So3::identity(), Vec3::new(0.0, -2.0, 1.0)).expect("cam"),
+            resolution: [640, 480],
+            fovy_deg: 60.0,
+            intrinsic: None,
+            sensor_size: None,
+        };
+        let mut dbg_scene = DebugScene::default();
+        let opts = DebugOverlayOptions::default();
+        world
+            .populate_debug_scene_with_cameras(&mut dbg_scene, &opts, &[cam])
+            .expect("populate debug scene");
+        assert!(dbg_scene.count_by_category(DebugCategory::Contact) > 0);
+        assert!(
+            dbg_scene
+                .primitives()
+                .iter()
+                .any(|p| matches!(p.kind, DebugPrimitiveKind::FrictionCone3d { .. })),
+            "expected at least one 3D friction cone primitive"
+        );
+        assert_eq!(dbg_scene.count_by_category(DebugCategory::Inertia), 2);
+        assert_eq!(dbg_scene.count_by_category(DebugCategory::JointLimit), 1);
+        assert_eq!(dbg_scene.count_by_category(DebugCategory::Tendon), 1);
+        assert_eq!(dbg_scene.count_by_category(DebugCategory::CameraFrustum), 12);
+
+        // Capacity overflow on tiny DebugScene fails closed cleanly.
+        let mut tiny = DebugScene::with_capacity(2);
+        assert!(matches!(
+            world.populate_debug_scene(&mut tiny, &opts),
+            Err(RoboticsWorldError::DebugScene(
+                DebugSceneError::CapacityExceeded { .. }
+            ))
+        ));
+
+        // 3. Scrub back to frame 2 -> pauses pacer and restores earlier state; resume branches timeline!
+        let frame2_x = hist.get(2).expect("f2").1[0];
+        assert!(frame2_x < tip_x);
+        assert!(
+            world
+                .scrub_history_to(&mut hist, 2, Some(&mut pacer))
+                .expect("scrub")
+        );
+        assert!(pacer.is_paused());
+        assert!((world.qpos()[0] - frame2_x).abs() < 1.0e-15);
+
+        // Single-step while paused branches timeline from cursor 2 -> len becomes 4 (0,1,2,3).
+        pacer.request_single_steps(1);
+        let f_branch = world
+            .step_interactive_frame(0.012, &mut pacer, &cmd, Some(&mut hist))
+            .expect("branch step");
+        assert_eq!(f_branch.steps_executed, 1);
+        assert_eq!(f_branch.history_len, 4);
+        assert_eq!(f_branch.history_cursor, 3);
+
+        // 4. Automatic divergence latch pauses immediately when velocity exceeds threshold (50 m/s).
+        pacer.resume();
+        let mut huge_cmd = WorldCommand::zero(7);
+        huge_cmd.qfrc_applied[0] = 2.0e5;
+        let f_div = world
+            .step_interactive_frame(0.012, &mut pacer, &huge_cmd, Some(&mut hist))
+            .expect("div tick");
+        assert!(matches!(
+            f_div.divergence,
+            Some(DivergenceReason::ThresholdExceeded { .. })
+        ));
+        assert!(f_div.paused);
+        assert_eq!(f_div.steps_executed, 1);
+        // Diverged frame is NOT pushed onto history so scrub-back stays clean.
+        assert_eq!(f_div.history_len, 4);
     }
 }
