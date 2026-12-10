@@ -230,6 +230,8 @@ impl EventOptions {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventOccurrence {
+    /// Sample time within the bracket. An accepted bracket without a
+    /// representable interior sample uses its forward endpoint.
     pub time: f64,
     pub guard_value: f64,
     /// Bracket for the numerical guard; a sampled exact zero is [t, t].
@@ -275,27 +277,32 @@ where G: Fn(f64, &[f64]) -> f64, Cancel: FnMut() -> bool,
     }
     for iterations in 0..=options.max_iterations {
         if cancelled() { return Ok(Scan::Cancelled); }
-        let mid = left + 0.5 * (right - left);
+        let midpoint = left + 0.5 * (right - left);
         let narrow = right - left <= options.time_tolerance;
-        if !narrow && (mid == left || mid == right) {
+        if !narrow && (midpoint == left || midpoint == right) {
             return Err(EventError::TimeResolution { bracket: [left, right] });
         }
         if !narrow && iterations == options.max_iterations {
             return Err(EventError::RootIterationLimit { bracket: [left, right] });
         }
-        dense.evaluate_into(mid, sample)?;
-        let value = guard_value(guard, mid, sample)?;
+        // A tolerated one-ULP bracket can round its midpoint back to the
+        // step's start. Use the forward endpoint so accepting the event
+        // advances time and cannot rediscover the same bracket on restart.
+        let time = if midpoint == left { right } else { midpoint };
+        dense.evaluate_into(time, sample)?;
+        let value = guard_value(guard, time, sample)?;
         if value == 0.0 || narrow {
             return Ok(Scan::Event(EventOccurrence {
-                time: mid, guard_value: value,
-                bracket: if value == 0.0 { [mid, mid] } else { [left, right] }, iterations,
+                time,
+                guard_value: value,
+                bracket: if value == 0.0 { [time, time] } else { [left, right] }, iterations,
             }));
         }
         if (left_value < 0.0 && value < 0.0) || (left_value > 0.0 && value > 0.0) {
-            left = mid;
+            left = time;
             left_value = value;
         } else {
-            right = mid;
+            right = time;
         }
     }
     unreachable!("the bounded bisection returns on its final iteration")
@@ -488,6 +495,100 @@ mod tests {
         let event = occurrence(rk45_until_event(&mut state, &zero, &guard, 1.0, 1e-6, 1e-9,
             &PiController::default(), 1, &opts, &mut || false).unwrap());
         assert!((event.time - 0.4).abs() < 1e-10);
+    }
+
+    #[test]
+    fn adjacent_event_bracket_advances_or_refuses() {
+        use super::multiple::{
+            EventOrder, EventSetAdvance, EventSetOptions, EventSpec, rk45_until_any_event,
+        };
+
+        let left = 1.0f64;
+        let right = left.next_up();
+        let width = right - left;
+        let initial = AdaptiveState::new(left, &[0.0], width);
+        let rhs = |_: f64, _: &[f64], out: &mut [f64]| out[0] = 1.0;
+        let guard = |_: f64, u: &[f64]| u[0] - width * 0.5;
+        let pi = PiController::default();
+        let mut opts = options();
+        opts.scan_substeps = 1;
+        opts.time_tolerance = width;
+
+        let mut state = initial.clone();
+        let found = occurrence(
+            rk45_until_event(
+                &mut state,
+                &rhs,
+                &guard,
+                right,
+                1e-6,
+                1e-9,
+                &pi,
+                1,
+                &opts,
+                &mut || false,
+            )
+            .unwrap(),
+        );
+        assert_eq!(found.bracket, [left, right]);
+        assert_eq!(found.time.to_bits(), right.to_bits());
+        assert_eq!(state.t.to_bits(), right.to_bits());
+        assert_eq!(state.accepted, 1);
+        assert!(guard(state.t, &state.u) > 0.0);
+
+        let mut competing = initial.clone();
+        let group = EventSetOptions {
+            max_step: opts.max_step,
+            scan_substeps: opts.scan_substeps,
+            time_tolerance: opts.time_tolerance,
+            max_iterations: opts.max_iterations,
+            order: EventOrder::RequireSeparated,
+        };
+        let spec = EventSpec {
+            id: 7,
+            direction: EventDirection::Rising,
+            initial: InitialEvent::Ignore,
+        };
+        let EventSetAdvance::Event(hit) = rk45_until_any_event(
+            &mut competing,
+            &rhs,
+            &|_, t, u| guard(t, u),
+            &[spec],
+            right,
+            1e-6,
+            1e-9,
+            &pi,
+            1,
+            &group,
+            &mut || false,
+        )
+        .unwrap() else {
+            panic!("expected competing event");
+        };
+        assert_eq!(hit.selected.occurrence, found);
+        unchanged(&state, &competing);
+
+        let mut strict = initial.clone();
+        opts.time_tolerance = width * 0.5;
+        assert_eq!(
+            rk45_until_event(
+                &mut strict,
+                &rhs,
+                &guard,
+                right,
+                1e-6,
+                1e-9,
+                &pi,
+                1,
+                &opts,
+                &mut || false,
+            )
+            .unwrap_err(),
+            EventError::TimeResolution {
+                bracket: [left, right]
+            },
+        );
+        unchanged(&strict, &initial);
     }
 
     #[test]
