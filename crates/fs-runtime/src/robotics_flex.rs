@@ -28,15 +28,14 @@
 use core::fmt;
 use std::collections::BTreeMap;
 
-use fs_contact::dispatch::{
-    DispatchConfig, GeomCollider, NarrowphaseScratch, PosedGeom, SdfGeometry, collide_geom_pair,
-};
+use fs_contact::dispatch::{GeomCollider, NarrowphaseScratch, PosedGeom, collide_geom_pair};
 use fs_contact::flex_passive_contact::{
-    FlexContactSide, FlexPassiveContactEval, FlexPassiveContactSpec, WeightedNode3,
-    flex_contact_al_multiplier_update,
+    FlexContactSide, FlexPassiveContactSpec, WeightedNode3, flex_contact_al_multiplier_update,
+    flex_contact_effective_mass,
 };
+use fs_query::sdf::SdfGeometry;
 use fs_ga::{Se3, Vec3};
-use fs_io::mjcf::{MjcfBody, MjcfDocument, MjcfParseOptions};
+use fs_io::mjcf::{MjcfBody, MjcfParseOptions};
 use fs_math::det;
 use fs_mbd_material::RobotImportOptions;
 use fs_mbd_material::flexcomp_lower::{
@@ -44,8 +43,8 @@ use fs_mbd_material::flexcomp_lower::{
 };
 use fs_query::primitives::{ColliderPose, ColliderShape, ContactPoint, ContactQuery};
 use fs_solid::flex_contact_step::{
-    CompiledFlexCompShell, CompiledFlexCompSolid, CoupledFlexRigidStepReceipt,
-    FlexCompShellStepReceipt, FlexContactStepError, step_coupled_flex_rigid_into,
+    CoupledFlexRigidStepReceipt, FlexCompShellStepReceipt, FlexContactStepError,
+    step_coupled_flex_rigid_into,
 };
 
 use crate::robotics_import::{
@@ -487,6 +486,19 @@ impl LoadedFlexRoboticsScene {
                 detail: format!("step timestep must be finite and > 0, got {dt_s}"),
             });
         }
+        let nv = self.scene.world.model().dof_count();
+        if cmd.qfrc_applied.len() != nv {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "cmd.qfrc_applied",
+                detail: format!("expected length {nv}, got {}", cmd.qfrc_applied.len()),
+            });
+        }
+        if !cmd.qfrc_applied.iter().all(|v| v.is_finite()) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "cmd.qfrc_applied",
+                detail: "cmd.qfrc_applied must contain finite entries".to_owned(),
+            });
+        }
         let (flex_receipts, active_flex_contacts, reaction_qfrc) =
             self.step_flexcomps_against_world(dt_s)?;
 
@@ -527,6 +539,19 @@ impl LoadedFlexRoboticsScene {
             return Err(FlexCompRuntimeError::InvalidParameter {
                 field: "dt_s",
                 detail: format!("step_ctrl timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let nu = self.scene.actuators.len();
+        if ctrl.len() != nu {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "ctrl",
+                detail: format!("expected length {nu}, got {}", ctrl.len()),
+            });
+        }
+        if !ctrl.iter().all(|v| v.is_finite()) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "ctrl",
+                detail: "ctrl must contain finite entries".to_owned(),
             });
         }
         let (flex_receipts, active_flex_contacts, reaction_qfrc) =
@@ -813,9 +838,10 @@ impl LoadedFlexRoboticsScene {
                         &query,
                         &dispatch_cfg,
                         &mut self.narrow_scratch,
+                        None,
                         &mut cp_buf,
                     ) {
-                        Ok(n) => n,
+                        Ok(rec) => rec.count,
                         Err(_) => continue,
                     };
                     if n_hits == 0 {
@@ -840,23 +866,23 @@ impl LoadedFlexRoboticsScene {
                     // Rigid surface velocity at `best.position` (body twist + optional geom surfacevel).
                     let p_cp = Vec3::new(best.position[0], best.position[1], best.position[2]);
                     let mut v_rigid = snap.lin_vel_w + snap.ang_vel_w.cross(p_cp - snap.ref_origin);
-                    if !g.surface_vel.is_zero() {
-                        let inv_pose = snap.world_pose.inverse();
-                        if let Ok(p_local) = inv_pose.transform_point(p_cp) {
-                            let s_lin = Vec3::new(
-                                g.surface_vel.linear_local[0],
-                                g.surface_vel.linear_local[1],
-                                g.surface_vel.linear_local[2],
-                            );
-                            let s_ang = Vec3::new(
-                                g.surface_vel.angular_local[0],
-                                g.surface_vel.angular_local[1],
-                                g.surface_vel.angular_local[2],
-                            );
-                            let v_surf_local = s_lin + s_ang.cross(p_local);
-                            if let Ok(v_surf_w) = snap.world_pose.rotation().rotate(v_surf_local) {
-                                v_rigid = v_rigid + v_surf_w;
-                            }
+                    if !g.surface_vel.is_zero()
+                        && let Ok(inv_pose) = snap.world_pose.inverse()
+                        && let Ok(p_local) = inv_pose.transform_point(p_cp)
+                    {
+                        let s_lin = Vec3::new(
+                            g.surface_vel.linear_local[0],
+                            g.surface_vel.linear_local[1],
+                            g.surface_vel.linear_local[2],
+                        );
+                        let s_ang = Vec3::new(
+                            g.surface_vel.angular_local[0],
+                            g.surface_vel.angular_local[1],
+                            g.surface_vel.angular_local[2],
+                        );
+                        let v_surf_local = s_lin + s_ang.cross(p_local);
+                        if let Ok(v_surf_w) = snap.world_pose.rotation().rotate(v_surf_local) {
+                            v_rigid = v_rigid + v_surf_w;
                         }
                     }
                     let v_rigid_arr = [v_rigid.x, v_rigid.y, v_rigid.z];
@@ -935,7 +961,7 @@ impl LoadedFlexRoboticsScene {
                 }
                 CompiledMjcfFlexComp::Shell2d(s) => (s.pos.as_slice(), s.vel.as_slice()),
             };
-            for (meta, ev) in active_meta.iter().zip(evals.iter()) {
+            for ((meta, spec), ev) in active_meta.iter().zip(specs.iter()).zip(evals.iter()) {
                 let key = (fi, meta.node_idx, meta.geom_id);
                 let x_post = post_pos[meta.node_idx];
                 let v_post = post_vel[meta.node_idx];
@@ -981,11 +1007,45 @@ impl LoadedFlexRoboticsScene {
                     && let Some(link_idx) = meta.link
                     && ev.active
                 {
-                    let f_on_rigid = Vec3::new(
-                        -ev.force_on_b[0],
-                        -ev.force_on_b[1],
-                        -ev.force_on_b[2],
-                    );
+                    // Exact realized backward-Euler implicit contact force exerted ON `side_b`:
+                    //   f_n_realized = max(0, f_n_pre - k * (n · dx_rel) - c_n_shell * vn_post)
+                    //   f_t_realized = -c_t * v_t_rel_post
+                    // Newton's 3rd law applies the exact equal-and-opposite `-f_realized` onto
+                    // the rigid link (avoiding explicit pre-step penalty spikes on impact).
+                    let dn = meta.normal[0] * dx_rel[0]
+                        + meta.normal[1] * dx_rel[1]
+                        + meta.normal[2] * dx_rel[2];
+                    let v_rel_post = [
+                        v_post[0] - meta.v_rigid[0],
+                        v_post[1] - meta.v_rigid[1],
+                        v_post[2] - meta.v_rigid[2],
+                    ];
+                    let vn_post = meta.normal[0] * v_rel_post[0]
+                        + meta.normal[1] * v_rel_post[1]
+                        + meta.normal[2] * v_rel_post[2];
+                    let c_n_shell = if is_shell && ev.stiffness_k > 0.0 {
+                        let m_eff = flex_contact_effective_mass(
+                            &spec.side_a,
+                            &spec.side_b,
+                            spec.pair_multiplicity.max(1),
+                        );
+                        2.0 * det::sqrt(ev.stiffness_k * m_eff.max(0.0))
+                    } else {
+                        0.0
+                    };
+                    let fn_realized =
+                        (ev.normal_force_n - ev.stiffness_k * dn - c_n_shell * vn_post).max(0.0);
+                    let vt_post = [
+                        v_rel_post[0] - vn_post * meta.normal[0],
+                        v_rel_post[1] - vn_post * meta.normal[1],
+                        v_rel_post[2] - vn_post * meta.normal[2],
+                    ];
+                    let f_on_b = [
+                        fn_realized * meta.normal[0] - ev.friction_coeff * vt_post[0],
+                        fn_realized * meta.normal[1] - ev.friction_coeff * vt_post[1],
+                        fn_realized * meta.normal[2] - ev.friction_coeff * vt_post[2],
+                    ];
+                    let f_on_rigid = Vec3::new(-f_on_b[0], -f_on_b[1], -f_on_b[2]);
                     let pt = Vec3::new(meta.position[0], meta.position[1], meta.position[2]);
                     self.scene.world.apply_cartesian_wrench(
                         link_idx,
@@ -1045,7 +1105,9 @@ fn resolve_flex_owner(
     };
     if let Some(&link_idx) = scene.link_index_by_name.get(bname) {
         let pose0 = scene.world.body_pose(link_idx)?;
-        let inv0 = pose0.inverse();
+        let inv0 = pose0
+            .inverse()
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite link inverse pose"))?;
         let rest_in_owner = transform_points(inv0, rest_world)?;
         return Ok(FlexOwner::Link {
             link_idx,
@@ -1054,7 +1116,9 @@ fn resolve_flex_owner(
     }
     if let Some(&(link_idx, _)) = scene.welded_frame_by_name().get(bname) {
         let pose0 = scene.world.body_pose(link_idx)?;
-        let inv0 = pose0.inverse();
+        let inv0 = pose0
+            .inverse()
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite welded link inverse pose"))?;
         let rest_in_owner = transform_points(inv0, rest_world)?;
         return Ok(FlexOwner::Link {
             link_idx,
@@ -1063,7 +1127,9 @@ fn resolve_flex_owner(
     }
     if let Some(mid) = scene.mocap_index_by_name(bname) {
         let pose0 = scene.world.mocap_pose(mid)?;
-        let inv0 = pose0.inverse();
+        let inv0 = pose0
+            .inverse()
+            .map_err(|_| RoboticsWorldError::Invalid("non-finite mocap inverse pose"))?;
         let rest_in_owner = transform_points(inv0, rest_world)?;
         return Ok(FlexOwner::Mocap {
             mocap_id: mid,
@@ -1157,8 +1223,8 @@ mod tests {
         let mut cp_mid = None;
         let mut saw_contacts = false;
         let mut saw_reaction = false;
-        for step_i in 1..=350 {
-            if step_i == 175 {
+        for step_i in 1..=600 {
+            if step_i == 300 {
                 cp_mid = Some(flex_scene.checkpoint_full());
             }
             let rep = flex_scene.step_ctrl_default(&[]).expect("step flex scene");
@@ -1181,7 +1247,7 @@ mod tests {
         let z_expected = -(1.6 * 9.81) / 400.0;
         let rel_err = (z_scale - z_expected).abs() / z_expected.abs();
         assert!(
-            rel_err < 0.08,
+            rel_err < 0.02,
             "scale_tray must deflect by exact sponge weight ({z_expected:.5} m), got {z_scale:.5} m (rel_err={rel_err:.4})"
         );
 
@@ -1210,7 +1276,7 @@ mod tests {
         flex_scene
             .restore_full(&cp_mid.unwrap())
             .expect("restore flex checkpoint");
-        for _ in 175..=350 {
+        for _ in 300..=600 {
             flex_scene.step_ctrl_default(&[]).expect("replay step");
         }
         assert_eq!(
@@ -1257,9 +1323,14 @@ mod tests {
   <option timestep="0.002" gravity="0 0 -9.81"/>
   <worldbody>
     <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.3 0.005 0.0001"/>
+    <body name="anchor_post" pos="-1.5 0 0.5">
+      <joint name="j_post" type="hinge" axis="0 0 1" stiffness="10.0" damping="1.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="post_box" type="box" size="0.04 0.04 0.04"/>
+    </body>
     <body name="bar" mocap="true" pos="0 1.0 0.60">
       <flexcomp name="curtain" type="grid" dim="2" count="3 3 1"
-                spacing="0.06 0.06 0.01" pos="0 0 0" mass="0.3" radius="0.003" dof="full">
+                spacing="0.06 0.06 0.01" pos="0 0 -0.06" euler="0 90 0" mass="0.3" radius="0.003" dof="full">
         <elasticity young="50000" poisson="0.25" damping="0.03" elastic2d="both" thickness="0.004"/>
         <contact friction="0.5" passive="true"/>
         <pin id="0 1 2"/>
@@ -1339,5 +1410,14 @@ mod tests {
             "3D sponge must remain above floor while pushed, got com_z={}",
             block_com[2]
         );
+
+        // Reset restores both mocap bodies and all deformables cleanly back to neutral rest!
+        flex_scene.reset_to_neutral().expect("reset neutral");
+        assert!((flex_scene.flex_positions(bar_idx).unwrap()[0][0] - pinned0_x_start).abs() < 1.0e-12);
+        assert!(flex_scene.flex_center_of_mass(block_idx).unwrap()[0].abs() < 1.0e-12);
+        // Atomicity check: invalid control length fails closed without mutating flex positions.
+        let pos_before_err = flex_scene.flex_positions(block_idx).unwrap().to_vec();
+        assert!(flex_scene.step_ctrl_default(&[1.0]).is_err());
+        assert_eq!(flex_scene.flex_positions(block_idx).unwrap(), pos_before_err.as_slice());
     }
 }

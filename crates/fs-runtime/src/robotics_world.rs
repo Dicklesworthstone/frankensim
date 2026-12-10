@@ -3183,7 +3183,7 @@ impl RoboticsWorld {
 
     /// Previous-step pose of kinematic mocap body `mocap_id` (for finite-difference velocity).
     #[must_use]
-    pub(crate) fn mocap_prev_pose(&self, mocap_id: usize) -> Option<Se3> {
+    pub fn mocap_prev_pose(&self, mocap_id: usize) -> Option<Se3> {
         self.mocap_prev_poses.get(mocap_id).copied()
     }
 
