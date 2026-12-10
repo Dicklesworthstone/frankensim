@@ -22,6 +22,8 @@
 //! structured stall diagnosis instead of a timeout mystery.
 
 pub mod block;
+/// Projected-Newton SPD box-constrained QP solver with incremental Cholesky updates (`mju_boxQP`).
+pub mod box_qp;
 pub mod checked_cg;
 /// Bounded parameter stepping through existing source-owned nonlinear correctors.
 pub mod continuation;
