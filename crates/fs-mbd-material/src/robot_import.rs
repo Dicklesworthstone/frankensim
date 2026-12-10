@@ -407,6 +407,18 @@ pub enum LoweredShape {
         /// Requested mesh inertia mode.
         inertia_mode: MeshInertiaMode,
     },
+    /// Signed distance field geom (MuJoCo `<geom type="sdf"/>` backed by a
+    /// `<extension><plugin>` instance or caller-supplied `ParametricSdf`/`OctreeSdf`).
+    Sdf {
+        /// Optional mesh/SDF asset identifier from `mesh="..."` (empty if omitted).
+        name: String,
+        /// Resolved `<plugin instance="..."/>` name (from the geom or referenced mesh asset).
+        plugin_instance: Option<String>,
+        /// Resolved `<plugin plugin="..."/>` identifier (e.g. `"mujoco.sdf.bowl"`).
+        plugin_name: Option<String>,
+        /// Resolved `<config key="..." value="..."/>` parameters from the plugin instance.
+        config: BTreeMap<String, String>,
+    },
 }
 
 /// Geom anchored to its surviving `ArticulatedModel` link (or world / mocap body if `link_index == None`).
@@ -1504,7 +1516,9 @@ impl ImportedRobotModel {
                     radii: semiaxes_m,
                 },
                 LoweredShape::Plane => GeomShape::Plane,
-                LoweredShape::Mesh { .. } | LoweredShape::Hfield { .. } => {
+                LoweredShape::Mesh { .. }
+                | LoweredShape::Hfield { .. }
+                | LoweredShape::Sdf { .. } => {
                     if let Some(name) = g.name.as_deref() {
                         non_primitive_geoms.insert(name);
                     }
@@ -3543,9 +3557,15 @@ pub fn lower_mjcf(
         }
     }
 
+    let plugin_map: BTreeMap<&str, &fs_io::mjcf::MjcfPluginInstance> = doc
+        .plugin_instances
+        .iter()
+        .map(|inst| (inst.name.as_str(), inst))
+        .collect();
+
     let mut world_geoms = Vec::with_capacity(doc.world_geoms.len());
     for g in &doc.world_geoms {
-        let pg = lower_mjcf_geom(g, &mesh_asset_map, options)?;
+        let pg = lower_mjcf_geom(g, &mesh_asset_map, &plugin_map, options)?;
         world_geoms.push(LoweredGeom {
             name: pg.name,
             link_index: None,
@@ -3644,6 +3664,7 @@ pub fn lower_mjcf(
                 Se3::identity(),
                 true,
                 &mesh_asset_map,
+                &plugin_map,
                 &effective_options,
                 &mut mocap_map,
                 &mut world_geoms,
@@ -3657,6 +3678,7 @@ pub fn lower_mjcf(
                 ifg,
                 doc.compiler.inertia_group_range,
                 &mesh_asset_map,
+                &plugin_map,
                 &inline_meshes,
                 &actuator_armature_by_joint,
                 &effective_options,
@@ -4285,6 +4307,7 @@ fn collect_mjcf_mocap_subtree<'a>(
     mocap_from_self: Se3,
     is_mocap_root: bool,
     mesh_asset_map: &BTreeMap<&str, &fs_io::mjcf::MjcfMeshAsset>,
+    plugin_map: &BTreeMap<&str, &fs_io::mjcf::MjcfPluginInstance>,
     options: &RobotImportOptions,
     mocap_map: &mut BTreeMap<&'a str, (usize, Se3)>,
     world_geoms: &mut Vec<LoweredGeom>,
@@ -4316,7 +4339,7 @@ fn collect_mjcf_mocap_subtree<'a>(
         ));
     }
     for g in &body.geoms {
-        let pg = lower_mjcf_geom(g, mesh_asset_map, options)?;
+        let pg = lower_mjcf_geom(g, mesh_asset_map, plugin_map, options)?;
         world_geoms.push(LoweredGeom {
             name: pg.name,
             link_index: None,
@@ -4378,6 +4401,7 @@ fn collect_mjcf_mocap_subtree<'a>(
             mocap_from_self.compose(child_pose)?,
             false,
             mesh_asset_map,
+            plugin_map,
             options,
             mocap_map,
             world_geoms,
@@ -4395,6 +4419,7 @@ fn build_mjcf_node(
     ifg: InertiaFromGeom,
     group_range: Option<[i32; 2]>,
     mesh_asset_map: &BTreeMap<&str, &fs_io::mjcf::MjcfMeshAsset>,
+    plugin_map: &BTreeMap<&str, &fs_io::mjcf::MjcfPluginInstance>,
     inline_meshes: &BTreeMap<String, TriangleMeshData>,
     actuator_armature_by_joint: &BTreeMap<&str, Vec<(f64, f64)>>,
     options: &RobotImportOptions,
@@ -4409,7 +4434,7 @@ fn build_mjcf_node(
     }
     let mut geoms = Vec::with_capacity(body.geoms.len());
     for g in &body.geoms {
-        geoms.push(lower_mjcf_geom(g, mesh_asset_map, options)?);
+        geoms.push(lower_mjcf_geom(g, mesh_asset_map, plugin_map, options)?);
     }
     let mut sites = Vec::with_capacity(body.sites.len());
     for s in &body.sites {
@@ -4567,6 +4592,7 @@ fn build_mjcf_node(
             ifg,
             group_range,
             mesh_asset_map,
+            plugin_map,
             inline_meshes,
             actuator_armature_by_joint,
             options,
@@ -4704,6 +4730,7 @@ fn lower_mjcf_joint(
 fn lower_mjcf_geom(
     g: &MjcfGeom,
     mesh_asset_map: &BTreeMap<&str, &fs_io::mjcf::MjcfMeshAsset>,
+    plugin_map: &BTreeMap<&str, &fs_io::mjcf::MjcfPluginInstance>,
     options: &RobotImportOptions,
 ) -> Result<PendingGeom, ImportError> {
     let mut mesh_refpos = [0.0, 0.0, 0.0];
@@ -4731,7 +4758,7 @@ fn lower_mjcf_geom(
         MjcfGeomType::Ellipsoid => LoweredShape::Ellipsoid {
             semiaxes_m: g.size,
         },
-        MjcfGeomType::Mesh | MjcfGeomType::Sdf => {
+        MjcfGeomType::Mesh => {
             let mname = g.mesh.clone().unwrap_or_default();
             let (scale, mode) = match mesh_asset_map.get(mname.as_str()) {
                 Some(asset) => {
@@ -4755,6 +4782,26 @@ fn lower_mjcf_geom(
                 name: mname,
                 scale,
                 inertia_mode: mode,
+            }
+        }
+        MjcfGeomType::Sdf => {
+            let mname = g.mesh.clone().unwrap_or_default();
+            let mesh_inst = mesh_asset_map
+                .get(mname.as_str())
+                .and_then(|asset| asset.plugin_instance.clone());
+            let plugin_instance = g.plugin_instance.clone().or(mesh_inst);
+            let (plugin_name, config) = match plugin_instance
+                .as_deref()
+                .and_then(|inst| plugin_map.get(inst))
+            {
+                Some(entry) => (Some(entry.plugin.clone()), entry.config.clone()),
+                None => (None, BTreeMap::new()),
+            };
+            LoweredShape::Sdf {
+                name: mname,
+                plugin_instance,
+                plugin_name,
+                config,
             }
         }
     };
@@ -4996,6 +5043,107 @@ fn geom_spatial_inertia(
 
     match &g.shape {
         LoweredShape::Plane | LoweredShape::Hfield { .. } => Ok(None),
+        LoweredShape::Sdf {
+            plugin_name,
+            config,
+            ..
+        } => {
+            let parse_cfg = |keys: &[&str], default: f64| -> f64 {
+                for &k in keys {
+                    if let Some(raw) = config.get(k)
+                        && let Ok(v) = raw.trim().parse::<f64>()
+                        && v.is_finite()
+                    {
+                        return v;
+                    }
+                }
+                default
+            };
+            match plugin_name.as_deref() {
+                Some("mujoco.sdf.torus") => {
+                    let big_r = parse_cfg(&["major_radius_m", "radius1"], 0.35);
+                    let small_r = parse_cfg(&["minor_radius_m", "radius2"], 0.15);
+                    if !(big_r > 0.0 && small_r > 0.0) {
+                        return Ok(None);
+                    }
+                    let vol = 2.0 * pi * pi * big_r * small_r * small_r;
+                    let m = resolve_mass(vol);
+                    let ixy = m * (0.5 * big_r * big_r + 0.625 * small_r * small_r);
+                    let iz = m * (big_r * big_r + 0.75 * small_r * small_r);
+                    Ok(Some(SpatialInertia::new(m, zero, diag(ixy, ixy, iz))?))
+                }
+                Some("mujoco.sdf.bowl") => {
+                    let r = parse_cfg(&["radius_m", "radius"], 1.0);
+                    let h = parse_cfg(&["rim_height_m", "height"], 0.4);
+                    let t = parse_cfg(&["wall_half_thickness_m", "thickness"], 0.02);
+                    if !(r > 0.0 && h.abs() <= r && t > 0.0) {
+                        return Ok(None);
+                    }
+                    let span = (h + r).max(t);
+                    let vol = 4.0 * pi * r * t * span;
+                    let m = resolve_mass(vol);
+                    let z_com = 0.5 * (h - r);
+                    let mean_z2 = (h * h - h * r + r * r) / 3.0;
+                    let mean_r2 = (r * r - mean_z2).max(0.0);
+                    let t_term = (m * t * t) / 3.0;
+                    let iz = m * mean_r2 + t_term;
+                    let ixy = (m * (0.5 * mean_r2 + mean_z2 - z_com * z_com)).max(0.0) + t_term;
+                    Ok(Some(SpatialInertia::new(
+                        m,
+                        Vec3::new(0.0, 0.0, z_com),
+                        diag(ixy, ixy, iz),
+                    )?))
+                }
+                Some("mujoco.sdf.gear") => {
+                    let d = parse_cfg(&["pitch_diameter_m", "diameter"], 2.8);
+                    let l = parse_cfg(&["thickness_m", "thickness"], 0.2);
+                    let inner = parse_cfg(&["bore_diameter_m", "innerdiameter"], -1.0).max(0.0);
+                    if !(d > 0.0 && l > 0.0 && inner < d) {
+                        return Ok(None);
+                    }
+                    let r_out = 0.5 * d;
+                    let r_in = 0.5 * inner;
+                    let vol = pi * (r_out * r_out - r_in * r_in) * l;
+                    let m = resolve_mass(vol);
+                    let iz = 0.5 * m * (r_out * r_out + r_in * r_in);
+                    let ixy = m * (3.0 * (r_out * r_out + r_in * r_in) + l * l) / 12.0;
+                    Ok(Some(SpatialInertia::new(m, zero, diag(ixy, ixy, iz))?))
+                }
+                Some("mujoco.sdf.bolt") => {
+                    let r = parse_cfg(&["pitch_radius_m", "radius"], 0.26);
+                    let shank = parse_cfg(&["shank_length_m"], 4.0 * r);
+                    let head_h = parse_cfg(&["head_height_m"], 1.3 * r);
+                    let total_l = shank + head_h;
+                    if !(r > 0.0 && total_l > 0.0) {
+                        return Ok(None);
+                    }
+                    let vol = pi * r * r * total_l;
+                    let m = resolve_mass(vol);
+                    let iz = 0.5 * m * r * r;
+                    let ixy = m * (3.0 * r * r + total_l * total_l) / 12.0;
+                    let z_com = 0.5 * (head_h - shank);
+                    Ok(Some(SpatialInertia::new(
+                        m,
+                        Vec3::new(0.0, 0.0, z_com),
+                        diag(ixy, ixy, iz),
+                    )?))
+                }
+                Some("mujoco.sdf.nut") => {
+                    let r_in = parse_cfg(&["pitch_radius_m", "radius"], 0.26);
+                    let r_out = parse_cfg(&["outer_apothem_m"], 1.65 * r_in);
+                    let l = parse_cfg(&["height_m"], 1.6 * r_in);
+                    if !(r_in > 0.0 && r_out > r_in && l > 0.0) {
+                        return Ok(None);
+                    }
+                    let vol = pi * (r_out * r_out - r_in * r_in) * l;
+                    let m = resolve_mass(vol);
+                    let iz = 0.5 * m * (r_out * r_out + r_in * r_in);
+                    let ixy = m * (3.0 * (r_out * r_out + r_in * r_in) + l * l) / 12.0;
+                    Ok(Some(SpatialInertia::new(m, zero, diag(ixy, ixy, iz))?))
+                }
+                _ => Ok(None),
+            }
+        }
         LoweredShape::Sphere { radius_m: r } => {
             if !(*r > 0.0 && r.is_finite()) {
                 return Ok(None);

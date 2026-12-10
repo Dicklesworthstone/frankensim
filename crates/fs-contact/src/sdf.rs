@@ -1278,7 +1278,7 @@ fn search_box_in_first_frame(
 }
 
 #[inline]
-fn build_frame_safe(normal: [f64; 3], hint: Option<[f64; 3]>) -> [[f64; 3]; 3] {
+pub(crate) fn build_frame_safe(normal: [f64; 3], hint: Option<[f64; 3]>) -> [[f64; 3]; 3] {
     make_contact_frame(normal, hint)
         .or_else(|_| make_contact_frame([1.0, 0.0, 0.0], hint))
         .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])

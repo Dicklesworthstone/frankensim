@@ -131,7 +131,8 @@ pub use mjcf::{
     MjcfFlexElastic2d, MjcfFlexElasticity, MjcfFlexPin, MjcfFlexSelfCollide, MjcfGeom,
     MjcfGeomType, MjcfHfieldAsset, MjcfInertial, MjcfJoint, MjcfJointType, MjcfKeyframe,
     MjcfLimited, MjcfMaterialAsset, MjcfMeshAsset, MjcfMeshInertia, MjcfOption, MjcfParseOptions,
-    MjcfPose, MjcfSensor, MjcfSensorKind, MjcfSite, MjcfSolRef, MjcfSpatialTendonNode, MjcfTendon,
+    MjcfPluginInstance, MjcfPose, MjcfSensor, MjcfSensorKind, MjcfSite, MjcfSolRef,
+    MjcfSpatialTendonNode, MjcfTendon,
     MjcfTendonKind, MjcfTextureAsset, TransmissionKind, lookup_mjcf_attribute_dims,
     parse_mjcf_bytes, parse_mjcf_str, parse_mjcf_str_with_options, sensor_output_dims,
 };

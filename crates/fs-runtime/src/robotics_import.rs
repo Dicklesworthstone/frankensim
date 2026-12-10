@@ -111,7 +111,8 @@ use fs_query::ray_batch::{
     RayDataFieldMask, generate_camera_directions_into, generate_camera_rays_into,
     unproject_camera_pixel,
 };
-use fs_query::sdf::octree_sdf::TriangleBvh;
+use fs_query::sdf::ParametricSdf;
+use fs_query::sdf::octree_sdf::{OctreeSdf, TriangleBvh};
 use fs_scenario::sensor::robotics::{
     CollisionTargetRef as ScenCollisionTargetRef, FrameAxis as ScenFrameAxis,
     FrameTargetRef as ScenFrameTargetRef,
@@ -296,8 +297,14 @@ pub struct RoboticsImportOptions {
     pub hull_geoms: BTreeMap<String, Arc<ConvexHull>>,
     /// Caller-supplied heightfield charts keyed by MJCF hfield asset name.
     pub heightfields: BTreeMap<String, Arc<HeightFieldChart>>,
-    /// When `false` (default), colliding `Mesh`/`Hfield` geoms without a
-    /// matching asset in `mesh_geoms`/`heightfields` refuse fail-closed.
+    /// Caller-supplied [`ParametricSdf`] overrides for `<geom type="sdf"/>`,
+    /// keyed by geom name, `<plugin instance="..."/>`, or `mesh="..."` asset name.
+    pub parametric_sdfs: BTreeMap<String, ParametricSdf>,
+    /// Caller-supplied [`OctreeSdf`] assets for `<geom type="sdf"/>`,
+    /// keyed by geom name, `<plugin instance="..."/>`, or `mesh="..."` asset name.
+    pub octree_sdfs: BTreeMap<String, Arc<OctreeSdf>>,
+    /// When `false` (default), colliding `Mesh`/`Hfield`/`Sdf` geoms without a
+    /// matching asset or built-in `mujoco.sdf.*` plugin refuse fail-closed.
     /// When `true`, they are skipped and counted in [`RoboticsSceneLoadReceipt::skipped_non_primitive_geoms`].
     pub skip_unsupported_shapes: bool,
 }
@@ -311,6 +318,8 @@ impl Default for RoboticsImportOptions {
             mesh_geoms: BTreeMap::new(),
             hull_geoms: BTreeMap::new(),
             heightfields: BTreeMap::new(),
+            parametric_sdfs: BTreeMap::new(),
+            octree_sdfs: BTreeMap::new(),
             skip_unsupported_shapes: false,
         }
     }
@@ -1235,7 +1244,10 @@ impl LoadedRoboticsScene {
         let mut mocap_sensor_geoms = Vec::new();
         let mut sensor_geom_idx = 0usize;
         for g in &imported.geoms {
-            if matches!(g.shape, LoweredShape::Mesh { .. } | LoweredShape::Hfield { .. }) {
+            if matches!(
+                g.shape,
+                LoweredShape::Mesh { .. } | LoweredShape::Hfield { .. } | LoweredShape::Sdf { .. }
+            ) {
                 continue;
             }
             if let Some(mid) = g.mocap_body {
@@ -5941,10 +5953,12 @@ fn apply_mjcf_option_to_config(
         cfg.enable_euler_damp = true;
     } else if opt.integrator.eq_ignore_ascii_case("implicit") {
         cfg.integrator = ArticulatedIntegrator::DiscreteMetric;
+    } else if opt.integrator.eq_ignore_ascii_case("implicitfull") {
+        cfg.integrator = ArticulatedIntegrator::ImplicitFull;
     } else if opt.integrator.eq_ignore_ascii_case("RK4") {
         return Err(RoboticsImportError::InvalidParameter {
             field: "option.integrator",
-            detail: "MJCF RK4 integrator is unsupported by constrained RoboticsWorld; select Euler, implicitfast, or implicit (or set apply_mjcf_options = false)".to_owned(),
+            detail: "MJCF RK4 integrator is unsupported by constrained RoboticsWorld; select Euler, implicitfast, implicit, or implicitfull (or set apply_mjcf_options = false)".to_owned(),
         });
     }
 
@@ -6078,6 +6092,44 @@ fn lowered_shape_fluid_semiaxes(
             let sz = lo[2].abs().max(hi[2].abs());
             (sx > 0.0 && sy > 0.0 && sz > 0.0).then_some([sx, sy, sz])
         }),
+        LoweredShape::Sdf {
+            name,
+            plugin_instance,
+            plugin_name,
+            config,
+        } => {
+            let aabb = opts
+                .octree_sdfs
+                .get(name)
+                .or_else(|| {
+                    plugin_instance
+                        .as_deref()
+                        .and_then(|inst| opts.octree_sdfs.get(inst))
+                })
+                .map(|oct| oct.mesh_aabb())
+                .or_else(|| {
+                    opts.parametric_sdfs
+                        .get(name)
+                        .or_else(|| {
+                            plugin_instance
+                                .as_deref()
+                                .and_then(|inst| opts.parametric_sdfs.get(inst))
+                        })
+                        .copied()
+                        .or_else(|| {
+                            plugin_name
+                                .as_deref()
+                                .and_then(|p| build_builtin_parametric_sdf(p, config).ok().flatten())
+                        })
+                        .map(|sdf| sdf.local_aabb())
+                });
+            aabb.and_then(|(lo, hi)| {
+                let sx = 0.5 * (hi[0] - lo[0]);
+                let sy = 0.5 * (hi[1] - lo[1]);
+                let sz = 0.5 * (hi[2] - lo[2]);
+                (sx > 0.0 && sy > 0.0 && sz > 0.0).then_some([sx, sy, sz])
+            })
+        }
         LoweredShape::Plane | LoweredShape::Hfield { .. } => None,
     }
 }
@@ -6140,8 +6192,347 @@ fn convert_shape(
                 });
             }
         }
+        LoweredShape::Sdf {
+            name,
+            plugin_instance,
+            plugin_name,
+            config,
+        } => {
+            if let Some(oct) = opts
+                .octree_sdfs
+                .get(geom_label)
+                .or_else(|| {
+                    plugin_instance
+                        .as_deref()
+                        .and_then(|inst| opts.octree_sdfs.get(inst))
+                })
+                .or_else(|| opts.octree_sdfs.get(name))
+            {
+                WorldShape::OctreeSdf(Arc::clone(oct))
+            } else if let Some(&sdf) = opts
+                .parametric_sdfs
+                .get(geom_label)
+                .or_else(|| {
+                    plugin_instance
+                        .as_deref()
+                        .and_then(|inst| opts.parametric_sdfs.get(inst))
+                })
+                .or_else(|| opts.parametric_sdfs.get(name))
+            {
+                sdf.validate()
+                    .map_err(|e| RoboticsImportError::InvalidParameter {
+                        field: "sdf.parametric",
+                        detail: format!("geom {geom_label:?}: {e}"),
+                    })?;
+                WorldShape::ParametricSdf(sdf)
+            } else if let Some(plugin) = plugin_name.as_deref() {
+                if let Some(sdf) = build_builtin_parametric_sdf(plugin, config)? {
+                    sdf.validate()
+                        .map_err(|e| RoboticsImportError::InvalidParameter {
+                            field: "sdf.plugin",
+                            detail: format!("geom {geom_label:?} ({plugin}): {e}"),
+                        })?;
+                    WorldShape::ParametricSdf(sdf)
+                } else if opts.skip_unsupported_shapes {
+                    return Ok(None);
+                } else {
+                    return Err(RoboticsImportError::MissingCollisionAsset {
+                        geom: geom_label.to_owned(),
+                        kind: "sdf",
+                        asset: plugin.to_owned(),
+                    });
+                }
+            } else if opts.skip_unsupported_shapes {
+                return Ok(None);
+            } else {
+                let asset = plugin_instance
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| name.clone());
+                return Err(RoboticsImportError::MissingCollisionAsset {
+                    geom: geom_label.to_owned(),
+                    kind: "sdf",
+                    asset,
+                });
+            }
+        }
     };
     Ok(Some(ws))
+}
+
+fn parse_sdf_f64(
+    config: &BTreeMap<String, String>,
+    keys: &[&str],
+    default: f64,
+    field: &'static str,
+) -> Result<f64, RoboticsImportError> {
+    for &k in keys {
+        if let Some(raw) = config.get(k) {
+            let v = raw
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| RoboticsImportError::InvalidParameter {
+                    field,
+                    detail: format!("invalid f64 value {raw:?} for SDF config key {k:?}"),
+                })?;
+            if !v.is_finite() {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field,
+                    detail: format!("non-finite f64 value {raw:?} for SDF config key {k:?}"),
+                });
+            }
+            return Ok(v);
+        }
+    }
+    Ok(default)
+}
+
+fn parse_sdf_u32(
+    config: &BTreeMap<String, String>,
+    keys: &[&str],
+    default: u32,
+    field: &'static str,
+) -> Result<u32, RoboticsImportError> {
+    for &k in keys {
+        if let Some(raw) = config.get(k) {
+            let trimmed = raw.trim();
+            if let Ok(v) = trimmed.parse::<u32>() {
+                return Ok(v);
+            }
+            if let Ok(vf) = trimmed.parse::<f64>()
+                && vf.is_finite()
+                && vf >= 0.0
+                && (vf - vf.round()).abs() <= 1.0e-9
+                && vf <= f64::from(u32::MAX)
+            {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                return Ok(vf.round() as u32);
+            }
+            return Err(RoboticsImportError::InvalidParameter {
+                field,
+                detail: format!("invalid u32 value {raw:?} for SDF config key {k:?}"),
+            });
+        }
+    }
+    Ok(default)
+}
+
+fn parse_sdf_bool(
+    config: &BTreeMap<String, String>,
+    keys: &[&str],
+    default: bool,
+    field: &'static str,
+) -> Result<bool, RoboticsImportError> {
+    for &k in keys {
+        if let Some(raw) = config.get(k) {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" => return Ok(true),
+                "false" | "0" | "no" => return Ok(false),
+                _ => {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field,
+                        detail: format!("invalid bool value {raw:?} for SDF config key {k:?}"),
+                    });
+                }
+            }
+        }
+    }
+    Ok(default)
+}
+
+fn build_builtin_parametric_sdf(
+    plugin: &str,
+    config: &BTreeMap<String, String>,
+) -> Result<Option<ParametricSdf>, RoboticsImportError> {
+    match plugin {
+        "mujoco.sdf.torus" => {
+            let major_radius_m = parse_sdf_f64(
+                config,
+                &["major_radius_m", "radius1"],
+                0.35,
+                "sdf.torus.radius1",
+            )?;
+            let minor_radius_m = parse_sdf_f64(
+                config,
+                &["minor_radius_m", "radius2"],
+                0.15,
+                "sdf.torus.radius2",
+            )?;
+            Ok(Some(ParametricSdf::Torus {
+                major_radius_m,
+                minor_radius_m,
+            }))
+        }
+        "mujoco.sdf.bowl" => {
+            let radius_m = parse_sdf_f64(config, &["radius_m", "radius"], 1.0, "sdf.bowl.radius")?;
+            let rim_height_m =
+                parse_sdf_f64(config, &["rim_height_m", "height"], 0.4, "sdf.bowl.height")?;
+            let wall_half_thickness_m = parse_sdf_f64(
+                config,
+                &["wall_half_thickness_m", "thickness"],
+                0.02,
+                "sdf.bowl.thickness",
+            )?;
+            Ok(Some(ParametricSdf::Bowl {
+                radius_m,
+                rim_height_m,
+                wall_half_thickness_m,
+            }))
+        }
+        "mujoco.sdf.bolt" => {
+            let pitch_radius_m =
+                parse_sdf_f64(config, &["pitch_radius_m", "radius"], 0.26, "sdf.bolt.radius")?;
+            let thread_pitch_m = parse_sdf_f64(
+                config,
+                &["thread_pitch_m"],
+                0.35 * pitch_radius_m,
+                "sdf.bolt.thread_pitch_m",
+            )?;
+            let thread_depth_m = parse_sdf_f64(
+                config,
+                &["thread_depth_m"],
+                0.18 * pitch_radius_m,
+                "sdf.bolt.thread_depth_m",
+            )?;
+            let shank_length_m = parse_sdf_f64(
+                config,
+                &["shank_length_m"],
+                4.0 * pitch_radius_m,
+                "sdf.bolt.shank_length_m",
+            )?;
+            let head_apothem_m = parse_sdf_f64(
+                config,
+                &["head_apothem_m"],
+                1.65 * pitch_radius_m,
+                "sdf.bolt.head_apothem_m",
+            )?;
+            let head_height_m = parse_sdf_f64(
+                config,
+                &["head_height_m"],
+                1.3 * pitch_radius_m,
+                "sdf.bolt.head_height_m",
+            )?;
+            let chamfer_m = parse_sdf_f64(
+                config,
+                &["chamfer_m"],
+                0.1 * pitch_radius_m,
+                "sdf.bolt.chamfer_m",
+            )?;
+            let right_handed =
+                parse_sdf_bool(config, &["right_handed"], true, "sdf.bolt.right_handed")?;
+            Ok(Some(ParametricSdf::Bolt {
+                pitch_radius_m,
+                thread_pitch_m,
+                thread_depth_m,
+                shank_length_m,
+                head_apothem_m,
+                head_height_m,
+                chamfer_m,
+                right_handed,
+            }))
+        }
+        "mujoco.sdf.nut" => {
+            let pitch_radius_m =
+                parse_sdf_f64(config, &["pitch_radius_m", "radius"], 0.26, "sdf.nut.radius")?;
+            let thread_pitch_m = parse_sdf_f64(
+                config,
+                &["thread_pitch_m"],
+                0.35 * pitch_radius_m,
+                "sdf.nut.thread_pitch_m",
+            )?;
+            let thread_depth_m = parse_sdf_f64(
+                config,
+                &["thread_depth_m"],
+                0.18 * pitch_radius_m,
+                "sdf.nut.thread_depth_m",
+            )?;
+            let clearance_m = parse_sdf_f64(
+                config,
+                &["clearance_m"],
+                0.04 * pitch_radius_m,
+                "sdf.nut.clearance_m",
+            )?;
+            let outer_apothem_m = parse_sdf_f64(
+                config,
+                &["outer_apothem_m"],
+                1.65 * pitch_radius_m,
+                "sdf.nut.outer_apothem_m",
+            )?;
+            let height_m = parse_sdf_f64(
+                config,
+                &["height_m"],
+                1.6 * pitch_radius_m,
+                "sdf.nut.height_m",
+            )?;
+            let chamfer_m = parse_sdf_f64(
+                config,
+                &["chamfer_m"],
+                0.1 * pitch_radius_m,
+                "sdf.nut.chamfer_m",
+            )?;
+            let right_handed =
+                parse_sdf_bool(config, &["right_handed"], true, "sdf.nut.right_handed")?;
+            Ok(Some(ParametricSdf::Nut {
+                pitch_radius_m,
+                thread_pitch_m,
+                thread_depth_m,
+                outer_apothem_m,
+                height_m,
+                clearance_m,
+                chamfer_m,
+                right_handed,
+            }))
+        }
+        "mujoco.sdf.gear" => {
+            let pitch_diameter_m = parse_sdf_f64(
+                config,
+                &["pitch_diameter_m", "diameter"],
+                2.8,
+                "sdf.gear.diameter",
+            )?;
+            let teeth = parse_sdf_u32(config, &["teeth"], 25, "sdf.gear.teeth")?;
+            let thickness_m = parse_sdf_f64(
+                config,
+                &["thickness_m", "thickness"],
+                0.2,
+                "sdf.gear.thickness",
+            )?;
+            let raw_inner = parse_sdf_f64(
+                config,
+                &["bore_diameter_m", "innerdiameter"],
+                -1.0,
+                "sdf.gear.innerdiameter",
+            )?;
+            let bore_diameter_m = if raw_inner < 0.0 { 0.0 } else { raw_inner };
+            let pressure_angle_rad = parse_sdf_f64(
+                config,
+                &["pressure_angle_rad"],
+                20.0_f64.to_radians(),
+                "sdf.gear.pressure_angle_rad",
+            )?;
+            let phase_angle_rad = if config.contains_key("phase_angle_rad") {
+                parse_sdf_f64(config, &["phase_angle_rad"], 0.0, "sdf.gear.phase_angle_rad")?
+            } else {
+                parse_sdf_f64(config, &["alpha"], 0.0, "sdf.gear.alpha")?.to_radians()
+            };
+            let tip_fillet_m = parse_sdf_f64(
+                config,
+                &["tip_fillet_m"],
+                0.0035 * pitch_diameter_m,
+                "sdf.gear.tip_fillet_m",
+            )?;
+            Ok(Some(ParametricSdf::InvoluteGear {
+                pitch_diameter_m,
+                teeth,
+                thickness_m,
+                bore_diameter_m,
+                pressure_angle_rad,
+                phase_angle_rad,
+                tip_fillet_m,
+            }))
+        }
+        _ => Ok(None),
+    }
 }
 
 fn convert_condim(condim: u8) -> Result<ContactDim, RoboticsImportError> {
@@ -10604,5 +10995,171 @@ endsolid unit_cube
             x_after > x_before + 0.10,
             "live spring-damper drag must pull mover toward +X target (before={x_before}, after={x_after})"
         );
+    }
+
+    #[test]
+    fn mjcf_sdf_plugins_bowl_and_torus_contact_render_and_pick() {
+        // Real MuJoCo <extension><plugin plugin="mujoco.sdf.{bowl,torus,gear}"/> XML
+        // loaded directly through LoadedRoboticsScene::from_mjcf_str with ZERO manual
+        // Rust shape boilerplate!
+        let xml = r#"
+<mujoco model="sdf_bowl_and_torus">
+  <compiler angle="degree"/>
+  <option timestep="0.005" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <extension>
+    <plugin plugin="mujoco.sdf.bowl">
+      <instance name="bowl_inst">
+        <config key="radius" value="0.50"/>
+        <config key="height" value="0.0"/>
+        <config key="thickness" value="0.02"/>
+      </instance>
+    </plugin>
+    <plugin plugin="mujoco.sdf.torus">
+      <instance name="torus_inst">
+        <config key="radius1" value="0.16"/>
+        <config key="radius2" value="0.04"/>
+      </instance>
+    </plugin>
+    <plugin plugin="mujoco.sdf.gear">
+      <instance name="gear_inst">
+        <config key="diameter" value="0.30"/>
+        <config key="teeth" value="18"/>
+        <config key="thickness" value="0.04"/>
+        <config key="innerdiameter" value="0.06"/>
+      </instance>
+    </plugin>
+  </extension>
+  <asset>
+    <mesh name="bowl_mesh">
+      <plugin instance="bowl_inst"/>
+    </mesh>
+  </asset>
+  <worldbody>
+    <camera name="top_cam" pos="0 0 1.2" fovy="55"/>
+    <geom name="bowl_geom" type="sdf" mesh="bowl_mesh" pos="0 0 0.60" rgba="0.2 0.7 0.9 1"/>
+    <geom name="gear_geom" type="sdf" pos="1.5 0 0.20" rgba="0.8 0.6 0.2 1">
+      <plugin instance="gear_inst"/>
+    </geom>
+    <body name="ball" pos="0.05 0.0 0.45">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.002 0.002 0.002"/>
+      <geom name="ball_geom" type="sphere" size="0.08" rgba="0.9 0.2 0.2 1"/>
+    </body>
+    <body name="ring" pos="-1.2 0.0 0.50">
+      <freejoint/>
+      <geom name="ring_geom" type="sdf" density="500" rgba="0.2 0.8 0.3 1">
+        <plugin instance="torus_inst"/>
+      </geom>
+    </body>
+  </worldbody>
+</mujoco>"#;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load MJCF with mujoco.sdf.{bowl,torus,gear} plugins");
+
+        // 1. Dynamic torus body without explicit <inertial> got exact analytical torus mass!
+        //    V = 2 * pi^2 * 0.16 * 0.04^2 = 0.00505323 m^3, m = 500 * V = 2.5266 kg.
+        let expected_torus_mass =
+            500.0 * 2.0 * core::f64::consts::PI * core::f64::consts::PI * 0.16 * 0.04 * 0.04;
+        let ring_mass = scene.world.model().links()[1].inertia().mass();
+        assert!(
+            (ring_mass - expected_torus_mass).abs() < 1.0e-9,
+            "ring_mass={ring_mass} != expected analytical torus mass {expected_torus_mass}"
+        );
+
+        // 2. Sphere drops into the hollow hemispherical bowl cavity (inner bottom at z = 0.60 - 0.50 + 0.02 = 0.12 m,
+        //    so ball center settles near z = 0.12 + 0.08 = 0.20 m) and does NOT fall through!
+        let mut saw_bowl_contact = false;
+        for _ in 0..140 {
+            let rep = scene.step_ctrl(0.005, &[]).expect("step bowl contact");
+            if rep.contact_count > 0 {
+                saw_bowl_contact = true;
+            }
+        }
+        let ball_z = scene
+            .body_pose_by_name("ball")
+            .expect("ball pose")
+            .translation()
+            .z;
+        assert!(saw_bowl_contact, "sphere must generate real SDF contact with hollow bowl");
+        assert!(
+            ball_z > 0.16 && ball_z < 0.26,
+            "sphere must settle inside the hollow bowl bottom (~0.20 m), got z={ball_z}"
+        );
+        // Meanwhile the un-supported dynamic ring falls freely under gravity.
+        let ring_z = scene
+            .body_pose_by_name("ring")
+            .expect("ring pose")
+            .translation()
+            .z;
+        assert!(ring_z < 0.0, "free torus must fall under gravity, got z={ring_z}");
+
+        // 3. Multi-channel VLA camera renders depth/normals/segmentation of the SDF bowl & ball!
+        let frame = scene
+            .render_camera_channels(
+                "top_cam",
+                16,
+                16,
+                10.0,
+                false,
+                CameraOutputMask::ALL,
+            )
+            .expect("render top_cam over SDF bowl");
+        let valid_pixels = frame.depth_m.iter().filter(|&&d| d > 0.0 && d.is_finite()).count();
+        assert!(
+            valid_pixels > 40,
+            "camera looking down into SDF bowl must hit bowl & ball (valid={valid_pixels})"
+        );
+
+        // 4. Live 3D camera picking resolves the SDF bowl geom by name!
+        let mut picked_bowl = false;
+        for py in 0..16 {
+            for px in 0..16 {
+                if let Some(hit) = scene
+                    .pick_camera_pixel("top_cam", 16, 16, px, py, 10.0, false)
+                    .expect("pick sdf pixel")
+                    && hit.geom_name.as_deref() == Some("bowl_geom")
+                {
+                    picked_bowl = true;
+                    break;
+                }
+            }
+            if picked_bowl {
+                break;
+            }
+        }
+        assert!(picked_bowl, "3D camera picking must hit the MJCF SDF bowl_geom");
+
+        // 5. Caller-supplied ParametricSdf override works for an un-plugged <geom type="sdf"/>!
+        let override_xml = r#"
+<mujoco model="sdf_override">
+  <worldbody>
+    <geom name="custom_torus" type="sdf" pos="0 0 0"/>
+    <body name="ball" pos="0.3 0 0.3">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+      <geom type="sphere" size="0.05"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut opts = RoboticsImportOptions::default();
+        opts.parametric_sdfs.insert(
+            "custom_torus".to_owned(),
+            ParametricSdf::Torus {
+                major_radius_m: 0.30,
+                minor_radius_m: 0.06,
+            },
+        );
+        let mut sc_ov = LoadedRoboticsScene::from_mjcf_str(
+            override_xml,
+            &RobotImportOptions::default(),
+            &opts,
+        )
+        .expect("load SDF override");
+        let _ = sc_ov.step_ctrl(0.005, &[]).expect("step override");
     }
 }

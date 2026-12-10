@@ -709,7 +709,7 @@ pub struct MjcfOption {
     pub density_kg_m3: f64,
     /// Medium dynamic viscosity `[Pa·s]`.
     pub viscosity_pa_s: f64,
-    /// Integrator keyword (`"Euler"`, `"RK4"`, `"implicit"`, `"implicitfast"`).
+    /// Integrator keyword (`"Euler"`, `"RK4"`, `"implicit"`, `"implicitfast"`, `"implicitfull"`).
     pub integrator: String,
     /// Friction cone (`"pyramidal"` or `"elliptic"`).
     pub cone: String,
@@ -780,6 +780,17 @@ pub struct MjcfDefaultClass {
     pub defaults: BTreeMap<String, BTreeMap<String, String>>,
 }
 
+/// `<extension><plugin plugin="..."><instance name="..."><config .../></instance></plugin></extension>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MjcfPluginInstance {
+    /// Registered plugin identifier (e.g. `"mujoco.sdf.bowl"`, `"mujoco.sdf.torus"`).
+    pub plugin: String,
+    /// Instance name referenced by `<plugin instance="..."/>` on `<geom>` or `<mesh>`.
+    pub name: String,
+    /// Ordered key-value `<config key="..." value="..."/>` parameters.
+    pub config: BTreeMap<String, String>,
+}
+
 /// `<asset><mesh .../></asset>`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MjcfMeshAsset {
@@ -803,6 +814,8 @@ pub struct MjcfMeshAsset {
     pub faces: Vec<[u32; 3]>,
     /// Optional `maxhullvert`.
     pub max_hull_vert: Option<usize>,
+    /// Optional `<plugin instance="..."/>` reference (e.g. MuJoCo SDF plugins).
+    pub plugin_instance: Option<String>,
 }
 
 /// `<asset><hfield .../></asset>`.
@@ -1096,6 +1109,8 @@ pub struct MjcfGeom {
     pub mesh: Option<String>,
     /// Optional heightfield asset name (for `MjcfGeomType::Hfield`).
     pub hfield: Option<String>,
+    /// Optional `<plugin instance="..."/>` reference (for `MjcfGeomType::Sdf`).
+    pub plugin_instance: Option<String>,
     /// Local-frame 6D moving surface velocity `[vx, vy, vz, wx, wy, wz]` (`[m/s, rad/s]`)
     /// for conveyor belts, powered rollers, and spinning turntables (MuJoCo `geom_surfacevel`).
     pub surface_vel: [f64; 6],
@@ -2019,6 +2034,8 @@ pub struct MjcfDocument {
     pub option: MjcfOption,
     /// Parsed `<default>` class hierarchy (`class_name -> MjcfDefaultClass`).
     pub defaults: BTreeMap<String, MjcfDefaultClass>,
+    /// Parsed `<extension><plugin><instance>` declarations (e.g. `mujoco.sdf.*`).
+    pub plugin_instances: Vec<MjcfPluginInstance>,
     /// Assets library.
     pub assets: MjcfAssets,
     /// Static geoms declared directly inside `<worldbody>`.
@@ -2124,6 +2141,19 @@ pub fn parse_mjcf_bytes(
                 parse_default_block(child, None, &mut defaults, options.parse_mode, &mut receipt)?;
             }
             _ => {}
+        }
+    }
+
+    // Pass 1b: <extension>.
+    let mut plugin_instances = Vec::new();
+    for child in &top_children {
+        if child.name == "extension" {
+            parse_extension_section(
+                child,
+                options.parse_mode,
+                &mut plugin_instances,
+                &mut receipt,
+            )?;
         }
     }
 
@@ -2245,7 +2275,8 @@ pub fn parse_mjcf_bytes(
 
     for child in &top_children {
         match child.name.as_str() {
-            "compiler" | "option" | "default" | "asset" | "worldbody" | "tendon" | "actuator" => {}
+            "compiler" | "option" | "default" | "extension" | "asset" | "worldbody" | "tendon"
+            | "actuator" => {}
             "size" => {
                 check_allowed_attrs_raw(
                     child,
@@ -2380,6 +2411,7 @@ pub fn parse_mjcf_bytes(
         compiler,
         option,
         defaults,
+        plugin_instances,
         assets,
         world_geoms,
         world_sites,
@@ -2875,7 +2907,10 @@ fn parse_option(
     }
     if let Some(v) = el.attr("integrator") {
         let t = v.trim();
-        if !matches!(t, "Euler" | "RK4" | "implicit" | "implicitfast") {
+        if !matches!(
+            t,
+            "Euler" | "RK4" | "implicit" | "implicitfast" | "implicitfull"
+        ) {
             return Err(MjcfError::InvalidValue {
                 element: "option".to_string(),
                 attribute: "integrator".to_string(),
@@ -3242,6 +3277,106 @@ fn handle_unknown_element(
     }
 }
 
+fn parse_extension_section(
+    el: &XmlElement,
+    mode: ParseMode,
+    plugin_instances: &mut Vec<MjcfPluginInstance>,
+    receipt: &mut RobotImportReceipt,
+) -> Result<(), MjcfError> {
+    check_allowed_attrs_raw(el, &[], mode, receipt)?;
+    for child in &el.children {
+        if child.name == "plugin" {
+            check_allowed_attrs_raw(child, &["plugin"], mode, receipt)?;
+            let plugin = child
+                .attr("plugin")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| MjcfError::InvalidValue {
+                    element: "plugin".to_string(),
+                    attribute: "plugin".to_string(),
+                    detail: "<extension><plugin> requires non-empty plugin attribute".to_string(),
+                    at: child.span,
+                })?
+                .to_string();
+            for inst_el in &child.children {
+                if inst_el.name == "instance" {
+                    check_allowed_attrs_raw(inst_el, &["name"], mode, receipt)?;
+                    let name = inst_el
+                        .attr("name")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| MjcfError::InvalidValue {
+                            element: "instance".to_string(),
+                            attribute: "name".to_string(),
+                            detail: "<extension><plugin><instance> requires non-empty name attribute"
+                                .to_string(),
+                            at: inst_el.span,
+                        })?
+                        .to_string();
+                    let mut config = BTreeMap::new();
+                    for cfg_el in &inst_el.children {
+                        if cfg_el.name == "config" {
+                            check_allowed_attrs_raw(cfg_el, &["key", "value"], mode, receipt)?;
+                            let key = cfg_el
+                                .attr("key")
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .ok_or_else(|| MjcfError::InvalidValue {
+                                    element: "config".to_string(),
+                                    attribute: "key".to_string(),
+                                    detail: "<config> requires non-empty key attribute".to_string(),
+                                    at: cfg_el.span,
+                                })?
+                                .to_string();
+                            let value = cfg_el
+                                .attr("value")
+                                .ok_or_else(|| MjcfError::InvalidValue {
+                                    element: "config".to_string(),
+                                    attribute: "value".to_string(),
+                                    detail: "<config> requires value attribute".to_string(),
+                                    at: cfg_el.span,
+                                })?
+                                .trim()
+                                .to_string();
+                            config.insert(key, value);
+                        } else {
+                            handle_unknown_element(
+                                "instance",
+                                cfg_el,
+                                mode,
+                                receipt,
+                                "unsupported child inside <instance>",
+                            )?;
+                        }
+                    }
+                    plugin_instances.push(MjcfPluginInstance {
+                        plugin: plugin.clone(),
+                        name,
+                        config,
+                    });
+                } else {
+                    handle_unknown_element(
+                        "plugin",
+                        inst_el,
+                        mode,
+                        receipt,
+                        "unsupported child inside <extension><plugin>",
+                    )?;
+                }
+            }
+        } else {
+            handle_unknown_element(
+                "extension",
+                child,
+                mode,
+                receipt,
+                "unsupported child inside <extension>",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 fn parse_asset_section(
     el: &XmlElement,
@@ -3423,6 +3558,33 @@ fn parse_asset_section(
                     .get("maxhullvert")
                     .map(|s| parse_usize_scalar("mesh", "maxhullvert", s, child.span))
                     .transpose()?;
+                let mut plugin_instance = None;
+                for sub in &child.children {
+                    if sub.name == "plugin" {
+                        check_allowed_attrs_raw(sub, &["instance"], options.parse_mode, receipt)?;
+                        let inst = sub.attr("instance").map(str::trim).filter(|s| !s.is_empty());
+                        match inst {
+                            Some(name) => plugin_instance = Some(name.to_string()),
+                            None => {
+                                return Err(MjcfError::InvalidValue {
+                                    element: "plugin".to_string(),
+                                    attribute: "instance".to_string(),
+                                    detail: "<mesh><plugin> requires non-empty instance attribute"
+                                        .to_string(),
+                                    at: sub.span,
+                                });
+                            }
+                        }
+                    } else {
+                        handle_unknown_element(
+                            "mesh",
+                            sub,
+                            options.parse_mode,
+                            receipt,
+                            "unsupported child inside <mesh>",
+                        )?;
+                    }
+                }
                 assets.meshes.push(MjcfMeshAsset {
                     name,
                     file: raw_file,
@@ -3434,6 +3596,7 @@ fn parse_asset_section(
                     vertices,
                     faces,
                     max_hull_vert,
+                    plugin_instance,
                 });
             }
             "hfield" => {
@@ -4932,6 +5095,33 @@ fn parse_mjcf_geom(
         None => [0.5, 0.25, 1.5, 1.0, 1.0],
     };
 
+    let mut plugin_instance = None;
+    for sub in &el.children {
+        if sub.name == "plugin" {
+            check_allowed_attrs_raw(sub, &["instance"], mode, receipt)?;
+            let inst = sub.attr("instance").map(str::trim).filter(|s| !s.is_empty());
+            match inst {
+                Some(name) => plugin_instance = Some(name.to_string()),
+                None => {
+                    return Err(MjcfError::InvalidValue {
+                        element: "plugin".to_string(),
+                        attribute: "instance".to_string(),
+                        detail: "<geom><plugin> requires non-empty instance attribute".to_string(),
+                        at: sub.span,
+                    });
+                }
+            }
+        } else {
+            handle_unknown_element(
+                "geom",
+                sub,
+                mode,
+                receipt,
+                "unsupported child inside <geom>",
+            )?;
+        }
+    }
+
     Ok(MjcfGeom {
         name: merged.get("name").cloned(),
         geom_type,
@@ -4959,6 +5149,7 @@ fn parse_mjcf_geom(
         rgba,
         mesh: merged.get("mesh").cloned(),
         hfield: merged.get("hfield").cloned(),
+        plugin_instance,
         surface_vel,
         fluid_shape_ellipsoid,
         fluid_coef,

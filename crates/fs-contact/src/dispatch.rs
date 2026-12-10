@@ -30,8 +30,8 @@ use crate::multiccd::{
 };
 use crate::primitives::{self, PairRoute, PrimitiveContactError};
 use crate::sdf::{
-    SdfCollisionConfig, SdfCollisionError, SdfContact, SdfContactScratch, collide_mesh_sdf_into,
-    collide_sdf_into,
+    SdfCollisionConfig, SdfCollisionError, SdfContact, SdfContactScratch, build_frame_safe,
+    collide_mesh_sdf_into, collide_sdf_into,
 };
 
 /// Any narrowphase collider shape supported by `fs-contact`.
@@ -465,6 +465,76 @@ pub fn collide_geom_pair(
                 route: NarrowphaseRoute::SdfPair,
                 swapped: false,
             })
+        }
+        (Sdf(sa), Primitive(ColliderShape::Sphere { radius }))
+            if sa.is_exact_signed_distance() =>
+        {
+            let mut sdf_cfg = config.sdf;
+            sdf_cfg.margin = max_margin_propagating_invalid(
+                sdf_cfg.margin,
+                combined_query_margin(query.margin, a.margin, b.margin),
+            );
+            sdf_cfg.validate().map_err(DispatchError::Sdf)?;
+            ColliderShape::Sphere { radius }
+                .validate()
+                .map_err(|e| DispatchError::Primitive(PrimitiveContactError::Geometry(e)))?;
+            b.pose
+                .validate()
+                .map_err(|e| DispatchError::Primitive(PrimitiveContactError::Geometry(e)))?;
+            let pa = PosedSdf::new(sa, a.pose)
+                .map_err(|e| DispatchError::Primitive(PrimitiveContactError::Geometry(e)))?;
+            let center = b.pose.position;
+            let dist_center = pa.distance_world(center);
+            let detect_threshold = sdf_cfg.detect_threshold();
+            if dist_center.is_finite() {
+                let contact_dist = dist_center - radius;
+                if contact_dist > detect_threshold {
+                    return Ok(DispatchReceipt {
+                        count: 0,
+                        route: NarrowphaseRoute::SdfPair,
+                        swapped: false,
+                    });
+                }
+                let g = pa.gradient_world(center);
+                let gn = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+                if gn.is_finite() && gn > 0.5 {
+                    if out.is_empty() {
+                        return Err(DispatchError::OutputBufferTooSmall {
+                            needed: 1,
+                            available: 0,
+                        });
+                    }
+                    let inv_gn = 1.0 / gn;
+                    let n_unit = [g[0] * inv_gn, g[1] * inv_gn, g[2] * inv_gn];
+                    let [normal, tangent1, tangent2] =
+                        build_frame_safe(n_unit, sdf_cfg.tangent_hint_world);
+                    let mid_offset = 0.5 * (dist_center + radius);
+                    let position = [
+                        center[0] - mid_offset * normal[0],
+                        center[1] - mid_offset * normal[1],
+                        center[2] - mid_offset * normal[2],
+                    ];
+                    out[0] = ContactPoint {
+                        position,
+                        normal,
+                        tangent1,
+                        tangent2,
+                        distance: contact_dist,
+                    };
+                    return Ok(DispatchReceipt {
+                        count: 1,
+                        route: NarrowphaseRoute::SdfPair,
+                        swapped: false,
+                    });
+                }
+            }
+            // Degenerate medial-axis fallback (e.g. sphere center on torus symmetry axis).
+            let gb = PosedGeom {
+                collider: Sdf(sdf_from_primitive(ColliderShape::Sphere { radius })),
+                pose: b.pose,
+                margin: b.margin,
+            };
+            collide_geom_pair(a, &gb, query, config, scratch, warm_start, out)
         }
         (Sdf(_), Primitive(sb)) => {
             let gb = PosedGeom {

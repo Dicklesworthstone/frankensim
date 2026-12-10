@@ -144,6 +144,7 @@ pub fn write_mjcf_with_options(
     if options.emit_defaults {
         write_defaults(&mut w, &doc.defaults);
     }
+    write_extensions(&mut w, &doc.plugin_instances);
     write_assets(&mut w, &doc.assets)?;
     write_worldbody(&mut w, doc, angle_unit, auto_limits)?;
     write_contact(&mut w, &doc.contact_pairs, &doc.contact_excludes)?;
@@ -607,6 +608,41 @@ fn write_default_node(
     w.push_str("</default>\n");
 }
 
+fn write_extensions(w: &mut XmlWriter, instances: &[crate::mjcf::MjcfPluginInstance]) {
+    if instances.is_empty() {
+        return;
+    }
+    w.indent(1);
+    w.push_str("<extension>\n");
+    for inst in instances {
+        w.indent(2);
+        w.push_str("<plugin");
+        w.attr_str("plugin", &inst.plugin);
+        w.push_str(">\n");
+        w.indent(3);
+        w.push_str("<instance");
+        w.attr_str("name", &inst.name);
+        if inst.config.is_empty() {
+            w.push_str("/>\n");
+        } else {
+            w.push_str(">\n");
+            for (k, v) in &inst.config {
+                w.indent(4);
+                w.push_str("<config");
+                w.attr_str("key", k);
+                w.attr_str("value", v);
+                w.push_str("/>\n");
+            }
+            w.indent(3);
+            w.push_str("</instance>\n");
+        }
+        w.indent(2);
+        w.push_str("</plugin>\n");
+    }
+    w.indent(1);
+    w.push_str("</extension>\n");
+}
+
 fn write_assets(w: &mut XmlWriter, assets: &MjcfAssets) -> Result<(), MjcfWriteError> {
     if assets.meshes.is_empty()
         && assets.hfields.is_empty()
@@ -744,7 +780,17 @@ fn write_mesh_asset(w: &mut XmlWriter, m: &MjcfMeshAsset) -> Result<(), MjcfWrit
     if let Some(mhv) = m.max_hull_vert {
         w.attr_usize("maxhullvert", mhv);
     }
-    w.push_str("/>\n");
+    if let Some(ref inst) = m.plugin_instance {
+        w.push_str(">\n");
+        w.indent(3);
+        w.push_str("<plugin");
+        w.attr_str("instance", inst);
+        w.push_str("/>\n");
+        w.indent(2);
+        w.push_str("</mesh>\n");
+    } else {
+        w.push_str("/>\n");
+    }
     Ok(())
 }
 
@@ -1091,7 +1137,17 @@ fn write_geom(w: &mut XmlWriter, g: &MjcfGeom, depth: usize) -> Result<(), MjcfW
     if !omit || !slice_close(&g.fluid_coef, &DEFAULT_FLUID_COEF) {
         w.attr_f64_slice("geom", "fluidcoef", &g.fluid_coef)?;
     }
-    w.push_str("/>\n");
+    if let Some(ref inst) = g.plugin_instance {
+        w.push_str(">\n");
+        w.indent(depth + 1);
+        w.push_str("<plugin");
+        w.attr_str("instance", inst);
+        w.push_str("/>\n");
+        w.indent(depth);
+        w.push_str("</geom>\n");
+    } else {
+        w.push_str("/>\n");
+    }
     Ok(())
 }
 
@@ -2455,5 +2511,72 @@ mod tests {
         let xml_rad = write_mjcf_str(&doc1).expect("export canonical radian mode");
         let doc3 = parse_mjcf_str(&xml_rad).expect("reparse canonical radian mode");
         assert_eq!(doc3.world_cameras, doc1.world_cameras);
+    }
+
+    #[test]
+    fn extension_sdf_plugins_and_geom_plugin_instances_roundtrip() {
+        let xml = r#"
+<mujoco model="sdf_plugins">
+  <extension>
+    <plugin plugin="mujoco.sdf.bowl">
+      <instance name="bowl_inst">
+        <config key="height" value="0.25"/>
+        <config key="radius" value="0.5"/>
+        <config key="thickness" value="0.02"/>
+      </instance>
+    </plugin>
+    <plugin plugin="mujoco.sdf.torus">
+      <instance name="ring_inst">
+        <config key="radius1" value="0.2"/>
+        <config key="radius2" value="0.05"/>
+      </instance>
+    </plugin>
+  </extension>
+  <asset>
+    <mesh name="bowl_mesh">
+      <plugin instance="bowl_inst"/>
+    </mesh>
+  </asset>
+  <worldbody>
+    <geom name="bowl_geom" type="sdf" mesh="bowl_mesh">
+      <plugin instance="bowl_inst"/>
+    </geom>
+    <body name="ring_body" pos="0 0 0.5">
+      <freejoint/>
+      <geom name="ring_geom" type="sdf">
+        <plugin instance="ring_inst"/>
+      </geom>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let doc1 = parse_mjcf_str(xml).expect("parse sdf plugin xml");
+        assert_eq!(doc1.plugin_instances.len(), 2);
+        assert_eq!(doc1.plugin_instances[0].plugin, "mujoco.sdf.bowl");
+        assert_eq!(doc1.plugin_instances[0].name, "bowl_inst");
+        assert_eq!(
+            doc1.plugin_instances[0].config.get("radius").map(String::as_str),
+            Some("0.5")
+        );
+        assert_eq!(
+            doc1.assets.meshes[0].plugin_instance.as_deref(),
+            Some("bowl_inst")
+        );
+        assert_eq!(
+            doc1.world_geoms[0].plugin_instance.as_deref(),
+            Some("bowl_inst")
+        );
+        assert_eq!(
+            doc1.bodies[0].geoms[0].plugin_instance.as_deref(),
+            Some("ring_inst")
+        );
+
+        let canonical1 = write_mjcf_str(&doc1).expect("export sdf pass 1");
+        let doc2 = parse_mjcf_str(&canonical1).expect("reparse sdf canonical");
+        let canonical2 = write_mjcf_str(&doc2).expect("export sdf pass 2");
+        assert_eq!(canonical1, canonical2, "SDF plugin export must be idempotent");
+        assert_eq!(doc2.plugin_instances, doc1.plugin_instances);
+        assert_eq!(doc2.assets.meshes, doc1.assets.meshes);
+        assert_eq!(doc2.world_geoms, doc1.world_geoms);
+        assert_eq!(doc2.bodies[0].geoms, doc1.bodies[0].geoms);
     }
 }
