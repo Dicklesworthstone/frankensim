@@ -1,0 +1,1231 @@
+//! End-to-end MJCF/URDF bridge into a live [`RoboticsWorld`].
+//!
+//! Lowers an [`ImportedRobotModel`] (or directly parses MJCF/URDF XML strings
+//! via `fs_mbd_material::robot_import`) into a ready-to-step
+//! [`LoadedRoboticsScene`] containing:
+//! - a configured [`RoboticsWorld`] with all colliding primitive/mesh/heightfield
+//!   geoms, explicit `<contact><pair>` overrides, `<contact><exclude>` link
+//!   pairs, bilateral `<equality>` constraints (honoring initial `active`
+//!   flags), fixed and spatial `<tendon>`s, and `<option>` physics settings
+//!   (`gravity`, `magnetic`, `impratio`, `cone`, `solver`, `integrator`,
+//!   `refsafe`, `sleep`);
+//! - lowered `fs-mbd` [`LoweredSensorBank`] (`SensorScene` + contiguous
+//!   [`fs_mbd::sensors::SensorBinding`]s) ready for [`LoadedRoboticsScene::evaluate_sensors`];
+//! - lowered [`LoweredActuator`] transmissions and stateless MuJoCo control-to-
+//!   [`WorldCommand`] evaluation (`Motor`, `Position`, `Velocity`, `Damper`,
+//!   stateless `General`) across `Joint`, `JointInParent`, `Tendon`, `Site`, and
+//!   `SliderCrank` transmissions;
+//! - validated [`LoweredKeyframe`] snapshots selectable at load time via
+//!   [`RoboticsImportOptions::initial_keyframe`].
+//!
+//! # Honest authority & refusal boundaries
+//! - Inherits `Estimate` authority from `RoboticsWorld`.
+//! - Visual-only geoms (`contype == 0 && conaffinity == 0`) are excluded from
+//!   collision registration and counted in [`RoboticsSceneLoadReceipt::skipped_visual_geoms`].
+//! - Colliding `Mesh` / `Hfield` geoms without matching caller-supplied assets
+//!   in [`RoboticsImportOptions::mesh_geoms`] / [`RoboticsImportOptions::heightfields`]
+//!   refuse fail-closed unless [`RoboticsImportOptions::skip_unsupported_shapes`]
+//!   is explicitly enabled.
+//! - Stateful actuators (`Muscle`, `Cylinder`, `IntVelocity`, `DcMotor`,
+//!   `Adhesion`, `<position timeconst=...>` or non-`"none"` `dyntype`) refuse
+//!   explicitly in [`LoadedRoboticsScene::command_from_ctrl`] rather than
+//!   silently dropping activation dynamics.
+
+#![forbid(unsafe_code)]
+
+use core::fmt;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use fs_contact::impedance::{ContactPairOverride, SolverImp, SolverRef};
+use fs_contact::interface_binding::pair_mixing::{ComplianceParam, ContactImpedance};
+use fs_contact::primal_proximal::{ConeEncoding, ContactDim, PrimalSolverConfig, PrimalSolverMode};
+use fs_ga::Se3;
+use fs_geom::heightfield::HeightFieldChart;
+use fs_io::mjcf::{MjcfActuator, MjcfActuatorKind, MjcfOption, MjcfParseOptions, MjcfSolRef};
+use fs_io::urdf::{RobotImportReceipt, UrdfParseOptions};
+use fs_mbd::articulated::discrete_metric::ArticulatedIntegrator;
+use fs_mbd::articulated::tendon::{
+    CompiledTendon, SpatialPathItem, TendonError, TendonKind, TendonWorkspace, evaluate_tendon_into,
+};
+use fs_mbd::articulated::transmission::{
+    TendonSnapshot, Transmission, TransmissionContext, TransmissionError, TransmissionEval,
+    TransmissionKinematics, evaluate_transmission_into,
+};
+use fs_mbd::articulated::{
+    ArticulatedError, ArticulatedWorkspace, BaseState, KinematicsRef, forward_kinematics_into,
+};
+use fs_mbd::sensors::SensorStage;
+use fs_mbd_material::robot_import::{
+    ImportError, ImportedRobotModel, LoweredActuator, LoweredKeyframe, LoweredSensorBank,
+    LoweredShape, RobotImportOptions, import_mjcf_str, import_urdf_str,
+};
+use fs_query::primitives::ColliderShape;
+use fs_query::sdf::octree_sdf::TriangleBvh;
+
+use crate::robotics_world::{
+    RoboticsSolverLane, RoboticsWorld, RoboticsWorldConfig, RoboticsWorldError, WorldCommand,
+    WorldGeom, WorldShape, WorldStepReport,
+};
+
+/// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
+/// or translating actuator controls into a [`WorldCommand`].
+#[derive(Debug)]
+pub enum RoboticsImportError {
+    /// Upstream MJCF/URDF parsing or kinematic lowering failed.
+    Import(ImportError),
+    /// Underlying [`RoboticsWorld`] validation or registration failed.
+    World(RoboticsWorldError),
+    /// Articulated kinematics evaluation failed.
+    Articulated(ArticulatedError),
+    /// Fixed or spatial tendon compilation/evaluation failed.
+    Tendon(TendonError),
+    /// Actuator transmission evaluation failed.
+    Transmission(TransmissionError),
+    /// A requested named keyframe was not found in the imported model.
+    UnknownKeyframe(String),
+    /// A colliding geom referenced a `Mesh` or `Hfield` asset not supplied by the caller.
+    MissingCollisionAsset {
+        /// Geom name or synthetic index label.
+        geom: String,
+        /// Missing asset kind (`"mesh"` or `"hfield"`).
+        kind: &'static str,
+        /// Referenced asset name.
+        asset: String,
+    },
+    /// A `<contact><pair>` or `<contact><exclude>` referenced an unknown or skipped entity.
+    UnresolvedContactReference {
+        /// Context (`"pair"` or `"exclude"`).
+        context: &'static str,
+        /// Unresolved name.
+        name: String,
+    },
+    /// An MJCF contact/solver parameter was outside `RoboticsWorld`'s admissible domain.
+    InvalidParameter {
+        /// Machine-stable parameter context.
+        field: &'static str,
+        /// Human-readable reason.
+        detail: String,
+    },
+    /// An actuator cannot be evaluated by the stateless [`LoadedRoboticsScene::command_from_ctrl`] helper.
+    UnsupportedActuator {
+        /// Actuator index.
+        index: usize,
+        /// Actuator name if present.
+        name: Option<String>,
+        /// Reason the actuator requires an explicit stateful controller.
+        reason: &'static str,
+    },
+}
+
+impl fmt::Display for RoboticsImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Import(e) => write!(f, "robot import error: {e}"),
+            Self::World(e) => write!(f, "robotics world error: {e}"),
+            Self::Articulated(e) => write!(f, "articulated error: {e}"),
+            Self::Tendon(e) => write!(f, "tendon error: {e}"),
+            Self::Transmission(e) => write!(f, "transmission error: {e}"),
+            Self::UnknownKeyframe(name) => write!(f, "unknown keyframe {name:?}"),
+            Self::MissingCollisionAsset { geom, kind, asset } => write!(
+                f,
+                "colliding geom {geom:?} requires caller-supplied {kind} asset {asset:?}"
+            ),
+            Self::UnresolvedContactReference { context, name } => {
+                write!(f, "unresolved {context} reference {name:?}")
+            }
+            Self::InvalidParameter { field, detail } => {
+                write!(f, "invalid {field}: {detail}")
+            }
+            Self::UnsupportedActuator {
+                index,
+                name,
+                reason,
+            } => write!(
+                f,
+                "actuator #{index} ({name:?}) unsupported in stateless command_from_ctrl: {reason}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RoboticsImportError {}
+
+impl From<ImportError> for RoboticsImportError {
+    fn from(value: ImportError) -> Self {
+        Self::Import(value)
+    }
+}
+
+impl From<RoboticsWorldError> for RoboticsImportError {
+    fn from(value: RoboticsWorldError) -> Self {
+        Self::World(value)
+    }
+}
+
+impl From<ArticulatedError> for RoboticsImportError {
+    fn from(value: ArticulatedError) -> Self {
+        Self::Articulated(value)
+    }
+}
+
+impl From<TendonError> for RoboticsImportError {
+    fn from(value: TendonError) -> Self {
+        Self::Tendon(value)
+    }
+}
+
+impl From<TransmissionError> for RoboticsImportError {
+    fn from(value: TransmissionError) -> Self {
+        Self::Transmission(value)
+    }
+}
+
+/// Options controlling how an [`ImportedRobotModel`] is materialized into a
+/// [`LoadedRoboticsScene`].
+#[derive(Clone, Debug)]
+pub struct RoboticsImportOptions {
+    /// Base [`RoboticsWorldConfig`] before applying MJCF `<option>` overrides.
+    pub base_config: RoboticsWorldConfig,
+    /// When `true` (default), apply `<option>` fields (`gravity`, `magnetic`,
+    /// `impratio`, `cone`, `solver`, `integrator`, `iterations`, `ls_iterations`,
+    /// `tolerance`, `refsafe`/`sleep` flags) on top of `base_config`.
+    pub apply_mjcf_options: bool,
+    /// Optional named keyframe selecting the initial `(qpos, qvel)` state.
+    pub initial_keyframe: Option<String>,
+    /// Caller-supplied triangle mesh BVHs keyed by MJCF mesh asset name.
+    pub mesh_geoms: BTreeMap<String, Arc<TriangleBvh>>,
+    /// Caller-supplied heightfield charts keyed by MJCF hfield asset name.
+    pub heightfields: BTreeMap<String, Arc<HeightFieldChart>>,
+    /// When `false` (default), colliding `Mesh`/`Hfield` geoms without a
+    /// matching asset in `mesh_geoms`/`heightfields` refuse fail-closed.
+    /// When `true`, they are skipped and counted in [`RoboticsSceneLoadReceipt::skipped_non_primitive_geoms`].
+    pub skip_unsupported_shapes: bool,
+}
+
+impl Default for RoboticsImportOptions {
+    fn default() -> Self {
+        Self {
+            base_config: RoboticsWorldConfig::default(),
+            apply_mjcf_options: true,
+            initial_keyframe: None,
+            mesh_geoms: BTreeMap::new(),
+            heightfields: BTreeMap::new(),
+            skip_unsupported_shapes: false,
+        }
+    }
+}
+
+/// Honest accounting receipt describing what [`LoadedRoboticsScene::from_imported`]
+/// registered and skipped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoboticsSceneLoadReceipt {
+    /// Colliding geoms registered into [`RoboticsWorld`].
+    pub registered_geoms: usize,
+    /// Visual-only geoms (`contype == 0 && conaffinity == 0`) omitted from collision.
+    pub skipped_visual_geoms: usize,
+    /// Non-primitive colliding geoms skipped under `skip_unsupported_shapes = true`.
+    pub skipped_non_primitive_geoms: usize,
+    /// Explicit `<contact><pair>` overrides registered.
+    pub registered_pairs: usize,
+    /// Explicit `<contact><exclude>` link pairs registered.
+    pub registered_excludes: usize,
+    /// Bilateral `<equality>` constraints registered.
+    pub registered_equalities: usize,
+    /// Fixed and spatial `<tendon>`s registered.
+    pub registered_tendons: usize,
+    /// Lowered actuators available for [`LoadedRoboticsScene::command_from_ctrl`].
+    pub lowered_actuators: usize,
+    /// Lowered sensors in [`LoadedRoboticsScene::sensor_bank`].
+    pub lowered_sensors: usize,
+    /// Lowered keyframes retained in [`LoadedRoboticsScene::keyframes`].
+    pub lowered_keyframes: usize,
+}
+
+/// Live robotics simulation scene loaded directly from MJCF or URDF.
+pub struct LoadedRoboticsScene {
+    /// Live multi-body physics world with collision geoms, equalities, and tendons.
+    pub world: RoboticsWorld,
+    /// Default substep duration `[s]` from MJCF `<option timestep=.../>` (default `0.002`).
+    pub default_dt_s: f64,
+    /// Lowered `fs-mbd` sensor bindings and companion [`fs_mbd::sensors::SensorScene`].
+    pub sensor_bank: LoweredSensorBank,
+    /// Lowered actuator transmissions and validated clamp ranges.
+    pub actuators: Vec<LoweredActuator>,
+    /// Raw parsed MJCF actuator specifications aligned 1:1 with [`Self::actuators`].
+    pub actuator_specs: Vec<MjcfActuator>,
+    /// Validated keyframes lowered from MJCF `<keyframe>`.
+    pub keyframes: Vec<LoweredKeyframe>,
+    /// Lookup from MJCF geom name -> `RoboticsWorld` geom ID (colliding geoms only).
+    pub geom_id_by_name: BTreeMap<String, usize>,
+    /// Lookup from surviving link name -> `ArticulatedModel` link index.
+    pub link_index_by_name: BTreeMap<String, usize>,
+    /// Lookup from source joint name -> `ArticulatedModel` link index.
+    pub joint_link_by_name: BTreeMap<String, usize>,
+    /// Upstream MJCF/URDF import and quarantine receipt.
+    pub import_receipt: RobotImportReceipt,
+    /// Scene materialization receipt.
+    pub load_receipt: RoboticsSceneLoadReceipt,
+    compiled_tendons: Vec<CompiledTendon>,
+    tendon_ws: Vec<TendonWorkspace>,
+    art_ws: ArticulatedWorkspace,
+}
+
+impl LoadedRoboticsScene {
+    /// Parse and load an MJCF XML string directly into a live [`LoadedRoboticsScene`].
+    pub fn from_mjcf_str(
+        xml: &str,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        let imported = import_mjcf_str(xml, &MjcfParseOptions::default(), import_opts)?;
+        Self::from_imported(&imported, load_opts)
+    }
+
+    /// Parse and load a URDF XML string directly into a live [`LoadedRoboticsScene`].
+    pub fn from_urdf_str(
+        xml: &str,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        let imported = import_urdf_str(xml, &UrdfParseOptions::default(), import_opts)?;
+        Self::from_imported(&imported, load_opts)
+    }
+
+    /// Materialize an [`ImportedRobotModel`] into a live [`LoadedRoboticsScene`].
+    #[allow(clippy::too_many_lines)]
+    pub fn from_imported(
+        imported: &ImportedRobotModel,
+        opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        let config = if opts.apply_mjcf_options {
+            apply_mjcf_option_to_config(&imported.option, opts.base_config)?
+        } else {
+            opts.base_config
+        };
+        let default_dt_s = if imported.option.timestep_s.is_finite()
+            && imported.option.timestep_s > 0.0
+        {
+            imported.option.timestep_s
+        } else {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "option.timestep",
+                detail: format!("must be finite and > 0, got {}", imported.option.timestep_s),
+            });
+        };
+
+        let keyframes = imported.lower_keyframes()?;
+        let (qpos0, qvel0) = if let Some(ref kf_name) = opts.initial_keyframe {
+            let kf = keyframes
+                .iter()
+                .find(|k| k.name.as_deref() == Some(kf_name.as_str()))
+                .ok_or_else(|| RoboticsImportError::UnknownKeyframe(kf_name.clone()))?;
+            (kf.qpos.clone(), kf.qvel.clone())
+        } else {
+            (
+                admissible_neutral_qpos(&imported.model),
+                vec![0.0_f64; imported.model.dof_count()],
+            )
+        };
+
+        let model = Arc::new(imported.model.clone());
+        let mut world = RoboticsWorld::new(Arc::clone(&model), qpos0, qvel0, config)?;
+        let mut load_receipt = RoboticsSceneLoadReceipt::default();
+        let mut geom_id_by_name = BTreeMap::new();
+
+        for (idx, g) in imported.geoms.iter().enumerate() {
+            if g.is_visual {
+                load_receipt.skipped_visual_geoms += 1;
+                continue;
+            }
+            let label = g
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("geom_{idx}"));
+            let Some(shape) = convert_shape(&label, &g.shape, opts)? else {
+                load_receipt.skipped_non_primitive_geoms += 1;
+                continue;
+            };
+            let condim = convert_condim(g.condim)?;
+            let fric = g.friction.to_si();
+            let solref = convert_compliance(g.compliance)?;
+            let solimp = convert_impedance(g.impedance)?;
+
+            let mut wg = WorldGeom::new(g.link_index, g.pose_in_link, shape, fric[0])
+                .with_condim(condim)
+                .with_friction_tuple(fric)
+                .with_priority(g.priority)
+                .with_margin_m(g.margin_m)
+                .with_gap_m(g.gap_m)
+                .with_solref(solref)
+                .with_solimp(solimp);
+            wg.contype = g.contype;
+            wg.conaffinity = g.conaffinity;
+
+            let gid = world.add_geom(wg)?;
+            load_receipt.registered_geoms += 1;
+            if let Some(ref name) = g.name {
+                geom_id_by_name.insert(name.clone(), gid);
+            }
+        }
+
+        for pair in &imported.contact_pairs {
+            let Some(&gid1) = geom_id_by_name.get(&pair.geom1) else {
+                return Err(RoboticsImportError::UnresolvedContactReference {
+                    context: "pair",
+                    name: pair.geom1.clone(),
+                });
+            };
+            let Some(&gid2) = geom_id_by_name.get(&pair.geom2) else {
+                return Err(RoboticsImportError::UnresolvedContactReference {
+                    context: "pair",
+                    name: pair.geom2.clone(),
+                });
+            };
+            let ov = ContactPairOverride {
+                condim: convert_condim(pair.condim)?,
+                friction: pair.friction.to_si(),
+                solref: convert_compliance(pair.compliance)?,
+                solimp: convert_impedance(pair.impedance)?,
+                margin_m: pair.margin_m,
+                gap_m: pair.gap_m,
+            };
+            world.add_pair_override(gid1, gid2, ov)?;
+            load_receipt.registered_pairs += 1;
+        }
+
+        for (b1, b2) in &imported.contact_excludes {
+            let resolve_link = |name: &str| -> Result<Option<usize>, RoboticsImportError> {
+                if name == "world" {
+                    return Ok(None);
+                }
+                if let Some(&li) = imported.link_index_by_name.get(name) {
+                    return Ok(Some(li));
+                }
+                if let Some(&(li, _)) = imported.welded_frame_map.get(name) {
+                    return Ok(Some(li));
+                }
+                Err(RoboticsImportError::UnresolvedContactReference {
+                    context: "exclude",
+                    name: name.to_owned(),
+                })
+            };
+            if let (Some(l1), Some(l2)) = (resolve_link(b1)?, resolve_link(b2)?) {
+                world.exclude_link_pair(l1, l2);
+                load_receipt.registered_excludes += 1;
+            }
+        }
+
+        for (eq, &active) in imported
+            .equalities
+            .constraints()
+            .iter()
+            .zip(imported.equalities.eq_active().iter())
+        {
+            let idx = world.add_equality(eq.clone())?;
+            if !active {
+                world.set_equality_active(idx, false)?;
+            }
+            load_receipt.registered_equalities += 1;
+        }
+
+        let tendon_specs = imported.lower_tendons()?;
+        let mut compiled_tendons = Vec::with_capacity(tendon_specs.len());
+        let mut tendon_ws = Vec::with_capacity(tendon_specs.len());
+        for spec in tendon_specs {
+            let wrap_count = match &spec.kind {
+                TendonKind::Fixed { .. } => 0,
+                TendonKind::Spatial { path } => path
+                    .iter()
+                    .filter(|item| matches!(item, SpatialPathItem::Geom { .. }))
+                    .count(),
+            };
+            let compiled = CompiledTendon::compile(&model, spec.clone())?;
+            tendon_ws.push(TendonWorkspace::for_model(&model, wrap_count.max(8)));
+            compiled_tendons.push(compiled);
+            world.add_tendon(spec)?;
+            load_receipt.registered_tendons += 1;
+        }
+
+        let actuators = imported.lower_actuators()?;
+        let sensor_bank = imported.lower_sensors()?;
+        load_receipt.lowered_actuators = actuators.len();
+        load_receipt.lowered_sensors = sensor_bank.bindings.len();
+        load_receipt.lowered_keyframes = keyframes.len();
+        let art_ws = ArticulatedWorkspace::new(&model);
+
+        Ok(Self {
+            world,
+            default_dt_s,
+            sensor_bank,
+            actuators,
+            actuator_specs: imported.actuators.clone(),
+            keyframes,
+            geom_id_by_name,
+            link_index_by_name: imported.link_index_by_name.clone(),
+            joint_link_by_name: imported.joint_link_by_name.clone(),
+            import_receipt: imported.receipt.clone(),
+            load_receipt,
+            compiled_tendons,
+            tendon_ws,
+            art_ws,
+        })
+    }
+
+    /// Advance the loaded world by `dt_s` under `cmd`.
+    pub fn step(
+        &mut self,
+        dt_s: f64,
+        cmd: &WorldCommand,
+    ) -> Result<WorldStepReport, RoboticsWorldError> {
+        self.world.step(dt_s, cmd)
+    }
+
+    /// Advance the loaded world by one default MJCF `<option timestep=.../>` step.
+    pub fn step_default(&mut self, cmd: &WorldCommand) -> Result<WorldStepReport, RoboticsWorldError> {
+        self.world.step(self.default_dt_s, cmd)
+    }
+
+    /// Evaluate all three sensor stages (`Pos`, `Vel`, `Acc`) of [`Self::sensor_bank`]
+    /// into contiguous slice `out` (must have length `>= self.sensor_bank.total_dim`).
+    pub fn evaluate_sensors(&mut self, out: &mut [f64]) -> Result<(), RoboticsWorldError> {
+        for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
+            self.world.evaluate_sensors(
+                &self.sensor_bank.scene,
+                &self.sensor_bank.bindings,
+                stage,
+                out,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Convert an actuator control vector `ctrl` (length `self.actuators.len()`)
+    /// into a [`WorldCommand`] at the world's current `(qpos, qvel)` by evaluating
+    /// every lowered [`Transmission`] (`Joint`, `JointInParent`, `Tendon`, `Site`,
+    /// `SliderCrank`), clamping `ctrl_range` and `force_range`, and projecting
+    /// `J^T * force` into `qfrc_act_other`.
+    ///
+    /// Supports stateless MuJoCo presets: `Motor`, `Position` (without `timeconst`
+    /// activation filter), `Velocity`, `Damper`, and stateless `General`
+    /// (`dyntype = "none"`, `gaintype` in `{"fixed", "affine"}`, `biastype` in
+    /// `{"none", "affine"}`). Stateful presets refuse explicitly with
+    /// [`RoboticsImportError::UnsupportedActuator`].
+    pub fn command_from_ctrl(
+        &mut self,
+        ctrl: &[f64],
+    ) -> Result<WorldCommand, RoboticsImportError> {
+        let nu = self.actuators.len();
+        if ctrl.len() != nu {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrl",
+                detail: format!("expected length {nu}, got {}", ctrl.len()),
+            });
+        }
+        for (i, &u) in ctrl.iter().enumerate() {
+            if !u.is_finite() {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "ctrl",
+                    detail: format!("non-finite ctrl[{i}] = {u}"),
+                });
+            }
+        }
+        let model = Arc::clone(self.world.model());
+        let nv = model.dof_count();
+        let mut cmd = WorldCommand::zero(nv);
+        if nu == 0 {
+            return Ok(cmd);
+        }
+
+        let base = BaseState::stationary(Se3::identity());
+        let qpos = self.world.qpos();
+        let qvel = self.world.qvel();
+        let prepared = TransmissionKinematics::prepare(&model, base, qpos, qvel)?;
+
+        // Evaluate live tendon snapshots whenever any actuator drives a Tendon transmission.
+        let needs_tendons = self
+            .actuators
+            .iter()
+            .any(|a| matches!(a.transmission, Transmission::Tendon { .. }));
+        let mut tendon_len = Vec::new();
+        let mut tendon_jac = Vec::new();
+        if needs_tendons {
+            let fk = forward_kinematics_into(&model, base, qpos, qvel, &mut self.art_ws)?;
+            let kin_ref = KinematicsRef {
+                world_from_link: fk.world_from_link,
+                body_twist: fk.body_twist,
+            };
+            tendon_len.reserve(self.compiled_tendons.len());
+            tendon_jac.reserve(self.compiled_tendons.len());
+            for (ti, tendon) in self.compiled_tendons.iter().enumerate() {
+                let ev = evaluate_tendon_into(
+                    &model,
+                    base,
+                    &kin_ref,
+                    qpos,
+                    qvel,
+                    tendon,
+                    0.0,
+                    &mut self.tendon_ws[ti],
+                    None,
+                )?;
+                let mut dense = vec![0.0_f64; nv];
+                for (&c, &v) in self.tendon_ws[ti]
+                    .sparse_colind()
+                    .iter()
+                    .zip(self.tendon_ws[ti].sparse_values().iter())
+                {
+                    dense[c] = v;
+                }
+                tendon_len.push(ev.length);
+                tendon_jac.push(dense);
+            }
+        }
+        let snapshots: Vec<TendonSnapshot<'_>> = (0..tendon_len.len())
+            .map(|ti| TendonSnapshot {
+                length: tendon_len[ti],
+                jacobian: &tendon_jac[ti],
+                act_force_range: self.compiled_tendons[ti].spec().act_force_range,
+            })
+            .collect();
+        let ctx = TransmissionContext {
+            tendons: &snapshots,
+            contacts: &[],
+        };
+
+        let mut eval = TransmissionEval::new(1, nv);
+        for (idx, (lowered, spec)) in self
+            .actuators
+            .iter()
+            .zip(self.actuator_specs.iter())
+            .enumerate()
+        {
+            if lowered.transmission.out_dim() != 1 {
+                return Err(RoboticsImportError::UnsupportedActuator {
+                    index: idx,
+                    name: lowered.name.clone(),
+                    reason: "multi-output SO(3) transmission requires vector control",
+                });
+            }
+            if matches!(lowered.transmission, Transmission::BodyAdhesion { .. }) {
+                return Err(RoboticsImportError::UnsupportedActuator {
+                    index: idx,
+                    name: lowered.name.clone(),
+                    reason: "BodyAdhesion transmission requires live contact-normal context",
+                });
+            }
+            evaluate_transmission_into(
+                &model,
+                &prepared,
+                qpos,
+                qvel,
+                &lowered.transmission,
+                &ctx,
+                &mut eval,
+            )?;
+            let mut u = ctrl[idx];
+            if let Some([lo, hi]) = lowered.ctrl_range {
+                u = u.clamp(lo, hi);
+            }
+            let len = eval.lengths()[0];
+            let vel = eval.velocities()[0];
+            let mut force = eval_stateless_actuator_force(idx, lowered, spec, u, len, vel)?;
+            if let Some([lo, hi]) = lowered.force_range {
+                force = force.clamp(lo, hi);
+            }
+            eval.accumulate_transpose_into(&[force], &mut cmd.qfrc_act_other)?;
+        }
+        Ok(cmd)
+    }
+}
+
+fn eval_stateless_actuator_force(
+    index: usize,
+    lowered: &LoweredActuator,
+    spec: &MjcfActuator,
+    u: f64,
+    length: f64,
+    velocity: f64,
+) -> Result<f64, RoboticsImportError> {
+    let unsupported = |reason: &'static str| RoboticsImportError::UnsupportedActuator {
+        index,
+        name: lowered.name.clone(),
+        reason,
+    };
+    match spec.kind {
+        MjcfActuatorKind::Motor => {
+            let g0 = spec.gain_prm.first().copied().unwrap_or(1.0);
+            Ok(g0 * u)
+        }
+        MjcfActuatorKind::Position => {
+            if spec.timeconst.is_some_and(|tc| tc > 0.0) {
+                return Err(unsupported(
+                    "position actuator with nonzero timeconst requires activation state",
+                ));
+            }
+            if spec.dampratio.is_some() && spec.kv.is_none() {
+                return Err(unsupported(
+                    "position actuator with dampratio requires reflected-inertia kv derivation",
+                ));
+            }
+            let kp = spec
+                .kp
+                .unwrap_or_else(|| spec.gain_prm.first().copied().unwrap_or(1.0));
+            let kv = spec
+                .kv
+                .unwrap_or_else(|| spec.bias_prm.get(2).copied().map_or(0.0, |b2| -b2));
+            Ok(kp * (u - length) - kv * velocity)
+        }
+        MjcfActuatorKind::Velocity => {
+            let kv = spec
+                .kv
+                .unwrap_or_else(|| spec.gain_prm.first().copied().unwrap_or(1.0));
+            Ok(kv * (u - velocity))
+        }
+        MjcfActuatorKind::Damper => {
+            let kv = spec
+                .kv
+                .unwrap_or_else(|| spec.gain_prm.get(2).copied().map_or(0.0, |g2| -g2));
+            Ok(-kv * u * velocity)
+        }
+        MjcfActuatorKind::General => {
+            if let Some(dt) = spec.dyn_type.as_deref()
+                && !dt.eq_ignore_ascii_case("none")
+            {
+                return Err(unsupported(
+                    "general actuator with non-'none' dyntype requires activation state",
+                ));
+            }
+            let gain = match spec.gain_type.as_deref() {
+                None => spec.gain_prm.first().copied().unwrap_or(1.0),
+                Some(gt) if gt.eq_ignore_ascii_case("fixed") => {
+                    spec.gain_prm.first().copied().unwrap_or(1.0)
+                }
+                Some(gt) if gt.eq_ignore_ascii_case("affine") => {
+                    let g0 = spec.gain_prm.first().copied().unwrap_or(0.0);
+                    let g1 = spec.gain_prm.get(1).copied().unwrap_or(0.0);
+                    let g2 = spec.gain_prm.get(2).copied().unwrap_or(0.0);
+                    g0 + g1 * length + g2 * velocity
+                }
+                Some(_) => {
+                    return Err(unsupported(
+                        "general actuator gaintype must be 'fixed' or 'affine'",
+                    ));
+                }
+            };
+            let bias = match spec.bias_type.as_deref() {
+                None => 0.0,
+                Some(bt) if bt.eq_ignore_ascii_case("none") => 0.0,
+                Some(bt) if bt.eq_ignore_ascii_case("affine") => {
+                    let b0 = spec.bias_prm.first().copied().unwrap_or(0.0);
+                    let b1 = spec.bias_prm.get(1).copied().unwrap_or(0.0);
+                    let b2 = spec.bias_prm.get(2).copied().unwrap_or(0.0);
+                    b0 + b1 * length + b2 * velocity
+                }
+                Some(_) => {
+                    return Err(unsupported(
+                        "general actuator biastype must be 'none' or 'affine'",
+                    ));
+                }
+            };
+            Ok(gain * u + bias)
+        }
+        MjcfActuatorKind::IntVelocity => {
+            Err(unsupported("intvelocity requires integrator activation state"))
+        }
+        MjcfActuatorKind::Cylinder => {
+            Err(unsupported("cylinder requires pneumatic filter activation state"))
+        }
+        MjcfActuatorKind::Muscle => {
+            Err(unsupported("muscle requires Hill activation dynamics state"))
+        }
+        MjcfActuatorKind::Adhesion => {
+            Err(unsupported("adhesion requires live contact-normal context"))
+        }
+        MjcfActuatorKind::DcMotor => {
+            Err(unsupported("dcmotor requires electrical/thermal activation state"))
+        }
+    }
+}
+
+fn admissible_neutral_qpos(model: &fs_mbd::articulated::ArticulatedModel) -> Vec<f64> {
+    let mut q0 = model.neutral_qpos();
+    for (li, link) in model.links().iter().enumerate() {
+        if link.joint().is_scalar()
+            && let (Some(qa), Some(lim)) = (model.qpos_adr(li), link.joint().limits())
+        {
+            q0[qa] = q0[qa].clamp(lim.lower(), lim.upper());
+        }
+    }
+    q0
+}
+
+fn apply_mjcf_option_to_config(
+    opt: &MjcfOption,
+    mut cfg: RoboticsWorldConfig,
+) -> Result<RoboticsWorldConfig, RoboticsImportError> {
+    cfg.gravity_world = opt.gravity_m_s2;
+    cfg.magnetic_world = opt.magnetic_t;
+    if !(opt.impratio.is_finite() && opt.impratio > 0.0) {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "option.impratio",
+            detail: format!("must be finite and > 0, got {}", opt.impratio),
+        });
+    }
+    cfg.impratio = opt.impratio;
+    if let Some(flag) = opt.flags.get("refsafe") {
+        if flag.eq_ignore_ascii_case("disable") {
+            cfg.refsafe_enabled = false;
+        } else if flag.eq_ignore_ascii_case("enable") {
+            cfg.refsafe_enabled = true;
+        }
+    }
+    if let Some(flag) = opt.flags.get("sleep") {
+        if flag.eq_ignore_ascii_case("enable") {
+            cfg.enable_sleep = true;
+        } else if flag.eq_ignore_ascii_case("disable") {
+            cfg.enable_sleep = false;
+        }
+    }
+    if opt.integrator.eq_ignore_ascii_case("Euler")
+        || opt.integrator.eq_ignore_ascii_case("implicitfast")
+    {
+        // MuJoCo's default `Euler` integrator is semi-implicit Euler with implicit
+        // velocity damping (`M + h D`), matching `ImplicitFast`.
+        cfg.integrator = ArticulatedIntegrator::ImplicitFast;
+    } else if opt.integrator.eq_ignore_ascii_case("implicit") {
+        cfg.integrator = ArticulatedIntegrator::DiscreteMetric;
+    } else if opt.integrator.eq_ignore_ascii_case("RK4") {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "option.integrator",
+            detail: "MJCF RK4 integrator is unsupported by constrained RoboticsWorld; select Euler, implicitfast, or implicit (or set apply_mjcf_options = false)".to_owned(),
+        });
+    }
+
+    if opt.solver.eq_ignore_ascii_case("PGS") {
+        cfg.solver_lane = RoboticsSolverLane::DualScalarBox;
+    } else {
+        let encoding = if opt.cone.eq_ignore_ascii_case("elliptic") {
+            ConeEncoding::Elliptic
+        } else {
+            ConeEncoding::Pyramidal
+        };
+        let mode = if opt.solver.eq_ignore_ascii_case("CG") {
+            PrimalSolverMode::ConjugateGradient
+        } else {
+            PrimalSolverMode::Newton
+        };
+        let base_solver = match cfg.solver_lane {
+            RoboticsSolverLane::PrimalCoupledCones { solver, .. } => solver,
+            RoboticsSolverLane::DualScalarBox => PrimalSolverConfig::default(),
+        };
+        let solver = PrimalSolverConfig {
+            mode,
+            tolerance: if opt.tolerance.is_finite() && opt.tolerance >= 0.0 {
+                opt.tolerance
+            } else {
+                base_solver.tolerance
+            },
+            max_iterations: opt.iterations.max(1),
+            ls_iterations: opt.ls_iterations.max(2),
+            ..base_solver
+        };
+        cfg.solver_lane = RoboticsSolverLane::PrimalCoupledCones { encoding, solver };
+    }
+
+    if let Some(o_sr) = opt.o_solref {
+        cfg.default_solref = Some(match o_sr {
+            MjcfSolRef::TimeConstDampRatio {
+                timeconst_s,
+                dampratio,
+            } => SolverRef::Standard {
+                timeconst_s,
+                dampratio,
+            },
+            MjcfSolRef::DirectStiffnessDamping { stiffness, damping } => SolverRef::Direct {
+                stiffness,
+                damping,
+            },
+        });
+    }
+    if let Some(o_si) = opt.o_solimp {
+        cfg.default_solimp = Some(SolverImp::from_mj_array(o_si).map_err(|e| {
+            RoboticsImportError::InvalidParameter {
+                field: "option.o_solimp",
+                detail: format!("{e}"),
+            }
+        })?);
+    }
+    Ok(cfg)
+}
+
+fn convert_shape(
+    geom_label: &str,
+    shape: &LoweredShape,
+    opts: &RoboticsImportOptions,
+) -> Result<Option<WorldShape>, RoboticsImportError> {
+    let ws = match shape {
+        LoweredShape::Plane => WorldShape::Primitive(ColliderShape::Plane),
+        LoweredShape::Sphere { radius_m } => {
+            WorldShape::Primitive(ColliderShape::Sphere { radius: *radius_m })
+        }
+        LoweredShape::Box { half_extents_m } => WorldShape::Primitive(ColliderShape::Box {
+            half_extents: *half_extents_m,
+        }),
+        LoweredShape::Cylinder {
+            radius_m,
+            half_length_m,
+        } => WorldShape::Primitive(ColliderShape::Cylinder {
+            radius: *radius_m,
+            half_length: *half_length_m,
+        }),
+        LoweredShape::Capsule {
+            radius_m,
+            half_length_m,
+        } => WorldShape::Primitive(ColliderShape::Capsule {
+            radius: *radius_m,
+            half_length: *half_length_m,
+        }),
+        LoweredShape::Ellipsoid { semiaxes_m } => {
+            WorldShape::Primitive(ColliderShape::Ellipsoid { radii: *semiaxes_m })
+        }
+        LoweredShape::Mesh { name, .. } => {
+            if let Some(mesh) = opts.mesh_geoms.get(name) {
+                WorldShape::TriangleMesh(Arc::clone(mesh))
+            } else if opts.skip_unsupported_shapes {
+                return Ok(None);
+            } else {
+                return Err(RoboticsImportError::MissingCollisionAsset {
+                    geom: geom_label.to_owned(),
+                    kind: "mesh",
+                    asset: name.clone(),
+                });
+            }
+        }
+        LoweredShape::Hfield { name } => {
+            if let Some(hf) = opts.heightfields.get(name) {
+                WorldShape::HeightField(Arc::clone(hf))
+            } else if opts.skip_unsupported_shapes {
+                return Ok(None);
+            } else {
+                return Err(RoboticsImportError::MissingCollisionAsset {
+                    geom: geom_label.to_owned(),
+                    kind: "hfield",
+                    asset: name.clone(),
+                });
+            }
+        }
+    };
+    Ok(Some(ws))
+}
+
+fn convert_condim(condim: u8) -> Result<ContactDim, RoboticsImportError> {
+    match condim {
+        1 => Ok(ContactDim::Normal1),
+        3 => Ok(ContactDim::Slide3),
+        4 => Ok(ContactDim::Spin4),
+        6 => Ok(ContactDim::Roll6),
+        other => Err(RoboticsImportError::InvalidParameter {
+            field: "condim",
+            detail: format!("expected one of {{1, 3, 4, 6}}, got {other}"),
+        }),
+    }
+}
+
+fn convert_compliance(param: ComplianceParam) -> Result<SolverRef, RoboticsImportError> {
+    let sr = match param {
+        ComplianceParam::TimeConstDampRatio { tau_s, zeta } => SolverRef::Standard {
+            timeconst_s: tau_s.value(),
+            dampratio: zeta.value(),
+        },
+        ComplianceParam::DirectStiffnessDamping { k, c } => SolverRef::Direct {
+            stiffness: k.value(),
+            damping: c.value(),
+        },
+    };
+    sr.validate()
+        .map_err(|e| RoboticsImportError::InvalidParameter {
+            field: "solref",
+            detail: format!("{e}"),
+        })?;
+    Ok(sr)
+}
+
+fn convert_impedance(imp: ContactImpedance) -> Result<SolverImp, RoboticsImportError> {
+    let si = SolverImp {
+        dmin: imp.d0.value(),
+        dmax: imp.dwidth.value(),
+        width_m: imp.width_m.value(),
+        midpoint: imp.midpoint.value(),
+        power: imp.power.value(),
+    };
+    si.validate()
+        .map_err(|e| RoboticsImportError::InvalidParameter {
+            field: "solimp",
+            detail: format!("{e}"),
+        })?;
+    Ok(si)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RICH_MJCF: &str = r#"
+<mujoco model="bridge_arm_and_box">
+  <compiler angle="radian" coordinate="local"/>
+  <option timestep="0.004" gravity="0 0 -9.81" magnetic="0 2e-5 -4e-5" cone="elliptic" solver="Newton" impratio="1.5"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1" friction="0.8 0.005 0.0001"/>
+    <geom name="decor" type="box" pos="2 0 0.5" size="0.1 0.1 0.1" contype="0" conaffinity="0"/>
+    <body name="box_a" pos="0 0 0.25">
+      <freejoint name="box_free"/>
+      <inertial pos="0 0 0" mass="2.0" diaginertia="0.02 0.02 0.02"/>
+      <geom name="box_geom" type="box" size="0.1 0.1 0.1" friction="0.8 0.005 0.0001"/>
+      <site name="box_site" pos="0 0 0" size="0.02"/>
+    </body>
+    <body name="slider" pos="1.0 0 0.5">
+      <joint name="slide_j" type="slide" axis="1 0 0" range="-0.5 0.5" limited="true" damping="0.5"/>
+      <inertial pos="0 0 0" mass="1.5" diaginertia="0.01 0.01 0.01"/>
+      <geom name="slider_geom" type="sphere" size="0.05"/>
+      <site name="slider_site" pos="0 0 0" size="0.01"/>
+    </body>
+    <body name="follower" pos="1.0 0.5 0.5">
+      <joint name="follow_j" type="slide" axis="1 0 0" range="-0.5 0.5" limited="true" damping="0.5"/>
+      <inertial pos="0 0 0" mass="1.5" diaginertia="0.01 0.01 0.01"/>
+      <geom name="follower_geom" type="sphere" size="0.05"/>
+    </body>
+  </worldbody>
+  <contact>
+    <pair geom1="floor" geom2="box_geom" condim="3" friction="0.9 0.9 0.005 0.0001 0.0001"/>
+    <exclude body1="slider" body2="follower"/>
+  </contact>
+  <equality>
+    <joint name="sync" joint1="follow_j" joint2="slide_j" polycoef="0 1 0 0 0"/>
+  </equality>
+  <tendon>
+    <fixed name="t_slide" stiffness="5.0" damping="0.2" springlength="0 0">
+      <joint joint="slide_j" coef="1.0"/>
+    </fixed>
+  </tendon>
+  <actuator>
+    <position name="pos_slide" joint="slide_j" kp="80" kv="8" ctrlrange="-0.4 0.4" forcerange="-30 30"/>
+    <motor name="mot_tendon" tendon="t_slide" gear="1.0"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_q" joint="slide_j"/>
+    <jointvel name="s_v" joint="slide_j"/>
+    <jointactuatorfrc name="s_act" joint="slide_j"/>
+    <tendonpos name="s_tlen" tendon="t_slide"/>
+    <magnetometer name="s_mag" site="box_site"/>
+    <framepos name="s_box_pos" objtype="site" objname="box_site"/>
+  </sensor>
+  <keyframe>
+    <key name="settled" time="0.0" qpos="0 0 -0.148 1 0 0 0 0.1 0.1" qvel="0 0 0 0 0 0 0 0"/>
+  </keyframe>
+</mujoco>
+"#;
+
+    #[test]
+    fn mjcf_loads_end_to_end_into_live_robotics_world_with_actuators_equalities_tendons_and_sensors()
+    {
+        let load_opts = RoboticsImportOptions {
+            initial_keyframe: Some("settled".to_owned()),
+            ..RoboticsImportOptions::default()
+        };
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            RICH_MJCF,
+            &RobotImportOptions::default(),
+            &load_opts,
+        )
+        .expect("load MJCF into live RoboticsWorld");
+
+        // Receipt accounting: 4 colliding geoms (floor, box, slider, follower), 1 skipped visual.
+        assert_eq!(scene.load_receipt.registered_geoms, 4);
+        assert_eq!(scene.load_receipt.skipped_visual_geoms, 1);
+        assert_eq!(scene.load_receipt.registered_pairs, 1);
+        assert_eq!(scene.load_receipt.registered_excludes, 1);
+        assert_eq!(scene.load_receipt.registered_equalities, 1);
+        assert_eq!(scene.load_receipt.registered_tendons, 1);
+        assert_eq!(scene.load_receipt.lowered_actuators, 2);
+        assert_eq!(scene.load_receipt.lowered_sensors, 6);
+        assert_eq!(scene.load_receipt.lowered_keyframes, 1);
+        assert!((scene.default_dt_s - 0.004).abs() < 1.0e-15);
+
+        // Initial keyframe placed free box at qpos_z = -0.148 relative to body pos z = 0.25 -> world z = 0.102.
+        assert!((scene.world.qpos()[2] - (-0.148)).abs() < 1.0e-12);
+        assert!((scene.world.qpos()[7] - 0.1).abs() < 1.0e-12);
+
+        // Drive position servo toward +0.30 m plus small tendon pull; step 120 ticks (0.48 s).
+        for _ in 0..120 {
+            let cmd = scene
+                .command_from_ctrl(&[0.30, 1.5])
+                .expect("command_from_ctrl");
+            scene.step_default(&cmd).expect("step");
+        }
+
+        // Box must rest stably on the z=0 floor (half-extent 0.10 m) without tunneling.
+        // World z = body_pos.z (0.25) + qpos[2].
+        let z_world = 0.25 + scene.world.qpos()[2];
+        assert!(
+            (z_world - 0.10).abs() < 0.01,
+            "box should rest on floor at world z ~ 0.10, got {z_world}"
+        );
+        assert!(
+            !scene.world.last_contacts().is_empty(),
+            "floor-box contact must be active"
+        );
+
+        // Position servo + tendon pull drove slide_j toward target; equality kept follow_j synchronized.
+        let q_slide = scene.world.qpos()[7];
+        let q_follow = scene.world.qpos()[8];
+        assert!(
+            q_slide > 0.20,
+            "position servo should advance slide_j past 0.20 m, got {q_slide}"
+        );
+        assert!(
+            (q_slide - q_follow).abs() < 0.02,
+            "JointPoly equality must keep follow_j ({q_follow}) tracking slide_j ({q_slide})"
+        );
+
+        // Evaluate all 6 MJCF sensors (dim = 1 + 1 + 1 + 1 + 3 + 3 = 10) directly from live state.
+        assert_eq!(scene.sensor_bank.total_dim, 10);
+        let mut sdata = vec![0.0_f64; scene.sensor_bank.total_dim];
+        scene.evaluate_sensors(&mut sdata).expect("eval sensors");
+        assert!((sdata[0] - q_slide).abs() < 1.0e-12, "jointpos mismatch");
+        assert!(sdata[2].is_finite(), "jointactuatorfrc must be finite");
+        assert!(
+            (sdata[3] - q_slide).abs() < 1.0e-12,
+            "fixed tendon length must equal slide_j"
+        );
+        // Upright resting box reads world magnetic field [0, 2e-5, -4e-5].
+        assert!((sdata[4] - 0.0).abs() < 1.0e-6);
+        assert!((sdata[5] - 2.0e-5).abs() < 1.0e-6);
+        assert!((sdata[6] - (-4.0e-5)).abs() < 1.0e-6);
+        // FramePos sensor on box_site reads world z ~ 0.10 m directly.
+        assert!(
+            (sdata[9] - z_world).abs() < 1.0e-9,
+            "framepos z ({}) must match world z ({z_world})",
+            sdata[9]
+        );
+    }
+
+    #[test]
+    fn urdf_loads_end_to_end_with_mimic_equality_and_steps_cleanly() {
+        let urdf = r#"
+<robot name="mimic_gripper">
+  <link name="base_link">
+    <inertial><mass value="1.0"/><inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/></inertial>
+  </link>
+  <link name="left_finger">
+    <inertial><mass value="0.5"/><inertia ixx="0.005" ixy="0" ixz="0" iyy="0.005" iyz="0" izz="0.005"/></inertial>
+    <collision><geometry><box size="0.04 0.04 0.08"/></geometry></collision>
+  </link>
+  <link name="right_finger">
+    <inertial><mass value="0.5"/><inertia ixx="0.005" ixy="0" ixz="0" iyy="0.005" iyz="0" izz="0.005"/></inertial>
+    <collision><geometry><box size="0.04 0.04 0.08"/></geometry></collision>
+  </link>
+  <joint name="left_slide" type="prismatic">
+    <parent link="base_link"/>
+    <child link="left_finger"/>
+    <origin xyz="0 0.05 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-0.05" upper="0.05" effort="50" velocity="2"/>
+  </joint>
+  <joint name="right_slide" type="prismatic">
+    <parent link="base_link"/>
+    <child link="right_finger"/>
+    <origin xyz="0 -0.05 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-0.05" upper="0.05" effort="50" velocity="2"/>
+    <mimic joint="left_slide" multiplier="-1.0" offset="0.0"/>
+  </joint>
+</robot>
+"#;
+        let mut scene = LoadedRoboticsScene::from_urdf_str(
+            urdf,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load URDF");
+        assert_eq!(scene.load_receipt.registered_geoms, 2);
+        assert_eq!(scene.load_receipt.registered_equalities, 1);
+
+        let left_link = scene.joint_link_by_name["left_slide"];
+        let right_link = scene.joint_link_by_name["right_slide"];
+        let left_dof = scene.world.model().dof_index(left_link).expect("left dof");
+        let right_dof = scene.world.model().dof_index(right_link).expect("right dof");
+        let mut cmd = WorldCommand::zero(scene.world.model().dof_count());
+        cmd.qfrc_applied[left_dof] = 8.0;
+        for _ in 0..40 {
+            scene.step(0.004, &cmd).expect("step urdf");
+        }
+        let q_left = scene.world.qpos()[left_dof];
+        let q_right = scene.world.qpos()[right_dof];
+        assert!(q_left > 0.01, "left finger should move, got {q_left}");
+        assert!(
+            (q_right + q_left).abs() < 0.005,
+            "URDF mimic equality must keep right_slide ({q_right}) == -left_slide ({q_left})"
+        );
+    }
+
+    #[test]
+    fn missing_keyframe_and_stateful_actuator_refuse_fail_closed() {
+        let bad_kf = RoboticsImportOptions {
+            initial_keyframe: Some("nonexistent".to_owned()),
+            ..RoboticsImportOptions::default()
+        };
+        assert!(matches!(
+            LoadedRoboticsScene::from_mjcf_str(RICH_MJCF, &RobotImportOptions::default(), &bad_kf),
+            Err(RoboticsImportError::UnknownKeyframe(_))
+        ));
+
+        let muscle_xml = r#"
+<mujoco model="muscle_refusal">
+  <worldbody>
+    <body name="arm" pos="0 0 0">
+      <joint name="j0" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 -0.1" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="g0" type="sphere" size="0.05"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <muscle name="m0" joint="j0"/>
+  </actuator>
+</mujoco>
+"#;
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            muscle_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("muscle scene loads cleanly");
+        assert!(matches!(
+            scene.command_from_ctrl(&[0.5]),
+            Err(RoboticsImportError::UnsupportedActuator { index: 0, .. })
+        ));
+
+        let rk4_xml = r#"
+<mujoco model="rk4_refusal">
+  <option integrator="RK4"/>
+  <worldbody>
+    <body name="b0" pos="0 0 0">
+      <joint name="j0" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 -0.1" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+    </body>
+  </worldbody>
+</mujoco>
+"#;
+        assert!(matches!(
+            LoadedRoboticsScene::from_mjcf_str(
+                rk4_xml,
+                &RobotImportOptions::default(),
+                &RoboticsImportOptions::default()
+            ),
+            Err(RoboticsImportError::InvalidParameter {
+                field: "option.integrator",
+                ..
+            })
+        ));
+    }
+}

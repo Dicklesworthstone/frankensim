@@ -30,6 +30,12 @@ robotics-world = [
     "dep:fs-mbd",
     "dep:fs-query",
 ]
+# Opt in to direct MJCF/URDF -> RoboticsWorld scene loading (geoms, pairs, excludes, equalities, tendons, actuators, sensors, keyframes).
+robotics-import = [
+    "robotics-world",
+    "dep:fs-io",
+    "dep:fs-mbd-material",
+]
 
 [dependencies]
 fs-alloc = { path = "../fs-alloc" }
@@ -40,9 +46,11 @@ fs-exec = { path = "../fs-exec" }
 fs-fsim = { path = "../fs-fsim" }
 fs-ga = { path = "../fs-ga", optional = true }
 fs-geom = { path = "../fs-geom", optional = true }
+fs-io = { path = "../fs-io", optional = true }
 fs-matdb = { path = "../fs-matdb" }
 fs-math = { path = "../fs-math", optional = true }
 fs-mbd = { path = "../fs-mbd", optional = true }
+fs-mbd-material = { path = "../fs-mbd-material", optional = true }
 fs-ports = { path = "../fs-ports" }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query", optional = true }

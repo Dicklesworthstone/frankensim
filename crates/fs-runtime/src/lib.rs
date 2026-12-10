@@ -30,6 +30,12 @@ pub mod robotics_world;
 /// instances (feature `robotics-world`, bead `frankensim-lhv7v.6`).
 #[cfg(feature = "robotics-world")]
 pub mod robotics_world_batch;
+/// End-to-end MJCF/URDF loader bridging `fs-mbd-material::robot_import` directly
+/// into a live [`robotics_world::RoboticsWorld`] with sensors, actuators, tendons,
+/// equalities, `<pair>` overrides, `<exclude>` filters, and keyframes
+/// (opt-in feature `robotics-import`).
+#[cfg(feature = "robotics-import")]
+pub mod robotics_import;
 mod runtime;
 /// Frontier `[F]` octree-SDF vertex `TactileTaxelSensor` and spherical
 /// `TouchGridSensor` (opt-in feature `tactile-sensors`, bead `k6d9k.37`).
