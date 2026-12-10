@@ -13,7 +13,7 @@ computes exact volume-conserving nodal masses; `cage_point_contact_side` maps ar
 rest surface points onto K6 `InterpolatedFlex` stencils; `assemble_edge_tet_spd_tangent`
 builds the guaranteed-PSD elastic tangent matching central FD of both `StVk` and
 `StableNeoHookean` at rest while staying PSD under full tet inversion (`J <= 0`); and
-`compile_flexcomp_grid_solid` / `CompiledFlexCompSolid` lower 3D `<flexcomp>` regular-grid
+`compile_flexcomp_grid_solid` and `compile_flexcomp_direct_solid` / `CompiledFlexCompSolid` lower 3D `<flexcomp>` regular-grid and unstructured tetrahedral (`direct` / star-shaped `mesh` + `origin`)
 specifications (`Full`, `Trilinear`, `Quadratic`, MuJoCo `GridID` pins, rigid poses, exact
 total mass, K4 exact volume-preserving Gram-cubic 3D stretch plasticity with First-Law
 dissipation via `stretch_yield_strain`, and persistent AL ground-plane contact stepping) directly into executable K5+K3+K4+K6+H2

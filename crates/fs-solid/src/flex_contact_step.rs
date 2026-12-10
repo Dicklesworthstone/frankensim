@@ -1651,6 +1651,294 @@ pub fn compile_flexcomp_grid_solid(
     })
 }
 
+/// Pure-physics specification of an arbitrary unstructured 3D tetrahedral solid
+/// (`<flexcomp dim="3" type="direct"/>` or `<flexcomp dim="3" type="mesh" origin="..."/>`).
+#[derive(Clone, Debug)]
+pub struct FlexCompDirectSolidSpec {
+    /// Local rest vertex positions `[m]` (`len >= 4`).
+    pub points: Vec<[f64; 3]>,
+    /// Tetrahedral element vertex indices `[v0, v1, v2, v3]` (`len >= 1`).
+    pub tets: Vec<[usize; 4]>,
+    /// World-frame origin translation `[m]`.
+    pub pos_m: [f64; 3],
+    /// World-frame orientation unit quaternion `[w, x, y, z]`.
+    pub quat_wxyz: [f64; 4],
+    /// Total physical solid mass `[kg]` (`> 0`).
+    pub total_mass_kg: f64,
+    /// Per-node contact collision radius `[m]` (`>= 0`).
+    pub contact_radius_m: f64,
+    /// Contact activation margin `[m]` (`>= 0`).
+    pub contact_margin_m: f64,
+    /// Sliding Coulomb friction coefficient (`>= 0`).
+    pub friction_coeff: f64,
+    /// Isotropic continuum elasticity and Rayleigh damping.
+    pub material: EdgeHyperMaterial,
+    /// Hyperelastic constitutive law (`StVk` or `StableNeoHookean`).
+    pub constitutive: EdgeTetConstitutive,
+    /// Optional K4 von Mises deviatoric stretch yield strain (`Some(> 0.0)`).
+    pub stretch_yield_strain: Option<f64>,
+    /// World gravity vector `[m/s^2]`.
+    pub gravity_m_s2: [f64; 3],
+    /// Passive contact impedance and friction configuration.
+    pub contact_config: FlexPassiveContactConfig,
+    /// Dirichlet pin selectors (`Id` and `Range`; `Grid`/`GridRange` refused on unstructured tets).
+    pub pins: Vec<FlexCompPinSelector>,
+}
+
+/// Compile an unstructured 3D tetrahedral [`FlexCompDirectSolidSpec`] into an executable
+/// [`CompiledFlexCompSolid`] wired to K3 (`EdgeTetMesh`), K4 stretch plasticity, and K6
+/// metric-carried passive contact.
+///
+/// # Errors
+/// Refuses empty/degenerate meshes, unreferenced zero-mass vertices, non-positive mass,
+/// zero-norm quaternions, invalid material/contact parameters, or invalid/grid pin selectors.
+pub fn compile_flexcomp_direct_solid(
+    spec: &FlexCompDirectSolidSpec,
+) -> Result<CompiledFlexCompSolid, FlexContactStepError> {
+    spec.contact_config.validate()?;
+    if spec.points.len() < 4 || spec.tets.is_empty() {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "direct 3D solid requires >= 4 points and >= 1 tetrahedron",
+        });
+    }
+    for (i, p) in spec.points.iter().enumerate() {
+        if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
+            return Err(FlexContactStepError::NonFinite {
+                field: "points",
+                index: i,
+            });
+        }
+    }
+    for axis in 0..3 {
+        if !spec.pos_m[axis].is_finite() {
+            return Err(FlexContactStepError::NonFinite {
+                field: "pos_m",
+                index: axis,
+            });
+        }
+        if !spec.gravity_m_s2[axis].is_finite() {
+            return Err(FlexContactStepError::NonFinite {
+                field: "gravity_m_s2",
+                index: axis,
+            });
+        }
+    }
+    if !spec.total_mass_kg.is_finite() || spec.total_mass_kg <= 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "total_mass_kg",
+            value: spec.total_mass_kg,
+        });
+    }
+    if !spec.contact_radius_m.is_finite() || spec.contact_radius_m < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "contact_radius_m",
+            value: spec.contact_radius_m,
+        });
+    }
+    if !spec.contact_margin_m.is_finite() || spec.contact_margin_m < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "contact_margin_m",
+            value: spec.contact_margin_m,
+        });
+    }
+    if !spec.friction_coeff.is_finite() || spec.friction_coeff < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "friction_coeff",
+            value: spec.friction_coeff,
+        });
+    }
+    if let Some(y) = spec.stretch_yield_strain
+        && (!y.is_finite() || y <= 0.0)
+    {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "stretch_yield_strain",
+            value: y,
+        });
+    }
+    for (i, &c) in spec.quat_wxyz.iter().enumerate() {
+        if !c.is_finite() {
+            return Err(FlexContactStepError::NonFinite {
+                field: "quat_wxyz",
+                index: i,
+            });
+        }
+    }
+    let q_norm2 = spec.quat_wxyz[0] * spec.quat_wxyz[0]
+        + spec.quat_wxyz[1] * spec.quat_wxyz[1]
+        + spec.quat_wxyz[2] * spec.quat_wxyz[2]
+        + spec.quat_wxyz[3] * spec.quat_wxyz[3];
+    if q_norm2 <= 1.0e-24 {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "quat_wxyz must have non-zero norm",
+        });
+    }
+    let q_inv = 1.0 / det::sqrt(q_norm2);
+    let quat = [
+        spec.quat_wxyz[0] * q_inv,
+        spec.quat_wxyz[1] * q_inv,
+        spec.quat_wxyz[2] * q_inv,
+        spec.quat_wxyz[3] * q_inv,
+    ];
+
+    let n_nodes = spec.points.len();
+    let mut canon_tets = Vec::with_capacity(spec.tets.len());
+    for &t in &spec.tets {
+        for &v in &t {
+            if v >= n_nodes {
+                return Err(FlexContactStepError::InvalidConfiguration {
+                    reason: "direct 3D solid tetrahedron vertex index out of range",
+                });
+            }
+        }
+        if t[0] == t[1]
+            || t[0] == t[2]
+            || t[0] == t[3]
+            || t[1] == t[2]
+            || t[1] == t[3]
+            || t[2] == t[3]
+        {
+            return Err(FlexContactStepError::InvalidConfiguration {
+                reason: "direct 3D solid tetrahedron contains duplicate vertices",
+            });
+        }
+        let a = spec.points[t[0]];
+        let b = spec.points[t[1]];
+        let c = spec.points[t[2]];
+        let d = spec.points[t[3]];
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let ad = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
+        let cr = [
+            ac[1] * ad[2] - ac[2] * ad[1],
+            ac[2] * ad[0] - ac[0] * ad[2],
+            ac[0] * ad[1] - ac[1] * ad[0],
+        ];
+        let det_v = ab[0] * cr[0] + ab[1] * cr[1] + ab[2] * cr[2];
+        if det_v < 0.0 {
+            canon_tets.push([t[0], t[2], t[1], t[3]]);
+        } else {
+            canon_tets.push(t);
+        }
+    }
+
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in &spec.points {
+        for k in 0..3 {
+            if p[k] < lo[k] {
+                lo[k] = p[k];
+            }
+            if p[k] > hi[k] {
+                hi[k] = p[k];
+            }
+        }
+    }
+    for k in 0..3 {
+        if hi[k] - lo[k] < 1.0e-6 {
+            lo[k] -= 0.5e-6;
+            hi[k] += 0.5e-6;
+        }
+    }
+    let cage = FlexInterpCage::new(
+        FlexInterpMode::Solid { order: 1 },
+        [1, 1, 1],
+        lo,
+        hi,
+        None,
+        &[lo, hi],
+    )?;
+
+    let local_rest_nodes = spec.points.clone();
+    let world_rest_nodes: Vec<[f64; 3]> = local_rest_nodes
+        .iter()
+        .map(|&p| {
+            let r = rotate_vec3_unit_quat(quat, p);
+            [r[0] + spec.pos_m[0], r[1] + spec.pos_m[1], r[2] + spec.pos_m[2]]
+        })
+        .collect();
+    let mesh =
+        EdgeTetMesh::from_rest_mesh(&world_rest_nodes, &canon_tets, spec.material, spec.constitutive)?;
+
+    let total_vol: f64 = mesh
+        .elements()
+        .iter()
+        .map(|e| e.signed_rest_volume.abs())
+        .sum();
+    if !total_vol.is_finite() || total_vol <= 0.0 {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "compiled direct tetrahedral volume must be strictly positive",
+        });
+    }
+    let density_kg_m3 = spec.total_mass_kg / total_vol;
+    let node_masses = lumped_tet_masses(&mesh, n_nodes, density_kg_m3)?;
+    if node_masses.iter().any(|&m| !(m.is_finite() && m > 0.0)) {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "direct 3D solid contains unreferenced zero-mass vertex",
+        });
+    }
+
+    let mut pinned = vec![false; n_nodes];
+    for &pin in &spec.pins {
+        match pin {
+            FlexCompPinSelector::Id(id) => {
+                if id >= n_nodes {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin id out of range for direct 3D solid node count",
+                    });
+                }
+                pinned[id] = true;
+            }
+            FlexCompPinSelector::Range(start, end) => {
+                if start > end || end >= n_nodes {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin range out of range for direct 3D solid node count",
+                    });
+                }
+                for slot in &mut pinned[start..=end] {
+                    *slot = true;
+                }
+            }
+            FlexCompPinSelector::Grid(_) | FlexCompPinSelector::GridRange(_, _) => {
+                return Err(FlexContactStepError::InvalidConfiguration {
+                    reason: "grid/gridrange pin selectors are not valid on unstructured direct 3D solids",
+                });
+            }
+        }
+    }
+
+    let state = CoupledFlexRigidState {
+        flex_pos: world_rest_nodes.clone(),
+        flex_vel: vec![[0.0; 3]; n_nodes],
+        rigid_pos: Vec::new(),
+        rigid_vel: Vec::new(),
+    };
+    let plastic = EdgeTetPlasticState::zero_for(&mesh);
+    let config = CoupledFlexRigidConfig {
+        gravity_m_s2: spec.gravity_m_s2,
+        contact: spec.contact_config,
+        ..CoupledFlexRigidConfig::default()
+    };
+    let workspace = CoupledFlexRigidWorkspace::new(n_nodes, 0);
+
+    Ok(CompiledFlexCompSolid {
+        cage,
+        local_rest_nodes,
+        world_rest_nodes,
+        mesh,
+        node_masses,
+        pinned,
+        contact_radius_m: spec.contact_radius_m,
+        contact_margin_m: spec.contact_margin_m,
+        friction_coeff: spec.friction_coeff,
+        ground_al_multipliers_n: vec![0.0; n_nodes],
+        state,
+        plastic,
+        stretch_yield_strain: spec.stretch_yield_strain,
+        config,
+        workspace,
+    })
+}
+
 impl CompiledFlexCompSolid {
     /// Total lumped mass `[kg]` across all lattice nodes.
     #[must_use]
