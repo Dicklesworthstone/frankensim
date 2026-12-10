@@ -32,6 +32,8 @@ pub mod beamcol;
 pub mod bridge;
 /// Directional crack-band geometry for the shared brittle constitutive law.
 pub mod brittle;
+/// Closed-cavity polytropic gas membrane law with exact PV work conservation and tangent stiffness.
+pub mod cavity_gas;
 /// Quasistatic cohesive interface failure and structural load redistribution.
 pub mod cohesive;
 #[cfg(feature = "contact")]
