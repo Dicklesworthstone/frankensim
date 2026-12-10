@@ -24,6 +24,7 @@ from tools.blender_kitchen.assets import ALL_ASSET_SPECS, build_and_export_all
 from tools.blender_kitchen.assets._common import EXTENDED_OEM_DENYLIST
 from tools.blender_kitchen.framework import blake3_hex, load_equipment_dimensions
 from tools.blender_kitchen.render_catalog_sheet import render_contact_sheet
+from tools.blender_kitchen.tests.test_stockpot_handles import verify_handles
 
 
 def _find_extended_oem_leak(text: str) -> str | None:
@@ -214,6 +215,8 @@ def main() -> None:
         assert (card_dir / "manifest.tsv").exists(), f"{aid}: missing KM0.4 card {card_dir}"
 
     assert set(morph_verified) == {"ARCH-FOOD-STEAK-RIBEYE", "ARCH-FOOD-SOURDOUGH-BOULE"}
+    for size in (8, 20, 40):
+        verify_handles(out_dir, size)
 
     # Render studio contact-sheet preview verifying silhouettes & PBR materials
     sheet_path = render_contact_sheet(out_dir / "catalog_contact_sheet.png")

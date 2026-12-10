@@ -90,7 +90,7 @@ def _build_skillet(
 
 
 def _build_stockpot(spec: dict[str, Any], mats: dict[str, Any], col: Any) -> AssetGeometry:
-    """Heavy stockpot w/ smooth 24-seg revolved body, riveted loop handles, domed lid & Bikerman foam."""
+    """Revolved stockpot with two welded stainless loop handles and an articulated domed lid."""
     w, d, h = float(spec["width_m"]), float(spec["depth_m"]), float(spec["height_m"])
     p = node_prefix(spec["archetype_id"])
     r = 0.5 * w
@@ -98,7 +98,7 @@ def _build_stockpot(spec: dict[str, Any], mats: dict[str, Any], col: Any) -> Ass
     pot_h = h - 0.036
 
     bm = bmesh.new()
-    # Heavy clad cylindrical body with beveled bottom edge and rolled top lip (24-gon hits exact x=0..w)
+    # Heavy clad cylindrical body with beveled bottom edge and rolled top lip.
     pot_profile = [
         (r * 0.94, 0.0),
         (r * 0.985, 0.010),
@@ -109,11 +109,19 @@ def _build_stockpot(spec: dict[str, Any], mats: dict[str, Any], col: Any) -> Ass
         (r * 0.955, 0.012),
     ]
     lathe_z(bm, cx, cy, pot_profile, segments=20, mat_index=0, smooth=True)
-    # Dual riveted tubular loop handles reaching y = 0.0 and y = d
-    for side_y0, side_y1 in ((0.0, cy - r + 0.012), (cy + r - 0.012, d)):
-        box(bm, cx - 0.048, side_y0, pot_h - 0.056, cx + 0.048, side_y1, pot_h - 0.042, mat_index=0)
-        box(bm, cx - 0.048, side_y0, pot_h - 0.042, cx - 0.034, side_y1, pot_h - 0.026, mat_index=0)
-        box(bm, cx + 0.034, side_y0, pot_h - 0.042, cx + 0.048, side_y1, pot_h - 0.026, mat_index=0)
+    # The grip socket lies on the inner face of the crossbar. Two return arms
+    # meet the bar at its ends and terminate in the pot wall at their own x.
+    grip_z = pot_h - 0.046
+    bar_radius = 0.005
+    arm_offset = 0.042
+    wall_at_arm = math.sqrt((0.970 * r) ** 2 - arm_offset ** 2)
+    for side in (-1, 1):
+        bar_y = cy + side * (cy - bar_radius)
+        mount_y = cy + side * wall_at_arm
+        cyl_x(bm, cx - 0.048, cx + 0.048, bar_y, grip_z, bar_radius, segments=12, smooth=True)
+        for arm_x in (cx - arm_offset, cx + arm_offset):
+            cyl_y(bm, arm_x, min(mount_y, bar_y), max(mount_y, bar_y), grip_z, 0.006,
+                  segments=8, smooth=True)
     # Internal liquid surface + Bikerman boiling foam meniscus layer (KM2.2)
     cyl_z(bm, cx, cy, pot_h * 0.68, pot_h * 0.72, r * 0.94, segments=16, mat_index=1)
     cyl_z(bm, cx, cy, pot_h * 0.72, pot_h * 0.77, r * 0.93, segments=16, mat_index=2)
@@ -139,8 +147,8 @@ def _build_stockpot(spec: dict[str, Any], mats: dict[str, Any], col: Any) -> Ass
 
     joints = [make_joint("pot_lid_lift", lname, "z", lid_pivot, 0.0, 0.25, "stockpot.lid_lift_m")]
     sockets = [
-        make_socket("grip_L", "left_hand_grasp", (cx, 0.01, pot_h - 0.046)),
-        make_socket("grip_R", "right_hand_grasp", (cx, d - 0.01, pot_h - 0.046), (0.0, -1.0, 0.0)),
+        make_socket("grip_L", "left_hand_grasp", (cx, 2 * bar_radius, grip_z)),
+        make_socket("grip_R", "right_hand_grasp", (cx, d - 2 * bar_radius, grip_z), (0.0, -1.0, 0.0)),
         make_socket("handle_pull", "right_hand_grasp", (cx, cy, h - 0.01)),
         make_socket("pour_target", "pour_target", (cx, cy, pot_h * 0.78), (0.0, 0.0, 1.0)),
     ]
@@ -411,7 +419,7 @@ def _build_ladle(spec: dict[str, Any], mats: dict[str, Any], col: Any) -> AssetG
 
 def _build_deglaze_bottle(spec: dict[str, Any], mats: dict[str, Any], col: Any) -> AssetGeometry:
     """Smooth 24-segment revolved Bordeaux deglazing wine bottle with punt, shoulder curve, neck lip & foil."""
-    w, d, h = float(spec["width_m"]), float(spec["depth_m"]), float(spec["height_m"])
+    w, _depth, h = float(spec["width_m"]), float(spec["depth_m"]), float(spec["height_m"])
     p = node_prefix(spec["archetype_id"])
     r = 0.5 * w
     bm = bmesh.new()
