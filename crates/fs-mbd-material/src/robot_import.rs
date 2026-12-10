@@ -446,6 +446,8 @@ pub struct LoweredGeom {
     pub group: i32,
     /// Optional RGBA color.
     pub rgba: Option<[f64; 4]>,
+    /// Local-frame 6D moving surface velocity `[vx, vy, vz, wx, wy, wz]` (`[m/s, rad/s]`).
+    pub surface_vel: [f64; 6],
 }
 
 /// Site anchored to its surviving `ArticulatedModel` link (or world if `None`).
@@ -567,6 +569,8 @@ pub struct LoweredActuator {
     pub force_range: Option<[f64; 2]>,
     /// Active internal activation clamp `[lo, hi]` when `act_limited` is set.
     pub act_range: Option<[f64; 2]>,
+    /// Look-ahead activation flag (`actearly="true"`): force evaluates `a_{k+1}` instead of `a_k`.
+    pub act_early: bool,
     /// Validated actuator-side armature (already reflected onto joint DOFs during import).
     pub armature: f64,
 }
@@ -1240,6 +1244,7 @@ impl ImportedRobotModel {
                 ctrl_range,
                 force_range,
                 act_range,
+                act_early: act.act_early,
                 armature: act.armature,
             });
         }
@@ -2373,6 +2378,7 @@ struct PendingGeom {
     priority: i32,
     group: i32,
     rgba: Option<[f64; 4]>,
+    surface_vel: [f64; 6],
     explicit_mass: Option<f64>,
     density: f64,
     shell_inertia: bool,
@@ -2749,6 +2755,7 @@ fn emit_node_recursive(
             priority: g.priority,
             group: g.group,
             rgba: g.rgba,
+            surface_vel: g.surface_vel,
         });
     }
     for s in node.sites {
@@ -2836,6 +2843,7 @@ pub fn lower_urdf(
                     priority: pg.priority,
                     group: pg.group,
                     rgba: pg.rgba,
+                    surface_vel: pg.surface_vel,
                 });
             }
             if let Some(kids) = child_joints.get("world") {
@@ -3252,6 +3260,7 @@ fn lower_urdf_geom(
         priority: 0,
         group: 0,
         rgba: ug.rgba,
+        surface_vel: [0.0; 6],
         explicit_mass: None,
         density,
         shell_inertia: false,
@@ -3369,6 +3378,7 @@ pub fn lower_mjcf(
             priority: pg.priority,
             group: pg.group,
             rgba: pg.rgba,
+            surface_vel: pg.surface_vel,
         });
     }
     let mut world_sites = Vec::with_capacity(doc.world_sites.len());
@@ -4133,6 +4143,7 @@ fn lower_mjcf_geom(
         priority: g.priority,
         group: g.group,
         rgba: g.rgba,
+        surface_vel: g.surface_vel,
         explicit_mass: g.mass,
         density: g.density,
         shell_inertia: g.shell_inertia,

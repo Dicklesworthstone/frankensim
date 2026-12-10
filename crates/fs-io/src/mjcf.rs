@@ -1082,6 +1082,9 @@ pub struct MjcfGeom {
     pub mesh: Option<String>,
     /// Optional heightfield asset name (for `MjcfGeomType::Hfield`).
     pub hfield: Option<String>,
+    /// Local-frame 6D moving surface velocity `[vx, vy, vz, wx, wy, wz]` (`[m/s, rad/s]`)
+    /// for conveyor belts, powered rollers, and spinning turntables (MuJoCo `geom_surfacevel`).
+    pub surface_vel: [f64; 6],
 }
 
 /// Parsed `<site>`.
@@ -1437,8 +1440,10 @@ pub struct MjcfActuator {
     pub force_range: Option<[f64; 2]>,
     /// Effective `actlimited`.
     pub act_limited: bool,
-    /// Optional activation clamp `[lo, hi]`.
+    /// Activation clamp `[lo, hi]`.
     pub act_range: Option<[f64; 2]>,
+    /// Look-ahead activation flag (`actearly="true"`): force evaluates `a_{k+1}` instead of `a_k`.
+    pub act_early: bool,
     /// Optional actuator-side armature (reflected via `armature * gear[0]^2`).
     pub armature: f64,
     /// Dynamics type (`"none"`, `"integrator"`, `"filter"`, `"filterexact"`, `"muscle"`, `"dcmotor"`, `"user"`).
@@ -4277,6 +4282,7 @@ fn parse_mjcf_geom(
             "fluidshape",
             "fluidcoef",
             "fitscale",
+            "surfacevel",
             "user",
         ],
         mode,
@@ -4441,6 +4447,25 @@ fn parse_mjcf_geom(
         .get("rgba")
         .map(|s| parse_f64_exact::<4>("geom", "rgba", s, el.span))
         .transpose()?;
+    let surface_vel = match merged.get("surfacevel") {
+        Some(s) => {
+            let vals = parse_f64_vec("geom", "surfacevel", s, el.span)?;
+            if vals.len() != 3 && vals.len() != 6 {
+                return Err(MjcfError::InvalidValue {
+                    element: "geom".to_string(),
+                    attribute: "surfacevel".to_string(),
+                    detail: format!("surfacevel expects 3 or 6 finite floats, got {}", vals.len()),
+                    at: el.span,
+                });
+            }
+            let mut out = [0.0_f64; 6];
+            for (i, &v) in vals.iter().enumerate() {
+                out[i] = v;
+            }
+            out
+        }
+        None => [0.0; 6],
+    };
 
     Ok(MjcfGeom {
         name: merged.get("name").cloned(),
@@ -4468,6 +4493,7 @@ fn parse_mjcf_geom(
         rgba,
         mesh: merged.get("mesh").cloned(),
         hfield: merged.get("hfield").cloned(),
+        surface_vel,
     })
 }
 
@@ -5623,6 +5649,10 @@ fn parse_actuator_section(
             Some(s) => parse_i32_scalar(&child.name, "group", s, child.span)?,
             None => 0,
         };
+        let act_early = match merged.get("actearly") {
+            Some(s) => parse_bool(&child.name, "actearly", s, child.span)?,
+            None => false,
+        };
         let name = merged.get("name").cloned();
         if let Some(ref aname) = name {
             actuator_tx_map.insert(aname.clone(), tx);
@@ -5639,6 +5669,7 @@ fn parse_actuator_section(
             force_range,
             act_limited,
             act_range,
+            act_early,
             armature,
             dyn_type: merged.get("dyntype").cloned(),
             gain_type: merged.get("gaintype").cloned(),

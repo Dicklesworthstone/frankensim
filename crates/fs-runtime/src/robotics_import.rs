@@ -102,7 +102,8 @@ use fs_scenario::sensor::{
 use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
-    DebugOverlayOptions, DebugScene, InteractiveFrameReport, OuControlNoise, PgsNesterovConfig,
+    DebugOverlayOptions, DebugScene, GeomSurfaceVelocity, InteractiveFrameReport, OuControlNoise,
+    PgsNesterovConfig,
     RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig,
     RoboticsWorldError, SimControlError, SimHistory, StepControl, WorldCommand, WorldGeom,
     WorldShape, WorldStepReport,
@@ -540,7 +541,11 @@ impl LoadedRoboticsScene {
                 .with_margin_m(g.margin_m)
                 .with_gap_m(g.gap_m)
                 .with_solref(solref)
-                .with_solimp(solimp);
+                .with_solimp(solimp)
+                .with_surface_velocity(GeomSurfaceVelocity {
+                    linear_local: [g.surface_vel[0], g.surface_vel[1], g.surface_vel[2]],
+                    angular_local: [g.surface_vel[3], g.surface_vel[4], g.surface_vel[5]],
+                });
             wg.contype = g.contype;
             wg.conaffinity = g.conaffinity;
 
@@ -1777,12 +1782,16 @@ fn attach_ranges(
     mut spec: ActuatorSpec,
     ctrl_range: Option<[f64; 2]>,
     force_range: Option<[f64; 2]>,
+    act_early: bool,
 ) -> Result<ActuatorSpec, RoboticsImportError> {
     if let Some(r) = ctrl_range {
         spec = spec.with_ctrl_range(r)?;
     }
     if let Some(r) = force_range {
         spec = spec.with_force_range(r)?;
+    }
+    if act_early {
+        spec = spec.with_act_early(true);
     }
     Ok(spec)
 }
@@ -1825,6 +1834,7 @@ fn compile_single_actuator(
                 act,
                 lowered.ctrl_range,
                 lowered.force_range,
+                spec.act_early,
             )?))
         }
         MjcfActuatorKind::Position => {
@@ -1857,6 +1867,7 @@ fn compile_single_actuator(
                 act,
                 lowered.ctrl_range,
                 lowered.force_range,
+                spec.act_early,
             )?))
         }
         MjcfActuatorKind::Velocity => {
@@ -1878,6 +1889,7 @@ fn compile_single_actuator(
                 act,
                 lowered.ctrl_range,
                 lowered.force_range,
+                spec.act_early,
             )?))
         }
         MjcfActuatorKind::Damper => {
@@ -1899,6 +1911,7 @@ fn compile_single_actuator(
                 act,
                 lowered.ctrl_range,
                 lowered.force_range,
+                spec.act_early,
             )?))
         }
         MjcfActuatorKind::IntVelocity => {
@@ -1923,6 +1936,7 @@ fn compile_single_actuator(
                 act,
                 lowered.ctrl_range,
                 lowered.force_range,
+                spec.act_early,
             )?))
         }
         MjcfActuatorKind::Cylinder => {
@@ -1972,6 +1986,7 @@ fn compile_single_actuator(
                 act,
                 lowered.ctrl_range,
                 lowered.force_range,
+                spec.act_early,
             )?))
         }
         MjcfActuatorKind::Muscle => {
@@ -1988,6 +2003,7 @@ fn compile_single_actuator(
                 act,
                 lowered.ctrl_range.or(Some([0.0, 1.0])),
                 lowered.force_range,
+                spec.act_early,
             )?))
         }
         MjcfActuatorKind::DcMotor => {
@@ -2011,12 +2027,13 @@ fn compile_single_actuator(
                 ));
             };
             let mut dm = DcMotorSpec::new(r0, k)?;
+            dm.act_early = spec.act_early;
             if let Some(ind) = spec.inductance
                 && ind > 0.0
             {
                 dm.tau_e_s = ind / r0;
-                dm.validate()?;
             }
+            dm.validate()?;
             Ok(CompiledSceneActuator::DcMotor {
                 spec: dm,
                 ctrl_range: lowered.ctrl_range,
@@ -2104,6 +2121,7 @@ fn compile_single_actuator(
                 act,
                 lowered.ctrl_range,
                 lowered.force_range,
+                spec.act_early,
             )?))
         }
         MjcfActuatorKind::Adhesion => Ok(CompiledSceneActuator::Unsupported(
@@ -3182,5 +3200,167 @@ mod tests {
         assert_eq!(dbg.count_by_category(DebugCategory::Inertia), 1);
         assert_eq!(dbg.count_by_category(DebugCategory::JointLimit), 1);
         assert_eq!(dbg.count_by_category(DebugCategory::CameraFrustum), 12);
+    }
+
+    #[test]
+    fn mjcf_geom_surfacevel_and_actuator_actearly_wire_end_to_end() {
+        // 1. MJCF <geom surfacevel="1.2 0 0"/> accelerates a resting box to belt speed 1.2 m/s,
+        //    and 6-component <geom condim="4" surfacevel="0 0 0 0 0 2.0"/> spins a sphere!
+        let conveyor_xml = r#"
+<mujoco model="conveyor_mjcf">
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="belt" type="plane" size="5 5 0.1" friction="0.6 0.005 0.0001" surfacevel="1.2 0 0"/>
+    <body name="crate" pos="0 0 0.1">
+      <freejoint/>
+      <geom type="box" size="0.1 0.1 0.1" mass="1.0" friction="0.6 0.005 0.0001"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut sc_belt = LoadedRoboticsScene::from_mjcf_str(
+            conveyor_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load conveyor mjcf");
+        for _ in 0..120 {
+            sc_belt.step_ctrl_default(&[]).expect("step conveyor");
+        }
+        assert!(
+            (sc_belt.world.qvel()[0] - 1.2).abs() < 0.05,
+            "MJCF surfacevel conveyor must accelerate crate to 1.2 m/s, got vx={}",
+            sc_belt.world.qvel()[0]
+        );
+
+        let turntable_xml = r#"
+<mujoco model="turntable_mjcf">
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="table" type="plane" size="5 5 0.1" condim="4" friction="0.8 0.02 0.0001" surfacevel="0 0 0 0 0 2.0"/>
+    <body name="ball" pos="0 0 0.1">
+      <freejoint/>
+      <geom type="sphere" size="0.1" mass="1.0" condim="4" friction="0.8 0.02 0.0001"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut sc_turn = LoadedRoboticsScene::from_mjcf_str(
+            turntable_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load turntable mjcf");
+        for _ in 0..80 {
+            sc_turn.step_ctrl_default(&[]).expect("step turntable");
+        }
+        assert!(
+            sc_turn.world.qvel()[5] > 0.1,
+            "MJCF 6D surfacevel turntable must spin sphere about +z, got wz={}",
+            sc_turn.world.qvel()[5]
+        );
+
+        // Invalid surfacevel arity fails closed at MJCF parse time.
+        let bad_sv_xml = r#"
+<mujoco model="bad_sv">
+  <worldbody>
+    <geom type="plane" size="1 1 0.1" surfacevel="1.0 2.0"/>
+  </worldbody>
+</mujoco>"#;
+        assert!(
+            LoadedRoboticsScene::from_mjcf_str(
+                bad_sv_xml,
+                &RobotImportOptions::default(),
+                &RoboticsImportOptions::default(),
+            )
+            .is_err()
+        );
+
+        // 2. MJCF actearly="true" removes the 1-step phase delay on both filtered <position> and <dcmotor>!
+        let mk_pos_xml = |early: &str| {
+            format!(
+                r#"
+<mujoco model="actearly_pos">
+  <compiler angle="radian"/>
+  <option timestep="0.01" gravity="0 0 0"/>
+  <worldbody>
+    <body name="arm" pos="0 0 0">
+      <joint name="hinge" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.1 0.1 0.1"/>
+      <geom type="sphere" size="0.05"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="servo" joint="hinge" kp="50" kv="0" timeconst="0.05" actearly="{early}"/>
+  </actuator>
+</mujoco>"#
+            )
+        };
+        let mut sc_lag = LoadedRoboticsScene::from_mjcf_str(
+            &mk_pos_xml("false"),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("lag scene");
+        let mut sc_early = LoadedRoboticsScene::from_mjcf_str(
+            &mk_pos_xml("true"),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("early scene");
+        sc_lag.step_ctrl(0.01, &[1.0]).expect("step lag");
+        sc_early.step_ctrl(0.01, &[1.0]).expect("step early");
+        assert!(
+            sc_lag.world.last_qfrc_actuator()[0].abs() < 1.0e-12,
+            "actearly=false must evaluate initial act=0 on step 1, got tau={}",
+            sc_lag.world.last_qfrc_actuator()[0]
+        );
+        assert!(
+            sc_early.world.last_qfrc_actuator()[0] > 5.0,
+            "actearly=true must evaluate updated a_1 on step 1, got tau={}",
+            sc_early.world.last_qfrc_actuator()[0]
+        );
+
+        let mk_dc_xml = |early: &str| {
+            format!(
+                r#"
+<mujoco model="actearly_dc">
+  <compiler angle="radian"/>
+  <option timestep="0.01" gravity="0 0 0"/>
+  <worldbody>
+    <body name="rotor" pos="0 0 0">
+      <joint name="shaft" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.1 0.1 0.1"/>
+      <geom type="sphere" size="0.05"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <dcmotor name="dc" joint="shaft" resistance="2.0" inductance="0.05" motorconst="0.5" actearly="{early}"/>
+  </actuator>
+</mujoco>"#
+            )
+        };
+        let mut dc_lag = LoadedRoboticsScene::from_mjcf_str(
+            &mk_dc_xml("false"),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("dc lag");
+        let mut dc_early = LoadedRoboticsScene::from_mjcf_str(
+            &mk_dc_xml("true"),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("dc early");
+        dc_lag.step_ctrl(0.01, &[12.0]).expect("dc step lag");
+        dc_early.step_ctrl(0.01, &[12.0]).expect("dc step early");
+        assert!(
+            dc_lag.world.last_qfrc_actuator()[0].abs() < 1.0e-12,
+            "dcmotor actearly=false must output 0 torque on step 1 from i=0, got {}",
+            dc_lag.world.last_qfrc_actuator()[0]
+        );
+        assert!(
+            dc_early.world.last_qfrc_actuator()[0] > 0.5,
+            "dcmotor actearly=true must output immediate nonzero torque on step 1, got {}",
+            dc_early.world.last_qfrc_actuator()[0]
+        );
     }
 }
