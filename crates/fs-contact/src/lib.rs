@@ -28,6 +28,8 @@ use fs_query::{ConvexSeparation, ConvexSupportMap, QueryError, convex_separation
 
 /// Analytic constant-acceleration contact timing for scalar plane gaps.
 pub mod ballistic;
+/// Metric-carried compliant deformable contact and lagged Coulomb friction (K6).
+pub mod flex_passive_contact;
 /// Source-backed liquid bridge forces, surface work and explicit topology rules.
 pub mod capillary_bridge;
 /// Shared conservative spatial sweep with explicit work budgets.
