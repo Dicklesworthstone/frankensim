@@ -522,9 +522,9 @@ pub struct ImportedRobotModel {
     pub joint_link_by_name: BTreeMap<String, usize>,
     /// Joint name per link index (if any).
     pub joint_names_by_link: Vec<Option<String>>,
-    /// Lowered passive bilateral equalities (`Connect`, `Weld`, `Distance`, `JointPoly` incl. URDF `<mimic>`).
+    /// Lowered passive bilateral equalities (`Connect`, `Weld`, `Distance`, `JointPoly` incl. URDF `<mimic>`, and `TendonPoly`).
     pub equalities: EqualitySet,
-    /// Tendon polynomial equalities retained for tendon constraint adapters.
+    /// Raw MJCF tendon polynomial equalities retained alongside lowered [`EqualityConstraint::TendonPoly`] rows in `equalities`.
     pub tendon_equalities: Vec<MjcfEquality>,
     /// Explicit contact pair overrides with typed [`ComplianceParam`].
     pub contact_pairs: Vec<LoweredContactPair>,
@@ -899,6 +899,116 @@ impl ImportedRobotModel {
             compiled.push(CompiledTendon::compile(&self.model, spec)?);
         }
         Ok(compiled)
+    }
+
+    /// Lower every parsed [`MjcfEqualityKind::Tendon`] in `self.tendon_equalities`
+    /// into a validated [`EqualityConstraint::TendonPoly`] paired with its initial
+    /// `active` flag.
+    ///
+    /// Reference lengths (`ref0`, `ref1`) are evaluated at [`Self::admissible_neutral_qpos`]
+    /// with a stationary base, matching MuJoCo `model->tendon_length0`.
+    pub fn lower_tendon_equalities(&self) -> Result<Vec<(EqualityConstraint, bool)>, ImportError> {
+        if self.tendon_equalities.is_empty() {
+            return Ok(Vec::new());
+        }
+        let specs = self.lower_tendons()?;
+        let mut tendon_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+        for (i, spec) in specs.iter().enumerate() {
+            tendon_idx_by_name.insert(spec.name.as_str(), i);
+        }
+        let q0 = self.admissible_neutral_qpos();
+        let v0 = vec![0.0_f64; self.model.dof_count()];
+        let base = BaseState::stationary(Se3::identity());
+        let mut art_ws = ArticulatedWorkspace::new(&self.model);
+        let kin = forward_kinematics_into(&self.model, base, &q0, &v0, &mut art_ws)?;
+        let max_geom_nodes = self
+            .tendons
+            .iter()
+            .map(|t| match &t.kind {
+                MjcfTendonKind::Fixed { .. } => 0,
+                MjcfTendonKind::Spatial { nodes, .. } => nodes
+                    .iter()
+                    .filter(|n| matches!(n, MjcfSpatialTendonNode::Geom { .. }))
+                    .count(),
+            })
+            .max()
+            .unwrap_or(0);
+        let mut tendon_ws = TendonWorkspace::for_model(&self.model, max_geom_nodes);
+        let mut length0 = Vec::with_capacity(specs.len());
+        for spec in &specs {
+            let compiled = CompiledTendon::compile(&self.model, spec.kinematic_only())?;
+            let ev = evaluate_tendon_into(
+                &self.model,
+                base,
+                &kin,
+                &q0,
+                &v0,
+                &compiled,
+                0.0,
+                &mut tendon_ws,
+                None,
+            )?;
+            length0.push(ev.length);
+        }
+
+        let mut out = Vec::with_capacity(self.tendon_equalities.len());
+        for (eq_idx, eq) in self.tendon_equalities.iter().enumerate() {
+            let MjcfEqualityKind::Tendon {
+                tendon1,
+                tendon2,
+                polycoef,
+            } = &eq.kind
+            else {
+                continue;
+            };
+            let label = eq
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("tendon_equality_{eq_idx}"));
+            if polycoef.iter().any(|c| !c.is_finite()) {
+                return Err(aux_err(
+                    "tendon equality",
+                    &label,
+                    "polycoef entries must be finite",
+                ));
+            }
+            let &idx_a = tendon_idx_by_name.get(tendon1.as_str()).ok_or_else(|| {
+                ImportError::UnknownReference {
+                    context: "tendon equality",
+                    name: tendon1.clone(),
+                }
+            })?;
+            let (tendon_b, ref1) = match tendon2 {
+                Some(t2) => {
+                    let &idx_b = tendon_idx_by_name.get(t2.as_str()).ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "tendon equality",
+                            name: t2.clone(),
+                        }
+                    })?;
+                    if idx_a == idx_b {
+                        return Err(aux_err(
+                            "tendon equality",
+                            &label,
+                            format!("tendon1 and tendon2 must be distinct (both {tendon1:?})"),
+                        ));
+                    }
+                    (Some(Box::new(specs[idx_b].kinematic_only())), length0[idx_b])
+                }
+                None => (None, 0.0),
+            };
+            out.push((
+                EqualityConstraint::TendonPoly {
+                    tendon_a: Box::new(specs[idx_a].kinematic_only()),
+                    tendon_b,
+                    coeffs: *polycoef,
+                    ref0: length0[idx_a],
+                    ref1,
+                },
+                eq.active,
+            ));
+        }
+        Ok(out)
     }
 
     /// Lower every parsed [`MjcfActuator`] into a typed [`LoweredActuator`]
@@ -3364,6 +3474,7 @@ pub fn lower_mjcf(
     let mut eq_constraints = Vec::new();
     let mut eq_active = Vec::new();
     let mut tendon_equalities = Vec::new();
+    let mut tendon_eq_positions = Vec::new();
 
     for eq in &doc.equalities {
         match &eq.kind {
@@ -3551,12 +3662,22 @@ pub fn lower_mjcf(
                 eq_active.push(eq.active);
             }
             MjcfEqualityKind::Tendon { .. } => {
+                tendon_eq_positions.push(eq_constraints.len() + tendon_eq_positions.len());
                 tendon_equalities.push(eq.clone());
             }
         }
     }
-    let equalities =
-        EqualitySet::with_active(eq_constraints, eq_active, options.max_equality_rows)?;
+    let (equalities, pending_other) = if tendon_equalities.is_empty() {
+        (
+            EqualitySet::with_active(eq_constraints, eq_active, options.max_equality_rows)?,
+            None,
+        )
+    } else {
+        (
+            EqualitySet::with_max_rows(Vec::new(), options.max_equality_rows),
+            Some((eq_constraints, eq_active)),
+        )
+    };
 
     // Lower contact pairs with typed ComplianceParam.
     let mut contact_pairs = Vec::with_capacity(doc.contact_pairs.len());
@@ -3602,7 +3723,7 @@ pub fn lower_mjcf(
         receipt.geom_count = receipt.geom_count.saturating_sub(dropped);
     }
 
-    Ok(ImportedRobotModel {
+    let mut imported = ImportedRobotModel {
         model,
         link_index_by_name: state.link_index_by_name,
         welded_frame_map: state.welded_frame_map,
@@ -3622,7 +3743,34 @@ pub fn lower_mjcf(
         option: doc.option.clone(),
         carrier_mass_kg: state.carrier_mass_kg,
         receipt,
-    })
+    };
+    if let Some((other_c, other_a)) = pending_other {
+        let lowered_tendon_eqs = imported.lower_tendon_equalities()?;
+        let total = other_c.len() + lowered_tendon_eqs.len();
+        let mut merged_c = Vec::with_capacity(total);
+        let mut merged_a = Vec::with_capacity(total);
+        let mut other_iter = other_c.into_iter().zip(other_a);
+        let mut tend_iter = lowered_tendon_eqs.into_iter();
+        let mut tend_pos_idx = 0usize;
+        for out_idx in 0..total {
+            if tend_pos_idx < tendon_eq_positions.len()
+                && tendon_eq_positions[tend_pos_idx] == out_idx
+            {
+                let (c, a) = tend_iter.next().expect("lowered tendon equality count");
+                merged_c.push(c);
+                merged_a.push(a);
+                tend_pos_idx += 1;
+            } else {
+                let (c, a) = other_iter.next().expect("non-tendon equality count");
+                merged_c.push(c);
+                merged_a.push(a);
+            }
+        }
+        let merged = EqualitySet::with_active(merged_c, merged_a, options.max_equality_rows)?;
+        merged.validate(&imported.model)?;
+        imported.equalities = merged;
+    }
+    Ok(imported)
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]

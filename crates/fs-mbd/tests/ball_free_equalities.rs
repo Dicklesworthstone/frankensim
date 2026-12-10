@@ -1899,3 +1899,232 @@ fn g3_refusals_and_lifted_256_row_caps() {
     .expect("canonical -1");
     assert_eq!(q_id.as_quat().w, 1.0);
 }
+
+#[test]
+fn tendon_poly_fixed_and_spatial_fd_jacobian_jdot_cfd_projection_and_refusals() {
+    use fs_mbd::articulated::tendon::{SiteAttachment, SpatialPathItem, TendonSpec};
+
+    let base = BaseState::stationary(Se3::identity());
+    let g = Vec3::new(0.0, 0.0, -9.81);
+    let unit_inertia = |m: f64| diag_inertia(m, Vec3::new(0.0, 0.0, 0.0), [0.1, 0.1, 0.1]);
+
+    // 1. Three-link scalar chain with 2 fixed tendons coupled by a full quartic polynomial.
+    let m_fix = ArticulatedModel::new(vec![
+        Link::new(
+            "j0",
+            None,
+            Se3::identity(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+            unit_inertia(1.2),
+        ),
+        Link::new(
+            "j1",
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.5, 0.0, 0.0)).unwrap(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+            unit_inertia(0.9),
+        ),
+        Link::new(
+            "j2",
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 1.0, 0.0)).unwrap(),
+            JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None).unwrap(),
+            unit_inertia(1.5),
+        ),
+    ])
+    .unwrap();
+
+    let ta = TendonSpec::fixed("t_a", vec![(0, 1.0), (1, 0.5)]);
+    let tb = TendonSpec::fixed("t_b", vec![(2, 0.8)]);
+    let coeffs = [0.05, 1.2, -0.35, 0.15, -0.08];
+    let ref0 = 0.1;
+    let ref1 = -0.2;
+    let mut set = EqualitySet::new(vec![EqualityConstraint::TendonPoly {
+        tendon_a: Box::new(ta.clone()),
+        tendon_b: Some(Box::new(tb)),
+        coeffs,
+        ref0,
+        ref1,
+    }]);
+
+    let q = vec![0.4, -0.3, 0.55];
+    let v = vec![0.7, -0.4, 1.1];
+    let ev = evaluate_equalities(&m_fix, base, &q, &v, &set).expect("eval fixed tendon_poly");
+    assert_eq!(ev.active_rows, 1);
+    assert!(ev.row_is_holonomic[0]);
+
+    // Central-FD Jacobian verification against cpos(q ± eps * e_i).
+    let eps = 1.0e-7;
+    let j_row = ev.jacobian_row(0);
+    for col in 0..3 {
+        let mut qp = q.clone();
+        let mut qm = q.clone();
+        qp[col] += eps;
+        qm[col] -= eps;
+        let cp = evaluate_equalities(&m_fix, base, &qp, &v, &set).unwrap().cpos[0];
+        let cm = evaluate_equalities(&m_fix, base, &qm, &v, &set).unwrap().cpos[0];
+        let fd = (cp - cm) / (2.0 * eps);
+        assert!(
+            (j_row[col] - fd).abs() < 1.0e-8,
+            "fixed TendonPoly J[{col}] analytical={} vs fd={fd}",
+            j_row[col]
+        );
+    }
+
+    // Central-FD jdot*qvel verification: d(J(q) * v)/dt at constant v.
+    let dt_fd = 1.0e-7;
+    let qp: Vec<f64> = (0..3).map(|i| q[i] + dt_fd * v[i]).collect();
+    let qm: Vec<f64> = (0..3).map(|i| q[i] - dt_fd * v[i]).collect();
+    let cvp = evaluate_equalities(&m_fix, base, &qp, &v, &set).unwrap().cvel[0];
+    let cvm = evaluate_equalities(&m_fix, base, &qm, &v, &set).unwrap().cvel[0];
+    let jdot_fd = (cvp - cvm) / (2.0 * dt_fd);
+    assert!(
+        (ev.jdot_qvel[0] - jdot_fd).abs() < 1.0e-6,
+        "fixed TendonPoly jdot_qvel analytical={} vs fd={jdot_fd}",
+        ev.jdot_qvel[0]
+    );
+
+    // Constrained forward dynamics enforces J*qacc + jdot_qvel = 0 exactly under ZERO stabilization.
+    let tau = vec![1.5, -0.8, 2.2];
+    let cfd = constrained_forward_dynamics(
+        &m_fix,
+        base,
+        &q,
+        &v,
+        &tau,
+        g,
+        &vec![Wrench::default(); 3],
+        &set,
+        EqualityStabilization::ZERO,
+    )
+    .expect("cfd fixed TendonPoly");
+    let j_qacc: f64 = (0..3).map(|i| j_row[i] * cfd.generalized_acceleration[i]).sum();
+    assert!(
+        (j_qacc + ev.jdot_qvel[0]).abs() < 1.0e-11,
+        "fixed TendonPoly acceleration residual = {}",
+        j_qacc + ev.jdot_qvel[0]
+    );
+
+    // Manifold projection drives both |cpos| and |cvel| to < 1e-12.
+    let (q_proj, v_proj) =
+        project_equalities(&m_fix, base, &q, &v, &set, 30, 1.0e-13, 0.0).expect("project");
+    let ev_proj = evaluate_equalities(&m_fix, base, &q_proj, &v_proj, &set).unwrap();
+    assert!(ev_proj.cpos[0].abs() < 1.0e-12, "cpos={}", ev_proj.cpos[0]);
+    assert!(ev_proj.cvel[0].abs() < 1.0e-12, "cvel={}", ev_proj.cvel[0]);
+
+    // Deactivating eq_active[0] yields zero multipliers and exact unconstrained ABA acceleration.
+    set.set_active(0, false).unwrap();
+    let cfd_off = constrained_forward_dynamics(
+        &m_fix,
+        base,
+        &q,
+        &v,
+        &tau,
+        g,
+        &vec![Wrench::default(); 3],
+        &set,
+        EqualityStabilization::ZERO,
+    )
+    .unwrap();
+    assert!(cfd_off.multipliers.is_empty());
+
+    // 2. Spatial 3D 2-tendon quadratic polynomial on rotating links (verifies straight_segment_jdot_qvel!).
+    let m_sp = ArticulatedModel::new(vec![
+        Link::new(
+            "arm_a",
+            None,
+            Se3::identity(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+            unit_inertia(1.0),
+        ),
+        Link::new(
+            "arm_b",
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 1.2, 0.0)).unwrap(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+            unit_inertia(1.0),
+        ),
+    ])
+    .unwrap();
+    let sp_a = TendonSpec::spatial(
+        "sp_a",
+        vec![
+            SpatialPathItem::Site(SiteAttachment::world([0.0, -0.5, 0.0])),
+            SpatialPathItem::Site(SiteAttachment::on_link(0, [0.4, 0.0, 0.0])),
+        ],
+    );
+    let sp_b = TendonSpec::spatial(
+        "sp_b",
+        vec![
+            SpatialPathItem::Site(SiteAttachment::world([0.0, 1.8, 0.0])),
+            SpatialPathItem::Site(SiteAttachment::on_link(1, [0.45, 0.0, 0.0])),
+        ],
+    );
+    let sp_set = EqualitySet::new(vec![
+        EqualityConstraint::TendonPoly {
+            tendon_a: Box::new(sp_a.clone()),
+            tendon_b: Some(Box::new(sp_b)),
+            coeffs: [0.02, 0.9, 0.4, 0.0, 0.0],
+            ref0: 0.6,
+            ref1: 0.7,
+        },
+        // Single-tendon spatial lock (`tendon_b = None`).
+        EqualityConstraint::TendonPoly {
+            tendon_a: Box::new(sp_a),
+            tendon_b: None,
+            coeffs: [0.05, 0.0, 0.0, 0.0, 0.0],
+            ref0: 0.6,
+            ref1: 0.0,
+        },
+    ]);
+    let qs = vec![0.45, -0.6];
+    let vs = vec![1.3, -0.9];
+    let ev_sp = evaluate_equalities(&m_sp, base, &qs, &vs, &sp_set).expect("spatial TendonPoly");
+    assert_eq!(ev_sp.active_rows, 2);
+    for row in 0..2 {
+        let jr = ev_sp.jacobian_row(row);
+        for col in 0..2 {
+            let mut qp2 = qs.clone();
+            let mut qm2 = qs.clone();
+            qp2[col] += eps;
+            qm2[col] -= eps;
+            let cp = evaluate_equalities(&m_sp, base, &qp2, &vs, &sp_set).unwrap().cpos[row];
+            let cm = evaluate_equalities(&m_sp, base, &qm2, &vs, &sp_set).unwrap().cpos[row];
+            let fd = (cp - cm) / (2.0 * eps);
+            assert!(
+                (jr[col] - fd).abs() < 1.0e-7,
+                "spatial TendonPoly row {row} J[{col}] analytical={} vs fd={fd}",
+                jr[col]
+            );
+        }
+        let qp2 = vec![qs[0] + dt_fd * vs[0], qs[1] + dt_fd * vs[1]];
+        let qm2 = vec![qs[0] - dt_fd * vs[0], qs[1] - dt_fd * vs[1]];
+        let cvp = evaluate_equalities(&m_sp, base, &qp2, &vs, &sp_set).unwrap().cvel[row];
+        let cvm = evaluate_equalities(&m_sp, base, &qm2, &vs, &sp_set).unwrap().cvel[row];
+        let jdot_fd = (cvp - cvm) / (2.0 * dt_fd);
+        assert!(
+            (ev_sp.jdot_qvel[row] - jdot_fd).abs() < 1.0e-5,
+            "spatial TendonPoly row {row} jdot_qvel analytical={} vs fd={jdot_fd}",
+            ev_sp.jdot_qvel[row]
+        );
+    }
+
+    // 3. Validation refusals: non-finite coeffs / ref0 and out-of-bounds tendon link.
+    let bad_nan = EqualitySet::new(vec![EqualityConstraint::TendonPoly {
+        tendon_a: Box::new(ta.clone()),
+        tendon_b: None,
+        coeffs: [f64::NAN, 1.0, 0.0, 0.0, 0.0],
+        ref0: 0.0,
+        ref1: 0.0,
+    }]);
+    assert!(bad_nan.validate(&m_fix).is_err());
+
+    let bad_link = EqualitySet::new(vec![EqualityConstraint::TendonPoly {
+        tendon_a: Box::new(TendonSpec::fixed("oob", vec![(99, 1.0)])),
+        tendon_b: None,
+        coeffs: [0.0, 1.0, 0.0, 0.0, 0.0],
+        ref0: 0.0,
+        ref1: 0.0,
+    }]);
+    assert!(bad_link.validate(&m_fix).is_err());
+}

@@ -465,6 +465,66 @@ impl TendonSpec {
             cross_tree_armature_policy: CrossTreeArmaturePolicy::Refuse,
         }
     }
+
+    /// Return a pure kinematic clone (zero spring/damper/armature/friction/limits)
+    /// suitable for kinematic equality constraints such as `EqualityConstraint::TendonPoly`.
+    #[must_use]
+    pub fn kinematic_only(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            kind: self.kind.clone(),
+            spring: TendonSpringLaw::None,
+            armature: 0.0_f64,
+            frictionloss: 0.0_f64,
+            limits: None,
+            plastic: None,
+            act_force_range: None,
+            cross_tree_armature_policy: CrossTreeArmaturePolicy::Refuse,
+        }
+    }
+
+    /// Collect sorted deduplicated link indices referenced by this tendon's kinematic path.
+    #[must_use]
+    pub fn touched_links(&self) -> Vec<usize> {
+        let mut links = Vec::new();
+        let mut push = |li: usize| {
+            if !links.contains(&li) {
+                links.push(li);
+            }
+        };
+        match &self.kind {
+            TendonKind::Fixed { terms } => {
+                for &(li, _) in terms {
+                    push(li);
+                }
+            }
+            TendonKind::Spatial { path } => {
+                for item in path {
+                    match item {
+                        SpatialPathItem::Site(s) => {
+                            if let Some(li) = s.link {
+                                push(li);
+                            }
+                        }
+                        SpatialPathItem::Geom { geom, side_site } => {
+                            if let Some(li) = geom.link {
+                                push(li);
+                            }
+                            if let Some(ss) = side_site
+                                && let Some(li) = ss.link
+                            {
+                                push(li);
+                            }
+                        }
+                        SpatialPathItem::Spool(sp) => push(sp.link),
+                        SpatialPathItem::Pulley { .. } => {}
+                    }
+                }
+            }
+        }
+        links.sort_unstable();
+        links
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1657,7 +1717,34 @@ pub fn evaluate_tendon_into(
     tendon: &CompiledTendon,
     plastic_offset: f64,
     ws: &mut TendonWorkspace,
+    qfrc_out: Option<&mut [f64]>,
+) -> Result<TendonEvalResult, TendonError> {
+    evaluate_tendon_with_jdot_into(
+        model,
+        base,
+        kin,
+        qpos,
+        qvel,
+        tendon,
+        plastic_offset,
+        ws,
+        qfrc_out,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) fn evaluate_tendon_with_jdot_into(
+    model: &ArticulatedModel,
+    base: BaseState,
+    kin: &KinematicsRef<'_>,
+    qpos: &[f64],
+    qvel: &[f64],
+    tendon: &CompiledTendon,
+    plastic_offset: f64,
+    ws: &mut TendonWorkspace,
     mut qfrc_out: Option<&mut [f64]>,
+    force_jdot: bool,
 ) -> Result<TendonEvalResult, TendonError> {
     let nv = model.dof_count();
     let nq = model.qpos_count();
@@ -1715,7 +1802,7 @@ pub fn evaluate_tendon_into(
                 ws.link_pos[li] = vec3_to_arr(pose.translation());
                 ws.link_rot[li] = so3_to_mat3(pose.rotation())?;
             }
-            let need_jdot = tendon.spec.armature > 0.0_f64;
+            let need_jdot = force_jdot || tendon.spec.armature > 0.0_f64;
             if need_jdot {
                 compute_link_bias_accels(model, base, kin, qvel, ws)?;
             }
@@ -1780,6 +1867,13 @@ pub fn evaluate_tendon_into(
                                     model, &base_rot, site0.link, site1.link, p0, p1, dir, inv_div,
                                     ws,
                                 )?;
+                                if need_jdot {
+                                    jdot_qvel += inv_div
+                                        * straight_segment_jdot_qvel(
+                                            base, kin, ws, site0.link, site1.link, p0, p1, dir,
+                                            seglen,
+                                        );
+                                }
                             }
                         } else {
                             active_wraps += 1;

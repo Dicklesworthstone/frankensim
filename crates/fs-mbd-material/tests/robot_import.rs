@@ -969,6 +969,183 @@ fn m3_mjcf_lowers_insidesite_rangefinder_xbody_and_box_site_shapes() {
         .insert("enclosed".to_string(), "true".to_string());
     assert!(matches!(
         imp.lower_sensors(),
-        Err(ImportError::UnsupportedAuxiliary { kind: "sensor", .. })
+        Err(ImportError::UnsupportedAuxiliary {
+            context: "sensor",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn mjcf_tendon_equalities_lower_into_equalities_for_fixed_and_spatial_tendons() {
+    use fs_mbd::articulated::equality::{
+        EqualityStabilization, constrained_forward_dynamics, evaluate_equalities,
+    };
+
+    let mjcf = r#"
+<mujoco model="tendon_eq_test">
+  <worldbody>
+    <site name="w_anchor" pos="0 0 1.0"/>
+    <body name="b0" pos="0 0 0">
+      <joint name="j0" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+    </body>
+    <body name="b1" pos="0 0.5 0">
+      <joint name="j1" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+    </body>
+    <body name="b2" pos="0 0 0.2">
+      <joint name="j2" type="slide" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <site name="b2_tip" pos="0 0 0"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="t_left">
+      <joint joint="j0" coef="1.0"/>
+    </fixed>
+    <fixed name="t_right">
+      <joint joint="j1" coef="0.5"/>
+    </fixed>
+    <spatial name="t_cable">
+      <site site="w_anchor"/>
+      <site site="b2_tip"/>
+    </spatial>
+  </tendon>
+  <equality>
+    <tendon name="eq_mirror" tendon1="t_right" tendon2="t_left" polycoef="0.0 -1.0 0.0 0.0 0.0"/>
+    <joint name="eq_j2_hold" joint1="j2" polycoef="0.0 0.0 0.0 0.0 0.0"/>
+    <tendon name="eq_cable_lock" tendon1="t_cable" active="false" polycoef="0.05 0.0 0.0 0.0 0.0"/>
+  </equality>
+</mujoco>"#;
+
+    let imp = import_mjcf_str(
+        mjcf,
+        &MjcfParseOptions::default(),
+        &RobotImportOptions::default(),
+    )
+    .expect("import tendon equalities");
+
+    // Declaration order preserved: [TendonPoly(active), JointPoly(active), TendonPoly(inactive)].
+    assert_eq!(imp.tendon_equalities.len(), 2);
+    assert_eq!(imp.equalities.constraints().len(), 3);
+    assert_eq!(imp.equalities.eq_active(), &[true, true, false]);
+    assert_eq!(imp.equalities.active_row_count(), 2);
+
+    match &imp.equalities.constraints()[0] {
+        EqualityConstraint::TendonPoly {
+            tendon_a,
+            tendon_b,
+            coeffs,
+            ref0,
+            ref1,
+        } => {
+            assert_eq!(tendon_a.name, "t_right");
+            assert_eq!(tendon_b.as_ref().expect("t_left").name, "t_left");
+            assert_eq!(*coeffs, [0.0, -1.0, 0.0, 0.0, 0.0]);
+            assert!(ref0.abs() < 1.0e-12 && ref1.abs() < 1.0e-12);
+        }
+        other => panic!("expected TendonPoly at slot 0, got {other:?}"),
+    }
+    assert!(matches!(
+        imp.equalities.constraints()[1],
+        EqualityConstraint::JointPoly { .. }
+    ));
+    match &imp.equalities.constraints()[2] {
+        EqualityConstraint::TendonPoly {
+            tendon_a,
+            tendon_b,
+            coeffs,
+            ref0,
+            ..
+        } => {
+            assert_eq!(tendon_a.name, "t_cable");
+            assert!(tendon_b.is_none());
+            assert_eq!(coeffs[0], 0.05);
+            // Neutral distance from (0,0,1.0) to (0,0,0.2) = 0.80 m.
+            assert!((*ref0 - 0.80).abs() < 1.0e-12, "expected ref0=0.80, got {ref0}");
+        }
+        other => panic!("expected spatial TendonPoly at slot 2, got {other:?}"),
+    }
+
+    // Explicit lower_tendon_equalities() matches the lowered TendonPoly slots.
+    let direct = imp.lower_tendon_equalities().expect("lower_tendon_equalities");
+    assert_eq!(direct.len(), 2);
+    assert_eq!(direct[0].0, imp.equalities.constraints()[0]);
+    assert!(direct[0].1);
+    assert_eq!(direct[1].0, imp.equalities.constraints()[2]);
+    assert!(!direct[1].1);
+
+    // Constrained forward dynamics enforces 0.5 * qacc_1 = -qacc_0 => qacc_1 = -2 * qacc_0!
+    let base = BaseState::stationary(Se3::identity());
+    let q = [0.0, 0.0, 0.0];
+    let v = [0.0, 0.0, 0.0];
+    let tau = [5.0, 0.0, 0.0];
+    let cfd = constrained_forward_dynamics(
+        &imp.model,
+        base,
+        &q,
+        &v,
+        &tau,
+        Vec3::new(0.0, 0.0, 0.0),
+        &vec![fs_ga::Wrench::default(); 3],
+        &imp.equalities,
+        EqualityStabilization::ZERO,
+    )
+    .expect("cfd");
+    let a0 = cfd.generalized_acceleration[0];
+    let a1 = cfd.generalized_acceleration[1];
+    assert!(
+        a0 > 0.5 && (0.5 * a1 + a0).abs() < 1.0e-12,
+        "coupled tendon equality must enforce 0.5*a1 = -a0: a0={a0}, a1={a1}"
+    );
+    let ev = evaluate_equalities(&imp.model, base, &q, &v, &imp.equalities).unwrap();
+    assert_eq!(ev.active_rows, 2);
+
+    // Unknown tendon reference fails closed.
+    let bad_unknown = r#"
+<mujoco model="bad_tendon_eq">
+  <worldbody>
+    <body name="b0"><joint name="j0" type="slide" axis="1 0 0"/><inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/></body>
+  </worldbody>
+  <equality>
+    <tendon tendon1="missing_tendon"/>
+  </equality>
+</mujoco>"#;
+    assert!(matches!(
+        import_mjcf_str(
+            bad_unknown,
+            &MjcfParseOptions::default(),
+            &RobotImportOptions::default(),
+        ),
+        Err(ImportError::UnknownReference {
+            context: "tendon equality",
+            ..
+        })
+    ));
+
+    // Self-referential tendon1 == tendon2 fails closed.
+    let bad_self = r#"
+<mujoco model="bad_self_tendon_eq">
+  <worldbody>
+    <body name="b0"><joint name="j0" type="slide" axis="1 0 0"/><inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/></body>
+  </worldbody>
+  <tendon>
+    <fixed name="t0"><joint joint="j0" coef="1.0"/></fixed>
+  </tendon>
+  <equality>
+    <tendon tendon1="t0" tendon2="t0"/>
+  </equality>
+</mujoco>"#;
+    assert!(matches!(
+        import_mjcf_str(
+            bad_self,
+            &MjcfParseOptions::default(),
+            &RobotImportOptions::default(),
+        ),
+        Err(ImportError::UnsupportedAuxiliary {
+            context: "tendon equality",
+            ..
+        })
     ));
 }

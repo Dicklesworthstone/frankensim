@@ -4000,6 +4000,20 @@ fn equality_trees(model: &ArticulatedModel, eq: &EqualityConstraint) -> Vec<usiz
                 push_link(*lb);
             }
         }
+        EqualityConstraint::TendonPoly {
+            tendon_a,
+            tendon_b,
+            ..
+        } => {
+            for li in tendon_a.touched_links() {
+                push_link(li);
+            }
+            if let Some(tb) = tendon_b {
+                for li in tb.touched_links() {
+                    push_link(li);
+                }
+            }
+        }
         EqualityConstraint::BodyPointNoSlip { link, .. } => {
             push_link(*link);
         }
@@ -5914,5 +5928,73 @@ mod tests {
             bank.sample_count(1).expect("count") >= 80,
             "5 ms periodic Touch sensor must commit every 5 ms step"
         );
+    }
+
+    #[test]
+    fn tendon_poly_equality_couples_two_robot_finger_trees_in_both_lanes() {
+        for lane in [
+            RoboticsSolverLane::default(),
+            RoboticsSolverLane::DualScalarBox,
+        ] {
+            let f0 = Link::new(
+                "finger_a",
+                None,
+                Se3::identity(),
+                JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None).expect("p"),
+                iso_inertia(1.0, 0.05),
+            );
+            let f1 = Link::new(
+                "finger_b",
+                None,
+                Se3::identity(),
+                JointModel::prismatic(Vec3::new(1.0, 0.0, 0.0), None).expect("p"),
+                iso_inertia(1.0, 0.05),
+            );
+            let model = Arc::new(ArticulatedModel::new(vec![f0, f1]).expect("model"));
+            let cfg = RoboticsWorldConfig {
+                gravity_world: [0.0; 3],
+                solver_lane: lane,
+                ..RoboticsWorldConfig::default()
+            };
+            let mut w = RoboticsWorld::new(model, vec![0.0, 0.0], vec![0.0, 0.0], cfg).expect("w");
+
+            // TendonPoly: L_b = 0.5 * q1 coupled to L_a = 1.0 * q0 => 0.5*q1 = q0 => q1 = 2*q0.
+            let eq_idx = w
+                .add_equality(EqualityConstraint::TendonPoly {
+                    tendon_a: Box::new(TendonSpec::fixed("t_b", vec![(1, 0.5)])),
+                    tendon_b: Some(Box::new(TendonSpec::fixed("t_a", vec![(0, 1.0)]))),
+                    coeffs: [0.0, 1.0, 0.0, 0.0, 0.0],
+                    ref0: 0.0,
+                    ref1: 0.0,
+                })
+                .expect("add TendonPoly");
+
+            let mut cmd = WorldCommand::zero(2);
+            cmd.qfrc_applied[0] = 6.0;
+            for _ in 0..80 {
+                w.step(0.005, &cmd).expect("step");
+            }
+            let q0 = w.qpos()[0];
+            let q1 = w.qpos()[1];
+            assert!(
+                q0 > 0.08 && (0.5 * q1 - q0).abs() < 0.015,
+                "TendonPoly must enforce 0.5*q1 = q0 in {lane:?}: q0={q0}, q1={q1}"
+            );
+            assert_eq!(
+                w.last_islands().len(),
+                1,
+                "cross-tree TendonPoly must merge both trees into 1 island"
+            );
+
+            w.set_equality_active(eq_idx, false).expect("deactivate");
+            let v1_before = w.qvel()[1];
+            for _ in 0..30 {
+                w.step(0.005, &cmd).expect("decoupled step");
+            }
+            assert!(
+                (w.qvel()[1] - v1_before).abs() < 1.0e-9,
+                "deactivated TendonPoly must leave unactuated finger_b velocity unchanged in {lane:?}"
+            );
+        }
     }
 }

@@ -3,7 +3,8 @@
 //!
 //! Covers MuJoCo-compatible holonomic equality families
 //! ([`EqualityConstraint::Connect`], [`EqualityConstraint::Weld`],
-//! [`EqualityConstraint::Distance`], [`EqualityConstraint::JointPoly`]) plus
+//! [`EqualityConstraint::Distance`], [`EqualityConstraint::JointPoly`],
+//! [`EqualityConstraint::TendonPoly`]) plus
 //! nonholonomic velocity-only Pfaffian rows
 //! ([`EqualityConstraint::BodyPointNoSlip`], [`EqualityConstraint::PfaffianRow`])
 //! whose position residual `cpos` is identically zero.
@@ -14,8 +15,11 @@
 //! exact acceleration-level bias `Jdot(q, qvel) * qvel`, and sparse CRBA/LDLT
 //! Schur-complement acceleration solves.
 
+use super::tendon::{
+    CompiledTendon, TendonKind, TendonSpec, TendonWorkspace, evaluate_tendon_with_jdot_into,
+};
 use super::tree_sparse::{TreeBoundary, TreeSparseFactor, TreeSparseMatrix, crba_into};
-use super::workspace::ArticulatedWorkspace;
+use super::workspace::{ArticulatedWorkspace, KinematicsRef};
 use super::{
     ArticulatedError, ArticulatedModel, BaseState, forward_dynamics, forward_kinematics,
     integrate_pos, inverse_dynamics, validate_slice, validate_vec3,
@@ -98,6 +102,28 @@ pub enum EqualityConstraint {
         /// Reference position `qpos0` for `link_b` (ignored when `link_b` is `None`).
         ref1: f64,
     },
+    /// One-row quartic tendon-length polynomial coupling matching MuJoCo `mjEQ_TENDON`.
+    ///
+    /// With `tendon_b = Some(tb)` and `dif = L_b - ref1`:
+    /// `cpos = (L_a - ref0) - (c0 + c1*dif + c2*dif^2 + c3*dif^3 + c4*dif^4)`.
+    /// With `tendon_b = None`, locks `tendon_a` at `ref0 + c0`:
+    /// `cpos = (L_a - ref0) - c0`.
+    ///
+    /// Evaluates both `TendonKind::Fixed` and `TendonKind::Spatial` tendons with
+    /// analytical Jacobian `J = J_a - dpoly * J_b` and convective acceleration
+    /// `Jdot * qvel = Jdot_a * qvel - dpoly * (Jdot_b * qvel) - d2poly * Ldot_b^2`.
+    TendonPoly {
+        /// Dependent tendon specification (`obj1`).
+        tendon_a: Box<TendonSpec>,
+        /// Optional independent tendon specification (`obj2`).
+        tendon_b: Option<Box<TendonSpec>>,
+        /// Polynomial coefficients `[c0, c1, c2, c3, c4]`.
+        coeffs: [f64; 5],
+        /// Reference length `length0` for `tendon_a` `[m]`.
+        ref0: f64,
+        /// Reference length `length0` for `tendon_b` `[m]` (ignored when `tendon_b` is `None`).
+        ref1: f64,
+    },
     /// One-row nonholonomic Pfaffian body-point velocity constraint (`cpos = 0`).
     ///
     /// Enforces `unit(direction_local) · (v_body + omega_body × point_local) = target_velocity`,
@@ -132,6 +158,7 @@ impl EqualityConstraint {
             Self::Weld { .. } => 6,
             Self::Distance { .. }
             | Self::JointPoly { .. }
+            | Self::TendonPoly { .. }
             | Self::BodyPointNoSlip { .. }
             | Self::PfaffianRow { .. } => 1,
         }
@@ -356,6 +383,37 @@ impl EqualitySet {
                             index,
                             reason: "JointPoly coefficients and references must be finite",
                         });
+                    }
+                }
+                EqualityConstraint::TendonPoly {
+                    tendon_a,
+                    tendon_b,
+                    coeffs,
+                    ref0,
+                    ref1,
+                } => {
+                    if !ref0.is_finite()
+                        || !ref1.is_finite()
+                        || coeffs.iter().any(|c| !c.is_finite())
+                    {
+                        return Err(ArticulatedError::InvalidEquality {
+                            index,
+                            reason: "TendonPoly coefficients and references must be finite",
+                        });
+                    }
+                    CompiledTendon::compile(model, tendon_a.kinematic_only()).map_err(|_| {
+                        ArticulatedError::InvalidEquality {
+                            index,
+                            reason: "TendonPoly tendon_a failed kinematic validation",
+                        }
+                    })?;
+                    if let Some(tb) = tendon_b {
+                        CompiledTendon::compile(model, tb.kinematic_only()).map_err(|_| {
+                            ArticulatedError::InvalidEquality {
+                                index,
+                                reason: "TendonPoly tendon_b failed kinematic validation",
+                            }
+                        })?;
                     }
                 }
                 EqualityConstraint::BodyPointNoSlip {
@@ -604,6 +662,26 @@ pub fn evaluate_equalities_into(
                 )
         });
 
+    let needs_tendon_fk = !needs_spatial
+        && set
+            .constraints
+            .iter()
+            .zip(&set.eq_active)
+            .any(|(c, &active)| {
+                active
+                    && matches!(
+                        c,
+                        EqualityConstraint::TendonPoly {
+                            tendon_a,
+                            tendon_b,
+                            ..
+                        } if matches!(tendon_a.kind, TendonKind::Spatial { .. })
+                            || tendon_b
+                                .as_ref()
+                                .is_some_and(|tb| matches!(tb.kind, TendonKind::Spatial { .. }))
+                    )
+            });
+
     let spatial = if needs_spatial {
         let kinematics = forward_kinematics(model, base, qpos, qvel)?;
         let zero_acc = vec![0.0; nv];
@@ -615,6 +693,13 @@ pub fn evaluate_equalities_into(
     } else {
         None
     };
+    let tendon_only_kin = if needs_tendon_fk {
+        Some(forward_kinematics(model, base, qpos, qvel)?)
+    } else {
+        None
+    };
+    let empty_poses: [Se3; 0] = [];
+    let empty_twists: [Twist; 0] = [];
 
     let mut result = EqualityEvaluation::default();
     result.clear_and_reserve(active_rows, nv);
@@ -854,6 +939,117 @@ pub fn evaluate_equalities_into(
                 } else {
                     let cpos = (qa_val - *ref0) - coeffs[0];
                     push_row(&mut result, cpos, va_val, &row_buf, 0.0, true, index);
+                }
+            }
+            EqualityConstraint::TendonPoly {
+                tendon_a,
+                tendon_b,
+                coeffs,
+                ref0,
+                ref1,
+            } => {
+                let kin_ref = if let Some((kin, _, _)) = spatial.as_ref() {
+                    KinematicsRef {
+                        world_from_link: &kin.world_from_link,
+                        body_twist: &kin.body_twist,
+                    }
+                } else if let Some(kin) = tendon_only_kin.as_ref() {
+                    KinematicsRef {
+                        world_from_link: &kin.world_from_link,
+                        body_twist: &kin.body_twist,
+                    }
+                } else {
+                    KinematicsRef {
+                        world_from_link: &empty_poses,
+                        body_twist: &empty_twists,
+                    }
+                };
+                let comp_a =
+                    CompiledTendon::compile(model, tendon_a.kinematic_only()).map_err(|_| {
+                        ArticulatedError::InvalidEquality {
+                            index,
+                            reason: "TendonPoly tendon_a failed compilation",
+                        }
+                    })?;
+                let mut ws_a = TendonWorkspace::for_model(model, 8);
+                let ev_a = evaluate_tendon_with_jdot_into(
+                    model,
+                    base,
+                    &kin_ref,
+                    qpos,
+                    qvel,
+                    &comp_a,
+                    0.0,
+                    &mut ws_a,
+                    None,
+                    true,
+                )
+                .map_err(|_| ArticulatedError::InvalidEquality {
+                    index,
+                    reason: "TendonPoly tendon_a evaluation failed",
+                })?;
+                row_buf.fill(0.0);
+                for (&col, &val) in ws_a
+                    .sparse_colind()
+                    .iter()
+                    .zip(ws_a.sparse_values().iter())
+                {
+                    row_buf[col] = val;
+                }
+                if let Some(tb) = tendon_b {
+                    let comp_b =
+                        CompiledTendon::compile(model, tb.kinematic_only()).map_err(|_| {
+                            ArticulatedError::InvalidEquality {
+                                index,
+                                reason: "TendonPoly tendon_b failed compilation",
+                            }
+                        })?;
+                    let mut ws_b = TendonWorkspace::for_model(model, 8);
+                    let ev_b = evaluate_tendon_with_jdot_into(
+                        model,
+                        base,
+                        &kin_ref,
+                        qpos,
+                        qvel,
+                        &comp_b,
+                        0.0,
+                        &mut ws_b,
+                        None,
+                        true,
+                    )
+                    .map_err(|_| ArticulatedError::InvalidEquality {
+                        index,
+                        reason: "TendonPoly tendon_b evaluation failed",
+                    })?;
+                    let dif = ev_b.length - *ref1;
+                    let [c0, c1, c2, c3, c4] = *coeffs;
+                    let poly = c0 + dif * (c1 + dif * (c2 + dif * (c3 + dif * c4)));
+                    let dpoly = c1 + dif * (2.0 * c2 + dif * (3.0 * c3 + 4.0 * dif * c4));
+                    let d2poly = 2.0 * c2 + dif * (6.0 * c3 + 12.0 * dif * c4);
+                    let cpos = (ev_a.length - *ref0) - poly;
+                    let cvel = ev_a.velocity - dpoly * ev_b.velocity;
+                    for (&col, &val) in ws_b
+                        .sparse_colind()
+                        .iter()
+                        .zip(ws_b.sparse_values().iter())
+                    {
+                        row_buf[col] -= dpoly * val;
+                    }
+                    let jdot_qvel = ev_a.jdot_qvel
+                        - dpoly * ev_b.jdot_qvel
+                        - d2poly * ev_b.velocity * ev_b.velocity;
+                    push_row(&mut result, cpos, cvel, &row_buf, jdot_qvel, true, index);
+                } else {
+                    let cpos = (ev_a.length - *ref0) - coeffs[0];
+                    push_row(
+                        &mut result,
+                        cpos,
+                        ev_a.velocity,
+                        &row_buf,
+                        ev_a.jdot_qvel,
+                        true,
+                        index,
+                    );
                 }
             }
             EqualityConstraint::BodyPointNoSlip {
