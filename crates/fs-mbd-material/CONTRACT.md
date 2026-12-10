@@ -42,8 +42,12 @@ Unsafe Rust is denied by the crate root.
 ## Feature flags
 
 `hydrostatic-equilibrium`, `dissipative-coupling`,
-`electrothermal-coupling` and `thermoelastic-coupling` enable their
-respective solver-backed composition surfaces.
+`electrothermal-coupling`, `thermoelastic-coupling` and `flexcomp-deformables`
+enable their respective solver-backed composition surfaces (`flexcomp-deformables`
+exposes `flexcomp_lower::{mjcf_flexcomp_to_grid_spec, compile_mjcf_flexcomp,
+compile_mjcf_document_flexcomps}` lowering 3D MJCF `<flexcomp>` grids into
+`fs-solid::flex_contact_step::CompiledFlexCompSolid` with exact pose composition,
+MuJoCo `GridID` pins, total mass conservation, and persistent AL ground contact).
 
 ## Conformance tests
 

@@ -19,6 +19,8 @@ dissipative-coupling = ["dep:fs-solver"]
 electrothermal-coupling = ["dep:fs-lbm"]
 # Constrained 3-D thermal shape uses the existing solid FEM implementation.
 thermoelastic-coupling = ["dep:fs-solid", "dep:fs-blake3"]
+# Lower MJCF <flexcomp> 3D grids directly into K5+K3+K6+H2 executable deformable solids.
+flexcomp-deformables = ["dep:fs-solid"]
 
 [dependencies]
 fs-solver = { path = "../fs-solver", optional = true }

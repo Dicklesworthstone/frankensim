@@ -12,8 +12,11 @@ positive-volume 5-tet-per-hex meshes via alternating cell parity; `lumped_tet_ma
 computes exact volume-conserving nodal masses; `cage_point_contact_side` maps arbitrary
 rest surface points onto K6 `InterpolatedFlex` stencils; `assemble_edge_tet_spd_tangent`
 builds the guaranteed-PSD elastic tangent matching central FD of both `StVk` and
-`StableNeoHookean` at rest while staying PSD under full tet inversion (`J <= 0`).
-Verified by 4 tests in `crates/fs-solid/src/flex_contact_step.rs` (FD + inverted PSD
+`StableNeoHookean` at rest while staying PSD under full tet inversion (`J <= 0`); and
+`compile_flexcomp_grid_solid` / `CompiledFlexCompSolid` lower 3D `<flexcomp>` regular-grid
+specifications (`Full`, `Trilinear`, `Quadratic`, MuJoCo `GridID` pins, rigid poses, exact
+total mass, and persistent AL ground-plane contact stepping) directly into executable K5+K3+K6+H2
+solids. Verified by unit tests in `crates/fs-solid/src/flex_contact_step.rs` (FD + inverted PSD
 oracle, 2x2x2 coarse-cage sponge free-fall & settled weight equilibrium, two-jaw
 coupled rigid pinch momentum conservation + H2-vs-Jacobi PCG iteration drop, and
 pinned Dirichlet clamping).

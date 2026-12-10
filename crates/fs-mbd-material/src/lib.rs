@@ -29,6 +29,9 @@ pub mod density_field;
 pub mod ellipsoid_flow;
 /// Closed-form ellipsoid and inertia-box fluid drag, lift, Magnus, and Lamb added mass.
 pub mod ellipsoid_fluid;
+/// Direct MJCF `<flexcomp>` lowering into executable K5+K3+K6+H2 deformable solids.
+#[cfg(feature = "flexcomp-deformables")]
+pub mod flexcomp_lower;
 /// Material-driven buoyancy, displacement and hydrostatic torque.
 pub mod hydrostatic;
 /// Exact closed-mesh (`C = 20`), thin-shell (`C = 12`), and convex-hull (`C = 20`) inertia integration.
@@ -52,6 +55,11 @@ pub mod lowering_services;
 pub mod thermal;
 
 mod geometry;
+#[cfg(feature = "flexcomp-deformables")]
+pub use flexcomp_lower::{
+    FlexCompLowerError, compile_mjcf_document_flexcomps, compile_mjcf_flexcomp,
+    mjcf_flexcomp_to_grid_spec,
+};
 pub use geometry::{MeshMomentBounds, VolumeMoments};
 pub use mesh_inertia::{
     MeshInertiaError, MeshInertiaMode, MeshInertiaResult, PrincipalInertia,

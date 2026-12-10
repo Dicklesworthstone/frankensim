@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use fs_contact::flex_passive_contact::{
     FlexContactAssemblyReceipt, FlexContactError, FlexContactSide, FlexPassiveContactConfig,
     FlexPassiveContactEval, FlexPassiveContactSpec, WeightedNode3,
-    assemble_flex_passive_contact_metric_and_rhs,
+    assemble_flex_passive_contact_metric_and_rhs, flex_contact_al_multiplier_update,
 };
 use fs_math::det;
 use fs_solver::precond::eisenstat_sgs::RawCsrView;
@@ -47,7 +47,7 @@ use crate::edge_hyper::{
     EdgeHyperError, EdgeHyperMaterial, EdgeTetConstitutive, EdgeTetEvalReceipt, EdgeTetMesh,
     EdgeTetPlasticState, TET_EDGES,
 };
-use crate::flex_interp::{FlexInterpCage, FlexInterpError};
+use crate::flex_interp::{FlexInterpCage, FlexInterpError, FlexInterpMode};
 
 /// Refusal errors for coupled deformable–rigid implicit stepping.
 #[derive(Clone, Debug, PartialEq)]
@@ -1229,6 +1229,514 @@ fn compute_kinetic_energy(
         off += d;
     }
     ke
+}
+
+/// Kinematic DOF parameterization for compiling a 3D regular-grid `<flexcomp>` solid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FlexCompGridDof {
+    /// Full lattice (`cell_counts = [nx - 1, ny - 1, nz - 1]`, order 1).
+    #[default]
+    Full,
+    /// Coarse trilinear cage (`order = 1`, `cell_counts = cellcount.unwrap_or([1, 1, 1])`).
+    Trilinear,
+    /// Coarse triquadratic cage (`order = 2`, `cell_counts = cellcount.unwrap_or([1, 1, 1])`).
+    Quadratic,
+}
+
+/// Pin selector specifying fixed Dirichlet nodes on a compiled 3D grid solid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexCompPinSelector {
+    /// Pin one linear node index.
+    Id(usize),
+    /// Pin inclusive linear node index range `[start, end]`.
+    Range(usize, usize),
+    /// Pin one 3D lattice coordinate `[ix, iy, iz]`.
+    Grid([usize; 3]),
+    /// Pin inclusive 3D lattice coordinate box `[i0, j0, k0]..=[i1, j1, k1]`.
+    GridRange([usize; 3], [usize; 3]),
+}
+
+/// Pure-physics specification for compiling a 3D regular-grid `<flexcomp>` deformable solid
+/// into an executable K5 + K3 + K6 + H2 coupled implicit stepper.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlexCompGridSpec {
+    /// Procedural vertex counts `[nx, ny, nz]` (each `>= 2`).
+    pub count: [usize; 3],
+    /// Optional coarse cell counts `[cx, cy, cz]` for `Trilinear`/`Quadratic` DOFs.
+    pub cellcount: Option<[usize; 3]>,
+    /// Grid spacing `[dx, dy, dz]` `[m]` (each `> 0`).
+    pub spacing_m: [f64; 3],
+    /// World-frame center position `[m]`.
+    pub pos_m: [f64; 3],
+    /// World-frame orientation unit quaternion `[w, x, y, z]`.
+    pub quat_wxyz: [f64; 4],
+    /// Total solid mass `[kg]` (`> 0`); lumped nodal masses sum identically to this value.
+    pub total_mass_kg: f64,
+    /// Node contact capsule/sphere radius `[m]` (`>= 0`).
+    pub contact_radius_m: f64,
+    /// Additional contact activation margin `[m]` (`>= 0`).
+    pub contact_margin_m: f64,
+    /// Sliding Coulomb friction coefficient (`>= 0`).
+    pub friction_coeff: f64,
+    /// Kinematic DOF parameterization (`Full`, `Trilinear`, `Quadratic`).
+    pub dof: FlexCompGridDof,
+    /// Isotropic linear/hyperelastic continuum material parameters (`E`, `nu`, Rayleigh damping).
+    pub material: EdgeHyperMaterial,
+    /// Tetrahedral constitutive model (`StableNeoHookean` default).
+    pub constitutive: EdgeTetConstitutive,
+    /// Gravity acceleration vector `[m/s²]`.
+    pub gravity_m_s2: [f64; 3],
+    /// K6 metric-carried contact stiffness/AL configuration.
+    pub contact_config: FlexPassiveContactConfig,
+    /// Dirichlet pin selectors.
+    pub pins: Vec<FlexCompPinSelector>,
+}
+
+impl Default for FlexCompGridSpec {
+    fn default() -> Self {
+        Self {
+            count: [3, 3, 3],
+            cellcount: None,
+            spacing_m: [0.05, 0.05, 0.05],
+            pos_m: [0.0, 0.0, 0.0],
+            quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+            total_mass_kg: 1.0,
+            contact_radius_m: 0.005,
+            contact_margin_m: 0.0,
+            friction_coeff: 0.6,
+            dof: FlexCompGridDof::Full,
+            material: EdgeHyperMaterial {
+                young_modulus: 2.0e5,
+                poisson_ratio: 0.3,
+                damping: 0.02,
+            },
+            constitutive: EdgeTetConstitutive::StableNeoHookean,
+            gravity_m_s2: [0.0, 0.0, -9.81],
+            contact_config: FlexPassiveContactConfig::default(),
+            pins: Vec::new(),
+        }
+    }
+}
+
+/// Ready-to-step 3D deformable solid compiled from a [`FlexCompGridSpec`] (or MJCF `<flexcomp>`).
+#[derive(Clone, Debug)]
+pub struct CompiledFlexCompSolid {
+    /// Coarse/full Lagrange solid interpolation cage in local centered coordinates.
+    pub cage: FlexInterpCage,
+    /// Rest lattice node positions in local centered coordinates `[m]`.
+    pub local_rest_nodes: Vec<[f64; 3]>,
+    /// Rest lattice node positions transformed by `(pos_m, quat_wxyz)` into world coordinates `[m]`.
+    pub world_rest_nodes: Vec<[f64; 3]>,
+    /// Watertight alternating-parity 5-tet-per-hex hyperelastic tetrahedral mesh.
+    pub mesh: EdgeTetMesh,
+    /// Exact lumped nodal masses `[kg]` whose sum equals `spec.total_mass_kg`.
+    pub node_masses: Vec<f64>,
+    /// Per-node Dirichlet pin mask (`true` = fixed in world frame).
+    pub pinned: Vec<bool>,
+    /// Node contact collision radius `[m]`.
+    pub contact_radius_m: f64,
+    /// Contact activation margin `[m]`.
+    pub contact_margin_m: f64,
+    /// Sliding Coulomb friction coefficient.
+    pub friction_coeff: f64,
+    /// Per-node persistent augmented-Lagrangian ground-contact multipliers `[N]`.
+    pub ground_al_multipliers_n: Vec<f64>,
+    /// Live deformable (+ optional rigid) state.
+    pub state: CoupledFlexRigidState,
+    /// Per-tet plastic state (elastic when yield is inactive).
+    pub plastic: EdgeTetPlasticState,
+    /// Implicit solver + gravity + contact configuration.
+    pub config: CoupledFlexRigidConfig,
+    /// Reusable solver scratch workspace.
+    pub workspace: CoupledFlexRigidWorkspace,
+}
+
+fn rotate_vec3_unit_quat(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let [w, qx, qy, qz] = q;
+    let tx = 2.0 * (qy * v[2] - qz * v[1]);
+    let ty = 2.0 * (qz * v[0] - qx * v[2]);
+    let tz = 2.0 * (qx * v[1] - qy * v[0]);
+    [
+        v[0] + w * tx + (qy * tz - qz * ty),
+        v[1] + w * ty + (qz * tx - qx * tz),
+        v[2] + w * tz + (qx * ty - qy * tx),
+    ]
+}
+
+/// Compile a 3D regular-grid [`FlexCompGridSpec`] into an executable [`CompiledFlexCompSolid`]
+/// wired directly to K5 (`FlexInterpCage`), K3 (`EdgeTetMesh`), K6 (`flex_passive_contact`),
+/// and H2 (`HybridRigidBlockPrecond`).
+///
+/// Matches MuJoCo `user_flexcomp.cc` grid centering (`[-L/2, +L/2]`), `GridID` ordering
+/// (`ix * ny * nz + iy * nz + iz`), and `cellcount` defaulting (`[1, 1, 1]` when omitted
+/// for `Trilinear`/`Quadratic` DOFs).
+///
+/// # Errors
+/// Refuses degenerate counts/spacings, non-positive mass, zero-norm quaternions,
+/// invalid material/contact parameters, or out-of-range pin selectors.
+pub fn compile_flexcomp_grid_solid(
+    spec: &FlexCompGridSpec,
+) -> Result<CompiledFlexCompSolid, FlexContactStepError> {
+    spec.contact_config.validate()?;
+    for axis in 0..3 {
+        if spec.count[axis] < 2 {
+            return Err(FlexContactStepError::InvalidConfiguration {
+                reason: "3D grid flexcomp requires count >= 2 on every axis",
+            });
+        }
+        if !spec.spacing_m[axis].is_finite() || spec.spacing_m[axis] <= 0.0 {
+            return Err(FlexContactStepError::InvalidParameter {
+                field: "spacing_m",
+                value: spec.spacing_m[axis],
+            });
+        }
+        if !spec.pos_m[axis].is_finite() {
+            return Err(FlexContactStepError::NonFinite {
+                field: "pos_m",
+                index: axis,
+            });
+        }
+        if !spec.gravity_m_s2[axis].is_finite() {
+            return Err(FlexContactStepError::NonFinite {
+                field: "gravity_m_s2",
+                index: axis,
+            });
+        }
+    }
+    if !spec.total_mass_kg.is_finite() || spec.total_mass_kg <= 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "total_mass_kg",
+            value: spec.total_mass_kg,
+        });
+    }
+    if !spec.contact_radius_m.is_finite() || spec.contact_radius_m < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "contact_radius_m",
+            value: spec.contact_radius_m,
+        });
+    }
+    if !spec.contact_margin_m.is_finite() || spec.contact_margin_m < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "contact_margin_m",
+            value: spec.contact_margin_m,
+        });
+    }
+    if !spec.friction_coeff.is_finite() || spec.friction_coeff < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "friction_coeff",
+            value: spec.friction_coeff,
+        });
+    }
+    for (i, &c) in spec.quat_wxyz.iter().enumerate() {
+        if !c.is_finite() {
+            return Err(FlexContactStepError::NonFinite {
+                field: "quat_wxyz",
+                index: i,
+            });
+        }
+    }
+    let q_norm2 = spec.quat_wxyz[0] * spec.quat_wxyz[0]
+        + spec.quat_wxyz[1] * spec.quat_wxyz[1]
+        + spec.quat_wxyz[2] * spec.quat_wxyz[2]
+        + spec.quat_wxyz[3] * spec.quat_wxyz[3];
+    if q_norm2 <= 1.0e-24 {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "quat_wxyz must have non-zero norm",
+        });
+    }
+    let q_inv = 1.0 / det::sqrt(q_norm2);
+    let quat = [
+        spec.quat_wxyz[0] * q_inv,
+        spec.quat_wxyz[1] * q_inv,
+        spec.quat_wxyz[2] * q_inv,
+        spec.quat_wxyz[3] * q_inv,
+    ];
+
+    let half_extents = [
+        0.5 * ((spec.count[0] - 1) as f64) * spec.spacing_m[0],
+        0.5 * ((spec.count[1] - 1) as f64) * spec.spacing_m[1],
+        0.5 * ((spec.count[2] - 1) as f64) * spec.spacing_m[2],
+    ];
+    let bbox_min = [-half_extents[0], -half_extents[1], -half_extents[2]];
+    let bbox_max = half_extents;
+
+    let (mode, cell_counts) = match spec.dof {
+        FlexCompGridDof::Full => (
+            FlexInterpMode::Solid { order: 1 },
+            [spec.count[0] - 1, spec.count[1] - 1, spec.count[2] - 1],
+        ),
+        FlexCompGridDof::Trilinear => (
+            FlexInterpMode::Solid { order: 1 },
+            spec.cellcount.unwrap_or([1, 1, 1]),
+        ),
+        FlexCompGridDof::Quadratic => (
+            FlexInterpMode::Solid { order: 2 },
+            spec.cellcount.unwrap_or([1, 1, 1]),
+        ),
+    };
+
+    // Build cage in local centered coordinates over the nominal grid corners.
+    let cage_corners = [
+        [bbox_min[0], bbox_min[1], bbox_min[2]],
+        [bbox_max[0], bbox_max[1], bbox_max[2]],
+    ];
+    let cage = FlexInterpCage::new(mode, cell_counts, bbox_min, bbox_max, None, &cage_corners)?;
+
+    // Build watertight 5-tet-per-hex mesh on the rotated & translated world-frame lattice nodes.
+    let (local_rest_nodes, local_mesh) = hex_cage_to_tet_mesh(&cage, spec.material, spec.constitutive)?;
+    let world_rest_nodes: Vec<[f64; 3]> = local_rest_nodes
+        .iter()
+        .map(|&p| {
+            let r = rotate_vec3_unit_quat(quat, p);
+            [
+                r[0] + spec.pos_m[0],
+                r[1] + spec.pos_m[1],
+                r[2] + spec.pos_m[2],
+            ]
+        })
+        .collect();
+    let tets: Vec<[usize; 4]> = local_mesh.elements().iter().map(|e| e.verts).collect();
+    let mesh = EdgeTetMesh::from_rest_mesh(&world_rest_nodes, &tets, spec.material, spec.constitutive)?;
+
+    let total_vol: f64 = mesh
+        .elements()
+        .iter()
+        .map(|e| e.signed_rest_volume.abs())
+        .sum();
+    if !total_vol.is_finite() || total_vol <= 0.0 {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "compiled tetrahedral volume must be strictly positive",
+        });
+    }
+    let density_kg_m3 = spec.total_mass_kg / total_vol;
+    let n_nodes = world_rest_nodes.len();
+    let node_masses = lumped_tet_masses(&mesh, n_nodes, density_kg_m3)?;
+
+    // Resolve Dirichlet pins onto lattice node indices using MuJoCo GridID ordering.
+    let [nx, ny, nz] = cage.node_dims();
+    let grid_id = |ix: usize, iy: usize, iz: usize| -> usize { ix * ny * nz + iy * nz + iz };
+    let mut pinned = vec![false; n_nodes];
+    for &pin in &spec.pins {
+        match pin {
+            FlexCompPinSelector::Id(id) => {
+                if id >= n_nodes {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin id out of range for compiled lattice node count",
+                    });
+                }
+                pinned[id] = true;
+            }
+            FlexCompPinSelector::Range(start, end) => {
+                if start > end || end >= n_nodes {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin range out of range for compiled lattice node count",
+                    });
+                }
+                for slot in &mut pinned[start..=end] {
+                    *slot = true;
+                }
+            }
+            FlexCompPinSelector::Grid([ix, iy, iz]) => {
+                if ix >= nx || iy >= ny || iz >= nz {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin grid coordinate out of range for compiled lattice dims",
+                    });
+                }
+                pinned[grid_id(ix, iy, iz)] = true;
+            }
+            FlexCompPinSelector::GridRange([i0, j0, k0], [i1, j1, k1]) => {
+                if i0 > i1 || j0 > j1 || k0 > k1 || i1 >= nx || j1 >= ny || k1 >= nz {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin gridrange out of range for compiled lattice dims",
+                    });
+                }
+                for ix in i0..=i1 {
+                    for iy in j0..=j1 {
+                        for iz in k0..=k1 {
+                            pinned[grid_id(ix, iy, iz)] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let state = CoupledFlexRigidState {
+        flex_pos: world_rest_nodes.clone(),
+        flex_vel: vec![[0.0; 3]; n_nodes],
+        rigid_pos: Vec::new(),
+        rigid_vel: Vec::new(),
+    };
+    let plastic = EdgeTetPlasticState::zero_for(&mesh);
+    let config = CoupledFlexRigidConfig {
+        gravity_m_s2: spec.gravity_m_s2,
+        contact: spec.contact_config,
+        ..CoupledFlexRigidConfig::default()
+    };
+    let workspace = CoupledFlexRigidWorkspace::new(n_nodes, 0);
+
+    Ok(CompiledFlexCompSolid {
+        cage,
+        local_rest_nodes,
+        world_rest_nodes,
+        mesh,
+        node_masses,
+        pinned,
+        contact_radius_m: spec.contact_radius_m,
+        contact_margin_m: spec.contact_margin_m,
+        friction_coeff: spec.friction_coeff,
+        ground_al_multipliers_n: vec![0.0; n_nodes],
+        state,
+        plastic,
+        config,
+        workspace,
+    })
+}
+
+impl CompiledFlexCompSolid {
+    /// Total lumped mass `[kg]` across all lattice nodes.
+    #[must_use]
+    pub fn total_mass_kg(&self) -> f64 {
+        self.node_masses.iter().sum()
+    }
+
+    /// Current mass-weighted center of mass in world coordinates `[m]`.
+    #[must_use]
+    pub fn center_of_mass_m(&self) -> [f64; 3] {
+        let mut m_sum = 0.0_f64;
+        let mut com = [0.0_f64; 3];
+        for (&m, p) in self.node_masses.iter().zip(self.state.flex_pos.iter()) {
+            m_sum += m;
+            com[0] += m * p[0];
+            com[1] += m * p[1];
+            com[2] += m * p[2];
+        }
+        if m_sum > 0.0 {
+            [com[0] / m_sum, com[1] / m_sum, com[2] / m_sum]
+        } else {
+            [0.0; 3]
+        }
+    }
+
+    /// Advance the compiled deformable solid by `dt_s` under caller-provided K6 passive contacts.
+    ///
+    /// # Errors
+    /// Propagates any validation or solver refusal from [`step_coupled_flex_rigid_into`].
+    pub fn step_with_contacts(
+        &mut self,
+        dt_s: f64,
+        contacts: &[FlexPassiveContactSpec],
+        flex_ext_forces: Option<&[[f64; 3]]>,
+    ) -> Result<CoupledFlexRigidStepReceipt, FlexContactStepError> {
+        step_coupled_flex_rigid_into(
+            &self.mesh,
+            &self.node_masses,
+            Some(&self.pinned),
+            Some(&mut self.plastic),
+            &[],
+            flex_ext_forces,
+            None,
+            contacts,
+            dt_s,
+            self.config,
+            &mut self.state,
+            &mut self.workspace,
+            None,
+        )
+    }
+
+    /// Advance the compiled deformable solid by `dt_s` over a horizontal rigid ground plane
+    /// `z = plane_z_m` (normal `+z`), automatically generating K6 metric-carried AL normal
+    /// + lagged Coulomb friction contacts for every unpinned node within `contact_radius_m + contact_margin_m`.
+    ///
+    /// Persistent augmented-Lagrangian normal multipliers are updated after each step so
+    /// resting weight equilibrium converges with zero steady-state penetration drift.
+    ///
+    /// # Errors
+    /// Refuses non-finite `plane_z_m` or invalid `dt_s` / solver inputs.
+    pub fn step_with_ground_plane(
+        &mut self,
+        dt_s: f64,
+        plane_z_m: f64,
+        flex_ext_forces: Option<&[[f64; 3]]>,
+    ) -> Result<CoupledFlexRigidStepReceipt, FlexContactStepError> {
+        if !plane_z_m.is_finite() {
+            return Err(FlexContactStepError::InvalidParameter {
+                field: "plane_z_m",
+                value: plane_z_m,
+            });
+        }
+        let n_nodes = self.state.flex_pos.len();
+        let mut n_dyn = 0usize;
+        let mut total_dyn_mass = 0.0_f64;
+        let mut active_indices = Vec::new();
+        for i in 0..n_nodes {
+            if self.pinned[i] {
+                self.ground_al_multipliers_n[i] = 0.0;
+                continue;
+            }
+            n_dyn += 1;
+            total_dyn_mass += self.node_masses[i];
+            let gap_m = (self.state.flex_pos[i][2] - self.contact_radius_m) - plane_z_m;
+            if gap_m <= self.contact_margin_m || self.ground_al_multipliers_n[i] > 0.0 {
+                active_indices.push(i);
+            } else {
+                self.ground_al_multipliers_n[i] = 0.0;
+            }
+        }
+        let mult = active_indices.len().max(1);
+        let quad_w = if n_dyn > 0 { 1.0 / (n_dyn as f64) } else { 1.0 };
+        let mut contacts = Vec::with_capacity(active_indices.len());
+        for &i in &active_indices {
+            let gap_m = (self.state.flex_pos[i][2] - self.contact_radius_m) - plane_z_m;
+            contacts.push(FlexPassiveContactSpec {
+                side_a: FlexContactSide::Static,
+                side_b: FlexContactSide::StandardFlex {
+                    nodes: vec![WeightedNode3 {
+                        dof_start: 3 * i,
+                        weight: 1.0,
+                        mass_kg: self.node_masses[i],
+                    }],
+                    dynamic_mass_total_kg: total_dyn_mass,
+                    quadrature_weight: quad_w,
+                },
+                normal: [0.0, 0.0, 1.0],
+                gap_m,
+                rel_vel_m_s: self.state.flex_vel[i],
+                lambda_n: self.ground_al_multipliers_n[i],
+                friction_mu: self.friction_coeff,
+                pair_multiplicity: mult,
+            });
+        }
+        let mut evals = Vec::with_capacity(contacts.len());
+        let receipt = step_coupled_flex_rigid_into(
+            &self.mesh,
+            &self.node_masses,
+            Some(&self.pinned),
+            Some(&mut self.plastic),
+            &[],
+            flex_ext_forces,
+            None,
+            &contacts,
+            dt_s,
+            self.config,
+            &mut self.state,
+            &mut self.workspace,
+            Some(&mut evals),
+        )?;
+        // Under-relaxed Uzawa dual update (alpha = 0.25) preserves the exact complementarity
+        // fixed point (g* = 0, lambda* = support load) while preventing single-step impact overshoot.
+        const AL_DUAL_RELAXATION: f64 = 0.25;
+        for (&node_idx, ev) in active_indices.iter().zip(evals.iter()) {
+            let gap_post = (self.state.flex_pos[node_idx][2] - self.contact_radius_m) - plane_z_m;
+            self.ground_al_multipliers_n[node_idx] = flex_contact_al_multiplier_update(
+                AL_DUAL_RELAXATION * ev.stiffness_k,
+                gap_post,
+                self.ground_al_multipliers_n[node_idx],
+            );
+        }
+        Ok(receipt)
+    }
 }
 
 #[cfg(test)]
