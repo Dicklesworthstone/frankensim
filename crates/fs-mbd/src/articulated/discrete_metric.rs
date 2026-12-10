@@ -4537,3 +4537,162 @@ fn check_len_finite(
     check_len(field, slice.len(), expected)?;
     check_slice_finite(field, slice)
 }
+
+// ---------------------------------------------------------------------------
+// Warmstarted `qacc_smooth` skip eligibility guard (MuJoCo `mj_effSkipQaccSmooth`, H3)
+// ---------------------------------------------------------------------------
+
+/// Constraint solver flavor evaluated by [`can_skip_qacc_smooth`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimalSolveFlavor {
+    /// Primal Newton solver.
+    Newton,
+    /// Primal Conjugate Gradient solver.
+    ConjugateGradient,
+    /// Dual PGS or Box-QP solver (always requires `qacc_smooth` for `b = -(J a0 - aref)`).
+    Dual,
+}
+
+/// Minimal flex-body descriptor needed for the 1D DER bending-rod CG guard in
+/// [`can_skip_qacc_smooth`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlexRodDescriptor {
+    /// Topological flex dimension (`1` = rod/cable, `2` = cloth/shell, `3` = solid).
+    pub flex_dim: u8,
+    /// Whether this flex carries active bending stiffness (e.g. 1D DER curvature energy).
+    pub has_bending: bool,
+    /// Whether all vertices of this flex are rigidly constrained to a single body.
+    pub rigid: bool,
+}
+
+/// Decision inputs for [`can_skip_qacc_smooth`] (MuJoCo `engine_metric.c:4228-4259`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QaccSmoothSkipQuery<'a> {
+    /// Whether the discrete effective metric (`M + h D+ + h² K+`) is active.
+    pub effective_metric_active: bool,
+    /// Active constraint solver flavor.
+    pub solver: PrimalSolveFlavor,
+    /// Whether solver warmstarting is enabled in configuration.
+    pub warmstart_enabled: bool,
+    /// Whether a finite warmstart vector `initial_qacc` is actually available for this step.
+    pub has_warmstart_vector: bool,
+    /// Whether barrier-free AL IPC is active (always requires `qacc_smooth`).
+    pub ipc_enabled: bool,
+    /// Solver inner iteration cap (`must be > 0`).
+    pub max_iterations: usize,
+    /// Total scalar constraint rows (`must be > 0`).
+    pub num_constraints: usize,
+    /// Whether *dual* (non-primal) NoSlip post-processing is active (`noslip_iterations > 0 && !primal_noslip`).
+    pub dual_noslip_enabled: bool,
+    /// Deformable flex descriptors present in the scene (for the 1D DER bending rod CG guard).
+    pub flex_bodies: &'a [FlexRodDescriptor],
+    /// Total generalized DoF count `nv`.
+    pub nv_total: usize,
+    /// Awake generalized DoF count `nv_awake`.
+    pub nv_awake: usize,
+    /// Whether island sleeping is enabled.
+    pub sleep_enabled: bool,
+    /// Number of DoFs covered by decomposed constraint islands (`d->nidof`).
+    pub island_dof_count: usize,
+    /// Constraint-row count for each decomposed island (`d->island_nefc`).
+    pub island_constraint_counts: &'a [usize],
+    /// Whether CG is running monolithically rather than per-island.
+    pub cg_monolithic: bool,
+}
+
+/// Auditable decision outcome returned by [`can_skip_qacc_smooth`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QaccSmoothSkipReason {
+    /// Safe to skip the unconstrained `qacc_smooth = Mtilde^{-1} qfrc_smooth` pre-solve.
+    Eligible,
+    /// Refused: discrete effective metric is not active.
+    EffectiveMetricInactive,
+    /// Refused: dual solvers always require `qacc_smooth` to build `b = -(J a0 - aref)`.
+    UnsupportedSolver,
+    /// Refused: warmstarting disabled or no warmstart acceleration vector supplied.
+    WarmstartUnavailable,
+    /// Refused: AL IPC requires `qacc_smooth`.
+    IpcEnabled,
+    /// Refused: zero solver iteration budget (`max_iterations == 0`).
+    ZeroIterationBudget,
+    /// Refused: unconstrained step (`num_constraints == 0`).
+    NoActiveConstraints,
+    /// Refused: dual NoSlip post-processing requires `qacc_smooth`.
+    DualNoSlipEnabled,
+    /// Refused: 1D non-rigid DER bending rod under CG has `O(N^4)` diagonal-preconditioner
+    /// conditioning and stalls without the cheap `O(N)` Cholesky `qacc_smooth` initialization.
+    CgWithNonRigid1dBendingRod {
+        /// Zero-based index into `query.flex_bodies`.
+        flex_index: usize,
+    },
+    /// Refused: decomposed island partition leaves some awake DoFs unconstrained or uncovered.
+    UnconstrainedOrUncoveredIslandDofs,
+    /// Refused: monolithic solve with sleeping DoFs (`nv_awake < nv_total`).
+    PartialSleepInMonolithicSolve,
+}
+
+impl QaccSmoothSkipReason {
+    /// Returns `true` iff every guard passed and `qacc_smooth` may be skipped.
+    #[must_use]
+    pub const fn is_eligible(self) -> bool {
+        matches!(self, Self::Eligible)
+    }
+}
+
+/// Evaluate MuJoCo `mj_effSkipQaccSmooth` (`engine_metric.c:4228-4259`, H3) eligibility.
+///
+/// Skipping `qacc_smooth` avoids an entire `Mtilde^{-1} qfrc_smooth` solve on warmstarted
+/// constrained Newton/CG steps while guarding against:
+/// - `O(N^4)` CG stagnation on non-rigid 1D Discrete Elastic Rods with bending stiffness,
+/// - unconstrained/sleeping DoFs that rely on `qacc_smooth` for their free acceleration, and
+/// - dual/IPC/dual-NoSlip paths that consume `qacc_smooth` directly.
+#[must_use]
+pub fn can_skip_qacc_smooth(query: &QaccSmoothSkipQuery<'_>) -> QaccSmoothSkipReason {
+    if !query.effective_metric_active {
+        return QaccSmoothSkipReason::EffectiveMetricInactive;
+    }
+    if !matches!(
+        query.solver,
+        PrimalSolveFlavor::Newton | PrimalSolveFlavor::ConjugateGradient
+    ) {
+        return QaccSmoothSkipReason::UnsupportedSolver;
+    }
+    if !query.warmstart_enabled || !query.has_warmstart_vector {
+        return QaccSmoothSkipReason::WarmstartUnavailable;
+    }
+    if query.ipc_enabled {
+        return QaccSmoothSkipReason::IpcEnabled;
+    }
+    if query.max_iterations == 0 {
+        return QaccSmoothSkipReason::ZeroIterationBudget;
+    }
+    if query.num_constraints == 0 {
+        return QaccSmoothSkipReason::NoActiveConstraints;
+    }
+    if query.dual_noslip_enabled {
+        return QaccSmoothSkipReason::DualNoSlipEnabled;
+    }
+    if query.solver == PrimalSolveFlavor::ConjugateGradient {
+        for (flex_index, flex) in query.flex_bodies.iter().enumerate() {
+            if flex.flex_dim == 1 && flex.has_bending && !flex.rigid {
+                return QaccSmoothSkipReason::CgWithNonRigid1dBendingRod { flex_index };
+            }
+        }
+    }
+    if !query.island_constraint_counts.is_empty() && !query.cg_monolithic {
+        let nv_expected = if query.sleep_enabled {
+            query.nv_awake
+        } else {
+            query.nv_total
+        };
+        if query.island_dof_count != nv_expected {
+            return QaccSmoothSkipReason::UnconstrainedOrUncoveredIslandDofs;
+        }
+        if query.island_constraint_counts.iter().any(|&c| c == 0) {
+            return QaccSmoothSkipReason::UnconstrainedOrUncoveredIslandDofs;
+        }
+    } else if query.sleep_enabled && query.nv_awake < query.nv_total {
+        return QaccSmoothSkipReason::PartialSleepInMonolithicSolve;
+    }
+    QaccSmoothSkipReason::Eligible
+}

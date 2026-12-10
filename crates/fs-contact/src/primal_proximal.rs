@@ -490,6 +490,10 @@ pub struct PrimalSolverConfig {
     /// Trigger diagonal Jacobi equilibration `(S * H * S)` whenever `max(H_ii) / min(H_ii)`
     /// exceeds this ratio (guards badly scaled `condim = 6` small rolling friction).
     pub diagonal_equilibration_threshold: f64,
+    /// Opt-in skip of the unconstrained `qacc_smooth = Mtilde^{-1} qfrc_smooth` pre-solve
+    /// when a caller-supplied `initial_qacc` warmstart is provided on a constrained problem
+    /// (MuJoCo `mj_effSkipQaccSmooth`, H3; default `false` retains cost-guarded warmstart).
+    pub skip_qacc_smooth: bool,
 }
 
 impl Default for PrimalSolverConfig {
@@ -506,6 +510,7 @@ impl Default for PrimalSolverConfig {
             noslip_tolerance: 1.0e-12,
             max_downdates: MAX_DOWNDATE_F64,
             diagonal_equilibration_threshold: 1.0e6,
+            skip_qacc_smooth: false,
         }
     }
 }
@@ -572,6 +577,9 @@ pub struct PrimalProximalReceipt {
     /// Whether caller-supplied `initial_qacc` strictly lowered the initial primal objective
     /// relative to unconstrained `qacc_smooth` (MuJoCo cost-comparison guard) and was adopted.
     pub warmstart_accepted: bool,
+    /// Whether the unconstrained `qacc_smooth = Mtilde^{-1} qfrc_smooth` pre-solve was
+    /// skipped via `cfg.skip_qacc_smooth` (H3).
+    pub qacc_smooth_skipped: bool,
     /// Whether requested inner (and outer, if opted in) convergence criteria were satisfied.
     pub converged: bool,
 }
@@ -3200,6 +3208,7 @@ struct SolverState {
     mode: PrimalSolverMode,
     fell_back_to_cg: bool,
     warmstart_accepted: bool,
+    qacc_smooth_skipped: bool,
     hessian: Option<HessianState>,
 }
 
@@ -3769,6 +3778,7 @@ fn unconstrained_solution(enc: &EncodedSystem, cfg: PrimalSolverConfig) -> Prima
             fell_back_to_cg: false,
             cone_fold_used: false,
             warmstart_accepted: false,
+            qacc_smooth_skipped: false,
             converged: true,
         },
     }
@@ -3781,19 +3791,15 @@ fn init_solver_state(
 ) -> (SolverState, bool) {
     let nv = enc.nv;
     let nefc = enc.nefc;
-    let mut q_smooth = vec![0.0_f64; nv];
-    enc.solve_metric_precond(&enc.qfrc_smooth, &mut q_smooth);
-    let mut jaref_smooth = vec![0.0_f64; nefc];
-    enc.mul_j(&q_smooth, &mut jaref_smooth);
-    for (j, &a) in jaref_smooth.iter_mut().zip(enc.aref.iter()) {
-        *j -= a;
-    }
 
-    // MuJoCo cost-comparison warmstart guard (`mj_fwdConstraint` / `mj_solPrimal`):
-    // adopt `initial_qacc` iff its total primal objective strictly beats unconstrained
-    // `q_smooth`; otherwise fall back bit-identically to `q_smooth`.
-    let (qacc, ma, jaref, warmstart_accepted) = if let Some(q0) = initial_qacc {
-        let cost_smooth = enc.constraint_cost(&jaref_smooth);
+    // H3 (MuJoCo `mj_effSkipQaccSmooth`): when opted in on a constrained problem with a
+    // caller-supplied warmstart and positive iteration budget, start directly from `q0`
+    // without spending an unconstrained `Mtilde^{-1} qfrc_smooth` solve.
+    let (qacc, ma, jaref, warmstart_accepted, qacc_smooth_skipped) = if cfg.skip_qacc_smooth
+        && nefc > 0
+        && cfg.max_iterations > 0
+        && let Some(q0) = initial_qacc
+    {
         let mut ma_warm = vec![0.0_f64; nv];
         let mut jaref_warm = vec![0.0_f64; nefc];
         enc.mul_m(q0, &mut ma_warm);
@@ -3801,22 +3807,45 @@ fn init_solver_state(
         for (j, &a) in jaref_warm.iter_mut().zip(enc.aref.iter()) {
             *j -= a;
         }
-        let mut gauss_warm = 0.0_f64;
-        for i in 0..nv {
-            gauss_warm += (q0[i] - q_smooth[i]) * (ma_warm[i] - enc.qfrc_smooth[i]);
+        (q0.to_vec(), ma_warm, jaref_warm, true, true)
+    } else {
+        let mut q_smooth = vec![0.0_f64; nv];
+        enc.solve_metric_precond(&enc.qfrc_smooth, &mut q_smooth);
+        let mut jaref_smooth = vec![0.0_f64; nefc];
+        enc.mul_j(&q_smooth, &mut jaref_smooth);
+        for (j, &a) in jaref_smooth.iter_mut().zip(enc.aref.iter()) {
+            *j -= a;
         }
-        let cost_warm = 0.5 * gauss_warm.max(0.0) + enc.constraint_cost(&jaref_warm);
-        if cost_warm.is_finite() && cost_warm < cost_smooth {
-            (q0.to_vec(), ma_warm, jaref_warm, true)
+
+        // MuJoCo cost-comparison warmstart guard (`mj_fwdConstraint` / `mj_solPrimal`):
+        // adopt `initial_qacc` iff its total primal objective strictly beats unconstrained
+        // `q_smooth`; otherwise fall back bit-identically to `q_smooth`.
+        if let Some(q0) = initial_qacc {
+            let cost_smooth = enc.constraint_cost(&jaref_smooth);
+            let mut ma_warm = vec![0.0_f64; nv];
+            let mut jaref_warm = vec![0.0_f64; nefc];
+            enc.mul_m(q0, &mut ma_warm);
+            enc.mul_j(q0, &mut jaref_warm);
+            for (j, &a) in jaref_warm.iter_mut().zip(enc.aref.iter()) {
+                *j -= a;
+            }
+            let mut gauss_warm = 0.0_f64;
+            for i in 0..nv {
+                gauss_warm += (q0[i] - q_smooth[i]) * (ma_warm[i] - enc.qfrc_smooth[i]);
+            }
+            let cost_warm = 0.5 * gauss_warm.max(0.0) + enc.constraint_cost(&jaref_warm);
+            if cost_warm.is_finite() && cost_warm < cost_smooth {
+                (q0.to_vec(), ma_warm, jaref_warm, true, false)
+            } else {
+                let mut ma_smooth = vec![0.0_f64; nv];
+                enc.mul_m(&q_smooth, &mut ma_smooth);
+                (q_smooth, ma_smooth, jaref_smooth, false, false)
+            }
         } else {
             let mut ma_smooth = vec![0.0_f64; nv];
             enc.mul_m(&q_smooth, &mut ma_smooth);
-            (q_smooth, ma_smooth, jaref_smooth, false)
+            (q_smooth, ma_smooth, jaref_smooth, false, false)
         }
-    } else {
-        let mut ma_smooth = vec![0.0_f64; nv];
-        enc.mul_m(&q_smooth, &mut ma_smooth);
-        (q_smooth, ma_smooth, jaref_smooth, false)
     };
     let mut state = vec![ConstraintState::Satisfied; nefc];
     let mut force = vec![0.0_f64; nefc];
@@ -3858,6 +3887,7 @@ fn init_solver_state(
         mode: cfg.mode,
         fell_back_to_cg: false,
         warmstart_accepted,
+        qacc_smooth_skipped,
         hessian: None,
     };
     let flg_gap = (0.5 * enc.scale * dot(&ss.grad, &ss.mgrad)).max(0.0) < cfg.tolerance;
@@ -3991,6 +4021,7 @@ fn finalize_solution(
             fell_back_to_cg: ss.fell_back_to_cg,
             cone_fold_used,
             warmstart_accepted: ss.warmstart_accepted,
+            qacc_smooth_skipped: ss.qacc_smooth_skipped,
             converged: inner_ok && outer_converged,
         },
     }

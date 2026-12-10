@@ -2395,3 +2395,221 @@ fn box_qp_projected_newton_warmstart_report_and_zero_warm_alloc() {
     // Zero heap allocations across cold + warm + unconstrained steps (including BoxQpWorkspace).
     assert_eq!(ws.allocation_snapshot(), snap_before);
 }
+
+#[test]
+fn h3_qacc_smooth_skip_guard_enforces_der_rod_rule_and_matches_primal_step() {
+    use fs_contact::primal_proximal::{
+        ConeEncoding, ContactDim, PrimalContact, PrimalSolverConfig, PrimalSolverMode,
+    };
+    use fs_mbd::articulated::discrete_metric::{
+        FlexRodDescriptor, PrimalSolveFlavor, QaccSmoothSkipQuery, QaccSmoothSkipReason,
+        can_skip_qacc_smooth, step_discrete_metric_primal_into,
+    };
+
+    // 1. Guard predicate unit matrix (exact MuJoCo `mj_effSkipQaccSmooth` contract).
+    let base_query = QaccSmoothSkipQuery {
+        effective_metric_active: true,
+        solver: PrimalSolveFlavor::ConjugateGradient,
+        warmstart_enabled: true,
+        has_warmstart_vector: true,
+        ipc_enabled: false,
+        max_iterations: 50,
+        num_constraints: 4,
+        dual_noslip_enabled: false,
+        flex_bodies: &[],
+        nv_total: 12,
+        nv_awake: 12,
+        sleep_enabled: false,
+        island_dof_count: 12,
+        island_constraint_counts: &[2, 2],
+        cg_monolithic: false,
+    };
+    assert_eq!(can_skip_qacc_smooth(&base_query), QaccSmoothSkipReason::Eligible);
+    assert!(can_skip_qacc_smooth(&base_query).is_eligible());
+
+    // 1D non-rigid DER bending rod under CG MUST refuse skip (O(N^4) CG conditioning guard!).
+    let der_rod = [FlexRodDescriptor {
+        flex_dim: 1,
+        has_bending: true,
+        rigid: false,
+    }];
+    assert_eq!(
+        can_skip_qacc_smooth(&QaccSmoothSkipQuery {
+            flex_bodies: &der_rod,
+            ..base_query
+        }),
+        QaccSmoothSkipReason::CgWithNonRigid1dBendingRod { flex_index: 0 }
+    );
+    // Same DER rod under Newton (or rigid 1D rod or 2D cloth under CG) IS eligible!
+    assert!(
+        can_skip_qacc_smooth(&QaccSmoothSkipQuery {
+            solver: PrimalSolveFlavor::Newton,
+            flex_bodies: &der_rod,
+            ..base_query
+        })
+        .is_eligible()
+    );
+    let rigid_rod_and_cloth = [
+        FlexRodDescriptor {
+            flex_dim: 1,
+            has_bending: true,
+            rigid: true,
+        },
+        FlexRodDescriptor {
+            flex_dim: 2,
+            has_bending: true,
+            rigid: false,
+        },
+    ];
+    assert!(
+        can_skip_qacc_smooth(&QaccSmoothSkipQuery {
+            flex_bodies: &rigid_rod_and_cloth,
+            ..base_query
+        })
+        .is_eligible()
+    );
+    // Dual solver, IPC, dual noslip, unconstrained island, and partial monolithic sleep refuse.
+    assert_eq!(
+        can_skip_qacc_smooth(&QaccSmoothSkipQuery {
+            solver: PrimalSolveFlavor::Dual,
+            ..base_query
+        }),
+        QaccSmoothSkipReason::UnsupportedSolver
+    );
+    assert_eq!(
+        can_skip_qacc_smooth(&QaccSmoothSkipQuery {
+            ipc_enabled: true,
+            ..base_query
+        }),
+        QaccSmoothSkipReason::IpcEnabled
+    );
+    assert_eq!(
+        can_skip_qacc_smooth(&QaccSmoothSkipQuery {
+            dual_noslip_enabled: true,
+            ..base_query
+        }),
+        QaccSmoothSkipReason::DualNoSlipEnabled
+    );
+    assert_eq!(
+        can_skip_qacc_smooth(&QaccSmoothSkipQuery {
+            island_constraint_counts: &[2, 0],
+            ..base_query
+        }),
+        QaccSmoothSkipReason::UnconstrainedOrUncoveredIslandDofs
+    );
+    assert_eq!(
+        can_skip_qacc_smooth(&QaccSmoothSkipQuery {
+            sleep_enabled: true,
+            nv_awake: 6,
+            cg_monolithic: true,
+            ..base_query
+        }),
+        QaccSmoothSkipReason::PartialSleepInMonolithicSolve
+    );
+
+    // 2. End-to-end `step_discrete_metric_primal_into` parity: skip_qacc_smooth=true vs false
+    //    on a constrained 1-DoF revolute arm with elliptic Slide3 contact (both Newton and CG).
+    let model = build_single_revolute_arm(0.4);
+    let q0 = [0.25_f64];
+    let v0 = [-0.6_f64];
+    let bias = [0.15_f64];
+    let applied = [-2.0_f64];
+    let k_pas = [10.0_f64];
+    let d_pas = [0.5_f64];
+    let disp = [0.25_f64];
+    let zeros = [0.0_f64];
+    let inputs = DiscreteMetricInputs {
+        integrator: ArticulatedIntegrator::DiscreteMetric,
+        timestep: 0.01,
+        qfrc_applied: &applied,
+        qfrc_bias: &bias,
+        passive_stiffness: &k_pas,
+        passive_displacement: &disp,
+        passive_damping: &d_pas,
+        qfrc_passive_other: &zeros,
+        act_stiffness: &zeros,
+        act_displacement: &zeros,
+        act_damping: &zeros,
+        qfrc_act_other: &zeros,
+        cross_couplings: &[],
+        constraints: &[],
+        refsafe_enabled: true,
+        constraint_tolerance: DEFAULT_CONSTRAINT_TOL,
+        tree_awake: None,
+    };
+    let contacts = [PrimalContact {
+        dim: ContactDim::Normal1,
+        encoding: ConeEncoding::Elliptic,
+        friction: [0.5, 0.5, 0.005, 0.0001, 0.0001],
+        normal_compliance: 1.0e-3,
+        impratio: 1.0,
+        jacobian: vec![1.0],
+        aref: [0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+        adhesion: 0.0,
+    }];
+
+    for mode in [PrimalSolverMode::Newton, PrimalSolverMode::ConjugateGradient] {
+        let mut art_ws = ArticulatedWorkspace::new(&model);
+        let mut ws = DiscreteMetricWorkspace::new(&model, 4).expect("ws");
+        let mut qn_ref = [0.0_f64];
+        let mut vn_ref = [0.0_f64];
+        let cfg_ref = PrimalSolverConfig {
+            mode,
+            tolerance: 1.0e-12,
+            skip_qacc_smooth: false,
+            ..PrimalSolverConfig::default()
+        };
+        let (_rec_ref, sol_ref) = step_discrete_metric_primal_into(
+            &model,
+            &q0,
+            &v0,
+            &inputs,
+            &[],
+            &[],
+            &contacts,
+            cfg_ref,
+            None,
+            &mut art_ws,
+            &mut ws,
+            &mut qn_ref,
+            &mut vn_ref,
+        )
+        .expect("reference primal step");
+        assert!(!sol_ref.receipt.qacc_smooth_skipped);
+
+        let warm = [sol_ref.qacc[0] * 0.85];
+        let cfg_skip = PrimalSolverConfig {
+            skip_qacc_smooth: true,
+            ..cfg_ref
+        };
+        let mut qn_skip = [0.0_f64];
+        let mut vn_skip = [0.0_f64];
+        let (_rec_skip, sol_skip) = step_discrete_metric_primal_into(
+            &model,
+            &q0,
+            &v0,
+            &inputs,
+            &[],
+            &[],
+            &contacts,
+            cfg_skip,
+            Some(&warm),
+            &mut art_ws,
+            &mut ws,
+            &mut qn_skip,
+            &mut vn_skip,
+        )
+        .expect("skipped primal step");
+        assert!(sol_skip.receipt.qacc_smooth_skipped);
+        assert!(sol_skip.receipt.warmstart_accepted);
+        assert!(sol_skip.receipt.converged);
+        assert!(
+            (sol_skip.qacc[0] - sol_ref.qacc[0]).abs() <= 1.0e-10,
+            "mode={mode:?}: qacc mismatch {} vs {}",
+            sol_skip.qacc[0],
+            sol_ref.qacc[0]
+        );
+        assert!((vn_skip[0] - vn_ref[0]).abs() <= 1.0e-11);
+        assert!((qn_skip[0] - qn_ref[0]).abs() <= 1.0e-11);
+    }
+}
