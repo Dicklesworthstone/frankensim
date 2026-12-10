@@ -192,6 +192,8 @@ pub enum CollisionTargetRef {
     Site(usize),
     /// Whole link body (all geoms attached to link).
     Body(usize),
+    /// Link body or any descendant in its kinematic subtree.
+    XBody(usize),
     /// All static world geometries.
     WorldGeoms,
 }
@@ -604,6 +606,18 @@ pub enum RoboticsSensorKind {
         /// Camera index.
         camera: usize,
     },
+    /// Binary point-in-site containment indicator (`1.0` inside, `0.0` outside; `Pos`, dim 1).
+    InsideSite {
+        /// Frame whose world origin is tested against `site`.
+        target: FrameTargetRef,
+        /// Site volume index.
+        site: usize,
+    },
+    /// Distance along site `+Z` ray to nearest primitive geom (`-1.0` on miss; `Pos`, dim 1, [m]).
+    Rangefinder {
+        /// Ray origin / boresight site index.
+        site: usize,
+    },
 }
 
 impl RoboticsSensorKind {
@@ -627,7 +641,9 @@ impl RoboticsSensorKind {
             | Self::GeomFromTo { .. }
             | Self::PotentialEnergy
             | Self::Clock
-            | Self::CamProjection { .. } => SensorStage::Pos,
+            | Self::CamProjection { .. }
+            | Self::InsideSite { .. }
+            | Self::Rangefinder { .. } => SensorStage::Pos,
 
             Self::Gyro { .. }
             | Self::Velocimeter { .. }
@@ -682,7 +698,9 @@ impl RoboticsSensorKind {
             | Self::GeomDist { .. }
             | Self::PotentialEnergy
             | Self::KineticEnergy
-            | Self::Clock => 1,
+            | Self::Clock
+            | Self::InsideSite { .. }
+            | Self::Rangefinder { .. } => 1,
 
             Self::CamProjection { .. } => 2,
 
@@ -716,7 +734,11 @@ impl RoboticsSensorKind {
     #[must_use]
     pub const fn data_type(self) -> SensorDataType {
         match self {
-            Self::Touch { .. } | Self::KineticEnergy | Self::Clock => SensorDataType::Positive,
+            Self::Touch { .. }
+            | Self::KineticEnergy
+            | Self::Clock
+            | Self::InsideSite { .. }
+            | Self::Rangefinder { .. } => SensorDataType::Positive,
             Self::FrameAxis { .. } | Self::GeomNormal { .. } => SensorDataType::Axis,
             Self::BallQuat { .. } | Self::FrameQuat { .. } => SensorDataType::Quaternion,
             _ => SensorDataType::Real,
@@ -750,7 +772,8 @@ impl RoboticsSensorKind {
             | Self::GeomDist { .. }
             | Self::GeomFromTo { .. }
             | Self::TendonPos { .. }
-            | Self::TendonLimitPos { .. } => [1, 0, 0, 0, 0, 0],
+            | Self::TendonLimitPos { .. }
+            | Self::Rangefinder { .. } => [1, 0, 0, 0, 0, 0],
             Self::SubtreeAngMom { .. } => [2, 1, -1, 0, 0, 0],
             Self::Clock => [0, 0, 1, 0, 0, 0],
             _ => [0, 0, 0, 0, 0, 0],
@@ -781,7 +804,8 @@ impl RoboticsSensorKind {
             | Self::GeomDist { .. }
             | Self::GeomFromTo { .. }
             | Self::TendonPos { .. }
-            | Self::TendonLimitPos { .. } => "m",
+            | Self::TendonLimitPos { .. }
+            | Self::Rangefinder { .. } => "m",
             Self::SubtreeAngMom { .. } => "kg*m^2/s",
             Self::Clock => "s",
             Self::CamProjection { .. } => "px",
@@ -835,6 +859,8 @@ impl RoboticsSensorKind {
             Self::KineticEnergy => "kinetic-energy",
             Self::Clock => "clock",
             Self::CamProjection { .. } => "cam-projection",
+            Self::InsideSite { .. } => "inside-site",
+            Self::Rangefinder { .. } => "rangefinder",
         }
     }
 
@@ -882,6 +908,8 @@ impl RoboticsSensorKind {
             Self::KineticEnergy => 40,
             Self::Clock => 41,
             Self::CamProjection { .. } => 42,
+            Self::InsideSite { .. } => 43,
+            Self::Rangefinder { .. } => 44,
         }
     }
 }
@@ -1648,6 +1676,10 @@ fn absorb_collision_ref(h: &mut DomainHasher, r: CollisionTargetRef) {
             absorb_u64(h, i as u64);
         }
         CollisionTargetRef::WorldGeoms => h.update(&[4]),
+        CollisionTargetRef::XBody(i) => {
+            h.update(&[5]);
+            absorb_u64(h, i as u64);
+        }
     }
 }
 
@@ -1748,6 +1780,13 @@ fn absorb_raw_physics(h: &mut DomainHasher, spec: &RoboticsSensorSpec) {
         RoboticsSensorKind::CamProjection { site, camera } => {
             absorb_u64(h, site as u64);
             absorb_u64(h, camera as u64);
+        }
+        RoboticsSensorKind::InsideSite { target, site } => {
+            absorb_frame_ref(h, target);
+            absorb_u64(h, site as u64);
+        }
+        RoboticsSensorKind::Rangefinder { site } => {
+            absorb_u64(h, site as u64);
         }
     }
     match spec.cutoff {

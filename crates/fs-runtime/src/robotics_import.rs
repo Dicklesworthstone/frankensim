@@ -42,7 +42,9 @@ use fs_contact::interface_binding::pair_mixing::{ComplianceParam, ContactImpedan
 use fs_contact::primal_proximal::{ConeEncoding, ContactDim, PrimalSolverConfig, PrimalSolverMode};
 use fs_ga::Se3;
 use fs_geom::heightfield::HeightFieldChart;
-use fs_io::mjcf::{MjcfActuator, MjcfActuatorKind, MjcfOption, MjcfParseOptions, MjcfSolRef};
+use fs_io::mjcf::{
+    MjcfActuator, MjcfActuatorKind, MjcfOption, MjcfParseOptions, MjcfSensor, MjcfSolRef,
+};
 use fs_io::urdf::{RobotImportReceipt, UrdfParseOptions};
 use fs_mbd::articulated::discrete_metric::ArticulatedIntegrator;
 use fs_mbd::articulated::tendon::{
@@ -55,14 +57,30 @@ use fs_mbd::articulated::transmission::{
 use fs_mbd::articulated::{
     ArticulatedError, ArticulatedWorkspace, BaseState, KinematicsRef, forward_kinematics_into,
 };
-use fs_mbd::sensors::SensorStage;
+use fs_mbd::sensors::{
+    CollisionTarget as MbdCollisionTarget, ContactMatchTarget as MbdContactMatchTarget,
+    ContactReduction as MbdContactReduction, ContactSensorConfig as MbdContactSensorConfig,
+    FrameAxis as MbdFrameAxis, FrameRef as MbdFrameRef, RoboticsSensorKind as MbdSensorKind,
+    SensorStage,
+};
 use fs_mbd_material::robot_import::{
     ImportError, ImportedRobotModel, LoweredActuator, LoweredKeyframe, LoweredSensorBank,
     LoweredShape, RobotImportOptions, import_mjcf_str, import_urdf_str,
 };
 use fs_query::primitives::ColliderShape;
 use fs_query::sdf::octree_sdf::TriangleBvh;
+use fs_scenario::sensor::robotics::{
+    CollisionTargetRef as ScenCollisionTargetRef, FrameAxis as ScenFrameAxis,
+    FrameTargetRef as ScenFrameTargetRef,
+};
+use fs_scenario::sensor::{
+    ContactFieldMask as ScenContactFieldMask, ContactMatchTarget as ScenContactMatchTarget,
+    ContactReduction as ScenContactReduction, ContactSensorSpec as ScenContactSensorSpec,
+    RoboticsSensorKind as ScenSensorKind, RoboticsSensorSpec, SensorNoiseModel, SensorSamplingSpec,
+};
 
+use crate::descriptor::RuntimeRefusal;
+use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
     RoboticsSolverLane, RoboticsWorld, RoboticsWorldConfig, RoboticsWorldError, WorldCommand,
     WorldGeom, WorldShape, WorldStepReport,
@@ -82,6 +100,8 @@ pub enum RoboticsImportError {
     Tendon(TendonError),
     /// Actuator transmission evaluation failed.
     Transmission(TransmissionError),
+    /// Delayed/multi-rate [`RoboticsSensorBank`] construction failed.
+    SensorBank(RuntimeRefusal),
     /// A requested named keyframe was not found in the imported model.
     UnknownKeyframe(String),
     /// A colliding geom referenced a `Mesh` or `Hfield` asset not supplied by the caller.
@@ -126,6 +146,7 @@ impl fmt::Display for RoboticsImportError {
             Self::Articulated(e) => write!(f, "articulated error: {e}"),
             Self::Tendon(e) => write!(f, "tendon error: {e}"),
             Self::Transmission(e) => write!(f, "transmission error: {e}"),
+            Self::SensorBank(e) => write!(f, "sensor bank refusal: {e:?}"),
             Self::UnknownKeyframe(name) => write!(f, "unknown keyframe {name:?}"),
             Self::MissingCollisionAsset { geom, kind, asset } => write!(
                 f,
@@ -178,6 +199,12 @@ impl From<TendonError> for RoboticsImportError {
 impl From<TransmissionError> for RoboticsImportError {
     fn from(value: TransmissionError) -> Self {
         Self::Transmission(value)
+    }
+}
+
+impl From<RuntimeRefusal> for RoboticsImportError {
+    fn from(value: RuntimeRefusal) -> Self {
+        Self::SensorBank(value)
     }
 }
 
@@ -250,6 +277,8 @@ pub struct LoadedRoboticsScene {
     pub default_dt_s: f64,
     /// Lowered `fs-mbd` sensor bindings and companion [`fs_mbd::sensors::SensorScene`].
     pub sensor_bank: LoweredSensorBank,
+    /// Raw parsed MJCF sensor specifications aligned 1:1 with [`Self::sensor_bank`].
+    pub sensor_specs: Vec<MjcfSensor>,
     /// Lowered actuator transmissions and validated clamp ranges.
     pub actuators: Vec<LoweredActuator>,
     /// Raw parsed MJCF actuator specifications aligned 1:1 with [`Self::actuators`].
@@ -458,6 +487,7 @@ impl LoadedRoboticsScene {
             world,
             default_dt_s,
             sensor_bank,
+            sensor_specs: imported.sensors.clone(),
             actuators,
             actuator_specs: imported.actuators.clone(),
             keyframes,
@@ -498,6 +528,69 @@ impl LoadedRoboticsScene {
             )?;
         }
         Ok(())
+    }
+
+    /// Build a delayed/multi-rate [`RoboticsSensorBank`] mirroring every lowered
+    /// sensor in [`Self::sensor_bank`] (preserving MJCF `cutoff` and outer-only
+    /// Gaussian `noise` metadata under caller-supplied `noise_provenance`) seeded
+    /// with the world's current sensor readouts at `self.world.time_s()`.
+    ///
+    /// When `default_sampling` is `Some(sampling)`, every channel receives that
+    /// history ring, delay, cadence, and interpolation configuration.
+    pub fn build_delayed_sensor_bank(
+        &mut self,
+        default_sampling: Option<SensorSamplingSpec>,
+        noise_provenance: &str,
+    ) -> Result<RoboticsSensorBank, RoboticsImportError> {
+        let mut initial = vec![0.0_f64; self.sensor_bank.total_dim];
+        self.evaluate_sensors(&mut initial)?;
+        let mut specs = Vec::with_capacity(self.sensor_bank.bindings.len());
+        for (idx, binding) in self.sensor_bank.bindings.iter().enumerate() {
+            let name = self
+                .sensor_bank
+                .names
+                .get(idx)
+                .and_then(|n| n.clone())
+                .unwrap_or_else(|| format!("sensor_{idx}"));
+            let mut spec = RoboticsSensorSpec::new(
+                (idx + 1) as u64,
+                name,
+                mbd_to_scenario_sensor_kind(binding.kind),
+            );
+            if let Some(cutoff) = binding.cutoff {
+                spec = spec.with_cutoff(cutoff);
+            }
+            if let Some(sampling) = default_sampling {
+                spec = spec.with_sampling(sampling);
+            }
+            if let Some(noise_sd) = self.sensor_specs.get(idx).and_then(|s| s.noise)
+                && noise_sd > 0.0
+            {
+                spec = spec.with_noise(
+                    SensorNoiseModel::Gaussian {
+                        std_dev: noise_sd,
+                        bias: 0.0,
+                    },
+                    noise_provenance,
+                );
+            }
+            specs.push(spec);
+        }
+        Ok(RoboticsSensorBank::new(
+            specs,
+            self.world.time_s(),
+            &initial,
+        )?)
+    }
+
+    /// Evaluate all three sensor stages of [`Self::sensor_bank`] and record the
+    /// noiseless readouts into `bank` at `self.world.time_s()`.
+    pub fn record_sensor_bank(
+        &mut self,
+        bank: &mut RoboticsSensorBank,
+    ) -> Result<usize, RoboticsWorldError> {
+        self.world
+            .record_sensor_bank(&self.sensor_bank.scene, &self.sensor_bank.bindings, bank)
     }
 
     /// Convert an actuator control vector `ctrl` (length `self.actuators.len()`)
@@ -967,6 +1060,168 @@ fn convert_impedance(imp: ContactImpedance) -> Result<SolverImp, RoboticsImportE
     Ok(si)
 }
 
+const fn map_frame_ref(r: MbdFrameRef) -> ScenFrameTargetRef {
+    match r {
+        MbdFrameRef::World => ScenFrameTargetRef::World,
+        MbdFrameRef::BodyCom(i) => ScenFrameTargetRef::BodyCom(i),
+        MbdFrameRef::XBody(i) => ScenFrameTargetRef::XBody(i),
+        MbdFrameRef::Site(i) => ScenFrameTargetRef::Site(i),
+        MbdFrameRef::Geom(i) => ScenFrameTargetRef::Geom(i),
+        MbdFrameRef::Camera(i) => ScenFrameTargetRef::Camera(i),
+    }
+}
+
+const fn map_opt_frame_ref(r: Option<MbdFrameRef>) -> Option<ScenFrameTargetRef> {
+    match r {
+        Some(f) => Some(map_frame_ref(f)),
+        None => None,
+    }
+}
+
+const fn map_frame_axis(a: MbdFrameAxis) -> ScenFrameAxis {
+    match a {
+        MbdFrameAxis::X => ScenFrameAxis::X,
+        MbdFrameAxis::Y => ScenFrameAxis::Y,
+        MbdFrameAxis::Z => ScenFrameAxis::Z,
+    }
+}
+
+const fn map_collision_target(t: MbdCollisionTarget) -> ScenCollisionTargetRef {
+    match t {
+        MbdCollisionTarget::Geom(i) => ScenCollisionTargetRef::Geom(i),
+        MbdCollisionTarget::Site(i) => ScenCollisionTargetRef::Site(i),
+        MbdCollisionTarget::Body(i) => ScenCollisionTargetRef::Body(i),
+        MbdCollisionTarget::XBody(i) => ScenCollisionTargetRef::XBody(i),
+        MbdCollisionTarget::WorldGeoms => ScenCollisionTargetRef::WorldGeoms,
+    }
+}
+
+const fn map_contact_match(t: MbdContactMatchTarget) -> ScenContactMatchTarget {
+    match t {
+        MbdContactMatchTarget::Wildcard => ScenContactMatchTarget::Wildcard,
+        MbdContactMatchTarget::World => ScenContactMatchTarget::World,
+        MbdContactMatchTarget::Site(i) => ScenContactMatchTarget::Site(i),
+        MbdContactMatchTarget::Geom(i) => ScenContactMatchTarget::Geom(i),
+        MbdContactMatchTarget::Body(i) => ScenContactMatchTarget::Body(i),
+        MbdContactMatchTarget::XBody(i) => ScenContactMatchTarget::XBody(i),
+    }
+}
+
+const fn map_contact_reduction(r: MbdContactReduction) -> ScenContactReduction {
+    match r {
+        MbdContactReduction::None => ScenContactReduction::None,
+        MbdContactReduction::MinDist => ScenContactReduction::MinDist,
+        MbdContactReduction::MaxForce => ScenContactReduction::MaxForce,
+        MbdContactReduction::NetForce => ScenContactReduction::NetForce,
+    }
+}
+
+const fn map_contact_config(c: MbdContactSensorConfig) -> ScenContactSensorSpec {
+    let fields = match ScenContactFieldMask::from_bits_checked(c.fields.bits()) {
+        Some(mask) => mask,
+        None => ScenContactFieldMask::FOUND,
+    };
+    ScenContactSensorSpec {
+        obj1: map_contact_match(c.obj1),
+        obj2: map_contact_match(c.obj2),
+        fields,
+        reduction: map_contact_reduction(c.reduction),
+        max_slots: c.max_slots,
+    }
+}
+
+/// Lossless 1:1 conversion from `fs-mbd`'s 45-variant [`MbdSensorKind`] into
+/// `fs-scenario`'s [`ScenSensorKind`].
+#[must_use]
+pub const fn mbd_to_scenario_sensor_kind(kind: MbdSensorKind) -> ScenSensorKind {
+    match kind {
+        MbdSensorKind::Accelerometer { site } => ScenSensorKind::Accelerometer { site },
+        MbdSensorKind::Gyro { site } => ScenSensorKind::Gyro { site },
+        MbdSensorKind::Velocimeter { site } => ScenSensorKind::Velocimeter { site },
+        MbdSensorKind::Force { site } => ScenSensorKind::Force { site },
+        MbdSensorKind::Torque { site } => ScenSensorKind::Torque { site },
+        MbdSensorKind::Magnetometer { site } => ScenSensorKind::Magnetometer { site },
+        MbdSensorKind::Touch { site } => ScenSensorKind::Touch { site },
+        MbdSensorKind::JointPos { link } => ScenSensorKind::JointPos { link },
+        MbdSensorKind::JointVel { link } => ScenSensorKind::JointVel { link },
+        MbdSensorKind::BallQuat { link } => ScenSensorKind::BallQuat { link },
+        MbdSensorKind::BallAngVel { link } => ScenSensorKind::BallAngVel { link },
+        MbdSensorKind::ActuatorPos { actuator } => ScenSensorKind::ActuatorPos { actuator },
+        MbdSensorKind::ActuatorVel { actuator } => ScenSensorKind::ActuatorVel { actuator },
+        MbdSensorKind::ActuatorFrc { actuator } => ScenSensorKind::ActuatorFrc { actuator },
+        MbdSensorKind::JointActFrc { link } => ScenSensorKind::JointActFrc { link },
+        MbdSensorKind::JointLimitPos { link } => ScenSensorKind::JointLimitPos { link },
+        MbdSensorKind::JointLimitVel { link } => ScenSensorKind::JointLimitVel { link },
+        MbdSensorKind::JointLimitFrc { link } => ScenSensorKind::JointLimitFrc { link },
+        MbdSensorKind::TendonPos { tendon } => ScenSensorKind::TendonPos { tendon },
+        MbdSensorKind::TendonVel { tendon } => ScenSensorKind::TendonVel { tendon },
+        MbdSensorKind::TendonActFrc { tendon } => ScenSensorKind::TendonActFrc { tendon },
+        MbdSensorKind::TendonLimitPos { tendon } => ScenSensorKind::TendonLimitPos { tendon },
+        MbdSensorKind::TendonLimitVel { tendon } => ScenSensorKind::TendonLimitVel { tendon },
+        MbdSensorKind::TendonLimitFrc { tendon } => ScenSensorKind::TendonLimitFrc { tendon },
+        MbdSensorKind::FramePos { target, ref_frame } => ScenSensorKind::FramePos {
+            target: map_frame_ref(target),
+            ref_frame: map_opt_frame_ref(ref_frame),
+        },
+        MbdSensorKind::FrameQuat { target, ref_frame } => ScenSensorKind::FrameQuat {
+            target: map_frame_ref(target),
+            ref_frame: map_opt_frame_ref(ref_frame),
+        },
+        MbdSensorKind::FrameAxis {
+            target,
+            axis,
+            ref_frame,
+        } => ScenSensorKind::FrameAxis {
+            target: map_frame_ref(target),
+            axis: map_frame_axis(axis),
+            ref_frame: map_opt_frame_ref(ref_frame),
+        },
+        MbdSensorKind::FrameLinVel { target, ref_frame } => ScenSensorKind::FrameLinVel {
+            target: map_frame_ref(target),
+            ref_frame: map_opt_frame_ref(ref_frame),
+        },
+        MbdSensorKind::FrameAngVel { target, ref_frame } => ScenSensorKind::FrameAngVel {
+            target: map_frame_ref(target),
+            ref_frame: map_opt_frame_ref(ref_frame),
+        },
+        MbdSensorKind::FrameLinAcc { target, ref_frame } => ScenSensorKind::FrameLinAcc {
+            target: map_frame_ref(target),
+            ref_frame: map_opt_frame_ref(ref_frame),
+        },
+        MbdSensorKind::FrameAngAcc { target, ref_frame } => ScenSensorKind::FrameAngAcc {
+            target: map_frame_ref(target),
+            ref_frame: map_opt_frame_ref(ref_frame),
+        },
+        MbdSensorKind::SubtreeCom { root_link } => ScenSensorKind::SubtreeCom { root_link },
+        MbdSensorKind::SubtreeLinVel { root_link } => ScenSensorKind::SubtreeLinVel { root_link },
+        MbdSensorKind::SubtreeAngMom { root_link } => ScenSensorKind::SubtreeAngMom { root_link },
+        MbdSensorKind::GeomDist { target1, target2 } => ScenSensorKind::GeomDist {
+            target1: map_collision_target(target1),
+            target2: map_collision_target(target2),
+        },
+        MbdSensorKind::GeomNormal { target1, target2 } => ScenSensorKind::GeomNormal {
+            target1: map_collision_target(target1),
+            target2: map_collision_target(target2),
+        },
+        MbdSensorKind::GeomFromTo { target1, target2 } => ScenSensorKind::GeomFromTo {
+            target1: map_collision_target(target1),
+            target2: map_collision_target(target2),
+        },
+        MbdSensorKind::Contact(cfg) => ScenSensorKind::Contact(map_contact_config(cfg)),
+        MbdSensorKind::PotentialEnergy => ScenSensorKind::PotentialEnergy,
+        MbdSensorKind::KineticEnergy => ScenSensorKind::KineticEnergy,
+        MbdSensorKind::Clock => ScenSensorKind::Clock,
+        MbdSensorKind::CamProjection { site, camera } => {
+            ScenSensorKind::CamProjection { site, camera }
+        }
+        MbdSensorKind::InsideSite { target, site } => ScenSensorKind::InsideSite {
+            target: map_frame_ref(target),
+            site,
+        },
+        MbdSensorKind::Rangefinder { site } => ScenSensorKind::Rangefinder { site },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1227,5 +1482,84 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn delayed_sensor_bank_builder_supports_rangefinder_insidesite_and_outer_only_mjcf_noise() {
+        use fs_scenario::sensor::robotics::SensorHistoryInterp;
+
+        let xml = r#"
+<mujoco model="rangefinder_insidesite_bank">
+  <compiler angle="radian" coordinate="local"/>
+  <option timestep="0.005" gravity="0 0 0"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1"/>
+    <site name="zone" type="box" pos="0 0 0.5" size="0.2 0.2 0.2"/>
+    <body name="probe" pos="0 0 0.5">
+      <joint name="z_slide" type="slide" axis="0 0 1" damping="1.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <site name="rf_site" pos="0 0 0" euler="3.141592653589793 0 0" size="0.01"/>
+    </body>
+  </worldbody>
+  <sensor>
+    <rangefinder name="rf" site="rf_site" cutoff="5.0"/>
+    <insidesite name="in_box" objtype="site" objname="rf_site" site="zone"/>
+    <jointpos name="z_noisy" joint="z_slide" noise="0.02"/>
+  </sensor>
+</mujoco>
+"#;
+        let mut scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load rangefinder+insidesite scene");
+
+        let sampling = SensorSamplingSpec {
+            capacity: 32,
+            delay_s: 0.010,
+            interval_s: 0.005,
+            phase_s: 0.0,
+            interp: SensorHistoryInterp::ZeroOrderHold,
+        };
+        let mut bank = scene
+            .build_delayed_sensor_bank(Some(sampling), "synthetic-mjcf-test")
+            .expect("build delayed bank");
+        assert_eq!(bank.total_dim(), 3);
+        let mut init_read = [0.0_f64; 3];
+        bank.read_delayed(0.0, &mut init_read).expect("init read");
+        assert!((init_read[0] - 0.5).abs() < 1.0e-9, "initial rf == 0.5 m");
+        assert_eq!(init_read[1], 1.0, "probe starts inside box zone");
+
+        // Push probe upward out of the z in [0.3, 0.7] box zone (16 N for 0.20 s -> dz ~ 0.30 m).
+        let mut cmd = WorldCommand::zero(1);
+        cmd.qfrc_applied[0] = 16.0;
+        for _ in 0..40 {
+            scene.step_default(&cmd).expect("step");
+            scene.record_sensor_bank(&mut bank).expect("record bank");
+        }
+        let t_now = scene.world.time_s();
+        let mut delayed = [0.0_f64; 3];
+        bank.read_delayed(t_now, &mut delayed).expect("read delayed");
+        // Live probe moved past z = 0.7 m (out of zone); delayed readout tracks height > 0.5 m.
+        assert!(delayed[0] > 0.55, "delayed rangefinder should increase: {}", delayed[0]);
+        assert!(delayed[1] == 0.0 || delayed[1] == 1.0);
+        // Live instantaneous state is strictly outside the zone (z > 0.7 m).
+        let mut live = [0.0_f64; 3];
+        scene.evaluate_sensors(&mut live).expect("live eval");
+        assert!(live[0] > 0.75, "live rangefinder should exceed 0.75 m: {}", live[0]);
+        assert_eq!(live[1], 0.0, "probe exited box zone so insidesite == 0.0");
+
+        // Outer-only Gaussian noise perturbs z_noisy deterministically while leaving noiseless rf & insidesite bitwise intact.
+        let mut n1 = [0.0_f64; 3];
+        let mut n2 = [0.0_f64; 3];
+        bank.read_delayed_noisy(t_now, 42, 7, &mut n1)
+            .expect("noisy 1");
+        bank.read_delayed_noisy(t_now, 42, 7, &mut n2)
+            .expect("noisy 2");
+        assert_eq!(n1[0].to_bits(), delayed[0].to_bits());
+        assert_eq!(n1[1].to_bits(), delayed[1].to_bits());
+        assert_ne!(n1[2].to_bits(), delayed[2].to_bits());
+        assert_eq!(n1[2].to_bits(), n2[2].to_bits());
     }
 }

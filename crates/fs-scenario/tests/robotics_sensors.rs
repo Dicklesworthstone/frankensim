@@ -332,3 +332,53 @@ fn g5_noise_purity_and_deterministic_philox_keying() {
     assert!((mean - bias).abs() < 0.05, "mean={mean}");
     assert!((std_est - sigma).abs() < 0.05, "std_est={std_est}");
 }
+
+#[test]
+fn inside_site_rangefinder_and_xbody_collision_ref_contract_and_hashing() {
+    let inside = RoboticsSensorKind::InsideSite {
+        target: FrameTargetRef::Site(0),
+        site: 1,
+    };
+    let rf = RoboticsSensorKind::Rangefinder { site: 1 };
+    let dist_body = RoboticsSensorKind::GeomDist {
+        target1: CollisionTargetRef::Body(0),
+        target2: CollisionTargetRef::WorldGeoms,
+    };
+    let dist_xbody = RoboticsSensorKind::GeomDist {
+        target1: CollisionTargetRef::XBody(0),
+        target2: CollisionTargetRef::WorldGeoms,
+    };
+
+    assert_eq!(inside.stage(), SensorStage::Pos);
+    assert_eq!(inside.dim(), 1);
+    assert_eq!(inside.data_type(), SensorDataType::Positive);
+    assert_eq!(inside.si_dims(), [0, 0, 0, 0, 0, 0]);
+    assert_eq!(inside.si_unit(), "1");
+    assert_eq!(inside.label(), "inside-site");
+
+    assert_eq!(rf.stage(), SensorStage::Pos);
+    assert_eq!(rf.dim(), 1);
+    assert_eq!(rf.data_type(), SensorDataType::Positive);
+    assert_eq!(rf.si_dims(), [1, 0, 0, 0, 0, 0]);
+    assert_eq!(rf.si_unit(), "m");
+    assert_eq!(rf.label(), "rangefinder");
+
+    let s_in = RoboticsSensorSpec::new(10, "in_zone", inside);
+    let s_rf = RoboticsSensorSpec::new(11, "lidar", rf).with_cutoff(5.0);
+    let s_db = RoboticsSensorSpec::new(12, "d_body", dist_body);
+    let s_dx = RoboticsSensorSpec::new(12, "d_body", dist_xbody);
+    s_in.validate().expect("inside valid");
+    s_rf.validate().expect("rf valid");
+    s_db.validate().expect("body dist valid");
+    s_dx.validate().expect("xbody dist valid");
+
+    assert_ne!(
+        s_in.raw_physics_identity_hash(),
+        s_rf.raw_physics_identity_hash()
+    );
+    assert_ne!(
+        s_db.raw_physics_identity_hash(),
+        s_dx.raw_physics_identity_hash(),
+        "Body vs XBody collision target must produce distinct canonical digests"
+    );
+}
