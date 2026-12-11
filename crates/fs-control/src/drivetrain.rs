@@ -595,6 +595,11 @@ pub struct PmsmMotorParams {
     pub phase_resistance_ohm: f64,
     /// Effective q-axis inductance `L_q` `[H]` (`>= 0`, reduces high-speed voltage headroom).
     pub q_inductance_h: f64,
+    /// Optional d-axis inductance `L_d` `[H]` (`0.0` = isotropic SPM fallback `L_d = L_q`;
+    /// `> 0.0` with `L_d < L_q` models Interior Permanent Magnet (IPM) magnetic saliency,
+    /// enabling reluctance torque `p * (L_d - L_q) * i_d * i_q`, closed-form MTPA, and
+    /// exact tilted `dq` voltage ellipses).
+    pub d_inductance_h: f64,
     /// Magnetic pole pairs `p` (`>= 1.0`, electrical speed `omega_e = p * omega_m`).
     pub pole_pairs: f64,
     /// Available DC bus voltage `V_bus` `[V]` (`> 0`).
@@ -668,6 +673,16 @@ impl PmsmMotorParams {
         if !(self.q_inductance_h.is_finite() && self.q_inductance_h >= 0.0) {
             return Err(ControlError::InvalidParameter {
                 what: "q_inductance_h must be finite and >= 0",
+            });
+        }
+        if !(self.d_inductance_h.is_finite() && self.d_inductance_h >= 0.0) {
+            return Err(ControlError::InvalidParameter {
+                what: "d_inductance_h must be finite and >= 0",
+            });
+        }
+        if self.d_inductance_h > 0.0 && self.q_inductance_h <= 0.0 {
+            return Err(ControlError::InvalidParameter {
+                what: "d_inductance_h > 0 requires q_inductance_h > 0",
             });
         }
         if !(self.pole_pairs.is_finite() && self.pole_pairs >= 1.0) {
@@ -829,11 +844,122 @@ impl PmsmMotorParams {
         }
     }
 
-    /// Exact minimum-loss negative d-axis FOC field-weakening current `i_d <= 0` `[A]`
-    /// required to satisfy the SPM `dq` voltage circle
-    /// `(R i_d - X i_q)² + (R i_q + E + X i_d)² <= V_bus²` (with `L_d = L_q = q_inductance_h`)
-    /// at rotor speed `omega_m`, winding temperature `temp_k`, DC bus voltage `v_bus`, and
-    /// q-axis current `i_q`, bounded by `|i_d| <= min(max_fw_a * derate, sqrt(I_lim² - i_q²))`.
+    /// Effective d-axis inductance `L_d` `[H]` (`self.d_inductance_h` when `> 0`,
+    /// otherwise isotropic SPM `self.q_inductance_h`).
+    #[must_use]
+    pub fn effective_d_inductance_h(&self) -> f64 {
+        if self.d_inductance_h > 0.0 {
+            self.d_inductance_h
+        } else {
+            self.q_inductance_h
+        }
+    }
+
+    /// Total `dq` electromagnetic torque `tau_em(i_d, i_q)` `[N·m]` combining permanent-magnet
+    /// torque (with optional iron saturation) and power-invariant IPM reluctance torque
+    /// `p * (L_d - L_q) * i_d * i_q`. Reduces bit-identically to [`Self::em_torque_from_current`]
+    /// for isotropic SPM machines (`L_d == L_q`).
+    #[must_use]
+    pub fn em_torque_from_dq(&self, i_d: f64, i_q: f64) -> f64 {
+        let l_d = self.effective_d_inductance_h();
+        let tau_pm = self.em_torque_from_current(i_q);
+        if (l_d - self.q_inductance_h).abs() <= 1.0e-18 || i_d == 0.0 {
+            tau_pm
+        } else {
+            tau_pm + self.pole_pairs * (l_d - self.q_inductance_h) * i_d * i_q
+        }
+    }
+
+    /// Optimal IPM Maximum-Torque-Per-Ampere (MTPA) negative d-axis current `i_d <= 0` `[A]`
+    /// for q-axis current `i_q`, bounded by `min(max_fw_a * derate, sqrt(I_lim² - i_q²))`.
+    /// Returns `0.0` identically for isotropic SPM machines (`L_d >= L_q`) or `max_fw_a == 0`.
+    #[must_use]
+    pub fn mtpa_d_current_with_cap(
+        &self,
+        i_q: f64,
+        temp_k: f64,
+        max_fw_a: f64,
+    ) -> f64 {
+        let l_d = self.effective_d_inductance_h();
+        let delta_l = self.q_inductance_h - l_d;
+        if max_fw_a <= 0.0 || delta_l <= 1.0e-15 || i_q == 0.0 {
+            return 0.0;
+        }
+        let derate = self.thermal_derating(temp_k);
+        let i_lim = self.peak_current_a * derate;
+        let i_fw_cap = (max_fw_a * derate).min(i_lim);
+        let i_d_circle_max = det::sqrt((i_lim * i_lim - i_q * i_q).max(0.0)).min(i_fw_cap);
+        if i_d_circle_max <= 0.0 {
+            return 0.0;
+        }
+        let psi_m = self.torque_constant_nm_per_a / (self.pole_pairs * delta_l);
+        let iq2 = i_q * i_q;
+        let i_d_opt = -2.0 * iq2 / (psi_m + det::sqrt(psi_m * psi_m + 4.0 * iq2));
+        i_d_opt.clamp(-i_d_circle_max, 0.0)
+    }
+
+    /// Map requested electromagnetic torque `tau_nm` `[N·m]` to q-axis current `i_q` `[A]`
+    /// along the exact IPM MTPA trajectory when `L_d < L_q` and `max_fw_a > 0`, falling back
+    /// bit-identically to [`Self::current_from_em_torque`] for isotropic SPM machines.
+    #[must_use]
+    pub fn current_from_em_torque_mtpa(
+        &self,
+        tau_nm: f64,
+        temp_k: f64,
+        max_fw_a: f64,
+    ) -> f64 {
+        let l_d = self.effective_d_inductance_h();
+        if max_fw_a <= 0.0 || self.q_inductance_h - l_d <= 1.0e-15 {
+            return self.current_from_em_torque(tau_nm);
+        }
+        let derate = self.thermal_derating(temp_k);
+        let i_lim = self.peak_current_a * derate;
+        if i_lim <= 0.0 || tau_nm == 0.0 {
+            return 0.0;
+        }
+        let sgn = if tau_nm >= 0.0 { 1.0 } else { -1.0 };
+        let target = tau_nm.abs();
+        let eval_tau = |iq_pos: f64| -> f64 {
+            let id = self.mtpa_d_current_with_cap(iq_pos, temp_k, max_fw_a);
+            self.em_torque_from_dq(id, iq_pos)
+        };
+        // Peak torque along the MTPA + current-circle boundary occurs at or before `i_lim`.
+        // Bracket over `[0, i_lim]` (evaluating the circle-constrained MTPA peak cleanly).
+        let mut best_iq = i_lim;
+        let mut best_tau = eval_tau(i_lim);
+        for k in 1..=8 {
+            let iq_c = i_lim * (k as f64 / 8.0);
+            let t_c = eval_tau(iq_c);
+            if t_c > best_tau {
+                best_tau = t_c;
+                best_iq = iq_c;
+            }
+        }
+        if target >= best_tau {
+            return sgn * best_iq;
+        }
+        let mut lo = 0.0_f64;
+        let mut hi = best_iq;
+        for _ in 0..32 {
+            let mid = 0.5 * (lo + hi);
+            let tm = eval_tau(mid);
+            if tm < target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+            if (hi - lo) <= 1.0e-12 * (1.0 + hi) {
+                break;
+            }
+        }
+        sgn * 0.5 * (lo + hi)
+    }
+
+    /// Exact minimum-loss negative d-axis FOC current `i_d <= 0` `[A]` satisfying the
+    /// general IPM/SPM `dq` voltage ellipse
+    /// `(R i_d - X_q i_q)² + (R i_q + E + X_d i_d)² <= V_bus²` (starting from the MTPA
+    /// optimum when `L_d < L_q`, or `0.0` for isotropic SPM `L_d == L_q`), bounded by
+    /// `|i_d| <= min(max_fw_a * derate, sqrt(I_lim² - i_q²))`.
     #[must_use]
     pub fn field_weakening_current_with_bus(
         &self,
@@ -860,8 +986,13 @@ impl PmsmMotorParams {
         i_q: f64,
         max_fw_a: f64,
     ) -> f64 {
-        if max_fw_a <= 0.0 || self.q_inductance_h <= 0.0 || omega_m == 0.0 {
+        if max_fw_a <= 0.0 {
             return 0.0;
+        }
+        let i_d_base = self.mtpa_d_current_with_cap(i_q, temp_k, max_fw_a);
+        let l_d = self.effective_d_inductance_h();
+        if l_d <= 0.0 || omega_m == 0.0 {
+            return i_d_base;
         }
         let derate = self.thermal_derating(temp_k);
         let i_lim = self.peak_current_a * derate;
@@ -872,17 +1003,28 @@ impl PmsmMotorParams {
         }
         let v_cap = v_bus.max(0.0);
         let r_t = self.resistance_at(temp_k);
-        let x = self.pole_pairs * omega_m * self.q_inductance_h;
+        let x_q = self.pole_pairs * omega_m * self.q_inductance_h;
+        let x_d = self.pole_pairs * omega_m * l_d;
         let bemf = self.back_emf_v_s_per_rad * omega_m;
-        let c = (r_t * i_q + bemf) * (r_t * i_q + bemf) + (x * i_q) * (x * i_q) - v_cap * v_cap;
-        if c <= 0.0 {
-            return 0.0;
+        let v_d0 = r_t * i_d_base - x_q * i_q;
+        let v_q0 = r_t * i_q + bemf + x_d * i_d_base;
+        if v_d0 * v_d0 + v_q0 * v_q0 <= v_cap * v_cap {
+            return i_d_base;
         }
-        let a = r_t * r_t + x * x;
-        let b_half = x * bemf;
+        let a = r_t * r_t + x_d * x_d;
+        let b_half = x_d * bemf + r_t * (x_d - x_q) * i_q;
+        let c = (r_t * i_q + bemf) * (r_t * i_q + bemf) + (x_q * i_q) * (x_q * i_q) - v_cap * v_cap;
         let disc = b_half * b_half - a * c;
         let i_d_req = if disc >= 0.0 {
-            (-b_half + det::sqrt(disc)) / a
+            let sd = det::sqrt(disc);
+            let i_lo_v = (-b_half - sd) / a;
+            let i_hi_v = if b_half > 0.0 && c > 0.0 {
+                // Cancellation-free Citardauq root for small voltage-circle excess `c`.
+                -c / (b_half + sd)
+            } else {
+                (-b_half + sd) / a
+            };
+            i_d_base.clamp(i_lo_v, i_hi_v)
         } else {
             -b_half / a
         };
@@ -891,7 +1033,7 @@ impl PmsmMotorParams {
 
     /// Feasible motor q-axis current interval `(i_min_a, i_max_a)` at rotor speed `omega_m`
     /// `[rad/s]`, winding temperature `temp_k` `[K]`, and DC bus voltage `v_bus` `[V]`,
-    /// solving the exact `dq`-axis PMSM voltage circle (including optional SPM FOC field
+    /// solving the exact `dq`-axis PMSM/IPM voltage ellipse (including optional FOC field
     /// weakening `i_d in [-max_field_weakening_current_a, 0]`).
     #[must_use]
     pub fn current_bounds_with_bus(&self, omega_m: f64, temp_k: f64, v_bus: f64) -> (f64, f64) {
@@ -918,11 +1060,13 @@ impl PmsmMotorParams {
         }
         let v_cap = v_bus.max(0.0);
         let r_t = self.resistance_at(temp_k);
+        let l_d = self.effective_d_inductance_h();
         let x_q = self.pole_pairs * omega_m * self.q_inductance_h;
+        let x_d = self.pole_pairs * omega_m * l_d;
         let bemf = self.back_emf_v_s_per_rad * omega_m;
         let z2 = r_t * r_t + x_q * x_q;
         let i_fw_cap = (max_fw_a * derate).min(i_lim);
-        if i_fw_cap <= 0.0 || self.q_inductance_h <= 0.0 || omega_m == 0.0 {
+        if i_fw_cap <= 0.0 || l_d <= 0.0 || omega_m == 0.0 {
             let disc = r_t * r_t * v_cap * v_cap + x_q * x_q * (v_cap * v_cap - bemf * bemf);
             if disc >= 0.0 {
                 let sd = det::sqrt(disc);
@@ -932,6 +1076,109 @@ impl PmsmMotorParams {
             }
             // Overspeed beyond voltage-circle feasibility: uncontrolled body-diode regen clamp.
             let i_clamp = (-r_t * bemf / z2).clamp(-i_lim, i_lim);
+            return (i_clamp, i_clamp);
+        }
+
+        // General salient IPM voltage ellipse `(R i_d - X_q i_q)^2 + (R i_q + E + X_d i_d)^2 <= V_bus^2`
+        // intersected with the current disk `i_d^2 + i_q^2 <= I_lim^2` over `i_d in [-i_fw_cap, 0]`.
+        if (l_d - self.q_inductance_h).abs() > 1.0e-15 {
+            let slice_iq = |id: f64| -> Option<(f64, f64)> {
+                let b_q = r_t * (bemf + (x_d - x_q) * id);
+                let e_eff = bemf + x_d * id;
+                let c_q = (r_t * id) * (r_t * id) + e_eff * e_eff - v_cap * v_cap;
+                let disc = b_q * b_q - z2 * c_q;
+                if disc < 0.0 {
+                    return None;
+                }
+                let sd = det::sqrt(disc);
+                let dy_i = det::sqrt((i_lim * i_lim - id * id).max(0.0));
+                let lo = ((-b_q - sd) / z2).max(-dy_i);
+                let hi = ((-b_q + sd) / z2).min(dy_i);
+                if lo <= hi + 1.0e-12 {
+                    Some((lo.min(hi), hi.max(lo)))
+                } else {
+                    None
+                }
+            };
+            const N_GRID: usize = 16;
+            let mut found = false;
+            let mut best_lo = f64::INFINITY;
+            let mut best_lo_id = 0.0_f64;
+            let mut best_hi = f64::NEG_INFINITY;
+            let mut best_hi_id = 0.0_f64;
+            let id_min_v = (-x_d * bemf / (r_t * r_t + x_d * x_d)).clamp(-i_fw_cap, 0.0);
+            for k in 0..=N_GRID {
+                let id = -i_fw_cap * (k as f64 / N_GRID as f64);
+                if let Some((lo, hi)) = slice_iq(id) {
+                    if !found || lo < best_lo {
+                        best_lo = lo;
+                        best_lo_id = id;
+                    }
+                    if !found || hi > best_hi {
+                        best_hi = hi;
+                        best_hi_id = id;
+                    }
+                    found = true;
+                }
+            }
+            if let Some((lo, hi)) = slice_iq(id_min_v) {
+                if !found || lo < best_lo {
+                    best_lo = lo;
+                    best_lo_id = id_min_v;
+                }
+                if !found || hi > best_hi {
+                    best_hi = hi;
+                    best_hi_id = id_min_v;
+                }
+                found = true;
+            }
+            if found {
+                let step = i_fw_cap / N_GRID as f64;
+                // Deterministic golden-section refinement around maximizing/minimizing `i_d`.
+                let phi = 0.618_033_988_749_894_9_f64;
+                let mut a_hi = (best_hi_id - step).max(-i_fw_cap);
+                let mut b_hi = (best_hi_id + step).min(0.0);
+                for _ in 0..14 {
+                    let c1 = b_hi - phi * (b_hi - a_hi);
+                    let c2 = a_hi + phi * (b_hi - a_hi);
+                    let f1 = slice_iq(c1).map_or(f64::NEG_INFINITY, |(_, h)| h);
+                    let f2 = slice_iq(c2).map_or(f64::NEG_INFINITY, |(_, h)| h);
+                    if f1 > best_hi {
+                        best_hi = f1;
+                    }
+                    if f2 > best_hi {
+                        best_hi = f2;
+                    }
+                    if f1 >= f2 {
+                        b_hi = c2;
+                    } else {
+                        a_hi = c1;
+                    }
+                }
+                let mut a_lo = (best_lo_id - step).max(-i_fw_cap);
+                let mut b_lo = (best_lo_id + step).min(0.0);
+                for _ in 0..14 {
+                    let c1 = b_lo - phi * (b_lo - a_lo);
+                    let c2 = a_lo + phi * (b_lo - a_lo);
+                    let f1 = slice_iq(c1).map_or(f64::INFINITY, |(l, _)| l);
+                    let f2 = slice_iq(c2).map_or(f64::INFINITY, |(l, _)| l);
+                    if f1 < best_lo {
+                        best_lo = f1;
+                    }
+                    if f2 < best_lo {
+                        best_lo = f2;
+                    }
+                    if f1 <= f2 {
+                        b_lo = c2;
+                    } else {
+                        a_lo = c1;
+                    }
+                }
+                return (best_lo.clamp(-i_lim, i_lim), best_hi.clamp(-i_lim, i_lim));
+            }
+            let dy_i = det::sqrt((i_lim * i_lim - id_min_v * id_min_v).max(0.0));
+            let b_q = r_t * (bemf + (x_d - x_q) * id_min_v);
+            let i_clamp = (-b_q / z2).clamp(-dy_i, dy_i);
             return (i_clamp, i_clamp);
         }
 
@@ -996,15 +1243,20 @@ impl PmsmMotorParams {
 
     /// Feasible motor electromagnetic torque interval `(tau_min_nm, tau_max_nm)` at rotor
     /// speed `omega_m` `[rad/s]` and winding temperature `temp_k` `[K]`, accounting for
-    /// exact `dq` DC bus voltage circle, back-EMF, q-axis inductive cross-coupling, magnetic
-    /// saturation, and thermal derating.
+    /// exact `dq` DC bus voltage ellipse, back-EMF, `dq` inductive cross-coupling, IPM
+    /// reluctance torque, magnetic saturation, and thermal derating.
     #[must_use]
     pub fn torque_bounds(&self, omega_m: f64, temp_k: f64) -> (f64, f64) {
         let (i_lo, i_hi) = self.current_bounds(omega_m, temp_k);
-        (
-            self.em_torque_from_current(i_lo),
-            self.em_torque_from_current(i_hi),
-        )
+        let id_lo = self.field_weakening_current_with_bus(omega_m, temp_k, self.bus_voltage_v, i_lo);
+        let id_hi = self.field_weakening_current_with_bus(omega_m, temp_k, self.bus_voltage_v, i_hi);
+        let t_lo = self.em_torque_from_dq(id_lo, i_lo);
+        let t_hi = self.em_torque_from_dq(id_hi, i_hi);
+        if t_lo <= t_hi {
+            (t_lo, t_hi)
+        } else {
+            (t_hi, t_lo)
+        }
     }
 
     /// Evaluate post-clamp rotor cogging torque at rotor angle `theta_m` `[rad]`.
@@ -1071,6 +1323,18 @@ pub enum DrivetrainCommand {
         /// Feedforward output-referred torque/force `[N·m]` or `[N]`.
         ff_torque: f64,
     },
+    /// Engage the actuator's power-off spring-applied electromagnetic mechanical holding
+    /// brake on the motor shaft (`holding_brake_torque_nm`) with zero electrical command
+    /// (`0 W` electrical draw; slips deterministically under exact Moreau stick-slip if
+    /// external load exceeds `N * r(q) * holding_brake_torque_nm`).
+    BrakeHold,
+}
+
+impl DrivetrainCommand {
+    /// Validate finiteness and nonnegative PD gains for any [`DrivetrainCommand`].
+    pub fn validate(&self) -> Result<(), ControlError> {
+        validate_command(self)
+    }
 }
 
 /// Complete specification of an electromechanical robotic joint drivetrain.
@@ -1082,6 +1346,9 @@ pub struct DrivetrainSpec {
     pub friction: MotorFrictionParams,
     /// Mechanical reducer / screw / linkage / tendon transmission stage.
     pub transmission: TransmissionKind,
+    /// Rated motor-shaft mechanical holding torque `[N·m]` (`>= 0`) of an optional
+    /// spring-applied power-off failsafe brake engaged under [`DrivetrainCommand::BrakeHold`].
+    pub holding_brake_torque_nm: f64,
     /// Motor-shaft encoder resolution in bits per revolution (`0` = ideal continuous;
     /// e.g. `14` = 16,384 counts/rev magnetic, `19` = BiSS-C optical). Max `24`.
     pub motor_encoder_bits: u8,
@@ -1142,6 +1409,11 @@ pub struct DrivetrainStepReceipt {
     pub output_torque_nm: f64,
     /// Instantaneous output torque/force at the end of the step `[N·m]` or `[N]`.
     pub end_output_torque_nm: f64,
+    /// Dual-encoder virtual joint torque estimate `[N·m]` or `[N]` computed from the
+    /// quantized motor/output encoder twist `x_kin(theta_m_meas) - x_act(q_out_meas)`
+    /// through the calibrated transmission compliance law (exposes real-world 14-bit vs
+    /// 19-bit BiSS-C dual-encoder torque quantization on stiff harmonic drives).
+    pub dual_encoder_estimated_torque_nm: f64,
     /// Substep-averaged motor electromagnetic torque `[N·m]`.
     pub motor_em_torque_nm: f64,
     /// Substep-averaged motor q-axis current `[A]`.
@@ -2141,6 +2413,11 @@ impl DrivetrainSpec {
         self.motor.validate()?;
         self.friction.validate()?;
         self.transmission.validate()?;
+        if !(self.holding_brake_torque_nm.is_finite() && self.holding_brake_torque_nm >= 0.0) {
+            return Err(ControlError::InvalidParameter {
+                what: "holding_brake_torque_nm must be finite and >= 0",
+            });
+        }
         if self.motor_encoder_bits > 24 || self.output_encoder_bits > 24 {
             return Err(ControlError::InvalidParameter {
                 what: "encoder resolution bits must lie in 0..=24",
@@ -2164,11 +2441,27 @@ impl DrivetrainSpec {
         self
     }
 
-    /// Return a copy enabling SPM FOC d-axis field weakening up to `max_fw_a` `[A]`
-    /// (`0.0` = pure MTPA `i_d = 0`; `<= motor.peak_current_a`).
+    /// Return a copy enabling SPM/IPM FOC d-axis field weakening (and MTPA when `L_d < L_q`)
+    /// up to `max_fw_a` `[A]` (`0.0` = pure `i_d = 0`; `<= motor.peak_current_a`).
     #[must_use]
     pub const fn with_field_weakening_current_a(mut self, max_fw_a: f64) -> Self {
         self.motor.max_field_weakening_current_a = max_fw_a;
+        self
+    }
+
+    /// Return a copy with explicit d-axis inductance `L_d` `[H]` (`0.0` = isotropic SPM
+    /// `L_d = L_q`; `0 < L_d < L_q` models salient-pole IPM reluctance torque & MTPA).
+    #[must_use]
+    pub const fn with_d_inductance_h(mut self, d_inductance_h: f64) -> Self {
+        self.motor.d_inductance_h = d_inductance_h;
+        self
+    }
+
+    /// Return a copy with motor-shaft spring-applied power-off holding brake rating `[N·m]`
+    /// (`>= 0`, engaged under [`DrivetrainCommand::BrakeHold`]).
+    #[must_use]
+    pub const fn with_holding_brake_torque_nm(mut self, holding_brake_torque_nm: f64) -> Self {
+        self.holding_brake_torque_nm = holding_brake_torque_nm;
         self
     }
 
@@ -2426,6 +2719,15 @@ impl DrivetrainSpec {
 
         let q_end = q_out + qd_out * dt_s;
         let end_eval = self.evaluate_output(&cur, q_end, qd_out)?;
+        let theta_end_meas = quantize_angle(cur.motor_pos_rad, self.motor_encoder_bits);
+        let q_end_meas = quantize_angle(q_end, self.output_encoder_bits);
+        let (x_kin_meas, _, _) = self.transmission.kinematic_map(theta_end_meas);
+        let (x_act_meas, r_meas, _) = self.transmission.linkage().eval(q_end_meas)?;
+        let sm_meas =
+            self.transmission
+                .eval_stage_mechanics(x_kin_meas - x_act_meas, theta_end_meas, 0.0);
+        let (f_meas, _) = clip_force(sm_meas.f_el, sm_meas.overload_limit, sm_meas.tension_only);
+        let dual_encoder_estimated_torque_nm = r_meas * f_meas;
         let (_, g_end, _) = self.transmission.kinematic_map(cur.motor_pos_rad);
         let kinematic_joint_vel = if end_eval.moment_arm.abs() > 1.0e-9 {
             (g_end * cur.motor_vel_rad_s) / end_eval.moment_arm
@@ -2441,6 +2743,7 @@ impl DrivetrainSpec {
         let receipt = DrivetrainStepReceipt {
             output_torque_nm: acc.sum_tau_out_dt * inv_dt,
             end_output_torque_nm: end_eval.output_torque_nm,
+            dual_encoder_estimated_torque_nm,
             motor_em_torque_nm: acc.sum_tau_em_dt * inv_dt,
             motor_current_a: acc.sum_current_dt * inv_dt,
             field_weakening_current_a: acc.sum_id_dt * inv_dt,
@@ -2527,6 +2830,9 @@ impl DrivetrainSpec {
         //    saturation) and step exact dq-axis voltage-limited FOC RL current dynamics
         //    without teleporting across sudden bus-voltage or speed envelope shifts.
         let inv_n = 1.0 / ratio;
+        let brake_engaged = matches!(command, DrivetrainCommand::BrakeHold);
+        let eff_throttle = if brake_engaged { 0.0 } else { motoring_throttle };
+        let max_fw_eff = self.motor.max_field_weakening_current_a * eff_throttle;
         let theta_meas = quantize_angle(cur.motor_pos_rad, self.motor_encoder_bits);
         let q_meas = quantize_angle(q_mid, self.output_encoder_bits);
         let (i_req_raw, req_clipped_mag) = requested_motor_current(
@@ -2539,24 +2845,30 @@ impl DrivetrainSpec {
             qd_out,
             theta_meas * inv_n,
             cur.motor_vel_rad_s * inv_n,
+            cur.winding_temp_k,
+            max_fw_eff,
         )?;
         let r_t = self.motor.resistance_at(cur.winding_temp_k);
         let mut local_voltage_limited = req_clipped_mag;
-        let i_req = if motoring_throttle < 1.0 {
-            let p_req = r_t * i_req_raw * i_req_raw
-                + self.motor.em_torque_from_current(i_req_raw) * cur.motor_vel_rad_s;
+        let i_req = if eff_throttle < 1.0 {
+            let id_raw = self.motor.mtpa_d_current_with_cap(
+                i_req_raw,
+                cur.winding_temp_k,
+                self.motor.max_field_weakening_current_a,
+            );
+            let p_req = r_t * (i_req_raw * i_req_raw + id_raw * id_raw)
+                + self.motor.em_torque_from_dq(id_raw, i_req_raw) * cur.motor_vel_rad_s;
             if p_req > 0.0 {
-                if i_req_raw.abs() > 1.0e-12 {
+                if !brake_engaged && i_req_raw.abs() > 1.0e-12 {
                     local_voltage_limited = true;
                 }
-                i_req_raw * motoring_throttle
+                i_req_raw * eff_throttle
             } else {
                 i_req_raw
             }
         } else {
             i_req_raw
         };
-        let max_fw_eff = self.motor.max_field_weakening_current_a * motoring_throttle;
         let (i_lo, i_hi) = self.motor.current_bounds_with_bus_and_fw(
             cur.motor_vel_rad_s,
             cur.winding_temp_k,
@@ -2580,14 +2892,17 @@ impl DrivetrainSpec {
         let (i_next, i_avg) = if has_dynamic_current {
             let omega_c = TAU * self.motor.current_loop_bandwidth_hz;
             if self.motor.q_inductance_h > 0.0 {
+                let l_d = self.motor.effective_d_inductance_h();
                 let x_q = self.motor.pole_pairs * cur.motor_vel_rad_s * self.motor.q_inductance_h;
-                let bemf = self.motor.back_emf_v_s_per_rad * cur.motor_vel_rad_s + x_q * i_d_ref;
+                let x_d = self.motor.pole_pairs * cur.motor_vel_rad_s * l_d;
+                let bemf = self.motor.back_emf_v_s_per_rad * cur.motor_vel_rad_s + x_d * i_d_ref;
                 let v_d = r_t * i_d_ref - x_q * cur.motor_current_a;
                 let v_q_max = det::sqrt((v_bus * v_bus - v_d * v_d).max(0.0));
                 let v_q_des = r_t * cur.motor_current_a
                     + bemf
                     + self.motor.q_inductance_h * omega_c * (i_ref - cur.motor_current_a);
-                if v_q_des.abs() <= v_q_max {
+                let freewheel_block = eff_throttle <= 0.0 && v_q_des * cur.motor_current_a > 0.0;
+                if !freewheel_block && v_q_des.abs() <= v_q_max {
                     let a_c = omega_c * h;
                     let exp_c = det::exp(-a_c);
                     let one_m = -det::expm1(-a_c);
@@ -2600,8 +2915,16 @@ impl DrivetrainSpec {
                     let in_avg = (i_ref + (cur.motor_current_a - i_ref) * phi1).clamp(lo_dyn, hi_dyn);
                     (in_next, in_avg)
                 } else {
-                    local_voltage_limited = true;
-                    let v_q_app = v_q_des.clamp(-v_q_max, v_q_max);
+                    if !brake_engaged {
+                        local_voltage_limited = true;
+                    }
+                    let mut v_q_app = v_q_des.clamp(-v_q_max, v_q_max);
+                    if freewheel_block {
+                        // Unpowered / dead-battery / brake-engaged inverter cannot source positive
+                        // DC-bus power (`v_q * i_q <= 0`): freewheel at `v_q = 0` so inductor
+                        // magnetic energy dissipates/returns passively with zero free pack draw.
+                        v_q_app = 0.0;
+                    }
                     let i_ss = (v_q_app - bemf) / r_t;
                     let a_e = (r_t / self.motor.q_inductance_h) * h;
                     let exp_e = det::exp(-a_e);
@@ -2612,13 +2935,26 @@ impl DrivetrainSpec {
                         1.0 - 0.5 * a_e
                     };
                     let i_raw_next = cur.motor_current_a * exp_e + i_ss * one_m;
-                    let in_next = i_raw_next.clamp(lo_dyn, hi_dyn);
-                    let in_avg = if (in_next - i_raw_next).abs() > 1.0e-12 {
-                        0.5 * (cur.motor_current_a + in_next)
+                    if freewheel_block
+                        && cur.motor_current_a != 0.0
+                        && i_ss * cur.motor_current_a < 0.0
+                        && i_raw_next * cur.motor_current_a <= 0.0
+                    {
+                        // Body diodes block once inductor freewheel current reaches zero
+                        // (`i(t) = 0` on `[t_zero, h]`); exact closed-form integral over `[0, t_zero]`.
+                        let a_zero = det::ln(1.0 + cur.motor_current_a.abs() / i_ss.abs());
+                        let tau_rl = self.motor.q_inductance_h / r_t;
+                        let in_avg_fw = (tau_rl * (cur.motor_current_a + i_ss * a_zero)) / h;
+                        (0.0, in_avg_fw.clamp(lo_dyn, hi_dyn))
                     } else {
-                        (i_ss + (cur.motor_current_a - i_ss) * phi1).clamp(lo_dyn, hi_dyn)
-                    };
-                    (in_next, in_avg)
+                        let in_next = i_raw_next.clamp(lo_dyn, hi_dyn);
+                        let in_avg = if (in_next - i_raw_next).abs() > 1.0e-12 {
+                            0.5 * (cur.motor_current_a + in_next)
+                        } else {
+                            (i_ss + (cur.motor_current_a - i_ss) * phi1).clamp(lo_dyn, hi_dyn)
+                        };
+                        (in_next, in_avg)
+                    }
                 }
             } else {
                 let a_c = omega_c * h;
@@ -2631,12 +2967,27 @@ impl DrivetrainSpec {
                 };
                 let in_next = (cur.motor_current_a * exp_c + i_ref * one_m).clamp(lo_dyn, hi_dyn);
                 let in_avg = (i_ref + (cur.motor_current_a - i_ref) * phi1).clamp(lo_dyn, hi_dyn);
-                (in_next, in_avg)
+                if eff_throttle <= 0.0
+                    && r_t * in_avg * in_avg
+                        + self.motor.em_torque_from_current(in_avg) * cur.motor_vel_rad_s
+                        > 0.0
+                {
+                    (0.0, 0.0)
+                } else {
+                    (in_next, in_avg)
+                }
             }
         } else {
             (i_ref, i_ref)
         };
-        let tau_em = self.motor.em_torque_from_current(i_avg);
+        let i_d_avg = self.motor.field_weakening_current_with_bus_and_cap(
+            cur.motor_vel_rad_s,
+            cur.winding_temp_k,
+            v_bus,
+            i_avg,
+            max_fw_eff,
+        );
+        let tau_em = self.motor.em_torque_from_dq(i_d_avg, i_avg);
 
         let b_grease = self.friction.viscous_nms_rad
             * self.friction.grease_viscosity_scale(cur.winding_temp_k);
@@ -2765,7 +3116,12 @@ impl DrivetrainSpec {
         };
         let tau_noload = self.friction.stribeck_torque(cur.motor_vel_rad_s)
             + self.motor.iron_loss_nm
-            + bal_star.sm_mid.preload_motor_nm;
+            + bal_star.sm_mid.preload_motor_nm
+            + if brake_engaged {
+                self.holding_brake_torque_nm
+            } else {
+                0.0
+            };
         let tau_fric_cap = (tau_noload + tau_load_fric).max(0.0);
 
         // 4. Exact nonlinear Moreau stick-slip complementarity with exact zero-crossing event split
@@ -2899,13 +3255,6 @@ impl DrivetrainSpec {
         }
 
         let omega_avg = bal_final.omega_avg;
-        let i_d_avg = self.motor.field_weakening_current_with_bus_and_cap(
-            cur.motor_vel_rad_s,
-            cur.winding_temp_k,
-            v_bus,
-            i_avg,
-            max_fw_eff,
-        );
         let p_copper = r_t * (i_avg * i_avg + i_d_avg * i_d_avg);
         let iron_share = if tau_fric_cap > MIN_REG_EPS {
             (self.motor.iron_loss_nm / tau_fric_cap).clamp(0.0, 1.0)
@@ -2987,6 +3336,7 @@ impl DrivetrainSpec {
                 back_emf_v_s_per_rad: 0.095,
                 phase_resistance_ohm: 0.42,
                 q_inductance_h: 3.2e-4,
+                d_inductance_h: 0.0,
                 pole_pairs: 10.0,
                 bus_voltage_v: 48.0,
                 peak_current_a: 18.0,
@@ -3054,6 +3404,7 @@ impl DrivetrainSpec {
                 efficiency_back: 0.65,
                 ratcheting_torque_nm: Some(147.0),
             },
+            holding_brake_torque_nm: 0.60,
             motor_encoder_bits: 0,
             output_encoder_bits: 0,
             max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
@@ -3072,6 +3423,7 @@ impl DrivetrainSpec {
                 back_emf_v_s_per_rad: 0.11,
                 phase_resistance_ohm: 0.28,
                 q_inductance_h: 2.6e-4,
+                d_inductance_h: 0.0,
                 pole_pairs: 14.0,
                 bus_voltage_v: 52.0,
                 peak_current_a: 20.0,
@@ -3135,6 +3487,7 @@ impl DrivetrainSpec {
                 efficiency_back: 0.68,
                 ratcheting_torque_nm: Some(180.0),
             },
+            holding_brake_torque_nm: 0.85,
             motor_encoder_bits: 0,
             output_encoder_bits: 0,
             max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
@@ -3154,6 +3507,7 @@ impl DrivetrainSpec {
                 back_emf_v_s_per_rad: 0.085,
                 phase_resistance_ohm: 0.16,
                 q_inductance_h: 1.8e-4,
+                d_inductance_h: 0.0,
                 pole_pairs: 14.0,
                 bus_voltage_v: 52.0,
                 peak_current_a: 38.0,
@@ -3205,6 +3559,7 @@ impl DrivetrainSpec {
                 },
                 peak_force_n: Some(8_000.0),
             },
+            holding_brake_torque_nm: 1.20,
             motor_encoder_bits: 0,
             output_encoder_bits: 0,
             max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
@@ -3223,6 +3578,7 @@ impl DrivetrainSpec {
                 back_emf_v_s_per_rad: 0.145,
                 phase_resistance_ohm: 0.14,
                 q_inductance_h: 1.4e-4,
+                d_inductance_h: 0.0,
                 pole_pairs: 21.0,
                 bus_voltage_v: 48.0,
                 peak_current_a: 95.0,
@@ -3272,6 +3628,7 @@ impl DrivetrainSpec {
                 mesh_ripple_fraction: 0.015,
                 peak_torque_nm: Some(120.0),
             },
+            holding_brake_torque_nm: 0.0,
             motor_encoder_bits: 0,
             output_encoder_bits: 0,
             max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
@@ -3290,6 +3647,7 @@ impl DrivetrainSpec {
                 back_emf_v_s_per_rad: 0.118,
                 phase_resistance_ohm: 0.18,
                 q_inductance_h: 1.2e-4,
+                d_inductance_h: 0.0,
                 pole_pairs: 21.0,
                 bus_voltage_v: 28.8,
                 peak_current_a: 62.0,
@@ -3339,6 +3697,7 @@ impl DrivetrainSpec {
                 mesh_ripple_fraction: 0.012,
                 peak_torque_nm: Some(45.0),
             },
+            holding_brake_torque_nm: 0.0,
             motor_encoder_bits: 0,
             output_encoder_bits: 0,
             max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
@@ -3357,6 +3716,7 @@ impl DrivetrainSpec {
                 back_emf_v_s_per_rad: 0.13,
                 phase_resistance_ohm: 0.20,
                 q_inductance_h: 2.0e-4,
+                d_inductance_h: 0.0,
                 pole_pairs: 14.0,
                 bus_voltage_v: 48.0,
                 peak_current_a: 55.0,
@@ -3408,6 +3768,7 @@ impl DrivetrainSpec {
                 efficiency_back: 0.74,
                 shock_torque_nm: Some(260.0),
             },
+            holding_brake_torque_nm: 1.80,
             motor_encoder_bits: 0,
             output_encoder_bits: 0,
             max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
@@ -3426,6 +3787,7 @@ impl DrivetrainSpec {
                 back_emf_v_s_per_rad: 0.016,
                 phase_resistance_ohm: 1.4,
                 q_inductance_h: 1.5e-4,
+                d_inductance_h: 0.0,
                 pole_pairs: 4.0,
                 bus_voltage_v: 24.0,
                 peak_current_a: 4.5,
@@ -3470,6 +3832,7 @@ impl DrivetrainSpec {
                 },
                 max_tension_n: Some(120.0),
             },
+            holding_brake_torque_nm: 0.0,
             motor_encoder_bits: 0,
             output_encoder_bits: 0,
             max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
@@ -3491,6 +3854,76 @@ impl DrivetrainSpec {
         spec
     }
 
+    /// Representative Unitree H1 / M107-class heavy humanoid salient-pole IPM QDD knee/hip
+    /// actuator (`N = 12.0`, 52 V bus, ~360 N·m peak torque, magnetic saliency
+    /// `L_d = 1.35e-4 H < L_q = 2.10e-4 H` with MTPA reluctance torque & 35 A FOC field
+    /// weakening, 94%/92% bidirectional efficiency, 2.5 N·m motor-side parking brake).
+    #[must_use]
+    pub fn unitree_h1_m107_ipm_knee_class() -> Self {
+        Self {
+            motor: PmsmMotorParams {
+                rotor_inertia_kg_m2: 2.8e-4,
+                torque_constant_nm_per_a: 0.24,
+                back_emf_v_s_per_rad: 0.24,
+                phase_resistance_ohm: 0.095,
+                q_inductance_h: 2.1e-4,
+                d_inductance_h: 1.35e-4,
+                pole_pairs: 21.0,
+                bus_voltage_v: 52.0,
+                peak_current_a: 125.0,
+                continuous_current_a: 48.0,
+                magnetic_saturation_current_a: 185.0,
+                current_loop_bandwidth_hz: 1_500.0,
+                max_field_weakening_current_a: 35.0,
+                iron_loss_nm: 0.028,
+                eddy_loss_nms_rad: 4.0e-5,
+                cogging: [
+                    CoggingHarmonic {
+                        order: 42.0,
+                        amplitude_nm: 0.032,
+                        phase_rad: 0.0,
+                    },
+                    CoggingHarmonic::default(),
+                ],
+                cogging_count: 1,
+                copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                t_ref_k: KELVIN_AT_20C,
+                r_th_k_per_w: 1.1,
+                c_th_j_per_k: 240.0,
+                t_amb_k: KELVIN_AT_25C,
+                t_derate_start_k: 368.15,
+                t_shutdown_k: 408.15,
+                gear_heat_fraction: 0.25,
+            },
+            friction: MotorFrictionParams {
+                coulomb_nm: 0.022,
+                static_nm: 0.032,
+                stribeck_vel_rad_s: 2.2,
+                viscous_nms_rad: 7.5e-5,
+                grease_temp_beta_per_k: 0.008,
+                t_ref_k: KELVIN_AT_25C,
+            },
+            transmission: TransmissionKind::PlanetaryQdd {
+                ratio: 12.0,
+                compliance: ComplianceLaw::Cubic {
+                    k1: 26_000.0,
+                    k3: 0.0,
+                },
+                structural_damping: 3.0,
+                backlash_half_rad: 0.0009,
+                efficiency_fwd: 0.94,
+                efficiency_back: 0.92,
+                mesh_ripple_order: 24.0,
+                mesh_ripple_fraction: 0.015,
+                peak_torque_nm: Some(360.0),
+            },
+            holding_brake_torque_nm: 2.5,
+            motor_encoder_bits: 0,
+            output_encoder_bits: 0,
+            max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
+        }
+    }
+
     /// Construct a representative real-world robotics actuator preset by canonical name.
     ///
     /// Supported names:
@@ -3499,6 +3932,7 @@ impl DrivetrainSpec {
     /// - `"optimus_linear_knee"`
     /// - `"unitree_g1_qdd_knee"`
     /// - `"unitree_go2_qdd_hip"`
+    /// - `"unitree_h1_m107_ipm_knee"` / `"unitree_h1_knee"` / `"m107_knee"`
     /// - `"cycloidal_hip"`
     /// - `"optimus_hand_tendon"` / `"optimus_hand_tendon_flexor"`
     /// - `"optimus_hand_tendon_extensor"`
@@ -3510,6 +3944,9 @@ impl DrivetrainSpec {
             "optimus_linear_knee" => Some(Self::optimus_linear_knee_roller_screw_class()),
             "unitree_g1_qdd_knee" => Some(Self::unitree_g1_qdd_knee_class()),
             "unitree_go2_qdd_hip" => Some(Self::unitree_go2_qdd_hip_class()),
+            "unitree_h1_m107_ipm_knee" | "unitree_h1_knee" | "m107_knee" => {
+                Some(Self::unitree_h1_m107_ipm_knee_class())
+            }
             "cycloidal_hip" => Some(Self::cycloidal_hip_class()),
             "optimus_hand_tendon" | "optimus_hand_tendon_flexor" => {
                 Some(Self::optimus_hand_tendon_class())
@@ -3989,6 +4426,7 @@ fn validate_command(command: &DrivetrainCommand) -> Result<(), ControlError> {
             }
             Ok(())
         }
+        DrivetrainCommand::BrakeHold => Ok(()),
     }
 }
 
@@ -4003,6 +4441,8 @@ fn requested_motor_current(
     qd_out: f64,
     x_enc: f64,
     xd_enc: f64,
+    temp_k: f64,
+    max_fw_a: f64,
 ) -> Result<(f64, bool), ControlError> {
     let eff_ratio_opt = if moment_arm.abs() > 1.0e-9 {
         Some(ratio * moment_arm)
@@ -4010,6 +4450,7 @@ fn requested_motor_current(
         None
     };
     let tau_req_opt = match command {
+        DrivetrainCommand::BrakeHold => return Ok((0.0, false)),
         DrivetrainCommand::MotorCurrentA(i_a) => return Ok((i_a, false)),
         DrivetrainCommand::MotorTorqueNm(tau_m) => Some(tau_m),
         DrivetrainCommand::JointTorque(tau_j) => eff_ratio_opt.map(|er| tau_j / er),
@@ -4047,8 +4488,9 @@ fn requested_motor_current(
         // Kinematic dead-center (`moment_arm == 0`): zero torque transfer capability.
         return Ok((0.0, false));
     };
-    let i_req = motor.current_from_em_torque(tau_req);
-    let achieved_tau = motor.em_torque_from_current(i_req);
+    let i_req = motor.current_from_em_torque_mtpa(tau_req, temp_k, max_fw_a);
+    let i_d_mtpa = motor.mtpa_d_current_with_cap(i_req, temp_k, max_fw_a);
+    let achieved_tau = motor.em_torque_from_dq(i_d_mtpa, i_req);
     let clipped_mag = (achieved_tau - tau_req).abs() > 1.0e-11 * (1.0 + tau_req.abs());
     Ok((i_req, clipped_mag))
 }
@@ -4499,6 +4941,7 @@ impl Component for DrivetrainComponent {
         let m = &self.spec.motor;
         words.extend([
             self.mode.code(),
+            canon_zero(self.spec.holding_brake_torque_nm).to_bits(),
             self.spec.motor_encoder_bits as u64,
             self.spec.output_encoder_bits as u64,
             self.spec.max_substeps as u64,
@@ -4507,6 +4950,7 @@ impl Component for DrivetrainComponent {
             canon_zero(m.back_emf_v_s_per_rad).to_bits(),
             canon_zero(m.phase_resistance_ohm).to_bits(),
             canon_zero(m.q_inductance_h).to_bits(),
+            canon_zero(m.d_inductance_h).to_bits(),
             canon_zero(m.pole_pairs).to_bits(),
             canon_zero(m.bus_voltage_v).to_bits(),
             canon_zero(m.peak_current_a).to_bits(),
@@ -4753,6 +5197,351 @@ impl PortTangent for DrivetrainComponent {
                 });
             }
             bar_tmp[c] = sum;
+        }
+        cx.checkpoint().map_err(|_| ControlError::Cancelled)?;
+        bar_inputs.copy_from_slice(&bar_tmp);
+        Ok(())
+    }
+}
+
+/// Frozen `Component` v1 bond-graph adapter wrapping [`SharedDcBusSpec`] (shared humanoid
+/// Li-ion battery pack + regenerative brake chopper + BMS current foldback).
+///
+/// Connects directly to one or more [`DrivetrainComponent`]s on a `common_effort`
+/// `PortKind::ElectricalVoltageCurrent` junction and rejects pack Joule + brake-chopper heat
+/// into a thermal sink on its `heat` port:
+/// - `electrical` (`FlowIn`, `ElectricalVoltageCurrent`): input `i_in_a` (`> 0` charging /
+///   regen into pack, `< 0` discharging to loads), output `v_bus_v > 0`
+/// - `heat` (`EffortIn`, `Heat`): input `T_sink > 0` [K], output `Q_in <= 0` [W]
+#[cfg(feature = "component")]
+#[derive(Clone, Debug)]
+pub struct SharedDcBusComponent {
+    spec: SharedDcBusSpec,
+    ports: Vec<PortSpec>,
+}
+
+#[cfg(feature = "component")]
+impl SharedDcBusComponent {
+    /// Admit a validated [`SharedDcBusSpec`] onto the `fs-ports` Component v1 contract.
+    ///
+    /// # Errors
+    /// Propagates [`SharedDcBusSpec::validate`] errors.
+    pub fn new(spec: SharedDcBusSpec) -> Result<Self, ControlError> {
+        spec.validate()?;
+        let ports = vec![
+            PortSpec::power(
+                StableId::new("electrical").expect("static port id"),
+                PortKind::ElectricalVoltageCurrent,
+                PortRole::FlowIn,
+                NonZeroUsize::MIN,
+            )
+            .expect("valid power port"),
+            PortSpec::heat(
+                StableId::new("heat").expect("static port id"),
+                PortRole::EffortIn,
+            )
+            .expect("valid heat port"),
+        ];
+        Ok(Self { spec, ports })
+    }
+
+    /// Borrow the underlying [`SharedDcBusSpec`].
+    #[must_use]
+    pub const fn spec(&self) -> &SharedDcBusSpec {
+        &self.spec
+    }
+
+    /// Construct a valid initial [`SharedDcBusState`] at `soc_fraction` in `[0, 1]`.
+    pub fn initial_state(&self, soc_fraction: f64) -> Result<SharedDcBusState, ControlError> {
+        self.spec.initial_state(soc_fraction)
+    }
+
+    fn eval_step(
+        &self,
+        old: &SharedDcBusState,
+        dt_s: f64,
+        inputs: &[f64],
+    ) -> Result<(f64, f64, SharedDcBusState, f64), ControlError> {
+        self.spec.validate_state(old)?;
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(ControlError::InvalidSample {
+                what: "SharedDcBusComponent requires finite dt_s > 0",
+            });
+        }
+        if inputs.len() != 2 || inputs.iter().any(|x| !x.is_finite()) || inputs[1] <= 0.0 {
+            return Err(ControlError::InvalidSample {
+                what: "SharedDcBusComponent expects 2 finite inputs [i_in_a, t_sink_k > 0]",
+            });
+        }
+        let i_in = inputs[0];
+        let v_oc = self.spec.open_circuit_voltage_v(old.soc_fraction);
+        let r_p = self.spec.internal_resistance_ohm;
+        let cap_j = self.spec.capacity_wh * 3600.0;
+        let e_rem_0 = old.soc_fraction * cap_j;
+
+        if i_in <= 0.0 {
+            let i_load = -i_in;
+            let i_max_v = ((v_oc - self.spec.v_min_cutoff_v) / r_p).max(0.0);
+            let i_max_soc = e_rem_0 / (v_oc * dt_s);
+            let i_cap = self
+                .spec
+                .max_discharge_current_a
+                .min(i_max_v)
+                .min(i_max_soc)
+                .max(0.0);
+            let (i_pack, v_bus) = if i_load <= i_cap {
+                (i_load, v_oc - r_p * i_load)
+            } else if i_cap > 0.0 {
+                let v_cap = v_oc - r_p * i_cap;
+                (i_cap, (v_cap * i_cap) / i_load)
+            } else {
+                return Err(ControlError::NumericalRange {
+                    what: "SharedDcBusComponent depleted pack cannot source positive discharge current",
+                });
+            };
+            let e_chem_drawn = v_oc * i_pack * dt_s;
+            let e_rem_1 = (e_rem_0 - e_chem_drawn).max(0.0);
+            let soc_1 = (e_rem_1 / cap_j).clamp(0.0, 1.0);
+            let dissipated_j = i_pack * i_pack * r_p * dt_s;
+            let q_in_w = -dissipated_j / dt_s;
+            let next = SharedDcBusState {
+                soc_fraction: soc_1,
+                bus_voltage_v: v_bus.max(1.0e-9),
+            };
+            Ok((v_bus, q_in_w, next, dissipated_j))
+        } else {
+            let i_max_v = ((self.spec.v_regen_clamp_v - v_oc) / r_p).max(0.0);
+            let i_max_soc = (cap_j - e_rem_0).max(0.0) / (v_oc * dt_s);
+            let i_cap = self
+                .spec
+                .max_charge_current_a
+                .min(i_max_v)
+                .min(i_max_soc)
+                .max(0.0);
+            let i_chg = i_in.min(i_cap);
+            let v_bus_pack = v_oc + r_p * i_chg;
+            let v_bus = if i_in > i_cap {
+                self.spec.v_regen_clamp_v.max(v_bus_pack)
+            } else {
+                v_bus_pack
+            };
+            let e_chem_stored = v_oc * i_chg * dt_s;
+            let e_rem_1 = (e_rem_0 + e_chem_stored).min(cap_j);
+            let soc_1 = (e_rem_1 / cap_j).clamp(0.0, 1.0);
+            let e_elec_in = v_bus * i_in * dt_s;
+            let dissipated_j = (e_elec_in - e_chem_stored).max(0.0);
+            let q_in_w = -dissipated_j / dt_s;
+            let next = SharedDcBusState {
+                soc_fraction: soc_1,
+                bus_voltage_v: v_bus,
+            };
+            Ok((v_bus, q_in_w, next, dissipated_j))
+        }
+    }
+
+    fn port_jacobian(
+        &self,
+        old: &SharedDcBusState,
+        dt_s: f64,
+        inputs: &[f64],
+    ) -> Result<[[f64; 2]; 2], ControlError> {
+        let _ = self.eval_step(old, dt_s, inputs)?;
+        let eps = 1.0e-7 * (1.0 + inputs[0].abs());
+        let plus = [inputs[0] + eps, inputs[1]];
+        let minus = [inputs[0] - eps, inputs[1]];
+        let (vp, qp, _, _) = self.eval_step(old, dt_s, &plus)?;
+        let (vm, qm, _, _) = self.eval_step(old, dt_s, &minus)?;
+        let inv = 0.5 / eps;
+        Ok([[(vp - vm) * inv, 0.0], [(qp - qm) * inv, 0.0]])
+    }
+}
+
+#[cfg(feature = "component")]
+impl Component for SharedDcBusComponent {
+    type State = SharedDcBusState;
+    type Error = ControlError;
+
+    const STATE_CHARTER: Option<StateIdentityCharterV2> = Some(StateIdentityCharterV2 {
+        owner: "fs-control::drivetrain::SharedDcBusComponent",
+        state_family: "shared-dc-battery-bus",
+        schema_grammar: "fixed 2-scalar state [soc_fraction, bus_voltage_v]",
+        codec_grammar: "2 IEEE-754 f64 bit patterns (-0.0 normalized to +0.0) with soc in [0, 1] and bus_voltage_v > 0 check on decode",
+        codec_version: 1,
+    });
+
+    fn ports(&self) -> &[PortSpec] {
+        &self.ports
+    }
+
+    fn class(&self) -> Class {
+        Class::NonSmooth
+    }
+
+    fn stored_energy_j(&self, state: &SharedDcBusState) -> Result<f64, ControlError> {
+        self.spec.validate_state(state)?;
+        let e = state.soc_fraction * self.spec.capacity_wh * 3600.0;
+        if !e.is_finite() {
+            return Err(ControlError::NumericalRange {
+                what: "SharedDcBusComponent stored energy is non-finite",
+            });
+        }
+        Ok(e)
+    }
+
+    fn propose(
+        &self,
+        old: &SharedDcBusState,
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut SharedDcBusState,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, ControlError> {
+        cx.checkpoint().map_err(|_| ControlError::Cancelled)?;
+        if inputs.len() != 2 || outputs.len() != 2 {
+            return Err(ControlError::InvalidSample {
+                what: "SharedDcBusComponent expects 2 inputs [i_in_a, t_sink_k] and 2 outputs",
+            });
+        }
+        let (v_bus, q_in_w, next_state, dissipated_j) = self.eval_step(old, dt_s, inputs)?;
+        let e_old = self.stored_energy_j(old)?;
+        let e_new = self.stored_energy_j(&next_state)?;
+        let stored_change_j = e_new - e_old;
+        let e_elec = dt_s * (inputs[0] * v_bus);
+        let e_heat = dt_s * q_in_w;
+        let wire_energy_in_j = e_elec + e_heat;
+        let numerical_loss_j = wire_energy_in_j - stored_change_j;
+        let entropy_generated_j_per_k = (dissipated_j / inputs[1]).max(0.0);
+        if !(v_bus.is_finite()
+            && q_in_w.is_finite()
+            && numerical_loss_j.is_finite()
+            && entropy_generated_j_per_k.is_finite())
+        {
+            return Err(ControlError::NumericalRange {
+                what: "SharedDcBusComponent output or receipt is non-finite",
+            });
+        }
+        let scale = (e_old.abs()
+            + e_new.abs()
+            + wire_energy_in_j.abs()
+            + e_elec.abs()
+            + e_heat.abs()
+            + stored_change_j.abs()
+            + dissipated_j.abs())
+        .max(1.0);
+        let energy_tolerance_j = 64.0 * f64::EPSILON * scale;
+        cx.checkpoint().map_err(|_| ControlError::Cancelled)?;
+        *new = next_state;
+        outputs[0] = v_bus;
+        outputs[1] = q_in_w;
+        Ok(Proposal::Step(Receipt {
+            stored_change_j,
+            dissipated_j,
+            numerical_loss_j,
+            entropy_generated_j_per_k,
+            energy_tolerance_j,
+            residual: 0.0,
+            tolerance: 0.0,
+        }))
+    }
+
+    fn encode_state(&self, state: &SharedDcBusState, words: &mut Vec<u64>) -> bool {
+        if self.spec.validate_state(state).is_err() {
+            return false;
+        }
+        words.extend([
+            canon_zero(state.soc_fraction).to_bits(),
+            canon_zero(state.bus_voltage_v).to_bits(),
+        ]);
+        true
+    }
+
+    fn decode_state(&self, words: &[u64]) -> Option<SharedDcBusState> {
+        if words.len() != 2 {
+            return None;
+        }
+        let st = SharedDcBusState {
+            soc_fraction: f64::from_bits(words[0]),
+            bus_voltage_v: f64::from_bits(words[1]),
+        };
+        self.spec.validate_state(&st).ok()?;
+        Some(st)
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) {
+        let s = &self.spec;
+        words.extend([
+            canon_zero(s.v_empty_v).to_bits(),
+            canon_zero(s.v_full_v).to_bits(),
+            canon_zero(s.internal_resistance_ohm).to_bits(),
+            canon_zero(s.capacity_wh).to_bits(),
+            canon_zero(s.v_min_cutoff_v).to_bits(),
+            canon_zero(s.v_regen_clamp_v).to_bits(),
+            canon_zero(s.max_discharge_current_a).to_bits(),
+            canon_zero(s.max_charge_current_a).to_bits(),
+        ]);
+    }
+}
+
+#[cfg(feature = "component")]
+impl PortTangent for SharedDcBusComponent {
+    fn jvp(
+        &self,
+        old: &SharedDcBusState,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ControlError> {
+        cx.checkpoint().map_err(|_| ControlError::Cancelled)?;
+        if d_inputs.len() != 2 || d_outputs.len() != 2 || d_inputs.iter().any(|x| !x.is_finite()) {
+            return Err(ControlError::InvalidSample {
+                what: "SharedDcBusComponent JVP requires 2 finite d_inputs and 2 d_outputs",
+            });
+        }
+        let jac = self.port_jacobian(old, dt_s, inputs)?;
+        let out_tmp = [
+            jac[0][0] * d_inputs[0] + jac[0][1] * d_inputs[1],
+            jac[1][0] * d_inputs[0] + jac[1][1] * d_inputs[1],
+        ];
+        if !out_tmp.iter().all(|x| x.is_finite()) {
+            return Err(ControlError::NumericalRange {
+                what: "SharedDcBusComponent JVP overflowed",
+            });
+        }
+        cx.checkpoint().map_err(|_| ControlError::Cancelled)?;
+        d_outputs.copy_from_slice(&out_tmp);
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        old: &SharedDcBusState,
+        dt_s: f64,
+        inputs: &[f64],
+        bar_outputs: &[f64],
+        bar_inputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ControlError> {
+        cx.checkpoint().map_err(|_| ControlError::Cancelled)?;
+        if bar_outputs.len() != 2
+            || bar_inputs.len() != 2
+            || bar_outputs.iter().any(|x| !x.is_finite())
+        {
+            return Err(ControlError::InvalidSample {
+                what: "SharedDcBusComponent VJP requires 2 finite bar_outputs and 2 bar_inputs",
+            });
+        }
+        let jac = self.port_jacobian(old, dt_s, inputs)?;
+        let bar_tmp = [
+            jac[0][0] * bar_outputs[0] + jac[1][0] * bar_outputs[1],
+            jac[0][1] * bar_outputs[0] + jac[1][1] * bar_outputs[1],
+        ];
+        if !bar_tmp.iter().all(|x| x.is_finite()) {
+            return Err(ControlError::NumericalRange {
+                what: "SharedDcBusComponent VJP overflowed",
+            });
         }
         cx.checkpoint().map_err(|_| ControlError::Cancelled)?;
         bar_inputs.copy_from_slice(&bar_tmp);
