@@ -1682,6 +1682,8 @@ pub struct RoboticsWorldCheckpoint {
     last_island_step_receipt: CoupledIslandStepReceipt,
     geom_adhesions: Vec<f64>,
     geom_surface_vels: Vec<GeomSurfaceVelocity>,
+    gravity_world: [f64; 3],
+    joint_actuator_frc_ranges: Vec<Option<[f64; 2]>>,
     fluid_medium: FluidMedium,
     last_qfrc_fluid: Vec<f64>,
     last_fluid_receipt: FluidAccumulationReceipt,
@@ -2325,7 +2327,13 @@ impl RoboticsWorld {
                 "gravity_world components must all be finite",
             ));
         }
+        let prev = self.config.gravity_world;
         self.config.gravity_world = gravity_world;
+        if prev != gravity_world {
+            for tid in 0..self.tree_awake.len() {
+                self.mark_tree_awake(tid);
+            }
+        }
         self.prepared = None;
         Ok(())
     }
@@ -3099,6 +3107,8 @@ impl RoboticsWorld {
                 .map(|g| g.material.map_or(0.0, |m| m.adhesion_n))
                 .collect(),
             geom_surface_vels: self.geoms.iter().map(|g| g.surface_vel).collect(),
+            gravity_world: self.config.gravity_world,
+            joint_actuator_frc_ranges: self.joint_actuator_frc_ranges.clone(),
             fluid_medium: self.config.fluid_medium,
             last_qfrc_fluid: self.last_qfrc_fluid.clone(),
             last_fluid_receipt: self.last_fluid_receipt,
@@ -3149,6 +3159,7 @@ impl RoboticsWorld {
             })
             || cp.geom_adhesions.len() > self.geoms.len()
             || cp.geom_surface_vels.len() > self.geoms.len()
+            || cp.joint_actuator_frc_ranges.len() != self.joint_actuator_frc_ranges.len()
         {
             return Err(RoboticsWorldError::Invalid(
                 "checkpoint dimensions or topology mismatch with RoboticsWorld",
@@ -3208,6 +3219,9 @@ impl RoboticsWorld {
         for (gid, &svel) in cp.geom_surface_vels.iter().enumerate() {
             self.geoms[gid].surface_vel = svel;
         }
+        self.config.gravity_world = cp.gravity_world;
+        self.joint_actuator_frc_ranges
+            .clone_from(&cp.joint_actuator_frc_ranges);
         self.config.fluid_medium = cp.fluid_medium;
         self.last_qfrc_fluid.copy_from_slice(&cp.last_qfrc_fluid);
         self.last_fluid_receipt = cp.last_fluid_receipt;
