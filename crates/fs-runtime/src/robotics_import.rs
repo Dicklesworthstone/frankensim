@@ -5777,6 +5777,9 @@ fn parse_mjcf_sensor_sampling(
             n
         }
         None => {
+            if delay_s == 0.0 && interval_s == 0.0 {
+                return Ok(XmlSensorSampling::InheritDefault);
+            }
             let tick_dt = if interval_s > 0.0 {
                 interval_s
             } else {
@@ -12646,5 +12649,30 @@ endsolid unit_cube
         assert!((reloaded.actuator_kv(1).unwrap() - 0.75).abs() < 1.0e-12);
         reloaded.step_ctrl_default(&[5.0, 1.0]).expect("step reloaded");
         assert_eq!(reloaded.world.last_actuator_frc()[0], 0.0);
+
+        // Explicit zero delay="0" interval="0" without nsample must NOT falsely trigger
+        // `has_mjcf_sensor_history_or_noise()`.
+        let zero_delay_xml = r#"
+<mujoco model="zero_delay_sensor">
+  <worldbody>
+    <body name="b" pos="0 0 1">
+      <joint name="j" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1" diaginertia="0.1 0.1 0.1"/>
+    </body>
+  </worldbody>
+  <sensor>
+    <jointpos name="s_zero" joint="j" delay="0" interval="0"/>
+  </sensor>
+</mujoco>"#;
+        let sc_zero = LoadedRoboticsScene::from_mjcf_str(
+            zero_delay_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load zero-delay sensor scene");
+        assert!(
+            !sc_zero.has_mjcf_sensor_history_or_noise(),
+            "delay=0 interval=0 without nsample must not falsely enable sensor history"
+        );
     }
 }

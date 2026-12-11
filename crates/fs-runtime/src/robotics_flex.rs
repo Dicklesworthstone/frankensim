@@ -36,7 +36,9 @@ use fs_contact::flex_passive_contact::{
 use fs_control::sim_control::{OuControlNoise, SimControlError};
 use fs_query::sdf::SdfGeometry;
 use fs_ga::{Se3, Vec3};
+use fs_io::asset_cache::pack_mjz_bundle;
 use fs_io::mjcf::{MjcfBody, MjcfDocument, MjcfFlexComp, MjcfParseOptions};
+use fs_io::mjcf_writer::{MjcfWriteOptions, write_mjcf_str, write_mjcf_with_options};
 use fs_io::{obj, ply, stl};
 use fs_math::det;
 use fs_mbd::sensors::{RoboticsSensorKind, SiteShape};
@@ -55,8 +57,8 @@ use fs_solid::flex_contact_step::{
 use fs_viz::debug_scene::perceptual_heatmap_rgba;
 
 use crate::robotics_import::{
-    CameraFrame, CameraOutputMask, LoadedRoboticsScene, RoboticsImportError, RoboticsImportOptions,
-    RoboticsSceneCheckpoint, StereoCameraPair, ZipReadLimits,
+    CameraFrame, CameraOutputMask, LoadedRoboticsScene, MjzPackReceipt, RoboticsImportError,
+    RoboticsImportOptions, RoboticsSceneCheckpoint, StereoCameraPair, ZipReadLimits,
 };
 use crate::robotics_sensors::RoboticsSensorBank;
 
@@ -814,6 +816,93 @@ impl LoadedFlexRoboticsScene {
             CompiledMjcfFlexComp::Shell2d(s) => s.friction_coeff = friction_coeff,
             CompiledMjcfFlexComp::Rod1d(r) => r.friction_coeff = friction_coeff,
         }
+    }
+
+    fn copyback_flexcomp(&self, fc: &mut MjcfFlexComp) {
+        if let Some(fidx) = self.flex_index_by_name(&fc.name) {
+            if let Some(mu) = self.flex_friction(fidx) {
+                let contact = fc.contact.get_or_insert_default();
+                contact.friction[0] = mu;
+            }
+            if let Some(rgba) = self.flex_rgba(fidx) {
+                fc.rgba = rgba;
+            }
+            if let Some((contype, conaffinity)) = self.flex_contact_mask(fidx) {
+                let contact = fc.contact.get_or_insert_default();
+                contact.contype = contype;
+                contact.conaffinity = conaffinity;
+            }
+        }
+    }
+
+    fn copyback_flexcomps_in_body_recursive(&self, body: &mut MjcfBody) {
+        for fc in &mut body.flexcomps {
+            self.copyback_flexcomp(fc);
+        }
+        for child in &mut body.children {
+            self.copyback_flexcomps_in_body_recursive(child);
+        }
+    }
+
+    /// Synchronize the retained source [`MjcfDocument`] with BOTH live rigid world /
+    /// actuator state (via [`LoadedRoboticsScene::sync_mjcf_from_live_model`]) AND live
+    /// deformable `<flexcomp>` properties (`contact.friction[0]`, `rgba`, `contact.contype`,
+    /// `contact.conaffinity`).
+    pub fn sync_mjcf_from_live_model(
+        &self,
+        include_live_keyframe: bool,
+    ) -> Result<MjcfDocument, FlexCompRuntimeError> {
+        let mut doc = self.scene.sync_mjcf_from_live_model(include_live_keyframe)?;
+        for fc in &mut doc.world_flexcomps {
+            self.copyback_flexcomp(fc);
+        }
+        for body in &mut doc.bodies {
+            self.copyback_flexcomps_in_body_recursive(body);
+        }
+        Ok(doc)
+    }
+
+    /// Export this live rigid + deformable scene (including any runtime `set_flex_friction`,
+    /// `set_flex_rgba`, `set_flex_contact_mask`, gravity, geom friction, or actuator updates)
+    /// to canonical radian MJCF XML.
+    pub fn export_mjcf_str(
+        &self,
+        include_live_keyframe: bool,
+    ) -> Result<String, FlexCompRuntimeError> {
+        self.export_mjcf_with_options(include_live_keyframe, MjcfWriteOptions::canonical())
+    }
+
+    /// Export this live rigid + deformable scene to MJCF XML using explicit [`MjcfWriteOptions`].
+    pub fn export_mjcf_with_options(
+        &self,
+        include_live_keyframe: bool,
+        options: MjcfWriteOptions,
+    ) -> Result<String, FlexCompRuntimeError> {
+        let doc = self.sync_mjcf_from_live_model(include_live_keyframe)?;
+        write_mjcf_with_options(&doc, options)
+            .map_err(|e| FlexCompRuntimeError::Import(RoboticsImportError::Export(e.to_string())))
+    }
+
+    /// Export this live rigid + deformable scene and all retained binary mesh assets to a
+    /// self-contained, byte-deterministic `STORED` `.mjz` archive.
+    pub fn export_mjz_bytes(
+        &self,
+        entry_xml_name: &str,
+        include_live_keyframe: bool,
+        zip_limits: ZipReadLimits,
+    ) -> Result<(Vec<u8>, MjzPackReceipt), FlexCompRuntimeError> {
+        let mut doc = self.sync_mjcf_from_live_model(include_live_keyframe)?;
+        let assets = self.scene.bundled_assets();
+        if !assets.is_empty() {
+            doc.compiler.mesh_dir = None;
+            doc.compiler.texture_dir = None;
+            doc.compiler.asset_dir = None;
+            doc.compiler.strip_path = false;
+        }
+        let xml = write_mjcf_str(&doc)
+            .map_err(|e| FlexCompRuntimeError::Import(RoboticsImportError::Export(e.to_string())))?;
+        pack_mjz_bundle(entry_xml_name, &xml, assets, zip_limits)
+            .map_err(|e| FlexCompRuntimeError::Import(RoboticsImportError::Export(e.to_string())))
     }
 
     /// Per-flexcomp step receipts from the most recent coupled step.
@@ -6743,5 +6832,25 @@ mod tests {
         assert_eq!(noisy_a, noisy_b);
         assert_ne!(noisy_a[0], delayed[0]);
         assert_ne!(noisy_a[0], noisy_c[0]);
+
+        // Live flex friction, RGBA, and contact bitmasks copy back losslessly through MJCF export -> reload!
+        hi_fric.set_flex_friction(0, 0.27).expect("set flex friction for export");
+        hi_fric
+            .set_flex_rgba(0, [0.1, 0.8, 0.2, 0.75])
+            .expect("set flex rgba for export");
+        hi_fric
+            .set_flex_contact_mask(0, 3, 5)
+            .expect("set flex mask for export");
+        let exported = hi_fric.export_mjcf_str(false).expect("export flex mjcf");
+        let reloaded = LoadedFlexRoboticsScene::from_mjcf_str(
+            &exported,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload exported flex mjcf");
+        assert!((reloaded.flex_friction(0).unwrap() - 0.27).abs() < 1.0e-9);
+        let rgba_re = reloaded.flex_rgba(0).unwrap();
+        assert!((rgba_re[1] - 0.8).abs() < 1.0e-9 && (rgba_re[3] - 0.75).abs() < 1.0e-9);
+        assert_eq!(reloaded.flex_contact_mask(0).unwrap(), (3, 5));
     }
 }

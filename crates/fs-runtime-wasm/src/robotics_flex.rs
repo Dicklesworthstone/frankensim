@@ -1238,20 +1238,22 @@ impl WasmFlexRoboticsScene {
 
     /// Export the live scene back to canonical MJCF XML (`mj_copyBack` bridge).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = exportMjcf))]
+    /// Export the live coupled rigid + deformable scene (including live flex friction,
+    /// RGBA, contact masks, gravity, geom friction, and actuator edits) to canonical MJCF XML.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = exportMjcf))]
     pub fn export_mjcf(&self, include_live_keyframe: bool) -> Result<String, String> {
         self.inner
-            .scene
             .export_mjcf_str(include_live_keyframe)
             .map_err(|e| flex_err("mjcf-export-failed", "export", e.to_string()))
     }
 
-    /// Export the live scene and any retained binary mesh assets to a deterministic
-    /// `STORED` `.mjz` archive (`model.xml` + `assets/*`) reloadable via [`Self::from_mjz`].
+    /// Export the live coupled rigid + deformable scene and any retained binary mesh assets
+    /// to a deterministic `STORED` `.mjz` archive (`model.xml` + `assets/*`) reloadable via
+    /// [`Self::from_mjz`].
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = exportMjz))]
     pub fn export_mjz(&self, include_live_keyframe: bool) -> Result<Vec<u8>, String> {
         let (bytes, _receipt) = self
             .inner
-            .scene
             .export_mjz_bytes("model.xml", include_live_keyframe, ZipReadLimits::default())
             .map_err(|e| flex_err("mjz-export-failed", "export", e.to_string()))?;
         Ok(bytes)
@@ -1711,27 +1713,26 @@ impl WasmFlexRoboticsScene {
         serialize_custom_data_json(&self.inner.scene)
     }
 
-    /// Restore a checkpoint captured by [`Self::checkpoint`] with 0-ULP replay parity.
+    /// Restore a checkpoint captured by [`Self::checkpoint`] atomically with 0-ULP replay parity.
     pub fn restore(&mut self, cp: &WasmFlexRoboticsCheckpoint) -> Result<(), String> {
+        let prev_inner_cp = self.inner.checkpoint_full();
         self.inner
             .restore_full(&cp.inner)
             .map_err(|e| flex_err("restore-failed", "restore", e.to_string()))?;
-        match &cp.delayed_bank {
+        let bank_res: Result<(), String> = match &cp.delayed_bank {
             None => {
                 self.delayed_sensors = None;
                 self.delayed_default_sampling = None;
+                Ok(())
             }
             Some((sampling, bank_cp)) => {
-                let mut restored = false;
                 if self.delayed_default_sampling == *sampling
                     && let Some(ref mut bank) = self.delayed_sensors
                 {
                     bank.restore(bank_cp).map_err(|e| {
                         flex_err("sensor-bank-restore-failed", "restore", e.to_string())
-                    })?;
-                    restored = true;
-                }
-                if !restored {
+                    })
+                } else {
                     let mut bank = self
                         .inner
                         .build_delayed_sensor_bank(*sampling, "wasm-flex-robotics-mjcf")
@@ -1743,8 +1744,13 @@ impl WasmFlexRoboticsScene {
                     })?;
                     self.delayed_sensors = Some(bank);
                     self.delayed_default_sampling = *sampling;
+                    Ok(())
                 }
             }
+        };
+        if let Err(err) = bank_res {
+            let _ = self.inner.restore_full(&prev_inner_cp);
+            return Err(err);
         }
         self.steps = cp.steps;
         self.clear_step_stats();
@@ -2289,12 +2295,16 @@ mod tests {
         assert!(scene.fluid_medium_json().contains("\"density_kg_m3\":0"));
         assert!(scene.set_equality_active(0, false).is_err());
 
-        // Live flex friction mutator + on-demand delayed sensors + checkpoint rollback parity.
+        // Live flex friction mutator + MJCF copyback export + checkpoint rollback parity.
         let cp_f = scene.checkpoint();
         assert!((scene.flex_friction(0).unwrap() - 0.9).abs() < 1e-12);
         scene.set_flex_friction(0, 0.15).expect("set flex friction");
         assert!((scene.flex_friction(0).unwrap() - 0.15).abs() < 1e-12);
         assert!(scene.set_flex_friction(0, -0.5).is_err());
+        let exported_flex = scene.export_mjcf(false).expect("export flex mjcf");
+        let reloaded_flex =
+            WasmFlexRoboticsScene::from_mjcf(&exported_flex).expect("reload flex mjcf");
+        assert!((reloaded_flex.flex_friction(0).unwrap() - 0.15).abs() < 1e-9);
         scene.restore(&cp_f).expect("restore flex friction cp");
         assert!((scene.flex_friction(0).unwrap() - 0.9).abs() < 1e-12);
     }

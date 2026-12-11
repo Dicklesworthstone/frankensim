@@ -669,27 +669,27 @@ impl WasmRoboticsScene {
         }
     }
 
-    /// Restore a previously captured [`WasmRoboticsCheckpoint`].
+    /// Restore a previously captured [`WasmRoboticsCheckpoint`] atomically (zero partial
+    /// state leaks if a foreign checkpoint fails sensor-bank validation).
     pub fn restore(&mut self, checkpoint: &WasmRoboticsCheckpoint) -> Result<(), String> {
+        let prev_scene_cp = self.scene.checkpoint_full();
         self.scene
             .restore_full(&checkpoint.inner)
             .map_err(|e| robotics_err("checkpoint-restore-failed", "restore", e.to_string()))?;
-        match &checkpoint.delayed_bank {
+        let bank_res: Result<(), String> = match &checkpoint.delayed_bank {
             None => {
                 self.delayed_sensors = None;
                 self.delayed_default_sampling = None;
+                Ok(())
             }
             Some((sampling, bank_cp)) => {
-                let mut restored = false;
                 if self.delayed_default_sampling == *sampling
                     && let Some(ref mut bank) = self.delayed_sensors
                 {
                     bank.restore(bank_cp).map_err(|e| {
                         robotics_err("sensor-bank-restore-failed", "restore", e.to_string())
-                    })?;
-                    restored = true;
-                }
-                if !restored {
+                    })
+                } else {
                     let mut bank = self
                         .scene
                         .build_delayed_sensor_bank(*sampling, "wasm-robotics-mjcf")
@@ -701,8 +701,13 @@ impl WasmRoboticsScene {
                     })?;
                     self.delayed_sensors = Some(bank);
                     self.delayed_default_sampling = *sampling;
+                    Ok(())
                 }
             }
+        };
+        if let Err(err) = bank_res {
+            let _ = self.scene.restore_full(&prev_scene_cp);
+            return Err(err);
         }
         self.active_drag = None;
         self.steps = checkpoint.steps;
@@ -3020,5 +3025,20 @@ mod tests {
             rt_step.delayed_sensors().expect("step delayed"),
             "stepInteractiveFrame must match stepCtrlDefault on delayedSensors to 0 ULPs"
         );
+
+        // Atomic restore check: restoring a foreign checkpoint from a same-nq scene with a
+        // DIFFERENT sensor bank must fail closed and leave live qpos & steps untouched!
+        let foreign_xml = xml.replace(
+            "<jointpos name=\"s_live\" joint=\"j\" nsample=\"0\" delay=\"0\"/>",
+            "",
+        );
+        let mut foreign = WasmRoboticsScene::from_mjcf(&foreign_xml).expect("load foreign");
+        foreign.step_ctrl_default(&[-3.0]).expect("step foreign");
+        let foreign_cp = foreign.checkpoint();
+        let q_before_bad = rt_step.qpos();
+        let steps_before_bad = rt_step.steps();
+        assert!(rt_step.restore(&foreign_cp).is_err());
+        assert_eq!(rt_step.qpos(), q_before_bad);
+        assert_eq!(rt_step.steps(), steps_before_bad);
     }
 }
