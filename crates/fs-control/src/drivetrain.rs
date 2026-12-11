@@ -2147,6 +2147,8 @@ impl DrivetrainSpec {
         let mut sum_tau_out = 0.0;
         let mut sum_tau_em = 0.0;
         let mut sum_current = 0.0;
+        let mut sum_k_out = 0.0;
+        let mut sum_d_out = 0.0;
         let mut copper_loss_j = 0.0;
         let mut core_loss_j = 0.0;
         let mut friction_dissipated_j = 0.0;
@@ -2453,6 +2455,16 @@ impl DrivetrainSpec {
             }
             let _ = r_end;
             let tau_out_sub = r_sec * f_final;
+            let r_sec2 = r_sec * r_sec;
+            if !(sm_0.in_deadzone && sm_next.in_deadzone) {
+                let k_sub_stage = if sm_mid_final.in_deadzone {
+                    0.5 * sm_next.k_el
+                } else {
+                    sm_mid_final.k_el
+                };
+                sum_k_out += (k_sub_stage + dahl_sigma) * r_sec2;
+                sum_d_out += c_eff_final * r_sec2;
+            }
 
             let p_copper = r_t * i_avg * i_avg;
             // Split actual applied dry friction power strictly between magnetic iron hysteresis
@@ -2540,8 +2552,8 @@ impl DrivetrainSpec {
             kte_error: end_eval.kte_error,
             moment_arm: end_eval.moment_arm,
             kinematic_joint_vel,
-            output_tangent_stiffness: end_eval.output_tangent_stiffness,
-            output_tangent_damping: end_eval.output_tangent_damping,
+            output_tangent_stiffness: end_eval.output_tangent_stiffness.max(sum_k_out * inv_n_sub),
+            output_tangent_damping: end_eval.output_tangent_damping.max(sum_d_out * inv_n_sub),
             motor_kinetic_j: 0.5
                 * self.motor.rotor_inertia_kg_m2
                 * cur.motor_vel_rad_s

@@ -24,8 +24,9 @@ use fs_runtime::robotics_import::{
 use fs_runtime::robotics_sensors::{RoboticsSensorBank, RoboticsSensorBankCheckpoint};
 use fs_runtime::robotics_world::{
     DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
-    GeomSurfaceVelocity, InverseFdConfig, PerturbConfig, PerturbMode, PerturbState, RoboticsWorld,
-    SimHistory, SmoothVelJacobianConfig, SpatialJacobian, StepControl, TransitionFdConfig,
+    DrivetrainCommand, GeomSurfaceVelocity, InverseFdConfig, PerturbConfig, PerturbMode,
+    PerturbState, RoboticsWorld, SimHistory, SmoothVelJacobianConfig, SpatialJacobian, StepControl,
+    TransitionFdConfig,
 };
 use fs_runtime::tactile::{
     TouchGridDeposition, TouchGridDescriptor, TouchGridSensor, TouchGridTarget,
@@ -214,6 +215,25 @@ impl WasmRoboticsScene {
         self.history
             .push(self.scene.world.time_s(), &self.snap_buf)
             .map_err(|e| robotics_err("history-push-failed", "step", e.to_string()))
+    }
+
+    fn rebuild_history_for_current_state(&mut self) -> Result<(), String> {
+        let slen = self.scene.scene_state_vector_len().max(1);
+        let mut history = SimHistory::with_byte_budget(slen, DEFAULT_WASM_HISTORY_BYTES)
+            .or_else(|_| SimHistory::with_capacity(slen, MIN_WASM_HISTORY_FRAMES))
+            .map_err(|e| robotics_err("history-init-failed", "drivetrain", e.to_string()))?;
+        let mut snap_buf = vec![0.0_f64; self.scene.scene_state_vector_len()];
+        if !snap_buf.is_empty() {
+            self.scene
+                .pack_scene_state_vector_into(&mut snap_buf)
+                .map_err(|e| robotics_err("history-pack-failed", "drivetrain", e.to_string()))?;
+            history
+                .push(self.scene.world.time_s(), &snap_buf)
+                .map_err(|e| robotics_err("history-push-failed", "drivetrain", e.to_string()))?;
+        }
+        self.history = history;
+        self.snap_buf = snap_buf;
+        Ok(())
     }
 }
 
@@ -1939,6 +1959,163 @@ impl WasmRoboticsScene {
         Ok(bytes)
     }
 
+    /// Attach a canonical real-world robotics actuator preset (`"harmonic_csf_20_100"`,
+    /// `"optimus_rotary_shoulder"`, `"optimus_linear_knee"`, `"unitree_g1_qdd_knee"`,
+    /// `"unitree_go2_qdd_hip"`, `"cycloidal_hip"`, `"optimus_hand_tendon_flexor"`,
+    /// `"optimus_hand_tendon_extensor"`) to a named joint or body, resizing the built-in
+    /// `SimHistory` ring to preserve 0-ULP timeline scrubbing across drivetrain states.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = attachDrivetrainPreset))]
+    pub fn attach_drivetrain_preset(
+        &mut self,
+        joint_or_body_name: &str,
+        preset_name: &str,
+    ) -> Result<usize, String> {
+        let id = self
+            .scene
+            .add_joint_drivetrain_preset_by_name(joint_or_body_name, preset_name)
+            .map_err(|e| robotics_err("drivetrain-attach-failed", "drivetrain", e.to_string()))?;
+        self.rebuild_history_for_current_state()?;
+        Ok(id)
+    }
+
+    /// Number of electromechanical joint drivetrains attached to this scene.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = drivetrainCount))]
+    #[must_use]
+    pub fn drivetrain_count(&self) -> usize {
+        self.scene.drivetrain_count()
+    }
+
+    /// Command desired output joint torque/force `[N·m]` (or `[N]`) for drivetrain `idx`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setDrivetrainTorqueCommand))]
+    pub fn set_drivetrain_torque_command(
+        &mut self,
+        idx: usize,
+        joint_torque_nm: f64,
+    ) -> Result<(), String> {
+        if !joint_torque_nm.is_finite() {
+            return Err(robotics_err(
+                "invalid-drivetrain-command",
+                "drivetrain",
+                "joint_torque_nm must be finite",
+            ));
+        }
+        self.scene
+            .set_drivetrain_command(idx, DrivetrainCommand::JointTorque(joint_torque_nm))
+            .map_err(|e| robotics_err("drivetrain-command-failed", "drivetrain", e.to_string()))
+    }
+
+    /// Command direct motor q-axis current `[A]` for drivetrain `idx`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setDrivetrainCurrentCommand))]
+    pub fn set_drivetrain_current_command(
+        &mut self,
+        idx: usize,
+        motor_current_a: f64,
+    ) -> Result<(), String> {
+        if !motor_current_a.is_finite() {
+            return Err(robotics_err(
+                "invalid-drivetrain-command",
+                "drivetrain",
+                "motor_current_a must be finite",
+            ));
+        }
+        self.scene
+            .set_drivetrain_command(idx, DrivetrainCommand::MotorCurrentA(motor_current_a))
+            .map_err(|e| robotics_err("drivetrain-command-failed", "drivetrain", e.to_string()))
+    }
+
+    /// Command a joint-side or motor-encoder-side PD + feedforward servo on drivetrain `idx`.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setDrivetrainPdCommand))]
+    pub fn set_drivetrain_pd_command(
+        &mut self,
+        idx: usize,
+        target_q: f64,
+        target_qd: f64,
+        kp: f64,
+        kd: f64,
+        ff_torque: f64,
+        motor_encoder_side: bool,
+    ) -> Result<(), String> {
+        if !(target_q.is_finite()
+            && target_qd.is_finite()
+            && kp.is_finite()
+            && kp >= 0.0
+            && kd.is_finite()
+            && kd >= 0.0
+            && ff_torque.is_finite())
+        {
+            return Err(robotics_err(
+                "invalid-drivetrain-command",
+                "drivetrain",
+                "PD command requires finite targets/ff and nonnegative kp, kd",
+            ));
+        }
+        let cmd = if motor_encoder_side {
+            DrivetrainCommand::MotorEncoderPd {
+                target_q,
+                target_qd,
+                kp_joint: kp,
+                kd_joint: kd,
+                ff_torque,
+            }
+        } else {
+            DrivetrainCommand::JointPd {
+                target_q,
+                target_qd,
+                kp,
+                kd,
+                ff_torque,
+            }
+        };
+        self.scene
+            .set_drivetrain_command(idx, cmd)
+            .map_err(|e| robotics_err("drivetrain-command-failed", "drivetrain", e.to_string()))
+    }
+
+    /// Export live electromechanical state & last-step telemetry for drivetrain `idx` as canonical JSON.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = drivetrainTelemetryJson))]
+    pub fn drivetrain_telemetry_json(&self, idx: usize) -> Result<String, String> {
+        let st = self.scene.drivetrain_state(idx).ok_or_else(|| {
+            robotics_err(
+                "drivetrain-index-out-of-range",
+                "drivetrain",
+                format!("drivetrain index {idx} out of range"),
+            )
+        })?;
+        let mut out = String::with_capacity(512);
+        let _ = write!(
+            out,
+            "{{\"index\":{idx},\"motorPosRad\":{},\"motorVelRadS\":{},\"motorCurrentA\":{},\"hysteresisZ\":{},\"windingTempK\":{}",
+            st.motor_pos_rad,
+            st.motor_vel_rad_s,
+            st.motor_current_a,
+            st.hysteresis_z,
+            st.winding_temp_k
+        );
+        if let Some(rec) = self.scene.last_drivetrain_receipt(idx) {
+            let _ = write!(
+                out,
+                ",\"hasReceipt\":true,\"outputTorqueNm\":{},\"transmissionDeflection\":{},\"kteError\":{},\"momentArm\":{},\"thermalDeratingFactor\":{},\"totalDissipatedJ\":{},\"electricalInputJ\":{},\"isSticking\":{},\"isBackdriving\":{},\"voltageLimited\":{},\"inBacklashOrSlack\":{},\"ratchetingOrOverloadClipped\":{}",
+                rec.output_torque_nm,
+                rec.transmission_deflection,
+                rec.kte_error,
+                rec.moment_arm,
+                rec.thermal_derating_factor,
+                rec.total_dissipated_j(),
+                rec.electrical_input_j,
+                rec.is_sticking,
+                rec.is_backdriving,
+                rec.voltage_limited,
+                rec.in_backlash_or_slack,
+                rec.ratcheting_or_overload_clipped
+            );
+        } else {
+            out.push_str(",\"hasReceipt\":false");
+        }
+        out.push('}');
+        Ok(out)
+    }
+
     /// Populate and export a canonical JSON array of [`DebugPrimitive`] overlays
     /// (contact discs/arrows/friction cones, inertia boxes, tendons, camera frustums)
     /// ready for WebGL / Three.js / Canvas rendering.
@@ -3135,5 +3312,47 @@ mod tests {
             rt.evaluate_tactile_taxels_at_site("pad_site", 0, 2, 0.01, 0.01, 0.0, false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn wasm_robotics_drivetrain_presets_step_telemetry_and_history_scrub_0_ulp() {
+        let xml = r#"<mujoco model="wasm_optimus_drivetrain">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="arm" pos="0 0 1.0">
+      <joint name="shoulder_pitch" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" fromto="0 0 0 0.35 0 0" size="0.035" mass="2.0"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut rt = WasmRoboticsScene::from_mjcf(xml).expect("load wasm arm");
+        let id = rt
+            .attach_drivetrain_preset("shoulder_pitch", "optimus_rotary_shoulder")
+            .expect("attach harmonic preset");
+        assert_eq!(id, 0);
+        assert_eq!(rt.drivetrain_count(), 1);
+        assert!(rt.attach_drivetrain_preset("shoulder_pitch", "nonexistent").is_err());
+
+        rt.set_drivetrain_pd_command(id, -0.35, 0.0, 220.0, 22.0, 0.0, true)
+            .expect("set motor-encoder PD");
+        for _ in 0..40 {
+            rt.step_ctrl_default(&[]).expect("step 1");
+        }
+        let cursor_mid = rt.history_cursor();
+        for _ in 0..40 {
+            rt.step_ctrl_default(&[]).expect("step 2");
+        }
+        let q_end = rt.qpos()[0];
+        let tel_end = rt.drivetrain_telemetry_json(id).expect("telemetry json");
+        assert!(q_end < -0.15, "harmonic shoulder must lift arm in WASM scene: q={q_end}");
+        assert!(tel_end.contains("\"hasReceipt\":true") && tel_end.contains("\"windingTempK\":"));
+
+        // Scrub back to mid-frame and replay 40 steps -> 0-ULP bit-identical!
+        assert!(rt.scrub_history_to(cursor_mid).expect("scrub back"));
+        for _ in 0..40 {
+            rt.step_ctrl_default(&[]).expect("replay");
+        }
+        assert_eq!(rt.qpos()[0].to_bits(), q_end.to_bits());
+        assert_eq!(rt.drivetrain_telemetry_json(id).expect("tel replay"), tel_end);
     }
 }

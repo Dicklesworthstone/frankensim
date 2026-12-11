@@ -62,6 +62,9 @@ use fs_control::dcmotor::{
     LugreParams, SaturationParams, ThermalParams, motor_constant_geometric_mean,
     solve_datasheet_ke_from_resistance,
 };
+use fs_control::drivetrain::{
+    DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt,
+};
 use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp};
 use fs_exec::Cx;
 use fs_ga::{Quat, Se3, So3, Vec3};
@@ -2112,6 +2115,96 @@ impl LoadedRoboticsScene {
         self.world.step(dt_s, cmd)
     }
 
+    /// Attach an electromechanical [`DrivetrainSpec`] (harmonic drive, QDD planetary gearbox,
+    /// planetary roller/ball screw with optional triangle-law crank-slider linkage, cycloidal
+    /// reducer, or Capstan-wrap tendon) onto a named joint or surviving link body.
+    ///
+    /// Once attached, [`Self::step_ctrl`], [`Self::step_ctrl_default`],
+    /// [`Self::step_ctrl_with_perturb`], and [`Self::step_interactive_frame_ctrl`]
+    /// automatically step all attached drivetrains with exact 2x2 Schur-complement implicit
+    /// folding, and [`Self::checkpoint_full`] / [`Self::restore_full`] preserve all drivetrain
+    /// states 0-ULP bit-identically.
+    pub fn add_joint_drivetrain_by_name(
+        &mut self,
+        joint_or_body_name: &str,
+        spec: DrivetrainSpec,
+    ) -> Result<usize, RoboticsImportError> {
+        let link_index = self
+            .joint_link_by_name
+            .get(joint_or_body_name)
+            .or_else(|| self.link_index_by_name.get(joint_or_body_name))
+            .copied()
+            .ok_or_else(|| RoboticsImportError::UnresolvedContactReference {
+                context: "add_joint_drivetrain",
+                name: joint_or_body_name.to_owned(),
+            })?;
+        Ok(self.world.add_joint_drivetrain(link_index, spec)?)
+    }
+
+    /// Attach a canonical representative real-world actuator preset by name
+    /// (see [`DrivetrainSpec::from_preset_name`]) onto a named joint or surviving link body.
+    pub fn add_joint_drivetrain_preset_by_name(
+        &mut self,
+        joint_or_body_name: &str,
+        preset_name: &str,
+    ) -> Result<usize, RoboticsImportError> {
+        let spec = DrivetrainSpec::from_preset_name(preset_name).ok_or_else(|| {
+            RoboticsImportError::InvalidParameter {
+                field: "preset_name",
+                detail: format!(
+                    "unknown drivetrain preset {preset_name:?}; expected one of \
+                     harmonic_csf_20_100, optimus_rotary_shoulder, optimus_linear_knee, \
+                     unitree_g1_qdd_knee, unitree_go2_qdd_hip, cycloidal_hip, \
+                     optimus_hand_tendon_flexor, optimus_hand_tendon_extensor"
+                ),
+            }
+        })?;
+        self.add_joint_drivetrain_by_name(joint_or_body_name, spec)
+    }
+
+    /// Number of electromechanical joint drivetrains attached to [`Self::world`].
+    #[must_use]
+    pub fn drivetrain_count(&self) -> usize {
+        self.world.drivetrain_count()
+    }
+
+    /// Inspect an attached [`DrivetrainSpec`] by index.
+    #[must_use]
+    pub fn drivetrain_spec(&self, idx: usize) -> Option<&DrivetrainSpec> {
+        self.world.drivetrain_spec(idx)
+    }
+
+    /// Inspect the live [`DrivetrainState`] for drivetrain `idx`.
+    #[must_use]
+    pub fn drivetrain_state(&self, idx: usize) -> Option<DrivetrainState> {
+        self.world.drivetrain_state(idx)
+    }
+
+    /// Inspect the last committed [`DrivetrainStepReceipt`] for drivetrain `idx`.
+    #[must_use]
+    pub fn last_drivetrain_receipt(&self, idx: usize) -> Option<DrivetrainStepReceipt> {
+        self.world.last_drivetrain_receipt(idx)
+    }
+
+    /// Store a persistent [`DrivetrainCommand`] for drivetrain `idx` (applied automatically
+    /// on every [`Self::step_ctrl`] / interactive frame).
+    pub fn set_drivetrain_command(
+        &mut self,
+        idx: usize,
+        command: DrivetrainCommand,
+    ) -> Result<(), RoboticsWorldError> {
+        self.world.set_drivetrain_command(idx, command)
+    }
+
+    /// Overwrite the live [`DrivetrainState`] for drivetrain `idx`.
+    pub fn set_drivetrain_state(
+        &mut self,
+        idx: usize,
+        state: DrivetrainState,
+    ) -> Result<(), RoboticsWorldError> {
+        self.world.set_drivetrain_state(idx, state)
+    }
+
     /// Compute the exact signed geometric surface distance and closest-point witness pair
     /// `fromto[6]` between two named colliding geoms up to cutoff `distmax >= 0`
     /// (MuJoCo `mj_geomDistance`, non-mutating).
@@ -4037,7 +4130,12 @@ impl LoadedRoboticsScene {
                 return Err(err.into());
             }
         }
-        match self.world.step(dt_s, &cmd) {
+        let step_result = if self.world.drivetrain_count() > 0 {
+            self.world.step_drivetrains(dt_s, &cmd)
+        } else {
+            self.world.step(dt_s, &cmd)
+        };
+        match step_result {
             Ok(report) => {
                 self.actuator_states = next_states;
                 self.world.set_actuator_readbacks(
@@ -13668,5 +13766,89 @@ endsolid unit_cube
             sc_pair_sdf.world.geom(0).expect("slab_sdf").shape,
             WorldShape::OctreeSdf(_)
         ));
+    }
+
+    #[test]
+    fn mjcf_wave110_scene_drivetrain_presets_step_ctrl_and_history_scrub_0_ulp() {
+        let xml = r#"<mujoco model="optimus_arm_drivetrain_scene">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="shoulder_link" pos="0 0 1.2">
+      <joint name="shoulder_pitch" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" fromto="0 0 0 0.35 0 0" size="0.04" mass="2.5"/>
+      <body name="elbow_link" pos="0.35 0 0">
+        <joint name="elbow_pitch" type="hinge" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 0 0.30 0 0" size="0.035" mass="1.8"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load arm scene");
+        let id_sh = sc
+            .add_joint_drivetrain_preset_by_name("shoulder_pitch", "optimus_rotary_shoulder")
+            .expect("attach shoulder harmonic");
+        let id_el = sc
+            .add_joint_drivetrain_preset_by_name("elbow_pitch", "unitree_g1_qdd_knee")
+            .expect("attach elbow qdd");
+        assert_eq!((id_sh, id_el), (0, 1));
+        assert_eq!(sc.drivetrain_count(), 2);
+
+        sc.set_drivetrain_command(
+            id_sh,
+            DrivetrainCommand::MotorEncoderPd {
+                target_q: -0.35,
+                target_qd: 0.0,
+                kp_joint: 220.0,
+                kd_joint: 22.0,
+                ff_torque: 0.0,
+            },
+        )
+        .unwrap();
+        sc.set_drivetrain_command(
+            id_el,
+            DrivetrainCommand::JointPd {
+                target_q: -0.25,
+                target_qd: 0.0,
+                kp: 120.0,
+                kd: 12.0,
+                ff_torque: 0.0,
+            },
+        )
+        .unwrap();
+
+        for _ in 0..40 {
+            sc.step_ctrl_default(&[]).expect("pre-snap step");
+        }
+        let mut snap = vec![0.0_f64; sc.scene_state_vector_len()];
+        sc.pack_scene_state_vector_into(&mut snap).expect("pack");
+        let t_snap = sc.world.time_s();
+
+        for _ in 0..60 {
+            sc.step_ctrl_default(&[]).expect("run 1");
+        }
+        let q1 = sc.world.qpos().to_vec();
+        let st_sh_1 = sc.drivetrain_state(id_sh).unwrap();
+        let st_el_1 = sc.drivetrain_state(id_el).unwrap();
+        assert!(
+            q1[0] < -0.15 && q1[1] < -0.10,
+            "attached harmonic shoulder & QDD elbow must lift arm under step_ctrl: q={q1:?}"
+        );
+        assert!(sc.last_drivetrain_receipt(id_sh).unwrap().total_dissipated_j() > 0.0);
+
+        // Restore via packed scene_state_vector (the exact path used by SimHistory scrubbing!)
+        // and verify 0-ULP bit-identical replay of BOTH joint qpos AND drivetrain states!
+        sc.restore_scene_state_vector(t_snap, &snap).expect("restore state vec");
+        for _ in 0..60 {
+            sc.step_ctrl_default(&[]).expect("run 2");
+        }
+        assert_eq!(sc.world.qpos()[0].to_bits(), q1[0].to_bits());
+        assert_eq!(sc.world.qpos()[1].to_bits(), q1[1].to_bits());
+        assert_eq!(sc.drivetrain_state(id_sh).unwrap(), st_sh_1);
+        assert_eq!(sc.drivetrain_state(id_el).unwrap(), st_el_1);
     }
 }

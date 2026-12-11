@@ -3096,6 +3096,10 @@ impl RoboticsWorld {
         for eq in self.equalities.constraints() {
             mix(&mut h, eq.row_count() as u64);
         }
+        mix(&mut h, self.joint_drivetrains.len() as u64);
+        for dt in &self.joint_drivetrains {
+            mix(&mut h, dt.link_index as u64);
+        }
         h
     }
 
@@ -5361,56 +5365,75 @@ impl RoboticsWorld {
                 "drivetrain_commands length mismatch with attached drivetrains",
             ));
         }
-        if self.joint_drivetrains.is_empty() {
+        if self.joint_drivetrains.is_empty() || !self.config.enable_actuation {
             return self.step(dt_s, base_command);
         }
 
-        let mut next_states = Vec::with_capacity(self.joint_drivetrains.len());
-        let mut next_receipts = Vec::with_capacity(self.joint_drivetrains.len());
+        let mut q_before = Vec::with_capacity(self.joint_drivetrains.len());
         let mut cmd = base_command.clone();
 
         for (idx, attached) in self.joint_drivetrains.iter().enumerate() {
             let q = self.qpos[attached.qpos_index];
             let qd = self.qvel[attached.dof_index];
-            let (st_next, rec) = attached
+            q_before.push(q);
+            let (_st_pred, rec) = attached
                 .spec
                 .step(&self.drivetrain_states[idx], drivetrain_commands[idx], q, qd, dt_s)
                 .map_err(RoboticsWorldError::Drivetrain)?;
-            // Exact 2x2 Schur-complement implicit folding for `DiscreteMetric`:
-            // - When rotor is sticking (`rec.is_sticking`), rotor is fixed (`alpha = 1, v_kin = 0`),
-            //   folding full `(k_out, d_out)` to lock the joint rigidly without drift.
-            // - When rotor is moving, series impedance `alpha = J_ref / (J_ref + h d_out + h^2 k_out)`
-            //   and moving reference velocity `v_kin = omega_next / (N * r)` recover exact
-            //   reflected rotor inertia in the rigid limit with ZERO phantom drag during free motion!
+            // Exact 2x2 Schur-complement implicit linearization around `qd` for `DiscreteMetric`:
+            // Because `drivetrain.step` integrated the rotor response for joint velocity `qd`,
+            // the incremental reaction for any joint velocity change `(v_next - qd)` is
+            // `-(d_eff + h * k_eff) * (v_next - qd)` with:
+            //   - `alpha = 1` when sticking (locks the joint rigidly at full `(k_out, d_out)`),
+            //   - `alpha = J_ref / (J_ref + h d_out + h^2 k_out)` when moving (exact reflected
+            //     rotor inertia in the rigid limit, ZERO double-counting of rotor wind-up, and
+            //     ZERO phantom viscous drag at constant joint velocity `v_next == qd`!).
             let d = attached.dof_index;
             let k_out = rec.output_tangent_stiffness;
             let d_out = rec.output_tangent_damping;
             let j_ref = attached.spec.reflected_inertia_at(q).unwrap_or(0.0);
             let s_step = dt_s * d_out + dt_s * dt_s * k_out;
-            let (alpha, v_kin) = if rec.is_sticking || j_ref <= 0.0 || s_step <= 0.0 {
-                (1.0, 0.0)
+            let alpha = if rec.is_sticking || j_ref <= 0.0 || s_step <= 0.0 {
+                1.0
             } else {
-                let a = j_ref / (j_ref + s_step);
-                let r = rec.moment_arm;
-                let vk = if r.abs() > 1.0e-9 {
-                    st_next.motor_vel_rad_s / (attached.spec.transmission.ratio() * r)
-                } else {
-                    0.0
-                };
-                (a, vk)
+                j_ref / (j_ref + s_step)
             };
             let k_eff = alpha * k_out;
             let d_eff = alpha * d_out;
-            cmd.qfrc_act_other[d] += rec.output_torque_nm
-                + d_eff * qd
-                + k_eff * (dt_s * v_kin + cmd.act_displacement[d]);
-            cmd.act_stiffness[d] += k_eff;
-            cmd.act_damping[d] += d_eff;
+            // Fold `d_fold = d_eff + h * k_eff` into `act_damping` (and compensate `+d_fold * qd`
+            // in `qfrc_act_other`) so `M + h * d_eff + h^2 * k_eff` is ALWAYS active across every
+            // integrator (including `ImplicitFast` where `act_stiffness` is not in `efm_diag`!)
+            // with exact torque `rec.output_torque_nm` at `v_next == qd` and zero crosstalk!
+            let d_fold = d_eff + dt_s * k_eff;
+            cmd.qfrc_act_other[d] += rec.output_torque_nm + d_fold * qd;
+            cmd.act_damping[d] += d_fold;
+        }
+
+        let report = self.step(dt_s, &cmd)?;
+
+        // Symplectic post-step reconciliation: re-integrate every rotor from its pre-step state
+        // along the ACTUAL joint trajectory `(q_before -> q_before + dt_s * v_next)` produced by
+        // `DiscreteMetric`, eliminating 1-step operator-splitting phase-lag ringing on light
+        // distal links (humanoid ankles and wrists) coupled to stiff gearboxes.
+        let mut next_states = Vec::with_capacity(self.joint_drivetrains.len());
+        let mut next_receipts = Vec::with_capacity(self.joint_drivetrains.len());
+        for (idx, attached) in self.joint_drivetrains.iter().enumerate() {
+            let q0 = q_before[idx];
+            let v_actual = self.qvel[attached.dof_index];
+            let (st_next, rec) = attached
+                .spec
+                .step(
+                    &self.drivetrain_states[idx],
+                    drivetrain_commands[idx],
+                    q0,
+                    v_actual,
+                    dt_s,
+                )
+                .map_err(RoboticsWorldError::Drivetrain)?;
             next_states.push(st_next);
             next_receipts.push(Some(rec));
         }
 
-        let report = self.step(dt_s, &cmd)?;
         self.drivetrain_states = next_states;
         self.drivetrain_commands.copy_from_slice(drivetrain_commands);
         self.last_drivetrain_receipts = next_receipts;
@@ -5607,10 +5630,11 @@ impl RoboticsWorld {
             + self.qvel.len()
             + self.joint_plastic.as_slice().len()
             + self.tendon_plastic.len()
+            + self.drivetrain_states.len() * 5
     }
 
-    /// Pack `[qpos | qvel | joint_plastic | tendon_plastic]` into `out` with zero heap
-    /// allocations (for feeding [`SimHistory::push`]).
+    /// Pack `[qpos | qvel | joint_plastic | tendon_plastic | drivetrain_states]` into `out`
+    /// with zero heap allocations (for feeding [`SimHistory::push`]).
     pub fn pack_state_vector_into(&self, out: &mut [f64]) -> Result<(), RoboticsWorldError> {
         let expected = self.state_vector_len();
         if out.len() != expected {
@@ -5631,11 +5655,20 @@ impl RoboticsWorld {
         out[nq..nq + nv].copy_from_slice(&self.qvel);
         out[nq + nv..nq + nv + np].copy_from_slice(jp);
         out[nq + nv + np..nq + nv + np + nt].copy_from_slice(&self.tendon_plastic);
+        let mut off = nq + nv + np + nt;
+        for st in &self.drivetrain_states {
+            out[off] = st.motor_pos_rad;
+            out[off + 1] = st.motor_vel_rad_s;
+            out[off + 2] = st.motor_current_a;
+            out[off + 3] = st.hysteresis_z;
+            out[off + 4] = st.winding_temp_k;
+            off += 5;
+        }
         Ok(())
     }
 
-    /// Atomically restore `[qpos | qvel | joint_plastic | tendon_plastic]` at `time_s`
-    /// (from a [`SimHistory`] scrub snapshot), leaving live state untouched on any error.
+    /// Atomically restore `[qpos | qvel | joint_plastic | tendon_plastic | drivetrain_states]`
+    /// at `time_s` (from a [`SimHistory`] scrub snapshot), leaving live state untouched on any error.
     pub fn restore_state_vector(
         &mut self,
         time_s: f64,
@@ -5669,17 +5702,35 @@ impl RoboticsWorld {
         let qvel = &state[nq..nq + nv];
         let jp_slice = &state[nq + nv..nq + nv + np];
         let tp_slice = &state[nq + nv + np..nq + nv + np + nt];
+        let dt_slice = &state[nq + nv + np + nt..];
 
-        // Validate plastic layout before mutating live state.
+        // Validate plastic & drivetrain states before mutating live state.
         let mut next_jp = self.joint_plastic.clone();
         if np > 0 {
             next_jp
                 .decode_from(&self.model, jp_slice)
                 .map_err(RoboticsWorldError::Articulated)?;
         }
+        let mut next_dt_states = Vec::with_capacity(self.joint_drivetrains.len());
+        for (idx, attached) in self.joint_drivetrains.iter().enumerate() {
+            let base_i = idx * 5;
+            let st = DrivetrainState {
+                motor_pos_rad: dt_slice[base_i],
+                motor_vel_rad_s: dt_slice[base_i + 1],
+                motor_current_a: dt_slice[base_i + 2],
+                hysteresis_z: dt_slice[base_i + 3],
+                winding_temp_k: dt_slice[base_i + 4],
+            };
+            attached
+                .spec
+                .validate_state(&st)
+                .map_err(RoboticsWorldError::Drivetrain)?;
+            next_dt_states.push(st);
+        }
         self.reset_state(time_s, qpos, qvel)?;
         self.joint_plastic = next_jp;
         self.tendon_plastic.copy_from_slice(tp_slice);
+        self.drivetrain_states = next_dt_states;
         if !self.tendons.is_empty() && tp_slice.iter().any(|&v| v != 0.0) {
             let base = BaseState::stationary(Se3::identity());
             let fk = forward_kinematics_into(
@@ -19081,8 +19132,225 @@ mod tests {
             let st2 = world.drivetrain_state(i).unwrap();
             assert_eq!(st2.motor_pos_rad.to_bits(), dt_states_run1[i].motor_pos_rad.to_bits());
             assert_eq!(st2.motor_vel_rad_s.to_bits(), dt_states_run1[i].motor_vel_rad_s.to_bits());
+            assert_eq!(st2.motor_current_a.to_bits(), dt_states_run1[i].motor_current_a.to_bits());
             assert_eq!(st2.hysteresis_z.to_bits(), dt_states_run1[i].hysteresis_z.to_bits());
             assert_eq!(st2.winding_temp_k.to_bits(), dt_states_run1[i].winding_temp_k.to_bits());
         }
+    }
+
+    #[test]
+    fn wave110_unitree_g1_29dof_full_drivetrain_antagonistic_tendon_and_topology_hash() {
+        use fs_mbd::robot_models::unitree_g1_29dof;
+
+        // 1. Full 29-DoF Unitree G1 humanoid equipped with 29 real electromechanical drivetrains
+        //    matched to each joint's actual G1 torque class (QDD legs, harmonic waist, compact QDD
+        //    shoulders/elbows, and 5 N·m wrist actuators) stepping closed-loop under gravity!
+        let g1_catalog = unitree_g1_29dof().expect("unitree_g1_29dof");
+        let joint_torque_limits: Vec<f64> = g1_catalog
+            .joints()
+            .iter()
+            .map(|j| j.effort_newton_metres)
+            .collect();
+        let g1_model = Arc::new(g1_catalog.into_model());
+        let nq = g1_model.qpos_count();
+        let nv = g1_model.dof_count();
+        assert_eq!((nq, nv), (29, 29));
+        let mut g1_world = RoboticsWorld::new(
+            Arc::clone(&g1_model),
+            vec![0.0; nq],
+            vec![0.0; nv],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("g1 world");
+        for li in 1..g1_model.link_count() {
+            let effort = joint_torque_limits.get(li - 1).copied().unwrap_or(25.0);
+            let spec = if effort >= 80.0 {
+                DrivetrainSpec::unitree_g1_qdd_knee_class()
+            } else if li >= 13 && li <= 15 {
+                DrivetrainSpec::optimus_rotary_shoulder_class()
+            } else if effort >= 20.0 {
+                DrivetrainSpec::unitree_go2_qdd_hip_class()
+            } else {
+                // Compact zero-backlash preloaded G1 wrist servo (~5 N·m class).
+                let mut wrist = DrivetrainSpec::unitree_go2_qdd_hip_class();
+                wrist.motor.rotor_inertia_kg_m2 = 1.5e-5;
+                wrist.motor.peak_current_a = 12.0;
+                wrist.motor.continuous_current_a = 5.0;
+                if let TransmissionKind::PlanetaryQdd {
+                    ref mut backlash_half_rad,
+                    ref mut peak_torque_nm,
+                    ..
+                } = wrist.transmission
+                {
+                    *backlash_half_rad = 0.0;
+                    *peak_torque_nm = Some(effort.max(5.0));
+                }
+                wrist
+            };
+            g1_world.add_joint_drivetrain(li, spec).expect("attach g1 drivetrain");
+        }
+        assert_eq!(g1_world.drivetrain_count(), 29);
+
+        let mut cmds = Vec::with_capacity(29);
+        for d in 0..29 {
+            let effort = joint_torque_limits.get(d).copied().unwrap_or(25.0);
+            let target_q = match d {
+                3 | 9 => 0.35,   // left/right knee flexion
+                15 | 22 => -0.4, // left/right shoulder pitch raise
+                _ => 0.0,
+            };
+            // Effort-tiered PD gains matching real Unitree G1 leg/ankle/waist/arm/wrist inertias.
+            let (kp, kd) = if effort >= 100.0 {
+                (120.0, 8.0)
+            } else if effort >= 70.0 {
+                (60.0, 5.0)
+            } else if effort >= 20.0 {
+                (20.0, 2.0)
+            } else {
+                (2.0, 0.25)
+            };
+            cmds.push(DrivetrainCommand::JointPd {
+                target_q,
+                target_qd: 0.0,
+                kp,
+                kd,
+                ff_torque: 0.0,
+            });
+        }
+        let zero_cmd = WorldCommand::zero(nv);
+        // Step at Unitree G1's real 1 kHz low-level actuator control rate (`dt = 0.001 s`).
+        for _ in 0..100 {
+            g1_world
+                .step_with_drivetrains(0.001, &zero_cmd, &cmds)
+                .expect("g1 29-DoF drivetrain step");
+        }
+        let cp = g1_world.checkpoint();
+        for _ in 0..80 {
+            g1_world
+                .step_with_drivetrains(0.001, &zero_cmd, &cmds)
+                .expect("g1 run 1");
+        }
+        let q1 = g1_world.qpos().to_vec();
+        assert!(q1.iter().all(|v| v.is_finite()));
+        assert!(
+            q1[3] > 0.15 && q1[9] > 0.15 && q1[15] < -0.15 && q1[22] < -0.15,
+            "Unitree G1 29-DoF joints must track knee bend & shoulder raise: l_knee={}, r_knee={}, l_sh={}, r_sh={}",
+            q1[3],
+            q1[9],
+            q1[15],
+            q1[22]
+        );
+        // 0-ULP checkpoint/restore replay across all 29 joints & 29 drivetrains!
+        g1_world.restore(&cp).expect("restore g1");
+        for _ in 0..80 {
+            g1_world
+                .step_with_drivetrains(0.001, &zero_cmd, &cmds)
+                .expect("g1 run 2");
+        }
+        for d in 0..29 {
+            assert_eq!(g1_world.qpos()[d].to_bits(), q1[d].to_bits());
+        }
+
+        // 2. Antagonistic flexor + extensor Capstan tendons attached to the SAME revolute finger joint!
+        let finger_link = Link::new(
+            "index_finger",
+            None,
+            Se3::identity(),
+            JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).expect("finger rev"),
+            iso_inertia(0.04, 2.0e-4),
+        );
+        let finger_model = Arc::new(ArticulatedModel::new(vec![finger_link]).expect("finger model"));
+        let mut fworld = RoboticsWorld::new(
+            finger_model,
+            vec![0.0],
+            vec![0.0],
+            RoboticsWorldConfig {
+                gravity_world: [0.0; 3],
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("fworld");
+        let id_flex = fworld
+            .add_joint_drivetrain(0, DrivetrainSpec::optimus_hand_tendon_class())
+            .expect("attach flexor");
+        let id_ext = fworld
+            .add_joint_drivetrain(0, DrivetrainSpec::optimus_hand_tendon_extensor_class())
+            .expect("attach extensor");
+        assert_eq!((id_flex, id_ext), (0, 1));
+
+        let fzero = WorldCommand::zero(1);
+        for _ in 0..40 {
+            fworld
+                .step_with_drivetrains(
+                    0.002,
+                    &fzero,
+                    &[
+                        DrivetrainCommand::MotorCurrentA(1.5),
+                        DrivetrainCommand::MotorCurrentA(0.0),
+                    ],
+                )
+                .expect("flexor pull");
+        }
+        let q_flexed = fworld.qpos()[0];
+        assert!(q_flexed > 0.05, "flexor tendon must flex finger +q, got {q_flexed}");
+
+        fworld.reset_state(0.0, &[0.0], &[0.0]).expect("reset finger");
+        for _ in 0..40 {
+            fworld
+                .step_with_drivetrains(
+                    0.002,
+                    &fzero,
+                    &[
+                        DrivetrainCommand::MotorCurrentA(0.0),
+                        DrivetrainCommand::MotorCurrentA(1.5),
+                    ],
+                )
+                .expect("extensor pull");
+        }
+        let q_extended = fworld.qpos()[0];
+        assert!(
+            q_extended < -0.05,
+            "extensor tendon must extend finger -q, got {q_extended}"
+        );
+
+        // 3. Cross-link drivetrain checkpoint refusal via topology_hash!
+        let l0 = Link::new(
+            "j0",
+            None,
+            Se3::identity(),
+            JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).unwrap(),
+            iso_inertia(1.0, 0.02),
+        );
+        let l1 = Link::new(
+            "j1",
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).unwrap(),
+            iso_inertia(1.0, 0.02),
+        );
+        let pair_model = Arc::new(ArticulatedModel::new(vec![l0, l1]).unwrap());
+        let mut wa = RoboticsWorld::new(
+            Arc::clone(&pair_model),
+            vec![0.0, 0.0],
+            vec![0.0, 0.0],
+            RoboticsWorldConfig::default(),
+        )
+        .unwrap();
+        let mut wb = RoboticsWorld::new(
+            pair_model,
+            vec![0.0, 0.0],
+            vec![0.0, 0.0],
+            RoboticsWorldConfig::default(),
+        )
+        .unwrap();
+        wa.add_joint_drivetrain(0, DrivetrainSpec::unitree_go2_qdd_hip_class())
+            .unwrap();
+        wb.add_joint_drivetrain(1, DrivetrainSpec::unitree_go2_qdd_hip_class())
+            .unwrap();
+        let cpa = wa.checkpoint();
+        assert!(
+            wb.restore(&cpa).is_err(),
+            "checkpoint from drivetrain on link 0 must be refused by world with drivetrain on link 1"
+        );
     }
 }
