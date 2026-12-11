@@ -1634,13 +1634,8 @@ impl ImportedRobotModel {
         }
 
         let mut geom_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut raw_geom_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut non_primitive_geoms: BTreeSet<&str> = BTreeSet::new();
         let mut scene_geoms = Vec::with_capacity(self.geoms.len());
-        for (raw_idx, g) in self.geoms.iter().enumerate() {
-            if let Some(name) = g.name.as_deref() {
-                raw_geom_idx_by_name.insert(name, raw_idx);
-            }
+        for (idx, g) in self.geoms.iter().enumerate() {
             let shape = match g.shape {
                 LoweredShape::Sphere { radius_m } => GeomShape::Sphere { radius: radius_m },
                 LoweredShape::Box { half_extents_m } => GeomShape::Box {
@@ -1666,16 +1661,10 @@ impl ImportedRobotModel {
                 LoweredShape::Plane => GeomShape::Plane,
                 LoweredShape::Mesh { .. }
                 | LoweredShape::Hfield { .. }
-                | LoweredShape::Sdf { .. } => {
-                    if let Some(name) = g.name.as_deref() {
-                        non_primitive_geoms.insert(name);
-                    }
-                    continue;
-                }
+                | LoweredShape::Sdf { .. } => GeomShape::FrameOnly,
             };
-            let scene_idx = scene_geoms.len();
             if let Some(name) = g.name.as_deref() {
-                geom_idx_by_name.insert(name, scene_idx);
+                geom_idx_by_name.insert(name, idx);
             }
             let local_pose = if let Some(mid) = g.mocap_body {
                 self.mocap_bodies[mid].initial_pose.compose(g.pose_in_link)?
@@ -1748,21 +1737,14 @@ impl ImportedRobotModel {
                     name: name.to_string(),
                 })
         };
-        let lookup_geom = |name: &str, label: &str| -> Result<usize, ImportError> {
-            if let Some(&idx) = geom_idx_by_name.get(name) {
-                Ok(idx)
-            } else if non_primitive_geoms.contains(name) {
-                Err(aux_err(
-                    "sensor",
-                    label,
-                    format!("geom {name:?} is a mesh/heightfield, not a primitive SensorScene geom"),
-                ))
-            } else {
-                Err(ImportError::UnknownReference {
+        let lookup_geom = |name: &str, _label: &str| -> Result<usize, ImportError> {
+            geom_idx_by_name
+                .get(name)
+                .copied()
+                .ok_or_else(|| ImportError::UnknownReference {
                     context: "sensor geom",
                     name: name.to_string(),
                 })
-            }
         };
         let lookup_body = |name: &str, label: &str| -> Result<usize, ImportError> {
             if let Some(&idx) = self.link_index_by_name.get(name) {
@@ -1911,14 +1893,6 @@ impl ImportedRobotModel {
                     None => {
                         if let Some(&idx) = geom_idx_by_name.get(name) {
                             Ok(CollisionTarget::Geom(idx))
-                        } else if non_primitive_geoms.contains(name) {
-                            Err(aux_err(
-                                "sensor",
-                                label,
-                                format!(
-                                    "geom {name:?} is a mesh/heightfield, not a primitive SensorScene geom"
-                                ),
-                            ))
                         } else if let Some(&idx) = site_idx_by_name.get(name) {
                             Ok(CollisionTarget::Site(idx))
                         } else if name == "world" {
@@ -2200,7 +2174,7 @@ impl ImportedRobotModel {
                             }
                             (Some("geom"), Some(name)) => {
                                 let &raw_idx =
-                                    raw_geom_idx_by_name.get(name).ok_or_else(|| {
+                                    geom_idx_by_name.get(name).ok_or_else(|| {
                                         ImportError::UnknownReference {
                                             context: "contact sensor geom",
                                             name: name.to_string(),
@@ -2314,7 +2288,7 @@ impl ImportedRobotModel {
                 }
                 MjcfSensorKind::Tactile => {
                     let geom_name = req_target(s, &label, "geom")?;
-                    let &raw_geom_idx = raw_geom_idx_by_name.get(geom_name).ok_or_else(|| {
+                    let &raw_geom_idx = geom_idx_by_name.get(geom_name).ok_or_else(|| {
                         ImportError::UnknownReference {
                             context: "tactile sensor geom",
                             name: geom_name.to_string(),

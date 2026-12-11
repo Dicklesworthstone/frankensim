@@ -3321,6 +3321,9 @@ fn evaluate_inside_site_enclosed(
             let mut found = false;
             for g in &scene.geoms {
                 if g.body == Some(link) {
+                    if matches!(g.shape, GeomShape::FrameOnly) {
+                        continue;
+                    }
                     let inner = geom_to_posed_convex(g, kin)?;
                     let d = eval_pair(&inner)?;
                     if !found || d > max_d {
@@ -3350,6 +3353,9 @@ fn evaluate_inside_site_enclosed(
                 if let Some(gb) = g.body
                     && is_link_in_subtree(model, gb, root)
                 {
+                    if matches!(g.shape, GeomShape::FrameOnly) {
+                        continue;
+                    }
                     let inner = geom_to_posed_convex(g, kin)?;
                     let d = eval_pair(&inner)?;
                     if !found || d > max_d {
@@ -4269,6 +4275,14 @@ fn evaluate_collision_targets(
     let mut best_fromto = [0.0; 6];
     let mut found_any = false;
 
+    let is_group_sweep = matches!(
+        target1,
+        CollisionTarget::Body(_) | CollisionTarget::XBody(_) | CollisionTarget::WorldGeoms
+    ) || matches!(
+        target2,
+        CollisionTarget::Body(_) | CollisionTarget::XBody(_) | CollisionTarget::WorldGeoms
+    );
+
     let mut visit_pair = |a: LeafGeom, b: LeafGeom| -> Result<(), SensorError> {
         let (d, p1, p2) = match find_override(inputs.pair_distance_overrides, a.tag, b.tag) {
             Some(ov) => {
@@ -4281,7 +4295,18 @@ fn evaluate_collision_targets(
                 validate_arr3(ov.2, "pair_distance_override.point_second_world")?;
                 ov
             }
-            None => primitive_pair_distance(a, b)?,
+            None => {
+                // Visual-only / unmapped FrameOnly geoms in a multi-geom Body/XBody/WorldGeoms
+                // sweep carry no collision geometry override and must not break sibling geoms;
+                // explicit Geom/Site targets still fail closed below.
+                if is_group_sweep
+                    && (matches!(a.shape, GeomShape::FrameOnly)
+                        || matches!(b.shape, GeomShape::FrameOnly))
+                {
+                    return Ok(());
+                }
+                primitive_pair_distance(a, b)?
+            }
         };
         if d < best_dist {
             best_dist = d;

@@ -750,6 +750,7 @@ pub struct LoadedRoboticsScene {
     mocap_sensor_sites: Vec<(usize, usize, Se3)>,
     mocap_sensor_geoms: Vec<(usize, usize, Se3)>,
     mocap_sensor_cameras: Vec<(usize, usize, Se3)>,
+    sensor_geom_to_world_geom: Vec<Option<usize>>,
     welded_frame_by_name: BTreeMap<String, (usize, Se3)>,
     aligned_free_body_iframes: BTreeMap<String, Se3>,
     source_mjcf: Option<MjcfDocument>,
@@ -1376,18 +1377,10 @@ impl LoadedRoboticsScene {
             }
         }
         let mut mocap_sensor_geoms = Vec::new();
-        let mut sensor_geom_idx = 0usize;
-        for g in &imported.geoms {
-            if matches!(
-                g.shape,
-                LoweredShape::Mesh { .. } | LoweredShape::Hfield { .. } | LoweredShape::Sdf { .. }
-            ) {
-                continue;
-            }
+        for (sensor_geom_idx, g) in imported.geoms.iter().enumerate() {
             if let Some(mid) = g.mocap_body {
                 mocap_sensor_geoms.push((sensor_geom_idx, mid, g.pose_in_link));
             }
-            sensor_geom_idx += 1;
         }
         let mut mocap_sensor_cameras = Vec::new();
         let mut camera_index_by_name = BTreeMap::new();
@@ -1502,6 +1495,7 @@ impl LoadedRoboticsScene {
             mocap_sensor_sites,
             mocap_sensor_geoms,
             mocap_sensor_cameras,
+            sensor_geom_to_world_geom: world_gid_by_imported_idx,
             welded_frame_by_name: imported.welded_frame_map.clone(),
             aligned_free_body_iframes: imported.aligned_free_body_iframes.clone(),
             source_mjcf: None,
@@ -3113,10 +3107,11 @@ impl LoadedRoboticsScene {
         apply_tactile_cutoff: bool,
     ) -> Result<(), RoboticsWorldError> {
         for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
-            self.world.evaluate_sensors(
+            self.world.evaluate_sensors_with_geom_map(
                 &self.sensor_bank.scene,
                 &self.sensor_bank.bindings,
                 stage,
+                Some(&self.sensor_geom_to_world_geom),
                 out,
             )?;
         }
@@ -3270,9 +3265,10 @@ impl LoadedRoboticsScene {
         bank: &mut RoboticsSensorBank,
     ) -> Result<usize, RoboticsWorldError> {
         if self.compiled_tactile_sensors.is_empty() {
-            return self.world.record_sensor_bank(
+            return self.world.record_sensor_bank_with_geom_map(
                 &self.sensor_bank.scene,
                 &self.sensor_bank.bindings,
+                Some(&self.sensor_geom_to_world_geom),
                 bank,
             );
         }
@@ -13474,6 +13470,144 @@ endsolid unit_cube
         assert!(
             z_peg > 0.16 && z_peg < 0.21,
             "Sphere must rest on auto-built OctreeSdf slab at z~=0.18, got {z_peg}"
+        );
+    }
+
+    #[test]
+    fn mjcf_wave108_non_primitive_frame_rangefinder_and_distance_sensors() {
+        // End-to-end MJCF scene mixing:
+        // - visual-only decorative sphere (proving sensor_geom_to_world_geom handles non-identity index offsets!)
+        // - inline <hfield> terrain plateau at z = 0.50 m
+        // - inline <mesh> cube on static world & moving mocap body
+        // - Box-Box <distance> + <normal>, Box-Hull <distance>, Rangefinder->Hfield, Rangefinder->Hull,
+        //   FramePos on static & mocap mesh geoms, and delayed RoboticsSensorBank readback!
+        let xml = r#"<mujoco model="wave108_full_scene_sensors">
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <asset>
+    <hfield name="plateau" nrow="3" ncol="3" size="1.0 1.0 1.0 0.5"
+            elevation="0.50 0.50 0.50  0.50 0.50 0.50  0.50 0.50 0.50"/>
+    <mesh name="cube_mesh"
+          vertex="-0.15 -0.15 -0.15  0.15 -0.15 -0.15  0.15 0.15 -0.15  -0.15 0.15 -0.15
+                  -0.15 -0.15  0.15  0.15 -0.15  0.15  0.15 0.15  0.15  -0.15 0.15  0.15"
+          face="0 2 1  0 3 2  4 5 6  4 6 7  0 1 5  0 5 4  2 3 7  2 7 6  1 2 6  1 6 5  3 0 4  3 4 7"/>
+  </asset>
+  <worldbody>
+    <!-- Visual-only primitive & mesh geoms first to shift sensor_geom_idx != world_geom_idx
+         and prove body-vs-world sweeps gracefully skip visual-only FrameOnly meshes -->
+    <geom name="decor" type="sphere" size="0.02" pos="10 10 10" contype="0" conaffinity="0"/>
+    <geom name="decor_mesh" type="mesh" mesh="cube_mesh" pos="-10 0 0" contype="0" conaffinity="0"/>
+    <geom name="stat_box" type="box" size="0.2 0.2 0.1" pos="0 0 0"/>
+    <geom name="hf_geom" type="hfield" hfield="plateau" pos="6 0 0"/>
+    <geom name="mesh_static" type="mesh" mesh="cube_mesh" pos="3 0 0"/>
+    <body name="mocap_carrier" mocap="true" pos="0 3 1">
+      <geom name="mesh_mocap" type="mesh" mesh="cube_mesh" pos="0 0 0.2"/>
+    </body>
+    <body name="slider" pos="0 0 1.0">
+      <joint name="zslide" type="slide" axis="0 0 1"/>
+      <geom name="dyn_box" type="box" size="0.1 0.1 0.1" mass="1.0"/>
+      <site name="rf_hf" pos="6 0 0" axisangle="1 0 0 180"/>
+      <site name="rf_hull" pos="3 0 0" axisangle="1 0 0 180"/>
+    </body>
+  </worldbody>
+  <sensor>
+    <distance name="d_box_box" geom1="dyn_box" geom2="stat_box" cutoff="5.0"/>
+    <normal name="n_box_box" geom1="dyn_box" geom2="stat_box" cutoff="5.0"/>
+    <distance name="d_box_hull" geom1="dyn_box" geom2="mesh_static" cutoff="10.0"/>
+    <rangefinder name="s_rf_hf" site="rf_hf" cutoff="5.0"/>
+    <rangefinder name="s_rf_hull" site="rf_hull" cutoff="5.0"/>
+    <framepos name="p_mesh_mocap" objtype="geom" objname="mesh_mocap"/>
+    <framepos name="p_hf" objtype="geom" objname="hf_geom"/>
+    <distance name="d_body_world" body1="slider" body2="world" cutoff="5.0"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load wave108 MJCF");
+
+        // Layout: d_box_box(1) + n_box_box(3) + d_box_hull(1) + s_rf_hf(1) + s_rf_hull(1) + p_mesh_mocap(3) + p_hf(3) + d_body_world(1) = 14.
+        assert_eq!(sc.sensor_bank.total_dim, 14);
+        let mut sdata = vec![0.0; 14];
+        sc.evaluate_sensors(&mut sdata).expect("eval wave108 sensors");
+
+        // 1. Box-Box distance = (1.0 - 0.1) - 0.1 = 0.80 m; normal = [0, 0, -1].
+        assert!(
+            (sdata[0] - 0.80).abs() < 1.0e-9,
+            "d_box_box expected 0.80, got {}",
+            sdata[0]
+        );
+        assert!(
+            sdata[1].abs() < 1.0e-9 && sdata[2].abs() < 1.0e-9 && (sdata[3] + 1.0).abs() < 1.0e-9,
+            "n_box_box expected [0, 0, -1], got {:?}",
+            &sdata[1..4]
+        );
+        // 2. Box-Hull distance: dyn_box [x in -0.1..0.1, z in 0.9..1.1] to mesh_static [x in 2.85..3.15, z in -0.15..0.15]:
+        //    dx = 2.85 - 0.10 = 2.75, dz = 0.90 - 0.15 = 0.75 => sqrt(2.75^2 + 0.75^2) = sqrt(8.125) ~= 2.850438562747845.
+        let expected_box_hull = (2.75_f64 * 2.75 + 0.75 * 0.75).sqrt();
+        assert!(
+            (sdata[4] - expected_box_hull).abs() < 1.0e-6,
+            "d_box_hull expected {expected_box_hull}, got {}",
+            sdata[4]
+        );
+        // 3. Rangefinder -> HeightField (1.0 - 0.50 = 0.50) and Rangefinder -> ConvexHull (1.0 - 0.15 = 0.85).
+        assert!(
+            (sdata[5] - 0.50).abs() < 1.0e-9,
+            "s_rf_hf expected 0.50, got {}",
+            sdata[5]
+        );
+        assert!(
+            (sdata[6] - 0.85).abs() < 1.0e-9,
+            "s_rf_hull expected 0.85, got {}",
+            sdata[6]
+        );
+        // 4. FramePos of mocap mesh geom (0, 3, 1 + 0.2 = 1.2) and hfield geom (6, 0, 0).
+        assert!(
+            sdata[7].abs() < 1.0e-12
+                && (sdata[8] - 3.0).abs() < 1.0e-12
+                && (sdata[9] - 1.2).abs() < 1.0e-12,
+            "p_mesh_mocap initial expected [0, 3, 1.2], got {:?}",
+            &sdata[7..10]
+        );
+        assert!(
+            (sdata[10] - 6.0).abs() < 1.0e-12 && sdata[11].abs() < 1.0e-12 && sdata[12].abs() < 1.0e-12,
+            "p_hf expected [6, 0, 0], got {:?}",
+            &sdata[10..13]
+        );
+        // 4b. Body-vs-World sweep skips visual-only decor_mesh cleanly and finds min clearance 0.80 m to stat_box.
+        assert!(
+            (sdata[13] - 0.80).abs() < 1.0e-9,
+            "d_body_world expected 0.80 m, got {}",
+            sdata[13]
+        );
+
+        // 5. Moving mocap body updates live mesh_mocap FramePos AND record_sensor_bank matches!
+        sc.set_mocap_pose_by_name(
+            "mocap_carrier",
+            Se3::from_parts(So3::identity(), Vec3::new(1.5, 4.0, 2.5)).expect("mocap move"),
+        )
+        .expect("set_mocap_pose");
+        let mut bank = sc
+            .build_delayed_sensor_bank(None, "wave108")
+            .expect("build sensor bank");
+        sc.record_sensor_bank(&mut bank)
+            .expect("record wave108 sensor bank");
+        let mut banked = vec![0.0_f64; 14];
+        bank.read_delayed(sc.world.time_s(), &mut banked)
+            .expect("read wave108 bank");
+        assert!(
+            (banked[7] - 1.5).abs() < 1.0e-12
+                && (banked[8] - 4.0).abs() < 1.0e-12
+                && (banked[9] - 2.7).abs() < 1.0e-12,
+            "moved mocap mesh FramePos expected [1.5, 4.0, 2.7], got {:?}",
+            &banked[7..10]
+        );
+        assert!(
+            (banked[5] - 0.50).abs() < 1.0e-9 && (banked[6] - 0.85).abs() < 1.0e-9,
+            "banked rangefinder values must match live non-primitive hits: {:?}",
+            &banked[5..7]
         );
     }
 }

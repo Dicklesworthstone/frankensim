@@ -153,8 +153,9 @@ use fs_mbd::articulated::{
     differentiate_pos_into, integrate_pos_into,
 };
 use fs_mbd::sensors::{
-    CameraSpec, GeomShape, GeomSpec, SensorBinding, SensorContact, SensorError, SensorEvalCache,
-    SensorInputs, SensorScene, SensorStage, SiteSpec, evaluate_stage,
+    CameraSpec, CollisionTarget, GeomShape, GeomSpec, PairDistanceSample, RangefinderSample,
+    RoboticsSensorKind, SensorBinding, SensorContact, SensorError, SensorEvalCache, SensorInputs,
+    SensorScene, SensorStage, SiteShape, SiteSpec, evaluate_sensor, evaluate_stage,
 };
 use crate::descriptor::RuntimeRefusal;
 pub use crate::parity::{
@@ -2819,8 +2820,10 @@ impl RoboticsWorld {
     /// paired with caller-supplied `sites` and `cameras`.
     ///
     /// Returns `(scene, world_geom_to_sensor_geom)` where `world_geom_to_sensor_geom[gid]`
-    /// is `Some(sensor_geom_idx)` for primitive geoms and `None` for non-primitive shapes
-    /// (`Hull`, `HeightField`, `OctreeSdf`, `TriangleMesh`).
+    /// is `Some(gid)` for every registered world geom; primitive shapes map to their analytic
+    /// [`GeomShape`] and non-primitive shapes (`Hull`, `HeightField`, `ParametricSdf`,
+    /// `OctreeSdf`, `TriangleMesh`) map to [`GeomShape::FrameOnly`] so frame, rangefinder,
+    /// and override-backed proximity sensors stay 1:1 aligned with [`RoboticsWorld`] geom IDs.
     #[must_use]
     pub fn build_sensor_scene(
         &self,
@@ -2829,32 +2832,29 @@ impl RoboticsWorld {
     ) -> (SensorScene, Vec<Option<usize>>) {
         let mut geoms = Vec::with_capacity(self.geoms.len());
         let mut map = Vec::with_capacity(self.geoms.len());
-        for g in &self.geoms {
-            let primitive = match &g.shape {
-                WorldShape::Primitive(s) | WorldShape::PrimitiveSdf(s) => Some(*s),
+        for (idx, g) in self.geoms.iter().enumerate() {
+            let shape = match &g.shape {
+                WorldShape::Primitive(s) | WorldShape::PrimitiveSdf(s) => {
+                    collider_to_sensor_shape(*s)
+                }
                 WorldShape::Hull(_)
                 | WorldShape::HeightField(_)
                 | WorldShape::ParametricSdf(_)
                 | WorldShape::OctreeSdf(_)
-                | WorldShape::TriangleMesh(_) => None,
+                | WorldShape::TriangleMesh(_) => GeomShape::FrameOnly,
             };
-            if let Some(shape) = primitive.map(collider_to_sensor_shape) {
-                let idx = geoms.len();
-                let local_pose = match g.mocap_body {
-                    Some(mid) => self.mocap_poses[mid]
-                        .compose(g.local_pose)
-                        .unwrap_or(g.local_pose),
-                    None => g.local_pose,
-                };
-                geoms.push(GeomSpec {
-                    body: g.link,
-                    local_pose,
-                    shape,
-                });
-                map.push(Some(idx));
-            } else {
-                map.push(None);
-            }
+            let local_pose = match g.mocap_body {
+                Some(mid) => self.mocap_poses[mid]
+                    .compose(g.local_pose)
+                    .unwrap_or(g.local_pose),
+                None => g.local_pose,
+            };
+            geoms.push(GeomSpec {
+                body: g.link,
+                local_pose,
+                shape,
+            });
+            map.push(Some(idx));
         }
         (
             SensorScene {
@@ -5832,13 +5832,29 @@ impl RoboticsWorld {
     }
 
     /// Evaluate one stage (`Pos`, `Vel`, or `Acc`) of `fs_mbd::sensors` at the
-    /// current world state, supplying live solved contact forces (`last_contacts`)
-    /// and tendon states (`last_tendon_lengths`, `last_tendon_velocities`).
+    /// current world state, supplying live solved contact forces (`last_contacts`),
+    /// tendon states (`last_tendon_lengths`, `last_tendon_velocities`), and automatic
+    /// full-scene geometry overrides for `Rangefinder`, `GeomDist`, `GeomNormal`, and
+    /// `GeomFromTo` across all 7 [`WorldShape`] variants and general convex primitive pairs.
     pub fn evaluate_sensors(
         &mut self,
         scene: &SensorScene,
         bindings: &[SensorBinding],
         stage: SensorStage,
+        out: &mut [f64],
+    ) -> Result<usize, RoboticsWorldError> {
+        self.evaluate_sensors_with_geom_map(scene, bindings, stage, None, out)
+    }
+
+    /// Evaluate a [`SensorStage`] with an explicit mapping from `scene.geoms[sgid]` to
+    /// `Option<world_geom_id>` (used by MJCF scenes where visual-only geoms remain in
+    /// `SensorScene::geoms` while only colliding geoms are registered in [`RoboticsWorld`]).
+    pub fn evaluate_sensors_with_geom_map(
+        &mut self,
+        scene: &SensorScene,
+        bindings: &[SensorBinding],
+        stage: SensorStage,
+        sensor_geom_to_world_geom: Option<&[Option<usize>]>,
         out: &mut [f64],
     ) -> Result<usize, RoboticsWorldError> {
         let base = BaseState::stationary(Se3::identity());
@@ -5862,6 +5878,18 @@ impl RoboticsWorld {
             self.config.gravity_world[1],
             self.config.gravity_world[2],
         );
+        let (pair_overrides, rf_overrides) = if stage == SensorStage::Pos {
+            self.collect_sensor_geometry_overrides(
+                scene,
+                bindings,
+                base,
+                gravity,
+                &kin,
+                sensor_geom_to_world_geom,
+            )?
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let sensor_contacts = build_sensor_contacts(&self.last_contacts);
         let mut inputs = SensorInputs::minimal(
             self.time_s,
@@ -5891,6 +5919,8 @@ impl RoboticsWorld {
         inputs.tendon_limit_pos = &self.last_tendon_limit_pos;
         inputs.tendon_limit_vel = &self.last_tendon_limit_vel;
         inputs.tendon_limit_frc = &self.last_tendon_limit_frc;
+        inputs.pair_distance_overrides = &pair_overrides;
+        inputs.rangefinder_overrides = &rf_overrides;
         evaluate_stage(
             &self.model,
             scene,
@@ -5912,6 +5942,18 @@ impl RoboticsWorld {
         &mut self,
         scene: &SensorScene,
         bindings: &[SensorBinding],
+        bank: &mut RoboticsSensorBank,
+    ) -> Result<usize, RoboticsWorldError> {
+        self.record_sensor_bank_with_geom_map(scene, bindings, None, bank)
+    }
+
+    /// Variant of [`Self::record_sensor_bank`] accepting an explicit mapping from
+    /// `scene.geoms[sgid]` to `Option<world_geom_id>`.
+    pub fn record_sensor_bank_with_geom_map(
+        &mut self,
+        scene: &SensorScene,
+        bindings: &[SensorBinding],
+        sensor_geom_to_world_geom: Option<&[Option<usize>]>,
         bank: &mut RoboticsSensorBank,
     ) -> Result<usize, RoboticsWorldError> {
         let width = bank.total_dim();
@@ -5937,6 +5979,14 @@ impl RoboticsWorld {
             self.config.gravity_world[1],
             self.config.gravity_world[2],
         );
+        let (pair_overrides, rf_overrides) = self.collect_sensor_geometry_overrides(
+            scene,
+            bindings,
+            base,
+            gravity,
+            &kin,
+            sensor_geom_to_world_geom,
+        )?;
         let sensor_contacts = build_sensor_contacts(&self.last_contacts);
         let mut inputs = SensorInputs::minimal(
             self.time_s,
@@ -5966,6 +6016,8 @@ impl RoboticsWorld {
         inputs.tendon_limit_pos = &self.last_tendon_limit_pos;
         inputs.tendon_limit_vel = &self.last_tendon_limit_vel;
         inputs.tendon_limit_frc = &self.last_tendon_limit_frc;
+        inputs.pair_distance_overrides = &pair_overrides;
+        inputs.rangefinder_overrides = &rf_overrides;
         for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
             evaluate_stage(
                 &self.model,
@@ -5980,6 +6032,357 @@ impl RoboticsWorld {
         }
         bank.record_all(self.time_s, &self.sensor_raw_buf)
             .map_err(RoboticsWorldError::SensorBank)
+    }
+
+    fn collect_sensor_geometry_overrides(
+        &mut self,
+        scene: &SensorScene,
+        bindings: &[SensorBinding],
+        base: BaseState,
+        gravity: Vec3,
+        kin: &Kinematics,
+        sensor_geom_to_world_geom: Option<&[Option<usize>]>,
+    ) -> Result<(Vec<PairDistanceSample>, Vec<RangefinderSample>), RoboticsWorldError> {
+        let mut need_pair_dist = false;
+        let mut need_rangefinder = false;
+        for b in bindings {
+            match b.kind {
+                RoboticsSensorKind::GeomDist { .. }
+                | RoboticsSensorKind::GeomNormal { .. }
+                | RoboticsSensorKind::GeomFromTo { .. } => need_pair_dist = true,
+                RoboticsSensorKind::Rangefinder { .. } => need_rangefinder = true,
+                _ => {}
+            }
+        }
+        if !need_pair_dist && !need_rangefinder {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let identity_map = sensor_geom_to_world_geom.is_none()
+            && !self.geoms.is_empty()
+            && scene.geoms.len() == self.geoms.len()
+            && scene
+                .geoms
+                .iter()
+                .zip(self.geoms.iter())
+                .all(|(sg, wg)| sg.body == wg.link);
+
+        let n_world_geoms = self.geoms.len();
+        let resolve_world_gid = |sgid: usize| -> Option<usize> {
+            if let Some(map) = sensor_geom_to_world_geom {
+                map.get(sgid).copied().flatten().filter(|&w| w < n_world_geoms)
+            } else if identity_map {
+                (sgid < n_world_geoms).then_some(sgid)
+            } else {
+                None
+            }
+        };
+
+        // 1. Full-scene rangefinder overrides across all 7 WorldShape variants.
+        let mut rf_overrides = Vec::new();
+        let world_matches_scene = sensor_geom_to_world_geom.is_some() || identity_map;
+        if need_rangefinder && !self.geoms.is_empty() && world_matches_scene {
+            let mut rf_sites: Vec<usize> = Vec::new();
+            for b in bindings {
+                if let RoboticsSensorKind::Rangefinder { site } = b.kind
+                    && site < scene.sites.len()
+                    && !rf_sites.contains(&site)
+                {
+                    rf_sites.push(site);
+                }
+            }
+            if !rf_sites.is_empty() {
+                let has_unmapped_primitives = scene.geoms.iter().enumerate().any(|(sgid, g)| {
+                    resolve_world_gid(sgid).is_none() && !matches!(g.shape, GeomShape::FrameOnly)
+                });
+                self.ensure_hull_ray_bvhs()?;
+                let ray_geoms = self.build_ray_geoms(&kin.world_from_link)?;
+                let mut ws = MultiRayWorkspace::with_capacity(ray_geoms.len());
+                let mut ray_out = MultiRayOutput::with_capacity(1, RayDataFieldMask::DIST);
+                let mut scene_probe_cache = if has_unmapped_primitives {
+                    Some(SensorEvalCache::new(&self.model))
+                } else {
+                    None
+                };
+                for site_id in rf_sites {
+                    let s = &scene.sites[site_id];
+                    let site_world_pose = match s.body {
+                        None => s.local_pose,
+                        Some(li) => {
+                            if li >= kin.world_from_link.len() {
+                                continue;
+                            }
+                            match kin.world_from_link[li].compose(s.local_pose) {
+                                Ok(p) => p,
+                                Err(_) => continue,
+                            }
+                        }
+                    };
+                    let t = site_world_pose.translation();
+                    let r = site_world_pose.rotation().matrix();
+                    let origin_w = [t.x, t.y, t.z];
+                    let dir_w = [r.m[2], r.m[5], r.m[8]];
+                    let opts = MultiRayOptions {
+                        include_static: s.body.is_some(),
+                        exclude_body: s.body.map(|li| (li + 1) as u32),
+                        cutoff: f64::INFINITY,
+                        field_mask: RayDataFieldMask::DIST,
+                        ..MultiRayOptions::DEFAULT
+                    };
+                    query_multi_ray(
+                        &ray_geoms,
+                        origin_w,
+                        &[dir_w],
+                        &opts,
+                        &mut ws,
+                        &mut ray_out,
+                    )
+                    .map_err(RoboticsWorldError::RayBatch)?;
+                    let gid_i32 = *ray_out.geom_ids().first().unwrap_or(&-1);
+                    if gid_i32 >= 0
+                        && let Some(d_world) = ray_out.distance(0)
+                        && d_world.is_finite()
+                        && d_world >= 0.0
+                    {
+                        let mut best_d = d_world;
+                        if let Some(ref mut probe_cache) = scene_probe_cache {
+                            let bare = SensorInputs::minimal(
+                                self.time_s,
+                                base,
+                                &self.qpos,
+                                &self.qvel,
+                                &self.qacc_last,
+                                gravity,
+                                kin,
+                            );
+                            let mut prim_out = [-1.0];
+                            if evaluate_sensor(
+                                &self.model,
+                                scene,
+                                &bare,
+                                RoboticsSensorKind::Rangefinder { site: site_id },
+                                None,
+                                probe_cache,
+                                &mut prim_out,
+                            )
+                            .is_ok()
+                                && prim_out[0].is_finite()
+                                && prim_out[0] >= 0.0
+                                && prim_out[0] < best_d
+                            {
+                                best_d = prim_out[0];
+                            }
+                        }
+                        rf_overrides.push(RangefinderSample {
+                            site: site_id,
+                            distance: best_d,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. General convex & non-primitive pair-distance overrides for GeomDist/GeomNormal/GeomFromTo.
+        let mut pair_overrides = Vec::new();
+        if need_pair_dist {
+            const UNBOUNDED_DISTMAX_M: f64 = 1.0e9;
+            const POINT_PROBE_RADIUS_M: f64 = 1.0e-7;
+
+            // Canonical unordered pair key: (tag_kind: 0=Geom, 1=Site, id).
+            let mut unique_pairs: BTreeMap<((u8, usize), (u8, usize)), f64> = BTreeMap::new();
+            let mut leaves1: Vec<(u8, usize)> = Vec::new();
+            let mut leaves2: Vec<(u8, usize)> = Vec::new();
+
+            for b in bindings {
+                let (t1, t2) = match b.kind {
+                    RoboticsSensorKind::GeomDist { target1, target2 }
+                    | RoboticsSensorKind::GeomNormal { target1, target2 }
+                    | RoboticsSensorKind::GeomFromTo { target1, target2 } => (target1, target2),
+                    _ => continue,
+                };
+                let req_distmax = match b.cutoff {
+                    Some(c) if c.is_finite() && c > 0.0 => c,
+                    _ => UNBOUNDED_DISTMAX_M,
+                };
+                leaves1.clear();
+                leaves2.clear();
+                collect_collision_target_leaves(&self.model, scene, t1, &mut leaves1);
+                collect_collision_target_leaves(&self.model, scene, t2, &mut leaves2);
+                for &la in &leaves1 {
+                    for &lb in &leaves2 {
+                        let key = if la <= lb { (la, lb) } else { (lb, la) };
+                        unique_pairs
+                            .entry(key)
+                            .and_modify(|prev| {
+                                if req_distmax > *prev {
+                                    *prev = req_distmax;
+                                }
+                            })
+                            .or_insert(req_distmax);
+                    }
+                }
+            }
+
+            let leaf_tag = |(kind, id): (u8, usize)| -> CollisionTarget {
+                if kind == 0 {
+                    CollisionTarget::Geom(id)
+                } else {
+                    CollisionTarget::Site(id)
+                }
+            };
+
+            let sensor_leaf_shape = |(kind, id): (u8, usize)| -> Option<GeomShape> {
+                if kind == 0 {
+                    scene.geoms.get(id).map(|g| g.shape)
+                } else {
+                    scene.sites.get(id).map(|s| site_shape_to_geom_shape(s.shape))
+                }
+            };
+
+            let leaf_is_non_primitive_world = |(kind, id): (u8, usize)| -> bool {
+                if kind != 0 {
+                    return false;
+                }
+                resolve_world_gid(id).is_some_and(|wgid| {
+                    !matches!(self.geoms[wgid].shape, WorldShape::Primitive(_))
+                })
+            };
+
+            for ((la, lb), distmax) in unique_pairs {
+                // Keep analytic primitive pairs untouched (0-ULP parity with fs-mbd::sensors)
+                // whenever neither leaf maps to a non-primitive WorldShape.
+                if !leaf_is_non_primitive_world(la)
+                    && !leaf_is_non_primitive_world(lb)
+                    && let (Some(sa), Some(sb)) = (sensor_leaf_shape(la), sensor_leaf_shape(lb))
+                    && is_sensor_analytic_pair(sa, sb)
+                {
+                    continue;
+                }
+
+                let resolve_leaf = |(kind, id): (u8, usize)| -> Option<(
+                    Option<usize>,
+                    Option<ColliderShape>,
+                    ColliderPose,
+                    [f64; 3],
+                    f64,
+                )> {
+                    if kind == 0 {
+                        if let Some(wgid) = resolve_world_gid(id) {
+                            let wg = &self.geoms[wgid];
+                            let pose = resolve_geom_world_pose(
+                                wg,
+                                &kin.world_from_link,
+                                &self.mocap_poses,
+                            )
+                            .ok()?;
+                            let cpose = se3_to_collider_pose(pose).ok()?;
+                            let t = pose.translation();
+                            return Some((Some(wgid), None, cpose, [t.x, t.y, t.z], 0.0));
+                        }
+                        let g = scene.geoms.get(id)?;
+                        let pose = match g.body {
+                            None => g.local_pose,
+                            Some(li) => {
+                                kin.world_from_link.get(li)?.compose(g.local_pose).ok()?
+                            }
+                        };
+                        let cpose = se3_to_collider_pose(pose).ok()?;
+                        let t = pose.translation();
+                        let cshape = sensor_shape_to_collider_shape(g.shape)?;
+                        Some((None, Some(cshape), cpose, [t.x, t.y, t.z], 0.0))
+                    } else {
+                        let s = scene.sites.get(id)?;
+                        let pose = match s.body {
+                            None => s.local_pose,
+                            Some(li) => {
+                                kin.world_from_link.get(li)?.compose(s.local_pose).ok()?
+                            }
+                        };
+                        let cpose = se3_to_collider_pose(pose).ok()?;
+                        let t = pose.translation();
+                        let pos = [t.x, t.y, t.z];
+                        match s.shape {
+                            SiteShape::Point => Some((
+                                None,
+                                Some(ColliderShape::Sphere {
+                                    radius: POINT_PROBE_RADIUS_M,
+                                }),
+                                cpose,
+                                pos,
+                                POINT_PROBE_RADIUS_M,
+                            )),
+                            other => {
+                                let cshape = sensor_shape_to_collider_shape(
+                                    site_shape_to_geom_shape(other),
+                                )?;
+                                Some((None, Some(cshape), cpose, pos, 0.0))
+                            }
+                        }
+                    }
+                };
+
+                let Some((wgid_a, prim_a, pose_a, pos_a, shift_a)) = resolve_leaf(la) else {
+                    continue;
+                };
+                let Some((wgid_b, prim_b, pose_b, pos_b, shift_b)) = resolve_leaf(lb) else {
+                    continue;
+                };
+                if shift_a > 0.0 && shift_b > 0.0 {
+                    // Point-vs-Point is already handled analytically by fs-mbd::sensors.
+                    continue;
+                }
+
+                let col_a = match (wgid_a, prim_a) {
+                    (Some(w), _) => self.geoms[w].shape.as_geom_collider(),
+                    (None, Some(c)) => GeomCollider::Primitive(c),
+                    _ => continue,
+                };
+                let col_b = match (wgid_b, prim_b) {
+                    (Some(w), _) => self.geoms[w].shape.as_geom_collider(),
+                    (None, Some(c)) => GeomCollider::Primitive(c),
+                    _ => continue,
+                };
+                let pa = PosedGeom {
+                    collider: col_a,
+                    pose: pose_a,
+                    margin: 0.0,
+                };
+                let pb = PosedGeom {
+                    collider: col_b,
+                    pose: pose_b,
+                    margin: 0.0,
+                };
+                let total_shift = shift_a + shift_b;
+                let query_max = distmax + total_shift;
+                if let Ok(outcome) = dispatch_geom_distance(
+                    &pa,
+                    &pb,
+                    query_max,
+                    &self.config.dispatch,
+                    &mut self.narrow_scratch,
+                ) {
+                    let (dist, p1, p2) = if outcome.within_cutoff {
+                        let d = outcome.distance_m + total_shift;
+                        let pt_a = if shift_a > 0.0 { pos_a } else { outcome.from_a };
+                        let pt_b = if shift_b > 0.0 { pos_b } else { outcome.to_b };
+                        (d, pt_a, pt_b)
+                    } else {
+                        (distmax, [0.0; 3], [0.0; 3])
+                    };
+                    if dist.is_finite() {
+                        pair_overrides.push(PairDistanceSample {
+                            first: leaf_tag(la),
+                            second: leaf_tag(lb),
+                            dist,
+                            point_first_world: p1,
+                            point_second_world: p2,
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok((pair_overrides, rf_overrides))
     }
 
     /// Map an optional [`RoboticsWorld`] link index (`None` = static world, `Some(li)` =
@@ -6967,18 +7370,7 @@ impl RoboticsWorld {
         Ok(out)
     }
 
-    fn prepare_ray_geoms(&mut self) -> Result<Vec<Se3>, RoboticsWorldError> {
-        let base = BaseState::stationary(Se3::identity());
-        let fk = forward_kinematics_into(
-            &self.model,
-            base,
-            &self.qpos,
-            &self.qvel,
-            &mut self.art_ws,
-        )
-        .map_err(RoboticsWorldError::Articulated)?;
-        let link_poses = fk.world_from_link.to_vec();
-
+    fn ensure_hull_ray_bvhs(&mut self) -> Result<(), RoboticsWorldError> {
         // Lazily cache exact TriangleBvh meshes for any WorldShape::Hull geoms.
         for (gid, g) in self.geoms.iter().enumerate() {
             if let WorldShape::Hull(ref hull) = g.shape
@@ -6994,6 +7386,21 @@ impl RoboticsWorld {
                 self.hull_ray_bvhs.insert(gid, Arc::new(bvh));
             }
         }
+        Ok(())
+    }
+
+    fn prepare_ray_geoms(&mut self) -> Result<Vec<Se3>, RoboticsWorldError> {
+        let base = BaseState::stationary(Se3::identity());
+        let fk = forward_kinematics_into(
+            &self.model,
+            base,
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        let link_poses = fk.world_from_link.to_vec();
+        self.ensure_hull_ray_bvhs()?;
         Ok(link_poses)
     }
 
@@ -10956,6 +11363,140 @@ fn collider_to_sensor_shape(shape: ColliderShape) -> GeomShape {
             half_length,
         },
         ColliderShape::Box { half_extents } => GeomShape::Box { half_extents },
+    }
+}
+
+fn site_shape_to_geom_shape(shape: SiteShape) -> GeomShape {
+    match shape {
+        SiteShape::Point => GeomShape::Sphere { radius: 0.0 },
+        SiteShape::Sphere { radius } => GeomShape::Sphere { radius },
+        SiteShape::Box { half_extents } => GeomShape::Box { half_extents },
+        SiteShape::Capsule {
+            radius,
+            half_length,
+        } => GeomShape::Capsule {
+            radius,
+            half_length,
+        },
+        SiteShape::Cylinder {
+            radius,
+            half_length,
+        } => GeomShape::Cylinder {
+            radius,
+            half_length,
+        },
+        SiteShape::Ellipsoid { radii } => GeomShape::Ellipsoid { radii },
+    }
+}
+
+fn sensor_shape_to_collider_shape(shape: GeomShape) -> Option<ColliderShape> {
+    let pos = |x: f64| x.is_finite() && x > 0.0;
+    match shape {
+        GeomShape::Plane => Some(ColliderShape::Plane),
+        GeomShape::Sphere { radius } if pos(radius) => Some(ColliderShape::Sphere { radius }),
+        GeomShape::Box { half_extents } if half_extents.iter().all(|&h| pos(h)) => {
+            Some(ColliderShape::Box { half_extents })
+        }
+        GeomShape::Capsule {
+            radius,
+            half_length,
+        } if pos(radius) && pos(half_length) => Some(ColliderShape::Capsule {
+            radius,
+            half_length,
+        }),
+        GeomShape::Cylinder {
+            radius,
+            half_length,
+        } if pos(radius) && pos(half_length) => Some(ColliderShape::Cylinder {
+            radius,
+            half_length,
+        }),
+        GeomShape::Ellipsoid { radii } if radii.iter().all(|&r| pos(r)) => {
+            Some(ColliderShape::Ellipsoid { radii })
+        }
+        _ => None,
+    }
+}
+
+fn is_sensor_analytic_pair(a: GeomShape, b: GeomShape) -> bool {
+    use GeomShape::{Box, Capsule, Cylinder, Ellipsoid, Plane, Sphere};
+    matches!(
+        (a, b),
+        (
+            Sphere { .. },
+            Sphere { .. } | Plane | Box { .. } | Capsule { .. } | Cylinder { .. }
+        ) | (
+            Plane | Box { .. } | Capsule { .. } | Cylinder { .. },
+            Sphere { .. }
+        ) | (Capsule { .. }, Plane | Capsule { .. })
+            | (Plane, Capsule { .. })
+            | (Box { .. }, Plane)
+            | (Plane, Box { .. })
+            | (Cylinder { .. }, Plane)
+            | (Plane, Cylinder { .. })
+            | (Ellipsoid { .. }, Plane)
+            | (Plane, Ellipsoid { .. })
+    )
+}
+
+fn is_link_subtree_descendant(model: &ArticulatedModel, candidate: usize, root: usize) -> bool {
+    let mut cur = Some(candidate);
+    while let Some(b) = cur {
+        if b == root {
+            return true;
+        }
+        if b < root {
+            return false;
+        }
+        cur = model.links()[b].parent();
+    }
+    false
+}
+
+fn collect_collision_target_leaves(
+    model: &ArticulatedModel,
+    scene: &SensorScene,
+    target: CollisionTarget,
+    out: &mut Vec<(u8, usize)>,
+) {
+    match target {
+        CollisionTarget::Geom(id) => {
+            if id < scene.geoms.len() {
+                out.push((0, id));
+            }
+        }
+        CollisionTarget::Site(id) => {
+            if id < scene.sites.len() {
+                out.push((1, id));
+            }
+        }
+        CollisionTarget::Body(b) => {
+            if b < model.link_count() {
+                for (id, g) in scene.geoms.iter().enumerate() {
+                    if g.body == Some(b) {
+                        out.push((0, id));
+                    }
+                }
+            }
+        }
+        CollisionTarget::XBody(root) => {
+            if root < model.link_count() {
+                for (id, g) in scene.geoms.iter().enumerate() {
+                    if g.body
+                        .is_some_and(|b| is_link_subtree_descendant(model, b, root))
+                    {
+                        out.push((0, id));
+                    }
+                }
+            }
+        }
+        CollisionTarget::WorldGeoms => {
+            for (id, g) in scene.geoms.iter().enumerate() {
+                if g.body.is_none() {
+                    out.push((0, id));
+                }
+            }
+        }
     }
 }
 
@@ -17752,6 +18293,224 @@ mod tests {
             (depths[1] - 0.005).abs() < 1.0e-12,
             "expected HeightField tactile depth 0.005 m, got {}",
             depths[1]
+        );
+    }
+
+    #[test]
+    fn wave108_robotics_world_sensors_cover_box_box_hull_heightfield_sdf_and_rangefinder() {
+        // Dynamic link 0 (prismatic Z) carries a Box (gid 0) and a downward -Z Rangefinder site.
+        // Static world carries:
+        //   gid 1: Box at z = 0.0 (half_extents [0.2, 0.2, 0.1]) -> top at z = 0.1
+        //   gid 2: ConvexHull cube at (2.0, 0.0, 0.0) (half_extents 0.15) -> top at z = 0.15
+        //   gid 3: HeightField flat plateau at z = 0.50 over [-1, 1] x [-1, 1] centered at (4.0, 0.0, 0.0)
+        //   gid 4: ParametricSdf::Bowl centered at (6.0, 0.0, 0.0)
+        let inertia = iso_inertia(1.0, 0.05);
+        let link0 = Link::new(
+            "probe",
+            None,
+            Se3::identity(),
+            JointModel::prismatic(Vec3::new(0.0, 0.0, 1.0), None).expect("prismatic"),
+            inertia,
+        );
+        let model = Arc::new(ArticulatedModel::new(vec![link0]).expect("model"));
+        let mut world =
+            RoboticsWorld::new(model, vec![1.0], vec![0.0], RoboticsWorldConfig::default())
+                .expect("world");
+
+        // Dynamic Box at link 0 origin (half_extents 0.1 -> bottom at qpos[0] - 0.1).
+        let gid_dyn_box = world
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.1, 0.1, 0.1],
+                }),
+                0.5,
+            ))
+            .expect("dyn box");
+        // Static Box at (0, 0, 0) -> top at z = 0.1.
+        let gid_stat_box = world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Box {
+                    half_extents: [0.2, 0.2, 0.1],
+                }),
+                0.5,
+            ))
+            .expect("stat box");
+        // Static ConvexHull cube at (0, 0, -2.0) -> top at z = -1.85.
+        let hull_verts = vec![
+            [-0.15, -0.15, -0.15],
+            [0.15, -0.15, -0.15],
+            [0.15, 0.15, -0.15],
+            [-0.15, 0.15, -0.15],
+            [-0.15, -0.15, 0.15],
+            [0.15, -0.15, 0.15],
+            [0.15, 0.15, 0.15],
+            [-0.15, 0.15, 0.15],
+        ];
+        let hull =
+            Arc::new(ConvexHull::from_points_capped(&hull_verts, Some(64), 1.0e-9).expect("hull"));
+        let gid_hull = world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(3.0, 0.0, 0.0)).expect("hull pose"),
+                WorldShape::Hull(hull),
+                0.5,
+            ))
+            .expect("hull geom");
+        // Static HeightField at (6.0, 0.0, 0.0) with flat top at z = 0.50.
+        let hf = Arc::new(
+            HeightFieldChart::new(
+                3,
+                3,
+                fs_geom::heightfield::HeightFieldExtent {
+                    size_x_m: 1.0,
+                    size_y_m: 1.0,
+                    elev_scale_m: 1.0,
+                    base_thickness_m: 0.5,
+                },
+                vec![0.50; 9],
+            )
+            .expect("hf"),
+        );
+        let gid_hf = world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(6.0, 0.0, 0.0)).expect("hf pose"),
+                WorldShape::HeightField(hf),
+                0.5,
+            ))
+            .expect("hf geom");
+
+        // Dynamic box is at z = 1.0:
+        // - Box-to-Box vertical clearance = (1.0 - 0.1) - 0.1 = 0.80 m (previously failed without override!).
+        // - Downward rangefinder at (6.0, 0.0, 1.0) on link 0 hits HeightField at z = 0.50 => dist = 0.50 m!
+        // - Downward rangefinder at (3.0, 0.0, 1.0) on link 0 hits Hull top at z = 0.15 => dist = 0.85 m!
+        world.reset_state(0.0, &[1.0], &[0.0]).expect("reset_state");
+
+        let rot_down =
+            So3::try_from_quat(Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), std::f64::consts::PI))
+                .expect("rot_down");
+        let site_rf_hf = SiteSpec {
+            body: Some(0),
+            local_pose: Se3::from_parts(rot_down, Vec3::new(6.0, 0.0, 0.0)).expect("site hf"),
+            shape: SiteShape::Point,
+        };
+        let site_rf_hull = SiteSpec {
+            body: Some(0),
+            local_pose: Se3::from_parts(rot_down, Vec3::new(3.0, 0.0, 0.0)).expect("site hull"),
+            shape: SiteShape::Point,
+        };
+        let site_pt_above_hf = SiteSpec {
+            body: Some(0),
+            local_pose: Se3::from_parts(So3::identity(), Vec3::new(6.0, 0.0, 0.0)).expect("pt hf"),
+            shape: SiteShape::Point,
+        };
+
+        let (scene, gmap) =
+            world.build_sensor_scene(vec![site_rf_hf, site_rf_hull, site_pt_above_hf], vec![]);
+        // All 4 geoms (including Hull and HeightField as FrameOnly) map 1:1!
+        assert_eq!(gmap, vec![Some(0), Some(1), Some(2), Some(3)]);
+        assert_eq!(scene.geoms[gid_hull].shape, GeomShape::FrameOnly);
+        assert_eq!(scene.geoms[gid_hf].shape, GeomShape::FrameOnly);
+
+        let bindings = vec![
+            // [0]: Box-Box GeomDist (0.80 m)
+            SensorBinding::new(
+                RoboticsSensorKind::GeomDist {
+                    target1: CollisionTarget::Geom(gid_dyn_box),
+                    target2: CollisionTarget::Geom(gid_stat_box),
+                },
+                Some(5.0),
+                0,
+            ),
+            // [1..4]: Box-Box GeomNormal (pointing -Z from dyn box at z=1.0 to stat box at z=0.0)
+            SensorBinding::new(
+                RoboticsSensorKind::GeomNormal {
+                    target1: CollisionTarget::Geom(gid_dyn_box),
+                    target2: CollisionTarget::Geom(gid_stat_box),
+                },
+                Some(5.0),
+                1,
+            ),
+            // [4]: Rangefinder hitting HeightField at dist = 0.50 m
+            SensorBinding::new(RoboticsSensorKind::Rangefinder { site: 0 }, Some(5.0), 4),
+            // [5]: Rangefinder hitting ConvexHull at dist = 0.85 m
+            SensorBinding::new(RoboticsSensorKind::Rangefinder { site: 1 }, Some(5.0), 5),
+            // [6]: Point site at (6, 0, 1.0) vs HeightField top at z = 0.50 -> dist = 0.50 m
+            SensorBinding::new(
+                RoboticsSensorKind::GeomDist {
+                    target1: CollisionTarget::Site(2),
+                    target2: CollisionTarget::Geom(gid_hf),
+                },
+                Some(5.0),
+                6,
+            ),
+            // [7]: Box-Box GeomDist with tight cutoff 0.25 m (must cap cleanly without error!)
+            SensorBinding::new(
+                RoboticsSensorKind::GeomDist {
+                    target1: CollisionTarget::Geom(gid_dyn_box),
+                    target2: CollisionTarget::Geom(gid_stat_box),
+                },
+                Some(0.25),
+                7,
+            ),
+            // [8..11]: FramePos of FrameOnly Hull geom at (3.0, 0.0, 0.0)
+            SensorBinding::new(
+                RoboticsSensorKind::FramePos {
+                    target: fs_mbd::sensors::FrameRef::Geom(gid_hull),
+                    ref_frame: None,
+                },
+                None,
+                8,
+            ),
+        ];
+
+        let mut out = [0.0; 11];
+        world
+            .evaluate_sensors(&scene, &bindings, SensorStage::Pos, &mut out)
+            .expect("evaluate_sensors Wave 108");
+
+        assert!(
+            (out[0] - 0.80).abs() < 1.0e-9,
+            "Box-Box GeomDist expected 0.80 m, got {}",
+            out[0]
+        );
+        assert!(
+            out[1].abs() < 1.0e-9 && out[2].abs() < 1.0e-9 && (out[3] + 1.0).abs() < 1.0e-9,
+            "Box-Box GeomNormal expected [0, 0, -1], got [{}, {}, {}]",
+            out[1],
+            out[2],
+            out[3]
+        );
+        assert!(
+            (out[4] - 0.50).abs() < 1.0e-9,
+            "Rangefinder->HeightField expected 0.50 m, got {}",
+            out[4]
+        );
+        assert!(
+            (out[5] - 0.85).abs() < 1.0e-9,
+            "Rangefinder->ConvexHull expected 0.85 m, got {}",
+            out[5]
+        );
+        assert!(
+            (out[6] - 0.50).abs() < 1.0e-6,
+            "PointSite->HeightField GeomDist expected 0.50 m, got {}",
+            out[6]
+        );
+        assert!(
+            (out[7] - 0.25).abs() < 1.0e-12,
+            "Cutoff-clamped Box-Box GeomDist expected 0.25 m, got {}",
+            out[7]
+        );
+        assert!(
+            (out[8] - 3.0).abs() < 1.0e-12 && out[9].abs() < 1.0e-12 && out[10].abs() < 1.0e-12,
+            "FrameOnly Hull FramePos expected [3, 0, 0], got [{}, {}, {}]",
+            out[8],
+            out[9],
+            out[10]
         );
     }
 }

@@ -741,12 +741,13 @@ fn mjcf_lowers_tendons_actuators_sensors_and_keyframes_into_typed_fs_mbd() {
     );
     assert_eq!(acts[3].transmission, Transmission::BodyAdhesion { link: 1 });
 
-    // 3) Sensors pack contiguous offsets and remap primitive geoms around skipped mesh_first!
+    // 3) Sensors pack contiguous offsets and keep 1:1 geom indexing (mesh_first -> GeomShape::FrameOnly)!
     let bank = imp.lower_sensors().expect("lower sensors");
     assert_eq!(bank.bindings.len(), 11);
     // 1 + 4 + 1 + 1 + 3 + 3 + 1 + 2 + 1 + 1 + 1 = 19 scalars.
     assert_eq!(bank.total_dim, 19);
-    assert_eq!(bank.scene.geoms.len(), 3); // floor, base_sph, arm_cyl (mesh_first skipped)
+    assert_eq!(bank.scene.geoms.len(), 4); // mesh_first (FrameOnly), floor, base_sph, arm_cyl
+    assert_eq!(bank.scene.geoms[0].shape, fs_mbd::sensors::GeomShape::FrameOnly);
     assert_eq!(
         bank.bindings[5].kind,
         RoboticsSensorKind::FramePos {
@@ -757,8 +758,8 @@ fn mjcf_lowers_tendons_actuators_sensors_and_keyframes_into_typed_fs_mbd() {
     assert_eq!(
         bank.bindings[6].kind,
         RoboticsSensorKind::GeomDist {
-            target1: CollisionTarget::Geom(1), // base_sph remapped past skipped mesh_first
-            target2: CollisionTarget::Geom(0), // floor remapped to 0
+            target1: CollisionTarget::Geom(2), // base_sph 1:1 with imp.geoms[2]
+            target2: CollisionTarget::Geom(1), // floor 1:1 with imp.geoms[1]
         }
     );
     assert_eq!(bank.bindings[6].cutoff, Some(2.0));
@@ -783,12 +784,25 @@ fn mjcf_lowers_tendons_actuators_sensors_and_keyframes_into_typed_fs_mbd() {
     assert_eq!(kfs[1].qvel, vec![0.0; 4]);
     assert_eq!(kfs[1].ctrl, vec![0.0; 4]);
 
-    // 5) Fail-closed checks: sensor targeting non-primitive mesh geom or bad keyframe length.
-    let mut bad_sensor = imp.clone();
-    bad_sensor.sensors[6].target = Some("mesh_first".to_string());
+    // 5) Non-primitive mesh geom targets lower cleanly via GeomShape::FrameOnly, while
+    //    unknown geom names and bad keyframe lengths still fail closed.
+    let mut mesh_sensor = imp.clone();
+    mesh_sensor.sensors[6].target = Some("mesh_first".to_string());
+    let mesh_bank = mesh_sensor
+        .lower_sensors()
+        .expect("mesh geom lowers as GeomShape::FrameOnly");
+    assert_eq!(
+        mesh_bank.bindings[6].kind,
+        RoboticsSensorKind::GeomDist {
+            target1: CollisionTarget::Geom(0),
+            target2: CollisionTarget::Geom(1),
+        }
+    );
+    let mut unknown_sensor = imp.clone();
+    unknown_sensor.sensors[6].target = Some("does_not_exist".to_string());
     assert!(matches!(
-        bad_sensor.lower_sensors(),
-        Err(ImportError::UnsupportedAuxiliary { context: "sensor", .. })
+        unknown_sensor.lower_sensors(),
+        Err(ImportError::UnknownReference { context: "sensor geom", .. })
     ));
 
     let mut bad_kf = imp.clone();
