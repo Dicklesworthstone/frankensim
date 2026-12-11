@@ -2116,6 +2116,60 @@ impl WasmRoboticsScene {
         Ok(out)
     }
 
+    /// Attach a canonical humanoid battery pack / regenerative DC bus preset
+    /// (`"optimus_52v_pack"`, `"unitree_g1_48v_pack"`) at `initial_soc_fraction` in `[0, 1]`,
+    /// automatically resizing the internal `SimHistory` ring for 0-ULP timeline scrubbing.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = attachSharedDcBusPreset))]
+    pub fn attach_shared_dc_bus_preset(
+        &mut self,
+        preset_name: &str,
+        initial_soc_fraction: f64,
+    ) -> Result<(), String> {
+        if !(initial_soc_fraction.is_finite() && (0.0..=1.0).contains(&initial_soc_fraction)) {
+            return Err(robotics_err(
+                "invalid-shared-dc-bus-soc",
+                "drivetrain",
+                "initial_soc_fraction must be finite and lie in [0, 1]",
+            ));
+        }
+        self.scene
+            .set_shared_dc_bus_preset(preset_name, initial_soc_fraction)
+            .map_err(|e| robotics_err("shared-dc-bus-attach-failed", "drivetrain", e.to_string()))?;
+        self.rebuild_history_for_current_state()
+    }
+
+    /// Export live shared DC battery bus state & last-step energy telemetry as canonical JSON.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = sharedDcBusTelemetryJson))]
+    pub fn shared_dc_bus_telemetry_json(&self) -> Result<String, String> {
+        let Some(st) = self.scene.shared_dc_bus_state() else {
+            return Ok("{\"attached\":false}".to_owned());
+        };
+        let mut out = String::with_capacity(384);
+        let _ = write!(
+            out,
+            "{{\"attached\":true,\"socFraction\":{},\"busVoltageV\":{}",
+            st.soc_fraction, st.bus_voltage_v
+        );
+        if let Some(rec) = self.scene.last_shared_dc_bus_receipt() {
+            let _ = write!(
+                out,
+                ",\"hasReceipt\":true,\"openCircuitVoltageV\":{},\"packCurrentA\":{},\"loadEnergyJ\":{},\"packJouleLossJ\":{},\"brakeChopperDissipatedJ\":{},\"packChemicalDeltaJ\":{},\"brownoutLimited\":{},\"regenClamped\":{}",
+                rec.open_circuit_voltage_v,
+                rec.pack_current_a,
+                rec.load_energy_j,
+                rec.pack_joule_loss_j,
+                rec.brake_chopper_dissipated_j,
+                rec.pack_chemical_delta_j,
+                rec.brownout_limited,
+                rec.regen_clamped
+            );
+        } else {
+            out.push_str(",\"hasReceipt\":false");
+        }
+        out.push('}');
+        Ok(out)
+    }
+
     /// Populate and export a canonical JSON array of [`DebugPrimitive`] overlays
     /// (contact discs/arrows/friction cones, inertia boxes, tendons, camera frustums)
     /// ready for WebGL / Three.js / Canvas rendering.
@@ -3332,6 +3386,13 @@ mod tests {
         assert_eq!(id, 0);
         assert_eq!(rt.drivetrain_count(), 1);
         assert!(rt.attach_drivetrain_preset("shoulder_pitch", "nonexistent").is_err());
+        assert_eq!(
+            rt.shared_dc_bus_telemetry_json().expect("unattached bus"),
+            "{\"attached\":false}"
+        );
+        assert!(rt.attach_shared_dc_bus_preset("unknown_pack", 0.8).is_err());
+        rt.attach_shared_dc_bus_preset("optimus_52v_pack", 0.85)
+            .expect("attach Optimus 52V shared pack");
 
         rt.set_drivetrain_pd_command(id, -0.35, 0.0, 220.0, 22.0, 0.0, true)
             .expect("set motor-encoder PD");
@@ -3344,8 +3405,10 @@ mod tests {
         }
         let q_end = rt.qpos()[0];
         let tel_end = rt.drivetrain_telemetry_json(id).expect("telemetry json");
+        let bus_end = rt.shared_dc_bus_telemetry_json().expect("bus telemetry json");
         assert!(q_end < -0.15, "harmonic shoulder must lift arm in WASM scene: q={q_end}");
         assert!(tel_end.contains("\"hasReceipt\":true") && tel_end.contains("\"windingTempK\":"));
+        assert!(bus_end.contains("\"attached\":true") && bus_end.contains("\"hasReceipt\":true"));
 
         // Scrub back to mid-frame and replay 40 steps -> 0-ULP bit-identical!
         assert!(rt.scrub_history_to(cursor_mid).expect("scrub back"));
@@ -3354,5 +3417,9 @@ mod tests {
         }
         assert_eq!(rt.qpos()[0].to_bits(), q_end.to_bits());
         assert_eq!(rt.drivetrain_telemetry_json(id).expect("tel replay"), tel_end);
+        assert_eq!(
+            rt.shared_dc_bus_telemetry_json().expect("bus replay"),
+            bus_end
+        );
     }
 }

@@ -63,7 +63,8 @@ use fs_control::dcmotor::{
     solve_datasheet_ke_from_resistance,
 };
 use fs_control::drivetrain::{
-    DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt,
+    DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt, SharedDcBusReceipt,
+    SharedDcBusSpec, SharedDcBusState,
 };
 use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp};
 use fs_exec::Cx;
@@ -911,17 +912,6 @@ impl LoadedRoboticsScene {
             )
         };
 
-        let model = Arc::new(imported.model.clone());
-        let mut world = RoboticsWorld::new(Arc::clone(&model), qpos0, qvel0, config)?;
-        let mut load_receipt = RoboticsSceneLoadReceipt::default();
-        let mut geom_id_by_name = BTreeMap::new();
-        let mut geom_rgba = Vec::new();
-        let mut mocap_index_by_name = BTreeMap::new();
-        for mb in &imported.mocap_bodies {
-            let mid = world.add_mocap_body(mb.initial_pose)?;
-            mocap_index_by_name.insert(mb.name.clone(), mid);
-            load_receipt.registered_mocap_bodies += 1;
-        }
         let active_mjcf_opt = if opts.apply_mjcf_options {
             Some(&imported.option)
         } else {
@@ -963,6 +953,22 @@ impl LoadedRoboticsScene {
         } else {
             None
         };
+        let mut config = config;
+        if let Some(m) = ov_margin {
+            config.contact_margin_override_m = Some(m);
+        }
+
+        let model = Arc::new(imported.model.clone());
+        let mut world = RoboticsWorld::new(Arc::clone(&model), qpos0, qvel0, config)?;
+        let mut load_receipt = RoboticsSceneLoadReceipt::default();
+        let mut geom_id_by_name = BTreeMap::new();
+        let mut geom_rgba = Vec::new();
+        let mut mocap_index_by_name = BTreeMap::new();
+        for mb in &imported.mocap_bodies {
+            let mid = world.add_mocap_body(mb.initial_pose)?;
+            mocap_index_by_name.insert(mb.name.clone(), mid);
+            load_receipt.registered_mocap_bodies += 1;
+        }
         let ov_friction = if override_contacts {
             active_mjcf_opt.and_then(|o| o.o_friction)
         } else {
@@ -1048,7 +1054,7 @@ impl LoadedRoboticsScene {
             let fric = ov_friction.unwrap_or_else(|| g.friction.to_si());
             let solref = ov_solref.unwrap_or(convert_compliance(g.compliance)?);
             let solimp = ov_solimp.unwrap_or(convert_impedance(g.impedance)?);
-            let margin_m = ov_margin.unwrap_or(g.margin_m);
+            let margin_m = g.margin_m;
 
             let mut wg = WorldGeom::new(g.link_index, g.pose_in_link, shape, fric[0])
                 .with_condim(condim)
@@ -1111,7 +1117,7 @@ impl LoadedRoboticsScene {
                         .map(convert_compliance)
                         .transpose()?,
                     solimp: ov_solimp.unwrap_or(convert_impedance(pair.impedance)?),
-                    margin_m: ov_margin.unwrap_or(pair.margin_m),
+                    margin_m: pair.margin_m,
                     gap_m: pair.gap_m,
                     adhesion_n: pair.adhesion_n,
                 };
@@ -2213,6 +2219,66 @@ impl LoadedRoboticsScene {
         state: DrivetrainState,
     ) -> Result<(), RoboticsWorldError> {
         self.world.set_drivetrain_state(idx, state)
+    }
+
+    /// Attach or replace a shared battery pack / regenerative DC bus ([`SharedDcBusSpec`])
+    /// initialized at `initial_soc_fraction` in `[0, 1]`.
+    pub fn set_shared_dc_bus(
+        &mut self,
+        spec: SharedDcBusSpec,
+        initial_soc_fraction: f64,
+    ) -> Result<(), RoboticsWorldError> {
+        self.world.set_shared_dc_bus(spec, initial_soc_fraction)
+    }
+
+    /// Attach a canonical humanoid battery pack preset by name (`"optimus_52v_pack"`,
+    /// `"unitree_g1_48v_pack"`) initialized at `initial_soc_fraction` in `[0, 1]`.
+    pub fn set_shared_dc_bus_preset(
+        &mut self,
+        preset_name: &str,
+        initial_soc_fraction: f64,
+    ) -> Result<(), RoboticsImportError> {
+        let spec = SharedDcBusSpec::from_preset_name(preset_name).ok_or_else(|| {
+            RoboticsImportError::InvalidParameter {
+                field: "preset_name",
+                detail: format!(
+                    "unknown shared DC bus preset {preset_name:?}; expected one of \
+                     optimus_52v_pack, unitree_g1_48v_pack"
+                ),
+            }
+        })?;
+        Ok(self.world.set_shared_dc_bus(spec, initial_soc_fraction)?)
+    }
+
+    /// Overwrite the live [`SharedDcBusState`] on the attached shared DC bus.
+    pub fn set_shared_dc_bus_state(
+        &mut self,
+        state: SharedDcBusState,
+    ) -> Result<(), RoboticsWorldError> {
+        self.world.set_shared_dc_bus_state(state)
+    }
+
+    /// Detach any shared DC battery bus from [`Self::world`].
+    pub fn clear_shared_dc_bus(&mut self) {
+        self.world.clear_shared_dc_bus();
+    }
+
+    /// Inspect the attached [`SharedDcBusSpec`], if any.
+    #[must_use]
+    pub fn shared_dc_bus_spec(&self) -> Option<&SharedDcBusSpec> {
+        self.world.shared_dc_bus_spec()
+    }
+
+    /// Inspect the live [`SharedDcBusState`], if attached.
+    #[must_use]
+    pub fn shared_dc_bus_state(&self) -> Option<SharedDcBusState> {
+        self.world.shared_dc_bus_state()
+    }
+
+    /// Inspect the last committed [`SharedDcBusReceipt`], if attached and stepped.
+    #[must_use]
+    pub fn last_shared_dc_bus_receipt(&self) -> Option<SharedDcBusReceipt> {
+        self.world.last_shared_dc_bus_receipt()
     }
 
     /// Compute the exact signed geometric surface distance and closest-point witness pair
