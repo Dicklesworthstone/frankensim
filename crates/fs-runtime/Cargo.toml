@@ -108,3 +108,7 @@ required-features = ["aero-slices"]
 [[test]]
 name = "glider_phugoid"
 required-features = ["aero-slices"]
+
+[[test]]
+name = "robotics_oracle_deck"
+required-features = ["robotics-import"]
