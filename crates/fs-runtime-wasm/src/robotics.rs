@@ -13,7 +13,7 @@
 use core::fmt::Write as _;
 
 use fs_ga::{Quat, Se3, So3, Vec3};
-use fs_mbd::articulated::{BaseState, forward_kinematics};
+use fs_mbd::articulated::{BaseState, FluidMedium, forward_kinematics};
 use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_import::{
@@ -1279,13 +1279,55 @@ impl WasmRoboticsScene {
     }
 
     /// Update live world-frame gravity acceleration `[gx, gy, gz]` `[m/s²]`
-    /// without rebuilding the scene.
+    /// without rebuilding the scene (waking any sleeping trees when changed).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setGravity))]
     pub fn set_gravity(&mut self, gx: f64, gy: f64, gz: f64) -> Result<(), String> {
         self.scene
             .world
             .set_gravity([gx, gy, gz])
             .map_err(|e| robotics_err("set-gravity-failed", "config", e.to_string()))
+    }
+
+    /// Update the ambient uniform aerodynamic/hydrodynamic fluid medium
+    /// (`density_kg_m3`, `viscosity_pa_s`, `wind_world_m_s = [wx, wy, wz]`) at
+    /// runtime (waking sleeping trees when wind or medium activity changes).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setFluidMedium))]
+    pub fn set_fluid_medium(
+        &mut self,
+        density_kg_m3: f64,
+        viscosity_pa_s: f64,
+        wx: f64,
+        wy: f64,
+        wz: f64,
+    ) -> Result<(), String> {
+        let medium = FluidMedium {
+            density_kg_m3,
+            viscosity_pa_s,
+            wind_world_m_s: Vec3::new(wx, wy, wz),
+        };
+        self.scene
+            .world
+            .set_fluid_medium(medium)
+            .map_err(|e| robotics_err("set-fluid-medium-failed", "config", e.to_string()))
+    }
+
+    /// Return the active ambient fluid medium as canonical JSON:
+    /// `{"density_kg_m3":..,"viscosity_pa_s":..,"wind_m_s":[wx,wy,wz]}`.
+    #[must_use]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fluidMediumJson))]
+    pub fn fluid_medium_json(&self) -> String {
+        let m = self.scene.world.fluid_medium();
+        let mut out = String::with_capacity(96);
+        let _ = write!(
+            out,
+            "{{\"density_kg_m3\":{},\"viscosity_pa_s\":{},\"wind_m_s\":[{},{},{}]}}",
+            m.density_kg_m3,
+            m.viscosity_pa_s,
+            m.wind_world_m_s.x,
+            m.wind_world_m_s.y,
+            m.wind_world_m_s.z,
+        );
+        out
     }
 
     /// Return canonical JSON encoding all parsed MJCF `<custom>` metadata:
@@ -2539,5 +2581,21 @@ mod tests {
         let reloaded = WasmRoboticsScene::from_mjz(&mjz_out, "model").expect("reload mjz");
         assert_eq!(reloaded.nq(), 1);
         assert_eq!(reloaded.nu(), 1);
+
+        // 4. Live fluid medium control + checkpoint/restore restores BOTH gravity and fluid medium!
+        let cp = rt.checkpoint();
+        rt.set_gravity(0.0, 0.0, 9.81).expect("invert gravity");
+        rt.set_fluid_medium(1.225, 1.81e-5, 8.0, 0.0, 0.0)
+            .expect("set crosswind fluid");
+        let fm = rt.fluid_medium_json();
+        assert!(fm.contains("\"density_kg_m3\":1.225"));
+        assert!(fm.contains("\"wind_m_s\":[8,0,0]"));
+        rt.restore(&cp).expect("restore checkpoint");
+        let fm_restored = rt.fluid_medium_json();
+        assert!(fm_restored.contains("\"density_kg_m3\":0"));
+        assert!(
+            (rt.scene.world.config().gravity_world[2] + 9.81).abs() < 1.0e-12,
+            "restore must revert gravity_world back to checkpoint value"
+        );
     }
 }

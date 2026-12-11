@@ -1247,10 +1247,10 @@ pub fn compile_mjcf_flexcomp_any_with_meshes(
     }
 }
 
-/// Compile any supported 2D shell or 3D solid [`MjcfFlexComp`] into [`CompiledMjcfFlexComp`].
+/// Compile any supported 1D rod, 2D shell, or 3D solid [`MjcfFlexComp`] into [`CompiledMjcfFlexComp`].
 ///
 /// # Errors
-/// Refuses unsupported dimensions (`dim == 1`) or invalid specifications fail-closed.
+/// Refuses unsupported dimensions or invalid specifications fail-closed.
 pub fn compile_mjcf_flexcomp_any(
     fc: &MjcfFlexComp,
     parent_world_pose: MjcfPose,
