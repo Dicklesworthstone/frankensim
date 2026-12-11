@@ -751,6 +751,7 @@ pub struct LoadedRoboticsScene {
     mocap_sensor_geoms: Vec<(usize, usize, Se3)>,
     mocap_sensor_cameras: Vec<(usize, usize, Se3)>,
     sensor_geom_to_world_geom: Vec<Option<usize>>,
+    site_to_mocap_body: Vec<Option<usize>>,
     welded_frame_by_name: BTreeMap<String, (usize, Se3)>,
     aligned_free_body_iframes: BTreeMap<String, Se3>,
     source_mjcf: Option<MjcfDocument>,
@@ -1368,12 +1369,14 @@ impl LoadedRoboticsScene {
 
         let mut mocap_sensor_sites = Vec::new();
         let mut site_index_by_name = BTreeMap::new();
+        let mut site_to_mocap_body = vec![None; imported.sites.len()];
         for (idx, site) in imported.sites.iter().enumerate() {
             if let Some(ref name) = site.name {
                 site_index_by_name.insert(name.clone(), idx);
             }
             if let Some(mid) = site.mocap_body {
                 mocap_sensor_sites.push((idx, mid, site.pose_in_link));
+                site_to_mocap_body[idx] = Some(mid);
             }
         }
         let mut mocap_sensor_geoms = Vec::new();
@@ -1496,6 +1499,7 @@ impl LoadedRoboticsScene {
             mocap_sensor_geoms,
             mocap_sensor_cameras,
             sensor_geom_to_world_geom: world_gid_by_imported_idx,
+            site_to_mocap_body,
             welded_frame_by_name: imported.welded_frame_map.clone(),
             aligned_free_body_iframes: imported.aligned_free_body_iframes.clone(),
             source_mjcf: None,
@@ -3107,11 +3111,12 @@ impl LoadedRoboticsScene {
         apply_tactile_cutoff: bool,
     ) -> Result<(), RoboticsWorldError> {
         for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
-            self.world.evaluate_sensors_with_geom_map(
+            self.world.evaluate_sensors_with_geom_and_mocap_map(
                 &self.sensor_bank.scene,
                 &self.sensor_bank.bindings,
                 stage,
                 Some(&self.sensor_geom_to_world_geom),
+                Some(&self.site_to_mocap_body),
                 out,
             )?;
         }
@@ -3265,10 +3270,11 @@ impl LoadedRoboticsScene {
         bank: &mut RoboticsSensorBank,
     ) -> Result<usize, RoboticsWorldError> {
         if self.compiled_tactile_sensors.is_empty() {
-            return self.world.record_sensor_bank_with_geom_map(
+            return self.world.record_sensor_bank_with_geom_and_mocap_map(
                 &self.sensor_bank.scene,
                 &self.sensor_bank.bindings,
                 Some(&self.sensor_geom_to_world_geom),
+                Some(&self.site_to_mocap_body),
                 bank,
             );
         }
@@ -8377,10 +8383,20 @@ pub(crate) fn parse_and_lower_mjcf_with_source(
     let imported = lower_mjcf(&doc, import_opts)?;
 
     // Automatically compile `<geom type="sdf" mesh="..."/>` (mesh-backed concave SDFs
-    // without a plugin override) into crack-free `C^0` OctreeSdf charts using the
+    // without a plugin override, including `contype=0 conaffinity=0` geoms activated by
+    // explicit `<contact><pair>` entries) into crack-free `C^0` OctreeSdf charts using the
     // transformed, winding-corrected mesh catalog from `lower_mjcf`.
+    let pair_referenced_sdf_geoms: std::collections::BTreeSet<&str> = imported
+        .contact_pairs
+        .iter()
+        .flat_map(|p| [p.geom1.as_str(), p.geom2.as_str()])
+        .collect();
     for geom in &imported.geoms {
-        if geom.is_visual {
+        let referenced_by_pair = geom
+            .name
+            .as_deref()
+            .is_some_and(|n| pair_referenced_sdf_geoms.contains(n));
+        if geom.is_visual && !referenced_by_pair {
             continue;
         }
         if let LoweredShape::Sdf {
@@ -13501,6 +13517,10 @@ endsolid unit_cube
     <geom name="mesh_static" type="mesh" mesh="cube_mesh" pos="3 0 0"/>
     <body name="mocap_carrier" mocap="true" pos="0 3 1">
       <geom name="mesh_mocap" type="mesh" mesh="cube_mesh" pos="0 0 0.2"/>
+      <!-- Mocap-mounted downward lidar at (6, 0, 1.0) local offset -> world (6, 3, 1.0) initially;
+           moved over the heightfield plateau at (6, 0, 1.25) below to verify mocap self-exclusion
+           + static terrain ray hit! -->
+      <site name="mocap_rf" pos="0 0 0" axisangle="1 0 0 180"/>
     </body>
     <body name="slider" pos="0 0 1.0">
       <joint name="zslide" type="slide" axis="0 0 1"/>
@@ -13518,6 +13538,7 @@ endsolid unit_cube
     <framepos name="p_mesh_mocap" objtype="geom" objname="mesh_mocap"/>
     <framepos name="p_hf" objtype="geom" objname="hf_geom"/>
     <distance name="d_body_world" body1="slider" body2="world" cutoff="5.0"/>
+    <rangefinder name="s_rf_mocap" site="mocap_rf" cutoff="5.0"/>
   </sensor>
 </mujoco>"#;
 
@@ -13528,9 +13549,9 @@ endsolid unit_cube
         )
         .expect("load wave108 MJCF");
 
-        // Layout: d_box_box(1) + n_box_box(3) + d_box_hull(1) + s_rf_hf(1) + s_rf_hull(1) + p_mesh_mocap(3) + p_hf(3) + d_body_world(1) = 14.
-        assert_eq!(sc.sensor_bank.total_dim, 14);
-        let mut sdata = vec![0.0; 14];
+        // Layout: d_box_box(1) + n_box_box(3) + d_box_hull(1) + s_rf_hf(1) + s_rf_hull(1) + p_mesh_mocap(3) + p_hf(3) + d_body_world(1) + s_rf_mocap(1) = 15.
+        assert_eq!(sc.sensor_bank.total_dim, 15);
+        let mut sdata = vec![0.0; 15];
         sc.evaluate_sensors(&mut sdata).expect("eval wave108 sensors");
 
         // 1. Box-Box distance = (1.0 - 0.1) - 0.1 = 0.80 m; normal = [0, 0, -1].
@@ -13583,10 +13604,11 @@ endsolid unit_cube
             sdata[13]
         );
 
-        // 5. Moving mocap body updates live mesh_mocap FramePos AND record_sensor_bank matches!
+        // 5. Moving mocap body updates live mesh_mocap FramePos, mocap-mounted Rangefinder hits
+        //    static HeightField (excluding its own mocap mesh chassis), AND record_sensor_bank matches!
         sc.set_mocap_pose_by_name(
             "mocap_carrier",
-            Se3::from_parts(So3::identity(), Vec3::new(1.5, 4.0, 2.5)).expect("mocap move"),
+            Se3::from_parts(So3::identity(), Vec3::new(6.0, 0.0, 1.25)).expect("mocap move"),
         )
         .expect("set_mocap_pose");
         let mut bank = sc
@@ -13594,14 +13616,14 @@ endsolid unit_cube
             .expect("build sensor bank");
         sc.record_sensor_bank(&mut bank)
             .expect("record wave108 sensor bank");
-        let mut banked = vec![0.0_f64; 14];
+        let mut banked = vec![0.0_f64; 15];
         bank.read_delayed(sc.world.time_s(), &mut banked)
             .expect("read wave108 bank");
         assert!(
-            (banked[7] - 1.5).abs() < 1.0e-12
-                && (banked[8] - 4.0).abs() < 1.0e-12
-                && (banked[9] - 2.7).abs() < 1.0e-12,
-            "moved mocap mesh FramePos expected [1.5, 4.0, 2.7], got {:?}",
+            (banked[7] - 6.0).abs() < 1.0e-12
+                && banked[8].abs() < 1.0e-12
+                && (banked[9] - 1.45).abs() < 1.0e-12,
+            "moved mocap mesh FramePos expected [6.0, 0.0, 1.45], got {:?}",
             &banked[7..10]
         );
         assert!(
@@ -13609,5 +13631,42 @@ endsolid unit_cube
             "banked rangefinder values must match live non-primitive hits: {:?}",
             &banked[5..7]
         );
+        // Mocap rangefinder at (6.0, 0.0, 1.25) pointing -Z hits static HeightField at z = 0.50 => 0.75 m!
+        assert!(
+            (banked[14] - 0.75).abs() < 1.0e-9,
+            "mocap-mounted rangefinder must exclude own chassis and hit static hfield at 0.75 m, got {}",
+            banked[14]
+        );
+
+        // 6. Explicit `<contact><pair>` activating a `contype="0" conaffinity="0"` mesh SDF must
+        //    still auto-compile its OctreeSdf rather than failing with MissingCollisionAsset.
+        let pair_sdf_xml = r#"<mujoco model="pair_activated_visual_sdf">
+  <asset>
+    <mesh name="slab"
+          vertex="-0.2 -0.2 -0.1  0.2 -0.2 -0.1  0.2 0.2 -0.1  -0.2 0.2 -0.1
+                  -0.2 -0.2  0.1  0.2 -0.2  0.1  0.2 0.2  0.1  -0.2 0.2  0.1"
+          face="0 2 1  0 3 2  4 5 6  4 6 7  0 1 5  0 5 4  2 3 7  2 7 6  1 2 6  1 6 5  3 0 4  3 4 7"/>
+  </asset>
+  <worldbody>
+    <geom name="slab_sdf" type="sdf" mesh="slab" contype="0" conaffinity="0"/>
+    <body name="ball" pos="0 0 0.3">
+      <freejoint/>
+      <geom name="ball_g" type="sphere" size="0.05" mass="1.0" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+  <contact>
+    <pair geom1="slab_sdf" geom2="ball_g"/>
+  </contact>
+</mujoco>"#;
+        let sc_pair_sdf = LoadedRoboticsScene::from_mjcf_str(
+            pair_sdf_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("pair-activated visual SDF must auto-compile OctreeSdf");
+        assert!(matches!(
+            sc_pair_sdf.world.geom(0).expect("slab_sdf").shape,
+            WorldShape::OctreeSdf(_)
+        ));
     }
 }

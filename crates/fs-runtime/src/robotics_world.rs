@@ -5857,6 +5857,65 @@ impl RoboticsWorld {
         sensor_geom_to_world_geom: Option<&[Option<usize>]>,
         out: &mut [f64],
     ) -> Result<usize, RoboticsWorldError> {
+        self.evaluate_sensors_with_geom_and_mocap_map(
+            scene,
+            bindings,
+            stage,
+            sensor_geom_to_world_geom,
+            None,
+            out,
+        )
+    }
+
+    #[cfg(feature = "robotics-import")]
+    pub(crate) fn evaluate_sensors_with_geom_and_mocap_map(
+        &mut self,
+        scene: &SensorScene,
+        bindings: &[SensorBinding],
+        stage: SensorStage,
+        sensor_geom_to_world_geom: Option<&[Option<usize>]>,
+        site_to_mocap_body: Option<&[Option<usize>]>,
+        out: &mut [f64],
+    ) -> Result<usize, RoboticsWorldError> {
+        self.evaluate_sensors_with_maps_impl(
+            scene,
+            bindings,
+            stage,
+            sensor_geom_to_world_geom,
+            site_to_mocap_body,
+            out,
+        )
+    }
+
+    #[cfg(not(feature = "robotics-import"))]
+    fn evaluate_sensors_with_geom_and_mocap_map(
+        &mut self,
+        scene: &SensorScene,
+        bindings: &[SensorBinding],
+        stage: SensorStage,
+        sensor_geom_to_world_geom: Option<&[Option<usize>]>,
+        site_to_mocap_body: Option<&[Option<usize>]>,
+        out: &mut [f64],
+    ) -> Result<usize, RoboticsWorldError> {
+        self.evaluate_sensors_with_maps_impl(
+            scene,
+            bindings,
+            stage,
+            sensor_geom_to_world_geom,
+            site_to_mocap_body,
+            out,
+        )
+    }
+
+    fn evaluate_sensors_with_maps_impl(
+        &mut self,
+        scene: &SensorScene,
+        bindings: &[SensorBinding],
+        stage: SensorStage,
+        sensor_geom_to_world_geom: Option<&[Option<usize>]>,
+        site_to_mocap_body: Option<&[Option<usize>]>,
+        out: &mut [f64],
+    ) -> Result<usize, RoboticsWorldError> {
         let base = BaseState::stationary(Se3::identity());
         let fk = forward_kinematics_into(
             &self.model,
@@ -5886,6 +5945,7 @@ impl RoboticsWorld {
                 gravity,
                 &kin,
                 sensor_geom_to_world_geom,
+                site_to_mocap_body,
             )?
         } else {
             (Vec::new(), Vec::new())
@@ -5956,6 +6016,35 @@ impl RoboticsWorld {
         sensor_geom_to_world_geom: Option<&[Option<usize>]>,
         bank: &mut RoboticsSensorBank,
     ) -> Result<usize, RoboticsWorldError> {
+        self.record_sensor_bank_with_maps_impl(scene, bindings, sensor_geom_to_world_geom, None, bank)
+    }
+
+    #[cfg(feature = "robotics-import")]
+    pub(crate) fn record_sensor_bank_with_geom_and_mocap_map(
+        &mut self,
+        scene: &SensorScene,
+        bindings: &[SensorBinding],
+        sensor_geom_to_world_geom: Option<&[Option<usize>]>,
+        site_to_mocap_body: Option<&[Option<usize>]>,
+        bank: &mut RoboticsSensorBank,
+    ) -> Result<usize, RoboticsWorldError> {
+        self.record_sensor_bank_with_maps_impl(
+            scene,
+            bindings,
+            sensor_geom_to_world_geom,
+            site_to_mocap_body,
+            bank,
+        )
+    }
+
+    fn record_sensor_bank_with_maps_impl(
+        &mut self,
+        scene: &SensorScene,
+        bindings: &[SensorBinding],
+        sensor_geom_to_world_geom: Option<&[Option<usize>]>,
+        site_to_mocap_body: Option<&[Option<usize>]>,
+        bank: &mut RoboticsSensorBank,
+    ) -> Result<usize, RoboticsWorldError> {
         let width = bank.total_dim();
         self.sensor_raw_buf.resize(width, 0.0);
         self.sensor_raw_buf.fill(0.0);
@@ -5986,6 +6075,7 @@ impl RoboticsWorld {
             gravity,
             &kin,
             sensor_geom_to_world_geom,
+            site_to_mocap_body,
         )?;
         let sensor_contacts = build_sensor_contacts(&self.last_contacts);
         let mut inputs = SensorInputs::minimal(
@@ -6042,6 +6132,7 @@ impl RoboticsWorld {
         gravity: Vec3,
         kin: &Kinematics,
         sensor_geom_to_world_geom: Option<&[Option<usize>]>,
+        site_to_mocap_body: Option<&[Option<usize>]>,
     ) -> Result<(Vec<PairDistanceSample>, Vec<RangefinderSample>), RoboticsWorldError> {
         let mut need_pair_dist = false;
         let mut need_rangefinder = false;
@@ -6061,11 +6152,21 @@ impl RoboticsWorld {
         let identity_map = sensor_geom_to_world_geom.is_none()
             && !self.geoms.is_empty()
             && scene.geoms.len() == self.geoms.len()
-            && scene
-                .geoms
-                .iter()
-                .zip(self.geoms.iter())
-                .all(|(sg, wg)| sg.body == wg.link);
+            && scene.geoms.iter().zip(self.geoms.iter()).all(|(sg, wg)| {
+                if sg.body != wg.link {
+                    return false;
+                }
+                match &wg.shape {
+                    WorldShape::Primitive(cs) | WorldShape::PrimitiveSdf(cs) => {
+                        sg.shape == collider_to_sensor_shape(*cs)
+                    }
+                    WorldShape::Hull(_)
+                    | WorldShape::HeightField(_)
+                    | WorldShape::ParametricSdf(_)
+                    | WorldShape::OctreeSdf(_)
+                    | WorldShape::TriangleMesh(_) => matches!(sg.shape, GeomShape::FrameOnly),
+                }
+            });
 
         let n_world_geoms = self.geoms.len();
         let resolve_world_gid = |sgid: usize| -> Option<usize> {
@@ -6122,9 +6223,17 @@ impl RoboticsWorld {
                     let r = site_world_pose.rotation().matrix();
                     let origin_w = [t.x, t.y, t.z];
                     let dir_w = [r.m[2], r.m[5], r.m[8]];
+                    let nlink = self.model.link_count();
+                    let site_mocap = site_to_mocap_body
+                        .and_then(|map| map.get(site_id).copied().flatten());
+                    let (include_static, exclude_body) = match (s.body, site_mocap) {
+                        (Some(li), _) => (true, Some((li + 1) as u32)),
+                        (None, Some(mid)) => (true, Some((1 + nlink + mid) as u32)),
+                        (None, None) => (false, None),
+                    };
                     let opts = MultiRayOptions {
-                        include_static: s.body.is_some(),
-                        exclude_body: s.body.map(|li| (li + 1) as u32),
+                        include_static,
+                        exclude_body,
                         cutoff: f64::INFINITY,
                         field_mask: RayDataFieldMask::DIST,
                         ..MultiRayOptions::DEFAULT
