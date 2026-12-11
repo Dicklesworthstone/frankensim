@@ -125,7 +125,7 @@ impl Quat {
     /// Rotation by `angle` about the unit `axis` (deterministic trig).
     #[must_use]
     pub fn from_axis_angle(axis: Vec3, angle: f64) -> Self {
-        let (s, c) = (det::sin(angle / 2.0), det::cos(angle / 2.0));
+        let (s, c) = det::no_fma::sin_cos(0.5 * angle);
         Quat {
             w: c,
             x: s * axis.x,
@@ -163,14 +163,30 @@ impl Quat {
     /// Rotate a vector (the hand-written baseline path the GA motor is
     /// benchmarked against).
     ///
+    /// Fast division-free rotation by an already-unit quaternion
+    /// (`t = w*v + q×v; v + 2*(q×t)`, MuJoCo `7c363f6`). Preserves IEEE `NaN`
+    /// and `-0.0` with zero floating-point division.
+    #[inline]
+    #[must_use]
+    pub fn rotate_unit(self, v: Vec3) -> Vec3 {
+        let q = Vec3::new(self.x, self.y, self.z);
+        let t = v.scale(self.w) + q.cross(v);
+        v + q.cross(t).scale(2.0)
+    }
+
     /// Evaluate the projective action `q v q⁻¹`, including the norm-squared
-    /// divisor. A finite, nonzero quaternion is required. This also prevents
-    /// an admitted unit-norm roundoff defect from scaling physical vectors;
-    /// the stored quaternion is never rescaled.
+    /// divisor when `norm_sq` deviates from `1.0`. A finite, nonzero quaternion
+    /// is required. This avoids a floating-point division on already-unit
+    /// quaternions while still preventing an admitted unit-norm roundoff defect
+    /// from scaling physical vectors; the stored quaternion is never rescaled.
+    #[inline]
     #[must_use]
     pub fn rotate(self, v: Vec3) -> Vec3 {
-        let q = Vec3::new(self.x, self.y, self.z);
         let norm_sq = self.w * self.w + self.x * self.x + self.y * self.y + self.z * self.z;
+        if (norm_sq - 1.0).abs() <= 8.0 * f64::EPSILON {
+            return self.rotate_unit(v);
+        }
+        let q = Vec3::new(self.x, self.y, self.z);
         let t = q.cross(v).scale(2.0 / norm_sq);
         v + t.scale(self.w) + q.cross(t)
     }

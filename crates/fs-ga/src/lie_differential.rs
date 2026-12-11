@@ -33,9 +33,10 @@ pub fn so3_right_jacobian_directional(
         )
     } else {
         let theta = det::sqrt(z);
-        let a = (1.0 - det::cos(theta)) / z;
-        let b = (theta - det::sin(theta)) / (z * theta);
-        (a, b, (det::sin(theta)/(2.0*theta) - a)/z, (a - 3.0*b)/(2.0*z))
+        let (sin_t, cos_t) = det::no_fma::sin_cos(theta);
+        let a = (1.0 - cos_t) / z;
+        let b = (theta - sin_t) / (z * theta);
+        (a, b, (sin_t / (2.0 * theta) - a) / z, (a - 3.0 * b) / (2.0 * z))
     };
     let h = hat(p);
     let dh = hat(v);

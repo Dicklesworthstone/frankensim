@@ -468,7 +468,8 @@ pub fn exp_bivector(b: &Pga) -> Motor {
         .gp(&Pga::scalar(theta).sub(&Pga::blade(E0123, d)))
         .scale(1.0 / (theta * theta));
     let ell_star = ell.gp(&Pga::blade(E0123, 1.0));
-    let rot = Pga::scalar(det::cos(theta)).add(&ell.scale(det::sin(theta)));
+    let (sin_t, cos_t) = det::no_fma::sin_cos(theta);
+    let rot = Pga::scalar(cos_t).add(&ell.scale(sin_t));
     let trans = Pga::scalar(1.0).add(&ell_star.scale(d));
     Motor(rot.gp(&trans))
 }
@@ -504,8 +505,8 @@ pub fn motor_log(m: &Motor) -> Pga {
             .scale(scale)
             .add(&b2.gp(&Pga::blade(E0123, 1.0)).scale(ideal_scale));
     }
-    let theta = det::atan2(ne, s0);
-    let (sin_t, cos_t) = (det::sin(theta), det::cos(theta));
+    let theta = det::no_fma::atan2(ne, s0);
+    let (sin_t, cos_t) = det::no_fma::sin_cos(theta);
     let d = -p / sin_t;
     // Euclidean part of ℓ from the Euclidean part of ⟨M⟩₂ = sinθ·ℓ + d cosθ·ℓ*.
     let mut ell_e = Pga::zero();

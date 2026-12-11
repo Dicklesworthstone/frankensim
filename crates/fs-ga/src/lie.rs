@@ -541,7 +541,8 @@ impl So3 {
         } else {
             let theta = det::sqrt(theta_squared);
             let half = 0.5 * theta;
-            (det::cos(half), det::sin(half) / theta)
+            let (s, c) = det::no_fma::sin_cos(half);
+            (c, s / theta)
         };
         Self::try_from_quat(Quat {
             w: scalar,
@@ -561,7 +562,7 @@ impl So3 {
             let inverse_w = 1.0 / self.quat.w;
             2.0 * (inverse_w - vector_norm * vector_norm * inverse_w.powi(3) / 3.0)
         } else {
-            2.0 * det::atan2(vector_norm, self.quat.w) / vector_norm
+            2.0 * det::no_fma::atan2(vector_norm, self.quat.w) / vector_norm
         };
         So3Tangent::new(vector.scale(scale))
     }
@@ -684,14 +685,15 @@ impl Se3 {
                 tolerance: FORBIDDEN_COMPONENT_TOLERANCE,
             });
         }
-        let norm_squared = motor.0.gp(&motor.0.reverse()).scalar_part();
+        let product = motor.0.gp(&motor.0.reverse());
+        let norm_squared = product.scalar_part();
         if norm_squared <= DEGENERATE_NORM_SQUARED {
             return Err(GaError::DegenerateNorm {
                 context: "SE(3) motor",
                 norm_squared,
             });
         }
-        let defect = se3_unit_defect(&motor);
+        let defect = se3_unit_defect_from_product(&motor, &product);
         if !defect.is_finite() {
             return Err(GaError::NonFinite {
                 context: "SE(3) motor unit defect",
@@ -1003,9 +1005,10 @@ fn so3_jacobian(phi: Vec3, handedness: f64) -> Result<Mat3, GaError> {
         )
     } else {
         let theta = det::sqrt(theta_squared);
+        let (sin_t, cos_t) = det::no_fma::sin_cos(theta);
         (
-            (1.0 - det::cos(theta)) / theta_squared,
-            (theta - det::sin(theta)) / (theta_squared * theta),
+            (1.0 - cos_t) / theta_squared,
+            (theta - sin_t) / (theta_squared * theta),
         )
     };
     let cross = hat(phi);
@@ -1047,7 +1050,7 @@ fn so3_jacobian_inverse(phi: Vec3, handedness: f64) -> Result<Mat3, GaError> {
     } else {
         let theta = det::sqrt(theta_squared);
         let half = 0.5 * theta;
-        let sine_half = det::sin(half);
+        let (sine_half, cos_half) = det::no_fma::sin_cos(half);
         if sine_half.abs() < JACOBIAN_SINGULAR_SINE {
             return Err(GaError::IllConditioned {
                 context: CONTEXT,
@@ -1055,7 +1058,7 @@ fn so3_jacobian_inverse(phi: Vec3, handedness: f64) -> Result<Mat3, GaError> {
                 limit: JACOBIAN_SINGULAR_SINE,
             });
         }
-        (1.0 - half * det::cos(half) / sine_half) / theta_squared
+        (1.0 - half * cos_half / sine_half) / theta_squared
     };
     let cross = hat(phi);
     let inverse = Mat3::identity()
@@ -1126,8 +1129,7 @@ fn se3_jacobian(
         };
         validate_finite(&[theta], "SE(3) Jacobian angular magnitude")?;
         let half = 0.5 * theta;
-        let sin_half = det::sin(half);
-        let cos_half = det::cos(half);
+        let (sin_half, cos_half) = det::no_fma::sin_cos(half);
         let sinc_half = sin_half / half;
         let sinc = sinc_half * cos_half;
         let axis = [phi.x / theta, phi.y / theta, phi.z / theta];
@@ -1247,7 +1249,7 @@ fn positive_zero(value: f64) -> f64 {
 // largest ideal coordinate), so a rigid motion far from the origin is not
 // refused for its rounding. Up to one unit, the defect is `unit_defect`'s, bit
 // for bit.
-fn se3_unit_defect(motor: &Motor) -> f64 {
+fn se3_unit_defect_from_product(motor: &Motor, product: &Pga) -> f64 {
     let mut translation = 0.0_f64;
     for (blade, coordinate) in motor.0.0.iter().enumerate() {
         if blade & IDEAL_BLADE_BIT != 0 {
@@ -1255,7 +1257,7 @@ fn se3_unit_defect(motor: &Motor) -> f64 {
         }
     }
     let scale = translation.max(ABSOLUTE_TRANSLATION_SCALE);
-    let residual = motor.0.gp(&motor.0.reverse()).sub(&Pga::scalar(1.0));
+    let residual = product.sub(&Pga::scalar(1.0));
     let mut defect = 0.0_f64;
     for (blade, value) in residual.0.iter().enumerate() {
         let measured = if blade & IDEAL_BLADE_BIT == 0 {
@@ -1269,6 +1271,12 @@ fn se3_unit_defect(motor: &Motor) -> f64 {
         defect = defect.max(measured);
     }
     defect
+}
+
+#[allow(dead_code)]
+fn se3_unit_defect(motor: &Motor) -> f64 {
+    let product = motor.0.gp(&motor.0.reverse());
+    se3_unit_defect_from_product(motor, &product)
 }
 
 fn canonical_quat_needs_flip(quat: Quat) -> bool {
