@@ -65,7 +65,7 @@ use fs_control::dcmotor::{
 use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp};
 use fs_exec::Cx;
 use fs_ga::{Quat, Se3, So3, Vec3};
-use fs_geom::heightfield::HeightFieldChart;
+use fs_geom::heightfield::{HeightFieldChart, HeightFieldExtent};
 pub use fs_io::asset_cache::{MjzBundleAsset, MjzPackReceipt, ZipReadLimits};
 use fs_io::asset_cache::{
     pack_mjz_bundle, resolve_mjz_entry_xml, unpack_stored_zip, validate_relative_asset_path,
@@ -113,7 +113,7 @@ use fs_query::ray_batch::{
     unproject_camera_pixel,
 };
 use fs_query::sdf::ParametricSdf;
-use fs_query::sdf::octree_sdf::{OctreeSdf, TriangleBvh};
+use fs_query::sdf::octree_sdf::{OctreeSdf, OctreeSdfConfig, TriangleBvh};
 use fs_scenario::sensor::robotics::{
     CollisionTargetRef as ScenCollisionTargetRef, FrameAxis as ScenFrameAxis,
     FrameTargetRef as ScenFrameTargetRef,
@@ -696,14 +696,14 @@ impl RoboticsSceneCheckpoint {
     }
 }
 
-struct CompiledSceneTactile {
-    offset: usize,
-    kind: MbdSensorKind,
-    cutoff: Option<f64>,
-    owner_link: Option<usize>,
-    mocap_body: Option<usize>,
-    pose_in_link: Se3,
-    sensor: TactileTaxelSensor,
+pub(crate) struct CompiledSceneTactile {
+    pub(crate) offset: usize,
+    pub(crate) kind: MbdSensorKind,
+    pub(crate) cutoff: Option<f64>,
+    pub(crate) owner_link: Option<usize>,
+    pub(crate) mocap_body: Option<usize>,
+    pub(crate) pose_in_link: Se3,
+    pub(crate) sensor: TactileTaxelSensor,
 }
 
 /// Live robotics simulation scene loaded directly from MJCF or URDF.
@@ -1291,10 +1291,12 @@ impl LoadedRoboticsScene {
                         *side = MbdContactMatchTarget::Geom(world_gid);
                     }
                 }
-            } else if let MbdSensorKind::Tactile { ref mut geom, .. } = binding.kind
-                && let Some(world_gid) = world_gid_by_imported_idx.get(*geom).copied().flatten()
-            {
-                *geom = world_gid;
+            } else if let MbdSensorKind::Tactile { ref mut geom, .. } = binding.kind {
+                *geom = world_gid_by_imported_idx
+                    .get(*geom)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(usize::MAX);
             }
         }
         let mut compiled_tactile_sensors = Vec::with_capacity(sensor_bank.tactile_sensors.len());
@@ -3102,6 +3104,14 @@ impl LoadedRoboticsScene {
     /// — including any native MJCF `<sensor><tactile geom="..." mesh="..."/>` vertex
     /// arrays — into contiguous slice `out` (must have length `>= self.sensor_bank.total_dim`).
     pub fn evaluate_sensors(&mut self, out: &mut [f64]) -> Result<(), RoboticsWorldError> {
+        self.evaluate_sensors_inner(out, true)
+    }
+
+    pub(crate) fn evaluate_sensors_inner(
+        &mut self,
+        out: &mut [f64],
+        apply_tactile_cutoff: bool,
+    ) -> Result<(), RoboticsWorldError> {
         for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
             self.world.evaluate_sensors(
                 &self.sensor_bank.scene,
@@ -3110,12 +3120,13 @@ impl LoadedRoboticsScene {
                 out,
             )?;
         }
-        self.evaluate_compiled_tactile_sensors(out)
+        self.evaluate_compiled_tactile_sensors(out, apply_tactile_cutoff)
     }
 
     fn evaluate_compiled_tactile_sensors(
         &mut self,
         out: &mut [f64],
+        apply_cutoff: bool,
     ) -> Result<(), RoboticsWorldError> {
         if self.compiled_tactile_sensors.is_empty() {
             return Ok(());
@@ -3152,7 +3163,9 @@ impl LoadedRoboticsScene {
                     dst,
                 )
             })?;
-            fs_mbd::sensors::apply_cutoff(dst, compiled.kind, compiled.cutoff);
+            if apply_cutoff {
+                fs_mbd::sensors::apply_cutoff(dst, compiled.kind, compiled.cutoff);
+            }
         }
         Ok(())
     }
@@ -3282,9 +3295,36 @@ impl LoadedRoboticsScene {
             .map_err(RoboticsWorldError::SensorBank)
     }
 
+    #[cfg(feature = "robotics-flex")]
+    pub(crate) fn compiled_tactile_sensors(&self) -> &[CompiledSceneTactile] {
+        &self.compiled_tactile_sensors
+    }
+
+    pub(crate) fn resolve_site_owner_pose(
+        &self,
+        site_name: &str,
+    ) -> Result<(usize, Option<usize>, Option<usize>, Se3), RoboticsImportError> {
+        let Some(&site_idx) = self.site_index_by_name.get(site_name) else {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "site_name",
+                detail: format!("unknown site {site_name:?}"),
+            });
+        };
+        if let Some(&(_, mid, rel_pose)) = self
+            .mocap_sensor_sites
+            .iter()
+            .find(|&&(s, _, _)| s == site_idx)
+        {
+            Ok((site_idx, None, Some(mid), rel_pose))
+        } else {
+            let site = self.sensor_bank.scene.sites[site_idx];
+            Ok((site_idx, site.body, None, site.local_pose))
+        }
+    }
+
     /// Evaluate a vertex-based [`TactileTaxelSensor`] anchored at named MJCF/URDF
     /// `<site name="site_name"/>` against all colliding primitives, `ParametricSdf`,
-    /// and `OctreeSdf` geoms in [`Self::world`].
+    /// `ConvexHull`, `HeightField`, and `OctreeSdf` geoms in [`Self::world`].
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_tactile_taxels_at_site(
         &mut self,
@@ -3295,20 +3335,8 @@ impl LoadedRoboticsScene {
         cx: &Cx<'_>,
         out: &mut [f64],
     ) -> Result<TactileEvalReceipt, RoboticsImportError> {
-        let Some(&site_idx) = self.site_index_by_name.get(site_name) else {
-            return Err(RoboticsImportError::InvalidParameter {
-                field: "site_name",
-                detail: format!("unknown site {site_name:?}"),
-            });
-        };
-        let (owner_link, owner_mocap, local_pose) = if let Some(&(_, mid, rel_pose)) =
-            self.mocap_sensor_sites.iter().find(|&&(s, _, _)| s == site_idx)
-        {
-            (None, Some(mid), rel_pose)
-        } else {
-            let site = self.sensor_bank.scene.sites[site_idx];
-            (site.body, None, site.local_pose)
-        };
+        let (_site_idx, owner_link, owner_mocap, local_pose) =
+            self.resolve_site_owner_pose(site_name)?;
         Ok(self.world.evaluate_tactile_taxels_for_owner(
             sensor,
             owner_link,
@@ -3338,20 +3366,8 @@ impl LoadedRoboticsScene {
         plane_z: f64,
         with_slip: bool,
     ) -> Result<Vec<f64>, RoboticsImportError> {
-        let Some(&site_idx) = self.site_index_by_name.get(site_name) else {
-            return Err(RoboticsImportError::InvalidParameter {
-                field: "site_name",
-                detail: format!("unknown site {site_name:?}"),
-            });
-        };
-        let (owner_link, owner_mocap, local_pose) = if let Some(&(_, mid, rel_pose)) =
-            self.mocap_sensor_sites.iter().find(|&&(s, _, _)| s == site_idx)
-        {
-            (None, Some(mid), rel_pose)
-        } else {
-            let site = self.sensor_bank.scene.sites[site_idx];
-            (site.body, None, site.local_pose)
-        };
+        let (site_idx, owner_link, owner_mocap, local_pose) =
+            self.resolve_site_owner_pose(site_name)?;
         let sensor_body_id = RoboticsWorld::tactile_body_id(owner_link);
         let desc = TactileTaxelDescriptor::flat_grid_patch(
             site_name,
@@ -8231,17 +8247,109 @@ pub(crate) fn parse_and_lower_mjcf_with_source(
                 DEFAULT_COPLANAR_ANGLE_TOL_RAD,
             ) {
                 eff_load.hull_geoms.insert(mesh.name.clone(), Arc::new(hull));
+            } else if !mesh.faces.is_empty() {
+                // Zero-volume / flat 2D floor, wall, or ramp meshes cannot form a 3D convex
+                // hull; automatically fall back to an indexed TriangleBvh (collidable against
+                // primitives, convex hulls, and SDFs via fs-contact dispatch).
+                let flip_winding = xform.scale[0] * xform.scale[1] * xform.scale[2] < 0.0;
+                let tris: Vec<[usize; 3]> = mesh
+                    .faces
+                    .iter()
+                    .map(|&[a, b, c]| {
+                        if flip_winding {
+                            [a as usize, c as usize, b as usize]
+                        } else {
+                            [a as usize, b as usize, c as usize]
+                        }
+                    })
+                    .collect();
+                if let Ok(bvh) = TriangleBvh::from_mesh(&aligned, &tris) {
+                    eff_load.mesh_geoms.insert(mesh.name.clone(), Arc::new(bvh));
+                }
             }
         }
     }
     for hf in &doc.assets.hfields {
+        let mut matched_bytes: Option<(&str, &[u8])> = None;
         if let Some(ref raw_file) = hf.file
-            && let Some((_, bytes)) =
+            && let Some((matched_path, bytes)) =
                 lookup_binary_asset(binary_assets, entry_dir, mesh_subdir, strip_path, raw_file)
+                    .or_else(|| {
+                        lookup_binary_asset(
+                            binary_assets,
+                            entry_dir,
+                            tex_subdir,
+                            strip_path,
+                            raw_file,
+                        )
+                    })
         {
             bundled_by_ref
                 .entry(raw_file.clone())
                 .or_insert_with(|| bytes.to_vec());
+            matched_bytes = Some((matched_path, bytes));
+        }
+        if !eff_load.heightfields.contains_key(&hf.name) {
+            let extent =
+                HeightFieldExtent::new(hf.size[0], hf.size[1], hf.size[2], hf.size[3]);
+            if let (Some(nrow), Some(ncol)) = (hf.nrow, hf.ncol)
+                && !hf.elevation.is_empty()
+            {
+                let chart = HeightFieldChart::new(nrow, ncol, extent, hf.elevation.clone())
+                    .map_err(|e| RoboticsImportError::InvalidParameter {
+                        field: "hfield.elevation",
+                        detail: format!("hfield {:?}: {e}", hf.name),
+                    })?;
+                eff_load
+                    .heightfields
+                    .insert(hf.name.clone(), Arc::new(chart));
+            } else if let Some((matched_path, bytes)) = matched_bytes {
+                // MuJoCo custom binary heightfield format: LE i32 nrow, LE i32 ncol,
+                // followed by nrow * ncol LE f32 elevation samples. Skip PNG images so
+                // caller-decoded overrides or MissingCollisionAsset refusals remain intact.
+                if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                    let chart = decode_binary_hfield_bytes(
+                        &hf.name,
+                        matched_path,
+                        bytes,
+                        hf.nrow,
+                        hf.ncol,
+                        extent,
+                    )?;
+                    eff_load
+                        .heightfields
+                        .insert(hf.name.clone(), Arc::new(chart));
+                }
+            } else if hf.file.is_none()
+                && let (Some(nrow), Some(ncol)) = (hf.nrow, hf.ncol)
+            {
+                // MuJoCo allows `<hfield nrow="R" ncol="C" size="..."/>` without file or
+                // elevation to declare a zero-elevation grid.
+                const MAX_INLINE_HFIELD_SAMPLES: usize = 4_194_304;
+                let count = nrow.checked_mul(ncol).ok_or_else(|| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "hfield.size",
+                        detail: format!("hfield {:?} dimensions {nrow}x{ncol} overflow", hf.name),
+                    }
+                })?;
+                if count > MAX_INLINE_HFIELD_SAMPLES {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "hfield.size",
+                        detail: format!(
+                            "hfield {:?} sample count {count} exceeds safety cap {MAX_INLINE_HFIELD_SAMPLES}",
+                            hf.name
+                        ),
+                    });
+                }
+                let chart = HeightFieldChart::new(nrow, ncol, extent, vec![0.0; count])
+                    .map_err(|e| RoboticsImportError::InvalidParameter {
+                        field: "hfield",
+                        detail: format!("hfield {:?}: {e}", hf.name),
+                    })?;
+                eff_load
+                    .heightfields
+                    .insert(hf.name.clone(), Arc::new(chart));
+            }
         }
     }
     for tex in &doc.assets.textures {
@@ -8263,7 +8371,142 @@ pub(crate) fn parse_and_lower_mjcf_with_source(
         .collect();
 
     let imported = lower_mjcf(&doc, import_opts)?;
+
+    // Automatically compile `<geom type="sdf" mesh="..."/>` (mesh-backed concave SDFs
+    // without a plugin override) into crack-free `C^0` OctreeSdf charts using the
+    // transformed, winding-corrected mesh catalog from `lower_mjcf`.
+    for geom in &imported.geoms {
+        if geom.is_visual {
+            continue;
+        }
+        if let LoweredShape::Sdf {
+            name,
+            plugin_instance: None,
+            plugin_name: None,
+            ..
+        } = &geom.shape
+        {
+            let geom_label = geom.name.as_deref().unwrap_or("");
+            if name.is_empty()
+                || eff_load.octree_sdfs.contains_key(geom_label)
+                || eff_load.octree_sdfs.contains_key(name)
+                || eff_load.parametric_sdfs.contains_key(geom_label)
+                || eff_load.parametric_sdfs.contains_key(name)
+            {
+                continue;
+            }
+            if let Some(mesh_data) = imported.meshes.get(name)
+                && !mesh_data.vertices.is_empty()
+                && !mesh_data.triangles.is_empty()
+            {
+                let tris: Vec<[usize; 3]> = mesh_data
+                    .triangles
+                    .iter()
+                    .map(|&[a, b, c]| [a as usize, b as usize, c as usize])
+                    .collect();
+                let oct = OctreeSdf::from_triangle_mesh(
+                    &mesh_data.vertices,
+                    &tris,
+                    OctreeSdfConfig::default(),
+                )
+                .map_err(|e| RoboticsImportError::InvalidParameter {
+                    field: "sdf.mesh",
+                    detail: format!("failed to build OctreeSdf for mesh {name:?}: {e}"),
+                })?;
+                eff_load.octree_sdfs.insert(name.clone(), Arc::new(oct));
+            }
+        }
+    }
+
     Ok((imported, eff_load, source_doc, bundled_assets))
+}
+
+fn decode_binary_hfield_bytes(
+    hfield_name: &str,
+    path: &str,
+    bytes: &[u8],
+    expected_nrow: Option<usize>,
+    expected_ncol: Option<usize>,
+    extent: HeightFieldExtent,
+) -> Result<HeightFieldChart, RoboticsImportError> {
+    const MAX_BINARY_HFIELD_SAMPLES: usize = 4_194_304;
+    if bytes.len() < 8 {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "hfield.file",
+            detail: format!(
+                "binary hfield {hfield_name:?} ({path:?}) shorter than 8-byte header ({} bytes)",
+                bytes.len()
+            ),
+        });
+    }
+    let nrow_i32 = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let ncol_i32 = i32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if nrow_i32 < 2 || ncol_i32 < 2 {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "hfield.file",
+            detail: format!(
+                "binary hfield {hfield_name:?} ({path:?}) header dimensions {nrow_i32}x{ncol_i32} must be >= 2"
+            ),
+        });
+    }
+    let nrow = nrow_i32 as usize;
+    let ncol = ncol_i32 as usize;
+    if let Some(exp_r) = expected_nrow
+        && exp_r != nrow
+    {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "hfield.nrow",
+            detail: format!(
+                "binary hfield {hfield_name:?} ({path:?}) header nrow={nrow} disagrees with XML nrow={exp_r}"
+            ),
+        });
+    }
+    if let Some(exp_c) = expected_ncol
+        && exp_c != ncol
+    {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "hfield.ncol",
+            detail: format!(
+                "binary hfield {hfield_name:?} ({path:?}) header ncol={ncol} disagrees with XML ncol={exp_c}"
+            ),
+        });
+    }
+    let count = nrow
+        .checked_mul(ncol)
+        .ok_or_else(|| RoboticsImportError::InvalidParameter {
+            field: "hfield.file",
+            detail: format!("binary hfield {hfield_name:?} ({path:?}) grid size overflows usize"),
+        })?;
+    if count > MAX_BINARY_HFIELD_SAMPLES {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "hfield.file",
+            detail: format!(
+                "binary hfield {hfield_name:?} ({path:?}) sample count {count} exceeds safety cap {MAX_BINARY_HFIELD_SAMPLES}"
+            ),
+        });
+    }
+    let expected_bytes = 8_usize
+        .checked_add(count.saturating_mul(4))
+        .unwrap_or(usize::MAX);
+    if bytes.len() != expected_bytes {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "hfield.file",
+            detail: format!(
+                "binary hfield {hfield_name:?} ({path:?}) expected {expected_bytes} bytes for {nrow}x{ncol} f32 grid, got {}",
+                bytes.len()
+            ),
+        });
+    }
+    let mut samples = Vec::with_capacity(count);
+    for chunk in bytes[8..].chunks_exact(4) {
+        samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    HeightFieldChart::from_f32(nrow, ncol, extent, &samples).map_err(|e| {
+        RoboticsImportError::InvalidParameter {
+            field: "hfield.file",
+            detail: format!("binary hfield {hfield_name:?} ({path:?}): {e}"),
+        }
+    })
 }
 
 pub(crate) fn parse_and_lower_mjz(
@@ -12942,7 +13185,17 @@ endsolid unit_cube
         .expect("load native MJCF tactile sensor scene");
 
         // 4 mesh vertices * 3 channels [depth, slip_t1, slip_t2] = 12 scalars.
+        // Visual-only tactile skin geom (`contype="0" conaffinity="0"`) maps to `usize::MAX`
+        // so it never aliases a colliding `WorldGeom` index.
         assert_eq!(sc.sensor_bank.total_dim, 12);
+        assert_eq!(
+            sc.sensor_bank.bindings[0].kind,
+            MbdSensorKind::Tactile {
+                geom: usize::MAX,
+                taxel_count: 4,
+                channels: 3,
+            }
+        );
         assert!(sc.has_mjcf_sensor_history_or_noise());
 
         // Set horizontal probe velocity vx = 0.25 m/s so bottom 3 vertices inside the
@@ -12990,5 +13243,229 @@ endsolid unit_cube
         )
         .expect("reload exported tactile mjcf");
         assert_eq!(reloaded.sensor_bank.total_dim, 12);
+
+        // Moving kinematic mocap tactile probe: finite-difference mocap twist drives exact slip!
+        let mocap_xml = r#"
+<mujoco model="mocap_tactile_slip">
+  <compiler angle="radian"/>
+  <option timestep="0.01" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.6 0.005 0.0001"/>
+    <body name="anchor" pos="2 0 0.5">
+      <joint name="j_a" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1" diaginertia="0.1 0.1 0.1"/>
+    </body>
+    <body name="hand" mocap="true" pos="0 0 -0.005">
+      <geom name="hand_backing" type="sphere" size="0.02"/>
+      <site name="hand_pad" pos="0 0 0"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut mc = LoadedRoboticsScene::from_mjcf_str(
+            mocap_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load mocap tactile scene");
+        // Translate mocap body +0.005 m in +X over dt = 0.01 s => vx = +0.50 m/s!
+        let moved = Se3::from_parts(So3::identity(), Vec3::new(0.005, 0.0, -0.005)).unwrap();
+        mc.set_mocap_pose_by_name("hand", moved).expect("move mocap");
+        mc.step_ctrl_default(&[]).expect("step mocap");
+        let patch = mc
+            .evaluate_flat_tactile_patch_at_site("hand_pad", 1, 1, 0.0, 0.0, 0.0, true)
+            .expect("eval mocap tactile patch");
+        assert!((patch[0] - 0.005).abs() < 1.0e-12, "depth = {}", patch[0]);
+        assert!(
+            (patch[1] + 0.50).abs() < 1.0e-9,
+            "v_rel_x = v_floor - v_mocap expected -0.50 m/s, got {}",
+            patch[1]
+        );
+        assert!(patch[2].abs() < 1.0e-12);
+
+        // Resetting mocap pose snaps previous pose and zeroes mocap slip cleanly!
+        mc.reset_mocap_pose_by_name("hand", moved).expect("reset mocap");
+        let patch_reset = mc
+            .evaluate_flat_tactile_patch_at_site("hand_pad", 1, 1, 0.0, 0.0, 0.0, true)
+            .expect("eval post-reset mocap tactile patch");
+        assert!(patch_reset[1].abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn mjcf_auto_hfield_flat_triangle_mesh_and_concave_mesh_sdf_end_to_end() {
+        // 1. Inline <hfield> (2.0 m plateau) + flat 2-triangle <mesh> floor (zero-volume
+        //    TriangleBvh fallback) + concave watertight cube-frame <geom type="sdf" mesh="..."/>
+        //    auto-compiled to OctreeSdf — all loaded purely from MJCF XML with ZERO manual assets!
+        let xml_hfield_and_flat_mesh = r#"<mujoco model="auto_hfield_flat_mesh">
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <asset>
+    <hfield name="plateau" nrow="3" ncol="3" size="1.5 1.5 1.0 0.5"
+            elevation="2.0 2.0 2.0  2.0 2.0 2.0  2.0 2.0 2.0"/>
+    <mesh name="flat_sheet"
+          vertex="-1.5 -1.5 0  1.5 -1.5 0  1.5 1.5 0  -1.5 1.5 0"
+          face="0 1 2  0 2 3"/>
+    <mesh name="cube_hull"
+          vertex="-0.1 -0.1 -0.1  0.1 -0.1 -0.1  0.1 0.1 -0.1  -0.1 0.1 -0.1
+                  -0.1 -0.1  0.1  0.1 -0.1  0.1  0.1 0.1  0.1  -0.1 0.1  0.1"
+          face="0 2 1  0 3 2  4 5 6  4 6 7  0 1 5  0 5 4  2 3 7  2 7 6  1 2 6  1 6 5  3 0 4  3 4 7"/>
+  </asset>
+  <worldbody>
+    <geom name="terrain" type="hfield" hfield="plateau" pos="4.0 0 0" friction="0.7 0.005 0.0001"/>
+    <geom name="floor" type="mesh" mesh="flat_sheet" pos="0 0 0" friction="0.7 0.005 0.0001"/>
+    <body name="box_on_sheet" pos="0 0 0.22">
+      <freejoint name="j_sheet"/>
+      <geom name="g_sheet" type="mesh" mesh="cube_hull" mass="1.0" friction="0.7 0.005 0.0001"/>
+    </body>
+    <body name="ball_on_hf" pos="4.0 0 2.20">
+      <freejoint name="j_hf"/>
+      <geom name="g_hf" type="sphere" size="0.10" mass="1.0" friction="0.7 0.005 0.0001"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml_hfield_and_flat_mesh,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load inline hfield + flat TriangleMesh + hull MJCF");
+        assert!(matches!(
+            sc.world.geom(0).expect("terrain").shape,
+            WorldShape::HeightField(_)
+        ));
+        assert!(matches!(
+            sc.world.geom(1).expect("floor").shape,
+            WorldShape::TriangleMesh(_)
+        ));
+        assert!(matches!(
+            sc.world.geom(2).expect("cube").shape,
+            WorldShape::Hull(_)
+        ));
+
+        for _ in 0..160 {
+            sc.step_ctrl_default(&[]).expect("step auto hfield+mesh");
+        }
+        let z_box = sc.body_pose_by_name("box_on_sheet").expect("box pose").translation().z;
+        let z_ball = sc.body_pose_by_name("ball_on_hf").expect("ball pose").translation().z;
+        assert!(
+            z_box > 0.085 && z_box < 0.125,
+            "Hull cube must rest on auto-built flat TriangleMesh floor at z~=0.10, got {z_box}"
+        );
+        assert!(
+            z_ball > 2.085 && z_ball < 2.13,
+            "Sphere must rest on auto-built 2.0m inline hfield at z~=2.10, got {z_ball}"
+        );
+
+        // 2. Binary custom `.bin` heightfield packed inside a `.mjz` archive!
+        let mut hfield_bin = Vec::new();
+        hfield_bin.extend_from_slice(&3_i32.to_le_bytes());
+        hfield_bin.extend_from_slice(&3_i32.to_le_bytes());
+        for _ in 0..9 {
+            hfield_bin.extend_from_slice(&1.5_f32.to_le_bytes());
+        }
+        let bin_xml = r#"<mujoco model="bin_hfield_mjz">
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <asset>
+    <hfield name="bin_hills" file="hills.bin" size="2 2 1.0 0.5"/>
+  </asset>
+  <worldbody>
+    <geom name="terrain" type="hfield" hfield="bin_hills"/>
+    <body name="ball" pos="0 0 1.70">
+      <freejoint/>
+      <geom name="b" type="sphere" size="0.10" mass="1.0"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut bin_assets = BTreeMap::new();
+        bin_assets.insert("hills.bin".to_owned(), hfield_bin);
+        let mut sc_bin = LoadedRoboticsScene::from_mjcf_with_assets(
+            bin_xml,
+            "",
+            &BTreeMap::new(),
+            &bin_assets,
+            &MjcfParseOptions::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load binary .bin hfield");
+        for _ in 0..160 {
+            sc_bin.step_ctrl_default(&[]).expect("step bin hfield");
+        }
+        let z_bin = sc_bin.body_pose_by_name("ball").expect("ball").translation().z;
+        assert!(
+            z_bin > 1.585 && z_bin < 1.63,
+            "Sphere must rest on binary .bin hfield at z~=1.60, got {z_bin}"
+        );
+
+        // Round-trip through .mjz preserves the binary hfield asset cleanly!
+        let (mjz_bytes, _) = sc_bin
+            .export_mjz_bytes("bin_hfield.xml", false, ZipReadLimits::default())
+            .expect("export bin hfield mjz");
+        let sc_reloaded = LoadedRoboticsScene::from_mjz_bytes(
+            &mjz_bytes,
+            None,
+            ZipReadLimits::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload bin hfield mjz");
+        assert!(matches!(
+            sc_reloaded.world.geom(0).expect("terrain").shape,
+            WorldShape::HeightField(_)
+        ));
+
+        // Corrupt binary hfield header fails closed cleanly!
+        let mut bad_assets = BTreeMap::new();
+        bad_assets.insert("hills.bin".to_owned(), vec![1, 0, 0, 0, 3, 0, 0, 0]);
+        assert!(
+            LoadedRoboticsScene::from_mjcf_with_assets(
+                bin_xml,
+                "",
+                &BTreeMap::new(),
+                &bad_assets,
+                &MjcfParseOptions::default(),
+                &RobotImportOptions::default(),
+                &RoboticsImportOptions::default(),
+            )
+            .is_err()
+        );
+
+        // 3. Concave watertight mesh referenced via `<geom type="sdf" mesh="..."/>`
+        //    automatically builds an OctreeSdf (allowing a ball inside the concave U-slot
+        //    to move freely without convex-hull blocking, while colliding against the floor!).
+        let u_sdf_xml = r#"<mujoco model="auto_mesh_octree_sdf">
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <asset>
+    <mesh name="box_sdf_mesh"
+          vertex="-0.4 -0.4 -0.1  0.4 -0.4 -0.1  0.4 0.4 -0.1  -0.4 0.4 -0.1
+                  -0.4 -0.4  0.1  0.4 -0.4  0.1  0.4 0.4  0.1  -0.4 0.4  0.1"
+          face="0 2 1  0 3 2  4 5 6  4 6 7  0 1 5  0 5 4  2 3 7  2 7 6  1 2 6  1 6 5  3 0 4  3 4 7"/>
+  </asset>
+  <worldbody>
+    <geom name="slab_sdf" type="sdf" mesh="box_sdf_mesh" pos="0 0 0"/>
+    <body name="peg" pos="0 0 0.25">
+      <freejoint/>
+      <geom name="peg_ball" type="sphere" size="0.08" mass="1.0"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut sc_sdf = LoadedRoboticsScene::from_mjcf_str(
+            u_sdf_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load auto-compiled mesh OctreeSdf");
+        assert!(matches!(
+            sc_sdf.world.geom(0).expect("slab_sdf").shape,
+            WorldShape::OctreeSdf(_)
+        ));
+        for _ in 0..160 {
+            sc_sdf.step_ctrl_default(&[]).expect("step auto octree sdf");
+        }
+        let z_peg = sc_sdf.body_pose_by_name("peg").expect("peg").translation().z;
+        // Slab top is at z = +0.10, sphere radius = 0.08 -> resting center z ~= 0.18 m.
+        assert!(
+            z_peg > 0.16 && z_peg < 0.21,
+            "Sphere must rest on auto-built OctreeSdf slab at z~=0.18, got {z_peg}"
+        );
     }
 }

@@ -37,7 +37,8 @@ use wasm_bindgen::prelude::*;
 
 use crate::push_json_str;
 use crate::robotics::{
-    parse_sensor_sampling_spec, serialize_custom_data_json, serialize_debug_scene_json,
+    cols_3xnv_to_row_major, parse_sensor_sampling_spec, serialize_custom_data_json,
+    serialize_debug_scene_json, spatial_jacobian_to_row_major,
 };
 
 fn flex_err(code: &'static str, stage: &'static str, detail: impl Into<String>) -> String {
@@ -878,20 +879,13 @@ impl WasmFlexRoboticsScene {
         self.pacer.request_single_steps(count);
     }
 
-    /// Update the real-time playback speed scale (`> 0`).
+    /// Update the real-time playback speed scale (`> 0`) in place without dropping
+    /// pending single-step requests or accumulated wall time.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setSpeedScale))]
     pub fn set_speed_scale(&mut self, speed_scale: f64) -> Result<(), String> {
-        let paused = self.pacer.is_paused();
-        let mut next = StepControl::new(self.pacer.sim_dt_s())
-            .and_then(|p| p.with_max_wall_dt(self.pacer.max_wall_dt_s()))
-            .and_then(|p| p.with_speed_scale(speed_scale))
-            .map_err(|e| flex_err("invalid-speed-scale", "control", e.to_string()))?
-            .with_max_steps_per_frame(self.pacer.max_steps_per_frame());
-        if paused {
-            next.pause();
-        }
-        self.pacer = next;
-        Ok(())
+        self.pacer
+            .set_speed_scale(speed_scale)
+            .map_err(|e| flex_err("invalid-speed-scale", "control", e.to_string()))
     }
 
     /// Copy of the live articulated generalized position vector `qpos`.
@@ -1150,6 +1144,7 @@ impl WasmFlexRoboticsScene {
             .reset_to_neutral()
             .map_err(|e| flex_err("reset-failed", "reset", e.to_string()))?;
         self.steps = 0;
+        self.pacer.clear_divergence();
         self.clear_step_stats();
         self.reseed_delayed_sensors_if_active()
     }
@@ -1161,6 +1156,7 @@ impl WasmFlexRoboticsScene {
             .reset_to_keyframe(name)
             .map_err(|e| flex_err("keyframe-reset-failed", "reset", e.to_string()))?;
         self.steps = 0;
+        self.pacer.clear_divergence();
         self.clear_step_stats();
         self.reseed_delayed_sensors_if_active()
     }
@@ -1516,8 +1512,9 @@ impl WasmFlexRoboticsScene {
 
     /// Evaluate a flat rectangular vertex-based tactile taxel grid (`nx × ny` taxels on
     /// local `z = plane_z` over `[-half_x, +half_x] × [-half_y, +half_y]`) anchored at
-    /// named MJCF/URDF `<site name="site_name"/>` against colliding primitives,
-    /// `ParametricSdf`, and `OctreeSdf` geoms.
+    /// named MJCF/URDF `<site name="site_name"/>` against BOTH colliding rigid geoms
+    /// (primitives, `ConvexHull`, `HeightField`, `ParametricSdf`, `OctreeSdf`) AND all
+    /// live 1D/2D/3D `<flexcomp>` deformables.
     #[allow(clippy::too_many_arguments)]
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = evaluateTactileTaxelsAtSite))]
     pub fn evaluate_tactile_taxels_at_site(
@@ -1531,7 +1528,6 @@ impl WasmFlexRoboticsScene {
         with_slip: bool,
     ) -> Result<Vec<f64>, String> {
         self.inner
-            .scene
             .evaluate_flat_tactile_patch_at_site(
                 site_name, nx, ny, half_x, half_y, plane_z, with_slip,
             )
@@ -1830,6 +1826,115 @@ impl WasmFlexRoboticsScene {
         serialize_custom_data_json(&self.inner.scene)
     }
 
+    /// Return the row-major `6 × nv` world-frame spatial Jacobian `[J_lin (3×nv); J_ang (3×nv)]`
+    /// at named articulated body `name` (MuJoCo `mj_jacBody`, exact for welded children).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = bodyJacobianFlat))]
+    pub fn body_jacobian_flat(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let jac = self
+            .inner
+            .scene
+            .body_jacobian_by_name(name)
+            .map_err(|e| flex_err("body-jacobian-failed", "query", e.to_string()))?;
+        Ok(spatial_jacobian_to_row_major(&jac))
+    }
+
+    /// Return the row-major `6 × nv` world-frame spatial Jacobian `[J_lin (3×nv); J_ang (3×nv)]`
+    /// at named `<site>` (MuJoCo `mj_jacSite`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = siteJacobianFlat))]
+    pub fn site_jacobian_flat(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let jac = self
+            .inner
+            .scene
+            .site_jacobian_by_name(name)
+            .map_err(|e| flex_err("site-jacobian-failed", "query", e.to_string()))?;
+        Ok(spatial_jacobian_to_row_major(&jac))
+    }
+
+    /// Return the row-major `6 × nv` Jacobian time derivative `dJ/dt` at named `<site>`
+    /// (MuJoCo `mj_jacDot`, for OSC/WBC `x_ddot = J * qacc + J_dot * qvel`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = siteJacobianDotFlat))]
+    pub fn site_jacobian_dot_flat(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let jdot = self
+            .inner
+            .scene
+            .site_jacobian_dot_by_name(name)
+            .map_err(|e| flex_err("site-jacobian-dot-failed", "query", e.to_string()))?;
+        Ok(spatial_jacobian_to_row_major(&jdot))
+    }
+
+    /// Return the row-major `6 × nv` world-frame spatial Jacobian at named colliding `<geom>`
+    /// (MuJoCo `mj_jacGeom`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = geomJacobianFlat))]
+    pub fn geom_jacobian_flat(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let jac = self
+            .inner
+            .scene
+            .geom_jacobian_by_name(name)
+            .map_err(|e| flex_err("geom-jacobian-failed", "query", e.to_string()))?;
+        Ok(spatial_jacobian_to_row_major(&jac))
+    }
+
+    /// Return the row-major `3 × nv` world-frame subtree center-of-mass Jacobian `J_com`
+    /// for named articulated body (MuJoCo `mj_jacSubtreeCom`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = subtreeComJacobianFlat))]
+    pub fn subtree_com_jacobian_flat(&mut self, body_name: &str) -> Result<Vec<f64>, String> {
+        let cols = self
+            .inner
+            .scene
+            .subtree_com_jacobian_by_name(body_name)
+            .map_err(|e| flex_err("subtree-com-jac-failed", "query", e.to_string()))?;
+        Ok(cols_3xnv_to_row_major(&cols))
+    }
+
+    /// Return the row-major `3 × nv` centroidal angular momentum matrix `H_G` about
+    /// `subtree_com[body_name]` (MuJoCo `mj_angmomMat`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = subtreeAngmomMatrixFlat))]
+    pub fn subtree_angmom_matrix_flat(&mut self, body_name: &str) -> Result<Vec<f64>, String> {
+        let cols = self
+            .inner
+            .scene
+            .subtree_angmom_matrix_by_name(body_name)
+            .map_err(|e| flex_err("subtree-angmom-failed", "query", e.to_string()))?;
+        Ok(cols_3xnv_to_row_major(&cols))
+    }
+
+    /// Return the row-major `nv × nv` symmetric positive-definite mass matrix `M(q)`
+    /// including link inertias, joint armature, and reflected tendon armature (MuJoCo `mj_fullM`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fullMassMatrix))]
+    pub fn full_mass_matrix(&mut self) -> Result<Vec<f64>, String> {
+        self.inner
+            .scene
+            .full_mass_matrix()
+            .map_err(|e| flex_err("full-mass-failed", "query", e.to_string()))
+    }
+
+    /// Solve `M(q) x = rhs` for `x = M(q)⁻¹ rhs` (MuJoCo `mj_solveM`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = solveMassMatrix))]
+    pub fn solve_mass_matrix(&mut self, rhs: &[f64]) -> Result<Vec<f64>, String> {
+        self.inner
+            .scene
+            .solve_mass_matrix(rhs)
+            .map_err(|e| flex_err("solve-mass-failed", "query", e.to_string()))
+    }
+
+    /// Return generalized bias forces `qfrc_bias = C(q, v) v + g(q)` (MuJoCo `qfrc_bias`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = biasForces))]
+    pub fn bias_forces(&mut self) -> Result<Vec<f64>, String> {
+        self.inner
+            .scene
+            .bias_forces()
+            .map_err(|e| flex_err("bias-forces-failed", "query", e.to_string()))
+    }
+
+    /// Evaluate smooth inverse dynamics `τ = M(q) qacc + C(q, v) v + g(q)` (MuJoCo `mj_rne`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = inverseDynamicsRne))]
+    pub fn inverse_dynamics_rne(&mut self, qacc: &[f64]) -> Result<Vec<f64>, String> {
+        self.inner
+            .scene
+            .inverse_dynamics_rne(qacc)
+            .map_err(|e| flex_err("rne-failed", "query", e.to_string()))
+    }
+
     /// Restore a checkpoint captured by [`Self::checkpoint`] atomically with 0-ULP replay parity.
     pub fn restore(&mut self, cp: &WasmFlexRoboticsCheckpoint) -> Result<(), String> {
         let prev_inner_cp = self.inner.checkpoint_full();
@@ -1870,6 +1975,7 @@ impl WasmFlexRoboticsScene {
             return Err(err);
         }
         self.steps = cp.steps;
+        self.pacer.clear_divergence();
         self.clear_step_stats();
         Ok(())
     }
@@ -2548,12 +2654,55 @@ mod tests {
         assert_eq!(scene.steps(), 3);
         assert_eq!(scene.step_interactive_frame(0.020, &[0.0]).expect("token drained"), 0);
 
-        // Speed scale 2.0x while paused preserves paused state; resume runs 4 substeps per 0.010s.
+        // Speed scale 2.0x while paused preserves paused state AND pending single-step tokens!
+        scene.request_single_step(1);
         scene.set_speed_scale(2.0).expect("set speed scale 2x");
         assert!(scene.is_paused());
         assert!(scene.set_speed_scale(0.0).is_err());
+        assert_eq!(
+            scene.step_interactive_frame(0.010, &[0.0]).expect("preserved single step"),
+            1
+        );
+        assert_eq!(scene.steps(), 4);
         scene.set_paused(false);
         assert_eq!(scene.step_interactive_frame(0.010, &[0.0]).expect("4 steps @ 2x"), 4);
-        assert_eq!(scene.steps(), 7);
+        assert_eq!(scene.steps(), 8);
+
+        // WBC/OSC kinematics & dynamics queries on articulated robot inside deformable scene!
+        let js = scene.site_jacobian_flat("pad_site").expect("site jacobian");
+        assert_eq!(js.len(), 6);
+        assert!((js[0] - 1.0).abs() < 1.0e-12);
+        let jdot = scene.site_jacobian_dot_flat("pad_site").expect("site jdot");
+        assert_eq!(jdot.len(), 6);
+        let jb = scene.body_jacobian_flat("probe").expect("body jacobian");
+        assert_eq!(jb.len(), 6);
+        let jcom = scene.subtree_com_jacobian_flat("probe").expect("subtree com jac");
+        assert_eq!(jcom.len(), 3);
+        let hg = scene.subtree_angmom_matrix_flat("probe").expect("subtree angmom");
+        assert_eq!(hg.len(), 3);
+        let m = scene.full_mass_matrix().expect("full M");
+        assert_eq!(m.len(), 1);
+        assert!((m[0] - 0.5).abs() < 1.0e-12);
+        let minv_f = scene.solve_mass_matrix(&[2.5]).expect("solve M");
+        assert!((minv_f[0] - 5.0).abs() < 1.0e-12);
+        let bias = scene.bias_forces().expect("bias forces");
+        assert!(bias[0].abs() < 1.0e-12);
+        let tau = scene.inverse_dynamics_rne(&[4.0]).expect("rne");
+        assert!((tau[0] - 2.0).abs() < 1.0e-12);
+
+        // Deformable-aware evaluateTactileTaxelsAtSite feels the 3D soft solid cube directly!
+        let soft_xml = xml.replace("pos=\"0.5 0 0.002\"", "pos=\"0 0 0.19\"");
+        let mut soft_scene =
+            WasmFlexRoboticsScene::from_mjcf(&soft_xml).expect("load soft tactile scene");
+        // pad_site is at (0, 0, 0.18) = exact center of 0.05 m cube (half=0.025) + radius 0.005 => 0.030 m!
+        let soft_patch = soft_scene
+            .evaluate_tactile_taxels_at_site("pad_site", 1, 1, 0.0, 0.0, 0.0, false)
+            .expect("soft solid tactile patch");
+        assert_eq!(soft_patch.len(), 1);
+        assert!(
+            (soft_patch[0] - 0.030).abs() < 1.0e-9,
+            "3D soft solid tactile depth expected 0.030 m, got {}",
+            soft_patch[0]
+        );
     }
 }

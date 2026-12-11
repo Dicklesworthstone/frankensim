@@ -451,20 +451,13 @@ impl WasmRoboticsScene {
         self.pacer.request_single_steps(count);
     }
 
-    /// Update the real-time playback speed scale (`> 0`).
+    /// Update the real-time playback speed scale (`> 0`) in place without dropping
+    /// pending single-step requests or accumulated wall time.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setSpeedScale))]
     pub fn set_speed_scale(&mut self, speed_scale: f64) -> Result<(), String> {
-        let paused = self.pacer.is_paused();
-        let mut next = StepControl::new(self.pacer.sim_dt_s())
-            .and_then(|p| p.with_max_wall_dt(self.pacer.max_wall_dt_s()))
-            .and_then(|p| p.with_speed_scale(speed_scale))
-            .map_err(|e| robotics_err("invalid-speed-scale", "control", e.to_string()))?
-            .with_max_steps_per_frame(self.pacer.max_steps_per_frame());
-        if paused {
-            next.pause();
-        }
-        self.pacer = next;
-        Ok(())
+        self.pacer
+            .set_speed_scale(speed_scale)
+            .map_err(|e| robotics_err("invalid-speed-scale", "control", e.to_string()))
     }
 
     /// Number of valid timeline snapshots currently stored in history.
@@ -638,6 +631,7 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("reset-failed", "reset", e.to_string()))?;
         self.active_drag = None;
         self.steps = 0;
+        self.pacer.clear_divergence();
         self.history.clear();
         self.reseed_delayed_sensors_if_active()?;
         self.record_current_history_frame()
@@ -651,6 +645,7 @@ impl WasmRoboticsScene {
             .reset_to_keyframe(name)
             .map_err(|e| robotics_err("keyframe-reset-failed", "reset", e.to_string()))?;
         self.active_drag = None;
+        self.pacer.clear_divergence();
         self.history.clear();
         self.reseed_delayed_sensors_if_active()?;
         self.record_current_history_frame()
@@ -710,6 +705,7 @@ impl WasmRoboticsScene {
             return Err(err);
         }
         self.active_drag = None;
+        self.pacer.clear_divergence();
         self.steps = checkpoint.steps;
         Ok(())
     }
@@ -1975,7 +1971,7 @@ fn se3_to_vec7(p: Se3) -> Vec<f64> {
     vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z]
 }
 
-fn spatial_jacobian_to_row_major(jac: &SpatialJacobian) -> Vec<f64> {
+pub(crate) fn spatial_jacobian_to_row_major(jac: &SpatialJacobian) -> Vec<f64> {
     let nv = jac.dof_count();
     let mut out = vec![0.0_f64; 6 * nv];
     for d in 0..nv {
@@ -1991,7 +1987,7 @@ fn spatial_jacobian_to_row_major(jac: &SpatialJacobian) -> Vec<f64> {
     out
 }
 
-fn cols_3xnv_to_row_major(cols: &[[f64; 3]]) -> Vec<f64> {
+pub(crate) fn cols_3xnv_to_row_major(cols: &[[f64; 3]]) -> Vec<f64> {
     let nv = cols.len();
     let mut out = vec![0.0_f64; 3 * nv];
     for (d, c) in cols.iter().enumerate() {

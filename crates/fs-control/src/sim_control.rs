@@ -439,6 +439,32 @@ impl StepControl {
         self.divergence
     }
 
+    /// Update the playback speed multiplier (`> 0`) in place without discarding
+    /// accumulated wall time, pause state, or pending single-step requests.
+    ///
+    /// # Errors
+    /// Refuses non-positive or non-finite `speed_scale`.
+    pub fn set_speed_scale(&mut self, speed_scale: f64) -> Result<(), SimControlError> {
+        if !speed_scale.is_finite() || speed_scale <= 0.0 {
+            return Err(SimControlError::InvalidParameter {
+                field: "speed_scale",
+                value: speed_scale,
+            });
+        }
+        self.speed_scale = speed_scale;
+        Ok(())
+    }
+
+    /// Clear any latched divergence fault after a reset/restore, resuming only if
+    /// stepping was auto-paused by that divergence (preserving explicit manual pause).
+    pub fn clear_divergence(&mut self) {
+        if self.divergence.take().is_some() {
+            self.paused = false;
+            self.accumulator_s = 0.0;
+            self.pending_single_steps = 0;
+        }
+    }
+
     /// Pause continuous stepping and clear residual wall-time accumulator.
     pub fn pause(&mut self) {
         self.paused = true;
@@ -757,6 +783,23 @@ mod tests {
         let nan_fault = ctrl.check_state(&[0.0, 0.0, f64::NAN]).unwrap();
         assert_eq!(nan_fault, DivergenceReason::NonFinite { index: 2 });
         assert!(ctrl.is_paused());
+
+        // `clear_divergence()` un-sticks divergence-induced pause, while leaving manual pause intact.
+        ctrl.clear_divergence();
+        assert!(!ctrl.is_paused());
+        assert_eq!(ctrl.divergence(), None);
+
+        ctrl.pause();
+        ctrl.request_single_steps(1);
+        ctrl.set_speed_scale(2.0).unwrap();
+        assert!(ctrl.set_speed_scale(0.0).is_err());
+        ctrl.clear_divergence();
+        assert!(ctrl.is_paused(), "manual pause must survive clear_divergence()");
+        assert_eq!(
+            ctrl.steps_for_frame(0.012),
+            1,
+            "in-place set_speed_scale must preserve pending single steps"
+        );
     }
 
     #[test]

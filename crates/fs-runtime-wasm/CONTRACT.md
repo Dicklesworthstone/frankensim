@@ -76,7 +76,10 @@
   `last_contacts_flat`, `last_flex_contact_count`, `last_flex_contacts_flat`,
   `evaluate_touch_grid_at_site`, `evaluate_tactile_taxels_at_site`), viewport, pose & copy-back studio parity
   (`body_pose`, `geom_pose`, `site_pose`, `camera_pose`, `camera_info_json`,
-  `custom_data_json`, `export_mjcf`, `export_mjz`, `debug_scene_json` emitting
+  `custom_data_json`, `body_jacobian_flat`, `site_jacobian_flat`,
+  `site_jacobian_dot_flat`, `geom_jacobian_flat`, `subtree_com_jacobian_flat`,
+  `subtree_angmom_matrix_flat`, `full_mass_matrix`, `solve_mass_matrix`,
+  `bias_forces`, `inverse_dynamics_rne`, `export_mjcf`, `export_mjz`, `debug_scene_json` emitting
   live `StressTriangle` strain heatmaps, flex contact friction cones, pins, and
   drag arrows),
   `step_ctrl`, `step_ctrl_default`, `step_interactive_frame`,
@@ -84,7 +87,7 @@
   `set_two_way_rigid_coupling`,
   `set_enable_self_collision`, `set_enable_flex_to_flex_contact`,
   `set_mocap_pose`/`reset_mocap_pose`, `qpos`/`qvel`/`link_poses_flat`/
-  `evaluate_sensors` (deformable-aware `<touch>` + `<rangefinder>` + rigid sensors),
+  `evaluate_sensors` (deformable-aware `<touch>` + `<rangefinder>` + `<tactile>` + rigid sensors),
   delayed/multi-rate/noisy sensor bank controls (`has_delayed_sensors`,
   `configure_delayed_sensors`, `delayed_sensors`, `delayed_sensors_noisy`),
   `reset_to_neutral`/`reset_to_keyframe`, and

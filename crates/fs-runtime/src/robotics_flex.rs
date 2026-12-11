@@ -70,7 +70,9 @@ use crate::robotics_world::{
     DebugScene, FrictionMix, RoboticsWorld, RoboticsWorldError, TactileRigidPose, WorldCommand,
     WorldShape, WorldStepReport, se3_to_collider_pose,
 };
-use crate::tactile::{TouchGridContact, TouchGridReceipt, TouchGridSensor};
+use crate::tactile::{
+    SlipReduction, TactileTaxelDescriptor, TouchGridContact, TouchGridReceipt, TouchGridSensor,
+};
 
 /// Errors produced when loading or stepping a [`LoadedFlexRoboticsScene`].
 #[derive(Debug)]
@@ -1851,8 +1853,8 @@ impl LoadedFlexRoboticsScene {
         self.external_nodal_forces.clear();
     }
 
-    /// Evaluate all declared MJCF sensors (rigid + deformable-aware `<touch>` and
-    /// `<rangefinder>` augmentations) into contiguous slice `out`.
+    /// Evaluate all declared MJCF sensors (rigid + deformable-aware `<touch>`,
+    /// `<rangefinder>`, and `<tactile>` augmentations) into contiguous slice `out`.
     ///
     /// - `<touch site="..."/>` sums realized deformable-vs-rigid normal forces from
     ///   [`Self::last_flex_contacts`] hitting the site's owning body within the site's
@@ -1860,11 +1862,17 @@ impl LoadedFlexRoboticsScene {
     /// - `<rangefinder site="..."/>` casts along the site's world `+Z` axis against all
     ///   live 1D/2D/3D `<flexcomp>` deformables (excluding flexcomps owned by the site's
     ///   own articulated link) and takes the nearest hit alongside rigid geoms.
+    /// - `<tactile geom="..." mesh="..."/>` augments rigid SDF/primitive taxel depths
+    ///   and tangential slip velocities against all active 1D DER rod capsules, 2D shell
+    ///   surface meshes, and 3D tetrahedral solids (including interior tet containment
+    ///   and barycentric nodal velocity interpolation) before applying `cutoff`.
     pub fn evaluate_sensors(&mut self, out: &mut [f64]) -> Result<(), FlexCompRuntimeError> {
-        self.scene.evaluate_sensors(out)?;
         if self.flexcomps.is_empty() {
+            self.scene.evaluate_sensors(out)?;
             return Ok(());
         }
+        let has_tactile = !self.scene.compiled_tactile_sensors().is_empty();
+        self.scene.evaluate_sensors_inner(out, !has_tactile)?;
         let n_bindings = self.scene.sensor_bank.bindings.len();
         for bi in 0..n_bindings {
             let binding = self.scene.sensor_bank.bindings[bi];
@@ -1976,6 +1984,319 @@ impl LoadedFlexRoboticsScene {
                     }
                 }
                 _ => {}
+            }
+        }
+        if has_tactile {
+            let n_tactile = self.scene.compiled_tactile_sensors().len();
+            let fk = fs_mbd::articulated::forward_kinematics(
+                self.scene.world.model(),
+                fs_mbd::articulated::BaseState::stationary(Se3::identity()),
+                self.scene.world.qpos(),
+                self.scene.world.qvel(),
+            )
+            .map_err(RoboticsWorldError::Articulated)?;
+            for ti in 0..n_tactile {
+                let (offset, kind, cutoff, owner_link, owner_mocap, pose_in_link, desc_clone) = {
+                    let c = &self.scene.compiled_tactile_sensors()[ti];
+                    (
+                        c.offset,
+                        c.kind,
+                        c.cutoff,
+                        c.owner_link,
+                        c.mocap_body,
+                        c.pose_in_link,
+                        c.sensor.descriptor().clone(),
+                    )
+                };
+                let dim = desc_clone.output_len();
+                let dst = &mut out[offset..offset + dim];
+                self.augment_tactile_with_flexcomps(
+                    &desc_clone,
+                    owner_link,
+                    owner_mocap,
+                    pose_in_link,
+                    &fk.world_from_link,
+                    &fk.body_twist,
+                    dst,
+                )?;
+                fs_mbd::sensors::apply_cutoff(dst, kind, cutoff);
+            }
+        }
+        Ok(())
+    }
+
+    /// Evaluate a flat rectangular vertex-based tactile taxel grid (`nx × ny` taxels on
+    /// local `z = plane_z` over `[-half_x, +half_x] × [-half_y, +half_y]`) anchored at
+    /// named MJCF `<site name="site_name"/>` against BOTH rigid colliding geoms AND all
+    /// live 1D/2D/3D `<flexcomp>` deformables.
+    ///
+    /// Returns planar `[depth[0..n]]` (`with_slip == false`) or
+    /// `[depth[0..n], slip_t1[0..n], slip_t2[0..n]]` (`with_slip == true`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_flat_tactile_patch_at_site(
+        &mut self,
+        site_name: &str,
+        nx: usize,
+        ny: usize,
+        half_x: f64,
+        half_y: f64,
+        plane_z: f64,
+        with_slip: bool,
+    ) -> Result<Vec<f64>, FlexCompRuntimeError> {
+        let mut out = self.scene.evaluate_flat_tactile_patch_at_site(
+            site_name, nx, ny, half_x, half_y, plane_z, with_slip,
+        )?;
+        if self.flexcomps.is_empty() {
+            return Ok(out);
+        }
+        let (_site_idx, owner_link, owner_mocap, local_pose) =
+            self.scene.resolve_site_owner_pose(site_name)?;
+        let sensor_body_id = RoboticsWorld::tactile_body_id(owner_link);
+        let desc = TactileTaxelDescriptor::flat_grid_patch(
+            site_name,
+            u32::MAX,
+            sensor_body_id,
+            nx,
+            ny,
+            half_x,
+            half_y,
+            plane_z,
+            with_slip,
+        )
+        .map_err(RoboticsWorldError::Tactile)?;
+        let fk = fs_mbd::articulated::forward_kinematics(
+            self.scene.world.model(),
+            fs_mbd::articulated::BaseState::stationary(Se3::identity()),
+            self.scene.world.qpos(),
+            self.scene.world.qvel(),
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        self.augment_tactile_with_flexcomps(
+            &desc,
+            owner_link,
+            owner_mocap,
+            local_pose,
+            &fk.world_from_link,
+            &fk.body_twist,
+            &mut out,
+        )?;
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn augment_tactile_with_flexcomps(
+        &self,
+        desc: &TactileTaxelDescriptor,
+        owner_link: Option<usize>,
+        owner_mocap: Option<usize>,
+        local_pose: Se3,
+        link_poses: &[Se3],
+        link_twists: &[fs_ga::Twist],
+        out: &mut [f64],
+    ) -> Result<(), FlexCompRuntimeError> {
+        if self.flexcomps.is_empty() {
+            return Ok(());
+        }
+        let n = desc.taxel_count();
+        let channels = desc.channel_count();
+        if out.len() < n * channels {
+            return Err(RoboticsWorldError::Invalid(
+                "tactile output buffer too small for deformable augmentation",
+            )
+            .into());
+        }
+
+        // Resolve sensor world pose and world twist (origin = sensor_pos).
+        let sensor_world_se3 = match (owner_link, owner_mocap) {
+            (Some(li), _) => link_poses[li]
+                .compose(local_pose)
+                .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile link world pose"))?,
+            (None, Some(mid)) => self
+                .scene
+                .world
+                .mocap_pose(mid)?
+                .compose(local_pose)
+                .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile mocap world pose"))?,
+            (None, None) => local_pose,
+        };
+        let sp = sensor_world_se3.translation();
+        let sensor_pos = [sp.x, sp.y, sp.z];
+        let srm = sensor_world_se3.rotation().matrix().m;
+        let (sensor_lin_w, sensor_ang_w) = match (owner_link, owner_mocap) {
+            (Some(li), _) => {
+                let tw = link_twists[li];
+                let p_loc = local_pose.translation();
+                let wxp = Vec3::new(
+                    tw.angular.y * p_loc.z - tw.angular.z * p_loc.y,
+                    tw.angular.z * p_loc.x - tw.angular.x * p_loc.z,
+                    tw.angular.x * p_loc.y - tw.angular.y * p_loc.x,
+                );
+                let v_in_link = Vec3::new(
+                    tw.linear.x + wxp.x,
+                    tw.linear.y + wxp.y,
+                    tw.linear.z + wxp.z,
+                );
+                let rot = link_poses[li].rotation();
+                let vw = rot
+                    .rotate(v_in_link)
+                    .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile link twist"))?;
+                let ww = rot
+                    .rotate(tw.angular)
+                    .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile link twist"))?;
+                ([vw.x, vw.y, vw.z], [ww.x, ww.y, ww.z])
+            }
+            (None, Some(mid)) => {
+                let (m_lin, m_ang) = self
+                    .scene
+                    .world
+                    .mocap_twist(mid)
+                    .unwrap_or(([0.0; 3], [0.0; 3]));
+                let r_arm = self
+                    .scene
+                    .world
+                    .mocap_pose(mid)?
+                    .rotation()
+                    .rotate(local_pose.translation())
+                    .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile mocap twist"))?;
+                let wxr = [
+                    m_ang[1] * r_arm.z - m_ang[2] * r_arm.y,
+                    m_ang[2] * r_arm.x - m_ang[0] * r_arm.z,
+                    m_ang[0] * r_arm.y - m_ang[1] * r_arm.x,
+                ];
+                (
+                    [m_lin[0] + wxr[0], m_lin[1] + wxr[1], m_lin[2] + wxr[2]],
+                    m_ang,
+                )
+            }
+            (None, None) => ([0.0; 3], [0.0; 3]),
+        };
+
+        // Pre-filter colliding deformables and compute padded world AABBs.
+        let mut active_flex: Vec<(usize, [f64; 3], [f64; 3])> =
+            Vec::with_capacity(self.flexcomps.len());
+        for (fi, fc) in self.flexcomps.iter().enumerate() {
+            let (ct, ca) = self.flex_contact_mask[fi];
+            if ct == 0 && ca == 0 {
+                continue;
+            }
+            match self.flex_owners[fi] {
+                FlexOwner::Link { link_idx, .. } if owner_link == Some(link_idx) => continue,
+                FlexOwner::Mocap { mocap_id, .. } if owner_mocap == Some(mocap_id) => continue,
+                _ => {}
+            }
+            let (pos, radius) = match fc {
+                CompiledMjcfFlexComp::Solid3d(s) => {
+                    (s.state.flex_pos.as_slice(), s.contact_radius_m.max(0.0))
+                }
+                CompiledMjcfFlexComp::Shell2d(s) => (s.pos.as_slice(), s.contact_radius_m.max(0.0)),
+                CompiledMjcfFlexComp::Rod1d(r) => {
+                    (r.state.positions.as_slice(), r.contact_radius_m.max(0.0))
+                }
+            };
+            if pos.is_empty() {
+                continue;
+            }
+            let (mut lo, mut hi) = compute_points_aabb(pos);
+            let pad = radius + 1.0e-9;
+            for k in 0..3 {
+                lo[k] -= pad;
+                hi[k] += pad;
+            }
+            active_flex.push((fi, lo, hi));
+        }
+        if active_flex.is_empty() {
+            return Ok(());
+        }
+
+        let bases = desc.tangent_bases.as_deref();
+        let reduction = desc.slip_reduction;
+        let rot_vec = |v: [f64; 3]| -> [f64; 3] {
+            [
+                srm[0] * v[0] + srm[1] * v[1] + srm[2] * v[2],
+                srm[3] * v[0] + srm[4] * v[1] + srm[5] * v[2],
+                srm[6] * v[0] + srm[7] * v[1] + srm[8] * v[2],
+            ]
+        };
+
+        for taxel_idx in 0..n {
+            let p_loc = desc.taxel_positions[taxel_idx];
+            let rp = rot_vec(p_loc);
+            let x_w = [
+                sensor_pos[0] + rp[0],
+                sensor_pos[1] + rp[1],
+                sensor_pos[2] + rp[2],
+            ];
+            let mut best_depth = out[taxel_idx];
+            let mut slip_t1 = if channels == 3 { out[n + taxel_idx] } else { 0.0 };
+            let mut slip_t2 = if channels == 3 {
+                out[2 * n + taxel_idx]
+            } else {
+                0.0
+            };
+
+            let v_sensor = if bases.is_some() {
+                let wxr = cross3(sensor_ang_w, rp);
+                [
+                    sensor_lin_w[0] + wxr[0],
+                    sensor_lin_w[1] + wxr[1],
+                    sensor_lin_w[2] + wxr[2],
+                ]
+            } else {
+                [0.0; 3]
+            };
+
+            for &(fi, lo, hi) in &active_flex {
+                if x_w[0] < lo[0]
+                    || x_w[0] > hi[0]
+                    || x_w[1] < lo[1]
+                    || x_w[1] > hi[1]
+                    || x_w[2] < lo[2]
+                    || x_w[2] > hi[2]
+                {
+                    continue;
+                }
+                let Some((depth_fi, v_flex)) =
+                    eval_taxel_vs_flexcomp(&self.flexcomps[fi], &self.surface_triangles[fi], x_w)
+                else {
+                    continue;
+                };
+                if !(depth_fi > 0.0) {
+                    continue;
+                }
+                let is_deeper = depth_fi > best_depth;
+                if is_deeper {
+                    best_depth = depth_fi;
+                }
+                if let Some(tb) = bases {
+                    let need_slip = match reduction {
+                        SlipReduction::SignedDeepest => is_deeper,
+                        SlipReduction::UnsignedSum => true,
+                    };
+                    if need_slip {
+                        let v_rel = sub3(v_flex, v_sensor);
+                        let (t1_loc, t2_loc) = tb[taxel_idx];
+                        let t1_w = rot_vec(t1_loc);
+                        let t2_w = rot_vec(t2_loc);
+                        let s1 = dot3(v_rel, t1_w);
+                        let s2 = dot3(v_rel, t2_w);
+                        match reduction {
+                            SlipReduction::SignedDeepest => {
+                                slip_t1 = s1;
+                                slip_t2 = s2;
+                            }
+                            SlipReduction::UnsignedSum => {
+                                slip_t1 += s1.abs();
+                                slip_t2 += s2.abs();
+                            }
+                        }
+                    }
+                }
+            }
+
+            out[taxel_idx] = best_depth;
+            if channels == 3 {
+                out[n + taxel_idx] = slip_t1;
+                out[2 * n + taxel_idx] = slip_t2;
             }
         }
         Ok(())
@@ -4706,6 +5027,191 @@ fn unit_tri_normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
 
 /// Exact Ericson Voronoi-region closest point on triangle `(a, b, c)` returning
 /// `(closest_point, [w_a, w_b, w_c])` with `w_k >= 0` and `w_a + w_b + w_c == 1`.
+/// Exact barycentric containment test for point `p` inside tetrahedron `(a, b, c, d)`.
+/// Returns `Some([w0, w1, w2, w3])` with `sum(w) == 1` when `p` lies inside or on the boundary.
+#[inline]
+fn point_in_tet_bary(
+    p: [f64; 3],
+    a: [f64; 3],
+    b: [f64; 3],
+    c: [f64; 3],
+    d: [f64; 3],
+) -> Option<[f64; 4]> {
+    let ab = sub3(b, a);
+    let ac = sub3(c, a);
+    let ad = sub3(d, a);
+    let ac_x_ad = cross3(ac, ad);
+    let vol6 = dot3(ab, ac_x_ad);
+    if vol6.abs() <= 1.0e-18 {
+        return None;
+    }
+    let ap = sub3(p, a);
+    let inv = 1.0 / vol6;
+    let w1 = dot3(ap, ac_x_ad) * inv;
+    if w1 < -1.0e-9 || w1 > 1.0 + 1.0e-9 {
+        return None;
+    }
+    let w2 = dot3(ab, cross3(ap, ad)) * inv;
+    if w2 < -1.0e-9 || w2 > 1.0 + 1.0e-9 {
+        return None;
+    }
+    let w3 = dot3(ab, cross3(ac, ap)) * inv;
+    if w3 < -1.0e-9 || w3 > 1.0 + 1.0e-9 {
+        return None;
+    }
+    let w0 = 1.0 - w1 - w2 - w3;
+    if w0 < -1.0e-9 {
+        return None;
+    }
+    let c0 = w0.max(0.0);
+    let c1 = w1.max(0.0);
+    let c2 = w2.max(0.0);
+    let c3 = w3.max(0.0);
+    let sum = c0 + c1 + c2 + c3;
+    if sum <= 0.0 {
+        return None;
+    }
+    let norm = 1.0 / sum;
+    Some([c0 * norm, c1 * norm, c2 * norm, c3 * norm])
+}
+
+/// Evaluate exact tactile indentation depth `[m]` and interpolated material velocity `[m/s]`
+/// of world taxel `x_w` against one live 1D/2D/3D `<flexcomp>` body.
+fn eval_taxel_vs_flexcomp(
+    fc: &CompiledMjcfFlexComp,
+    surface_tris: &[[usize; 3]],
+    x_w: [f64; 3],
+) -> Option<(f64, [f64; 3])> {
+    match fc {
+        CompiledMjcfFlexComp::Rod1d(rod) => {
+            let pos = rod.state.positions.as_slice();
+            let vel = rod.state.velocities.as_slice();
+            let radius = rod.contact_radius_m.max(0.0);
+            if pos.len() < 2 || radius <= 0.0 {
+                return None;
+            }
+            let mut best_depth = 0.0_f64;
+            let mut best_vel = [0.0_f64; 3];
+            for ei in 0..pos.len() - 1 {
+                let (q, s) = closest_point_on_segment(x_w, pos[ei], pos[ei + 1]);
+                let d_vec = sub3(x_w, q);
+                let dist = det::sqrt(dot3(d_vec, d_vec));
+                if dist < radius {
+                    let depth = radius - dist;
+                    if depth > best_depth {
+                        best_depth = depth;
+                        let v0 = vel[ei];
+                        let v1 = vel[ei + 1];
+                        let w0 = 1.0 - s;
+                        best_vel = [
+                            w0 * v0[0] + s * v1[0],
+                            w0 * v0[1] + s * v1[1],
+                            w0 * v0[2] + s * v1[2],
+                        ];
+                    }
+                }
+            }
+            (best_depth > 0.0).then_some((best_depth, best_vel))
+        }
+        CompiledMjcfFlexComp::Shell2d(shell) => {
+            let pos = shell.pos.as_slice();
+            let vel = shell.vel.as_slice();
+            let radius = shell.contact_radius_m.max(0.0);
+            if surface_tris.is_empty() || radius <= 0.0 {
+                return None;
+            }
+            let mut best_depth = 0.0_f64;
+            let mut best_vel = [0.0_f64; 3];
+            for &[a, b, c] in surface_tris {
+                let (q, [w0, w1, w2]) = closest_point_on_triangle(x_w, pos[a], pos[b], pos[c]);
+                let d_vec = sub3(x_w, q);
+                let dist = det::sqrt(dot3(d_vec, d_vec));
+                if dist < radius {
+                    let depth = radius - dist;
+                    if depth > best_depth {
+                        best_depth = depth;
+                        let va = vel[a];
+                        let vb = vel[b];
+                        let vc = vel[c];
+                        best_vel = [
+                            w0 * va[0] + w1 * vb[0] + w2 * vc[0],
+                            w0 * va[1] + w1 * vb[1] + w2 * vc[1],
+                            w0 * va[2] + w1 * vb[2] + w2 * vc[2],
+                        ];
+                    }
+                }
+            }
+            (best_depth > 0.0).then_some((best_depth, best_vel))
+        }
+        CompiledMjcfFlexComp::Solid3d(solid) => {
+            let pos = solid.state.flex_pos.as_slice();
+            let vel = solid.state.flex_vel.as_slice();
+            let radius = solid.contact_radius_m.max(0.0);
+            if surface_tris.is_empty() {
+                return None;
+            }
+            let mut inside_vel: Option<[f64; 3]> = None;
+            for elem in solid.mesh.elements() {
+                let [a, b, c, d] = elem.verts;
+                let (pa, pb, pc, pd) = (pos[a], pos[b], pos[c], pos[d]);
+                let min_x = pa[0].min(pb[0]).min(pc[0]).min(pd[0]) - 1.0e-9;
+                let max_x = pa[0].max(pb[0]).max(pc[0]).max(pd[0]) + 1.0e-9;
+                if x_w[0] < min_x || x_w[0] > max_x {
+                    continue;
+                }
+                let min_y = pa[1].min(pb[1]).min(pc[1]).min(pd[1]) - 1.0e-9;
+                let max_y = pa[1].max(pb[1]).max(pc[1]).max(pd[1]) + 1.0e-9;
+                if x_w[1] < min_y || x_w[1] > max_y {
+                    continue;
+                }
+                let min_z = pa[2].min(pb[2]).min(pc[2]).min(pd[2]) - 1.0e-9;
+                let max_z = pa[2].max(pb[2]).max(pc[2]).max(pd[2]) + 1.0e-9;
+                if x_w[2] < min_z || x_w[2] > max_z {
+                    continue;
+                }
+                if let Some([w0, w1, w2, w3]) = point_in_tet_bary(x_w, pa, pb, pc, pd) {
+                    let (va, vb, vc, vd) = (vel[a], vel[b], vel[c], vel[d]);
+                    inside_vel = Some([
+                        w0 * va[0] + w1 * vb[0] + w2 * vc[0] + w3 * vd[0],
+                        w0 * va[1] + w1 * vb[1] + w2 * vc[1] + w3 * vd[1],
+                        w0 * va[2] + w1 * vb[2] + w2 * vc[2] + w3 * vd[2],
+                    ]);
+                    break;
+                }
+            }
+            let mut min_dist_sq = f64::INFINITY;
+            let mut surf_vel = [0.0_f64; 3];
+            for &[a, b, c] in surface_tris {
+                let (q, [w0, w1, w2]) = closest_point_on_triangle(x_w, pos[a], pos[b], pos[c]);
+                let d_vec = sub3(x_w, q);
+                let d2 = dot3(d_vec, d_vec);
+                if d2 < min_dist_sq {
+                    min_dist_sq = d2;
+                    let va = vel[a];
+                    let vb = vel[b];
+                    let vc = vel[c];
+                    surf_vel = [
+                        w0 * va[0] + w1 * vb[0] + w2 * vc[0],
+                        w0 * va[1] + w1 * vb[1] + w2 * vc[1],
+                        w0 * va[2] + w1 * vb[2] + w2 * vc[2],
+                    ];
+                }
+            }
+            if !min_dist_sq.is_finite() {
+                return None;
+            }
+            let min_dist = det::sqrt(min_dist_sq);
+            if let Some(v_in) = inside_vel {
+                Some((radius + min_dist, v_in))
+            } else if min_dist < radius {
+                Some((radius - min_dist, surf_vel))
+            } else {
+                None
+            }
+        }
+    }
+}
+
 fn closest_point_on_triangle(
     p: [f64; 3],
     a: [f64; 3],
@@ -6852,5 +7358,117 @@ mod tests {
         let rgba_re = reloaded.flex_rgba(0).unwrap();
         assert!((rgba_re[1] - 0.8).abs() < 1.0e-9 && (rgba_re[3] - 0.75).abs() < 1.0e-9);
         assert_eq!(reloaded.flex_contact_mask(0).unwrap(), (3, 5));
+    }
+
+    #[test]
+    fn deformable_1d_2d_3d_tactile_sensor_and_flat_patch_measure_depth_and_slip() {
+        // One scene containing a 3D soft solid cube, a 2D cloth sheet, and a 1D DER cable,
+        // probed by an articulated tactile skin (`<sensor><tactile>`) and a flat site patch.
+        let xml = r#"
+<mujoco model="deformable_tactile_all_dims">
+  <compiler angle="radian" discardvisual="true"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <asset>
+    <mesh name="probe_skin_mesh"
+          vertex="0 0 0  0.50 0 0  1.00 0 0  0 0 0.50"
+          face="0 1 3"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 -1.0" size="5 5 0.1" friction="0.6 0.005 0.0001"/>
+    <body name="finger" pos="0 0 0.20">
+      <joint name="j_slide_x" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.01 0.01 0.01"/>
+      <geom name="finger_pad" type="sphere" size="0.01" contype="0" conaffinity="0"/>
+      <site name="solid_site" pos="0 0 0"/>
+    </body>
+    <flexcomp name="soft_cube" type="grid" dim="3" count="2 2 2"
+              spacing="0.10 0.10 0.10" pos="0 0 0.20" mass="0.4"
+              radius="0.01" dof="full">
+      <elasticity young="4.0e4" poisson="0.3" damping="0.02"/>
+      <contact friction="0.6"/>
+    </flexcomp>
+    <flexcomp name="cloth" type="grid" dim="2" count="2 2 1"
+              spacing="0.10 0.10 0.01" pos="0.50 0 0.204" mass="0.1"
+              radius="0.01" dof="full">
+      <elasticity young="1.0e4" poisson="0.3" damping="0.02"/>
+      <contact friction="0.5"/>
+    </flexcomp>
+    <flexcomp name="cable" type="grid" dim="1" count="3 1 1"
+              spacing="0.08 0.01 0.01" pos="1.00 0 0.203" mass="0.05"
+              radius="0.01" dof="full">
+      <elasticity young="2.0e4" poisson="0.3" damping="0.02"/>
+      <contact friction="0.5"/>
+    </flexcomp>
+  </worldbody>
+  <sensor>
+    <tactile name="finger_tactile" geom="finger_pad" mesh="probe_skin_mesh"
+             nsample="6" delay="0.005" interp="zoh"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load deformable tactile scene");
+
+        // Move finger horizontally at vx = 0.40 m/s while deformables are at rest (v_flex = 0):
+        // - Vertex 0 at (0, 0, 0.20) is strictly at the center of the 0.10 m 3D cube (half-extent 0.05)
+        //   + contact_radius 0.01 -> exact depth = 0.05 + 0.01 = 0.06 m, tangential slip speed = 0.40 m/s!
+        // - Vertex 1 at (0.50, 0, 0.20) is 0.004 m below the 2D cloth plane (radius 0.01) -> depth = 0.006 m!
+        // - Vertex 2 at (1.00, 0, 0.20) is 0.003 m below the 1D rod centerline (radius 0.01) -> depth = 0.007 m!
+        // - Vertex 3 at (0, 0, 0.70) is in free air -> exact depth = 0.0 m!
+        let q0 = scene.scene.world.qpos().to_vec();
+        scene.scene.world.reset_state(0.0, &q0, &[0.40]).expect("set vx");
+
+        let mut raw = vec![0.0_f64; 12];
+        scene.evaluate_sensors(&mut raw).expect("evaluate deformable tactile");
+        assert!(
+            (raw[0] - 0.06).abs() < 1.0e-9,
+            "3D solid center depth expected 0.06 m, got {}",
+            raw[0]
+        );
+        assert!(
+            (raw[1] - 0.006).abs() < 1.0e-9,
+            "2D cloth depth expected 0.006 m, got {}",
+            raw[1]
+        );
+        assert!(
+            (raw[2] - 0.007).abs() < 1.0e-9,
+            "1D cable depth expected 0.007 m, got {}",
+            raw[2]
+        );
+        assert_eq!(raw[3], 0.0, "air vertex must read exact zero");
+
+        // Vertex 0 lies in triangle (0,1,3) lying in XZ plane so normal is +/-Y and (t1, t2) span XZ,
+        // so full vx = 0.40 m/s projects into the tangent plane!
+        let slip0 = (raw[4] * raw[4] + raw[8] * raw[8]).sqrt();
+        assert!(
+            (slip0 - 0.40).abs() < 1.0e-9,
+            "3D solid tangential slip expected 0.40 m/s, got {slip0}"
+        );
+        assert_eq!(raw[7], 0.0);
+        assert_eq!(raw[11], 0.0);
+
+        // Delayed deformable sensor bank captures native <tactile> readings against deformables!
+        let bank = scene
+            .build_delayed_sensor_bank(None, "flex-tactile-test")
+            .expect("build flex tactile delayed bank");
+        let mut delayed = vec![0.0_f64; 12];
+        bank.read_delayed(0.0, &mut delayed).expect("read delayed flex tactile");
+        assert!((delayed[0] - 0.06).abs() < 1.0e-9);
+        assert!((delayed[1] - 0.006).abs() < 1.0e-9);
+        assert!((delayed[2] - 0.007).abs() < 1.0e-9);
+
+        // Flat tactile patch query at `solid_site` feels the 3D soft solid directly (3x3, 3ch)!
+        let patch = scene
+            .evaluate_flat_tactile_patch_at_site("solid_site", 3, 3, 0.01, 0.01, 0.0, true)
+            .expect("flat tactile patch on soft solid");
+        assert_eq!(patch.len(), 27);
+        assert!((patch[4] - 0.06).abs() < 1.0e-9);
+        // Flat patch has tangent frame (+X, +Y), v_rel = v_flex - v_sensor = (-0.40, 0, 0).
+        assert!((patch[9 + 4] + 0.40).abs() < 1.0e-9);
+        assert!(patch[18 + 4].abs() < 1.0e-12);
     }
 }

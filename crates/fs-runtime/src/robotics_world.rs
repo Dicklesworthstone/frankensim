@@ -1693,6 +1693,7 @@ pub struct RoboticsWorldCheckpoint {
     last_manifold_commit: ManifoldCommitReceipt,
     mocap_poses: Vec<Se3>,
     mocap_prev_poses: Vec<Se3>,
+    last_mocap_twists: Vec<([f64; 3], [f64; 3])>,
 }
 
 /// Internal binding linking a world-anchored spatial equality (`Connect`, `Weld`, or `Distance`)
@@ -1743,6 +1744,7 @@ pub struct RoboticsWorld {
     mocap_poses: Vec<Se3>,
     mocap_prev_poses: Vec<Se3>,
     mocap_initial_poses: Vec<Se3>,
+    last_mocap_twists: Vec<([f64; 3], [f64; 3])>,
     mocap_eq_bindings: Vec<MocapEqualityBinding>,
     grasps: Vec<GraspWeld>,
     next_grasp_id: u64,
@@ -1955,6 +1957,7 @@ impl RoboticsWorld {
             mocap_poses: Vec::new(),
             mocap_prev_poses: Vec::new(),
             mocap_initial_poses: Vec::new(),
+            last_mocap_twists: Vec::new(),
             mocap_eq_bindings: Vec::new(),
             grasps: Vec::new(),
             next_grasp_id: 1,
@@ -2987,6 +2990,7 @@ impl RoboticsWorld {
         self.last_manifold_commit = ManifoldCommitReceipt::default();
         self.mocap_poses.clone_from(&self.mocap_initial_poses);
         self.mocap_prev_poses.clone_from(&self.mocap_initial_poses);
+        self.last_mocap_twists.fill(([0.0; 3], [0.0; 3]));
         self.sync_mocap_equalities()?;
         self.sensor_cache.begin_step();
         Ok(())
@@ -3123,6 +3127,7 @@ impl RoboticsWorld {
             last_manifold_commit: self.last_manifold_commit.clone(),
             mocap_poses: self.mocap_poses.clone(),
             mocap_prev_poses: self.mocap_prev_poses.clone(),
+            last_mocap_twists: self.last_mocap_twists.clone(),
         }
     }
 
@@ -3154,6 +3159,7 @@ impl RoboticsWorld {
             || cp.nmocap != self.mocap_poses.len()
             || cp.mocap_poses.len() != self.mocap_poses.len()
             || cp.mocap_prev_poses.len() != self.mocap_prev_poses.len()
+            || cp.last_mocap_twists.len() != self.last_mocap_twists.len()
             || cp.equality_active.len() != self.equalities.constraints().len()
             || cp.last_eq_multipliers.len() != expected_eq_rows
             || cp.joint_plastic.as_slice().len() != self.joint_plastic.as_slice().len()
@@ -3252,6 +3258,7 @@ impl RoboticsWorld {
         self.last_manifold_commit = cp.last_manifold_commit.clone();
         self.mocap_poses.clone_from(&cp.mocap_poses);
         self.mocap_prev_poses.clone_from(&cp.mocap_prev_poses);
+        self.last_mocap_twists.clone_from(&cp.last_mocap_twists);
         self.sync_mocap_equalities()?;
         self.metric_ws.reset_constraint_warmstart();
         self.prepared = None;
@@ -3282,6 +3289,13 @@ impl RoboticsWorld {
     #[must_use]
     pub fn mocap_prev_pose(&self, mocap_id: usize) -> Option<Se3> {
         self.mocap_prev_poses.get(mocap_id).copied()
+    }
+
+    /// World-frame `(linear_m_s, angular_rad_s)` finite-difference velocity of kinematic
+    /// mocap body `mocap_id` observed on the most recently committed physics step.
+    #[must_use]
+    pub fn mocap_twist(&self, mocap_id: usize) -> Option<([f64; 3], [f64; 3])> {
+        self.last_mocap_twists.get(mocap_id).copied()
     }
 
     /// Compute the current world pose `T_world_from_link` and world-frame linear/angular
@@ -3724,6 +3738,7 @@ impl RoboticsWorld {
         self.mocap_poses.push(initial_pose);
         self.mocap_prev_poses.push(initial_pose);
         self.mocap_initial_poses.push(initial_pose);
+        self.last_mocap_twists.push(([0.0; 3], [0.0; 3]));
         Ok(id)
     }
 
@@ -3775,6 +3790,7 @@ impl RoboticsWorld {
         self.mocap_poses[mocap_id] = pose;
         if snap_prev {
             self.mocap_prev_poses[mocap_id] = pose;
+            self.last_mocap_twists[mocap_id] = ([0.0; 3], [0.0; 3]);
         }
         let changed = old_pose.translation() != pose.translation()
             || old_pose.rotation().as_quat() != pose.rotation().as_quat();
@@ -4944,6 +4960,24 @@ impl RoboticsWorld {
         self.qpos.copy_from_slice(&qn);
         self.qvel.copy_from_slice(&vn);
         self.qacc_last.copy_from_slice(self.metric_ws.qacc());
+        let inv_dt = if prep.dt_s.is_finite() && prep.dt_s > 0.0 {
+            1.0 / prep.dt_s
+        } else {
+            0.0
+        };
+        for mid in 0..self.mocap_poses.len() {
+            let cur = self.mocap_poses[mid];
+            let prev = self.mocap_prev_poses[mid];
+            let dp = cur.translation() - prev.translation();
+            let dtheta = cur
+                .rotation()
+                .compose(prev.rotation().inverse())
+                .map_or(Vec3::new(0.0, 0.0, 0.0), |r| r.log().angular);
+            self.last_mocap_twists[mid] = (
+                [dp.x * inv_dt, dp.y * inv_dt, dp.z * inv_dt],
+                [dtheta.x * inv_dt, dtheta.y * inv_dt, dtheta.z * inv_dt],
+            );
+        }
         self.mocap_prev_poses.clone_from(&self.mocap_poses);
         self.has_committed_step = true;
         self.last_contacts = outcomes;
@@ -6044,6 +6078,9 @@ impl RoboticsWorld {
             link_poses,
             link_twists,
             owner_link,
+            owner_mocap,
+            &self.mocap_poses,
+            &self.last_mocap_twists,
             local_pose,
             &sensor_pose,
             GeomSurfaceVelocity::ZERO,
@@ -6071,6 +6108,9 @@ impl RoboticsWorld {
                 link_poses,
                 link_twists,
                 g.link,
+                g.mocap_body,
+                &self.mocap_poses,
+                &self.last_mocap_twists,
                 g.local_pose,
                 &pose,
                 g.surface_vel,
@@ -11440,17 +11480,20 @@ fn se3_to_tactile_pose(se3: Se3) -> Result<TactileRigidPose, RoboticsWorldError>
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn world_twist_for_local_frame(
     link_poses: &[Se3],
     link_twists: &[Twist],
     link: Option<usize>,
+    mocap_body: Option<usize>,
+    mocap_poses: &[Se3],
+    mocap_twists: &[([f64; 3], [f64; 3])],
     local_pose: Se3,
     world_pose: &TactileRigidPose,
     surface_vel: GeomSurfaceVelocity,
 ) -> Result<TactileRigidTwist, RoboticsWorldError> {
-    let (mut lin_w, mut ang_w) = match link {
-        None => ([0.0_f64; 3], [0.0_f64; 3]),
-        Some(li) => {
+    let (mut lin_w, mut ang_w) = match (link, mocap_body) {
+        (Some(li), _) => {
             let tw = link_twists[li];
             let p_loc = local_pose.translation();
             let wxp = Vec3::new(
@@ -11472,6 +11515,23 @@ fn world_twist_for_local_frame(
                 .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile rigid twist"))?;
             ([vw.x, vw.y, vw.z], [ww.x, ww.y, ww.z])
         }
+        (None, Some(mid)) => {
+            let (m_lin, m_ang) = mocap_twists[mid];
+            let r_arm = mocap_poses[mid]
+                .rotation()
+                .rotate(local_pose.translation())
+                .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile mocap twist"))?;
+            let wxr = [
+                m_ang[1] * r_arm.z - m_ang[2] * r_arm.y,
+                m_ang[2] * r_arm.x - m_ang[0] * r_arm.z,
+                m_ang[0] * r_arm.y - m_ang[1] * r_arm.x,
+            ];
+            (
+                [m_lin[0] + wxr[0], m_lin[1] + wxr[1], m_lin[2] + wxr[2]],
+                m_ang,
+            )
+        }
+        (None, None) => ([0.0_f64; 3], [0.0_f64; 3]),
     };
     if !surface_vel.is_zero() {
         let s_lin = world_pose.rotate_vec(surface_vel.linear_local);
