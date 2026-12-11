@@ -586,7 +586,9 @@ impl SceneBatchOutcome {
 }
 
 struct ScenePoolShared {
-    scenes: Vec<Mutex<LoadedRoboticsScene>>,
+    // Read callbacks can nest. Dispatch holds exclusive batch access until
+    // all workers release their per-item guards.
+    scenes: Vec<RwLock<LoadedRoboticsScene>>,
     worker_ranges: Vec<Range<usize>>,
     worker_outcomes: Vec<Mutex<Vec<SceneBatchOutcome>>>,
     task: RwLock<Option<Arc<SceneBatchTask>>>,
@@ -647,8 +649,8 @@ impl LoadedRoboticsSceneBatch {
                 cursor += len;
             }
         }
-        let locked_scenes: Vec<Mutex<LoadedRoboticsScene>> =
-            scenes.into_iter().map(Mutex::new).collect();
+        let locked_scenes: Vec<RwLock<LoadedRoboticsScene>> =
+            scenes.into_iter().map(RwLock::new).collect();
         let shared = Arc::new(ScenePoolShared {
             scenes: locked_scenes,
             worker_ranges,
@@ -832,7 +834,7 @@ impl LoadedRoboticsSceneBatch {
             }
         })?;
         let guard = lock
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(f(&guard))
     }
@@ -850,7 +852,7 @@ impl LoadedRoboticsSceneBatch {
             }
         })?;
         let mut guard = lock
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(f(&mut guard))
     }
@@ -869,7 +871,7 @@ impl LoadedRoboticsSceneBatch {
             }
         })?;
         let mut guard = lock
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = core::mem::replace(&mut *guard, scene);
         self.quarantined[env_id] = false;
@@ -1227,7 +1229,7 @@ impl LoadedRoboticsSceneBatch {
             .iter()
             .map(|lock| {
                 let guard = lock
-                    .lock()
+                    .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.mocap_pose_by_name(name)
             })
@@ -1836,7 +1838,7 @@ impl LoadedRoboticsSceneBatch {
         }
         for &env_id in env_indices {
             let mut guard = self.shared.scenes[env_id]
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.reset_to_neutral()?;
             self.quarantined[env_id] = false;
@@ -1861,7 +1863,7 @@ impl LoadedRoboticsSceneBatch {
         }
         for &(env_id, kf_name) in resets {
             let mut guard = self.shared.scenes[env_id]
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.reset_to_keyframe(kf_name)?;
             self.quarantined[env_id] = false;
@@ -1877,7 +1879,7 @@ impl LoadedRoboticsSceneBatch {
             .iter()
             .map(|lock| {
                 let guard = lock
-                    .lock()
+                    .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.checkpoint_full()
             })
@@ -2230,7 +2232,7 @@ fn validate_batch_camera_params(
 }
 
 fn execute_one(
-    lock: &Mutex<LoadedRoboticsScene>,
+    lock: &RwLock<LoadedRoboticsScene>,
     env_id: usize,
     task: &SceneBatchTask,
 ) -> SceneBatchOutcome {
@@ -2244,7 +2246,7 @@ fn execute_one(
                 return SceneBatchOutcome::Step(Err(quarantined_err()));
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let res = catch_unwind(AssertUnwindSafe(|| match *dt_s {
                 Some(dt) => guard.step_ctrl(dt, &ctrls[env_id]),
@@ -2265,7 +2267,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| {
                 let rep = guard.step_ctrl(*dt_s, &ctrls[env_id])?;
@@ -2302,7 +2304,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (mname, _) in &mocap_updates[env_id] {
                 if !guard.mocap_index_by_name.contains_key(mname.as_str()) {
@@ -2353,7 +2355,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| {
                 if *snap_prev {
@@ -2377,7 +2379,7 @@ fn execute_one(
                 return SceneBatchOutcome::Sensors(Err(quarantined_err()));
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut obs = vec![0.0_f64; guard.sensor_bank.total_dim];
@@ -2405,7 +2407,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| {
                 guard.render_camera_channels(
@@ -2443,7 +2445,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| {
                 guard.render_stereo_camera(
@@ -2483,7 +2485,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !guard.camera_index_by_name.contains_key(camera_name.as_str()) {
                 return SceneBatchOutcome::StepObserveAndRender {
@@ -2543,7 +2545,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !guard.camera_index_by_name.contains_key(camera_name.as_str()) {
                 return SceneBatchOutcome::StepObserveAndRender {
@@ -2609,7 +2611,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| guard.body_pose_by_name(body_name))) {
                 Ok(result) => SceneBatchOutcome::Pose {
@@ -2633,7 +2635,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| guard.site_pose_by_name(site_name))) {
                 Ok(result) => SceneBatchOutcome::Pose {
@@ -2657,7 +2659,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| guard.site_jacobian_by_name(site_name))) {
                 Ok(result) => SceneBatchOutcome::Jacobian {
@@ -2678,7 +2680,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| guard.full_mass_matrix())) {
                 Ok(result) => SceneBatchOutcome::VecF64 {
@@ -2699,7 +2701,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| guard.bias_forces())) {
                 Ok(result) => SceneBatchOutcome::VecF64 {
@@ -2720,7 +2722,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| {
                 guard.inverse_dynamics_rne(&qaccs[env_id])
@@ -2748,7 +2750,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| {
                 guard.transition_fd(*dt_s, &ctrls[env_id], *config)
@@ -2777,7 +2779,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| {
                 guard.inverse_fd(*dt_s, &ctrls[env_id], &qaccs[env_id], *config)
@@ -2804,7 +2806,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| {
                 guard.extract_forward_snapshot(*dt_s, &ctrls[env_id])
@@ -2832,7 +2834,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| {
                 guard.check_fwdinv(*dt_s, &ctrls[env_id], *tolerance)
@@ -2864,7 +2866,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| {
                 guard.evaluate_flat_tactile_patch_at_site(
@@ -2883,7 +2885,7 @@ fn execute_one(
         }
         SceneBatchTask::ResetNeutralAll => {
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| guard.reset_to_neutral())) {
                 Ok(result) => SceneBatchOutcome::Unit {
@@ -2898,7 +2900,7 @@ fn execute_one(
         }
         SceneBatchTask::ResetKeyframeAll { names } => {
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| {
                 guard.reset_to_keyframe(&names[env_id]).map(|_| ())
@@ -2915,7 +2917,7 @@ fn execute_one(
         }
         SceneBatchTask::RestoreFullAll { checkpoints } => {
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| guard.restore_full(&checkpoints[env_id]))) {
                 Ok(result) => SceneBatchOutcome::Unit {
@@ -2936,7 +2938,7 @@ fn execute_one(
                 };
             }
             let mut guard = lock
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match catch_unwind(AssertUnwindSafe(|| specs[env_id].apply_to_scene(&mut guard))) {
                 Ok(result) => SceneBatchOutcome::MocapSet {
@@ -3096,6 +3098,32 @@ endsolid cube
         pack_mjz_bundle("model.xml", BATCH_MAIN_XML, &assets, ZipReadLimits::default())
             .expect("pack mjz")
             .0
+    }
+
+    #[test]
+    fn read_callback_can_checkpoint_its_own_batch() {
+        let batch = LoadedRoboticsSceneBatch::from_mjz_bytes(
+            &build_test_mjz(),
+            Some("rl_scene_batch"),
+            ZipReadLimits::default(),
+            2,
+            2,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .unwrap();
+        let (done, received) = std::sync::mpsc::channel();
+        let thread = thread::spawn(move || {
+            batch
+                .with_scene(0, |_| assert_eq!(batch.checkpoint_full_all().len(), 2))
+                .unwrap();
+            drop(batch);
+            done.send(()).unwrap();
+        });
+        received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("checkpoint from within the read callback and drain the batch");
+        thread.join().unwrap();
     }
 
     #[test]

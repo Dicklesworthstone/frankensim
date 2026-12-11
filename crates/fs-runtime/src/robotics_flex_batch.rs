@@ -290,7 +290,9 @@ impl FlexBatchOutcome {
 }
 
 struct FlexPoolShared {
-    scenes: Vec<Mutex<LoadedFlexRoboticsScene>>,
+    // Read callbacks can nest. Dispatch holds exclusive batch access until
+    // all workers release their per-item guards.
+    scenes: Vec<RwLock<LoadedFlexRoboticsScene>>,
     worker_ranges: Vec<Range<usize>>,
     worker_outcomes: Vec<Mutex<Vec<FlexBatchOutcome>>>,
     task: RwLock<Option<Arc<FlexBatchTask>>>,
@@ -351,8 +353,8 @@ impl LoadedFlexRoboticsSceneBatch {
                 cursor += len;
             }
         }
-        let locked_scenes: Vec<Mutex<LoadedFlexRoboticsScene>> =
-            scenes.into_iter().map(Mutex::new).collect();
+        let locked_scenes: Vec<RwLock<LoadedFlexRoboticsScene>> =
+            scenes.into_iter().map(RwLock::new).collect();
         let shared = Arc::new(FlexPoolShared {
             scenes: locked_scenes,
             worker_ranges,
@@ -555,7 +557,7 @@ impl LoadedFlexRoboticsSceneBatch {
             }
         })?;
         let guard = lock
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(f(&guard))
     }
@@ -575,7 +577,7 @@ impl LoadedFlexRoboticsSceneBatch {
             }
         })?;
         let mut guard = lock
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(f(&mut guard))
     }
@@ -916,7 +918,7 @@ impl LoadedFlexRoboticsSceneBatch {
                 continue;
             }
             let guard = lock
-                .lock()
+                .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _ = guard.scene.camera_info_by_name(camera_name)?;
         }
@@ -1246,7 +1248,7 @@ impl LoadedFlexRoboticsSceneBatch {
         }
         for &env_id in env_indices {
             let mut guard = self.shared.scenes[env_id]
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.reset_to_neutral()?;
             self.quarantined[env_id] = false;
@@ -1271,7 +1273,7 @@ impl LoadedFlexRoboticsSceneBatch {
         }
         for &(env_id, kf_name) in resets {
             let mut guard = self.shared.scenes[env_id]
-                .lock()
+                .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.reset_to_keyframe(kf_name)?;
             self.quarantined[env_id] = false;
@@ -1287,7 +1289,7 @@ impl LoadedFlexRoboticsSceneBatch {
             .iter()
             .map(|lock| {
                 let guard = lock
-                    .lock()
+                    .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.checkpoint_full()
             })
@@ -1624,7 +1626,7 @@ fn panic_err() -> FlexCompRuntimeError {
 
 #[allow(clippy::too_many_lines)]
 fn execute_one(
-    scene_lock: &Mutex<LoadedFlexRoboticsScene>,
+    scene_lock: &RwLock<LoadedFlexRoboticsScene>,
     env_id: usize,
     task: &FlexBatchTask,
 ) -> FlexBatchOutcome {
@@ -1639,7 +1641,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match dt_s {
                     Some(dt) => scene.step_ctrl(*dt, &ctrls[env_id]),
@@ -1661,7 +1663,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let rep = scene.step_ctrl(*dt_s, &ctrls[env_id])?;
                 let mut obs = vec![0.0_f64; scene.scene.sensor_bank.total_dim];
@@ -1695,7 +1697,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for (name, pose) in &mocap_updates[env_id] {
                     if let Err(e) = scene.scene.set_mocap_pose_by_name(name, *pose) {
@@ -1752,7 +1754,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene.render_camera_channels(
                     camera_name,
@@ -1791,7 +1793,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene.render_stereo_camera(
                     camera_name,
@@ -1825,7 +1827,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let scene = scene_lock
-                    .lock()
+                    .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene.flex_center_of_mass(*flex_idx).ok_or_else(|| {
                     FlexCompRuntimeError::InvalidParameter {
@@ -1858,7 +1860,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut obs = vec![0.0_f64; scene.scene.sensor_bank.total_dim];
                 if !obs.is_empty() {
@@ -1895,7 +1897,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene.evaluate_flat_tactile_patch_at_site(
                     site_name, *nx, *ny, *half_x, *half_y, *plane_z, *with_slip,
@@ -1924,7 +1926,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene
                     .scene
@@ -1954,7 +1956,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene
                     .scene
@@ -1984,7 +1986,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene
                     .scene
@@ -2011,7 +2013,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene
                     .scene
@@ -2038,7 +2040,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene
                     .scene
@@ -2065,7 +2067,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene
                     .scene
@@ -2086,7 +2088,7 @@ fn execute_one(
         FlexBatchTask::ResetNeutralAll => {
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene.reset_to_neutral()
             }));
@@ -2104,7 +2106,7 @@ fn execute_one(
         FlexBatchTask::ResetKeyframeAll { names } => {
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene.reset_to_keyframe(&names[env_id])
             }));
@@ -2122,7 +2124,7 @@ fn execute_one(
         FlexBatchTask::RestoreFullAll { checkpoints } => {
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 scene.restore_full(&checkpoints[env_id])
             }));
@@ -2146,7 +2148,7 @@ fn execute_one(
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 apply_domain_randomization_to_flex_scene(&specs[env_id], &mut scene)
             }));
@@ -2232,6 +2234,30 @@ mod tests {
   </sensor>
 </mujoco>
 "#;
+
+    #[test]
+    fn read_callback_can_checkpoint_its_own_batch() {
+        let batch = LoadedFlexRoboticsSceneBatch::from_mjcf_str(
+            BATCH_FLEX_XML,
+            2,
+            2,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .unwrap();
+        let (done, received) = std::sync::mpsc::channel();
+        let thread = thread::spawn(move || {
+            batch
+                .with_scene(0, |_| assert_eq!(batch.checkpoint_full_all().len(), 2))
+                .unwrap();
+            drop(batch);
+            done.send(()).unwrap();
+        });
+        received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("checkpoint from within the read callback and drain the batch");
+        thread.join().unwrap();
+    }
 
     #[test]
     fn flex_batch_1_vs_4_workers_is_0_ulp_exact_across_step_vla_render_quarantine_and_reset() {

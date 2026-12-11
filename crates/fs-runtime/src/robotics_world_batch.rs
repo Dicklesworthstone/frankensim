@@ -219,7 +219,9 @@ pub struct BatchPoolStats {
 }
 
 struct PoolShared {
-    worlds: Vec<Mutex<RoboticsWorld>>,
+    // Read callbacks can nest. Dispatch holds exclusive batch access until
+    // all workers release their per-item guards.
+    worlds: Vec<RwLock<RoboticsWorld>>,
     worker_ranges: Vec<Range<usize>>,
     worker_outcomes: Vec<Mutex<Vec<BatchOutcome>>>,
     task: RwLock<Option<Arc<BatchTask>>>,
@@ -281,7 +283,7 @@ impl RoboticsWorldBatch {
                 cursor += len;
             }
         }
-        let locked_worlds: Vec<Mutex<RoboticsWorld>> = worlds.into_iter().map(Mutex::new).collect();
+        let locked_worlds: Vec<RwLock<RoboticsWorld>> = worlds.into_iter().map(RwLock::new).collect();
         let shared = Arc::new(PoolShared {
             worlds: locked_worlds,
             worker_ranges,
@@ -409,7 +411,7 @@ impl RoboticsWorldBatch {
             .get(world_id)
             .ok_or(RoboticsWorldError::Invalid("world_id out of range"))?;
         let guard = lock
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(f(&guard))
     }
@@ -429,7 +431,7 @@ impl RoboticsWorldBatch {
             .get(world_id)
             .ok_or(RoboticsWorldError::Invalid("world_id out of range"))?;
         let mut guard = lock
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(f(&mut guard))
     }
@@ -450,7 +452,7 @@ impl RoboticsWorldBatch {
             .get(world_id)
             .ok_or(RoboticsWorldError::Invalid("world_id out of range"))?;
         let mut guard = lock
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = core::mem::replace(&mut *guard, replacement);
         self.quarantined[world_id] = false;
@@ -566,7 +568,7 @@ impl RoboticsWorldBatch {
         let mut out = Vec::with_capacity(n);
         for idx in 0..n {
             let guard = self.shared.worlds[idx]
-                .lock()
+                .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             out.push(guard.build_sensor_scene(sites[idx].clone(), cameras[idx].clone()));
         }
@@ -702,7 +704,7 @@ impl RoboticsWorldBatch {
         let mut out = Vec::with_capacity(n);
         for idx in 0..n {
             let guard = self.shared.worlds[idx]
-                .lock()
+                .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             out.push(guard.checkpoint());
         }
@@ -985,7 +987,7 @@ fn worker_loop(shared: &PoolShared, worker_id: usize, range: Range<usize>) {
     }
 }
 
-fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> BatchOutcome {
+fn eval_world(lock: &RwLock<RoboticsWorld>, idx: usize, task: &BatchTask) -> BatchOutcome {
     match task {
         BatchTask::Step {
             dt_s,
@@ -997,7 +999,7 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut guard = lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.step(*dt_s, &commands[idx])
             }));
@@ -1013,7 +1015,7 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut guard = lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.prepare_substep(*dt_s, &commands[idx]).cloned()
             }));
@@ -1028,7 +1030,7 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut guard = lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.finish_substep(&extra_contacts[idx])
             }));
@@ -1048,7 +1050,7 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut guard = lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 eval_all_three_stages(&mut guard, &scenes[idx], &bindings[idx], widths[idx])
             }));
@@ -1079,7 +1081,7 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut guard = lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let report = match guard.step(*dt_s, &commands[idx]) {
                     Ok(rep) => rep,
@@ -1121,7 +1123,7 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
             }
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut guard = lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.record_sensor_bank(&scenes[idx], &bindings[idx], &mut bank)
             }));
@@ -1142,7 +1144,7 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
             let (t, ref q, ref v) = states[idx];
             match catch_unwind(AssertUnwindSafe(|| {
                 let mut guard = lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.reset_state(t, q, v)
             })) {
@@ -1159,7 +1161,7 @@ fn eval_world(lock: &Mutex<RoboticsWorld>, idx: usize, task: &BatchTask) -> Batc
         BatchTask::RestoreAll { checkpoints } => {
             match catch_unwind(AssertUnwindSafe(|| {
                 let mut guard = lock
-                    .lock()
+                    .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.restore(&checkpoints[idx])
             })) {
@@ -1704,6 +1706,25 @@ mod tests {
     }
 
     #[test]
+    fn read_callback_can_checkpoint_its_own_batch() {
+        let batch =
+            RoboticsWorldBatch::new(vec![make_hinge_world(0.45), make_hinge_world(-0.35)], 2)
+                .unwrap();
+        let (done, received) = std::sync::mpsc::channel();
+        let thread = thread::spawn(move || {
+            batch
+                .with_world(0, |_| assert_eq!(batch.checkpoint_all().len(), 2))
+                .unwrap();
+            drop(batch);
+            done.send(()).unwrap();
+        });
+        received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("checkpoint from within the read callback and drain the batch");
+        thread.join().unwrap();
+    }
+
+    #[test]
     fn hybrid_spin_then_park_preserves_bit_exact_parity_and_clean_park_wake() {
         let make_worlds = || {
             vec![
@@ -1734,11 +1755,19 @@ mod tests {
         cmds[1].qfrc_applied[0] = 0.8;
         cmds[3].qfrc_applied[0] = -0.6;
 
-        // Burst of 12 back-to-back dispatches, an explicit idle gap past the 50 us spin window
-        // so workers cleanly transition to OS Condvar parking, then 8 more dispatches after wake.
+        // Observe the idle workers entering the wait before dispatching again.
         for step in 0..20 {
             if step == 12 {
-                thread::sleep(Duration::from_millis(5));
+                let start = Instant::now();
+                while b_hybrid.shared.parked_workers.load(Ordering::SeqCst)
+                    < b_hybrid.worker_count()
+                {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(10),
+                        "worker park stalled"
+                    );
+                    thread::yield_now();
+                }
             }
             let r_seq = b_seq.step_all(0.004, &cmds).expect("seq step");
             let r_park = b_park.step_all(0.004, &cmds).expect("park step");
@@ -1752,7 +1781,7 @@ mod tests {
         assert_eq!(st_hyb.dispatches, 20);
         assert!(
             st_hyb.worker_parks >= 1,
-            "workers should park cleanly during idle gap > 50 us (stats={st_hyb:?})"
+            "workers should park during the idle phase (stats={st_hyb:?})"
         );
         let st_park = b_park.stats();
         assert_eq!(st_park.dispatches, 20);
