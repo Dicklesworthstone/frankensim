@@ -647,6 +647,9 @@ pub struct ImportedRobotModel {
     pub keyframes: Vec<MjcfKeyframe>,
     /// Parsed `<custom>` numeric, text, and tuple metadata (`MjcfCustom::default()` for URDF).
     pub custom: fs_io::mjcf::MjcfCustom,
+    /// Transformed triangle/point-cloud mesh assets keyed by declared mesh name
+    /// (with MJCF `scale`, `refpos`, and `refquat` already applied; used by `<sensor><tactile>`).
+    pub meshes: BTreeMap<String, TriangleMeshData>,
     /// Principal-inertia frame shift `iframe = authored_from_aligned` applied to
     /// single-body floating roots aligned via `<freejoint align="true"/>` or
     /// `<compiler alignfree="true"/>` (needed to map aligned inertias back into
@@ -681,6 +684,30 @@ pub struct LoweredActuator {
     pub armature: f64,
 }
 
+/// Lowered MJCF `<sensor><tactile geom="..." mesh="..."/>` descriptor ready for
+/// runtime `TactileTaxelSensor` compilation (`fs-runtime`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoweredTactileSensor {
+    /// Index into [`LoweredSensorBank::bindings`].
+    pub binding_index: usize,
+    /// Sensor name (or synthetic fallback `"tactile_{idx}"`).
+    pub name: String,
+    /// Raw index into [`ImportedRobotModel::geoms`] of the sensorized geom.
+    pub raw_geom_index: usize,
+    /// Surviving articulated link index (`None` for world or mocap geom).
+    pub link_index: Option<usize>,
+    /// Owning mocap body index when mounted on a `<body mocap="true">`.
+    pub mocap_body: Option<usize>,
+    /// Pose of the sensorized geom in its owning link (or mocap body) frame.
+    pub pose_in_link: Se3,
+    /// Mesh asset name supplying the taxel vertices and outward normals.
+    pub mesh_name: String,
+    /// Taxel vertex positions in geom local coordinates `[m]` (with mesh `scale`/`refpos`/`refquat` applied).
+    pub vertices: Vec<[f64; 3]>,
+    /// Optional triangle face indices `[i0, i1, i2]` for exact area-weighted outward normals.
+    pub triangles: Vec<[u32; 3]>,
+}
+
 /// Contiguous `fs-mbd` sensor bank and companion [`SensorScene`] lowered from [`ImportedRobotModel`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoweredSensorBank {
@@ -692,6 +719,8 @@ pub struct LoweredSensorBank {
     pub total_dim: usize,
     /// Validated attachment tables (sites, primitive geoms, cameras) indexed by [`Self::bindings`].
     pub scene: SensorScene,
+    /// Lowered MJCF `<sensor><tactile>` descriptors aligned by [`LoweredTactileSensor::binding_index`].
+    pub tactile_sensors: Vec<LoweredTactileSensor>,
 }
 
 /// Validated simulation keyframe snapshot lowered from [`MjcfKeyframe`].
@@ -1494,9 +1523,10 @@ impl ImportedRobotModel {
     /// are inserted into [`SensorScene::geoms`] with exact remapped indices; rich
     /// `<contact>` sensors (`RoboticsSensorKind::Contact`) support all geom shapes
     /// (indexed into `self.geoms` and remapped to world geom IDs by `LoadedRoboticsScene`),
-    /// sites, bodies, subtrees, and wildcards; sensors targeting `Mesh`/`Hfield` geoms
-    /// on geometric distance/frame kinds, welded bodies, or opaque kinds (`Tactile`,
-    /// `User`) fail closed with [`ImportError::UnsupportedAuxiliary`].
+    /// sites, bodies, subtrees, and wildcards; `<tactile>` sensors (`RoboticsSensorKind::Tactile`)
+    /// lower into [`LoweredTactileSensor`] vertex arrays backed by transformed mesh assets;
+    /// sensors targeting `Mesh`/`Hfield` geoms on geometric distance/frame kinds, welded
+    /// bodies, or opaque `User` sensors fail closed with [`ImportError::UnsupportedAuxiliary`].
     /// `InsideSite` supports both point-in-site (`enclosed="false"`) and full convex
     /// Hausdorff enclosure (`enclosed="true"` -> `RoboticsSensorKind::InsideSiteEnclosed`).
     #[allow(clippy::too_many_lines)]
@@ -1915,6 +1945,7 @@ impl ImportedRobotModel {
 
         let mut bindings = Vec::with_capacity(self.sensors.len());
         let mut names = Vec::with_capacity(self.sensors.len());
+        let mut tactile_sensors = Vec::new();
         let mut offset = 0usize;
 
         for (idx, s) in self.sensors.iter().enumerate() {
@@ -2281,6 +2312,60 @@ impl ImportedRobotModel {
                         max_slots,
                     })
                 }
+                MjcfSensorKind::Tactile => {
+                    let geom_name = req_target(s, &label, "geom")?;
+                    let &raw_geom_idx = raw_geom_idx_by_name.get(geom_name).ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "tactile sensor geom",
+                            name: geom_name.to_string(),
+                        }
+                    })?;
+                    let g = &self.geoms[raw_geom_idx];
+                    let mesh_name = match s.extra_attrs.get("mesh") {
+                        Some(m) if !m.trim().is_empty() => m.clone(),
+                        _ => match &g.shape {
+                            LoweredShape::Mesh { name, .. } => name.clone(),
+                            _ => {
+                                return Err(aux_err(
+                                    "sensor",
+                                    &label,
+                                    "tactile sensor requires a mesh attribute",
+                                ));
+                            }
+                        },
+                    };
+                    let mesh_data = self.meshes.get(&mesh_name).ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "tactile sensor mesh",
+                            name: mesh_name.clone(),
+                        }
+                    })?;
+                    if mesh_data.vertices.is_empty() {
+                        return Err(aux_err(
+                            "sensor",
+                            &label,
+                            format!("tactile sensor mesh {mesh_name:?} has zero vertices"),
+                        ));
+                    }
+                    let taxel_count = mesh_data.vertices.len();
+                    let binding_index = bindings.len();
+                    tactile_sensors.push(LoweredTactileSensor {
+                        binding_index,
+                        name: s.name.clone().unwrap_or_else(|| format!("tactile_{idx}")),
+                        raw_geom_index: raw_geom_idx,
+                        link_index: g.link_index,
+                        mocap_body: g.mocap_body,
+                        pose_in_link: g.pose_in_link,
+                        mesh_name,
+                        vertices: mesh_data.vertices.clone(),
+                        triangles: mesh_data.triangles.clone(),
+                    });
+                    RoboticsSensorKind::Tactile {
+                        geom: raw_geom_idx,
+                        taxel_count,
+                        channels: 3,
+                    }
+                }
                 other => {
                     return Err(aux_err(
                         "sensor",
@@ -2303,6 +2388,7 @@ impl ImportedRobotModel {
             names,
             total_dim: offset,
             scene,
+            tactile_sensors,
         })
     }
 
@@ -3401,6 +3487,7 @@ pub fn lower_urdf(
         tendons: Vec::new(),
         keyframes: Vec::new(),
         custom: fs_io::mjcf::MjcfCustom::default(),
+        meshes: options.meshes.clone(),
         aligned_free_body_iframes: BTreeMap::new(),
         option: MjcfOption::default(),
         carrier_mass_kg: state.carrier_mass_kg,
@@ -3767,8 +3854,9 @@ pub fn lower_mjcf(
         }
     }
 
-    // Collect inline mesh payloads + asset lookup.
+    // Collect inline mesh payloads + asset lookup (and transformed mesh catalog for `<sensor><tactile>`).
     let mut inline_meshes: BTreeMap<String, TriangleMeshData> = BTreeMap::new();
+    let mut transformed_meshes: BTreeMap<String, TriangleMeshData> = options.meshes.clone();
     let mut mesh_asset_map: BTreeMap<&str, &fs_io::mjcf::MjcfMeshAsset> = BTreeMap::new();
     for m in &doc.assets.meshes {
         mesh_asset_map.insert(m.name.as_str(), m);
@@ -3778,6 +3866,32 @@ pub fn lower_mjcf(
                 TriangleMeshData {
                     vertices: m.vertices.clone(),
                     triangles: m.faces.clone(),
+                },
+            );
+        }
+        let raw_mesh = if !m.vertices.is_empty() {
+            Some((m.vertices.as_slice(), m.faces.as_slice()))
+        } else {
+            options
+                .meshes
+                .get(&m.name)
+                .or_else(|| m.file.as_ref().and_then(|f| options.meshes.get(f)))
+                .map(|tm| (tm.vertices.as_slice(), tm.triangles.as_slice()))
+        };
+        if let Some((raw_verts, raw_tris)) = raw_mesh {
+            let xform = mjcf_mesh_transform(m);
+            let verts = transform_mjcf_mesh_vertices(raw_verts, &xform)?;
+            let flip_winding = xform.scale[0] * xform.scale[1] * xform.scale[2] < 0.0;
+            let triangles = if flip_winding {
+                raw_tris.iter().map(|&[a, b, c]| [a, c, b]).collect()
+            } else {
+                raw_tris.to_vec()
+            };
+            transformed_meshes.insert(
+                m.name.clone(),
+                TriangleMeshData {
+                    vertices: verts,
+                    triangles,
                 },
             );
         }
@@ -4511,6 +4625,7 @@ pub fn lower_mjcf(
         tendons: doc.tendons.clone(),
         keyframes: doc.keyframes.clone(),
         custom: doc.custom.clone(),
+        meshes: transformed_meshes,
         aligned_free_body_iframes,
         option: doc.option.clone(),
         carrier_mass_kg: state.carrier_mass_kg,

@@ -5985,11 +5985,38 @@ impl RoboticsWorld {
         cx: &Cx<'_>,
         out: &mut [f64],
     ) -> Result<TactileEvalReceipt, RoboticsWorldError> {
+        self.evaluate_tactile_taxels_for_owner(
+            sensor, owner_link, None, local_pose, config, scratch, cx, out,
+        )
+    }
+
+    /// Evaluate a vertex-based [`TactileTaxelSensor`] anchored either to an articulated
+    /// `owner_link`, a kinematic `owner_mocap` body, or the static world frame, skipping
+    /// sibling colliding geoms mounted on the same owning body.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_tactile_taxels_for_owner(
+        &mut self,
+        sensor: &TactileTaxelSensor,
+        owner_link: Option<usize>,
+        owner_mocap: Option<usize>,
+        local_pose: Se3,
+        config: TactileEvalConfig,
+        scratch: &mut TactileScratch,
+        cx: &Cx<'_>,
+        out: &mut [f64],
+    ) -> Result<TactileEvalReceipt, RoboticsWorldError> {
         if let Some(li) = owner_link
             && li >= self.model.link_count()
         {
             return Err(RoboticsWorldError::Invalid(
                 "tactile sensor owner_link out of range",
+            ));
+        }
+        if let Some(mid) = owner_mocap
+            && mid >= self.mocap_poses.len()
+        {
+            return Err(RoboticsWorldError::Invalid(
+                "tactile sensor owner_mocap out of range",
             ));
         }
         let base = BaseState::stationary(Se3::identity());
@@ -6004,11 +6031,14 @@ impl RoboticsWorld {
         let link_poses = fk.world_from_link;
         let link_twists = fk.body_twist;
 
-        let sensor_world_se3 = match owner_link {
-            None => local_pose,
-            Some(li) => link_poses[li]
+        let sensor_world_se3 = match (owner_link, owner_mocap) {
+            (Some(li), _) => link_poses[li]
                 .compose(local_pose)
                 .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile sensor world pose"))?,
+            (None, Some(mid)) => self.mocap_poses[mid]
+                .compose(local_pose)
+                .map_err(|_| RoboticsWorldError::Invalid("non-finite tactile sensor mocap pose"))?,
+            (None, None) => local_pose,
         };
         let sensor_pose = se3_to_tactile_pose(sensor_world_se3)?;
         let sensor_twist = world_twist_for_local_frame(
@@ -6030,6 +6060,9 @@ impl RoboticsWorld {
                     continue;
                 }
                 if owner_link.is_some() && g.link == owner_link {
+                    continue;
+                }
+                if owner_mocap.is_some() && g.mocap_body == owner_mocap {
                     continue;
                 }
             }

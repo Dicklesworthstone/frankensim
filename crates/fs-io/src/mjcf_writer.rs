@@ -2732,6 +2732,7 @@ mod tests {
   <sensor>
     <jointpos name="s_pos" joint="h" nsample="12" delay="0.01" interval="0.005 0.001" interp="CUBIC"/>
     <jointvel name="s_vel" joint="h" nsample="0" delay="0" interval="0 0"/>
+    <tactile name="s_pad" geom="pad_geom" mesh="pad_mesh"/>
   </sensor>
 </mujoco>"#;
         let doc1 = parse_mjcf_str(xml).expect("parse delay history");
@@ -2745,6 +2746,12 @@ mod tests {
             doc1.sensors[0].extra_attrs.get("interval").map(String::as_str),
             Some("0.005 0.001")
         );
+        assert_eq!(doc1.sensors[2].kind, MjcfSensorKind::Tactile);
+        assert_eq!(doc1.sensors[2].target.as_deref(), Some("pad_geom"));
+        assert_eq!(
+            doc1.sensors[2].extra_attrs.get("mesh").map(String::as_str),
+            Some("pad_mesh")
+        );
 
         let canonical1 = write_mjcf_str(&doc1).expect("export delay pass 1");
         let doc2 = parse_mjcf_str(&canonical1).expect("reparse delay");
@@ -2754,6 +2761,8 @@ mod tests {
         assert_eq!(doc2.actuators[0].delay_s, Some(0.015));
         assert_eq!(doc2.actuators[0].interp.as_deref(), Some("linear"));
         assert_eq!(doc2.sensors[0].extra_attrs, doc1.sensors[0].extra_attrs);
+        assert_eq!(doc2.sensors[2].target, doc1.sensors[2].target);
+        assert_eq!(doc2.sensors[2].extra_attrs, doc1.sensors[2].extra_attrs);
 
         // Invalid interp and nsample=0 + delay must fail closed.
         let bad_interp = xml.replace("interp=\"linear\"", "interp=\"spline\"");

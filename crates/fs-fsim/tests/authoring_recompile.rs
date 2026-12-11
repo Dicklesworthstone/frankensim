@@ -1196,4 +1196,13 @@ fn l4_transactional_semantic_attach_option_resolution_and_canonical_admission() 
     let canonical_only = admit_assembly_source(&admitted.canonical_source, &packs)
         .expect("admit canonical source");
     assert_eq!(canonical_only.resolved_options.authored_mask(), 0);
+
+    // `CompiledModelSnapshot::bit_eq` distinguishes option-only edits even though
+    // `(option ...)` desugars out of canonical v2 S-expression bytes.
+    let full_src_dt2 = full_src.replace(":timestep 0.001s", ":timestep 0.0005s");
+    let snap_dt2 = CompiledModelSnapshot::compile_source(&full_src_dt2, &reg, Some(&packs))
+        .expect("compile snapshot with tighter timestep");
+    assert_eq!(snap.canonical_hash, snap_dt2.canonical_hash);
+    assert!(!snap.bit_eq(&snap_dt2));
+    assert!(snap.bit_eq(&snap));
 }

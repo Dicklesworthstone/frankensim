@@ -128,6 +128,7 @@ pub use fs_scenario::sensor::robotics::SensorHistoryInterp;
 
 use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
+use crate::tactile::{SlipReduction, TactileTaxelDescriptor};
 use crate::robotics_world::{
     ConstraintImpedance, DebugOverlayOptions, DebugScene, EllipsoidFluidCoeffs, EllipsoidFluidGeom,
     ExternalContact, FluidMedium, GeomDistanceOutcome, GeomSurfaceVelocity, InteractiveFrameReport,
@@ -695,6 +696,16 @@ impl RoboticsSceneCheckpoint {
     }
 }
 
+struct CompiledSceneTactile {
+    offset: usize,
+    kind: MbdSensorKind,
+    cutoff: Option<f64>,
+    owner_link: Option<usize>,
+    mocap_body: Option<usize>,
+    pose_in_link: Se3,
+    sensor: TactileTaxelSensor,
+}
+
 /// Live robotics simulation scene loaded directly from MJCF or URDF.
 pub struct LoadedRoboticsScene {
     /// Live multi-body physics world with collision geoms, equalities, and tendons.
@@ -746,6 +757,9 @@ pub struct LoadedRoboticsScene {
     initial_link_inertias: Vec<SpatialInertia>,
     camera_meta: Vec<SceneCameraMeta>,
     geom_rgba: Vec<[f64; 4]>,
+    compiled_tactile_sensors: Vec<CompiledSceneTactile>,
+    tactile_scratch: TactileScratch,
+    tactile_arena: Option<fs_alloc::ArenaPool>,
 }
 
 impl LoadedRoboticsScene {
@@ -1277,8 +1291,50 @@ impl LoadedRoboticsScene {
                         *side = MbdContactMatchTarget::Geom(world_gid);
                     }
                 }
+            } else if let MbdSensorKind::Tactile { ref mut geom, .. } = binding.kind
+                && let Some(world_gid) = world_gid_by_imported_idx.get(*geom).copied().flatten()
+            {
+                *geom = world_gid;
             }
         }
+        let mut compiled_tactile_sensors = Vec::with_capacity(sensor_bank.tactile_sensors.len());
+        for lowered_tactile in &sensor_bank.tactile_sensors {
+            let binding = sensor_bank.bindings[lowered_tactile.binding_index];
+            let sensor_geom_id = world_gid_by_imported_idx
+                .get(lowered_tactile.raw_geom_index)
+                .copied()
+                .flatten()
+                .map_or(u32::MAX, |gid| gid as u32);
+            let sensor_body_id = RoboticsWorld::tactile_body_id(lowered_tactile.link_index);
+            let desc = TactileTaxelDescriptor::from_triangle_mesh(
+                lowered_tactile.name.clone(),
+                sensor_geom_id,
+                sensor_body_id,
+                lowered_tactile.vertices.clone(),
+                &lowered_tactile.triangles,
+                true,
+                SlipReduction::SignedDeepest,
+            )
+            .map_err(|e| RoboticsImportError::World(RoboticsWorldError::Tactile(e)))?;
+            let sensor = TactileTaxelSensor::new(desc)
+                .map_err(|e| RoboticsImportError::World(RoboticsWorldError::Tactile(e)))?;
+            compiled_tactile_sensors.push(CompiledSceneTactile {
+                offset: binding.offset,
+                kind: binding.kind,
+                cutoff: binding.cutoff,
+                owner_link: lowered_tactile.link_index,
+                mocap_body: lowered_tactile.mocap_body,
+                pose_in_link: lowered_tactile.pose_in_link,
+                sensor,
+            });
+        }
+        let tactile_scratch = if compiled_tactile_sensors.is_empty() {
+            TactileScratch::new()
+        } else {
+            TactileScratch::with_capacity(world.geom_count().max(4))
+        };
+        let tactile_arena = (!compiled_tactile_sensors.is_empty())
+            .then(|| fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default()));
         load_receipt.lowered_actuators = actuators.len();
         load_receipt.lowered_sensors = sensor_bank.bindings.len();
         load_receipt.lowered_keyframes = keyframes.len();
@@ -1451,6 +1507,9 @@ impl LoadedRoboticsScene {
             initial_link_inertias,
             camera_meta,
             geom_rgba,
+            compiled_tactile_sensors,
+            tactile_scratch,
+            tactile_arena,
         };
         scene.sync_mocap_sensor_scene()?;
         Ok(scene)
@@ -3040,7 +3099,8 @@ impl LoadedRoboticsScene {
     }
 
     /// Evaluate all three sensor stages (`Pos`, `Vel`, `Acc`) of [`Self::sensor_bank`]
-    /// into contiguous slice `out` (must have length `>= self.sensor_bank.total_dim`).
+    /// — including any native MJCF `<sensor><tactile geom="..." mesh="..."/>` vertex
+    /// arrays — into contiguous slice `out` (must have length `>= self.sensor_bank.total_dim`).
     pub fn evaluate_sensors(&mut self, out: &mut [f64]) -> Result<(), RoboticsWorldError> {
         for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
             self.world.evaluate_sensors(
@@ -3049,6 +3109,50 @@ impl LoadedRoboticsScene {
                 stage,
                 out,
             )?;
+        }
+        self.evaluate_compiled_tactile_sensors(out)
+    }
+
+    fn evaluate_compiled_tactile_sensors(
+        &mut self,
+        out: &mut [f64],
+    ) -> Result<(), RoboticsWorldError> {
+        if self.compiled_tactile_sensors.is_empty() {
+            return Ok(());
+        }
+        let Some(ref pool) = self.tactile_arena else {
+            return Ok(());
+        };
+        let gate = fs_exec::CancelGate::new_clock_free();
+        let seed = self.world.time_s().to_bits();
+        for (idx, compiled) in self.compiled_tactile_sensors.iter().enumerate() {
+            let dim = compiled.sensor.output_len();
+            let dst = &mut out[compiled.offset..compiled.offset + dim];
+            pool.scope(|arena| {
+                let cx = Cx::new(
+                    &gate,
+                    arena,
+                    fs_exec::StreamKey {
+                        seed,
+                        kernel_id: 37,
+                        tile: idx as u64,
+                        iteration: 0,
+                    },
+                    fs_exec::Budget::INFINITE,
+                    fs_exec::ExecMode::Deterministic,
+                );
+                self.world.evaluate_tactile_taxels_for_owner(
+                    &compiled.sensor,
+                    compiled.owner_link,
+                    compiled.mocap_body,
+                    compiled.pose_in_link,
+                    TactileEvalConfig::default(),
+                    &mut self.tactile_scratch,
+                    &cx,
+                    dst,
+                )
+            })?;
+            fs_mbd::sensors::apply_cutoff(dst, compiled.kind, compiled.cutoff);
         }
         Ok(())
     }
@@ -3152,13 +3256,35 @@ impl LoadedRoboticsScene {
         &mut self,
         bank: &mut RoboticsSensorBank,
     ) -> Result<usize, RoboticsWorldError> {
-        self.world
-            .record_sensor_bank(&self.sensor_bank.scene, &self.sensor_bank.bindings, bank)
+        if self.compiled_tactile_sensors.is_empty() {
+            return self.world.record_sensor_bank(
+                &self.sensor_bank.scene,
+                &self.sensor_bank.bindings,
+                bank,
+            );
+        }
+        let width = self.sensor_bank.total_dim;
+        if bank.total_dim() != width {
+            return Err(RoboticsWorldError::SensorBank(
+                crate::RuntimeRefusal::new(
+                    "sensor-dim-mismatch",
+                    "sensors",
+                    format!(
+                        "sensor bank total_dim {} does not match scene sensor_bank total_dim {width}",
+                        bank.total_dim()
+                    ),
+                ),
+            ));
+        }
+        let mut raw = vec![0.0_f64; width];
+        self.evaluate_sensors(&mut raw)?;
+        bank.record_all(self.world.time_s(), &raw)
+            .map_err(RoboticsWorldError::SensorBank)
     }
 
     /// Evaluate a vertex-based [`TactileTaxelSensor`] anchored at named MJCF/URDF
-    /// `<site name="site_name"/>` against all colliding primitives and `OctreeSdf`
-    /// geoms in [`Self::world`].
+    /// `<site name="site_name"/>` against all colliding primitives, `ParametricSdf`,
+    /// and `OctreeSdf` geoms in [`Self::world`].
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_tactile_taxels_at_site(
         &mut self,
@@ -3175,16 +3301,103 @@ impl LoadedRoboticsScene {
                 detail: format!("unknown site {site_name:?}"),
             });
         };
-        let site = self.sensor_bank.scene.sites[site_idx];
-        Ok(self.world.evaluate_tactile_taxels(
+        let (owner_link, owner_mocap, local_pose) = if let Some(&(_, mid, rel_pose)) =
+            self.mocap_sensor_sites.iter().find(|&&(s, _, _)| s == site_idx)
+        {
+            (None, Some(mid), rel_pose)
+        } else {
+            let site = self.sensor_bank.scene.sites[site_idx];
+            (site.body, None, site.local_pose)
+        };
+        Ok(self.world.evaluate_tactile_taxels_for_owner(
             sensor,
-            site.body,
-            site.local_pose,
+            owner_link,
+            owner_mocap,
+            local_pose,
             config,
             scratch,
             cx,
             out,
         )?)
+    }
+
+    /// Evaluate a flat rectangular taxel grid (`nx × ny` taxels on local `z = plane_z`
+    /// over `[-half_x, +half_x] × [-half_y, +half_y]`) anchored at named MJCF/URDF
+    /// `<site name="site_name"/>`, reusing this scene's warm scratch and arena pool.
+    ///
+    /// Returns planar `[depth[0..n]]` (`with_slip == false`) or
+    /// `[depth[0..n], slip_t1[0..n], slip_t2[0..n]]` (`with_slip == true`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_flat_tactile_patch_at_site(
+        &mut self,
+        site_name: &str,
+        nx: usize,
+        ny: usize,
+        half_x: f64,
+        half_y: f64,
+        plane_z: f64,
+        with_slip: bool,
+    ) -> Result<Vec<f64>, RoboticsImportError> {
+        let Some(&site_idx) = self.site_index_by_name.get(site_name) else {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "site_name",
+                detail: format!("unknown site {site_name:?}"),
+            });
+        };
+        let (owner_link, owner_mocap, local_pose) = if let Some(&(_, mid, rel_pose)) =
+            self.mocap_sensor_sites.iter().find(|&&(s, _, _)| s == site_idx)
+        {
+            (None, Some(mid), rel_pose)
+        } else {
+            let site = self.sensor_bank.scene.sites[site_idx];
+            (site.body, None, site.local_pose)
+        };
+        let sensor_body_id = RoboticsWorld::tactile_body_id(owner_link);
+        let desc = TactileTaxelDescriptor::flat_grid_patch(
+            site_name,
+            u32::MAX,
+            sensor_body_id,
+            nx,
+            ny,
+            half_x,
+            half_y,
+            plane_z,
+            with_slip,
+        )
+        .map_err(|e| RoboticsImportError::World(RoboticsWorldError::Tactile(e)))?;
+        let sensor = TactileTaxelSensor::new(desc)
+            .map_err(|e| RoboticsImportError::World(RoboticsWorldError::Tactile(e)))?;
+        let mut out = vec![0.0_f64; sensor.output_len()];
+        let pool = self
+            .tactile_arena
+            .get_or_insert_with(|| fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default()));
+        let gate = fs_exec::CancelGate::new_clock_free();
+        let seed = self.world.time_s().to_bits();
+        pool.scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                fs_exec::StreamKey {
+                    seed,
+                    kernel_id: 38,
+                    tile: site_idx as u64,
+                    iteration: 0,
+                },
+                fs_exec::Budget::INFINITE,
+                fs_exec::ExecMode::Deterministic,
+            );
+            self.world.evaluate_tactile_taxels_for_owner(
+                &sensor,
+                owner_link,
+                owner_mocap,
+                local_pose,
+                TactileEvalConfig::default(),
+                &mut self.tactile_scratch,
+                &cx,
+                &mut out,
+            )
+        })?;
+        Ok(out)
     }
 
     /// Evaluate a spherical foveal [`TouchGridSensor`] anchored at named MJCF/URDF
@@ -7717,6 +7930,15 @@ pub const fn mbd_to_scenario_sensor_kind(kind: MbdSensorKind) -> ScenSensorKind 
             site,
         },
         MbdSensorKind::Rangefinder { site } => ScenSensorKind::Rangefinder { site },
+        MbdSensorKind::Tactile {
+            geom,
+            taxel_count,
+            channels,
+        } => ScenSensorKind::Tactile {
+            geom,
+            taxel_count,
+            channels,
+        },
     }
 }
 
@@ -12674,5 +12896,99 @@ endsolid unit_cube
             !sc_zero.has_mjcf_sensor_history_or_noise(),
             "delay=0 interval=0 without nsample must not falsely enable sensor history"
         );
+    }
+
+    #[test]
+    fn mjcf_native_tactile_sensor_evaluates_depth_slip_parametric_sdf_delay_and_export() {
+        let xml = r#"
+<mujoco model="native_tactile_skin">
+  <compiler angle="radian" discardvisual="true"/>
+  <option timestep="0.005" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <extension>
+    <plugin plugin="mujoco.sdf.bowl">
+      <instance name="bowl_sdf">
+        <config key="radius" value="0.10"/>
+        <config key="height" value="0.0"/>
+        <config key="thickness" value="0.01"/>
+      </instance>
+    </plugin>
+  </extension>
+  <asset>
+    <mesh name="finger_pad_mesh"
+          vertex="0 0 -0.02  0 0 0.03  0.01 0 -0.02  0 0.01 -0.02"
+          face="0 2 3"/>
+  </asset>
+  <worldbody>
+    <geom name="bowl_geom" type="sdf" pos="0 0 0.10" friction="0.6 0.005 0.0001">
+      <plugin instance="bowl_sdf"/>
+    </geom>
+    <body name="probe" pos="0 0 0.02">
+      <joint name="j_probe_x" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.01 0.01 0.01"/>
+      <geom name="pad_skin" type="sphere" size="0.01" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+  <sensor>
+    <tactile name="finger_tactile" geom="pad_skin" mesh="finger_pad_mesh"
+             cutoff="0.5" nsample="8" delay="0.01" interp="zoh"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load native MJCF tactile sensor scene");
+
+        // 4 mesh vertices * 3 channels [depth, slip_t1, slip_t2] = 12 scalars.
+        assert_eq!(sc.sensor_bank.total_dim, 12);
+        assert!(sc.has_mjcf_sensor_history_or_noise());
+
+        // Set horizontal probe velocity vx = 0.25 m/s so bottom 3 vertices inside the
+        // bowl wall (z_world = 0.02 - 0.02 = 0.00 = centerline of wall_half_thickness=0.01)
+        // register exact penetration depth = 0.01 m and tangential slip speed 0.25 m/s,
+        // while vertex 1 (z_world = 0.05 inside the open hollow cavity) reads exact zero!
+        let q0 = sc.world.qpos().to_vec();
+        sc.world.reset_state(0.0, &q0, &[0.25]).expect("set vx");
+
+        let mut raw = vec![0.0_f64; 12];
+        sc.evaluate_sensors(&mut raw).expect("evaluate native tactile");
+        assert!(
+            (raw[0] - 0.01).abs() < 1.0e-12,
+            "vertex 0 at bowl bottom wall centerline must read 0.01 m depth, got {}",
+            raw[0]
+        );
+        assert_eq!(raw[1], 0.0, "vertex 1 in open hollow bowl cavity must read 0 depth");
+        assert!(raw[2] > 0.009 && raw[3] > 0.009);
+        let slip_mag_0 = (raw[4] * raw[4] + raw[8] * raw[8]).sqrt();
+        assert!(
+            (slip_mag_0 - 0.25).abs() < 1.0e-10,
+            "vertex 0 tangential slip magnitude expected 0.25 m/s, got {slip_mag_0}"
+        );
+        assert_eq!(raw[5], 0.0);
+        assert_eq!(raw[9], 0.0);
+
+        // Delayed sensor bank records and serves the native MJCF <tactile> sensor cleanly!
+        let mut bank = sc
+            .build_delayed_sensor_bank(None, "native-tactile-test")
+            .expect("build delayed tactile sensor bank");
+        assert_eq!(bank.total_dim(), 12);
+        sc.record_sensor_bank(&mut bank).expect("record tactile t=0");
+        let mut delayed = vec![0.0_f64; 12];
+        bank.read_delayed(0.01, &mut delayed).expect("read delayed tactile");
+        assert!((delayed[0] - 0.01).abs() < 1.0e-12);
+        assert_eq!(delayed[1], 0.0);
+
+        // Canonical MJCF export preserves `<tactile geom="pad_skin" mesh="finger_pad_mesh" .../>`!
+        let exported = sc.export_mjcf_str(false).expect("export tactile mjcf");
+        assert!(exported.contains("mesh=\"finger_pad_mesh\""));
+        let reloaded = LoadedRoboticsScene::from_mjcf_str(
+            &exported,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload exported tactile mjcf");
+        assert_eq!(reloaded.sensor_bank.total_dim, 12);
     }
 }

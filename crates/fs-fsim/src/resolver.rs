@@ -206,6 +206,35 @@ impl AttachOptionSet {
         self.authored_mask |= field.bit();
     }
 
+    /// Bitwise equality across every option value and the authored bitmask
+    /// (canonicalizing `-0.0` to `+0.0`).
+    #[must_use]
+    pub fn bit_eq(&self, other: &Self) -> bool {
+        let eq_f64 = |a: f64, b: f64| {
+            let ca = if a == 0.0 { 0.0_f64 } else { a };
+            let cb = if b == 0.0 { 0.0_f64 } else { b };
+            ca.to_bits() == cb.to_bits()
+        };
+        self.authored_mask == other.authored_mask
+            && eq_f64(self.timestep, other.timestep)
+            && eq_f64(self.tolerance, other.tolerance)
+            && eq_f64(self.ls_tolerance, other.ls_tolerance)
+            && eq_f64(self.noslip_tolerance, other.noslip_tolerance)
+            && eq_f64(self.ccd_tolerance, other.ccd_tolerance)
+            && self.iterations == other.iterations
+            && self.ls_iterations == other.ls_iterations
+            && self.noslip_iterations == other.noslip_iterations
+            && self.ccd_iterations == other.ccd_iterations
+            && eq_f64(self.gravity[0], other.gravity[0])
+            && eq_f64(self.gravity[1], other.gravity[1])
+            && eq_f64(self.gravity[2], other.gravity[2])
+            && self.integrator == other.integrator
+            && self.cone == other.cone
+            && eq_f64(self.impratio, other.impratio)
+            && self.enable_flags == other.enable_flags
+            && self.disable_flags == other.disable_flags
+    }
+
     /// Set `timestep` and mark it authored.
     #[must_use]
     pub fn with_timestep(mut self, timestep: f64) -> Self {

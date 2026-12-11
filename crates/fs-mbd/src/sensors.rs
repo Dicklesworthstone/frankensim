@@ -941,6 +941,18 @@ pub enum RoboticsSensorKind {
         /// Mounting site index (`+Z` is the ray cast direction).
         site: usize,
     },
+    /// Mesh-vertex tactile taxel array (`mjSENS_TACTILE`: `channels * taxel_count`
+    /// scalars laid out as `[depth[0..N], slip_t1[0..N], slip_t2[0..N]]`; `Vel`).
+    /// Evaluated against live colliding primitives, `ParametricSdf`, and `OctreeSdf`
+    /// geoms by `fs-runtime` (zero-filled in pure `fs-mbd` evaluation).
+    Tactile {
+        /// Sensorized geom index (excluded from self-contact).
+        geom: usize,
+        /// Number of taxel vertices on the sensor mesh (`> 0`).
+        taxel_count: usize,
+        /// Channels per taxel (`1` depth-only or `3` `[depth, slip_t1, slip_t2]`).
+        channels: usize,
+    },
 }
 
 impl RoboticsSensorKind {
@@ -981,7 +993,8 @@ impl RoboticsSensorKind {
             | Self::FrameAngVel { .. }
             | Self::SubtreeLinVel { .. }
             | Self::SubtreeAngMom { .. }
-            | Self::KineticEnergy => SensorStage::Vel,
+            | Self::KineticEnergy
+            | Self::Tactile { .. } => SensorStage::Vel,
 
             Self::Accelerometer { .. }
             | Self::Force { .. }
@@ -1052,6 +1065,11 @@ impl RoboticsSensorKind {
             Self::GeomFromTo { .. } => 6,
 
             Self::Contact(cfg) => cfg.output_dim(),
+            Self::Tactile {
+                taxel_count,
+                channels,
+                ..
+            } => taxel_count.saturating_mul(channels),
         }
     }
 
@@ -2297,6 +2315,11 @@ pub fn evaluate_sensor(
         }
         RoboticsSensorKind::Rangefinder { site } => {
             dst[0] = evaluate_rangefinder(scene, inputs.kinematics, site)?;
+        }
+        RoboticsSensorKind::Tactile { .. } => {
+            // Runtime-evaluated by `fs-runtime::LoadedRoboticsScene::evaluate_sensors`
+            // via `TactileTaxelSensor` over primitives, `ParametricSdf`, and `OctreeSdf`.
+            dst.fill(0.0);
         }
     }
 

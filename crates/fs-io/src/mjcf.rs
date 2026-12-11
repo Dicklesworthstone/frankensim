@@ -2543,6 +2543,7 @@ fn collect_referenced_geom_names(
                 | MjcfSensorKind::FromTo
                 | MjcfSensorKind::Contact
                 | MjcfSensorKind::InsideSite
+                | MjcfSensorKind::Tactile
         );
         if (is_geom_obj || is_geom_pair_sensor)
             && let Some(t) = &sensor.target
@@ -7731,6 +7732,7 @@ fn parse_sensor_section(
                     | "delay"
                     | "interval"
                     | "enclosed"
+                    | "mesh"
             ) {
                 extra_attrs.insert(attr.name.clone(), attr.value.clone());
             }

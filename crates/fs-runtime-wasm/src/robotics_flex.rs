@@ -27,8 +27,9 @@ use fs_runtime::robotics_import::{
 };
 use fs_runtime::robotics_sensors::{RoboticsSensorBank, RoboticsSensorBankCheckpoint};
 use fs_runtime::robotics_world::{
-    DebugOverlayOptions, DebugScene, GeomSurfaceVelocity, RoboticsWorld, TouchGridDeposition,
-    TouchGridDescriptor, TouchGridSensor, TouchGridTarget, TouchGridWrenchFrame,
+    DebugOverlayOptions, DebugScene, GeomSurfaceVelocity, RoboticsWorld, StepControl,
+    TouchGridDeposition, TouchGridDescriptor, TouchGridSensor, TouchGridTarget,
+    TouchGridWrenchFrame,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -175,6 +176,7 @@ impl WasmFlexRoboticsCheckpoint {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WasmFlexRoboticsScene {
     inner: LoadedFlexRoboticsScene,
+    pacer: StepControl,
     sensor_buf: Vec<f64>,
     delayed_sensors: Option<RoboticsSensorBank>,
     delayed_default_sampling: Option<SensorSamplingSpec>,
@@ -190,6 +192,8 @@ pub struct WasmFlexRoboticsScene {
 
 impl WasmFlexRoboticsScene {
     fn from_loaded(mut inner: LoadedFlexRoboticsScene) -> Result<Self, String> {
+        let pacer = StepControl::new(inner.scene.default_dt_s)
+            .map_err(|e| flex_err("invalid-timestep", "load", e.to_string()))?;
         let sensor_dim = inner.scene.sensor_bank.total_dim;
         let delayed_sensors = if inner.scene.has_mjcf_sensor_history_or_noise() {
             Some(
@@ -202,6 +206,7 @@ impl WasmFlexRoboticsScene {
         };
         Ok(Self {
             inner,
+            pacer,
             sensor_buf: vec![0.0_f64; sensor_dim],
             delayed_sensors,
             delayed_default_sampling: None,
@@ -799,6 +804,96 @@ impl WasmFlexRoboticsScene {
         self.step_ctrl(dt_s, ctrl)
     }
 
+    /// Execute one wall-clock-paced interactive render frame using [`StepControl`],
+    /// advancing coupled rigid + `<flexcomp>` physics in fixed `default_dt_s` substeps,
+    /// recording every substep into any active delayed sensor bank, and auto-pausing
+    /// on rigid or deformable divergence. Returns the number of executed substeps.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = stepInteractiveFrame))]
+    pub fn step_interactive_frame(&mut self, wall_dt_s: f64, ctrl: &[f64]) -> Result<usize, String> {
+        let nu = self.nu();
+        if ctrl.len() != nu {
+            return Err(flex_err(
+                "invalid-ctrl-length",
+                "step",
+                format!("expected ctrl length {nu}, got {}", ctrl.len()),
+            ));
+        }
+        if ctrl.iter().any(|v| !v.is_finite()) {
+            return Err(flex_err(
+                "invalid-ctrl",
+                "step",
+                "actuator control values must be finite",
+            ));
+        }
+        let steps_requested = self.pacer.steps_for_frame(wall_dt_s);
+        let dt_s = self.pacer.sim_dt_s();
+        let mut steps_executed = 0usize;
+        for _ in 0..steps_requested {
+            self.step_ctrl(dt_s, ctrl)?;
+            steps_executed += 1;
+            let mut diverged = self
+                .pacer
+                .check_state(self.inner.scene.world.qpos())
+                .or_else(|| self.pacer.check_state(self.inner.scene.world.qvel()))
+                .is_some();
+            if !diverged {
+                for fi in 0..self.inner.flex_count() {
+                    if let Some(positions) = self.inner.flex_positions(fi)
+                        && positions
+                            .iter()
+                            .any(|p| self.pacer.check_state(p).is_some())
+                    {
+                        diverged = true;
+                        break;
+                    }
+                }
+            }
+            if diverged {
+                break;
+            }
+        }
+        Ok(steps_executed)
+    }
+
+    /// Pause or resume continuous interactive pacing.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setPaused))]
+    pub fn set_paused(&mut self, paused: bool) {
+        if paused {
+            self.pacer.pause();
+        } else {
+            self.pacer.resume();
+        }
+    }
+
+    /// Whether continuous interactive pacing is paused.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = isPaused))]
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.pacer.is_paused()
+    }
+
+    /// Queue `count` explicit single steps while paused.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = requestSingleStep))]
+    pub fn request_single_step(&mut self, count: usize) {
+        self.pacer.request_single_steps(count);
+    }
+
+    /// Update the real-time playback speed scale (`> 0`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setSpeedScale))]
+    pub fn set_speed_scale(&mut self, speed_scale: f64) -> Result<(), String> {
+        let paused = self.pacer.is_paused();
+        let mut next = StepControl::new(self.pacer.sim_dt_s())
+            .and_then(|p| p.with_max_wall_dt(self.pacer.max_wall_dt_s()))
+            .and_then(|p| p.with_speed_scale(speed_scale))
+            .map_err(|e| flex_err("invalid-speed-scale", "control", e.to_string()))?
+            .with_max_steps_per_frame(self.pacer.max_steps_per_frame());
+        if paused {
+            next.pause();
+        }
+        self.pacer = next;
+        Ok(())
+    }
+
     /// Copy of the live articulated generalized position vector `qpos`.
     #[must_use]
     pub fn qpos(&self) -> Vec<f64> {
@@ -1236,8 +1331,6 @@ impl WasmFlexRoboticsScene {
         Ok(out)
     }
 
-    /// Export the live scene back to canonical MJCF XML (`mj_copyBack` bridge).
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = exportMjcf))]
     /// Export the live coupled rigid + deformable scene (including live flex friction,
     /// RGBA, contact masks, gravity, geom friction, and actuator edits) to canonical MJCF XML.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = exportMjcf))]
@@ -1419,6 +1512,30 @@ impl WasmFlexRoboticsScene {
             .evaluate_touch_grid_at_site(site_name, &sensor, &mut out)
             .map_err(|e| flex_err("touch-grid-failed", "tactile", e.to_string()))?;
         Ok(out)
+    }
+
+    /// Evaluate a flat rectangular vertex-based tactile taxel grid (`nx × ny` taxels on
+    /// local `z = plane_z` over `[-half_x, +half_x] × [-half_y, +half_y]`) anchored at
+    /// named MJCF/URDF `<site name="site_name"/>` against colliding primitives,
+    /// `ParametricSdf`, and `OctreeSdf` geoms.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = evaluateTactileTaxelsAtSite))]
+    pub fn evaluate_tactile_taxels_at_site(
+        &mut self,
+        site_name: &str,
+        nx: usize,
+        ny: usize,
+        half_x: f64,
+        half_y: f64,
+        plane_z: f64,
+        with_slip: bool,
+    ) -> Result<Vec<f64>, String> {
+        self.inner
+            .scene
+            .evaluate_flat_tactile_patch_at_site(
+                site_name, nx, ny, half_x, half_y, plane_z, with_slip,
+            )
+            .map_err(|e| flex_err("tactile-taxels-failed", "tactile", e.to_string()))
     }
 
     /// Read effective 5-tuple friction `[slide1, slide2, spin, roll1, roll2]` of named colliding geom.
@@ -2366,5 +2483,77 @@ mod tests {
             scene.step_ctrl_default(&[]).expect("replay flex falling");
         }
         assert_eq!(scene.delayed_sensors().expect("replay delayed"), delayed);
+    }
+
+    #[test]
+    fn wasm_flex_step_control_pacing_and_tactile_taxels() {
+        let xml = r#"
+<mujoco model="wasm_flex_pacer_tactile">
+  <compiler angle="radian" discardvisual="true"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <asset>
+    <mesh name="pad_mesh" vertex="0 0 -0.01  0 0 0.05  0.01 0 -0.01" face="0 1 2"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.6 0.005 0.0001"/>
+    <body name="probe" pos="0.5 0 0.002">
+      <joint name="j_probe" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.01 0.01 0.01"/>
+      <geom name="pad_skin" type="sphere" size="0.01" contype="0" conaffinity="0"/>
+      <site name="pad_site" pos="0 0 -0.01"/>
+    </body>
+    <flexcomp name="cube" type="grid" dim="3" count="2 2 2"
+              spacing="0.05 0.05 0.05" pos="0 0 0.18" mass="0.3"
+              radius="0.005" dof="full">
+      <elasticity young="4.0e4" poisson="0.3" damping="0.02"/>
+      <contact friction="0.7"/>
+    </flexcomp>
+  </worldbody>
+  <actuator>
+    <motor name="m_probe" joint="j_probe" gear="1.0"/>
+  </actuator>
+  <sensor>
+    <tactile name="s_pad" geom="pad_skin" mesh="pad_mesh"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut scene = WasmFlexRoboticsScene::from_mjcf(xml).expect("load flex pacer scene");
+        assert!(!scene.is_paused());
+
+        // Native MJCF <tactile> on flex scene evaluates exact depth into floor plane (z = -0.008 => 0.008 m).
+        let sens = scene.evaluate_sensors().expect("evaluate flex tactile sensor");
+        assert_eq!(sens.len(), 9);
+        assert!((sens[0] - 0.008).abs() < 1.0e-12);
+        assert_eq!(sens[1], 0.0);
+
+        // Flat tactile patch query anchored at pad_site (2x2 depth-only).
+        let patch = scene
+            .evaluate_tactile_taxels_at_site("pad_site", 2, 2, 0.005, 0.005, 0.0, false)
+            .expect("flex tactile patch");
+        assert_eq!(patch.len(), 4);
+        assert!(patch.iter().all(|&d| (d - 0.008).abs() < 1.0e-12));
+
+        // Interactive StepControl pacing: 0.010 s wall_dt at 0.005 s sim_dt -> 2 substeps.
+        assert_eq!(scene.step_interactive_frame(0.010, &[0.0]).expect("2 steps"), 2);
+        assert_eq!(scene.steps(), 2);
+
+        // Pause -> 0 steps; request_single_step(1) -> invalid ctrl must NOT consume the token!
+        scene.set_paused(true);
+        assert!(scene.is_paused());
+        assert_eq!(scene.step_interactive_frame(0.020, &[0.0]).expect("paused"), 0);
+        scene.request_single_step(1);
+        assert!(scene.step_interactive_frame(0.020, &[]).is_err());
+        assert!(scene.step_interactive_frame(0.020, &[f64::NAN]).is_err());
+        assert_eq!(scene.step_interactive_frame(0.020, &[0.0]).expect("single step"), 1);
+        assert_eq!(scene.steps(), 3);
+        assert_eq!(scene.step_interactive_frame(0.020, &[0.0]).expect("token drained"), 0);
+
+        // Speed scale 2.0x while paused preserves paused state; resume runs 4 substeps per 0.010s.
+        scene.set_speed_scale(2.0).expect("set speed scale 2x");
+        assert!(scene.is_paused());
+        assert!(scene.set_speed_scale(0.0).is_err());
+        scene.set_paused(false);
+        assert_eq!(scene.step_interactive_frame(0.010, &[0.0]).expect("4 steps @ 2x"), 4);
+        assert_eq!(scene.steps(), 7);
     }
 }

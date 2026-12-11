@@ -627,6 +627,16 @@ pub enum RoboticsSensorKind {
         /// Ray origin / boresight site index.
         site: usize,
     },
+    /// Mesh-vertex tactile taxel array (`mjSENS_TACTILE`: `channels * taxel_count`,
+    /// planar `[depth_0..N, slip_u_0..N, slip_v_0..N]`; `Vel`).
+    Tactile {
+        /// Sensorized geom index (excluded from self-contact).
+        geom: usize,
+        /// Number of taxel vertices on the sensor mesh (`> 0`).
+        taxel_count: usize,
+        /// Channel count per taxel (`1` depth-only or `3` `[depth, slip_t1, slip_t2]`).
+        channels: usize,
+    },
 }
 
 impl RoboticsSensorKind {
@@ -667,7 +677,8 @@ impl RoboticsSensorKind {
             | Self::FrameAngVel { .. }
             | Self::SubtreeLinVel { .. }
             | Self::SubtreeAngMom { .. }
-            | Self::KineticEnergy => SensorStage::Vel,
+            | Self::KineticEnergy
+            | Self::Tactile { .. } => SensorStage::Vel,
 
             Self::Accelerometer { .. }
             | Self::Force { .. }
@@ -738,6 +749,11 @@ impl RoboticsSensorKind {
             Self::GeomFromTo { .. } => 6,
 
             Self::Contact(spec) => spec.output_dim(),
+            Self::Tactile {
+                taxel_count,
+                channels,
+                ..
+            } => taxel_count.saturating_mul(channels),
         }
     }
 
@@ -875,6 +891,7 @@ impl RoboticsSensorKind {
             Self::InsideSite { .. } => "inside-site",
             Self::InsideSiteEnclosed { .. } => "inside-site-enclosed",
             Self::Rangefinder { .. } => "rangefinder",
+            Self::Tactile { .. } => "tactile",
         }
     }
 
@@ -925,6 +942,7 @@ impl RoboticsSensorKind {
             Self::InsideSite { .. } => 43,
             Self::Rangefinder { .. } => 44,
             Self::InsideSiteEnclosed { .. } => 45,
+            Self::Tactile { .. } => 46,
         }
     }
 }
@@ -1305,6 +1323,17 @@ impl RoboticsSensorSpec {
         }
         if let RoboticsSensorKind::Contact(c) = self.kind {
             c.validate()?;
+        }
+        if let RoboticsSensorKind::Tactile {
+            taxel_count,
+            channels,
+            ..
+        } = self.kind
+            && (taxel_count == 0 || !matches!(channels, 1 | 3))
+        {
+            return Err(RoboticsSensorError::InvalidParameter {
+                what: "tactile sensor requires taxel_count > 0 and channels in {1, 3}",
+            });
         }
         if let Some(c) = self.cutoff
             && (!c.is_finite() || c <= 0.0)
@@ -1803,6 +1832,15 @@ fn absorb_raw_physics(h: &mut DomainHasher, spec: &RoboticsSensorSpec) {
         }
         RoboticsSensorKind::Rangefinder { site } => {
             absorb_u64(h, site as u64);
+        }
+        RoboticsSensorKind::Tactile {
+            geom,
+            taxel_count,
+            channels,
+        } => {
+            absorb_u64(h, geom as u64);
+            absorb_u64(h, taxel_count as u64);
+            absorb_u64(h, channels as u64);
         }
     }
     match spec.cutoff {

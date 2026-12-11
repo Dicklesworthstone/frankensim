@@ -79,7 +79,7 @@ pub struct DomainRandomizationSpec {
     /// Named `<flexcomp>` deformable Coulomb friction overrides `(flex_name, mu >= 0)`.
     ///
     /// Applied on [`crate::robotics_flex::LoadedFlexRoboticsScene`]; refused fail-closed on
-    /// rigid-only [`LoadedRoboticsScene::apply_to_scene`].
+    /// rigid-only [`Self::apply_to_scene`].
     pub flex_frictions: Vec<(String, f64)>,
 }
 

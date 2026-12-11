@@ -1481,6 +1481,32 @@ impl WasmRoboticsScene {
         Ok(out)
     }
 
+    /// Evaluate a flat rectangular vertex-based tactile taxel grid (`nx × ny` taxels on
+    /// local `z = plane_z` over `[-half_x, +half_x] × [-half_y, +half_y]`) anchored at
+    /// named MJCF/URDF `<site name="site_name"/>` against colliding primitives,
+    /// `ParametricSdf`, and `OctreeSdf` geoms.
+    ///
+    /// Returns planar `[depth[0..n]]` (`with_slip == false`) or
+    /// `[depth[0..n], slip_t1[0..n], slip_t2[0..n]]` (`with_slip == true`).
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = evaluateTactileTaxelsAtSite))]
+    pub fn evaluate_tactile_taxels_at_site(
+        &mut self,
+        site_name: &str,
+        nx: usize,
+        ny: usize,
+        half_x: f64,
+        half_y: f64,
+        plane_z: f64,
+        with_slip: bool,
+    ) -> Result<Vec<f64>, String> {
+        self.scene
+            .evaluate_flat_tactile_patch_at_site(
+                site_name, nx, ny, half_x, half_y, plane_z, with_slip,
+            )
+            .map_err(|e| robotics_err("tactile-taxels-failed", "tactile", e.to_string()))
+    }
+
     /// Update live world-frame gravity acceleration `[gx, gy, gz]` `[m/s²]`
     /// without rebuilding the scene (waking any sleeping trees when changed).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setGravity))]
@@ -3040,5 +3066,78 @@ mod tests {
         assert!(rt_step.restore(&foreign_cp).is_err());
         assert_eq!(rt_step.qpos(), q_before_bad);
         assert_eq!(rt_step.steps(), steps_before_bad);
+    }
+
+    #[test]
+    fn wasm_robotics_tactile_taxels_at_site_and_native_mjcf_tactile_sensor() {
+        let xml = r#"
+<mujoco model="wasm_tactile_skin">
+  <compiler angle="radian" discardvisual="true"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <extension>
+    <plugin plugin="mujoco.sdf.bowl">
+      <instance name="bowl_sdf">
+        <config key="radius" value="0.10"/>
+        <config key="height" value="0.0"/>
+        <config key="thickness" value="0.01"/>
+      </instance>
+    </plugin>
+  </extension>
+  <asset>
+    <mesh name="finger_mesh"
+          vertex="0 0 -0.02  0 0 0.03  0.01 0 -0.02"
+          face="0 1 2"/>
+  </asset>
+  <worldbody>
+    <geom name="bowl" type="sdf" pos="0 0 0.10" friction="0.6 0.005 0.0001">
+      <plugin instance="bowl_sdf"/>
+    </geom>
+    <body name="probe" pos="0 0 0.02">
+      <joint name="j_x" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.01 0.01 0.01"/>
+      <geom name="pad_skin" type="sphere" size="0.01" contype="0" conaffinity="0"/>
+      <site name="pad_site" pos="0 0 -0.02"/>
+    </body>
+  </worldbody>
+  <sensor>
+    <tactile name="finger_tactile" geom="pad_skin" mesh="finger_mesh"
+             nsample="6" delay="0.005" interp="zoh"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut rt = WasmRoboticsScene::from_mjcf(xml).expect("load wasm tactile scene");
+        assert_eq!(rt.sensor_dim(), 9);
+        assert!(rt.has_delayed_sensors());
+
+        // Native MJCF <sensor><tactile> reads exact 0.01 m depth at vertex 0 (z = 0.00)
+        // and 0.0 m at vertex 1 (z = 0.05 in open bowl cavity).
+        let sens = rt.evaluate_sensors().expect("evaluate native tactile");
+        assert!((sens[0] - 0.01).abs() < 1.0e-12);
+        assert_eq!(sens[1], 0.0);
+        let delayed = rt.delayed_sensors().expect("delayed native tactile");
+        assert!((delayed[0] - 0.01).abs() < 1.0e-12);
+
+        // Flat tactile patch query anchored at pad_site (3x3 = 9 taxels, 3 channels = 27 scalars).
+        let patch_depth_only = rt
+            .evaluate_tactile_taxels_at_site("pad_site", 3, 3, 0.005, 0.005, 0.0, false)
+            .expect("flat tactile patch depth-only");
+        assert_eq!(patch_depth_only.len(), 9);
+        assert!((patch_depth_only[4] - 0.01).abs() < 1.0e-12);
+
+        let patch_3ch = rt
+            .evaluate_tactile_taxels_at_site("pad_site", 3, 3, 0.005, 0.005, 0.0, true)
+            .expect("flat tactile patch 3ch");
+        assert_eq!(patch_3ch.len(), 27);
+        assert!((patch_3ch[4] - 0.01).abs() < 1.0e-12);
+
+        // Unknown site or zero grid resolution fails closed.
+        assert!(
+            rt.evaluate_tactile_taxels_at_site("missing_site", 2, 2, 0.01, 0.01, 0.0, false)
+                .is_err()
+        );
+        assert!(
+            rt.evaluate_tactile_taxels_at_site("pad_site", 0, 2, 0.01, 0.01, 0.0, false)
+                .is_err()
+        );
     }
 }

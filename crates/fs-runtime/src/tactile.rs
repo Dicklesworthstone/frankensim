@@ -913,6 +913,112 @@ impl TactileTaxelDescriptor {
         Ok(desc)
     }
 
+    /// Build a 3-channel `[depth, slip_t1, slip_t2]` (or 1-channel depth-only)
+    /// [`TactileTaxelDescriptor`] directly from mesh vertices and optional triangle
+    /// faces (MuJoCo `<sensor><tactile geom="..." mesh="..."/>`).
+    ///
+    /// Computes exact area-weighted outward vertex normals from `triangles` (falling
+    /// back to unit radial outward vectors from the vertex centroid, or `+Z` if
+    /// coincident) and constructs deterministic branchless Duff/Frisvad right-handed
+    /// orthonormal tangent frames `(t1, t2)` at every vertex.
+    pub fn from_triangle_mesh(
+        name: impl Into<String>,
+        sensor_geom_id: u32,
+        sensor_body_id: u32,
+        vertices: Vec<[f64; 3]>,
+        triangles: &[[u32; 3]],
+        with_slip: bool,
+        slip_reduction: SlipReduction,
+    ) -> Result<Self, TactileError> {
+        let n = vertices.len();
+        if n == 0 {
+            return Err(TactileError::InvalidParameter {
+                what: "tactile mesh vertices must be non-empty",
+            });
+        }
+        let mut accum = vec![[0.0_f64; 3]; n];
+        for &[i0, i1, i2] in triangles {
+            let (a, b, c) = (i0 as usize, i1 as usize, i2 as usize);
+            if a >= n || b >= n || c >= n {
+                return Err(TactileError::InvalidParameter {
+                    what: "tactile mesh triangle vertex index out of range",
+                });
+            }
+            let p0 = vertices[a];
+            let p1 = vertices[b];
+            let p2 = vertices[c];
+            let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+            let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+            let cr = cross3(e1, e2);
+            for idx in [a, b, c] {
+                accum[idx][0] += cr[0];
+                accum[idx][1] += cr[1];
+                accum[idx][2] += cr[2];
+            }
+        }
+        let mut centroid = [0.0_f64; 3];
+        for v in &vertices {
+            centroid[0] += v[0];
+            centroid[1] += v[1];
+            centroid[2] += v[2];
+        }
+        let inv_n = 1.0_f64 / (n as f64);
+        centroid[0] *= inv_n;
+        centroid[1] *= inv_n;
+        centroid[2] *= inv_n;
+
+        let mut normals = Vec::with_capacity(n);
+        let mut bases = with_slip.then(|| Vec::with_capacity(n));
+        for i in 0..n {
+            let mut nx = accum[i];
+            let len = norm3(nx);
+            let unit_n = if len > 1.0e-12_f64 {
+                [nx[0] / len, nx[1] / len, nx[2] / len]
+            } else {
+                nx = [
+                    vertices[i][0] - centroid[0],
+                    vertices[i][1] - centroid[1],
+                    vertices[i][2] - centroid[2],
+                ];
+                let rlen = norm3(nx);
+                if rlen > 1.0e-12_f64 {
+                    [nx[0] / rlen, nx[1] / rlen, nx[2] / rlen]
+                } else {
+                    [0.0_f64, 0.0_f64, 1.0_f64]
+                }
+            };
+            normals.push(unit_n);
+            if let Some(ref mut b) = bases {
+                // Branchless Duff et al. (2017) right-handed orthonormal basis around `unit_n`.
+                let sign = if unit_n[2] >= 0.0_f64 { 1.0_f64 } else { -1.0_f64 };
+                let a = -1.0_f64 / (sign + unit_n[2]);
+                let b_xy = unit_n[0] * unit_n[1] * a;
+                let t1 = [
+                    1.0_f64 + sign * unit_n[0] * unit_n[0] * a,
+                    sign * b_xy,
+                    -sign * unit_n[0],
+                ];
+                let t2 = [
+                    b_xy,
+                    sign + unit_n[1] * unit_n[1] * a,
+                    -unit_n[1],
+                ];
+                b.push((t1, t2));
+            }
+        }
+        let desc = Self {
+            name: name.into(),
+            sensor_geom_id,
+            sensor_body_id,
+            taxel_positions: vertices,
+            taxel_normals: normals,
+            tangent_bases: bases,
+            slip_reduction,
+        };
+        desc.validate()?;
+        Ok(desc)
+    }
+
     /// Validate all descriptor geometry, naming, and orthonormality invariants.
     pub fn validate(&self) -> Result<(), TactileError> {
         if self.name.trim().is_empty() {

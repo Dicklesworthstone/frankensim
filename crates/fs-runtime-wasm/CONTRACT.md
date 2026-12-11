@@ -32,6 +32,7 @@
   `render_camera_segmentation`, `render_stereo_depth`, `pick_camera_pixel`,
   `raycast_from_site`, `geom_distance`/`body_distance`,
   `last_contact_count`/`last_contacts_flat`,
+  `evaluate_touch_grid_at_site`/`evaluate_tactile_taxels_at_site`,
   live runtime controls (`set_geom_adhesion`, `set_geom_surface_velocity`,
   `geom_friction`, `set_geom_sliding_friction`, `actuator_gain`, `actuator_kv`,
   `set_actuator_gain`, `set_actuator_kv`,
@@ -73,12 +74,14 @@
   `set_equality_active`, `actuator_gain`, `actuator_kv`, `set_actuator_gain`,
   `set_actuator_kv`), contact telemetry & tactile grids (`last_contact_count`,
   `last_contacts_flat`, `last_flex_contact_count`, `last_flex_contacts_flat`,
-  `evaluate_touch_grid_at_site`), viewport, pose & copy-back studio parity
+  `evaluate_touch_grid_at_site`, `evaluate_tactile_taxels_at_site`), viewport, pose & copy-back studio parity
   (`body_pose`, `geom_pose`, `site_pose`, `camera_pose`, `camera_info_json`,
   `custom_data_json`, `export_mjcf`, `export_mjz`, `debug_scene_json` emitting
   live `StressTriangle` strain heatmaps, flex contact friction cones, pins, and
   drag arrows),
-  `step_ctrl`, `step_ctrl_default`, `set_two_way_rigid_coupling`,
+  `step_ctrl`, `step_ctrl_default`, `step_interactive_frame`,
+  `set_paused`/`is_paused`/`request_single_step`/`set_speed_scale`,
+  `set_two_way_rigid_coupling`,
   `set_enable_self_collision`, `set_enable_flex_to_flex_contact`,
   `set_mocap_pose`/`reset_mocap_pose`, `qpos`/`qvel`/`link_poses_flat`/
   `evaluate_sensors` (deformable-aware `<touch>` + `<rangefinder>` + rigid sensors),

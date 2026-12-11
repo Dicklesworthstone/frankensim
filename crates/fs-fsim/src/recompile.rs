@@ -503,6 +503,7 @@ impl CompiledModelSnapshot {
             && self.equalities == other.equalities
             && self.history_channels == other.history_channels
             && self.authoring_warnings == other.authoring_warnings
+            && self.options.bit_eq(&other.options)
             && map_bit_eq(&self.parts, &other.parts, CompiledPartEntry::bit_eq)
             && map_bit_eq(&self.joints, &other.joints, CompiledJointEntry::bit_eq)
             && map_bit_eq(
