@@ -826,6 +826,9 @@ fn format_drivetrain_custom_data(meta: &DrivetrainExportMeta, live: &DrivetrainS
     if (live.holding_brake_torque_nm - base.holding_brake_torque_nm).abs() > 1.0e-12 {
         out.push_str(&format!(" brake={}", live.holding_brake_torque_nm));
     }
+    if (live.motor.magnet_alpha_per_k - base.motor.magnet_alpha_per_k).abs() > 1.0e-12 {
+        out.push_str(&format!(" mag={}", live.motor.magnet_alpha_per_k));
+    }
     if live.motor_encoder_bits != base.motor_encoder_bits
         || live.output_encoder_bits != base.output_encoder_bits
     {
@@ -1761,6 +1764,17 @@ impl LoadedRoboticsScene {
                             }
                         })?;
                         spec = spec.with_holding_brake_torque_nm(brake_nm);
+                    } else if let Some(mag_str) = tok.strip_prefix("mag=") {
+                        let mag_alpha: f64 = mag_str.parse().map_err(|_| {
+                            RoboticsImportError::InvalidParameter {
+                                field: "custom.text",
+                                detail: format!(
+                                    "invalid magnet thermal coefficient {tok:?} in {:?}",
+                                    entry.name
+                                ),
+                            }
+                        })?;
+                        spec = spec.with_magnet_temp_coeff(mag_alpha);
                     } else if let Some(enc_str) = tok.strip_prefix("enc=") {
                         let mut parts = enc_str.split(',');
                         let m_bits: u8 = parts
@@ -1788,7 +1802,7 @@ impl LoadedRoboticsScene {
                         return Err(RoboticsImportError::InvalidParameter {
                             field: "custom.text",
                             detail: format!(
-                                "unknown drivetrain modifier {tok:?} in {:?} (expected fw, enc, fric, stiff, vbus, kt, ld, or brake)",
+                                "unknown drivetrain modifier {tok:?} in {:?} (expected fw, enc, fric, stiff, vbus, kt, ld, brake, or mag)",
                                 entry.name
                             ),
                         });
@@ -14587,6 +14601,7 @@ endsolid unit_cube
             .with_field_weakening_current_a(12.0)
             .with_d_inductance_h(1.8e-4)
             .with_holding_brake_torque_nm(1.15)
+            .with_magnet_temp_coeff(0.0018)
             .with_encoder_bits(14, 19);
         s0.motor.bus_voltage_v = 50.5;
         s0.motor.torque_constant_nm_per_a = 0.125;
@@ -14635,6 +14650,7 @@ endsolid unit_cube
         assert!((rs0.motor.max_field_weakening_current_a - 12.0).abs() < 1.0e-10);
         assert!((rs0.motor.d_inductance_h - 1.8e-4).abs() < 1.0e-12);
         assert!((rs0.holding_brake_torque_nm - 1.15).abs() < 1.0e-10);
+        assert!((rs0.motor.magnet_alpha_per_k - 0.0018).abs() < 1.0e-12);
         assert_eq!(rs0.motor_encoder_bits, 14);
         assert_eq!(rs0.output_encoder_bits, 19);
         assert_eq!(
@@ -14708,6 +14724,73 @@ endsolid unit_cube
             sc.world.qpos()[0].abs() < 0.01 && sc.last_drivetrain_receipt(d0).unwrap().is_sticking,
             "BrakeHold must hold shoulder statically against gravity at 0 W: q={}",
             sc.world.qpos()[0]
+        );
+
+        // 4. Declarative MJCF presets `kuka_iiwa_harmonic_j1` & `optimus_linear_ankle` +
+        //    closed-loop `DrivetrainCommand::TorqueFeedbackPd` end-to-end inside `LoadedRoboticsScene`!
+        let xml_w115 = r#"<mujoco model="iiwa_and_optimus_ankle">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <custom>
+    <text name="fs_drivetrain:j1" data="kuka_iiwa_harmonic_j1 mag=0.0012"/>
+    <text name="fs_drivetrain:ankle" data="optimus_linear_ankle"/>
+  </custom>
+  <worldbody>
+    <body name="link1" pos="0 0 1.2">
+      <joint name="j1" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" fromto="0 0 0 0.4 0 0" size="0.04" mass="2.5"/>
+      <body name="foot" pos="0.4 0 0">
+        <joint name="ankle" type="hinge" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.03" mass="1.0"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut sc_w115 = LoadedRoboticsScene::from_mjcf_str(
+            xml_w115,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load iiwa_j1 + optimus_linear_ankle MJCF");
+        assert_eq!(sc_w115.drivetrain_count(), 2);
+        assert!((sc_w115.drivetrain_spec(0).unwrap().motor.magnet_alpha_per_k - 0.0012).abs() < 1.0e-12);
+        assert_eq!(sc_w115.drivetrain_spec(0).unwrap().motor_encoder_bits, 19);
+        assert_eq!(
+            *sc_w115.drivetrain_spec(1).unwrap(),
+            DrivetrainSpec::optimus_linear_ankle_roller_screw_class()
+        );
+        sc_w115
+            .set_drivetrain_command(
+                0,
+                DrivetrainCommand::TorqueFeedbackPd {
+                    target_q: -0.30,
+                    target_qd: 0.0,
+                    kp: 280.0,
+                    kd: 24.0,
+                    ff_torque: 0.0,
+                    torque_fb_gain: 1.5,
+                    torque_damp_s: 0.005,
+                },
+            )
+            .unwrap();
+        sc_w115
+            .set_drivetrain_command(
+                1,
+                DrivetrainCommand::JointPd {
+                    target_q: 0.20,
+                    target_qd: 0.0,
+                    kp: 120.0,
+                    kd: 10.0,
+                    ff_torque: 0.0,
+                },
+            )
+            .unwrap();
+        for _ in 0..50 {
+            sc_w115.step_ctrl_default(&[]).expect("step TorqueFeedbackPd + ankle");
+        }
+        assert!(
+            sc_w115.world.qpos()[0] < -0.10,
+            "KUKA iiwa J1 under TorqueFeedbackPd must lift 3.5 kg arm against gravity: q={}",
+            sc_w115.world.qpos()[0]
         );
     }
 }

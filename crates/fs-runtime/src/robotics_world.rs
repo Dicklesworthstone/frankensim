@@ -2651,12 +2651,6 @@ impl RoboticsWorld {
         Ok(())
     }
 
-    /// Borrow the active world configuration.
-    #[must_use]
-    pub const fn config(&self) -> &RoboticsWorldConfig {
-        &self.config
-    }
-
     /// Update the live world-frame gravity acceleration `[gx, gy, gz]` `[m/s²]`
     /// without rebuilding workspaces, invalidating any staged split-step cache.
     ///
@@ -3903,12 +3897,6 @@ impl RoboticsWorld {
         &self.qpos0
     }
 
-    /// Cached inertial inverse weights `invweight0` evaluated at `qpos0`.
-    #[must_use]
-    pub fn invweight0(&self) -> &InvWeight0 {
-        &self.invweight0
-    }
-
     /// Cached resting tendon lengths evaluated at `qpos0`.
     #[must_use]
     pub fn tendon_length0(&self) -> &[f64] {
@@ -4022,7 +4010,7 @@ impl RoboticsWorld {
         }
         let mut q_norm = qpos0;
         normalize_qpos_quats_into(&self.model, &mut q_norm)
-            .map_err(RoboticsWorldError::ComFrame)?;
+            .map_err(RoboticsWorldError::Articulated)?;
         let prev = core::mem::replace(&mut self.qpos0, q_norm);
         if let Err(err) = self.set_const(SetConstGroupMask::KIN0 | SetConstGroupMask::INERT0) {
             self.qpos0 = prev;
@@ -5674,7 +5662,7 @@ impl RoboticsWorld {
         loop {
             let prev_awake_count = awake_next.iter().filter(|&&a| a).count();
             self.broad_phase
-                .detect_body_pairs(&sap_bodies, &filter, &mut body_pairs)
+                .detect_body_pairs(&sap_bodies, &filter, &mut *body_pairs)
                 .map_err(|e| RoboticsWorldError::BroadPhase(format!("{e:?}")))?;
             detected.clear();
             detected_meta.clear();
@@ -6138,14 +6126,14 @@ impl RoboticsWorld {
 
             if np_threads <= 1 {
                 let mut seq_ws = Vec::new();
-                for &pair in &body_pairs {
+                for &pair in body_pairs.iter() {
                     seq_ws.clear();
                     process_one_pair(
                         pair,
                         &mut self.narrow_scratch,
                         &mut self.spec_scratch,
-                        &mut cp_buf,
-                        &mut spec_out,
+                        &mut *cp_buf,
+                        &mut *spec_out,
                         &mut pair_buckets,
                         &mut detected,
                         &mut detected_meta,
@@ -11654,8 +11642,11 @@ impl RoboticsWorld {
         }
         let mut diag_buf_fallback = Vec::new();
         let mut diag_mark = scratch.step_arena.mark_stack();
-        let mut diag_buf: &mut [f64] = match diag_mark.alloc_zeroed(nv) {
-            Some(s) => s,
+        let mut diag_buf: &mut [f64] = match diag_mark.alloc_stack(nv) {
+            Some(s) => {
+                s.fill(0.0_f64);
+                s
+            }
             None => {
                 diag_buf_fallback.resize(nv, 0.0_f64);
                 &mut diag_buf_fallback
@@ -22405,7 +22396,7 @@ mod tests {
             enable_sleep: true,
             sleep_vel_tol: 1.0e-2,
             sleep_steps_required: 2,
-            solver_lane: RoboticsSolverLane::PrimalCoupledCones,
+            solver_lane: RoboticsSolverLane::default(),
             ..RoboticsWorldConfig::default()
         };
         let mut world = RoboticsWorld::new(model, q0, v0, cfg).expect("world");
@@ -22432,7 +22423,7 @@ mod tests {
         assert!((world.dof_lengths_m()[9] - 0.4).abs() < 1.0e-12);
 
         // Attach a spatial tendon from body a -> body b with rest length 1.0 (stretched by 1.0 m, k = 10 N/m).
-        let ten = TendonSpec::spatial(
+        let mut ten = TendonSpec::spatial(
             "tether",
             vec![
                 SpatialPathItem::Site(SiteAttachment {
@@ -22444,12 +22435,12 @@ mod tests {
                     local_pos: [0.0; 3],
                 }),
             ],
-        )
-        .with_spring(TendonSpringLaw::TwoSided {
+        );
+        ten.spring = TendonSpringLaw::TwoSided {
             stiffness: 10.0,
             damping: 0.0,
             rest_range: [1.0, 1.0],
-        });
+        };
         world.add_tendon(ten).expect("add spatial tendon");
         world.add_actuator_tree_coupling(0, 1).expect("actuator coupling");
 
@@ -22527,7 +22518,7 @@ mod tests {
             "sleeping 2-tree island must form circular cycle 0 -> 1 -> 0"
         );
         assert!(world.qvel().iter().all(|&v| v == 0.0));
-        assert!(world.qacc_last().iter().all(|&a| a == 0.0));
+        assert!(world.qacc_last.iter().all(|&a| a == 0.0));
 
         // Poke ONLY tree 0 -> circular cycle wake MUST wake BOTH tree 0 and tree 1 atomically!
         let mut poke = WorldCommand::zero(12);
@@ -22585,9 +22576,9 @@ mod tests {
             let v0 = vec![0.1, 0.0, 0.0, 0.0, 0.2, -0.1, 0.05];
             let cfg = RoboticsWorldConfig {
                 gravity_world: [0.0, 0.0, -9.81],
-                fluid_medium: FluidMedium::air([0.0; 3]),
+                fluid_medium: FluidMedium::air(Vec3::new(0.0, 0.0, 0.0)),
                 enable_passive_fluid: true,
-                solver_lane: RoboticsSolverLane::PrimalCoupledCones,
+                solver_lane: RoboticsSolverLane::default(),
                 ..RoboticsWorldConfig::default()
             };
             let mut w = RoboticsWorld::new(model, q0, v0, cfg).expect("world");

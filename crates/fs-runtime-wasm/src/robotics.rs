@@ -2073,6 +2073,41 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("drivetrain-command-failed", "drivetrain", e.to_string()))
     }
 
+    /// Command closed-loop dual-encoder / strain-gauge joint torque-feedback impedance servo
+    /// (Albu-Schäffer / KUKA LBR iiwa / Tesla Optimus active backdrivability, friction/KTE
+    /// rejection, and flexspline resonance damping) on drivetrain `idx`.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        wasm_bindgen(js_name = setDrivetrainTorqueFeedbackPdCommand)
+    )]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_drivetrain_torque_feedback_pd_command(
+        &mut self,
+        idx: usize,
+        target_q: f64,
+        target_qd: f64,
+        kp: f64,
+        kd: f64,
+        ff_torque: f64,
+        torque_fb_gain: f64,
+        torque_damp_s: f64,
+    ) -> Result<(), String> {
+        let cmd = DrivetrainCommand::TorqueFeedbackPd {
+            target_q,
+            target_qd,
+            kp,
+            kd,
+            ff_torque,
+            torque_fb_gain,
+            torque_damp_s,
+        };
+        cmd.validate()
+            .map_err(|e| robotics_err("invalid-drivetrain-command", "drivetrain", e.to_string()))?;
+        self.scene
+            .set_drivetrain_command(idx, cmd)
+            .map_err(|e| robotics_err("drivetrain-command-failed", "drivetrain", e.to_string()))
+    }
+
     /// Engage the actuator's power-off spring-applied electromagnetic mechanical holding
     /// brake on drivetrain `idx` (`0 W` electrical draw; slips deterministically under
     /// exact Moreau stick-slip if external load exceeds `holding_brake_torque_nm`).
@@ -3470,6 +3505,22 @@ mod tests {
         assert!(
             tel_brake.contains("\"isSticking\":true"),
             "BrakeHold must stick shoulder statically in WASM: {tel_brake}"
+        );
+
+        // Switch to Albu-Schäffer dual-encoder torque-feedback impedance servo & reject bad gains:
+        assert!(
+            rt.set_drivetrain_torque_feedback_pd_command(id, 0.0, 0.0, 100.0, 10.0, 0.0, -1.0, 0.0)
+                .is_err()
+        );
+        rt.set_drivetrain_torque_feedback_pd_command(id, -0.40, 0.0, 220.0, 20.0, 0.0, 1.5, 0.005)
+            .expect("set torque-feedback PD");
+        for _ in 0..20 {
+            rt.step_ctrl_default(&[]).expect("step torque-feedback PD");
+        }
+        let tel_tf = rt.drivetrain_telemetry_json(id).expect("tf telemetry");
+        assert!(
+            tel_tf.contains("\"hasReceipt\":true") && tel_tf.contains("\"dualEncoderTorqueNm\":"),
+            "TorqueFeedbackPd must emit full telemetry in WASM: {tel_tf}"
         );
     }
 }

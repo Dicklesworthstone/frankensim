@@ -2896,7 +2896,7 @@ impl LoadedRoboticsSceneBatch {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Err(pack_err) = sc.pack_flat_state_into(&mut dst) {
                         failed[i].store(true, Ordering::Relaxed);
-                        *report_slots[i]
+                        **report_slots[i]
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) = Err(pack_err);
                         return;
@@ -2907,7 +2907,7 @@ impl LoadedRoboticsSceneBatch {
             if res.is_err() && !quarantined[i] {
                 failed[i].store(true, Ordering::Relaxed);
             }
-            *report_slots[i]
+            **report_slots[i]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = res;
         });
@@ -3007,7 +3007,7 @@ impl LoadedRoboticsSceneBatch {
                     status.diverged_at_step = Some(0);
                     status.error = Some(err.to_string());
                     failed[i].store(true, Ordering::Relaxed);
-                    *status_slots[i]
+                    **status_slots[i]
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
                     return;
@@ -3018,7 +3018,7 @@ impl LoadedRoboticsSceneBatch {
             if env_quarantined {
                 status.diverged_at_step = Some(0);
                 status.error = Some(QUARANTINED_MSG.to_owned());
-                *status_slots[i]
+                **status_slots[i]
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
                 return;
@@ -3082,7 +3082,7 @@ impl LoadedRoboticsSceneBatch {
             {
                 dst.copy_from_slice(&last_good);
             }
-            *status_slots[i]
+            **status_slots[i]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
         });
@@ -3366,7 +3366,7 @@ impl ThreadScratchSceneBatch {
                     detail: PANIC_MSG.to_owned(),
                 }),
             };
-            *report_slots[i]
+            **report_slots[i]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = res;
         });
@@ -3459,7 +3459,7 @@ impl ThreadScratchSceneBatch {
             if let Err(err) = sc.restore_flat_state(&live_st) {
                 status.diverged_at_step = Some(0);
                 status.error = Some(err.to_string());
-                *status_slots[i]
+                **status_slots[i]
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
                 return;
@@ -3519,7 +3519,7 @@ impl ThreadScratchSceneBatch {
             {
                 dst.copy_from_slice(&last_good);
             }
-            *status_slots[i]
+            **status_slots[i]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
         });
@@ -6249,7 +6249,7 @@ endsolid cube
 
         // Fail-closed check: enable_sleep == true must be refused in ThreadScratch mode.
         let mut sleep_opts = RoboticsImportOptions::default();
-        sleep_opts.world_config.enable_sleep = true;
+        sleep_opts.base_config.enable_sleep = true;
         assert!(
             ThreadScratchSceneBatch::from_mjcf_str(xml, 4, 2, &import_opts, &sleep_opts).is_err(),
             "ThreadScratch must fail closed when enable_sleep == true"

@@ -50,6 +50,7 @@
   electromechanical joint drivetrain presets, shared DC battery bus & telemetry
   (`attach_drivetrain_preset`, `drivetrain_count`, `set_drivetrain_torque_command`,
   `set_drivetrain_current_command`, `set_drivetrain_pd_command`,
+  `set_drivetrain_torque_feedback_pd_command`,
   `set_drivetrain_brake_hold`, `drivetrain_telemetry_json`,
   `attach_shared_dc_bus_preset`, `shared_dc_bus_telemetry_json` with automatic
   `SimHistory` resize and 0-ULP timeline scrubbing),
@@ -102,6 +103,7 @@
   electromechanical joint drivetrain presets, shared DC battery bus & telemetry
   (`attach_drivetrain_preset`, `drivetrain_count`, `set_drivetrain_torque_command`,
   `set_drivetrain_current_command`, `set_drivetrain_pd_command`,
+  `set_drivetrain_torque_feedback_pd_command`,
   `set_drivetrain_brake_hold`, `drivetrain_telemetry_json`,
   `attach_shared_dc_bus_preset`, `shared_dc_bus_telemetry_json` with timeline
   history reset), and

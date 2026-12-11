@@ -1751,13 +1751,11 @@ impl ArticulatedModel {
         link: usize,
         inertia: SpatialInertia,
     ) -> Result<(), ArticulatedError> {
+        let link_count = self.links.len();
         let slot = self
             .links
             .get_mut(link)
-            .ok_or(ArticulatedError::InvalidLinkIndex {
-                link,
-                link_count: self.links.len(),
-            })?;
+            .ok_or(ArticulatedError::InvalidLinkIndex { link, link_count })?;
         slot.set_inertia(inertia);
         Ok(())
     }
