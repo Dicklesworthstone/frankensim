@@ -2320,69 +2320,96 @@ fn evaluate(view: &View<'_>, w: &mut QpWorkspace) -> (QpResiduals, f64) {
 #[cfg(test)]
 mod unbounded_multiplier_tests {
     use super::*;
+    use fs_alloc::{ArenaConfig, ArenaPool};
+    use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+
+    fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
+        let pool = ArenaPool::new(ArenaConfig::default());
+        let gate = CancelGate::new_clock_free();
+        pool.scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 42,
+                    kernel_id: 42,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            );
+            f(&cx)
+        })
+    }
 
     #[test]
     fn huge_multipliers_above_1e30_converge_without_clipping() {
         // Minimize 0.5 * x^2 + 1e35 * x subject to x >= 0.
-        // Optimal solution: x* = 0, multiplier lam* = 1e35 (> old INF = 1e30 sentinel!).
+        // Optimal solution: x* = 0, multiplier |lam*| = 1e35 (> old INF = 1e30 sentinel!).
         let h = [1.0_f64];
         let g = [1.0e35_f64];
         let lo = [0.0_f64];
-        let problem = QpProblem {
-            n: 1,
-            h: &h,
-            g: &g,
-            lower: Some(&lo),
-            upper: None,
-            ..QpProblem::default()
-        };
-        let mut ws = QpWorkspace::new(1, 0);
-        let receipt = solve_qp_with_options(&problem, &mut ws, QpOptions::mujoco_reference())
+        let mut problem = QpProblem::new(&h, &g);
+        problem.lower = Some(&lo);
+        let mut ws = QpWorkspace::new(1, 0).expect("ws");
+        with_cx(|cx| {
+            let receipt = solve_qp_configured(
+                &problem,
+                &mut ws,
+                QpStart::Cold,
+                QpOptions::mujoco_reference(),
+                cx,
+            )
             .expect("solve with multiplier > 1e30 must succeed");
-        assert!(receipt.solution[0].abs() <= 1e-12);
-        assert!(
-            (receipt.multipliers[0] - (-1.0e35)).abs() / 1.0e35 < 1e-12
-                || (receipt.multipliers[0] - 1.0e35).abs() / 1.0e35 < 1e-12,
-            "multiplier should equal ±1e35 without clipping at 1e30, got {}",
-            receipt.multipliers[0]
-        );
-        assert!(receipt.residuals.dual < 1e-12);
-        assert!(receipt.residuals.primal < 1e-12);
+            assert_eq!(receipt.status, QpStatus::Optimal);
+            assert!(receipt.solution[0].abs() <= 1e-12);
+            assert!(
+                (receipt.multipliers[0].abs() - 1.0e35).abs() / 1.0e35 < 1e-12,
+                "multiplier magnitude should equal 1e35 without clipping at 1e30, got {}",
+                receipt.multipliers[0]
+            );
+            assert!(receipt.residuals.dual < 1e-12);
+            assert!(receipt.residuals.primal < 1e-12);
+        });
     }
 
     #[test]
     fn huge_linear_equality_multiplier_above_1e30_converges_cleanly() {
         // Minimize 0.5 * (x0^2 + x1^2) + 1e34 * x0 subject to x0 + x1 = 0, x1 <= 0.
-        // Optimal: x0 = 0, x1 = 0, equality multiplier = -1e34, upper bound multiplier = 1e34.
+        // Optimal: x0 = 0, x1 = 0, active multipliers +/-1e34 (> old INF = 1e30).
         let h = [1.0, 0.0, 0.0, 1.0];
         let g = [1.0e34, 0.0];
         let hi = [QP_ABSENT_BOUND, 0.0];
         let a = [1.0, 1.0];
         let b_lo = [0.0];
         let b_hi = [0.0];
-        let problem = QpProblem {
-            n: 2,
-            h: &h,
-            g: &g,
-            upper: Some(&hi),
-            m: 1,
-            a: Some(&a),
-            linear_lower: Some(&b_lo),
-            linear_upper: Some(&b_hi),
-            ..QpProblem::default()
-        };
-        let mut ws = QpWorkspace::new(2, 1);
-        let receipt = solve_qp_with_options(&problem, &mut ws, QpOptions::mujoco_reference())
+        let mut problem = QpProblem::new(&h, &g);
+        problem.upper = Some(&hi);
+        problem.rows = &a;
+        problem.row_lower = Some(&b_lo);
+        problem.row_upper = Some(&b_hi);
+        let mut ws = QpWorkspace::new(2, 1).expect("ws");
+        with_cx(|cx| {
+            let receipt = solve_qp_configured(
+                &problem,
+                &mut ws,
+                QpStart::Cold,
+                QpOptions::mujoco_reference(),
+                cx,
+            )
             .expect("coupled huge-multiplier QP must succeed");
-        assert!(receipt.solution[0].abs() <= 1e-12);
-        assert!(receipt.solution[1].abs() <= 1e-12);
-        assert!(receipt.multipliers.iter().all(|v| v.is_finite()));
-        assert!(
-            receipt.multipliers.iter().any(|v| v.abs() > 0.5e34),
-            "expected active multiplier ~1e34, got {:?}",
-            receipt.multipliers
-        );
-        assert!(receipt.residuals.dual < 1e-12);
-        assert!(receipt.residuals.primal < 1e-12);
+            assert_eq!(receipt.status, QpStatus::Optimal);
+            assert!(receipt.solution[0].abs() <= 1e-12);
+            assert!(receipt.solution[1].abs() <= 1e-12);
+            assert!(receipt.multipliers.iter().all(|v| v.is_finite()));
+            assert!(
+                receipt.multipliers.iter().any(|v| v.abs() > 0.5e34),
+                "expected active multiplier ~1e34, got {:?}",
+                receipt.multipliers
+            );
+            assert!(receipt.residuals.dual < 1e-12);
+            assert!(receipt.residuals.primal < 1e-12);
+        });
     }
 }
