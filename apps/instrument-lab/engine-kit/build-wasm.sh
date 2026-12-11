@@ -15,7 +15,7 @@ SIMD="-C target-feature=+simd128"
 run() { env RCH_SHIM_LOCAL_IDE=1 CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8} CARGO_TARGET_DIR=$TARGET CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=$SIMD cargo "$@"; }
 STAGE=$TARGET/bindgen-stage
 mkdir -p $STAGE $OUT
-run build --release --lib --target wasm32-unknown-unknown
+run build --locked --release --lib --target wasm32-unknown-unknown
 wasm-bindgen --target web --out-dir $STAGE --out-name engine $TARGET/wasm32-unknown-unknown/release/fs_live_kit.wasm
 wasm-opt -O3 --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
   --enable-reference-types --enable-multivalue $STAGE/engine_bg.wasm -o $STAGE/engine_bg.opt.wasm
