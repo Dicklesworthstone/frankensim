@@ -2951,6 +2951,7 @@ impl LoadedFlexRoboticsScene {
         let combine_mu = |a: f64, b: f64| -> f64 {
             match friction_mix {
                 FrictionMix::Max => a.max(b),
+                FrictionMix::Min => a.min(b),
                 FrictionMix::Geometric => det::sqrt((a * b).max(0.0)),
             }
         };

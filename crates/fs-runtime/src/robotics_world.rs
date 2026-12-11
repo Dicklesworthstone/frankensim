@@ -9590,6 +9590,7 @@ impl RoboticsWorld {
                         margin_m: 0.0,
                         gap_m: 0.0,
                         includemargin_m: 0.0,
+                        detection_reach_m: 0.0,
                         adhesion_n: 0.0,
                         from_explicit_pair: false,
                     },
