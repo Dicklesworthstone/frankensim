@@ -112,7 +112,6 @@ const PROXTOL: f64 = 1e-12; // relative proximal gradient at convergence (refere
 const PROXSLOW: f64 = 1e-6; // relative proximal gradient accepted at the round limit
 const XSCALE: f64 = 2.2e-7; // fraction of the size of x in the scale of a constraint
 const ROUND: f64 = 2e-15; // relative rounding error of the difference of two points
-const INF: f64 = 1e30; // unbounded multiplier
 const REFINE: f64 = 0.01; // relative squared pivot below which it is recomputed
 const ITERBASE: usize = 100; // pass limit per proximal round: ITERBASE + ITERSCALE*(n+m)
 const ITERSCALE: usize = 20;
@@ -1255,22 +1254,22 @@ impl<'p, 'w> Engine<'p, 'w> {
         Ok(Curvature { hmax, linear })
     }
 
-    /// Multiplier range of constraint `c` in `state`.
-    fn range(&self, c: usize, state: i8) -> (f64, f64) {
+    /// Finite lower/upper multiplier bounds of constraint `c` in `state` (`None` = unbounded).
+    fn range(&self, c: usize, state: i8) -> (Option<f64>, Option<f64>) {
         let w = self.p.threshold(c);
         let soft = self.p.soft(c);
         match state {
             EQUALITY => {
                 if soft {
-                    (-w, w)
+                    (Some(-w), Some(w))
                 } else {
-                    (-INF, INF)
+                    (None, None)
                 }
             }
-            RIGID => (0.0, if soft { w } else { INF }),
-            RIGID_LOWER => (if soft { -w } else { -INF }, 0.0),
-            YIELD => (0.0, INF),
-            _ => (-INF, 0.0),
+            RIGID => (Some(0.0), soft.then_some(w)),
+            RIGID_LOWER => (soft.then_some(-w), Some(0.0)),
+            YIELD => (Some(0.0), None),
+            _ => (None, Some(0.0)),
         }
     }
 
@@ -1650,21 +1649,26 @@ impl<'p, 'w> Engine<'p, 'w> {
                 .fold(1.0_f64, |acc, v| acc.max(v.abs()));
 
             // Step to the dual minimum, if curvature is not negligible.
-            let mut step = INF;
-            let mut bound = 0.0;
+            let mut step = 0.0_f64;
+            let mut bound = 0.0_f64;
             let mut limit = Limit::Unbounded;
             if pivot2 > MINPIVOT * diag && self.nrigid < n {
-                step = viol / pivot2;
-                limit = Limit::Minimum;
+                let t = viol / pivot2;
+                if t.is_finite() {
+                    step = t;
+                    limit = Limit::Minimum;
+                }
             }
 
             // Step to the end of the range of the added multiplier.
             let (lo, hi) = self.range(c, state);
-            let end = if sign > 0.0 { hi } else { lo };
-            if end < INF && end > -INF && (end - self.w.lam[c]).abs() < step {
-                step = (end - self.w.lam[c]).abs();
-                bound = end;
-                limit = Limit::Added;
+            if let Some(end) = if sign > 0.0 { hi } else { lo } {
+                let t = (end - self.w.lam[c]).abs();
+                if t.is_finite() && (limit == Limit::Unbounded || t < step) {
+                    step = t;
+                    bound = end;
+                    limit = Limit::Added;
+                }
             }
 
             // Step to the end of the range of a working-set multiplier; equal
@@ -1677,14 +1681,16 @@ impl<'p, 'w> Engine<'p, 'w> {
                 }
                 let member = self.w.members[i];
                 let (lo, hi) = self.range(member, self.w.state[member]);
-                let end = if pi > 0.0 { hi } else { lo };
-                if end >= INF || end <= -INF {
+                let Some(end) = (if pi > 0.0 { hi } else { lo }) else {
+                    continue;
+                };
+                let t = ((end - self.w.lam[member]) / pi).max(0.0);
+                if !t.is_finite() {
                     continue;
                 }
-                let t = ((end - self.w.lam[member]) / pi).max(0.0);
                 let tie =
                     t == step && matches!(limit, Limit::Member(j) if member < self.w.members[j]);
-                if t < step || tie {
+                if limit == Limit::Unbounded || t < step || tie {
                     step = t;
                     bound = end;
                     limit = Limit::Member(i);
@@ -1697,12 +1703,25 @@ impl<'p, 'w> Engine<'p, 'w> {
                 return false;
             }
 
-            // Take the step, keeping multipliers within their ranges.
+            // Take the step, keeping multipliers within their finite ranges.
             for i in 0..k {
                 let member = self.w.members[i];
                 let (lo, hi) = self.range(member, self.w.state[member]);
-                let moved = self.w.lam[member] + step * self.w.p[i];
-                self.w.lam[member] = clip(moved, lo, hi);
+                let mut lam = self.w.lam[member];
+                if self.w.p[i] != 0.0 {
+                    lam += step * self.w.p[i];
+                }
+                if let Some(l) = lo
+                    && lam < l
+                {
+                    lam = l;
+                }
+                if let Some(h) = hi
+                    && lam > h
+                {
+                    lam = h;
+                }
+                self.w.lam[member] = lam;
             }
             self.w.lam[c] += sign * step;
             viol -= pivot2 * step;
@@ -1933,11 +1952,17 @@ impl<'p, 'w> Engine<'p, 'w> {
                 let member = self.w.members[i];
                 let (lo, hi) = self.range(member, self.w.state[member]);
                 let yi = self.w.y[i];
-                if yi >= lo && yi <= hi {
+                let below = lo.is_some_and(|l| yi < l);
+                let above = hi.is_some_and(|h| yi > h);
+                if !below && !above {
                     continue;
                 }
                 let lam = self.w.lam[member];
-                let end = if yi < lo { lo } else { hi };
+                let end = if below {
+                    lo.unwrap_or(0.0)
+                } else {
+                    hi.unwrap_or(0.0)
+                };
                 let a = clip((end - lam) / (yi - lam), 0.0, 1.0);
                 let better = match block {
                     None => true,
@@ -1947,15 +1972,17 @@ impl<'p, 'w> Engine<'p, 'w> {
                     alpha = a;
                     bound = end;
                     block = Some(i);
-                    block_upper = yi > hi;
+                    block_upper = above;
                 }
             }
 
             // Blocked: partial step, change the state of the blocking constraint.
             if let Some(b) = block {
-                for i in 0..k {
-                    let member = self.w.members[i];
-                    self.w.lam[member] += alpha * (self.w.y[i] - self.w.lam[member]);
+                if alpha > 0.0 {
+                    for i in 0..k {
+                        let member = self.w.members[i];
+                        self.w.lam[member] += alpha * (self.w.y[i] - self.w.lam[member]);
+                    }
                 }
                 let c = self.w.members[b];
                 self.w.lam[c] = bound;
@@ -2288,4 +2315,74 @@ fn evaluate(view: &View<'_>, w: &mut QpWorkspace) -> (QpResiduals, f64) {
         },
         objective,
     )
+}
+
+#[cfg(test)]
+mod unbounded_multiplier_tests {
+    use super::*;
+
+    #[test]
+    fn huge_multipliers_above_1e30_converge_without_clipping() {
+        // Minimize 0.5 * x^2 + 1e35 * x subject to x >= 0.
+        // Optimal solution: x* = 0, multiplier lam* = 1e35 (> old INF = 1e30 sentinel!).
+        let h = [1.0_f64];
+        let g = [1.0e35_f64];
+        let lo = [0.0_f64];
+        let problem = QpProblem {
+            n: 1,
+            h: &h,
+            g: &g,
+            lower: Some(&lo),
+            upper: None,
+            ..QpProblem::default()
+        };
+        let mut ws = QpWorkspace::new(1, 0);
+        let receipt = solve_qp_with_options(&problem, &mut ws, QpOptions::mujoco_reference())
+            .expect("solve with multiplier > 1e30 must succeed");
+        assert!(receipt.solution[0].abs() <= 1e-12);
+        assert!(
+            (receipt.multipliers[0] - (-1.0e35)).abs() / 1.0e35 < 1e-12
+                || (receipt.multipliers[0] - 1.0e35).abs() / 1.0e35 < 1e-12,
+            "multiplier should equal ±1e35 without clipping at 1e30, got {}",
+            receipt.multipliers[0]
+        );
+        assert!(receipt.residuals.dual < 1e-12);
+        assert!(receipt.residuals.primal < 1e-12);
+    }
+
+    #[test]
+    fn huge_linear_equality_multiplier_above_1e30_converges_cleanly() {
+        // Minimize 0.5 * (x0^2 + x1^2) + 1e34 * x0 subject to x0 + x1 = 0, x1 <= 0.
+        // Optimal: x0 = 0, x1 = 0, equality multiplier = -1e34, upper bound multiplier = 1e34.
+        let h = [1.0, 0.0, 0.0, 1.0];
+        let g = [1.0e34, 0.0];
+        let hi = [QP_ABSENT_BOUND, 0.0];
+        let a = [1.0, 1.0];
+        let b_lo = [0.0];
+        let b_hi = [0.0];
+        let problem = QpProblem {
+            n: 2,
+            h: &h,
+            g: &g,
+            upper: Some(&hi),
+            m: 1,
+            a: Some(&a),
+            linear_lower: Some(&b_lo),
+            linear_upper: Some(&b_hi),
+            ..QpProblem::default()
+        };
+        let mut ws = QpWorkspace::new(2, 1);
+        let receipt = solve_qp_with_options(&problem, &mut ws, QpOptions::mujoco_reference())
+            .expect("coupled huge-multiplier QP must succeed");
+        assert!(receipt.solution[0].abs() <= 1e-12);
+        assert!(receipt.solution[1].abs() <= 1e-12);
+        assert!(receipt.multipliers.iter().all(|v| v.is_finite()));
+        assert!(
+            receipt.multipliers.iter().any(|v| v.abs() > 0.5e34),
+            "expected active multiplier ~1e34, got {:?}",
+            receipt.multipliers
+        );
+        assert!(receipt.residuals.dual < 1e-12);
+        assert!(receipt.residuals.primal < 1e-12);
+    }
 }
