@@ -261,6 +261,20 @@ pub fn sqrt(x: f64) -> f64 {
 // Cores (pure Horner/mul_add — no table lookups, no platform calls).
 // ---------------------------------------------------------------------------
 
+/// `mul_add` as [`crate::eft::fused_mul_add`]: the same correctly rounded value everywhere,
+/// computed inline on wasm32 (which has no fused multiply-add) instead of by the software `fma`.
+/// The trig cores and reduction use it.
+trait FusedMulAdd {
+    fn fused_mul_add(self, a: f64, b: f64) -> f64;
+}
+
+impl FusedMulAdd for f64 {
+    #[inline(always)]
+    fn fused_mul_add(self, a: f64, b: f64) -> f64 {
+        crate::eft::fused_mul_add(self, a, b)
+    }
+}
+
 /// exp on |r| ≤ ln2/2 ≈ 0.347: Taylor to r¹³ (tail < 4e-17 relative).
 fn exp_core(r: f64) -> f64 {
     expm1_core(r) + 1.0
@@ -296,13 +310,16 @@ fn expm1_core(r: f64) -> f64 {
 #[inline(always)]
 fn sin_core(r: f64) -> f64 {
     let z = r * r;
-    let p = z.mul_add(
-        z.mul_add(
-            z.mul_add(
-                z.mul_add(
-                    z.mul_add(
-                        z.mul_add(
-                            z.mul_add(-1.0 / 355_687_428_096_000.0, 1.0 / 1_307_674_368_000.0),
+    let p = z.fused_mul_add(
+        z.fused_mul_add(
+            z.fused_mul_add(
+                z.fused_mul_add(
+                    z.fused_mul_add(
+                        z.fused_mul_add(
+                            z.fused_mul_add(
+                                -1.0 / 355_687_428_096_000.0,
+                                1.0 / 1_307_674_368_000.0,
+                            ),
                             -1.0 / 6_227_020_800.0,
                         ),
                         1.0 / 39_916_800.0,
@@ -315,7 +332,7 @@ fn sin_core(r: f64) -> f64 {
         ),
         1.0 / 6.0,
     );
-    (-(z * r)).mul_add(p, r) // r − r³·P(z), leading term exact
+    (-(z * r)).fused_mul_add(p, r) // r − r³·P(z), leading term exact
 }
 
 /// cos on |r| ≤ π/4: 1 − z/2 + z²·(1/24 + z·Q(z)), Taylor through r¹⁶ —
@@ -323,11 +340,11 @@ fn sin_core(r: f64) -> f64 {
 #[inline(always)]
 fn cos_core(r: f64) -> f64 {
     let z = r * r;
-    let q = z.mul_add(
-        z.mul_add(
-            z.mul_add(
-                z.mul_add(
-                    z.mul_add(1.0 / 20_922_789_888_000.0, -1.0 / 87_178_291_200.0),
+    let q = z.fused_mul_add(
+        z.fused_mul_add(
+            z.fused_mul_add(
+                z.fused_mul_add(
+                    z.fused_mul_add(1.0 / 20_922_789_888_000.0, -1.0 / 87_178_291_200.0),
                     1.0 / 479_001_600.0,
                 ),
                 -1.0 / 3_628_800.0,
@@ -337,8 +354,8 @@ fn cos_core(r: f64) -> f64 {
         -1.0 / 720.0,
     );
     // 1 − z/2 + z²/24 + z³·q, with the z²/24 term folded into the Horner tail:
-    let tail = z.mul_add(q, 1.0 / 24.0);
-    (z * z).mul_add(tail, 1.0 - 0.5 * z)
+    let tail = z.fused_mul_add(q, 1.0 / 24.0);
+    (z * z).fused_mul_add(tail, 1.0 - 0.5 * z)
 }
 
 /// Cody–Waite three-part π/2 reduction: returns (r, quadrant mod 4).
@@ -363,9 +380,12 @@ fn reduce_pio2(x: f64) -> (f64, u8) {
     const PIO2_LO2: f64 = 8.478_427_660_368_9e-32;
     const TWO_OVER_PI: f64 = std::f64::consts::FRAC_2_PI;
     let j = (x * TWO_OVER_PI).round();
-    let r = (-j).mul_add(
+    let r = (-j).fused_mul_add(
         PIO2_LO2,
-        (-j).mul_add(PIO2_LO, (-j).mul_add(PIO2_MID, (-j).mul_add(PIO2_HI, x))),
+        (-j).fused_mul_add(
+            PIO2_LO,
+            (-j).fused_mul_add(PIO2_MID, (-j).fused_mul_add(PIO2_HI, x)),
+        ),
     );
     let q = ((j as i64) & 3) as u8;
     (r, q)

@@ -81,7 +81,8 @@ impl Vec3 {
             // TwoProd tails, symmetrically: swapping the operands negates
             // both terms. When the products nearly cancel their subtraction
             // is exact (Sterbenz), so the tails recover the resolved moment.
-            difference + (a.mul_add(b, -ab) - c.mul_add(d, -cd))
+            difference
+                + (fs_math::eft::two_prod_tail(a, b, ab) - fs_math::eft::two_prod_tail(c, d, cd))
         }
         Vec3::new(
             difference_of_products(self.y, o.z, self.z, o.y),

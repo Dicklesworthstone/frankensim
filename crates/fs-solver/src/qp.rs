@@ -861,6 +861,11 @@ fn shape(field: &'static str, expected: usize, found: usize) -> Result<(), QpErr
 }
 
 fn finite(field: &'static str, values: &[f64]) -> Result<(), QpError> {
+    // One pass without an early exit, which vectorizes; the first offending index is searched for
+    // only on a refusal.
+    if values.iter().fold(true, |all, v| all & v.is_finite()) {
+        return Ok(());
+    }
     match values.iter().position(|v| !v.is_finite()) {
         Some(index) => Err(QpError::NonFinite { field, index }),
         None => Ok(()),
@@ -1198,9 +1203,10 @@ impl<'p, 'w> Engine<'p, 'w> {
         let mut linear = true;
         let l = &mut self.w.factor;
         for i in 0..n {
-            for j in 0..n {
-                l[i * n + j] = if j <= i { h[i * n + j] } else { 0.0 };
-            }
+            // The lower triangle copied and the rest zeroed, row by row (a copy and a fill, not a
+            // select per entry).
+            l[i * n..=i * n + i].copy_from_slice(&h[i * n..=i * n + i]);
+            l[i * n + i + 1..(i + 1) * n].fill(0.0);
             hmax = hmax.max(h[i * n + i]);
             linear = linear && h[i * n..=i * n + i].iter().all(|&v| v == 0.0);
         }

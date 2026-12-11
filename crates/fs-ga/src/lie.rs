@@ -438,7 +438,7 @@ fn compensated_dot6(lhs: [f64; 6], rhs: [f64; 6]) -> f64 {
     for i in 0..6 {
         let product = lhs[i] * rhs[i];
         let (next, tail) = fs_math::eft::two_sum(sum, product);
-        correction += lhs[i].mul_add(rhs[i], -product) + tail;
+        correction += fs_math::eft::two_prod_tail(lhs[i], rhs[i], product) + tail;
         sum = next;
     }
     if sum.is_finite() {
@@ -685,7 +685,16 @@ impl Se3 {
                 tolerance: FORBIDDEN_COMPONENT_TOLERANCE,
             });
         }
-        let product = motor.0.gp(&motor.0.reverse());
+        // With the odd part exactly zero (as a composed or exponentiated motor's is), the even ⊗ even
+        // kernel gives the same product `M·M̃` bit for bit: every term the dense product keeps has two
+        // even factors and comes in the kernel's blade order too, and the kernel's other terms have a
+        // zero factor or a zero sign, so with finite factors they are ±0, which leave unchanged a sum
+        // that starts at +0 (such a sum is never −0).
+        let product = if forbidden_defect == 0.0 {
+            motor.compose(&motor.reverse()).0
+        } else {
+            motor.0.gp(&motor.0.reverse())
+        };
         let norm_squared = product.scalar_part();
         if norm_squared <= DEGENERATE_NORM_SQUARED {
             return Err(GaError::DegenerateNorm {
@@ -1367,6 +1376,52 @@ fn max_abs_slice(values: &[f64]) -> f64 {
 mod tests {
     use super::*;
     use core::f64::consts::PI;
+
+    /// `Se3::try_from_motor` takes `M·M̃` from the even ⊗ even kernel when the odd part is exactly
+    /// zero: the dense product's bits, signed zeros, subnormals and extreme components included.
+    #[test]
+    fn even_kernel_norm_product_matches_dense_product_bit_for_bit() {
+        let special = [
+            0.0,
+            -0.0,
+            f64::from_bits(1),
+            -f64::MIN_POSITIVE,
+            1.0e-200,
+            -3.0e150,
+            1.0e300,
+            -0.5,
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..200_000 {
+            let mut m = Pga::zero();
+            for blade in 0..Pga::BLADES {
+                let r = next();
+                m.0[blade] = if !EVEN_BLADES.contains(&blade) {
+                    if r % 2 == 0 { 0.0 } else { -0.0 }
+                } else if r % 3 == 0 {
+                    special[(r >> 8) as usize % special.len()]
+                } else {
+                    ((r >> 11) as f64) * (4.0 / (1_u64 << 53) as f64) - 2.0
+                };
+            }
+            let motor = Motor(m);
+            let dense = motor.0.gp(&motor.0.reverse());
+            let kernel = motor.compose(&motor.reverse()).0;
+            for (blade, (a, b)) in dense.0.iter().zip(&kernel.0).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "blade {blade}: {a:e} vs {b:e} for {m:?}"
+                );
+            }
+        }
+    }
 
     fn vec_error(lhs: Vec3, rhs: Vec3) -> f64 {
         (lhs - rhs).norm()

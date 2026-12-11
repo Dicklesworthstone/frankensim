@@ -858,9 +858,18 @@ impl TreeSparseFactor {
     }
 
     fn backward(&self, x: &mut [f64]) {
+        // Without a −0 in `x`, a zero `x_i` changes nothing: each `value · x_i` is ±0 (a factor's
+        // values are finite), and subtracting ±0 leaves a nonzero entry, and a +0 one, as it is.
+        // Nor can an update make a −0 (a difference rounds to −0 only as −0 − (+0)), so that holds
+        // throughout, and the rows a sparse right-hand side (a constraint row's Jacobian) leaves at
+        // zero are skipped.
+        let skip_zero_rows = !x.iter().any(|v| v.to_bits() == (-0.0_f64).to_bits());
         for i in (0..x.len()).rev() {
             let row = self.pattern.row(i);
             let x_i = x[i];
+            if skip_zero_rows && x_i == 0.0 {
+                continue;
+            }
             let cols = &self.pattern.col_ind[row.start..row.end - 1];
             let vals = &self.values[row.start..row.end - 1];
             for (&col, &val) in cols.iter().zip(vals.iter()) {

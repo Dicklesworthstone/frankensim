@@ -765,3 +765,65 @@ fn tree_sparse_unsym_lu_matches_dense_oracle_and_is_zero_alloc_on_g1_implicit_op
         close(g1_verify[i], g1_rhs[i], 1.0e-11);
     }
 }
+
+/// The backward pass skips the rows a sparse right-hand side leaves at zero (when it holds no −0):
+/// every solution is the full substitution's bit for bit, with and without a −0 in the right-hand
+/// side.
+#[test]
+fn sparse_right_hand_sides_solve_bit_for_bit() {
+    let model = fixture([0, 0, 1, 2, 3, 4, 3, 5, 5], false);
+    let q = position(&model);
+    let n = 6 + model.dof_count();
+    let pattern = model
+        .tree_sparsity(TreeBoundary::FreeFloating, n * (n + 1) / 2)
+        .unwrap();
+    let mut work = ArticulatedWorkspace::new(&model);
+    let mut mass = TreeSparseMatrix::new(&pattern);
+    let mut factor = TreeSparseFactor::new(&pattern);
+    crba_into(&model, &q, &mut work, &mut mass).unwrap();
+    factor.factor_into(&mass).unwrap();
+    let values = factor.ldlt_values().unwrap();
+    let rows = |i: usize| {
+        let start = pattern.row_adr()[i];
+        start..start + pattern.row_nnz()[i] - 1
+    };
+    let full = |rhs: &[f64]| {
+        let mut x = rhs.to_vec();
+        for i in (0..n).rev() {
+            let x_i = x[i];
+            for a in rows(i) {
+                x[pattern.col_ind()[a]] -= values[a] * x_i;
+            }
+        }
+        for i in 0..n {
+            x[i] *= 1.0 / values[rows(i).end];
+        }
+        for i in 0..n {
+            let mut x_i = x[i];
+            for a in rows(i) {
+                x_i -= values[a] * x[pattern.col_ind()[a]];
+            }
+            x[i] = x_i;
+        }
+        x
+    };
+    for support in 0..n {
+        for negative_zero in [false, true] {
+            let mut rhs = vec![0.0; n];
+            rhs[support] = 0.37 * (support as f64 + 1.0);
+            rhs[(support * 7) % n] -= 1.25;
+            if negative_zero {
+                rhs[(support + 3) % n] = -0.0;
+            }
+            let mut got = vec![f64::NAN; n];
+            factor.solve_into(&rhs, &mut got).unwrap();
+            for (i, (a, b)) in got.iter().zip(full(&rhs)).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "support {support} -0 {negative_zero} dof {i}: {a:e} vs {b:e}"
+                );
+            }
+        }
+    }
+}

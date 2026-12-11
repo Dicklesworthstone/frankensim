@@ -143,7 +143,8 @@ impl Vec3 {
             // Symmetric TwoProd tails preserve antisymmetry as well as exact
             // cancellation. Near parallelism, ab-cd is exact by Sterbenz's
             // lemma; the tails recover the otherwise lost physical moment.
-            difference + (a.mul_add(b, -ab) - c.mul_add(d, -cd))
+            difference
+                + (fs_math::eft::two_prod_tail(a, b, ab) - fs_math::eft::two_prod_tail(c, d, cd))
         }
         Self::new(
             difference_of_products(self.y, other.z, self.z, other.y),
