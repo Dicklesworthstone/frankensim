@@ -28,8 +28,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use fs_control::drivetrain::{
-    ComplianceLaw, DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt,
-    TransmissionKind,
+    DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt, SharedDcBusReceipt,
+    SharedDcBusSpec, SharedDcBusState,
 };
 use fs_control::sim_control::OuControlNoise;
 use fs_ga::Se3;
@@ -96,6 +96,9 @@ pub struct DomainRandomizationSpec {
     /// Attached joint drivetrain compliance stiffness multipliers `(drivetrain_idx, scale > 0)`
     /// scaling flexspline/tooth/screw/tendon spring stiffnesses.
     pub drivetrain_stiffness_scales: Vec<(usize, f64)>,
+    /// Optional starting state-of-charge override (`soc_fraction` in `[0, 1]`) for an attached
+    /// shared battery pack / regenerative DC bus (`SharedDcBusSpec`).
+    pub shared_dc_bus_soc: Option<f64>,
 }
 
 impl DomainRandomizationSpec {
@@ -115,6 +118,7 @@ impl DomainRandomizationSpec {
             && self.drivetrain_bus_voltages.is_empty()
             && self.drivetrain_friction_scales.is_empty()
             && self.drivetrain_stiffness_scales.is_empty()
+            && self.shared_dc_bus_soc.is_none()
     }
 
     /// Set world gravity `[gx, gy, gz]` `[m/s^2]`.
@@ -217,6 +221,13 @@ impl DomainRandomizationSpec {
         self
     }
 
+    /// Set starting state-of-charge (`soc_fraction` in `[0, 1]`) on an attached shared DC bus.
+    #[must_use]
+    pub fn with_shared_dc_bus_soc(mut self, soc_fraction: f64) -> Self {
+        self.shared_dc_bus_soc = Some(soc_fraction);
+        self
+    }
+
     /// Atomically apply all overrides in `self` onto `scene`, rolling back cleanly
     /// via checkpoint if any lookup or parameter validation fails.
     pub fn apply_to_scene(
@@ -311,88 +322,49 @@ impl DomainRandomizationSpec {
                 scene.set_drivetrain_spec(idx, spec)?;
             }
             for &(idx, scale) in &self.drivetrain_friction_scales {
-                if !(scale.is_finite() && scale >= 0.0) {
-                    return Err(RoboticsImportError::InvalidParameter {
-                        field: "domain_randomization.drivetrain_friction_scale",
-                        detail: format!("friction scale must be finite and >= 0, got {scale}"),
-                    });
-                }
-                let mut spec = *scene.drivetrain_spec(idx).ok_or_else(|| {
+                let base = *scene.drivetrain_spec(idx).ok_or_else(|| {
                     RoboticsImportError::InvalidParameter {
                         field: "domain_randomization.drivetrain_friction_scale",
                         detail: format!("drivetrain index {idx} out of range"),
                     }
                 })?;
-                spec.friction.coulomb_nm *= scale;
-                spec.friction.static_nm *= scale;
-                spec.friction.viscous_nms_rad *= scale;
-                spec.motor.iron_loss_nm *= scale;
-                spec.motor.eddy_loss_nms_rad *= scale;
-                if let TransmissionKind::HarmonicDrive {
-                    ref mut hysteresis_torque,
-                    ref mut hysteresis_stiffness,
-                    ..
-                } = spec.transmission
-                {
-                    if scale == 0.0 {
-                        *hysteresis_stiffness = 0.0;
-                        *hysteresis_torque = 0.0;
-                    } else {
-                        *hysteresis_torque *= scale;
+                let scaled = base.with_scaled_friction(scale).map_err(|err| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "domain_randomization.drivetrain_friction_scale",
+                        detail: err.to_string(),
                     }
-                }
-                scene.set_drivetrain_spec(idx, spec)?;
+                })?;
+                scene.set_drivetrain_spec(idx, scaled)?;
             }
             for &(idx, scale) in &self.drivetrain_stiffness_scales {
-                if !(scale.is_finite() && scale > 0.0) {
-                    return Err(RoboticsImportError::InvalidParameter {
-                        field: "domain_randomization.drivetrain_stiffness_scale",
-                        detail: format!("stiffness scale must be finite and > 0, got {scale}"),
-                    });
-                }
-                let mut spec = *scene.drivetrain_spec(idx).ok_or_else(|| {
+                let base = *scene.drivetrain_spec(idx).ok_or_else(|| {
                     RoboticsImportError::InvalidParameter {
                         field: "domain_randomization.drivetrain_stiffness_scale",
                         detail: format!("drivetrain index {idx} out of range"),
                     }
                 })?;
-                let scale_law = |law: &mut ComplianceLaw| match law {
-                    ComplianceLaw::Cubic { k1, k3 } => {
-                        *k1 *= scale;
-                        *k3 *= scale;
+                let scaled = base.with_scaled_stiffness(scale).map_err(|err| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "domain_randomization.drivetrain_stiffness_scale",
+                        detail: err.to_string(),
                     }
-                    ComplianceLaw::PiecewiseThreeStage { k1, k2, k3, .. } => {
-                        *k1 *= scale;
-                        *k2 *= scale;
-                        *k3 *= scale;
-                    }
+                })?;
+                scene.set_drivetrain_spec(idx, scaled)?;
+            }
+            if let Some(soc) = self.shared_dc_bus_soc {
+                let Some(bus_spec) = scene.shared_dc_bus_spec().copied() else {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "domain_randomization.shared_dc_bus_soc",
+                        detail: "no shared DC bus attached to scene".to_owned(),
+                    });
                 };
-                match &mut spec.transmission {
-                    TransmissionKind::HarmonicDrive {
-                        compliance,
-                        hysteresis_stiffness,
-                        ..
-                    } => {
-                        scale_law(compliance);
-                        *hysteresis_stiffness *= scale;
+                let bus_state = bus_spec.initial_state(soc).map_err(|err| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "domain_randomization.shared_dc_bus_soc",
+                        detail: err.to_string(),
                     }
-                    TransmissionKind::PlanetaryQdd { compliance, .. }
-                    | TransmissionKind::CycloidalDrive { compliance, .. } => {
-                        scale_law(compliance);
-                    }
-                    TransmissionKind::RollerOrBallScrew {
-                        axial_stiffness_n_per_m,
-                        ..
-                    } => {
-                        *axial_stiffness_n_per_m *= scale;
-                    }
-                    TransmissionKind::SeriesElasticTendon {
-                        spring_stiffness, ..
-                    } => {
-                        *spring_stiffness *= scale;
-                    }
-                }
-                scene.set_drivetrain_spec(idx, spec)?;
+                })?;
+                scene.set_shared_dc_bus_state(bus_state)?;
             }
             if let Some((flex_name, _)) = self.flex_frictions.first() {
                 return Err(RoboticsImportError::UnresolvedContactReference {
@@ -2154,19 +2126,40 @@ impl LoadedRoboticsSceneBatch {
     ) -> Result<Vec<usize>, RoboticsImportError> {
         spec.validate()
             .map_err(crate::robotics_world::RoboticsWorldError::Drivetrain)?;
-        // Pre-validate joint/body resolution on every environment before mutating any of them.
+        // Pre-validate joint/body resolution, scalar 1-DoF joint admissibility, AND
+        // `spec.initial_state(q, qd)` on EVERY environment before mutating any of them.
         for lock in &self.shared.scenes {
             let sc = lock
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !sc.joint_link_by_name.contains_key(joint_or_body_name)
-                && !sc.link_index_by_name.contains_key(joint_or_body_name)
-            {
-                return Err(RoboticsImportError::UnresolvedContactReference {
+            let link_index = sc
+                .joint_link_by_name
+                .get(joint_or_body_name)
+                .or_else(|| sc.link_index_by_name.get(joint_or_body_name))
+                .copied()
+                .ok_or_else(|| RoboticsImportError::UnresolvedContactReference {
                     context: "add_joint_drivetrain_by_name_all",
                     name: joint_or_body_name.to_owned(),
-                });
+                })?;
+            let model = sc.world.model();
+            if !model.links()[link_index].joint().is_scalar() {
+                return Err(crate::robotics_world::RoboticsWorldError::Invalid(
+                    "add_joint_drivetrain requires a scalar 1-DoF joint (Revolute, Prismatic, or Helical)",
+                )
+                .into());
             }
+            let qi = model.qpos_adr(link_index).ok_or(
+                crate::robotics_world::RoboticsWorldError::Invalid(
+                    "drivetrain link missing qpos index",
+                ),
+            )?;
+            let vi = model.dof_index(link_index).ok_or(
+                crate::robotics_world::RoboticsWorldError::Invalid(
+                    "drivetrain link missing dof index",
+                ),
+            )?;
+            spec.initial_state(sc.world.qpos()[qi], sc.world.qvel()[vi])
+                .map_err(crate::robotics_world::RoboticsWorldError::Drivetrain)?;
         }
         let mut ids = Vec::with_capacity(self.shared.scenes.len());
         for lock in &self.shared.scenes {
@@ -2346,6 +2339,72 @@ impl LoadedRoboticsSceneBatch {
                 (0..sc.drivetrain_count())
                     .map(|i| sc.last_drivetrain_receipt(i))
                     .collect()
+            })
+            .collect()
+    }
+
+    /// Attach or replace a shared battery pack / regenerative DC bus ([`SharedDcBusSpec`])
+    /// initialized at `initial_soc_fraction` in `[0, 1]` across all `env_count` environments
+    /// (validating `spec` and `initial_soc_fraction` upfront so zero partial mutations occur).
+    pub fn set_shared_dc_bus_all(
+        &mut self,
+        spec: SharedDcBusSpec,
+        initial_soc_fraction: f64,
+    ) -> Result<(), RoboticsImportError> {
+        let _ = spec
+            .initial_state(initial_soc_fraction)
+            .map_err(crate::robotics_world::RoboticsWorldError::Drivetrain)?;
+        for lock in &self.shared.scenes {
+            let mut sc = lock
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sc.set_shared_dc_bus(spec, initial_soc_fraction)?;
+        }
+        Ok(())
+    }
+
+    /// Attach a canonical humanoid battery pack preset (`"optimus_52v_pack"`,
+    /// `"unitree_g1_48v_pack"`) initialized at `initial_soc_fraction` across all environments.
+    pub fn set_shared_dc_bus_preset_all(
+        &mut self,
+        preset_name: &str,
+        initial_soc_fraction: f64,
+    ) -> Result<(), RoboticsImportError> {
+        let spec = SharedDcBusSpec::from_preset_name(preset_name).ok_or_else(|| {
+            RoboticsImportError::InvalidParameter {
+                field: "preset_name",
+                detail: format!("unknown shared DC bus preset {preset_name:?}"),
+            }
+        })?;
+        self.set_shared_dc_bus_all(spec, initial_soc_fraction)
+    }
+
+    /// Snapshot live [`SharedDcBusState`] across all `env_count` environments.
+    #[must_use]
+    pub fn shared_dc_bus_states_all(&self) -> Vec<Option<SharedDcBusState>> {
+        self.shared
+            .scenes
+            .iter()
+            .map(|lock| {
+                let sc = lock
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                sc.shared_dc_bus_state()
+            })
+            .collect()
+    }
+
+    /// Snapshot last committed [`SharedDcBusReceipt`] across all `env_count` environments.
+    #[must_use]
+    pub fn last_shared_dc_bus_receipts_all(&self) -> Vec<Option<SharedDcBusReceipt>> {
+        self.shared
+            .scenes
+            .iter()
+            .map(|lock| {
+                let sc = lock
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                sc.last_shared_dc_bus_receipt()
             })
             .collect()
     }
@@ -5062,6 +5121,39 @@ endsolid cube
         assert!(
             q_env0 < -0.15 && q_env0 < q_env1,
             "nominal 52 V shoulder ({q_env0}) must lift faster than 18 V sagged / 4x-friction env ({q_env1})"
+        );
+
+        // Shared DC bus attachment + per-env SoC domain randomization + 0-ULP 1-vs-4 parity:
+        for batch in [&mut b1, &mut b4] {
+            batch
+                .set_shared_dc_bus_preset_all("optimus_52v_pack", 0.90)
+                .expect("attach shared 52V pack");
+        }
+        let soc_dr = vec![
+            DomainRandomizationSpec::default().with_shared_dc_bus_soc(0.95),
+            DomainRandomizationSpec::default().with_shared_dc_bus_soc(0.25),
+            DomainRandomizationSpec::default().with_shared_dc_bus_soc(0.60),
+            DomainRandomizationSpec::default().with_shared_dc_bus_soc(0.80),
+        ];
+        for batch in [&mut b1, &mut b4] {
+            let r = batch
+                .apply_domain_randomization_all(&soc_dr)
+                .expect("apply soc dr");
+            assert!(r.iter().all(|x| x.is_ok()));
+            for _ in 0..10 {
+                let sr = batch.step_ctrl_default_all(&empty_ctrls).expect("step bus");
+                assert!(sr.iter().all(|x| x.is_ok()));
+            }
+        }
+        assert_eq!(
+            b1.shared_dc_bus_states_all(),
+            b4.shared_dc_bus_states_all(),
+            "0-ULP 1-vs-4 worker parity on shared_dc_bus_states_all"
+        );
+        assert_eq!(
+            b1.last_shared_dc_bus_receipts_all(),
+            b4.last_shared_dc_bus_receipts_all(),
+            "0-ULP 1-vs-4 worker parity on last_shared_dc_bus_receipts_all"
         );
     }
 }

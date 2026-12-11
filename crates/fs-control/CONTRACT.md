@@ -295,8 +295,14 @@ public-literature humanoid presets (`harmonic_drive_csf_20_100`,
 `optimus_rotary_shoulder_class`, `optimus_linear_knee_roller_screw_class`,
 `unitree_g1_qdd_knee_class`, `unitree_go2_qdd_hip_class`, `cycloidal_hip_class`,
 `optimus_hand_tendon_class`, `optimus_hand_tendon_extensor_class`, plus
-`from_preset_name`) are provided under honest `Estimate` authority. Under
-`feature = "component"`, `DrivetrainComponent` implements frozen `Component` v1
-and `PortTangent` exposing `electrical` (`ElectricalVoltageCurrent`), `shaft`
-(`RotationalTorqueAngularVelocity`), `heat` (`Heat`), and `command` ports for
-direct `fs-system` bond-graph composition. Verified by `tests/drivetrain.rs`.
+`from_preset_name`) plus canonical friction/stiffness scaling helpers
+(`with_scaled_friction`, `with_scaled_stiffness`) and a shared DC battery pack
+/ regenerative power bus (`SharedDcBusSpec`, `SharedDcBusState`,
+`SharedDcBusReceipt`, presets `optimus_52v_pack` / `unitree_g1_48v_pack`, exact
+Citardauq Thevenin sag, BMS current ceilings, brake-chopper overvoltage clamp,
+and exact first-law pack energy closure) are provided under honest `Estimate`
+authority. Under `feature = "component"`, `DrivetrainComponent` implements
+frozen `Component` v1 and `PortTangent` exposing `electrical`
+(`ElectricalVoltageCurrent`), `shaft` (`RotationalTorqueAngularVelocity`),
+`heat` (`Heat`), and `command` ports for direct `fs-system` bond-graph
+composition. Verified by `tests/drivetrain.rs`.

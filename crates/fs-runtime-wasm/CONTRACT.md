@@ -47,10 +47,12 @@
   (`step1`, `step2_ctrl`, `smooth_vel_jacobian_flat`, `transition_fd_json`,
   `inverse_fd_json`),
   canonical copy-back export (`export_mjcf`, `export_mjz`),
-  electromechanical joint drivetrain presets & telemetry (`attach_drivetrain_preset`,
-  `drivetrain_count`, `set_drivetrain_torque_command`, `set_drivetrain_current_command`,
-  `set_drivetrain_pd_command`, `drivetrain_telemetry_json` with automatic `SimHistory`
-  resize and 0-ULP timeline scrubbing),
+  electromechanical joint drivetrain presets, shared DC battery bus & telemetry
+  (`attach_drivetrain_preset`, `drivetrain_count`, `set_drivetrain_torque_command`,
+  `set_drivetrain_current_command`, `set_drivetrain_pd_command`,
+  `drivetrain_telemetry_json`, `attach_shared_dc_bus_preset`,
+  `shared_dc_bus_telemetry_json` with automatic `SimHistory` resize and 0-ULP
+  timeline scrubbing),
   and canonical JSON `debug_scene_json` overlays.
 - **`robotics-flex` opt-in feature (`WasmFlexRoboticsScene`, `WasmFlexRoboticsCheckpoint`)**:
   wraps `fs_runtime::robotics_flex::LoadedFlexRoboticsScene` (mixed 1D Bergou/Bishop-frame

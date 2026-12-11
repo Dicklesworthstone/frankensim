@@ -30,6 +30,7 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use fs_control::drivetrain::DrivetrainSpec;
 use fs_ga::{Mat3, Vec3};
 use fs_io::mjcf::{MjcfActuator, MjcfActuatorKind};
 use fs_math::det;
@@ -76,6 +77,11 @@ pub enum RoboticsSysidError {
         /// Referenced actuator name.
         actuator_name: String,
     },
+    /// Out-of-range drivetrain index referenced by a drivetrain [`SysidTarget`].
+    UnknownDrivetrain {
+        /// Referenced drivetrain index.
+        drivetrain_index: usize,
+    },
     /// Invalid configuration, duplicate delay target, or malformed bounds.
     InvalidConfig {
         /// Human-readable reason.
@@ -99,6 +105,12 @@ impl fmt::Display for RoboticsSysidError {
             }
             Self::UnknownActuator { actuator_name } => {
                 write!(f, "sysid target references unknown actuator {actuator_name:?}")
+            }
+            Self::UnknownDrivetrain { drivetrain_index } => {
+                write!(
+                    f,
+                    "sysid target references unknown drivetrain index {drivetrain_index}"
+                )
             }
             Self::InvalidConfig { detail } => write!(f, "invalid robotics sysid config: {detail}"),
         }
@@ -225,6 +237,39 @@ pub enum SysidTarget {
         /// Inclusive non-negative box bounds `[min_kv, max_kv]`.
         bounds: [f64; 2],
     },
+    /// Multiplicative friction scale (`>= 0`) on attached electromechanical drivetrain
+    /// `drivetrain_index` (scales motor Coulomb/static/viscous/iron/eddy drag, harmonic
+    /// Dahl hysteresis torque, and roller/ball-screw preload via [`DrivetrainSpec::with_scaled_friction`]).
+    DrivetrainFrictionScale {
+        /// Attached drivetrain index (`0..scene.drivetrain_count()`).
+        drivetrain_index: usize,
+        /// Inclusive non-negative box bounds `[min_scale, max_scale]` (initial guess `1.0` clamped).
+        bounds: [f64; 2],
+    },
+    /// Multiplicative transmission compliance stiffness scale (`> 0`) on attached
+    /// electromechanical drivetrain `drivetrain_index` (scales flexspline/tooth/screw/tendon
+    /// stiffness via [`DrivetrainSpec::with_scaled_stiffness`]).
+    DrivetrainStiffnessScale {
+        /// Attached drivetrain index (`0..scene.drivetrain_count()`).
+        drivetrain_index: usize,
+        /// Inclusive strictly positive box bounds `[min_scale, max_scale]` (initial guess `1.0` clamped).
+        bounds: [f64; 2],
+    },
+    /// DC bus supply voltage `[V]` (`> 0`) on attached drivetrain `drivetrain_index`.
+    DrivetrainBusVoltage {
+        /// Attached drivetrain index (`0..scene.drivetrain_count()`).
+        drivetrain_index: usize,
+        /// Inclusive strictly positive box bounds `[min_v, max_v]`.
+        bounds: [f64; 2],
+    },
+    /// PMSM torque constant `Kt` `[N·m/A]` (`> 0`) on attached drivetrain `drivetrain_index`
+    /// (scales `back_emf_v_s_per_rad` proportionally to preserve SI `Ke/Kt` reciprocity).
+    DrivetrainMotorKt {
+        /// Attached drivetrain index (`0..scene.drivetrain_count()`).
+        drivetrain_index: usize,
+        /// Inclusive strictly positive box bounds `[min_kt, max_kt]`.
+        bounds: [f64; 2],
+    },
 }
 
 /// Measured trajectory channels compared against simulated rollouts.
@@ -296,6 +341,8 @@ pub struct RoboticsSysidResult {
     pub identified_actuator_gains: BTreeMap<String, f64>,
     /// Identified actuator velocity damping gains (`kv`) keyed by actuator name.
     pub identified_actuator_kvs: BTreeMap<String, f64>,
+    /// Identified electromechanical [`DrivetrainSpec`]s keyed by attached drivetrain index.
+    pub identified_drivetrain_specs: BTreeMap<usize, DrivetrainSpec>,
 }
 
 impl RoboticsSysidResult {
@@ -334,6 +381,17 @@ impl RoboticsSysidResult {
             })?;
             kv_updates.push((idx, kv));
         }
+        let mut dt_updates = Vec::with_capacity(self.identified_drivetrain_specs.len());
+        for (&idx, &spec) in &self.identified_drivetrain_specs {
+            if scene.drivetrain_spec(idx).is_none() {
+                return Err(RoboticsSysidError::UnknownDrivetrain {
+                    drivetrain_index: idx,
+                });
+            }
+            spec.validate()
+                .map_err(RoboticsWorldError::Drivetrain)?;
+            dt_updates.push((idx, spec));
+        }
 
         scene.replace_model_preserving_topology(Arc::clone(&self.applied_model))?;
         for (gid, mu) in geom_updates {
@@ -344,6 +402,9 @@ impl RoboticsSysidResult {
         }
         for (idx, kv) in kv_updates {
             scene.set_actuator_kv(idx, kv)?;
+        }
+        for (idx, spec) in dt_updates {
+            scene.set_drivetrain_spec(idx, spec)?;
         }
         Ok(())
     }
@@ -537,6 +598,23 @@ enum CompiledTarget {
         actuator_name: String,
         offset: usize,
     },
+    DrivetrainFrictionScale {
+        drivetrain_idx: usize,
+        offset: usize,
+    },
+    DrivetrainStiffnessScale {
+        drivetrain_idx: usize,
+        offset: usize,
+    },
+    DrivetrainBusVoltage {
+        drivetrain_idx: usize,
+        offset: usize,
+    },
+    DrivetrainMotorKt {
+        drivetrain_idx: usize,
+        base_kt: f64,
+        offset: usize,
+    },
 }
 
 fn build_model_from_params(
@@ -656,15 +734,90 @@ fn build_model_from_params(
             }
             CompiledTarget::GeomSlidingFriction { .. }
             | CompiledTarget::ActuatorGain { .. }
-            | CompiledTarget::ActuatorKv { .. } => {}
+            | CompiledTarget::ActuatorKv { .. }
+            | CompiledTarget::DrivetrainFrictionScale { .. }
+            | CompiledTarget::DrivetrainStiffnessScale { .. }
+            | CompiledTarget::DrivetrainBusVoltage { .. }
+            | CompiledTarget::DrivetrainMotorKt { .. } => {}
         }
     }
 
     Ok((Arc::new(ArticulatedModel::new(links)?), control_delay))
 }
 
+fn build_drivetrain_specs_from_params(
+    saved_drivetrains: &BTreeMap<usize, DrivetrainSpec>,
+    compiled: &[CompiledTarget],
+    x: &[f64],
+) -> Result<BTreeMap<usize, DrivetrainSpec>, RoboticsSysidError> {
+    let mut specs = saved_drivetrains.clone();
+    // Apply each target statelessly onto the original saved base spec so optimizer iterates
+    // never compound multiplicative scales across finite-difference probes.
+    for target in compiled {
+        match *target {
+            CompiledTarget::DrivetrainFrictionScale {
+                drivetrain_idx,
+                offset,
+            } => {
+                let s = specs.get_mut(&drivetrain_idx).ok_or(
+                    RoboticsSysidError::UnknownDrivetrain {
+                        drivetrain_index: drivetrain_idx,
+                    },
+                )?;
+                *s = s
+                    .with_scaled_friction(x[offset])
+                    .map_err(RoboticsWorldError::Drivetrain)?;
+            }
+            CompiledTarget::DrivetrainStiffnessScale {
+                drivetrain_idx,
+                offset,
+            } => {
+                let s = specs.get_mut(&drivetrain_idx).ok_or(
+                    RoboticsSysidError::UnknownDrivetrain {
+                        drivetrain_index: drivetrain_idx,
+                    },
+                )?;
+                *s = s
+                    .with_scaled_stiffness(x[offset])
+                    .map_err(RoboticsWorldError::Drivetrain)?;
+            }
+            CompiledTarget::DrivetrainBusVoltage {
+                drivetrain_idx,
+                offset,
+            } => {
+                let s = specs.get_mut(&drivetrain_idx).ok_or(
+                    RoboticsSysidError::UnknownDrivetrain {
+                        drivetrain_index: drivetrain_idx,
+                    },
+                )?;
+                s.motor.bus_voltage_v = x[offset];
+                s.validate().map_err(RoboticsWorldError::Drivetrain)?;
+            }
+            CompiledTarget::DrivetrainMotorKt {
+                drivetrain_idx,
+                base_kt,
+                offset,
+            } => {
+                let s = specs.get_mut(&drivetrain_idx).ok_or(
+                    RoboticsSysidError::UnknownDrivetrain {
+                        drivetrain_index: drivetrain_idx,
+                    },
+                )?;
+                let kt_new = x[offset];
+                let ratio = kt_new / base_kt;
+                s.motor.torque_constant_nm_per_a = kt_new;
+                s.motor.back_emf_v_s_per_rad *= ratio;
+                s.validate().map_err(RoboticsWorldError::Drivetrain)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(specs)
+}
+
 fn apply_scene_level_params(
     scene: &mut LoadedRoboticsScene,
+    saved_drivetrains: &BTreeMap<usize, DrivetrainSpec>,
     compiled: &[CompiledTarget],
     x: &[f64],
 ) -> Result<(), RoboticsSysidError> {
@@ -690,6 +843,12 @@ fn apply_scene_level_params(
                 scene.set_actuator_kv(*actuator_idx, x[*offset])?;
             }
             _ => {}
+        }
+    }
+    if !saved_drivetrains.is_empty() {
+        let specs = build_drivetrain_specs_from_params(saved_drivetrains, compiled, x)?;
+        for (dt_idx, spec) in specs {
+            scene.set_drivetrain_spec(dt_idx, spec)?;
         }
     }
     Ok(())
@@ -783,9 +942,14 @@ pub fn identify_robotics_scene(
     let mut seen_geom_ids: BTreeSet<usize> = BTreeSet::new();
     let mut seen_act_gain_ids: BTreeSet<usize> = BTreeSet::new();
     let mut seen_act_kv_ids: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_dt_fric_ids: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_dt_stiff_ids: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_dt_bus_ids: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_dt_kt_ids: BTreeSet<usize> = BTreeSet::new();
     let mut saved_geom_frictions: Vec<(usize, [f64; 5])> = Vec::new();
     let mut saved_actuators: BTreeMap<usize, (Option<f64>, Option<f64>, MjcfActuator)> =
         BTreeMap::new();
+    let mut saved_drivetrains: BTreeMap<usize, DrivetrainSpec> = BTreeMap::new();
 
     let check_bounds = |label: &str, b: [f64; 2], min_lo: f64| -> Result<(), RoboticsSysidError> {
         if !b[0].is_finite() || !b[1].is_finite() || b[0] > b[1] || b[0] < min_lo {
@@ -1059,6 +1223,128 @@ pub fn identify_robotics_scene(
                     offset,
                 });
             }
+            SysidTarget::DrivetrainFrictionScale {
+                drivetrain_index,
+                bounds,
+            } => {
+                check_bounds("DrivetrainFrictionScale", *bounds, 0.0)?;
+                let base_spec = *scene.drivetrain_spec(*drivetrain_index).ok_or(
+                    RoboticsSysidError::UnknownDrivetrain {
+                        drivetrain_index: *drivetrain_index,
+                    },
+                )?;
+                if !seen_dt_fric_ids.insert(*drivetrain_index) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "duplicate DrivetrainFrictionScale target for drivetrain {drivetrain_index}"
+                        ),
+                    });
+                }
+                saved_drivetrains
+                    .entry(*drivetrain_index)
+                    .or_insert(base_spec);
+                x0.push(1.0_f64.clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("drivetrain[{drivetrain_index}].friction_scale"));
+                compiled.push(CompiledTarget::DrivetrainFrictionScale {
+                    drivetrain_idx: *drivetrain_index,
+                    offset,
+                });
+            }
+            SysidTarget::DrivetrainStiffnessScale {
+                drivetrain_index,
+                bounds,
+            } => {
+                check_bounds("DrivetrainStiffnessScale", *bounds, 1.0e-6)?;
+                let base_spec = *scene.drivetrain_spec(*drivetrain_index).ok_or(
+                    RoboticsSysidError::UnknownDrivetrain {
+                        drivetrain_index: *drivetrain_index,
+                    },
+                )?;
+                if !seen_dt_stiff_ids.insert(*drivetrain_index) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "duplicate DrivetrainStiffnessScale target for drivetrain {drivetrain_index}"
+                        ),
+                    });
+                }
+                saved_drivetrains
+                    .entry(*drivetrain_index)
+                    .or_insert(base_spec);
+                x0.push(1.0_f64.clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("drivetrain[{drivetrain_index}].stiffness_scale"));
+                compiled.push(CompiledTarget::DrivetrainStiffnessScale {
+                    drivetrain_idx: *drivetrain_index,
+                    offset,
+                });
+            }
+            SysidTarget::DrivetrainBusVoltage {
+                drivetrain_index,
+                bounds,
+            } => {
+                check_bounds("DrivetrainBusVoltage", *bounds, 1.0e-3)?;
+                let base_spec = *scene.drivetrain_spec(*drivetrain_index).ok_or(
+                    RoboticsSysidError::UnknownDrivetrain {
+                        drivetrain_index: *drivetrain_index,
+                    },
+                )?;
+                if !seen_dt_bus_ids.insert(*drivetrain_index) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "duplicate DrivetrainBusVoltage target for drivetrain {drivetrain_index}"
+                        ),
+                    });
+                }
+                saved_drivetrains
+                    .entry(*drivetrain_index)
+                    .or_insert(base_spec);
+                x0.push(base_spec.motor.bus_voltage_v.clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("drivetrain[{drivetrain_index}].bus_voltage_v"));
+                compiled.push(CompiledTarget::DrivetrainBusVoltage {
+                    drivetrain_idx: *drivetrain_index,
+                    offset,
+                });
+            }
+            SysidTarget::DrivetrainMotorKt {
+                drivetrain_index,
+                bounds,
+            } => {
+                check_bounds("DrivetrainMotorKt", *bounds, 1.0e-6)?;
+                let base_spec = *scene.drivetrain_spec(*drivetrain_index).ok_or(
+                    RoboticsSysidError::UnknownDrivetrain {
+                        drivetrain_index: *drivetrain_index,
+                    },
+                )?;
+                if !seen_dt_kt_ids.insert(*drivetrain_index) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "duplicate DrivetrainMotorKt target for drivetrain {drivetrain_index}"
+                        ),
+                    });
+                }
+                saved_drivetrains
+                    .entry(*drivetrain_index)
+                    .or_insert(base_spec);
+                x0.push(
+                    base_spec
+                        .motor
+                        .torque_constant_nm_per_a
+                        .clamp(bounds[0], bounds[1]),
+                );
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("drivetrain[{drivetrain_index}].motor_kt"));
+                compiled.push(CompiledTarget::DrivetrainMotorKt {
+                    drivetrain_idx: *drivetrain_index,
+                    base_kt: base_spec.motor.torque_constant_nm_per_a,
+                    offset,
+                });
+            }
         }
     }
 
@@ -1118,7 +1404,7 @@ pub fn identify_robotics_scene(
                     index: 0,
                 });
             }
-            if let Err(e) = apply_scene_level_params(scene, &compiled, x) {
+            if let Err(e) = apply_scene_level_params(scene, &saved_drivetrains, &compiled, x) {
                 inner_err = Some(e);
                 return Err(SysidError::NonFinite {
                     field: "apply_scene_params",
@@ -1208,6 +1494,12 @@ pub fn identify_robotics_scene(
             }
         }
 
+        let identified_drivetrain_specs = if saved_drivetrains.is_empty() {
+            BTreeMap::new()
+        } else {
+            build_drivetrain_specs_from_params(&saved_drivetrains, &compiled, &report.x)?
+        };
+
         Ok(RoboticsSysidResult {
             identified_values: report.x.clone(),
             parameter_names,
@@ -1220,11 +1512,12 @@ pub fn identify_robotics_scene(
             identified_geom_friction,
             identified_actuator_gains,
             identified_actuator_kvs,
+            identified_drivetrain_specs,
         })
     })();
 
     // Always restore caller's original model, geom frictions, actuator parameters,
-    // and checkpoint state before returning (both on success and on error).
+    // drivetrain specifications, and checkpoint state before returning (success or error).
     let _ = scene.replace_model_preserving_topology(base_model);
     for &(gid, fric) in &saved_geom_frictions {
         let _ = scene.world.set_geom_friction_tuple(gid, fric);
@@ -1237,6 +1530,9 @@ pub fn identify_robotics_scene(
             let _ = scene.set_actuator_kv(act_idx, kv);
         }
         scene.actuator_specs[act_idx] = orig_spec.clone();
+    }
+    for (&dt_idx, &orig_spec) in &saved_drivetrains {
+        let _ = scene.set_drivetrain_spec(dt_idx, orig_spec);
     }
     let _ = scene.restore_full(initial_state);
 
@@ -1802,5 +2098,143 @@ mod tests {
         .expect("reload exported servo mjcf");
         assert!((reloaded.actuator_gain(0).unwrap() - est_kp).abs() < 1.0e-9);
         assert!((reloaded.actuator_kv(0).unwrap() - est_kv).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn sysid_recovers_harmonic_drive_stiffness_and_friction_scale() {
+        use fs_control::drivetrain::DrivetrainCommand;
+
+        // Single-link humanoid shoulder with a realistic Optimus harmonic drive holding a
+        // motor-encoder PD setpoint while an external torque chirp excites BOTH flexspline
+        // compliance and nonlinear motor/grease/Dahl friction simultaneously.
+        let xml = r#"<mujoco model="harmonic_sysid">
+  <option timestep="0.004" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="arm" pos="0 0 1.0">
+      <joint name="shoulder" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" fromto="0 0 0 0.35 0 0" size="0.035" mass="2.2"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="ext_chirp" joint="shoulder" gear="1"/>
+  </actuator>
+</mujoco>"#;
+
+        let base_spec = DrivetrainSpec::optimus_rotary_shoulder_class();
+        let true_stiff_scale = 0.65;
+        let true_fric_scale = 1.80;
+        let true_spec = base_spec
+            .with_scaled_friction(true_fric_scale)
+            .unwrap()
+            .with_scaled_stiffness(true_stiff_scale)
+            .unwrap();
+
+        let hold_cmd = DrivetrainCommand::MotorEncoderPd {
+            target_q: 0.25,
+            target_qd: 0.0,
+            kp_joint: 240.0,
+            kd_joint: 16.0,
+            ff_torque: 0.0,
+        };
+
+        let mut true_scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("true scene");
+        let dt_id = true_scene
+            .add_joint_drivetrain_by_name("shoulder", true_spec)
+            .expect("attach true harmonic");
+        true_scene
+            .set_drivetrain_command(dt_id, hold_cmd)
+            .expect("set true cmd");
+        let true_cp = true_scene.checkpoint_full();
+
+        let mut guess_scene = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("guess scene");
+        let g_id = guess_scene
+            .add_joint_drivetrain_by_name("shoulder", base_spec)
+            .expect("attach guess harmonic");
+        guess_scene
+            .set_drivetrain_command(g_id, hold_cmd)
+            .expect("set guess cmd");
+        let guess_cp = guess_scene.checkpoint_full();
+
+        let ctrl_times: Vec<f64> = (0..=100).map(|k| (k as f64) * 0.004).collect();
+        let ctrl_data: Vec<f64> = ctrl_times
+            .iter()
+            .map(|&t| 32.0 * det::sin(10.0 * t) + 22.0 * det::cos(27.0 * t))
+            .collect();
+        let ctrl_ts = TimeSeries::from_flat(ctrl_times, ctrl_data, 1).expect("ctrl ts");
+
+        let measured_ts = simulate_scene_timeseries(
+            &mut true_scene,
+            &true_cp,
+            &ctrl_ts,
+            0.0,
+            0.36,
+            0.004,
+            SysidObservation::QposAndQvel,
+        )
+        .expect("rollout true harmonic");
+
+        let res = identify_robotics_scene(
+            &mut guess_scene,
+            &guess_cp,
+            &ctrl_ts,
+            &measured_ts,
+            &[
+                SysidTarget::DrivetrainFrictionScale {
+                    drivetrain_index: g_id,
+                    bounds: [0.2, 4.0],
+                },
+                SysidTarget::DrivetrainStiffnessScale {
+                    drivetrain_index: g_id,
+                    bounds: [0.2, 3.0],
+                },
+            ],
+            &RoboticsSysidConfig {
+                observation: SysidObservation::QposAndQvel,
+                least_squares: LeastSquaresConfig {
+                    max_iters: 25,
+                    fd_mode: FiniteDiffMode::Central,
+                    ..LeastSquaresConfig::default()
+                },
+                ..RoboticsSysidConfig::default()
+            },
+        )
+        .expect("identify harmonic friction and stiffness scales");
+
+        let est_fric = res.identified_values[0];
+        let est_stiff = res.identified_values[1];
+        assert!(
+            (est_fric - true_fric_scale).abs() < 0.04,
+            "expected friction_scale={true_fric_scale}, identified {est_fric} (rms {} -> {})",
+            res.rms_residual_before,
+            res.rms_residual_after
+        );
+        assert!(
+            (est_stiff - true_stiff_scale).abs() < 0.02,
+            "expected stiffness_scale={true_stiff_scale}, identified {est_stiff} (rms {} -> {})",
+            res.rms_residual_before,
+            res.rms_residual_after
+        );
+        assert!(res.rms_residual_after < res.rms_residual_before * 1.0e-2);
+
+        // Fail-closed rollback check: caller's nominal drivetrain spec must be untouched.
+        assert_eq!(*guess_scene.drivetrain_spec(g_id).unwrap(), base_spec);
+
+        // Apply identified DrivetrainSpec cleanly!
+        res.apply_to(&mut guess_scene)
+            .expect("apply identified drivetrain spec");
+        assert_eq!(
+            *guess_scene.drivetrain_spec(g_id).unwrap(),
+            res.identified_drivetrain_specs[&g_id]
+        );
     }
 }
