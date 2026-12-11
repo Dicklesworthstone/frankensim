@@ -11,7 +11,7 @@ use fs_control::ControlError;
 use fs_control::drivetrain::{
     ComplianceLaw, DEFAULT_MAX_DRIVETRAIN_SUBSTEPS, DrivetrainCommand, DrivetrainSpec,
     DrivetrainState, KteHarmonic, LinkageKinematics, MotorFrictionParams, PmsmMotorParams,
-    TransmissionKind, screw_thread_efficiencies,
+    SharedDcBusSpec, TransmissionKind, screw_thread_efficiencies,
 };
 use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp};
 
@@ -1239,4 +1239,114 @@ mod component_tests {
             assert_eq!(out, [99.0; 3]);
         });
     }
+}
+
+#[test]
+fn shared_dc_bus_thevenin_sag_regen_chopper_and_first_law_energy_closure() {
+    // 1. Validate both humanoid pack presets and lookup by preset name.
+    let opt = SharedDcBusSpec::optimus_52v_pack();
+    let g1 = SharedDcBusSpec::unitree_g1_48v_pack();
+    assert_eq!(SharedDcBusSpec::from_preset_name("optimus_52v_pack"), Some(opt));
+    assert_eq!(SharedDcBusSpec::from_preset_name("unitree_g1_48v_pack"), Some(g1));
+    assert_eq!(SharedDcBusSpec::from_preset_name("unknown_pack"), None);
+    opt.validate().unwrap();
+    g1.validate().unwrap();
+
+    // 2. Motoring discharge: exact Thevenin quadratic voltage sag, Joule loss, SoC depletion,
+    //    and exact First-Law energy closure (`|residual| < 1e-12`).
+    let dt = 0.002;
+    let st0 = g1.initial_state(0.80).unwrap();
+    let v_oc0 = g1.open_circuit_voltage_v(0.80);
+    let e_draw = 1_500.0 * dt; // 1.5 kW heavy multi-joint sprint surge
+    let (st1, rec1) = g1.step(&st0, e_draw, dt).unwrap();
+    assert!(!rec1.brownout_limited && !rec1.regen_clamped);
+    assert!(
+        rec1.bus_voltage_v < v_oc0 - 1.0 && rec1.pack_current_a > 25.0,
+        "1.5 kW load must visibly sag 48 V pack: v_oc={v_oc0}, v_bus={}, i={}",
+        rec1.bus_voltage_v,
+        rec1.pack_current_a
+    );
+    assert!(
+        (rec1.load_energy_j - e_draw).abs() < 1.0e-12,
+        "unclamped discharge must deliver full requested energy"
+    );
+    assert!(st1.soc_fraction < st0.soc_fraction && rec1.pack_joule_loss_j > 0.0);
+    assert!(
+        rec1.energy_balance_residual_j().abs() < 1.0e-12,
+        "discharge first-law residual too large: {:.3e}",
+        rec1.energy_balance_residual_j()
+    );
+
+    // 3. Micro-load Citardauq numerical precision (no catastrophic cancellation at 1e-6 W):
+    let e_tiny = 1.0e-6 * dt;
+    let (_, rec_tiny) = g1.step(&st0, e_tiny, dt).unwrap();
+    assert!(
+        (rec_tiny.load_energy_j - e_tiny).abs() < 1.0e-18
+            && rec_tiny.energy_balance_residual_j().abs() < 1.0e-18,
+        "micro-load Citardauq precision lost: delivered={:.3e}, target={:.3e}, res={:.3e}",
+        rec_tiny.load_energy_j,
+        e_tiny,
+        rec_tiny.energy_balance_residual_j()
+    );
+
+    // 4. Moderate regeneration: charges pack, lifts bus voltage, zero chopper loss, exact First Law.
+    let e_regen_mod = -400.0 * dt;
+    let (st_chg, rec_chg) = g1.step(&st1, e_regen_mod, dt).unwrap();
+    assert!(!rec_chg.regen_clamped && !rec_chg.brownout_limited);
+    assert!(rec_chg.bus_voltage_v > rec_chg.open_circuit_voltage_v);
+    assert!(rec_chg.pack_current_a < 0.0 && st_chg.soc_fraction > st1.soc_fraction);
+    assert!(rec_chg.brake_chopper_dissipated_j.abs() < 1.0e-12);
+    assert!(
+        rec_chg.energy_balance_residual_j().abs() < 1.0e-12,
+        "moderate regen first-law residual too large: {:.3e}",
+        rec_chg.energy_balance_residual_j()
+    );
+
+    // 5. Heavy landing regeneration exceeding BMS charge ceiling & clamp voltage -> engages brake chopper!
+    let e_regen_heavy = -4_000.0 * dt;
+    let (st_chop, rec_chop) = g1.step(&st1, e_regen_heavy, dt).unwrap();
+    assert!(rec_chop.regen_clamped && !rec_chop.brownout_limited);
+    assert!(
+        (rec_chop.bus_voltage_v - g1.v_regen_clamp_v).abs() < 1.0e-9,
+        "brake chopper must clamp bus voltage at v_regen_clamp_v ({}), got {}",
+        g1.v_regen_clamp_v,
+        rec_chop.bus_voltage_v
+    );
+    assert!(
+        rec_chop.brake_chopper_dissipated_j > 3.0 * dt * 100.0,
+        "chopper must burn excess regen power: {}",
+        rec_chop.brake_chopper_dissipated_j
+    );
+    assert!(st_chop.soc_fraction > st1.soc_fraction);
+    assert!(
+        rec_chop.energy_balance_residual_j().abs() < 1.0e-11,
+        "clamped regen first-law residual too large: {:.3e}",
+        rec_chop.energy_balance_residual_j()
+    );
+
+    // 6. Extreme overpower demand exceeding Thevenin collapse & BMS discharge current -> brownout!
+    let e_huge = 20_000.0 * dt;
+    let (_, rec_brown) = g1.step(&st0, e_huge, dt).unwrap();
+    assert!(rec_brown.brownout_limited);
+    assert!(rec_brown.pack_current_a <= g1.max_discharge_current_a + 1.0e-9);
+    assert!(rec_brown.bus_voltage_v >= g1.v_min_cutoff_v - 1.0e-9);
+    assert!(rec_brown.load_energy_j < e_huge);
+    assert!(
+        rec_brown.energy_balance_residual_j().abs() < 1.0e-11,
+        "brownout first-law residual too large: {:.3e}",
+        rec_brown.energy_balance_residual_j()
+    );
+
+    // 7. Invalid inputs rejected cleanly without panic.
+    let mut bad = g1;
+    bad.internal_resistance_ohm = 0.0;
+    assert!(matches!(bad.validate(), Err(ControlError::InvalidParameter { .. })));
+    assert!(matches!(
+        g1.initial_state(1.2),
+        Err(ControlError::InvalidSample { .. })
+    ));
+    assert!(matches!(
+        g1.step(&st0, f64::NAN, dt),
+        Err(ControlError::InvalidSample { .. })
+    ));
 }

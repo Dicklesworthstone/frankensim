@@ -2348,15 +2348,13 @@ impl DrivetrainSpec {
             theta_meas * inv_n,
             cur.motor_vel_rad_s * inv_n,
         )?;
-        if req_clipped_mag {
-            acc.any_voltage_limited = true;
-        }
+        let mut local_voltage_limited = req_clipped_mag;
         let (i_lo, i_hi) = self
             .motor
             .current_bounds_with_bus(cur.motor_vel_rad_s, cur.winding_temp_k, v_bus);
         let i_ref = i_req.clamp(i_lo, i_hi);
         if (i_ref - i_req).abs() > 1.0e-12 * (1.0 + i_req.abs()) {
-            acc.any_voltage_limited = true;
+            local_voltage_limited = true;
         }
         let i_hw_lim = self.motor.peak_current_a * self.motor.thermal_derating(cur.winding_temp_k);
         let lo_dyn = i_lo.min(cur.motor_current_a).max(-i_hw_lim);
@@ -2385,7 +2383,7 @@ impl DrivetrainSpec {
                     let in_avg = (i_ref + (cur.motor_current_a - i_ref) * phi1).clamp(lo_dyn, hi_dyn);
                     (in_next, in_avg)
                 } else {
-                    acc.any_voltage_limited = true;
+                    local_voltage_limited = true;
                     let v_q_app = v_q_des.clamp(-v_q_max, v_q_max);
                     let i_ss = (v_q_app - bemf) / r_t;
                     let a_e = (r_t / self.motor.q_inductance_h) * h;
@@ -2533,9 +2531,6 @@ impl DrivetrainSpec {
             let delta_w = -bal_star.res_no_fric / bal_star.a_mat;
             omega_star += delta_w;
             bal_star = eval_balance(omega_star);
-            if bal_star.clipped {
-                acc.any_clipped = true;
-            }
             if delta_w.abs() <= 1.0e-13 * (1.0 + omega_star.abs()) {
                 break;
             }
@@ -2666,6 +2661,9 @@ impl DrivetrainSpec {
         }
 
         acc.end_sticking = sticking;
+        if local_voltage_limited {
+            acc.any_voltage_limited = true;
+        }
         if bal_final.clipped {
             acc.any_clipped = true;
         }
@@ -3283,6 +3281,410 @@ impl DrivetrainSpec {
                 Some(Self::optimus_hand_tendon_class())
             }
             "optimus_hand_tendon_extensor" => Some(Self::optimus_hand_tendon_extensor_class()),
+            _ => None,
+        }
+    }
+
+    /// Return a validated copy with motor Coulomb/static/viscous/iron/eddy friction,
+    /// harmonic-drive Dahl hysteresis torque, and roller/ball-screw preload force scaled
+    /// uniformly by `scale >= 0` (for sim-to-real domain randomization and system identification).
+    pub fn with_scaled_friction(&self, scale: f64) -> Result<Self, ControlError> {
+        if !(scale.is_finite() && scale >= 0.0) {
+            return Err(ControlError::InvalidParameter {
+                what: "drivetrain friction scale must be finite and >= 0",
+            });
+        }
+        let mut out = *self;
+        out.friction.coulomb_nm *= scale;
+        out.friction.static_nm *= scale;
+        out.friction.viscous_nms_rad *= scale;
+        out.motor.iron_loss_nm *= scale;
+        out.motor.eddy_loss_nms_rad *= scale;
+        match &mut out.transmission {
+            TransmissionKind::HarmonicDrive {
+                hysteresis_torque,
+                hysteresis_stiffness,
+                ..
+            } => {
+                if scale == 0.0 {
+                    *hysteresis_stiffness = 0.0;
+                    *hysteresis_torque = 0.0;
+                } else {
+                    *hysteresis_torque *= scale;
+                }
+            }
+            TransmissionKind::RollerOrBallScrew {
+                preload_force_n, ..
+            } => {
+                *preload_force_n *= scale;
+            }
+            TransmissionKind::PlanetaryQdd { .. }
+            | TransmissionKind::CycloidalDrive { .. }
+            | TransmissionKind::SeriesElasticTendon { .. } => {}
+        }
+        out.validate()?;
+        Ok(out)
+    }
+
+    /// Return a validated copy with all transmission compliance stiffnesses (cubic/3-stage
+    /// flexspline/tooth stiffness, Dahl hysteresis stiffness, screw axial stiffness, or
+    /// tendon spring stiffness) scaled uniformly by `scale > 0`.
+    pub fn with_scaled_stiffness(&self, scale: f64) -> Result<Self, ControlError> {
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(ControlError::InvalidParameter {
+                what: "drivetrain stiffness scale must be finite and > 0",
+            });
+        }
+        let mut out = *self;
+        let scale_law = |law: &mut ComplianceLaw| match law {
+            ComplianceLaw::Cubic { k1, k3 } => {
+                *k1 *= scale;
+                *k3 *= scale;
+            }
+            ComplianceLaw::PiecewiseThreeStage { k1, k2, k3, .. } => {
+                *k1 *= scale;
+                *k2 *= scale;
+                *k3 *= scale;
+            }
+        };
+        match &mut out.transmission {
+            TransmissionKind::HarmonicDrive {
+                compliance,
+                hysteresis_stiffness,
+                ..
+            } => {
+                scale_law(compliance);
+                *hysteresis_stiffness *= scale;
+            }
+            TransmissionKind::PlanetaryQdd { compliance, .. }
+            | TransmissionKind::CycloidalDrive { compliance, .. } => {
+                scale_law(compliance);
+            }
+            TransmissionKind::RollerOrBallScrew {
+                axial_stiffness_n_per_m,
+                ..
+            } => {
+                *axial_stiffness_n_per_m *= scale;
+            }
+            TransmissionKind::SeriesElasticTendon {
+                spring_stiffness, ..
+            } => {
+                *spring_stiffness *= scale;
+            }
+        }
+        out.validate()?;
+        Ok(out)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared DC Battery Pack / Regenerative Power Bus (Thevenin + Brake Chopper)
+// ---------------------------------------------------------------------------
+
+/// Specification of a shared humanoid/robot DC battery pack and regenerative power bus
+/// supplying multiple electromechanical drivetrains simultaneously.
+///
+/// Models open-circuit voltage `V_oc(SoC)` across `[v_empty_v, v_full_v]`, exact Thevenin
+/// pack internal resistance sag `V_bus = V_oc - R_pack * I_pack`, BMS discharge/charge
+/// current ceilings, regenerative bus overvoltage clamping via an onboard braking chopper
+/// resistor (`v_regen_clamp_v`), and exact first-law pack energy accounting (`Estimate`
+/// authority, `#![forbid(unsafe_code)]`, zero-FMA, zero-allocation).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SharedDcBusSpec {
+    /// Open-circuit pack voltage at `SoC = 0.0` `[V]` (`> 0`).
+    pub v_empty_v: f64,
+    /// Open-circuit pack voltage at `SoC = 1.0` `[V]` (`>= v_empty_v`).
+    pub v_full_v: f64,
+    /// Equivalent pack + cabling internal series resistance `R_pack` `[Ohm]` (`> 0`).
+    pub internal_resistance_ohm: f64,
+    /// Usable electrochemical energy capacity `[Wh]` (`> 0`).
+    pub capacity_wh: f64,
+    /// Undervoltage brownout floor `[V]` (`> 0`, `<= v_empty_v`).
+    pub v_min_cutoff_v: f64,
+    /// Overvoltage brake-chopper clamp `[V]` (`>= v_full_v`).
+    pub v_regen_clamp_v: f64,
+    /// Maximum BMS discharge current `[A]` (`> 0`).
+    pub max_discharge_current_a: f64,
+    /// Maximum BMS regenerative charge current `[A]` (`>= 0`; excess dumps into brake chopper).
+    pub max_charge_current_a: f64,
+}
+
+/// Fixed-size, `Copy`, zero-allocation live state of a [`SharedDcBusSpec`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SharedDcBusState {
+    /// Remaining state of charge in `[0.0, 1.0]`.
+    pub soc_fraction: f64,
+    /// Live DC bus voltage `[V]` seen by all attached motor inverters.
+    pub bus_voltage_v: f64,
+}
+
+/// Per-step electrical telemetry & first-law energy ledger for [`SharedDcBusSpec::step`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SharedDcBusReceipt {
+    /// Open-circuit voltage `V_oc(SoC)` at start of step `[V]`.
+    pub open_circuit_voltage_v: f64,
+    /// Realized loaded DC bus voltage `[V]` after Thevenin sag / regen clamp.
+    pub bus_voltage_v: f64,
+    /// Net pack current `[A]` (`> 0` discharging, `< 0` charging).
+    pub pack_current_a: f64,
+    /// Net electrical energy delivered by the bus to all attached drivetrains `[J]`
+    /// (`> 0` motoring draw, `< 0` net regeneration; capped to deliverable pack energy under brownout).
+    pub load_energy_j: f64,
+    /// Internal pack Joule heat `I_pack² * R_pack * dt` `[J]` (`>= 0`).
+    pub pack_joule_loss_j: f64,
+    /// Excess regenerative braking energy dissipated in onboard brake chopper `[J]` (`>= 0`).
+    pub brake_chopper_dissipated_j: f64,
+    /// Net electrochemical energy change `E_chem_end - E_chem_start` `[J]` (`<= 0` discharging).
+    pub pack_chemical_delta_j: f64,
+    /// `true` if aggregate power draw hit Thevenin collapse, BMS current limit, or `v_min_cutoff_v`.
+    pub brownout_limited: bool,
+    /// `true` if regenerative braking engaged the brake-chopper clamp / charge ceiling.
+    pub regen_clamped: bool,
+}
+
+impl SharedDcBusReceipt {
+    /// First-law pack energy closure residual `[J]`:
+    /// `pack_chemical_delta_j + load_energy_j + pack_joule_loss_j + brake_chopper_dissipated_j`.
+    /// Must equal `0.0` up to floating-point rounding in both motoring and regenerative regimes.
+    #[must_use]
+    pub fn energy_balance_residual_j(&self) -> f64 {
+        self.pack_chemical_delta_j
+            + self.load_energy_j
+            + self.pack_joule_loss_j
+            + self.brake_chopper_dissipated_j
+    }
+}
+
+impl SharedDcBusSpec {
+    /// Validate all pack voltages, internal resistance, capacity, and BMS limits.
+    pub fn validate(&self) -> Result<(), ControlError> {
+        if !(self.v_empty_v.is_finite()
+            && self.v_empty_v > 0.0
+            && self.v_full_v.is_finite()
+            && self.v_full_v >= self.v_empty_v)
+        {
+            return Err(ControlError::InvalidParameter {
+                what: "SharedDcBusSpec requires 0 < v_empty_v <= v_full_v",
+            });
+        }
+        if !(self.internal_resistance_ohm.is_finite() && self.internal_resistance_ohm > 0.0) {
+            return Err(ControlError::InvalidParameter {
+                what: "SharedDcBusSpec internal_resistance_ohm must be finite and > 0",
+            });
+        }
+        if !(self.capacity_wh.is_finite() && self.capacity_wh > 0.0) {
+            return Err(ControlError::InvalidParameter {
+                what: "SharedDcBusSpec capacity_wh must be finite and > 0",
+            });
+        }
+        if !(self.v_min_cutoff_v.is_finite()
+            && self.v_min_cutoff_v > 0.0
+            && self.v_min_cutoff_v <= self.v_empty_v)
+        {
+            return Err(ControlError::InvalidParameter {
+                what: "SharedDcBusSpec requires 0 < v_min_cutoff_v <= v_empty_v",
+            });
+        }
+        if !(self.v_regen_clamp_v.is_finite() && self.v_regen_clamp_v >= self.v_full_v) {
+            return Err(ControlError::InvalidParameter {
+                what: "SharedDcBusSpec requires v_regen_clamp_v >= v_full_v",
+            });
+        }
+        if !(self.max_discharge_current_a.is_finite()
+            && self.max_discharge_current_a > 0.0
+            && self.max_charge_current_a.is_finite()
+            && self.max_charge_current_a >= 0.0)
+        {
+            return Err(ControlError::InvalidParameter {
+                what: "SharedDcBusSpec requires max_discharge_current_a > 0 and max_charge_current_a >= 0",
+            });
+        }
+        Ok(())
+    }
+
+    /// Open-circuit pack voltage `V_oc(SoC)` `[V]` for `soc_fraction` in `[0, 1]`.
+    #[must_use]
+    pub fn open_circuit_voltage_v(&self, soc_fraction: f64) -> f64 {
+        let s = soc_fraction.clamp(0.0, 1.0);
+        self.v_empty_v + (self.v_full_v - self.v_empty_v) * s
+    }
+
+    /// Construct a valid initial [`SharedDcBusState`] at `soc_fraction` in `[0, 1]`.
+    pub fn initial_state(&self, soc_fraction: f64) -> Result<SharedDcBusState, ControlError> {
+        self.validate()?;
+        if !(soc_fraction.is_finite() && (0.0..=1.0).contains(&soc_fraction)) {
+            return Err(ControlError::InvalidSample {
+                what: "SharedDcBusState soc_fraction must lie in [0, 1]",
+            });
+        }
+        Ok(SharedDcBusState {
+            soc_fraction,
+            bus_voltage_v: self.open_circuit_voltage_v(soc_fraction),
+        })
+    }
+
+    /// Validate a caller-supplied [`SharedDcBusState`].
+    pub fn validate_state(&self, state: &SharedDcBusState) -> Result<(), ControlError> {
+        if !(state.soc_fraction.is_finite()
+            && (0.0..=1.0).contains(&state.soc_fraction)
+            && state.bus_voltage_v.is_finite()
+            && state.bus_voltage_v > 0.0)
+        {
+            return Err(ControlError::InvalidSample {
+                what: "SharedDcBusState requires soc_fraction in [0, 1] and bus_voltage_v > 0",
+            });
+        }
+        Ok(())
+    }
+
+    /// Solve exact Thevenin bus voltage sag, regenerative braking charge/chopper split,
+    /// pack Joule heating, and SoC depletion over `dt_s > 0` for total drivetrain electrical
+    /// energy `total_load_energy_j` (`> 0` discharging, `< 0` regenerating).
+    pub fn step(
+        &self,
+        state: &SharedDcBusState,
+        total_load_energy_j: f64,
+        dt_s: f64,
+    ) -> Result<(SharedDcBusState, SharedDcBusReceipt), ControlError> {
+        self.validate()?;
+        self.validate_state(state)?;
+        if !total_load_energy_j.is_finite() {
+            return Err(ControlError::InvalidSample {
+                what: "total_load_energy_j must be finite",
+            });
+        }
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(ControlError::InvalidSample {
+                what: "dt_s must be finite and > 0",
+            });
+        }
+        let v_oc = self.open_circuit_voltage_v(state.soc_fraction);
+        let r_p = self.internal_resistance_ohm;
+        let cap_j = self.capacity_wh * 3600.0;
+        let e_rem_0 = state.soc_fraction * cap_j;
+        let p_load = total_load_energy_j / dt_s;
+
+        if p_load >= 0.0 {
+            // Discharging: V_bus^2 - V_oc * V_bus + R_p * P_load = 0.
+            // Use the Citardauq form `I = P_load / V_raw` to avoid catastrophic cancellation at small loads.
+            let disc = v_oc * v_oc - 4.0 * r_p * p_load;
+            let (i_raw, mut brownout) = if disc >= 0.0 {
+                let v_raw = 0.5 * (v_oc + det::sqrt(disc));
+                (p_load / v_raw, false)
+            } else {
+                (0.5 * v_oc / r_p, true)
+            };
+            let i_max_v = ((v_oc - self.v_min_cutoff_v) / r_p).max(0.0);
+            let i_max_soc = e_rem_0 / (v_oc * dt_s);
+            let i_cap = self.max_discharge_current_a.min(i_max_v).min(i_max_soc);
+            let i_pack = i_raw.min(i_cap).max(0.0);
+            if i_raw > i_cap + 1.0e-9 * (1.0 + i_cap) {
+                brownout = true;
+            }
+            let v_bus = (v_oc - r_p * i_pack).max(self.v_min_cutoff_v);
+            let e_chem_drawn = v_oc * i_pack * dt_s;
+            let e_rem_1 = (e_rem_0 - e_chem_drawn).max(0.0);
+            let soc_1 = (e_rem_1 / cap_j).clamp(0.0, 1.0);
+            let pack_joule_loss_j = i_pack * i_pack * r_p * dt_s;
+            let delivered_j = v_bus * i_pack * dt_s;
+            let next = SharedDcBusState {
+                soc_fraction: soc_1,
+                bus_voltage_v: v_bus,
+            };
+            let rec = SharedDcBusReceipt {
+                open_circuit_voltage_v: v_oc,
+                bus_voltage_v: v_bus,
+                pack_current_a: i_pack,
+                load_energy_j: delivered_j,
+                pack_joule_loss_j,
+                brake_chopper_dissipated_j: 0.0,
+                pack_chemical_delta_j: -e_chem_drawn,
+                brownout_limited: brownout,
+                regen_clamped: false,
+            };
+            Ok((next, rec))
+        } else {
+            // Regenerating (`p_regen = -p_load > 0`): V_bus^2 - V_oc * V_bus - R_p * P_regen = 0.
+            // Use the Citardauq form `I_chg = P_regen / V_raw` to avoid catastrophic cancellation.
+            let p_regen = -p_load;
+            let disc = v_oc * v_oc + 4.0 * r_p * p_regen;
+            let v_raw = 0.5 * (v_oc + det::sqrt(disc));
+            let i_chg_raw = (p_regen / v_raw).max(0.0);
+            let i_max_v = ((self.v_regen_clamp_v - v_oc) / r_p).max(0.0);
+            let i_max_soc = (cap_j - e_rem_0).max(0.0) / (v_oc * dt_s);
+            let i_cap = self.max_charge_current_a.min(i_max_v).min(i_max_soc);
+            let i_chg = i_chg_raw.min(i_cap).max(0.0);
+            let regen_clamped = i_chg_raw > i_cap + 1.0e-9 * (1.0 + i_cap);
+            let v_bus_pack = v_oc + r_p * i_chg;
+            let v_bus = if regen_clamped {
+                self.v_regen_clamp_v.max(v_bus_pack)
+            } else {
+                v_bus_pack
+            };
+            let p_pack_accept = v_bus_pack * i_chg;
+            let brake_chopper_dissipated_j = ((p_regen - p_pack_accept).max(0.0)) * dt_s;
+            let pack_joule_loss_j = i_chg * i_chg * r_p * dt_s;
+            let e_chem_stored = v_oc * i_chg * dt_s;
+            let e_rem_1 = (e_rem_0 + e_chem_stored).min(cap_j);
+            let soc_1 = (e_rem_1 / cap_j).clamp(0.0, 1.0);
+            let next = SharedDcBusState {
+                soc_fraction: soc_1,
+                bus_voltage_v: v_bus,
+            };
+            let rec = SharedDcBusReceipt {
+                open_circuit_voltage_v: v_oc,
+                bus_voltage_v: v_bus,
+                pack_current_a: -i_chg,
+                load_energy_j: total_load_energy_j,
+                pack_joule_loss_j,
+                brake_chopper_dissipated_j,
+                pack_chemical_delta_j: e_chem_stored,
+                brownout_limited: false,
+                regen_clamped,
+            };
+            Ok((next, rec))
+        }
+    }
+
+    /// Representative Tesla Optimus–class 52 V nominal (14S Li-ion, 2.3 kWh) torso battery pack.
+    #[must_use]
+    pub const fn optimus_52v_pack() -> Self {
+        Self {
+            v_empty_v: 44.0,
+            v_full_v: 58.8,
+            internal_resistance_ohm: 0.045,
+            capacity_wh: 2_300.0,
+            v_min_cutoff_v: 40.0,
+            v_regen_clamp_v: 60.0,
+            max_discharge_current_a: 150.0,
+            max_charge_current_a: 50.0,
+        }
+    }
+
+    /// Representative Unitree G1–class 48 V nominal (13S Li-ion, 9 Ah / 432 Wh) torso battery pack.
+    #[must_use]
+    pub const fn unitree_g1_48v_pack() -> Self {
+        Self {
+            v_empty_v: 41.0,
+            v_full_v: 54.6,
+            internal_resistance_ohm: 0.055,
+            capacity_wh: 432.0,
+            v_min_cutoff_v: 38.0,
+            v_regen_clamp_v: 56.0,
+            max_discharge_current_a: 90.0,
+            max_charge_current_a: 30.0,
+        }
+    }
+
+    /// Construct a representative humanoid battery pack preset by name
+    /// (`"optimus_52v_pack"`, `"unitree_g1_48v_pack"`).
+    #[must_use]
+    pub fn from_preset_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "optimus_52v_pack" | "optimus_52v" => Some(Self::optimus_52v_pack()),
+            "unitree_g1_48v_pack" | "unitree_g1_48v" | "g1_48v" => {
+                Some(Self::unitree_g1_48v_pack())
+            }
             _ => None,
         }
     }
