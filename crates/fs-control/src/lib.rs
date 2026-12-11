@@ -47,6 +47,13 @@ pub mod actuators;
 /// post-clamp cogging, and optional `Component` v1 bond-graph adapter.
 pub mod dcmotor;
 
+/// Electromechanical robotic drivetrain and gearbox models: harmonic / strain-wave
+/// drives (KTE ripple, 3-stage/cubic flexspline compliance, Dahl hysteresis),
+/// QDD planetary gearboxes (backlash deadzone, voltage-limited PMSM envelope),
+/// planetary roller/ball screws with triangle-law crank-slider linkages, cycloidal
+/// reducers, and series-elastic / Capstan-wrap tendon drives.
+pub mod drivetrain;
+
 /// Interactive simulation timeline (`SimHistory` branch-on-resume ring), real-time
 /// `StepControl` pacer with divergence guard, OU exploration noise, and solver telemetry.
 pub mod sim_control;

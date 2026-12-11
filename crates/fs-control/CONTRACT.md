@@ -249,3 +249,36 @@ capacity refusal and state-codec continuation.
 No claim: the history neither models quantization, jitter, packet loss or
 clock drift between devices, nor chooses a capacity for a delay. Interpolated
 reads assume a continuous signal; zero-order hold is the sample-and-hold law.
+
+## Electromechanical robotic drivetrains and gearboxes (`drivetrain`)
+
+`drivetrain` provides `#![forbid(unsafe_code)]`, zero-FMA, zero-allocation
+two-inertia electromechanical actuator models (`DrivetrainSpec`, `DrivetrainState`,
+`DrivetrainCommand`, `DrivetrainStepReceipt`) covering five real-world robotics
+transmission architectures:
+
+- `TransmissionKind::HarmonicDrive` (strain-wave gear): 3-stage catalog piecewise
+  or cubic flexspline compliance, virtual-work-consistent Fourier kinematic
+  transmission error (`g(theta_m) = 1/N + d(KTE)/d(theta_m)`), passive exact-exponential
+  Dahl structural hysteresis, asymmetric forward/backdriving efficiency, Stribeck +
+  temperature-dependent grease drag, and ratcheting overload clipping.
+- `TransmissionKind::PlanetaryQdd`: low-ratio quasi-direct-drive planetary stage
+  with backlash deadzone, mesh-frequency stiffness ripple, and high bidirectional
+  backdrivability.
+- `TransmissionKind::RollerOrBallScrew`: first-principles screw-thread forward and
+  backdriving efficiencies (`screw_thread_efficiencies`, automatically self-locking
+  when `tan(alpha) <= mu`), nut preload drag, axial compliance, and direct or
+  exact triangle-law crank-slider linkage kinematics (`LinkageKinematics::TriangleCrank`).
+- `TransmissionKind::CycloidalDrive`: Hertzian cubic pin-roller compliance,
+  eccentric-cam ripple, tight backlash, and shock-torque clipping.
+- `TransmissionKind::SeriesElasticTendon`: pre-stage reduction, drum pulley,
+  series compliance, optional unilateral pull-only cable slack, and exact Capstan
+  wrap attenuation `exp(-mu * theta_wrap)`.
+
+Each stage pairs with a voltage-, impedance-, and thermally-limited PMSM envelope
+(`PmsmMotorParams`), cogging harmonics, iron/eddy core losses, and lumped winding
+self-heating. Representative public-literature humanoid presets are provided
+(`harmonic_drive_csf_20_100`, `optimus_rotary_shoulder_class`,
+`optimus_linear_knee_roller_screw_class`, `unitree_g1_qdd_knee_class`,
+`unitree_go2_qdd_hip_class`, `cycloidal_hip_class`, `optimus_hand_tendon_class`)
+under honest `Estimate` authority. Verified by `tests/drivetrain.rs`.
