@@ -286,6 +286,7 @@ pub struct LoadedFlexRoboticsCheckpoint {
     al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     self_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     flex_flex_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
+    rod_flex_al_multipliers: BTreeMap<(usize, usize, usize, usize), f64>,
     spring_drag: Option<FlexSpringDrag>,
     external_nodal_forces: BTreeMap<(usize, usize), [f64; 3]>,
     last_reaction_qfrc: Vec<f64>,
@@ -309,11 +310,12 @@ pub struct LoadedFlexRoboticsScene {
     /// When `true` (default), equal-and-opposite deformable contact forces are applied back
     /// onto colliding dynamic articulated links via `apply_cartesian_wrench`.
     pub two_way_rigid_coupling: bool,
-    /// When `true` (default), 2D shells resolve L8 dynamic-BVH non-adjacent triangle
-    /// self-overlaps via implicit two-sided K6 vertex-triangle contacts.
+    /// When `true` (default), 2D shells (via L8 dynamic BVH) and 1D DER rods (non-adjacent
+    /// capsule segments) resolve self-overlaps via implicit two-sided K6 self-contacts.
     pub enable_self_collision: bool,
     /// When `true` (default), distinct `<flexcomp>` bodies resolve symmetric watertight
-    /// vertex-vs-surface-triangle K6 contacts against each other.
+    /// deformable-to-deformable K6 contacts (3D-3D, 2D-3D, 2D-2D, 1D-1D rod-rod, and
+    /// 2D/3D-vs-1D capsule contacts).
     pub enable_flex_to_flex_contact: bool,
     flex_names: Vec<String>,
     flexcomps: Vec<CompiledMjcfFlexComp>,
@@ -325,6 +327,7 @@ pub struct LoadedFlexRoboticsScene {
     al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     self_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     flex_flex_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
+    rod_flex_al_multipliers: BTreeMap<(usize, usize, usize, usize), f64>,
     spring_drag: Option<FlexSpringDrag>,
     external_nodal_forces: BTreeMap<(usize, usize), [f64; 3]>,
     narrow_scratch: NarrowphaseScratch,
@@ -384,6 +387,48 @@ struct ActiveFlexFlexPair {
     t_spec_idx: Option<usize>,
     x_v_pre: [f64; 3],
     x_t_pre: [[f64; 3]; 3],
+}
+
+struct ActiveRodSelfContact {
+    spec_idx: usize,
+    seg_a: usize,
+    seg_b: usize,
+    s_a: f64,
+    s_b: f64,
+    normal_a_to_b: [f64; 3],
+    gap_pre: f64,
+    x_a_pre: [f64; 3],
+    x_b_pre: [f64; 3],
+}
+
+enum ActiveRodFlexPair {
+    RodRod {
+        rod_a: usize,
+        seg_a: usize,
+        s_a: f64,
+        rod_b: usize,
+        seg_b: usize,
+        s_b: f64,
+        normal_a_to_b: [f64; 3],
+        gap_pre: f64,
+        spec_a: Option<usize>,
+        spec_b: Option<usize>,
+        x_a_pre: [f64; 3],
+        x_b_pre: [f64; 3],
+    },
+    VertexRod {
+        v_flex: usize,
+        v_idx: usize,
+        r_flex: usize,
+        seg: usize,
+        s: f64,
+        normal_r_to_v: [f64; 3],
+        gap_pre: f64,
+        v_spec_idx: usize,
+        r_spec_idx: Option<usize>,
+        x_v_pre: [f64; 3],
+        x_r_pre: [f64; 3],
+    },
 }
 
 impl LoadedFlexRoboticsScene {
@@ -482,6 +527,7 @@ impl LoadedFlexRoboticsScene {
             al_multipliers: BTreeMap::new(),
             self_al_multipliers: BTreeMap::new(),
             flex_flex_al_multipliers: BTreeMap::new(),
+            rod_flex_al_multipliers: BTreeMap::new(),
             spring_drag: None,
             external_nodal_forces: BTreeMap::new(),
             narrow_scratch: NarrowphaseScratch::default(),
@@ -1900,6 +1946,7 @@ impl LoadedFlexRoboticsScene {
             al_multipliers: self.al_multipliers.clone(),
             self_al_multipliers: self.self_al_multipliers.clone(),
             flex_flex_al_multipliers: self.flex_flex_al_multipliers.clone(),
+            rod_flex_al_multipliers: self.rod_flex_al_multipliers.clone(),
             spring_drag: self.spring_drag,
             external_nodal_forces: self.external_nodal_forces.clone(),
             last_reaction_qfrc: self.last_reaction_qfrc.clone(),
@@ -1928,6 +1975,7 @@ impl LoadedFlexRoboticsScene {
         self.al_multipliers = cp.al_multipliers.clone();
         self.self_al_multipliers = cp.self_al_multipliers.clone();
         self.flex_flex_al_multipliers = cp.flex_flex_al_multipliers.clone();
+        self.rod_flex_al_multipliers = cp.rod_flex_al_multipliers.clone();
         self.spring_drag = cp.spring_drag;
         self.external_nodal_forces = cp.external_nodal_forces.clone();
         self.last_reaction_qfrc = cp.last_reaction_qfrc.clone();
@@ -1954,6 +2002,7 @@ impl LoadedFlexRoboticsScene {
         self.al_multipliers.clear();
         self.self_al_multipliers.clear();
         self.flex_flex_al_multipliers.clear();
+        self.rod_flex_al_multipliers.clear();
         self.spring_drag = None;
         self.external_nodal_forces.clear();
         self.last_flex_receipts.clear();
@@ -2297,9 +2346,13 @@ impl LoadedFlexRoboticsScene {
             (0..n_flex).map(|_| Vec::new()).collect();
         let mut per_flex_self_meta: Vec<Vec<ActiveSelfContact>> =
             (0..n_flex).map(|_| Vec::new()).collect();
+        let mut per_flex_rod_self_meta: Vec<Vec<ActiveRodSelfContact>> =
+            (0..n_flex).map(|_| Vec::new()).collect();
         let mut flex_flex_pairs: Vec<ActiveFlexFlexPair> = Vec::new();
+        let mut rod_flex_pairs: Vec<ActiveRodFlexPair> = Vec::new();
         let mut visited_self_keys: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
         let mut visited_flex_flex_keys: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
+        let mut visited_rod_flex_keys: BTreeSet<(usize, usize, usize, usize)> = BTreeSet::new();
         let mut total_active_contacts = 0usize;
         let mut total_self_contacts = 0usize;
 
@@ -2601,10 +2654,108 @@ impl LoadedFlexRoboticsScene {
                         }
                     }
                 }
+            } else if self.enable_self_collision
+                && let CompiledMjcfFlexComp::Rod1d(rod) = &self.flexcomps[fi]
+            {
+                let n_seg = pre_pos[fi].len().saturating_sub(1);
+                let pad = 2.0 * rod.contact_radius_m + rod.contact_margin_m + 1.0e-4;
+                for ei in 0..n_seg {
+                    let p_i0 = pre_pos[fi][ei];
+                    let p_i1 = pre_pos[fi][ei + 1];
+                    for ej in (ei + 2)..n_seg {
+                        if rod.pinned[ei]
+                            && rod.pinned[ei + 1]
+                            && rod.pinned[ej]
+                            && rod.pinned[ej + 1]
+                        {
+                            continue;
+                        }
+                        let p_j0 = pre_pos[fi][ej];
+                        let p_j1 = pre_pos[fi][ej + 1];
+                        if !segments_within_aabb(p_i0, p_i1, p_j0, p_j1, pad) {
+                            continue;
+                        }
+                        let (cp_i, cp_j, s_a, s_b) =
+                            closest_points_segment_segment(p_i0, p_i1, p_j0, p_j1);
+                        let diff = sub3(cp_j, cp_i);
+                        let dist = det::sqrt(dot3(diff, diff));
+                        let gap_m = dist - 2.0 * rod.contact_radius_m;
+                        let skey = (fi, ei, ej);
+                        let lam_old = self.self_al_multipliers.get(&skey).copied().unwrap_or(0.0);
+                        if gap_m > rod.contact_margin_m && lam_old <= 0.0 {
+                            continue;
+                        }
+                        let v_i = lerp3(s_a, pre_vel[fi][ei], pre_vel[fi][ei + 1]);
+                        let v_j = lerp3(s_b, pre_vel[fi][ej], pre_vel[fi][ej + 1]);
+                        let rel_vel = sub3(v_j, v_i);
+                        let normal = segment_pair_normal(
+                            diff,
+                            dist,
+                            sub3(p_i1, p_i0),
+                            sub3(p_j1, p_j0),
+                            rel_vel,
+                        );
+                        let side_a_nodes = segment_weighted_nodes(
+                            ei,
+                            ei + 1,
+                            s_a,
+                            &rod.pinned,
+                            &rod.node_masses,
+                            false,
+                        );
+                        let side_b_nodes = segment_weighted_nodes(
+                            ej,
+                            ej + 1,
+                            s_b,
+                            &rod.pinned,
+                            &rod.node_masses,
+                            false,
+                        );
+                        if side_a_nodes.is_empty()
+                            || side_b_nodes.is_empty()
+                            || (!side_a_nodes.iter().any(|n| n.mass_kg > 0.0)
+                                && !side_b_nodes.iter().any(|n| n.mass_kg > 0.0))
+                        {
+                            continue;
+                        }
+                        let spec_idx = per_flex_specs[fi].len();
+                        per_flex_specs[fi].push(FlexPassiveContactSpec {
+                            side_a: FlexContactSide::StandardFlex {
+                                nodes: side_a_nodes,
+                                dynamic_mass_total_kg: total_dyn_mass,
+                                quadrature_weight: quad_w,
+                            },
+                            side_b: FlexContactSide::StandardFlex {
+                                nodes: side_b_nodes,
+                                dynamic_mass_total_kg: total_dyn_mass,
+                                quadrature_weight: quad_w,
+                            },
+                            normal,
+                            gap_m,
+                            lambda_n: lam_old,
+                            rel_vel_m_s: rel_vel,
+                            friction_mu: flex_mu,
+                            pair_multiplicity: mult,
+                        });
+                        per_flex_rod_self_meta[fi].push(ActiveRodSelfContact {
+                            spec_idx,
+                            seg_a: ei,
+                            seg_b: ej,
+                            s_a,
+                            s_b,
+                            normal_a_to_b: normal,
+                            gap_pre: gap_m,
+                            x_a_pre: cp_i,
+                            x_b_pre: cp_j,
+                        });
+                        total_self_contacts += 1;
+                    }
+                }
             }
         }
 
-        // 2. Watertight multi-flex deformable-to-deformable K6 contacts (3D-3D, 2D-3D, 2D-2D).
+        // 2. Watertight multi-flex deformable-to-deformable K6 contacts
+        //    (3D-3D, 2D-3D, 2D-2D, 1D-1D rod-rod, and 2D/3D-vs-1D rod capsule).
         if self.enable_flex_to_flex_contact && n_flex >= 2 {
             for fi in 0..n_flex {
                 let (ct_i, ca_i) = self.flex_contact_mask[fi];
@@ -2620,7 +2771,285 @@ impl LoadedFlexRoboticsScene {
                     if !aabbs_overlap(flex_aabbs[fi], flex_aabbs[fj], pad) {
                         continue;
                     }
-                    // Test both directions symmetrically: vertices of `v_flex` vs boundary
+
+                    // 2a. 1D DER rod vs 1D DER rod segment-to-segment capsule contacts.
+                    if let (
+                        CompiledMjcfFlexComp::Rod1d(rod_i),
+                        CompiledMjcfFlexComp::Rod1d(rod_j),
+                    ) = (&self.flexcomps[fi], &self.flexcomps[fj])
+                    {
+                        let (r_i, m_i, mu_i, n_i, nd_i, tm_i, _) = flex_meta[fi];
+                        let (r_j, m_j, mu_j, n_j, nd_j, tm_j, _) = flex_meta[fj];
+                        let sum_r = r_i + r_j;
+                        let margin = m_i.max(m_j);
+                        let mu_pair = mu_i.max(mu_j);
+                        let mult_i = nd_i.max(1);
+                        let quad_i = if nd_i > 0 { 1.0 / (nd_i as f64) } else { 1.0 };
+                        let mult_j = nd_j.max(1);
+                        let quad_j = if nd_j > 0 { 1.0 / (nd_j as f64) } else { 1.0 };
+                        let seg_pad = sum_r + margin + 1.0e-4;
+                        for ei in 0..n_i.saturating_sub(1) {
+                            let p_i0 = pre_pos[fi][ei];
+                            let p_i1 = pre_pos[fi][ei + 1];
+                            for ej in 0..n_j.saturating_sub(1) {
+                                if rod_i.pinned[ei]
+                                    && rod_i.pinned[ei + 1]
+                                    && rod_j.pinned[ej]
+                                    && rod_j.pinned[ej + 1]
+                                {
+                                    continue;
+                                }
+                                let p_j0 = pre_pos[fj][ej];
+                                let p_j1 = pre_pos[fj][ej + 1];
+                                if !segments_within_aabb(p_i0, p_i1, p_j0, p_j1, seg_pad) {
+                                    continue;
+                                }
+                                let (cp_i, cp_j, s_a, s_b) =
+                                    closest_points_segment_segment(p_i0, p_i1, p_j0, p_j1);
+                                let diff = sub3(cp_j, cp_i);
+                                let dist = det::sqrt(dot3(diff, diff));
+                                let gap_m = dist - sum_r;
+                                let rkey = (fi, ei, fj, ej);
+                                let lam_old =
+                                    self.rod_flex_al_multipliers.get(&rkey).copied().unwrap_or(0.0);
+                                if gap_m > margin && lam_old <= 0.0 {
+                                    continue;
+                                }
+                                let v_i = lerp3(s_a, pre_vel[fi][ei], pre_vel[fi][ei + 1]);
+                                let v_j = lerp3(s_b, pre_vel[fj][ej], pre_vel[fj][ej + 1]);
+                                let rel_b = sub3(v_j, v_i);
+                                let normal_a_to_b = segment_pair_normal(
+                                    diff,
+                                    dist,
+                                    sub3(p_i1, p_i0),
+                                    sub3(p_j1, p_j0),
+                                    rel_b,
+                                );
+                                let nodes_i = segment_weighted_nodes(
+                                    ei,
+                                    ei + 1,
+                                    s_a,
+                                    &rod_i.pinned,
+                                    &rod_i.node_masses,
+                                    true,
+                                );
+                                let nodes_j = segment_weighted_nodes(
+                                    ej,
+                                    ej + 1,
+                                    s_b,
+                                    &rod_j.pinned,
+                                    &rod_j.node_masses,
+                                    true,
+                                );
+                                if nodes_i.is_empty() && nodes_j.is_empty() {
+                                    continue;
+                                }
+                                let spec_a = if nodes_i.is_empty() {
+                                    None
+                                } else {
+                                    let idx = per_flex_specs[fi].len();
+                                    per_flex_specs[fi].push(FlexPassiveContactSpec {
+                                        side_a: FlexContactSide::Static,
+                                        side_b: FlexContactSide::StandardFlex {
+                                            nodes: nodes_i,
+                                            dynamic_mass_total_kg: tm_i,
+                                            quadrature_weight: quad_i,
+                                        },
+                                        normal: [
+                                            -normal_a_to_b[0],
+                                            -normal_a_to_b[1],
+                                            -normal_a_to_b[2],
+                                        ],
+                                        gap_m,
+                                        lambda_n: lam_old,
+                                        rel_vel_m_s: [-rel_b[0], -rel_b[1], -rel_b[2]],
+                                        friction_mu: mu_pair,
+                                        pair_multiplicity: mult_i,
+                                    });
+                                    Some(idx)
+                                };
+                                let spec_b = if nodes_j.is_empty() {
+                                    None
+                                } else {
+                                    let idx = per_flex_specs[fj].len();
+                                    per_flex_specs[fj].push(FlexPassiveContactSpec {
+                                        side_a: FlexContactSide::Static,
+                                        side_b: FlexContactSide::StandardFlex {
+                                            nodes: nodes_j,
+                                            dynamic_mass_total_kg: tm_j,
+                                            quadrature_weight: quad_j,
+                                        },
+                                        normal: normal_a_to_b,
+                                        gap_m,
+                                        lambda_n: lam_old,
+                                        rel_vel_m_s: rel_b,
+                                        friction_mu: mu_pair,
+                                        pair_multiplicity: mult_j,
+                                    });
+                                    Some(idx)
+                                };
+                                rod_flex_pairs.push(ActiveRodFlexPair::RodRod {
+                                    rod_a: fi,
+                                    seg_a: ei,
+                                    s_a,
+                                    rod_b: fj,
+                                    seg_b: ej,
+                                    s_b,
+                                    normal_a_to_b,
+                                    gap_pre: gap_m,
+                                    spec_a,
+                                    spec_b,
+                                    x_a_pre: cp_i,
+                                    x_b_pre: cp_j,
+                                });
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 2b. 2D/3D vertex vs 1D DER rod capsule segment contacts (e.g. cloth draped
+                    //     over a clothesline cable or solid resting against a tether).
+                    for &(v_flex, r_flex) in &[(fi, fj), (fj, fi)] {
+                        let CompiledMjcfFlexComp::Rod1d(rod) = &self.flexcomps[r_flex] else {
+                            continue;
+                        };
+                        let (r_v, m_v, mu_v, n_v, nd_v, tm_v, _) = flex_meta[v_flex];
+                        let (r_r, m_r, mu_r, n_r, nd_r, tm_r, _) = flex_meta[r_flex];
+                        let n_seg = n_r.saturating_sub(1);
+                        if n_seg == 0 {
+                            continue;
+                        }
+                        let sum_r = r_v + r_r;
+                        let margin = m_v.max(m_r);
+                        let mu_pair = mu_v.max(mu_r);
+                        let mult_v = nd_v.max(1);
+                        let quad_v = if nd_v > 0 { 1.0 / (nd_v as f64) } else { 1.0 };
+                        let mult_r = nd_r.max(1);
+                        let quad_r = if nd_r > 0 { 1.0 / (nd_r as f64) } else { 1.0 };
+                        let r_aabb = flex_aabbs[r_flex];
+
+                        for v_idx in 0..n_v {
+                            let (v_pinned, v_mass) = match &self.flexcomps[v_flex] {
+                                CompiledMjcfFlexComp::Solid3d(s) => {
+                                    (s.pinned[v_idx], s.node_masses[v_idx])
+                                }
+                                CompiledMjcfFlexComp::Shell2d(s) => {
+                                    (s.pinned[v_idx], s.node_masses[v_idx])
+                                }
+                                CompiledMjcfFlexComp::Rod1d(_) => continue,
+                            };
+                            if v_pinned {
+                                continue;
+                            }
+                            let p_v = pre_pos[v_flex][v_idx];
+                            if !point_in_inflated_aabb(p_v, r_aabb, sum_r + margin + 1.0e-3) {
+                                continue;
+                            }
+                            let mut best: Option<(usize, [f64; 3], f64, f64)> = None;
+                            for seg in 0..n_seg {
+                                let (closest, s) = closest_point_on_segment(
+                                    p_v,
+                                    pre_pos[r_flex][seg],
+                                    pre_pos[r_flex][seg + 1],
+                                );
+                                let d = sub3(p_v, closest);
+                                let d2 = dot3(d, d);
+                                if best.is_none_or(|b| d2 < b.3) {
+                                    best = Some((seg, closest, s, d2));
+                                }
+                            }
+                            let Some((seg, closest, s, d2)) = best else {
+                                continue;
+                            };
+                            let dist = det::sqrt(d2);
+                            let gap_m = dist - sum_r;
+                            let rkey = (v_flex, v_idx, r_flex, usize::MAX);
+                            let lam_old =
+                                self.rod_flex_al_multipliers.get(&rkey).copied().unwrap_or(0.0);
+                            if gap_m > margin && lam_old <= 0.0 {
+                                continue;
+                            }
+                            let v_r = lerp3(s, pre_vel[r_flex][seg], pre_vel[r_flex][seg + 1]);
+                            let rel_v = sub3(pre_vel[v_flex][v_idx], v_r);
+                            let diff = sub3(p_v, closest);
+                            let normal_r_to_v = if dist > 1.0e-12 {
+                                [diff[0] / dist, diff[1] / dist, diff[2] / dist]
+                            } else {
+                                let rn = det::sqrt(dot3(rel_v, rel_v));
+                                if rn > 1.0e-12 {
+                                    [-rel_v[0] / rn, -rel_v[1] / rn, -rel_v[2] / rn]
+                                } else {
+                                    [0.0, 0.0, 1.0]
+                                }
+                            };
+                            let v_spec_idx = per_flex_specs[v_flex].len();
+                            per_flex_specs[v_flex].push(FlexPassiveContactSpec {
+                                side_a: FlexContactSide::Static,
+                                side_b: FlexContactSide::StandardFlex {
+                                    nodes: vec![WeightedNode3 {
+                                        dof_start: 3 * v_idx,
+                                        weight: 1.0,
+                                        mass_kg: v_mass,
+                                    }],
+                                    dynamic_mass_total_kg: tm_v,
+                                    quadrature_weight: quad_v,
+                                },
+                                normal: normal_r_to_v,
+                                gap_m,
+                                lambda_n: lam_old,
+                                rel_vel_m_s: rel_v,
+                                friction_mu: mu_pair,
+                                pair_multiplicity: mult_v,
+                            });
+                            let r_nodes = segment_weighted_nodes(
+                                seg,
+                                seg + 1,
+                                s,
+                                &rod.pinned,
+                                &rod.node_masses,
+                                true,
+                            );
+                            let r_spec_idx = if r_nodes.is_empty() {
+                                None
+                            } else {
+                                let idx = per_flex_specs[r_flex].len();
+                                per_flex_specs[r_flex].push(FlexPassiveContactSpec {
+                                    side_a: FlexContactSide::Static,
+                                    side_b: FlexContactSide::StandardFlex {
+                                        nodes: r_nodes,
+                                        dynamic_mass_total_kg: tm_r,
+                                        quadrature_weight: quad_r,
+                                    },
+                                    normal: [
+                                        -normal_r_to_v[0],
+                                        -normal_r_to_v[1],
+                                        -normal_r_to_v[2],
+                                    ],
+                                    gap_m,
+                                    lambda_n: lam_old,
+                                    rel_vel_m_s: [-rel_v[0], -rel_v[1], -rel_v[2]],
+                                    friction_mu: mu_pair,
+                                    pair_multiplicity: mult_r,
+                                });
+                                Some(idx)
+                            };
+                            rod_flex_pairs.push(ActiveRodFlexPair::VertexRod {
+                                v_flex,
+                                v_idx,
+                                r_flex,
+                                seg,
+                                s,
+                                normal_r_to_v,
+                                gap_pre: gap_m,
+                                v_spec_idx,
+                                r_spec_idx,
+                                x_v_pre: p_v,
+                                x_r_pre: closest,
+                            });
+                        }
+                    }
+
+                    // 2c. Test both directions symmetrically: vertices of `v_flex` vs boundary
                     // surface triangles of `t_flex`.
                     for &(v_flex, t_flex) in &[(fi, fj), (fj, fi)] {
                         let (r_v, m_v, mu_v, n_v, nd_v, tm_v, _) = flex_meta[v_flex];
@@ -2726,7 +3155,7 @@ impl LoadedFlexRoboticsScene {
                             } else if face_n[0] * rel_vel_v[0]
                                 + face_n[1] * rel_vel_v[1]
                                 + face_n[2] * rel_vel_v[2]
-                                < 0.0
+                                > 0.0
                             {
                                 [-face_n[0], -face_n[1], -face_n[2]]
                             } else {
@@ -2821,7 +3250,7 @@ impl LoadedFlexRoboticsScene {
                 }
             }
         }
-        let total_flex_flex_contacts = flex_flex_pairs.len();
+        let total_flex_flex_contacts = flex_flex_pairs.len() + rod_flex_pairs.len();
 
         // 3. Step every flexcomp with its assembled rigid + self + flex-flex K6 contacts.
         const SOLID_AL_RELAX: f64 = 0.25;
@@ -3070,6 +3499,37 @@ impl LoadedFlexRoboticsScene {
                 }
             }
 
+            // 3c. Self-collision AL dual updates for 1D DER rods.
+            for rm in &per_flex_rod_self_meta[fi] {
+                let ev = &evals[rm.spec_idx];
+                let skey = (fi, rm.seg_a, rm.seg_b);
+                visited_self_keys.insert(skey);
+                let x_a_post = lerp3(rm.s_a, post_pos[rm.seg_a], post_pos[rm.seg_a + 1]);
+                let x_b_post = lerp3(rm.s_b, post_pos[rm.seg_b], post_pos[rm.seg_b + 1]);
+                let dx_rel = sub3(sub3(x_b_post, rm.x_b_pre), sub3(x_a_post, rm.x_a_pre));
+                let gap_post = rm.gap_pre + dot3(rm.normal_a_to_b, dx_rel);
+                let lam_old = self.self_al_multipliers.get(&skey).copied().unwrap_or(0.0);
+                let lam_new = if gap_post > contact_margin_m {
+                    0.0
+                } else {
+                    let v_a_post = lerp3(rm.s_a, post_vel[rm.seg_a], post_vel[rm.seg_a + 1]);
+                    let v_b_post = lerp3(rm.s_b, post_vel[rm.seg_b], post_vel[rm.seg_b + 1]);
+                    let vn_rel = dot3(rm.normal_a_to_b, sub3(v_b_post, v_a_post));
+                    if vn_rel.abs() <= SHELL_QUASI_STATIC_VN {
+                        let lam_target =
+                            flex_contact_al_multiplier_update(ev.stiffness_k, gap_post, lam_old);
+                        (1.0 - SHELL_AL_RELAX) * lam_old + SHELL_AL_RELAX * lam_target
+                    } else {
+                        lam_old
+                    }
+                };
+                if lam_new > 0.0 {
+                    self.self_al_multipliers.insert(skey, lam_new);
+                } else {
+                    self.self_al_multipliers.remove(&skey);
+                }
+            }
+
             receipts.push(receipt);
             per_flex_evals.push(evals);
         }
@@ -3140,11 +3600,118 @@ impl LoadedFlexRoboticsScene {
                 self.flex_flex_al_multipliers.remove(&fkey);
             }
         }
+
+        // 4b. Update shared rod-rod and vertex-rod AL multipliers from true post-step displacements.
+        for rpair in &rod_flex_pairs {
+            match *rpair {
+                ActiveRodFlexPair::RodRod {
+                    rod_a,
+                    seg_a,
+                    s_a,
+                    rod_b,
+                    seg_b,
+                    s_b,
+                    normal_a_to_b,
+                    gap_pre,
+                    spec_a,
+                    spec_b,
+                    x_a_pre,
+                    x_b_pre,
+                } => {
+                    let rkey = (rod_a, seg_a, rod_b, seg_b);
+                    visited_rod_flex_keys.insert(rkey);
+                    let (pos_a, vel_a) = flex_pos_vel_slices(&self.flexcomps[rod_a]);
+                    let (pos_b, vel_b) = flex_pos_vel_slices(&self.flexcomps[rod_b]);
+                    let x_a_post = lerp3(s_a, pos_a[seg_a], pos_a[seg_a + 1]);
+                    let x_b_post = lerp3(s_b, pos_b[seg_b], pos_b[seg_b + 1]);
+                    let dx_rel = sub3(sub3(x_b_post, x_b_pre), sub3(x_a_post, x_a_pre));
+                    let gap_post = gap_pre + dot3(normal_a_to_b, dx_rel);
+                    let k_eff = match (spec_a, spec_b) {
+                        (Some(ia), Some(ib)) => per_flex_evals[rod_a][ia]
+                            .stiffness_k
+                            .min(per_flex_evals[rod_b][ib].stiffness_k),
+                        (Some(ia), None) => per_flex_evals[rod_a][ia].stiffness_k,
+                        (None, Some(ib)) => per_flex_evals[rod_b][ib].stiffness_k,
+                        (None, None) => 0.0,
+                    };
+                    let margin = flex_meta[rod_a].1.max(flex_meta[rod_b].1);
+                    let lam_old = self.rod_flex_al_multipliers.get(&rkey).copied().unwrap_or(0.0);
+                    let lam_new = if gap_post > margin {
+                        0.0
+                    } else {
+                        let v_a_post = lerp3(s_a, vel_a[seg_a], vel_a[seg_a + 1]);
+                        let v_b_post = lerp3(s_b, vel_b[seg_b], vel_b[seg_b + 1]);
+                        let vn_rel = dot3(normal_a_to_b, sub3(v_b_post, v_a_post));
+                        if vn_rel.abs() <= SHELL_QUASI_STATIC_VN {
+                            let lam_target =
+                                flex_contact_al_multiplier_update(k_eff, gap_post, lam_old);
+                            (1.0 - SHELL_AL_RELAX) * lam_old + SHELL_AL_RELAX * lam_target
+                        } else {
+                            lam_old
+                        }
+                    };
+                    if lam_new > 0.0 {
+                        self.rod_flex_al_multipliers.insert(rkey, lam_new);
+                    } else {
+                        self.rod_flex_al_multipliers.remove(&rkey);
+                    }
+                }
+                ActiveRodFlexPair::VertexRod {
+                    v_flex,
+                    v_idx,
+                    r_flex,
+                    seg,
+                    s,
+                    normal_r_to_v,
+                    gap_pre,
+                    v_spec_idx,
+                    r_spec_idx,
+                    x_v_pre,
+                    x_r_pre,
+                } => {
+                    let rkey = (v_flex, v_idx, r_flex, usize::MAX);
+                    visited_rod_flex_keys.insert(rkey);
+                    let (v_pos, v_vel) = flex_pos_vel_slices(&self.flexcomps[v_flex]);
+                    let (r_pos, r_vel) = flex_pos_vel_slices(&self.flexcomps[r_flex]);
+                    let x_v_post = v_pos[v_idx];
+                    let x_r_post = lerp3(s, r_pos[seg], r_pos[seg + 1]);
+                    let dx_rel = sub3(sub3(x_v_post, x_v_pre), sub3(x_r_post, x_r_pre));
+                    let gap_post = gap_pre + dot3(normal_r_to_v, dx_rel);
+                    let k_v = per_flex_evals[v_flex][v_spec_idx].stiffness_k;
+                    let k_eff = match r_spec_idx {
+                        Some(ri) => k_v.min(per_flex_evals[r_flex][ri].stiffness_k),
+                        None => k_v,
+                    };
+                    let margin = flex_meta[v_flex].1.max(flex_meta[r_flex].1);
+                    let lam_old = self.rod_flex_al_multipliers.get(&rkey).copied().unwrap_or(0.0);
+                    let lam_new = if gap_post > margin {
+                        0.0
+                    } else {
+                        let v_r_post = lerp3(s, r_vel[seg], r_vel[seg + 1]);
+                        let vn_rel = dot3(normal_r_to_v, sub3(v_vel[v_idx], v_r_post));
+                        if vn_rel.abs() <= SHELL_QUASI_STATIC_VN {
+                            let lam_target =
+                                flex_contact_al_multiplier_update(k_eff, gap_post, lam_old);
+                            (1.0 - SHELL_AL_RELAX) * lam_old + SHELL_AL_RELAX * lam_target
+                        } else {
+                            lam_old
+                        }
+                    };
+                    if lam_new > 0.0 {
+                        self.rod_flex_al_multipliers.insert(rkey, lam_new);
+                    } else {
+                        self.rod_flex_al_multipliers.remove(&rkey);
+                    }
+                }
+            }
+        }
         // Prune separated pairs that no longer appear in broadphase / active pair lists.
         self.self_al_multipliers
             .retain(|k, _| visited_self_keys.contains(k));
         self.flex_flex_al_multipliers
             .retain(|k, _| visited_flex_flex_keys.contains(k));
+        self.rod_flex_al_multipliers
+            .retain(|k, _| visited_rod_flex_keys.contains(k));
 
         // Keep body-owned pinned nodes strictly locked to owner poses after stepping.
         self.sync_pinned_nodes_to_owners(dt_s)?;
@@ -3725,6 +4292,152 @@ fn interp3(w: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
         w[0] * a[1] + w[1] * b[1] + w[2] * c[1],
         w[0] * a[2] + w[1] * b[2] + w[2] * c[2],
     ]
+}
+
+fn lerp3(t: f64, a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    let w0 = 1.0 - t;
+    [w0 * a[0] + t * b[0], w0 * a[1] + t * b[1], w0 * a[2] + t * b[2]]
+}
+
+fn segments_within_aabb(
+    p0: [f64; 3],
+    p1: [f64; 3],
+    q0: [f64; 3],
+    q1: [f64; 3],
+    pad: f64,
+) -> bool {
+    for k in 0..3 {
+        let lo_p = p0[k].min(p1[k]) - pad;
+        let hi_p = p0[k].max(p1[k]) + pad;
+        let lo_q = q0[k].min(q1[k]);
+        let hi_q = q0[k].max(q1[k]);
+        if hi_p < lo_q || hi_q < lo_p {
+            return false;
+        }
+    }
+    true
+}
+
+fn closest_point_on_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> ([f64; 3], f64) {
+    let ab = sub3(b, a);
+    let ab2 = dot3(ab, ab);
+    if ab2 <= 1.0e-24 {
+        return (a, 0.0);
+    }
+    let s = (dot3(sub3(p, a), ab) / ab2).clamp(0.0, 1.0);
+    (lerp3(s, a, b), s)
+}
+
+/// Exact deterministic Ericson §5.1.9 closest points between two 3D line segments
+/// `P(s) = p0 + s*(p1 - p0)` and `Q(t) = q0 + t*(q1 - q0)`, returning `(c_p, c_q, s, t)`.
+fn closest_points_segment_segment(
+    p0: [f64; 3],
+    p1: [f64; 3],
+    q0: [f64; 3],
+    q1: [f64; 3],
+) -> ([f64; 3], [f64; 3], f64, f64) {
+    const EPS: f64 = 1.0e-18;
+    let d1 = sub3(p1, p0);
+    let d2 = sub3(q1, q0);
+    let r = sub3(p0, q0);
+    let a = dot3(d1, d1);
+    let e = dot3(d2, d2);
+    let f = dot3(d2, r);
+
+    let (s, t) = if a <= EPS && e <= EPS {
+        (0.0, 0.0)
+    } else if a <= EPS {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = dot3(d1, r);
+        if e <= EPS {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = dot3(d1, d2);
+            let denom = a * e - b * b;
+            let mut s = if denom.abs() > EPS {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mut t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            (s, t)
+        }
+    };
+    (lerp3(s, p0, p1), lerp3(t, q0, q1), s, t)
+}
+
+fn segment_pair_normal(
+    diff_a_to_b: [f64; 3],
+    dist: f64,
+    dir_a: [f64; 3],
+    dir_b: [f64; 3],
+    rel_vel_b_minus_a: [f64; 3],
+) -> [f64; 3] {
+    if dist > 1.0e-12 {
+        return [
+            diff_a_to_b[0] / dist,
+            diff_a_to_b[1] / dist,
+            diff_a_to_b[2] / dist,
+        ];
+    }
+    let cr = cross3(dir_a, dir_b);
+    let cl = det::sqrt(dot3(cr, cr));
+    if cl > 1.0e-12 {
+        let mut n = [cr[0] / cl, cr[1] / cl, cr[2] / cl];
+        if dot3(n, rel_vel_b_minus_a) > 0.0 {
+            n = [-n[0], -n[1], -n[2]];
+        }
+        return n;
+    }
+    let vl = det::sqrt(dot3(rel_vel_b_minus_a, rel_vel_b_minus_a));
+    if vl > 1.0e-12 {
+        return [
+            -rel_vel_b_minus_a[0] / vl,
+            -rel_vel_b_minus_a[1] / vl,
+            -rel_vel_b_minus_a[2] / vl,
+        ];
+    }
+    [0.0, 0.0, 1.0]
+}
+
+fn segment_weighted_nodes(
+    i0: usize,
+    i1: usize,
+    s: f64,
+    pinned: &[bool],
+    masses: &[f64],
+    skip_pinned: bool,
+) -> Vec<WeightedNode3> {
+    let mut nodes = Vec::with_capacity(2);
+    let pairs: [(usize, f64); 2] = if s <= 1.0e-9 {
+        [(i0, 1.0), (i1, 0.0)]
+    } else if s >= 1.0 - 1.0e-9 {
+        [(i0, 0.0), (i1, 1.0)]
+    } else {
+        [(i0, 1.0 - s), (i1, s)]
+    };
+    for (vi, wk) in pairs {
+        if wk <= 1.0e-12 {
+            continue;
+        }
+        if skip_pinned && pinned[vi] {
+            continue;
+        }
+        nodes.push(WeightedNode3 {
+            dof_start: 3 * vi,
+            weight: wk,
+            mass_kg: if pinned[vi] { 0.0 } else { masses[vi] },
+        });
+    }
+    nodes
 }
 
 fn unit_tri_normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
@@ -5602,5 +6315,136 @@ mod tests {
             (sum_normal_ch.abs() - expected_weight).abs() < 0.8,
             "TouchGrid normal channel sum must match ~{expected_weight:.2} N deformable cloth load, got {sum_normal_ch}"
         );
+    }
+
+    #[test]
+    fn rod_vs_rod_crossed_cables_rod_self_loop_and_cloth_draped_over_cable_never_pass_through() {
+        // 1. Two perpendicular crossed 1D DER cables (`cable_top` along Y at z=0.33 dropping onto
+        //    pinned-end `cable_bot` along X at z=0.30) + a 2D cloth draped over a taut clothesline
+        //    cable at x=1.0 + a U-folded self-colliding 1D DER rope loop at x=-1.0!
+        let xml = r#"
+<mujoco model="rod_interactions_and_self_collision">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.7 0.005 0.0001"/>
+    <body name="anchor" pos="-2.0 0 0.2" gravcomp="1.0">
+      <joint name="j_a" type="slide" axis="0 0 1" stiffness="500.0" damping="20.0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="anchor_box" type="box" size="0.02 0.02 0.02"/>
+    </body>
+    <flexcomp name="cable_bot" type="grid" dim="1" count="5 1 1" spacing="0.08 0.01 0.01"
+              pos="0 0 0.30" mass="0.20" radius="0.012">
+      <elasticity young="600000" poisson="0.30" damping="0.03"/>
+      <contact friction="0.6" passive="true"/>
+      <pin id="0 4"/>
+    </flexcomp>
+    <flexcomp name="cable_top" type="direct" dim="1"
+              point="0 -0.16 0.335  0 -0.08 0.335  0 0.0 0.335  0 0.08 0.335  0 0.16 0.335"
+              mass="0.20" radius="0.012">
+      <elasticity young="600000" poisson="0.30" damping="0.03"/>
+      <contact friction="0.6" passive="true"/>
+      <pin id="0 4"/>
+    </flexcomp>
+    <flexcomp name="clothesline" type="grid" dim="1" count="5 1 1" spacing="0.08 0.01 0.01"
+              pos="1.0 0 0.30" mass="0.25" radius="0.010">
+      <elasticity young="800000" poisson="0.30" damping="0.03"/>
+      <contact friction="1.2" passive="true"/>
+      <pin id="0 4"/>
+    </flexcomp>
+    <flexcomp name="drape_cloth" type="grid" dim="2" count="3 5 1" spacing="0.07 0.06 0.01"
+              pos="1.0 0 0.318" mass="0.25" radius="0.006" dof="full">
+      <elasticity young="15000" poisson="0.25" damping="0.05" elastic2d="both" thickness="0.0015"/>
+      <contact friction="1.2" passive="true"/>
+    </flexcomp>
+    <flexcomp name="self_loop" type="direct" dim="1"
+              point="-1.0 -0.08 0.25  -1.0 0.0 0.25  -1.0 0.08 0.25  -1.0 0.08 0.28  -1.0 0.0 0.28  -1.0 -0.08 0.28"
+              mass="0.20" radius="0.010">
+      <elasticity young="300000" poisson="0.30" damping="0.04"/>
+      <contact friction="0.6" passive="true"/>
+      <pin id="0 1 2"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut flex_scene = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load rod-rod + cloth-rod + rod-self scene");
+
+        let mut cp_mid = None;
+        let mut saw_flex_flex = false;
+        let mut saw_rod_self = false;
+        for step_i in 1..=220 {
+            if step_i == 110 {
+                cp_mid = Some(flex_scene.checkpoint_full());
+            }
+            let rep = flex_scene.step_ctrl_default(&[]).expect("step rod interactions");
+            if rep.active_flex_flex_contacts > 0 {
+                saw_flex_flex = true;
+            }
+            if rep.active_self_contacts > 0 {
+                saw_rod_self = true;
+            }
+        }
+        assert!(saw_flex_flex, "expected active rod-rod and cloth-rod contacts");
+        assert!(saw_rod_self, "expected active 1D rod self-collision contacts on U-loop");
+
+        // 1. Crossed cables: cable_top midpoint (idx 2) stays strictly ABOVE cable_bot midpoint!
+        let bot_mid_z = flex_scene.flex_positions(0).unwrap()[2][2];
+        let top_mid_z = flex_scene.flex_positions(1).unwrap()[2][2];
+        assert!(
+            top_mid_z > bot_mid_z + 0.012,
+            "upper crossed cable passed through lower cable: top_z={top_mid_z}, bot_z={bot_mid_z}"
+        );
+
+        // 2. Cloth draped over clothesline: cloth center node (ix=1, iy=2 -> idx 7) stays
+        //    supported above clothesline midpoint while both outer edges drape below the center!
+        let line_pos = flex_scene.flex_positions(2).unwrap();
+        let line_mid_z = line_pos[2][2];
+        let cloth_pos = flex_scene.flex_positions(3).unwrap();
+        let cloth_center_z = cloth_pos[7][2];
+        let cloth_edge_neg_z = cloth_pos[5][2];
+        let cloth_edge_pos_z = cloth_pos[9][2];
+        assert!(
+            cloth_center_z > line_mid_z + 0.008,
+            "draped cloth passed through clothesline cable: center={:?}, neg_edge={:?}, pos_edge={:?}, line2={:?}",
+            cloth_pos[7],
+            cloth_pos[5],
+            cloth_pos[9],
+            line_pos[2]
+        );
+        assert!(
+            cloth_edge_neg_z < cloth_center_z - 0.03 && cloth_edge_pos_z < cloth_center_z - 0.03,
+            "cloth outer edges should drape symmetrically below supported center: neg_z={cloth_edge_neg_z}, pos_z={cloth_edge_pos_z}, center_z={cloth_center_z}"
+        );
+        assert!(
+            line_mid_z < 0.298,
+            "clothesline midpoint should sag under two-way cloth load, got z={line_mid_z}"
+        );
+
+        // 3. Self-loop 1D rod: upper branch midpoint (idx 4) stays strictly above lower pinned branch (z=0.25)!
+        let loop_pos = flex_scene.flex_positions(4).unwrap();
+        assert!(
+            loop_pos[4][2] > loop_pos[1][2] + 0.010,
+            "upper branch of 1D rod self-loop passed through lower branch: upper_z={}, lower_z={}",
+            loop_pos[4][2],
+            loop_pos[1][2]
+        );
+
+        // 4. 0-ULP bit-identical checkpoint/restore replay across rod_flex_al_multipliers & self_al_multipliers!
+        let final_top = flex_scene.flex_positions(1).unwrap().to_vec();
+        let final_cloth = flex_scene.flex_positions(3).unwrap().to_vec();
+        let final_loop = flex_scene.flex_positions(4).unwrap().to_vec();
+        flex_scene
+            .restore_full(&cp_mid.unwrap())
+            .expect("restore mid checkpoint");
+        for _ in 110..=220 {
+            flex_scene.step_ctrl_default(&[]).expect("replay rod interactions");
+        }
+        assert_eq!(flex_scene.flex_positions(1).unwrap(), final_top.as_slice());
+        assert_eq!(flex_scene.flex_positions(3).unwrap(), final_cloth.as_slice());
+        assert_eq!(flex_scene.flex_positions(4).unwrap(), final_loop.as_slice());
     }
 }

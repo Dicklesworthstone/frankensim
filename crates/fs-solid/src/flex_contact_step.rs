@@ -3778,6 +3778,7 @@ impl CompiledFlexCompRod {
                         0.0
                     };
                     let w_imp = dt_s * ev.stiffness_k + c_n;
+                    let c_t = ev.friction_coeff;
                     let rel_vn = spec.rel_vel_m_s[0] * nu[0]
                         + spec.rel_vel_m_s[1] * nu[1]
                         + spec.rel_vel_m_s[2] * nu[2];
@@ -3789,23 +3790,32 @@ impl CompiledFlexCompRod {
                         if v_idx >= n_nodes || self.pinned[v_idx] {
                             continue;
                         }
-                        let blk_scale = dt_s * w_imp * s_p * s_p;
+                        let s2 = s_p * s_p;
+                        let blk_n = dt_s * w_imp * s2;
+                        let blk_t = dt_s * c_t * s2;
                         for r in 0..3 {
                             for c in 0..3 {
-                                self.metric_buf[v_idx][r][c] += blk_scale * nu[r] * nu[c];
+                                let nn = nu[r] * nu[c];
+                                let proj_t = if r == c { 1.0 - nn } else { -nn };
+                                self.metric_buf[v_idx][r][c] += blk_n * nn + blk_t * proj_t;
                             }
                         }
                         let v_node = self.state.velocities[v_idx];
                         let v_node_n = v_node[0] * nu[0] + v_node[1] * nu[1] + v_node[2] * nu[2];
-                        let v_other_n = if s_p >= 0.0 {
-                            v_node_n - rel_vn
-                        } else {
-                            v_node_n + rel_vn
-                        };
-                        let rhs_shift = w_imp * s_p.abs() * v_other_n;
-                        self.force_buf[v_idx][0] += rhs_shift * nu[0];
-                        self.force_buf[v_idx][1] += rhs_shift * nu[1];
-                        self.force_buf[v_idx][2] += rhs_shift * nu[2];
+                        // Exact implicit velocity-form shifts matching LHS diagonal metric blocks:
+                        // - Normal: `F_n = -s_p * w_imp * rel_vn - w_imp * s_p^2 * (v_n^{n+1} - v_n^n)`
+                        // - Tangent: `F_t = -s_p * c_t * v_rel_t - c_t * s_p^2 * (v_t^{n+1} - v_t^n)`
+                        //   (`-s_p * c_t * v_rel_t` is already accumulated via `qfrc_contact`).
+                        // Unconditionally stable for arbitrary `c_t`, strictly Galilean-invariant
+                        // for all fractional `s_p`, and Newton-3rd-law symmetric across `side_a`/`side_b`.
+                        let rhs_shift_n = w_imp * (s2 * v_node_n - s_p * rel_vn);
+                        let t_shift_scale = c_t * s2;
+                        self.force_buf[v_idx][0] +=
+                            rhs_shift_n * nu[0] + t_shift_scale * (v_node[0] - v_node_n * nu[0]);
+                        self.force_buf[v_idx][1] +=
+                            rhs_shift_n * nu[1] + t_shift_scale * (v_node[1] - v_node_n * nu[1]);
+                        self.force_buf[v_idx][2] +=
+                            rhs_shift_n * nu[2] + t_shift_scale * (v_node[2] - v_node_n * nu[2]);
                     }
                 }
             }
