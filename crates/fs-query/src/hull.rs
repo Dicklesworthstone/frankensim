@@ -662,6 +662,36 @@ impl ConvexHull {
         self.max_vert_poly_deg
     }
 
+    /// Snap a support vertex interior to a merged coplanar polygon face onto the
+    /// polygon's outline vertex furthest along `local_dir` (MuJoCo `meshOutlineSupport`,
+    /// commit `dc73e1b`). Exact when the merged polygon is treated as flat and
+    /// prevents MultiCCD face-contact degeneration on tessellated CAD surfaces.
+    #[inline]
+    fn snap_interior_to_outline(&self, local_dir: [f64; 3], vert_idx: usize) -> usize {
+        if self.polygons.is_empty() {
+            return vert_idx;
+        }
+        let incident = self.vertex_polygons(vert_idx);
+        if incident.len() != 1 {
+            return vert_idx;
+        }
+        let outline = self.polygon_vertex_indices(incident[0] as usize);
+        let mut best = vert_idx;
+        let mut max_dot = f64::NEG_INFINITY;
+        for &ov in outline {
+            let ov_usize = ov as usize;
+            if ov_usize == vert_idx {
+                return vert_idx;
+            }
+            let vdot = dot(local_dir, self.vertices[ov_usize]);
+            if vdot > max_dot {
+                max_dot = vdot;
+                best = ov_usize;
+            }
+        }
+        best
+    }
+
     /// Deterministic `O(V)` exhaustive local support query returning
     /// `(vertex_index, local_point)` maximizing `dot(local_dir, v)`.
     #[must_use]
@@ -675,6 +705,7 @@ impl ConvexHull {
                 best_idx = i;
             }
         }
+        let best_idx = self.snap_interior_to_outline(local_dir, best_idx);
         (best_idx as u32, self.vertices[best_idx])
     }
 
@@ -756,6 +787,7 @@ impl ConvexHull {
                 break;
             }
         }
+        let imax = self.snap_interior_to_outline(local_dir, imax);
         (imax as u32, self.vertices[imax])
     }
 
@@ -1126,5 +1158,53 @@ mod tests {
         let (b_idx, _) = twelve.brute_force_support([0.3, -0.7, 0.6]);
         let (h_idx, _) = twelve.hillclimb_support([0.3, -0.7, 0.6], None);
         assert_eq!(b_idx, h_idx);
+    }
+
+    #[test]
+    fn support_snaps_interior_merged_polygon_vertex_to_outline() {
+        // Unit cube corners plus a slightly raised (+1e-4 m along +z) center vertex on
+        // the top face: dihedral angle ~2e-4 rad << DEFAULT_COPLANAR_ANGLE_TOL_RAD (0.01 rad),
+        // so the 4 top triangles merge into one flat quad polygon whose outline is the
+        // 4 top corners, with the raised center vertex strictly interior to that polygon.
+        let mut pts = vec![
+            [-1.0, -1.0, -1.0],
+            [1.0, -1.0, -1.0],
+            [1.0, 1.0, -1.0],
+            [-1.0, 1.0, -1.0],
+            [-1.0, -1.0, 1.0],
+            [1.0, -1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [-1.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0001], // raised center on +z face
+            [0.0, 0.0, -1.0001], // raised center on -z face (keeps V >= 10 -> hillclimb active!)
+        ];
+        // Add tiny raised centers on ±x so hillclimb edge blocks are guaranteed active.
+        pts.push([1.0001, 0.0, 0.0]);
+        pts.push([-1.0001, 0.0, 0.0]);
+
+        let hull = ConvexHull::from_points(&pts).expect("subdivided cube hull");
+        assert!(hull.edge_blocks().is_some(), "hillclimb path active");
+        let center_top = hull
+            .vertices()
+            .iter()
+            .position(|v| (v[0]).abs() < 1e-9 && (v[1]).abs() < 1e-9 && v[2] > 1.0)
+            .expect("raised top center vertex kept on hull");
+        let incident = hull.vertex_polygons(center_top);
+        assert_eq!(incident.len(), 1, "center belongs strictly to one merged polygon");
+        let outline = hull.polygon_vertex_indices(incident[0] as usize);
+        assert!(
+            !outline.contains(&(center_top as u32)),
+            "center vertex must be interior to merged polygon outline"
+        );
+
+        // Query strictly upward with tiny +x,+y tilt: raw max is `center_top`,
+        // but snapped support MUST return the (+1, +1, +1) outline corner!
+        let dir = [1e-6, 1e-6, 1.0];
+        let (b_idx, b_pt) = hull.brute_force_support(dir);
+        let (h_idx, h_pt) = hull.hillclimb_support(dir, Some(center_top as u32));
+        assert_eq!(b_idx, h_idx);
+        assert!(outline.contains(&b_idx), "snapped vertex must lie on polygon outline");
+        assert!((b_pt[0] - 1.0).abs() < 1e-12 && (b_pt[1] - 1.0).abs() < 1e-12);
+        assert_eq!(b_pt, h_pt);
     }
 }

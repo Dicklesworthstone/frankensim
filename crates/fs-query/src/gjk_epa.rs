@@ -623,7 +623,9 @@ struct EpaVertex {
 struct EpaFace {
     verts: u32,
     adj: [u32; 3],
+    /// Origin projection on face, oriented outward from polytope.
     v: [f64; 3],
+    /// Signed squared norm of `v`; negative when the origin lies outside this face.
     dist2: f64,
     map_index: i32, // >=0: slot in map, -1: not in map, -2: deleted
 }
@@ -838,16 +840,19 @@ impl GjkEpaScratch {
             };
             return 0.0;
         };
-        let outward = sub(p1, self.center);
-        if dot(proj, outward) < 0.0 {
-            proj = neg(proj);
-        }
         let dist2 = dot(proj, proj);
+        let outward = sub(p1, self.center);
+        let signed_dist2 = if dot(proj, outward) < 0.0 {
+            proj = neg(proj);
+            -dist2
+        } else {
+            dist2
+        };
         self.faces[fi] = EpaFace {
             verts: packed,
             adj: [adj0 as u32, adj1 as u32, adj2 as u32],
             v: proj,
-            dist2,
+            dist2: signed_dist2,
             map_index: -1,
         };
         dist2
@@ -951,7 +956,12 @@ fn is_face_visible(face: &EpaFace, w: [f64; 3], vis_scale_tol: f64) -> bool {
     if diff <= MIN_VAL {
         return false;
     }
-    let tol = (vis_scale_tol * face.dist2.sqrt()).max(MIN_VAL);
+    let abs_dist2 = face.dist2.abs();
+    let tol = if abs_dist2 > 1.0 {
+        (vis_scale_tol * abs_dist2.sqrt()).max(MIN_VAL)
+    } else {
+        vis_scale_tol.max(MIN_VAL)
+    };
     diff > tol
 }
 
@@ -1651,36 +1661,57 @@ fn lincomb(coef: &[f64], n: usize, verts: &[[f64; 3]]) -> [f64; 3] {
 }
 
 fn project_origin_line(v1: [f64; 3], v2: [f64; 3]) -> Option<[f64; 3]> {
+    // res = diff × ((vmin × diff) / ⟨diff, diff⟩), using the endpoint closer
+    // to the origin to avoid catastrophic cancellation and overflow far from 0.
     let diff = sub(v2, v1);
     let dd = dot(diff, diff);
     if dd < MIN_VAL2 {
         return None;
     }
-    let s = -(dot(v2, diff) / dd);
-    Some(add_scaled(v2, diff, s))
+    let vmin = if dot(v1, v1) <= dot(v2, v2) { v1 } else { v2 };
+    let temp = scale(cross(vmin, diff), 1.0 / dd);
+    Some(cross(diff, temp))
 }
 
 fn project_origin_plane(v1: [f64; 3], v2: [f64; 3], v3: [f64; 3]) -> Option<[f64; 3]> {
+    // Pick the triangle vertex closest to the origin to minimize cancellation in ⟨n, v⟩.
+    let d1 = dot(v1, v1);
+    let d2 = dot(v2, v2);
+    let d3 = dot(v3, v3);
+    let vmin = if d1 <= d2 && d1 <= d3 {
+        v1
+    } else if d2 <= d3 {
+        v2
+    } else {
+        v3
+    };
+
     let d21 = sub(v1, v2);
     let d23 = sub(v3, v2);
     let n = cross(d21, d23);
-    let nv = dot(n, v2);
+    let nv = dot(n, vmin);
     let nn = dot(n, n);
+    if nn == 0.0 {
+        return None;
+    }
     if nv != 0.0 && nn > MIN_VAL {
         return Some(scale(n, nv / nn));
     }
     let d12 = sub(v2, v1);
     let d13 = sub(v3, v1);
     let n = cross(d12, d13);
-    let nv = dot(n, v1);
+    let nv = dot(n, vmin);
     let nn = dot(n, n);
+    if nn == 0.0 {
+        return None;
+    }
     if nv != 0.0 && nn > MIN_VAL {
         return Some(scale(n, nv / nn));
     }
     let d31 = sub(v1, v3);
     let d32 = sub(v2, v3);
     let n = cross(d31, d32);
-    let nv = dot(n, v3);
+    let nv = dot(n, vmin);
     let nn = dot(n, n);
     if nn == 0.0 {
         return None;
@@ -1967,13 +1998,15 @@ fn run_epa_internal(
 
     let mut upper = MAX_LIMIT;
     let mut upper2 = MAX_LIMIT;
+    let mut best_upper = MAX_LIMIT;
     let mut best_face: Option<usize> = None;
+    let mut final_face: Option<usize> = None;
     let mut best_lower = 0.0_f64;
     let mut converged = false;
+    let sqrt_max = MAX_LIMIT.sqrt();
     let mut k = 0usize;
 
     while k < kmax {
-        let prev_face = best_face;
         let mut lower2 = MAX_LIMIT;
         let mut cur_face: Option<usize> = None;
         for m_i in 0..pt.nmap {
@@ -1985,35 +2018,47 @@ fn run_epa_internal(
             }
         }
         let Some(fi) = cur_face else {
-            best_face = prev_face;
+            final_face = best_face;
             break;
         };
         if lower2 > upper2 {
-            best_face = prev_face;
+            final_face = best_face;
             break;
         }
-        best_face = Some(fi);
-        if lower2 <= 0.0 {
+        final_face = Some(fi);
+        if lower2 == 0.0 {
             break;
         }
 
-        let lower = lower2.sqrt();
-        best_lower = lower;
+        let vnorm = lower2.abs().sqrt();
+        let lower = if lower2 >= 0.0 { vnorm } else { -vnorm };
         let face_v = pt.faces[fi].v;
         if pt.nverts >= pt.verts.len() {
             break;
         }
-        let wi = pt.epa_support(obj1, obj2, face_v, lower, warm1, warm2);
+        let wi = pt.epa_support(obj1, obj2, face_v, vnorm, warm1, warm2);
         let w = pt.verts[wi];
-        let upper_k = dot(face_v, w.vert) / lower;
+        let upper_k = dot(face_v, w.vert) / vnorm;
         if upper_k < upper {
             upper = upper_k;
-            upper2 = upper * upper;
-        }
-        if upper_k - lower < epa_tol {
-            if k == 0 && upper < lower - epa_tol {
-                return EpaRaw::failed(EpaStatus::NoContact, k + 1);
+            if upper > 0.0 {
+                let upper_max = upper + MIN_VAL * (1.0 + upper);
+                upper2 = if upper_max < sqrt_max {
+                    upper_max * upper_max
+                } else {
+                    MAX_LIMIT
+                };
             }
+        }
+        if lower >= 0.0 && (best_face.is_none() || upper_k < best_upper) {
+            best_upper = upper_k;
+            best_face = Some(fi);
+            best_lower = lower;
+        }
+        if upper <= 0.0 {
+            return EpaRaw::failed(EpaStatus::NoContact, k + 1);
+        }
+        if lower >= 0.0 && upper_k - lower < epa_tol {
             converged = true;
             k += 1;
             break;
@@ -2046,6 +2091,15 @@ fn run_epa_internal(
             break;
         }
 
+        // Allow small numerical slack on lower2 so rounding in project_origin_plane
+        // does not drop valid candidate faces near the current lower bound.
+        let lower_min = lower - MIN_VAL * (1.0 + vnorm);
+        let lower2_min = if lower_min > 0.0 {
+            lower_min * lower_min
+        } else {
+            0.0
+        };
+
         let mut degenerate = false;
         for i in 0..nedges {
             let cur = base_face + i;
@@ -2066,18 +2120,20 @@ fn run_epa_internal(
                 degenerate = true;
                 break;
             }
-            if dist2 >= lower2 && dist2 <= upper2 {
+            let new_dist2 = pt.faces[cur].dist2;
+            if new_dist2 <= upper2 && (lower2 < 0.0 || new_dist2 >= lower2_min) {
                 pt.push_map(cur);
             }
         }
         pt.nhorizon = 0;
         k += 1;
         if degenerate || pt.nmap == 0 {
+            final_face = best_face;
             break;
         }
     }
 
-    let Some(fi) = best_face else {
+    let Some(fi) = final_face.filter(|&i| pt.faces[i].dist2 >= 0.0) else {
         return EpaRaw::failed(EpaStatus::NoContact, k);
     };
     let face = pt.faces[fi];
@@ -2468,7 +2524,7 @@ fn polytope2(
 
     if ray_triangle(v1, v2, v3, v4, v5, 0.0).0 == 0 {
         for i in 0..6 {
-            if pt.faces[i].dist2 < MIN_VAL2 {
+            if pt.faces[i].dist2.abs() < MIN_VAL2 {
                 let (vai, vbi) = match i % 3 {
                     0 => (v3i, v4i),
                     1 => (v5i, v3i),
@@ -3212,5 +3268,57 @@ mod polish_tests {
             directed_hausdorff_convex(&sphere, &plane, HausdorffConfig::default()),
             Err(GjkEpaError::UnboundedPlane)
         ));
+    }
+
+    #[test]
+    fn project_origin_line_and_plane_avoid_far_endpoint_cancellation() {
+        // Line y = 1e-5, z = 0 from x = 0 to x = 1e6: closest point to origin is (0, 1e-5, 0).
+        // Old `v2 - (dot(v2, diff)/dd)*diff` subtracted ~1e6 from ~1e6, losing 11+ digits!
+        let p_line = project_origin_line([0.0, 1e-5, 0.0], [1e6, 1e-5, 0.0])
+            .expect("line projection succeeds");
+        assert!(p_line[0].abs() < 1e-12, "x cancellation error: {}", p_line[0]);
+        assert!((p_line[1] - 1e-5).abs() < 1e-16, "y error: {}", p_line[1]);
+        assert!(p_line[2].abs() < 1e-16);
+
+        // Plane z = 1e-5 with one vertex near origin and two far away at 1e6.
+        let p_plane = project_origin_plane(
+            [0.0, 0.0, 1e-5],
+            [1e6, 0.0, 1e-5],
+            [0.0, 1e6, 1e-5],
+        )
+        .expect("plane projection succeeds");
+        assert!(p_plane[0].abs() < 1e-16);
+        assert!(p_plane[1].abs() < 1e-16);
+        assert!((p_plane[2] - 1e-5).abs() < 1e-16, "z error: {}", p_plane[2]);
+    }
+
+    #[test]
+    fn epa_shallow_penetration_far_from_origin_recovers_exact_depth() {
+        let mut scratch = GjkEpaScratch::new(DEFAULT_CCD_ITERATIONS);
+        let box_a = PosedConvex::new(
+            ConvexGeom::Box {
+                half_extents: [0.5, 0.5, 0.5],
+            },
+            ColliderPose::from_translation([10_000.0, -5_000.0, 0.0]),
+        );
+        let box_b = PosedConvex::new(
+            ConvexGeom::Box {
+                half_extents: [0.5, 0.5, 0.5],
+            },
+            ColliderPose::from_translation([10_000.0, -5_000.0, 1.0 - 1e-5]),
+        );
+        let res = gjk_epa_ccd_with_scratch(
+            &box_a,
+            &box_b,
+            CcdConfig::default(),
+            &mut scratch,
+        );
+        assert!(
+            res.distance < 0.0 && (res.distance - (-1e-5)).abs() < 1e-10,
+            "expected -1e-5, got {} (epa_status={:?})",
+            res.distance,
+            res.epa_status
+        );
+        assert!(res.normal_a_to_b[2].abs() > 0.999_999);
     }
 }
