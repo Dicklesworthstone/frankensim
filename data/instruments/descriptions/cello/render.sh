@@ -4,7 +4,9 @@
 # citations.tsv; what is missing in unknowns.tsv). A labelled diagnostic baseline: one-string
 # point bow with a one-way one-oscillator body, not the instrument.
 # PCM full scale 0.04 Pa is chosen only to use the 16-bit range (probe peaks were 1e-3 to 5e-2 Pa).
-# usage: render.sh MUSIC_RENDER_BIN OUT_DIR
+# usage: render.sh MUSIC_RENDER_BIN OUT_DIR [BOW_CHANGE_SECONDS]
+# With a change time, also render a continuous reversal and its rest control.
+# Example: NOTES=A3 bash render.sh MUSIC_RENDER_BIN OUT_DIR 1.25
 # Matching UIowa MIS reference (the first note of each file is the open string):
 #   C2  Cello.arco.mf.sulC.C2Ab2
 #   G2  Cello.arco.mf.sulG.G2Bb2
@@ -33,4 +35,14 @@ fi
 for note in "${notes[@]}"; do
     "$bin" ensemble "$out/$prefix-$note.wav" \
         --bow "$out/_lowered/arco-open-$note.performance" --full-scale-pa "$full_scale_pa" --block "$block_frames"
+    if [[ -n "${3:-}" ]]; then
+        for history in reversal rest; do
+            card="$out/_lowered/arco-open-$note-$history.performance"
+            args=(--note "$note" --bow-change-s "$3")
+            if [[ "$history" == rest ]]; then args+=(--rest-first); fi
+            python3 "$desc_tool" "$desc" "${args[@]}" > "$card"
+            "$bin" ensemble "$out/$prefix-$note-$history.wav" \
+                --bow "$card" --full-scale-pa "$full_scale_pa" --block "$block_frames"
+        done
+    fi
 done

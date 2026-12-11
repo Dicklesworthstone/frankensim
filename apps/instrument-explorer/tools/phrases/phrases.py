@@ -241,6 +241,22 @@ for fam, f in BOWED.items():
     plan[f"{fam}/chords"] = dict(family=fam, kind="chords", title=f"Double stops, {f['stop_names']}",
                                  notes=notes, join="detache")
 
+# Two histories for the same return stroke. No note placement, fade or state reset.
+cello = _string_desc("cello")
+change = 1.25
+for history in ("reversal", "rest"):
+    stem = f"cello/bow-{history}"
+    card = cello.lower_note_card("A3", bow_change_s=change, rest_first=history == "rest")
+    write(f"{OUT}/{stem}.performance", card.splitlines())
+    job(f"ensemble {stem}.wav --bow {stem}.performance --full-scale-pa {cello.meta['full_scale_pa']} --block {cello.meta['block_frames']}")
+plan["cello/bow-change"] = dict(
+    family="cello", kind="bow-change", title="Open A string, returning after sound or rest",
+    native="cello/bow-reversal.wav", rest="cello/bow-rest.wav", start_s=0.0,
+    seq=[("A3", change), ("A3", 2.5 - change)],
+    how="Each clip runs one open string and a single body resonance continuously. "
+        "The bow stays in contact. It either moves forward and slows to a stop or waits in place. "
+        "At 1.25 s the same return stroke begins in both runs. This is a mechanical demonstration.")
+
 # ---------------------------------------------------------------- flues (tin whistle, pan pipes)
 
 

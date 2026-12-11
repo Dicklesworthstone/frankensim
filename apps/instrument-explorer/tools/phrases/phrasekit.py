@@ -192,8 +192,13 @@ def place(out, x, at):
     return out
 
 
-def finish(pid, fam, kind, title, how, x, notes, f_hi, extra=None):
-    peak = np.max(np.abs(x)) or 1.0
+def finish(pid, fam, kind, title, how, x, notes, f_hi, extra=None, *, rest=None):
+    peak = np.max(np.abs(x))
+    if rest is not None:
+        if len(rest) != len(x):
+            raise ValueError(f"{pid}: rest control must use the same time span")
+        peak = max(peak, np.max(np.abs(rest)))
+    peak = peak or 1.0
     y = x / peak * 10 ** (-1 / 20)
     with wave.open(str(OUT / f"{pid}.wav"), "wb") as w:
         w.setnchannels(1)
@@ -206,6 +211,11 @@ def finish(pid, fam, kind, title, how, x, notes, f_hi, extra=None):
                duration_s=round(len(x) / SR, 3), f_lo_hz=f_lo, f_hi_hz=f_hi, range_db=RANGE_DB, notes=notes)
     if extra:
         doc.update(extra)
+    if rest is not None:
+        doc["rest_audio"] = f"{pid}-rest.wav"
+        with wave.open(str(OUT / doc["rest_audio"]), "wb") as w:
+            w.setparams((1, 2, SR, 0, "NONE", "not compressed"))
+            w.writeframes((rest / peak * 10 ** (-1 / 20) * 32767).astype("<i2").tobytes())
     return doc
 
 
@@ -247,10 +257,15 @@ def render_planned(pid, p):
     fam, kind = p["family"], p["kind"]
     sid = pid.replace("/", "__")
     f_hi = 12000.0
-    if "native" in p:  # one lip render; notes from its schedule
+    if "native" in p:  # one continuous render, notes from its schedule
         x, sr = load(p["native"])
+        rest = None
+        if "rest" in p:
+            rest, rest_sr = load(p["rest"])
+            if rest_sr != sr:
+                raise ValueError(f"{pid}: rest control uses a different sample rate")
         f_hi = min(f_hi, 0.45 * sr)
-        notes, t = [], 0.25
+        notes, t = [], p.get("start_s", 0.25)
         for note, d in p["seq"]:
             m = pitch(x, t + min(0.3, d * 0.45), t + d - 0.06, note)
             notes.append(dict(at=round(t, 3), dur=d, note=note, target_hz=round(hz(note), 2), **(m or {})))
@@ -260,7 +275,7 @@ def render_planned(pid, p):
                "for 30 ms, then attacks at 14 kPa and settles to that note's sustain pressure."
                if kind != "slur" else "The pressure stays at 14 kPa; only the lip tightens and relaxes, "
                "so the lip and the bore find each note themselves."))
-        return finish(sid, fam, kind, p["title"], how, x, notes, f_hi, dict(native=True))
+        return finish(sid, fam, kind, p["title"], how, x, notes, f_hi, dict(native=True), rest=rest)
     out = np.zeros(1)  # legato: one track, each vowel crossfaded into the last
     tracks = []  # otherwise one track per note, silenced when a later note takes its string (or, for winds, any note)
     notes = []
@@ -328,7 +343,7 @@ def render_planned(pid, p):
         for _, y in tracks:
             out[:len(y)] += y
     # a plan may say how its renders were made (another engine than the cards); otherwise the join's own text
-    return finish(sid, fam, kind, p["title"], p.get("how") or HOW[p["join"]], out, notes, f_hi)
+    return finish(sid, fam, kind, p["title"], p.get("how") or HOW[p["join"]], out, notes, f_hi, dict(native=False))
 
 
 def render_extra(e):

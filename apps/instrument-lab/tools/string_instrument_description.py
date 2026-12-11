@@ -312,13 +312,18 @@ class StringInstrumentDescription:
             )
         return set_down, card_onset_raw == "true"
 
-    def lower_note_card(self, note: str) -> str:
+    def lower_note_card(self, note: str, *, bow_change_s: Optional[float] = None,
+                        rest_first: bool = False) -> str:
         """Lower one note to its canonical card text.
 
         - `per_note_string`: lowers to `frankensim-material-strings-v3`.
         - `bowed_bank`: lowers to `frankensim-bowed-performance-v1` (bow schedule card).
         """
         m = self._merged_note(note)
+        if rest_first and bow_change_s is None:
+            raise ValueError("a rest control requires a bow change")
+        if bow_change_s is not None and self.mode == "per_note_string":
+            raise ValueError("a bow change requires a bowed instrument")
         if self.mode == "per_note_string":
             lines = [
                 m["schema"],
@@ -363,6 +368,24 @@ class StringInstrumentDescription:
         force = m["bow_force_N"]
         pos = m["bow_position_fraction"]
         speed = m["bow_speed_m_s"]
+        attack = m["bow_attack_s"]
+        events = [f"event\t0e0\t{attack}\tbow\t{speed}\t{force}\t{pos}"]
+        if bow_change_s is not None:
+            from render_material_strings import rust_e
+
+            # Come to rest at the change. Keep contact throughout and use the card's
+            # acceleration in both directions. Both histories share the entire return.
+            ramp = float(attack)
+            if not (0 < ramp and 2 * ramp <= bow_change_s <= float(m["bow_release_start_s"]) - ramp):
+                raise ValueError("bow change must allow time for attack, stop and return before release")
+            if rest_first:
+                events = []
+            else:
+                stop = rust_e(bow_change_s - ramp)
+                events.append(f"event\t{stop}\t{attack}\tbow\t0e0\t{force}\t{pos}")
+            speed = rust_e(-float(speed))
+            events.append(f"event\t{rust_e(bow_change_s)}\t{attack}\tbow\t{speed}\t{force}\t{pos}")
+        events.append(f"event\t{m['bow_release_start_s']}\t{m['bow_release_duration_s']}\tbow\t{speed}\t0e0\t{pos}")
         friction_line = (
             f"friction {m['legacy_friction']}"
             if "legacy_friction" in m
@@ -385,9 +408,8 @@ class StringInstrumentDescription:
             "tracks\t1",
             "track\tbow\tbow\t0",
             f"initial\tbow\t0e0\t{force}\t{pos}",
-            "events\t2",
-            f"event\t0e0\t{m['bow_attack_s']}\tbow\t{speed}\t{force}\t{pos}",
-            f"event\t{m['bow_release_start_s']}\t{m['bow_release_duration_s']}\tbow\t{speed}\t0e0\t{pos}",
+            f"events\t{len(events)}",
+            *events,
         ]
         return "\n".join(lines) + "\n"
 
@@ -480,7 +502,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     group.add_argument("--meta", metavar="FIELD", help="print one instrument.<FIELD> metadata value")
     group.add_argument("--lower", type=pathlib.Path, metavar="OUT_DIR", help="lower all note cards into OUT_DIR")
     group.add_argument("--note", help="print one lowered note card to stdout")
+    parser.add_argument("--bow-change-s", type=float, help="reverse the bow through zero speed at this time in seconds (--note)")
+    parser.add_argument("--rest-first", action="store_true", help="hold still until the return stroke (--bow-change-s)")
     args = parser.parse_args(argv)
+    if (args.bow_change_s is not None or args.rest_first) and args.note is None:
+        parser.error("bow controls require --note")
 
     desc = StringInstrumentDescription.load(args.description)
     if args.list_notes:
@@ -497,7 +523,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         count = desc.lower_all(args.lower)
         print(f"lowered {count} {desc.family} cards to {args.lower}")
     elif args.note is not None:
-        sys.stdout.write(desc.lower_note_card(args.note))
+        sys.stdout.write(desc.lower_note_card(args.note, bow_change_s=args.bow_change_s, rest_first=args.rest_first))
     return 0
 
 

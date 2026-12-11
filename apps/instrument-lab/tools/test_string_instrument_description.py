@@ -20,6 +20,28 @@ import string_instrument_description as sid
 
 
 class StringInstrumentDescriptionTests(unittest.TestCase):
+    def test_bow_change_keeps_contact_and_identical_return_after_rest(self) -> None:
+        desc = sid.StringInstrumentDescription.load(DESC_ROOT / "cello/description.tsv")
+        for note in desc.default_notes:
+            moving = desc.lower_note_card(note, bow_change_s=1.25)
+            rest = desc.lower_note_card(note, bow_change_s=1.25, rest_first=True)
+            header, forward = moving.split("events\t4\n")
+            control_header, backwards = rest.split("events\t2\n")
+            self.assertEqual(header, control_header)
+            self.assertTrue(backwards.startswith("event\t1.25e0\t1.5e-1\tbow\t-1.5e-1\t"))
+            self.assertEqual(forward.splitlines()[2:], backwards.splitlines())
+            commands = [list(map(float, row.split()[4:])) for row in forward.splitlines()]
+            self.assertEqual([c[0] for c in commands], [0.15, 0, -0.15, -0.15])
+            self.assertEqual(len({c[2] for c in commands}), 1)
+            self.assertEqual(len({c[1] for c in commands[:-1]}), 1)
+            self.assertEqual(commands[-1][1], 0)
+            self.assertEqual([float(r.split()[1]) for r in forward.splitlines()], [0, 1.1, 1.25, 2.5])
+        for change in (0.1, 2.4, float("nan")):
+            with self.assertRaisesRegex(ValueError, "bow change"):
+                desc.lower_note_card("A3", bow_change_s=change)
+        with self.assertRaisesRegex(ValueError, "rest control"):
+            desc.lower_note_card("A3", rest_first=True)
+
     def test_guitar_description_lowers_all_8_esteso_cards_byte_for_byte(self) -> None:
         desc_path = DESC_ROOT / "guitar/description.tsv"
         desc = sid.StringInstrumentDescription.load(desc_path)
