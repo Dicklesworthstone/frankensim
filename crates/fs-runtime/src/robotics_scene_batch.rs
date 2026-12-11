@@ -380,6 +380,16 @@ enum SceneBatchTask {
         specs: Vec<DomainRandomizationSpec>,
         quarantined: Vec<bool>,
     },
+    EvaluateFlatTactilePatchAtSite {
+        site_name: String,
+        nx: usize,
+        ny: usize,
+        half_x: f64,
+        half_y: f64,
+        plane_z: f64,
+        with_slip: bool,
+        quarantined: Vec<bool>,
+    },
 }
 
 enum SceneBatchOutcome {
@@ -1235,6 +1245,56 @@ impl LoadedRoboticsSceneBatch {
             .into_iter()
             .map(SceneBatchOutcome::into_sensors)
             .collect()
+    }
+
+    /// Evaluate a flat rectangular tactile taxel patch (`nx × ny` taxels on local
+    /// `z = plane_z` over `[-half_x, +half_x] × [-half_y, +half_y]`) anchored at named
+    /// `<site name="site_name"/>` in parallel across every non-quarantined environment.
+    ///
+    /// Guarantees `0`-ULP bit-exact parity across `1` vs `N` workers and pre-validates
+    /// patch geometry without quarantining healthy environments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_flat_tactile_patch_at_site_all(
+        &mut self,
+        site_name: &str,
+        nx: usize,
+        ny: usize,
+        half_x: f64,
+        half_y: f64,
+        plane_z: f64,
+        with_slip: bool,
+    ) -> Result<Vec<Result<Vec<f64>, RoboticsImportError>>, RoboticsImportError> {
+        if nx == 0 || ny == 0 {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "tactile_patch",
+                detail: "flat tactile patch resolution nx and ny must be >= 1".to_owned(),
+            });
+        }
+        if !(half_x.is_finite() && half_y.is_finite() && plane_z.is_finite())
+            || half_x < 0.0
+            || half_y < 0.0
+        {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "tactile_patch",
+                detail: "flat tactile patch extents/plane_z must be finite with half_x,half_y >= 0"
+                    .to_owned(),
+            });
+        }
+        let task = SceneBatchTask::EvaluateFlatTactilePatchAtSite {
+            site_name: site_name.to_owned(),
+            nx,
+            ny,
+            half_x,
+            half_y,
+            plane_z,
+            with_slip,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_vec_f64)
+            .collect())
     }
 
     /// Render selected multi-channel VLA/RL vision buffers (`DEPTH`, `DISTANCE`,
@@ -2782,6 +2842,40 @@ fn execute_one(
                     panicked: false,
                 },
                 Err(_) => SceneBatchOutcome::FwdInvAudit {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::EvaluateFlatTactilePatchAtSite {
+            site_name,
+            nx,
+            ny,
+            half_x,
+            half_y,
+            plane_z,
+            with_slip,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::VecF64 {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| {
+                guard.evaluate_flat_tactile_patch_at_site(
+                    site_name, *nx, *ny, *half_x, *half_y, *plane_z, *with_slip,
+                )
+            })) {
+                Ok(result) => SceneBatchOutcome::VecF64 {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::VecF64 {
                     result: Err(panic_err()),
                     panicked: true,
                 },
@@ -4387,5 +4481,67 @@ endsolid cube
                 .is_err()
         );
         assert_eq!(b4.with_scene(0, |s| s.world.time_s()).unwrap(), t_before);
+    }
+
+    #[test]
+    fn batch_parallel_flat_tactile_patch_at_site_has_zero_ulp_worker_parity() {
+        let xml = r#"
+<mujoco model="batch_tactile_patch">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.6 0.005 0.0001"/>
+    <body name="probe" pos="0 0 -0.006">
+      <joint name="j_x" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.01 0.01 0.01"/>
+      <geom name="pad_skin" type="sphere" size="0.01" contype="0" conaffinity="0"/>
+      <site name="pad_site" pos="0 0 0"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut b1 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("b1");
+        let mut b4 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("b4");
+        for e in 0..4 {
+            let vx = 0.1 * (e as f64 + 1.0);
+            b1.with_scene_mut(e, |s| s.world.reset_state(0.0, &[0.0], &[vx]))
+                .unwrap()
+                .unwrap();
+            b4.with_scene_mut(e, |s| s.world.reset_state(0.0, &[0.0], &[vx]))
+                .unwrap()
+                .unwrap();
+        }
+        let p1 = b1
+            .evaluate_flat_tactile_patch_at_site_all("pad_site", 2, 2, 0.005, 0.005, 0.0, true)
+            .expect("p1");
+        let p4 = b4
+            .evaluate_flat_tactile_patch_at_site_all("pad_site", 2, 2, 0.005, 0.005, 0.0, true)
+            .expect("p4");
+        for e in 0..4 {
+            let v1 = p1[e].as_ref().expect("env ok");
+            let v4 = p4[e].as_ref().expect("env ok");
+            assert_eq!(v1, v4, "0-ULP 1-vs-4 tactile patch parity env {e}");
+            assert_eq!(v1.len(), 12);
+            assert!((v1[0] - 0.006).abs() < 1.0e-12);
+            let expected_slip = -0.1 * (e as f64 + 1.0);
+            assert!((v1[4] - expected_slip).abs() < 1.0e-12);
+        }
+        assert!(
+            b4.evaluate_flat_tactile_patch_at_site_all("pad_site", 0, 2, 0.01, 0.01, 0.0, false)
+                .is_err()
+        );
     }
 }

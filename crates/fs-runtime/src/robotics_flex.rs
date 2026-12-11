@@ -1882,6 +1882,7 @@ impl LoadedFlexRoboticsScene {
                         continue;
                     }
                     let spec = self.scene.sensor_bank.scene.sites[site];
+                    let site_mocap = self.scene.site_mocap_body(site);
                     let site_world = match spec.body {
                         None => spec.local_pose,
                         Some(li) => self
@@ -1903,7 +1904,7 @@ impl LoadedFlexRoboticsScene {
                         let Some(wg) = self.scene.world.geom(c.geom_id) else {
                             continue;
                         };
-                        if wg.link != spec.body {
+                        if wg.link != spec.body || wg.mocap_body != site_mocap {
                             continue;
                         }
                         let dp = [
@@ -2321,14 +2322,26 @@ impl LoadedFlexRoboticsScene {
         Ok(bank)
     }
 
-    /// Evaluate all rigid + deformable sensors (including `<touch>` and `<rangefinder>`
-    /// against live 1D/2D/3D `<flexcomp>` deformables) and record the noiseless readouts
-    /// into `bank` at `self.time_s()`.
+    /// Evaluate all rigid + deformable sensors (including `<touch>`, `<rangefinder>`,
+    /// and `<tactile>` against live 1D/2D/3D `<flexcomp>` deformables) and record the
+    /// noiseless readouts into `bank` at `self.time_s()`.
     pub fn record_sensor_bank(
         &mut self,
         bank: &mut RoboticsSensorBank,
     ) -> Result<usize, FlexCompRuntimeError> {
-        let mut raw = vec![0.0_f64; self.scene.sensor_bank.total_dim];
+        let expected = self.scene.sensor_bank.total_dim;
+        if bank.total_dim() != expected {
+            return Err(RoboticsImportError::from(crate::RuntimeRefusal::new(
+                "sensor-dim-mismatch",
+                "sensors",
+                format!(
+                    "sensor bank total_dim {} does not match scene sensor_bank total_dim {expected}",
+                    bank.total_dim()
+                ),
+            ))
+            .into());
+        }
+        let mut raw = vec![0.0_f64; expected];
         self.evaluate_sensors(&mut raw)?;
         let written = bank
             .record_all(self.scene.world.time_s(), &raw)
@@ -5025,8 +5038,6 @@ fn unit_tri_normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
     }
 }
 
-/// Exact Ericson Voronoi-region closest point on triangle `(a, b, c)` returning
-/// `(closest_point, [w_a, w_b, w_c])` with `w_k >= 0` and `w_a + w_b + w_c == 1`.
 /// Exact barycentric containment test for point `p` inside tetrahedron `(a, b, c, d)`.
 /// Returns `Some([w0, w1, w2, w3])` with `sum(w) == 1` when `p` lies inside or on the boundary.
 #[inline]
@@ -5212,6 +5223,8 @@ fn eval_taxel_vs_flexcomp(
     }
 }
 
+/// Exact Ericson Voronoi-region closest point on triangle `(a, b, c)` returning
+/// `(closest_point, [w_a, w_b, w_c])` with `w_k >= 0` and `w_a + w_b + w_c == 1`.
 fn closest_point_on_triangle(
     p: [f64; 3],
     a: [f64; 3],

@@ -46,6 +46,7 @@ use crate::robotics_import::{
 };
 pub use crate::robotics_scene_batch::DomainRandomizationSpec;
 use crate::robotics_sensors::RoboticsSensorBank;
+use crate::robotics_world::SpatialJacobian;
 use crate::robotics_world_batch::{BatchPoolStats, DEFAULT_SPIN_BEFORE_PARK_US};
 
 const SPIN_CHECK_STRIDE: u32 = 32;
@@ -97,6 +98,41 @@ enum FlexBatchTask {
         flex_idx: usize,
         quarantined: Vec<bool>,
     },
+    EvalSensors {
+        quarantined: Vec<bool>,
+    },
+    EvaluateFlatTactilePatchAtSite {
+        site_name: String,
+        nx: usize,
+        ny: usize,
+        half_x: f64,
+        half_y: f64,
+        plane_z: f64,
+        with_slip: bool,
+        quarantined: Vec<bool>,
+    },
+    BodyPosesByName {
+        body_name: String,
+        quarantined: Vec<bool>,
+    },
+    SitePosesByName {
+        site_name: String,
+        quarantined: Vec<bool>,
+    },
+    SiteJacobiansByName {
+        site_name: String,
+        quarantined: Vec<bool>,
+    },
+    FullMassMatrices {
+        quarantined: Vec<bool>,
+    },
+    BiasForces {
+        quarantined: Vec<bool>,
+    },
+    InverseDynamicsRne {
+        qaccs: Vec<Vec<f64>>,
+        quarantined: Vec<bool>,
+    },
     ResetNeutralAll,
     ResetKeyframeAll {
         names: Vec<String>,
@@ -129,6 +165,18 @@ enum FlexBatchOutcome {
         result: Result<[f64; 3], FlexCompRuntimeError>,
         panicked: bool,
     },
+    Pose {
+        result: Result<Se3, FlexCompRuntimeError>,
+        panicked: bool,
+    },
+    Jacobian {
+        result: Result<SpatialJacobian, FlexCompRuntimeError>,
+        panicked: bool,
+    },
+    VecF64 {
+        result: Result<Vec<f64>, FlexCompRuntimeError>,
+        panicked: bool,
+    },
     Unit {
         result: Result<(), FlexCompRuntimeError>,
         panicked: bool,
@@ -147,7 +195,10 @@ impl FlexBatchOutcome {
             Self::StepObserveAndRender { quarantine, .. } => (*quarantine).then_some(true),
             Self::CameraFrame { panicked, .. }
             | Self::StereoCameraPair { panicked, .. }
-            | Self::Point3 { panicked, .. } => panicked.then_some(true),
+            | Self::Point3 { panicked, .. }
+            | Self::Pose { panicked, .. }
+            | Self::Jacobian { panicked, .. }
+            | Self::VecF64 { panicked, .. } => panicked.then_some(true),
             Self::Unit { result, panicked } => {
                 if *panicked {
                     Some(true)
@@ -206,6 +257,27 @@ impl FlexBatchOutcome {
         match self {
             Self::Point3 { result, .. } => result,
             _ => unreachable!("point3 dispatch always produces Point3 outcomes"),
+        }
+    }
+
+    fn into_pose(self) -> Result<Se3, FlexCompRuntimeError> {
+        match self {
+            Self::Pose { result, .. } => result,
+            _ => unreachable!("pose dispatch always produces Pose outcomes"),
+        }
+    }
+
+    fn into_jacobian(self) -> Result<SpatialJacobian, FlexCompRuntimeError> {
+        match self {
+            Self::Jacobian { result, .. } => result,
+            _ => unreachable!("jacobian dispatch always produces Jacobian outcomes"),
+        }
+    }
+
+    fn into_vec_f64(self) -> Result<Vec<f64>, FlexCompRuntimeError> {
+        match self {
+            Self::VecF64 { result, .. } => result,
+            _ => unreachable!("vec_f64 dispatch always produces VecF64 outcomes"),
         }
     }
 
@@ -964,6 +1036,166 @@ impl LoadedFlexRoboticsSceneBatch {
             .collect()
     }
 
+    /// Evaluate all declared rigid + deformable sensors (`<touch>`, `<rangefinder>`,
+    /// `<tactile>`, and rigid stages) in parallel across every non-quarantined environment
+    /// with `0`-ULP `1`-vs-`N` worker parity.
+    pub fn evaluate_sensors_all(&mut self) -> Vec<Result<Vec<f64>, FlexCompRuntimeError>> {
+        let task = FlexBatchTask::EvalSensors {
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_vec_f64)
+            .collect()
+    }
+
+    /// Evaluate a flat rectangular vertex-based tactile taxel grid (`nx × ny` taxels on
+    /// local `z = plane_z` over `[-half_x, +half_x] × [-half_y, +half_y]`) anchored at
+    /// named `<site name="site_name"/>` against BOTH rigid geoms AND live 1D/2D/3D
+    /// `<flexcomp>` deformables in parallel across every non-quarantined environment.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_flat_tactile_patch_at_site_all(
+        &mut self,
+        site_name: &str,
+        nx: usize,
+        ny: usize,
+        half_x: f64,
+        half_y: f64,
+        plane_z: f64,
+        with_slip: bool,
+    ) -> Result<Vec<Result<Vec<f64>, FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if nx == 0 || ny == 0 {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "tactile_patch",
+                detail: "flat tactile patch resolution nx and ny must be >= 1".to_owned(),
+            });
+        }
+        if !(half_x.is_finite() && half_y.is_finite() && plane_z.is_finite())
+            || half_x < 0.0
+            || half_y < 0.0
+        {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "tactile_patch",
+                detail: "flat tactile patch extents/plane_z must be finite with half_x,half_y >= 0"
+                    .to_owned(),
+            });
+        }
+        let task = FlexBatchTask::EvaluateFlatTactilePatchAtSite {
+            site_name: site_name.to_owned(),
+            nx,
+            ny,
+            half_x,
+            half_y,
+            plane_z,
+            with_slip,
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_vec_f64)
+            .collect())
+    }
+
+    /// Query world-frame pose `Se3` of named body `body_name` in parallel across every
+    /// non-quarantined deformable environment.
+    pub fn body_poses_by_name_all(
+        &mut self,
+        body_name: &str,
+    ) -> Vec<Result<Se3, FlexCompRuntimeError>> {
+        let task = FlexBatchTask::BodyPosesByName {
+            body_name: body_name.to_owned(),
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_pose)
+            .collect()
+    }
+
+    /// Query world-frame pose `Se3` of named `<site>` `site_name` in parallel across every
+    /// non-quarantined deformable environment.
+    pub fn site_poses_by_name_all(
+        &mut self,
+        site_name: &str,
+    ) -> Vec<Result<Se3, FlexCompRuntimeError>> {
+        let task = FlexBatchTask::SitePosesByName {
+            site_name: site_name.to_owned(),
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_pose)
+            .collect()
+    }
+
+    /// Query `6 × nv` world-frame spatial Jacobian at named `<site>` `site_name`
+    /// (MuJoCo `mj_jacSite`) in parallel across every non-quarantined environment.
+    pub fn site_jacobians_by_name_all(
+        &mut self,
+        site_name: &str,
+    ) -> Vec<Result<SpatialJacobian, FlexCompRuntimeError>> {
+        let task = FlexBatchTask::SiteJacobiansByName {
+            site_name: site_name.to_owned(),
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_jacobian)
+            .collect()
+    }
+
+    /// Query row-major `nv × nv` symmetric positive-definite mass matrix `M(q)`
+    /// (MuJoCo `mj_fullM`) in parallel across every non-quarantined environment.
+    pub fn full_mass_matrices_all(&mut self) -> Vec<Result<Vec<f64>, FlexCompRuntimeError>> {
+        let task = FlexBatchTask::FullMassMatrices {
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_vec_f64)
+            .collect()
+    }
+
+    /// Query generalized bias forces `qfrc_bias = C(q, v) v + g(q)` in parallel across
+    /// every non-quarantined environment.
+    pub fn bias_forces_all(&mut self) -> Vec<Result<Vec<f64>, FlexCompRuntimeError>> {
+        let task = FlexBatchTask::BiasForces {
+            quarantined: self.quarantined.clone(),
+        };
+        self.dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_vec_f64)
+            .collect()
+    }
+
+    /// Evaluate smooth inverse dynamics `τ = M(q) qacc + C(q, v) v + g(q)` (MuJoCo `mj_rne`)
+    /// in parallel across every non-quarantined environment.
+    pub fn inverse_dynamics_rne_all(
+        &mut self,
+        qaccs: &[Vec<f64>],
+    ) -> Result<Vec<Result<Vec<f64>, FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if qaccs.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "qaccs",
+                detail: format!(
+                    "expected {} qacc vectors, got {}",
+                    self.env_count(),
+                    qaccs.len()
+                ),
+            });
+        }
+        let task = FlexBatchTask::InverseDynamicsRne {
+            qaccs: qaccs.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_vec_f64)
+            .collect())
+    }
+
     /// Reset every environment in parallel to its neutral state and clear quarantine on success.
     pub fn reset_to_neutral_all(&mut self) -> Vec<Result<(), FlexCompRuntimeError>> {
         self.dispatch(FlexBatchTask::ResetNeutralAll)
@@ -1617,6 +1849,240 @@ fn execute_one(
                 },
             }
         }
+        FlexBatchTask::EvalSensors { quarantined } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::VecF64 {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut obs = vec![0.0_f64; scene.scene.sensor_bank.total_dim];
+                if !obs.is_empty() {
+                    scene.evaluate_sensors(&mut obs)?;
+                }
+                Ok(obs)
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::VecF64 {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::VecF64 {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::EvaluateFlatTactilePatchAtSite {
+            site_name,
+            nx,
+            ny,
+            half_x,
+            half_y,
+            plane_z,
+            with_slip,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::VecF64 {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene.evaluate_flat_tactile_patch_at_site(
+                    site_name, *nx, *ny, *half_x, *half_y, *plane_z, *with_slip,
+                )
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::VecF64 {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::VecF64 {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::BodyPosesByName {
+            body_name,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::Pose {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene
+                    .scene
+                    .body_pose_by_name(body_name)
+                    .map_err(FlexCompRuntimeError::from)
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::Pose {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::Pose {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::SitePosesByName {
+            site_name,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::Pose {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene
+                    .scene
+                    .site_pose_by_name(site_name)
+                    .map_err(FlexCompRuntimeError::from)
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::Pose {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::Pose {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::SiteJacobiansByName {
+            site_name,
+            quarantined,
+        } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::Jacobian {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene
+                    .scene
+                    .site_jacobian_by_name(site_name)
+                    .map_err(FlexCompRuntimeError::from)
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::Jacobian {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::Jacobian {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::FullMassMatrices { quarantined } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::VecF64 {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene
+                    .scene
+                    .full_mass_matrix()
+                    .map_err(FlexCompRuntimeError::from)
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::VecF64 {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::VecF64 {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::BiasForces { quarantined } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::VecF64 {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene
+                    .scene
+                    .bias_forces()
+                    .map_err(FlexCompRuntimeError::from)
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::VecF64 {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::VecF64 {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        FlexBatchTask::InverseDynamicsRne { qaccs, quarantined } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::VecF64 {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                scene
+                    .scene
+                    .inverse_dynamics_rne(&qaccs[env_id])
+                    .map_err(FlexCompRuntimeError::from)
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::VecF64 {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::VecF64 {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
         FlexBatchTask::ResetNeutralAll => {
             let res = catch_unwind(AssertUnwindSafe(|| {
                 let mut scene = scene_lock
@@ -2208,5 +2674,108 @@ mod tests {
         let bad_res = b4.apply_domain_randomization_all(&bad).unwrap();
         assert!(bad_res[0].is_err());
         assert!((b4.with_scene(0, |s| s.flex_friction(0).unwrap()).unwrap() - 0.05).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn flex_batch_parallel_tactile_sensors_and_wbc_have_zero_ulp_worker_parity() {
+        let xml = r#"
+<mujoco model="flex_batch_tactile_wbc">
+  <compiler angle="radian" discardvisual="true"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <asset>
+    <mesh name="tip_mesh" vertex="0 0 0  0 0 0.50" face=""/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 -1.0" size="5 5 0.1" friction="0.6 0.005 0.0001"/>
+    <body name="probe" pos="0 0 0.20">
+      <joint name="j_x" type="slide" axis="1 0 0"/>
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.01 0.01 0.01"/>
+      <geom name="pad_skin" type="sphere" size="0.01" contype="0" conaffinity="0"/>
+      <site name="pad_site" pos="0 0 0"/>
+    </body>
+    <flexcomp name="soft_cube" type="grid" dim="3" count="2 2 2"
+              spacing="0.10 0.10 0.10" pos="0 0 0.20" mass="0.4"
+              radius="0.01" dof="full">
+      <elasticity young="4.0e4" poisson="0.3" damping="0.02"/>
+      <contact friction="0.6"/>
+    </flexcomp>
+  </worldbody>
+  <sensor>
+    <tactile name="s_pad" geom="pad_skin" mesh="tip_mesh"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut b1 = LoadedFlexRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("b1");
+        let mut b4 = LoadedFlexRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("b4");
+        for e in 0..4 {
+            let vx = 0.2 * (e as f64 + 1.0);
+            b1.with_scene_mut(e, |s| s.scene.world.reset_state(0.0, &[0.0], &[vx]))
+                .unwrap()
+                .unwrap();
+            b4.with_scene_mut(e, |s| s.scene.world.reset_state(0.0, &[0.0], &[vx]))
+                .unwrap()
+                .unwrap();
+        }
+
+        let s1 = b1.evaluate_sensors_all();
+        let s4 = b4.evaluate_sensors_all();
+        let p1 = b1
+            .evaluate_flat_tactile_patch_at_site_all("pad_site", 1, 1, 0.0, 0.0, 0.0, true)
+            .expect("p1");
+        let p4 = b4
+            .evaluate_flat_tactile_patch_at_site_all("pad_site", 1, 1, 0.0, 0.0, 0.0, true)
+            .expect("p4");
+        let bp1 = b1.body_poses_by_name_all("probe");
+        let bp4 = b4.body_poses_by_name_all("probe");
+        let sp1 = b1.site_poses_by_name_all("pad_site");
+        let sp4 = b4.site_poses_by_name_all("pad_site");
+        let sj1 = b1.site_jacobians_by_name_all("pad_site");
+        let sj4 = b4.site_jacobians_by_name_all("pad_site");
+        let m1 = b1.full_mass_matrices_all();
+        let m4 = b4.full_mass_matrices_all();
+        let bf1 = b1.bias_forces_all();
+        let bf4 = b4.bias_forces_all();
+        let qaccs = vec![vec![2.0], vec![4.0], vec![6.0], vec![8.0]];
+        let rne1 = b1.inverse_dynamics_rne_all(&qaccs).expect("rne1");
+        let rne4 = b4.inverse_dynamics_rne_all(&qaccs).expect("rne4");
+
+        for e in 0..4 {
+            assert_eq!(s1[e].as_ref().unwrap(), s4[e].as_ref().unwrap());
+            assert!((s4[e].as_ref().unwrap()[0] - 0.06).abs() < 1.0e-9);
+            assert_eq!(s4[e].as_ref().unwrap()[1], 0.0);
+            let pv1 = p1[e].as_ref().unwrap();
+            let pv4 = p4[e].as_ref().unwrap();
+            assert_eq!(pv1, pv4);
+            assert!((pv4[0] - 0.06).abs() < 1.0e-9);
+            assert!((pv4[1] + 0.2 * (e as f64 + 1.0)).abs() < 1.0e-9);
+            assert_eq!(
+                bp1[e].as_ref().unwrap().translation(),
+                bp4[e].as_ref().unwrap().translation()
+            );
+            assert_eq!(
+                sp1[e].as_ref().unwrap().translation(),
+                sp4[e].as_ref().unwrap().translation()
+            );
+            assert_eq!(sj1[e].as_ref().unwrap().jac_lin, sj4[e].as_ref().unwrap().jac_lin);
+            assert_eq!(m1[e].as_ref().unwrap(), m4[e].as_ref().unwrap());
+            assert!((m4[e].as_ref().unwrap()[0] - 0.5).abs() < 1.0e-12);
+            assert_eq!(bf1[e].as_ref().unwrap(), bf4[e].as_ref().unwrap());
+            assert_eq!(rne1[e].as_ref().unwrap(), rne4[e].as_ref().unwrap());
+            assert!((rne4[e].as_ref().unwrap()[0] - 0.5 * qaccs[e][0]).abs() < 1.0e-12);
+        }
     }
 }

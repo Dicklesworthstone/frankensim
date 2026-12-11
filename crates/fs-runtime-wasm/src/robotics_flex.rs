@@ -12,6 +12,7 @@
 #![warn(missing_docs)]
 
 use core::fmt::Write as _;
+use std::collections::VecDeque;
 
 use fs_ga::{Quat, Se3, So3, Vec3};
 use fs_mbd::articulated::fluid::FluidMedium;
@@ -40,6 +41,10 @@ use crate::robotics::{
     cols_3xnv_to_row_major, parse_sensor_sampling_spec, serialize_custom_data_json,
     serialize_debug_scene_json, spatial_jacobian_to_row_major,
 };
+
+/// Default bounded timeline scrub history ring length for [`WasmFlexRoboticsScene`]
+/// (`64` full rigid + deformable 0-ULP checkpoints with branch-on-resume).
+const DEFAULT_WASM_FLEX_HISTORY_FRAMES: usize = 64;
 
 fn flex_err(code: &'static str, stage: &'static str, detail: impl Into<String>) -> String {
     RuntimeRefusal::new(code, stage, detail).to_json()
@@ -178,6 +183,8 @@ impl WasmFlexRoboticsCheckpoint {
 pub struct WasmFlexRoboticsScene {
     inner: LoadedFlexRoboticsScene,
     pacer: StepControl,
+    history: VecDeque<(LoadedFlexRoboticsCheckpoint, u64)>,
+    history_cursor: usize,
     sensor_buf: Vec<f64>,
     delayed_sensors: Option<RoboticsSensorBank>,
     delayed_default_sampling: Option<SensorSamplingSpec>,
@@ -205,9 +212,13 @@ impl WasmFlexRoboticsScene {
         } else {
             None
         };
+        let mut history = VecDeque::with_capacity(DEFAULT_WASM_FLEX_HISTORY_FRAMES);
+        history.push_back((inner.checkpoint_full(), 0));
         Ok(Self {
             inner,
             pacer,
+            history,
+            history_cursor: 0,
             sensor_buf: vec![0.0_f64; sensor_dim],
             delayed_sensors,
             delayed_default_sampling: None,
@@ -249,6 +260,25 @@ impl WasmFlexRoboticsScene {
         self.last_total_reaction_norm_n = 0.0;
         self.last_total_plastic_dissipated_j = 0.0;
         self.last_total_yielded_elements = 0;
+    }
+
+    fn record_current_history_frame(&mut self) {
+        if self.history_cursor + 1 < self.history.len() {
+            self.history.truncate(self.history_cursor + 1);
+        }
+        if self.history.len() >= DEFAULT_WASM_FLEX_HISTORY_FRAMES {
+            let _ = self.history.pop_front();
+        }
+        self.history
+            .push_back((self.inner.checkpoint_full(), self.steps));
+        self.history_cursor = self.history.len() - 1;
+    }
+
+    fn reset_history_to_current(&mut self) {
+        self.history.clear();
+        self.history
+            .push_back((self.inner.checkpoint_full(), self.steps));
+        self.history_cursor = 0;
     }
 }
 
@@ -794,6 +824,7 @@ impl WasmFlexRoboticsScene {
         self.last_total_plastic_dissipated_j = rep.total_plastic_dissipated_j;
         self.last_total_yielded_elements = rep.total_yielded_elements;
         self.record_delayed_sensors_if_active()?;
+        self.record_current_history_frame();
         Ok(self.steps)
     }
 
@@ -886,6 +917,56 @@ impl WasmFlexRoboticsScene {
         self.pacer
             .set_speed_scale(speed_scale)
             .map_err(|e| flex_err("invalid-speed-scale", "control", e.to_string()))
+    }
+
+    /// Number of valid 0-ULP timeline snapshots currently stored in scrub history.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = historyLen))]
+    #[must_use]
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// Current logical timeline cursor (`0` = oldest, `historyLen() - 1` = tip).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = historyCursor))]
+    #[must_use]
+    pub fn history_cursor(&self) -> usize {
+        self.history_cursor
+    }
+
+    /// Scrub the live rigid + deformable scene to logical history index `logical_idx`
+    /// (clamped to `[0, historyLen() - 1]`) with 0-ULP replay fidelity and pause pacing.
+    /// Stepping forward from an earlier cursor truncates the old future branch cleanly.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = scrubHistoryTo))]
+    pub fn scrub_history_to(&mut self, logical_idx: usize) -> Result<bool, String> {
+        if self.history.is_empty() {
+            return Ok(false);
+        }
+        let target = logical_idx.min(self.history.len() - 1);
+        let (cp, steps) = &self.history[target];
+        self.inner
+            .restore_full(cp)
+            .map_err(|e| flex_err("history-scrub-failed", "history", e.to_string()))?;
+        self.steps = *steps;
+        self.history_cursor = target;
+        self.pacer.clear_divergence();
+        self.pacer.pause();
+        self.clear_step_stats();
+        self.reseed_delayed_sensors_if_active()?;
+        Ok(true)
+    }
+
+    /// Scrub the live rigid + deformable scene by signed offset `delta` frames
+    /// (clamped to `[0, historyLen() - 1]`) and pause pacing.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = scrubHistoryBy))]
+    pub fn scrub_history_by(&mut self, delta: isize) -> Result<bool, String> {
+        if self.history.is_empty() {
+            return Ok(false);
+        }
+        let max_idx = (self.history.len() - 1) as isize;
+        let next = (self.history_cursor as isize)
+            .saturating_add(delta)
+            .clamp(0, max_idx) as usize;
+        self.scrub_history_to(next)
     }
 
     /// Copy of the live articulated generalized position vector `qpos`.
@@ -1146,7 +1227,9 @@ impl WasmFlexRoboticsScene {
         self.steps = 0;
         self.pacer.clear_divergence();
         self.clear_step_stats();
-        self.reseed_delayed_sensors_if_active()
+        self.reseed_delayed_sensors_if_active()?;
+        self.reset_history_to_current();
+        Ok(())
     }
 
     /// Reset rigid bodies, actuators, mocap bodies, and deformables to named `<keyframe>`.
@@ -1158,7 +1241,9 @@ impl WasmFlexRoboticsScene {
         self.steps = 0;
         self.pacer.clear_divergence();
         self.clear_step_stats();
-        self.reseed_delayed_sensors_if_active()
+        self.reseed_delayed_sensors_if_active()?;
+        self.reset_history_to_current();
+        Ok(())
     }
 
     /// Returns `true` when this deformable scene has an active delayed/multi-rate/noisy
@@ -2704,5 +2789,35 @@ mod tests {
             "3D soft solid tactile depth expected 0.030 m, got {}",
             soft_patch[0]
         );
+
+        // 0-ULP branch-on-resume timeline scrubbing across rigid + deformable state!
+        assert_eq!(scene.history_len(), 9);
+        assert_eq!(scene.history_cursor(), 8);
+        let flex_pos_at_step_3_ref = {
+            let mut probe_ref = WasmFlexRoboticsScene::from_mjcf(xml).expect("ref scene");
+            for _ in 0..3 {
+                probe_ref.step_ctrl_default(&[0.0]).expect("ref step");
+            }
+            probe_ref.flex_positions_flat(0).expect("ref flex pos")
+        };
+        assert!(scene.scrub_history_by(-5).expect("scrub back 5 to step 3"));
+        assert_eq!(scene.history_cursor(), 3);
+        assert_eq!(scene.steps(), 3);
+        assert!(scene.is_paused(), "scrub must pause continuous pacing");
+        assert_eq!(
+            scene.flex_positions_flat(0).expect("scrubbed flex pos"),
+            flex_pos_at_step_3_ref,
+            "scrubbing deformable timeline must reproduce 0-ULP exact node positions"
+        );
+        // Stepping forward with a different actuator torque forks a new branch & drops old future!
+        scene.step_ctrl_default(&[3.0]).expect("branch step");
+        assert_eq!(scene.history_len(), 5);
+        assert_eq!(scene.history_cursor(), 4);
+        assert_eq!(scene.steps(), 4);
+        // Reset cleanly collapses history back to frame 0.
+        scene.reset_to_neutral().expect("reset neutral");
+        assert_eq!(scene.history_len(), 1);
+        assert_eq!(scene.history_cursor(), 0);
+        assert_eq!(scene.steps(), 0);
     }
 }

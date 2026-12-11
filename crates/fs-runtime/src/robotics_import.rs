@@ -3300,6 +3300,14 @@ impl LoadedRoboticsScene {
         &self.compiled_tactile_sensors
     }
 
+    #[cfg(feature = "robotics-flex")]
+    pub(crate) fn site_mocap_body(&self, site_idx: usize) -> Option<usize> {
+        self.mocap_sensor_sites
+            .iter()
+            .find(|&&(s, _, _)| s == site_idx)
+            .map(|&(_, mid, _)| mid)
+    }
+
     pub(crate) fn resolve_site_owner_pose(
         &self,
         site_name: &str,

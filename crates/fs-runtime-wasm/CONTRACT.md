@@ -84,6 +84,8 @@
   drag arrows),
   `step_ctrl`, `step_ctrl_default`, `step_interactive_frame`,
   `set_paused`/`is_paused`/`request_single_step`/`set_speed_scale`,
+  `history_len`/`history_cursor`/`scrub_history_to`/`scrub_history_by` (bounded
+  0-ULP branch-on-resume rigid+deformable timeline scrubbing),
   `set_two_way_rigid_coupling`,
   `set_enable_self_collision`, `set_enable_flex_to_flex_contact`,
   `set_mocap_pose`/`reset_mocap_pose`, `qpos`/`qvel`/`link_poses_flat`/
