@@ -286,18 +286,17 @@ impl WorldShape {
             }
             Self::HeightField(hf) => {
                 let ext = hf.extent();
-                let z_hi = ext.elev_scale_m.max(1.0);
                 let z_lo = -ext.base_thickness_m;
+                let z_hi = hf.max_elevation_m().max(z_lo);
                 let hx = ext.size_x_m;
                 let hy = ext.size_y_m;
                 let hz = 0.5 * (z_hi - z_lo);
                 let cz = 0.5 * (z_hi + z_lo);
+                let mz = z_hi.abs().max(z_lo.abs());
                 SapGeomShape::Bounded {
                     local_center: [0.0, 0.0, cz],
                     local_half_extents: [hx, hy, hz],
-                    bounding_radius: det::sqrt(
-                        hx * hx + hy * hy + z_hi.abs().max(z_lo.abs()).powi(2),
-                    ),
+                    bounding_radius: det::sqrt(hx * hx + hy * hy + mz * mz),
                 }
             }
             Self::ParametricSdf(p) => {
@@ -5961,9 +5960,9 @@ impl RoboticsWorld {
     }
 
     /// Evaluate a vertex-based [`TactileTaxelSensor`] (`mjSENS_TACTILE`) mounted on
-    /// `(owner_link, local_pose)` against all colliding primitives, [`ParametricSdf`]
-    /// (`Torus`, `Bowl`, `Bolt`, `Nut`, `InvoluteGear`), and [`OctreeSdf`] geoms
-    /// registered in this world.
+    /// `(owner_link, local_pose)` against all colliding primitives, [`ConvexHull`],
+    /// [`HeightFieldChart`], [`ParametricSdf`] (`Torus`, `Bowl`, `Bolt`, `Nut`,
+    /// `InvoluteGear`), and [`OctreeSdf`] geoms registered in this world.
     ///
     /// - Visual-only geoms (`contype == 0 && conaffinity == 0`) and sibling collision
     ///   geoms welded onto the same dynamic `owner_link` are excluded automatically
@@ -5972,7 +5971,7 @@ impl RoboticsWorld {
     /// - Moving-surface [`GeomSurfaceVelocity`] on conveyor belts, powered rollers, and
     ///   turntables is folded into each target's world [`TactileRigidTwist`] so 3-channel
     ///   taxels measure true surface slip velocity.
-    /// - Unsupported shapes (`HeightField`, `Hull`, `TriangleMesh`) are gracefully
+    /// - Unsupported shapes (`TriangleMesh` without an attached SDF) are gracefully
     ///   skipped and tallied in the returned [`TactileEvalReceipt`].
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_tactile_taxels(
@@ -11518,8 +11517,9 @@ fn world_shape_to_tactile_shape(shape: &WorldShape) -> TactileTargetShape<'_> {
         },
         WorldShape::OctreeSdf(oct) => TactileTargetShape::OctreeSdf(oct.as_ref()),
         WorldShape::ParametricSdf(sdf) => TactileTargetShape::ParametricSdf(*sdf),
-        WorldShape::HeightField(_) => TactileTargetShape::HeightField,
-        WorldShape::Hull(_) | WorldShape::TriangleMesh(_) => TactileTargetShape::MeshWithoutSdf,
+        WorldShape::HeightField(hf) => TactileTargetShape::HeightFieldChart(hf.as_ref()),
+        WorldShape::Hull(hull) => TactileTargetShape::ConvexHull(hull.as_ref()),
+        WorldShape::TriangleMesh(_) => TactileTargetShape::MeshWithoutSdf,
     }
 }
 
@@ -17434,5 +17434,264 @@ mod tests {
             .step(0.005, &gcmd)
             .expect("branched tendon ImplicitFull step");
         assert!(gworld.qvel().iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn wave106_hull_mesh_bowl_tall_heightfield_dynamics_and_tactile_hull_heightfield() {
+        use fs_geom::heightfield::{HeightFieldChart, HeightFieldExtent};
+        use fs_query::hull::ConvexHull;
+        use fs_query::sdf::octree_sdf::TriangleBvh;
+        use crate::tactile::{
+            SlipReduction, TactileEvalConfig, TactileScratch, TactileTaxelDescriptor,
+            TactileTaxelSensor,
+        };
+
+        // 1. Dynamic ConvexHull cube dropped onto a large 2-triangle TriangleMesh floor:
+        //    must land cleanly at z ~= 0.10 m with ZERO pass-through!
+        let floor_verts = vec![
+            [-2.0, -2.0, 0.0],
+            [2.0, -2.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [-2.0, 2.0, 0.0],
+        ];
+        let floor_tris = vec![[0usize, 1, 2], [0, 2, 3]];
+        let floor_bvh = Arc::new(TriangleBvh::from_mesh(&floor_verts, &floor_tris).expect("floor"));
+        let box_hull = Arc::new(ConvexHull::box_hull([0.10, 0.10, 0.10]).expect("hull"));
+
+        let link = Link::new(
+            "cube",
+            None,
+            Se3::identity(),
+            JointModel::free(),
+            iso_inertia(1.0, 0.01),
+        );
+        let model = Arc::new(ArticulatedModel::new(vec![link]).expect("model"));
+        let mut q0 = vec![0.0; 7];
+        q0[2] = 0.22; // start 0.12 m above floor
+        q0[3] = 1.0; // identity quaternion w=1
+        let mut world = RoboticsWorld::new(
+            Arc::clone(&model),
+            q0,
+            vec![0.0; 6],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("world");
+        world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::TriangleMesh(floor_bvh),
+                0.7,
+            ))
+            .expect("floor geom");
+        world
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Hull(Arc::clone(&box_hull)),
+                0.7,
+            ))
+            .expect("hull geom");
+
+        let cmd = WorldCommand::zero(6);
+        let mut saw_contact = false;
+        for _ in 0..160 {
+            let rep = world.step(0.004, &cmd).expect("step mesh-hull");
+            if rep.contact_count > 0 {
+                saw_contact = true;
+            }
+        }
+        let z_rest = world.qpos()[2];
+        assert!(saw_contact, "ConvexHull cube must contact TriangleMesh floor");
+        assert!(
+            z_rest > 0.085 && z_rest < 0.125,
+            "ConvexHull cube fell through or bounced off TriangleMesh floor: z={z_rest}"
+        );
+
+        // 2. Dynamic ConvexHull cube dropped into a ParametricSdf::Bowl:
+        //    must settle inside the bowl cavity (inner bottom at z = -0.28) with zero pass-through!
+        let mut q_bowl = vec![0.0; 7];
+        q_bowl[2] = -0.05;
+        q_bowl[3] = 1.0;
+        let mut bworld = RoboticsWorld::new(
+            Arc::clone(&model),
+            q_bowl,
+            vec![0.0; 6],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("bowl world");
+        bworld
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::ParametricSdf(ParametricSdf::Bowl {
+                    radius_m: 0.30,
+                    wall_half_thickness_m: 0.02,
+                    rim_height_m: 0.0,
+                }),
+                0.6,
+            ))
+            .expect("bowl geom");
+        let small_hull = Arc::new(ConvexHull::box_hull([0.07, 0.07, 0.07]).expect("small hull"));
+        bworld
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Hull(Arc::clone(&small_hull)),
+                0.6,
+            ))
+            .expect("small hull geom");
+        let mut bowl_contacts = 0usize;
+        for _ in 0..180 {
+            let rep = bworld.step(0.004, &cmd).expect("step hull-bowl");
+            bowl_contacts += rep.contact_count;
+        }
+        let z_bowl = bworld.qpos()[2];
+        assert!(bowl_contacts > 0, "ConvexHull cube must contact ParametricSdf::Bowl");
+        // Cube corners touch inner radius 0.28: z_center ~= -(sqrt(0.28^2 - 2*0.07^2) - 0.07) ~= -0.192 m.
+        assert!(
+            z_bowl > -0.24 && z_bowl < -0.12,
+            "ConvexHull cube fell through ParametricSdf::Bowl: z={z_bowl}"
+        );
+
+        // 3. Dynamic ParametricSdf::Torus dropped onto a TALL HeightField plateau at z = 2.0 m
+        //    (max_elevation_m = 2.0 > 1.0, proving BOTH HeightField-Sdf narrowphase AND the
+        //    SAP broadphase HeightField max_elevation_m fix!).
+        let tall_hf = Arc::new(
+            HeightFieldChart::new(
+                5,
+                5,
+                HeightFieldExtent {
+                    size_x_m: 2.0,
+                    size_y_m: 2.0,
+                    elev_scale_m: 1.0,
+                    base_thickness_m: 0.5,
+                },
+                vec![2.0; 25],
+            )
+            .expect("tall 2m hf"),
+        );
+        let mut q_torus = vec![0.0; 7];
+        q_torus[2] = 2.16; // start 0.11 m above 2.0 m plateau (minor_r = 0.05)
+        q_torus[3] = 1.0;
+        let mut tworld = RoboticsWorld::new(
+            Arc::clone(&model),
+            q_torus,
+            vec![0.0; 6],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("torus world");
+        tworld
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::HeightField(Arc::clone(&tall_hf)),
+                0.7,
+            ))
+            .expect("tall hf geom");
+        tworld
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::ParametricSdf(ParametricSdf::Torus {
+                    major_radius_m: 0.20,
+                    minor_radius_m: 0.05,
+                }),
+                0.7,
+            ))
+            .expect("torus geom");
+        let mut torus_contacts = 0usize;
+        for _ in 0..160 {
+            let rep = tworld.step(0.004, &cmd).expect("step hf-torus");
+            torus_contacts += rep.contact_count;
+        }
+        let z_torus = tworld.qpos()[2];
+        assert!(
+            torus_contacts > 0,
+            "ParametricSdf::Torus must contact 2.0m HeightField plateau"
+        );
+        assert!(
+            z_torus > 2.035 && z_torus < 2.08,
+            "Torus fell through tall HeightField plateau: z={z_torus}"
+        );
+
+        // 4. TactileTaxelSensor directly senses BOTH WorldShape::Hull and WorldShape::HeightField
+        //    (never skipped as unsupported!).
+        let sensor = TactileTaxelSensor::new(TactileTaxelDescriptor {
+            name: "finger_skin".to_owned(),
+            sensor_geom_id: 99,
+            sensor_body_id: 99,
+            taxel_positions: vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]],
+            taxel_normals: vec![[0.0, 0.0, 1.0]; 2],
+            tangent_bases: None,
+            slip_reduction: SlipReduction::SignedDeepest,
+        })
+        .expect("tactile sensor");
+        let mut tac_world = RoboticsWorld::new(
+            Arc::clone(&model),
+            vec![0.0, 0.0, 10.0, 1.0, 0.0, 0.0, 0.0],
+            vec![0.0; 6],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("tac world");
+        // Static Hull box centered at (0, 0, 1.92) with half_extents 0.10 -> top face at z = 2.02
+        // (taxel 0 at z = 1.995 is indented 0.025 m by Hull, while taxel 1 at (0.5, 0, 1.995) is indented 0.005 m by 2.0m HF!).
+        tac_world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 1.92)).expect("hull pose"),
+                WorldShape::Hull(box_hull),
+                0.5,
+            ))
+            .expect("tac hull");
+        tac_world
+            .add_geom(WorldGeom::new(
+                None,
+                Se3::identity(),
+                WorldShape::HeightField(tall_hf),
+                0.5,
+            ))
+            .expect("tac hf");
+        let mut tac_scratch = TactileScratch::with_capacity(4);
+        let mut depths = [0.0; 2];
+        let arena_pool = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
+        let gate = fs_exec::CancelGate::new_clock_free();
+        let t_rec = arena_pool.scope(|arena| {
+            let cx = fs_exec::Cx::new(
+                &gate,
+                arena,
+                fs_exec::StreamKey {
+                    seed: 106,
+                    kernel_id: 106,
+                    tile: 0,
+                    iteration: 0,
+                },
+                fs_exec::Budget::INFINITE,
+                fs_exec::ExecMode::Deterministic,
+            );
+            tac_world
+                .evaluate_tactile_taxels(
+                    &sensor,
+                    None,
+                    Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 1.995)).expect("skin pose"),
+                    TactileEvalConfig::default(),
+                    &mut tac_scratch,
+                    &cx,
+                    &mut depths,
+                )
+                .expect("eval tactile hull+hf")
+        });
+        assert_eq!(t_rec.skipped_unsupported_count, 0);
+        assert_eq!(t_rec.evaluated_target_count, 2);
+        assert!(
+            (depths[0] - 0.025).abs() < 1.0e-12,
+            "expected Hull tactile depth 0.025 m, got {}",
+            depths[0]
+        );
+        assert!(
+            (depths[1] - 0.005).abs() < 1.0e-12,
+            "expected HeightField tactile depth 0.005 m, got {}",
+            depths[1]
+        );
     }
 }

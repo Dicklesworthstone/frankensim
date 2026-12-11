@@ -45,6 +45,10 @@ use fs_exec::{Cx, weighted_ranges};
 use fs_math::det;
 use fs_qty::Dims;
 #[cfg(feature = "robotics-world")]
+use fs_geom::heightfield::HeightFieldChart;
+#[cfg(feature = "robotics-world")]
+use fs_query::hull::ConvexHull;
+#[cfg(feature = "robotics-world")]
 use fs_query::sdf::ParametricSdf;
 use fs_rep_sdf::OctreeSdf;
 
@@ -474,7 +478,15 @@ pub enum TactileTargetShape<'a> {
     /// `InvoluteGear`) from `fs-query` (available under `feature = "robotics-world"`).
     #[cfg(feature = "robotics-world")]
     ParametricSdf(ParametricSdf),
-    /// Terrain heightfield (no point-to-heightfield SDF; gracefully skipped).
+    /// Validated 3D convex hull polytope evaluated via exact 1-Lipschitz Euclidean
+    /// polyhedron signed distance (`fs_contact::sdf::hull_signed_distance_and_gradient`).
+    #[cfg(feature = "robotics-world")]
+    ConvexHull(&'a ConvexHull),
+    /// Validated terrain heightfield chart evaluated via exact per-triangle surface
+    /// elevation and solid-prism column signed distance.
+    #[cfg(feature = "robotics-world")]
+    HeightFieldChart(&'a HeightFieldChart),
+    /// Placeholder heightfield without a chart reference (gracefully skipped).
     HeightField,
     /// Triangle mesh lacking an attached octree SDF (gracefully skipped).
     MeshWithoutSdf,
@@ -532,6 +544,8 @@ impl TactileTargetShape<'_> {
             Self::ParametricSdf(sdf) => sdf.validate().map_err(|_| TactileError::InvalidParameter {
                 what: "invalid parametric SDF parameters",
             }),
+            #[cfg(feature = "robotics-world")]
+            Self::ConvexHull(_) | Self::HeightFieldChart(_) => Ok(()),
         }
     }
 
@@ -602,7 +616,41 @@ pub fn eval_shape_sdf_local(shape: &TactileTargetShape<'_>, local_point: [f64; 3
         TactileTargetShape::OctreeSdf(octree) => Some(octree.distance(local_point)),
         #[cfg(feature = "robotics-world")]
         TactileTargetShape::ParametricSdf(sdf) => Some(sdf.distance_local(local_point)),
+        #[cfg(feature = "robotics-world")]
+        TactileTargetShape::ConvexHull(hull) => Some(
+            fs_contact::sdf::hull_signed_distance_and_gradient(hull, local_point).0,
+        ),
+        #[cfg(feature = "robotics-world")]
+        TactileTargetShape::HeightFieldChart(chart) => {
+            Some(heightfield_sdf_local(chart, local_point))
+        }
         TactileTargetShape::HeightField | TactileTargetShape::MeshWithoutSdf => None,
+    }
+}
+
+#[cfg(feature = "robotics-world")]
+#[inline]
+fn heightfield_sdf_local(chart: &HeightFieldChart, p: [f64; 3]) -> f64 {
+    if let Some((z_surf, normal, _)) = chart.sample_triangle(p[0], p[1]) {
+        let base_z = chart.base_z_m();
+        if p[2] > z_surf {
+            (p[2] - z_surf) * normal.z
+        } else if p[2] < base_z {
+            base_z - p[2]
+        } else {
+            let ext = chart.extent();
+            let d_top = (p[2] - z_surf) * normal.z;
+            let d_bot = base_z - p[2];
+            let d_x = p[0].abs() - ext.size_x_m;
+            let d_y = p[1].abs() - ext.size_y_m;
+            d_top.max(d_bot).max(d_x).max(d_y)
+        }
+    } else {
+        let aabb = chart.local_aabb();
+        let dx = (p[0] - aabb.max.x).max(aabb.min.x - p[0]).max(0.0_f64);
+        let dy = (p[1] - aabb.max.y).max(aabb.min.y - p[1]).max(0.0_f64);
+        let dz = (p[2] - aabb.max.z).max(aabb.min.z - p[2]).max(0.0_f64);
+        norm3([dx, dy, dz])
     }
 }
 
