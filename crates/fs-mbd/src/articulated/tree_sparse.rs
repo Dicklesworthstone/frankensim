@@ -839,6 +839,12 @@ impl TreeSparseFactor {
         validate_slice(output, "tree_sparse.half_solution")
     }
 
+    /// Borrow the compiled [`TreeSparsityPattern`] bound to this factorization.
+    #[must_use]
+    pub fn pattern(&self) -> &TreeSparsityPattern {
+        &self.pattern
+    }
+
     fn require_factor(&self) -> Result<(), ArticulatedError> {
         if self.factored {
             Ok(())

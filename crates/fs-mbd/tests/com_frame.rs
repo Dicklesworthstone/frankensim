@@ -2901,3 +2901,182 @@ fn invweight0_diagexact_full_m_and_normalize_qpos_match_dense_inverse() {
     assert!(iw0.body_effective_rotational_inertia(2).unwrap() > 0.0);
     assert_eq!(iw0.contact_diag_approx(Some(2), None), iw0.body_invweight0[2]);
 }
+
+#[test]
+fn j4_sparse_constraint_ar_matches_dense_delassus_supernodes_and_zero_alloc() {
+    use fs_mbd::articulated::com_frame::{SparseConstraintAr, exact_delassus_diag_into};
+
+    // Two disjoint articulated subtrees so efc_AR is genuinely block-sparse:
+    //   Tree A: 2-link arm (links 0, 1) with a 6-row weld on link 1
+    //   Tree B: independent 1-link arm (link 2) with a 3-row contact on link 2
+    //   plus a 1-row scalar joint-limit on link 0 (coupled with Tree A, disjoint from Tree B).
+    let model = ArticulatedModel::new(vec![
+        Link::new(
+            "arm_base".to_string(),
+            None,
+            Se3::identity(),
+            JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+            SpatialInertia::new(
+                1.2,
+                Vec3::new(0.15, 0.0, 0.0),
+                diag_mat3(0.02, 0.04, 0.05),
+            )
+            .unwrap(),
+        ),
+        Link::new(
+            "arm_tip".to_string(),
+            Some(0),
+            Se3::from_parts(So3::identity(), Vec3::new(0.35, 0.0, 0.0)).unwrap(),
+            JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).unwrap(),
+            SpatialInertia::new(
+                0.9,
+                Vec3::new(0.12, 0.03, 0.0),
+                diag_mat3(0.015, 0.025, 0.03),
+            )
+            .unwrap(),
+        ),
+        Link::new(
+            "ball_link".to_string(),
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(0.0, 1.0, 0.0)).unwrap(),
+            JointModel::ball(),
+            SpatialInertia::new(
+                0.7,
+                Vec3::new(0.0, 0.0, 0.10),
+                diag_mat3(0.01, 0.012, 0.008),
+            )
+            .unwrap(),
+        ),
+    ])
+    .expect("two-tree articulated model");
+
+    let nv = model.dof_count();
+    assert_eq!(nv, 5);
+    let half = 0.25_f64;
+    let qpos = vec![0.4, -0.3, half.cos(), half.sin(), 0.0, 0.0];
+
+    let pattern = default_tree_sparsity(&model).expect("tree sparsity");
+    let mut ws = ComFrameWorkspace::new(&model);
+    let mut mass = TreeSparseMatrix::new(&pattern);
+    com_pos_into(&model, BaseState::stationary(Se3::identity()), &qpos, &mut ws).unwrap();
+    com_crba_into(&model, &pattern, &mut ws, &mut mass).unwrap();
+
+    let mut simple_fac = SimpleAwareLdltFactor::new(&pattern);
+    simple_fac.factor_into(&mass, ws.classification()).unwrap();
+    let mut tree_fac = TreeSparseFactor::new(&pattern);
+    tree_fac.factor_into(&mass).unwrap();
+
+    // Build 10 constraint rows:
+    //   [0..6]: 6-row spatial weld on link 1 (Tree A)
+    //   [6..9]: 3-row point contact on link 2 (Tree B — structurally disjoint from Tree A!)
+    //   [9..10]: 1-row scalar joint limit on dof 0 (Tree A)
+    let nrows = 10usize;
+    let mut jac_rows = vec![0.0_f64; nrows * nv];
+    let mut jac_ang = vec![[0.0; 3]; nv];
+    let mut jac_lin = vec![[0.0; 3]; nv];
+
+    com_point_jacobian_world_into(&ws, 1, ws.xipos()[1], &mut jac_ang, &mut jac_lin).unwrap();
+    for axis in 0..3 {
+        for d in 0..nv {
+            jac_rows[axis * nv + d] = jac_lin[d][axis];
+            jac_rows[(3 + axis) * nv + d] = jac_ang[d][axis];
+        }
+    }
+    com_point_jacobian_world_into(&ws, 2, ws.xipos()[2], &mut jac_ang, &mut jac_lin).unwrap();
+    for axis in 0..3 {
+        for d in 0..nv {
+            jac_rows[(6 + axis) * nv + d] = jac_lin[d][axis];
+        }
+    }
+    jac_rows[9 * nv] = 1.0;
+
+    let diag_r = [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10];
+
+    // 1. Symbolic analysis with group_sizes fuses the 6-row weld and 3-row contact into supernodes!
+    let mut sparse_ar = SparseConstraintAr::analyze_and_numeric(
+        &simple_fac,
+        ws.classification(),
+        &jac_rows,
+        nrows,
+        Some(&[6, 3, 1]),
+        Some(&diag_r),
+    )
+    .expect("analyze_and_numeric");
+
+    assert_eq!(sparse_ar.supernodes().len(), 3);
+    assert_eq!(sparse_ar.supernodes()[0].width, 6);
+    assert_eq!(sparse_ar.supernodes()[1].width, 3);
+    assert_eq!(sparse_ar.supernodes()[2].width, 1);
+    // Disjoint trees: Tree A (7 rows) × Tree B (3 rows) cross-entries are structurally absent!
+    assert_eq!(sparse_ar.ar_nnz(), 7 * 7 + 3 * 3);
+
+    // 2. Compare against dense reference H = J M^{-1} J^T + diag(R) and check bitwise symmetry!
+    let mut sol = vec![0.0; nv];
+    let mut dense_ref = vec![0.0; nrows * nrows];
+    for c in 0..nrows {
+        let jc = &jac_rows[c * nv..(c + 1) * nv];
+        simple_fac.solve_into(jc, ws.classification(), &mut sol).unwrap();
+        for r in 0..nrows {
+            let jr = &jac_rows[r * nv..(r + 1) * nv];
+            let mut dot = 0.0;
+            for d in 0..nv {
+                dot += jr[d] * sol[d];
+            }
+            if r == c {
+                dot += diag_r[r];
+            }
+            dense_ref[r * nrows + c] = dot;
+        }
+    }
+    let sparse_dense = sparse_ar.to_dense();
+    for r in 0..nrows {
+        for c in 0..nrows {
+            let a = sparse_dense[r * nrows + c];
+            let b = sparse_dense[c * nrows + r];
+            assert_eq!(a.to_bits(), b.to_bits(), "efc_AR[{r},{c}] must be bitwise symmetric");
+            let diff = (a - dense_ref[r * nrows + c]).abs();
+            assert!(
+                diff < 1.0e-13,
+                "efc_AR[{r},{c}] mismatch: sparse={a}, dense={}, diff={diff:.3e}",
+                dense_ref[r * nrows + c]
+            );
+        }
+    }
+
+    // 3. Verify diag_into matches exact_delassus_diag_into + diag_r AND matvec_into matches dense!
+    let mut half_scratch = vec![0.0; nv];
+    let mut diag_exact = vec![0.0; nrows];
+    exact_delassus_diag_into(
+        &simple_fac,
+        ws.classification(),
+        &jac_rows,
+        nrows,
+        &mut half_scratch,
+        &mut diag_exact,
+    )
+    .unwrap();
+    let mut ar_diag = vec![0.0; nrows];
+    sparse_ar.diag_into(&mut ar_diag).unwrap();
+    for r in 0..nrows {
+        assert!((ar_diag[r] - (diag_exact[r] + diag_r[r])).abs() < 1.0e-13);
+    }
+
+    let x = [0.5, -1.2, 0.3, 0.8, -0.4, 1.1, -0.7, 0.2, 0.9, -0.6];
+    let mut y_sparse = vec![0.0; nrows];
+    sparse_ar.matvec_into(&x, &mut y_sparse).unwrap();
+    for r in 0..nrows {
+        let y_ref: f64 = (0..nrows).map(|c| dense_ref[r * nrows + c] * x[c]).sum();
+        assert!((y_sparse[r] - y_ref).abs() < 1.0e-13);
+    }
+
+    // 4. Warm numeric refill with TreeSparseFactor matches SimpleAwareLdltFactor & allocates ZERO bytes!
+    let caps_before = sparse_ar.workspace_capacities();
+    let vals_simple = sparse_ar.values().to_vec();
+    sparse_ar
+        .numeric_with_tree_factor_into(&tree_fac, &jac_rows, Some(&diag_r))
+        .expect("tree factor refill");
+    assert_eq!(sparse_ar.workspace_capacities(), caps_before);
+    for (a, b) in sparse_ar.values().iter().zip(vals_simple.iter()) {
+        assert!((a - b).abs() < 1.0e-13);
+    }
+}

@@ -45,8 +45,12 @@ use std::sync::Arc;
 
 use fs_ga::{Mat3, Quat, So3, So3Tangent, Vec3, Wrench};
 use fs_math::det;
+use fs_sparse::Csr;
+use fs_sparse::supernodal_ata::{
+    SupernodalAtaError, SupernodalAtaPattern, SupernodalAtaWorkspace, SupernodeSpan,
+};
 
-use super::tree_sparse::{TreeBoundary, TreeSparseMatrix, TreeSparsityPattern};
+use super::tree_sparse::{TreeBoundary, TreeSparseFactor, TreeSparseMatrix, TreeSparsityPattern};
 use super::{ArticulatedError, ArticulatedModel, BaseState, JointKind};
 
 /// Minimum subtree mass before falling back to the link's own CoM.
@@ -218,6 +222,8 @@ pub enum ComFrameError {
         /// Provided length.
         actual: usize,
     },
+    /// Propagated error from supernodal sparse `efc_AR = Y Yᵀ + diag(R)` assembly.
+    Supernodal(SupernodalAtaError),
 }
 
 impl fmt::Display for ComFrameError {
@@ -260,7 +266,16 @@ impl fmt::Display for ComFrameError {
                 f,
                 "output buffer {field} too small: required {required}, got {actual}"
             ),
+            Self::Supernodal(err) => {
+                write!(f, "supernodal sparse constraint product error: {err}")
+            }
         }
+    }
+}
+
+impl From<SupernodalAtaError> for ComFrameError {
+    fn from(err: SupernodalAtaError) -> Self {
+        Self::Supernodal(err)
     }
 }
 
@@ -3775,6 +3790,358 @@ pub fn normalize_qpos_quats_into(
         }
     }
     Ok(())
+}
+
+/// Split Symbolic / Numeric supernodal sparse constraint Delassus matrix
+/// `efc_AR = Y Yᵀ + diag(R) = J M⁻¹ Jᵀ + diag(R)` (`nrows × nrows`), backed by
+/// [`fs_sparse::supernodal_ata::SupernodalAtaPattern`] (MuJoCo J4).
+///
+/// # Two-Phase Lifecycle (Safe Under `forward_skip` & Finite Differences)
+/// 1. **Position stage ([`Self::analyze`]):** derives the exact tree-ancestor
+///    structural sparsity of `Y = J M^{-1/2}` directly from [`TreeSparsityPattern`]
+///    (optionally uniting rows inside each multi-row contact/equality block via
+///    `group_sizes` so 3/4/6-row contacts and welds fuse into supernodes even when
+///    an entry passes through numerical zero), analyzes `Y Yᵀ` once with forced
+///    diagonal slots, and sizes the reusable [`SupernodalAtaWorkspace`].
+/// 2. **Actuation / Solver stage ([`Self::numeric_into`] or
+///    [`Self::numeric_with_tree_factor_into`]):** solves `Lᵀ D^{1/2} y_r = J_rᵀ`
+///    and evaluates bitwise-symmetric `efc_AR = Y Yᵀ + diag(R)` with **zero heap
+///    allocations**.
+#[derive(Clone, Debug)]
+pub struct SparseConstraintAr {
+    nrows: usize,
+    nv: usize,
+    y_row_ptr: Vec<usize>,
+    y_col_idx: Vec<usize>,
+    y_vals: Vec<f64>,
+    ata_pattern: SupernodalAtaPattern,
+    ata_ws: SupernodalAtaWorkspace,
+    ar_vals: Vec<f64>,
+    half_scratch: Vec<f64>,
+}
+
+impl SparseConstraintAr {
+    /// Analyze the structural sparsity of `Y = J M^{-1/2}` and `efc_AR = Y Yᵀ + diag(R)`
+    /// for `nrows` row-major constraint Jacobian rows `jac_rows[r * nv .. (r + 1) * nv]`.
+    ///
+    /// When `group_sizes` is `Some(groups)` (e.g. `&[3, 3, 6]` for two 3-row contacts
+    /// followed by a 6-row weld), every row within a group shares the union of that
+    /// group's tree-ancestor DoF support so [`SupernodalAtaPattern`] fuses the entire
+    /// constraint block into one cache-local supernode (up to `MAX_SUPER = 8`).
+    ///
+    /// # Errors
+    /// Refuses mismatched slice lengths, non-finite Jacobian entries, or invalid `group_sizes`.
+    pub fn analyze(
+        factor_pattern: &TreeSparsityPattern,
+        jac_rows: &[f64],
+        nrows: usize,
+        group_sizes: Option<&[usize]>,
+    ) -> Result<Self, ComFrameError> {
+        let nv = factor_pattern.dof_count();
+        let expected_jac = nrows.checked_mul(nv).ok_or(ComFrameError::LengthMismatch {
+            field: "sparse_ar.jac_rows",
+            expected: usize::MAX,
+            actual: jac_rows.len(),
+        })?;
+        check_len_finite("sparse_ar.jac_rows", jac_rows, expected_jac)?;
+
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        if let Some(sizes) = group_sizes {
+            let mut cursor = 0usize;
+            for &sz in sizes {
+                if sz == 0 {
+                    continue;
+                }
+                let next = cursor.checked_add(sz).ok_or(ComFrameError::LengthMismatch {
+                    field: "sparse_ar.group_sizes",
+                    expected: nrows,
+                    actual: usize::MAX,
+                })?;
+                groups.push((cursor, next));
+                cursor = next;
+            }
+            if cursor != nrows {
+                return Err(ComFrameError::LengthMismatch {
+                    field: "sparse_ar.group_sizes",
+                    expected: nrows,
+                    actual: cursor,
+                });
+            }
+        } else {
+            groups.reserve(nrows);
+            for r in 0..nrows {
+                groups.push((r, r + 1));
+            }
+        }
+
+        let row_adr = factor_pattern.row_adr();
+        let row_nnz = factor_pattern.row_nnz();
+        let col_ind = factor_pattern.col_ind();
+
+        // Mark ancestor closure per group with O(1)-reset stamp array (zero HashSets).
+        let mut mark = vec![0usize; nv];
+        let mut stamp = 0usize;
+        let mut group_cols: Vec<usize> = Vec::with_capacity(nv.min(64));
+
+        let mut y_row_ptr = Vec::with_capacity(nrows + 1);
+        let mut y_col_idx = Vec::new();
+        y_row_ptr.push(0);
+
+        for &(g_start, g_end) in &groups {
+            stamp += 1;
+            group_cols.clear();
+            for r in g_start..g_end {
+                let row = &jac_rows[r * nv..(r + 1) * nv];
+                for (d, &val) in row.iter().enumerate() {
+                    if val != 0.0 {
+                        let a_start = row_adr[d];
+                        let a_end = a_start + row_nnz[d];
+                        for &anc in &col_ind[a_start..a_end] {
+                            if mark[anc] != stamp {
+                                mark[anc] = stamp;
+                                group_cols.push(anc);
+                            }
+                        }
+                    }
+                }
+            }
+            group_cols.sort_unstable();
+            for _r in g_start..g_end {
+                y_col_idx.extend_from_slice(&group_cols);
+                y_row_ptr.push(y_col_idx.len());
+            }
+        }
+
+        let y_nnz = y_col_idx.len();
+        let y_vals = vec![0.0; y_nnz];
+        let y_csr = Csr::from_parts(nrows, nv, y_row_ptr.clone(), y_col_idx.clone(), y_vals.clone());
+        let ata_pattern = SupernodalAtaPattern::analyze_aat(&y_csr, true);
+        let ata_ws = SupernodalAtaWorkspace::for_pattern(&ata_pattern);
+        let ar_vals = vec![0.0; ata_pattern.out_col_idx().len()];
+        let half_scratch = vec![0.0; nv];
+
+        Ok(Self {
+            nrows,
+            nv,
+            y_row_ptr,
+            y_col_idx,
+            y_vals,
+            ata_pattern,
+            ata_ws,
+            ar_vals,
+            half_scratch,
+        })
+    }
+
+    /// Analyze and immediately assemble `efc_AR = Y Yᵀ + diag(R)` using a factored
+    /// [`SimpleAwareLdltFactor`].
+    pub fn analyze_and_numeric(
+        factor: &SimpleAwareLdltFactor,
+        classification: &SimpleBodyClassification,
+        jac_rows: &[f64],
+        nrows: usize,
+        group_sizes: Option<&[usize]>,
+        diag_r: Option<&[f64]>,
+    ) -> Result<Self, ComFrameError> {
+        let mut ar = Self::analyze(factor.pattern(), jac_rows, nrows, group_sizes)?;
+        ar.numeric_into(factor, classification, jac_rows, diag_r)?;
+        Ok(ar)
+    }
+
+    /// Refill `Y = J M^{-1/2}` and assemble bitwise-symmetric `efc_AR = Y Yᵀ + diag(R)`
+    /// using [`SimpleAwareLdltFactor::solve_half_into`] with **zero heap allocations**.
+    ///
+    /// # Errors
+    /// Refuses mismatched dimensions, unfactored factors, or non-finite inputs.
+    pub fn numeric_into(
+        &mut self,
+        factor: &SimpleAwareLdltFactor,
+        classification: &SimpleBodyClassification,
+        jac_rows: &[f64],
+        diag_r: Option<&[f64]>,
+    ) -> Result<(), ComFrameError> {
+        if factor.pattern().dof_count() != self.nv {
+            return Err(ComFrameError::LengthMismatch {
+                field: "sparse_ar.factor_nv",
+                expected: self.nv,
+                actual: factor.pattern().dof_count(),
+            });
+        }
+        let expected_jac = self.nrows.saturating_mul(self.nv);
+        check_len_finite("sparse_ar.jac_rows", jac_rows, expected_jac)?;
+        for r in 0..self.nrows {
+            let row = &jac_rows[r * self.nv..(r + 1) * self.nv];
+            factor.solve_half_into(row, classification, &mut self.half_scratch)?;
+            let start = self.y_row_ptr[r];
+            let end = self.y_row_ptr[r + 1];
+            for p in start..end {
+                let col = self.y_col_idx[p];
+                self.y_vals[p] = self.half_scratch[col];
+            }
+        }
+        self.ata_pattern
+            .numeric_into(&self.y_vals, None, diag_r, &mut self.ata_ws, &mut self.ar_vals)?;
+        Ok(())
+    }
+
+    /// Refill `Y = J M^{-1/2}` and assemble bitwise-symmetric `efc_AR = Y Yᵀ + diag(R)`
+    /// using [`TreeSparseFactor::solve_half_into`] with **zero heap allocations**.
+    ///
+    /// # Errors
+    /// Refuses mismatched dimensions, unfactored factors, or non-finite inputs.
+    pub fn numeric_with_tree_factor_into(
+        &mut self,
+        factor: &TreeSparseFactor,
+        jac_rows: &[f64],
+        diag_r: Option<&[f64]>,
+    ) -> Result<(), ComFrameError> {
+        if factor.pattern().dof_count() != self.nv {
+            return Err(ComFrameError::LengthMismatch {
+                field: "sparse_ar.factor_nv",
+                expected: self.nv,
+                actual: factor.pattern().dof_count(),
+            });
+        }
+        let expected_jac = self.nrows.saturating_mul(self.nv);
+        check_len_finite("sparse_ar.jac_rows", jac_rows, expected_jac)?;
+        for r in 0..self.nrows {
+            let row = &jac_rows[r * self.nv..(r + 1) * self.nv];
+            factor
+                .solve_half_into(row, &mut self.half_scratch)
+                .map_err(ComFrameError::Articulated)?;
+            let start = self.y_row_ptr[r];
+            let end = self.y_row_ptr[r + 1];
+            for p in start..end {
+                let col = self.y_col_idx[p];
+                self.y_vals[p] = self.half_scratch[col];
+            }
+        }
+        self.ata_pattern
+            .numeric_into(&self.y_vals, None, diag_r, &mut self.ata_ws, &mut self.ar_vals)?;
+        Ok(())
+    }
+
+    /// Number of constraint rows (`nrows`).
+    #[must_use]
+    pub const fn nrows(&self) -> usize {
+        self.nrows
+    }
+
+    /// Number of articulated velocity DoFs (`nv`).
+    #[must_use]
+    pub const fn dof_count(&self) -> usize {
+        self.nv
+    }
+
+    /// Number of stored structural nonzeros in sparse `Y = J M^{-1/2}`.
+    #[must_use]
+    pub fn y_nnz(&self) -> usize {
+        self.y_col_idx.len()
+    }
+
+    /// Number of stored structural nonzeros in sparse `efc_AR`.
+    #[must_use]
+    pub fn ar_nnz(&self) -> usize {
+        self.ar_vals.len()
+    }
+
+    /// Canonical CSR row pointer of `efc_AR` (`nrows + 1`).
+    #[must_use]
+    pub fn row_ptr(&self) -> &[usize] {
+        self.ata_pattern.out_row_ptr()
+    }
+
+    /// Canonical strictly-ascending CSR column indices of `efc_AR` (`ar_nnz`).
+    #[must_use]
+    pub fn col_idx(&self) -> &[usize] {
+        self.ata_pattern.out_col_idx()
+    }
+
+    /// Bitwise-symmetric CSR numeric values of `efc_AR` (`ar_nnz`).
+    #[must_use]
+    pub fn values(&self) -> &[f64] {
+        &self.ar_vals
+    }
+
+    /// Detected supernode partition covering `0..nrows`.
+    #[must_use]
+    pub fn supernodes(&self) -> &[SupernodeSpan] {
+        self.ata_pattern.supernodes()
+    }
+
+    /// Read diagonal entry `efc_AR[row, row]` in `O(1)`.
+    pub fn diag_value(&self, row: usize) -> Result<f64, ComFrameError> {
+        if row >= self.nrows {
+            return Err(ComFrameError::IndexOutOfRange {
+                field: "sparse_ar.row",
+                index: row,
+                limit: self.nrows,
+            });
+        }
+        let slot = self.ata_pattern.diag_slot(row).ok_or(ComFrameError::IndexOutOfRange {
+            field: "sparse_ar.diag_slot",
+            index: row,
+            limit: self.ar_vals.len(),
+        })?;
+        Ok(self.ar_vals[slot])
+    }
+
+    /// Copy the diagonal `diag(efc_AR)` into `out` (`len == nrows`) with zero allocations.
+    pub fn diag_into(&self, out: &mut [f64]) -> Result<(), ComFrameError> {
+        if out.len() != self.nrows {
+            return Err(ComFrameError::LengthMismatch {
+                field: "sparse_ar.diag_out",
+                expected: self.nrows,
+                actual: out.len(),
+            });
+        }
+        for (r, dst) in out.iter_mut().enumerate() {
+            *dst = self.diag_value(r)?;
+        }
+        Ok(())
+    }
+
+    /// Zero-allocation sparse matrix-vector product `out = efc_AR * x`.
+    pub fn matvec_into(&self, x: &[f64], out: &mut [f64]) -> Result<(), ComFrameError> {
+        check_len_finite("sparse_ar.x", x, self.nrows)?;
+        if out.len() != self.nrows {
+            return Err(ComFrameError::LengthMismatch {
+                field: "sparse_ar.out",
+                expected: self.nrows,
+                actual: out.len(),
+            });
+        }
+        let row_ptr = self.ata_pattern.out_row_ptr();
+        let col_idx = self.ata_pattern.out_col_idx();
+        for r in 0..self.nrows {
+            let mut sum = 0.0;
+            for p in row_ptr[r]..row_ptr[r + 1] {
+                sum += self.ar_vals[p] * x[col_idx[p]];
+            }
+            out[r] = sum;
+        }
+        Ok(())
+    }
+
+    /// Expand sparse `efc_AR` into a row-major `nrows × nrows` dense vector.
+    #[must_use]
+    pub fn to_dense(&self) -> Vec<f64> {
+        let mut dense = vec![0.0; self.nrows * self.nrows];
+        let row_ptr = self.ata_pattern.out_row_ptr();
+        let col_idx = self.ata_pattern.out_col_idx();
+        for r in 0..self.nrows {
+            for p in row_ptr[r]..row_ptr[r + 1] {
+                dense[r * self.nrows + col_idx[p]] = self.ar_vals[p];
+            }
+        }
+        dense
+    }
+
+    /// Snapshot of inner supernodal workspace capacities for zero-allocation hygiene tests.
+    #[must_use]
+    pub fn workspace_capacities(&self) -> (usize, usize, usize, usize) {
+        self.ata_ws.capacities()
+    }
 }
 
 // ---------------------------------------------------------------------------
