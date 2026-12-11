@@ -128,10 +128,8 @@ fn canonical_gas_sources_change_material_string_motion_and_sound() {
 
 #[test]
 fn canonical_gas_ingress_preserves_source_domain_phase_and_packet_refusals() {
-    use fs_live_piano::preparation::resolve_atmosphere_sources;
+    use fs_live_piano::preparation::resolve_atmosphere_sources as read;
     let (bytes, lengths) = source_packet(0.028);
-    let read = |record, data: &[u8], sizes: &[u32], water, phase|
-        resolve_atmosphere_sources(record, data, sizes, water, phase);
     assert!(read(SOURCE_GAS, &bytes, &lengths, "", "frozen").is_ok());
     assert!(read(SOURCE_GAS, &bytes, &lengths, "", "equilibrium").is_err());
     assert!(read(SOURCE_GAS, &bytes, &lengths, "", "liquid-water").is_err());
