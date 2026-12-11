@@ -23,7 +23,9 @@ pub(crate) struct Workspace {
     nonlocal: Vec<usize>,
     nodes: Vec<(usize, usize)>,
     seen: Vec<bool>,
-    stuck: Vec<bool>,
+    // Final rounded-pose audit, indexed by active slot. Keep these private
+    // until all contacts and retained shear histories have been accepted.
+    reactions: Vec<(f64, bool)>,
     // Signed applied reactions, indexed like Instrument::frictions. These
     // accepted values also warm-start the next solve; trials never change them.
     applied: Vec<[f64; 2]>,
@@ -341,7 +343,7 @@ fn attempt_candidate(
         work.previous_force.copy_from_slice(work.core.forces());
     }
     work.paths.resize(work.predicted.len(), 0.0);
-    work.stuck.resize(work.active.len(), false);
+    work.reactions.resize(work.active.len(), (0.0, false));
     work.mindlin_candidates.clear();
     let Workspace {
         core,
@@ -353,7 +355,7 @@ fn attempt_candidate(
         paths,
         nonlocal,
         nodes,
-        stuck,
+        reactions,
         applied,
         mindlin_candidates,
         ..
@@ -513,9 +515,6 @@ fn attempt_candidate(
             paths[at + axis] = s[axis];
         }
         let normal_force = forces[tangents[slot].normal];
-        let slip = s[0].hypot(s[1]);
-        let slip_scale = controls.displacement_tolerance
-            + controls.relative_tolerance * slip.max(predicted[at].hypot(predicted[at + 1]));
         let check = check_friction(
             normal_force,
             q,
@@ -537,7 +536,7 @@ fn attempt_candidate(
         // roundoff tolerance; it is never silently relabelled as heat.
         report.friction_work_j += check.friction_work_j;
         report.dissipated_j += (-check.friction_work_j).max(0.0);
-        stuck[slot] = normal_force > 0.0 && slip <= slip_scale;
+        reactions[slot] = (check.magnitude_n, check.stuck);
     }
     let retained_start = n + 2 * active.len();
     for (slot, contact) in mindlin.iter().enumerate() {
@@ -624,8 +623,7 @@ fn attempt_candidate(
     for (slot, &fi) in active.iter().enumerate() {
         let at = n + 2 * slot;
         applied[fi] = [-forces[at], -forces[at + 1]];
-        frictions[fi].force = forces[at].hypot(forces[at + 1]);
-        frictions[fi].stuck = stuck[slot];
+        (frictions[fi].force, frictions[fi].stuck) = reactions[slot];
     }
     for (contact, candidate) in mindlin.iter_mut().zip(mindlin_candidates.drain(..)) {
         contact.publish(candidate);

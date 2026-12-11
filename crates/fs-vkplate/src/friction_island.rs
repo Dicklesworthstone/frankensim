@@ -181,6 +181,8 @@ pub(crate) struct FrictionCheck {
     pub residual: f64,
     pub friction_work_j: f64,
     pub work_tolerance_j: f64,
+    pub magnitude_n: f64,
+    pub stuck: bool,
 }
 
 fn tangent_step(diagonal_bound: [f64; 2]) -> Result<f64, ContactLawError> {
@@ -270,6 +272,8 @@ fn friction_audit(
         residual: residual.max(cone).max(duality).max(wrong_work),
         friction_work_j: -0.5 * work,
         work_tolerance_j: 0.5 * work_scale,
+        magnitude_n: magnitude,
+        stuck: normal_force > 0.0 && slip <= slip_scale,
     })
 }
 

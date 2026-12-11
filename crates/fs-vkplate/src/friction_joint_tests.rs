@@ -533,6 +533,8 @@ fn rounded_pose_floor_admits_only_what_the_pose_cannot_represent() {
         let rounding = tangent.map(|b| 0.5 * f64::EPSILON * b.wn[0].abs());
         let bound = tangent.map(|b| b.compliance(0, k));
         let q = work.2.tangential_forces()[0].map(|force| -force);
+        assert_eq!(state.2[0].force.to_bits(), q[0].hypot(q[1]).to_bits());
+        assert!(!state.2[0].stuck, "the accepted two-axis load is sliding");
         let audit = |q: [f64; 2], rounding: [f64; 2]| {
             friction_island::check_friction(
                 contacts[0].force,
