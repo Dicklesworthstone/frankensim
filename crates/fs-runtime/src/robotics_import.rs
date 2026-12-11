@@ -1545,6 +1545,56 @@ impl LoadedRoboticsScene {
         let zeros = vec![0.0_f64; actuators.len()];
         world.set_actuator_readbacks(&zeros, &zeros, &zeros)?;
 
+        // Register multi-tree actuator transmission edges (Site+refsite, SliderCrank,
+        // and multi-tree Tendon transmissions) so island discovery and tree-sleep
+        // wake propagation keep coupled trees synchronized (`N5`).
+        for act in &actuators {
+            match &act.transmission {
+                Transmission::Site {
+                    site,
+                    ref_site: Some(rs),
+                    ..
+                } => {
+                    if let (Some(la), Some(lb)) = (site.link, rs.link)
+                        && let (Some(ta), Some(tb)) = (model.tree_id(la), model.tree_id(lb))
+                        && ta != tb
+                    {
+                        world.add_actuator_tree_coupling(ta, tb)?;
+                    }
+                }
+                Transmission::SliderCrank {
+                    crank_site,
+                    slider_site,
+                    ..
+                } => {
+                    if let (Some(la), Some(lb)) = (crank_site.link, slider_site.link)
+                        && let (Some(ta), Some(tb)) = (model.tree_id(la), model.tree_id(lb))
+                        && ta != tb
+                    {
+                        world.add_actuator_tree_coupling(ta, tb)?;
+                    }
+                }
+                Transmission::Tendon { tendon_index, .. } => {
+                    if let Some(ten) = compiled_tendons.get(*tendon_index) {
+                        let mut ts: Vec<usize> = ten
+                            .spec()
+                            .touched_links()
+                            .into_iter()
+                            .filter_map(|li| model.tree_id(li))
+                            .collect();
+                        ts.sort_unstable();
+                        ts.dedup();
+                        if ts.len() >= 2 {
+                            for &t in &ts[1..] {
+                                world.add_actuator_tree_coupling(ts[0], t)?;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let welded_link_by_name: BTreeMap<String, usize> = imported
             .welded_frame_map
             .iter()
@@ -4601,13 +4651,63 @@ impl LoadedRoboticsScene {
         self.world.step1(dt_s).map_err(Into::into)
     }
 
-    /// Phase 2 of a MuJoCo-style split step (`mj_step2`): evaluate compiled
-    /// actuators at the cached [`Self::step1`] timestep under `ctrl`, apply
-    /// optional `extra_contacts`, and commit both world physics and stateful
-    /// actuator activations atomically.
-    pub fn step2_ctrl(
+    /// Returns `true` when any compiled actuator maintains hidden internal state
+    /// (first-order/filter/muscle/DC-motor activations, delay rings, or live
+    /// `BodyAdhesion` mutations) beyond [`Self::flat_state_len`].
+    #[must_use]
+    pub fn has_stateful_actuators(&self) -> bool {
+        self.actuator_states
+            .iter()
+            .any(|s| !matches!(s, SceneActuatorState::None))
+            || self
+                .actuators
+                .iter()
+                .any(|a| matches!(a.transmission, Transmission::BodyAdhesion { .. }))
+    }
+
+    /// Length of the contiguous flat state vector `[time_s | world_state_vector]`
+    /// packed by [`Self::pack_flat_state_into`] and restored by [`Self::restore_flat_state`].
+    #[must_use]
+    pub fn flat_state_len(&self) -> usize {
+        1 + self.world.state_vector_len()
+    }
+
+    /// Pack `[time_s | qpos | qvel | joint_plastic | tendon_plastic | drivetrain_states | shared_dc_bus]`
+    /// into `out` (`len == self.flat_state_len()`) with zero heap allocations.
+    pub fn pack_flat_state_into(&self, out: &mut [f64]) -> Result<(), RoboticsImportError> {
+        let expected = self.flat_state_len();
+        if out.len() != expected {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "flat_state",
+                detail: format!("expected flat state length {expected}, got {}", out.len()),
+            });
+        }
+        out[0] = self.world.time_s();
+        self.world.pack_state_vector_into(&mut out[1..])?;
+        Ok(())
+    }
+
+    /// Atomically restore `[time_s | world_state_vector]` from a contiguous flat slice
+    /// packed by [`Self::pack_flat_state_into`].
+    pub fn restore_flat_state(&mut self, state: &[f64]) -> Result<(), RoboticsImportError> {
+        let expected = self.flat_state_len();
+        if state.len() != expected {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "flat_state",
+                detail: format!("expected flat state length {expected}, got {}", state.len()),
+            });
+        }
+        self.world.restore_state_vector(state[0], &state[1..])?;
+        Ok(())
+    }
+
+    /// Phase 2 of a MuJoCo-style split step (`mj_step2`) with optional superposed
+    /// external generalized forces `extra_qfrc` (empty or length `nv`; wakes sleeping
+    /// trees receiving nonzero external forces per MuJoCo `batch.cc:870-871`).
+    pub fn step2_ctrl_with_external_qfrc(
         &mut self,
         ctrl: &[f64],
+        extra_qfrc: &[f64],
         extra_contacts: &[ExternalContact],
     ) -> Result<WorldStepReport, RoboticsImportError> {
         let dt_s = self
@@ -4615,8 +4715,28 @@ impl LoadedRoboticsScene {
             .prepared_substep()
             .ok_or_else(|| RoboticsImportError::World(RoboticsWorldError::NoPreparedSubstep))?
             .dt_s;
+        let nv = self.world.model().dof_count();
+        if !extra_qfrc.is_empty() && extra_qfrc.len() != nv {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "extra_qfrc",
+                detail: format!("expected empty or length {nv}, got {}", extra_qfrc.len()),
+            });
+        }
+        for (i, &f) in extra_qfrc.iter().enumerate() {
+            if !f.is_finite() {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "extra_qfrc",
+                    detail: format!("non-finite extra_qfrc[{i}] = {f}"),
+                });
+            }
+        }
         let eval = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
-        let cmd = eval.command;
+        let mut cmd = eval.command;
+        if !extra_qfrc.is_empty() {
+            for (dst, &src) in cmd.qfrc_applied.iter_mut().zip(extra_qfrc.iter()) {
+                *dst += src;
+            }
+        }
         let next_states = eval.next_states;
         let link_adhesions = eval.link_adhesions;
         let mut saved_geom_adhesions: Vec<(usize, f64)> = Vec::new();
@@ -4657,6 +4777,18 @@ impl LoadedRoboticsScene {
                 Err(err.into())
             }
         }
+    }
+
+    /// Phase 2 of a MuJoCo-style split step (`mj_step2`): evaluate compiled
+    /// actuators at the cached [`Self::step1`] timestep under `ctrl`, apply
+    /// optional `extra_contacts`, and commit both world physics and stateful
+    /// actuator activations atomically.
+    pub fn step2_ctrl(
+        &mut self,
+        ctrl: &[f64],
+        extra_contacts: &[ExternalContact],
+    ) -> Result<WorldStepReport, RoboticsImportError> {
+        self.step2_ctrl_with_external_qfrc(ctrl, &[], extra_contacts)
     }
 
     /// Execute one closed-loop substep using a scoped control callback invoked

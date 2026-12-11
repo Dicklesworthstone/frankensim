@@ -46,15 +46,42 @@ use crate::robotics_import::{
 };
 use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
-    GeomSurfaceVelocity, InverseDynamicsJacobians, InverseFdConfig, SpatialJacobian,
-    TransitionFdConfig, TransitionLinearization, WorldFwdInvAudit, WorldParitySnapshot,
-    WorldStepReport,
+    GeomSurfaceVelocity, InverseDynamicsJacobians, InverseFdConfig, SetConstGroupMask,
+    SpatialJacobian, TransitionFdConfig, TransitionLinearization, WorldFwdInvAudit,
+    WorldParitySnapshot, WorldShape, WorldStepReport,
 };
 use crate::robotics_world_batch::{BatchPoolStats, DEFAULT_SPIN_BEFORE_PARK_US};
 
 const SPIN_CHECK_STRIDE: u32 = 32;
 const QUARANTINED_MSG: &str = "environment is quarantined after prior step failure";
 const PANIC_MSG: &str = "worker panicked while stepping LoadedRoboticsScene";
+
+/// Backing storage strategy for parallel robotics scene batches (MuJoCo `mjBatch`, `O3`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BatchStorageMode {
+    /// Owns one persistent [`LoadedRoboticsScene`] per environment (`O(nsim)` memory);
+    /// supports sleeping islands, stateful actuators, mocap bodies, per-env domain
+    /// randomization, and split `step1`/`step2` continuation.
+    Persistent,
+    /// Owns only `<= 8` thread-local scratch [`LoadedRoboticsScene`] instances (`O(nthread)`
+    /// memory) plus contiguous flat `(nsim, state_dim)` state storage; fails closed if
+    /// sleeping, stateful actuators, or mocap bodies are enabled.
+    ThreadScratch,
+}
+
+/// Per-environment execution status returned by flat multi-step rollout APIs
+/// (`rollout_flat_into`), latching divergence or error frames without halting
+/// healthy sibling environments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RolloutEnvStatus {
+    /// Number of healthy steps completed (`0..=n_steps`).
+    pub completed_steps: usize,
+    /// Zero-based step index at which this environment failed or produced a non-finite
+    /// state, if any (`None` when all `n_steps` completed cleanly).
+    pub diverged_at_step: Option<usize>,
+    /// Diagnostic error text recorded at `diverged_at_step`, if any.
+    pub error: Option<String>,
+}
 
 /// Per-environment physical domain randomization overrides applied atomically
 /// to a single [`LoadedRoboticsScene`] (or [`crate::robotics_flex::LoadedFlexRoboticsScene`]).
@@ -99,6 +126,19 @@ pub struct DomainRandomizationSpec {
     /// Optional starting state-of-charge override (`soc_fraction` in `[0, 1]`) for an attached
     /// shared battery pack / regenerative DC bus (`SharedDcBusSpec`).
     pub shared_dc_bus_soc: Option<f64>,
+    /// Named body mass scale multipliers `(body_name, scale > 0)` (triggers `FIXED | KIN0 | INERT0`).
+    pub body_mass_scales: Vec<(String, f64)>,
+    /// Named body CoM inertia tensor scale multipliers `(body_name, scale > 0)`
+    /// (triggers `FIXED | KIN0 | INERT0`).
+    pub body_inertia_scales: Vec<(String, f64)>,
+    /// Named joint reflected armature overrides `(joint_or_body_name, armature >= 0)`
+    /// (triggers `INERT0`).
+    pub joint_armatures: Vec<(String, f64)>,
+    /// Named joint viscous damping overrides `(joint_or_body_name, damping >= 0)`.
+    pub joint_dampings: Vec<(String, f64)>,
+    /// Named analytic primitive geom size scale multipliers `(geom_name, scale > 0)`
+    /// (triggers `FIXED | KIN0`).
+    pub geom_size_scales: Vec<(String, f64)>,
 }
 
 impl DomainRandomizationSpec {
@@ -119,6 +159,11 @@ impl DomainRandomizationSpec {
             && self.drivetrain_friction_scales.is_empty()
             && self.drivetrain_stiffness_scales.is_empty()
             && self.shared_dc_bus_soc.is_none()
+            && self.body_mass_scales.is_empty()
+            && self.body_inertia_scales.is_empty()
+            && self.joint_armatures.is_empty()
+            && self.joint_dampings.is_empty()
+            && self.geom_size_scales.is_empty()
     }
 
     /// Set world gravity `[gx, gy, gz]` `[m/s^2]`.
@@ -228,6 +273,51 @@ impl DomainRandomizationSpec {
         self
     }
 
+    /// Append a named body mass scale multiplier (`scale > 0`).
+    #[must_use]
+    pub fn with_body_mass_scale(mut self, body_name: impl Into<String>, scale: f64) -> Self {
+        self.body_mass_scales.push((body_name.into(), scale));
+        self
+    }
+
+    /// Append a named body CoM inertia tensor scale multiplier (`scale > 0`).
+    #[must_use]
+    pub fn with_body_inertia_scale(mut self, body_name: impl Into<String>, scale: f64) -> Self {
+        self.body_inertia_scales.push((body_name.into(), scale));
+        self
+    }
+
+    /// Append a named joint reflected armature override (`armature >= 0`).
+    #[must_use]
+    pub fn with_joint_armature(
+        mut self,
+        joint_or_body_name: impl Into<String>,
+        armature: f64,
+    ) -> Self {
+        self.joint_armatures
+            .push((joint_or_body_name.into(), armature));
+        self
+    }
+
+    /// Append a named joint viscous damping override (`damping >= 0`).
+    #[must_use]
+    pub fn with_joint_damping(
+        mut self,
+        joint_or_body_name: impl Into<String>,
+        damping: f64,
+    ) -> Self {
+        self.joint_dampings
+            .push((joint_or_body_name.into(), damping));
+        self
+    }
+
+    /// Append a named analytic primitive geom size scale multiplier (`scale > 0`).
+    #[must_use]
+    pub fn with_geom_size_scale(mut self, geom_name: impl Into<String>, scale: f64) -> Self {
+        self.geom_size_scales.push((geom_name.into(), scale));
+        self
+    }
+
     /// Atomically apply all overrides in `self` onto `scene`, rolling back cleanly
     /// via checkpoint if any lookup or parameter validation fails.
     pub fn apply_to_scene(
@@ -241,7 +331,21 @@ impl DomainRandomizationSpec {
         let saved_dt_specs: Vec<DrivetrainSpec> = (0..scene.drivetrain_count())
             .filter_map(|i| scene.drivetrain_spec(i).copied())
             .collect();
+        let has_structural_dr = !self.body_mass_scales.is_empty()
+            || !self.body_inertia_scales.is_empty()
+            || !self.joint_armatures.is_empty()
+            || !self.joint_dampings.is_empty()
+            || !self.geom_size_scales.is_empty();
+        let saved_model = has_structural_dr.then(|| Arc::clone(scene.world.model()));
+        let saved_shapes: Vec<WorldShape> = if has_structural_dr {
+            (0..scene.world.geom_count())
+                .filter_map(|gid| scene.world.geom_shape(gid).cloned())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let res = (|| -> Result<(), RoboticsImportError> {
+            let mut set_const_mask = SetConstGroupMask::NONE;
             if let Some(g) = self.gravity_world {
                 scene.world.set_gravity(g)?;
             }
@@ -366,6 +470,62 @@ impl DomainRandomizationSpec {
                 })?;
                 scene.set_shared_dc_bus_state(bus_state)?;
             }
+            for (name, scale) in &self.body_mass_scales {
+                let &li = scene.link_index_by_name.get(name.as_str()).ok_or_else(|| {
+                    RoboticsImportError::UnresolvedContactReference {
+                        context: "domain_randomization.body_mass_scale",
+                        name: name.clone(),
+                    }
+                })?;
+                set_const_mask |= scene.world.scale_link_mass_inertia_deferred(li, *scale, 1.0)?;
+            }
+            for (name, scale) in &self.body_inertia_scales {
+                let &li = scene.link_index_by_name.get(name.as_str()).ok_or_else(|| {
+                    RoboticsImportError::UnresolvedContactReference {
+                        context: "domain_randomization.body_inertia_scale",
+                        name: name.clone(),
+                    }
+                })?;
+                set_const_mask |= scene.world.scale_link_mass_inertia_deferred(li, 1.0, *scale)?;
+            }
+            for (name, arm) in &self.joint_armatures {
+                let &li = scene
+                    .joint_link_by_name
+                    .get(name.as_str())
+                    .or_else(|| scene.link_index_by_name.get(name.as_str()))
+                    .ok_or_else(|| RoboticsImportError::UnresolvedContactReference {
+                        context: "domain_randomization.joint_armature",
+                        name: name.clone(),
+                    })?;
+                set_const_mask |= scene
+                    .world
+                    .set_link_joint_armature_damping_deferred(li, Some(*arm), None)?;
+            }
+            for (name, damp) in &self.joint_dampings {
+                let &li = scene
+                    .joint_link_by_name
+                    .get(name.as_str())
+                    .or_else(|| scene.link_index_by_name.get(name.as_str()))
+                    .ok_or_else(|| RoboticsImportError::UnresolvedContactReference {
+                        context: "domain_randomization.joint_damping",
+                        name: name.clone(),
+                    })?;
+                set_const_mask |= scene
+                    .world
+                    .set_link_joint_armature_damping_deferred(li, None, Some(*damp))?;
+            }
+            for (name, scale) in &self.geom_size_scales {
+                let &gid = scene.geom_id_by_name.get(name.as_str()).ok_or_else(|| {
+                    RoboticsImportError::UnresolvedContactReference {
+                        context: "domain_randomization.geom_size_scale",
+                        name: name.clone(),
+                    }
+                })?;
+                set_const_mask |= scene.world.scale_geom_size_deferred(gid, *scale)?;
+            }
+            if !set_const_mask.is_empty() {
+                scene.world.set_const(set_const_mask)?;
+            }
             if let Some((flex_name, _)) = self.flex_frictions.first() {
                 return Err(RoboticsImportError::UnresolvedContactReference {
                     context: "domain_randomization.flex_friction",
@@ -375,6 +535,11 @@ impl DomainRandomizationSpec {
             Ok(())
         })();
         if res.is_err() {
+            if let Some(prev_model) = saved_model {
+                scene
+                    .world
+                    .rollback_model_and_geom_shapes(prev_model, saved_shapes);
+            }
             for (idx, prev_spec) in saved_dt_specs.into_iter().enumerate() {
                 let _ = scene.set_drivetrain_spec(idx, prev_spec);
             }
@@ -2442,6 +2607,923 @@ impl LoadedRoboticsSceneBatch {
             }
         }
         outcomes
+    }
+
+    /// Backing storage mode of this batch (`BatchStorageMode::Persistent`).
+    #[must_use]
+    pub const fn storage_mode(&self) -> BatchStorageMode {
+        BatchStorageMode::Persistent
+    }
+
+    /// Flat packed state dimension `[time_s | world_state_vector]` of environment `0`
+    /// (`0` when `env_count() == 0`).
+    #[must_use]
+    pub fn state_dim(&self) -> usize {
+        self.shared.scenes.first().map_or(0, |lock| {
+            lock.read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .flat_state_len()
+        })
+    }
+
+    /// Control input dimension (`actuators.len()`) of environment `0`
+    /// (`0` when `env_count() == 0`).
+    #[must_use]
+    pub fn ctrl_dim(&self) -> usize {
+        self.shared.scenes.first().map_or(0, |lock| {
+            lock.read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .actuators
+                .len()
+        })
+    }
+
+    /// Pack all `env_count` environments into a contiguous row-major `(nsim, state_dim)`
+    /// buffer `[time_s | qpos | qvel | plastic | drivetrains | shared_dc_bus]`.
+    pub fn pack_states_flat_into(&self, states_out: &mut [f64]) -> Result<(), RoboticsImportError> {
+        let n = self.env_count();
+        let sdim = self.state_dim();
+        let expected = n.saturating_mul(sdim);
+        if states_out.len() != expected {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "states_out",
+                detail: format!("expected flat states length {expected}, got {}", states_out.len()),
+            });
+        }
+        if n == 0 || sdim == 0 {
+            return Ok(());
+        }
+        for (i, chunk) in states_out.chunks_exact_mut(sdim).enumerate() {
+            let sc = self.shared.scenes[i]
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sc.pack_flat_state_into(chunk)?;
+        }
+        Ok(())
+    }
+
+    /// Restore all `env_count` environments from a contiguous row-major `(nsim, state_dim)`
+    /// buffer packed by [`Self::pack_states_flat_into`], clearing quarantine on restored envs.
+    pub fn restore_states_flat(&mut self, states_in: &[f64]) -> Result<(), RoboticsImportError> {
+        let n = self.env_count();
+        let sdim = self.state_dim();
+        let expected = n.saturating_mul(sdim);
+        if states_in.len() != expected {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "states_in",
+                detail: format!("expected flat states length {expected}, got {}", states_in.len()),
+            });
+        }
+        if n == 0 || sdim == 0 {
+            return Ok(());
+        }
+        for (i, chunk) in states_in.chunks_exact(sdim).enumerate() {
+            let mut sc = self.shared.scenes[i]
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sc.restore_flat_state(chunk)?;
+            self.quarantined[i] = false;
+        }
+        Ok(())
+    }
+
+    /// Phase 1 of persistent split stepping (`mj_step1`): compute FK and collision
+    /// detection across all non-quarantined environments in parallel via
+    /// [`fs_exec::parallel_for_steal`]. Follow with [`Self::step2_continue_all`].
+    pub fn step1_all(
+        &mut self,
+        dt_s: f64,
+    ) -> Result<Vec<Result<(), RoboticsImportError>>, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("step1_all timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let n = self.env_count();
+        let results: Vec<Mutex<Option<Result<(), RoboticsImportError>>>> =
+            (0..n).map(|_| Mutex::new(None)).collect();
+        let scenes = &self.shared.scenes;
+        let quarantined = &self.quarantined;
+        let threads = self.workers.len().max(1);
+        fs_exec::parallel_for_steal(threads, n, |_wid, i| {
+            let out = if quarantined[i] {
+                Err(RoboticsImportError::InvalidParameter {
+                    field: "env",
+                    detail: QUARANTINED_MSG.to_owned(),
+                })
+            } else {
+                let mut sc = scenes[i]
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match catch_unwind(AssertUnwindSafe(|| sc.step1(dt_s).map(|_| ()))) {
+                    Ok(res) => res,
+                    Err(_) => Err(RoboticsImportError::InvalidParameter {
+                        field: "env",
+                        detail: PANIC_MSG.to_owned(),
+                    }),
+                }
+            };
+            *results[i]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(out);
+        });
+        let mut collected = Vec::with_capacity(n);
+        for (i, slot) in results.into_iter().enumerate() {
+            let res = slot
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .expect("every env ran");
+            if res.is_err() && !self.quarantined[i] {
+                self.quarantined[i] = true;
+            }
+            collected.push(res);
+        }
+        Ok(collected)
+    }
+
+    /// Phase 2 of persistent split stepping (`mj_step2` continuation after [`Self::step1_all`]):
+    /// apply per-env controls `ctrls` and optional superposed external generalized forces
+    /// `extra_qfrc` (waking sleeping trees when `extra_qfrc != 0` per MuJoCo `batch.cc:870-871`),
+    /// solve constrained dynamics, and commit state in parallel via [`fs_exec::parallel_for_steal`].
+    pub fn step2_continue_all(
+        &mut self,
+        ctrls: &[&[f64]],
+        extra_qfrc: Option<&[&[f64]]>,
+    ) -> Result<Vec<Result<WorldStepReport, RoboticsImportError>>, RoboticsImportError> {
+        let n = self.env_count();
+        if ctrls.len() != n {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrls",
+                detail: format!("expected {n} control vectors, got {}", ctrls.len()),
+            });
+        }
+        if let Some(qfrcs) = extra_qfrc
+            && qfrcs.len() != n
+        {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "extra_qfrc",
+                detail: format!("expected {n} external force vectors, got {}", qfrcs.len()),
+            });
+        }
+        let results: Vec<Mutex<Option<Result<WorldStepReport, RoboticsImportError>>>> =
+            (0..n).map(|_| Mutex::new(None)).collect();
+        let scenes = &self.shared.scenes;
+        let quarantined = &self.quarantined;
+        let threads = self.workers.len().max(1);
+        fs_exec::parallel_for_steal(threads, n, |_wid, i| {
+            let out = if quarantined[i] {
+                Err(RoboticsImportError::InvalidParameter {
+                    field: "env",
+                    detail: QUARANTINED_MSG.to_owned(),
+                })
+            } else {
+                let mut sc = scenes[i]
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let qfrc = extra_qfrc.map_or(&[][..], |q| q[i]);
+                match catch_unwind(AssertUnwindSafe(|| {
+                    sc.step2_ctrl_with_external_qfrc(ctrls[i], qfrc, &[])
+                })) {
+                    Ok(res) => res,
+                    Err(_) => Err(RoboticsImportError::InvalidParameter {
+                        field: "env",
+                        detail: PANIC_MSG.to_owned(),
+                    }),
+                }
+            };
+            *results[i]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(out);
+        });
+        let mut collected = Vec::with_capacity(n);
+        for (i, slot) in results.into_iter().enumerate() {
+            let res = slot
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .expect("every env ran");
+            if res.is_err() && !self.quarantined[i] {
+                self.quarantined[i] = true;
+            }
+            collected.push(res);
+        }
+        Ok(collected)
+    }
+
+    /// Advance all `env_count` persistent environments by one substep `dt_s` from a
+    /// contiguous row-major `(nsim, nu)` control slice, optionally packing updated
+    /// `(nsim, state_dim)` flat states into `states_out`, dispatched via work-stealing
+    /// [`fs_exec::parallel_for_steal`].
+    pub fn step_ctrl_flat_into(
+        &mut self,
+        dt_s: f64,
+        ctrl_flat: &[f64],
+        states_out: Option<&mut [f64]>,
+        reports_out: &mut [Result<WorldStepReport, RoboticsImportError>],
+    ) -> Result<(), RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("step_ctrl_flat_into timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let n = self.env_count();
+        let nu = self.ctrl_dim();
+        let sdim = self.state_dim();
+        if reports_out.len() != n {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "reports_out",
+                detail: format!("expected {n} report slots, got {}", reports_out.len()),
+            });
+        }
+        let expected_ctrl = n.saturating_mul(nu);
+        if ctrl_flat.len() != expected_ctrl {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrl_flat",
+                detail: format!("expected flat ctrl length {expected_ctrl}, got {}", ctrl_flat.len()),
+            });
+        }
+        if let Some(ref st_out) = states_out {
+            let expected_st = n.saturating_mul(sdim);
+            if st_out.len() != expected_st {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "states_out",
+                    detail: format!(
+                        "expected flat states_out length {expected_st}, got {}",
+                        st_out.len()
+                    ),
+                });
+            }
+        }
+        if n == 0 {
+            return Ok(());
+        }
+        let report_slots: Vec<Mutex<&mut Result<WorldStepReport, RoboticsImportError>>> =
+            reports_out.iter_mut().map(Mutex::new).collect();
+        let state_slots: Option<Vec<Mutex<&mut [f64]>>> = states_out.map(|buf| {
+            buf.chunks_exact_mut(sdim)
+                .map(Mutex::new)
+                .collect()
+        });
+        let failed: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
+        let scenes = &self.shared.scenes;
+        let quarantined = &self.quarantined;
+        let threads = self.workers.len().max(1);
+
+        fs_exec::parallel_for_steal(threads, n, |_wid, i| {
+            let ctrl = &ctrl_flat[i * nu..(i + 1) * nu];
+            let res = if quarantined[i] {
+                Err(RoboticsImportError::InvalidParameter {
+                    field: "env",
+                    detail: QUARANTINED_MSG.to_owned(),
+                })
+            } else {
+                let mut sc = scenes[i]
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let step_res = match catch_unwind(AssertUnwindSafe(|| sc.step_ctrl(dt_s, ctrl))) {
+                    Ok(r) => r,
+                    Err(_) => Err(RoboticsImportError::InvalidParameter {
+                        field: "env",
+                        detail: PANIC_MSG.to_owned(),
+                    }),
+                };
+                if step_res.is_ok()
+                    && let Some(ref s_slots) = state_slots
+                {
+                    let mut dst = s_slots[i]
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Err(pack_err) = sc.pack_flat_state_into(&mut dst) {
+                        failed[i].store(true, Ordering::Relaxed);
+                        *report_slots[i]
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Err(pack_err);
+                        return;
+                    }
+                }
+                step_res
+            };
+            if res.is_err() && !quarantined[i] {
+                failed[i].store(true, Ordering::Relaxed);
+            }
+            *report_slots[i]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = res;
+        });
+
+        for i in 0..n {
+            if failed[i].load(Ordering::Relaxed) {
+                self.quarantined[i] = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Run an `n_steps`-step parallel rollout across all `env_count` persistent
+    /// environments using work-stealing [`fs_exec::parallel_for_steal`].
+    ///
+    /// - `ctrl_flat`: either `(nsim, nu)` (constant per-env control) or `(nsim, n_steps, nu)`
+    ///   (time-varying per-step control).
+    /// - `states_in`: optional `(nsim, state_dim)` initial states restored before step `0`.
+    /// - `states_out`: either `(nsim, state_dim)` (final states) or `(nsim, n_steps, state_dim)`
+    ///   (full trajectory).
+    /// - On error or non-finite state at step `k`, latches `status_out[i].diverged_at_step = Some(k)`
+    ///   and stops advancing env `i` without halting healthy sibling environments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rollout_flat_into(
+        &mut self,
+        dt_s: f64,
+        n_steps: usize,
+        ctrl_flat: &[f64],
+        states_in: Option<&[f64]>,
+        states_out: &mut [f64],
+        status_out: &mut [RolloutEnvStatus],
+    ) -> Result<(), RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("rollout_flat_into timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let n = self.env_count();
+        let nu = self.ctrl_dim();
+        let sdim = self.state_dim();
+        if status_out.len() != n {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "status_out",
+                detail: format!("expected {n} status slots, got {}", status_out.len()),
+            });
+        }
+        let per_step_ctrl = validate_rollout_ctrl_layout(n, n_steps, nu, ctrl_flat.len())?;
+        let full_traj = validate_rollout_state_layout(n, n_steps, sdim, states_out.len())?;
+        if let Some(s_in) = states_in {
+            let expected_in = n.saturating_mul(sdim);
+            if s_in.len() != expected_in {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "states_in",
+                    detail: format!(
+                        "expected flat states_in length {expected_in}, got {}",
+                        s_in.len()
+                    ),
+                });
+            }
+        }
+        if n == 0 {
+            return Ok(());
+        }
+        let out_stride = if full_traj {
+            n_steps.saturating_mul(sdim)
+        } else {
+            sdim
+        };
+        let state_slots: Vec<Mutex<&mut [f64]>> = if out_stride > 0 {
+            states_out.chunks_exact_mut(out_stride).map(Mutex::new).collect()
+        } else {
+            Vec::new()
+        };
+        let status_slots: Vec<Mutex<&mut RolloutEnvStatus>> =
+            status_out.iter_mut().map(Mutex::new).collect();
+        let failed: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
+        let restored: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
+        let scenes = &self.shared.scenes;
+        let quarantined = &self.quarantined;
+        let threads = self.workers.len().max(1);
+
+        fs_exec::parallel_for_steal(threads, n, |_wid, i| {
+            let mut st_guard = (!state_slots.is_empty()).then(|| {
+                state_slots[i]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            let mut status = RolloutEnvStatus::default();
+            let mut sc = scenes[i]
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut env_quarantined = quarantined[i];
+            if let Some(s_in) = states_in {
+                let slice_in = &s_in[i * sdim..(i + 1) * sdim];
+                if let Err(err) = sc.restore_flat_state(slice_in) {
+                    status.diverged_at_step = Some(0);
+                    status.error = Some(err.to_string());
+                    failed[i].store(true, Ordering::Relaxed);
+                    *status_slots[i]
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+                    return;
+                }
+                env_quarantined = false;
+                restored[i].store(true, Ordering::Relaxed);
+            }
+            if env_quarantined {
+                status.diverged_at_step = Some(0);
+                status.error = Some(QUARANTINED_MSG.to_owned());
+                *status_slots[i]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+                return;
+            }
+
+            let mut last_good = vec![0.0_f64; sdim];
+            let _ = sc.pack_flat_state_into(&mut last_good);
+            for step in 0..n_steps {
+                let ctrl = if per_step_ctrl {
+                    let off = (i * n_steps + step) * nu;
+                    &ctrl_flat[off..off + nu]
+                } else {
+                    let off = i * nu;
+                    &ctrl_flat[off..off + nu]
+                };
+                let step_res = match catch_unwind(AssertUnwindSafe(|| sc.step_ctrl(dt_s, ctrl))) {
+                    Ok(r) => r,
+                    Err(_) => Err(RoboticsImportError::InvalidParameter {
+                        field: "env",
+                        detail: PANIC_MSG.to_owned(),
+                    }),
+                };
+                match step_res {
+                    Ok(_) => {
+                        if let Err(err) = sc.pack_flat_state_into(&mut last_good) {
+                            status.diverged_at_step = Some(step);
+                            status.error = Some(err.to_string());
+                            failed[i].store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        if !last_good.iter().all(|v| v.is_finite()) {
+                            status.diverged_at_step = Some(step);
+                            status.error = Some("non-finite rollout state detected".to_owned());
+                            failed[i].store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        status.completed_steps = step + 1;
+                        if full_traj
+                            && let Some(ref mut dst) = st_guard
+                        {
+                            dst[step * sdim..(step + 1) * sdim].copy_from_slice(&last_good);
+                        }
+                    }
+                    Err(err) => {
+                        status.diverged_at_step = Some(step);
+                        status.error = Some(err.to_string());
+                        failed[i].store(true, Ordering::Relaxed);
+                        if full_traj
+                            && let Some(ref mut dst) = st_guard
+                        {
+                            for rem in step..n_steps {
+                                dst[rem * sdim..(rem + 1) * sdim].copy_from_slice(&last_good);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            if !full_traj
+                && let Some(ref mut dst) = st_guard
+            {
+                dst.copy_from_slice(&last_good);
+            }
+            *status_slots[i]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+        });
+
+        for i in 0..n {
+            if restored[i].load(Ordering::Relaxed) {
+                self.quarantined[i] = false;
+            }
+            if failed[i].load(Ordering::Relaxed) {
+                self.quarantined[i] = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_rollout_ctrl_layout(
+    n: usize,
+    n_steps: usize,
+    nu: usize,
+    actual_len: usize,
+) -> Result<bool, RoboticsImportError> {
+    let const_len = n.saturating_mul(nu);
+    let step_len = n.saturating_mul(n_steps).saturating_mul(nu);
+    if n_steps > 1 && actual_len == step_len {
+        Ok(true)
+    } else if actual_len == const_len {
+        Ok(false)
+    } else if actual_len == step_len {
+        Ok(true)
+    } else {
+        Err(RoboticsImportError::InvalidParameter {
+            field: "ctrl_flat",
+            detail: format!(
+                "expected ctrl_flat length {const_len} (per-env) or {step_len} (per-step), got {actual_len}"
+            ),
+        })
+    }
+}
+
+fn validate_rollout_state_layout(
+    n: usize,
+    n_steps: usize,
+    sdim: usize,
+    actual_len: usize,
+) -> Result<bool, RoboticsImportError> {
+    let final_len = n.saturating_mul(sdim);
+    let traj_len = n.saturating_mul(n_steps).saturating_mul(sdim);
+    if n_steps > 1 && actual_len == traj_len {
+        Ok(true)
+    } else if actual_len == final_len {
+        Ok(false)
+    } else if actual_len == traj_len {
+        Ok(true)
+    } else {
+        Err(RoboticsImportError::InvalidParameter {
+            field: "states_out",
+            detail: format!(
+                "expected states_out length {final_len} (final) or {traj_len} (trajectory), got {actual_len}"
+            ),
+        })
+    }
+}
+
+/// Memory-compact `mjBatch`-grade vectorized scene batch backed by only
+/// `<= 8` thread-local scratch [`LoadedRoboticsScene`] instances (`O(nthread)` memory
+/// instead of `O(nsim)`) and a contiguous row-major `(nsim, state_dim)` state tensor (`O3`).
+///
+/// Fails closed during construction when the template requires persistent hidden state
+/// (`enable_sleep == true`, stateful actuators, or mocap bodies); use
+/// [`LoadedRoboticsSceneBatch`] (`BatchStorageMode::Persistent`) for those workloads.
+pub struct ThreadScratchSceneBatch {
+    scratch_scenes: Vec<Mutex<LoadedRoboticsScene>>,
+    env_count: usize,
+    num_workers: usize,
+    state_dim: usize,
+    ctrl_dim: usize,
+    initial_state: Vec<f64>,
+    states: Vec<f64>,
+}
+
+impl ThreadScratchSceneBatch {
+    /// Materialize a `ThreadScratch` batch of `env_count` environments from `imported`,
+    /// allocating only `num_workers.clamp(1, MAX_HYBRID_WORK_THREADS).min(env_count.max(1))`
+    /// reusable scratch scenes (`<= 8` even when `env_count == 4096`).
+    pub fn from_imported(
+        imported: &ImportedRobotModel,
+        env_count: usize,
+        num_workers: usize,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        if num_workers == 0 {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "num_workers",
+                detail: "num_workers must be >= 1".to_owned(),
+            });
+        }
+        let template = LoadedRoboticsScene::from_imported(imported, load_opts)?;
+        if template.world.config().enable_sleep {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "storage_mode",
+                detail: "BatchStorageMode::ThreadScratch refuses enable_sleep == true; use LoadedRoboticsSceneBatch (Persistent)".to_owned(),
+            });
+        }
+        if template.has_stateful_actuators() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "storage_mode",
+                detail: "BatchStorageMode::ThreadScratch refuses stateful actuators; use LoadedRoboticsSceneBatch (Persistent)".to_owned(),
+            });
+        }
+        if template.world.mocap_count() > 0 {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "storage_mode",
+                detail: "BatchStorageMode::ThreadScratch refuses mocap bodies; use LoadedRoboticsSceneBatch (Persistent)".to_owned(),
+            });
+        }
+        let state_dim = template.flat_state_len();
+        let ctrl_dim = template.actuators.len();
+        let mut initial_state = vec![0.0_f64; state_dim];
+        template.pack_flat_state_into(&mut initial_state)?;
+
+        let pool_size = num_workers
+            .clamp(1, fs_exec::MAX_HYBRID_WORK_THREADS)
+            .min(env_count.max(1));
+        let mut scratch_scenes = Vec::with_capacity(pool_size);
+        scratch_scenes.push(Mutex::new(template));
+        for _ in 1..pool_size {
+            scratch_scenes.push(Mutex::new(LoadedRoboticsScene::from_imported(
+                imported, load_opts,
+            )?));
+        }
+
+        let mut states = Vec::with_capacity(env_count.saturating_mul(state_dim));
+        for _ in 0..env_count {
+            states.extend_from_slice(&initial_state);
+        }
+        Ok(Self {
+            scratch_scenes,
+            env_count,
+            num_workers: pool_size,
+            state_dim,
+            ctrl_dim,
+            initial_state,
+            states,
+        })
+    }
+
+    /// Parse and lower an MJCF XML string once and construct a `ThreadScratch` batch.
+    pub fn from_mjcf_str(
+        xml: &str,
+        env_count: usize,
+        num_workers: usize,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        let (imported, eff_load) = parse_and_lower_mjcf_with_assets(
+            xml,
+            "",
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &MjcfParseOptions::default(),
+            import_opts,
+            load_opts,
+        )?;
+        Self::from_imported(&imported, env_count, num_workers, &eff_load)
+    }
+
+    /// Backing storage mode (`BatchStorageMode::ThreadScratch`).
+    #[must_use]
+    pub const fn storage_mode(&self) -> BatchStorageMode {
+        BatchStorageMode::ThreadScratch
+    }
+
+    /// Logical environment count (`nsim`).
+    #[must_use]
+    pub const fn env_count(&self) -> usize {
+        self.env_count
+    }
+
+    /// Number of allocated scratch [`LoadedRoboticsScene`] instances (`<= 8`).
+    #[must_use]
+    pub fn scratch_scene_count(&self) -> usize {
+        self.scratch_scenes.len()
+    }
+
+    /// Packed flat state dimension per environment (`[time_s | world_state_vector]`).
+    #[must_use]
+    pub const fn state_dim(&self) -> usize {
+        self.state_dim
+    }
+
+    /// Control input dimension per environment (`nu`).
+    #[must_use]
+    pub const fn ctrl_dim(&self) -> usize {
+        self.ctrl_dim
+    }
+
+    /// Borrow the contiguous row-major `(env_count, state_dim)` flat state tensor.
+    #[must_use]
+    pub fn states_flat(&self) -> &[f64] {
+        &self.states
+    }
+
+    /// Mutably borrow the contiguous row-major `(env_count, state_dim)` flat state tensor.
+    #[must_use]
+    pub fn states_flat_mut(&mut self) -> &mut [f64] {
+        &mut self.states
+    }
+
+    /// Reset all `env_count` flat state rows back to the template's initial state.
+    pub fn reset_all_to_initial(&mut self) {
+        if self.state_dim == 0 {
+            return;
+        }
+        for chunk in self.states.chunks_exact_mut(self.state_dim) {
+            chunk.copy_from_slice(&self.initial_state);
+        }
+    }
+
+    /// Advance all `env_count` flat states in place by one substep `dt_s` under
+    /// row-major `(nsim, nu)` controls `ctrl_flat` via work-stealing
+    /// [`fs_exec::parallel_for_steal`] using only the `<= 8` thread-local scratch scenes.
+    pub fn step_ctrl_flat_into(
+        &mut self,
+        dt_s: f64,
+        ctrl_flat: &[f64],
+        reports_out: &mut [Result<WorldStepReport, RoboticsImportError>],
+    ) -> Result<(), RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("step_ctrl_flat_into timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let n = self.env_count;
+        let nu = self.ctrl_dim;
+        let sdim = self.state_dim;
+        if reports_out.len() != n {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "reports_out",
+                detail: format!("expected {n} report slots, got {}", reports_out.len()),
+            });
+        }
+        let expected_ctrl = n.saturating_mul(nu);
+        if ctrl_flat.len() != expected_ctrl {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "ctrl_flat",
+                detail: format!("expected flat ctrl length {expected_ctrl}, got {}", ctrl_flat.len()),
+            });
+        }
+        if n == 0 {
+            return Ok(());
+        }
+        let state_slots: Vec<Mutex<&mut [f64]>> = self
+            .states
+            .chunks_exact_mut(sdim)
+            .map(Mutex::new)
+            .collect();
+        let report_slots: Vec<Mutex<&mut Result<WorldStepReport, RoboticsImportError>>> =
+            reports_out.iter_mut().map(Mutex::new).collect();
+        let scratch = &self.scratch_scenes;
+        let threads = self.num_workers;
+
+        fs_exec::parallel_for_steal(threads, n, |wid, i| {
+            let mut sc = scratch[wid % scratch.len()]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = state_slots[i]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let ctrl = &ctrl_flat[i * nu..(i + 1) * nu];
+            let res = match catch_unwind(AssertUnwindSafe(|| -> Result<WorldStepReport, RoboticsImportError> {
+                sc.restore_flat_state(&st)?;
+                let rep = sc.step_ctrl(dt_s, ctrl)?;
+                sc.pack_flat_state_into(&mut st)?;
+                Ok(rep)
+            })) {
+                Ok(r) => r,
+                Err(_) => Err(RoboticsImportError::InvalidParameter {
+                    field: "env",
+                    detail: PANIC_MSG.to_owned(),
+                }),
+            };
+            *report_slots[i]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = res;
+        });
+        Ok(())
+    }
+
+    /// Execute an `n_steps`-step parallel rollout across `env_count` environments on
+    /// `<= 8` thread-local scratch scenes via [`fs_exec::parallel_for_steal`].
+    ///
+    /// Restores each env once into its thread-local scratch scene, executes all `n_steps`
+    /// back-to-back (matching `Persistent` warmstart behavior 0-ULP bit-identically!),
+    /// latches any divergence/error frame without halting sibling envs, and writes
+    /// final (`nsim * state_dim`) or trajectory (`nsim * n_steps * state_dim`) states.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rollout_flat_into(
+        &mut self,
+        dt_s: f64,
+        n_steps: usize,
+        ctrl_flat: &[f64],
+        states_in: Option<&[f64]>,
+        states_out: &mut [f64],
+        status_out: &mut [RolloutEnvStatus],
+    ) -> Result<(), RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("rollout_flat_into timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let n = self.env_count;
+        let nu = self.ctrl_dim;
+        let sdim = self.state_dim;
+        if status_out.len() != n {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "status_out",
+                detail: format!("expected {n} status slots, got {}", status_out.len()),
+            });
+        }
+        let per_step_ctrl = validate_rollout_ctrl_layout(n, n_steps, nu, ctrl_flat.len())?;
+        let full_traj = validate_rollout_state_layout(n, n_steps, sdim, states_out.len())?;
+        if let Some(s_in) = states_in {
+            let expected_in = n.saturating_mul(sdim);
+            if s_in.len() != expected_in {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "states_in",
+                    detail: format!(
+                        "expected flat states_in length {expected_in}, got {}",
+                        s_in.len()
+                    ),
+                });
+            }
+            self.states.copy_from_slice(s_in);
+        }
+        if n == 0 {
+            return Ok(());
+        }
+        let out_stride = if full_traj {
+            n_steps.saturating_mul(sdim)
+        } else {
+            sdim
+        };
+        let state_in_slots: Vec<Mutex<&mut [f64]>> = self
+            .states
+            .chunks_exact_mut(sdim)
+            .map(Mutex::new)
+            .collect();
+        let out_slots: Vec<Mutex<&mut [f64]>> = if out_stride > 0 {
+            states_out.chunks_exact_mut(out_stride).map(Mutex::new).collect()
+        } else {
+            Vec::new()
+        };
+        let status_slots: Vec<Mutex<&mut RolloutEnvStatus>> =
+            status_out.iter_mut().map(Mutex::new).collect();
+        let scratch = &self.scratch_scenes;
+        let threads = self.num_workers;
+
+        fs_exec::parallel_for_steal(threads, n, |wid, i| {
+            let mut sc = scratch[wid % scratch.len()]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut live_st = state_in_slots[i]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut out_guard = (!out_slots.is_empty()).then(|| {
+                out_slots[i]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            let mut status = RolloutEnvStatus::default();
+            if let Err(err) = sc.restore_flat_state(&live_st) {
+                status.diverged_at_step = Some(0);
+                status.error = Some(err.to_string());
+                *status_slots[i]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+                return;
+            }
+            let mut last_good = live_st.to_vec();
+            for step in 0..n_steps {
+                let ctrl = if per_step_ctrl {
+                    let off = (i * n_steps + step) * nu;
+                    &ctrl_flat[off..off + nu]
+                } else {
+                    let off = i * nu;
+                    &ctrl_flat[off..off + nu]
+                };
+                let step_res = match catch_unwind(AssertUnwindSafe(|| sc.step_ctrl(dt_s, ctrl))) {
+                    Ok(r) => r,
+                    Err(_) => Err(RoboticsImportError::InvalidParameter {
+                        field: "env",
+                        detail: PANIC_MSG.to_owned(),
+                    }),
+                };
+                match step_res {
+                    Ok(_) => {
+                        if let Err(err) = sc.pack_flat_state_into(&mut last_good) {
+                            status.diverged_at_step = Some(step);
+                            status.error = Some(err.to_string());
+                            break;
+                        }
+                        if !last_good.iter().all(|v| v.is_finite()) {
+                            status.diverged_at_step = Some(step);
+                            status.error = Some("non-finite rollout state detected".to_owned());
+                            break;
+                        }
+                        status.completed_steps = step + 1;
+                        if full_traj
+                            && let Some(ref mut dst) = out_guard
+                        {
+                            dst[step * sdim..(step + 1) * sdim].copy_from_slice(&last_good);
+                        }
+                    }
+                    Err(err) => {
+                        status.diverged_at_step = Some(step);
+                        status.error = Some(err.to_string());
+                        if full_traj
+                            && let Some(ref mut dst) = out_guard
+                        {
+                            for rem in step..n_steps {
+                                dst[rem * sdim..(rem + 1) * sdim].copy_from_slice(&last_good);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            live_st.copy_from_slice(&last_good);
+            if !full_traj
+                && let Some(ref mut dst) = out_guard
+            {
+                dst.copy_from_slice(&last_good);
+            }
+            *status_slots[i]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+        });
+        Ok(())
     }
 }
 
@@ -5128,6 +6210,199 @@ endsolid cube
             b1.last_shared_dc_bus_receipts_all(),
             b4.last_shared_dc_bus_receipts_all(),
             "0-ULP 1-vs-4 worker parity on last_shared_dc_bus_receipts_all"
+        );
+    }
+
+    #[test]
+    fn wave_r3_2_thread_scratch_flat_rollout_split_step_and_inertial_dr() {
+        let xml = r#"
+        <mujoco model="batch_r3_2">
+          <option timestep="0.005" gravity="0 0 -9.81"/>
+          <worldbody>
+            <geom name="floor" type="plane" size="5 5 0.1"/>
+            <body name="arm" pos="0 0 0.8">
+              <joint name="hinge" type="hinge" axis="0 1 0" damping="0.1" armature="0.02"/>
+              <inertial pos="0.25 0 0" mass="1.5" diaginertia="0.05 0.05 0.05"/>
+              <geom name="arm_geom" type="sphere" pos="0.25 0 0" size="0.08"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <motor name="m0" joint="hinge" gear="1.0"/>
+          </actuator>
+        </mujoco>
+        "#;
+        let import_opts = RobotImportOptions::default();
+        let load_opts = RoboticsImportOptions::default();
+        let nsim = 12usize;
+        let n_steps = 15usize;
+
+        // 1. ThreadScratchSceneBatch allocates only `pool_size` (4) scratch scenes for 12 envs.
+        let mut ts_batch =
+            ThreadScratchSceneBatch::from_mjcf_str(xml, nsim, 4, &import_opts, &load_opts)
+                .expect("thread scratch batch");
+        assert_eq!(ts_batch.storage_mode(), BatchStorageMode::ThreadScratch);
+        assert_eq!(ts_batch.env_count(), nsim);
+        assert_eq!(ts_batch.scratch_scene_count(), 4);
+        let sdim = ts_batch.state_dim();
+        let nu = ts_batch.ctrl_dim();
+        assert_eq!(nu, 1);
+
+        // Fail-closed check: enable_sleep == true must be refused in ThreadScratch mode.
+        let mut sleep_opts = RoboticsImportOptions::default();
+        sleep_opts.world_config.enable_sleep = true;
+        assert!(
+            ThreadScratchSceneBatch::from_mjcf_str(xml, 4, 2, &import_opts, &sleep_opts).is_err(),
+            "ThreadScratch must fail closed when enable_sleep == true"
+        );
+
+        // 2. Compare ThreadScratch rollout_flat_into vs Persistent rollout_flat_into vs serial scene (0-ULP!).
+        let mut p_batch =
+            LoadedRoboticsSceneBatch::from_mjcf_str(xml, nsim, 4, &import_opts, &load_opts)
+                .expect("persistent batch");
+        assert_eq!(p_batch.storage_mode(), BatchStorageMode::Persistent);
+
+        let mut ctrl_flat = vec![0.0_f64; nsim * n_steps * nu];
+        for i in 0..nsim {
+            for k in 0..n_steps {
+                ctrl_flat[i * n_steps + k] = (i as f64 - 5.0) * 0.4 + (k as f64) * 0.05;
+            }
+        }
+        let init_states = ts_batch.states_flat().to_vec();
+        let mut ts_out = vec![0.0_f64; nsim * n_steps * sdim];
+        let mut p_out = vec![0.0_f64; nsim * n_steps * sdim];
+        let mut ts_status = vec![RolloutEnvStatus::default(); nsim];
+        let mut p_status = vec![RolloutEnvStatus::default(); nsim];
+
+        ts_batch
+            .rollout_flat_into(0.005, n_steps, &ctrl_flat, Some(&init_states), &mut ts_out, &mut ts_status)
+            .expect("ts rollout");
+        p_batch
+            .rollout_flat_into(0.005, n_steps, &ctrl_flat, Some(&init_states), &mut p_out, &mut p_status)
+            .expect("p rollout");
+
+        for i in 0..nsim {
+            assert_eq!(ts_status[i].completed_steps, n_steps);
+            assert_eq!(ts_status[i].diverged_at_step, None);
+            assert_eq!(p_status[i].completed_steps, n_steps);
+            assert_eq!(p_status[i].diverged_at_step, None);
+        }
+        for idx in 0..ts_out.len() {
+            assert_eq!(
+                ts_out[idx].to_bits(),
+                p_out[idx].to_bits(),
+                "0-ULP mismatch between ThreadScratch and Persistent rollout at word {idx}"
+            );
+        }
+
+        // Verify env 3 matches single standalone LoadedRoboticsScene::step_ctrl to 0 ULP.
+        let mut solo = LoadedRoboticsScene::from_mjcf_str(xml, &import_opts, &load_opts).expect("solo");
+        for k in 0..n_steps {
+            solo.step_ctrl(0.005, &[ctrl_flat[3 * n_steps + k]])
+                .expect("solo step");
+        }
+        let mut solo_st = vec![0.0_f64; sdim];
+        solo.pack_flat_state_into(&mut solo_st).expect("solo pack");
+        let ts_env3_final = &ts_out[((3 * n_steps + (n_steps - 1)) * sdim)..((3 * n_steps + n_steps) * sdim)];
+        for d in 0..sdim {
+            assert_eq!(
+                ts_env3_final[d].to_bits(),
+                solo_st[d].to_bits(),
+                "0-ULP mismatch between ThreadScratch and standalone LoadedRoboticsScene at dim {d}"
+            );
+        }
+
+        // 3. Divergence/NaN isolation: inject NaN at env 2 step 4 -> env 2 latches step 4 while peers finish!
+        let mut bad_ctrl = ctrl_flat.clone();
+        bad_ctrl[2 * n_steps + 4] = f64::NAN;
+        let mut iso_out = vec![0.0_f64; nsim * sdim];
+        let mut iso_status = vec![RolloutEnvStatus::default(); nsim];
+        ts_batch
+            .rollout_flat_into(0.005, n_steps, &bad_ctrl, Some(&init_states), &mut iso_out, &mut iso_status)
+            .expect("isolated rollout");
+        assert_eq!(iso_status[2].diverged_at_step, Some(4));
+        assert_eq!(iso_status[2].completed_steps, 4);
+        assert!(iso_status[2].error.is_some());
+        for i in 0..nsim {
+            if i != 2 {
+                assert_eq!(iso_status[i].diverged_at_step, None);
+                assert_eq!(iso_status[i].completed_steps, n_steps);
+            }
+        }
+
+        // 4. Persistent split step1_all + step2_continue_all wakes sleeping tree when extra_qfrc != 0 (batch.cc:870-871).
+        let mut sleep_batch =
+            LoadedRoboticsSceneBatch::from_mjcf_str(xml, 2, 2, &import_opts, &sleep_opts)
+                .expect("sleep batch");
+        sleep_batch
+            .with_scene_mut(0, |s| s.world.set_tree_awake(0, false))
+            .expect("env 0")
+            .expect("sleep tree 0");
+        sleep_batch
+            .with_scene_mut(1, |s| s.world.set_tree_awake(0, false))
+            .expect("env 1")
+            .expect("sleep tree 1");
+        let s1 = sleep_batch.step1_all(0.005).expect("step1_all");
+        assert!(s1.iter().all(|r| r.is_ok()));
+        let ctrls_zero: [&[f64]; 2] = [&[0.0], &[0.0]];
+        let qfrcs: [&[f64]; 2] = [&[3.0], &[0.0]];
+        let s2 = sleep_batch
+            .step2_continue_all(&ctrls_zero, Some(&qfrcs))
+            .expect("step2_continue_all");
+        assert!(s2.iter().all(|r| r.is_ok()));
+        assert!(
+            sleep_batch.with_scene(0, |s| s.world.tree_awake()[0]).unwrap(),
+            "nonzero extra_qfrc in step2_continue_all must wake sleeping tree 0"
+        );
+        assert!(
+            !sleep_batch.with_scene(1, |s| s.world.tree_awake()[0]).unwrap(),
+            "zero ctrl + zero extra_qfrc must leave tree 1 asleep"
+        );
+
+        // 5. Inertial/armature/damping/geom-size DR in DomainRandomizationSpec + atomic rollback.
+        let dr_specs = vec![
+            DomainRandomizationSpec::default(),
+            DomainRandomizationSpec::default()
+                .with_body_mass_scale("arm", 2.0)
+                .with_body_inertia_scale("arm", 2.0)
+                .with_joint_armature("hinge", 0.25)
+                .with_joint_damping("hinge", 0.5)
+                .with_geom_size_scale("arm_geom", 1.5),
+        ];
+        let mut dr_batch =
+            LoadedRoboticsSceneBatch::from_mjcf_str(xml, 2, 2, &import_opts, &load_opts)
+                .expect("dr batch");
+        let before_iw0 = dr_batch
+            .with_scene(1, |s| s.world.invweight0().dof_invweight0[0])
+            .unwrap();
+        let dr_res = dr_batch
+            .apply_domain_randomization_all(&dr_specs)
+            .expect("apply dr");
+        assert!(dr_res.iter().all(|r| r.is_ok()));
+        let after_iw0 = dr_batch
+            .with_scene(1, |s| s.world.invweight0().dof_invweight0[0])
+            .unwrap();
+        assert!(
+            after_iw0 < 0.6 * before_iw0,
+            "doubled mass/inertia + 12.5x armature must lower dof_invweight0 via set_const: {before_iw0} -> {after_iw0}"
+        );
+        // Atomic rollback on invalid trailing override leaves mass/invweight0 untouched!
+        let bad_dr = vec![
+            DomainRandomizationSpec::default(),
+            DomainRandomizationSpec::default()
+                .with_body_mass_scale("arm", 5.0)
+                .with_geom_size_scale("nonexistent_geom", 2.0),
+        ];
+        let bad_res = dr_batch
+            .apply_domain_randomization_all(&bad_dr)
+            .expect("bad dr");
+        assert!(bad_res[1].is_err());
+        let after_rollback_iw0 = dr_batch
+            .with_scene(1, |s| s.world.invweight0().dof_invweight0[0])
+            .unwrap();
+        assert_eq!(
+            after_rollback_iw0.to_bits(),
+            after_iw0.to_bits(),
+            "failed DomainRandomizationSpec must roll back model mass/inertia & set_const atomically"
         );
     }
 }

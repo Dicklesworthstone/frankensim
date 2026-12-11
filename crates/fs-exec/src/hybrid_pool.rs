@@ -23,7 +23,9 @@
 
 use crate::crew::Crew;
 use core::cell::Cell;
+use core::marker::PhantomData;
 use fs_alloc::CachePadded;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -35,7 +37,7 @@ pub const MAX_HYBRID_WORK_THREADS: usize = 8;
 pub const DEFAULT_HYBRID_SPIN_US: u64 = 50;
 
 thread_local! {
-    static IN_HYBRID_WORK_POOL: Cell<bool> = const { Cell::new(false) };
+    static DISPATCH_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Returns `true` when the current thread is executing inside a [`HybridWorkPool`]
@@ -44,7 +46,7 @@ thread_local! {
 #[inline]
 #[must_use]
 pub fn in_hybrid_work_pool() -> bool {
-    IN_HYBRID_WORK_POOL.with(Cell::get)
+    DISPATCH_DEPTH.get() != 0
 }
 
 /// RAII guard marking the current thread as inside a parallel worker dispatch.
@@ -52,14 +54,21 @@ pub fn in_hybrid_work_pool() -> bool {
 /// Batch executors with custom worker loops should hold this guard across each
 /// dispatched task so inner `RoboticsWorld` narrowphase/island pools do not
 /// oversubscribe CPU cores.
+///
+/// A scope must end on the thread that entered it.
+/// ```compile_fail
+/// let scope = fs_exec::enter_hybrid_work_pool_scope();
+/// std::thread::spawn(move || drop(scope));
+/// ```
 pub struct HybridPoolDispatchGuard {
-    prev: bool,
+    // Drop updates thread-local state. Moving a guard would strand the owner.
+    _thread_bound: PhantomData<Rc<()>>,
 }
 
 impl Drop for HybridPoolDispatchGuard {
     #[inline]
     fn drop(&mut self) {
-        IN_HYBRID_WORK_POOL.with(|flag| flag.set(self.prev));
+        DISPATCH_DEPTH.set(DISPATCH_DEPTH.get() - 1);
     }
 }
 
@@ -67,12 +76,10 @@ impl Drop for HybridPoolDispatchGuard {
 #[inline]
 #[must_use]
 pub fn enter_hybrid_work_pool_scope() -> HybridPoolDispatchGuard {
-    let prev = IN_HYBRID_WORK_POOL.with(|flag| {
-        let was = flag.get();
-        flag.set(true);
-        was
-    });
-    HybridPoolDispatchGuard { prev }
+    DISPATCH_DEPTH.set(DISPATCH_DEPTH.get().checked_add(1).expect("dispatch depth overflow"));
+    HybridPoolDispatchGuard {
+        _thread_bound: PhantomData,
+    }
 }
 
 /// Cache-line-isolated work-stealing cursor for one participant.
@@ -153,7 +160,14 @@ impl HybridWorkPool {
 
         let bg = effective - 1;
         let crew = Arc::new(Crew::<()>::new(bg));
-        let mut handles = Vec::with_capacity(bg);
+        // Own workers as soon as they start. If a later spawn panics, Drop
+        // wakes and joins the workers already parked on this crew.
+        let mut pool = Self {
+            threads: effective,
+            crew: Some(Arc::clone(&crew)),
+            dispatch_lock: Mutex::new(()),
+            handles: Vec::with_capacity(bg),
+        };
         for w in 0..bg {
             let crew_ref = Arc::clone(&crew);
             let handle = std::thread::Builder::new()
@@ -163,15 +177,9 @@ impl HybridWorkPool {
                     crew_ref.park_loop_spin(w, None, spin_us);
                 })
                 .expect("spawn fs-exec hybrid pool worker");
-            handles.push(handle);
+            pool.handles.push(handle);
         }
-
-        Self {
-            threads: effective,
-            crew: Some(crew),
-            dispatch_lock: Mutex::new(()),
-            handles,
-        }
+        pool
     }
 
     /// Total participant capacity (background workers + caller, `1..=8`).
@@ -336,6 +344,42 @@ where
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn overlapping_dispatch_scopes_can_end_in_either_order() {
+        let first = enter_hybrid_work_pool_scope();
+        let second = enter_hybrid_work_pool_scope();
+        drop(first);
+        assert!(in_hybrid_work_pool());
+        drop(second);
+        assert!(!in_hybrid_work_pool());
+    }
+
+    #[test]
+    fn same_pool_reentry_stays_serial_and_recovers_after_dispatch_panic() {
+        let pool = HybridWorkPool::new(3);
+        for failing_slot in [0, 2] {
+            let result = std::panic::catch_unwind(|| {
+                pool.dispatch_participants(3, |slot, _| {
+                    if slot == failing_slot {
+                        panic!("dispatch failure in slot {slot}");
+                    }
+                });
+            });
+            assert!(result.is_err());
+            assert!(!in_hybrid_work_pool());
+            let calls = AtomicUsize::new(0);
+            let used = pool.dispatch_participants(3, |_, _| {
+                pool.dispatch_participants(3, |slot, participants| {
+                    assert_eq!((slot, participants), (0, 1));
+                    calls.fetch_add(1, Ordering::Relaxed);
+                });
+            });
+            assert_eq!(used, 3);
+            assert_eq!(calls.load(Ordering::Relaxed), 3);
+            assert!(!in_hybrid_work_pool());
+        }
+    }
 
     #[test]
     fn hybrid_work_pool_matches_serial_0_ulp_across_thread_counts() {

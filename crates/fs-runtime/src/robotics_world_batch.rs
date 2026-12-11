@@ -898,6 +898,7 @@ fn shutdown_workers(shared: &PoolShared, workers: &mut Vec<JoinHandle<()>>) {
 }
 
 fn worker_loop(shared: &PoolShared, worker_id: usize, range: Range<usize>) {
+    let _hybrid_guard = fs_exec::enter_hybrid_work_pool_scope();
     let mut seen_gen = 0u64;
     let mut local = Vec::with_capacity(range.len());
     loop {

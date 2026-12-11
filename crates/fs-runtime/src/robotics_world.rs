@@ -91,9 +91,9 @@ pub use fs_control::sim_control::{
     DivergenceReason, OuControlNoise, SimControlError, SimHistory, SolverStat, StepControl,
     WarningStat,
 };
-use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_alloc::{ArenaConfig, ArenaPool, DualArena};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
-use fs_ga::{Quat, Se3, So3, Twist, Vec3, Wrench};
+use fs_ga::{Mat3, Quat, Se3, So3, Twist, Vec3, Wrench};
 use fs_geom::heightfield::HeightFieldChart;
 use fs_math::det;
 pub use fs_viz::debug_scene::{
@@ -149,6 +149,9 @@ pub use fs_mbd::articulated::tendon::{
     SiteAttachment, SpatialPathItem, SpoolAttachment, TendonKind, TendonLimits, TendonPlasticSpec,
     TendonSpec, TendonSpringLaw, WrapGeomAttachment,
 };
+use fs_mbd::articulated::sleep::{
+    validate_sleep_cycles, wake_island_cycle, weighted_velocity_below_tol,
+};
 use fs_mbd::articulated::tendon::{
     CompiledTendon, TendonError, TendonEvalResult, TendonWorkspace,
     accumulate_armature_coriolis_bias, accumulate_armature_mass_dense, evaluate_tendon_into,
@@ -160,12 +163,13 @@ use fs_mbd::articulated::workspace::{
 };
 use fs_mbd::articulated::{
     ArticulatedError, ArticulatedModel, BaseState, JointKind, JointLimitPolicy, Kinematics,
-    differentiate_pos_into, integrate_pos_into,
+    SpatialInertia, differentiate_pos_into, integrate_pos_into,
 };
 use fs_mbd::sensors::{
     CameraSpec, CollisionTarget, GeomShape, GeomSpec, PairDistanceSample, RangefinderSample,
     RoboticsSensorKind, SensorBinding, SensorContact, SensorError, SensorEvalCache, SensorInputs,
-    SensorScene, SensorStage, SiteShape, SiteSpec, evaluate_sensor, evaluate_stage,
+    SensorScene, SensorStage, SiteShape, SiteSpec, SpatialTendonWrench, evaluate_sensor,
+    evaluate_stage,
 };
 use crate::descriptor::RuntimeRefusal;
 pub use crate::parity::{
@@ -1700,8 +1704,10 @@ pub struct RoboticsWorldCheckpoint {
     tendon_plastic: Vec<f64>,
     last_tendon_lengths: Vec<f64>,
     last_tendon_velocities: Vec<f64>,
+    last_tendon_scalar_forces: Vec<f64>,
     tree_awake: Vec<bool>,
     tree_dormant_steps: Vec<u32>,
+    tree_sleep_cycle: Vec<i32>,
     grasps: Vec<GraspWeld>,
     next_grasp_id: u64,
     equality_active: Vec<bool>,
@@ -1746,6 +1752,73 @@ pub struct RoboticsWorldCheckpoint {
     last_drivetrain_receipts: Vec<Option<DrivetrainStepReceipt>>,
     shared_dc_bus_state: Option<SharedDcBusState>,
     last_shared_dc_bus_receipt: Option<SharedDcBusReceipt>,
+}
+
+/// Four-group selective recomputation mask matching MuJoCo `set_const` (`c5bb63c`)
+/// for runtime inertial, kinematic, and geometry domain randomization without
+/// rebuilding [`RoboticsWorld`] or re-parsing XML/MJCF.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SetConstGroupMask(u8);
+
+impl SetConstGroupMask {
+    /// No constant groups selected.
+    pub const NONE: Self = Self(0);
+    /// Fixed topology/geometry/fluid derived constants: standalone `Free` composite
+    /// inertias (`DiscreteMetricWorkspace`), `InertiaBoxFluidBody` caches (`FluidWorkspace`),
+    /// tendon tree lists, static-world BVH invalidation, and hull ray-BVH cache invalidation.
+    pub const FIXED: Self = Self(1 << 0);
+    /// `qpos0`-dependent kinematic constants: `dof_length_m` and resting `tendon_length0`.
+    pub const KIN0: Self = Self(1 << 1);
+    /// `qpos0`-dependent inertial inverse weights: `invweight0` (`body_invweight0`, `dof_invweight0`).
+    pub const INERT0: Self = Self(1 << 2);
+    /// Spring reference state refresh (`joint_plastic` re-initialized from joint spring refs).
+    pub const SPRING: Self = Self(1 << 3);
+    /// All four constant groups (`FIXED | KIN0 | INERT0 | SPRING`).
+    pub const ALL: Self = Self(0x0F);
+
+    /// Combine two group masks.
+    #[inline]
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Returns `true` when `self` contains every bit in `other`.
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Returns `true` when `self` shares at least one bit with `other`.
+    #[inline]
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
+    /// Returns `true` when no groups are set.
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl core::ops::BitOr for SetConstGroupMask {
+    type Output = Self;
+
+    #[inline]
+    fn bitor(self, rhs: Self) -> Self::Output {
+        self.union(rhs)
+    }
+}
+
+impl core::ops::BitOrAssign for SetConstGroupMask {
+    #[inline]
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
 }
 
 /// Dynamic point payload attached to an articulated link (e.g., carried tray,
@@ -1857,9 +1930,79 @@ impl RoboticsWorldCheckpoint {
     }
 }
 
+/// Reusable per-step scratch buffers + cache-line-aligned [`DualArena<f64>`]
+/// eliminating recurring per-substep heap allocations across broadphase, narrowphase,
+/// island assembly, and constraint setup (`O2`).
+#[derive(Debug)]
+struct WorldStepScratch {
+    step_arena: DualArena<f64>,
+    dyn_poses: Vec<ColliderPose>,
+    dyn_speed_bounds: Vec<f64>,
+    dyn_linear_steps: Vec<[f64; 3]>,
+    dyn_angular_steps: Vec<[f64; 3]>,
+    dyn_materials: Vec<ContactMaterial>,
+    gid_to_dyn_slot: Vec<u32>,
+    flat_poses: Vec<ColliderPose>,
+    flat_speeds: Vec<f64>,
+    flat_lin_steps: Vec<[f64; 3]>,
+    flat_ang_steps: Vec<[f64; 3]>,
+    flat_materials: Vec<ContactMaterial>,
+    body_geom_lists: Vec<Vec<usize>>,
+    body_sap_geoms: Vec<Vec<SapGeomInput>>,
+    body_pairs: Vec<CanonicalPair>,
+    cp_buf: Vec<ContactPoint>,
+    spec_out: Vec<SpeculativeContact>,
+    dif_ang: Vec<[f64; 3]>,
+    dif_lin: Vec<[f64; 3]>,
+    dof_tree: Vec<usize>,
+    island_edges: Vec<(Option<usize>, Option<usize>)>,
+}
+
+impl Default for WorldStepScratch {
+    fn default() -> Self {
+        Self {
+            step_arena: DualArena::new(0),
+            dyn_poses: Vec::new(),
+            dyn_speed_bounds: Vec::new(),
+            dyn_linear_steps: Vec::new(),
+            dyn_angular_steps: Vec::new(),
+            dyn_materials: Vec::new(),
+            gid_to_dyn_slot: Vec::new(),
+            flat_poses: Vec::new(),
+            flat_speeds: Vec::new(),
+            flat_lin_steps: Vec::new(),
+            flat_ang_steps: Vec::new(),
+            flat_materials: Vec::new(),
+            body_geom_lists: Vec::new(),
+            body_sap_geoms: Vec::new(),
+            body_pairs: Vec::new(),
+            cp_buf: Vec::new(),
+            spec_out: Vec::new(),
+            dif_ang: Vec::new(),
+            dif_lin: Vec::new(),
+            dof_tree: Vec::new(),
+            island_edges: Vec::new(),
+        }
+    }
+}
+
+impl WorldStepScratch {
+    fn for_model(nq: usize, nv: usize) -> Self {
+        let arena_elems = (8 * nv + 2 * nq + 512).max(4096);
+        Self {
+            step_arena: DualArena::try_new(arena_elems).unwrap_or_else(|| DualArena::new(0)),
+            dif_ang: vec![[0.0; 3]; nv],
+            dif_lin: vec![[0.0; 3]; nv],
+            dof_tree: vec![0usize; nv],
+            ..Self::default()
+        }
+    }
+}
+
 /// Single-owner articulated multi-robot & dynamic-prop physics world.
 pub struct RoboticsWorld {
     model: Arc<ArticulatedModel>,
+    qpos0: Vec<f64>,
     config: RoboticsWorldConfig,
     time_s: f64,
     qpos: Vec<f64>,
@@ -1892,8 +2035,12 @@ pub struct RoboticsWorld {
     tendon_limit_margins: Vec<f64>,
     tendon_plastic: Vec<f64>,
     tendon_ws: Vec<TendonWorkspace>,
+    tendon_trees: Vec<Vec<usize>>,
+    tendon_length0: Vec<f64>,
+    last_tendon_evals: Vec<TendonEvalResult>,
     last_tendon_lengths: Vec<f64>,
     last_tendon_velocities: Vec<f64>,
+    last_tendon_scalar_forces: Vec<f64>,
     last_tendon_limit_pos: Vec<f64>,
     last_tendon_limit_vel: Vec<f64>,
     last_tendon_limit_frc: Vec<f64>,
@@ -1907,8 +2054,12 @@ pub struct RoboticsWorld {
     last_joint_limit_frc: Vec<f64>,
     joint_plastic: JointPlasticState,
     last_joint_plastic_return: Option<PlasticReturnReceipt>,
+    dof_length_m: Vec<f64>,
     tree_awake: Vec<bool>,
     tree_dormant_steps: Vec<u32>,
+    tree_sleep_cycle: Vec<i32>,
+    actuator_tree_couplings: Vec<(usize, usize)>,
+    step_scratch: WorldStepScratch,
     broad_phase: SapBroadPhase,
     narrow_scratch: NarrowphaseScratch,
     spec_scratch: SpeculativeScratch,
@@ -2082,15 +2233,28 @@ impl RoboticsWorld {
                 dof_invweight0: vec![0.0; nv],
             });
         let ntree = model.tree_count();
-        let art_ws = ArticulatedWorkspace::new(&model);
+        let mut art_ws = ArticulatedWorkspace::new(&model);
         let com_ws = ComFrameWorkspace::new(&model);
         let nlink = model.link_count();
         let sensor_cache = SensorEvalCache::new(&model);
         let joint_plastic = JointPlasticState::from_model(&model);
         let narrow_scratch = NarrowphaseScratch::for_config(&config.dispatch);
         let spec_scratch = SpeculativeScratch::default();
+        let qpos0_ref = model.neutral_qpos();
+        let v_zero = vec![0.0; nv];
+        let dof_length_m = forward_kinematics_into(
+            &model,
+            BaseState::stationary(Se3::identity()),
+            &qpos0_ref,
+            &v_zero,
+            &mut art_ws,
+        )
+        .map(|fk| compute_dof_lengths_m(&model, &[], fk.world_from_link))
+        .unwrap_or_else(|_| vec![1.0; nv]);
+        let step_scratch = WorldStepScratch::for_model(nq, nv);
         Ok(Self {
             model,
+            qpos0: qpos0_ref,
             config,
             time_s: 0.0,
             qpos,
@@ -2123,8 +2287,12 @@ impl RoboticsWorld {
             tendon_limit_margins: Vec::new(),
             tendon_plastic: Vec::new(),
             tendon_ws: Vec::new(),
+            tendon_trees: Vec::new(),
+            tendon_length0: Vec::new(),
+            last_tendon_evals: Vec::new(),
             last_tendon_lengths: Vec::new(),
             last_tendon_velocities: Vec::new(),
+            last_tendon_scalar_forces: Vec::new(),
             last_tendon_limit_pos: Vec::new(),
             last_tendon_limit_vel: Vec::new(),
             last_tendon_limit_frc: Vec::new(),
@@ -2138,8 +2306,12 @@ impl RoboticsWorld {
             last_joint_limit_frc: vec![0.0; nlink],
             joint_plastic,
             last_joint_plastic_return: None,
+            dof_length_m,
             tree_awake: vec![true; ntree],
             tree_dormant_steps: vec![0; ntree],
+            tree_sleep_cycle: vec![-1; ntree],
+            actuator_tree_couplings: Vec::new(),
+            step_scratch,
             broad_phase: SapBroadPhase::default(),
             narrow_scratch,
             spec_scratch,
@@ -2189,6 +2361,12 @@ impl RoboticsWorld {
             prepared: None,
             prepared_contacts_stale: false,
         })
+    }
+
+    /// Active simulation world configuration.
+    #[must_use]
+    pub const fn config(&self) -> &RoboticsWorldConfig {
+        &self.config
     }
 
     /// Active ambient fluid medium (`density`, `viscosity`, `wind`).
@@ -3143,8 +3321,10 @@ impl RoboticsWorld {
         self.tendon_plastic.fill(0.0);
         self.last_tendon_lengths = next_t_len;
         self.last_tendon_velocities = next_t_vel;
+        self.last_tendon_scalar_forces.fill(0.0);
         self.tree_awake.fill(true);
         self.tree_dormant_steps.fill(0);
+        self.tree_sleep_cycle.fill(-1);
         self.last_qfrc_actuator.fill(0.0);
         self.last_actuator_pos.fill(0.0);
         self.last_actuator_vel.fill(0.0);
@@ -3276,8 +3456,10 @@ impl RoboticsWorld {
             tendon_plastic: self.tendon_plastic.clone(),
             last_tendon_lengths: self.last_tendon_lengths.clone(),
             last_tendon_velocities: self.last_tendon_velocities.clone(),
+            last_tendon_scalar_forces: self.last_tendon_scalar_forces.clone(),
             tree_awake: self.tree_awake.clone(),
             tree_dormant_steps: self.tree_dormant_steps.clone(),
+            tree_sleep_cycle: self.tree_sleep_cycle.clone(),
             grasps: self.grasps.clone(),
             next_grasp_id: self.next_grasp_id,
             equality_active: self.equalities.eq_active().to_vec(),
@@ -3408,8 +3590,10 @@ impl RoboticsWorld {
         self.tendon_plastic.copy_from_slice(&cp.tendon_plastic);
         self.last_tendon_lengths = cp.last_tendon_lengths.clone();
         self.last_tendon_velocities = cp.last_tendon_velocities.clone();
+        self.last_tendon_scalar_forces = cp.last_tendon_scalar_forces.clone();
         self.tree_awake.copy_from_slice(&cp.tree_awake);
         self.tree_dormant_steps.copy_from_slice(&cp.tree_dormant_steps);
+        self.tree_sleep_cycle.copy_from_slice(&cp.tree_sleep_cycle);
         self.grasps = cp.grasps.clone();
         self.next_grasp_id = cp.next_grasp_id;
         self.last_qfrc_actuator.copy_from_slice(&cp.last_qfrc_actuator);
@@ -3621,9 +3805,529 @@ impl RoboticsWorld {
         self.last_island_step_receipt
     }
 
+    /// Characteristic linear-equivalent length weight `dof_length_m[d]` `[m]` per
+    /// velocity DoF (MuJoCo `dof_length`, `1.0` for translational DoFs, body/geom
+    /// radius for rotational DoFs).
+    #[must_use]
+    pub fn dof_lengths_m(&self) -> &[f64] {
+        &self.dof_length_m
+    }
+
+    /// Circular sleeping-island link table (`tree_sleep_cycle[t] < 0` when awake;
+    /// `0..ntree` pointing to the next tree in the sleeping island cycle when asleep).
+    #[must_use]
+    pub fn tree_sleep_cycle(&self) -> &[i32] {
+        &self.tree_sleep_cycle
+    }
+
+    /// Peak combined byte usage observed in the world's cache-line-aligned
+    /// [`DualArena<f64>`] step scratch buffer.
+    #[must_use]
+    pub fn step_arena_peak_bytes(&self) -> usize {
+        self.step_scratch.step_arena.maxuse_total_bytes()
+    }
+
+    /// Most recently solved scalar generalized force per tendon (`passive + limit`).
+    #[must_use]
+    pub fn last_tendon_scalar_forces(&self) -> &[f64] {
+        &self.last_tendon_scalar_forces
+    }
+
+    /// Registered multi-tree actuator transmission coupling edges `(tree_a, tree_b)`.
+    #[must_use]
+    pub fn actuator_tree_couplings(&self) -> &[(usize, usize)] {
+        &self.actuator_tree_couplings
+    }
+
+    /// Replace explicit multi-tree actuator transmission edges `(tree_a, tree_b)`
+    /// (for actuators whose transmission spans multiple dynamic trees, e.g., site-refsite
+    /// or slider-crank couplings). Included in both wake propagation and island discovery.
+    pub fn set_actuator_tree_couplings(
+        &mut self,
+        pairs: Vec<(usize, usize)>,
+    ) -> Result<(), RoboticsWorldError> {
+        let ntree = self.tree_awake.len();
+        for &(ta, tb) in &pairs {
+            if ta >= ntree || tb >= ntree {
+                return Err(RoboticsWorldError::Invalid(
+                    "actuator tree coupling index out of range",
+                ));
+            }
+        }
+        self.actuator_tree_couplings = pairs;
+        Ok(())
+    }
+
+    /// Register one multi-tree actuator transmission coupling edge `(tree_a, tree_b)`.
+    pub fn add_actuator_tree_coupling(
+        &mut self,
+        tree_a: usize,
+        tree_b: usize,
+    ) -> Result<(), RoboticsWorldError> {
+        let ntree = self.tree_awake.len();
+        if tree_a >= ntree || tree_b >= ntree {
+            return Err(RoboticsWorldError::Invalid(
+                "actuator tree coupling index out of range",
+            ));
+        }
+        if tree_a != tree_b {
+            let pair = if tree_a < tree_b {
+                (tree_a, tree_b)
+            } else {
+                (tree_b, tree_a)
+            };
+            if !self.actuator_tree_couplings.contains(&pair) {
+                self.actuator_tree_couplings.push(pair);
+            }
+        }
+        Ok(())
+    }
+
+    fn refresh_dof_lengths_from_qpos0(&mut self) {
+        let nv = self.model.dof_count();
+        let v_zero = vec![0.0; nv];
+        if let Ok(fk) = forward_kinematics_into(
+            &self.model,
+            BaseState::stationary(Se3::identity()),
+            &self.qpos0,
+            &v_zero,
+            &mut self.art_ws,
+        ) {
+            self.dof_length_m = compute_dof_lengths_m(&self.model, &self.geoms, fk.world_from_link);
+        }
+    }
+
+    /// Reference neutral/rest configuration `qpos0` used by [`Self::set_const`].
+    #[must_use]
+    pub fn qpos0(&self) -> &[f64] {
+        &self.qpos0
+    }
+
+    /// Cached inertial inverse weights `invweight0` evaluated at `qpos0`.
+    #[must_use]
+    pub fn invweight0(&self) -> &InvWeight0 {
+        &self.invweight0
+    }
+
+    /// Cached resting tendon lengths evaluated at `qpos0`.
+    #[must_use]
+    pub fn tendon_length0(&self) -> &[f64] {
+        &self.tendon_length0
+    }
+
+    /// Borrow the registered collision shape of `geom_id`, if valid.
+    #[must_use]
+    pub fn geom_shape(&self, geom_id: usize) -> Option<&WorldShape> {
+        self.geoms.get(geom_id).map(|g| &g.shape)
+    }
+
+    /// Selectively recompute derived constants for the requested [`SetConstGroupMask`]
+    /// groups (`FIXED`, `KIN0`, `INERT0`, `SPRING`) without disturbing live simulation
+    /// state `(time_s, qpos, qvel, tree_awake)` (matching MuJoCo `set_const`, `c5bb63c`).
+    pub fn set_const(&mut self, groups: SetConstGroupMask) -> Result<(), RoboticsWorldError> {
+        if groups.is_empty() {
+            return Ok(());
+        }
+        let nv = self.model.dof_count();
+
+        if groups.intersects(SetConstGroupMask::FIXED) {
+            self.metric_ws
+                .refresh_inertial_caches(&self.model)
+                .map_err(RoboticsWorldError::DiscreteMetric)?;
+            if self.fluid_ws.is_some() {
+                self.fluid_ws = Some(
+                    FluidWorkspace::for_model(&self.model).map_err(RoboticsWorldError::Fluid)?,
+                );
+            }
+            self.tendon_trees.clear();
+            for tendon in &self.tendons {
+                let mut t_trees: Vec<usize> = tendon
+                    .spec()
+                    .touched_links()
+                    .into_iter()
+                    .filter_map(|li| self.model.tree_id(li))
+                    .collect();
+                t_trees.sort_unstable();
+                t_trees.dedup();
+                self.tendon_trees.push(t_trees);
+            }
+            self.hull_ray_bvhs.clear();
+            self.static_bvh_dirty = true;
+            self.prepared_contacts_stale = true;
+        }
+
+        if groups.intersects(SetConstGroupMask::KIN0) {
+            let base = BaseState::stationary(Se3::identity());
+            let v_zero = vec![0.0_f64; nv];
+            let fk = forward_kinematics_into(
+                &self.model,
+                base,
+                &self.qpos0,
+                &v_zero,
+                &mut self.art_ws,
+            )
+            .map_err(RoboticsWorldError::Articulated)?;
+            self.dof_length_m =
+                compute_dof_lengths_m(&self.model, &self.geoms, fk.world_from_link);
+            if !self.tendons.is_empty() {
+                let kin_ref = KinematicsRef {
+                    world_from_link: fk.world_from_link,
+                    body_twist: fk.body_twist,
+                };
+                let mut tmp_ws = TendonWorkspace::for_model(&self.model, 8);
+                self.tendon_length0.clear();
+                self.tendon_length0.reserve(self.tendons.len());
+                for tendon in &self.tendons {
+                    let ev0 = evaluate_tendon_into(
+                        &self.model,
+                        base,
+                        &kin_ref,
+                        &self.qpos0,
+                        &v_zero,
+                        tendon,
+                        0.0,
+                        &mut tmp_ws,
+                        None,
+                    )
+                    .map_err(RoboticsWorldError::Tendon)?;
+                    self.tendon_length0.push(ev0.length);
+                }
+            }
+        }
+
+        if groups.intersects(SetConstGroupMask::INERT0) {
+            self.invweight0 = compute_invweight0(
+                &self.model,
+                BaseState::stationary(Se3::identity()),
+                &self.qpos0,
+            )
+            .map_err(RoboticsWorldError::ComFrame)?;
+        }
+
+        if groups.intersects(SetConstGroupMask::SPRING) {
+            self.joint_plastic = JointPlasticState::from_model(&self.model);
+        }
+
+        Ok(())
+    }
+
+    /// Update the reference configuration `qpos0` (normalizing `Ball`/`Free` quaternions)
+    /// and immediately refresh `KIN0 | INERT0` derived constants without altering live state.
+    pub fn set_qpos0(&mut self, qpos0: Vec<f64>) -> Result<(), RoboticsWorldError> {
+        if qpos0.len() != self.model.qpos_count() {
+            return Err(RoboticsWorldError::Invalid("qpos0 length mismatch"));
+        }
+        if qpos0.iter().any(|v| !v.is_finite()) {
+            return Err(RoboticsWorldError::Invalid("qpos0 must be finite"));
+        }
+        let mut q_norm = qpos0;
+        normalize_qpos_quats_into(&self.model, &mut q_norm)
+            .map_err(RoboticsWorldError::ComFrame)?;
+        let prev = core::mem::replace(&mut self.qpos0, q_norm);
+        if let Err(err) = self.set_const(SetConstGroupMask::KIN0 | SetConstGroupMask::INERT0) {
+            self.qpos0 = prev;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Update `link`'s spatial inertia in place without running [`Self::set_const`] yet;
+    /// returns the minimal [`SetConstGroupMask`] required (`FIXED | KIN0 | INERT0`) so
+    /// batched domain-randomization callers can coalesce a single `set_const` call.
+    pub fn set_link_mass_inertia_deferred(
+        &mut self,
+        link: usize,
+        inertia: SpatialInertia,
+    ) -> Result<SetConstGroupMask, RoboticsWorldError> {
+        if link >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid("link index out of range"));
+        }
+        let model_mut = Arc::make_mut(&mut self.model);
+        model_mut
+            .set_link_inertia(link, inertia)
+            .map_err(RoboticsWorldError::Articulated)?;
+        if let Some(tid) = self.model.tree_id(link) {
+            self.mark_tree_awake(tid);
+        }
+        self.prepared_contacts_stale = true;
+        Ok(SetConstGroupMask::FIXED | SetConstGroupMask::KIN0 | SetConstGroupMask::INERT0)
+    }
+
+    /// Update `link`'s spatial inertia and immediately recompute `FIXED | KIN0 | INERT0`.
+    pub fn set_link_mass_inertia(
+        &mut self,
+        link: usize,
+        inertia: SpatialInertia,
+    ) -> Result<(), RoboticsWorldError> {
+        let mask = self.set_link_mass_inertia_deferred(link, inertia)?;
+        self.set_const(mask)
+    }
+
+    /// Scale `link`'s mass by `mass_scale > 0` and CoM inertia tensor by `inertia_scale > 0`
+    /// without running [`Self::set_const`] yet; returns the minimal dirty [`SetConstGroupMask`].
+    pub fn scale_link_mass_inertia_deferred(
+        &mut self,
+        link: usize,
+        mass_scale: f64,
+        inertia_scale: f64,
+    ) -> Result<SetConstGroupMask, RoboticsWorldError> {
+        if !(mass_scale.is_finite() && mass_scale > 0.0) {
+            return Err(RoboticsWorldError::Invalid(
+                "mass_scale must be finite and > 0",
+            ));
+        }
+        if !(inertia_scale.is_finite() && inertia_scale > 0.0) {
+            return Err(RoboticsWorldError::Invalid(
+                "inertia_scale must be finite and > 0",
+            ));
+        }
+        let Some(cur_link) = self.model.links().get(link) else {
+            return Err(RoboticsWorldError::Invalid("link index out of range"));
+        };
+        let cur = cur_link.inertia();
+        let new_mass = cur.mass() * mass_scale;
+        let mut new_im = cur.inertia_com().m;
+        for entry in &mut new_im {
+            *entry *= inertia_scale;
+        }
+        let new_inertia = SpatialInertia::new(new_mass, cur.center_of_mass(), Mat3 { m: new_im })
+            .map_err(RoboticsWorldError::Articulated)?;
+        self.set_link_mass_inertia_deferred(link, new_inertia)
+    }
+
+    /// Update `link`'s joint `armature` (`>= 0`) and/or viscous `damping` (`>= 0`) without
+    /// running [`Self::set_const`] yet; returns `INERT0` if armature changed, else `NONE`.
+    pub fn set_link_joint_armature_damping_deferred(
+        &mut self,
+        link: usize,
+        armature: Option<f64>,
+        damping: Option<f64>,
+    ) -> Result<SetConstGroupMask, RoboticsWorldError> {
+        let Some(cur_link) = self.model.links().get(link) else {
+            return Err(RoboticsWorldError::Invalid("link index out of range"));
+        };
+        if cur_link.joint().dof_count() == 0 {
+            return Err(RoboticsWorldError::Invalid(
+                "cannot set armature or damping on a Fixed joint",
+            ));
+        }
+        let mut dyn_p = cur_link.joint().dynamics();
+        let mut mask = SetConstGroupMask::NONE;
+        if let Some(arm) = armature {
+            dyn_p = dyn_p
+                .with_armature(arm)
+                .map_err(RoboticsWorldError::Articulated)?;
+            mask |= SetConstGroupMask::INERT0;
+        }
+        if let Some(damp) = damping {
+            dyn_p = dyn_p
+                .with_damping(damp)
+                .map_err(RoboticsWorldError::Articulated)?;
+        }
+        let model_mut = Arc::make_mut(&mut self.model);
+        model_mut
+            .set_link_joint_dynamics(link, dyn_p)
+            .map_err(RoboticsWorldError::Articulated)?;
+        if let Some(tid) = self.model.tree_id(link) {
+            self.mark_tree_awake(tid);
+        }
+        self.prepared_contacts_stale = true;
+        Ok(mask)
+    }
+
+    /// Update `link`'s joint `armature` and/or `damping` and recompute `INERT0` if needed.
+    pub fn set_link_joint_armature_damping(
+        &mut self,
+        link: usize,
+        armature: Option<f64>,
+        damping: Option<f64>,
+    ) -> Result<(), RoboticsWorldError> {
+        let mask = self.set_link_joint_armature_damping_deferred(link, armature, damping)?;
+        self.set_const(mask)
+    }
+
+    /// Replace registered `geom_id`'s collision [`WorldShape`] without running
+    /// [`Self::set_const`] yet; returns `FIXED | KIN0`.
+    pub fn set_geom_shape_deferred(
+        &mut self,
+        geom_id: usize,
+        shape: WorldShape,
+    ) -> Result<SetConstGroupMask, RoboticsWorldError> {
+        if geom_id >= self.geoms.len() {
+            return Err(RoboticsWorldError::Invalid("geom_id out of range"));
+        }
+        match &shape {
+            WorldShape::Primitive(s) | WorldShape::PrimitiveSdf(s) => {
+                s.validate()
+                    .map_err(|_| RoboticsWorldError::Invalid("invalid primitive collider shape"))?;
+            }
+            WorldShape::ParametricSdf(p) => {
+                p.validate().map_err(|_| {
+                    RoboticsWorldError::Invalid("invalid parametric SDF collider shape")
+                })?;
+            }
+            WorldShape::Hull(_)
+            | WorldShape::HeightField(_)
+            | WorldShape::OctreeSdf(_)
+            | WorldShape::TriangleMesh(_) => {}
+        }
+        let owner_link = self.geoms[geom_id].link;
+        self.geoms[geom_id].shape = shape;
+        if let Some(li) = owner_link {
+            if let Some(tid) = self.model.tree_id(li) {
+                self.mark_tree_awake(tid);
+            }
+        } else {
+            for tid in 0..self.tree_awake.len() {
+                self.mark_tree_awake(tid);
+            }
+        }
+        self.static_bvh_dirty = true;
+        self.prepared_contacts_stale = true;
+        Ok(SetConstGroupMask::FIXED | SetConstGroupMask::KIN0)
+    }
+
+    /// Replace `geom_id`'s shape and immediately recompute `FIXED | KIN0`.
+    pub fn set_geom_shape(
+        &mut self,
+        geom_id: usize,
+        shape: WorldShape,
+    ) -> Result<(), RoboticsWorldError> {
+        let mask = self.set_geom_shape_deferred(geom_id, shape)?;
+        self.set_const(mask)
+    }
+
+    /// Uniformly scale an analytic primitive (`Sphere`, `Capsule`, `Ellipsoid`, `Cylinder`,
+    /// `Box`, or `PrimitiveSdf` thereof) by `scale > 0` without running [`Self::set_const`] yet.
+    pub fn scale_geom_size_deferred(
+        &mut self,
+        geom_id: usize,
+        scale: f64,
+    ) -> Result<SetConstGroupMask, RoboticsWorldError> {
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(RoboticsWorldError::Invalid(
+                "geom size scale must be finite and > 0",
+            ));
+        }
+        let Some(geom) = self.geoms.get(geom_id) else {
+            return Err(RoboticsWorldError::Invalid("geom_id out of range"));
+        };
+        let scale_prim = |s: ColliderShape| -> Result<ColliderShape, RoboticsWorldError> {
+            match s {
+                ColliderShape::Plane => Err(RoboticsWorldError::Invalid(
+                    "cannot scale infinite Plane geom",
+                )),
+                ColliderShape::Sphere { radius } => Ok(ColliderShape::Sphere {
+                    radius: radius * scale,
+                }),
+                ColliderShape::Capsule {
+                    radius,
+                    half_length,
+                } => Ok(ColliderShape::Capsule {
+                    radius: radius * scale,
+                    half_length: half_length * scale,
+                }),
+                ColliderShape::Ellipsoid { radii } => Ok(ColliderShape::Ellipsoid {
+                    radii: [radii[0] * scale, radii[1] * scale, radii[2] * scale],
+                }),
+                ColliderShape::Cylinder {
+                    radius,
+                    half_length,
+                } => Ok(ColliderShape::Cylinder {
+                    radius: radius * scale,
+                    half_length: half_length * scale,
+                }),
+                ColliderShape::Box { half_extents } => Ok(ColliderShape::Box {
+                    half_extents: [
+                        half_extents[0] * scale,
+                        half_extents[1] * scale,
+                        half_extents[2] * scale,
+                    ],
+                }),
+            }
+        };
+        let scaled = match geom.shape {
+            WorldShape::Primitive(s) => WorldShape::Primitive(scale_prim(s)?),
+            WorldShape::PrimitiveSdf(s) => WorldShape::PrimitiveSdf(scale_prim(s)?),
+            _ => {
+                return Err(RoboticsWorldError::Invalid(
+                    "scale_geom_size only supports analytic primitive or primitive SDF geoms",
+                ));
+            }
+        };
+        self.set_geom_shape_deferred(geom_id, scaled)
+    }
+
+    /// Uniformly scale an analytic primitive geom by `scale > 0` and immediately recompute
+    /// `FIXED | KIN0`.
+    pub fn scale_geom_size(
+        &mut self,
+        geom_id: usize,
+        scale: f64,
+    ) -> Result<(), RoboticsWorldError> {
+        let mask = self.scale_geom_size_deferred(geom_id, scale)?;
+        self.set_const(mask)
+    }
+
+    /// Internal rollback helper restoring a saved `Arc<ArticulatedModel>` and geom shapes
+    /// atomically when a composite domain-randomization batch fails midway.
+    pub(crate) fn rollback_model_and_geom_shapes(
+        &mut self,
+        model: Arc<ArticulatedModel>,
+        geom_shapes: Vec<WorldShape>,
+    ) {
+        self.model = model;
+        for (g, shape) in self.geoms.iter_mut().zip(geom_shapes) {
+            g.shape = shape;
+        }
+        let _ = self.set_const(SetConstGroupMask::ALL);
+    }
+
+    /// Apply MuJoCo `b97209e` post-sleep zeroing to every DoF of `tree_id`
+    /// (`qvel`, `qvel_next`, `qacc_last`, `last_qfrc_actuator`, `last_qfrc_fluid`,
+    /// and `metric_ws` cached accelerations) so sleeping trees emit exact `0.0`
+    /// velocities/accelerations and zero ghost sensor spikes.
+    fn zero_sleeping_tree_state(&mut self, tree_id: usize) {
+        let mut tree_dofs = Vec::new();
+        for (li, link) in self.model.links().iter().enumerate() {
+            if self.model.tree_id(li) == Some(tree_id)
+                && let Some(va) = self.model.dof_index(li)
+            {
+                for d in va..va + link.joint().dof_count() {
+                    self.qvel[d] = 0.0;
+                    self.qvel_next[d] = 0.0;
+                    self.qacc_last[d] = 0.0;
+                    self.last_qfrc_actuator[d] = 0.0;
+                    self.last_qfrc_fluid[d] = 0.0;
+                    tree_dofs.push(d);
+                }
+            }
+        }
+        self.metric_ws.zero_sleeping_dof_caches(&tree_dofs);
+    }
+
     fn mark_tree_awake(&mut self, tree_id: usize) {
+        if tree_id < self.tree_sleep_cycle.len() && self.tree_sleep_cycle[tree_id] >= 0 {
+            let _ = wake_island_cycle(&mut self.tree_sleep_cycle, tree_id, -1);
+            for tid in 0..self.tree_awake.len() {
+                if self.tree_sleep_cycle[tid] < 0 && !self.tree_awake[tid] {
+                    self.tree_awake[tid] = true;
+                    self.tree_dormant_steps[tid] = 0;
+                    if let Some(ref mut prep) = self.prepared
+                        && tid < prep.tree_awake.len()
+                        && !prep.tree_awake[tid]
+                    {
+                        prep.tree_awake[tid] = true;
+                        self.prepared_contacts_stale = true;
+                    }
+                }
+            }
+        }
         self.tree_awake[tree_id] = true;
         self.tree_dormant_steps[tree_id] = 0;
+        if tree_id < self.tree_sleep_cycle.len() {
+            self.tree_sleep_cycle[tree_id] = -1;
+        }
         if let Some(ref mut prep) = self.prepared
             && tree_id < prep.tree_awake.len()
             && !prep.tree_awake[tree_id]
@@ -3633,7 +4337,8 @@ impl RoboticsWorld {
         }
     }
 
-    /// Explicitly mark tree `tree_id` awake or asleep (waking resets dormancy counter).
+    /// Explicitly mark tree `tree_id` awake or asleep (waking wakes its full
+    /// sleeping island cycle and resets dormancy; sleeping applies `b97209e` zeroing).
     pub fn set_tree_awake(&mut self, tree_id: usize, awake: bool) -> Result<(), RoboticsWorldError> {
         if tree_id >= self.tree_awake.len() {
             return Err(RoboticsWorldError::Invalid("tree_id out of range"));
@@ -3641,7 +4346,20 @@ impl RoboticsWorld {
         if awake {
             self.mark_tree_awake(tree_id);
         } else {
+            if self.tree_sleep_cycle[tree_id] >= 0
+                && self.tree_sleep_cycle[tree_id] as usize != tree_id
+            {
+                let _ = wake_island_cycle(&mut self.tree_sleep_cycle, tree_id, -1);
+                for tid in 0..self.tree_awake.len() {
+                    if self.tree_sleep_cycle[tid] < 0 {
+                        self.tree_awake[tid] = true;
+                        self.tree_dormant_steps[tid] = 0;
+                    }
+                }
+            }
             self.tree_awake[tree_id] = false;
+            self.tree_sleep_cycle[tree_id] = tree_id as i32;
+            self.zero_sleeping_tree_state(tree_id);
         }
         Ok(())
     }
@@ -3715,9 +4433,13 @@ impl RoboticsWorld {
         }
         let id = self.geoms.len();
         let is_static = geom.link.is_none() && geom.mocap_body.is_none();
+        let has_dynamic_link = geom.link.is_some();
         self.geoms.push(geom);
         if is_static || self.static_bvh.is_some() {
             self.static_bvh_dirty = true;
+        }
+        if has_dynamic_link {
+            self.refresh_dof_lengths_from_qpos0();
         }
         self.prepared_contacts_stale = true;
         Ok(id)
@@ -3756,6 +4478,7 @@ impl RoboticsWorld {
             if let Some(tid) = self.model.tree_id(li) {
                 self.mark_tree_awake(tid);
             }
+            self.refresh_dof_lengths_from_qpos0();
         } else {
             for tid in 0..self.tree_awake.len() {
                 self.mark_tree_awake(tid);
@@ -4390,6 +5113,14 @@ impl RoboticsWorld {
         )
         .map_err(RoboticsWorldError::Tendon)?;
         let idx = self.tendons.len();
+        let mut t_trees: Vec<usize> = compiled
+            .spec()
+            .touched_links()
+            .into_iter()
+            .filter_map(|li| self.model.tree_id(li))
+            .collect();
+        t_trees.sort_unstable();
+        t_trees.dedup();
         self.tendons.push(compiled);
         self.tendon_limit_impedances
             .push(ConstraintImpedance::default());
@@ -4398,8 +5129,12 @@ impl RoboticsWorld {
         self.tendon_limit_margins.push(0.0);
         self.tendon_plastic.push(0.0);
         self.tendon_ws.push(ws);
+        self.tendon_trees.push(t_trees);
+        self.tendon_length0.push(ev.length);
+        self.last_tendon_evals.push(ev);
         self.last_tendon_lengths.push(ev.length);
         self.last_tendon_velocities.push(ev.velocity);
+        self.last_tendon_scalar_forces.push(ev.force.frc_total);
         self.last_tendon_limit_pos.push(0.0);
         self.last_tendon_limit_vel.push(0.0);
         self.last_tendon_limit_frc.push(0.0);
@@ -4559,7 +5294,6 @@ impl RoboticsWorld {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn detect_contacts_fixpoint(
         &mut self,
         dt_s: f64,
@@ -4568,6 +5302,31 @@ impl RoboticsWorld {
         extra_contacts: &[ExternalContact],
         awake_next: &mut [bool],
         record_np_errors: bool,
+    ) -> Result<DetectedBatch, RoboticsWorldError> {
+        let mut scratch = core::mem::take(&mut self.step_scratch);
+        let res = self.detect_contacts_fixpoint_with_scratch(
+            dt_s,
+            link_poses,
+            link_twists,
+            extra_contacts,
+            awake_next,
+            record_np_errors,
+            &mut scratch,
+        );
+        self.step_scratch = scratch;
+        res
+    }
+
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn detect_contacts_fixpoint_with_scratch(
+        &mut self,
+        dt_s: f64,
+        link_poses: &[Se3],
+        link_twists: &[Twist],
+        extra_contacts: &[ExternalContact],
+        awake_next: &mut [bool],
+        record_np_errors: bool,
+        scratch: &mut WorldStepScratch,
     ) -> Result<DetectedBatch, RoboticsWorldError> {
         self.ensure_static_bvh()?;
         let static_cache_active = self.static_bvh.is_some();
@@ -4582,44 +5341,45 @@ impl RoboticsWorld {
         let ngeom = self.geoms.len();
         let policy = self.config.contact_mix_policy();
 
-        let mut dyn_poses: Vec<ColliderPose> = Vec::new();
-        let mut dyn_speed_bounds: Vec<f64> = Vec::new();
-        let mut dyn_linear_steps: Vec<[f64; 3]> = Vec::new();
-        let mut dyn_angular_steps: Vec<[f64; 3]> = Vec::new();
-        let mut dyn_materials: Vec<ContactMaterial> = Vec::new();
-        let mut gid_to_dyn_slot: Vec<u32> = if static_cache_active {
-            vec![u32::MAX; ngeom]
-        } else {
-            Vec::new()
-        };
-        let mut flat_poses = if static_cache_active {
-            Vec::new()
-        } else {
-            Vec::with_capacity(ngeom)
-        };
-        let mut flat_speeds = if static_cache_active {
-            Vec::new()
-        } else {
-            Vec::with_capacity(ngeom)
-        };
-        let mut flat_lin_steps = if static_cache_active {
-            Vec::new()
-        } else {
-            Vec::with_capacity(ngeom)
-        };
-        let mut flat_ang_steps = if static_cache_active {
-            Vec::new()
-        } else {
-            Vec::with_capacity(ngeom)
-        };
-        let mut flat_materials = if static_cache_active {
-            Vec::new()
-        } else {
-            Vec::with_capacity(ngeom)
-        };
-
-        let mut body_geom_lists: Vec<Vec<usize>> = vec![Vec::new(); nb];
-        let mut body_sap_geoms: Vec<Vec<SapGeomInput>> = vec![Vec::new(); nb];
+        let dyn_poses = &mut scratch.dyn_poses;
+        let dyn_speed_bounds = &mut scratch.dyn_speed_bounds;
+        let dyn_linear_steps = &mut scratch.dyn_linear_steps;
+        let dyn_angular_steps = &mut scratch.dyn_angular_steps;
+        let dyn_materials = &mut scratch.dyn_materials;
+        let gid_to_dyn_slot = &mut scratch.gid_to_dyn_slot;
+        let flat_poses = &mut scratch.flat_poses;
+        let flat_speeds = &mut scratch.flat_speeds;
+        let flat_lin_steps = &mut scratch.flat_lin_steps;
+        let flat_ang_steps = &mut scratch.flat_ang_steps;
+        let flat_materials = &mut scratch.flat_materials;
+        let body_geom_lists = &mut scratch.body_geom_lists;
+        let body_sap_geoms = &mut scratch.body_sap_geoms;
+        dyn_poses.clear();
+        dyn_speed_bounds.clear();
+        dyn_linear_steps.clear();
+        dyn_angular_steps.clear();
+        dyn_materials.clear();
+        gid_to_dyn_slot.clear();
+        if static_cache_active {
+            gid_to_dyn_slot.resize(ngeom, u32::MAX);
+        }
+        flat_poses.clear();
+        flat_speeds.clear();
+        flat_lin_steps.clear();
+        flat_ang_steps.clear();
+        flat_materials.clear();
+        if body_geom_lists.len() < nb {
+            body_geom_lists.resize_with(nb, Vec::new);
+        }
+        for list in body_geom_lists.iter_mut().take(nb) {
+            list.clear();
+        }
+        if body_sap_geoms.len() < nb {
+            body_sap_geoms.resize_with(nb, Vec::new);
+        }
+        for list in body_sap_geoms.iter_mut().take(nb) {
+            list.clear();
+        }
 
         for (gid, g) in self.geoms.iter().enumerate() {
             let is_static = g.link.is_none() && g.mocap_body.is_none();
@@ -4768,6 +5528,8 @@ impl RoboticsWorld {
             extra_contacts,
             &self.grasps,
             &self.equalities,
+            &self.tree_sleep_cycle,
+            &self.actuator_tree_couplings,
             awake_next,
         );
 
@@ -4881,23 +5643,28 @@ impl RoboticsWorld {
         )
         .map_err(|e| RoboticsWorldError::BroadPhase(e.to_string()))?;
 
-        let mut body_pairs: Vec<CanonicalPair> = Vec::new();
+        let body_pairs = &mut scratch.body_pairs;
+        body_pairs.clear();
         let mut detected = Vec::new();
         let mut detected_meta = Vec::new();
         let cp_cap = 64
             .max(self.config.dispatch.heightfield_max_contacts)
             .max(self.config.dispatch.sdf.max_contacts_per_pair);
-        let mut cp_buf = vec![
-            ContactPoint {
-                position: [0.0; 3],
-                normal: [0.0, 0.0, 1.0],
-                tangent1: [1.0, 0.0, 0.0],
-                tangent2: [0.0, 1.0, 0.0],
-                distance: 0.0,
-            };
-            cp_cap
-        ];
-        let mut spec_out: Vec<SpeculativeContact> = Vec::with_capacity(4);
+        let cp_buf = &mut scratch.cp_buf;
+        if cp_buf.len() < cp_cap {
+            cp_buf.resize(
+                cp_cap,
+                ContactPoint {
+                    position: [0.0; 3],
+                    normal: [0.0, 0.0, 1.0],
+                    tangent1: [1.0, 0.0, 0.0],
+                    tangent2: [0.0, 1.0, 0.0],
+                    distance: 0.0,
+                },
+            );
+        }
+        let spec_out = &mut scratch.spec_out;
+        spec_out.clear();
         let mut pair_buckets: BTreeMap<u64, (Vec<ContactPoint>, Vec<DetectedContactMeta>)> =
             BTreeMap::new();
 
@@ -5532,6 +6299,8 @@ impl RoboticsWorld {
                 extra_contacts,
                 &self.grasps,
                 &self.equalities,
+                &self.tree_sleep_cycle,
+                &self.actuator_tree_couplings,
                 awake_next,
             );
             if !self.config.enable_sleep
@@ -5602,6 +6371,8 @@ impl RoboticsWorld {
             islands,
             tendon_lengths,
             tendon_vels,
+            tendon_evals,
+            tendon_scalar_forces,
             next_tendon_plastic: next_plastic,
             qfrc_actuator,
             eq_multipliers,
@@ -5676,6 +6447,8 @@ impl RoboticsWorld {
         self.last_pgs_receipt = rep.pgs_receipt;
         self.last_island_step_receipt = island_step_receipt;
         self.tendon_plastic = next_plastic;
+        self.last_tendon_evals = tendon_evals;
+        self.last_tendon_scalar_forces = tendon_scalar_forces;
         self.last_qfrc_actuator = qfrc_actuator;
         self.last_eq_multipliers = eq_multipliers;
         self.last_joint_limit_pos = joint_limit_pos;
@@ -5710,38 +6483,53 @@ impl RoboticsWorld {
             self.last_tendon_lengths = tendon_lengths;
             self.last_tendon_velocities = tendon_vels;
         } else {
-            // Re-evaluate committed post-step tendon lengths/velocities so `last_tendon_*`
-            // and `TendonPos`/`TendonVel` sensors match `self.qpos`/`self.qvel` at `t + dt`.
-            let base = BaseState::stationary(Se3::identity());
-            let fk = forward_kinematics_into(
-                &self.model,
-                base,
-                &self.qpos,
-                &self.qvel,
-                &mut self.art_ws,
-            )
-            .map_err(RoboticsWorldError::Articulated)?;
-            let kin_ref = KinematicsRef {
-                world_from_link: fk.world_from_link,
-                body_twist: fk.body_twist,
-            };
+            // Re-evaluate committed post-step tendon lengths/velocities for tendons touching
+            // at least one awake tree; skip all-asleep tendons cleanly (O(1) sleep skip).
+            let any_tendon_awake = self.tendon_trees.iter().any(|ts| {
+                ts.is_empty() || ts.iter().any(|&t| awake_after[t])
+            });
             self.last_tendon_lengths.resize(self.tendons.len(), 0.0);
             self.last_tendon_velocities.resize(self.tendons.len(), 0.0);
-            for (ti, tendon) in self.tendons.iter().enumerate() {
-                let ev = evaluate_tendon_into(
+            if any_tendon_awake {
+                let base = BaseState::stationary(Se3::identity());
+                let fk = forward_kinematics_into(
                     &self.model,
                     base,
-                    &kin_ref,
                     &self.qpos,
                     &self.qvel,
-                    tendon,
-                    self.tendon_plastic[ti],
-                    &mut self.tendon_ws[ti],
-                    None,
+                    &mut self.art_ws,
                 )
-                .map_err(RoboticsWorldError::Tendon)?;
-                self.last_tendon_lengths[ti] = ev.length;
-                self.last_tendon_velocities[ti] = ev.velocity;
+                .map_err(RoboticsWorldError::Articulated)?;
+                let kin_ref = KinematicsRef {
+                    world_from_link: fk.world_from_link,
+                    body_twist: fk.body_twist,
+                };
+                for (ti, tendon) in self.tendons.iter().enumerate() {
+                    let all_asleep = self.config.enable_sleep
+                        && !self.tendon_trees[ti].is_empty()
+                        && self.tendon_trees[ti].iter().all(|&t| !awake_after[t]);
+                    if all_asleep {
+                        self.last_tendon_velocities[ti] = 0.0;
+                        continue;
+                    }
+                    let ev = evaluate_tendon_into(
+                        &self.model,
+                        base,
+                        &kin_ref,
+                        &self.qpos,
+                        &self.qvel,
+                        tendon,
+                        self.tendon_plastic[ti],
+                        &mut self.tendon_ws[ti],
+                        None,
+                    )
+                    .map_err(RoboticsWorldError::Tendon)?;
+                    self.last_tendon_lengths[ti] = ev.length;
+                    self.last_tendon_velocities[ti] = ev.velocity;
+                    self.last_tendon_evals[ti] = ev;
+                }
+            } else {
+                self.last_tendon_velocities.fill(0.0);
             }
         }
         if awake_after.iter().any(|&a| !a) {
@@ -5759,7 +6547,15 @@ impl RoboticsWorld {
 
         if self.config.enable_sleep {
             let active_wind = self.fluid_has_active_wind();
-            for tid in 0..awake_after.len() {
+            let ntree = awake_after.len();
+            // Clear stale cycle entries for any tree that woke during this step.
+            for tid in 0..ntree {
+                if awake_after[tid] {
+                    self.tree_sleep_cycle[tid] = -1;
+                }
+            }
+            let mut tree_ready = vec![false; ntree];
+            for tid in 0..ntree {
                 if !awake_after[tid] {
                     continue;
                 }
@@ -5786,36 +6582,83 @@ impl RoboticsWorld {
                     self.tree_dormant_steps[tid] = 0;
                     continue;
                 }
-                let mut max_v = 0.0_f64;
+                // Dimensionally weighted linear-equivalent velocity check (`dof_length_m[d] * |qvel[d]|`)
+                // matching `fs_mbd::articulated::sleep::weighted_velocity_below_tol`.
+                let mut quiet = true;
                 for (li, link) in self.model.links().iter().enumerate() {
                     if self.model.tree_id(li) == Some(tid)
                         && let Some(va) = self.model.dof_index(li)
                     {
-                        for d in va..va + link.joint().dof_count() {
-                            max_v = max_v.max(self.qvel[d].abs());
+                        let n_dofs = link.joint().dof_count();
+                        let qv_slice = &self.qvel[va..va + n_dofs];
+                        let dl_slice = &self.dof_length_m[va..va + n_dofs];
+                        let below = if self.config.sleep_vel_tol == 0.0 {
+                            weighted_velocity_below_tol(qv_slice, dl_slice, 0.0).unwrap_or(false)
+                        } else {
+                            qv_slice
+                                .iter()
+                                .zip(dl_slice.iter())
+                                .all(|(&v, &w)| v.is_finite() && w * v.abs() <= self.config.sleep_vel_tol)
+                        };
+                        if !below {
+                            quiet = false;
+                            break;
                         }
                     }
                 }
-                if max_v <= self.config.sleep_vel_tol {
+                if quiet {
                     self.tree_dormant_steps[tid] = self.tree_dormant_steps[tid].saturating_add(1);
                     if self.tree_dormant_steps[tid] >= self.config.sleep_steps_required {
-                        awake_after[tid] = false;
-                        for (li, link) in self.model.links().iter().enumerate() {
-                            if self.model.tree_id(li) == Some(tid)
-                                && let Some(va) = self.model.dof_index(li)
-                            {
-                                for d in va..va + link.joint().dof_count() {
-                                    self.qvel[d] = 0.0;
-                                    self.qvel_next[d] = 0.0;
-                                    self.qacc_last[d] = 0.0;
-                                }
-                            }
-                        }
+                        tree_ready[tid] = true;
                     }
                 } else {
                     self.tree_dormant_steps[tid] = 0;
                 }
             }
+
+            // Whole-island sleep gating (`engine_sleep.c:719-789`): a tree inside a
+            // constrained island sleeps iff EVERY tree in that island is ready, forming a
+            // circular linked cycle in `tree_sleep_cycle`; waking any member later wakes all.
+            let mut in_island = vec![false; ntree];
+            let mut newly_slept: Vec<usize> = Vec::new();
+            for island in &self.last_islands {
+                if island.trees.is_empty() {
+                    continue;
+                }
+                for &t in &island.trees {
+                    if t < ntree {
+                        in_island[t] = true;
+                    }
+                }
+                let all_ready = island
+                    .trees
+                    .iter()
+                    .all(|&t| t < ntree && awake_after[t] && tree_ready[t]);
+                if all_ready {
+                    let m = island.trees.len();
+                    for k in 0..m {
+                        let cur = island.trees[k];
+                        let nxt = island.trees[(k + 1) % m];
+                        self.tree_sleep_cycle[cur] = nxt as i32;
+                        awake_after[cur] = false;
+                        newly_slept.push(cur);
+                    }
+                }
+            }
+            for tid in 0..ntree {
+                if !in_island[tid] && awake_after[tid] && tree_ready[tid] {
+                    self.tree_sleep_cycle[tid] = tid as i32;
+                    awake_after[tid] = false;
+                    newly_slept.push(tid);
+                }
+            }
+            // MuJoCo `b97209e` post-sleep zeroing for every newly sleeping tree.
+            for tid in newly_slept {
+                self.zero_sleeping_tree_state(tid);
+            }
+            debug_assert!(validate_sleep_cycles(&self.tree_sleep_cycle).is_ok());
+        } else {
+            self.tree_sleep_cycle.fill(-1);
         }
         self.tree_awake = awake_after;
         Ok(rep)
@@ -7363,6 +8206,13 @@ impl RoboticsWorld {
         inputs.tendon_limit_pos = &self.last_tendon_limit_pos;
         inputs.tendon_limit_vel = &self.last_tendon_limit_vel;
         inputs.tendon_limit_frc = &self.last_tendon_limit_frc;
+        let mut spatial_tendon_wrenches: Vec<SpatialTendonWrench> = Vec::new();
+        for (ti, &f_ten) in self.last_tendon_scalar_forces.iter().enumerate() {
+            if f_ten != 0.0 && ti < self.tendon_ws.len() {
+                self.tendon_ws[ti].append_spatial_wrenches(f_ten, &mut spatial_tendon_wrenches);
+            }
+        }
+        inputs.tendon_wrenches = &spatial_tendon_wrenches;
         inputs.pair_distance_overrides = &pair_overrides;
         inputs.rangefinder_overrides = &rf_overrides;
         evaluate_stage(
@@ -7490,6 +8340,13 @@ impl RoboticsWorld {
         inputs.tendon_limit_pos = &self.last_tendon_limit_pos;
         inputs.tendon_limit_vel = &self.last_tendon_limit_vel;
         inputs.tendon_limit_frc = &self.last_tendon_limit_frc;
+        let mut spatial_tendon_wrenches: Vec<SpatialTendonWrench> = Vec::new();
+        for (ti, &f_ten) in self.last_tendon_scalar_forces.iter().enumerate() {
+            if f_ten != 0.0 && ti < self.tendon_ws.len() {
+                self.tendon_ws[ti].append_spatial_wrenches(f_ten, &mut spatial_tendon_wrenches);
+            }
+        }
+        inputs.tendon_wrenches = &spatial_tendon_wrenches;
         inputs.pair_distance_overrides = &pair_overrides;
         inputs.rangefinder_overrides = &rf_overrides;
         for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
@@ -10076,13 +10933,33 @@ impl RoboticsWorld {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn solve_or_invert_prepared(
         &mut self,
         prep: &PreparedSubstep,
         extra_contacts: &[ExternalContact],
         record_np_errors: bool,
         mode: SolveOrInvert<'_>,
+    ) -> Result<SolveOrInvertOut, RoboticsWorldError> {
+        let mut scratch = core::mem::take(&mut self.step_scratch);
+        let res = self.solve_or_invert_prepared_with_scratch(
+            prep,
+            extra_contacts,
+            record_np_errors,
+            mode,
+            &mut scratch,
+        );
+        self.step_scratch = scratch;
+        res
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn solve_or_invert_prepared_with_scratch(
+        &mut self,
+        prep: &PreparedSubstep,
+        extra_contacts: &[ExternalContact],
+        record_np_errors: bool,
+        mode: SolveOrInvert<'_>,
+        scratch: &mut WorldStepScratch,
     ) -> Result<SolveOrInvertOut, RoboticsWorldError> {
         let h = prep.dt_s;
         let nv = self.model.dof_count();
@@ -10104,11 +10981,14 @@ impl RoboticsWorld {
             extra_contacts,
             &self.grasps,
             &self.equalities,
+            &self.tree_sleep_cycle,
+            &self.actuator_tree_couplings,
             &mut tree_awake,
         );
 
         // Evaluate all registered fixed/spatial tendons at current kinematics so
         // cross-tree tendon couplings wake coupled trees before contact re-detection.
+        // Skip evaluation when every dynamic tree referenced by a tendon is asleep (`N5`).
         let kin_ref = KinematicsRef {
             world_from_link: &prep.link_poses,
             body_twist: &prep.link_twists,
@@ -10116,8 +10996,21 @@ impl RoboticsWorld {
         let mut tendon_evals: Vec<TendonEvalResult> = Vec::with_capacity(self.tendons.len());
         let mut tendon_lengths: Vec<f64> = Vec::with_capacity(self.tendons.len());
         let mut tendon_vels: Vec<f64> = Vec::with_capacity(self.tendons.len());
+        let mut tendon_skipped: Vec<bool> = vec![false; self.tendons.len()];
         let mut next_plastic: Vec<f64> = self.tendon_plastic.clone();
         for (ti, tendon) in self.tendons.iter().enumerate() {
+            let all_asleep = self.config.enable_sleep
+                && !self.tendon_trees[ti].is_empty()
+                && self.tendon_trees[ti].iter().all(|&t| !tree_awake[t]);
+            if all_asleep && let Some(&cached) = self.last_tendon_evals.get(ti) {
+                let mut ev = cached;
+                ev.velocity = 0.0;
+                tendon_lengths.push(ev.length);
+                tendon_vels.push(0.0);
+                tendon_evals.push(ev);
+                tendon_skipped[ti] = true;
+                continue;
+            }
             let ev = evaluate_tendon_into(
                 &self.model,
                 base,
@@ -10145,26 +11038,38 @@ impl RoboticsWorld {
             tendon_evals.push(ev);
         }
         if !self.tendons.is_empty() {
-            let mut dof_tree = vec![0usize; nv];
+            let mut dof_tree_tmp = vec![0usize; nv];
             for (li, link) in self.model.links().iter().enumerate() {
                 if let (Some(va), Some(tid)) = (self.model.dof_index(li), self.model.tree_id(li)) {
                     for col in 0..link.joint().dof_count() {
-                        dof_tree[va + col] = tid;
+                        dof_tree_tmp[va + col] = tid;
                     }
                 }
             }
             loop {
                 let mut changed = false;
-                for ws in &self.tendon_ws {
+                for (ti, ws) in self.tendon_ws.iter().enumerate() {
+                    if tendon_skipped[ti] {
+                        let any_awake = self.tendon_trees[ti].iter().any(|&t| tree_awake[t]);
+                        if any_awake {
+                            for &t in &self.tendon_trees[ti] {
+                                if !tree_awake[t] {
+                                    tree_awake[t] = true;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let cols = ws.sparse_colind();
                     if cols.len() <= 1 {
                         continue;
                     }
-                    let any_awake = cols.iter().any(|&d| d < nv && tree_awake[dof_tree[d]]);
+                    let any_awake = cols.iter().any(|&d| d < nv && tree_awake[dof_tree_tmp[d]]);
                     if any_awake {
                         for &d in cols {
-                            if d < nv && !tree_awake[dof_tree[d]] {
-                                tree_awake[dof_tree[d]] = true;
+                            if d < nv && !tree_awake[dof_tree_tmp[d]] {
+                                tree_awake[dof_tree_tmp[d]] = true;
                                 changed = true;
                             }
                         }
@@ -10180,20 +11085,53 @@ impl RoboticsWorld {
                 extra_contacts,
                 &self.grasps,
                 &self.equalities,
+                &self.tree_sleep_cycle,
+                &self.actuator_tree_couplings,
                 &mut tree_awake,
             );
+            // If a previously all-asleep tendon just woke during propagation, evaluate it now.
+            for (ti, tendon) in self.tendons.iter().enumerate() {
+                if tendon_skipped[ti] && self.tendon_trees[ti].iter().any(|&t| tree_awake[t]) {
+                    let ev = evaluate_tendon_into(
+                        &self.model,
+                        base,
+                        &kin_ref,
+                        &self.qpos,
+                        &self.qvel,
+                        tendon,
+                        self.tendon_plastic[ti],
+                        &mut self.tendon_ws[ti],
+                        None,
+                    )
+                    .map_err(RoboticsWorldError::Tendon)?;
+                    if self.config.enable_passive_springs
+                        && let Some(plastic_spec) = tendon.spec().plastic
+                    {
+                        let _ = update_plastic_yield(
+                            tendon.spec().spring,
+                            plastic_spec,
+                            ev.length,
+                            &mut next_plastic[ti],
+                        );
+                    }
+                    tendon_lengths[ti] = ev.length;
+                    tendon_vels[ti] = ev.velocity;
+                    tendon_evals[ti] = ev;
+                }
+            }
         }
 
         let redetected = if self.config.enable_sleep
             && (self.prepared_contacts_stale || tree_awake != prep.tree_awake)
         {
-            Some(self.detect_contacts_fixpoint(
+            Some(self.detect_contacts_fixpoint_with_scratch(
                 h,
                 &prep.link_poses,
                 &prep.link_twists,
                 extra_contacts,
                 &mut tree_awake,
                 record_np_errors,
+                scratch,
             )?)
         } else {
             None
@@ -10706,7 +11644,23 @@ impl RoboticsWorld {
         } else {
             false
         };
-        let mut diag_buf = vec![0.0_f64; nv];
+        // Carve cache-line-aligned step scratch (`diag_buf`) from the world's `DualArena<f64>`
+        // (automatically reclaimed on every return path by RAII `StackMark`).
+        let need_arena = nv.saturating_mul(2).saturating_add(16);
+        if scratch.step_arena.capacity_elems() < need_arena
+            && let Some(grown) = DualArena::try_new(need_arena.max(4096))
+        {
+            scratch.step_arena = grown;
+        }
+        let mut diag_buf_fallback = Vec::new();
+        let mut diag_mark = scratch.step_arena.mark_stack();
+        let mut diag_buf: &mut [f64] = match diag_mark.alloc_zeroed(nv) {
+            Some(s) => s,
+            None => {
+                diag_buf_fallback.resize(nv, 0.0_f64);
+                &mut diag_buf_fallback
+            }
+        };
 
         let default_solref = self.config.effective_default_solref();
         let default_solimp = self.config.effective_default_solimp();
@@ -10743,12 +11697,16 @@ impl RoboticsWorld {
             ));
         }
 
-        // Discover independent constrained dynamic-tree islands (contacts + grasps + equalities + tendons).
-        let mut island_edges: Vec<(Option<usize>, Option<usize>)> = Vec::with_capacity(
+        // Discover independent constrained dynamic-tree islands (contacts + grasps + equalities
+        // + tendons + multi-tree actuator transmission couplings).
+        let island_edges = &mut scratch.island_edges;
+        island_edges.clear();
+        island_edges.reserve(
             total_contacts
                 + self.grasps.len()
                 + self.equalities.constraints().len()
-                + self.tendons.len(),
+                + self.tendons.len()
+                + self.actuator_tree_couplings.len(),
         );
         for (c, _) in &unified_contacts {
             let ta = c.link_a.and_then(|l| self.model.tree_id(l));
@@ -10797,11 +11755,23 @@ impl RoboticsWorld {
                 island_edges.push((None, Some(t0)));
             }
         }
-        let islands = discover_contact_islands(self.model.tree_count(), &island_edges)
+        for &(ta, tb) in &self.actuator_tree_couplings {
+            if ta < tree_awake.len()
+                && tb < tree_awake.len()
+                && (tree_awake[ta] || tree_awake[tb])
+            {
+                island_edges.push((Some(ta), Some(tb)));
+            }
+        }
+        let islands = discover_contact_islands(self.model.tree_count(), island_edges)
             .map_err(|_| RoboticsWorldError::Invalid("failed to build contact islands"))?;
 
-        let mut dif_ang = vec![[0.0; 3]; nv];
-        let mut dif_lin = vec![[0.0; 3]; nv];
+        let dif_ang = &mut scratch.dif_ang;
+        dif_ang.clear();
+        dif_ang.resize(nv, [0.0; 3]);
+        let dif_lin = &mut scratch.dif_lin;
+        dif_lin.clear();
+        dif_lin.resize(nv, [0.0; 3]);
 
         let mut qn = vec![0.0; self.qpos.len()];
         let mut vn = vec![0.0; nv];
@@ -12803,6 +13773,49 @@ impl RoboticsWorld {
             }
         }
 
+        let mut tendon_scalar_forces = Vec::with_capacity(self.tendons.len());
+        for (ti, tendon) in self.tendons.iter().enumerate() {
+            let ev = &tendon_evals[ti];
+            let passive_f = if !tendon_is_awake[ti] {
+                0.0
+            } else if matches!(
+                tendon.spec().spring,
+                TendonSpringLaw::PullOnlyDampedCable { .. }
+            ) {
+                match (
+                    self.config.enable_passive_springs,
+                    self.config.enable_passive_dampers,
+                ) {
+                    (true, true) => -ev.force.tension,
+                    (true, false) => ev.force.frc_spring,
+                    (false, true) => ev.force.frc_damper,
+                    (false, false) => 0.0,
+                }
+            } else {
+                (if self.config.enable_passive_springs {
+                    ev.force.frc_spring
+                } else {
+                    0.0
+                }) + (if self.config.enable_passive_dampers {
+                    ev.force.frc_damper
+                } else {
+                    0.0
+                })
+            };
+            let lim_f = tendon_limit_frc.get(ti).copied().unwrap_or(0.0);
+            let signed_lim_f = if lim_f > 0.0
+                && let Some(lim) = tendon.spec().limits
+            {
+                let mid = 0.5 * (lim.range[0] + lim.range[1]);
+                if ev.length >= mid { -lim_f } else { lim_f }
+            } else {
+                0.0
+            };
+            tendon_scalar_forces.push(passive_f + signed_lim_f);
+        }
+
+        drop(diag_mark);
+
         let report = WorldStepReport {
             time_s: self.time_s + h,
             contact_count: total_contacts,
@@ -12824,6 +13837,8 @@ impl RoboticsWorld {
             islands,
             tendon_lengths,
             tendon_vels,
+            tendon_evals,
+            tendon_scalar_forces,
             next_tendon_plastic: next_plastic,
             qfrc_actuator,
             eq_multipliers,
@@ -12867,6 +13882,8 @@ struct SolvedSubstep {
     islands: Vec<ConstraintIsland>,
     tendon_lengths: Vec<f64>,
     tendon_vels: Vec<f64>,
+    tendon_evals: Vec<TendonEvalResult>,
+    tendon_scalar_forces: Vec<f64>,
     next_tendon_plastic: Vec<f64>,
     qfrc_actuator: Vec<f64>,
     eq_multipliers: Vec<f64>,
@@ -13473,16 +14490,42 @@ fn propagate_wake(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn propagate_wake_fixpoint_all(
     model: &ArticulatedModel,
     contacts_a: &[ExternalContact],
     contacts_b: &[ExternalContact],
     grasps: &[GraspWeld],
     equalities: &EqualitySet,
+    tree_sleep_cycle: &[i32],
+    actuator_tree_couplings: &[(usize, usize)],
     tree_awake: &mut [bool],
 ) {
+    let ntree = tree_awake.len();
     loop {
         let mut changed = false;
+        // Whole-island circular sleep cycle wake: waking any tree wakes its entire sleeping cycle.
+        if tree_sleep_cycle.len() == ntree {
+            for t in 0..ntree {
+                if tree_awake[t] && tree_sleep_cycle[t] >= 0 {
+                    let mut cur = tree_sleep_cycle[t] as usize;
+                    for _ in 0..ntree {
+                        if cur >= ntree {
+                            break;
+                        }
+                        if !tree_awake[cur] {
+                            tree_awake[cur] = true;
+                            changed = true;
+                        }
+                        let nxt = tree_sleep_cycle[cur];
+                        if nxt < 0 || nxt as usize == t {
+                            break;
+                        }
+                        cur = nxt as usize;
+                    }
+                }
+            }
+        }
         for c in contacts_a {
             changed |= propagate_wake(model, c.link_a, c.link_b, tree_awake);
         }
@@ -13491,6 +14534,13 @@ fn propagate_wake_fixpoint_all(
         }
         for g in grasps {
             changed |= propagate_wake(model, Some(g.link_a), Some(g.link_b), tree_awake);
+        }
+        for &(ta, tb) in actuator_tree_couplings {
+            if ta < ntree && tb < ntree && (tree_awake[ta] ^ tree_awake[tb]) {
+                tree_awake[ta] = true;
+                tree_awake[tb] = true;
+                changed = true;
+            }
         }
         for (eq, &active) in equalities
             .constraints()
@@ -13514,6 +14564,92 @@ fn propagate_wake_fixpoint_all(
             break;
         }
     }
+}
+
+/// Compute MuJoCo-compatible per-DoF characteristic length weights `dof_length_m[d]` `[m]`
+/// (`1.0` for translational DoFs, body/geom/anchor radius for rotational DoFs, falling back
+/// to inertial gyration radius when a dynamic link has zero collision geoms).
+fn compute_dof_lengths_m(
+    model: &ArticulatedModel,
+    geoms: &[WorldGeom],
+    link_poses: &[Se3],
+) -> Vec<f64> {
+    let nv = model.dof_count();
+    let nlink = model.link_count();
+    let mut lengths = vec![1.0_f64; nv];
+    if nv == 0 || link_poses.len() != nlink {
+        return lengths;
+    }
+    let mut link_com_world = Vec::with_capacity(nlink);
+    for (li, link) in model.links().iter().enumerate() {
+        let pose = link_poses[li];
+        let com_w = pose
+            .transform_point(link.inertia().center_of_mass())
+            .unwrap_or_else(|_| pose.translation());
+        link_com_world.push(com_w);
+    }
+
+    for (li, link) in model.links().iter().enumerate() {
+        let Some(va) = model.dof_index(li) else {
+            continue;
+        };
+        let jkind = link.joint().kind();
+        let ndof = link.joint().dof_count();
+        let xipos = link_com_world[li];
+        let mut rmax = 0.0_f64;
+
+        // Distance from body CoM to this link's joint anchor and all direct child joint anchors.
+        for (cj, clink) in model.links().iter().enumerate() {
+            if cj == li || clink.parent() == Some(li) {
+                let anchor = link_poses[cj].translation();
+                let d = xipos - anchor;
+                let dist = det::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                if dist.is_finite() {
+                    rmax = rmax.max(dist);
+                }
+            }
+        }
+        // Bounding radius + CoM offset of every enabled geom attached to `li`.
+        for g in geoms {
+            if g.enabled && g.link == Some(li) {
+                let rbound = g.shape.bounding_radius();
+                if rbound.is_finite() && rbound > 0.0 {
+                    let gpos = link_poses[li]
+                        .transform_point(g.local_pose.translation())
+                        .unwrap_or_else(|_| link_poses[li].translation());
+                    let d = xipos - gpos;
+                    let dist = det::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                    if dist.is_finite() {
+                        rmax = rmax.max(rbound + dist);
+                    }
+                }
+            }
+        }
+        let rot_len = if rmax > 0.0 {
+            rmax.max(1.0e-5)
+        } else {
+            let inertia = link.inertia();
+            let m = inertia.mass();
+            let im = inertia.inertia_com().m;
+            let tr = im[0] + im[4] + im[8];
+            if m > 0.0 && tr > 0.0 {
+                det::sqrt(tr / (3.0 * m)).max(1.0e-5)
+            } else {
+                1.0e-5
+            }
+        };
+
+        for offset in 0..ndof {
+            lengths[va + offset] = match jkind {
+                JointKind::Prismatic => 1.0,
+                JointKind::Free if offset < 3 => 1.0,
+                JointKind::Free | JointKind::Revolute | JointKind::Ball => rot_len,
+                JointKind::Helical => rot_len.max(1.0),
+                JointKind::Fixed => 1.0,
+            };
+        }
+    }
+    lengths
 }
 
 fn equality_trees(model: &ArticulatedModel, eq: &EqualityConstraint) -> Vec<usize> {
@@ -21244,5 +22380,293 @@ mod tests {
             "adhesion across the 0.012 m gap must accelerate sphere downward, vz={}",
             world.qvel()[2]
         );
+    }
+
+    #[test]
+    fn wave_r3_2_sleep_island_b97209e_tendon_wrenches_and_dual_arena() {
+        // 1. Two independent free bodies (tree 0 and tree 1) coupled by a stretched spatial
+        //    tendon + an explicit actuator tree coupling: verify island merge, dof_length_m
+        //    geom scaling, whole-island sleep/wake cycle, b97209e zeroing, DualArena usage,
+        //    and Force sensor readback populated via `inputs.tendon_wrenches`.
+        let model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new("a", None, Se3::identity(), JointModel::free(), iso_inertia(2.0, 0.2)),
+                Link::new("b", None, Se3::identity(), JointModel::free(), iso_inertia(2.0, 0.2)),
+            ])
+            .expect("2-tree model"),
+        );
+        let q0 = vec![
+            0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, // body a
+            2.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, // body b
+        ];
+        let v0 = vec![0.0; 12];
+        let cfg = RoboticsWorldConfig {
+            gravity_world: [0.0; 3],
+            enable_sleep: true,
+            sleep_vel_tol: 1.0e-2,
+            sleep_steps_required: 2,
+            solver_lane: RoboticsSolverLane::PrimalCoupledCones,
+            ..RoboticsWorldConfig::default()
+        };
+        let mut world = RoboticsWorld::new(model, q0, v0, cfg).expect("world");
+        world
+            .add_geom(WorldGeom::new(
+                Some(0),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.4 }),
+                0.5,
+            ))
+            .expect("geom a");
+        world
+            .add_geom(WorldGeom::new(
+                Some(1),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Sphere { radius: 0.4 }),
+                0.5,
+            ))
+            .expect("geom b");
+
+        // Translational DoFs have dof_length == 1.0; rotational DoFs match sphere radius 0.4 m.
+        assert!((world.dof_lengths_m()[0] - 1.0).abs() < 1.0e-12);
+        assert!((world.dof_lengths_m()[3] - 0.4).abs() < 1.0e-12);
+        assert!((world.dof_lengths_m()[9] - 0.4).abs() < 1.0e-12);
+
+        // Attach a spatial tendon from body a -> body b with rest length 1.0 (stretched by 1.0 m, k = 10 N/m).
+        let ten = TendonSpec::spatial(
+            "tether",
+            vec![
+                SpatialPathItem::Site(SiteAttachment {
+                    link: Some(0),
+                    local_pos: [0.0; 3],
+                }),
+                SpatialPathItem::Site(SiteAttachment {
+                    link: Some(1),
+                    local_pos: [0.0; 3],
+                }),
+            ],
+        )
+        .with_spring(TendonSpringLaw::TwoSided {
+            stiffness: 10.0,
+            damping: 0.0,
+            rest_range: [1.0, 1.0],
+        });
+        world.add_tendon(ten).expect("add spatial tendon");
+        world.add_actuator_tree_coupling(0, 1).expect("actuator coupling");
+
+        let rep = world.step(0.002, &WorldCommand::zero(12)).expect("step 1");
+        assert_eq!(rep.island_count, 1, "coupled trees must merge into 1 island");
+        assert!(
+            world.step_arena_peak_bytes() > 0,
+            "DualArena<f64> must serve step scratch buffers"
+        );
+        assert!(
+            world.last_tendon_scalar_forces()[0] < -9.0,
+            "stretched spatial tendon must carry ~-10 N scalar tension, got {}",
+            world.last_tendon_scalar_forces()[0]
+        );
+
+        // Evaluate a Force sensor attached to body 0: must reflect the spatial tendon pull!
+        let sensor_scene = SensorScene {
+            sites: vec![SiteSpec {
+                body: Some(0),
+                local_pose: Se3::identity(),
+                shape: SiteShape::Sphere { radius: 0.01 },
+            }],
+            geoms: Vec::new(),
+            cameras: Vec::new(),
+        };
+        let bindings = [SensorBinding::new(
+            RoboticsSensorKind::Force { site: 0 },
+            None,
+            0,
+        )];
+        let mut s_out = [0.0_f64; 3];
+        world
+            .evaluate_sensors(&sensor_scene, &bindings, SensorStage::Acc, &mut s_out)
+            .expect("eval Force sensor");
+        let f_mag = det::sqrt(s_out[0] * s_out[0] + s_out[1] * s_out[1] + s_out[2] * s_out[2]);
+        assert!(
+            f_mag > 5.0,
+            "Force sensor must observe spatial tendon wrench via inputs.tendon_wrenches, got {s_out:?}"
+        );
+
+        // 2. Whole-island sleep gating + circular sleep cycle + b97209e zeroing + whole-island wake:
+        // Move bodies to rest length (no net force), give body 1 fast spin -> body 0 MUST NOT sleep
+        // while its island partner body 1 is awake and moving!
+        let q_rest = vec![
+            0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, // body a
+            1.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, // body b (exact rest length 1.0)
+        ];
+        let mut v_spin = vec![0.0; 12];
+        v_spin[9] = 0.2; // 0.4 * 0.2 = 0.08 m/s > sleep_vel_tol (0.01 m/s)
+        world.reset_state(0.0, &q_rest, &v_spin).expect("reset spin");
+        for _ in 0..4 {
+            world.step(0.002, &WorldCommand::zero(12)).expect("step spin");
+        }
+        assert!(
+            world.tree_awake()[0] && world.tree_awake()[1],
+            "whole-island gating must prevent body 0 from sleeping while coupled body 1 is spinning"
+        );
+
+        // Now zero both velocities -> after `sleep_steps_required` (2) quiet steps, BOTH trees
+        // sleep together in a 2-node circular cycle (`0 -> 1 -> 0`) with b97209e zeroing!
+        world
+            .reset_state(0.0, &q_rest, &[0.0; 12])
+            .expect("reset quiet");
+        for _ in 0..3 {
+            world.step(0.002, &WorldCommand::zero(12)).expect("step quiet");
+        }
+        assert!(
+            !world.tree_awake()[0] && !world.tree_awake()[1],
+            "both trees in quiet island must sleep together: {:?}",
+            world.tree_awake()
+        );
+        assert_eq!(
+            world.tree_sleep_cycle(),
+            &[1, 0],
+            "sleeping 2-tree island must form circular cycle 0 -> 1 -> 0"
+        );
+        assert!(world.qvel().iter().all(|&v| v == 0.0));
+        assert!(world.qacc_last().iter().all(|&a| a == 0.0));
+
+        // Poke ONLY tree 0 -> circular cycle wake MUST wake BOTH tree 0 and tree 1 atomically!
+        let mut poke = WorldCommand::zero(12);
+        poke.qfrc_applied[0] = 5.0;
+        world.step(0.002, &poke).expect("poke step");
+        assert!(
+            world.tree_awake()[0] && world.tree_awake()[1],
+            "waking tree 0 must atomically wake its entire sleeping island cycle"
+        );
+        assert_eq!(world.tree_sleep_cycle(), &[-1, -1]);
+    }
+
+    #[test]
+    fn wave_r3_2_set_const_4group_mutators_match_fresh_world() {
+        let make_world = |mass: f64, inertia_diag: f64, arm: f64, damp: f64, radius: f64| {
+            let dyn_p = JointDynamicsParams::ZERO
+                .with_armature(arm)
+                .expect("arm")
+                .with_damping(damp)
+                .expect("damp");
+            let j0 = JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None)
+                .expect("rev")
+                .with_dynamics(dyn_p)
+                .expect("dyn");
+            let model = Arc::new(
+                ArticulatedModel::new(vec![
+                    Link::new(
+                        "arm",
+                        None,
+                        Se3::identity(),
+                        j0,
+                        SpatialInertia::new(
+                            mass,
+                            Vec3::new(0.25, 0.0, 0.0),
+                            Mat3 {
+                                m: [
+                                    inertia_diag, 0.0, 0.0, 0.0, inertia_diag, 0.0, 0.0, 0.0,
+                                    inertia_diag,
+                                ],
+                            },
+                        )
+                        .expect("inertia"),
+                    ),
+                    Link::new(
+                        "free_box",
+                        None,
+                        Se3::identity(),
+                        JointModel::free(),
+                        iso_inertia(mass, inertia_diag),
+                    ),
+                ])
+                .expect("model"),
+            );
+            let q0 = vec![0.3, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+            let v0 = vec![0.1, 0.0, 0.0, 0.0, 0.2, -0.1, 0.05];
+            let cfg = RoboticsWorldConfig {
+                gravity_world: [0.0, 0.0, -9.81],
+                fluid_medium: FluidMedium::air([0.0; 3]),
+                enable_passive_fluid: true,
+                solver_lane: RoboticsSolverLane::PrimalCoupledCones,
+                ..RoboticsWorldConfig::default()
+            };
+            let mut w = RoboticsWorld::new(model, q0, v0, cfg).expect("world");
+            w.add_geom(WorldGeom::new(
+                Some(0),
+                Se3::from_parts(So3::identity(), Vec3::new(0.25, 0.0, 0.0)).expect("tf"),
+                WorldShape::Primitive(ColliderShape::Sphere { radius }),
+                0.5,
+            ))
+            .expect("arm geom");
+            w.add_geom(WorldGeom::new(
+                Some(1),
+                Se3::identity(),
+                WorldShape::Primitive(ColliderShape::Sphere { radius }),
+                0.5,
+            ))
+            .expect("box geom");
+            w
+        };
+
+        // World A starts at nominal params, then mutates via deferred O4 mutators + single set_const.
+        let mut w_mut = make_world(1.0, 0.05, 0.01, 0.1, 0.15);
+        let mut mask = SetConstGroupMask::NONE;
+        mask |= w_mut
+            .scale_link_mass_inertia_deferred(0, 2.5, 3.0)
+            .expect("scale arm");
+        mask |= w_mut
+            .scale_link_mass_inertia_deferred(1, 2.5, 3.0)
+            .expect("scale box");
+        mask |= w_mut
+            .set_link_joint_armature_damping_deferred(0, Some(0.08), Some(0.45))
+            .expect("arm/damp");
+        mask |= w_mut.scale_geom_size_deferred(0, 2.0).expect("scale g0");
+        mask |= w_mut.scale_geom_size_deferred(1, 2.0).expect("scale g1");
+        w_mut.set_const(mask).expect("set_const");
+
+        // World B is freshly built from scratch with the exact target parameters.
+        let mut w_ref = make_world(2.5, 0.15, 0.08, 0.45, 0.30);
+
+        for (a, b) in w_mut
+            .dof_lengths_m()
+            .iter()
+            .zip(w_ref.dof_lengths_m().iter())
+        {
+            assert!(
+                (a - b).abs() <= 1.0e-12,
+                "dof_length_m mismatch after set_const: {a} vs {b}"
+            );
+        }
+        for (a, b) in w_mut
+            .invweight0()
+            .dof_invweight0
+            .iter()
+            .zip(w_ref.invweight0().dof_invweight0.iter())
+        {
+            assert!(
+                (a - b).abs() <= 1.0e-12,
+                "dof_invweight0 mismatch after set_const: {a} vs {b}"
+            );
+        }
+
+        // Run 25 coupled steps with fluid + gravity + actuation -> must match to < 1e-12!
+        let mut cmd = WorldCommand::zero(7);
+        cmd.qfrc_applied[0] = 1.5;
+        for _ in 0..25 {
+            w_mut.step(0.004, &cmd).expect("mut step");
+            w_ref.step(0.004, &cmd).expect("ref step");
+        }
+        for (i, (&a, &b)) in w_mut.qpos().iter().zip(w_ref.qpos().iter()).enumerate() {
+            assert!(
+                (a - b).abs() <= 1.0e-12,
+                "qpos[{i}] mismatch after mutate+set_const vs fresh world: {a} vs {b}"
+            );
+        }
+        for (i, (&a, &b)) in w_mut.qvel().iter().zip(w_ref.qvel().iter()).enumerate() {
+            assert!(
+                (a - b).abs() <= 1.0e-12,
+                "qvel[{i}] mismatch after mutate+set_const vs fresh world: {a} vs {b}"
+            );
+        }
     }
 }
