@@ -1677,7 +1677,13 @@ angular power integrals; native scalar/polarized controls exercise shared use.
   individually, with bounded cancellation polling and no retained span table.
   A mixed-scene NURBS miss applies to that finite interval. Standalone
   positive-ray calls require the same exclusion over the entire positive ray.
-  Newton exhaustion with overlapping boxes returns `StepLimit` in a scene.
+  With opt-in `nurbs-ray-clearance` [F], Newton exhaustion can fall back to
+  the surface's bounded outward segment-distance kernel on the finite ray
+  interval clipped to the whole box. Clearance must strictly exceed the rounding radius of the
+  clipped affine chord. The optional proof uses only surplus work, up to
+  8,388,608 units and 512 KiB of retained payload. It reserves those bytes
+  on the caller's operation lease when present. Unresolved overlap returns
+  `StepLimit` in a scene.
   Invalid arithmetic or unavailable ordinary partials can refuse evaluation.
   An admitted Newton witness is numerical.
   `TriMesh` uses Woop/Benthin/Wald shear-space intersections over a

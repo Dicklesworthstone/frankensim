@@ -7,8 +7,8 @@
 //! `L` bounds a ball around `p` in which the field cannot change sign —
 //! the certificate machinery earning visual credibility; short rigorously
 //! sign-changing residual brackets certify transverse hits), bounded
-//! hull exclusion and Newton witnesses for NURBS, native triangle tracing over
-//! a deterministic median-split BVH, and mixed-chart scenes: one scene,
+//! enclosure exclusion and Newton witnesses for NURBS, native triangle
+//! tracing over a deterministic median-split BVH, and mixed-chart scenes: one scene,
 //! three backend kinds, one image.
 //!
 //! An agent inspecting an F-rep mid-optimization sees the F-rep itself
@@ -17,10 +17,15 @@
 use fs_evidence::{NumericalCertificate, NumericalKind};
 use fs_exec::{Cancelled, Cx};
 use fs_geom::{Chart, ChartSample, Point3, TraceStepClaim, Vec3};
+use fs_ivl::Interval;
 use fs_math::eft::two_sum;
 use fs_rep_nurbs::{
     AdmittedNurbsSurface, NurbsError, NurbsSurface, SurfaceAdmissionRun, SurfaceEvaluationRun,
     SurfacePartialsRun,
+};
+#[cfg(feature = "nurbs-ray-clearance")]
+use fs_rep_nurbs::{
+    SegmentDistanceBudget, SegmentDistanceRun, SurfaceDistanceBudget, SweptBallClearance,
 };
 
 pub mod proximity;
@@ -1705,10 +1710,18 @@ const NURBS_RAY_MAX_SEEDS: usize = 65_536;
 
 /// Structure-sensitive defensive ceiling, in addition to the caller allowance.
 const NURBS_RAY_MAX_WORK_UNITS: u128 = 67_108_864;
+#[cfg(feature = "nurbs-ray-clearance")]
+const NURBS_RAY_CLEARANCE_SETUP_WORK: u128 = 256;
+#[cfg(feature = "nurbs-ray-clearance")]
+const NURBS_RAY_CLEARANCE_MAX_WORK: u128 = 8 * 1024 * 1024;
+#[cfg(feature = "nurbs-ray-clearance")]
+const NURBS_RAY_CLEARANCE_MAX_BYTES: usize = 512 * 1024;
 
 struct NurbsRayWork {
     retained_seeds: usize,
     scan_span_boxes: bool,
+    #[cfg(feature = "nurbs-ray-clearance")]
+    clearance_work: u128,
 }
 
 fn preflight_nurbs_ray_work(
@@ -1798,9 +1811,21 @@ fn preflight_nurbs_ray_work(
         .saturating_mul(16)
         .saturating_add(64);
     let span_work = spans_u.saturating_add(span_pairs.saturating_mul(per_pair));
+    let spare_work = work_cap - requested;
+    let scan_span_boxes = span_pairs > 1 && span_work <= spare_work;
+    #[cfg(feature = "nurbs-ray-clearance")]
+    let clearance_work = if scan_span_boxes {
+        spare_work - span_work
+    } else {
+        spare_work
+    }
+    .saturating_sub(NURBS_RAY_CLEARANCE_SETUP_WORK)
+    .min(NURBS_RAY_CLEARANCE_MAX_WORK);
     Ok(NurbsRayWork {
         retained_seeds,
-        scan_span_boxes: span_pairs > 1 && span_work <= work_cap - requested,
+        scan_span_boxes,
+        #[cfg(feature = "nurbs-ray-clearance")]
+        clearance_work,
     })
 }
 
@@ -1808,14 +1833,12 @@ fn preflight_nurbs_ray_work(
 /// of its Cartesian controls on every original span, including one-sided
 /// limits. Project the STORED homogeneous controls with outward intervals;
 /// using rounded Cartesian points here would lose the exclusion theorem.
-fn nurbs_control_hull_excludes_ray(
+fn nurbs_control_hull_ray_interval(
     surface: AdmittedNurbsSurface<'_, f64>,
     ray: &Ray,
     t_max: f64,
     cx: Option<&Cx<'_>>,
-) -> Result<bool, NurbsRayError> {
-    use fs_ivl::Interval;
-
+) -> Result<Option<Interval>, NurbsRayError> {
     let mut lower = [f64::INFINITY; 3];
     let mut upper = [f64::NEG_INFINITY; 3];
     for row in surface.homogeneous_control_net() {
@@ -1830,19 +1853,22 @@ fn nurbs_control_hull_excludes_ray(
             }
         }
     }
-    let excluded = nurbs_bounds_exclude_ray(lower, upper, ray, t_max);
+    let interval = nurbs_ray_box_interval(lower, upper, ray, t_max);
     if let Some(cx) = cx {
         cx.checkpoint()?;
     }
-    Ok(excluded)
+    Ok(interval)
 }
 
 /// Use the original ray to retain even nonzero subnormal components.
-/// Infinite outward bounds keep a span eligible for search.
+/// The interval includes every possible contact with the supplied box.
 #[allow(clippy::float_cmp)] // Exact zero identifies a parallel ray/slab pair.
-fn nurbs_bounds_exclude_ray(lower: [f64; 3], upper: [f64; 3], ray: &Ray, t_max: f64) -> bool {
-    use fs_ivl::Interval;
-
+fn nurbs_ray_box_interval(
+    lower: [f64; 3],
+    upper: [f64; 3],
+    ray: &Ray,
+    t_max: f64,
+) -> Option<Interval> {
     let origin = [ray.origin.x, ray.origin.y, ray.origin.z];
     let direction = [ray.dir.x, ray.dir.y, ray.dir.z];
     let mut first = 0.0_f64;
@@ -1850,7 +1876,7 @@ fn nurbs_bounds_exclude_ray(lower: [f64; 3], upper: [f64; 3], ray: &Ray, t_max: 
     for axis in 0..3 {
         if direction[axis] == 0.0 {
             if origin[axis] < lower[axis] || origin[axis] > upper[axis] {
-                return true;
+                return None;
             }
         } else {
             let slab = (Interval::new(lower[axis], upper[axis]) - Interval::point(origin[axis]))
@@ -1858,11 +1884,96 @@ fn nurbs_bounds_exclude_ray(lower: [f64; 3], upper: [f64; 3], ray: &Ray, t_max: 
             first = first.max(slab.lo());
             last = last.min(slab.hi());
             if first > last {
-                return true;
+                return None;
             }
         }
     }
-    false
+    Some(Interval::new(first, last))
+}
+
+/// Every point of the exact clipped ray lies within `radius` of the rounded
+/// chord. At any affine parameter the error is a convex combination of the
+/// endpoint errors, whose Euclidean norms are bounded by outward L1 norms.
+#[cfg(feature = "nurbs-ray-clearance")]
+fn nurbs_ray_clearance_chord(ray: &Ray, parameters: Interval) -> Option<([[f64; 3]; 2], f64)> {
+    let origin = [ray.origin.x, ray.origin.y, ray.origin.z];
+    let direction = [ray.dir.x, ray.dir.y, ray.dir.z];
+    let mut endpoints = [[0.0; 3]; 2];
+    let mut radius = 0.0_f64;
+    for (point, t) in endpoints.iter_mut().zip([parameters.lo(), parameters.hi()]) {
+        let mut endpoint_error = Interval::point(0.0);
+        for axis in 0..3 {
+            let bound = Interval::point(origin[axis])
+                + Interval::point(t) * Interval::point(direction[axis]);
+            if !bound.lo().is_finite() || !bound.hi().is_finite() {
+                return None;
+            }
+            point[axis] = f64::midpoint(bound.lo(), bound.hi());
+            endpoint_error = endpoint_error + (bound - Interval::point(point[axis])).abs();
+        }
+        radius = radius.max(endpoint_error.hi());
+    }
+    radius.is_finite().then_some((endpoints, radius))
+}
+
+#[cfg(feature = "nurbs-ray-clearance")]
+fn nurbs_ray_clearance_excludes(
+    surface: AdmittedNurbsSurface<'_, f64>,
+    cx: &Cx<'_>,
+    ray: &Ray,
+    parameters: Interval,
+    eps: f64,
+    max_work_units: u128,
+) -> Result<bool, NurbsRayError> {
+    cx.checkpoint()?;
+    if max_work_units == 0 {
+        return Ok(false);
+    }
+    let Some((endpoints, radius)) = nurbs_ray_clearance_chord(ray, parameters) else {
+        return Ok(false);
+    };
+    let _lease = if let Some(lease) = cx.lease() {
+        let Ok(charge) = lease.reserve("NURBS ray clearance", NURBS_RAY_CLEARANCE_MAX_BYTES as u64)
+        else {
+            cx.checkpoint()?;
+            return Ok(false);
+        };
+        Some(charge)
+    } else {
+        None
+    };
+    let run = surface.segment_distance_enclosure_with_cx(
+        endpoints,
+        None,
+        eps.max(radius),
+        SegmentDistanceBudget {
+            max_splits: 16,
+            point_budget: SurfaceDistanceBudget {
+                max_splits: 32,
+                max_work_units: max_work_units.min(1024 * 1024),
+                max_retained_bytes: NURBS_RAY_CLEARANCE_MAX_BYTES,
+            },
+            max_work_units,
+            max_retained_bytes: NURBS_RAY_CLEARANCE_MAX_BYTES,
+        },
+        cx,
+    );
+    cx.checkpoint()?;
+    let distance = match run {
+        Ok(
+            SegmentDistanceRun::Complete { distance }
+            | SegmentDistanceRun::Unresolved { distance, .. }
+            | SegmentDistanceRun::Empty { distance },
+        ) => distance,
+        Ok(SegmentDistanceRun::Cancelled) => return Err(NurbsRayError::Cancelled),
+        Err(_) => return Ok(false),
+    };
+    // An unresolved width still carries complete coverage. Only strict
+    // clearance over the endpoint-rounding tube proves a geometric miss.
+    Ok(matches!(
+        distance.swept_ball_clearance(radius),
+        Ok(SweptBallClearance::Separated | SweptBallClearance::EmptyTarget)
+    ))
 }
 
 /// Preserve the legacy stable ranking (distance, then ray parameter, then
@@ -1948,7 +2059,8 @@ fn ray_intersect_nurbs_impl(
     if let Some(cx) = cx {
         cx.checkpoint().map_err(NurbsRayError::from)?;
     }
-    if nurbs_control_hull_excludes_ray(surface, input_ray, t_max, cx)? {
+    let ray_interval = nurbs_control_hull_ray_interval(surface, input_ray, t_max, cx)?;
+    if ray_interval.is_none() {
         return Ok(None);
     }
     if work.scan_span_boxes {
@@ -1956,12 +2068,13 @@ fn ray_intersect_nurbs_impl(
             .all_span_boxes_match(cx, |(lower, upper, _, _)| {
                 // Each extremum came from one correctly rounded homogeneous
                 // division. Widen it before using it as a geometric bound.
-                nurbs_bounds_exclude_ray(
+                nurbs_ray_box_interval(
                     lower.map(f64::next_down),
                     upper.map(f64::next_up),
                     input_ray,
                     t_max,
                 )
+                .is_none()
             })
             .map_err(NurbsRayError::InvalidSurface)?
             .ok_or(NurbsRayError::Cancelled)?;
@@ -2099,7 +2212,26 @@ fn ray_intersect_nurbs_impl(
     if let Some(cx) = cx {
         cx.checkpoint().map_err(NurbsRayError::from)?;
     }
-    best.map(Some).ok_or(NurbsRayError::IterationLimit {
+    if let Some(hit) = best {
+        return Ok(Some(hit));
+    }
+    #[cfg(feature = "nurbs-ray-clearance")]
+    drop(seeds);
+    #[cfg(feature = "nurbs-ray-clearance")]
+    if t_max.is_finite()
+        && let (Some(cx), Some(ray_interval)) = (cx, ray_interval)
+        && nurbs_ray_clearance_excludes(
+            surface,
+            cx,
+            input_ray,
+            ray_interval,
+            eps,
+            work.clearance_work,
+        )?
+    {
+        return Ok(None);
+    }
+    Err(NurbsRayError::IterationLimit {
         starts,
         iterations_per_start: budget.max_iterations_per_start,
     })
@@ -2847,8 +2979,9 @@ impl core::fmt::Display for SceneTraceError {
 impl core::error::Error for SceneTraceError {}
 
 /// Trace a mixed-chart scene; returns (instance index, hit).
-/// An overlapping NURBS box without an in-range Newton witness can refuse
-/// the trace with `StepLimit` even when a farther numerical witness exists.
+/// With `nurbs-ray-clearance`, an overlapping NURBS box can still be excluded
+/// by strict outward segment clearance. Unresolved overlap after Newton
+/// returns `StepLimit`.
 #[allow(clippy::float_cmp)] // Exact all-zero direction is structurally invalid.
 pub fn trace_scene(
     backends: &[Backend<'_>],
@@ -2920,6 +3053,83 @@ pub fn trace_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "nurbs-ray-clearance")]
+    #[test]
+    fn nurbs_clearance_chord_covers_roundoff_and_refuses_unbounded_arithmetic() {
+        let step = f64::EPSILON / 4.0;
+        let ray = Ray {
+            origin: Point3::new(1.0, 0.0, 0.0),
+            dir: Vec3::new(step, -step, 0.0),
+        };
+        let (endpoints, radius) = nurbs_ray_clearance_chord(&ray, Interval::new(0.0, 1.0)).unwrap();
+        let (rounded_x, exact_tail) = two_sum(ray.origin.x, step);
+        assert_eq!(endpoints[1][0].to_bits(), rounded_x.to_bits());
+        assert!(exact_tail > 0.0);
+        assert!(radius >= exact_tail);
+
+        let overflow = Ray {
+            origin: ray.origin,
+            dir: Vec3::new(f64::MAX, 0.0, 0.0),
+        };
+        assert!(nurbs_ray_clearance_chord(&overflow, Interval::new(1.0, 2.0)).is_none());
+    }
+
+    #[cfg(feature = "nurbs-ray-clearance")]
+    #[test]
+    fn finite_nurbs_clearance_uses_spare_work_and_respects_cancellation() {
+        let k = fs_rep_nurbs::KnotVector::new(vec![0.0, 0.0, 1.0, 1.0], 1).unwrap();
+        let tilted = NurbsSurface::new(
+            k.clone(),
+            k,
+            &[
+                vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                vec![[1.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+            ],
+            &[vec![1.0; 2], vec![1.0; 2]],
+        )
+        .unwrap();
+        let ray = Ray {
+            origin: Point3::new(0.75, 0.5, -1.0),
+            dir: Vec3::new(0.0, 0.0, 2.0),
+        };
+        let gate = fs_exec::CancelGate::new_clock_free();
+        let pool = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
+        pool.scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                fs_exec::StreamKey {
+                    seed: 7,
+                    kernel_id: 61,
+                    tile: 0,
+                    iteration: 0,
+                },
+                asupersync::types::Budget::INFINITE,
+                fs_exec::ExecMode::Deterministic,
+            );
+            let trace =
+                |budget| ray_intersect_nurbs_impl(&tilted, Some(&cx), &ray, 0.75, 8, 1e-12, budget);
+            let mut budget = NurbsRayBudget {
+                max_work_units: 0,
+                ..NurbsRayBudget::default()
+            };
+            let Err(NurbsRayError::WorkLimit { requested, cap: 0 }) = trace(budget) else {
+                panic!("query must report its original work charge");
+            };
+            budget.max_work_units = requested;
+            assert!(matches!(
+                trace(budget),
+                Err(NurbsRayError::IterationLimit { .. })
+            ));
+            assert_eq!(trace(NurbsRayBudget::default()), Ok(None));
+            gate.request();
+            assert_eq!(
+                trace(NurbsRayBudget::default()),
+                Err(NurbsRayError::Cancelled)
+            );
+        });
+    }
 
     #[test]
     fn oblique_mesh_departure_excludes_behind_plane_and_retains_nearby_return() {

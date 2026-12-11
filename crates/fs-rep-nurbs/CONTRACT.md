@@ -1154,8 +1154,11 @@ Zero `unsafe`.
 ## Feature flags
 
 All OFF by default per the Ambition-Tag rule:
-- `nurbs-sdf` [F] — the NURBS→SDF converter; disabled until its
-  Gauntlet tier is green. Gates the `sdf` integration target.
+- `nurbs-distance` [F] enables outward point and segment clearance, including
+  the trimmed distance primitives. It gates `distance`, `segment_distance`,
+  and `trimmed_distance` independently of the SDF adapter.
+- `nurbs-sdf` [F] enables the NURBS→SDF converter and implies `nurbs-distance`.
+  It gates the `sdf` integration target and remains opt-in pending its Gauntlet tier.
 - `nurbs-refit` [F] — the SDF→NURBS refit (implies `nurbs-sdf`; its current
   acceptance evidence is sampled and does not close a continuum certificate).
   Gates the `refit` integration target.

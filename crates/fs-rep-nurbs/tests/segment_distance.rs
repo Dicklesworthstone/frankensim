@@ -1,5 +1,5 @@
 //! Continuous segment and swept-ball clearance, including exact trim coupling.
-#![cfg(feature = "nurbs-sdf")]
+#![cfg(feature = "nurbs-distance")]
 
 use asupersync::types::Budget;
 use fs_exec::{CancelGate, Cx, ExecMode, StreamKey};

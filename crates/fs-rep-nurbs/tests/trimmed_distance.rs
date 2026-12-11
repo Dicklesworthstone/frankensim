@@ -1,5 +1,5 @@
 //! Analytic kept-region distance and adversarial trim/source boundaries.
-#![cfg(feature = "nurbs-sdf")]
+#![cfg(feature = "nurbs-distance")]
 
 use asupersync::types::Budget;
 use fs_exec::{CancelGate, Cx, ExecMode, StreamKey};

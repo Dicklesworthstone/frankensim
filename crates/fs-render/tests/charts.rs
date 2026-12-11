@@ -1975,17 +1975,7 @@ fn rb_003c_nurbs_global_exclusion_and_unresolved_search_are_distinct() {
     }
     // Its Cartesian box contains this ray, but the actual diamond does not.
     // Newton exhaustion must not borrow the control hull's exclusion authority.
-    let knots = fs_rep_nurbs::KnotVector::new(vec![0.0, 0.0, 1.0, 1.0], 1).unwrap();
-    let diamond = fs_rep_nurbs::NurbsSurface::new(
-        knots.clone(),
-        knots,
-        &[
-            vec![[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]],
-            vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        ],
-        &[vec![1.0; 2], vec![1.0; 2]],
-    )
-    .unwrap();
+    let diamond = diamond_nurbs();
     let ray = Ray {
         origin: Point3::new(0.9, 0.9, 1.0),
         dir: Vec3::new(0.0, 0.0, -1.0),
@@ -1994,6 +1984,20 @@ fn rb_003c_nurbs_global_exclusion_and_unresolved_search_are_distinct() {
         ray_intersect_nurbs(&diamond, &ray, 4, 1e-12),
         Err(NurbsRayError::IterationLimit { .. })
     ));
+}
+
+fn diamond_nurbs() -> fs_rep_nurbs::NurbsSurface<f64> {
+    let knots = fs_rep_nurbs::KnotVector::new(vec![0.0, 0.0, 1.0, 1.0], 1).unwrap();
+    fs_rep_nurbs::NurbsSurface::new(
+        knots.clone(),
+        knots,
+        &[
+            vec![[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]],
+            vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        ],
+        &[vec![1.0; 2], vec![1.0; 2]],
+    )
+    .unwrap()
 }
 
 #[test]
@@ -2287,12 +2291,21 @@ fn rb_003h_nurbs_finite_miss_needs_coverage_inside_the_ray_budget() {
         dir: Vec3::new(0.0, 0.0, 2.0),
     };
     let scene = [Backend::Nurbs(&tilted)];
-    let t_at_surface = 0.875;
+    let t_at_surface = 0.875_f64;
     with_cx(|cx| {
         // Disjoint finite segment, even though the same positive ray hits.
         assert_eq!(trace_scene(&scene, cx, &ray, 0.25, 1e-12), Ok(None));
-        // The hull overlaps this segment. Finding a witness beyond it cannot
-        // establish that no in-range hit was overlooked by Newton.
+        // One float before contact, a farther witness cannot clear the
+        // segment and the outward enclosure cannot separate the endpoints.
+        assert_eq!(
+            trace_scene(&scene, cx, &ray, t_at_surface.next_down(), 1e-12),
+            Err(SceneTraceError::BackendFailure(TraceTermination::StepLimit)),
+        );
+        // This earlier cutoff still overlaps the hull. Its positive
+        // clearance can be proved by subdivision of the actual spline.
+        #[cfg(feature = "nurbs-ray-clearance")]
+        assert_eq!(trace_scene(&scene, cx, &ray, 0.75, 1e-12), Ok(None));
+        #[cfg(not(feature = "nurbs-ray-clearance"))]
         assert_eq!(
             trace_scene(&scene, cx, &ray, 0.75, 1e-12),
             Err(SceneTraceError::BackendFailure(TraceTermination::StepLimit)),
@@ -2302,6 +2315,62 @@ fn rb_003h_nurbs_finite_miss_needs_coverage_inside_the_ray_budget() {
             .expect("the original ray parameter's endpoint is inclusive");
         assert_eq!(index, 0);
         assert!((hit.t - t_at_surface).abs() < 1e-12);
+    });
+}
+
+#[cfg(feature = "nurbs-ray-clearance")]
+#[test]
+fn rb_003i_nurbs_finite_clearance_reveals_mesh_inside_overlapping_box() {
+    let diamond = diamond_nurbs();
+    let sphere = SphereChart {
+        center: Point3::new(4.0, 0.0, 0.0),
+        radius: 1.0,
+    };
+    let mesh = TriMesh::new(
+        vec![[0.0, 0.0, -1.0], [2.0, 0.0, -1.0], [1.0, 2.0, -1.0]],
+        vec![[0, 1, 2]],
+    );
+    let scene = [
+        Backend::Chart(&sphere),
+        Backend::Nurbs(&diamond),
+        Backend::Mesh(&mesh),
+    ];
+    with_cx(|cx| {
+        for scale in [0.25, 1.0, 4.0] {
+            let outside = Ray {
+                origin: Point3::new(0.9, 0.9, 1.0),
+                dir: Vec3::new(0.0, 0.0, -scale),
+            };
+            // The diamond's AABB contains this ray but x + y > 1 stays
+            // outside the entire surface. The real mesh remains visible.
+            let (index, hit) = trace_scene(&scene, cx, &outside, 3.0 / scale, 1e-12)
+                .unwrap()
+                .expect("finite segment clears the diamond");
+            assert_eq!(index, 2);
+            assert_eq!(hit.point, mesh.intersect(&outside).unwrap().point);
+
+            let edge = Ray {
+                origin: Point3::new(0.5, 0.5, 1.0),
+                ..outside
+            };
+            let (index, hit) = trace_scene(&scene, cx, &edge, 3.0 / scale, 1e-12)
+                .unwrap()
+                .expect("contact on x + y = 1 stays visible");
+            assert_eq!(index, 1);
+            assert!((hit.t * scale - 1.0).abs() < 1e-12);
+        }
+
+        // This in-plane ray actually crosses the surface. Its Jacobian has
+        // rank two and the coarse seeds miss y = 0.3. Clearance must keep
+        // the trace unresolved instead of clearing a failed Newton search.
+        let coplanar = Ray {
+            origin: Point3::new(-2.0, 0.3, 0.0),
+            dir: Vec3::new(1.0, 0.0, 0.0),
+        };
+        assert_eq!(
+            trace_scene(&[Backend::Nurbs(&diamond)], cx, &coplanar, 4.0, 1e-12),
+            Err(SceneTraceError::BackendFailure(TraceTermination::StepLimit)),
+        );
     });
 }
 

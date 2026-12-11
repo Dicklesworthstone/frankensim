@@ -1,6 +1,6 @@
 //! G1 analytic distance, G3 representation/scale, and G4 budget/cancellation
 //! checks for the source-bound interval lane. This is separate from measured SDF.
-#![cfg(feature = "nurbs-sdf")]
+#![cfg(feature = "nurbs-distance")]
 
 use asupersync::types::Budget;
 use fs_exec::{CancelGate, Cx, ExecMode, StreamKey};

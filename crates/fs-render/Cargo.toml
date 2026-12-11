@@ -56,6 +56,8 @@ fs-thermochem = { path = "../fs-thermochem" }
 # The wider SIMD BVH and ray-rate claims remain separate perf-evidence work.
 default = ["chart-backends"]
 chart-backends = ["dep:fs-blake3", "dep:fs-evidence", "dep:fs-exec", "dep:fs-fft", "dep:fs-geom", "dep:fs-ivl", "dep:fs-rep-nurbs"]
+# [F] Outward finite-ray clearance for overlapping spline boxes (sj31i.60).
+nurbs-ray-clearance = ["chart-backends", "fs-rep-nurbs/nurbs-distance"]
 # [F]-gated per the Ambition-Tag rule: volumetric media ship disabled
 # until the live-field progressive lane lands in perf-CI.
 volumes = ["dep:fs-rand"]

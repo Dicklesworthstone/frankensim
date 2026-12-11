@@ -16,7 +16,7 @@ pub mod basis;
 pub mod boolean;
 pub mod closest;
 pub mod curve;
-#[cfg(feature = "nurbs-sdf")]
+#[cfg(feature = "nurbs-distance")]
 pub mod distance;
 pub mod rat;
 #[cfg(feature = "nurbs-refit")]
@@ -40,7 +40,7 @@ pub use curve::{
     CurveDerivativesRun, CurveElevationRun, CurveEvaluationRun, CurveHomogeneousEvaluationRun,
     CurveInsertionRun, CurveRemovalRun, CurveSpanBoxesRun, NurbsCurve,
 };
-#[cfg(feature = "nurbs-sdf")]
+#[cfg(feature = "nurbs-distance")]
 pub use distance::{
     SegmentDistance, SegmentDistanceBudget, SegmentDistanceRun, SegmentDistanceStop,
     SegmentDistanceWitness, SegmentDistanceWork, SurfaceDistanceBudget, SurfaceDistanceEnclosure,

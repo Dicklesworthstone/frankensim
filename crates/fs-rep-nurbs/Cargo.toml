@@ -23,9 +23,11 @@ asupersync = { path = "../../../asupersync" }
 fs-ad = { path = "../fs-ad" }
 
 [features]
+# Outward distance and segment clearance can be used without the SDF adapter.
+nurbs-distance = []
 # [F]-gated per the Ambition-Tag rule: the NURBS->SDF converter ships
 # disabled until its Gauntlet tier is green.
-nurbs-sdf = []
+nurbs-sdf = ["nurbs-distance"]
 # [F]-gated: the SDF->NURBS refit ships disabled until its Gauntlet tier
 # is green. Depends on nurbs-sdf (the CSG acceptance closes the loop
 # through the forward converter + sampled sheaf evidence).
@@ -48,12 +50,12 @@ required-features = ["nurbs-sdf"]
 
 [[test]]
 name = "distance"
-required-features = ["nurbs-sdf"]
+required-features = ["nurbs-distance"]
 
 [[test]]
 name = "trimmed_distance"
-required-features = ["nurbs-sdf"]
+required-features = ["nurbs-distance"]
 
 [[test]]
 name = "segment_distance"
-required-features = ["nurbs-sdf"]
+required-features = ["nurbs-distance"]
