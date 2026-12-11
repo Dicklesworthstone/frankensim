@@ -285,29 +285,34 @@ transmission architectures:
   wrap attenuation `exp(-mu * theta_wrap)`, and `LinkageKinematics::Pulley`
   supporting antagonistic flexor/extensor dual-tendon pairs on revolute joints.
 
-Each stage pairs with an exact `dq`-axis voltage-circle PMSM model
-(`PmsmMotorParams`) featuring optional soft magnetic core saturation, dynamic
-voltage-limited FOC `q`-axis RL current dynamics (`motor_current_a`, inductor
-magnetic energy), optional closed-form SPM `d`-axis FOC field weakening
-(`max_field_weakening_current_a`, `with_field_weakening_current_a`,
-`field_weakening_current_a`, exact Euclidean voltage/current disk intersection,
-and exact `(i_d² + i_q²) R(T)` copper heat), BMS motoring throttling
-(`step_with_bus_sink_and_throttle`), overspeed body-diode regenerative braking,
+Each stage pairs with an exact `dq`-axis voltage-ellipse PMSM/IPM model
+(`PmsmMotorParams`) featuring optional soft magnetic core saturation, interior
+permanent-magnet saliency (`d_inductance_h`, `L_d != L_q`, power-invariant
+reluctance torque `p (L_d - L_q) i_d i_q`, closed-form MTPA, and tilted `dq`
+voltage ellipses), dynamic voltage-limited FOC `q`-axis RL current dynamics
+(`motor_current_a`, inductor magnetic energy), optional closed-form `d`-axis FOC
+field weakening (`max_field_weakening_current_a`, `with_field_weakening_current_a`,
+`field_weakening_current_a`, exact voltage/current disk/ellipse intersection,
+and exact `(i_d² + i_q²) R(T)` copper heat), BMS motoring throttling with
+zero-vector/body-diode dead-battery freewheeling (`step_with_bus_sink_and_throttle`),
+overspeed body-diode regenerative braking, power-off spring-applied mechanical
+holding brakes (`holding_brake_torque_nm`, `DrivetrainCommand::BrakeHold`),
 cogging harmonics, iron/eddy core losses, cancellation-free lumped winding
-self-heating, and optional finite motor/output encoder quantization
-(`with_encoder_bits`). Eight
-public-literature humanoid presets (`harmonic_drive_csf_20_100`,
+self-heating, and finite motor/output encoder quantization (`with_encoder_bits`)
+with dual-encoder virtual joint torque estimation (`dual_encoder_estimated_torque_nm`).
+Nine public-literature humanoid presets (`harmonic_drive_csf_20_100`,
 `optimus_rotary_shoulder_class`, `optimus_linear_knee_roller_screw_class`,
-`unitree_g1_qdd_knee_class`, `unitree_go2_qdd_hip_class`, `cycloidal_hip_class`,
+`unitree_g1_qdd_knee_class`, `unitree_go2_qdd_hip_class`,
+`unitree_h1_m107_ipm_knee_class`, `cycloidal_hip_class`,
 `optimus_hand_tendon_class`, `optimus_hand_tendon_extensor_class`, plus
-`from_preset_name`) plus canonical friction/stiffness scaling helpers
-(`with_scaled_friction`, `with_scaled_stiffness`) and a shared DC battery pack
-/ regenerative power bus (`SharedDcBusSpec`, `SharedDcBusState`,
-`SharedDcBusReceipt`, presets `optimus_52v_pack` / `unitree_g1_48v_pack`, exact
-Citardauq Thevenin sag, BMS current ceilings, brake-chopper overvoltage clamp,
-and exact first-law pack energy closure) are provided under honest `Estimate`
-authority. Under `feature = "component"`, `DrivetrainComponent` implements
-frozen `Component` v1 and `PortTangent` exposing `electrical`
-(`ElectricalVoltageCurrent`), `shaft` (`RotationalTorqueAngularVelocity`),
-`heat` (`Heat`), and `command` ports for direct `fs-system` bond-graph
-composition. Verified by `tests/drivetrain.rs`.
+`from_preset_name`) plus canonical friction/stiffness/saliency/brake builders
+(`with_scaled_friction`, `with_scaled_stiffness`, `with_d_inductance_h`,
+`with_holding_brake_torque_nm`) and a shared DC battery pack / regenerative
+power bus (`SharedDcBusSpec`, `SharedDcBusState`, `SharedDcBusReceipt`, presets
+`optimus_52v_pack` / `unitree_g1_48v_pack`, exact Citardauq Thevenin sag, BMS
+current ceilings, brake-chopper overvoltage clamp, and exact first-law pack
+energy closure) are provided under honest `Estimate` authority. Under
+`feature = "component"`, both `DrivetrainComponent` (`electrical`, `shaft`,
+`heat`, `command`) and `SharedDcBusComponent` (`electrical` `FlowIn`, `heat`)
+implement frozen `Component` v1 and `PortTangent` for direct `fs-system`
+bond-graph composition. Verified by `tests/drivetrain.rs`.

@@ -1568,23 +1568,29 @@ fn ipm_saliency_mtpa_reluctance_torque_and_first_law_closure() {
         ipm.motor.bus_voltage_v
     );
 
-    let mut st = ipm.initial_state(0.0, 15.0).unwrap();
+    let mut st = ipm.initial_state(0.0, 12.0).unwrap();
     let mut q = 0.0;
     let mut max_rel_err = 0.0_f64;
     let dt = 0.001;
-    for k in 0..40 {
-        let qd = if k < 25 { 18.0 } else { 15.0 };
-        let cmd = if k < 25 {
-            DrivetrainCommand::JointTorque(220.0)
-        } else {
-            DrivetrainCommand::JointTorque(-160.0)
-        };
+    let mut saw_fw = false;
+    let mut saw_regen = false;
+    for k in 0..45 {
+        let phase = (k as f64) * 0.12;
+        let qd = 12.0 + 6.5 * phase.sin();
+        let cmd = DrivetrainCommand::JointTorque(140.0 * (phase + 0.2).cos());
         let e0 = ipm.evaluate_output(&st, q, qd).unwrap().elastic_stored_j
             + 0.5 * ipm.motor.rotor_inertia_kg_m2 * st.motor_vel_rad_s * st.motor_vel_rad_s
             + ipm.motor.cogging_potential_j(st.motor_pos_rad)
             + 0.5 * ipm.motor.q_inductance_h * st.motor_current_a * st.motor_current_a;
         let (next, rec) = ipm.step(&st, cmd, q, qd, dt).unwrap();
-        let e1 = rec.total_mechanical_stored_j();
+        assert!(!rec.ratcheting_or_overload_clipped, "IPM test stays below 360 N·m clip");
+        if rec.field_weakening_current_a < -0.5 {
+            saw_fw = true;
+        }
+        if rec.electrical_input_j < -1.0e-3 {
+            saw_regen = true;
+        }
+        let e1 = rec.total_stored_j();
         let lhs = rec.electrical_input_j - rec.output_mechanical_work_j;
         let rhs = (e1 - e0) + rec.total_dissipated_j();
         let rel = (lhs - rhs).abs() / (1.0 + lhs.abs() + rhs.abs());
@@ -1592,6 +1598,7 @@ fn ipm_saliency_mtpa_reluctance_torque_and_first_law_closure() {
         q += qd * dt;
         st = next;
     }
+    assert!(saw_fw && saw_regen, "IPM profile must exercise both d-axis MTPA/FW and regen");
     assert!(
         max_rel_err < 1.0e-11,
         "IPM motoring/FW/regen First-Law energy residual must close: max_rel={max_rel_err:.3e}"
@@ -1633,7 +1640,7 @@ fn dead_battery_freewheeling_holding_brake_and_dual_encoder_torque_sensor() {
         "inductor freewheel current must extinguish to 0 A cleanly, got {}",
         next_fw.motor_current_a
     );
-    let e1 = rec_fw.total_mechanical_stored_j();
+    let e1 = rec_fw.total_stored_j();
     let rel_fw = ((rec_fw.electrical_input_j - rec_fw.output_mechanical_work_j)
         - ((e1 - e0) + rec_fw.total_dissipated_j()))
     .abs()
@@ -1714,51 +1721,65 @@ fn dead_battery_freewheeling_holding_brake_and_dual_encoder_torque_sensor() {
 
 #[cfg(feature = "component")]
 mod shared_dc_bus_component_tests {
-    use fs_conform::{Check, ComponentSample, Tolerance, check_component, check_port_tangent};
+    use fs_alloc::{ArenaConfig, ArenaPool};
     use fs_control::drivetrain::{
         DrivetrainComponent, DrivetrainComponentMode, DrivetrainComponentState, DrivetrainSpec,
         SharedDcBusComponent, SharedDcBusSpec, SharedDcBusState,
     };
-    use fs_exec::{CancelGate, Cx};
+    use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
     use fs_ports::PortKind;
+    use fs_ports::component::Component;
+    use fs_ports::component::conformance::{Case, check_component, check_port_tangent};
     use fs_system::SystemBuilder;
     use fs_system::elements::{HeatCapacity, Mass, Motion, SignalClock, SignalSource, Waveform};
 
     fn with_cx<R>(gate: &CancelGate, f: impl FnOnce(&Cx<'_>) -> R) -> R {
-        let mut cx = Cx::with_cancel_gate(gate);
-        f(&mut cx)
+        ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+            f(&Cx::new(
+                gate,
+                arena,
+                StreamKey {
+                    seed: 79,
+                    kernel_id: 4,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            ))
+        })
     }
 
     #[test]
     fn shared_dc_bus_component_conformance_and_live_battery_drivetrain_system() {
+        assert!(SharedDcBusComponent::STATE_CHARTER.is_some());
         let pack_spec = SharedDcBusSpec::unitree_g1_48v_pack();
         let bus_comp = SharedDcBusComponent::new(pack_spec).expect("valid SharedDcBusComponent");
         let bus_st0 = bus_comp.initial_state(0.80).expect("valid initial state");
-        let gate = CancelGate::new();
+        let bus_stale = bus_comp.initial_state(0.42).expect("valid stale state");
+        let gate = CancelGate::new_clock_free();
 
         // 1. Frozen Component v1 + PortTangent conformance across discharge AND regen!
         for i_in in [-25.0_f64, 15.0_f64] {
-            let sample = ComponentSample {
-                state: bus_st0,
+            let inputs = [i_in, 298.15];
+            let case = Case {
+                state: &bus_st0,
+                stale: &bus_stale,
                 dt_s: 0.002,
-                inputs: vec![i_in, 298.15],
+                inputs: &inputs,
             };
             with_cx(&gate, |cx| {
-                let rep = check_component(&bus_comp, &sample, Tolerance::default(), cx);
-                assert!(
-                    rep.passed(),
-                    "SharedDcBusComponent check_component failed for i_in={i_in}: {rep:#?}"
-                );
-                assert!(rep.is_passed(Check::StateCharter));
-                assert!(rep.is_passed(Check::EncodeDecode));
-                assert!(rep.is_passed(Check::EnergyLedger));
-                assert!(rep.is_passed(Check::RetryPurity));
-                let tan = check_port_tangent(&bus_comp, &sample, 1.0e-5, cx);
-                assert!(
-                    tan.passed(),
-                    "SharedDcBusComponent check_port_tangent failed for i_in={i_in}: {tan:#?}"
-                );
+                check_component(&bus_comp, &case, cx).unwrap_or_else(|e| {
+                    panic!("SharedDcBusComponent check_component failed for i_in={i_in}: {e}")
+                });
+                check_port_tangent(&bus_comp, &case, 1.0e-6, 1.0e-5, cx).unwrap_or_else(|e| {
+                    panic!("SharedDcBusComponent check_port_tangent failed for i_in={i_in}: {e}")
+                });
             });
+            let mut words = Vec::new();
+            assert!(bus_comp.encode_state(&bus_st0, &mut words));
+            assert_eq!(bus_comp.decode_state(&words), Some(bus_st0));
+            assert_eq!(bus_comp.decode_state(&words[..1]), None);
         }
 
         // 2. Live 6-node `fs-system` bond graph:

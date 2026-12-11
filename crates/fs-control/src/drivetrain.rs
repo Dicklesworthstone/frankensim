@@ -2901,7 +2901,10 @@ impl DrivetrainSpec {
                 let v_q_des = r_t * cur.motor_current_a
                     + bemf
                     + self.motor.q_inductance_h * omega_c * (i_ref - cur.motor_current_a);
-                let freewheel_block = eff_throttle <= 0.0 && v_q_des * cur.motor_current_a > 0.0;
+                let freewheel_block = eff_throttle <= 0.0
+                    && i_ref.abs() <= 1.0e-12
+                    && cur.motor_current_a.abs() > 1.0e-12
+                    && (v_q_des * cur.motor_current_a > 0.0 || bemf * cur.motor_current_a >= 0.0);
                 if !freewheel_block && v_q_des.abs() <= v_q_max {
                     let a_c = omega_c * h;
                     let exp_c = det::exp(-a_c);
