@@ -2286,6 +2286,7 @@ dependencies = [
  "fs-qty",
  "fs-simd",
  "fs-solver",
+ "fs-sparse",
  "fs-time",
  "fs-tribo",
 ]
@@ -2716,6 +2717,7 @@ dependencies = [
  "fs-io",
  "fs-ivl",
  "fs-material",
+ "fs-math",
  "fs-mesh",
  "fs-obs",
  "fs-rep-frep",
@@ -2943,13 +2945,16 @@ dependencies = [
  "fs-math",
  "fs-mbd",
  "fs-mbd-material",
+ "fs-opt",
  "fs-ports",
  "fs-qty",
  "fs-query",
  "fs-rep-sdf",
  "fs-roofline",
  "fs-scenario",
+ "fs-solid",
  "fs-system",
+ "fs-viz",
 ]
 
 [[package]]
