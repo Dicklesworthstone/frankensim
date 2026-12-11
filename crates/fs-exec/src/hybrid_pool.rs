@@ -76,7 +76,12 @@ impl Drop for HybridPoolDispatchGuard {
 #[inline]
 #[must_use]
 pub fn enter_hybrid_work_pool_scope() -> HybridPoolDispatchGuard {
-    DISPATCH_DEPTH.set(DISPATCH_DEPTH.get().checked_add(1).expect("dispatch depth overflow"));
+    DISPATCH_DEPTH.set(
+        DISPATCH_DEPTH
+            .get()
+            .checked_add(1)
+            .expect("dispatch depth overflow"),
+    );
     HybridPoolDispatchGuard {
         _thread_bound: PhantomData,
     }
@@ -359,13 +364,15 @@ mod tests {
     fn same_pool_reentry_stays_serial_and_recovers_after_dispatch_panic() {
         let pool = HybridWorkPool::new(3);
         for failing_slot in [0, 2] {
-            let result = std::panic::catch_unwind(|| {
+            // The dispatch contract drains and revokes the borrowed job before
+            // unwinding. Exercise reuse of this very pool after both failures.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 pool.dispatch_participants(3, |slot, _| {
                     if slot == failing_slot {
                         panic!("dispatch failure in slot {slot}");
                     }
                 });
-            });
+            }));
             assert!(result.is_err());
             assert!(!in_hybrid_work_pool());
             let calls = AtomicUsize::new(0);
