@@ -1079,3 +1079,108 @@ fn admit_assembly_source_auto_expands_authoring_sugar_and_registry() {
         .expect("scaled explicit");
     assert_eq!(scaled_admit.source_hash, scaled_exp.admitted.source_hash);
 }
+
+#[test]
+fn l4_transactional_semantic_attach_option_resolution_and_canonical_admission() {
+    use fs_fsim::resolver::{OptionField, OptionMergeRule};
+
+    let mut reg = SubAssemblyRegistry::new();
+    // High-stiffness dexterous gripper needs smaller timestep, tighter tolerance,
+    // larger iteration budget, additional enable flag bit, and matching gravity/integrator.
+    reg.insert(
+        "dexterous_gripper",
+        r#"(sub-assembly "dexterous_gripper"
+             (option :timestep 0.001s :tolerance 1e-10 :iterations 150
+                     :ccd-iterations 80 :enable-flags 4 :gravity (0 0 -9.81)
+                     :integrator "implicitfast")
+             (part "finger" :mass 0.2kg :geometry (box 0.02m 0.02m 0.08m)))"#,
+    );
+    // Incompatible sub-assembly with lunar gravity and Euler integrator.
+    reg.insert(
+        "lunar_payload",
+        r#"(sub-assembly "lunar_payload"
+             (option :timestep 0.0005s :gravity (0 0 -1.62) :integrator "Euler")
+             (part "lander" :mass 5.0kg :geometry (box 0.2m 0.2m 0.2m)))"#,
+    );
+
+    // 1. `:conflict merge` applies Min (timestep/tolerance), Max (iterations/ccd_iterations),
+    //    BitOr (enable_flags), and preserves matching RequireEqual (gravity/integrator).
+    let src_merge = r#"(assembly "kitchen_robot"
+        (option :timestep 0.002s :tolerance 1e-8 :iterations 60
+                :enable-flags 3 :gravity (0 0 -9.81) :integrator "implicitfast")
+        (part "base" :mass 10.0kg :geometry (box 0.3m 0.3m 0.3m))
+        (attach "dexterous_gripper" :at "base" :prefix "g_" :conflict merge))"#;
+    let exp = expand_assembly_source(src_merge, &reg).expect("merge options");
+    assert!((exp.options.timestep - 0.001).abs() < 1.0e-15, "Min rule: 0.001 wins");
+    assert!((exp.options.tolerance - 1.0e-10).abs() < 1.0e-22, "Min rule: 1e-10 wins");
+    assert_eq!(exp.options.iterations, 150, "Max rule: 150 wins");
+    assert_eq!(exp.options.ccd_iterations, 80, "child-only adoption under Merge");
+    assert_eq!(exp.options.enable_flags, 3 | 4, "BitOr rule: 3 | 4 = 7");
+    assert_eq!(exp.options.gravity, [0.0, 0.0, -9.81]);
+    assert_eq!(exp.options.integrator, "implicitfast");
+    assert!(exp.options.is_authored(OptionField::Timestep));
+    assert!(exp.options.is_authored(OptionField::CcdIterations));
+    // `(option ...)` compiles away cleanly from canonical v2 .fsim output!
+    assert!(!exp.canonical_source.contains("(option"));
+    assert_eq!(exp.part_order, vec!["base", "g_finger"]);
+    assert!(exp.warnings.iter().any(|w| matches!(
+        w,
+        AuthoringWarning::OptionResolved { field: OptionField::Timestep, .. }
+    )));
+
+    // 2. `:conflict merge` STILL fails closed on RequireEqual conflicts (gravity & integrator)!
+    let src_bad_merge = r#"(assembly "conflict_robot"
+        (option :timestep 0.002s :gravity (0 0 -9.81) :integrator "implicitfast")
+        (part "base" :mass 10.0kg :geometry (box 0.3m 0.3m 0.3m))
+        (attach "lunar_payload" :at "base" :conflict merge))"#;
+    match expand_assembly_source(src_bad_merge, &reg) {
+        Err(AuthoringError::OptionConflict { error, .. }) => {
+            assert_eq!(error.conflicts.len(), 2);
+            assert!(error.conflicts.iter().any(|c| {
+                c.field == OptionField::Gravity && c.rule == OptionMergeRule::RequireEqual
+            }));
+            assert!(error.conflicts.iter().any(|c| {
+                c.field == OptionField::Integrator && c.rule == OptionMergeRule::RequireEqual
+            }));
+        }
+        other => panic!("expected OptionConflict on differing gravity/integrator, got {other:?}"),
+    }
+
+    // 3. `:conflict warn` keeps parent options and emits OptionResolved warnings.
+    let src_warn = r#"(assembly "warn_robot"
+        (option :timestep 0.002s :iterations 60 :gravity (0 0 -9.81) :integrator "implicitfast")
+        (part "base" :mass 10.0kg :geometry (box 0.3m 0.3m 0.3m))
+        (attach "dexterous_gripper" :at "base" :prefix "g_" :conflict warn))"#;
+    let exp_warn = expand_assembly_source(src_warn, &reg).expect("warn keeps parent");
+    assert!((exp_warn.options.timestep - 0.002).abs() < 1.0e-15);
+    assert_eq!(exp_warn.options.iterations, 60);
+    assert!(exp_warn.warnings.iter().any(|w| matches!(
+        w,
+        AuthoringWarning::OptionResolved { field: OptionField::Timestep, .. }
+    )));
+
+    // 4. `:conflict error` refuses differing timestep cleanly.
+    let src_err = r#"(assembly "err_robot"
+        (option :timestep 0.002s)
+        (attach "dexterous_gripper" :conflict error))"#;
+    assert!(matches!(
+        expand_assembly_source(src_err, &reg),
+        Err(AuthoringError::OptionConflict { .. })
+    ));
+
+    // 5. Full admission through `admit_assembly_source` auto-expands `(option ...)` cleanly!
+    let packs = steel_packs();
+    let full_src = format!(
+        r#"(assembly "option_admit"
+          {HEADER}
+          (option :timestep 0.001s :iterations 120)
+          (part "pend" :kind rigid-body :material "steel-music-wire-ligo-p1400229"
+                :query-temp 293.15K :physics (mechanics) :fidelity lumped
+                :geometry (box 0.04m 0.04m 0.25m)
+                :initial (:position (0.0m 0.0m 0.0m) :orientation (1 0 0 0)
+                          :linear-velocity (0m/s 0m/s 0m/s)
+                          :angular-velocity (0rad/s 0rad/s 0rad/s))))"#
+    );
+    let admitted = admit_assembly_source(full_src.as_bytes(), &packs).expect("admit with option");
+    assert_eq!(admitted.draft.input().parts.len(), 1);
+}

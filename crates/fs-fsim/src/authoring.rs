@@ -41,6 +41,7 @@ use fs_qty::Dims;
 
 use crate::ast::{Node, NodeKind};
 use crate::codec::{AdmittedAssembly, CodecRefusal, LiteralAdmissionPolicy, PackCatalog};
+use crate::resolver::{AttachOptionSet, OptionField, ResolveError, resolve_attach_options};
 use crate::{IrError, json, sexpr};
 
 /// Canonical root class name of every `(default ...)` inheritance tree.
@@ -203,6 +204,13 @@ pub enum AuthoringError {
         /// Reason for refusal.
         detail: String,
     },
+    /// Semantic `(option ...)` conflict discovered during transactional `(attach ...)` / `(replicate ...)` resolution.
+    OptionConflict {
+        /// Enclosing attachment or assembly scope.
+        scope: String,
+        /// Detailed per-field conflict report from [`crate::resolver::resolve_attach_options`].
+        error: ResolveError,
+    },
 }
 
 impl fmt::Display for AuthoringError {
@@ -254,6 +262,9 @@ impl fmt::Display for AuthoringError {
             Self::InvalidTransform { scope, detail } => {
                 write!(f, "{scope}: invalid transform: {detail}")
             }
+            Self::OptionConflict { scope, error } => {
+                write!(f, "{scope}: {error}")
+            }
         }
     }
 }
@@ -291,6 +302,15 @@ pub enum AuthoringWarning {
         /// Merged qualified name.
         name: String,
         /// Scope where merge occurred.
+        scope: String,
+    },
+    /// Non-fatal `(option ...)` conflict or adoption resolved during attachment.
+    OptionResolved {
+        /// Resolved option field.
+        field: OptionField,
+        /// Diagnostic description from [`crate::resolver::resolve_attach_options`].
+        message: String,
+        /// Scope where option resolution occurred.
         scope: String,
     },
 }
@@ -1247,6 +1267,9 @@ pub struct ExpandedAssembly {
     pub channel_widths: BTreeMap<(String, String), ChannelWidthHint>,
     /// Default equality / interface active flags keyed by qualified name.
     pub equality_defaults: BTreeMap<String, bool>,
+    /// Transactionally resolved `(option ...)` settings across the root assembly
+    /// and all attached / replicated sub-assemblies (L4).
+    pub options: AttachOptionSet,
     /// Non-fatal conflict warnings emitted under `:conflict warn|merge`.
     pub warnings: Vec<AuthoringWarning>,
 }
@@ -1308,7 +1331,7 @@ fn clause_has_authoring_sugar(node: &Node) -> bool {
     if let Some(NodeKind::Symbol(head)) = items.first().map(|n| &n.kind) {
         if matches!(
             head.as_str(),
-            "default" | "frame" | "attach" | "replicate" | "site" | "keyframe"
+            "default" | "frame" | "attach" | "replicate" | "site" | "keyframe" | "option"
         ) {
             return true;
         }
@@ -1347,13 +1370,26 @@ pub fn expand_assembly_source(
     }
     let name = expect_str(&root_items[1], "assembly.name")?.to_owned();
 
-    // Collect top-level (default ...) inheritance tree first (order-independent across siblings).
+    // Collect top-level (default ...) inheritance tree and (option ...) settings first
+    // (order-independent across siblings, so (attach ...) always resolves against the
+    // root assembly's full option set).
     let mut defaults = DefaultTree::new();
+    let mut root_options = AttachOptionSet::default();
     let mut body_clauses = Vec::new();
     for clause in &root_items[2..] {
         let items = expect_nonempty_list(clause, "assembly clause")?;
-        if expect_symbol(&items[0], "assembly clause")? == "default" {
+        let clause_head = expect_symbol(&items[0], "assembly clause")?;
+        if clause_head == "default" {
             defaults.ingest_default_form(items, None)?;
+        } else if clause_head == "option" {
+            let parsed = parse_option_clause(items, "assembly option")?;
+            resolve_attach_options(ConflictPolicy::Error, &mut root_options, &parsed).map_err(
+                |error| AuthoringError::OptionConflict {
+                    scope: "assembly option".to_owned(),
+                    error,
+                },
+            )?;
+            adopt_unauthored_root_options(&mut root_options, &parsed);
         } else {
             body_clauses.push(clause.clone());
         }
@@ -1361,6 +1397,7 @@ pub fn expand_assembly_source(
     defaults.validate_tree()?;
 
     let mut ctx = ExpansionState::new(registry);
+    ctx.options = root_options;
     ctx.attach_stack.push(name.clone());
 
     let root_scope = ScopeFrame {
@@ -1401,6 +1438,7 @@ pub fn expand_assembly_source(
         mocap_bodies: ctx.mocap_bodies,
         channel_widths: ctx.channel_widths,
         equality_defaults: ctx.equality_defaults,
+        options: ctx.options,
         warnings: ctx.warnings,
     })
 }
@@ -1716,6 +1754,7 @@ impl ScopeFrame {
     }
 }
 
+#[derive(Clone)]
 struct ExpansionState<'a> {
     registry: &'a SubAssemblyRegistry,
     attach_stack: Vec<String>,
@@ -1731,6 +1770,7 @@ struct ExpansionState<'a> {
     mocap_bodies: BTreeMap<String, MocapBodyDescriptor>,
     channel_widths: BTreeMap<(String, String), ChannelWidthHint>,
     equality_defaults: BTreeMap<String, bool>,
+    options: AttachOptionSet,
     warnings: Vec<AuthoringWarning>,
 }
 
@@ -1751,6 +1791,7 @@ impl<'a> ExpansionState<'a> {
             mocap_bodies: BTreeMap::new(),
             channel_widths: BTreeMap::new(),
             equality_defaults: BTreeMap::new(),
+            options: AttachOptionSet::default(),
             warnings: Vec::new(),
         }
     }
@@ -1774,6 +1815,13 @@ impl<'a> ExpansionState<'a> {
                         "default",
                         "(default ...) must appear directly under (assembly ...) or (sub-assembly ...)",
                         "move the (default ...) declaration to the top level of its document",
+                    ));
+                }
+                "option" => {
+                    return Err(invalid_form(
+                        "option",
+                        "(option ...) must appear directly under (assembly ...) or (sub-assembly ...)",
+                        "move the (option ...) declaration to the top level of its document",
                     ));
                 }
                 "frame" => self.expand_frame(items, defaults, scope)?,
@@ -2295,7 +2343,10 @@ impl<'a> ExpansionState<'a> {
         result
     }
 
-    /// Shared attachment engine used by BOTH `(attach ...)` and `(replicate ...)`.
+    /// Shared transactional attachment engine used by BOTH `(attach ...)` and `(replicate ...)`.
+    ///
+    /// Stages all option merges and entity expansions into a candidate copy and commits
+    /// atomically only on `Ok(())`, guaranteeing zero partial mutation on any error (L4).
     fn attach_clauses(
         &mut self,
         clauses: &[Node],
@@ -2303,15 +2354,23 @@ impl<'a> ExpansionState<'a> {
         outer_scope: &ScopeFrame,
         params: AttachParams<'_>,
     ) -> Result<(), AuthoringError> {
-        // Scope local (default ...) declarations to this attachment instance so
-        // repeated attachments of the same sub-assembly never collide.
+        // Scope local (default ...) and (option ...) declarations to this attachment instance.
         let mut local_defaults = parent_defaults.clone();
+        let mut child_options = AttachOptionSet::default();
         let mut body_clauses = Vec::new();
         for clause in clauses {
             let items = expect_nonempty_list(clause, params.label)?;
             let head = expect_symbol(&items[0], params.label)?;
             if head == "default" {
                 local_defaults.ingest_default_form(items, None)?;
+            } else if head == "option" {
+                let parsed = parse_option_clause(items, params.label)?;
+                resolve_attach_options(ConflictPolicy::Error, &mut child_options, &parsed)
+                    .map_err(|error| AuthoringError::OptionConflict {
+                        scope: params.label.to_owned(),
+                        error,
+                    })?;
+                adopt_unauthored_root_options(&mut child_options, &parsed);
             } else if !ASSEMBLY_HEADER_CLAUSES.contains(&head) {
                 body_clauses.push(clause.clone());
             }
@@ -2347,7 +2406,27 @@ impl<'a> ExpansionState<'a> {
             conflict: params.conflict,
             is_attached: true,
         };
-        self.expand_clauses(&body_clauses, &local_defaults, &inner_scope)
+
+        // Transactional staging: resolve semantic options and expand clauses in a cloned
+        // state, committing to `self` only after every check succeeds.
+        let mut staged = self.clone();
+        if child_options.authored_mask() != 0 {
+            let report = resolve_attach_options(params.conflict, &mut staged.options, &child_options)
+                .map_err(|error| AuthoringError::OptionConflict {
+                    scope: params.label.to_owned(),
+                    error,
+                })?;
+            for w in report.warnings {
+                staged.warnings.push(AuthoringWarning::OptionResolved {
+                    field: w.field,
+                    message: w.message,
+                    scope: params.label.to_owned(),
+                });
+            }
+        }
+        staged.expand_clauses(&body_clauses, &local_defaults, &inner_scope)?;
+        *self = staged;
+        Ok(())
     }
 
     fn resolve_anchor_node(
@@ -3753,6 +3832,265 @@ fn parse_nonneg_usize(node: &Node, scope: &str) -> Result<usize, AuthoringError>
             "expected non-negative integer",
             "supply an integer >= 0",
         )),
+    }
+}
+
+fn parse_option_f64(
+    node: &Node,
+    expected_dims: Option<Dims>,
+    positive_only: bool,
+    scope: &str,
+) -> Result<f64, AuthoringError> {
+    let val = match node.kind {
+        NodeKind::Float(x) => x,
+        NodeKind::Int(i) => i as f64,
+        NodeKind::Qty { value, dims, .. } => {
+            if let Some(req) = expected_dims
+                && dims != req
+                && dims != Dims::NONE
+            {
+                return Err(invalid_form(
+                    scope,
+                    format!("incompatible SI dimensions on option value"),
+                    "supply a compatible unit or dimensionless scalar",
+                ));
+            }
+            value
+        }
+        _ => {
+            return Err(invalid_form(
+                scope,
+                "expected numeric scalar for option",
+                "supply a finite number",
+            ));
+        }
+    };
+    if !val.is_finite() || (positive_only && val <= 0.0) || (!positive_only && val < 0.0) {
+        return Err(invalid_form(
+            scope,
+            format!("invalid numeric option value {val}"),
+            if positive_only {
+                "supply a finite value > 0"
+            } else {
+                "supply a finite value >= 0"
+            },
+        ));
+    }
+    Ok(canon_f64(val))
+}
+
+fn parse_option_u32(node: &Node, scope: &str) -> Result<u32, AuthoringError> {
+    match node.kind {
+        NodeKind::Int(i) if i >= 0 && u32::try_from(i).is_ok() => Ok(i as u32),
+        _ => Err(invalid_form(
+            scope,
+            "expected non-negative 32-bit integer for option",
+            "supply an integer in 0..=u32::MAX",
+        )),
+    }
+}
+
+fn parse_option_u64(node: &Node, scope: &str) -> Result<u64, AuthoringError> {
+    match node.kind {
+        NodeKind::Int(i) if i >= 0 => Ok(i as u64),
+        _ => Err(invalid_form(
+            scope,
+            "expected non-negative 64-bit integer bitmask for option",
+            "supply a non-negative integer flag mask",
+        )),
+    }
+}
+
+fn parse_option_str(node: &Node, scope: &str) -> Result<String, AuthoringError> {
+    match &node.kind {
+        NodeKind::Str(s) | NodeKind::Symbol(s) if !s.is_empty() => Ok(s.clone()),
+        _ => Err(invalid_form(
+            scope,
+            "expected non-empty string or symbol for option",
+            "supply a string such as \"implicitfast\"",
+        )),
+    }
+}
+
+fn parse_option_vec3(node: &Node, scope: &str) -> Result<[f64; 3], AuthoringError> {
+    let items = expect_nonempty_list(node, scope)?;
+    if items.len() != 3 {
+        return Err(invalid_form(
+            scope,
+            format!("expected 3-element vector, got {} elements", items.len()),
+            "supply (gx gy gz)",
+        ));
+    }
+    let mut out = [0.0_f64; 3];
+    for (idx, item) in items.iter().enumerate() {
+        let v = match item.kind {
+            NodeKind::Float(x) | NodeKind::Qty { value: x, .. } => x,
+            NodeKind::Int(i) => i as f64,
+            _ => {
+                return Err(invalid_form(
+                    scope,
+                    "option vector contains non-numeric entry",
+                    "supply finite numbers (gx gy gz)",
+                ));
+            }
+        };
+        if !v.is_finite() {
+            return Err(invalid_form(
+                scope,
+                "option vector contains non-finite value",
+                "supply finite numbers (gx gy gz)",
+            ));
+        }
+        out[idx] = canon_f64(v);
+    }
+    Ok(out)
+}
+
+/// Parse an `(option :key val ...)` clause into an authored-tracked [`AttachOptionSet`].
+fn parse_option_clause(items: &[Node], scope: &str) -> Result<AttachOptionSet, AuthoringError> {
+    let kv = parse_kv_pairs(&items[1..], scope)?;
+    check_allowed_keys(
+        &kv,
+        &[
+            "timestep",
+            "tolerance",
+            "ls-tolerance",
+            "noslip-tolerance",
+            "ccd-tolerance",
+            "iterations",
+            "ls-iterations",
+            "noslip-iterations",
+            "ccd-iterations",
+            "gravity",
+            "integrator",
+            "cone",
+            "impratio",
+            "enable-flags",
+            "disable-flags",
+        ],
+        scope,
+    )?;
+    let mut opts = AttachOptionSet::default();
+    for (k, v) in &kv {
+        let fscope = format!("{scope} :{k}");
+        match k.as_str() {
+            "timestep" => {
+                opts = opts.with_timestep(parse_option_f64(v, Some(TIME), true, &fscope)?);
+            }
+            "tolerance" => {
+                opts = opts.with_tolerance(parse_option_f64(v, None, false, &fscope)?);
+            }
+            "ls-tolerance" => {
+                opts = opts.with_ls_tolerance(parse_option_f64(v, None, false, &fscope)?);
+            }
+            "noslip-tolerance" => {
+                opts = opts.with_noslip_tolerance(parse_option_f64(v, None, false, &fscope)?);
+            }
+            "ccd-tolerance" => {
+                opts = opts.with_ccd_tolerance(parse_option_f64(v, None, false, &fscope)?);
+            }
+            "iterations" => {
+                opts = opts.with_iterations(parse_option_u32(v, &fscope)?);
+            }
+            "ls-iterations" => {
+                opts = opts.with_ls_iterations(parse_option_u32(v, &fscope)?);
+            }
+            "noslip-iterations" => {
+                opts = opts.with_noslip_iterations(parse_option_u32(v, &fscope)?);
+            }
+            "ccd-iterations" => {
+                opts = opts.with_ccd_iterations(parse_option_u32(v, &fscope)?);
+            }
+            "gravity" => {
+                opts = opts.with_gravity(parse_option_vec3(v, &fscope)?);
+            }
+            "integrator" => {
+                opts = opts.with_integrator(parse_option_str(v, &fscope)?);
+            }
+            "cone" => {
+                opts = opts.with_cone(parse_option_str(v, &fscope)?);
+            }
+            "impratio" => {
+                opts = opts.with_impratio(parse_option_f64(v, None, true, &fscope)?);
+            }
+            "enable-flags" => {
+                opts = opts.with_enable_flags(parse_option_u64(v, &fscope)?);
+            }
+            "disable-flags" => {
+                opts = opts.with_disable_flags(parse_option_u64(v, &fscope)?);
+            }
+            _ => unreachable!("checked by check_allowed_keys"),
+        }
+    }
+    Ok(opts)
+}
+
+/// Adopt fields authored in `incoming` into `dst` where `dst` had not yet authored them
+/// (used for combining multiple non-overlapping top-level `(option ...)` clauses within
+/// the same document before attaching sub-assemblies).
+fn adopt_unauthored_root_options(dst: &mut AttachOptionSet, incoming: &AttachOptionSet) {
+    let take = |field: OptionField, dst_ref: &AttachOptionSet| {
+        incoming.is_authored(field) && !dst_ref.is_authored(field)
+    };
+    if take(OptionField::Timestep, dst) {
+        dst.timestep = incoming.timestep;
+        dst.mark_authored(OptionField::Timestep);
+    }
+    if take(OptionField::Tolerance, dst) {
+        dst.tolerance = incoming.tolerance;
+        dst.mark_authored(OptionField::Tolerance);
+    }
+    if take(OptionField::LsTolerance, dst) {
+        dst.ls_tolerance = incoming.ls_tolerance;
+        dst.mark_authored(OptionField::LsTolerance);
+    }
+    if take(OptionField::NoslipTolerance, dst) {
+        dst.noslip_tolerance = incoming.noslip_tolerance;
+        dst.mark_authored(OptionField::NoslipTolerance);
+    }
+    if take(OptionField::CcdTolerance, dst) {
+        dst.ccd_tolerance = incoming.ccd_tolerance;
+        dst.mark_authored(OptionField::CcdTolerance);
+    }
+    if take(OptionField::Iterations, dst) {
+        dst.iterations = incoming.iterations;
+        dst.mark_authored(OptionField::Iterations);
+    }
+    if take(OptionField::LsIterations, dst) {
+        dst.ls_iterations = incoming.ls_iterations;
+        dst.mark_authored(OptionField::LsIterations);
+    }
+    if take(OptionField::NoslipIterations, dst) {
+        dst.noslip_iterations = incoming.noslip_iterations;
+        dst.mark_authored(OptionField::NoslipIterations);
+    }
+    if take(OptionField::CcdIterations, dst) {
+        dst.ccd_iterations = incoming.ccd_iterations;
+        dst.mark_authored(OptionField::CcdIterations);
+    }
+    if take(OptionField::Gravity, dst) {
+        dst.gravity = incoming.gravity;
+        dst.mark_authored(OptionField::Gravity);
+    }
+    if take(OptionField::Integrator, dst) {
+        dst.integrator.clone_from(&incoming.integrator);
+        dst.mark_authored(OptionField::Integrator);
+    }
+    if take(OptionField::Cone, dst) {
+        dst.cone.clone_from(&incoming.cone);
+        dst.mark_authored(OptionField::Cone);
+    }
+    if take(OptionField::Impratio, dst) {
+        dst.impratio = incoming.impratio;
+        dst.mark_authored(OptionField::Impratio);
+    }
+    if take(OptionField::EnableFlags, dst) {
+        dst.enable_flags = incoming.enable_flags;
+        dst.mark_authored(OptionField::EnableFlags);
+    }
+    if take(OptionField::DisableFlags, dst) {
+        dst.disable_flags = incoming.disable_flags;
+        dst.mark_authored(OptionField::DisableFlags);
     }
 }
 
