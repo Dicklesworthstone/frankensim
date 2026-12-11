@@ -1458,61 +1458,7 @@ impl WasmRoboticsScene {
     #[must_use]
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = customDataJson))]
     pub fn custom_data_json(&self) -> String {
-        let mut out = String::with_capacity(256);
-        out.push_str("{\"numeric\":{");
-        for (i, num) in self.scene.custom.numeric.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            push_json_str(&mut out, &num.name);
-            out.push_str(":[");
-            for (j, &v) in num.data.iter().enumerate() {
-                if j > 0 {
-                    out.push(',');
-                }
-                if v.is_finite() {
-                    let _ = write!(out, "{v}");
-                } else {
-                    out.push_str("null");
-                }
-            }
-            out.push(']');
-        }
-        out.push_str("},\"text\":{");
-        for (i, txt) in self.scene.custom.text.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            push_json_str(&mut out, &txt.name);
-            out.push(':');
-            push_json_str(&mut out, &txt.data);
-        }
-        out.push_str("},\"tuple\":{");
-        for (i, tup) in self.scene.custom.tuple.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            push_json_str(&mut out, &tup.name);
-            out.push_str(":[");
-            for (j, el) in tup.elements.iter().enumerate() {
-                if j > 0 {
-                    out.push(',');
-                }
-                out.push_str("{\"objtype\":");
-                push_json_str(&mut out, &el.objtype);
-                out.push_str(",\"objname\":");
-                push_json_str(&mut out, &el.objname);
-                out.push_str(",\"prm\":");
-                if el.prm.is_finite() {
-                    let _ = write!(out, "{}}}", el.prm);
-                } else {
-                    out.push_str("null}");
-                }
-            }
-            out.push(']');
-        }
-        out.push_str("}}");
-        out
+        serialize_custom_data_json(&self.scene)
     }
 
     /// Phase 1 of a MuJoCo-style split step (`mj_step1`): prepare kinematics,
@@ -2031,6 +1977,64 @@ fn serialize_debug_primitive(out: &mut String, p: &DebugPrimitive) {
         }
     }
     out.push('}');
+}
+
+pub(crate) fn serialize_custom_data_json(scene: &LoadedRoboticsScene) -> String {
+    let mut out = String::with_capacity(256);
+    out.push_str("{\"numeric\":{");
+    for (i, num) in scene.custom.numeric.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(&mut out, &num.name);
+        out.push_str(":[");
+        for (j, &v) in num.data.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            if v.is_finite() {
+                let _ = write!(out, "{v}");
+            } else {
+                out.push_str("null");
+            }
+        }
+        out.push(']');
+    }
+    out.push_str("},\"text\":{");
+    for (i, txt) in scene.custom.text.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(&mut out, &txt.name);
+        out.push(':');
+        push_json_str(&mut out, &txt.data);
+    }
+    out.push_str("},\"tuple\":{");
+    for (i, tup) in scene.custom.tuple.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(&mut out, &tup.name);
+        out.push_str(":[");
+        for (j, el) in tup.elements.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"objtype\":");
+            push_json_str(&mut out, &el.objtype);
+            out.push_str(",\"objname\":");
+            push_json_str(&mut out, &el.objname);
+            out.push_str(",\"prm\":");
+            if el.prm.is_finite() {
+                let _ = write!(out, "{}}}", el.prm);
+            } else {
+                out.push_str("null}");
+            }
+        }
+        out.push(']');
+    }
+    out.push_str("}}");
+    out
 }
 
 pub(crate) fn serialize_debug_scene_json(scene: &DebugScene) -> String {

@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use fs_ga::Se3;
 use fs_io::mjcf::MjcfParseOptions;
+use fs_mbd::articulated::fluid::FluidMedium;
 use fs_mbd_material::RobotImportOptions;
 
 use crate::robotics_flex::{
@@ -40,6 +41,7 @@ use crate::robotics_import::{
     CameraFrame, CameraOutputMask, LoadedRoboticsScene, RoboticsImportOptions, StereoCameraPair,
     ZipReadLimits, parse_and_lower_mjcf_with_source, parse_and_lower_mjz_with_source,
 };
+pub use crate::robotics_scene_batch::DomainRandomizationSpec;
 use crate::robotics_world_batch::{BatchPoolStats, DEFAULT_SPIN_BEFORE_PARK_US};
 
 const SPIN_CHECK_STRIDE: u32 = 32;
@@ -98,6 +100,10 @@ enum FlexBatchTask {
     RestoreFullAll {
         checkpoints: Vec<LoadedFlexRoboticsCheckpoint>,
     },
+    ApplyDomainRandomization {
+        specs: Vec<DomainRandomizationSpec>,
+        quarantined: Vec<bool>,
+    },
 }
 
 enum FlexBatchOutcome {
@@ -123,6 +129,10 @@ enum FlexBatchOutcome {
         result: Result<(), FlexCompRuntimeError>,
         panicked: bool,
     },
+    Mutate {
+        result: Result<(), FlexCompRuntimeError>,
+        panicked: bool,
+    },
 }
 
 impl FlexBatchOutcome {
@@ -143,6 +153,7 @@ impl FlexBatchOutcome {
                     None
                 }
             }
+            Self::Mutate { panicked, .. } => panicked.then_some(true),
         }
     }
 
@@ -196,8 +207,8 @@ impl FlexBatchOutcome {
 
     fn into_unit(self) -> Result<(), FlexCompRuntimeError> {
         match self {
-            Self::Unit { result, .. } => result,
-            _ => unreachable!("reset/restore dispatch always produces Unit outcomes"),
+            Self::Unit { result, .. } | Self::Mutate { result, .. } => result,
+            _ => unreachable!("reset/restore/mutate dispatch always produces Unit/Mutate outcomes"),
         }
     }
 }
@@ -905,6 +916,83 @@ impl LoadedFlexRoboticsSceneBatch {
             .collect())
     }
 
+    /// Apply per-environment physical [`DomainRandomizationSpec`] overrides in parallel
+    /// across all `env_count` coupled rigid+deformable environments on the persistent pool.
+    ///
+    /// Gravity updates propagate to both rigid articulated links and all 1D/2D/3D `<flexcomp>`
+    /// deformables via [`LoadedFlexRoboticsScene::set_gravity`]. Each environment rolls back
+    /// atomically on any lookup or validation error without quarantining healthy peers.
+    pub fn apply_domain_randomization_all(
+        &mut self,
+        specs: &[DomainRandomizationSpec],
+    ) -> Result<Vec<Result<(), FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if specs.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "specs",
+                detail: format!(
+                    "expected {} domain randomization specs, got {}",
+                    self.env_count(),
+                    specs.len()
+                ),
+            });
+        }
+        let task = FlexBatchTask::ApplyDomainRandomization {
+            specs: specs.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(FlexBatchOutcome::into_unit)
+            .collect())
+    }
+
+    /// Update per-environment world gravity `[gx, gy, gz]` `[m/s^2]` across both rigid
+    /// bodies and all 1D/2D/3D deformables in parallel.
+    pub fn set_gravity_all(
+        &mut self,
+        gravities: &[[f64; 3]],
+    ) -> Result<Vec<Result<(), FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if gravities.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "gravities",
+                detail: format!(
+                    "expected {} gravity vectors, got {}",
+                    self.env_count(),
+                    gravities.len()
+                ),
+            });
+        }
+        let specs: Vec<DomainRandomizationSpec> = gravities
+            .iter()
+            .map(|&g| DomainRandomizationSpec::default().with_gravity(g))
+            .collect();
+        self.apply_domain_randomization_all(&specs)
+    }
+
+    /// Update per-environment ambient [`FluidMedium`] across all `env_count` environments
+    /// in parallel.
+    pub fn set_fluid_medium_all(
+        &mut self,
+        mediums: &[FluidMedium],
+    ) -> Result<Vec<Result<(), FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if mediums.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "mediums",
+                detail: format!(
+                    "expected {} fluid mediums, got {}",
+                    self.env_count(),
+                    mediums.len()
+                ),
+            });
+        }
+        let specs: Vec<DomainRandomizationSpec> = mediums
+            .iter()
+            .map(|&m| DomainRandomizationSpec::default().with_fluid_medium(m))
+            .collect();
+        self.apply_domain_randomization_all(&specs)
+    }
+
     fn dispatch(&mut self, task: FlexBatchTask) -> Vec<FlexBatchOutcome> {
         let n = self.shared.scenes.len();
         let outcomes = if self.workers.is_empty() {
@@ -1412,7 +1500,54 @@ fn execute_one(
                 },
             }
         }
+        FlexBatchTask::ApplyDomainRandomization { specs, quarantined } => {
+            if quarantined[env_id] {
+                return FlexBatchOutcome::Mutate {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                let mut scene = scene_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                apply_domain_randomization_to_flex_scene(&specs[env_id], &mut scene)
+            }));
+            match res {
+                Ok(result) => FlexBatchOutcome::Mutate {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => FlexBatchOutcome::Mutate {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
     }
+}
+
+fn apply_domain_randomization_to_flex_scene(
+    spec: &DomainRandomizationSpec,
+    flex: &mut LoadedFlexRoboticsScene,
+) -> Result<(), FlexCompRuntimeError> {
+    if spec.is_empty() {
+        return Ok(());
+    }
+    let cp = flex.checkpoint_full();
+    let res = (|| -> Result<(), FlexCompRuntimeError> {
+        if let Some(g) = spec.gravity_world {
+            flex.set_gravity(g)?;
+        }
+        let mut rigid_spec = spec.clone();
+        rigid_spec.gravity_world = None;
+        rigid_spec.apply_to_scene(&mut flex.scene)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = flex.restore_full(&cp);
+    }
+    res
 }
 
 #[cfg(test)]
@@ -1649,5 +1784,116 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn flex_batch_parallel_domain_randomization_syncs_deformable_gravity_is_atomic_and_0_ulp_exact()
+    {
+        let xml = r#"
+<mujoco model="flex_dr_batch">
+  <compiler angle="radian"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1" friction="0.7 0.005 0.0001"/>
+    <body name="anchor" pos="0 0 0.4">
+      <joint name="j_anchor" type="slide" axis="0 0 1" damping="5.0"/>
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.01 0.01 0.01"/>
+      <geom name="anchor_box" type="box" size="0.03 0.03 0.03" friction="0.7 0.005 0.0001"/>
+    </body>
+    <flexcomp name="cable" type="grid" dim="1" count="5 1 1" spacing="0.06 0.01 0.01"
+              pos="0 0 0.25" mass="0.15" radius="0.01">
+      <elasticity young="400000" poisson="0.30" damping="0.02"/>
+      <contact friction="0.6" passive="true"/>
+      <pin id="0"/>
+    </flexcomp>
+  </worldbody>
+  <actuator>
+    <position name="a_anchor" joint="j_anchor" kp="40" kv="4"/>
+  </actuator>
+</mujoco>"#;
+
+        let mut b1 = LoadedFlexRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("build 1-worker flex batch");
+        let mut b4 = LoadedFlexRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("build 4-worker flex batch");
+
+        let specs = vec![
+            DomainRandomizationSpec::default()
+                .with_gravity([0.0, 0.0, -1.62])
+                .with_geom_sliding_friction("floor", 0.3)
+                .with_actuator_gain("a_anchor", 20.0),
+            DomainRandomizationSpec::default()
+                .with_gravity([0.0, 0.0, -9.81])
+                .with_geom_sliding_friction("floor", 0.7)
+                .with_actuator_gain("a_anchor", 40.0),
+            DomainRandomizationSpec::default()
+                .with_gravity([0.0, 0.0, -19.62])
+                .with_geom_sliding_friction("floor", 0.9)
+                .with_actuator_gain("a_anchor", 60.0),
+            DomainRandomizationSpec::default()
+                .with_gravity([0.0, 0.0, 9.81]) // inverted gravity lifts 1D DER cable upward!
+                .with_actuator_kv("a_anchor", 6.0),
+        ];
+
+        for r in b1.apply_domain_randomization_all(&specs).unwrap() {
+            r.expect("b1 flex DR ok");
+        }
+        for r in b4.apply_domain_randomization_all(&specs).unwrap() {
+            r.expect("b4 flex DR ok");
+        }
+
+        let ctrls = vec![vec![0.0]; 4];
+        for _ in 0..35 {
+            for r in b1.step_ctrl_default_all(&ctrls).unwrap() {
+                r.expect("b1 flex step ok");
+            }
+            for r in b4.step_ctrl_default_all(&ctrls).unwrap() {
+                r.expect("b4 flex step ok");
+            }
+        }
+
+        let com1 = b1.flex_centers_of_mass_all(0);
+        let com4 = b4.flex_centers_of_mass_all(0);
+        let mut zs = Vec::with_capacity(4);
+        for e in 0..4 {
+            let p1 = com1[e].as_ref().unwrap();
+            let p4 = com4[e].as_ref().unwrap();
+            assert_eq!(
+                p1.map(f64::to_bits),
+                p4.map(f64::to_bits),
+                "1-vs-4 worker flex DR parity failed on env {e}"
+            );
+            zs.push(p4[2]);
+        }
+        // Stronger downward gravity sags cable lower; inverted gravity (+9.81) lifts it above 0.25 m!
+        assert!(
+            zs[2] < zs[1] && zs[1] < zs[0] && zs[3] > 0.25,
+            "expected monotonic cable z ordering under randomized gravity, got {zs:?}"
+        );
+
+        // Atomic rollback on bad geom name leaves env 0's gravity and quarantine untouched.
+        let mut bad_specs = vec![DomainRandomizationSpec::default(); 4];
+        bad_specs[0] = DomainRandomizationSpec::default()
+            .with_gravity([0.0, 0.0, -50.0])
+            .with_geom_sliding_friction("missing_geom", 0.5);
+        let bad_res = b4.apply_domain_randomization_all(&bad_specs).unwrap();
+        assert!(bad_res[0].is_err());
+        assert!(!b4.is_quarantined(0).unwrap());
+        let g0 = b4
+            .with_scene(0, |s| s.scene.world.config().gravity_world)
+            .unwrap();
+        assert_eq!(g0, [0.0, 0.0, -1.62]);
     }
 }

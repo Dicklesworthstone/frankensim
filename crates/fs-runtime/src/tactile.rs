@@ -44,6 +44,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use fs_exec::{Cx, weighted_ranges};
 use fs_math::det;
 use fs_qty::Dims;
+#[cfg(feature = "robotics-world")]
+use fs_query::sdf::ParametricSdf;
 use fs_rep_sdf::OctreeSdf;
 
 use crate::descriptor::ProbeDescriptor;
@@ -468,6 +470,10 @@ pub enum TactileTargetShape<'a> {
     },
     /// Crack-free `C^0` angle-weighted-pseudonormal octree SDF from `fs-rep-sdf`.
     OctreeSdf(&'a OctreeSdf),
+    /// Parametric engineering / assembly SDF (`Torus`, `Bowl`, `Bolt`, `Nut`,
+    /// `InvoluteGear`) from `fs-query` (available under `feature = "robotics-world"`).
+    #[cfg(feature = "robotics-world")]
+    ParametricSdf(ParametricSdf),
     /// Terrain heightfield (no point-to-heightfield SDF; gracefully skipped).
     HeightField,
     /// Triangle mesh lacking an attached octree SDF (gracefully skipped).
@@ -522,6 +528,10 @@ impl TactileTargetShape<'_> {
                 }
                 Ok(())
             }
+            #[cfg(feature = "robotics-world")]
+            Self::ParametricSdf(sdf) => sdf.validate().map_err(|_| TactileError::InvalidParameter {
+                what: "invalid parametric SDF parameters",
+            }),
         }
     }
 
@@ -590,6 +600,8 @@ pub fn eval_shape_sdf_local(shape: &TactileTargetShape<'_>, local_point: [f64; 3
         }
         TactileTargetShape::Ellipsoid { radii } => Some(ellipsoid_sdf_local(radii, local_point)),
         TactileTargetShape::OctreeSdf(octree) => Some(octree.distance(local_point)),
+        #[cfg(feature = "robotics-world")]
+        TactileTargetShape::ParametricSdf(sdf) => Some(sdf.distance_local(local_point)),
         TactileTargetShape::HeightField | TactileTargetShape::MeshWithoutSdf => None,
     }
 }

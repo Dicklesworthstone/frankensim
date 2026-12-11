@@ -1461,11 +1461,12 @@ pub fn expand_and_admit_assembly_with_policy(
     literal_policy: LiteralAdmissionPolicy,
 ) -> Result<AdmittedExpandedAssembly, AuthoringError> {
     let expanded = expand_assembly_source(source, registry)?;
-    let admitted = crate::codec::admit_canonical_ast(
+    let mut admitted = crate::codec::admit_canonical_ast(
         &expanded.canonical_ast,
         packs,
         literal_policy,
     )?;
+    admitted.resolved_options = expanded.options.clone();
     let plan_digest =
         compute_plan_digest(admitted.source_hash, Some(admitted.draft.content_hash()));
     Ok(AdmittedExpandedAssembly {

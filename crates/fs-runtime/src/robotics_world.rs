@@ -5961,8 +5961,9 @@ impl RoboticsWorld {
     }
 
     /// Evaluate a vertex-based [`TactileTaxelSensor`] (`mjSENS_TACTILE`) mounted on
-    /// `(owner_link, local_pose)` against all colliding primitives and [`OctreeSdf`]
-    /// geoms registered in this world.
+    /// `(owner_link, local_pose)` against all colliding primitives, [`ParametricSdf`]
+    /// (`Torus`, `Bowl`, `Bolt`, `Nut`, `InvoluteGear`), and [`OctreeSdf`] geoms
+    /// registered in this world.
     ///
     /// - Visual-only geoms (`contype == 0 && conaffinity == 0`) and sibling collision
     ///   geoms welded onto the same dynamic `owner_link` are excluded automatically
@@ -5971,8 +5972,8 @@ impl RoboticsWorld {
     /// - Moving-surface [`GeomSurfaceVelocity`] on conveyor belts, powered rollers, and
     ///   turntables is folded into each target's world [`TactileRigidTwist`] so 3-channel
     ///   taxels measure true surface slip velocity.
-    /// - Unsupported shapes (`HeightField`, `Hull`, `ParametricSdf`, `TriangleMesh`) are
-    ///   gracefully skipped and tallied in the returned [`TactileEvalReceipt`].
+    /// - Unsupported shapes (`HeightField`, `Hull`, `TriangleMesh`) are gracefully
+    ///   skipped and tallied in the returned [`TactileEvalReceipt`].
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_tactile_taxels(
         &mut self,
@@ -11483,10 +11484,9 @@ fn world_shape_to_tactile_shape(shape: &WorldShape) -> TactileTargetShape<'_> {
             ColliderShape::Ellipsoid { radii } => TactileTargetShape::Ellipsoid { radii },
         },
         WorldShape::OctreeSdf(oct) => TactileTargetShape::OctreeSdf(oct.as_ref()),
+        WorldShape::ParametricSdf(sdf) => TactileTargetShape::ParametricSdf(*sdf),
         WorldShape::HeightField(_) => TactileTargetShape::HeightField,
-        WorldShape::Hull(_) | WorldShape::ParametricSdf(_) | WorldShape::TriangleMesh(_) => {
-            TactileTargetShape::MeshWithoutSdf
-        }
+        WorldShape::Hull(_) | WorldShape::TriangleMesh(_) => TactileTargetShape::MeshWithoutSdf,
     }
 }
 
@@ -14142,6 +14142,53 @@ mod tests {
             "marble fell through or escaped bowl: z = {}",
             bowl_world.qpos()[2]
         );
+        // Live TactileTaxelSensor evaluates WorldShape::ParametricSdf(Bowl) directly (never skipped as MeshWithoutSdf)!
+        let bowl_tactile = TactileTaxelSensor::new(crate::tactile::TactileTaxelDescriptor {
+            name: "bowl_probe".to_owned(),
+            sensor_geom_id: 99,
+            sensor_body_id: 99,
+            taxel_positions: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 0.10]],
+            taxel_normals: vec![[0.0, 0.0, 1.0]; 2],
+            tangent_bases: None,
+            slip_reduction: crate::tactile::SlipReduction::SignedDeepest,
+        })
+        .expect("bowl tactile sensor");
+        let mut t_scratch = TactileScratch::with_capacity(4);
+        let mut t_out = vec![0.0_f64; bowl_tactile.output_len()];
+        let arena_pool = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
+        let gate = fs_exec::CancelGate::new_clock_free();
+        let t_rec = arena_pool.scope(|arena| {
+            let cx = fs_exec::Cx::new(
+                &gate,
+                arena,
+                fs_exec::StreamKey {
+                    seed: 7,
+                    kernel_id: 37,
+                    tile: 0,
+                    iteration: 0,
+                },
+                fs_exec::Budget::INFINITE,
+                fs_exec::ExecMode::Deterministic,
+            );
+            bowl_world
+                .evaluate_tactile_taxels(
+                    &bowl_tactile,
+                    None,
+                    Se3::identity(),
+                    TactileEvalConfig::default(),
+                    &mut t_scratch,
+                    &cx,
+                    &mut t_out,
+                )
+                .expect("evaluate tactile on parametric bowl")
+        });
+        assert_eq!(t_rec.skipped_unsupported_count, 0);
+        assert!(
+            (t_out[0] - 0.01).abs() < 1.0e-12,
+            "taxel at bowl bottom centerline z=0 must measure 0.01 m wall half-thickness, got {}",
+            t_out[0]
+        );
+        assert_eq!(t_out[1], 0.0, "taxel in open bowl cavity must read zero");
 
         // 2. Adhesive suction contact (`adhesion_n = 25 N`) suspends a 1 kg hanging block against -9.81 N gravity
         //    under PrimalCoupledCones, reports `last_total_adhesion_pull_n() > 0` & `ContactRegime::Sticking`,

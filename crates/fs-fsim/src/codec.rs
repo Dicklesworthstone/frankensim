@@ -448,6 +448,9 @@ pub struct AdmittedAssembly {
     pub precision: BlockPrecision,
     /// Unsourced dimensional literals found under [`LiteralAdmissionPolicy::Warn`].
     pub literal_warnings: Vec<UnsourcedLiteral>,
+    /// Transactionally resolved L4 solver/physics `(option ...)` settings from
+    /// authoring expansion (defaults with `authored_mask() == 0` for canonical v2 sources).
+    pub resolved_options: crate::resolver::AttachOptionSet,
 }
 
 fn err(what: impl Into<String>) -> CodecRefusal {
@@ -1941,7 +1944,9 @@ pub fn admit_assembly_in_registry(
     if crate::authoring::ast_has_authoring_sugar(&ast) {
         let expanded = crate::authoring::expand_assembly_source(text, registry)
             .map_err(|e| err(format!("authoring expansion failed: {e}")))?;
-        return admit_canonical_ast(&expanded.canonical_ast, packs, literal_policy);
+        let mut admitted = admit_canonical_ast(&expanded.canonical_ast, packs, literal_policy)?;
+        admitted.resolved_options = expanded.options;
+        return Ok(admitted);
     }
     admit_canonical_ast(&ast, packs, literal_policy)
 }
@@ -3161,6 +3166,7 @@ pub(crate) fn admit_canonical_ast(
         envelopes,
         precision: precision.unwrap_or(BlockPrecision::F64),
         literal_warnings,
+        resolved_options: crate::resolver::AttachOptionSet::default(),
     })
 }
 

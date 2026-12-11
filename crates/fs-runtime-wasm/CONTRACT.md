@@ -67,12 +67,14 @@
   `render_camera_rgb`, `render_camera_normals`, `render_camera_segmentation`,
   `render_stereo_depth`, `flex_segmentation_id_offset`), runtime appearance,
   gravity & contact-bitmask controls (`set_flex_rgba`, `set_flex_contact_mask`,
-  `set_gravity`, `geom_friction`, `set_geom_sliding_friction`, `actuator_gain`,
-  `actuator_kv`, `set_actuator_gain`, `set_actuator_kv`), contact telemetry &
-  tactile grids (`last_contact_count`, `last_contacts_flat`,
-  `last_flex_contact_count`, `last_flex_contacts_flat`,
-  `evaluate_touch_grid_at_site`), viewport & copy-back studio parity (`camera_pose`,
-  `camera_info_json`, `export_mjcf`, `export_mjz`, `debug_scene_json` emitting
+  `set_gravity`, `set_fluid_medium`, `fluid_medium_json`, `geom_friction`,
+  `set_geom_sliding_friction`, `set_geom_adhesion`, `set_geom_surface_velocity`,
+  `set_equality_active`, `actuator_gain`, `actuator_kv`, `set_actuator_gain`,
+  `set_actuator_kv`), contact telemetry & tactile grids (`last_contact_count`,
+  `last_contacts_flat`, `last_flex_contact_count`, `last_flex_contacts_flat`,
+  `evaluate_touch_grid_at_site`), viewport, pose & copy-back studio parity
+  (`body_pose`, `geom_pose`, `site_pose`, `camera_pose`, `camera_info_json`,
+  `custom_data_json`, `export_mjcf`, `export_mjz`, `debug_scene_json` emitting
   live `StressTriangle` strain heatmaps, flex contact friction cones, pins, and
   drag arrows),
   `step_ctrl`, `step_ctrl_default`, `set_two_way_rigid_coupling`,

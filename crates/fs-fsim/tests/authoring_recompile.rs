@@ -1183,4 +1183,17 @@ fn l4_transactional_semantic_attach_option_resolution_and_canonical_admission() 
     );
     let admitted = admit_assembly_source(full_src.as_bytes(), &packs).expect("admit with option");
     assert_eq!(admitted.draft.input().parts.len(), 1);
+    assert!((admitted.resolved_options.timestep - 0.001).abs() < 1.0e-15);
+    assert_eq!(admitted.resolved_options.iterations, 120);
+    assert!(admitted.resolved_options.is_authored(OptionField::Timestep));
+    assert!(admitted.resolved_options.is_authored(OptionField::Iterations));
+
+    // 6. CompiledModelSnapshot preserves resolved L4 options across transactional compile/recompile,
+    //    while canonical v2 sources without `(option ...)` report `authored_mask() == 0`.
+    let snap = CompiledModelSnapshot::compile_source(&full_src, &reg, Some(&packs))
+        .expect("compile snapshot with option");
+    assert_eq!(snap.options, admitted.resolved_options);
+    let canonical_only = admit_assembly_source(&admitted.canonical_source, &packs)
+        .expect("admit canonical source");
+    assert_eq!(canonical_only.resolved_options.authored_mask(), 0);
 }

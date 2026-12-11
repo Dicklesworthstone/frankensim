@@ -316,6 +316,7 @@ pub(super) fn materialize_assembly(
         envelopes: base.envelopes.clone(),
         precision: base.precision,
         literal_warnings: base.literal_warnings.clone(),
+        resolved_options: base.resolved_options.clone(),
     })
 }
 

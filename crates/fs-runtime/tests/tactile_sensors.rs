@@ -1352,4 +1352,158 @@ mod enabled {
         ));
         assert!(g_out.iter().all(|&v| v.to_bits() == sentinel.to_bits()));
     }
+
+    #[cfg(feature = "robotics-world")]
+    #[test]
+    fn tactile_taxels_evaluate_parametric_sdf_bowl_torus_and_gear_with_slip() {
+        use fs_query::sdf::ParametricSdf;
+
+        // 1. Hollow Bowl: taxel inside the spherical wall registers exact penetration depth;
+        //    taxel inside the open cavity registers zero depth!
+        let bowl = ParametricSdf::Bowl {
+            radius_m: 0.10,
+            rim_height_m: 0.0,
+            wall_half_thickness_m: 0.01,
+        };
+        let torus = ParametricSdf::Torus {
+            major_radius_m: 0.06,
+            minor_radius_m: 0.015,
+        };
+        let gear = ParametricSdf::InvoluteGear {
+            teeth: 12,
+            pitch_diameter_m: 0.06,
+            thickness_m: 0.02,
+            pressure_angle_rad: 20.0_f64.to_radians(),
+            bore_diameter_m: 0.016,
+            phase_angle_rad: 0.0,
+            tip_fillet_m: 0.0,
+        };
+
+        let sensor = TactileTaxelSensor::new(TactileTaxelDescriptor {
+            name: "parametric_finger".to_owned(),
+            sensor_geom_id: 999,
+            sensor_body_id: 99,
+            taxel_positions: vec![
+                [0.0, 0.0, -0.10], // embedded at exact centerline of bowl bottom wall (depth = 0.01 m)
+                [0.0, 0.0, -0.05], // free inside hollow bowl cavity (depth = 0)
+                [0.06, 0.0, 0.0],  // inside torus centerline at (0.06, 0, 0) (depth = 0.015 m)
+                [0.02, 0.0, 0.0],  // solid hub of involute gear (bore_r 0.008 < r=0.02 < root ~0.0237)
+            ],
+            taxel_normals: vec![[0.0, 0.0, 1.0]; 4],
+            tangent_bases: Some(vec![
+                ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+                4
+            ]),
+            slip_reduction: SlipReduction::SignedDeepest,
+        })
+        .expect("valid tactile sensor");
+
+        let targets = [
+            TactileTargetGeom {
+                geom_id: 1,
+                body_id: 1,
+                pose: RigidPose::IDENTITY,
+                twist: RigidTwist {
+                    origin: [0.0, 0.0, 0.0],
+                    linear: [0.25, -0.10, 0.0],
+                    angular: [0.0, 0.0, 0.0],
+                },
+                shape: TactileTargetShape::ParametricSdf(bowl),
+            },
+            TactileTargetGeom {
+                geom_id: 2,
+                body_id: 2,
+                pose: RigidPose::IDENTITY,
+                twist: RigidTwist {
+                    origin: [0.0, 0.0, 0.0],
+                    linear: [0.0, 0.40, 0.0],
+                    angular: [0.0, 0.0, 0.0],
+                },
+                shape: TactileTargetShape::ParametricSdf(torus),
+            },
+            TactileTargetGeom {
+                geom_id: 3,
+                body_id: 3,
+                pose: RigidPose::IDENTITY,
+                twist: RigidTwist::ZERO,
+                shape: TactileTargetShape::ParametricSdf(gear),
+            },
+        ];
+
+        let mut scratch = TactileScratch::with_capacity(targets.len());
+        let mut out = vec![0.0_f64; sensor.output_len()];
+        let receipt = with_cx(42, |cx, _| {
+            sensor
+                .eval_into(
+                    &RigidPose::IDENTITY,
+                    &RigidTwist::ZERO,
+                    &targets,
+                    TactileEvalConfig::default(),
+                    &mut scratch,
+                    cx,
+                    &mut out,
+                )
+                .expect("eval parametric SDF targets")
+        });
+
+        assert_eq!(receipt.evaluated_target_count, 3);
+        assert_eq!(receipt.skipped_unsupported_count, 0);
+        assert_eq!(receipt.active_taxel_count, 3);
+
+        let depth = &out[0..4];
+        let slip_u = &out[4..8];
+        let slip_v = &out[8..12];
+
+        // Bowl bottom wall centerline: exact penetration = wall_half_thickness_m = 0.01 m.
+        assert!(
+            (depth[0] - 0.01).abs() < 1.0e-12,
+            "bowl wall depth expected 0.01, got {}",
+            depth[0]
+        );
+        // SignedDeepest slip = v_target - v_sensor = (0.25, -0.10, 0) - (0,0,0).
+        assert!((slip_u[0] - 0.25).abs() < 1.0e-12);
+        assert!((slip_v[0] + 0.10).abs() < 1.0e-12);
+
+        // Hollow bowl interior cavity: zero contact!
+        assert_eq!(depth[1], 0.0);
+        assert_eq!(slip_u[1], 0.0);
+        assert_eq!(slip_v[1], 0.0);
+
+        // Torus centerline: exact penetration = minor_radius_m = 0.015 m.
+        assert!(
+            (depth[2] - 0.015).abs() < 1.0e-12,
+            "torus depth expected 0.015, got {}",
+            depth[2]
+        );
+        assert!((slip_v[2] - 0.40).abs() < 1.0e-12);
+
+        // Involute gear hub: strictly positive penetration depth.
+        assert!(depth[3] > 0.002, "gear hub must penetrate, got {}", depth[3]);
+
+        // Fail-closed validation on invalid ParametricSdf parameters.
+        let bad_target = TactileTargetGeom {
+            geom_id: 9,
+            body_id: 9,
+            pose: RigidPose::IDENTITY,
+            twist: RigidTwist::ZERO,
+            shape: TactileTargetShape::ParametricSdf(ParametricSdf::Torus {
+                major_radius_m: -0.1,
+                minor_radius_m: 0.01,
+            }),
+        };
+        with_cx(43, |cx, _| {
+            assert!(matches!(
+                sensor.eval_into(
+                    &RigidPose::IDENTITY,
+                    &RigidTwist::ZERO,
+                    &[bad_target],
+                    TactileEvalConfig::default(),
+                    &mut scratch,
+                    cx,
+                    &mut out,
+                ),
+                Err(TactileError::InvalidParameter { .. })
+            ));
+        });
+    }
 }

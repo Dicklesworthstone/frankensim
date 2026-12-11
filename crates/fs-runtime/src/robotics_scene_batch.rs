@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use fs_ga::Se3;
 use fs_io::mjcf::MjcfParseOptions;
 use fs_io::urdf::UrdfParseOptions;
+use fs_mbd::articulated::fluid::FluidMedium;
 use fs_mbd_material::robot_import::{ImportedRobotModel, RobotImportOptions, import_urdf_str};
 
 use crate::robotics_import::{
@@ -38,14 +39,200 @@ use crate::robotics_import::{
     parse_and_lower_mjz,
 };
 use crate::robotics_world::{
-    InverseDynamicsJacobians, InverseFdConfig, SpatialJacobian, TransitionFdConfig,
-    TransitionLinearization, WorldFwdInvAudit, WorldParitySnapshot, WorldStepReport,
+    GeomSurfaceVelocity, InverseDynamicsJacobians, InverseFdConfig, SpatialJacobian,
+    TransitionFdConfig, TransitionLinearization, WorldFwdInvAudit, WorldParitySnapshot,
+    WorldStepReport,
 };
 use crate::robotics_world_batch::{BatchPoolStats, DEFAULT_SPIN_BEFORE_PARK_US};
 
 const SPIN_CHECK_STRIDE: u32 = 32;
 const QUARANTINED_MSG: &str = "environment is quarantined after prior step failure";
 const PANIC_MSG: &str = "worker panicked while stepping LoadedRoboticsScene";
+
+/// Per-environment physical domain randomization overrides applied atomically
+/// to a single [`LoadedRoboticsScene`] (or [`crate::robotics_flex::LoadedFlexRoboticsScene`]).
+///
+/// Any omitted (`None` / empty) field leaves the target environment's existing
+/// parameter untouched. On any unknown geom/actuator name or non-finite/out-of-range
+/// value, [`Self::apply_to_scene`] rolls back atomically so zero partial state leaks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DomainRandomizationSpec {
+    /// Optional replacement world gravity `[gx, gy, gz]` `[m/s^2]`.
+    pub gravity_world: Option<[f64; 3]>,
+    /// Optional replacement ambient aerodynamic/hydrodynamic [`FluidMedium`].
+    pub fluid_medium: Option<FluidMedium>,
+    /// Named geom sliding Coulomb friction overrides `(geom_name, mu >= 0)`.
+    pub geom_sliding_frictions: Vec<(String, f64)>,
+    /// Named geom full 5-tuple friction overrides `(geom_name, [slide1, slide2, spin, roll1, roll2])`.
+    pub geom_friction_tuples: Vec<(String, [f64; 5])>,
+    /// Named geom translated-cone adhesion pull overrides `(geom_name, adhesion_n >= 0)` `[N]`.
+    pub geom_adhesions: Vec<(String, f64)>,
+    /// Named geom moving-surface velocity overrides `(geom_name, GeomSurfaceVelocity)`.
+    pub geom_surface_velocities: Vec<(String, GeomSurfaceVelocity)>,
+    /// Named actuator primary gain overrides `(actuator_name, gain)`.
+    pub actuator_gains: Vec<(String, f64)>,
+    /// Named actuator velocity damping overrides `(actuator_name, kv >= 0)`.
+    pub actuator_kvs: Vec<(String, f64)>,
+}
+
+impl DomainRandomizationSpec {
+    /// Returns `true` when no overrides are specified.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.gravity_world.is_none()
+            && self.fluid_medium.is_none()
+            && self.geom_sliding_frictions.is_empty()
+            && self.geom_friction_tuples.is_empty()
+            && self.geom_adhesions.is_empty()
+            && self.geom_surface_velocities.is_empty()
+            && self.actuator_gains.is_empty()
+            && self.actuator_kvs.is_empty()
+    }
+
+    /// Set world gravity `[gx, gy, gz]` `[m/s^2]`.
+    #[must_use]
+    pub fn with_gravity(mut self, gravity_world: [f64; 3]) -> Self {
+        self.gravity_world = Some(gravity_world);
+        self
+    }
+
+    /// Set ambient [`FluidMedium`] (density, viscosity, wind velocity).
+    #[must_use]
+    pub fn with_fluid_medium(mut self, medium: FluidMedium) -> Self {
+        self.fluid_medium = Some(medium);
+        self
+    }
+
+    /// Append a named geom sliding friction override (`mu >= 0`).
+    #[must_use]
+    pub fn with_geom_sliding_friction(mut self, geom_name: impl Into<String>, mu: f64) -> Self {
+        self.geom_sliding_frictions.push((geom_name.into(), mu));
+        self
+    }
+
+    /// Append a named geom 5-tuple friction override (`[slide1, slide2, spin, roll1, roll2]`).
+    #[must_use]
+    pub fn with_geom_friction_tuple(
+        mut self,
+        geom_name: impl Into<String>,
+        friction: [f64; 5],
+    ) -> Self {
+        self.geom_friction_tuples.push((geom_name.into(), friction));
+        self
+    }
+
+    /// Append a named geom translated-cone adhesion override (`adhesion_n >= 0`) `[N]`.
+    #[must_use]
+    pub fn with_geom_adhesion(mut self, geom_name: impl Into<String>, adhesion_n: f64) -> Self {
+        self.geom_adhesions.push((geom_name.into(), adhesion_n));
+        self
+    }
+
+    /// Append a named geom moving-surface velocity override.
+    #[must_use]
+    pub fn with_geom_surface_velocity(
+        mut self,
+        geom_name: impl Into<String>,
+        surface_vel: GeomSurfaceVelocity,
+    ) -> Self {
+        self.geom_surface_velocities
+            .push((geom_name.into(), surface_vel));
+        self
+    }
+
+    /// Append a named actuator primary gain override (`kp` / `gain` / `kv`).
+    #[must_use]
+    pub fn with_actuator_gain(mut self, actuator_name: impl Into<String>, gain: f64) -> Self {
+        self.actuator_gains.push((actuator_name.into(), gain));
+        self
+    }
+
+    /// Append a named actuator velocity damping gain override (`kv >= 0`).
+    #[must_use]
+    pub fn with_actuator_kv(mut self, actuator_name: impl Into<String>, kv: f64) -> Self {
+        self.actuator_kvs.push((actuator_name.into(), kv));
+        self
+    }
+
+    /// Atomically apply all overrides in `self` onto `scene`, rolling back cleanly
+    /// via checkpoint if any lookup or parameter validation fails.
+    pub fn apply_to_scene(
+        &self,
+        scene: &mut LoadedRoboticsScene,
+    ) -> Result<(), RoboticsImportError> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let cp = scene.checkpoint_full();
+        let res = (|| -> Result<(), RoboticsImportError> {
+            if let Some(g) = self.gravity_world {
+                scene.world.set_gravity(g)?;
+            }
+            if let Some(medium) = self.fluid_medium {
+                scene.world.set_fluid_medium(medium)?;
+            }
+            for (name, mu) in &self.geom_sliding_frictions {
+                let &gid = scene.geom_id_by_name.get(name.as_str()).ok_or_else(|| {
+                    RoboticsImportError::UnresolvedContactReference {
+                        context: "domain_randomization.geom_sliding_friction",
+                        name: name.clone(),
+                    }
+                })?;
+                scene.world.set_geom_sliding_friction(gid, *mu)?;
+            }
+            for (name, fric) in &self.geom_friction_tuples {
+                let &gid = scene.geom_id_by_name.get(name.as_str()).ok_or_else(|| {
+                    RoboticsImportError::UnresolvedContactReference {
+                        context: "domain_randomization.geom_friction_tuple",
+                        name: name.clone(),
+                    }
+                })?;
+                scene.world.set_geom_friction_tuple(gid, *fric)?;
+            }
+            for (name, adh) in &self.geom_adhesions {
+                let &gid = scene.geom_id_by_name.get(name.as_str()).ok_or_else(|| {
+                    RoboticsImportError::UnresolvedContactReference {
+                        context: "domain_randomization.geom_adhesion",
+                        name: name.clone(),
+                    }
+                })?;
+                scene.world.set_geom_adhesion(gid, *adh)?;
+            }
+            for (name, svel) in &self.geom_surface_velocities {
+                let &gid = scene.geom_id_by_name.get(name.as_str()).ok_or_else(|| {
+                    RoboticsImportError::UnresolvedContactReference {
+                        context: "domain_randomization.geom_surface_velocity",
+                        name: name.clone(),
+                    }
+                })?;
+                scene.world.set_geom_surface_velocity(gid, *svel)?;
+            }
+            for (name, gain) in &self.actuator_gains {
+                let aidx = scene.actuator_index_by_name(name.as_str()).ok_or_else(|| {
+                    RoboticsImportError::UnresolvedContactReference {
+                        context: "domain_randomization.actuator_gain",
+                        name: name.clone(),
+                    }
+                })?;
+                scene.set_actuator_gain(aidx, *gain)?;
+            }
+            for (name, kv) in &self.actuator_kvs {
+                let aidx = scene.actuator_index_by_name(name.as_str()).ok_or_else(|| {
+                    RoboticsImportError::UnresolvedContactReference {
+                        context: "domain_randomization.actuator_kv",
+                        name: name.clone(),
+                    }
+                })?;
+                scene.set_actuator_kv(aidx, *kv)?;
+            }
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = scene.restore_full(&cp);
+        }
+        res
+    }
+}
 
 enum SceneBatchTask {
     StepCtrl {
@@ -166,6 +353,10 @@ enum SceneBatchTask {
     },
     RestoreFullAll {
         checkpoints: Vec<RoboticsSceneCheckpoint>,
+    },
+    ApplyDomainRandomization {
+        specs: Vec<DomainRandomizationSpec>,
+        quarantined: Vec<bool>,
     },
 }
 
@@ -1476,6 +1667,83 @@ impl LoadedRoboticsSceneBatch {
             .collect())
     }
 
+    /// Apply per-environment physical [`DomainRandomizationSpec`] overrides in parallel
+    /// across all `env_count` environments on the persistent worker pool.
+    ///
+    /// Each environment's overrides execute atomically (rolling back cleanly on any
+    /// unknown name or invalid value without quarantining healthy environments).
+    /// Quarantined environments are refused without mutating state.
+    pub fn apply_domain_randomization_all(
+        &mut self,
+        specs: &[DomainRandomizationSpec],
+    ) -> Result<Vec<Result<(), RoboticsImportError>>, RoboticsImportError> {
+        if specs.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "specs",
+                detail: format!(
+                    "expected {} domain randomization specs, got {}",
+                    self.env_count(),
+                    specs.len()
+                ),
+            });
+        }
+        let task = SceneBatchTask::ApplyDomainRandomization {
+            specs: specs.to_vec(),
+            quarantined: self.quarantined.clone(),
+        };
+        Ok(self
+            .dispatch(task)
+            .into_iter()
+            .map(SceneBatchOutcome::into_unit)
+            .collect())
+    }
+
+    /// Update per-environment world gravity `[gx, gy, gz]` `[m/s^2]` in parallel across
+    /// all `env_count` environments.
+    pub fn set_gravity_all(
+        &mut self,
+        gravities: &[[f64; 3]],
+    ) -> Result<Vec<Result<(), RoboticsImportError>>, RoboticsImportError> {
+        if gravities.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "gravities",
+                detail: format!(
+                    "expected {} gravity vectors, got {}",
+                    self.env_count(),
+                    gravities.len()
+                ),
+            });
+        }
+        let specs: Vec<DomainRandomizationSpec> = gravities
+            .iter()
+            .map(|&g| DomainRandomizationSpec::default().with_gravity(g))
+            .collect();
+        self.apply_domain_randomization_all(&specs)
+    }
+
+    /// Update per-environment ambient [`FluidMedium`] (density, viscosity, wind) in
+    /// parallel across all `env_count` environments.
+    pub fn set_fluid_medium_all(
+        &mut self,
+        mediums: &[FluidMedium],
+    ) -> Result<Vec<Result<(), RoboticsImportError>>, RoboticsImportError> {
+        if mediums.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "mediums",
+                detail: format!(
+                    "expected {} fluid mediums, got {}",
+                    self.env_count(),
+                    mediums.len()
+                ),
+            });
+        }
+        let specs: Vec<DomainRandomizationSpec> = mediums
+            .iter()
+            .map(|&m| DomainRandomizationSpec::default().with_fluid_medium(m))
+            .collect();
+        self.apply_domain_randomization_all(&specs)
+    }
+
     fn dispatch(&mut self, task: SceneBatchTask) -> Vec<SceneBatchOutcome> {
         let n = self.shared.scenes.len();
         let outcomes = if self.workers.is_empty() {
@@ -2379,6 +2647,27 @@ fn execute_one(
                     panicked: false,
                 },
                 Err(_) => SceneBatchOutcome::Unit {
+                    result: Err(panic_err()),
+                    panicked: true,
+                },
+            }
+        }
+        SceneBatchTask::ApplyDomainRandomization { specs, quarantined } => {
+            if quarantined[env_id] {
+                return SceneBatchOutcome::MocapSet {
+                    result: Err(quarantined_err()),
+                    panicked: false,
+                };
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match catch_unwind(AssertUnwindSafe(|| specs[env_id].apply_to_scene(&mut guard))) {
+                Ok(result) => SceneBatchOutcome::MocapSet {
+                    result,
+                    panicked: false,
+                },
+                Err(_) => SceneBatchOutcome::MocapSet {
                     result: Err(panic_err()),
                     panicked: true,
                 },
@@ -3652,6 +3941,145 @@ endsolid cube
         );
         for env_id in 0..4 {
             assert!(!b4.is_quarantined(env_id).unwrap());
+        }
+    }
+
+    #[test]
+    fn parallel_domain_randomization_diverges_physics_is_atomic_and_bit_exact_across_workers() {
+        let xml = r#"
+<mujoco model="dr_slider_arm">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="5 5 0.1" friction="0.6 0.005 0.0001"/>
+    <body name="arm" pos="0 0 0.5">
+      <joint name="j_arm" type="hinge" axis="0 1 0" damping="0.1"/>
+      <inertial pos="0.15 0 0" mass="1.0" diaginertia="0.02 0.02 0.02"/>
+      <geom name="arm_geom" type="capsule" fromto="0 0 0 0.3 0 0" size="0.02" friction="0.6 0.005 0.0001"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="a_arm" joint="j_arm" kp="25" kv="2.0" ctrlrange="-2 2"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_q" joint="j_arm"/>
+    <jointvel name="s_v" joint="j_arm"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut b1 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("build 1-worker batch");
+        let mut b4 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("build 4-worker batch");
+
+        let cp0_1 = b1.checkpoint_full_all();
+        let cp0_4 = b4.checkpoint_full_all();
+
+        let specs = vec![
+            DomainRandomizationSpec::default()
+                .with_gravity([0.0, 0.0, -1.62])
+                .with_geom_sliding_friction("floor", 0.25)
+                .with_actuator_gain("a_arm", 12.0)
+                .with_actuator_kv("a_arm", 1.0),
+            DomainRandomizationSpec::default()
+                .with_gravity([0.0, 0.0, -9.81])
+                .with_geom_sliding_friction("floor", 0.55)
+                .with_actuator_gain("a_arm", 35.0)
+                .with_actuator_kv("a_arm", 2.5),
+            DomainRandomizationSpec::default()
+                .with_gravity([0.0, 0.0, -15.0])
+                .with_geom_sliding_friction("floor", 0.85)
+                .with_actuator_gain("a_arm", 65.0)
+                .with_actuator_kv("a_arm", 4.0),
+            DomainRandomizationSpec::default()
+                .with_gravity([0.0, 0.0, -24.79])
+                .with_fluid_medium(FluidMedium::air(fs_ga::Vec3::new(2.0, 0.0, 0.0)))
+                .with_actuator_gain("a_arm", 90.0)
+                .with_actuator_kv("a_arm", 5.0),
+        ];
+
+        for r in b1.apply_domain_randomization_all(&specs).unwrap() {
+            r.expect("b1 DR ok");
+        }
+        for r in b4.apply_domain_randomization_all(&specs).unwrap() {
+            r.expect("b4 DR ok");
+        }
+
+        // Step with identical setpoint across all 4 randomized envs: trajectories diverge by gain/gravity
+        // and remain 0-ULP bit-exact between 1 worker and 4 workers.
+        let ctrls = vec![vec![0.8]; 4];
+        let mut obs1 = Vec::new();
+        let mut obs4 = Vec::new();
+        for _ in 0..25 {
+            obs1 = b1.step_ctrl_and_observe_all(0.005, &ctrls).unwrap();
+            obs4 = b4.step_ctrl_and_observe_all(0.005, &ctrls).unwrap();
+        }
+        let mut q_final = Vec::with_capacity(4);
+        for e in 0..4 {
+            let (_, o1) = obs1[e].as_ref().expect("b1 step ok");
+            let (_, o4) = obs4[e].as_ref().expect("b4 step ok");
+            assert_eq!(
+                o1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                o4.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "1-vs-4 worker DR parity failed on env {e}"
+            );
+            q_final.push(o4[0]);
+        }
+        // Stronger actuator kp (env 2/3) reaches larger angle than weak actuator (env 0)
+        // under gravity opposing rotation; all 4 trajectories are distinct.
+        assert!(q_final[0] != q_final[1] && q_final[1] != q_final[2]);
+
+        // Atomic rollback check: valid gravity + invalid geom name on env 1 leaves env 1's
+        // gravity and quarantine state completely untouched!
+        let mut bad_specs = vec![DomainRandomizationSpec::default(); 4];
+        bad_specs[1] = DomainRandomizationSpec::default()
+            .with_gravity([0.0, 0.0, -3.71])
+            .with_geom_sliding_friction("no_such_geom", 0.5);
+        let bad_res = b4.apply_domain_randomization_all(&bad_specs).unwrap();
+        assert!(bad_res[0].is_ok());
+        assert!(bad_res[1].is_err());
+        assert!(!b4.is_quarantined(1).unwrap());
+        let g1_after = b4
+            .with_scene(1, |s| s.world.config().gravity_world)
+            .unwrap();
+        assert_eq!(g1_after, [0.0, 0.0, -9.81]);
+
+        // Full checkpoint restore rolls back gravity, friction, fluid medium, and actuator gains
+        // so all 4 envs replay identically to their un-randomized baseline!
+        for r in b1.restore_full_all(&cp0_1).unwrap() {
+            r.unwrap();
+        }
+        for r in b4.restore_full_all(&cp0_4).unwrap() {
+            r.unwrap();
+        }
+        for e in 0..4 {
+            let (g, mu, kp, kv) = b4
+                .with_scene(e, |s| {
+                    let gid = s.geom_id_by_name["floor"];
+                    (
+                        s.world.config().gravity_world,
+                        s.world.geom_friction(gid).unwrap()[0],
+                        s.actuator_gain(0).unwrap(),
+                        s.actuator_kv(0).unwrap(),
+                    )
+                })
+                .unwrap();
+            assert_eq!(g, [0.0, 0.0, -9.81]);
+            assert!((mu - 0.6).abs() < 1.0e-12);
+            assert!((kp - 25.0).abs() < 1.0e-12);
+            assert!((kv - 2.0).abs() < 1.0e-12);
         }
     }
 }

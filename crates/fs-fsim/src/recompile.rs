@@ -236,6 +236,8 @@ pub struct CompiledModelSnapshot {
     pub mocap_order: Vec<String>,
     /// Non-fatal authoring conflict warnings from the compile that produced this snapshot.
     pub authoring_warnings: Vec<AuthoringWarning>,
+    /// Transactionally resolved L4 `(option ...)` settings for this compiled snapshot.
+    pub options: crate::resolver::AttachOptionSet,
 }
 
 impl CompiledModelSnapshot {
@@ -416,6 +418,7 @@ impl CompiledModelSnapshot {
             mocap_bodies: expanded.mocap_bodies.clone(),
             mocap_order,
             authoring_warnings: expanded.warnings.clone(),
+            options: expanded.options.clone(),
         })
     }
 

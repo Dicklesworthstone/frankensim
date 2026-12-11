@@ -14,6 +14,7 @@
 use core::fmt::Write as _;
 
 use fs_ga::{Quat, Se3, So3, Vec3};
+use fs_mbd::articulated::fluid::FluidMedium;
 use fs_mbd::articulated::{BaseState, forward_kinematics};
 use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
@@ -25,15 +26,15 @@ use fs_runtime::robotics_import::{
     CameraOutputMask, CameraTrackingMode, RoboticsImportOptions, ZipReadLimits,
 };
 use fs_runtime::robotics_world::{
-    DebugOverlayOptions, DebugScene, RoboticsWorld, TouchGridDeposition, TouchGridDescriptor,
-    TouchGridSensor, TouchGridTarget, TouchGridWrenchFrame,
+    DebugOverlayOptions, DebugScene, GeomSurfaceVelocity, RoboticsWorld, TouchGridDeposition,
+    TouchGridDescriptor, TouchGridSensor, TouchGridTarget, TouchGridWrenchFrame,
 };
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
 use crate::push_json_str;
-use crate::robotics::serialize_debug_scene_json;
+use crate::robotics::{serialize_custom_data_json, serialize_debug_scene_json};
 
 fn flex_err(code: &'static str, stage: &'static str, detail: impl Into<String>) -> String {
     RuntimeRefusal::new(code, stage, detail).to_json()
@@ -1423,6 +1424,166 @@ impl WasmFlexRoboticsScene {
             .map_err(|e| flex_err("set-actuator-kv-failed", "config", e.to_string()))
     }
 
+    /// Update the live translated-cone normal adhesion pull `[N]` on named colliding geom.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setGeomAdhesion))]
+    pub fn set_geom_adhesion(&mut self, geom_name: &str, adhesion_n: f64) -> Result<(), String> {
+        let &gid = self
+            .inner
+            .scene
+            .geom_id_by_name
+            .get(geom_name)
+            .ok_or_else(|| {
+                flex_err(
+                    "unknown-geom",
+                    "control",
+                    format!("unknown colliding geom {geom_name:?}"),
+                )
+            })?;
+        self.inner
+            .scene
+            .world
+            .set_geom_adhesion(gid, adhesion_n)
+            .map_err(|e| flex_err("adhesion-failed", "control", e.to_string()))
+    }
+
+    /// Update the live 6D local surface velocity (`[vx, vy, vz, wx, wy, wz]`) on named
+    /// conveyor/turntable colliding geom (couples directly into both rigid and deformable
+    /// K6 contact friction!).
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setGeomSurfaceVelocity))]
+    pub fn set_geom_surface_velocity(
+        &mut self,
+        geom_name: &str,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        wx: f64,
+        wy: f64,
+        wz: f64,
+    ) -> Result<(), String> {
+        let &gid = self
+            .inner
+            .scene
+            .geom_id_by_name
+            .get(geom_name)
+            .ok_or_else(|| {
+                flex_err(
+                    "unknown-geom",
+                    "control",
+                    format!("unknown colliding geom {geom_name:?}"),
+                )
+            })?;
+        let svel = GeomSurfaceVelocity {
+            linear_local: [vx, vy, vz],
+            angular_local: [wx, wy, wz],
+        };
+        self.inner
+            .scene
+            .world
+            .set_geom_surface_velocity(gid, svel)
+            .map_err(|e| flex_err("surfacevel-failed", "control", e.to_string()))
+    }
+
+    /// Toggle a bilateral equality constraint active or inactive at runtime.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setEqualityActive))]
+    pub fn set_equality_active(&mut self, eq_index: usize, active: bool) -> Result<(), String> {
+        self.inner
+            .scene
+            .world
+            .set_equality_active(eq_index, active)
+            .map_err(|e| flex_err("equality-toggle-failed", "control", e.to_string()))
+    }
+
+    /// Update the ambient uniform aerodynamic/hydrodynamic fluid medium
+    /// (`density_kg_m3`, `viscosity_pa_s`, `wind_world_m_s = [wx, wy, wz]`) at runtime.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setFluidMedium))]
+    pub fn set_fluid_medium(
+        &mut self,
+        density_kg_m3: f64,
+        viscosity_pa_s: f64,
+        wx: f64,
+        wy: f64,
+        wz: f64,
+    ) -> Result<(), String> {
+        let medium = FluidMedium {
+            density_kg_m3,
+            viscosity_pa_s,
+            wind_world_m_s: Vec3::new(wx, wy, wz),
+        };
+        self.inner
+            .scene
+            .world
+            .set_fluid_medium(medium)
+            .map_err(|e| flex_err("set-fluid-medium-failed", "config", e.to_string()))
+    }
+
+    /// Return the active ambient fluid medium as canonical JSON:
+    /// `{"density_kg_m3":..,"viscosity_pa_s":..,"wind_m_s":[wx,wy,wz]}`.
+    #[must_use]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fluidMediumJson))]
+    pub fn fluid_medium_json(&self) -> String {
+        let m = self.inner.scene.world.fluid_medium();
+        let mut out = String::with_capacity(96);
+        let _ = write!(
+            out,
+            "{{\"density_kg_m3\":{},\"viscosity_pa_s\":{},\"wind_m_s\":[{},{},{}]}}",
+            m.density_kg_m3,
+            m.viscosity_pa_s,
+            m.wind_world_m_s.x,
+            m.wind_world_m_s.y,
+            m.wind_world_m_s.z,
+        );
+        out
+    }
+
+    /// Return `[px, py, pz, qw, qx, qy, qz]` world pose of a named body (`"world"`,
+    /// articulated link, `fusestatic`-welded child, or kinematic mocap body).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = bodyPose))]
+    pub fn body_pose(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let p = self
+            .inner
+            .scene
+            .body_pose_by_name(name)
+            .map_err(|e| flex_err("body-pose-failed", "query", e.to_string()))?;
+        let t = p.translation();
+        let q = *p.rotation().as_quat();
+        Ok(vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z])
+    }
+
+    /// Return `[px, py, pz, qw, qx, qy, qz]` world pose of a named colliding geom.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = geomPose))]
+    pub fn geom_pose(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let p = self
+            .inner
+            .scene
+            .geom_pose_by_name(name)
+            .map_err(|e| flex_err("geom-pose-failed", "query", e.to_string()))?;
+        let t = p.translation();
+        let q = *p.rotation().as_quat();
+        Ok(vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z])
+    }
+
+    /// Return `[px, py, pz, qw, qx, qy, qz]` world pose of a named `<site>`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = sitePose))]
+    pub fn site_pose(&mut self, name: &str) -> Result<Vec<f64>, String> {
+        let p = self
+            .inner
+            .scene
+            .site_pose_by_name(name)
+            .map_err(|e| flex_err("site-pose-failed", "query", e.to_string()))?;
+        let t = p.translation();
+        let q = *p.rotation().as_quat();
+        Ok(vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z])
+    }
+
+    /// Return canonical JSON encoding all parsed MJCF `<custom>` metadata:
+    /// `{"numeric":{...},"text":{...},"tuple":{...}}`.
+    #[must_use]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = customDataJson))]
+    pub fn custom_data_json(&self) -> String {
+        serialize_custom_data_json(&self.inner.scene)
+    }
+
     /// Restore a checkpoint captured by [`Self::checkpoint`] with 0-ULP replay parity.
     pub fn restore(&mut self, cp: &WasmFlexRoboticsCheckpoint) -> Result<(), String> {
         self.inner
@@ -1898,5 +2059,77 @@ mod tests {
             scene.flex_center_of_mass(0).unwrap()[2] < z0,
             "cloth must fall under restored -9.81 gravity after reset_to_neutral"
         );
+    }
+
+    #[test]
+    fn wasm_flex_studio_parity_conveyor_fluid_adhesion_poses_and_custom_data() {
+        let xml = r#"
+<mujoco model="wasm_flex_conveyor_studio">
+  <compiler angle="radian"/>
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <custom>
+    <numeric name="belt_speed" data="1.5"/>
+    <text name="task" data="cloth_conveyor"/>
+  </custom>
+  <worldbody>
+    <geom name="belt" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.9 0.005 0.0001"/>
+    <site name="inspect_site" pos="0.2 0.1 0.3"/>
+    <body name="guide" pos="0.5 0 0.2">
+      <joint name="j_guide" type="slide" axis="0 0 1" damping="2.0"/>
+      <inertial pos="0 0 0" mass="0.4" diaginertia="0.01 0.01 0.01"/>
+      <geom name="guide_box" type="box" size="0.04 0.04 0.04" friction="0.7 0.005 0.0001"/>
+    </body>
+    <flexcomp name="napkin" type="grid" dim="2" count="3 3 1"
+              spacing="0.05 0.05 0.01" pos="0 0 0.012" mass="0.2" radius="0.004" dof="full">
+      <elasticity young="60000" poisson="0.30" damping="0.04" elastic2d="both" thickness="0.004"/>
+      <contact friction="0.9" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>"#;
+
+        let mut scene = WasmFlexRoboticsScene::from_mjcf(xml).expect("load flex studio scene");
+
+        // Pose queries & <custom> JSON parity with WasmRoboticsScene.
+        let bp = scene.body_pose("guide").expect("body pose");
+        assert!((bp[0] - 0.5).abs() < 1e-12 && (bp[2] - 0.2).abs() < 1e-12);
+        let gp = scene.geom_pose("guide_box").expect("geom pose");
+        assert!((gp[0] - 0.5).abs() < 1e-12);
+        let sp = scene.site_pose("inspect_site").expect("site pose");
+        assert!((sp[0] - 0.2).abs() < 1e-12 && (sp[2] - 0.3).abs() < 1e-12);
+        let custom = scene.custom_data_json();
+        assert!(custom.contains("\"belt_speed\":[1.5]"));
+        assert!(custom.contains("\"task\":\"cloth_conveyor\""));
+
+        // Fluid medium + adhesion + checkpoint rollback parity.
+        let cp0 = scene.checkpoint();
+        scene
+            .set_fluid_medium(1.225, 1.8e-5, 3.0, -1.0, 0.0)
+            .expect("set fluid medium");
+        let fjson = scene.fluid_medium_json();
+        assert!(fjson.contains("\"density_kg_m3\":1.225"));
+        assert!(fjson.contains("\"wind_m_s\":[3,-1,0]"));
+        assert!(scene.set_fluid_medium(-1.0, 0.0, 0.0, 0.0, 0.0).is_err());
+
+        scene.set_geom_adhesion("guide_box", 12.0).expect("set adhesion");
+        assert!(scene.set_geom_adhesion("missing", 1.0).is_err());
+
+        // Turn on conveyor belt surface velocity -> settled 2D cloth sheet translates along +X!
+        let x0 = scene.flex_center_of_mass(0).unwrap()[0];
+        scene
+            .set_geom_surface_velocity("belt", 1.5, 0.0, 0.0, 0.0, 0.0, 0.0)
+            .expect("set conveyor surfacevel");
+        for _ in 0..80 {
+            scene.step_ctrl_default(&[]).expect("step conveyor cloth");
+        }
+        let x1 = scene.flex_center_of_mass(0).unwrap()[0];
+        assert!(
+            x1 - x0 > 0.04,
+            "conveyor surfacevel must transport 2D cloth along +X: x0={x0:.4}, x1={x1:.4}"
+        );
+
+        // Restoring checkpoint rolls back fluid medium & conveyor surface velocity cleanly.
+        scene.restore(&cp0).expect("restore cp0");
+        assert!(scene.fluid_medium_json().contains("\"density_kg_m3\":0"));
+        assert!(scene.set_equality_active(0, false).is_err());
     }
 }
