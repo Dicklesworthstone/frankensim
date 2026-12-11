@@ -80,6 +80,10 @@ pub const MAX_COGGING_HARMONICS: usize = 2;
 /// Default maximum internal stability substeps per outer `step` call.
 pub const DEFAULT_MAX_DRIVETRAIN_SUBSTEPS: usize = 64;
 
+/// Reversible temperature coefficient of remanent flux density `B_r(T)` for sintered
+/// NdFeB permanent magnets (N48H/N52SH class: `-0.11 %/K`).
+pub const NDFEB_MAGNET_ALPHA_PER_K: f64 = 0.0011;
+
 /// Floor for velocity/power regularization in Stribeck and power-flow transitions.
 const MIN_REG_EPS: f64 = 1.0e-12;
 
@@ -631,6 +635,11 @@ pub struct PmsmMotorParams {
     pub cogging_count: usize,
     /// Winding copper resistance temperature coefficient `[1/K]` (`>= 0`).
     pub copper_alpha_per_k: f64,
+    /// Permanent-magnet reversible thermal remanence coefficient `alpha_Br` `[1/K]`
+    /// (`>= 0`, `<= 0.01`; `0.0` = temperature-invariant `K_t`/`K_e`; typical NdFeB
+    /// N48H/N52SH is `0.0011` `[1/K]`, scaling both `K_t(T)` and `K_e(T)` identically
+    /// while preserving exact SI reciprocity and First-Law energy closure).
+    pub magnet_alpha_per_k: f64,
     /// Reference temperature for `phase_resistance_ohm` `[K]` (`> 0`).
     pub t_ref_k: f64,
     /// Lumped thermal resistance winding-to-ambient `R_th` `[K/W]` (`0` disables self-heating).
@@ -753,6 +762,9 @@ impl PmsmMotorParams {
         }
         if !(self.copper_alpha_per_k.is_finite()
             && self.copper_alpha_per_k >= 0.0
+            && self.magnet_alpha_per_k.is_finite()
+            && self.magnet_alpha_per_k >= 0.0
+            && self.magnet_alpha_per_k <= 0.01
             && self.t_ref_k.is_finite()
             && self.t_ref_k > 0.0
             && self.t_amb_k.is_finite()
@@ -796,6 +808,28 @@ impl PmsmMotorParams {
     pub fn resistance_at(&self, temp_k: f64) -> f64 {
         let scale = (1.0 + self.copper_alpha_per_k * (temp_k - self.t_ref_k)).max(0.1);
         self.phase_resistance_ohm * scale
+    }
+
+    /// Reversible permanent-magnet thermal flux scale factor `B_r(T) / B_r(T_ref)` in `[0.25, 1.25]`.
+    #[must_use]
+    pub fn magnet_flux_scale(&self, temp_k: f64) -> f64 {
+        if self.magnet_alpha_per_k <= 0.0 {
+            1.0
+        } else {
+            (1.0 - self.magnet_alpha_per_k * (temp_k - self.t_ref_k)).clamp(0.25, 1.25)
+        }
+    }
+
+    /// Temperature-dependent motor torque constant `K_t(T)` `[N·m/A]`.
+    #[must_use]
+    pub fn torque_constant_at(&self, temp_k: f64) -> f64 {
+        self.torque_constant_nm_per_a * self.magnet_flux_scale(temp_k)
+    }
+
+    /// Temperature-dependent motor back-EMF constant `K_e(T)` `[V·s/rad]`.
+    #[must_use]
+    pub fn back_emf_at(&self, temp_k: f64) -> f64 {
+        self.back_emf_v_s_per_rad * self.magnet_flux_scale(temp_k)
     }
 
     /// Thermal current-derating factor in `[0.0, 1.0]` at winding temperature `temp_k`.
@@ -855,14 +889,27 @@ impl PmsmMotorParams {
         }
     }
 
-    /// Total `dq` electromagnetic torque `tau_em(i_d, i_q)` `[N·m]` combining permanent-magnet
-    /// torque (with optional iron saturation) and power-invariant IPM reluctance torque
-    /// `p * (L_d - L_q) * i_d * i_q`. Reduces bit-identically to [`Self::em_torque_from_current`]
-    /// for isotropic SPM machines (`L_d == L_q`).
+    /// Total `dq` electromagnetic torque `tau_em(i_d, i_q)` `[N·m]` at reference temperature
+    /// `t_ref_k`, combining permanent-magnet torque (with optional iron saturation) and
+    /// power-invariant IPM reluctance torque `p * (L_d - L_q) * i_d * i_q`.
     #[must_use]
     pub fn em_torque_from_dq(&self, i_d: f64, i_q: f64) -> f64 {
+        self.em_torque_from_dq_at(i_d, i_q, self.t_ref_k)
+    }
+
+    /// Temperature-dependent permanent-magnet torque `tau_pm(i_q, T)` `[N·m]`.
+    #[must_use]
+    pub fn em_torque_from_current_at(&self, current_a: f64, temp_k: f64) -> f64 {
+        self.em_torque_from_current(current_a) * self.magnet_flux_scale(temp_k)
+    }
+
+    /// Temperature-dependent total `dq` electromagnetic torque `tau_em(i_d, i_q, T)` `[N·m]`:
+    /// permanent-magnet torque scales by `B_r(T) / B_r(T_ref)` while stator inductance
+    /// reluctance torque `p * (L_d - L_q) * i_d * i_q` remains flux-independent.
+    #[must_use]
+    pub fn em_torque_from_dq_at(&self, i_d: f64, i_q: f64, temp_k: f64) -> f64 {
         let l_d = self.effective_d_inductance_h();
-        let tau_pm = self.em_torque_from_current(i_q);
+        let tau_pm = self.em_torque_from_current_at(i_q, temp_k);
         if (l_d - self.q_inductance_h).abs() <= 1.0e-18 || i_d == 0.0 {
             tau_pm
         } else {
@@ -870,8 +917,16 @@ impl PmsmMotorParams {
         }
     }
 
+    /// Temperature-dependent analytical inverse of [`Self::em_torque_from_current_at`].
+    #[must_use]
+    pub fn current_from_em_torque_at(&self, tau_nm: f64, temp_k: f64) -> f64 {
+        let scale = self.magnet_flux_scale(temp_k);
+        self.current_from_em_torque(tau_nm / scale)
+    }
+
     /// Optimal IPM Maximum-Torque-Per-Ampere (MTPA) negative d-axis current `i_d <= 0` `[A]`
-    /// for q-axis current `i_q`, bounded by `min(max_fw_a * derate, sqrt(I_lim² - i_q²))`.
+    /// for q-axis current `i_q` at temperature `temp_k`, bounded by
+    /// `min(max_fw_a * derate, sqrt(I_lim² - i_q²))`.
     /// Returns `0.0` identically for isotropic SPM machines (`L_d >= L_q`) or `max_fw_a == 0`.
     #[must_use]
     pub fn mtpa_d_current_with_cap(
@@ -892,15 +947,83 @@ impl PmsmMotorParams {
         if i_d_circle_max <= 0.0 {
             return 0.0;
         }
-        let psi_m = self.torque_constant_nm_per_a / (self.pole_pairs * delta_l);
+        let psi_m = self.torque_constant_at(temp_k) / (self.pole_pairs * delta_l);
         let iq2 = i_q * i_q;
         let i_d_opt = -2.0 * iq2 / (psi_m + det::sqrt(psi_m * psi_m + 4.0 * iq2));
         i_d_opt.clamp(-i_d_circle_max, 0.0)
     }
 
+    /// Exact peak-torque operating point `(i_q_star >= 0, tau_max >= 0)` along the IPM MTPA +
+    /// current-circle boundary `i_d² + i_q² <= i_rad²`, `i_d in [-i_fw_cap, 0]`.
+    #[must_use]
+    fn ipm_peak_torque_on_disk(
+        &self,
+        temp_k: f64,
+        max_fw_a: f64,
+        i_rad: f64,
+    ) -> (f64, f64) {
+        if i_rad <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let l_d = self.effective_d_inductance_h();
+        let delta_l = self.q_inductance_h - l_d;
+        let derate = self.thermal_derating(temp_k);
+        let i_fw_cap = (max_fw_a * derate).min(i_rad);
+        if i_fw_cap <= 0.0 || delta_l <= 1.0e-15 {
+            return (i_rad, self.em_torque_from_current_at(i_rad, temp_k));
+        }
+        let eval_disk_tau = |iq_pos: f64| -> f64 {
+            let iq = iq_pos.clamp(0.0, i_rad);
+            let id_disk = det::sqrt((i_rad * i_rad - iq * iq).max(0.0)).min(i_fw_cap);
+            // Peak torque on a fixed `i_q` slice always takes the most negative feasible `i_d`.
+            self.em_torque_from_dq_at(-id_disk, iq, temp_k)
+        };
+        // Exact analytical unsaturated MTPA intersection with `i_d² + i_q² = i_rad²`:
+        // `2 i_d² - psi_m i_d - i_rad² = 0`.
+        let psi_m = self.torque_constant_at(temp_k) / (self.pole_pairs * delta_l);
+        let id_peak =
+            (-2.0 * i_rad * i_rad / (psi_m + det::sqrt(psi_m * psi_m + 8.0 * i_rad * i_rad)))
+                .clamp(-i_fw_cap, 0.0);
+        let iq_seed = det::sqrt((i_rad * i_rad - id_peak * id_peak).max(0.0));
+        let mut best_iq = iq_seed;
+        let mut best_tau = eval_disk_tau(iq_seed);
+        let iq_min_cap = det::sqrt((i_rad * i_rad - i_fw_cap * i_fw_cap).max(0.0));
+        for cand in [iq_min_cap, i_rad] {
+            let t = eval_disk_tau(cand);
+            if t > best_tau {
+                best_tau = t;
+                best_iq = cand;
+            }
+        }
+        // Golden-section polish on `[iq_min_cap, i_rad]` to capture soft magnetic saturation too.
+        let phi = 0.618_033_988_749_894_9_f64;
+        let mut lo = iq_min_cap;
+        let mut hi = i_rad;
+        for _ in 0..20 {
+            let c1 = hi - phi * (hi - lo);
+            let c2 = lo + phi * (hi - lo);
+            let f1 = eval_disk_tau(c1);
+            let f2 = eval_disk_tau(c2);
+            if f1 > best_tau {
+                best_tau = f1;
+                best_iq = c1;
+            }
+            if f2 > best_tau {
+                best_tau = f2;
+                best_iq = c2;
+            }
+            if f1 >= f2 {
+                hi = c2;
+            } else {
+                lo = c1;
+            }
+        }
+        (best_iq, best_tau)
+    }
+
     /// Map requested electromagnetic torque `tau_nm` `[N·m]` to q-axis current `i_q` `[A]`
     /// along the exact IPM MTPA trajectory when `L_d < L_q` and `max_fw_a > 0`, falling back
-    /// bit-identically to [`Self::current_from_em_torque`] for isotropic SPM machines.
+    /// bit-identically to [`Self::current_from_em_torque_at`] for isotropic SPM machines.
     #[must_use]
     pub fn current_from_em_torque_mtpa(
         &self,
@@ -910,7 +1033,7 @@ impl PmsmMotorParams {
     ) -> f64 {
         let l_d = self.effective_d_inductance_h();
         if max_fw_a <= 0.0 || self.q_inductance_h - l_d <= 1.0e-15 {
-            return self.current_from_em_torque(tau_nm);
+            return self.current_from_em_torque_at(tau_nm, temp_k);
         }
         let derate = self.thermal_derating(temp_k);
         let i_lim = self.peak_current_a * derate;
@@ -921,18 +1044,36 @@ impl PmsmMotorParams {
         let target = tau_nm.abs();
         let eval_tau = |iq_pos: f64| -> f64 {
             let id = self.mtpa_d_current_with_cap(iq_pos, temp_k, max_fw_a);
-            self.em_torque_from_dq(id, iq_pos)
+            self.em_torque_from_dq_at(id, iq_pos, temp_k)
         };
-        // Peak torque along the MTPA + current-circle boundary occurs at or before `i_lim`.
-        // Bracket over `[0, i_lim]` (evaluating the circle-constrained MTPA peak cleanly).
-        let mut best_iq = i_lim;
-        let mut best_tau = eval_tau(i_lim);
-        for k in 1..=8 {
-            let iq_c = i_lim * (k as f64 / 8.0);
-            let t_c = eval_tau(iq_c);
-            if t_c > best_tau {
-                best_tau = t_c;
-                best_iq = iq_c;
+        let (peak_iq, peak_tau) = self.ipm_peak_torque_on_disk(temp_k, max_fw_a, i_lim);
+        // `mtpa_d_current_with_cap` can differ slightly from the disk boundary only if
+        // `iq < peak_iq`; evaluate `eval_tau(peak_iq)` and check the exact MTPA curve peak.
+        let mut best_iq = peak_iq;
+        let mut best_tau = eval_tau(peak_iq);
+        if peak_tau > best_tau {
+            // Check slightly past `peak_iq` where `mtpa_d_current_with_cap` hits the circle boundary.
+            let phi = 0.618_033_988_749_894_9_f64;
+            let mut a = peak_iq;
+            let mut b = i_lim;
+            for _ in 0..16 {
+                let c1 = b - phi * (b - a);
+                let c2 = a + phi * (b - a);
+                let f1 = eval_tau(c1);
+                let f2 = eval_tau(c2);
+                if f1 > best_tau {
+                    best_tau = f1;
+                    best_iq = c1;
+                }
+                if f2 > best_tau {
+                    best_tau = f2;
+                    best_iq = c2;
+                }
+                if f1 >= f2 {
+                    b = c2;
+                } else {
+                    a = c1;
+                }
             }
         }
         if target >= best_tau {
@@ -940,7 +1081,7 @@ impl PmsmMotorParams {
         }
         let mut lo = 0.0_f64;
         let mut hi = best_iq;
-        for _ in 0..32 {
+        for _ in 0..36 {
             let mid = 0.5 * (lo + hi);
             let tm = eval_tau(mid);
             if tm < target {
@@ -1005,7 +1146,7 @@ impl PmsmMotorParams {
         let r_t = self.resistance_at(temp_k);
         let x_q = self.pole_pairs * omega_m * self.q_inductance_h;
         let x_d = self.pole_pairs * omega_m * l_d;
-        let bemf = self.back_emf_v_s_per_rad * omega_m;
+        let bemf = self.back_emf_at(temp_k) * omega_m;
         let v_d0 = r_t * i_d_base - x_q * i_q;
         let v_q0 = r_t * i_q + bemf + x_d * i_d_base;
         if v_d0 * v_d0 + v_q0 * v_q0 <= v_cap * v_cap {
@@ -1063,7 +1204,7 @@ impl PmsmMotorParams {
         let l_d = self.effective_d_inductance_h();
         let x_q = self.pole_pairs * omega_m * self.q_inductance_h;
         let x_d = self.pole_pairs * omega_m * l_d;
-        let bemf = self.back_emf_v_s_per_rad * omega_m;
+        let bemf = self.back_emf_at(temp_k) * omega_m;
         let z2 = r_t * r_t + x_q * x_q;
         let i_fw_cap = (max_fw_a * derate).min(i_lim);
         if i_fw_cap <= 0.0 || l_d <= 0.0 || omega_m == 0.0 {
@@ -1243,19 +1384,138 @@ impl PmsmMotorParams {
 
     /// Feasible motor electromagnetic torque interval `(tau_min_nm, tau_max_nm)` at rotor
     /// speed `omega_m` `[rad/s]` and winding temperature `temp_k` `[K]`, accounting for
-    /// exact `dq` DC bus voltage ellipse, back-EMF, `dq` inductive cross-coupling, IPM
-    /// reluctance torque, magnetic saturation, and thermal derating.
+    /// exact `dq` DC bus voltage ellipse, temperature-dependent `K_t(T)`/`K_e(T)`, `dq`
+    /// inductive cross-coupling, IPM reluctance torque, magnetic saturation, and thermal derating.
     #[must_use]
     pub fn torque_bounds(&self, omega_m: f64, temp_k: f64) -> (f64, f64) {
-        let (i_lo, i_hi) = self.current_bounds(omega_m, temp_k);
-        let id_lo = self.field_weakening_current_with_bus(omega_m, temp_k, self.bus_voltage_v, i_lo);
-        let id_hi = self.field_weakening_current_with_bus(omega_m, temp_k, self.bus_voltage_v, i_hi);
-        let t_lo = self.em_torque_from_dq(id_lo, i_lo);
-        let t_hi = self.em_torque_from_dq(id_hi, i_hi);
-        if t_lo <= t_hi {
-            (t_lo, t_hi)
+        let derate = self.thermal_derating(temp_k);
+        let i_lim = self.peak_current_a * derate;
+        if i_lim <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let l_d = self.effective_d_inductance_h();
+        let i_fw_cap = (self.max_field_weakening_current_a * derate).min(i_lim);
+        if i_fw_cap <= 0.0 || (self.q_inductance_h - l_d).abs() <= 1.0e-15 {
+            let (i_lo, i_hi) = self.current_bounds(omega_m, temp_k);
+            return (
+                self.em_torque_from_current_at(i_lo, temp_k),
+                self.em_torque_from_current_at(i_hi, temp_k),
+            );
+        }
+        let v_cap = self.bus_voltage_v.max(0.0);
+        let r_t = self.resistance_at(temp_k);
+        if omega_m == 0.0 || l_d <= 0.0 {
+            let i_rad = i_lim.min(v_cap / r_t);
+            let (_, tau_peak) =
+                self.ipm_peak_torque_on_disk(temp_k, self.max_field_weakening_current_a, i_rad);
+            return (-tau_peak, tau_peak);
+        }
+        // Maximize & minimize `em_torque_from_dq_at(id, iq, temp_k)` directly over the exact
+        // tilted IPM voltage ellipse ∩ current disk on `i_d in [-i_fw_cap, 0]`.
+        let x_q = self.pole_pairs * omega_m * self.q_inductance_h;
+        let x_d = self.pole_pairs * omega_m * l_d;
+        let bemf = self.back_emf_at(temp_k) * omega_m;
+        let z2 = r_t * r_t + x_q * x_q;
+        let slice_tau = |id: f64| -> Option<(f64, f64)> {
+            let b_q = r_t * (bemf + (x_d - x_q) * id);
+            let e_eff = bemf + x_d * id;
+            let c_q = (r_t * id) * (r_t * id) + e_eff * e_eff - v_cap * v_cap;
+            let disc = b_q * b_q - z2 * c_q;
+            if disc < 0.0 {
+                return None;
+            }
+            let sd = det::sqrt(disc);
+            let dy_i = det::sqrt((i_lim * i_lim - id * id).max(0.0));
+            let iq_lo = ((-b_q - sd) / z2).max(-dy_i);
+            let iq_hi = ((-b_q + sd) / z2).min(dy_i);
+            if iq_lo <= iq_hi + 1.0e-12 {
+                let t_lo = self.em_torque_from_dq_at(id, iq_lo.min(iq_hi), temp_k);
+                let t_hi = self.em_torque_from_dq_at(id, iq_hi.max(iq_lo), temp_k);
+                Some((t_lo.min(t_hi), t_hi.max(t_lo)))
+            } else {
+                None
+            }
+        };
+        const N_GRID: usize = 16;
+        let mut found = false;
+        let mut best_lo = f64::INFINITY;
+        let mut best_lo_id = 0.0_f64;
+        let mut best_hi = f64::NEG_INFINITY;
+        let mut best_hi_id = 0.0_f64;
+        let id_min_v = (-x_d * bemf / (r_t * r_t + x_d * x_d)).clamp(-i_fw_cap, 0.0);
+        for k in 0..=N_GRID {
+            let id = -i_fw_cap * (k as f64 / N_GRID as f64);
+            if let Some((tl, th)) = slice_tau(id) {
+                if !found || tl < best_lo {
+                    best_lo = tl;
+                    best_lo_id = id;
+                }
+                if !found || th > best_hi {
+                    best_hi = th;
+                    best_hi_id = id;
+                }
+                found = true;
+            }
+        }
+        if let Some((tl, th)) = slice_tau(id_min_v) {
+            if !found || tl < best_lo {
+                best_lo = tl;
+                best_lo_id = id_min_v;
+            }
+            if !found || th > best_hi {
+                best_hi = th;
+                best_hi_id = id_min_v;
+            }
+            found = true;
+        }
+        if found {
+            let step = i_fw_cap / N_GRID as f64;
+            let phi = 0.618_033_988_749_894_9_f64;
+            let mut a_hi = (best_hi_id - step).max(-i_fw_cap);
+            let mut b_hi = (best_hi_id + step).min(0.0);
+            for _ in 0..14 {
+                let c1 = b_hi - phi * (b_hi - a_hi);
+                let c2 = a_hi + phi * (b_hi - a_hi);
+                let f1 = slice_tau(c1).map_or(f64::NEG_INFINITY, |(_, h)| h);
+                let f2 = slice_tau(c2).map_or(f64::NEG_INFINITY, |(_, h)| h);
+                if f1 > best_hi {
+                    best_hi = f1;
+                }
+                if f2 > best_hi {
+                    best_hi = f2;
+                }
+                if f1 >= f2 {
+                    b_hi = c2;
+                } else {
+                    a_hi = c1;
+                }
+            }
+            let mut a_lo = (best_lo_id - step).max(-i_fw_cap);
+            let mut b_lo = (best_lo_id + step).min(0.0);
+            for _ in 0..14 {
+                let c1 = b_lo - phi * (b_lo - a_lo);
+                let c2 = a_lo + phi * (b_lo - a_lo);
+                let f1 = slice_tau(c1).map_or(f64::INFINITY, |(l, _)| l);
+                let f2 = slice_tau(c2).map_or(f64::INFINITY, |(l, _)| l);
+                if f1 < best_lo {
+                    best_lo = f1;
+                }
+                if f2 < best_lo {
+                    best_lo = f2;
+                }
+                if f1 <= f2 {
+                    b_lo = c2;
+                } else {
+                    a_lo = c1;
+                }
+            }
+            (best_lo, best_hi)
         } else {
-            (t_hi, t_lo)
+            let dy_i = det::sqrt((i_lim * i_lim - id_min_v * id_min_v).max(0.0));
+            let b_q = r_t * (bemf + (x_d - x_q) * id_min_v);
+            let i_clamp = (-b_q / z2).clamp(-dy_i, dy_i);
+            let t = self.em_torque_from_dq_at(id_min_v, i_clamp, temp_k);
+            (t, t)
         }
     }
 
@@ -1322,6 +1582,34 @@ pub enum DrivetrainCommand {
         kd_joint: f64,
         /// Feedforward output-referred torque/force `[N·m]` or `[N]`.
         ff_torque: f64,
+    },
+    /// Closed-loop dual-encoder / strain-gauge joint torque-feedback impedance servo
+    /// (Tesla Optimus / KUKA LBR iiwa / DLR Albu-Schäffer passivity-based harmonic-drive
+    /// active backdrivability, friction/KTE-ripple rejection, and flexspline resonance
+    /// damping). Computes desired impedance torque
+    /// `tau_des = kp * (target_q - q_meas) + kd * (target_qd - qd_out) + ff_torque`,
+    /// estimates live joint torque `tau_meas` and flexspline torque rate `tau_dot` from
+    /// quantized dual-encoder twist `x_kin(theta_meas) - x_act(q_meas)` through the
+    /// calibrated transmission compliance law, and commands motor torque proportional to
+    /// `tau_des + torque_fb_gain * (tau_des - tau_meas) - torque_damp_s * tau_dot`.
+    TorqueFeedbackPd {
+        /// Desired joint position `[rad]` or `[m]`.
+        target_q: f64,
+        /// Desired joint velocity `[rad/s]` or `[m/s]`.
+        target_qd: f64,
+        /// Joint-side proportional stiffness `[N·m/rad]` or `[N/m]` (`>= 0`).
+        kp: f64,
+        /// Joint-side derivative damping `[N·m·s/rad]` or `[N·s/m]` (`>= 0`).
+        kd: f64,
+        /// Feedforward joint torque/force `[N·m]` or `[N]`.
+        ff_torque: f64,
+        /// Dimensionless inner joint-torque error feedback gain `K_tau >= 0`
+        /// (`0.0` disables proportional torque feedback; typical harmonic-drive values `0.5..=2.5`).
+        torque_fb_gain: f64,
+        /// Active flexspline torque-derivative damping time constant `K_s >= 0` `[s]`
+        /// (`0.0` = undamped; typical KUKA iiwa / DLR values `0.002..=0.008 s` to damp the
+        /// ~15 Hz flexspline & 2x/4x KTE harmonic resonance).
+        torque_damp_s: f64,
     },
     /// Engage the actuator's power-off spring-applied electromagnetic mechanical holding
     /// brake on the motor shaft (`holding_brake_torque_nm`) with zero electrical command
@@ -2378,6 +2666,47 @@ fn quantize_angle(angle_rad: f64, bits: u8) -> f64 {
     (angle_rad / step).round() * step
 }
 
+/// Cancellation-free evaluation of `u - ln(1 + u) >= 0` for `u >= 0` (used in exact
+/// closed-form body-diode freewheeling current integrals when `u = |i_0| / |i_ss| << 1`).
+#[inline]
+fn u_minus_ln1p(u: f64) -> f64 {
+    if u <= 0.0 {
+        0.0
+    } else if u < 1.0e-3 {
+        u * u
+            * (0.5
+                - u * (1.0 / 3.0
+                    - u * (0.25 - u * (0.2 - u * (1.0 / 6.0 - u / 7.0)))))
+    } else {
+        (u - det::ln(1.0 + u)).max(0.0)
+    }
+}
+
+/// Virtual joint torque `[N·m]` (or linear force `[N]`) and its elastic rate `[N·m/s]`
+/// estimated from quantized dual-encoder twist `x_kin(theta_meas) - x_act(q_meas)` and
+/// shaft velocities `(omega_m, qd_out)` through the calibrated transmission compliance law.
+#[inline]
+fn dual_encoder_measured_torque_and_rate(
+    transmission: &TransmissionKind,
+    theta_meas: f64,
+    omega_m: f64,
+    q_meas: f64,
+    qd_out: f64,
+) -> Result<(f64, f64), ControlError> {
+    let (x_kin_meas, g_meas, _) = transmission.kinematic_map(theta_meas);
+    let (x_act_meas, r_meas, _) = transmission.linkage().eval(q_meas)?;
+    let sm_meas = transmission.eval_stage_mechanics(x_kin_meas - x_act_meas, theta_meas, 0.0);
+    let (f_meas, clipped) = clip_force(sm_meas.f_el, sm_meas.overload_limit, sm_meas.tension_only);
+    let tau_meas = r_meas * f_meas;
+    let tau_dot = if sm_meas.in_deadzone || clipped {
+        0.0
+    } else {
+        let ddelta = g_meas * omega_m - r_meas * qd_out;
+        r_meas * sm_meas.k_el * ddelta
+    };
+    Ok((tau_meas, tau_dot))
+}
+
 #[inline]
 fn apply_deadzone(delta: f64, half_width: f64) -> (f64, bool) {
     if half_width <= 0.0 {
@@ -2462,6 +2791,15 @@ impl DrivetrainSpec {
     #[must_use]
     pub const fn with_holding_brake_torque_nm(mut self, holding_brake_torque_nm: f64) -> Self {
         self.holding_brake_torque_nm = holding_brake_torque_nm;
+        self
+    }
+
+    /// Return a copy with reversible permanent-magnet thermal flux coefficient
+    /// `magnet_alpha_per_k` `[1/K]` (`0.0` = temperature-invariant magnets; `0.0011` =
+    /// sintered NdFeB N48H/N52SH `-0.11 %/K`; valid in `[0.0, 0.01]`).
+    #[must_use]
+    pub const fn with_magnet_temp_coeff(mut self, magnet_alpha_per_k: f64) -> Self {
+        self.motor.magnet_alpha_per_k = magnet_alpha_per_k;
         self
     }
 
@@ -2672,11 +3010,22 @@ impl DrivetrainSpec {
         };
         validate_command(&command)?;
 
-        // Size internal stability substeps from rotor-side natural frequency.
+        // Size internal stability substeps from rotor-side natural frequency (and active
+        // joint torque-feedback closed-loop bandwidth when `TorqueFeedbackPd` is active).
         let ratio = self.transmission.ratio();
         let k_nom = self.transmission.nominal_stiffness();
         let omega_n = det::sqrt(k_nom / (ratio * ratio * self.motor.rotor_inertia_kg_m2));
-        let desired_sub = (dt_s * omega_n * 2.0).ceil();
+        let sub_factor = match command {
+            DrivetrainCommand::TorqueFeedbackPd {
+                torque_fb_gain,
+                torque_damp_s,
+                ..
+            } if torque_fb_gain > 0.0 || torque_damp_s > 0.0 => {
+                (2.0 + 10.0 * torque_fb_gain).max(4.0 * omega_n * torque_damp_s)
+            }
+            _ => 2.0,
+        };
+        let desired_sub = (dt_s * omega_n * sub_factor).ceil();
         let n_sub = if desired_sub.is_finite() && desired_sub >= 1.0 {
             (desired_sub as usize).clamp(1, self.max_substeps)
         } else {
@@ -2721,13 +3070,13 @@ impl DrivetrainSpec {
         let end_eval = self.evaluate_output(&cur, q_end, qd_out)?;
         let theta_end_meas = quantize_angle(cur.motor_pos_rad, self.motor_encoder_bits);
         let q_end_meas = quantize_angle(q_end, self.output_encoder_bits);
-        let (x_kin_meas, _, _) = self.transmission.kinematic_map(theta_end_meas);
-        let (x_act_meas, r_meas, _) = self.transmission.linkage().eval(q_end_meas)?;
-        let sm_meas =
-            self.transmission
-                .eval_stage_mechanics(x_kin_meas - x_act_meas, theta_end_meas, 0.0);
-        let (f_meas, _) = clip_force(sm_meas.f_el, sm_meas.overload_limit, sm_meas.tension_only);
-        let dual_encoder_estimated_torque_nm = r_meas * f_meas;
+        let (dual_encoder_estimated_torque_nm, _) = dual_encoder_measured_torque_and_rate(
+            &self.transmission,
+            theta_end_meas,
+            cur.motor_vel_rad_s,
+            q_end_meas,
+            qd_out,
+        )?;
         let (_, g_end, _) = self.transmission.kinematic_map(cur.motor_pos_rad);
         let kinematic_joint_vel = if end_eval.moment_arm.abs() > 1.0e-9 {
             (g_end * cur.motor_vel_rad_s) / end_eval.moment_arm
@@ -2843,6 +3192,8 @@ impl DrivetrainSpec {
             r_mid,
             q_meas,
             qd_out,
+            theta_meas,
+            cur.motor_vel_rad_s,
             theta_meas * inv_n,
             cur.motor_vel_rad_s * inv_n,
             cur.winding_temp_k,
@@ -2857,7 +3208,10 @@ impl DrivetrainSpec {
                 self.motor.max_field_weakening_current_a,
             );
             let p_req = r_t * (i_req_raw * i_req_raw + id_raw * id_raw)
-                + self.motor.em_torque_from_dq(id_raw, i_req_raw) * cur.motor_vel_rad_s;
+                + self
+                    .motor
+                    .em_torque_from_dq_at(id_raw, i_req_raw, cur.winding_temp_k)
+                    * cur.motor_vel_rad_s;
             if p_req > 0.0 {
                 if !brake_engaged && i_req_raw.abs() > 1.0e-12 {
                     local_voltage_limited = true;
@@ -2895,7 +3249,8 @@ impl DrivetrainSpec {
                 let l_d = self.motor.effective_d_inductance_h();
                 let x_q = self.motor.pole_pairs * cur.motor_vel_rad_s * self.motor.q_inductance_h;
                 let x_d = self.motor.pole_pairs * cur.motor_vel_rad_s * l_d;
-                let bemf = self.motor.back_emf_v_s_per_rad * cur.motor_vel_rad_s + x_d * i_d_ref;
+                let bemf =
+                    self.motor.back_emf_at(cur.winding_temp_k) * cur.motor_vel_rad_s + x_d * i_d_ref;
                 let v_d = r_t * i_d_ref - x_q * cur.motor_current_a;
                 let v_q_max = det::sqrt((v_bus * v_bus - v_d * v_d).max(0.0));
                 let v_q_des = r_t * cur.motor_current_a
@@ -2944,10 +3299,13 @@ impl DrivetrainSpec {
                         && i_raw_next * cur.motor_current_a <= 0.0
                     {
                         // Body diodes block once inductor freewheel current reaches zero
-                        // (`i(t) = 0` on `[t_zero, h]`); exact closed-form integral over `[0, t_zero]`.
-                        let a_zero = det::ln(1.0 + cur.motor_current_a.abs() / i_ss.abs());
+                        // (`i(t) = 0` on `[t_zero, h]`); cancellation-free closed-form integral
+                        // over `[0, t_zero]`: `sgn(i_0) * tau_rl * |i_ss| * (u - ln(1 + u)) / h`.
+                        let sgn = if cur.motor_current_a >= 0.0 { 1.0 } else { -1.0 };
+                        let i_ss_abs = i_ss.abs();
+                        let u = cur.motor_current_a.abs() / i_ss_abs;
                         let tau_rl = self.motor.q_inductance_h / r_t;
-                        let in_avg_fw = (tau_rl * (cur.motor_current_a + i_ss * a_zero)) / h;
+                        let in_avg_fw = (sgn * tau_rl * i_ss_abs * u_minus_ln1p(u)) / h;
                         (0.0, in_avg_fw.clamp(lo_dyn, hi_dyn))
                     } else {
                         let in_next = i_raw_next.clamp(lo_dyn, hi_dyn);
@@ -2972,7 +3330,10 @@ impl DrivetrainSpec {
                 let in_avg = (i_ref + (cur.motor_current_a - i_ref) * phi1).clamp(lo_dyn, hi_dyn);
                 if eff_throttle <= 0.0
                     && r_t * in_avg * in_avg
-                        + self.motor.em_torque_from_current(in_avg) * cur.motor_vel_rad_s
+                        + self
+                            .motor
+                            .em_torque_from_current_at(in_avg, cur.winding_temp_k)
+                            * cur.motor_vel_rad_s
                         > 0.0
                 {
                     (0.0, 0.0)
@@ -2990,7 +3351,9 @@ impl DrivetrainSpec {
             i_avg,
             max_fw_eff,
         );
-        let tau_em = self.motor.em_torque_from_dq(i_d_avg, i_avg);
+        let tau_em = self
+            .motor
+            .em_torque_from_dq_at(i_d_avg, i_avg, cur.winding_temp_k);
 
         let b_grease = self.friction.viscous_nms_rad
             * self.friction.grease_viscosity_scale(cur.winding_temp_k);
@@ -3359,6 +3722,7 @@ impl DrivetrainSpec {
                 ],
                 cogging_count: 1,
                 copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
                 t_ref_k: KELVIN_AT_20C,
                 r_th_k_per_w: 2.2,
                 c_th_j_per_k: 95.0,
@@ -3446,6 +3810,7 @@ impl DrivetrainSpec {
                 ],
                 cogging_count: 1,
                 copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
                 t_ref_k: KELVIN_AT_20C,
                 r_th_k_per_w: 1.8,
                 c_th_j_per_k: 130.0,
@@ -3530,6 +3895,7 @@ impl DrivetrainSpec {
                 ],
                 cogging_count: 1,
                 copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
                 t_ref_k: KELVIN_AT_20C,
                 r_th_k_per_w: 1.5,
                 c_th_j_per_k: 180.0,
@@ -3601,6 +3967,7 @@ impl DrivetrainSpec {
                 ],
                 cogging_count: 1,
                 copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
                 t_ref_k: KELVIN_AT_20C,
                 r_th_k_per_w: 1.4,
                 c_th_j_per_k: 160.0,
@@ -3670,6 +4037,7 @@ impl DrivetrainSpec {
                 ],
                 cogging_count: 1,
                 copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
                 t_ref_k: KELVIN_AT_20C,
                 r_th_k_per_w: 2.0,
                 c_th_j_per_k: 95.0,
@@ -3732,6 +4100,7 @@ impl DrivetrainSpec {
                 cogging: [CoggingHarmonic::default(); MAX_COGGING_HARMONICS],
                 cogging_count: 0,
                 copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
                 t_ref_k: KELVIN_AT_20C,
                 r_th_k_per_w: 1.5,
                 c_th_j_per_k: 175.0,
@@ -3803,6 +4172,7 @@ impl DrivetrainSpec {
                 cogging: [CoggingHarmonic::default(); MAX_COGGING_HARMONICS],
                 cogging_count: 0,
                 copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
                 t_ref_k: KELVIN_AT_20C,
                 r_th_k_per_w: 8.5,
                 c_th_j_per_k: 18.0,
@@ -3890,6 +4260,7 @@ impl DrivetrainSpec {
                 ],
                 cogging_count: 1,
                 copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
                 t_ref_k: KELVIN_AT_20C,
                 r_th_k_per_w: 1.1,
                 c_th_j_per_k: 240.0,
@@ -3927,12 +4298,176 @@ impl DrivetrainSpec {
         }
     }
 
+    /// Representative Tesla Optimus–class compact inverted planetary roller screw linear
+    /// ankle/forearm actuator (`lead = 1.5 mm/rev`, `d_m = 8 mm`, rolling thread `mu = 0.010`
+    /// -> ~85.6%/83.2% forward/backdrive efficiency, `2.2 kN` peak force, `210 mm / 36 mm`
+    /// pushrod crank-slider linkage, `0.35 N·m` holding brake, NdFeB thermal flux derating).
+    #[must_use]
+    pub fn optimus_linear_ankle_roller_screw_class() -> Self {
+        Self {
+            motor: PmsmMotorParams {
+                rotor_inertia_kg_m2: 1.8e-5,
+                torque_constant_nm_per_a: 0.052,
+                back_emf_v_s_per_rad: 0.052,
+                phase_resistance_ohm: 0.34,
+                q_inductance_h: 2.0e-4,
+                d_inductance_h: 0.0,
+                pole_pairs: 10.0,
+                bus_voltage_v: 52.0,
+                peak_current_a: 18.0,
+                continuous_current_a: 6.5,
+                magnetic_saturation_current_a: 30.0,
+                current_loop_bandwidth_hz: 1_800.0,
+                max_field_weakening_current_a: 0.0,
+                iron_loss_nm: 0.005,
+                eddy_loss_nms_rad: 8.0e-6,
+                cogging: [
+                    CoggingHarmonic {
+                        order: 20.0,
+                        amplitude_nm: 0.004,
+                        phase_rad: 0.0,
+                    },
+                    CoggingHarmonic::default(),
+                ],
+                cogging_count: 1,
+                copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
+                t_ref_k: KELVIN_AT_20C,
+                r_th_k_per_w: 2.8,
+                c_th_j_per_k: 72.0,
+                t_amb_k: KELVIN_AT_25C,
+                t_derate_start_k: 373.15,
+                t_shutdown_k: 413.15,
+                gear_heat_fraction: 0.40,
+            },
+            friction: MotorFrictionParams {
+                coulomb_nm: 0.012,
+                static_nm: 0.018,
+                stribeck_vel_rad_s: 5.0,
+                viscous_nms_rad: 4.0e-5,
+                grease_temp_beta_per_k: 0.014,
+                t_ref_k: KELVIN_AT_25C,
+            },
+            transmission: TransmissionKind::RollerOrBallScrew {
+                lead_m_per_rev: 0.0015,
+                pitch_diameter_m: 0.008,
+                thread_friction_mu: 0.010,
+                preload_force_n: 55.0,
+                axial_stiffness_n_per_m: 9.5e6,
+                axial_damping_ns_per_m: 1_200.0,
+                axial_backlash_half_m: 0.0,
+                linkage: LinkageKinematics::TriangleCrank {
+                    pivot_to_base_m: 0.21,
+                    pivot_to_clevis_m: 0.036,
+                    neutral_angle_rad: 1.45,
+                    sign: 1.0,
+                },
+                peak_force_n: Some(2_200.0),
+            },
+            holding_brake_torque_nm: 0.35,
+            motor_encoder_bits: 0,
+            output_encoder_bits: 0,
+            max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
+        }
+    }
+
+    /// Representative KUKA LBR iiwa 14 R820 / DLR torque-controlled Axis-1 strain-wave
+    /// harmonic drive actuator (`N = 160`, 3-stage flexspline + integrated torque-sensor
+    /// compliance `13,000 / 17,500 / 22,000 N·m/rad`, 2x/4x KTE ripple, Dahl structural
+    /// hysteresis, `176 N·m` ratcheting rating, `1.2 N·m` power-off holding brake, and
+    /// 19-bit BiSS-C dual encoders tailored for [`DrivetrainCommand::TorqueFeedbackPd`]).
+    #[must_use]
+    pub fn kuka_iiwa_harmonic_j1_class() -> Self {
+        Self {
+            motor: PmsmMotorParams {
+                rotor_inertia_kg_m2: 5.5e-5,
+                torque_constant_nm_per_a: 0.125,
+                back_emf_v_s_per_rad: 0.125,
+                phase_resistance_ohm: 0.32,
+                q_inductance_h: 3.4e-4,
+                d_inductance_h: 0.0,
+                pole_pairs: 10.0,
+                bus_voltage_v: 48.0,
+                peak_current_a: 15.0,
+                continuous_current_a: 6.5,
+                magnetic_saturation_current_a: 28.0,
+                current_loop_bandwidth_hz: 1_500.0,
+                max_field_weakening_current_a: 0.0,
+                iron_loss_nm: 0.009,
+                eddy_loss_nms_rad: 1.8e-5,
+                cogging: [
+                    CoggingHarmonic {
+                        order: 20.0,
+                        amplitude_nm: 0.007,
+                        phase_rad: 0.0,
+                    },
+                    CoggingHarmonic::default(),
+                ],
+                cogging_count: 1,
+                copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
+                t_ref_k: KELVIN_AT_20C,
+                r_th_k_per_w: 1.9,
+                c_th_j_per_k: 145.0,
+                t_amb_k: KELVIN_AT_25C,
+                t_derate_start_k: 373.15,
+                t_shutdown_k: 408.15,
+                gear_heat_fraction: 0.35,
+            },
+            friction: MotorFrictionParams {
+                coulomb_nm: 0.042,
+                static_nm: 0.065,
+                stribeck_vel_rad_s: 3.5,
+                viscous_nms_rad: 1.8e-4,
+                grease_temp_beta_per_k: 0.022,
+                t_ref_k: KELVIN_AT_25C,
+            },
+            transmission: TransmissionKind::HarmonicDrive {
+                ratio: 160.0,
+                compliance: ComplianceLaw::PiecewiseThreeStage {
+                    k1: 13_000.0,
+                    k2: 17_500.0,
+                    k3: 22_000.0,
+                    theta1: 5.0e-4,
+                    theta2: 1.8e-3,
+                },
+                structural_damping: 12.0,
+                hysteresis_stiffness: 1_500.0,
+                hysteresis_torque: 1.4,
+                kte: [
+                    KteHarmonic {
+                        order: 2.0,
+                        amplitude: 2.2e-4,
+                        phase_rad: 0.0,
+                    },
+                    KteHarmonic {
+                        order: 4.0,
+                        amplitude: 4.8e-5,
+                        phase_rad: 0.35,
+                    },
+                    KteHarmonic::default(),
+                    KteHarmonic::default(),
+                ],
+                kte_count: 2,
+                efficiency_fwd: 0.80,
+                efficiency_back: 0.64,
+                ratcheting_torque_nm: Some(176.0),
+            },
+            holding_brake_torque_nm: 1.20,
+            motor_encoder_bits: 19,
+            output_encoder_bits: 19,
+            max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
+        }
+    }
+
     /// Construct a representative real-world robotics actuator preset by canonical name.
     ///
     /// Supported names:
     /// - `"harmonic_csf_20_100"` / `"csf_20_100"`
+    /// - `"kuka_iiwa_harmonic_j1"` / `"iiwa_j1"`
     /// - `"optimus_rotary_shoulder"`
     /// - `"optimus_linear_knee"`
+    /// - `"optimus_linear_ankle"` / `"optimus_linear_forearm"`
     /// - `"unitree_g1_qdd_knee"`
     /// - `"unitree_go2_qdd_hip"`
     /// - `"unitree_h1_m107_ipm_knee"` / `"unitree_h1_knee"` / `"m107_knee"`
@@ -3943,8 +4478,12 @@ impl DrivetrainSpec {
     pub fn from_preset_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "harmonic_csf_20_100" | "csf_20_100" => Some(Self::harmonic_drive_csf_20_100()),
+            "kuka_iiwa_harmonic_j1" | "iiwa_j1" => Some(Self::kuka_iiwa_harmonic_j1_class()),
             "optimus_rotary_shoulder" => Some(Self::optimus_rotary_shoulder_class()),
             "optimus_linear_knee" => Some(Self::optimus_linear_knee_roller_screw_class()),
+            "optimus_linear_ankle" | "optimus_linear_forearm" => {
+                Some(Self::optimus_linear_ankle_roller_screw_class())
+            }
             "unitree_g1_qdd_knee" => Some(Self::unitree_g1_qdd_knee_class()),
             "unitree_go2_qdd_hip" => Some(Self::unitree_go2_qdd_hip_class()),
             "unitree_h1_m107_ipm_knee" | "unitree_h1_knee" | "m107_knee" => {
@@ -4429,6 +4968,33 @@ fn validate_command(command: &DrivetrainCommand) -> Result<(), ControlError> {
             }
             Ok(())
         }
+        DrivetrainCommand::TorqueFeedbackPd {
+            target_q,
+            target_qd,
+            kp,
+            kd,
+            ff_torque,
+            torque_fb_gain,
+            torque_damp_s,
+        } => {
+            if !(target_q.is_finite()
+                && target_qd.is_finite()
+                && kp.is_finite()
+                && kp >= 0.0
+                && kd.is_finite()
+                && kd >= 0.0
+                && ff_torque.is_finite()
+                && torque_fb_gain.is_finite()
+                && torque_fb_gain >= 0.0
+                && torque_damp_s.is_finite()
+                && torque_damp_s >= 0.0)
+            {
+                return Err(ControlError::InvalidSample {
+                    what: "TorqueFeedbackPd requires finite targets/ff and nonnegative kp, kd, torque_fb_gain, torque_damp_s",
+                });
+            }
+            Ok(())
+        }
         DrivetrainCommand::BrakeHold => Ok(()),
     }
 }
@@ -4442,6 +5008,8 @@ fn requested_motor_current(
     moment_arm: f64,
     q_out: f64,
     qd_out: f64,
+    theta_meas: f64,
+    omega_m: f64,
     x_enc: f64,
     xd_enc: f64,
     temp_k: f64,
@@ -4486,6 +5054,30 @@ fn requested_motor_current(
                 tau_j / er
             })
         }
+        DrivetrainCommand::TorqueFeedbackPd {
+            target_q,
+            target_qd,
+            kp,
+            kd,
+            ff_torque,
+            torque_fb_gain,
+            torque_damp_s,
+        } => {
+            let tau_des = kp * (target_q - q_out) + kd * (target_qd - qd_out) + ff_torque;
+            let tau_cmd = if torque_fb_gain > 0.0 || torque_damp_s > 0.0 {
+                let (tau_meas, tau_dot) = dual_encoder_measured_torque_and_rate(
+                    transmission,
+                    theta_meas,
+                    omega_m,
+                    q_out,
+                    qd_out,
+                )?;
+                tau_des + torque_fb_gain * (tau_des - tau_meas) - torque_damp_s * tau_dot
+            } else {
+                tau_des
+            };
+            eff_ratio_opt.map(|er| tau_cmd / er)
+        }
     };
     let Some(tau_req) = tau_req_opt else {
         // Kinematic dead-center (`moment_arm == 0`): zero torque transfer capability.
@@ -4493,7 +5085,7 @@ fn requested_motor_current(
     };
     let i_req = motor.current_from_em_torque_mtpa(tau_req, temp_k, max_fw_a);
     let i_d_mtpa = motor.mtpa_d_current_with_cap(i_req, temp_k, max_fw_a);
-    let achieved_tau = motor.em_torque_from_dq(i_d_mtpa, i_req);
+    let achieved_tau = motor.em_torque_from_dq_at(i_d_mtpa, i_req, temp_k);
     let clipped_mag = (achieved_tau - tau_req).abs() > 1.0e-11 * (1.0 + tau_req.abs());
     Ok((i_req, clipped_mag))
 }
@@ -4974,6 +5566,7 @@ impl Component for DrivetrainComponent {
         }
         words.extend([
             canon_zero(m.copper_alpha_per_k).to_bits(),
+            canon_zero(m.magnet_alpha_per_k).to_bits(),
             canon_zero(m.t_ref_k).to_bits(),
             canon_zero(m.r_th_k_per_w).to_bits(),
             canon_zero(m.c_th_j_per_k).to_bits(),

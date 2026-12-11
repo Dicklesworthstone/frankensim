@@ -370,8 +370,8 @@ fn unitree_g1_pmsm_voltage_envelope_backlash_deadzone_and_thermal_derating() {
     //    full saturated torque at stall, rolls off at high speed along exact dq voltage circle,
     //    drops to 0 motoring torque at no-load speed while regenerative braking stays strong.
     let (lo0, hi0) = g1.motor_torque_bounds(0.0, t_amb);
-    let linear_peak = g1.motor.peak_current_a * g1.motor.torque_constant_nm_per_a;
-    let sat_peak = g1.motor.em_torque_from_current(g1.motor.peak_current_a);
+    let linear_peak = g1.motor.peak_current_a * g1.motor.torque_constant_at(t_amb);
+    let sat_peak = g1.motor.em_torque_from_current_at(g1.motor.peak_current_a, t_amb);
     assert!(
         sat_peak < linear_peak && sat_peak > 0.75 * linear_peak,
         "Unitree G1 M107 peak torque should show ~15-20% soft magnetic saturation: {sat_peak} vs linear {linear_peak}"
@@ -379,7 +379,7 @@ fn unitree_g1_pmsm_voltage_envelope_backlash_deadzone_and_thermal_derating() {
     assert!((hi0 - sat_peak).abs() < 1.0e-12);
     assert!((lo0 + sat_peak).abs() < 1.0e-12);
 
-    let omega_nl = g1.motor.bus_voltage_v / g1.motor.back_emf_v_s_per_rad;
+    let omega_nl = g1.motor.bus_voltage_v / g1.motor.back_emf_at(t_amb);
     let (_lo_mid, hi_mid) = g1.motor_torque_bounds(0.8 * omega_nl, t_amb);
     let (lo_nl, hi_nl) = g1.motor_torque_bounds(omega_nl, t_amb);
     let r_amb = g1.motor.resistance_at(t_amb);
@@ -387,7 +387,7 @@ fn unitree_g1_pmsm_voltage_envelope_backlash_deadzone_and_thermal_derating() {
     let expected_i_lo_nl =
         (-2.0 * r_amb * g1.motor.bus_voltage_v / (r_amb * r_amb + xq_nl * xq_nl))
             .clamp(-g1.motor.peak_current_a, g1.motor.peak_current_a);
-    let expected_tau_lo_nl = g1.motor.em_torque_from_current(expected_i_lo_nl);
+    let expected_tau_lo_nl = g1.motor.em_torque_from_current_at(expected_i_lo_nl, t_amb);
     assert!(hi_mid > 0.0 && hi_mid < hi0, "voltage limit must roll off motoring torque: {hi_mid} vs {hi0}");
     assert!(hi_nl.abs() < 1.0e-12, "motoring torque must hit 0 at no-load speed, got {hi_nl}");
     assert!(
@@ -517,6 +517,7 @@ fn first_law_energy_closure_with_kte_and_fail_closed_validation() {
             cogging: Default::default(),
             cogging_count: 0,
             copper_alpha_per_k: 0.0,
+            magnet_alpha_per_k: 0.0,
             t_ref_k: 293.15,
             r_th_k_per_w: 0.0,
             c_th_j_per_k: 0.0,
@@ -624,6 +625,7 @@ fn qdd_steady_speed_mesh_ripple_has_zero_spike_and_exact_lagrangian_energy_closu
             cogging: Default::default(),
             cogging_count: 0,
             copper_alpha_per_k: 0.0,
+            magnet_alpha_per_k: 0.0,
             t_ref_k: 293.15,
             r_th_k_per_w: 0.0,
             c_th_j_per_k: 0.0,
@@ -752,9 +754,9 @@ fn dahl_hysteresis_exact_first_law_energy_closure_and_pmsm_dq_rl_regen_physics()
     let g1 = DrivetrainSpec::unitree_g1_qdd_knee_class();
     let t_amb = g1.motor.t_amb_k;
     let r = g1.motor.resistance_at(t_amb);
-    let omega_80 = 0.8 * (g1.motor.bus_voltage_v / g1.motor.back_emf_v_s_per_rad);
+    let omega_80 = 0.8 * (g1.motor.bus_voltage_v / g1.motor.back_emf_at(t_amb));
     let x_q = g1.motor.pole_pairs * omega_80 * g1.motor.q_inductance_h;
-    let e_80 = g1.motor.back_emf_v_s_per_rad * omega_80;
+    let e_80 = g1.motor.back_emf_at(t_amb) * omega_80;
     let (i_lo, i_hi) = g1.motor.current_bounds(omega_80, t_amb);
     // Verify i_hi satisfies the exact voltage circle (R i + E)^2 + (X_q i)^2 == V_bus^2!
     let v_mag_sq = (r * i_hi + e_80).powi(2) + (x_q * i_hi).powi(2);
@@ -767,7 +769,7 @@ fn dahl_hysteresis_exact_first_law_energy_closure_and_pmsm_dq_rl_regen_physics()
 
     // Overspeed backdriving (> 1.15 * omega_nl) with 0 current request -> diode regen brakes rotor
     // and pushes net electrical energy BACK into DC bus (electrical_input_j < 0)!
-    let omega_over = 1.15 * (g1.motor.bus_voltage_v / g1.motor.back_emf_v_s_per_rad);
+    let omega_over = 1.15 * (g1.motor.bus_voltage_v / g1.motor.back_emf_at(t_amb));
     let st_over = DrivetrainState {
         motor_pos_rad: 0.0,
         motor_vel_rad_s: omega_over,
@@ -1372,7 +1374,7 @@ fn foc_field_weakening_extends_qdd_speed_with_exact_dq_circle_and_first_law_clos
 
     let t_amb = g1_fw.motor.t_amb_k;
     let v_bus = g1_fw.motor.bus_voltage_v;
-    let omega_nl = v_bus / g1_fw.motor.back_emf_v_s_per_rad;
+    let omega_nl = v_bus / g1_fw.motor.back_emf_at(t_amb);
     let omega_high = 1.35 * omega_nl;
 
     let (lo_mtpa, hi_mtpa) = g1_mtpa.motor.current_bounds(omega_high, t_amb);
@@ -1394,7 +1396,7 @@ fn foc_field_weakening_extends_qdd_speed_with_exact_dq_circle_and_first_law_clos
     assert!(id_test < -5.0 && id_test >= -20.0);
     let r = g1_fw.motor.resistance_at(t_amb);
     let x = g1_fw.motor.pole_pairs * omega_high * g1_fw.motor.q_inductance_h;
-    let e = g1_fw.motor.back_emf_v_s_per_rad * omega_high;
+    let e = g1_fw.motor.back_emf_at(t_amb) * omega_high;
     let v_d = r * id_test - x * iq_test;
     let v_q = r * iq_test + e + x * id_test;
     let v_mag = (v_d * v_d + v_q * v_q).sqrt();
@@ -1511,11 +1513,40 @@ fn ipm_saliency_mtpa_reluctance_torque_and_first_law_closure() {
         .mtpa_d_current_with_cap(iq_ipm, t_amb, ipm.motor.max_field_weakening_current_a);
     assert!(id_ipm < -1.0, "IPM MTPA must inject negative i_d, got {id_ipm}");
     let i_mag = (iq_ipm * iq_ipm + id_ipm * id_ipm).sqrt();
-    let tau_ipm = ipm.motor.em_torque_from_dq(id_ipm, iq_ipm);
-    let tau_spm = spm.motor.em_torque_from_current(i_mag);
+    let tau_ipm = ipm.motor.em_torque_from_dq_at(id_ipm, iq_ipm, t_amb);
+    let tau_spm = spm.motor.em_torque_from_current_at(i_mag, t_amb);
     assert!(
         tau_ipm > tau_spm,
         "IPM reluctance torque at |I|={i_mag:.2} A ({tau_ipm:.4} N·m) must beat SPM ({tau_spm:.4} N·m)"
+    );
+
+    // 1b. Regression for Wave 115 fresh-eyes Bugs #1 and #2:
+    //     - `torque_bounds(0, T)` on salient IPM must capture full MTPA reluctance stall peak
+    //       (> 15% above isotropic SPM peak, not `i_d = 0`!).
+    //     - Requesting 99% of stall peak torque via `current_from_em_torque_mtpa` must hit
+    //       within 1e-6 without early coarse-grid clipping!
+    let (ipm_lo_0, ipm_hi_0) = ipm.motor.torque_bounds(0.0, t_amb);
+    let (spm_lo_0, spm_hi_0) = spm.motor.torque_bounds(0.0, t_amb);
+    assert!(
+        (ipm_lo_0 + ipm_hi_0).abs() < 1.0e-12
+            && ipm_hi_0 > spm_hi_0 * 1.15,
+        "IPM stall torque_bounds ({ipm_lo_0:.3}, {ipm_hi_0:.3}) must exceed SPM ({spm_lo_0:.3}, {spm_hi_0:.3}) by >15%"
+    );
+    let near_peak_req = 0.99 * ipm_hi_0;
+    let iq_near = ipm.motor.current_from_em_torque_mtpa(
+        near_peak_req,
+        t_amb,
+        ipm.motor.max_field_weakening_current_a,
+    );
+    let id_near = ipm.motor.mtpa_d_current_with_cap(
+        iq_near,
+        t_amb,
+        ipm.motor.max_field_weakening_current_a,
+    );
+    let tau_near = ipm.motor.em_torque_from_dq_at(id_near, iq_near, t_amb);
+    assert!(
+        (tau_near - near_peak_req).abs() < 1.0e-6,
+        "99% peak IPM MTPA solve must not clip early: got {tau_near:.6}, want {near_peak_req:.6}"
     );
 
     // 2. For identical requested torque (18 N·m motor-side), IPM MTPA uses strictly less
@@ -1531,12 +1562,12 @@ fn ipm_saliency_mtpa_reluctance_torque_and_first_law_closure() {
         t_amb,
         ipm.motor.max_field_weakening_current_a,
     );
-    let tau_check = ipm.motor.em_torque_from_dq(id_req_ipm, iq_req_ipm);
+    let tau_check = ipm.motor.em_torque_from_dq_at(id_req_ipm, iq_req_ipm, t_amb);
     assert!(
         (tau_check - tau_req).abs() < 1.0e-9,
         "MTPA inverse torque solve must close: got {tau_check}, want {tau_req}"
     );
-    let iq_req_spm = spm.motor.current_from_em_torque(tau_req);
+    let iq_req_spm = spm.motor.current_from_em_torque_at(tau_req, t_amb);
     assert!(
         iq_req_ipm * iq_req_ipm + id_req_ipm * id_req_ipm < iq_req_spm * iq_req_spm,
         "IPM MTPA i²={} must be strictly less than SPM i²={}",
@@ -1546,7 +1577,7 @@ fn ipm_saliency_mtpa_reluctance_torque_and_first_law_closure() {
 
     // 3. Exact tilted IPM voltage ellipse check at high speed + exact First-Law closure across
     //    motoring, field weakening, and regenerative braking.
-    let omega_hi = 225.0; // bemf = 0.24 * 225 = 54 V > 52 V bus!
+    let omega_hi = 225.0; // bemf = K_e(T) * 225 > 52 V bus!
     let (i_lo, i_hi) = ipm.motor.current_bounds(omega_hi, t_amb);
     assert!(
         i_hi > 5.0,
@@ -1558,7 +1589,7 @@ fn ipm_saliency_mtpa_reluctance_torque_and_first_law_closure() {
     let r_t = ipm.motor.resistance_at(t_amb);
     let x_q = ipm.motor.pole_pairs * omega_hi * ipm.motor.q_inductance_h;
     let x_d = ipm.motor.pole_pairs * omega_hi * ipm.motor.effective_d_inductance_h();
-    let bemf = ipm.motor.back_emf_v_s_per_rad * omega_hi;
+    let bemf = ipm.motor.back_emf_at(t_amb) * omega_hi;
     let v_d = r_t * id_hi - x_q * i_hi;
     let v_q = r_t * i_hi + bemf + x_d * id_hi;
     let v_norm = (v_d * v_d + v_q * v_q).sqrt();
@@ -1717,6 +1748,220 @@ fn dead_battery_freewheeling_holding_brake_and_dual_encoder_torque_sensor() {
         err_14 > 0.1 && err_19 < err_14 * 0.15,
         "14-bit dual encoder torque error ({err_14:.4} N·m) must exceed 19-bit BiSS-C ({err_19:.4} N·m)"
     );
+}
+
+#[test]
+fn ndfeb_magnet_thermal_derating_feedback_and_first_law_closure() {
+    // Compare cold (20 °C = 293.15 K) vs hot (95 °C = 368.15 K, +75 K) Optimus shoulder
+    // actuator holding identical electromagnetic torque (0.80 N·m motor-side, ~80 N·m joint)
+    // with sintered NdFeB magnet flux derating (`-0.11 %/K`) vs copper-only (`magnet_alpha = 0`):
+    //   1. Hot NdFeB flux drops by `75 * 0.0011 = 8.25%` (`K_t(T)` and `K_e(T)` scale equally).
+    //   2. Hot holding current rises by `~1 / 0.9175 = +9.0%` over cold/copper-only, amplifying
+    //      `I² R(T)` copper loss by `~(1 + 0.00393*75) / 0.9175² ≈ +53.8%` vs cold (and `+18.8%`
+    //      extra heat over copper-only heating at the same 95 °C!).
+    //   3. Hot no-load speed `V_bus / K_e(T)` rises above cold no-load speed!
+    //   4. First-Law energy balance still closes to `< 1e-11` during dynamic hot motoring!
+    let mut spec_ndfeb = DrivetrainSpec::optimus_rotary_shoulder_class();
+    spec_ndfeb.motor.current_loop_bandwidth_hz = 0.0; // algebraic steady current comparison
+    let spec_cu_only = spec_ndfeb.with_magnet_temp_coeff(0.0);
+    spec_ndfeb.validate().unwrap();
+    spec_cu_only.validate().unwrap();
+
+    let t_cold = spec_ndfeb.motor.t_ref_k; // 293.15 K (20 °C)
+    let t_hot = t_cold + 75.0; // 368.15 K (95 °C, just below 100 °C current derating knee)
+    assert!((spec_ndfeb.motor.magnet_flux_scale(t_cold) - 1.0).abs() < 1.0e-12);
+    assert!((spec_ndfeb.motor.magnet_flux_scale(t_hot) - (1.0 - 75.0 * 0.0011)).abs() < 1.0e-12);
+    assert!(
+        spec_ndfeb.motor.bus_voltage_v / spec_ndfeb.motor.back_emf_at(t_hot)
+            > spec_ndfeb.motor.bus_voltage_v / spec_ndfeb.motor.back_emf_at(t_cold) * 1.08,
+        "hot NdFeB no-load speed must rise by >8% when magnet flux weakens"
+    );
+
+    let mut st_cold = spec_ndfeb.initial_state(0.0, 0.0).unwrap();
+    st_cold.winding_temp_k = t_cold;
+    let mut st_hot_ndfeb = st_cold;
+    st_hot_ndfeb.winding_temp_k = t_hot;
+    let st_hot_cu = st_hot_ndfeb;
+
+    let cmd = DrivetrainCommand::MotorTorqueNm(0.80);
+    let dt = 0.002;
+    let (_, r_cold) = spec_ndfeb.step(&st_cold, cmd, 0.0, 0.0, dt).unwrap();
+    let (_, r_hot_cu) = spec_cu_only.step(&st_hot_cu, cmd, 0.0, 0.0, dt).unwrap();
+    let (_, r_hot_ndfeb) = spec_ndfeb.step(&st_hot_ndfeb, cmd, 0.0, 0.0, dt).unwrap();
+
+    assert!(
+        (r_hot_ndfeb.motor_em_torque_nm - 0.80).abs() < 1.0e-6
+            && r_hot_ndfeb.motor_current_a > r_hot_cu.motor_current_a * 1.08,
+        "hot NdFeB must draw >8% more current ({}) than copper-only ({}) to hold 0.80 N·m",
+        r_hot_ndfeb.motor_current_a,
+        r_hot_cu.motor_current_a
+    );
+    let cu_ratio_vs_cold = r_hot_ndfeb.copper_loss_j / r_cold.copper_loss_j;
+    let cu_ratio_vs_cu_only = r_hot_ndfeb.copper_loss_j / r_hot_cu.copper_loss_j;
+    assert!(
+        cu_ratio_vs_cold > 1.50 && cu_ratio_vs_cu_only > 1.18,
+        "coupled Cu+NdFeB thermal runaway must amplify copper loss >1.50x vs cold ({cu_ratio_vs_cold:.3}x) and >1.18x vs Cu-only ({cu_ratio_vs_cu_only:.3}x)"
+    );
+
+    // Dynamic First-Law closure on full RL + thermal NdFeB IPM knee starting hot (90 °C):
+    let ipm = DrivetrainSpec::unitree_h1_m107_ipm_knee_class();
+    let mut st = ipm.initial_state(0.0, 4.0).unwrap();
+    st.winding_temp_k = 363.15;
+    let mut q = 0.0;
+    let mut max_rel = 0.0_f64;
+    for k in 0..30 {
+        let qd = 4.0 + 2.0 * ((k as f64) * 0.2).sin();
+        let e0 = ipm.evaluate_output(&st, q, qd).unwrap().elastic_stored_j
+            + 0.5 * ipm.motor.rotor_inertia_kg_m2 * st.motor_vel_rad_s * st.motor_vel_rad_s
+            + ipm.motor.cogging_potential_j(st.motor_pos_rad)
+            + 0.5 * ipm.motor.q_inductance_h * st.motor_current_a * st.motor_current_a;
+        let (next, rec) = ipm
+            .step(&st, DrivetrainCommand::JointTorque(110.0), q, qd, 0.001)
+            .unwrap();
+        let e1 = rec.total_stored_j();
+        let lhs = rec.electrical_input_j - rec.output_mechanical_work_j;
+        let rhs = (e1 - e0) + rec.total_dissipated_j();
+        max_rel = max_rel.max((lhs - rhs).abs() / (1.0 + lhs.abs() + rhs.abs()));
+        q += qd * 0.001;
+        st = next;
+    }
+    assert!(
+        max_rel < 1.0e-11,
+        "hot NdFeB dynamic First-Law energy residual too large: {max_rel:.3e}"
+    );
+}
+
+#[test]
+fn torque_feedback_pd_rejects_harmonic_friction_and_optimus_ankle_preset() {
+    // 1. Validate both new Wave 115 canonical presets & lookup names:
+    let ankle = DrivetrainSpec::optimus_linear_ankle_roller_screw_class();
+    let iiwa = DrivetrainSpec::kuka_iiwa_harmonic_j1_class();
+    ankle.validate().expect("Optimus ankle roller screw valid");
+    iiwa.validate().expect("KUKA iiwa J1 harmonic valid");
+    assert_eq!(DrivetrainSpec::from_preset_name("optimus_linear_ankle"), Some(ankle));
+    assert_eq!(DrivetrainSpec::from_preset_name("optimus_linear_forearm"), Some(ankle));
+    assert_eq!(DrivetrainSpec::from_preset_name("kuka_iiwa_harmonic_j1"), Some(iiwa));
+    assert_eq!(DrivetrainSpec::from_preset_name("iiwa_j1"), Some(iiwa));
+    let (eta_f, eta_b) = ankle.effective_efficiencies();
+    assert!(
+        eta_f > 0.80 && eta_b > 0.78,
+        "Optimus ankle inverted roller screw must be high-efficiency & backdrivable: ({eta_f:.3}, {eta_b:.3})"
+    );
+
+    // 2. TorqueFeedbackPd with torque_fb_gain == 0.0 is bit-identical to JointPd:
+    let st0 = iiwa.initial_state(0.0, 0.0).unwrap();
+    let (st_pd, rec_pd) = iiwa
+        .step(
+            &st0,
+            DrivetrainCommand::JointPd {
+                target_q: 0.05,
+                target_qd: 0.0,
+                kp: 400.0,
+                kd: 20.0,
+                ff_torque: 12.0,
+            },
+            0.0,
+            0.0,
+            0.002,
+        )
+        .unwrap();
+    let (st_tf0, rec_tf0) = iiwa
+        .step(
+            &st0,
+            DrivetrainCommand::TorqueFeedbackPd {
+                target_q: 0.05,
+                target_qd: 0.0,
+                kp: 400.0,
+                kd: 20.0,
+                ff_torque: 12.0,
+                torque_fb_gain: 0.0,
+                torque_damp_s: 0.0,
+            },
+            0.0,
+            0.0,
+            0.002,
+        )
+        .unwrap();
+    assert_eq!(st_pd, st_tf0);
+    assert_eq!(rec_pd, rec_tf0);
+
+    // 3. Active backdrivability / friction & KTE-resonance rejection on KUKA iiwa J1 (160:1):
+    //    External motion drives the joint at `qd = 0.25 rad/s` (right across the 2x/4x KTE
+    //    flexspline resonance band!) while commanding zero desired torque (`kp=0, kd=0, ff=0`,
+    //    gravity-compensated free-float mode!).
+    //    - Open-loop `JointPd` (`K_tau=0, K_s=0`): user feels full 160:1 Stribeck + grease drag +
+    //      KTE resonance peak (> 14 N·m mean, > 30 N·m peak!).
+    //    - Proportional-only `TorqueFeedbackPd` (`K_tau=2.0, K_s=0`): cuts mean drag, while
+    //      Albu-Schäffer passivity damping (`K_tau=2.0, K_s=0.006 s`) ALSO damps the 4x KTE
+    //      flexspline resonance, slashing BOTH mean drag (> 2.5x) and peak ripple (> 3x)!
+    let run_free_float = |spec: DrivetrainSpec, k_tau: f64, k_s: f64| -> (f64, f64) {
+        let mut st = spec.initial_state(0.0, 0.0).unwrap();
+        let mut q = 0.0;
+        let qd = 0.25;
+        let dt = 0.002;
+        let mut sum_abs_tau = 0.0;
+        let mut n_samples = 0usize;
+        let mut max_tau = 0.0_f64;
+        for step in 0..80 {
+            let cmd = DrivetrainCommand::TorqueFeedbackPd {
+                target_q: 0.0,
+                target_qd: 0.0,
+                kp: 0.0,
+                kd: 0.0,
+                ff_torque: 0.0,
+                torque_fb_gain: k_tau,
+                torque_damp_s: k_s,
+            };
+            let (next, rec) = spec.step(&st, cmd, q, qd, dt).unwrap();
+            if step >= 30 {
+                sum_abs_tau += rec.output_torque_nm.abs();
+                max_tau = max_tau.max(rec.output_torque_nm.abs());
+                n_samples += 1;
+            }
+            q += qd * dt;
+            st = next;
+        }
+        (sum_abs_tau / (n_samples as f64), max_tau)
+    };
+    let (mean_open, max_open) = run_free_float(iiwa, 0.0, 0.0);
+    let (mean_p, max_p) = run_free_float(iiwa, 2.0, 0.0);
+    let (mean_fb, max_fb) = run_free_float(iiwa, 2.0, 0.006);
+    assert!(
+        mean_open > 10.0
+            && mean_p < mean_open * 0.65
+            && mean_fb < mean_open / 2.5
+            && max_fb < max_p * 0.6
+            && max_fb < max_open / 3.0,
+        "TorqueFeedbackPd (K_tau=2.0, K_s=6ms) must slash backdrive drag & 4x KTE resonance: open=({mean_open:.3}, max {max_open:.3}), p_only=({mean_p:.3}, max {max_p:.3}), damped=({mean_fb:.3}, max {max_fb:.3})"
+    );
+
+    // 4. Reject negative torque_fb_gain or torque_damp_s cleanly:
+    assert!(matches!(
+        DrivetrainCommand::TorqueFeedbackPd {
+            target_q: 0.0,
+            target_qd: 0.0,
+            kp: 10.0,
+            kd: 1.0,
+            ff_torque: 0.0,
+            torque_fb_gain: -0.5,
+            torque_damp_s: 0.0,
+        }
+        .validate(),
+        Err(ControlError::InvalidSample { .. })
+    ));
+    assert!(matches!(
+        DrivetrainCommand::TorqueFeedbackPd {
+            target_q: 0.0,
+            target_qd: 0.0,
+            kp: 10.0,
+            kd: 1.0,
+            ff_torque: 0.0,
+            torque_fb_gain: 1.0,
+            torque_damp_s: -0.001,
+        }
+        .validate(),
+        Err(ControlError::InvalidSample { .. })
+    ));
 }
 
 #[cfg(feature = "component")]
@@ -1892,5 +2137,195 @@ mod shared_dc_bus_component_tests {
             assert_eq!(*sys.state::<f64>(motor_sink).unwrap(), motor_t_end);
             assert_eq!(*sys.state::<DrivetrainComponentState>(drive).unwrap(), drive_end);
         });
+    }
+
+    #[test]
+    fn multi_joint_shared_dc_bus_regen_power_sharing_on_fs_system() {
+        // Live 8-node `fs-system` bond graph proving cross-joint regenerative power sharing:
+        //   ONE `SharedDcBusComponent` (Optimus 52 V pack) supplies TWO `DrivetrainComponent`s
+        //   simultaneously on a single `common_effort` electrical bus:
+        //     - Joint A: `optimus_rotary_shoulder_class()` motoring aggressively (`+110 N·m`)
+        //     - Joint B: `unitree_h1_m107_ipm_knee_class()` regeneratively braking a fast-spinning
+        //                leg (`omega_0 = +12 rad/s`, torque command `-140 N·m`)!
+        //   Compare against an identical single-joint system (Joint A alone on the same pack):
+        //     - Joint B's regenerative power flows directly across the `common_effort` DC bus into
+        //       Joint A, strictly lifting bus voltage and reducing net battery SoC depletion!
+        //     - Both systems execute cleanly with 0-ULP checkpoint/restore parity.
+        let pack_spec = SharedDcBusSpec::optimus_52v_pack();
+        let gate = CancelGate::new_clock_free();
+
+        let run_case = |with_regen_joint: bool| -> (SharedDcBusState, f64, f64) {
+            let bus_comp = SharedDcBusComponent::new(pack_spec).unwrap();
+            let bus_st0 = bus_comp.initial_state(0.75).unwrap();
+            let shoulder_comp = DrivetrainComponent::new(
+                DrivetrainSpec::optimus_rotary_shoulder_class(),
+                DrivetrainComponentMode::JointTorque,
+            )
+            .unwrap();
+            let shoulder_st0 = shoulder_comp.initial_state(0.0, 2.0).unwrap();
+
+            with_cx(&gate, |cx| {
+                let mut builder = SystemBuilder::new();
+                let battery = builder
+                    .add_with_tangent("battery", bus_comp, bus_st0)
+                    .unwrap();
+                let pack_sink = builder
+                    .add_with_tangent("pack_sink", HeatCapacity::new(600.0).unwrap(), 298.15_f64)
+                    .unwrap();
+                let motor_sink = builder
+                    .add_with_tangent("motor_sink", HeatCapacity::new(600.0).unwrap(), 298.15_f64)
+                    .unwrap();
+                let arm = builder
+                    .add_with_tangent(
+                        "arm",
+                        Mass::in_domain(PortKind::RotationalTorqueAngularVelocity, 0.8).unwrap(),
+                        Motion {
+                            position_m: 0.0,
+                            velocity_m_s: 2.0,
+                        },
+                    )
+                    .unwrap();
+                let cmd_a = builder
+                    .add_with_tangent(
+                        "cmd_a",
+                        SignalSource::new(vec![Waveform::constant(110.0).unwrap()]).unwrap(),
+                        SignalClock::default(),
+                    )
+                    .unwrap();
+                let drive_a = builder
+                    .add_with_tangent("shoulder", shoulder_comp, shoulder_st0)
+                    .unwrap();
+
+                let drive_a_elec = builder.port(drive_a, "electrical").unwrap();
+                let drive_a_heat = builder.port(drive_a, "heat").unwrap();
+                let bat_heat = builder.port(battery, "heat").unwrap();
+
+                builder
+                    .common_flow(
+                        builder.port(arm, "p").unwrap(),
+                        &[builder.port(drive_a, "shaft").unwrap()],
+                    )
+                    .unwrap();
+                builder
+                    .signal(
+                        builder.port(cmd_a, "output").unwrap(),
+                        builder.port(drive_a, "command").unwrap(),
+                    )
+                    .unwrap();
+                builder
+                    .common_effort(builder.port(pack_sink, "heat").unwrap(), &[bat_heat])
+                    .unwrap();
+
+                let mut elec_members = vec![drive_a_elec];
+                let mut heat_members = vec![drive_a_heat];
+                let mut leg_opt = None;
+                let mut drive_b_elec_opt = None;
+                let mut drive_b_heat_opt = None;
+
+                if with_regen_joint {
+                    let knee_comp = DrivetrainComponent::new(
+                        DrivetrainSpec::unitree_h1_m107_ipm_knee_class(),
+                        DrivetrainComponentMode::JointTorque,
+                    )
+                    .unwrap();
+                    let knee_st0 = knee_comp.initial_state(0.0, 12.0).unwrap();
+                    let leg = builder
+                        .add_with_tangent(
+                            "leg",
+                            Mass::in_domain(PortKind::RotationalTorqueAngularVelocity, 1.5).unwrap(),
+                            Motion {
+                                position_m: 0.0,
+                                velocity_m_s: 12.0,
+                            },
+                        )
+                        .unwrap();
+                    let cmd_b = builder
+                        .add_with_tangent(
+                            "cmd_b",
+                            SignalSource::new(vec![Waveform::constant(-140.0).unwrap()]).unwrap(),
+                            SignalClock::default(),
+                        )
+                        .unwrap();
+                    let drive_b = builder
+                        .add_with_tangent("knee_regen", knee_comp, knee_st0)
+                        .unwrap();
+                    let db_elec = builder.port(drive_b, "electrical").unwrap();
+                    let db_heat = builder.port(drive_b, "heat").unwrap();
+                    elec_members.push(db_elec);
+                    heat_members.push(db_heat);
+                    builder
+                        .common_flow(
+                            builder.port(leg, "p").unwrap(),
+                            &[builder.port(drive_b, "shaft").unwrap()],
+                        )
+                        .unwrap();
+                    builder
+                        .signal(
+                            builder.port(cmd_b, "output").unwrap(),
+                            builder.port(drive_b, "command").unwrap(),
+                        )
+                        .unwrap();
+                    leg_opt = Some(leg);
+                    drive_b_elec_opt = Some(db_elec);
+                    drive_b_heat_opt = Some(db_heat);
+                }
+
+                builder
+                    .common_effort(builder.port(battery, "electrical").unwrap(), &elec_members)
+                    .unwrap();
+                builder
+                    .common_effort(builder.port(motor_sink, "heat").unwrap(), &heat_members)
+                    .unwrap();
+
+                let mut sys = builder.seal().expect("valid multi-joint DC bus system");
+                assert!(sys.guess(drive_a_elec, &[bus_st0.bus_voltage_v]));
+                assert!(sys.guess(drive_a_heat, &[298.15]));
+                assert!(sys.guess(bat_heat, &[298.15]));
+                if let Some(p) = drive_b_elec_opt {
+                    assert!(sys.guess(p, &[bus_st0.bus_voltage_v]));
+                }
+                if let Some(p) = drive_b_heat_opt {
+                    assert!(sys.guess(p, &[298.15]));
+                }
+
+                for _ in 0..10 {
+                    sys.step(0.001, cx).expect("warmup");
+                }
+                let cp = sys.checkpoint().expect("cp");
+                for _ in 0..20 {
+                    sys.step(0.001, cx).expect("step");
+                }
+                let bat_end = *sys.state::<SharedDcBusState>(battery).unwrap();
+                let arm_vel = sys.state::<Motion>(arm).unwrap().velocity_m_s;
+                let leg_vel = leg_opt
+                    .map(|l| sys.state::<Motion>(l).unwrap().velocity_m_s)
+                    .unwrap_or(0.0);
+
+                // 0-ULP checkpoint/restore replay verification:
+                sys.restore(&cp).expect("restore");
+                for _ in 0..20 {
+                    sys.step(0.001, cx).expect("replay");
+                }
+                assert_eq!(*sys.state::<SharedDcBusState>(battery).unwrap(), bat_end);
+                assert_eq!(sys.state::<Motion>(arm).unwrap().velocity_m_s, arm_vel);
+                (bat_end, arm_vel, leg_vel)
+            })
+        };
+
+        let (bat_solo, arm_vel_solo, _) = run_case(false);
+        let (bat_shared, arm_vel_shared, leg_vel_shared) = run_case(true);
+        assert!(
+            arm_vel_solo > 3.0 && arm_vel_shared > 3.0 && leg_vel_shared < 10.5,
+            "shoulder must accelerate ({arm_vel_solo:.2} / {arm_vel_shared:.2}) while knee brakes leg from 12.0 down to {leg_vel_shared:.2}"
+        );
+        assert!(
+            bat_shared.soc_fraction > bat_solo.soc_fraction
+                && bat_shared.bus_voltage_v > bat_solo.bus_voltage_v + 0.5,
+            "regenerative knee on shared DC bus must lift SoC ({:.8} > {:.8}) and bus voltage ({:.3} V > {:.3} V)",
+            bat_shared.soc_fraction,
+            bat_solo.soc_fraction,
+            bat_shared.bus_voltage_v,
+            bat_solo.bus_voltage_v
+        );
     }
 }
