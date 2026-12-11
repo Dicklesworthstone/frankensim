@@ -3,15 +3,20 @@
 
 Usage:
   python3 make_session.py --spec SPEC.json --out SESSION_DIR
+  python3 make_session.py --spec SESSION_DIR/private.json --responses L*.json --out RESULT.json
+
+Give each listener only their single HTML file from participants/. Keep all
+other files private. Verify that the plotted pixels contain no source labels.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import html
 import json
 import platform
-import shutil
+import secrets
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -27,7 +32,7 @@ if str(INSTRGRADE_DIR) not in sys.path:
 if str(THIS_DIR) not in sys.path:
     sys.path.insert(0, str(THIS_DIR))
 
-from equivalence import SessionSpec, build_balanced_trials  # noqa: E402
+from equivalence import SessionSpec, analyze_session, build_balanced_trials  # noqa: E402
 from instrgrade import SR, highpass, hz_of, load, midi_of, onset, write_wav  # noqa: E402
 from psycho import evaluate_psycho_signal, resolve_psycho_bin  # noqa: E402
 
@@ -72,9 +77,11 @@ def match_audio_pair(
         o_real = 0
         o_ours = 0
 
-    max_samples = int(4 * SR)
+    max_samples = min(4 * SR, len(x_real), len(x_ours))
     x_real = np.asarray(x_real[:max_samples], dtype=np.float64)
     x_ours = np.asarray(x_ours[:max_samples], dtype=np.float64)
+    if any(not np.isfinite(x).all() or _rms_first_second(x) <= 1e-12 for x in (x_real, x_ours)):
+        raise ValueError("no common finite, audible matching window")
 
     requested_level = str(cfg.get("level", "loudness"))
     applied_level = "rms-1s"
@@ -115,6 +122,7 @@ def match_audio_pair(
         "level_method_requested": requested_level,
         "level_method": applied_level,
         "onset_aligned": onset_aligned,
+        "matched_samples": max_samples,
         "onset_samples_real": o_real,
         "onset_samples_ours": o_ours,
         "gain_real": float(g_real * scale),
@@ -131,10 +139,21 @@ def match_audio_pair(
     }
 
 
-def _render_html(spec: SessionSpec, trials: list[dict[str, Any]], spec_sha256: str) -> str:
-    """Render a self-contained static HTML+JS 2AFC session page that works from `file://`."""
-    # Redact ground-truth order/real_position from visual DOM while keeping trial metadata for export
-    trials_json = json.dumps(trials, indent=2)
+def _render_html(spec: SessionSpec, trials: list[dict[str, Any]], root: Path) -> str:
+    """Embed one listener's media in presentation order, without private metadata."""
+    media = {}
+    public = []
+    mime = "audio/wav" if spec.modality == "audio" else "image/png"
+    for trial in trials:
+        row = {"trial_id": trial["trial_id"], "modality": spec.modality}
+        for side in ("stimulus_a", "stimulus_b"):
+            name = trial[side]
+            if name not in media:
+                data = base64.b64encode((root / name).read_bytes()).decode("ascii")
+                media[name] = f"data:{mime};base64,{data}"
+            row[side] = name
+        public.append(row)
+    trials_json = json.dumps(public)
     family_esc = html.escape(spec.family)
     modality_esc = html.escape(spec.modality)
     return f"""<!DOCTYPE html>
@@ -154,56 +173,38 @@ def _render_html(spec: SessionSpec, trials: list[dict[str, Any]], spec_sha256: s
 </head>
 <body>
   <h1>Blind 2AFC Equivalence Session — {family_esc}</h1>
-  <p class="meta">Modality: <strong>{modality_esc}</strong> · Seed: <code>{spec.seed}</code> · Spec SHA-256: <code>{spec_sha256[:16]}…</code></p>
+  <p class="meta">Compare both {modality_esc} samples. Choose the real recording.</p>
   <div class="card">
-    <label for="listener-select">Listener ID (pseudonymous): </label>
-    <select id="listener-select"></select>
-    <span id="progress-label" style="margin-left: 1rem;"></span>
+    <span id="progress-label"></span>
   </div>
   <div id="trial-container" class="card"></div>
   <div class="card">
-    <button id="download-btn" class="primary">Download responses JSON</button>
+    <button id="download-btn" class="primary" disabled>Download responses JSON</button>
   </div>
 <script>
-const SPEC_SHA256 = {json.dumps(spec_sha256)};
+const MEDIA = {json.dumps(media)};
 const ALL_TRIALS = {trials_json};
-let responsesByTrial = {{}};
-
-const listeners = [...new Set(ALL_TRIALS.map(t => t.listener_id))];
-const selectEl = document.getElementById("listener-select");
-listeners.forEach(lid => {{
-  const opt = document.createElement("option");
-  opt.value = lid;
-  opt.textContent = lid;
-  selectEl.appendChild(opt);
-}});
-
-let currentIdx = 0;
-function activeTrials() {{
-  const lid = selectEl.value;
-  return ALL_TRIALS.filter(t => t.listener_id === lid);
-}}
+const responses = [];
 
 function renderCurrent() {{
-  const list = activeTrials();
   const prog = document.getElementById("progress-label");
   const box = document.getElementById("trial-container");
-  if (!list.length) {{
-    box.textContent = "No trials for listener.";
+  const tr = ALL_TRIALS[responses.length];
+  if (!tr) {{
+    prog.textContent = "All trials complete";
+    box.textContent = "Download your responses to save them.";
+    document.getElementById("download-btn").disabled = false;
     return;
   }}
-  if (currentIdx >= list.length) currentIdx = list.length - 1;
-  const tr = list[currentIdx];
-  const answered = Object.keys(responsesByTrial).length;
-  prog.textContent = `Trial ${{currentIdx + 1}} of ${{list.length}} (Total recorded: ${{answered}} / ${{ALL_TRIALS.length}})`;
+  prog.textContent = `Trial ${{responses.length + 1}} of ${{ALL_TRIALS.length}}`;
   const mediaA = tr.modality === "spectrogram"
-    ? `<img class="spec" src="${{tr.stimulus_a}}" alt="Stimulus A">`
-    : `<audio controls preload="auto" src="${{tr.stimulus_a}}"></audio>`;
+    ? `<img class="spec" src="${{MEDIA[tr.stimulus_a]}}" alt="Stimulus A">`
+    : `<audio controls preload="auto" src="${{MEDIA[tr.stimulus_a]}}"></audio>`;
   const mediaB = tr.modality === "spectrogram"
-    ? `<img class="spec" src="${{tr.stimulus_b}}" alt="Stimulus B">`
-    : `<audio controls preload="auto" src="${{tr.stimulus_b}}"></audio>`;
+    ? `<img class="spec" src="${{MEDIA[tr.stimulus_b]}}" alt="Stimulus B">`
+    : `<audio controls preload="auto" src="${{MEDIA[tr.stimulus_b]}}"></audio>`;
   box.innerHTML = `
-    <h3>Which one is the real recording? (Item: ${{tr.item_id}})</h3>
+    <h3>Which one is the real recording?</h3>
     <div class="stimuli">
       <div><h4>Stimulus A</h4>${{mediaA}}<p><button onclick="choose(1)">A is real</button></p></div>
       <div><h4>Stimulus B</h4>${{mediaB}}<p><button onclick="choose(2)">B is real</button></p></div>
@@ -212,26 +213,17 @@ function renderCurrent() {{
 }}
 
 window.choose = function(pos) {{
-  const list = activeTrials();
-  const tr = list[currentIdx];
-  responsesByTrial[tr.trial_index] = {{
-    ...tr,
-    choice_position: pos,
-    correct: pos === tr.real_position
-  }};
-  if (currentIdx + 1 < list.length) {{
-    currentIdx += 1;
-  }}
+  const tr = ALL_TRIALS[responses.length];
+  if (!tr) return;
+  responses.push({{trial_id: tr.trial_id, choice_position: pos}});
   renderCurrent();
 }};
 
-selectEl.addEventListener("change", () => {{ currentIdx = 0; renderCurrent(); }});
 document.getElementById("download-btn").addEventListener("click", () => {{
-  const payload = Object.values(responsesByTrial).sort((a, b) => a.trial_index - b.trial_index);
-  const blob = new Blob([JSON.stringify(payload, null, 2)], {{type: "application/json"}});
+  const blob = new Blob([JSON.stringify(responses, null, 2)], {{type: "application/json"}});
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "responses.json";
+  a.download = "{trials[0]['listener_id']}.json";
   a.click();
 }});
 renderCurrent();
@@ -247,10 +239,12 @@ def build_session(
     *,
     base_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Build a self-contained static 2AFC session directory (`index.html`, `stimuli/`, `manifest.jsonl`)."""
+    """Build private scoring inputs and a standalone page for each listener."""
     out_p = Path(out_dir)
     stim_dir = out_p / "stimuli"
-    stim_dir.mkdir(parents=True, exist_ok=True)
+    if out_p.exists() and any(out_p.iterdir()):
+        raise FileExistsError("use an empty session directory")
+    stim_dir.mkdir(parents=True)
     root_p = Path(base_dir) if base_dir is not None else Path.cwd()
 
     prepared_items: list[dict[str, Any]] = []
@@ -266,19 +260,26 @@ def build_session(
             ours_src = root_p / ours_src
 
         modality = str(item.get("modality", spec.modality))
+        ext = ".png" if modality == "spectrogram" else ".wav"
+        rel_real = f"stimuli/{secrets.token_hex(16)}{ext}"
+        rel_ours = f"stimuli/{secrets.token_hex(16)}{ext}"
+        dst_real = out_p / rel_real
+        dst_ours = out_p / rel_ours
         if modality == "spectrogram":
-            ext_r = real_src.suffix or ".png"
-            ext_o = ours_src.suffix or ".png"
-            rel_real = f"stimuli/{iid}--real{ext_r}"
-            rel_ours = f"stimuli/{iid}--ours{ext_o}"
-            dst_real = out_p / rel_real
-            dst_ours = out_p / rel_ours
-            shutil.copyfile(real_src, dst_real)
-            shutil.copyfile(ours_src, dst_ours)
+            from PIL import Image
+
+            with Image.open(real_src) as a, Image.open(ours_src) as b:
+                if a.size != b.size:
+                    raise ValueError("spectrograms must use the same dimensions")
+                for panel, target in ((a, dst_real), (b, dst_ours)):
+                    # Rebuild from pixels, dropping captions, EXIF and encoder metadata.
+                    rgb = panel.convert("RGB")
+                    rgb.info.clear()
+                    rgb.save(target, format="PNG")
             matching_log = {
                 "modality": "spectrogram",
-                "level_method": "panel-peak-normalized",
-                "onset_aligned": True,
+                "level_method": "supplied-panels-unverified",
+                "onset_aligned": None,
                 "pitch_policy": str(spec.matching.get("pitch", "setup-protocol-only")),
                 "level_unverified": True,
                 "source_real_sha256": _sha256_file(real_src),
@@ -287,10 +288,6 @@ def build_session(
                 "matched_ours_sha256": _sha256_file(dst_ours),
             }
         else:
-            rel_real = f"stimuli/{iid}--real.wav"
-            rel_ours = f"stimuli/{iid}--ours.wav"
-            dst_real = out_p / rel_real
-            dst_ours = out_p / rel_ours
             matching_log = match_audio_pair(
                 real_src,
                 ours_src,
@@ -328,6 +325,7 @@ def build_session(
         band=spec.band,
         alpha=spec.alpha,
         seed=spec.seed,
+        session_key=secrets.token_hex(32),
         matching=spec.matching,
         modality=spec.modality,
     )
@@ -335,8 +333,15 @@ def build_session(
     spec_sha256 = _sha256_bytes(spec_bytes)
 
     trials = build_balanced_trials(prepared_spec)
-    html_text = _render_html(prepared_spec, trials, spec_sha256)
-    (out_p / "index.html").write_text(html_text, encoding="utf-8")
+    (out_p / "private.json").write_bytes(spec_bytes)
+    participants = out_p / "participants"
+    participants.mkdir()
+    pages = []
+    for start in range(0, len(trials), spec.items_per_listener):
+        subset = trials[start:start + spec.items_per_listener]
+        page = participants / f"{subset[0]['listener_id']}.html"
+        page.write_text(_render_html(prepared_spec, subset, out_p), encoding="utf-8")
+        pages.append(page)
     (out_p / "trials.json").write_text(json.dumps(trials, indent=2) + "\n", encoding="utf-8")
 
     git_proc = subprocess.run(
@@ -347,7 +352,7 @@ def build_session(
     )
     manifest_entry = {
         "event": "session_built",
-        "schema": "instrgrade-listening-session/1",
+        "schema": "instrgrade-listening-session/2",
         "spec_sha256": spec_sha256,
         "family": prepared_spec.family,
         "modality": prepared_spec.modality,
@@ -373,19 +378,30 @@ def build_session(
         "spec_sha256": spec_sha256,
         "trials": trials,
         "manifest_path": manifest_path,
-        "index_html_path": out_p / "index.html",
+        "index_html_path": pages[0],
+        "participant_pages": pages,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build an offline 2AFC equivalence session.")
     parser.add_argument("--spec", required=True, help="Path to SessionSpec JSON")
-    parser.add_argument("--out", required=True, help="Output session directory")
+    parser.add_argument("--out", required=True, help="New session directory or private score file")
+    parser.add_argument("--responses", type=Path, nargs="+", help="Score exports against private.json")
     args = parser.parse_args(argv)
 
     spec_path = Path(args.spec)
     spec_data = json.loads(spec_path.read_text(encoding="utf-8"))
     spec = SessionSpec.from_dict(spec_data)
+    if args.responses:
+        if not spec.session_key:
+            parser.error("scoring requires the prepared private.json")
+        responses = [row for path in args.responses for row in json.loads(path.read_text())]
+        result = analyze_session(spec, responses)
+        with Path(args.out).open("x", encoding="utf-8") as output:
+            json.dump(result, output, indent=2)
+        print(result["verdict"], result["n_trials"], result["ci90"])
+        return 0
     build_session(spec, Path(args.out), base_dir=spec_path.parent)
     return 0
 

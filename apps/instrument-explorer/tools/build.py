@@ -31,6 +31,7 @@ import argparse
 import concurrent.futures as cf
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -159,7 +160,7 @@ def tsv_rows(text: str) -> list[dict]:
     return [dict(zip(head, l.split("\t"))) for l in lines[start + 1:]]
 
 
-def wav_info(path: Path) -> dict:
+def wav_info(path: Path, *, strike=False) -> dict:
     """Channels, rate and duration from a RIFF/WAVE header (PCM or IEEE float)."""
     try:
         with open(path, "rb") as f:
@@ -176,12 +177,24 @@ def wav_info(path: Path) -> dict:
                 cid, size = hdr[:4], struct.unpack("<I", hdr[4:])[0]
                 if cid == b"fmt ":
                     fmt = f.read(size)
+                    encoding = struct.unpack("<H", fmt[:2])[0]
                     ch, rate = struct.unpack("<HI", fmt[2:8])
                     bits = struct.unpack("<H", fmt[14:16])[0]
                 elif cid == b"data":
                     if not (ch and rate and bits):
                         return {}
-                    return {"channels": ch, "rate": rate, "duration_s": round(size / (ch * rate * bits / 8), 3)}
+                    info = {"channels": ch, "rate": rate, "duration_s": round(size / (ch * rate * bits / 8), 3)}
+                    # Aligned decompose clips are mono float32. A fixed window keeps
+                    # an early extinction visible even when the fitted partial has ended.
+                    if strike and (encoding, ch, bits, rate) == (3, 1, 32, 48000):
+                        block = 2400 * 4
+                        data = f.read(min(size, 7 * block))
+                        if len(data) == 7 * block:
+                            power = [sum(x*x for x in struct.unpack_from("<2400f", data, i*block)) for i in range(7)]
+                            if all(map(math.isfinite, power)) and max(power) > 0:
+                                info["tail_db"] = (round(10 * math.log10(power[-1] / max(power)), 1)
+                                                   if power[-1] else "silent")
+                    return info
                 else:
                     f.seek(size + (size & 1), 1)
     except OSError:
@@ -296,7 +309,7 @@ def metric_view(m: dict, has_ours: bool) -> dict:
 
 
 def tally(views: list[dict]) -> dict:
-    g = [v for v in views if v["gap"] is not None]
+    g = [v for v in views if v["gap"] is not None and not v.get("not_applicable")]
     t = lambda k: {"inside": sum(v[k] is True for v in g), "outside": sum(v[k] is False for v in g), "no_ruler": sum(v[k] is None for v in g)}  # noqa: E731
     return {"measures": len(g), "loose": t("inside"), "strict": t("inside_strict")}
 
@@ -466,6 +479,18 @@ def build_pair(fid: str, note_id: str, note_dir: Path, media: Media, origin: str
             real = {**real, "file": library_note.split("@")[0]}
     parts = pj.get("partials") or {}
     f0 = parts.get("f0_hz") if isinstance(parts, dict) else None
+    strike = None
+    if fid in ("marimba", "xylophone", "vibraphone") and kind == "graded" and real:
+        rulers = pj.get("ruler_with") or {}
+        same = [name for cat in ("other_take", "other_dynamic") for name in rulers.get(cat, [])]
+        strike = {"legacy": not real.get("condition"),
+                  "rolled": ".roll." in (real.get("file") or "").lower(),
+                  "roll_controls": sum(".roll." in name.lower() for name in same),
+                  "controls": len(same)}
+        for side in ("ours", "real"):
+            name = (pj.get("audio") or {}).get(side)
+            if name:
+                strike[side] = wav_info(note_dir / name, strike=True).get("tail_db")
     return {
         "id": note_id, "note": pj.get("note", note_id), "dynamic": pj.get("dynamic"), "kind": kind,
         "duration_s": r(pj.get("duration_s"), 3), "origin": origin,
@@ -478,11 +503,13 @@ def build_pair(fid: str, note_id: str, note_dir: Path, media: Media, origin: str
                                             "rendered_utc": ours.get("rendered_utc"), "physics": ours.get("physics") or []},
         "real": None if real is None else {"reference_id": real.get("reference_id"), "file": real.get("file"),
                                             "segment_s": real.get("segment_s"), "credit": src.get("credit"),
+                                            "condition": real.get("condition"),
                                             "licence": src.get("licence"), "url": src.get("url")},
         "no_reference": (pj.get("no_reference") or {}).get("reason"),
         "refused": pj.get("refused"),
         "no_render": pj.get("no_render"),  # why a recording-only page has no render
         "f0_hz": f0 if isinstance(f0, dict) else None,
+        "strike": strike,
         "metrics": views,
         "tally": tally(views) if views else None,
         "history": history_of(note_dir, pj),
@@ -678,9 +705,8 @@ def judge(pairs: list[dict], status: dict | None, ledger_summary: dict | None = 
     elif li + lo == 0:
         badge = "ungraded"
     else:
-        level = lambda i, o: "close" if o == 0 else "mixed" if i / (i + o) >= 0.5 else "off"  # noqa: E731
-        levels = [level(li, lo)] + ([level(si, so)] if si + so else [])
-        badge = min(levels, key=("off", "mixed", "close").index)
+        missing = sum(p["tally"]["strict"]["no_ruler"] for p in graded)
+        badge = gl.badge_from_counts(len(graded), li, lo, si, so, missing)
     return {"badge": badge, "label": BADGE_LABEL[badge], "counts": counts, "blocked": (status or {}).get("blocked")}
 
 
@@ -1212,6 +1238,11 @@ def main() -> int:
             if not (p["audio"] and p["map"]):
                 log(f"phrase {p['id']}: no audio or map in {phrase_dir.name}, left out")
                 continue
+            if p.get("rest_audio"):
+                p["rest_audio"] = media.audio(phrase_dir / p["rest_audio"], f"audio/phrases/{p['id']}-rest")
+                if not p["rest_audio"]:
+                    log(f"phrase {p['id']}: missing rest control, left out")
+                    continue
             if p.get("real"):
                 p["real"]["audio"] = media.audio(phrase_dir / p["real"]["audio"], f"audio/phrases/{p['id']}-real")
                 p["real"]["map"] = media.image(phrase_dir / p["real"]["map"], f"img/phrases/{p['id']}-real.webp")

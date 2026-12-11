@@ -44,10 +44,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 from descriptors import GraderRefusalError, fit_stiff_string_law, modal_lines, track_partials  # noqa: E402
-from instrgrade import (GRADER_VERSION, SR, describe, distance, highpass, hz_of, load, midi_of, name_of, rms_gap, spectrum,  # noqa: E402
+from instrgrade import (BAR_INSTRUMENTS, CONDITION_FIELDS, GRADER_VERSION, SR, describe, distance, highpass, hz_of, load,  # noqa: E402
+                        matches_condition, midi_of, name_of, performance_matches, restore_conditions, rms_gap, same_condition, spectrum,
                         third_octave_bands, write_wav)
 
-DECOMPOSE_VERSION = "decompose-4"
+DECOMPOSE_VERSION = "decompose-5"
 PREROLL_S = 0.010  # both signals are cut this long before the detected onset
 MAX_S = 3.0
 ALIGN_TOL_MS = 1.5
@@ -920,7 +921,7 @@ class Refs:
                     self.unvoiced_refused.append((e["file"] if isinstance(e.get("file"), str) else None, why))
                 else:
                     self.unvoiced.append(e)
-        self.lib = [e for e in self.lib if not e.get("unvoiced")]
+        self.lib = [restore_conditions(e) for e in self.lib if not e.get("unvoiced")]
         self.wav_dir = Path(wav_dir)
         self.refs_json = refs_json  # the manifest: also where a recording chain finds its session (session_chain)
         self.meta, self.external = {}, None
@@ -934,7 +935,9 @@ class Refs:
                     raise ValueError(f"IRPDECOMP_SOURCE_MISSING: {refs_json} lists recordings under {foreign} but its `external` block "
                                      f"lacks {missing}: a pair would carry no attribution, and the page refuses it")
             for e in manifest["files"]:
-                self.meta[Path(e["path"]).stem.replace(" ", "")] = dict(page=e["page"], chain=e["chain"], id=e["id"], name=Path(e["path"]).name)
+                self.meta[Path(e["path"]).stem.replace(" ", "")] = dict(
+                    page=e["page"], chain=e["chain"], id=e["id"], name=Path(e["path"]).name,
+                    source_sha256=e.get("sha256"), take_id=e.get("take_id"))
         self._raw, self._floor, self._notes = OrderedDict(), {}, OrderedDict()
         self._unvoiced_notes = OrderedDict()
         self.band_hz = None  # set per pair by run_pair: every signal read through this Refs is low-passed there
@@ -982,7 +985,7 @@ class Refs:
 
     def ruler_set(self, t, max_each=4, max_instruments=8):
         """Real recordings to measure against target entry `t`, by kind of difference."""
-        same = [e for e in self.lib if e["inst"] == t["inst"] and e["art"] == t["art"] and e is not t]
+        same = [e for e in self.lib if same_condition(e, t) and e is not t]
 
         def prefer(es):  # the same string and session first
             return sorted(es, key=lambda e: (e["sul"] != t["sul"], self.page(e) != self.page(t), e["file"] != t["file"], e["file"]))
@@ -1050,7 +1053,7 @@ class Refs:
         """{category: [{label, with_, gaps}]} for unvoiced entry `t`: the other unvoiced recordings of the same sound (instrument,
         articulation and name), real against real. A noise has no neighbouring note, so the loose ruler is the strict one."""
         tn = self.unvoiced_note(t)
-        same = [e for e in self.unvoiced if e["inst"] == t["inst"] and e["art"] == t["art"] and e["name"] == t["name"] and e is not t]
+        same = [e for e in self.unvoiced if same_condition(e, t) and e["name"] == t["name"] and e is not t]
         cats = OrderedDict(other_dynamic=[e for e in same if e["dyn"] != t["dyn"]][:max_each],
                            other_take=[e for e in same if e["dyn"] == t["dyn"] and e["file"] != t["file"]][:max_each])
         labels = dict(other_dynamic=lambda e: f'{e["dyn"]} against {t["dyn"]}, the same sound', other_take=lambda e: f'another recording of {t["name"]} {t["dyn"]} ({Path(e["file"]).stem})')
@@ -1208,7 +1211,7 @@ def tracks(n: Note, nf):
     return [dict(n=int(n.pk[i]), f_hz=np.round(n.pfreq_t[i][:nf], 3), level_db=np.round(n.pl[i, :nf], 2)) for i in range(min(len(n.pk), N_PARTIALS))]
 
 
-def metric_rows(gaps, real: Note, ours: Note | None, ruler):
+def metric_rows(gaps, real: Note, ours: Note | None, ruler, *, strict_categories=SAME_NOTE):
     rs, rv = real.scalars(), (ours.scalars() if ours else {})
     rows = []
     for mid, spec in METRICS.items():
@@ -1225,8 +1228,8 @@ def metric_rows(gaps, real: Note, ours: Note | None, ruler):
                       if r["gaps"].get(mid) is not None]
         context = [dict(label=r["label"], value=r["gaps"][mid] * k) for c in ("other_articulation", "other_instrument") for r in ruler.get(c, [])
                    if r["gaps"].get(mid) is not None]
-        # the STRICT ruler: real recordings of the SAME note only (other dynamics, other takes); neighbouring notes excluded
-        strict_rows = [dict(label=r["label"], value=r["gaps"][mid] * k) for c in spec["cats"] if c in SAME_NOTE for r in ruler.get(c, [])
+        # Strike dynamics test response to changed input. Only repeats set the strict strike spread.
+        strict_rows = [dict(label=r["label"], value=r["gaps"][mid] * k) for c in spec["cats"] if c in strict_categories for r in ruler.get(c, [])
                        if r["gaps"].get(mid) is not None]
         note = spec["note"]
         if mid == "inharmonicity_B" and ruler_rows and max(r["value"] for r in ruler_rows) < B_RESOLUTION:
@@ -1322,7 +1325,8 @@ def _write_pair_staged(stage, final, family, note_name, ref_e, refs, ref_y, ref_
         write_wav(out / "ours.wav", yo * g)
     gaps = compare(ours, real) if ours else None
     ruler = refs.ruler(ref_e)
-    metrics = metric_rows(gaps, real, ours, ruler)
+    strict = ("other_take",) if ref_e["inst"] in BAR_INSTRUMENTS else SAME_NOTE
+    metrics = metric_rows(gaps, real, ours, ruler, strict_categories=strict)
     top_hz = float(refs.band_hz) if refs.band_hz else F_HI
     figs = dict(spectrogram=map_images("spectrogram", real, ours, off, out, F_LO, top_hz),
                 scalogram=map_images("scalogram", real, ours, off, out, 60.0, top_hz))
@@ -1335,7 +1339,9 @@ def _write_pair_staged(stage, final, family, note_name, ref_e, refs, ref_y, ref_
     hp = min(50.0, 0.5 * f0)
     pj = dict(
         schema="frankensim.instrument-pair.v1", family=family, note=note_name, dynamic=ref_e["dyn"], duration_s=round(dur, 4),
-        real=dict(reference_id=refs.info_of(ref_e).get("id"), file=refs.info_of(ref_e).get("name"),
+        real=dict(reference_id=refs.info_of(ref_e).get("id"), file=refs.info_of(ref_e).get("name") or ref_e["file"],
+                  source_sha256=refs.info_of(ref_e).get("source_sha256"), take_id=refs.info_of(ref_e).get("take_id"),
+                  condition={k: ref_e[k] for k in ("art", *CONDITION_FIELDS) if k in ref_e},
                   segment_s=[round(ref_info["source_cut_start_s"], 4), round(ref_info["source_cut_start_s"] + dur, 4)],
                   **({"source": dict(refs.external, id=refs.info_of(ref_e).get("id"))} if refs.external else {})),
         ours=dict(wav=str(ours_meta["wav"]), git_sha=ours_meta["git_sha"], observer=ours_meta["observer"], sample_rate=ours_meta["sample_rate"],
@@ -1441,19 +1447,24 @@ DEFAULTS = dict(lib="/data/tmp/wa-inst/p2-grade/grade/library-v6-light.json", wa
                 out="/data/tmp/wa-inst/analysis")
 
 
-def pick_entry(refs, family, note, dyn, art, contains=None):
+def pick_entry(refs, family, note, dyn, art, contains=None, **conditions):
     inst = INST.get(family, family)
+    if inst in BAR_INSTRUMENTS and art is None:
+        art = ""
     cands = refs.find(inst, midi_of(note), dyn, art)
     if art is None:
         arts = {e["art"] for e in refs.lib if e["inst"] == inst and e["note"] == midi_of(note) and e["dyn"] == dyn}
         if not arts:
             raise SystemExit(f"IRPDECOMP_REFERENCE_MISSING: {family} {note} {dyn}")
         cands = refs.find(inst, midi_of(note), dyn, canon_art(arts))
+    cands = [e for e in cands if matches_condition(e, art=art, **conditions)]
     if contains:
         exact = [e for e in cands if Path(e["file"]).stem.lower() == contains.lower()]
         cands = exact or [e for e in cands if contains.lower() in e["file"].lower()]
     if not cands:
         raise SystemExit(f"IRPDECOMP_REFERENCE_MISSING: {family} {note} {dyn} {art or ''} {contains or ''}")
+    if len({tuple(e.get(k) for k in CONDITION_FIELDS) for e in cands}) > 1:
+        raise SystemExit(f"IRPDECOMP_CONDITION_AMBIGUOUS: {family} {note} needs a mallet, pedal or release")
     return sorted(cands, key=lambda e: e["file"])[0]
 
 
@@ -1487,7 +1498,13 @@ def session_chain(refs, ref_e, refdir):
 
 def run_pair(refs, c, root):
     refs.band_hz = c.get("band_hz")  # a render valid only up to a band is graded only up to it, signal and ruler alike
-    ref_e = c.get("ref_entry") or pick_entry(refs, c["family"], c["note"], c.get("dyn", "mf"), c.get("art"), c.get("ref_contains"))
+    conditions = {k: c.get(k) for k in CONDITION_FIELDS}
+    ref_e = pick_entry(refs, c["family"], c["note"], c.get("dyn", "mf"),
+                       c.get("art"), c.get("ref_contains"), **conditions)
+    if c.get("ref_entry") is not None and c["ref_entry"] != ref_e:
+        raise GraderRefusalError("IRPDECOMP_CONDITION_MISMATCH: supplied entry differs from the selected reference")
+    if c.get("wav") and not performance_matches(ref_e, conditions):
+        raise GraderRefusalError("IRPDECOMP_CONDITION_MISMATCH: declare matching mallet, pedal and release where applicable")
     cand_y = cand_info = ours_meta = None
     if c.get("wav"):  # the render first: it is cheap, and a render that is not the note should be refused for that
         f0 = hz_of(ref_e["note"])
@@ -1515,7 +1532,7 @@ def run_pair(refs, c, root):
         cand_y, cand_info = _labelled("render through its session's chain", align, raw, f0, render_floor(highpass(raw, f0), f0))
     # `slot` names the pair's directory and note id when one musical note has several pairs (a vowel at C3: "C3-a")
     cand_meta = dict(note=c["note"], slot=c.get("slot"), art=ref_e["art"], dyn=ref_e["dyn"], band_hz=c.get("band_hz"),
-                     ref_contains=Path(ref_e["file"]).stem) if c.get("wav") else None  # what a regrade needs to rebuild the same candidate
+                     ref_contains=Path(ref_e["file"]).stem, **conditions) if c.get("wav") else None
     return write_pair(root, c["family"], c.get("slot") or c["note"], ref_e, refs, ref_y, ref_info, cand_y, cand_info, ours_meta, c.get("review", False),
                       cand_meta, receipt)
 
@@ -1540,7 +1557,9 @@ def run_unvoiced(refs, c, root):
     """One render against an unvoiced library entry. The recording is its entry's segment, the render its own last span of the same
     length (both high-passed at the fixed unvoiced corner first, the whole file at once); no onset is detected on either."""
     refs.band_hz = c.get("band_hz")
-    ref_e = c.get("ref_entry") or pick_unvoiced(refs, c.get("ref_file"))
+    ref_e = pick_unvoiced(refs, c.get("ref_file"))
+    if c.get("ref_entry") is not None and c["ref_entry"] != ref_e:
+        raise GraderRefusalError("IRPDECOMP_CONDITION_MISMATCH: supplied entry differs from the selected recording")
     try:
         raw = load(Path(c["wav"]))
     except OSError as e:
@@ -1584,7 +1603,10 @@ def _write_unvoiced_staged(stage, family, slot, ref_e, refs, ref_y, cand_y, ours
              " No level row: " + " and ".join(w for w, s in (("the library entry declares no full_scale_pa", real.full_scale_pa), ("the render no --full-scale-pa", ours.full_scale_pa)) if s is None) + ".")
     pj = dict(
         schema="frankensim.instrument-pair.v1", family=family, note=slot, dynamic=ref_e["dyn"], duration_s=round(dur, 4),
-        real=dict(reference_id=info.get("id"), file=info.get("name"), segment_s=[round(ref_e["start"], 4), round(ref_e["start"] + dur, 4)],
+        real=dict(reference_id=info.get("id"), file=info.get("name") or ref_e["file"],
+                  source_sha256=info.get("source_sha256"), take_id=info.get("take_id"),
+                  condition={k: ref_e[k] for k in ("art", *CONDITION_FIELDS) if k in ref_e},
+                  segment_s=[round(ref_e["start"], 4), round(ref_e["start"] + dur, 4)],
                   **({"source": dict(refs.external, id=info.get("id"))} if refs.external else {})),
         ours=dict(wav=str(ours_meta["wav"]), git_sha=ours_meta["git_sha"], observer=ours_meta["observer"], sample_rate=ours_meta["sample_rate"],
                   recipe=ours_meta["recipe"], **({"full_scale_pa": ours_meta["full_scale_pa"]} if ours_meta.get("full_scale_pa") is not None else {})),
@@ -1754,13 +1776,14 @@ def cmd_refs(a):
 
 def cmd_pair(a):
     c = dict(family=a.family, note=a.note, dyn=a.dyn, art=a.art, ref_contains=a.ref_contains, band_hz=a.band_hz, wav=a.render, git_sha=a.git_sha, observer=a.observer, recipe=a.recipe, review=a.review,
-             chain_refdir=a.chain_refdir)
+             chain_refdir=a.chain_refdir, **{k: getattr(a, k) for k in CONDITION_FIELDS})
     if not all((a.render, a.git_sha, a.observer, a.recipe)):
         raise SystemExit("IRPDECOMP_USAGE: a render needs --git-sha, --observer and --recipe (the page shows them)")
     if a.unvoiced:
         if not a.ref_file:
             raise SystemExit("IRPDECOMP_USAGE: an unvoiced pair names its recording by --ref-file (it has no note to look one up by)")
         unused = [f for f, v in (("--art", a.art), ("--ref-contains", a.ref_contains), ("--chain-refdir", a.chain_refdir), ("--review", a.review)) if v]
+        unused.extend("--" + k for k in CONDITION_FIELDS if c.get(k))
         if unused:
             raise SystemExit(f"IRPDECOMP_USAGE: an unvoiced pair does not take {', '.join(unused)}")
         c = dict(family=a.family, note=a.note, slot=a.slot, ref_file=a.ref_file, band_hz=a.band_hz, wav=a.render, git_sha=a.git_sha, observer=a.observer,
@@ -1945,6 +1968,8 @@ def main():
     p.add_argument("--note", required=True)
     p.add_argument("--dyn", default="mf")
     p.add_argument("--art")
+    for field in CONDITION_FIELDS:
+        p.add_argument("--" + field, help=f"declared performance {field} to match against the reference")
     p.add_argument("--ref-contains", help="substring of the library file name, to pick the string/session of the reference")
     p.add_argument("--band-hz", type=float, help="grade only up to this frequency: low-pass render, recording and ruler there (a render valid only below it)")
     p.add_argument("--git-sha")

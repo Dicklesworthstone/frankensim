@@ -216,6 +216,23 @@ function listen(doc, itemKey) {
   return h('div.listen', null, list, detail);
 }
 
+function playingConditions(p) {
+  const s = p.strike;
+  const fields = Object.entries(p.real?.condition || {}).filter(([, value]) => value)
+    .map(([key, value]) => `${key === 'art' ? 'articulation' : key} ${value}`);
+  if (s && !s.legacy && p.real?.condition?.art === '') fields.unshift('single strike');
+  const level = v => v === 'silent' ? 'digital silence' : `${fmt.num(v, 1)} dB`;
+  return [
+    fields.length ? h('p.small', null, fields.join(' · ')) : null,
+    s?.legacy ? h('p.note.warn', null, h('b', null, 'Historical grade. '),
+      s.rolled ? 'The reference is a roll. ' : '',
+      s.controls ? `${s.roll_controls} of ${s.controls} same-note comparisons use rolls. ` : '',
+      'The grade does not establish a like-for-like strike comparison.') : null,
+    s && s.ours != null && s.real != null ? h('p.small', null, h('b', null, 'At 300–350 ms '),
+      `the simulation measures ${level(s.ours)} and the recording ${level(s.real)}, each relative to its loudest 50 ms block in the first 350 ms of the aligned clip.`) : null,
+  ];
+}
+
 function pairDetail(doc, p) {
   const out = [];
   out.push(h('div.detailhead', null, h('h2', null, [p.note, p.dynamic].filter(Boolean).join(' ')), chip(kindLabel(p.kind), `k-${p.kind}`),
@@ -232,6 +249,7 @@ function pairDetail(doc, p) {
       : h('p.verdictline', null, 'No measure has a ruler: the recording set holds no second take, dynamic or neighbouring note of this one, so nothing is counted',
         ' · ', h('a', { href: `${link('f', doc.id, 'grades')}` }, 'see the measures')));
   }
+  out.push(...playingConditions(p));
   if (p.shared) out.push(h('p.small.muted', null, p.shared));
   if (p.kind === 'refused' && p.refused) {
     out.push(h('div.note.warn', null, h('b', null, 'The grader gave no count. '), String(p.refused.reason || ''),
@@ -449,12 +467,14 @@ function grades(doc) {
   out.push(h('div.note', null,
     h('p', null, 'Each measure compares the simulation with a real recording of the same note. Its ruler is how far real recordings differ from each other on the same measure: other dynamics, other takes, neighbouring notes. A measure is ', h('b', null, 'inside'), ' when the simulation is no further from the recording than the largest of those real-vs-real distances. The dashed line is the stricter same-note ruler.'),
     ledger ? h('p', null,
-      h('b', null, 'Committed grade ledger split: '),
-      `Tuned set ${ledger.tuned.inside}/${ledger.tuned.inside + ledger.tuned.outside} measures inside (${fmt.plural(ledger.tuned.notes, 'note')}); `,
+      h('b', null, 'Development comparisons. '),
+      `Tuned set ${ledger.tuned.inside}/${ledger.tuned.inside + ledger.tuned.outside} measures inside (${fmt.plural(ledger.tuned.notes, 'note')}). `,
       ledger.held_out.notes
-        ? `Held-out set ${ledger.held_out.inside}/${ledger.held_out.inside + ledger.held_out.outside} measures inside (${fmt.plural(ledger.held_out.notes, 'note')}, never used to choose variants). `
-        : 'Held-out set pending a second graded note (future held-out notes pre-declared in data/instruments/held-out-notes.json). ',
-      `Variant history recorded: ${ledger.variants_kept} kept, ${ledger.variants_superseded} superseded, ${ledger.variants_dropped} dropped.`) : null,
+        ? `Nominal holdouts have ${ledger.held_out.inside}/${ledger.held_out.inside + ledger.held_out.outside} measures inside (${fmt.plural(ledger.held_out.notes, 'note')}). Independence is unverified. `
+        : 'No graded holdouts yet. ',
+      ledger.held_out.shared_reference_notes?.length
+        ? `These notes share reference audio with the tuned set or lack separate segment boundaries on a shared source — ${ledger.held_out.shared_reference_notes.join(', ')}. ` : '',
+      `The ledger contains ${ledger.variants_kept} kept, ${ledger.variants_superseded} superseded and ${ledger.variants_dropped} dropped variants.`) : null,
     doc.baseline ? h('p', null, `How demanding is the ruler? ${doc.baseline.recordings} real recordings from ${doc.baseline.source}, measured against ${doc.baseline.compared_with}, fall inside ${fmt.pct(doc.baseline.real.inside_fraction)} of the time; the simulation's renders of the same notes, ${fmt.pct(doc.baseline.ours.inside_fraction)}.`) : null));
   const ids = graded[0].metrics.map(m => m.id);
   const labels = Object.fromEntries(graded[0].metrics.map(m => [m.id, m.label]));
@@ -470,7 +490,7 @@ function grades(doc) {
           aim(card);
         }
       } }, [p.note, p.dynamic].filter(Boolean).join(' ')),
-        p.split === 'held_out' ? [' ', chip('held-out', 'near')] : null),
+        p.split === 'held_out' ? [' ', chip('nominal holdout', 'near')] : null),
       ids.map(id => {
         const m = p.metrics.find(x => x.id === id);
         if (!m) return h('td.na');
@@ -484,12 +504,17 @@ function grades(doc) {
   const fold = graded.length > 3;
   for (const p of graded) {
     const head = h('div.detailhead', null, h('h3', null, [p.note, p.dynamic].filter(Boolean).join(' ')),
-      p.split === 'held_out' ? chip('held-out', 'near') : p.split === 'tuned' ? chip('tuned', 'na') : null,
+      p.split === 'held_out' ? chip('nominal holdout', 'near') : p.split === 'tuned' ? chip('tuned', 'na') : null,
       splitBar(p.tally.loose.inside, p.tally.loose.outside),
       h('span.small', null, `${p.tally.loose.inside} inside, ${p.tally.loose.outside} outside`),
       h('a.small', { href: link('f', doc.id, 'listen', p.id) }, 'listen'));
     out.push(h(fold ? 'details.gradecard' : 'section.gradecard', { id: `grade-${p.id}` },
       fold ? h('summary', null, head) : head,
+      ...playingConditions(p),
+      p.tally.strict.no_ruler ? h('p.small.muted', null,
+        `${fmt.plural(p.tally.strict.no_ruler, 'measure')} without a strict comparison. `,
+        ['xylophone', 'marimba', 'vibraphone'].includes(doc.id) && p.real?.condition
+          ? 'A strict comparison needs a repeat at the same dynamic with the same stroke, mallet and pedal state.' : '') : null,
       stack(h('table.metrics.grade', null,
         h('thead', null, h('tr', null, ['Measure', 'Simulation vs recording', 'Largest real vs real', '', 'Verdict'].map(t => h('th', null, t)))),
         h('tbody', null, p.metrics.map(m => m.not_applicable ? h('tr', null,

@@ -25,7 +25,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from instrgrade import (GRADER_VERSION, SR, cents, describe, distance, find, highpass, hz_of, load, midi_of, nearest_instruments,
+from instrgrade import (BAR_INSTRUMENTS, CONDITION_FIELDS, GRADER_VERSION, SR, cents, describe, distance, find, highpass, hz_of,
+                        load, midi_of, nearest_instruments, performance_matches, restore_conditions, same_condition,
                         null_baselines, onset, ref_audio, rulers, write_wav)
 from psycho import (compare_psycho_blocks, detect_candidate_calibration, evaluate_psycho_signal,
                     evaluate_psycho_wav, psycho_bin_sha256)
@@ -50,7 +51,7 @@ OUT = Path(sys.argv[3])
 (OUT / "pairs").mkdir(parents=True, exist_ok=True)
 WAVDIR = Path(os.environ["IRP_UIOWA_WAV48"]) if "IRP_UIOWA_WAV48" in os.environ else S / "real" / "wav48"
 LIBPATH = S / "grade" / os.environ.get("LIBFILE", "library.json")
-LIB = json.loads(LIBPATH.read_text())
+LIB = [restore_conditions(e) for e in json.loads(LIBPATH.read_text())]
 TOOLDIR = Path(__file__).resolve().parent
 TOOL_SHA256 = {name: hashlib.sha256((TOOLDIR / name).read_bytes()).hexdigest()
                for name in ("instrgrade.py", "descriptors.py", "psycho.py", "grade_run.py", "radiate.py", "summarize.py", "buildlib.py", "uiowa-links.json")}
@@ -82,6 +83,7 @@ def receipt(candidate, result, started, target=None):
                 reference_file=target["file"] if target else None,
                 reference_note=target["name"] if target else candidate.get("chord"),
                 reference_dynamic=target["dyn"] if target else candidate.get("dyn"),
+                reference_condition={k: target.get(k) for k in ("art", *CONDITION_FIELDS)} if target else None,
                 reference_wav_sha256=hashlib.sha256((WAVDIR / target["file"]).read_bytes()).hexdigest() if target else None,
                 windows=result.get("windows"),
                 band_split_hz=result.get("band_split_hz"),
@@ -122,10 +124,12 @@ def prep_candidate(c):
     return x[o:]
 
 
-def real_chord(names, dyn, inst, stagger):
+def real_chord(names, dyn, inst, stagger, command):
     parts = []
+    conditions = {k: command.get(k) for k in CONDITION_FIELDS}
     for k, nm in enumerate(names):
-        es = find(LIB, inst, midi_of(nm), dyn=dyn)
+        es = [e for e in find(LIB, inst, midi_of(nm), dyn=dyn, art=command.get("art"), **conditions)
+              if performance_matches(e, conditions)]
         if not es:
             return None
         y = ref_audio(es[0], WAVDIR)
@@ -196,7 +200,13 @@ for c in CANDS:
     kind = c.get("kind", "sustained")
     band_split_hz = c.get("band_split_hz")
     if c.get("chord"):
-        real = real_chord(c["chord"], c["dyn"], c["inst"], c.get("stagger_s", 0.08))
+        real = real_chord(c["chord"], c["dyn"], c["inst"], c.get("stagger_s", 0.08), c)
+        if real is None:
+            result = dict(id=c["id"], grader_version=GRADER_VERSION,
+                          error=f"IRPGRADE_REFERENCE_MISSING: {c['inst']} {c['chord']}")
+            results.append(result)
+            RECEIPTS.append(receipt(c, result, candidate_started))
+            continue
         f0_hint = hz_of(midi_of(c["chord"][0]))
         dr = describe(highpass(real, f0_hint), kind, f0_hint, chord=True, band_split_hz=band_split_hz)
         do = describe(ours, kind, f0_hint, chord=True, band_split_hz=band_split_hz)
@@ -204,14 +214,18 @@ for c in CANDS:
         rl = {"other_dynamic": [], "neighbour": [], "other_instruments": {}}
         for shift in (1, 2, -1):
             nb = [__import__("instrgrade").name_of(midi_of(n) + shift) for n in c["chord"]]
-            rc = real_chord(nb, c["dyn"], c["inst"], c.get("stagger_s", 0.08))
+            rc = real_chord(nb, c["dyn"], c["inst"], c.get("stagger_s", 0.08), c)
             if rc is not None:
                 rl["neighbour"].append(distance(dr, describe(highpass(rc, f0_hint), kind, f0_hint, chord=True))["spec_db"])
     else:
         nm = midi_of(c["note"])
-        cand_t = find(LIB, c["inst"], nm, dyn=c.get("dyn"), art=c.get("art"))
-        if not cand_t:
+        conditions = {k: c.get(k) for k in CONDITION_FIELDS}
+        cand_t = find(LIB, c["inst"], nm, dyn=c.get("dyn"), art=c.get("art"), **conditions)
+        if not cand_t and c["inst"] not in BAR_INSTRUMENTS | {"tin-whistle"} and not any(conditions.values()):
             cand_t = find(LIB, c["inst"], nm, art=c.get("art"), tol=1)
+        if len({tuple(e.get(k) for k in CONDITION_FIELDS) for e in cand_t}) > 1:
+            cand_t = []  # never choose a mallet or pedal by file order
+        cand_t = [e for e in cand_t if performance_matches(e, conditions)]
         if not cand_t:
             result = dict(id=c["id"], grader_version=GRADER_VERSION,
                           error=f"IRPGRADE_REFERENCE_MISSING: {c['inst']} {c['note']}")
@@ -278,8 +292,7 @@ for c in CANDS:
     if target is not None and PSYCHO_SHA256 is not None:
         ruler_entries = [
             e for e in LIB
-            if e.get("inst") == target.get("inst")
-            and e.get("art") == target.get("art")
+            if same_condition(e, target)
             and e is not target
             and abs(int(e.get("note", -999)) - int(target.get("note", 0))) <= 2
             and (WAVDIR / e["file"]).is_file()

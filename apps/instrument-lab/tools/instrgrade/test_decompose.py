@@ -540,6 +540,61 @@ class ListeningOnlyTests(unittest.TestCase):
 
 
 class StrictRulerTests(unittest.TestCase):
+    def test_strike_roll_release_populations(self):
+        """G3: the actual JSON reader must recover old labels before selection."""
+        import json
+        import instrgrade as ig
+
+        root = Path(tempfile.mkdtemp())
+        lib = root / "library.json"
+        def hit(file, pitch="B4", dyn="mf"):
+            return dict(file=file + ".wav", inst="xylophone", name=pitch, note=ig.midi_of(pitch),
+                        dyn=dyn, art="", sul="", mallet="", kind="decaying")
+        plain = hit("xylophone.hardrubber.mf.F4B4")
+        roll = hit("xylophone.hardrubber.roll.mf.F4B4")
+        other = hit("xylophone.rosewood.mf.F4B4")
+        soft = hit("xylophone.hardrubber.pp.F4B4", dyn="pp")
+        high = hit("xylophone.hardrubber.roll.mf.C5B5", "B5")
+        whistle = dict(hit("freesound-cernoel-394737", "Gb5"), inst="tin-whistle",
+                       clip="tin-whistle-freesound-cernoel-394737-02-F5", kind="sustained")
+        lib.write_text(json.dumps([roll, other, soft, plain, high, whistle]))
+        refs = dc.Refs(lib, root)
+        self.assertEqual(ig.parse_ref_name("Marimba.deadstroke.pp.C4B4")["art"], "deadstroke")
+        self.assertEqual(ig.parse_ref_name("Marimba.yarn.pp.C4B4")["mallet"], "yarn")
+        self.assertEqual(ig.parse_ref_name("Vibraphone.sustain.mf.C4B4")["pedal"], "sustain")
+        with self.assertRaisesRegex(SystemExit, "AMBIGUOUS"):
+            dc.pick_entry(refs, "xylophone", "B4", "mf", None)
+        target = dc.pick_entry(refs, "xylophone", "B4", "mf", None, mallet="hardrubber")
+        self.assertEqual(target["file"], plain["file"])
+        import gate_run
+        candidate = dict(inst="xylophone", note="B4", art="", kind="decaying", ref_entry=target)
+        self.assertEqual({e["file"] for e in refs.lib if gate_run.own_member(candidate, e)},
+                         {plain["file"], soft["file"]})
+        self.assertFalse(gate_run.own_member(dict(candidate, ref_entry=None), target))
+        with self.assertRaisesRegex(dc.GraderRefusalError, "CONDITION_MISMATCH"):
+            dc.run_pair(refs, dict(family="xylophone", note="B4", mallet="hardrubber",
+                                   ref_entry=dict(target, name="B5", note=83)), root)
+        unknown_pedal = dict(target, inst="vibraphone")
+        self.assertFalse(ig.same_condition(unknown_pedal, unknown_pedal))
+        sets = refs.ruler_set(target)
+        self.assertEqual([e["file"] for e in sets["other_dynamic"]], [soft["file"]])
+        self.assertEqual(sets["other_take"], [])
+        self.assertEqual(ig.find(refs.lib, "xylophone", high["note"]), [])
+        for key, selector in (("B4", "roll"), ("B5", None)):
+            with self.assertRaisesRegex(SystemExit, "REFERENCE_MISSING"):
+                dc.pick_entry(refs, "xylophone", key, "mf", None, selector)
+        self.assertEqual(dc.pick_entry(refs, "xylophone", "B5", "mf", "roll")["file"], high["file"])
+        with self.assertRaisesRegex(SystemExit, "REFERENCE_MISSING"):
+            dc.pick_entry(refs, "tin-whistle", "Gb5", "mf", None, release="held")
+        short = dc.pick_entry(refs, "tin-whistle", "Gb5", "mf", None, release="short")
+        self.assertFalse(ig.performance_matches(short, {}))
+        self.assertTrue(ig.performance_matches(short, {"release": "short"}))
+        self.assertFalse(ig.same_condition(dict(target, pedal="up"), dict(target, pedal="down")))
+        self.assertFalse(ig.same_condition(dict(target, inst="kit", art="hihat-open"),
+                                           dict(target, inst="kit", art="hihat-closed")))
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            ig.restore_conditions(dict(other, mallet="hardrubber"))
+
     def rows(self, gap_spec, ruler):
         real, ours = note_of(tone()), note_of(tone(cents=5))
         gaps = {m: (1.0, None) for m in dc.METRICS}

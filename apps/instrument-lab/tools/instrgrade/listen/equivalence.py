@@ -17,6 +17,7 @@ Implements:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import time
@@ -47,6 +48,10 @@ class MissingMatchingLog(EquivalenceError):
     """Raised when trial or item level/onset/pitch matching provenance is missing."""
 
 
+class InvalidResponse(EquivalenceError):
+    """The choices do not match the organizer's private assignments."""
+
+
 @dataclass
 class SessionSpec:
     """Pre-declared 2AFC blind listening or spectrogram-pair session specification."""
@@ -67,6 +72,7 @@ class SessionSpec:
         }
     )
     modality: str = "audio"
+    session_key: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
         self.band = (float(self.band[0]), float(self.band[1]))
@@ -78,6 +84,12 @@ class SessionSpec:
             raise ValueError("listeners_planned and items_per_listener must be >= 1")
         if not self.items:
             raise ValueError("SessionSpec.items must be non-empty")
+        if len({str(item["id"]) for item in self.items}) != len(self.items):
+            raise ValueError("item IDs must be unique")
+        if self.modality not in ("audio", "spectrogram") or any(
+            item.get("modality", self.modality) != self.modality for item in self.items
+        ):
+            raise ValueError("use separate sessions for audio and spectrograms")
         if isinstance(self.design, dict):
             looks = self.design.get("looks")
             spending = self.design.get("spending", "obrien-fleming")
@@ -85,6 +97,8 @@ class SessionSpec:
                 raise UndeclaredLook("group-sequential design must declare 1..3 looks")
             if any(int(x) <= 0 for x in looks) or list(looks) != sorted(set(int(x) for x in looks)):
                 raise UndeclaredLook("declared looks must be strictly increasing positive integers")
+            if looks[-1] != self.listeners_planned * self.items_per_listener:
+                raise UndeclaredLook("final look must cover the planned assignments")
             if spending not in ("obrien-fleming", "pocock"):
                 raise ValueError(f"unsupported alpha spending function {spending!r}")
         elif self.design != "fixed":
@@ -119,6 +133,7 @@ class SessionSpec:
                 )
             ),
             modality=str(data.get("modality", "audio")),
+            session_key=str(data.get("session_key", "")),
         )
 
 
@@ -243,42 +258,33 @@ def build_balanced_trials(spec: SessionSpec) -> list[dict[str, Any]]:
     per listener (difference <= 1 when a listener sees an item an odd number of times)
     and across the session.
     """
-    rng = np.random.default_rng(int(spec.seed))
+    # The public default seed must not let a listener reconstruct the order.
+    # The private spec binds the IDs to the matched media, design and session.
+    digest = hashlib.sha256(json.dumps(spec.to_dict(), sort_keys=True).encode()).digest()
+    rng = np.random.default_rng([spec.seed, int.from_bytes(digest[:16], "big")])
     n_items = len(spec.items)
     trials: list[dict[str, Any]] = []
-
+    reps, rem = divmod(spec.items_per_listener, n_items)
+    cycle = rng.permutation(n_items).tolist()
     for l_idx in range(spec.listeners_planned):
         listener_id = f"L{l_idx + 1:02d}"
-        # Build item sequence of length items_per_listener covering items evenly
-        reps, rem = divmod(spec.items_per_listener, n_items)
-        item_indices: list[int] = []
-        for _ in range(reps):
-            item_indices.extend(range(n_items))
-        if rem > 0:
-            extra = list(rng.permutation(n_items)[:rem])
-            item_indices.extend(int(i) for i in extra)
-
-        # Group occurrences by item so each item is balanced between AB (real-first) and BA (real-second)
-        by_item: dict[int, list[str]] = {}
-        for item_idx in set(item_indices):
-            count = item_indices.count(item_idx)
-            half = count // 2
-            orders = ["AB"] * half + ["BA"] * half
-            if count % 2 == 1:
-                # Alternate odd remainder by listener + item parity so global and per-listener counts stay balanced
-                orders.append("AB" if ((l_idx + item_idx) % 2 == 0) else "BA")
-            rng.shuffle(orders)
-            by_item[item_idx] = orders
-
-        listener_Change_list: list[tuple[int, str]] = []
-        for item_idx in item_indices:
-            order = by_item[item_idx].pop()
-            listener_Change_list.append((item_idx, order))
-
-        # Permute the presentation order for this listener deterministically
-        perm = rng.permutation(len(listener_Change_list))
-        for t_pos, p_idx in enumerate(perm):
-            item_idx, order = listener_Change_list[int(p_idx)]
+        # Paired listeners cover the same rotating subset with complementary
+        # orders. Even repeats cancel, so only odd counts need counterbalancing.
+        if l_idx % 2 == 0:
+            start = (l_idx // 2 * rem) % n_items
+            extra = set((cycle + cycle)[start:start + rem])
+            odd = int(rng.integers(2))
+            assignments = []
+            for item_idx in rng.permutation(n_items).tolist():
+                count = reps + int(item_idx in extra)
+                assignments.extend([(item_idx, "AB"), (item_idx, "BA")] * (count // 2))
+                if count % 2:
+                    assignments.append((item_idx, "AB" if odd else "BA"))
+                    odd ^= 1
+        else:
+            assignments = [(i, order[::-1]) for i, order in assignments]
+        rng.shuffle(assignments)
+        for t_pos, (item_idx, order) in enumerate(assignments):
             item = spec.items[item_idx]
             real_position = 1 if order == "AB" else 2
             matching_log = dict(
@@ -294,6 +300,7 @@ def build_balanced_trials(spec: SessionSpec) -> list[dict[str, Any]]:
             )
             trials.append(
                 {
+                    "trial_id": hashlib.sha256(digest + len(trials).to_bytes(8, "big")).hexdigest(),
                     "trial_index": len(trials),
                     "listener_id": listener_id,
                     "listener_trial": t_pos + 1,
@@ -309,6 +316,9 @@ def build_balanced_trials(spec: SessionSpec) -> list[dict[str, Any]]:
                 }
             )
 
+    looks = spec.design["looks"] if isinstance(spec.design, dict) else [len(trials)]
+    for n in looks:
+        validate_trials_and_looks(spec, trials[:n])
     return trials
 
 
@@ -661,20 +671,34 @@ def analyze_session(
 ) -> dict[str, Any]:
     """Validate and analyze a 2AFC session, returning the complete evidence dictionary."""
     started = time.monotonic()
-    resolved_look, alpha_look = validate_trials_and_looks(spec, responses, look_index=look_index)
+    schedule = build_balanced_trials(spec)
+    if len(responses) > len(schedule):
+        raise UndeclaredLook("more responses than planned")
+    planned = schedule[:len(responses)]
+    resolved_look, alpha_look = validate_trials_and_looks(spec, planned, look_index=look_index)
+    pending = {trial["trial_id"]: trial for trial in planned}
 
     y_list: list[int] = []
     listeners: list[str] = []
     items: list[str] = []
     sanitized_responses: list[dict[str, Any]] = []
 
-    for r in responses:
-        if "correct" in r and r["correct"] is not None:
-            correct = 1 if bool(r["correct"]) else 0
-        else:
-            choice = int(r["choice_position"])
-            real_pos = int(r["real_position"])
-            correct = 1 if choice == real_pos else 0
+    for response in responses:
+        token = response.get("trial_id")
+        r = pending.pop(token, None) if isinstance(token, str) else None
+        if r is None:
+            raise InvalidResponse("duplicate, unassigned or out-of-look trial")
+        if response.get("matching_log", r["matching_log"]) != r["matching_log"]:
+            raise MissingMatchingLog("matching provenance differs from the private schedule")
+        if response.get("order", r["order"]) != r["order"]:
+            raise UnbalancedDesign("order differs from the private schedule")
+        choice = response.get("choice_position")
+        if type(choice) is not int or choice not in (1, 2):
+            raise InvalidResponse("each trial requires a choice of 1 or 2")
+        for key, value in response.items():
+            if key != "choice_position" and (key not in r or value != r[key]):
+                raise InvalidResponse(f"unexpected or inconsistent response field {key}")
+        correct = int(choice == r["real_position"])
         lid = str(r["listener_id"])
         iid = str(r["item_id"])
         y_list.append(correct)
@@ -682,7 +706,9 @@ def analyze_session(
         items.append(iid)
         sanitized_responses.append(
             {
-                "trial_index": int(r.get("trial_index", len(sanitized_responses))),
+                "trial_id": token,
+                "trial_index": r["trial_index"],
+                "choice_position": choice,
                 "listener_id": lid,
                 "item_id": iid,
                 "order": str(r["order"]),
@@ -703,7 +729,7 @@ def analyze_session(
     elapsed_s = time.monotonic() - started
 
     summary = {
-        "schema": "instrgrade-listening-equivalence/1",
+        "schema": "instrgrade-listening-equivalence/2",
         "family": spec.family,
         "modality": spec.modality,
         "seed": spec.seed,

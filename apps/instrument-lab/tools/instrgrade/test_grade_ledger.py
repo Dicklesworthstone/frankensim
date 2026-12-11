@@ -22,6 +22,42 @@ import build as site_build  # noqa: E402
 
 
 class GradeLedgerTests(unittest.TestCase):
+    def test_split_extension_keeps_unseen_groups(self) -> None:
+        prior = dict(tuned=["D2"], held_out=[], predeclared_future_held_out=["Eb2", "Db4"])
+        self.assertEqual(gl.extend_frozen_split(["C3", "D2", "Eb2"], prior),
+                         (["D2", "C3"], ["Eb2"], ["Db4"]))
+        prior = dict(tuned=["D2", "C3"], held_out=["Eb2"], predeclared_future_held_out=["Db4"])
+        notes = ["Db4", "Eb2", "D2", "C3", "G2"]
+        for order in (notes, notes[::-1]):
+            self.assertEqual(gl.extend_frozen_split(order, prior), (["D2", "G2", "C3"], ["Eb2", "Db4"], []))
+        with self.assertRaises(ValueError):
+            gl.extend_frozen_split(["C3", "Eb2"], prior)
+        with self.assertRaises(ValueError):
+            gl.extend_frozen_split(notes, dict(prior, predeclared_future_held_out=["D2"]))
+
+        original = dict(family="voice", note_id="C4-u", split="tuned", source_sha256="a"*64,
+                        segment_s=[3.0861, 5.1961], reference_id="v1", excerpt_sha256="b"*64)
+        shared = dict(original, note_id="C4-u-rigid", split="held_out", reference_id="v2")
+        reencoded = dict(shared, excerpt_sha256="c"*64, segment_s=[5.0, 5.3])
+        for other in (shared, reencoded, dict(shared, source_sha256="d"*64)):
+            self.assertEqual(gl.shared_references([original, other]), {("voice", "C4-u-rigid")})
+        self.assertFalse(gl.shared_references([original, dict(reencoded, segment_s=[5.1961, 6.2])]))
+        rows = [original, shared, dict(reencoded, take_id="same"), dict(reencoded, note_id="D4", take_id="same",
+                source_sha256="e"*64, excerpt_sha256="f"*64, segment_s=[6, 7]), dict(shared, note_id="legacy")]
+        self.assertEqual(gl.exclude_exposed_additions(rows, {"voice": {"held_out": ["legacy"]}}),
+                         {("voice", "legacy")})
+        self.assertEqual([r["split"] for r in rows], ["tuned"] * 4 + ["held_out"])
+
+    def test_close_requires_applicable_strict_evidence(self) -> None:
+        self.assertEqual(site_build.tally([dict(gap=0, not_applicable="unvoiced")])["measures"], 0)
+        self.assertEqual(gl.badge_from_counts(1, 1, 0, 0, 0), "ungraded")
+        self.assertEqual(gl.badge_from_counts(1, 2, 0, 1, 0, 1), "ungraded")
+        self.assertEqual(gl.badge_from_counts(1, 1, 0, 1, 0), "close")
+        for missing in (0, 1):
+            pair = dict(kind="graded", tally=dict(loose=dict(inside=2, outside=0),
+                                                  strict=dict(inside=2-missing, outside=0, no_ruler=missing)))
+            self.assertEqual(site_build.judge([pair], None)["badge"], "ungraded" if missing else "close")
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.ledger_path = REPO / "data" / "instruments" / "grade-ledger.jsonl"

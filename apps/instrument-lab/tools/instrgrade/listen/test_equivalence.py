@@ -2,6 +2,7 @@
 """Unit, simulation, and end-to-end tests for the 2AFC equivalence harness (IRP M7.1-W3)."""
 from __future__ import annotations
 
+import base64
 import json
 import math
 import sys
@@ -20,6 +21,7 @@ if str(THIS_DIR) not in sys.path:
 
 from equivalence import (  # noqa: E402
     Fit,
+    InvalidResponse,
     MissingMatchingLog,
     SessionSpec,
     UnbalancedDesign,
@@ -192,6 +194,43 @@ def _simulate_crossed_experiments(
 
 
 class TestEquivalenceHarness(unittest.TestCase):
+    def test_private_scoring_and_partial_design(self) -> None:
+        """G3: replay the 480-trial false equivalence and duplicate attacks."""
+        items = [dict(id=str(i), real=f"r{i}", ours=f"o{i}") for i in range(12)]
+        spec = SessionSpec("demo", items, 20, 24)
+        trials = build_balanced_trials(spec)
+        answers = []
+        for t in trials:
+            wrong = int(t["listener_id"][1:]) % 4 == int(t["item_id"]) % 4
+            pos = t["real_position"]
+            answers.append(dict(trial_id=t["trial_id"], choice_position=3 - pos if wrong else pos))
+        result = analyze_session(spec, answers[::-1])
+        self.assertEqual(result["verdict"], "discriminable")
+        self.assertEqual(sum(t["correct"] for t in result["responses"]), 360)
+        forged = [dict(a, correct=t["order"] == "AB") for a, t in zip(answers, trials)]
+        pair = [a for a, t in zip(answers, trials) if t["listener_id"] == "L01" and t["item_id"] == "0"]
+        for rows in (forged, pair * 240):
+            with self.assertRaises(InvalidResponse):
+                analyze_session(spec, rows)
+        for change in (dict(choice_position=True), dict(choice_position=3),
+                       dict(listener_id="L99"), dict(item_id="other"), dict(trial_id="unknown"),
+                       dict(real_position=0), dict(stimulus_a="other"), dict(modality="spectrogram")):
+            with self.subTest(change=change), self.assertRaises(InvalidResponse):
+                analyze_session(spec, [dict(answers[0], **change), *answers[1:]])
+        with self.assertRaises(InvalidResponse):
+            analyze_session(SessionSpec("other", items, 20, 24), answers)
+        for n in (1, 3, 10, 12, 15):
+            partial = SessionSpec("demo", items, 20, n, design={"looks": [10 * n, 20 * n]})
+            schedule = build_balanced_trials(partial)
+            self.assertEqual(len(schedule), 20 * n)
+            for key in ("listener_id", "item_id"):
+                for value in {t[key] for t in schedule}:
+                    delta = sum(1 if t["order"] == "AB" else -1 for t in schedule if t[key] == value)
+                    self.assertLessEqual(abs(delta), 1)
+            with self.assertRaises(InvalidResponse):
+                analyze_session(partial, [dict(trial_id=t["trial_id"], choice_position=1)
+                                          for t in schedule[10 * n:]], look_index=1)
+
     def test_balanced_design(self) -> None:
         """G0: every item appears equally often real-first and real-second per listener; seed is deterministic."""
         items = [
@@ -483,10 +522,31 @@ class TestEquivalenceHarness(unittest.TestCase):
             self.assertTrue(built["index_html_path"].is_file())
             self.assertTrue(built["manifest_path"].is_file())
 
-            responses = [dict(tr, choice_position=1) for tr in built["trials"]]
+            def participant_choices(session):
+                choices = []
+                self.assertEqual(len(session["participant_pages"]), 4)
+                for page in session["participant_pages"]:
+                    html = page.read_text()
+                    for leak in ("real_position", "matching_log", "correct", "--ours",
+                                 "--real", "cl_a4", "Seed:", session["spec"].session_key):
+                        self.assertNotIn(leak, html)
+                    media = json.loads(html.split("const MEDIA = ")[1].split(";\n")[0])
+                    for uri in media.values():
+                        self.assertNotIn(b"private-label", base64.b64decode(uri.split(",")[1]))
+                    rows = json.loads(html.split("const ALL_TRIALS = ")[1].split(";\n")[0])
+                    expected = [t for t in session["trials"] if t["listener_id"] == page.stem]
+                    self.assertEqual(len(rows), 4)
+                    for row, trial in zip(rows, expected, strict=True):
+                        self.assertEqual(set(row), {"trial_id", "stimulus_a", "stimulus_b", "modality"})
+                        for k in row:
+                            self.assertEqual(row[k], trial[k])
+                        choices.append(dict(trial_id=row["trial_id"], choice_position=1))
+                return choices
+
+            responses = participant_choices(built)
             out_json = root / "listening-audio.json"
             res = analyze_session(
-                built["spec"],
+                SessionSpec.from_dict(json.loads((session_dir / "private.json").read_text())),
                 responses,
                 manifest_path=built["manifest_path"],
                 output_json_path=out_json,
@@ -501,8 +561,12 @@ class TestEquivalenceHarness(unittest.TestCase):
             self.assertEqual([m["event"] for m in manifest_lines], ["session_built", "analysis"])
 
             # Spectrogram pair mode
-            (root / "r1.png").write_bytes(b"\x89PNG\r\n\x1a\nfake-real-spec")
-            (root / "o1.png").write_bytes(b"\x89PNG\r\n\x1a\nfake-ours-spec")
+            from PIL import Image, PngImagePlugin
+
+            info = PngImagePlugin.PngInfo()
+            info.add_text("Comment", "private-label")
+            for i, name in enumerate(("r1.png", "o1.png")):
+                Image.new("RGB", (6, 6), (40, 80, i)).save(root / name, pnginfo=info)
             spec_img = SessionSpec(
                 family="clarinet",
                 items=[
@@ -524,6 +588,10 @@ class TestEquivalenceHarness(unittest.TestCase):
             built_img = build_session(spec_img, root / "session-spec", base_dir=root)
             html_content = built_img["index_html_path"].read_text(encoding="utf-8")
             self.assertIn("spectrogram", html_content)
+            image_answers = participant_choices(built_img)
+            self.assertEqual(analyze_session(built_img["spec"], image_answers)["n_trials"], 16)
+            with self.assertRaises(InvalidResponse):
+                analyze_session(built_img["spec"], responses)
 
 
 if __name__ == "__main__":

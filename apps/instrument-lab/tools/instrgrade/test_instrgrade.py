@@ -75,8 +75,8 @@ class NoAbsolutePaths(unittest.TestCase):
 
 class Identity(unittest.TestCase):
     def test_grader_version_and_links_pinned(self):
-        """G0: GRADER_VERSION is instrgrade-7 and uiowa-links.json matches the committed manifest."""
-        self.assertEqual(ig.GRADER_VERSION, "instrgrade-7")
+        """G0: pin the condition-aware grader and the original reference manifest."""
+        self.assertEqual(ig.GRADER_VERSION, "instrgrade-8")
         self.assertTrue((TOOLS / "descriptors.py").is_file())
         self.assertEqual(sha256(TOOLS / "uiowa-links.json"),
                          "39a1406f8e409f890aaada93cc28a51101a4064bf5fcb8f1abe9388e0d9b3301")
@@ -152,13 +152,13 @@ class Guards(unittest.TestCase):
             self.assertEqual(result.returncode, index, result.stderr)
             row = json.loads((output / "results.json").read_text())[0]
             receipt, terminal = map(json.loads, (output / "receipt.jsonl").read_text().splitlines())
-            self.assertEqual(row["grader_version"], "instrgrade-7")
+            self.assertEqual(row["grader_version"], "instrgrade-8")
             self.assertIn("windows", row)
             self.assertIn("q3", row)
             self.assertIn("descriptors", row)
             self.assertIn("baselines", row)
             self.assertEqual(row["band_split_hz"], 1000.0)
-            self.assertEqual(receipt["grader_version"], "instrgrade-7")
+            self.assertEqual(receipt["grader_version"], "instrgrade-8")
             self.assertEqual(receipt["candidate_wav_sha256"], sha256(wav))
             self.assertEqual(receipt["library_sha256"], sha256(libpath))
             self.assertEqual(receipt["tool_sha256"]["instrgrade.py"], sha256(TOOLS / "instrgrade.py"))
@@ -182,7 +182,7 @@ class Guards(unittest.TestCase):
         diagnostic_row = json.loads(diagnostic.stdout.splitlines()[-1])
         self.assertIs(diagnostic_row["radiated"], True)
         self.assertIs(diagnostic_row["diagnostic_only"], True)
-        self.assertEqual(diagnostic_row["grader_version"], "instrgrade-7")
+        self.assertEqual(diagnostic_row["grader_version"], "instrgrade-8")
         self.assertTrue((diagnostic_dir / "Synthetic.mf.A3-radiated.wav").is_file())
 
 

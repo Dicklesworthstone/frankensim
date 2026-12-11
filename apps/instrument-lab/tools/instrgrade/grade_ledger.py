@@ -3,9 +3,8 @@
 
 Implements bead frankensim-rc-1109-root-3gc12.12.4:
 - Schema `frankensim.instrument-grade-ledger.v1` (JSONL, one row per graded render).
-- Deterministic per-family held-out note split (`data/instruments/held-out-notes.json`),
-  holding out at least 25% of notes spread across each family's range so variants are
-  never chosen on the held-out set.
+- Retain frozen assignments and report shortfalls against the 25% target. A split
+  label alone cannot establish that the performance was unseen during selection.
 - Full variant audit: records kept, superseded, and dropped variants with scores.
 - Pure standard-library Python so it can be imported by both the grader (`decompose.py`)
   and the site builder (`apps/instrument-explorer/tools/build.py`) without third-party
@@ -93,6 +92,7 @@ def badge_from_counts(
     loose_outside: int,
     strict_inside: int,
     strict_outside: int,
+    strict_missing: int = 0,
 ) -> str:
     """Canonical Instrument Explorer badge law computed strictly from tallies."""
     if graded <= 0 or (loose_inside + loose_outside) == 0:
@@ -107,7 +107,10 @@ def badge_from_counts(
     if strict_inside + strict_outside > 0:
         levels.append(level(strict_inside, strict_outside))
     order = ("off", "mixed", "close")
-    return min(levels, key=order.index)
+    badge = min(levels, key=order.index)
+    if badge == "close" and (not strict_inside or strict_missing):
+        return "ungraded"
+    return badge
 
 
 def sha256_file(path: Path) -> str:
@@ -254,13 +257,15 @@ def ledger_row_from_pair(
         "binary_id": binary_id or infer_binary_id(family, ours, commit),
         "grader_version": infer_grader_version(pair_json),
         "reference_id": real.get("reference_id"),
+        **{k: real[k] for k in ("segment_s", "source_sha256", "take_id") if real.get(k) is not None},
+        **({"condition": real["condition"]} if real.get("condition") else {}),
         "measures": measures,
         "tally": tally,
     }
 
 
 def select_held_out_notes(note_ids: list[str]) -> tuple[list[str], list[str]]:
-    """Deterministically pick >= 25% held-out notes spread across sorted pitch/range."""
+    """Select prospective notes only, before any of their grades are available."""
     unique_sorted = sorted(set(note_ids), key=note_sort_key)
     n = len(unique_sorted)
     if n <= 1:
@@ -279,6 +284,60 @@ def select_held_out_notes(note_ids: list[str]) -> tuple[list[str], list[str]]:
     held_out = [unique_sorted[i] for i in sorted(picked_indices)]
     tuned = [unique_sorted[i] for i in range(n) if i not in picked_indices]
     return tuned, held_out
+
+
+def extend_frozen_split(note_ids, prior):
+    """A new graded ID without a prior assignment is development data."""
+    current = set(note_ids)
+    tuned = set(prior.get("tuned", []))
+    held = set(prior.get("held_out", []))
+    future = set(prior.get("predeclared_future_held_out", []))
+    if tuned & (held | future) or held & future or len(current) != len(note_ids):
+        raise ValueError("conflicting or duplicate frozen note assignments")
+    if (tuned | held) - current:
+        raise ValueError("incomplete mirror would lose frozen assignments")
+    held |= current & future
+    return (sorted(current - held, key=note_sort_key), sorted(held, key=note_sort_key),
+            sorted(future - current, key=note_sort_key))
+
+
+def shared_references(rows):
+    """Detect exact excerpt aliases or intersecting intervals of one recording across splits."""
+    development = defaultdict(list)
+    def keys(row):
+        for field in ("excerpt_sha256", "source_sha256", "reference_id", "take_id"):
+            if row.get(field):
+                yield field, row[field]
+
+    for row in rows:
+        if row["split"] == "tuned":
+            for key in keys(row):
+                development[key].append(row.get("segment_s"))
+    shared = set()
+    for row in rows:
+        if row["split"] != "held_out":
+            continue
+        a = row.get("segment_s")
+        for key in keys(row):
+            if any(key[0] in ("excerpt_sha256", "take_id") or not a or not b or max(a[0], b[0]) < min(a[1], b[1])
+                   for b in development.get(key, ())):
+                shared.add((row["family"], row["note_id"]))
+                break
+    return shared
+
+
+def exclude_exposed_additions(rows, prior):
+    """Keep historical labels. A newly arriving alias and all its variants stay in development."""
+    frozen = {(family, note) for family, entry in prior.items() for note in entry.get("held_out", [])}
+    while True:
+        shared = shared_references(rows)
+        exposed = shared - frozen
+        if not exposed:
+            return shared
+        # Changing one group can expose another through a different variant of the same note.
+        for row in rows:
+            if (row["family"], row["note_id"]) in exposed:
+                row["split"] = "tuned"
 
 
 def reference_notes_for_family(refs_doc: dict[str, Any], family: str) -> list[str]:
@@ -306,10 +365,18 @@ def export_from_mirror(
     mirror: Path,
     out_ledger: Path,
     out_splits: Path,
+    frozen_splits: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Export all graded current + superseded pairs from `mirror` into committed JSONL + splits."""
     refs_path = repo_root / "data" / "instruments" / "references-screened.json"
     refs_doc = json.loads(refs_path.read_text()) if refs_path.is_file() else {}
+    prior_path = frozen_splits or (out_splits if out_splits.exists() else refs_path.with_name("held-out-notes.json"))
+    prior = {}
+    if frozen_splits is not None or prior_path.exists():
+        document = json.loads(prior_path.read_text())
+        if document.get("schema") != SPLITS_SCHEMA:
+            raise ValueError(f"invalid frozen split file {prior_path}")
+        prior = document["families"]
 
     # Discover all (family, note_id, pair_dir) pairs with real graded renders.
     discovered: dict[str, list[tuple[str, Path]]] = defaultdict(list)
@@ -336,12 +403,13 @@ def export_from_mirror(
     rows: list[dict[str, Any]] = []
     seen_row_ids: set[str] = set()
 
+    if set(prior) - set(discovered):
+        raise ValueError("incomplete mirror would lose previously declared families")
     for family in sorted(discovered):
         note_dirs = sorted(discovered[family], key=lambda item: note_sort_key(item[0]))
         note_ids = [nid for nid, _ in note_dirs]
-        tuned, held_out = select_held_out_notes(note_ids)
-        predeclared_held_out: list[str] = []
-        if len(note_ids) == 1:
+        tuned, held_out, predeclared_held_out = extend_frozen_split(note_ids, prior.get(family, {}))
+        if len(note_ids) == 1 and family not in prior:
             # Pre-declare held-out notes from screened references before any second note is rendered.
             ref_notes = [n for n in reference_notes_for_family(refs_doc, family) if n not in note_ids]
             if ref_notes:
@@ -386,6 +454,8 @@ def export_from_mirror(
                         card_hashes=card_hashes,
                     )
                     if row["row_id"] not in seen_row_ids:
+                        if (sd / "real.wav").is_file():
+                            row["excerpt_sha256"] = sha256_file(sd / "real.wav")
                         seen_row_ids.add(row["row_id"])
                         rows.append(row)
 
@@ -403,18 +473,29 @@ def export_from_mirror(
                 card_hashes=card_hashes,
             )
             if row["row_id"] not in seen_row_ids:
+                if (nd / "real.wav").is_file():
+                    row["excerpt_sha256"] = sha256_file(nd / "real.wav")
                 seen_row_ids.add(row["row_id"])
                 rows.append(row)
 
+    shared = exclude_exposed_additions(rows, prior)
+    assigned = {(row["family"], row["note_id"]) for row in rows if row["split"] == "held_out"}
+    for family, entry in splits_families.items():
+        excluded = [n for n in entry["held_out"] if (family, n) not in assigned]
+        if excluded:
+            entry["excluded_shared_additions"] = excluded
+            entry["tuned"] = sorted(entry["tuned"] + excluded, key=note_sort_key)
+            entry["held_out"] = [n for n in entry["held_out"] if n not in excluded]
+            entry["held_out_fraction"] = round(len(entry["held_out"]) / entry["graded_note_count"], 4)
+        entry["shared_reference_notes"] = [n for n in entry["held_out"] if (family, n) in shared]
     splits_doc = {
         "schema": SPLITS_SCHEMA,
         "bead": "frankensim-rc-1109-root-3gc12.12.4",
         "min_held_out_fraction": MIN_HELD_OUT_FRACTION,
         "policy": (
-            "Per-family held-out notes (>= 25% spread across the sorted pitch/range) are "
-            "never used to select variants; tuned-set and held-out scores are reported separately. "
-            "Single-note families pre-declare future held-out notes from screened references before "
-            "rendering."
+            "Keep prior assignments. Only predeclared future notes enter the held-out split. "
+            "The 25% minimum is checked separately. Report shared recordings and prior selection "
+            "history before interpreting nominal holdouts."
         ),
         "families": splits_families,
     }
@@ -507,6 +588,7 @@ def verify_row(row: dict[str, Any]) -> list[str]:
 
 def summarize_ledger(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Compute per-family badges, separate tuned vs held-out tallies, and variant counts."""
+    shared = shared_references(rows)
     by_fam: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         by_fam[row["family"]].append(row)
@@ -522,13 +604,15 @@ def summarize_ledger(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             lo = sum(r["tally"]["loose"]["outside"] for r in subset)
             si = sum(r["tally"]["strict"]["inside"] for r in subset)
             so = sum(r["tally"]["strict"]["outside"] for r in subset)
-            badge = badge_from_counts(len(subset), li, lo, si, so)
+            missing = sum(r["tally"]["strict"]["no_ruler"] for r in subset)
+            badge = badge_from_counts(len(subset), li, lo, si, so, missing)
             return {
                 "notes": len(subset),
                 "inside": li,
                 "outside": lo,
                 "strict_inside": si,
                 "strict_outside": so,
+                "strict_missing": missing,
                 "badge": badge,
                 "label": BADGE_LABEL[badge],
             }
@@ -538,6 +622,9 @@ def summarize_ledger(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         all_agg = aggregate(kept)
         tuned_agg = aggregate(tuned_rows)
         held_agg = aggregate(held_rows)
+        held_agg["shared_reference_notes"] = sorted(
+            r["note_id"] for r in held_rows if (fam, r["note_id"]) in shared
+        )
         out[fam] = {
             "family": fam,
             "badge": all_agg["badge"],
@@ -631,6 +718,8 @@ def append_or_supersede_row(ledger_path: Path, new_row: dict[str, Any]) -> dict[
     used_ids = {r["row_id"] for r in existing}
     if new_row["variant_status"] == "kept":
         fam, nid = new_row["family"], new_row["note_id"]
+        if any(r["split"] != new_row["split"] for r in existing if r["family"] == fam and r["note_id"] == nid):
+            raise ValueError(f"cannot change the frozen split of {fam}/{nid}")
         for r in existing:
             if r["family"] == fam and r["note_id"] == nid and r["variant_status"] == "kept":
                 stamp = str(r.get("graded_utc") or "prior").replace(":", "").replace("-", "")
@@ -671,6 +760,7 @@ def main(argv: list[str] | None = None) -> int:
     p_exp.add_argument("--mirror", type=Path, required=True)
     p_exp.add_argument("--out-ledger", type=Path, required=True)
     p_exp.add_argument("--out-splits", type=Path, required=True)
+    p_exp.add_argument("--frozen-splits", type=Path, help="Prior assignments for an export to fresh paths")
 
     p_ver = sub.add_parser("verify", help="Verify committed ledger JSONL and held-out splits.")
     p_ver.add_argument("--ledger", type=Path, required=True)
@@ -678,7 +768,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = ap.parse_args(argv)
     if args.cmd == "export":
-        rows, splits = export_from_mirror(args.repo, args.mirror, args.out_ledger, args.out_splits)
+        rows, splits = export_from_mirror(args.repo, args.mirror, args.out_ledger, args.out_splits, args.frozen_splits)
         errs = verify_files(args.out_ledger, args.out_splits)
         if errs:
             for e in errs[:20]:

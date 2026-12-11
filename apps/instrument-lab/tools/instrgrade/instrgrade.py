@@ -53,7 +53,7 @@ from descriptors import (  # noqa: E402
     windows,
 )
 
-GRADER_VERSION = "instrgrade-7"
+GRADER_VERSION = "instrgrade-8"
 SR = 48000
 NOTE = {"C": 0, "Db": 1, "D": 2, "Eb": 3, "E": 4, "F": 5, "Gb": 6, "G": 7, "Ab": 8, "A": 9, "Bb": 10, "B": 11}
 NAMES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
@@ -770,6 +770,8 @@ def distance(da, db, nharm=20):
 
 # ---------------------------------------------------------------- reference library
 DYN = ("pp", "mf", "ff")
+BAR_INSTRUMENTS = {"xylophone", "marimba", "vibraphone"}
+CONDITION_FIELDS = ("mallet", "pedal", "release")
 
 
 def parse_ref_name(stem: str):
@@ -785,8 +787,74 @@ def parse_ref_name(stem: str):
     art = "pizz" if "pizz" in parts else ("arco" if "arco" in parts else
                                           ("vib" if ("vib" in parts or "Vib" in parts) else ("novib" if any(p.lower() in ("novib", "nonvib") for p in parts) else "")))
     sul = next((p for p in parts if p.startswith("sul")), "")
-    mallet = next((p for p in parts if p in ("rosewood", "hardrubber")), "")
-    return dict(inst=inst, dyn=dyn, range=rng, art=art, sul=sul, mallet=mallet)
+    labels = {p.lower() for p in parts}
+    mallets = labels & {"rosewood", "hardrubber", "cord", "rubber", "yarn"}
+    strokes = labels & {"roll", "deadstroke", "gliss"}
+    if len(mallets) > 1 or len(strokes) > 1:
+        raise ValueError(f"conflicting strike labels in {stem}")
+    if inst in BAR_INSTRUMENTS:
+        art = next(iter(strokes), "")
+    meta = dict(inst=inst, dyn=dyn, range=rng, art=art, sul=sul, mallet=next(iter(mallets), ""))
+    if inst == "vibraphone" and "sustain" in labels:
+        meta["pedal"] = "sustain"
+    return meta
+
+
+def restore_conditions(entry):
+    """Recover labels dropped by legacy Iowa libraries, leaving the cache intact."""
+    if entry.get("inst") == "tin-whistle":
+        clip = re.fullmatch(r"tin-whistle-freesound-cernoel-\d+-(01|02)-[A-G]b?\d", entry.get("clip") or "")
+        if clip:
+            release = "held" if clip[1] == "01" else "short"
+            if entry.get("release", release) != release:
+                raise ValueError(f"conflicting release in {entry['clip']}")
+            entry["release"] = release
+    if entry.get("inst") in BAR_INSTRUMENTS:
+        meta = parse_ref_name(Path(entry["file"]).stem)
+        if meta["inst"] == entry["inst"] and meta["range"] and meta["dyn"]:
+            for field in ("art", "mallet", "pedal"):
+                value = meta.get(field)
+                if (value or field == "art") and entry.get(field) and value != entry[field]:
+                    raise ValueError(f"conflicting {field} in {entry['file']}")
+                if value:
+                    entry[field] = value
+    return entry
+
+
+def same_condition(a, b):
+    """Dynamic and pitch are varied separately by the ruler."""
+    if a["inst"] != b["inst"] or a["art"] != b["art"]:
+        return False
+    if a["inst"] in BAR_INSTRUMENTS and not a.get("mallet"):
+        return False
+    if a["inst"] == "vibraphone" and not a.get("pedal"):
+        return False
+    if a["inst"] == "tin-whistle" and not a.get("release"):
+        return False
+    return all((a.get(k) or "") == (b.get(k) or "") for k in CONDITION_FIELDS)
+
+
+def matches_condition(entry, *, art=None, mallet=None, pedal=None, release=None):
+    # No fallback from a plain hit to tremolo when only roll files exist.
+    if art is None and entry["inst"] in BAR_INSTRUMENTS:
+        art = ""
+    if art is not None and entry["art"] != art:
+        return False
+    return all(value is None or entry.get(k) == value
+               for k, value in (("mallet", mallet), ("pedal", pedal), ("release", release)))
+
+
+def performance_matches(entry, conditions):
+    """Match the commanded task, never select on a render's measured decay."""
+    required = set()
+    if entry["inst"] in BAR_INSTRUMENTS:
+        required.add("mallet")
+    if entry["inst"] == "vibraphone":
+        required.add("pedal")
+    if entry["inst"] == "tin-whistle":
+        required.add("release")
+    return all(conditions.get(k) and conditions[k] == entry.get(k)
+               for k in required | {k for k in CONDITION_FIELDS if entry.get(k) or conditions.get(k)})
 
 
 def library_entries(p: Path, heavy: bool = True):
@@ -833,7 +901,7 @@ def library_entries(p: Path, heavy: bool = True):
 def build_library(wav_dir: Path, cache: Path, jobs: int = 1, heavy: bool = True):
     """Per-file library of described reference notes; `jobs` > 1 fans the files over processes."""
     if cache.exists():
-        return json.loads(cache.read_text())
+        return [restore_conditions(e) for e in json.loads(cache.read_text())]
     paths = sorted(Path(wav_dir).glob("*.wav"))
     if jobs > 1:
         import multiprocessing
@@ -855,18 +923,16 @@ def ref_audio(entry, wav_dir: Path, dur=None):
     return x[a:b]
 
 
-def find(lib, inst, note, dyn=None, art=None, sul=None, mallet=None, tol=0):
+def find(lib, inst, note, dyn=None, art=None, sul=None, mallet=None, tol=0, pedal=None, release=None):
     out = []
     for e in lib:
         if e["inst"] != inst or abs(e["note"] - note) > tol:
             continue
         if dyn and e["dyn"] != dyn:
             continue
-        if art and e["art"] != art:
+        if not matches_condition(e, art=art, mallet=mallet, pedal=pedal, release=release):
             continue
         if sul and e["sul"] != sul:
-            continue
-        if mallet and e["mallet"] != mallet:
             continue
         out.append(e)
     return out
@@ -875,10 +941,10 @@ def find(lib, inst, note, dyn=None, art=None, sul=None, mallet=None, tol=0):
 def rulers(lib, target):
     """Real-vs-real distances around one reference note."""
     inst, note, dyn = target["inst"], target["note"], target["dyn"]
-    same = [e for e in lib if e["inst"] == inst and e["note"] == note and e["art"] == target["art"] and e is not target]
+    same = [e for e in lib if same_condition(e, target) and e["note"] == note and e is not target]
     other_dyn = [distance(target["desc"], e["desc"])["spec_db"] for e in same if e["dyn"] != dyn]
     neigh = [distance(target["desc"], e["desc"])["spec_db"] for e in lib
-             if e["inst"] == inst and e["art"] == target["art"] and e["dyn"] == dyn and abs(e["note"] - note) in (1, 2)]
+             if same_condition(e, target) and e["dyn"] == dyn and abs(e["note"] - note) in (1, 2)]
     others = {}
     for e in lib:
         if e["inst"] != inst and abs(e["note"] - note) <= 1 and e["dyn"] == dyn and e["kind"] == target["kind"]:

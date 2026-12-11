@@ -37,7 +37,7 @@ export function familyCard(f) {
     f.ledger && f.ledger.held_out && f.ledger.held_out.notes
       ? h('p.small.muted', null,
         `Tuned: ${f.ledger.tuned.inside}/${f.ledger.tuned.inside + f.ledger.tuned.outside} (${f.ledger.tuned.notes}n) · `
-        + `Held-out: ${f.ledger.held_out.inside}/${f.ledger.held_out.inside + f.ledger.held_out.outside} (${f.ledger.held_out.notes}n)`)
+        + `Nominal holdouts ${f.ledger.held_out.inside}/${f.ledger.held_out.inside + f.ledger.held_out.outside} (${f.ledger.held_out.notes}n)`)
       : null,
     f.summary && !f.summary_derived ? h('p.summary', null, f.summary) : null,
     ladder(f.milestones));
@@ -55,7 +55,7 @@ export async function render(root) {
       ` when the simulation differs from the recording by no more than real recordings of the instrument differ from each other. `,
       `${t.graded_notes} notes are graded so far; ${t.measures_inside} of their ${measured} measures (${fmt.pct(t.measures_inside / measured)}) are inside.`,
       t.held_out_notes
-        ? ` Committed grade ledger split: tuned ${t.tuned_inside}/${t.tuned_inside + t.tuned_outside} (${t.tuned_notes} notes), held-out ${t.held_out_inside}/${t.held_out_inside + t.held_out_outside} (${t.held_out_notes} notes).`
+        ? ` The tuned set scores ${t.tuned_inside}/${t.tuned_inside + t.tuned_outside} (${t.tuned_notes} notes). Nominal holdouts score ${t.held_out_inside}/${t.held_out_inside + t.held_out_outside} (${t.held_out_notes} notes). Independence is unverified.`
         : ''),
     h('div.badgekey', null, Object.keys(BADGES).map(b => badge(b))),
     h('p.small.muted', null, 'The five boxes on each card are the qualification gates, QP1 to Q5. Each fills as the work it depends on is closed; green means the gate itself has passed. ',

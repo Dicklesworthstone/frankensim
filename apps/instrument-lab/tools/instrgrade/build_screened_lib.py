@@ -214,9 +214,14 @@ def main():
             else:
                 midi = midi_of(note)
             sul = (c.get("piece") or "") if st["sul_from"] == "piece" else ""
+            conditions = {}
+            if st["inst"] == "tin-whistle":
+                label = c.get("articulation", "").split(",")[0].strip().lower()
+                if label in ("short note", "held note"):
+                    conditions["release"] = label.split()[0]
             lib.append(dict(file=dst.name, start=c["trim_start_s"] + float(scr["onset_s"]), end=c["trim_end_s"], note=midi, name=name_of(midi),
                             kind=c["kind"], cents_vs_et=cents(f0, hz_of(midi)) if f0 else None, inst=st["inst"], art=art, dyn=dyn, sul=sul,
-                            mallet="", range=name_of(midi), f0_hz=f0, clip=c["id"]))
+                            mallet="", range=name_of(midi), f0_hz=f0, clip=c["id"], **conditions))
             kept.append(dict(id=c["id"], note=name_of(midi), dynamic=dyn, piece=c.get("piece"), trim_s=[c["trim_start_s"], c["trim_end_s"]],
                              clip_sha256=c["clip_sha256"], note_source=c.get("pitch_from") or (
                                  f"the measured principal {f0:.2f} Hz rounded to the nearest semitone" if st["note_from"] == "principal" else ""),
