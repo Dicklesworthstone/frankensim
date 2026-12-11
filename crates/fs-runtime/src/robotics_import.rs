@@ -62,6 +62,7 @@ use fs_control::dcmotor::{
     LugreParams, SaturationParams, ThermalParams, motor_constant_geometric_mean,
     solve_datasheet_ke_from_resistance,
 };
+use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp};
 use fs_exec::Cx;
 use fs_ga::{Quat, Se3, So3, Vec3};
 use fs_geom::heightfield::HeightFieldChart;
@@ -122,6 +123,7 @@ use fs_scenario::sensor::{
     ContactReduction as ScenContactReduction, ContactSensorSpec as ScenContactSensorSpec,
     RoboticsSensorKind as ScenSensorKind, RoboticsSensorSpec, SensorNoiseModel, SensorSamplingSpec,
 };
+use fs_scenario::sensor::robotics::SensorHistoryInterp;
 
 use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;
@@ -573,18 +575,49 @@ impl CompiledSceneActuator {
         }
     }
 
-    fn initial_state(&self) -> Result<SceneActuatorState, RoboticsImportError> {
+    fn initial_state_at(
+        &self,
+        start_s: f64,
+        default_dt_s: f64,
+    ) -> Result<SceneActuatorState, RoboticsImportError> {
         match self {
-            Self::Control(spec) => Ok(SceneActuatorState::Control(spec.initial_state()?)),
+            Self::Control(spec) => {
+                if let Some(ch) = spec.delay() {
+                    let act = default_control_act_vec(spec);
+                    let pre_t = start_s - default_dt_s.max(1.0e-6);
+                    let hist = HistoryBuffer::new(*ch, pre_t, &[0.0])?;
+                    Ok(SceneActuatorState::Control(
+                        spec.initial_state_with_history(start_s, &act, hist)?,
+                    ))
+                } else {
+                    Ok(SceneActuatorState::Control(spec.initial_state()?))
+                }
+            }
             Self::DcMotor { spec, .. } => Ok(SceneActuatorState::DcMotor(spec.initial_state()?)),
             Self::BodyAdhesion { .. } | Self::Unsupported(_) => Ok(SceneActuatorState::None),
         }
     }
 
-    fn state_from_act(&self, act: &[f64]) -> Result<SceneActuatorState, RoboticsImportError> {
+    fn state_from_act_at(
+        &self,
+        act: &[f64],
+        start_s: f64,
+        default_dt_s: f64,
+    ) -> Result<SceneActuatorState, RoboticsImportError> {
         match self {
             Self::Control(spec) => {
-                if spec.act_dim() == 0 {
+                if let Some(ch) = spec.delay() {
+                    let pre_t = start_s - default_dt_s.max(1.0e-6);
+                    let hist = HistoryBuffer::new(*ch, pre_t, &[0.0])?;
+                    let init_act: Vec<f64> = if spec.act_dim() == 0 {
+                        Vec::new()
+                    } else {
+                        act.to_vec()
+                    };
+                    Ok(SceneActuatorState::Control(
+                        spec.initial_state_with_history(start_s, &init_act, hist)?,
+                    ))
+                } else if spec.act_dim() == 0 {
                     Ok(SceneActuatorState::Control(spec.initial_state()?))
                 } else {
                     Ok(SceneActuatorState::Control(
@@ -1258,6 +1291,7 @@ impl LoadedRoboticsScene {
             &mut tendon_ws,
             &mut art_ws,
             disable_clampctrl,
+            default_dt_s,
         )?;
         let actuator_states = if let Some(ref kf) = initial_kf {
             let kf_mocap = extract_keyframe_mocap_poses(&world, kf)?;
@@ -1267,9 +1301,9 @@ impl LoadedRoboticsScene {
             for (mid, pose) in kf_mocap.into_iter().enumerate() {
                 world.reset_mocap_pose(mid, pose)?;
             }
-            build_actuator_states_from_act(&compiled_actuators, &kf.act)?
+            build_actuator_states_from_act(&compiled_actuators, &kf.act, kf.time_s, default_dt_s)?
         } else {
-            build_initial_actuator_states(&compiled_actuators)?
+            build_initial_actuator_states(&compiled_actuators, 0.0, default_dt_s)?
         };
 
         let mut mocap_sensor_sites = Vec::new();
@@ -1534,6 +1568,9 @@ impl LoadedRoboticsScene {
                 dst.dampratio = src.dampratio;
                 dst.gain_prm = src.gain_prm.clone();
                 dst.bias_prm = src.bias_prm.clone();
+                dst.nsample = src.nsample;
+                dst.interp = src.interp.clone();
+                dst.delay_s = src.delay_s;
                 dst.extra_params = src.extra_params.clone();
             }
         }
@@ -3045,7 +3082,18 @@ impl LoadedRoboticsScene {
             if let Some(cutoff) = binding.cutoff {
                 spec = spec.with_cutoff(cutoff);
             }
-            if let Some(sampling) = default_sampling {
+            let effective_sampling = match self
+                .sensor_specs
+                .get(idx)
+                .map(|s| parse_mjcf_sensor_sampling(s, self.default_dt_s))
+                .transpose()?
+                .unwrap_or(XmlSensorSampling::InheritDefault)
+            {
+                XmlSensorSampling::Configured(s) => Some(s),
+                XmlSensorSampling::Disabled => None,
+                XmlSensorSampling::InheritDefault => default_sampling,
+            };
+            if let Some(sampling) = effective_sampling {
                 spec = spec.with_sampling(sampling);
             }
             if let Some(noise_sd) = self.sensor_specs.get(idx).and_then(|s| s.noise)
@@ -3143,7 +3191,12 @@ impl LoadedRoboticsScene {
             .position(|k| k.name.as_deref() == Some(name))
             .ok_or_else(|| RoboticsImportError::UnknownKeyframe(name.to_owned()))?;
         let kf = &self.keyframes[idx];
-        let next_act_states = build_actuator_states_from_act(&self.compiled_actuators, &kf.act)?;
+        let next_act_states = build_actuator_states_from_act(
+            &self.compiled_actuators,
+            &kf.act,
+            kf.time_s,
+            self.default_dt_s,
+        )?;
         let kf_mocap = extract_keyframe_mocap_poses(&self.world, kf)?;
         self.world.reset_state(kf.time_s, &kf.qpos, &kf.qvel)?;
         for (mid, pose) in kf_mocap.into_iter().enumerate() {
@@ -3159,7 +3212,8 @@ impl LoadedRoboticsScene {
     pub fn reset_to_neutral(&mut self) -> Result<(), RoboticsImportError> {
         let q0 = admissible_neutral_qpos(self.world.model());
         let v0 = vec![0.0_f64; self.world.model().dof_count()];
-        let next_act_states = build_initial_actuator_states(&self.compiled_actuators)?;
+        let next_act_states =
+            build_initial_actuator_states(&self.compiled_actuators, 0.0, self.default_dt_s)?;
         self.world.reset_state(0.0, &q0, &v0)?;
         self.actuator_states = next_act_states;
         self.sync_mocap_sensor_scene()?;
@@ -3930,9 +3984,9 @@ impl LoadedRoboticsScene {
         for compiled in &self.compiled_actuators {
             let d = compiled.act_dim();
             let st = if d == 0 {
-                compiled.initial_state()?
+                compiled.initial_state_at(time_s, self.default_dt_s)?
             } else {
-                compiled.state_from_act(&act_slice[off..off + d])?
+                compiled.state_from_act_at(&act_slice[off..off + d], time_s, self.default_dt_s)?
             };
             off += d;
             next_states.push(st);
@@ -4617,8 +4671,11 @@ impl LoadedRoboticsScene {
                 self.restore_full(&cp)?;
                 self.world.set_qpos_qvel_in_place_for_fd(q_in, v_in);
                 if na > 0 {
-                    self.actuator_states =
-                        build_actuator_states_from_act(&self.compiled_actuators, act_in)?;
+                    update_actuator_states_preserving_history(
+                        &mut self.actuator_states,
+                        &self.compiled_actuators,
+                        act_in,
+                    )?;
                 }
                 self.step_ctrl(dt_s, ctrl_in)?;
                 let qn = self.world.qpos().to_vec();
@@ -5176,11 +5233,11 @@ impl LoadedRoboticsScene {
                     });
                 }
                 CompiledSceneActuator::Control(spec) => {
-                    if dt_opt.is_none() && spec.act_dim() > 0 {
+                    if dt_opt.is_none() && (spec.act_dim() > 0 || spec.delay().is_some()) {
                         return Err(RoboticsImportError::UnsupportedActuator {
                             index: idx,
                             name: lowered.name.clone(),
-                            reason: "stateful actuator requires step_ctrl / step_ctrl_default",
+                            reason: "stateful or delayed actuator requires step_ctrl / step_ctrl_default",
                         });
                     }
                     evaluate_transmission_into(
@@ -5483,18 +5540,49 @@ fn clamped_fd_stencil(
     }
 }
 
+fn default_control_act_vec(spec: &ActuatorSpec) -> Vec<f64> {
+    let ad = spec.act_dim();
+    if ad == 0 {
+        return Vec::new();
+    }
+    let mut act = vec![0.0_f64; ad];
+    match *spec.dyn_law() {
+        ActivationDyn::Integrator { act_range }
+        | ActivationDyn::Filter { act_range, .. }
+        | ActivationDyn::FilterExact { act_range, .. } => {
+            if let Some([lo, hi]) = act_range {
+                for slot in &mut act {
+                    *slot = 0.0_f64.clamp(lo, hi);
+                }
+            }
+        }
+        ActivationDyn::Muscle(p) => {
+            act[0] = 0.0_f64.clamp(p.act_range[0], p.act_range[1]);
+        }
+        ActivationDyn::None | ActivationDyn::Pid { .. } => {}
+    }
+    act
+}
+
 fn build_initial_actuator_states(
     compiled: &[CompiledSceneActuator],
+    start_s: f64,
+    default_dt_s: f64,
 ) -> Result<Vec<SceneActuatorState>, RoboticsImportError> {
-    compiled.iter().map(CompiledSceneActuator::initial_state).collect()
+    compiled
+        .iter()
+        .map(|c| c.initial_state_at(start_s, default_dt_s))
+        .collect()
 }
 
 fn build_actuator_states_from_act(
     compiled: &[CompiledSceneActuator],
     act: &[f64],
+    start_s: f64,
+    default_dt_s: f64,
 ) -> Result<Vec<SceneActuatorState>, RoboticsImportError> {
     if act.is_empty() {
-        return build_initial_actuator_states(compiled);
+        return build_initial_actuator_states(compiled, start_s, default_dt_s);
     }
     let total_dim: usize = compiled.iter().map(CompiledSceneActuator::act_dim).sum();
     if act.len() != total_dim {
@@ -5507,10 +5595,138 @@ fn build_actuator_states_from_act(
     let mut offset = 0usize;
     for c in compiled {
         let dim = c.act_dim();
-        out.push(c.state_from_act(&act[offset..offset + dim])?);
+        out.push(c.state_from_act_at(&act[offset..offset + dim], start_s, default_dt_s)?);
         offset += dim;
     }
     Ok(out)
+}
+
+fn update_actuator_states_preserving_history(
+    states: &mut [SceneActuatorState],
+    compiled: &[CompiledSceneActuator],
+    act: &[f64],
+) -> Result<(), RoboticsImportError> {
+    let mut offset = 0usize;
+    for (st, comp) in states.iter_mut().zip(compiled.iter()) {
+        let dim = comp.act_dim();
+        let slice = &act[offset..offset + dim];
+        offset += dim;
+        if dim == 0 {
+            continue;
+        }
+        match (st, comp) {
+            (SceneActuatorState::Control(cur), CompiledSceneActuator::Control(spec)) => {
+                if let Some(hist) = cur.history() {
+                    *cur = spec.initial_state_with_history(cur.time_s(), slice, hist.clone())?;
+                } else {
+                    *cur = spec.initial_state_with_act(slice)?;
+                }
+            }
+            (SceneActuatorState::DcMotor(cur), CompiledSceneActuator::DcMotor { spec, .. }) => {
+                *cur = DcMotorState::from_active_slice(spec, slice)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum XmlSensorSampling {
+    InheritDefault,
+    Disabled,
+    Configured(SensorSamplingSpec),
+}
+
+fn parse_mjcf_sensor_sampling(
+    sensor: &MjcfSensor,
+    default_dt_s: f64,
+) -> Result<XmlSensorSampling, RoboticsImportError> {
+    let has_nsample = sensor.extra_attrs.contains_key("nsample");
+    let has_delay = sensor.extra_attrs.contains_key("delay");
+    let has_interval = sensor.extra_attrs.contains_key("interval");
+    let has_interp = sensor.extra_attrs.contains_key("interp");
+    if !(has_nsample || has_delay || has_interval || has_interp) {
+        return Ok(XmlSensorSampling::InheritDefault);
+    }
+    let delay_s = match sensor.extra_attrs.get("delay") {
+        Some(s) => s.trim().parse::<f64>().map_err(|_| {
+            RoboticsImportError::InvalidParameter {
+                field: "sensor.delay",
+                detail: format!("invalid delay {s:?}"),
+            }
+        })?,
+        None => 0.0,
+    };
+    let (interval_s, phase_s) = match sensor.extra_attrs.get("interval") {
+        Some(s) => {
+            let vals: Vec<f64> = s
+                .split_ascii_whitespace()
+                .map(|tok| {
+                    tok.parse::<f64>().map_err(|_| RoboticsImportError::InvalidParameter {
+                        field: "sensor.interval",
+                        detail: format!("invalid interval token {tok:?}"),
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if vals.is_empty() || vals.len() > 2 || !vals[0].is_finite() || vals[0] < 0.0 {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "sensor.interval",
+                    detail: format!("invalid interval {s:?}"),
+                });
+            }
+            let ph = vals.get(1).copied().unwrap_or(0.0);
+            if !ph.is_finite() {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "sensor.interval",
+                    detail: format!("non-finite interval phase {ph}"),
+                });
+            }
+            (vals[0], ph)
+        }
+        None => (0.0, 0.0),
+    };
+    let interp = match sensor.extra_attrs.get("interp").map(|s| s.trim().to_ascii_lowercase()) {
+        None => SensorHistoryInterp::ZeroOrderHold,
+        Some(ref s) if s == "zoh" => SensorHistoryInterp::ZeroOrderHold,
+        Some(ref s) if s == "linear" => SensorHistoryInterp::Linear,
+        Some(ref s) if s == "cubic" => SensorHistoryInterp::CubicHermite,
+        Some(other) => {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "sensor.interp",
+                detail: format!("unsupported sensor interp {other:?}"),
+            });
+        }
+    };
+    let capacity = match sensor.extra_attrs.get("nsample") {
+        Some(s) => {
+            let n = s.trim().parse::<usize>().map_err(|_| {
+                RoboticsImportError::InvalidParameter {
+                    field: "sensor.nsample",
+                    detail: format!("invalid nsample {s:?}"),
+                }
+            })?;
+            if n == 0 {
+                return Ok(XmlSensorSampling::Disabled);
+            }
+            n
+        }
+        None => {
+            let tick_dt = if interval_s > 0.0 {
+                interval_s
+            } else {
+                default_dt_s.max(1.0e-6)
+            };
+            (((delay_s / tick_dt).ceil() as usize).saturating_add(4)).max(2)
+        }
+    };
+    Ok(XmlSensorSampling::Configured(SensorSamplingSpec {
+        capacity,
+        delay_s,
+        interval_s,
+        phase_s,
+        interp,
+    }))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -5522,6 +5738,7 @@ fn compile_scene_actuators(
     tendon_ws: &mut [TendonWorkspace],
     art_ws: &mut ArticulatedWorkspace,
     disable_clampctrl: bool,
+    default_dt_s: f64,
 ) -> Result<Vec<CompiledSceneActuator>, RoboticsImportError> {
     let mut out = Vec::with_capacity(actuators.len());
     if actuators.is_empty() {
@@ -5652,14 +5869,50 @@ fn compile_scene_actuators(
             (None, 1.0)
         };
 
-        out.push(compile_single_actuator(
+        let mut compiled = compile_single_actuator(
             model,
             lowered,
             spec,
             reflected_mass,
             acc0,
             disable_clampctrl,
-        )?);
+        )?;
+        let wants_delay = spec.delay_s.is_some_and(|d| d > 0.0)
+            || spec.nsample.is_some_and(|n| n > 0);
+        if wants_delay {
+            let delay_s = spec.delay_s.unwrap_or(0.0);
+            let capacity = spec.nsample.unwrap_or_else(|| {
+                let dt = default_dt_s.max(1.0e-6);
+                (((delay_s / dt).ceil() as usize).saturating_add(4)).max(2)
+            });
+            let interp = match spec.interp.as_deref() {
+                None | Some("zoh") => HistoryInterp::ZeroOrderHold,
+                Some("linear") => HistoryInterp::Linear,
+                Some("cubic") => HistoryInterp::CubicHermite,
+                Some(other) => {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "actuator.interp",
+                        detail: format!("unsupported actuator interp {other:?}"),
+                    });
+                }
+            };
+            let ch = HistoryChannelSpec::new(1, capacity, delay_s, 0.0, 0.0, interp)?;
+            match compiled {
+                CompiledSceneActuator::Control(act_spec) => {
+                    compiled = CompiledSceneActuator::Control(act_spec.with_delay(ch)?);
+                }
+                _ => {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "actuator.delay",
+                        detail: format!(
+                            "actuator kind {:?} does not support native HistoryBuffer delay",
+                            spec.kind
+                        ),
+                    });
+                }
+            }
+        }
+        out.push(compiled);
     }
     Ok(out)
 }
@@ -12179,5 +12432,154 @@ endsolid unit_cube
         assert!((sc.actuator_kv(0).unwrap() - kv0).abs() < 1.0e-12);
         assert!((sc.actuator_gain(2).unwrap() - 10.0).abs() < 1.0e-12);
         assert!((sc.world.geom_friction(hand_gid).unwrap()[0] - 0.7).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn mjcf_native_actuator_and_sensor_transport_delay_history_and_replay() {
+        let xml = r#"
+<mujoco model="native_delay_history">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 0"/>
+  <worldbody>
+    <body name="arm1" pos="0 0 1.0">
+      <joint name="j1" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.1 0.1 0.1"/>
+    </body>
+    <body name="arm2" pos="1 0 1.0">
+      <joint name="j2" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.1 0.1 0.1"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="m_zoh" joint="j1" gear="1.0" nsample="12" delay="0.020" interp="zoh"/>
+    <position name="p_lin" joint="j2" kp="10.0" kv="0.5" nsample="16" delay="0.010" interp="linear"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_j1_del" joint="j1" nsample="16" delay="0.015" interval="0.005" interp="linear"/>
+    <jointvel name="s_j2_live" joint="j2" nsample="0" delay="0"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load native delay history scene");
+
+        // Stateless command_from_ctrl must refuse delayed actuators fail-closed.
+        assert!(sc.command_from_ctrl(&[1.0, 0.0]).is_err());
+
+        // Per-sensor MJCF delay/interval/nsample/interp wired automatically with default_sampling=None!
+        let mut bank = sc
+            .build_delayed_sensor_bank(None, "mjcf-delay-test")
+            .expect("build delayed sensor bank from MJCF attrs");
+
+        // During t = 0.000, 0.005, 0.010, 0.015 (< delay 0.020 s), m_zoh must output EXACT 0.0 torque!
+        for step_k in 0..4 {
+            sc.step_ctrl_default(&[5.0, 1.0]).expect("step delayed");
+            sc.record_sensor_bank(&mut bank).expect("record bank");
+            assert_eq!(
+                sc.world.last_actuator_frc()[0],
+                0.0,
+                "ZOH 20ms-delayed motor must stay at 0.0 N*m at step {step_k} (t={})",
+                sc.world.time_s()
+            );
+            assert!(
+                sc.world.qpos()[0].abs() < 1.0e-15,
+                "zero-gravity arm1 must not move before 20ms delay elapses"
+            );
+        }
+        // Step 4 runs at t = 0.020 -> query = 0.000 -> delayed 5.0 N*m command arrives!
+        let cp_mid = sc.checkpoint_full();
+        sc.step_ctrl_default(&[5.0, 1.0]).expect("step arrival");
+        sc.record_sensor_bank(&mut bank).expect("record bank arrival");
+        assert!(
+            (sc.world.last_actuator_frc()[0] - 5.0).abs() < 1.0e-12,
+            "at t=0.020s, ZOH 20ms-delayed motor must deliver 5.0 N*m, got {}",
+            sc.world.last_actuator_frc()[0]
+        );
+        // Steps 5..10 -> arm1 accelerates under 5.0 N*m while linear-delayed p_lin moves arm2!
+        for _ in 0..6 {
+            sc.step_ctrl_default(&[5.0, 1.0]).expect("step post-delay");
+            sc.record_sensor_bank(&mut bank).expect("record bank post");
+        }
+        let q_final = sc.world.qpos().to_vec();
+        assert!(q_final[0] > 0.01, "arm1 must accelerate after delay: {}", q_final[0]);
+        assert!(q_final[1] > 0.01, "arm2 must move under linear-delayed servo: {}", q_final[1]);
+
+        // Delayed sensor s_j1_del lags behind live qpos[0] by 15ms!
+        let mut delayed_read = [0.0_f64; 2];
+        bank.read_delayed(sc.world.time_s(), &mut delayed_read)
+            .expect("read delayed sensor bank");
+        assert!(
+            delayed_read[0] < q_final[0] - 0.005,
+            "15ms delayed jointpos ({}) must lag live qpos[0] ({})",
+            delayed_read[0],
+            q_final[0]
+        );
+
+        // 0-ULP bit-exact checkpoint_full / restore_full replay across live HistoryBuffer!
+        sc.restore_full(&cp_mid).expect("restore mid delay cp");
+        for _ in 0..7 {
+            sc.step_ctrl_default(&[5.0, 1.0]).expect("replay post-delay");
+        }
+        assert_eq!(sc.world.qpos(), q_final.as_slice());
+
+        // Explicit `nsample="0"` on s_j2_live opts out of `default_sampling`!
+        let mut opt_out_bank = sc
+            .build_delayed_sensor_bank(
+                Some(SensorSamplingSpec {
+                    capacity: 16,
+                    delay_s: 0.025,
+                    interval_s: 0.0,
+                    phase_s: 0.0,
+                    interp: SensorHistoryInterp::ZeroOrderHold,
+                }),
+                "mjcf-delay-optout",
+            )
+            .expect("build delayed bank with default_sampling");
+        let qvel1_before = sc.world.qvel()[1];
+        sc.step_ctrl_default(&[5.0, 1.0]).expect("step opt-out");
+        sc.record_sensor_bank(&mut opt_out_bank)
+            .expect("record opt-out bank");
+        let qvel1_after = sc.world.qvel()[1];
+        assert!(
+            (qvel1_after - qvel1_before).abs() > 1.0e-4,
+            "joint 2 velocity must change across opt-out step"
+        );
+        let mut opt_out_read = [0.0_f64; 2];
+        opt_out_bank
+            .read_delayed(sc.world.time_s(), &mut opt_out_read)
+            .expect("read opt-out bank");
+        assert!(
+            (opt_out_read[1] - qvel1_after).abs() < 1.0e-12,
+            "s_j2_live with nsample=0 must track live qvel ({qvel1_after}), not delayed ({qvel1_before}), got {}",
+            opt_out_read[1]
+        );
+
+        // Live gain mutation preserves native HistoryBuffer delay and fwdinv remains exact!
+        sc.set_actuator_gain(1, 15.0).expect("set delayed pos kp");
+        sc.set_actuator_kv(1, 0.75).expect("set delayed pos kv");
+        let fwdinv = sc
+            .check_fwdinv(sc.default_dt_s, &[5.0, 1.0], 1.0e-9)
+            .expect("check_fwdinv on delayed scene");
+        assert!(
+            fwdinv.receipt.passed,
+            "fwdinv must pass on delayed actuators: {fwdinv:?}"
+        );
+
+        // MJCF copyback export -> fresh reload preserves actuator delay and updated gains!
+        let exported = sc.export_mjcf_str(false).expect("export delayed mjcf");
+        let mut reloaded = LoadedRoboticsScene::from_mjcf_str(
+            &exported,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload exported delayed mjcf");
+        assert!((reloaded.actuator_gain(1).unwrap() - 15.0).abs() < 1.0e-12);
+        assert!((reloaded.actuator_kv(1).unwrap() - 0.75).abs() < 1.0e-12);
+        reloaded.step_ctrl_default(&[5.0, 1.0]).expect("step reloaded");
+        assert_eq!(reloaded.world.last_actuator_frc()[0], 0.0);
     }
 }

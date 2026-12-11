@@ -2005,6 +2005,15 @@ fn write_actuators(
         if let Some(ref inp) = a.input {
             w.attr_str("input", inp);
         }
+        if let Some(n) = a.nsample {
+            w.attr_i32("nsample", i32::try_from(n).unwrap_or(i32::MAX));
+        }
+        if let Some(ref interp) = a.interp {
+            w.attr_str("interp", interp);
+        }
+        if let Some(d) = a.delay_s {
+            w.attr_f64(tag, "delay", d)?;
+        }
         for (k, vals) in &a.extra_params {
             if !vals.is_empty() {
                 w.attr_f64_slice_dyn(tag, k, vals)?;
@@ -2703,5 +2712,53 @@ mod tests {
 </mujoco>"#;
         let doc_j = parse_mjcf_str(explicit_joint_xml).expect("parse joint align=true");
         assert_eq!(doc_j.bodies[0].joints[0].align_free, Some(true));
+    }
+
+    #[test]
+    fn actuator_and_sensor_delay_history_attributes_roundtrip_and_validate() {
+        let xml = r#"
+<mujoco model="delay_history_roundtrip">
+  <compiler angle="radian"/>
+  <option timestep="0.005"/>
+  <worldbody>
+    <body name="arm" pos="0 0 1">
+      <joint name="h" type="hinge" axis="0 1 0"/>
+      <geom type="sphere" size="0.05"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="p" joint="h" kp="25" kv="2" nsample="16" delay="0.015" interp="linear"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_pos" joint="h" nsample="12" delay="0.01" interval="0.005 0.001" interp="CUBIC"/>
+    <jointvel name="s_vel" joint="h" nsample="0" delay="0" interval="0 0"/>
+  </sensor>
+</mujoco>"#;
+        let doc1 = parse_mjcf_str(xml).expect("parse delay history");
+        assert_eq!(doc1.actuators[0].nsample, Some(16));
+        assert_eq!(doc1.actuators[0].delay_s, Some(0.015));
+        assert_eq!(doc1.actuators[0].interp.as_deref(), Some("linear"));
+        assert_eq!(doc1.sensors[0].extra_attrs.get("nsample").map(String::as_str), Some("12"));
+        assert_eq!(doc1.sensors[0].extra_attrs.get("interp").map(String::as_str), Some("cubic"));
+        assert_eq!(doc1.sensors[0].extra_attrs.get("delay").map(String::as_str), Some("0.01"));
+        assert_eq!(
+            doc1.sensors[0].extra_attrs.get("interval").map(String::as_str),
+            Some("0.005 0.001")
+        );
+
+        let canonical1 = write_mjcf_str(&doc1).expect("export delay pass 1");
+        let doc2 = parse_mjcf_str(&canonical1).expect("reparse delay");
+        let canonical2 = write_mjcf_str(&doc2).expect("export delay pass 2");
+        assert_eq!(canonical1, canonical2);
+        assert_eq!(doc2.actuators[0].nsample, Some(16));
+        assert_eq!(doc2.actuators[0].delay_s, Some(0.015));
+        assert_eq!(doc2.actuators[0].interp.as_deref(), Some("linear"));
+        assert_eq!(doc2.sensors[0].extra_attrs, doc1.sensors[0].extra_attrs);
+
+        // Invalid interp and nsample=0 + delay must fail closed.
+        let bad_interp = xml.replace("interp=\"linear\"", "interp=\"spline\"");
+        assert!(parse_mjcf_str(&bad_interp).is_err());
+        let bad_nsample = xml.replace("nsample=\"16\"", "nsample=\"0\"");
+        assert!(parse_mjcf_str(&bad_nsample).is_err());
     }
 }

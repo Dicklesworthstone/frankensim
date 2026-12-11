@@ -1871,6 +1871,12 @@ pub struct MjcfActuator {
     pub inductance_timeconst: Option<f64>,
     /// Optional actuator input signature string (e.g. `dcmotor` `input="voltage"|"pos"|"vel"|"ff"|"none"`).
     pub input: Option<String>,
+    /// Optional MuJoCo 3.3+ control history ring capacity (`nsample`).
+    pub nsample: Option<usize>,
+    /// Optional MuJoCo 3.3+ control history interpolation (`"zoh"`, `"linear"`, `"cubic"`).
+    pub interp: Option<String>,
+    /// Optional MuJoCo 3.3+ control transport delay `[s]` (`>= 0`).
+    pub delay_s: Option<f64>,
     /// Remaining validated preset numeric attributes (e.g. muscle/cylinder/dcmotor thermal/cogging/lugre).
     pub extra_params: BTreeMap<String, Vec<f64>>,
     /// Inferred transmission kind (`Rotational` or `Translational`) for `fs-qty` dims.
@@ -7079,6 +7085,9 @@ fn parse_actuator_section(
         "fpmax",
         "fvmax",
         "gain",
+        "nsample",
+        "interp",
+        "delay",
         "user",
     ];
     for child in &el.children {
@@ -7321,6 +7330,37 @@ fn parse_actuator_section(
                 .collect::<Vec<_>>()
                 .join(" ")
         });
+        let nsample = merged
+            .get("nsample")
+            .map(|s| parse_usize_scalar(&child.name, "nsample", s, child.span))
+            .transpose()?;
+        let interp = match merged.get("interp") {
+            Some(s) => {
+                let norm = s.trim().to_ascii_lowercase();
+                if !matches!(norm.as_str(), "zoh" | "linear" | "cubic") {
+                    return Err(MjcfError::InvalidValue {
+                        element: child.name.clone(),
+                        attribute: "interp".to_owned(),
+                        detail: format!("expected \"zoh\", \"linear\", or \"cubic\", got {s:?}"),
+                        at: child.span,
+                    });
+                }
+                Some(norm)
+            }
+            None => None,
+        };
+        let delay_s = merged
+            .get("delay")
+            .map(|s| parse_nonneg_f64(&child.name, "delay", s, child.span))
+            .transpose()?;
+        if nsample == Some(0) && (delay_s.is_some_and(|d| d > 0.0) || interp.is_some()) {
+            return Err(MjcfError::InvalidValue {
+                element: child.name.clone(),
+                attribute: "nsample".to_owned(),
+                detail: "nsample=0 cannot be combined with positive delay or interp".to_owned(),
+                at: child.span,
+            });
+        }
         let dyn_prm = match merged.get("dynprm") {
             Some(s) => parse_f64_vec(&child.name, "dynprm", s, child.span)?,
             None => Vec::new(),
@@ -7407,6 +7447,9 @@ fn parse_actuator_section(
             inductance,
             inductance_timeconst,
             input,
+            nsample,
+            interp,
+            delay_s,
             extra_params,
             transmission_kind: tx,
             force_dims: tx.f_dims(),
@@ -7611,9 +7654,72 @@ fn parse_sensor_section(
                 vec![dims],
             );
         }
+        let sensor_delay_s = child
+            .attr("delay")
+            .map(|s| parse_nonneg_f64(&child.name, "delay", s, child.span))
+            .transpose()?;
+        let sensor_interval_period_s = match child.attr("interval") {
+            Some(s) => {
+                let v = parse_f64_vec(&child.name, "interval", s, child.span)?;
+                if v.is_empty() || v.len() > 2 || !v[0].is_finite() || v[0] < 0.0 {
+                    return Err(MjcfError::InvalidValue {
+                        element: child.name.clone(),
+                        attribute: "interval".to_owned(),
+                        detail: "expected 1 or 2 finite numbers [period_s [phase_s]] with period_s >= 0"
+                            .to_owned(),
+                        at: child.span,
+                    });
+                }
+                if v.len() == 2 && !v[1].is_finite() {
+                    return Err(MjcfError::InvalidValue {
+                        element: child.name.clone(),
+                        attribute: "interval".to_owned(),
+                        detail: "interval phase_s must be finite".to_owned(),
+                        at: child.span,
+                    });
+                }
+                Some(v[0])
+            }
+            None => None,
+        };
+        let sensor_interp_norm = match child.attr("interp") {
+            Some(s) => {
+                let norm = s.trim().to_ascii_lowercase();
+                if !matches!(norm.as_str(), "zoh" | "linear" | "cubic") {
+                    return Err(MjcfError::InvalidValue {
+                        element: child.name.clone(),
+                        attribute: "interp".to_owned(),
+                        detail: format!("expected \"zoh\", \"linear\", or \"cubic\", got {s:?}"),
+                        at: child.span,
+                    });
+                }
+                Some(norm)
+            }
+            None => None,
+        };
+        if let Some(s) = child.attr("nsample") {
+            let n = parse_usize_scalar(&child.name, "nsample", s, child.span)?;
+            if n == 0
+                && (sensor_delay_s.is_some_and(|d| d > 0.0)
+                    || sensor_interval_period_s.is_some_and(|p| p > 0.0)
+                    || sensor_interp_norm.is_some())
+            {
+                return Err(MjcfError::InvalidValue {
+                    element: child.name.clone(),
+                    attribute: "nsample".to_owned(),
+                    detail: "nsample=0 cannot be combined with positive delay/interval or interp"
+                        .to_owned(),
+                    at: child.span,
+                });
+            }
+        }
         let mut extra_attrs = BTreeMap::new();
         for attr in &child.attributes {
-            if matches!(
+            if attr.name == "interp" {
+                if let Some(ref norm) = sensor_interp_norm {
+                    extra_attrs.insert(attr.name.clone(), norm.clone());
+                }
+            } else if matches!(
                 attr.name.as_str(),
                 "data"
                     | "reduce"
@@ -7621,6 +7727,7 @@ fn parse_sensor_section(
                     | "dim"
                     | "datatype"
                     | "needstage"
+                    | "nsample"
                     | "delay"
                     | "interval"
                     | "enclosed"
