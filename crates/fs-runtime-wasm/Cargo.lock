@@ -1097,9 +1097,6 @@ name = "fs-runtime-wasm"
 version = "0.0.1"
 dependencies = [
  "asupersync",
- "fs-ga",
- "fs-mbd",
- "fs-mbd-material",
  "fs-runtime",
  "wasm-bindgen",
 ]
