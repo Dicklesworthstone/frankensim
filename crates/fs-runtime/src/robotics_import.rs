@@ -1521,7 +1521,127 @@ impl LoadedRoboticsScene {
             tactile_arena,
         };
         scene.sync_mocap_sensor_scene()?;
+        scene.apply_custom_drivetrain_declarations()?;
         Ok(scene)
+    }
+
+    fn apply_custom_drivetrain_declarations(&mut self) -> Result<(), RoboticsImportError> {
+        let texts = self.custom.text.clone();
+        let mut saw_shared_bus = false;
+        for entry in &texts {
+            if let Some(rest) = entry.name.strip_prefix("fs_drivetrain:") {
+                let joint_or_body = rest.split('#').next().unwrap_or("").trim();
+                if joint_or_body.is_empty() {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "custom.text",
+                        detail: format!(
+                            "fs_drivetrain custom declaration {:?} missing joint or body name",
+                            entry.name
+                        ),
+                    });
+                }
+                let mut tokens = entry.data.split_whitespace();
+                let Some(preset_name) = tokens.next() else {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "custom.text",
+                        detail: format!(
+                            "fs_drivetrain declaration {:?} has empty preset data",
+                            entry.name
+                        ),
+                    });
+                };
+                let mut spec = DrivetrainSpec::from_preset_name(preset_name).ok_or_else(|| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "custom.text",
+                        detail: format!(
+                            "unknown drivetrain preset {preset_name:?} in custom text {:?}",
+                            entry.name
+                        ),
+                    }
+                })?;
+                for tok in tokens {
+                    if let Some(fw_str) = tok.strip_prefix("fw=") {
+                        let fw_a: f64 = fw_str.parse().map_err(|_| {
+                            RoboticsImportError::InvalidParameter {
+                                field: "custom.text",
+                                detail: format!(
+                                    "invalid field-weakening current {tok:?} in {:?}",
+                                    entry.name
+                                ),
+                            }
+                        })?;
+                        spec = spec.with_field_weakening_current_a(fw_a);
+                    } else if let Some(enc_str) = tok.strip_prefix("enc=") {
+                        let mut parts = enc_str.split(',');
+                        let m_bits: u8 = parts
+                            .next()
+                            .and_then(|s| s.parse().ok())
+                            .ok_or_else(|| RoboticsImportError::InvalidParameter {
+                                field: "custom.text",
+                                detail: format!("invalid encoder bits {tok:?} in {:?}", entry.name),
+                            })?;
+                        let o_bits: u8 = match parts.next() {
+                            Some(s) => s.parse().map_err(|_| RoboticsImportError::InvalidParameter {
+                                field: "custom.text",
+                                detail: format!("invalid encoder bits {tok:?} in {:?}", entry.name),
+                            })?,
+                            None => m_bits,
+                        };
+                        if parts.next().is_some() {
+                            return Err(RoboticsImportError::InvalidParameter {
+                                field: "custom.text",
+                                detail: format!("too many encoder fields in {tok:?}"),
+                            });
+                        }
+                        spec = spec.with_encoder_bits(m_bits, o_bits);
+                    } else {
+                        return Err(RoboticsImportError::InvalidParameter {
+                            field: "custom.text",
+                            detail: format!(
+                                "unknown drivetrain modifier {tok:?} in {:?} (expected fw=<A> or enc=<m>[,<o>])",
+                                entry.name
+                            ),
+                        });
+                    }
+                }
+                self.add_joint_drivetrain_by_name(joint_or_body, spec)?;
+            } else if entry.name == "fs_shared_dc_bus" {
+                if saw_shared_bus {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "custom.text",
+                        detail: "duplicate fs_shared_dc_bus custom declaration".to_owned(),
+                    });
+                }
+                saw_shared_bus = true;
+                let mut tokens = entry.data.split_whitespace();
+                let Some(pack_name) = tokens.next() else {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "custom.text",
+                        detail: "fs_shared_dc_bus custom declaration has empty data".to_owned(),
+                    });
+                };
+                let init_soc: f64 = match tokens.next() {
+                    Some(soc_str) => soc_str.parse().map_err(|_| {
+                        RoboticsImportError::InvalidParameter {
+                            field: "custom.text",
+                            detail: format!("invalid fs_shared_dc_bus SoC {soc_str:?}"),
+                        }
+                    })?,
+                    None => 1.0,
+                };
+                if tokens.next().is_some() {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "custom.text",
+                        detail: format!(
+                            "unexpected trailing tokens in fs_shared_dc_bus data {:?}",
+                            entry.data
+                        ),
+                    });
+                }
+                self.set_shared_dc_bus_preset(pack_name, init_soc)?;
+            }
+        }
+        Ok(())
     }
 
     /// Whether this scene retained its parsed source [`MjcfDocument`] for
@@ -4747,9 +4867,22 @@ impl LoadedRoboticsScene {
                 }
             }
         }
+        let folded_cmd = if self.world.drivetrain_count() > 0 {
+            match self.world.fold_drivetrains_command(dt_s, &eval.command) {
+                Ok(cmd) => cmd,
+                Err(err) => {
+                    for &(gid, prev) in &saved_geom_adhesions {
+                        let _ = self.world.set_geom_adhesion(gid, prev);
+                    }
+                    return Err(err.into());
+                }
+            }
+        } else {
+            eval.command
+        };
         let res = self.world.extract_forward_snapshot(
             dt_s,
-            &eval.command,
+            &folded_cmd,
             &self.sensor_bank.scene.sites,
             &eval.actuator_lengths,
             &eval.actuator_forces,
@@ -4792,7 +4925,20 @@ impl LoadedRoboticsScene {
                 }
             }
         }
-        let res = self.world.check_fwdinv(dt_s, &eval.command, tolerance);
+        let folded_cmd = if self.world.drivetrain_count() > 0 {
+            match self.world.fold_drivetrains_command(dt_s, &eval.command) {
+                Ok(cmd) => cmd,
+                Err(err) => {
+                    for &(gid, prev) in &saved_geom_adhesions {
+                        let _ = self.world.set_geom_adhesion(gid, prev);
+                    }
+                    return Err(err.into());
+                }
+            }
+        } else {
+            eval.command
+        };
+        let res = self.world.check_fwdinv(dt_s, &folded_cmd, tolerance);
         for &(gid, prev) in &saved_geom_adhesions {
             let _ = self.world.set_geom_adhesion(gid, prev);
         }
@@ -13943,5 +14089,104 @@ endsolid unit_cube
         assert_eq!(sc.world.qpos()[1].to_bits(), q1[1].to_bits());
         assert_eq!(sc.drivetrain_state(id_sh).unwrap(), st_sh_1);
         assert_eq!(sc.drivetrain_state(id_el).unwrap(), st_el_1);
+    }
+
+    #[test]
+    fn mjcf_wave113_custom_drivetrains_shared_bus_and_fwdinv_closure() {
+        // Declarative MJCF `<custom><text>` auto-wiring of antagonistic Optimus finger tendons,
+        // field-weakened Unitree G1 QDD elbow, 14-bit encoder harmonic shoulder, AND shared 52 V pack!
+        let xml = r#"<mujoco model="declarative_drivetrain_robot">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <custom>
+    <text name="fs_drivetrain:shoulder" data="optimus_rotary_shoulder enc=14,14"/>
+    <text name="fs_drivetrain:elbow" data="unitree_g1_qdd_knee fw=18.0"/>
+    <text name="fs_drivetrain:finger#flexor" data="optimus_hand_tendon_flexor"/>
+    <text name="fs_drivetrain:finger#extensor" data="optimus_hand_tendon_extensor"/>
+    <text name="fs_shared_dc_bus" data="optimus_52v_pack 0.75"/>
+  </custom>
+  <worldbody>
+    <body name="upper" pos="0 0 1.2">
+      <joint name="shoulder" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" fromto="0 0 0 0.30 0 0" size="0.03" mass="1.8"/>
+      <body name="forearm" pos="0.30 0 0">
+        <joint name="elbow" type="hinge" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 0 0.25 0 0" size="0.025" mass="1.1"/>
+        <body name="finger_link" pos="0.25 0 0">
+          <joint name="finger" type="hinge" axis="0 1 0"/>
+          <geom type="capsule" fromto="0 0 0 0.08 0 0" size="0.01" mass="0.05"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("declarative custom drivetrains load");
+        assert_eq!(sc.drivetrain_count(), 4);
+        assert_eq!(sc.drivetrain_spec(0).unwrap().motor_encoder_bits, 14);
+        assert_eq!(sc.drivetrain_spec(0).unwrap().output_encoder_bits, 14);
+        assert_eq!(sc.drivetrain_spec(1).unwrap().motor.max_field_weakening_current_a, 18.0);
+        assert!(sc.shared_dc_bus_spec().is_some());
+        assert!((sc.shared_dc_bus_state().unwrap().soc_fraction - 0.75).abs() < 1.0e-12);
+
+        sc.set_drivetrain_command(
+            0,
+            DrivetrainCommand::MotorEncoderPd {
+                target_q: -0.30,
+                target_qd: 0.0,
+                kp_joint: 220.0,
+                kd_joint: 20.0,
+                ff_torque: 0.0,
+            },
+        )
+        .unwrap();
+        sc.set_drivetrain_command(2, DrivetrainCommand::MotorCurrentA(1.2))
+            .unwrap();
+        for _ in 0..25 {
+            sc.step_ctrl_default(&[]).expect("step declarative");
+        }
+        assert!(sc.last_shared_dc_bus_receipt().is_some());
+        assert!(sc.shared_dc_bus_state().unwrap().soc_fraction < 0.75);
+
+        // Scene-level `check_fwdinv` & `extract_forward_snapshot` must include attached drivetrains!
+        let audit = sc.check_fwdinv(sc.default_dt_s, &[], 1.0e-8).expect("scene fwdinv");
+        assert!(
+            audit.passed,
+            "LoadedRoboticsScene::check_fwdinv with drivetrains must close: max_err={:.3e}",
+            audit.receipt.max_abs_error
+        );
+        let snap = sc
+            .extract_forward_snapshot(sc.default_dt_s, &[])
+            .expect("scene parity snap");
+        assert!(
+            snap.snapshot.qfrc_actuator[0].abs() > 1.0,
+            "extract_forward_snapshot must reflect folded drivetrain actuator torque, got {}",
+            snap.snapshot.qfrc_actuator[0]
+        );
+
+        // Export -> reload round-trip preserves all 4 drivetrains and shared DC bus automatically!
+        let exported = sc.export_mjcf_str(false).expect("export declarative");
+        let reloaded = LoadedRoboticsScene::from_mjcf_str(
+            &exported,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload exported declarative");
+        assert_eq!(reloaded.drivetrain_count(), 4);
+        assert!(reloaded.shared_dc_bus_spec().is_some());
+
+        // Invalid custom declaration must fail closed!
+        let bad_xml = xml.replace("optimus_52v_pack 0.75", "optimus_52v_pack 1.5");
+        assert!(
+            LoadedRoboticsScene::from_mjcf_str(
+                &bad_xml,
+                &RobotImportOptions::default(),
+                &RoboticsImportOptions::default(),
+            )
+            .is_err()
+        );
     }
 }

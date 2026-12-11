@@ -28,8 +28,8 @@ use fs_runtime::robotics_import::{
 };
 use fs_runtime::robotics_sensors::{RoboticsSensorBank, RoboticsSensorBankCheckpoint};
 use fs_runtime::robotics_world::{
-    DebugOverlayOptions, DebugScene, GeomSurfaceVelocity, RoboticsWorld, StepControl,
-    TouchGridDeposition, TouchGridDescriptor, TouchGridSensor, TouchGridTarget,
+    DebugOverlayOptions, DebugScene, DrivetrainCommand, GeomSurfaceVelocity, RoboticsWorld,
+    StepControl, TouchGridDeposition, TouchGridDescriptor, TouchGridSensor, TouchGridTarget,
     TouchGridWrenchFrame,
 };
 
@@ -39,7 +39,8 @@ use wasm_bindgen::prelude::*;
 use crate::push_json_str;
 use crate::robotics::{
     cols_3xnv_to_row_major, parse_sensor_sampling_spec, serialize_custom_data_json,
-    serialize_debug_scene_json, spatial_jacobian_to_row_major,
+    serialize_debug_scene_json, serialize_drivetrain_telemetry_json,
+    serialize_shared_dc_bus_telemetry_json, spatial_jacobian_to_row_major,
 };
 
 /// Default bounded timeline scrub history ring length for [`WasmFlexRoboticsScene`]
@@ -2020,6 +2021,166 @@ impl WasmFlexRoboticsScene {
             .map_err(|e| flex_err("rne-failed", "query", e.to_string()))
     }
 
+    /// Attach a canonical electromechanical actuator preset (`DrivetrainSpec::from_preset_name`)
+    /// onto a named joint or surviving link body and reset the bounded timeline history ring
+    /// so subsequent 0-ULP timeline scrubs include the new drivetrain state.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = attachDrivetrainPreset))]
+    pub fn attach_drivetrain_preset(
+        &mut self,
+        joint_or_body_name: &str,
+        preset_name: &str,
+    ) -> Result<usize, String> {
+        let id = self
+            .inner
+            .add_joint_drivetrain_preset_by_name(joint_or_body_name, preset_name)
+            .map_err(|e| flex_err("drivetrain-attach-failed", "drivetrain", e.to_string()))?;
+        self.reset_history_to_current();
+        Ok(id)
+    }
+
+    /// Number of electromechanical joint drivetrains attached to this deformable scene.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = drivetrainCount))]
+    #[must_use]
+    pub fn drivetrain_count(&self) -> usize {
+        self.inner.drivetrain_count()
+    }
+
+    /// Command desired output joint torque/force `[N·m]` (or `[N]`) for drivetrain `idx`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setDrivetrainTorqueCommand))]
+    pub fn set_drivetrain_torque_command(
+        &mut self,
+        idx: usize,
+        joint_torque_nm: f64,
+    ) -> Result<(), String> {
+        if !joint_torque_nm.is_finite() {
+            return Err(flex_err(
+                "invalid-drivetrain-command",
+                "drivetrain",
+                "joint_torque_nm must be finite",
+            ));
+        }
+        self.inner
+            .set_drivetrain_command(idx, DrivetrainCommand::JointTorque(joint_torque_nm))
+            .map_err(|e| flex_err("drivetrain-command-failed", "drivetrain", e.to_string()))
+    }
+
+    /// Command direct motor q-axis current `[A]` for drivetrain `idx`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setDrivetrainCurrentCommand))]
+    pub fn set_drivetrain_current_command(
+        &mut self,
+        idx: usize,
+        motor_current_a: f64,
+    ) -> Result<(), String> {
+        if !motor_current_a.is_finite() {
+            return Err(flex_err(
+                "invalid-drivetrain-command",
+                "drivetrain",
+                "motor_current_a must be finite",
+            ));
+        }
+        self.inner
+            .set_drivetrain_command(idx, DrivetrainCommand::MotorCurrentA(motor_current_a))
+            .map_err(|e| flex_err("drivetrain-command-failed", "drivetrain", e.to_string()))
+    }
+
+    /// Command a joint-side or motor-encoder-side PD + feedforward servo on drivetrain `idx`.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setDrivetrainPdCommand))]
+    pub fn set_drivetrain_pd_command(
+        &mut self,
+        idx: usize,
+        target_q: f64,
+        target_qd: f64,
+        kp: f64,
+        kd: f64,
+        ff_torque: f64,
+        use_motor_encoder: bool,
+    ) -> Result<(), String> {
+        if !(target_q.is_finite()
+            && target_qd.is_finite()
+            && kp.is_finite()
+            && kp >= 0.0
+            && kd.is_finite()
+            && kd >= 0.0
+            && ff_torque.is_finite())
+        {
+            return Err(flex_err(
+                "invalid-drivetrain-command",
+                "drivetrain",
+                "PD command requires finite values and nonnegative kp/kd",
+            ));
+        }
+        let cmd = if use_motor_encoder {
+            DrivetrainCommand::MotorEncoderPd {
+                target_q,
+                target_qd,
+                kp_joint: kp,
+                kd_joint: kd,
+                ff_torque,
+            }
+        } else {
+            DrivetrainCommand::JointPd {
+                target_q,
+                target_qd,
+                kp,
+                kd,
+                ff_torque,
+            }
+        };
+        self.inner
+            .set_drivetrain_command(idx, cmd)
+            .map_err(|e| flex_err("drivetrain-command-failed", "drivetrain", e.to_string()))
+    }
+
+    /// Export live electromechanical state & last-step telemetry for drivetrain `idx` as canonical JSON.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = drivetrainTelemetryJson))]
+    pub fn drivetrain_telemetry_json(&self, idx: usize) -> Result<String, String> {
+        let st = self.inner.drivetrain_state(idx).ok_or_else(|| {
+            flex_err(
+                "drivetrain-index-out-of-range",
+                "drivetrain",
+                format!("drivetrain index {idx} out of range"),
+            )
+        })?;
+        Ok(serialize_drivetrain_telemetry_json(
+            idx,
+            st,
+            self.inner.last_drivetrain_receipt(idx),
+        ))
+    }
+
+    /// Attach a canonical humanoid battery pack / regenerative DC bus preset
+    /// (`"optimus_52v_pack"`, `"unitree_g1_48v_pack"`) at `initial_soc_fraction` in `[0, 1]`
+    /// and reset the timeline history ring for 0-ULP scrubbing.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = attachSharedDcBusPreset))]
+    pub fn attach_shared_dc_bus_preset(
+        &mut self,
+        preset_name: &str,
+        initial_soc_fraction: f64,
+    ) -> Result<(), String> {
+        if !(initial_soc_fraction.is_finite() && (0.0..=1.0).contains(&initial_soc_fraction)) {
+            return Err(flex_err(
+                "invalid-shared-dc-bus-soc",
+                "drivetrain",
+                "initial_soc_fraction must be finite and lie in [0, 1]",
+            ));
+        }
+        self.inner
+            .set_shared_dc_bus_preset(preset_name, initial_soc_fraction)
+            .map_err(|e| flex_err("shared-dc-bus-attach-failed", "drivetrain", e.to_string()))?;
+        self.reset_history_to_current();
+        Ok(())
+    }
+
+    /// Export live shared DC battery bus state & last-step energy telemetry as canonical JSON.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = sharedDcBusTelemetryJson))]
+    pub fn shared_dc_bus_telemetry_json(&self) -> Result<String, String> {
+        Ok(serialize_shared_dc_bus_telemetry_json(
+            self.inner.shared_dc_bus_state(),
+            self.inner.last_shared_dc_bus_receipt(),
+        ))
+    }
+
     /// Restore a checkpoint captured by [`Self::checkpoint`] atomically with 0-ULP replay parity.
     pub fn restore(&mut self, cp: &WasmFlexRoboticsCheckpoint) -> Result<(), String> {
         let prev_inner_cp = self.inner.checkpoint_full();
@@ -2819,5 +2980,52 @@ mod tests {
         assert_eq!(scene.history_len(), 1);
         assert_eq!(scene.history_cursor(), 0);
         assert_eq!(scene.steps(), 0);
+    }
+
+    #[test]
+    fn wasm_flex_drivetrain_shared_bus_soft_manipulation_and_0_ulp_scrub() {
+        let xml = r#"<mujoco model="wasm_optimus_soft_squeeze">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <custom>
+    <text name="fs_drivetrain:arm_pitch" data="optimus_rotary_shoulder"/>
+    <text name="fs_shared_dc_bus" data="optimus_52v_pack 0.85"/>
+  </custom>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1"/>
+    <flexcomp name="sponge" type="box" count="2 2 2" spacing="0.06 0.06 0.06"
+              pos="0.24 0 0.055" mass="0.8" radius="0.005">
+      <elasticity young="1.5e4" poisson="0.30" damping="0.02"/>
+      <contact condim="3" friction="0.6 0.005 0.0001"/>
+    </flexcomp>
+    <body name="arm" pos="0 0 0.14">
+      <joint name="arm_pitch" type="hinge" axis="0 1 0"/>
+      <geom name="paddle" type="box" pos="0.24 0 0" size="0.06 0.06 0.015" mass="1.2"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut rt = WasmFlexRoboticsScene::from_mjcf(xml).expect("load wasm flex drivetrain");
+        assert_eq!(rt.drivetrain_count(), 1);
+        rt.set_drivetrain_pd_command(0, 0.30, 0.0, 240.0, 20.0, 0.0, true)
+            .expect("set pd");
+        for _ in 0..15 {
+            rt.step_ctrl_default(&[]).expect("step 1");
+        }
+        let cursor_mid = rt.history_cursor();
+        for _ in 0..15 {
+            rt.step_ctrl_default(&[]).expect("step 2");
+        }
+        let dt_end = rt.drivetrain_telemetry_json(0).expect("dt json");
+        let bus_end = rt.shared_dc_bus_telemetry_json().expect("bus json");
+        let flex_end = rt.flex_positions_flat(0).expect("flex end");
+        assert!(dt_end.contains("\"hasReceipt\":true") && dt_end.contains("\"fieldWeakeningCurrentA\":"));
+        assert!(bus_end.contains("\"attached\":true") && bus_end.contains("\"hasReceipt\":true"));
+
+        assert!(rt.scrub_history_to(cursor_mid).expect("scrub back"));
+        for _ in 0..15 {
+            rt.step_ctrl_default(&[]).expect("replay");
+        }
+        assert_eq!(rt.flex_positions_flat(0).expect("flex replay"), flex_end);
+        assert_eq!(rt.drivetrain_telemetry_json(0).expect("dt replay"), dt_end);
+        assert_eq!(rt.shared_dc_bus_telemetry_json().expect("bus replay"), bus_end);
     }
 }

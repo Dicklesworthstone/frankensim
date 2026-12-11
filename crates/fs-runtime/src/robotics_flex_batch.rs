@@ -28,6 +28,10 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use fs_control::drivetrain::{
+    DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt, SharedDcBusReceipt,
+    SharedDcBusSpec, SharedDcBusState,
+};
 use fs_control::sim_control::OuControlNoise;
 use fs_ga::Se3;
 use fs_io::mjcf::MjcfParseOptions;
@@ -1396,6 +1400,294 @@ impl LoadedFlexRoboticsSceneBatch {
             .map(|&m| DomainRandomizationSpec::default().with_fluid_medium(m))
             .collect();
         self.apply_domain_randomization_all(&specs)
+    }
+
+    /// Attach an electromechanical [`DrivetrainSpec`] onto a named joint or body across all
+    /// `env_count` deformable environments (pre-validating joint admissibility and
+    /// `spec.initial_state` across every environment before mutating any of them).
+    pub fn add_joint_drivetrain_by_name_all(
+        &mut self,
+        joint_or_body_name: &str,
+        spec: DrivetrainSpec,
+    ) -> Result<Vec<usize>, FlexCompRuntimeError> {
+        spec.validate()
+            .map_err(crate::robotics_world::RoboticsWorldError::Drivetrain)?;
+        for lock in &self.shared.scenes {
+            let flex = lock
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sc = &flex.scene;
+            let link_index = sc
+                .joint_link_by_name
+                .get(joint_or_body_name)
+                .or_else(|| sc.link_index_by_name.get(joint_or_body_name))
+                .copied()
+                .ok_or_else(|| RoboticsImportError::UnresolvedContactReference {
+                    context: "add_joint_drivetrain_by_name_all",
+                    name: joint_or_body_name.to_owned(),
+                })?;
+            let model = sc.world.model();
+            if !model.links()[link_index].joint().is_scalar() {
+                return Err(crate::robotics_world::RoboticsWorldError::Invalid(
+                    "add_joint_drivetrain requires a scalar 1-DoF joint (Revolute, Prismatic, or Helical)",
+                )
+                .into());
+            }
+            let qi = model.qpos_adr(link_index).ok_or(
+                crate::robotics_world::RoboticsWorldError::Invalid(
+                    "drivetrain link missing qpos index",
+                ),
+            )?;
+            let vi = model.dof_index(link_index).ok_or(
+                crate::robotics_world::RoboticsWorldError::Invalid(
+                    "drivetrain link missing dof index",
+                ),
+            )?;
+            spec.initial_state(sc.world.qpos()[qi], sc.world.qvel()[vi])
+                .map_err(crate::robotics_world::RoboticsWorldError::Drivetrain)?;
+        }
+        let mut ids = Vec::with_capacity(self.shared.scenes.len());
+        for lock in &self.shared.scenes {
+            let mut flex = lock
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ids.push(flex.add_joint_drivetrain_by_name(joint_or_body_name, spec)?);
+        }
+        Ok(ids)
+    }
+
+    /// Attach a canonical actuator preset (`DrivetrainSpec::from_preset_name`) onto a named
+    /// joint or body across all `env_count` deformable environments.
+    pub fn add_joint_drivetrain_preset_by_name_all(
+        &mut self,
+        joint_or_body_name: &str,
+        preset_name: &str,
+    ) -> Result<Vec<usize>, FlexCompRuntimeError> {
+        let spec = DrivetrainSpec::from_preset_name(preset_name).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "preset_name",
+                detail: format!("unknown drivetrain preset {preset_name:?}"),
+            }
+        })?;
+        self.add_joint_drivetrain_by_name_all(joint_or_body_name, spec)
+    }
+
+    /// Set the persistent [`DrivetrainCommand`] for drivetrain `idx` across all `env_count`
+    /// deformable environments (quarantined environments are refused without mutation).
+    pub fn set_drivetrain_command_all(
+        &mut self,
+        idx: usize,
+        commands: &[DrivetrainCommand],
+    ) -> Result<Vec<Result<(), FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if commands.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "commands",
+                detail: format!(
+                    "expected {} drivetrain commands, got {}",
+                    self.env_count(),
+                    commands.len()
+                ),
+            });
+        }
+        let mut out = Vec::with_capacity(self.env_count());
+        for (env_id, lock) in self.shared.scenes.iter().enumerate() {
+            if self.quarantined[env_id] {
+                out.push(Err(quarantined_err()));
+                continue;
+            }
+            let mut flex = lock
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            out.push(flex.set_drivetrain_command(idx, commands[env_id]));
+        }
+        Ok(out)
+    }
+
+    /// Set all persistent [`DrivetrainCommand`]s for every deformable environment in one call.
+    pub fn set_drivetrain_commands_all(
+        &mut self,
+        per_env_commands: &[Vec<DrivetrainCommand>],
+    ) -> Result<Vec<Result<(), FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if per_env_commands.len() != self.env_count() {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "per_env_commands",
+                detail: format!(
+                    "expected {} per-env drivetrain command vectors, got {}",
+                    self.env_count(),
+                    per_env_commands.len()
+                ),
+            });
+        }
+        let mut out = Vec::with_capacity(self.env_count());
+        for (env_id, lock) in self.shared.scenes.iter().enumerate() {
+            if self.quarantined[env_id] {
+                out.push(Err(quarantined_err()));
+                continue;
+            }
+            let mut flex = lock
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cmds = &per_env_commands[env_id];
+            if cmds.len() != flex.drivetrain_count() {
+                out.push(Err(FlexCompRuntimeError::InvalidParameter {
+                    field: "drivetrain_commands",
+                    detail: format!(
+                        "env {env_id} expected {} drivetrain commands, got {}",
+                        flex.drivetrain_count(),
+                        cmds.len()
+                    ),
+                }));
+                continue;
+            }
+            let mut env_res = Ok(());
+            for &cmd in cmds {
+                let ok = match cmd {
+                    DrivetrainCommand::JointTorque(v)
+                    | DrivetrainCommand::MotorTorqueNm(v)
+                    | DrivetrainCommand::MotorCurrentA(v) => v.is_finite(),
+                    DrivetrainCommand::JointPd {
+                        target_q,
+                        target_qd,
+                        kp,
+                        kd,
+                        ff_torque,
+                    }
+                    | DrivetrainCommand::MotorEncoderPd {
+                        target_q,
+                        target_qd,
+                        kp_joint: kp,
+                        kd_joint: kd,
+                        ff_torque,
+                    } => {
+                        target_q.is_finite()
+                            && target_qd.is_finite()
+                            && kp.is_finite()
+                            && kp >= 0.0
+                            && kd.is_finite()
+                            && kd >= 0.0
+                            && ff_torque.is_finite()
+                    }
+                };
+                if !ok {
+                    env_res = Err(FlexCompRuntimeError::InvalidParameter {
+                        field: "drivetrain_commands",
+                        detail: format!(
+                            "env {env_id} drivetrain command must be finite with nonnegative PD gains"
+                        ),
+                    });
+                    break;
+                }
+            }
+            if env_res.is_ok() {
+                for (idx, &cmd) in cmds.iter().enumerate() {
+                    if let Err(err) = flex.set_drivetrain_command(idx, cmd) {
+                        env_res = Err(err);
+                        break;
+                    }
+                }
+            }
+            out.push(env_res);
+        }
+        Ok(out)
+    }
+
+    /// Snapshot live [`DrivetrainState`]s across all `env_count` deformable environments.
+    #[must_use]
+    pub fn drivetrain_states_all(&self) -> Vec<Vec<DrivetrainState>> {
+        self.shared
+            .scenes
+            .iter()
+            .map(|lock| {
+                let flex = lock
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (0..flex.drivetrain_count())
+                    .filter_map(|i| flex.drivetrain_state(i))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Snapshot last committed [`DrivetrainStepReceipt`]s across all deformable environments.
+    #[must_use]
+    pub fn last_drivetrain_receipts_all(&self) -> Vec<Vec<Option<DrivetrainStepReceipt>>> {
+        self.shared
+            .scenes
+            .iter()
+            .map(|lock| {
+                let flex = lock
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (0..flex.drivetrain_count())
+                    .map(|i| flex.last_drivetrain_receipt(i))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Attach or replace a shared DC battery pack ([`SharedDcBusSpec`]) initialized at
+    /// `initial_soc_fraction` across all `env_count` deformable environments.
+    pub fn set_shared_dc_bus_all(
+        &mut self,
+        spec: SharedDcBusSpec,
+        initial_soc_fraction: f64,
+    ) -> Result<(), FlexCompRuntimeError> {
+        let _ = spec
+            .initial_state(initial_soc_fraction)
+            .map_err(crate::robotics_world::RoboticsWorldError::Drivetrain)?;
+        for lock in &self.shared.scenes {
+            let mut flex = lock
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            flex.set_shared_dc_bus(spec, initial_soc_fraction)?;
+        }
+        Ok(())
+    }
+
+    /// Attach a canonical humanoid battery pack preset (`"optimus_52v_pack"`,
+    /// `"unitree_g1_48v_pack"`) initialized at `initial_soc_fraction` across all environments.
+    pub fn set_shared_dc_bus_preset_all(
+        &mut self,
+        preset_name: &str,
+        initial_soc_fraction: f64,
+    ) -> Result<(), FlexCompRuntimeError> {
+        let spec = SharedDcBusSpec::from_preset_name(preset_name).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "preset_name",
+                detail: format!("unknown shared DC bus preset {preset_name:?}"),
+            }
+        })?;
+        self.set_shared_dc_bus_all(spec, initial_soc_fraction)
+    }
+
+    /// Snapshot live [`SharedDcBusState`] across all `env_count` deformable environments.
+    #[must_use]
+    pub fn shared_dc_bus_states_all(&self) -> Vec<Option<SharedDcBusState>> {
+        self.shared
+            .scenes
+            .iter()
+            .map(|lock| {
+                let flex = lock
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                flex.shared_dc_bus_state()
+            })
+            .collect()
+    }
+
+    /// Snapshot last committed [`SharedDcBusReceipt`] across all deformable environments.
+    #[must_use]
+    pub fn last_shared_dc_bus_receipts_all(&self) -> Vec<Option<SharedDcBusReceipt>> {
+        self.shared
+            .scenes
+            .iter()
+            .map(|lock| {
+                let flex = lock
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                flex.last_shared_dc_bus_receipt()
+            })
+            .collect()
     }
 
     fn dispatch(&mut self, task: FlexBatchTask) -> Vec<FlexBatchOutcome> {

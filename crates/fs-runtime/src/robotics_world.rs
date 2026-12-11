@@ -6121,12 +6121,15 @@ impl RoboticsWorld {
             return Ok((states, recs, None));
         };
 
-        let eval_at_v = |v_bus: f64| -> Result<
+        let eval_at_v_throttle = |v_bus: f64,
+                                  throttle: f64|
+         -> Result<
             (
                 Vec<DrivetrainState>,
                 Vec<DrivetrainStepReceipt>,
                 SharedDcBusState,
                 SharedDcBusReceipt,
+                f64,
             ),
             RoboticsWorldError,
         > {
@@ -6136,7 +6139,7 @@ impl RoboticsWorld {
             for (idx, attached) in self.joint_drivetrains.iter().enumerate() {
                 let (st, rec) = attached
                     .spec
-                    .step_with_bus_and_sink(
+                    .step_with_bus_sink_and_throttle(
                         &self.drivetrain_states[idx],
                         drivetrain_commands[idx],
                         q_vals[idx],
@@ -6144,6 +6147,7 @@ impl RoboticsWorld {
                         dt_s,
                         Some(v_bus),
                         None,
+                        throttle,
                     )
                     .map_err(RoboticsWorldError::Drivetrain)?;
                 total_e_elec += rec.electrical_input_j;
@@ -6154,8 +6158,9 @@ impl RoboticsWorld {
                 .spec
                 .step(&bus.state, total_e_elec, dt_s)
                 .map_err(RoboticsWorldError::Drivetrain)?;
-            Ok((states, recs, bus_next, bus_rec))
+            Ok((states, recs, bus_next, bus_rec, total_e_elec))
         };
+        let eval_at_v = |v_bus: f64| eval_at_v_throttle(v_bus, 1.0);
 
         // Fixed-point solve for self-consistent shared bus voltage `V_bus = g(V_bus)`.
         // Since `g(V)` is monotonically non-increasing (higher bus voltage -> higher or equal
@@ -6168,85 +6173,154 @@ impl RoboticsWorld {
         let r0 = eval_at_v(v0)?;
         let v1 = r0.3.bus_voltage_v;
         let f0 = v1 - v0;
-        if f0.abs() <= 1.0e-6 {
-            return Ok((r0.0, r0.1, Some((r0.2, r0.3))));
-        }
-
-        let r1 = eval_at_v(v1)?;
-        let v2 = r1.3.bus_voltage_v;
-        let f1 = v2 - v1;
-        if f1.abs() <= 1.0e-6 {
-            return Ok((r1.0, r1.1, Some((r1.2, r1.3))));
-        }
-
-        let (mut best, mut best_err) = if f1.abs() <= f0.abs() {
-            (r1, f1.abs())
+        let mut best = if f0.abs() <= 1.0e-6 {
+            r0
         } else {
-            (r0, f0.abs())
+            let r1 = eval_at_v(v1)?;
+            let v2 = r1.3.bus_voltage_v;
+            let f1 = v2 - v1;
+            if f1.abs() <= 1.0e-6 {
+                r1
+            } else {
+                let (mut cand, mut best_err) = if f1.abs() <= f0.abs() {
+                    (r1, f1.abs())
+                } else {
+                    (r0, f0.abs())
+                };
+                let mut bracket: Option<(f64, f64, f64, f64)> = if (f0 > 0.0) != (f1 > 0.0) {
+                    Some(if v0 < v1 {
+                        (v0, f0, v1, f1)
+                    } else {
+                        (v1, f1, v0, f0)
+                    })
+                } else if f1 > 0.0 {
+                    let vh = bus.spec.v_regen_clamp_v;
+                    let rh = eval_at_v(vh)?;
+                    let fh = rh.3.bus_voltage_v - vh;
+                    if fh.abs() < best_err {
+                        best_err = fh.abs();
+                        cand = rh;
+                    }
+                    if fh >= 0.0 {
+                        None
+                    } else {
+                        Some((v1, f1, vh, fh))
+                    }
+                } else {
+                    let vl = bus.spec.v_min_cutoff_v;
+                    let rl = eval_at_v(vl)?;
+                    let fl = rl.3.bus_voltage_v - vl;
+                    if fl.abs() < best_err {
+                        best_err = fl.abs();
+                        cand = rl;
+                    }
+                    if fl <= 0.0 {
+                        None
+                    } else {
+                        Some((vl, fl, v1, f1))
+                    }
+                };
+                if let Some((mut v_lo, mut f_lo, mut v_hi, mut f_hi)) = bracket.take() {
+                    for iter in 0..8 {
+                        let span = v_hi - v_lo;
+                        if span <= 1.0e-5 {
+                            break;
+                        }
+                        let v_mid = if iter % 2 == 0 && (f_lo - f_hi) > 1.0e-12 {
+                            let frac = (f_lo / (f_lo - f_hi)).clamp(0.15, 0.85);
+                            v_lo + span * frac
+                        } else {
+                            0.5 * (v_lo + v_hi)
+                        };
+                        let rm = eval_at_v(v_mid)?;
+                        let fm = rm.3.bus_voltage_v - v_mid;
+                        if fm.abs() < best_err {
+                            best_err = fm.abs();
+                            cand = rm;
+                        }
+                        if best_err <= 1.0e-5 {
+                            break;
+                        }
+                        if fm > 0.0 {
+                            v_lo = v_mid;
+                            f_lo = fm;
+                        } else {
+                            v_hi = v_mid;
+                            f_hi = fm;
+                        }
+                    }
+                }
+                cand
+            }
         };
 
-        let (mut v_lo, mut f_lo, mut v_hi, mut f_hi) = if (f0 > 0.0) != (f1 > 0.0) {
-            if v0 < v1 {
-                (v0, f0, v1, f1)
-            } else {
-                (v1, f1, v0, f0)
+        // BMS brownout / dead-battery (`SoC == 0`) first-law enforcement:
+        // If aggregate motoring demand exceeds what the battery pack can physically deliver
+        // over `dt_s`, solve for the exact BMS motoring throttle in `[0, 1]` at the pack's
+        // deliverable bus voltage so `sum(drivetrain.electrical_input_j) <= bus_rec.load_energy_j`
+        // (zero free energy from a dead or current-capped pack, while leaving passive regen intact).
+        if best.3.brownout_limited && best.4 > best.3.load_energy_j + 1.0e-9 * (1.0 + best.3.load_energy_j.abs()) {
+            let e_max = bus.spec.max_deliverable_power_w(bus.state.soc_fraction, dt_s) * dt_s;
+            let v_cap = bus
+                .spec
+                .step(&bus.state, e_max, dt_s)
+                .map_err(RoboticsWorldError::Drivetrain)?
+                .1
+                .bus_voltage_v;
+            let mut r_lo = eval_at_v_throttle(v_cap, 0.0)?;
+            if r_lo.4 >= e_max - 1.0e-12 {
+                r_lo.3.brownout_limited = true;
+                return Ok((r_lo.0, r_lo.1, Some((r_lo.2, r_lo.3))));
             }
-        } else if f1 > 0.0 {
-            let vh = bus.spec.v_regen_clamp_v;
-            let rh = eval_at_v(vh)?;
-            let fh = rh.3.bus_voltage_v - vh;
-            if fh.abs() < best_err {
-                best_err = fh.abs();
-                best = rh;
+            let mut t_lo = 0.0_f64;
+            let mut t_hi = 1.0_f64;
+            let mut chosen = r_lo;
+            for _ in 0..16 {
+                let t_mid = 0.5 * (t_lo + t_hi);
+                let rm = eval_at_v_throttle(v_cap, t_mid)?;
+                if rm.4 <= e_max {
+                    t_lo = t_mid;
+                    chosen = rm;
+                } else {
+                    t_hi = t_mid;
+                }
+                if (e_max - chosen.4).abs() <= 1.0e-9 * (1.0 + e_max.abs()) {
+                    break;
+                }
             }
-            if fh >= 0.0 {
-                return Ok((best.0, best.1, Some((best.2, best.3))));
-            }
-            (v1, f1, vh, fh)
-        } else {
-            let vl = bus.spec.v_min_cutoff_v;
-            let rl = eval_at_v(vl)?;
-            let fl = rl.3.bus_voltage_v - vl;
-            if fl.abs() < best_err {
-                best_err = fl.abs();
-                best = rl;
-            }
-            if fl <= 0.0 {
-                return Ok((best.0, best.1, Some((best.2, best.3))));
-            }
-            (vl, fl, v1, f1)
-        };
-
-        for iter in 0..8 {
-            let span = v_hi - v_lo;
-            if span <= 1.0e-5 {
-                break;
-            }
-            let v_mid = if iter % 2 == 0 && (f_lo - f_hi) > 1.0e-12 {
-                let frac = (f_lo / (f_lo - f_hi)).clamp(0.15, 0.85);
-                v_lo + span * frac
-            } else {
-                0.5 * (v_lo + v_hi)
-            };
-            let rm = eval_at_v(v_mid)?;
-            let fm = rm.3.bus_voltage_v - v_mid;
-            if fm.abs() < best_err {
-                best_err = fm.abs();
-                best = rm;
-            }
-            if best_err <= 1.0e-5 {
-                break;
-            }
-            if fm > 0.0 {
-                v_lo = v_mid;
-                f_lo = fm;
-            } else {
-                v_hi = v_mid;
-                f_hi = fm;
-            }
+            chosen.3.brownout_limited = true;
+            best = chosen;
         }
 
         Ok((best.0, best.1, Some((best.2, best.3))))
+    }
+
+    /// Non-mutatingly fold all attached joint drivetrains (and optional shared DC bus)
+    /// into a copy of `base_command` over `dt_s` using stored per-drivetrain commands,
+    /// for consistent `check_fwdinv` and `extract_forward_snapshot` inspection.
+    pub fn fold_drivetrains_command(
+        &self,
+        dt_s: f64,
+        base_command: &WorldCommand,
+    ) -> Result<WorldCommand, RoboticsWorldError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsWorldError::Invalid("dt_s must be finite and > 0"));
+        }
+        let nv = self.model.dof_count();
+        if base_command.qfrc_applied.len() != nv
+            || base_command.act_stiffness.len() != nv
+            || base_command.act_displacement.len() != nv
+            || base_command.act_damping.len() != nv
+            || base_command.qfrc_act_other.len() != nv
+        {
+            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
+        }
+        if self.joint_drivetrains.is_empty() || !self.config.enable_actuation {
+            return Ok(base_command.clone());
+        }
+        let (cmd, _) =
+            self.fold_drivetrains_into_command(dt_s, base_command, &self.drivetrain_commands)?;
+        Ok(cmd)
     }
 
     fn fold_drivetrains_into_command(
@@ -6543,7 +6617,12 @@ impl RoboticsWorld {
         for d in 0..nv {
             cmd.qfrc_applied[d] += extra_qfrc[d];
         }
-        match self.step2(&cmd, &extra_contacts) {
+        let step_res = if !self.joint_drivetrains.is_empty() && self.config.enable_actuation {
+            self.step2_drivetrains(&cmd, &extra_contacts)
+        } else {
+            self.step2(&cmd, &extra_contacts)
+        };
+        match step_res {
             Ok(report) => Ok(report),
             Err(err) => {
                 self.prepared = None;
@@ -6809,7 +6888,11 @@ impl RoboticsWorld {
         let mut divergence = pacer.divergence();
 
         for _ in 0..steps_requested {
-            let rep = self.step(dt_s, command)?;
+            let rep = if !self.joint_drivetrains.is_empty() && self.config.enable_actuation {
+                self.step_drivetrains(dt_s, command)?
+            } else {
+                self.step(dt_s, command)?
+            };
             steps_executed += 1;
             last_report = Some(rep);
             if let Some(div) = pacer
@@ -20630,6 +20713,163 @@ mod tests {
             rec_regen.load_energy_j
         );
         assert!(rec_regen.energy_balance_residual_j().abs() < 1.0e-10);
+    }
+
+    #[test]
+    fn wave113_dead_battery_bms_brownout_energy_closure_and_hook_drivetrains() {
+        // 1. Dead battery (`SoC == 0.0`) must NOT fabricate free motoring torque: an arm
+        //    commanded to lift drops freely under gravity (`motor_em_torque_nm == 0`), while
+        //    overspeed backdriving still regenerates electrical energy into the pack/chopper!
+        let make_arm = || {
+            let link = Link::new(
+                "arm",
+                None,
+                Se3::identity(),
+                JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).unwrap(),
+                SpatialInertia::new(
+                    2.0,
+                    Vec3::new(0.25, 0.0, 0.0),
+                    Mat3::diagonal(0.02, 0.15, 0.15),
+                )
+                .unwrap(),
+            );
+            let model = Arc::new(ArticulatedModel::new(vec![link]).unwrap());
+            let mut w = RoboticsWorld::new(
+                model,
+                vec![0.0],
+                vec![0.0],
+                RoboticsWorldConfig::default(),
+            )
+            .unwrap();
+            w.add_joint_drivetrain(0, DrivetrainSpec::unitree_g1_qdd_knee_class())
+                .unwrap();
+            w
+        };
+
+        let mut w_dead = make_arm();
+        let pack = SharedDcBusSpec::unitree_g1_48v_pack();
+        w_dead.set_shared_dc_bus(pack, 0.0).expect("dead pack");
+        let zero1 = WorldCommand::zero(1);
+        for _ in 0..20 {
+            w_dead
+                .step_with_drivetrains(0.002, &zero1, &[DrivetrainCommand::MotorCurrentA(-40.0)])
+                .unwrap();
+            let dt_rec = w_dead.last_drivetrain_receipt(0).unwrap();
+            let bus_rec = w_dead.last_shared_dc_bus_receipt().unwrap();
+            assert!(
+                bus_rec.brownout_limited,
+                "dead pack under motoring demand must flag brownout_limited"
+            );
+            assert!(
+                dt_rec.electrical_input_j <= 1.0e-10 && dt_rec.motor_em_torque_nm.abs() < 1.0e-10,
+                "dead battery must deliver ZERO free motoring torque/energy: tau={}, e={}",
+                dt_rec.motor_em_torque_nm,
+                dt_rec.electrical_input_j
+            );
+        }
+        assert!(
+            w_dead.qpos()[0] > 0.01,
+            "unpowered dead-battery arm must drop downward (+y pitch) under gravity, q={}",
+            w_dead.qpos()[0]
+        );
+
+        // 2. BMS discharge-current ceiling (`max_discharge_current_a = 30 A`): two surging QDD
+        //    knees must throttle so sum(drivetrain.electrical_input_j) matches bus.load_energy_j!
+        let l0 = Link::new(
+            "k0",
+            None,
+            Se3::identity(),
+            JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).unwrap(),
+            iso_inertia(1.5, 0.04),
+        );
+        let l1 = Link::new(
+            "k1",
+            None,
+            Se3::from_parts(So3::identity(), Vec3::new(0.4, 0.0, 0.0)).unwrap(),
+            JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).unwrap(),
+            iso_inertia(1.5, 0.04),
+        );
+        let pair_model = Arc::new(ArticulatedModel::new(vec![l0, l1]).unwrap());
+        let mut w_cap = RoboticsWorld::new(
+            Arc::clone(&pair_model),
+            vec![0.0, 0.0],
+            vec![10.0, 10.0],
+            RoboticsWorldConfig {
+                gravity_world: [0.0; 3],
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .unwrap();
+        let mut w_free = RoboticsWorld::new(
+            pair_model,
+            vec![0.0, 0.0],
+            vec![10.0, 10.0],
+            RoboticsWorldConfig {
+                gravity_world: [0.0; 3],
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .unwrap();
+        let qdd = DrivetrainSpec::unitree_g1_qdd_knee_class();
+        for w in [&mut w_cap, &mut w_free] {
+            w.add_joint_drivetrain(0, qdd).unwrap();
+            w.add_joint_drivetrain(1, qdd).unwrap();
+        }
+        let mut pack_cap = SharedDcBusSpec::unitree_g1_48v_pack();
+        pack_cap.max_discharge_current_a = 30.0;
+        let mut pack_free = SharedDcBusSpec::unitree_g1_48v_pack();
+        pack_free.max_discharge_current_a = 200.0;
+        w_cap.set_shared_dc_bus(pack_cap, 0.80).unwrap();
+        w_free.set_shared_dc_bus(pack_free, 0.80).unwrap();
+
+        let zero2 = WorldCommand::zero(2);
+        let surge2 = [
+            DrivetrainCommand::MotorCurrentA(55.0),
+            DrivetrainCommand::MotorCurrentA(55.0),
+        ];
+        for _ in 0..10 {
+            w_cap.step_with_drivetrains(0.002, &zero2, &surge2).unwrap();
+            w_free.step_with_drivetrains(0.002, &zero2, &surge2).unwrap();
+            let bus_cap = w_cap.last_shared_dc_bus_receipt().unwrap();
+            let sum_e = w_cap.last_drivetrain_receipt(0).unwrap().electrical_input_j
+                + w_cap.last_drivetrain_receipt(1).unwrap().electrical_input_j;
+            assert!(bus_cap.brownout_limited);
+            assert!(
+                (sum_e - bus_cap.load_energy_j).abs() <= 1.0e-3 * bus_cap.load_energy_j.max(1.0),
+                "BMS brownout must close pack-to-motor energy: motors={sum_e:.6}, bus={:.6}",
+                bus_cap.load_energy_j
+            );
+            assert!(bus_cap.energy_balance_residual_j().abs() < 1.0e-10);
+        }
+        assert!(
+            w_cap.qvel()[0] < w_free.qvel()[0] - 0.5,
+            "30 A BMS cap ({}) must accelerate slower than 200 A BMS ({})",
+            w_cap.qvel()[0],
+            w_free.qvel()[0]
+        );
+
+        // 3. `fold_drivetrains_command` + `check_fwdinv` algebraic closure with attached drivetrain!
+        let mut w_chk = make_arm();
+        w_chk
+            .set_drivetrain_command(
+                0,
+                DrivetrainCommand::MotorEncoderPd {
+                    target_q: -0.3,
+                    target_qd: 0.0,
+                    kp_joint: 180.0,
+                    kd_joint: 15.0,
+                    ff_torque: 0.0,
+                },
+            )
+            .unwrap();
+        let folded = w_chk.fold_drivetrains_command(0.002, &zero1).unwrap();
+        assert!(folded.act_damping[0] > 0.0);
+        let audit = w_chk.check_fwdinv(0.002, &folded, 1.0e-9).unwrap();
+        assert!(
+            audit.passed,
+            "fwdinv with Schur-folded drivetrain command must close: max_err={:.3e}",
+            audit.receipt.max_abs_error
+        );
     }
 
     #[test]

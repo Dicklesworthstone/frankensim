@@ -33,6 +33,10 @@ use fs_contact::flex_passive_contact::{
     FlexContactSide, FlexPassiveContactSpec, WeightedNode3, flex_contact_al_multiplier_update,
     flex_contact_effective_mass,
 };
+use fs_control::drivetrain::{
+    DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt, SharedDcBusReceipt,
+    SharedDcBusSpec, SharedDcBusState,
+};
 use fs_control::sim_control::{OuControlNoise, SimControlError};
 use fs_query::sdf::SdfGeometry;
 use fs_ga::{Se3, Vec3};
@@ -1136,6 +1140,135 @@ impl LoadedFlexRoboticsScene {
     #[must_use]
     pub fn last_flex_reaction_qfrc(&self) -> &[f64] {
         &self.last_reaction_qfrc
+    }
+
+    /// Attach an electromechanical [`DrivetrainSpec`] onto a named joint or surviving link body
+    /// in the underlying rigid scene (automatically stepped inside [`Self::step_ctrl`] and
+    /// preserved 0-ULP across [`Self::checkpoint_full`] / [`Self::restore_full`]).
+    pub fn add_joint_drivetrain_by_name(
+        &mut self,
+        joint_or_body_name: &str,
+        spec: DrivetrainSpec,
+    ) -> Result<usize, FlexCompRuntimeError> {
+        Ok(self
+            .scene
+            .add_joint_drivetrain_by_name(joint_or_body_name, spec)?)
+    }
+
+    /// Attach a canonical real-world actuator preset by name (`DrivetrainSpec::from_preset_name`)
+    /// onto a named joint or surviving link body.
+    pub fn add_joint_drivetrain_preset_by_name(
+        &mut self,
+        joint_or_body_name: &str,
+        preset_name: &str,
+    ) -> Result<usize, FlexCompRuntimeError> {
+        Ok(self
+            .scene
+            .add_joint_drivetrain_preset_by_name(joint_or_body_name, preset_name)?)
+    }
+
+    /// Number of electromechanical joint drivetrains attached to [`Self::scene`].
+    #[must_use]
+    pub fn drivetrain_count(&self) -> usize {
+        self.scene.drivetrain_count()
+    }
+
+    /// Inspect an attached [`DrivetrainSpec`] by index.
+    #[must_use]
+    pub fn drivetrain_spec(&self, idx: usize) -> Option<&DrivetrainSpec> {
+        self.scene.drivetrain_spec(idx)
+    }
+
+    /// Inspect the live [`DrivetrainState`] for drivetrain `idx`.
+    #[must_use]
+    pub fn drivetrain_state(&self, idx: usize) -> Option<DrivetrainState> {
+        self.scene.drivetrain_state(idx)
+    }
+
+    /// Inspect the last committed [`DrivetrainStepReceipt`] for drivetrain `idx`.
+    #[must_use]
+    pub fn last_drivetrain_receipt(&self, idx: usize) -> Option<DrivetrainStepReceipt> {
+        self.scene.last_drivetrain_receipt(idx)
+    }
+
+    /// Atomically replace the [`DrivetrainSpec`] for drivetrain `idx`.
+    pub fn set_drivetrain_spec(
+        &mut self,
+        idx: usize,
+        spec: DrivetrainSpec,
+    ) -> Result<(), FlexCompRuntimeError> {
+        Ok(self.scene.set_drivetrain_spec(idx, spec)?)
+    }
+
+    /// Store a persistent [`DrivetrainCommand`] for drivetrain `idx`.
+    pub fn set_drivetrain_command(
+        &mut self,
+        idx: usize,
+        command: DrivetrainCommand,
+    ) -> Result<(), FlexCompRuntimeError> {
+        Ok(self.scene.set_drivetrain_command(idx, command)?)
+    }
+
+    /// Overwrite the live [`DrivetrainState`] for drivetrain `idx`.
+    pub fn set_drivetrain_state(
+        &mut self,
+        idx: usize,
+        state: DrivetrainState,
+    ) -> Result<(), FlexCompRuntimeError> {
+        Ok(self.scene.set_drivetrain_state(idx, state)?)
+    }
+
+    /// Attach or replace a shared battery pack / regenerative DC bus ([`SharedDcBusSpec`])
+    /// initialized at `initial_soc_fraction` in `[0, 1]`.
+    pub fn set_shared_dc_bus(
+        &mut self,
+        spec: SharedDcBusSpec,
+        initial_soc_fraction: f64,
+    ) -> Result<(), FlexCompRuntimeError> {
+        Ok(self.scene.set_shared_dc_bus(spec, initial_soc_fraction)?)
+    }
+
+    /// Attach a canonical humanoid battery pack preset (`"optimus_52v_pack"`,
+    /// `"unitree_g1_48v_pack"`) initialized at `initial_soc_fraction` in `[0, 1]`.
+    pub fn set_shared_dc_bus_preset(
+        &mut self,
+        preset_name: &str,
+        initial_soc_fraction: f64,
+    ) -> Result<(), FlexCompRuntimeError> {
+        Ok(self
+            .scene
+            .set_shared_dc_bus_preset(preset_name, initial_soc_fraction)?)
+    }
+
+    /// Overwrite the live [`SharedDcBusState`] on the attached shared DC bus.
+    pub fn set_shared_dc_bus_state(
+        &mut self,
+        state: SharedDcBusState,
+    ) -> Result<(), FlexCompRuntimeError> {
+        Ok(self.scene.set_shared_dc_bus_state(state)?)
+    }
+
+    /// Detach any shared DC battery bus.
+    pub fn clear_shared_dc_bus(&mut self) {
+        self.scene.clear_shared_dc_bus();
+    }
+
+    /// Inspect the attached [`SharedDcBusSpec`], if any.
+    #[must_use]
+    pub fn shared_dc_bus_spec(&self) -> Option<&SharedDcBusSpec> {
+        self.scene.shared_dc_bus_spec()
+    }
+
+    /// Inspect the live [`SharedDcBusState`], if attached.
+    #[must_use]
+    pub fn shared_dc_bus_state(&self) -> Option<SharedDcBusState> {
+        self.scene.shared_dc_bus_state()
+    }
+
+    /// Inspect the last committed [`SharedDcBusReceipt`], if attached and stepped.
+    #[must_use]
+    pub fn last_shared_dc_bus_receipt(&self) -> Option<SharedDcBusReceipt> {
+        self.scene.last_shared_dc_bus_receipt()
     }
 
     /// Attach a K7 closed-cavity polytropic gas law (`p * V^gamma = const`) to closed
@@ -7484,5 +7617,80 @@ mod tests {
         // Flat patch has tangent frame (+X, +Y), v_rel = v_flex - v_sensor = (-0.40, 0, 0).
         assert!((patch[9 + 4] + 0.40).abs() < 1.0e-9);
         assert!(patch[18 + 4].abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn wave113_harmonic_drivetrain_shared_bus_squeezes_3d_soft_solid_with_0_ulp_checkpoint() {
+        // An articulated robotic pusher driven by an Optimus harmonic shoulder + shared 52 V
+        // battery pack (auto-loaded from MJCF `<custom><text>`) presses into a 3D hyperelastic
+        // neo-Hookean sponge resting on a floor, verifying two-way deformable contact reaction,
+        // drivetrain torque/energy dissipation, pack SoC drain, and 0-ULP checkpoint replay!
+        let xml = r#"<mujoco model="optimus_soft_manipulation">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <custom>
+    <text name="fs_drivetrain:arm_pitch" data="optimus_rotary_shoulder"/>
+    <text name="fs_shared_dc_bus" data="optimus_52v_pack 0.80"/>
+  </custom>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1"/>
+    <flexcomp name="sponge" type="box" count="2 2 2" spacing="0.06 0.06 0.06"
+              pos="0.24 0 0.055" mass="0.8" radius="0.005">
+      <elasticity young="1.5e4" poisson="0.30" damping="0.02"/>
+      <contact condim="3" friction="0.6 0.005 0.0001"/>
+    </flexcomp>
+    <body name="arm" pos="0 0 0.14">
+      <joint name="arm_pitch" type="hinge" axis="0 1 0"/>
+      <geom name="paddle" type="box" pos="0.24 0 0" size="0.06 0.06 0.015" mass="1.2"/>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut flex = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load soft manipulation scene");
+        assert_eq!(flex.drivetrain_count(), 1);
+        assert!(flex.shared_dc_bus_spec().is_some());
+        flex.set_drivetrain_command(
+            0,
+            DrivetrainCommand::MotorEncoderPd {
+                target_q: 0.32,
+                target_qd: 0.0,
+                kp_joint: 260.0,
+                kd_joint: 22.0,
+                ff_torque: 0.0,
+            },
+        )
+        .unwrap();
+
+        let mut cp_mid = None;
+        let mut hit_contact = false;
+        for step in 0..45 {
+            if step == 20 {
+                cp_mid = Some(flex.checkpoint_full());
+            }
+            let rep = flex.step_ctrl_default(&[]).expect("step soft squeeze");
+            if rep.active_flex_contacts > 0 && rep.total_reaction_norm_n > 0.1 {
+                hit_contact = true;
+            }
+        }
+        assert!(hit_contact, "harmonic paddle must press into 3D soft sponge with active contact");
+        assert!(flex.last_drivetrain_receipt(0).unwrap().total_dissipated_j() > 0.0);
+        assert!(flex.shared_dc_bus_state().unwrap().soc_fraction < 0.80);
+
+        let pos_end = flex.flex_positions(0).unwrap().to_vec();
+        let q_end = flex.scene.world.qpos().to_vec();
+        let dt_end = flex.drivetrain_state(0).unwrap();
+        let bus_end = flex.shared_dc_bus_state().unwrap();
+
+        flex.restore_full(cp_mid.as_ref().unwrap()).unwrap();
+        for _ in 20..45 {
+            flex.step_ctrl_default(&[]).expect("replay soft squeeze");
+        }
+        assert_eq!(flex.flex_positions(0).unwrap(), pos_end.as_slice());
+        assert_eq!(flex.scene.world.qpos(), q_end.as_slice());
+        assert_eq!(flex.drivetrain_state(0).unwrap(), dt_end);
+        assert_eq!(flex.shared_dc_bus_state().unwrap(), bus_end);
     }
 }
