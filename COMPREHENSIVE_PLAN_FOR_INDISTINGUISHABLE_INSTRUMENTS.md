@@ -5,8 +5,9 @@
 **No family has demonstrated equivalence to real performances across notes and phrases.**
 The best next demonstration is a physical attack, moving sustain, release and second note on the same
 instrument. Preserve the energy and state of the first note. Demand a prediction on a new performance.
-Start with a single xylophone blow, then a bowed cello change and a tongued reed interval.
-These separate three hard problems cheaply enough to find out which mechanism matters.
+Start with three independent experiments. Test the decay of a single xylophone blow, locate the
+opposite spectral errors in clarinet and double bass, and carry a cello through a bow change.
+Use trombone as the sustained-drive control. Follow with a tongued reed interval.
 
 This update covers the **28 current Explorer families**, including piano, timpani, kit and the separate
 snare card. The October design below has a narrower remit. Keep its standards in §§1 and 7.
@@ -29,33 +30,44 @@ absolute onset delay, a fresh build result or how a human would judge the sounds
 | 2 | Produce external pressure and predict a changed device | **Partial.** Real wind, coupled string, bar, kettle, plate and piano solves exist. `fs-instruments` exports the bar and kettle engines. `instrument-claims.json` has 23 green, 49 ungated and one refused row, zero live defaults. All 12 objective-audio-acceptance rows are ungated. Verify passive response first, then regime, then pressure from the loaded system at independent receivers. |
 | 3 | Predict unfamiliar notes and dynamics | **Compromised evaluation.** 2,237 ledger entries, 2,060 superseded. Of 177 kept, 163 are mf. 48 carry a held-out label and 42 of those have prior variants. Six have no scored strict comparison. Only 21 families have any scored held-out measure. Repeated grading alone does not prove tuning. The split changes below prevent an independence claim. |
 | 4 | Sound alive and match recorded spectra | **Partial.** `gate_run.py` explicitly blocks clarinet Q2. `identity.py` has unregistered decay candidates. IRP.360 records overlap between real and null tails. For the 47 held-out instrgrade-7 rows, 348 strict measures are inside, 228 outside and 116 have no ruler. Piano A3-pp uses version 4. These correlated descriptors have different denominators. |
-| 5 | Fool a listener and pass a blind spectrogram comparison | **Unproven.** All seven `data/listening/*.listening-receipt` verdicts are unadjudicated. A tested analysis routine supplies no listener responses. Require both modalities on the same untouched takes, §§7.1–7.2. |
+| 5 | Fool a listener and pass a blind spectrogram comparison | **Blocked.** All seven `data/listening/*.listening-receipt` verdicts are unadjudicated. The offline session exposes its key and accepts incorrect scoring data (R.28). Require both modalities on the same untouched takes, §§7.1–7.2. |
 | 6 | Play continuous music | **Partial.** Local Explorer data has 73 examples from 22 families, 10 tagged native. `tools/phrases/phrasekit.py:215–331` also places, cuts and fades separate notes. The independent phrase index has 108 entries for 27 families, 91 blocked, 17 unfrozen and three performance paths. Zero frozen comparisons. Piano is absent. A convincing montage cannot demonstrate physical legato. |
 | 7 | Deliver the tested sound | **Partial.** The [public Explorer index](https://frankensim.org/instrument-tests/data/index.json) returned a November 25 build at `15dc3b445`, 28 families and no close badge. Local December 2 data names `18888ad01`. Neither demonstrates the December 11 source. Require audible-path equivalence before any live claim. |
 
 ### Three findings that change the work order
 
-1. **The attack differs in opposite directions.** Over the first 150 ms of each paired excerpt,
+1. **The upper-band share differs in opposite directions.** Over the first 150 ms of each paired excerpt,
    sum squared FFT magnitudes of three disjoint 50 ms Hann frames. Compare 4–12 kHz power as
    a fraction of 80 Hz–12 kHz power, in dB, simulated minus real. For clarinet, sax, oboe and
    bassoon **40/40** are positive (median **+13.46 dB**). For double bass **7/7** are negative
    (**−34.43 dB**), as are **5/5** steel guitar (**−30.69 dB**). With 25 ms frames and a
    3 kHz/100 ms or 5 kHz/200 ms test, the signs persist for 36 and 40 reeds respectively
-   and all 12 strings in both. This contrast could reflect weak low bands, microphone placement,
-   processing, early onset differences or radiation. Inspect absolute spectra and source work before
-   changing a reed, string or loss model. Never turn these numbers into EQ.
-2. **The sustain often stands still.** For excerpts at least 800 ms long, take the population
+   and all 12 strings in both. Moving the original window 50 ms later keeps all 52 signs.
+   The two onset criteria differ by more than 150 ms on **36/40 simulated reeds**. This measures
+   detector disagreement, distinct from the alignment error. Recover the raw event time before
+   calling this an attack effect. The double-bass status file gives last retained body modes at
+   **1.624–2.876 kHz**, below the entire 4–12 kHz band. Check each build. For the same frames
+   using 0.8–1.2 kHz over 80 Hz–1.2 kHz the bass median is −4.78 dB and E1 reverses sign.
+   Neither ratio identifies a faulty excitation. Inspect absolute spectra, source work, bandwidth
+   and microphone position first. Never turn these numbers into EQ.
+2. **Sustained level varies less in many renders.** For excerpts at least 800 ms long, take the population
    standard deviation of ten 50 ms RMS levels in dB from 300 through 800 ms. The render moves
    less in 35/40 reed, 26/30 bowed and 23/26 brass pairs. Median simulated/real values are
-   0.03/0.16, 0.14/1.10 and 0.12/0.29 dB respectively. This diagnostic includes level drift.
-   It does not identify the player, distinguish vibrato from beating, or replace Q2. Bound the
-   recording noise floor and compare pressure and contact motion before attributing cause.
+   0.03/0.16, 0.14/1.10 and 0.12/0.29 dB respectively. Apply a symmetric Hann window before
+   each RMS and subtract a least-squares line from the ten levels. The counts become 37/40,
+   23/30 and 23/26. The contrast persists for **11/11 trombones**, but only 5/8 cellos and
+   3/7 double basses. Bound drift and recording noise and compare pressure with contact motion.
+   Neither diagnostic identifies the player, distinguishes vibrato from beating or replaces Q2.
 3. **A perfect-looking grade can hide a short note.** Xylophone B4 is inside on all 14 scored
    measures. In the 300–350 ms block the simulated RMS is already 67 dB below its loudest
-   50 ms block, versus 21 dB for the recording. Its decay gap of 81.174 dB/s is admitted by
-   a 515.09 dB/s maximum. Four of seven comparisons are rolls. The two other-dynamic single
+   50 ms block, versus 21 dB for the recording. Its median absolute difference between paired
+   partial decay slopes is 81.174 dB/s, within the mixed comparison's 515.09 dB/s maximum.
+   Four of seven comparisons are rolls. The two other-dynamic single
    hard-rubber blows differ by 0.8312 and 3.3319 dB/s. Using just those two as a diagnostic
-   flips **10/14** measures outside. They are insufficient to set a new acceptance limit.
+   flips **10/14** measures outside. A fifteenth measure lacks a strict ruler either way.
+   Those two hits cannot set a new acceptance limit. Across all 17 xylophone and marimba sets,
+   none lists a second single hit at the same dynamic with the same implement as a single-hit
+   control. Collect independent repeats. Keep a prematurely dying render in the comparison.
    The render recipe explicitly omits the resonator. Compare bare and coupled strikes before
    blaming wood loss. `instrgrade.py:785–789` parses plain and rolled hits alike and
    `decompose.py:984–993` groups by instrument and articulation without matching mallet.
@@ -64,10 +76,25 @@ absolute onset delay, a fresh build result or how a human would judge the sounds
 Comparing `02a13d7ad9` with `c7214e26e2` gives ten formerly tuned IDs now held out (all six
 clarinet IDs, two oboe, one horn, one trumpet) and eleven switches the other way. Voice C4-u and
 C4-u-rigid straddle the split with byte-identical reference WAVs. Piano A3-pp is a dynamic at a
-known pitch. The export infers binary labels and hashes the family directory at export time.
+known pitch. The original bassoon split named seven future holdouts. Its later holdout C3 was
+absent from that list. Only five of the 48 nominal holdouts have both a scored strict comparison
+and no prior variant in the ledger. Even that screen misses **xylophone B5**. Its sole ledger
+row is held out, yet the archived `pair.json` recipe explicitly reports grading two loss laws
+and displaying the better one. Double-bass A1 also reports comparing ten high-scoring pages.
+Prior variants alone cannot establish how a choice was made.
+
+The export infers binary labels and hashes the family directory at export time.
 Of 177 rows, 37 record the current description TSV hash, 18 a different one and 122 no such key.
 That does not date the original inputs. Preserve these as development comparisons. Freeze unseen
 performances before grading, retain actual render inputs and refuse ambiguous comparisons.
+
+**Blind test failure.** At `938a6fa1bd`, `listen/make_session.py` puts the key and revealing
+media names in the participant page. In a synthetic check of `listen/equivalence.py` with
+20 listeners, 12 items and 24 presentations each, 75% correct was discriminable. Changing
+only the supplied `correct` flags yielded 50% and an equivalent verdict. Repeating two rows
+240 times also passed. R.28 records the reproducer. Withhold the key, score each unique
+choice against its private assignment and reject substituted trials before fitting.
+These tests concern the software alone. No human judgments were collected.
 
 ### Reading the work map
 
@@ -79,8 +106,14 @@ pairs. H gives strict measures inside / outside / without a comparison across th
 rows. Inapplicable pitch measures on the closed hat and fricative are excluded. A dash means
 no such row. Measurements against recordings and errors against equal temperament
 answer different questions. In particular the ±10 cent Q1 standard applies to the intended note.
-Read the corresponding `data/instruments/descriptions/<family>/status.json`, source card, recipe and
-unknowns together. Several status paragraphs describe different builds.
+Read the corresponding `data/instruments/descriptions/<family>/status.json` where available,
+source card, recipe and unknowns together. Kit and piano have presets and no status file.
+Several status paragraphs describe different builds.
+
+R.3/.13 cover the reed and string spectra. R.4/.6/.14 cover gestures and transitions.
+R.19/.20 → .25 cover double reeds, duduk closure and flue supply and release. R.21/.22 → .26
+cover pan-pipe handoff and brass loading. R.23/.24 → .27 cover string stops, sympathetic
+motion and vocal recovery. R.11/.17 cover the bar comparison. These are proposed experiments.
 
 | Instrument | K | H | First experiment that could change the sound | Existing work |
 |---|---:|---:|---|---|
@@ -105,15 +138,15 @@ unknowns together. Several status paragraphs describe different builds.
 | Classical guitar | 7 | 17/15/0 | Measure fingertip then nail release, two transverse polarizations and coupled strings. Change only the muting of neighbouring strings. Compare initial click, cavity resonance and two-slope decay across wound and plain strings. | IRP.278–286 |
 | Steel guitar | 5 | 0/15/17 | A2 misses all 15 scored measures. Separate plectrum release bandwidth from bridge/body transmission and compact cancellation. Check the wound string with a calibrated pluck. The processed FreePats clip is weak evidence about noise. | IRP.287–290 |
 | Piano | 4 | 9/7/0 | C6-mf misses 14/16. Isolate hammer felt history, contact duration and unison exchange, then test board mobility and pedal-dependent sympathetic decay. A reconstructed D versus an Iowa B is a population comparison. | 5c0sj, t0odx, y2xc2, 8xcsp, R.7 |
-| Xylophone | 13 | 45/11/4 | Revisit B4 with like-for-like single hits. Check impact force and individual decay slopes, then supports, tuned tube and neighbours. B5 and G6 need non-roll targets for isolated strikes. | IRP.267–273 |
-| Marimba | 4 | 13/1/1 | All four comparison sets contain rolls. Resolve cord compression, strike width, undercut and tube feedback. Test tuned, detuned and removed tubes at one force before explaining extra spectral lines. | IRP.267–273 |
+| Xylophone | 13 | 45/11/4 | Revisit B4 with like-for-like single hits. Check impact force and individual decay slopes, then supports, tuned tube and neighbours. G5 has a single target but all six controls are rolls. B5 and G6 need non-roll targets for isolated strikes. | IRP.267–273, R.2/.11 |
+| Marimba | 4 | 13/1/1 | All four comparison sets contain rolls. Eb6 uses a roll as the target. Resolve cord compression, strike width, undercut and tube feedback. Test tuned, detuned and removed tubes at one force before explaining extra spectral lines. | IRP.267–273, R.2/.17 |
 | Vibraphone | 3 | 4/10/1 | E4 misses ten measures. Measure aluminium bar, suspension and tube decay separately. Test damper lift and rotating shutter phase at fixed strike and motor-off first. Use bounded passive transfer tests, never a large brute-force sweep. | IRP.268–269, .274–277 |
 | Timpani | 1 | — | A2 misses 10/14. Separate missing modes from collar work, head loss, cavity tuning and exterior reaction. Change strike radius and tuning, then restrike a ringing membrane. | IRP.376 closed for rendering, R.9 |
 | Kit | 7 | 1/19/1 | Kick and both toms need head/air/rim work and pitch glide. Ride, crash and splash need glancing stick contact, mount and converged nonlinear bending. Test both hats under continuously changing pedal load. A pitch used to set tension is an input. | 0nxhr, 5v7ln, IRP.370/.372, R.8 |
 | Snare | 0 | — | One kit snare row has zero strict comparisons. Separate batter, cavity, lower head and wire motion by switching wires off/on at matched impulse. Test ghost notes and a roll through the same state. Count shared audio once. | IRP.370/.372, R.8 |
 | Voice | 16 | 34/9/9 | Separate the isolated fricative rigs from singing. Measure one singer's fold excitation and tract motion. Require pressure-dependent onset, vowel change, turbulent constriction and return to voicing in one breath. | IRP.324–327.3 |
 
-### What to do with the next hour of simulation
+### First controlled experiments
 
 **1. Separate the source from everything between it and the listener.** Use the shortest
 development fixture that resolves the event. For B4 first measure force, bar velocity and
@@ -167,15 +200,22 @@ milestones. Completing those descriptions alone would still leave the rotating s
 strike comparisons, export-time identity and incomplete piano and percussion acceptance.
 R.1/.2/.5 → .12 fix those comparison conditions. R.7/.10 → .15 cover piano and the delivered
 bindings. R.8 → .16 covers kit and snare. R.9/.11 → .17 covers kettle and bars.
-R.18 uses IRP.11/.12 and the relevant family results. No new grading framework is needed.
+R.28 blocks R.18 alongside IRP.11/.12 and R.12. Keep the offline acoustic verdict separate
+from delivery checks. The pinned `music_lane.sh` fixtures cannot exercise all the instruments.
+Use the actual performance files and their native renderers for the family experiments.
 
 For each family freeze genuinely unseen performances, the comparison population, numerical
 limits and the listening design first. Include register boundaries and changed dynamics,
-repeated conditions, and the next articulation. Report spectral and listening tests separately.
+repeated conditions, and the next articulation. Link passive and regime measurements to the
+same specimen and setup. Use the same frozen performance for the acoustic and perceptual tests.
+Prespecify the quantitative spectrogram statistic, windows, margin and confidence procedure
+separately from the blind pair judgments. Report each test separately.
 Both confidence bounds on discrimination accuracy must lie within 0.40–0.60 under the planned
-listener/item analysis. A reversed label, underpowered result or a missing calibration cannot
-clear the affected claim. A failure on one family cannot be averaged away. Neither new recordings
-of a characterized specimen nor human judgments can be supplied by completing software alone.
+listener/item analysis. Count repeated presentations separately from independent items. Keep an
+owner-only judgment distinct from a listener population claim. A reversed label, underpowered
+result or missing calibration cannot clear the affected claim. A failure on one family cannot
+be averaged away. We still need independent recordings of characterized specimens and actual
+human judgments.
 
 **Scope of execution.** Python passed 24 identity/kit-decay, nine phrase, four listening-analysis
 and four ledger tests. Node passed 22 of 26 selected Instrument Lab tests. The three real piano
