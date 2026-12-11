@@ -1,5 +1,13 @@
 # CONTRACT: fs-contact
 
+## Complete symmetric narrowphase coverage for `ConvexHull`, `TriangleMesh`, `HeightField`, and `Sdf` (`sdf`, `dispatch`)
+
+`sdf` provides exact 1-Lipschitz Euclidean polyhedron signed distance/gradient (`hull_signed_distance_and_gradient`) and three warm-zero-allocation narrowphase kernels complementing `collide_sdf_into` and `collide_mesh_sdf_into`:
+- `collide_hull_sdf` / `collide_hull_sdf_into` (`NarrowphaseRoute::HullSdf`): `ConvexHull` vs `PosedSdf` (parametric & octree SDFs) with origin bounding-sphere culling, direct hull vertex evaluation, tetrahedron circumsphere pruning, and SDF anchor projections.
+- `collide_mesh_hull` / `collide_mesh_hull_into` (`NarrowphaseRoute::MeshHull`): concave `TriangleBvh` vs `ConvexHull` with BVH circumsphere pruning, Halton-seeded Frank–Wolfe, and flat-face inset vertex projection (suppressing phantom zero-depth side-wall normals on resting manifolds).
+- `collide_heightfield_sdf` / `collide_heightfield_sdf_into` (`NarrowphaseRoute::HeightFieldSdf`): `HeightFieldChart` vs `PosedSdf` with tight `aabb_in_frame` subgrid extraction, 2×2 min/max pyramid & 2-bit `zmin` culling, and smooth SDF-gradient normals free of internal-edge ghost catches.
+- `dispatch::collide_geom_pair` additionally routes `(TriangleMesh, Primitive)` symmetrically via `SdfGeometry::Primitive` (`NarrowphaseRoute::MeshSdf`) with primitive/parametric anchor projection and flat-face inset support, propagates `ContactQuery::tangent_hint_world` into SDF frames, and preserves exact swap symmetry across `collide_geom_pair`, `geom_distance`, and `object_distance`. Verified in `crates/fs-contact/src/dispatch.rs` and `crates/fs-contact/tests/sdf_narrowphase.rs`.
+
 ## Dynamic BVH refit & 3-way self-collision midphase (`broad_phase::mid_phase::BodyBvh`)
 
 `BodyBvh` supports zero-allocation, single-pass reverse-DFS-preorder bottom-up dynamic

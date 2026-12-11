@@ -47,15 +47,21 @@
 
 #![forbid(unsafe_code)]
 
+use core::f64::consts::FRAC_1_SQRT_2;
 use core::fmt;
 
 use fs_evidence::NumericalKind;
+use fs_geom::heightfield::{
+    HeightFieldChart, SubgridBounds, TriangleId, closest_point_on_triangle,
+};
+use fs_query::hull::ConvexHull;
 use fs_query::primitives::{
     ColliderPose, ColliderShape, ContactPoint, PosedPrimitive, PrimitiveError, make_contact_frame,
 };
 use fs_query::sdf::octree_sdf::TriangleBvh;
 use fs_query::sdf::{
-    CompositeSdf, CompositeSdfOp, PosedSdf, SDF_MIN_VAL, SdfGeometry, halton, normalize_or_unit_x,
+    CompositeSdf, CompositeSdfOp, ParametricSdf, PosedSdf, SDF_MIN_VAL, SdfGeometry, halton,
+    normalize_or_unit_x,
 };
 
 /// Default number of 3D Halton(2, 3, 5) initial seeds for [`collide_sdf`].
@@ -967,36 +973,19 @@ pub fn collide_mesh_sdf_into(
                     continue;
                 }
 
-                for seed in 1..=config.mesh_init_points_per_triangle {
-                    let mut u = halton(seed, 2);
-                    let mut v = halton(seed, 3);
-                    if u + v > 1.0 {
-                        u = 1.0 - u;
-                        v = 1.0 - v;
-                    }
-                    let w = 1.0 - u - v;
-                    let mut x = add3(
-                        add3(scale3(tri_in_sdf[0], w), scale3(tri_in_sdf[1], u)),
-                        scale3(tri_in_sdf[2], v),
-                    );
-
-                    step_frank_wolfe(tri_in_sdf, sdf.geometry(), &mut x, config.sdf_iterations);
-                    let depth = sdf.geometry().distance_local_exact_box(x);
-                    if depth < best_mesh_dist {
-                        best_mesh_dist = depth;
-                    }
-                    if depth <= detect_threshold {
-                        scratch.push_candidate(
-                            x,
-                            depth,
-                            dedup_r2,
-                            candidate_cap,
-                            retain_on_compact,
-                            &mut raw_seen,
-                            &mut fps_invocations,
-                        );
-                    }
-                }
+                sample_triangle_against_sdf(
+                    tri_in_sdf,
+                    sdf.geometry(),
+                    config,
+                    detect_threshold,
+                    dedup_r2,
+                    candidate_cap,
+                    retain_on_compact,
+                    scratch,
+                    &mut raw_seen,
+                    &mut fps_invocations,
+                    &mut best_mesh_dist,
+                );
             }
         } else {
             // Push right then left so traversal visits left before right deterministically.
@@ -1005,45 +994,14 @@ pub fn collide_mesh_sdf_into(
         }
     }
 
-    if scratch.candidates_pos.len() > config.max_contacts_per_pair {
-        scratch.run_fps_indices(config.max_contacts_per_pair);
-        fps_invocations += 1;
-    } else {
-        scratch.run_fps_indices(scratch.candidates_pos.len());
-    }
-
-    for &idx in &scratch.selected_indices {
-        let x_in_sdf = scratch.candidates_pos[idx];
-        let distance = scratch.candidates_dist[idx];
-        let grad_sdf_local = sdf.geometry().gradient_local_exact_box(x_in_sdf);
-        // Outward SDF gradient points from SDF (B) toward mesh (A); negate so
-        // normal points from mesh (A) toward SDF (B).
-        let (outward_b, _) = normalize_or_unit_x(grad_sdf_local);
-        let n_world = sdf
-            .pose()
-            .transform_vector([-outward_b[0], -outward_b[1], -outward_b[2]]);
-        let [normal, tangent1, tangent2] = build_frame_safe(n_world, config.tangent_hint_world);
-        let x_world = sdf.pose().transform_point(x_in_sdf);
-        // x_world sits on the mesh surface (A); midpoint along normal toward B is +0.5*distance.
-        let position = add_scaled3(x_world, normal, 0.5 * distance);
-        out.push(SdfContact {
-            position,
-            normal,
-            tangent1,
-            tangent2,
-            distance,
-            includemargin: config.margin,
-            authority: SdfContactAuthority::Estimate,
-        });
-    }
-
-    out.sort_by(|lhs, rhs| {
-        lhs.distance
-            .total_cmp(&rhs.distance)
-            .then_with(|| lhs.position[0].total_cmp(&rhs.position[0]))
-            .then_with(|| lhs.position[1].total_cmp(&rhs.position[1]))
-            .then_with(|| lhs.position[2].total_cmp(&rhs.position[2]))
-    });
+    finalize_surface_contacts(
+        scratch,
+        config,
+        sdf.pose(),
+        |x_in_sdf| sdf.geometry().gradient_local_exact_box(x_in_sdf),
+        &mut fps_invocations,
+        out,
+    );
 
     // Rigorous separation lower bound if the SDF is an exact exterior distance chart
     // and the root mesh bounding sphere clears it strictly.
@@ -1104,6 +1062,1256 @@ pub fn collide_mesh_sdf_into(
     })
 }
 
+/// Exact 1-Lipschitz Euclidean signed distance (`< 0` interior, `> 0` exterior)
+/// and outward unit gradient for a [`ConvexHull`] in hull-local coordinates.
+///
+/// Inside or on the boundary of the hull, the exact signed distance equals the
+/// maximum signed half-space distance across all outward-oriented hull
+/// triangles (`<= 0`) with the corresponding face normal. Strictly outside, the
+/// exact distance equals the minimum Euclidean distance over all hull triangles
+/// via [`closest_point_on_triangle`].
+#[must_use]
+pub fn hull_signed_distance_and_gradient(hull: &ConvexHull, local_p: [f64; 3]) -> (f64, [f64; 3]) {
+    let verts = hull.vertices();
+    let tris = hull.triangles();
+    let mut max_plane_d = f64::NEG_INFINITY;
+    let mut best_plane_n = [1.0, 0.0, 0.0];
+
+    for &[i0, i1, i2] in tris {
+        let v0 = verts[i0 as usize];
+        let v1 = verts[i1 as usize];
+        let v2 = verts[i2 as usize];
+        let (n_tri, nlen) = normalize_or_unit_x(cross3(sub3(v1, v0), sub3(v2, v0)));
+        if nlen < SDF_MIN_VAL {
+            continue;
+        }
+        let plane_d = dot3(n_tri, sub3(local_p, v0));
+        if plane_d > max_plane_d {
+            max_plane_d = plane_d;
+            best_plane_n = n_tri;
+        }
+    }
+
+    if max_plane_d <= 0.0 {
+        return (max_plane_d, best_plane_n);
+    }
+
+    let mut best_d2 = f64::INFINITY;
+    let mut best_q = verts[0];
+    for &[i0, i1, i2] in tris {
+        let (q, _, _) = closest_point_on_triangle(
+            local_p,
+            verts[i0 as usize],
+            verts[i1 as usize],
+            verts[i2 as usize],
+        );
+        let d2 = dist2(local_p, q);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_q = q;
+        }
+    }
+
+    let dist = best_d2.sqrt();
+    let (grad, glen) = normalize_or_unit_x(sub3(local_p, best_q));
+    let outward = if glen >= SDF_MIN_VAL {
+        grad
+    } else {
+        best_plane_n
+    };
+    (dist, outward)
+}
+
+/// Convenience allocating wrapper around [`collide_hull_sdf_into`].
+pub fn collide_hull_sdf(
+    hull: &ConvexHull,
+    hull_pose: &ColliderPose,
+    sdf: &PosedSdf<'_>,
+    config: &SdfCollisionConfig,
+) -> Result<(Vec<SdfContact>, SdfCollisionReceipt), SdfCollisionError> {
+    config.validate()?;
+    let mut scratch = SdfContactScratch::with_capacity(
+        config.max_contacts_per_pair,
+        config.effective_candidate_capacity(),
+        0,
+    );
+    let mut out = Vec::with_capacity(config.max_contacts_per_pair);
+    let receipt = collide_hull_sdf_into(hull, hull_pose, sdf, config, &mut scratch, &mut out)?;
+    Ok((out, receipt))
+}
+
+/// Convex-hull polytope (shape A) vs SDF (shape B) narrowphase with caller
+/// scratch buffers for zero heap allocations on warm calls.
+///
+/// Emitted contact normals point from `hull` (A) toward `sdf` (B). Evaluates
+/// all hull vertices directly (preserving exact flat-face resting corners and
+/// sharp edge contacts) and traverses hull triangles with tetrahedron
+/// circumsphere pruning, SDF anchor projections, and Halton-seeded Frank-Wolfe.
+pub fn collide_hull_sdf_into(
+    hull: &ConvexHull,
+    hull_pose: &ColliderPose,
+    sdf: &PosedSdf<'_>,
+    config: &SdfCollisionConfig,
+    scratch: &mut SdfContactScratch,
+    out: &mut Vec<SdfContact>,
+) -> Result<SdfCollisionReceipt, SdfCollisionError> {
+    config.validate()?;
+    hull_pose.validate()?;
+    sdf.geometry().validate()?;
+    sdf.pose().validate()?;
+
+    let detect_threshold = config.detect_threshold();
+    let candidate_cap = config.effective_candidate_capacity();
+    let retain_on_compact = config
+        .max_contacts_per_pair
+        .saturating_mul(2)
+        .min(candidate_cap.saturating_sub(1).max(1))
+        .max(1);
+
+    scratch.prepare(config.max_contacts_per_pair, candidate_cap, 0);
+    out.clear();
+    if out.capacity() < config.max_contacts_per_pair {
+        out.reserve(config.max_contacts_per_pair - out.len());
+    }
+
+    let sdf_from_hull = sdf.pose().inverse().compose(hull_pose);
+    let dedup_r = config.dedup_distance.max(SDF_MIN_VAL);
+    let dedup_r2 = dedup_r * dedup_r;
+
+    let mut triangles_tested = 0usize;
+    let mut triangles_culled_tetrahedron = 0usize;
+    let mut raw_seen = 0usize;
+    let mut fps_invocations = 0usize;
+    let mut best_dist = f64::INFINITY;
+
+    // `ConvexHull::bounding_radius()` is the radius about the hull local origin `[0, 0, 0]`.
+    let origin_in_sdf = sdf_from_hull.position;
+    let r_hull = hull.bounding_radius();
+    let d_origin = sdf.geometry().distance_local(origin_in_sdf);
+    let pruned_by_sphere = d_origin > r_hull + detect_threshold;
+    if pruned_by_sphere {
+        let lb = d_origin - r_hull;
+        if lb < best_dist {
+            best_dist = lb;
+        }
+    } else {
+        let verts = hull.vertices();
+        for &v in verts {
+            let p_in_sdf = sdf_from_hull.transform_point(v);
+            let depth = sdf.geometry().distance_local_exact_box(p_in_sdf);
+            if depth < best_dist {
+                best_dist = depth;
+            }
+            if depth <= detect_threshold {
+                scratch.push_candidate(
+                    p_in_sdf,
+                    depth,
+                    dedup_r2,
+                    candidate_cap,
+                    retain_on_compact,
+                    &mut raw_seen,
+                    &mut fps_invocations,
+                );
+            }
+        }
+
+        for &[i0, i1, i2] in hull.triangles() {
+            triangles_tested += 1;
+            let tri_in_sdf = [
+                sdf_from_hull.transform_point(verts[i0 as usize]),
+                sdf_from_hull.transform_point(verts[i1 as usize]),
+                sdf_from_hull.transform_point(verts[i2 as usize]),
+            ];
+            if !triangle_intersect_sdf(tri_in_sdf, sdf.geometry(), detect_threshold) {
+                triangles_culled_tetrahedron += 1;
+                continue;
+            }
+            sample_triangle_against_sdf(
+                tri_in_sdf,
+                sdf.geometry(),
+                config,
+                detect_threshold,
+                dedup_r2,
+                candidate_cap,
+                retain_on_compact,
+                scratch,
+                &mut raw_seen,
+                &mut fps_invocations,
+                &mut best_dist,
+            );
+        }
+    }
+
+    finalize_surface_contacts(
+        scratch,
+        config,
+        sdf.pose(),
+        |x_in_sdf| sdf.geometry().gradient_local_exact_box(x_in_sdf),
+        &mut fps_invocations,
+        out,
+    );
+
+    let separation = if sdf.geometry().is_exact_exterior_distance() {
+        let scale_m = origin_in_sdf[0]
+            .abs()
+            .max(origin_in_sdf[1].abs())
+            .max(origin_in_sdf[2].abs())
+            + r_hull
+            + 1.0;
+        let slack = (scale_m * SEPARATION_SLACK_FACTOR).next_up();
+        let lb = d_origin - r_hull - slack;
+        if lb > 0.0 {
+            Some(SdfSeparationCertificate {
+                lower_bound_m: lb,
+                authority: SdfContactAuthority::Verified,
+            })
+        } else if out.is_empty() && best_dist.is_finite() && best_dist > 0.0 {
+            Some(SdfSeparationCertificate {
+                lower_bound_m: best_dist,
+                authority: SdfContactAuthority::Estimate,
+            })
+        } else {
+            None
+        }
+    } else if out.is_empty() && best_dist.is_finite() && best_dist > 0.0 {
+        Some(SdfSeparationCertificate {
+            lower_bound_m: best_dist,
+            authority: SdfContactAuthority::Estimate,
+        })
+    } else {
+        None
+    };
+
+    let authority = if !out.is_empty() {
+        SdfContactAuthority::Estimate
+    } else if let Some(cert) = separation {
+        cert.authority
+    } else {
+        SdfContactAuthority::Estimate
+    };
+
+    Ok(SdfCollisionReceipt {
+        raw_candidates_seen: raw_seen,
+        fps_invocations,
+        fps_reduced: fps_invocations > 0,
+        emitted_contacts: out.len(),
+        bvh_nodes_visited: 0,
+        triangles_tested,
+        triangles_culled_tetrahedron,
+        detect_threshold,
+        includemargin: config.margin,
+        authority,
+        separation,
+    })
+}
+
+/// Convenience allocating wrapper around [`collide_mesh_hull_into`].
+pub fn collide_mesh_hull(
+    mesh: &TriangleBvh,
+    mesh_pose: &ColliderPose,
+    hull: &ConvexHull,
+    hull_pose: &ColliderPose,
+    config: &SdfCollisionConfig,
+) -> Result<(Vec<SdfContact>, SdfCollisionReceipt), SdfCollisionError> {
+    config.validate()?;
+    let mut scratch = SdfContactScratch::with_capacity(
+        config.max_contacts_per_pair,
+        config.effective_candidate_capacity(),
+        mesh.nodes().len().min(128),
+    );
+    let mut out = Vec::with_capacity(config.max_contacts_per_pair);
+    let receipt = collide_mesh_hull_into(
+        mesh,
+        mesh_pose,
+        hull,
+        hull_pose,
+        config,
+        &mut scratch,
+        &mut out,
+    )?;
+    Ok((out, receipt))
+}
+
+/// Triangle-mesh BVH (shape A) vs [`ConvexHull`] (shape B) narrowphase with
+/// caller scratch buffers for zero heap allocations on warm calls.
+///
+/// Uses [`hull_signed_distance_and_gradient`] (exact 1-Lipschitz Euclidean SDF
+/// of `hull`) with BVH circumsphere pruning, tetrahedron circumsphere pruning,
+/// Halton-seeded Frank-Wolfe, and hull-vertex triangle projection + flat-face
+/// inset so convex hulls rest stably on large concave mesh triangles without
+/// pass-through or single-point tipping. Normals point from `mesh` (A) toward
+/// `hull` (B).
+pub fn collide_mesh_hull_into(
+    mesh: &TriangleBvh,
+    mesh_pose: &ColliderPose,
+    hull: &ConvexHull,
+    hull_pose: &ColliderPose,
+    config: &SdfCollisionConfig,
+    scratch: &mut SdfContactScratch,
+    out: &mut Vec<SdfContact>,
+) -> Result<SdfCollisionReceipt, SdfCollisionError> {
+    config.validate()?;
+    mesh_pose.validate()?;
+    hull_pose.validate()?;
+
+    let detect_threshold = config.detect_threshold();
+    let candidate_cap = config.effective_candidate_capacity();
+    let retain_on_compact = config
+        .max_contacts_per_pair
+        .saturating_mul(2)
+        .min(candidate_cap.saturating_sub(1).max(1))
+        .max(1);
+    let bvh_stack_cap = mesh.nodes().len().min(128).max(1);
+
+    scratch.prepare(config.max_contacts_per_pair, candidate_cap, bvh_stack_cap);
+    out.clear();
+    if out.capacity() < config.max_contacts_per_pair {
+        out.reserve(config.max_contacts_per_pair - out.len());
+    }
+
+    let hull_from_mesh = hull_pose.inverse().compose(mesh_pose);
+    let nodes = mesh.nodes();
+    let verts = mesh.vertices();
+    let tris = mesh.triangles();
+    let ordered = mesh.ordered_triangles();
+    let dedup_r = config.dedup_distance.max(SDF_MIN_VAL);
+    let dedup_r2 = dedup_r * dedup_r;
+
+    let mut bvh_nodes_visited = 0usize;
+    let mut triangles_tested = 0usize;
+    let mut triangles_culled_tetrahedron = 0usize;
+    let mut raw_seen = 0usize;
+    let mut fps_invocations = 0usize;
+    let mut best_mesh_dist = f64::INFINITY;
+
+    if !nodes.is_empty() {
+        scratch.bvh_stack.push(0);
+    }
+
+    while let Some(node_idx) = scratch.bvh_stack.pop() {
+        bvh_nodes_visited += 1;
+        let node = nodes[node_idx];
+
+        let center_in_hull = hull_from_mesh.transform_point(node.center);
+        let (d_center, _) = hull_signed_distance_and_gradient(hull, center_in_hull);
+        if d_center > node.radius + detect_threshold {
+            let lb_node = d_center - node.radius;
+            if lb_node < best_mesh_dist {
+                best_mesh_dist = lb_node;
+            }
+            continue;
+        }
+
+        if node.is_leaf() {
+            for &ti in &ordered[node.start..node.start + node.count] {
+                triangles_tested += 1;
+                let [i0, i1, i2] = tris[ti];
+                let tri_in_hull = [
+                    hull_from_mesh.transform_point(verts[i0]),
+                    hull_from_mesh.transform_point(verts[i1]),
+                    hull_from_mesh.transform_point(verts[i2]),
+                ];
+
+                if !triangle_intersect_dist_fn(
+                    tri_in_hull,
+                    |p| hull_signed_distance_and_gradient(hull, p).0,
+                    detect_threshold,
+                ) {
+                    triangles_culled_tetrahedron += 1;
+                    continue;
+                }
+
+                let mut best_tri_d = f64::INFINITY;
+                let mut best_tri_x = tri_in_hull[0];
+                let eval_pt = |x: [f64; 3],
+                               scratch: &mut SdfContactScratch,
+                               raw_seen: &mut usize,
+                               fps_invocations: &mut usize,
+                               best_mesh_dist: &mut f64,
+                               best_tri_d: &mut f64,
+                               best_tri_x: &mut [f64; 3]| {
+                    let (depth, _) = hull_signed_distance_and_gradient(hull, x);
+                    if depth < *best_mesh_dist {
+                        *best_mesh_dist = depth;
+                    }
+                    if depth < *best_tri_d {
+                        *best_tri_d = depth;
+                        *best_tri_x = x;
+                    }
+                    if depth <= detect_threshold {
+                        scratch.push_candidate(
+                            x,
+                            depth,
+                            dedup_r2,
+                            candidate_cap,
+                            retain_on_compact,
+                            raw_seen,
+                            fps_invocations,
+                        );
+                    }
+                };
+
+                // 1. Triangle vertices directly.
+                for &v in &tri_in_hull {
+                    eval_pt(
+                        v,
+                        scratch,
+                        &mut raw_seen,
+                        &mut fps_invocations,
+                        &mut best_mesh_dist,
+                        &mut best_tri_d,
+                        &mut best_tri_x,
+                    );
+                }
+
+                // 2. Projection of hull interior centroid onto triangle (direct + Frank-Wolfe).
+                let (q_c, _, _) = closest_point_on_triangle(
+                    hull.center(),
+                    tri_in_hull[0],
+                    tri_in_hull[1],
+                    tri_in_hull[2],
+                );
+                eval_pt(
+                    q_c,
+                    scratch,
+                    &mut raw_seen,
+                    &mut fps_invocations,
+                    &mut best_mesh_dist,
+                    &mut best_tri_d,
+                    &mut best_tri_x,
+                );
+                let mut x_c_fw = q_c;
+                step_frank_wolfe_fn(
+                    tri_in_hull,
+                    |p| hull_signed_distance_and_gradient(hull, p).1,
+                    &mut x_c_fw,
+                    config.sdf_iterations,
+                );
+                eval_pt(
+                    x_c_fw,
+                    scratch,
+                    &mut raw_seen,
+                    &mut fps_invocations,
+                    &mut best_mesh_dist,
+                    &mut best_tri_d,
+                    &mut best_tri_x,
+                );
+
+                // 3. Halton-seeded Frank-Wolfe over the triangle (captures edge-edge minima).
+                for seed in 1..=config.mesh_init_points_per_triangle {
+                    let mut u = halton(seed, 2);
+                    let mut v = halton(seed, 3);
+                    if u + v > 1.0 {
+                        u = 1.0 - u;
+                        v = 1.0 - v;
+                    }
+                    let w = 1.0 - u - v;
+                    let mut x = add3(
+                        add3(scale3(tri_in_hull[0], w), scale3(tri_in_hull[1], u)),
+                        scale3(tri_in_hull[2], v),
+                    );
+                    step_frank_wolfe_fn(
+                        tri_in_hull,
+                        |p| hull_signed_distance_and_gradient(hull, p).1,
+                        &mut x,
+                        config.sdf_iterations,
+                    );
+                    eval_pt(
+                        x,
+                        scratch,
+                        &mut raw_seen,
+                        &mut fps_invocations,
+                        &mut best_mesh_dist,
+                        &mut best_tri_d,
+                        &mut best_tri_x,
+                    );
+                }
+
+                // 4. Project every hull vertex onto the triangle (exact separated witness +
+                //    flat-face inset manifold when penetrating/touching; suppresses phantom
+                //    zero-depth side-wall normals on flat faces).
+                for &hv in hull.vertices() {
+                    let (q_v, _, _) = closest_point_on_triangle(
+                        hv,
+                        tri_in_hull[0],
+                        tri_in_hull[1],
+                        tri_in_hull[2],
+                    );
+                    let (d_v, _) = hull_signed_distance_and_gradient(hull, q_v);
+                    let mut chosen_x = q_v;
+                    let mut chosen_d = d_v;
+                    if best_tri_d <= 0.0 {
+                        let delta = sub3(best_tri_x, q_v);
+                        let len = dot3(delta, delta).sqrt();
+                        if len > SDF_MIN_VAL {
+                            let inset = (1.5 * (-best_tri_d)).max(1.0e-5 * len);
+                            let t1 = (inset / len).min(0.45);
+                            let q1 = add_scaled3(q_v, delta, t1);
+                            let (d1, _) = hull_signed_distance_and_gradient(hull, q1);
+                            if d1 <= chosen_d + 1.0e-12 {
+                                chosen_x = q1;
+                                chosen_d = d1;
+                            }
+                            if chosen_d > best_tri_d + 1.0e-6 {
+                                let t2 = (0.5 * (t1 + 1.0)).min(0.65);
+                                let q2 = add_scaled3(q_v, delta, t2);
+                                let (d2, _) = hull_signed_distance_and_gradient(hull, q2);
+                                if d2 < chosen_d - 1.0e-9 {
+                                    chosen_x = q2;
+                                }
+                            }
+                        }
+                    }
+                    eval_pt(
+                        chosen_x,
+                        scratch,
+                        &mut raw_seen,
+                        &mut fps_invocations,
+                        &mut best_mesh_dist,
+                        &mut best_tri_d,
+                        &mut best_tri_x,
+                    );
+                }
+            }
+        } else {
+            scratch.bvh_stack.push(node.right);
+            scratch.bvh_stack.push(node.left);
+        }
+    }
+
+    finalize_surface_contacts(
+        scratch,
+        config,
+        hull_pose,
+        |x_in_hull| hull_signed_distance_and_gradient(hull, x_in_hull).1,
+        &mut fps_invocations,
+        out,
+    );
+
+    let separation = if !nodes.is_empty() {
+        let root = nodes[0];
+        let c_in_hull = hull_from_mesh.transform_point(root.center);
+        let (d_root, _) = hull_signed_distance_and_gradient(hull, c_in_hull);
+        let scale_m = c_in_hull[0]
+            .abs()
+            .max(c_in_hull[1].abs())
+            .max(c_in_hull[2].abs())
+            + root.radius
+            + 1.0;
+        let slack = (scale_m * SEPARATION_SLACK_FACTOR).next_up();
+        let lb = d_root - root.radius - slack;
+        if lb > 0.0 {
+            Some(SdfSeparationCertificate {
+                lower_bound_m: lb,
+                authority: SdfContactAuthority::Verified,
+            })
+        } else if out.is_empty() && best_mesh_dist.is_finite() && best_mesh_dist > 0.0 {
+            Some(SdfSeparationCertificate {
+                lower_bound_m: best_mesh_dist,
+                authority: SdfContactAuthority::Estimate,
+            })
+        } else {
+            None
+        }
+    } else if out.is_empty() && best_mesh_dist.is_finite() && best_mesh_dist > 0.0 {
+        Some(SdfSeparationCertificate {
+            lower_bound_m: best_mesh_dist,
+            authority: SdfContactAuthority::Estimate,
+        })
+    } else {
+        None
+    };
+
+    let authority = if !out.is_empty() {
+        SdfContactAuthority::Estimate
+    } else if let Some(cert) = separation {
+        cert.authority
+    } else {
+        SdfContactAuthority::Estimate
+    };
+
+    Ok(SdfCollisionReceipt {
+        raw_candidates_seen: raw_seen,
+        fps_invocations,
+        fps_reduced: fps_invocations > 0,
+        emitted_contacts: out.len(),
+        bvh_nodes_visited,
+        triangles_tested,
+        triangles_culled_tetrahedron,
+        detect_threshold,
+        includemargin: config.margin,
+        authority,
+        separation,
+    })
+}
+
+/// Convenience allocating wrapper around [`collide_heightfield_sdf_into`].
+pub fn collide_heightfield_sdf(
+    chart: &HeightFieldChart,
+    hf_pose: &ColliderPose,
+    sdf: &PosedSdf<'_>,
+    config: &SdfCollisionConfig,
+) -> Result<(Vec<SdfContact>, SdfCollisionReceipt), SdfCollisionError> {
+    config.validate()?;
+    let mut scratch = SdfContactScratch::with_capacity(
+        config.max_contacts_per_pair,
+        config.effective_candidate_capacity(),
+        0,
+    );
+    let mut out = Vec::with_capacity(config.max_contacts_per_pair);
+    let receipt =
+        collide_heightfield_sdf_into(chart, hf_pose, sdf, config, &mut scratch, &mut out)?;
+    Ok((out, receipt))
+}
+
+/// Heightfield terrain chart (shape A) vs SDF (shape B) narrowphase with
+/// caller scratch buffers for zero heap allocations on warm calls.
+///
+/// Extracts the tight overlapping heightfield subgrid from `sdf.aabb_in_frame`,
+/// prunes empty subtrees with the 2x2 min/max elevation pyramid and 2-bit
+/// `zmin` mask, applies tetrahedron circumsphere culling, and emits smooth
+/// SDF-gradient normals pointing from `chart` (A) toward `sdf` (B) (free of
+/// internal-edge ghost catches).
+pub fn collide_heightfield_sdf_into(
+    chart: &HeightFieldChart,
+    hf_pose: &ColliderPose,
+    sdf: &PosedSdf<'_>,
+    config: &SdfCollisionConfig,
+    scratch: &mut SdfContactScratch,
+    out: &mut Vec<SdfContact>,
+) -> Result<SdfCollisionReceipt, SdfCollisionError> {
+    config.validate()?;
+    hf_pose.validate()?;
+    sdf.geometry().validate()?;
+    sdf.pose().validate()?;
+
+    let detect_threshold = config.detect_threshold();
+    let candidate_cap = config.effective_candidate_capacity();
+    let retain_on_compact = config
+        .max_contacts_per_pair
+        .saturating_mul(2)
+        .min(candidate_cap.saturating_sub(1).max(1))
+        .max(1);
+
+    scratch.prepare(config.max_contacts_per_pair, candidate_cap, 0);
+    out.clear();
+    if out.capacity() < config.max_contacts_per_pair {
+        out.reserve(config.max_contacts_per_pair - out.len());
+    }
+
+    let sdf_from_hf = sdf.pose().inverse().compose(hf_pose);
+    let dedup_r = config.dedup_distance.max(SDF_MIN_VAL);
+    let dedup_r2 = dedup_r * dedup_r;
+
+    let mut bvh_nodes_visited = 0usize;
+    let mut triangles_tested = 0usize;
+    let mut triangles_culled_tetrahedron = 0usize;
+    let mut raw_seen = 0usize;
+    let mut fps_invocations = 0usize;
+    let mut best_dist = f64::INFINITY;
+
+    let full_sg = SubgridBounds {
+        rmin: 0,
+        rmax: chart.ncell_rows(),
+        cmin: 0,
+        cmax: chart.ncell_cols(),
+    };
+
+    let subgrid_and_zmin: Option<(SubgridBounds, f64)> = match sdf.aabb_in_frame(hf_pose) {
+        Some((lo, hi)) => {
+            let lo_exp = [
+                lo[0] - detect_threshold,
+                lo[1] - detect_threshold,
+                lo[2] - detect_threshold,
+            ];
+            let hi_exp = [
+                hi[0] + detect_threshold,
+                hi[1] + detect_threshold,
+                hi[2] + detect_threshold,
+            ];
+            if is_finite3(lo_exp) && is_finite3(hi_exp) {
+                match chart.aabb_to_subgrid(lo_exp, hi_exp) {
+                    Ok(Some(sg)) => Some((sg, lo_exp[2])),
+                    Ok(None) => {
+                        // Record exact vertical/horizontal AABB separation lower bound when disjoint.
+                        let aabb = chart.local_aabb();
+                        let dx = (lo[0] - aabb.max.x).max(aabb.min.x - hi[0]).max(0.0);
+                        let dy = (lo[1] - aabb.max.y).max(aabb.min.y - hi[1]).max(0.0);
+                        let dz = (lo[2] - aabb.max.z).max(aabb.min.z - hi[2]).max(0.0);
+                        let box_gap = (dx * dx + dy * dy + dz * dz).sqrt();
+                        if box_gap > 0.0 && box_gap < best_dist {
+                            best_dist = box_gap;
+                        }
+                        None
+                    }
+                    Err(_) => Some((full_sg, f64::NEG_INFINITY)),
+                }
+            } else {
+                Some((full_sg, f64::NEG_INFINITY))
+            }
+        }
+        None => {
+            // Unbounded SDF (Plane): fast-cull via the 8 corners of the bounded heightfield AABB.
+            let aabb = chart.local_aabb();
+            let xs = [aabb.min.x, aabb.max.x];
+            let ys = [aabb.min.y, aabb.max.y];
+            let zs = [aabb.min.z, aabb.max.z];
+            let mut min_corner_d = f64::INFINITY;
+            for &x in &xs {
+                for &y in &ys {
+                    for &z in &zs {
+                        let p_in_sdf = sdf_from_hf.transform_point([x, y, z]);
+                        let d = sdf.geometry().distance_local(p_in_sdf);
+                        if d < min_corner_d {
+                            min_corner_d = d;
+                        }
+                    }
+                }
+            }
+            if min_corner_d > detect_threshold {
+                if min_corner_d < best_dist {
+                    best_dist = min_corner_d;
+                }
+                None
+            } else {
+                Some((full_sg, f64::NEG_INFINITY))
+            }
+        }
+    };
+
+    if let Some((sg, zmin)) = subgrid_and_zmin {
+        let mut test_cell = |row: usize, col: usize| {
+            let mask = if zmin.is_finite() {
+                chart.cell_zmin_mask(row, col, zmin)
+            } else {
+                0b11
+            };
+            for tri_idx in 0..2_u8 {
+                if (mask & (1 << tri_idx)) == 0 {
+                    continue;
+                }
+                let Some(local_tri) = chart.triangle_vertices(TriangleId::new(row, col, tri_idx))
+                else {
+                    continue;
+                };
+                triangles_tested += 1;
+                let tri_in_sdf = [
+                    sdf_from_hf.transform_point(local_tri[0]),
+                    sdf_from_hf.transform_point(local_tri[1]),
+                    sdf_from_hf.transform_point(local_tri[2]),
+                ];
+                if !triangle_intersect_sdf(tri_in_sdf, sdf.geometry(), detect_threshold) {
+                    triangles_culled_tetrahedron += 1;
+                    continue;
+                }
+                sample_triangle_against_sdf(
+                    tri_in_sdf,
+                    sdf.geometry(),
+                    config,
+                    detect_threshold,
+                    dedup_r2,
+                    candidate_cap,
+                    retain_on_compact,
+                    scratch,
+                    &mut raw_seen,
+                    &mut fps_invocations,
+                    &mut best_dist,
+                );
+            }
+        };
+
+        if sg.cell_count() <= 16 || chart.pyramid_levels() <= 1 || !zmin.is_finite() {
+            for r in sg.rmin..sg.rmax {
+                for c in sg.cmin..sg.cmax {
+                    test_cell(r, c);
+                }
+            }
+        } else {
+            let mut stack = [(0_usize, 0_usize, 0_usize); 256];
+            let mut sp = 0_usize;
+            stack[sp] = (chart.pyramid_levels() - 1, 0, 0);
+            sp += 1;
+            while sp > 0 {
+                sp -= 1;
+                bvh_nodes_visited += 1;
+                let (lvl, n_row, n_col) = stack[sp];
+                let Some(span) = chart.pyramid_node_span(lvl, n_row, n_col) else {
+                    continue;
+                };
+                if span.rmax <= sg.rmin
+                    || span.rmin >= sg.rmax
+                    || span.cmax <= sg.cmin
+                    || span.cmin >= sg.cmax
+                {
+                    continue;
+                }
+                if let Some((_, node_max_z)) = chart.pyramid_node_bounds(lvl, n_row, n_col)
+                    && node_max_z < zmin
+                {
+                    continue;
+                }
+                if lvl == 0 {
+                    test_cell(n_row, n_col);
+                } else {
+                    let child_lvl = lvl - 1;
+                    let Some((c_rows, c_cols)) = chart.pyramid_level_dims(child_lvl) else {
+                        continue;
+                    };
+                    // Push children in reverse order so traversal is canonical row-major.
+                    for dr in (0..2).rev() {
+                        let cr = n_row * 2 + dr;
+                        if cr >= c_rows {
+                            continue;
+                        }
+                        for dc in (0..2).rev() {
+                            let cc = n_col * 2 + dc;
+                            if cc >= c_cols {
+                                continue;
+                            }
+                            if sp < stack.len() {
+                                stack[sp] = (child_lvl, cr, cc);
+                                sp += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    finalize_surface_contacts(
+        scratch,
+        config,
+        sdf.pose(),
+        |x_in_sdf| sdf.geometry().gradient_local_exact_box(x_in_sdf),
+        &mut fps_invocations,
+        out,
+    );
+
+    let separation = if out.is_empty() && sdf.geometry().is_exact_exterior_distance() {
+        let aabb = chart.local_aabb();
+        let c_local = [
+            0.5 * (aabb.min.x + aabb.max.x),
+            0.5 * (aabb.min.y + aabb.max.y),
+            0.5 * (aabb.min.z + aabb.max.z),
+        ];
+        let h_local = [
+            0.5 * (aabb.max.x - aabb.min.x),
+            0.5 * (aabb.max.y - aabb.min.y),
+            0.5 * (aabb.max.z - aabb.min.z),
+        ];
+        let r_hf = dot3(h_local, h_local).sqrt();
+        let c_in_sdf = sdf_from_hf.transform_point(c_local);
+        let d_center = sdf.geometry().distance_local(c_in_sdf);
+        let scale_m = c_in_sdf[0]
+            .abs()
+            .max(c_in_sdf[1].abs())
+            .max(c_in_sdf[2].abs())
+            + r_hf
+            + 1.0;
+        let slack = (scale_m * SEPARATION_SLACK_FACTOR).next_up();
+        let lb = d_center - r_hf - slack;
+        if lb > 0.0 {
+            Some(SdfSeparationCertificate {
+                lower_bound_m: lb,
+                authority: SdfContactAuthority::Verified,
+            })
+        } else if best_dist.is_finite() && best_dist > 0.0 {
+            Some(SdfSeparationCertificate {
+                lower_bound_m: best_dist,
+                authority: SdfContactAuthority::Estimate,
+            })
+        } else {
+            None
+        }
+    } else if out.is_empty() && best_dist.is_finite() && best_dist > 0.0 {
+        Some(SdfSeparationCertificate {
+            lower_bound_m: best_dist,
+            authority: SdfContactAuthority::Estimate,
+        })
+    } else {
+        None
+    };
+
+    let authority = if !out.is_empty() {
+        SdfContactAuthority::Estimate
+    } else if let Some(cert) = separation {
+        cert.authority
+    } else {
+        SdfContactAuthority::Estimate
+    };
+
+    Ok(SdfCollisionReceipt {
+        raw_candidates_seen: raw_seen,
+        fps_invocations,
+        fps_reduced: fps_invocations > 0,
+        emitted_contacts: out.len(),
+        bvh_nodes_visited,
+        triangles_tested,
+        triangles_culled_tetrahedron,
+        detect_threshold,
+        includemargin: config.margin,
+        authority,
+        separation,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Shared surface-vs-SDF/Hull sampling & contact finalization helpers
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn sample_triangle_against_sdf(
+    tri_in_sdf: [[f64; 3]; 3],
+    sdf: &SdfGeometry<'_>,
+    config: &SdfCollisionConfig,
+    detect_threshold: f64,
+    dedup_r2: f64,
+    candidate_cap: usize,
+    retain_on_compact: usize,
+    scratch: &mut SdfContactScratch,
+    raw_seen: &mut usize,
+    fps_invocations: &mut usize,
+    best_dist: &mut f64,
+) {
+    let mut best_tri_d = f64::INFINITY;
+    let mut best_tri_x = tri_in_sdf[0];
+
+    let eval_pt = |x: [f64; 3],
+                   scratch: &mut SdfContactScratch,
+                   raw_seen: &mut usize,
+                   fps_invocations: &mut usize,
+                   best_dist: &mut f64,
+                   best_tri_d: &mut f64,
+                   best_tri_x: &mut [f64; 3]| {
+        let depth = sdf.distance_local_exact_box(x);
+        if depth < *best_dist {
+            *best_dist = depth;
+        }
+        if depth < *best_tri_d {
+            *best_tri_d = depth;
+            *best_tri_x = x;
+        }
+        if depth <= detect_threshold {
+            scratch.push_candidate(
+                x,
+                depth,
+                dedup_r2,
+                candidate_cap,
+                retain_on_compact,
+                raw_seen,
+                fps_invocations,
+            );
+        }
+    };
+
+    // 1. Triangle vertices directly (prevents flat-face collapse onto tri[0]).
+    for &v in &tri_in_sdf {
+        eval_pt(
+            v,
+            scratch,
+            raw_seen,
+            fps_invocations,
+            best_dist,
+            &mut best_tri_d,
+            &mut best_tri_x,
+        );
+    }
+
+    // 2. Halton-seeded Frank-Wolfe over the triangle simplex.
+    for seed in 1..=config.mesh_init_points_per_triangle {
+        let mut u = halton(seed, 2);
+        let mut v = halton(seed, 3);
+        if u + v > 1.0 {
+            u = 1.0 - u;
+            v = 1.0 - v;
+        }
+        let w = 1.0 - u - v;
+        let mut x = add3(
+            add3(scale3(tri_in_sdf[0], w), scale3(tri_in_sdf[1], u)),
+            scale3(tri_in_sdf[2], v),
+        );
+        step_frank_wolfe(tri_in_sdf, sdf, &mut x, config.sdf_iterations);
+        eval_pt(
+            x,
+            scratch,
+            raw_seen,
+            fps_invocations,
+            best_dist,
+            &mut best_tri_d,
+            &mut best_tri_x,
+        );
+    }
+
+    // 3. Exact projection of bounded SDF center onto triangle (direct + FW copy).
+    if let Some((c_sdf, _)) = sdf.local_bounding_sphere() {
+        let (q_c, _, _) =
+            closest_point_on_triangle(c_sdf, tri_in_sdf[0], tri_in_sdf[1], tri_in_sdf[2]);
+        eval_pt(
+            q_c,
+            scratch,
+            raw_seen,
+            fps_invocations,
+            best_dist,
+            &mut best_tri_d,
+            &mut best_tri_x,
+        );
+        let mut x_c_fw = q_c;
+        step_frank_wolfe(tri_in_sdf, sdf, &mut x_c_fw, config.sdf_iterations);
+        eval_pt(
+            x_c_fw,
+            scratch,
+            raw_seen,
+            fps_invocations,
+            best_dist,
+            &mut best_tri_d,
+            &mut best_tri_x,
+        );
+    }
+
+    // 4. Characteristic primitive / parametric witness anchors projected onto the
+    //    triangle (with flat-face inset for Box/Cylinder resting on large triangles,
+    //    suppressing phantom zero-depth side-wall normals on flat resting faces).
+    let eval_anchor = |anchor: [f64; 3],
+                       apply_flat_inset: bool,
+                       scratch: &mut SdfContactScratch,
+                       raw_seen: &mut usize,
+                       fps_invocations: &mut usize,
+                       best_dist: &mut f64,
+                       best_tri_d: &mut f64,
+                       best_tri_x: &mut [f64; 3]| {
+        let (q_a, _, _) =
+            closest_point_on_triangle(anchor, tri_in_sdf[0], tri_in_sdf[1], tri_in_sdf[2]);
+        let d_a = sdf.distance_local_exact_box(q_a);
+        let mut chosen_x = q_a;
+        let mut chosen_d = d_a;
+        if apply_flat_inset && *best_tri_d <= 0.0 {
+            let delta = sub3(*best_tri_x, q_a);
+            let len = dot3(delta, delta).sqrt();
+            if len > SDF_MIN_VAL {
+                let inset = (1.5 * (-*best_tri_d)).max(1.0e-5 * len);
+                let t1 = (inset / len).min(0.45);
+                let q1 = add_scaled3(q_a, delta, t1);
+                let d1 = sdf.distance_local_exact_box(q1);
+                if d1 <= chosen_d + 1.0e-12 {
+                    chosen_x = q1;
+                    chosen_d = d1;
+                }
+                if chosen_d > *best_tri_d + 1.0e-6 {
+                    let t2 = (0.5 * (t1 + 1.0)).min(0.65);
+                    let q2 = add_scaled3(q_a, delta, t2);
+                    let d2 = sdf.distance_local_exact_box(q2);
+                    if d2 < chosen_d - 1.0e-9 {
+                        chosen_x = q2;
+                    }
+                }
+            }
+        }
+        eval_pt(
+            chosen_x,
+            scratch,
+            raw_seen,
+            fps_invocations,
+            best_dist,
+            best_tri_d,
+            best_tri_x,
+        );
+    };
+
+    match sdf {
+        SdfGeometry::Primitive(ColliderShape::Capsule { half_length, .. }) => {
+            for z in [-*half_length, *half_length] {
+                eval_anchor(
+                    [0.0, 0.0, z],
+                    false,
+                    scratch,
+                    raw_seen,
+                    fps_invocations,
+                    best_dist,
+                    &mut best_tri_d,
+                    &mut best_tri_x,
+                );
+            }
+        }
+        SdfGeometry::Primitive(ColliderShape::Box {
+            half_extents: [hx, hy, hz],
+        }) => {
+            for sx in [-*hx, *hx] {
+                for sy in [-*hy, *hy] {
+                    for sz in [-*hz, *hz] {
+                        eval_anchor(
+                            [sx, sy, sz],
+                            true,
+                            scratch,
+                            raw_seen,
+                            fps_invocations,
+                            best_dist,
+                            &mut best_tri_d,
+                            &mut best_tri_x,
+                        );
+                    }
+                }
+            }
+        }
+        SdfGeometry::Primitive(ColliderShape::Cylinder {
+            radius,
+            half_length,
+        }) => {
+            let r = *radius;
+            let hl = *half_length;
+            let anchors = [
+                [0.0, 0.0, -hl],
+                [0.0, 0.0, hl],
+                [r, 0.0, -hl],
+                [-r, 0.0, -hl],
+                [0.0, r, -hl],
+                [0.0, -r, -hl],
+                [r, 0.0, hl],
+                [-r, 0.0, hl],
+                [0.0, r, hl],
+                [0.0, -r, hl],
+            ];
+            for anchor in anchors {
+                eval_anchor(
+                    anchor,
+                    true,
+                    scratch,
+                    raw_seen,
+                    fps_invocations,
+                    best_dist,
+                    &mut best_tri_d,
+                    &mut best_tri_x,
+                );
+            }
+        }
+        SdfGeometry::Primitive(ColliderShape::Ellipsoid {
+            radii: [rx, ry, rz],
+        }) => {
+            let anchors = [
+                [*rx, 0.0, 0.0],
+                [-*rx, 0.0, 0.0],
+                [0.0, *ry, 0.0],
+                [0.0, -*ry, 0.0],
+                [0.0, 0.0, *rz],
+                [0.0, 0.0, -*rz],
+            ];
+            for anchor in anchors {
+                eval_anchor(
+                    anchor,
+                    false,
+                    scratch,
+                    raw_seen,
+                    fps_invocations,
+                    best_dist,
+                    &mut best_tri_d,
+                    &mut best_tri_x,
+                );
+            }
+        }
+        SdfGeometry::Parametric(ParametricSdf::Torus { major_radius_m, .. }) => {
+            let r = *major_radius_m;
+            let d = r * FRAC_1_SQRT_2;
+            let anchors = [
+                [r, 0.0, 0.0],
+                [-r, 0.0, 0.0],
+                [0.0, r, 0.0],
+                [0.0, -r, 0.0],
+                [d, d, 0.0],
+                [-d, d, 0.0],
+                [d, -d, 0.0],
+                [-d, -d, 0.0],
+            ];
+            for anchor in anchors {
+                eval_anchor(
+                    anchor,
+                    false,
+                    scratch,
+                    raw_seen,
+                    fps_invocations,
+                    best_dist,
+                    &mut best_tri_d,
+                    &mut best_tri_x,
+                );
+            }
+        }
+        SdfGeometry::Parametric(ParametricSdf::Bowl {
+            radius_m,
+            rim_height_m,
+            ..
+        }) => {
+            let w = (radius_m * radius_m - rim_height_m * rim_height_m)
+                .max(0.0)
+                .sqrt();
+            let anchors = [
+                [0.0, 0.0, -*radius_m],
+                [w, 0.0, *rim_height_m],
+                [-w, 0.0, *rim_height_m],
+                [0.0, w, *rim_height_m],
+                [0.0, -w, *rim_height_m],
+            ];
+            for anchor in anchors {
+                eval_anchor(
+                    anchor,
+                    false,
+                    scratch,
+                    raw_seen,
+                    fps_invocations,
+                    best_dist,
+                    &mut best_tri_d,
+                    &mut best_tri_x,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn finalize_surface_contacts(
+    scratch: &mut SdfContactScratch,
+    config: &SdfCollisionConfig,
+    b_pose: &ColliderPose,
+    grad_b_local: impl Fn([f64; 3]) -> [f64; 3],
+    fps_invocations: &mut usize,
+    out: &mut Vec<SdfContact>,
+) {
+    if scratch.candidates_pos.len() > config.max_contacts_per_pair {
+        scratch.run_fps_indices(config.max_contacts_per_pair);
+        *fps_invocations += 1;
+    } else {
+        scratch.run_fps_indices(scratch.candidates_pos.len());
+    }
+
+    for &idx in &scratch.selected_indices {
+        let x_in_b = scratch.candidates_pos[idx];
+        let distance = scratch.candidates_dist[idx];
+        let grad_local = grad_b_local(x_in_b);
+        // Outward gradient of B points from B toward A; negate so normal points from A toward B.
+        let (outward_b, _) = normalize_or_unit_x(grad_local);
+        let n_world = b_pose.transform_vector([-outward_b[0], -outward_b[1], -outward_b[2]]);
+        let [normal, tangent1, tangent2] = build_frame_safe(n_world, config.tangent_hint_world);
+        let x_world = b_pose.transform_point(x_in_b);
+        // x_world sits on surface A; midpoint along normal toward B is +0.5*distance.
+        let position = add_scaled3(x_world, normal, 0.5 * distance);
+        out.push(SdfContact {
+            position,
+            normal,
+            tangent1,
+            tangent2,
+            distance,
+            includemargin: config.margin,
+            authority: SdfContactAuthority::Estimate,
+        });
+    }
+
+    out.sort_by(|lhs, rhs| {
+        lhs.distance
+            .total_cmp(&rhs.distance)
+            .then_with(|| lhs.position[0].total_cmp(&rhs.position[0]))
+            .then_with(|| lhs.position[1].total_cmp(&rhs.position[1]))
+            .then_with(|| lhs.position[2].total_cmp(&rhs.position[2]))
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Internal optimization, pruning, and certificate helpers
 // ---------------------------------------------------------------------------
@@ -1154,8 +2362,17 @@ fn step_gradient(
 /// Frank-Wolfe optimization over a triangle simplex (`step = 2 / (k + 2)`),
 /// matching MuJoCo `stepFrankWolfe`.
 fn step_frank_wolfe(tri: [[f64; 3]; 3], sdf: &SdfGeometry<'_>, x: &mut [f64; 3], niter: usize) {
+    step_frank_wolfe_fn(tri, |p| sdf.gradient_local(p), x, niter);
+}
+
+fn step_frank_wolfe_fn(
+    tri: [[f64; 3]; 3],
+    grad_fn: impl Fn([f64; 3]) -> [f64; 3],
+    x: &mut [f64; 3],
+    niter: usize,
+) {
     for step in 0..niter {
-        let grad = sdf.gradient_local(*x);
+        let grad = grad_fn(*x);
         if !is_finite3(grad) {
             return;
         }
@@ -1180,8 +2397,16 @@ fn triangle_intersect_sdf(
     sdf: &SdfGeometry<'_>,
     detect_threshold: f64,
 ) -> bool {
+    triangle_intersect_dist_fn(tri, |p| sdf.distance_local(p), detect_threshold)
+}
+
+fn triangle_intersect_dist_fn(
+    tri: [[f64; 3]; 3],
+    dist_fn: impl Fn([f64; 3]) -> f64,
+    detect_threshold: f64,
+) -> bool {
     let centroid = scale3(add3(add3(tri[0], tri[1]), tri[2]), 1.0 / 3.0);
-    let dist_at_centroid = sdf.distance_local(centroid);
+    let dist_at_centroid = dist_fn(centroid);
     let h = -dist_at_centroid / TET_DISTANCE_SCALE;
 
     if h.abs() < TET_MIN_HEIGHT {
@@ -1217,7 +2442,7 @@ fn triangle_intersect_sdf(
     );
     let r = dot3(rel_center, rel_center).sqrt();
     let center = add3(rel_center, p);
-    sdf.distance_local(center) <= r + detect_threshold
+    dist_fn(center) <= r + detect_threshold
 }
 
 #[inline]

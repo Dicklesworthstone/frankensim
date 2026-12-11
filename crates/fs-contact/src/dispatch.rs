@@ -31,6 +31,7 @@ use crate::multiccd::{
 use crate::primitives::{self, PairRoute, PrimitiveContactError};
 use crate::sdf::{
     SdfCollisionConfig, SdfCollisionError, SdfContact, SdfContactScratch, build_frame_safe,
+    collide_heightfield_sdf_into, collide_hull_sdf_into, collide_mesh_hull_into,
     collide_mesh_sdf_into, collide_sdf_into,
 };
 
@@ -50,7 +51,8 @@ pub enum GeomCollider<'a> {
     HeightField(&'a HeightFieldChart),
     /// Analytic or `C^0` octree signed distance field.
     Sdf(SdfGeometry<'a>),
-    /// Indexed triangle mesh BVH (collidable against [`Self::Sdf`]).
+    /// Indexed triangle mesh BVH (collidable against [`Self::Sdf`], [`Self::Primitive`],
+    /// and [`Self::Hull`]).
     TriangleMesh(&'a TriangleBvh),
 }
 
@@ -103,10 +105,16 @@ pub enum NarrowphaseRoute {
     HeightFieldPrimitive,
     /// Heightfield vs convex hull (`crate::heightfield::collide_heightfield_hull`).
     HeightFieldHull,
+    /// Heightfield vs SDF (`crate::sdf::collide_heightfield_sdf_into`).
+    HeightFieldSdf,
     /// SDF vs SDF/primitive (`crate::sdf::collide_sdf_into`).
     SdfPair,
-    /// Triangle mesh BVH vs SDF (`crate::sdf::collide_mesh_sdf_into`).
+    /// Convex hull vs SDF (`crate::sdf::collide_hull_sdf_into`).
+    HullSdf,
+    /// Triangle mesh BVH vs SDF/primitive (`crate::sdf::collide_mesh_sdf_into`).
     MeshSdf,
+    /// Triangle mesh BVH vs convex hull (`crate::sdf::collide_mesh_hull_into`).
+    MeshHull,
 }
 
 /// Combined narrowphase tuning parameters for [`collide_geom_pair`].
@@ -292,6 +300,45 @@ fn max_margin_propagating_invalid(cfg_margin: f64, req_margin: f64) -> f64 {
     }
 }
 
+#[inline]
+fn effective_sdf_config(
+    config: &DispatchConfig,
+    query: &ContactQuery,
+    margin_a: f64,
+    margin_b: f64,
+) -> SdfCollisionConfig {
+    let mut sdf_cfg = config.sdf;
+    sdf_cfg.margin = max_margin_propagating_invalid(
+        sdf_cfg.margin,
+        combined_query_margin(query.margin, margin_a, margin_b),
+    );
+    sdf_cfg.tangent_hint_world = query.tangent_hint_world.or(sdf_cfg.tangent_hint_world);
+    sdf_cfg
+}
+
+#[inline]
+fn copy_sdf_contacts(
+    sdf_out: &[SdfContact],
+    out: &mut [ContactPoint],
+    route: NarrowphaseRoute,
+) -> Result<DispatchReceipt, DispatchError> {
+    let count = sdf_out.len();
+    if count > out.len() {
+        return Err(DispatchError::OutputBufferTooSmall {
+            needed: count,
+            available: out.len(),
+        });
+    }
+    for (dst, src) in out.iter_mut().zip(sdf_out) {
+        *dst = src.to_contact_point();
+    }
+    Ok(DispatchReceipt {
+        count,
+        route,
+        swapped: false,
+    })
+}
+
 /// Dispatch any supported collider pair `(a, b)` symmetrically into `out`.
 ///
 /// Zero warm heap allocations when reusing `scratch`.
@@ -438,42 +485,41 @@ pub fn collide_geom_pair(
             rec.swapped = !rec.swapped;
             Ok(rec)
         }
+        (HeightField(chart), Sdf(sb)) => {
+            let sdf_cfg = effective_sdf_config(config, query, a.margin, b.margin);
+            let pb = PosedSdf::new(sb, b.pose)
+                .map_err(|e| DispatchError::Primitive(PrimitiveContactError::Geometry(e)))?;
+            collide_heightfield_sdf_into(
+                chart,
+                &a.pose,
+                &pb,
+                &sdf_cfg,
+                &mut scratch.sdf,
+                &mut scratch.sdf_out,
+            )
+            .map_err(DispatchError::Sdf)?;
+            copy_sdf_contacts(&scratch.sdf_out, out, NarrowphaseRoute::HeightFieldSdf)
+        }
+        (Sdf(_), HeightField(_)) => {
+            let mut rec = collide_geom_pair(b, a, query, config, scratch, warm_start, out)?;
+            flip_contacts(&mut out[..rec.count]);
+            rec.swapped = !rec.swapped;
+            Ok(rec)
+        }
         (Sdf(sa), Sdf(sb)) => {
-            let mut sdf_cfg = config.sdf;
-            sdf_cfg.margin = max_margin_propagating_invalid(
-                sdf_cfg.margin,
-                combined_query_margin(query.margin, a.margin, b.margin),
-            );
+            let sdf_cfg = effective_sdf_config(config, query, a.margin, b.margin);
             let pa = PosedSdf::new(sa, a.pose)
                 .map_err(|e| DispatchError::Primitive(PrimitiveContactError::Geometry(e)))?;
             let pb = PosedSdf::new(sb, b.pose)
                 .map_err(|e| DispatchError::Primitive(PrimitiveContactError::Geometry(e)))?;
             collide_sdf_into(&pa, &pb, &sdf_cfg, &mut scratch.sdf, &mut scratch.sdf_out)
                 .map_err(DispatchError::Sdf)?;
-            let count = scratch.sdf_out.len();
-            if count > out.len() {
-                return Err(DispatchError::OutputBufferTooSmall {
-                    needed: count,
-                    available: out.len(),
-                });
-            }
-            for (dst, src) in out.iter_mut().zip(&scratch.sdf_out) {
-                *dst = src.to_contact_point();
-            }
-            Ok(DispatchReceipt {
-                count,
-                route: NarrowphaseRoute::SdfPair,
-                swapped: false,
-            })
+            copy_sdf_contacts(&scratch.sdf_out, out, NarrowphaseRoute::SdfPair)
         }
         (Sdf(sa), Primitive(ColliderShape::Sphere { radius }))
             if sa.is_exact_signed_distance() =>
         {
-            let mut sdf_cfg = config.sdf;
-            sdf_cfg.margin = max_margin_propagating_invalid(
-                sdf_cfg.margin,
-                combined_query_margin(query.margin, a.margin, b.margin),
-            );
+            let sdf_cfg = effective_sdf_config(config, query, a.margin, b.margin);
             sdf_cfg.validate().map_err(DispatchError::Sdf)?;
             ColliderShape::Sphere { radius }
                 .validate()
@@ -576,12 +622,29 @@ pub fn collide_geom_pair(
             rec.swapped = !rec.swapped;
             Ok(rec)
         }
+        (Hull(hull), Sdf(sb)) => {
+            let sdf_cfg = effective_sdf_config(config, query, a.margin, b.margin);
+            let pb = PosedSdf::new(sb, b.pose)
+                .map_err(|e| DispatchError::Primitive(PrimitiveContactError::Geometry(e)))?;
+            collide_hull_sdf_into(
+                hull,
+                &a.pose,
+                &pb,
+                &sdf_cfg,
+                &mut scratch.sdf,
+                &mut scratch.sdf_out,
+            )
+            .map_err(DispatchError::Sdf)?;
+            copy_sdf_contacts(&scratch.sdf_out, out, NarrowphaseRoute::HullSdf)
+        }
+        (Sdf(_), Hull(_)) => {
+            let mut rec = collide_geom_pair(b, a, query, config, scratch, warm_start, out)?;
+            flip_contacts(&mut out[..rec.count]);
+            rec.swapped = !rec.swapped;
+            Ok(rec)
+        }
         (TriangleMesh(mesh), Sdf(sb)) => {
-            let mut sdf_cfg = config.sdf;
-            sdf_cfg.margin = max_margin_propagating_invalid(
-                sdf_cfg.margin,
-                combined_query_margin(query.margin, a.margin, b.margin),
-            );
+            let sdf_cfg = effective_sdf_config(config, query, a.margin, b.margin);
             let pb = PosedSdf::new(sb, b.pose)
                 .map_err(|e| DispatchError::Primitive(PrimitiveContactError::Geometry(e)))?;
             collide_mesh_sdf_into(
@@ -593,23 +656,43 @@ pub fn collide_geom_pair(
                 &mut scratch.sdf_out,
             )
             .map_err(DispatchError::Sdf)?;
-            let count = scratch.sdf_out.len();
-            if count > out.len() {
-                return Err(DispatchError::OutputBufferTooSmall {
-                    needed: count,
-                    available: out.len(),
-                });
-            }
-            for (dst, src) in out.iter_mut().zip(&scratch.sdf_out) {
-                *dst = src.to_contact_point();
-            }
-            Ok(DispatchReceipt {
-                count,
-                route: NarrowphaseRoute::MeshSdf,
-                swapped: false,
-            })
+            copy_sdf_contacts(&scratch.sdf_out, out, NarrowphaseRoute::MeshSdf)
         }
         (Sdf(_), TriangleMesh(_)) => {
+            let mut rec = collide_geom_pair(b, a, query, config, scratch, warm_start, out)?;
+            flip_contacts(&mut out[..rec.count]);
+            rec.swapped = !rec.swapped;
+            Ok(rec)
+        }
+        (TriangleMesh(_), Primitive(sb)) => {
+            let gb = PosedGeom {
+                collider: Sdf(sdf_from_primitive(sb)),
+                pose: b.pose,
+                margin: b.margin,
+            };
+            collide_geom_pair(a, &gb, query, config, scratch, warm_start, out)
+        }
+        (Primitive(_), TriangleMesh(_)) => {
+            let mut rec = collide_geom_pair(b, a, query, config, scratch, warm_start, out)?;
+            flip_contacts(&mut out[..rec.count]);
+            rec.swapped = !rec.swapped;
+            Ok(rec)
+        }
+        (TriangleMesh(mesh), Hull(hull)) => {
+            let sdf_cfg = effective_sdf_config(config, query, a.margin, b.margin);
+            collide_mesh_hull_into(
+                mesh,
+                &a.pose,
+                hull,
+                &b.pose,
+                &sdf_cfg,
+                &mut scratch.sdf,
+                &mut scratch.sdf_out,
+            )
+            .map_err(DispatchError::Sdf)?;
+            copy_sdf_contacts(&scratch.sdf_out, out, NarrowphaseRoute::MeshHull)
+        }
+        (Hull(_), TriangleMesh(_)) => {
             let mut rec = collide_geom_pair(b, a, query, config, scratch, warm_start, out)?;
             flip_contacts(&mut out[..rec.count]);
             rec.swapped = !rec.swapped;
@@ -1248,5 +1331,578 @@ mod tests {
             "sphere at bowl cavity center must use multi-contact fallback, got count={}",
             rec_bowl.count
         );
+    }
+
+    #[test]
+    fn wave105_mesh_primitive_hull_sdf_mesh_hull_and_heightfield_sdf_full_coverage() {
+        use crate::sdf::{
+            SdfContactAuthority, SdfContactScratch, collide_heightfield_sdf_into,
+            collide_hull_sdf_into, collide_mesh_hull_into, hull_signed_distance_and_gradient,
+        };
+
+        let cfg = DispatchConfig::default();
+        let mut scratch = NarrowphaseScratch::for_config(&cfg);
+        let q = ContactQuery::new(0.0);
+        let mut out_ab = [zero_cp(); 32];
+        let mut out_ba = [zero_cp(); 32];
+
+        // 0. Exact oracle check for `hull_signed_distance_and_gradient` on a box hull.
+        let box_hull = ConvexHull::box_hull([0.20, 0.20, 0.20]).expect("box hull");
+        let (d_in, g_in) = hull_signed_distance_and_gradient(&box_hull, [0.0, 0.0, -0.18]);
+        assert!((d_in + 0.02).abs() < 1.0e-12, "interior dist got {d_in}");
+        assert!((g_in[2] + 1.0).abs() < 1.0e-12, "interior grad got {g_in:?}");
+        let (d_face, g_face) = hull_signed_distance_and_gradient(&box_hull, [0.05, -0.05, 0.25]);
+        assert!((d_face - 0.05).abs() < 1.0e-12, "face ext dist got {d_face}");
+        assert!((g_face[2] - 1.0).abs() < 1.0e-12, "face ext grad got {g_face:?}");
+        let (d_corner, g_corner) =
+            hull_signed_distance_and_gradient(&box_hull, [0.50, 0.60, 0.20]);
+        assert!(
+            (d_corner - 0.50).abs() < 1.0e-12,
+            "edge ext dist got {d_corner}"
+        );
+        assert!((g_corner[0] - 0.6).abs() < 1.0e-12 && (g_corner[1] - 0.8).abs() < 1.0e-12);
+
+        // Large 4m x 4m 2-triangle floor TriangleMesh at z = 0.
+        let floor_verts = vec![
+            [-2.0, -2.0, 0.0],
+            [2.0, -2.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [-2.0, 2.0, 0.0],
+        ];
+        let floor_tris = vec![[0usize, 1, 2], [0, 2, 3]];
+        let floor_bvh = TriangleBvh::from_mesh(&floor_verts, &floor_tris).expect("floor bvh");
+        let floor_geom = PosedGeom::new(
+            GeomCollider::TriangleMesh(&floor_bvh),
+            ColliderPose::IDENTITY,
+        );
+
+        // 1. TriangleMesh vs Primitive (Sphere, Box, Capsule) + swap symmetry + geom_distance.
+        let sphere_pen = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.15 }),
+            ColliderPose::from_translation([0.4, -0.3, 0.12]),
+        );
+        let mp_ab = collide_geom_pair(
+            &floor_geom,
+            &sphere_pen,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("mesh-sphere");
+        let mp_ba = collide_geom_pair(
+            &sphere_pen,
+            &floor_geom,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ba,
+        )
+        .expect("sphere-mesh");
+        assert_eq!(mp_ab.route, NarrowphaseRoute::MeshSdf);
+        assert_eq!(mp_ba.route, NarrowphaseRoute::MeshSdf);
+        assert!(mp_ba.swapped && !mp_ab.swapped);
+        assert!(mp_ab.count >= 1 && mp_ab.count == mp_ba.count);
+        assert!(
+            (out_ab[0].distance + 0.03).abs() < 1.0e-12,
+            "mesh-sphere depth got {}",
+            out_ab[0].distance
+        );
+        assert!((out_ab[0].normal[2] - 1.0).abs() < 1.0e-12);
+        assert!((out_ab[0].normal[2] + out_ba[0].normal[2]).abs() < 1.0e-12);
+
+        let sphere_sep = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Sphere { radius: 0.15 }),
+            ColliderPose::from_translation([0.4, -0.3, 0.25]),
+        );
+        let d_ms_ab = geom_distance(&floor_geom, &sphere_sep, 0.30, &cfg, &mut scratch)
+            .expect("geom_distance mesh-sphere");
+        let d_ms_ba = geom_distance(&sphere_sep, &floor_geom, 0.30, &cfg, &mut scratch)
+            .expect("geom_distance sphere-mesh");
+        assert!(d_ms_ab.within_cutoff && d_ms_ba.within_cutoff);
+        assert!(
+            (d_ms_ab.distance_m - 0.10).abs() < 1.0e-12,
+            "got {}",
+            d_ms_ab.distance_m
+        );
+        assert!((d_ms_ab.distance_m - d_ms_ba.distance_m).abs() < 1.0e-12);
+        assert!((d_ms_ab.from_a[2] - 0.0).abs() < 1.0e-12);
+        assert!((d_ms_ab.to_b[2] - 0.10).abs() < 1.0e-12);
+        assert!((d_ms_ab.normal_a_to_b[2] + d_ms_ba.normal_a_to_b[2]).abs() < 1.0e-12);
+
+        // Flat Box resting on giant 4m floor TriangleMesh (shifted strictly inside Triangle 0!)
+        // must get full multi-corner support with ZERO phantom sideways-normal contacts.
+        let box_pen = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Box {
+                half_extents: [0.20, 0.20, 0.20],
+            }),
+            ColliderPose::from_translation([0.70, -0.50, 0.18]),
+        );
+        let mb_rec = collide_geom_pair(
+            &floor_geom,
+            &box_pen,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("mesh-box");
+        assert!(mb_rec.count >= 4, "expected >=4 corners, got {}", mb_rec.count);
+        let (mut min_x, mut max_x, mut min_y, mut max_y) =
+            (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for cp in &out_ab[..mb_rec.count] {
+            assert!(
+                cp.normal[2] > 0.999,
+                "flat mesh-box emitted phantom non-vertical normal {:?}",
+                cp.normal
+            );
+            assert!(
+                (cp.distance + 0.02).abs() < 1.0e-6,
+                "flat mesh-box depth mismatch: {}",
+                cp.distance
+            );
+            min_x = min_x.min(cp.position[0]);
+            max_x = max_x.max(cp.position[0]);
+            min_y = min_y.min(cp.position[1]);
+            max_y = max_y.max(cp.position[1]);
+        }
+        assert!(
+            (max_x - min_x) >= 0.30 && (max_y - min_y) >= 0.30,
+            "mesh-box flat resting support too narrow: span_x={}, span_y={}",
+            max_x - min_x,
+            max_y - min_y
+        );
+
+        // Horizontal Capsule resting on floor TriangleMesh gets both endpoints.
+        let cap_horiz = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Capsule {
+                radius: 0.10,
+                half_length: 0.25,
+            }),
+            ColliderPose::from_axis_angle(
+                [0.0, 0.0, 0.08],
+                [0.0, 1.0, 0.0],
+                core::f64::consts::FRAC_PI_2,
+            )
+            .expect("cap rot"),
+        );
+        let mc_rec = collide_geom_pair(
+            &floor_geom,
+            &cap_horiz,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("mesh-capsule");
+        assert!(mc_rec.count >= 2);
+        assert!((out_ab[0].distance + 0.02).abs() < 1.0e-9);
+        assert!(out_ab[0].normal[2] > 0.999);
+
+        // 2. TriangleMesh vs ConvexHull: flat 4-corner support, exact geom_distance, swap symmetry.
+        let hull_pen = PosedGeom::new(
+            GeomCollider::Hull(&box_hull),
+            ColliderPose::from_translation([0.0, 0.0, 0.18]),
+        );
+        let mh_ab = collide_geom_pair(
+            &floor_geom,
+            &hull_pen,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("mesh-hull");
+        let mh_ba = collide_geom_pair(
+            &hull_pen,
+            &floor_geom,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ba,
+        )
+        .expect("hull-mesh");
+        assert_eq!(mh_ab.route, NarrowphaseRoute::MeshHull);
+        assert_eq!(mh_ba.route, NarrowphaseRoute::MeshHull);
+        assert!(mh_ba.swapped && !mh_ab.swapped);
+        assert!(mh_ab.count >= 4 && mh_ab.count == mh_ba.count);
+        assert!(
+            (out_ab[0].distance + 0.02).abs() < 1.0e-12,
+            "mesh-hull depth got {}",
+            out_ab[0].distance
+        );
+        assert!((out_ab[0].normal[2] - 1.0).abs() < 1.0e-12);
+        assert!((out_ab[0].normal[2] + out_ba[0].normal[2]).abs() < 1.0e-12);
+        let (mut hmin_x, mut hmax_x, mut hmin_y, mut hmax_y) =
+            (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for cp in &out_ab[..mh_ab.count] {
+            assert!(
+                cp.normal[2] > 0.999,
+                "flat mesh-hull emitted phantom non-vertical normal {:?}",
+                cp.normal
+            );
+            assert!(
+                (cp.distance + 0.02).abs() < 1.0e-6,
+                "flat mesh-hull depth mismatch: {}",
+                cp.distance
+            );
+            hmin_x = hmin_x.min(cp.position[0]);
+            hmax_x = hmax_x.max(cp.position[0]);
+            hmin_y = hmin_y.min(cp.position[1]);
+            hmax_y = hmax_y.max(cp.position[1]);
+        }
+        assert!(
+            (hmax_x - hmin_x) >= 0.30 && (hmax_y - hmin_y) >= 0.30,
+            "mesh-hull flat resting support too narrow: span_x={}, span_y={}",
+            hmax_x - hmin_x,
+            hmax_y - hmin_y
+        );
+
+        let hull_sep = PosedGeom::new(
+            GeomCollider::Hull(&box_hull),
+            ColliderPose::from_translation([0.0, 0.0, 0.27]),
+        );
+        let d_mh_ab = geom_distance(&floor_geom, &hull_sep, 0.25, &cfg, &mut scratch)
+            .expect("geom_distance mesh-hull");
+        let d_mh_ba = geom_distance(&hull_sep, &floor_geom, 0.25, &cfg, &mut scratch)
+            .expect("geom_distance hull-mesh");
+        assert!(d_mh_ab.within_cutoff && d_mh_ba.within_cutoff);
+        assert!((d_mh_ab.distance_m - 0.07).abs() < 1.0e-12);
+        assert!((d_mh_ab.distance_m - d_mh_ba.distance_m).abs() < 1.0e-12);
+        assert!((d_mh_ab.from_a[2] - 0.0).abs() < 1.0e-12);
+        assert!((d_mh_ab.to_b[2] - 0.07).abs() < 1.0e-12);
+        assert!((d_mh_ab.normal_a_to_b[2] + d_mh_ba.normal_a_to_b[2]).abs() < 1.0e-12);
+
+        // 3. ConvexHull vs ParametricSdf (Bowl cavity + inner wall + Torus) + swap symmetry.
+        let small_hull = ConvexHull::box_hull([0.08, 0.08, 0.08]).expect("small hull");
+        let bowl_geom = PosedGeom::new(
+            GeomCollider::Sdf(SdfGeometry::Parametric(ParametricSdf::Bowl {
+                radius_m: 0.30,
+                wall_half_thickness_m: 0.02,
+                rim_height_m: 0.0,
+            })),
+            ColliderPose::IDENTITY,
+        );
+        // Inside cavity at (0, 0, -0.05): farthest corner radius is sqrt(0.08^2+0.08^2+0.13^2)=0.172 < 0.28 -> clear!
+        let hull_in_cavity = PosedGeom::new(
+            GeomCollider::Hull(&small_hull),
+            ColliderPose::from_translation([0.0, 0.0, -0.05]),
+        );
+        let hb_clear = collide_geom_pair(
+            &hull_in_cavity,
+            &bowl_geom,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("hull inside bowl cavity");
+        assert_eq!(hb_clear.route, NarrowphaseRoute::HullSdf);
+        assert_eq!(hb_clear.count, 0, "cube inside concave bowl cavity must not collide");
+
+        // Pushed into inner bowl wall: bottom corners at (±0.08, ±0.08, -0.27) -> r = 0.292746
+        // lies strictly inside inner wall half [0.28, 0.30], so true depth = 0.28 - 0.292746 = -0.012746 m
+        // and outward normal from cube (A) into bowl floor (B) points downward (normal[2] < -0.85).
+        let hull_on_bowl = PosedGeom::new(
+            GeomCollider::Hull(&small_hull),
+            ColliderPose::from_translation([0.0, 0.0, -0.19]),
+        );
+        let hb_ab = collide_geom_pair(
+            &hull_on_bowl,
+            &bowl_geom,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("hull-bowl hit");
+        let hb_ba = collide_geom_pair(
+            &bowl_geom,
+            &hull_on_bowl,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ba,
+        )
+        .expect("bowl-hull hit");
+        assert_eq!(hb_ab.route, NarrowphaseRoute::HullSdf);
+        assert_eq!(hb_ba.route, NarrowphaseRoute::HullSdf);
+        assert!(hb_ba.swapped && !hb_ab.swapped);
+        assert!(hb_ab.count >= 4 && hb_ab.count == hb_ba.count);
+        let expected_r = (0.08_f64 * 0.08 + 0.08 * 0.08 + 0.27 * 0.27).sqrt();
+        let expected_depth = 0.28 - expected_r;
+        assert!(
+            (out_ab[0].distance - expected_depth).abs() < 1.0e-4,
+            "hull-bowl inner-wall depth mismatch: got {}, expected {expected_depth}",
+            out_ab[0].distance
+        );
+        assert!(
+            out_ab[0].normal[2] < -0.85,
+            "hull-bowl normal must point downward into inner bowl floor, got {:?}",
+            out_ab[0].normal
+        );
+        assert!((out_ab[0].normal[2] + out_ba[0].normal[2]).abs() < 1.0e-12);
+
+        // 4. HeightField (9x9 grid, exercises min/max pyramid!) vs ParametricSdf::Torus + Plane SDF.
+        let hf_9x9 = HeightFieldChart::new(
+            9,
+            9,
+            HeightFieldExtent {
+                size_x_m: 2.0,
+                size_y_m: 2.0,
+                elev_scale_m: 1.0,
+                base_thickness_m: 0.5,
+            },
+            vec![0.0; 81],
+        )
+        .expect("9x9 flat hf");
+        let hf_geom = PosedGeom::new(GeomCollider::HeightField(&hf_9x9), ColliderPose::IDENTITY);
+        let torus_pen = PosedGeom::new(
+            GeomCollider::Sdf(SdfGeometry::Parametric(ParametricSdf::Torus {
+                major_radius_m: 0.25,
+                minor_radius_m: 0.05,
+            })),
+            ColliderPose::from_translation([0.0, 0.0, 0.03]),
+        );
+        let ht_ab = collide_geom_pair(
+            &hf_geom,
+            &torus_pen,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("hf-torus");
+        let ht_ba = collide_geom_pair(
+            &torus_pen,
+            &hf_geom,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ba,
+        )
+        .expect("torus-hf");
+        assert_eq!(ht_ab.route, NarrowphaseRoute::HeightFieldSdf);
+        assert_eq!(ht_ba.route, NarrowphaseRoute::HeightFieldSdf);
+        assert!(ht_ba.swapped && !ht_ab.swapped);
+        assert!(ht_ab.count >= 4 && ht_ab.count == ht_ba.count);
+        assert!(
+            (out_ab[0].distance + 0.02).abs() < 1.0e-6,
+            "hf-torus depth got {}",
+            out_ab[0].distance
+        );
+        assert!(out_ab[0].normal[2] > 0.999);
+        assert!((out_ab[0].normal[2] + out_ba[0].normal[2]).abs() < 1.0e-12);
+        let (mut tmin_x, mut tmax_x, mut tmin_y, mut tmax_y) =
+            (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for cp in &out_ab[..ht_ab.count] {
+            tmin_x = tmin_x.min(cp.position[0]);
+            tmax_x = tmax_x.max(cp.position[0]);
+            tmin_y = tmin_y.min(cp.position[1]);
+            tmax_y = tmax_y.max(cp.position[1]);
+        }
+        assert!(
+            (tmax_x - tmin_x) >= 0.40 && (tmax_y - tmin_y) >= 0.40,
+            "hf-torus ring support too narrow: span_x={}, span_y={}",
+            tmax_x - tmin_x,
+            tmax_y - tmin_y
+        );
+
+        let torus_sep = PosedGeom::new(
+            GeomCollider::Sdf(SdfGeometry::Parametric(ParametricSdf::Torus {
+                major_radius_m: 0.25,
+                minor_radius_m: 0.05,
+            })),
+            ColliderPose::from_translation([0.0, 0.0, 0.12]),
+        );
+        let d_ht_ab = geom_distance(&hf_geom, &torus_sep, 0.20, &cfg, &mut scratch)
+            .expect("geom_distance hf-torus");
+        let d_ht_ba = geom_distance(&torus_sep, &hf_geom, 0.20, &cfg, &mut scratch)
+            .expect("geom_distance torus-hf");
+        assert!(d_ht_ab.within_cutoff && d_ht_ba.within_cutoff);
+        assert!(
+            (d_ht_ab.distance_m - 0.07).abs() < 1.0e-6,
+            "hf-torus sep got {}",
+            d_ht_ab.distance_m
+        );
+        assert!((d_ht_ab.distance_m - d_ht_ba.distance_m).abs() < 1.0e-12);
+        assert!((d_ht_ab.normal_a_to_b[2] + d_ht_ba.normal_a_to_b[2]).abs() < 1.0e-12);
+
+        // Unbounded Plane passed as Sdf against HeightField must work cleanly when penetrating and separated.
+        let plane_overlapping = PosedGeom::new(
+            GeomCollider::Sdf(SdfGeometry::Primitive(ColliderShape::Plane)),
+            ColliderPose::from_translation([0.0, 0.0, 0.02]),
+        );
+        let hp_hit = collide_geom_pair(
+            &hf_geom,
+            &plane_overlapping,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("hf-plane-sdf hit");
+        assert_eq!(hp_hit.route, NarrowphaseRoute::HeightFieldSdf);
+        assert!(hp_hit.count >= 4);
+        assert!((out_ab[0].distance + 0.02).abs() < 1.0e-12);
+        let plane_below_clear = PosedGeom::new(
+            GeomCollider::Sdf(SdfGeometry::Primitive(ColliderShape::Plane)),
+            ColliderPose::from_translation([0.0, 0.0, -1.0]),
+        );
+        let hp_clear = collide_geom_pair(
+            &hf_geom,
+            &plane_below_clear,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("hf-plane-sdf clear");
+        assert_eq!(hp_clear.count, 0);
+
+        // 5. Warm zero-allocation invariance + Verified separation certificate for all 3 new _into kernels.
+        let mut s_scratch = SdfContactScratch::default();
+        let mut s_out = Vec::new();
+        let torus_sdf = PosedSdf::from_parametric(
+            ParametricSdf::Torus {
+                major_radius_m: 0.25,
+                minor_radius_m: 0.05,
+            },
+            ColliderPose::from_translation([0.0, 0.0, 0.03]),
+        )
+        .expect("torus posed");
+        let r_hs1 = collide_hull_sdf_into(
+            &small_hull,
+            &ColliderPose::from_translation([0.25, 0.0, 0.14]),
+            &torus_sdf,
+            &cfg.sdf,
+            &mut s_scratch,
+            &mut s_out,
+        )
+        .expect("hull-sdf warm 1");
+        assert!(r_hs1.emitted_contacts >= 1);
+        let r_mh1 = collide_mesh_hull_into(
+            &floor_bvh,
+            &ColliderPose::IDENTITY,
+            &box_hull,
+            &ColliderPose::from_translation([0.0, 0.0, 0.18]),
+            &cfg.sdf,
+            &mut s_scratch,
+            &mut s_out,
+        )
+        .expect("mesh-hull warm 1");
+        assert!(r_mh1.emitted_contacts >= 4);
+        let r_hf1 = collide_heightfield_sdf_into(
+            &hf_9x9,
+            &ColliderPose::IDENTITY,
+            &torus_sdf,
+            &cfg.sdf,
+            &mut s_scratch,
+            &mut s_out,
+        )
+        .expect("hf-sdf warm 1");
+        assert!(r_hf1.emitted_contacts >= 4);
+
+        let snap = s_scratch.snapshot();
+        let out_ptr = s_out.as_ptr();
+        let out_cap = s_out.capacity();
+        let r_hs2 = collide_hull_sdf_into(
+            &small_hull,
+            &ColliderPose::from_translation([0.25, 0.0, 0.14]),
+            &torus_sdf,
+            &cfg.sdf,
+            &mut s_scratch,
+            &mut s_out,
+        )
+        .expect("hull-sdf warm 2");
+        assert_eq!(r_hs1, r_hs2);
+        assert_eq!(s_scratch.snapshot(), snap);
+        assert_eq!(s_out.as_ptr(), out_ptr);
+        assert_eq!(s_out.capacity(), out_cap);
+
+        let r_mh2 = collide_mesh_hull_into(
+            &floor_bvh,
+            &ColliderPose::IDENTITY,
+            &box_hull,
+            &ColliderPose::from_translation([0.0, 0.0, 0.18]),
+            &cfg.sdf,
+            &mut s_scratch,
+            &mut s_out,
+        )
+        .expect("mesh-hull warm 2");
+        assert_eq!(r_mh1, r_mh2);
+        assert_eq!(s_scratch.snapshot(), snap);
+
+        let r_hf2 = collide_heightfield_sdf_into(
+            &hf_9x9,
+            &ColliderPose::IDENTITY,
+            &torus_sdf,
+            &cfg.sdf,
+            &mut s_scratch,
+            &mut s_out,
+        )
+        .expect("hf-sdf warm 2");
+        assert_eq!(r_hf1, r_hf2);
+        assert_eq!(s_scratch.snapshot(), snap);
+
+        // Verified separation certificate when mesh bounding sphere clears hull strictly.
+        let r_mh_far = collide_mesh_hull_into(
+            &floor_bvh,
+            &ColliderPose::IDENTITY,
+            &box_hull,
+            &ColliderPose::from_translation([0.0, 0.0, 5.0]),
+            &cfg.sdf,
+            &mut s_scratch,
+            &mut s_out,
+        )
+        .expect("mesh-hull far");
+        assert_eq!(r_mh_far.emitted_contacts, 0);
+        let cert = r_mh_far.separation.expect("verified sep cert");
+        assert_eq!(cert.authority, SdfContactAuthority::Verified);
+        assert!(cert.lower_bound_m > 1.5);
+
+        // 6. Fail-closed checks: NaN margin, non-finite tangent hint, OutputBufferTooSmall.
+        let bad_margin = PosedGeom {
+            margin: f64::NAN,
+            ..hull_pen
+        };
+        assert!(
+            collide_geom_pair(&floor_geom, &bad_margin, &q, &cfg, &mut scratch, None, &mut out_ab)
+                .is_err()
+        );
+        let bad_hint_q = ContactQuery {
+            margin: 0.0,
+            tangent_hint_world: Some([f64::NAN, 0.0, 0.0]),
+        };
+        assert!(
+            collide_geom_pair(
+                &hf_geom,
+                &torus_pen,
+                &bad_hint_q,
+                &cfg,
+                &mut scratch,
+                None,
+                &mut out_ab,
+            )
+            .is_err()
+        );
+        let mut tiny = [zero_cp(); 1];
+        assert!(matches!(
+            collide_geom_pair(&floor_geom, &hull_pen, &q, &cfg, &mut scratch, None, &mut tiny),
+            Err(DispatchError::OutputBufferTooSmall { .. })
+        ));
     }
 }
