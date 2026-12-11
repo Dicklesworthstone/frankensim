@@ -5303,7 +5303,32 @@ impl RoboticsWorld {
         Ok(())
     }
 
-    /// Store a persistent [`DrivetrainCommand`] for drivetrain `idx` (used by [`Self::step_drivetrains`]).
+    /// Atomically replace the [`DrivetrainSpec`] on drivetrain `idx` (for sim-to-real
+    /// actuator domain randomization or online parameter identification), preserving its
+    /// joint binding and validating both the new spec and current live [`DrivetrainState`].
+    pub fn set_drivetrain_spec(
+        &mut self,
+        idx: usize,
+        spec: DrivetrainSpec,
+    ) -> Result<(), RoboticsWorldError> {
+        let Some(attached) = self.joint_drivetrains.get(idx) else {
+            return Err(RoboticsWorldError::Invalid("drivetrain index out of range"));
+        };
+        spec.validate().map_err(RoboticsWorldError::Drivetrain)?;
+        spec.validate_state(&self.drivetrain_states[idx])
+            .map_err(RoboticsWorldError::Drivetrain)?;
+        let link_index = attached.link_index;
+        self.joint_drivetrains[idx].spec = spec;
+        if let Some(tid) = self.model.tree_id(link_index) {
+            self.tree_awake[tid] = true;
+            self.tree_dormant_steps[tid] = 0;
+        }
+        Ok(())
+    }
+
+    /// Store a persistent [`DrivetrainCommand`] for drivetrain `idx` (used by
+    /// [`Self::step_drivetrains`] and [`Self::step2_drivetrains`]), validating finiteness
+    /// and nonnegative PD gains upfront.
     pub fn set_drivetrain_command(
         &mut self,
         idx: usize,
@@ -5326,68 +5351,35 @@ impl RoboticsWorld {
         self.last_drivetrain_receipts.get(idx).copied().flatten()
     }
 
-    /// Step the articulated world coupled with all attached joint drivetrains using the
-    /// stored per-drivetrain commands set via [`Self::set_drivetrain_command`].
-    pub fn step_drivetrains(
-        &mut self,
-        dt_s: f64,
-        base_command: &WorldCommand,
-    ) -> Result<WorldStepReport, RoboticsWorldError> {
-        let cmds = self.drivetrain_commands.clone();
-        self.step_with_drivetrains(dt_s, base_command, &cmds)
-    }
-
-    /// Atomically step all attached joint drivetrains (`drivetrain_commands.len() ==
-    /// self.drivetrain_count()`), fold their output torques and output-side tangent
-    /// stiffness/damping (`k_out`, `d_out`) implicitly into `DiscreteMetric` (`M + h D + h² K`
-    /// with zero crosstalk against `base_command`), advance full multibody contact dynamics,
-    /// and commit drivetrain states only after the physics step succeeds.
-    pub fn step_with_drivetrains(
-        &mut self,
+    fn fold_drivetrains_into_command(
+        &self,
         dt_s: f64,
         base_command: &WorldCommand,
         drivetrain_commands: &[DrivetrainCommand],
-    ) -> Result<WorldStepReport, RoboticsWorldError> {
-        if !(dt_s.is_finite() && dt_s > 0.0) {
-            return Err(RoboticsWorldError::Invalid("dt_s must be finite and > 0"));
-        }
-        let nv = self.model.dof_count();
-        if base_command.qfrc_applied.len() != nv
-            || base_command.act_stiffness.len() != nv
-            || base_command.act_displacement.len() != nv
-            || base_command.act_damping.len() != nv
-            || base_command.qfrc_act_other.len() != nv
-        {
-            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
-        }
-        if drivetrain_commands.len() != self.joint_drivetrains.len() {
-            return Err(RoboticsWorldError::Invalid(
-                "drivetrain_commands length mismatch with attached drivetrains",
-            ));
-        }
-        if self.joint_drivetrains.is_empty() || !self.config.enable_actuation {
-            return self.step(dt_s, base_command);
-        }
-
+    ) -> Result<(WorldCommand, Vec<f64>), RoboticsWorldError> {
         let mut q_before = Vec::with_capacity(self.joint_drivetrains.len());
         let mut cmd = base_command.clone();
-
         for (idx, attached) in self.joint_drivetrains.iter().enumerate() {
             let q = self.qpos[attached.qpos_index];
             let qd = self.qvel[attached.dof_index];
             q_before.push(q);
             let (_st_pred, rec) = attached
                 .spec
-                .step(&self.drivetrain_states[idx], drivetrain_commands[idx], q, qd, dt_s)
+                .step(
+                    &self.drivetrain_states[idx],
+                    drivetrain_commands[idx],
+                    q,
+                    qd,
+                    dt_s,
+                )
                 .map_err(RoboticsWorldError::Drivetrain)?;
             // Exact 2x2 Schur-complement implicit linearization around `qd` for `DiscreteMetric`:
-            // Because `drivetrain.step` integrated the rotor response for joint velocity `qd`,
-            // the incremental reaction for any joint velocity change `(v_next - qd)` is
-            // `-(d_eff + h * k_eff) * (v_next - qd)` with:
             //   - `alpha = 1` when sticking (locks the joint rigidly at full `(k_out, d_out)`),
             //   - `alpha = J_ref / (J_ref + h d_out + h^2 k_out)` when moving (exact reflected
-            //     rotor inertia in the rigid limit, ZERO double-counting of rotor wind-up, and
-            //     ZERO phantom viscous drag at constant joint velocity `v_next == qd`!).
+            //     rotor inertia in the rigid limit, ZERO phantom viscous drag at `v_next == qd`).
+            // Fold `d_fold = d_eff + h * k_eff` into `act_damping` (with `+d_fold * qd` in
+            // `qfrc_act_other`) so `M + h * d_eff + h^2 * k_eff` is ALWAYS active across every
+            // integrator (including `ImplicitFast` where `act_stiffness` is omitted from `efm_diag`).
             let d = attached.dof_index;
             let k_out = rec.output_tangent_stiffness;
             let d_out = rec.output_tangent_damping;
@@ -5433,10 +5425,109 @@ impl RoboticsWorld {
             next_states.push(st_next);
             next_receipts.push(Some(rec));
         }
-
         self.drivetrain_states = next_states;
         self.drivetrain_commands.copy_from_slice(drivetrain_commands);
         self.last_drivetrain_receipts = next_receipts;
+        Ok(())
+    }
+
+    /// Step the articulated world coupled with all attached joint drivetrains using the
+    /// stored per-drivetrain commands set via [`Self::set_drivetrain_command`].
+    pub fn step_drivetrains(
+        &mut self,
+        dt_s: f64,
+        base_command: &WorldCommand,
+    ) -> Result<WorldStepReport, RoboticsWorldError> {
+        let cmds = self.drivetrain_commands.clone();
+        self.step_with_drivetrains(dt_s, base_command, &cmds)
+    }
+
+    /// Atomically step all attached joint drivetrains (`drivetrain_commands.len() ==
+    /// self.drivetrain_count()`), fold their output torques and output-side tangent
+    /// stiffness/damping (`k_out`, `d_out`) implicitly into `DiscreteMetric` (`M + h D + h² K`
+    /// with zero crosstalk against `base_command`), advance full multibody contact dynamics,
+    /// and commit drivetrain states only after the physics step succeeds.
+    pub fn step_with_drivetrains(
+        &mut self,
+        dt_s: f64,
+        base_command: &WorldCommand,
+        drivetrain_commands: &[DrivetrainCommand],
+    ) -> Result<WorldStepReport, RoboticsWorldError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsWorldError::Invalid("dt_s must be finite and > 0"));
+        }
+        let nv = self.model.dof_count();
+        if base_command.qfrc_applied.len() != nv
+            || base_command.act_stiffness.len() != nv
+            || base_command.act_displacement.len() != nv
+            || base_command.act_damping.len() != nv
+            || base_command.qfrc_act_other.len() != nv
+        {
+            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
+        }
+        if drivetrain_commands.len() != self.joint_drivetrains.len() {
+            return Err(RoboticsWorldError::Invalid(
+                "drivetrain_commands length mismatch with attached drivetrains",
+            ));
+        }
+        if self.joint_drivetrains.is_empty() || !self.config.enable_actuation {
+            return self.step(dt_s, base_command);
+        }
+
+        let (cmd, q_before) =
+            self.fold_drivetrains_into_command(dt_s, base_command, drivetrain_commands)?;
+        let report = self.step(dt_s, &cmd)?;
+        self.reconcile_drivetrains_after_step(dt_s, &q_before, drivetrain_commands)?;
+        Ok(report)
+    }
+
+    /// Split-step Phase 2 (`mj_step2`) coupled with all attached joint drivetrains using the
+    /// stored per-drivetrain commands set via [`Self::set_drivetrain_command`].
+    pub fn step2_drivetrains(
+        &mut self,
+        base_command: &WorldCommand,
+        extra_contacts: &[ExternalContact],
+    ) -> Result<WorldStepReport, RoboticsWorldError> {
+        let cmds = self.drivetrain_commands.clone();
+        self.step2_with_drivetrains(base_command, extra_contacts, &cmds)
+    }
+
+    /// Split-step Phase 2 (`mj_step2`) coupled with explicit `drivetrain_commands`, sharing the
+    /// exact Schur-complement implicit folding and symplectic post-step rotor reconciliation of
+    /// [`Self::step_with_drivetrains`]. Atomic on error.
+    pub fn step2_with_drivetrains(
+        &mut self,
+        base_command: &WorldCommand,
+        extra_contacts: &[ExternalContact],
+        drivetrain_commands: &[DrivetrainCommand],
+    ) -> Result<WorldStepReport, RoboticsWorldError> {
+        let nv = self.model.dof_count();
+        if base_command.qfrc_applied.len() != nv
+            || base_command.act_stiffness.len() != nv
+            || base_command.act_displacement.len() != nv
+            || base_command.act_damping.len() != nv
+            || base_command.qfrc_act_other.len() != nv
+        {
+            return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
+        }
+        if drivetrain_commands.len() != self.joint_drivetrains.len() {
+            return Err(RoboticsWorldError::Invalid(
+                "drivetrain_commands length mismatch with attached drivetrains",
+            ));
+        }
+        let dt_s = self
+            .prepared
+            .as_ref()
+            .ok_or(RoboticsWorldError::NoPreparedSubstep)?
+            .dt_s;
+        if self.joint_drivetrains.is_empty() || !self.config.enable_actuation {
+            return self.step2(base_command, extra_contacts);
+        }
+
+        let (cmd, q_before) =
+            self.fold_drivetrains_into_command(dt_s, base_command, drivetrain_commands)?;
+        let report = self.step2(&cmd, extra_contacts)?;
+        self.reconcile_drivetrains_after_step(dt_s, &q_before, drivetrain_commands)?;
         Ok(report)
     }
 

@@ -227,6 +227,15 @@ impl ComplianceLaw {
             Self::Cubic { k1, .. } | Self::PiecewiseThreeStage { k1, .. } => k1,
         }
     }
+
+    /// Maximum piecewise/linear stiffness segment for conservative stability substep sizing.
+    #[must_use]
+    pub fn max_linear_stiffness(&self) -> f64 {
+        match *self {
+            Self::Cubic { k1, .. } => k1,
+            Self::PiecewiseThreeStage { k1, k2, k3, .. } => k1.max(k2).max(k3),
+        }
+    }
 }
 
 /// Kinematic mapping between the joint coordinate `q_out` and the linear actuator coordinate.
@@ -865,6 +874,19 @@ impl PmsmMotorParams {
         }
         tau
     }
+
+    /// Nonnegative magnetic cogging detent potential energy `U_cog(theta_m) >= 0` `[J]`
+    /// satisfying `-dU_cog / dtheta_m == cogging_torque(theta_m)` identically.
+    #[must_use]
+    pub fn cogging_potential_j(&self, theta_m: f64) -> f64 {
+        let mut u = 0.0;
+        for c in &self.cogging[..self.cogging_count] {
+            if c.amplitude_nm > 0.0 && c.order > 0.0 {
+                u += (c.amplitude_nm / c.order) * (1.0 + det::cos(c.order * theta_m + c.phase_rad));
+            }
+        }
+        u
+    }
 }
 
 /// Command mode supplied to [`DrivetrainSpec::step`].
@@ -995,6 +1017,8 @@ pub struct DrivetrainStepReceipt {
     pub output_tangent_damping: f64,
     /// End-of-step motor rotor kinetic energy `0.5 * J_m * omega_m²` `[J]`.
     pub motor_kinetic_j: f64,
+    /// End-of-step conservative magnetic cogging detent potential energy `U_cog(theta_m) >= 0` `[J]`.
+    pub cogging_potential_j: f64,
     /// End-of-step q-axis winding inductor magnetic energy `0.5 * L_q * i_q²` `[J]`
     /// (`0.0` when `current_loop_bandwidth_hz == 0.0` or `q_inductance_h == 0.0`).
     pub inductor_magnetic_j: f64,
@@ -1046,10 +1070,13 @@ impl DrivetrainStepReceipt {
             + self.structural_damping_dissipated_j
     }
 
-    /// Total end-of-step mechanical stored energy (`rotor KE + elastic + hysteresis`) `[J]`.
+    /// Total end-of-step mechanical stored energy (`rotor KE + cogging + elastic + hysteresis`) `[J]`.
     #[must_use]
     pub fn total_mechanical_stored_j(&self) -> f64 {
-        self.motor_kinetic_j + self.elastic_stored_j + self.hysteresis_stored_j
+        self.motor_kinetic_j
+            + self.cogging_potential_j
+            + self.elastic_stored_j
+            + self.hysteresis_stored_j
     }
 
     /// Total end-of-step electromechanical stored energy
@@ -1799,9 +1826,9 @@ impl TransmissionKind {
                 compliance,
                 hysteresis_stiffness,
                 ..
-            } => compliance.base_stiffness() + hysteresis_stiffness,
+            } => compliance.max_linear_stiffness() + hysteresis_stiffness,
             Self::PlanetaryQdd { compliance, .. } | Self::CycloidalDrive { compliance, .. } => {
-                compliance.base_stiffness()
+                compliance.max_linear_stiffness()
             }
             Self::RollerOrBallScrew {
                 axial_stiffness_n_per_m,
@@ -1831,6 +1858,44 @@ struct StageMechanics {
     overload_limit: Option<f64>,
     preload_motor_nm: f64,
     tension_only: bool,
+}
+
+#[derive(Clone, Copy)]
+struct MidpointBalance {
+    omega_avg: f64,
+    theta_1: f64,
+    g_eff: f64,
+    ddelta_mid: f64,
+    sm_1: StageMechanics,
+    sm_mid: StageMechanics,
+    z_next: f64,
+    hyst_diss: f64,
+    c_eff: f64,
+    f_clamped: f64,
+    clipped: bool,
+    a_mat: f64,
+    res_no_fric: f64,
+}
+
+#[derive(Default)]
+struct SubstepAccum {
+    sum_tau_out_dt: f64,
+    sum_tau_em_dt: f64,
+    sum_current_dt: f64,
+    sum_k_out_dt: f64,
+    sum_d_out_dt: f64,
+    copper_loss_j: f64,
+    core_loss_j: f64,
+    friction_dissipated_j: f64,
+    hysteresis_dissipated_j: f64,
+    structural_damping_dissipated_j: f64,
+    electrical_input_j: f64,
+    output_mechanical_work_j: f64,
+    delta_temp_k: f64,
+    any_voltage_limited: bool,
+    any_clipped: bool,
+    end_sticking: bool,
+    net_output_power_acc: f64,
 }
 
 /// Exact exponential ZOH Dahl structural hysteresis update over substep `h` at constant
@@ -2143,390 +2208,30 @@ impl DrivetrainSpec {
         let has_dynamic_current = self.motor.current_loop_bandwidth_hz > 0.0;
         let has_inductor_energy = has_dynamic_current && self.motor.q_inductance_h > 0.0;
         let mut cur = *state;
-
-        let mut sum_tau_out = 0.0;
-        let mut sum_tau_em = 0.0;
-        let mut sum_current = 0.0;
-        let mut sum_k_out = 0.0;
-        let mut sum_d_out = 0.0;
-        let mut copper_loss_j = 0.0;
-        let mut core_loss_j = 0.0;
-        let mut friction_dissipated_j = 0.0;
-        let mut hysteresis_dissipated_j = 0.0;
-        let mut structural_damping_dissipated_j = 0.0;
-        let mut electrical_input_j = 0.0;
-        let mut output_mechanical_work_j = 0.0;
-        let mut delta_temp_k = 0.0;
-        let mut any_voltage_limited = false;
-        let mut any_clipped = false;
-        let mut end_sticking = false;
-        let mut net_output_power_acc = 0.0;
+        let mut acc = SubstepAccum::default();
 
         for sub in 0..n_sub {
             // Advance joint position linearly across substeps so motor & joint track cleanly.
             let q_start_sub = q_out + qd_out * ((sub as f64) * h);
-            let q_mid = q_out + qd_out * ((sub as f64 + 0.5) * h);
             let q_end_sub = q_out + qd_out * ((sub as f64 + 1.0) * h);
-            let (x_act_0, r_start, _) = self.transmission.linkage().eval(q_start_sub)?;
-            let (_, r_mid, _) = self.transmission.linkage().eval(q_mid)?;
-            let (x_act_1, r_end, _) = self.transmission.linkage().eval(q_end_sub)?;
-            let dq_sub = q_end_sub - q_start_sub;
-            let r_sec = if dq_sub.abs() > MIN_REG_EPS {
-                (x_act_1 - x_act_0) / dq_sub
-            } else {
-                r_mid
-            };
-            let xd_act = r_sec * qd_out;
-
-            let (x_kin_0, g_0, _) = self.transmission.kinematic_map(cur.motor_pos_rad);
-            let delta_0 = x_kin_0 - x_act_0;
-            let sm_0 = self
-                .transmission
-                .eval_stage_mechanics(delta_0, cur.motor_pos_rad, cur.hysteresis_z);
-
-            // 1. Evaluate requested q-axis current (respecting encoder quantization & magnetic
-            //    saturation) and step exact dq-axis voltage-limited FOC RL current dynamics.
-            let inv_n = 1.0 / ratio;
-            let theta_meas = quantize_angle(cur.motor_pos_rad, self.motor_encoder_bits);
-            let q_meas = quantize_angle(q_mid, self.output_encoder_bits);
-            let (i_req, req_clipped_mag) = requested_motor_current(
+            cur = self.step_subinterval(
+                cur,
                 command,
-                &self.motor,
-                &self.transmission,
-                ratio,
-                r_mid,
-                q_meas,
+                q_start_sub,
+                q_end_sub,
                 qd_out,
-                theta_meas * inv_n,
-                cur.motor_vel_rad_s * inv_n,
+                h,
+                v_bus,
+                t_sink,
+                eta_fwd,
+                eta_back_signed,
+                dahl_sigma,
+                dahl_tau,
+                has_dynamic_current,
+                has_inductor_energy,
+                16,
+                &mut acc,
             )?;
-            if req_clipped_mag {
-                any_voltage_limited = true;
-            }
-            let (i_lo, i_hi) = self
-                .motor
-                .current_bounds_with_bus(cur.motor_vel_rad_s, cur.winding_temp_k, v_bus);
-            let i_ref = i_req.clamp(i_lo, i_hi);
-            if (i_ref - i_req).abs() > 1.0e-12 * (1.0 + i_req.abs()) {
-                any_voltage_limited = true;
-            }
-            let r_t = self.motor.resistance_at(cur.winding_temp_k);
-            let (i_next, i_avg) = if has_dynamic_current {
-                let omega_c = TAU * self.motor.current_loop_bandwidth_hz;
-                if self.motor.q_inductance_h > 0.0 {
-                    let x_q = self.motor.pole_pairs * cur.motor_vel_rad_s * self.motor.q_inductance_h;
-                    let bemf = self.motor.back_emf_v_s_per_rad * cur.motor_vel_rad_s;
-                    let v_d = -x_q * cur.motor_current_a;
-                    let v_q_max = det::sqrt((v_bus * v_bus - v_d * v_d).max(0.0));
-                    let v_q_des = r_t * cur.motor_current_a
-                        + bemf
-                        + self.motor.q_inductance_h * omega_c * (i_ref - cur.motor_current_a);
-                    if v_q_des.abs() <= v_q_max {
-                        let a_c = omega_c * h;
-                        let exp_c = det::exp(-a_c);
-                        let one_m = -det::expm1(-a_c);
-                        let phi1 = if a_c > 1.0e-9 {
-                            one_m / a_c
-                        } else {
-                            1.0 - 0.5 * a_c
-                        };
-                        let in_next = (cur.motor_current_a * exp_c + i_ref * one_m).clamp(i_lo, i_hi);
-                        let in_avg = (i_ref + (cur.motor_current_a - i_ref) * phi1).clamp(i_lo, i_hi);
-                        (in_next, in_avg)
-                    } else {
-                        any_voltage_limited = true;
-                        let v_q_app = v_q_des.clamp(-v_q_max, v_q_max);
-                        let i_ss = (v_q_app - bemf) / r_t;
-                        let a_e = (r_t / self.motor.q_inductance_h) * h;
-                        let exp_e = det::exp(-a_e);
-                        let one_m = -det::expm1(-a_e);
-                        let phi1 = if a_e > 1.0e-9 {
-                            one_m / a_e
-                        } else {
-                            1.0 - 0.5 * a_e
-                        };
-                        let i_raw_next = cur.motor_current_a * exp_e + i_ss * one_m;
-                        let in_next = i_raw_next.clamp(i_lo, i_hi);
-                        let in_avg = if (in_next - i_raw_next).abs() > 1.0e-12 {
-                            0.5 * (cur.motor_current_a + in_next)
-                        } else {
-                            (i_ss + (cur.motor_current_a - i_ss) * phi1).clamp(i_lo, i_hi)
-                        };
-                        (in_next, in_avg)
-                    }
-                } else {
-                    let a_c = omega_c * h;
-                    let exp_c = det::exp(-a_c);
-                    let one_m = -det::expm1(-a_c);
-                    let phi1 = if a_c > 1.0e-9 {
-                        one_m / a_c
-                    } else {
-                        1.0 - 0.5 * a_c
-                    };
-                    let in_next = (cur.motor_current_a * exp_c + i_ref * one_m).clamp(i_lo, i_hi);
-                    let in_avg = (i_ref + (cur.motor_current_a - i_ref) * phi1).clamp(i_lo, i_hi);
-                    (in_next, in_avg)
-                }
-            } else {
-                (i_ref, i_ref)
-            };
-            let tau_em = self.motor.em_torque_from_current(i_avg);
-
-            let b_grease = self.friction.viscous_nms_rad
-                * self.friction.grease_viscosity_scale(cur.winding_temp_k);
-            let b_eff = b_grease + self.motor.eddy_loss_nms_rad;
-
-            // 2. Energy-conserving Gonzalez discrete-gradient implicit midpoint predictor-corrector
-            //    for the frictionless trial velocity `omega_star`, with exact discrete product rule
-            //    for QDD mesh-stiffness ripple and coupled exact-ZOH Dahl structural hysteresis.
-            let mut omega_guess = cur.motor_vel_rad_s;
-            let mut a_mat = self.motor.rotor_inertia_kg_m2;
-            let mut g_eff = g_0;
-            let mut f_trans_eff = 0.0;
-            let mut preload_eff = sm_0.preload_motor_nm;
-            let mut any_iter_clipped = false;
-
-            for _iter in 0..6 {
-                let omega_avg_g = 0.5 * (cur.motor_vel_rad_s + omega_guess);
-                let theta_1_g = cur.motor_pos_rad + h * omega_avg_g;
-                let theta_mid_g = 0.5 * (cur.motor_pos_rad + theta_1_g);
-                let (x_kin_1_g, g_1_g, _) = self.transmission.kinematic_map(theta_1_g);
-                let dtheta = theta_1_g - cur.motor_pos_rad;
-                g_eff = if dtheta.abs() > MIN_REG_EPS {
-                    (x_kin_1_g - x_kin_0) / dtheta
-                } else {
-                    0.5 * (g_0 + g_1_g)
-                };
-                let delta_1_g = x_kin_1_g - x_act_1;
-                let delta_mid_g = 0.5 * (delta_0 + delta_1_g);
-                let ddelta_mid_g = g_eff * omega_avg_g - xd_act;
-
-                let sm_1 = self
-                    .transmission
-                    .eval_stage_mechanics(delta_1_g, theta_1_g, cur.hysteresis_z);
-                let sm_mid = self
-                    .transmission
-                    .eval_stage_mechanics(delta_mid_g, theta_mid_g, cur.hysteresis_z);
-                preload_eff = sm_mid.preload_motor_nm;
-
-                // Exact discrete product rule for U(delta, theta_m) = ripple(theta_m) * U0(delta):
-                //   F_el_dg     = r_bar * (U0(delta_1) - U0(delta_0)) / (delta_1 - delta_0)
-                //   tau_mesh_dg = -U0_bar * (r(theta_1) - r(theta_0)) / (theta_1 - theta_0)
-                // Zero singularity at constant deflection even under rapid QDD shaft spin!
-                let ddelta_step = delta_1_g - delta_0;
-                let r_bar = 0.5 * (sm_0.ripple + sm_1.ripple);
-                let u0_bar = 0.5 * (sm_0.u0_el + sm_1.u0_el);
-                let f_el_dg = if sm_0.in_deadzone && sm_1.in_deadzone {
-                    0.0
-                } else if ddelta_step.abs() > 1.0e-13 {
-                    r_bar * (sm_1.u0_el - sm_0.u0_el) / ddelta_step
-                } else {
-                    r_bar * sm_mid.f0_el
-                };
-                let tau_mesh_dg = if sm_0.ripple == sm_1.ripple && sm_mid.dr_dtheta == 0.0 {
-                    0.0
-                } else if dtheta.abs() > 1.0e-12 {
-                    -u0_bar * (sm_1.ripple - sm_0.ripple) / dtheta
-                } else {
-                    -u0_bar * sm_mid.dr_dtheta
-                };
-
-                // Coupled exact-exponential Dahl hysteresis force & saturation-aware tangent.
-                let (_, z_avg_g, hyst_k_g, _) =
-                    eval_dahl_substep(cur.hysteresis_z, ddelta_mid_g, h, dahl_sigma, dahl_tau);
-                let f_hyst_g = dahl_sigma * z_avg_g;
-                let c_eff_g = if sm_mid.in_deadzone && !sm_1.in_deadzone {
-                    0.5 * sm_1.c_eff
-                } else {
-                    sm_mid.c_eff
-                };
-                let f_raw = f_el_dg + f_hyst_g + c_eff_g * ddelta_mid_g;
-                let (f_clamped, clipped) =
-                    clip_force(f_raw, sm_mid.overload_limit, sm_mid.tension_only);
-                any_iter_clipped = clipped;
-                f_trans_eff = f_clamped;
-
-                let (k_imp, c_imp) = if clipped {
-                    (0.0, 0.0)
-                } else if sm_mid.in_deadzone && sm_1.in_deadzone {
-                    (hyst_k_g, 0.0)
-                } else if sm_mid.in_deadzone {
-                    (0.5 * sm_1.k_el + hyst_k_g, 0.5 * sm_1.c_eff)
-                } else {
-                    (sm_mid.k_el + hyst_k_g, sm_mid.c_eff)
-                };
-                let g2 = g_eff * g_eff;
-                a_mat = self.motor.rotor_inertia_kg_m2
-                    + 0.5 * h * (b_eff + c_imp * g2)
-                    + 0.25 * h * h * k_imp * g2;
-
-                let tau_cog_mid = self.motor.cogging_torque(theta_mid_g);
-                let residual = self.motor.rotor_inertia_kg_m2 * (omega_guess - cur.motor_vel_rad_s)
-                    - h * (tau_em + tau_cog_mid + tau_mesh_dg - g_eff * f_clamped - b_eff * omega_avg_g);
-                let delta_w = -residual / a_mat;
-                omega_guess += delta_w;
-                if delta_w.abs() <= 1.0e-13 * (1.0 + omega_guess.abs()) {
-                    break;
-                }
-            }
-            let omega_star = omega_guess;
-            let _ = r_start;
-
-            // 3. Asymmetric forward vs. backdriving load-dependent friction + Stribeck + core hysteresis.
-            //    Using exact signed backdriving efficiency `eta_back_signed`:
-            //    - when backdrivable (`> 0`): friction = `(1 - eta_back) * g * |F|`
-            //    - when self-locking (`<= 0`): friction = `(1 - eta_back_signed) * g * |F| = g * |F| + T_lower`
-            //      (exact Shigley screw-lowering equation: sticks at 0 power, releases at `|tau_em| > T_lower`!).
-            let trial_out_power = f_trans_eff * (g_eff * omega_star);
-            let is_backdriving_sub = trial_out_power < -MIN_REG_EPS
-                || (trial_out_power.abs() <= MIN_REG_EPS && f_trans_eff * xd_act < -MIN_REG_EPS);
-            let load_torque_m = g_eff * f_trans_eff.abs();
-            let tau_load_fric = if is_backdriving_sub {
-                (1.0 - eta_back_signed).max(0.0) * load_torque_m
-            } else {
-                ((1.0 / eta_fwd) - 1.0).max(0.0) * load_torque_m
-            };
-
-            let tau_noload = self.friction.stribeck_torque(cur.motor_vel_rad_s)
-                + self.motor.iron_loss_nm
-                + preload_eff;
-            let tau_fric_cap = (tau_noload + tau_load_fric).max(0.0);
-
-            // 4. Exact Moreau proximal stick-slip projection onto `[-tau_fric_cap, +tau_fric_cap]`.
-            let stop_impulse = a_mat * omega_star.abs();
-            let max_fric_impulse = h * tau_fric_cap;
-            let (omega_next, tau_fric_applied, sticking) = if stop_impulse <= max_fric_impulse {
-                (0.0, a_mat * omega_star / h, true)
-            } else {
-                let s = if omega_star >= 0.0 { 1.0 } else { -1.0 };
-                (
-                    omega_star - s * (max_fric_impulse / a_mat),
-                    s * tau_fric_cap,
-                    false,
-                )
-            };
-            end_sticking = sticking;
-
-            // 5. Advance rotor angle (midpoint) and exact exponential Dahl hysteresis state.
-            let omega_avg = 0.5 * (cur.motor_vel_rad_s + omega_next);
-            let theta_next = cur.motor_pos_rad + h * omega_avg;
-            let (x_kin_next, g_next, _) = self.transmission.kinematic_map(theta_next);
-            let dtheta_final = theta_next - cur.motor_pos_rad;
-            let g_final = if dtheta_final.abs() > MIN_REG_EPS {
-                (x_kin_next - x_kin_0) / dtheta_final
-            } else {
-                0.5 * (g_0 + g_next)
-            };
-            let ddelta_mid = g_final * omega_avg - xd_act;
-            let (z_next, z_avg_final, _, hyst_diss_sub) =
-                eval_dahl_substep(cur.hysteresis_z, ddelta_mid, h, dahl_sigma, dahl_tau);
-            let f_hyst_final = dahl_sigma * z_avg_final;
-
-            // 6. Post-substep discrete-gradient transmitted force & energy accounting.
-            let delta_next = x_kin_next - x_act_1;
-            let theta_mid_final = 0.5 * (cur.motor_pos_rad + theta_next);
-            let delta_mid_final = 0.5 * (delta_0 + delta_next);
-            let z_mid_final = 0.5 * (cur.hysteresis_z + z_next);
-            let sm_next = self
-                .transmission
-                .eval_stage_mechanics(delta_next, theta_next, z_next);
-            let sm_mid_final = self
-                .transmission
-                .eval_stage_mechanics(delta_mid_final, theta_mid_final, z_mid_final);
-            let ddelta_final = delta_next - delta_0;
-            let r_bar_final = 0.5 * (sm_0.ripple + sm_next.ripple);
-            let f_el_final = if sm_0.in_deadzone && sm_next.in_deadzone {
-                0.0
-            } else if ddelta_final.abs() > 1.0e-13 {
-                r_bar_final * (sm_next.u0_el - sm_0.u0_el) / ddelta_final
-            } else {
-                r_bar_final * sm_mid_final.f0_el
-            };
-            let c_eff_final = if sm_mid_final.in_deadzone && !sm_next.in_deadzone {
-                0.5 * sm_next.c_eff
-            } else {
-                sm_mid_final.c_eff
-            };
-            let f_final_raw = f_el_final + f_hyst_final + c_eff_final * ddelta_mid;
-            let (f_final, clipped_next) =
-                clip_force(f_final_raw, sm_mid_final.overload_limit, sm_mid_final.tension_only);
-            if any_iter_clipped || clipped_next {
-                any_clipped = true;
-            }
-            let _ = r_end;
-            let tau_out_sub = r_sec * f_final;
-            let r_sec2 = r_sec * r_sec;
-            if !(sm_0.in_deadzone && sm_next.in_deadzone) {
-                let k_sub_stage = if sm_mid_final.in_deadzone {
-                    0.5 * sm_next.k_el
-                } else {
-                    sm_mid_final.k_el
-                };
-                sum_k_out += (k_sub_stage + dahl_sigma) * r_sec2;
-                sum_d_out += c_eff_final * r_sec2;
-            }
-
-            let p_copper = r_t * i_avg * i_avg;
-            // Split actual applied dry friction power strictly between magnetic iron hysteresis
-            // and mechanical friction (prevents over-booking core_loss_j when rotor sticks!).
-            let iron_share = if tau_fric_cap > MIN_REG_EPS {
-                (self.motor.iron_loss_nm / tau_fric_cap).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let dry_power = (tau_fric_applied * omega_avg).abs();
-            let p_core = dry_power * iron_share + self.motor.eddy_loss_nms_rad * omega_avg * omega_avg;
-            let p_fric_mech = dry_power * (1.0 - iron_share) + b_grease * omega_avg * omega_avg;
-            let p_struct_damp = c_eff_final * ddelta_mid * ddelta_mid;
-
-            // 7. Cancellation-free exact exponential lumped winding thermal update.
-            let (temp_next, dtemp_sub) = if self.motor.r_th_k_per_w > 0.0 {
-                let p_heat = p_copper
-                    + p_core
-                    + self.motor.gear_heat_fraction * (p_fric_mech + p_struct_damp + hyst_diss_sub / h);
-                let tau_th = self.motor.r_th_k_per_w * self.motor.c_th_j_per_k;
-                let ratio_th = h / tau_th;
-                let one_minus_exp = -det::expm1(-ratio_th);
-                let dt_raw = ((t_sink - cur.winding_temp_k) + self.motor.r_th_k_per_w * p_heat)
-                    * one_minus_exp;
-                let t_raw = cur.winding_temp_k + dt_raw;
-                if t_raw >= 1.0 {
-                    (t_raw, dt_raw)
-                } else {
-                    (1.0, 1.0 - cur.winding_temp_k)
-                }
-            } else {
-                (cur.winding_temp_k, 0.0)
-            };
-            delta_temp_k += dtemp_sub;
-
-            let du_ind = if has_inductor_energy {
-                0.5 * self.motor.q_inductance_h
-                    * (i_next * i_next - cur.motor_current_a * cur.motor_current_a)
-            } else {
-                0.0
-            };
-
-            sum_tau_out += tau_out_sub;
-            sum_tau_em += tau_em;
-            sum_current += i_avg;
-            copper_loss_j += p_copper * h;
-            core_loss_j += p_core * h;
-            friction_dissipated_j += p_fric_mech * h;
-            hysteresis_dissipated_j += hyst_diss_sub;
-            structural_damping_dissipated_j += p_struct_damp * h;
-            electrical_input_j += (p_copper + tau_em * omega_avg) * h + du_ind;
-            let out_work_sub = tau_out_sub * qd_out * h;
-            output_mechanical_work_j += out_work_sub;
-            net_output_power_acc += out_work_sub;
-
-            cur = DrivetrainState {
-                motor_pos_rad: theta_next,
-                motor_vel_rad_s: omega_next,
-                motor_current_a: i_next,
-                hysteresis_z: z_next,
-                winding_temp_k: temp_next,
-            };
         }
 
         let q_end = q_out + qd_out * dt_s;
@@ -2542,42 +2247,501 @@ impl DrivetrainSpec {
         } else {
             0.0
         };
-        let inv_n_sub = 1.0 / (n_sub as f64);
+        let inv_dt = 1.0 / dt_s;
         let receipt = DrivetrainStepReceipt {
-            output_torque_nm: sum_tau_out * inv_n_sub,
+            output_torque_nm: acc.sum_tau_out_dt * inv_dt,
             end_output_torque_nm: end_eval.output_torque_nm,
-            motor_em_torque_nm: sum_tau_em * inv_n_sub,
-            motor_current_a: sum_current * inv_n_sub,
+            motor_em_torque_nm: acc.sum_tau_em_dt * inv_dt,
+            motor_current_a: acc.sum_current_dt * inv_dt,
             transmission_deflection: end_eval.deflection,
             kte_error: end_eval.kte_error,
             moment_arm: end_eval.moment_arm,
             kinematic_joint_vel,
-            output_tangent_stiffness: end_eval.output_tangent_stiffness.max(sum_k_out * inv_n_sub),
-            output_tangent_damping: end_eval.output_tangent_damping.max(sum_d_out * inv_n_sub),
+            output_tangent_stiffness: end_eval
+                .output_tangent_stiffness
+                .max(acc.sum_k_out_dt * inv_dt),
+            output_tangent_damping: end_eval
+                .output_tangent_damping
+                .max(acc.sum_d_out_dt * inv_dt),
             motor_kinetic_j: 0.5
                 * self.motor.rotor_inertia_kg_m2
                 * cur.motor_vel_rad_s
                 * cur.motor_vel_rad_s,
+            cogging_potential_j: self.motor.cogging_potential_j(cur.motor_pos_rad),
             inductor_magnetic_j,
             elastic_stored_j: end_eval.elastic_stored_j,
             hysteresis_stored_j: end_eval.hysteresis_stored_j,
-            copper_loss_j,
-            core_loss_j,
-            friction_dissipated_j,
-            hysteresis_dissipated_j,
-            structural_damping_dissipated_j,
-            electrical_input_j,
-            output_mechanical_work_j,
-            delta_temp_k,
+            copper_loss_j: acc.copper_loss_j,
+            core_loss_j: acc.core_loss_j,
+            friction_dissipated_j: acc.friction_dissipated_j,
+            hysteresis_dissipated_j: acc.hysteresis_dissipated_j,
+            structural_damping_dissipated_j: acc.structural_damping_dissipated_j,
+            electrical_input_j: acc.electrical_input_j,
+            output_mechanical_work_j: acc.output_mechanical_work_j,
+            delta_temp_k: acc.delta_temp_k,
             thermal_derating_factor: self.motor.thermal_derating(cur.winding_temp_k),
             substeps: n_sub,
             in_backlash_or_slack: end_eval.in_backlash_or_slack,
-            is_backdriving: net_output_power_acc < -MIN_REG_EPS,
-            is_sticking: end_sticking,
-            voltage_limited: any_voltage_limited,
-            ratcheting_or_overload_clipped: any_clipped || end_eval.ratcheting_or_overload_clipped,
+            is_backdriving: acc.net_output_power_acc < -MIN_REG_EPS,
+            is_sticking: acc.end_sticking,
+            voltage_limited: acc.any_voltage_limited,
+            ratcheting_or_overload_clipped: acc.any_clipped
+                || end_eval.ratcheting_or_overload_clipped,
         };
         Ok((cur, receipt))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_subinterval(
+        &self,
+        cur: DrivetrainState,
+        command: DrivetrainCommand,
+        q_start_sub: f64,
+        q_end_sub: f64,
+        qd_out: f64,
+        h: f64,
+        v_bus: f64,
+        t_sink: f64,
+        eta_fwd: f64,
+        eta_back_signed: f64,
+        dahl_sigma: f64,
+        dahl_tau: f64,
+        has_dynamic_current: bool,
+        has_inductor_energy: bool,
+        split_depth: u8,
+        acc: &mut SubstepAccum,
+    ) -> Result<DrivetrainState, ControlError> {
+        let ratio = self.transmission.ratio();
+        let q_mid = 0.5 * (q_start_sub + q_end_sub);
+        let (x_act_0, _, _) = self.transmission.linkage().eval(q_start_sub)?;
+        let (_, r_mid, _) = self.transmission.linkage().eval(q_mid)?;
+        let (x_act_1, _, _) = self.transmission.linkage().eval(q_end_sub)?;
+        let dq_sub = q_end_sub - q_start_sub;
+        let r_sec = if dq_sub.abs() > MIN_REG_EPS {
+            (x_act_1 - x_act_0) / dq_sub
+        } else {
+            r_mid
+        };
+        let xd_act = r_sec * qd_out;
+
+        let (x_kin_0, g_0, _) = self.transmission.kinematic_map(cur.motor_pos_rad);
+        let delta_0 = x_kin_0 - x_act_0;
+        let sm_0 = self
+            .transmission
+            .eval_stage_mechanics(delta_0, cur.motor_pos_rad, cur.hysteresis_z);
+        let u_cog_0 = self.motor.cogging_potential_j(cur.motor_pos_rad);
+
+        // 1. Evaluate requested q-axis current (respecting encoder quantization & magnetic
+        //    saturation) and step exact dq-axis voltage-limited FOC RL current dynamics
+        //    without teleporting across sudden bus-voltage or speed envelope shifts.
+        let inv_n = 1.0 / ratio;
+        let theta_meas = quantize_angle(cur.motor_pos_rad, self.motor_encoder_bits);
+        let q_meas = quantize_angle(q_mid, self.output_encoder_bits);
+        let (i_req, req_clipped_mag) = requested_motor_current(
+            command,
+            &self.motor,
+            &self.transmission,
+            ratio,
+            r_mid,
+            q_meas,
+            qd_out,
+            theta_meas * inv_n,
+            cur.motor_vel_rad_s * inv_n,
+        )?;
+        if req_clipped_mag {
+            acc.any_voltage_limited = true;
+        }
+        let (i_lo, i_hi) = self
+            .motor
+            .current_bounds_with_bus(cur.motor_vel_rad_s, cur.winding_temp_k, v_bus);
+        let i_ref = i_req.clamp(i_lo, i_hi);
+        if (i_ref - i_req).abs() > 1.0e-12 * (1.0 + i_req.abs()) {
+            acc.any_voltage_limited = true;
+        }
+        let i_hw_lim = self.motor.peak_current_a * self.motor.thermal_derating(cur.winding_temp_k);
+        let lo_dyn = i_lo.min(cur.motor_current_a).max(-i_hw_lim);
+        let hi_dyn = i_hi.max(cur.motor_current_a).min(i_hw_lim);
+        let r_t = self.motor.resistance_at(cur.winding_temp_k);
+        let (i_next, i_avg) = if has_dynamic_current {
+            let omega_c = TAU * self.motor.current_loop_bandwidth_hz;
+            if self.motor.q_inductance_h > 0.0 {
+                let x_q = self.motor.pole_pairs * cur.motor_vel_rad_s * self.motor.q_inductance_h;
+                let bemf = self.motor.back_emf_v_s_per_rad * cur.motor_vel_rad_s;
+                let v_d = -x_q * cur.motor_current_a;
+                let v_q_max = det::sqrt((v_bus * v_bus - v_d * v_d).max(0.0));
+                let v_q_des = r_t * cur.motor_current_a
+                    + bemf
+                    + self.motor.q_inductance_h * omega_c * (i_ref - cur.motor_current_a);
+                if v_q_des.abs() <= v_q_max {
+                    let a_c = omega_c * h;
+                    let exp_c = det::exp(-a_c);
+                    let one_m = -det::expm1(-a_c);
+                    let phi1 = if a_c > 1.0e-9 {
+                        one_m / a_c
+                    } else {
+                        1.0 - 0.5 * a_c
+                    };
+                    let in_next = (cur.motor_current_a * exp_c + i_ref * one_m).clamp(lo_dyn, hi_dyn);
+                    let in_avg = (i_ref + (cur.motor_current_a - i_ref) * phi1).clamp(lo_dyn, hi_dyn);
+                    (in_next, in_avg)
+                } else {
+                    acc.any_voltage_limited = true;
+                    let v_q_app = v_q_des.clamp(-v_q_max, v_q_max);
+                    let i_ss = (v_q_app - bemf) / r_t;
+                    let a_e = (r_t / self.motor.q_inductance_h) * h;
+                    let exp_e = det::exp(-a_e);
+                    let one_m = -det::expm1(-a_e);
+                    let phi1 = if a_e > 1.0e-9 {
+                        one_m / a_e
+                    } else {
+                        1.0 - 0.5 * a_e
+                    };
+                    let i_raw_next = cur.motor_current_a * exp_e + i_ss * one_m;
+                    let in_next = i_raw_next.clamp(lo_dyn, hi_dyn);
+                    let in_avg = if (in_next - i_raw_next).abs() > 1.0e-12 {
+                        0.5 * (cur.motor_current_a + in_next)
+                    } else {
+                        (i_ss + (cur.motor_current_a - i_ss) * phi1).clamp(lo_dyn, hi_dyn)
+                    };
+                    (in_next, in_avg)
+                }
+            } else {
+                let a_c = omega_c * h;
+                let exp_c = det::exp(-a_c);
+                let one_m = -det::expm1(-a_c);
+                let phi1 = if a_c > 1.0e-9 {
+                    one_m / a_c
+                } else {
+                    1.0 - 0.5 * a_c
+                };
+                let in_next = (cur.motor_current_a * exp_c + i_ref * one_m).clamp(lo_dyn, hi_dyn);
+                let in_avg = (i_ref + (cur.motor_current_a - i_ref) * phi1).clamp(lo_dyn, hi_dyn);
+                (in_next, in_avg)
+            }
+        } else {
+            (i_ref, i_ref)
+        };
+        let tau_em = self.motor.em_torque_from_current(i_avg);
+
+        let b_grease = self.friction.viscous_nms_rad
+            * self.friction.grease_viscosity_scale(cur.winding_temp_k);
+        let b_eff = b_grease + self.motor.eddy_loss_nms_rad;
+
+        // Closure evaluating the exact energy-conserving Gonzalez discrete-gradient midpoint
+        // balance at any candidate post-substep rotor velocity `omega_cand`.
+        let eval_balance = |omega_cand: f64| -> MidpointBalance {
+            let omega_avg = 0.5 * (cur.motor_vel_rad_s + omega_cand);
+            let theta_1 = cur.motor_pos_rad + h * omega_avg;
+            let theta_mid = 0.5 * (cur.motor_pos_rad + theta_1);
+            let (x_kin_1, g_1, _) = self.transmission.kinematic_map(theta_1);
+            let dtheta = theta_1 - cur.motor_pos_rad;
+            let g_eff = if dtheta.abs() > MIN_REG_EPS {
+                (x_kin_1 - x_kin_0) / dtheta
+            } else {
+                0.5 * (g_0 + g_1)
+            };
+            let delta_1 = x_kin_1 - x_act_1;
+            let delta_mid = 0.5 * (delta_0 + delta_1);
+            let ddelta_mid = g_eff * omega_avg - xd_act;
+
+            let sm_1 = self
+                .transmission
+                .eval_stage_mechanics(delta_1, theta_1, cur.hysteresis_z);
+            let sm_mid =
+                self.transmission
+                    .eval_stage_mechanics(delta_mid, theta_mid, cur.hysteresis_z);
+
+            // Exact discrete product rule for U(delta, theta_m) = ripple(theta_m) * U0(delta):
+            let ddelta_step = delta_1 - delta_0;
+            let r_bar = 0.5 * (sm_0.ripple + sm_1.ripple);
+            let u0_bar = 0.5 * (sm_0.u0_el + sm_1.u0_el);
+            let f_el_dg = if sm_0.in_deadzone && sm_1.in_deadzone {
+                0.0
+            } else if ddelta_step.abs() > 1.0e-13 {
+                r_bar * (sm_1.u0_el - sm_0.u0_el) / ddelta_step
+            } else {
+                r_bar * sm_mid.f0_el
+            };
+            let tau_mesh_dg = if sm_0.ripple == sm_1.ripple && sm_mid.dr_dtheta == 0.0 {
+                0.0
+            } else if dtheta.abs() > 1.0e-12 {
+                -u0_bar * (sm_1.ripple - sm_0.ripple) / dtheta
+            } else {
+                -u0_bar * sm_mid.dr_dtheta
+            };
+
+            // Exact Gonzalez discrete gradient of conservative cogging detent potential U_cog(theta):
+            let tau_cog_dg = if self.motor.cogging_count == 0 {
+                0.0
+            } else if dtheta.abs() > 1.0e-12 {
+                let u_cog_1 = self.motor.cogging_potential_j(theta_1);
+                -(u_cog_1 - u_cog_0) / dtheta
+            } else {
+                self.motor.cogging_torque(theta_mid)
+            };
+
+            // Coupled exact-exponential Dahl hysteresis force & saturation-aware tangent.
+            let (z_next, z_avg, hyst_k, hyst_diss) =
+                eval_dahl_substep(cur.hysteresis_z, ddelta_mid, h, dahl_sigma, dahl_tau);
+            let f_hyst = dahl_sigma * z_avg;
+            let c_eff = if sm_mid.in_deadzone && !sm_1.in_deadzone {
+                0.5 * sm_1.c_eff
+            } else {
+                sm_mid.c_eff
+            };
+            let f_raw = f_el_dg + f_hyst + c_eff * ddelta_mid;
+            let (f_clamped, clipped) = clip_force(f_raw, sm_mid.overload_limit, sm_mid.tension_only);
+
+            let (k_imp, c_imp) = if clipped {
+                (0.0, 0.0)
+            } else if sm_mid.in_deadzone && sm_1.in_deadzone {
+                (hyst_k, 0.0)
+            } else if sm_mid.in_deadzone {
+                (0.5 * sm_1.k_el + hyst_k, 0.5 * sm_1.c_eff)
+            } else {
+                (sm_mid.k_el + hyst_k, sm_mid.c_eff)
+            };
+            let g2 = g_eff * g_eff;
+            let a_mat = self.motor.rotor_inertia_kg_m2
+                + 0.5 * h * (b_eff + c_imp * g2)
+                + 0.25 * h * h * k_imp * g2;
+
+            let res_no_fric = self.motor.rotor_inertia_kg_m2 * (omega_cand - cur.motor_vel_rad_s)
+                - h * (tau_em + tau_cog_dg + tau_mesh_dg - g_eff * f_clamped - b_eff * omega_avg);
+
+            MidpointBalance {
+                omega_avg,
+                theta_1,
+                g_eff,
+                ddelta_mid,
+                sm_1,
+                sm_mid,
+                z_next,
+                hyst_diss,
+                c_eff,
+                f_clamped,
+                clipped,
+                a_mat,
+                res_no_fric,
+            }
+        };
+
+        // 2. Solve frictionless trial velocity `omega_star`.
+        let mut omega_star = cur.motor_vel_rad_s;
+        let mut bal_star = eval_balance(omega_star);
+        for _iter in 0..6 {
+            let delta_w = -bal_star.res_no_fric / bal_star.a_mat;
+            omega_star += delta_w;
+            bal_star = eval_balance(omega_star);
+            if bal_star.clipped {
+                acc.any_clipped = true;
+            }
+            if delta_w.abs() <= 1.0e-13 * (1.0 + omega_star.abs()) {
+                break;
+            }
+        }
+
+        // 3. Asymmetric forward vs. backdriving load-dependent friction + Stribeck + core hysteresis.
+        let trial_out_power = bal_star.f_clamped * (bal_star.g_eff * omega_star);
+        let is_backdriving_sub = trial_out_power < -MIN_REG_EPS
+            || (trial_out_power.abs() <= MIN_REG_EPS && bal_star.f_clamped * xd_act < -MIN_REG_EPS);
+        let load_torque_m = bal_star.g_eff * bal_star.f_clamped.abs();
+        let tau_load_fric = if is_backdriving_sub {
+            (1.0 - eta_back_signed).max(0.0) * load_torque_m
+        } else {
+            ((1.0 / eta_fwd) - 1.0).max(0.0) * load_torque_m
+        };
+        let tau_noload = self.friction.stribeck_torque(cur.motor_vel_rad_s)
+            + self.motor.iron_loss_nm
+            + bal_star.sm_mid.preload_motor_nm;
+        let tau_fric_cap = (tau_noload + tau_load_fric).max(0.0);
+
+        // 4. Exact nonlinear Moreau stick-slip complementarity with exact zero-crossing event split
+        //    (guaranteeing `tau_fric_applied * omega_avg >= 0` and `< 1e-11` first-law closure
+        //    even under full nonlinear compliance, backlash impacts, Dahl hysteresis, cogging, and
+        //    heavy asymmetric friction).
+        let (omega_next, tau_fric_applied, sticking, bal_final) = if tau_fric_cap <= 0.0 {
+            (omega_star, 0.0, false, bal_star)
+        } else {
+            let bal_zero = eval_balance(0.0);
+            let tau_f_stick = -bal_zero.res_no_fric / h;
+            if tau_f_stick.abs() <= tau_fric_cap * (1.0 + 1.0e-12) {
+                (0.0, tau_f_stick, true, bal_zero)
+            } else {
+                let s = if tau_f_stick >= 0.0 { 1.0 } else { -1.0 };
+                let mut omega_s = omega_star - s * (h * tau_fric_cap / bal_star.a_mat);
+                if s * omega_s < 0.0 {
+                    omega_s = 0.0;
+                }
+                let mut bal_s = eval_balance(omega_s);
+                let mut stuck = false;
+                for _ in 0..8 {
+                    let r_s = bal_s.res_no_fric + h * s * tau_fric_cap;
+                    let dw = -r_s / bal_s.a_mat;
+                    omega_s += dw;
+                    if s * omega_s <= 0.0 {
+                        stuck = true;
+                        break;
+                    }
+                    bal_s = eval_balance(omega_s);
+                    if dw.abs() <= 1.0e-13 * (1.0 + omega_s.abs()) {
+                        break;
+                    }
+                }
+                if stuck {
+                    (0.0, tau_f_stick, true, bal_zero)
+                } else {
+                    // Use exact discrete momentum-balance friction (matches `s * tau_fric_cap` to ~1e-13).
+                    let tau_f_exact = -bal_s.res_no_fric / h;
+                    (omega_s, tau_f_exact, false, bal_s)
+                }
+            }
+        };
+
+        // If the rotor reversed across zero inside this substep (so midpoint friction work
+        // `tau_fric_applied * omega_avg < 0`), split directly at the exact braking zero-crossing
+        // time so `[0, h1]` decelerates monotonically to `0` (`tau_fric * omega_avg > 0`) and
+        // `[h1, h]` starts from `omega = 0` (`tau_fric * omega_avg >= 0` identically).
+        if split_depth > 0
+            && cur.motor_vel_rad_s.abs() > MIN_REG_EPS
+            && tau_fric_applied * bal_final.omega_avg
+                < -1.0e-15 * (1.0 + tau_fric_cap * bal_final.omega_avg.abs())
+        {
+            let s0 = if cur.motor_vel_rad_s >= 0.0 { 1.0 } else { -1.0 };
+            let p0 = self.motor.rotor_inertia_kg_m2 * cur.motor_vel_rad_s.abs();
+            // Exact stopping time fraction `t_stop / h = J_m |w0| / (h * (-s0*tau_drive + tau_fric_cap))`,
+            // using `bal_zero.res_no_fric = -J_m * w0 - h * tau_drive` when sticking or secant when sliding.
+            let frac = if split_depth % 2 == 1 {
+                0.5
+            } else if cur.motor_vel_rad_s * omega_next < 0.0 {
+                (cur.motor_vel_rad_s.abs() / (cur.motor_vel_rad_s.abs() + omega_next.abs()))
+                    .clamp(1.0e-6, 0.8)
+            } else {
+                let denom = h * tau_fric_cap + s0 * bal_final.res_no_fric + p0;
+                if denom > p0 {
+                    (p0 / denom).clamp(1.0e-6, 0.8)
+                } else {
+                    0.5
+                }
+            };
+            let h1 = frac * h;
+            let h2 = h - h1;
+            let q_split = q_start_sub + dq_sub * frac;
+            let mid_st = self.step_subinterval(
+                cur,
+                command,
+                q_start_sub,
+                q_split,
+                qd_out,
+                h1,
+                v_bus,
+                t_sink,
+                eta_fwd,
+                eta_back_signed,
+                dahl_sigma,
+                dahl_tau,
+                has_dynamic_current,
+                has_inductor_energy,
+                split_depth - 1,
+                acc,
+            )?;
+            return self.step_subinterval(
+                mid_st,
+                command,
+                q_split,
+                q_end_sub,
+                qd_out,
+                h2,
+                v_bus,
+                t_sink,
+                eta_fwd,
+                eta_back_signed,
+                dahl_sigma,
+                dahl_tau,
+                has_dynamic_current,
+                has_inductor_energy,
+                split_depth - 1,
+                acc,
+            );
+        }
+
+        acc.end_sticking = sticking;
+        if bal_final.clipped {
+            acc.any_clipped = true;
+        }
+        let tau_out_sub = r_sec * bal_final.f_clamped;
+        let r_sec2 = r_sec * r_sec;
+        if !(sm_0.in_deadzone && bal_final.sm_1.in_deadzone) {
+            let k_sub_stage = if bal_final.sm_mid.in_deadzone {
+                0.5 * bal_final.sm_1.k_el
+            } else {
+                bal_final.sm_mid.k_el
+            };
+            acc.sum_k_out_dt += (k_sub_stage + dahl_sigma) * r_sec2 * h;
+            acc.sum_d_out_dt += bal_final.c_eff * r_sec2 * h;
+        }
+
+        let omega_avg = bal_final.omega_avg;
+        let p_copper = r_t * i_avg * i_avg;
+        let iron_share = if tau_fric_cap > MIN_REG_EPS {
+            (self.motor.iron_loss_nm / tau_fric_cap).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dry_power = (tau_fric_applied * omega_avg).max(0.0);
+        let p_core = dry_power * iron_share + self.motor.eddy_loss_nms_rad * omega_avg * omega_avg;
+        let p_fric_mech = dry_power * (1.0 - iron_share) + b_grease * omega_avg * omega_avg;
+        let p_struct_damp = bal_final.c_eff * bal_final.ddelta_mid * bal_final.ddelta_mid;
+
+        // 5. Cancellation-free exact exponential lumped winding thermal update.
+        let (temp_next, dtemp_sub) = if self.motor.r_th_k_per_w > 0.0 {
+            let p_heat = p_copper
+                + p_core
+                + self.motor.gear_heat_fraction
+                    * (p_fric_mech + p_struct_damp + bal_final.hyst_diss / h);
+            let tau_th = self.motor.r_th_k_per_w * self.motor.c_th_j_per_k;
+            let ratio_th = h / tau_th;
+            let one_minus_exp = -det::expm1(-ratio_th);
+            let dt_raw = ((t_sink - cur.winding_temp_k) + self.motor.r_th_k_per_w * p_heat)
+                * one_minus_exp;
+            let t_raw = cur.winding_temp_k + dt_raw;
+            if t_raw >= 1.0 {
+                (t_raw, dt_raw)
+            } else {
+                (1.0, 1.0 - cur.winding_temp_k)
+            }
+        } else {
+            (cur.winding_temp_k, 0.0)
+        };
+        acc.delta_temp_k += dtemp_sub;
+
+        let du_ind = if has_inductor_energy {
+            0.5 * self.motor.q_inductance_h
+                * (i_next * i_next - cur.motor_current_a * cur.motor_current_a)
+        } else {
+            0.0
+        };
+
+        acc.sum_tau_out_dt += tau_out_sub * h;
+        acc.sum_tau_em_dt += tau_em * h;
+        acc.sum_current_dt += i_avg * h;
+        acc.copper_loss_j += p_copper * h;
+        acc.core_loss_j += p_core * h;
+        acc.friction_dissipated_j += p_fric_mech * h;
+        acc.hysteresis_dissipated_j += bal_final.hyst_diss;
+        acc.structural_damping_dissipated_j += p_struct_damp * h;
+        acc.electrical_input_j += (p_copper + tau_em * omega_avg) * h + du_ind;
+        let out_work_sub = tau_out_sub * qd_out * h;
+        acc.output_mechanical_work_j += out_work_sub;
+        acc.net_output_power_acc += out_work_sub;
+
+        Ok(DrivetrainState {
+            motor_pos_rad: bal_final.theta_1,
+            motor_vel_rad_s: omega_next,
+            motor_current_a: i_next,
+            hysteresis_z: bal_final.z_next,
+            winding_temp_k: temp_next,
+        })
     }
 
     // -------------------------------------------------------------------------
@@ -3538,6 +3702,10 @@ impl Component for DrivetrainComponent {
             * self.spec.motor.rotor_inertia_kg_m2
             * state.drivetrain.motor_vel_rad_s
             * state.drivetrain.motor_vel_rad_s;
+        let u_cog = self
+            .spec
+            .motor
+            .cogging_potential_j(state.drivetrain.motor_pos_rad);
         let u_ind = if self.spec.motor.current_loop_bandwidth_hz > 0.0
             && self.spec.motor.q_inductance_h > 0.0
         {
@@ -3552,7 +3720,7 @@ impl Component for DrivetrainComponent {
         } else {
             0.0
         };
-        let total = ke + ev.elastic_stored_j + ev.hysteresis_stored_j + u_ind + u_th;
+        let total = ke + u_cog + ev.elastic_stored_j + ev.hysteresis_stored_j + u_ind + u_th;
         if !total.is_finite() {
             return Err(ControlError::NumericalRange {
                 what: "DrivetrainComponent stored energy is non-finite",

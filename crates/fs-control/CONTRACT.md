@@ -255,9 +255,12 @@ reads assume a continuous signal; zero-order hold is the sample-and-hold law.
 `drivetrain` provides `#![forbid(unsafe_code)]`, zero-FMA, zero-allocation
 two-inertia electromechanical actuator models (`DrivetrainSpec`, `DrivetrainState`,
 `DrivetrainCommand`, `DrivetrainStepReceipt`) integrated by an unconditionally
-A-stable Gonzalez discrete-gradient implicit-midpoint scheme with exact Moreau
-proximal stick-slip projection, covering five real-world robotics transmission
-architectures:
+A-stable Gonzalez discrete-gradient implicit-midpoint scheme with exact nonlinear
+Moreau stick-slip complementarity and zero-crossing event splitting (closing
+per-step first-law electromechanical energy to `< 1e-11` across full realistic
+presets including friction, Dahl hysteresis, KTE, backlash, and conservative
+cogging potential `cogging_potential_j`), covering five real-world robotics
+transmission architectures:
 
 - `TransmissionKind::HarmonicDrive` (strain-wave gear): 3-stage catalog piecewise
   or cubic flexspline compliance, virtual-work-consistent Fourier kinematic

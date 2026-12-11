@@ -2186,8 +2186,18 @@ impl LoadedRoboticsScene {
         self.world.last_drivetrain_receipt(idx)
     }
 
+    /// Atomically replace the [`DrivetrainSpec`] for drivetrain `idx` (for sim-to-real
+    /// actuator domain randomization or online parameter identification).
+    pub fn set_drivetrain_spec(
+        &mut self,
+        idx: usize,
+        spec: DrivetrainSpec,
+    ) -> Result<(), RoboticsWorldError> {
+        self.world.set_drivetrain_spec(idx, spec)
+    }
+
     /// Store a persistent [`DrivetrainCommand`] for drivetrain `idx` (applied automatically
-    /// on every [`Self::step_ctrl`] / interactive frame).
+    /// on every [`Self::step_ctrl`], [`Self::step2_ctrl`], and interactive frame).
     pub fn set_drivetrain_command(
         &mut self,
         idx: usize,
@@ -4229,7 +4239,12 @@ impl LoadedRoboticsScene {
                 return Err(err.into());
             }
         }
-        match self.world.step2(&cmd, extra_contacts) {
+        let step_result = if self.world.drivetrain_count() > 0 {
+            self.world.step2_drivetrains(&cmd, extra_contacts)
+        } else {
+            self.world.step2(&cmd, extra_contacts)
+        };
+        match step_result {
             Ok(report) => {
                 self.actuator_states = next_states;
                 self.world.set_actuator_readbacks(
@@ -13845,6 +13860,18 @@ endsolid unit_cube
         sc.restore_scene_state_vector(t_snap, &snap).expect("restore state vec");
         for _ in 0..60 {
             sc.step_ctrl_default(&[]).expect("run 2");
+        }
+        assert_eq!(sc.world.qpos()[0].to_bits(), q1[0].to_bits());
+        assert_eq!(sc.world.qpos()[1].to_bits(), q1[1].to_bits());
+        assert_eq!(sc.drivetrain_state(id_sh).unwrap(), st_sh_1);
+        assert_eq!(sc.drivetrain_state(id_el).unwrap(), st_el_1);
+
+        // Restore again and step via split-step `step1` + `step2_ctrl`: must match `step_ctrl` 0-ULP!
+        sc.restore_scene_state_vector(t_snap, &snap).expect("restore for step1/step2");
+        let dt = sc.default_dt_s;
+        for _ in 0..60 {
+            sc.step1(dt).expect("step1");
+            sc.step2_ctrl(&[], &[]).expect("step2_ctrl");
         }
         assert_eq!(sc.world.qpos()[0].to_bits(), q1[0].to_bits());
         assert_eq!(sc.world.qpos()[1].to_bits(), q1[1].to_bits());

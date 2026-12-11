@@ -27,6 +27,10 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use fs_control::drivetrain::{
+    ComplianceLaw, DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt,
+    TransmissionKind,
+};
 use fs_control::sim_control::OuControlNoise;
 use fs_ga::Se3;
 use fs_io::mjcf::MjcfParseOptions;
@@ -81,6 +85,17 @@ pub struct DomainRandomizationSpec {
     /// Applied on [`crate::robotics_flex::LoadedFlexRoboticsScene`]; refused fail-closed on
     /// rigid-only [`Self::apply_to_scene`].
     pub flex_frictions: Vec<(String, f64)>,
+    /// Attached joint drivetrain full specification overrides `(drivetrain_idx, spec)`.
+    pub drivetrain_specs: Vec<(usize, DrivetrainSpec)>,
+    /// Attached joint drivetrain DC bus voltage overrides `(drivetrain_idx, v_bus > 0)` `[V]`
+    /// (models battery state-of-charge sag across parallel RL environments).
+    pub drivetrain_bus_voltages: Vec<(usize, f64)>,
+    /// Attached joint drivetrain friction scale multipliers `(drivetrain_idx, scale >= 0)`
+    /// scaling motor Coulomb/static/viscous/iron/eddy drag & Dahl hysteresis torque.
+    pub drivetrain_friction_scales: Vec<(usize, f64)>,
+    /// Attached joint drivetrain compliance stiffness multipliers `(drivetrain_idx, scale > 0)`
+    /// scaling flexspline/tooth/screw/tendon spring stiffnesses.
+    pub drivetrain_stiffness_scales: Vec<(usize, f64)>,
 }
 
 impl DomainRandomizationSpec {
@@ -96,6 +111,10 @@ impl DomainRandomizationSpec {
             && self.actuator_gains.is_empty()
             && self.actuator_kvs.is_empty()
             && self.flex_frictions.is_empty()
+            && self.drivetrain_specs.is_empty()
+            && self.drivetrain_bus_voltages.is_empty()
+            && self.drivetrain_friction_scales.is_empty()
+            && self.drivetrain_stiffness_scales.is_empty()
     }
 
     /// Set world gravity `[gx, gy, gz]` `[m/s^2]`.
@@ -170,6 +189,34 @@ impl DomainRandomizationSpec {
         self
     }
 
+    /// Append a full [`DrivetrainSpec`] replacement for attached drivetrain `idx`.
+    #[must_use]
+    pub fn with_drivetrain_spec(mut self, idx: usize, spec: DrivetrainSpec) -> Self {
+        self.drivetrain_specs.push((idx, spec));
+        self
+    }
+
+    /// Append a DC bus voltage override (`v_bus > 0` `[V]`) for attached drivetrain `idx`.
+    #[must_use]
+    pub fn with_drivetrain_bus_voltage(mut self, idx: usize, v_bus: f64) -> Self {
+        self.drivetrain_bus_voltages.push((idx, v_bus));
+        self
+    }
+
+    /// Append a friction scale multiplier (`scale >= 0`) for attached drivetrain `idx`.
+    #[must_use]
+    pub fn with_drivetrain_friction_scale(mut self, idx: usize, scale: f64) -> Self {
+        self.drivetrain_friction_scales.push((idx, scale));
+        self
+    }
+
+    /// Append a transmission stiffness scale multiplier (`scale > 0`) for attached drivetrain `idx`.
+    #[must_use]
+    pub fn with_drivetrain_stiffness_scale(mut self, idx: usize, scale: f64) -> Self {
+        self.drivetrain_stiffness_scales.push((idx, scale));
+        self
+    }
+
     /// Atomically apply all overrides in `self` onto `scene`, rolling back cleanly
     /// via checkpoint if any lookup or parameter validation fails.
     pub fn apply_to_scene(
@@ -180,6 +227,9 @@ impl DomainRandomizationSpec {
             return Ok(());
         }
         let cp = scene.checkpoint_full();
+        let saved_dt_specs: Vec<DrivetrainSpec> = (0..scene.drivetrain_count())
+            .filter_map(|i| scene.drivetrain_spec(i).copied())
+            .collect();
         let res = (|| -> Result<(), RoboticsImportError> {
             if let Some(g) = self.gravity_world {
                 scene.world.set_gravity(g)?;
@@ -241,6 +291,109 @@ impl DomainRandomizationSpec {
                 })?;
                 scene.set_actuator_kv(aidx, *kv)?;
             }
+            for &(idx, spec) in &self.drivetrain_specs {
+                scene.set_drivetrain_spec(idx, spec)?;
+            }
+            for &(idx, v_bus) in &self.drivetrain_bus_voltages {
+                if !(v_bus.is_finite() && v_bus > 0.0) {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "domain_randomization.drivetrain_bus_voltage",
+                        detail: format!("bus voltage must be finite and > 0, got {v_bus}"),
+                    });
+                }
+                let mut spec = *scene.drivetrain_spec(idx).ok_or_else(|| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "domain_randomization.drivetrain_bus_voltage",
+                        detail: format!("drivetrain index {idx} out of range"),
+                    }
+                })?;
+                spec.motor.bus_voltage_v = v_bus;
+                scene.set_drivetrain_spec(idx, spec)?;
+            }
+            for &(idx, scale) in &self.drivetrain_friction_scales {
+                if !(scale.is_finite() && scale >= 0.0) {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "domain_randomization.drivetrain_friction_scale",
+                        detail: format!("friction scale must be finite and >= 0, got {scale}"),
+                    });
+                }
+                let mut spec = *scene.drivetrain_spec(idx).ok_or_else(|| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "domain_randomization.drivetrain_friction_scale",
+                        detail: format!("drivetrain index {idx} out of range"),
+                    }
+                })?;
+                spec.friction.coulomb_nm *= scale;
+                spec.friction.static_nm *= scale;
+                spec.friction.viscous_nms_rad *= scale;
+                spec.motor.iron_loss_nm *= scale;
+                spec.motor.eddy_loss_nms_rad *= scale;
+                if let TransmissionKind::HarmonicDrive {
+                    ref mut hysteresis_torque,
+                    ref mut hysteresis_stiffness,
+                    ..
+                } = spec.transmission
+                {
+                    if scale == 0.0 {
+                        *hysteresis_stiffness = 0.0;
+                        *hysteresis_torque = 0.0;
+                    } else {
+                        *hysteresis_torque *= scale;
+                    }
+                }
+                scene.set_drivetrain_spec(idx, spec)?;
+            }
+            for &(idx, scale) in &self.drivetrain_stiffness_scales {
+                if !(scale.is_finite() && scale > 0.0) {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "domain_randomization.drivetrain_stiffness_scale",
+                        detail: format!("stiffness scale must be finite and > 0, got {scale}"),
+                    });
+                }
+                let mut spec = *scene.drivetrain_spec(idx).ok_or_else(|| {
+                    RoboticsImportError::InvalidParameter {
+                        field: "domain_randomization.drivetrain_stiffness_scale",
+                        detail: format!("drivetrain index {idx} out of range"),
+                    }
+                })?;
+                let scale_law = |law: &mut ComplianceLaw| match law {
+                    ComplianceLaw::Cubic { k1, k3 } => {
+                        *k1 *= scale;
+                        *k3 *= scale;
+                    }
+                    ComplianceLaw::PiecewiseThreeStage { k1, k2, k3, .. } => {
+                        *k1 *= scale;
+                        *k2 *= scale;
+                        *k3 *= scale;
+                    }
+                };
+                match &mut spec.transmission {
+                    TransmissionKind::HarmonicDrive {
+                        compliance,
+                        hysteresis_stiffness,
+                        ..
+                    } => {
+                        scale_law(compliance);
+                        *hysteresis_stiffness *= scale;
+                    }
+                    TransmissionKind::PlanetaryQdd { compliance, .. }
+                    | TransmissionKind::CycloidalDrive { compliance, .. } => {
+                        scale_law(compliance);
+                    }
+                    TransmissionKind::RollerOrBallScrew {
+                        axial_stiffness_n_per_m,
+                        ..
+                    } => {
+                        *axial_stiffness_n_per_m *= scale;
+                    }
+                    TransmissionKind::SeriesElasticTendon {
+                        spring_stiffness, ..
+                    } => {
+                        *spring_stiffness *= scale;
+                    }
+                }
+                scene.set_drivetrain_spec(idx, spec)?;
+            }
             if let Some((flex_name, _)) = self.flex_frictions.first() {
                 return Err(RoboticsImportError::UnresolvedContactReference {
                     context: "domain_randomization.flex_friction",
@@ -250,6 +403,9 @@ impl DomainRandomizationSpec {
             Ok(())
         })();
         if res.is_err() {
+            for (idx, prev_spec) in saved_dt_specs.into_iter().enumerate() {
+                let _ = scene.set_drivetrain_spec(idx, prev_spec);
+            }
             let _ = scene.restore_full(&cp);
         }
         res
@@ -1986,6 +2142,212 @@ impl LoadedRoboticsSceneBatch {
             .map(|&m| DomainRandomizationSpec::default().with_fluid_medium(m))
             .collect();
         self.apply_domain_randomization_all(&specs)
+    }
+
+    /// Attach an electromechanical [`DrivetrainSpec`] onto a named joint or body across all
+    /// `env_count` environments (validating `spec` and joint resolution upfront so no partial
+    /// topology mismatch can arise).
+    pub fn add_joint_drivetrain_by_name_all(
+        &mut self,
+        joint_or_body_name: &str,
+        spec: DrivetrainSpec,
+    ) -> Result<Vec<usize>, RoboticsImportError> {
+        spec.validate()
+            .map_err(crate::robotics_world::RoboticsWorldError::Drivetrain)?;
+        // Pre-validate joint/body resolution on every environment before mutating any of them.
+        for lock in &self.shared.scenes {
+            let sc = lock
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !sc.joint_link_by_name.contains_key(joint_or_body_name)
+                && !sc.link_index_by_name.contains_key(joint_or_body_name)
+            {
+                return Err(RoboticsImportError::UnresolvedContactReference {
+                    context: "add_joint_drivetrain_by_name_all",
+                    name: joint_or_body_name.to_owned(),
+                });
+            }
+        }
+        let mut ids = Vec::with_capacity(self.shared.scenes.len());
+        for lock in &self.shared.scenes {
+            let mut sc = lock
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ids.push(sc.add_joint_drivetrain_by_name(joint_or_body_name, spec)?);
+        }
+        Ok(ids)
+    }
+
+    /// Attach a canonical real-world actuator preset by name (see
+    /// [`DrivetrainSpec::from_preset_name`]) onto a named joint or body across all
+    /// `env_count` environments.
+    pub fn add_joint_drivetrain_preset_by_name_all(
+        &mut self,
+        joint_or_body_name: &str,
+        preset_name: &str,
+    ) -> Result<Vec<usize>, RoboticsImportError> {
+        let spec = DrivetrainSpec::from_preset_name(preset_name).ok_or_else(|| {
+            RoboticsImportError::InvalidParameter {
+                field: "preset_name",
+                detail: format!("unknown drivetrain preset {preset_name:?}"),
+            }
+        })?;
+        self.add_joint_drivetrain_by_name_all(joint_or_body_name, spec)
+    }
+
+    /// Set the persistent [`DrivetrainCommand`] for drivetrain `idx` across all `env_count`
+    /// environments (quarantined environments are refused without mutation).
+    pub fn set_drivetrain_command_all(
+        &mut self,
+        idx: usize,
+        commands: &[DrivetrainCommand],
+    ) -> Result<Vec<Result<(), RoboticsImportError>>, RoboticsImportError> {
+        if commands.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "commands",
+                detail: format!(
+                    "expected {} drivetrain commands, got {}",
+                    self.env_count(),
+                    commands.len()
+                ),
+            });
+        }
+        let mut out = Vec::with_capacity(self.env_count());
+        for (env_id, lock) in self.shared.scenes.iter().enumerate() {
+            if self.quarantined[env_id] {
+                out.push(Err(quarantined_err()));
+                continue;
+            }
+            let mut sc = lock
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            out.push(sc.set_drivetrain_command(idx, commands[env_id]).map_err(Into::into));
+        }
+        Ok(out)
+    }
+
+    /// Set all persistent [`DrivetrainCommand`]s for every environment in one call
+    /// (for vectorized RL control loops).
+    pub fn set_drivetrain_commands_all(
+        &mut self,
+        per_env_commands: &[Vec<DrivetrainCommand>],
+    ) -> Result<Vec<Result<(), RoboticsImportError>>, RoboticsImportError> {
+        if per_env_commands.len() != self.env_count() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "per_env_commands",
+                detail: format!(
+                    "expected {} per-env drivetrain command vectors, got {}",
+                    self.env_count(),
+                    per_env_commands.len()
+                ),
+            });
+        }
+        let mut out = Vec::with_capacity(self.env_count());
+        for (env_id, lock) in self.shared.scenes.iter().enumerate() {
+            if self.quarantined[env_id] {
+                out.push(Err(quarantined_err()));
+                continue;
+            }
+            let mut sc = lock
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cmds = &per_env_commands[env_id];
+            if cmds.len() != sc.drivetrain_count() {
+                out.push(Err(RoboticsImportError::InvalidParameter {
+                    field: "drivetrain_commands",
+                    detail: format!(
+                        "env {env_id} expected {} drivetrain commands, got {}",
+                        sc.drivetrain_count(),
+                        cmds.len()
+                    ),
+                }));
+                continue;
+            }
+            let mut env_res = Ok(());
+            // Validate all commands upfront so an invalid later entry never leaves partial mutations.
+            for &cmd in cmds {
+                let ok = match cmd {
+                    DrivetrainCommand::JointTorque(v)
+                    | DrivetrainCommand::MotorTorqueNm(v)
+                    | DrivetrainCommand::MotorCurrentA(v) => v.is_finite(),
+                    DrivetrainCommand::JointPd {
+                        target_q,
+                        target_qd,
+                        kp,
+                        kd,
+                        ff_torque,
+                    }
+                    | DrivetrainCommand::MotorEncoderPd {
+                        target_q,
+                        target_qd,
+                        kp_joint: kp,
+                        kd_joint: kd,
+                        ff_torque,
+                    } => {
+                        target_q.is_finite()
+                            && target_qd.is_finite()
+                            && kp.is_finite()
+                            && kp >= 0.0
+                            && kd.is_finite()
+                            && kd >= 0.0
+                            && ff_torque.is_finite()
+                    }
+                };
+                if !ok {
+                    env_res = Err(RoboticsImportError::InvalidParameter {
+                        field: "drivetrain_commands",
+                        detail: format!(
+                            "env {env_id} drivetrain command must be finite with nonnegative PD gains"
+                        ),
+                    });
+                    break;
+                }
+            }
+            if env_res.is_ok() {
+                for (idx, &cmd) in cmds.iter().enumerate() {
+                    if let Err(err) = sc.set_drivetrain_command(idx, cmd) {
+                        env_res = Err(err.into());
+                        break;
+                    }
+                }
+            }
+            out.push(env_res);
+        }
+        Ok(out)
+    }
+
+    /// Snapshot live [`DrivetrainState`]s across all `env_count` environments.
+    #[must_use]
+    pub fn drivetrain_states_all(&self) -> Vec<Vec<DrivetrainState>> {
+        self.shared
+            .scenes
+            .iter()
+            .map(|lock| {
+                let sc = lock
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (0..sc.drivetrain_count())
+                    .filter_map(|i| sc.drivetrain_state(i))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Snapshot last committed [`DrivetrainStepReceipt`]s across all `env_count` environments.
+    #[must_use]
+    pub fn last_drivetrain_receipts_all(&self) -> Vec<Vec<Option<DrivetrainStepReceipt>>> {
+        self.shared
+            .scenes
+            .iter()
+            .map(|lock| {
+                let sc = lock
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (0..sc.drivetrain_count())
+                    .map(|i| sc.last_drivetrain_receipt(i))
+                    .collect()
+            })
+            .collect()
     }
 
     fn dispatch(&mut self, task: SceneBatchTask) -> Vec<SceneBatchOutcome> {
@@ -4570,6 +4932,136 @@ endsolid cube
         assert!(
             b4.evaluate_flat_tactile_patch_at_site_all("pad_site", 0, 2, 0.01, 0.01, 0.0, false)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn batch_drivetrain_presets_domain_randomization_and_zero_ulp_worker_parity() {
+        let xml = r#"<mujoco model="batch_drivetrain_rl">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="shoulder_link" pos="0 0 1.2">
+      <joint name="shoulder_pitch" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" fromto="0 0 0 0.35 0 0" size="0.04" mass="2.5"/>
+      <body name="elbow_link" pos="0.35 0 0">
+        <joint name="elbow_pitch" type="hinge" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 0 0.30 0 0" size="0.035" mass="1.8"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut b1 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("b1");
+        let mut b4 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("b4");
+        for batch in [&mut b1, &mut b4] {
+            let sh_ids = batch
+                .add_joint_drivetrain_preset_by_name_all("shoulder_pitch", "optimus_rotary_shoulder")
+                .expect("attach harmonic shoulder");
+            let el_ids = batch
+                .add_joint_drivetrain_preset_by_name_all("elbow_pitch", "unitree_g1_qdd_knee")
+                .expect("attach qdd elbow");
+            assert_eq!(sh_ids, vec![0, 0, 0, 0]);
+            assert_eq!(el_ids, vec![1, 1, 1, 1]);
+            // Unknown joint must fail closed without mutating any env.
+            assert!(
+                batch
+                    .add_joint_drivetrain_preset_by_name_all("missing_joint", "cycloidal_hip")
+                    .is_err()
+            );
+        }
+
+        // Per-env sim-to-real actuator randomization:
+        //   env 0: nominal 52 V bus, 1.0x friction
+        //   env 1: severely sagged 18 V bus + 4.0x cold grease friction
+        //   env 2: 0.6x compliant flexspline
+        //   env 3: 1.5x stiffer flexspline
+        let dr_specs = vec![
+            DomainRandomizationSpec::default(),
+            DomainRandomizationSpec::default()
+                .with_drivetrain_bus_voltage(0, 18.0)
+                .with_drivetrain_friction_scale(0, 4.0),
+            DomainRandomizationSpec::default().with_drivetrain_stiffness_scale(0, 0.6),
+            DomainRandomizationSpec::default().with_drivetrain_stiffness_scale(0, 1.5),
+        ];
+        for batch in [&mut b1, &mut b4] {
+            let res = batch
+                .apply_domain_randomization_all(&dr_specs)
+                .expect("apply dr");
+            assert!(res.iter().all(|r| r.is_ok()));
+        }
+
+        // Atomic rollback verification: valid bus change + invalid friction scale rolls back cleanly!
+        let mut bad_dr = vec![DomainRandomizationSpec::default(); 4];
+        bad_dr[0] = DomainRandomizationSpec::default()
+            .with_drivetrain_bus_voltage(0, 12.0)
+            .with_drivetrain_friction_scale(0, -1.0);
+        let bad_res = b4.apply_domain_randomization_all(&bad_dr).expect("bad dr");
+        assert!(bad_res[0].is_err());
+        assert_eq!(
+            b4.with_scene(0, |s| s.drivetrain_spec(0).unwrap().motor.bus_voltage_v)
+                .unwrap(),
+            52.0,
+            "failed DomainRandomizationSpec must roll back drivetrain bus voltage atomically"
+        );
+
+        let per_env_cmds = vec![
+            vec![
+                DrivetrainCommand::MotorEncoderPd {
+                    target_q: -0.45,
+                    target_qd: 0.0,
+                    kp_joint: 220.0,
+                    kd_joint: 20.0,
+                    ff_torque: 0.0,
+                },
+                DrivetrainCommand::JointPd {
+                    target_q: -0.30,
+                    target_qd: 0.0,
+                    kp: 110.0,
+                    kd: 10.0,
+                    ff_torque: 0.0,
+                },
+            ];
+            4
+        ];
+        for batch in [&mut b1, &mut b4] {
+            let set_res = batch
+                .set_drivetrain_commands_all(&per_env_cmds)
+                .expect("set cmds");
+            assert!(set_res.iter().all(|r| r.is_ok()));
+        }
+
+        let empty_ctrls: Vec<Vec<f64>> = vec![Vec::new(); 4];
+        for _ in 0..50 {
+            let r1 = b1.step_ctrl_default_all(&empty_ctrls).expect("step b1");
+            let r4 = b4.step_ctrl_default_all(&empty_ctrls).expect("step b4");
+            assert!(r1.iter().all(|r| r.is_ok()) && r4.iter().all(|r| r.is_ok()));
+        }
+
+        let st1 = b1.drivetrain_states_all();
+        let st4 = b4.drivetrain_states_all();
+        let rec1 = b1.last_drivetrain_receipts_all();
+        let rec4 = b4.last_drivetrain_receipts_all();
+        assert_eq!(st1, st4, "0-ULP 1-vs-4 worker parity on drivetrain_states_all");
+        assert_eq!(rec1, rec4, "0-ULP 1-vs-4 worker parity on last_drivetrain_receipts_all");
+
+        let q_env0 = b4.with_scene(0, |s| s.world.qpos()[0]).unwrap();
+        let q_env1 = b4.with_scene(1, |s| s.world.qpos()[0]).unwrap();
+        assert!(
+            q_env0 < -0.15 && q_env0 < q_env1,
+            "nominal 52 V shoulder ({q_env0}) must lift faster than 18 V sagged / 4x-friction env ({q_env1})"
         );
     }
 }

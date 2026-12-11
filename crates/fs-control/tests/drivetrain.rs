@@ -886,6 +886,159 @@ fn encoder_quantization_and_history_buffer_can_bus_delay_integration() {
     );
 }
 
+#[test]
+fn full_presets_first_law_energy_closure_cogging_conservation_and_rl_bus_sag() {
+    // 1. Exact First-Law electromechanical energy balance (`< 1e-11`) on FULL realistic presets
+    //    with ALL nonlinearities active simultaneously (cogging, KTE, cubic/3-stage compliance,
+    //    Dahl hysteresis, Stribeck + grease + iron/eddy + asymmetric load friction, saturation,
+    //    and dynamic RL FOC current) INCLUDING zero-crossing stick-slip reversals!
+    let full_presets = [
+        ("harmonic_csf_20_100", DrivetrainSpec::harmonic_drive_csf_20_100(), 18.0, 0.35),
+        ("optimus_rotary_shoulder", DrivetrainSpec::optimus_rotary_shoulder_class(), 22.0, 0.30),
+        ("optimus_linear_knee", DrivetrainSpec::optimus_linear_knee_roller_screw_class(), 45.0, 0.40),
+        ("unitree_g1_qdd_knee", DrivetrainSpec::unitree_g1_qdd_knee_class(), 25.0, 0.50),
+        ("cycloidal_hip", DrivetrainSpec::cycloidal_hip_class(), 30.0, 0.25),
+    ];
+    for (name, spec, tau_amp, qd_amp) in full_presets {
+        let mut st = spec.initial_state(0.0, 0.0).expect("init");
+        let e0 = spec.motor.cogging_potential_j(st.motor_pos_rad);
+        let mut e_prev = e0;
+        let mut e_elec_tot = 0.0;
+        let mut w_out_tot = 0.0;
+        let mut diss_tot = 0.0;
+        let mut stored_end = e0;
+        let mut q = 0.0;
+        let dt = 0.002;
+        let mut saw_positive_vel = false;
+        let mut saw_negative_vel = false;
+        for k in 0..80 {
+            let phase = (k as f64) * 0.14;
+            let qd = qd_amp * phase.sin();
+            let tau_cmd = tau_amp * (phase + 0.4).cos();
+            let (next, rec) = spec
+                .step(&st, DrivetrainCommand::JointTorque(tau_cmd), q, qd, dt)
+                .unwrap_or_else(|e| panic!("{name} step {k} failed: {e}"));
+            assert!(!rec.ratcheting_or_overload_clipped, "{name} should stay below overload clip");
+            assert!(rec.friction_dissipated_j >= 0.0);
+            assert!(rec.core_loss_j >= 0.0);
+            assert!(rec.hysteresis_dissipated_j >= 0.0);
+            assert!(rec.structural_damping_dissipated_j >= 0.0);
+            assert!(rec.copper_loss_j >= 0.0);
+            let e_now = rec.total_stored_j();
+            let step_lhs = (e_now - e_prev) + rec.output_mechanical_work_j + rec.total_dissipated_j();
+            let step_err = (step_lhs - rec.electrical_input_j).abs();
+            assert!(
+                step_err < 1.0e-11 * (1.0 + rec.electrical_input_j.abs() + rec.total_dissipated_j().abs()),
+                "{name} step {k} energy mismatch: err={step_err:.3e}, lhs={step_lhs}, e_elec={}, w0={}, w1={}, stick={}, slack={}, d0={:.6e}",
+                rec.electrical_input_j,
+                st.motor_vel_rad_s,
+                next.motor_vel_rad_s,
+                rec.is_sticking,
+                rec.in_backlash_or_slack,
+                rec.transmission_deflection
+            );
+            e_prev = e_now;
+            if next.motor_vel_rad_s > 0.5 {
+                saw_positive_vel = true;
+            }
+            if next.motor_vel_rad_s < -0.5 {
+                saw_negative_vel = true;
+            }
+            e_elec_tot += rec.electrical_input_j;
+            w_out_tot += rec.output_mechanical_work_j;
+            diss_tot += rec.total_dissipated_j();
+            stored_end = rec.total_stored_j();
+            q += qd * dt;
+            st = next;
+        }
+        assert!(
+            saw_positive_vel && saw_negative_vel,
+            "{name} must cross zero velocity in both directions"
+        );
+        assert!(diss_tot > 1.0e-3, "{name} must have nontrivial total dissipation: {diss_tot}");
+        let lhs = (stored_end - e0) + w_out_tot + diss_tot;
+        let rel = (lhs - e_elec_tot).abs() / (1.0 + e_elec_tot.abs() + diss_tot.abs());
+        assert!(
+            rel < 1.0e-11,
+            "{name} full-physics First-Law energy residual too large: lhs={lhs}, e_elec={e_elec_tot}, rel={rel:.3e}"
+        );
+    }
+
+    // 2. Pure conservative cogging detent potential energy `U_cog(theta_m)` closes lossless
+    //    free-spinning rotor energy `KE + U_cog` to < 1e-12!
+    let mut cog_only = DrivetrainSpec::unitree_g1_qdd_knee_class();
+    cog_only.friction = MotorFrictionParams::default();
+    cog_only.motor.iron_loss_nm = 0.0;
+    cog_only.motor.eddy_loss_nms_rad = 0.0;
+    cog_only.motor.r_th_k_per_w = 0.0;
+    cog_only.motor.current_loop_bandwidth_hz = 0.0;
+    cog_only.motor.cogging[0].amplitude_nm = 0.25; // strong cogging detent
+    if let TransmissionKind::PlanetaryQdd {
+        ref mut structural_damping,
+        ref mut efficiency_fwd,
+        ref mut efficiency_back,
+        ref mut backlash_half_rad,
+        ..
+    } = cog_only.transmission
+    {
+        *structural_damping = 0.0;
+        *efficiency_fwd = 1.0;
+        *efficiency_back = 1.0;
+        *backlash_half_rad = 10.0; // decoupled free rotor
+    }
+    let mut st_cog = DrivetrainState {
+        motor_pos_rad: 0.03,
+        motor_vel_rad_s: 35.0,
+        motor_current_a: 0.0,
+        hysteresis_z: 0.0,
+        winding_temp_k: cog_only.motor.t_amb_k,
+    };
+    let e_cog_0 = 0.5 * cog_only.motor.rotor_inertia_kg_m2 * st_cog.motor_vel_rad_s.powi(2)
+        + cog_only.motor.cogging_potential_j(st_cog.motor_pos_rad);
+    for _ in 0..100 {
+        let (next, rec) = cog_only
+            .step(&st_cog, DrivetrainCommand::MotorCurrentA(0.0), 0.0, 0.0, 0.001)
+            .unwrap();
+        let rel = (rec.total_mechanical_stored_j() - e_cog_0).abs() / (1.0 + e_cog_0);
+        assert!(
+            rel < 1.0e-12,
+            "lossless cogging rotor energy KE+U_cog drifted: rel={rel:.3e}"
+        );
+        st_cog = next;
+    }
+
+    // 3. Sudden DC bus-voltage sag (48 V -> 20 V while carrying 50 A at speed):
+    //    physical RL inductance L_q decays current smoothly instead of teleporting to 20 V steady state!
+    let g1 = DrivetrainSpec::unitree_g1_qdd_knee_class();
+    let omega_spin = 150.0;
+    let (_, i_hi_20v) = g1.motor.current_bounds_with_bus(omega_spin, g1.motor.t_amb_k, 20.0);
+    assert!(i_hi_20v < 25.0, "20 V bus at 150 rad/s should limit steady current well below 50 A");
+    let st_pre_sag = DrivetrainState {
+        motor_pos_rad: 0.0,
+        motor_vel_rad_s: omega_spin,
+        motor_current_a: 50.0,
+        hysteresis_z: 0.0,
+        winding_temp_k: g1.motor.t_amb_k,
+    };
+    let (st_after_sag, rec_sag) = g1
+        .step_with_bus_and_sink(
+            &st_pre_sag,
+            DrivetrainCommand::MotorCurrentA(50.0),
+            0.0,
+            omega_spin / 9.0,
+            5.0e-5, // 50 microseconds << L_q / R (~1 ms)
+            Some(20.0),
+            None,
+        )
+        .unwrap();
+    assert!(rec_sag.voltage_limited);
+    assert!(
+        st_after_sag.motor_current_a < 50.0 && st_after_sag.motor_current_a > i_hi_20v + 5.0,
+        "RL inductance must decay 50 A smoothly during 50 us bus sag (no teleportation to {i_hi_20v}): got {}",
+        st_after_sag.motor_current_a
+    );
+}
+
 #[cfg(feature = "component")]
 mod component_tests {
     use fs_alloc::{ArenaConfig, ArenaPool};
