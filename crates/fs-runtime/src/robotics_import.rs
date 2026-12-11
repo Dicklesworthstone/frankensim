@@ -64,7 +64,7 @@ use fs_control::dcmotor::{
 };
 use fs_control::drivetrain::{
     DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt, SharedDcBusReceipt,
-    SharedDcBusSpec, SharedDcBusState,
+    SharedDcBusSpec, SharedDcBusState, TransmissionKind,
 };
 use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp};
 use fs_exec::Cx;
@@ -75,8 +75,9 @@ use fs_io::asset_cache::{
     pack_mjz_bundle, resolve_mjz_entry_xml, unpack_stored_zip, validate_relative_asset_path,
 };
 use fs_io::mjcf::{
-    MjcfActuator, MjcfActuatorKind, MjcfBody, MjcfDocument, MjcfGeom, MjcfInertial, MjcfKeyframe,
-    MjcfOption, MjcfParseOptions, MjcfPose, MjcfSensor, MjcfSolRef, parse_mjcf_str_with_options,
+    MjcfActuator, MjcfActuatorKind, MjcfBody, MjcfCustomText, MjcfDocument, MjcfGeom, MjcfInertial,
+    MjcfKeyframe, MjcfOption, MjcfParseOptions, MjcfPose, MjcfSensor, MjcfSolRef,
+    parse_mjcf_str_with_options,
 };
 pub use fs_io::mjcf_writer::MjcfWriteOptions;
 use fs_io::mjcf_writer::{write_mjcf_str, write_mjcf_with_options};
@@ -766,6 +767,78 @@ pub struct LoadedRoboticsScene {
     compiled_tactile_sensors: Vec<CompiledSceneTactile>,
     tactile_scratch: TactileScratch,
     tactile_arena: Option<fs_alloc::ArenaPool>,
+    drivetrain_export_meta: Vec<Option<DrivetrainExportMeta>>,
+    shared_dc_bus_export_preset: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct DrivetrainExportMeta {
+    custom_name: String,
+    preset_name: String,
+    base_spec: DrivetrainSpec,
+}
+
+fn transmission_base_stiffness(t: &TransmissionKind) -> f64 {
+    match t {
+        TransmissionKind::HarmonicDrive { compliance, .. }
+        | TransmissionKind::PlanetaryQdd { compliance, .. }
+        | TransmissionKind::CycloidalDrive { compliance, .. } => compliance.base_stiffness(),
+        TransmissionKind::RollerOrBallScrew {
+            axial_stiffness_n_per_m,
+            ..
+        } => *axial_stiffness_n_per_m,
+        TransmissionKind::SeriesElasticTendon {
+            spring_stiffness, ..
+        } => *spring_stiffness,
+    }
+}
+
+fn format_drivetrain_custom_data(meta: &DrivetrainExportMeta, live: &DrivetrainSpec) -> String {
+    let mut out = meta.preset_name.clone();
+    let base = &meta.base_spec;
+    if base.friction.coulomb_nm > 0.0 {
+        let f_ratio = live.friction.coulomb_nm / base.friction.coulomb_nm;
+        if (f_ratio - 1.0).abs() > 1.0e-12 {
+            out.push_str(&format!(" fric={f_ratio}"));
+        }
+    }
+    let s_base = transmission_base_stiffness(&base.transmission);
+    if s_base > 0.0 {
+        let s_ratio = transmission_base_stiffness(&live.transmission) / s_base;
+        if (s_ratio - 1.0).abs() > 1.0e-12 {
+            out.push_str(&format!(" stiff={s_ratio}"));
+        }
+    }
+    if (live.motor.bus_voltage_v - base.motor.bus_voltage_v).abs() > 1.0e-12 {
+        out.push_str(&format!(" vbus={}", live.motor.bus_voltage_v));
+    }
+    if (live.motor.torque_constant_nm_per_a - base.motor.torque_constant_nm_per_a).abs() > 1.0e-12 {
+        out.push_str(&format!(" kt={}", live.motor.torque_constant_nm_per_a));
+    }
+    if (live.motor.max_field_weakening_current_a - base.motor.max_field_weakening_current_a).abs()
+        > 1.0e-12
+    {
+        out.push_str(&format!(" fw={}", live.motor.max_field_weakening_current_a));
+    }
+    if (live.motor.d_inductance_h - base.motor.d_inductance_h).abs() > 1.0e-15 {
+        out.push_str(&format!(" ld={}", live.motor.d_inductance_h));
+    }
+    if (live.holding_brake_torque_nm - base.holding_brake_torque_nm).abs() > 1.0e-12 {
+        out.push_str(&format!(" brake={}", live.holding_brake_torque_nm));
+    }
+    if live.motor_encoder_bits != base.motor_encoder_bits
+        || live.output_encoder_bits != base.output_encoder_bits
+    {
+        if live.motor_encoder_bits == live.output_encoder_bits {
+            out.push_str(&format!(" enc={}", live.motor_encoder_bits));
+        } else {
+            out.push_str(&format!(
+                " enc={},{}",
+                live.motor_encoder_bits, live.output_encoder_bits
+            ));
+        }
+    }
+    out
 }
 
 impl LoadedRoboticsScene {
@@ -1519,6 +1592,8 @@ impl LoadedRoboticsScene {
             compiled_tactile_sensors,
             tactile_scratch,
             tactile_arena,
+            drivetrain_export_meta: Vec::new(),
+            shared_dc_bus_export_preset: None,
         };
         scene.sync_mocap_sensor_scene()?;
         scene.apply_custom_drivetrain_declarations()?;
@@ -1550,7 +1625,7 @@ impl LoadedRoboticsScene {
                         ),
                     });
                 };
-                let mut spec = DrivetrainSpec::from_preset_name(preset_name).ok_or_else(|| {
+                let base_spec = DrivetrainSpec::from_preset_name(preset_name).ok_or_else(|| {
                     RoboticsImportError::InvalidParameter {
                         field: "custom.text",
                         detail: format!(
@@ -1559,6 +1634,7 @@ impl LoadedRoboticsScene {
                         ),
                     }
                 })?;
+                let mut spec = base_spec;
                 for tok in tokens {
                     if let Some(fw_str) = tok.strip_prefix("fw=") {
                         let fw_a: f64 = fw_str.parse().map_err(|_| {
@@ -1571,6 +1647,70 @@ impl LoadedRoboticsScene {
                             }
                         })?;
                         spec = spec.with_field_weakening_current_a(fw_a);
+                    } else if let Some(fric_str) = tok.strip_prefix("fric=") {
+                        let scale: f64 = fric_str.parse().map_err(|_| {
+                            RoboticsImportError::InvalidParameter {
+                                field: "custom.text",
+                                detail: format!(
+                                    "invalid friction scale {tok:?} in {:?}",
+                                    entry.name
+                                ),
+                            }
+                        })?;
+                        spec = spec
+                            .with_scaled_friction(scale)
+                            .map_err(RoboticsWorldError::Drivetrain)?;
+                    } else if let Some(stiff_str) = tok.strip_prefix("stiff=") {
+                        let scale: f64 = stiff_str.parse().map_err(|_| {
+                            RoboticsImportError::InvalidParameter {
+                                field: "custom.text",
+                                detail: format!(
+                                    "invalid stiffness scale {tok:?} in {:?}",
+                                    entry.name
+                                ),
+                            }
+                        })?;
+                        spec = spec
+                            .with_scaled_stiffness(scale)
+                            .map_err(RoboticsWorldError::Drivetrain)?;
+                    } else if let Some(vbus_str) = tok.strip_prefix("vbus=") {
+                        let v_bus: f64 = vbus_str.parse().map_err(|_| {
+                            RoboticsImportError::InvalidParameter {
+                                field: "custom.text",
+                                detail: format!("invalid bus voltage {tok:?} in {:?}", entry.name),
+                            }
+                        })?;
+                        spec.motor.bus_voltage_v = v_bus;
+                    } else if let Some(kt_str) = tok.strip_prefix("kt=") {
+                        let kt: f64 = kt_str.parse().map_err(|_| {
+                            RoboticsImportError::InvalidParameter {
+                                field: "custom.text",
+                                detail: format!("invalid torque constant {tok:?} in {:?}", entry.name),
+                            }
+                        })?;
+                        let ke_ratio =
+                            spec.motor.back_emf_v_s_per_rad / spec.motor.torque_constant_nm_per_a;
+                        spec.motor.torque_constant_nm_per_a = kt;
+                        spec.motor.back_emf_v_s_per_rad = kt * ke_ratio;
+                    } else if let Some(ld_str) = tok.strip_prefix("ld=") {
+                        let l_d: f64 = ld_str.parse().map_err(|_| {
+                            RoboticsImportError::InvalidParameter {
+                                field: "custom.text",
+                                detail: format!("invalid d-axis inductance {tok:?} in {:?}", entry.name),
+                            }
+                        })?;
+                        spec = spec.with_d_inductance_h(l_d);
+                    } else if let Some(brake_str) = tok.strip_prefix("brake=") {
+                        let brake_nm: f64 = brake_str.parse().map_err(|_| {
+                            RoboticsImportError::InvalidParameter {
+                                field: "custom.text",
+                                detail: format!(
+                                    "invalid holding brake torque {tok:?} in {:?}",
+                                    entry.name
+                                ),
+                            }
+                        })?;
+                        spec = spec.with_holding_brake_torque_nm(brake_nm);
                     } else if let Some(enc_str) = tok.strip_prefix("enc=") {
                         let mut parts = enc_str.split(',');
                         let m_bits: u8 = parts
@@ -1598,13 +1738,20 @@ impl LoadedRoboticsScene {
                         return Err(RoboticsImportError::InvalidParameter {
                             field: "custom.text",
                             detail: format!(
-                                "unknown drivetrain modifier {tok:?} in {:?} (expected fw=<A> or enc=<m>[,<o>])",
+                                "unknown drivetrain modifier {tok:?} in {:?} (expected fw, enc, fric, stiff, vbus, kt, ld, or brake)",
                                 entry.name
                             ),
                         });
                     }
                 }
-                self.add_joint_drivetrain_by_name(joint_or_body, spec)?;
+                let dt_idx = self.add_joint_drivetrain_by_name(joint_or_body, spec)?;
+                if let Some(slot) = self.drivetrain_export_meta.get_mut(dt_idx) {
+                    *slot = Some(DrivetrainExportMeta {
+                        custom_name: entry.name.clone(),
+                        preset_name: preset_name.to_owned(),
+                        base_spec,
+                    });
+                }
             } else if entry.name == "fs_shared_dc_bus" {
                 if saw_shared_bus {
                     return Err(RoboticsImportError::InvalidParameter {
@@ -1761,6 +1908,42 @@ impl LoadedRoboticsScene {
                 dst.interp = src.interp.clone();
                 dst.delay_s = src.delay_s;
                 dst.extra_params = src.extra_params.clone();
+            }
+        }
+
+        // 5c. Synchronize live preset-backed drivetrains & shared DC battery bus into `<custom><text>`.
+        if self.drivetrain_export_meta.iter().any(Option::is_some) {
+            doc.custom
+                .text
+                .retain(|t| !t.name.starts_with("fs_drivetrain:"));
+            for (idx, meta_opt) in self.drivetrain_export_meta.iter().enumerate() {
+                if let (Some(meta), Some(live)) = (meta_opt, self.world.drivetrain_spec(idx)) {
+                    doc.custom.text.push(MjcfCustomText {
+                        name: meta.custom_name.clone(),
+                        data: format_drivetrain_custom_data(meta, live),
+                    });
+                }
+            }
+        }
+        if self.world.shared_dc_bus_state().is_none() {
+            doc.custom.text.retain(|t| t.name != "fs_shared_dc_bus");
+        } else if let (Some(preset), Some(st)) = (
+            &self.shared_dc_bus_export_preset,
+            self.world.shared_dc_bus_state(),
+        ) {
+            let payload = format!("{preset} {}", st.soc_fraction);
+            if let Some(existing) = doc
+                .custom
+                .text
+                .iter_mut()
+                .find(|t| t.name == "fs_shared_dc_bus")
+            {
+                existing.data = payload;
+            } else {
+                doc.custom.text.push(MjcfCustomText {
+                    name: "fs_shared_dc_bus".to_owned(),
+                    data: payload,
+                });
             }
         }
 
@@ -2264,7 +2447,9 @@ impl LoadedRoboticsScene {
                 context: "add_joint_drivetrain",
                 name: joint_or_body_name.to_owned(),
             })?;
-        Ok(self.world.add_joint_drivetrain(link_index, spec)?)
+        let idx = self.world.add_joint_drivetrain(link_index, spec)?;
+        self.drivetrain_export_meta.push(None);
+        Ok(idx)
     }
 
     /// Attach a canonical representative real-world actuator preset by name
@@ -2280,12 +2465,32 @@ impl LoadedRoboticsScene {
                 detail: format!(
                     "unknown drivetrain preset {preset_name:?}; expected one of \
                      harmonic_csf_20_100, optimus_rotary_shoulder, optimus_linear_knee, \
-                     unitree_g1_qdd_knee, unitree_go2_qdd_hip, cycloidal_hip, \
-                     optimus_hand_tendon_flexor, optimus_hand_tendon_extensor"
+                     unitree_g1_qdd_knee, unitree_go2_qdd_hip, unitree_h1_m107_ipm_knee, \
+                     cycloidal_hip, optimus_hand_tendon_flexor, optimus_hand_tendon_extensor"
                 ),
             }
         })?;
-        self.add_joint_drivetrain_by_name(joint_or_body_name, spec)
+        let idx = self.add_joint_drivetrain_by_name(joint_or_body_name, spec)?;
+        let base_name = format!("fs_drivetrain:{joint_or_body_name}");
+        let mut custom_name = base_name.clone();
+        let mut suffix = 2usize;
+        while self
+            .drivetrain_export_meta
+            .iter()
+            .flatten()
+            .any(|m| m.custom_name == custom_name)
+        {
+            custom_name = format!("{base_name}#{suffix}");
+            suffix += 1;
+        }
+        if let Some(slot) = self.drivetrain_export_meta.get_mut(idx) {
+            *slot = Some(DrivetrainExportMeta {
+                custom_name,
+                preset_name: preset_name.trim().to_ascii_lowercase(),
+                base_spec: spec,
+            });
+        }
+        Ok(idx)
     }
 
     /// Number of electromechanical joint drivetrains attached to [`Self::world`].
@@ -2348,7 +2553,9 @@ impl LoadedRoboticsScene {
         spec: SharedDcBusSpec,
         initial_soc_fraction: f64,
     ) -> Result<(), RoboticsWorldError> {
-        self.world.set_shared_dc_bus(spec, initial_soc_fraction)
+        self.world.set_shared_dc_bus(spec, initial_soc_fraction)?;
+        self.shared_dc_bus_export_preset = None;
+        Ok(())
     }
 
     /// Attach a canonical humanoid battery pack preset by name (`"optimus_52v_pack"`,
@@ -2367,7 +2574,9 @@ impl LoadedRoboticsScene {
                 ),
             }
         })?;
-        Ok(self.world.set_shared_dc_bus(spec, initial_soc_fraction)?)
+        self.world.set_shared_dc_bus(spec, initial_soc_fraction)?;
+        self.shared_dc_bus_export_preset = Some(preset_name.trim().to_ascii_lowercase());
+        Ok(())
     }
 
     /// Overwrite the live [`SharedDcBusState`] on the attached shared DC bus.
@@ -2381,6 +2590,7 @@ impl LoadedRoboticsScene {
     /// Detach any shared DC battery bus from [`Self::world`].
     pub fn clear_shared_dc_bus(&mut self) {
         self.world.clear_shared_dc_bus();
+        self.shared_dc_bus_export_preset = None;
     }
 
     /// Inspect the attached [`SharedDcBusSpec`], if any.
@@ -5613,7 +5823,20 @@ impl LoadedRoboticsScene {
                         }
                     }
                 }
-                let inv_res = self.world.inverse_discrete(dt_s, &eval.command, a_in);
+                let folded_cmd = if self.world.drivetrain_count() > 0 {
+                    match self.world.fold_drivetrains_command(dt_s, &eval.command) {
+                        Ok(cmd) => cmd,
+                        Err(err) => {
+                            for &(gid, prev) in &saved_adh {
+                                let _ = self.world.set_geom_adhesion(gid, prev);
+                            }
+                            return Err(err.into());
+                        }
+                    }
+                } else {
+                    eval.command
+                };
+                let inv_res = self.world.inverse_discrete(dt_s, &folded_cmd, a_in);
                 for &(gid, prev) in &saved_adh {
                     let _ = self.world.set_geom_adhesion(gid, prev);
                 }
@@ -14187,6 +14410,172 @@ endsolid unit_cube
                 &RoboticsImportOptions::default(),
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn mjcf_wave114_lossless_drivetrain_bus_export_roundtrip_brake_hold_and_fd_jacobians() {
+        let xml = r#"<mujoco model="wave114_roundtrip">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="upper" pos="0 0 1.2">
+      <joint name="shoulder" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" fromto="0 0 0 0.35 0 0" size="0.04" mass="2.2"/>
+      <body name="forearm" pos="0.35 0 0">
+        <joint name="knee" type="hinge" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 0 0.30 0 0" size="0.035" mass="1.8"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>"#;
+
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load base arm");
+
+        // 1. Runtime-attach Optimus rotary shoulder + Unitree H1 M107 IPM knee + shared 52V pack,
+        //    mutate SysID-style parameters (`fric`, `stiff`, `vbus`, `kt`, `fw`, `ld`, `brake`, `enc`),
+        //    step to draw battery SoC, and prove LOSSLESS MJCF export -> reload round-trip!
+        let d0 = sc
+            .add_joint_drivetrain_preset_by_name("shoulder", "optimus_rotary_shoulder")
+            .unwrap();
+        let d1 = sc
+            .add_joint_drivetrain_preset_by_name("knee", "unitree_h1_m107_ipm_knee")
+            .unwrap();
+        let mut s0 = sc
+            .drivetrain_spec(d0)
+            .unwrap()
+            .with_scaled_friction(1.65)
+            .unwrap()
+            .with_scaled_stiffness(0.72)
+            .unwrap()
+            .with_field_weakening_current_a(12.0)
+            .with_d_inductance_h(1.8e-4)
+            .with_holding_brake_torque_nm(1.15)
+            .with_encoder_bits(14, 19);
+        s0.motor.bus_voltage_v = 50.5;
+        s0.motor.torque_constant_nm_per_a = 0.125;
+        s0.motor.back_emf_v_s_per_rad = 0.125;
+        sc.set_drivetrain_spec(d0, s0).unwrap();
+        sc.set_shared_dc_bus_preset("optimus_52v_pack", 0.80)
+            .unwrap();
+        sc.set_drivetrain_command(
+            d0,
+            DrivetrainCommand::MotorEncoderPd {
+                target_q: -0.35,
+                target_qd: 0.0,
+                kp_joint: 200.0,
+                kd_joint: 18.0,
+                ff_torque: 0.0,
+            },
+        )
+        .unwrap();
+        sc.set_drivetrain_command(d1, DrivetrainCommand::JointTorque(35.0))
+            .unwrap();
+        for _ in 0..20 {
+            sc.step_ctrl_default(&[]).expect("step before export");
+        }
+        let soc_before = sc.shared_dc_bus_state().unwrap().soc_fraction;
+        assert!(soc_before < 0.80);
+
+        let exported = sc.export_mjcf_str(false).expect("export runtime drivetrains");
+        let reloaded = LoadedRoboticsScene::from_mjcf_str(
+            &exported,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload exported runtime drivetrains");
+        assert_eq!(reloaded.drivetrain_count(), 2);
+        let rs0 = reloaded.drivetrain_spec(0).unwrap();
+        assert!((rs0.friction.coulomb_nm - s0.friction.coulomb_nm).abs() < 1.0e-10);
+        assert!(
+            (transmission_base_stiffness(&rs0.transmission)
+                - transmission_base_stiffness(&s0.transmission))
+            .abs()
+                < 1.0e-6
+        );
+        assert!((rs0.motor.bus_voltage_v - 50.5).abs() < 1.0e-10);
+        assert!((rs0.motor.torque_constant_nm_per_a - 0.125).abs() < 1.0e-10);
+        assert!((rs0.motor.back_emf_v_s_per_rad - 0.125).abs() < 1.0e-10);
+        assert!((rs0.motor.max_field_weakening_current_a - 12.0).abs() < 1.0e-10);
+        assert!((rs0.motor.d_inductance_h - 1.8e-4).abs() < 1.0e-12);
+        assert!((rs0.holding_brake_torque_nm - 1.15).abs() < 1.0e-10);
+        assert_eq!(rs0.motor_encoder_bits, 14);
+        assert_eq!(rs0.output_encoder_bits, 19);
+        assert_eq!(
+            *reloaded.drivetrain_spec(1).unwrap(),
+            DrivetrainSpec::unitree_h1_m107_ipm_knee_class()
+        );
+        assert!(
+            (reloaded.shared_dc_bus_state().unwrap().soc_fraction - soc_before).abs() < 1.0e-10,
+            "exported MJCF must preserve live battery SoC across reload"
+        );
+
+        // Detaching shared DC bus must remove `fs_shared_dc_bus` on export!
+        sc.clear_shared_dc_bus();
+        let exported_nobus = sc.export_mjcf_str(false).expect("export without bus");
+        let reloaded_nobus = LoadedRoboticsScene::from_mjcf_str(
+            &exported_nobus,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload without bus");
+        assert!(reloaded_nobus.shared_dc_bus_spec().is_none());
+
+        // 2. Fresh-eyes Bug A4 regression: `RoboticsWorld::transition_fd`, `RoboticsWorld::inverse_fd`,
+        //    and `LoadedRoboticsScene::inverse_fd` must faithfully include attached drivetrains!
+        let zero_cmd = WorldCommand::zero(2);
+        let lin_w = sc
+            .world
+            .transition_fd(sc.default_dt_s, &zero_cmd, TransitionFdConfig::default())
+            .expect("world transition_fd with drivetrains");
+        let lin_sc = sc
+            .transition_fd(sc.default_dt_s, &[], TransitionFdConfig::default())
+            .expect("scene transition_fd with drivetrains");
+        for (a, b) in lin_w.a.iter().zip(lin_sc.a.iter()) {
+            assert!(
+                (a - b).abs() < 1.0e-9,
+                "world and scene transition_fd with drivetrains must match: {a} vs {b}"
+            );
+        }
+        let inv_w = sc
+            .world
+            .inverse_fd(sc.default_dt_s, &zero_cmd, &[0.0, 0.0], InverseFdConfig::default())
+            .expect("world inverse_fd with drivetrains");
+        let inv_sc = sc
+            .inverse_fd(sc.default_dt_s, &[], &[0.0, 0.0], InverseFdConfig::default())
+            .expect("scene inverse_fd with drivetrains");
+        for (a, b) in inv_w.df_dv.iter().zip(inv_sc.df_dv.iter()) {
+            assert!(
+                (a - b).abs() < 1.0e-9,
+                "world and scene inverse_fd df_dv must match: {a} vs {b}"
+            );
+        }
+        assert!(
+            inv_sc.df_dv[0].abs() > 1.0e-2,
+            "folded drivetrain tangent damping must appear in inverse_fd df_dv[0,0], got {}",
+            inv_sc.df_dv[0]
+        );
+
+        // 3. Power-off failsafe mechanical holding brake (`DrivetrainCommand::BrakeHold`) holds
+        //    the heavy arm statically against gravity at ZERO electrical energy!
+        sc.reset_to_neutral().expect("reset neutral");
+        sc.set_drivetrain_command(d0, DrivetrainCommand::BrakeHold)
+            .unwrap();
+        sc.set_drivetrain_command(d1, DrivetrainCommand::BrakeHold)
+            .unwrap();
+        for _ in 0..40 {
+            sc.step_ctrl_default(&[]).expect("step brake hold");
+            assert_eq!(sc.last_drivetrain_receipt(d0).unwrap().electrical_input_j, 0.0);
+            assert_eq!(sc.last_drivetrain_receipt(d1).unwrap().electrical_input_j, 0.0);
+        }
+        assert!(
+            sc.world.qpos()[0].abs() < 0.01 && sc.last_drivetrain_receipt(d0).unwrap().is_sticking,
+            "BrakeHold must hold shoulder statically against gravity at 0 W: q={}",
+            sc.world.qpos()[0]
         );
     }
 }

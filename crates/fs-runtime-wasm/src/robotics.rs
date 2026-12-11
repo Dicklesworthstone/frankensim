@@ -2073,6 +2073,16 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("drivetrain-command-failed", "drivetrain", e.to_string()))
     }
 
+    /// Engage the actuator's power-off spring-applied electromagnetic mechanical holding
+    /// brake on drivetrain `idx` (`0 W` electrical draw; slips deterministically under
+    /// exact Moreau stick-slip if external load exceeds `holding_brake_torque_nm`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setDrivetrainBrakeHold))]
+    pub fn set_drivetrain_brake_hold(&mut self, idx: usize) -> Result<(), String> {
+        self.scene
+            .set_drivetrain_command(idx, DrivetrainCommand::BrakeHold)
+            .map_err(|e| robotics_err("drivetrain-command-failed", "drivetrain", e.to_string()))
+    }
+
     /// Export live electromechanical state & last-step telemetry for drivetrain `idx` as canonical JSON.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = drivetrainTelemetryJson))]
     pub fn drivetrain_telemetry_json(&self, idx: usize) -> Result<String, String> {
@@ -2404,8 +2414,9 @@ pub(crate) fn serialize_drivetrain_telemetry_json(
     if let Some(rec) = receipt {
         let _ = write!(
             out,
-            ",\"hasReceipt\":true,\"outputTorqueNm\":{},\"fieldWeakeningCurrentA\":{},\"transmissionDeflection\":{},\"kteError\":{},\"momentArm\":{},\"thermalDeratingFactor\":{},\"totalDissipatedJ\":{},\"electricalInputJ\":{},\"isSticking\":{},\"isBackdriving\":{},\"voltageLimited\":{},\"inBacklashOrSlack\":{},\"ratchetingOrOverloadClipped\":{}",
+            ",\"hasReceipt\":true,\"outputTorqueNm\":{},\"dualEncoderTorqueNm\":{},\"fieldWeakeningCurrentA\":{},\"transmissionDeflection\":{},\"kteError\":{},\"momentArm\":{},\"thermalDeratingFactor\":{},\"totalDissipatedJ\":{},\"electricalInputJ\":{},\"isSticking\":{},\"isBackdriving\":{},\"voltageLimited\":{},\"inBacklashOrSlack\":{},\"ratchetingOrOverloadClipped\":{}",
             rec.output_torque_nm,
+            rec.dual_encoder_estimated_torque_nm,
             rec.field_weakening_current_a,
             rec.transmission_deflection,
             rec.kte_error,
@@ -3431,7 +3442,11 @@ mod tests {
         let tel_end = rt.drivetrain_telemetry_json(id).expect("telemetry json");
         let bus_end = rt.shared_dc_bus_telemetry_json().expect("bus telemetry json");
         assert!(q_end < -0.15, "harmonic shoulder must lift arm in WASM scene: q={q_end}");
-        assert!(tel_end.contains("\"hasReceipt\":true") && tel_end.contains("\"windingTempK\":"));
+        assert!(
+            tel_end.contains("\"hasReceipt\":true")
+                && tel_end.contains("\"dualEncoderTorqueNm\":")
+                && tel_end.contains("\"windingTempK\":")
+        );
         assert!(bus_end.contains("\"attached\":true") && bus_end.contains("\"hasReceipt\":true"));
 
         // Scrub back to mid-frame and replay 40 steps -> 0-ULP bit-identical!
@@ -3444,6 +3459,17 @@ mod tests {
         assert_eq!(
             rt.shared_dc_bus_telemetry_json().expect("bus replay"),
             bus_end
+        );
+
+        // Engage power-off mechanical holding brake (`setDrivetrainBrakeHold`) -> 0 W draw & sticks!
+        rt.set_drivetrain_brake_hold(id).expect("engage brake hold");
+        for _ in 0..20 {
+            rt.step_ctrl_default(&[]).expect("step brake hold");
+        }
+        let tel_brake = rt.drivetrain_telemetry_json(id).expect("brake telemetry");
+        assert!(
+            tel_brake.contains("\"isSticking\":true"),
+            "BrakeHold must stick shoulder statically in WASM: {tel_brake}"
         );
     }
 }

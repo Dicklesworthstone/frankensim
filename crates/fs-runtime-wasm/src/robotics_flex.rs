@@ -2132,6 +2132,15 @@ impl WasmFlexRoboticsScene {
             .map_err(|e| flex_err("drivetrain-command-failed", "drivetrain", e.to_string()))
     }
 
+    /// Engage the actuator's power-off spring-applied electromagnetic mechanical holding
+    /// brake on drivetrain `idx` (`0 W` electrical draw).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setDrivetrainBrakeHold))]
+    pub fn set_drivetrain_brake_hold(&mut self, idx: usize) -> Result<(), String> {
+        self.inner
+            .set_drivetrain_command(idx, DrivetrainCommand::BrakeHold)
+            .map_err(|e| flex_err("drivetrain-command-failed", "drivetrain", e.to_string()))
+    }
+
     /// Export live electromechanical state & last-step telemetry for drivetrain `idx` as canonical JSON.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = drivetrainTelemetryJson))]
     pub fn drivetrain_telemetry_json(&self, idx: usize) -> Result<String, String> {
