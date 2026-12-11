@@ -780,8 +780,10 @@ impl TreeSparseFactor {
             }
             let row = self.pattern.row(i);
             let x_i = output[i];
-            for address in row.start..row.end - 1 {
-                output[self.pattern.col_ind[address]] -= self.values[address] * x_i;
+            let cols = &self.pattern.col_ind[row.start..row.end - 1];
+            let vals = &self.values[row.start..row.end - 1];
+            for (&col, &val) in cols.iter().zip(vals.iter()) {
+                output[col] -= val * x_i;
             }
         }
         for i in 0..nv {
@@ -795,8 +797,10 @@ impl TreeSparseFactor {
             }
             let row = self.pattern.row(i);
             let mut x_i = output[i];
-            for address in row.start..row.end - 1 {
-                x_i -= self.values[address] * output[self.pattern.col_ind[address]];
+            let cols = &self.pattern.col_ind[row.start..row.end - 1];
+            let vals = &self.values[row.start..row.end - 1];
+            for (&col, &val) in cols.iter().zip(vals.iter()) {
+                x_i -= val * output[col];
             }
             validate_slice(&[x_i], "tree_sparse.solution")?;
             output[i] = x_i;
@@ -857,8 +861,10 @@ impl TreeSparseFactor {
         for i in (0..x.len()).rev() {
             let row = self.pattern.row(i);
             let x_i = x[i];
-            for address in row.start..row.end - 1 {
-                x[self.pattern.col_ind[address]] -= self.values[address] * x_i;
+            let cols = &self.pattern.col_ind[row.start..row.end - 1];
+            let vals = &self.values[row.start..row.end - 1];
+            for (&col, &val) in cols.iter().zip(vals.iter()) {
+                x[col] -= val * x_i;
             }
         }
     }
@@ -871,8 +877,10 @@ impl TreeSparseFactor {
         for i in 0..x.len() {
             let row = self.pattern.row(i);
             let mut x_i = x[i];
-            for address in row.start..row.end - 1 {
-                x_i -= self.values[address] * x[self.pattern.col_ind[address]];
+            let cols = &self.pattern.col_ind[row.start..row.end - 1];
+            let vals = &self.values[row.start..row.end - 1];
+            for (&col, &val) in cols.iter().zip(vals.iter()) {
+                x_i -= val * x[col];
             }
             x[i] = x_i;
         }

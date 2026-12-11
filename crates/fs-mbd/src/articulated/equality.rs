@@ -668,6 +668,60 @@ pub struct ConstrainedForwardDynamics {
     pub evaluation: EqualityEvaluation,
 }
 
+/// Caller-owned reusable workspace for zero-allocation repeated equality evaluation.
+///
+/// Caches pre-compiled [`CompiledTendon`] plans for `TendonPoly` constraints,
+/// reusable [`TendonWorkspace`] scratch, temporary row buffers, and a staging
+/// [`EqualityEvaluation`] swapped atomically into `out` on success so failed
+/// evaluations never corrupt the caller's previous output.
+#[derive(Debug, Clone, Default)]
+pub struct EqualityWorkspace {
+    row_buf: Vec<f64>,
+    staging: EqualityEvaluation,
+    tendon_ws_a: Option<TendonWorkspace>,
+    tendon_ws_b: Option<TendonWorkspace>,
+    cached_model_shape: Option<(usize, usize)>,
+    compiled_tendons: Vec<Option<CachedTendonPoly>>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedTendonPoly {
+    spec_a: TendonSpec,
+    comp_a: CompiledTendon,
+    spec_b: Option<(TendonSpec, CompiledTendon)>,
+}
+
+impl EqualityWorkspace {
+    /// Allocate an empty reusable workspace (populated lazily on first use).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Clear cached compiled tendon plans (e.g., if the caller swapped models
+    /// with identical link/DoF counts but different joint layouts).
+    pub fn invalidate_cache(&mut self) {
+        self.cached_model_shape = None;
+        self.compiled_tendons.clear();
+        self.tendon_ws_a = None;
+        self.tendon_ws_b = None;
+    }
+
+    fn prepare_for_model(&mut self, model: &ArticulatedModel, n_constraints: usize) {
+        let shape = (model.link_count(), model.dof_count());
+        if self.cached_model_shape != Some(shape) {
+            self.cached_model_shape = Some(shape);
+            self.compiled_tendons.clear();
+            self.tendon_ws_a = None;
+            self.tendon_ws_b = None;
+        }
+        if self.compiled_tendons.len() != n_constraints {
+            self.compiled_tendons.resize(n_constraints, None);
+        }
+        self.row_buf.resize(model.dof_count(), 0.0);
+    }
+}
+
 /// Evaluate all active constraints in `set`, returning residuals `cpos`, `cvel`,
 /// analytical Jacobian `J(q)`, and convective acceleration `Jdot(q, qvel) * qvel`.
 ///
@@ -681,8 +735,9 @@ pub fn evaluate_equalities(
     qvel: &[f64],
     set: &EqualitySet,
 ) -> Result<EqualityEvaluation, ArticulatedError> {
+    let mut ws = EqualityWorkspace::default();
     let mut out = EqualityEvaluation::default();
-    evaluate_equalities_into(model, base, qpos, qvel, set, &mut out)?;
+    evaluate_equalities_with_workspace_into(model, base, qpos, qvel, set, &mut ws, &mut out)?;
     Ok(out)
 }
 
@@ -691,13 +746,33 @@ pub fn evaluate_equalities(
 /// # Errors
 /// Refuses invalid model state, malformed constraints, degenerate zero distance
 /// separation, row-budget overflow, or non-finite derived quantities.
-#[allow(clippy::too_many_lines)]
 pub fn evaluate_equalities_into(
     model: &ArticulatedModel,
     base: BaseState,
     qpos: &[f64],
     qvel: &[f64],
     set: &EqualitySet,
+    out: &mut EqualityEvaluation,
+) -> Result<(), ArticulatedError> {
+    let mut ws = EqualityWorkspace::default();
+    evaluate_equalities_with_workspace_into(model, base, qpos, qvel, set, &mut ws, out)
+}
+
+/// Workspace-reusing variant of [`evaluate_equalities_into`] that caches compiled
+/// `TendonPoly` tendons, [`TendonWorkspace`] scratch, and staging buffers across
+/// steps for zero-allocation steady-state evaluation.
+///
+/// # Errors
+/// Refuses invalid model state, malformed constraints, degenerate zero distance
+/// separation, row-budget overflow, or non-finite derived quantities.
+#[allow(clippy::too_many_lines)]
+pub fn evaluate_equalities_with_workspace_into(
+    model: &ArticulatedModel,
+    base: BaseState,
+    qpos: &[f64],
+    qvel: &[f64],
+    set: &EqualitySet,
+    ws: &mut EqualityWorkspace,
     out: &mut EqualityEvaluation,
 ) -> Result<(), ArticulatedError> {
     let active_rows = set.validate(model)?;
@@ -764,9 +839,16 @@ pub fn evaluate_equalities_into(
     let empty_poses: [Se3; 0] = [];
     let empty_twists: [Twist; 0] = [];
 
-    let mut result = EqualityEvaluation::default();
-    result.clear_and_reserve(active_rows, nv);
-    let mut row_buf = vec![0.0; nv];
+    ws.prepare_for_model(model, set.constraints.len());
+    ws.staging.clear_and_reserve(active_rows, nv);
+    let EqualityWorkspace {
+        row_buf,
+        staging: result,
+        tendon_ws_a,
+        tendon_ws_b,
+        compiled_tendons,
+        ..
+    } = ws;
 
     for (index, (constraint, &active)) in set.constraints.iter().zip(&set.eq_active).enumerate() {
         if !active {
@@ -808,10 +890,10 @@ pub fn evaluate_equalities_into(
                         *entry = vec3_component(jpa - jpb, axis);
                     }
                     push_row(
-                        &mut result,
+                        result,
                         cp[axis],
                         cv[axis],
-                        &row_buf,
+                        row_buf,
                         jdv[axis],
                         true,
                         index,
@@ -855,10 +937,10 @@ pub fn evaluate_equalities_into(
                         *entry = vec3_component(jpa - jpb, axis);
                     }
                     push_row(
-                        &mut result,
+                        result,
                         cp_p[axis],
                         cv_p[axis],
-                        &row_buf,
+                        row_buf,
                         jdv_p[axis],
                         true,
                         index,
@@ -916,7 +998,7 @@ pub fn evaluate_equalities_into(
                 }
                 for axis in 0..3 {
                     push_row(
-                        &mut result,
+                        result,
                         cp_r[axis],
                         cv_r[axis],
                         &rot_rows[axis],
@@ -970,7 +1052,7 @@ pub fn evaluate_equalities_into(
                     };
                     *entry = normal.dot(jpa - jpb);
                 }
-                push_row(&mut result, cpos, cvel, &row_buf, jdot_qvel, true, index);
+                push_row(result, cpos, cvel, row_buf, jdot_qvel, true, index);
             }
             EqualityConstraint::JointPoly {
                 link_a,
@@ -998,10 +1080,10 @@ pub fn evaluate_equalities_into(
                     let cvel = va_val - dpoly * vb_val;
                     row_buf[vb_adr] = -dpoly;
                     let jdot_qvel = -d2poly * vb_val * vb_val;
-                    push_row(&mut result, cpos, cvel, &row_buf, jdot_qvel, true, index);
+                    push_row(result, cpos, cvel, row_buf, jdot_qvel, true, index);
                 } else {
                     let cpos = (qa_val - *ref0) - coeffs[0];
-                    push_row(&mut result, cpos, va_val, &row_buf, 0.0, true, index);
+                    push_row(result, cpos, va_val, row_buf, 0.0, true, index);
                 }
             }
             EqualityConstraint::TendonPoly {
@@ -1027,23 +1109,55 @@ pub fn evaluate_equalities_into(
                         body_twist: &empty_twists,
                     }
                 };
-                let comp_a =
-                    CompiledTendon::compile(model, tendon_a.kinematic_only()).map_err(|_| {
-                        ArticulatedError::InvalidEquality {
+                let needs_recompile = match &compiled_tendons[index] {
+                    Some(cached) => {
+                        let a_match = cached.spec_a == **tendon_a;
+                        let b_match = match (&cached.spec_b, tendon_b) {
+                            (Some((sb, _)), Some(tb)) => *sb == **tb,
+                            (None, None) => true,
+                            _ => false,
+                        };
+                        !(a_match && b_match)
+                    }
+                    None => true,
+                };
+                if needs_recompile {
+                    let comp_a = CompiledTendon::compile(model, tendon_a.kinematic_only())
+                        .map_err(|_| ArticulatedError::InvalidEquality {
                             index,
                             reason: "TendonPoly tendon_a failed compilation",
-                        }
-                    })?;
-                let mut ws_a = TendonWorkspace::for_model(model, 8);
+                        })?;
+                    let spec_b = if let Some(tb) = tendon_b {
+                        let comp_b = CompiledTendon::compile(model, tb.kinematic_only()).map_err(
+                            |_| ArticulatedError::InvalidEquality {
+                                index,
+                                reason: "TendonPoly tendon_b failed compilation",
+                            },
+                        )?;
+                        Some(((**tb).clone(), comp_b))
+                    } else {
+                        None
+                    };
+                    compiled_tendons[index] = Some(CachedTendonPoly {
+                        spec_a: (**tendon_a).clone(),
+                        comp_a,
+                        spec_b,
+                    });
+                }
+                let cached = compiled_tendons[index]
+                    .as_ref()
+                    .expect("tendon poly cache populated");
+                let ws_a = tendon_ws_a
+                    .get_or_insert_with(|| TendonWorkspace::for_model(model, 8));
                 let ev_a = evaluate_tendon_with_jdot_into(
                     model,
                     base,
                     &kin_ref,
                     qpos,
                     qvel,
-                    &comp_a,
+                    &cached.comp_a,
                     0.0,
-                    &mut ws_a,
+                    ws_a,
                     None,
                     true,
                 )
@@ -1059,24 +1173,18 @@ pub fn evaluate_equalities_into(
                 {
                     row_buf[col] = val;
                 }
-                if let Some(tb) = tendon_b {
-                    let comp_b =
-                        CompiledTendon::compile(model, tb.kinematic_only()).map_err(|_| {
-                            ArticulatedError::InvalidEquality {
-                                index,
-                                reason: "TendonPoly tendon_b failed compilation",
-                            }
-                        })?;
-                    let mut ws_b = TendonWorkspace::for_model(model, 8);
+                if let Some((_, ref comp_b)) = cached.spec_b {
+                    let ws_b = tendon_ws_b
+                        .get_or_insert_with(|| TendonWorkspace::for_model(model, 8));
                     let ev_b = evaluate_tendon_with_jdot_into(
                         model,
                         base,
                         &kin_ref,
                         qpos,
                         qvel,
-                        &comp_b,
+                        comp_b,
                         0.0,
-                        &mut ws_b,
+                        ws_b,
                         None,
                         true,
                     )
@@ -1101,14 +1209,14 @@ pub fn evaluate_equalities_into(
                     let jdot_qvel = ev_a.jdot_qvel
                         - dpoly * ev_b.jdot_qvel
                         - d2poly * ev_b.velocity * ev_b.velocity;
-                    push_row(&mut result, cpos, cvel, &row_buf, jdot_qvel, true, index);
+                    push_row(result, cpos, cvel, row_buf, jdot_qvel, true, index);
                 } else {
                     let cpos = (ev_a.length - *ref0) - coeffs[0];
                     push_row(
-                        &mut result,
+                        result,
                         cpos,
                         ev_a.velocity,
-                        &row_buf,
+                        row_buf,
                         ev_a.jdot_qvel,
                         true,
                         index,
@@ -1136,7 +1244,7 @@ pub fn evaluate_equalities_into(
                     let v_col = col.linear + col.angular.cross(*point_local);
                     *entry = unit_dir.dot(v_col);
                 }
-                push_row(&mut result, 0.0, cvel, &row_buf, jdot_qvel, false, index);
+                push_row(result, 0.0, cvel, row_buf, jdot_qvel, false, index);
             }
             EqualityConstraint::PfaffianRow { coefficients, rhs } => {
                 let mut dot = 0.0;
@@ -1144,7 +1252,7 @@ pub fn evaluate_equalities_into(
                     dot += *c * *v;
                 }
                 push_row(
-                    &mut result,
+                    result,
                     0.0,
                     dot - *rhs,
                     coefficients,
@@ -1160,7 +1268,7 @@ pub fn evaluate_equalities_into(
     validate_slice(&result.cvel, "equality.cvel")?;
     validate_slice(&result.jacobian, "equality.jacobian")?;
     validate_slice(&result.jdot_qvel, "equality.jdot_qvel")?;
-    *out = result;
+    std::mem::swap(out, result);
     Ok(())
 }
 
