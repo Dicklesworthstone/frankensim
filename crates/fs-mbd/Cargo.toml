@@ -22,6 +22,7 @@ fs-phs = { path = "../fs-phs" }
 fs-ports = { path = "../fs-ports" }
 fs-simd = { path = "../fs-simd" }
 fs-solver = { path = "../fs-solver", default-features = false }
+fs-sparse = { path = "../fs-sparse" }
 fs-time = { path = "../fs-time" }
 fs-tribo = { path = "../fs-tribo" }
 
