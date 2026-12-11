@@ -13,7 +13,8 @@
 use core::fmt::Write as _;
 
 use fs_ga::{Quat, Se3, So3, Vec3};
-use fs_mbd::articulated::{BaseState, FluidMedium, forward_kinematics};
+use fs_mbd::articulated::fluid::FluidMedium;
+use fs_mbd::articulated::{BaseState, forward_kinematics};
 use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_import::{
