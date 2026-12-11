@@ -964,7 +964,11 @@ pub fn identify_robotics_scene(
                 })?;
                 let kind = scene.actuator_specs[actuator_idx].kind;
                 let min_lo = match kind {
-                    MjcfActuatorKind::Damper | MjcfActuatorKind::Adhesion => 0.0,
+                    MjcfActuatorKind::Position
+                    | MjcfActuatorKind::IntVelocity
+                    | MjcfActuatorKind::Velocity
+                    | MjcfActuatorKind::Damper
+                    | MjcfActuatorKind::Adhesion => 0.0,
                     _ => f64::NEG_INFINITY,
                 };
                 check_bounds("ActuatorGain", *bounds, min_lo)?;

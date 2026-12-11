@@ -290,6 +290,7 @@ pub struct LoadedFlexRoboticsCheckpoint {
     spring_drag: Option<FlexSpringDrag>,
     external_nodal_forces: BTreeMap<(usize, usize), [f64; 3]>,
     last_reaction_qfrc: Vec<f64>,
+    last_flex_contacts: Vec<FlexContactRecord>,
 }
 
 impl LoadedFlexRoboticsCheckpoint {
@@ -769,21 +770,24 @@ impl LoadedFlexRoboticsScene {
     }
 
     /// Update the live world gravity vector `[gx, gy, gz]` `[m/s^2]` across both the
-    /// articulated rigid world and every compiled 2D/3D `<flexcomp>` deformable.
+    /// articulated rigid world and every compiled 1D/2D/3D `<flexcomp>` deformable.
     pub fn set_gravity(&mut self, gravity_world: [f64; 3]) -> Result<(), FlexCompRuntimeError> {
         self.scene.world.set_gravity(gravity_world)?;
-        for fc in self
-            .flexcomps
-            .iter_mut()
-            .chain(self.initial_flexcomps.iter_mut())
-        {
+        Self::apply_gravity_to_flexcomps(&mut self.flexcomps, gravity_world);
+        Ok(())
+    }
+
+    fn apply_gravity_to_flexcomps(
+        flexcomps: &mut [CompiledMjcfFlexComp],
+        gravity_world: [f64; 3],
+    ) {
+        for fc in flexcomps {
             match fc {
                 CompiledMjcfFlexComp::Solid3d(s) => s.config.gravity_m_s2 = gravity_world,
                 CompiledMjcfFlexComp::Shell2d(s) => s.gravity_m_s2 = gravity_world,
                 CompiledMjcfFlexComp::Rod1d(r) => r.gravity_m_s2 = gravity_world,
             }
         }
-        Ok(())
     }
 
     /// Populate a backend-neutral [`DebugScene`] with rigid-world overlays, camera frustums,
@@ -1950,6 +1954,7 @@ impl LoadedFlexRoboticsScene {
             spring_drag: self.spring_drag,
             external_nodal_forces: self.external_nodal_forces.clone(),
             last_reaction_qfrc: self.last_reaction_qfrc.clone(),
+            last_flex_contacts: self.last_flex_contacts.clone(),
         }
     }
 
@@ -1980,7 +1985,7 @@ impl LoadedFlexRoboticsScene {
         self.external_nodal_forces = cp.external_nodal_forces.clone();
         self.last_reaction_qfrc = cp.last_reaction_qfrc.clone();
         self.last_flex_receipts.clear();
-        self.last_flex_contacts.clear();
+        self.last_flex_contacts = cp.last_flex_contacts.clone();
         Ok(())
     }
 
@@ -1999,6 +2004,8 @@ impl LoadedFlexRoboticsScene {
 
     fn reset_flex_state_only(&mut self) -> Result<(), FlexCompRuntimeError> {
         self.flexcomps = self.initial_flexcomps.clone();
+        let g = self.scene.world.config().gravity_world;
+        Self::apply_gravity_to_flexcomps(&mut self.flexcomps, g);
         self.al_multipliers.clear();
         self.self_al_multipliers.clear();
         self.flex_flex_al_multipliers.clear();

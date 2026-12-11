@@ -1681,6 +1681,7 @@ pub struct RoboticsWorldCheckpoint {
     last_pgs_receipt: Option<PgsNesterovReceipt>,
     last_island_step_receipt: CoupledIslandStepReceipt,
     geom_adhesions: Vec<f64>,
+    geom_frictions: Vec<(f64, Option<[f64; 5]>)>,
     geom_surface_vels: Vec<GeomSurfaceVelocity>,
     gravity_world: [f64; 3],
     joint_actuator_frc_ranges: Vec<Option<[f64; 2]>>,
@@ -3106,6 +3107,11 @@ impl RoboticsWorld {
                 .iter()
                 .map(|g| g.material.map_or(0.0, |m| m.adhesion_n))
                 .collect(),
+            geom_frictions: self
+                .geoms
+                .iter()
+                .map(|g| (g.friction_mu, g.material.map(|m| m.friction)))
+                .collect(),
             geom_surface_vels: self.geoms.iter().map(|g| g.surface_vel).collect(),
             gravity_world: self.config.gravity_world,
             joint_actuator_frc_ranges: self.joint_actuator_frc_ranges.clone(),
@@ -3158,6 +3164,7 @@ impl RoboticsWorld {
                     || c.geom_b.is_some_and(|g| g >= self.geoms.len())
             })
             || cp.geom_adhesions.len() > self.geoms.len()
+            || cp.geom_frictions.len() > self.geoms.len()
             || cp.geom_surface_vels.len() > self.geoms.len()
             || cp.joint_actuator_frc_ranges.len() != self.joint_actuator_frc_ranges.len()
         {
@@ -3207,6 +3214,21 @@ impl RoboticsWorld {
         self.last_total_adhesion_pull_n = cp.last_total_adhesion_pull_n;
         self.last_pgs_receipt = cp.last_pgs_receipt;
         self.last_island_step_receipt = cp.last_island_step_receipt;
+        for (gid, &(mu, mat_fric)) in cp.geom_frictions.iter().enumerate() {
+            self.geoms[gid].friction_mu = mu;
+            if let Some(fric) = mat_fric {
+                if let Some(ref mut mat) = self.geoms[gid].material {
+                    mat.friction = fric;
+                } else {
+                    let mut mat = self.geoms[gid].effective_material(&self.config);
+                    mat.friction = fric;
+                    self.geoms[gid].material = Some(mat);
+                }
+            } else if let Some(ref mut mat) = self.geoms[gid].material {
+                let default_fric = ContactMaterial::from_sliding_mu(mu).friction;
+                mat.friction = default_fric;
+            }
+        }
         for (gid, &adh) in cp.geom_adhesions.iter().enumerate() {
             if let Some(ref mut mat) = self.geoms[gid].material {
                 mat.adhesion_n = adh;

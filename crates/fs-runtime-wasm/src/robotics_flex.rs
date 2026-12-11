@@ -1845,7 +1845,8 @@ mod tests {
             "tactile grid normal integral {grid_fn} N must capture cloth weight"
         );
 
-        // Live geom friction & actuator PD gain mutators!
+        // Live geom friction & actuator PD gain mutators + checkpoint/restore + split-brain gravity guard!
+        let cp_settled = scene.checkpoint();
         assert!((scene.geom_friction("arm_box").unwrap()[0] - 0.6).abs() < 1e-12);
         scene.set_geom_sliding_friction("arm_box", 0.25).expect("set friction");
         assert!((scene.geom_friction("arm_box").unwrap()[0] - 0.25).abs() < 1e-12);
@@ -1857,5 +1858,45 @@ mod tests {
         scene.set_actuator_kv("arm_servo", 3.2).expect("set kv");
         assert!((scene.actuator_gain("arm_servo").unwrap() - 45.0).abs() < 1e-12);
         assert!((scene.actuator_kv("arm_servo").unwrap() - 3.2).abs() < 1e-12);
+
+        // Invert gravity & lift cloth off floor, then restore checkpoint -> contacts, touch grid,
+        // friction, actuator gains, and gravity must all roll back atomically!
+        scene.set_gravity(0.0, 0.0, 9.81).expect("invert gravity");
+        for _ in 0..40 {
+            scene.step_ctrl_default(&[0.0]).expect("lift cloth");
+        }
+        assert_eq!(scene.last_flex_contact_count(), 0);
+        scene.restore(&cp_settled).expect("restore settled checkpoint");
+        assert_eq!(scene.last_flex_contact_count(), n_flex_con);
+        assert!((scene.geom_friction("arm_box").unwrap()[0] - 0.6).abs() < 1e-12);
+        assert!((scene.actuator_gain("arm_servo").unwrap() - 20.0).abs() < 1e-12);
+        assert!((scene.actuator_kv("arm_servo").unwrap() - 1.5).abs() < 1e-12);
+        let grid_restored = scene
+            .evaluate_touch_grid_at_site(
+                "floor_eye",
+                4,
+                4,
+                core::f64::consts::FRAC_PI_2,
+                core::f64::consts::FRAC_PI_2,
+                1.0,
+                3,
+                true,
+                true,
+            )
+            .expect("evaluate flex touch grid immediately after restore");
+        let grid_restored_fn: f64 = grid_restored[..16].iter().sum();
+        assert!((grid_restored_fn - grid_fn).abs() < 1e-12);
+
+        // After restore_full (back to -9.81) -> reset_to_neutral, gravity must stay synced at -9.81
+        // (never split-brain +9.81 from initial_flexcomps!).
+        scene.reset_to_neutral().expect("reset neutral after restore");
+        let z0 = scene.flex_center_of_mass(0).unwrap()[2];
+        for _ in 0..10 {
+            scene.step_ctrl_default(&[0.0]).expect("step after neutral reset");
+        }
+        assert!(
+            scene.flex_center_of_mass(0).unwrap()[2] < z0,
+            "cloth must fall under restored -9.81 gravity after reset_to_neutral"
+        );
     }
 }

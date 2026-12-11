@@ -2721,7 +2721,11 @@ mod tests {
             "restore must revert gravity_world back to checkpoint value"
         );
 
-        // 5. Live geom sliding friction & actuator gain mutators + MJCF copyback export!
+        // 5. Live geom sliding friction & actuator gain mutators + MJCF copyback export
+        //    + checkpoint/restore rollback parity!
+        let cp_before_tune = rt.checkpoint();
+        let orig_mu = rt.geom_friction("rod").unwrap()[0];
+        let orig_gain = rt.actuator_gain("act").unwrap();
         rt.set_geom_sliding_friction("rod", 0.33)
             .expect("set rod friction");
         assert!((rt.geom_friction("rod").unwrap()[0] - 0.33).abs() < 1.0e-12);
@@ -2731,5 +2735,8 @@ mod tests {
         let rt_reloaded = WasmRoboticsScene::from_mjcf(&xml_tuned).expect("reload tuned mjcf");
         assert!((rt_reloaded.geom_friction("rod").unwrap()[0] - 0.33).abs() < 1.0e-9);
         assert!((rt_reloaded.actuator_gain("act").unwrap() - 2.5).abs() < 1.0e-9);
+        rt.restore(&cp_before_tune).expect("restore pre-tune checkpoint");
+        assert!((rt.geom_friction("rod").unwrap()[0] - orig_mu).abs() < 1.0e-12);
+        assert!((rt.actuator_gain("act").unwrap() - orig_gain).abs() < 1.0e-12);
     }
 }

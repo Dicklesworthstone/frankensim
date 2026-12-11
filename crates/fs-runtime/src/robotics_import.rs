@@ -629,6 +629,8 @@ pub struct RoboticsSceneCheckpoint {
     world: RoboticsWorldCheckpoint,
     actuator_states: Vec<SceneActuatorState>,
     act_dims: Vec<usize>,
+    compiled_actuators: Vec<CompiledSceneActuator>,
+    actuator_specs: Vec<MjcfActuator>,
 }
 
 impl RoboticsSceneCheckpoint {
@@ -1532,6 +1534,7 @@ impl LoadedRoboticsScene {
                 dst.dampratio = src.dampratio;
                 dst.gain_prm = src.gain_prm.clone();
                 dst.bias_prm = src.bias_prm.clone();
+                dst.extra_params = src.extra_params.clone();
             }
         }
 
@@ -3202,6 +3205,8 @@ impl LoadedRoboticsScene {
                 .iter()
                 .map(CompiledSceneActuator::act_dim)
                 .collect(),
+            compiled_actuators: self.compiled_actuators.clone(),
+            actuator_specs: self.actuator_specs.clone(),
         }
     }
 
@@ -3217,6 +3222,8 @@ impl LoadedRoboticsScene {
             .map(CompiledSceneActuator::act_dim)
             .collect();
         if cp.actuator_states.len() != self.compiled_actuators.len()
+            || cp.compiled_actuators.len() != self.compiled_actuators.len()
+            || cp.actuator_specs.len() != self.actuator_specs.len()
             || cp.act_dims != expected_dims
         {
             return Err(RoboticsImportError::InvalidParameter {
@@ -3224,7 +3231,7 @@ impl LoadedRoboticsScene {
                 detail: "actuator state layout mismatch with LoadedRoboticsScene".to_owned(),
             });
         }
-        for (st, compiled) in cp.actuator_states.iter().zip(self.compiled_actuators.iter()) {
+        for (st, compiled) in cp.actuator_states.iter().zip(cp.compiled_actuators.iter()) {
             match (st, compiled) {
                 (SceneActuatorState::Control(s), CompiledSceneActuator::Control(spec)) => {
                     spec.validate_state(s)?;
@@ -3247,6 +3254,8 @@ impl LoadedRoboticsScene {
             }
         }
         self.world.restore(&cp.world)?;
+        self.compiled_actuators = cp.compiled_actuators.clone();
+        self.actuator_specs = cp.actuator_specs.clone();
         self.actuator_states = cp.actuator_states.clone();
         self.sync_mocap_sensor_scene()?;
         Ok(())
@@ -3346,6 +3355,7 @@ impl LoadedRoboticsScene {
                 }
                 *g = gain;
                 let sp = &mut self.actuator_specs[actuator_idx];
+                sp.extra_params.insert("gain".to_owned(), vec![gain]);
                 if sp.gain_prm.is_empty() {
                     sp.gain_prm.push(gain);
                 } else {
@@ -3355,11 +3365,18 @@ impl LoadedRoboticsScene {
             }
             CompiledSceneActuator::Control(spec) => {
                 let mut fl = spec.force_law().clone();
+                let mut preserved_pos_kv: Option<f64> = None;
                 match kind {
                     MjcfActuatorKind::Motor => {
                         fl.gain = GainLaw::Fixed(gain);
                     }
                     MjcfActuatorKind::Position | MjcfActuatorKind::IntVelocity => {
+                        if gain < 0.0 {
+                            return Err(RoboticsImportError::InvalidParameter {
+                                field: "actuator_gain",
+                                detail: format!("position/intvelocity kp gain must be >= 0, got {gain}"),
+                            });
+                        }
                         let existing_kv = match fl.bias {
                             BiasLaw::Affine { kv, .. } => kv,
                             _ => 0.0,
@@ -3368,6 +3385,7 @@ impl LoadedRoboticsScene {
                             BiasLaw::Affine { constant, .. } => constant,
                             _ => 0.0,
                         };
+                        preserved_pos_kv = Some(-existing_kv);
                         fl.gain = GainLaw::Fixed(gain);
                         fl.bias = BiasLaw::Affine {
                             constant: existing_c,
@@ -3376,6 +3394,12 @@ impl LoadedRoboticsScene {
                         };
                     }
                     MjcfActuatorKind::Velocity => {
+                        if gain < 0.0 {
+                            return Err(RoboticsImportError::InvalidParameter {
+                                field: "actuator_gain",
+                                detail: format!("velocity kv gain must be >= 0, got {gain}"),
+                            });
+                        }
                         let existing_c = match fl.bias {
                             BiasLaw::Affine { constant, .. } => constant,
                             _ => 0.0,
@@ -3425,6 +3449,14 @@ impl LoadedRoboticsScene {
                 match kind {
                     MjcfActuatorKind::Position | MjcfActuatorKind::IntVelocity => {
                         sp.kp = Some(gain);
+                        if sp.dampratio.is_some() {
+                            // Materialize the live kv explicitly before clearing dampratio so
+                            // export -> reload preserves exact (kp, kv) without recomputing kv.
+                            if let Some(kv_live) = preserved_pos_kv {
+                                sp.kv = Some(kv_live);
+                            }
+                            sp.dampratio = None;
+                        }
                         if !sp.gain_prm.is_empty() {
                             sp.gain_prm[0] = gain;
                         }
@@ -12073,5 +12105,79 @@ endsolid unit_cube
             &RoboticsImportOptions::default(),
         );
         assert!(err.is_err(), "specifying both ctrlrange and inheritrange must refuse fail-closed");
+    }
+
+    #[test]
+    fn mjcf_actuator_dampratio_adhesion_and_checkpoint_gain_friction_rollback() {
+        let xml = r#"
+<mujoco model="fresh_eyes_mutator_roundtrip">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.6 0.005 0.0001"/>
+    <body name="arm" pos="0 0 1.0">
+      <joint name="j1" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 -0.2" mass="1.0" diaginertia="0.04 0.04 0.02"/>
+      <geom name="hand" type="box" pos="0 0 -0.2" size="0.04 0.04 0.04" friction="0.7 0.005 0.0001"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="pos_dr" joint="j1" kp="20.0" dampratio="1.0"/>
+    <velocity name="vel_a" joint="j1" kv="3.0"/>
+    <adhesion name="suction" body="arm" gain="10.0" ctrlrange="0 1"/>
+  </actuator>
+</mujoco>"#;
+
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load fresh_eyes_mutator_roundtrip");
+
+        let kv0 = sc.actuator_kv(0).expect("initial dampratio kv");
+        assert!(kv0 > 0.5, "expected positive dampratio kv, got {kv0}");
+        let hand_gid = sc.geom_id_by_name["hand"];
+        let cp = sc.checkpoint_full();
+
+        // 1. Reject negative gains on Position / Velocity / Adhesion.
+        assert!(sc.set_actuator_gain(0, -1.0).is_err());
+        assert!(sc.set_actuator_gain(1, -1.0).is_err());
+        assert!(sc.set_actuator_gain(2, -1.0).is_err());
+
+        // 2. Updating kp on a dampratio-authored <position> must preserve kv0 across export->reload!
+        sc.set_actuator_gain(0, 50.0).expect("set pos kp");
+        sc.set_actuator_gain(2, 25.0).expect("set adhesion gain");
+        sc.world
+            .set_geom_sliding_friction(hand_gid, 0.22)
+            .expect("set hand friction");
+        assert!((sc.actuator_kv(0).unwrap() - kv0).abs() < 1.0e-12);
+        let exported = sc.export_mjcf_str(false).expect("export mutated mjcf");
+        let reloaded = LoadedRoboticsScene::from_mjcf_str(
+            &exported,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload mutated mjcf");
+        assert!((reloaded.actuator_gain(0).unwrap() - 50.0).abs() < 1.0e-9);
+        assert!(
+            (reloaded.actuator_kv(0).unwrap() - kv0).abs() < 1.0e-9,
+            "dampratio-derived kv must survive kp mutation + MJCF reload: expected {kv0}, got {}",
+            reloaded.actuator_kv(0).unwrap()
+        );
+        assert!(
+            (reloaded.actuator_gain(2).unwrap() - 25.0).abs() < 1.0e-9,
+            "adhesion extra_params gain must survive MJCF reload, got {}",
+            reloaded.actuator_gain(2).unwrap()
+        );
+        let r_gid = reloaded.geom_id_by_name["hand"];
+        assert!((reloaded.world.geom_friction(r_gid).unwrap()[0] - 0.22).abs() < 1.0e-9);
+
+        // 3. checkpoint_full / restore_full must roll back BOTH geom friction AND actuator gains!
+        sc.restore_full(&cp).expect("restore checkpoint_full");
+        assert!((sc.actuator_gain(0).unwrap() - 20.0).abs() < 1.0e-12);
+        assert!((sc.actuator_kv(0).unwrap() - kv0).abs() < 1.0e-12);
+        assert!((sc.actuator_gain(2).unwrap() - 10.0).abs() < 1.0e-12);
+        assert!((sc.world.geom_friction(hand_gid).unwrap()[0] - 0.7).abs() < 1.0e-12);
     }
 }
