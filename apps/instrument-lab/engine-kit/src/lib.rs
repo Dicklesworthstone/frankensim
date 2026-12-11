@@ -79,6 +79,17 @@ fn environment_materials(surface_pack: &[u8], secondary_pack: &[u8], striker_pac
     }
 }
 
+/// Each body admits at most one of curvature viscosity and a Maxwell film.
+/// Both are material bending heat. Exclude support, contact and air losses.
+#[cfg(any(target_arch = "wasm32", test))]
+fn material_bending_loss_j(live: &Live) -> f64 {
+    live.ins
+        .bodies
+        .iter()
+        .map(|body| body.bending_loss_dissipated_j() + body.film_heat_j())
+        .sum()
+}
+
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::*;
@@ -92,7 +103,7 @@ mod wasm {
 
     #[wasm_bindgen]
     impl KitPiece {
-        /// `piece` is one of `pieces()`; `grid_scale` coarsens the offline grid (5 runs in real time).
+        /// `piece` is one of `pieces()`. `grid_scale` coarsens the offline grid.
         #[wasm_bindgen(constructor)]
         pub fn new(piece: &str, grid_scale: f64) -> Result<KitPiece, JsError> {
             Live::new(piece, grid_scale).map(|live| KitPiece { live, scale: grid_scale }).map_err(|e| JsError::new(&e))
@@ -320,10 +331,11 @@ mod wasm {
         pub fn asleep(&self) -> bool {
             self.live.asleep()
         }
-        /// Material bending loss only; contact/support/gas terms are separate.
+        /// Cumulative material bending heat [J] from viscosity or a Maxwell film.
+        /// Contact, support and gas losses are separate.
         #[wasm_bindgen(js_name = bendingLossJ)]
         pub fn bending_loss_j(&self) -> f64 {
-            self.live.ins.bodies.iter().map(|b| b.bending_loss_dissipated_j()).sum()
+            material_bending_loss_j(&self.live)
         }
         pub fn radius(&self) -> f64 {
             self.live.radius
@@ -418,6 +430,40 @@ mod tests {
         assert_eq!(head_loss_receipt("crash", Some(&film)), None);
         assert!(bind(296.15, "frequency").is_err(), "the source curve is valid only at its declared temperature");
         assert!(bind(293.15, "missing-axis").is_err());
+    }
+
+    #[test]
+    fn material_heat_counts_both_film_heads_once_and_survives_copy() {
+        let film = film_loss_materials(
+            HEAD_FILM, &[], HICKORY, "T", 293.15, 9e-6, 0.005, 0.05, "frequency",
+        )
+        .unwrap();
+        let mut live = Live::with_materials_record("tom-12", 5.0, "293.15 101325 0", film).unwrap();
+        assert_eq!(material_bending_loss_j(&live), 0.0);
+        live.strike(0.35 * live.radius, 0.0, 3.5);
+        let mut block = [0.0; 128];
+        live.render(&mut block, 1.0);
+        let mut copy = live.clone();
+        let mut previous = material_bending_loss_j(&live);
+        for _ in 0..8 {
+            let mut duplicate = [0.0; 128];
+            live.render(&mut block, 1.0);
+            copy.render(&mut duplicate, 1.0);
+            assert_eq!(block, duplicate);
+            let heat = material_bending_loss_j(&live);
+            assert!(heat.is_finite() && heat >= previous);
+            assert_eq!(heat, material_bending_loss_j(&copy));
+            previous = heat;
+        }
+        let batter = live.ins.bodies[0].film_heat_j();
+        let resonant = live.ins.bodies[1].film_heat_j();
+        assert!(batter > 0.0 && resonant > 0.0);
+        assert_eq!(previous, batter + resonant);
+
+        let mut preset = Live::new("tom-12", 5.0).unwrap();
+        preset.strike(0.35 * preset.radius, 0.0, 3.5);
+        preset.render(&mut block, 1.0);
+        assert_eq!(material_bending_loss_j(&preset), 0.0);
     }
 
     #[test]
