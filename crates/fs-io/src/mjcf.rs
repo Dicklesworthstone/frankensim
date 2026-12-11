@@ -5552,8 +5552,9 @@ fn parse_mjcf_camera(
                 // In MuJoCo, orthographic `fovy` is vertical viewport extent [m], NOT an angle.
                 v
             } else {
-                // Perspective `fovy` follows compiler.angle (degrees by default in MuJoCo).
-                compiler.angle.to_radians(v)
+                // MuJoCo XML reference (`body/camera/@fovy`): perspective vertical FOV is
+                // ALWAYS expressed in degrees, regardless of `<compiler angle="..."/>`.
+                v * DEG_TO_RAD
             }
         }
         None => {

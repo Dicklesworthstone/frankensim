@@ -1255,7 +1255,7 @@ fn write_site(w: &mut XmlWriter, s: &MjcfSite, depth: usize) -> Result<(), MjcfW
 fn write_camera(
     w: &mut XmlWriter,
     c: &MjcfCamera,
-    angle_unit: MjcfAngleUnit,
+    _angle_unit: MjcfAngleUnit,
     depth: usize,
 ) -> Result<(), MjcfWriteError> {
     let omit = w.options.omit_defaults;
@@ -1273,7 +1273,9 @@ fn write_camera(
             w.attr_f64("camera", "fovy", c.fovy_rad)?;
         }
     } else if !omit || !scalar_close(c.fovy_rad, DEFAULT_FOVY_RAD) {
-        w.attr_f64("camera", "fovy", format_angle(c.fovy_rad, angle_unit))?;
+        // MuJoCo XML reference (`body/camera/@fovy`): perspective `fovy` is always in
+        // degrees regardless of `<compiler angle="..."/>`.
+        w.attr_f64("camera", "fovy", c.fovy_rad.to_degrees())?;
     }
     if !omit || !scalar_close(c.ipd_m, 0.068) {
         w.attr_f64("camera", "ipd", c.ipd_m)?;
@@ -2577,6 +2579,11 @@ mod tests {
         assert_eq!(doc2.world_cameras, doc1.world_cameras);
 
         let xml_rad = write_mjcf_str(&doc1).expect("export canonical radian mode");
+        assert!(
+            xml_rad.contains("name=\"persp\" pos=\"0 -2 1\" fovy=\"59.99999999999999\"")
+                || xml_rad.contains("name=\"persp\" pos=\"0 -2 1\" fovy=\"60\""),
+            "MuJoCo perspective camera fovy must stay in degrees even under angle=\"radian\":\n{xml_rad}"
+        );
         let doc3 = parse_mjcf_str(&xml_rad).expect("reparse canonical radian mode");
         assert_eq!(doc3.world_cameras, doc1.world_cameras);
     }

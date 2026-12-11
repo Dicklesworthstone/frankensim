@@ -704,7 +704,6 @@ fn oracle_09_multimodal_sensors_inheritrange_actfrcrange_split_step_and_export()
 #[test]
 fn oracle_10_coupled_rigid_deformable_rod_shell_solid_and_k7_pneumatic_balloon() {
     use fs_runtime::robotics_flex::LoadedFlexRoboticsScene;
-    use fs_solid::cavity_gas::PolytropicGasCard;
 
     let xml = r#"
 <mujoco model="mixed_flex_oracle">
@@ -713,6 +712,11 @@ fn oracle_10_coupled_rigid_deformable_rod_shell_solid_and_k7_pneumatic_balloon()
   <worldbody>
     <geom name="floor" type="plane" size="5 5 0.1" friction="0.7 0.005 0.0001"/>
     <camera name="overhead" pos="0 0 1.4" quat="1 0 0 0" fovy="60"/>
+    <body name="rigid_puck" pos="0.0 0 0.34">
+      <joint name="j_puck_z" type="slide" axis="0 0 1" damping="2.0"/>
+      <inertial pos="0 0 0" mass="0.20" diaginertia="0.002 0.002 0.002"/>
+      <geom name="puck_geom" type="box" size="0.07 0.07 0.015" friction="0.7 0.005 0.0001"/>
+    </body>
     <flexcomp name="cable" type="grid" dim="1" count="5 1 1" spacing="0.06 0.01 0.01"
               pos="-0.35 0 0.20" mass="0.15" radius="0.01">
       <elasticity young="400000" poisson="0.30" damping="0.02"/>
@@ -720,7 +724,7 @@ fn oracle_10_coupled_rigid_deformable_rod_shell_solid_and_k7_pneumatic_balloon()
       <pin id="0"/>
     </flexcomp>
     <flexcomp name="balloon" type="box" dim="2" count="2 2 2" spacing="0.10 0.10 0.10"
-              pos="0.0 0 0.25" mass="0.18" radius="0.004">
+              pos="0.0 0 0.12" mass="0.18" radius="0.004">
       <elasticity young="150000" poisson="0.35" damping="0.04"/>
       <contact friction="0.5" passive="true"/>
     </flexcomp>
@@ -745,15 +749,12 @@ fn oracle_10_coupled_rigid_deformable_rod_shell_solid_and_k7_pneumatic_balloon()
     assert_eq!(flex.flex_dim(2), Some(3));
 
     // Inflate closed-cavity 2D balloon with K7 polytropic air (initial gauge pressure > 0).
-    let gas_card = PolytropicGasCard::air_isothermal(120_000.0, 101_325.0).expect("gas card");
-    flex.attach_flex_cavity_gas_at_current_volume(1, gas_card)
+    let init_gas = flex
+        .attach_flex_cavity_gas_at_current_volume(1, 120_000.0, 101_325.0, 1.4)
         .expect("attach K7 gas");
 
     let cp0 = flex.checkpoint_full();
-    let v0 = flex
-        .flex_cavity_gas_state(1)
-        .expect("cavity state")
-        .volume_m3;
+    let v0 = init_gas.volume_m3;
     for _ in 0..80 {
         flex.step_ctrl_default(&[]).expect("step mixed flex");
     }
@@ -764,7 +765,10 @@ fn oracle_10_coupled_rigid_deformable_rod_shell_solid_and_k7_pneumatic_balloon()
     assert!(cable_pos[4][2] < 0.18, "1D cable tip must sag under gravity");
 
     // 2. Pressurized K7 balloon expands above rest volume and remains above floor.
-    let gas_after = flex.flex_cavity_gas_state(1).expect("post cavity state");
+    let gas_after = flex
+        .flex_cavity_gas_state(1)
+        .expect("post cavity state")
+        .expect("cavity gas attached");
     assert!(
         gas_after.volume_m3 > v0,
         "positive gauge pressure must inflate K7 balloon: v0={v0:.6}, v_after={:.6}",
@@ -784,7 +788,20 @@ fn oracle_10_coupled_rigid_deformable_rod_shell_solid_and_k7_pneumatic_balloon()
         "3D sponge must settle onto floor without tunneling, min_z={min_sponge_z}"
     );
 
-    // 4. 0-ULP checkpoint/restore replay parity across all 3 deformable dimensions simultaneously!
+    // 4. Dynamic rigid puck falls onto and stays supported above the floor by the inflated balloon.
+    let puck_z = flex
+        .scene
+        .body_pose_by_name("rigid_puck")
+        .unwrap()
+        .translation()
+        .z;
+    assert!(
+        puck_z > 0.08 && puck_z < 0.34,
+        "rigid puck must descend onto and be supported by the inflated balloon, z={puck_z}"
+    );
+
+    // 5. 0-ULP checkpoint/restore replay parity across rigid + all 3 deformable dimensions!
+    let snap_q = flex.scene.world.qpos().to_vec();
     let snap_rod = flex.flex_positions(0).unwrap().to_vec();
     let snap_shell = flex.flex_positions(1).unwrap().to_vec();
     let snap_solid = flex.flex_positions(2).unwrap().to_vec();
@@ -792,6 +809,7 @@ fn oracle_10_coupled_rigid_deformable_rod_shell_solid_and_k7_pneumatic_balloon()
     for _ in 0..80 {
         flex.step_ctrl_default(&[]).expect("replay mixed flex");
     }
+    assert_eq!(flex.scene.world.qpos(), snap_q.as_slice());
     assert_eq!(flex.flex_positions(0).unwrap(), snap_rod.as_slice());
     assert_eq!(flex.flex_positions(1).unwrap(), snap_shell.as_slice());
     assert_eq!(flex.flex_positions(2).unwrap(), snap_solid.as_slice());
