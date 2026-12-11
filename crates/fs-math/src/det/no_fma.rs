@@ -341,6 +341,9 @@ fn expm1_core(r: f64) -> f64 {
 
 #[inline(always)]
 fn sin_core(r: f64) -> f64 {
+    if r == 0.0 {
+        return r;
+    }
     let z = r * r;
     let p = 1.0 / 6.0
         + z * (-1.0 / 120.0
@@ -368,7 +371,7 @@ fn cos_core(r: f64) -> f64 {
 #[inline(always)]
 fn reduce_pio2(x: f64) -> (f64, u8) {
     if x.abs() < std::f64::consts::FRAC_PI_4 {
-        return (x + 0.0, 0);
+        return (x, 0);
     }
     // Exact 33-bit splits: j * PIO2_{HI,MID,LO} are exact IEEE products for |j| <= 2^20.
     const PIO2_HI: f64 = f64::from_bits(0x3FF9_21FB_5440_0000);
