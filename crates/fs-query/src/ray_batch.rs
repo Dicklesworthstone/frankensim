@@ -2232,6 +2232,13 @@ impl MultiRayOutput {
         &self.geom_ids
     }
 
+    /// Mutable per-ray hit geom indices (for caller-side ID remapping when filtering
+    /// disabled geoms without shifting registered scene IDs).
+    #[inline]
+    pub fn geom_ids_mut(&mut self) -> &mut [i32] {
+        &mut self.geom_ids
+    }
+
     /// Per-ray hit optical surface class (`None` on miss or `NoHit` dropout).
     #[inline]
     #[must_use]

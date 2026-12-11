@@ -3307,18 +3307,14 @@ mod polish_tests {
             },
             ColliderPose::from_translation([10_000.0, -5_000.0, 1.0 - 1e-5]),
         );
-        let res = gjk_epa_ccd_with_scratch(
-            &box_a,
-            &box_b,
-            CcdConfig::default(),
-            &mut scratch,
-        );
+        let res = ccd_query(&box_a, &box_b, &CcdConfig::default(), &mut scratch, None)
+            .expect("ccd_query succeeds");
         assert!(
             res.distance < 0.0 && (res.distance - (-1e-5)).abs() < 1e-10,
             "expected -1e-5, got {} (epa_status={:?})",
             res.distance,
             res.epa_status
         );
-        assert!(res.normal_a_to_b[2].abs() > 0.999_999);
+        assert!(res.normal[2].abs() > 0.999_999);
     }
 }
