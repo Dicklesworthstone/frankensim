@@ -14,17 +14,13 @@
 use core::fmt::Write as _;
 use std::collections::VecDeque;
 
-use fs_ga::{Quat, Se3, So3, Vec3};
-use fs_mbd::articulated::fluid::FluidMedium;
-use fs_mbd::articulated::{BaseState, forward_kinematics};
-use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_flex::{
     CavityGasState, FLEX_SEGMENTATION_ID_OFFSET, FlexDebugOverlayOptions, FlexRayHit,
     FlexSpringDrag, LoadedFlexRoboticsCheckpoint, LoadedFlexRoboticsScene, PolytropicGasCard,
 };
 use fs_runtime::robotics_import::{
-    CameraOutputMask, CameraTrackingMode, RoboticsImportOptions, SensorSamplingSpec, ZipReadLimits,
+    CameraOutputMask, CameraTrackingMode, SensorSamplingSpec, ZipReadLimits,
 };
 use fs_runtime::robotics_sensors::{RoboticsSensorBank, RoboticsSensorBankCheckpoint};
 use fs_runtime::robotics_world::{
@@ -40,7 +36,7 @@ use crate::push_json_str;
 use crate::robotics::{
     cols_3xnv_to_row_major, parse_sensor_sampling_spec, serialize_custom_data_json,
     serialize_debug_scene_json, serialize_drivetrain_telemetry_json,
-    serialize_shared_dc_bus_telemetry_json, spatial_jacobian_to_row_major,
+    serialize_shared_dc_bus_telemetry_json, spatial_jacobian_to_row_major, validate_flat7_pose,
 };
 
 /// Default bounded timeline scrub history ring length for [`WasmFlexRoboticsScene`]
@@ -109,46 +105,6 @@ fn flex_ray_hit_to_json(hit: &FlexRayHit) -> String {
     push_json_f64(&mut out, hit.normal_world[2]);
     out.push_str("]}");
     out
-}
-
-fn parse_se3_pose(
-    px: f64,
-    py: f64,
-    pz: f64,
-    qw: f64,
-    qx: f64,
-    qy: f64,
-    qz: f64,
-) -> Result<Se3, String> {
-    if ![px, py, pz, qw, qx, qy, qz].iter().all(|v| v.is_finite()) {
-        return Err(flex_err(
-            "invalid-pose",
-            "mocap",
-            "pose translation and quaternion components must be finite",
-        ));
-    }
-    let peak = qw.abs().max(qx.abs()).max(qy.abs()).max(qz.abs());
-    if peak <= 1.0e-15 {
-        return Err(flex_err(
-            "invalid-pose",
-            "mocap",
-            "pose quaternion must have nonzero norm",
-        ));
-    }
-    let sw = qw / peak;
-    let sx = qx / peak;
-    let sy = qy / peak;
-    let sz = qz / peak;
-    let inv = 1.0 / (sw * sw + sx * sx + sy * sy + sz * sz).sqrt();
-    let rot = So3::try_from_quat(Quat {
-        w: sw * inv,
-        x: sx * inv,
-        y: sy * inv,
-        z: sz * inv,
-    })
-    .map_err(|e| flex_err("invalid-pose", "mocap", e.to_string()))?;
-    Se3::from_parts(rot, Vec3::new(px, py, pz))
-        .map_err(|e| flex_err("invalid-pose", "mocap", e.to_string()))
 }
 
 /// Reusable in-memory save of one [`WasmFlexRoboticsScene`], including rigid
@@ -289,12 +245,8 @@ impl WasmFlexRoboticsScene {
     /// 2D shell / 3D solid `<flexcomp>` deformables.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromMjcf))]
     pub fn from_mjcf(xml: &str) -> Result<Self, String> {
-        let inner = LoadedFlexRoboticsScene::from_mjcf_str(
-            xml,
-            &RobotImportOptions::default(),
-            &RoboticsImportOptions::default(),
-        )
-        .map_err(|e| flex_err("mjcf-flex-load-failed", "load", e.to_string()))?;
+        let inner = LoadedFlexRoboticsScene::from_mjcf_default(xml)
+            .map_err(|e| flex_err("mjcf-flex-load-failed", "load", e.to_string()))?;
         Self::from_loaded(inner)
     }
 
@@ -307,14 +259,8 @@ impl WasmFlexRoboticsScene {
         } else {
             Some(archive_stem)
         };
-        let inner = LoadedFlexRoboticsScene::from_mjz_bytes(
-            archive_bytes,
-            stem,
-            ZipReadLimits::default(),
-            &RobotImportOptions::default(),
-            &RoboticsImportOptions::default(),
-        )
-        .map_err(|e| flex_err("mjz-flex-load-failed", "load", e.to_string()))?;
+        let inner = LoadedFlexRoboticsScene::from_mjz_bytes_default(archive_bytes, stem)
+            .map_err(|e| flex_err("mjz-flex-load-failed", "load", e.to_string()))?;
         Self::from_loaded(inner)
     }
 
@@ -339,7 +285,7 @@ impl WasmFlexRoboticsScene {
     /// Surviving articulated link count.
     #[must_use]
     pub fn nlinks(&self) -> usize {
-        self.inner.scene.world.model().link_count()
+        self.inner.scene.link_count()
     }
 
     /// Kinematic `<body mocap="true">` count.
@@ -986,21 +932,10 @@ impl WasmFlexRoboticsScene {
     /// `[px, py, pz, qw, qx, qy, qz, ...]` (`7 * nlinks()`).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = linkPosesFlat))]
     pub fn link_poses_flat(&self) -> Result<Vec<f64>, String> {
-        let model = self.inner.scene.world.model();
-        let fk = forward_kinematics(
-            model,
-            BaseState::stationary(Se3::identity()),
-            self.inner.scene.world.qpos(),
-            self.inner.scene.world.qvel(),
-        )
-        .map_err(|e| flex_err("fk-failed", "query", e.to_string()))?;
-        let mut out = Vec::with_capacity(fk.world_from_link.len() * 7);
-        for pose in &fk.world_from_link {
-            let t = pose.translation();
-            let q = *pose.rotation().as_quat();
-            out.extend_from_slice(&[t.x, t.y, t.z, q.w, q.x, q.y, q.z]);
-        }
-        Ok(out)
+        self.inner
+            .scene
+            .link_poses_flat()
+            .map_err(|e| flex_err("fk-failed", "query", e.to_string()))
     }
 
     /// Base segmentation `geom_id` offset assigned to `<flexcomp>` deformables in
@@ -1191,10 +1126,10 @@ impl WasmFlexRoboticsScene {
         qy: f64,
         qz: f64,
     ) -> Result<(), String> {
-        let pose = parse_se3_pose(px, py, pz, qw, qx, qy, qz)?;
+        let pose = validate_flat7_pose(px, py, pz, qw, qx, qy, qz)?;
         self.inner
             .scene
-            .set_mocap_pose_by_name(name, pose)
+            .set_mocap_pose_flat_by_name(name, pose)
             .map_err(|e| flex_err("mocap-set-failed", "mocap", e.to_string()))
     }
 
@@ -1212,10 +1147,10 @@ impl WasmFlexRoboticsScene {
         qy: f64,
         qz: f64,
     ) -> Result<(), String> {
-        let pose = parse_se3_pose(px, py, pz, qw, qx, qy, qz)?;
+        let pose = validate_flat7_pose(px, py, pz, qw, qx, qy, qz)?;
         self.inner
             .scene
-            .reset_mocap_pose_by_name(name, pose)
+            .reset_mocap_pose_flat_by_name(name, pose)
             .map_err(|e| flex_err("mocap-reset-failed", "mocap", e.to_string()))
     }
 
@@ -1361,11 +1296,9 @@ impl WasmFlexRoboticsScene {
         let p = self
             .inner
             .scene
-            .camera_pose_by_name(camera_name)
+            .camera_pose_flat_by_name(camera_name)
             .map_err(|e| flex_err("camera-pose-failed", "query", e.to_string()))?;
-        let t = p.translation();
-        let q = *p.rotation().as_quat();
-        Ok(vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z])
+        Ok(p.to_vec())
     }
 
     /// Return canonical JSON metadata for named MJCF `<camera>`:
@@ -1833,15 +1766,9 @@ impl WasmFlexRoboticsScene {
         wy: f64,
         wz: f64,
     ) -> Result<(), String> {
-        let medium = FluidMedium {
-            density_kg_m3,
-            viscosity_pa_s,
-            wind_world_m_s: Vec3::new(wx, wy, wz),
-        };
         self.inner
             .scene
-            .world
-            .set_fluid_medium(medium)
+            .set_fluid_medium_params(density_kg_m3, viscosity_pa_s, [wx, wy, wz])
             .map_err(|e| flex_err("set-fluid-medium-failed", "config", e.to_string()))
     }
 
@@ -1850,16 +1777,12 @@ impl WasmFlexRoboticsScene {
     #[must_use]
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fluidMediumJson))]
     pub fn fluid_medium_json(&self) -> String {
-        let m = self.inner.scene.world.fluid_medium();
+        let (density, viscosity, wind) = self.inner.scene.fluid_medium_params();
         let mut out = String::with_capacity(96);
         let _ = write!(
             out,
             "{{\"density_kg_m3\":{},\"viscosity_pa_s\":{},\"wind_m_s\":[{},{},{}]}}",
-            m.density_kg_m3,
-            m.viscosity_pa_s,
-            m.wind_world_m_s.x,
-            m.wind_world_m_s.y,
-            m.wind_world_m_s.z,
+            density, viscosity, wind[0], wind[1], wind[2],
         );
         out
     }
@@ -1871,11 +1794,9 @@ impl WasmFlexRoboticsScene {
         let p = self
             .inner
             .scene
-            .body_pose_by_name(name)
+            .body_pose_flat_by_name(name)
             .map_err(|e| flex_err("body-pose-failed", "query", e.to_string()))?;
-        let t = p.translation();
-        let q = *p.rotation().as_quat();
-        Ok(vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z])
+        Ok(p.to_vec())
     }
 
     /// Return `[px, py, pz, qw, qx, qy, qz]` world pose of a named colliding geom.
@@ -1884,11 +1805,9 @@ impl WasmFlexRoboticsScene {
         let p = self
             .inner
             .scene
-            .geom_pose_by_name(name)
+            .geom_pose_flat_by_name(name)
             .map_err(|e| flex_err("geom-pose-failed", "query", e.to_string()))?;
-        let t = p.translation();
-        let q = *p.rotation().as_quat();
-        Ok(vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z])
+        Ok(p.to_vec())
     }
 
     /// Return `[px, py, pz, qw, qx, qy, qz]` world pose of a named `<site>`.
@@ -1897,11 +1816,9 @@ impl WasmFlexRoboticsScene {
         let p = self
             .inner
             .scene
-            .site_pose_by_name(name)
+            .site_pose_flat_by_name(name)
             .map_err(|e| flex_err("site-pose-failed", "query", e.to_string()))?;
-        let t = p.translation();
-        let q = *p.rotation().as_quat();
-        Ok(vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z])
+        Ok(p.to_vec())
     }
 
     /// Return canonical JSON encoding all parsed MJCF `<custom>` metadata:

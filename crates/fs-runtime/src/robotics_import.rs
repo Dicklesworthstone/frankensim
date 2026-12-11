@@ -70,6 +70,7 @@ use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp};
 use fs_exec::Cx;
 use fs_ga::{Quat, Se3, So3, Vec3};
 use fs_geom::heightfield::{HeightFieldChart, HeightFieldExtent};
+use fs_math::det;
 pub use fs_io::asset_cache::{MjzBundleAsset, MjzPackReceipt, ZipReadLimits};
 use fs_io::asset_cache::{
     pack_mjz_bundle, resolve_mjz_entry_xml, unpack_stored_zip, validate_relative_asset_path,
@@ -97,7 +98,8 @@ use fs_mbd::articulated::tree_sparse::{
 };
 use fs_mbd::articulated::{
     ArticulatedError, ArticulatedModel, ArticulatedWorkspace, BaseState, KinematicsRef,
-    SpatialInertia, differentiate_pos_into, forward_kinematics_into, integrate_pos_into,
+    SpatialInertia, differentiate_pos_into, forward_kinematics, forward_kinematics_into,
+    integrate_pos_into,
 };
 use fs_mbd::sensors::{
     CollisionTarget as MbdCollisionTarget, ContactMatchTarget as MbdContactMatchTarget,
@@ -844,7 +846,81 @@ fn format_drivetrain_custom_data(meta: &DrivetrainExportMeta, live: &DrivetrainS
     out
 }
 
+fn se3_to_flat7(pose: Se3) -> [f64; 7] {
+    let t = pose.translation();
+    let q = *pose.rotation().as_quat();
+    [t.x, t.y, t.z, q.w, q.x, q.y, q.z]
+}
+
+fn flat7_to_se3(pose: [f64; 7]) -> Result<Se3, RoboticsImportError> {
+    if !pose.iter().all(|v| v.is_finite()) {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "pose",
+            detail: "pose translation and quaternion components must be finite".to_owned(),
+        });
+    }
+    let [px, py, pz, qw, qx, qy, qz] = pose;
+    let peak = qw.abs().max(qx.abs()).max(qy.abs()).max(qz.abs());
+    if peak <= 1.0e-15 {
+        return Err(RoboticsImportError::InvalidParameter {
+            field: "pose",
+            detail: "pose quaternion must have positive norm".to_owned(),
+        });
+    }
+    let sw = qw / peak;
+    let sx = qx / peak;
+    let sy = qy / peak;
+    let sz = qz / peak;
+    let inv = 1.0 / det::sqrt(sw * sw + sx * sx + sy * sy + sz * sz);
+    let rot = So3::try_from_quat(Quat {
+        w: sw * inv,
+        x: sx * inv,
+        y: sy * inv,
+        z: sz * inv,
+    })
+    .map_err(|e| RoboticsImportError::InvalidParameter {
+        field: "pose",
+        detail: e.to_string(),
+    })?;
+    Se3::from_parts(rot, Vec3::new(px, py, pz)).map_err(|e| RoboticsImportError::InvalidParameter {
+        field: "pose",
+        detail: e.to_string(),
+    })
+}
+
 impl LoadedRoboticsScene {
+    /// Parse and load an MJCF XML string with default import and runtime options.
+    pub fn from_mjcf_default(xml: &str) -> Result<Self, RoboticsImportError> {
+        Self::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+    }
+
+    /// Parse and load a URDF XML string with default import and runtime options.
+    pub fn from_urdf_default(xml: &str) -> Result<Self, RoboticsImportError> {
+        Self::from_urdf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+    }
+
+    /// Unpack and load a pure-Rust `STORED` `.mjz` robotics bundle with default limits and options.
+    pub fn from_mjz_bytes_default(
+        archive_bytes: &[u8],
+        archive_stem: Option<&str>,
+    ) -> Result<Self, RoboticsImportError> {
+        Self::from_mjz_bytes(
+            archive_bytes,
+            archive_stem,
+            ZipReadLimits::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+    }
+
     /// Parse and load an MJCF XML string directly into a live [`LoadedRoboticsScene`].
     ///
     /// Inline `<mesh name="..." vertex="..." face="..."/>` assets automatically construct
@@ -2235,6 +2311,145 @@ impl LoadedRoboticsScene {
     #[must_use]
     pub fn mocap_index_by_name(&self, name: &str) -> Option<usize> {
         self.mocap_index_by_name.get(name).copied()
+    }
+
+    /// Number of surviving articulated links in the underlying model.
+    #[must_use]
+    pub fn link_count(&self) -> usize {
+        self.world.model().link_count()
+    }
+
+    /// Compute current world-frame poses for every articulated link as a flat
+    /// `7 * link_count()` vector `[px, py, pz, qw, qx, qy, qz, ...]`.
+    pub fn link_poses_flat(&self) -> Result<Vec<f64>, RoboticsImportError> {
+        let fk = forward_kinematics(
+            self.world.model(),
+            BaseState::stationary(Se3::identity()),
+            self.world.qpos(),
+            self.world.qvel(),
+        )?;
+        let mut out = Vec::with_capacity(fk.world_from_link.len() * 7);
+        for &pose in &fk.world_from_link {
+            out.extend_from_slice(&se3_to_flat7(pose));
+        }
+        Ok(out)
+    }
+
+    /// Compute the current world-frame unit quaternion `[qw, qx, qy, qz]` of articulated
+    /// link `link_idx`.
+    pub fn link_quat_wxyz(&self, link_idx: usize) -> Result<[f64; 4], RoboticsImportError> {
+        let nlinks = self.world.model().link_count();
+        if link_idx >= nlinks {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "link_idx",
+                detail: format!("link index {link_idx} out of range (nlinks={nlinks})"),
+            });
+        }
+        let fk = forward_kinematics(
+            self.world.model(),
+            BaseState::stationary(Se3::identity()),
+            self.world.qpos(),
+            self.world.qvel(),
+        )?;
+        let q = *fk.world_from_link[link_idx].rotation().as_quat();
+        Ok([q.w, q.x, q.y, q.z])
+    }
+
+    /// Read current world-frame poses of all kinematic `<body mocap="true">` bodies as a
+    /// flat `7 * mocap_count()` vector `[px, py, pz, qw, qx, qy, qz, ...]`.
+    pub fn mocap_poses_flat(&self) -> Result<Vec<f64>, RoboticsImportError> {
+        let nm = self.mocap_count();
+        let mut out = Vec::with_capacity(nm * 7);
+        for mid in 0..nm {
+            out.extend_from_slice(&se3_to_flat7(self.world.mocap_pose(mid)?));
+        }
+        Ok(out)
+    }
+
+    /// Read the current world pose `[px, py, pz, qw, qx, qy, qz]` of a named `<body mocap="true">`.
+    pub fn mocap_pose_flat_by_name(&self, name: &str) -> Result<[f64; 7], RoboticsImportError> {
+        Ok(se3_to_flat7(self.mocap_pose_by_name(name)?))
+    }
+
+    /// Update the live world pose of a named `<body mocap="true">` from flat
+    /// `[px, py, pz, qw, qx, qy, qz]`, normalizing finite nonzero quaternions.
+    pub fn set_mocap_pose_flat_by_name(
+        &mut self,
+        name: &str,
+        pose_wxyz: [f64; 7],
+    ) -> Result<(), RoboticsImportError> {
+        let pose = flat7_to_se3(pose_wxyz)?;
+        self.set_mocap_pose_by_name(name, pose)
+    }
+
+    /// Teleport a named `<body mocap="true">` from flat `[px, py, pz, qw, qx, qy, qz]`
+    /// and snap its previous pose for episode resets.
+    pub fn reset_mocap_pose_flat_by_name(
+        &mut self,
+        name: &str,
+        pose_wxyz: [f64; 7],
+    ) -> Result<(), RoboticsImportError> {
+        let pose = flat7_to_se3(pose_wxyz)?;
+        self.reset_mocap_pose_by_name(name, pose)
+    }
+
+    /// Compute the current world pose `[px, py, pz, qw, qx, qy, qz]` of a named body.
+    pub fn body_pose_flat_by_name(
+        &mut self,
+        body_name: &str,
+    ) -> Result<[f64; 7], RoboticsImportError> {
+        Ok(se3_to_flat7(self.body_pose_by_name(body_name)?))
+    }
+
+    /// Compute the current world pose `[px, py, pz, qw, qx, qy, qz]` of a named colliding geom.
+    pub fn geom_pose_flat_by_name(
+        &mut self,
+        geom_name: &str,
+    ) -> Result<[f64; 7], RoboticsImportError> {
+        Ok(se3_to_flat7(self.geom_pose_by_name(geom_name)?))
+    }
+
+    /// Compute the current world pose `[px, py, pz, qw, qx, qy, qz]` of a named `<site>`.
+    pub fn site_pose_flat_by_name(
+        &mut self,
+        site_name: &str,
+    ) -> Result<[f64; 7], RoboticsImportError> {
+        Ok(se3_to_flat7(self.site_pose_by_name(site_name)?))
+    }
+
+    /// Compute the current world pose `[px, py, pz, qw, qx, qy, qz]` of a named `<camera>`.
+    pub fn camera_pose_flat_by_name(
+        &mut self,
+        camera_name: &str,
+    ) -> Result<[f64; 7], RoboticsImportError> {
+        Ok(se3_to_flat7(self.camera_pose_by_name(camera_name)?))
+    }
+
+    /// Update the ambient aerodynamic/hydrodynamic fluid medium from scalar parameters
+    /// `(density_kg_m3, viscosity_pa_s, wind_world_m_s)`.
+    pub fn set_fluid_medium_params(
+        &mut self,
+        density_kg_m3: f64,
+        viscosity_pa_s: f64,
+        wind_world_m_s: [f64; 3],
+    ) -> Result<(), RoboticsImportError> {
+        let medium = FluidMedium {
+            density_kg_m3,
+            viscosity_pa_s,
+            wind_world_m_s: Vec3::new(wind_world_m_s[0], wind_world_m_s[1], wind_world_m_s[2]),
+        };
+        Ok(self.world.set_fluid_medium(medium)?)
+    }
+
+    /// Inspect the active ambient fluid medium as `(density_kg_m3, viscosity_pa_s, wind_world_m_s)`.
+    #[must_use]
+    pub fn fluid_medium_params(&self) -> (f64, f64, [f64; 3]) {
+        let m = self.world.fluid_medium();
+        (
+            m.density_kg_m3,
+            m.viscosity_pa_s,
+            [m.wind_world_m_s.x, m.wind_world_m_s.y, m.wind_world_m_s.z],
+        )
     }
 
     /// Read the current world pose of a named `<body mocap="true">`.

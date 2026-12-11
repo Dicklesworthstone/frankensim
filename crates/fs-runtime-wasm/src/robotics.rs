@@ -12,14 +12,10 @@
 
 use core::fmt::Write as _;
 
-use fs_ga::{Quat, Se3, So3, Vec3};
-use fs_mbd::articulated::fluid::FluidMedium;
-use fs_mbd::articulated::{BaseState, forward_kinematics};
-use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_import::{
-    CameraOutputMask, CameraTrackingMode, LoadedRoboticsScene, RoboticsImportOptions,
-    RoboticsSceneCheckpoint, SensorHistoryInterp, SensorSamplingSpec, ZipReadLimits,
+    CameraOutputMask, CameraTrackingMode, LoadedRoboticsScene, RoboticsSceneCheckpoint,
+    SensorHistoryInterp, SensorSamplingSpec, ZipReadLimits,
 };
 use fs_runtime::robotics_sensors::{RoboticsSensorBank, RoboticsSensorBankCheckpoint};
 use fs_runtime::robotics_world::{
@@ -243,24 +239,16 @@ impl WasmRoboticsScene {
     /// Parse and materialize an MJCF XML string into a live robotics scene.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromMjcf))]
     pub fn from_mjcf(xml: &str) -> Result<Self, String> {
-        let scene = LoadedRoboticsScene::from_mjcf_str(
-            xml,
-            &RobotImportOptions::default(),
-            &RoboticsImportOptions::default(),
-        )
-        .map_err(|e| robotics_err("mjcf-load-failed", "load", e.to_string()))?;
+        let scene = LoadedRoboticsScene::from_mjcf_default(xml)
+            .map_err(|e| robotics_err("mjcf-load-failed", "load", e.to_string()))?;
         Self::from_loaded(scene)
     }
 
     /// Parse and materialize a URDF XML string into a live robotics scene.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromUrdf))]
     pub fn from_urdf(xml: &str) -> Result<Self, String> {
-        let scene = LoadedRoboticsScene::from_urdf_str(
-            xml,
-            &RobotImportOptions::default(),
-            &RoboticsImportOptions::default(),
-        )
-        .map_err(|e| robotics_err("urdf-load-failed", "load", e.to_string()))?;
+        let scene = LoadedRoboticsScene::from_urdf_default(xml)
+            .map_err(|e| robotics_err("urdf-load-failed", "load", e.to_string()))?;
         Self::from_loaded(scene)
     }
 
@@ -272,14 +260,8 @@ impl WasmRoboticsScene {
         } else {
             Some(archive_stem)
         };
-        let scene = LoadedRoboticsScene::from_mjz_bytes(
-            archive_bytes,
-            stem,
-            ZipReadLimits::default(),
-            &RobotImportOptions::default(),
-            &RoboticsImportOptions::default(),
-        )
-        .map_err(|e| robotics_err("mjz-load-failed", "load", e.to_string()))?;
+        let scene = LoadedRoboticsScene::from_mjz_bytes_default(archive_bytes, stem)
+            .map_err(|e| robotics_err("mjz-load-failed", "load", e.to_string()))?;
         Self::from_loaded(scene)
     }
 
@@ -304,7 +286,7 @@ impl WasmRoboticsScene {
     /// Surviving articulated link count.
     #[must_use]
     pub fn nlinks(&self) -> usize {
-        self.scene.world.model().link_count()
+        self.scene.link_count()
     }
 
     /// Kinematic `<body mocap="true">` count.
@@ -552,20 +534,9 @@ impl WasmRoboticsScene {
     /// `7 * nlinks()` vector `[px, py, pz, qw, qx, qy, qz, ...]`.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = linkPosesFlat))]
     pub fn link_poses_flat(&self) -> Result<Vec<f64>, String> {
-        let fk = forward_kinematics(
-            self.scene.world.model(),
-            BaseState::stationary(Se3::identity()),
-            self.scene.world.qpos(),
-            self.scene.world.qvel(),
-        )
-        .map_err(|e| robotics_err("fk-failed", "kinematics", e.to_string()))?;
-        let mut out = Vec::with_capacity(fk.world_from_link.len() * 7);
-        for pose in &fk.world_from_link {
-            let t = pose.translation();
-            let q = *pose.rotation().as_quat();
-            out.extend_from_slice(&[t.x, t.y, t.z, q.w, q.x, q.y, q.z]);
-        }
-        Ok(out)
+        self.scene
+            .link_poses_flat()
+            .map_err(|e| robotics_err("fk-failed", "kinematics", e.to_string()))
     }
 
     /// Evaluate all declared MJCF sensors into a flat `Vec<f64>` (`Float64Array`).
@@ -889,31 +860,19 @@ impl WasmRoboticsScene {
     /// `7 * nmocap()` vector `[px, py, pz, qw, qx, qy, qz, ...]`.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = mocapPosesFlat))]
     pub fn mocap_poses_flat(&self) -> Result<Vec<f64>, String> {
-        let nm = self.scene.mocap_count();
-        let mut out = Vec::with_capacity(nm * 7);
-        for mid in 0..nm {
-            let pose = self
-                .scene
-                .world
-                .mocap_pose(mid)
-                .map_err(|e| robotics_err("mocap-read-failed", "mocap", e.to_string()))?;
-            let t = pose.translation();
-            let q = *pose.rotation().as_quat();
-            out.extend_from_slice(&[t.x, t.y, t.z, q.w, q.x, q.y, q.z]);
-        }
-        Ok(out)
+        self.scene
+            .mocap_poses_flat()
+            .map_err(|e| robotics_err("mocap-read-failed", "mocap", e.to_string()))
     }
 
     /// Return the current world pose `[px, py, pz, qw, qx, qy, qz]` of named `<body mocap="true">`.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = mocapPose))]
     pub fn mocap_pose(&self, name: &str) -> Result<Vec<f64>, String> {
-        let pose = self
+        let p = self
             .scene
-            .mocap_pose_by_name(name)
+            .mocap_pose_flat_by_name(name)
             .map_err(|e| robotics_err("mocap-read-failed", "mocap", e.to_string()))?;
-        let t = pose.translation();
-        let q = *pose.rotation().as_quat();
-        Ok(vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z])
+        Ok(p.to_vec())
     }
 
     /// Update the live world pose of named `<body mocap="true">` (`d->mocap_pos` /
@@ -931,9 +890,9 @@ impl WasmRoboticsScene {
         qy: f64,
         qz: f64,
     ) -> Result<(), String> {
-        let pose = parse_se3_pose(px, py, pz, qw, qx, qy, qz)?;
+        let pose = validate_flat7_pose(px, py, pz, qw, qx, qy, qz)?;
         self.scene
-            .set_mocap_pose_by_name(name, pose)
+            .set_mocap_pose_flat_by_name(name, pose)
             .map_err(|e| robotics_err("mocap-set-failed", "mocap", e.to_string()))
     }
 
@@ -951,9 +910,9 @@ impl WasmRoboticsScene {
         qy: f64,
         qz: f64,
     ) -> Result<(), String> {
-        let pose = parse_se3_pose(px, py, pz, qw, qx, qy, qz)?;
+        let pose = validate_flat7_pose(px, py, pz, qw, qx, qy, qz)?;
         self.scene
-            .reset_mocap_pose_by_name(name, pose)
+            .reset_mocap_pose_flat_by_name(name, pose)
             .map_err(|e| robotics_err("mocap-reset-failed", "mocap", e.to_string()))
     }
 
@@ -1276,18 +1235,14 @@ impl WasmRoboticsScene {
                 "cannot rotateLiveDrag before beginLiveDrag",
             ));
         };
-        let fk = forward_kinematics(
-            self.scene.world.model(),
-            BaseState::stationary(Se3::identity()),
-            self.scene.world.qpos(),
-            self.scene.world.qvel(),
-        )
-        .map_err(|e| robotics_err("fk-failed", "control", e.to_string()))?;
-        let q = *fk.world_from_link[link_idx].rotation().as_quat();
+        let q = self
+            .scene
+            .link_quat_wxyz(link_idx)
+            .map_err(|e| robotics_err("fk-failed", "control", e.to_string()))?;
         state.move_rotation_clamped(
             [ax / norm, ay / norm, az / norm],
             angle_rad,
-            [q.w, q.x, q.y, q.z],
+            q,
             cfg.max_rotation_rad,
         );
         Ok(())
@@ -1346,9 +1301,9 @@ impl WasmRoboticsScene {
     pub fn body_pose(&mut self, name: &str) -> Result<Vec<f64>, String> {
         let p = self
             .scene
-            .body_pose_by_name(name)
+            .body_pose_flat_by_name(name)
             .map_err(|e| robotics_err("body-pose-failed", "query", e.to_string()))?;
-        Ok(se3_to_vec7(p))
+        Ok(p.to_vec())
     }
 
     /// Return `[px, py, pz, qw, qx, qy, qz]` world pose of a named colliding geom.
@@ -1356,9 +1311,9 @@ impl WasmRoboticsScene {
     pub fn geom_pose(&mut self, name: &str) -> Result<Vec<f64>, String> {
         let p = self
             .scene
-            .geom_pose_by_name(name)
+            .geom_pose_flat_by_name(name)
             .map_err(|e| robotics_err("geom-pose-failed", "query", e.to_string()))?;
-        Ok(se3_to_vec7(p))
+        Ok(p.to_vec())
     }
 
     /// Return `[px, py, pz, qw, qx, qy, qz]` world pose of a named `<site>`.
@@ -1366,9 +1321,9 @@ impl WasmRoboticsScene {
     pub fn site_pose(&mut self, name: &str) -> Result<Vec<f64>, String> {
         let p = self
             .scene
-            .site_pose_by_name(name)
+            .site_pose_flat_by_name(name)
             .map_err(|e| robotics_err("site-pose-failed", "query", e.to_string()))?;
-        Ok(se3_to_vec7(p))
+        Ok(p.to_vec())
     }
 
     /// Return `[px, py, pz, qw, qx, qy, qz]` live world pose of a named MJCF `<camera>`,
@@ -1378,9 +1333,9 @@ impl WasmRoboticsScene {
     pub fn camera_pose(&mut self, camera_name: &str) -> Result<Vec<f64>, String> {
         let p = self
             .scene
-            .camera_pose_by_name(camera_name)
+            .camera_pose_flat_by_name(camera_name)
             .map_err(|e| robotics_err("camera-pose-failed", "query", e.to_string()))?;
-        Ok(se3_to_vec7(p))
+        Ok(p.to_vec())
     }
 
     /// Return canonical JSON metadata for a named MJCF `<camera>`:
@@ -1668,14 +1623,8 @@ impl WasmRoboticsScene {
         wy: f64,
         wz: f64,
     ) -> Result<(), String> {
-        let medium = FluidMedium {
-            density_kg_m3,
-            viscosity_pa_s,
-            wind_world_m_s: Vec3::new(wx, wy, wz),
-        };
         self.scene
-            .world
-            .set_fluid_medium(medium)
+            .set_fluid_medium_params(density_kg_m3, viscosity_pa_s, [wx, wy, wz])
             .map_err(|e| robotics_err("set-fluid-medium-failed", "config", e.to_string()))
     }
 
@@ -1684,16 +1633,12 @@ impl WasmRoboticsScene {
     #[must_use]
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fluidMediumJson))]
     pub fn fluid_medium_json(&self) -> String {
-        let m = self.scene.world.fluid_medium();
+        let (density, viscosity, wind) = self.scene.fluid_medium_params();
         let mut out = String::with_capacity(96);
         let _ = write!(
             out,
             "{{\"density_kg_m3\":{},\"viscosity_pa_s\":{},\"wind_m_s\":[{},{},{}]}}",
-            m.density_kg_m3,
-            m.viscosity_pa_s,
-            m.wind_world_m_s.x,
-            m.wind_world_m_s.y,
-            m.wind_world_m_s.z,
+            density, viscosity, wind[0], wind[1], wind[2],
         );
         out
     }
@@ -2191,13 +2136,6 @@ impl WasmRoboticsScene {
     }
 }
 
-fn se3_to_vec7(p: Se3) -> Vec<f64> {
-    let t = p.translation();
-    let rot = p.rotation();
-    let q = rot.as_quat();
-    vec![t.x, t.y, t.z, q.w, q.x, q.y, q.z]
-}
-
 pub(crate) fn spatial_jacobian_to_row_major(jac: &SpatialJacobian) -> Vec<f64> {
     let nv = jac.dof_count();
     let mut out = vec![0.0_f64; 6 * nv];
@@ -2225,7 +2163,7 @@ pub(crate) fn cols_3xnv_to_row_major(cols: &[[f64; 3]]) -> Vec<f64> {
     out
 }
 
-fn parse_se3_pose(
+pub(crate) fn validate_flat7_pose(
     px: f64,
     py: f64,
     pz: f64,
@@ -2233,8 +2171,9 @@ fn parse_se3_pose(
     qx: f64,
     qy: f64,
     qz: f64,
-) -> Result<Se3, String> {
-    if ![px, py, pz, qw, qx, qy, qz].iter().all(|v| v.is_finite()) {
+) -> Result<[f64; 7], String> {
+    let pose = [px, py, pz, qw, qx, qy, qz];
+    if !pose.iter().all(|v| v.is_finite()) {
         return Err(robotics_err(
             "invalid-pose",
             "mocap",
@@ -2242,27 +2181,14 @@ fn parse_se3_pose(
         ));
     }
     let peak = qw.abs().max(qx.abs()).max(qy.abs()).max(qz.abs());
-    if peak == 0.0 {
+    if peak <= 1.0e-15 {
         return Err(robotics_err(
             "invalid-pose",
             "mocap",
             "quaternion norm must be positive",
         ));
     }
-    let sw = qw / peak;
-    let sx = qx / peak;
-    let sy = qy / peak;
-    let sz = qz / peak;
-    let inv_n = 1.0 / (sw * sw + sx * sx + sy * sy + sz * sz).sqrt();
-    let rot = So3::try_from_quat(Quat {
-        w: sw * inv_n,
-        x: sx * inv_n,
-        y: sy * inv_n,
-        z: sz * inv_n,
-    })
-    .map_err(|e| robotics_err("invalid-pose", "mocap", e.to_string()))?;
-    Se3::from_parts(rot, Vec3::new(px, py, pz))
-        .map_err(|e| robotics_err("invalid-pose", "mocap", e.to_string()))
+    Ok(pose)
 }
 
 fn push_json_f64(out: &mut String, v: f64) {

@@ -555,6 +555,23 @@ impl LoadedFlexRoboticsScene {
         Ok(me)
     }
 
+    /// Parse an MJCF XML string with default import/runtime options and compile both
+    /// articulated rigid bodies and `<flexcomp>` deformables.
+    pub fn from_mjcf_default(xml: &str) -> Result<Self, FlexCompRuntimeError> {
+        let scene = LoadedRoboticsScene::from_mjcf_default(xml)?;
+        Self::from_loaded_scene(scene)
+    }
+
+    /// Unpack a self-contained `.mjz` robotics archive with default limits/options and
+    /// compile both rigid bodies and `<flexcomp>` deformables.
+    pub fn from_mjz_bytes_default(
+        archive_bytes: &[u8],
+        archive_stem: Option<&str>,
+    ) -> Result<Self, FlexCompRuntimeError> {
+        let scene = LoadedRoboticsScene::from_mjz_bytes_default(archive_bytes, archive_stem)?;
+        Self::from_loaded_scene(scene)
+    }
+
     /// Parse an MJCF XML string and compile both the articulated rigid scene and all
     /// declared `<flexcomp>` 2D shells and 3D solids.
     pub fn from_mjcf_str(
