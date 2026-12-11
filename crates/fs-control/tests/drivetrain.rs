@@ -510,6 +510,7 @@ fn first_law_energy_closure_with_kte_and_fail_closed_validation() {
             continuous_current_a: 50.0,
             magnetic_saturation_current_a: 0.0,
             current_loop_bandwidth_hz: 0.0,
+            max_field_weakening_current_a: 0.0,
             iron_loss_nm: 0.0,
             eddy_loss_nms_rad: 0.0,
             cogging: Default::default(),
@@ -614,6 +615,7 @@ fn qdd_steady_speed_mesh_ripple_has_zero_spike_and_exact_lagrangian_energy_closu
             continuous_current_a: 50.0,
             magnetic_saturation_current_a: 0.0,
             current_loop_bandwidth_hz: 0.0,
+            max_field_weakening_current_a: 0.0,
             iron_loss_nm: 0.0,
             eddy_loss_nms_rad: 0.0,
             cogging: Default::default(),
@@ -1349,4 +1351,138 @@ fn shared_dc_bus_thevenin_sag_regen_chopper_and_first_law_energy_closure() {
         g1.step(&st0, f64::NAN, dt),
         Err(ControlError::InvalidSample { .. })
     ));
+}
+
+#[test]
+fn foc_field_weakening_extends_qdd_speed_with_exact_dq_circle_and_first_law_closure() {
+    // Compare pure MTPA (`max_field_weakening_current_a = 0`) vs active SPM FOC field weakening
+    // (`max_field_weakening_current_a = 20 A`) on a Unitree G1 QDD knee at 135% of base no-load
+    // speed (`omega_m = 1.35 * V_bus / K_e`), verifying:
+    //   1. Exact dq voltage circle `(R i_d - X i_q)^2 + (R i_q + E + X i_d)^2 == V_bus^2`,
+    //   2. Positive motoring torque above base speed ONLY with field weakening (MTPA forcibly brakes),
+    //   3. Exact First-Law electromechanical energy closure (`< 1e-11`) including `i_d^2 R(T)` heat,
+    //   4. BMS `motoring_throttle = 0.0` cuts motoring torque to zero while preserving passive regen!
+    let g1_mtpa = DrivetrainSpec::unitree_g1_qdd_knee_class();
+    let g1_fw = g1_mtpa.with_field_weakening_current_a(20.0);
+    g1_fw.validate().expect("valid fw preset");
+
+    let t_amb = g1_fw.motor.t_amb_k;
+    let v_bus = g1_fw.motor.bus_voltage_v;
+    let omega_nl = v_bus / g1_fw.motor.back_emf_v_s_per_rad;
+    let omega_high = 1.35 * omega_nl;
+
+    let (lo_mtpa, hi_mtpa) = g1_mtpa.motor.current_bounds(omega_high, t_amb);
+    let (lo_fw, hi_fw) = g1_fw.motor.current_bounds(omega_high, t_amb);
+    assert!(
+        hi_mtpa < 0.0 && lo_mtpa == hi_mtpa,
+        "MTPA at 1.35x base speed must be stuck in uncontrolled diode regen: ({lo_mtpa}, {hi_mtpa})"
+    );
+    assert!(
+        hi_fw > 15.0,
+        "20 A FOC field weakening must unlock >15 A positive motoring current at 1.35x speed: ({lo_fw}, {hi_fw})"
+    );
+
+    // Verify exact dq voltage circle on (i_d(i_q), i_q) for i_q = 12 A:
+    let iq_test = 12.0;
+    let id_test = g1_fw
+        .motor
+        .field_weakening_current_with_bus(omega_high, t_amb, v_bus, iq_test);
+    assert!(id_test < -5.0 && id_test >= -20.0);
+    let r = g1_fw.motor.resistance_at(t_amb);
+    let x = g1_fw.motor.pole_pairs * omega_high * g1_fw.motor.q_inductance_h;
+    let e = g1_fw.motor.back_emf_v_s_per_rad * omega_high;
+    let v_d = r * id_test - x * iq_test;
+    let v_q = r * iq_test + e + x * id_test;
+    let v_mag = (v_d * v_d + v_q * v_q).sqrt();
+    assert!(
+        (v_mag - v_bus).abs() < 1.0e-9,
+        "field-weakened (i_d={id_test}, i_q={iq_test}) must lie exactly on V_bus={v_bus} circle, got {v_mag}"
+    );
+
+    // Step at 1.35x speed and verify First-Law energy closure (`< 1e-11`) & extra d-axis copper heating:
+    let ratio = g1_fw.transmission.ratio();
+    let qd_high = omega_high / ratio;
+    let mut st = DrivetrainState {
+        motor_pos_rad: 0.0,
+        motor_vel_rad_s: omega_high,
+        motor_current_a: 10.0,
+        hysteresis_z: 0.0,
+        winding_temp_k: t_amb,
+    };
+    let mut q = 0.0;
+    let dt = 0.001;
+    let mut prev_stored = 0.5 * g1_fw.motor.rotor_inertia_kg_m2 * st.motor_vel_rad_s * st.motor_vel_rad_s
+        + g1_fw.motor.cogging_potential_j(st.motor_pos_rad)
+        + 0.5 * g1_fw.motor.q_inductance_h * st.motor_current_a * st.motor_current_a;
+    for _ in 0..20 {
+        let (next, rec) = g1_fw
+            .step(&st, DrivetrainCommand::MotorCurrentA(12.0), q, qd_high, dt)
+            .unwrap();
+        assert!(
+            rec.field_weakening_current_a < -5.0 && rec.motor_em_torque_nm > 1.0,
+            "field weakening must inject i_d < -5 A ({}) and deliver positive motoring torque ({})",
+            rec.field_weakening_current_a,
+            rec.motor_em_torque_nm
+        );
+        let stored_now = rec.total_stored_j();
+        let residual =
+            ((stored_now - prev_stored) + rec.total_dissipated_j() + rec.output_mechanical_work_j
+                - rec.electrical_input_j)
+                .abs();
+        assert!(
+            residual < 1.0e-11,
+            "FOC field-weakening First-Law residual too large: {residual:.3e}"
+        );
+        prev_stored = stored_now;
+        st = next;
+        q += qd_high * dt;
+    }
+
+    // BMS motoring_throttle == 0.0 cuts motoring current to zero while leaving overspeed regen intact:
+    let st_rest = g1_fw.initial_state(0.0, 0.0).unwrap();
+    let (st_dead, rec_dead) = g1_fw
+        .step_with_bus_sink_and_throttle(
+            &st_rest,
+            DrivetrainCommand::MotorCurrentA(45.0),
+            0.0,
+            0.0,
+            dt,
+            None,
+            None,
+            0.0,
+        )
+        .unwrap();
+    assert!(
+        rec_dead.motor_current_a.abs() < 1.0e-12
+            && rec_dead.electrical_input_j.abs() < 1.0e-12
+            && st_dead.motor_current_a.abs() < 1.0e-12
+            && rec_dead.voltage_limited,
+        "motoring_throttle == 0 must zero motoring draw cleanly: i={}, e={}",
+        rec_dead.motor_current_a,
+        rec_dead.electrical_input_j
+    );
+    let st_over = DrivetrainState {
+        motor_pos_rad: 0.0,
+        motor_vel_rad_s: omega_high,
+        motor_current_a: 0.0,
+        hysteresis_z: 0.0,
+        winding_temp_k: t_amb,
+    };
+    let (_, rec_over) = g1_fw
+        .step_with_bus_sink_and_throttle(
+            &st_over,
+            DrivetrainCommand::MotorCurrentA(0.0),
+            0.0,
+            qd_high,
+            dt,
+            None,
+            None,
+            0.0,
+        )
+        .unwrap();
+    assert!(
+        rec_over.electrical_input_j < 0.0 && rec_over.field_weakening_current_a == 0.0,
+        "motoring_throttle == 0 at overspeed must still allow passive diode regen (e={}) with i_d=0",
+        rec_over.electrical_input_j
+    );
 }

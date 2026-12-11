@@ -611,6 +611,11 @@ pub struct PmsmMotorParams {
     /// algebraic current; `> 0.0` integrates dynamic RL current `L_q di/dt + R(T) i = v_q - E`
     /// subject to exact `dq` DC-bus voltage headroom).
     pub current_loop_bandwidth_hz: f64,
+    /// Maximum negative d-axis FOC field-weakening current magnitude `I_fw_max` `[A]`
+    /// (`0.0` = pure MTPA `i_d = 0`; `> 0.0`, `<= peak_current_a` allows exact SPM
+    /// `dq` flux weakening `i_d in [-I_fw_max, 0]` to extend high-speed torque beyond
+    /// `V_bus / K_e` at the exact copper-loss cost `i_d² R(T)`).
+    pub max_field_weakening_current_a: f64,
     /// Magnetic hysteresis core-loss drag torque `k_iron` `[N·m]` (`>= 0`).
     pub iron_loss_nm: f64,
     /// Eddy-current core-loss damping `k_eddy` `[N·m·s/rad]` (`>= 0`).
@@ -695,6 +700,14 @@ impl PmsmMotorParams {
         if !(self.current_loop_bandwidth_hz.is_finite() && self.current_loop_bandwidth_hz >= 0.0) {
             return Err(ControlError::InvalidParameter {
                 what: "current_loop_bandwidth_hz must be finite and >= 0",
+            });
+        }
+        if !(self.max_field_weakening_current_a.is_finite()
+            && self.max_field_weakening_current_a >= 0.0
+            && self.max_field_weakening_current_a <= self.peak_current_a)
+        {
+            return Err(ControlError::InvalidParameter {
+                what: "max_field_weakening_current_a must satisfy 0 <= I_fw <= peak_current_a",
             });
         }
         if !(self.iron_loss_nm.is_finite()
@@ -816,11 +829,88 @@ impl PmsmMotorParams {
         }
     }
 
+    /// Exact minimum-loss negative d-axis FOC field-weakening current `i_d <= 0` `[A]`
+    /// required to satisfy the SPM `dq` voltage circle
+    /// `(R i_d - X i_q)² + (R i_q + E + X i_d)² <= V_bus²` (with `L_d = L_q = q_inductance_h`)
+    /// at rotor speed `omega_m`, winding temperature `temp_k`, DC bus voltage `v_bus`, and
+    /// q-axis current `i_q`, bounded by `|i_d| <= min(max_fw_a * derate, sqrt(I_lim² - i_q²))`.
+    #[must_use]
+    pub fn field_weakening_current_with_bus(
+        &self,
+        omega_m: f64,
+        temp_k: f64,
+        v_bus: f64,
+        i_q: f64,
+    ) -> f64 {
+        self.field_weakening_current_with_bus_and_cap(
+            omega_m,
+            temp_k,
+            v_bus,
+            i_q,
+            self.max_field_weakening_current_a,
+        )
+    }
+
+    #[must_use]
+    fn field_weakening_current_with_bus_and_cap(
+        &self,
+        omega_m: f64,
+        temp_k: f64,
+        v_bus: f64,
+        i_q: f64,
+        max_fw_a: f64,
+    ) -> f64 {
+        if max_fw_a <= 0.0 || self.q_inductance_h <= 0.0 || omega_m == 0.0 {
+            return 0.0;
+        }
+        let derate = self.thermal_derating(temp_k);
+        let i_lim = self.peak_current_a * derate;
+        let i_fw_cap = (max_fw_a * derate).min(i_lim);
+        let i_d_circle_max = det::sqrt((i_lim * i_lim - i_q * i_q).max(0.0)).min(i_fw_cap);
+        if i_d_circle_max <= 0.0 {
+            return 0.0;
+        }
+        let v_cap = v_bus.max(0.0);
+        let r_t = self.resistance_at(temp_k);
+        let x = self.pole_pairs * omega_m * self.q_inductance_h;
+        let bemf = self.back_emf_v_s_per_rad * omega_m;
+        let c = (r_t * i_q + bemf) * (r_t * i_q + bemf) + (x * i_q) * (x * i_q) - v_cap * v_cap;
+        if c <= 0.0 {
+            return 0.0;
+        }
+        let a = r_t * r_t + x * x;
+        let b_half = x * bemf;
+        let disc = b_half * b_half - a * c;
+        let i_d_req = if disc >= 0.0 {
+            (-b_half + det::sqrt(disc)) / a
+        } else {
+            -b_half / a
+        };
+        i_d_req.clamp(-i_d_circle_max, 0.0)
+    }
+
     /// Feasible motor q-axis current interval `(i_min_a, i_max_a)` at rotor speed `omega_m`
     /// `[rad/s]`, winding temperature `temp_k` `[K]`, and DC bus voltage `v_bus` `[V]`,
-    /// solving the exact `dq`-axis PMSM voltage circle `(R(T) i_q + K_e omega_m)² + (X_q i_q)² <= V_bus²`.
+    /// solving the exact `dq`-axis PMSM voltage circle (including optional SPM FOC field
+    /// weakening `i_d in [-max_field_weakening_current_a, 0]`).
     #[must_use]
     pub fn current_bounds_with_bus(&self, omega_m: f64, temp_k: f64, v_bus: f64) -> (f64, f64) {
+        self.current_bounds_with_bus_and_fw(
+            omega_m,
+            temp_k,
+            v_bus,
+            self.max_field_weakening_current_a,
+        )
+    }
+
+    #[must_use]
+    fn current_bounds_with_bus_and_fw(
+        &self,
+        omega_m: f64,
+        temp_k: f64,
+        v_bus: f64,
+        max_fw_a: f64,
+    ) -> (f64, f64) {
         let derate = self.thermal_derating(temp_k);
         let i_lim = self.peak_current_a * derate;
         if i_lim <= 0.0 {
@@ -831,15 +921,69 @@ impl PmsmMotorParams {
         let x_q = self.pole_pairs * omega_m * self.q_inductance_h;
         let bemf = self.back_emf_v_s_per_rad * omega_m;
         let z2 = r_t * r_t + x_q * x_q;
-        let disc = r_t * r_t * v_cap * v_cap + x_q * x_q * (v_cap * v_cap - bemf * bemf);
-        if disc >= 0.0 {
-            let sd = det::sqrt(disc);
-            let i_a = ((-r_t * bemf - sd) / z2).clamp(-i_lim, i_lim);
-            let i_b = ((-r_t * bemf + sd) / z2).clamp(-i_lim, i_lim);
-            if i_a <= i_b { (i_a, i_b) } else { (i_b, i_a) }
-        } else {
+        let i_fw_cap = (max_fw_a * derate).min(i_lim);
+        if i_fw_cap <= 0.0 || self.q_inductance_h <= 0.0 || omega_m == 0.0 {
+            let disc = r_t * r_t * v_cap * v_cap + x_q * x_q * (v_cap * v_cap - bemf * bemf);
+            if disc >= 0.0 {
+                let sd = det::sqrt(disc);
+                let i_a = ((-r_t * bemf - sd) / z2).clamp(-i_lim, i_lim);
+                let i_b = ((-r_t * bemf + sd) / z2).clamp(-i_lim, i_lim);
+                return if i_a <= i_b { (i_a, i_b) } else { (i_b, i_a) };
+            }
             // Overspeed beyond voltage-circle feasibility: uncontrolled body-diode regen clamp.
             let i_clamp = (-r_t * bemf / z2).clamp(-i_lim, i_lim);
+            return (i_clamp, i_clamp);
+        }
+
+        // Exact Euclidean intersection of current disk (center (0, 0), radius `i_lim`,
+        // strip `i_d in [-i_fw_cap, 0]`) and SPM voltage disk (center `(id_c, iq_c)`,
+        // radius `r_v = V_cap / sqrt(R² + X²)`).
+        let id_c = -x_q * bemf / z2;
+        let iq_c = -r_t * bemf / z2;
+        let r_v2 = (v_cap * v_cap) / z2;
+        let r_v = det::sqrt(r_v2);
+        let d_c = det::sqrt(id_c * id_c + iq_c * iq_c);
+        let mut cands = [0.0_f64; 5];
+        let mut n_cands = 3usize;
+        cands[0] = 0.0;
+        cands[1] = -i_fw_cap;
+        cands[2] = id_c.clamp(-i_fw_cap, 0.0);
+        if d_c > 1.0e-12 && d_c < i_lim + r_v && d_c > (i_lim - r_v).abs() {
+            let a_cc = (i_lim * i_lim - r_v2 + d_c * d_c) / (2.0 * d_c);
+            let h_cc = det::sqrt((i_lim * i_lim - a_cc * a_cc).max(0.0));
+            let ux = id_c / d_c;
+            let uy = iq_c / d_c;
+            cands[3] = (a_cc * ux - h_cc * uy).clamp(-i_fw_cap, 0.0);
+            cands[4] = (a_cc * ux + h_cc * uy).clamp(-i_fw_cap, 0.0);
+            n_cands = 5;
+        }
+        let mut found = false;
+        let mut best_lo = f64::INFINITY;
+        let mut best_hi = f64::NEG_INFINITY;
+        for &id in &cands[..n_cands] {
+            let dx = id - id_c;
+            let rem_v = r_v2 - dx * dx;
+            if rem_v < 0.0 {
+                continue;
+            }
+            let dy_v = det::sqrt(rem_v);
+            let dy_i = det::sqrt((i_lim * i_lim - id * id).max(0.0));
+            let lo = (iq_c - dy_v).max(-dy_i);
+            let hi = (iq_c + dy_v).min(dy_i);
+            if lo <= hi + 1.0e-12 {
+                let lo_c = lo.min(hi);
+                let hi_c = hi.max(lo);
+                best_lo = best_lo.min(lo_c);
+                best_hi = best_hi.max(hi_c);
+                found = true;
+            }
+        }
+        if found {
+            (best_lo.clamp(-i_lim, i_lim), best_hi.clamp(-i_lim, i_lim))
+        } else {
+            let id_opt = id_c.clamp(-i_fw_cap, 0.0);
+            let dy_i = det::sqrt((i_lim * i_lim - id_opt * id_opt).max(0.0));
+            let i_clamp = iq_c.clamp(-dy_i, dy_i);
             (i_clamp, i_clamp)
         }
     }
@@ -1002,6 +1146,8 @@ pub struct DrivetrainStepReceipt {
     pub motor_em_torque_nm: f64,
     /// Substep-averaged motor q-axis current `[A]`.
     pub motor_current_a: f64,
+    /// Substep-averaged negative d-axis FOC field-weakening current `i_d <= 0` `[A]`.
+    pub field_weakening_current_a: f64,
     /// End-of-step transmission deflection `delta` (`[rad]` or `[m]`).
     pub transmission_deflection: f64,
     /// End-of-step kinematic transmission error (`[rad]` or `[m]`).
@@ -1882,6 +2028,7 @@ struct SubstepAccum {
     sum_tau_out_dt: f64,
     sum_tau_em_dt: f64,
     sum_current_dt: f64,
+    sum_id_dt: f64,
     sum_k_out_dt: f64,
     sum_d_out_dt: f64,
     copper_loss_j: f64,
@@ -2014,6 +2161,14 @@ impl DrivetrainSpec {
     pub const fn with_encoder_bits(mut self, motor_bits: u8, output_bits: u8) -> Self {
         self.motor_encoder_bits = motor_bits;
         self.output_encoder_bits = output_bits;
+        self
+    }
+
+    /// Return a copy enabling SPM FOC d-axis field weakening up to `max_fw_a` `[A]`
+    /// (`0.0` = pure MTPA `i_d = 0`; `<= motor.peak_current_a`).
+    #[must_use]
+    pub const fn with_field_weakening_current_a(mut self, max_fw_a: f64) -> Self {
+        self.motor.max_field_weakening_current_a = max_fw_a;
         self
     }
 
@@ -2154,6 +2309,35 @@ impl DrivetrainSpec {
         v_bus_override: Option<f64>,
         t_sink_override: Option<f64>,
     ) -> Result<(DrivetrainState, DrivetrainStepReceipt), ControlError> {
+        self.step_with_bus_sink_and_throttle(
+            state,
+            command,
+            q_out,
+            qd_out,
+            dt_s,
+            v_bus_override,
+            t_sink_override,
+            1.0,
+        )
+    }
+
+    /// Same as [`Self::step_with_bus_and_sink`] with an explicit BMS motoring throttle
+    /// `motoring_throttle` in `[0.0, 1.0]` (`1.0` = unthrottled; `< 1.0` scales positive
+    /// battery-drawing current requests and field-weakening headroom while leaving passive
+    /// regenerative braking untouched so pack-to-motor first-law energy closes under BMS
+    /// brownout and dead-battery `SoC == 0` conditions).
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_bus_sink_and_throttle(
+        &self,
+        state: &DrivetrainState,
+        command: DrivetrainCommand,
+        q_out: f64,
+        qd_out: f64,
+        dt_s: f64,
+        v_bus_override: Option<f64>,
+        t_sink_override: Option<f64>,
+        motoring_throttle: f64,
+    ) -> Result<(DrivetrainState, DrivetrainStepReceipt), ControlError> {
         self.validate()?;
         self.validate_state(state)?;
         if !(q_out.is_finite() && qd_out.is_finite()) {
@@ -2164,6 +2348,11 @@ impl DrivetrainSpec {
         if !(dt_s.is_finite() && dt_s > 0.0) {
             return Err(ControlError::InvalidSample {
                 what: "dt_s must be finite and > 0",
+            });
+        }
+        if !(motoring_throttle.is_finite() && (0.0..=1.0).contains(&motoring_throttle)) {
+            return Err(ControlError::InvalidSample {
+                what: "motoring_throttle must be finite and lie in [0, 1]",
             });
         }
         let v_bus = match v_bus_override {
@@ -2223,6 +2412,7 @@ impl DrivetrainSpec {
                 h,
                 v_bus,
                 t_sink,
+                motoring_throttle,
                 eta_fwd,
                 eta_back_signed,
                 dahl_sigma,
@@ -2253,6 +2443,7 @@ impl DrivetrainSpec {
             end_output_torque_nm: end_eval.output_torque_nm,
             motor_em_torque_nm: acc.sum_tau_em_dt * inv_dt,
             motor_current_a: acc.sum_current_dt * inv_dt,
+            field_weakening_current_a: acc.sum_id_dt * inv_dt,
             transmission_deflection: end_eval.deflection,
             kte_error: end_eval.kte_error,
             moment_arm: end_eval.moment_arm,
@@ -2302,6 +2493,7 @@ impl DrivetrainSpec {
         h: f64,
         v_bus: f64,
         t_sink: f64,
+        motoring_throttle: f64,
         eta_fwd: f64,
         eta_back_signed: f64,
         dahl_sigma: f64,
@@ -2337,7 +2529,7 @@ impl DrivetrainSpec {
         let inv_n = 1.0 / ratio;
         let theta_meas = quantize_angle(cur.motor_pos_rad, self.motor_encoder_bits);
         let q_meas = quantize_angle(q_mid, self.output_encoder_bits);
-        let (i_req, req_clipped_mag) = requested_motor_current(
+        let (i_req_raw, req_clipped_mag) = requested_motor_current(
             command,
             &self.motor,
             &self.transmission,
@@ -2348,10 +2540,29 @@ impl DrivetrainSpec {
             theta_meas * inv_n,
             cur.motor_vel_rad_s * inv_n,
         )?;
+        let r_t = self.motor.resistance_at(cur.winding_temp_k);
         let mut local_voltage_limited = req_clipped_mag;
-        let (i_lo, i_hi) = self
-            .motor
-            .current_bounds_with_bus(cur.motor_vel_rad_s, cur.winding_temp_k, v_bus);
+        let i_req = if motoring_throttle < 1.0 {
+            let p_req = r_t * i_req_raw * i_req_raw
+                + self.motor.em_torque_from_current(i_req_raw) * cur.motor_vel_rad_s;
+            if p_req > 0.0 {
+                if i_req_raw.abs() > 1.0e-12 {
+                    local_voltage_limited = true;
+                }
+                i_req_raw * motoring_throttle
+            } else {
+                i_req_raw
+            }
+        } else {
+            i_req_raw
+        };
+        let max_fw_eff = self.motor.max_field_weakening_current_a * motoring_throttle;
+        let (i_lo, i_hi) = self.motor.current_bounds_with_bus_and_fw(
+            cur.motor_vel_rad_s,
+            cur.winding_temp_k,
+            v_bus,
+            max_fw_eff,
+        );
         let i_ref = i_req.clamp(i_lo, i_hi);
         if (i_ref - i_req).abs() > 1.0e-12 * (1.0 + i_req.abs()) {
             local_voltage_limited = true;
@@ -2359,13 +2570,19 @@ impl DrivetrainSpec {
         let i_hw_lim = self.motor.peak_current_a * self.motor.thermal_derating(cur.winding_temp_k);
         let lo_dyn = i_lo.min(cur.motor_current_a).max(-i_hw_lim);
         let hi_dyn = i_hi.max(cur.motor_current_a).min(i_hw_lim);
-        let r_t = self.motor.resistance_at(cur.winding_temp_k);
+        let i_d_ref = self.motor.field_weakening_current_with_bus_and_cap(
+            cur.motor_vel_rad_s,
+            cur.winding_temp_k,
+            v_bus,
+            i_ref,
+            max_fw_eff,
+        );
         let (i_next, i_avg) = if has_dynamic_current {
             let omega_c = TAU * self.motor.current_loop_bandwidth_hz;
             if self.motor.q_inductance_h > 0.0 {
                 let x_q = self.motor.pole_pairs * cur.motor_vel_rad_s * self.motor.q_inductance_h;
-                let bemf = self.motor.back_emf_v_s_per_rad * cur.motor_vel_rad_s;
-                let v_d = -x_q * cur.motor_current_a;
+                let bemf = self.motor.back_emf_v_s_per_rad * cur.motor_vel_rad_s + x_q * i_d_ref;
+                let v_d = r_t * i_d_ref - x_q * cur.motor_current_a;
                 let v_q_max = det::sqrt((v_bus * v_bus - v_d * v_d).max(0.0));
                 let v_q_des = r_t * cur.motor_current_a
                     + bemf
@@ -2631,6 +2848,7 @@ impl DrivetrainSpec {
                 h1,
                 v_bus,
                 t_sink,
+                motoring_throttle,
                 eta_fwd,
                 eta_back_signed,
                 dahl_sigma,
@@ -2649,6 +2867,7 @@ impl DrivetrainSpec {
                 h2,
                 v_bus,
                 t_sink,
+                motoring_throttle,
                 eta_fwd,
                 eta_back_signed,
                 dahl_sigma,
@@ -2680,7 +2899,14 @@ impl DrivetrainSpec {
         }
 
         let omega_avg = bal_final.omega_avg;
-        let p_copper = r_t * i_avg * i_avg;
+        let i_d_avg = self.motor.field_weakening_current_with_bus_and_cap(
+            cur.motor_vel_rad_s,
+            cur.winding_temp_k,
+            v_bus,
+            i_avg,
+            max_fw_eff,
+        );
+        let p_copper = r_t * (i_avg * i_avg + i_d_avg * i_d_avg);
         let iron_share = if tau_fric_cap > MIN_REG_EPS {
             (self.motor.iron_loss_nm / tau_fric_cap).clamp(0.0, 1.0)
         } else {
@@ -2723,6 +2949,7 @@ impl DrivetrainSpec {
         acc.sum_tau_out_dt += tau_out_sub * h;
         acc.sum_tau_em_dt += tau_em * h;
         acc.sum_current_dt += i_avg * h;
+        acc.sum_id_dt += i_d_avg * h;
         acc.copper_loss_j += p_copper * h;
         acc.core_loss_j += p_core * h;
         acc.friction_dissipated_j += p_fric_mech * h;
@@ -2766,6 +2993,7 @@ impl DrivetrainSpec {
                 continuous_current_a: 7.5,
                 magnetic_saturation_current_a: 32.0,
                 current_loop_bandwidth_hz: 1_200.0,
+                max_field_weakening_current_a: 0.0,
                 iron_loss_nm: 0.008,
                 eddy_loss_nms_rad: 1.5e-5,
                 cogging: [
@@ -2850,6 +3078,7 @@ impl DrivetrainSpec {
                 continuous_current_a: 8.5,
                 magnetic_saturation_current_a: 35.0,
                 current_loop_bandwidth_hz: 1_500.0,
+                max_field_weakening_current_a: 0.0,
                 iron_loss_nm: 0.01,
                 eddy_loss_nms_rad: 1.8e-5,
                 cogging: [
@@ -2931,6 +3160,7 @@ impl DrivetrainSpec {
                 continuous_current_a: 14.0,
                 magnetic_saturation_current_a: 65.0,
                 current_loop_bandwidth_hz: 1_500.0,
+                max_field_weakening_current_a: 0.0,
                 iron_loss_nm: 0.012,
                 eddy_loss_nms_rad: 2.0e-5,
                 cogging: [
@@ -2999,6 +3229,7 @@ impl DrivetrainSpec {
                 continuous_current_a: 32.0,
                 magnetic_saturation_current_a: 140.0,
                 current_loop_bandwidth_hz: 1_500.0,
+                max_field_weakening_current_a: 0.0,
                 iron_loss_nm: 0.015,
                 eddy_loss_nms_rad: 2.5e-5,
                 cogging: [
@@ -3065,6 +3296,7 @@ impl DrivetrainSpec {
                 continuous_current_a: 20.0,
                 magnetic_saturation_current_a: 95.0,
                 current_loop_bandwidth_hz: 1_500.0,
+                max_field_weakening_current_a: 0.0,
                 iron_loss_nm: 0.008,
                 eddy_loss_nms_rad: 1.5e-5,
                 cogging: [
@@ -3131,6 +3363,7 @@ impl DrivetrainSpec {
                 continuous_current_a: 20.0,
                 magnetic_saturation_current_a: 90.0,
                 current_loop_bandwidth_hz: 1_200.0,
+                max_field_weakening_current_a: 0.0,
                 iron_loss_nm: 0.012,
                 eddy_loss_nms_rad: 2.0e-5,
                 cogging: [CoggingHarmonic::default(); MAX_COGGING_HARMONICS],
@@ -3199,6 +3432,7 @@ impl DrivetrainSpec {
                 continuous_current_a: 1.8,
                 magnetic_saturation_current_a: 8.0,
                 current_loop_bandwidth_hz: 2_000.0,
+                max_field_weakening_current_a: 0.0,
                 iron_loss_nm: 0.0005,
                 eddy_loss_nms_rad: 1.0e-6,
                 cogging: [CoggingHarmonic::default(); MAX_COGGING_HARMONICS],
@@ -3507,6 +3741,31 @@ impl SharedDcBusSpec {
     pub fn open_circuit_voltage_v(&self, soc_fraction: f64) -> f64 {
         let s = soc_fraction.clamp(0.0, 1.0);
         self.v_empty_v + (self.v_full_v - self.v_empty_v) * s
+    }
+
+    /// Maximum electrical power `[W]` the pack can physically deliver at `soc_fraction`
+    /// over `dt_s > 0` respecting Thevenin peak transfer, `v_min_cutoff_v`, BMS
+    /// `max_discharge_current_a`, and remaining chemical SoC.
+    #[must_use]
+    pub fn max_deliverable_power_w(&self, soc_fraction: f64, dt_s: f64) -> f64 {
+        let s = soc_fraction.clamp(0.0, 1.0);
+        if s <= 0.0 || !(dt_s.is_finite() && dt_s > 0.0) {
+            return 0.0;
+        }
+        let v_oc = self.open_circuit_voltage_v(s);
+        let r_p = self.internal_resistance_ohm;
+        let cap_j = self.capacity_wh * 3600.0;
+        let i_thev = 0.5 * v_oc / r_p;
+        let i_v = ((v_oc - self.v_min_cutoff_v) / r_p).max(0.0);
+        let i_soc = (s * cap_j) / (v_oc * dt_s);
+        let i_cap = self
+            .max_discharge_current_a
+            .min(i_thev)
+            .min(i_v)
+            .min(i_soc)
+            .max(0.0);
+        let v_bus = (v_oc - r_p * i_cap).max(self.v_min_cutoff_v);
+        v_bus * i_cap
     }
 
     /// Construct a valid initial [`SharedDcBusState`] at `soc_fraction` in `[0, 1]`.
@@ -4254,6 +4513,7 @@ impl Component for DrivetrainComponent {
             canon_zero(m.continuous_current_a).to_bits(),
             canon_zero(m.magnetic_saturation_current_a).to_bits(),
             canon_zero(m.current_loop_bandwidth_hz).to_bits(),
+            canon_zero(m.max_field_weakening_current_a).to_bits(),
             canon_zero(m.iron_loss_nm).to_bits(),
             canon_zero(m.eddy_loss_nms_rad).to_bits(),
             m.cogging_count as u64,
