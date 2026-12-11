@@ -1527,6 +1527,25 @@ pub struct TendonEnergyReceipt {
     pub virtual_work_residual_w: f64,
 }
 
+/// One evaluated world-space spatial tendon segment recorded during
+/// [`evaluate_tendon_into`] for exact spatial wrench projection into
+/// [`crate::sensors::SpatialTendonWrench`] (virtual-work dual of `J_t^T * f`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EvaluatedSpatialSegment {
+    /// Source body link (`None` = stationary world).
+    pub link0: Option<usize>,
+    /// Target body link (`None` = stationary world).
+    pub link1: Option<usize>,
+    /// World-frame start point on `link0` `[m]`.
+    pub p0_world: [f64; 3],
+    /// World-frame end point on `link1` `[m]`.
+    pub p1_world: [f64; 3],
+    /// Unit direction vector from `p0_world` to `p1_world`.
+    pub dir_world: [f64; 3],
+    /// Reciprocal pulley divisor `1 / divisor`.
+    pub inv_divisor: f64,
+}
+
 /// Reusable caller-owned workspace eliminating heap allocations on warm tendon
 /// evaluation, Jacobian assembly, and Coriolis bias calls.
 #[derive(Debug, Clone, Default)]
@@ -1544,6 +1563,8 @@ pub struct TendonWorkspace {
     idlers: Vec<IdlerCylinderWorld>,
     /// Reusable chain wrapper scratch.
     chain_scratch: WrapChainScratch,
+    /// Evaluated spatial segments from the most recent evaluation (zero-alloc reuse).
+    spatial_segments: Vec<EvaluatedSpatialSegment>,
     /// Per-link cached world origin `[m]` & row-major rotation matrix.
     link_pos: Vec<[f64; 3]>,
     link_rot: Vec<Mat3x3>,
@@ -1566,6 +1587,7 @@ impl TendonWorkspace {
             stamp: 1,
             idlers: Vec::with_capacity(max_chain_idlers),
             chain_scratch: WrapChainScratch::with_capacity(max_chain_idlers),
+            spatial_segments: Vec::with_capacity(max_chain_idlers.saturating_add(4)),
             link_pos: vec![[0.0_f64; 3]; nl],
             link_rot: vec![WrapGeomAttachment::IDENTITY_ROT; nl],
             bias_alpha_body: vec![[0.0_f64; 3]; nl],
@@ -1600,6 +1622,7 @@ impl TendonWorkspace {
     fn begin_sparse_row(&mut self) {
         self.j_colind.clear();
         self.j_values.clear();
+        self.spatial_segments.clear();
         self.stamp = self.stamp.wrapping_add(1);
         if self.stamp == 0 {
             self.marks.fill(0);
@@ -1623,6 +1646,53 @@ impl TendonWorkspace {
         self.j_values.clear();
         for &col in &self.j_colind {
             self.j_values.push(self.dense_j[col]);
+        }
+    }
+
+    /// Borrow the evaluated world-space spatial tendon segments from the most recent evaluation.
+    #[inline]
+    #[must_use]
+    pub fn spatial_segments(&self) -> &[EvaluatedSpatialSegment] {
+        &self.spatial_segments
+    }
+
+    /// Project a scalar generalized tendon force `scalar_force` (`tau = J_t^T * scalar_force`,
+    /// where negative tension pulls endpoints together) into world-frame point forces
+    /// [`crate::sensors::SpatialTendonWrench`] on each dynamic body endpoint.
+    pub fn append_spatial_wrenches(
+        &self,
+        scalar_force: f64,
+        out: &mut Vec<crate::sensors::SpatialTendonWrench>,
+    ) {
+        if !(scalar_force.is_finite() && scalar_force != 0.0_f64) {
+            return;
+        }
+        for seg in &self.spatial_segments {
+            let f_mag = scalar_force * seg.inv_divisor;
+            if let Some(b0) = seg.link0 {
+                out.push(crate::sensors::SpatialTendonWrench {
+                    body: b0,
+                    point_world: seg.p0_world,
+                    force_world: [
+                        -f_mag * seg.dir_world[0],
+                        -f_mag * seg.dir_world[1],
+                        -f_mag * seg.dir_world[2],
+                    ],
+                    torque_world: [0.0; 3],
+                });
+            }
+            if let Some(b1) = seg.link1 {
+                out.push(crate::sensors::SpatialTendonWrench {
+                    body: b1,
+                    point_world: seg.p1_world,
+                    force_world: [
+                        f_mag * seg.dir_world[0],
+                        f_mag * seg.dir_world[1],
+                        f_mag * seg.dir_world[2],
+                    ],
+                    torque_world: [0.0; 3],
+                });
+            }
         }
     }
 
@@ -2302,6 +2372,14 @@ fn accumulate_segment_lca_jacobian(
     if link0 == link1 {
         return Ok(());
     }
+    ws.spatial_segments.push(EvaluatedSpatialSegment {
+        link0,
+        link1,
+        p0_world,
+        p1_world,
+        dir_world,
+        inv_divisor,
+    });
     let lca = lowest_common_ancestor(model, link0, link1);
     let links = model.links();
 

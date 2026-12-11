@@ -1507,6 +1507,34 @@ impl Link {
     pub const fn inertia(&self) -> SpatialInertia {
         self.inertia
     }
+
+    /// Replace this link's validated [`SpatialInertia`] in place.
+    pub fn set_inertia(&mut self, inertia: SpatialInertia) {
+        self.inertia = inertia;
+    }
+
+    /// Replace this link's [`JointDynamicsParams`] in place after validating
+    /// compatibility with the link's [`JointKind`].
+    pub fn set_joint_dynamics(
+        &mut self,
+        dynamics: JointDynamicsParams,
+    ) -> Result<(), ArticulatedError> {
+        dynamics.validate_for_kind(self.joint.kind())?;
+        self.joint = self.joint.with_dynamics(dynamics)?;
+        Ok(())
+    }
+
+    /// Update this link's per-body gravity compensation fraction in place.
+    pub fn set_body_gravcomp(&mut self, body_gravcomp: f64) -> Result<(), ArticulatedError> {
+        if !body_gravcomp.is_finite() {
+            return Err(ArticulatedError::InvalidJointDynamics {
+                field: "link.body_gravcomp",
+                value: body_gravcomp,
+            });
+        }
+        self.body_gravcomp = body_gravcomp;
+        Ok(())
+    }
 }
 
 /// Precomputed static frame specialization for a link's `parent_from_child_zero`
@@ -1714,6 +1742,53 @@ impl ArticulatedModel {
     #[must_use]
     pub fn links(&self) -> &[Link] {
         &self.links
+    }
+
+    /// Update the validated [`SpatialInertia`] of `link` in place without altering
+    /// kinematic topology, DoF addresses, or sparsity patterns.
+    pub fn set_link_inertia(
+        &mut self,
+        link: usize,
+        inertia: SpatialInertia,
+    ) -> Result<(), ArticulatedError> {
+        let slot = self
+            .links
+            .get_mut(link)
+            .ok_or(ArticulatedError::InvalidLinkIndex {
+                link,
+                link_count: self.links.len(),
+            })?;
+        slot.set_inertia(inertia);
+        Ok(())
+    }
+
+    /// Update the [`JointDynamicsParams`] of `link` in place (validating all
+    /// fields against the joint's [`JointKind`] before mutating).
+    pub fn set_link_joint_dynamics(
+        &mut self,
+        link: usize,
+        dynamics: JointDynamicsParams,
+    ) -> Result<(), ArticulatedError> {
+        let link_count = self.links.len();
+        let slot = self
+            .links
+            .get_mut(link)
+            .ok_or(ArticulatedError::InvalidLinkIndex { link, link_count })?;
+        slot.set_joint_dynamics(dynamics)
+    }
+
+    /// Update the per-body gravity compensation fraction of `link` in place.
+    pub fn set_link_gravcomp(
+        &mut self,
+        link: usize,
+        body_gravcomp: f64,
+    ) -> Result<(), ArticulatedError> {
+        let link_count = self.links.len();
+        let slot = self
+            .links
+            .get_mut(link)
+            .ok_or(ArticulatedError::InvalidLinkIndex { link, link_count })?;
+        slot.set_body_gravcomp(body_gravcomp)
     }
 
     /// Number of links, including fixed links.

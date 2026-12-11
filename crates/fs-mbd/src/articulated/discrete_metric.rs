@@ -40,6 +40,9 @@ use fs_ga::{Mat3, Quat, Se3, So3, So3Tangent, Vec3, Wrench};
 use fs_math::det;
 use fs_ports::component::Receipt;
 pub use fs_contact::primal_proximal::{PgsNesterovConfig, PgsNesterovReceipt};
+use fs_contact::primal_proximal::{
+    PrimalProximalWorkspace, PrimalSolution, solve_primal_proximal_into,
+};
 use fs_solver::box_qp::{
     BoxQpError, BoxQpOptions, BoxQpReport, BoxQpStatus, BoxQpWorkspace, solve_box_qp,
 };
@@ -1139,6 +1142,10 @@ pub struct DiscreteMetricWorkspace {
     rk_disp_act: Vec<f64>,
     // Lazily allocated zero-warm-alloc unsymmetric tree-sparse LU scratch (`ImplicitFull`).
     unsym_ws: Option<UnsymImplicitWorkspace>,
+    // Reusable zero-warm-alloc primal proximal solver workspace (monolithic + per-island pool).
+    primal_ws: PrimalProximalWorkspace,
+    primal_sol_tmp: PrimalSolution,
+    island_primal_ws: Vec<Mutex<PrimalProximalWorkspace>>,
 }
 
 impl DiscreteMetricWorkspace {
@@ -1332,7 +1339,45 @@ impl DiscreteMetricWorkspace {
             rk_disp_passive: vec![0.0; nv],
             rk_disp_act: vec![0.0; nv],
             unsym_ws: None,
+            primal_ws: PrimalProximalWorkspace::with_capacity(nv, max_constraints.min(256)),
+            primal_sol_tmp: PrimalSolution::default(),
+            island_primal_ws: Vec::new(),
         })
+    }
+
+    /// Zero cached velocity-dependent / warmstart accelerations (`qacc`, `qacc_smooth`,
+    /// `qfrc_constraint`, `rhs_eff`) for DoFs belonging to a tree that just transitioned
+    /// into the sleeping state (MuJoCo `b97209e` post-sleep zeroing).
+    pub fn zero_sleeping_dof_caches(&mut self, dofs: &[usize]) {
+        for &d in dofs {
+            if d < self.nv {
+                self.qacc[d] = 0.0;
+                self.qacc_smooth[d] = 0.0;
+                self.qfrc_constraint[d] = 0.0;
+                self.rhs_eff[d] = 0.0;
+            }
+        }
+    }
+
+    /// Recompute cached composite standalone-`Free` subtree inertias after runtime
+    /// body mass or inertia mutations (`set_const(FIXED)`).
+    pub fn refresh_inertial_caches(
+        &mut self,
+        model: &ArticulatedModel,
+    ) -> Result<(), DiscreteMetricError> {
+        if model.dof_count() != self.nv || model.qpos_count() != self.nq {
+            return Err(DiscreteMetricError::LengthMismatch {
+                field: "model.dof_count",
+                expected: self.nv,
+                actual: model.dof_count(),
+            });
+        }
+        discover_standalone_free_subtrees(model, &mut self.free_subtrees)?;
+        let nfree = self.free_subtrees.len();
+        self.free_decoupled.resize(nfree, false);
+        self.free_bias_jac.resize(nfree, [0.0; 36]);
+        self.free_mhat.resize(nfree, [0.0; 36]);
+        Ok(())
     }
 
     /// Number of velocity DoFs (`nv`) this workspace was built for.
@@ -3175,7 +3220,8 @@ pub fn step_discrete_metric_primal_into(
         friction_loss,
         contacts,
     };
-    let sol = fs_contact::primal_proximal::solve_primal_proximal(&problem, primal_cfg)
+    let mut sol = PrimalSolution::default();
+    solve_primal_proximal_into(&problem, primal_cfg, &mut ws.primal_ws, &mut sol)
         .map_err(DiscreteMetricError::PrimalSolver)?;
     let constraint_residual = sol
         .receipt
@@ -3427,7 +3473,7 @@ pub fn step_discrete_metric_coupled_islands_into(
     use fs_contact::primal_proximal::{
         ConstraintState, EqualityRow, FrictionLossRow, PrimalContact, PrimalProblem,
         PrimalProximalError, PrimalProximalReceipt, PrimalSolution, PrimalSolverConfig,
-        PrimalSolverMode, solve_dual_pgs_nesterov_seeded, solve_primal_proximal,
+        PrimalSolverMode, solve_dual_pgs_nesterov_seeded,
     };
 
     let nv = model.dof_count();
@@ -3533,8 +3579,9 @@ pub fn step_discrete_metric_coupled_islands_into(
         let (sol, pgs_opt, constraint_residual) = match solver {
             CoupledConeIslandSolver::Primal(mut cfg) => {
                 cfg.skip_qacc_smooth = cfg.skip_qacc_smooth || skip_reason.is_eligible();
-                let sol =
-                    solve_primal_proximal(&problem, cfg).map_err(DiscreteMetricError::PrimalSolver)?;
+                let mut sol = PrimalSolution::default();
+                solve_primal_proximal_into(&problem, cfg, &mut ws.primal_ws, &mut sol)
+                    .map_err(DiscreteMetricError::PrimalSolver)?;
                 let res = sol
                     .receipt
                     .final_scaled_gradient
@@ -3718,9 +3765,14 @@ pub fn step_discrete_metric_coupled_islands_into(
             friction_loss: &[],
             contacts: &[],
         };
-        let sol_t = solve_primal_proximal(&prob_t, PrimalSolverConfig::default())
-            .map_err(DiscreteMetricError::PrimalSolver)?;
-        global_qacc[d0..d0 + nv_t].copy_from_slice(&sol_t.qacc);
+        solve_primal_proximal_into(
+            &prob_t,
+            PrimalSolverConfig::default(),
+            &mut ws.primal_ws,
+            &mut ws.primal_sol_tmp,
+        )
+        .map_err(DiscreteMetricError::PrimalSolver)?;
+        global_qacc[d0..d0 + nv_t].copy_from_slice(&ws.primal_sol_tmp.qacc);
     }
 
     struct IslandOut {
@@ -3736,12 +3788,17 @@ pub fn step_discrete_metric_coupled_islands_into(
         (0..nisland).map(|_| Mutex::new(None)).collect();
 
     if nisland > 0 {
+        while ws.island_primal_ws.len() < nisland {
+            ws.island_primal_ws
+                .push(Mutex::new(PrimalProximalWorkspace::new()));
+        }
         let mut dummy_efc = vec![0.0_f64; total_items];
         let dof_awake_ref = ws.dof_awake.as_slice();
         let rhs_eff_ref = ws.rhs_eff.as_slice();
         let mass_ref = mass_dense.as_slice();
         let add_ref = add_dense.as_slice();
         let island_outputs_ref = island_outputs.as_slice();
+        let island_primal_ws_ref = ws.island_primal_ws.as_slice();
 
         let par_report = dispatch_islands_parallel::<PrimalProximalError, _>(
             &ws.island_ws,
@@ -3866,7 +3923,11 @@ pub fn step_discrete_metric_coupled_islands_into(
                 let (sol_k, pgs_k) = match solver {
                     CoupledConeIslandSolver::Primal(mut cfg) => {
                         cfg.skip_qacc_smooth = cfg.skip_qacc_smooth || skip_reason.is_eligible();
-                        let sol_k = solve_primal_proximal(&prob_k, cfg)?;
+                        let mut pws = island_primal_ws_ref[view.island]
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let mut sol_k = PrimalSolution::default();
+                        solve_primal_proximal_into(&prob_k, cfg, &mut pws, &mut sol_k)?;
                         (sol_k, None)
                     }
                     CoupledConeIslandSolver::DualPgs(cfg) => {

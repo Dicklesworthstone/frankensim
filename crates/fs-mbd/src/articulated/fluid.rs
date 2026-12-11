@@ -480,12 +480,30 @@ pub enum FluidJacobianMode {
 /// integral `κ(dx, dy, dz)` along the first semi-axis `dx`.
 ///
 /// For a sphere (`dx == dy == dz`), `κ = 2/3` and `κ / (2 - κ) = 1/2`.
+///
+/// Normalizes `(dx, dy, dz)` by `max(dx, dy, dz)` before quadrature (scale-invariant
+/// by substitution `u = λ / s²`, matching MuJoCo `c5bb63c`) so `dx³ dy dz` never
+/// overflows or underflows for extreme micro/macro body scales.
 #[must_use]
 pub fn added_mass_kappa(dx: f64, dy: f64, dz: f64) -> f64 {
-    let inv_dx2 = 1.0 / (dx * dx);
-    let inv_dy2 = 1.0 / (dy * dy);
-    let inv_dz2 = 1.0 / (dz * dz);
-    let scale = det::pow(dx * dx * dx * dy * dz, 0.4);
+    let s = dx.max(dy).max(dz);
+    if !(s.is_finite() && s > 0.0) {
+        return 0.0;
+    }
+    let inv_s = 1.0 / s;
+    let rx = dx * inv_s;
+    let ry = dy * inv_s;
+    let rz = dz * inv_s;
+    let rx2 = rx * rx;
+    let ry2 = ry * ry;
+    let rz2 = rz * rz;
+    if !(rx2 > 0.0 && ry2 > 0.0 && rz2 > 0.0) {
+        return 0.0;
+    }
+    let inv_dx2 = 1.0 / rx2;
+    let inv_dy2 = 1.0 / ry2;
+    let inv_dz2 = 1.0 / rz2;
+    let scale = det::pow(rx * rx * rx * ry * rz, 0.4);
     let mut kappa = 0.0;
     for i in 0..15 {
         let lambda = scale * KRONROD_L[i];
@@ -2156,5 +2174,26 @@ mod tests {
             }
         }
         assert!(qfrc[6..12].iter().any(|&x| x.abs() > 1.0));
+    }
+
+    #[test]
+    fn added_mass_kappa_is_scale_invariant_across_extreme_scales() {
+        let base = [0.25_f64, 0.5_f64, 1.0_f64];
+        let k_ref = added_mass_kappa(base[0], base[1], base[2]);
+        assert!(k_ref.is_finite() && k_ref > 0.0 && k_ref < 2.0);
+        // Exact sphere analytic identity: kappa(r, r, r) == 2/3 across 10^140 scale span!
+        for &c in &[1.0e-70_f64, 1.0e-12, 1.0e-4, 1.0, 1.0e4, 1.0e12, 1.0e70] {
+            let k_ell = added_mass_kappa(c * base[0], c * base[1], c * base[2]);
+            assert!(
+                k_ell.is_finite() && (k_ell - k_ref).abs() <= 1.0e-14,
+                "ellipsoid scale={c:e}: got {k_ell}, ref {k_ref}"
+            );
+            let k_sph = added_mass_kappa(c, c, c);
+            assert!(
+                k_sph.is_finite() && (k_sph - 2.0 / 3.0).abs() <= 1.0e-6,
+                "sphere scale={c:e}: got {k_sph}"
+            );
+        }
+        assert_eq!(added_mass_kappa(0.0, 0.0, 0.0), 0.0);
     }
 }
