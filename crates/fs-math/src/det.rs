@@ -24,6 +24,7 @@
 mod extended;
 #[cfg(target_arch = "x86_64")]
 mod fma;
+pub mod no_fma;
 pub use extended::sin_cos_dd;
 
 /// ULP budget for [`exp`] (measured max observed: see tests).
