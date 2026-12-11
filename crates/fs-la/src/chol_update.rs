@@ -843,6 +843,51 @@ impl IncrementalCholesky {
         self.l_flops
     }
 
+    /// Re-initialize from a fresh `n x n` SPD matrix, reusing existing heap buffers
+    /// whenever `n * n` fits in their retained capacities and resetting all telemetry
+    /// counters identically to [`Self::from_dense_with_options`].
+    pub fn reinit_from_dense_with_options(
+        &mut self,
+        a: &[f64],
+        n: usize,
+        max_downdates: usize,
+        min_diag: f64,
+    ) -> Result<(), CholUpdateError> {
+        let entries = check_matrix_len(a.len(), n)?;
+        if max_downdates == 0 {
+            return Err(CholUpdateError::InvalidMaxDowndates);
+        }
+        if !(min_diag.is_finite() && min_diag > 0.0) {
+            return Err(CholUpdateError::InvalidMinDiag);
+        }
+        if !lower_is_finite_f64(a, n) {
+            return Err(CholUpdateError::NonFiniteInput);
+        }
+        self.h.clear();
+        self.h.resize(entries, 0.0_f64);
+        copy_lower_f64(a, &mut self.h, n);
+        self.l.clear();
+        self.l.resize(entries, 0.0_f64);
+        let (rank, first_bad) = first_deficient_pivot_f64(&self.h, n, min_diag, &mut self.l);
+        if rank < n {
+            self.n = 0;
+            return Err(CholUpdateError::NotSpd {
+                index: first_bad.unwrap_or(0),
+            });
+        }
+        self.n = n;
+        self.scratch.clear();
+        self.scratch.resize(n, 0.0_f64);
+        self.downdate_count = 0;
+        self.max_downdates = max_downdates;
+        self.min_diag = min_diag;
+        self.l_flops = dense_cholesky_flops(n);
+        self.h_dirty = false;
+        self.refactor_count = 0;
+        self.update_count = 0;
+        Ok(())
+    }
+
     /// Re-initialize from a fresh `n x n` SPD matrix without reallocating buffers.
     pub fn reset_from_dense(&mut self, a: &[f64]) -> Result<(), CholUpdateError> {
         check_matrix_len(a.len(), self.n)?;

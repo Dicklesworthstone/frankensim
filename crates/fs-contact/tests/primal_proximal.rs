@@ -1867,3 +1867,98 @@ fn dual_pgs_seeded_accelerates_elliptic_pyramidal_adhesion_and_guards_hostile_se
         assert_eq!(guarded_rec.iterations, cold_rec.iterations);
     }
 }
+
+#[test]
+fn primal_proximal_workspace_matches_0_ulp_and_reuses_capacity() {
+    use fs_contact::primal_proximal::{
+        PrimalProximalWorkspace, PrimalSolution, solve_primal_proximal_into,
+    };
+
+    let nv = 6;
+    let mass = diag_mass(nv, 2.5);
+    let qfrc_smooth = vec![1.2, -0.8, -19.62, 0.3, -0.2, 0.1];
+    let mut j_con = vec![0.0_f64; 3 * nv];
+    j_con[2] = 1.0; // normal along +z
+    j_con[nv + 0] = 1.0; // tangent 1 along +x
+    j_con[2 * nv + 1] = 1.0; // tangent 2 along +y
+    let con = PrimalContact {
+        dim: ContactDim::Slide3,
+        encoding: ConeEncoding::Elliptic,
+        friction: [0.6, 0.5, 0.005, 0.0001, 0.0001],
+        normal_compliance: 1.0e-4,
+        impratio: 1.0,
+        jacobian: j_con,
+        aref: [-3.5, 0.4, -0.25, 0.0, 0.0, 0.0],
+        adhesion: 0.2,
+    };
+    let eq = EqualityRow {
+        jacobian: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        aref: 0.1,
+        compliance: 1.0e-4,
+    };
+    let fl = FrictionLossRow {
+        jacobian: vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        aref: -0.2,
+        compliance: 1.0e-4,
+        limit: 0.5,
+    };
+    let prob = PrimalProblem {
+        nv,
+        mass_matrix: &mass,
+        metric_addition: None,
+        qfrc_smooth: &qfrc_smooth,
+        initial_qacc: None,
+        equalities: core::slice::from_ref(&eq),
+        friction_loss: core::slice::from_ref(&fl),
+        contacts: core::slice::from_ref(&con),
+    };
+
+    let configs = [
+        PrimalSolverConfig::default(),
+        PrimalSolverConfig {
+            backend: HessianBackend::Sparse,
+            ..PrimalSolverConfig::default()
+        },
+        PrimalSolverConfig {
+            mode: PrimalSolverMode::ConjugateGradient,
+            ..PrimalSolverConfig::default()
+        },
+        PrimalSolverConfig::with_primal_noslip(10, 1.0e-12),
+    ];
+
+    let mut ws = PrimalProximalWorkspace::with_capacity(nv, 8);
+    let mut sol_ws = PrimalSolution::default();
+    for cfg in configs {
+        let ref_sol = solve_primal_proximal(&prob, cfg).expect("reference solve");
+        solve_primal_proximal_into(&prob, cfg, &mut ws, &mut sol_ws).expect("ws solve");
+        assert_eq!(sol_ws.receipt, ref_sol.receipt, "receipt mismatch for {cfg:?}");
+        for (a, b) in sol_ws.qacc.iter().zip(ref_sol.qacc.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits(), "0-ULP qacc mismatch for {cfg:?}");
+        }
+        for (a, b) in sol_ws
+            .qfrc_constraint
+            .iter()
+            .zip(ref_sol.qfrc_constraint.iter())
+        {
+            assert_eq!(a.to_bits(), b.to_bits(), "0-ULP qfrc mismatch for {cfg:?}");
+        }
+        for (a, b) in sol_ws.efc_force.iter().zip(ref_sol.efc_force.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits(), "0-ULP efc_force mismatch for {cfg:?}");
+        }
+    }
+
+    // Warm-up dense Newton + primalnoslip, then confirm ZERO capacity growth across 40 solves!
+    let dense_cfg = PrimalSolverConfig::with_primal_noslip(8, 1.0e-12);
+    solve_primal_proximal_into(&prob, dense_cfg, &mut ws, &mut sol_ws).expect("warmup 1");
+    solve_primal_proximal_into(&prob, dense_cfg, &mut ws, &mut sol_ws).expect("warmup 2");
+    let cap_ws = ws.retained_capacity_bytes();
+    let cap_qacc = sol_ws.qacc.capacity();
+    let cap_efc = sol_ws.efc_force.capacity();
+    assert!(cap_ws > 0);
+    for _ in 0..40 {
+        solve_primal_proximal_into(&prob, dense_cfg, &mut ws, &mut sol_ws).expect("steady solve");
+    }
+    assert_eq!(ws.retained_capacity_bytes(), cap_ws);
+    assert_eq!(sol_ws.qacc.capacity(), cap_qacc);
+    assert_eq!(sol_ws.efc_force.capacity(), cap_efc);
+}

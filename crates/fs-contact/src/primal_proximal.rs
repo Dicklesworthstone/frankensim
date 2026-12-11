@@ -616,8 +616,40 @@ impl PrimalProximalReceipt {
     }
 }
 
-/// Complete solution returned by [`solve_primal_proximal`].
-#[derive(Clone, Debug, PartialEq)]
+impl Default for PrimalProximalReceipt {
+    fn default() -> Self {
+        Self {
+            authority: NumericalKind::Estimate,
+            color_rank: ColorRank::Estimated,
+            model_form: PRIMAL_PROXIMAL_MODEL_FORM,
+            solver_mode: PrimalSolverMode::Newton,
+            backend: HessianBackend::Dense,
+            inner_iterations: 0,
+            outer_iterations: 0,
+            linesearch_evaluations: 0,
+            rank1_updates: 0,
+            refactorizations: 0,
+            predictor_steps_accepted: 0,
+            final_gradient_norm: 0.0,
+            final_scaled_gradient: 0.0,
+            final_newton_decrement: 0.0,
+            final_prox_improvement: 0.0,
+            final_max_shift_delta: 0.0,
+            max_cone_violation: 0.0,
+            total_adhesion_pull: 0.0,
+            inertia_scale: 0.0,
+            fell_back_to_cg: false,
+            cone_fold_used: false,
+            warmstart_accepted: false,
+            qacc_smooth_skipped: false,
+            converged: false,
+        }
+    }
+}
+
+/// Complete solution returned by [`solve_primal_proximal`] or populated in place
+/// by [`solve_primal_proximal_into`].
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PrimalSolution {
     /// Optimal generalized acceleration (or velocity for 1-step impulse form), length `nv`.
     pub qacc: Vec<f64>,
@@ -1789,7 +1821,7 @@ enum ContactGroupKind {
     Pyramidal,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct ContactGroup {
     kind: ContactGroupKind,
     row_start: usize,
@@ -1798,12 +1830,14 @@ struct ContactGroup {
     mu: f64,
     friction: FrictionTuple,
     adhesion: f64,
-    /// Union of nonzero column indices across this contact's rows (strictly ascending).
-    clique_cols: Vec<usize>,
+    /// Offset and length into `EncodedSystem::group_clique_cols` (strictly ascending).
+    clique_start: usize,
+    clique_len: usize,
     /// First nonzero column in dense layout, if any.
     first_col: Option<usize>,
 }
 
+#[derive(Debug, Default)]
 struct EncodedSystem {
     nv: usize,
     ne: usize,
@@ -1815,8 +1849,10 @@ struct EncodedSystem {
     qfrc_adhesion: Vec<f64>,
     has_adhesion: bool,
     j_dense: Vec<f64>,
-    row_cols: Vec<Vec<usize>>,
-    row_vals: Vec<Vec<f64>>,
+    row_ptr: Vec<usize>,
+    row_cols_flat: Vec<usize>,
+    row_vals_flat: Vec<f64>,
+    group_clique_cols: Vec<usize>,
     aref: Vec<f64>,
     r_vec: Vec<f64>,
     d_vec: Vec<f64>,
@@ -1898,38 +1934,57 @@ fn validate_contact_scalars(c: &PrimalContact, index: usize) -> Result<(), Prima
     Ok(())
 }
 
-#[derive(Default)]
-struct RowBuilder {
-    j_dense: Vec<f64>,
-    row_cols: Vec<Vec<usize>>,
-    row_vals: Vec<Vec<f64>>,
-    aref: Vec<f64>,
-    r_vec: Vec<f64>,
-    d_vec: Vec<f64>,
-}
+impl EncodedSystem {
+    #[inline]
+    fn row_cols(&self, r: usize) -> &[usize] {
+        &self.row_cols_flat[self.row_ptr[r]..self.row_ptr[r + 1]]
+    }
 
-impl RowBuilder {
-    fn push(&mut self, row: &[f64], aref_val: f64, r_val: f64, d_val: f64) {
+    #[inline]
+    fn row_vals(&self, r: usize) -> &[f64] {
+        &self.row_vals_flat[self.row_ptr[r]..self.row_ptr[r + 1]]
+    }
+
+    #[inline]
+    fn group_clique(&self, g: &ContactGroup) -> &[usize] {
+        &self.group_clique_cols[g.clique_start..(g.clique_start + g.clique_len)]
+    }
+
+    fn reset_rows(&mut self) {
+        self.j_dense.clear();
+        self.row_ptr.clear();
+        self.row_ptr.push(0);
+        self.row_cols_flat.clear();
+        self.row_vals_flat.clear();
+        self.group_clique_cols.clear();
+        self.aref.clear();
+        self.r_vec.clear();
+        self.d_vec.clear();
+        self.floss.clear();
+        self.groups.clear();
+    }
+
+    fn push_row(&mut self, row: &[f64], aref_val: f64, r_val: f64, d_val: f64) {
         self.j_dense.extend_from_slice(row);
-        let mut cols = Vec::new();
-        let mut vals = Vec::new();
         for (c, &v) in row.iter().enumerate() {
             if v != 0.0 {
-                cols.push(c);
-                vals.push(v);
+                self.row_cols_flat.push(c);
+                self.row_vals_flat.push(v);
             }
         }
-        self.row_cols.push(cols);
-        self.row_vals.push(vals);
+        self.row_ptr.push(self.row_cols_flat.len());
         self.aref.push(aref_val);
         self.r_vec.push(r_val);
         self.d_vec.push(d_val);
     }
 }
 
-fn assemble_effective_metric(
+fn assemble_effective_metric_into(
     problem: &PrimalProblem<'_>,
-) -> Result<(Vec<f64>, Vec<f64>, f64), PrimalProximalError> {
+    m_tilde: &mut Vec<f64>,
+    m_chol: &mut Vec<f64>,
+    m_diag: &mut Vec<f64>,
+) -> Result<f64, PrimalProximalError> {
     let nv = problem.nv;
     let nn = nv
         .checked_mul(nv)
@@ -1948,8 +2003,10 @@ fn assemble_effective_metric(
             reason: "metric_addition length must equal nv * nv",
         });
     }
-    let mut m_tilde = vec![0.0_f64; nn];
-    let mut m_diag = vec![0.0_f64; nv];
+    m_tilde.clear();
+    m_tilde.resize(nn, 0.0_f64);
+    m_diag.clear();
+    m_diag.resize(nv, 0.0_f64);
     for r in 0..nv {
         for c in 0..=r {
             let mv = problem.mass_matrix[r * nv + c];
@@ -1978,8 +2035,9 @@ fn assemble_effective_metric(
             }
         }
     }
-    let mut m_chol = vec![0.0_f64; nn];
-    let rank = chol_factor_dense_f64(&m_tilde, nv, DEFAULT_MIN_DIAG_F64, &mut m_chol)
+    m_chol.clear();
+    m_chol.resize(nn, 0.0_f64);
+    let rank = chol_factor_dense_f64(m_tilde, nv, DEFAULT_MIN_DIAG_F64, m_chol)
         .map_err(|_| PrimalProximalError::MetricNotSpd { index: 0 })?;
     if rank < nv {
         let bad = (0..nv)
@@ -1987,18 +2045,17 @@ fn assemble_effective_metric(
             .unwrap_or(0);
         return Err(PrimalProximalError::MetricNotSpd { index: bad });
     }
-    let scale = compute_inertia_scale(&m_diag).ok_or(PrimalProximalError::NonFiniteInput {
+    compute_inertia_scale(m_diag).ok_or(PrimalProximalError::NonFiniteInput {
         field: "mass_matrix_diagonal",
-    })?;
-    Ok((m_tilde, m_chol, scale))
+    })
 }
 
-fn encode_scalar_rows(
+fn encode_scalar_rows_into(
     nv: usize,
     equalities: &[EqualityRow],
     friction_loss: &[FrictionLossRow],
-    rb: &mut RowBuilder,
-) -> Result<Vec<f64>, PrimalProximalError> {
+    enc: &mut EncodedSystem,
+) -> Result<(), PrimalProximalError> {
     for (idx, eq) in equalities.iter().enumerate() {
         if eq.jacobian.len() != nv
             || eq.jacobian.iter().any(|v| !v.is_finite())
@@ -2010,10 +2067,9 @@ fn encode_scalar_rows(
                 reason: "invalid equality Jacobian, aref, or positive compliance",
             });
         }
-        rb.push(&eq.jacobian, eq.aref, eq.compliance, 1.0 / eq.compliance);
+        enc.push_row(&eq.jacobian, eq.aref, eq.compliance, 1.0 / eq.compliance);
     }
     let ne = equalities.len();
-    let mut floss = Vec::with_capacity(friction_loss.len());
     for (idx, fl) in friction_loss.iter().enumerate() {
         if fl.jacobian.len() != nv
             || fl.jacobian.iter().any(|v| !v.is_finite())
@@ -2026,18 +2082,18 @@ fn encode_scalar_rows(
                 reason: "invalid frictionloss Jacobian, aref, compliance, or limit",
             });
         }
-        rb.push(&fl.jacobian, fl.aref, fl.compliance, 1.0 / fl.compliance);
-        floss.push(fl.limit);
+        enc.push_row(&fl.jacobian, fl.aref, fl.compliance, 1.0 / fl.compliance);
+        enc.floss.push(fl.limit);
     }
-    Ok(floss)
+    Ok(())
 }
 
-fn encode_contact_group(
+fn encode_contact_group_into(
     nv: usize,
     c_idx: usize,
     con: &PrimalContact,
     facet_buf: &mut [f64],
-    rb: &mut RowBuilder,
+    enc: &mut EncodedSystem,
 ) -> Result<ContactGroup, PrimalProximalError> {
     validate_contact_scalars(con, c_idx)?;
     let d = con.dim.dim();
@@ -2047,7 +2103,7 @@ fn encode_contact_group(
             reason: "jacobian must be finite with length dim * nv",
         });
     }
-    let row_start = rb.aref.len();
+    let row_start = enc.aref.len();
     let (kind, mu) = if con.dim == ContactDim::Normal1 {
         let r0 = con.normal_compliance;
         let aref0 = if con.adhesion > 0.0 {
@@ -2055,7 +2111,7 @@ fn encode_contact_group(
         } else {
             con.aref[0]
         };
-        rb.push(&con.jacobian[..nv], aref0, r0, 1.0 / r0);
+        enc.push_row(&con.jacobian[..nv], aref0, r0, 1.0 / r0);
         (ContactGroupKind::Unilateral, 0.0)
     } else {
         match con.encoding {
@@ -2072,7 +2128,7 @@ fn encode_contact_group(
                     } else {
                         con.aref[k]
                     };
-                    rb.push(
+                    enc.push_row(
                         &con.jacobian[(k * nv)..((k + 1) * nv)],
                         aref_k,
                         ra[k],
@@ -2100,7 +2156,7 @@ fn encode_contact_group(
                     for col in 0..nv {
                         facet_buf[col] = j_n[col] + fk * j_t[col];
                     }
-                    rb.push(
+                    enc.push_row(
                         facet_buf,
                         con.aref[0] + fk * con.aref[k + 1] + edge_shift,
                         r_py,
@@ -2109,7 +2165,7 @@ fn encode_contact_group(
                     for col in 0..nv {
                         facet_buf[col] = j_n[col] - fk * j_t[col];
                     }
-                    rb.push(
+                    enc.push_row(
                         facet_buf,
                         con.aref[0] - fk * con.aref[k + 1] + edge_shift,
                         r_py,
@@ -2120,16 +2176,21 @@ fn encode_contact_group(
             }
         }
     };
-    let row_count = rb.aref.len() - row_start;
-    let mut clique_cols = Vec::new();
-    for cols in &rb.row_cols[row_start..(row_start + row_count)] {
-        for &col in cols {
-            if let Err(pos) = clique_cols.binary_search(&col) {
-                clique_cols.insert(pos, col);
+    let row_count = enc.aref.len() - row_start;
+    let clique_start = enc.group_clique_cols.len();
+    for r in row_start..(row_start + row_count) {
+        let p0 = enc.row_ptr[r];
+        let p1 = enc.row_ptr[r + 1];
+        for idx in p0..p1 {
+            let col = enc.row_cols_flat[idx];
+            let slice = &enc.group_clique_cols[clique_start..];
+            if let Err(pos) = slice.binary_search(&col) {
+                enc.group_clique_cols.insert(clique_start + pos, col);
             }
         }
     }
-    let first_col = clique_cols.first().copied();
+    let clique_len = enc.group_clique_cols.len() - clique_start;
+    let first_col = (clique_len > 0).then(|| enc.group_clique_cols[clique_start]);
     Ok(ContactGroup {
         kind,
         row_start,
@@ -2138,12 +2199,18 @@ fn encode_contact_group(
         mu,
         friction: con.friction,
         adhesion: con.adhesion,
-        clique_cols,
+        clique_start,
+        clique_len,
         first_col,
     })
 }
 
-fn encode_system(problem: &PrimalProblem<'_>) -> Result<EncodedSystem, PrimalProximalError> {
+fn encode_system_into(
+    problem: &PrimalProblem<'_>,
+    enc: &mut EncodedSystem,
+    m_diag: &mut Vec<f64>,
+    facet_buf: &mut Vec<f64>,
+) -> Result<(), PrimalProximalError> {
     let nv = problem.nv;
     if nv == 0 {
         return Err(PrimalProximalError::InvalidDimension {
@@ -2172,17 +2239,19 @@ fn encode_system(problem: &PrimalProblem<'_>) -> Result<EncodedSystem, PrimalPro
             });
         }
     }
-    let (m_tilde, m_chol, scale) = assemble_effective_metric(problem)?;
-    let mut rb = RowBuilder::default();
-    let floss = encode_scalar_rows(nv, problem.equalities, problem.friction_loss, &mut rb)?;
-    let mut groups = Vec::with_capacity(problem.contacts.len());
-    let mut facet_buf = vec![0.0_f64; nv];
+    let scale = assemble_effective_metric_into(problem, &mut enc.m_tilde, &mut enc.m_chol, m_diag)?;
+    enc.reset_rows();
+    encode_scalar_rows_into(nv, problem.equalities, problem.friction_loss, enc)?;
+    facet_buf.clear();
+    facet_buf.resize(nv, 0.0_f64);
     let mut has_friction = !problem.friction_loss.is_empty();
-    let mut qfrc_smooth = problem.qfrc_smooth.to_vec();
-    let mut qfrc_adhesion = vec![0.0_f64; nv];
+    enc.qfrc_smooth.clear();
+    enc.qfrc_smooth.extend_from_slice(problem.qfrc_smooth);
+    enc.qfrc_adhesion.clear();
+    enc.qfrc_adhesion.resize(nv, 0.0_f64);
     let mut has_adhesion = false;
     for (c_idx, con) in problem.contacts.iter().enumerate() {
-        let g = encode_contact_group(nv, c_idx, con, &mut facet_buf, &mut rb)?;
+        let g = encode_contact_group_into(nv, c_idx, con, facet_buf, enc)?;
         if !matches!(g.kind, ContactGroupKind::Unilateral) {
             has_friction = true;
         }
@@ -2191,35 +2260,29 @@ fn encode_system(problem: &PrimalProblem<'_>) -> Result<EncodedSystem, PrimalPro
             let j_n = &con.jacobian[..nv];
             for col in 0..nv {
                 let pull = -con.adhesion * j_n[col];
-                qfrc_adhesion[col] += pull;
-                qfrc_smooth[col] += pull;
+                enc.qfrc_adhesion[col] += pull;
+                enc.qfrc_smooth[col] += pull;
             }
         }
-        groups.push(g);
+        enc.groups.push(g);
     }
-    let nefc = rb.aref.len();
-    Ok(EncodedSystem {
-        nv,
-        ne: problem.equalities.len(),
-        nf: problem.friction_loss.len(),
-        nefc,
-        m_tilde,
-        m_chol,
-        qfrc_smooth,
-        qfrc_adhesion,
-        has_adhesion,
-        j_dense: rb.j_dense,
-        row_cols: rb.row_cols,
-        row_vals: rb.row_vals,
-        aref: rb.aref,
-        r_vec: rb.r_vec,
-        d_vec: rb.d_vec,
-        floss,
-        groups,
-        has_friction,
-        has_metric_addition: problem.metric_addition.is_some(),
-        scale,
-    })
+    enc.nv = nv;
+    enc.ne = problem.equalities.len();
+    enc.nf = problem.friction_loss.len();
+    enc.nefc = enc.aref.len();
+    enc.has_adhesion = has_adhesion;
+    enc.has_friction = has_friction;
+    enc.has_metric_addition = problem.metric_addition.is_some();
+    enc.scale = scale;
+    Ok(())
+}
+
+fn encode_system(problem: &PrimalProblem<'_>) -> Result<EncodedSystem, PrimalProximalError> {
+    let mut enc = EncodedSystem::default();
+    let mut m_diag = Vec::new();
+    let mut facet_buf = Vec::new();
+    encode_system_into(problem, &mut enc, &mut m_diag, &mut facet_buf)?;
+    Ok(enc)
 }
 
 impl EncodedSystem {
@@ -2234,7 +2297,7 @@ impl EncodedSystem {
     fn mul_j(&self, x: &[f64], out: &mut [f64]) {
         for r in 0..self.nefc {
             let mut s = 0.0_f64;
-            for (&c, &v) in self.row_cols[r].iter().zip(self.row_vals[r].iter()) {
+            for (&c, &v) in self.row_cols(r).iter().zip(self.row_vals(r).iter()) {
                 s += v * x[c];
             }
             out[r] = s;
@@ -2245,7 +2308,7 @@ impl EncodedSystem {
         out.fill(0.0);
         for (r, &yr) in y.iter().enumerate().take(self.nefc) {
             if yr != 0.0 {
-                for (&c, &v) in self.row_cols[r].iter().zip(self.row_vals[r].iter()) {
+                for (&c, &v) in self.row_cols(r).iter().zip(self.row_vals(r).iter()) {
                     out[c] += v * yr;
                 }
             }
@@ -2361,7 +2424,7 @@ impl EncodedSystem {
         }
         for (r, &fr) in force.iter().enumerate().take(self.nefc) {
             if fr != 0.0 {
-                for (&c, &v) in self.row_cols[r].iter().zip(self.row_vals[r].iter()) {
+                for (&c, &v) in self.row_cols(r).iter().zip(self.row_vals(r).iter()) {
                     grad[c] -= v * fr;
                 }
             }
@@ -2385,8 +2448,8 @@ impl EncodedSystem {
         for (r, &st) in state.iter().enumerate().take(self.nefc) {
             if st == ConstraintState::Quadratic {
                 let dr = self.d_vec[r];
-                let cols = &self.row_cols[r];
-                let vals = &self.row_vals[r];
+                let cols = self.row_cols(r);
+                let vals = self.row_vals(r);
                 for (a_pos, (&ra, &va)) in cols.iter().zip(vals.iter()).enumerate() {
                     let s = dr * va;
                     let off = ra * nv;
@@ -2407,13 +2470,9 @@ impl EncodedSystem {
     ) {
         h_out.copy_from_slice(base_lower);
         for (r, &st) in state.iter().enumerate().take(self.nefc) {
-            if st == ConstraintState::Quadratic && !self.row_cols[r].is_empty() {
-                let _ = pattern.add_outer_lower(
-                    h_out,
-                    &self.row_cols[r],
-                    &self.row_vals[r],
-                    self.d_vec[r],
-                );
+            let cols = self.row_cols(r);
+            if st == ConstraintState::Quadratic && !cols.is_empty() {
+                let _ = pattern.add_outer_lower(h_out, cols, self.row_vals(r), self.d_vec[r]);
             }
         }
     }
@@ -2423,15 +2482,21 @@ impl EncodedSystem {
 // Dense & sparse incremental Hessian manager (with cone fold + equilibration)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveFactor {
     Base,
     Cone,
     Scaled,
 }
 
+#[derive(Debug)]
 struct DenseHessian {
     tracker: IncrementalCholesky,
+    h_init: Vec<f64>,
+    h_work: Vec<f64>,
+    clean_h: Vec<f64>,
+    upd_vecs: Vec<f64>,
+    upd_kinds: Vec<UpdateKind>,
     l_cone: Vec<f64>,
     h_cone: Vec<f64>,
     scaled_diag: Vec<f64>,
@@ -2443,6 +2508,7 @@ struct DenseHessian {
     extra_refactors: usize,
 }
 
+#[derive(Debug)]
 struct SparseHessian {
     base_lower: Vec<f64>,
     tracker: SparseIncrementalCholesky,
@@ -2458,6 +2524,7 @@ struct SparseHessian {
     extra_refactors: usize,
 }
 
+#[derive(Debug)]
 enum HessianState {
     Dense(DenseHessian),
     Sparse(SparseHessian),
@@ -2564,7 +2631,8 @@ impl DenseHessian {
         cfg: PrimalSolverConfig,
     ) -> Option<Self> {
         let nv = enc.nv;
-        let mut h_init = vec![0.0_f64; nv * nv];
+        let nn = nv * nv;
+        let mut h_init = vec![0.0_f64; nn];
         enc.assemble_quad_dense(state, &mut h_init);
         let tracker = IncrementalCholesky::from_dense_with_options(
             &h_init,
@@ -2575,8 +2643,13 @@ impl DenseHessian {
         .ok()?;
         let mut me = Self {
             tracker,
-            l_cone: vec![0.0_f64; nv * nv],
-            h_cone: vec![0.0_f64; nv * nv],
+            h_init,
+            h_work: vec![0.0_f64; nn],
+            clean_h: vec![0.0_f64; nn],
+            upd_vecs: Vec::new(),
+            upd_kinds: Vec::new(),
+            l_cone: vec![0.0_f64; nn],
+            h_cone: vec![0.0_f64; nn],
             scaled_diag: vec![1.0_f64; nv],
             cone_row_buf: vec![0.0_f64; nv],
             cone_fold_cache: None,
@@ -2595,6 +2668,55 @@ impl DenseHessian {
         Some(me)
     }
 
+    fn reinit(
+        &mut self,
+        enc: &EncodedSystem,
+        state: &[ConstraintState],
+        jaref: &[f64],
+        ncone: usize,
+        cfg: PrimalSolverConfig,
+    ) -> Option<()> {
+        let nv = enc.nv;
+        let nn = nv * nv;
+        self.h_init.clear();
+        self.h_init.resize(nn, 0.0_f64);
+        enc.assemble_quad_dense(state, &mut self.h_init);
+        self.tracker
+            .reinit_from_dense_with_options(
+                &self.h_init,
+                nv,
+                cfg.max_downdates,
+                DEFAULT_MIN_DIAG_F64,
+            )
+            .ok()?;
+        self.h_work.clear();
+        self.h_work.resize(nn, 0.0_f64);
+        self.clean_h.clear();
+        self.clean_h.resize(nn, 0.0_f64);
+        self.upd_vecs.clear();
+        self.upd_kinds.clear();
+        self.l_cone.clear();
+        self.l_cone.resize(nn, 0.0_f64);
+        self.h_cone.clear();
+        self.h_cone.resize(nn, 0.0_f64);
+        self.scaled_diag.clear();
+        self.scaled_diag.resize(nv, 1.0_f64);
+        self.cone_row_buf.clear();
+        self.cone_row_buf.resize(nv, 0.0_f64);
+        self.cone_fold_cache = None;
+        self.cone_fold_used = false;
+        self.active = ActiveFactor::Base;
+        self.extra_rank1_updates = 0;
+        self.extra_refactors = 0;
+        self.refresh_cones(
+            enc,
+            state,
+            jaref,
+            ncone,
+            cfg.diagonal_equilibration_threshold,
+        )
+    }
+
     fn incremental_update(
         &mut self,
         enc: &EncodedSystem,
@@ -2605,7 +2727,8 @@ impl DenseHessian {
         eq_thresh: f64,
     ) -> Option<()> {
         let nv = enc.nv;
-        let mut vecs: Vec<(Vec<f64>, UpdateKind)> = Vec::new();
+        self.upd_vecs.clear();
+        self.upd_kinds.clear();
         for r in 0..enc.nefc {
             if old_state[r] != new_state[r] {
                 self.cone_fold_cache = None;
@@ -2613,26 +2736,49 @@ impl DenseHessian {
                 let is_q = new_state[r] == ConstraintState::Quadratic;
                 if was_q != is_q {
                     let s = det_sqrt(enc.d_vec[r]);
-                    let mut x = vec![0.0_f64; nv];
                     let row = &enc.j_dense[(r * nv)..((r + 1) * nv)];
-                    for (dst, &v) in x.iter_mut().zip(row.iter()) {
-                        *dst = s * v;
+                    for &v in row {
+                        self.upd_vecs.push(s * v);
                     }
                     let kind = if is_q {
                         UpdateKind::Update
                     } else {
                         UpdateKind::Downdate
                     };
-                    vecs.push((x, kind));
+                    self.upd_kinds.push(kind);
                 }
             }
         }
-        if !vecs.is_empty() {
-            let ops: Vec<(&[f64], UpdateKind)> =
-                vecs.iter().map(|(v, k)| (v.as_slice(), *k)).collect();
-            self.tracker
-                .apply_batch_with_rebuild(&ops, |h_buf| enc.assemble_quad_dense(new_state, h_buf))
-                .ok()?;
+        let k = self.upd_kinds.len();
+        if k > 0 {
+            if k <= 32 {
+                let mut stack_ops: [(&[f64], UpdateKind); 32] = [(&[], UpdateKind::Update); 32];
+                for i in 0..k {
+                    stack_ops[i] = (
+                        &self.upd_vecs[(i * nv)..((i + 1) * nv)],
+                        self.upd_kinds[i],
+                    );
+                }
+                self.tracker
+                    .apply_batch_with_rebuild(&stack_ops[..k], |h_buf| {
+                        enc.assemble_quad_dense(new_state, h_buf)
+                    })
+                    .ok()?;
+            } else {
+                let ops: Vec<(&[f64], UpdateKind)> = (0..k)
+                    .map(|i| {
+                        (
+                            &self.upd_vecs[(i * nv)..((i + 1) * nv)],
+                            self.upd_kinds[i],
+                        )
+                    })
+                    .collect();
+                self.tracker
+                    .apply_batch_with_rebuild(&ops, |h_buf| {
+                        enc.assemble_quad_dense(new_state, h_buf)
+                    })
+                    .ok()?;
+            }
         }
         self.refresh_cones(enc, new_state, jaref, ncone, eq_thresh)
     }
@@ -2668,12 +2814,12 @@ impl DenseHessian {
         let nv = enc.nv;
         if ncone == 0 {
             if dense_diag_ratio(self.tracker.matrix_lower(), nv) > eq_thresh {
-                let mut h_work = vec![0.0_f64; nv * nv];
+                self.h_work.fill(0.0_f64);
                 self.active = factor_dense_with_optional_equilibration(
                     self.tracker.matrix_lower(),
                     nv,
                     eq_thresh,
-                    &mut h_work,
+                    &mut self.h_work,
                     &mut self.l_cone,
                     &mut self.scaled_diag,
                 )?;
@@ -2703,13 +2849,14 @@ impl DenseHessian {
             }
             let st = g.row_start;
             let d = g.dim.dim();
+            let clique = enc.group_clique(g);
             let fac =
                 primal_cone_factor(g.dim, g.mu, g.friction, enc.d_vec[st], &jaref[st..(st + d)])
                     .ok()?;
             for r in 0..fac.rows {
                 let vr = fac.row(r);
                 self.cone_row_buf.fill(0.0);
-                for &col in &g.clique_cols {
+                for &col in clique {
                     let mut acc = vr[0] * enc.j_dense[st * nv + col];
                     for k in 1..d {
                         acc += vr[k] * enc.j_dense[(st + k) * nv + col];
@@ -2753,34 +2900,35 @@ impl DenseHessian {
             }
             let st = g.row_start;
             let d = g.dim.dim();
+            let clique = enc.group_clique(g);
             let fac =
                 primal_cone_factor(g.dim, g.mu, g.friction, enc.d_vec[st], &jaref[st..(st + d)])
                     .ok()?;
             for r in 0..fac.rows {
                 let vr = fac.row(r);
-                for &col in &g.clique_cols {
+                for &col in clique {
                     let mut acc = vr[0] * enc.j_dense[st * nv + col];
                     for k in 1..d {
                         acc += vr[k] * enc.j_dense[(st + k) * nv + col];
                     }
                     self.cone_row_buf[col] = acc;
                 }
-                for (a_pos, &ra) in g.clique_cols.iter().enumerate() {
+                for (a_pos, &ra) in clique.iter().enumerate() {
                     let va = self.cone_row_buf[ra];
                     let off = ra * nv;
-                    for &cb in &g.clique_cols[..=a_pos] {
+                    for &cb in &clique[..=a_pos] {
                         self.h_cone[off + cb] += va * self.cone_row_buf[cb];
                     }
                 }
                 self.extra_rank1_updates += 1;
             }
         }
-        let mut h_work = vec![0.0_f64; nv * nv];
+        self.h_work.fill(0.0_f64);
         if let Some(mode) = factor_dense_with_optional_equilibration(
             &self.h_cone,
             nv,
             eq_thresh,
-            &mut h_work,
+            &mut self.h_work,
             &mut self.l_cone,
             &mut self.scaled_diag,
         ) {
@@ -2789,9 +2937,9 @@ impl DenseHessian {
             return Some(());
         }
         if self.tracker.is_matrix_dirty() {
-            let mut clean_h = vec![0.0_f64; nv * nv];
-            enc.assemble_quad_dense(state, &mut clean_h);
-            self.tracker.reset_from_dense(&clean_h).ok()?;
+            self.clean_h.fill(0.0_f64);
+            enc.assemble_quad_dense(state, &mut self.clean_h);
+            self.tracker.reset_from_dense(&self.clean_h).ok()?;
             return self.fold_cones(enc, state, jaref, eq_thresh);
         }
         None
@@ -2843,10 +2991,10 @@ impl SparseHessian {
         let m_csr = coo.assemble();
         let mut cliques: Vec<&[usize]> = Vec::new();
         for r in 0..(enc.ne + enc.nf) {
-            cliques.push(&enc.row_cols[r]);
+            cliques.push(enc.row_cols(r));
         }
         for g in &enc.groups {
-            cliques.push(&g.clique_cols);
+            cliques.push(enc.group_clique(g));
         }
         let pat = ReverseCholeskyPattern::symbolic_from_cliques(nv, Some(&m_csr), &cliques).ok()?;
         let nnz = pat.nnz();
@@ -2902,16 +3050,16 @@ impl SparseHessian {
                 self.cone_fold_cache = None;
                 let was_q = old_state[r] == ConstraintState::Quadratic;
                 let is_q = new_state[r] == ConstraintState::Quadratic;
-                if was_q != is_q && !enc.row_cols[r].is_empty() {
+                let cols = enc.row_cols(r);
+                if was_q != is_q && !cols.is_empty() {
                     let s = det_sqrt(enc.d_vec[r]);
-                    let vals: Vec<f64> = enc.row_vals[r].iter().map(|&v| s * v).collect();
+                    let vals: Vec<f64> = enc.row_vals(r).iter().map(|&v| s * v).collect();
                     let kind = if is_q {
                         SparseUpdateKind::Update
                     } else {
                         SparseUpdateKind::Downdate
                     };
-                    u_quad = u_quad
-                        .saturating_add(self.tracker.pattern().row_update_cost(&enc.row_cols[r]));
+                    u_quad = u_quad.saturating_add(self.tracker.pattern().row_update_cost(cols));
                     scaled_rows.push((r, vals, kind));
                 }
             }
@@ -2921,7 +3069,7 @@ impl SparseHessian {
         if !scaled_rows.is_empty() {
             let ops: Vec<SparseRank1Op<'_>> = scaled_rows
                 .iter()
-                .map(|(r, vals, kind)| (enc.row_cols[*r].as_slice(), vals.as_slice(), *kind))
+                .map(|(r, vals, kind)| (enc.row_cols(*r), vals.as_slice(), *kind))
                 .collect();
             let base_ref = &self.base_lower;
             self.tracker
@@ -2948,9 +3096,10 @@ impl SparseHessian {
             if matches!(g.kind, ContactGroupKind::Elliptic)
                 && state[g.row_start] == ConstraintState::Cone
             {
+                let clique = enc.group_clique(g);
                 let m = g.dim.friction_dim() as u64;
-                let nnz_c = g.clique_cols.len() as u64;
-                let row_cost = self.tracker.pattern().row_update_cost(&g.clique_cols);
+                let nnz_c = clique.len() as u64;
+                let row_cost = self.tracker.pattern().row_update_cost(clique);
                 u_cone = u_cone.saturating_add(m.saturating_mul(row_cost));
                 s_outer = s_outer.saturating_add(m.saturating_mul(nnz_c.saturating_mul(nnz_c)));
             }
@@ -3000,9 +3149,10 @@ impl SparseHessian {
         let nv = enc.nv;
         self.l_cone.copy_from_slice(self.tracker.l_values());
         for g in &enc.groups {
+            let clique = enc.group_clique(g);
             if !matches!(g.kind, ContactGroupKind::Elliptic)
                 || state[g.row_start] != ConstraintState::Cone
-                || g.clique_cols.is_empty()
+                || clique.is_empty()
             {
                 continue;
             }
@@ -3014,7 +3164,7 @@ impl SparseHessian {
             for r in 0..fac.rows {
                 let vr = fac.row(r);
                 self.cone_val_buf.clear();
-                for &col in &g.clique_cols {
+                for &col in clique {
                     let mut acc = vr[0] * enc.j_dense[st * nv + col];
                     for k in 1..d {
                         acc += vr[k] * enc.j_dense[(st + k) * nv + col];
@@ -3024,7 +3174,7 @@ impl SparseHessian {
                 let rk = chol_update_sparse_reverse(
                     self.tracker.pattern(),
                     &mut self.l_cone,
-                    &g.clique_cols,
+                    clique,
                     &self.cone_val_buf,
                     SparseUpdateKind::Update,
                     SPARSE_MIN_DIAG,
@@ -3051,9 +3201,10 @@ impl SparseHessian {
         let nv = enc.nv;
         self.h_cone.copy_from_slice(self.tracker.h_values());
         for g in &enc.groups {
+            let clique = enc.group_clique(g);
             if !matches!(g.kind, ContactGroupKind::Elliptic)
                 || state[g.row_start] != ConstraintState::Cone
-                || g.clique_cols.is_empty()
+                || clique.is_empty()
             {
                 continue;
             }
@@ -3065,7 +3216,7 @@ impl SparseHessian {
             for r in 0..fac.rows {
                 let vr = fac.row(r);
                 self.cone_val_buf.clear();
-                for &col in &g.clique_cols {
+                for &col in clique {
                     let mut acc = vr[0] * enc.j_dense[st * nv + col];
                     for k in 1..d {
                         acc += vr[k] * enc.j_dense[(st + k) * nv + col];
@@ -3074,7 +3225,7 @@ impl SparseHessian {
                 }
                 self.tracker
                     .pattern()
-                    .add_outer_lower(&mut self.h_cone, &g.clique_cols, &self.cone_val_buf, 1.0)
+                    .add_outer_lower(&mut self.h_cone, clique, &self.cone_val_buf, 1.0)
                     .ok()?;
                 self.extra_rank1_updates += 1;
             }
@@ -3192,6 +3343,7 @@ impl HessianState {
 // Internal solver state & primalnoslip helpers
 // ---------------------------------------------------------------------------
 
+#[derive(Debug)]
 struct SolverState {
     qacc: Vec<f64>,
     ma: Vec<f64>,
@@ -3217,6 +3369,48 @@ struct SolverState {
     warmstart_accepted: bool,
     qacc_smooth_skipped: bool,
     hessian: Option<HessianState>,
+    /// Retained dense Hessian buffer pool reused across solves with zero reallocation.
+    dense_hessian_pool: Option<DenseHessian>,
+}
+
+impl Default for SolverState {
+    fn default() -> Self {
+        Self {
+            qacc: Vec::new(),
+            ma: Vec::new(),
+            mv: Vec::new(),
+            jaref: Vec::new(),
+            jv: Vec::new(),
+            force: Vec::new(),
+            state: Vec::new(),
+            old_state: Vec::new(),
+            grad: Vec::new(),
+            grad_old: Vec::new(),
+            mgrad: Vec::new(),
+            mgrad_old: Vec::new(),
+            search: Vec::new(),
+            quads: Vec::new(),
+            ncone: 0,
+            total_iter: 0,
+            outer_iter: 0,
+            ls_evals: 0,
+            pred_accepted: 0,
+            mode: PrimalSolverMode::Newton,
+            fell_back_to_cg: false,
+            warmstart_accepted: false,
+            qacc_smooth_skipped: false,
+            hessian: None,
+            dense_hessian_pool: None,
+        }
+    }
+}
+
+impl SolverState {
+    fn park_hessian(&mut self) {
+        if let Some(HessianState::Dense(d)) = self.hessian.take() {
+            self.dense_hessian_pool = Some(d);
+        }
+    }
 }
 
 fn eval_elliptic_line_group(
@@ -3517,7 +3711,7 @@ fn primal_prox_predict(enc: &EncodedSystem, ss: &mut SolverState) -> bool {
 fn switch_to_cg(enc: &EncodedSystem, ss: &mut SolverState) {
     ss.mode = PrimalSolverMode::ConjugateGradient;
     ss.fell_back_to_cg = true;
-    ss.hessian = None;
+    ss.park_hessian();
     enc.solve_metric_precond(&ss.grad, &mut ss.mgrad);
     for i in 0..enc.nv {
         ss.search[i] = -ss.mgrad[i];
@@ -3546,7 +3740,25 @@ fn ensure_newton_ready(
     tol: f64,
 ) -> bool {
     if ss.mode == PrimalSolverMode::Newton && ss.hessian.is_none() {
-        if let Some(h) = HessianState::new(enc, &ss.state, &ss.jaref, ss.ncone, cfg) {
+        let built = match cfg.backend {
+            HessianBackend::Dense => {
+                if let Some(mut d) = ss.dense_hessian_pool.take() {
+                    if d.reinit(enc, &ss.state, &ss.jaref, ss.ncone, cfg).is_some() {
+                        Some(HessianState::Dense(d))
+                    } else {
+                        ss.dense_hessian_pool = Some(d);
+                        None
+                    }
+                } else {
+                    DenseHessian::new(enc, &ss.state, &ss.jaref, ss.ncone, cfg)
+                        .map(HessianState::Dense)
+                }
+            }
+            HessianBackend::Sparse => {
+                HessianState::new(enc, &ss.state, &ss.jaref, ss.ncone, cfg)
+            }
+        };
+        if let Some(h) = built {
             ss.hessian = Some(h);
         } else {
             switch_to_cg(enc, ss);
@@ -3679,13 +3891,15 @@ fn solve_inner_pass(
     inner_iter
 }
 
-fn assemble_physical_contacts(
+fn assemble_physical_contacts_into(
     enc: &EncodedSystem,
     force: &[f64],
     state: &[ConstraintState],
-) -> (Vec<[f64; 6]>, Vec<ConstraintState>, f64, f64) {
-    let mut contact_forces = Vec::with_capacity(enc.groups.len());
-    let mut contact_states = Vec::with_capacity(enc.groups.len());
+    contact_forces: &mut Vec<[f64; 6]>,
+    contact_states: &mut Vec<ConstraintState>,
+) -> (f64, f64) {
+    contact_forces.clear();
+    contact_states.clear();
     let mut max_viol = 0.0_f64;
     let mut total_adhesion_pull = 0.0_f64;
 
@@ -3743,125 +3957,233 @@ fn assemble_physical_contacts(
         contact_states.push(rep_state);
     }
 
+    (max_viol, total_adhesion_pull)
+}
+
+fn assemble_physical_contacts(
+    enc: &EncodedSystem,
+    force: &[f64],
+    state: &[ConstraintState],
+) -> (Vec<[f64; 6]>, Vec<ConstraintState>, f64, f64) {
+    let mut contact_forces = Vec::with_capacity(enc.groups.len());
+    let mut contact_states = Vec::with_capacity(enc.groups.len());
+    let (max_viol, total_adhesion_pull) =
+        assemble_physical_contacts_into(enc, force, state, &mut contact_forces, &mut contact_states);
     (contact_forces, contact_states, max_viol, total_adhesion_pull)
 }
 
 // ---------------------------------------------------------------------------
-// Public solver entry point
+// Reusable zero-alloc solver workspace & public entry points
 // ---------------------------------------------------------------------------
 
-fn unconstrained_solution(enc: &EncodedSystem, cfg: PrimalSolverConfig) -> PrimalSolution {
-    let mut qacc = vec![0.0_f64; enc.nv];
-    enc.solve_metric_precond(&enc.qfrc_smooth, &mut qacc);
-    PrimalSolution {
-        qacc,
-        qfrc_constraint: vec![0.0_f64; enc.nv],
-        efc_force: Vec::new(),
-        efc_jar_unshifted: Vec::new(),
-        efc_prox_shift: Vec::new(),
-        efc_state: Vec::new(),
-        contact_forces: Vec::new(),
-        contact_states: Vec::new(),
-        receipt: PrimalProximalReceipt {
-            authority: NumericalKind::Estimate,
-            color_rank: ColorRank::Estimated,
-            model_form: PRIMAL_PROXIMAL_MODEL_FORM,
-            solver_mode: cfg.mode,
-            backend: cfg.backend,
-            inner_iterations: 0,
-            outer_iterations: 0,
-            linesearch_evaluations: 0,
-            rank1_updates: 0,
-            refactorizations: 0,
-            predictor_steps_accepted: 0,
-            final_gradient_norm: 0.0,
-            final_scaled_gradient: 0.0,
-            final_newton_decrement: 0.0,
-            final_prox_improvement: 0.0,
-            final_max_shift_delta: 0.0,
-            max_cone_violation: 0.0,
-            total_adhesion_pull: 0.0,
-            inertia_scale: enc.scale,
-            fell_back_to_cg: false,
-            cone_fold_used: false,
-            warmstart_accepted: false,
-            qacc_smooth_skipped: false,
-            converged: true,
-        },
+/// Caller-owned reusable scratch workspace for [`solve_primal_proximal_into`].
+///
+/// Retains all flat CSR Jacobian storage, effective metric factors, solver iterate
+/// buffers, proximal shift vectors, and dense incremental Cholesky scratch across
+/// simulation steps so steady-state dense Newton / CG / `primalnoslip` solves
+/// perform **zero** heap allocations.
+#[derive(Debug, Default)]
+pub struct PrimalProximalWorkspace {
+    enc: EncodedSystem,
+    m_diag: Vec<f64>,
+    facet_buf: Vec<f64>,
+    ss: SolverState,
+    q_smooth_tmp: Vec<f64>,
+    ma_warm_tmp: Vec<f64>,
+    jaref_warm_tmp: Vec<f64>,
+    prox_shift: Vec<f64>,
+    prox_new: Vec<f64>,
+}
+
+impl PrimalProximalWorkspace {
+    /// Construct an empty reusable workspace (grows lazily on first solve and retains
+    /// capacity across subsequent steps).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Pre-size the primary flat buffers for `nv` DoFs and `nefc` constraint rows.
+    #[must_use]
+    pub fn with_capacity(nv: usize, nefc: usize) -> Self {
+        let nn = nv.saturating_mul(nv);
+        let mut ws = Self::default();
+        ws.enc.m_tilde.reserve(nn);
+        ws.enc.m_chol.reserve(nn);
+        ws.enc.qfrc_smooth.reserve(nv);
+        ws.enc.qfrc_adhesion.reserve(nv);
+        ws.enc.j_dense.reserve(nefc.saturating_mul(nv));
+        ws.enc.row_ptr.reserve(nefc.saturating_add(1));
+        ws.enc.aref.reserve(nefc);
+        ws.enc.r_vec.reserve(nefc);
+        ws.enc.d_vec.reserve(nefc);
+        ws.m_diag.reserve(nv);
+        ws.facet_buf.reserve(nv);
+        ws.ss.qacc.reserve(nv);
+        ws.ss.ma.reserve(nv);
+        ws.ss.mv.reserve(nv);
+        ws.ss.jaref.reserve(nefc);
+        ws.ss.jv.reserve(nefc);
+        ws.ss.force.reserve(nefc);
+        ws.ss.state.reserve(nefc);
+        ws.ss.old_state.reserve(nefc);
+        ws.ss.grad.reserve(nv);
+        ws.ss.grad_old.reserve(nv);
+        ws.ss.mgrad.reserve(nv);
+        ws.ss.mgrad_old.reserve(nv);
+        ws.ss.search.reserve(nv);
+        ws.q_smooth_tmp.reserve(nv);
+        ws.ma_warm_tmp.reserve(nv);
+        ws.jaref_warm_tmp.reserve(nefc);
+        ws.prox_shift.reserve(nefc);
+        ws.prox_new.reserve(nefc);
+        ws
+    }
+
+    /// Approximate total heap capacity currently retained across all workspace buffers
+    /// (diagnostic / zero-allocation test probe).
+    #[must_use]
+    pub fn retained_capacity_bytes(&self) -> usize {
+        use core::mem::size_of;
+        let f64_elems = self.enc.m_tilde.capacity()
+            + self.enc.m_chol.capacity()
+            + self.enc.qfrc_smooth.capacity()
+            + self.enc.qfrc_adhesion.capacity()
+            + self.enc.j_dense.capacity()
+            + self.enc.row_vals_flat.capacity()
+            + self.enc.aref.capacity()
+            + self.enc.r_vec.capacity()
+            + self.enc.d_vec.capacity()
+            + self.enc.floss.capacity()
+            + self.m_diag.capacity()
+            + self.facet_buf.capacity()
+            + self.ss.qacc.capacity()
+            + self.ss.ma.capacity()
+            + self.ss.mv.capacity()
+            + self.ss.jaref.capacity()
+            + self.ss.jv.capacity()
+            + self.ss.force.capacity()
+            + self.ss.grad.capacity()
+            + self.ss.grad_old.capacity()
+            + self.ss.mgrad.capacity()
+            + self.ss.mgrad_old.capacity()
+            + self.ss.search.capacity()
+            + self.q_smooth_tmp.capacity()
+            + self.ma_warm_tmp.capacity()
+            + self.jaref_warm_tmp.capacity()
+            + self.prox_shift.capacity()
+            + self.prox_new.capacity()
+            + self.ss.dense_hessian_pool.as_ref().map_or(0, |d| {
+                d.h_init.capacity()
+                    + d.h_work.capacity()
+                    + d.clean_h.capacity()
+                    + d.upd_vecs.capacity()
+                    + d.l_cone.capacity()
+                    + d.h_cone.capacity()
+                    + d.scaled_diag.capacity()
+                    + d.cone_row_buf.capacity()
+            });
+        let usize_elems = self.enc.row_ptr.capacity()
+            + self.enc.row_cols_flat.capacity()
+            + self.enc.group_clique_cols.capacity();
+        let state_elems = self.ss.state.capacity() + self.ss.old_state.capacity();
+        f64_elems * size_of::<f64>()
+            + usize_elems * size_of::<usize>()
+            + state_elems * size_of::<ConstraintState>()
+            + self.enc.groups.capacity() * size_of::<ContactGroup>()
+            + self.ss.quads.capacity() * size_of::<EllipticLineQuad>()
     }
 }
 
-fn init_solver_state(
+fn unconstrained_solution_into(
+    enc: &EncodedSystem,
+    cfg: PrimalSolverConfig,
+    out: &mut PrimalSolution,
+) {
+    out.qacc.clear();
+    out.qacc.resize(enc.nv, 0.0_f64);
+    enc.solve_metric_precond(&enc.qfrc_smooth, &mut out.qacc);
+    out.qfrc_constraint.clear();
+    out.qfrc_constraint.resize(enc.nv, 0.0_f64);
+    out.efc_force.clear();
+    out.efc_jar_unshifted.clear();
+    out.efc_prox_shift.clear();
+    out.efc_state.clear();
+    out.contact_forces.clear();
+    out.contact_states.clear();
+    out.receipt = PrimalProximalReceipt {
+        authority: NumericalKind::Estimate,
+        color_rank: ColorRank::Estimated,
+        model_form: PRIMAL_PROXIMAL_MODEL_FORM,
+        solver_mode: cfg.mode,
+        backend: cfg.backend,
+        inner_iterations: 0,
+        outer_iterations: 0,
+        linesearch_evaluations: 0,
+        rank1_updates: 0,
+        refactorizations: 0,
+        predictor_steps_accepted: 0,
+        final_gradient_norm: 0.0,
+        final_scaled_gradient: 0.0,
+        final_newton_decrement: 0.0,
+        final_prox_improvement: 0.0,
+        final_max_shift_delta: 0.0,
+        max_cone_violation: 0.0,
+        total_adhesion_pull: 0.0,
+        inertia_scale: enc.scale,
+        fell_back_to_cg: false,
+        cone_fold_used: false,
+        warmstart_accepted: false,
+        qacc_smooth_skipped: false,
+        converged: true,
+    };
+}
+
+fn unconstrained_solution(enc: &EncodedSystem, cfg: PrimalSolverConfig) -> PrimalSolution {
+    let mut sol = PrimalSolution::default();
+    unconstrained_solution_into(enc, cfg, &mut sol);
+    sol
+}
+
+fn init_solver_state_into(
     enc: &EncodedSystem,
     initial_qacc: Option<&[f64]>,
     cfg: PrimalSolverConfig,
-) -> (SolverState, bool) {
+    ss: &mut SolverState,
+    q_smooth_tmp: &mut Vec<f64>,
+    ma_warm_tmp: &mut Vec<f64>,
+    jaref_warm_tmp: &mut Vec<f64>,
+) -> bool {
     let nv = enc.nv;
     let nefc = enc.nefc;
 
-    // H3 (MuJoCo `mj_effSkipQaccSmooth`): when opted in on a constrained problem with a
-    // caller-supplied warmstart and positive iteration budget, start directly from `q0`
-    // without spending an unconstrained `Mtilde^{-1} qfrc_smooth` solve.
-    let (qacc, ma, jaref, warmstart_accepted, qacc_smooth_skipped) = if cfg.skip_qacc_smooth
-        && nefc > 0
-        && cfg.max_iterations > 0
-        && let Some(q0) = initial_qacc
-    {
-        let mut ma_warm = vec![0.0_f64; nv];
-        let mut jaref_warm = vec![0.0_f64; nefc];
-        enc.mul_m(q0, &mut ma_warm);
-        enc.mul_j(q0, &mut jaref_warm);
-        for (j, &a) in jaref_warm.iter_mut().zip(enc.aref.iter()) {
-            *j -= a;
-        }
-        (q0.to_vec(), ma_warm, jaref_warm, true, true)
-    } else {
-        let mut q_smooth = vec![0.0_f64; nv];
-        enc.solve_metric_precond(&enc.qfrc_smooth, &mut q_smooth);
-        let mut jaref_smooth = vec![0.0_f64; nefc];
-        enc.mul_j(&q_smooth, &mut jaref_smooth);
-        for (j, &a) in jaref_smooth.iter_mut().zip(enc.aref.iter()) {
-            *j -= a;
-        }
-
-        // MuJoCo cost-comparison warmstart guard (`mj_fwdConstraint` / `mj_solPrimal`):
-        // adopt `initial_qacc` iff its total primal objective strictly beats unconstrained
-        // `q_smooth`; otherwise fall back bit-identically to `q_smooth`.
-        if let Some(q0) = initial_qacc {
-            let cost_smooth = enc.constraint_cost(&jaref_smooth);
-            let mut ma_warm = vec![0.0_f64; nv];
-            let mut jaref_warm = vec![0.0_f64; nefc];
-            enc.mul_m(q0, &mut ma_warm);
-            enc.mul_j(q0, &mut jaref_warm);
-            for (j, &a) in jaref_warm.iter_mut().zip(enc.aref.iter()) {
-                *j -= a;
-            }
-            let mut gauss_warm = 0.0_f64;
-            for i in 0..nv {
-                gauss_warm += (q0[i] - q_smooth[i]) * (ma_warm[i] - enc.qfrc_smooth[i]);
-            }
-            let cost_warm = 0.5 * gauss_warm.max(0.0) + enc.constraint_cost(&jaref_warm);
-            if cost_warm.is_finite() && cost_warm < cost_smooth {
-                (q0.to_vec(), ma_warm, jaref_warm, true, false)
-            } else {
-                let mut ma_smooth = vec![0.0_f64; nv];
-                enc.mul_m(&q_smooth, &mut ma_smooth);
-                (q_smooth, ma_smooth, jaref_smooth, false, false)
-            }
-        } else {
-            let mut ma_smooth = vec![0.0_f64; nv];
-            enc.mul_m(&q_smooth, &mut ma_smooth);
-            (q_smooth, ma_smooth, jaref_smooth, false, false)
-        }
-    };
-    let mut state = vec![ConstraintState::Satisfied; nefc];
-    let mut force = vec![0.0_f64; nefc];
-    let ncone = enc.update_constraints(&jaref, &mut state, &mut force);
-    let mut grad = vec![0.0_f64; nv];
-    enc.update_grad(&ma, &force, &mut grad);
-    let mut mgrad = vec![0.0_f64; nv];
-    enc.solve_metric_precond(&grad, &mut mgrad);
-
+    ss.park_hessian();
+    ss.qacc.clear();
+    ss.qacc.resize(nv, 0.0_f64);
+    ss.ma.clear();
+    ss.ma.resize(nv, 0.0_f64);
+    ss.mv.clear();
+    ss.mv.resize(nv, 0.0_f64);
+    ss.jaref.clear();
+    ss.jaref.resize(nefc, 0.0_f64);
+    ss.jv.clear();
+    ss.jv.resize(nefc, 0.0_f64);
+    ss.force.clear();
+    ss.force.resize(nefc, 0.0_f64);
+    ss.state.clear();
+    ss.state.resize(nefc, ConstraintState::Satisfied);
+    ss.old_state.clear();
+    ss.old_state.resize(nefc, ConstraintState::Satisfied);
+    ss.grad.clear();
+    ss.grad.resize(nv, 0.0_f64);
+    ss.grad_old.clear();
+    ss.grad_old.resize(nv, 0.0_f64);
+    ss.mgrad.clear();
+    ss.mgrad.resize(nv, 0.0_f64);
+    ss.mgrad_old.clear();
+    ss.mgrad_old.resize(nv, 0.0_f64);
+    ss.search.clear();
+    ss.search.resize(nv, 0.0_f64);
     let zero_quad = EllipticLineQuad {
         q0: 0.0,
         q1: 0.0,
@@ -3871,45 +4193,96 @@ fn init_solver_state(
         t0: 0.0,
         dm: 0.0,
     };
-    let mut ss = SolverState {
-        qacc,
-        ma,
-        mv: vec![0.0_f64; nv],
-        jaref,
-        jv: vec![0.0_f64; nefc],
-        force,
-        old_state: state.clone(),
-        state,
-        grad_old: vec![0.0_f64; nv],
-        grad,
-        mgrad_old: vec![0.0_f64; nv],
-        mgrad,
-        search: vec![0.0_f64; nv],
-        quads: vec![zero_quad; enc.groups.len()],
-        ncone,
-        total_iter: 0,
-        outer_iter: 0,
-        ls_evals: 0,
-        pred_accepted: 0,
-        mode: cfg.mode,
-        fell_back_to_cg: false,
-        warmstart_accepted,
-        qacc_smooth_skipped,
-        hessian: None,
+    ss.quads.clear();
+    ss.quads.resize(enc.groups.len(), zero_quad);
+
+    // H3 (MuJoCo `mj_effSkipQaccSmooth`): when opted in on a constrained problem with a
+    // caller-supplied warmstart and positive iteration budget, start directly from `q0`
+    // without spending an unconstrained `Mtilde^{-1} qfrc_smooth` solve.
+    let (warmstart_accepted, qacc_smooth_skipped) = if cfg.skip_qacc_smooth
+        && nefc > 0
+        && cfg.max_iterations > 0
+        && let Some(q0) = initial_qacc
+    {
+        ss.qacc.copy_from_slice(q0);
+        enc.mul_m(q0, &mut ss.ma);
+        enc.mul_j(q0, &mut ss.jaref);
+        for (j, &a) in ss.jaref.iter_mut().zip(enc.aref.iter()) {
+            *j -= a;
+        }
+        (true, true)
+    } else {
+        q_smooth_tmp.clear();
+        q_smooth_tmp.resize(nv, 0.0_f64);
+        enc.solve_metric_precond(&enc.qfrc_smooth, q_smooth_tmp);
+        enc.mul_j(q_smooth_tmp, &mut ss.jaref);
+        for (j, &a) in ss.jaref.iter_mut().zip(enc.aref.iter()) {
+            *j -= a;
+        }
+
+        // MuJoCo cost-comparison warmstart guard (`mj_fwdConstraint` / `mj_solPrimal`):
+        // adopt `initial_qacc` iff its total primal objective strictly beats unconstrained
+        // `q_smooth`; otherwise fall back bit-identically to `q_smooth`.
+        if let Some(q0) = initial_qacc {
+            let cost_smooth = enc.constraint_cost(&ss.jaref);
+            ma_warm_tmp.clear();
+            ma_warm_tmp.resize(nv, 0.0_f64);
+            jaref_warm_tmp.clear();
+            jaref_warm_tmp.resize(nefc, 0.0_f64);
+            enc.mul_m(q0, ma_warm_tmp);
+            enc.mul_j(q0, jaref_warm_tmp);
+            for (j, &a) in jaref_warm_tmp.iter_mut().zip(enc.aref.iter()) {
+                *j -= a;
+            }
+            let mut gauss_warm = 0.0_f64;
+            for i in 0..nv {
+                gauss_warm += (q0[i] - q_smooth_tmp[i]) * (ma_warm_tmp[i] - enc.qfrc_smooth[i]);
+            }
+            let cost_warm = 0.5 * gauss_warm.max(0.0) + enc.constraint_cost(jaref_warm_tmp);
+            if cost_warm.is_finite() && cost_warm < cost_smooth {
+                ss.qacc.copy_from_slice(q0);
+                ss.ma.copy_from_slice(ma_warm_tmp);
+                ss.jaref.copy_from_slice(jaref_warm_tmp);
+                (true, false)
+            } else {
+                ss.qacc.copy_from_slice(q_smooth_tmp);
+                enc.mul_m(&ss.qacc, &mut ss.ma);
+                (false, false)
+            }
+        } else {
+            ss.qacc.copy_from_slice(q_smooth_tmp);
+            enc.mul_m(&ss.qacc, &mut ss.ma);
+            (false, false)
+        }
     };
+
+    ss.ncone = enc.update_constraints(&ss.jaref, &mut ss.state, &mut ss.force);
+    ss.old_state.copy_from_slice(&ss.state);
+    enc.update_grad(&ss.ma, &ss.force, &mut ss.grad);
+    enc.solve_metric_precond(&ss.grad, &mut ss.mgrad);
+
+    ss.total_iter = 0;
+    ss.outer_iter = 0;
+    ss.ls_evals = 0;
+    ss.pred_accepted = 0;
+    ss.mode = cfg.mode;
+    ss.fell_back_to_cg = false;
+    ss.warmstart_accepted = warmstart_accepted;
+    ss.qacc_smooth_skipped = qacc_smooth_skipped;
+
     let flg_gap = (0.5 * enc.scale * dot(&ss.grad, &ss.mgrad)).max(0.0) < cfg.tolerance;
     let flg_grad = enc.scale * scaled_norm(&ss.grad) < cfg.tolerance;
     let mut flg_done =
         flg_gap && (!(ss.mode == PrimalSolverMode::Newton || enc.has_metric_addition) || flg_grad);
     if !flg_done && ss.mode == PrimalSolverMode::Newton {
-        flg_done = ensure_newton_ready(enc, &mut ss, cfg, cfg.tolerance);
+        flg_done = ensure_newton_ready(enc, ss, cfg, cfg.tolerance);
     }
     if !flg_done {
         for i in 0..nv {
             ss.search[i] = -ss.mgrad[i];
         }
     }
-    (ss, flg_done)
+    flg_done
 }
 
 fn prepare_shifted_step(
@@ -3960,29 +4333,46 @@ fn prepare_shifted_step(
     (flg_done, false)
 }
 
-fn finalize_solution(
+fn finalize_solution_into(
     enc: &EncodedSystem,
-    ss: SolverState,
+    ss: &mut SolverState,
     cfg: PrimalSolverConfig,
-    prox_shift: Vec<f64>,
+    prox_shift: &[f64],
     last_prox_imp: f64,
     last_max_ds: f64,
     outer_converged: bool,
-) -> PrimalSolution {
-    let mut qfrc_constraint = vec![0.0_f64; enc.nv];
-    enc.mul_jt(&ss.force, &mut qfrc_constraint);
+    out: &mut PrimalSolution,
+) {
+    out.qacc.clear();
+    out.qacc.extend_from_slice(&ss.qacc);
+    out.qfrc_constraint.clear();
+    out.qfrc_constraint.resize(enc.nv, 0.0_f64);
+    enc.mul_jt(&ss.force, &mut out.qfrc_constraint);
     if enc.has_adhesion {
-        for (dst, &adh) in qfrc_constraint.iter_mut().zip(enc.qfrc_adhesion.iter()) {
+        for (dst, &adh) in out.qfrc_constraint.iter_mut().zip(enc.qfrc_adhesion.iter()) {
             *dst += adh;
         }
     }
-    let mut efc_jar_unshifted = vec![0.0_f64; enc.nefc];
-    enc.mul_j(&ss.qacc, &mut efc_jar_unshifted);
-    for (j, &a) in efc_jar_unshifted.iter_mut().zip(enc.aref.iter()) {
+    out.efc_force.clear();
+    out.efc_force.extend_from_slice(&ss.force);
+    out.efc_jar_unshifted.clear();
+    out.efc_jar_unshifted.resize(enc.nefc, 0.0_f64);
+    enc.mul_j(&ss.qacc, &mut out.efc_jar_unshifted);
+    for (j, &a) in out.efc_jar_unshifted.iter_mut().zip(enc.aref.iter()) {
         *j -= a;
     }
-    let (contact_forces, contact_states, max_cone_violation, total_adhesion_pull) =
-        assemble_physical_contacts(enc, &ss.force, &ss.state);
+    out.efc_prox_shift.clear();
+    out.efc_prox_shift.extend_from_slice(prox_shift);
+    out.efc_state.clear();
+    out.efc_state.extend_from_slice(&ss.state);
+
+    let (max_cone_violation, total_adhesion_pull) = assemble_physical_contacts_into(
+        enc,
+        &ss.force,
+        &ss.state,
+        &mut out.contact_forces,
+        &mut out.contact_states,
+    );
     let (rank1_updates, refactorizations, cone_fold_used) = ss
         .hessian
         .as_ref()
@@ -3996,67 +4386,74 @@ fn finalize_solution(
         0.0
     };
     let inner_ok = final_scaled_gradient <= cfg.tolerance * 10.0 || final_gap <= cfg.tolerance;
-    PrimalSolution {
-        qacc: ss.qacc,
-        qfrc_constraint,
-        efc_force: ss.force,
-        efc_jar_unshifted,
-        efc_prox_shift: prox_shift,
-        efc_state: ss.state,
-        contact_forces,
-        contact_states,
-        receipt: PrimalProximalReceipt {
-            authority: NumericalKind::Estimate,
-            color_rank: ColorRank::Estimated,
-            model_form: PRIMAL_PROXIMAL_MODEL_FORM,
-            solver_mode: ss.mode,
-            backend: cfg.backend,
-            inner_iterations: ss.total_iter,
-            outer_iterations: ss.outer_iter,
-            linesearch_evaluations: ss.ls_evals,
-            rank1_updates,
-            refactorizations,
-            predictor_steps_accepted: ss.pred_accepted,
-            final_gradient_norm,
-            final_scaled_gradient,
-            final_newton_decrement,
-            final_prox_improvement: last_prox_imp,
-            final_max_shift_delta: last_max_ds,
-            max_cone_violation,
-            total_adhesion_pull,
-            inertia_scale: enc.scale,
-            fell_back_to_cg: ss.fell_back_to_cg,
-            cone_fold_used,
-            warmstart_accepted: ss.warmstart_accepted,
-            qacc_smooth_skipped: ss.qacc_smooth_skipped,
-            converged: inner_ok && outer_converged,
-        },
-    }
+    out.receipt = PrimalProximalReceipt {
+        authority: NumericalKind::Estimate,
+        color_rank: ColorRank::Estimated,
+        model_form: PRIMAL_PROXIMAL_MODEL_FORM,
+        solver_mode: ss.mode,
+        backend: cfg.backend,
+        inner_iterations: ss.total_iter,
+        outer_iterations: ss.outer_iter,
+        linesearch_evaluations: ss.ls_evals,
+        rank1_updates,
+        refactorizations,
+        predictor_steps_accepted: ss.pred_accepted,
+        final_gradient_norm,
+        final_scaled_gradient,
+        final_newton_decrement,
+        final_prox_improvement: last_prox_imp,
+        final_max_shift_delta: last_max_ds,
+        max_cone_violation,
+        total_adhesion_pull,
+        inertia_scale: enc.scale,
+        fell_back_to_cg: ss.fell_back_to_cg,
+        cone_fold_used,
+        warmstart_accepted: ss.warmstart_accepted,
+        qacc_smooth_skipped: ss.qacc_smooth_skipped,
+        converged: inner_ok && outer_converged,
+    };
+    // Park dense Hessian buffers back into the reusable workspace pool.
+    ss.park_hessian();
 }
 
-/// Solve the unified soft-normal associated-cone primal problem with optional
-/// `primalnoslip` proximal outer loop (`Estimate` authority).
+/// Zero-warm-allocation entry point for the unified soft-normal associated-cone primal
+/// solver with optional `primalnoslip` proximal outer loop (`Estimate` authority).
 ///
-/// Exact non-associated Signorini–Coulomb remains untouched in
-/// [`crate::frictional_multicontact::solve_frictional_contacts`].
-pub fn solve_primal_proximal(
+/// Reuses every internal buffer in `ws` and output buffer in `out`, producing bit-identical
+/// (`0 ULP`) results to [`solve_primal_proximal`].
+pub fn solve_primal_proximal_into(
     problem: &PrimalProblem<'_>,
     cfg: PrimalSolverConfig,
-) -> Result<PrimalSolution, PrimalProximalError> {
+    ws: &mut PrimalProximalWorkspace,
+    out: &mut PrimalSolution,
+) -> Result<(), PrimalProximalError> {
     validate_config(cfg)?;
-    let enc = encode_system(problem)?;
+    encode_system_into(problem, &mut ws.enc, &mut ws.m_diag, &mut ws.facet_buf)?;
+    let enc = &ws.enc;
     if enc.nefc == 0 {
-        return Ok(unconstrained_solution(&enc, cfg));
+        unconstrained_solution_into(enc, cfg, out);
+        return Ok(());
     }
 
-    let (mut ss, mut flg_done) = init_solver_state(&enc, problem.initial_qacc, cfg);
+    let ss = &mut ws.ss;
+    let mut flg_done = init_solver_state_into(
+        enc,
+        problem.initial_qacc,
+        cfg,
+        ss,
+        &mut ws.q_smooth_tmp,
+        &mut ws.ma_warm_tmp,
+        &mut ws.jaref_warm_tmp,
+    );
     let prox_max = if cfg.enable_primal_noslip && cfg.noslip_iterations > 0 && enc.has_friction {
         cfg.noslip_iterations
     } else {
         0
     };
-    let mut prox_shift = vec![0.0_f64; enc.nefc];
-    let mut prox_new = vec![0.0_f64; enc.nefc];
+    ws.prox_shift.clear();
+    ws.prox_shift.resize(enc.nefc, 0.0_f64);
+    ws.prox_new.clear();
+    ws.prox_new.resize(enc.nefc, 0.0_f64);
     let mut inner_tol = if prox_max > 0 {
         cfg.tolerance.max(1.0e-3)
     } else {
@@ -4071,25 +4468,30 @@ pub fn solve_primal_proximal(
 
     loop {
         let inner_iter =
-            solve_inner_pass(&enc, &mut ss, cfg, inner_tol, &mut flg_done, &mut used_pred);
+            solve_inner_pass(enc, ss, cfg, inner_tol, &mut flg_done, &mut used_pred);
         if shift_pending {
             if inner_iter == 0 {
                 for r in 0..enc.nefc {
-                    ss.jaref[r] += prox_new[r] - prox_shift[r];
+                    ss.jaref[r] += ws.prox_new[r] - ws.prox_shift[r];
                 }
                 ss.ncone = enc.update_constraints(&ss.jaref, &mut ss.state, &mut ss.force);
                 enc.update_grad(&ss.ma, &ss.force, &mut ss.grad);
                 break;
             }
-            prox_shift.copy_from_slice(&prox_new);
+            ws.prox_shift.copy_from_slice(&ws.prox_new);
             shift_pending = false;
         }
         if outer >= prox_max || ss.total_iter >= cfg.max_iterations {
             break;
         }
 
-        let (prox_imp, max_ds) =
-            primal_prox_shift(&enc, &ss.state, &ss.force, &prox_shift, &mut prox_new);
+        let (prox_imp, max_ds) = primal_prox_shift(
+            enc,
+            &ss.state,
+            &ss.force,
+            &ws.prox_shift,
+            &mut ws.prox_new,
+        );
         last_prox_imp = prox_imp;
         last_max_ds = max_ds;
         ss.outer_iter += 1;
@@ -4097,7 +4499,7 @@ pub fn solve_primal_proximal(
         if max_ds == 0.0 || prox_imp < cfg.noslip_tolerance {
             if inner_tol > cfg.tolerance {
                 inner_tol = cfg.tolerance;
-                flg_done = ensure_newton_ready(&enc, &mut ss, cfg, inner_tol);
+                flg_done = ensure_newton_ready(enc, ss, cfg, inner_tol);
                 if !flg_done {
                     for i in 0..enc.nv {
                         ss.search[i] = -ss.mgrad[i];
@@ -4116,23 +4518,46 @@ pub fn solve_primal_proximal(
         } else {
             cfg.tolerance.max((0.1 * prox_imp).min(1.0e-3))
         };
-        let (next_done, next_pred) =
-            prepare_shifted_step(&enc, &mut ss, cfg, &prox_shift, &prox_new, &mut inner_tol);
+        let (next_done, next_pred) = prepare_shifted_step(
+            enc,
+            ss,
+            cfg,
+            &ws.prox_shift,
+            &ws.prox_new,
+            &mut inner_tol,
+        );
         flg_done = next_done;
         used_pred = next_pred;
         shift_pending = true;
         outer += 1;
     }
 
-    Ok(finalize_solution(
-        &enc,
+    finalize_solution_into(
+        enc,
         ss,
         cfg,
-        prox_shift,
+        &ws.prox_shift,
         last_prox_imp,
         last_max_ds,
         outer_converged,
-    ))
+        out,
+    );
+    Ok(())
+}
+
+/// Solve the unified soft-normal associated-cone primal problem with optional
+/// `primalnoslip` proximal outer loop (`Estimate` authority).
+///
+/// Exact non-associated Signorini–Coulomb remains untouched in
+/// [`crate::frictional_multicontact::solve_frictional_contacts`].
+pub fn solve_primal_proximal(
+    problem: &PrimalProblem<'_>,
+    cfg: PrimalSolverConfig,
+) -> Result<PrimalSolution, PrimalProximalError> {
+    let mut ws = PrimalProximalWorkspace::new();
+    let mut sol = PrimalSolution::default();
+    solve_primal_proximal_into(problem, cfg, &mut ws, &mut sol)?;
+    Ok(sol)
 }
 
 fn map_pgs_error(err: PgsNesterovError) -> PrimalProximalError {
@@ -4316,7 +4741,7 @@ pub fn solve_dual_pgs_nesterov_seeded(
     let mut rhs_row = vec![0.0_f64; nv];
     for r in 0..nefc {
         rhs_row.fill(0.0);
-        for (&c, &v) in enc.row_cols[r].iter().zip(enc.row_vals[r].iter()) {
+        for (&c, &v) in enc.row_cols(r).iter().zip(enc.row_vals(r).iter()) {
             rhs_row[c] = v;
         }
         enc.solve_metric_precond(&rhs_row, &mut w_cols[(r * nv)..((r + 1) * nv)]);
@@ -4324,8 +4749,8 @@ pub fn solve_dual_pgs_nesterov_seeded(
 
     let mut a_dense = vec![0.0_f64; nn_efc];
     for r in 0..nefc {
-        let cols_r = &enc.row_cols[r];
-        let vals_r = &enc.row_vals[r];
+        let cols_r = enc.row_cols(r);
+        let vals_r = enc.row_vals(r);
         for c in 0..=r {
             let wc = &w_cols[(c * nv)..((c + 1) * nv)];
             let mut sum = 0.0_f64;
