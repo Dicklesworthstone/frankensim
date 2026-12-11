@@ -1748,6 +1748,73 @@ fn dead_battery_freewheeling_holding_brake_and_dual_encoder_torque_sensor() {
         err_14 > 0.1 && err_19 < err_14 * 0.15,
         "14-bit dual encoder torque error ({err_14:.4} N·m) must exceed 19-bit BiSS-C ({err_19:.4} N·m)"
     );
+
+    // 4. Wave 117 fresh-eyes regressions:
+    //    (a) Stationary zero-vector freewheeling (`omega_m = 0`, `BrakeHold` with live 40 A
+    //        inductor current): exact RMS-squared `i_q_sq_avg` converts 100% of released
+    //        inductor energy `0.5 * L_q * (i0^2 - i1^2)` into copper heat with ZERO phantom
+    //        negative `electrical_input_j`!
+    //    (b) Thermal shutdown (`T >= t_shutdown_k`) with live 30 A inductor current: current
+    //        decays smoothly via physical `L/R` freewheeling (zero instant teleport to 0 A)
+    //        and closes First-Law energy to `< 1e-11`!
+    let mut locked_qdd = qdd;
+    locked_qdd.holding_brake_torque_nm = 50.0; // holds rotor strictly stationary (`omega_m == 0`)
+    locked_qdd.motor.r_th_k_per_w = 0.0; // isothermal `R(T)` for exact analytical `exp(-R t / L)`
+    let mut st_zero = locked_qdd.initial_state(0.0, 0.0).unwrap();
+    st_zero.motor_current_a = 40.0;
+    let dt_short = 0.0004; // ~0.4 * tau_rl (tau_rl = L/R ~ 1 ms)
+    let r_const = locked_qdd.motor.resistance_at(st_zero.winding_temp_k);
+    let expected_i1 = 40.0 * (-(r_const / locked_qdd.motor.q_inductance_h) * dt_short).exp();
+    let expected_du_ind = 0.5 * locked_qdd.motor.q_inductance_h * (40.0 * 40.0 - expected_i1 * expected_i1);
+    let (next_z, rec_z) = locked_qdd
+        .step(&st_zero, DrivetrainCommand::BrakeHold, 0.0, 0.0, dt_short)
+        .unwrap();
+    assert!(
+        rec_z.is_sticking && next_z.motor_vel_rad_s == 0.0,
+        "stationary brake hold must keep rotor at 0 rad/s"
+    );
+    assert!(
+        (next_z.motor_current_a - expected_i1).abs() < 1.0e-11,
+        "zero-vector RL decay must match exact exp(-R*dt/L): got {}, want {expected_i1}",
+        next_z.motor_current_a
+    );
+    assert!(
+        (rec_z.copper_loss_j - expected_du_ind).abs() < 1.0e-12
+            && rec_z.electrical_input_j.abs() < 1.0e-12,
+        "exact RMS-squared copper loss ({:.6e}) must equal released inductor energy ({:.6e}) with 0.0 J phantom bus draw (got {:.6e})",
+        rec_z.copper_loss_j,
+        expected_du_ind,
+        rec_z.electrical_input_j
+    );
+
+    // Thermal shutdown with live 30 A inductor current at `dt = 0.2 ms` (~0.2 * tau_rl):
+    let mut st_hot = qdd.initial_state(0.0, 0.0).unwrap();
+    st_hot.winding_temp_k = qdd.motor.t_shutdown_k + 2.0;
+    st_hot.motor_current_a = 30.0;
+    let e0_hot = qdd.motor.cogging_potential_j(st_hot.motor_pos_rad)
+        + 0.5 * qdd.motor.q_inductance_h * 30.0 * 30.0;
+    let (next_hot, rec_hot) = qdd
+        .step(&st_hot, DrivetrainCommand::MotorCurrentA(50.0), 0.0, 0.0, 0.0002)
+        .unwrap();
+    assert!(
+        next_hot.motor_current_a > 15.0 && next_hot.motor_current_a < 28.0,
+        "thermal shutdown must decay live 30 A inductor current smoothly via L/R (not teleport to 0 A), got {}",
+        next_hot.motor_current_a
+    );
+    assert!(
+        rec_hot.electrical_input_j <= 1.0e-12,
+        "thermal shutdown freewheel must draw <= 0 J from bus, got {:.6e}",
+        rec_hot.electrical_input_j
+    );
+    let e1_hot = rec_hot.total_stored_j();
+    let rel_hot = ((rec_hot.electrical_input_j - rec_hot.output_mechanical_work_j)
+        - ((e1_hot - e0_hot) + rec_hot.total_dissipated_j()))
+    .abs()
+        / (1.0 + e0_hot.abs() + e1_hot.abs());
+    assert!(
+        rel_hot < 1.0e-11,
+        "thermal shutdown RL freewheel First-Law closure failed: rel={rel_hot:.3e}"
+    );
 }
 
 #[test]

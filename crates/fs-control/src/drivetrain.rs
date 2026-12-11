@@ -2682,6 +2682,44 @@ fn u_minus_ln1p(u: f64) -> f64 {
     }
 }
 
+/// Cancellation-free evaluation of `0.5 * u² - (u - ln(1 + u)) >= 0` for `u >= 0`
+/// (exact continuous-time mean-square current integral `integral_0^{t_zero} i(t)² dt`
+/// during passive body-diode freewheeling).
+#[inline]
+fn half_u2_minus_u_plus_ln1p(u: f64) -> f64 {
+    if u <= 0.0 {
+        0.0
+    } else if u < 1.0e-3 {
+        u * u
+            * u
+            * (1.0 / 3.0 - u * (0.25 - u * (0.2 - u * (1.0 / 6.0 - u / 7.0))))
+    } else {
+        (0.5 * u * u - (u - det::ln(1.0 + u))).max(0.0)
+    }
+}
+
+/// Cancellation-free exponential average kernel `phi1(a) = (1 - exp(-a)) / a` for `a >= 0`.
+#[inline]
+fn exp_phi1(a: f64) -> f64 {
+    if a > 1.0e-7 {
+        -det::expm1(-a) / a
+    } else {
+        1.0 - a * (0.5 - a * (1.0 / 6.0 - a / 24.0))
+    }
+}
+
+/// Exact continuous-time `(mean(i), mean(i²))` over `[0, h]` for the exponential trajectory
+/// `i(t) = i_ss + (i0 - i_ss) * exp(-a * t / h)` (`a >= 0`).
+#[inline]
+fn exp_mean_and_msq(i0: f64, i_ss: f64, a: f64) -> (f64, f64) {
+    let di = i0 - i_ss;
+    let p1 = exp_phi1(a);
+    let p2 = exp_phi1(2.0 * a);
+    let mean = i_ss + di * p1;
+    let msq = (i_ss * i_ss + 2.0 * i_ss * di * p1 + di * di * p2).max(mean * mean);
+    (mean, msq)
+}
+
 /// Virtual joint torque `[N·m]` (or linear force `[N]`) and its elastic rate `[N·m/s]`
 /// estimated from quantized dual-encoder twist `x_kin(theta_meas) - x_act(q_meas)` and
 /// shaft velocities `(omega_m, qd_out)` through the calibrated transmission compliance law.
@@ -3233,9 +3271,15 @@ impl DrivetrainSpec {
         if (i_ref - i_req).abs() > 1.0e-12 * (1.0 + i_req.abs()) {
             local_voltage_limited = true;
         }
-        let i_hw_lim = self.motor.peak_current_a * self.motor.thermal_derating(cur.winding_temp_k);
-        let lo_dyn = i_lo.min(cur.motor_current_a).max(-i_hw_lim);
-        let hi_dyn = i_hi.max(cur.motor_current_a).min(i_hw_lim);
+        let derate = self.motor.thermal_derating(cur.winding_temp_k);
+        let eff_throttle_dyn = if derate <= 0.0 { 0.0 } else { eff_throttle };
+        let i_hw_lim = self.motor.peak_current_a * derate;
+        // Dynamic current envelope always contains the starting physical inductor current
+        // `cur.motor_current_a` so crossing `t_derate_start_k` or `t_shutdown_k` decays
+        // smoothly via physical `L/R` dynamics instead of teleporting `motor_current_a`.
+        let i_cap_dyn = i_hw_lim.max(cur.motor_current_a.abs());
+        let lo_dyn = i_lo.min(cur.motor_current_a).max(-i_cap_dyn);
+        let hi_dyn = i_hi.max(cur.motor_current_a).min(i_cap_dyn);
         let i_d_ref = self.motor.field_weakening_current_with_bus_and_cap(
             cur.motor_vel_rad_s,
             cur.winding_temp_k,
@@ -3243,7 +3287,8 @@ impl DrivetrainSpec {
             i_ref,
             max_fw_eff,
         );
-        let (i_next, i_avg) = if has_dynamic_current {
+        let mut passive_zero_voltage_freewheel = false;
+        let (i_next, i_avg, i_q_sq_avg) = if has_dynamic_current {
             let omega_c = TAU * self.motor.current_loop_bandwidth_hz;
             if self.motor.q_inductance_h > 0.0 {
                 let l_d = self.motor.effective_d_inductance_h();
@@ -3256,7 +3301,7 @@ impl DrivetrainSpec {
                 let v_q_des = r_t * cur.motor_current_a
                     + bemf
                     + self.motor.q_inductance_h * omega_c * (i_ref - cur.motor_current_a);
-                let freewheel_block = eff_throttle <= 0.0
+                let freewheel_block = eff_throttle_dyn <= 0.0
                     && i_ref.abs() <= 1.0e-12
                     && cur.motor_current_a.abs() > 1.0e-12
                     && (v_q_des * cur.motor_current_a > 0.0 || bemf * cur.motor_current_a >= 0.0);
@@ -3264,34 +3309,36 @@ impl DrivetrainSpec {
                     let a_c = omega_c * h;
                     let exp_c = det::exp(-a_c);
                     let one_m = -det::expm1(-a_c);
-                    let phi1 = if a_c > 1.0e-9 {
-                        one_m / a_c
+                    let i_raw_next = cur.motor_current_a * exp_c + i_ref * one_m;
+                    let in_next = i_raw_next.clamp(lo_dyn, hi_dyn);
+                    if (in_next - i_raw_next).abs() > 1.0e-12 {
+                        let in_avg = 0.5 * (cur.motor_current_a + in_next);
+                        let in_msq = (cur.motor_current_a * cur.motor_current_a
+                            + cur.motor_current_a * in_next
+                            + in_next * in_next)
+                            / 3.0;
+                        (in_next, in_avg, in_msq)
                     } else {
-                        1.0 - 0.5 * a_c
-                    };
-                    let in_next = (cur.motor_current_a * exp_c + i_ref * one_m).clamp(lo_dyn, hi_dyn);
-                    let in_avg = (i_ref + (cur.motor_current_a - i_ref) * phi1).clamp(lo_dyn, hi_dyn);
-                    (in_next, in_avg)
+                        let (in_avg, in_msq) = exp_mean_and_msq(cur.motor_current_a, i_ref, a_c);
+                        (in_next, in_avg.clamp(lo_dyn, hi_dyn), in_msq)
+                    }
                 } else {
                     if !brake_engaged {
                         local_voltage_limited = true;
                     }
                     let mut v_q_app = v_q_des.clamp(-v_q_max, v_q_max);
                     if freewheel_block {
-                        // Unpowered / dead-battery / brake-engaged inverter cannot source positive
-                        // DC-bus power (`v_q * i_q <= 0`): freewheel at `v_q = 0` so inductor
-                        // magnetic energy dissipates/returns passively with zero free pack draw.
+                        // Unpowered / dead-battery / thermal-shutdown / brake-engaged inverter
+                        // cannot source positive DC-bus power (`v_q * i_q <= 0`): freewheel at
+                        // `v_q = 0` so inductor magnetic energy dissipates/returns passively with
+                        // zero free pack draw.
                         v_q_app = 0.0;
+                        passive_zero_voltage_freewheel = true;
                     }
                     let i_ss = (v_q_app - bemf) / r_t;
                     let a_e = (r_t / self.motor.q_inductance_h) * h;
                     let exp_e = det::exp(-a_e);
                     let one_m = -det::expm1(-a_e);
-                    let phi1 = if a_e > 1.0e-9 {
-                        one_m / a_e
-                    } else {
-                        1.0 - 0.5 * a_e
-                    };
                     let i_raw_next = cur.motor_current_a * exp_e + i_ss * one_m;
                     if freewheel_block
                         && cur.motor_current_a != 0.0
@@ -3299,50 +3346,68 @@ impl DrivetrainSpec {
                         && i_raw_next * cur.motor_current_a <= 0.0
                     {
                         // Body diodes block once inductor freewheel current reaches zero
-                        // (`i(t) = 0` on `[t_zero, h]`); cancellation-free closed-form integral
-                        // over `[0, t_zero]`: `sgn(i_0) * tau_rl * |i_ss| * (u - ln(1 + u)) / h`.
+                        // (`i(t) = 0` on `[t_zero, h]`); cancellation-free closed-form mean and
+                        // mean-square integrals over `[0, t_zero]`.
                         let sgn = if cur.motor_current_a >= 0.0 { 1.0 } else { -1.0 };
                         let i_ss_abs = i_ss.abs();
                         let u = cur.motor_current_a.abs() / i_ss_abs;
                         let tau_rl = self.motor.q_inductance_h / r_t;
-                        let in_avg_fw = (sgn * tau_rl * i_ss_abs * u_minus_ln1p(u)) / h;
-                        (0.0, in_avg_fw.clamp(lo_dyn, hi_dyn))
+                        let in_avg_fw =
+                            ((sgn * tau_rl * i_ss_abs * u_minus_ln1p(u)) / h).clamp(lo_dyn, hi_dyn);
+                        let in_msq_fw = ((tau_rl
+                            * i_ss_abs
+                            * i_ss_abs
+                            * half_u2_minus_u_plus_ln1p(u))
+                            / h)
+                        .max(in_avg_fw * in_avg_fw);
+                        (0.0, in_avg_fw, in_msq_fw)
                     } else {
                         let in_next = i_raw_next.clamp(lo_dyn, hi_dyn);
-                        let in_avg = if (in_next - i_raw_next).abs() > 1.0e-12 {
-                            0.5 * (cur.motor_current_a + in_next)
+                        if (in_next - i_raw_next).abs() > 1.0e-12 {
+                            let in_avg = 0.5 * (cur.motor_current_a + in_next);
+                            let in_msq = (cur.motor_current_a * cur.motor_current_a
+                                + cur.motor_current_a * in_next
+                                + in_next * in_next)
+                                / 3.0;
+                            (in_next, in_avg, in_msq)
                         } else {
-                            (i_ss + (cur.motor_current_a - i_ss) * phi1).clamp(lo_dyn, hi_dyn)
-                        };
-                        (in_next, in_avg)
+                            let (in_avg, in_msq) = exp_mean_and_msq(cur.motor_current_a, i_ss, a_e);
+                            (in_next, in_avg.clamp(lo_dyn, hi_dyn), in_msq)
+                        }
                     }
                 }
             } else {
                 let a_c = omega_c * h;
                 let exp_c = det::exp(-a_c);
                 let one_m = -det::expm1(-a_c);
-                let phi1 = if a_c > 1.0e-9 {
-                    one_m / a_c
+                let i_raw_next = cur.motor_current_a * exp_c + i_ref * one_m;
+                let in_next = i_raw_next.clamp(lo_dyn, hi_dyn);
+                let (in_avg, in_msq) = if (in_next - i_raw_next).abs() > 1.0e-12 {
+                    let m = 0.5 * (cur.motor_current_a + in_next);
+                    let q = (cur.motor_current_a * cur.motor_current_a
+                        + cur.motor_current_a * in_next
+                        + in_next * in_next)
+                        / 3.0;
+                    (m, q)
                 } else {
-                    1.0 - 0.5 * a_c
+                    let (m, q) = exp_mean_and_msq(cur.motor_current_a, i_ref, a_c);
+                    (m.clamp(lo_dyn, hi_dyn), q)
                 };
-                let in_next = (cur.motor_current_a * exp_c + i_ref * one_m).clamp(lo_dyn, hi_dyn);
-                let in_avg = (i_ref + (cur.motor_current_a - i_ref) * phi1).clamp(lo_dyn, hi_dyn);
-                if eff_throttle <= 0.0
-                    && r_t * in_avg * in_avg
+                if eff_throttle_dyn <= 0.0
+                    && r_t * in_msq
                         + self
                             .motor
                             .em_torque_from_current_at(in_avg, cur.winding_temp_k)
                             * cur.motor_vel_rad_s
                         > 0.0
                 {
-                    (0.0, 0.0)
+                    (0.0, 0.0, 0.0)
                 } else {
-                    (in_next, in_avg)
+                    (in_next, in_avg, in_msq)
                 }
             }
         } else {
-            (i_ref, i_ref)
+            (i_ref, i_ref, i_ref * i_ref)
         };
         let i_d_avg = self.motor.field_weakening_current_with_bus_and_cap(
             cur.motor_vel_rad_s,
@@ -3620,8 +3685,24 @@ impl DrivetrainSpec {
             acc.sum_d_out_dt += bal_final.c_eff * r_sec2 * h;
         }
 
+        let du_ind = if has_inductor_energy {
+            0.5 * self.motor.q_inductance_h
+                * (i_next * i_next - cur.motor_current_a * cur.motor_current_a)
+        } else {
+            0.0
+        };
+
         let omega_avg = bal_final.omega_avg;
-        let p_copper = r_t * (i_avg * i_avg + i_d_avg * i_d_avg);
+        let mut p_copper = r_t * (i_q_sq_avg + i_d_avg * i_d_avg);
+        if passive_zero_voltage_freewheel && has_inductor_energy {
+            // Exact passive zero-vector / body-diode Kirchhoff closure (`v_q == 0`):
+            // aligns copper dissipation with the post-step midpoint rotor speed `omega_avg`
+            // so a disconnected inverter draws strictly <= 0 J while preserving exact First Law.
+            let max_passive_cu = (-du_ind / h - tau_em * omega_avg).max(0.0);
+            if p_copper > max_passive_cu {
+                p_copper = max_passive_cu;
+            }
+        }
         let iron_share = if tau_fric_cap > MIN_REG_EPS {
             (self.motor.iron_loss_nm / tau_fric_cap).clamp(0.0, 1.0)
         } else {
@@ -3653,13 +3734,6 @@ impl DrivetrainSpec {
             (cur.winding_temp_k, 0.0)
         };
         acc.delta_temp_k += dtemp_sub;
-
-        let du_ind = if has_inductor_energy {
-            0.5 * self.motor.q_inductance_h
-                * (i_next * i_next - cur.motor_current_a * cur.motor_current_a)
-        } else {
-            0.0
-        };
 
         acc.sum_tau_out_dt += tau_out_sub * h;
         acc.sum_tau_em_dt += tau_em * h;
