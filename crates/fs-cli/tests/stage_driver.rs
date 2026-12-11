@@ -6,12 +6,7 @@ use std::path::Path;
 
 use fs_cli::{exit, run};
 
-const PINNED_HEATSINK_RUN_ID: &str =
-    "5aa11590e72d49ec218c9d5049c71ae19c1ce5e647efa083a08d20d9e21b0a91";
-const PINNED_HEATSINK_REPORT_HASH: &str =
-    "5fe2c82237d11ea78a526a348f074c9e69311cbe9167e8e8fe92f4113c250399";
-const PINNED_HEATSINK_PACKAGE_ROOT: &str =
-    "1b42e3d70134c85c021e3e0442c75dd17e5d45a2c11b7ea5b750c533747a80b4";
+mod heatsink_golden;
 
 fn json_field<'a>(stdout: &'a str, key: &str) -> &'a str {
     let needle = format!("\"{key}\":\"");
@@ -64,14 +59,14 @@ fn heatsink_run_id_report_hash_and_package_root_are_bit_for_bit_unchanged() {
     assert!(output.stdout.contains("\"stages_completed\":7"));
     assert!(output.stdout.contains("\"checker\":\"pass\""));
 
-    assert_eq!(json_field(&output.stdout, "run"), PINNED_HEATSINK_RUN_ID);
+    assert_eq!(json_field(&output.stdout, "run"), heatsink_golden::RUN_ID);
     assert_eq!(
         json_field(&output.stdout, "report_content_hash"),
-        PINNED_HEATSINK_REPORT_HASH
+        heatsink_golden::REPORT_HASH
     );
     assert_eq!(
         json_field(&output.stdout, "package_root"),
-        PINNED_HEATSINK_PACKAGE_ROOT
+        heatsink_golden::PACKAGE_ROOT
     );
 
     let pkg = std::fs::read_to_string(json_field(&output.stdout, "package")).expect("package");

@@ -16,12 +16,7 @@ use fs_cli::{
 use fs_ledger::{EdgeRole, Ledger};
 use fs_package::EvidencePackage;
 
-const PINNED_HEATSINK_RUN_ID: &str =
-    "5aa11590e72d49ec218c9d5049c71ae19c1ce5e647efa083a08d20d9e21b0a91";
-const PINNED_HEATSINK_REPORT_HASH: &str =
-    "5fe2c82237d11ea78a526a348f074c9e69311cbe9167e8e8fe92f4113c250399";
-const PINNED_HEATSINK_PACKAGE_ROOT: &str =
-    "1b42e3d70134c85c021e3e0442c75dd17e5d45a2c11b7ea5b750c533747a80b4";
+mod heatsink_golden;
 
 const SLIDER_FSIM: &str = include_str!("../../../examples/assemblies/thermo_mech_slider.fsim");
 const TWO_BODY_FSIM: &str = include_str!("../../../examples/assemblies/two_body_conduction.fsim");
@@ -446,12 +441,12 @@ fn binary_legacy_run_project_and_run_program_fs_paths_remain_unchanged() {
     );
     let j1 = s(&out1.stdout);
     assert!(j1.contains("\"stages_completed\":7") && j1.contains("\"checker\":\"pass\""));
-    assert_eq!(jstr(&j1, "run"), PINNED_HEATSINK_RUN_ID);
+    assert_eq!(jstr(&j1, "run"), heatsink_golden::RUN_ID);
     assert_eq!(
         jstr(&j1, "report_content_hash"),
-        PINNED_HEATSINK_REPORT_HASH
+        heatsink_golden::REPORT_HASH
     );
-    assert_eq!(jstr(&j1, "package_root"), PINNED_HEATSINK_PACKAGE_ROOT);
+    assert_eq!(jstr(&j1, "package_root"), heatsink_golden::PACKAGE_ROOT);
 
     // Old form 2: `frankensim run <program.fs> <ledger>` cooling FrankenScript program.
     let dir2 = scratch_dir("legacy_program");
@@ -479,7 +474,7 @@ fn binary_legacy_run_project_and_run_program_fs_paths_remain_unchanged() {
     );
     let j2 = s(&out2.stdout);
     assert!(j2.contains("\"verb\":\"cooling.run\"") && j2.contains("\"status\":\"completed\""));
-    assert!(j2.contains(PINNED_HEATSINK_RUN_ID));
+    assert!(j2.contains(heatsink_golden::RUN_ID));
 }
 
 #[test]

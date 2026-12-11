@@ -9,8 +9,8 @@ use fs_cli::exit;
 use fs_ledger::{EdgeRole, ExecMode, FiveExplicits, Ledger, MAIN_BRANCH, OpOutcome};
 use fs_package::{CoverageStatus, EvidencePackage, Standard, verified_package_coverage};
 
-const HS_RUN_ID: &str = "5aa11590e72d49ec218c9d5049c71ae19c1ce5e647efa083a08d20d9e21b0a91";
-const HS_PKG_ROOT: &str = "1b42e3d70134c85c021e3e0442c75dd17e5d45a2c11b7ea5b750c533747a80b4";
+mod heatsink_golden;
+
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn scratch_dir(tag: &str) -> PathBuf {
@@ -508,10 +508,17 @@ fn binary_package_coverage_all_four_standards_default_unchanged_and_study_refuse
         ],
         exit::SUCCESS,
     );
-    assert_eq!(jstr(&rj, "run"), HS_RUN_ID);
+    assert_eq!(jstr(&rj, "run"), heatsink_golden::RUN_ID);
+    assert_eq!(
+        jstr(&rj, "report_content_hash"),
+        heatsink_golden::REPORT_HASH
+    );
 
-    let (bj, _) = run_bin(&["--json", "package", HS_RUN_ID, db_s], exit::SUCCESS);
-    assert_eq!(jstr(&bj, "merkle_root"), HS_PKG_ROOT);
+    let (bj, _) = run_bin(
+        &["--json", "package", heatsink_golden::RUN_ID, db_s],
+        exit::SUCCESS,
+    );
+    assert_eq!(jstr(&bj, "merkle_root"), heatsink_golden::PACKAGE_ROOT);
     assert!(bj.contains("\"checker\":\"pass\"") && !bj.contains("\"coverage\""));
 
     let pkg = EvidencePackage::from_json(&std::fs::read_to_string(jstr(&bj, "package")).unwrap())
@@ -528,7 +535,14 @@ fn binary_package_coverage_all_four_standards_default_unchanged_and_study_refuse
         ("faa-easa-cba", Standard::FaaEasaCbA),
     ] {
         let (j, _) = run_bin(
-            &["--json", "package", HS_RUN_ID, db_s, "--coverage", slug],
+            &[
+                "--json",
+                "package",
+                heatsink_golden::RUN_ID,
+                db_s,
+                "--coverage",
+                slug,
+            ],
             exit::SUCCESS,
         );
         let expected = verified_package_coverage(&verified, std_enum);
@@ -556,7 +570,20 @@ fn binary_package_coverage_all_four_standards_default_unchanged_and_study_refuse
         }
         assert_eq!(jstr(&j, "standard"), slug);
         assert_eq!(jstr(&j, "decision_hash"), expected_hash);
-        assert!(j.contains("\"crosswalk_version\":6") && j.contains("\"package_format\":9"));
+        assert!(
+            j.contains(&format!(
+                "\"crosswalk_version\":{},",
+                expected.crosswalk_version()
+            )),
+            "{j}"
+        );
+        assert!(
+            j.contains(&format!(
+                "\"package_format\":{},",
+                expected.package_format()
+            )),
+            "{j}"
+        );
         assert!(j.contains(&format!(
             "\"summary\":{{\"covered\":{cov},\"mapped_but_absent\":{abs},\"no_claim\":{noc}}}"
         )));
@@ -567,7 +594,13 @@ fn binary_package_coverage_all_four_standards_default_unchanged_and_study_refuse
     assert_eq!(hashes.len(), 4);
 
     let (ts, _) = run_bin(
-        &["package", HS_RUN_ID, db_s, "--coverage", "asme-vv-20"],
+        &[
+            "package",
+            heatsink_golden::RUN_ID,
+            db_s,
+            "--coverage",
+            "asme-vv-20",
+        ],
         exit::SUCCESS,
     );
     assert!(
@@ -578,7 +611,7 @@ fn binary_package_coverage_all_four_standards_default_unchanged_and_study_refuse
             &[
                 "--json",
                 "package",
-                HS_RUN_ID,
+                heatsink_golden::RUN_ID,
                 db_s,
                 "--coverage",
                 "iso-9999"
