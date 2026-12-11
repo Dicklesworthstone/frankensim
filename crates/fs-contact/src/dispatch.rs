@@ -1904,5 +1904,119 @@ mod tests {
             collide_geom_pair(&floor_geom, &hull_pen, &q, &cfg, &mut scratch, None, &mut tiny),
             Err(DispatchError::OutputBufferTooSmall { .. })
         ));
+
+        // 7. Fresh-eyes regressions:
+        //    (a) Non-exact ParametricSdf::Bolt vs ConvexHull (conservative AABB pre-cull, never false-culls);
+        //    (b) Skinny 12:1 bar Box & tiny 1mm steady-state resting Box on large TriangleMesh floor
+        //        must emit ONLY upward vertical normals (zero phantom side-wall normals).
+        let bolt_geom = PosedGeom::new(
+            GeomCollider::Sdf(SdfGeometry::Parametric(ParametricSdf::Bolt {
+                pitch_radius_m: 0.04,
+                shank_length_m: 0.12,
+                thread_depth_m: 0.008,
+                thread_pitch_m: 0.02,
+                head_apothem_m: 0.06,
+                head_height_m: 0.03,
+                chamfer_m: 0.004,
+                right_handed: true,
+            })),
+            ColliderPose::IDENTITY,
+        );
+        let hull_on_bolt = PosedGeom::new(
+            GeomCollider::Hull(&small_hull),
+            ColliderPose::from_translation([0.115, 0.0, 0.06]),
+        );
+        let bolt_ab = collide_geom_pair(
+            &hull_on_bolt,
+            &bolt_geom,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("hull-bolt hit");
+        let bolt_ba = collide_geom_pair(
+            &bolt_geom,
+            &hull_on_bolt,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ba,
+        )
+        .expect("bolt-hull hit");
+        assert_eq!(bolt_ab.route, NarrowphaseRoute::HullSdf);
+        assert!(bolt_ab.count >= 1 && bolt_ab.count == bolt_ba.count);
+        assert!(out_ab[0].distance < 0.0);
+        assert!((out_ab[0].normal[0] + out_ba[0].normal[0]).abs() < 1.0e-12);
+
+        let hull_far_bolt = PosedGeom::new(
+            GeomCollider::Hull(&small_hull),
+            ColliderPose::from_translation([0.50, 0.0, 0.0]),
+        );
+        let bolt_clear = collide_geom_pair(
+            &hull_far_bolt,
+            &bolt_geom,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("hull-bolt clear");
+        assert_eq!(bolt_clear.count, 0);
+
+        let skinny_bar = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Box {
+                half_extents: [0.50, 0.04, 0.04],
+            }),
+            ColliderPose::from_translation([0.30, -0.30, 0.02]), // penetrating 0.02 m into z=0
+        );
+        let bar_rec = collide_geom_pair(
+            &floor_geom,
+            &skinny_bar,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("mesh-skinny-bar");
+        assert!(bar_rec.count >= 2);
+        for cp in &out_ab[..bar_rec.count] {
+            assert!(
+                cp.normal[2] > 0.999,
+                "skinny bar emitted phantom non-vertical normal {:?}",
+                cp.normal
+            );
+            assert!((cp.distance + 0.02).abs() < 1.0e-6);
+        }
+
+        let box_1mm = PosedGeom::new(
+            GeomCollider::Primitive(ColliderShape::Box {
+                half_extents: [0.20, 0.20, 0.20],
+            }),
+            ColliderPose::from_translation([0.70, -0.50, 0.199]), // 1 mm steady-state resting depth
+        );
+        let b1_rec = collide_geom_pair(
+            &floor_geom,
+            &box_1mm,
+            &q,
+            &cfg,
+            &mut scratch,
+            None,
+            &mut out_ab,
+        )
+        .expect("mesh-box-1mm");
+        assert!(b1_rec.count >= 4);
+        for cp in &out_ab[..b1_rec.count] {
+            assert!(
+                cp.normal[2] > 0.999,
+                "1mm resting box emitted phantom non-vertical normal {:?}",
+                cp.normal
+            );
+            assert!((cp.distance + 0.001).abs() < 1.0e-6);
+        }
     }
 }

@@ -1185,16 +1185,47 @@ pub fn collide_hull_sdf_into(
     let mut best_dist = f64::INFINITY;
 
     // `ConvexHull::bounding_radius()` is the radius about the hull local origin `[0, 0, 0]`.
+    // For exact 1-Lipschitz exterior SDF charts, origin bounding-sphere pruning is rigorous;
+    // for non-exact charts (`Ellipsoid`, `Bolt`/`Nut`/`InvoluteGear`, `Octree`), prune only via
+    // exact conservative AABB disjointness in the hull frame so steep threads/teeth never false-cull.
     let origin_in_sdf = sdf_from_hull.position;
     let r_hull = hull.bounding_radius();
     let d_origin = sdf.geometry().distance_local(origin_in_sdf);
-    let pruned_by_sphere = d_origin > r_hull + detect_threshold;
-    if pruned_by_sphere {
-        let lb = d_origin - r_hull;
-        if lb < best_dist {
-            best_dist = lb;
+    let pruned_by_bounds = if sdf.geometry().is_exact_exterior_distance() {
+        if d_origin > r_hull + detect_threshold {
+            let lb = d_origin - r_hull;
+            if lb < best_dist {
+                best_dist = lb;
+            }
+            true
+        } else {
+            false
+        }
+    } else if let Some((sdf_lo, sdf_hi)) = sdf.aabb_in_frame(hull_pose) {
+        let mut h_lo = [f64::INFINITY; 3];
+        let mut h_hi = [f64::NEG_INFINITY; 3];
+        for &v in hull.vertices() {
+            for k in 0..3 {
+                h_lo[k] = h_lo[k].min(v[k]);
+                h_hi[k] = h_hi[k].max(v[k]);
+            }
+        }
+        let dx = (sdf_lo[0] - h_hi[0]).max(h_lo[0] - sdf_hi[0]).max(0.0);
+        let dy = (sdf_lo[1] - h_hi[1]).max(h_lo[1] - sdf_hi[1]).max(0.0);
+        let dz = (sdf_lo[2] - h_hi[2]).max(h_lo[2] - sdf_hi[2]).max(0.0);
+        let box_gap = (dx * dx + dy * dy + dz * dz).sqrt();
+        if box_gap > detect_threshold {
+            if box_gap < best_dist {
+                best_dist = box_gap;
+            }
+            true
+        } else {
+            false
         }
     } else {
+        false
+    };
+    if !pruned_by_bounds {
         let verts = hull.vertices();
         for &v in verts {
             let p_in_sdf = sdf_from_hull.transform_point(v);
@@ -2018,32 +2049,9 @@ fn sample_triangle_against_sdf(
         );
     }
 
-    // 2. Halton-seeded Frank-Wolfe over the triangle simplex.
-    for seed in 1..=config.mesh_init_points_per_triangle {
-        let mut u = halton(seed, 2);
-        let mut v = halton(seed, 3);
-        if u + v > 1.0 {
-            u = 1.0 - u;
-            v = 1.0 - v;
-        }
-        let w = 1.0 - u - v;
-        let mut x = add3(
-            add3(scale3(tri_in_sdf[0], w), scale3(tri_in_sdf[1], u)),
-            scale3(tri_in_sdf[2], v),
-        );
-        step_frank_wolfe(tri_in_sdf, sdf, &mut x, config.sdf_iterations);
-        eval_pt(
-            x,
-            scratch,
-            raw_seen,
-            fps_invocations,
-            best_dist,
-            &mut best_tri_d,
-            &mut best_tri_x,
-        );
-    }
-
-    // 3. Exact projection of bounded SDF center onto triangle (direct + FW copy).
+    // 2. Exact projection of bounded SDF center onto triangle (direct + FW copy).
+    //    Runs BEFORE Halton FW so flat-face depth ties anchor `best_tri_x` at the
+    //    exact footprint center rather than an arbitrary Halton edge iterate.
     if let Some((c_sdf, _)) = sdf.local_bounding_sphere() {
         let (q_c, _, _) =
             closest_point_on_triangle(c_sdf, tri_in_sdf[0], tri_in_sdf[1], tri_in_sdf[2]);
@@ -2060,6 +2068,31 @@ fn sample_triangle_against_sdf(
         step_frank_wolfe(tri_in_sdf, sdf, &mut x_c_fw, config.sdf_iterations);
         eval_pt(
             x_c_fw,
+            scratch,
+            raw_seen,
+            fps_invocations,
+            best_dist,
+            &mut best_tri_d,
+            &mut best_tri_x,
+        );
+    }
+
+    // 3. Halton-seeded Frank-Wolfe over the triangle simplex.
+    for seed in 1..=config.mesh_init_points_per_triangle {
+        let mut u = halton(seed, 2);
+        let mut v = halton(seed, 3);
+        if u + v > 1.0 {
+            u = 1.0 - u;
+            v = 1.0 - v;
+        }
+        let w = 1.0 - u - v;
+        let mut x = add3(
+            add3(scale3(tri_in_sdf[0], w), scale3(tri_in_sdf[1], u)),
+            scale3(tri_in_sdf[2], v),
+        );
+        step_frank_wolfe(tri_in_sdf, sdf, &mut x, config.sdf_iterations);
+        eval_pt(
+            x,
             scratch,
             raw_seen,
             fps_invocations,
