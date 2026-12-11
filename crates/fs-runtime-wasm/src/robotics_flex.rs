@@ -24,7 +24,10 @@ use fs_runtime::robotics_flex::{
 use fs_runtime::robotics_import::{
     CameraOutputMask, CameraTrackingMode, RoboticsImportOptions, ZipReadLimits,
 };
-use fs_runtime::robotics_world::{DebugOverlayOptions, DebugScene};
+use fs_runtime::robotics_world::{
+    DebugOverlayOptions, DebugScene, RoboticsWorld, TouchGridDeposition, TouchGridDescriptor,
+    TouchGridSensor, TouchGridTarget, TouchGridWrenchFrame,
+};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -1164,6 +1167,262 @@ impl WasmFlexRoboticsScene {
         Ok(serialize_debug_scene_json(&self.debug_scene))
     }
 
+    /// Number of active rigid-body contacts resolved during the most recent step.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = lastContactCount))]
+    #[must_use]
+    pub fn last_contact_count(&self) -> usize {
+        self.inner.scene.world.last_contacts().len()
+    }
+
+    /// Flat rigid-body contact telemetry from the most recent step:
+    /// 13 `f64`s per contact `[geom_a, geom_b, px, py, pz, nx, ny, nz, normal_force_n,
+    /// f_t1, f_t2, slip_speed_m_s, distance_m]` (`-1.0` marks an unindexed geom).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = lastContactsFlat))]
+    #[must_use]
+    pub fn last_contacts_flat(&self) -> Vec<f64> {
+        let contacts = self.inner.scene.world.last_contacts();
+        let mut out = Vec::with_capacity(contacts.len() * 13);
+        for c in contacts {
+            out.push(c.geom_a.map_or(-1.0, |g| g as f64));
+            out.push(c.geom_b.map_or(-1.0, |g| g as f64));
+            out.push(c.position[0]);
+            out.push(c.position[1]);
+            out.push(c.position[2]);
+            out.push(c.normal[0]);
+            out.push(c.normal[1]);
+            out.push(c.normal[2]);
+            out.push(c.normal_force_n);
+            out.push(c.friction_force[0]);
+            out.push(c.friction_force[1]);
+            out.push(c.slip_speed_m_s);
+            out.push(c.distance_m);
+        }
+        out
+    }
+
+    /// Number of realized deformable-node vs rigid-geom contacts from the most recent step.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = lastFlexContactCount))]
+    #[must_use]
+    pub fn last_flex_contact_count(&self) -> usize {
+        self.inner.last_flex_contacts().len()
+    }
+
+    /// Flat deformable-vs-rigid contact telemetry from the most recent step:
+    /// 14 `f64`s per contact `[flex_idx, node_idx, geom_id, px, py, pz, nx, ny, nz,
+    /// normal_force_n, tx, ty, tz, friction_mu]`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = lastFlexContactsFlat))]
+    #[must_use]
+    pub fn last_flex_contacts_flat(&self) -> Vec<f64> {
+        let contacts = self.inner.last_flex_contacts();
+        let mut out = Vec::with_capacity(contacts.len() * 14);
+        for c in contacts {
+            out.push(c.flex_idx as f64);
+            out.push(c.node_idx as f64);
+            out.push(c.geom_id as f64);
+            out.push(c.position[0]);
+            out.push(c.position[1]);
+            out.push(c.position[2]);
+            out.push(c.normal[0]);
+            out.push(c.normal[1]);
+            out.push(c.normal[2]);
+            out.push(c.normal_force_n);
+            out.push(c.tangent_force_world[0]);
+            out.push(c.tangent_force_world[1]);
+            out.push(c.tangent_force_world[2]);
+            out.push(c.friction_mu);
+        }
+        out
+    }
+
+    /// Evaluate a spherical foveal tactile `TouchGridSensor` anchored at named
+    /// MJCF/URDF `site_name`, combining BOTH rigid-body contacts and realized
+    /// deformable-vs-rigid contacts on the site's owning body (returns flat
+    /// `[channels * n_el * n_az]` array).
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = evaluateTouchGridAtSite))]
+    pub fn evaluate_touch_grid_at_site(
+        &mut self,
+        site_name: &str,
+        n_az: usize,
+        n_el: usize,
+        fov_az_rad: f64,
+        fov_el_rad: f64,
+        gamma: f64,
+        channels: usize,
+        bilinear: bool,
+        contact_frame: bool,
+    ) -> Result<Vec<f64>, String> {
+        let &site_idx = self
+            .inner
+            .scene
+            .site_index_by_name
+            .get(site_name)
+            .ok_or_else(|| {
+                flex_err("unknown-site", "tactile", format!("unknown site {site_name:?}"))
+            })?;
+        let owner_body = self.inner.scene.sensor_bank.scene.sites[site_idx].body;
+        let desc = TouchGridDescriptor {
+            name: site_name.to_owned(),
+            target: TouchGridTarget::Body(RoboticsWorld::tactile_body_id(owner_body)),
+            n_az,
+            n_el,
+            fov_az_rad,
+            fov_el_rad,
+            gamma,
+            channels,
+            deposition: if bilinear {
+                TouchGridDeposition::Bilinear
+            } else {
+                TouchGridDeposition::NearestBin
+            },
+            wrench_frame: if contact_frame {
+                TouchGridWrenchFrame::ContactFrame
+            } else {
+                TouchGridWrenchFrame::SiteFrame
+            },
+        };
+        let sensor = TouchGridSensor::new(desc)
+            .map_err(|e| flex_err("touch-grid-invalid", "tactile", e.to_string()))?;
+        let mut out = vec![0.0_f64; sensor.output_len()];
+        let _receipt = self
+            .inner
+            .evaluate_touch_grid_at_site(site_name, &sensor, &mut out)
+            .map_err(|e| flex_err("touch-grid-failed", "tactile", e.to_string()))?;
+        Ok(out)
+    }
+
+    /// Read effective 5-tuple friction `[slide1, slide2, spin, roll1, roll2]` of named colliding geom.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = geomFriction))]
+    pub fn geom_friction(&self, geom_name: &str) -> Result<Vec<f64>, String> {
+        let &gid = self
+            .inner
+            .scene
+            .geom_id_by_name
+            .get(geom_name)
+            .ok_or_else(|| {
+                flex_err(
+                    "unknown-geom",
+                    "query",
+                    format!("unknown colliding geom {geom_name:?}"),
+                )
+            })?;
+        let fric = self
+            .inner
+            .scene
+            .world
+            .geom_friction(gid)
+            .ok_or_else(|| flex_err("unknown-geom", "query", "geom_id out of range"))?;
+        Ok(fric.to_vec())
+    }
+
+    /// Update isotropic Coulomb sliding friction `mu >= 0` on named colliding geom at runtime.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setGeomSlidingFriction))]
+    pub fn set_geom_sliding_friction(&mut self, geom_name: &str, mu: f64) -> Result<(), String> {
+        let &gid = self
+            .inner
+            .scene
+            .geom_id_by_name
+            .get(geom_name)
+            .ok_or_else(|| {
+                flex_err(
+                    "unknown-geom",
+                    "config",
+                    format!("unknown colliding geom {geom_name:?}"),
+                )
+            })?;
+        self.inner
+            .scene
+            .world
+            .set_geom_sliding_friction(gid, mu)
+            .map_err(|e| flex_err("set-friction-failed", "config", e.to_string()))
+    }
+
+    /// Read effective primary scalar gain (`kp` / motor gain / `kv`) of named MJCF actuator.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = actuatorGain))]
+    pub fn actuator_gain(&self, actuator_name: &str) -> Result<f64, String> {
+        let idx = self
+            .inner
+            .scene
+            .actuator_index_by_name(actuator_name)
+            .ok_or_else(|| {
+                flex_err(
+                    "unknown-actuator",
+                    "query",
+                    format!("unknown actuator {actuator_name:?}"),
+                )
+            })?;
+        self.inner.scene.actuator_gain(idx).ok_or_else(|| {
+            flex_err(
+                "unsupported-actuator",
+                "query",
+                format!("actuator {actuator_name:?} does not expose a scalar gain"),
+            )
+        })
+    }
+
+    /// Read effective velocity damping gain `kv >= 0` of named MJCF actuator.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = actuatorKv))]
+    pub fn actuator_kv(&self, actuator_name: &str) -> Result<f64, String> {
+        let idx = self
+            .inner
+            .scene
+            .actuator_index_by_name(actuator_name)
+            .ok_or_else(|| {
+                flex_err(
+                    "unknown-actuator",
+                    "query",
+                    format!("unknown actuator {actuator_name:?}"),
+                )
+            })?;
+        self.inner.scene.actuator_kv(idx).ok_or_else(|| {
+            flex_err(
+                "unsupported-actuator",
+                "query",
+                format!("actuator {actuator_name:?} does not expose a kv gain"),
+            )
+        })
+    }
+
+    /// Update primary scalar gain (`kp` / motor gain / `kv`) of named MJCF actuator at runtime.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setActuatorGain))]
+    pub fn set_actuator_gain(&mut self, actuator_name: &str, gain: f64) -> Result<(), String> {
+        let idx = self
+            .inner
+            .scene
+            .actuator_index_by_name(actuator_name)
+            .ok_or_else(|| {
+                flex_err(
+                    "unknown-actuator",
+                    "config",
+                    format!("unknown actuator {actuator_name:?}"),
+                )
+            })?;
+        self.inner
+            .scene
+            .set_actuator_gain(idx, gain)
+            .map_err(|e| flex_err("set-actuator-gain-failed", "config", e.to_string()))
+    }
+
+    /// Update velocity damping gain `kv >= 0` of named MJCF actuator at runtime.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setActuatorKv))]
+    pub fn set_actuator_kv(&mut self, actuator_name: &str, kv: f64) -> Result<(), String> {
+        let idx = self
+            .inner
+            .scene
+            .actuator_index_by_name(actuator_name)
+            .ok_or_else(|| {
+                flex_err(
+                    "unknown-actuator",
+                    "config",
+                    format!("unknown actuator {actuator_name:?}"),
+                )
+            })?;
+        self.inner
+            .scene
+            .set_actuator_kv(idx, kv)
+            .map_err(|e| flex_err("set-actuator-kv-failed", "config", e.to_string()))
+    }
+
     /// Restore a checkpoint captured by [`Self::checkpoint`] with 0-ULP replay parity.
     pub fn restore(&mut self, cp: &WasmFlexRoboticsCheckpoint) -> Result<(), String> {
         self.inner
@@ -1524,5 +1783,79 @@ mod tests {
         let reloaded = WasmFlexRoboticsScene::from_mjz(&mjz_bytes, "model").expect("reload mjz");
         assert_eq!(reloaded.nflex(), 1);
         assert_eq!(reloaded.nq(), 1);
+    }
+
+    #[test]
+    fn wasm_flex_contacts_touch_grid_and_live_friction_actuator_controls() {
+        let xml = r#"
+<mujoco model="wasm_flex_tactile_controls">
+  <compiler angle="radian"/>
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.7 0.005 0.0001"/>
+    <site name="floor_eye" pos="0 0 -0.15" quat="0 1 0 0"/>
+    <body name="arm" pos="-1.5 0 0.5">
+      <joint name="j_arm" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 -0.1" mass="0.5" diaginertia="0.01 0.01 0.01"/>
+      <geom name="arm_box" type="box" size="0.03 0.03 0.03" friction="0.6 0.005 0.0001"/>
+    </body>
+    <flexcomp name="mat" type="grid" dim="2" count="3 3 1" spacing="0.04 0.04 0.01"
+              pos="0 0 0.012" mass="1.0" radius="0.004" dof="full">
+      <elasticity young="100000" poisson="0.25" damping="0.05" elastic2d="both" thickness="0.004"/>
+      <contact friction="0.7" passive="true"/>
+    </flexcomp>
+  </worldbody>
+  <actuator>
+    <position name="arm_servo" joint="j_arm" kp="20.0" kv="1.5"/>
+  </actuator>
+</mujoco>"#;
+
+        let mut scene = WasmFlexRoboticsScene::from_mjcf(xml).expect("load flex tactile scene");
+        for _ in 0..120 {
+            scene.step_ctrl_default(&[0.0]).expect("settle cloth");
+        }
+        let n_flex_con = scene.last_flex_contact_count();
+        assert!(n_flex_con >= 9, "expected 9 settled cloth floor contacts, got {n_flex_con}");
+        let flat = scene.last_flex_contacts_flat();
+        assert_eq!(flat.len(), n_flex_con * 14);
+        let sum_fn: f64 = (0..n_flex_con).map(|i| flat[i * 14 + 9]).sum();
+        assert!(
+            (sum_fn - 9.81).abs() < 0.25,
+            "flex contact normal force sum {sum_fn} N must balance 1.0 kg cloth weight (9.81 N)"
+        );
+
+        // Spherical foveal tactile grid captures the deformable cloth weight!
+        let grid = scene
+            .evaluate_touch_grid_at_site(
+                "floor_eye",
+                4,
+                4,
+                core::f64::consts::FRAC_PI_2,
+                core::f64::consts::FRAC_PI_2,
+                1.0,
+                3,
+                true,
+                true,
+            )
+            .expect("evaluate flex touch grid");
+        assert_eq!(grid.len(), 3 * 16);
+        let grid_fn: f64 = grid[..16].iter().sum();
+        assert!(
+            (grid_fn - 9.81).abs() < 0.25,
+            "tactile grid normal integral {grid_fn} N must capture cloth weight"
+        );
+
+        // Live geom friction & actuator PD gain mutators!
+        assert!((scene.geom_friction("arm_box").unwrap()[0] - 0.6).abs() < 1e-12);
+        scene.set_geom_sliding_friction("arm_box", 0.25).expect("set friction");
+        assert!((scene.geom_friction("arm_box").unwrap()[0] - 0.25).abs() < 1e-12);
+        assert!(scene.set_geom_sliding_friction("arm_box", -0.1).is_err());
+
+        assert!((scene.actuator_gain("arm_servo").unwrap() - 20.0).abs() < 1e-12);
+        assert!((scene.actuator_kv("arm_servo").unwrap() - 1.5).abs() < 1e-12);
+        scene.set_actuator_gain("arm_servo", 45.0).expect("set kp");
+        scene.set_actuator_kv("arm_servo", 3.2).expect("set kv");
+        assert!((scene.actuator_gain("arm_servo").unwrap() - 45.0).abs() < 1e-12);
+        assert!((scene.actuator_kv("arm_servo").unwrap() - 3.2).abs() < 1e-12);
     }
 }

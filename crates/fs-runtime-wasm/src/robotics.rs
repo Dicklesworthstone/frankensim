@@ -1289,6 +1289,128 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("set-gravity-failed", "config", e.to_string()))
     }
 
+    /// Read effective 5-tuple friction `[slide1, slide2, spin, roll1, roll2]` of named colliding geom.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = geomFriction))]
+    pub fn geom_friction(&self, geom_name: &str) -> Result<Vec<f64>, String> {
+        let &gid = self
+            .scene
+            .geom_id_by_name
+            .get(geom_name)
+            .ok_or_else(|| {
+                robotics_err(
+                    "unknown-geom",
+                    "query",
+                    format!("unknown colliding geom {geom_name:?}"),
+                )
+            })?;
+        let fric = self
+            .scene
+            .world
+            .geom_friction(gid)
+            .ok_or_else(|| robotics_err("unknown-geom", "query", "geom_id out of range"))?;
+        Ok(fric.to_vec())
+    }
+
+    /// Update isotropic Coulomb sliding friction `mu >= 0` on named colliding geom at runtime.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setGeomSlidingFriction))]
+    pub fn set_geom_sliding_friction(&mut self, geom_name: &str, mu: f64) -> Result<(), String> {
+        let &gid = self
+            .scene
+            .geom_id_by_name
+            .get(geom_name)
+            .ok_or_else(|| {
+                robotics_err(
+                    "unknown-geom",
+                    "config",
+                    format!("unknown colliding geom {geom_name:?}"),
+                )
+            })?;
+        self.scene
+            .world
+            .set_geom_sliding_friction(gid, mu)
+            .map_err(|e| robotics_err("set-friction-failed", "config", e.to_string()))
+    }
+
+    /// Read effective primary scalar gain (`kp` / motor gain / `kv`) of named MJCF actuator.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = actuatorGain))]
+    pub fn actuator_gain(&self, actuator_name: &str) -> Result<f64, String> {
+        let idx = self
+            .scene
+            .actuator_index_by_name(actuator_name)
+            .ok_or_else(|| {
+                robotics_err(
+                    "unknown-actuator",
+                    "query",
+                    format!("unknown actuator {actuator_name:?}"),
+                )
+            })?;
+        self.scene.actuator_gain(idx).ok_or_else(|| {
+            robotics_err(
+                "unsupported-actuator",
+                "query",
+                format!("actuator {actuator_name:?} does not expose a scalar gain"),
+            )
+        })
+    }
+
+    /// Read effective velocity damping gain `kv >= 0` of named MJCF actuator.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = actuatorKv))]
+    pub fn actuator_kv(&self, actuator_name: &str) -> Result<f64, String> {
+        let idx = self
+            .scene
+            .actuator_index_by_name(actuator_name)
+            .ok_or_else(|| {
+                robotics_err(
+                    "unknown-actuator",
+                    "query",
+                    format!("unknown actuator {actuator_name:?}"),
+                )
+            })?;
+        self.scene.actuator_kv(idx).ok_or_else(|| {
+            robotics_err(
+                "unsupported-actuator",
+                "query",
+                format!("actuator {actuator_name:?} does not expose a kv gain"),
+            )
+        })
+    }
+
+    /// Update primary scalar gain (`kp` / motor gain / `kv`) of named MJCF actuator at runtime.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setActuatorGain))]
+    pub fn set_actuator_gain(&mut self, actuator_name: &str, gain: f64) -> Result<(), String> {
+        let idx = self
+            .scene
+            .actuator_index_by_name(actuator_name)
+            .ok_or_else(|| {
+                robotics_err(
+                    "unknown-actuator",
+                    "config",
+                    format!("unknown actuator {actuator_name:?}"),
+                )
+            })?;
+        self.scene
+            .set_actuator_gain(idx, gain)
+            .map_err(|e| robotics_err("set-actuator-gain-failed", "config", e.to_string()))
+    }
+
+    /// Update velocity damping gain `kv >= 0` of named MJCF actuator at runtime.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setActuatorKv))]
+    pub fn set_actuator_kv(&mut self, actuator_name: &str, kv: f64) -> Result<(), String> {
+        let idx = self
+            .scene
+            .actuator_index_by_name(actuator_name)
+            .ok_or_else(|| {
+                robotics_err(
+                    "unknown-actuator",
+                    "config",
+                    format!("unknown actuator {actuator_name:?}"),
+                )
+            })?;
+        self.scene
+            .set_actuator_kv(idx, kv)
+            .map_err(|e| robotics_err("set-actuator-kv-failed", "config", e.to_string()))
+    }
+
     /// Update the ambient uniform aerodynamic/hydrodynamic fluid medium
     /// (`density_kg_m3`, `viscosity_pa_s`, `wind_world_m_s = [wx, wy, wz]`) at
     /// runtime (waking sleeping trees when wind or medium activity changes).
@@ -1934,7 +2056,7 @@ mod tests {
   <option timestep="0.005" gravity="0 0 -9.81"/>
   <worldbody>
     <geom name="floor" type="plane" size="2 2 0.1" pos="0 0 0"/>
-    <camera name="front_cam" pos="0 -1.5 0.6" quat="0.70710678 0.70710678 0 0" fovy="0.8"/>
+    <camera name="front_cam" pos="0 -1.5 0.6" quat="0.70710678 0.70710678 0 0" fovy="45"/>
     <body name="arm" pos="0 0 1.0">
       <joint name="hinge" type="hinge" axis="0 1 0" damping="0.1"/>
       <inertial pos="0 0 -0.25" mass="1.0" diaginertia="0.02 0.02 0.01"/>
@@ -2598,5 +2720,16 @@ mod tests {
             (rt.scene.world.config().gravity_world[2] + 9.81).abs() < 1.0e-12,
             "restore must revert gravity_world back to checkpoint value"
         );
+
+        // 5. Live geom sliding friction & actuator gain mutators + MJCF copyback export!
+        rt.set_geom_sliding_friction("rod", 0.33)
+            .expect("set rod friction");
+        assert!((rt.geom_friction("rod").unwrap()[0] - 0.33).abs() < 1.0e-12);
+        rt.set_actuator_gain("act", 2.5).expect("set motor gain");
+        assert!((rt.actuator_gain("act").unwrap() - 2.5).abs() < 1.0e-12);
+        let xml_tuned = rt.export_mjcf(false).expect("export tuned mjcf");
+        let rt_reloaded = WasmRoboticsScene::from_mjcf(&xml_tuned).expect("reload tuned mjcf");
+        assert!((rt_reloaded.geom_friction("rod").unwrap()[0] - 0.33).abs() < 1.0e-9);
+        assert!((rt_reloaded.actuator_gain("act").unwrap() - 2.5).abs() < 1.0e-9);
     }
 }
