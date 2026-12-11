@@ -13,6 +13,7 @@ use fs_control::drivetrain::{
     DrivetrainState, KteHarmonic, LinkageKinematics, MotorFrictionParams, PmsmMotorParams,
     TransmissionKind, screw_thread_efficiencies,
 };
+use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp};
 
 #[test]
 fn all_seven_humanoid_presets_validate_and_match_physical_scales() {
@@ -23,7 +24,8 @@ fn all_seven_humanoid_presets_validate_and_match_physical_scales() {
         ("Unitree G1 QDD knee", DrivetrainSpec::unitree_g1_qdd_knee_class()),
         ("Unitree Go2 QDD hip", DrivetrainSpec::unitree_go2_qdd_hip_class()),
         ("Cycloidal hip", DrivetrainSpec::cycloidal_hip_class()),
-        ("Optimus hand tendon", DrivetrainSpec::optimus_hand_tendon_class()),
+        ("Optimus hand tendon flexor", DrivetrainSpec::optimus_hand_tendon_class()),
+        ("Optimus hand tendon extensor", DrivetrainSpec::optimus_hand_tendon_extensor_class()),
     ];
 
     for (name, spec) in &presets {
@@ -79,6 +81,7 @@ fn harmonic_drive_kte_2x_ripple_hysteresis_loop_grease_and_ratcheting() {
         let st = DrivetrainState {
             motor_pos_rad: th,
             motor_vel_rad_s: 0.0,
+            motor_current_a: 0.0,
             hysteresis_z: 0.0,
             winding_temp_k: hd.motor.t_amb_k,
         };
@@ -155,6 +158,7 @@ fn harmonic_drive_kte_2x_ripple_hysteresis_loop_grease_and_ratcheting() {
             &DrivetrainState {
                 motor_pos_rad: 0.02, // delta = 0.2 mrad < theta1
                 motor_vel_rad_s: 0.0,
+                motor_current_a: 0.0,
                 hysteresis_z: 0.0,
                 winding_temp_k: hd.motor.t_amb_k,
             },
@@ -167,6 +171,7 @@ fn harmonic_drive_kte_2x_ripple_hysteresis_loop_grease_and_ratcheting() {
             &DrivetrainState {
                 motor_pos_rad: 0.10, // delta = 1.0 mrad in (theta1, theta2)
                 motor_vel_rad_s: 0.0,
+                motor_current_a: 0.0,
                 hysteresis_z: 0.0,
                 winding_temp_k: hd.motor.t_amb_k,
             },
@@ -179,6 +184,7 @@ fn harmonic_drive_kte_2x_ripple_hysteresis_loop_grease_and_ratcheting() {
             &DrivetrainState {
                 motor_pos_rad: 0.25, // delta = 2.5 mrad > theta2
                 motor_vel_rad_s: 0.0,
+                motor_current_a: 0.0,
                 hysteresis_z: 0.0,
                 winding_temp_k: hd.motor.t_amb_k,
             },
@@ -195,6 +201,7 @@ fn harmonic_drive_kte_2x_ripple_hysteresis_loop_grease_and_ratcheting() {
             &DrivetrainState {
                 motor_pos_rad: 1.2, // delta = 12 mrad -> >300 N·m unclipped
                 motor_vel_rad_s: 0.0,
+                motor_current_a: 0.0,
                 hysteresis_z: 0.0,
                 winding_temp_k: hd.motor.t_amb_k,
             },
@@ -344,6 +351,7 @@ fn optimus_roller_screw_triangle_crank_linkage_moment_arm_and_reflected_inertia(
         motor_pos_rad: knee.initial_state(0.3, 0.0).unwrap().motor_pos_rad
             + (4_000.0 / 1.8e7) * knee.transmission.ratio(),
         motor_vel_rad_s: 0.0,
+        motor_current_a: 0.0,
         hysteresis_z: 0.0,
         winding_temp_k: knee.motor.t_amb_k,
     };
@@ -358,25 +366,41 @@ fn unitree_g1_pmsm_voltage_envelope_backlash_deadzone_and_thermal_derating() {
     let g1 = DrivetrainSpec::unitree_g1_qdd_knee_class();
     let t_amb = g1.motor.t_amb_k;
 
-    // 1. Voltage-limited torque-speed envelope: full torque at stall, rolls off at high speed,
+    // 1. Voltage-limited torque-speed envelope + soft magnetic iron saturation:
+    //    full saturated torque at stall, rolls off at high speed along exact dq voltage circle,
     //    drops to 0 motoring torque at no-load speed while regenerative braking stays strong.
     let (lo0, hi0) = g1.motor_torque_bounds(0.0, t_amb);
-    let expected_peak = g1.motor.peak_current_a * g1.motor.torque_constant_nm_per_a;
-    assert!((hi0 - expected_peak).abs() < 1.0e-12);
-    assert!((lo0 + expected_peak).abs() < 1.0e-12);
+    let linear_peak = g1.motor.peak_current_a * g1.motor.torque_constant_nm_per_a;
+    let sat_peak = g1.motor.em_torque_from_current(g1.motor.peak_current_a);
+    assert!(
+        sat_peak < linear_peak && sat_peak > 0.75 * linear_peak,
+        "Unitree G1 M107 peak torque should show ~15-20% soft magnetic saturation: {sat_peak} vs linear {linear_peak}"
+    );
+    assert!((hi0 - sat_peak).abs() < 1.0e-12);
+    assert!((lo0 + sat_peak).abs() < 1.0e-12);
 
     let omega_nl = g1.motor.bus_voltage_v / g1.motor.back_emf_v_s_per_rad;
     let (_lo_mid, hi_mid) = g1.motor_torque_bounds(0.8 * omega_nl, t_amb);
     let (lo_nl, hi_nl) = g1.motor_torque_bounds(omega_nl, t_amb);
+    let r_amb = g1.motor.resistance_at(t_amb);
+    let xq_nl = g1.motor.pole_pairs * omega_nl * g1.motor.q_inductance_h;
+    let expected_i_lo_nl =
+        (-2.0 * r_amb * g1.motor.bus_voltage_v / (r_amb * r_amb + xq_nl * xq_nl))
+            .clamp(-g1.motor.peak_current_a, g1.motor.peak_current_a);
+    let expected_tau_lo_nl = g1.motor.em_torque_from_current(expected_i_lo_nl);
     assert!(hi_mid > 0.0 && hi_mid < hi0, "voltage limit must roll off motoring torque: {hi_mid} vs {hi0}");
     assert!(hi_nl.abs() < 1.0e-12, "motoring torque must hit 0 at no-load speed, got {hi_nl}");
-    assert!(lo_nl < -0.5 * expected_peak, "regenerative braking must stay strong at no-load speed");
+    assert!(
+        lo_nl < -1.0 && (lo_nl - expected_tau_lo_nl).abs() < 1.0e-10,
+        "exact i_d=0 dq voltage circle braking at no-load speed mismatch: got {lo_nl}, expected {expected_tau_lo_nl}"
+    );
 
     // 2. Backlash deadzone: strictly zero output torque inside |delta| < backlash_half_rad,
     //    crisp positive torque once deflection exits deadzone.
     let st_dead = DrivetrainState {
         motor_pos_rad: 0.0005 * 9.0, // delta = 0.0005 rad < backlash_half_rad = 0.00105 rad
         motor_vel_rad_s: 0.0,
+        motor_current_a: 0.0,
         hysteresis_z: 0.0,
         winding_temp_k: t_amb,
     };
@@ -388,6 +412,7 @@ fn unitree_g1_pmsm_voltage_envelope_backlash_deadzone_and_thermal_derating() {
     let st_engaged = DrivetrainState {
         motor_pos_rad: 0.00205 * 9.0, // delta_e = 0.001 rad beyond deadzone
         motor_vel_rad_s: 0.0,
+        motor_current_a: 0.0,
         hysteresis_z: 0.0,
         winding_temp_k: t_amb,
     };
@@ -420,9 +445,10 @@ fn unitree_g1_pmsm_voltage_envelope_backlash_deadzone_and_thermal_derating() {
 }
 
 #[test]
-fn optimus_hand_unilateral_tendon_slack_and_capstan_attenuation() {
-    let hand = DrivetrainSpec::optimus_hand_tendon_class();
-    let (eff_fwd, eff_back) = hand.effective_efficiencies();
+fn optimus_hand_unilateral_tendon_slack_capstan_and_antagonistic_pair() {
+    let flexor = DrivetrainSpec::optimus_hand_tendon_class();
+    let extensor = DrivetrainSpec::optimus_hand_tendon_extensor_class();
+    let (eff_fwd, eff_back) = flexor.effective_efficiencies();
     // Capstan attenuation exp(-0.12 * 1.2) = 0.8658877 * 0.62 ~= 0.53685.
     let expected_fwd = 0.62 * (-0.12_f64 * 1.2).exp();
     assert!((eff_fwd - expected_fwd).abs() < 1.0e-12);
@@ -432,23 +458,38 @@ fn optimus_hand_unilateral_tendon_slack_and_capstan_attenuation() {
     let st_slack = DrivetrainState {
         motor_pos_rad: -0.5,
         motor_vel_rad_s: 0.0,
+        motor_current_a: 0.0,
         hysteresis_z: 0.0,
-        winding_temp_k: hand.motor.t_amb_k,
+        winding_temp_k: flexor.motor.t_amb_k,
     };
-    let ev_slack = hand.evaluate_output(&st_slack, 0.0, 0.0).unwrap();
+    let ev_slack = flexor.evaluate_output(&st_slack, 0.0, 0.0).unwrap();
     assert!(ev_slack.in_backlash_or_slack);
     assert_eq!(ev_slack.output_torque_nm, 0.0);
 
-    // Positive deflection pulls crisply in tension.
+    // Positive 2 mm cable stretch produces 36 N cable tension -> +0.36 N·m torque via 10 mm finger pulley!
     let st_taut = DrivetrainState {
-        motor_pos_rad: 0.002 * hand.transmission.ratio(),
+        motor_pos_rad: 0.002 * flexor.transmission.ratio(),
         motor_vel_rad_s: 0.0,
+        motor_current_a: 0.0,
         hysteresis_z: 0.0,
-        winding_temp_k: hand.motor.t_amb_k,
+        winding_temp_k: flexor.motor.t_amb_k,
     };
-    let ev_taut = hand.evaluate_output(&st_taut, 0.0, 0.0).unwrap();
+    let ev_taut = flexor.evaluate_output(&st_taut, 0.0, 0.0).unwrap();
     assert!(!ev_taut.in_backlash_or_slack);
-    assert!((ev_taut.output_torque_nm - 36.0).abs() < 1.0e-9);
+    assert!((ev_taut.transmitted_force - 36.0).abs() < 1.0e-9);
+    assert!((ev_taut.output_torque_nm - 0.36).abs() < 1.0e-9);
+
+    // Antagonistic extensor with identical 2 mm cable stretch pulls in the OPPOSITE joint direction (-0.36 N·m),
+    // and co-contracting both sums their joint stiffnesses (2 * k_cable * r_pulley²)!
+    let ev_ext = extensor.evaluate_output(&st_taut, 0.0, 0.0).unwrap();
+    assert!(!ev_ext.in_backlash_or_slack);
+    assert!((ev_ext.transmitted_force - 36.0).abs() < 1.0e-9);
+    assert!((ev_ext.output_torque_nm + 0.36).abs() < 1.0e-9);
+    assert!((ev_taut.output_torque_nm + ev_ext.output_torque_nm).abs() < 1.0e-12);
+    assert!(
+        (ev_taut.output_tangent_stiffness + ev_ext.output_tangent_stiffness - 2.0 * 18_000.0 * 0.01 * 0.01).abs()
+            < 1.0e-9
+    );
 }
 
 #[test]
@@ -467,6 +508,8 @@ fn first_law_energy_closure_with_kte_and_fail_closed_validation() {
             bus_voltage_v: 100.0,
             peak_current_a: 100.0,
             continuous_current_a: 50.0,
+            magnetic_saturation_current_a: 0.0,
+            current_loop_bandwidth_hz: 0.0,
             iron_loss_nm: 0.0,
             eddy_loss_nms_rad: 0.0,
             cogging: Default::default(),
@@ -505,6 +548,8 @@ fn first_law_energy_closure_with_kte_and_fail_closed_validation() {
             efficiency_back: 1.0,
             ratcheting_torque_nm: None,
         },
+        motor_encoder_bits: 0,
+        output_encoder_bits: 0,
         max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
     };
     lossless_kte.validate().expect("lossless valid");
@@ -548,4 +593,497 @@ fn first_law_energy_closure_with_kte_and_fail_closed_validation() {
 
     let err_nan = lossless_kte.step(&st, DrivetrainCommand::JointTorque(f64::NAN), 0.0, 0.0, 0.001);
     assert!(matches!(err_nan, Err(ControlError::InvalidSample { .. })));
+}
+
+#[test]
+fn qdd_steady_speed_mesh_ripple_has_zero_spike_and_exact_lagrangian_energy_closure() {
+    // Regression for fresh-eyes Bug 1: when a PlanetaryQdd spins at steady speed under load
+    // with nonzero mesh-stiffness ripple, naive `(u_1 - u_0) / ddelta` spikes violently as
+    // `ddelta -> 0`. The exact discrete product rule `r_bar * dU0/ddelta` + `-U0_bar * dr/dtheta`
+    // eliminates spikes completely AND preserves first-law energy to < 1e-11!
+    let lossless_qdd = DrivetrainSpec {
+        motor: PmsmMotorParams {
+            rotor_inertia_kg_m2: 1.4e-4,
+            torque_constant_nm_per_a: 0.145,
+            back_emf_v_s_per_rad: 0.145,
+            phase_resistance_ohm: 0.14,
+            q_inductance_h: 0.0,
+            pole_pairs: 21.0,
+            bus_voltage_v: 100.0,
+            peak_current_a: 100.0,
+            continuous_current_a: 50.0,
+            magnetic_saturation_current_a: 0.0,
+            current_loop_bandwidth_hz: 0.0,
+            iron_loss_nm: 0.0,
+            eddy_loss_nms_rad: 0.0,
+            cogging: Default::default(),
+            cogging_count: 0,
+            copper_alpha_per_k: 0.0,
+            t_ref_k: 293.15,
+            r_th_k_per_w: 0.0,
+            c_th_j_per_k: 0.0,
+            t_amb_k: 298.15,
+            t_derate_start_k: 373.15,
+            t_shutdown_k: 408.15,
+            gear_heat_fraction: 0.0,
+        },
+        friction: MotorFrictionParams::default(),
+        transmission: TransmissionKind::PlanetaryQdd {
+            ratio: 9.0,
+            compliance: ComplianceLaw::Cubic {
+                k1: 12_000.0,
+                k3: 0.0,
+            },
+            structural_damping: 0.0,
+            backlash_half_rad: 0.0,
+            efficiency_fwd: 1.0,
+            efficiency_back: 1.0,
+            mesh_ripple_order: 21.0,
+            mesh_ripple_fraction: 0.05, // strong 5% mesh stiffness ripple!
+            peak_torque_nm: None,
+        },
+        motor_encoder_bits: 0,
+        output_encoder_bits: 0,
+        max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
+    };
+
+    // Start pre-loaded at 0.005 rad deflection (~60 N·m) and spin at steady speed qd = 4.0 rad/s
+    // (omega_m = 36 rad/s -> 756 rad/s mesh ripple!) with matching motor torque 60/9 = 6.667 N·m.
+    let mut st = DrivetrainState {
+        motor_pos_rad: 0.005 * 9.0,
+        motor_vel_rad_s: 36.0,
+        motor_current_a: 0.0,
+        hysteresis_z: 0.0,
+        winding_temp_k: 298.15,
+    };
+    let e0 = 0.5 * lossless_qdd.motor.rotor_inertia_kg_m2 * st.motor_vel_rad_s * st.motor_vel_rad_s
+        + lossless_qdd.evaluate_output(&st, 0.0, 4.0).unwrap().elastic_stored_j;
+    let mut w_in = 0.0;
+    let mut w_out = 0.0;
+    let mut q = 0.0;
+    let qd = 4.0;
+    let dt = 0.001;
+    let mut max_tau = 0.0_f64;
+    let mut stored_end = e0;
+    for _ in 0..100 {
+        let (next, rec) = lossless_qdd
+            .step(&st, DrivetrainCommand::MotorTorqueNm(60.0 / 9.0), q, qd, dt)
+            .unwrap();
+        max_tau = max_tau.max(rec.output_torque_nm.abs());
+        w_in += rec.electrical_input_j - rec.copper_loss_j;
+        w_out += rec.output_mechanical_work_j;
+        stored_end = rec.total_mechanical_stored_j();
+        q += qd * dt;
+        st = next;
+    }
+    assert!(
+        max_tau < 85.0,
+        "steady-speed QDD mesh ripple must never spike (expected ~60-66 N·m, got {max_tau})"
+    );
+    let rel_err = ((stored_end - e0) - (w_in - w_out)).abs() / (1.0 + w_in.abs());
+    assert!(
+        rel_err < 1.0e-11,
+        "QDD mesh-ripple discrete product rule energy closure failed: rel_err={rel_err:.3e}"
+    );
+}
+
+#[test]
+fn dahl_hysteresis_exact_first_law_energy_closure_and_pmsm_dq_rl_regen_physics() {
+    // 1. Exact first-law thermodynamic closure with ACTIVE Dahl hysteresis (no other friction):
+    //    `Delta(KE + U_el + U_hyst) + D_hyst == W_em - W_out` to < 1e-11!
+    let mut hd_dahl = DrivetrainSpec::harmonic_drive_csf_20_100();
+    hd_dahl.friction = MotorFrictionParams::default();
+    hd_dahl.motor.iron_loss_nm = 0.0;
+    hd_dahl.motor.eddy_loss_nms_rad = 0.0;
+    hd_dahl.motor.cogging_count = 0;
+    hd_dahl.motor.r_th_k_per_w = 0.0;
+    hd_dahl.motor.current_loop_bandwidth_hz = 0.0;
+    hd_dahl.motor.magnetic_saturation_current_a = 0.0;
+    if let TransmissionKind::HarmonicDrive {
+        ref mut structural_damping,
+        ref mut efficiency_fwd,
+        ref mut efficiency_back,
+        ref mut ratcheting_torque_nm,
+        ..
+    } = hd_dahl.transmission
+    {
+        *structural_damping = 0.0;
+        *efficiency_fwd = 1.0;
+        *efficiency_back = 1.0;
+        *ratcheting_torque_nm = None;
+    }
+
+    let mut st = hd_dahl.initial_state(0.0, 0.0).unwrap();
+    let mut w_em = 0.0;
+    let mut w_out = 0.0;
+    let mut diss_hyst = 0.0;
+    let mut q = 0.0;
+    let dt = 0.001;
+    let mut stored_end = 0.0;
+    for k in 0..120 {
+        let phase = (k as f64) * 0.15;
+        let qd = 0.2 * phase.cos();
+        let tau_m = 0.5 * phase.sin();
+        let (next, rec) = hd_dahl
+            .step(&st, DrivetrainCommand::MotorTorqueNm(tau_m), q, qd, dt)
+            .unwrap();
+        assert!(rec.hysteresis_dissipated_j >= 0.0);
+        w_em += rec.electrical_input_j - rec.copper_loss_j;
+        w_out += rec.output_mechanical_work_j;
+        diss_hyst += rec.hysteresis_dissipated_j;
+        stored_end = rec.total_mechanical_stored_j();
+        q += qd * dt;
+        st = next;
+    }
+    assert!(diss_hyst > 1.0e-3, "Dahl hysteresis must dissipate nontrivial energy: {diss_hyst}");
+    let residual = ((stored_end + diss_hyst) - (w_em - w_out)).abs() / (1.0 + w_em.abs());
+    assert!(
+        residual < 1.0e-11,
+        "Dahl hysteresis first-law energy balance residual too large: {residual:.3e}"
+    );
+
+    // 2. Exact dq-axis PMSM voltage circle + RL FOC current rise + overspeed diode regen!
+    let g1 = DrivetrainSpec::unitree_g1_qdd_knee_class();
+    let t_amb = g1.motor.t_amb_k;
+    let r = g1.motor.resistance_at(t_amb);
+    let omega_80 = 0.8 * (g1.motor.bus_voltage_v / g1.motor.back_emf_v_s_per_rad);
+    let x_q = g1.motor.pole_pairs * omega_80 * g1.motor.q_inductance_h;
+    let e_80 = g1.motor.back_emf_v_s_per_rad * omega_80;
+    let (i_lo, i_hi) = g1.motor.current_bounds(omega_80, t_amb);
+    // Verify i_hi satisfies the exact voltage circle (R i + E)^2 + (X_q i)^2 == V_bus^2!
+    let v_mag_sq = (r * i_hi + e_80).powi(2) + (x_q * i_hi).powi(2);
+    assert!(
+        (v_mag_sq - g1.motor.bus_voltage_v.powi(2)).abs() < 1.0e-6 || i_hi >= g1.motor.peak_current_a - 1e-9,
+        "exact dq voltage circle violated: |V|^2={v_mag_sq}, V_bus^2={}",
+        g1.motor.bus_voltage_v.powi(2)
+    );
+    assert!(i_lo < 0.0 && i_hi > 0.0);
+
+    // Overspeed backdriving (> 1.15 * omega_nl) with 0 current request -> diode regen brakes rotor
+    // and pushes net electrical energy BACK into DC bus (electrical_input_j < 0)!
+    let omega_over = 1.15 * (g1.motor.bus_voltage_v / g1.motor.back_emf_v_s_per_rad);
+    let st_over = DrivetrainState {
+        motor_pos_rad: 0.0,
+        motor_vel_rad_s: omega_over,
+        motor_current_a: 0.0,
+        hysteresis_z: 0.0,
+        winding_temp_k: t_amb,
+    };
+    let (st_regen, rec_regen) = g1
+        .step(&st_over, DrivetrainCommand::MotorCurrentA(0.0), 0.0, omega_over / 9.0, 0.001)
+        .unwrap();
+    assert!(
+        rec_regen.voltage_limited && st_regen.motor_current_a < -1.0,
+        "overspeed must trigger regenerative braking current, got i={}",
+        st_regen.motor_current_a
+    );
+    assert!(
+        rec_regen.electrical_input_j < 0.0,
+        "overspeed regenerative braking must return net energy to DC bus: E_elec={}",
+        rec_regen.electrical_input_j
+    );
+
+    // Inductive RL FOC current rise: over a 0.1 ms step, current ramps smoothly (< 100% of step)
+    // and stores exact magnetic energy 0.5 * L_q * i^2!
+    let st0 = g1.initial_state(0.0, 0.0).unwrap();
+    let (st_rise, rec_rise) = g1
+        .step(&st0, DrivetrainCommand::MotorCurrentA(50.0), 0.0, 0.0, 1.0e-4)
+        .unwrap();
+    assert!(
+        st_rise.motor_current_a > 5.0 && st_rise.motor_current_a < 45.0,
+        "1.5 kHz RL current loop must ramp over 0.1 ms, got i={}",
+        st_rise.motor_current_a
+    );
+    let expected_u_ind = 0.5 * g1.motor.q_inductance_h * st_rise.motor_current_a * st_rise.motor_current_a;
+    assert!((rec_rise.inductor_magnetic_j - expected_u_ind).abs() < 1.0e-12);
+
+    // 3. Sticking iron-loss accounting (Bug 3 regression): pure iron_loss_nm stopping a slow rotor
+    //    never over-books core_loss_j beyond actual rotor kinetic energy!
+    let mut iron_only = g1;
+    iron_only.friction = MotorFrictionParams::default();
+    iron_only.motor.iron_loss_nm = 1.0;
+    iron_only.motor.eddy_loss_nms_rad = 0.0;
+    iron_only.motor.cogging_count = 0;
+    let st_slow = DrivetrainState {
+        motor_pos_rad: 0.0,
+        motor_vel_rad_s: 0.1,
+        motor_current_a: 0.0,
+        hysteresis_z: 0.0,
+        winding_temp_k: t_amb,
+    };
+    let ke_init = 0.5 * iron_only.motor.rotor_inertia_kg_m2 * 0.01;
+    let (st_stop, rec_stop) = iron_only
+        .step(&st_slow, DrivetrainCommand::MotorCurrentA(0.0), 0.0, 0.0, 0.002)
+        .unwrap();
+    assert!(rec_stop.is_sticking && st_stop.motor_vel_rad_s == 0.0);
+    assert!(
+        rec_stop.core_loss_j <= ke_init * 1.01,
+        "sticking iron loss ({}) must not exceed initial KE ({ke_init})",
+        rec_stop.core_loss_j
+    );
+}
+
+#[test]
+fn encoder_quantization_and_history_buffer_can_bus_delay_integration() {
+    // Combine realistic 14-bit magnetic motor encoder quantization with FrankenSim's existing
+    // `fs_control::history::HistoryBuffer` modeling a 2 ms EtherCAT/CAN command delay!
+    let hd_ideal = DrivetrainSpec::optimus_rotary_shoulder_class();
+    let hd_14bit = hd_ideal.with_encoder_bits(14, 14);
+    hd_14bit.validate().expect("14-bit encoder valid");
+
+    // A tiny target shift below half a 14-bit motor tick (~1.9e-4 rad motor -> 1.9e-6 rad output)
+    // is invisible to the quantized motor encoder while visible to the ideal encoder.
+    let st0 = hd_14bit.initial_state(0.0, 0.0).unwrap();
+    let tiny_q = 1.0e-6;
+    let st_tiny = DrivetrainState {
+        motor_pos_rad: tiny_q * 100.0, // 1.0e-4 rad < half of 2*pi/16384 = 1.917e-4 rad!
+        ..st0
+    };
+    let cmd_hold = DrivetrainCommand::MotorEncoderPd {
+        target_q: 0.0,
+        target_qd: 0.0,
+        kp_joint: 800.0,
+        kd_joint: 0.0,
+        ff_torque: 0.0,
+    };
+    let (_, rec_ideal) = hd_ideal.step(&st_tiny, cmd_hold, 0.0, 0.0, 0.001).unwrap();
+    let (_, rec_quant) = hd_14bit.step(&st_tiny, cmd_hold, 0.0, 0.0, 0.001).unwrap();
+    assert!(
+        rec_ideal.motor_current_a.abs() > 1.0e-6 && rec_quant.motor_current_a.abs() < 1.0e-12,
+        "14-bit encoder deadband should quantize sub-LSB error to zero: ideal={}, quant={}",
+        rec_ideal.motor_current_a,
+        rec_quant.motor_current_a
+    );
+
+    // 2 ms CAN-bus transport delay using `HistoryBuffer` feeding torque commands into Unitree G1 QDD:
+    let spec = HistoryChannelSpec::new(1, 16, 0.002, 0.0, 0.0, HistoryInterp::ZeroOrderHold).unwrap();
+    let mut bus = HistoryBuffer::new(spec, 0.0, &[0.0]).unwrap();
+    let g1 = DrivetrainSpec::unitree_g1_qdd_knee_class();
+    let mut st = g1.initial_state(0.0, 0.0).unwrap();
+    let mut delayed_cmd = [0.0_f64; 1];
+    let dt = 0.001;
+    let mut tau_before_arrival = 0.0;
+    let mut tau_after_arrival = 0.0;
+    for step_idx in 1..=6 {
+        let t = (step_idx as f64) * dt;
+        // Command steps to 40 N·m at t = 1 ms; with 2 ms delay it arrives at t = 3 ms!
+        bus.insert(t, &[40.0]).unwrap();
+        bus.read_delayed(t, &mut delayed_cmd).unwrap();
+        let (next, rec) = g1
+            .step(&st, DrivetrainCommand::JointTorque(delayed_cmd[0]), 0.0, 0.0, dt)
+            .unwrap();
+        st = next;
+        if step_idx == 2 {
+            tau_before_arrival = rec.motor_em_torque_nm.abs();
+        }
+        if step_idx == 5 {
+            tau_after_arrival = rec.motor_em_torque_nm.abs();
+        }
+    }
+    assert!(
+        tau_before_arrival < 1.0e-9 && tau_after_arrival > 3.0,
+        "2 ms CAN delay must hold 0 torque before arrival ({tau_before_arrival}) and fire after ({tau_after_arrival})"
+    );
+}
+
+#[cfg(feature = "component")]
+mod component_tests {
+    use fs_alloc::{ArenaConfig, ArenaPool};
+    use fs_control::ControlError;
+    use fs_control::drivetrain::{
+        DrivetrainComponent, DrivetrainComponentMode, DrivetrainComponentState, DrivetrainSpec,
+    };
+    use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+    use fs_ports::PortKind;
+    use fs_ports::component::Component;
+    use fs_ports::component::conformance::{Case, check_component, check_port_tangent};
+    use fs_system::SystemBuilder;
+    use fs_system::elements::{
+        Force, HeatCapacity, Mass, Motion, SignalClock, SignalSource, SourceAccount, Waveform,
+    };
+
+    fn with_cx<R>(gate: &CancelGate, f: impl FnOnce(&Cx<'_>) -> R) -> R {
+        ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+            f(&Cx::new(
+                gate,
+                arena,
+                StreamKey {
+                    seed: 77,
+                    kernel_id: 3,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            ))
+        })
+    }
+
+    #[test]
+    fn drivetrain_component_passes_conformance_and_composes_on_fs_system() {
+        assert!(DrivetrainComponent::STATE_CHARTER.is_some());
+        let gate = CancelGate::new_clock_free();
+        with_cx(&gate, |cx| {
+            // 1. Conformance check across Harmonic Drive, Unitree QDD, and Optimus Roller Screw!
+            let specs = [
+                ("CSF-20-100", DrivetrainSpec::harmonic_drive_csf_20_100()),
+                ("Unitree G1 QDD", DrivetrainSpec::unitree_g1_qdd_knee_class()),
+                ("Optimus Knee Screw", DrivetrainSpec::optimus_linear_knee_roller_screw_class()),
+            ];
+            for (label, spec) in specs {
+                let comp = DrivetrainComponent::new(spec, DrivetrainComponentMode::JointTorque)
+                    .unwrap_or_else(|e| panic!("{label} component init failed: {e}"));
+                let init = comp.initial_state(0.15, 0.25).expect("init state");
+                // Advance 1 step so the drivetrain is at a loaded interior operating point
+                // away from the `ddelta == 0` Dahl / backlash nonsmooth corner.
+                let mut loaded = init;
+                let mut warmup_out = [0.0; 3];
+                comp.propose(&init, 0.002, &[48.0, -0.25, 298.15, 20.0], &mut loaded, &mut warmup_out, cx)
+                    .expect("warmup step");
+                let mut stale = comp.initial_state(-0.2, -0.5).expect("stale state");
+                stale.drivetrain.winding_temp_k = 320.0;
+                let case = Case {
+                    state: &loaded,
+                    stale: &stale,
+                    dt_s: 0.002,
+                    inputs: &[48.0, -0.25, 298.15, 20.0],
+                };
+                check_component(&comp, &case, cx)
+                    .unwrap_or_else(|e| panic!("check_component failed for {label}: {e}"));
+                check_port_tangent(&comp, &case, 1.0e-6, 1.0e-5, cx)
+                    .unwrap_or_else(|e| panic!("check_port_tangent failed for {label}: {e}"));
+
+                let mut words = Vec::new();
+                assert!(comp.encode_state(&loaded, &mut words));
+                assert_eq!(comp.decode_state(&words), Some(loaded));
+                assert_eq!(comp.decode_state(&words[..3]), None);
+            }
+
+            // 2. Live bond-graph composition on `fs-system`:
+            //    48 V DC bus + Harmonic Drive CSF-20-100 + 0.5 kg·m² arm inertia + 400 J/K thermal housing!
+            let hd_comp = DrivetrainComponent::new(
+                DrivetrainSpec::harmonic_drive_csf_20_100(),
+                DrivetrainComponentMode::JointTorque,
+            )
+            .expect("hd comp");
+            let hd_init = hd_comp.initial_state(0.0, 0.0).expect("hd init");
+
+            let mut builder = SystemBuilder::new();
+            let bus = builder
+                .add_with_tangent(
+                    "bus48v",
+                    Force::in_domain(
+                        PortKind::ElectricalVoltageCurrent,
+                        Waveform::constant(48.0).unwrap(),
+                    ),
+                    SourceAccount::default(),
+                )
+                .unwrap();
+            let housing = builder
+                .add_with_tangent("housing", HeatCapacity::new(400.0).unwrap(), 298.15_f64)
+                .unwrap();
+            let arm = builder
+                .add_with_tangent(
+                    "arm",
+                    Mass::in_domain(PortKind::RotationalTorqueAngularVelocity, 0.5).unwrap(),
+                    Motion {
+                        position_m: 0.0,
+                        velocity_m_s: 0.0,
+                    },
+                )
+                .unwrap();
+            let cmd = builder
+                .add_with_tangent(
+                    "cmd",
+                    SignalSource::new(vec![Waveform::constant(25.0).unwrap()]).unwrap(),
+                    SignalClock::default(),
+                )
+                .unwrap();
+            let drive = builder
+                .add_with_tangent("harmonic_drive", hd_comp, hd_init)
+                .unwrap();
+
+            let drive_elec = builder.port(drive, "electrical").unwrap();
+            let drive_heat = builder.port(drive, "heat").unwrap();
+            builder
+                .common_effort(builder.port(bus, "p").unwrap(), &[drive_elec])
+                .unwrap();
+            builder
+                .common_flow(
+                    builder.port(arm, "p").unwrap(),
+                    &[builder.port(drive, "shaft").unwrap()],
+                )
+                .unwrap();
+            builder
+                .common_effort(builder.port(housing, "heat").unwrap(), &[drive_heat])
+                .unwrap();
+            builder
+                .signal(
+                    builder.port(cmd, "output").unwrap(),
+                    builder.port(drive, "command").unwrap(),
+                )
+                .unwrap();
+
+            let mut sys = builder.seal().expect("valid bond-graph system");
+            assert!(sys.guess(drive_elec, &[48.0]));
+            assert!(sys.guess(drive_heat, &[298.15]));
+            for _ in 0..20 {
+                sys.step(0.001, cx).expect("step 1");
+            }
+            let cp = sys.checkpoint().expect("cp");
+            for _ in 0..30 {
+                sys.step(0.001, cx).expect("step 2");
+            }
+            let arm_end = *sys.state::<Motion>(arm).unwrap();
+            let housing_temp_end = *sys.state::<f64>(housing).unwrap();
+            let drive_end = *sys.state::<DrivetrainComponentState>(drive).unwrap();
+
+            assert!(
+                arm_end.velocity_m_s > 0.4 && arm_end.position_m > 0.01,
+                "harmonic drive must accelerate 0.5 kg·m² arm on fs-system: pos={}, vel={}",
+                arm_end.position_m,
+                arm_end.velocity_m_s
+            );
+            assert!(
+                (arm_end.position_m - drive_end.output_pos).abs() < 1.0e-12,
+                "drivetrain tracked output_pos ({}) must stay kinematically locked to arm Mass position ({})",
+                drive_end.output_pos,
+                arm_end.position_m
+            );
+            assert!(
+                housing_temp_end > 298.15 && drive_end.drivetrain.winding_temp_k > 298.15,
+                "rejected drivetrain losses must heat housing ({housing_temp_end}) and winding ({})",
+                drive_end.drivetrain.winding_temp_k
+            );
+
+            // 0-ULP checkpoint/restore replay on `fs-system`:
+            sys.restore(&cp).expect("restore");
+            for _ in 0..30 {
+                sys.step(0.001, cx).expect("replay step");
+            }
+            assert_eq!(*sys.state::<Motion>(arm).unwrap(), arm_end);
+            assert_eq!(*sys.state::<f64>(housing).unwrap(), housing_temp_end);
+            assert_eq!(*sys.state::<DrivetrainComponentState>(drive).unwrap(), drive_end);
+        });
+
+        // Verify cancellation leaves state & outputs untouched.
+        let hd_comp = DrivetrainComponent::new(
+            DrivetrainSpec::harmonic_drive_csf_20_100(),
+            DrivetrainComponentMode::JointTorque,
+        )
+        .unwrap();
+        let old = hd_comp.initial_state(0.0, 0.0).unwrap();
+        let stale = hd_comp.initial_state(0.5, 1.0).unwrap();
+        gate.request();
+        with_cx(&gate, |cx| {
+            let mut next = stale;
+            let mut out = [99.0; 3];
+            assert_eq!(
+                hd_comp.propose(&old, 0.001, &[48.0, 0.0, 298.15, 10.0], &mut next, &mut out, cx),
+                Err(ControlError::Cancelled)
+            );
+            assert_eq!(next, stale);
+            assert_eq!(out, [99.0; 3]);
+        });
+    }
 }

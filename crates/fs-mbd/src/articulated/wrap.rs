@@ -704,7 +704,7 @@ pub struct ChainStraightSegment {
 
 /// Reusable caller-owned workspace eliminating heap allocations inside
 /// [`wrap_chain_3d`] after first sizing.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct WrapChainScratch {
     center: Vec<[f64; 2]>,
     radius: Vec<f64>,

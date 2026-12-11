@@ -1529,7 +1529,7 @@ pub struct TendonEnergyReceipt {
 
 /// Reusable caller-owned workspace eliminating heap allocations on warm tendon
 /// evaluation, Jacobian assembly, and Coriolis bias calls.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TendonWorkspace {
     /// Sparse column indices (strictly ascending, LCA-truncated).
     j_colind: Vec<usize>,
