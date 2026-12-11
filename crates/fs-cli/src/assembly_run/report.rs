@@ -869,23 +869,29 @@ pub(crate) fn evaluate_probes(
     ))
 }
 
+fn is_id_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@' | '+' | '=')
+}
+
 fn id_token(text: &str) -> String {
     let tok: String = text
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric()
-                || matches!(c, '-' | '_' | '.' | '/' | ':' | '@' | '+' | '=')
-            {
-                c
-            } else {
-                '_'
-            }
-        })
+        .map(|c| if is_id_char(c) { c } else { '_' })
         .collect();
     if tok.is_empty() {
         "undeclared".to_string()
     } else {
         tok
+    }
+}
+
+fn claim_id(namespace: &str, label: &str) -> String {
+    if !label.is_empty() && label.chars().all(is_id_char) {
+        format!("{namespace}.{label}")
+    } else {
+        // A separate namespace prevents a literal label from aliasing an encoded one.
+        let digest = hash_bytes(label.as_bytes()).to_hex();
+        format!("{namespace}-encoded.{digest}")
     }
 }
 
@@ -1054,7 +1060,7 @@ pub(crate) fn build_assembly_report(
     }
     for ep in inp.probes {
         package = package.with_claim(Claim::estimated(
-            format!("probe.{}", id_token(&ep.name)),
+            claim_id("probe", &ep.name),
             format!(
                 "{} ({}) final={:.12e} peak={:.12e}",
                 ep.name, ep.unit, ep.final_value, ep.peak_value
@@ -1070,7 +1076,7 @@ pub(crate) fn build_assembly_report(
                 r.qoi, r.outcome, r.nominal_margin, r.effective_limit, r.unit
             );
             package = package.with_claim(Claim::estimated(
-                format!("requirement.{}", id_token(&r.id)),
+                claim_id("requirement", &r.id),
                 desc,
                 QOI_BUDGET_SCHEMA,
                 f64::INFINITY,

@@ -407,9 +407,10 @@ fn dispatch_run(
         );
         return refusal(mode, exit::USAGE, &diagnostic, None);
     }
-    if assembly_run::cli::is_assembly_file(project) {
-        return assembly_run::cli::run_assembly_path(
+    if let Some(bytes) = assembly_run::cli::read_run_assembly(project, mode) {
+        return assembly_run::cli::run_assembly_bytes(
             project,
+            &bytes,
             ledger,
             cards,
             analysis.unwrap_or(AssemblyAnalysisMode::Transient),

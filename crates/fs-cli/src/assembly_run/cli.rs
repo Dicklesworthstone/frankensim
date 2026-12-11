@@ -20,68 +20,32 @@ use crate::{
     escape_text, exit, format_diagnostic, open_solve_ledger, push_json_string, refusal,
 };
 
-fn skip_sexpr_ws_and_comments(mut s: &str) -> &str {
-    loop {
-        s = s.trim_start();
-        if let Some(rest) = s.strip_prefix(';') {
-            s = rest.find('\n').map_or("", |i| &rest[i + 1..]);
-        } else {
-            return s;
-        }
-    }
-}
-
 fn push_kv(out: &mut String, key: &str, val: &str) {
     let _ = write!(out, ",\"{key}\":");
     push_json_string(out, val);
 }
 
-/// Detect whether `path` is a canonical `(assembly ...)` `.fsim` or isomorphic
-/// `fs-ir` `.json` assembly description.
-pub(crate) fn is_assembly_file(path: &Path) -> bool {
-    let ext = path.extension().and_then(|e| e.to_str());
-    if !matches!(ext, Some("fsim" | "json")) {
-        return false;
+/// Classify a direct `run` input and retain the bounded snapshot for execution.
+pub(crate) fn read_run_assembly(path: &Path, mode: OutputMode) -> Option<Vec<u8>> {
+    let ext = path.extension()?.to_str()?;
+    if !matches!(ext, "fsim" | "json") {
+        return None;
     }
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
+    let bytes = read_assembly_bytes(path, "run", mode).ok()?;
+    let text = std::str::from_utf8(&bytes);
+    let prefix = match text {
+        Ok(text) => text,
+        // Let the assembly handler diagnose invalid UTF-8 after a known head.
+        Err(error) => std::str::from_utf8(bytes.get(..error.valid_up_to())?).ok()?,
     };
-    if !meta.is_file() || meta.len() > MAX_PROJECT_BYTES {
-        return false;
-    }
-    let Ok(file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut buf = Vec::new();
-    if file
-        .take(MAX_PROJECT_BYTES.min(65_536))
-        .read_to_end(&mut buf)
-        .is_err()
-    {
-        return false;
-    }
-    let text = match std::str::from_utf8(&buf) {
-        Ok(s) => s,
-        Err(e) if e.valid_up_to() > 0 => match std::str::from_utf8(&buf[..e.valid_up_to()]) {
-            Ok(s) => s,
-            Err(_) => return false,
-        },
-        Err(_) => return false,
-    };
-    let trimmed = skip_sexpr_ws_and_comments(text);
-    if let Some(rest) = trimmed
-        .strip_prefix('(')
-        .map(str::trim_start)
-        .and_then(|s| s.strip_prefix("assembly"))
-    {
-        return rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '"');
-    }
-    ext == Some("json")
-        && trimmed.starts_with(['{', '['])
-        && std::fs::read_to_string(path)
-            .ok()
-            .and_then(|full| fs_ir::json::parse(&full).ok())
-            .is_some_and(|ast| ast.head() == Some("assembly"))
+    let is_assembly = fs_ir::sexpr::first_list_atom(prefix) == Some("assembly")
+        || (ext == "json"
+            && prefix.trim_start().starts_with(['{', '['])
+            && text
+                .ok()
+                .and_then(|text| fs_ir::json::parse(text).ok())
+                .is_some_and(|ast| ast.head() == Some("assembly")));
+    is_assembly.then_some(bytes)
 }
 
 /// Bounded read of an assembly `.fsim` or `.json` file.
@@ -399,21 +363,6 @@ pub(crate) fn run_assembly_bytes(
         }
         Err(err) => render_assembly_refusal("run", mode, &label, &err),
     }
-}
-
-/// Execute `frankensim run <assembly.fsim|assembly.json> <ledger.db> ...`.
-pub(crate) fn run_assembly_path(
-    path: &Path,
-    ledger_path: &Path,
-    declared_cards: &[(CardPackKind, PathBuf)],
-    analysis: AssemblyAnalysisMode,
-    mode: OutputMode,
-) -> CommandOutput {
-    let bytes = match read_assembly_bytes(path, "run", mode) {
-        Ok(b) => b,
-        Err(out) => return out,
-    };
-    run_assembly_bytes(path, &bytes, ledger_path, declared_cards, analysis, mode)
 }
 
 /// Execute `frankensim run --resume <run-id> <ledger.db>`.

@@ -13,7 +13,8 @@ use fs_cli::{
     AssemblyAnalysisMode, AssemblyCancelPlan, AssemblyStage, CardPackKind, CardPackSet,
     RawCardPack, exit, run_assembly,
 };
-use fs_ledger::Ledger;
+use fs_ledger::{EdgeRole, Ledger};
+use fs_package::EvidencePackage;
 
 const PINNED_HEATSINK_RUN_ID: &str =
     "5aa11590e72d49ec218c9d5049c71ae19c1ce5e647efa083a08d20d9e21b0a91";
@@ -60,6 +61,116 @@ fn jstr<'a>(json: &'a str, key: &str) -> &'a str {
         .nth(1)
         .and_then(|r| r.split('"').next())
         .unwrap_or_else(|| panic!("missing `{key}` in {json}"))
+}
+
+fn run_slider_binary(project: &Path, ledger: &Path) -> String {
+    let steel =
+        repo_path("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk");
+    let out = bin_run(&[
+        "--json",
+        "run",
+        project.to_str().unwrap(),
+        ledger.to_str().unwrap(),
+        "--materials",
+        steel.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(exit::SUCCESS)),
+        "{}: {}",
+        project.display(),
+        s(&out.stderr)
+    );
+    let result = s(&out.stdout);
+    assert_eq!(jstr(&result, "kind"), "assembly");
+    assert_eq!(jstr(&result, "status"), "completed");
+    assert_eq!(jstr(&result, "checker"), "pass");
+    assert!(result.contains("\"stages_completed\":6"), "{result}");
+    result
+}
+
+#[test]
+fn binary_assembly_preserves_evidence_across_root_trivia_and_json() {
+    let dir = scratch_dir("assembly_root_trivia");
+    let plain = run_slider_binary(
+        &repo_path("examples/assemblies/thermo_mech_slider.fsim"),
+        &dir.join("plain.db"),
+    );
+    let ast = fs_ir::sexpr::parse(SLIDER_FSIM).unwrap();
+    let cases = [
+        (
+            "comment_before_head.fsim",
+            SLIDER_FSIM.replacen("(assembly", "(; before head\r\nassembly", 1),
+        ),
+        (
+            "comment_after_head.fsim",
+            SLIDER_FSIM.replacen("(assembly", "(assembly; after head\n", 1),
+        ),
+        (
+            "long_comment.fsim",
+            format!(";{}\n{SLIDER_FSIM}", "a".repeat(65_536)),
+        ),
+        ("isomorphic.json", fs_ir::json::print_checked(&ast).unwrap()),
+    ];
+    for (name, source) in cases {
+        let path = dir.join(name);
+        std::fs::write(&path, source).unwrap();
+        let actual = run_slider_binary(&path, &path.with_extension("db"));
+        for key in ["run", "plan_hash", "report_content_hash", "package_root"] {
+            assert_eq!(jstr(&actual, key), jstr(&plain, key), "{name}: {key}");
+        }
+    }
+}
+
+#[test]
+fn binary_assembly_preserves_distinct_probe_and_requirement_claims() {
+    let dir = scratch_dir("assembly_claim_labels");
+    let project = dir.join("labels.fsim");
+    let ledger_path = dir.join("labels.db");
+    let clauses = SLIDER_FSIM.trim_end().strip_suffix(')').unwrap();
+    let source = format!(
+        r#"{clauses}
+  (probe "slider temp" :kind thermocouple :target "slider"
+    :sample-rate 1000Hz :time-constant 0.005s)
+  (requirement "temp limit" :probe "slider temp" :stat max :relation at-most :limit 300K)
+)"#
+    );
+    std::fs::write(&project, source).unwrap();
+    let result = run_slider_binary(&project, &ledger_path);
+    let ledger = Ledger::open(ledger_path.to_str().unwrap()).unwrap();
+    let ops = ledger.visible_op_ids(fs_ledger::MAIN_BRANCH, None).unwrap();
+    let package_hash = ops
+        .into_iter()
+        .flat_map(|op| ledger.op_artifact_edges_bounded(op, 64).unwrap().edges)
+        .find_map(|edge| {
+            let info = ledger.artifact_info(&edge.artifact).unwrap()?;
+            (edge.role == EdgeRole::Out && info.kind == "assembly-evidence-package")
+                .then_some(edge.artifact)
+        })
+        .expect("retained package artifact");
+    let package_json = s(&ledger.get_artifact(&package_hash).unwrap().unwrap());
+    let package = EvidencePackage::from_json(&package_json).unwrap();
+    let checked = fs_checker::check(&package);
+    assert!(checked.passed());
+    assert_eq!(
+        checked.merkle_root().to_hex(),
+        jstr(&result, "package_root")
+    );
+    let ids: Vec<_> = package
+        .declared_claims_unverified()
+        .iter()
+        .map(fs_package::Claim::id)
+        .collect();
+    assert!(ids.contains(&"probe.slider_temp"));
+    assert!(ids.contains(&"requirement.temp_limit"));
+    assert!(
+        ids.contains(&format!("probe-encoded.{}", hash_bytes(b"slider temp").to_hex()).as_str())
+    );
+    assert!(
+        ids.contains(
+            &format!("requirement-encoded.{}", hash_bytes(b"temp limit").to_hex()).as_str()
+        )
+    );
 }
 
 #[test]
