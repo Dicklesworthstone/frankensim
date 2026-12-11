@@ -5043,19 +5043,18 @@ impl RoboticsWorld {
 
                 pair_buckets.clear();
                 let mut bvh_candidates: Vec<usize> = Vec::new();
-
-                for (ia, &ga) in body_geom_lists[b1].iter().enumerate() {
-                    let geom_a = &self.geoms[ga];
-                    let pose_a = pose_of(ga);
-                    let mat_a = mat_of(ga);
-                    let speed_a = speed_of(ga);
-
-                    let candidate_slice: &[usize] = if b2 == 0
-                        && let Some(ref sc) = self.static_bvh
-                    {
-                        bvh_candidates.clear();
+                let ga_slice: &[usize] = if b1 == 0
+                    && b2 > 0
+                    && let Some(ref sc) = self.static_bvh
+                {
+                    let ov_m = self.config.contact_margin_override_m.unwrap_or(0.0);
+                    let nodes = sc.bvh.nodes();
+                    for &gb in &body_geom_lists[b2] {
+                        let geom_b = &self.geoms[gb];
                         if body_pair_dynamic_allowed {
-                            let dyn_sweep = speed_a * dt_s;
+                            let pose_b = pose_of(gb);
+                            let mat_b = mat_of(gb);
+                            let dyn_sweep = speed_of(gb) * dt_s;
                             let dyn_disc = (self.config.margin_min_m + dyn_sweep)
                                 .clamp(self.config.margin_min_m, self.config.margin_max_m);
                             let dyn_ccd = if self.config.enable_speculative_ccd {
@@ -5063,24 +5062,22 @@ impl RoboticsWorld {
                             } else {
                                 0.0
                             };
-                            let ov_m = self.config.contact_margin_override_m.unwrap_or(0.0);
                             let dyn_reach = dyn_disc.max(dyn_ccd)
-                                + mat_a.margin_m.max(ov_m)
-                                + mat_a.gap_m
+                                + mat_b.margin_m.max(ov_m)
+                                + mat_b.gap_m
                                 + 1.0e-5;
                             let dyn_bounds = GeomLocalBounds::from_shape_in_body_frame(
-                                &geom_a.shape.as_sap_shape(),
-                                &pose_a,
+                                &geom_b.shape.as_sap_shape(),
+                                &pose_b,
                             );
-                            let nodes = sc.bvh.nodes();
                             if !nodes.is_empty() {
                                 let mut stack = [0u32; 64];
                                 let mut sp = 1usize;
                                 while sp > 0 {
                                     sp -= 1;
                                     let n = &nodes[stack[sp] as usize];
-                                    if (geom_a.contype & n.conaffinity) == 0
-                                        && (n.contype & geom_a.conaffinity) == 0
+                                    if (geom_b.contype & n.conaffinity) == 0
+                                        && (n.contype & geom_b.conaffinity) == 0
                                     {
                                         continue;
                                     }
@@ -5103,35 +5100,39 @@ impl RoboticsWorld {
                                         }
                                     }
                                     if n.is_leaf() {
-                                        bvh_candidates.push(n.leaf_geom as usize);
+                                        bvh_candidates.push(sc.slot_to_gid[n.leaf_geom as usize]);
+                                    } else if sp + 2 <= stack.len() {
+                                        stack[sp] = n.right;
+                                        stack[sp + 1] = n.left;
+                                        sp += 2;
                                     } else {
-                                        if sp + 2 <= stack.len() {
-                                            stack[sp] = n.right;
-                                            stack[sp + 1] = n.left;
-                                            sp += 2;
-                                        } else {
-                                            // Extremely deep degenerate tree: fall back safely to full scan.
-                                            bvh_candidates.clear();
-                                            bvh_candidates.extend_from_slice(&sc.slot_to_gid);
-                                            break;
-                                        }
+                                        // Extremely deep degenerate tree: fall back safely to full scan.
+                                        bvh_candidates.clear();
+                                        bvh_candidates.extend_from_slice(&sc.slot_to_gid);
+                                        break;
                                     }
                                 }
                             }
                             bvh_candidates.extend_from_slice(&sc.unbounded_gids);
                         }
-                        if let Some(partners) = sc.explicit_static_partners.get(&ga) {
+                        if let Some(partners) = sc.explicit_static_partners.get(&gb) {
                             bvh_candidates.extend_from_slice(partners);
                         }
-                        bvh_candidates.sort_unstable();
-                        bvh_candidates.dedup();
-                        bvh_candidates.as_slice()
-                    } else {
-                        let b2_start = if b1 == b2 { ia + 1 } else { 0 };
-                        &body_geom_lists[b2][b2_start..]
-                    };
+                    }
+                    bvh_candidates.sort_unstable();
+                    bvh_candidates.dedup();
+                    bvh_candidates.as_slice()
+                } else {
+                    body_geom_lists[b1].as_slice()
+                };
 
-                    for &gb in candidate_slice {
+                for (ia, &ga) in ga_slice.iter().enumerate() {
+                    let geom_a = &self.geoms[ga];
+                    let pose_a = pose_of(ga);
+                    let mat_a = mat_of(ga);
+                    let speed_a = speed_of(ga);
+                    let b2_start = if b1 == b2 { ia + 1 } else { 0 };
+                    for &gb in &body_geom_lists[b2][b2_start..] {
                         let geom_b = &self.geoms[gb];
                         let pair_key = if ga <= gb { (ga, gb) } else { (gb, ga) };
                         let pair_ov = self.explicit_pairs.get(&pair_key);
