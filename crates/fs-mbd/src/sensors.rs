@@ -271,6 +271,10 @@ pub enum GeomShape {
     },
     /// Infinite half-space `z <= 0` with outward unit normal `+Z` in local frame.
     Plane,
+    /// Frame-only non-primitive geom (e.g. mesh, convex hull, heightfield, or SDF) whose rigid
+    /// pose is tracked in [`SensorScene`] for frame/origin-in-site queries and override-backed
+    /// proximity queries without an analytic primitive shape in `fs-mbd`.
+    FrameOnly,
 }
 
 /// A collision geometry attached to a link (`Some(link)`) or world (`None`).
@@ -373,6 +377,20 @@ pub struct PairDistanceSample {
     pub point_first_world: [f64; 3],
     /// Witness point on `second` in world coordinates [m].
     pub point_second_world: [f64; 3],
+}
+
+/// Optional caller-supplied raycast hit distance override for a
+/// [`RoboticsSensorKind::Rangefinder`] sensor site (e.g. from `RoboticsWorld::raycast`
+/// across meshes, convex hulls, heightfields, and SDFs).
+///
+/// Follows MuJoCo's `mj_ray` convention: `-1.0` indicates no hit, and nonnegative finite
+/// values are hit distances along the site's local `+Z` axis `[m]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RangefinderSample {
+    /// Index into [`SensorScene::sites`].
+    pub site: usize,
+    /// Ray hit distance `[m]`, or `-1.0` on miss.
+    pub distance: f64,
 }
 
 /// External spatial-tendon point force applied to a link in world coordinates.
@@ -1223,6 +1241,8 @@ pub struct SensorInputs<'a> {
     pub tendon_limit_frc: &'a [f64],
     /// Optional precomputed signed-distance overrides for complex leaf pairs.
     pub pair_distance_overrides: &'a [PairDistanceSample],
+    /// Optional precomputed rangefinder raycast overrides for scenes with non-primitive geoms.
+    pub rangefinder_overrides: &'a [RangefinderSample],
 }
 
 impl<'a> SensorInputs<'a> {
@@ -1265,6 +1285,7 @@ impl<'a> SensorInputs<'a> {
             tendon_limit_vel: &[],
             tendon_limit_frc: &[],
             pair_distance_overrides: &[],
+            rangefinder_overrides: &[],
         }
     }
 }
@@ -2314,7 +2335,23 @@ pub fn evaluate_sensor(
             dst[0] = evaluate_inside_site_enclosed(model, scene, inputs.kinematics, target, site)?;
         }
         RoboticsSensorKind::Rangefinder { site } => {
-            dst[0] = evaluate_rangefinder(scene, inputs.kinematics, site)?;
+            let _ = get_site(scene, site)?;
+            dst[0] = match find_rangefinder_override(inputs.rangefinder_overrides, site) {
+                Some(d) => {
+                    if !d.is_finite() {
+                        return Err(SensorError::NonFinite {
+                            field: "rangefinder_override.distance",
+                        });
+                    }
+                    if d < 0.0 && d != -1.0 {
+                        return Err(SensorError::InvalidParameter {
+                            what: "rangefinder_override.distance must be >= 0.0 or -1.0",
+                        });
+                    }
+                    d
+                }
+                None => evaluate_rangefinder(scene, inputs.kinematics, site)?,
+            };
         }
         RoboticsSensorKind::Tactile { .. } => {
             // Runtime-evaluated by `fs-runtime::LoadedRoboticsScene::evaluate_sensors`
@@ -3168,6 +3205,11 @@ fn geom_to_posed_convex(
                 what: "InsideSiteEnclosed cannot enclose an unbounded Plane geom",
             });
         }
+        GeomShape::FrameOnly => {
+            return Err(SensorError::InvalidParameter {
+                what: "InsideSiteEnclosed requires a bounded primitive geom",
+            });
+        }
         GeomShape::Sphere { radius } => ConvexGeom::Sphere { radius },
         GeomShape::Box { half_extents } => ConvexGeom::Box { half_extents },
         GeomShape::Capsule {
@@ -3659,7 +3701,15 @@ fn ray_intersect_geom_local(shape: GeomShape, origin: [f64; 3], dir: [f64; 3]) -
             let sd = [dir[0] / r[0], dir[1] / r[1], dir[2] / r[2]];
             ray_quad_min_nonneg(v_dot(sd, sd), v_dot(so, sd), v_dot(so, so) - 1.0)
         }
+        GeomShape::FrameOnly => None,
     }
+}
+
+fn find_rangefinder_override(overrides: &[RangefinderSample], site: usize) -> Option<f64> {
+    overrides
+        .iter()
+        .find(|sample| sample.site == site)
+        .map(|sample| sample.distance)
 }
 
 fn evaluate_rangefinder(
@@ -4814,7 +4864,7 @@ fn validate_site_shape(shape: SiteShape) -> Result<(), SensorError> {
 
 fn validate_geom_shape(shape: GeomShape) -> Result<(), SensorError> {
     match shape {
-        GeomShape::Plane => Ok(()),
+        GeomShape::Plane | GeomShape::FrameOnly => Ok(()),
         GeomShape::Sphere { radius } => require_nonneg(radius, "geom.radius"),
         GeomShape::Box { half_extents } => {
             for h in half_extents {

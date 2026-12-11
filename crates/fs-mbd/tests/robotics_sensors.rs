@@ -16,7 +16,8 @@ use fs_mbd::robot_models::unitree_g1_29dof;
 use fs_mbd::sensors::{
     CameraSpec, CollisionTarget, ContactFieldMask, ContactMatchTarget, ContactReduction,
     ContactSensorConfig, FrameAxis, FrameRef, GeomShape, GeomSpec, PairDistanceSample,
-    RoboticsSensorKind, SensorBinding, SensorContact, SensorEvalCache, SensorInputs, SensorScene,
+    RangefinderSample, RoboticsSensorKind, SensorBinding, SensorContact, SensorError,
+    SensorEvalCache, SensorInputs, SensorScene,
     SensorStage, SiteShape, SiteSpec, SpatialTendonWrench, WrenchExposureIntegrator,
     evaluate_all_stages, evaluate_sensor, evaluate_stage, rne_post_constraint, total_sensor_dim,
     weld_adjoint_torque_world,
@@ -2414,4 +2415,264 @@ fn m3_inside_site_rangefinder_and_xbody_proximity_oracles() {
         "XBody(0) must include descendant link 1 geom, got {}",
         dist_xbody[0]
     );
+}
+
+#[test]
+fn frame_only_geom_and_rangefinder_overrides_work_and_fail_closed() {
+    let inertia =
+        SpatialInertia::new(1.0, Vec3::new(0.0, 0.0, 0.0), diag_inertia(0.05, 0.05, 0.05)).unwrap();
+    let link0 = Link::new(
+        "slider",
+        None,
+        Se3::identity(),
+        JointModel::prismatic(Vec3::new(0.0, 0.0, 1.0), None).unwrap(),
+        inertia,
+    );
+    let model = ArticulatedModel::new(vec![link0]).unwrap();
+
+    // Site 0: world-fixed box zone around (0, 0, 1.5); Site 1: upward +Z rangefinder at z = 0.0.
+    // Geom 0: moving FrameOnly non-primitive geom on link 0 with local offset (0.2, 0.0, 0.3).
+    // Geom 1: static FrameOnly non-primitive geom at z = 2.0.
+    let scene = SensorScene {
+        sites: vec![
+            SiteSpec {
+                body: None,
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 1.5)).unwrap(),
+                shape: SiteShape::Box {
+                    half_extents: [0.5, 0.5, 0.5],
+                },
+            },
+            SiteSpec {
+                body: None,
+                local_pose: Se3::identity(),
+                shape: SiteShape::Point,
+            },
+        ],
+        geoms: vec![
+            GeomSpec {
+                body: Some(0),
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(0.2, 0.0, 0.3)).unwrap(),
+                shape: GeomShape::FrameOnly,
+            },
+            GeomSpec {
+                body: None,
+                local_pose: Se3::from_parts(So3::identity(), Vec3::new(0.0, 0.0, 2.0)).unwrap(),
+                shape: GeomShape::FrameOnly,
+            },
+        ],
+        cameras: vec![],
+    };
+    scene.validate(&model).unwrap();
+
+    let base = BaseState::stationary(Se3::identity());
+    let qpos = [1.0];
+    let qvel = [0.75];
+    let qacc = [0.0];
+    let gravity = Vec3::new(0.0, 0.0, -9.81);
+    let kin = forward_kinematics(&model, base, &qpos, &qvel).unwrap();
+    let mut cache = SensorEvalCache::new(&model);
+
+    let mut inputs = SensorInputs::minimal(0.0, base, &qpos, &qvel, &qacc, gravity, &kin);
+
+    // 1. FramePos, FrameLinVel, and point InsideSite work on FrameOnly geom 0.
+    let mut pos_out = [0.0; 3];
+    evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::FramePos {
+            target: FrameRef::Geom(0),
+            ref_frame: None,
+        },
+        None,
+        &mut cache,
+        &mut pos_out,
+    )
+    .unwrap();
+    assert!((pos_out[0] - 0.2).abs() <= 1.0e-12);
+    assert!(pos_out[1].abs() <= 1.0e-12);
+    assert!((pos_out[2] - 1.3).abs() <= 1.0e-12);
+
+    let mut vel_out = [0.0; 3];
+    evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::FrameLinVel {
+            target: FrameRef::Geom(0),
+            ref_frame: None,
+        },
+        None,
+        &mut cache,
+        &mut vel_out,
+    )
+    .unwrap();
+    assert!((vel_out[2] - 0.75).abs() <= 1.0e-12);
+
+    let mut inside_out = [0.0];
+    evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::InsideSite {
+            target: FrameRef::Geom(0),
+            site: 0,
+        },
+        None,
+        &mut cache,
+        &mut inside_out,
+    )
+    .unwrap();
+    assert_eq!(inside_out[0], 1.0);
+
+    // 2. InsideSiteEnclosed fails closed on FrameOnly geom.
+    let enc_err = evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::InsideSiteEnclosed {
+            target: FrameRef::Geom(0),
+            site: 0,
+        },
+        None,
+        &mut cache,
+        &mut inside_out,
+    )
+    .unwrap_err();
+    assert!(matches!(enc_err, SensorError::InvalidParameter { .. }));
+
+    // 3. GeomDist fails closed without pair_distance_overrides and succeeds with an override.
+    let mut dist_out = [0.0];
+    let dist_err = evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::GeomDist {
+            target1: CollisionTarget::Geom(0),
+            target2: CollisionTarget::Geom(1),
+        },
+        None,
+        &mut cache,
+        &mut dist_out,
+    )
+    .unwrap_err();
+    assert!(matches!(dist_err, SensorError::InvalidParameter { .. }));
+
+    let pair_ov = [PairDistanceSample {
+        first: CollisionTarget::Geom(0),
+        second: CollisionTarget::Geom(1),
+        dist: 0.42,
+        point_first_world: [0.2, 0.0, 1.4],
+        point_second_world: [0.2, 0.0, 1.82],
+    }];
+    inputs.pair_distance_overrides = &pair_ov;
+    evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::GeomDist {
+            target1: CollisionTarget::Geom(0),
+            target2: CollisionTarget::Geom(1),
+        },
+        None,
+        &mut cache,
+        &mut dist_out,
+    )
+    .unwrap();
+    assert!((dist_out[0] - 0.42).abs() <= 1.0e-12);
+
+    // 4. Rangefinder skips FrameOnly geoms natively (-1.0), honors rangefinder_overrides + cutoff,
+    //    preserves -1.0 miss under positive cutoff, and rejects invalid/non-finite overrides.
+    let mut rf_out = [0.0];
+    evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::Rangefinder { site: 1 },
+        Some(5.0),
+        &mut cache,
+        &mut rf_out,
+    )
+    .unwrap();
+    assert_eq!(rf_out[0], -1.0);
+
+    let rf_hit = [RangefinderSample {
+        site: 1,
+        distance: 1.85,
+    }];
+    inputs.rangefinder_overrides = &rf_hit;
+    evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::Rangefinder { site: 1 },
+        Some(1.5),
+        &mut cache,
+        &mut rf_out,
+    )
+    .unwrap();
+    assert!((rf_out[0] - 1.5).abs() <= 1.0e-12, "cutoff must cap hit distance");
+
+    evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::Rangefinder { site: 1 },
+        Some(5.0),
+        &mut cache,
+        &mut rf_out,
+    )
+    .unwrap();
+    assert!((rf_out[0] - 1.85).abs() <= 1.0e-12);
+
+    let rf_miss = [RangefinderSample {
+        site: 1,
+        distance: -1.0,
+    }];
+    inputs.rangefinder_overrides = &rf_miss;
+    evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::Rangefinder { site: 1 },
+        Some(5.0),
+        &mut cache,
+        &mut rf_out,
+    )
+    .unwrap();
+    assert_eq!(rf_out[0], -1.0);
+
+    let rf_bad = [RangefinderSample {
+        site: 1,
+        distance: -0.25,
+    }];
+    inputs.rangefinder_overrides = &rf_bad;
+    let bad_err = evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::Rangefinder { site: 1 },
+        None,
+        &mut cache,
+        &mut rf_out,
+    )
+    .unwrap_err();
+    assert!(matches!(bad_err, SensorError::InvalidParameter { .. }));
+
+    let rf_nan = [RangefinderSample {
+        site: 1,
+        distance: f64::NAN,
+    }];
+    inputs.rangefinder_overrides = &rf_nan;
+    let nan_err = evaluate_sensor(
+        &model,
+        &scene,
+        &inputs,
+        RoboticsSensorKind::Rangefinder { site: 1 },
+        None,
+        &mut cache,
+        &mut rf_out,
+    )
+    .unwrap_err();
+    assert!(matches!(nan_err, SensorError::NonFinite { .. }));
 }
