@@ -121,9 +121,10 @@ use fs_scenario::sensor::robotics::{
 use fs_scenario::sensor::{
     ContactFieldMask as ScenContactFieldMask, ContactMatchTarget as ScenContactMatchTarget,
     ContactReduction as ScenContactReduction, ContactSensorSpec as ScenContactSensorSpec,
-    RoboticsSensorKind as ScenSensorKind, RoboticsSensorSpec, SensorNoiseModel, SensorSamplingSpec,
+    RoboticsSensorKind as ScenSensorKind, RoboticsSensorSpec, SensorNoiseModel,
 };
-use fs_scenario::sensor::robotics::SensorHistoryInterp;
+pub use fs_scenario::sensor::SensorSamplingSpec;
+pub use fs_scenario::sensor::robotics::SensorHistoryInterp;
 
 use crate::descriptor::RuntimeRefusal;
 use crate::robotics_sensors::RoboticsSensorBank;

@@ -19,8 +19,9 @@ use fs_mbd_material::RobotImportOptions;
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_import::{
     CameraOutputMask, CameraTrackingMode, LoadedRoboticsScene, RoboticsImportOptions,
-    RoboticsSceneCheckpoint, ZipReadLimits,
+    RoboticsSceneCheckpoint, SensorHistoryInterp, SensorSamplingSpec, ZipReadLimits,
 };
+use fs_runtime::robotics_sensors::{RoboticsSensorBank, RoboticsSensorBankCheckpoint};
 use fs_runtime::robotics_world::{
     DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
     GeomSurfaceVelocity, InverseFdConfig, PerturbConfig, PerturbMode, PerturbState, RoboticsWorld,
@@ -45,12 +46,69 @@ fn robotics_err(code: &'static str, stage: &'static str, detail: impl Into<Strin
     RuntimeRefusal::new(code, stage, detail).to_json()
 }
 
-/// Reusable in-memory save of one [`WasmRoboticsScene`], including world state
-/// and stateful actuator activations.
+pub(crate) fn parse_sensor_sampling_spec(
+    capacity: usize,
+    delay_s: f64,
+    interval_s: f64,
+    phase_s: f64,
+    interp: &str,
+) -> Result<SensorSamplingSpec, String> {
+    if capacity == 0 {
+        return Err(robotics_err(
+            "invalid-sensor-sampling",
+            "sensors",
+            "capacity must be >= 1",
+        ));
+    }
+    if !(delay_s.is_finite() && delay_s >= 0.0) {
+        return Err(robotics_err(
+            "invalid-sensor-sampling",
+            "sensors",
+            format!("delay_s must be finite and >= 0, got {delay_s}"),
+        ));
+    }
+    if !(interval_s.is_finite() && interval_s >= 0.0) {
+        return Err(robotics_err(
+            "invalid-sensor-sampling",
+            "sensors",
+            format!("interval_s must be finite and >= 0, got {interval_s}"),
+        ));
+    }
+    if !phase_s.is_finite() {
+        return Err(robotics_err(
+            "invalid-sensor-sampling",
+            "sensors",
+            format!("phase_s must be finite, got {phase_s}"),
+        ));
+    }
+    let interp_enum = match interp.trim().to_ascii_lowercase().as_str() {
+        "zoh" => SensorHistoryInterp::ZeroOrderHold,
+        "linear" => SensorHistoryInterp::Linear,
+        "cubic" => SensorHistoryInterp::CubicHermite,
+        other => {
+            return Err(robotics_err(
+                "invalid-sensor-sampling",
+                "sensors",
+                format!("unsupported interp {other:?}; expected \"zoh\", \"linear\", or \"cubic\""),
+            ));
+        }
+    };
+    Ok(SensorSamplingSpec {
+        capacity,
+        delay_s,
+        interval_s,
+        phase_s,
+        interp: interp_enum,
+    })
+}
+
+/// Reusable in-memory save of one [`WasmRoboticsScene`], including world state,
+/// stateful actuator activations, and any active delayed sensor bank history.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WasmRoboticsCheckpoint {
     inner: RoboticsSceneCheckpoint,
     steps: u64,
+    delayed_bank: Option<(Option<SensorSamplingSpec>, RoboticsSensorBankCheckpoint)>,
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -79,12 +137,14 @@ pub struct WasmRoboticsScene {
     debug_scene: DebugScene,
     snap_buf: Vec<f64>,
     sensor_buf: Vec<f64>,
+    delayed_sensors: Option<RoboticsSensorBank>,
+    delayed_default_sampling: Option<SensorSamplingSpec>,
     steps: u64,
     active_drag: Option<(usize, PerturbState, PerturbConfig)>,
 }
 
 impl WasmRoboticsScene {
-    fn from_loaded(scene: LoadedRoboticsScene) -> Result<Self, String> {
+    fn from_loaded(mut scene: LoadedRoboticsScene) -> Result<Self, String> {
         let pacer = StepControl::new(scene.default_dt_s)
             .map_err(|e| robotics_err("invalid-timestep", "load", e.to_string()))?;
         let slen = scene.scene_state_vector_len().max(1);
@@ -100,6 +160,15 @@ impl WasmRoboticsScene {
                 .push(scene.world.time_s(), &snap_buf)
                 .map_err(|e| robotics_err("history-push-failed", "load", e.to_string()))?;
         }
+        let delayed_sensors = if scene.has_mjcf_sensor_history_or_noise() {
+            Some(
+                scene
+                    .build_delayed_sensor_bank(None, "wasm-robotics-mjcf")
+                    .map_err(|e| robotics_err("sensor-bank-init-failed", "load", e.to_string()))?,
+            )
+        } else {
+            None
+        };
         let sensor_dim = scene.sensor_bank.total_dim;
         Ok(Self {
             scene,
@@ -108,9 +177,31 @@ impl WasmRoboticsScene {
             debug_scene: DebugScene::default(),
             snap_buf,
             sensor_buf: vec![0.0_f64; sensor_dim],
+            delayed_sensors,
+            delayed_default_sampling: None,
             steps: 0,
             active_drag: None,
         })
+    }
+
+    fn record_delayed_sensors_if_active(&mut self) -> Result<(), String> {
+        if let Some(ref mut bank) = self.delayed_sensors {
+            self.scene
+                .record_sensor_bank(bank)
+                .map_err(|e| robotics_err("sensor-bank-record-failed", "sensors", e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn reseed_delayed_sensors_if_active(&mut self) -> Result<(), String> {
+        if self.delayed_sensors.is_some() {
+            let bank = self
+                .scene
+                .build_delayed_sensor_bank(self.delayed_default_sampling, "wasm-robotics-mjcf")
+                .map_err(|e| robotics_err("sensor-bank-reset-failed", "reset", e.to_string()))?;
+            self.delayed_sensors = Some(bank);
+        }
+        Ok(())
     }
 
     fn record_current_history_frame(&mut self) -> Result<(), String> {
@@ -294,6 +385,7 @@ impl WasmRoboticsScene {
             .step_ctrl_with_perturb(dt_s, ctrl, perturb)
             .map_err(|e| robotics_err("step-failed", "step", e.to_string()))?;
         self.steps = self.steps.saturating_add(1);
+        self.record_delayed_sensors_if_active()?;
         self.record_current_history_frame()?;
         Ok(self.steps)
     }
@@ -332,6 +424,9 @@ impl WasmRoboticsScene {
             )
             .map_err(|e| robotics_err("interactive-step-failed", "step", e.to_string()))?;
         self.steps = self.steps.saturating_add(report.steps_executed as u64);
+        if report.steps_executed > 0 {
+            self.record_delayed_sensors_if_active()?;
+        }
         Ok(report.steps_executed)
     }
 
@@ -400,6 +495,7 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("history-scrub-failed", "history", e.to_string()))?;
         if ok {
             self.active_drag = None;
+            self.reseed_delayed_sensors_if_active()?;
         }
         Ok(ok)
     }
@@ -416,6 +512,7 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("history-scrub-failed", "history", e.to_string()))?;
         if ok {
             self.active_drag = None;
+            self.reseed_delayed_sensors_if_active()?;
         }
         Ok(ok)
     }
@@ -468,6 +565,72 @@ impl WasmRoboticsScene {
         Ok(self.sensor_buf.clone())
     }
 
+    /// Returns `true` when this scene has an active delayed/multi-rate/noisy
+    /// [`RoboticsSensorBank`] (auto-initialized from MJCF `<sensor nsample/delay/interval/interp/noise>`
+    /// or enabled via [`Self::configure_delayed_sensors`]).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = hasDelayedSensors))]
+    #[must_use]
+    pub fn has_delayed_sensors(&self) -> bool {
+        self.delayed_sensors.is_some()
+    }
+
+    /// Enable or reconfigure the live delayed/multi-rate [`RoboticsSensorBank`] with
+    /// default sampling parameters `(capacity, delay_s, interval_s, phase_s, interp)`
+    /// (`interp` in `"zoh" | "linear" | "cubic"`). Per-sensor MJCF `nsample`/`delay`/
+    /// `interval`/`interp` attributes still take precedence (with `nsample="0"` opting out).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = configureDelayedSensors))]
+    pub fn configure_delayed_sensors(
+        &mut self,
+        capacity: usize,
+        delay_s: f64,
+        interval_s: f64,
+        phase_s: f64,
+        interp: &str,
+    ) -> Result<(), String> {
+        let sampling = parse_sensor_sampling_spec(capacity, delay_s, interval_s, phase_s, interp)?;
+        let bank = self
+            .scene
+            .build_delayed_sensor_bank(Some(sampling), "wasm-robotics-mjcf")
+            .map_err(|e| robotics_err("sensor-bank-config-failed", "sensors", e.to_string()))?;
+        self.delayed_default_sampling = Some(sampling);
+        self.delayed_sensors = Some(bank);
+        Ok(())
+    }
+
+    /// Read the noiseless delayed/multi-rate sensor vector at the current simulation time
+    /// from the live [`RoboticsSensorBank`].
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = delayedSensors))]
+    pub fn delayed_sensors(&self) -> Result<Vec<f64>, String> {
+        let Some(ref bank) = self.delayed_sensors else {
+            return Err(robotics_err(
+                "delayed-sensors-disabled",
+                "sensors",
+                "no delayed sensor bank is active; declare MJCF delay/interval/noise or call configureDelayedSensors",
+            ));
+        };
+        let mut out = vec![0.0_f64; bank.total_dim()];
+        bank.read_delayed(self.scene.world.time_s(), &mut out)
+            .map_err(|e| robotics_err("sensor-bank-read-failed", "sensors", e.to_string()))?;
+        Ok(out)
+    }
+
+    /// Read the delayed/multi-rate sensor vector with deterministic Philox Gaussian
+    /// observation noise (honoring MJCF `<sensor noise="..."/>`) keyed by `(run_id, step)`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = delayedSensorsNoisy))]
+    pub fn delayed_sensors_noisy(&self, run_id: u64, step: u64) -> Result<Vec<f64>, String> {
+        let Some(ref bank) = self.delayed_sensors else {
+            return Err(robotics_err(
+                "delayed-sensors-disabled",
+                "sensors",
+                "no delayed sensor bank is active; declare MJCF delay/interval/noise or call configureDelayedSensors",
+            ));
+        };
+        let mut out = vec![0.0_f64; bank.total_dim()];
+        bank.read_delayed_noisy(self.scene.world.time_s(), run_id, step, &mut out)
+            .map_err(|e| robotics_err("sensor-bank-read-failed", "sensors", e.to_string()))?;
+        Ok(out)
+    }
+
     /// Reset world state and actuator activations to admissible neutral `(t = 0, qpos0, qvel = 0)`
     /// and reset scrub history to the neutral initial frame.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = resetToNeutral))]
@@ -478,6 +641,7 @@ impl WasmRoboticsScene {
         self.active_drag = None;
         self.steps = 0;
         self.history.clear();
+        self.reseed_delayed_sensors_if_active()?;
         self.record_current_history_frame()
     }
 
@@ -490,15 +654,20 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("keyframe-reset-failed", "reset", e.to_string()))?;
         self.active_drag = None;
         self.history.clear();
+        self.reseed_delayed_sensors_if_active()?;
         self.record_current_history_frame()
     }
 
-    /// Capture a full rollback checkpoint (world state + actuator activations).
+    /// Capture a full rollback checkpoint (world state + actuator activations + delayed sensor bank).
     #[must_use]
     pub fn checkpoint(&self) -> WasmRoboticsCheckpoint {
         WasmRoboticsCheckpoint {
             inner: self.scene.checkpoint_full(),
             steps: self.steps,
+            delayed_bank: self
+                .delayed_sensors
+                .as_ref()
+                .map(|b| (self.delayed_default_sampling, b.checkpoint())),
         }
     }
 
@@ -507,6 +676,36 @@ impl WasmRoboticsScene {
         self.scene
             .restore_full(&checkpoint.inner)
             .map_err(|e| robotics_err("checkpoint-restore-failed", "restore", e.to_string()))?;
+        match &checkpoint.delayed_bank {
+            None => {
+                self.delayed_sensors = None;
+                self.delayed_default_sampling = None;
+            }
+            Some((sampling, bank_cp)) => {
+                let mut restored = false;
+                if self.delayed_default_sampling == *sampling
+                    && let Some(ref mut bank) = self.delayed_sensors
+                {
+                    bank.restore(bank_cp).map_err(|e| {
+                        robotics_err("sensor-bank-restore-failed", "restore", e.to_string())
+                    })?;
+                    restored = true;
+                }
+                if !restored {
+                    let mut bank = self
+                        .scene
+                        .build_delayed_sensor_bank(*sampling, "wasm-robotics-mjcf")
+                        .map_err(|e| {
+                            robotics_err("sensor-bank-restore-failed", "restore", e.to_string())
+                        })?;
+                    bank.restore(bank_cp).map_err(|e| {
+                        robotics_err("sensor-bank-restore-failed", "restore", e.to_string())
+                    })?;
+                    self.delayed_sensors = Some(bank);
+                    self.delayed_default_sampling = *sampling;
+                }
+            }
+        }
         self.active_drag = None;
         self.steps = checkpoint.steps;
         Ok(())
@@ -1484,6 +1683,7 @@ impl WasmRoboticsScene {
             .step2_ctrl(ctrl, &[])
             .map_err(|e| robotics_err("step2-failed", "step", e.to_string()))?;
         self.steps = self.steps.saturating_add(1);
+        self.record_delayed_sensors_if_active()?;
         self.record_current_history_frame()?;
         Ok(self.steps)
     }
@@ -2742,5 +2942,63 @@ mod tests {
         rt.restore(&cp_before_tune).expect("restore pre-tune checkpoint");
         assert!((rt.geom_friction("rod").unwrap()[0] - orig_mu).abs() < 1.0e-12);
         assert!((rt.actuator_gain("act").unwrap() - orig_gain).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn wasm_robotics_delayed_noisy_sensors_and_checkpoint_replay() {
+        let xml = r#"
+<mujoco model="wasm_delayed_sensors">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="arm" pos="0 0 1">
+      <joint name="j" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1" diaginertia="0.05 0.05 0.05"/>
+      <geom name="ball" type="sphere" size="0.04"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="m" joint="j" gear="2.0" nsample="12" delay="0.015" interp="zoh"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_del" joint="j" nsample="16" delay="0.015" interval="0.005" interp="linear" noise="0.01"/>
+    <jointpos name="s_live" joint="j" nsample="0" delay="0"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut rt = WasmRoboticsScene::from_mjcf(xml).expect("load delayed wasm scene");
+        assert!(rt.has_delayed_sensors());
+
+        for _ in 0..8 {
+            rt.step_ctrl_default(&[2.0]).expect("step delayed");
+        }
+        let cp_mid = rt.checkpoint();
+        for _ in 0..8 {
+            rt.step_ctrl_default(&[2.0]).expect("step post-cp");
+        }
+        let del_final = rt.delayed_sensors().expect("delayedSensors");
+        assert!(
+            (del_final[0] - del_final[1]).abs() > 1.0e-3,
+            "15ms delayed sensor ({}) must lag live sensor ({})",
+            del_final[0],
+            del_final[1]
+        );
+        let noisy1 = rt.delayed_sensors_noisy(42, 7).expect("noisy1");
+        let noisy2 = rt.delayed_sensors_noisy(42, 7).expect("noisy2");
+        let noisy3 = rt.delayed_sensors_noisy(43, 7).expect("noisy3");
+        assert_eq!(noisy1, noisy2);
+        assert_ne!(noisy1[0], del_final[0]);
+        assert_ne!(noisy1[0], noisy3[0]);
+
+        // 0-ULP checkpoint/restore replay across BOTH delayed actuator & delayed sensor bank!
+        rt.restore(&cp_mid).expect("restore cp_mid");
+        for _ in 0..8 {
+            rt.step_ctrl_default(&[2.0]).expect("replay post-cp");
+        }
+        assert_eq!(rt.delayed_sensors().expect("replay delayed"), del_final);
+
+        // Reset cleanly reseeds delayed sensor bank at t = 0.
+        rt.reset_to_neutral().expect("reset neutral");
+        assert_eq!(rt.delayed_sensors().expect("post-reset delayed"), vec![0.0, 0.0]);
     }
 }

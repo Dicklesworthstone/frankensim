@@ -23,8 +23,9 @@ use fs_runtime::robotics_flex::{
     FlexSpringDrag, LoadedFlexRoboticsCheckpoint, LoadedFlexRoboticsScene, PolytropicGasCard,
 };
 use fs_runtime::robotics_import::{
-    CameraOutputMask, CameraTrackingMode, RoboticsImportOptions, ZipReadLimits,
+    CameraOutputMask, CameraTrackingMode, RoboticsImportOptions, SensorSamplingSpec, ZipReadLimits,
 };
+use fs_runtime::robotics_sensors::{RoboticsSensorBank, RoboticsSensorBankCheckpoint};
 use fs_runtime::robotics_world::{
     DebugOverlayOptions, DebugScene, GeomSurfaceVelocity, RoboticsWorld, TouchGridDeposition,
     TouchGridDescriptor, TouchGridSensor, TouchGridTarget, TouchGridWrenchFrame,
@@ -34,7 +35,9 @@ use fs_runtime::robotics_world::{
 use wasm_bindgen::prelude::*;
 
 use crate::push_json_str;
-use crate::robotics::{serialize_custom_data_json, serialize_debug_scene_json};
+use crate::robotics::{
+    parse_sensor_sampling_spec, serialize_custom_data_json, serialize_debug_scene_json,
+};
 
 fn flex_err(code: &'static str, stage: &'static str, detail: impl Into<String>) -> String {
     RuntimeRefusal::new(code, stage, detail).to_json()
@@ -147,6 +150,7 @@ fn parse_se3_pose(
 pub struct WasmFlexRoboticsCheckpoint {
     inner: LoadedFlexRoboticsCheckpoint,
     steps: u64,
+    delayed_bank: Option<(Option<SensorSamplingSpec>, RoboticsSensorBankCheckpoint)>,
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -172,6 +176,8 @@ impl WasmFlexRoboticsCheckpoint {
 pub struct WasmFlexRoboticsScene {
     inner: LoadedFlexRoboticsScene,
     sensor_buf: Vec<f64>,
+    delayed_sensors: Option<RoboticsSensorBank>,
+    delayed_default_sampling: Option<SensorSamplingSpec>,
     debug_scene: DebugScene,
     steps: u64,
     last_active_flex_contacts: usize,
@@ -183,11 +189,22 @@ pub struct WasmFlexRoboticsScene {
 }
 
 impl WasmFlexRoboticsScene {
-    fn from_loaded(inner: LoadedFlexRoboticsScene) -> Self {
+    fn from_loaded(mut inner: LoadedFlexRoboticsScene) -> Result<Self, String> {
         let sensor_dim = inner.scene.sensor_bank.total_dim;
-        Self {
+        let delayed_sensors = if inner.scene.has_mjcf_sensor_history_or_noise() {
+            Some(
+                inner
+                    .build_delayed_sensor_bank(None, "wasm-flex-robotics-mjcf")
+                    .map_err(|e| flex_err("sensor-bank-init-failed", "load", e.to_string()))?,
+            )
+        } else {
+            None
+        };
+        Ok(Self {
             inner,
             sensor_buf: vec![0.0_f64; sensor_dim],
+            delayed_sensors,
+            delayed_default_sampling: None,
             debug_scene: DebugScene::default(),
             steps: 0,
             last_active_flex_contacts: 0,
@@ -196,7 +213,27 @@ impl WasmFlexRoboticsScene {
             last_total_reaction_norm_n: 0.0,
             last_total_plastic_dissipated_j: 0.0,
             last_total_yielded_elements: 0,
+        })
+    }
+
+    fn record_delayed_sensors_if_active(&mut self) -> Result<(), String> {
+        if let Some(ref mut bank) = self.delayed_sensors {
+            self.inner
+                .record_sensor_bank(bank)
+                .map_err(|e| flex_err("sensor-bank-record-failed", "sensors", e.to_string()))?;
         }
+        Ok(())
+    }
+
+    fn reseed_delayed_sensors_if_active(&mut self) -> Result<(), String> {
+        if self.delayed_sensors.is_some() {
+            let bank = self
+                .inner
+                .build_delayed_sensor_bank(self.delayed_default_sampling, "wasm-flex-robotics-mjcf")
+                .map_err(|e| flex_err("sensor-bank-reset-failed", "reset", e.to_string()))?;
+            self.delayed_sensors = Some(bank);
+        }
+        Ok(())
     }
 
     fn clear_step_stats(&mut self) {
@@ -221,7 +258,7 @@ impl WasmFlexRoboticsScene {
             &RoboticsImportOptions::default(),
         )
         .map_err(|e| flex_err("mjcf-flex-load-failed", "load", e.to_string()))?;
-        Ok(Self::from_loaded(inner))
+        Self::from_loaded(inner)
     }
 
     /// Unpack and compile a self-contained `.mjz` archive containing articulated
@@ -241,7 +278,7 @@ impl WasmFlexRoboticsScene {
             &RoboticsImportOptions::default(),
         )
         .map_err(|e| flex_err("mjz-flex-load-failed", "load", e.to_string()))?;
-        Ok(Self::from_loaded(inner))
+        Self::from_loaded(inner)
     }
 
     /// Generalized position dimension (`nq`).
@@ -750,6 +787,7 @@ impl WasmFlexRoboticsScene {
         self.last_total_reaction_norm_n = rep.total_reaction_norm_n;
         self.last_total_plastic_dissipated_j = rep.total_plastic_dissipated_j;
         self.last_total_yielded_elements = rep.total_yielded_elements;
+        self.record_delayed_sensors_if_active()?;
         Ok(self.steps)
     }
 
@@ -1018,7 +1056,7 @@ impl WasmFlexRoboticsScene {
             .map_err(|e| flex_err("reset-failed", "reset", e.to_string()))?;
         self.steps = 0;
         self.clear_step_stats();
-        Ok(())
+        self.reseed_delayed_sensors_if_active()
     }
 
     /// Reset rigid bodies, actuators, mocap bodies, and deformables to named `<keyframe>`.
@@ -1029,15 +1067,104 @@ impl WasmFlexRoboticsScene {
             .map_err(|e| flex_err("keyframe-reset-failed", "reset", e.to_string()))?;
         self.steps = 0;
         self.clear_step_stats();
+        self.reseed_delayed_sensors_if_active()
+    }
+
+    /// Returns `true` when this deformable scene has an active delayed/multi-rate/noisy
+    /// [`RoboticsSensorBank`] (auto-initialized from MJCF `<sensor>` attributes or via
+    /// [`Self::configure_delayed_sensors`]).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = hasDelayedSensors))]
+    #[must_use]
+    pub fn has_delayed_sensors(&self) -> bool {
+        self.delayed_sensors.is_some()
+    }
+
+    /// Enable or reconfigure the live deformable-aware delayed/multi-rate
+    /// [`RoboticsSensorBank`] with default sampling `(capacity, delay_s, interval_s,
+    /// phase_s, interp)` (`interp` in `"zoh" | "linear" | "cubic"`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = configureDelayedSensors))]
+    pub fn configure_delayed_sensors(
+        &mut self,
+        capacity: usize,
+        delay_s: f64,
+        interval_s: f64,
+        phase_s: f64,
+        interp: &str,
+    ) -> Result<(), String> {
+        let sampling = parse_sensor_sampling_spec(capacity, delay_s, interval_s, phase_s, interp)?;
+        let bank = self
+            .inner
+            .build_delayed_sensor_bank(Some(sampling), "wasm-flex-robotics-mjcf")
+            .map_err(|e| flex_err("sensor-bank-config-failed", "sensors", e.to_string()))?;
+        self.delayed_default_sampling = Some(sampling);
+        self.delayed_sensors = Some(bank);
         Ok(())
     }
 
-    /// Capture a complete deterministic checkpoint covering rigid + deformable state.
+    /// Read the noiseless delayed/multi-rate deformable+rigid sensor vector at the current
+    /// simulation time from the live [`RoboticsSensorBank`].
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = delayedSensors))]
+    pub fn delayed_sensors(&self) -> Result<Vec<f64>, String> {
+        let Some(ref bank) = self.delayed_sensors else {
+            return Err(flex_err(
+                "delayed-sensors-disabled",
+                "sensors",
+                "no delayed sensor bank is active; declare MJCF delay/interval/noise or call configureDelayedSensors",
+            ));
+        };
+        let mut out = vec![0.0_f64; bank.total_dim()];
+        bank.read_delayed(self.inner.scene.world.time_s(), &mut out)
+            .map_err(|e| flex_err("sensor-bank-read-failed", "sensors", e.to_string()))?;
+        Ok(out)
+    }
+
+    /// Read the delayed/multi-rate deformable+rigid sensor vector with deterministic Philox
+    /// Gaussian observation noise (honoring MJCF `<sensor noise="..."/>`) keyed by `(run_id, step)`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = delayedSensorsNoisy))]
+    pub fn delayed_sensors_noisy(&self, run_id: u64, step: u64) -> Result<Vec<f64>, String> {
+        let Some(ref bank) = self.delayed_sensors else {
+            return Err(flex_err(
+                "delayed-sensors-disabled",
+                "sensors",
+                "no delayed sensor bank is active; declare MJCF delay/interval/noise or call configureDelayedSensors",
+            ));
+        };
+        let mut out = vec![0.0_f64; bank.total_dim()];
+        bank.read_delayed_noisy(self.inner.scene.world.time_s(), run_id, step, &mut out)
+            .map_err(|e| flex_err("sensor-bank-read-failed", "sensors", e.to_string()))?;
+        Ok(out)
+    }
+
+    /// Return the live Coulomb contact friction coefficient `mu >= 0` of `<flexcomp>` `flex_idx`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexFriction))]
+    pub fn flex_friction(&self, flex_idx: usize) -> Result<f64, String> {
+        self.inner.flex_friction(flex_idx).ok_or_else(|| {
+            flex_err(
+                "invalid-flex-index",
+                "query",
+                format!("flex_idx {flex_idx} out of range (nflex={})", self.inner.flex_count()),
+            )
+        })
+    }
+
+    /// Update the live Coulomb contact friction coefficient `mu >= 0` of `<flexcomp>` `flex_idx`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setFlexFriction))]
+    pub fn set_flex_friction(&mut self, flex_idx: usize, mu: f64) -> Result<(), String> {
+        self.inner
+            .set_flex_friction(flex_idx, mu)
+            .map_err(|e| flex_err("set-flex-friction-failed", "control", e.to_string()))
+    }
+
+    /// Capture a complete deterministic checkpoint covering rigid + deformable + delayed sensor bank state.
     #[must_use]
     pub fn checkpoint(&self) -> WasmFlexRoboticsCheckpoint {
         WasmFlexRoboticsCheckpoint {
             inner: self.inner.checkpoint_full(),
             steps: self.steps,
+            delayed_bank: self
+                .delayed_sensors
+                .as_ref()
+                .map(|b| (self.delayed_default_sampling, b.checkpoint())),
         }
     }
 
@@ -1589,6 +1716,36 @@ impl WasmFlexRoboticsScene {
         self.inner
             .restore_full(&cp.inner)
             .map_err(|e| flex_err("restore-failed", "restore", e.to_string()))?;
+        match &cp.delayed_bank {
+            None => {
+                self.delayed_sensors = None;
+                self.delayed_default_sampling = None;
+            }
+            Some((sampling, bank_cp)) => {
+                let mut restored = false;
+                if self.delayed_default_sampling == *sampling
+                    && let Some(ref mut bank) = self.delayed_sensors
+                {
+                    bank.restore(bank_cp).map_err(|e| {
+                        flex_err("sensor-bank-restore-failed", "restore", e.to_string())
+                    })?;
+                    restored = true;
+                }
+                if !restored {
+                    let mut bank = self
+                        .inner
+                        .build_delayed_sensor_bank(*sampling, "wasm-flex-robotics-mjcf")
+                        .map_err(|e| {
+                            flex_err("sensor-bank-restore-failed", "restore", e.to_string())
+                        })?;
+                    bank.restore(bank_cp).map_err(|e| {
+                        flex_err("sensor-bank-restore-failed", "restore", e.to_string())
+                    })?;
+                    self.delayed_sensors = Some(bank);
+                    self.delayed_default_sampling = *sampling;
+                }
+            }
+        }
         self.steps = cp.steps;
         self.clear_step_stats();
         Ok(())
@@ -2131,5 +2288,73 @@ mod tests {
         scene.restore(&cp0).expect("restore cp0");
         assert!(scene.fluid_medium_json().contains("\"density_kg_m3\":0"));
         assert!(scene.set_equality_active(0, false).is_err());
+
+        // Live flex friction mutator + on-demand delayed sensors + checkpoint rollback parity.
+        let cp_f = scene.checkpoint();
+        assert!((scene.flex_friction(0).unwrap() - 0.9).abs() < 1e-12);
+        scene.set_flex_friction(0, 0.15).expect("set flex friction");
+        assert!((scene.flex_friction(0).unwrap() - 0.15).abs() < 1e-12);
+        assert!(scene.set_flex_friction(0, -0.5).is_err());
+        scene.restore(&cp_f).expect("restore flex friction cp");
+        assert!((scene.flex_friction(0).unwrap() - 0.9).abs() < 1e-12);
+    }
+
+    #[test]
+    fn wasm_flex_delayed_noisy_deformable_sensors_and_checkpoint_replay() {
+        let xml = r#"
+<mujoco model="wasm_flex_delayed_sensors">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.6 0.005 0.0001"/>
+    <site name="rf_top" pos="0 0 0.45" quat="0 1 0 0" size="0.01"/>
+    <body name="post" pos="1 0 0.5">
+      <joint name="j_post" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1" diaginertia="0.05 0.05 0.05"/>
+      <geom name="post_ball" type="sphere" size="0.03"/>
+    </body>
+    <flexcomp name="cube" type="grid" dim="3" count="2 2 2"
+              spacing="0.05 0.05 0.05" pos="0 0 0.18" mass="0.3"
+              radius="0.005" dof="full">
+      <elasticity young="4.0e4" poisson="0.3" damping="0.02"/>
+      <contact friction="0.7"/>
+    </flexcomp>
+  </worldbody>
+  <sensor>
+    <rangefinder name="rf_del" site="rf_top" nsample="12" delay="0.015" interval="0.005" interp="linear" noise="0.002"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut scene = WasmFlexRoboticsScene::from_mjcf(xml).expect("load flex delayed scene");
+        assert!(scene.has_delayed_sensors());
+
+        for _ in 0..8 {
+            scene.step_ctrl_default(&[]).expect("step flex falling");
+        }
+        let cp_mid = scene.checkpoint();
+        for _ in 0..8 {
+            scene.step_ctrl_default(&[]).expect("step flex falling post-cp");
+        }
+        let live = scene.evaluate_sensors().expect("live flex sensors");
+        let delayed = scene.delayed_sensors().expect("delayed flex sensors");
+        assert!(
+            live[0] > 0.0 && delayed[0] > 0.0 && (live[0] - delayed[0]).abs() > 1.0e-3,
+            "delayed deformable rangefinder ({}) must lag live ({})",
+            delayed[0],
+            live[0]
+        );
+        let n1 = scene.delayed_sensors_noisy(99, 3).expect("noisy1");
+        let n2 = scene.delayed_sensors_noisy(99, 3).expect("noisy2");
+        let n3 = scene.delayed_sensors_noisy(100, 3).expect("noisy3");
+        assert_eq!(n1, n2);
+        assert_ne!(n1[0], delayed[0]);
+        assert_ne!(n1[0], n3[0]);
+
+        // 0-ULP checkpoint/restore replay across deformable physics + delayed sensor bank!
+        scene.restore(&cp_mid).expect("restore cp_mid");
+        for _ in 0..8 {
+            scene.step_ctrl_default(&[]).expect("replay flex falling");
+        }
+        assert_eq!(scene.delayed_sensors().expect("replay delayed"), delayed);
     }
 }

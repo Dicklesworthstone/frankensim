@@ -25,7 +25,7 @@
   `step_interactive_frame` (driven by `StepControl` and recording into an `O(1)`
   4 MiB `SimHistory` ring), `set_paused`/`is_paused`/`request_single_step`/`set_speed_scale`,
   `scrub_history_to`/`scrub_history_by`, `qpos`/`qvel`/`actuator_activations`/
-  `link_poses_flat`/`evaluate_sensors`, kinematic mocap controls (`nmocap`,
+  `link_poses_flat`/`evaluate_sensors`, delayed/multi-rate/noisy sensor bank controls (`has_delayed_sensors`, `configure_delayed_sensors`, `delayed_sensors`, `delayed_sensors_noisy`, auto-wired from MJCF `<sensor nsample/delay/interval/interp/noise>` and saved in `checkpoint`/`restore`), kinematic mocap controls (`nmocap`,
   `mocap_poses_flat`, `mocap_pose`, `set_mocap_pose`, `reset_mocap_pose`),
   `reset_to_neutral`/`reset_to_keyframe`, `checkpoint`/`restore`,
   `render_depth_camera`, `render_camera_rgb`, `render_camera_normals`,
@@ -67,6 +67,7 @@
   `render_camera_rgb`, `render_camera_normals`, `render_camera_segmentation`,
   `render_stereo_depth`, `flex_segmentation_id_offset`), runtime appearance,
   gravity & contact-bitmask controls (`set_flex_rgba`, `set_flex_contact_mask`,
+  `flex_friction`, `set_flex_friction`,
   `set_gravity`, `set_fluid_medium`, `fluid_medium_json`, `geom_friction`,
   `set_geom_sliding_friction`, `set_geom_adhesion`, `set_geom_surface_velocity`,
   `set_equality_active`, `actuator_gain`, `actuator_kv`, `set_actuator_gain`,
@@ -80,7 +81,10 @@
   `step_ctrl`, `step_ctrl_default`, `set_two_way_rigid_coupling`,
   `set_enable_self_collision`, `set_enable_flex_to_flex_contact`,
   `set_mocap_pose`/`reset_mocap_pose`, `qpos`/`qvel`/`link_poses_flat`/
-  `evaluate_sensors` (deformable-aware `<touch>` + `<rangefinder>` + rigid sensors), `reset_to_neutral`/`reset_to_keyframe`, and
+  `evaluate_sensors` (deformable-aware `<touch>` + `<rangefinder>` + rigid sensors),
+  delayed/multi-rate/noisy sensor bank controls (`has_delayed_sensors`,
+  `configure_delayed_sensors`, `delayed_sensors`, `delayed_sensors_noisy`),
+  `reset_to_neutral`/`reset_to_keyframe`, and
   0-ULP `checkpoint`/`restore`.
 
 ## Invariants
