@@ -548,6 +548,7 @@ dependencies = [
  "fs-motion",
  "fs-qty",
  "fs-query",
+ "fs-simd",
  "fs-solver",
  "fs-sparse",
  "fs-tribo",
@@ -767,11 +768,13 @@ dependencies = [
  "fs-exec",
  "fs-geom",
  "fs-ivl",
+ "fs-math",
  "fs-mesh",
  "fs-obs",
  "fs-rep-frep",
  "fs-rep-mesh",
  "fs-rep-sdf",
+ "fs-simd",
 ]
 
 [[package]]

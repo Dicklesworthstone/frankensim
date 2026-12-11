@@ -27,6 +27,7 @@ version = "0.0.1"
 dependencies = [
  "fs-blake3",
  "fs-obs",
+ "fs-qty",
 ]
 
 [[package]]
@@ -44,6 +45,13 @@ version = "0.0.1"
 [[package]]
 name = "fs-obs"
 version = "0.0.1"
+
+[[package]]
+name = "fs-qty"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
+]
 
 [[package]]
 name = "gmp-mpfr-sys"

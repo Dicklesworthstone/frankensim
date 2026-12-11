@@ -1055,6 +1055,7 @@ dependencies = [
  "fs-ports",
  "fs-simd",
  "fs-solver",
+ "fs-sparse",
  "fs-time",
  "fs-tribo",
 ]
@@ -1251,6 +1252,7 @@ dependencies = [
  "fs-exec",
  "fs-geom",
  "fs-ivl",
+ "fs-math",
  "fs-mesh",
  "fs-obs",
  "fs-rep-frep",
@@ -1305,6 +1307,7 @@ dependencies = [
 name = "fs-rep-nurbs"
 version = "0.0.1"
 dependencies = [
+ "fs-alloc",
  "fs-evidence",
  "fs-exec",
  "fs-geom",

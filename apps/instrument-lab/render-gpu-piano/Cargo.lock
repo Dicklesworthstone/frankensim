@@ -702,6 +702,7 @@ dependencies = [
  "fs-motion",
  "fs-qty",
  "fs-query",
+ "fs-simd",
  "fs-solver",
  "fs-sparse",
  "fs-tribo",
@@ -738,7 +739,9 @@ dependencies = [
  "fs-fft",
  "fs-ga",
  "fs-geom",
+ "fs-govern",
  "fs-iface",
+ "fs-ivl",
  "fs-la",
  "fs-lbm",
  "fs-matdb",
@@ -901,6 +904,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-govern"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
+ "fs-evidence",
+ "fs-vvreg",
+ "fs-wedge",
+]
+
+[[package]]
 name = "fs-iface"
 version = "0.0.1"
 
@@ -914,6 +927,7 @@ dependencies = [
  "fs-geom",
  "fs-math",
  "fs-obs",
+ "fs-qty",
  "fs-rep-mesh",
  "fs-rep-sdf",
 ]
@@ -1012,7 +1026,9 @@ dependencies = [
  "fs-modal",
  "fs-phs",
  "fs-ports",
+ "fs-simd",
  "fs-solver",
+ "fs-sparse",
  "fs-time",
  "fs-tribo",
 ]
@@ -1025,6 +1041,7 @@ dependencies = [
  "fs-exec",
  "fs-ga",
  "fs-geom",
+ "fs-io",
  "fs-la",
  "fs-matdb",
  "fs-material",
@@ -1032,6 +1049,7 @@ dependencies = [
  "fs-mbd",
  "fs-qty",
  "fs-query",
+ "fs-rep-mesh",
  "fs-thermal",
  "fs-time",
  "fs-tribo",
@@ -1177,11 +1195,13 @@ dependencies = [
  "fs-exec",
  "fs-geom",
  "fs-ivl",
+ "fs-math",
  "fs-mesh",
  "fs-obs",
  "fs-rep-frep",
  "fs-rep-mesh",
  "fs-rep-sdf",
+ "fs-simd",
 ]
 
 [[package]]
@@ -1245,6 +1265,7 @@ dependencies = [
 name = "fs-rep-nurbs"
 version = "0.0.1"
 dependencies = [
+ "fs-alloc",
  "fs-evidence",
  "fs-exec",
  "fs-geom",
@@ -1446,6 +1467,22 @@ dependencies = [
  "fs-la",
  "fs-material",
  "fs-math",
+]
+
+[[package]]
+name = "fs-vvreg"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
+ "fs-evidence",
+ "fs-qty",
+]
+
+[[package]]
+name = "fs-wedge"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
 ]
 
 [[package]]

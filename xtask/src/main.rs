@@ -18,6 +18,7 @@
 //! - `check-obs-events` — committed *.events.jsonl fixtures are schema-valid fs-obs lines (bead huq.16).
 //! - `check-casual-print` — core libraries cannot create untyped stdout/stderr truth paths (bead i94v.7.3.3).
 //! - `check-terminology` — enforce the repository's sole-branch vocabulary policy.
+//! - `check-standalone-locks` — resolve every tracked nested Cargo.lock with locked metadata.
 //! - `check-goldens`  — golden hashes declare upstream couplings; drift re-freezes deliberately (bead y4pt).
 //! - `check-identities` — identity schemas classify fields and link mutation coverage (bead iu5l).
 //! - `check-state-charters` — workspace solver-state charter collision check (bead sj31i.52.5.2.1).
@@ -1538,6 +1539,89 @@ fn terminology_scans_path(path: &str) -> bool {
                     | "yml"
             )
         })
+}
+
+const STANDALONE_LOCKS: &str = "standalone-locks";
+
+fn standalone_locks(root: &Path) -> Result<Vec<PathBuf>, String> {
+    if root.join(".git").try_exists().map_err(|e| e.to_string())? {
+        let paths = git_out(root, &["ls-files", "-z", "--", "*/Cargo.lock"])?;
+        return Ok(paths.split_terminator('\0').map(PathBuf::from).collect());
+    }
+
+    // A clean source export has no index. Walk the exported directories,
+    // excluding local build products, without following sibling symlinks.
+    let mut dirs = vec![PathBuf::new()];
+    let mut locks = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        let entries = std::fs::read_dir(root.join(&dir))
+            .map_err(|e| format!("cannot inventory {}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            if kind.is_dir() && name != "target" && name != "node_modules" && name != ".git" {
+                dirs.push(dir.join(name));
+            } else if kind.is_file() && name == "Cargo.lock" && !dir.as_os_str().is_empty() {
+                locks.push(dir.join(name));
+            }
+        }
+    }
+    locks.sort();
+    Ok(locks)
+}
+
+fn check_standalone_locks(root: &Path, notes: &mut Vec<PolicyNote>) -> Vec<Violation> {
+    let violation = |path: &Path, detail| Violation {
+        check: STANDALONE_LOCKS,
+        crate_name: path.display().to_string(),
+        detail,
+    };
+    let locks = match standalone_locks(root) {
+        Ok(locks) if locks.is_empty() => {
+            return vec![violation(root, "no standalone locks found".to_string())];
+        }
+        Ok(locks) => locks,
+        Err(error) => return vec![violation(root, error)],
+    };
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut violations = Vec::new();
+    for lock in &locks {
+        // --no-deps skips lock resolution and misses changed transitive path edges.
+        let result = std::process::Command::new(&cargo)
+            .current_dir(root)
+            .args([
+                "metadata",
+                "--format-version",
+                "1",
+                "--locked",
+                "--manifest-path",
+            ])
+            .arg(lock.with_file_name("Cargo.toml"))
+            .stdout(std::process::Stdio::null())
+            .output();
+        let detail = match result {
+            Ok(output) if output.status.success() => continue,
+            Ok(output) => format!(
+                "cargo metadata --locked exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+            Err(error) => format!("cannot run cargo metadata --locked: {error}"),
+        };
+        violations.push(violation(lock, detail));
+    }
+    notes.push(PolicyNote {
+        check: STANDALONE_LOCKS,
+        crate_name: "<repo>".to_string(),
+        verdict: "note",
+        detail: format!(
+            "{} of {} locks resolved",
+            locks.len() - violations.len(),
+            locks.len()
+        ),
+    });
+    violations
 }
 
 fn tracked_terminology_sources(root: &Path) -> Result<BTreeMap<String, String>, String> {
@@ -8575,6 +8659,10 @@ fn main() -> ExitCode {
     let (violations, checks): (Vec<Violation>, Vec<&str>) = match cmd.as_str() {
         "check-layers" => (check_layers(&manifests), vec!["layers"]),
         "check-deps" => (check_deps(&manifests), vec!["dependency-policy"]),
+        "check-standalone-locks" => (
+            check_standalone_locks(&root, &mut policy_notes),
+            vec![STANDALONE_LOCKS],
+        ),
         "check-contracts" => {
             let mut v = check_contracts(&manifests);
             let (layout, notes) =
@@ -8730,6 +8818,7 @@ fn main() -> ExitCode {
             let manifest_report = manifest_fixture::check_manifest_fixture(&root);
             v.extend(manifest_report.violations);
             policy_notes = manifest_report.decisions;
+            v.extend(check_standalone_locks(&root, &mut policy_notes));
             let docs_report = claims::check_docs(&root);
             v.extend(docs_report.violations);
             policy_notes.extend(docs_report.decisions);
@@ -8783,6 +8872,7 @@ fn main() -> ExitCode {
                 vec![
                     "layers",
                     "dependency-policy",
+                    STANDALONE_LOCKS,
                     "contracts",
                     contract_layout::PARTS_CHECK,
                     contract_layout::SHRINK_CHECK,
@@ -8828,7 +8918,7 @@ fn main() -> ExitCode {
         }
         other => {
             eprintln!(
-                "unknown command {other:?}; use check-layers|check-deps|check-contracts|\
+                "unknown command {other:?}; use check-layers|check-deps|check-standalone-locks|check-contracts|\
                  check-unsafe|check-powi|check-obs-events|check-casual-print|check-terminology|\
                  check-goldens|check-docs|check-claims|check-closures|check-maturity|check-instrument-claims|check-kitchen-claims|check-critical-path|check-moonshots|check-claim-integrity|check-schemas|check-consolidation|check-program-metrics|\
                  check-identities|check-state-charters|check-manifest-fixture|check-constellation-assessment|check-constellation-drift|check-oracle-determinism|check-source-manifest|check-vv-scorecard|check-color-admission|check-no-promotion|check-citable-producers|check-apps|\

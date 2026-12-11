@@ -813,11 +813,13 @@ dependencies = [
  "fs-exec",
  "fs-geom",
  "fs-ivl",
+ "fs-math",
  "fs-mesh",
  "fs-obs",
  "fs-rep-frep",
  "fs-rep-mesh",
  "fs-rep-sdf",
+ "fs-simd",
 ]
 
 [[package]]
@@ -856,6 +858,7 @@ dependencies = [
 name = "fs-rep-nurbs"
 version = "0.0.1"
 dependencies = [
+ "fs-alloc",
  "fs-evidence",
  "fs-exec",
  "fs-geom",
