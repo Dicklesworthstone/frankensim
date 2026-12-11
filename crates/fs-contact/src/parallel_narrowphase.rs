@@ -464,6 +464,7 @@ where
     P: Sync,
     T: Copy + Send,
     E: Send,
+    S: Send,
     InitS: Fn() -> S + Sync,
     Eval: Fn(usize, &P, &mut S, &mut [T]) -> Result<usize, E> + Sync,
 {
@@ -499,7 +500,7 @@ where
         }
     } else {
         let gate = cx.cancel_gate();
-        let chunks: Vec<Mutex<Option<(usize, &mut [Out], &mut [usize])>>> = slots
+        let chunks: Vec<Mutex<Option<(usize, &mut [T], &mut [usize])>>> = slots
             .chunks_mut(chunk * max_per_pair)
             .zip(counts.chunks_mut(chunk))
             .enumerate()
