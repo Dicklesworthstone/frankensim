@@ -3052,20 +3052,30 @@ impl LoadedRoboticsScene {
         Ok(())
     }
 
-    /// Build a delayed/multi-rate [`RoboticsSensorBank`] mirroring every lowered
-    /// sensor in [`Self::sensor_bank`] (preserving MJCF `cutoff` and outer-only
-    /// Gaussian `noise` metadata under caller-supplied `noise_provenance`) seeded
-    /// with the world's current sensor readouts at `self.world.time_s()`.
-    ///
-    /// When `default_sampling` is `Some(sampling)`, every channel receives that
-    /// history ring, delay, cadence, and interpolation configuration.
-    pub fn build_delayed_sensor_bank(
-        &mut self,
+    /// Returns `true` when any declared MJCF `<sensor>` specifies a non-zero
+    /// transport delay, history ring (`nsample > 0`), sampling `interval`,
+    /// interpolation mode, or positive Gaussian `noise`.
+    #[must_use]
+    pub fn has_mjcf_sensor_history_or_noise(&self) -> bool {
+        self.sensor_specs.iter().any(|s| {
+            let has_noise = s.noise.is_some_and(|sd| sd > 0.0);
+            let has_sampling = matches!(
+                parse_mjcf_sensor_sampling(s, self.default_dt_s),
+                Ok(XmlSensorSampling::Configured(_))
+            );
+            has_noise || has_sampling
+        })
+    }
+
+    /// Build [`RoboticsSensorSpec`] descriptors mirroring every lowered sensor in
+    /// [`Self::sensor_bank`], preserving per-sensor MJCF `cutoff`, `nsample`/`delay`/
+    /// `interval`/`interp` (falling back to `default_sampling` unless `nsample="0"`),
+    /// and outer-only Gaussian `noise` metadata.
+    pub(crate) fn build_delayed_sensor_specs(
+        &self,
         default_sampling: Option<SensorSamplingSpec>,
         noise_provenance: &str,
-    ) -> Result<RoboticsSensorBank, RoboticsImportError> {
-        let mut initial = vec![0.0_f64; self.sensor_bank.total_dim];
-        self.evaluate_sensors(&mut initial)?;
+    ) -> Result<Vec<RoboticsSensorSpec>, RoboticsImportError> {
         let mut specs = Vec::with_capacity(self.sensor_bank.bindings.len());
         for (idx, binding) in self.sensor_bank.bindings.iter().enumerate() {
             let name = self
@@ -3109,6 +3119,25 @@ impl LoadedRoboticsScene {
             }
             specs.push(spec);
         }
+        Ok(specs)
+    }
+
+    /// Build a delayed/multi-rate [`RoboticsSensorBank`] mirroring every lowered
+    /// sensor in [`Self::sensor_bank`] (preserving MJCF `cutoff` and outer-only
+    /// Gaussian `noise` metadata under caller-supplied `noise_provenance`) seeded
+    /// with the world's current sensor readouts at `self.world.time_s()`.
+    ///
+    /// When `default_sampling` is `Some(sampling)`, every channel receives that
+    /// history ring, delay, cadence, and interpolation configuration unless the
+    /// sensor explicitly declares its own MJCF sampling attributes or `nsample="0"`.
+    pub fn build_delayed_sensor_bank(
+        &mut self,
+        default_sampling: Option<SensorSamplingSpec>,
+        noise_provenance: &str,
+    ) -> Result<RoboticsSensorBank, RoboticsImportError> {
+        let mut initial = vec![0.0_f64; self.sensor_bank.total_dim];
+        self.evaluate_sensors(&mut initial)?;
+        let specs = self.build_delayed_sensor_specs(default_sampling, noise_provenance)?;
         Ok(RoboticsSensorBank::new(
             specs,
             self.world.time_s(),

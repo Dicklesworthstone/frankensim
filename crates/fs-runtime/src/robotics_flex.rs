@@ -33,6 +33,7 @@ use fs_contact::flex_passive_contact::{
     FlexContactSide, FlexPassiveContactSpec, WeightedNode3, flex_contact_al_multiplier_update,
     flex_contact_effective_mass,
 };
+use fs_control::sim_control::{OuControlNoise, SimControlError};
 use fs_query::sdf::SdfGeometry;
 use fs_ga::{Se3, Vec3};
 use fs_io::mjcf::{MjcfBody, MjcfDocument, MjcfFlexComp, MjcfParseOptions};
@@ -44,6 +45,7 @@ use fs_mbd_material::flexcomp_lower::{
     CompiledMjcfFlexComp, FlexCompLowerError, compile_mjcf_document_flexcomps_any,
 };
 use fs_query::primitives::{ColliderPose, ColliderShape, ContactPoint, ContactQuery};
+use fs_scenario::sensor::SensorSamplingSpec;
 pub use fs_solid::cavity_gas::{CavityGasState, PolytropicGasCard};
 use fs_solid::cavity_gas::{ClosedCavityMesh, cavity_volume_and_grad_into};
 use fs_solid::flex_contact_step::{
@@ -56,14 +58,15 @@ use crate::robotics_import::{
     CameraFrame, CameraOutputMask, LoadedRoboticsScene, RoboticsImportError, RoboticsImportOptions,
     RoboticsSceneCheckpoint, StereoCameraPair, ZipReadLimits,
 };
+use crate::robotics_sensors::RoboticsSensorBank;
 
 /// Base segmentation `geom_id` offset assigned to `<flexcomp>` deformables in
 /// [`LoadedFlexRoboticsScene::render_camera_channels`] (`geom_id = FLEX_SEGMENTATION_ID_OFFSET + flex_idx`).
 pub const FLEX_SEGMENTATION_ID_OFFSET: i32 = 1_000_000;
 use crate::robotics_world::{
     ContactRegime, DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind,
-    DebugScene, RoboticsWorld, RoboticsWorldError, TactileRigidPose, WorldCommand, WorldShape,
-    WorldStepReport, se3_to_collider_pose,
+    DebugScene, FrictionMix, RoboticsWorld, RoboticsWorldError, TactileRigidPose, WorldCommand,
+    WorldShape, WorldStepReport, se3_to_collider_pose,
 };
 use crate::tactile::{TouchGridContact, TouchGridReceipt, TouchGridSensor};
 
@@ -755,6 +758,58 @@ impl LoadedFlexRoboticsScene {
     #[must_use]
     pub fn flex_compiled(&self, flex_idx: usize) -> Option<&CompiledMjcfFlexComp> {
         self.flexcomps.get(flex_idx)
+    }
+
+    /// Live Coulomb contact friction coefficient `mu >= 0` of `<flexcomp>` `flex_idx`.
+    #[must_use]
+    pub fn flex_friction(&self, flex_idx: usize) -> Option<f64> {
+        self.flexcomps.get(flex_idx).map(Self::flexcomp_friction_coeff)
+    }
+
+    /// Update the live Coulomb contact friction coefficient `mu >= 0` of `<flexcomp>`
+    /// `flex_idx` at runtime (for SysID or Domain Randomization).
+    ///
+    /// Persists across [`Self::reset_to_neutral`] / [`Self::reset_to_keyframe`] episode
+    /// resets and is captured/restored with 0-ULP fidelity by
+    /// [`Self::checkpoint_full`] / [`Self::restore_full`].
+    pub fn set_flex_friction(
+        &mut self,
+        flex_idx: usize,
+        friction_coeff: f64,
+    ) -> Result<(), FlexCompRuntimeError> {
+        if !(friction_coeff.is_finite() && friction_coeff >= 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "friction_coeff",
+                detail: format!(
+                    "flex friction_coeff must be finite and >= 0, got {friction_coeff}"
+                ),
+            });
+        }
+        let n = self.flexcomps.len();
+        let fc = self.flexcomps.get_mut(flex_idx).ok_or_else(|| {
+            FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!("flex_idx {flex_idx} out of range (nflex={n})"),
+            }
+        })?;
+        Self::set_flexcomp_friction_coeff(fc, friction_coeff);
+        Ok(())
+    }
+
+    fn flexcomp_friction_coeff(fc: &CompiledMjcfFlexComp) -> f64 {
+        match fc {
+            CompiledMjcfFlexComp::Solid3d(s) => s.friction_coeff,
+            CompiledMjcfFlexComp::Shell2d(s) => s.friction_coeff,
+            CompiledMjcfFlexComp::Rod1d(r) => r.friction_coeff,
+        }
+    }
+
+    fn set_flexcomp_friction_coeff(fc: &mut CompiledMjcfFlexComp, friction_coeff: f64) {
+        match fc {
+            CompiledMjcfFlexComp::Solid3d(s) => s.friction_coeff = friction_coeff,
+            CompiledMjcfFlexComp::Shell2d(s) => s.friction_coeff = friction_coeff,
+            CompiledMjcfFlexComp::Rod1d(r) => r.friction_coeff = friction_coeff,
+        }
     }
 
     /// Per-flexcomp step receipts from the most recent coupled step.
@@ -1837,6 +1892,40 @@ impl LoadedFlexRoboticsScene {
         Ok(())
     }
 
+    /// Build a deformable-aware delayed/multi-rate [`RoboticsSensorBank`] mirroring every
+    /// declared MJCF `<sensor>` (preserving per-sensor `cutoff`, `nsample`/`delay`/
+    /// `interval`/`interp`, and outer-only Gaussian `noise` metadata) seeded with this
+    /// scene's live deformable+rigid sensor readouts at `self.time_s()`.
+    pub fn build_delayed_sensor_bank(
+        &mut self,
+        default_sampling: Option<SensorSamplingSpec>,
+        noise_provenance: &str,
+    ) -> Result<RoboticsSensorBank, FlexCompRuntimeError> {
+        let mut initial = vec![0.0_f64; self.scene.sensor_bank.total_dim];
+        self.evaluate_sensors(&mut initial)?;
+        let specs = self
+            .scene
+            .build_delayed_sensor_specs(default_sampling, noise_provenance)?;
+        let bank = RoboticsSensorBank::new(specs, self.scene.world.time_s(), &initial)
+            .map_err(RoboticsImportError::from)?;
+        Ok(bank)
+    }
+
+    /// Evaluate all rigid + deformable sensors (including `<touch>` and `<rangefinder>`
+    /// against live 1D/2D/3D `<flexcomp>` deformables) and record the noiseless readouts
+    /// into `bank` at `self.time_s()`.
+    pub fn record_sensor_bank(
+        &mut self,
+        bank: &mut RoboticsSensorBank,
+    ) -> Result<usize, FlexCompRuntimeError> {
+        let mut raw = vec![0.0_f64; self.scene.sensor_bank.total_dim];
+        self.evaluate_sensors(&mut raw)?;
+        let written = bank
+            .record_all(self.scene.world.time_s(), &raw)
+            .map_err(RoboticsImportError::from)?;
+        Ok(written)
+    }
+
     /// Evaluate a spherical foveal [`TouchGridSensor`] anchored at named MJCF `<site>`
     /// against BOTH active rigid contacts (`scene.world.last_contacts()`) AND realized
     /// deformable-vs-rigid contacts (`self.last_flex_contacts`).
@@ -2003,9 +2092,17 @@ impl LoadedFlexRoboticsScene {
     }
 
     fn reset_flex_state_only(&mut self) -> Result<(), FlexCompRuntimeError> {
+        let saved_frictions: Vec<f64> = self
+            .flexcomps
+            .iter()
+            .map(Self::flexcomp_friction_coeff)
+            .collect();
         self.flexcomps = self.initial_flexcomps.clone();
         let g = self.scene.world.config().gravity_world;
         Self::apply_gravity_to_flexcomps(&mut self.flexcomps, g);
+        for (fc, mu) in self.flexcomps.iter_mut().zip(saved_frictions.into_iter()) {
+            Self::set_flexcomp_friction_coeff(fc, mu);
+        }
         self.al_multipliers.clear();
         self.self_al_multipliers.clear();
         self.flex_flex_al_multipliers.clear();
@@ -2154,6 +2251,49 @@ impl LoadedFlexRoboticsScene {
     ) -> Result<LoadedFlexStepReport, FlexCompRuntimeError> {
         let dt_s = self.scene.default_dt_s;
         self.step_ctrl(dt_s, ctrl)
+    }
+
+    /// Advance all `<flexcomp>` deformables, compiled actuators, and the rigid articulated
+    /// world by `dt_s` under `base_ctrl` perturbed by deterministic correlated
+    /// Ornstein–Uhlenbeck exploration noise ([`OuControlNoise`]).
+    ///
+    /// Validates `dt_s`, `base_ctrl`, and `noise.dim()` before sampling so invalid calls
+    /// never advance `noise`.
+    pub fn step_ctrl_with_ou_noise(
+        &mut self,
+        dt_s: f64,
+        base_ctrl: &[f64],
+        noise: &mut OuControlNoise,
+    ) -> Result<LoadedFlexStepReport, FlexCompRuntimeError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("step_ctrl_with_ou_noise dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let nu = self.scene.actuators.len();
+        if base_ctrl.len() != nu {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "ctrl",
+                detail: format!("expected length {nu}, got {}", base_ctrl.len()),
+            });
+        }
+        if base_ctrl.iter().any(|v| !v.is_finite()) {
+            return Err(FlexCompRuntimeError::Import(
+                RoboticsImportError::SimControl(SimControlError::NonFinite { field: "base_ctrl" }),
+            ));
+        }
+        if nu == 0 {
+            return self.step_ctrl(dt_s, base_ctrl);
+        }
+        let mut noisy = vec![0.0_f64; nu];
+        noise
+            .sample_into(dt_s, &mut noisy)
+            .map_err(|e| FlexCompRuntimeError::Import(RoboticsImportError::SimControl(e)))?;
+        for (dst, &b) in noisy.iter_mut().zip(base_ctrl.iter()) {
+            *dst += b;
+        }
+        self.step_ctrl(dt_s, &noisy)
     }
 
     fn sync_pinned_nodes_to_owners(&mut self, dt_s: f64) -> Result<(), FlexCompRuntimeError> {
@@ -2374,6 +2514,14 @@ impl LoadedFlexRoboticsScene {
             8
         ];
 
+        let friction_mix = self.scene.world.config().friction_mix;
+        let combine_mu = |a: f64, b: f64| -> f64 {
+            match friction_mix {
+                FrictionMix::Max => a.max(b),
+                FrictionMix::Geometric => det::sqrt((a * b).max(0.0)),
+            }
+        };
+
         // 1. Flex-vs-Rigid contacts + 2D-Shell L8 dynamic-BVH self-collision contacts.
         for fi in 0..n_flex {
             let (contact_radius_m, contact_margin_m, flex_mu, n_nodes, n_dyn, total_dyn_mass, _) =
@@ -2517,7 +2665,7 @@ impl LoadedFlexRoboticsScene {
                         gap_m,
                         lambda_n: lam_old,
                         rel_vel_m_s: rel_vel,
-                        friction_mu: flex_mu.max(snap.friction_mu),
+                        friction_mu: combine_mu(flex_mu, snap.friction_mu),
                         pair_multiplicity: mult,
                     });
                     per_flex_rigid_meta[fi].push(ActiveNodeContact {
@@ -2789,7 +2937,7 @@ impl LoadedFlexRoboticsScene {
                         let (r_j, m_j, mu_j, n_j, nd_j, tm_j, _) = flex_meta[fj];
                         let sum_r = r_i + r_j;
                         let margin = m_i.max(m_j);
-                        let mu_pair = mu_i.max(mu_j);
+                        let mu_pair = combine_mu(mu_i, mu_j);
                         let mult_i = nd_i.max(1);
                         let quad_i = if nd_i > 0 { 1.0 / (nd_i as f64) } else { 1.0 };
                         let mult_j = nd_j.max(1);
@@ -2928,7 +3076,7 @@ impl LoadedFlexRoboticsScene {
                         }
                         let sum_r = r_v + r_r;
                         let margin = m_v.max(m_r);
-                        let mu_pair = mu_v.max(mu_r);
+                        let mu_pair = combine_mu(mu_v, mu_r);
                         let mult_v = nd_v.max(1);
                         let quad_v = if nd_v > 0 { 1.0 / (nd_v as f64) } else { 1.0 };
                         let mult_r = nd_r.max(1);
@@ -3063,7 +3211,7 @@ impl LoadedFlexRoboticsScene {
                         let (r_t, m_t, mu_t, _, nd_t, tm_t, t_is_shell) = flex_meta[t_flex];
                         let sum_r = r_v + r_t;
                         let margin = m_v.max(m_t);
-                        let mu_pair = mu_v.max(mu_t);
+                        let mu_pair = combine_mu(mu_v, mu_t);
                         let tris_t = &self.surface_triangles[t_flex];
                         if tris_t.is_empty() {
                             continue;
@@ -6453,5 +6601,123 @@ mod tests {
         assert_eq!(flex_scene.flex_positions(1).unwrap(), final_top.as_slice());
         assert_eq!(flex_scene.flex_positions(3).unwrap(), final_cloth.as_slice());
         assert_eq!(flex_scene.flex_positions(4).unwrap(), final_loop.as_slice());
+    }
+
+    #[test]
+    fn flex_delayed_sensor_bank_ou_noise_and_live_friction_mutator() {
+        let xml = r#"
+<mujoco model="flex_delayed_ou_friction">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="ramp" type="plane" pos="0 0 0" quat="0.98078528 0 0.19509032 0" size="5 5 0.1" friction="0.02 0.005 0.0001"/>
+    <site name="rf_site" pos="0 0 0.45" quat="0 1 0 0" size="0.01"/>
+    <body name="arm" pos="1.5 0 0.6">
+      <joint name="j_arm" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+      <geom name="arm_ball" type="sphere" size="0.04"/>
+    </body>
+    <flexcomp name="block" type="grid" dim="3" count="2 2 2"
+              spacing="0.05 0.05 0.05" pos="0 0 0.055" mass="0.3"
+              radius="0.005" dof="full">
+      <elasticity young="4.0e4" poisson="0.3" damping="0.02"/>
+      <contact friction="0.8"/>
+    </flexcomp>
+  </worldbody>
+  <actuator>
+    <motor name="m_arm" joint="j_arm" gear="2.0"/>
+  </actuator>
+  <sensor>
+    <rangefinder name="rf_del" site="rf_site" nsample="12" delay="0.015" interval="0.005" interp="linear" noise="0.002"/>
+    <jointpos name="s_arm" joint="j_arm"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut hi_fric = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load high-friction flex scene");
+        assert!((hi_fric.flex_friction(0).unwrap() - 0.8).abs() < 1.0e-12);
+        assert!(hi_fric.set_flex_friction(0, -0.1).is_err());
+
+        // Capture checkpoint before mutating friction, mutate to slippery mu=0.05, verify
+        // persistence across reset_to_neutral AND exact rollback under restore_full!
+        let cp_init = hi_fric.checkpoint_full();
+        hi_fric.set_flex_friction(0, 0.05).expect("set low flex friction");
+        assert!((hi_fric.flex_friction(0).unwrap() - 0.05).abs() < 1.0e-12);
+        hi_fric.reset_to_neutral().expect("reset preserves DR flex friction");
+        assert!((hi_fric.flex_friction(0).unwrap() - 0.05).abs() < 1.0e-12);
+
+        let lo_fric = hi_fric.checkpoint_full();
+        hi_fric.restore_full(&cp_init).expect("restore restores mu=0.8");
+        assert!((hi_fric.flex_friction(0).unwrap() - 0.8).abs() < 1.0e-12);
+
+        // Build deformable-aware delayed sensor bank on hi_fric (sees rangefinder hit on 3D block!).
+        let mut bank = hi_fric
+            .build_delayed_sensor_bank(None, "flex-delayed-test")
+            .expect("build deformable delayed bank");
+        let mut ou1 = OuControlNoise::new(1, 0.05, 0.5, 12345).expect("ou1");
+        let mut ou2 = OuControlNoise::new(1, 0.05, 0.5, 12345).expect("ou2");
+
+        // Compare high-friction (0.8) vs low-friction (0.05) soft block sliding down tilted ramp.
+        let mut slippery = LoadedFlexRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load slippery copy");
+        slippery.restore_full(&lo_fric).expect("apply low-friction checkpoint");
+
+        for _ in 0..45 {
+            hi_fric
+                .step_ctrl_with_ou_noise(0.005, &[0.0], &mut ou1)
+                .expect("step hi_fric OU");
+            hi_fric
+                .record_sensor_bank(&mut bank)
+                .expect("record deformable sensor bank");
+            slippery
+                .step_ctrl_with_ou_noise(0.005, &[0.0], &mut ou2)
+                .expect("step slippery OU");
+        }
+        let com_hi = hi_fric.flex_center_of_mass(0).unwrap();
+        let com_lo = slippery.flex_center_of_mass(0).unwrap();
+        assert!(
+            com_lo[0] > com_hi[0] + 0.01,
+            "slippery mu=0.05 soft block ({}) must slide further down +x ramp than mu=0.8 ({})",
+            com_lo[0],
+            com_hi[0]
+        );
+        // Identical OU seeds on identical rigid arm must match bit-for-bit!
+        assert_eq!(hi_fric.scene.world.qpos()[0], slippery.scene.world.qpos()[0]);
+        assert!(hi_fric.scene.world.qpos()[0].abs() > 1.0e-4, "OU noise must excite arm");
+
+        // Deformable rangefinder delayed readout must differ from live readout AND noisy readout
+        // must be reproducible for identical (run_id, step) and distinct for different seeds!
+        let mut live = [0.0_f64; 2];
+        hi_fric.evaluate_sensors(&mut live).expect("live flex sensors");
+        let t_now = hi_fric.scene.world.time_s();
+        let mut delayed = [0.0_f64; 2];
+        bank.read_delayed(t_now, &mut delayed)
+            .expect("read delayed flex sensors");
+        assert!(
+            live[0] > 0.0 && delayed[0] > 0.0 && (live[0] - delayed[0]).abs() > 1.0e-4,
+            "delayed deformable rangefinder ({}) must lag live reading ({})",
+            delayed[0],
+            live[0]
+        );
+        let mut noisy_a = [0.0_f64; 2];
+        let mut noisy_b = [0.0_f64; 2];
+        let mut noisy_c = [0.0_f64; 2];
+        bank.read_delayed_noisy(t_now, 77, 1, &mut noisy_a)
+            .expect("noisy a");
+        bank.read_delayed_noisy(t_now, 77, 1, &mut noisy_b)
+            .expect("noisy b");
+        bank.read_delayed_noisy(t_now, 78, 1, &mut noisy_c)
+            .expect("noisy c");
+        assert_eq!(noisy_a, noisy_b);
+        assert_ne!(noisy_a[0], delayed[0]);
+        assert_ne!(noisy_a[0], noisy_c[0]);
     }
 }

@@ -27,17 +27,20 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use fs_control::sim_control::OuControlNoise;
 use fs_ga::Se3;
 use fs_io::mjcf::MjcfParseOptions;
 use fs_io::urdf::UrdfParseOptions;
 use fs_mbd::articulated::fluid::FluidMedium;
 use fs_mbd_material::robot_import::{ImportedRobotModel, RobotImportOptions, import_urdf_str};
+use fs_scenario::sensor::SensorSamplingSpec;
 
 use crate::robotics_import::{
     CameraFrame, CameraOutputMask, LoadedRoboticsScene, RoboticsImportError, RoboticsImportOptions,
     RoboticsSceneCheckpoint, StereoCameraPair, ZipReadLimits, parse_and_lower_mjcf_with_assets,
     parse_and_lower_mjz,
 };
+use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world::{
     GeomSurfaceVelocity, InverseDynamicsJacobians, InverseFdConfig, SpatialJacobian,
     TransitionFdConfig, TransitionLinearization, WorldFwdInvAudit, WorldParitySnapshot,
@@ -73,6 +76,11 @@ pub struct DomainRandomizationSpec {
     pub actuator_gains: Vec<(String, f64)>,
     /// Named actuator velocity damping overrides `(actuator_name, kv >= 0)`.
     pub actuator_kvs: Vec<(String, f64)>,
+    /// Named `<flexcomp>` deformable Coulomb friction overrides `(flex_name, mu >= 0)`.
+    ///
+    /// Applied on [`crate::robotics_flex::LoadedFlexRoboticsScene`]; refused fail-closed on
+    /// rigid-only [`LoadedRoboticsScene::apply_to_scene`].
+    pub flex_frictions: Vec<(String, f64)>,
 }
 
 impl DomainRandomizationSpec {
@@ -87,6 +95,7 @@ impl DomainRandomizationSpec {
             && self.geom_surface_velocities.is_empty()
             && self.actuator_gains.is_empty()
             && self.actuator_kvs.is_empty()
+            && self.flex_frictions.is_empty()
     }
 
     /// Set world gravity `[gx, gy, gz]` `[m/s^2]`.
@@ -151,6 +160,13 @@ impl DomainRandomizationSpec {
     #[must_use]
     pub fn with_actuator_kv(mut self, actuator_name: impl Into<String>, kv: f64) -> Self {
         self.actuator_kvs.push((actuator_name.into(), kv));
+        self
+    }
+
+    /// Append a named `<flexcomp>` deformable Coulomb friction override (`mu >= 0`).
+    #[must_use]
+    pub fn with_flex_friction(mut self, flex_name: impl Into<String>, mu: f64) -> Self {
+        self.flex_frictions.push((flex_name.into(), mu));
         self
     }
 
@@ -224,6 +240,12 @@ impl DomainRandomizationSpec {
                     }
                 })?;
                 scene.set_actuator_kv(aidx, *kv)?;
+            }
+            if let Some((flex_name, _)) = self.flex_frictions.first() {
+                return Err(RoboticsImportError::UnresolvedContactReference {
+                    context: "domain_randomization.flex_friction",
+                    name: flex_name.clone(),
+                });
             }
             Ok(())
         })();
@@ -928,6 +950,151 @@ impl LoadedRoboticsSceneBatch {
             .into_iter()
             .map(SceneBatchOutcome::into_step_and_observe)
             .collect())
+    }
+
+    /// Advance every non-quarantined environment by `dt_s` under `base_ctrls` perturbed
+    /// by per-environment deterministic Ornstein–Uhlenbeck exploration noise
+    /// ([`OuControlNoise`]) on the persistent worker pool.
+    ///
+    /// Validates `dt_s`, slice lengths, and channel dimensions before advancing any RNG.
+    /// Quarantined environments do not advance their noise state.
+    pub fn step_ctrl_with_ou_noise_all(
+        &mut self,
+        dt_s: f64,
+        base_ctrls: &[Vec<f64>],
+        noises: &mut [OuControlNoise],
+    ) -> Result<Vec<Result<WorldStepReport, RoboticsImportError>>, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let n = self.env_count();
+        if base_ctrls.len() != n {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "base_ctrls",
+                detail: format!("expected {n} control vectors, got {}", base_ctrls.len()),
+            });
+        }
+        if noises.len() != n {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "noises",
+                detail: format!("expected {n} OuControlNoise instances, got {}", noises.len()),
+            });
+        }
+        for i in 0..n {
+            if self.quarantined[i] || base_ctrls[i].is_empty() {
+                continue;
+            }
+            if noises[i].state().len() != base_ctrls[i].len() {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "noises",
+                    detail: format!(
+                        "env {i} noise dim {} does not match base_ctrl len {}",
+                        noises[i].state().len(),
+                        base_ctrls[i].len()
+                    ),
+                });
+            }
+        }
+        let mut noisy_ctrls = Vec::with_capacity(n);
+        for i in 0..n {
+            let base = &base_ctrls[i];
+            if self.quarantined[i] || base.is_empty() || !base.iter().all(|v| v.is_finite()) {
+                noisy_ctrls.push(base.clone());
+                continue;
+            }
+            let mut noisy = vec![0.0_f64; base.len()];
+            noises[i]
+                .sample_into(dt_s, &mut noisy)
+                .map_err(RoboticsImportError::SimControl)?;
+            for (dst, &b) in noisy.iter_mut().zip(base.iter()) {
+                *dst += b;
+            }
+            noisy_ctrls.push(noisy);
+        }
+        self.step_ctrl_all(dt_s, &noisy_ctrls)
+    }
+
+    /// Build one per-environment delayed/multi-rate [`RoboticsSensorBank`] mirroring each
+    /// environment's declared MJCF `<sensor>` attributes (`nsample`/`delay`/`interval`/
+    /// `interp`/`noise`/`cutoff`), seeded with each environment's current sensor readouts.
+    pub fn build_delayed_sensor_banks_all(
+        &mut self,
+        default_sampling: Option<SensorSamplingSpec>,
+        noise_provenance: &str,
+    ) -> Vec<Result<RoboticsSensorBank, RoboticsImportError>> {
+        let n = self.env_count();
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            if self.quarantined[i] {
+                out.push(Err(quarantined_err()));
+                continue;
+            }
+            let res = self.with_scene_mut(i, |sc| {
+                sc.build_delayed_sensor_bank(default_sampling, noise_provenance)
+            });
+            out.push(match res {
+                Ok(inner) => inner,
+                Err(err) => Err(err),
+            });
+        }
+        out
+    }
+
+    /// Fused single-barrier RL hot loop with delayed/multi-rate/noisy observations:
+    /// advances every non-quarantined environment by `dt_s` under `ctrls` in parallel,
+    /// records each environment's live sensor readout into `banks[env_id]`, and reads
+    /// back delayed observations (`read_delayed` when `noise_key` is `None`, or
+    /// deterministic Philox `read_delayed_noisy` with per-env `run_id = base_run_id + env_id`
+    /// when `noise_key = Some((base_run_id, step))`).
+    pub fn step_ctrl_and_observe_delayed_all(
+        &mut self,
+        dt_s: f64,
+        ctrls: &[Vec<f64>],
+        banks: &mut [RoboticsSensorBank],
+        noise_key: Option<(u64, u64)>,
+    ) -> Result<Vec<Result<(WorldStepReport, Vec<f64>), RoboticsImportError>>, RoboticsImportError>
+    {
+        let n = self.env_count();
+        if banks.len() != n {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "banks",
+                detail: format!("expected {n} sensor banks, got {}", banks.len()),
+            });
+        }
+        let raw_outcomes = self.step_ctrl_and_observe_all(dt_s, ctrls)?;
+        let mut out = Vec::with_capacity(n);
+        for (env_id, (outcome, bank)) in raw_outcomes.into_iter().zip(banks.iter_mut()).enumerate() {
+            match outcome {
+                Err(err) => out.push(Err(err)),
+                Ok((report, raw)) => {
+                    let t_s = report.time_s;
+                    let rec = bank.record_all(t_s, &raw).map_err(RoboticsImportError::from);
+                    match rec {
+                        Err(err) => out.push(Err(err)),
+                        Ok(_) => {
+                            let mut delayed = vec![0.0_f64; bank.total_dim()];
+                            let read_res = match noise_key {
+                                Some((base_run_id, step)) => bank.read_delayed_noisy(
+                                    t_s,
+                                    base_run_id.wrapping_add(env_id as u64),
+                                    step,
+                                    &mut delayed,
+                                ),
+                                None => bank.read_delayed(t_s, &mut delayed),
+                            };
+                            match read_res {
+                                Ok(_) => out.push(Ok((report, delayed))),
+                                Err(err) => out.push(Err(RoboticsImportError::from(err))),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Fused single-barrier RL manipulation step: update per-environment named mocap
@@ -4081,5 +4248,118 @@ endsolid cube
             assert!((kp - 25.0).abs() < 1.0e-12);
             assert!((kv - 2.0).abs() < 1.0e-12);
         }
+    }
+
+    #[test]
+    fn scene_batch_ou_noise_and_delayed_sensor_bank_1_vs_4_worker_parity() {
+        let xml = r#"
+<mujoco model="batch_delay_ou">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="arm" pos="0 0 1.0">
+      <joint name="j" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+      <geom name="ball" type="sphere" size="0.04"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="m" joint="j" gear="2.0"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_del" joint="j" nsample="16" delay="0.015" interval="0.005" interp="linear" noise="0.01"/>
+    <jointpos name="s_live" joint="j" nsample="0" delay="0"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut b1 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("1-worker batch");
+        let mut b4 = LoadedRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("4-worker batch");
+
+        let mut banks1: Vec<RoboticsSensorBank> = b1
+            .build_delayed_sensor_banks_all(None, "batch-delay-test")
+            .into_iter()
+            .map(|r| r.expect("bank1"))
+            .collect();
+        let mut banks4: Vec<RoboticsSensorBank> = b4
+            .build_delayed_sensor_banks_all(None, "batch-delay-test")
+            .into_iter()
+            .map(|r| r.expect("bank4"))
+            .collect();
+
+        let mut ou1: Vec<OuControlNoise> = (0..4)
+            .map(|i| OuControlNoise::new(1, 0.05, 0.8, 1000 + i as u64).unwrap())
+            .collect();
+        let mut ou4: Vec<OuControlNoise> = (0..4)
+            .map(|i| OuControlNoise::new(1, 0.05, 0.8, 1000 + i as u64).unwrap())
+            .collect();
+
+        let base_ctrls = vec![vec![0.5_f64]; 4];
+        for step in 0..8 {
+            let r1 = b1
+                .step_ctrl_with_ou_noise_all(0.005, &base_ctrls, &mut ou1)
+                .unwrap();
+            let r4 = b4
+                .step_ctrl_with_ou_noise_all(0.005, &base_ctrls, &mut ou4)
+                .unwrap();
+            for e in 0..4 {
+                assert!(r1[e].is_ok() && r4[e].is_ok());
+            }
+            let d1 = b1
+                .step_ctrl_and_observe_delayed_all(0.005, &base_ctrls, &mut banks1, Some((42, step)))
+                .unwrap();
+            let d4 = b4
+                .step_ctrl_and_observe_delayed_all(0.005, &base_ctrls, &mut banks4, Some((42, step)))
+                .unwrap();
+            for e in 0..4 {
+                let (_, o1) = d1[e].as_ref().unwrap();
+                let (_, o4) = d4[e].as_ref().unwrap();
+                assert_eq!(o1, o4, "0-ULP 1-vs-4 parity on delayed noisy obs env {e} step {step}");
+            }
+        }
+
+        // Delayed noiseless sensor lags behind live sensor, and distinct OU seeds diverge envs.
+        let mut q_envs = Vec::new();
+        for e in 0..4 {
+            let t = b4.with_scene(e, |s| s.world.time_s()).unwrap();
+            let mut del = [0.0_f64; 2];
+            banks4[e].read_delayed(t, &mut del).unwrap();
+            assert!(
+                (del[0] - del[1]).abs() > 1.0e-3,
+                "15ms delayed sensor ({}) must lag live sensor ({}) on env {e}",
+                del[0],
+                del[1]
+            );
+            q_envs.push(del[1]);
+        }
+        assert!(q_envs[0] != q_envs[1] && q_envs[1] != q_envs[2]);
+
+        // Rigid-only scene fails closed on flex_frictions override without mutating state.
+        let bad_flex = vec![
+            DomainRandomizationSpec::default()
+                .with_gravity([0.0, 0.0, -1.62])
+                .with_flex_friction("cloth", 0.4);
+            4
+        ];
+        for r in b4.apply_domain_randomization_all(&bad_flex).unwrap() {
+            assert!(r.is_err());
+        }
+        assert_eq!(
+            b4.with_scene(0, |s| s.world.config().gravity_world).unwrap(),
+            [0.0, 0.0, -9.81]
+        );
     }
 }

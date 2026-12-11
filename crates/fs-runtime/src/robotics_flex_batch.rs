@@ -28,20 +28,24 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use fs_control::sim_control::OuControlNoise;
 use fs_ga::Se3;
 use fs_io::mjcf::MjcfParseOptions;
 use fs_mbd::articulated::fluid::FluidMedium;
 use fs_mbd_material::RobotImportOptions;
+use fs_scenario::sensor::SensorSamplingSpec;
 
 use crate::robotics_flex::{
     FlexCompRuntimeError, LoadedFlexRoboticsCheckpoint, LoadedFlexRoboticsScene,
     LoadedFlexStepReport,
 };
 use crate::robotics_import::{
-    CameraFrame, CameraOutputMask, LoadedRoboticsScene, RoboticsImportOptions, StereoCameraPair,
-    ZipReadLimits, parse_and_lower_mjcf_with_source, parse_and_lower_mjz_with_source,
+    CameraFrame, CameraOutputMask, LoadedRoboticsScene, RoboticsImportError, RoboticsImportOptions,
+    StereoCameraPair, ZipReadLimits, parse_and_lower_mjcf_with_source,
+    parse_and_lower_mjz_with_source,
 };
 pub use crate::robotics_scene_batch::DomainRandomizationSpec;
+use crate::robotics_sensors::RoboticsSensorBank;
 use crate::robotics_world_batch::{BatchPoolStats, DEFAULT_SPIN_BEFORE_PARK_US};
 
 const SPIN_CHECK_STRIDE: u32 = 32;
@@ -605,6 +609,158 @@ impl LoadedFlexRoboticsSceneBatch {
             .into_iter()
             .map(FlexBatchOutcome::into_step_and_observe)
             .collect())
+    }
+
+    /// Advance every non-quarantined coupled rigid+deformable environment by `dt_s` under
+    /// `base_ctrls` perturbed by per-environment deterministic Ornstein–Uhlenbeck
+    /// exploration noise ([`OuControlNoise`]) on the persistent worker pool.
+    ///
+    /// Validates `dt_s`, slice lengths, and channel dimensions before advancing any RNG.
+    /// Quarantined environments do not advance their noise state.
+    pub fn step_ctrl_with_ou_noise_all(
+        &mut self,
+        dt_s: f64,
+        base_ctrls: &[Vec<f64>],
+        noises: &mut [OuControlNoise],
+    ) -> Result<Vec<Result<LoadedFlexStepReport, FlexCompRuntimeError>>, FlexCompRuntimeError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("dt_s must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let n = self.env_count();
+        if base_ctrls.len() != n {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "base_ctrls",
+                detail: format!("expected {n} control vectors, got {}", base_ctrls.len()),
+            });
+        }
+        if noises.len() != n {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "noises",
+                detail: format!("expected {n} OuControlNoise instances, got {}", noises.len()),
+            });
+        }
+        for i in 0..n {
+            if self.quarantined[i] || base_ctrls[i].is_empty() {
+                continue;
+            }
+            if noises[i].state().len() != base_ctrls[i].len() {
+                return Err(FlexCompRuntimeError::InvalidParameter {
+                    field: "noises",
+                    detail: format!(
+                        "env {i} noise dim {} does not match base_ctrl len {}",
+                        noises[i].state().len(),
+                        base_ctrls[i].len()
+                    ),
+                });
+            }
+        }
+        let mut noisy_ctrls = Vec::with_capacity(n);
+        for i in 0..n {
+            let base = &base_ctrls[i];
+            if self.quarantined[i] || base.is_empty() || !base.iter().all(|v| v.is_finite()) {
+                noisy_ctrls.push(base.clone());
+                continue;
+            }
+            let mut noisy = vec![0.0_f64; base.len()];
+            noises[i]
+                .sample_into(dt_s, &mut noisy)
+                .map_err(|e| FlexCompRuntimeError::Import(RoboticsImportError::SimControl(e)))?;
+            for (dst, &b) in noisy.iter_mut().zip(base.iter()) {
+                *dst += b;
+            }
+            noisy_ctrls.push(noisy);
+        }
+        self.step_ctrl_all(dt_s, &noisy_ctrls)
+    }
+
+    /// Build one per-environment deformable-aware delayed/multi-rate [`RoboticsSensorBank`]
+    /// mirroring each environment's declared MJCF `<sensor>` attributes (`nsample`/`delay`/
+    /// `interval`/`interp`/`noise`/`cutoff`), seeded with live deformable+rigid readouts.
+    pub fn build_delayed_sensor_banks_all(
+        &mut self,
+        default_sampling: Option<SensorSamplingSpec>,
+        noise_provenance: &str,
+    ) -> Vec<Result<RoboticsSensorBank, FlexCompRuntimeError>> {
+        let n = self.env_count();
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            if self.quarantined[i] {
+                out.push(Err(quarantined_err()));
+                continue;
+            }
+            let res = self.with_scene_mut(i, |sc| {
+                sc.build_delayed_sensor_bank(default_sampling, noise_provenance)
+            });
+            out.push(match res {
+                Ok(inner) => inner,
+                Err(err) => Err(err),
+            });
+        }
+        out
+    }
+
+    /// Fused single-barrier deformable RL hot loop with delayed/multi-rate/noisy
+    /// observations: advances every non-quarantined environment by `dt_s` under `ctrls`
+    /// in parallel, records each environment's deformable-aware sensor readout into
+    /// `banks[env_id]`, and reads back delayed observations (`read_delayed` when
+    /// `noise_key` is `None`, or deterministic Philox `read_delayed_noisy` with per-env
+    /// `run_id = base_run_id + env_id` when `noise_key = Some((base_run_id, step))`).
+    #[allow(clippy::type_complexity)]
+    pub fn step_ctrl_and_observe_delayed_all(
+        &mut self,
+        dt_s: f64,
+        ctrls: &[Vec<f64>],
+        banks: &mut [RoboticsSensorBank],
+        noise_key: Option<(u64, u64)>,
+    ) -> Result<
+        Vec<Result<(LoadedFlexStepReport, Vec<f64>), FlexCompRuntimeError>>,
+        FlexCompRuntimeError,
+    > {
+        let n = self.env_count();
+        if banks.len() != n {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "banks",
+                detail: format!("expected {n} sensor banks, got {}", banks.len()),
+            });
+        }
+        let raw_outcomes = self.step_ctrl_and_observe_all(dt_s, ctrls)?;
+        let mut out = Vec::with_capacity(n);
+        for (env_id, (outcome, bank)) in raw_outcomes.into_iter().zip(banks.iter_mut()).enumerate() {
+            match outcome {
+                Err(err) => out.push(Err(err)),
+                Ok((report, raw)) => {
+                    let t_s = report.world_report.time_s;
+                    let rec = bank
+                        .record_all(t_s, &raw)
+                        .map_err(|e| FlexCompRuntimeError::Import(RoboticsImportError::from(e)));
+                    match rec {
+                        Err(err) => out.push(Err(err)),
+                        Ok(_) => {
+                            let mut delayed = vec![0.0_f64; bank.total_dim()];
+                            let read_res = match noise_key {
+                                Some((base_run_id, step)) => bank.read_delayed_noisy(
+                                    t_s,
+                                    base_run_id.wrapping_add(env_id as u64),
+                                    step,
+                                    &mut delayed,
+                                ),
+                                None => bank.read_delayed(t_s, &mut delayed),
+                            };
+                            match read_res {
+                                Ok(_) => out.push(Ok((report, delayed))),
+                                Err(err) => out.push(Err(FlexCompRuntimeError::Import(
+                                    RoboticsImportError::from(err),
+                                ))),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Fused single-barrier deformable VLA rollout step: apply per-environment kinematic
@@ -1539,8 +1695,18 @@ fn apply_domain_randomization_to_flex_scene(
         if let Some(g) = spec.gravity_world {
             flex.set_gravity(g)?;
         }
+        for (name, mu) in &spec.flex_frictions {
+            let fidx = flex.flex_index_by_name(name.as_str()).ok_or_else(|| {
+                FlexCompRuntimeError::InvalidParameter {
+                    field: "domain_randomization.flex_friction",
+                    detail: format!("unknown flexcomp {name:?}"),
+                }
+            })?;
+            flex.set_flex_friction(fidx, *mu)?;
+        }
         let mut rigid_spec = spec.clone();
         rigid_spec.gravity_world = None;
+        rigid_spec.flex_frictions.clear();
         rigid_spec.apply_to_scene(&mut flex.scene)?;
         Ok(())
     })();
@@ -1895,5 +2061,137 @@ mod tests {
             .with_scene(0, |s| s.scene.world.config().gravity_world)
             .unwrap();
         assert_eq!(g0, [0.0, 0.0, -1.62]);
+    }
+
+    #[test]
+    fn flex_batch_friction_dr_ou_noise_and_delayed_sensors_1_vs_4_parity() {
+        let xml = r#"
+<mujoco model="flex_batch_dr_delay_ou">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="ramp" type="plane" pos="0 0 0" quat="0.98078528 0 0.19509032 0" size="5 5 0.1" friction="0.02 0.005 0.0001"/>
+    <site name="rf_site" pos="0 0 0.45" quat="0 1 0 0" size="0.01"/>
+    <body name="arm" pos="1.5 0 0.6">
+      <joint name="j_arm" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
+      <geom name="arm_ball" type="sphere" size="0.04"/>
+    </body>
+    <flexcomp name="block" type="grid" dim="3" count="2 2 2"
+              spacing="0.05 0.05 0.05" pos="0 0 0.055" mass="0.3"
+              radius="0.005" dof="full">
+      <elasticity young="4.0e4" poisson="0.3" damping="0.02"/>
+      <contact friction="0.6"/>
+    </flexcomp>
+  </worldbody>
+  <actuator>
+    <motor name="m_arm" joint="j_arm" gear="2.0"/>
+  </actuator>
+  <sensor>
+    <rangefinder name="rf_del" site="rf_site" nsample="12" delay="0.015" interval="0.005" interp="linear" noise="0.002"/>
+    <jointpos name="s_arm" joint="j_arm"/>
+  </sensor>
+</mujoco>"#;
+
+        let mut b1 = LoadedFlexRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            1,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("1-worker flex batch");
+        let mut b4 = LoadedFlexRoboticsSceneBatch::from_mjcf_str(
+            xml,
+            4,
+            4,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("4-worker flex batch");
+
+        let mus = [0.05_f64, 0.25, 0.6, 1.2];
+        let specs: Vec<DomainRandomizationSpec> = mus
+            .iter()
+            .map(|&mu| DomainRandomizationSpec::default().with_flex_friction("block", mu))
+            .collect();
+        for r in b1.apply_domain_randomization_all(&specs).unwrap() {
+            r.expect("b1 flex friction DR ok");
+        }
+        for r in b4.apply_domain_randomization_all(&specs).unwrap() {
+            r.expect("b4 flex friction DR ok");
+        }
+        // Reset preserves DR flex frictions across episodes!
+        for r in b1.reset_to_neutral_all() {
+            r.expect("b1 reset");
+        }
+        for r in b4.reset_to_neutral_all() {
+            r.expect("b4 reset");
+        }
+        for e in 0..4 {
+            let mu_live = b4.with_scene(e, |s| s.flex_friction(0).unwrap()).unwrap();
+            assert!((mu_live - mus[e]).abs() < 1.0e-12);
+        }
+
+        let mut banks1: Vec<RoboticsSensorBank> = b1
+            .build_delayed_sensor_banks_all(None, "flex-batch-delay")
+            .into_iter()
+            .map(|r| r.expect("bank1"))
+            .collect();
+        let mut banks4: Vec<RoboticsSensorBank> = b4
+            .build_delayed_sensor_banks_all(None, "flex-batch-delay")
+            .into_iter()
+            .map(|r| r.expect("bank4"))
+            .collect();
+        let mut ou1: Vec<OuControlNoise> = (0..4)
+            .map(|i| OuControlNoise::new(1, 0.05, 0.5, 900 + i as u64).unwrap())
+            .collect();
+        let mut ou4: Vec<OuControlNoise> = (0..4)
+            .map(|i| OuControlNoise::new(1, 0.05, 0.5, 900 + i as u64).unwrap())
+            .collect();
+
+        let ctrls = vec![vec![0.0_f64]; 4];
+        for step in 0..24 {
+            for r in b1
+                .step_ctrl_with_ou_noise_all(0.005, &ctrls, &mut ou1)
+                .unwrap()
+            {
+                r.expect("b1 OU step");
+            }
+            for r in b4
+                .step_ctrl_with_ou_noise_all(0.005, &ctrls, &mut ou4)
+                .unwrap()
+            {
+                r.expect("b4 OU step");
+            }
+            let d1 = b1
+                .step_ctrl_and_observe_delayed_all(0.005, &ctrls, &mut banks1, Some((99, step)))
+                .unwrap();
+            let d4 = b4
+                .step_ctrl_and_observe_delayed_all(0.005, &ctrls, &mut banks4, Some((99, step)))
+                .unwrap();
+            for e in 0..4 {
+                let (_, o1) = d1[e].as_ref().unwrap();
+                let (_, o4) = d4[e].as_ref().unwrap();
+                assert_eq!(o1, o4, "0-ULP 1-vs-4 flex delayed noisy parity env {e} step {step}");
+            }
+        }
+
+        let coms = b4.flex_centers_of_mass_all(0);
+        let x0 = coms[0].as_ref().unwrap()[0];
+        let x3 = coms[3].as_ref().unwrap()[0];
+        assert!(
+            x0 > x3 + 0.01,
+            "env 0 (mu=0.05, x={x0}) must slide further down ramp than env 3 (mu=1.2, x={x3})"
+        );
+
+        // Atomic rollback on unknown flexcomp name leaves live flex friction untouched.
+        let mut bad = vec![DomainRandomizationSpec::default(); 4];
+        bad[0] = DomainRandomizationSpec::default()
+            .with_flex_friction("block", 2.0)
+            .with_flex_friction("no_such_flex", 0.5);
+        let bad_res = b4.apply_domain_randomization_all(&bad).unwrap();
+        assert!(bad_res[0].is_err());
+        assert!((b4.with_scene(0, |s| s.flex_friction(0).unwrap()).unwrap() - 0.05).abs() < 1.0e-12);
     }
 }
