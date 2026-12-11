@@ -1064,6 +1064,21 @@ impl LoadedRoboticsSceneBatch {
                 detail: format!("expected {n} sensor banks, got {}", banks.len()),
             });
         }
+        for (env_id, bank) in banks.iter().enumerate() {
+            if self.quarantined[env_id] {
+                continue;
+            }
+            let expected_dim = self.with_scene(env_id, |s| s.sensor_bank.total_dim)?;
+            if bank.total_dim() != expected_dim {
+                return Err(RoboticsImportError::InvalidParameter {
+                    field: "banks",
+                    detail: format!(
+                        "env {env_id} sensor bank total_dim {} does not match scene sensor dim {expected_dim}",
+                        bank.total_dim()
+                    ),
+                });
+            }
+        }
         let raw_outcomes = self.step_ctrl_and_observe_all(dt_s, ctrls)?;
         let mut out = Vec::with_capacity(n);
         for (env_id, (outcome, bank)) in raw_outcomes.into_iter().zip(banks.iter_mut()).enumerate() {
@@ -4361,5 +4376,16 @@ endsolid cube
             b4.with_scene(0, |s| s.world.config().gravity_world).unwrap(),
             [0.0, 0.0, -9.81]
         );
+
+        // Pre-step bank dimension validation rejects mismatched banks without stepping physics!
+        let t_before = b4.with_scene(0, |s| s.world.time_s()).unwrap();
+        let mut wrong_banks: Vec<RoboticsSensorBank> = (0..4)
+            .map(|_| RoboticsSensorBank::new(Vec::new(), 0.0, &[]).unwrap())
+            .collect();
+        assert!(
+            b4.step_ctrl_and_observe_delayed_all(0.005, &base_ctrls, &mut wrong_banks, None)
+                .is_err()
+        );
+        assert_eq!(b4.with_scene(0, |s| s.world.time_s()).unwrap(), t_before);
     }
 }

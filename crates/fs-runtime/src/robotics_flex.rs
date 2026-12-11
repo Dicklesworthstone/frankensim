@@ -284,6 +284,7 @@ impl Default for FlexDebugOverlayOptions {
 pub struct LoadedFlexRoboticsCheckpoint {
     scene: RoboticsSceneCheckpoint,
     flexcomps: Vec<CompiledMjcfFlexComp>,
+    initial_cavity_cards: Vec<Option<PolytropicGasCard>>,
     flex_rgba: Vec<[f64; 4]>,
     flex_contact_mask: Vec<(u32, u32)>,
     al_multipliers: BTreeMap<(usize, usize, usize), f64>,
@@ -324,6 +325,7 @@ pub struct LoadedFlexRoboticsScene {
     flex_names: Vec<String>,
     flexcomps: Vec<CompiledMjcfFlexComp>,
     initial_flexcomps: Vec<CompiledMjcfFlexComp>,
+    initial_cavity_cards: Vec<Option<PolytropicGasCard>>,
     flex_owners: Vec<FlexOwner>,
     flex_rgba: Vec<[f64; 4]>,
     flex_contact_mask: Vec<(u32, u32)>,
@@ -515,6 +517,7 @@ impl LoadedFlexRoboticsScene {
         }
 
         let initial_flexcomps = flexcomps.clone();
+        let initial_cavity_cards = vec![None; flexcomps.len()];
         let nv = scene.world.model().dof_count();
         let mut me = Self {
             scene,
@@ -524,6 +527,7 @@ impl LoadedFlexRoboticsScene {
             flex_names,
             flexcomps,
             initial_flexcomps,
+            initial_cavity_cards,
             flex_owners,
             flex_rgba,
             flex_contact_mask,
@@ -1075,9 +1079,7 @@ impl LoadedFlexRoboticsScene {
             });
         };
         let state = shell.attach_cavity_gas(card)?;
-        if let CompiledMjcfFlexComp::Shell2d(init_shell) = &mut self.initial_flexcomps[flex_idx] {
-            let _ = init_shell.attach_cavity_gas(card);
-        }
+        self.initial_cavity_cards[flex_idx] = Some(card);
         Ok(state)
     }
 
@@ -1158,9 +1160,7 @@ impl LoadedFlexRoboticsScene {
         if let CompiledMjcfFlexComp::Shell2d(shell) = fc {
             shell.detach_cavity_gas();
         }
-        if let CompiledMjcfFlexComp::Shell2d(init_shell) = &mut self.initial_flexcomps[flex_idx] {
-            init_shell.detach_cavity_gas();
-        }
+        self.initial_cavity_cards[flex_idx] = None;
         Ok(())
     }
 
@@ -2034,6 +2034,7 @@ impl LoadedFlexRoboticsScene {
         LoadedFlexRoboticsCheckpoint {
             scene: self.scene.checkpoint_full(),
             flexcomps: self.flexcomps.clone(),
+            initial_cavity_cards: self.initial_cavity_cards.clone(),
             flex_rgba: self.flex_rgba.clone(),
             flex_contact_mask: self.flex_contact_mask.clone(),
             al_multipliers: self.al_multipliers.clone(),
@@ -2064,6 +2065,7 @@ impl LoadedFlexRoboticsScene {
         }
         self.scene.restore_full(&cp.scene)?;
         self.flexcomps = cp.flexcomps.clone();
+        self.initial_cavity_cards = cp.initial_cavity_cards.clone();
         self.flex_rgba = cp.flex_rgba.clone();
         self.flex_contact_mask = cp.flex_contact_mask.clone();
         self.al_multipliers = cp.al_multipliers.clone();
@@ -2100,8 +2102,16 @@ impl LoadedFlexRoboticsScene {
         self.flexcomps = self.initial_flexcomps.clone();
         let g = self.scene.world.config().gravity_world;
         Self::apply_gravity_to_flexcomps(&mut self.flexcomps, g);
-        for (fc, mu) in self.flexcomps.iter_mut().zip(saved_frictions.into_iter()) {
+        for ((fc, mu), gas_card) in self
+            .flexcomps
+            .iter_mut()
+            .zip(saved_frictions.into_iter())
+            .zip(self.initial_cavity_cards.iter().copied())
+        {
             Self::set_flexcomp_friction_coeff(fc, mu);
+            if let (CompiledMjcfFlexComp::Shell2d(shell), Some(card)) = (fc, gas_card) {
+                let _ = shell.attach_cavity_gas(card);
+            }
         }
         self.al_multipliers.clear();
         self.self_al_multipliers.clear();
@@ -5396,6 +5406,20 @@ mod tests {
             "3D solid must fail closed on attach_flex_cavity_gas"
         );
         assert!(flex_scene.flex_cavity_gas_state(bladder_idx).unwrap().is_none());
+
+        // Verify checkpoint/restore + reset_to_neutral has zero split-brain leakage from
+        // `initial_flexcomps` when cavity gas is attached after checkpointing!
+        let cp_no_gas = flex_scene.checkpoint_full();
+        flex_scene
+            .attach_flex_cavity_gas_at_current_volume(bladder_idx, 101_325.0, 101_325.0, 1.4)
+            .expect("attach gas post-cp");
+        assert!(flex_scene.flex_cavity_gas_card(bladder_idx).is_some());
+        flex_scene.restore_full(&cp_no_gas).expect("restore pre-gas cp");
+        flex_scene.reset_to_neutral().expect("reset post-restore");
+        assert!(
+            flex_scene.flex_cavity_gas_card(bladder_idx).is_none(),
+            "reset_to_neutral after restoring pre-gas checkpoint must not resurrect leaked cavity gas"
+        );
 
         // Attach adiabatic air (gamma = 1.4) at exact rest enclosed volume V_0 = 0.002048 m^3.
         let init_gas = flex_scene

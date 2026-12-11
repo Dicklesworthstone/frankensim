@@ -4084,9 +4084,29 @@ impl LoadedRoboticsScene {
         wall_dt_s: f64,
         pacer: &mut StepControl,
         base_ctrl: &[f64],
+        noise: Option<&mut OuControlNoise>,
+        history: Option<&mut SimHistory>,
+        perturb: Option<(usize, &PerturbState, &PerturbConfig)>,
+    ) -> Result<InteractiveFrameReport, RoboticsImportError> {
+        self.step_interactive_frame_ctrl_full(
+            wall_dt_s, pacer, base_ctrl, noise, history, perturb, None,
+        )
+    }
+
+    /// Execute one wall-clock paced interactive frame tick driven by [`StepControl`],
+    /// recomputing and applying an optional live 3D interactive drag perturbation on
+    /// every physics substep and recording every accepted substep into `history` and
+    /// `sensor_bank` at exact substep timestamps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_interactive_frame_ctrl_full(
+        &mut self,
+        wall_dt_s: f64,
+        pacer: &mut StepControl,
+        base_ctrl: &[f64],
         mut noise: Option<&mut OuControlNoise>,
         mut history: Option<&mut SimHistory>,
         perturb: Option<(usize, &PerturbState, &PerturbConfig)>,
+        mut sensor_bank: Option<&mut RoboticsSensorBank>,
     ) -> Result<InteractiveFrameReport, RoboticsImportError> {
         let nu = self.actuators.len();
         if base_ctrl.len() != nu {
@@ -4124,6 +4144,18 @@ impl LoadedRoboticsScene {
                 },
             ));
         }
+        if let Some(ref bank) = sensor_bank
+            && bank.total_dim() != self.sensor_bank.total_dim
+        {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "sensor_bank",
+                detail: format!(
+                    "expected total_dim {}, got {}",
+                    self.sensor_bank.total_dim,
+                    bank.total_dim()
+                ),
+            });
+        }
 
         let steps_requested = pacer.steps_for_frame(wall_dt_s);
         let dt_s = pacer.sim_dt_s();
@@ -4158,6 +4190,9 @@ impl LoadedRoboticsScene {
             {
                 divergence = Some(div);
                 break;
+            }
+            if let Some(ref mut bank) = sensor_bank {
+                self.record_sensor_bank(bank)?;
             }
             if let Some(ref mut hist) = history {
                 self.pack_scene_state_vector_into(&mut snap_buf)?;

@@ -410,7 +410,7 @@ impl WasmRoboticsScene {
             .map(|(link, state, cfg)| (*link, state, cfg));
         let report = self
             .scene
-            .step_interactive_frame_ctrl_with_perturb(
+            .step_interactive_frame_ctrl_full(
                 wall_dt_s,
                 &mut self.pacer,
                 ctrl,
@@ -421,12 +421,10 @@ impl WasmRoboticsScene {
                     None
                 },
                 perturb,
+                self.delayed_sensors.as_mut(),
             )
             .map_err(|e| robotics_err("interactive-step-failed", "step", e.to_string()))?;
         self.steps = self.steps.saturating_add(report.steps_executed as u64);
-        if report.steps_executed > 0 {
-            self.record_delayed_sensors_if_active()?;
-        }
         Ok(report.steps_executed)
     }
 
@@ -3000,5 +2998,27 @@ mod tests {
         // Reset cleanly reseeds delayed sensor bank at t = 0.
         rt.reset_to_neutral().expect("reset neutral");
         assert_eq!(rt.delayed_sensors().expect("post-reset delayed"), vec![0.0, 0.0]);
+
+        // Multi-substep stepInteractiveFrame must record EVERY substep into delayed_sensors,
+        // matching manual stepCtrlDefault substeps to 0 ULPs!
+        let mut rt_frame = WasmRoboticsScene::from_mjcf(xml).expect("load frame copy");
+        let mut rt_step = WasmRoboticsScene::from_mjcf(xml).expect("load step copy");
+        let mut total_exec = 0usize;
+        for _ in 0..3 {
+            let n_exec = rt_frame
+                .step_interactive_frame(0.010, &[2.0])
+                .expect("interactive 2-substep frame");
+            assert_eq!(n_exec, 2);
+            total_exec += n_exec;
+        }
+        assert_eq!(total_exec, 6);
+        for _ in 0..total_exec {
+            rt_step.step_ctrl_default(&[2.0]).expect("manual step");
+        }
+        assert_eq!(
+            rt_frame.delayed_sensors().expect("frame delayed"),
+            rt_step.delayed_sensors().expect("step delayed"),
+            "stepInteractiveFrame must match stepCtrlDefault on delayedSensors to 0 ULPs"
+        );
     }
 }

@@ -726,6 +726,21 @@ impl LoadedFlexRoboticsSceneBatch {
                 detail: format!("expected {n} sensor banks, got {}", banks.len()),
             });
         }
+        for (env_id, bank) in banks.iter().enumerate() {
+            if self.quarantined[env_id] {
+                continue;
+            }
+            let expected_dim = self.with_scene(env_id, |s| s.scene.sensor_bank.total_dim)?;
+            if bank.total_dim() != expected_dim {
+                return Err(FlexCompRuntimeError::InvalidParameter {
+                    field: "banks",
+                    detail: format!(
+                        "env {env_id} sensor bank total_dim {} does not match scene sensor dim {expected_dim}",
+                        bank.total_dim()
+                    ),
+                });
+            }
+        }
         let raw_outcomes = self.step_ctrl_and_observe_all(dt_s, ctrls)?;
         let mut out = Vec::with_capacity(n);
         for (env_id, (outcome, bank)) in raw_outcomes.into_iter().zip(banks.iter_mut()).enumerate() {
