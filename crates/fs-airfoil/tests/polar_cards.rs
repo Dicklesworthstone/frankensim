@@ -45,6 +45,160 @@ fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
     );
 }
 
+fn derivative_fixture(separated: SeparatedModel) -> SectionPolar {
+    let levels = [(1e5, 0.0), (1e6, 1.0), (1e7, 4.0)];
+    let slices = |values: [f64; 5], offset: f64| levels.iter().map(|&(re, k)| {
+        ReAlphaSlice::new(re, [0.0, 0.1, 0.3, 0.6, 1.5].into_iter()
+            .zip(values.map(|y| y + k * offset)).collect()).unwrap()
+    }).collect();
+    SectionPolar::from_parts(
+        "test-fixture:polar-derivatives".into(), None, MeanLine::Symmetric, 0.12, true,
+        vec![(1e5, 0.12), (1e6, 0.18), (1e7, 0.24)],
+        vec![(1e5, -0.12), (1e6, -0.18), (1e7, -0.24)],
+        vec![(1e5, 0.4), (1e6, 0.5), (1e7, 0.6)],
+        vec![(1e5, -0.4), (1e6, -0.5), (1e7, -0.6)],
+        slices([0.01, 0.03, 0.13, 0.4, 1.8], 0.02),
+        slices([0.0, 0.2, 0.4, 0.8, 1.1], 0.01),
+        slices([0.0, -0.01, -0.02, -0.05, -0.1], -0.001),
+        vec![], separated,
+    ).unwrap()
+}
+
+#[test]
+fn polar_derivatives_follow_table_pieces_without_crossing_knots() {
+    let polar = derivative_fixture(SeparatedModel::CardTable);
+    let identity = polar.identity_hash();
+    for (re, increment) in [(1e5, 0.02), (1e6, 0.02), (1e7, 0.06)] {
+        for (alpha, slope) in [(0.1, 0.2), (-0.1, -0.2), (0.11, 0.5)] {
+            let sample = polar.eval_with_derivatives(alpha, re).unwrap();
+            assert_eq!(sample.coefficients, polar.eval(alpha, re).unwrap());
+            assert_close(sample.d_alpha.cd, slope, 2e-15, "one-sided alpha slope");
+            assert_close(sample.d_re.cd * re, increment / core::f64::consts::LN_10, 1e-15, "one-sided Re slope");
+            assert_eq!(sample.d_alpha.cl, 2.0 * PI);
+            assert_eq!(sample.d_re.cl, 0.0);
+        }
+    }
+    for sign in [-1.0, 1.0] {
+        let sample = polar.eval_with_derivatives(sign * 0.45, 1e6).unwrap();
+        assert_eq!(sample.coefficients, polar.eval(sign * 0.45, 1e6).unwrap());
+        assert_close(sample.d_alpha.cl, 4.0 / 3.0, 1e-14, "odd lift derivative");
+        assert_close(sample.d_alpha.cd, sign * 0.9, 1e-14, "even drag derivative");
+        assert_close(sample.d_alpha.cm_quarter, -0.1, 1e-14, "odd moment derivative");
+        assert_close(sample.d_re.cl * 1e6, sign * 0.01 / core::f64::consts::LN_10, 1e-15, "lift Re reflection");
+    }
+    let at_stall = polar.eval_with_derivatives(0.18, 1e6).unwrap();
+    assert_eq!(at_stall.regime, PolarRegime::Attached);
+    assert_eq!(at_stall.d_alpha.cl, 2.0 * PI);
+    assert_eq!(identity, polar.identity_hash());
+    for (alpha, re) in [(f64::NAN, 1e6), (0.0, 9e4), (2.0, 1e6)] {
+        assert_eq!(polar.eval_with_derivatives(alpha, re).unwrap_err().code, polar.eval(alpha, re).unwrap_err().code);
+    }
+}
+
+#[test]
+fn polar_derivatives_include_reynolds_dependent_stall_motion() {
+    let polar = derivative_fixture(SeparatedModel::FlatPlate { allow_alpha_beyond_card: true });
+    for re in [3e5, 3e6] {
+        for alpha in [-0.7, -0.28, 0.07, 0.28, 0.7] {
+            let sample = polar.eval_with_derivatives(alpha, re).unwrap();
+            assert_eq!(sample.coefficients, polar.eval(alpha, re).unwrap());
+            let coefficients = |a: f64, r: f64| {
+                let c = polar.eval(a, r).unwrap();
+                [c.cl, c.cd, c.cm_quarter]
+            };
+            let ha = 1e-6;
+            let hr = re * 1e-5;
+            let ap = coefficients(alpha + ha, re);
+            let am = coefficients(alpha - ha, re);
+            let rp = coefficients(alpha, re + hr);
+            let rm = coefficients(alpha, re - hr);
+            let da = [sample.d_alpha.cl, sample.d_alpha.cd, sample.d_alpha.cm_quarter];
+            let dr = [sample.d_re.cl, sample.d_re.cd, sample.d_re.cm_quarter];
+            for i in 0..3 {
+                assert_close(da[i], (ap[i] - am[i]) / (2.0 * ha), 2e-8, "flat-plate alpha partial");
+                assert_close(re * dr[i], re * (rp[i] - rm[i]) / (2.0 * hr), 2e-8, "moving stall Re partial");
+            }
+        }
+    }
+}
+
+#[test]
+fn polar_derivatives_resolve_domains_narrower_than_a_difference_stencil() {
+    let (r0, r1) = (1e6, 1e6 + 0.001);
+    let polar = SectionPolar::from_parts(
+        "test-fixture:narrow-polar".into(), None, MeanLine::Symmetric, 0.0, false,
+        vec![(r0, 1e-8), (r1, 1e-8)], vec![(r0, -1e-8), (r1, -1e-8)],
+        vec![(r0, 2e-8), (r1, 2e-8)], vec![(r0, -2e-8), (r1, -2e-8)],
+        vec![ReAlphaSlice::new(r0, vec![(-1e-8, 0.01), (1e-8, 0.02)]).unwrap(),
+             ReAlphaSlice::new(r1, vec![(-1e-8, 0.02), (1e-8, 0.03)]).unwrap()],
+        vec![], vec![], vec![], SeparatedModel::FlatPlate { allow_alpha_beyond_card: false },
+    ).unwrap();
+    for re in [r0, f64::midpoint(r0, r1), r1] {
+        let s = polar.eval_with_derivatives(0.0, re).unwrap();
+        assert_eq!(s.coefficients, polar.eval(0.0, re).unwrap());
+        assert_close(s.d_alpha.cd, 5e5, 1e-9, "narrow alpha slope");
+        assert_close(s.d_re.cd, 10.0, 1e-4, "narrow Re slope");
+        assert!(!polar.in_domain(1e-6, re));
+        assert!(!polar.in_domain(0.0, re + 1e-4 * re));
+    }
+    let fixed_re = SectionPolar::from_parts(
+        "test-fixture:single-re-slice".into(), None, MeanLine::Symmetric, 0.0, false,
+        vec![(r0, 0.1)], vec![(r0, -0.1)], vec![(r0, 0.4)], vec![(r0, -0.4)],
+        vec![ReAlphaSlice::new(r0, vec![(-0.1, 0.01), (0.1, 0.02)]).unwrap()],
+        vec![], vec![], vec![], SeparatedModel::FlatPlate { allow_alpha_beyond_card: true },
+    ).unwrap();
+    let s = fixed_re.eval_with_derivatives(0.2, r0).unwrap();
+    assert_eq!(s.coefficients, fixed_re.eval(0.2, r0).unwrap());
+    assert_eq!([s.d_re.cl, s.d_re.cd, s.d_re.cm_quarter], [0.0; 3]);
+}
+
+#[test]
+fn polar_stall_derivative_uses_an_admitted_re_side_or_an_isolated_slice() {
+    let build = |last_max: f64| SectionPolar::from_parts(
+        "test-fixture:unequal-stall-coverage".into(), None, MeanLine::Symmetric, 0.0, true,
+        vec![(1e5, 0.12), (1e6, 0.18), (1e7, 0.27)],
+        vec![(1e5, -0.12), (1e6, -0.18), (1e7, -0.27)],
+        vec![(1e5, 0.4), (1e6, 0.5), (1e7, 0.7)],
+        vec![(1e5, -0.4), (1e6, -0.5), (1e7, -0.7)],
+        vec![ReAlphaSlice::new(1e5, vec![(0.0, 0.01), (0.1, 0.11)]).unwrap(),
+             ReAlphaSlice::new(1e6, vec![(0.0, 0.01), (0.3, 0.31)]).unwrap(),
+             ReAlphaSlice::new(1e7, vec![(0.0, 0.01), (last_max, 0.01 + last_max)]).unwrap()],
+        vec![], vec![], vec![], SeparatedModel::FlatPlate { allow_alpha_beyond_card: true },
+    ).unwrap();
+    let polar = build(0.4);
+    let s = polar.eval_with_derivatives(0.25, 1e6).unwrap();
+    assert_eq!(s.coefficients, polar.eval(0.25, 1e6).unwrap());
+    assert!(!polar.in_domain(0.25, 1e6 - 1.0));
+    let next = polar.eval(0.25, 1e6 + 1.0).unwrap();
+    assert_close(1e6 * s.d_re.cl, 1e6 * (next.cl - s.coefficients.cl), 2e-7, "upper-side stall lift slope");
+    assert_close(1e6 * s.d_re.cd, 1e6 * (next.cd - s.coefficients.cd), 2e-7, "upper-side stall drag slope");
+    let isolated = build(0.2);
+    assert!(!isolated.in_domain(0.25, 1e6 - 1.0));
+    assert!(!isolated.in_domain(0.25, 1e6 + 1.0));
+    let at = isolated.eval_with_derivatives(0.25, 1e6).unwrap();
+    assert_eq!(at.coefficients, isolated.eval(0.25, 1e6).unwrap());
+    assert_eq!([at.d_re.cl, at.d_re.cd, at.d_re.cm_quarter], [0.0; 3]);
+}
+
+#[test]
+fn polar_stall_derivative_tracks_fallback_angles_outside_stall_curve_coverage() {
+    let polar = SectionPolar::from_parts(
+        "test-fixture:narrow-stall-re-domain".into(), None, MeanLine::Symmetric, 0.0, true,
+        vec![(2e5, 0.12), (8e6, 0.25)], vec![(2e5, -0.12), (8e6, -0.25)],
+        vec![(2e5, 0.4), (8e6, 0.6)], vec![(2e5, -0.4), (8e6, -0.6)],
+        [1e5, 1e6, 1e7].into_iter().map(|re| ReAlphaSlice::new(re, vec![(0.0, 0.01), (0.5, 0.51)]).unwrap()).collect(),
+        vec![], vec![], vec![], SeparatedModel::FlatPlate { allow_alpha_beyond_card: true },
+    ).unwrap();
+    for re in [4e5, 3e6] {
+        let s = polar.eval_with_derivatives(0.3, re).unwrap();
+        let h = re * 1e-5;
+        let p = polar.eval(0.3, re + h).unwrap();
+        let m = polar.eval(0.3, re - h).unwrap();
+        assert_close(re * s.d_re.cd, re * (p.cd - m.cd) / (2.0 * h), 2e-8, "moving fallback stall drag");
+        assert_close(re * s.d_re.cl, re * (p.cl - m.cl) / (2.0 * h), 2e-8, "moving fallback stall lift");
+    }
+}
+
 #[test]
 fn polar_reproduces_thin_airfoil_exact_classical_results_in_attached_range() {
     let f = 0.05;
@@ -487,6 +641,31 @@ fn separated_residual_table_uses_eval_strict_and_refuses_outside_fitted_re() {
     assert_close(ok.cl, fp_cl + 0.05, 1.0e-12, "residual cl");
     assert_close(ok.cd, fp_cd + 0.02, 1.0e-12, "residual cd");
 
+    let affine = |channel: &'static str, value: f64, da: f64, dr: f64| {
+        let mut table = make_tbl(channel, value);
+        let surface = &mut table.patches[0].surface;
+        for i in 0..4 {
+            for j in 0..4 {
+                surface.coef[i * 4 + j] = value + da * surface.axes[0].greville(i)
+                    + dr * (surface.axes[1].greville(j) - 6.0);
+            }
+        }
+        table
+    };
+    let differentiated = derivative_fixture(SeparatedModel::ResidualTables {
+        lift_residual: Box::new(affine("cl-residual", 0.05, 0.2, 0.03)),
+        drag_residual: Box::new(affine("cd-residual", 0.02, 0.04, -0.01)),
+        moment_residual: Some(Box::new(affine("cm-residual", -0.01, -0.05, 0.02))),
+    });
+    let s = differentiated.eval_with_derivatives(0.6, 1e6).unwrap();
+    assert_eq!(s.coefficients, differentiated.eval(0.6, 1e6).unwrap());
+    assert_close(s.d_alpha.cl, 1.98 * 1.2_f64.cos() + 0.2, 1e-12, "residual lift slope");
+    assert_close(s.d_alpha.cd, 1.98 * 1.2_f64.sin() + 0.04, 1e-12, "residual drag slope");
+    assert_close(s.d_alpha.cm_quarter, -0.25 * 1.98 * (0.6_f64.cos() * (1.0 - 0.6_f64.cos()) + 0.6_f64.sin().powi(2)) - 0.05, 1e-12, "residual moment slope");
+    for (got, slope) in [(s.d_re.cl, 0.03), (s.d_re.cd, -0.01), (s.d_re.cm_quarter, 0.02)] {
+        assert_close(got * 1e6, slope / core::f64::consts::LN_10, 1e-14, "residual log-Re chain rule");
+    }
+
     // Re = 2e5 (log10 = 5.301) is inside drag slices [1e5, 1e7], but outside residual box [5.5, 6.5] -> strict refusal!
     assert!(!polar.in_domain(0.6, 2.0e5));
     assert!(polar.in_domain(0.6, 1.0e6));
@@ -494,6 +673,7 @@ fn separated_residual_table_uses_eval_strict_and_refuses_outside_fitted_re() {
         polar.eval(0.6, 2.0e5).unwrap_err().code,
         "query-outside-fitted-domain"
     );
+    assert_eq!(polar.eval_with_derivatives(0.6, 2.0e5).unwrap_err().code, "query-outside-fitted-domain");
 }
 
 #[test]

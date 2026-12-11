@@ -215,4 +215,22 @@ impl CoefficientTable {
         }
         self.eval(x) // reuse the alpha-outside-table refusal path
     }
+
+    /// Analytical partials of the same patch selected by [`Self::eval_strict`].
+    /// The first covering patch owns a shared alpha boundary, so its interior
+    /// derivative is returned even when the adjacent patch has a different slope.
+    /// This does not assert differentiability at a merely C0 regime seam.
+    ///
+    /// # Errors
+    /// The same fitted-domain refusals as [`Self::eval_strict`].
+    pub fn gradient_strict(&self, x: [f64; 3]) -> Result<[f64; 3], Refusal> {
+        self.eval_strict(x)?;
+        for patch in &self.patches {
+            let ax = &patch.surface.axes[0];
+            if x[0] >= ax.lo && x[0] <= ax.hi {
+                return Ok(patch.surface.gradient(x));
+            }
+        }
+        unreachable!("successful strict evaluation selected a patch")
+    }
 }

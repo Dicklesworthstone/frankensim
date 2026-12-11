@@ -64,6 +64,21 @@ pub enum PolarRegime {
     Separated,
 }
 
+/// Coefficients and analytical partial derivatives of the selected polar piece.
+/// A coefficient table or regime seam can be nonsmooth: these partials describe
+/// the selected branch, not a differentiability claim across that seam.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PolarSample {
+    /// The exact same coefficient values returned by [`SectionPolar::eval`].
+    pub coefficients: SectionCoefficients,
+    /// Partials with respect to geometric incidence [per radian].
+    pub d_alpha: SectionCoefficients,
+    /// Partials with respect to Reynolds number (not its logarithm).
+    pub d_re: SectionCoefficients,
+    /// Regime selected by the original coefficient evaluator.
+    pub regime: PolarRegime,
+}
+
 /// Selection of how [`SectionPolar`] evaluates angles beyond the card's
 /// attached stall envelope `[alpha_stall_neg(Re), alpha_stall_pos(Re)]`.
 #[derive(Clone, Debug, PartialEq)]
@@ -178,6 +193,16 @@ impl ReAlphaSlice {
         let (a1, y1) = self.knots[pos];
         let t = (alpha_rad - a0) / (a1 - a0);
         Ok(y0 + t * (y1 - y0))
+    }
+
+    fn alpha_derivative(&self, alpha_rad: f64) -> f64 {
+        if self.knots.len() == 1 {
+            return 0.0;
+        }
+        let right = self.knots.partition_point(|&(a, _)| a < alpha_rad).max(1);
+        let (a0, y0) = self.knots[right - 1];
+        let (a1, y1) = self.knots[right];
+        (y1 - y0) / (a1 - a0)
     }
 }
 
@@ -890,6 +915,182 @@ impl SectionPolar {
         self.eval_with_regime(alpha_rad, re).map(|(c, _)| c)
     }
 
+    /// Evaluate coefficients and analytical partials without perturbing either
+    /// input. Coefficient arithmetic and admission are unchanged from [`Self::eval`].
+    ///
+    /// At a linear-table knot, the lower interval supplies the one-sided slope,
+    /// except at the admitted lower edge, where the upper interval is used.
+    /// Symmetric half-range alpha tables apply this rule after reflection.
+    /// A Reynolds neighbor that does not admit this alpha is not sampled: the
+    /// other side is used, or zero if the admitted point has no Re direction.
+    /// A singleton table axis contributes zero interpolation partial. At stall/separation boundaries
+    /// the regime selected by [`Self::eval_with_regime`] owns the derivative.
+    /// Residual-table seams retain the first covering patch's derivative.
+    ///
+    /// # Errors
+    /// The same domain refusals as [`Self::eval`]; `polar-derivative-unrepresentable`
+    /// if a valid table's slope cannot be represented as a finite binary64 value.
+    pub fn eval_with_derivatives(&self, alpha_rad: f64, re: f64) -> Result<PolarSample, Refusal> {
+        let (coefficients, regime) = self.eval_with_regime(alpha_rad, re)?;
+        let log10_raw = log10_det(re);
+        let log10_query = log10_raw.clamp(crate::MIN_LOG10_RE, crate::MAX_LOG10_RE);
+        let zero = SectionCoefficients { cl: 0.0, cd: 0.0, cm_quarter: 0.0 };
+        let (d_alpha, d_re) = if regime == PolarRegime::Attached {
+            let (da, dr) = self.card_partials(&self.drag_slices, alpha_rad, re, log10_raw, false)?;
+            (
+                SectionCoefficients { cl: 2.0 * PI, cd: da, cm_quarter: 0.0 },
+                SectionCoefficients { cd: dr, ..zero },
+            )
+        } else {
+            match &self.separated {
+                SeparatedModel::CardTable => {
+                    let (la, lr) = self.card_partials(&self.lift_slices, alpha_rad, re, log10_raw, true)?;
+                    let (da, dr) = self.card_partials(&self.drag_slices, alpha_rad, re, log10_raw, false)?;
+                    let (ma, mr) = if self.moment_slices.is_empty() {
+                        (flat_plate_partials(alpha_rad).cm_quarter, 0.0)
+                    } else {
+                        self.card_partials(&self.moment_slices, alpha_rad, re, log10_raw, true)?
+                    };
+                    (
+                        SectionCoefficients { cl: la, cd: da, cm_quarter: ma },
+                        SectionCoefficients { cl: lr, cd: dr, cm_quarter: mr },
+                    )
+                }
+                SeparatedModel::FlatPlate { .. } if regime == PolarRegime::Separated => {
+                    (flat_plate_partials(alpha_rad), zero)
+                }
+                SeparatedModel::FlatPlate { .. } => {
+                    let (stall_neg, stall_pos) = self.stall_angles_rad(re)?;
+                    let positive = alpha_rad > stall_pos;
+                    let (stall_curve, sep_curve, a_stall) = if positive {
+                        (&self.stall_pos_rad, &self.sep_pos_rad, stall_pos)
+                    } else {
+                        (&self.stall_neg_rad, &self.sep_neg_rad, stall_neg)
+                    };
+                    let a_sep = eval_re_curve(sep_curve, re)?;
+                    let att = thin_airfoil_mean_line(a_stall, self.mean_line, log10_query)?;
+                    let cd = self.eval_drag_at_stall(positive, a_stall, re, log10_raw)?;
+                    let (cd_re, derivative_domain) = self.stall_drag_derivative(positive, a_stall, re, log10_raw)?;
+                    let ds = re_curve_derivative(stall_curve, re, derivative_domain);
+                    let de = re_curve_derivative(sep_curve, re, derivative_domain);
+                    let fp = flat_plate_wind(alpha_rad, log10_query)?;
+                    let dfp = flat_plate_partials(alpha_rad);
+                    let width = a_sep - a_stall;
+                    let t = (alpha_rad - a_stall) / width;
+                    let w = t * t * (3.0 - 2.0 * t);
+                    let dw_dt = 6.0 * t * (1.0 - t);
+                    let dw_da = dw_dt / width;
+                    let dw_dr = dw_dt * (-ds - t * (de - ds)) / width;
+                    (
+                        SectionCoefficients {
+                            cl: w * dfp.cl + dw_da * (fp.cl - att.cl),
+                            cd: w * dfp.cd + dw_da * (fp.cd - cd),
+                            cm_quarter: w * dfp.cm_quarter + dw_da * (fp.cm_quarter - att.cm_quarter),
+                        },
+                        SectionCoefficients {
+                            cl: (1.0 - w) * (2.0 * PI * ds) + dw_dr * (fp.cl - att.cl),
+                            cd: (1.0 - w) * cd_re + dw_dr * (fp.cd - cd),
+                            cm_quarter: dw_dr * (fp.cm_quarter - att.cm_quarter),
+                        },
+                    )
+                }
+                SeparatedModel::ResidualTables { lift_residual, drag_residual, moment_residual } => {
+                    let q = [alpha_rad, log10_query, 0.0];
+                    let dl = lift_residual.gradient_strict(q)?;
+                    let dd = drag_residual.gradient_strict(q)?;
+                    let dm = match moment_residual {
+                        Some(table) => table.gradient_strict(q)?,
+                        None => [0.0; 3],
+                    };
+                    let fp = flat_plate_partials(alpha_rad);
+                    let dlog_dr = 1.0 / (LN_10 * re);
+                    (
+                        SectionCoefficients { cl: fp.cl + dl[0], cd: fp.cd + dd[0], cm_quarter: fp.cm_quarter + dm[0] },
+                        SectionCoefficients { cl: dl[1] * dlog_dr, cd: dd[1] * dlog_dr, cm_quarter: dm[1] * dlog_dr },
+                    )
+                }
+            }
+        };
+        if [d_alpha.cl, d_alpha.cd, d_alpha.cm_quarter, d_re.cl, d_re.cd, d_re.cm_quarter]
+            .iter().any(|v| !v.is_finite())
+        {
+            return Err(Refusal {
+                code: "polar-derivative-unrepresentable",
+                message: "selected section-polar slope is not finite".into(),
+                ranked_repairs: vec!["check coefficient magnitudes and knot spacing in the cited table".into()],
+            });
+        }
+        Ok(PolarSample { coefficients, d_alpha, d_re, regime })
+    }
+
+    fn card_partials(
+        &self,
+        slices: &[ReAlphaSlice],
+        alpha_rad: f64,
+        re: f64,
+        log10_re: f64,
+        odd: bool,
+    ) -> Result<(f64, f64), Refusal> {
+        let (alpha, sign) = self.fold_alpha_for(slices, alpha_rad);
+        let (da, dr) = slice_partials(slices, alpha, re, log10_re, self.reynolds_domain())?;
+        let value_sign = if odd { sign } else { 1.0 };
+        Ok((value_sign * sign * da, value_sign * dr))
+    }
+
+    fn stall_drag_derivative(
+        &self,
+        positive: bool,
+        a_stall: f64,
+        re: f64,
+        log10_re: f64,
+    ) -> Result<(f64, (f64, f64)), Refusal> {
+        let Some((left, right)) = re_interval(
+            self.drag_slices.len(),
+            |i| self.drag_slices[i].reynolds,
+            re,
+            self.reynolds_domain(),
+        ) else {
+            return Ok((0.0, (re, re)));
+        };
+        let curve = if positive { &self.stall_pos_rad } else { &self.stall_neg_rad };
+        let evaluate = |left: usize, right: usize| -> Result<(f64, (f64, f64)), Refusal> {
+            let s0 = &self.drag_slices[left];
+            let s1 = &self.drag_slices[right];
+            let domain = if s0.reynolds == re { (re, self.re_max) } else { self.reynolds_domain() };
+            let d_stall = re_curve_derivative(curve, re, domain);
+            let at_slice = |s: &ReAlphaSlice| -> Result<(f64, f64), Refusal> {
+                let (alpha, dr) = match eval_re_curve(curve, s.reynolds) {
+                    Ok(a) => (a, 0.0),
+                    Err(_) => (a_stall, d_stall),
+                };
+                let (aq, sign) = self.fold_alpha_for(&self.drag_slices, alpha);
+                Ok((s.eval_alpha(aq, "section_profile_drag_coefficient")?, s.alpha_derivative(aq) * sign * dr))
+            };
+            let (y0, dy0) = at_slice(s0)?;
+            let (y1, dy1) = at_slice(s1)?;
+            let t = log10_blend(re, log10_re, s0.reynolds, s0.log10_re, s1.reynolds, s1.log10_re);
+            let dt = log10_blend_derivative(re, s0.reynolds, s0.log10_re, s1.reynolds, s1.log10_re);
+            Ok((dy0 + t * (dy1 - dy0) + dt * (y1 - y0), domain))
+        };
+        match evaluate(left, right) {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                let pos = self.drag_slices.partition_point(|s| s.reynolds < re);
+                if self.drag_slices[pos].reynolds != re {
+                    return Err(error);
+                }
+                if pos + 1 < self.drag_slices.len() && re < self.re_max
+                    && let Ok(result) = evaluate(pos, pos + 1)
+                {
+                    return Ok(result);
+                }
+                // Only this exact Re slice admits the held stall value. Its
+                // coefficient remains valid, but the model has no Re direction.
+                Ok((0.0, (re, re)))
+            }
+        }
+    }
+
     /// Evaluate wind-axis `(cl, cd, cm_quarter)` together with the active [`PolarRegime`].
     ///
     /// # Errors
@@ -1122,6 +1323,17 @@ fn flat_plate_wind(alpha_rad: f64, log10_re: f64) -> Result<SectionCoefficients,
         cd,
         cm_quarter: body.cm_ref,
     })
+}
+
+fn flat_plate_partials(alpha_rad: f64) -> SectionCoefficients {
+    let s = det::sin(alpha_rad);
+    let c = det::cos(alpha_rad);
+    let cd90 = crate::FLAT_PLATE_CD90;
+    SectionCoefficients {
+        cl: cd90 * (c * c - s * s),
+        cd: 2.0 * cd90 * s * c,
+        cm_quarter: -0.25 * cd90 * (c * (1.0 - c) + s * s),
+    }
 }
 
 fn log10_det(x: f64) -> f64 {
@@ -1378,6 +1590,99 @@ fn log10_blend(re: f64, l_re: f64, r0: f64, l0: f64, r1: f64, l1: f64) -> f64 {
     } else {
         (re - r0) / (r1 - r0)
     }
+}
+
+fn log10_blend_derivative(re: f64, r0: f64, l0: f64, r1: f64, l1: f64) -> f64 {
+    let denom = l1 - l0;
+    if denom > 0.0 {
+        1.0 / (re * LN_10 * denom)
+    } else {
+        1.0 / (r1 - r0)
+    }
+}
+
+/// Lower interval at a knot; the inward interval at the admitted lower edge.
+/// `re` has already passed the original value evaluator's domain admission.
+fn re_interval(
+    len: usize,
+    at: impl Fn(usize) -> f64,
+    re: f64,
+    domain: (f64, f64),
+) -> Option<(usize, usize)> {
+    if len < 2 || domain.0 == domain.1 {
+        return None;
+    }
+    let mut lo = 0;
+    let mut hi = len;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if at(mid) < re { lo = mid + 1; } else { hi = mid; }
+    }
+    if lo < len && at(lo) == re {
+        if lo > 0 && re > domain.0 {
+            Some((lo - 1, lo))
+        } else if lo + 1 < len && re < domain.1 {
+            Some((lo, lo + 1))
+        } else {
+            None
+        }
+    } else if lo > 0 && lo < len {
+        Some((lo - 1, lo))
+    } else {
+        None
+    }
+}
+
+fn re_curve_derivative(knots: &[(f64, f64)], re: f64, domain: (f64, f64)) -> f64 {
+    let Some((left, right)) = re_interval(knots.len(), |i| knots[i].0, re, domain) else {
+        return 0.0;
+    };
+    let (r0, y0) = knots[left];
+    let (r1, y1) = knots[right];
+    (y1 - y0) * log10_blend_derivative(re, r0, log10_det(r0), r1, log10_det(r1))
+}
+
+fn slice_partials(
+    slices: &[ReAlphaSlice],
+    alpha: f64,
+    re: f64,
+    log10_re: f64,
+    domain: (f64, f64),
+) -> Result<(f64, f64), Refusal> {
+    let pos = slices.partition_point(|s| s.reynolds < re);
+    let exact = slices[pos].reynolds == re;
+    let da = if exact {
+        slices[pos].alpha_derivative(alpha)
+    } else {
+        let s0 = &slices[pos - 1];
+        let s1 = &slices[pos];
+        let t = log10_blend(re, log10_re, s0.reynolds, s0.log10_re, s1.reynolds, s1.log10_re);
+        let da0 = s0.alpha_derivative(alpha);
+        da0 + t * (s1.alpha_derivative(alpha) - da0)
+    };
+    let mut interval = re_interval(slices.len(), |i| slices[i].reynolds, re, domain);
+    if let Some((left, right)) = interval
+        && (!slices[left].contains_alpha(alpha) || !slices[right].contains_alpha(alpha))
+    {
+        // A table can have different alpha spans at adjacent Reynolds slices.
+        // At an admitted exact knot, use the other admissible side if it exists.
+        interval = if exact && pos + 1 < slices.len() && re < domain.1
+            && slices[pos + 1].contains_alpha(alpha)
+        {
+            Some((pos, pos + 1))
+        } else {
+            None
+        };
+    }
+    let Some((left, right)) = interval else {
+        return Ok((da, 0.0));
+    };
+    let s0 = &slices[left];
+    let s1 = &slices[right];
+    let y0 = s0.eval_alpha(alpha, "section derivative")?;
+    let y1 = s1.eval_alpha(alpha, "section derivative")?;
+    let dr = (y1 - y0) * log10_blend_derivative(re, s0.reynolds, s0.log10_re, s1.reynolds, s1.log10_re);
+    Ok((da, dr))
 }
 
 type OptionalReBound = Option<(f64, f64)>;
