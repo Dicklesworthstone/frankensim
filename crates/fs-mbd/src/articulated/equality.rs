@@ -674,7 +674,7 @@ pub struct ConstrainedForwardDynamics {
 /// reusable [`TendonWorkspace`] scratch, temporary row buffers, and a staging
 /// [`EqualityEvaluation`] swapped atomically into `out` on success so failed
 /// evaluations never corrupt the caller's previous output.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct EqualityWorkspace {
     row_buf: Vec<f64>,
     staging: EqualityEvaluation,
@@ -1739,5 +1739,82 @@ fn vec3_component(v: Vec3, axis: usize) -> f64 {
         0 => v.x,
         1 => v.y,
         _ => v.z,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::articulated::tendon::TendonSpec;
+    use crate::articulated::{JointModel, Link, SpatialInertia};
+    use fs_ga::{Mat3, Se3, Vec3};
+
+    #[test]
+    fn equality_workspace_caches_tendon_poly_and_matches_fresh_eval_0_ulp() {
+        let inertia = SpatialInertia::new(
+            1.0,
+            Vec3::new(0.0, 0.0, 0.0),
+            Mat3 {
+                m: [0.1, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1],
+            },
+        )
+        .expect("inertia");
+        let model = ArticulatedModel::new(vec![
+            Link::new(
+                "j0",
+                None,
+                Se3::identity(),
+                JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).expect("j0"),
+                inertia,
+            ),
+            Link::new(
+                "j1",
+                Some(0),
+                Se3::identity(),
+                JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).expect("j1"),
+                inertia,
+            ),
+        ])
+        .expect("model");
+        let t_a = TendonSpec::fixed("ta", vec![(0, 1.0)]);
+        let t_b = TendonSpec::fixed("tb", vec![(1, 0.5)]);
+        let set = EqualitySet::new(vec![EqualityConstraint::TendonPoly {
+            tendon_a: Box::new(t_a),
+            tendon_b: Some(Box::new(t_b)),
+            coeffs: [0.0, 2.0, 0.0, 0.0, 0.0],
+            ref0: 0.0,
+            ref1: 0.0,
+        }]);
+
+        let base = BaseState::stationary(Se3::identity());
+        let mut ws = EqualityWorkspace::default();
+        let mut out_ws = EqualityEvaluation::default();
+        let mut out_ref = EqualityEvaluation::default();
+
+        for step in 0..4 {
+            let qpos = [0.2 * f64::from(step) + 0.1, -0.15 * f64::from(step) + 0.3];
+            let qvel = [0.4 - 0.1 * f64::from(step), -0.25 + 0.05 * f64::from(step)];
+            evaluate_equalities_with_workspace_into(
+                &model,
+                base,
+                &qpos,
+                &qvel,
+                &set,
+                &mut ws,
+                &mut out_ws,
+            )
+            .expect("ws eval");
+            evaluate_equalities_into(&model, base, &qpos, &qvel, &set, &mut out_ref)
+                .expect("ref eval");
+            assert_eq!(out_ws.active_rows, out_ref.active_rows);
+            assert_eq!(out_ws.cpos[0].to_bits(), out_ref.cpos[0].to_bits());
+            assert_eq!(out_ws.cvel[0].to_bits(), out_ref.cvel[0].to_bits());
+            assert_eq!(out_ws.jdot_qvel[0].to_bits(), out_ref.jdot_qvel[0].to_bits());
+            assert_eq!(out_ws.jacobian_row(0), out_ref.jacobian_row(0));
+            assert!(
+                ws.compiled_tendons.len() == 1 && ws.compiled_tendons[0].is_some(),
+                "TendonPoly compiled tendons must stay cached across steps"
+            );
+        }
     }
 }
