@@ -2997,7 +2997,7 @@ mod tests {
       <elasticity young="1.5e4" poisson="0.30" damping="0.02"/>
       <contact condim="3" friction="0.6 0.005 0.0001"/>
     </flexcomp>
-    <body name="arm" pos="0 0 0.14">
+    <body name="arm" pos="0 0 0.105">
       <joint name="arm_pitch" type="hinge" axis="0 1 0"/>
       <geom name="paddle" type="box" pos="0.24 0 0" size="0.06 0.06 0.015" mass="1.2"/>
     </body>

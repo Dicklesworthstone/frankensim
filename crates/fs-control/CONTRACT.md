@@ -288,9 +288,14 @@ transmission architectures:
 Each stage pairs with an exact `dq`-axis voltage-circle PMSM model
 (`PmsmMotorParams`) featuring optional soft magnetic core saturation, dynamic
 voltage-limited FOC `q`-axis RL current dynamics (`motor_current_a`, inductor
-magnetic energy), overspeed body-diode regenerative braking, cogging harmonics,
-iron/eddy core losses, cancellation-free lumped winding self-heating, and
-optional finite motor/output encoder quantization (`with_encoder_bits`). Eight
+magnetic energy), optional closed-form SPM `d`-axis FOC field weakening
+(`max_field_weakening_current_a`, `with_field_weakening_current_a`,
+`field_weakening_current_a`, exact Euclidean voltage/current disk intersection,
+and exact `(i_d² + i_q²) R(T)` copper heat), BMS motoring throttling
+(`step_with_bus_sink_and_throttle`), overspeed body-diode regenerative braking,
+cogging harmonics, iron/eddy core losses, cancellation-free lumped winding
+self-heating, and optional finite motor/output encoder quantization
+(`with_encoder_bits`). Eight
 public-literature humanoid presets (`harmonic_drive_csf_20_100`,
 `optimus_rotary_shoulder_class`, `optimus_linear_knee_roller_screw_class`,
 `unitree_g1_qdd_knee_class`, `unitree_go2_qdd_hip_class`, `cycloidal_hip_class`,

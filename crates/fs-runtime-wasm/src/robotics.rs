@@ -24,8 +24,9 @@ use fs_runtime::robotics_import::{
 use fs_runtime::robotics_sensors::{RoboticsSensorBank, RoboticsSensorBankCheckpoint};
 use fs_runtime::robotics_world::{
     DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
-    DrivetrainCommand, GeomSurfaceVelocity, InverseFdConfig, PerturbConfig, PerturbMode,
-    PerturbState, RoboticsWorld, SimHistory, SmoothVelJacobianConfig, SpatialJacobian, StepControl,
+    DrivetrainCommand, DrivetrainState, DrivetrainStepReceipt, GeomSurfaceVelocity,
+    InverseFdConfig, PerturbConfig, PerturbMode, PerturbState, RoboticsWorld, SharedDcBusReceipt,
+    SharedDcBusState, SimHistory, SmoothVelJacobianConfig, SpatialJacobian, StepControl,
     TransitionFdConfig,
 };
 use fs_runtime::tactile::{
@@ -2082,38 +2083,11 @@ impl WasmRoboticsScene {
                 format!("drivetrain index {idx} out of range"),
             )
         })?;
-        let mut out = String::with_capacity(512);
-        let _ = write!(
-            out,
-            "{{\"index\":{idx},\"motorPosRad\":{},\"motorVelRadS\":{},\"motorCurrentA\":{},\"hysteresisZ\":{},\"windingTempK\":{}",
-            st.motor_pos_rad,
-            st.motor_vel_rad_s,
-            st.motor_current_a,
-            st.hysteresis_z,
-            st.winding_temp_k
-        );
-        if let Some(rec) = self.scene.last_drivetrain_receipt(idx) {
-            let _ = write!(
-                out,
-                ",\"hasReceipt\":true,\"outputTorqueNm\":{},\"transmissionDeflection\":{},\"kteError\":{},\"momentArm\":{},\"thermalDeratingFactor\":{},\"totalDissipatedJ\":{},\"electricalInputJ\":{},\"isSticking\":{},\"isBackdriving\":{},\"voltageLimited\":{},\"inBacklashOrSlack\":{},\"ratchetingOrOverloadClipped\":{}",
-                rec.output_torque_nm,
-                rec.transmission_deflection,
-                rec.kte_error,
-                rec.moment_arm,
-                rec.thermal_derating_factor,
-                rec.total_dissipated_j(),
-                rec.electrical_input_j,
-                rec.is_sticking,
-                rec.is_backdriving,
-                rec.voltage_limited,
-                rec.in_backlash_or_slack,
-                rec.ratcheting_or_overload_clipped
-            );
-        } else {
-            out.push_str(",\"hasReceipt\":false");
-        }
-        out.push('}');
-        Ok(out)
+        Ok(serialize_drivetrain_telemetry_json(
+            idx,
+            st,
+            self.scene.last_drivetrain_receipt(idx),
+        ))
     }
 
     /// Attach a canonical humanoid battery pack / regenerative DC bus preset
@@ -2141,33 +2115,10 @@ impl WasmRoboticsScene {
     /// Export live shared DC battery bus state & last-step energy telemetry as canonical JSON.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = sharedDcBusTelemetryJson))]
     pub fn shared_dc_bus_telemetry_json(&self) -> Result<String, String> {
-        let Some(st) = self.scene.shared_dc_bus_state() else {
-            return Ok("{\"attached\":false}".to_owned());
-        };
-        let mut out = String::with_capacity(384);
-        let _ = write!(
-            out,
-            "{{\"attached\":true,\"socFraction\":{},\"busVoltageV\":{}",
-            st.soc_fraction, st.bus_voltage_v
-        );
-        if let Some(rec) = self.scene.last_shared_dc_bus_receipt() {
-            let _ = write!(
-                out,
-                ",\"hasReceipt\":true,\"openCircuitVoltageV\":{},\"packCurrentA\":{},\"loadEnergyJ\":{},\"packJouleLossJ\":{},\"brakeChopperDissipatedJ\":{},\"packChemicalDeltaJ\":{},\"brownoutLimited\":{},\"regenClamped\":{}",
-                rec.open_circuit_voltage_v,
-                rec.pack_current_a,
-                rec.load_energy_j,
-                rec.pack_joule_loss_j,
-                rec.brake_chopper_dissipated_j,
-                rec.pack_chemical_delta_j,
-                rec.brownout_limited,
-                rec.regen_clamped
-            );
-        } else {
-            out.push_str(",\"hasReceipt\":false");
-        }
-        out.push('}');
-        Ok(out)
+        Ok(serialize_shared_dc_bus_telemetry_json(
+            self.scene.shared_dc_bus_state(),
+            self.scene.last_shared_dc_bus_receipt(),
+        ))
     }
 
     /// Populate and export a canonical JSON array of [`DebugPrimitive`] overlays
@@ -2433,6 +2384,79 @@ fn serialize_debug_primitive(out: &mut String, p: &DebugPrimitive) {
         }
     }
     out.push('}');
+}
+
+pub(crate) fn serialize_drivetrain_telemetry_json(
+    idx: usize,
+    st: DrivetrainState,
+    receipt: Option<DrivetrainStepReceipt>,
+) -> String {
+    let mut out = String::with_capacity(512);
+    let _ = write!(
+        out,
+        "{{\"index\":{idx},\"motorPosRad\":{},\"motorVelRadS\":{},\"motorCurrentA\":{},\"hysteresisZ\":{},\"windingTempK\":{}",
+        st.motor_pos_rad,
+        st.motor_vel_rad_s,
+        st.motor_current_a,
+        st.hysteresis_z,
+        st.winding_temp_k
+    );
+    if let Some(rec) = receipt {
+        let _ = write!(
+            out,
+            ",\"hasReceipt\":true,\"outputTorqueNm\":{},\"fieldWeakeningCurrentA\":{},\"transmissionDeflection\":{},\"kteError\":{},\"momentArm\":{},\"thermalDeratingFactor\":{},\"totalDissipatedJ\":{},\"electricalInputJ\":{},\"isSticking\":{},\"isBackdriving\":{},\"voltageLimited\":{},\"inBacklashOrSlack\":{},\"ratchetingOrOverloadClipped\":{}",
+            rec.output_torque_nm,
+            rec.field_weakening_current_a,
+            rec.transmission_deflection,
+            rec.kte_error,
+            rec.moment_arm,
+            rec.thermal_derating_factor,
+            rec.total_dissipated_j(),
+            rec.electrical_input_j,
+            rec.is_sticking,
+            rec.is_backdriving,
+            rec.voltage_limited,
+            rec.in_backlash_or_slack,
+            rec.ratcheting_or_overload_clipped
+        );
+    } else {
+        out.push_str(",\"hasReceipt\":false");
+    }
+    out.push('}');
+    out
+}
+
+pub(crate) fn serialize_shared_dc_bus_telemetry_json(
+    state: Option<SharedDcBusState>,
+    receipt: Option<SharedDcBusReceipt>,
+) -> String {
+    let Some(st) = state else {
+        return "{\"attached\":false}".to_owned();
+    };
+    let mut out = String::with_capacity(384);
+    let _ = write!(
+        out,
+        "{{\"attached\":true,\"socFraction\":{},\"busVoltageV\":{}",
+        st.soc_fraction, st.bus_voltage_v
+    );
+    if let Some(rec) = receipt {
+        let _ = write!(
+            out,
+            ",\"hasReceipt\":true,\"openCircuitVoltageV\":{},\"packCurrentA\":{},\"loadEnergyJ\":{},\"packJouleLossJ\":{},\"brakeChopperDissipatedJ\":{},\"packChemicalDeltaJ\":{},\"brownoutLimited\":{},\"regenClamped\":{}",
+            rec.open_circuit_voltage_v,
+            rec.pack_current_a,
+            rec.load_energy_j,
+            rec.pack_joule_loss_j,
+            rec.brake_chopper_dissipated_j,
+            rec.pack_chemical_delta_j,
+            rec.brownout_limited,
+            rec.regen_clamped
+        );
+    } else {
+        out.push_str(",\"hasReceipt\":false");
+    }
+    out.push('}');
+    out
 }
 
 pub(crate) fn serialize_custom_data_json(scene: &LoadedRoboticsScene) -> String {

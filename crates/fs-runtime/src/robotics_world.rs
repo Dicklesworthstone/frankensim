@@ -20729,7 +20729,9 @@ mod tests {
                 SpatialInertia::new(
                     2.0,
                     Vec3::new(0.25, 0.0, 0.0),
-                    Mat3::diagonal(0.02, 0.15, 0.15),
+                    Mat3 {
+                        m: [0.02, 0.0, 0.0, 0.0, 0.15, 0.0, 0.0, 0.0, 0.15],
+                    },
                 )
                 .unwrap(),
             );
@@ -20866,9 +20868,9 @@ mod tests {
         assert!(folded.act_damping[0] > 0.0);
         let audit = w_chk.check_fwdinv(0.002, &folded, 1.0e-9).unwrap();
         assert!(
-            audit.passed,
-            "fwdinv with Schur-folded drivetrain command must close: max_err={:.3e}",
-            audit.receipt.max_abs_error
+            audit.receipt.passed,
+            "fwdinv with Schur-folded drivetrain command must close: linf_err={:.3e}",
+            audit.receipt.linf_abs_err
         );
     }
 

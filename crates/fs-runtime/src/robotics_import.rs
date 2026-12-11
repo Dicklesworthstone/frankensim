@@ -14154,9 +14154,9 @@ endsolid unit_cube
         // Scene-level `check_fwdinv` & `extract_forward_snapshot` must include attached drivetrains!
         let audit = sc.check_fwdinv(sc.default_dt_s, &[], 1.0e-8).expect("scene fwdinv");
         assert!(
-            audit.passed,
-            "LoadedRoboticsScene::check_fwdinv with drivetrains must close: max_err={:.3e}",
-            audit.receipt.max_abs_error
+            audit.receipt.passed,
+            "LoadedRoboticsScene::check_fwdinv with drivetrains must close: linf_err={:.3e}",
+            audit.receipt.linf_abs_err
         );
         let snap = sc
             .extract_forward_snapshot(sc.default_dt_s, &[])

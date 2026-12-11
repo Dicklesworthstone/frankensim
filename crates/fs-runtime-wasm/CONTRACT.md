@@ -98,7 +98,12 @@
   `evaluate_sensors` (deformable-aware `<touch>` + `<rangefinder>` + `<tactile>` + rigid sensors),
   delayed/multi-rate/noisy sensor bank controls (`has_delayed_sensors`,
   `configure_delayed_sensors`, `delayed_sensors`, `delayed_sensors_noisy`),
-  `reset_to_neutral`/`reset_to_keyframe`, and
+  `reset_to_neutral`/`reset_to_keyframe`,
+  electromechanical joint drivetrain presets, shared DC battery bus & telemetry
+  (`attach_drivetrain_preset`, `drivetrain_count`, `set_drivetrain_torque_command`,
+  `set_drivetrain_current_command`, `set_drivetrain_pd_command`,
+  `drivetrain_telemetry_json`, `attach_shared_dc_bus_preset`,
+  `shared_dc_bus_telemetry_json` with timeline history reset), and
   0-ULP `checkpoint`/`restore`.
 
 ## Invariants
