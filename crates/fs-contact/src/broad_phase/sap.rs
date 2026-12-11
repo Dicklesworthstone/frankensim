@@ -2202,9 +2202,11 @@ impl SapBroadPhase {
                     continue;
                 }
                 if config.filter_explicit_pairs_spatially {
-                    let bound = ep
+                    let margin_eff = ep
                         .margin_override
-                        .unwrap_or_else(|| g1.combined_margin() + g2.combined_margin());
+                        .unwrap_or_else(|| g1.margin + g2.margin);
+                    let gap_eff = ep.gap_override.unwrap_or_else(|| g1.gap + g2.gap);
+                    let bound = margin_eff + gap_eff;
                     if !leaf_sphere_overlap(g1, g2, bound) {
                         continue;
                     }

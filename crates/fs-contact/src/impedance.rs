@@ -608,9 +608,88 @@ pub enum FrictionMix {
     /// Elementwise maximum `max(mu_a, mu_b)` (MuJoCo default).
     #[default]
     Max,
+    /// Elementwise minimum `min(mu_a, mu_b)` (MuJoCo 4.1.0+ `FrictionMixRule::Min`).
+    Min,
     /// Elementwise geometric mean `sqrt(mu_a * mu_b)` (lets low-friction surfaces
     /// such as ice or oil slip without raising geom priority).
     Geometric,
+}
+
+/// Rule for combining equal-priority `solref` and `solimp` compliance parameters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SolMixRule {
+    /// Legacy MuJoCo 3.x per-geom `solmix`-weighted arithmetic average.
+    #[default]
+    WeightedAverage,
+    /// MuJoCo 4.1.0+ `mjSOLMIX_SERIES` physical series-spring compliance &
+    /// harmonic-mean `dmin`/`dmax` mixing (matches `interface_binding::pair_mixing`).
+    Series,
+}
+
+/// Convention governing `margin`, `gap`, `includemargin`, and `adhesion` combination.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ContactMixConvention {
+    /// Legacy MuJoCo 3.x: `margin = max(a, b)`, `gap = max(a, b)`,
+    /// `includemargin = margin - gap`, `adhesion = max(a, b)`.
+    #[default]
+    LegacyMuJoCo3,
+    /// MuJoCo 4.1.0+ / `interface_binding::pair_mixing`: additive
+    /// `margin = a + b` (or global `o_margin`), additive `gap = a + b`,
+    /// `includemargin = margin`, `detection_reach = margin + gap`,
+    /// additive `adhesion = a + b`.
+    AdditiveMuJoCo4,
+}
+
+/// Full contact-surface mixing policy combining friction, compliance, margin/gap
+/// convention, and optional global `<option o_margin="..."><flag override="enable"/></option>`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactMixPolicy {
+    /// Friction combination rule for equal-priority geoms.
+    pub friction_mix: FrictionMix,
+    /// Compliance (`solref` / `solimp`) mixing rule for equal-priority geoms.
+    pub sol_mix: SolMixRule,
+    /// Margin/gap/adhesion combination convention.
+    pub convention: ContactMixConvention,
+    /// Optional global `o_margin` override `[m]` (`>= 0`). Preserves per-geom
+    /// and per-pair `gap_m` even when set to `Some(0.0)` (MuJoCo `30ab43a`).
+    pub margin_override_m: Option<f64>,
+}
+
+impl Default for ContactMixPolicy {
+    fn default() -> Self {
+        Self::legacy_mujoco3(FrictionMix::Max)
+    }
+}
+
+impl ContactMixPolicy {
+    /// Legacy MuJoCo 3.x policy (`max` margin/gap/adhesion, weighted `solmix`).
+    #[must_use]
+    pub const fn legacy_mujoco3(friction_mix: FrictionMix) -> Self {
+        Self {
+            friction_mix,
+            sol_mix: SolMixRule::WeightedAverage,
+            convention: ContactMixConvention::LegacyMuJoCo3,
+            margin_override_m: None,
+        }
+    }
+
+    /// Canonical MuJoCo 4.1.0+ policy (additive margin/gap/adhesion, `mjSOLMIX_SERIES`).
+    #[must_use]
+    pub const fn mujoco4_series(friction_mix: FrictionMix) -> Self {
+        Self {
+            friction_mix,
+            sol_mix: SolMixRule::Series,
+            convention: ContactMixConvention::AdditiveMuJoCo4,
+            margin_override_m: None,
+        }
+    }
+
+    /// Attach a global `<option o_margin>` contact override `[m]` (`>= 0`).
+    #[must_use]
+    pub const fn with_margin_override_m(mut self, margin_override_m: Option<f64>) -> Self {
+        self.margin_override_m = margin_override_m;
+        self
+    }
 }
 
 /// MuJoCo-style per-geom contact surface material properties.
@@ -912,33 +991,164 @@ pub struct ResolvedContactParams {
     pub margin_m: f64,
     /// Combined non-forcing proximity gap `[m]`.
     pub gap_m: f64,
-    /// Constraint activation threshold `margin_m - gap_m` `[m]`.
+    /// Constraint activation threshold `[m]` (`margin_m - gap_m` under
+    /// `LegacyMuJoCo3`; `margin_m` under `AdditiveMuJoCo4`).
     pub includemargin_m: f64,
+    /// Narrowphase detection reach `[m]` (`margin_m + gap_m` under
+    /// `AdditiveMuJoCo4`; `margin_m.max(gap_m)` under `LegacyMuJoCo3` so
+    /// setting `o_margin = 0.0` never drops per-geom `gap_m`).
+    pub detection_reach_m: f64,
     /// Combined translated-cone contact adhesion pull `[N]` (`>= 0`).
     pub adhesion_n: f64,
     /// `true` when produced by an explicit [`ContactPairOverride`].
     pub from_explicit_pair: bool,
 }
 
+/// Mix two `SolverRef` values in series (MuJoCo 4.1.0+ `mj_mixSolRef` `mjSOLMIX_SERIES`).
+fn mix_solref_series(a: SolverRef, b: SolverRef) -> SolverRef {
+    let (std_a, k_zero_a, s_a, z_a, b_dir_a) = match a {
+        SolverRef::Standard {
+            timeconst_s,
+            dampratio,
+        } => (true, false, timeconst_s * dampratio, dampratio, 0.0),
+        SolverRef::Direct { stiffness, damping } => {
+            if stiffness <= 0.0 {
+                (false, true, 0.0, 0.0, damping)
+            } else {
+                let s = 1.0 / det::sqrt(stiffness);
+                (false, false, s, 0.5 * damping * s, damping)
+            }
+        }
+    };
+    let (std_b, k_zero_b, s_b, z_b, b_dir_b) = match b {
+        SolverRef::Standard {
+            timeconst_s,
+            dampratio,
+        } => (true, false, timeconst_s * dampratio, dampratio, 0.0),
+        SolverRef::Direct { stiffness, damping } => {
+            if stiffness <= 0.0 {
+                (false, true, 0.0, 0.0, damping)
+            } else {
+                let s = 1.0 / det::sqrt(stiffness);
+                (false, false, s, 0.5 * damping * s, damping)
+            }
+        }
+    };
+    if k_zero_a || k_zero_b {
+        let damp = if k_zero_a && k_zero_b {
+            if b_dir_a > 0.0 && b_dir_b > 0.0 {
+                let lo = b_dir_a.min(b_dir_b);
+                let hi = b_dir_a.max(b_dir_b);
+                2.0 * lo / (1.0 + lo / hi)
+            } else {
+                0.0
+            }
+        } else if k_zero_a {
+            b_dir_a
+        } else {
+            b_dir_b
+        };
+        return SolverRef::Direct {
+            stiffness: 0.0,
+            damping: damp.max(0.0),
+        };
+    }
+    let smax = s_a.max(s_b);
+    if smax <= 0.0 {
+        return a;
+    }
+    let u_a = s_a / smax;
+    let u_b = s_b / smax;
+    let c_a = u_a * u_a;
+    let c_b = u_b * u_b;
+    let c_sum = c_a + c_b;
+    let zeta = (c_a * z_a + c_b * z_b) / c_sum;
+    let s = smax * det::sqrt(0.5 * c_sum);
+    if std_a && std_b {
+        SolverRef::Standard {
+            timeconst_s: s / zeta,
+            dampratio: zeta,
+        }
+    } else {
+        let inv_s = 1.0 / s;
+        SolverRef::Direct {
+            stiffness: inv_s * inv_s,
+            damping: (2.0 * inv_s * zeta).max(0.0),
+        }
+    }
+}
+
+/// Mix two `SolverImp` values in series (MuJoCo 4.1.0+ `mj_mixSolImp` `mjSOLMIX_SERIES`).
+fn mix_solimp_series(a: SolverImp, b: SolverImp) -> SolverImp {
+    let harmonic = |d1: f64, d2: f64| -> f64 {
+        if d1 > 0.0 && d2 > 0.0 {
+            let lo = d1.min(d2);
+            let hi = d1.max(d2);
+            2.0 * lo / (1.0 + lo / hi)
+        } else {
+            0.0
+        }
+    };
+    SolverImp {
+        dmin: harmonic(a.dmin, b.dmin),
+        dmax: harmonic(a.dmax, b.dmax),
+        width_m: 0.5 * (a.width_m + b.width_m),
+        midpoint: 0.5 * (a.midpoint + b.midpoint),
+        power: 0.5 * (a.power + b.power),
+    }
+}
+
 /// Combine two [`ContactMaterial`] surfaces (or apply an explicit `<pair>`
-/// override) following MuJoCo `mj_assignContact` precedence rules.
+/// override) using the legacy MuJoCo 3.x convention.
 pub fn combine_contact_materials(
     a: &ContactMaterial,
     b: &ContactMaterial,
     pair_override: Option<&ContactPairOverride>,
     friction_mix: FrictionMix,
 ) -> Result<ResolvedContactParams, ImpedanceError> {
+    combine_contact_materials_with_policy(
+        a,
+        b,
+        pair_override,
+        ContactMixPolicy::legacy_mujoco3(friction_mix),
+    )
+}
+
+/// Combine two [`ContactMaterial`] surfaces (or apply an explicit `<pair>`
+/// override) under an explicit [`ContactMixPolicy`] (MuJoCo 3.x legacy or
+/// MuJoCo 4.1.0+ additive `margin`/`gap`/`adhesion` + `mjSOLMIX_SERIES` +
+/// gap-preserving global `o_margin` override).
+pub fn combine_contact_materials_with_policy(
+    a: &ContactMaterial,
+    b: &ContactMaterial,
+    pair_override: Option<&ContactPairOverride>,
+    policy: ContactMixPolicy,
+) -> Result<ResolvedContactParams, ImpedanceError> {
+    if let Some(om) = policy.margin_override_m
+        && !(om.is_finite() && om >= 0.0)
+    {
+        return Err(ImpedanceError::InvalidMaterial {
+            reason: "global contact margin override must be finite and >= 0",
+        });
+    }
     if let Some(p) = pair_override {
         p.validate()?;
+        let margin_m = policy.margin_override_m.unwrap_or(p.margin_m);
+        let gap_m = p.gap_m;
+        let (includemargin_m, detection_reach_m) = match policy.convention {
+            ContactMixConvention::LegacyMuJoCo3 => (margin_m - gap_m, margin_m.max(gap_m)),
+            ContactMixConvention::AdditiveMuJoCo4 => (margin_m, margin_m + gap_m),
+        };
         return Ok(ResolvedContactParams {
             condim: p.condim,
             friction: p.friction,
             solref: p.solref,
             solref_friction: p.solref_friction,
             solimp: p.solimp,
-            margin_m: p.margin_m,
-            gap_m: p.gap_m,
-            includemargin_m: p.margin_m - p.gap_m,
+            margin_m,
+            gap_m,
+            includemargin_m,
+            detection_reach_m,
             adhesion_n: p.adhesion_n,
             from_explicit_pair: true,
         });
@@ -947,9 +1157,18 @@ pub fn combine_contact_materials(
     a.validate()?;
     b.validate()?;
 
-    let margin_m = a.margin_m.max(b.margin_m);
-    let gap_m = a.gap_m.max(b.gap_m);
-    let includemargin_m = margin_m - gap_m;
+    let (margin_m, gap_m, includemargin_m, detection_reach_m) = match policy.convention {
+        ContactMixConvention::LegacyMuJoCo3 => {
+            let m = policy.margin_override_m.unwrap_or_else(|| a.margin_m.max(b.margin_m));
+            let g = a.gap_m.max(b.gap_m);
+            (m, g, m - g, m.max(g))
+        }
+        ContactMixConvention::AdditiveMuJoCo4 => {
+            let m = policy.margin_override_m.unwrap_or(a.margin_m + b.margin_m);
+            let g = a.gap_m + b.gap_m;
+            (m, g, m, m + g)
+        }
+    };
 
     if a.priority != b.priority {
         let dom = if a.priority > b.priority { a } else { b };
@@ -962,6 +1181,7 @@ pub fn combine_contact_materials(
             margin_m,
             gap_m,
             includemargin_m,
+            detection_reach_m,
             adhesion_n: dom.adhesion_n,
             from_explicit_pair: false,
         });
@@ -975,68 +1195,87 @@ pub fn combine_contact_materials(
 
     let mut friction = [0.0_f64; 5];
     for k in 0..5 {
-        friction[k] = match friction_mix {
+        friction[k] = match policy.friction_mix {
             FrictionMix::Max => a.friction[k].max(b.friction[k]),
-            FrictionMix::Geometric => det::sqrt(a.friction[k] * b.friction[k]),
+            FrictionMix::Min => a.friction[k].min(b.friction[k]),
+            FrictionMix::Geometric => {
+                let lo = a.friction[k].min(b.friction[k]);
+                let hi = a.friction[k].max(b.friction[k]);
+                det::sqrt(lo) * det::sqrt(hi)
+            }
         };
     }
 
-    let w_sum = a.solmix + b.solmix;
-    let mix = if w_sum >= MIN_IMPEDANCE_DENOM {
-        (a.solmix / w_sum).clamp(0.0, 1.0)
-    } else {
-        0.5
-    };
-    let one_minus_mix = 1.0 - mix;
-
-    let solimp = SolverImp {
-        dmin: mix * a.solimp.dmin + one_minus_mix * b.solimp.dmin,
-        dmax: mix * a.solimp.dmax + one_minus_mix * b.solimp.dmax,
-        width_m: mix * a.solimp.width_m + one_minus_mix * b.solimp.width_m,
-        midpoint: mix * a.solimp.midpoint + one_minus_mix * b.solimp.midpoint,
-        power: mix * a.solimp.power + one_minus_mix * b.solimp.power,
-    };
-
-    let solref = match (a.solref, b.solref) {
-        (
-            SolverRef::Standard {
-                timeconst_s: tc_a,
-                dampratio: dr_a,
-            },
-            SolverRef::Standard {
-                timeconst_s: tc_b,
-                dampratio: dr_b,
-            },
-        ) => SolverRef::Standard {
-            timeconst_s: mix * tc_a + one_minus_mix * tc_b,
-            dampratio: mix * dr_a + one_minus_mix * dr_b,
-        },
-        (
-            SolverRef::Direct {
-                stiffness: k_a,
-                damping: b_a,
-            },
-            SolverRef::Direct {
-                stiffness: k_b,
-                damping: b_b,
-            },
-        ) => SolverRef::Direct {
-            stiffness: mix * k_a + one_minus_mix * k_b,
-            damping: mix * b_a + one_minus_mix * b_b,
-        },
-        (sr_a, sr_b) => {
-            // MuJoCo rule for mixed Standard vs Direct: dominant solmix wins;
-            // on exact tie prefer Standard deterministically.
-            if a.solmix > b.solmix {
-                sr_a
-            } else if b.solmix > a.solmix {
-                sr_b
-            } else if matches!(sr_a, SolverRef::Standard { .. }) {
-                sr_a
+    let (solref, solimp) = match policy.sol_mix {
+        SolMixRule::Series => (
+            mix_solref_series(a.solref, b.solref),
+            mix_solimp_series(a.solimp, b.solimp),
+        ),
+        SolMixRule::WeightedAverage => {
+            let w_sum = a.solmix + b.solmix;
+            let mix = if w_sum >= MIN_IMPEDANCE_DENOM {
+                (a.solmix / w_sum).clamp(0.0, 1.0)
             } else {
-                sr_b
-            }
+                0.5
+            };
+            let one_minus_mix = 1.0 - mix;
+
+            let solimp = SolverImp {
+                dmin: mix * a.solimp.dmin + one_minus_mix * b.solimp.dmin,
+                dmax: mix * a.solimp.dmax + one_minus_mix * b.solimp.dmax,
+                width_m: mix * a.solimp.width_m + one_minus_mix * b.solimp.width_m,
+                midpoint: mix * a.solimp.midpoint + one_minus_mix * b.solimp.midpoint,
+                power: mix * a.solimp.power + one_minus_mix * b.solimp.power,
+            };
+
+            let solref = match (a.solref, b.solref) {
+                (
+                    SolverRef::Standard {
+                        timeconst_s: tc_a,
+                        dampratio: dr_a,
+                    },
+                    SolverRef::Standard {
+                        timeconst_s: tc_b,
+                        dampratio: dr_b,
+                    },
+                ) => SolverRef::Standard {
+                    timeconst_s: mix * tc_a + one_minus_mix * tc_b,
+                    dampratio: mix * dr_a + one_minus_mix * dr_b,
+                },
+                (
+                    SolverRef::Direct {
+                        stiffness: k_a,
+                        damping: b_a,
+                    },
+                    SolverRef::Direct {
+                        stiffness: k_b,
+                        damping: b_b,
+                    },
+                ) => SolverRef::Direct {
+                    stiffness: mix * k_a + one_minus_mix * k_b,
+                    damping: mix * b_a + one_minus_mix * b_b,
+                },
+                (sr_a, sr_b) => {
+                    // MuJoCo rule for mixed Standard vs Direct: dominant solmix wins;
+                    // on exact tie prefer Standard deterministically.
+                    if a.solmix > b.solmix {
+                        sr_a
+                    } else if b.solmix > a.solmix {
+                        sr_b
+                    } else if matches!(sr_a, SolverRef::Standard { .. }) {
+                        sr_a
+                    } else {
+                        sr_b
+                    }
+                }
+            };
+            (solref, solimp)
         }
+    };
+
+    let adhesion_n = match policy.convention {
+        ContactMixConvention::LegacyMuJoCo3 => a.adhesion_n.max(b.adhesion_n),
+        ContactMixConvention::AdditiveMuJoCo4 => a.adhesion_n + b.adhesion_n,
     };
 
     Ok(ResolvedContactParams {
@@ -1048,7 +1287,8 @@ pub fn combine_contact_materials(
         margin_m,
         gap_m,
         includemargin_m,
-        adhesion_n: a.adhesion_n.max(b.adhesion_n),
+        detection_reach_m,
+        adhesion_n,
         from_explicit_pair: false,
     })
 }
@@ -1579,6 +1819,76 @@ mod tests {
         assert!(rubber.with_adhesion_n(-0.1).validate().is_err());
         assert!(rubber.with_adhesion_n(f64::NAN).validate().is_err());
         assert!(ov.with_adhesion_n(-1.0).validate().is_err());
+    }
+
+    #[test]
+    fn combine_contact_materials_v4_matches_series_additive_and_o_margin_gap_preservation() {
+        let a = ContactMaterial::from_sliding_mu(0.9)
+            .with_margin_m(0.005)
+            .with_gap_m(0.01)
+            .with_adhesion_n(4.0)
+            .with_solref(SolverRef::Standard {
+                timeconst_s: 0.02,
+                dampratio: 1.0,
+            })
+            .with_solimp(SolverImp {
+                dmin: 0.8,
+                dmax: 0.95,
+                width_m: 0.002,
+                midpoint: 0.5,
+                power: 2.0,
+            });
+        let b = ContactMaterial::from_sliding_mu(0.2)
+            .with_margin_m(0.003)
+            .with_gap_m(0.015)
+            .with_adhesion_n(2.5)
+            .with_solref(SolverRef::Standard {
+                timeconst_s: 0.04,
+                dampratio: 0.5,
+            })
+            .with_solimp(SolverImp {
+                dmin: 0.4,
+                dmax: 0.9,
+                width_m: 0.004,
+                midpoint: 0.3,
+                power: 3.0,
+            });
+
+        let pol_min = ContactMixPolicy::mujoco4_series(FrictionMix::Min);
+        let res = combine_contact_materials_with_policy(&a, &b, None, pol_min)
+            .expect("v4 series combine");
+        assert!((res.margin_m - 0.008).abs() < 1e-15);
+        assert!((res.gap_m - 0.025).abs() < 1e-15);
+        assert!((res.includemargin_m - 0.008).abs() < 1e-15);
+        assert!((res.detection_reach_m - 0.033).abs() < 1e-15);
+        assert!((res.adhesion_n - 6.5).abs() < 1e-15);
+        assert!((res.friction[0] - 0.2).abs() < 1e-15);
+        // Harmonic mean of dmin = 2*0.4*0.8/(0.4+0.8) = 0.64/1.2 = 8/15.
+        assert!((res.solimp.dmin - (8.0 / 15.0)).abs() < 1e-14);
+        assert!((res.solimp.width_m - 0.003).abs() < 1e-15);
+        // Cross-check exact parity with `interface_binding::pair_mixing::series`!
+        let s1 = 0.02_f64 * 1.0;
+        let s2 = 0.04_f64 * 0.5; // both s1=s2=0.02 -> c1=c2=1 -> s=0.02, zeta=0.75, tc=0.02/0.75
+        let _ = (s1, s2);
+        match res.solref {
+            SolverRef::Standard {
+                timeconst_s,
+                dampratio,
+            } => {
+                assert!((dampratio - 0.75).abs() < 1e-14);
+                assert!((timeconst_s - (0.02 / 0.75)).abs() < 1e-14);
+            }
+            other => panic!("expected Standard series solref, got {other:?}"),
+        }
+
+        // Global o_margin = 0.0 override MUST preserve additive gap_m & detection_reach_m (30ab43a)!
+        let pol_zero = pol_min.with_margin_override_m(Some(0.0));
+        let res_ov = combine_contact_materials_with_policy(&a, &b, None, pol_zero)
+            .expect("v4 o_margin=0 combine");
+        assert!((res_ov.margin_m - 0.0).abs() < 1e-15);
+        assert!((res_ov.includemargin_m - 0.0).abs() < 1e-15);
+        assert!((res_ov.gap_m - 0.025).abs() < 1e-15);
+        assert!((res_ov.detection_reach_m - 0.025).abs() < 1e-15);
     }
 
     #[test]

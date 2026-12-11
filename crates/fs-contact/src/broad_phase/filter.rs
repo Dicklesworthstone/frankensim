@@ -233,8 +233,13 @@ pub struct PairOverride {
     pub geom_a: u32,
     /// Larger geom identifier.
     pub geom_b: u32,
-    /// Optional explicit combined `margin + gap` override (must be finite and `>= 0.0`).
+    /// Optional explicit margin override `[m]` (must be finite and `>= 0.0`).
     pub margin_override: Option<f64>,
+    /// Optional explicit gap override `[m]` (must be finite and `>= 0.0`).
+    /// When combined with `margin_override`, spatial filtering uses
+    /// `margin_eff + gap_eff` so setting `o_margin = 0` never drops per-geom or
+    /// per-pair `gap` (MuJoCo `30ab43a`).
+    pub gap_override: Option<f64>,
     /// Caller's stable index for this explicit `<pair>` entry.
     pub pair_index: u32,
 }
@@ -257,15 +262,24 @@ impl PairOverride {
             geom_a,
             geom_b,
             margin_override: None,
+            gap_override: None,
             pair_index,
         }
     }
 
-    /// Attach an explicit combined `margin + gap` override for spatial filtering.
+    /// Attach an explicit margin override `[m]` for spatial filtering.
     #[inline]
     #[must_use]
     pub const fn with_margin(mut self, margin: f64) -> Self {
         self.margin_override = Some(margin);
+        self
+    }
+
+    /// Attach an explicit gap override `[m]` for spatial filtering.
+    #[inline]
+    #[must_use]
+    pub const fn with_gap(mut self, gap: f64) -> Self {
+        self.gap_override = Some(gap);
         self
     }
 
@@ -430,6 +444,13 @@ impl CollisionFilter {
                     pair_index: p.pair_index,
                 });
             }
+            if let Some(g) = p.gap_override
+                && (!g.is_finite() || g < 0.0)
+            {
+                return Err(FilterError::InvalidMargin {
+                    pair_index: p.pair_index,
+                });
+            }
             let (geom_a, geom_b) = if p.geom_a <= p.geom_b {
                 (p.geom_a, p.geom_b)
             } else {
@@ -440,6 +461,7 @@ impl CollisionFilter {
                 geom_a,
                 geom_b,
                 margin_override: p.margin_override,
+                gap_override: p.gap_override,
                 pair_index: p.pair_index,
             });
         }
