@@ -16,16 +16,29 @@ use crate::{IrError, IrErrorKind};
 /// Maximum nesting depth (structured rejection beyond — G0 fuzz law).
 pub const MAX_DEPTH: usize = 256;
 
+/// Return the raw first atom of a top-level list for format routing.
+///
+/// This uses the parser's trivia and atom boundaries. Call [`parse`] to
+/// validate the atom and the rest of the document.
+#[must_use]
+pub fn first_list_atom(src: &str) -> Option<&str> {
+    let mut p = Parser::new(src);
+    p.skip_trivia();
+    if p.bytes.get(p.pos) != Some(&b'(') {
+        return None;
+    }
+    p.pos += 1;
+    p.skip_trivia();
+    let atom = p.read_atom_text();
+    (!atom.is_empty()).then_some(atom)
+}
+
 /// Parse one s-expression program (exactly one top-level form).
 ///
 /// # Errors
 /// Structured [`IrError`] with the offending span and a fix hint.
 pub fn parse(src: &str) -> Result<Node, IrError> {
-    let mut p = Parser {
-        src,
-        bytes: src.as_bytes(),
-        pos: 0,
-    };
+    let mut p = Parser::new(src);
     p.skip_trivia();
     let node = p.parse_node(0)?;
     p.skip_trivia();
@@ -47,7 +60,15 @@ struct Parser<'a> {
     pos: usize,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
     fn skip_trivia(&mut self) {
         while self.pos < self.bytes.len() {
             match self.bytes[self.pos] {
@@ -183,7 +204,7 @@ impl Parser<'_> {
         })
     }
 
-    fn parse_atom(&mut self) -> Result<Node, IrError> {
+    fn read_atom_text(&mut self) -> &'a str {
         let start = self.pos;
         while let Some(&c) = self.bytes.get(self.pos) {
             if c.is_ascii_whitespace() || c == b'(' || c == b')' || c == b'"' || c == b';' {
@@ -191,9 +212,13 @@ impl Parser<'_> {
             }
             self.pos += 1;
         }
-        let span = Span::new(start, self.pos);
-        let text = &self.src[start..self.pos];
-        classify_atom(text, span)
+        &self.src[start..self.pos]
+    }
+
+    fn parse_atom(&mut self) -> Result<Node, IrError> {
+        let start = self.pos;
+        let text = self.read_atom_text();
+        classify_atom(text, Span::new(start, self.pos))
     }
 }
 
