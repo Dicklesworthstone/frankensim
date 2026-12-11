@@ -8,24 +8,30 @@
 //! - rigid-body mass (`LinkMass`, with optional proportional inertia scaling) and
 //!   physically realizable 10-DoF Rucker–Wensing log-Cholesky pseudo-inertia
 //!   (`LinkPseudoInertia`, guaranteed positive mass + SPD inertia + triangle inequality
-//!   at every optimizer iterate), and
+//!   at every optimizer iterate),
+//! - per-geom Coulomb sliding friction (`GeomSlidingFriction`),
+//! - actuator primary gain (`ActuatorGain`: `kp` for `Position`/`IntVelocity`, `gain` for
+//!   `Motor`/`BodyAdhesion`, `kv` for `Velocity`/`Damper`) and velocity damping (`ActuatorKv`), and
 //! - continuous actuator/command time delay (`ControlDelayS`), evaluated on a fixed
 //!   un-clamped comparison window via [`fs_opt::sysid::apply_delayed_ts_window`].
 //!
 //! # Safety & Determinism
 //! - `#![forbid(unsafe_code)]`, zero `.mul_add` / FMA, zero `HashMap`.
 //! - Fail-closed rollback: [`identify_robotics_scene`] always restores the caller's
-//!   original `ArticulatedModel` and [`RoboticsSceneCheckpoint`] before returning
-//!   (both on success and on error), returning the identified `Arc<ArticulatedModel>`
-//!   so callers can inspect residuals and confidence intervals before committing.
+//!   original `ArticulatedModel`, geom frictions, actuator parameters, and
+//!   [`RoboticsSceneCheckpoint`] before returning (both on success and on error),
+//!   returning [`RoboticsSysidResult`] with [`RoboticsSysidResult::apply_to`] so
+//!   callers can inspect residuals and confidence intervals before committing.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 use core::fmt;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fs_ga::{Mat3, Vec3};
+use fs_io::mjcf::{MjcfActuator, MjcfActuatorKind};
 use fs_math::det;
 use fs_mbd::articulated::{ArticulatedError, ArticulatedModel, Link, SpatialInertia};
 pub use fs_opt::pseudo_inertia::{
@@ -60,6 +66,16 @@ pub enum RoboticsSysidError {
         /// Referenced link name.
         link_name: String,
     },
+    /// Unknown colliding geom name referenced by [`SysidTarget::GeomSlidingFriction`].
+    UnknownGeom {
+        /// Referenced geom name.
+        geom_name: String,
+    },
+    /// Unknown actuator name referenced by [`SysidTarget::ActuatorGain`] or [`SysidTarget::ActuatorKv`].
+    UnknownActuator {
+        /// Referenced actuator name.
+        actuator_name: String,
+    },
     /// Invalid configuration, duplicate delay target, or malformed bounds.
     InvalidConfig {
         /// Human-readable reason.
@@ -77,6 +93,12 @@ impl fmt::Display for RoboticsSysidError {
             Self::Scene(e) => write!(f, "robotics scene error: {e}"),
             Self::UnknownLink { link_name } => {
                 write!(f, "sysid target references unknown link {link_name:?}")
+            }
+            Self::UnknownGeom { geom_name } => {
+                write!(f, "sysid target references unknown colliding geom {geom_name:?}")
+            }
+            Self::UnknownActuator { actuator_name } => {
+                write!(f, "sysid target references unknown actuator {actuator_name:?}")
             }
             Self::InvalidConfig { detail } => write!(f, "invalid robotics sysid config: {detail}"),
         }
@@ -179,6 +201,30 @@ pub enum SysidTarget {
         /// Inclusive box bounds `[min_delay_s, max_delay_s]`.
         bounds: [f64; 2],
     },
+    /// Isotropic Coulomb sliding friction `mu >= 0` on a named colliding `WorldGeom`
+    /// (`bounds[0] >= 0`).
+    GeomSlidingFriction {
+        /// Colliding geom name from `scene.geom_id_by_name`.
+        geom_name: String,
+        /// Inclusive non-negative box bounds `[min_mu, max_mu]`.
+        bounds: [f64; 2],
+    },
+    /// Primary scalar actuator gain (`kp` for `Position`/`IntVelocity`, `gain` for
+    /// `Motor`/`BodyAdhesion`/`General(Fixed)`, or `kv` for `Velocity`/`Damper`).
+    ActuatorGain {
+        /// Named MJCF actuator (`scene.actuator_index_by_name`).
+        actuator_name: String,
+        /// Inclusive box bounds `[min_gain, max_gain]`.
+        bounds: [f64; 2],
+    },
+    /// Actuator velocity damping gain `kv >= 0` (`Position`, `IntVelocity`, `Velocity`,
+    /// `Damper`, or `General` with affine bias; `bounds[0] >= 0`).
+    ActuatorKv {
+        /// Named MJCF actuator (`scene.actuator_index_by_name`).
+        actuator_name: String,
+        /// Inclusive non-negative box bounds `[min_kv, max_kv]`.
+        bounds: [f64; 2],
+    },
 }
 
 /// Measured trajectory channels compared against simulated rollouts.
@@ -239,10 +285,68 @@ pub struct RoboticsSysidResult {
     /// Weighted RMS residual at `x*` (`sqrt(mean(r(x*)^2))`).
     pub rms_residual_after: f64,
     /// Parameter-updated [`ArticulatedModel`] at `x*` ready to install via
-    /// `scene.world.replace_model_preserving_topology(result.applied_model)`.
+    /// `scene.world.replace_model_preserving_topology(result.applied_model)`
+    /// or [`Self::apply_to`].
     pub applied_model: Arc<ArticulatedModel>,
     /// Identified continuous control delay `[s]` if a [`SysidTarget::ControlDelayS`] was included.
     pub identified_control_delay_s: Option<f64>,
+    /// Identified isotropic Coulomb sliding friction `mu` keyed by colliding geom name.
+    pub identified_geom_friction: BTreeMap<String, f64>,
+    /// Identified primary actuator gains (`kp` / motor gain) keyed by actuator name.
+    pub identified_actuator_gains: BTreeMap<String, f64>,
+    /// Identified actuator velocity damping gains (`kv`) keyed by actuator name.
+    pub identified_actuator_kvs: BTreeMap<String, f64>,
+}
+
+impl RoboticsSysidResult {
+    /// Install the identified articulated model, geom sliding friction coefficients,
+    /// and actuator gains/`kv`s onto `scene` (validating all names before mutating).
+    ///
+    /// # Errors
+    /// Refuses unknown geoms/actuators or topology mismatch with `scene`.
+    pub fn apply_to(&self, scene: &mut LoadedRoboticsScene) -> Result<(), RoboticsSysidError> {
+        let mut geom_updates = Vec::with_capacity(self.identified_geom_friction.len());
+        for (name, &mu) in &self.identified_geom_friction {
+            let gid = scene
+                .geom_id_by_name
+                .get(name)
+                .copied()
+                .ok_or_else(|| RoboticsSysidError::UnknownGeom {
+                    geom_name: name.clone(),
+                })?;
+            geom_updates.push((gid, mu));
+        }
+        let mut gain_updates = Vec::with_capacity(self.identified_actuator_gains.len());
+        for (name, &gain) in &self.identified_actuator_gains {
+            let idx = scene.actuator_index_by_name(name).ok_or_else(|| {
+                RoboticsSysidError::UnknownActuator {
+                    actuator_name: name.clone(),
+                }
+            })?;
+            gain_updates.push((idx, gain));
+        }
+        let mut kv_updates = Vec::with_capacity(self.identified_actuator_kvs.len());
+        for (name, &kv) in &self.identified_actuator_kvs {
+            let idx = scene.actuator_index_by_name(name).ok_or_else(|| {
+                RoboticsSysidError::UnknownActuator {
+                    actuator_name: name.clone(),
+                }
+            })?;
+            kv_updates.push((idx, kv));
+        }
+
+        scene.replace_model_preserving_topology(Arc::clone(&self.applied_model))?;
+        for (gid, mu) in geom_updates {
+            scene.world.set_geom_sliding_friction(gid, mu)?;
+        }
+        for (idx, gain) in gain_updates {
+            scene.set_actuator_gain(idx, gain)?;
+        }
+        for (idx, kv) in kv_updates {
+            scene.set_actuator_kv(idx, kv)?;
+        }
+        Ok(())
+    }
 }
 
 /// Convert `fs_mbd::articulated::SpatialInertia` into `fs_opt::pseudo_inertia::RigidBodyInertia`.
@@ -418,6 +522,21 @@ enum CompiledTarget {
     },
     LinkPseudoInertia { link_idx: usize, offset: usize },
     ControlDelayS { offset: usize },
+    GeomSlidingFriction {
+        geom_id: usize,
+        geom_name: String,
+        offset: usize,
+    },
+    ActuatorGain {
+        actuator_idx: usize,
+        actuator_name: String,
+        offset: usize,
+    },
+    ActuatorKv {
+        actuator_idx: usize,
+        actuator_name: String,
+        offset: usize,
+    },
 }
 
 fn build_model_from_params(
@@ -535,10 +654,45 @@ fn build_model_from_params(
             CompiledTarget::ControlDelayS { offset } => {
                 control_delay = Some(x[offset]);
             }
+            CompiledTarget::GeomSlidingFriction { .. }
+            | CompiledTarget::ActuatorGain { .. }
+            | CompiledTarget::ActuatorKv { .. } => {}
         }
     }
 
     Ok((Arc::new(ArticulatedModel::new(links)?), control_delay))
+}
+
+fn apply_scene_level_params(
+    scene: &mut LoadedRoboticsScene,
+    compiled: &[CompiledTarget],
+    x: &[f64],
+) -> Result<(), RoboticsSysidError> {
+    for target in compiled {
+        match target {
+            CompiledTarget::GeomSlidingFriction {
+                geom_id, offset, ..
+            } => {
+                scene.world.set_geom_sliding_friction(*geom_id, x[*offset])?;
+            }
+            CompiledTarget::ActuatorGain {
+                actuator_idx,
+                offset,
+                ..
+            } => {
+                scene.set_actuator_gain(*actuator_idx, x[*offset])?;
+            }
+            CompiledTarget::ActuatorKv {
+                actuator_idx,
+                offset,
+                ..
+            } => {
+                scene.set_actuator_kv(*actuator_idx, x[*offset])?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn rms_norm(v: &[f64]) -> f64 {
@@ -626,6 +780,12 @@ pub fn identify_robotics_scene(
     let mut upper = Vec::new();
     let mut parameter_names = Vec::new();
     let mut delay_bounds: Option<[f64; 2]> = None;
+    let mut seen_geom_ids: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_act_gain_ids: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_act_kv_ids: BTreeSet<usize> = BTreeSet::new();
+    let mut saved_geom_frictions: Vec<(usize, [f64; 5])> = Vec::new();
+    let mut saved_actuators: BTreeMap<usize, (Option<f64>, Option<f64>, MjcfActuator)> =
+        BTreeMap::new();
 
     let check_bounds = |label: &str, b: [f64; 2], min_lo: f64| -> Result<(), RoboticsSysidError> {
         if !b[0].is_finite() || !b[1].is_finite() || b[0] > b[1] || b[0] < min_lo {
@@ -763,6 +923,138 @@ pub fn identify_robotics_scene(
                 parameter_names.push("control_delay_s".to_string());
                 compiled.push(CompiledTarget::ControlDelayS { offset });
             }
+            SysidTarget::GeomSlidingFriction { geom_name, bounds } => {
+                check_bounds("GeomSlidingFriction", *bounds, 0.0)?;
+                let geom_id = scene
+                    .geom_id_by_name
+                    .get(geom_name)
+                    .copied()
+                    .ok_or_else(|| RoboticsSysidError::UnknownGeom {
+                        geom_name: geom_name.clone(),
+                    })?;
+                if !seen_geom_ids.insert(geom_id) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!("duplicate GeomSlidingFriction target for {geom_name:?}"),
+                    });
+                }
+                let fric = scene.world.geom_friction(geom_id).ok_or_else(|| {
+                    RoboticsSysidError::UnknownGeom {
+                        geom_name: geom_name.clone(),
+                    }
+                })?;
+                saved_geom_frictions.push((geom_id, fric));
+                x0.push(fric[0].clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("geom.{geom_name}.friction_mu"));
+                compiled.push(CompiledTarget::GeomSlidingFriction {
+                    geom_id,
+                    geom_name: geom_name.clone(),
+                    offset,
+                });
+            }
+            SysidTarget::ActuatorGain {
+                actuator_name,
+                bounds,
+            } => {
+                let actuator_idx = scene.actuator_index_by_name(actuator_name).ok_or_else(|| {
+                    RoboticsSysidError::UnknownActuator {
+                        actuator_name: actuator_name.clone(),
+                    }
+                })?;
+                let kind = scene.actuator_specs[actuator_idx].kind;
+                let min_lo = match kind {
+                    MjcfActuatorKind::Damper | MjcfActuatorKind::Adhesion => 0.0,
+                    _ => f64::NEG_INFINITY,
+                };
+                check_bounds("ActuatorGain", *bounds, min_lo)?;
+                if !seen_act_gain_ids.insert(actuator_idx) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!("duplicate ActuatorGain target for {actuator_name:?}"),
+                    });
+                }
+                if seen_act_kv_ids.contains(&actuator_idx)
+                    && matches!(kind, MjcfActuatorKind::Velocity | MjcfActuatorKind::Damper)
+                {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "cannot target both ActuatorGain and ActuatorKv on {kind:?} actuator {actuator_name:?}"
+                        ),
+                    });
+                }
+                let val = scene.actuator_gain(actuator_idx).ok_or_else(|| {
+                    RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "actuator {actuator_name:?} ({kind:?}) does not expose a scalar gain target"
+                        ),
+                    }
+                })?;
+                saved_actuators.entry(actuator_idx).or_insert_with(|| {
+                    (
+                        scene.actuator_gain(actuator_idx),
+                        scene.actuator_kv(actuator_idx),
+                        scene.actuator_specs[actuator_idx].clone(),
+                    )
+                });
+                x0.push(val.clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("actuator.{actuator_name}.gain"));
+                compiled.push(CompiledTarget::ActuatorGain {
+                    actuator_idx,
+                    actuator_name: actuator_name.clone(),
+                    offset,
+                });
+            }
+            SysidTarget::ActuatorKv {
+                actuator_name,
+                bounds,
+            } => {
+                check_bounds("ActuatorKv", *bounds, 0.0)?;
+                let actuator_idx = scene.actuator_index_by_name(actuator_name).ok_or_else(|| {
+                    RoboticsSysidError::UnknownActuator {
+                        actuator_name: actuator_name.clone(),
+                    }
+                })?;
+                let kind = scene.actuator_specs[actuator_idx].kind;
+                if !seen_act_kv_ids.insert(actuator_idx) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!("duplicate ActuatorKv target for {actuator_name:?}"),
+                    });
+                }
+                if seen_act_gain_ids.contains(&actuator_idx)
+                    && matches!(kind, MjcfActuatorKind::Velocity | MjcfActuatorKind::Damper)
+                {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "cannot target both ActuatorGain and ActuatorKv on {kind:?} actuator {actuator_name:?}"
+                        ),
+                    });
+                }
+                let val = scene.actuator_kv(actuator_idx).ok_or_else(|| {
+                    RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "actuator {actuator_name:?} ({kind:?}) does not expose a kv target"
+                        ),
+                    }
+                })?;
+                saved_actuators.entry(actuator_idx).or_insert_with(|| {
+                    (
+                        scene.actuator_gain(actuator_idx),
+                        scene.actuator_kv(actuator_idx),
+                        scene.actuator_specs[actuator_idx].clone(),
+                    )
+                });
+                x0.push(val.clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("actuator.{actuator_name}.kv"));
+                compiled.push(CompiledTarget::ActuatorKv {
+                    actuator_idx,
+                    actuator_name: actuator_name.clone(),
+                    offset,
+                });
+            }
         }
     }
 
@@ -822,6 +1114,13 @@ pub fn identify_robotics_scene(
                     index: 0,
                 });
             }
+            if let Err(e) = apply_scene_level_params(scene, &compiled, x) {
+                inner_err = Some(e);
+                return Err(SysidError::NonFinite {
+                    field: "apply_scene_params",
+                    index: 0,
+                });
+            }
             let sim_ts = match rollout_from_current_state(
                 scene,
                 control_ts,
@@ -877,6 +1176,33 @@ pub fn identify_robotics_scene(
         };
         let (applied_model, identified_control_delay_s) =
             build_model_from_params(&base_model, &compiled, &report.x)?;
+        let mut identified_geom_friction = BTreeMap::new();
+        let mut identified_actuator_gains = BTreeMap::new();
+        let mut identified_actuator_kvs = BTreeMap::new();
+        for target in &compiled {
+            match target {
+                CompiledTarget::GeomSlidingFriction {
+                    geom_name, offset, ..
+                } => {
+                    identified_geom_friction.insert(geom_name.clone(), report.x[*offset]);
+                }
+                CompiledTarget::ActuatorGain {
+                    actuator_name,
+                    offset,
+                    ..
+                } => {
+                    identified_actuator_gains.insert(actuator_name.clone(), report.x[*offset]);
+                }
+                CompiledTarget::ActuatorKv {
+                    actuator_name,
+                    offset,
+                    ..
+                } => {
+                    identified_actuator_kvs.insert(actuator_name.clone(), report.x[*offset]);
+                }
+                _ => {}
+            }
+        }
 
         Ok(RoboticsSysidResult {
             identified_values: report.x.clone(),
@@ -887,11 +1213,27 @@ pub fn identify_robotics_scene(
             rms_residual_after,
             applied_model,
             identified_control_delay_s,
+            identified_geom_friction,
+            identified_actuator_gains,
+            identified_actuator_kvs,
         })
     })();
 
-    // Always restore caller's original model and checkpoint state before returning.
+    // Always restore caller's original model, geom frictions, actuator parameters,
+    // and checkpoint state before returning (both on success and on error).
     let _ = scene.replace_model_preserving_topology(base_model);
+    for &(gid, fric) in &saved_geom_frictions {
+        let _ = scene.world.set_geom_friction_tuple(gid, fric);
+    }
+    for (&act_idx, (orig_gain, orig_kv, orig_spec)) in &saved_actuators {
+        if let Some(g) = *orig_gain {
+            let _ = scene.set_actuator_gain(act_idx, g);
+        }
+        if let Some(kv) = *orig_kv {
+            let _ = scene.set_actuator_kv(act_idx, kv);
+        }
+        scene.actuator_specs[act_idx] = orig_spec.clone();
+    }
     let _ = scene.restore_full(initial_state);
 
     run_result
@@ -1225,5 +1567,236 @@ mod tests {
                 "SysID->MJCF reload rollout mismatch at sample {i}"
             );
         }
+    }
+
+    #[test]
+    fn sysid_recovers_geom_sliding_friction_from_sliding_box_trajectory() {
+        let make_box_xml = |box_mu: f64| -> String {
+            format!(
+                r#"
+<mujoco model="sysid_sliding_box">
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.05 0.005 0.0001"/>
+    <body name="slider" pos="0 0 0.05">
+      <freejoint name="root"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.002 0.002 0.002"/>
+      <geom name="box_geom" type="box" size="0.05 0.05 0.05" friction="{box_mu} 0.005 0.0001"/>
+    </body>
+  </worldbody>
+</mujoco>
+"#
+            )
+        };
+
+        let true_mu = 0.35;
+        let guess_mu = 0.78;
+        let mut true_scene = LoadedRoboticsScene::from_mjcf_str(
+            &make_box_xml(true_mu),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load true sliding box");
+        let mut guess_scene = LoadedRoboticsScene::from_mjcf_str(
+            &make_box_xml(guess_mu),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load guess sliding box");
+
+        // Launch box horizontally at 2.5 m/s so Coulomb friction decelerates it continuously
+        // across the measurement window without stopping early.
+        let q0 = true_scene.world.qpos().to_vec();
+        let mut v0 = true_scene.world.qvel().to_vec();
+        v0[0] = 2.5;
+        true_scene.world.reset_state(0.0, &q0, &v0).expect("set true v0");
+        guess_scene.world.reset_state(0.0, &q0, &v0).expect("set guess v0");
+        let true_cp = true_scene.checkpoint_full();
+        let guess_cp = guess_scene.checkpoint_full();
+
+        let ctrl_ts = TimeSeries::from_flat(vec![0.0, 0.5], vec![0.0, 0.0], 1).expect("dummy ctrl");
+        let measured_ts = simulate_scene_timeseries(
+            &mut true_scene,
+            &true_cp,
+            &ctrl_ts,
+            0.0,
+            0.35,
+            0.005,
+            SysidObservation::Qpos,
+        )
+        .expect("rollout true sliding box");
+
+        let res = identify_robotics_scene(
+            &mut guess_scene,
+            &guess_cp,
+            &ctrl_ts,
+            &measured_ts,
+            &[SysidTarget::GeomSlidingFriction {
+                geom_name: "box_geom".to_string(),
+                bounds: [0.08, 0.95],
+            }],
+            &RoboticsSysidConfig {
+                least_squares: LeastSquaresConfig {
+                    max_iters: 25,
+                    fd_mode: FiniteDiffMode::Central,
+                    ..LeastSquaresConfig::default()
+                },
+                ..RoboticsSysidConfig::default()
+            },
+        )
+        .expect("identify geom sliding friction");
+
+        let est_mu = res.identified_geom_friction["box_geom"];
+        assert!(
+            (est_mu - true_mu).abs() < 2.0e-3,
+            "expected mu={true_mu}, identified {est_mu}"
+        );
+        assert!(
+            res.rms_residual_after < 1.0e-4,
+            "expected tiny residual after friction sysid, got {} -> {}",
+            res.rms_residual_before,
+            res.rms_residual_after
+        );
+        // Verify fail-closed rollback preserved caller's original guess friction.
+        let box_gid = guess_scene.geom_id_by_name["box_geom"];
+        assert!(
+            (guess_scene.world.geom_friction(box_gid).unwrap()[0] - guess_mu).abs() < 1.0e-12,
+            "identify_robotics_scene must restore original geom friction before returning"
+        );
+
+        // Apply identified friction + verify MJCF copyback export -> reload reproduces mu!
+        res.apply_to(&mut guess_scene).expect("apply_to scene");
+        assert!(
+            (guess_scene.world.geom_friction(box_gid).unwrap()[0] - est_mu).abs() < 1.0e-12
+        );
+        let exported = guess_scene.export_mjcf_str(false).expect("export mjcf");
+        let reloaded = LoadedRoboticsScene::from_mjcf_str(
+            &exported,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload exported friction mjcf");
+        let reloaded_gid = reloaded.geom_id_by_name["box_geom"];
+        assert!(
+            (reloaded.world.geom_friction(reloaded_gid).unwrap()[0] - est_mu).abs() < 1.0e-9,
+            "MJCF copyback export must preserve identified geom sliding friction"
+        );
+    }
+
+    #[test]
+    fn sysid_recovers_position_servo_kp_and_kv_with_mjcf_roundtrip() {
+        let make_servo_xml = |kp: f64, kv: f64| -> String {
+            format!(
+                r#"
+<mujoco model="sysid_position_servo">
+  <compiler angle="radian"/>
+  <option timestep="0.005" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="arm" pos="0 0 1.0">
+      <joint name="hinge" type="hinge" axis="0 1 0" damping="0.05"/>
+      <inertial pos="0 0 -0.35" mass="1.5" diaginertia="0.04 0.04 0.02"/>
+      <geom name="bob" type="sphere" pos="0 0 -0.35" size="0.05"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="servo" joint="hinge" kp="{kp}" kv="{kv}"/>
+  </actuator>
+</mujoco>
+"#
+            )
+        };
+
+        let true_kp = 32.0;
+        let true_kv = 2.4;
+        let guess_kp = 12.0;
+        let guess_kv = 0.6;
+        let mut true_scene = LoadedRoboticsScene::from_mjcf_str(
+            &make_servo_xml(true_kp, true_kv),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load true servo");
+        let mut guess_scene = LoadedRoboticsScene::from_mjcf_str(
+            &make_servo_xml(guess_kp, guess_kv),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load guess servo");
+        let true_cp = true_scene.checkpoint_full();
+        let guess_cp = guess_scene.checkpoint_full();
+
+        let ctrl_times: Vec<f64> = (0..=160).map(|k| (k as f64) * 0.005).collect();
+        let ctrl_data: Vec<f64> = ctrl_times
+            .iter()
+            .map(|&t| 0.7 * det::sin(4.5 * t) + 0.35 * det::cos(11.0 * t))
+            .collect();
+        let ctrl_ts = TimeSeries::from_flat(ctrl_times, ctrl_data, 1).expect("ctrl ts");
+
+        let measured_ts = simulate_scene_timeseries(
+            &mut true_scene,
+            &true_cp,
+            &ctrl_ts,
+            0.0,
+            0.70,
+            0.005,
+            SysidObservation::QposAndQvel,
+        )
+        .expect("rollout true servo");
+
+        let res = identify_robotics_scene(
+            &mut guess_scene,
+            &guess_cp,
+            &ctrl_ts,
+            &measured_ts,
+            &[
+                SysidTarget::ActuatorGain {
+                    actuator_name: "servo".to_string(),
+                    bounds: [1.0, 100.0],
+                },
+                SysidTarget::ActuatorKv {
+                    actuator_name: "servo".to_string(),
+                    bounds: [0.0, 20.0],
+                },
+            ],
+            &RoboticsSysidConfig {
+                observation: SysidObservation::QposAndQvel,
+                least_squares: LeastSquaresConfig {
+                    max_iters: 30,
+                    fd_mode: FiniteDiffMode::Central,
+                    ..LeastSquaresConfig::default()
+                },
+                ..RoboticsSysidConfig::default()
+            },
+        )
+        .expect("identify servo kp and kv");
+
+        let est_kp = res.identified_actuator_gains["servo"];
+        let est_kv = res.identified_actuator_kvs["servo"];
+        assert!(
+            (est_kp - true_kp).abs() < 1.0e-2,
+            "expected kp={true_kp}, identified {est_kp}"
+        );
+        assert!(
+            (est_kv - true_kv).abs() < 1.0e-2,
+            "expected kv={true_kv}, identified {est_kv}"
+        );
+        assert!(res.rms_residual_after < 1.0e-4);
+        // Fail-closed rollback check.
+        assert!((guess_scene.actuator_gain(0).unwrap() - guess_kp).abs() < 1.0e-12);
+        assert!((guess_scene.actuator_kv(0).unwrap() - guess_kv).abs() < 1.0e-12);
+
+        // Apply + MJCF copyback export -> reload roundtrip!
+        res.apply_to(&mut guess_scene).expect("apply servo sysid");
+        assert!((guess_scene.actuator_gain(0).unwrap() - est_kp).abs() < 1.0e-12);
+        assert!((guess_scene.actuator_kv(0).unwrap() - est_kv).abs() < 1.0e-12);
+        let exported = guess_scene.export_mjcf_str(false).expect("export servo mjcf");
+        let reloaded = LoadedRoboticsScene::from_mjcf_str(
+            &exported,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload exported servo mjcf");
+        assert!((reloaded.actuator_gain(0).unwrap() - est_kp).abs() < 1.0e-9);
+        assert!((reloaded.actuator_kv(0).unwrap() - est_kv).abs() < 1.0e-9);
     }
 }

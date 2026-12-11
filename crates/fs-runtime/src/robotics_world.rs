@@ -3455,6 +3455,86 @@ impl RoboticsWorld {
         Ok(id)
     }
 
+    /// Return the effective 5-tuple Coulomb friction `[slide1, slide2, spin, roll1, roll2]`
+    /// of registered geom `geom_id`.
+    #[must_use]
+    pub fn geom_friction(&self, geom_id: usize) -> Option<[f64; 5]> {
+        self.geoms
+            .get(geom_id)
+            .map(|g| g.effective_material(&self.config).friction)
+    }
+
+    /// Update isotropic Coulomb sliding friction `mu >= 0` (`friction[0] = friction[1] = mu`)
+    /// on registered `geom_id` at runtime (preserving spin/roll components, `condim`,
+    /// `solref`, `solimp`, `margin_m`, and `adhesion_n`).
+    ///
+    /// Wakes the owning tree (or all dynamic trees for a static fixture geom) and
+    /// marks any cached prepared contacts stale.
+    pub fn set_geom_sliding_friction(
+        &mut self,
+        geom_id: usize,
+        mu: f64,
+    ) -> Result<(), RoboticsWorldError> {
+        if !(mu.is_finite() && mu >= 0.0) {
+            return Err(RoboticsWorldError::Invalid(
+                "geom sliding friction mu must be finite and >= 0",
+            ));
+        }
+        let Some(geom) = self.geoms.get_mut(geom_id) else {
+            return Err(RoboticsWorldError::Invalid("geom_id out of range"));
+        };
+        let mut mat = geom.effective_material(&self.config);
+        mat.friction[0] = mu;
+        mat.friction[1] = mu;
+        geom.friction_mu = mu;
+        geom.material = Some(mat);
+        let owner_link = geom.link;
+        if let Some(li) = owner_link {
+            if let Some(tid) = self.model.tree_id(li) {
+                self.mark_tree_awake(tid);
+            }
+        } else {
+            for tid in 0..self.tree_awake.len() {
+                self.mark_tree_awake(tid);
+            }
+        }
+        self.prepared_contacts_stale = true;
+        Ok(())
+    }
+
+    /// Update the full 5-tuple friction `[slide1, slide2, spin, roll1, roll2]`
+    /// (every entry finite and `>= 0`) on registered `geom_id` at runtime.
+    pub fn set_geom_friction_tuple(
+        &mut self,
+        geom_id: usize,
+        friction: [f64; 5],
+    ) -> Result<(), RoboticsWorldError> {
+        if !friction.iter().all(|v| v.is_finite() && *v >= 0.0) {
+            return Err(RoboticsWorldError::Invalid(
+                "geom friction tuple entries must be finite and >= 0",
+            ));
+        }
+        let Some(geom) = self.geoms.get_mut(geom_id) else {
+            return Err(RoboticsWorldError::Invalid("geom_id out of range"));
+        };
+        let mut mat = geom.effective_material(&self.config);
+        mat.friction = friction;
+        geom.friction_mu = friction[0];
+        geom.material = Some(mat);
+        let owner_link = geom.link;
+        if let Some(li) = owner_link {
+            if let Some(tid) = self.model.tree_id(li) {
+                self.mark_tree_awake(tid);
+            }
+        } else {
+            for tid in 0..self.tree_awake.len() {
+                self.mark_tree_awake(tid);
+            }
+        }
+        self.prepared_contacts_stale = true;
+        Ok(())
+    }
+
     /// Read the active translated-cone normal adhesion pull `[N]` on `geom_id`.
     #[must_use]
     pub fn geom_adhesion(&self, geom_id: usize) -> Option<f64> {

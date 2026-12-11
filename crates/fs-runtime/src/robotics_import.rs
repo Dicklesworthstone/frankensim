@@ -1524,6 +1524,17 @@ impl LoadedRoboticsScene {
             }
         }
 
+        // 5b. Synchronize live actuator specifications (e.g. SysID-identified kp/kv/gain).
+        if doc.actuators.len() == self.actuator_specs.len() {
+            for (dst, src) in doc.actuators.iter_mut().zip(self.actuator_specs.iter()) {
+                dst.kp = src.kp;
+                dst.kv = src.kv;
+                dst.dampratio = src.dampratio;
+                dst.gain_prm = src.gain_prm.clone();
+                dst.bias_prm = src.bias_prm.clone();
+            }
+        }
+
         // 6. Optional live state keyframe (time, qpos, qvel, act, mpos, mquat).
         if include_live_keyframe {
             let nmocap = self.world.mocap_count();
@@ -1564,6 +1575,9 @@ impl LoadedRoboticsScene {
         if let Some(ref name) = g.name
             && let Some(&gid) = self.geom_id_by_name.get(name)
         {
+            if let Some(fric) = self.world.geom_friction(gid) {
+                g.friction = [fric[0], fric[2], fric[3]];
+            }
             if let Some(adh) = self.world.geom_adhesion(gid) {
                 g.adhesion = adh;
             }
@@ -3236,6 +3250,342 @@ impl LoadedRoboticsScene {
         self.actuator_states = cp.actuator_states.clone();
         self.sync_mocap_sensor_scene()?;
         Ok(())
+    }
+
+    /// Resolve an MJCF actuator name to its declaration index in [`Self::actuators`].
+    #[must_use]
+    pub fn actuator_index_by_name(&self, name: &str) -> Option<usize> {
+        self.actuators
+            .iter()
+            .zip(self.actuator_specs.iter())
+            .position(|(lo, sp)| {
+                lo.name.as_deref() == Some(name) || sp.name.as_deref() == Some(name)
+            })
+    }
+
+    /// Read the effective primary gain of actuator `actuator_idx`:
+    /// `kp` for `Position`/`IntVelocity`, `gain` for `Motor`/`BodyAdhesion`/`General(Fixed)`,
+    /// or `kv` for `Velocity`/`Damper`.
+    #[must_use]
+    pub fn actuator_gain(&self, actuator_idx: usize) -> Option<f64> {
+        let compiled = self.compiled_actuators.get(actuator_idx)?;
+        match compiled {
+            CompiledSceneActuator::Control(spec) => match spec.force_law().gain {
+                GainLaw::Fixed(g) => Some(g),
+                GainLaw::Affine { kv, .. }
+                    if self
+                        .actuator_specs
+                        .get(actuator_idx)
+                        .is_some_and(|s| s.kind == MjcfActuatorKind::Damper) =>
+                {
+                    Some(-kv)
+                }
+                _ => None,
+            },
+            CompiledSceneActuator::BodyAdhesion { gain, .. } => Some(*gain),
+            CompiledSceneActuator::DcMotor { .. } | CompiledSceneActuator::Unsupported(_) => None,
+        }
+    }
+
+    /// Read the effective velocity damping gain `kv >= 0` of actuator `actuator_idx`
+    /// (`Position`, `IntVelocity`, `Velocity`, `Damper`, or `General` with affine bias).
+    #[must_use]
+    pub fn actuator_kv(&self, actuator_idx: usize) -> Option<f64> {
+        let compiled = self.compiled_actuators.get(actuator_idx)?;
+        match compiled {
+            CompiledSceneActuator::Control(spec) => match spec.force_law().bias {
+                BiasLaw::Affine { kv, .. } => Some(-kv),
+                BiasLaw::None => match spec.force_law().gain {
+                    GainLaw::Affine { kv, .. }
+                        if self
+                            .actuator_specs
+                            .get(actuator_idx)
+                            .is_some_and(|s| s.kind == MjcfActuatorKind::Damper) =>
+                    {
+                        Some(-kv)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
+            CompiledSceneActuator::DcMotor { .. }
+            | CompiledSceneActuator::BodyAdhesion { .. }
+            | CompiledSceneActuator::Unsupported(_) => None,
+        }
+    }
+
+    /// Update the live primary gain of actuator `actuator_idx` (`kp` for `Position`/`IntVelocity`,
+    /// `gain` for `Motor`/`BodyAdhesion`/`General(Fixed)`, or `kv` for `Velocity`/`Damper`)
+    /// while preserving activation dynamics, delay buffers, clamp ranges, and live state layout.
+    pub fn set_actuator_gain(
+        &mut self,
+        actuator_idx: usize,
+        gain: f64,
+    ) -> Result<(), RoboticsImportError> {
+        if !gain.is_finite() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "actuator_gain",
+                detail: format!("actuator gain must be finite, got {gain}"),
+            });
+        }
+        let kind = self
+            .actuator_specs
+            .get(actuator_idx)
+            .ok_or_else(|| RoboticsImportError::InvalidParameter {
+                field: "actuator_idx",
+                detail: format!("actuator index {actuator_idx} out of range"),
+            })?
+            .kind;
+        match &mut self.compiled_actuators[actuator_idx] {
+            CompiledSceneActuator::BodyAdhesion { gain: g, .. } => {
+                if gain < 0.0 {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "actuator_gain",
+                        detail: format!("adhesion actuator gain must be >= 0, got {gain}"),
+                    });
+                }
+                *g = gain;
+                let sp = &mut self.actuator_specs[actuator_idx];
+                if sp.gain_prm.is_empty() {
+                    sp.gain_prm.push(gain);
+                } else {
+                    sp.gain_prm[0] = gain;
+                }
+                Ok(())
+            }
+            CompiledSceneActuator::Control(spec) => {
+                let mut fl = spec.force_law().clone();
+                match kind {
+                    MjcfActuatorKind::Motor => {
+                        fl.gain = GainLaw::Fixed(gain);
+                    }
+                    MjcfActuatorKind::Position | MjcfActuatorKind::IntVelocity => {
+                        let existing_kv = match fl.bias {
+                            BiasLaw::Affine { kv, .. } => kv,
+                            _ => 0.0,
+                        };
+                        let existing_c = match fl.bias {
+                            BiasLaw::Affine { constant, .. } => constant,
+                            _ => 0.0,
+                        };
+                        fl.gain = GainLaw::Fixed(gain);
+                        fl.bias = BiasLaw::Affine {
+                            constant: existing_c,
+                            kp: -gain,
+                            kv: existing_kv,
+                        };
+                    }
+                    MjcfActuatorKind::Velocity => {
+                        let existing_c = match fl.bias {
+                            BiasLaw::Affine { constant, .. } => constant,
+                            _ => 0.0,
+                        };
+                        fl.gain = GainLaw::Fixed(gain);
+                        fl.bias = BiasLaw::Affine {
+                            constant: existing_c,
+                            kp: 0.0,
+                            kv: -gain,
+                        };
+                    }
+                    MjcfActuatorKind::Damper => {
+                        if gain < 0.0 {
+                            return Err(RoboticsImportError::InvalidParameter {
+                                field: "actuator_gain",
+                                detail: format!("damper kv gain must be >= 0, got {gain}"),
+                            });
+                        }
+                        let (constant, kp) = match fl.gain {
+                            GainLaw::Affine { constant, kp, .. } => (constant, kp),
+                            _ => (0.0, 0.0),
+                        };
+                        fl.gain = GainLaw::Affine {
+                            constant,
+                            kp,
+                            kv: -gain,
+                        };
+                    }
+                    MjcfActuatorKind::General => match fl.gain {
+                        GainLaw::Fixed(_) => fl.gain = GainLaw::Fixed(gain),
+                        _ => {
+                            return Err(RoboticsImportError::InvalidParameter {
+                                field: "actuator_gain",
+                                detail: "general actuator does not use GainLaw::Fixed".to_owned(),
+                            });
+                        }
+                    },
+                    _ => {
+                        return Err(RoboticsImportError::InvalidParameter {
+                            field: "actuator_gain",
+                            detail: format!("actuator kind {kind:?} does not support scalar gain update"),
+                        });
+                    }
+                }
+                *spec = rebuild_actuator_spec_with_force_law(spec, fl)?;
+                let sp = &mut self.actuator_specs[actuator_idx];
+                match kind {
+                    MjcfActuatorKind::Position | MjcfActuatorKind::IntVelocity => {
+                        sp.kp = Some(gain);
+                        if !sp.gain_prm.is_empty() {
+                            sp.gain_prm[0] = gain;
+                        }
+                        if sp.bias_prm.len() >= 2 {
+                            sp.bias_prm[1] = -gain;
+                        }
+                    }
+                    MjcfActuatorKind::Velocity => {
+                        sp.kv = Some(gain);
+                        if !sp.gain_prm.is_empty() {
+                            sp.gain_prm[0] = gain;
+                        }
+                        if sp.bias_prm.len() >= 3 {
+                            sp.bias_prm[2] = -gain;
+                        }
+                    }
+                    MjcfActuatorKind::Damper => {
+                        sp.kv = Some(gain);
+                        if sp.gain_prm.len() >= 3 {
+                            sp.gain_prm[2] = -gain;
+                        }
+                    }
+                    MjcfActuatorKind::Motor | MjcfActuatorKind::General => {
+                        if sp.gain_prm.is_empty() {
+                            sp.gain_prm.push(gain);
+                        } else {
+                            sp.gain_prm[0] = gain;
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(())
+            }
+            CompiledSceneActuator::DcMotor { .. } | CompiledSceneActuator::Unsupported(_) => {
+                Err(RoboticsImportError::InvalidParameter {
+                    field: "actuator_gain",
+                    detail: format!("actuator kind {kind:?} does not support scalar gain update"),
+                })
+            }
+        }
+    }
+
+    /// Update the live velocity damping gain `kv >= 0` of actuator `actuator_idx`
+    /// (`Position`, `IntVelocity`, `Velocity`, `Damper`, or `General` with affine bias)
+    /// while preserving proportional gain `kp`, activation dynamics, delay, and clamps.
+    pub fn set_actuator_kv(
+        &mut self,
+        actuator_idx: usize,
+        kv: f64,
+    ) -> Result<(), RoboticsImportError> {
+        if !(kv.is_finite() && kv >= 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "actuator_kv",
+                detail: format!("actuator kv must be finite and >= 0, got {kv}"),
+            });
+        }
+        let kind = self
+            .actuator_specs
+            .get(actuator_idx)
+            .ok_or_else(|| RoboticsImportError::InvalidParameter {
+                field: "actuator_idx",
+                detail: format!("actuator index {actuator_idx} out of range"),
+            })?
+            .kind;
+        match &mut self.compiled_actuators[actuator_idx] {
+            CompiledSceneActuator::Control(spec) => {
+                let mut fl = spec.force_law().clone();
+                match kind {
+                    MjcfActuatorKind::Position | MjcfActuatorKind::IntVelocity => {
+                        let (constant, kp) = match fl.bias {
+                            BiasLaw::Affine { constant, kp, .. } => (constant, kp),
+                            _ => match fl.gain {
+                                GainLaw::Fixed(g) => (0.0, -g),
+                                _ => (0.0, 0.0),
+                            },
+                        };
+                        fl.bias = BiasLaw::Affine {
+                            constant,
+                            kp,
+                            kv: -kv,
+                        };
+                    }
+                    MjcfActuatorKind::Velocity => {
+                        let constant = match fl.bias {
+                            BiasLaw::Affine { constant, .. } => constant,
+                            _ => 0.0,
+                        };
+                        fl.gain = GainLaw::Fixed(kv);
+                        fl.bias = BiasLaw::Affine {
+                            constant,
+                            kp: 0.0,
+                            kv: -kv,
+                        };
+                    }
+                    MjcfActuatorKind::Damper => {
+                        let (constant, kp) = match fl.gain {
+                            GainLaw::Affine { constant, kp, .. } => (constant, kp),
+                            _ => (0.0, 0.0),
+                        };
+                        fl.gain = GainLaw::Affine {
+                            constant,
+                            kp,
+                            kv: -kv,
+                        };
+                    }
+                    MjcfActuatorKind::General => match fl.bias {
+                        BiasLaw::Affine { constant, kp, .. } => {
+                            fl.bias = BiasLaw::Affine {
+                                constant,
+                                kp,
+                                kv: -kv,
+                            };
+                        }
+                        _ => {
+                            return Err(RoboticsImportError::InvalidParameter {
+                                field: "actuator_kv",
+                                detail: "general actuator does not use BiasLaw::Affine".to_owned(),
+                            });
+                        }
+                    },
+                    _ => {
+                        return Err(RoboticsImportError::InvalidParameter {
+                            field: "actuator_kv",
+                            detail: format!("actuator kind {kind:?} does not support kv update"),
+                        });
+                    }
+                }
+                *spec = rebuild_actuator_spec_with_force_law(spec, fl)?;
+                let sp = &mut self.actuator_specs[actuator_idx];
+                match kind {
+                    MjcfActuatorKind::Position
+                    | MjcfActuatorKind::IntVelocity
+                    | MjcfActuatorKind::Velocity
+                    | MjcfActuatorKind::Damper => {
+                        sp.kv = Some(kv);
+                        sp.dampratio = None;
+                        if kind == MjcfActuatorKind::Velocity && !sp.gain_prm.is_empty() {
+                            sp.gain_prm[0] = kv;
+                        }
+                        if kind == MjcfActuatorKind::Damper && sp.gain_prm.len() >= 3 {
+                            sp.gain_prm[2] = -kv;
+                        }
+                        if sp.bias_prm.len() >= 3 {
+                            sp.bias_prm[2] = -kv;
+                        }
+                    }
+                    MjcfActuatorKind::General => {
+                        if sp.bias_prm.len() < 3 {
+                            sp.bias_prm.resize(3, 0.0);
+                        }
+                        sp.bias_prm[2] = -kv;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            }
+            _ => Err(RoboticsImportError::InvalidParameter {
+                field: "actuator_kv",
+                detail: format!("actuator kind {kind:?} does not support kv update"),
+            }),
+        }
     }
 
     /// Total scalar activation dimension across all compiled actuators (MuJoCo `na`).
@@ -5684,6 +6034,21 @@ fn attach_ranges(
         spec = spec.with_act_early(true);
     }
     Ok(spec)
+}
+
+fn rebuild_actuator_spec_with_force_law(
+    old: &ActuatorSpec,
+    force_law: ForceLaw,
+) -> Result<ActuatorSpec, RoboticsImportError> {
+    let mut rebuilt = ActuatorSpec::new(*old.dyn_law(), force_law)?;
+    rebuilt = attach_ranges(rebuilt, old.ctrl_range(), old.force_range(), old.act_early())?;
+    if let Some(period) = old.wrap_period() {
+        rebuilt = rebuilt.with_wrap_period(period)?;
+    }
+    if let Some(delay) = old.delay() {
+        rebuilt = rebuilt.with_delay(*delay)?;
+    }
+    Ok(rebuilt)
 }
 
 #[allow(clippy::too_many_lines)]
