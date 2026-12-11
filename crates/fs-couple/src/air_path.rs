@@ -714,7 +714,20 @@ pub const OBSERVER_UNCERTAINTY_MARGIN: f64 = 1e-3;
 /// `omega tau_v` at and above which the classical viscothermal law
 /// (`alpha ~ omega^2`) is used outside its assumption `omega tau_v << 1`.
 pub const CLASSICAL_VALIDITY_OMEGA_TAU: f64 = 0.01;
+const INITIAL_OBSERVER_DESIGN_LEN: usize = 1 << 14;
 const MAX_OBSERVER_DESIGN_LEN: usize = 1 << 20;
+
+// A surface receiver designs a filter per distinct distance. Only the
+// immutable twiddles depend solely on the grid. Keep the common plan
+// (128 KiB of twiddles) and release any larger refinement after use.
+fn observer_fft(n: usize) -> std::borrow::Cow<'static, Fft> {
+    static INITIAL: std::sync::OnceLock<Fft> = std::sync::OnceLock::new();
+    if n == INITIAL_OBSERVER_DESIGN_LEN {
+        std::borrow::Cow::Borrowed(INITIAL.get_or_init(|| Fft::new(INITIAL_OBSERVER_DESIGN_LEN)))
+    } else {
+        std::borrow::Cow::Owned(Fft::new(n))
+    }
+}
 
 /// What a streaming observer filter realizes, with its certificates.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -919,7 +932,7 @@ fn design_observer_response_with_budget(
             latency_s: 0.0,
         });
     }
-    let mut n = 1usize << 14;
+    let mut n = INITIAL_OBSERVER_DESIGN_LEN;
     loop {
         let half = spectrum(n)?;
         let (mut magnitude_energy, mut uncertainty) = (0.0, 0.0);
@@ -946,8 +959,13 @@ fn design_observer_response_with_budget(
         };
         let mut buf = vec![FftC64::new(0.0, 0.0); n];
         buf[0] = FftC64::new(1.0, 0.0);
+        // With real Nyquist the phase is the same signed zero in every bin.
+        // Preserve the original complex arithmetic, including zero signs.
+        let fixed_phase = (align == 0.0).then(|| det::sin_cos(-align));
         for k in 1..=n / 2 {
-            let (sin, cos) = det::sin_cos(-core::f64::consts::TAU * k as f64 * align / n as f64);
+            let (sin, cos) = fixed_phase.unwrap_or_else(|| {
+                det::sin_cos(-core::f64::consts::TAU * k as f64 * align / n as f64)
+            });
             let h = half[k];
             let im = if k == n / 2 { 0.0 } else { h.re * sin + h.im * cos };
             buf[k] = FftC64::new(h.re * cos - h.im * sin, im);
@@ -957,7 +975,7 @@ fn design_observer_response_with_budget(
             buf[n - k] = FftC64::new(c.re, -c.im);
         }
         let mut scratch = vec![FftC64::new(0.0, 0.0); n];
-        Fft::new(n).inverse(&mut buf, &mut scratch);
+        observer_fft(n).inverse(&mut buf, &mut scratch);
         let response: Vec<f64> = buf.iter().map(|value| value.re).collect();
         if response.iter().any(|value| !value.is_finite()) {
             return Err(invalid("observer impulse response is unrepresentable"));
@@ -1049,7 +1067,7 @@ fn debye_transfer(strength: f64, fr_hz: f64, f_hz: f64, range_m: f64) -> (f64, f
 /// synthesis, of a real even log-magnitude given on those bins, by the real
 /// cepstrum folded onto positive quefrency.
 fn minimum_phase(log_magnitude: &[f64], n: usize) -> Vec<FftC64> {
-    let fft = Fft::new(n);
+    let fft = observer_fft(n);
     let mut buf: Vec<FftC64> = (0..n)
         .map(|k| FftC64::new(log_magnitude[if k <= n / 2 { k } else { n - k }], 0.0))
         .collect();
@@ -1376,6 +1394,27 @@ mod tests {
     fn iso_air(t: f64) -> (GasState, GasAbsorptionModel) {
         let (gas, air) = TerrestrialAir::moist_air(t, 101_325.0, 0.0).expect("air");
         (gas, GasAbsorptionModel::Iso9613Air { relative_humidity: 0.50, air })
+    }
+
+    #[test]
+    fn observer_plan_reuses_only_the_initial_grid_and_preserves_transform_bits() {
+        let n = INITIAL_OBSERVER_DESIGN_LEN;
+        let first = observer_fft(n);
+        assert!(std::ptr::eq(first.as_ref(), observer_fft(n).as_ref()));
+        assert!(matches!(observer_fft(n * 2), std::borrow::Cow::Owned(_)));
+        for size in [n, n * 2] {
+            let mut data: Vec<_> = (0..size)
+                .map(|i| FftC64::new((i % 23) as f64, -((i % 17) as f64)))
+                .collect();
+            let mut reference = data.clone();
+            let mut scratch = vec![FftC64::new(0.0, 0.0); size];
+            Fft::new(size).inverse(&mut reference, &mut scratch);
+            observer_fft(size).inverse(&mut data, &mut scratch);
+            for (actual, expected) in data.iter().zip(&reference) {
+                assert_eq!(actual.re.to_bits(), expected.re.to_bits());
+                assert_eq!(actual.im.to_bits(), expected.im.to_bits());
+            }
+        }
     }
 
     #[test]
