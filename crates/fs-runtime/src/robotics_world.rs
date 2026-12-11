@@ -39,7 +39,6 @@
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fs_contact::broad_phase::filter::{
@@ -5407,19 +5406,23 @@ impl RoboticsWorld {
                 let n_pairs = body_pairs.len();
                 let slots: Vec<Mutex<Option<PairSlot>>> =
                     (0..n_pairs).map(|_| Mutex::new(None)).collect();
-                let next_pair = AtomicUsize::new(0);
                 let first_err: Mutex<Option<(usize, RoboticsWorldError)>> = Mutex::new(None);
                 let pairs_ref = body_pairs.as_slice();
                 let slots_ref = slots.as_slice();
                 let process_ref = &process_one_pair;
-                std::thread::scope(|scope| {
-                    for _ in 0..np_threads {
-                        let cursor = &next_pair;
-                        let err_slot = &first_err;
-                        scope.spawn(move || {
-                            let mut t_narrow = NarrowphaseScratch::default();
-                            let mut t_spec = SpeculativeScratch::default();
-                            let mut t_cp_buf = vec![
+                struct PairWorkerScratch {
+                    narrow: NarrowphaseScratch,
+                    spec: SpeculativeScratch,
+                    cp_buf: Vec<ContactPoint>,
+                    spec_out: Vec<SpeculativeContact>,
+                    buckets: BTreeMap<u64, (Vec<ContactPoint>, Vec<DetectedContactMeta>)>,
+                }
+                let worker_scratches: Vec<Mutex<PairWorkerScratch>> = (0..np_threads)
+                    .map(|_| {
+                        Mutex::new(PairWorkerScratch {
+                            narrow: NarrowphaseScratch::default(),
+                            spec: SpeculativeScratch::default(),
+                            cp_buf: vec![
                                 ContactPoint {
                                     position: [0.0; 3],
                                     normal: [0.0, 0.0, 1.0],
@@ -5428,51 +5431,53 @@ impl RoboticsWorld {
                                     distance: 0.0,
                                 };
                                 cp_cap
-                            ];
-                            let mut t_spec_out: Vec<SpeculativeContact> = Vec::with_capacity(4);
-                            let mut t_buckets: BTreeMap<
-                                u64,
-                                (Vec<ContactPoint>, Vec<DetectedContactMeta>),
-                            > = BTreeMap::new();
-                            loop {
-                                let pi = cursor.fetch_add(1, Ordering::Relaxed);
-                                if pi >= n_pairs {
-                                    break;
-                                }
-                                let mut slot = PairSlot::default();
-                                match process_ref(
-                                    pairs_ref[pi],
-                                    &mut t_narrow,
-                                    &mut t_spec,
-                                    &mut t_cp_buf,
-                                    &mut t_spec_out,
-                                    &mut t_buckets,
-                                    &mut slot.contacts,
-                                    &mut slot.meta,
-                                    &mut slot.warmstarts,
-                                    &mut slot.culled,
-                                    &mut slot.spec_ccd,
-                                    &mut slot.np_errors,
-                                    &mut slot.last_np_error,
-                                ) {
-                                    Ok(()) => {
-                                        let mut g = slots_ref[pi]
-                                            .lock()
-                                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                        *g = Some(slot);
-                                    }
-                                    Err(err) => {
-                                        let mut g = err_slot
-                                            .lock()
-                                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                        if g.as_ref().is_none_or(|(prev, _)| pi < *prev) {
-                                            *g = Some((pi, err));
-                                        }
-                                        break;
-                                    }
-                                }
+                            ],
+                            spec_out: Vec::with_capacity(4),
+                            buckets: BTreeMap::new(),
+                        })
+                    })
+                    .collect();
+                fs_exec::parallel_for_steal(np_threads, n_pairs, |worker_id, pi| {
+                    let mut ws = worker_scratches[worker_id]
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let PairWorkerScratch {
+                        narrow,
+                        spec,
+                        cp_buf: t_cp_buf,
+                        spec_out: t_spec_out,
+                        buckets: t_buckets,
+                    } = &mut *ws;
+                    let mut slot = PairSlot::default();
+                    match process_ref(
+                        pairs_ref[pi],
+                        narrow,
+                        spec,
+                        t_cp_buf,
+                        t_spec_out,
+                        t_buckets,
+                        &mut slot.contacts,
+                        &mut slot.meta,
+                        &mut slot.warmstarts,
+                        &mut slot.culled,
+                        &mut slot.spec_ccd,
+                        &mut slot.np_errors,
+                        &mut slot.last_np_error,
+                    ) {
+                        Ok(()) => {
+                            let mut g = slots_ref[pi]
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            *g = Some(slot);
+                        }
+                        Err(err) => {
+                            let mut g = first_err
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if g.as_ref().is_none_or(|(prev, _)| pi < *prev) {
+                                *g = Some((pi, err));
                             }
-                        });
+                        }
                     }
                 });
                 if let Some((_, err)) = first_err
@@ -5964,34 +5969,7 @@ impl RoboticsWorld {
         let Some(attached) = self.joint_drivetrains.get(idx) else {
             return Err(RoboticsWorldError::Invalid("drivetrain index out of range"));
         };
-        let valid_cmd = match command {
-            DrivetrainCommand::JointTorque(v)
-            | DrivetrainCommand::MotorTorqueNm(v)
-            | DrivetrainCommand::MotorCurrentA(v) => v.is_finite(),
-            DrivetrainCommand::JointPd {
-                target_q,
-                target_qd,
-                kp,
-                kd,
-                ff_torque,
-            }
-            | DrivetrainCommand::MotorEncoderPd {
-                target_q,
-                target_qd,
-                kp_joint: kp,
-                kd_joint: kd,
-                ff_torque,
-            } => {
-                target_q.is_finite()
-                    && target_qd.is_finite()
-                    && kp.is_finite()
-                    && kp >= 0.0
-                    && kd.is_finite()
-                    && kd >= 0.0
-                    && ff_torque.is_finite()
-            }
-        };
-        if !valid_cmd {
+        if command.validate().is_err() {
             return Err(RoboticsWorldError::Invalid(
                 "drivetrain command must be finite with nonnegative PD gains",
             ));
@@ -9730,7 +9708,11 @@ impl RoboticsWorld {
              -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), RoboticsWorldError> {
                 self.restore(&cp)?;
                 self.set_qpos_qvel_in_place_for_fd(q_in, v_in);
-                self.step(dt_s, cmd_in)?;
+                if !self.joint_drivetrains.is_empty() && self.config.enable_actuation {
+                    self.step_drivetrains(dt_s, cmd_in)?;
+                } else {
+                    self.step(dt_s, cmd_in)?;
+                }
                 let qn = self.qpos.clone();
                 let vn = self.qvel.clone();
                 let mut sn = vec![0.0_f64; ns];
@@ -9950,7 +9932,12 @@ impl RoboticsWorld {
                                   a_in: &[f64]|
              -> Result<(Vec<f64>, Vec<f64>), RoboticsWorldError> {
                 self.set_qpos_qvel_qacc_in_place_for_fd(q_in, v_in, a_in);
-                let inv = self.inverse_discrete(dt_s, command, a_in)?;
+                let inv = if !self.joint_drivetrains.is_empty() && self.config.enable_actuation {
+                    let folded = self.fold_drivetrains_command(dt_s, command)?;
+                    self.inverse_discrete(dt_s, &folded, a_in)?
+                } else {
+                    self.inverse_discrete(dt_s, command, a_in)?
+                };
                 let mut s_out = vec![0.0_f64; ns];
                 if let Some((scene, bindings)) = active_sensors
                     && ns > 0

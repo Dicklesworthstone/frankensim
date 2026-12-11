@@ -41,6 +41,7 @@ mod crew;
 mod cx;
 mod fault;
 pub mod freeze;
+pub mod hybrid_pool;
 mod invocation;
 mod kernel;
 mod kill;
@@ -59,6 +60,10 @@ pub use cx::{
     DrainWorker, ExecMode, RunId, StreamKey, TileFailure,
 };
 pub use fault::{FaultPlanError, TILE_FAULT_PLAN_VERSION, TileFaultPlan};
+pub use hybrid_pool::{
+    DEFAULT_HYBRID_SPIN_US, HybridPoolDispatchGuard, HybridWorkPool, MAX_HYBRID_WORK_THREADS,
+    enter_hybrid_work_pool_scope, in_hybrid_work_pool, parallel_for_steal, shared_hybrid_pool,
+};
 pub use freeze::{
     CommittedFreeze, FREEZE_COMMITMENT_IDENTITY_DOMAIN, FREEZE_NONCE_IDENTITY_DOMAIN,
     FREEZE_RECEIPT_IDENTITY_DOMAIN, FREEZE_REGISTRY_IDENTITY_DOMAIN, FreezeBoundaryLabels,

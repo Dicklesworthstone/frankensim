@@ -14,7 +14,11 @@
 #![allow(unsafe_code)] // registered capsule — see SAFETY.md beside this file
 
 use asupersync::cx::CpuCx;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+const CREW_SPIN_CHECK_STRIDE: u32 = 32;
 
 /// The job one run hands to the crew: called exactly once per crew worker
 /// with the worker ordinal and that worker's own park-time task context
@@ -27,6 +31,10 @@ struct CrewState<Caps: 'static> {
     job: Option<CrewJob<'static, Caps>>,
     /// Job generation; a worker executes a job at most once.
     epoch: u64,
+    /// Number of background workers participating in the current epoch (`<= workers`).
+    active_workers: usize,
+    /// Number of background workers that have claimed the current epoch so far.
+    claimed: usize,
     /// Workers still executing the current job.
     remaining: usize,
     /// Set once by [`Crew::shutdown`]; parked workers exit.
@@ -43,6 +51,8 @@ struct CrewState<Caps: 'static> {
 /// outlive or leak past it.
 pub(crate) struct Crew<Caps: 'static> {
     workers: usize,
+    /// Lock-free mirror of `(epoch << 1) | shutdown_bit` for low-jitter spin-before-park.
+    signal: AtomicU64,
     state: Mutex<CrewState<Caps>>,
     /// Workers wait here for a job or shutdown.
     work_cv: Condvar,
@@ -54,9 +64,12 @@ impl<Caps: 'static> Crew<Caps> {
     pub(crate) fn new(workers: usize) -> Self {
         Crew {
             workers,
+            signal: AtomicU64::new(0),
             state: Mutex::new(CrewState {
                 job: None,
                 epoch: 0,
+                active_workers: 0,
+                claimed: 0,
                 remaining: 0,
                 shutdown: false,
                 invariant_panic: None,
@@ -75,9 +88,35 @@ impl<Caps: 'static> Crew<Caps> {
     /// thread the OWNER spawned into its scope; `task_cx` is that
     /// worker's own scoped-CPU context when the owner is a task.
     pub(crate) fn park_loop(&self, w: usize, task_cx: Option<&CpuCx<Caps>>) {
+        self.park_loop_spin(w, task_cx, 0);
+    }
+
+    /// Variant of [`Self::park_loop`] that spins briefly up to `spin_us`
+    /// microseconds on an atomic generation counter before parking on
+    /// `work_cv`, eliminating OS futex wakeup jitter in tight sub-ms loops.
+    pub(crate) fn park_loop_spin(&self, w: usize, task_cx: Option<&CpuCx<Caps>>, spin_us: u64) {
+        let spin_budget = Duration::from_micros(spin_us);
         let mut seen = 0u64;
         loop {
-            let job = {
+            if spin_us > 0 {
+                let mut spins = 0u32;
+                let mut start: Option<Instant> = None;
+                loop {
+                    let sig = self.signal.load(Ordering::Acquire);
+                    if (sig & 1) != 0 || (sig >> 1) != seen {
+                        break;
+                    }
+                    spins = spins.wrapping_add(1);
+                    if spins.is_multiple_of(CREW_SPIN_CHECK_STRIDE) {
+                        let t0 = *start.get_or_insert_with(Instant::now);
+                        if t0.elapsed() >= spin_budget {
+                            break;
+                        }
+                    }
+                    core::hint::spin_loop();
+                }
+            }
+            let (slot, job) = {
                 let mut st = self.state.lock().expect("crew state");
                 loop {
                     if st.shutdown {
@@ -87,7 +126,14 @@ impl<Caps: 'static> Crew<Caps> {
                         && let Some(job) = st.job
                     {
                         seen = st.epoch;
-                        break job;
+                        if st.active_workers == self.workers {
+                            break (w, job);
+                        }
+                        if st.claimed < st.active_workers {
+                            let ticket = st.claimed;
+                            st.claimed += 1;
+                            break (ticket, job);
+                        }
                     }
                     st = self.work_cv.wait(st).expect("crew state");
                 }
@@ -97,7 +143,7 @@ impl<Caps: 'static> Crew<Caps> {
             // anything escaping here is a pool invariant failure,
             // captured so the crew's completion latch can never hang.
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                job(w, task_cx);
+                job(slot, task_cx);
             }));
             let mut st = self.state.lock().expect("crew state");
             if let Err(payload) = outcome {
@@ -107,7 +153,7 @@ impl<Caps: 'static> Crew<Caps> {
                     .or_else(|| payload.downcast_ref::<String>().cloned())
                     .unwrap_or_else(|| "non-string panic payload".to_string());
                 if st.invariant_panic.is_none() {
-                    st.invariant_panic = Some((w, message));
+                    st.invariant_panic = Some((slot, message));
                 }
             }
             st.remaining -= 1;
@@ -128,13 +174,34 @@ impl<Caps: 'static> Crew<Caps> {
     /// On overlapping dispatches or dispatch after shutdown (programmer
     /// errors — the crew executes exactly one job at a time).
     pub(crate) fn dispatch(&self, job: CrewJob<'_, Caps>) -> Option<(usize, String)> {
+        self.dispatch_with_caller(self.workers, job, || {})
+    }
+
+    /// Publish one job to `active_workers` (`<= self.workers`) parked workers
+    /// while concurrently executing `caller_fn` on the calling thread, then
+    /// block until all participating workers complete and revoke the borrow.
+    ///
+    /// Upholds every invariant in `SAFETY.md`: even if `caller_fn` panics,
+    /// the calling thread waits until `remaining == 0` (and `st.job = None`)
+    /// before resuming unwind.
+    pub(crate) fn dispatch_with_caller(
+        &self,
+        active_workers: usize,
+        job: CrewJob<'_, Caps>,
+        caller_fn: impl FnOnce(),
+    ) -> Option<(usize, String)> {
+        let active = active_workers.min(self.workers);
+        if active == 0 {
+            caller_fn();
+            return None;
+        }
         // SAFETY: the erased borrow is published under the state lock,
         // dereferenced by workers only between this publish and their
         // completion report, and revoked (slot cleared) by the LAST
-        // completion — which this function blocks on before returning.
-        // The borrow therefore outlives every dereference; no worker can
-        // observe it after dispatch returns (a fresh job requires a new
-        // epoch published by a later dispatch). See SAFETY.md.
+        // completion — which this function blocks on before returning (even
+        // if `caller_fn` unwinds). The borrow therefore outlives every
+        // dereference; no worker can observe it after dispatch returns.
+        // See SAFETY.md.
         let erased: CrewJob<'static, Caps> =
             unsafe { std::mem::transmute::<CrewJob<'_, Caps>, CrewJob<'static, Caps>>(job) };
         {
@@ -149,14 +216,30 @@ impl<Caps: 'static> Crew<Caps> {
             );
             st.job = Some(erased);
             st.epoch = st.epoch.wrapping_add(1);
-            st.remaining = self.workers;
+            st.active_workers = active;
+            st.claimed = 0;
+            st.remaining = active;
+            self.signal.store(st.epoch << 1, Ordering::Release);
         }
-        self.work_cv.notify_all();
-        let mut st = self.state.lock().expect("crew state");
-        while st.remaining > 0 {
-            st = self.done_cv.wait(st).expect("crew state");
+        if active == self.workers {
+            self.work_cv.notify_all();
+        } else {
+            for _ in 0..active {
+                self.work_cv.notify_one();
+            }
         }
-        st.invariant_panic.take()
+        let caller_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(caller_fn));
+        let worker_panic = {
+            let mut st = self.state.lock().expect("crew state");
+            while st.remaining > 0 {
+                st = self.done_cv.wait(st).expect("crew state");
+            }
+            st.invariant_panic.take()
+        };
+        if let Err(payload) = caller_outcome {
+            std::panic::resume_unwind(payload);
+        }
+        worker_panic
     }
 
     /// Wake every parked worker and tell it to exit. Idempotent. Called
@@ -166,6 +249,7 @@ impl<Caps: 'static> Crew<Caps> {
     pub(crate) fn shutdown(&self) {
         let mut st = self.state.lock().expect("crew state");
         st.shutdown = true;
+        self.signal.store((st.epoch << 1) | 1, Ordering::Release);
         drop(st);
         self.work_cv.notify_all();
     }

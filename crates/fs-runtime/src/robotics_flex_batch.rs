@@ -1541,34 +1541,7 @@ impl LoadedFlexRoboticsSceneBatch {
             }
             let mut env_res = Ok(());
             for &cmd in cmds {
-                let ok = match cmd {
-                    DrivetrainCommand::JointTorque(v)
-                    | DrivetrainCommand::MotorTorqueNm(v)
-                    | DrivetrainCommand::MotorCurrentA(v) => v.is_finite(),
-                    DrivetrainCommand::JointPd {
-                        target_q,
-                        target_qd,
-                        kp,
-                        kd,
-                        ff_torque,
-                    }
-                    | DrivetrainCommand::MotorEncoderPd {
-                        target_q,
-                        target_qd,
-                        kp_joint: kp,
-                        kd_joint: kd,
-                        ff_torque,
-                    } => {
-                        target_q.is_finite()
-                            && target_qd.is_finite()
-                            && kp.is_finite()
-                            && kp >= 0.0
-                            && kd.is_finite()
-                            && kd >= 0.0
-                            && ff_torque.is_finite()
-                    }
-                };
-                if !ok {
+                if cmd.validate().is_err() {
                     env_res = Err(FlexCompRuntimeError::InvalidParameter {
                         field: "drivetrain_commands",
                         detail: format!(
@@ -1815,6 +1788,7 @@ fn shutdown_workers(shared: &FlexPoolShared, workers: &mut Vec<JoinHandle<()>>) 
 }
 
 fn worker_loop(shared: &FlexPoolShared, worker_id: usize, range: Range<usize>) {
+    let _hybrid_guard = fs_exec::enter_hybrid_work_pool_scope();
     let mut seen_gen = 0u64;
     let mut local = Vec::with_capacity(range.len());
     loop {

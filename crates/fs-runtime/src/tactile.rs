@@ -1507,48 +1507,55 @@ impl TactileTaxelSensor {
                 (None, None)
             };
 
-            std::thread::scope(|scope| {
-                for r in ranges {
-                    let start = r.start as usize;
-                    let end = r.end as usize;
-                    let len = end - start;
-                    if len == 0 {
-                        continue;
+            let mut tasks: Vec<std::sync::Mutex<Option<(Range<usize>, &mut [f64], Option<(&mut [f64], &mut [f64])>)>>> =
+                Vec::with_capacity(ranges.len());
+            for r in ranges {
+                let start = r.start as usize;
+                let end = r.end as usize;
+                let len = end - start;
+                if len == 0 {
+                    continue;
+                }
+                let (d_slice, d_tail) = ch0_rem.split_at_mut(len);
+                ch0_rem = d_tail;
+                let slip_slices = match (ch1_rem.take(), ch2_rem.take()) {
+                    (Some(s1), Some(s2)) => {
+                        let (a, a_tail) = s1.split_at_mut(len);
+                        let (b, b_tail) = s2.split_at_mut(len);
+                        ch1_rem = Some(a_tail);
+                        ch2_rem = Some(b_tail);
+                        Some((a, b))
                     }
-                    let (d_slice, d_tail) = ch0_rem.split_at_mut(len);
-                    ch0_rem = d_tail;
-                    let slip_slices = match (ch1_rem.take(), ch2_rem.take()) {
-                        (Some(s1), Some(s2)) => {
-                            let (a, a_tail) = s1.split_at_mut(len);
-                            let (b, b_tail) = s2.split_at_mut(len);
-                            ch1_rem = Some(a_tail);
-                            ch2_rem = Some(b_tail);
-                            Some((a, b))
-                        }
-                        _ => None,
-                    };
-                    let cflag = &cancelled;
-                    scope.spawn(move || {
-                        if cflag.load(Ordering::Acquire) {
-                            return;
-                        }
-                        let ok = eval_taxel_range(
-                            start..end,
-                            positions,
-                            bases,
-                            reduction,
-                            sensor_pose,
-                            sensor_twist,
-                            targets,
-                            active_indices,
-                            gate,
-                            d_slice,
-                            slip_slices,
-                        );
-                        if !ok {
-                            cflag.store(true, Ordering::Release);
-                        }
-                    });
+                    _ => None,
+                };
+                tasks.push(std::sync::Mutex::new(Some((start..end, d_slice, slip_slices))));
+            }
+            fs_exec::parallel_for_steal(threads_used, tasks.len(), |_worker_id, task_idx| {
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                let Some((range, d_slice, slip_slices)) = tasks[task_idx]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                else {
+                    return;
+                };
+                let ok = eval_taxel_range(
+                    range,
+                    positions,
+                    bases,
+                    reduction,
+                    sensor_pose,
+                    sensor_twist,
+                    targets,
+                    active_indices,
+                    gate,
+                    d_slice,
+                    slip_slices,
+                );
+                if !ok {
+                    cancelled.store(true, Ordering::Release);
                 }
             });
 

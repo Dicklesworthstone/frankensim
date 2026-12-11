@@ -14,12 +14,11 @@
 #![forbid(unsafe_code)]
 
 use core::fmt;
-use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use fs_blake3::DomainHasher;
-use fs_exec::Cx;
+use fs_exec::{Cx, parallel_for_steal};
 use fs_query::gjk_epa::GjkEpaScratch;
 use fs_query::primitives::{ContactPoint, ContactQuery};
 
@@ -320,79 +319,70 @@ pub fn collide_pairs_parallel<'a>(
     } else {
         let gate = cx.cancel_gate();
         let active_slots = &mut ws.slots[..n_pairs * max_per];
-        let mut queue_items = VecDeque::new();
-        for (ci, ((slot_chunk, count_chunk), rec_chunk)) in active_slots
-            .chunks_mut(chunk * max_per)
-            .zip(ws.counts.chunks_mut(chunk))
-            .zip(ws.receipts.chunks_mut(chunk))
-            .enumerate()
-        {
-            queue_items.push_back((ci * chunk, slot_chunk, count_chunk, rec_chunk));
-        }
-        let queue = Mutex::new(queue_items);
+        let chunks: Vec<Mutex<Option<(usize, &mut [ContactPoint], &mut [usize], &mut [Option<GeneralContactReceipt>])>>> =
+            active_slots
+                .chunks_mut(chunk * max_per)
+                .zip(ws.counts.chunks_mut(chunk))
+                .zip(ws.receipts.chunks_mut(chunk))
+                .enumerate()
+                .map(|(ci, ((slot_chunk, count_chunk), rec_chunk))| {
+                    Mutex::new(Some((ci * chunk, slot_chunk, count_chunk, rec_chunk)))
+                })
+                .collect();
         let cancelled = AtomicBool::new(false);
         let first_err: Mutex<Option<(usize, GeneralContactError)>> = Mutex::new(None);
+        let worker_scratches: Vec<Mutex<GjkEpaScratch>> = (0..threads_used)
+            .map(|_| Mutex::new(GjkEpaScratch::new(epa_iters)))
+            .collect();
 
-        std::thread::scope(|scope| {
-            for _ in 0..threads_used {
-                let q_ref = &queue;
-                let cancel_ref = &cancelled;
-                let err_ref = &first_err;
-                scope.spawn(move || {
-                    let mut scratch = GjkEpaScratch::new(epa_iters);
-                    loop {
-                        if gate.is_requested() {
-                            cancel_ref.store(true, Ordering::Release);
-                            break;
-                        }
-                        if cancel_ref.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let work = {
-                            let mut guard = q_ref
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            guard.pop_front()
-                        };
-                        let Some((start_idx, slot_chunk, count_chunk, rec_chunk)) = work else {
-                            break;
-                        };
-                        for local in 0..count_chunk.len() {
-                            let pair_index = start_idx + local;
-                            let (a, b) = &pairs[pair_index];
-                            let s0 = local * max_per;
-                            let slot = &mut slot_chunk[s0..s0 + max_per];
-                            match collide_convex(
-                                a,
-                                b,
-                                query,
-                                contact_config,
-                                &mut scratch,
-                                None,
-                                slot,
-                            ) {
-                                Ok(rec) => {
-                                    count_chunk[local] = rec.count;
-                                    rec_chunk[local] = Some(rec);
-                                }
-                                Err(err) => {
-                                    let mut guard = err_ref
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                    let replace =
-                                        guard.as_ref().is_none_or(|(prev, _)| pair_index < *prev);
-                                    if replace {
-                                        *guard = Some((pair_index, err));
-                                    }
-                                    // Stop grabbing later pairs only after recording; keep
-                                    // deterministic lowest-index error semantics on any
-                                    // concurrently running earlier chunks.
-                                    break;
-                                }
-                            }
-                        }
+        parallel_for_steal(threads_used, chunks.len(), |worker_id, chunk_idx| {
+            if gate.is_requested() {
+                cancelled.store(true, Ordering::Release);
+                return;
+            }
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            let Some((start_idx, slot_chunk, count_chunk, rec_chunk)) = chunks[chunk_idx]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            else {
+                return;
+            };
+            let mut scratch = worker_scratches[worker_id]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for local in 0..count_chunk.len() {
+                let pair_index = start_idx + local;
+                let (a, b) = &pairs[pair_index];
+                let s0 = local * max_per;
+                let slot = &mut slot_chunk[s0..s0 + max_per];
+                match collide_convex(
+                    a,
+                    b,
+                    query,
+                    contact_config,
+                    &mut scratch,
+                    None,
+                    slot,
+                ) {
+                    Ok(rec) => {
+                        count_chunk[local] = rec.count;
+                        rec_chunk[local] = Some(rec);
                     }
-                });
+                    Err(err) => {
+                        let mut guard = first_err
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let replace =
+                            guard.as_ref().is_none_or(|(prev, _)| pair_index < *prev);
+                        if replace {
+                            *guard = Some((pair_index, err));
+                        }
+                        break;
+                    }
+                }
             }
         });
 
@@ -509,64 +499,56 @@ where
         }
     } else {
         let gate = cx.cancel_gate();
-        let mut items = VecDeque::new();
-        for (ci, (sc, cc)) in slots
+        let chunks: Vec<Mutex<Option<(usize, &mut [Out], &mut [usize])>>> = slots
             .chunks_mut(chunk * max_per_pair)
             .zip(counts.chunks_mut(chunk))
             .enumerate()
-        {
-            items.push_back((ci * chunk, sc, cc));
-        }
-        let queue = Mutex::new(items);
+            .map(|(ci, (sc, cc))| Mutex::new(Some((ci * chunk, sc, cc))))
+            .collect();
         let cancelled = AtomicBool::new(false);
         let first_err: Mutex<Option<(usize, E)>> = Mutex::new(None);
-        std::thread::scope(|scope| {
-            for _ in 0..effective {
-                let q = &queue;
-                let cflag = &cancelled;
-                let eref = &first_err;
-                let init_ref = &init_scratch;
-                let eval_ref = &eval;
-                scope.spawn(move || {
-                    let mut scratch = init_ref();
-                    loop {
-                        if gate.is_requested() {
-                            cflag.store(true, Ordering::Release);
-                            break;
+        let worker_scratches: Vec<Mutex<S>> = (0..effective)
+            .map(|_| Mutex::new(init_scratch()))
+            .collect();
+
+        parallel_for_steal(effective, chunks.len(), |worker_id, chunk_idx| {
+            if gate.is_requested() {
+                cancelled.store(true, Ordering::Release);
+                return;
+            }
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            let Some((start, sc, cc)) = chunks[chunk_idx]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            else {
+                return;
+            };
+            let mut scratch = worker_scratches[worker_id]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for local in 0..cc.len() {
+                let idx = start + local;
+                let s0 = local * max_per_pair;
+                match eval(
+                    idx,
+                    &pairs[idx],
+                    &mut scratch,
+                    &mut sc[s0..s0 + max_per_pair],
+                ) {
+                    Ok(cnt) => cc[local] = cnt.min(max_per_pair),
+                    Err(e) => {
+                        let mut g = first_err
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if g.as_ref().is_none_or(|(p, _)| idx < *p) {
+                            *g = Some((idx, e));
                         }
-                        if cflag.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let work = {
-                            let mut g = q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            g.pop_front()
-                        };
-                        let Some((start, sc, cc)) = work else {
-                            break;
-                        };
-                        for local in 0..cc.len() {
-                            let idx = start + local;
-                            let s0 = local * max_per_pair;
-                            match eval_ref(
-                                idx,
-                                &pairs[idx],
-                                &mut scratch,
-                                &mut sc[s0..s0 + max_per_pair],
-                            ) {
-                                Ok(cnt) => cc[local] = cnt.min(max_per_pair),
-                                Err(e) => {
-                                    let mut g = eref
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                    if g.as_ref().is_none_or(|(p, _)| idx < *p) {
-                                        *g = Some((idx, e));
-                                    }
-                                    break;
-                                }
-                            }
-                        }
+                        break;
                     }
-                });
+                }
             }
         });
         if cancelled.load(Ordering::Acquire) || gate.is_requested() {

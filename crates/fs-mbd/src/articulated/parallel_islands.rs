@@ -19,11 +19,10 @@
 #![forbid(unsafe_code)]
 
 use core::fmt;
-use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use fs_exec::Cx;
+use fs_exec::{Cx, parallel_for_steal};
 
 use super::islands::IslandWorkspace;
 
@@ -265,57 +264,46 @@ where
         }
     } else {
         let gate = cx.cancel_gate();
-        let mut tasks = VecDeque::with_capacity(nisland);
-        for (island, (dof_buf, efc_buf)) in scratch.per_island_dof[..nisland]
+        let slots: Vec<Mutex<Option<(usize, &mut [f64], &mut [f64])>>> = scratch.per_island_dof
+            [..nisland]
             .iter_mut()
             .zip(scratch.per_island_efc[..nisland].iter_mut())
             .enumerate()
-        {
-            tasks.push_back((island, dof_buf.as_mut_slice(), efc_buf.as_mut_slice()));
-        }
-        let queue = Mutex::new(tasks);
+            .map(|(island, (dof_buf, efc_buf))| {
+                Mutex::new(Some((island, dof_buf.as_mut_slice(), efc_buf.as_mut_slice())))
+            })
+            .collect();
         let cancelled = AtomicBool::new(false);
         let first_err: Mutex<Option<(usize, E)>> = Mutex::new(None);
-        let solver_ref = &solve_island;
 
-        std::thread::scope(|scope| {
-            for _ in 0..threads_used {
-                let q = &queue;
-                let cflag = &cancelled;
-                let eref = &first_err;
-                scope.spawn(move || {
-                    loop {
-                        if gate.is_requested() {
-                            cflag.store(true, Ordering::Release);
-                            break;
-                        }
-                        if cflag.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let next = {
-                            let mut g = q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            g.pop_front()
-                        };
-                        let Some((island, dof_buf, efc_buf)) = next else {
-                            break;
-                        };
-                        let view = IslandTaskView {
-                            island,
-                            trees: islands.island_trees(island),
-                            dofs: islands.island_dofs(island),
-                            efc_rows: islands.island_efc_indices(island),
-                        };
-                        if let Err(err) = solver_ref(view, dof_buf, efc_buf) {
-                            let mut g = eref
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if g.as_ref().is_none_or(|(prev, _)| island < *prev) {
-                                *g = Some((island, err));
-                            }
-                            break;
-                        }
-                    }
-                });
+        parallel_for_steal(threads_used, nisland, |_worker_id, task_idx| {
+            if gate.is_requested() {
+                cancelled.store(true, Ordering::Release);
+                return;
+            }
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            let Some((island, dof_buf, efc_buf)) = slots[task_idx]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            else {
+                return;
+            };
+            let view = IslandTaskView {
+                island,
+                trees: islands.island_trees(island),
+                dofs: islands.island_dofs(island),
+                efc_rows: islands.island_efc_indices(island),
+            };
+            if let Err(err) = solve_island(view, dof_buf, efc_buf) {
+                let mut g = first_err
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if g.as_ref().is_none_or(|(prev, _)| island < *prev) {
+                    *g = Some((island, err));
+                }
             }
         });
 
