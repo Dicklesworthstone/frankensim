@@ -39,12 +39,12 @@
   "candidate": {
     "scalars": {
       "production_rate_kg_s": 0.028661729140903758,
-      "cooking_efficiency_pct": 74.74106732964029
+      "cooking_efficiency_pct": 74.71102321395495
     }
   },
   "conservation": {
-    "energy_residual_rel": 2.6687295326759808e-14,
-    "mass_residual_rel": 3.94677546137974e-15,
+    "energy_residual_rel": 4.53591472224794e-14,
+    "mass_residual_rel": 1.5780755809382078e-16,
     "elemental_residual_rel": null,
     "kq0_limit": 1e-9
   },
@@ -58,11 +58,11 @@
       "loose_bound": 6.43
     }
   },
-  "render_git_sha": "eb452696483dcf50297aa858e64533819760f7b8",
+  "render_git_sha": "8ed7bf13baed489fba23db2942f1076fd013b1c5",
   "model": {
     "component": "fs-cli kitchen_appliance Oven: one cavity node (air, liner, racks, fan) with a wall conductance to the room and a thermostat, in steam mode a generator and the saturated cavity's held, condensing, leaked, vented and drained steam by IF97; the pans one lumped node; the load one F1 food body of potato spheres at the cavity's apparent coefficient, 1 s steps",
     "assumptions": [
-      "Calibrated on this oven's own preheat and idle: the conductance from the cavity to the room, 6.893064 W/K, is the convection idle rate over the cavity's rise above the room; the heat capacity heated with the cavity air, 9486.7 J/K, makes the convection preheat, driven at its mean power, reach its final temperature at the measured time.",
+      "Calibrated on this oven's own preheat and idle: the conductance from the cavity to the room, 6.893064 W/K, is the convection idle rate over the cavity's rise above the room; the fastest the cavity warms by convection, 0.492872 K/s, is the convection preheat's rise over its measured time; the heat capacity heated with the cavity air, 9526.8 J/K, makes that preheat take its measured energy. A load still gets the elements' full input. The record cannot tell a controller that ramps the cavity from elements held at a fixed share of their input until the set point, nor how the capacity divides between air and liner.",
       "Thermostat: one bulb in the cavity air, switching over 2 K (the reports give no differential), opening within the step at the setpoint; elements at the measured input, 21600 W.",
       "Potatoes: the potato-yukon-gold card, whole, as spheres of the measured mean weight (0.0685 kg over 624 pieces) at the card's density, without a skin; one food body stands for every piece, its whole surface in the cavity at 27.5 W/(m^2 K), the middle of the 15 to 40 W/(m^2 K) apparent coefficients measured in fan-forced convection ovens (Journal of Food Engineering, 2006): the pans' shading of the potatoes and their contact are not modelled.",
       "Pans: 12 stainless steel pans, 12 x 20 x 2.5 in, 14.4801 kg in all (measured), 496 J/(kg K), as one lumped node at the same coefficient over both faces of their bottoms and walls less the potatoes' footprint (4.9623 m^2).",
@@ -71,7 +71,7 @@
     ],
     "computed": {
       "ua_w_k": 6.893063583815029,
-      "cavity_j_k": 9486.68831681796,
+      "cavity_j_k": 9526.816070708432,
       "leak_kg_s": 0.00011341293146019792,
       "element_w": 18000.0,
       "piece_kg": 0.06848499703379407,
@@ -79,25 +79,27 @@
       "pans_kg": 14.4801426256025,
       "pans_cp_j_kg_k": 496.0,
       "pans_m2": 4.962311542762965,
-      "preheat_s": 66.9151121038662,
+      "preheat_s": 67.09455265782029,
       "cook_s": 1491.0,
-      "cook_electric_j": 14466932.694294067,
-      "cavity_low_k": 331.365484204926,
-      "model_heat_to_food_j": 11651486.850150513,
-      "model_heat_to_pans_j": 537712.7767757559,
+      "cook_electric_j": 14472750.39268423,
+      "cavity_low_k": 331.3794002372367,
+      "model_heat_to_food_j": 11652586.516512545,
+      "model_heat_to_pans_j": 537660.1349231788,
       "astm_energy_to_food_and_pans_j_kg": 253020.50921441935,
-      "food_mass_change": 0.01427643675455137,
+      "food_mass_change": 0.014279489798600942,
       "measured_food_mass_change": 0.009330886508638947,
-      "water_in_kg": 5.625975105444876,
-      "max_step_defect_rel": 2.952892605164386e-12,
-      "max_food_enthalpy_defect": 5.835154755919896e-16,
+      "water_in_kg": 5.628237521881427,
+      "max_step_defect_rel": 3.3263261833529367e-12,
+      "max_food_enthalpy_defect": 5.017464369713919e-16,
       "site_pressure_pa": 99559.67079683281,
-      "steam_out_kg": [0.6100983587641112, 0.1343826107090574, 1.4434369312292975e-15, 4.879614569891335, 0.001879566080393219]
+      "heat_up_k_s": 0.4928719822336843,
+      "steam_out_kg": [0.6102288294968097, 0.1343741723573905, 2.268124278961394e-15, 4.880696752119712, 0.002937767907514141]
     }
   },
   "notes": [
     "Reference: report 501322027.00-R0's steam heavy-load test, 4 replicates: production capacity 281.7 lb/h +/- 22.7, cooking-energy efficiency 64.3 % +/- 2.7. The candidate's capacity is the load's raw weight over the model's cook time; its efficiency the lab's ASTM energy to food and pans per pound of load (253020.5 J/kg) times that weight over the model's electricity.",
     "Nulls: the full input at efficiency 1, the potatoes at the report's specific heat from their start temperature to the cavity temperature through the cavity coefficient over their surface.",
-    "The report was read before the model was written; the calibration (wall conductance from the idle, cavity capacity from the preheat, the steam leak from the steam idle) and the cavity coefficient were fixed before the heavy loads were run through it."
+    "The report was read before the model was written; the calibration (wall conductance from the idle, cavity capacity from the preheat, the steam leak from the steam idle) and the cavity coefficient were fixed before the heavy loads were run through it.",
+    "The heat-up limit came later, on 2026-12-12, after both heavy loads had been graded: the first fit matched the preheat's energy but, its elements at full input, took 70 s over it, not the measured 310 s. It is fitted to the preheat's time alone."
   ]
 }
