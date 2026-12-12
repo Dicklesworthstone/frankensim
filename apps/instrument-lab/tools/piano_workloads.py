@@ -42,7 +42,8 @@ def _finite(value):
         return False
 
 
-def _score(data, frames):
+def score_events(data, frames):
+    """Iterate in source order. Exhaust before use to validate the entire score."""
     # Match grand_piano/performance.rs::Performance::read, not generic quoted CSV.
     # Jack controls are peak force (N); note_on is hammer speed (m/s).
     header, previous, count, strikes = False, 0, 0, 0
@@ -74,6 +75,7 @@ def _score(data, frames):
         strikes += event == "note_on"
         if count > MAX_EVENTS:
             raise ValueError("performance event budget exhausted")
+        yield sample, event, key, value
     if not header or not strikes:
         raise ValueError("performance requires a header and at least one positive note_on in the render horizon")
 
@@ -114,6 +116,7 @@ def load_manifest(path):
         score = performance.read_bytes()
         if hashlib.sha256(score).hexdigest() != case["sha256"]:
             raise ValueError(f"{identity}: performance hash differs from the declared SHA-256")
-        _score(score, frames)
+        for _ in score_events(score, frames):
+            pass  # Preflight without retaining up to a million events.
         cases.append({**case, "performance": performance})
     return {"sha256": hashlib.sha256(data).hexdigest(), "document": document, "cases": cases}

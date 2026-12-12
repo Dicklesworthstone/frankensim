@@ -2461,7 +2461,8 @@ evolution, a prestressed equilibrium or measured timbre.
 
 `FlueControl::SetJetAngle` changes only the prescribed direction in the
 existing fixed-window tilted-cut image. Its effective offset is the original
-`labium_offset + cut_up * tan(angle)`; the resulting injected-flow change
+`labium_offset - cut_up * tan(angle)` because a positive tilt moves the
+jet centreline toward the pipe. The resulting injected-flow change
 enters the same source-pressure derivative and mouth-work balance. Finite
 direction and transverse-coordinate admission precede held-input mutation.
 Acoustic, convection, windway, material-wall and radiation histories persist.

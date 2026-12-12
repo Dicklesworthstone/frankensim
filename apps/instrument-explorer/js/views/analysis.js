@@ -4,7 +4,7 @@
 import { h, s, fmt, link, getJSON, DATA, empty } from '../app.js';
 import { controls } from '../audio.js';
 import { mapFrame, pitchClass, silentCounts, silentWhy, unpitched } from '../spectro.js';
-import { phrasePlayer, phraseStamp, KIND_LABEL, pitchTally, renderKind, simulationLabel, compareHistory } from './phrase.js';
+import { phrasePlayer, phraseStamp, KIND_LABEL, pitchTally, renderKind, simulationLabel, compareHistory, comparisonSource } from './phrase.js';
 
 let titleText = 'Phrase';
 export function title() {
@@ -13,6 +13,12 @@ export function title() {
 
 // Each lane: which frame series, how to scale it, and what it means in a sentence.
 const LANES = [
+  { key: 'bow_speed', label: 'Bow speed', unit: 'm/s', lo: -0.05, hi: 0.4, ticks: [0, 0.2, 0.4],
+    help: 'Signed command along the bow. Positive means the point of contact moves toward the tip. The line ends at lift.' },
+  { key: 'bridge_fraction', label: 'Bridge distance', unit: '% of string length', lo: 0.10, hi: 0.12, ticks: [0.10, 0.11, 0.12],
+    help: 'Commanded distance from the bridge, estimated from the stick and string markers. The hair was not tracked.' },
+  { key: 'f0', label: 'Estimated pitch', unit: 'Hz', lo: 50, hi: 2500, log: true, ticks: [50, 100, 250, 500, 1000, 2000],
+    help: 'The repeating frequency measured every 10 ms, with gaps where no clear period was found. A jump can also be a harmonic picked by the detector. Listen across it.' },
   { key: 'cents', label: 'Pitch', unit: '¢ from the note asked for', lo: -100, hi: 100, ticks: [-100, -50, 0, 50, 100], clip: true,
     help: 'How far the sounding pitch is from the note asked for, every 10 ms. Triangles at the edge mean it is off the chart (a different note).' },
   { key: 'level', label: 'Loudness', unit: 'dB (A-weighted)', lo: -60, hi: 0, ticks: [-60, -40, -20, 0],
@@ -123,8 +129,11 @@ function val(arr, i) {
   return arr && i >= 0 && i < arr.length ? arr[i] : null;
 }
 
-/** One measure lane: a canvas with the simulation (brass) and the recording (verdigris) on the shared time axis. */
+/** The second curve can be another simulation or a recording. */
 function lane(spec, fr, notes, duration, hop) {
+  if (fr.control && spec.key === 'level') {
+    spec = { ...spec, help: 'Both simulations use the same peak as their level reference. A quieter attack stays quieter.' };
+  }
   const canvas = h('canvas', { 'aria-hidden': 'true' });
   // a tap shows the explanation in place: title tooltips never appear on touch screens
   const text = h('p.lanetext', { hidden: true }, spec.help);
@@ -136,7 +145,7 @@ function lane(spec, fr, notes, duration, hop) {
   });
   const wrap = h('div.lane', null, h('div.lanehead', null, h('b', null, spec.label), h('span', null, spec.unit), help), text, canvas);
   const sim = fr.sim[spec.key];
-  const ref = fr.ref ? fr.ref[spec.key] : null;
+  const ref = (fr.control || fr.ref)?.[spec.key];
   let hi = spec.hi;
   if (hi === null) {
     const all = [...(sim || []), ...(ref || [])].filter(v => v !== null).sort((a, b) => a - b);
@@ -175,7 +184,8 @@ function lane(spec, fr, notes, duration, hop) {
       if (lastLabel - ly < 11) continue;
       lastLabel = ly;
       g.globalAlpha = 1;
-      g.fillText(spec.log ? (tv >= 1000 ? `${tv / 1000}k` : String(tv)) : String(tv), W - 30, ly);
+      const mark = spec.key === 'bridge_fraction' ? Math.round(100 * tv) : tv;
+      g.fillText(spec.log && mark >= 1000 ? `${mark / 1000}k` : String(mark), W - 30, ly);
     }
     g.globalAlpha = 0.35;
     for (const n of notes) {
@@ -187,6 +197,7 @@ function lane(spec, fr, notes, duration, hop) {
     }
     g.globalAlpha = 1;
     const series = [[ref, css.getPropertyValue('--real').trim(), 1], [sim, css.getPropertyValue('--sim').trim(), 0]];
+    if (active === 1) series.reverse(); // Keep the selected curve visible where they coincide.
     for (const [arr, color, side] of series) {
       if (!arr) continue;
       g.strokeStyle = color;
@@ -224,6 +235,9 @@ function lane(spec, fr, notes, duration, hop) {
 function fmtLane(spec, v) {
   if (v === null || v === undefined) return '–';
   if (spec.key === 'cents') return Math.abs(v) >= 600 ? `${v > 0 ? '+' : '−'}${Math.round(Math.abs(v) / 100)} st` : `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(Math.round(v))}¢`;
+  if (spec.key === 'bow_speed') return `${v.toFixed(3)} m/s`;
+  if (spec.key === 'bridge_fraction') return `${(100 * v).toFixed(2)} %`;
+  if (spec.key === 'f0') return `${v.toFixed(1)} Hz`;
   if (spec.key === 'centroid') return `${Math.round(v)} Hz`;
   if (spec.key === 'rough') return `${Math.round(v * 100)} %`;
   if (spec.key === 'flux') return v.toFixed(2);
@@ -338,6 +352,9 @@ export async function render(main, r) {
   const player = phrasePlayer(p, fam.title);
   player.load().catch(() => {});
   const real = p.real || p.ref;
+  const comparison = comparisonSource(p);
+  const second = an?.frames.control ? comparison?.label
+    : real ? (p.real ? 'recording' : 'real notes') : null;
   const duration = p.duration_s;
   const notes = p.notes || [];
 
@@ -346,7 +363,7 @@ export async function render(main, r) {
       h('a', { href: link('f', p.family) }, fam.title), h('span', null, '›'), h('span', null, KIND_LABEL[p.kind] || p.kind)),
     h('h1', null, p.title),
     phraseStamp(p),
-    h('p.lede', null, p.rest_audio
+    h('p.lede', null, comparison
       ? compareHistory(p)
       : real
       ? ['The simulation and a real recording, measured the same way and drawn on one time axis. Press play: every lane, the maps and the note panel follow the playhead.',
@@ -358,7 +375,7 @@ export async function render(main, r) {
   // two even rows on a wide screen (9 tiles: 5 + 4), rather than one full row and a stray pair
   const tileRow = an ? h('div.tiles', { style: `--tilecols: ${Math.ceil(tileList.length / 2)}` }, tileList.map(t => h(`div.tile.c-${t.cls}`, null, h('b', null, t.big), h('span.tl', null, t.label), h('span.ts', null, t.sub)))) : null;
 
-  const transport = h('div.anatransport', null, controls(player, { keys: Boolean(real || p.rest_audio) }));
+  const transport = h('div.anatransport', null, controls(player, { keys: Boolean(real || comparison) }));
 
   const fig = { fLo: p.f_lo_hz, fHi: p.f_hi_hz, duration, player };
   const maps = h('div.anamaps', null,
@@ -377,7 +394,10 @@ export async function render(main, r) {
     const hop = an.hop_s;
     // a lane with nothing to draw (pitch on a chord, a drum groove) is left out, not shown empty
     const drawn = arr => Array.isArray(arr) && arr.some(v => v !== null);
-    lanes = LANES.filter(L => drawn(an.frames.sim[L.key]) || drawn(an.frames.ref && an.frames.ref[L.key]))
+    // These gestures specify no pitch target, so the cents series is empty.
+    const showHz = p.kind === 'pressure-cycle' || p.kind === 'jet-angle';
+    lanes = LANES.filter(L => L.key !== 'f0' || showHz)
+      .filter(L => drawn(an.frames.sim[L.key]) || drawn((an.frames.control || an.frames.ref)?.[L.key]))
       .map(L => lane(L, an.frames, notes, duration, hop));
     const head2 = h('div.playhead.big');
     hover = h('div.hoverline');
@@ -390,7 +410,7 @@ export async function render(main, r) {
       readout.replaceChildren(h('div.rt', null, `${fmt.time(t)}${n ? ` · ${n.note}` : ''}`),
         ...lanes.map(l => {
           const [a, b] = l.at(i);
-          return h('div.rr', null, h('span', null, l.spec.label), h('b.sim', null, fmtLane(l.spec, a)), real ? h('b.real', null, fmtLane(l.spec, b)) : null);
+          return h('div.rr', null, h('span', null, l.spec.label), h('b.sim', null, fmtLane(l.spec, a)), second ? h('b.real', null, fmtLane(l.spec, b)) : null);
         }));
       // beside the pointer where it fits, else on its other side, else as far right as the lanes allow (a phone's
       // lanes are barely wider than the readout)
@@ -425,7 +445,9 @@ export async function render(main, r) {
   // The panel that follows the playhead.
   const nowNote = h('div.nownote');
   const nowBody = h('div.nowbody');
-  const aside = h('aside.nowpanel', { 'aria-label': 'The note under the playhead' }, h('h4', null, 'At the playhead'), nowNote, nowBody);
+  const inspection = p.piano?.inspect_at;
+  const panelTitle = an?.level_sd_db ? 'Level variation' : inspection ? 'Piano energy' : p.sweep ? 'Compare at one pressure' : 'At the playhead';
+  const aside = h('aside.nowpanel', { 'aria-label': panelTitle }, h('h4', null, panelTitle), nowNote, nowBody);
   let lastI = -2;
   let tableRows = [];
   // Stacked under the lanes (narrow screens) the panel is in the page's flow: a note's rows replacing "Press play" would
@@ -437,6 +459,77 @@ export async function render(main, r) {
   const showNote = i => {
     if (i === lastI) return;
     lastI = i;
+    if (an?.level_sd_db) {
+      const sd = side => an.level_sd_db[side]?.toFixed(3) ?? '–';
+      nowNote.replaceChildren(h('b', null, '0.30–0.80 s'), h('span', null, 'Standard deviation in dB'));
+      nowBody.replaceChildren(
+        h('div.nlhead', null, h('span'), h('span.sim', null, simulationLabel(p)), h('span.real', null, comparison.label)),
+        h('div.nl', null, h('span', null, 'Level'), h('b.sim', null, sd('sim')), h('b.real', null, sd('control'))),
+        h('p.small', null, 'Ten 50 ms windows measure unweighted level. We remove a linear rise or fall before measuring the variation.'),
+        h('p.small.muted', null, `The first two plots show bow inputs. The solver updates at ${p.bow_motion.control_hz} Hz. Changing that rate can change which stroke sounds steadier.`));
+      return;
+    }
+    if (inspection) {
+      const at = inspection / 48000;
+      const silent = p.kind === 'silent-keys';
+      const [a, b] = p.piano.runs.map(run => run.before);
+      const micro = joules => Number((joules * 1e6).toPrecision(3)).toLocaleString('en-US', { maximumSignificantDigits: 3 });
+      const row = (label, field) => h('div.nl', null, h('span', null, label),
+        h('b.sim', null, micro(a[field])), h('b.real', null, micro(b[field])));
+      nowNote.replaceChildren(h('b', null, silent ? 'Before the keys lift' : 'Before E4'),
+        h('span', null, `${at} s · energy in µJ`));
+      nowBody.replaceChildren(
+        h('div.nlhead', null, h('span'), h('span.sim', null, simulationLabel(p)), h('span.real', null, comparison.label)),
+        row('Input', 'inputJ'), row('Stored', 'storedJ'), row('Dissipated', 'dissipatedJ'),
+        row('Damper loss', 'damperLossJ'),
+        h('p.small.muted', null, 'Damper loss is part of the total dissipated energy. These readings precede playback gain.'));
+      if (silent) {
+        const held = a.courses.filter(c => c.held).reduce((sum, c) => sum + c.relativeEnergyJ, 0);
+        nowBody.append(h('p.small', null, `The three silently held courses carry ${micro(held)} µJ of motion relative to the bridge.`));
+      }
+      return;
+    }
+    if (p.sweep) {
+      const { low_pa, high_pa, rise_s, fall_s, ramp_s } = p.sweep;
+      const slider = h('input', { type: 'range', min: low_pa, max: high_pa, step: 1,
+        'aria-label': 'Supply pressure in pascals', style: 'width:100%' });
+      const value = h('b');
+      // Match the nominal command on the two linear ramps. No alignment to the sound.
+      const timeAt = rising => {
+        const f = (slider.valueAsNumber - low_pa) / (high_pa - low_pa);
+        return rising ? rise_s + f * ramp_s : fall_s + (1 - f) * ramp_s;
+      };
+      const comparison = h('div');
+      const update = () => {
+        value.textContent = `${slider.value} Pa`;
+        slider.setAttribute('aria-valuetext', value.textContent);
+        if (!an) return;
+        const row = rising => {
+          const i = Math.round(timeAt(rising) / an.hop_s);
+          const { f0, level } = an.frames.sim;
+          return h('div.nl', null, h('span', null, rising ? 'Rising' : 'Falling'),
+            h('b', null, val(f0, i)?.toFixed(1) ?? '–'), h('b', null, val(level, i)?.toFixed(1) ?? '–'));
+        };
+        comparison.replaceChildren(
+          h('div.nlhead', null, h('span'), h('span', null, 'Est. Hz'), h('span', null, 'dB (A)')),
+          row(true), row(false));
+      };
+      slider.addEventListener('input', update);
+      update();
+      const jump = rising => {
+        const button = h('button', { type: 'button' }, rising ? '▶ Rising' : '▶ Falling');
+        button.addEventListener('click', () => {
+          player.seek(timeAt(rising));
+          if (!player.playing && !player.wanted) player.play();
+        });
+        return button;
+      };
+      nowNote.replaceChildren(value, slider);
+      nowBody.replaceChildren(comparison, h('div.segmented.small', null, jump(true), jump(false)),
+        h('p.small.muted', null, 'Start either ramp at the selected supply pressure. The microphone hears the response a little later.',
+          an ? ' Estimates use the nearest 10 ms frame. Levels are relative to the clip peak.' : ''));
+      return;
+    }
     for (const tr of tableRows) tr.classList.toggle('now', an && i >= 0 && an.notes[i] && tr.dataset.i === String(an.notes[i].i));
     if (!an || i < 0 || !an.notes[i]) {
       nowNote.replaceChildren(h('b', null, notes.length ? 'Press play' : 'Whole phrase'),
@@ -457,7 +550,8 @@ export async function render(main, r) {
       holdHeight();
       return;
     }
-    nowNote.replaceChildren(h('b', null, n.note), h('span', null, [n.string ? `${n.string} string` : null, n.target_hz ? `asked ${fmt.num(n.target_hz, 1)} Hz` : null,
+    nowNote.replaceChildren(h('b', null, n.note), h('span', null, [n.hammer_m_s ? `hammer at ${n.hammer_m_s} m/s` : null,
+      n.string ? `${n.string} string` : null, n.target_hz ? `asked ${fmt.num(n.target_hz, 1)} Hz` : null,
       unpitched(n) ? 'no steady pitch' : n.f0_hz ? `sounds ${fmt.num(n.f0_hz, 1)} Hz` : null].filter(Boolean).join(' · ')));
     const line = (label, k, f) => h('div.nl', null, h('span', null, label), h('b.sim', null, f(row.sim[k], row.sim)), real ? h('b.real', null, f(row.ref ? row.ref[k] : null, row.ref)) : null);
     // replaceChildren takes nodes only (an array would be written out as text), and the narrow layout wants the rows
@@ -493,7 +587,7 @@ export async function render(main, r) {
   }, aside);
 
   const grid = h('div.anagrid', null, h('div.anamain', null, maps, stack, h('div.legendrow', null,
-    h('span', null, h('span.sw.sim'), 'simulation'), real ? h('span', null, h('span.sw.real'), p.real ? 'recording' : 'real notes') : null,
+    h('span', null, h('span.sw.sim'), simulationLabel(p)), second ? h('span', null, h('span.sw.real'), second) : null,
     h('span.muted', null, matchMedia('(hover: none)').matches ? 'touch to read values · tap to play from there' : 'hover to read values · click to play from there'))), aside);
 
   const sections = [];

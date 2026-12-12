@@ -1,12 +1,15 @@
 """Join the phrase renders, draw their spectrograms and measure every note's pitch (run on trj: numpy + PIL).
 
-usage: python3 phrasekit.py JOBS_DIR PLAN.json EXTRA.json OUT_DIR
+usage: python3 phrasekit.py JOBS_DIR PLAN.json EXTRA.json OUT_DIR [--piano]
+       python3 phrasekit.py --piano OUT_DIR
   JOBS_DIR   the per-note and native renders (jobs2/)
   PLAN.json  phrases.py's plan
   EXTRA.json [{id, family, kind, title, audio, how, notes?: [[at, dur, note, wav?]]}]: clips that already exist
              (the piano and kit phrases of frankensim.org/music, the playable notes cut into a row)
 OUT_DIR/<id>.wav (16-bit, peak -1 dBFS), OUT_DIR/<id>.webp (log-frequency spectrogram), OUT_DIR/phrases.json.
 """
+import argparse
+import hashlib
 import json
 import math
 import subprocess
@@ -71,7 +74,7 @@ def spectrogram(x, f_lo, f_hi):
     return Image.fromarray(rgb.astype(np.uint8), "RGB")
 
 
-def pitch(x, a, b, want):
+def pitch(x, a, b, want, *, overlapping=False):
     """Pitch of x[a:b] seconds; cents against the wanted note (None for chords or no target)."""
     seg = x[int(a * SR):int(b * SR)]
     if len(seg) < 0.05 * SR:
@@ -79,6 +82,13 @@ def pitch(x, a, b, want):
     f, clarity = f0_samples(seg, SR)
     if not f:
         return None
+    if overlapping:
+        # A lower key can still sound through the board. The monophonic
+        # octave correction below would count that line as a subharmonic.
+        # Keep pitchlib's period and harmonic-contrast estimate unchanged.
+        target = hz(want) if want else None
+        return dict(f0_hz=round(f, 2), periodicity=round(clarity, 3),
+                    cents=round(1200 * math.log2(f / target), 1) if target else None)
     # A fundamental must have odd harmonics. When f itself sits 20 dB under 2f and the levels at f, 3f, 5f stand 12 dB
     # or more below those at 2f, 4f, 6f, the period the autocorrelation chose is twice the true one (it happened on
     # bowed-bass notes whose 2f carries the energy): halve it, and say so.
@@ -192,12 +202,12 @@ def place(out, x, at):
     return out
 
 
-def finish(pid, fam, kind, title, how, x, notes, f_hi, extra=None, *, rest=None):
+def finish(pid, fam, kind, title, how, x, notes, f_hi, extra=None, *, control=None):
     peak = np.max(np.abs(x))
-    if rest is not None:
-        if len(rest) != len(x):
-            raise ValueError(f"{pid}: rest control must use the same time span")
-        peak = max(peak, np.max(np.abs(rest)))
+    if control is not None:
+        if len(control) != len(x):
+            raise ValueError(f"{pid}: control must use the same time span")
+        peak = max(peak, np.max(np.abs(control)))
     peak = peak or 1.0
     y = x / peak * 10 ** (-1 / 20)
     with wave.open(str(OUT / f"{pid}.wav"), "wb") as w:
@@ -211,11 +221,12 @@ def finish(pid, fam, kind, title, how, x, notes, f_hi, extra=None, *, rest=None)
                duration_s=round(len(x) / SR, 3), f_lo_hz=f_lo, f_hi_hz=f_hi, range_db=RANGE_DB, notes=notes)
     if extra:
         doc.update(extra)
-    if rest is not None:
-        doc["rest_audio"] = f"{pid}-rest.wav"
-        with wave.open(str(OUT / doc["rest_audio"]), "wb") as w:
+    if control is not None:
+        tag = "control" if fam == "piano" or kind == "bow-motion" else "fixed" if kind == "jet-angle" else "rest"
+        doc[f"{tag}_audio"] = f"{pid}-{tag}.wav"
+        with wave.open(str(OUT / doc[f"{tag}_audio"]), "wb") as w:
             w.setparams((1, 2, SR, 0, "NONE", "not compressed"))
-            w.writeframes((rest / peak * 10 ** (-1 / 20) * 32767).astype("<i2").tobytes())
+            w.writeframes((control / peak * 10 ** (-1 / 20) * 32767).astype("<i2").tobytes())
     return doc
 
 
@@ -234,19 +245,120 @@ HOW = {
 }
 
 
+def piano_phrases():
+    """Use the same sample-ordered CSV inputs as the offline grand piano."""
+    root = Path(__file__).resolve().parents[4]
+    sys.path.insert(0, str(root / "apps/instrument-lab/tools"))
+    from piano_workloads import score_events
+
+    index = json.loads((root / "data/instruments/phrases/index.json").read_text())
+    renderer = Path(__file__).with_name("piano.mjs")
+    for entry in index["families"]["piano"]:
+        if entry["sample_rate_hz"] != SR:
+            raise ValueError("expected 48 kHz piano controls")
+        frames = round(entry["duration_seconds"] * SR)
+        score = (root / entry["performance_path"]).read_bytes()
+        events = list(score_events(score, frames))
+        kind = entry["kind"]
+        setup, runs = {}, []
+        inspect_at = None
+        if kind == "slur":
+            inspect_at = next(s for s, ev, k, _ in events if ev == "note_on" and k == 64)
+        elif kind == "articulation_change":
+            inspect_at = next(s for s, ev, k, _ in events if ev == "note_off" and k == 60)
+
+        def play(rows):
+            result = subprocess.run(["node", str(renderer)], timeout=120,
+                                    input=json.dumps(dict(events=rows, frames=frames, inspectAt=inspect_at)).encode(),
+                                    capture_output=True)
+            if result.returncode:
+                raise RuntimeError(f"{kind}: {result.stderr.decode(errors='replace').strip()}")
+            audio = np.frombuffer(result.stdout, dtype=np.float32).astype(float)
+            info = json.loads(result.stderr.splitlines()[-1])
+            if len(audio) != frames or not np.isfinite(audio).all() or not audio.any():
+                raise ValueError(f"{kind}: invalid piano pressure")
+            runs.append(info.pop("run"))
+            print(entry["phrase_id"], f"{runs[-1]['peakPa']:.5g} Pa peak")
+            if setup and setup != info:
+                raise ValueError("piano model changed during comparison")
+            setup.update(info)
+            return audio
+
+        def emit(suffix, gesture, title, how, x, notes=(), control=None):
+            origin = (f"Instrument Lab’s reduced piano at {SR} Hz, {setup['boardCoordinates']} board coordinates. "
+                      "One continuous simulation per clip. ")
+            extra = dict(native=True, piano=dict(**setup, inspect_at=inspect_at, runs=runs.copy(),
+                         score=entry["performance_path"],
+                         score_sha256=hashlib.sha256(score).hexdigest()))
+            runs.clear()
+            return finish(f"piano__{suffix}", "piano", gesture, title, origin + how,
+                          x, list(notes), 12000, extra, control=control)
+
+        if kind == "slur":
+            # Both voices run from time zero. Remove only the predecessor's
+            # key events, never its samples from an already rendered waveform.
+            for name, travel, label in [("down", 1, "down"), ("half", 0.5, "halfway"), ("up", 0, "up")]:
+                played = [(s, ev, k, travel if ev == "sustain" and v == 1 else v) for s, ev, k, v in events]
+                rested = [row for row in played if row[2] != 57]
+                yield emit("pedal-" + name, "pedal", "A3 to E4, pedal " + label,
+                           "A3 sounds at 0.10 s and its key lifts at 0.50 s. The control leaves A3 silent. "
+                           "Both strike E4 at 1 s at 2 m/s and lift its key at 1.80 s. "
+                           f"Pedal travel stays at {travel:g} until 2.20 s, then returns to zero.",
+                           play(played), control=play(rested))
+        elif kind == "articulation_change":
+            # Omit both the silent presses and their releases. Keep every hammer strike.
+            free = [row for row in events if row[1] != "silent_key_down"
+                    and not (row[1] == "note_off" and row[0] == inspect_at)]
+            yield emit("silent-keys", "silent-keys", "A bass note under silently held keys",
+                       "C4, E4 and G4 go down silently until 1.50 s in one clip. Both strike C3 at 0.10 s "
+                       "at 4 m/s, lift it at 0.32 s and play the chord at 2 s. The sustain pedal stays up.",
+                       play(events), control=play(free))
+        else:
+            scale = kind == "scale"
+            if not scale and kind != "dynamics_change":
+                raise ValueError(f"unsupported piano performance {kind}")
+            x, notes = play(events), []
+            for on, off in zip(events[::2], events[1::2], strict=True):
+                start, action, key, speed = on
+                if action != "note_on" or off[1:3] != ("note_off", key):
+                    raise ValueError("expected alternating piano strikes and releases")
+                note = "C C# D D# E F F# G G# A A# B".split()[key % 12] + str(key // 12 - 1)
+                at, end = start / SR, off[0] / SR
+                m = pitch(x, at + 0.15, end - 0.05, note, overlapping=True)
+                notes.append(dict(at=at, dur=round(end - at, 4), note=note, hammer_m_s=speed,
+                                  target_hz=round(hz(note), 2), decays=True, **(m or {})))
+            yield emit("scale" if scale else "dynamics", "scale" if scale else "dynamics",
+                       "C major, one octave" if scale else "Three strikes on A3",
+                       ("Each hammer starts at 2 m/s." if scale else "The hammer starts at 0.6, 2 and 4.5 m/s. "
+                        "One playback gain preserves the differences.") + " The sustain pedal stays up.",
+                       x, notes)
+
+
 def main():
     global JOBS, PLAN, EXTRA, OUT
-    JOBS, PLAN, EXTRA, OUT = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--piano", action="store_true", help="include Instrument Lab's reduced piano")
+    parser.add_argument("inputs", type=Path, nargs="*", metavar="INPUT")
+    parser.add_argument("out", type=Path)
+    args = parser.parse_args()
+    if len(args.inputs) != 3 and not (args.piano and not args.inputs):
+        parser.error("supply JOBS_DIR PLAN.json EXTRA.json OUT_DIR, or --piano OUT_DIR")
+    OUT = args.out
     OUT.mkdir(parents=True, exist_ok=True)
     docs = []
-    for pid, p in json.loads(PLAN.read_text()).items():
-        docs.append(render_planned(pid, p))
-    for e in json.loads(EXTRA.read_text()) if EXTRA.exists() else []:
-        docs.append(render_extra(e))
+    if args.inputs:
+        JOBS, PLAN, EXTRA = args.inputs
+        for pid, p in json.loads(PLAN.read_text()).items():
+            docs.append(render_planned(pid, p))
+        for e in json.loads(EXTRA.read_text()) if EXTRA.exists() else []:
+            docs.append(render_extra(e))
+    if args.piano:
+        docs.extend(piano_phrases())
     (OUT / "phrases.json").write_text(json.dumps(dict(phrases=docs, pitch_method=(
         "Candidate periods from the autocorrelation of the note's steady part, checked against its spectrum: a period "
         "with no line at its own frequency whose lines all fall at multiples of k is k times too long and is moved; "
-        "of the rest, the lowest with 70 % of the best harmonic contrast wins. A pitch f whose every lower slot j f/k "
+        "of the rest, the lowest with 70 % of the best harmonic contrast wins. The reduced piano stops here because "
+        "earlier keys can still be sounding. For single voices a pitch f whose every lower slot j f/k "
         "(j < k) also carries a line, as when vibrato blurs the true period and an upper harmonic's own period wins, "
         "is the k-th harmonic of f/k and is moved down, and the note says so. A note whose autocorrelation peak "
         "stays under 0.5 has no steady pitch.")), indent=1))
@@ -259,23 +371,35 @@ def render_planned(pid, p):
     f_hi = 12000.0
     if "native" in p:  # one continuous render, notes from its schedule
         x, sr = load(p["native"])
-        rest = None
-        if "rest" in p:
-            rest, rest_sr = load(p["rest"])
-            if rest_sr != sr:
-                raise ValueError(f"{pid}: rest control uses a different sample rate")
+        control = None
+        pair = {"jet-angle": "fixed", "bow-motion": "control"}.get(kind, "rest")
+        if pair != "rest" or pair in p:
+            control, control_sr = load(p[pair])
+            if control_sr != sr:
+                raise ValueError(f"{pid}: control uses a different sample rate")
         f_hi = min(f_hi, 0.45 * sr)
         notes, t = [], p.get("start_s", 0.25)
-        for note, d in p["seq"]:
+        for k, (note, d) in enumerate(p["seq"]):
+            # A pressure break belongs to the continuous audio, outside the
+            # first note's pitch window and its highlighted time span.
+            if k == 1 and "entry_s" in p:
+                t = p["entry_s"]
             m = pitch(x, t + min(0.3, d * 0.45), t + d - 0.06, note)
             notes.append(dict(at=round(t, 3), dur=d, note=note, target_hz=round(hz(note), 2), **(m or {})))
             t += d
         how = p.get("how") or ("One render: the player's mouth pressure and lip pre-stress change during it, so every note "
                "transition happens inside the simulation. " + ("Each note is tongued: the pressure drops to zero "
-               "for 30 ms, then attacks at 14 kPa and settles to that note's sustain pressure."
+               "over 30 ms, then rises to that note's attack pressure and settles to its sustain pressure."
                if kind != "slur" else "The pressure stays at 14 kPa; only the lip tightens and relaxes, "
                "so the lip and the bore find each note themselves."))
-        return finish(sid, fam, kind, p["title"], how, x, notes, f_hi, dict(native=True), rest=rest)
+        extra = dict(native=True)
+        if kind == "bow-motion":
+            if sr != SR or any(not 0 < np.max(np.abs(a)) < 32767 / 32768 for a in (x, control)):
+                raise ValueError(f"{pid}: expected two audible 48 kHz bow renders with headroom")
+            extra["bow_motion"] = p["bow_motion"]
+        if "sweep" in p:
+            extra["sweep"] = p["sweep"]
+        return finish(sid, fam, kind, p["title"], how, x, notes, f_hi, extra, control=control)
     out = np.zeros(1)  # legato: one track, each vowel crossfaded into the last
     tracks = []  # otherwise one track per note, silenced when a later note takes its string (or, for winds, any note)
     notes = []
@@ -296,11 +420,13 @@ def render_planned(pid, p):
         if offset:
             # This beat is already on the timeline in the preceding render.
             prev = p["notes"][k - 1]
-            if (p["join"] != "tongued" or k == 0 or prev.get("wav") != n["wav"] or
+            if (p["join"] != "tongued" or k == 0 or prev.get("refused") or prev.get("wav") != n["wav"] or
                     prev["note"] != n["note"] or offset <= 0 or
                     round((prev.get("offset_s", 0) + prev["dur"] - offset) * SR) != 0 or
                     round((prev["at"] + prev["dur"] - n["at"]) * SR) != 0):
                 raise ValueError(f"{pid}: discontinuous wind render at beat {k}")
+            if round((offset + n["dur"]) * SR) > len(x):
+                raise ValueError(f"{pid}: wind render ends before beat {k} finishes")
         else:
             x, sr = load(n["wav"])
         if p["join"] == "cut":  # a long held render, cut to its slot with a 40 ms fade

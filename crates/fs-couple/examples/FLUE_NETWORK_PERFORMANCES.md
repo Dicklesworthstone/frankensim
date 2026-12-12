@@ -466,6 +466,14 @@ not imply measured flute accuracy or complete delayed-radiation qualification.
 
 ## Pressure and jet direction in one performance
 
+For matched pressure gestures on the network, append `sample-clock` to
+the `jet` row, for example `jet 90 1e-6 3 0 sample-clock`. This consumes one
+onset draw per mechanical sample. During a rest the draw has no effect
+on the jet. With the same clock, seed and voice index, two gestures can
+then share the draws at a common attack even if only one played earlier.
+Without this suffix the stream advances only while the disturbance is
+active. The separate `jet_noise` stream already follows mechanical time.
+
 `flue-embouchure.performance` adds a prescribed jet-angle phrase, the
 existing separated-flow mouth loss, and physical mouth pressure to the
 branched, regional-gas example:
@@ -479,17 +487,17 @@ The source is a manufactured fixed-window demonstration. Its geometry, player
 controls and loss coefficient are authored inputs; none was inferred by
 matching an instrument recording.
 
-The canonical gesture suffix requires one `blowing-pressure` track and accepts
-one additional `jet-angle` track, whose values are `angle-rad`. Track IDs are
-arbitrary and distinct. Both tracks use the original gesture sampler, including
+This example combines the required `blowing-pressure` track with a `jet-angle`
+track, whose values are `angle-rad`. Track IDs are arbitrary and distinct.
+Both tracks use the original gesture sampler, including
 interrupted ramps. A tick applies at
 `ceil(tick * mechanics_rate / control_rate)`, before that mechanical sample.
 Changing callback size does not alter the physical control clock or discard
 partial microphone frames. The `controls` limit bounds the number of tracks
 times control ticks before held-value coalescing.
 
-The direction enters the existing geometric cut,
-`labium_offset + cut_up * tan(jet_angle)`. It changes the jet volume entering
+Positive angle turns the jet toward the pipe. The effective labium offset is
+`labium_offset - cut_up * tan(jet_angle)`. It changes the jet volume entering
 the mouth, and the same source-pressure derivative and implicit mouth solve
 propagate that change through every duct and selected outlet. Angles must be
 finite and strictly inside `(-pi/2, pi/2)`, with a representable transverse
@@ -500,8 +508,9 @@ area, cut-up, exit width and exit height. It does not resolve transient jet
 turning or lip movement, change lip coverage or remesh convection. The
 windway velocity field, jet feedback history, wave propagation, material-wall
 memory and radiation history persist. A pressure release still leaves stored
-fluid and acoustic motion intact. Dynamic cut-up or mouth-area changes need a
-moving-domain and boundary-work model and are not exposed as simple controls.
+fluid and acoustic motion intact. A forced jet with a `window embouchure`
+can also take a `jet-length` track. That moves the observation station on the
+jet while retaining the mouth area. See `FlueVoice::admit_jet_length`.
 
 ## Mouth and outlet sound in the same exterior
 

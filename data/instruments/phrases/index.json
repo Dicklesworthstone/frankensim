@@ -4,6 +4,44 @@
   "source_manifest": "data/instruments/references.json",
   "policy": "Audio stays off-repo (FRANKENSIM_REFERENCE_DIR / IRP_UIOWA_WAV48). Every reference without committed sha256 + segment_times_s refuses grading with ReferenceNotFrozen; every unlicensed/missing reference is marked BLOCKED and refuses with ReferenceBlocked.",
   "families": {
+    "piano": [
+      {
+        "phrase_id": "piano-scale-v1",
+        "kind": "scale",
+        "split": "dev",
+        "performance_path": "data/instruments/phrases/piano-scale.csv",
+        "sample_rate_hz": 48000,
+        "duration_seconds": 5,
+        "reference": "BLOCKED (no matched ascending C major performance with known hammer speeds and pedal position)"
+      },
+      {
+        "phrase_id": "piano-slur-v1",
+        "kind": "slur",
+        "split": "dev",
+        "performance_path": "data/instruments/phrases/piano-slur.csv",
+        "sample_rate_hz": 48000,
+        "duration_seconds": 3,
+        "reference": "BLOCKED (no same-piano A3 to E4 performance with measured damper travel and a rested E4 control)"
+      },
+      {
+        "phrase_id": "piano-articulation-change-v1",
+        "kind": "articulation_change",
+        "split": "dev",
+        "performance_path": "data/instruments/phrases/piano-articulation.csv",
+        "sample_rate_hz": 48000,
+        "duration_seconds": 4,
+        "reference": "BLOCKED (no paired C3 strikes with and without the silently held C major chord on the same instrument)"
+      },
+      {
+        "phrase_id": "piano-dynamics-change-v1",
+        "kind": "dynamics_change",
+        "split": "dev",
+        "performance_path": "data/instruments/phrases/piano-dynamics.csv",
+        "sample_rate_hz": 48000,
+        "duration_seconds": 5,
+        "reference": "BLOCKED (the Iowa single strikes do not form an uninterrupted repeated A3 performance)"
+      }
+    ],
     "clarinet": [
       {
         "phrase_id": "clarinet-scale-v1",

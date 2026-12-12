@@ -1,4 +1,4 @@
-"""The trumpet phrases play the graded holds' embouchure: each note's lip pre-stress and sustain pressure are the HOLDS
+"""The trumpet phrases play the graded holds' embouchure: each note's lip pre-stress, attack and sustain pressure are the HOLDS
 default of trumpet/render.sh. Run with
     python3 -I apps/instrument-explorer/tools/phrases/test_lip_holds.py [DESCRIPTIONS_DIR]
 DESCRIPTIONS_DIR defaults to this checkout's data/instruments/descriptions."""
@@ -12,13 +12,12 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "../../../../data/instruments/descriptions")
 NOTES = ["Bb3", "F4", "Bb4", "D5"]
-ATTACK = 1.4e4
 
 
 def holds(src):
     with open(os.path.join(src, "trumpet", "render.sh")) as f:
         (line,) = re.findall(r'^HOLDS=\$\{HOLDS-"([^"]*)"\}$', f.read(), re.M)
-    return {n: (float(h.split(":")[0]), float(h.split(":")[2])) for n, h in zip(NOTES, line.split())}
+    return {n: tuple(map(float, h.split(":"))) for n, h in zip(NOTES, line.split())}
 
 
 def phrases(src, out):
@@ -50,7 +49,7 @@ def src_with_trumpet_render(text):
     return tmp
 
 
-def test_each_note_steps_to_its_holds_pre_stress_and_sustain():
+def test_each_note_steps_to_its_holds_pre_stress_attack_and_sustain():
     h = holds(SRC)
     out = tempfile.mkdtemp()
     run = phrases(SRC, out)
@@ -62,9 +61,22 @@ def test_each_note_steps_to_its_holds_pre_stress_and_sustain():
         card = os.path.join(out, "trumpet", f"{name}.performance")
         got = track(card, "track\tlip\tpre-stress")
         assert got == [h[n][0] for n in seq], (name, got, h)
-    # the tongued fanfare settles every note (all longer than 0.4 s) on its hold's sustain
-    blow = track(os.path.join(out, "trumpet", "fanfare.performance"), "track\tblow\tblowing-pressure")
-    assert {p for p in blow if p not in (0.0, ATTACK)} == {h[n][1] for n in NOTES}, (blow, h)
+    def pressure(stem):
+        return track(os.path.join(out, "trumpet", stem + ".performance"), "track\tblow\tblowing-pressure")
+    # Check every event in order, including D5 where attack equals sustain.
+    expected = [0.0]
+    for note, _ in plan["trumpet/fanfare"]["seq"]:
+        expected.extend([*h[note][1:], 0.0])
+    assert pressure("fanfare") == expected
+    assert pressure("slur") == [0.0, h["Bb3"][1], 0.0]
+    assert pressure("pressure") == [0.0, *h["F4"][1:], 0.0, *h["Bb4"][1:], 0.0]
+    assert pressure("pressure-rest") == [0.0, *h["Bb4"][1:], 0.0]
+    for gap in ("", "-long"):
+        for suffix in ("", "-rest"):
+            stem = "pressure" + gap + suffix
+            assert pressure(stem) == pressure("pressure" + suffix)
+            lip = track(os.path.join(out, "trumpet", stem + ".performance"), "track\tlip\tpre-stress")
+            assert lip == [h["F4"][0], h["Bb4"][0]]
 
 
 def test_a_render_sh_without_one_hold_per_note_is_refused():

@@ -1,6 +1,7 @@
 """Measure every phrase and a matching real-recording phrase, the same way (run on trj after phrasekit.py).
 
 usage: python3 analyze.py PHRASES_DIR REFS_WAV_DIR SCREENED_CLIPS_DIR SCREENED.json [BANK.json]
+       python3 analyze.py PHRASES_DIR   (piano or paired solver runs without a reference bank)
   PHRASES_DIR      phrasekit.py's output (phrases.json, <id>.wav, <id>.webp); written to in place
   REFS_WAV_DIR     University of Iowa MIS chromatic runs as 48 kHz WAV (one file per run, notes separated by silence)
   SCREENED_*       the screened reference clips (references-screened.json and clips/<family>/<id>.wav), used for
@@ -42,7 +43,9 @@ from pitchlib import f0_samples, highpass, midi_of, read_wav, resample  # noqa: 
 SR = 48000
 HOP = 480  # 10 ms
 WIN = 2048
-PH, REFS, CLIPS, SCREENED = (Path(a) for a in sys.argv[1:5])
+PH = Path(sys.argv[1])
+if len(sys.argv) > 2:
+    REFS, CLIPS, SCREENED = (Path(a) for a in sys.argv[2:5])
 BANK = Path(sys.argv[5]) if len(sys.argv) > 5 else PH / "refbank.json"
 NAMES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
 IOWA = {"violin": "Violin", "viola": "Viola", "cello": "Cello", "double-bass": "Bass", "flute": "Flute",
@@ -169,6 +172,16 @@ def build_bank():
     return bank
 
 
+def screened_note(clip):
+    """Use the grader's pitch-only re-screen rule from build_screened_lib.py."""
+    if clip.get("status") == "VALID":
+        return clip.get("note")
+    alternate = clip.get("rescreen_as_nearest") or {}
+    if clip.get("failed") == ["pitch"] and alternate.get("status") == "VALID":
+        return alternate.get("note")
+    return None
+
+
 def screened_clips():
     """Valid screened clips by family and MIDI note, with their licence and author (publish.py drops the audio of
     any whose licence forbids redistribution)."""
@@ -177,10 +190,10 @@ def screened_clips():
     for f in d["files"]:
         for clips in [f.get("clips") or []] + [m.get("clips") or [] for m in f.get("members") or []]:
             for c in clips:
-                m = midi_of(c.get("note"))
+                m = midi_of(screened_note(c))
                 p = CLIPS / c["family"] / f"{c['id']}.wav"
                 # only recordings the public site may play: never the all-rights-reserved YouTube licence
-                if c.get("status") == "VALID" and m is not None and p.exists() and "standard" not in f["licence"]:
+                if m is not None and p.is_file() and "standard" not in f["licence"]:
                     out.setdefault((c["family"], m), []).append(dict(path=str(p), licence=f["licence"],
                                                                      author=f.get("author") or "", id=c["id"]))
     return out
@@ -276,7 +289,7 @@ def a_weight(freqs):
     return ra / ra[np.argmin(np.abs(freqs - 1000))]
 
 
-def frames(x, targets, f_lo, anchors, chords=lambda t: None):
+def frames(x, targets, f_lo, anchors, chords=lambda t: None, *, shared_peak=None):
     """Per-frame measures. targets(t) -> wanted Hz or None; anchors(t) -> the note's own measured pitch (from the long
     window, which can tell a subharmonic from the real tone), used to settle a frame's octave; chords(t) -> the
     fundamentals of every note of a chord sounding at t, or None.
@@ -312,7 +325,7 @@ def frames(x, targets, f_lo, anchors, chords=lambda t: None):
     ppad = np.concatenate([np.zeros(pwl // 2), highpass(x, SR, top=6000), np.zeros(pwl)])
     out = {k: [] for k in ("level", "centroid", "hnr", "flat", "f0", "cents", "rough", "flux")}
     prev = None
-    peak = np.max(np.abs(x)) or 1.0
+    peak = shared_peak if shared_peak is not None else (np.max(np.abs(x)) or 1.0)
     for k in range(nfr):
         seg = pad[k * HOP: k * HOP + WIN]
         spec = np.fft.rfft(seg * win)
@@ -627,10 +640,37 @@ def quality(x):
     return dict(clipped_samples=clipped, crest_db=round(20 * math.log10(peak / rms), 1))
 
 
+def bow_response(x, frames, bow, side):
+    """Plot the commands at the last solver tick and measure unweighted level motion."""
+    knots = np.asarray(bow[side])
+    ticks = np.arange(len(frames["level"])) * HOP * bow["control_hz"] // SR
+    positions = ticks * bow["capture_hz"] / bow["control_hz"]
+    for index, key in enumerate(("bow_speed", "bridge_fraction")):
+        trace = np.interp(positions, np.arange(len(knots)), knots[:, index])
+        frames[key] = [round(float(v), 5) if t <= len(knots) - 1 else None for t, v in zip(positions, trace)]
+
+    # Ten disjoint 50 ms Hann windows. Remove a straight swell in dB so
+    # it cannot masquerade as fluctuations within the held part of a stroke.
+    n = SR // 20
+    w = np.hanning(n)
+    powers = np.sum((x[6 * n:16 * n].reshape(10, n) * w) ** 2, axis=1) / (w @ w)
+    if not np.all(powers > 0):
+        return None
+    levels = 10 * np.log10(powers)
+    t = np.arange(len(levels))
+    return round(float(np.std(levels - np.polyval(np.polyfit(t, levels, 1), t))), 3)
+
+
 def main():
     doc = json.loads((PH / "phrases.json").read_text())
-    bank = build_bank()
-    screened = screened_clips()
+    if len(sys.argv) == 2:
+        if not all(p.get("piano") or p.get("control_audio") or p.get("rest_audio") or p.get("fixed_audio")
+                   for p in doc["phrases"]):
+            raise ValueError("only piano or paired simulations can omit the reference directories")
+        bank, screened = [], {}
+    else:
+        bank = build_bank()
+        screened = screened_clips()
     for p in doc["phrases"]:
         x = wav_mono(PH / p["audio"])
         notes = p.get("notes") or []
@@ -639,7 +679,7 @@ def main():
         if p.get("real") and p["real"].get("audio"):
             ref_x = wav_mono(PH / p["real"]["audio"])
             ref_how = "the real recording shown with the phrase"
-        elif not p.get("rest_audio"):  # joined real notes cannot supply a continuous predecessor
+        elif not (p.get("rest_audio") or p.get("fixed_audio") or p.get("control_audio") or p.get("piano")):
             got = reference_phrase(p, bank, screened)
             if got:
                 ref_x, used, missing = got
@@ -653,9 +693,11 @@ def main():
                            + (" (University of Iowa MIS, mezzo-forte" + (", on the same string where the library has it"
                                                                          if bowed else "") + ")"
                               if libs == ["UIowa"] else "")
-                           + ", cut from its onset to the simulation note's slot and placed at the same time, "
-                           "joined the same way. It is a splice of single notes, not a performance of the phrase: "
-                           "listen to the notes, not the joins.")
+                           + ", cut from its onset and placed in the corresponding time slot. "
+                           "These separate recordings let you compare individual notes. "
+                           "The joins do not capture a player's transitions.")
+                if any(n.get("continues") for n in notes):
+                    ref_how += " Repeated notes share one simulation. The reference restarts each available recording."
                 if any("+" in n["note"] for n in notes):
                     ref_how += " A double stop is two single-note recordings played together."
                 if missing:
@@ -670,7 +712,16 @@ def main():
                                               credit=u["credit"]) for u in used])
         f_lo = p.get("f_lo_hz", 50.0)
         cf = chords_fn(notes)
-        fs = frames(x, tf, f_lo, targets_fn(notes, "f0_hz"), cf)
+        # Paired solver runs already share a gain. Preserve it in the
+        # loudness curves and the quiet-frame decision for both clips.
+        control = p.get("control_audio") or p.get("fixed_audio") or p.get("rest_audio")
+        shared_peak = None
+        if control:
+            other = wav_mono(PH / control)
+            if len(other) != len(x) or ref_x is not None:
+                raise ValueError(f"{p['id']}: expected a matched pair of simulations")
+            shared_peak = max(np.max(np.abs(x)), np.max(np.abs(other))) or 1.0
+        fs = frames(x, tf, f_lo, targets_fn(notes, "f0_hz"), cf, shared_peak=shared_peak)
         fr_ref = frames(ref_x, tf, f_lo, targets_fn(own_pitch(ref_x, notes), "f0_hz"), cf) if ref_x is not None else None
         out_notes = []
         refused = [k for k, n in enumerate(notes) if n.get("refused")]
@@ -686,6 +737,12 @@ def main():
         bands, lt_sim = third_octave(x)
         an = dict(id=p["id"], hop_s=HOP / SR, frames=dict(sim=fs), notes=out_notes,
                   ltas=dict(bands_hz=bands, sim=lt_sim), quality=dict(sim=quality(x)))
+        if control:
+            an["frames"]["control"] = frames(other, tf, f_lo, targets_fn(own_pitch(other, notes), "f0_hz"),
+                                              cf, shared_peak=shared_peak)
+            if p.get("bow_motion"):
+                an["level_sd_db"] = {side: bow_response(audio, an["frames"][side], p["bow_motion"], side)
+                                     for side, audio in (("sim", x), ("control", other))}
         if fr_ref is not None:
             an["frames"]["ref"] = fr_ref
             an["ltas"]["ref"] = third_octave(ref_x)[1]

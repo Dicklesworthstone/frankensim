@@ -812,6 +812,7 @@ pub struct FlueVoice {
     source_coeff: f64,
     seed: fs_rand::Stream,
     seed_key: StreamKey,
+    onset_sample_clock: bool,
     block_index: u64,
     samples: u64,
     poisoned: bool,
@@ -945,6 +946,7 @@ impl FlueVoice {
             source_coeff: rho * geometry.end_correction_m() / s_m,
             seed: seed_key.stream(),
             seed_key,
+            onset_sample_clock: false,
             block_index: 0,
             samples: 0,
             poisoned: false,
@@ -970,6 +972,22 @@ impl FlueVoice {
     #[must_use]
     pub fn seed_key(&self) -> StreamKey {
         self.seed_key
+    }
+
+    /// Index the authored onset disturbance by mechanical sample, including
+    /// rests, so paired gestures use the same draws on their common attack.
+    /// By default the stream advances only while the disturbance is active.
+    ///
+    /// # Errors
+    /// The clock cannot change after stepping or on a poisoned voice.
+    pub fn use_onset_sample_clock(&mut self) -> Result<(), FlueError> {
+        if self.poisoned || self.samples != 0 {
+            return Err(FlueError::Invalid {
+                what: "the onset clock must be selected before stepping",
+            });
+        }
+        self.onset_sample_clock = true;
+        Ok(())
     }
 
     /// Per-block diagnostics so far.
@@ -2407,6 +2425,10 @@ impl FlueVoice {
             let seed = if seed_scale > 0.0 {
                 seed_scale * (2.0 * self.seed.next_f64() - 1.0)
             } else {
+                // A matched rest consumes the draw but applies no forcing.
+                if self.onset_sample_clock {
+                    let _ = self.seed.next_f64();
+                }
                 0.0
             };
             // Prepare the published transfer without advancing its source
@@ -2767,6 +2789,39 @@ mod convection_tests {
             assert!(d.ledger_defect_j.abs() <= 2e-12*scale+1e-30, "{d:?}");
             assert!(d.separation_loss_j >= 0.0);
         }
+    }
+
+    #[test]
+    fn g3_g5_onset_stream_follows_time_across_rests_and_block_splits() {
+        let run = |first_pa, block| {
+            let mut v = voice(gas(101_325.0), geometry(), 1.0);
+            v.use_onset_sample_clock().unwrap();
+            assert!(v.step_block(&mut []).is_err());
+            assert_eq!(v.seed.index(), 0);
+            let mut out = [0.0; 256];
+            for (range, pressure) in [(0..128, first_pa), (128..144, 0.0), (144..256, 100.0)] {
+                v.apply(FlueControl::SetBlowingPressure(pressure)).unwrap();
+                let end = range.end;
+                for chunk in out[range].chunks_mut(block) {
+                    v.step_block(chunk).unwrap();
+                }
+                assert_eq!(v.seed.index(), end as u64);
+            }
+            assert_work(&v);
+            (out, v.seed.next_f64().to_bits())
+        };
+        let (played, draw) = run(100.0, 128);
+        let (split, split_draw) = run(100.0, 13);
+        let (rested, rest_draw) = run(0.0, 17);
+        assert_eq!(played.map(f64::to_bits), split.map(f64::to_bits));
+        assert_eq!(draw, split_draw);
+        assert_eq!(draw, rest_draw);
+        assert!(rested[..144].iter().all(|&p| p == 0.0));
+        assert_ne!(
+            played[144..],
+            rested[144..],
+            "the pipe still carries its state"
+        );
     }
 
     #[test]

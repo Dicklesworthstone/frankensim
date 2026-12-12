@@ -20,6 +20,29 @@ PHRASES_SCRIPT = REPO_ROOT / "apps/instrument-explorer/tools/phrases/phrases.py"
 
 
 class PhrasesUnifiedDescriptionTests(unittest.TestCase):
+    def test_g3_whistle_rest_is_shared_at_the_same_breath_noise_sample(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            subprocess.run([sys.executable, "-I", str(PHRASES_SCRIPT), str(DESC_ROOT), folder,
+                            "--whistle-jet", "--clare-holes", "corrected"], check=True, capture_output=True)
+            plan = json.loads((root / "plan.json").read_text())
+            short, long = [plan["tin-whistle/pressure-change" + suffix] for suffix in ("", "-long")]
+            self.assertEqual(short["rest"], long["rest"])
+            self.assertEqual(short["entry_s"], long["entry_s"])
+            self.assertIn("freezes the jet's history", long["how"])
+            self.assertEqual((short["start_s"], long["start_s"]), (1.25, 0))
+            a, b, rest = [(root / name).with_suffix(".performance").read_text().splitlines()
+                          for name in (short["native"], long["native"], short["rest"])]
+            self.assertEqual(a[:-4], b[:-4])
+            self.assertEqual(a[:-5], rest[:-3])
+            self.assertEqual(a[-2:], b[-2:])
+            self.assertEqual(a[-2:], rest[-2:])
+            self.assertNotEqual(a[-4:-2], b[-4:-2])
+            self.assertIn("jet 90 0 3 0", a)
+            self.assertTrue(any(line.startswith("jet_noise ") for line in a))
+            self.assertEqual(sum(line.startswith("duct_node closed-hole ") and " matching series " in line
+                                 for line in a), 4)
+
     def test_phrases_script_has_no_hardcoded_set_down_or_card_onset(self) -> None:
         text = PHRASES_SCRIPT.read_text(encoding="utf-8")
         self.assertNotIn("SET_DOWN =", text)
@@ -58,10 +81,22 @@ class PhrasesUnifiedDescriptionTests(unittest.TestCase):
                 text=True,
                 check=True,
             )
-            self.assertEqual(r1.stdout.strip(), "130 renders, 31 phrases")
-            self.assertEqual(r2.stdout.strip(), "130 renders, 31 phrases")
+            self.assertEqual(r1.stdout.strip(), "140 renders, 36 phrases")
+            self.assertEqual(r2.stdout.strip(), "140 renders, 36 phrases")
 
             plan = json.loads((out_from_unified / "plan.json").read_text())
+            for fam in ("flute", "pan-pipes"):
+                pair = plan[f"{fam}/jet-angle"]
+                moving, fixed = [(out_from_unified / pair[k]).with_suffix(".performance").read_text()
+                                 for k in ("native", "fixed")]
+                breath, tilt = moving.split("track\tangle\tjet-angle\n")
+                self.assertEqual(breath, fixed.replace("tracks\t1\n", "tracks\t2\n"))
+                self.assertNotIn("sample-clock", fixed)
+                self.assertEqual(tilt.splitlines(), [
+                    "initial\tangle-rad\t0e0", "events\t3",
+                    "event\t4e-1\t2e-2\tangle-rad\t3e-2",
+                    "event\t5.45e-1\t2e-2\tangle-rad\t-2e-2",
+                    "event\t7.45e-1\t1e-2\tangle-rad\t0e0"])
             for fam in ("tin-whistle", "pan-pipes", "organ", "recorder", "flute"):
                 pair = plan[f"{fam}/pressure-change"]
                 def card(key):
@@ -69,10 +104,38 @@ class PhrasesUnifiedDescriptionTests(unittest.TestCase):
                 body, played = card("native").split("events\t")
                 other, rest = card("rest").split("events\t")
                 self.assertEqual(body, other)
+                if fam != "recorder":
+                    self.assertIn("jet 90 1e-6 3 0 sample-clock\n", body)
+                    self.assertIn("same random draws", pair["how"])
                 self.assertEqual(len(played.splitlines()) - 1, 2 * int(rest.splitlines()[0]))
                 self.assertTrue(played.endswith(rest.split("\n", 1)[1]))
 
+            short = plan["recorder/pressure-change"]
+            long = plan["recorder/pressure-change-long"]
+            self.assertNotIn("freezes the jet's history", long["how"])
+            self.assertEqual(short["rest"], long["rest"])
+            self.assertEqual(short["seq"], long["seq"])
+            self.assertEqual(short["entry_s"], long["entry_s"])
+            self.assertEqual((short["start_s"], long["start_s"]), (1.25, 0))
+            self.assertEqual(long["seq"][0][1], .46)
+            def records(phrase):
+                return (out_from_unified / phrase["native"]).with_suffix(".performance").read_text().splitlines()
+            a, b = records(short), records(long)
+            self.assertEqual(a[:-4], b[:-4])
+            self.assertEqual(a[-2:], b[-2:])
+            self.assertNotEqual(a[-4:-2], b[-4:-2])
+            self.assertIn("jet 90 0 3 0", a)
+            self.assertTrue(any(line.startswith("jet_noise ") for line in a))
+
             notes = plan["tin-whistle/melody"]["notes"]
+            # The first two beats have the same pressure events as the
+            # comparison, but only the paired job opts into the new clock.
+            paired = plan["tin-whistle/pressure-change"]["native"]
+            self.assertNotEqual(paired, notes[0]["wav"])
+            self.assertEqual(
+                (out_from_unified / paired).with_suffix(".performance").read_text().replace(" sample-clock", ""),
+                (out_from_unified / notes[0]["wav"]).with_suffix(".performance").read_text(),
+            )
             self.assertEqual(len(notes), 15)
             self.assertEqual([i for i, n in enumerate(notes) if n.get("offset_s")], [1, 4, 9, 12, 14])
             for previous, beat in zip(notes, notes[1:]):

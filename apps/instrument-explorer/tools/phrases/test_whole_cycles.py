@@ -29,6 +29,18 @@ def read(x, note):
     return m, whole_cycles(x, 0.26, 0.86, RATE, m, note)
 
 
+def test_g3_ringing_lower_key_does_not_relabel_a_piano_attack():
+    # A quiet line remains from the preceding octave. The strongest
+    # periodic tone and its harmonics belong to the new key.
+    t = np.arange(SR) / SR
+    x = tone("C5", 0, 0, [1, .48, .1, .1], secs=1) + .08 * np.sin(2 * np.pi * hz("C4") * t)
+    for requested in ("C4", "C5", None):
+        m = pitch(x, .15, .65, requested, overlapping=True)
+        assert abs(m["f0_hz"] - hz("C5")) < 1, m
+        if requested == "C4":
+            assert abs(m["cents"] - 1200) < 5, m
+
+
 def test_a_swing_louder_low_reads_its_centre_and_a_single_reading_does_not():
     m, w = read(tone("C4", -20, 83, PLAIN, 6.0), "C4")
     assert abs(w["cents"] + 20) < 1.3, w  # the mean of frequency sits about 1 cent above the mean of cents here

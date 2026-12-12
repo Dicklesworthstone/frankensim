@@ -182,6 +182,80 @@ fn settle(v: &mut FlueVoice, blow_pa: f64, blocks: usize) -> (f64, f64) {
     (d.lock_hz, d.p_rms_pa)
 }
 
+/// G3/G5. Observe the actual inlet pressure before any receiver, resampling
+/// or alignment. Release changes the supply only, never the ringing duct.
+#[test]
+fn supply_versus_release() {
+    let card = mint_tonal_interim_card().expect("card");
+    let render = |lead: usize, chunk: usize, release: bool, matched: bool| {
+        let mut v = voice(Some(&card), geometry(CUT_UP, 0.0, 0.0), 2, 0).expect("voice");
+        if matched {
+            v.use_onset_sample_clock().unwrap();
+        }
+        if lead != 0 {
+            let mut rest = vec![0.0; lead];
+            v.step_block(&mut rest).unwrap();
+            assert!(rest.iter().all(|&p| p == 0.0));
+        }
+        let mut pressure = vec![0.0; 2 * BLOCK];
+        for (part, samples) in pressure.chunks_mut(BLOCK).enumerate() {
+            let pa = if part == 1 && release { 0.0 } else { 300.0 };
+            v.apply(FlueControl::SetBlowingPressure(pa)).unwrap();
+            for block in samples.chunks_mut(chunk) {
+                v.step_block(block).unwrap();
+            }
+        }
+        assert!(v.use_onset_sample_clock().is_err());
+        assert!(pressure.iter().all(|p| p.is_finite()));
+        pressure.into_iter().map(f64::to_bits).collect::<Vec<_>>()
+    };
+    let held = render(137, BLOCK, false, true);
+    let short = render(137, 73, true, true);
+    assert_eq!(&held[..BLOCK], &short[..BLOCK]);
+    assert_eq!(short, render(137, BLOCK, true, true));
+    assert_ne!(&held[BLOCK..], &short[BLOCK..]);
+    assert!(short[BLOCK..].iter().any(|&p| f64::from_bits(p) != 0.0));
+    // Identical cold ducts, different absolute attack times. Replaying
+    // draw zero on every first blow would make these attacks identical.
+    let immediate = render(0, BLOCK, true, true);
+    assert_ne!(&short[..BLOCK], &immediate[..BLOCK]);
+    assert_eq!(immediate, render(137, BLOCK, true, false));
+}
+
+/// G3. The network file must carry the same clock choice through to the microphone.
+#[test]
+fn onset_clock_on_a_network_card() {
+    use fs_couple::flue_loop::network::performance::file::FlueFilePerformance;
+    use fs_couple::pcm_wav::observation::PressureRenderer;
+    use fs_exec::CancelGate;
+
+    let source = include_str!(
+        "../../../data/instruments/descriptions/recorder/recorder-c2-held.performance"
+    );
+    let read = |suffix: &str| {
+        let text = source.replacen(
+            "jet 90 1e-6 3 0\n",
+            &format!("jet 90 1e-6 3 0{suffix}\n"),
+            1,
+        );
+        FlueFilePerformance::from_bytes(text.as_bytes(), 256, &CancelGate::new_clock_free())
+    };
+    assert!(read(" unknown-clock").is_err());
+    assert!(read(" sample-clock extra").is_err());
+    let attack = |suffix| {
+        let mut out = [0.0_f64; 256];
+        read(suffix)
+            .unwrap()
+            .into_renderer()
+            .block(&mut out)
+            .unwrap();
+        assert!(out.iter().all(|p| p.is_finite()));
+        assert!(out.iter().any(|p| *p != 0.0));
+        out.map(f64::to_bits)
+    };
+    assert_ne!(attack(""), attack(" sample-clock"));
+}
+
 /// Open-open pipe fundamental estimate with end corrections, for the
 /// regime map's reference column only (never fed to the loop).
 fn pipe_mode_hz(gas: &GasState, length_m: f64, radius_m: f64, n: f64) -> f64 {

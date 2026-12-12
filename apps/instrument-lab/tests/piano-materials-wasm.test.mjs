@@ -7,10 +7,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createPianoEngine } from '../public/live/piano/engine-factory.js';
+import { pianoBinding, pianoEnergy, playScore } from '../../instrument-explorer/tools/phrases/piano.mjs';
 
 const at = (path) => new URL(path, import.meta.url);
-const wasm = at('../public/live/piano/engine_bg.wasm');
-const skip = existsSync(wasm) && existsSync(at('../public/live/piano/engine.js')) ? false
+const wasm = new URL('engine_bg.wasm', pianoBinding);
+const js = new URL('engine.js', pianoBinding);
+const skip = process.env.FRANKENSIM_PIANO_BINDING_DIR || (existsSync(wasm) && existsSync(js)) ? false
   : 'the piano WASM is not built here (engine-piano/build-wasm.sh installs it)';
 const pack = (name) => new Uint8Array(readFileSync(at(`../engine-piano/tests/fixtures/packs/${name}.fsmatpk`)));
 const construction = (name) => readFileSync(at(`../engine-piano/data/constructions/${name}.csv`), 'utf8');
@@ -21,7 +23,7 @@ const steel = () => [pack('steel-music-wire-string-heptonstall-ligo-p1400229'), 
   pack('steel-music-wire-min-strength-qq-w-470b')];
 
 async function engine() {
-  const module = await import(at('../public/live/piano/engine.js').href);
+  const module = await import(js.href);
   module.initSync({ module: readFileSync(wasm) });
   return module.PianoEngine;
 }
@@ -30,6 +32,50 @@ function refusal(run) {
   try { run(); } catch (error) { return String(error?.message ?? error); }
   assert.fail('expected the Rust owner to refuse');
 }
+
+test('G3/G5: a copied ringing piano plays the same E4 across block boundaries', { skip }, async () => {
+  const Engine = await engine();
+  const score = readFileSync(at('../../../data/instruments/phrases/piano-slur.csv'), 'utf8')
+    .trim().split('\n').slice(1).map(row => {
+      const [sample, action, key, value] = row.split(',');
+      return [Number(sample), action, Number(key), Number(value)];
+    });
+  const entry = score.find(([, ev, key]) => ev === 'note_on' && key === 64)[0];
+  const make = () => createPianoEngine(Engine, 48000, { fullScalePa: 10 });
+  const piano = make(), rest = make(), continuous = make(), cold = make();
+  let copy;
+  try {
+    const cut = entry - 137;
+    const prefix = playScore(piano, score, cut);
+    assert.ok(prefix.slice(-4800).some(x => x !== 0));
+    copy = piano.copy();
+    const before = pianoEnergy(piano);
+    assert.ok(before.storedJ > 0 && before.courses.some(c => c.midi === 57 && !c.held && c.relativeEnergyJ > 0));
+    assert.deepEqual(pianoEnergy(copy), before);
+    const end = 3 * 48000;
+    const whole = playScore(continuous, score, end);
+    const tail = playScore(piano, score, end);
+    const resumed = playScore(copy, score, end, 137);
+    assert.ok(Buffer.from(whole.buffer).equals(Buffer.concat([Buffer.from(prefix.buffer), Buffer.from(resumed.buffer)])));
+    assert.ok(Buffer.from(tail.buffer).equals(Buffer.from(resumed.buffer)));
+    assert.deepEqual(pianoEnergy(copy), pianoEnergy(continuous));
+    const rested = playScore(rest, score.filter(([, , key]) => key !== 57), end);
+    assert.ok(rested.subarray(0, entry).every(x => x === 0));
+    assert.ok(rested.subarray(entry).some(x => x !== 0));
+    // A cold start with the same pedal and E4 must reproduce the rested attack.
+    const attack = playScore(cold, [[0, 'sustain', 0, 1], [0, 'note_on', 64, 2]], 4800);
+    assert.deepEqual(attack, rested.slice(entry, entry + attack.length));
+    assert.ok(whole.subarray(entry, entry + 4800).some((x, i) => x !== rested[entry + i]));
+    assert.equal(piano.stats()[10], 2);
+    assert.equal(rest.stats()[10], 1);
+  } finally {
+    copy?.free();
+    cold.free();
+    continuous.free();
+    rest.free();
+    piano.free();
+  }
+});
 
 test('real WASM: steel strings from packs play; gold at concert pitch refuses all 88 keys with each highest pitch',
   { skip }, async () => {

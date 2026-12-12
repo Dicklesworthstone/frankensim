@@ -16,10 +16,28 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import flue_instrument_description as fid
-from wind_phrase import wind_phrase
+from wind_phrase import jet_angle, return_ramp, wind_phrase
 
 
 class FlueInstrumentDescriptionTests(unittest.TestCase):
+    def test_g3_recorder_return_retraces_pressure_without_restarting_the_bore(self):
+        desc = fid.FlueInstrumentDescription.load(DESC_ROOT / "recorder/description.tsv")
+        for note in ("f1", "a1", "bb1", "b1"):
+            source = desc.lower_card(f"recorder-{note}-crescendo")
+            before, after = source.splitlines(), return_ramp(source).splitlines()
+            # The only body changes are the audio span and the control clock budget.
+            self.assertEqual([s for s in before[:-4] if not s.startswith(("output ", "controls "))],
+                             [s for s in after[:-5] if not s.startswith(("output ", "controls "))])
+            self.assertIn("output 623904 5 1000000", after)
+            self.assertIn("controls 12998 100000", after)
+            self.assertEqual(after[-5:], ["events\t4", *before[-3:-1],
+                                          "event\t6.5e0\t5.998e0\tpressure-pa\t3e0",
+                                          "event\t1.2498e1\t1.05e-2\tpressure-pa\t0e0"])
+        with self.assertRaisesRegex(ValueError, "crescendo"):
+            return_ramp(desc.lower_card("recorder-bb1-held"))
+        with self.assertRaisesRegex(ValueError, "finite pressure"):
+            return_ramp(source.replace("pressure-pa\t6e2", "pressure-pa\tNaN"))
+
     def test_g3_measured_wall_preserves_the_fingering_chart_and_loss_paths(self):
         geometry = DESC_ROOT.parent / "geometry/tinwhistle-clare-d-davies2006"
         whistle = fid.FlueInstrumentDescription.load(DESC_ROOT / "tin-whistle/description.tsv")
@@ -43,6 +61,30 @@ class FlueInstrumentDescriptionTests(unittest.TestCase):
             self.assertEqual(len(losses), 7)
             self.assertTrue(all(float(e[3]) == .0061 for e in losses))
             self.assertEqual(losses[-1][1], str(len(nodes) - 1))
+            corrected = whistle.lower_card(stem, clare_dimensions=geometry / "dimensions.tsv",
+                                           correct_closed_holes=True)
+            self.assertEqual(corrected.splitlines(), [
+                line + (" matching series 0.0061000" if line.startswith("duct_node closed-hole ") else "")
+                for line in card.splitlines()])
+            centred = whistle.lower_card(f"tin-whistle-{fingering['fingering']}",
+                                         clare_dimensions=geometry / "dimensions.tsv")
+            self.assertEqual([s for s in centred.splitlines() if s.startswith("duct_")],
+                             [s for s in card.splitlines() if s.startswith("duct_")])
+
+    def test_g3_jet_turns_preserve_initial_tilt_and_budget_both_tracks(self):
+        card = (DESC_ROOT / "flute/flute-d4-forced-jet-momentum-jet-noise-re700.performance").read_text()
+        card = card.replace("0.00029 0 0\n", "0.00029 -0.01 0\n")
+        moved = jet_angle(card, [(0.4, 0.02, 0.03)])
+        self.assertIn("controls 5000 100000\n", moved)
+        self.assertIn("initial\tangle-rad\t-1e-2\n", moved)
+        for turns in [[], [(0, .1, float("nan"))], [(.4, .1, 1.6)], [(2.45, .1, 0)],
+                      [(.4, .2, .01), (.5, .1, .02)]]:
+            with self.subTest(turns=turns), self.assertRaises(ValueError):
+                jet_angle(card, turns)
+        with self.assertRaises(ValueError):
+            jet_angle(moved, [(.4, .02, .03)])
+        with self.assertRaises(ValueError):
+            jet_angle((DESC_ROOT / "tin-whistle/tin-whistle-fs5.performance").read_text(), [(.4, .02, .03)])
 
     def test_g3_pressure_break_keeps_attack_shape_and_native_clock(self):
         organ = fid.FlueInstrumentDescription.load(DESC_ROOT / "organ/description.tsv")

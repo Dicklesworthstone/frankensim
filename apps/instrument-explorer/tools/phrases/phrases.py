@@ -1,6 +1,6 @@
 """Write the phrase renders for the instrument-tests site and the plan that joins them.
 
-usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR [--gas-packs DIRECTORY] [--whistle-jet]
+usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR [--gas-packs DIRECTORY] [--whistle-jet] [--recorder-cycles] [--cello-motion [both|speed|station]]
 
 Every input is derived from the committed descriptions under SRC_DESCRIPTIONS_DIR, a snapshot at one commit (the site's
 cello, double-bass and voice phrases of 2026-10-30: d49a124c2); nothing is tuned to a recording.
@@ -31,16 +31,23 @@ if str(_LAB_TOOLS) not in sys.path:
     sys.path.insert(0, str(_LAB_TOOLS))
 
 from flue_instrument_description import FlueInstrumentDescription
-from string_instrument_description import StringInstrumentDescription
+from render_material_strings import row
+from string_instrument_description import CAPTURE_HZ, StringInstrumentDescription, cello_motion
 from voice_instrument_description import VoiceInstrumentDescription
-from wind_phrase import wind_phrase
+from wind_phrase import jet_angle, return_ramp, wind_phrase
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("src")
 parser.add_argument("out")
-parser.add_argument("--gas-packs", type=pathlib.Path, help="include the reed pair using these native gas packs")
+parser.add_argument("--gas-packs", type=pathlib.Path, help="include the clarinet comparisons using these native gas packs")
 parser.add_argument("--whistle-jet", action="store_true",
                     help="use the experimental spreading jet and breath noise on every whistle fingering")
+parser.add_argument("--clare-holes", choices=("wall", "corrected"),
+                    help="use the measured whistle wall, optionally adding closed-hole end corrections")
+parser.add_argument("--recorder-cycles", action="store_true",
+                    help="add four continuous recorder crescendos with a matching return ramp")
+parser.add_argument("--cello-motion", nargs="?", const="both", choices=("both", "speed", "station"),
+                    help="compare captured bow motion with a steady middle of the stroke (default holds both inputs)")
 args = parser.parse_args()
 SRC, OUT = args.src, args.out
 _STRING_DESCS: dict[str, StringInstrumentDescription] = {}
@@ -269,21 +276,51 @@ plan["cello/bow-change"] = dict(
         "The bow stays in contact. It either moves forward and slows to a stop or waits in place. "
         "At 1.25 s the same return stroke begins in both runs. This is a mechanical demonstration.")
 
+if args.cello_motion:
+    path = pathlib.Path(SRC) / "players/cello-open-strings-bow-kinematics-pamies-vila-2024.tsv"
+    held = args.cello_motion
+    steady = {"speed": "speed", "station": "distance from the bridge", "both": "speed and distance from the bridge"}[held]
+    # The first two long positive strokes after the approach, selected on
+    # velocity zero crossings alone. Apply the same motion to each string.
+    for number, (first, last) in enumerate(((1897, 2165), (2404, 2688)), 1):
+        motion = cello_motion(path, first, last)
+        for note in ("A3", "D3"):
+            stem = f"cello/{note}-{first}"
+            bow = dict(held=held, capture_hz=CAPTURE_HZ, control_hz=1920)
+            for side, hold in (("sim", "neither"), ("control", held)):
+                card = cello.lower_bow_motion(note, motion, hold=hold, control_hz=bow["control_hz"])
+                bow[side] = cello.bow_motion_knots(note, motion, hold)
+                write(f"{OUT}/{stem}-{hold}.performance", card.splitlines())
+                job(f"ensemble {stem}-{hold}.wav --bow {stem}-{hold}.performance "
+                    f"--full-scale-pa {cello.meta['full_scale_pa']} --block {cello.meta['block_frames']}")
+            force = float(cello.notes[note]["bow_force_N"])
+            comparison = {"both": "steady bow", "speed": "fixed speed", "station": "fixed point"}[held]
+            plan[f"cello/motion-{note}-{first}-{held}"] = dict(
+                family="cello", kind="bow-motion", title=f"Open {note}, stroke {number} vs {comparison}",
+                native=f"{stem}-neither.wav", control=f"{stem}-{held}.wav", bow_motion=bow,
+                start_s=0.0, seq=[(note, (last - first) / CAPTURE_HZ)],
+                how=f"Both clips simulate one {note} string and a single body resonance. We assume the string and "
+                    f"a constant {force:.3f} N load until lift. The second run holds {steady} steady in the middle "
+                    "while preserving total travel and average position. Bow speed and approximate bridge distance "
+                    f"come from markers at {CAPTURE_HZ} Hz, frames {first}–{last} of Pamies-Vila, Mayer, Matusiak "
+                    "and Chatziioannou (2024), doi.org/10.5281/zenodo.10696680, CC BY 4.0.")
+
 # ---------------------------------------------------------------- fixed-fingering winds
 
 wind_renders = {}
 
 
 def flue_card(fam, stem):
-    if fam == "tin-whistle" and args.whistle_jet:
-        stem += "-fletcher-spreading-borrowed-offset-re700"
+    if fam == "tin-whistle" and (args.whistle_jet or args.clare_holes):
+        if args.whistle_jet:
+            stem += "-fletcher-spreading-borrowed-offset-re700"
         dims = pathlib.Path(SRC).parent / "geometry/tinwhistle-clare-d-davies2006/dimensions.tsv"
-        return _flue_desc(fam).lower_card(stem, clare_dimensions=dims)
+        return _flue_desc(fam).lower_card(stem, clare_dimensions=dims,
+                                         correct_closed_holes=args.clare_holes == "corrected")
     return _flue_desc(fam).lower_card(stem)
 
 
-def wind_run(stem, base, breaths, flags=(), *, duration_s=None):
-    card = wind_phrase(base, breaths, duration_s=duration_s)
+def wind_job(stem, card, flags=()):
     key = (card, tuple(flags))
     if key in wind_renders:
         return wind_renders[key]
@@ -293,31 +330,109 @@ def wind_run(stem, base, breaths, flags=(), *, duration_s=None):
     return wind_renders[key]
 
 
-def pressure_pair(fam, note, base, first, second, flags=(), *, duration_s=None):
-    # Both controls use the same clock, seed and initial state, even during the rest.
-    stem = f"{fam}/pressure"
+def wind_run(stem, base, breaths, flags=(), *, duration_s=None):
+    return wind_job(stem, wind_phrase(base, breaths, duration_s=duration_s), flags)
+
+
+def pressure_pair(fam, note, base, first, second, flags=(), *, duration_s=None, long_break=False):
+    # By default the onset stream pauses with the jet. During a paired
+    # rest it must reach the same draw at the shared second attack.
+    matched_onset = False
+    if base.startswith("frankensim-flue-performance-v1\n"):
+        lines = base.splitlines()
+        index, jet = row(lines, "jet")
+        if float(jet[2]) > 0:
+            matched_onset = True
+            if len(jet) == 5:
+                lines[index] += " sample-clock"
+                base = "\n".join(lines) + "\n"
+            elif jet[5:] != ["sample-clock"]:
+                raise ValueError("unexpected onset clock for paired flue gestures")
+    stem = f"{fam}/pressure" + ("-long" if long_break else "")
     pair = wind_run(stem, base, [first, second], flags, duration_s=duration_s)
     rest = wind_run(stem + "-rest", base, [second], flags, duration_s=duration_s)
     start, release = first
     entry, stop = second
-    plan[f"{fam}/pressure-change"] = dict(
-        family=fam, kind="pressure-change", title=f"{note} after a pressure break or rest",
-        native=pair, rest=rest, start_s=start, seq=[(note, round(entry - start, 6)), (note, round(stop - entry, 6))],
-        how=f"One simulation per clip with fixed geometry. Supply pressure starts falling at {release:g} s "
+    phrase = dict(
+        family=fam, kind="pressure-change", title=f"{note} after a {'long ' if long_break else ''}pressure break or rest",
+        native=pair, rest=rest, start_s=start, entry_s=entry,
+        seq=[(note, round(release - start, 6)), (note, round(stop - entry, 6))],
+        how=f"One simulation per clip with fixed geometry. Supply pressure rises at {start:g} s and starts falling at {release:g} s "
             f"in the first clip and stays at zero through the opening rest in the other. "
             f"Both repeat the same pressure rise at {entry:g} s. The sound decays freely after shutoff."
             + (" The tongue lifts only once, during the opening gesture in both clips." if fam == "clarinet" else ""))
+    if matched_onset:
+        phrase["how"] += " The onset disturbance uses the same random draws at the second attack, even after a rest."
+    if "\njet_response forced-bickley " in base:
+        phrase["how"] += (" When the air jet stops, this model freezes the jet's history while the tube keeps ringing. "
+                          "Even after a quiet pause, the next attack can reflect that approximation.")
+    plan[f"{fam}/pressure-change" + ("-long" if long_break else "")] = phrase
+    return phrase
 
 
 # Use the two opening beats of the whistle melody as a common pressure exercise.
 for fam, stem, note in [
     ("tin-whistle", "tin-whistle-fs5", "F#5"),
     ("pan-pipes", "pan-pipes-d3", "D3"),
-    ("organ", "organ-principal-short", "B4"),
-    ("recorder", "recorder-bb1-held", "Bb4"),
+    ("organ", "organ-principal-forced-short-fletcher-spreading-fletcher-offset", "B4"),
     ("flute", "flute-d4-forced-jet-momentum-jet-noise-re700", "D4"),
 ]:
-    pressure_pair(fam, note, flue_card(fam, stem), (0, 0.46), (0.50, 0.96), duration_s=1.26)
+    if fam != "tin-whistle" or not args.whistle_jet:
+        pressure_pair(fam, note, flue_card(fam, stem), (0, 0.46), (0.50, 0.96), duration_s=1.26)
+
+# Reuse the authored deflections and durations from flue-embouchure.performance.
+# Shift them together onto the steady part of the breath after the flute attack.
+for fam, stem, note in [
+    ("flute", "flute-d4-forced-jet-momentum-jet-noise-re700", "D4"),
+    ("pan-pipes", "pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end", "D3"),
+]:
+    steady = wind_phrase(flue_card(fam, stem), [(0, .96)], duration_s=1.26)
+    moving = jet_angle(steady, [(.4, .02, .03), (.545, .02, -.02), (.745, .01, 0)])
+    key = f"{fam}/jet-angle"
+    plan[key] = dict(
+        family=fam, kind="jet-angle", title=f"{note} with a moving or fixed air jet",
+        native=wind_job(key, moving), fixed=wind_job(key + "-fixed", steady), seq=[],
+        how="Both clips use the same breath and tube. At steady pressure the jet starts turning "
+            "toward +0.03 rad at 0.40 s, toward −0.02 rad at 0.545 s and back to centre at 0.745 s. "
+            "These are prescribed angles. The lip opening stays fixed. Pressure falls at 0.96 s.")
+
+# Move only the preceding breath. The destination and the breath-noise stream
+# stay on the same sample in all three runs, including the shared rest control.
+def matched_breaks(fam, stem, note):
+    card = flue_card(fam, stem).splitlines()
+    row(card, "jet_noise")
+    jet_index, jet = row(card, "jet")
+    jet[2] = "0"  # retain the breath noise, mute the separate authored onset perturbation
+    card[jet_index] = " ".join(jet)
+    for first, long_break in [((1.25, 1.71), False), ((0, 0.46), True)]:
+        phrase = pressure_pair(fam, note, "\n".join(card) + "\n", first, (1.75, 2.21),
+                               duration_s=2.5, long_break=long_break)
+        phrase["how"] += (" Both clips use the same breath-noise stream at the final attack. "
+                          "The separate jet disturbance is off.")
+
+
+matched_breaks("recorder", "recorder-bb1-held", "Bb4")
+if args.whistle_jet:
+    matched_breaks("tin-whistle", "tin-whistle-fs5", "F#5")
+
+if args.recorder_cycles:
+    for fingering, label in [("f1", "F4"), ("a1", "A4"), ("bb1", "Bb4"), ("b1", "B4")]:
+        stem = f"recorder/{fingering}-cycle"
+        card = return_ramp(flue_card("recorder", f"recorder-{fingering}-crescendo"))
+        attack, rise, fall, _ = [line.split("\t") for line in card.splitlines() if line.startswith("event\t")]
+        # The fingering names the geometry. No pitch is prescribed during a register sweep.
+        plan[stem] = dict(
+            family="recorder", kind="pressure-cycle", title=f"{label} fingering, crescendo and return",
+            native=wind_job(stem, card), seq=[],
+            sweep=dict(low_pa=float(attack[4]), high_pa=float(rise[4]), ramp_s=float(rise[2]),
+                       rise_s=float(rise[1]), fall_s=float(fall[1])),
+            how="The fingering stays fixed. Pressure rises from 3 to 600 Pa, holds for half a second, "
+                "then returns at the same rate before shutoff. The air column and jet run continuously. "
+                "Compare the rising and falling halves for changes of register.")
+
+plan["organ/pressure-change"]["how"] += (
+    " This pipe uses the measured 360 Pa supply rise. Its jet spreading and labium offset are experimental, "
+    "borrowed from Fletcher’s measurements on another pipe.")
 
 if args.gas_packs:
     gas = []
@@ -337,6 +452,7 @@ if args.gas_packs:
     limits = next(row for row in base.splitlines() if row.startswith("compile_limits "))
     base = base.replace(limits, "compile_limits " + " ".join(str(2 * int(v)) for v in limits.split()[1:]))
     pressure_pair("clarinet", "D3", base, (0.115, 0.90), (1.0, 2.45), gas)
+    pressure_pair("clarinet", "D3", base, (0.115, 0.90), (2.5, 3.95), gas, duration_s=4.15, long_break=True)
 
 
 WHISTLE = {"D5": "d5", "E5": "e5", "F#5": "fs5", "G5": "g5", "A5": "a5", "B5": "b5", "C#6": "cs6", "D6": "d6"}
@@ -370,10 +486,16 @@ for kind, title, seq, durs in [
         "Pressure starts to fall 40 ms before each new attack. "
         "Each change of fingering joins separate simulations with a 30 ms fade.")
 
-for kind in ("melody", "scale", "pressure-change"):
-    plan[f"tin-whistle/{kind}"]["how"] += (
+for phrase in plan.values():
+    if phrase["family"] != "tin-whistle":
+        continue
+    phrase["how"] += (
         " This experimental whistle uses the Clare tube wall, jet spreading, breath noise and a labium offset borrowed from a recorder."
         if args.whistle_jet else " This whistle uses a centred jet without added breath noise.")
+    if args.clare_holes:
+        phrase["how"] += (
+            " Closed holes include matching volume and series length corrections."
+            if args.clare_holes == "corrected" else " Closed holes use the measured wall thickness alone.")
 
 PIPES = ["D3", "G3", "D4", "G4", "B4"]
 notes, t = [], 0.0
@@ -453,7 +575,7 @@ for pitch in ["C3", "C4"]:
 
 # ---------------------------------------------------------------- lip valves: one render per phrase
 def lip_holds(fam, notes):
-    """Each held note's (pre-stress, sustain Pa), read from the HOLDS default of the family's render.sh: one
+    """Each held note's (pre-stress, attack Pa, sustain Pa), read from the HOLDS default of the family's render.sh: one
     `pre-stress:attack-Pa:sustain-Pa` per hold, in the order of `notes`. A copy kept here went stale once (render.sh
     retuned F4, Bb4 and D5 after the reflection moved to the junction's own sample; the phrases kept 1.42, 1.9, 2.42
     and played 30-40 cents sharp of the holds), so the phrases read the graded holds' embouchure itself."""
@@ -463,34 +585,37 @@ def lip_holds(fam, notes):
     holds = [h.split(":") for h in found[0].split()]
     if len(holds) != len(notes) or any(len(h) != 3 for h in holds):
         sys.exit(f"{fam}/render.sh: HOLDS {found[0]!r} is not one pre-stress:attack:sustain per note of {notes}")
-    return {n: (float(pre), float(sustain)) for n, (pre, _, sustain) in zip(notes, holds)}
+    return {n: tuple(map(float, hold)) for n, hold in zip(notes, holds)}
 
 
 LIP = {
-    "trumpet": dict(head="trumpet-open.head", rate=32000, attack=1.4e4,
+    "trumpet": dict(head="trumpet-open.head", rate=32000,
                     t=lip_holds("trumpet", ["Bb3", "F4", "Bb4", "D5"])),
 }
 
 
-def lip_phrase(fam, name, seq, tongued):
+def lip_phrase(fam, name, seq, tongued, *, rest_first=False, pause_s=0):
     L = LIP[fam]
     head = read(f"{SRC}/{fam}/{L['head']}")
-    total = sum(d for _, d in seq) + 0.8
     pres, lip, t = [], [], 0.25
     first = L["t"][seq[0][0]][0]
     for k, (note, d) in enumerate(seq):
-        tension, sustain = L["t"][note]
+        tension, attack, sustain = L["t"][note]
         if k:
             lip.append(f"event\t{e(t - 0.03)}\t3e-2\tmultiplier\t{e(tension)}")
-        if tongued or k == 0:
-            if k:
-                pres.append(f"event\t{e(t - 0.05)}\t3e-2\tpressure-pa\t0e0")
-            pres.append(f"event\t{e(t)}\t2e-2\tpressure-pa\t{e(L['attack'])}")
+        # Keep the embouchure motion in the unblown control. Only omit the
+        # first pressure pulse and its return to zero.
+        if (k == 0 and not rest_first) or (k > 0 and tongued):
+            pres.append(f"event\t{e(t)}\t2e-2\tpressure-pa\t{e(attack)}")
             if tongued and d > 0.4:
                 pres.append(f"event\t{e(t + min(0.25, d / 3))}\t1.5e-1\tpressure-pa\t{e(sustain)}")
+            if tongued and k + 1 < len(seq):
+                pres.append(f"event\t{e(t + d - 0.05)}\t3e-2\tpressure-pa\t0e0")
         t += d
+        if k == 0:
+            t += pause_s
     pres.append(f"event\t{e(t)}\t6e-2\tpressure-pa\t0e0")
-    lines = ["frankensim-lip-performance-v1", f"audio {L['rate']} {round(L['rate'] * (total + 0.25))}"] + head + [
+    lines = ["frankensim-lip-performance-v1", f"audio {L['rate']} {round(L['rate'] * (t + 0.8))}"] + head + [
         "schedule", "frankensim-gesture-schedule-v1", "control_rate_hz\t700", "tracks\t2",
         "track\tblow\tblowing-pressure", "initial\tpressure-pa\t0e0", f"events\t{len(pres)}"] + pres + [
         "track\tlip\tpre-stress", f"initial\tmultiplier\t{e(first)}", f"events\t{len(lip)}"] + lip
@@ -508,6 +633,18 @@ plan["trumpet/fanfare"] = dict(family="trumpet", kind="melody", title="Bugle fan
 slur = [("Bb3", .8), ("F4", .8), ("Bb4", .8), ("D5", 1.2), ("Bb4", .8), ("F4", .8), ("Bb3", 1.4)]
 plan["trumpet/slur"] = dict(family="trumpet", kind="slur", title="Lip slur through the open notes, one breath",
                             native=lip_phrase("trumpet", "slur", slur, False), seq=slur)
+
+interval = [("F4", .8), ("Bb4", .8)]
+for suffix, pause in [("", 0), ("-long", 1.45)]:
+    entry = .25 + interval[0][1] + pause
+    plan[f"trumpet/pressure-change{suffix}"] = dict(
+        family="trumpet", kind="pressure-change", title="Bb4 after F4 or rest" + (" · long break" if pause else ""),
+        native=lip_phrase("trumpet", "pressure" + suffix, interval, True, pause_s=pause),
+        rest=lip_phrase("trumpet", "pressure" + suffix + "-rest", interval, True, rest_first=True, pause_s=pause),
+        start_s=.25, entry_s=entry, seq=[("F4", .75), interval[1]],
+        how="One open trumpet per clip. In the first, pressure falls from the F4 hold at 1 s. "
+            f"In the other it stays at zero. Both tighten the lips from {entry - .03:g} s and attack Bb4 at {entry:g} s. "
+            "The simulation carries the state of the lips and air column through the change.")
 
 # ---------------------------------------------------------------- rows cut from the playable-today holds
 # (each family's committed descriptions rendered at one origin snapshot, copied into OUT/playable/<family>/: first

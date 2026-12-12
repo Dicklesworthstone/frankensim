@@ -17,11 +17,12 @@ listed with their source link but never published.
 
 | Part | Origin | Where |
 |---|---|---|
-| Each note of a planned phrase | core solve: its own `music_render` job (fs-couple) on the committed instrument description | `tools/phrases/phrases.py` |
+| Planned notes | `music_render` (fs-couple) runs one performance per note or continuous gesture. Repeated whistle notes share a run until the fingering changes. | `tools/phrases/phrases.py` |
+| Bow and pressure changes | One uninterrupted simulation per side. Switch between a preceding note and a rest at the same gain. The map follows the first side. | `tools/phrases/phrases.py`, `tools/phrases/phrasekit.py` |
 | Trumpet phrases | core solve: one render. The mouth pressure and lip pre-stress change during it, so the note transitions happen inside the simulation | `tools/phrases/phrasekit.py` (`native`) |
-| Piano and kit phrases | the instrument lab's continuous renders; see its README | [`apps/instrument-lab`](../instrument-lab/README.md) |
+| Piano and kit phrases | Continuous Instrument Lab renders. The new piano controls use its reduced live model. | [`apps/instrument-lab`](../instrument-lab/README.md), `tools/phrases/piano.mjs` |
 | Joins between notes rendered separately (detaché, tongued, cut, legato) | scripted: the renders are placed at their note times with 30 to 80 ms fades or crossfades. A detaché note is a string shortened rigidly, with no finger on it | `tools/phrases/phrasekit.py` (`HOW`) |
-| Phrase level | scripted: each phrase is scaled to a -1 dBFS peak | `tools/phrases/phrasekit.py` |
+| Phrase level | Each phrase or matched pair is scaled to a shared −1 dBFS peak. | `tools/phrases/phrasekit.py` |
 | Measured pitch, spectrograms, grades, badges | measured on the rendered audio and on the recordings | `tools/phrases/pitchlib.py`, `tools/build.py` |
 
 ## Running it
@@ -39,13 +40,78 @@ The phrases come from the newest `phrases-<UTC>/` directory next to the mirrors 
 --phrases`). Each holds `phrases.json` plus a WAV and a spectrogram per phrase. They are made on
 a render host from the committed instrument descriptions:
 
-1. `tools/phrases/phrases.py` writes one `music_render` job per note and a plan for joining them.
+1. `tools/phrases/phrases.py` writes a job per distinct performance and a plan. Use `--gas-packs DIR` to add clarinet and `--whistle-jet` for the experimental spreading jet.
 2. The jobs run.
 3. `tools/phrases/phrasekit.py` joins the renders (detaché, tongued, legato or held, depending on
    the instrument), draws the spectrograms and measures each note's pitch on the joined audio
    (`pitchlib.py`).
 
-The piano, the kit and the trumpet phrases are single continuous renders.
+To play the four piano scores in `data/instruments/phrases/`, use Node and the
+Lab's built `public/live/piano/engine.js` and `engine_bg.wasm`. To try a different
+build, set `FRANKENSIM_PIANO_BINDING_DIR` to the directory containing both files.
+From the repository root, choose a fresh output directory on the render host.
+
+```sh
+python3 -IB apps/instrument-explorer/tools/phrases/phrasekit.py --piano OUT
+python3 -IB apps/instrument-explorer/tools/phrases/analyze.py OUT
+python3 apps/instrument-explorer/tools/build.py --phrases OUT
+```
+
+For a combined gallery, append `--piano` to the four-argument `phrasekit.py`
+command and run the usual analysis with reference directories. Each piano clip
+starts at frame zero and retains the state across all events. Switch with 1 and 2
+to hear E4 after A3 or after a rest at three pedal positions, or to hear what
+changes when a chord is held silently above a short bass note. Both sides share
+one gain. The energy panel reads the solver just before E4 or the silent keys'
+release. It shows energy in microjoules, including the dampers' share of the
+total loss. The scale and repeated strikes each use one gain across all notes.
+These are simulations from the reduced engine. Matched recordings and checks
+against the offline grand piano remain open.
+
+For the recorder
+and the experimental whistle (`--whistle-jet`), the first breath moves
+and the second always starts at 1.75 s.
+The short and long breaks share a single rest control. Breath noise stays on
+and the separate onset disturbance is off. The clarinet comparisons keep the
+tongue motion, even during the opening rest. The trumpet comparison changes
+the first pressure pulse while keeping the lip motion. Differences include
+any retained model state and do not establish realism.
+
+The other flue pressure pairs use the network renderer’s `sample-clock`
+option. Both runs advance the onset stream through quiet samples. A
+renderer predating this option cannot play those new input cards.
+
+On a `forced-bickley` card, zero jet speed freezes the convective clock.
+The labium displacement reads zero during the pause, but the next attack
+can inherit the last moving jet. To isolate this on the experimental F#5,
+render all three pressure inputs with `--aperture-flows FILE --labium`.
+At the first moving sample of the shared attack, the rested run has no
+prior jet motion. With the onset seed off and no swing limiter, multiply
+its displacement by the ratio of played to rested mouth flow to get the
+current-flow contribution. Subtract that from the played displacement
+to get the retained contribution. This requires the same nonzero starting
+speed, jet geometry, clock and a nonzero rested mouth flow.
+
+`--recorder-cycles` adds four fixed fingerings with rising and falling pressure.
+Choose a pressure to compare estimated frequency and relative level on
+both ramps, then press **Rising** or **Falling** to hear each passage.
+The pitch trace follows the sound through both ramps. The labels identify
+fingerings, so the site gives no single pitch grade for a sweep.
+
+In **Jet angle**, switch between the moving and fixed jet with keys 1 and 2.
+Flute D4 and pan pipe D3 use the same breath within each pair. The turns
+begin at 0.4 s, after the pressure rise. They reuse the prescribed angles
+from `flue-embouchure.performance`. The player applies one gain to the pair.
+The spectrogram follows the moving jet. On the analysis page the curves
+show both simulations, with one common peak for the loudness comparison.
+
+For the whistle, `--clare-holes wall` uses the measured 0.3 mm tube wall.
+`--clare-holes corrected` also applies the solver's matching volume and series
+length to closed holes. Both use the open chimney's inner length. Either
+choice works independently of `--whistle-jet`, which already uses the wall
+by default. To hear the effect on one fingering, pass the same option to
+`flue_instrument_description.py` with `--config tin-whistle-fs5` and render
+each resulting card with `music_render wind`.
 
 ## Publishing
 

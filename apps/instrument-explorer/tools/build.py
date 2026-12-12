@@ -1239,10 +1239,17 @@ def main() -> int:
             if not (p["audio"] and p["map"]):
                 log(f"phrase {p['id']}: no audio or map in {phrase_dir.name}, left out")
                 continue
-            if p.get("rest_audio"):
-                p["rest_audio"] = media.audio(phrase_dir / p["rest_audio"], f"audio/phrases/{p['id']}-rest")
-                if not p["rest_audio"]:
-                    log(f"phrase {p['id']}: missing rest control, left out")
+            control = {"jet-angle": "fixed", "pedal": "control", "silent-keys": "control",
+                       "bow-motion": "control"}.get(p["kind"], "rest")
+            if p.get("bow_motion"):  # The sampled commands are in the analysis, keep the gallery index small.
+                p["bow_motion"].pop("sim")
+                p["bow_motion"].pop("control")
+            key = f"{control}_audio"
+            if control != "rest" or p.get(key):
+                if p.get(key):
+                    p[key] = media.audio(phrase_dir / p[key], f"audio/phrases/{p['id']}-{control}")
+                if not p.get(key):
+                    log(f"phrase {p['id']}: missing {control} control, left out")
                     continue
             if p.get("real"):
                 p["real"]["audio"] = media.audio(phrase_dir / p["real"]["audio"], f"audio/phrases/{p['id']}-real")

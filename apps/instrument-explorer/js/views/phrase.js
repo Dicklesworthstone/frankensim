@@ -7,12 +7,14 @@ import { mapFrame, pitchClass, silentCounts, silentShort, unpitched } from '../s
 export const KIND_LABEL = {
   scale: 'scale', arpeggio: 'arpeggio', slur: 'lip slur', chords: 'chords', melody: 'melody', groove: 'groove',
   vowels: 'vowels', row: 'every note', 'bow-change': 'bow change', 'pressure-change': 'pressure break',
+  'pressure-cycle': 'pressure sweep', 'jet-angle': 'jet angle', 'bow-motion': 'bow motion',
+  pedal: 'sustain pedal', 'silent-keys': 'silent keys', dynamics: 'dynamics',
 };
 
 export const FILTERS = [
   ['all', 'All'],
-  ['scales', 'Scales and gestures', ['scale', 'arpeggio', 'slur', 'bow-change', 'pressure-change']],
-  ['chords', 'Chords', ['chords']],
+  ['scales', 'Scales and gestures', ['scale', 'arpeggio', 'slur', 'bow-change', 'bow-motion', 'pressure-change', 'pressure-cycle', 'jet-angle', 'pedal', 'dynamics']],
+  ['chords', 'Chords', ['chords', 'silent-keys']],
   ['melody', 'Melodies and grooves', ['melody', 'groove']],
   ['rows', 'Rows of notes', ['row', 'vowels']],
 ];
@@ -20,25 +22,47 @@ export const FILTERS = [
 const players = new Map();
 
 export function renderKind(p) {
+  if (p.bow_motion) return 'Simulated cello · motion capture';
+  if (p.piano) return 'Reduced piano · continuous simulation';
   if (p.notes?.some(n => n.continues)) return 'Repeated notes share a simulation · fingerings joined';
   return p.native === true ? 'One simulation per performance' : p.native === false ? 'Joined note renders' : 'Listening example';
 }
 
 export function simulationLabel(p) {
+  if (p.bow_motion) return 'Bow trace';
+  if (p.kind === 'pedal') return 'After A3';
+  if (p.kind === 'silent-keys') return 'Keys held';
+  if (p.fixed_audio) return 'Moving jet';
   if (!p.rest_audio) return 'Simulation';
   return p.kind === 'bow-change' ? 'Bow reversal' : 'After sound';
 }
 
+export function comparisonSource(p) {
+  const rel = p.control_audio || p.fixed_audio || p.rest_audio;
+  if (!rel) return null;
+  if (p.bow_motion) {
+    const label = { both: 'Steady', speed: 'Fixed speed', station: 'Fixed point' }[p.bow_motion.held];
+    return { rel, label, side: 'sim' };
+  }
+  const label = p.kind === 'silent-keys' ? 'Keys up' : p.fixed_audio ? 'Fixed jet' : 'After rest';
+  return { rel, label, side: 'sim' };
+}
+
 export function compareHistory(p) {
+  if (p.bow_motion) return 'Use 1 and 2 to switch between two simulations at the same gain. Listen from 0.3 s for changes in the swell. The spectrogram follows the first run.';
+  if (p.kind === 'pedal') return 'Switch with keys 1 and 2 as E4 starts at 1 s. Listen for the earlier A3 under the new note. Both runs use the same pedal position and gain. The spectrogram follows the first run.';
+  if (p.kind === 'silent-keys') return 'Switch with keys 1 and 2 after the bass key lifts at 0.32 s. Listen for strings ringing through the soundboard before the chord is struck. Both clips share a gain. The spectrogram follows the held keys.';
+  if (p.fixed_audio) return 'Use keys 1 and 2 to switch between the moving and fixed jet at the same gain. Listen from 0.4 s for changes in tone as the jet turns. The spectrogram shows the moving jet.';
   const { note, at } = p.notes[1];
-  return `Switch with keys 1 and 2 to compare both simulations at the same gain. Listen for the second ${note} at ${at} s. The map and measurements show “${simulationLabel(p)}”.`;
+  return `Switch with keys 1 and 2 to compare both simulations at the same gain. Listen for ${note} at ${at} s. The spectrogram and note table show “${simulationLabel(p)}”.`;
 }
 
 /** One player per phrase, shared by every view that shows it (so a card and its page stay in step). */
 export function phrasePlayer(p, familyTitle) {
   if (!players.has(p.id)) {
     const sources = [{ rel: p.audio, label: simulationLabel(p), side: 'sim' }];
-    if (p.rest_audio) sources.push({ rel: p.rest_audio, label: 'After rest', side: 'sim' });
+    const comparison = comparisonSource(p);
+    if (comparison) sources.push(comparison);
     else if (p.real && p.real.audio) sources.push({ rel: p.real.audio, label: 'Recording', side: 'real' });
     else if (p.ref && p.ref.audio) sources.push({ rel: p.ref.audio, label: 'Real notes', side: 'real' });
     players.set(p.id, new Player(sources, { title: p.title, sub: `${familyTitle || p.family} · ${KIND_LABEL[p.kind] || p.kind}`, duration: p.duration_s }));
@@ -193,12 +217,13 @@ export function phraseStage(p, familyTitle) {
     h('div.detailhead', null, h('h2', null, p.title), h('span.chip.kind', null, KIND_LABEL[p.kind] || p.kind)),
     phraseStamp(p),
     summary,
-    controls(player, { keys: Boolean(p.real || p.rest_audio) }),
+    controls(player, { keys: Boolean(p.real || p.ref || comparisonSource(p)) }),
     maps, legend, strip, how);
 }
 
 function noteTitle(n) {
   const parts = [n.note];
+  if (n.hammer_m_s) parts.push(`hammer at ${n.hammer_m_s} m/s`);
   if (n.string) parts.push(`on the ${n.string} string${n.semitones ? `, stopped ${n.semitones} semitone${n.semitones > 1 ? 's' : ''} up` : ' (open)'}`);
   if (n.target_hz) parts.push(`asked for ${fmt.num(n.target_hz, 1)} Hz`);
   if (n.refused) parts.push(`not played: ${n.refused}`);
@@ -210,7 +235,9 @@ function noteTitle(n) {
 }
 
 function listenFor(p) {
-  if (p.rest_audio) return h('p', null, compareHistory(p));
+  if (comparisonSource(p)) return h('p', null, compareHistory(p));
+  if (p.kind === 'dynamics') return h('p', null, 'Listen for changes in the attack and brightness as the same hammer strikes faster.');
+  if (p.kind === 'pressure-cycle') return h('p', null, 'Listen for a jump in pitch. Does it reverse at the same pressure as the breath eases? The note name identifies the fingering.');
   const notes = p.notes || [];
   const t = pitchTally(p);
   const total = t.in + t.near + t.out;

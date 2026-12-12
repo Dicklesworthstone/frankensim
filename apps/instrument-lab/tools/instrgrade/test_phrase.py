@@ -40,6 +40,7 @@ from phrase import (  # noqa: E402
     grade_phrase,
     grade_phrase_arrays,
     load_phrase_index,
+    segment_phrase_notes,
 )
 
 REPO_ROOT = _HERE.parents[3]
@@ -184,6 +185,73 @@ class PhraseGraderTests(unittest.TestCase):
             "notes": self.note_names,
             "articulations": ["slur", "slur", "slur"],
         }
+
+    def test_predecessor_survives_transition(self) -> None:
+        """G3/G5 producer check. A beat marker inside a run must neither restart nor fade it."""
+        sys.path.insert(0, str(REPO_ROOT / "apps/instrument-explorer/tools/phrases"))
+        try:
+            import phrasekit
+        finally:
+            sys.path.pop(0)
+        # Give the second beat a distinct pitch to catch reads from the wrong offset.
+        source = _synth_harmonic_phrase([(440, .5, .3), (460, .5, .2)], lead_silence_s=0)
+        notes = [dict(wav="pair.wav", at=0, note="A4", dur=.5),
+                 dict(wav="pair.wav", at=.5, note="A4", dur=.5, offset_s=.5)]
+        plan = dict(family="tin-whistle", kind="melody", title="Repeated note", join="tongued", notes=notes)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _write_wav_f32(root / "pair.wav", source)
+            old = phrasekit.JOBS, phrasekit.OUT
+            try:
+                phrasekit.JOBS = phrasekit.OUT = root
+                result = phrasekit.render_planned("test/repeat", plan)
+                self.assertFalse(result["native"])
+                self.assertTrue(result["notes"][1]["continues"])
+                self.assertAlmostEqual(result["notes"][1]["f0_hz"], 460, delta=1)
+                audio, _ = phrasekit.load(result["audio"])
+                raw, _ = phrasekit.load("pair.wav")
+                np.testing.assert_allclose(audio, raw / np.max(abs(raw)) * 10 ** (-1 / 20), atol=2 / 32768)
+                notes[1]["dur"] = .75
+                with self.assertRaisesRegex(ValueError, "ends before"):
+                    phrasekit.render_planned("test/short", plan)
+                notes[1]["dur"] = .5
+                notes[1]["at"] = .49
+                with self.assertRaisesRegex(ValueError, "discontinuous"):
+                    phrasekit.render_planned("test/misaligned", plan)
+                # A native release gap remains in the audio but outside either pitch window.
+                gap = np.zeros(SR // 2)
+                played = np.concatenate((source[:SR // 2], gap, source[SR // 2:]))
+                rested = played.copy()
+                rested[:SR] = 0
+                _write_wav_f32(root / "played.wav", played)
+                _write_wav_f32(root / "rested.wav", rested)
+                comparison = phrasekit.render_planned("test/gap", dict(
+                    family="recorder", kind="pressure-change", title="After rest", start_s=0, entry_s=1,
+                    native="played.wav", rest="rested.wav", seq=[("A4", .5), ("A4", .5)]))
+                self.assertEqual([n["at"] for n in comparison["notes"]], [0, 1])
+                self.assertAlmostEqual(comparison["notes"][1]["f0_hz"], 460, delta=1)
+                a, _ = phrasekit.load(comparison["audio"])
+                b, _ = phrasekit.load(comparison["rest_audio"])
+                np.testing.assert_array_equal(a[SR:], b[SR:])
+            finally:
+                phrasekit.JOBS, phrasekit.OUT = old
+
+    def test_whistle_reference_uses_only_approved_rescreen(self) -> None:
+        """G0. Only the short Cernoel clip passes at its corrected pitch."""
+        sys.path.insert(0, str(REPO_ROOT / "apps/instrument-explorer/tools/phrases"))
+        argv, sys.argv = sys.argv, ["analyze.py", ".", ".", ".", "."]
+        try:
+            from analyze import screened_note
+        finally:
+            sys.argv = argv
+            sys.path.pop(0)
+        screened = json.loads((REFS_PATH.parent / "references-screened.json").read_text())
+        clips = {c["id"]: c for row in screened["files"] for c in row.get("clips", [])}
+        short = clips["tin-whistle-freesound-cernoel-394737-02-F5"]
+        self.assertEqual(screened_note(short), "Gb5")
+        self.assertIsNone(screened_note(clips["tin-whistle-freesound-cernoel-394737-01-F5"]))
+        self.assertIsNone(screened_note(dict(short, failed=["pitch", "snr"])))
+        self.assertEqual(screened_note(dict(short, status="VALID")), "F5")
 
     def test_legato_vs_detached(self) -> None:
         """G1: legato vs 40 ms gaps -> level_dip_db diff >= 20 dB and overlap_ms sign flips; self == 0."""
@@ -402,12 +470,13 @@ class PhraseGraderTests(unittest.TestCase):
             self.assertEqual(res_no_ruler.verdict, "indeterminate")
 
     def test_index_json_schema_and_honesty(self) -> None:
-        """G0: data/instruments/phrases/index.json covers all 27 families with real sha256s or BLOCKED."""
+        """G0: the phrase index covers all 28 families with real sha256s or BLOCKED."""
         self.assertTrue(INDEX_PATH.is_file(), f"missing {INDEX_PATH}")
         doc = load_phrase_index(INDEX_PATH)
         self.assertEqual(doc["schema"], "frankensim.instrument-phrases.v1")
         fams = doc["families"]
-        self.assertGreaterEqual(len(fams), 27)
+        self.assertGreaterEqual(len(fams), 28)
+        self.assertIn("piano", fams)
         refs_doc = json.loads(REFS_PATH.read_text(encoding="utf-8"))
         ref_by_id = {f["id"]: f for f in refs_doc["files"]}
 
@@ -418,11 +487,17 @@ class PhraseGraderTests(unittest.TestCase):
             for e in entries:
                 self.assertIn(e["split"], ("dev", "held-out"))
                 perf = e.get("performance_path")
+                if fam == "piano":
+                    self.assertTrue(perf)
+                    self.assertEqual(e["sample_rate_hz"], SR)
+                    self.assertGreater(e["duration_seconds"], 0)
                 if perf is not None:
                     self.assertTrue((REPO_ROOT / perf).is_file(), f"missing performance file {perf}")
                 ref = e["reference"]
                 if isinstance(ref, str):
                     self.assertTrue(ref.startswith("BLOCKED ("), f"{fam}/{e['phrase_id']} invalid ref string: {ref}")
+                    with self.assertRaises(ReferenceBlocked):
+                        grade_phrase("unused.wav", ref, self.spec)
                 else:
                     rid = ref["reference_id"]
                     self.assertIn(rid, ref_by_id, f"unknown reference_id {rid}")
@@ -441,19 +516,46 @@ class PhraseGraderTests(unittest.TestCase):
                         with self.assertRaises(ReferenceNotFrozen):
                             grade_phrase("unused.wav", ref, self.spec)
 
+    def test_dominant_second_harmonic_then_true_octave(self) -> None:
+        """G1/G3: reject rumble and half-period locks without losing a played octave."""
+        for rate in (24000, SR):
+            # The upper note has a half-integer period, so comparing
+            # integer-lag correlation peaks alone can halve its pitch.
+            low = rate / (2 * (round(rate / 400) + 0.5))
+            time = np.arange(rate) / rate
+            phase = 2 * np.pi * low * time
+            x = 0.2 * np.sin(2 * np.pi * 13 * time)
+            x += (time < 0.4) * (0.03 * np.sin(phase) + 0.3 * np.sin(2 * phase))
+            x += (time > 0.6) * 0.3 * np.sin(2 * phase)
+            events = segment_phrase_notes(x, sr=rate, fmin_hz=90, fmax_hz=500)
+            self.assertEqual(len(events), 2)
+            for note, expected in zip(events, [low, low * 2]):
+                self.assertAlmostEqual(note.mean_f0_hz, expected, delta=1.0)
+
     def test_real_vs_real_string_scales(self) -> None:
         """G2: pre-2012 vs 2012 UIowa violin scale -> finite transition descriptors (skipped without corpus)."""
         root_env = os.environ.get("IRP_UIOWA_WAV48")
         if not root_env:
             self.skipTest("IRP_UIOWA_WAV48 not set (off-repo UIowa WAV48 corpus required for G2 real-vs-real ruler)")
         root = Path(root_env)
-        pre = sorted(root.glob("**/Violin.arco.mf.sulG.G3B3*.wav"))
-        if len(pre) < 2:
-            self.skipTest(f"paired pre-2012/2012 violin G3-B3 scales not found under {root}")
+        # references.json excludes the undocumented .stereo derivative.
+        # A wildcard could also compare two copies of the same session.
+        stem = "Violin.arco.mf.sulG.G3B3"
+        earlier = next(root.rglob(stem + ".wav"), None)
+        centre = next(root.rglob(stem + ".mono.wav"), None)
+        if earlier is None or centre is None:
+            self.skipTest(f"paired earlier and 2012 centre-mic violin G3-B3 scales not found under {root}")
         from instrgrade import load as load_wav
 
         spec = {"phrase_id": "uiowa-violin-sulg-g3b3", "notes": ["G3", "Ab3", "A3", "Bb3", "B3"], "max_extra_notes": 1}
-        res = grade_phrase_arrays(load_wav(pre[0]), load_wav(pre[1]), spec, sr=SR)
+        res = grade_phrase_arrays(load_wav(earlier), load_wav(centre), spec, sr=SR)
+        self.assertEqual(len(res.notes), 5)
+        self.assertEqual(len(res.transitions), 4)
+        self.assertEqual(res.alignment["extra_sim_notes"], [])
+        self.assertEqual(res.alignment["extra_ref_notes"], [])
+        for note in res.notes:
+            for measured in (note.mean_f0_hz, note.ref_mean_f0_hz):
+                self.assertLess(abs(1200 * math.log2(measured / hz_of(midi_of(note.spec_note)))), 100)
         for tr in res.transitions:
             self.assertTrue(math.isfinite(tr.onset_interval_err_ms))
             self.assertTrue(math.isfinite(tr.transition_ms))

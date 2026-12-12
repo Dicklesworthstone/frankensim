@@ -131,6 +131,67 @@ class FlueConfigSpec:
     gesture_events: List[str] = dataclasses.field(default_factory=list)
 
 
+def _clare_holes(dimensions, scalars, multis, corrected):
+    """Davies et al. (2006), §3. The wall sets the chimney length at all six holes.
+
+    A closed chimney is shorter than one propagation step. Use the solver's
+    closed-hole shunt at its junction. Open chimneys keep their radiation law.
+    """
+    records = [line.split("\t") for line in dimensions.read_text().splitlines()[2:]]
+    wall, = [r[3] for r in records if r[:3] == ["bore", "main-tube", "wall-thickness"] and r[4] == "m"]
+    diameter, = [float(r[3]) for r in records if r[:3] == ["bore", "main-tube", "diameter"] and r[4] == "m"]
+    radii = {int(r[1][-2:]): float(r[3]) / 2 for r in records
+             if r[0] == "tone-holes" and r[2] == "diameter" and r[4] == "m"}
+    nodes = list(multis["duct_node"])
+    sections = [s.split() for s in multis["duct_section"]]
+    if len(nodes) != 16 or len(sections) != 15 or not 0 < float(wall) < math.inf:
+        raise ValueError("expected the Clare six-hole bore and a positive wall thickness")
+    removed = set()
+    bore = sections[2][3]
+    if not 0 < diameter < math.inf or float(bore) != diameter / 2:
+        raise ValueError("Clare bore disagrees with the specimen")
+    # The card numbers from the window, the specimen from the open end.
+    for k in range(6):
+        junction = 3 + 2 * k
+        tip = junction + 1
+        side = sections[junction]
+        if (side[:2] != [str(junction), str(tip)] or nodes[junction] != "junction"
+                or nodes[tip] not in ("reflection 1", "reflection -1")
+                or float(side[3]) != radii[6 - k] or float(sections[junction + 1][3]) != diameter / 2):
+            raise ValueError("Clare hole layout disagrees with the specimen")
+        if nodes[tip] == "reflection 1":
+            nodes[junction] = f"closed-hole {side[3]} {wall}"
+            if corrected:
+                # Delegate both Lefebvre–Scavone lengths and the volume
+                # returned by shortening the arms to the native shunt.
+                nodes[junction] += f" matching series {bore}"
+            removed.add(tip)
+        else:
+            side[2] = wall
+            if len(side) == 5:
+                # A bare wall is shorter than one step. The inner length
+                # belongs to the open chimney even on a centred-jet card.
+                side.extend(["inner", bore, "matching", "series"])
+            elif side[5:] != ["inner", bore, "matching", "series"]:
+                raise ValueError("unexpected Clare open chimney correction")
+
+    # Losses index sections. Receivers index nodes. The pocket and bell stay.
+    node_id = {n: str(i) for i, n in enumerate(n for n in range(len(nodes)) if n not in removed)}
+    edges = {i: s for i, s in enumerate(sections) if int(s[1]) not in removed}
+    edge_id = {edge: str(i) for i, edge in enumerate(edges)}
+    multis["duct_node"] = [nodes[n] for n in node_id]
+    multis["duct_section"] = [" ".join([node_id[int(s[0])], node_id[int(s[1])], *s[2:]]) for s in edges.values()]
+    scalars["network"] = f"{len(node_id)} {len(edges)}"
+
+    def remap(line, ids):
+        index, rest = line.split(" ", 1)
+        return f"{ids[int(index)]} {rest}"
+
+    multis["loss_section"] = [remap(s, edge_id) for s in multis["loss_section"]]
+    scalars["outlets"] = remap(scalars["outlets"], node_id)
+    multis["outlet"] = [remap(s, node_id) for s in multis.get("outlet", [])]
+
+
 class FlueInstrumentDescription:
     def __init__(
         self,
@@ -358,7 +419,8 @@ class FlueInstrumentDescription:
             )
         return self.configs[config]
 
-    def lower_card(self, config: str, *, seed: Optional[int] = None) -> str:
+    def lower_card(self, config: str, *, seed: Optional[int] = None,
+                   clare_dimensions: Optional[pathlib.Path] = None, correct_closed_holes: bool = False) -> str:
         spec = self._require_config(config)
         scalars = dict(self.defaults)
         multis: Dict[str, List[str]] = {k: list(v) for k, v in self.default_multis.items()}
@@ -400,6 +462,13 @@ class FlueInstrumentDescription:
             scalars["viscothermal"] = f"sections {len(multis['loss_section'])}"
         if "opening_loss" in multis and "opening_losses" not in scalars and "opening_losses" not in spec.omit:
             scalars["opening_losses"] = str(len(multis["opening_loss"]))
+
+        if correct_closed_holes and clare_dimensions is None:
+            raise ValueError("closed-hole corrections require Clare dimensions")
+        if clare_dimensions is not None:
+            if self.family != "tin-whistle":
+                raise ValueError("the Clare specimen applies only to tin-whistle")
+            _clare_holes(clare_dimensions, scalars, multis, correct_closed_holes)
 
         if seed is not None and "jet" in scalars:
             parts = scalars["jet"].split()
@@ -460,11 +529,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("description", type=pathlib.Path, help="path to description.tsv")
     parser.add_argument("--seed", type=int, help="optional jet noise seed override")
+    parser.add_argument("--clare-holes", choices=("wall", "corrected"),
+                        help="use the measured whistle wall and open chimneys, optionally correcting closed holes too")
+    parser.add_argument("--return-ramp", action="store_true",
+                        help="with --config, retrace the crescendo before release at the same pressure rate")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--list", action="store_true", help="list declared configurations")
     group.add_argument("--lower", type=pathlib.Path, metavar="OUT_DIR", help="lower all configurations to OUT_DIR")
     group.add_argument("--config", help="print one lowered configuration to stdout")
     args = parser.parse_args(argv)
+    if (args.return_ramp or args.clare_holes) and not args.config:
+        parser.error("--return-ramp and --clare-holes need a single --config")
 
     desc = FlueInstrumentDescription.load(args.description)
     if args.list:
@@ -474,11 +549,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         n = desc.lower_all(args.lower, seed=args.seed)
         print(f"lowered {n} {desc.family} cards to {args.lower}")
     elif args.config is not None:
-        sys.stdout.write(desc.lower_card(args.config, seed=args.seed))
+        dims = None
+        if args.clare_holes:
+            dims = args.description.resolve().parents[2] / "geometry/tinwhistle-clare-d-davies2006/dimensions.tsv"
+        card = desc.lower_card(args.config, seed=args.seed, clare_dimensions=dims,
+                               correct_closed_holes=args.clare_holes == "corrected")
+        if args.return_ramp:
+            from wind_phrase import return_ramp
+            card = return_ramp(card)
+        sys.stdout.write(card)
     return 0
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     try:
         raise SystemExit(main())
     except (OSError, ValueError, KeyError) as error:

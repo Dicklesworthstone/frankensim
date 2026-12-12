@@ -36,9 +36,9 @@ from descriptors import (  # noqa: E402
     erb_spectrogram_db,
     estimate_noise_floor_db,
 )
-from instrgrade import GRADER_VERSION, cents, hz_of, load as load_wav, midi_of  # noqa: E402
+from instrgrade import GRADER_VERSION, cents, highpass, hz_of, load as load_wav, midi_of  # noqa: E402
 
-PHRASE_GRADER_VERSION = f"{GRADER_VERSION}+phrase-1"
+PHRASE_GRADER_VERSION = f"{GRADER_VERSION}+phrase-2"
 DEFAULT_FMIN_HZ = 35.0
 DEFAULT_FMAX_HZ = 2400.0
 DEFAULT_HOP_S = 0.004
@@ -314,6 +314,20 @@ def track_f0_phrase(
         if vmax < clarity_min:
             continue
         first_good = int(pks[int(np.where(vals >= key_max_ratio * vmax)[0][0])])
+        # A strong second harmonic can pass the relative peak test even
+        # when successive half-periods differ. 1 - NSDF is the normalized
+        # squared mismatch. Require a twofold reduction at the full period
+        # before overriding the earlier peak, allowing for lag rounding.
+        octave = pks[np.abs(pks - 2 * first_good) <= 2]
+        if len(octave):
+            # A pitch with period N + 1/2 has an exact integer peak at
+            # 2N + 1. Include the local half-sample uncertainty
+            # (curvature times 0.5² / 2) in the error budget before
+            # testing for a twofold improvement.
+            left, peak, right = ns[first_good - 1:first_good + 2]
+            rounding = (2 * peak - left - right) / 8
+            if 2 * (1 - ns[octave[0]] + rounding) < 1 - peak:
+                first_good = int(octave[0])
         y0 = float(ns[first_good - 1])
         y1 = float(ns[first_good])
         y2 = float(ns[first_good + 1])
@@ -523,6 +537,13 @@ def segment_phrase_notes(
     x = np.asarray(x, dtype=np.float64)
     if x.ndim != 1 or len(x) < int(0.03 * sr):
         return []
+    # Sub-pitch room rumble can open the level gate repeatedly while
+    # the same note decays. Filter only the segmentation copy. highpass
+    # uses the grader's fixed SR, so preserve the normalized band edges.
+    original = x
+    if 0 < fmin_hz < fmax_hz < 0.49 * sr:
+        corner = fmin_hz * SR / sr
+        x = highpass(x, f0=corner / 2, f1=corner)
     hop_s = DEFAULT_HOP_S
     t_s, f0_hz, _clarity, rms_db = track_f0_phrase(
         x, sr=sr, fmin_hz=fmin_hz, fmax_hz=fmax_hz, hop_s=hop_s, win_s=0.032
@@ -600,7 +621,7 @@ def segment_phrase_notes(
                     sustain_start_s=sus_st,
                     sustain_end_s=max(sus_st, sus_en),
                     mean_f0_hz=f_med,
-                    rms_db=s_db,
+                    rms_db=_sustain_rms_db(original, sr, sus_st, sus_en),
                 )
             )
         # Refine interior legato boundaries between adjacent plateaus using fine pitch midpoint

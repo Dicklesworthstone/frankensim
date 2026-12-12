@@ -18,6 +18,9 @@
 //! moving apertures and mutual-radiation ports refuse this local closure.
 //! AREA_RATIO is in (0,1], MAXIMUM_MACH in (0,0.3]; SOURCE_TOKEN is mandatory.
 //!
+//! On a network card, append `sample-clock` to `jet` to advance the onset
+//! stream during rests. The separate breath noise already uses that clock.
+//!
 //! Optional `jet_noise SEED GAIN ST_LO ST_HI RE_ON` directly after `jet_limits` (every field required, no default):
 //! the opt-in breath noise of `flue_loop::JetNoiseSpec`, a dipole pressure jump in series in the mouth of rms
 //! `GAIN * rho U^2 / 2` over `St_h` in `[ST_LO, ST_HI]`, shut below `Re_h = RE_ON`, with
@@ -593,6 +596,11 @@ impl FlueFilePerformance {
         let seed_amplitude_rel = row.scalar()?;
         let voice_seed = row.number()?;
         let voice_index = row.number()?;
+        let onset_sample_clock = match row.fields.next() {
+            None => false,
+            Some("sample-clock") => true,
+            Some(_) => return Err(bad(rows.line, "expected sample-clock after voice index")),
+        };
         row.end()?;
         let jet_input = FlueJetInput::read(&mut rows)?;
         let mut row = rows.row("jet_limits")?;
@@ -766,7 +774,7 @@ impl FlueFilePerformance {
                 },
             }
         };
-        let (voice, radiation_bindings) = if radiation_reaction {
+        let (mut voice, radiation_bindings) = if radiation_reaction {
             let (voice, environment) = FlueVoice::from_baffled_environment_flanges_with_time_options(Some(&card),
                 displacement_gain, seed_amplitude_rel, geometry, source, walls, time_options,
                 radiation(), &outlet_flanges, voice_seed, voice_index, gate)
@@ -783,6 +791,11 @@ impl FlueFilePerformance {
                 geometry, source, walls, mechanics_rate_hz, voice_seed, voice_index, time_options, gate)
                 .map_err(FlueInputError::Physics)?, Vec::new())
         };
+        if onset_sample_clock {
+            voice
+                .use_onset_sample_clock()
+                .map_err(FlueInputError::Physics)?;
+        }
         let held_pressure_pa = held_blowing_pressure(&schedule, control_source.as_ref());
         // The stages that act on the built voice run in calls of their own. A debug build gives every `Result` temporary
         // of every stage its own stack slot, and the 7 KB voice passed through about sixteen stages made this one function a
