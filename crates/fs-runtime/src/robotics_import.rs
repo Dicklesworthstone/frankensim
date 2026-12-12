@@ -3967,10 +3967,8 @@ impl LoadedRoboticsScene {
             RoboticsImportError::InvalidParameter {
                 field: "preset_name",
                 detail: format!(
-                    "unknown drivetrain preset {preset_name:?}; expected one of \
-                     harmonic_csf_20_100, optimus_rotary_shoulder, optimus_linear_knee, \
-                     unitree_g1_qdd_knee, unitree_go2_qdd_hip, unitree_h1_m107_ipm_knee, \
-                     cycloidal_hip, optimus_hand_tendon_flexor, optimus_hand_tendon_extensor"
+                    "unknown drivetrain preset {preset_name:?}; expected one of {}",
+                    DrivetrainSpec::PRESET_NAMES.join(", ")
                 ),
             }
         })?;

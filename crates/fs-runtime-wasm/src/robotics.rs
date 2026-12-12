@@ -2280,11 +2280,10 @@ impl WasmRoboticsScene {
         Ok(bytes)
     }
 
-    /// Attach a canonical real-world robotics actuator preset (`"harmonic_csf_20_100"`,
-    /// `"optimus_rotary_shoulder"`, `"optimus_linear_knee"`, `"unitree_g1_qdd_knee"`,
-    /// `"unitree_go2_qdd_hip"`, `"cycloidal_hip"`, `"optimus_hand_tendon_flexor"`,
-    /// `"optimus_hand_tendon_extensor"`) to a named joint or body, resizing the built-in
-    /// `SimHistory` ring to preserve 0-ULP timeline scrubbing across drivetrain states.
+    /// Attach a canonical real-world robotics actuator preset (a name in
+    /// `DrivetrainSpec::PRESET_NAMES`, such as `"unitree_g1_7520_22"` for the G1's knee) to a
+    /// named joint or body, resizing the built-in `SimHistory` ring to preserve 0-ULP timeline
+    /// scrubbing across drivetrain states.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = attachDrivetrainPreset))]
     pub fn attach_drivetrain_preset(
         &mut self,

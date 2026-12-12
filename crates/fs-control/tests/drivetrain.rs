@@ -2396,3 +2396,129 @@ mod shared_dc_bus_component_tests {
         );
     }
 }
+
+#[test]
+fn every_preset_holds_its_continuous_current_below_its_own_derating_temperature() {
+    for name in DrivetrainSpec::PRESET_NAMES {
+        let m = DrivetrainSpec::from_preset_name(name)
+            .unwrap_or_else(|| panic!("unknown preset {name}"))
+            .motor;
+        // A salient-pole motor carries its torque-optimal d-axis current as well.
+        let i_d = m.mtpa_d_current_with_cap(
+            m.continuous_current_a,
+            m.t_derate_start_k,
+            m.max_field_weakening_current_a,
+        );
+        let total_a = m.continuous_current_a.hypot(i_d);
+        let steady_k = m
+            .steady_winding_temp_k(total_a)
+            .unwrap_or_else(|| panic!("{name}: {total_a} A runs away thermally"));
+        println!(
+            "{name}: {:.1} A continuous, steady {:.1} °C, derates from {:.0} °C, margin {:.1} K",
+            m.continuous_current_a,
+            steady_k - 273.15,
+            m.t_derate_start_k - 273.15,
+            m.t_derate_start_k - steady_k
+        );
+        assert!(
+            steady_k <= m.t_derate_start_k,
+            "{name}: holding {total_a} A settles at {steady_k} K, past its derating start {} K",
+            m.t_derate_start_k
+        );
+    }
+}
+
+#[test]
+fn the_steady_winding_temperature_is_where_a_stalled_joint_settles() {
+    let mut spec = DrivetrainSpec::unitree_g1_7520_22_class();
+    // The steady state does not depend on the capacity, which only sets how long it takes.
+    spec.motor.c_th_j_per_k = 0.5;
+    let expected = spec
+        .motor
+        .steady_winding_temp_k(12.0)
+        .expect("12 A settles");
+    let mut st = spec.initial_state(0.0, 0.0).expect("initial state");
+    for _ in 0..8_000 {
+        let (next, _) = spec
+            .step(
+                &st,
+                DrivetrainCommand::MotorCurrentA(12.0),
+                0.0,
+                0.0,
+                1.0e-3,
+            )
+            .expect("stalled step");
+        st = next;
+    }
+    assert!(
+        (st.winding_temp_k - expected).abs() < 0.1,
+        "simulated {} K, closed form {expected} K",
+        st.winding_temp_k
+    );
+
+    // R_th I² R_0 alpha = 1 is the runaway current.
+    let m = spec.motor;
+    let runaway_a = (1.0 / (m.r_th_k_per_w * m.phase_resistance_ohm * m.copper_alpha_per_k)).sqrt();
+    assert!(m.steady_winding_temp_k(runaway_a * 0.999).is_some());
+    assert!(m.steady_winding_temp_k(runaway_a * 1.001).is_none());
+}
+
+#[test]
+fn unitree_g1_classes_match_the_published_effort_speed_and_armature() {
+    // Unitree's G1 motor table as published in mjlab's g1_constants.py: (rotor, carrier, output)
+    // inertias, cumulative stage gears, effort [N·m] and speed [rad/s] limits.
+    let published = [
+        (
+            "unitree_g1_7520_22",
+            [0.489e-4, 0.109e-4, 0.738e-4],
+            [4.5, 5.0],
+            139.0,
+            20.0,
+        ),
+        (
+            "unitree_g1_7520_14",
+            [0.489e-4, 0.098e-4, 0.533e-4],
+            [4.5, 1.0 + 48.0 / 22.0],
+            88.0,
+            32.0,
+        ),
+    ];
+    for (name, inertias, gears, effort_nm, speed_rad_s) in published {
+        let spec = DrivetrainSpec::from_preset_name(name).expect("G1 preset");
+        spec.validate().expect("valid G1 preset");
+        let TransmissionKind::PlanetaryQdd {
+            ratio,
+            peak_torque_nm,
+            efficiency_fwd,
+            ..
+        } = spec.transmission
+        else {
+            panic!("{name} is a planetary actuator");
+        };
+        let [stage1, stage2]: [f64; 2] = gears;
+        let armature =
+            inertias[0] * (stage1 * stage2).powi(2) + inertias[1] * stage2.powi(2) + inertias[2];
+        let m = spec.motor;
+        let reflected = m.rotor_inertia_kg_m2 * ratio * ratio;
+        let reachable_nm = m.em_torque_from_current(m.peak_current_a) * ratio * efficiency_fwd;
+        let no_load_rad_s = m.bus_voltage_v / m.back_emf_v_s_per_rad / ratio;
+        println!(
+            "{name}: armature {reflected:.6} (published {armature:.6}) kg·m², peak {reachable_nm:.1} \
+             ({effort_nm}) N·m, no-load {no_load_rad_s:.1} ({speed_rad_s}) rad/s"
+        );
+        assert!((ratio - stage1 * stage2).abs() < 1.0e-12);
+        assert!(
+            (reflected / armature - 1.0).abs() < 0.02,
+            "{name} armature {reflected}"
+        );
+        assert_eq!(peak_torque_nm, Some(effort_nm));
+        assert!(
+            (reachable_nm / effort_nm - 1.0).abs() < 0.02,
+            "{name} effort {reachable_nm}"
+        );
+        assert!(
+            (no_load_rad_s / speed_rad_s - 1.0).abs() < 0.02,
+            "{name} speed {no_load_rad_s}"
+        );
+    }
+}

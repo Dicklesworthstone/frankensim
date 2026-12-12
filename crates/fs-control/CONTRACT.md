@@ -304,17 +304,22 @@ power-off spring-applied mechanical holding brakes (`holding_brake_torque_nm`,
 impedance control (`DrivetrainCommand::TorqueFeedbackPd`), cogging harmonics,
 iron/eddy core losses, cancellation-free lumped winding self-heating, and finite
 motor/output encoder quantization (`with_encoder_bits`) with dual-encoder
-virtual joint torque estimation (`dual_encoder_estimated_torque_nm`). Eleven
+virtual joint torque estimation (`dual_encoder_estimated_torque_nm`). Thirteen
 public-literature humanoid and cobot presets (`harmonic_drive_csf_20_100`,
 `kuka_iiwa_harmonic_j1_class`, `optimus_rotary_shoulder_class`,
 `optimus_linear_knee_roller_screw_class`,
-`optimus_linear_ankle_roller_screw_class`, `unitree_g1_qdd_knee_class`,
+`optimus_linear_ankle_roller_screw_class`, `unitree_g1_7520_22_class` (G1 knee
+and hip roll) and `unitree_g1_7520_14_class` (hip pitch, hip yaw, waist yaw) at
+Unitree's published ratios, armatures, efforts and speeds, the generic
+120 N·m `unitree_g1_qdd_knee_class`,
 `unitree_go2_qdd_hip_class`, `unitree_h1_m107_ipm_knee_class`,
 `cycloidal_hip_class`, `optimus_hand_tendon_class`,
 `optimus_hand_tendon_extensor_class`, plus `from_preset_name`) plus canonical
 friction/stiffness/saliency/brake/magnet builders (`with_scaled_friction`,
 `with_scaled_stiffness`, `with_d_inductance_h`, `with_holding_brake_torque_nm`,
-`with_magnet_temp_coeff`) and a shared DC battery pack / regenerative power bus
+`with_magnet_temp_coeff`), each preset's continuous current holding a stalled
+joint at or below its derating start in still air (`steady_winding_temp_k`), and a
+shared DC battery pack / regenerative power bus
 (`SharedDcBusSpec`, `SharedDcBusState`, `SharedDcBusReceipt`, presets
 `optimus_52v_pack` / `unitree_g1_48v_pack`, exact Citardauq Thevenin sag, BMS
 current ceilings, brake-chopper overvoltage clamp, and exact first-law pack

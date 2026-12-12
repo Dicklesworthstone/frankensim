@@ -610,7 +610,11 @@ pub struct PmsmMotorParams {
     pub bus_voltage_v: f64,
     /// Peak short-duration q-axis current limit `I_peak` `[A]` (`> 0`).
     pub peak_current_a: f64,
-    /// Continuous rated current `I_cont` `[A]` (`> 0`, `<= peak_current_a`).
+    /// Continuous rated current `I_cont` `[A]` (`> 0`, `<= peak_current_a`). In every preset of
+    /// this module it is the q-axis current a stalled joint can hold in still air at `t_amb_k`
+    /// with the winding at or below `t_derate_start_k` ([`Self::steady_winding_temp_k`]); a
+    /// nameplate figure that needs forced cooling belongs with the lower `r_th_k_per_w` of that
+    /// cooling. No dynamics read it: the winding temperature alone derates the current.
     pub continuous_current_a: f64,
     /// Soft magnetic iron-saturation scale current `I_sat` `[A]` (`0.0` = ideal linear
     /// `tau_em = K_t * i`; `> 0.0` applies smooth saturation
@@ -841,6 +845,24 @@ impl PmsmMotorParams {
             0.0
         } else {
             (self.t_shutdown_k - temp_k) / (self.t_shutdown_k - self.t_derate_start_k)
+        }
+    }
+
+    /// Winding temperature `[K]` a constant phase current settles at, from copper loss alone:
+    /// `T = T_amb + R_th I² R(T)`, with `R(T)` rising linearly from `t_ref_k`. This is the steady
+    /// state of a stalled joint; core and gear losses of a moving one come on top.
+    ///
+    /// `None` is thermal runaway: `R_th I² R_0 alpha >= 1`, where each kelvin adds more copper
+    /// loss than the path to ambient sheds.
+    #[must_use]
+    pub fn steady_winding_temp_k(&self, current_a: f64) -> Option<f64> {
+        let rise_at_ref = self.r_th_k_per_w * current_a * current_a * self.phase_resistance_ohm;
+        let shed = 1.0 - rise_at_ref * self.copper_alpha_per_k;
+        if shed > 0.0 {
+            let ref_share = 1.0 - self.copper_alpha_per_k * self.t_ref_k;
+            Some((self.t_amb_k + rise_at_ref * ref_share) / shed)
+        } else {
+            None
         }
     }
 
@@ -4009,9 +4031,14 @@ impl DrivetrainSpec {
         }
     }
 
-    /// Representative Unitree G1 / M107-class quasi-direct-drive (QDD) planetary knee/hip
-    /// actuator (`N = 9.0`, 48 V frameless BLDC, ~120 N·m peak torque, 95%/93% bidirectional
-    /// efficiency, ultra-low backdrive drag, 0.12° half-backlash, 21-tooth mesh ripple).
+    /// Representative single-stage quasi-direct-drive (QDD) planetary humanoid leg actuator
+    /// (`N = 9.0`, 48 V frameless BLDC, ~120 N·m peak torque, 95%/93% bidirectional efficiency,
+    /// ultra-low backdrive drag, 0.12° backlash, 21-tooth mesh ripple).
+    ///
+    /// The name is historical: this is the generic 120 N·m class, not a G1 joint. Its reflected
+    /// inertia is 0.0113 kg·m² where the G1's knee has 0.0251, and the G1 uses two-stage trains.
+    /// For the robot itself use [`Self::unitree_g1_7520_22_class`] (knee, hip roll) and
+    /// [`Self::unitree_g1_7520_14_class`] (hip pitch, hip yaw, waist yaw).
     #[must_use]
     pub fn unitree_g1_qdd_knee_class() -> Self {
         Self {
@@ -4025,7 +4052,7 @@ impl DrivetrainSpec {
                 pole_pairs: 21.0,
                 bus_voltage_v: 48.0,
                 peak_current_a: 95.0,
-                continuous_current_a: 32.0,
+                continuous_current_a: 16.0,
                 magnetic_saturation_current_a: 140.0,
                 current_loop_bandwidth_hz: 1_500.0,
                 max_field_weakening_current_a: 0.0,
@@ -4079,6 +4106,107 @@ impl DrivetrainSpec {
         }
     }
 
+    /// Unitree G1 knee and hip-roll actuator, the 7520 motor behind its 22.5:1 two-stage
+    /// planetary train: 139 N·m, 20 rad/s, reflected inertia 0.0251 kg·m².
+    ///
+    /// See [`Self::unitree_g1_7520_14_class`] for which numbers are published and which are not.
+    #[must_use]
+    pub fn unitree_g1_7520_22_class() -> Self {
+        // 4.5 x 5; 0.025101925 kg·m² at the joint.
+        Self::unitree_g1_7520(22.5, 0.025_101_925, 139.0)
+    }
+
+    /// Unitree G1 hip-pitch, hip-yaw and waist-yaw actuator, the same 7520 motor behind a
+    /// 14.3:1 two-stage planetary train: 88 N·m, 32 rad/s, reflected inertia 0.0102 kg·m².
+    ///
+    /// Published (Unitree's motor table, as carried by mjlab's `g1_constants.py` and BeyondMimic's
+    /// `whole_body_tracking`; the efforts also stand in MuJoCo Menagerie's `unitree_g1`): both
+    /// stage ratios, the inertias of the three rotating stages, the effort limit and the speed
+    /// limit. The two joints agree on one motor: 6.2 N·m of rotor torque before gear losses and
+    /// 450-458 rad/s of rotor speed each.
+    ///
+    /// Derived: `K_t = K_e` puts the no-load speed on a 48 V bus at the published speed limit,
+    /// and the peak current reaches the published effort through the assumed gear efficiency.
+    ///
+    /// Not published, assumed here for a frameless motor of this size: phase resistance
+    /// (a motor constant of 0.26 N·m/√W), inductance, saturation, friction, gear efficiency,
+    /// compliance, backlash and the whole thermal path. The continuous current follows from the
+    /// assumed thermal path, so the continuous torque (about 20 N·m here, 32 N·m at the knee) is
+    /// an estimate of the class and not a rating by Unitree.
+    #[must_use]
+    pub fn unitree_g1_7520_14_class() -> Self {
+        // 4.5 x (1 + 48/22); 0.010177520 kg·m² at the joint.
+        Self::unitree_g1_7520(4.5 * (1.0 + 48.0 / 22.0), 0.010_177_520, 88.0)
+    }
+
+    /// The G1's 7520 motor behind a two-stage planetary of the given total ratio. The inertia of
+    /// both stages is lumped at the rotor, so that the joint sees the published armature.
+    fn unitree_g1_7520(ratio: f64, joint_inertia_kg_m2: f64, effort_nm: f64) -> Self {
+        Self {
+            motor: PmsmMotorParams {
+                rotor_inertia_kg_m2: joint_inertia_kg_m2 / (ratio * ratio),
+                torque_constant_nm_per_a: 0.105,
+                back_emf_v_s_per_rad: 0.105,
+                phase_resistance_ohm: 0.16,
+                q_inductance_h: 1.4e-4,
+                d_inductance_h: 0.0,
+                pole_pairs: 21.0,
+                bus_voltage_v: 48.0,
+                peak_current_a: 76.0,
+                continuous_current_a: 15.5,
+                magnetic_saturation_current_a: 120.0,
+                current_loop_bandwidth_hz: 1_500.0,
+                max_field_weakening_current_a: 0.0,
+                iron_loss_nm: 0.012,
+                eddy_loss_nms_rad: 2.0e-5,
+                cogging: [
+                    CoggingHarmonic {
+                        order: 42.0,
+                        amplitude_nm: 0.015,
+                        phase_rad: 0.0,
+                    },
+                    CoggingHarmonic::default(),
+                ],
+                cogging_count: 1,
+                copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
+                t_ref_k: KELVIN_AT_20C,
+                r_th_k_per_w: 1.4,
+                c_th_j_per_k: 160.0,
+                t_amb_k: KELVIN_AT_25C,
+                t_derate_start_k: 368.15, // 95 °C
+                t_shutdown_k: 403.15,     // 130 °C
+                gear_heat_fraction: 0.25,
+            },
+            friction: MotorFrictionParams {
+                coulomb_nm: 0.012,
+                static_nm: 0.018,
+                stribeck_vel_rad_s: 2.5,
+                viscous_nms_rad: 4.5e-5,
+                grease_temp_beta_per_k: 0.008,
+                t_ref_k: KELVIN_AT_25C,
+            },
+            transmission: TransmissionKind::PlanetaryQdd {
+                ratio,
+                compliance: ComplianceLaw::Cubic {
+                    k1: 14_000.0,
+                    k3: 0.0,
+                },
+                structural_damping: 1.8,
+                backlash_half_rad: 0.00105,
+                efficiency_fwd: 0.92,
+                efficiency_back: 0.89,
+                mesh_ripple_order: 21.0,
+                mesh_ripple_fraction: 0.015,
+                peak_torque_nm: Some(effort_nm),
+            },
+            holding_brake_torque_nm: 0.0,
+            motor_encoder_bits: 0,
+            output_encoder_bits: 0,
+            max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
+        }
+    }
+
     /// Representative Unitree Go2 / A1-class compact quadruped QDD hip/thigh actuator
     /// (`N = 6.33`, 28.8 V bus, ~45 N·m peak torque, 96%/94% bidirectional efficiency,
     /// `< 0.2 N·m` unpowered backdrive torque).
@@ -4095,7 +4223,7 @@ impl DrivetrainSpec {
                 pole_pairs: 21.0,
                 bus_voltage_v: 28.8,
                 peak_current_a: 62.0,
-                continuous_current_a: 20.0,
+                continuous_current_a: 11.5,
                 magnetic_saturation_current_a: 95.0,
                 current_loop_bandwidth_hz: 1_500.0,
                 max_field_weakening_current_a: 0.0,
@@ -4165,7 +4293,7 @@ impl DrivetrainSpec {
                 pole_pairs: 14.0,
                 bus_voltage_v: 48.0,
                 peak_current_a: 55.0,
-                continuous_current_a: 20.0,
+                continuous_current_a: 13.5,
                 magnetic_saturation_current_a: 90.0,
                 current_loop_bandwidth_hz: 1_200.0,
                 max_field_weakening_current_a: 0.0,
@@ -4318,7 +4446,7 @@ impl DrivetrainSpec {
                 pole_pairs: 21.0,
                 bus_voltage_v: 52.0,
                 peak_current_a: 125.0,
-                continuous_current_a: 48.0,
+                continuous_current_a: 22.0,
                 magnetic_saturation_current_a: 185.0,
                 current_loop_bandwidth_hz: 1_500.0,
                 max_field_weakening_current_a: 35.0,
@@ -4534,6 +4662,23 @@ impl DrivetrainSpec {
         }
     }
 
+    /// Canonical name of every preset [`Self::from_preset_name`] builds.
+    pub const PRESET_NAMES: [&'static str; 13] = [
+        "harmonic_csf_20_100",
+        "kuka_iiwa_harmonic_j1",
+        "optimus_rotary_shoulder",
+        "optimus_linear_knee",
+        "optimus_linear_ankle",
+        "unitree_g1_7520_22",
+        "unitree_g1_7520_14",
+        "unitree_g1_qdd_knee",
+        "unitree_go2_qdd_hip",
+        "unitree_h1_m107_ipm_knee",
+        "cycloidal_hip",
+        "optimus_hand_tendon_flexor",
+        "optimus_hand_tendon_extensor",
+    ];
+
     /// Construct a representative real-world robotics actuator preset by canonical name.
     ///
     /// Supported names:
@@ -4542,7 +4687,8 @@ impl DrivetrainSpec {
     /// - `"optimus_rotary_shoulder"`
     /// - `"optimus_linear_knee"`
     /// - `"optimus_linear_ankle"` / `"optimus_linear_forearm"`
-    /// - `"unitree_g1_qdd_knee"`
+    /// - `"unitree_g1_7520_22"` (knee, hip roll) / `"unitree_g1_7520_14"` (hip pitch/yaw, waist yaw)
+    /// - `"unitree_g1_qdd_knee"` (generic 120 N·m class, not a G1 joint)
     /// - `"unitree_go2_qdd_hip"`
     /// - `"unitree_h1_m107_ipm_knee"` / `"unitree_h1_knee"` / `"m107_knee"`
     /// - `"cycloidal_hip"`
@@ -4558,6 +4704,8 @@ impl DrivetrainSpec {
             "optimus_linear_ankle" | "optimus_linear_forearm" => {
                 Some(Self::optimus_linear_ankle_roller_screw_class())
             }
+            "unitree_g1_7520_22" => Some(Self::unitree_g1_7520_22_class()),
+            "unitree_g1_7520_14" => Some(Self::unitree_g1_7520_14_class()),
             "unitree_g1_qdd_knee" => Some(Self::unitree_g1_qdd_knee_class()),
             "unitree_go2_qdd_hip" => Some(Self::unitree_go2_qdd_hip_class()),
             "unitree_h1_m107_ipm_knee" | "unitree_h1_knee" | "m107_knee" => {
