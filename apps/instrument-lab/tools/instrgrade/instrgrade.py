@@ -83,7 +83,11 @@ def cents(f: float, ref: float) -> float:
 
 # ----------------------------------------------------------------------------- io
 def load(path: Path, channel: int = 0) -> np.ndarray:
-    b = Path(path).read_bytes()
+    return decode_wav(Path(path).read_bytes(), path, channel)[0]
+
+
+def decode_wav(b: bytes, path: Path, channel: int = 0) -> tuple[np.ndarray, int]:
+    """Return resampled samples and original rate from a single snapshot of the file."""
     assert b[:4] == b"RIFF" and b[8:12] == b"WAVE", path
     fmt = data = None
     i = 12
@@ -115,7 +119,7 @@ def load(path: Path, channel: int = 0) -> np.ndarray:
         m = min(len(X), len(Y))
         Y[:m] = X[:m]
         x = np.fft.irfft(Y, n_out) * (n_out / len(x))
-    return x
+    return x, sr
 
 
 def write_wav(path: Path, x: np.ndarray, sr: int = SR):

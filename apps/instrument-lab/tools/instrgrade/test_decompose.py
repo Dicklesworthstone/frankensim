@@ -540,6 +540,23 @@ class ListeningOnlyTests(unittest.TestCase):
 
 
 class StrictRulerTests(unittest.TestCase):
+    def test_input_hash_follows_the_render_before_resampling(self):
+        import hashlib
+        root = Path(tempfile.mkdtemp())
+        w = root / "input.wav"
+        dc.write_wav(w, tone(), sr=24000)
+        c = dict(wav=w, git_sha="fixture", recipe="tone", observer="test")
+        _, meta = dc.read_render(c)
+        self.assertEqual(meta["sample_rate"], 24000)
+        self.assertEqual(meta["raw_wav_sha256"], hashlib.sha256(w.read_bytes()).hexdigest())
+        moved = root / "moved.wav"
+        moved.write_bytes(w.read_bytes())
+        dc.read_render(dict(meta, wav=moved))
+        changed = root / "changed.wav"
+        dc.write_wav(changed, tone(cents=4), sr=24000)
+        with self.assertRaisesRegex(dc.GraderRefusalError, "RENDER_MISMATCH"):
+            dc.read_render(dict(meta, wav=changed))
+
     def test_strike_roll_release_populations(self):
         """G3: the actual JSON reader must recover old labels before selection."""
         import json

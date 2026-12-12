@@ -148,20 +148,6 @@ def hash_family_inputs(repo_root: Path, family: str) -> tuple[str, dict[str, str
     return desc_hash, card_hashes
 
 
-def infer_binary_id(family: str, ours: dict[str, Any], commit: str) -> str:
-    """Identify the rendering binary for a pair from its recipe/family metadata."""
-    recipe = str(ours.get("recipe") or "").lower()
-    if family in ("kit", "snare") or "fs-vkplate" in recipe or "vkplate" in recipe:
-        engine = "fs-vkplate"
-    elif family == "piano" or "grand_piano" in recipe:
-        engine = "grand_piano"
-    elif "material_strings" in recipe:
-        engine = "material_strings"
-    else:
-        engine = "music_render"
-    return f"{engine}@{commit}"
-
-
 def infer_grader_version(pair_json: dict[str, Any]) -> str:
     dec = pair_json.get("decompose") or {}
     dver = str(dec.get("version") or "decompose-unknown").strip()
@@ -225,8 +211,8 @@ def ledger_row_from_pair(
     variant_status: str,
     variant_id: str,
     graded_utc: str,
-    description_hash: str,
-    card_hashes: dict[str, str],
+    description_hash: str = "unrecorded",
+    card_hashes: dict[str, str] | None = None,
     binary_id: str | None = None,
 ) -> dict[str, Any]:
     """Build one canonical `frankensim.instrument-grade-ledger.v1` row from a `pair.json`."""
@@ -253,8 +239,10 @@ def ledger_row_from_pair(
         "rendered_utc": ours.get("rendered_utc"),
         "commit": commit,
         "description_hash": description_hash,
-        "card_hashes": card_hashes,
-        "binary_id": binary_id or infer_binary_id(family, ours, commit),
+        # Only an explicit render-time record can identify the executable and inputs.
+        "card_hashes": card_hashes or {},
+        "binary_id": binary_id or "unrecorded",
+        **({"raw_wav_sha256": ours["raw_wav_sha256"]} if ours.get("raw_wav_sha256") else {}),
         "grader_version": infer_grader_version(pair_json),
         "reference_id": real.get("reference_id"),
         **{k: real[k] for k in ("segment_s", "source_sha256", "take_id") if real.get(k) is not None},
@@ -425,7 +413,6 @@ def export_from_mirror(
             "predeclared_future_held_out": predeclared_held_out,
         }
         held_set = set(held_out)
-        desc_hash, card_hashes = hash_family_inputs(repo_root, family)
 
         for note_id, nd in note_dirs:
             split = "held_out" if note_id in held_set else "tuned"
@@ -450,8 +437,6 @@ def export_from_mirror(
                         variant_status="superseded",
                         variant_id=vid,
                         graded_utc=stamp_utc(spj_path),
-                        description_hash=desc_hash,
-                        card_hashes=card_hashes,
                     )
                     if row["row_id"] not in seen_row_ids:
                         if (sd / "real.wav").is_file():
@@ -469,8 +454,6 @@ def export_from_mirror(
                 variant_status="kept",
                 variant_id="current",
                 graded_utc=stamp_utc(pj_path),
-                description_hash=desc_hash,
-                card_hashes=card_hashes,
             )
             if row["row_id"] not in seen_row_ids:
                 if (nd / "real.wav").is_file():
@@ -703,7 +686,7 @@ def verify_files(ledger_path: Path, splits_path: Path) -> list[str]:
     return errors
 
 
-def append_or_supersede_row(ledger_path: Path, new_row: dict[str, Any]) -> dict[str, Any]:
+def append_or_supersede_row(ledger_path: Path, new_row: dict[str, Any], *, prospective=False) -> dict[str, Any]:
     """Atomically append `new_row`, superseding any existing kept row for the same (family, note_id)."""
     errs = verify_row(new_row)
     if errs:
@@ -716,10 +699,18 @@ def append_or_supersede_row(ledger_path: Path, new_row: dict[str, Any]) -> dict[
             if line.strip()
         ]
     used_ids = {r["row_id"] for r in existing}
+    fam, nid = new_row["family"], new_row["note_id"]
+    previous = [r for r in existing if r["family"] == fam and r["note_id"] == nid]
+    # Only prospective IDs are being assigned for the first time. The caller can
+    # also be replaying an already frozen split into a fresh ledger.
+    if prospective:
+        if previous:
+            new_row = dict(new_row, split=previous[0]["split"])
+        elif (fam, nid) in shared_references(existing + [new_row]):
+            new_row = dict(new_row, split="tuned")
+    if any(r["split"] != new_row["split"] for r in previous):
+        raise ValueError(f"cannot change the frozen split of {fam}/{nid}")
     if new_row["variant_status"] == "kept":
-        fam, nid = new_row["family"], new_row["note_id"]
-        if any(r["split"] != new_row["split"] for r in existing if r["family"] == fam and r["note_id"] == nid):
-            raise ValueError(f"cannot change the frozen split of {fam}/{nid}")
         for r in existing:
             if r["family"] == fam and r["note_id"] == nid and r["variant_status"] == "kept":
                 stamp = str(r.get("graded_utc") or "prior").replace(":", "").replace("-", "")

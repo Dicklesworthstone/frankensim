@@ -170,8 +170,10 @@ def cand_job(c):
 def build_candidates(a, lib):
     cands = []
 
-    def ref_entry(which, inst, note, dyn, art, contains):
-        es = [e for e in lib[which] if e["inst"] == inst and e["note"] == midi_of(note) and e["dyn"] == dyn and e["art"] == art]
+    def ref_entry(which, inst, note, dyn, art, contains, command=None):
+        conditions = {k: (command or {}).get(k) for k in dc.CONDITION_FIELDS}
+        es = [e for e in lib[which] if e["inst"] == inst and e["note"] == midi_of(note)
+              and e["dyn"] == dyn and e["art"] == art and dc.performance_matches(e, conditions)]
         if contains:
             es = [e for e in es if Path(e["file"]).stem.lower() == contains.lower()] or [e for e in es if contains.lower() in e["file"].lower()]
         return sorted(es, key=lambda e: e["file"])[0] if es else None
@@ -180,7 +182,7 @@ def build_candidates(a, lib):
         for c in json.loads(Path(path).read_text()):
             which = "voice" if c["family"] == "voice" else "iowa"
             inst = dc.INST.get(c["family"], c["family"])
-            e = ref_entry(which, inst, c["note"], c.get("dyn", "mf"), c["art"], c.get("ref_contains"))
+            e = ref_entry(which, inst, c["note"], c.get("dyn", "mf"), c["art"], c.get("ref_contains"), c)
             cands.append(dict(source="real", which=which, family=c["family"], inst=inst, art=c["art"], note=c["note"], slot=c.get("slot") or c["note"],
                               kind=e["kind"] if e else "sustained", wav=c["wav"], label=f'{c["family"]} {c.get("slot") or c["note"]}',
                               band_hz=c.get("band_hz"), git_sha=c.get("git_sha"), ref_entry=e))
@@ -195,7 +197,7 @@ def build_candidates(a, lib):
             continue
         which = "voice" if j["family"] == "voice" else "iowa"
         inst = dc.INST.get(j["family"], j["family"])
-        e = ref_entry(which, inst, cm["note"], cm.get("dyn", "mf"), cm.get("art", ""), cm.get("ref_contains"))
+        e = ref_entry(which, inst, cm["note"], cm.get("dyn", "mf"), cm.get("art", ""), cm.get("ref_contains"), cm)
         cands.append(dict(source="render", which=which, family=j["family"], inst=inst, art=cm.get("art", ""), note=cm["note"], slot=pj.parent.name,
                           kind=e["kind"] if e else "sustained", wav=j["ours"]["wav"], label=f'{j["family"]} {pj.parent.name}',
                           band_hz=cm.get("band_hz"), git_sha=j["ours"].get("git_sha"), ref_entry=e))
@@ -207,6 +209,11 @@ def build_candidates(a, lib):
                   kind=c["kind"], label=f'nulls of {c["ref_entry"]["file"]}@{c["ref_entry"]["name"]}', band_hz=c.get("band_hz"),
                   ref_entry=c["ref_entry"]) for c in seen.values() if c["kind"] == "sustained"]  # Q2 Alive judges sustained notes only
     return cands, nulls
+
+
+def own_member(c, e):
+    return (c.get("ref_entry") is not None and dc.same_condition(e, c["ref_entry"])
+            and idn.in_set(e, c["inst"], c["art"], c["kind"], midi_of(c["note"])))
 
 
 def others_of(c, lib):
@@ -243,7 +250,7 @@ def main():
         print(table)
         return
     t_start = time.time()
-    lib = {w: json.loads(Path(s["lib"]).read_text()) for w, s in LIBS.items()}
+    lib = {w: dc.Refs(s["lib"], s["wav"]).lib for w, s in LIBS.items()}
     cands, nulls = build_candidates(a, lib)
     keep = set(a.sources.split(","))
     cands = [dict(c, chain_refdir=a.chain_refdir) for c in cands if c["source"] in keep]
@@ -255,7 +262,7 @@ def main():
         for e in others_of(c, lib):
             want.setdefault(("iowa", ekey(e, c.get("band_hz"))), ("iowa", e, c.get("band_hz")))
         for e in lib[c["which"]]:  # the candidate's own set, which Q2 Alive judges it against
-            if idn.in_set(e, c["inst"], c["art"], c["kind"], midi_of(c["note"])):
+            if own_member(c, e):
                 want.setdefault((c["which"], ekey(e, c.get("band_hz"))), (c["which"], e, c.get("band_hz")))
     cache_p = out / "features-cache.json"
     cache = json.loads(cache_p.read_text()) if cache_p.exists() else {}
@@ -289,7 +296,7 @@ def main():
         r["reference"] = ekey(c["ref_entry"]) if c.get("ref_entry") else None
         r["mean_flux_db"] = (c.get("features") or {}).get("mean_flux_db")
         m = midi_of(c["note"])
-        S = [(ekey(e), feats[k]) for e in lib[c["which"]] if idn.in_set(e, c["inst"], c["art"], c["kind"], m)
+        S = [(ekey(e), feats[k]) for e in lib[c["which"]] if own_member(c, e)
              and (k := f"{c['which']}:{ekey(e, band)}") in feats]
         others = [(ekey(e), feats[k]) for e in others_of(c, lib) if (k := f"iowa:{ekey(e, band)}") in feats]
         by_inst = defaultdict(list)  # other instruments' sets at this pitch, canonical articulation

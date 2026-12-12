@@ -29,6 +29,7 @@ the same window. A gap is only ever a number computed here; nothing is typed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import multiprocessing
@@ -44,7 +45,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 from descriptors import GraderRefusalError, fit_stiff_string_law, modal_lines, track_partials  # noqa: E402
-from instrgrade import (BAR_INSTRUMENTS, CONDITION_FIELDS, GRADER_VERSION, SR, describe, distance, highpass, hz_of, load,  # noqa: E402
+from instrgrade import (BAR_INSTRUMENTS, CONDITION_FIELDS, GRADER_VERSION, SR, decode_wav, describe, distance, highpass, hz_of, load,  # noqa: E402
                         matches_condition, midi_of, name_of, performance_matches, restore_conditions, rms_gap, same_condition, spectrum,
                         third_octave_bands, write_wav)
 
@@ -1345,7 +1346,7 @@ def _write_pair_staged(stage, final, family, note_name, ref_e, refs, ref_y, ref_
                   segment_s=[round(ref_info["source_cut_start_s"], 4), round(ref_info["source_cut_start_s"] + dur, 4)],
                   **({"source": dict(refs.external, id=refs.info_of(ref_e).get("id"))} if refs.external else {})),
         ours=dict(wav=str(ours_meta["wav"]), git_sha=ours_meta["git_sha"], observer=ours_meta["observer"], sample_rate=ours_meta["sample_rate"],
-                  recipe=ours_meta["recipe"]) if ours else None,
+                  raw_wav_sha256=ours_meta.get("raw_wav_sha256"), recipe=ours_meta["recipe"]) if ours else None,
         audio=dict(real="real.wav", ours="ours.wav" if ours else None,
                    level_match=((f"Both clips are low-passed at {refs.band_hz:.0f} Hz (the render is valid only below it). " if refs.band_hz else "")
                                 + f"One shared gain of {20 * math.log10(g):+.1f} dB puts the louder clip at 0.70 of full scale; "
@@ -1496,6 +1497,21 @@ def session_chain(refs, ref_e, refdir):
     return _CHAINS[f["page"]]
 
 
+def read_render(c):
+    """Identify exactly the bytes decoded, before resampling, filtering and level matching."""
+    path = Path(c["wav"])
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        raise GraderRefusalError(f"IRPDECOMP_RENDER_UNREADABLE: {path}: {e}") from None
+    digest = hashlib.sha256(data).hexdigest()
+    if c.get("raw_wav_sha256") is not None and c["raw_wav_sha256"] != digest:
+        raise GraderRefusalError("IRPDECOMP_RENDER_MISMATCH: render differs from the supplied digest")
+    raw, rate = decode_wav(data, path)
+    return raw, dict(wav=c["wav"], git_sha=c["git_sha"], observer=c["observer"], recipe=c["recipe"],
+                     sample_rate=rate, raw_wav_sha256=digest)
+
+
 def run_pair(refs, c, root):
     refs.band_hz = c.get("band_hz")  # a render valid only up to a band is graded only up to it, signal and ruler alike
     conditions = {k: c.get(k) for k in CONDITION_FIELDS}
@@ -1508,17 +1524,13 @@ def run_pair(refs, c, root):
     cand_y = cand_info = ours_meta = None
     if c.get("wav"):  # the render first: it is cheap, and a render that is not the note should be refused for that
         f0 = hz_of(ref_e["note"])
-        try:
-            raw = load(Path(c["wav"]))
-        except OSError as e:
-            raise GraderRefusalError(f"IRPDECOMP_RENDER_UNREADABLE: {c['wav']}: {e}") from None
+        raw, ours_meta = read_render(c)
         if refs.band_hz:
             raw = lowpass(raw, refs.band_hz)
         hp = highpass(raw, f0)
         if ref_e["inst"] not in INHARMONIC:
             check_fundamental(hp, f0_comb(hp, f0, ref_e["kind"], 400.0), ref_e["kind"], "the render", f0)
         cand_y, cand_info = _labelled("render", align, raw, f0, render_floor(hp, f0))
-        ours_meta = dict(wav=c["wav"], git_sha=c["git_sha"], observer=c["observer"], recipe=c["recipe"], sample_rate=wav_sample_rate(c["wav"]))
     ref_y, ref_info = _labelled(f"reference {ref_e['file']}@{ref_e['name']}", refs.aligned, ref_e)
     receipt = None
     if c.get("wav") and (c.get("chain") is not None or c.get("chain_refdir")):
@@ -1560,10 +1572,7 @@ def run_unvoiced(refs, c, root):
     ref_e = pick_unvoiced(refs, c.get("ref_file"))
     if c.get("ref_entry") is not None and c["ref_entry"] != ref_e:
         raise GraderRefusalError("IRPDECOMP_CONDITION_MISMATCH: supplied entry differs from the selected recording")
-    try:
-        raw = load(Path(c["wav"]))
-    except OSError as e:
-        raise GraderRefusalError(f"IRPDECOMP_RENDER_UNREADABLE: {c['wav']}: {e}") from None
+    raw, ours_meta = read_render(c)
     if refs.band_hz:
         raw = lowpass(raw, refs.band_hz)
     ref_y = refs.unvoiced_segment(ref_e)
@@ -1572,8 +1581,7 @@ def run_unvoiced(refs, c, root):
                                  "an unvoiced pair compares the render's last span of the segment's length")
     start = len(raw) - len(ref_y)
     cand_y = unvoiced_highpass(raw)[start:]
-    ours_meta = dict(wav=c["wav"], git_sha=c["git_sha"], observer=c["observer"], recipe=c["recipe"], sample_rate=wav_sample_rate(c["wav"]),
-                     full_scale_pa=c.get("full_scale_pa"))
+    ours_meta["full_scale_pa"] = c.get("full_scale_pa")
     cand_meta = dict(note=c["note"], slot=c.get("slot"), unvoiced=True, ref_file=Path(ref_e["file"]).name, dyn=ref_e["dyn"], band_hz=c.get("band_hz"),
                      full_scale_pa=c.get("full_scale_pa"))  # what a regrade needs to rebuild the same candidate
     final = Path(root) / c["family"] / (c.get("slot") or c["note"])
@@ -1609,7 +1617,8 @@ def _write_unvoiced_staged(stage, family, slot, ref_e, refs, ref_y, cand_y, ours
                   segment_s=[round(ref_e["start"], 4), round(ref_e["start"] + dur, 4)],
                   **({"source": dict(refs.external, id=info.get("id"))} if refs.external else {})),
         ours=dict(wav=str(ours_meta["wav"]), git_sha=ours_meta["git_sha"], observer=ours_meta["observer"], sample_rate=ours_meta["sample_rate"],
-                  recipe=ours_meta["recipe"], **({"full_scale_pa": ours_meta["full_scale_pa"]} if ours_meta.get("full_scale_pa") is not None else {})),
+                  raw_wav_sha256=ours_meta["raw_wav_sha256"], recipe=ours_meta["recipe"],
+                  **({"full_scale_pa": ours_meta["full_scale_pa"]} if ours_meta.get("full_scale_pa") is not None else {})),
         audio=dict(real="real.wav", ours="ours.wav",
                    level_match=((f"Both clips are low-passed at {refs.band_hz:.0f} Hz (the render is valid only below it). " if refs.band_hz else "")
                                 + f"Both clips are high-passed at {UNVOICED_HP_HZ[1]:.0f} Hz. One shared gain of {20 * math.log10(g):+.1f} dB puts the louder clip "
@@ -1808,11 +1817,12 @@ def cmd_pair(a):
         repo_root = Path(__file__).resolve().parents[4]
         splits_path = Path(a.held_out_splits) if getattr(a, "held_out_splits", None) else repo_root / "data" / "instruments" / "held-out-notes.json"
         split = "tuned"
+        prospective = False
         if splits_path.is_file():
             fentry = (json.loads(splits_path.read_text(encoding="utf-8")).get("families") or {}).get(a.family) or {}
-            if name in (fentry.get("held_out") or []):
+            prospective = name in (fentry.get("predeclared_future_held_out") or [])
+            if prospective or name in (fentry.get("held_out") or []):
                 split = "held_out"
-        desc_hash, card_hashes = gl.hash_family_inputs(repo_root, a.family)
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         variant_id = getattr(a, "variant_id", None) or (
             "current" if a.variant_status == "kept" else f"{a.variant_status}-{now_utc.replace(':', '').replace('-', '')}"
@@ -1825,12 +1835,11 @@ def cmd_pair(a):
             variant_status=a.variant_status,
             variant_id=variant_id,
             graded_utc=now_utc,
-            description_hash=desc_hash,
-            card_hashes=card_hashes,
         )
+        row["excerpt_sha256"] = gl.sha256_file(Path(a.out) / a.family / name / "real.wav")
         ledger_path = Path(a.append_ledger)
-        written = gl.append_or_supersede_row(ledger_path, row)
-        print(f"grade-ledger: appended {written['row_id']} (split={split}, status={a.variant_status}) to {ledger_path}")
+        written = gl.append_or_supersede_row(ledger_path, row, prospective=prospective)
+        print(f"grade-ledger: appended {written['row_id']} (split={written['split']}, status={a.variant_status}) to {ledger_path}")
 
 
 def _batch_job(args):

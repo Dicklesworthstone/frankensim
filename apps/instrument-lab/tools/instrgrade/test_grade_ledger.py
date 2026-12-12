@@ -22,6 +22,19 @@ import build as site_build  # noqa: E402
 
 
 class GradeLedgerTests(unittest.TestCase):
+    def test_pair_bound_at_render_time(self) -> None:
+        # A legacy recipe or a family name cannot identify the executable that made the WAV.
+        pair = dict(ours=dict(recipe="bar_strike demonstration", git_sha="cb0604b3ef"), real={})
+        def export():
+            return gl.ledger_row_from_pair("xylophone", "B4", pair, split="tuned",
+                                           variant_status="kept", variant_id="current", graded_utc="2026-12-11T00:00:00Z")
+        row = export()
+        self.assertEqual((row["binary_id"], row["description_hash"], row["card_hashes"]),
+                         ("unrecorded", "unrecorded", {}))
+        self.assertNotIn("raw_wav_sha256", row)
+        pair["ours"].update(raw_wav_sha256="a"*64)
+        self.assertEqual(export()["raw_wav_sha256"], "a"*64)
+
     def test_split_extension_keeps_unseen_groups(self) -> None:
         prior = dict(tuned=["D2"], held_out=[], predeclared_future_held_out=["Eb2", "Db4"])
         self.assertEqual(gl.extend_frozen_split(["C3", "D2", "Eb2"], prior),
@@ -221,6 +234,11 @@ class GradeLedgerTests(unittest.TestCase):
 
             gl.append_or_supersede_row(ledger_file, row_c4_v1)
             gl.append_or_supersede_row(ledger_file, row_g4_v1)
+            future = tmp_dir / "prospective.jsonl"
+            gl.append_or_supersede_row(future, dict(row_c4_v1, take_id="shared"))
+            for _ in range(2):
+                alias = gl.append_or_supersede_row(future, dict(row_g4_v1, take_id="shared"), prospective=True)
+                self.assertEqual(alias["split"], "tuned")
             gl.append_or_supersede_row(ledger_file, row_c4_drop)
             gl.append_or_supersede_row(ledger_file, row_c4_v2)
 
