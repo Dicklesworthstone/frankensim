@@ -818,7 +818,11 @@ pub(super) fn run_uncertainty_study(
     };
 
     let mut sample_values: Vec<f64> = Vec::new();
-    let mut unit_out = "SI".to_owned();
+    let mut unit_out = if uq.resolved_unit.is_empty() {
+        "SI".to_owned()
+    } else {
+        uq.resolved_unit.clone()
+    };
     let mut max_res: Option<f64> = None;
     let mut record_sample = |v: f64, u: String, r: Option<f64>| {
         sample_values.push(v);

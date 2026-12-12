@@ -41,23 +41,32 @@ impl std::fmt::Debug for PreparedStudyFile {
 }
 
 impl PreparedStudyFile {
-    pub(crate) fn load(path: &Path, input_limit: u64) -> Result<Self, String> {
-        let bytes = uncertainty::read_input_snapshot(path, input_limit.min(crate::MAX_PROJECT_BYTES))?;
+    pub(crate) fn load(
+        path: &Path,
+        input_limit: u64,
+    ) -> Result<Self, (Option<&'static str>, String)> {
+        let bytes = uncertainty::read_input_snapshot(path, input_limit.min(crate::MAX_PROJECT_BYTES))
+            .map_err(|e| (None, e))?;
         let source_hash = fs_blake3::hash_bytes(&bytes);
-        let source = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+        let source = std::str::from_utf8(&bytes).map_err(|error| (None, error.to_string()))?;
         let model = if assembly::looks_like_source(source) {
-            StudyFileModel::Assembly(Box::new(assembly::PreparedStudy::load_path(
-                path,
-                input_limit,
-            )?))
+            StudyFileModel::Assembly(Box::new(
+                assembly::PreparedStudy::load_path(path, input_limit)
+                    .map_err(|(code, msg)| (Some(code), msg))?,
+            ))
         } else if elasticity::looks_like_source(source) {
-            StudyFileModel::Elasticity(elasticity::PreparedStudy::parse(source)?)
+            StudyFileModel::Elasticity(
+                elasticity::PreparedStudy::parse(source).map_err(|e| (None, e))?,
+            )
         } else {
-            StudyFileModel::Thermal(thermal::PreparedStudy::parse(source)?)
+            StudyFileModel::Thermal(thermal::PreparedStudy::parse(source).map_err(|e| (None, e))?)
         };
         let prepared = Self { source_hash, model };
         if prepared.input_bytes() > input_limit {
-            return Err("canonical study exceeds the remaining input-storage allowance".into());
+            return Err((
+                None,
+                "canonical study exceeds the remaining input-storage allowance".into(),
+            ));
         }
         Ok(prepared)
     }

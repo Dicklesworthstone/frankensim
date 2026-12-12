@@ -11,6 +11,7 @@ use fs_fsim::codec::{AdmittedAssembly, AssemblyAnalysisMode, PackCatalog, admit_
 use fs_fsim::sexpr;
 use fs_qty::{Dims, QtyAny};
 
+use crate::assembly_run::{probe_label_dims, resolve_admitted_probe_metadata};
 use crate::study::read_input_snapshot;
 use crate::{MAX_PROJECT_BYTES, exit};
 
@@ -173,6 +174,9 @@ pub(super) struct ObjectiveSpec {
     pub(super) stat: ProbeStatistic,
     pub(super) sense: ObjectiveSense,
     pub(super) target: Option<QtyAny>,
+    pub(super) target_text: Option<String>,
+    pub(super) resolved_unit: String,
+    pub(super) resolved_dims: Option<Dims>,
 }
 
 #[derive(Debug, Clone)]
@@ -182,6 +186,9 @@ pub(super) struct ConstraintSpec {
     pub(super) stat: ProbeStatistic,
     pub(super) relation: RequirementRelation,
     pub(super) limit: QtyAny,
+    pub(super) limit_text: Option<String>,
+    pub(super) resolved_unit: String,
+    pub(super) resolved_dims: Option<Dims>,
 }
 
 #[derive(Debug, Clone)]
@@ -210,6 +217,9 @@ pub(super) struct UqRequirementSpec {
     pub(super) stat: ProbeStatistic,
     pub(super) relation: RequirementRelation,
     pub(super) limit: QtyAny,
+    pub(super) limit_text: Option<String>,
+    pub(super) resolved_unit: String,
+    pub(super) resolved_dims: Option<Dims>,
 }
 
 #[derive(Debug, Clone)]
@@ -217,6 +227,8 @@ pub(super) struct UncertaintySpec {
     pub(super) method: UqMethod,
     pub(super) probe: String,
     pub(super) stat: ProbeStatistic,
+    pub(super) resolved_unit: String,
+    pub(super) resolved_dims: Option<Dims>,
     pub(super) samples: usize,
     pub(super) replicates: usize,
     pub(super) alpha: f64,
@@ -359,14 +371,14 @@ pub(super) fn admit_study_source(
     let base_assembly = admit_assembly_source(&assembly_bytes, &catalog)
         .map_err(|e| Failure::refused(e.code, e.what))?;
 
-    Ok(finish_admitted_study(
+    finish_admitted_study(
         spec,
         source,
         assembly_bytes,
         base_pack_bytes,
         &base_pack_hashes,
         base_assembly,
-    ))
+    )
 }
 
 /// Source-free in-memory admission used during `frankensim study --resume`
@@ -399,24 +411,25 @@ pub(super) fn admit_study_source_in_memory(
         dv.option_hashes = grp.iter().map(|b| hash_bytes(b)).collect();
         dv.option_bytes = grp;
     }
-    Ok(finish_admitted_study(
+    finish_admitted_study(
         spec,
         source,
         assembly_bytes,
         base_pack_bytes,
         base_pack_hashes,
         base_assembly,
-    ))
+    )
 }
 
 fn finish_admitted_study(
-    spec: StudySpec,
+    mut spec: StudySpec,
     source: &str,
     assembly_bytes: Vec<u8>,
     base_pack_bytes: Vec<Vec<u8>>,
     base_pack_hashes: &[ContentHash],
     base_assembly: AdmittedAssembly,
-) -> AdmittedStudy {
+) -> Result<AdmittedStudy> {
+    validate_and_resolve_study_probe_units(&mut spec, &base_assembly)?;
     let assembly_hash = hash_bytes(&assembly_bytes);
     let study_source_hash = hash_bytes(source.as_bytes());
     let mut preimage = Vec::new();
@@ -431,14 +444,253 @@ fn finish_admitted_study(
         }
     }
     let study_id = hash_domain(STUDY_IDENTITY_DOMAIN, &preimage);
-    AdmittedStudy {
+    Ok(AdmittedStudy {
         spec,
         study_source: source.to_owned(),
         study_id,
         assembly_bytes,
         base_pack_bytes,
         base_assembly,
+    })
+}
+
+pub(super) fn fmt_dims(d: Dims) -> String {
+    format!(
+        "[L={}, M={}, T={}, Theta={}, I={}, N={}]",
+        d.0[0], d.0[1], d.0[2], d.0[3], d.0[4], d.0[5]
+    )
+}
+
+const FREQ_DIMS: Dims = Dims([0, 0, -1, 0, 0, 0]);
+
+fn resolve_probe_stat_unit(
+    probe_meta: &BTreeMap<String, crate::assembly_run::ResolvedProbeMeta>,
+    assembly_name: &str,
+    analysis: AssemblyAnalysisMode,
+    probe: &str,
+    stat: ProbeStatistic,
+) -> Result<(String, Option<Dims>)> {
+    let meta = probe_meta.get(probe).ok_or_else(|| {
+        Failure::refused(
+            "cli-assembly-study-probe-unknown",
+            format!(
+                "probe `{probe}` (stat `{}`) is not produced by assembly `{assembly_name}` under `{}` analysis",
+                stat.as_str(),
+                analysis.as_str()
+            ),
+        )
+    })?;
+    match stat {
+        ProbeStatistic::Final
+        | ProbeStatistic::Max
+        | ProbeStatistic::Min
+        | ProbeStatistic::PeakToPeak => Ok((meta.unit.clone(), meta.dims)),
+        ProbeStatistic::BeatFrequency => Ok(("Hz".to_owned(), Some(FREQ_DIMS))),
     }
+}
+
+fn check_qty_against_probe(
+    role: &str,
+    probe: &str,
+    stat: ProbeStatistic,
+    expected_unit: &str,
+    expected_dims: Option<Dims>,
+    qty: QtyAny,
+    raw_text: Option<&str>,
+) -> Result<()> {
+    let actual_desc = raw_text.map_or_else(
+        || "missing unit (dimensionless)".to_owned(),
+        |t| format!("`{t}`"),
+    );
+    match expected_dims {
+        Some(exp_d) => {
+            if qty.dims != exp_d {
+                return Err(Failure::refused(
+                    "cli-assembly-study-unit-mismatch",
+                    format!(
+                        "incompatible unit for {role} (probe=`{probe}`, stat=`{}`): expected unit `{expected_unit}` dims {}, got {actual_desc} dims {}",
+                        stat.as_str(),
+                        fmt_dims(exp_d),
+                        fmt_dims(qty.dims)
+                    ),
+                ));
+            }
+            if stat == ProbeStatistic::PeakToPeak
+                && exp_d == Dims([0, 0, 0, 1, 0, 0])
+                && raw_text.is_some_and(|t| t.contains("degC"))
+            {
+                return Err(Failure::refused(
+                    "cli-assembly-study-unit-mismatch",
+                    format!(
+                        "incompatible affine unit for {role} (probe=`{probe}`, stat=`{}`): expected temperature range in `K` dims {}, got affine {actual_desc} dims {} (`degC` adds +273.15 K offset)",
+                        stat.as_str(),
+                        fmt_dims(exp_d),
+                        fmt_dims(qty.dims)
+                    ),
+                ));
+            }
+            if exp_d == FREQ_DIMS {
+                if expected_unit == "Hz"
+                    && raw_text.is_some_and(|t| t.contains("rad") || t.contains("deg"))
+                {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-unit-mismatch",
+                        format!(
+                            "incompatible unit for {role} (probe=`{probe}`, stat=`{}`): expected cyclic frequency unit `Hz` dims {}, got angular frequency {actual_desc} dims {} (1 Hz = 2*pi rad/s)",
+                            stat.as_str(),
+                            fmt_dims(exp_d),
+                            fmt_dims(qty.dims)
+                        ),
+                    ));
+                }
+                if expected_unit == "rad/s" && raw_text.is_some_and(|t| t.contains("Hz")) {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-unit-mismatch",
+                        format!(
+                            "incompatible unit for {role} (probe=`{probe}`, stat=`{}`): expected angular frequency unit `rad/s` dims {}, got cyclic frequency {actual_desc} dims {} (1 Hz = 2*pi rad/s)",
+                            stat.as_str(),
+                            fmt_dims(exp_d),
+                            fmt_dims(qty.dims)
+                        ),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        None => {
+            if qty.dims != Dims::NONE {
+                return Err(Failure::refused(
+                    "cli-assembly-study-unit-mismatch",
+                    format!(
+                        "incompatible unit for {role} (probe=`{probe}`, stat=`{}`): expected untyped/dimensionless `{expected_unit}` dims {}, got {actual_desc} dims {}",
+                        stat.as_str(),
+                        fmt_dims(Dims::NONE),
+                        fmt_dims(qty.dims)
+                    ),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Defense-in-depth check that a runtime evaluated probe unit matches the
+/// unit/dimensions resolved during study admission.
+pub(super) fn verify_runtime_unit_matches(
+    role: &str,
+    probe: &str,
+    stat: ProbeStatistic,
+    expected_unit: &str,
+    expected_dims: Option<Dims>,
+    runtime_unit: &str,
+) -> Result<()> {
+    if expected_unit == "SI" && runtime_unit == "SI" {
+        return Ok(());
+    }
+    let actual_dims = probe_label_dims(runtime_unit);
+    if expected_dims != actual_dims
+        || (expected_unit == "Hz" && runtime_unit == "rad/s")
+        || (expected_unit == "rad/s" && runtime_unit == "Hz")
+    {
+        let exp_str = expected_dims.map_or_else(|| "untyped".to_owned(), fmt_dims);
+        let act_str = actual_dims.map_or_else(|| "untyped".to_owned(), fmt_dims);
+        return Err(Failure::refused(
+            "cli-assembly-study-unit-mismatch",
+            format!(
+                "runtime probe unit drift on {role} (probe=`{probe}`, stat=`{}`): expected `{expected_unit}` dims {exp_str}, evaluated `{runtime_unit}` dims {act_str}",
+                stat.as_str()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_and_resolve_study_probe_units(
+    spec: &mut StudySpec,
+    base_assembly: &AdmittedAssembly,
+) -> Result<()> {
+    let probe_meta = resolve_admitted_probe_metadata(base_assembly, spec.analysis)
+        .map_err(|e| Failure::refused(e.code, e.what))?;
+
+    if let Some(obj) = spec.objective.as_mut() {
+        let (unit, dims) = resolve_probe_stat_unit(
+            &probe_meta,
+            &base_assembly.name,
+            spec.analysis,
+            &obj.probe,
+            obj.stat,
+        )?;
+        obj.resolved_unit = unit;
+        obj.resolved_dims = dims;
+        if let Some(target) = obj.target {
+            check_qty_against_probe(
+                "objective :target",
+                &obj.probe,
+                obj.stat,
+                &obj.resolved_unit,
+                obj.resolved_dims,
+                target,
+                obj.target_text.as_deref(),
+            )?;
+        }
+    }
+
+    for c in &mut spec.constraints {
+        let (unit, dims) = resolve_probe_stat_unit(
+            &probe_meta,
+            &base_assembly.name,
+            spec.analysis,
+            &c.probe,
+            c.stat,
+        )?;
+        c.resolved_unit = unit;
+        c.resolved_dims = dims;
+        let role = format!("constraint `{}` :limit", c.name);
+        check_qty_against_probe(
+            &role,
+            &c.probe,
+            c.stat,
+            &c.resolved_unit,
+            c.resolved_dims,
+            c.limit,
+            c.limit_text.as_deref(),
+        )?;
+    }
+
+    if let Some(uq) = spec.uncertainty.as_mut() {
+        let (unit, dims) = resolve_probe_stat_unit(
+            &probe_meta,
+            &base_assembly.name,
+            spec.analysis,
+            &uq.probe,
+            uq.stat,
+        )?;
+        uq.resolved_unit = unit;
+        uq.resolved_dims = dims;
+        if let Some(req) = uq.requirement.as_mut() {
+            let (runit, rdims) = resolve_probe_stat_unit(
+                &probe_meta,
+                &base_assembly.name,
+                spec.analysis,
+                &req.probe,
+                req.stat,
+            )?;
+            req.resolved_unit = runit;
+            req.resolved_dims = rdims;
+            let role = format!("uncertainty requirement `{}` :limit", req.id);
+            check_qty_against_probe(
+                &role,
+                &req.probe,
+                req.stat,
+                &req.resolved_unit,
+                req.resolved_dims,
+                req.limit,
+                req.limit_text.as_deref(),
+            )?;
+        }
+    }
+
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -660,9 +912,12 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                         ));
                     }
                 };
-                let target = match kw.get("target") {
-                    Some(n) => Some(as_qty_or_dimless(n, "objective :target")?),
-                    None => None,
+                let (target, target_text) = match kw.get("target") {
+                    Some(n) => {
+                        let (q, txt) = as_qty_or_dimless_with_text(n, "objective :target")?;
+                        (Some(q), txt)
+                    }
+                    None => (None, None),
                 };
                 if sense == ObjectiveSense::Target && target.is_none() {
                     return Err(Failure::refused(
@@ -675,6 +930,9 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                     stat,
                     sense,
                     target,
+                    target_text,
+                    resolved_unit: String::new(),
+                    resolved_dims: None,
                 });
             }
             "constraint" => {
@@ -699,13 +957,17 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                     req(&kw, "relation", &cname)?,
                     "constraint :relation",
                 )?)?;
-                let limit = as_qty_or_dimless(req(&kw, "limit", &cname)?, "constraint :limit")?;
+                let (limit, limit_text) =
+                    as_qty_or_dimless_with_text(req(&kw, "limit", &cname)?, "constraint :limit")?;
                 constraints.push(ConstraintSpec {
                     name: cname,
                     probe,
                     stat,
                     relation,
                     limit,
+                    limit_text,
+                    resolved_unit: String::new(),
+                    resolved_dims: None,
                 });
             }
             "optimizer" => {
@@ -859,6 +1121,8 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                     method,
                     probe,
                     stat,
+                    resolved_unit: String::new(),
+                    resolved_dims: None,
                     samples,
                     replicates,
                     alpha,
@@ -1178,13 +1442,17 @@ fn parse_uq_requirement(node: &Node) -> Result<UqRequirementSpec> {
         req(&kw, "relation", &id)?,
         "requirement :relation",
     )?)?;
-    let limit = as_qty_or_dimless(req(&kw, "limit", &id)?, "requirement :limit")?;
+    let (limit, limit_text) =
+        as_qty_or_dimless_with_text(req(&kw, "limit", &id)?, "requirement :limit")?;
     Ok(UqRequirementSpec {
         id,
         probe,
         stat,
         relation,
         limit,
+        limit_text,
+        resolved_unit: String::new(),
+        resolved_dims: None,
     })
 }
 
@@ -1380,11 +1648,17 @@ fn as_qty(n: &Node, ctx: &str) -> Result<QtyAny> {
 }
 
 fn as_qty_or_dimless(n: &Node, ctx: &str) -> Result<QtyAny> {
-    match n.kind {
-        NodeKind::Qty { value, dims, .. } if value.is_finite() => Ok(QtyAny::new(value, dims)),
-        NodeKind::Float(f) if f.is_finite() => Ok(QtyAny::dimensionless(f)),
+    Ok(as_qty_or_dimless_with_text(n, ctx)?.0)
+}
+
+fn as_qty_or_dimless_with_text(n: &Node, ctx: &str) -> Result<(QtyAny, Option<String>)> {
+    match &n.kind {
+        NodeKind::Qty { value, dims, text } if value.is_finite() => {
+            Ok((QtyAny::new(*value, *dims), Some(text.clone())))
+        }
+        NodeKind::Float(f) if f.is_finite() => Ok((QtyAny::dimensionless(*f), None)),
         #[allow(clippy::cast_precision_loss)]
-        NodeKind::Int(i) => Ok(QtyAny::dimensionless(i as f64)),
+        NodeKind::Int(i) => Ok((QtyAny::dimensionless(*i as f64), None)),
         _ => Err(Failure::refused(
             "cli-assembly-study-admit",
             format!("{ctx}: expected quantity or number"),
@@ -1405,5 +1679,92 @@ fn as_bytes(n: &Node, ctx: &str) -> Result<u64> {
             "cli-assembly-study-admit",
             format!("{ctx}: expected memory count like `512MiB`"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod unit_admission_tests {
+    use super::*;
+
+    #[test]
+    fn admit_study_source_in_memory_enforces_units_and_rescales_si() {
+        let asm_bytes = include_bytes!("../../../../examples/assemblies/srm1453_slab.fsim").to_vec();
+        let pack_bytes =
+            include_bytes!("../../../../examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk")
+                .to_vec();
+        let pack_hash = hash_bytes(&pack_bytes);
+        let base_src = include_str!("../../../../examples/studies/srm1453_slab_uq.fsim");
+
+        let admit_with = |src: &str| {
+            let catalog = PackCatalog::from_raw_bytes(&[pack_bytes.as_slice()]).unwrap();
+            let base_asm = admit_assembly_source(&asm_bytes, &catalog).unwrap();
+            admit_study_source_in_memory(
+                src,
+                asm_bytes.clone(),
+                vec![pack_bytes.clone()],
+                &[pack_hash],
+                Vec::new(),
+                base_asm,
+            )
+        };
+
+        // Valid W and convertible mW admit cleanly and produce identical canonical SI limit.
+        let ok_w = admit_with(base_src).expect("3.35W must admit");
+        let ok_mw =
+            admit_with(&base_src.replace(":limit 3.35W", ":limit 3350mW")).expect("3350mW must admit");
+        let req_w = ok_w.spec.uncertainty.as_ref().unwrap().requirement.as_ref().unwrap();
+        let req_mw = ok_mw.spec.uncertainty.as_ref().unwrap().requirement.as_ref().unwrap();
+        assert_eq!(req_w.resolved_unit, "W");
+        assert_eq!(req_mw.resolved_unit, "W");
+        assert!((req_w.limit.value - req_mw.limit.value).abs() < 1.0e-12);
+
+        // Wrong unit (3.35K) and missing unit (bare 3.35) refuse with named diagnostic and dims.
+        let err_k = admit_with(&base_src.replace(":limit 3.35W", ":limit 3.35K"))
+            .err()
+            .expect("3.35K must refuse");
+        assert_eq!(err_k.code, "cli-assembly-study-unit-mismatch");
+        assert!(err_k.message.contains("slab_heat_rate"), "{}", err_k.message);
+        assert!(err_k.message.contains("final"), "{}", err_k.message);
+        assert!(err_k.message.contains("[L=2, M=1, T=-3, Theta=0, I=0, N=0]"), "{}", err_k.message);
+        assert!(err_k.message.contains("[L=0, M=0, T=0, Theta=1, I=0, N=0]"), "{}", err_k.message);
+
+        let err_missing = admit_with(&base_src.replace(":limit 3.35W", ":limit 3.35"))
+            .err()
+            .expect("missing unit must refuse");
+        assert_eq!(err_missing.code, "cli-assembly-study-unit-mismatch");
+        assert!(err_missing.message.contains("missing unit"), "{}", err_missing.message);
+
+        // Unknown probe refuses before solve.
+        let err_unknown = admit_with(
+            &base_src.replace("\"slab_heat_rate\"", "\"nonexistent_probe\""),
+        )
+        .err()
+        .expect("unknown probe must refuse");
+        assert_eq!(err_unknown.code, "cli-assembly-study-probe-unknown");
+
+        // Affine degC is valid for absolute temperature (`final`), refused for temperature difference (`peak-to-peak`).
+        let temp_dims = Some(Dims([0, 0, 0, 1, 0, 0]));
+        let deg_c = QtyAny::new(283.15, Dims([0, 0, 0, 1, 0, 0]));
+        check_qty_against_probe(
+            "objective :target",
+            "t_probe",
+            ProbeStatistic::Final,
+            "K",
+            temp_dims,
+            deg_c,
+            Some("10degC"),
+        )
+        .expect("10degC is valid absolute temperature");
+        let err_deg_c = check_qty_against_probe(
+            "constraint :limit",
+            "t_probe",
+            ProbeStatistic::PeakToPeak,
+            "K",
+            temp_dims,
+            deg_c,
+            Some("10degC"),
+        )
+        .unwrap_err();
+        assert_eq!(err_deg_c.code, "cli-assembly-study-unit-mismatch");
     }
 }

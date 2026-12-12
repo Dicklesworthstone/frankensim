@@ -87,7 +87,7 @@ impl SnapshotCache {
                 .ok_or(("frankenscript-study-input",
                     "study snapshots exceed the program's declared input-storage allowance".into()))?;
             let prepared = PreparedStudyFile::load(&source, remaining)
-                .map_err(|error| ("frankenscript-study-input", error))?;
+                .map_err(|(code, error)| (code.unwrap_or("frankenscript-study-input"), error))?;
             check(&prepared)?;
             let used = self.used.checked_add(prepared.input_bytes()).filter(|value| *value <= self.limit)
                 .ok_or(("frankenscript-study-input", "study snapshot input-byte accounting exceeded the program allowance".into()))?;

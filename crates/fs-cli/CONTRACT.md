@@ -28,7 +28,19 @@ targeting any `.fsim` assembly through `study_assembly` (`driver =
 address named constant sources, primitive/spring/disk geometry dimensions,
 joint stiffness/damping, initial states, and discrete material-card packs;
 objectives and inequality constraints read declared probe QoIs (`final`, `max`,
-`min`, `beat-frequency`, `peak-to-peak`).
+`min`, `beat-frequency`, `peak-to-peak`). Before any solver runs or a writable
+ledger is opened (for `study`, FrankenScript `study.run`, and `--resume`
+reconstruction from retained bytes), admission lowers assembly metadata via
+`resolve_admitted_probe_metadata` and enforces physical dimension compatibility
+on every objective target, constraint limit, and uncertainty requirement
+threshold (`cli-assembly-study-unit-mismatch` naming probe, statistic, expected
+and actual dimensions; `cli-assembly-study-probe-unknown` for undeclared
+probes): `final`, `max`, `min`, and `peak-to-peak` inherit the probe's
+dimensions, `beat-frequency` requires cyclic frequency `Hz` (refusing `rad/s`
+and dimensionless values), valid SI prefix rescalings (`mm`, `mm/s`, `mW`,
+`kW`, `mHz`) and dimensionless quantities on dimensionless probes are
+preserved, and resolved units survive receipts, JSON/HTML reports, and
+format-9 `EvidencePackage` claims.
 
 Gradients come from `System::trajectory_adjoint` (transient, using
 boundary-backed constant sources via `with_boundary_backed_sources`) or

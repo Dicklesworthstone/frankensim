@@ -17,7 +17,7 @@ use fs_scenario::assembly::draft::{
 
 use super::spec::{
     AdmittedStudy, ConstraintSpec, Failure, ObjectiveSense, ObjectiveSpec, ProbeStatistic, Result,
-    VarTarget,
+    VarTarget, verify_runtime_unit_matches,
 };
 use crate::assembly_run::budget::EvaluatedQoiBudget;
 use crate::assembly_run::report::EvaluatedProbe;
@@ -45,6 +45,7 @@ pub(super) struct DesignEvalPoint {
     pub(super) objective_unit: String,
     pub(super) scalar_objective: f64,
     pub(super) constraint_values: Vec<f64>,
+    pub(super) constraint_units: Vec<String>,
     /// Positive value = violation (`val - limit` for AtMost, `limit - val` for AtLeast).
     pub(super) constraint_violations: Vec<f64>,
     pub(super) max_violation: f64,
@@ -760,15 +761,35 @@ pub(super) fn evaluate_design_point(
         &obj.probe,
         obj.stat,
     )?;
+    verify_runtime_unit_matches(
+        "objective",
+        &obj.probe,
+        obj.stat,
+        &obj.resolved_unit,
+        obj.resolved_dims,
+        &obj_unit,
+    )?;
     let (scalar_objective, _) = scalarize_objective(obj, raw_qoi);
 
     let mut c_vals = Vec::with_capacity(study.spec.constraints.len());
+    let mut c_units = Vec::with_capacity(study.spec.constraints.len());
     let mut c_viols = Vec::with_capacity(study.spec.constraints.len());
     let mut max_viol = 0.0_f64;
     for c in &study.spec.constraints {
-        let (v, _) = extract_probe_qoi(&outcome.probes, &outcome.trace.times_s, &c.probe, c.stat)?;
+        let (v, u) =
+            extract_probe_qoi(&outcome.probes, &outcome.trace.times_s, &c.probe, c.stat)?;
+        let role = format!("constraint `{}`", c.name);
+        verify_runtime_unit_matches(
+            &role,
+            &c.probe,
+            c.stat,
+            &c.resolved_unit,
+            c.resolved_dims,
+            &u,
+        )?;
         let g = constraint_residual(c, v);
         c_vals.push(v);
+        c_units.push(u);
         c_viols.push(g);
         max_viol = max_viol.max(g.max(0.0));
     }
@@ -779,6 +800,7 @@ pub(super) fn evaluate_design_point(
         objective_unit: obj_unit,
         scalar_objective,
         constraint_values: c_vals,
+        constraint_units: c_units,
         constraint_violations: c_viols,
         max_violation: max_viol,
         feasible: max_viol <= 1.0e-12,
@@ -877,5 +899,18 @@ pub(super) fn evaluate_uq_sample(
     let outcome = evaluate_admitted_assembly(&asm, study.spec.analysis)
         .map_err(|e| Failure::refused(e.code, e.what))?;
     let (val, unit) = extract_probe_qoi(&outcome.probes, &outcome.trace.times_s, probe, stat)?;
+    if let Some(uq) = study.spec.uncertainty.as_ref()
+        && uq.probe == probe
+        && uq.stat == stat
+    {
+        verify_runtime_unit_matches(
+            "uncertainty",
+            probe,
+            stat,
+            &uq.resolved_unit,
+            uq.resolved_dims,
+            &unit,
+        )?;
+    }
     Ok((val, unit, outcome.energy_residual_j))
 }

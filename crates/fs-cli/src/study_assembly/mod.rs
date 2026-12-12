@@ -56,8 +56,11 @@ pub(crate) struct PreparedStudy {
 }
 
 impl PreparedStudy {
-    pub(crate) fn load_path(path: &Path, input_limit: u64) -> std::result::Result<Self, String> {
-        let admitted = load_study_from_path(path, input_limit).map_err(|e| e.message)?;
+    pub(crate) fn load_path(
+        path: &Path,
+        input_limit: u64,
+    ) -> std::result::Result<Self, (&'static str, String)> {
+        let admitted = load_study_from_path(path, input_limit).map_err(|e| (e.code, e.message))?;
         Ok(Self { admitted })
     }
 
@@ -349,9 +352,50 @@ fn persist_design_study(
             .join(", ")
     });
     let final_kkt = ckpt.iterates.last().and_then(|r| r.kkt_residual);
+    let obj_probe = a
+        .spec
+        .objective
+        .as_ref()
+        .map_or("", |o| o.probe.as_str());
+    let obj_stat = a
+        .spec
+        .objective
+        .as_ref()
+        .map_or("", |o| o.stat.as_str());
+    let obj_unit = ckpt
+        .best_point
+        .as_ref()
+        .map(|b| b.objective_unit.as_str())
+        .or_else(|| a.spec.objective.as_ref().map(|o| o.resolved_unit.as_str()))
+        .unwrap_or("SI");
+    let mut constraints_meta_json = String::from("[");
+    let mut constraints_claim_summary = Vec::with_capacity(a.spec.constraints.len());
+    for (i, c) in a.spec.constraints.iter().enumerate() {
+        if i > 0 {
+            constraints_meta_json.push(',');
+        }
+        let cunit = ckpt
+            .best_point
+            .as_ref()
+            .and_then(|b| b.constraint_units.get(i))
+            .map(String::as_str)
+            .filter(|u| !u.is_empty())
+            .unwrap_or(c.resolved_unit.as_str());
+        let _ = write!(
+            constraints_meta_json,
+            "{{\"name\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"limit\":{}}}",
+            quoted(&c.name),
+            quoted(&c.probe),
+            quoted(c.stat.as_str()),
+            quoted(cunit),
+            fmt_f64_json(c.limit.value),
+        );
+        constraints_claim_summary.push(format!("{}:{cunit}", c.name));
+    }
+    constraints_meta_json.push(']');
 
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"gradient_verification\":{gv_json},\"iterations_completed\":{},\"evaluations_used\":{},\"final_kkt_residual\":{},\"best_design\":{best_json},\"optimum_qoi_budget\":{optimum_budget_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},\"constraints\":{constraints_meta_json},\"gradient_verification\":{gv_json},\"iterations_completed\":{},\"evaluations_used\":{},\"final_kkt_residual\":{},\"best_design\":{best_json},\"optimum_qoi_budget\":{optimum_budget_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
         quoted(out.status),
@@ -360,6 +404,9 @@ fn persist_design_study(
         ckpt.adjoint_refusal_reason
             .as_deref()
             .map_or_else(|| "null".to_owned(), quoted),
+        quoted(obj_probe),
+        quoted(obj_stat),
+        quoted(obj_unit),
         ckpt.completed_iters,
         ckpt.evals_used,
         opt_f64_json(final_kkt),
@@ -377,8 +424,13 @@ fn persist_design_study(
         .as_ref()
         .and_then(|b| b.energy_residual_j)
         .map_or(0.0, f64::abs);
+    let constraints_claim = if constraints_claim_summary.is_empty() {
+        "none".to_owned()
+    } else {
+        constraints_claim_summary.join(", ")
+    };
     let claim_stmt = format!(
-        "Assembly design study `{}` status={} solver={} stop={} iters={} evals={} kkt={} verdict=[{}] trace={}. {NO_CLAIM}",
+        "Assembly design study `{}` status={} solver={} stop={} objective={obj_probe}.{obj_stat}[{obj_unit}] constraints=[{constraints_claim}] iters={} evals={} kkt={} verdict=[{}] trace={}. {NO_CLAIM}",
         a.spec.name,
         out.status,
         ckpt.solver_used,
@@ -498,9 +550,15 @@ fn persist_uq_study(
         .as_ref()
         .and_then(|u| u.requirement.as_ref())
         .map_or_else(|| "null".to_owned(), |r| quoted(&r.id));
+    let req_unit_json = a
+        .spec
+        .uncertainty
+        .as_ref()
+        .and_then(|u| u.requirement.as_ref())
+        .map_or_else(|| "null".to_owned(), |r| quoted(&r.resolved_unit));
 
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"uncertainty\",\"name\":{},\"study_id\":{},\"status\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"requirement_id\":{req_id_json},\"parameters\":{params_json},\"samples_completed\":{},\"samples_planned\":{},\"mean\":{},\"std_dev\":{},\"standard_error\":{},\"min\":{},\"max\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"compliance_prob\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"max_energy_residual_j\":{},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"uncertainty\",\"name\":{},\"study_id\":{},\"status\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"requirement_id\":{req_id_json},\"requirement_unit\":{req_unit_json},\"parameters\":{params_json},\"samples_completed\":{},\"samples_planned\":{},\"mean\":{},\"std_dev\":{},\"standard_error\":{},\"min\":{},\"max\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"compliance_prob\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"max_energy_residual_j\":{},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
         quoted(out.status),
@@ -523,8 +581,18 @@ fn persist_uq_study(
         quoted(&trace_hash),
         quoted(NO_CLAIM),
     );
+    let req_label = a
+        .spec
+        .uncertainty
+        .as_ref()
+        .and_then(|u| u.requirement.as_ref())
+        .map_or_else(
+            || "none".to_owned(),
+            |r| format!("{}({}.{}[{}])", r.id, r.probe, r.stat.as_str(), r.resolved_unit),
+        );
+
     let report_html = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly UQ study: {}</title><body><h1>Assembly uncertainty study: {}</h1><p>Status: {}. Method: {}. Probe: {}.{} [{}]. Samples: {}/{}.</p><p>Mean: {:.6e}, Std: {:.6e}, Range: [{:.6e}, {:.6e}], Pass prob: {}.</p><p>Anytime CS: {}</p><p>{}</p><p>Trace: {}</p></body></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly UQ study: {}</title><body><h1>Assembly uncertainty study: {}</h1><p>Status: {}. Method: {}. Probe: {}.{} [{}]. Requirement: {}. Samples: {}/{}.</p><p>Mean: {:.6e}, Std: {:.6e}, Range: [{:.6e}, {:.6e}], Pass prob: {}.</p><p>Anytime CS: {}</p><p>{}</p><p>Trace: {}</p></body></html>",
         escape_html(&a.spec.name),
         escape_html(&a.spec.name),
         escape_html(out.status),
@@ -532,6 +600,7 @@ fn persist_uq_study(
         escape_html(&out.probe),
         escape_html(&out.stat),
         escape_html(&out.unit),
+        escape_html(&req_label),
         out.samples_completed,
         out.samples_planned,
         out.mean,
@@ -552,11 +621,12 @@ fn persist_uq_study(
     package = package.with_claim(Claim::estimated(
         "assembly.uncertainty-study",
         format!(
-            "Assembly UQ study `{}` method={} probe={}.{} samples={}/{} mean={:.6e} std={:.6e} cs={cs_json} trace={trace_hash}. {NO_CLAIM}",
+            "Assembly UQ study `{}` method={} probe={}.{} unit={} requirement={req_label} samples={}/{} mean={:.6e} std={:.6e} cs={cs_json} trace={trace_hash}. {NO_CLAIM}",
             a.spec.name,
             out.method,
             out.probe,
             out.stat,
+            out.unit,
             out.samples_completed,
             out.samples_planned,
             out.mean,
@@ -763,13 +833,45 @@ fn build_design_html(
                 .map_or_else(|| "n/a".to_owned(), |k| format!("{k:.3e}"))
         );
     }
+    let obj_label = a.spec.objective.as_ref().map_or_else(
+        || "n/a".to_owned(),
+        |o| {
+            let u = ckpt
+                .best_point
+                .as_ref()
+                .map_or(o.resolved_unit.as_str(), |b| b.objective_unit.as_str());
+            format!("{}.{} [{u}]", o.probe, o.stat.as_str())
+        },
+    );
+    let constraints_html = if a.spec.constraints.is_empty() {
+        "none".to_owned()
+    } else {
+        a.spec
+            .constraints
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let u = ckpt
+                    .best_point
+                    .as_ref()
+                    .and_then(|b| b.constraint_units.get(i))
+                    .map(String::as_str)
+                    .filter(|u| !u.is_empty())
+                    .unwrap_or(c.resolved_unit.as_str());
+                format!("{}:{}.{} [{u}]", c.name, c.probe, c.stat.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Status: {}. Solver: {}. Stop: {}. Iterations: {}. Evaluations: {}.</p><p>Optimum verdict table: {}</p><p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Status: {}. Solver: {}. Stop: {}. Objective: {}. Constraints: {}. Iterations: {}. Evaluations: {}.</p><p>Optimum verdict table: {}</p><p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
         escape_html(&a.spec.name),
         escape_html(&a.spec.name),
         escape_html(out.status),
         escape_html(&ckpt.solver_used),
         escape_html(&out.stop_reason),
+        escape_html(&obj_label),
+        escape_html(&constraints_html),
         ckpt.completed_iters,
         ckpt.evals_used,
         escape_html(verdicts.unwrap_or("none")),
@@ -1067,15 +1169,28 @@ fn serialize_gradient_verification(v: &VerifiedGradientRecord) -> String {
     )
 }
 
+fn fmt_str_vec(xs: &[String]) -> String {
+    let mut out = String::from("[");
+    for (i, s) in xs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&quoted(s));
+    }
+    out.push(']');
+    out
+}
+
 fn serialize_design_point(p: &DesignEvalPoint) -> String {
     format!(
-        "{{\"x\":{},\"discrete\":{},\"raw_objective_qoi\":{},\"objective_unit\":{},\"scalar_objective\":{},\"constraint_values\":{},\"constraint_violations\":{},\"max_violation\":{},\"feasible\":{},\"energy_residual_j\":{},\"steps\":{},\"plan_hash\":{}}}",
+        "{{\"x\":{},\"discrete\":{},\"raw_objective_qoi\":{},\"objective_unit\":{},\"scalar_objective\":{},\"constraint_values\":{},\"constraint_units\":{},\"constraint_violations\":{},\"max_violation\":{},\"feasible\":{},\"energy_residual_j\":{},\"steps\":{},\"plan_hash\":{}}}",
         fmt_f64_vec(&p.x),
         fmt_usize_vec(&p.discrete),
         fmt_f64_json(p.raw_objective_qoi),
         quoted(&p.objective_unit),
         fmt_f64_json(p.scalar_objective),
         fmt_f64_vec(&p.constraint_values),
+        fmt_str_vec(&p.constraint_units),
         fmt_f64_vec(&p.constraint_violations),
         fmt_f64_json(p.max_violation),
         p.feasible,
@@ -1204,6 +1319,16 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
             objective_unit: bp.str_field("objective_unit").unwrap_or("SI").to_owned(),
             scalar_objective: parse_f64_field(bp, "scalar_objective")?,
             constraint_values: parse_f64_arr(bp, "constraint_values")?,
+            constraint_units: bp
+                .get("constraint_units")
+                .and_then(JsonValue::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(JsonValue::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
             constraint_violations: parse_f64_arr(bp, "constraint_violations")?,
             max_violation: parse_f64_field(bp, "max_violation")?,
             feasible: parse_bool_field(bp, "feasible"),

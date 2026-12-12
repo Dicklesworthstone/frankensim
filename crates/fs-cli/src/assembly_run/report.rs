@@ -30,6 +30,7 @@ pub(crate) const ASSEMBLY_PROBE_SCHEMA: &str = "frankensim.cli.assembly-probe.v1
 pub(crate) const ASSEMBLY_REPORT_SCHEMA: &str = "frankensim.cli.assembly-report.v1";
 
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
+const TIME: Dims = Dims([0, 0, 1, 0, 0, 0]);
 const VELOCITY: Dims = Dims([1, 0, -1, 0, 0, 0]);
 const TEMPERATURE: Dims = Dims([0, 0, 0, 1, 0, 0]);
 const ANGULAR_VELOCITY: Dims = Dims([0, 0, -1, 0, 0, 0]);
@@ -40,6 +41,52 @@ const ENERGY: Dims = Dims([2, 1, -2, 0, 0, 0]);
 const FORCE: Dims = Dims([1, 1, -2, 0, 0, 0]);
 
 pub(crate) use fs_fsim::{UNIT_DIMS, dims_to_unit};
+
+/// Map a canonical emitted probe unit label back to its SI base dimensions.
+pub(crate) fn dims_for_unit_label(u: &str) -> Option<Dims> {
+    if u == "Hz" {
+        return Some(ANGULAR_VELOCITY);
+    }
+    if u == "rad" {
+        return Some(Dims::NONE);
+    }
+    UNIT_DIMS.iter().find(|(k, _)| *k == u).map(|(_, d)| *d)
+}
+
+/// Resolve the canonical emitted `(unit, dims)` of a declared assembly probe,
+/// matching the exact lowering rules used by [`evaluate_probes`].
+pub(crate) fn probe_unit_and_dims(p: &ProbeDecl) -> Option<(&'static str, Dims)> {
+    match &p.kind {
+        ProbeKind::Thermocouple { .. } => Some(("K", TEMPERATURE)),
+        ProbeKind::Timing { threshold, .. } => {
+            if threshold.dims == TEMPERATURE
+                || threshold.dims == LENGTH
+                || threshold.dims == VELOCITY
+            {
+                Some(("s", TIME))
+            } else {
+                None
+            }
+        }
+        ProbeKind::Microphone { .. } => Some(("Pa", PRESSURE)),
+        ProbeKind::StrainGauge { .. } => None,
+        ProbeKind::FieldQuantity { quantity, .. } => match (quantity.name.as_str(), quantity.dims) {
+            ("position" | "displacement", d) if d == LENGTH => Some(("m", LENGTH)),
+            ("velocity", d) if d == VELOCITY => Some(("m/s", VELOCITY)),
+            ("angle", d) if d == Dims::NONE => Some(("rad", Dims::NONE)),
+            ("angular-velocity", d) if d == ANGULAR_VELOCITY => Some(("rad/s", ANGULAR_VELOCITY)),
+            ("temperature", d) if d == TEMPERATURE => Some(("K", TEMPERATURE)),
+            ("heat_rate", d) if d == POWER => Some(("W", POWER)),
+            ("pressure", d) if d == PRESSURE => Some(("Pa", PRESSURE)),
+            ("volume", d) if d == VOLUME => Some(("m^3", VOLUME)),
+            ("internal-energy", d) if d == ENERGY => Some(("J", ENERGY)),
+            ("thrust", d) if d == FORCE => Some(("N", FORCE)),
+            ("aerodynamic-torque", d) if d == ENERGY => Some(("N*m", ENERGY)),
+            ("induced-velocity", d) if d == VELOCITY => Some(("m/s", VELOCITY)),
+            (name, dims) => motion_component(name, dims).map(|(_, u)| (u, dims)),
+        },
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EntitySample {

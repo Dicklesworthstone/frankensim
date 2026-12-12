@@ -643,3 +643,519 @@ fn assembly_study_accepts_leading_semicolon_comments_and_blank_lines() {
         out.stdout
     );
 }
+
+fn rewrite_assembly_paths(root: &Path, src: &str) -> String {
+    src.replace(
+        "\"../assemblies/",
+        &format!("\"{}/examples/assemblies/", root.display()),
+    )
+}
+
+fn extract_f64_after(json: &str, marker: &str) -> f64 {
+    let pos = json
+        .rfind(marker)
+        .unwrap_or_else(|| panic!("missing `{marker}` in {json}"))
+        + marker.len();
+    let rest = &json[pos..];
+    let end = rest
+        .find([',', '}', ']'])
+        .unwrap_or_else(|| panic!("missing delimiter after `{marker}` in {rest}"));
+    rest[..end]
+        .parse::<f64>()
+        .unwrap_or_else(|e| panic!("bad f64 `{}`: {e}", &rest[..end]))
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn oscillator_target_and_velocity_constraint_units_admit_rescale_refuse_and_survive_export() {
+    let root = repo_root();
+    let dir = scratch_dir("unit-osc-vel");
+    let base = rewrite_assembly_paths(
+        &root,
+        &std::fs::read_to_string(root.join("examples/studies/forced_oscillator_adjoint.fsim"))
+            .unwrap(),
+    );
+
+    // 1. Wrong and missing units on oscillator target (`mass_pos`, expected `m`) and velocity
+    //    constraint (`mass_vel`, expected `m/s`) refuse before solve or DB creation.
+    let bad_cases = [
+        (
+            "target_wrong_kelvin",
+            base.replace(":target 0.009m", ":target 0.009K"),
+            "mass_pos",
+            "final",
+            "[L=1, M=0, T=0, Theta=0, I=0, N=0]",
+            "[L=0, M=0, T=0, Theta=1, I=0, N=0]",
+        ),
+        (
+            "target_missing_unit",
+            base.replace(":target 0.009m", ":target 0.009"),
+            "mass_pos",
+            "final",
+            "[L=1, M=0, T=0, Theta=0, I=0, N=0]",
+            "[L=0, M=0, T=0, Theta=0, I=0, N=0]",
+        ),
+        (
+            "vel_wrong_meters",
+            base.replace(":limit 0.32m/s", ":limit 0.32m"),
+            "mass_vel",
+            "final",
+            "[L=1, M=0, T=-1, Theta=0, I=0, N=0]",
+            "[L=1, M=0, T=0, Theta=0, I=0, N=0]",
+        ),
+        (
+            "vel_missing_unit",
+            base.replace(":limit 0.32m/s", ":limit 0.32"),
+            "mass_vel",
+            "final",
+            "[L=1, M=0, T=-1, Theta=0, I=0, N=0]",
+            "[L=0, M=0, T=0, Theta=0, I=0, N=0]",
+        ),
+    ];
+    for (tag, src, probe, stat, exp_dims, act_dims) in bad_cases {
+        let sp = dir.join(format!("{tag}.fsim"));
+        let db = dir.join(format!("{tag}.db"));
+        std::fs::write(&sp, src).unwrap();
+        let out = run_cli(&[
+            "frankensim",
+            "--json",
+            "study",
+            sp.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ]);
+        assert_eq!(out.exit_code, exit::REFUSED, "{tag}: out={} err={}", out.stdout, out.stderr);
+        let diag = format!("{} {}", out.stdout, out.stderr);
+        assert!(diag.contains("cli-assembly-study-unit-mismatch"), "{tag}: {diag}");
+        assert!(diag.contains(probe), "{tag}: missing probe `{probe}` in {diag}");
+        assert!(diag.contains(stat), "{tag}: missing stat `{stat}` in {diag}");
+        assert!(diag.contains(exp_dims), "{tag}: missing expected dims {exp_dims} in {diag}");
+        assert!(diag.contains(act_dims), "{tag}: missing actual dims {act_dims} in {diag}");
+        assert!(!db.exists(), "{tag}: bad admission must never create ledger DB");
+        assert!(!out.stdout.contains("\"status\":\"ok\""), "{tag}: {}", out.stdout);
+    }
+
+    // 2. Extrema (`max`, `min`) and range (`peak-to-peak`) inherit probe dimensions (`m`).
+    for stat in ["max", "min", "peak-to-peak"] {
+        let src = base
+            .replace(":probe \"mass_pos\" :stat final", &format!(":probe \"mass_pos\" :stat {stat}"))
+            .replace(":target 0.009m", ":target 0.009K");
+        let sp = dir.join(format!("stat_{stat}_bad.fsim"));
+        let db = dir.join(format!("stat_{stat}_bad.db"));
+        std::fs::write(&sp, src).unwrap();
+        let out = run_cli(&[
+            "frankensim",
+            "--json",
+            "study",
+            sp.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ]);
+        assert_eq!(out.exit_code, exit::REFUSED, "{stat}: {}", out.stderr);
+        let diag = format!("{} {}", out.stdout, out.stderr);
+        assert!(diag.contains("cli-assembly-study-unit-mismatch"), "{stat}: {diag}");
+        assert!(diag.contains("mass_pos") && diag.contains(stat), "{stat}: {diag}");
+        assert!(!db.exists(), "{stat}: bad admission must not create ledger DB");
+    }
+
+    // 3. Valid SI (`0.009m`, `0.32m/s`) and convertible SI (`9mm`, `320mm/s`) produce
+    //    identical SI optima, and emitted units survive `report` (JSON + HTML) and `package`.
+    let valid_path = dir.join("valid_si.fsim");
+    let valid_db = dir.join("valid_si.db");
+    std::fs::write(&valid_path, &base).unwrap();
+    let valid_out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        valid_path.to_str().unwrap(),
+        valid_db.to_str().unwrap(),
+    ]);
+    assert_eq!(valid_out.exit_code, exit::SUCCESS, "valid failed: {}", valid_out.stderr);
+
+    let conv_src = base
+        .replace(":target 0.009m", ":target 9mm")
+        .replace(":limit 0.32m/s", ":limit 320mm/s");
+    let conv_path = dir.join("convertible_si.fsim");
+    let conv_db = dir.join("convertible_si.db");
+    std::fs::write(&conv_path, &conv_src).unwrap();
+    let conv_out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        conv_path.to_str().unwrap(),
+        conv_db.to_str().unwrap(),
+    ]);
+    assert_eq!(conv_out.exit_code, exit::SUCCESS, "convertible failed: {}", conv_out.stderr);
+    let q_valid = extract_f64_after(&valid_out.stdout, "\"raw_objective_qoi\":");
+    let q_conv = extract_f64_after(&conv_out.stdout, "\"raw_objective_qoi\":");
+    assert!(
+        (q_valid - q_conv).abs() <= 1.0e-10,
+        "convertible 9mm + 320mm/s must match 0.009m + 0.32m/s within 1e-10: {q_valid} vs {q_conv}"
+    );
+
+    let run_id = extract_str(&conv_out.stdout, "run");
+    let rep = run_cli(&[
+        "frankensim",
+        "--json",
+        "report",
+        &run_id,
+        conv_db.to_str().unwrap(),
+    ]);
+    assert_eq!(rep.exit_code, exit::SUCCESS, "report failed: {}", rep.stderr);
+    let rep_json = std::fs::read_to_string(extract_str(&rep.stdout, "report_json")).unwrap();
+    let rep_html = std::fs::read_to_string(extract_str(&rep.stdout, "report_html")).unwrap();
+    assert!(rep_json.contains("\"objective_unit\":\"m\""), "{rep_json}");
+    assert!(rep_json.contains("\"constraint_units\":[\"m/s\"]"), "{rep_json}");
+    assert!(
+        rep_json.contains("\"name\":\"final_vel_cap\",\"probe\":\"mass_vel\",\"stat\":\"final\",\"unit\":\"m/s\""),
+        "{rep_json}"
+    );
+    assert!(rep_html.contains("mass_pos.final [m]"), "{rep_html}");
+    assert!(rep_html.contains("final_vel_cap:mass_vel.final [m/s]"), "{rep_html}");
+
+    let pkg = run_cli(&[
+        "frankensim",
+        "--json",
+        "package",
+        &run_id,
+        conv_db.to_str().unwrap(),
+    ]);
+    assert_eq!(pkg.exit_code, exit::SUCCESS, "package failed: {}", pkg.stderr);
+    assert!(pkg.stdout.contains("\"checker\":\"pass\""), "{}", pkg.stdout);
+    let pkg_json = std::fs::read_to_string(extract_str(&pkg.stdout, "package")).unwrap();
+    assert!(pkg_json.contains("objective=mass_pos.final[m]"), "{pkg_json}");
+    assert!(pkg_json.contains("constraints=[final_vel_cap:m/s]"), "{pkg_json}");
+}
+
+#[test]
+fn srm_heat_limit_units_refuse_kelvin_and_missing_rescale_mw_and_survive_export() {
+    let root = repo_root();
+    let dir = scratch_dir("unit-srm-heat");
+    let base = rewrite_assembly_paths(
+        &root,
+        &std::fs::read_to_string(root.join("examples/studies/srm1453_slab_uq.fsim")).unwrap(),
+    )
+    .replace(":samples 128", ":samples 8");
+
+    // 1. Changing 3.35W to 3.35K or bare 3.35 MUST refuse before solve or DB creation.
+    for (tag, repl, act_dims) in [
+        ("kelvin", ":limit 3.35K", "[L=0, M=0, T=0, Theta=1, I=0, N=0]"),
+        ("missing", ":limit 3.35", "[L=0, M=0, T=0, Theta=0, I=0, N=0]"),
+    ] {
+        let sp = dir.join(format!("srm_{tag}.fsim"));
+        let db = dir.join(format!("srm_{tag}.db"));
+        std::fs::write(&sp, base.replace(":limit 3.35W", repl)).unwrap();
+        let out = run_cli(&[
+            "frankensim",
+            "--json",
+            "study",
+            sp.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ]);
+        assert_eq!(out.exit_code, exit::REFUSED, "{tag}: {}", out.stderr);
+        let diag = format!("{} {}", out.stdout, out.stderr);
+        assert!(diag.contains("cli-assembly-study-unit-mismatch"), "{tag}: {diag}");
+        assert!(diag.contains("slab_heat_rate"), "{tag}: {diag}");
+        assert!(diag.contains("final"), "{tag}: {diag}");
+        assert!(diag.contains("[L=2, M=1, T=-3, Theta=0, I=0, N=0]"), "{tag}: {diag}");
+        assert!(diag.contains(act_dims), "{tag}: {diag}");
+        assert!(!db.exists(), "{tag}: bad SRM admission must never create ledger DB");
+    }
+
+    // 2. Convertible SI (`3350mW` and `0.00335kW`) match `3.35W` and preserve `W` through report + package.
+    for (tag, repl) in [("valid_w", ":limit 3.35W"), ("conv_mw", ":limit 3350mW"), ("conv_kw", ":limit 0.00335kW")] {
+        let sp = dir.join(format!("srm_{tag}.fsim"));
+        let db = dir.join(format!("srm_{tag}.db"));
+        std::fs::write(&sp, base.replace(":limit 3.35W", repl)).unwrap();
+        let out = run_cli(&[
+            "frankensim",
+            "--json",
+            "study",
+            sp.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ]);
+        assert_eq!(out.exit_code, exit::SUCCESS, "{tag} failed: {}", out.stderr);
+        assert!(
+            out.stdout.contains("\"compliance_prob\":1.00000000000000000e0"),
+            "{tag}: {}",
+            out.stdout
+        );
+        if tag == "conv_mw" {
+            let run_id = extract_str(&out.stdout, "run");
+            let rep = run_cli(&[
+                "frankensim",
+                "--json",
+                "report",
+                &run_id,
+                db.to_str().unwrap(),
+            ]);
+            assert_eq!(rep.exit_code, exit::SUCCESS, "report failed: {}", rep.stderr);
+            let rep_json = std::fs::read_to_string(extract_str(&rep.stdout, "report_json")).unwrap();
+            let rep_html = std::fs::read_to_string(extract_str(&rep.stdout, "report_html")).unwrap();
+            assert!(rep_json.contains("\"unit\":\"W\""), "{rep_json}");
+            assert!(rep_json.contains("\"requirement_unit\":\"W\""), "{rep_json}");
+            assert!(rep_html.contains("slab_heat_rate.final [W]"), "{rep_html}");
+            assert!(rep_html.contains("slab_heat_limit(slab_heat_rate.final[W])"), "{rep_html}");
+
+            let pkg = run_cli(&[
+                "frankensim",
+                "--json",
+                "package",
+                &run_id,
+                db.to_str().unwrap(),
+            ]);
+            assert_eq!(pkg.exit_code, exit::SUCCESS, "package failed: {}", pkg.stderr);
+            assert!(pkg.stdout.contains("\"checker\":\"pass\""), "{}", pkg.stdout);
+            let pkg_json = std::fs::read_to_string(extract_str(&pkg.stdout, "package")).unwrap();
+            assert!(pkg_json.contains("unit=W"), "{pkg_json}");
+            assert!(pkg_json.contains("requirement=slab_heat_limit(slab_heat_rate.final[W])"), "{pkg_json}");
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn beat_frequency_dimensionless_study_run_and_retained_resume_enforce_units() {
+    let root = repo_root();
+    let dir = scratch_dir("unit-freq-script-resume");
+
+    // 1. Beat frequency is Hz: reject K, rad, rad/s (2*pi mismatch), and missing unit; accept 4000mHz.
+    let hairspring = rewrite_assembly_paths(
+        &root,
+        &std::fs::read_to_string(root.join("examples/studies/hairspring_rate_study.fsim")).unwrap(),
+    );
+    for (tag, repl) in [
+        ("beat_kelvin", ":target 4.0K"),
+        ("beat_rad", ":target 4.0rad"),
+        ("beat_rad_s", ":target 4.0rad/s"),
+        ("beat_deg_s", ":target 180deg/s"),
+        ("beat_missing", ":target 4.0"),
+    ] {
+        let sp = dir.join(format!("{tag}.fsim"));
+        let db = dir.join(format!("{tag}.db"));
+        std::fs::write(&sp, hairspring.replace(":target 4.0Hz", repl)).unwrap();
+        let out = run_cli(&[
+            "frankensim",
+            "--json",
+            "study",
+            sp.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ]);
+        assert_eq!(out.exit_code, exit::REFUSED, "{tag}: {}", out.stderr);
+        let diag = format!("{} {}", out.stdout, out.stderr);
+        assert!(diag.contains("cli-assembly-study-unit-mismatch"), "{tag}: {diag}");
+        assert!(diag.contains("turn") && diag.contains("beat-frequency"), "{tag}: {diag}");
+        assert!(!db.exists(), "{tag}: bad beat-frequency admission must not create DB");
+    }
+    let beat_mhz = dir.join("beat_mhz.fsim");
+    let beat_mhz_db = dir.join("beat_mhz.db");
+    std::fs::write(
+        &beat_mhz,
+        hairspring
+            .replace(":target 4.0Hz", ":target 4000mHz")
+            .replace(":max-iters 20", ":max-iters 1")
+            .replace("(max-evals 24)", "(max-evals 4)"),
+    )
+    .unwrap();
+    let beat_ok = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        beat_mhz.to_str().unwrap(),
+        beat_mhz_db.to_str().unwrap(),
+        "--budget",
+        "1",
+    ]);
+    assert_eq!(beat_ok.exit_code, exit::SUCCESS, "4000mHz failed: {}", beat_ok.stderr);
+    assert!(beat_ok.stdout.contains("\"objective_unit\":\"Hz\""), "{}", beat_ok.stdout);
+
+    // 2. Dimensionless probes (`modal.damping_ratio`, unit `"1"`) accept bare dimensionless
+    //    values and reject dimensioned quantities (`0.05m`).
+    let gas = rewrite_assembly_paths(
+        &root,
+        &std::fs::read_to_string(root.join("examples/studies/gas_cavity_modal_tuning.fsim"))
+            .unwrap(),
+    )
+    .replace(":probe \"modal.frequency_hz\" :stat max :sense target :target 13.5Hz", ":probe \"modal.damping_ratio\" :stat max :sense target :target 0.05")
+    .replace(":max-iters 16", ":max-iters 1")
+    .replace("(max-evals 20)", "(max-evals 4)");
+    let dimless_ok_path = dir.join("dimless_ok.fsim");
+    let dimless_ok_db = dir.join("dimless_ok.db");
+    std::fs::write(&dimless_ok_path, &gas).unwrap();
+    let dimless_ok = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        dimless_ok_path.to_str().unwrap(),
+        dimless_ok_db.to_str().unwrap(),
+        "--budget",
+        "1",
+    ]);
+    assert_eq!(dimless_ok.exit_code, exit::SUCCESS, "dimless failed: {}", dimless_ok.stderr);
+    assert!(dimless_ok.stdout.contains("\"objective_unit\":\"1\""), "{}", dimless_ok.stdout);
+
+    let dimless_bad_path = dir.join("dimless_bad.fsim");
+    let dimless_bad_db = dir.join("dimless_bad.db");
+    std::fs::write(&dimless_bad_path, gas.replace(":target 0.05", ":target 0.05m")).unwrap();
+    let dimless_bad = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        dimless_bad_path.to_str().unwrap(),
+        dimless_bad_db.to_str().unwrap(),
+    ]);
+    assert_eq!(dimless_bad.exit_code, exit::REFUSED, "{}", dimless_bad.stderr);
+    let diag = format!("{} {}", dimless_bad.stdout, dimless_bad.stderr);
+    assert!(diag.contains("cli-assembly-study-unit-mismatch"), "{diag}");
+    assert!(diag.contains("modal.damping_ratio"), "{diag}");
+    assert!(!dimless_bad_db.exists());
+
+    // 3. FrankenScript `(study.run ...)` refuses bad units before creating the DB and accepts valid SI rescaling.
+    let srm_base = rewrite_assembly_paths(
+        &root,
+        &std::fs::read_to_string(root.join("examples/studies/srm1453_slab_uq.fsim")).unwrap(),
+    )
+    .replace(":samples 128", ":samples 8");
+    let bad_script_study = dir.join("srm_script_bad.fsim");
+    std::fs::write(&bad_script_study, srm_base.replace(":limit 3.35W", ":limit 3.35K")).unwrap();
+    let bad_prog = dir.join("run_bad.fs");
+    let bad_prog_db = dir.join("run_bad.db");
+    std::fs::write(
+        &bad_prog,
+        format!(
+            "(study \"unit-guard-program\" (seed 0x111204)\n\
+               (versions (constellation :lock \"2026-07\"))\n\
+               (budget (wall 60s) (mem 256MiB))\n\
+               (capability :cores 1 :mem 256MiB :wall 60s :ops (study.*))\n\
+               (study.run \"{}\"))\n",
+            bad_script_study.display()
+        ),
+    )
+    .unwrap();
+    let bad_prog_out = run_cli(&[
+        "frankensim",
+        "--json",
+        "run",
+        bad_prog.to_str().unwrap(),
+        bad_prog_db.to_str().unwrap(),
+    ]);
+    assert_eq!(bad_prog_out.exit_code, exit::REFUSED, "{}", bad_prog_out.stderr);
+    let pdiag = format!("{} {}", bad_prog_out.stdout, bad_prog_out.stderr);
+    assert!(pdiag.contains("cli-assembly-study-unit-mismatch"), "{pdiag}");
+    assert!(pdiag.contains("slab_heat_rate"), "{pdiag}");
+    assert!(!bad_prog_db.exists(), "study.run bad units must never create DB");
+
+    let good_script_study = dir.join("srm_script_mw.fsim");
+    std::fs::write(&good_script_study, srm_base.replace(":limit 3.35W", ":limit 3350mW")).unwrap();
+    let good_prog = dir.join("run_good.fs");
+    let good_prog_db = dir.join("run_good.db");
+    std::fs::write(
+        &good_prog,
+        format!(
+            "(study \"unit-good-program\" (seed 0x111204)\n\
+               (versions (constellation :lock \"2026-07\"))\n\
+               (budget (wall 60s) (mem 256MiB))\n\
+               (capability :cores 1 :mem 256MiB :wall 60s :ops (study.*))\n\
+               (study.run \"{}\"))\n",
+            good_script_study.display()
+        ),
+    )
+    .unwrap();
+    let good_prog_out = run_cli(&[
+        "frankensim",
+        "--json",
+        "run",
+        good_prog.to_str().unwrap(),
+        good_prog_db.to_str().unwrap(),
+    ]);
+    assert_eq!(good_prog_out.exit_code, exit::SUCCESS, "study.run 3350mW failed: {}", good_prog_out.stderr);
+
+    // 4. Reconstructing from retained ledger bytes (`study --resume`) enforces the exact same unit rules.
+    let fo_src = rewrite_assembly_paths(
+        &root,
+        &std::fs::read_to_string(root.join("examples/studies/forced_oscillator_adjoint.fsim"))
+            .unwrap(),
+    );
+    let fo_path = dir.join("fo_resume.fsim");
+    let fo_db = dir.join("fo_resume.db");
+    std::fs::write(&fo_path, &fo_src).unwrap();
+    let paused = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        fo_path.to_str().unwrap(),
+        fo_db.to_str().unwrap(),
+        "--budget",
+        "1",
+    ]);
+    assert_eq!(paused.exit_code, exit::SUCCESS, "{}", paused.stderr);
+    let paused_run = extract_str(&paused.stdout, "run");
+    let paused_hash = fs_blake3::ContentHash::from_hex(paused_run.strip_prefix("study-").unwrap()).unwrap();
+
+    // Synthesize a retained receipt pointing to a pre-fix study-source artifact whose target is 0.009K.
+    let ledger = fs_ledger::Ledger::open(fo_db.to_str().unwrap()).unwrap();
+    let orig_receipt_bytes = ledger
+        .get_artifact_bounded(&paused_hash, 16 * 1024 * 1024)
+        .unwrap()
+        .unwrap();
+    let orig_receipt_str = String::from_utf8(orig_receipt_bytes).unwrap();
+    let orig_src_hex = extract_str(&orig_receipt_str, "source");
+    let bad_retained_src = fo_src.replace(":target 0.009m", ":target 0.009K");
+    ledger.begin().unwrap();
+    let bad_src_art = ledger
+        .put_artifact("study-source", bad_retained_src.as_bytes(), None)
+        .unwrap();
+    let bad_receipt_str = orig_receipt_str.replace(&orig_src_hex, &bad_src_art.hash.to_hex());
+    let op = ledger
+        .begin_op(
+            None,
+            "{\"op\":\"legacy-retained-test\"}",
+            &fs_ledger::FiveExplicits {
+                seed: &0_u64.to_le_bytes(),
+                versions: "{}",
+                budget: "{}",
+                capability: "{}",
+            },
+            0,
+        )
+        .unwrap();
+    let bad_rec_art = ledger
+        .put_artifact("study-run-receipt", bad_receipt_str.as_bytes(), None)
+        .unwrap();
+    ledger
+        .link(op, &bad_rec_art.hash, fs_ledger::EdgeRole::Out)
+        .unwrap();
+    ledger.seal_artifact_output(&bad_rec_art.hash, op).unwrap();
+    ledger.record_metric(op, 1, "study.consumed_wall_s", 0.01).unwrap();
+    ledger
+        .finish_op(op, fs_ledger::OpOutcome::Ok, None, 1)
+        .unwrap();
+    ledger.commit().unwrap();
+    drop(ledger);
+
+    let bad_resume_ptr = format!("study-{}", bad_rec_art.hash.to_hex());
+    let ops_before = fs_ledger::Ledger::open(fo_db.to_str().unwrap())
+        .unwrap()
+        .visible_op_ids(fs_ledger::MAIN_BRANCH, None)
+        .unwrap()
+        .len();
+    let resumed_bad = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &bad_resume_ptr,
+        fo_db.to_str().unwrap(),
+    ]);
+    assert_eq!(resumed_bad.exit_code, exit::REFUSED, "{}", resumed_bad.stderr);
+    let rdiag = format!("{} {}", resumed_bad.stdout, resumed_bad.stderr);
+    assert!(rdiag.contains("cli-assembly-study-unit-mismatch"), "{rdiag}");
+    assert!(rdiag.contains("mass_pos") && rdiag.contains("final"), "{rdiag}");
+    let ops_after = fs_ledger::Ledger::open(fo_db.to_str().unwrap())
+        .unwrap()
+        .visible_op_ids(fs_ledger::MAIN_BRANCH, None)
+        .unwrap()
+        .len();
+    assert_eq!(
+        ops_before, ops_after,
+        "refused retained-bytes resume must not commit any new ledger op"
+    );
+}

@@ -62,7 +62,8 @@ fn admit_assembly_source(
 }
 use self::report::{
     AssemblyReportInputs, EntitySample, EvaluatedProbe, PROBE_SERIES_KIND, RunTrace,
-    build_assembly_report, dims_to_unit, evaluate_probes, plan_step_s,
+    build_assembly_report, dims_for_unit_label, dims_to_unit, evaluate_probes, plan_step_s,
+    probe_unit_and_dims,
 };
 use crate::cards::{CardPackKind, CardPackSet, RawCardPack};
 use crate::import::json_string;
@@ -1906,6 +1907,129 @@ fn turns(sys: &System, n: NodeId) -> bool {
     let rotational = Carrier::Power(PortKind::RotationalTorqueAngularVelocity);
     let spec = sys.port(n, "p").and_then(|p| sys.port_spec(p));
     spec.is_some_and(|s| s.carrier() == rotational)
+}
+
+/// Lowered probe metadata resolved without running any solver step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedProbeMeta {
+    pub(crate) unit: String,
+    pub(crate) dims: Option<fs_qty::Dims>,
+}
+
+/// Resolve available probe names, canonical emitted unit labels, and SI base
+/// dimensions directly from assembly lowering metadata without opening a
+/// ledger or executing a solve (`frankensim-rc-1109-root-3gc12.17.1`).
+pub(crate) fn resolve_admitted_probe_metadata(
+    admitted: &AdmittedAssembly,
+    analysis: AssemblyAnalysisMode,
+) -> Result<BTreeMap<String, ResolvedProbeMeta>, SolveRefusal> {
+    let lowered = lowering_registry_for(
+        admitted.precision,
+        FidelitySelectionPolicy::FirstRegistered,
+    )
+    .lower(&admitted.draft, &admitted.card_store)
+    .map_err(|e| {
+        staged_refusal(
+            "cli-assembly-lower",
+            "lower",
+            format!("lowering failed: {e}"),
+            "check assembly cards and domains",
+        )
+    })?;
+    let mut out = BTreeMap::new();
+    match analysis {
+        AssemblyAnalysisMode::Transient => {
+            for p in &admitted.draft.input().probes {
+                if let Some((unit, dims)) = probe_unit_and_dims(p) {
+                    out.insert(
+                        p.name.clone(),
+                        ResolvedProbeMeta {
+                            unit: unit.to_owned(),
+                            dims: Some(dims),
+                        },
+                    );
+                }
+            }
+        }
+        AssemblyAnalysisMode::Modal => {
+            let freq = fs_qty::Dims([0, 0, -1, 0, 0, 0]);
+            out.insert(
+                "modal.natural_rad_s".to_owned(),
+                ResolvedProbeMeta {
+                    unit: "rad/s".to_owned(),
+                    dims: Some(freq),
+                },
+            );
+            out.insert(
+                "modal.frequency_hz".to_owned(),
+                ResolvedProbeMeta {
+                    unit: "Hz".to_owned(),
+                    dims: Some(freq),
+                },
+            );
+            out.insert(
+                "modal.damping_ratio".to_owned(),
+                ResolvedProbeMeta {
+                    unit: "1".to_owned(),
+                    dims: Some(fs_qty::Dims::NONE),
+                },
+            );
+        }
+        AssemblyAnalysisMode::Harmonic => {
+            let smap = LoweredStateMap::from_lowered(&lowered);
+            let inputs = lowered.system.boundary_channels();
+            let dims = inputs
+                .first()
+                .and_then(|ch| lowered.system.port_spec(ch.port))
+                .and_then(PortSpec::input_dimensions)
+                .and_then(|in_d| smap.dims(0)?.checked_minus(in_d));
+            let unit = dims.and_then(dims_to_unit).unwrap_or("SI").to_owned();
+            out.insert(
+                "harmonic.transfer_magnitude".to_owned(),
+                ResolvedProbeMeta { unit, dims },
+            );
+        }
+        AssemblyAnalysisMode::Stationary => {
+            let smap = LoweredStateMap::from_lowered(&lowered);
+            out.insert(
+                "stationary.residual_norm".to_owned(),
+                ResolvedProbeMeta {
+                    unit: "SI".to_owned(),
+                    dims: None,
+                },
+            );
+            for (label, dims) in smap.slot_meta() {
+                let unit = dims.and_then(dims_to_unit).unwrap_or("SI").to_owned();
+                out.insert(
+                    format!("stationary.state.{label}"),
+                    ResolvedProbeMeta { unit, dims },
+                );
+            }
+            for p in &admitted.draft.input().probes {
+                if let ProbeKind::FieldQuantity {
+                    target, quantity, ..
+                } = &p.kind
+                    && quantity.name == "heat_rate"
+                    && quantity.dims == fs_qty::Dims([2, 1, -3, 0, 0, 0])
+                    && lowered.observers.contains_key(target)
+                {
+                    out.insert(
+                        p.name.clone(),
+                        ResolvedProbeMeta {
+                            unit: "W".to_owned(),
+                            dims: Some(quantity.dims),
+                        },
+                    );
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Re-export canonical emitted probe unit-to-dimension lookup for `study_assembly`.
+pub(crate) fn probe_label_dims(unit: &str) -> Option<fs_qty::Dims> {
+    dims_for_unit_label(unit)
 }
 
 /// Single-point evaluation output reused by `study_assembly` (`3gc12.11.12`).
