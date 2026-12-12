@@ -15,8 +15,12 @@
 //! calibration never saw, are the locked holdouts (the holdout manifests mark them so):
 //!
 //! - the wall conductance is the convection idle rate over the cavity's rise above the room;
-//! - the cavity heat capacity makes the convection preheat, driven at its mean power, reach its
-//!   final temperature at the measured time (closed form for the lumped node);
+//! - the convection oven's cavity heat capacity makes its convection preheat, driven at its mean
+//!   power, reach its final temperature at the measured time (closed form for the lumped node):
+//!   its elements run at 92 % of their measured input through that preheat;
+//! - the combination oven's run at 24 %, so its preheat gives two numbers: the heat capacity
+//!   takes the measured energy, and a limit on how fast the cavity warms takes the measured time
+//!   (`calibrate_combi_oven`, which says what the record cannot tell apart);
 //! - the combination oven's leak is what its steam idle rate leaves after the walls' loss, the
 //!   condensate draining off the walls, at the model's own steady steam idle.
 //!
@@ -42,8 +46,8 @@ use std::path::{Path, PathBuf};
 
 use fs_cli::kitchen_appliance::{
     BTU_J, CP_SS304_300K_J_KG_K, CP_SS304_400K_J_KG_K, INCH_M, LB_KG, Oven, OvenCookRun,
-    OvenCookTest, OvenMode, OvenSpec, SteamGenerator, calibrate_steam_leak, f_to_k, k_to_f,
-    oven_preheat_s, run_oven_cook, with_cx,
+    OvenCookTest, OvenMode, OvenSpec, SteamGenerator, calibrate_combi_oven, calibrate_steam_leak,
+    f_to_k, k_to_f, oven_preheat_s, run_oven_cook, with_cx,
 };
 use fs_cli::kitchen_food::{
     Boundary, ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, Skin, Surface,
@@ -354,6 +358,8 @@ fn mean(xs: impl Iterator<Item = f64>) -> f64 {
 struct Class {
     ua_w_k: f64,
     cavity_j_k: f64,
+    /// The combination oven's heat-up limit.
+    heat_up_k_s: Option<f64>,
     leak_kg_s: f64,
 }
 
@@ -385,6 +391,7 @@ fn spec(r: &Reference, class: Class, element_w: f64) -> OvenSpec {
         differential_k: DIFFERENTIAL_K,
         cavity_j_k: class.cavity_j_k,
         ua_w_k: class.ua_w_k,
+        heat_up_k_s: class.heat_up_k_s,
         food_h_w_m2_k: CAVITY_H_W_M2_K,
         steam: generator(r, class.leak_kg_s),
     }
@@ -402,14 +409,14 @@ fn preheat_record(r: &Reference) -> (f64, f64, f64, f64) {
     )
 }
 
-/// The class from the oven's convection idle (conductance), convection preheat (capacity) and,
-/// for a combination oven, steam idle (leak).
+/// The class from the oven's convection idle (conductance), convection preheat (capacity, and
+/// for a combination oven the heat-up limit) and, for a combination oven, steam idle (leak).
 fn calibrate(r: &Reference) -> Class {
     let idle_room_k = f_to_k(num(&r.raw, "idle.convection.ambient_f"));
     let ua_w_k = num(&r.raw, "idle.convection.energy_rate_kw") * 1e3
         / (f_to_k(num(&r.raw, "idle.convection.cavity_f")) - idle_room_k);
     // A lumped node driven at a fixed power P from the room: t = -(C/UA) ln(1 - UA dT / P).
-    let (duration_s, power_w, rise_k, _) = preheat_record(r);
+    let (duration_s, power_w, rise_k, preheat_room_k) = preheat_record(r);
     assert!(
         ua_w_k * rise_k < power_w,
         "the preheat's mean power cannot hold its final temperature"
@@ -418,9 +425,27 @@ fn calibrate(r: &Reference) -> Class {
     let mut class = Class {
         ua_w_k,
         cavity_j_k,
+        heat_up_k_s: None,
         leak_kg_s: 0.0,
     };
     if has(&r.raw, "idle.steam") {
+        let (ua_w_k, cavity_j_k, rate) = calibrate_combi_oven(
+            num(&r.raw, "idle.convection.energy_rate_kw") * 1e3,
+            f_to_k(num(&r.raw, "idle.convection.cavity_f")),
+            idle_room_k,
+            power_w * duration_s,
+            duration_s,
+            preheat_room_k + rise_k,
+            preheat_room_k,
+            element_w(r),
+        )
+        .expect("the convection preheat fits");
+        class = Class {
+            ua_w_k,
+            cavity_j_k,
+            heat_up_k_s: Some(rate),
+            leak_kg_s: 0.0,
+        };
         // The steady steam idle draw is affine in the leak: calibrated as kitchen-run
         // calibrates a combination oven (`calibrate_steam_leak`).
         let room_k = f_to_k(num(&r.raw, "idle.steam.ambient_f"));
@@ -442,6 +467,34 @@ fn steam_idle_w(r: &Reference, class: Class) -> f64 {
         .expect("oven")
         .steady_idle_w(OvenMode::Steam, 0.0, room_k)
         .expect("steam idle")
+}
+
+/// The model switched on cold, its own thermostat and elements driving its convection preheat
+/// to the record's final temperature: the time [s], to a step, and the electricity [J].
+fn simulated_preheat(sp: &OvenSpec, r: &Reference) -> (f64, f64) {
+    let (duration_s, _, rise_k, room_k) = preheat_record(r);
+    let setpoint_k = room_k + rise_k;
+    let mut oven = Oven::new(sp, room_k, site_pa(r)).expect("oven");
+    let (mut t, mut input_j) = (0.0, 0.0);
+    while oven.cavity_k() < setpoint_k {
+        assert!(t < 4.0 * duration_s, "{} K after {t} s", oven.cavity_k());
+        let st = oven
+            .step(
+                OvenMode::Convection,
+                STEP_S,
+                setpoint_k,
+                room_k,
+                0.0,
+                0.0,
+                0.0,
+                false,
+            )
+            .expect("preheat step");
+        assert!(st.defect_rel < KQ0_LIMIT, "{}", st.defect_rel);
+        input_j += st.electric_j;
+        t += STEP_S;
+    }
+    (t, input_j)
 }
 
 /// Mean draw [W] of the model idling in `mode` at `setpoint_k` over three hours after one.
@@ -791,19 +844,36 @@ fn heavy_request(
     if let FoodGeometry::Spheroid { aspect, .. } = test.food.geometry {
         computed.push(("piece_aspect".into(), J::N(aspect)));
     }
+    if let Some(rate) = class.heat_up_k_s {
+        computed.push(("heat_up_k_s".into(), J::N(rate)));
+    }
     computed.push((
         "steam_out_kg".into(),
         J::A(run.water_out_kg.iter().map(|x| J::N(*x)).collect()),
     ));
     let pan_in = nums(&r.raw, &format!("{hl}.pan_in"));
     let mut assumptions = vec![
-        format!(
-            "Calibrated on this oven's own preheat and idle: the conductance from the cavity to \
-             the room, {:.6} W/K, is the convection idle rate over the cavity's rise above the \
-             room; the heat capacity heated with the cavity air, {:.1} J/K, makes the convection \
-             preheat, driven at its mean power, reach its final temperature at the measured time.",
-            class.ua_w_k, class.cavity_j_k
-        ),
+        match class.heat_up_k_s {
+            None => format!(
+                "Calibrated on this oven's own preheat and idle: the conductance from the cavity \
+                 to the room, {:.6} W/K, is the convection idle rate over the cavity's rise above \
+                 the room; the heat capacity heated with the cavity air, {:.1} J/K, makes the \
+                 convection preheat, driven at its mean power, reach its final temperature at the \
+                 measured time.",
+                class.ua_w_k, class.cavity_j_k
+            ),
+            Some(rate) => format!(
+                "Calibrated on this oven's own preheat and idle: the conductance from the cavity \
+                 to the room, {:.6} W/K, is the convection idle rate over the cavity's rise above \
+                 the room; the fastest the cavity warms by convection, {rate:.6} K/s, is the \
+                 convection preheat's rise over its measured time; the heat capacity heated with \
+                 the cavity air, {:.1} J/K, makes that preheat take its measured energy. A load \
+                 still gets the elements' full input. The record cannot tell a controller that \
+                 ramps the cavity from elements held at a fixed share of their input until the \
+                 set point, nor how the capacity divides between air and liner.",
+                class.ua_w_k, class.cavity_j_k
+            ),
+        },
         format!(
             "Thermostat: one bulb in the cavity air, switching over {DIFFERENTIAL_K} K (the \
              reports give no differential), opening within the step at the setpoint; elements at \
@@ -879,7 +949,7 @@ fn heavy_request(
             )
         }
     });
-    let notes = vec![
+    let mut notes = vec![
         format!(
             "Reference: report {}'s {} heavy-load test, {} replicates: production capacity {} \
              lb/h +/- {cap_u95}, cooking-energy efficiency {} % +/- {eff_u95}. The candidate's \
@@ -902,6 +972,14 @@ fn heavy_request(
          the cavity coefficient were fixed before the heavy loads were run through it."
             .to_owned(),
     ];
+    if class.heat_up_k_s.is_some() {
+        notes.push(
+            "The heat-up limit came later, on 2026-12-12, after both heavy loads had been graded: \
+             the first fit matched the preheat's energy but, its elements at full input, took \
+             70 s over it, not the measured 310 s. It is fitted to the preheat's time alone."
+                .to_owned(),
+        );
+    }
     let mut calibration_used = vec![s(load.reference), J::S(format!("{}-idle", load.reference))];
     if has(&r.raw, "idle.steam") {
         calibration_used.push(J::S(format!("{}-steam-idle", load.reference)));
@@ -1024,8 +1102,11 @@ fn the_ovens_reproduce_their_own_preheats_and_idles() {
         let r = load_reference(dir, id);
         let class = calibrate(&r);
         let (duration_s, power_w, rise_k, room_k) = preheat_record(&r);
+        // The convection oven's preheat was fitted at its mean power; the combination oven's
+        // runs on its own elements, within its heat-up limit.
+        let preheat_w = class.heat_up_k_s.map_or(power_w, |_| element_w(&r));
         let (time, residual) = oven_preheat_s(
-            &spec(&r, class, power_w),
+            &spec(&r, class, preheat_w),
             room_k,
             site_pa(&r),
             room_k + rise_k,
@@ -1058,6 +1139,33 @@ fn the_ovens_reproduce_their_own_preheats_and_idles() {
             // Physical: the cavity capacity is less than the whole unit's steel could hold.
             let unit_j_k = num(&r.raw, "appliance.unit_weight_lb") * LB_KG * CP_SS304_300K_J_KG_K;
             assert!(class.cavity_j_k > 0.0 && class.cavity_j_k < unit_j_k);
+        }
+        if let Some(rate) = class.heat_up_k_s {
+            // One parameter set, the oven's own thermostat and elements: the record's preheat
+            // time and energy, beside the idle above.
+            let sp = spec(&r, class, element_w(&r));
+            let (preheat_s, preheat_j) = simulated_preheat(&sp, &r);
+            let measured_j = power_w * duration_s;
+            let (free_s, free_j) = simulated_preheat(
+                &OvenSpec {
+                    heat_up_k_s: None,
+                    ..sp
+                },
+                &r,
+            );
+            println!(
+                "case=combi-preheat id={id} heat_up_k_s={rate:.5} preheat_s={preheat_s} (measured \
+                 {duration_s:.1}) kwh={:.4} (measured {:.4}) idle_w={model_idle_w:.1} (measured \
+                 {idle_w}) without_the_limit_s={free_s} kwh={:.4}",
+                preheat_j / 3.6e6,
+                measured_j / 3.6e6,
+                free_j / 3.6e6
+            );
+            assert!((preheat_s - duration_s).abs() <= STEP_S, "{preheat_s}");
+            assert!((preheat_j / measured_j - 1.0).abs() < 2.0e-3, "{preheat_j}");
+            // The limit carries the preheat's time: elements at their measured input are done in
+            // under a third of it, on the same energy.
+            assert!(free_s < duration_s / 3.0, "{free_s}");
         }
         if has(&r.raw, "idle.steam") {
             let steam_w = num(&r.raw, "idle.steam.energy_rate_kw") * 1e3;

@@ -15,8 +15,9 @@
 //!
 //! When the request names the oven's ASTM F1496 or F2861 record, the cavity is the oven model of
 //! [`crate::kitchen_appliance`], calibrated from that record's convection idle (wall
-//! conductance), convection preheat (heat capacity) and steam idle (steam leak) by the closed
-//! forms the oven grade uses, preheated in the first stage's mode, its thermostat cycling as the
+//! conductance), convection preheat (heat capacity, and for a combination oven its heat-up rate)
+//! and steam idle (steam leak) by the closed forms the oven grade uses, preheated in the first
+//! stage's mode, its thermostat cycling as the
 //! cold load draws heat, its electricity counted from the load to the pull. Otherwise the cavity
 //! holds its setpoint and energy is not computed.
 //!
@@ -44,8 +45,8 @@ use fs_scenario::kitchen::{
 use fs_thermochem::water::if97::If97SaturationPair;
 
 use crate::kitchen_appliance::{
-    INCH_M, Oven, OvenMode, OvenSpec, SteamGenerator, basis_for, calibrate_convection_oven, f_to_k,
-    with_cx,
+    INCH_M, Oven, OvenMode, OvenSpec, SteamGenerator, basis_for, calibrate_combi_oven,
+    calibrate_convection_oven, f_to_k, with_cx,
 };
 use crate::kitchen_delivery::{Piece, food_rad_h};
 use crate::kitchen_food::{
@@ -433,12 +434,15 @@ pub(crate) fn rec_num(record: &JsonValue, path: &str) -> Result<f64, String> {
     }
 }
 
-/// The oven of an ASTM F1496 or F2861 `record`: wall conductance from the convection idle (its
-/// rate over the cavity's rise above the room), cavity heat capacity from the convection preheat
-/// (a lumped node driven at the preheat's mean power reaches its final temperature at the
-/// measured time), and, for a combination oven, the steam leak that makes the model's steady
-/// steam idle draw the record's rate. The steam generator is the maker's rating scaled as the
-/// measured convection input is to the rated one.
+/// The oven of an ASTM F1496 or F2861 `record`. A convection oven's wall conductance is its
+/// convection idle's (its rate over the cavity's rise above the room) and its heat capacity its
+/// convection preheat's (a lumped node driven at the preheat's mean power reaches its final
+/// temperature at the measured time). A combination oven, one whose record gives a steam
+/// generator, warms its empty cavity on a fraction of its elements' input, so its preheat gives
+/// two numbers, a heat capacity from the energy and a heat-up rate from the time
+/// ([`calibrate_combi_oven`], which says what the record leaves open); its steam leak is the one
+/// that makes the model's steady steam idle draw the record's rate. The steam generator is the
+/// maker's rating scaled as the measured convection input is to the rated one.
 fn calibrate_oven(
     record: &JsonValue,
     differential_k: f64,
@@ -457,26 +461,54 @@ fn calibrate_oven(
         },
         _ => return Err("the record's appliance.cavity_in is not an array".to_owned()),
     };
-    let (ua_w_k, cavity_j_k) = calibrate_convection_oven(
+    let element_w = n("appliance.measured_input_kw")? * 1e3;
+    let combination = rec_value(record, "appliance.steam_generator_kw_at_rated_v").is_ok();
+    let (idle_w, idle_cavity_k, idle_room_k) = (
         n("idle.convection.energy_rate_kw")? * 1e3,
         f_to_k(n("idle.convection.cavity_f")?),
         f_to_k(n("idle.convection.ambient_f")?),
+    );
+    let (preheat_j, preheat_s, preheat_final_k, preheat_room_k) = (
         n("preheat.convection.energy_kwh")? * 3.6e6,
         n("preheat.convection.duration_min")? * 60.0,
         f_to_k(n("preheat.convection.final_f")?),
         f_to_k(n("preheat.convection.ambient_f")?),
-    )?;
-    let element_w = n("appliance.measured_input_kw")? * 1e3;
+    );
+    let (ua_w_k, cavity_j_k, heat_up_k_s) = if combination {
+        let (ua, c, rate) = calibrate_combi_oven(
+            idle_w,
+            idle_cavity_k,
+            idle_room_k,
+            preheat_j,
+            preheat_s,
+            preheat_final_k,
+            preheat_room_k,
+            element_w,
+        )?;
+        (ua, c, Some(rate))
+    } else {
+        let (ua, c) = calibrate_convection_oven(
+            idle_w,
+            idle_cavity_k,
+            idle_room_k,
+            preheat_j,
+            preheat_s,
+            preheat_final_k,
+            preheat_room_k,
+        )?;
+        (ua, c, None)
+    };
     let mut spec = OvenSpec {
         cavity_m,
         element_w,
         differential_k,
         cavity_j_k,
         ua_w_k,
+        heat_up_k_s,
         food_h_w_m2_k,
         steam: None,
     };
-    if rec_value(record, "appliance.steam_generator_kw_at_rated_v").is_ok() {
+    if combination {
         let generator_w = n("appliance.steam_generator_kw_at_rated_v")? * element_w
             / n("appliance.convection_kw_at_rated_v")?;
         let lab_room_k = f_to_k(n("idle.steam.ambient_f")?);
@@ -1311,6 +1343,7 @@ fn cook_yield_report(
             ("element_w", num(round3(o.spec.element_w))),
             ("ua_w_k", num(round3(o.spec.ua_w_k))),
             ("cavity_j_k", num(round3(o.spec.cavity_j_k))),
+            ("heat_up_k_s", opt_num(o.spec.heat_up_k_s)),
             (
                 "steam_generator_w",
                 opt_num(o.spec.steam.map(|g| g.element_w)),
@@ -1596,6 +1629,9 @@ mod tests {
             .steady_idle_w(OvenMode::Convection, f_to_k(351.0) + 1.0, room)
             .expect("idle");
         assert!((idle - 1_060.0).abs() < 1e-6, "{idle}");
+        // The convection preheat's 53.2 F/min, 74.8 F to 350 F in 5.17 minutes.
+        let rate = spec.heat_up_k_s.expect("a combination oven's heat-up rate");
+        assert!((rate * 1.8 * 60.0 - 275.2 / 5.17).abs() < 1e-9, "{rate}");
     }
 
     #[test]

@@ -628,6 +628,11 @@ fn parse_cabinet_model(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAp
 /// calibrated from ([`calibrate_steam_leak`], as the F2861 grade calibrates its record); its day
 /// types then run it on the generator alone inside their `steam` intervals. A `mode` field is
 /// refused, not ignored: the day's intervals choose the mode.
+///
+/// The elements run at `input_w` whenever the thermostat calls, so a preheat whose published mean
+/// power is well under that input runs short here. A combination oven's is
+/// ([`crate::kitchen_appliance::calibrate_combi_oven`] fits its heat-up limit too, as cook-yield
+/// uses); this day does not take that limit yet.
 fn parse_oven(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, String> {
     if field(m, "mode").is_some() {
         return Err(format!(
@@ -669,6 +674,7 @@ fn parse_oven(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, 
         differential_k: num_in(m, "differential_k", p, 0.1, 20.0)?,
         cavity_j_k,
         ua_w_k,
+        heat_up_k_s: None,
         food_h_w_m2_k: num_in(m, "food_h_w_m2_k", p, 5.0, 200.0)?,
         steam: None,
     };

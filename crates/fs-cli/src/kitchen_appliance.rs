@@ -3921,6 +3921,11 @@ pub struct OvenSpec {
     pub cavity_j_k: f64,
     /// Conductance from the cavity to the room through the walls, door and vent [W/K].
     pub ua_w_k: f64,
+    /// Fastest the oven lets its cavity warm by convection [K/s]: while the thermostat calls for
+    /// heat the elements give what this rise, the walls, the food and the pans take, and at most
+    /// `element_w`. `None` runs them at `element_w` throughout. Steam mode is not limited. A
+    /// fitted number: [`calibrate_combi_oven`] says from what, and what it cannot tell apart.
+    pub heat_up_k_s: Option<f64>,
     /// Apparent (convective plus radiative) coefficient from the fan-stirred cavity to the food
     /// and pans [W/(m^2 K)].
     pub food_h_w_m2_k: f64,
@@ -3950,6 +3955,9 @@ impl OvenSpec {
             ("ua_w_k", self.ua_w_k, 0.0, 1.0e3),
             ("food_h_w_m2_k", self.food_h_w_m2_k, 1.0, 1.0e3),
         ];
+        if let Some(rate) = self.heat_up_k_s {
+            checks.push(("heat_up_k_s", rate, 1.0e-3, 100.0));
+        }
         if let Some(g) = self.steam {
             checks.extend([
                 ("steam element_w", g.element_w, 0.0, 2.0e5),
@@ -4008,6 +4016,69 @@ pub fn calibrate_convection_oven(
     }
     let cavity_j_k = -preheat_s * ua_w_k / (1.0 - ua_w_k * rise_k / power_w).ln();
     Ok((ua_w_k, cavity_j_k))
+}
+
+/// A combination oven's three hidden numbers from a convection idle and preheat: `(ua_w_k,
+/// cavity_j_k, heat_up_k_s)`. Three readings fix them, one each, with none left over to check
+/// them:
+/// - the idle rate gives the conductance to the room, as in [`calibrate_convection_oven`];
+/// - the preheat's time `preheat_s` gives the heat-up rate, `(preheat_final_k - preheat_room_k)
+///   / preheat_s`;
+/// - the preheat's energy gives the heat capacity: a cavity warmed at that steady rate takes
+///   `preheat_j = cavity_j_k rise + ua_w_k rise preheat_s / 2`.
+///
+/// The heat-up limit is needed because such an oven's empty preheat draws far less than its
+/// elements can give. The F2861 reference takes 0.45 kWh in 310 s, a mean 5.2 kW from elements
+/// measured at 21.6 kW; run at that input they would give the same energy in 75 s, whatever they
+/// heated. A second mass behind the cavity air does not close that gap: it would bring the air the
+/// thermostat reads to its set point sooner, not later.
+///
+/// What an idle and a preheat do not tell:
+/// - why the cavity warms slowly. A controller that ramps it, and elements held at a fixed share
+///   of their input until the set point, end the preheat at the same time on the same energy. The
+///   ramp is used because the same record's heavy loads draw a mean 11.3 to 11.6 kW through the
+///   same elements, so no fixed share of 5.2 kW holds once food is in, and because a ramp needs
+///   no rule for when a preheat begins again. The two differ in an oven scaled from the record
+///   (a ramp keeps the preheat's time, a share scales it by capacity over input) and in how fast
+///   the cavity recovers after its door shuts;
+/// - how the capacity divides between the air and the liner, racks and insulation, nor what
+///   couples them. Those are two more numbers with no reading left to fix them.
+///
+/// # Errors
+/// What [`calibrate_convection_oven`] refuses, or elements too small for the fitted preheat:
+/// `element_w` must hold the heat-up rate up to the final temperature.
+#[allow(clippy::too_many_arguments)]
+pub fn calibrate_combi_oven(
+    idle_w: f64,
+    idle_cavity_k: f64,
+    idle_room_k: f64,
+    preheat_j: f64,
+    preheat_s: f64,
+    preheat_final_k: f64,
+    preheat_room_k: f64,
+    element_w: f64,
+) -> Result<(f64, f64, f64), String> {
+    let (ua_w_k, _) = calibrate_convection_oven(
+        idle_w,
+        idle_cavity_k,
+        idle_room_k,
+        preheat_j,
+        preheat_s,
+        preheat_final_k,
+        preheat_room_k,
+    )?;
+    let rise_k = preheat_final_k - preheat_room_k;
+    let heat_up_k_s = rise_k / preheat_s;
+    // Positive: the mean power holds the final temperature, so the walls take under half of it.
+    let cavity_j_k = preheat_j / rise_k - 0.5 * ua_w_k * preheat_s;
+    let last_w = cavity_j_k * heat_up_k_s + ua_w_k * rise_k;
+    if !(last_w <= element_w) {
+        return Err(format!(
+            "the convection preheat ends at {last_w:.0} W, more than the elements' {element_w:.0} \
+             W: they run at full input, so calibrate_convection_oven fits this oven"
+        ));
+    }
+    Ok((ua_w_k, cavity_j_k, heat_up_k_s))
 }
 
 /// A combination oven's steam leak [kg/s] from a published steam idle rate `steam_idle_w`, the
@@ -4102,8 +4173,9 @@ pub struct OvenStep {
 /// An oven in a room: one cavity node (gas, liner, racks, fan), the steam its gas holds in
 /// steam mode, and the pans as a second node.
 ///
-/// In convection mode the cavity node takes the elements' heat and gives heat to the walls, the
-/// food and the pans. In steam mode the generator's steam enters at the saturation temperature;
+/// In convection mode the cavity node takes the elements' heat, at most what
+/// [`OvenSpec::heat_up_k_s`] lets the cavity warm by, and gives heat to the walls, the food and
+/// the pans. In steam mode the generator's steam enters at the saturation temperature;
 /// the cavity gas is saturated at the node temperature, so it holds `p_sat(T) V / (R_v T)` of
 /// steam, at most a cavity of pure steam. Steam the food draws condenses on it, the leak takes
 /// its share, and the rest condenses on the walls (heating the node; the condensate drains at
@@ -4246,7 +4318,7 @@ impl Oven {
     /// saturation temperature) in a room at `room_k`. Over the step the food takes
     /// `food_heat_j` of heat and `food_condensed_kg` of steam (negative: it gives off vapour,
     /// which the convection vent carries away), and the pans `pans_j`. With `forced_on` every
-    /// heater runs regardless of the thermostat.
+    /// heater runs regardless of the thermostat (the spec's heat-up limit still holds).
     ///
     /// # Errors
     /// A bad argument, a steam step on an oven without a generator, or an IF97 refusal.
@@ -4301,6 +4373,11 @@ impl Oven {
             let mut reached = false;
             if self.heating {
                 out.electric_j = self.spec.element_w * dt_s;
+                // The heat-up limit: what the loads take and the rise allowed, up to full input.
+                if let Some(rate) = self.spec.heat_up_k_s {
+                    let ramp_j = c * rate * dt_s + wall_j + food_heat_j + pans_j;
+                    out.electric_j = out.electric_j.min(ramp_j.max(0.0));
+                }
                 // The thermostat opens within the step at the moment the cavity reaches the
                 // setpoint.
                 let reach = c * (target - t0) + wall_j + food_heat_j + pans_j;
@@ -4486,8 +4563,9 @@ pub struct OvenCookRun {
     pub max_food_enthalpy_defect: f64,
 }
 
-/// Preheats `spec` from cold in convection mode with the elements on until the cavity reaches
-/// `ready_k`, returning that time [s] (`None` within `horizon_s`) and the energy residual.
+/// Preheats `spec` from cold in convection mode with the elements on, within its heat-up limit,
+/// until the cavity reaches `ready_k`, returning that time [s] (`None` within `horizon_s`) and
+/// the energy residual.
 ///
 /// # Errors
 /// Bad run numbers, or a model refusal.
@@ -8392,6 +8470,7 @@ mod tests {
             differential_k: 2.0,
             cavity_j_k: 30_000.0,
             ua_w_k: 7.0,
+            heat_up_k_s: None,
             food_h_w_m2_k: 27.5,
             steam: Some(SteamGenerator {
                 element_w: 18_000.0,
@@ -8689,6 +8768,133 @@ mod tests {
                 f_to_k(75.0),
             )
             .is_err()
+        );
+    }
+
+    /// The combi fit inverts its own preheat and idle, and refuses elements that could not have
+    /// driven the preheat.
+    #[test]
+    fn the_combi_calibration_inverts_its_own_preheat_time_energy_and_idle() {
+        let (room_k, ready_k) = (f_to_k(75.0), f_to_k(350.0));
+        let fit = |element_w: f64| {
+            calibrate_combi_oven(
+                1_100.0,
+                ready_k,
+                room_k,
+                0.9 * 3.6e6,
+                300.0,
+                ready_k,
+                room_k,
+                element_w,
+            )
+        };
+        let (ua_w_k, cavity_j_k, rate) = fit(21_600.0).expect("calibrates");
+        let spec = OvenSpec {
+            cavity_j_k,
+            ua_w_k,
+            heat_up_k_s: Some(rate),
+            ..combi()
+        };
+        let mut oven = Oven::new(&spec, room_k, 101_325.0).expect("oven");
+        let (mut t, mut input_j) = (0.0, 0.0);
+        let dt = 0.1;
+        while oven.cavity_k() < ready_k && t < 3_600.0 {
+            let st = oven
+                .step(
+                    OvenMode::Convection,
+                    dt,
+                    ready_k,
+                    room_k,
+                    0.0,
+                    0.0,
+                    0.0,
+                    false,
+                )
+                .expect("step");
+            assert!(st.defect_rel < 1.0e-12, "{}", st.defect_rel);
+            input_j += st.electric_j;
+            t += dt;
+        }
+        let (forced_s, residual) =
+            oven_preheat_s(&spec, room_k, 101_325.0, ready_k, 3_600.0, dt).expect("preheat");
+        let forced_s = forced_s.expect("preheats");
+        println!(
+            "case=combi-calibration ua_w_k={ua_w_k:.4} cavity_j_k={cavity_j_k:.1} \
+             heat_up_k_s={rate:.5} preheat_s={t:.1} forced_s={forced_s:.2} kwh={:.4}",
+            input_j / 3.6e6
+        );
+        assert!((t - 300.0).abs() < 0.2 && (forced_s - 300.0).abs() < 0.2);
+        assert!((input_j / (0.9 * 3.6e6) - 1.0).abs() < 1.0e-3);
+        assert!(residual < 1.0e-12);
+        assert!((ua_w_k * (ready_k - room_k) - 1_100.0).abs() < 1.0e-9);
+        let e = fit(11_000.0).expect_err("the preheat ends above 11 kW");
+        assert!(e.contains("full input"), "{e}");
+    }
+
+    /// The heat-up limit holds the empty cavity's rise, never the heat a load takes: a load that
+    /// outdraws the ramp gets the elements' full input, one that does not gets its heat besides
+    /// the rise, and a limit the elements cannot reach changes nothing.
+    #[test]
+    fn a_heat_up_limit_holds_the_rise_and_leaves_a_load_the_full_input() {
+        let (room_k, setpoint, rate) = (f_to_k(75.0), f_to_k(350.0), 0.2);
+        let limited = |limit: Option<f64>| {
+            let spec = OvenSpec {
+                heat_up_k_s: limit,
+                ..combi()
+            };
+            Oven::new(&spec, room_k, 101_325.0).expect("oven")
+        };
+        let heat = |oven: &mut Oven, food_j: f64| {
+            let before = oven.cavity_k();
+            let st = oven
+                .step(
+                    OvenMode::Convection,
+                    1.0,
+                    setpoint,
+                    room_k,
+                    food_j,
+                    0.0,
+                    0.0,
+                    false,
+                )
+                .expect("step");
+            assert!(st.defect_rel < 1.0e-12, "{}", st.defect_rel);
+            (oven.cavity_k() - before, st)
+        };
+        let mut oven = limited(Some(rate));
+        for _ in 0..60 {
+            let (rise, st) = heat(&mut oven, 0.0);
+            assert!((rise - rate).abs() < 1.0e-9, "{rise}");
+            assert!((st.electric_j - 30_000.0 * rate - st.wall_j).abs() < 1.0e-6);
+        }
+        let (rise, st) = heat(&mut oven, 5_000.0);
+        assert!((rise - rate).abs() < 1.0e-9, "a light load: {rise}");
+        assert!((st.electric_j - 30_000.0 * rate - st.wall_j - 5_000.0).abs() < 1.0e-6);
+        let (rise, st) = heat(&mut oven, 40_000.0);
+        assert_eq!(st.electric_j, 21_600.0);
+        assert!(rise < 0.0, "a load past the elements: {rise}");
+        // A load that gives the cavity more heat than the rise allows needs none from the
+        // elements.
+        let (rise, st) = heat(&mut oven, -10_000.0);
+        assert_eq!(st.electric_j, 0.0);
+        assert!(rise > rate);
+        // 21.6 kW cannot warm 30 kJ/K at 1 K/s: that limit never binds.
+        let (mut free, mut loose) = (limited(None), limited(Some(1.0)));
+        for _ in 0..400 {
+            let (a, b) = (heat(&mut free, 0.0), heat(&mut loose, 0.0));
+            assert_eq!(a, b);
+        }
+        assert!(
+            Oven::new(
+                &OvenSpec {
+                    heat_up_k_s: Some(0.0),
+                    ..combi()
+                },
+                room_k,
+                101_325.0
+            )
+            .expect_err("no rise")
+            .contains("heat_up_k_s")
         );
     }
 
