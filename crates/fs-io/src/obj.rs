@@ -236,6 +236,255 @@ pub fn write_obj(soup: &Soup) -> String {
     out
 }
 
+/// One indexed corner of an OBJ face retaining position, optional UV (`vt`), and optional
+/// normal (`vn`) indices (`Q4`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjFaceVertex {
+    /// Zero-based index into [`ObjExtendedDocument::positions`].
+    pub position: u32,
+    /// Optional zero-based index into [`ObjExtendedDocument::texcoords`].
+    pub texcoord: Option<u32>,
+    /// Optional zero-based index into [`ObjExtendedDocument::normals`].
+    pub normal: Option<u32>,
+}
+
+/// Extended OBJ asset preserving `v`, `vt` (UV texcoords), `vn` (normals), triangulated
+/// `(v, vt, vn)` face corners, and `l` polylines (for 1D DER rod/cable meshes, `Q4`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjExtendedDocument {
+    /// Vertex positions `[x, y, z]`.
+    pub positions: Vec<[f64; 3]>,
+    /// Texture coordinates `[u, v]` from `vt` records.
+    pub texcoords: Vec<[f64; 2]>,
+    /// Vertex normals `[nx, ny, nz]` from `vn` records.
+    pub normals: Vec<[f64; 3]>,
+    /// Triangulated faces preserving per-corner `(v, vt, vn)` indices.
+    pub faces: Vec<[ObjFaceVertex; 3]>,
+    /// Polylines parsed from `l` records (each polyline has `>= 2` vertex indices into `positions`).
+    pub polylines: Vec<Vec<u32>>,
+    /// Unresolved `mtllib` references in source order.
+    pub material_libraries: Vec<String>,
+}
+
+fn resolve_obj_index(raw: &str, count: usize, ln: usize, what: &'static str) -> Result<u32, IoError> {
+    let signed: i64 = raw.parse().map_err(|_| IoError::Malformed {
+        at: ln,
+        what: format!("bad {what} index {raw:?}"),
+    })?;
+    let resolved = if signed < 0 {
+        i64::try_from(count).expect("cap").checked_add(signed)
+    } else {
+        signed.checked_sub(1)
+    };
+    let resolved = resolved
+        .filter(|&n| n >= 0 && n < count as i64)
+        .ok_or_else(|| IoError::Malformed {
+            at: ln,
+            what: format!("{what} index {signed} out of range 1..={count}"),
+        })?;
+    Ok(u32::try_from(resolved).expect("range checked"))
+}
+
+/// Parse an OBJ text buffer retaining `v`, `vt`, `vn`, `(v, vt, vn)` face tuples, and `l`
+/// polylines (supporting pure polyline files for 1D DER cables/coils as well as textured
+/// triangle/polygon meshes, `Q4`).
+///
+/// # Errors
+/// Refuses malformed coordinates/indices, non-finite values, oversized element counts, or
+/// empty files containing neither faces nor polylines.
+pub fn read_obj_extended(text: &str) -> Result<ObjExtendedDocument, IoError> {
+    let mut positions: Vec<[f64; 3]> = Vec::new();
+    let mut texcoords: Vec<[f64; 2]> = Vec::new();
+    let mut normals: Vec<[f64; 3]> = Vec::new();
+    let mut faces: Vec<[ObjFaceVertex; 3]> = Vec::new();
+    let mut polylines: Vec<Vec<u32>> = Vec::new();
+    let mut material_libraries: Vec<String> = Vec::new();
+    let mut label_bytes = 0usize;
+
+    for (ln_idx, raw) in text.lines().enumerate() {
+        let ln = ln_idx + 1;
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        let tag = it.next().unwrap_or("");
+        match tag {
+            "v" => {
+                let mut v = [0.0_f64; 3];
+                for slot in &mut v {
+                    let tok = it.next().ok_or(IoError::Malformed {
+                        at: ln,
+                        what: "v needs three coordinates".to_string(),
+                    })?;
+                    *slot = tok.parse::<f64>().map_err(|_| IoError::Malformed {
+                        at: ln,
+                        what: format!("bad v coordinate {tok:?}"),
+                    })?;
+                    if !slot.is_finite() {
+                        return Err(IoError::Malformed {
+                            at: ln,
+                            what: "non-finite v coordinate".into(),
+                        });
+                    }
+                }
+                if positions.len() == MAX_ELEMENTS {
+                    return Err(IoError::ResourceBound {
+                        what: "OBJ vertex count exceeds element cap".into(),
+                    });
+                }
+                positions.push(v);
+            }
+            "vt" => {
+                let u_tok = it.next().ok_or(IoError::Malformed {
+                    at: ln,
+                    what: "vt needs at least two coordinates".to_string(),
+                })?;
+                let v_tok = it.next().ok_or(IoError::Malformed {
+                    at: ln,
+                    what: "vt needs at least two coordinates".to_string(),
+                })?;
+                let u: f64 = u_tok.parse().map_err(|_| IoError::Malformed {
+                    at: ln,
+                    what: format!("bad vt coordinate {u_tok:?}"),
+                })?;
+                let v: f64 = v_tok.parse().map_err(|_| IoError::Malformed {
+                    at: ln,
+                    what: format!("bad vt coordinate {v_tok:?}"),
+                })?;
+                if !(u.is_finite() && v.is_finite()) {
+                    return Err(IoError::Malformed {
+                        at: ln,
+                        what: "non-finite vt coordinate".into(),
+                    });
+                }
+                if texcoords.len() == MAX_ELEMENTS {
+                    return Err(IoError::ResourceBound {
+                        what: "OBJ texcoord count exceeds element cap".into(),
+                    });
+                }
+                texcoords.push([u, v]);
+            }
+            "vn" => {
+                let mut n = [0.0_f64; 3];
+                for slot in &mut n {
+                    let tok = it.next().ok_or(IoError::Malformed {
+                        at: ln,
+                        what: "vn needs three coordinates".to_string(),
+                    })?;
+                    *slot = tok.parse::<f64>().map_err(|_| IoError::Malformed {
+                        at: ln,
+                        what: format!("bad vn coordinate {tok:?}"),
+                    })?;
+                    if !slot.is_finite() {
+                        return Err(IoError::Malformed {
+                            at: ln,
+                            what: "non-finite vn coordinate".into(),
+                        });
+                    }
+                }
+                if normals.len() == MAX_ELEMENTS {
+                    return Err(IoError::ResourceBound {
+                        what: "OBJ normal count exceeds element cap".into(),
+                    });
+                }
+                normals.push(n);
+            }
+            "f" => {
+                let mut corners: Vec<ObjFaceVertex> = Vec::new();
+                for tok in it {
+                    if corners.len() == MAX_POLYGON_VERTICES {
+                        return Err(IoError::ResourceBound {
+                            what: format!("OBJ face at line {ln} exceeds polygon vertex cap"),
+                        });
+                    }
+                    let mut parts = tok.split('/');
+                    let p_str = parts.next().unwrap_or("");
+                    let t_str = parts.next().unwrap_or("");
+                    let n_str = parts.next().unwrap_or("");
+                    let position = resolve_obj_index(p_str, positions.len(), ln, "face position")?;
+                    let texcoord = if t_str.is_empty() {
+                        None
+                    } else {
+                        Some(resolve_obj_index(t_str, texcoords.len(), ln, "face texcoord")?)
+                    };
+                    let normal = if n_str.is_empty() {
+                        None
+                    } else {
+                        Some(resolve_obj_index(n_str, normals.len(), ln, "face normal")?)
+                    };
+                    corners.push(ObjFaceVertex {
+                        position,
+                        texcoord,
+                        normal,
+                    });
+                }
+                if corners.len() < 3 {
+                    return Err(IoError::Malformed {
+                        at: ln,
+                        what: "face needs at least three vertices".into(),
+                    });
+                }
+                let tri_count = corners.len() - 2;
+                if faces.len().checked_add(tri_count).is_none_or(|n| n > MAX_ELEMENTS) {
+                    return Err(IoError::ResourceBound {
+                        what: "OBJ face count exceeds element cap".into(),
+                    });
+                }
+                for i in 1..(corners.len() - 1) {
+                    faces.push([corners[0], corners[i], corners[i + 1]]);
+                }
+            }
+            "l" => {
+                let mut line_verts: Vec<u32> = Vec::new();
+                for tok in it {
+                    let p_str = tok.split('/').next().unwrap_or("");
+                    let idx = resolve_obj_index(p_str, positions.len(), ln, "polyline vertex")?;
+                    line_verts.push(idx);
+                }
+                if line_verts.len() < 2 {
+                    return Err(IoError::Malformed {
+                        at: ln,
+                        what: "OBJ polyline `l` needs at least two vertices".into(),
+                    });
+                }
+                if polylines.len() == MAX_ELEMENTS {
+                    return Err(IoError::ResourceBound {
+                        what: "OBJ polyline count exceeds element cap".into(),
+                    });
+                }
+                polylines.push(line_verts);
+            }
+            "mtllib" => {
+                for library in it {
+                    if material_libraries.len() == MAX_REGIONS {
+                        return Err(IoError::ResourceBound {
+                            what: "OBJ material library count exceeds metadata cap".into(),
+                        });
+                    }
+                    budget_label(&mut label_bytes, library.len())?;
+                    material_libraries.push(library.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    if faces.is_empty() && polylines.is_empty() {
+        return Err(IoError::Malformed {
+            at: 0,
+            what: "OBJ contains neither faces nor polylines".to_string(),
+        });
+    }
+    Ok(ObjExtendedDocument {
+        positions,
+        texcoords,
+        normals,
+        faces,
+        polylines,
+        material_libraries,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,5 +557,47 @@ mod tests {
         let doc = read_obj_document(&format!("{QUAD}mtllib ../../private.mtl https://example.invalid/m.mtl\nf 1 2 3\n")).unwrap();
         assert_eq!(doc.material_libraries.len(), 2);
         assert_eq!(doc.material_libraries[0], "../../private.mtl");
+    }
+
+    #[test]
+    fn q4_obj_extended_vt_vn_and_l_polyline_parsing() {
+        let textured = "\
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+vt 0 0
+vt 1 0
+vt 1 1
+vt 0 1
+vn 0 0 1
+f 1/1/1 2/2/1 3/3/1 4/4/1
+";
+        let ext = read_obj_extended(textured).expect("parse extended obj");
+        assert_eq!(ext.positions.len(), 4);
+        assert_eq!(ext.texcoords.len(), 4);
+        assert_eq!(ext.normals, vec![[0.0, 0.0, 1.0]]);
+        assert_eq!(ext.faces.len(), 2);
+        assert_eq!(
+            ext.faces[0][1],
+            ObjFaceVertex {
+                position: 1,
+                texcoord: Some(1),
+                normal: Some(0),
+            }
+        );
+
+        // Pure polyline OBJ (`l` records) for 1D DER coils/cables parses with zero faces!
+        let coil = "\
+v 0 0 0
+v 0.1 0 0.02
+v 0.2 0.1 0.04
+v 0.3 0.1 0.06
+l 1 2 3 4
+l -2 -1
+";
+        let ext_coil = read_obj_extended(coil).expect("parse polyline obj");
+        assert!(ext_coil.faces.is_empty());
+        assert_eq!(ext_coil.polylines, vec![vec![0, 1, 2, 3], vec![2, 3]]);
     }
 }

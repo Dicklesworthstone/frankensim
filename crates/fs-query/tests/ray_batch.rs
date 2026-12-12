@@ -14,7 +14,8 @@ use fs_query::ray_batch::{
     RayBatchError, RayDataFieldMask, RayGeom, RayOpticalFlag, RayOpticalPolicy, SdfRayConfig,
     SensorOpticalConfig, generate_camera_directions_into, generate_camera_rays_into, multi_ray,
     multi_ray_brute_force, multi_ray_per_origin, multi_ray_prepare, multi_ray_prepared,
-    project_camera_point, ray_azimuth, ray_elevation, ray_geom, ray_hfield, ray_mesh, ray_sdf,
+    project_camera_point, project_point_velocity_camera, ray_azimuth, ray_elevation, ray_geom,
+    ray_hfield, ray_mesh, ray_sdf,
     unproject_camera_pixel, wrap_azimuth_diff,
 };
 use fs_query::sdf::octree_sdf::{OctreeSdf, OctreeSdfConfig, TriangleBvh};
@@ -1230,6 +1231,110 @@ fn g2_camera_rays_pinhole_orthographic_and_wide_fov_fisheye() {
         .expect("ok")
         .expect("valid");
     assert!((uv8[0] - 0.5).abs() < 1.0e-11 && (uv8[1] - 0.5).abs() < 1.0e-11);
+}
+
+#[test]
+fn r2_analytical_optical_flow_matches_central_fd_all_projections() {
+    let base_pose = ColliderPose::from_axis_angle([0.25, -0.4, 1.1], [0.3, -0.7, 0.6], 0.42)
+        .expect("pose");
+    let cam_lin_vel = [0.45, -0.22, 0.31];
+    let cam_ang_vel = [-0.35, 0.52, -0.18];
+    let point_w = [0.85, -0.12, -1.65];
+    let point_vel = [-0.6, 0.75, 0.4];
+
+    let step_pose = |dt: f64| -> ColliderPose {
+        let pos = [
+            base_pose.position[0] + dt * cam_lin_vel[0],
+            base_pose.position[1] + dt * cam_lin_vel[1],
+            base_pose.position[2] + dt * cam_lin_vel[2],
+        ];
+        // R(dt) = exp(dt * [omega]_x) * R0
+        let wn = norm3(cam_ang_vel);
+        let dpose = ColliderPose::from_axis_angle([0.0; 3], cam_ang_vel, dt * wn).expect("drot");
+        let r_d = dpose.rotation;
+        let r0 = base_pose.rotation;
+        let mut r = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                r[i][j] = r_d[i][0] * r0[0][j] + r_d[i][1] * r0[1][j] + r_d[i][2] * r0[2][j];
+            }
+        }
+        ColliderPose::from_rotation_matrix(pos, r).expect("rot")
+    };
+    let step_point = |dt: f64| -> [f64; 3] {
+        [
+            point_w[0] + dt * point_vel[0],
+            point_w[1] + dt * point_vel[1],
+            point_w[2] + dt * point_vel[2],
+        ]
+    };
+
+    let bc_dist = [-0.14, 0.035, 0.004, -0.003, -0.008, 0.012, -0.002, 0.0005];
+    let pinhole = CameraSpec::pinhole_from_intrinsics(320, 240, 295.0, 290.0, 152.3, 124.7, bc_dist)
+        .expect("pinhole");
+    let ortho = CameraSpec::orthographic(320, 240, 2.4).expect("ortho");
+    let kb_dist = [0.04, -0.012, 0.003, -0.0005, 0.0, 0.0, 0.0, 0.0];
+    let fisheye = CameraSpec::fisheye_from_intrinsics(320, 240, 140.0, 138.0, 163.5, 117.2, kb_dist)
+        .expect("fisheye");
+
+    let eps = 1.0e-7;
+    for (label, cam) in [("pinhole_bc8", &pinhole), ("orthographic", &ortho), ("fisheye_kb", &fisheye)] {
+        let flow = project_point_velocity_camera(
+            cam,
+            &base_pose,
+            point_w,
+            point_vel,
+            cam_lin_vel,
+            cam_ang_vel,
+        )
+        .expect("flow ok")
+        .expect("visible");
+        let uv_p = project_camera_point(cam, &step_pose(eps), step_point(eps))
+            .expect("proj+")
+            .expect("vis+");
+        let uv_m = project_camera_point(cam, &step_pose(-eps), step_point(-eps))
+            .expect("proj-")
+            .expect("vis-");
+        let fd = [(uv_p[0] - uv_m[0]) / (2.0 * eps), (uv_p[1] - uv_m[1]) / (2.0 * eps)];
+        let err = (flow[0] - fd[0]).abs().max((flow[1] - fd[1]).abs());
+        assert!(
+            err < 1.0e-6,
+            "{label} optical flow mismatch: analytic={flow:?}, fd={fd:?}, err={err:e}"
+        );
+    }
+
+    // Also test optical-axis limit (r_xy == 0) on fisheye.
+    let axis_point = [0.0, 0.0, -2.0];
+    let axis_vel = [0.3, -0.4, 0.2];
+    let f_axis = project_point_velocity_camera(
+        &fisheye,
+        &ColliderPose::IDENTITY,
+        axis_point,
+        axis_vel,
+        [0.0; 3],
+        [0.0; 3],
+    )
+    .expect("axis ok")
+    .expect("axis vis");
+    let uv_ap = project_camera_point(
+        &fisheye,
+        &ColliderPose::IDENTITY,
+        [eps * axis_vel[0], eps * axis_vel[1], -2.0 + eps * axis_vel[2]],
+    )
+    .expect("ap")
+    .expect("vis");
+    let uv_am = project_camera_point(
+        &fisheye,
+        &ColliderPose::IDENTITY,
+        [-eps * axis_vel[0], -eps * axis_vel[1], -2.0 - eps * axis_vel[2]],
+    )
+    .expect("am")
+    .expect("vis");
+    let fd_axis = [(uv_ap[0] - uv_am[0]) / (2.0 * eps), (uv_ap[1] - uv_am[1]) / (2.0 * eps)];
+    assert!(
+        (f_axis[0] - fd_axis[0]).abs().max((f_axis[1] - fd_axis[1]).abs()) < 1.0e-6,
+        "fisheye optical-axis flow mismatch: analytic={f_axis:?}, fd={fd_axis:?}"
+    );
 }
 
 #[test]

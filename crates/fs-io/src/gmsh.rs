@@ -1041,3 +1041,717 @@ pub fn promote_gmsh_solid(
         receipt,
     ))
 }
+
+// ============================================================================
+// Binary MSH 2.2 and 4.1 Decoder (MuJoCo Q3 / user_flexcomp.cc parity)
+// ============================================================================
+
+struct BinCursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+    little_endian: bool,
+    size_bytes: usize,
+}
+
+impl<'a> BinCursor<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            pos: 0,
+            little_endian: true,
+            size_bytes: 8,
+        }
+    }
+
+    fn is_eof(&self) -> bool {
+        self.pos >= self.data.len()
+    }
+
+    fn read_line_trimmed(&mut self) -> Result<Option<String>, IoError> {
+        if self.pos >= self.data.len() {
+            return Ok(None);
+        }
+        let start = self.pos;
+        while self.pos < self.data.len() && self.data[self.pos] != b'\n' {
+            self.pos += 1;
+        }
+        let end = self.pos;
+        if self.pos < self.data.len() && self.data[self.pos] == b'\n' {
+            self.pos += 1;
+        }
+        let slice = &self.data[start..end];
+        let trimmed = slice.strip_suffix(b"\r").unwrap_or(slice);
+        let s = core::str::from_utf8(trimmed).map_err(|_| IoError::Malformed {
+            at: start,
+            what: "non-UTF-8 ASCII header line in binary Gmsh file".to_string(),
+        })?;
+        Ok(Some(s.trim().to_string()))
+    }
+
+    fn skip_optional_eol(&mut self) {
+        if self.pos < self.data.len() && self.data[self.pos] == b'\r' {
+            self.pos += 1;
+        }
+        if self.pos < self.data.len() && self.data[self.pos] == b'\n' {
+            self.pos += 1;
+        }
+    }
+
+    fn read_exact(&mut self, len: usize) -> Result<&'a [u8], IoError> {
+        let end = self.pos.checked_add(len).ok_or_else(|| IoError::Malformed {
+            at: self.pos,
+            what: "binary Gmsh cursor overflow".to_string(),
+        })?;
+        if end > self.data.len() {
+            return Err(IoError::Malformed {
+                at: self.pos,
+                what: format!(
+                    "unexpected EOF in binary Gmsh section (needed {len} bytes, {} remaining)",
+                    self.data.len() - self.pos
+                ),
+            });
+        }
+        let out = &self.data[self.pos..end];
+        self.pos = end;
+        Ok(out)
+    }
+
+    fn read_i32(&mut self) -> Result<i32, IoError> {
+        let b = self.read_exact(4)?;
+        let arr = [b[0], b[1], b[2], b[3]];
+        Ok(if self.little_endian {
+            i32::from_le_bytes(arr)
+        } else {
+            i32::from_be_bytes(arr)
+        })
+    }
+
+    fn read_f64(&mut self) -> Result<f64, IoError> {
+        let b = self.read_exact(8)?;
+        let arr = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
+        let val = if self.little_endian {
+            f64::from_le_bytes(arr)
+        } else {
+            f64::from_be_bytes(arr)
+        };
+        if !val.is_finite() {
+            return Err(IoError::Malformed {
+                at: self.pos.saturating_sub(8),
+                what: "non-finite f64 coordinate in binary Gmsh file".to_string(),
+            });
+        }
+        Ok(val)
+    }
+
+    fn read_size_u64(&mut self) -> Result<u64, IoError> {
+        match self.size_bytes {
+            4 => {
+                let b = self.read_exact(4)?;
+                let arr = [b[0], b[1], b[2], b[3]];
+                let v = if self.little_endian {
+                    u32::from_le_bytes(arr)
+                } else {
+                    u32::from_be_bytes(arr)
+                };
+                Ok(u64::from(v))
+            }
+            8 => {
+                let b = self.read_exact(8)?;
+                let arr = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
+                Ok(if self.little_endian {
+                    u64::from_le_bytes(arr)
+                } else {
+                    u64::from_be_bytes(arr)
+                })
+            }
+            other => Err(IoError::Unsupported {
+                what: format!("unsupported binary Gmsh size_t width {other}"),
+            }),
+        }
+    }
+
+    fn skip_until_end_marker(&mut self, marker: &str) -> Result<(), IoError> {
+        let needle = marker.as_bytes();
+        while self.pos < self.data.len() {
+            if let Some(rel) = self.data[self.pos..]
+                .windows(needle.len())
+                .position(|w| w == needle)
+            {
+                self.pos += rel + needle.len();
+                self.skip_optional_eol();
+                return Ok(());
+            }
+            break;
+        }
+        Err(IoError::Malformed {
+            at: self.pos,
+            what: format!("missing closing `{marker}` section marker in binary Gmsh file"),
+        })
+    }
+}
+
+/// Parse an ASCII or binary Gmsh MSH 2.2 / 4.1 byte stream using default resource limits (`Q3`).
+///
+/// Auto-detects ASCII (`file_type == 0`) vs binary (`file_type == 1`) from `$MeshFormat`,
+/// validates the 4-byte binary endianness marker `1_i32`, enforces [`GmshLimits`], and
+/// produces identical [`GmshMesh`] + [`GmshReceipt`] outputs for binary and ASCII encodings
+/// of the same mesh.
+pub fn parse_gmsh_bytes(input: &[u8]) -> Result<(Quarantined<GmshMesh>, GmshReceipt), IoError> {
+    parse_gmsh_bytes_with_limits(input, &GmshLimits::default())
+}
+
+/// Parse an ASCII or binary Gmsh MSH 2.2 / 4.1 byte stream with explicit resource limits (`Q3`).
+#[allow(clippy::too_many_lines)]
+pub fn parse_gmsh_bytes_with_limits(
+    input: &[u8],
+    limits: &GmshLimits,
+) -> Result<(Quarantined<GmshMesh>, GmshReceipt), IoError> {
+    if input.len() > limits.max_bytes {
+        return Err(IoError::ResourceBound {
+            what: format!(
+                "input size {} exceeds limit {}",
+                input.len(),
+                limits.max_bytes
+            ),
+        });
+    }
+
+    // Peek $MeshFormat header to decide ASCII vs binary cleanly.
+    let mut cur = BinCursor::new(input);
+    let mut version = String::new();
+    let mut file_type: u32 = 0;
+    let mut data_size: usize = 8;
+    let mut found_format = false;
+
+    while let Some(line) = cur.read_line_trimmed()? {
+        if line == "$MeshFormat" {
+            let fmt_line = cur.read_line_trimmed()?.ok_or_else(|| IoError::Malformed {
+                at: cur.pos,
+                what: "missing format line inside $MeshFormat".to_string(),
+            })?;
+            let parts: Vec<&str> = fmt_line.split_whitespace().collect();
+            if parts.len() < 3 {
+                return Err(IoError::Malformed {
+                    at: cur.pos,
+                    what: "expected `<version> <file-type> <data-size>` in $MeshFormat".to_string(),
+                });
+            }
+            version = parts[0].to_string();
+            if !(version.starts_with('2') || version == "4.1") {
+                return Err(IoError::Unsupported {
+                    what: format!("MSH version {version} (2.x and 4.1 are supported)"),
+                });
+            }
+            file_type = parts[1].parse().map_err(|_| IoError::Malformed {
+                at: cur.pos,
+                what: "invalid file_type in $MeshFormat".to_string(),
+            })?;
+            data_size = parts[2].parse().map_err(|_| IoError::Malformed {
+                at: cur.pos,
+                what: "invalid data_size in $MeshFormat".to_string(),
+            })?;
+            found_format = true;
+            break;
+        }
+    }
+
+    if !found_format || file_type == 0 {
+        let text = core::str::from_utf8(input).map_err(|_| IoError::Malformed {
+            at: 0,
+            what: "ASCII Gmsh input is not valid UTF-8".to_string(),
+        })?;
+        return parse_gmsh_with_limits(text, limits);
+    }
+    if file_type != 1 {
+        return Err(IoError::Unsupported {
+            what: format!("unsupported Gmsh file_type {file_type}"),
+        });
+    }
+    if version == "4.1" && data_size != 4 && data_size != 8 {
+        return Err(IoError::Unsupported {
+            what: format!("unsupported binary MSH 4.1 data_size {data_size}"),
+        });
+    }
+    if version.starts_with('2') && data_size != 8 {
+        return Err(IoError::Unsupported {
+            what: format!("unsupported binary MSH 2.x data_size {data_size}"),
+        });
+    }
+
+    // Read 4-byte binary endianness marker `1_i32`.
+    let one_bytes = cur.read_exact(4)?;
+    let one_arr = [one_bytes[0], one_bytes[1], one_bytes[2], one_bytes[3]];
+    if i32::from_le_bytes(one_arr) == 1 {
+        cur.little_endian = true;
+    } else if i32::from_be_bytes(one_arr) == 1 {
+        cur.little_endian = false;
+    } else {
+        return Err(IoError::Malformed {
+            at: cur.pos.saturating_sub(4),
+            what: "invalid binary Gmsh endianness marker (expected integer 1)".to_string(),
+        });
+    }
+    cur.size_bytes = data_size;
+    cur.skip_optional_eol();
+    cur.skip_until_end_marker("$EndMeshFormat")?;
+
+    let mut mesh = GmshMesh::new(&version);
+    let mut entity_physical: BTreeMap<(u32, i32), Vec<i32>> = BTreeMap::new();
+
+    while !cur.is_eof() {
+        let Some(tag) = cur.read_line_trimmed()? else {
+            break;
+        };
+        if tag.is_empty() {
+            continue;
+        }
+        if tag == "$PhysicalNames" {
+            let count_s = cur.read_line_trimmed()?.ok_or_else(|| IoError::Malformed {
+                at: cur.pos,
+                what: "missing count in $PhysicalNames".to_string(),
+            })?;
+            let count: usize = count_s.parse().map_err(|_| IoError::Malformed {
+                at: cur.pos,
+                what: "invalid $PhysicalNames count".to_string(),
+            })?;
+            for _ in 0..count {
+                if let Some(name_line) = cur.read_line_trimmed()? {
+                    let parts: Vec<&str> = name_line.split_whitespace().collect();
+                    if parts.len() >= 3 {
+                        let dim: u32 = parts[0].parse().unwrap_or(0);
+                        let ptag: i32 = parts[1].parse().unwrap_or(0);
+                        let name = parts[2].trim_matches('"').to_string();
+                        mesh.physical_names.insert((dim, ptag), name);
+                    }
+                }
+            }
+            cur.skip_until_end_marker("$EndPhysicalNames")?;
+        } else if tag == "$Entities" && version == "4.1" {
+            let n_pts = cur.read_size_u64()? as usize;
+            let n_crv = cur.read_size_u64()? as usize;
+            let n_srf = cur.read_size_u64()? as usize;
+            let n_vol = cur.read_size_u64()? as usize;
+            for _ in 0..n_pts {
+                let etag = cur.read_i32()?;
+                let _ = cur.read_exact(3 * 8)?;
+                let n_phys = cur.read_size_u64()? as usize;
+                let mut ptags = Vec::with_capacity(n_phys.min(64));
+                for _ in 0..n_phys {
+                    ptags.push(cur.read_i32()?);
+                }
+                entity_physical.insert((0, etag), ptags);
+            }
+            for (dim, count) in [(1u32, n_crv), (2u32, n_srf), (3u32, n_vol)] {
+                for _ in 0..count {
+                    let etag = cur.read_i32()?;
+                    let _ = cur.read_exact(6 * 8)?;
+                    let n_phys = cur.read_size_u64()? as usize;
+                    let mut ptags = Vec::with_capacity(n_phys.min(64));
+                    for _ in 0..n_phys {
+                        ptags.push(cur.read_i32()?);
+                    }
+                    entity_physical.insert((dim, etag), ptags);
+                    let n_bnd = cur.read_size_u64()? as usize;
+                    let _ = cur.read_exact(n_bnd.saturating_mul(4))?;
+                }
+            }
+            cur.skip_optional_eol();
+            cur.skip_until_end_marker("$EndEntities")?;
+        } else if tag == "$Nodes" {
+            if version.starts_with('2') {
+                let count_s = cur.read_line_trimmed()?.ok_or_else(|| IoError::Malformed {
+                    at: cur.pos,
+                    what: "missing node count in binary MSH 2.x $Nodes".to_string(),
+                })?;
+                let count: usize = count_s.parse().map_err(|_| IoError::Malformed {
+                    at: cur.pos,
+                    what: "invalid node count in binary MSH 2.x $Nodes".to_string(),
+                })?;
+                if count > limits.max_nodes {
+                    return Err(IoError::ResourceBound {
+                        what: format!("node count {count} exceeds limit {}", limits.max_nodes),
+                    });
+                }
+                mesh.nodes.reserve(count);
+                for _ in 0..count {
+                    let id_raw = cur.read_i32()?;
+                    if id_raw < 0 {
+                        return Err(IoError::Malformed {
+                            at: cur.pos,
+                            what: "negative node id in binary MSH 2.x".to_string(),
+                        });
+                    }
+                    let x = cur.read_f64()?;
+                    let y = cur.read_f64()?;
+                    let z = cur.read_f64()?;
+                    mesh.nodes.push(GmshNode {
+                        id: id_raw as u64,
+                        coords: [x, y, z],
+                    });
+                }
+                cur.skip_optional_eol();
+                cur.skip_until_end_marker("$EndNodes")?;
+            } else {
+                let num_blocks = cur.read_size_u64()? as usize;
+                let total_nodes = cur.read_size_u64()? as usize;
+                let _min_tag = cur.read_size_u64()?;
+                let _max_tag = cur.read_size_u64()?;
+                if total_nodes > limits.max_nodes {
+                    return Err(IoError::ResourceBound {
+                        what: format!("node count {total_nodes} exceeds limit {}", limits.max_nodes),
+                    });
+                }
+                mesh.nodes.reserve(total_nodes);
+                let mut seen = 0usize;
+                for _ in 0..num_blocks {
+                    let entity_dim = cur.read_i32()?;
+                    let _entity_tag = cur.read_i32()?;
+                    let parametric = cur.read_i32()?;
+                    let n_in_block = cur.read_size_u64()? as usize;
+                    seen = seen.saturating_add(n_in_block);
+                    if seen > total_nodes || seen > limits.max_nodes {
+                        return Err(IoError::ResourceBound {
+                            what: "binary MSH 4.1 node blocks exceed declared/limit count"
+                                .to_string(),
+                        });
+                    }
+                    let mut ids = Vec::with_capacity(n_in_block);
+                    for _ in 0..n_in_block {
+                        ids.push(cur.read_size_u64()?);
+                    }
+                    let param_doubles = if parametric != 0 && entity_dim > 0 {
+                        entity_dim as usize
+                    } else {
+                        0
+                    };
+                    for id in ids {
+                        let x = cur.read_f64()?;
+                        let y = cur.read_f64()?;
+                        let z = cur.read_f64()?;
+                        if param_doubles > 0 {
+                            let _ = cur.read_exact(param_doubles * 8)?;
+                        }
+                        mesh.nodes.push(GmshNode {
+                            id,
+                            coords: [x, y, z],
+                        });
+                    }
+                }
+                if seen != total_nodes {
+                    return Err(IoError::Malformed {
+                        at: cur.pos,
+                        what: "binary MSH 4.1 node blocks do not sum to declared node count"
+                            .to_string(),
+                    });
+                }
+                cur.skip_optional_eol();
+                cur.skip_until_end_marker("$EndNodes")?;
+            }
+        } else if tag == "$Elements" {
+            if version.starts_with('2') {
+                let count_s = cur.read_line_trimmed()?.ok_or_else(|| IoError::Malformed {
+                    at: cur.pos,
+                    what: "missing element count in binary MSH 2.x $Elements".to_string(),
+                })?;
+                let total_elems: usize = count_s.parse().map_err(|_| IoError::Malformed {
+                    at: cur.pos,
+                    what: "invalid element count in binary MSH 2.x $Elements".to_string(),
+                })?;
+                if total_elems > limits.max_elements {
+                    return Err(IoError::ResourceBound {
+                        what: format!(
+                            "element count {total_elems} exceeds limit {}",
+                            limits.max_elements
+                        ),
+                    });
+                }
+                mesh.elements.reserve(total_elems);
+                let mut seen = 0usize;
+                while seen < total_elems {
+                    let elm_type_raw = cur.read_i32()?;
+                    let num_follow = cur.read_i32()?;
+                    let num_tags = cur.read_i32()?;
+                    if elm_type_raw < 0 || num_follow <= 0 || num_tags < 0 {
+                        return Err(IoError::Malformed {
+                            at: cur.pos,
+                            what: "invalid binary MSH 2.x element header".to_string(),
+                        });
+                    }
+                    let element_type =
+                        GmshElementType::from_id(elm_type_raw as u32).ok_or_else(|| {
+                            IoError::Unsupported {
+                                what: format!("unsupported Gmsh element type {elm_type_raw}"),
+                            }
+                        })?;
+                    let follow = num_follow as usize;
+                    let ntags = num_tags as usize;
+                    seen = seen.saturating_add(follow);
+                    if seen > total_elems {
+                        return Err(IoError::Malformed {
+                            at: cur.pos,
+                            what: "binary MSH 2.x element blocks exceed declared element count"
+                                .to_string(),
+                        });
+                    }
+                    for _ in 0..follow {
+                        let id_raw = cur.read_i32()?;
+                        if id_raw < 0 {
+                            return Err(IoError::Malformed {
+                                at: cur.pos,
+                                what: "negative element id in binary MSH 2.x".to_string(),
+                            });
+                        }
+                        let mut tags = Vec::with_capacity(ntags);
+                        for _ in 0..ntags {
+                            tags.push(cur.read_i32()?);
+                        }
+                        let mut node_ids = Vec::with_capacity(element_type.node_count());
+                        for _ in 0..element_type.node_count() {
+                            let nid = cur.read_i32()?;
+                            if nid < 0 {
+                                return Err(IoError::Malformed {
+                                    at: cur.pos,
+                                    what: "negative node id in binary MSH 2.x element".to_string(),
+                                });
+                            }
+                            node_ids.push(nid as u64);
+                        }
+                        mesh.elements.push(GmshElement {
+                            id: id_raw as u64,
+                            element_type,
+                            tags,
+                            node_ids,
+                        });
+                    }
+                }
+                cur.skip_optional_eol();
+                cur.skip_until_end_marker("$EndElements")?;
+            } else {
+                let num_blocks = cur.read_size_u64()? as usize;
+                let total_elems = cur.read_size_u64()? as usize;
+                let _min_tag = cur.read_size_u64()?;
+                let _max_tag = cur.read_size_u64()?;
+                if total_elems > limits.max_elements {
+                    return Err(IoError::ResourceBound {
+                        what: format!(
+                            "element count {total_elems} exceeds limit {}",
+                            limits.max_elements
+                        ),
+                    });
+                }
+                mesh.elements.reserve(total_elems);
+                let mut seen = 0usize;
+                for _ in 0..num_blocks {
+                    let entity_dim = cur.read_i32()?;
+                    let entity_tag = cur.read_i32()?;
+                    let type_raw = cur.read_i32()?;
+                    let n_in_block = cur.read_size_u64()? as usize;
+                    if entity_dim < 0 || type_raw < 0 {
+                        return Err(IoError::Malformed {
+                            at: cur.pos,
+                            what: "invalid binary MSH 4.1 element block header".to_string(),
+                        });
+                    }
+                    let element_type =
+                        GmshElementType::from_id(type_raw as u32).ok_or_else(|| {
+                            IoError::Unsupported {
+                                what: format!("unsupported Gmsh element type {type_raw}"),
+                            }
+                        })?;
+                    seen = seen.saturating_add(n_in_block);
+                    if seen > total_elems || seen > limits.max_elements {
+                        return Err(IoError::ResourceBound {
+                            what: "binary MSH 4.1 element blocks exceed declared/limit count"
+                                .to_string(),
+                        });
+                    }
+                    let phys_tag = entity_physical
+                        .get(&(entity_dim as u32, entity_tag))
+                        .and_then(|v| v.first().copied())
+                        .unwrap_or(0);
+                    for _ in 0..n_in_block {
+                        let id = cur.read_size_u64()?;
+                        let mut node_ids = Vec::with_capacity(element_type.node_count());
+                        for _ in 0..element_type.node_count() {
+                            node_ids.push(cur.read_size_u64()?);
+                        }
+                        mesh.elements.push(GmshElement {
+                            id,
+                            element_type,
+                            tags: vec![phys_tag, entity_tag],
+                            node_ids,
+                        });
+                    }
+                }
+                if seen != total_elems {
+                    return Err(IoError::Malformed {
+                        at: cur.pos,
+                        what: "binary MSH 4.1 element blocks do not sum to declared element count"
+                            .to_string(),
+                    });
+                }
+                cur.skip_optional_eol();
+                cur.skip_until_end_marker("$EndElements")?;
+            }
+        } else if let Some(sec_name) = tag.strip_prefix('$') {
+            if !sec_name.starts_with("End") {
+                let end_marker = format!("$End{sec_name}");
+                cur.skip_until_end_marker(&end_marker)?;
+            }
+        }
+    }
+
+    let mut census = BTreeMap::new();
+    for el in &mesh.elements {
+        *census.entry(el.element_type as u8).or_insert(0) += 1;
+    }
+    let content_hash = hash_gmsh_mesh(&mesh);
+    let receipt = GmshReceipt {
+        format_version: mesh.version.clone(),
+        node_count: mesh.nodes.len(),
+        element_count: mesh.elements.len(),
+        element_census: census,
+        physical_group_count: mesh.physical_names.len(),
+        content_hash,
+    };
+    let source_receipt = crate::quarantine::ImportReceipt {
+        format: "gmsh-msh",
+        source_hash: fs_obs::fnv1a64(input),
+        parser_version: crate::VERSION,
+        parsed: (mesh.nodes.len(), mesh.elements.len()),
+    };
+    Ok((Quarantined::new(mesh, source_receipt, Vec::new()), receipt))
+}
+
+#[cfg(test)]
+mod q3_binary_gmsh_tests {
+    use super::*;
+
+    fn sample_ascii_msh_22() -> &'static str {
+        "$MeshFormat\n\
+2.2 0 8\n\
+$EndMeshFormat\n\
+$Nodes\n\
+4\n\
+1 0.0 0.0 0.0\n\
+2 1.0 0.0 0.0\n\
+3 0.0 1.0 0.0\n\
+4 0.0 0.0 1.0\n\
+$EndNodes\n\
+$Elements\n\
+1\n\
+1 4 2 10 1 1 2 3 4\n\
+$EndElements\n"
+    }
+
+    fn build_binary_msh_22(little_endian: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"$MeshFormat\n2.2 1 8\n");
+        let push_i32 = |buf: &mut Vec<u8>, v: i32| {
+            buf.extend_from_slice(&if little_endian { v.to_le_bytes() } else { v.to_be_bytes() });
+        };
+        let push_f64 = |buf: &mut Vec<u8>, v: f64| {
+            buf.extend_from_slice(&if little_endian { v.to_le_bytes() } else { v.to_be_bytes() });
+        };
+        push_i32(&mut out, 1);
+        out.extend_from_slice(b"\n$EndMeshFormat\n$Nodes\n4\n");
+        let coords = [
+            (1, [0.0, 0.0, 0.0]),
+            (2, [1.0, 0.0, 0.0]),
+            (3, [0.0, 1.0, 0.0]),
+            (4, [0.0, 0.0, 1.0]),
+        ];
+        for (id, c) in coords {
+            push_i32(&mut out, id);
+            push_f64(&mut out, c[0]);
+            push_f64(&mut out, c[1]);
+            push_f64(&mut out, c[2]);
+        }
+        out.extend_from_slice(b"\n$EndNodes\n$Elements\n1\n");
+        // Header: elm_type=4 (tet), num_follow=1, num_tags=2
+        push_i32(&mut out, 4);
+        push_i32(&mut out, 1);
+        push_i32(&mut out, 2);
+        // Element 1: tags [10, 1], nodes [1, 2, 3, 4]
+        push_i32(&mut out, 1);
+        push_i32(&mut out, 10);
+        push_i32(&mut out, 1);
+        for nid in [1, 2, 3, 4] {
+            push_i32(&mut out, nid);
+        }
+        out.extend_from_slice(b"\n$EndElements\n");
+        out
+    }
+
+    fn build_binary_msh_41() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"$MeshFormat\n4.1 1 8\n");
+        out.extend_from_slice(&1_i32.to_le_bytes());
+        out.extend_from_slice(b"\n$EndMeshFormat\n$Nodes\n");
+        // 1 block, 4 nodes, min=1, max=4
+        for v in [1_u64, 4, 1, 4] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        // Block: dim=3, tag=1, parametric=0, n=4
+        for v in [3_i32, 1, 0] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&4_u64.to_le_bytes());
+        for nid in [1_u64, 2, 3, 4] {
+            out.extend_from_slice(&nid.to_le_bytes());
+        }
+        for c in [
+            [0.0_f64, 0.0, 0.0],
+            [1.0_f64, 0.0, 0.0],
+            [0.0_f64, 1.0, 0.0],
+            [0.0_f64, 0.0, 1.0],
+        ] {
+            for x in c {
+                out.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(b"\n$EndNodes\n$Elements\n");
+        // 1 block, 1 element, min=1, max=1
+        for v in [1_u64, 1, 1, 1] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        // Block: dim=3, tag=1, type=4 (tet), n=1
+        for v in [3_i32, 1, 4] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&1_u64.to_le_bytes());
+        for v in [1_u64, 1, 2, 3, 4] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(b"\n$EndElements\n");
+        out
+    }
+
+    #[test]
+    fn q3_binary_gmsh_22_and_41_match_ascii_and_refuse_truncation() {
+        let (q_ascii, r_ascii) = parse_gmsh(sample_ascii_msh_22()).expect("ascii 2.2");
+        let m_ascii = q_ascii.into_inner();
+
+        for le in [true, false] {
+            let bytes = build_binary_msh_22(le);
+            let (q_bin, r_bin) = parse_gmsh_bytes(&bytes).expect("binary 2.2");
+            let m_bin = q_bin.into_inner();
+            assert_eq!(m_bin.nodes, m_ascii.nodes);
+            assert_eq!(m_bin.elements, m_ascii.elements);
+            assert_eq!(r_bin.content_hash, r_ascii.content_hash);
+        }
+
+        let b41 = build_binary_msh_41();
+        let (q41, r41) = parse_gmsh_bytes(&b41).expect("binary 4.1");
+        let m41 = q41.into_inner();
+        assert_eq!(m41.nodes, m_ascii.nodes);
+        assert_eq!(m41.elements.len(), 1);
+        assert_eq!(m41.elements[0].element_type, GmshElementType::Tetrahedron);
+        assert_eq!(m41.elements[0].node_ids, vec![1, 2, 3, 4]);
+        assert_eq!(r41.node_count, 4);
+        assert_eq!(r41.element_count, 1);
+
+        // Truncated binary input must fail closed!
+        assert!(parse_gmsh_bytes(&b41[..b41.len() - 20]).is_err());
+    }
+}

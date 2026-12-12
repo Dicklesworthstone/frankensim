@@ -35,10 +35,11 @@ use fs_contact::interface_binding::pair_mixing::{
 };
 use fs_ga::{GaError, Mat3, Quat, Se3, So3, Vec3};
 use fs_io::mjcf::{
-    MjcfActuator, MjcfActuatorKind, MjcfActuatorTarget, MjcfBody, MjcfDocument, MjcfEquality,
-    MjcfEqualityKind, MjcfError, MjcfGeom, MjcfGeomType, MjcfJoint, MjcfJointType, MjcfKeyframe,
-    MjcfMeshInertia, MjcfOption, MjcfParseOptions, MjcfPluginInstance, MjcfPose, MjcfSensor,
-    MjcfSensorKind, MjcfSolRef, MjcfSpatialTendonNode, MjcfTendon, MjcfTendonKind,
+    MjcfActuator, MjcfActuatorKind, MjcfActuatorTarget, MjcfBody, MjcfCameraProjection,
+    MjcfDocument, MjcfEquality, MjcfEqualityKind, MjcfError, MjcfGeom, MjcfGeomType, MjcfJoint,
+    MjcfJointType, MjcfKeyframe, MjcfLightType, MjcfMaterialAsset, MjcfMeshInertia, MjcfOption,
+    MjcfParseOptions, MjcfPluginInstance, MjcfPose, MjcfSensor, MjcfSensorKind, MjcfSkin,
+    MjcfSolRef, MjcfSpatialTendonNode, MjcfTendon, MjcfTendonKind, MjcfTextureAsset,
     generate_builtin_mesh, parse_mjcf_str_with_options,
 };
 use fs_io::urdf::{
@@ -65,8 +66,8 @@ use fs_mbd::articulated::{
 use fs_mbd::sensors::{
     CameraSpec, CollisionTarget, ContactFieldMask, ContactMatchTarget, ContactReduction,
     ContactSensorConfig, FrameAxis, FrameRef, GeomShape, GeomSpec, RayDataFieldMask,
-    RoboticsSensorKind, SensorBinding, SensorError, SensorScene, SensorStage, SiteShape,
-    SiteSpec as SensorSiteSpec,
+    RoboticsSensorKind, SensorBinding, SensorCameraProjection, SensorError, SensorScene,
+    SensorStage, SiteShape, SiteSpec as SensorSiteSpec,
 };
 use fs_qty::{Dimensionless, Length, Time};
 use std::collections::{BTreeMap, BTreeSet};
@@ -468,6 +469,8 @@ pub struct LoweredGeom {
     pub priority: i32,
     /// Display/collision group.
     pub group: i32,
+    /// Optional `<asset><material>` reference name (`R2`).
+    pub material: Option<String>,
     /// Optional RGBA color.
     pub rgba: Option<[f64; 4]>,
     /// Local-frame 6D moving surface velocity `[vx, vy, vz, wx, wy, wz]` (`[m/s, rad/s]`).
@@ -521,6 +524,12 @@ pub struct LoweredCamera {
     pub ipd_m: f64,
     /// Orthographic projection toggle (`true` => parallel rays with vertical extent `fovy_rad` `[m]`).
     pub orthographic: bool,
+    /// Camera projection family (`perspective` | `orthographic` | `fisheye`, `R2`).
+    pub projection: MjcfCameraProjection,
+    /// Optional 8-coefficient lens distortion (`Brown–Conrady` or `Kannala–Brandt`, `R2`).
+    pub distortion: Option<[f64; 8]>,
+    /// Optional space-separated VLA output modality hint (e.g. `"rgb depth flow"`, `R2`).
+    pub output: Option<String>,
     /// Optional authored sensor resolution `[width, height]` (`<camera resolution="..."/>`).
     pub resolution: Option<[u32; 2]>,
     /// Optional physical sensor size `[sx, sy]` `[m]` (`sensorsize`).
@@ -537,6 +546,51 @@ pub struct LoweredCamera {
     pub mode: String,
     /// Optional target body name.
     pub target: Option<String>,
+}
+
+/// Scene light lowered from MJCF `<light>` in `<worldbody>` or `<body>` (`R2`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoweredLight {
+    /// Optional light name.
+    pub name: Option<String>,
+    /// Surviving link index (`None` for world or mocap body).
+    pub link_index: Option<usize>,
+    /// Owning mocap body index when anchored to a `<body mocap="true">` (`link_index == None`).
+    pub mocap_body: Option<usize>,
+    /// Surviving link name (`"world"` for world lights, or the mocap body name).
+    pub link_name: String,
+    /// Local position `[x, y, z]` `[m]` in the surviving link/mocap/world frame (post-`fusestatic`).
+    pub pos_in_link: [f64; 3],
+    /// Local emission direction `[dx, dy, dz]` in the surviving link/mocap/world frame.
+    pub dir_in_link: [f64; 3],
+    /// Tracking mode (`"fixed"`, `"track"`, `"trackcom"`, `"targetbody"`, `"targetbodycom"`).
+    pub mode: String,
+    /// Optional target body name for tracking modes.
+    pub target: Option<String>,
+    /// Light emission family (`Spot`, `Directional`, `Point`).
+    pub light_type: MjcfLightType,
+    /// Active toggle.
+    pub active: bool,
+    /// Cast hard shadows toggle.
+    pub castshadow: bool,
+    /// Diffuse RGB color `[0..1]`.
+    pub diffuse: [f64; 3],
+    /// Ambient RGB color `[0..1]`.
+    pub ambient: [f64; 3],
+    /// Specular RGB color `[0..1]`.
+    pub specular: [f64; 3],
+    /// Distance attenuation `[const, linear, quad]`.
+    pub attenuation: [f64; 3],
+    /// Spotlight half-angle cutoff `[deg]`.
+    pub cutoff_deg: f64,
+    /// Spotlight angular exponent.
+    pub exponent: f64,
+    /// Photometric intensity scale.
+    pub intensity: f64,
+    /// Soft-shadow bulb radius `[m]`.
+    pub bulbradius: f64,
+    /// Finite light range `[m]` (`0.0` = unbounded).
+    pub range: f64,
 }
 
 /// Kinematic mocap body lowered from MJCF `<body mocap="true">`.
@@ -640,6 +694,8 @@ pub struct ImportedRobotModel {
     pub equality_params: Vec<LoweredEqualityParams>,
     /// Raw MJCF tendon polynomial equalities retained alongside lowered [`EqualityConstraint::TendonPoly`] rows in `equalities`.
     pub tendon_equalities: Vec<MjcfEquality>,
+    /// Raw MJCF deformable flex equalities (`<flex>`, `<flexstrain>`) retained for `robotics_flex` lowering (`Q2`).
+    pub flex_equalities: Vec<MjcfEquality>,
     /// Explicit contact pair overrides with typed [`ComplianceParam`].
     pub contact_pairs: Vec<LoweredContactPair>,
     /// Excluded body-name contact pairs `(body1, body2)`.
@@ -650,6 +706,14 @@ pub struct ImportedRobotModel {
     pub sites: Vec<LoweredSite>,
     /// All cameras anchored in surviving link frames.
     pub cameras: Vec<LoweredCamera>,
+    /// All scene lights anchored in surviving link, mocap, or world frames (`R2`).
+    pub lights: Vec<LoweredLight>,
+    /// Parsed `<asset><material>` definitions keyed by name (`R2`).
+    pub materials: BTreeMap<String, MjcfMaterialAsset>,
+    /// Parsed `<asset><texture>` definitions keyed by name (`R2`).
+    pub textures: BTreeMap<String, MjcfTextureAsset>,
+    /// Parsed visual Linear Blend Skinning `<skin>` definitions (`Q4`).
+    pub skins: Vec<MjcfSkin>,
     /// Kinematic mocap bodies lowered from top-level MJCF `<body mocap="true">`.
     pub mocap_bodies: Vec<LoweredMocapBody>,
     /// Runtime bindings from spatial equality constraints (`Connect`, `Weld`, `Distance`) to mocap bodies.
@@ -1796,11 +1860,16 @@ impl ImportedRobotModel {
                 (None, Some(pp), None) => Some(pp),
                 (None, None, _) => None,
             };
+            let projection = match c.projection {
+                MjcfCameraProjection::Perspective => SensorCameraProjection::Pinhole,
+                MjcfCameraProjection::Orthographic => SensorCameraProjection::Orthographic,
+                MjcfCameraProjection::Fisheye => SensorCameraProjection::Fisheye,
+            };
             scene_cameras.push(CameraSpec {
                 body: c.link_index,
                 local_pose,
                 resolution: res,
-                fovy_deg: if c.orthographic {
+                fovy_deg: if c.orthographic || c.projection == MjcfCameraProjection::Orthographic {
                     c.fovy_rad
                 } else {
                     c.fovy_rad.to_degrees()
@@ -1808,7 +1877,9 @@ impl ImportedRobotModel {
                 intrinsic,
                 sensor_size: eff_sensor_size,
                 principal,
-                orthographic: c.orthographic,
+                orthographic: c.orthographic || c.projection == MjcfCameraProjection::Orthographic,
+                projection,
+                distortion: c.distortion.unwrap_or([0.0; 8]),
             });
         }
 
@@ -3079,6 +3150,7 @@ struct PendingGeom {
     solmix: f64,
     priority: i32,
     group: i32,
+    material: Option<String>,
     rgba: Option<[f64; 4]>,
     surface_vel: [f64; 6],
     fluid_shape_ellipsoid: bool,
@@ -3108,6 +3180,9 @@ struct PendingCamera {
     fovy_rad: f64,
     ipd_m: f64,
     orthographic: bool,
+    projection: MjcfCameraProjection,
+    distortion: Option<[f64; 8]>,
+    output: Option<String>,
     resolution: Option<[u32; 2]>,
     sensor_size: Option<[f64; 2]>,
     focal: Option<[f64; 2]>,
@@ -3116,6 +3191,27 @@ struct PendingCamera {
     principal_pixel: Option<[f64; 2]>,
     mode: String,
     target: Option<String>,
+}
+
+#[derive(Clone)]
+struct PendingLight {
+    name: Option<String>,
+    pos: [f64; 3],
+    dir: [f64; 3],
+    mode: String,
+    target: Option<String>,
+    light_type: MjcfLightType,
+    active: bool,
+    castshadow: bool,
+    diffuse: [f64; 3],
+    ambient: [f64; 3],
+    specular: [f64; 3],
+    attenuation: [f64; 3],
+    cutoff_deg: f64,
+    exponent: f64,
+    intensity: f64,
+    bulbradius: f64,
+    range: f64,
 }
 
 #[derive(Clone)]
@@ -3162,6 +3258,7 @@ struct PendingNode {
     geoms: Vec<PendingGeom>,
     sites: Vec<PendingSite>,
     cameras: Vec<PendingCamera>,
+    lights: Vec<PendingLight>,
     children: Vec<PendingNode>,
     /// Descendants already welded into this node (`(link_name, joint_name, self_from_desc, own_inertia)`).
     welded_descendants: Vec<(String, String, Se3, Option<SpatialInertia>)>,
@@ -3250,6 +3347,13 @@ fn weld_fixed_children_recursive(
                 c.pose = t_pc.compose(c.pose)?;
                 node.cameras.push(c);
             }
+            for mut l in child.lights {
+                let p = t_pc.transform_point(Vec3::new(l.pos[0], l.pos[1], l.pos[2]))?;
+                let d = t_pc.rotation().rotate(Vec3::new(l.dir[0], l.dir[1], l.dir[2]))?;
+                l.pos = [p.x, p.y, p.z];
+                l.dir = [d.x, d.y, d.z];
+                node.lights.push(l);
+            }
             // Re-parent any surviving (non-fixed or pinned) grandchildren to `node`.
             for mut grand in child.children {
                 grand.parent_from_self = t_pc.compose(grand.parent_from_self)?;
@@ -3287,6 +3391,7 @@ struct EmitState {
     geoms: Vec<LoweredGeom>,
     sites: Vec<LoweredSite>,
     cameras: Vec<LoweredCamera>,
+    lights: Vec<LoweredLight>,
     carrier_mass_kg: f64,
     carrier_inertia: SpatialInertia,
 }
@@ -3487,6 +3592,7 @@ fn emit_node_recursive(
             solmix: g.solmix,
             priority: g.priority,
             group: g.group,
+            material: g.material,
             rgba: g.rgba,
             surface_vel: g.surface_vel,
             fluid_shape_ellipsoid: g.fluid_shape_ellipsoid,
@@ -3516,6 +3622,9 @@ fn emit_node_recursive(
             fovy_rad: c.fovy_rad,
             ipd_m: c.ipd_m,
             orthographic: c.orthographic,
+            projection: c.projection,
+            distortion: c.distortion,
+            output: c.output,
             resolution: c.resolution,
             sensor_size: c.sensor_size,
             focal: c.focal,
@@ -3524,6 +3633,30 @@ fn emit_node_recursive(
             principal_pixel: c.principal_pixel,
             mode: c.mode,
             target: c.target,
+        });
+    }
+    for l in node.lights {
+        state.lights.push(LoweredLight {
+            name: l.name,
+            link_index: Some(body_idx),
+            mocap_body: None,
+            link_name: node.name.clone(),
+            pos_in_link: l.pos,
+            dir_in_link: l.dir,
+            mode: l.mode,
+            target: l.target,
+            light_type: l.light_type,
+            active: l.active,
+            castshadow: l.castshadow,
+            diffuse: l.diffuse,
+            ambient: l.ambient,
+            specular: l.specular,
+            attenuation: l.attenuation,
+            cutoff_deg: l.cutoff_deg,
+            exponent: l.exponent,
+            intensity: l.intensity,
+            bulbradius: l.bulbradius,
+            range: l.range,
         });
     }
 
@@ -3591,6 +3724,7 @@ pub fn lower_urdf(
                     solmix: pg.solmix,
                     priority: pg.priority,
                     group: pg.group,
+                    material: pg.material,
                     rgba: pg.rgba,
                     surface_vel: pg.surface_vel,
                     fluid_shape_ellipsoid: pg.fluid_shape_ellipsoid,
@@ -3648,6 +3782,7 @@ pub fn lower_urdf(
         geoms: world_geoms,
         sites: Vec::new(),
         cameras: Vec::new(),
+        lights: Vec::new(),
         carrier_mass_kg: 0.0,
         carrier_inertia,
     };
@@ -3718,11 +3853,16 @@ pub fn lower_urdf(
         equalities,
         equality_params,
         tendon_equalities: Vec::new(),
+        flex_equalities: Vec::new(),
         contact_pairs: Vec::new(),
         contact_excludes: Vec::new(),
         geoms: state.geoms,
         sites: state.sites,
         cameras: state.cameras,
+        lights: state.lights,
+        materials: BTreeMap::new(),
+        textures: BTreeMap::new(),
+        skins: Vec::new(),
         mocap_bodies: Vec::new(),
         mocap_equality_bindings: Vec::new(),
         actuators: Vec::new(),
@@ -3875,6 +4015,7 @@ fn build_urdf_node(
         geoms,
         sites: Vec::new(),
         cameras: Vec::new(),
+        lights: Vec::new(),
         children,
         welded_descendants: Vec::new(),
     })
@@ -4032,6 +4173,7 @@ fn lower_urdf_geom(
         solmix: 1.0,
         priority: 0,
         group: 0,
+        material: None,
         rgba: ug.rgba,
         surface_vel: [0.0; 6],
         fluid_shape_ellipsoid: false,
@@ -4215,6 +4357,7 @@ pub fn lower_mjcf(
             solmix: pg.solmix,
             priority: pg.priority,
             group: pg.group,
+            material: pg.material,
             rgba: pg.rgba,
             surface_vel: pg.surface_vel,
             fluid_shape_ellipsoid: pg.fluid_shape_ellipsoid,
@@ -4246,6 +4389,9 @@ pub fn lower_mjcf(
             fovy_rad: c.fovy_rad,
             ipd_m: c.ipd_m,
             orthographic: c.orthographic,
+            projection: c.projection,
+            distortion: c.distortion,
+            output: c.output.clone(),
             resolution: c.resolution,
             sensor_size: c.sensor_size,
             focal: c.focal,
@@ -4254,6 +4400,31 @@ pub fn lower_mjcf(
             principal_pixel: c.principal_pixel,
             mode: c.mode.clone(),
             target: c.target.clone(),
+        });
+    }
+    let mut world_lights = Vec::with_capacity(doc.world_lights.len());
+    for l in &doc.world_lights {
+        world_lights.push(LoweredLight {
+            name: l.name.clone(),
+            link_index: None,
+            mocap_body: None,
+            link_name: "world".to_string(),
+            pos_in_link: l.pos,
+            dir_in_link: l.dir,
+            mode: l.mode.clone(),
+            target: l.target.clone(),
+            light_type: l.light_type,
+            active: l.active,
+            castshadow: l.castshadow,
+            diffuse: l.diffuse,
+            ambient: l.ambient,
+            specular: l.specular,
+            attenuation: l.attenuation,
+            cutoff_deg: l.cutoff_deg,
+            exponent: l.exponent,
+            intensity: l.intensity,
+            bulbradius: l.bulbradius,
+            range: l.range,
         });
     }
 
@@ -4306,6 +4477,7 @@ pub fn lower_mjcf(
                 &mut world_geoms,
                 &mut world_sites,
                 &mut world_cameras,
+                &mut world_lights,
             )?;
         } else {
             roots.push(build_mjcf_node(
@@ -4346,6 +4518,7 @@ pub fn lower_mjcf(
         geoms: world_geoms,
         sites: world_sites,
         cameras: world_cameras,
+        lights: world_lights,
         carrier_mass_kg: 0.0,
         carrier_inertia,
     };
@@ -4476,6 +4649,7 @@ pub fn lower_mjcf(
     let mut eq_params = Vec::new();
     let mut mocap_equality_bindings: Vec<LoweredMocapEqualityBinding> = Vec::new();
     let mut tendon_equalities = Vec::new();
+    let mut flex_equalities = Vec::new();
     let mut tendon_eq_params = Vec::new();
     let mut tendon_eq_positions = Vec::new();
 
@@ -4824,6 +4998,9 @@ pub fn lower_mjcf(
                 tendon_equalities.push(eq.clone());
                 tendon_eq_params.push(lowered_eq_param);
             }
+            MjcfEqualityKind::Flex { .. } | MjcfEqualityKind::FlexStrain { .. } => {
+                flex_equalities.push(eq.clone());
+            }
         }
     }
     let (equalities, equality_params, pending_other) = if tendon_equalities.is_empty() {
@@ -4889,6 +5066,15 @@ pub fn lower_mjcf(
         receipt.geom_count = receipt.geom_count.saturating_sub(dropped);
     }
 
+    let mut materials = BTreeMap::new();
+    for mat in &doc.assets.materials {
+        materials.insert(mat.name.clone(), mat.clone());
+    }
+    let mut textures = BTreeMap::new();
+    for tex in &doc.assets.textures {
+        textures.insert(tex.name.clone(), tex.clone());
+    }
+
     let mut imported = ImportedRobotModel {
         model,
         link_index_by_name: state.link_index_by_name,
@@ -4899,11 +5085,16 @@ pub fn lower_mjcf(
         equalities,
         equality_params,
         tendon_equalities,
+        flex_equalities,
         contact_pairs,
         contact_excludes,
         geoms: state.geoms,
         sites: state.sites,
         cameras: state.cameras,
+        lights: state.lights,
+        materials,
+        textures,
+        skins: doc.skins.clone(),
         mocap_bodies,
         mocap_equality_bindings,
         actuators: doc.actuators.clone(),
@@ -4964,6 +5155,7 @@ fn collect_mjcf_mocap_subtree<'a>(
     world_geoms: &mut Vec<LoweredGeom>,
     world_sites: &mut Vec<LoweredSite>,
     world_cameras: &mut Vec<LoweredCamera>,
+    world_lights: &mut Vec<LoweredLight>,
 ) -> Result<(), ImportError> {
     if !is_mocap_root && body.mocap {
         return Err(aux_err(
@@ -5011,6 +5203,7 @@ fn collect_mjcf_mocap_subtree<'a>(
             solmix: pg.solmix,
             priority: pg.priority,
             group: pg.group,
+            material: pg.material,
             rgba: pg.rgba,
             surface_vel: pg.surface_vel,
             fluid_shape_ellipsoid: pg.fluid_shape_ellipsoid,
@@ -5040,6 +5233,9 @@ fn collect_mjcf_mocap_subtree<'a>(
             fovy_rad: c.fovy_rad,
             ipd_m: c.ipd_m,
             orthographic: c.orthographic,
+            projection: c.projection,
+            distortion: c.distortion,
+            output: c.output.clone(),
             resolution: c.resolution,
             sensor_size: c.sensor_size,
             focal: c.focal,
@@ -5048,6 +5244,34 @@ fn collect_mjcf_mocap_subtree<'a>(
             principal_pixel: c.principal_pixel,
             mode: c.mode.clone(),
             target: c.target.clone(),
+        });
+    }
+    for l in &body.lights {
+        let p = mocap_from_self.transform_point(Vec3::new(l.pos[0], l.pos[1], l.pos[2]))?;
+        let d = mocap_from_self
+            .rotation()
+            .rotate(Vec3::new(l.dir[0], l.dir[1], l.dir[2]))?;
+        world_lights.push(LoweredLight {
+            name: l.name.clone(),
+            link_index: None,
+            mocap_body: Some(mocap_id),
+            link_name: body.name.clone(),
+            pos_in_link: [p.x, p.y, p.z],
+            dir_in_link: [d.x, d.y, d.z],
+            mode: l.mode.clone(),
+            target: l.target.clone(),
+            light_type: l.light_type,
+            active: l.active,
+            castshadow: l.castshadow,
+            diffuse: l.diffuse,
+            ambient: l.ambient,
+            specular: l.specular,
+            attenuation: l.attenuation,
+            cutoff_deg: l.cutoff_deg,
+            exponent: l.exponent,
+            intensity: l.intensity,
+            bulbradius: l.bulbradius,
+            range: l.range,
         });
     }
     for child in &body.children {
@@ -5064,6 +5288,7 @@ fn collect_mjcf_mocap_subtree<'a>(
             world_geoms,
             world_sites,
             world_cameras,
+            world_lights,
         )?;
     }
     Ok(())
@@ -5114,6 +5339,9 @@ fn build_mjcf_node(
             fovy_rad: c.fovy_rad,
             ipd_m: c.ipd_m,
             orthographic: c.orthographic,
+            projection: c.projection,
+            distortion: c.distortion,
+            output: c.output.clone(),
             resolution: c.resolution,
             sensor_size: c.sensor_size,
             focal: c.focal,
@@ -5122,6 +5350,28 @@ fn build_mjcf_node(
             principal_pixel: c.principal_pixel,
             mode: c.mode.clone(),
             target: c.target.clone(),
+        });
+    }
+    let mut lights = Vec::with_capacity(body.lights.len());
+    for l in &body.lights {
+        lights.push(PendingLight {
+            name: l.name.clone(),
+            pos: l.pos,
+            dir: l.dir,
+            mode: l.mode.clone(),
+            target: l.target.clone(),
+            light_type: l.light_type,
+            active: l.active,
+            castshadow: l.castshadow,
+            diffuse: l.diffuse,
+            ambient: l.ambient,
+            specular: l.specular,
+            attenuation: l.attenuation,
+            cutoff_deg: l.cutoff_deg,
+            exponent: l.exponent,
+            intensity: l.intensity,
+            bulbradius: l.bulbradius,
+            range: l.range,
         });
     }
 
@@ -5318,6 +5568,14 @@ fn build_mjcf_node(
         for c in &mut cameras {
             c.pose = inv_iframe.compose(c.pose)?;
         }
+        for l in &mut lights {
+            let p = inv_iframe.transform_point(Vec3::new(l.pos[0], l.pos[1], l.pos[2]))?;
+            let d = inv_iframe
+                .rotation()
+                .rotate(Vec3::new(l.dir[0], l.dir[1], l.dir[2]))?;
+            l.pos = [p.x, p.y, p.z];
+            l.dir = [d.x, d.y, d.z];
+        }
     }
 
     Ok(PendingNode {
@@ -5330,6 +5588,7 @@ fn build_mjcf_node(
         geoms,
         sites,
         cameras,
+        lights,
         children,
         welded_descendants: Vec::new(),
     })
@@ -5575,6 +5834,7 @@ fn lower_mjcf_geom(
         solmix: g.solmix,
         priority: g.priority,
         group: g.group,
+        material: g.material.clone(),
         rgba: g.rgba,
         surface_vel: g.surface_vel,
         fluid_shape_ellipsoid: g.fluid_shape_ellipsoid,

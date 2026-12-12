@@ -26,6 +26,7 @@ pub mod power_table;
 pub mod quarantine;
 pub mod representation;
 pub mod selection;
+pub mod skin;
 pub mod step;
 pub mod step_faceted;
 pub mod step_faceted_export;
@@ -37,12 +38,12 @@ pub mod urdf;
 pub mod xml;
 
 pub use asset_cache::{
-    AssetCache, AssetCacheError, AssetPathError, DEFAULT_MAX_ZIP_ENTRIES,
-    DEFAULT_MAX_ZIP_TOTAL_BYTES, MjzBundleAsset, MjzEntryError, MjzPackReceipt, ResolvedAssetPath,
-    ZipReadError, ZipReadLimits, ZipWriteError, crc32_ieee, pack_mjz_bundle, pack_stored_zip,
-    package_roots_from_path_list, resolve_asset_uri, resolve_mjz_entry_xml,
-    strip_asset_path_validated, unpack_stored_zip, validate_asset_subdir,
-    validate_relative_asset_path,
+    AssetCache, AssetCacheError, AssetPathError, CompiledAssetCache, CompiledFlexFcmCacheKey,
+    CompiledMeshCacheKey, CompiledMeshEntry, DEFAULT_MAX_ZIP_ENTRIES, DEFAULT_MAX_ZIP_TOTAL_BYTES,
+    MjzBundleAsset, MjzEntryError, MjzPackReceipt, ResolvedAssetPath, ZipReadError, ZipReadLimits,
+    ZipWriteError, crc32_ieee, pack_mjz_bundle, pack_stored_zip, package_roots_from_path_list,
+    resolve_asset_uri, resolve_mjz_entry_xml, strip_asset_path_validated, unpack_stored_zip,
+    validate_asset_subdir, validate_relative_asset_path,
 };
 pub use association::{
     AddedRegion, AssociationDecision, AssociationDrift, AssociationPolicy, AssociationReceipt,
@@ -64,7 +65,7 @@ pub use catalog::{
 pub use export::{export_3mf, export_glb, export_vtk};
 pub use gmsh::{
     GmshElement, GmshElementType, GmshLimits, GmshMesh, GmshNode, GmshReceipt, parse_gmsh,
-    parse_gmsh_with_limits, write_gmsh_msh2,
+    parse_gmsh_bytes, parse_gmsh_bytes_with_limits, parse_gmsh_with_limits, write_gmsh_msh2,
 };
 pub use inp_bdf::{
     FeBoundaryCondition, FeElement, FeMaterial, FeModel, FeNode, InpBdfReceipt, parse_abaqus_inp,
@@ -87,6 +88,10 @@ pub use selection::{
     AssignmentLimits, AssignmentReceipt, AssignmentRefusal, AssignmentReport, AssignmentRequest,
     AssignmentStats, HalfSpaceSide, MESH_ASSIGNMENT_POLL_STRIDE, MESH_ASSIGNMENT_SEMANTICS_VERSION,
     MeshSelector, NamedFaceGroup, ResolvedAssignment, resolve_mesh_assignments,
+};
+pub use obj::{ObjDocument, ObjExtendedDocument, ObjFaceVertex, ObjRegion, read_obj, read_obj_document, read_obj_extended, write_obj};
+pub use skin::{
+    SkinAsset, SkinBone, SkinLimits, parse_skn_bytes, parse_skn_bytes_with_limits, write_skn_bytes,
 };
 pub use step::{
     ParsedStep, STEP_SYNTAX_VERSION, StepDocument, StepEntity, StepHeader, StepInstance,
@@ -124,19 +129,20 @@ pub use tabular_export::{
     export_tabular_csv,
 };
 pub use mjcf::{
-    MjcfActuator, MjcfActuatorKind, MjcfActuatorTarget, MjcfAngleUnit, MjcfAssets, MjcfAttach,
-    MjcfBody, MjcfCamera, MjcfCompiler, MjcfContactExclude, MjcfContactPair, MjcfCustom,
-    MjcfCustomNumeric, MjcfCustomText, MjcfCustomTuple, MjcfCustomTupleElement, MjcfDefaultClass,
-    MjcfDocument, MjcfEquality, MjcfEqualityKind, MjcfError, MjcfFixedTendonJoint, MjcfFlexComp,
-    MjcfFlexCompType, MjcfFlexContact, MjcfFlexDof, MjcfFlexEdge, MjcfFlexEdgeEquality,
-    MjcfFlexElastic2d, MjcfFlexElasticity, MjcfFlexPin, MjcfFlexSelfCollide, MjcfGeom,
-    MjcfGeomType, MjcfHfieldAsset, MjcfInertial, MjcfJoint, MjcfJointType, MjcfKeyframe,
-    MjcfLimited, MjcfMaterialAsset, MjcfMeshAsset, MjcfMeshInertia, MjcfOption, MjcfParseOptions,
-    MjcfPluginInstance, MjcfPose, MjcfSensor, MjcfSensorKind, MjcfSite, MjcfSolRef,
-    MjcfSpatialTendonNode, MjcfTendon,
-    ElementKeyMap, MAX_SPEC_EDIT_HISTORY, MjcfTendonKind, MjcfTextureAsset, SpecEditSession,
-    TransmissionKind, generate_builtin_mesh, lookup_mjcf_attribute_dims,
-    parse_mjcf_bytes, parse_mjcf_str, parse_mjcf_str_with_options, sensor_output_dims,
+    MjcfActuator, MjcfActuatorKind, MjcfActuatorTarget, MjcfAdhesionSide, MjcfAngleUnit,
+    MjcfAssets, MjcfAttach, MjcfBody, MjcfCamera, MjcfCameraProjection, MjcfCompiler,
+    MjcfContactExclude, MjcfContactPair, MjcfCustom, MjcfCustomNumeric, MjcfCustomText,
+    MjcfCustomTuple, MjcfCustomTupleElement, MjcfDefaultClass, MjcfDocument, MjcfEquality,
+    MjcfEqualityKind, MjcfError, MjcfFixedTendonJoint, MjcfFlexComp, MjcfFlexCompType,
+    MjcfFlexContact, MjcfFlexDof, MjcfFlexEdge, MjcfFlexEdgeEquality, MjcfFlexElastic2d,
+    MjcfFlexElasticity, MjcfFlexPin, MjcfFlexSelfCollide, MjcfGeom, MjcfGeomType, MjcfHfieldAsset,
+    MjcfInertial, MjcfJoint, MjcfJointType, MjcfKeyframe, MjcfLight, MjcfLightType, MjcfLimited,
+    MjcfMaterialAsset, MjcfMeshAsset, MjcfMeshInertia, MjcfOption, MjcfParseOptions,
+    MjcfPluginInstance, MjcfPose, MjcfSensor, MjcfSensorKind, MjcfSite, MjcfSkin, MjcfSkinBone,
+    MjcfSolRef, MjcfSpatialTendonNode, MjcfTendon, ElementKeyMap, MAX_SPEC_EDIT_HISTORY,
+    MjcfTendonKind, MjcfTextureAsset, SpecEditSession, TransmissionKind, generate_builtin_mesh,
+    lookup_mjcf_attribute_dims, parse_mjcf_bytes, parse_mjcf_str, parse_mjcf_str_with_options,
+    sensor_output_dims,
 };
 pub use urdf::{
     AttributeDimensionRecord, ImportAuthority, ImportFormat, InertiaFromGeom,

@@ -4029,6 +4029,116 @@ pub fn project_camera_point(
     }
 }
 
+/// Exact analytical optical flow `[du, dv]` `[px/s]` of a 3D world point moving
+/// with world linear velocity `point_vel_world`, observed by a camera whose
+/// optical frame has pose `pose`, world linear velocity `cam_lin_vel_world`,
+/// and world angular velocity `cam_ang_vel_world` (`R_dot = [omega_c]_x R_c`).
+///
+/// Exact analytic differentiation of [`project_camera_point`] across:
+/// - [`CameraProjection::Pinhole`] with full 8-coefficient Brown–Conrady distortion Jacobian,
+/// - [`CameraProjection::Orthographic`], and
+/// - [`CameraProjection::Fisheye`] with Kannala–Brandt polynomial derivative `d(theta_d)/d(theta)`.
+///
+/// Returns `Ok(None)` under the exact same visibility/domain conditions as [`project_camera_point`].
+pub fn project_point_velocity_camera(
+    camera: &CameraSpec,
+    pose: &ColliderPose,
+    world_point: [f64; 3],
+    point_vel_world: [f64; 3],
+    cam_lin_vel_world: [f64; 3],
+    cam_ang_vel_world: [f64; 3],
+) -> Result<Option<[f64; 2]>, RayBatchError> {
+    camera.validate()?;
+    pose.validate().map_err(RayBatchError::InvalidPose)?;
+    if !(is_finite3(world_point)
+        && is_finite3(point_vel_world)
+        && is_finite3(cam_lin_vel_world)
+        && is_finite3(cam_ang_vel_world))
+    {
+        return Err(RayBatchError::InvalidOrigin);
+    }
+    let rel_w = sub3(world_point, pose.position);
+    let pc = pose.inverse_transform_vector(rel_w);
+    // p_c(t) = R_c(t)^T (p_w(t) - c_w(t))
+    // => p_c_dot = R_c^T ((v_w - v_c) - omega_c x (p_w - c_w))
+    let rel_vel_w = sub3(
+        sub3(point_vel_world, cam_lin_vel_world),
+        cross3(cam_ang_vel_world, rel_w),
+    );
+    let pc_dot = pose.inverse_transform_vector(rel_vel_w);
+
+    match camera.projection {
+        CameraProjection::Pinhole => {
+            if !(pc[2] < -RAY_MIN_VAL) {
+                return Ok(None);
+            }
+            let d = -pc[2];
+            let inv_d = 1.0 / d;
+            let x = pc[0] * inv_d;
+            let y = pc[1] * inv_d;
+            let x_dot = (pc_dot[0] + x * pc_dot[2]) * inv_d;
+            let y_dot = (pc_dot[1] + y * pc_dot[2]) * inv_d;
+            let Some(j) = brown_conrady_forward_jac(x, y, &camera.distortion) else {
+                return Ok(None);
+            };
+            // Brown–Conrady Jacobian is symmetric: d(xd)/dy == d(yd)/dx == j.j01.
+            let xd_dot = j.j00 * x_dot + j.j01 * y_dot;
+            let yd_dot = j.j01 * x_dot + j.j11 * y_dot;
+            let du = xd_dot * camera.fx;
+            let dv = -yd_dot * camera.fy;
+            if du.is_finite() && dv.is_finite() {
+                Ok(Some([du, dv]))
+            } else {
+                Ok(None)
+            }
+        }
+        CameraProjection::Orthographic {
+            half_width_m,
+            half_height_m,
+        } => {
+            let du = (pc_dot[0] / half_width_m) * (0.5 * f64::from(camera.width));
+            let dv = -(pc_dot[1] / half_height_m) * (0.5 * f64::from(camera.height));
+            Ok(Some([du, dv]))
+        }
+        CameraProjection::Fisheye => {
+            let norm = robust_norm3(pc);
+            if norm < RAY_MIN_VAL {
+                return Ok(None);
+            }
+            let d = -pc[2];
+            let d_dot = -pc_dot[2];
+            let r_xy = robust_norm2(pc[0], pc[1]);
+            let theta = fs_math::det::atan2(r_xy, d);
+            if theta > camera.max_fisheye_theta_rad {
+                return Ok(None);
+            }
+            let (xd_dot, yd_dot) = if r_xy <= 1.0e-12 * norm {
+                if d <= RAY_MIN_VAL {
+                    return Ok(None);
+                }
+                // Near optical axis: theta_d(theta) = theta + O(theta^3) => d(theta_d)/d(theta)|_0 = 1.
+                (pc_dot[0] / d, pc_dot[1] / d)
+            } else {
+                let (theta_d, dtheta_d_dtheta) = kb_eval_and_deriv(theta, &camera.distortion);
+                let r_xy_dot = (pc[0] * pc_dot[0] + pc[1] * pc_dot[1]) / r_xy;
+                let r2 = r_xy * r_xy + d * d;
+                let theta_dot = (d * r_xy_dot - r_xy * d_dot) / r2;
+                let theta_d_dot = dtheta_d_dtheta * theta_dot;
+                let s = theta_d / r_xy;
+                let s_dot = (theta_d_dot * r_xy - theta_d * r_xy_dot) / (r_xy * r_xy);
+                (s_dot * pc[0] + s * pc_dot[0], s_dot * pc[1] + s * pc_dot[1])
+            };
+            let du = xd_dot * camera.fx;
+            let dv = -yd_dot * camera.fy;
+            if du.is_finite() && dv.is_finite() {
+                Ok(Some([du, dv]))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
 /// Generate row-major per-pixel world ray `(origins, directions)` for `Pinhole`,
 /// `Orthographic`, or Kannala–Brandt `Fisheye` (`>= 180°` FOV).
 ///

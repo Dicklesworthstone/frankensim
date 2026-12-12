@@ -1678,6 +1678,8 @@ fn g0_joint_ball_collision_camera_cutoff_and_exposure() {
             sensor_size: None,
             principal: None,
             orthographic: false,
+            projection: fs_mbd::sensors::SensorCameraProjection::Pinhole,
+            distortion: [0.0; 8],
         }],
     };
     scene.validate(&model).expect("scene valid");

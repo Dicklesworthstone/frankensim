@@ -1532,4 +1532,342 @@ mod mjz_writer_tests {
             Err(ZipWriteError::DuplicateEntry { ref entry }) if entry == "meshes/part.stl"
         ));
     }
+
+    #[test]
+    fn q4_compiled_cache_5b6b588_aspect_ratio_noncollision_and_8563410_needhull_skip() {
+        // 1. MuJoCo 5b6b588: two open tubes with identical mesh source hash & cell_counts
+        //    but different non-uniform aspect ratios (flat [1, 1, 0.2] vs tall [1, 1, 2.0])
+        //    MUST produce distinct FCM cache keys (zero false collision)!
+        let src_hash = hash_bytes(b"open-tube-mesh");
+        let k_flat = CompiledFlexFcmCacheKey::from_extents(src_hash, [4, 4, 4], 1, [1.0, 1.0, 0.2]);
+        let k_tall = CompiledFlexFcmCacheKey::from_extents(src_hash, [4, 4, 4], 1, [1.0, 1.0, 2.0]);
+        assert_ne!(k_flat.content_hash(), k_tall.content_hash());
+        // Uniformly scaled copy ([2, 2, 0.4]) shares identical aspect ratio with [1, 1, 0.2]!
+        let k_flat_2x =
+            CompiledFlexFcmCacheKey::from_extents(src_hash, [4, 4, 4], 1, [2.0, 2.0, 0.4]);
+        assert_eq!(k_flat.content_hash(), k_flat_2x.content_hash());
+
+        // 2. MuJoCo 8563410: visual-only mesh (`need_hull == false`) skips convex-hull build
+        //    entirely, while colliding mesh (`need_hull == true`) compiles & caches the hull!
+        let mut cache = CompiledAssetCache::new(1024 * 1024);
+        let mut hull_builds = 0usize;
+        let vis_key = CompiledMeshCacheKey::new(
+            src_hash,
+            [1.0; 3],
+            [0.0; 3],
+            [1.0, 0.0, 0.0, 0.0],
+            None,
+            false,
+            false,
+        );
+        let vis_entry = cache.get_or_compile_mesh(
+            &vis_key,
+            || vec![[0.0; 3]; 10],
+            || {
+                hull_builds += 1;
+                vec![[0.0; 3]; 4]
+            },
+        );
+        assert_eq!(hull_builds, 0, "visual-only mesh (need_hull=false) must skip hull build");
+        assert!(vis_entry.hull_vertices.is_none());
+
+        let col_key = CompiledMeshCacheKey::new(
+            src_hash,
+            [1.0; 3],
+            [0.0; 3],
+            [1.0, 0.0, 0.0, 0.0],
+            Some(64),
+            true,
+            false,
+        );
+        let col_entry_1 = cache.get_or_compile_mesh(
+            &col_key,
+            || vec![[0.0; 3]; 10],
+            || {
+                hull_builds += 1;
+                vec![[1.0; 3]; 4]
+            },
+        );
+        assert_eq!(hull_builds, 1);
+        assert!(col_entry_1.hull_vertices.is_some());
+        // Second lookup with identical key hits cache with ZERO rebuild!
+        let _col_entry_2 = cache.get_or_compile_mesh(
+            &col_key,
+            || panic!("must hit cache"),
+            || {
+                hull_builds += 1;
+                vec![]
+            },
+        );
+        assert_eq!(hull_builds, 1);
+        assert_eq!(cache.mesh_hits(), 1);
+    }
+}
+
+// ============================================================================
+// Typed Compiled Mesh & FCM Flex Cache (`Q4`: MuJoCo 4421b70, 8563410, 5b6b588)
+// ============================================================================
+
+#[inline]
+fn quantize_1e9(val: f64) -> u64 {
+    if !val.is_finite() {
+        return u64::MAX;
+    }
+    let scaled = (val * 1.0e9).round();
+    if scaled <= 0.0 {
+        0
+    } else if scaled >= (u64::MAX as f64) {
+        u64::MAX - 1
+    } else {
+        scaled as u64
+    }
+}
+
+/// Typed content-addressed cache key for compiled mesh geometry (`4421b70`, `8563410`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledMeshCacheKey {
+    /// BLAKE3 hash of raw source mesh bytes.
+    pub source_hash: ContentHash,
+    /// Quantized `(sx, sy, sz)` scale bits.
+    pub scale_bits: [u64; 3],
+    /// Quantized `refpos` bits.
+    pub refpos_bits: [u64; 3],
+    /// Quantized `refquat` bits.
+    pub refquat_bits: [u64; 4],
+    /// Optional convex hull vertex cap (`maxhullvert`).
+    pub max_hull_vert: Option<usize>,
+    /// Whether this mesh participates in collision/inertia requiring convex hull build (`8563410`).
+    pub need_hull: bool,
+    /// Whether this mesh participates in SDF collision (`8563410`).
+    pub need_sdf: bool,
+}
+
+impl CompiledMeshCacheKey {
+    /// Construct a deterministic [`CompiledMeshCacheKey`] canonicalizing `-0.0` to `+0.0`.
+    #[must_use]
+    pub fn new(
+        source_hash: ContentHash,
+        scale: [f64; 3],
+        refpos: [f64; 3],
+        refquat: [f64; 4],
+        max_hull_vert: Option<usize>,
+        need_hull: bool,
+        need_sdf: bool,
+    ) -> Self {
+        let canon = |x: f64| -> u64 { if x == 0.0 { 0.0_f64.to_bits() } else { x.to_bits() } };
+        Self {
+            source_hash,
+            scale_bits: [canon(scale[0]), canon(scale[1]), canon(scale[2])],
+            refpos_bits: [canon(refpos[0]), canon(refpos[1]), canon(refpos[2])],
+            refquat_bits: [
+                canon(refquat[0]),
+                canon(refquat[1]),
+                canon(refquat[2]),
+                canon(refquat[3]),
+            ],
+            max_hull_vert,
+            need_hull,
+            need_sdf,
+        }
+    }
+
+    /// Deterministic BLAKE3 digest of all key parameters.
+    #[must_use]
+    pub fn content_hash(&self) -> ContentHash {
+        let mut buf = Vec::with_capacity(128);
+        buf.extend_from_slice(b"fs-io::compiled-mesh-v1:");
+        buf.extend_from_slice(self.source_hash.as_bytes());
+        for w in self.scale_bits {
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+        for w in self.refpos_bits {
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+        for w in self.refquat_bits {
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+        buf.extend_from_slice(&(self.max_hull_vert.unwrap_or(0) as u64).to_le_bytes());
+        buf.push(u8::from(self.need_hull));
+        buf.push(u8::from(self.need_sdf));
+        hash_bytes(&buf)
+    }
+}
+
+/// Typed content-addressed cache key for FCM flex cut-cell quadrature (`5b6b588`), encoding
+/// aspect-ratio-quantized (`1e-9`) bounding extents so non-uniformly scaled open meshes never
+/// collide in cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledFlexFcmCacheKey {
+    /// BLAKE3 hash of raw source mesh/flex geometry.
+    pub source_hash: ContentHash,
+    /// Coarse lattice cell counts `[cx, cy, cz]`.
+    pub cell_counts: [usize; 3],
+    /// Lagrange interpolation order (`1..=3`).
+    pub interp_order: u8,
+    /// Scale-normalized bounding-box aspect ratios `[dx/max_d, dy/max_d, dz/max_d]`
+    /// quantized to `1e-9` (MuJoCo `5b6b588`).
+    pub aspect_ratio_q1e9: [u64; 3],
+}
+
+impl CompiledFlexFcmCacheKey {
+    /// Construct a cache key from physical bounding-box extents `[dx, dy, dz]`.
+    #[must_use]
+    pub fn from_extents(
+        source_hash: ContentHash,
+        cell_counts: [usize; 3],
+        interp_order: u8,
+        extents_m: [f64; 3],
+    ) -> Self {
+        let max_e = extents_m[0]
+            .abs()
+            .max(extents_m[1].abs())
+            .max(extents_m[2].abs())
+            .max(1.0e-15);
+        Self {
+            source_hash,
+            cell_counts,
+            interp_order,
+            aspect_ratio_q1e9: [
+                quantize_1e9(extents_m[0].abs() / max_e),
+                quantize_1e9(extents_m[1].abs() / max_e),
+                quantize_1e9(extents_m[2].abs() / max_e),
+            ],
+        }
+    }
+
+    /// Deterministic BLAKE3 digest of all FCM key fields.
+    #[must_use]
+    pub fn content_hash(&self) -> ContentHash {
+        let mut buf = Vec::with_capacity(96);
+        buf.extend_from_slice(b"fs-io::compiled-flex-fcm-v1:");
+        buf.extend_from_slice(self.source_hash.as_bytes());
+        for c in self.cell_counts {
+            buf.extend_from_slice(&(c as u64).to_le_bytes());
+        }
+        buf.push(self.interp_order);
+        for q in self.aspect_ratio_q1e9 {
+            buf.extend_from_slice(&q.to_le_bytes());
+        }
+        hash_bytes(&buf)
+    }
+}
+
+/// Cached compiled mesh geometry + optional convex hull vertices (`8563410`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompiledMeshEntry {
+    /// Transformed mesh vertices `[m]`.
+    pub vertices: Vec<[f64; 3]>,
+    /// Optional compiled convex hull vertices (`None` when `need_hull == false`).
+    pub hull_vertices: Option<Vec<[f64; 3]>>,
+}
+
+/// Deterministic byte-capped cache for compiled mesh hulls and FCM quadrature payloads
+/// (`Q4`: MuJoCo `4421b70`, `8563410`, `5b6b588`).
+#[derive(Clone, Debug)]
+pub struct CompiledAssetCache {
+    max_bytes: usize,
+    used_bytes: usize,
+    meshes: BTreeMap<ContentHash, Arc<CompiledMeshEntry>>,
+    fcm_fractions: BTreeMap<ContentHash, Arc<Vec<f64>>>,
+    mesh_hits: usize,
+    fcm_hits: usize,
+}
+
+impl CompiledAssetCache {
+    /// Construct a new empty typed compiled asset cache with `max_bytes` capacity.
+    #[must_use]
+    pub fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            used_bytes: 0,
+            meshes: BTreeMap::new(),
+            fcm_fractions: BTreeMap::new(),
+            mesh_hits: 0,
+            fcm_hits: 0,
+        }
+    }
+
+    /// Number of compiled mesh cache hits served.
+    #[must_use]
+    pub const fn mesh_hits(&self) -> usize {
+        self.mesh_hits
+    }
+
+    /// Number of FCM quadrature cache hits served.
+    #[must_use]
+    pub const fn fcm_hits(&self) -> usize {
+        self.fcm_hits
+    }
+
+    /// Fetch or compile a mesh entry keyed by `key`.
+    ///
+    /// Strictly skips invoking `build_hull` whenever `key.need_hull == false` (`8563410`),
+    /// avoiding unnecessary convex-hull computation on visual-only robot meshes.
+    pub fn get_or_compile_mesh<FV, FH>(
+        &mut self,
+        key: &CompiledMeshCacheKey,
+        build_vertices: FV,
+        build_hull: FH,
+    ) -> Arc<CompiledMeshEntry>
+    where
+        FV: FnOnce() -> Vec<[f64; 3]>,
+        FH: FnOnce() -> Vec<[f64; 3]>,
+    {
+        let h = key.content_hash();
+        if let Some(existing) = self.meshes.get(&h) {
+            self.mesh_hits += 1;
+            return Arc::clone(existing);
+        }
+        let vertices = build_vertices();
+        let hull_vertices = if key.need_hull {
+            Some(build_hull())
+        } else {
+            None
+        };
+        let entry_bytes = (vertices.len() + hull_vertices.as_ref().map_or(0, Vec::len)) * 24;
+        let arc = Arc::new(CompiledMeshEntry {
+            vertices,
+            hull_vertices,
+        });
+        if entry_bytes <= self.max_bytes {
+            while self.used_bytes.saturating_add(entry_bytes) > self.max_bytes {
+                if let Some((oldest_k, oldest_v)) = self.meshes.pop_first() {
+                    let _ = oldest_k;
+                    let sz = (oldest_v.vertices.len()
+                        + oldest_v.hull_vertices.as_ref().map_or(0, Vec::len))
+                        * 24;
+                    self.used_bytes = self.used_bytes.saturating_sub(sz);
+                } else {
+                    break;
+                }
+            }
+            self.meshes.insert(h, Arc::clone(&arc));
+            self.used_bytes = self.used_bytes.saturating_add(entry_bytes);
+        }
+        arc
+    }
+
+    /// Fetch or compute FCM per-cell solid volume fractions keyed by `key` (`5b6b588`).
+    pub fn get_or_compute_fcm<F>(
+        &mut self,
+        key: &CompiledFlexFcmCacheKey,
+        compute: F,
+    ) -> Arc<Vec<f64>>
+    where
+        F: FnOnce() -> Vec<f64>,
+    {
+        let h = key.content_hash();
+        if let Some(existing) = self.fcm_fractions.get(&h) {
+            self.fcm_hits += 1;
+            return Arc::clone(existing);
+        }
+        let fracs = compute();
+        let entry_bytes = fracs.len() * 8;
+        let arc = Arc::new(fracs);
+        if entry_bytes <= self.max_bytes {
+            self.fcm_fractions.insert(h, Arc::clone(&arc));
+            self.used_bytes = self.used_bytes.saturating_add(entry_bytes);
+        }
+        arc
+    }
 }

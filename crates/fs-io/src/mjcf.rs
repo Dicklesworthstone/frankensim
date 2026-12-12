@@ -747,6 +747,14 @@ pub struct MjcfOption {
     pub flags: BTreeMap<String, String>,
 }
 
+impl MjcfOption {
+    /// Returns `true` when `<option><flag ipc="enable"/></option>` is explicitly set (`Q1`).
+    #[must_use]
+    pub fn ipc_enabled(&self) -> bool {
+        self.flags.get("ipc").is_some_and(|v| v == "enable")
+    }
+}
+
 impl Default for MjcfOption {
     fn default() -> Self {
         Self {
@@ -828,6 +836,12 @@ pub struct MjcfMeshAsset {
     pub builtin: Option<String>,
     /// Optional numeric parameter list for `builtin`.
     pub params: Vec<f64>,
+    /// Whether this mesh is referenced by any colliding geom, convex-inertia geom, or
+    /// deformable contact surface (MuJoCo `8563410` `needhull` optimization; visual-only
+    /// meshes leave `need_hull == false` so expensive convex-hull compilation is skipped).
+    pub need_hull: bool,
+    /// Whether this mesh is referenced by an SDF geom or carries an SDF plugin instance.
+    pub need_sdf: bool,
 }
 
 /// `<asset><hfield .../></asset>`.
@@ -870,6 +884,8 @@ pub struct MjcfMaterialAsset {
     pub metallic: Option<f64>,
     /// Roughness factor.
     pub roughness: Option<f64>,
+    /// Optional 2D texture repeat `[rx, ry]` (`texrepeat`).
+    pub texrepeat: Option<[f64; 2]>,
 }
 
 /// `<asset><texture .../></asset>`.
@@ -1161,6 +1177,30 @@ pub struct MjcfSite {
     pub mesh: Option<String>,
 }
 
+/// Camera projection family matching MuJoCo `<camera projection="..."/>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfCameraProjection {
+    /// Standard perspective pinhole projection (optional Brown–Conrady distortion).
+    #[default]
+    Perspective,
+    /// Parallel orthographic projection (`fovy_rad` carries vertical extent `[m]`).
+    Orthographic,
+    /// Kannala–Brandt equidistant fisheye projection (`projection="fisheye"`).
+    Fisheye,
+}
+
+impl MjcfCameraProjection {
+    /// Canonical lowercase MJCF attribute token.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Perspective => "perspective",
+            Self::Orthographic => "orthographic",
+            Self::Fisheye => "fisheye",
+        }
+    }
+}
+
 /// Parsed `<camera>`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MjcfCamera {
@@ -1170,9 +1210,9 @@ pub struct MjcfCamera {
     pub mode: String,
     /// Pose relative to owning body.
     pub pose: MjcfPose,
-    /// Vertical field of view `[rad]` for perspective cameras (converted via `compiler.angle`,
-    /// default `45°`), or vertical extent `[m]` when `orthographic == true` (unscaled, matching
-    /// MuJoCo `cam_fovy`).
+    /// Vertical field of view `[rad]` for perspective/fisheye cameras (converted via
+    /// `compiler.angle`, default `45°`), or vertical extent `[m]` when `orthographic == true`
+    /// (unscaled, matching MuJoCo `cam_fovy`).
     pub fovy_rad: f64,
     /// Inter-pupilary distance `[m]`.
     pub ipd_m: f64,
@@ -1180,8 +1220,15 @@ pub struct MjcfCamera {
     pub target: Option<String>,
     /// Optional resolution `[width, height]`.
     pub resolution: Option<[u32; 2]>,
-    /// Orthographic camera toggle.
+    /// Orthographic camera toggle (`projection == MjcfCameraProjection::Orthographic`).
     pub orthographic: bool,
+    /// Projection model (`perspective` | `orthographic` | `fisheye`).
+    pub projection: MjcfCameraProjection,
+    /// Optional 8-coefficient lens distortion (`[k1, k2, p1, p2, k3, k4, k5, k6]` for
+    /// Brown–Conrady pinhole or `[k1..k8]` for Kannala–Brandt fisheye).
+    pub distortion: Option<[f64; 8]>,
+    /// Optional space-separated VLA output modality hint (e.g. `"rgb depth flow"`).
+    pub output: Option<String>,
     /// Optional physical sensor size `[sx, sy]` `[m]` (`sensorsize`).
     pub sensor_size: Option<[f64; 2]>,
     /// Optional physical focal length `[fx, fy]` `[m]` (`focal`).
@@ -1192,6 +1239,135 @@ pub struct MjcfCamera {
     pub principal: Option<[f64; 2]>,
     /// Optional pixel principal point offset `[cx, cy]` `[px]` (`principalpixel`).
     pub principal_pixel: Option<[f64; 2]>,
+}
+
+/// Light emission family matching MuJoCo `<light type="..."/>` / `directional="..."`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfLightType {
+    /// Focused cone spotlight (`type="spot"`, MuJoCo default when `directional="false"`).
+    #[default]
+    Spot,
+    /// Infinite parallel directional light (`type="directional"` or `directional="true"`).
+    Directional,
+    /// Omnidirectional point light (`type="point"`).
+    Point,
+}
+
+impl MjcfLightType {
+    /// Canonical lowercase MJCF attribute token.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Spot => "spot",
+            Self::Directional => "directional",
+            Self::Point => "point",
+        }
+    }
+}
+
+/// Parsed `<light>` inside `<worldbody>` or `<body>` (`R2`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfLight {
+    /// Optional light name.
+    pub name: Option<String>,
+    /// Tracking mode (`"fixed"`, `"track"`, `"trackcom"`, `"targetbody"`, `"targetbodycom"`).
+    pub mode: String,
+    /// Optional target body name for tracking modes.
+    pub target: Option<String>,
+    /// Light emission family (`Spot`, `Directional`, `Point`).
+    pub light_type: MjcfLightType,
+    /// Local position `[x, y, z]` `[m]` relative to owning body (or world).
+    pub pos: [f64; 3],
+    /// Local emission direction `[dx, dy, dz]` (from light toward scene; default `[0, 0, -1]`).
+    pub dir: [f64; 3],
+    /// Active toggle (default `true`).
+    pub active: bool,
+    /// Cast hard shadows toggle (default `true`).
+    pub castshadow: bool,
+    /// Diffuse RGB color `[0..1]` (default `[0.7, 0.7, 0.7]`).
+    pub diffuse: [f64; 3],
+    /// Ambient RGB contribution `[0..1]` (default `[0.0, 0.0, 0.0]`).
+    pub ambient: [f64; 3],
+    /// Specular RGB color `[0..1]` (default `[0.3, 0.3, 0.3]`).
+    pub specular: [f64; 3],
+    /// Quadratic distance attenuation `[const, linear, quad]` (default `[1.0, 0.0, 0.0]`).
+    pub attenuation: [f64; 3],
+    /// Spotlight half-angle cutoff `[deg]` (default `45.0`).
+    pub cutoff_deg: f64,
+    /// Spotlight angular falloff exponent (default `10.0`).
+    pub exponent: f64,
+    /// Optional photometric intensity scale (default `1.0`).
+    pub intensity: f64,
+    /// Optional soft-shadow bulb radius `[m]` (default `0.02`).
+    pub bulbradius: f64,
+    /// Optional finite light range `[m]` (`0.0` = unbounded).
+    pub range: f64,
+}
+
+impl Default for MjcfLight {
+    fn default() -> Self {
+        Self {
+            name: None,
+            mode: "fixed".to_string(),
+            target: None,
+            light_type: MjcfLightType::Spot,
+            pos: [0.0, 0.0, 0.0],
+            dir: [0.0, 0.0, -1.0],
+            active: true,
+            castshadow: true,
+            diffuse: [0.7, 0.7, 0.7],
+            ambient: [0.0, 0.0, 0.0],
+            specular: [0.3, 0.3, 0.3],
+            attenuation: [1.0, 0.0, 0.0],
+            cutoff_deg: 45.0,
+            exponent: 10.0,
+            intensity: 1.0,
+            bulbradius: 0.02,
+            range: 0.0,
+        }
+    }
+}
+
+/// One bone binding inside `<skin><bone .../></skin>` (`Q4`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfSkinBone {
+    /// Bound MJCF body name.
+    pub body: String,
+    /// Bind-pose world position `[m]`.
+    pub bindpos: [f64; 3],
+    /// Bind-pose world unit quaternion `[w, x, y, z]`.
+    pub bindquat: [f64; 4],
+    /// Bound skin vertex indices.
+    pub vertid: Vec<u32>,
+    /// Linear blend skinning weights aligned with `vertid`.
+    pub vertweight: Vec<f64>,
+}
+
+/// Parsed visual Linear Blend Skinning `<skin>` declaration (`Q4`, zero physics DOFs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MjcfSkin {
+    /// Skin asset name.
+    pub name: String,
+    /// Optional binary `.skn` file reference.
+    pub file: Option<String>,
+    /// Optional resolved asset path.
+    pub resolved_path: Option<PathBuf>,
+    /// Optional `<asset><material>` name.
+    pub material: Option<String>,
+    /// Display RGBA tint (default `[0.5, 0.5, 0.5, 1.0]`).
+    pub rgba: [f64; 4],
+    /// Outward vertex-normal inflation offset `[m]` (default `0.0`).
+    pub inflate: f64,
+    /// Visual group index (default `0`).
+    pub group: i32,
+    /// Inline rest vertices `[x0, y0, z0, ...]`.
+    pub vertex: Vec<f64>,
+    /// Inline UV texture coordinates `[u0, v0, ...]`.
+    pub texcoord: Vec<f64>,
+    /// Inline triangle vertex indices `[i0, i1, i2, ...]`.
+    pub face: Vec<u32>,
+    /// Bone bindings.
+    pub bones: Vec<MjcfSkinBone>,
 }
 
 /// Pure-data `<attach>` descriptor for modular MJCF composition.
@@ -1399,6 +1575,30 @@ impl Default for MjcfFlexElasticity {
     }
 }
 
+/// One-sided or double-sided adhesion gating for AL-IPC deformable flexes (`20a2a58`, `Q1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MjcfAdhesionSide {
+    /// Both faces of a 2D shell are sticky (`adhesionside="both"`, default).
+    #[default]
+    Both,
+    /// Only the positive-normal face is sticky (`adhesionside="pos"`).
+    Pos,
+    /// Only the negative-normal face is sticky (`adhesionside="neg"`).
+    Neg,
+}
+
+impl MjcfAdhesionSide {
+    /// Canonical lowercase MJCF attribute token.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::Pos => "pos",
+            Self::Neg => "neg",
+        }
+    }
+}
+
 /// Contact parameters inside `<flexcomp><contact .../></flexcomp>`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MjcfFlexContact {
@@ -1428,6 +1628,10 @@ pub struct MjcfFlexContact {
     pub internal: bool,
     /// Number of active outer layers for 3D flex contact (default `1`).
     pub activelayers: i32,
+    /// Cohesive peak normal adhesion stress `sigma` `[Pa]` (`adhesion >= 0`, `20a2a58`, `Q1`).
+    pub adhesion: f64,
+    /// One-sided or double-sided adhesion gating for 2D shells (`adhesionside`, `20a2a58`, `Q1`).
+    pub adhesionside: MjcfAdhesionSide,
 }
 
 impl Default for MjcfFlexContact {
@@ -1446,6 +1650,8 @@ impl Default for MjcfFlexContact {
             passive: false,
             internal: true,
             activelayers: 1,
+            adhesion: 0.0,
+            adhesionside: MjcfAdhesionSide::Both,
         }
     }
 }
@@ -1572,6 +1778,8 @@ pub struct MjcfBody {
     pub sites: Vec<MjcfSite>,
     /// Cameras attached to this body.
     pub cameras: Vec<MjcfCamera>,
+    /// Lights attached to this body (`R2`).
+    pub lights: Vec<MjcfLight>,
     /// Pure-data `<attach>` references inside this body.
     pub attaches: Vec<MjcfAttach>,
     /// Deformable `<flexcomp>` specifications attached to this body.
@@ -1677,6 +1885,16 @@ pub enum MjcfEqualityKind {
         tendon2: Option<String>,
         /// Polynomial coefficients `[c0, c1, c2, c3, c4]`.
         polycoef: [f64; 5],
+    },
+    /// Flex edge-length preservation equality (`<flex flex="..."/>`, MuJoCo `mjEQ_FLEX`, `Q2`).
+    Flex {
+        /// Referenced `<flexcomp name="..."/>`.
+        flex: String,
+    },
+    /// Interpolated flex corotational strain equality (`<flexstrain flex="..."/>`, MuJoCo `mjEQ_FLEXSTRAIN`, `Q2`).
+    FlexStrain {
+        /// Referenced `<flexcomp name="..."/>`.
+        flex: String,
     },
 }
 
@@ -2152,6 +2370,8 @@ pub struct MjcfDocument {
     pub world_sites: Vec<MjcfSite>,
     /// Cameras declared directly inside `<worldbody>`.
     pub world_cameras: Vec<MjcfCamera>,
+    /// Lights declared directly inside `<worldbody>` (`R2`).
+    pub world_lights: Vec<MjcfLight>,
     /// Top-level `<attach>` directives in `<worldbody>`.
     pub world_attaches: Vec<MjcfAttach>,
     /// Top-level deformable `<flexcomp>` specifications in `<worldbody>`.
@@ -2174,6 +2394,8 @@ pub struct MjcfDocument {
     pub keyframes: Vec<MjcfKeyframe>,
     /// `<custom>` numeric, text, and tuple metadata.
     pub custom: MjcfCustom,
+    /// Visual Linear Blend Skinning `<skin>` declarations (`Q4`).
+    pub skins: Vec<MjcfSkin>,
     /// Quarantine & provenance receipt including `fs-qty` dimension records.
     pub receipt: RobotImportReceipt,
 }
@@ -2287,6 +2509,7 @@ pub fn parse_mjcf_bytes(
     let mut world_geoms = Vec::new();
     let mut world_sites = Vec::new();
     let mut world_cameras = Vec::new();
+    let mut world_lights = Vec::new();
     let mut world_attaches = Vec::new();
     let mut world_flexcomps = Vec::new();
     let mut bodies = Vec::new();
@@ -2329,6 +2552,7 @@ pub fn parse_mjcf_bytes(
                 &mut world_geoms,
                 &mut world_sites,
                 &mut world_cameras,
+                &mut world_lights,
                 &mut world_attaches,
                 &mut world_flexcomps,
                 None,
@@ -2349,6 +2573,7 @@ pub fn parse_mjcf_bytes(
     let mut sensors = Vec::new();
     let mut keyframes = Vec::new();
     let mut custom = MjcfCustom::default();
+    let mut skins = Vec::new();
 
     // Parse tendons before actuators/sensors so transmission kind propagates accurately.
     for child in &top_children {
@@ -2482,6 +2707,10 @@ pub fn parse_mjcf_bytes(
             "custom" => {
                 parse_custom_section(child, options.parse_mode, &mut custom, &mut receipt)?;
             }
+            "skin" => {
+                let skin = parse_mjcf_skin(child, &compiler, options, &mut receipt)?;
+                skins.push(skin);
+            }
             _ => handle_unknown_element(
                 "mujoco",
                 child,
@@ -2515,6 +2744,74 @@ pub fn parse_mjcf_bytes(
         );
     }
 
+    // Populate MuJoCo 8563410 `need_hull` / `need_sdf` on each `<asset><mesh>` asset
+    // based on actual geom/flexcomp references so visual-only meshes skip convex-hull build.
+    {
+        let mut hull_meshes: BTreeSet<String> = BTreeSet::new();
+        let mut sdf_meshes: BTreeSet<String> = BTreeSet::new();
+        let mut record_geom_mesh = |g: &MjcfGeom| {
+            let Some(ref mname) = g.mesh else { return };
+            match g.geom_type {
+                MjcfGeomType::Sdf => {
+                    sdf_meshes.insert(mname.clone());
+                }
+                MjcfGeomType::Mesh => {
+                    if g.contype != 0 || g.conaffinity != 0 {
+                        hull_meshes.insert(mname.clone());
+                    }
+                }
+                _ => {}
+            }
+        };
+        for g in &world_geoms {
+            record_geom_mesh(g);
+        }
+        fn walk_body_meshes(
+            bodies: &[MjcfBody],
+            hull_meshes: &mut BTreeSet<String>,
+            sdf_meshes: &mut BTreeSet<String>,
+            auto_inertia: bool,
+        ) {
+            for b in bodies {
+                let body_uses_geom_inertia = auto_inertia && b.inertial.is_none();
+                for g in &b.geoms {
+                    let Some(ref mname) = g.mesh else { continue };
+                    match g.geom_type {
+                        MjcfGeomType::Sdf => {
+                            sdf_meshes.insert(mname.clone());
+                        }
+                        MjcfGeomType::Mesh => {
+                            if g.contype != 0 || g.conaffinity != 0 || body_uses_geom_inertia {
+                                hull_meshes.insert(mname.clone());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                walk_body_meshes(&b.children, hull_meshes, sdf_meshes, auto_inertia);
+            }
+        }
+        let auto_inertia = compiler.inertia_from_geom != InertiaFromGeom::False;
+        walk_body_meshes(&bodies, &mut hull_meshes, &mut sdf_meshes, auto_inertia);
+        for pair in &contact_pairs {
+            // Any mesh geom explicitly referenced in <contact><pair> also needs a hull.
+            for g in &world_geoms {
+                if g.name.as_deref() == Some(pair.geom1.as_str())
+                    || g.name.as_deref() == Some(pair.geom2.as_str())
+                {
+                    if let Some(ref mname) = g.mesh {
+                        hull_meshes.insert(mname.clone());
+                    }
+                }
+            }
+        }
+        for mesh in &mut assets.meshes {
+            mesh.need_sdf = mesh.plugin_instance.is_some() || sdf_meshes.contains(&mesh.name);
+            mesh.need_hull = mesh.inertia == MjcfMeshInertia::Convex
+                || hull_meshes.contains(&mesh.name);
+        }
+    }
+
     receipt.link_count = total_bodies;
     receipt.joint_count = total_joints;
     receipt.geom_count = total_geoms;
@@ -2530,6 +2827,7 @@ pub fn parse_mjcf_bytes(
         world_geoms,
         world_sites,
         world_cameras,
+        world_lights,
         world_attaches,
         world_flexcomps,
         bodies,
@@ -2541,6 +2839,7 @@ pub fn parse_mjcf_bytes(
         sensors,
         keyframes,
         custom,
+        skins,
         receipt,
     })
 }
@@ -3864,6 +4163,8 @@ fn parse_asset_section(
                     plugin_instance,
                     builtin,
                     params,
+                    need_hull: false,
+                    need_sdf: false,
                 });
             }
             "hfield" => {
@@ -4014,6 +4315,10 @@ fn parse_asset_section(
                         .get("roughness")
                         .map(|s| parse_f64_scalar("material", "roughness", s, child.span))
                         .transpose()?,
+                    texrepeat: merged
+                        .get("texrepeat")
+                        .map(|s| parse_f64_exact::<2>("material", "texrepeat", s, child.span))
+                        .transpose()?,
                 });
             }
             "texture" => {
@@ -4148,6 +4453,7 @@ fn parse_body_children(
     out_geoms: &mut Vec<MjcfGeom>,
     out_sites: &mut Vec<MjcfSite>,
     out_cameras: &mut Vec<MjcfCamera>,
+    out_lights: &mut Vec<MjcfLight>,
     out_attaches: &mut Vec<MjcfAttach>,
     out_flexcomps: &mut Vec<MjcfFlexComp>,
     mut out_joints: Option<&mut Vec<MjcfJoint>>,
@@ -4200,6 +4506,7 @@ fn parse_body_children(
                     out_geoms,
                     out_sites,
                     out_cameras,
+                    out_lights,
                     out_attaches,
                     out_flexcomps,
                     out_joints.as_deref_mut(),
@@ -4280,6 +4587,7 @@ fn parse_body_children(
                         out_geoms,
                         out_sites,
                         out_cameras,
+                        out_lights,
                         out_attaches,
                         out_flexcomps,
                         out_joints.as_deref_mut(),
@@ -4382,33 +4690,25 @@ fn parse_body_children(
                 out_flexcomps.push(fc);
             }
             "light" => {
-                // Scene lighting is non-physical; allow known Menagerie attributes cleanly.
-                check_allowed_attrs_raw(
+                let mut light = parse_mjcf_light(
                     child,
-                    &[
-                        "name",
-                        "class",
-                        "mode",
-                        "pos",
-                        "dir",
-                        "directional",
-                        "castshadow",
-                        "active",
-                        "diffuse",
-                        "ambient",
-                        "specular",
-                        "attenuation",
-                        "cutoff",
-                        "exponent",
-                        "target",
-                        "bulbradius",
-                        "type",
-                        "intensity",
-                        "range",
-                    ],
+                    inherited_class,
+                    ctx.defaults,
                     ctx.options.parse_mode,
                     ctx.receipt,
                 )?;
+                let local_p = MjcfPose {
+                    pos: light.pos,
+                    quat: [1.0, 0.0, 0.0, 0.0],
+                };
+                light.pos = frame_pose.compose(local_p).pos;
+                light.dir = quat_rotate_vec3(frame_pose.quat, light.dir);
+                if !name_suffix.is_empty()
+                    && let Some(ref mut n) = light.name
+                {
+                    n.push_str(name_suffix);
+                }
+                out_lights.push(light);
             }
             "inertial" => {
                 let Some(ref mut slot) = out_inertial else {
@@ -4631,6 +4931,7 @@ fn parse_body(
     let mut geoms = Vec::new();
     let mut sites = Vec::new();
     let mut cameras = Vec::new();
+    let mut lights = Vec::new();
     let mut attaches = Vec::new();
     let mut flexcomps = Vec::new();
     let mut children = Vec::new();
@@ -4644,6 +4945,7 @@ fn parse_body(
         &mut geoms,
         &mut sites,
         &mut cameras,
+        &mut lights,
         &mut attaches,
         &mut flexcomps,
         Some(&mut joints),
@@ -4662,6 +4964,7 @@ fn parse_body(
         geoms,
         sites,
         cameras,
+        lights,
         attaches,
         flexcomps,
         children,
@@ -5596,6 +5899,8 @@ fn parse_mjcf_camera(
             "target",
             "orthographic",
             "projection",
+            "distortion",
+            "output",
             "user",
         ],
         mode,
@@ -5606,24 +5911,50 @@ fn parse_mjcf_camera(
         .get("mode")
         .cloned()
         .unwrap_or_else(|| "fixed".to_string());
-    let mut orthographic = match merged.get("orthographic") {
-        Some(s) => parse_bool("camera", "orthographic", s, el.span)?,
-        None => false,
+    let mut projection = match merged.get("orthographic") {
+        Some(s) if parse_bool("camera", "orthographic", s, el.span)? => {
+            MjcfCameraProjection::Orthographic
+        }
+        _ => MjcfCameraProjection::Perspective,
     };
     if let Some(proj) = merged.get("projection") {
-        match proj.trim().to_ascii_lowercase().as_str() {
-            "perspective" => orthographic = false,
-            "orthographic" => orthographic = true,
+        projection = match proj.trim().to_ascii_lowercase().as_str() {
+            "perspective" => MjcfCameraProjection::Perspective,
+            "orthographic" => MjcfCameraProjection::Orthographic,
+            "fisheye" => MjcfCameraProjection::Fisheye,
             other => {
                 return Err(MjcfError::InvalidValue {
                     element: "camera".to_string(),
                     attribute: "projection".to_string(),
-                    detail: format!("unsupported projection {other:?} (expected 'perspective' or 'orthographic')"),
+                    detail: format!(
+                        "unsupported projection {other:?} (expected 'perspective', 'orthographic', or 'fisheye')"
+                    ),
                     at: el.span,
                 });
             }
-        }
+        };
     }
+    let orthographic = projection == MjcfCameraProjection::Orthographic;
+    let distortion = match merged.get("distortion") {
+        Some(s) => {
+            let vals = parse_f64_vec("camera", "distortion", s, el.span)?;
+            if vals.is_empty() || vals.len() > 8 {
+                return Err(MjcfError::InvalidValue {
+                    element: "camera".to_string(),
+                    attribute: "distortion".to_string(),
+                    detail: format!("distortion expects 1..=8 floats, got {}", vals.len()),
+                    at: el.span,
+                });
+            }
+            let mut arr = [0.0_f64; 8];
+            for (i, &v) in vals.iter().enumerate() {
+                arr[i] = v;
+            }
+            Some(arr)
+        }
+        None => None,
+    };
+    let output = merged.get("output").cloned();
     let fovy_rad = match merged.get("fovy") {
         Some(s) => {
             let v = parse_f64_scalar("camera", "fovy", s, el.span)?;
@@ -5700,11 +6031,281 @@ fn parse_mjcf_camera(
         target: merged.get("target").cloned(),
         resolution,
         orthographic,
+        projection,
+        distortion,
+        output,
         sensor_size,
         focal,
         focal_pixel,
         principal,
         principal_pixel,
+    })
+}
+
+fn parse_mjcf_light(
+    el: &XmlElement,
+    inherited_class: Option<&str>,
+    defaults: &BTreeMap<String, MjcfDefaultClass>,
+    mode: ParseMode,
+    receipt: &mut RobotImportReceipt,
+) -> Result<MjcfLight, MjcfError> {
+    let (_, merged) = resolve_default_attrs(el, &["light"], inherited_class, defaults)?;
+    check_allowed_merged(
+        "light",
+        el.span,
+        &merged,
+        &[
+            "name",
+            "class",
+            "mode",
+            "pos",
+            "dir",
+            "directional",
+            "castshadow",
+            "active",
+            "diffuse",
+            "ambient",
+            "specular",
+            "attenuation",
+            "cutoff",
+            "exponent",
+            "target",
+            "bulbradius",
+            "type",
+            "intensity",
+            "range",
+        ],
+        mode,
+        receipt,
+    )?;
+    let mut l = MjcfLight::default();
+    l.name = merged.get("name").cloned();
+    if let Some(m) = merged.get("mode") {
+        l.mode = m.clone();
+    }
+    l.target = merged.get("target").cloned();
+    if let Some(s) = merged.get("directional")
+        && parse_bool("light", "directional", s, el.span)?
+    {
+        l.light_type = MjcfLightType::Directional;
+    }
+    if let Some(t) = merged.get("type") {
+        l.light_type = match t.trim().to_ascii_lowercase().as_str() {
+            "spot" => MjcfLightType::Spot,
+            "directional" => MjcfLightType::Directional,
+            "point" => MjcfLightType::Point,
+            other => {
+                return Err(MjcfError::InvalidValue {
+                    element: "light".to_string(),
+                    attribute: "type".to_string(),
+                    detail: format!("unsupported light type {other:?} (expected spot|directional|point)"),
+                    at: el.span,
+                });
+            }
+        };
+    }
+    if let Some(s) = merged.get("pos") {
+        l.pos = parse_f64_exact::<3>("light", "pos", s, el.span)?;
+    }
+    if let Some(s) = merged.get("dir") {
+        l.dir = parse_f64_exact::<3>("light", "dir", s, el.span)?;
+    }
+    if let Some(s) = merged.get("active") {
+        l.active = parse_bool("light", "active", s, el.span)?;
+    }
+    if let Some(s) = merged.get("castshadow") {
+        l.castshadow = parse_bool("light", "castshadow", s, el.span)?;
+    }
+    if let Some(s) = merged.get("diffuse") {
+        l.diffuse = parse_f64_exact::<3>("light", "diffuse", s, el.span)?;
+    }
+    if let Some(s) = merged.get("ambient") {
+        l.ambient = parse_f64_exact::<3>("light", "ambient", s, el.span)?;
+    }
+    if let Some(s) = merged.get("specular") {
+        l.specular = parse_f64_exact::<3>("light", "specular", s, el.span)?;
+    }
+    if let Some(s) = merged.get("attenuation") {
+        l.attenuation = parse_f64_exact::<3>("light", "attenuation", s, el.span)?;
+    }
+    if let Some(s) = merged.get("cutoff") {
+        l.cutoff_deg = parse_nonneg_f64("light", "cutoff", s, el.span)?;
+    }
+    if let Some(s) = merged.get("exponent") {
+        l.exponent = parse_nonneg_f64("light", "exponent", s, el.span)?;
+    }
+    if let Some(s) = merged.get("intensity") {
+        l.intensity = parse_nonneg_f64("light", "intensity", s, el.span)?;
+    }
+    if let Some(s) = merged.get("bulbradius") {
+        l.bulbradius = parse_nonneg_f64("light", "bulbradius", s, el.span)?;
+    }
+    if let Some(s) = merged.get("range") {
+        l.range = parse_nonneg_f64("light", "range", s, el.span)?;
+    }
+    Ok(l)
+}
+
+fn parse_mjcf_skin(
+    el: &XmlElement,
+    compiler: &MjcfCompiler,
+    options: &MjcfParseOptions,
+    receipt: &mut RobotImportReceipt,
+) -> Result<MjcfSkin, MjcfError> {
+    check_allowed_attrs_raw(
+        el,
+        &[
+            "name", "file", "material", "rgba", "inflate", "vertex", "texcoord", "face", "group",
+        ],
+        options.parse_mode,
+        receipt,
+    )?;
+    let raw_file = el.attr("file").map(str::to_string);
+    let mut resolved_path = None;
+    let mut derived_name = None;
+    if let Some(ref rf) = raw_file {
+        let sub = compiler.mesh_dir.as_deref().or(compiler.asset_dir.as_deref());
+        let res = resolve_asset_uri(
+            rf,
+            options.base_dir.as_deref(),
+            sub,
+            &options.package_roots,
+            options.allow_unresolved_packages,
+        )
+        .map_err(|source| MjcfError::AssetPath {
+            element: "skin".to_string(),
+            source,
+            at: el.span,
+        })?;
+        derived_name = std::path::Path::new(&res.normalized_relative)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_string);
+        resolved_path = Some(res.resolved);
+    }
+    let name = el
+        .attr("name")
+        .map(str::to_string)
+        .or(derived_name)
+        .ok_or(MjcfError::MissingAttribute {
+            element: "skin".to_string(),
+            attribute: "name",
+            at: el.span,
+        })?;
+    let rgba = match el.attr("rgba") {
+        Some(s) => parse_f64_exact::<4>("skin", "rgba", s, el.span)?,
+        None => [0.5, 0.5, 0.5, 1.0],
+    };
+    let inflate = match el.attr("inflate") {
+        Some(s) => parse_f64_scalar("skin", "inflate", s, el.span)?,
+        None => 0.0,
+    };
+    let group = match el.attr("group") {
+        Some(s) => parse_i32_scalar("skin", "group", s, el.span)?,
+        None => 0,
+    };
+    let vertex = match el.attr("vertex") {
+        Some(s) => parse_f64_vec("skin", "vertex", s, el.span)?,
+        None => Vec::new(),
+    };
+    let texcoord = match el.attr("texcoord") {
+        Some(s) => parse_f64_vec("skin", "texcoord", s, el.span)?,
+        None => Vec::new(),
+    };
+    let face = match el.attr("face") {
+        Some(s) => parse_u32_vec("skin", "face", s, el.span)?,
+        None => Vec::new(),
+    };
+    if vertex.len() % 3 != 0 {
+        return Err(MjcfError::InvalidValue {
+            element: "skin".to_string(),
+            attribute: "vertex".to_string(),
+            detail: "vertex coordinate count must be a multiple of 3".to_string(),
+            at: el.span,
+        });
+    }
+    if face.len() % 3 != 0 {
+        return Err(MjcfError::InvalidValue {
+            element: "skin".to_string(),
+            attribute: "face".to_string(),
+            detail: "face index count must be a multiple of 3".to_string(),
+            at: el.span,
+        });
+    }
+    let mut bones = Vec::new();
+    for child in &el.children {
+        if child.name == "bone" {
+            check_allowed_attrs_raw(
+                child,
+                &["body", "bindpos", "bindquat", "vertid", "vertweight"],
+                options.parse_mode,
+                receipt,
+            )?;
+            let body = child
+                .attr("body")
+                .ok_or(MjcfError::MissingAttribute {
+                    element: "bone".to_string(),
+                    attribute: "body",
+                    at: child.span,
+                })?
+                .to_string();
+            let bindpos = match child.attr("bindpos") {
+                Some(s) => parse_f64_exact::<3>("bone", "bindpos", s, child.span)?,
+                None => [0.0, 0.0, 0.0],
+            };
+            let bindquat = match child.attr("bindquat") {
+                Some(s) => parse_unit_quat_attr("bone", "bindquat", s, child.span)?,
+                None => [1.0, 0.0, 0.0, 0.0],
+            };
+            let vertid = match child.attr("vertid") {
+                Some(s) => parse_u32_vec("bone", "vertid", s, child.span)?,
+                None => Vec::new(),
+            };
+            let vertweight = match child.attr("vertweight") {
+                Some(s) => parse_f64_vec("bone", "vertweight", s, child.span)?,
+                None => Vec::new(),
+            };
+            if vertid.len() != vertweight.len() {
+                return Err(MjcfError::InvalidValue {
+                    element: "bone".to_string(),
+                    attribute: "vertweight".to_string(),
+                    detail: format!(
+                        "vertweight len {} != vertid len {}",
+                        vertweight.len(),
+                        vertid.len()
+                    ),
+                    at: child.span,
+                });
+            }
+            bones.push(MjcfSkinBone {
+                body,
+                bindpos,
+                bindquat,
+                vertid,
+                vertweight,
+            });
+        } else {
+            handle_unknown_element(
+                "skin",
+                child,
+                options.parse_mode,
+                receipt,
+                "unsupported child inside <skin>",
+            )?;
+        }
+    }
+    Ok(MjcfSkin {
+        name,
+        file: raw_file,
+        resolved_path,
+        material: el.attr("material").map(str::to_string),
+        rgba,
+        inflate,
+        group,
+        vertex,
+        texcoord,
+        face,
+        bones,
     })
 }
 
@@ -6190,6 +6791,8 @@ fn parse_mjcf_flexcomp(
                         "passive",
                         "internal",
                         "activelayers",
+                        "adhesion",
+                        "adhesionside",
                     ],
                     mode,
                     receipt,
@@ -6258,6 +6861,26 @@ fn parse_mjcf_flexcomp(
                 }
                 if let Some(s) = child.attr("activelayers") {
                     c.activelayers = parse_i32_scalar("contact", "activelayers", s, child.span)?;
+                }
+                if let Some(s) = child.attr("adhesion") {
+                    c.adhesion = parse_nonneg_f64("contact", "adhesion", s, child.span)?;
+                }
+                if let Some(s) = child.attr("adhesionside") {
+                    c.adhesionside = match s.trim().to_ascii_lowercase().as_str() {
+                        "both" => MjcfAdhesionSide::Both,
+                        "pos" => MjcfAdhesionSide::Pos,
+                        "neg" => MjcfAdhesionSide::Neg,
+                        other => {
+                            return Err(MjcfError::InvalidValue {
+                                element: "contact".to_string(),
+                                attribute: "adhesionside".to_string(),
+                                detail: format!(
+                                    "unknown adhesionside {other:?} (expected both|pos|neg)"
+                                ),
+                                at: child.span,
+                            });
+                        }
+                    };
                 }
                 contact = Some(c);
             }
@@ -6833,6 +7456,44 @@ fn parse_equality_section(
                     tendon2: merged.get("tendon2").cloned(),
                     polycoef,
                 }
+            }
+            "flex" => {
+                check_allowed_merged(
+                    "flex",
+                    child.span,
+                    &merged,
+                    &["name", "active", "solref", "solimp", "flex"],
+                    mode,
+                    receipt,
+                )?;
+                let flex = merged
+                    .get("flex")
+                    .cloned()
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "flex".to_string(),
+                        attribute: "flex",
+                        at: child.span,
+                    })?;
+                MjcfEqualityKind::Flex { flex }
+            }
+            "flexstrain" => {
+                check_allowed_merged(
+                    "flexstrain",
+                    child.span,
+                    &merged,
+                    &["name", "active", "solref", "solimp", "flex"],
+                    mode,
+                    receipt,
+                )?;
+                let flex = merged
+                    .get("flex")
+                    .cloned()
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "flexstrain".to_string(),
+                        attribute: "flex",
+                        at: child.span,
+                    })?;
+                MjcfEqualityKind::FlexStrain { flex }
             }
             _ => {
                 handle_unknown_element(

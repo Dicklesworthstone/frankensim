@@ -21,14 +21,15 @@ use core::fmt::{self, Write as _};
 use std::collections::BTreeMap;
 
 use crate::mjcf::{
-    MjcfActuator, MjcfActuatorKind, MjcfActuatorTarget, MjcfAngleUnit, MjcfAssets, MjcfAttach,
-    MjcfBody, MjcfCamera, MjcfCompiler, MjcfContactExclude, MjcfContactPair, MjcfDefaultClass,
-    MjcfDocument, MjcfEquality, MjcfEqualityKind, MjcfFlexComp, MjcfFlexCompType, MjcfFlexContact,
-    MjcfFlexDof, MjcfFlexEdge, MjcfFlexEdgeEquality, MjcfFlexElastic2d, MjcfFlexElasticity,
-    MjcfFlexPin, MjcfFlexSelfCollide, MjcfGeom, MjcfGeomType, MjcfHfieldAsset, MjcfInertial,
-    MjcfJoint, MjcfJointType, MjcfKeyframe, MjcfMaterialAsset, MjcfMeshAsset, MjcfMeshInertia,
-    MjcfOption, MjcfPose, MjcfSensor, MjcfSensorKind, MjcfSite, MjcfSolRef,
-    MjcfSpatialTendonNode, MjcfTendon, MjcfTendonKind, MjcfTextureAsset,
+    MjcfActuator, MjcfActuatorKind, MjcfActuatorTarget, MjcfAdhesionSide, MjcfAngleUnit,
+    MjcfAssets, MjcfAttach, MjcfBody, MjcfCamera, MjcfCameraProjection, MjcfCompiler,
+    MjcfContactExclude, MjcfContactPair, MjcfDefaultClass, MjcfDocument, MjcfEquality,
+    MjcfEqualityKind, MjcfFlexComp, MjcfFlexCompType, MjcfFlexContact, MjcfFlexDof, MjcfFlexEdge,
+    MjcfFlexEdgeEquality, MjcfFlexElastic2d, MjcfFlexElasticity, MjcfFlexPin, MjcfFlexSelfCollide,
+    MjcfGeom, MjcfGeomType, MjcfHfieldAsset, MjcfInertial, MjcfJoint, MjcfJointType, MjcfKeyframe,
+    MjcfLight, MjcfLightType, MjcfMaterialAsset, MjcfMeshAsset, MjcfMeshInertia, MjcfOption,
+    MjcfPose, MjcfSensor, MjcfSensorKind, MjcfSite, MjcfSkin, MjcfSolRef, MjcfSpatialTendonNode,
+    MjcfTendon, MjcfTendonKind, MjcfTextureAsset,
 };
 use crate::urdf::InertiaFromGeom;
 
@@ -145,7 +146,7 @@ pub fn write_mjcf_with_options(
         write_defaults(&mut w, &doc.defaults);
     }
     write_extensions(&mut w, &doc.plugin_instances);
-    write_assets(&mut w, &doc.assets)?;
+    write_assets(&mut w, &doc.assets, &doc.skins)?;
     write_worldbody(&mut w, doc, angle_unit, auto_limits)?;
     write_contact(&mut w, &doc.contact_pairs, &doc.contact_excludes)?;
     write_equalities(&mut w, &doc.equalities)?;
@@ -697,11 +698,16 @@ fn write_extensions(w: &mut XmlWriter, instances: &[crate::mjcf::MjcfPluginInsta
     w.push_str("</extension>\n");
 }
 
-fn write_assets(w: &mut XmlWriter, assets: &MjcfAssets) -> Result<(), MjcfWriteError> {
+fn write_assets(
+    w: &mut XmlWriter,
+    assets: &MjcfAssets,
+    skins: &[MjcfSkin],
+) -> Result<(), MjcfWriteError> {
     if assets.meshes.is_empty()
         && assets.hfields.is_empty()
         && assets.materials.is_empty()
         && assets.textures.is_empty()
+        && skins.is_empty()
     {
         return Ok(());
     }
@@ -719,8 +725,62 @@ fn write_assets(w: &mut XmlWriter, assets: &MjcfAssets) -> Result<(), MjcfWriteE
     for hf in &assets.hfields {
         write_hfield_asset(w, hf)?;
     }
+    for skin in skins {
+        write_skin_asset(w, skin)?;
+    }
     w.indent(1);
     w.push_str("</asset>\n");
+    Ok(())
+}
+
+fn write_skin_asset(w: &mut XmlWriter, s: &MjcfSkin) -> Result<(), MjcfWriteError> {
+    let omit = w.options.omit_defaults;
+    w.indent(2);
+    w.push_str("<skin");
+    if !s.name.is_empty() {
+        w.attr_str("name", &s.name);
+    }
+    if let Some(ref f) = s.file {
+        w.attr_str("file", f);
+    }
+    if let Some(ref mat) = s.material {
+        w.attr_str("material", mat);
+    }
+    if !omit || !slice_close(&s.rgba, &[0.5, 0.5, 0.5, 1.0]) {
+        w.attr_f64_slice("skin", "rgba", &s.rgba)?;
+    }
+    if !omit || !scalar_close(s.inflate, 0.0) {
+        w.attr_f64("skin", "inflate", s.inflate)?;
+    }
+    if !omit || s.group != 0 {
+        w.attr_i32("group", s.group);
+    }
+    if !s.vertex.is_empty() {
+        w.attr_f64_slice("skin", "vertex", &s.vertex)?;
+    }
+    if !s.texcoord.is_empty() {
+        w.attr_f64_slice("skin", "texcoord", &s.texcoord)?;
+    }
+    if !s.face.is_empty() {
+        w.attr_u32_slice("face", &s.face);
+    }
+    if s.bones.is_empty() {
+        w.push_str("/>\n");
+    } else {
+        w.push_str(">\n");
+        for b in &s.bones {
+            w.indent(3);
+            w.push_str("<bone");
+            w.attr_str("body", &b.body);
+            w.attr_f64_slice("bone", "bindpos", &b.bindpos)?;
+            w.attr_f64_slice("bone", "bindquat", &b.bindquat)?;
+            w.attr_u32_slice("vertid", &b.vertid);
+            w.attr_f64_slice("bone", "vertweight", &b.vertweight)?;
+            w.push_str("/>\n");
+        }
+        w.indent(2);
+        w.push_str("</skin>\n");
+    }
     Ok(())
 }
 
@@ -784,6 +844,9 @@ fn write_material_asset(w: &mut XmlWriter, m: &MjcfMaterialAsset) -> Result<(), 
     }
     if let Some(v) = m.roughness {
         w.attr_f64("material", "roughness", v)?;
+    }
+    if let Some(tr) = m.texrepeat {
+        w.attr_f64_slice("material", "texrepeat", &tr)?;
     }
     w.push_str("/>\n");
     Ok(())
@@ -892,6 +955,9 @@ fn write_worldbody(
     for cam in &doc.world_cameras {
         write_camera(w, cam, angle_unit, 2)?;
     }
+    for light in &doc.world_lights {
+        write_light(w, light, 2)?;
+    }
     for att in &doc.world_attaches {
         write_attach(w, att, 2)?;
     }
@@ -937,6 +1003,7 @@ fn write_body(
         && b.geoms.is_empty()
         && b.sites.is_empty()
         && b.cameras.is_empty()
+        && b.lights.is_empty()
         && b.attaches.is_empty()
         && b.flexcomps.is_empty()
         && b.children.is_empty();
@@ -960,6 +1027,9 @@ fn write_body(
     }
     for cam in &b.cameras {
         write_camera(w, cam, angle_unit, depth + 1)?;
+    }
+    for light in &b.lights {
+        write_light(w, light, depth + 1)?;
     }
     for att in &b.attaches {
         write_attach(w, att, depth + 1)?;
@@ -1300,6 +1370,15 @@ fn write_camera(
     if !omit || c.orthographic {
         w.attr_bool("orthographic", c.orthographic);
     }
+    if !omit || c.projection != MjcfCameraProjection::Perspective {
+        w.attr_str("projection", c.projection.as_str());
+    }
+    if let Some(dist) = c.distortion {
+        w.attr_f64_slice("camera", "distortion", &dist)?;
+    }
+    if let Some(ref out) = c.output {
+        w.attr_str("output", out);
+    }
     if let Some(ss) = c.sensor_size {
         w.attr_f64_slice("camera", "sensorsize", &ss)?;
     }
@@ -1314,6 +1393,66 @@ fn write_camera(
     }
     if let Some(pp) = c.principal_pixel {
         w.attr_f64_slice("camera", "principalpixel", &pp)?;
+    }
+    w.push_str("/>\n");
+    Ok(())
+}
+
+fn write_light(w: &mut XmlWriter, l: &MjcfLight, depth: usize) -> Result<(), MjcfWriteError> {
+    let omit = w.options.omit_defaults;
+    let def = MjcfLight::default();
+    w.indent(depth);
+    w.push_str("<light");
+    if let Some(ref name) = l.name {
+        w.attr_str("name", name);
+    }
+    if !omit || l.mode != def.mode {
+        w.attr_str("mode", &l.mode);
+    }
+    if let Some(ref target) = l.target {
+        w.attr_str("target", target);
+    }
+    if !omit || l.light_type != MjcfLightType::Spot {
+        w.attr_str("type", l.light_type.as_str());
+    }
+    if !omit || !slice_close(&l.pos, &def.pos) {
+        w.attr_f64_slice("light", "pos", &l.pos)?;
+    }
+    if !omit || !slice_close(&l.dir, &def.dir) {
+        w.attr_f64_slice("light", "dir", &l.dir)?;
+    }
+    if !omit || l.active != def.active {
+        w.attr_bool("active", l.active);
+    }
+    if !omit || l.castshadow != def.castshadow {
+        w.attr_bool("castshadow", l.castshadow);
+    }
+    if !omit || !slice_close(&l.diffuse, &def.diffuse) {
+        w.attr_f64_slice("light", "diffuse", &l.diffuse)?;
+    }
+    if !omit || !slice_close(&l.ambient, &def.ambient) {
+        w.attr_f64_slice("light", "ambient", &l.ambient)?;
+    }
+    if !omit || !slice_close(&l.specular, &def.specular) {
+        w.attr_f64_slice("light", "specular", &l.specular)?;
+    }
+    if !omit || !slice_close(&l.attenuation, &def.attenuation) {
+        w.attr_f64_slice("light", "attenuation", &l.attenuation)?;
+    }
+    if !omit || !scalar_close(l.cutoff_deg, def.cutoff_deg) {
+        w.attr_f64("light", "cutoff", l.cutoff_deg)?;
+    }
+    if !omit || !scalar_close(l.exponent, def.exponent) {
+        w.attr_f64("light", "exponent", l.exponent)?;
+    }
+    if !omit || !scalar_close(l.intensity, def.intensity) {
+        w.attr_f64("light", "intensity", l.intensity)?;
+    }
+    if !omit || !scalar_close(l.bulbradius, def.bulbradius) {
+        w.attr_f64("light", "bulbradius", l.bulbradius)?;
+    }
+    if !omit || !scalar_close(l.range, def.range) {
+        w.attr_f64("light", "range", l.range)?;
     }
     w.push_str("/>\n");
     Ok(())
@@ -1535,6 +1674,12 @@ fn write_flex_contact(
     if !omit || c.activelayers != 1 {
         w.attr_i32("activelayers", c.activelayers);
     }
+    if !omit || !scalar_close(c.adhesion, 0.0) {
+        w.attr_f64("contact", "adhesion", c.adhesion)?;
+    }
+    if !omit || c.adhesionside != MjcfAdhesionSide::Both {
+        w.attr_str("adhesionside", c.adhesionside.as_str());
+    }
     w.push_str("/>\n");
     Ok(())
 }
@@ -1651,6 +1796,8 @@ fn write_equalities(w: &mut XmlWriter, eqs: &[MjcfEquality]) -> Result<(), MjcfW
             MjcfEqualityKind::Distance { .. } => "distance",
             MjcfEqualityKind::Joint { .. } => "joint",
             MjcfEqualityKind::Tendon { .. } => "tendon",
+            MjcfEqualityKind::Flex { .. } => "flex",
+            MjcfEqualityKind::FlexStrain { .. } => "flexstrain",
         };
         w.push_str("<");
         w.push_str(tag);
@@ -1755,6 +1902,9 @@ fn write_equalities(w: &mut XmlWriter, eqs: &[MjcfEquality]) -> Result<(), MjcfW
                 if !omit || !slice_close(polycoef, &DEFAULT_POLYCOEF) {
                     w.attr_f64_slice("tendon", "polycoef", polycoef)?;
                 }
+            }
+            MjcfEqualityKind::Flex { flex } | MjcfEqualityKind::FlexStrain { flex } => {
+                w.attr_str("flex", flex);
             }
         }
         w.attr_solref(tag, "solref", eq.solref, true)?;

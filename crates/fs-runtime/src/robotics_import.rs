@@ -85,10 +85,13 @@ use fs_io::asset_cache::{
     pack_mjz_bundle, resolve_mjz_entry_xml, unpack_stored_zip, validate_relative_asset_path,
 };
 use fs_io::mjcf::{
-    MjcfActuator, MjcfActuatorKind, MjcfBody, MjcfCustomText, MjcfDocument, MjcfGeom, MjcfInertial,
-    MjcfKeyframe, MjcfOption, MjcfParseOptions, MjcfPluginInstance, MjcfPose, MjcfSensor,
-    MjcfSolRef, generate_builtin_mesh, parse_mjcf_str_with_options,
+    MjcfActuator, MjcfActuatorKind, MjcfBody, MjcfCameraProjection, MjcfCustomText, MjcfDocument,
+    MjcfGeom, MjcfInertial, MjcfKeyframe, MjcfLightType, MjcfMaterialAsset, MjcfOption,
+    MjcfParseOptions, MjcfPluginInstance, MjcfPose, MjcfSensor, MjcfSkinBone, MjcfSolRef,
+    MjcfTextureAsset, generate_builtin_mesh, parse_mjcf_str_with_options,
 };
+pub use fs_io::skin::SkinAsset;
+use fs_io::skin::parse_skn_bytes;
 pub use fs_io::mjcf::SpecEditSession;
 pub use fs_io::mjcf_writer::MjcfWriteOptions;
 use fs_io::mjcf_writer::{write_mjcf_str, write_mjcf_with_options};
@@ -119,16 +122,16 @@ use fs_mbd::sensors::{
     SensorScene as MbdSensorScene, SensorStage, SiteMeshRef, UserSensorCallback,
 };
 use fs_mbd_material::robot_import::{
-    ImportError, ImportedRobotModel, LoweredActuator, LoweredKeyframe, LoweredSensorBank,
-    LoweredShape, RobotImportOptions, import_urdf_str, lower_mjcf, mjcf_mesh_transform,
-    transform_mjcf_mesh_vertices,
+    ImportError, ImportedRobotModel, LoweredActuator, LoweredKeyframe, LoweredLight,
+    LoweredSensorBank, LoweredShape, RobotImportOptions, import_urdf_str, lower_mjcf,
+    mjcf_mesh_transform, transform_mjcf_mesh_vertices,
 };
 use fs_query::hull::{ConvexHull, DEFAULT_COPLANAR_ANGLE_TOL_RAD};
 use fs_query::primitives::{ColliderPose, ColliderShape};
 use fs_query::ray_batch::{
     CameraSpec as RayCameraSpec, MultiRayOptions, MultiRayOutput, MultiRayWorkspace,
-    RayDataFieldMask, generate_camera_directions_into, generate_camera_rays_into,
-    unproject_camera_pixel,
+    RayDataFieldMask, RayOpticalPolicy, generate_camera_directions_into, generate_camera_rays_into,
+    project_point_velocity_camera, unproject_camera_pixel,
 };
 use fs_query::sdf::ParametricSdf;
 use fs_query::sdf::octree_sdf::{OctreeSdf, OctreeSdfConfig, TriangleBvh};
@@ -392,10 +395,14 @@ impl CameraOutputMask {
     pub const NORMAL: Self = Self(1 << 2);
     /// Per-pixel hit `geom_ids` and MuJoCo `body_ids` (`-1` on miss, `0` = world, `1..=nlinks` = link, `1+nlinks+mid` = mocap).
     pub const SEGMENTATION: Self = Self(1 << 3);
-    /// Deterministic MuJoCo-headlight Lambertian shaded RGB (`3 * width * height` `u8`).
+    /// Deterministic shaded RGB (`3 * width * height` `u8`, honoring parsed `<light>`s,
+    /// hard shadows, procedural textures, PBR metallic/roughness, and skybox gradient).
     pub const RGB: Self = Self(1 << 4);
-    /// All five output channels enabled.
-    pub const ALL: Self = Self((1 << 5) - 1);
+    /// Analytical per-pixel optical flow `[du, dv]` `[px/s]` (`2 * width * height` `f64`,
+    /// `[0.0, 0.0]` on miss; exact differentiation of calibrated optics + rigid-body twists).
+    pub const OPTICAL_FLOW: Self = Self(1 << 5);
+    /// All six output channels enabled (`DEPTH | DISTANCE | NORMAL | SEGMENTATION | RGB | OPTICAL_FLOW`).
+    pub const ALL: Self = Self((1 << 6) - 1);
 
     /// Raw bit representation.
     #[inline]
@@ -443,8 +450,53 @@ pub struct SceneCameraInfo {
     pub ipd_m: f64,
     /// Whether this camera uses parallel orthographic projection.
     pub orthographic: bool,
+    /// Optical projection family (`Perspective`, `Orthographic`, or `Fisheye`, `R2`).
+    pub projection: MjcfCameraProjection,
+    /// Optional 8-coefficient lens distortion (`Brown–Conrady` pinhole or `Kannala–Brandt` fisheye).
+    pub distortion: Option<[f64; 8]>,
     /// Optional authored sensor resolution `[width, height]`.
     pub resolution: Option<[u32; 2]>,
+    /// Optional space-separated VLA output modality hint (`<camera output="..."/>`).
+    pub output: Option<String>,
+}
+
+/// Rendering and outer-only synthetic sensor-noise options for
+/// [`LoadedRoboticsScene::render_camera_channels_with_options`] (`R2`).
+///
+/// All noise and optical-dropout perturbations are applied strictly in the outer
+/// observation layer via counter-based Philox4x32-10 (`philox4x32_10`), leaving
+/// physics state 0-ULP untouched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraRenderOptions {
+    /// Cast deterministic hard shadow rays for active lights with `castshadow == true` (default `true`).
+    pub enable_shadows: bool,
+    /// Optical-hazard surface policy (`RayOpticalPolicy::Geometric` default; set
+    /// `RayOpticalPolicy::SensorPhysical(...)` for ToF/LiDAR glass/mirror/dark dropout).
+    pub optical_policy: RayOpticalPolicy,
+    /// Additive Gaussian RGB noise standard deviation in `[0..255]` units (`0.0` = clean).
+    pub rgb_noise_std: f64,
+    /// Constant additive Gaussian depth noise standard deviation `[m]` (`0.0` = clean).
+    pub depth_noise_std_m: f64,
+    /// Quadratic range-dependent depth noise coefficient (`sigma_z = depth_noise_std_m + depth_noise_quad_m * z^2`).
+    pub depth_noise_quad_m: f64,
+    /// Deterministic Philox4x32-10 noise seed.
+    pub noise_seed: u64,
+    /// Deterministic Philox4x32-10 frame counter (increment per rendered frame).
+    pub frame_index: u64,
+}
+
+impl Default for CameraRenderOptions {
+    fn default() -> Self {
+        Self {
+            enable_shadows: true,
+            optical_policy: RayOpticalPolicy::Geometric,
+            rgb_noise_std: 0.0,
+            depth_noise_std_m: 0.0,
+            depth_noise_quad_m: 0.0,
+            noise_seed: 0,
+            frame_index: 0,
+        }
+    }
 }
 
 /// Multi-channel synthetic vision frame rendered in one deterministic pass from a
@@ -468,8 +520,10 @@ pub struct CameraFrame {
     pub geom_ids: Vec<i32>,
     /// Row-major hit MuJoCo body IDs (`-1` on miss, `0` = world, `1..=nlinks` = link, `1+nlinks+mid` = mocap; populated iff `SEGMENTATION`).
     pub body_ids: Vec<i32>,
-    /// Row-major Lambertian-shaded RGB `[r, g, b, ...]` (`u8`; populated iff `RGB`).
+    /// Row-major shaded RGB `[r, g, b, ...]` (`u8`; populated iff `RGB`).
     pub rgb_u8: Vec<u8>,
+    /// Row-major analytical optical flow `[du, dv, ...]` `[px/s]` (`[0.0, 0.0]` on miss; populated iff `OPTICAL_FLOW`).
+    pub optical_flow_px_s: Vec<f64>,
 }
 
 /// Rectified stereo camera pair (`left` at `-0.5 * ipd_m` and `right` at `+0.5 * ipd_m`
@@ -524,12 +578,105 @@ struct SceneCameraMeta {
     fovy_rad: f64,
     ipd_m: f64,
     orthographic: bool,
+    projection: MjcfCameraProjection,
+    distortion: Option<[f64; 8]>,
+    output: Option<String>,
     resolution: Option<[u32; 2]>,
+    sensor_size: Option<[f64; 2]>,
+    focal: Option<[f64; 2]>,
+    focal_pixel: Option<[f64; 2]>,
+    principal: Option<[f64; 2]>,
+    principal_pixel: Option<[f64; 2]>,
     mocap_body: Option<usize>,
     local_pose_in_body: Se3,
     init_world_rot: So3,
     init_body_offset_world: Vec3,
     init_com_offset_world: Vec3,
+}
+
+impl SceneCameraMeta {
+    fn to_ray_camera_spec(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Result<RayCameraSpec, RoboticsImportError> {
+        let w = f64::from(width);
+        let h = f64::from(height);
+        let (sx_scale, sy_scale) = match self.resolution {
+            Some([aw, ah]) if aw > 0 && ah > 0 => (w / f64::from(aw), h / f64::from(ah)),
+            _ => (1.0, 1.0),
+        };
+        let (cx, cy) = match (self.principal, self.sensor_size, self.principal_pixel) {
+            (Some([px, py]), Some([sx, sy]), _) if sx > 0.0 && sy > 0.0 => {
+                (0.5 * w - (px / sx) * w, 0.5 * h + (py / sy) * h)
+            }
+            (_, _, Some([px, py])) => (0.5 * w - px * sx_scale, 0.5 * h + py * sy_scale),
+            (Some([px, py]), None, None) => (0.5 * w + px * sx_scale, 0.5 * h + py * sy_scale),
+            _ => (0.5 * w, 0.5 * h),
+        };
+        let dist = self.distortion.unwrap_or([0.0; 8]);
+        let eff_proj = if self.orthographic {
+            MjcfCameraProjection::Orthographic
+        } else {
+            self.projection
+        };
+        let spec = match eff_proj {
+            MjcfCameraProjection::Orthographic => {
+                let mut s = RayCameraSpec::orthographic(width, height, self.fovy_rad)
+                    .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+                s.cx = cx;
+                s.cy = cy;
+                s.validate()
+                    .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+                s
+            }
+            MjcfCameraProjection::Fisheye => {
+                let explicit_f = match (self.focal, self.sensor_size, self.focal_pixel) {
+                    (Some([fx, fy]), Some([sx, sy]), _) if sx > 0.0 && sy > 0.0 => {
+                        Some((fx / sx * w, fy / sy * h))
+                    }
+                    (_, _, Some([fx, fy])) => Some((fx * sx_scale, fy * sy_scale)),
+                    _ => None,
+                };
+                if let Some((fx, fy)) = explicit_f {
+                    RayCameraSpec::fisheye_from_intrinsics(width, height, fx, fy, cx, cy, dist)
+                        .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?
+                } else {
+                    let mut s = RayCameraSpec::fisheye_from_fov(width, height, self.fovy_rad, dist)
+                        .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+                    s.cx = cx;
+                    s.cy = cy;
+                    s.validate()
+                        .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+                    s
+                }
+            }
+            MjcfCameraProjection::Perspective => {
+                let (fx, fy) = match (self.focal, self.sensor_size, self.focal_pixel) {
+                    (Some([fx, fy]), Some([sx, sy]), _) if sx > 0.0 && sy > 0.0 => {
+                        (fx / sx * w, fy / sy * h)
+                    }
+                    (_, _, Some([fx, fy])) => (fx * sx_scale, fy * sy_scale),
+                    _ => {
+                        let f = 0.5 * h / det::tan(0.5 * self.fovy_rad);
+                        (f, f)
+                    }
+                };
+                RayCameraSpec::pinhole_from_intrinsics(width, height, fx, fy, cx, cy, dist)
+                    .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?
+            }
+        };
+        Ok(spec)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SceneLightMeta {
+    light: LoweredLight,
+    mode: CameraTrackingMode,
+    init_world_dir: [f64; 3],
+    init_body_offset_world: [f64; 3],
+    init_com_offset_world: [f64; 3],
 }
 
 /// Honest accounting receipt describing what [`LoadedRoboticsScene::from_imported`]
@@ -937,7 +1084,12 @@ pub struct LoadedRoboticsScene {
     bundled_assets: Vec<MjzBundleAsset>,
     initial_link_inertias: Vec<SpatialInertia>,
     camera_meta: Vec<SceneCameraMeta>,
+    light_meta: Vec<SceneLightMeta>,
+    materials: BTreeMap<String, MjcfMaterialAsset>,
+    textures: BTreeMap<String, MjcfTextureAsset>,
     geom_rgba: Vec<[f64; 4]>,
+    geom_material: Vec<Option<String>>,
+    skins: Vec<SkinAsset>,
     compiled_tactile_sensors: Vec<CompiledSceneTactile>,
     tactile_scratch: TactileScratch,
     tactile_arena: Option<fs_alloc::ArenaPool>,
@@ -950,6 +1102,66 @@ struct DrivetrainExportMeta {
     custom_name: String,
     preset_name: String,
     base_spec: DrivetrainSpec,
+}
+
+fn sample_procedural_texture(
+    tex: &MjcfTextureAsset,
+    local_p: [f64; 3],
+    normal_w: [f64; 3],
+    texrepeat: [f64; 2],
+) -> [f64; 3] {
+    let c1 = tex.rgb1.unwrap_or([0.8, 0.8, 0.8]);
+    let c2 = tex.rgb2.unwrap_or([0.2, 0.2, 0.2]);
+    let ax = normal_w[0].abs();
+    let ay = normal_w[1].abs();
+    let az = normal_w[2].abs();
+    let (u_raw, v_raw) = if az >= ax && az >= ay {
+        (local_p[0], local_p[1])
+    } else if ay >= ax {
+        (local_p[0], local_p[2])
+    } else {
+        (local_p[1], local_p[2])
+    };
+    let rx = if texrepeat[0].is_finite() && texrepeat[0] > 0.0 {
+        texrepeat[0]
+    } else {
+        1.0
+    };
+    let ry = if texrepeat[1].is_finite() && texrepeat[1] > 0.0 {
+        texrepeat[1]
+    } else {
+        1.0
+    };
+    let u = u_raw * rx;
+    let v = v_raw * ry;
+    match tex.builtin.as_deref() {
+        Some("checker") => {
+            let parity = (u.floor() as i64).wrapping_add(v.floor() as i64) & 1;
+            if parity == 0 { c1 } else { c2 }
+        }
+        Some("gradient") => {
+            let t = (v - v.floor()).clamp(0.0, 1.0);
+            [
+                c1[0] + (c2[0] - c1[0]) * t,
+                c1[1] + (c2[1] - c1[1]) * t,
+                c1[2] + (c2[2] - c1[2]) * t,
+            ]
+        }
+        Some("flat") => c1,
+        _ => [1.0, 1.0, 1.0],
+    }
+}
+
+fn philox_gaussian_pair(seed: u64, frame: u64, pixel: u32, channel_tag: u32) -> (f64, f64) {
+    let key = [seed as u32, (seed >> 32) as u32];
+    let ctr = [pixel, channel_tag, frame as u32, (frame >> 32) as u32];
+    let words = crate::batch::rng::philox4x32_10(ctr, key);
+    // Map two 32-bit uniform words into open interval (0, 1) for Box–Muller.
+    let u1 = ((f64::from(words[0]) + 0.5) / 4_294_967_296.0).clamp(1.0e-12, 1.0 - 1.0e-12);
+    let u2 = (f64::from(words[1]) + 0.5) / 4_294_967_296.0;
+    let r = (-2.0 * det::ln(u1)).sqrt();
+    let theta = 2.0 * core::f64::consts::PI * u2;
+    (r * det::cos(theta), r * det::sin(theta))
 }
 
 fn transmission_base_stiffness(t: &TransmissionKind) -> f64 {
@@ -1347,6 +1559,7 @@ impl LoadedRoboticsScene {
         let mut load_receipt = RoboticsSceneLoadReceipt::default();
         let mut geom_id_by_name = BTreeMap::new();
         let mut geom_rgba = Vec::new();
+        let mut geom_material: Vec<Option<String>> = Vec::new();
         let mut mocap_index_by_name = BTreeMap::new();
         for mb in &imported.mocap_bodies {
             let mid = world.add_mocap_body(mb.initial_pose)?;
@@ -1467,11 +1680,22 @@ impl LoadedRoboticsScene {
 
             let gid = world.add_geom(wg)?;
             world_gid_by_imported_idx[idx] = Some(gid);
-            let rgba = g.rgba.unwrap_or([0.7, 0.7, 0.7, 1.0]);
+            let rgba = g
+                .rgba
+                .or_else(|| {
+                    g.material
+                        .as_deref()
+                        .and_then(|m| imported.materials.get(m).map(|mat| mat.rgba))
+                })
+                .unwrap_or([0.7, 0.7, 0.7, 1.0]);
             if geom_rgba.len() <= gid {
                 geom_rgba.resize(gid + 1, [0.7, 0.7, 0.7, 1.0]);
             }
             geom_rgba[gid] = rgba;
+            if geom_material.len() <= gid {
+                geom_material.resize(gid + 1, None);
+            }
+            geom_material[gid] = g.material.clone();
             load_receipt.registered_geoms += 1;
             if let Some(ref name) = g.name {
                 geom_id_by_name.insert(name.clone(), gid);
@@ -1910,7 +2134,15 @@ impl LoadedRoboticsScene {
                 fovy_rad: cam.fovy_rad,
                 ipd_m: cam.ipd_m,
                 orthographic: cam.orthographic,
+                projection: cam.projection,
+                distortion: cam.distortion,
+                output: cam.output.clone(),
                 resolution: cam.resolution,
+                sensor_size: cam.sensor_size,
+                focal: cam.focal,
+                focal_pixel: cam.focal_pixel,
+                principal: cam.principal,
+                principal_pixel: cam.principal_pixel,
                 mocap_body: cam.mocap_body,
                 local_pose_in_body: cam.pose_in_link,
                 init_world_rot: world_pose0.rotation(),
@@ -1924,6 +2156,82 @@ impl LoadedRoboticsScene {
                     wt.y - body_com0.y,
                     wt.z - body_com0.z,
                 ),
+            });
+        }
+        let mut light_meta = Vec::with_capacity(imported.lights.len());
+        for light in &imported.lights {
+            let (world_pos0, world_dir0, body_pos0, body_com0) =
+                match (light.link_index, light.mocap_body) {
+                    (Some(li), _) => {
+                        let wp = world_from_link0[li]
+                            .transform_point(Vec3::new(
+                                light.pos_in_link[0],
+                                light.pos_in_link[1],
+                                light.pos_in_link[2],
+                            ))
+                            .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+                        let wd = world_from_link0[li]
+                            .rotation()
+                            .rotate(Vec3::new(
+                                light.dir_in_link[0],
+                                light.dir_in_link[1],
+                                light.dir_in_link[2],
+                            ))
+                            .unwrap_or(Vec3::new(0.0, 0.0, -1.0));
+                        let bp = world_from_link0[li].translation();
+                        (
+                            [wp.x, wp.y, wp.z],
+                            [wd.x, wd.y, wd.z],
+                            [bp.x, bp.y, bp.z],
+                            sub_com0[li],
+                        )
+                    }
+                    (None, Some(mid)) => {
+                        let mp = imported.mocap_bodies[mid].initial_pose;
+                        let wp = mp
+                            .transform_point(Vec3::new(
+                                light.pos_in_link[0],
+                                light.pos_in_link[1],
+                                light.pos_in_link[2],
+                            ))
+                            .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+                        let wd = mp
+                            .rotation()
+                            .rotate(Vec3::new(
+                                light.dir_in_link[0],
+                                light.dir_in_link[1],
+                                light.dir_in_link[2],
+                            ))
+                            .unwrap_or(Vec3::new(0.0, 0.0, -1.0));
+                        let bp = mp.translation();
+                        (
+                            [wp.x, wp.y, wp.z],
+                            [wd.x, wd.y, wd.z],
+                            [bp.x, bp.y, bp.z],
+                            [bp.x, bp.y, bp.z],
+                        )
+                    }
+                    (None, None) => (
+                        light.pos_in_link,
+                        light.dir_in_link,
+                        [0.0, 0.0, 0.0],
+                        world_com0,
+                    ),
+                };
+            light_meta.push(SceneLightMeta {
+                light: light.clone(),
+                mode: CameraTrackingMode::from_mjcf_str(&light.mode),
+                init_world_dir: world_dir0,
+                init_body_offset_world: [
+                    world_pos0[0] - body_pos0[0],
+                    world_pos0[1] - body_pos0[1],
+                    world_pos0[2] - body_pos0[2],
+                ],
+                init_com_offset_world: [
+                    world_pos0[0] - body_com0[0],
+                    world_pos0[1] - body_com0[1],
+                    world_pos0[2] - body_com0[2],
+                ],
             });
         }
 
@@ -2006,6 +2314,17 @@ impl LoadedRoboticsScene {
             })
             .collect();
 
+        let mut skins = Vec::with_capacity(imported.skins.len());
+        for raw_skin in &imported.skins {
+            let compiled_skin = SkinAsset::from_mjcf_skin(raw_skin).map_err(|e| {
+                RoboticsImportError::InvalidParameter {
+                    field: "skin",
+                    detail: e.to_string(),
+                }
+            })?;
+            skins.push(compiled_skin);
+        }
+
         let mut scene = Self {
             world,
             default_dt_s,
@@ -2046,7 +2365,12 @@ impl LoadedRoboticsScene {
             bundled_assets: Vec::new(),
             initial_link_inertias,
             camera_meta,
+            light_meta,
+            materials: imported.materials.clone(),
+            textures: imported.textures.clone(),
             geom_rgba,
+            geom_material,
+            skins,
             compiled_tactile_sensors,
             tactile_scratch,
             tactile_arena,
@@ -3985,7 +4309,10 @@ impl LoadedRoboticsScene {
             fovy_rad: meta.fovy_rad,
             ipd_m: meta.ipd_m,
             orthographic: meta.orthographic,
+            projection: meta.projection,
+            distortion: meta.distortion,
             resolution: meta.resolution,
+            output: meta.output.clone(),
         })
     }
 
@@ -4119,6 +4446,7 @@ impl LoadedRoboticsScene {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_camera_at_pose(
         &mut self,
         cidx: usize,
@@ -4139,12 +4467,13 @@ impl LoadedRoboticsScene {
             cutoff_m,
             exclude_camera_body,
             mask,
+            CameraRenderOptions::default(),
             false,
         )?;
         Ok(frame)
     }
 
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity, clippy::too_many_lines)]
     fn render_camera_at_pose_internal(
         &mut self,
         cidx: usize,
@@ -4155,6 +4484,7 @@ impl LoadedRoboticsScene {
         cutoff_m: f64,
         exclude_camera_body: bool,
         mask: CameraOutputMask,
+        render_opts: CameraRenderOptions,
         return_rays: bool,
     ) -> Result<
         (
@@ -4179,22 +4509,28 @@ impl LoadedRoboticsScene {
                 field: "camera.rotation",
                 detail: format!("failed to rotate camera Z axis for {camera_name:?}"),
             })?;
-        let ray_cam = if meta.orthographic {
-            RayCameraSpec::orthographic(width, height, meta.fovy_rad)
-        } else {
-            RayCameraSpec::pinhole_from_fovy(width, height, meta.fovy_rad)
-        }
-        .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+        let ray_cam = meta.to_ray_camera_spec(width, height)?;
+        let is_ortho = meta.orthographic || meta.projection == MjcfCameraProjection::Orthographic;
+
+        let want_depth = mask.contains(CameraOutputMask::DEPTH);
+        let want_dist = mask.contains(CameraOutputMask::DISTANCE);
+        let want_norm = mask.contains(CameraOutputMask::NORMAL);
+        let want_seg = mask.contains(CameraOutputMask::SEGMENTATION);
+        let want_rgb = mask.contains(CameraOutputMask::RGB);
+        let want_flow = mask.contains(CameraOutputMask::OPTICAL_FLOW);
+
+        let has_scene_lights = self.light_meta.iter().any(|lm| lm.light.active);
+        let need_hit_pos = want_flow || (want_rgb && (has_scene_lights || !self.textures.is_empty()));
 
         let npix = (width as usize).saturating_mul(height as usize);
         let mut ray_mask = RayDataFieldMask::EMPTY;
-        if mask.contains(CameraOutputMask::DEPTH) {
+        if want_depth {
             ray_mask = ray_mask | RayDataFieldMask::DEPTH;
         }
-        if mask.contains(CameraOutputMask::DISTANCE) {
+        if want_dist || need_hit_pos {
             ray_mask = ray_mask | RayDataFieldMask::DIST;
         }
-        if mask.contains(CameraOutputMask::NORMAL) || mask.contains(CameraOutputMask::RGB) {
+        if want_norm || want_rgb {
             ray_mask = ray_mask | RayDataFieldMask::NORMAL;
         }
 
@@ -4214,13 +4550,14 @@ impl LoadedRoboticsScene {
             cutoff: cutoff_m,
             field_mask: ray_mask,
             camera_depth_axis: Some(([t.x, t.y, t.z], [cam_z_vec.x, cam_z_vec.y, cam_z_vec.z])),
+            optical_policy: render_opts.optical_policy,
             ..MultiRayOptions::DEFAULT
         };
         let mut ws = MultiRayWorkspace::with_capacity(self.world.geom_count());
         let mut out = MultiRayOutput::with_capacity(npix, ray_mask);
         let mut origins = Vec::new();
         let mut dirs = Vec::with_capacity(npix);
-        if meta.orthographic {
+        if is_ortho {
             origins.reserve(npix);
             generate_camera_rays_into(&ray_cam, &cpose, &mut origins, &mut dirs)
                 .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
@@ -4233,11 +4570,243 @@ impl LoadedRoboticsScene {
                 .multi_raycast([t.x, t.y, t.z], &dirs, &opts, &mut ws, &mut out)?;
         }
 
-        let want_depth = mask.contains(CameraOutputMask::DEPTH);
-        let want_dist = mask.contains(CameraOutputMask::DISTANCE);
-        let want_norm = mask.contains(CameraOutputMask::NORMAL);
-        let want_seg = mask.contains(CameraOutputMask::SEGMENTATION);
-        let want_rgb = mask.contains(CameraOutputMask::RGB);
+        let need_fk = want_flow || (want_rgb && has_scene_lights);
+        let (world_from_link, link_lin_vel_w, link_ang_vel_w) = if need_fk {
+            let model = Arc::clone(self.world.model());
+            let fk = forward_kinematics_into(
+                &model,
+                BaseState::stationary(Se3::identity()),
+                self.world.qpos(),
+                self.world.qvel(),
+                &mut self.art_ws,
+            )?;
+            let wfl = fk.world_from_link.to_vec();
+            let mut lin_w = Vec::with_capacity(nlinks);
+            let mut ang_w = Vec::with_capacity(nlinks);
+            for li in 0..nlinks {
+                let rot = wfl[li].rotation();
+                let tw = fk.body_twist[li];
+                let vw = rot.rotate(tw.linear).unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+                let ww = rot.rotate(tw.angular).unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+                lin_w.push([vw.x, vw.y, vw.z]);
+                ang_w.push([ww.x, ww.y, ww.z]);
+            }
+            (wfl, lin_w, ang_w)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+
+        let (cam_lin_vel_w, cam_ang_vel_w) = if want_flow {
+            if let Some(li) = cam.body {
+                let bp = world_from_link[li].translation();
+                let r_bc = [t.x - bp.x, t.y - bp.y, t.z - bp.z];
+                let w = link_ang_vel_w[li];
+                let v0 = link_lin_vel_w[li];
+                match meta.mode {
+                    CameraTrackingMode::Fixed => (
+                        [
+                            v0[0] + (w[1] * r_bc[2] - w[2] * r_bc[1]),
+                            v0[1] + (w[2] * r_bc[0] - w[0] * r_bc[2]),
+                            v0[2] + (w[0] * r_bc[1] - w[1] * r_bc[0]),
+                        ],
+                        w,
+                    ),
+                    CameraTrackingMode::Track => (v0, [0.0; 3]),
+                    _ => (
+                        [
+                            v0[0] + (w[1] * r_bc[2] - w[2] * r_bc[1]),
+                            v0[1] + (w[2] * r_bc[0] - w[0] * r_bc[2]),
+                            v0[2] + (w[0] * r_bc[1] - w[1] * r_bc[0]),
+                        ],
+                        [0.0; 3],
+                    ),
+                }
+            } else {
+                ([0.0; 3], [0.0; 3])
+            }
+        } else {
+            ([0.0; 3], [0.0; 3])
+        };
+
+        struct ResolvedLight {
+            light_type: MjcfLightType,
+            pos_w: [f64; 3],
+            dir_w: [f64; 3],
+            castshadow: bool,
+            diffuse: [f64; 3],
+            ambient: [f64; 3],
+            specular: [f64; 3],
+            attenuation: [f64; 3],
+            cos_cutoff: f64,
+            exponent: f64,
+            intensity: f64,
+            range: f64,
+        }
+        let mut resolved_lights: Vec<ResolvedLight> = Vec::new();
+        if want_rgb && has_scene_lights {
+            let model = Arc::clone(self.world.model());
+            let (sub_coms, world_com) = subtree_coms_from_fk(&model, &world_from_link)?;
+            let light_meta = self.light_meta.clone();
+            for lm in &light_meta {
+                let l = &lm.light;
+                if !l.active {
+                    continue;
+                }
+                let (base_pos, base_dir) = match (l.link_index, l.mocap_body) {
+                    (Some(li), _) => {
+                        let wp = world_from_link[li]
+                            .transform_point(Vec3::new(
+                                l.pos_in_link[0],
+                                l.pos_in_link[1],
+                                l.pos_in_link[2],
+                            ))
+                            .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+                        let wd = world_from_link[li]
+                            .rotation()
+                            .rotate(Vec3::new(
+                                l.dir_in_link[0],
+                                l.dir_in_link[1],
+                                l.dir_in_link[2],
+                            ))
+                            .unwrap_or(Vec3::new(0.0, 0.0, -1.0));
+                        ([wp.x, wp.y, wp.z], [wd.x, wd.y, wd.z])
+                    }
+                    (None, Some(mid)) => {
+                        let mp = self.world.mocap_pose(mid)?;
+                        let wp = mp
+                            .transform_point(Vec3::new(
+                                l.pos_in_link[0],
+                                l.pos_in_link[1],
+                                l.pos_in_link[2],
+                            ))
+                            .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+                        let wd = mp
+                            .rotation()
+                            .rotate(Vec3::new(
+                                l.dir_in_link[0],
+                                l.dir_in_link[1],
+                                l.dir_in_link[2],
+                            ))
+                            .unwrap_or(Vec3::new(0.0, 0.0, -1.0));
+                        ([wp.x, wp.y, wp.z], [wd.x, wd.y, wd.z])
+                    }
+                    (None, None) => (l.pos_in_link, l.dir_in_link),
+                };
+                let (pos_w, raw_dir_w) = match lm.mode {
+                    CameraTrackingMode::Fixed => (base_pos, base_dir),
+                    CameraTrackingMode::Track => {
+                        let bp = match (l.link_index, l.mocap_body) {
+                            (Some(li), _) => {
+                                let p = world_from_link[li].translation();
+                                [p.x, p.y, p.z]
+                            }
+                            (None, Some(mid)) => {
+                                let p = self.world.mocap_pose(mid)?.translation();
+                                [p.x, p.y, p.z]
+                            }
+                            (None, None) => [0.0; 3],
+                        };
+                        (
+                            [
+                                bp[0] + lm.init_body_offset_world[0],
+                                bp[1] + lm.init_body_offset_world[1],
+                                bp[2] + lm.init_body_offset_world[2],
+                            ],
+                            lm.init_world_dir,
+                        )
+                    }
+                    CameraTrackingMode::TrackCom => {
+                        let c = match (l.link_index, l.mocap_body) {
+                            (Some(li), _) => sub_coms[li],
+                            (None, Some(mid)) => {
+                                let p = self.world.mocap_pose(mid)?.translation();
+                                [p.x, p.y, p.z]
+                            }
+                            (None, None) => world_com,
+                        };
+                        (
+                            [
+                                c[0] + lm.init_com_offset_world[0],
+                                c[1] + lm.init_com_offset_world[1],
+                                c[2] + lm.init_com_offset_world[2],
+                            ],
+                            lm.init_world_dir,
+                        )
+                    }
+                    CameraTrackingMode::TargetBody | CameraTrackingMode::TargetBodyCom => {
+                        let target_pos = l.target.as_deref().and_then(|tn| {
+                            if lm.mode == CameraTrackingMode::TargetBody {
+                                self.body_pose_by_name(tn)
+                                    .ok()
+                                    .map(|p| [p.translation().x, p.translation().y, p.translation().z])
+                            } else if tn == "world" {
+                                Some(world_com)
+                            } else if let Some(&li) = self
+                                .link_index_by_name
+                                .get(tn)
+                                .or_else(|| self.welded_link_by_name.get(tn))
+                            {
+                                Some(sub_coms[li])
+                            } else {
+                                self.mocap_index_by_name.get(tn).and_then(|&mid| {
+                                    self.world.mocap_pose(mid).ok().map(|p| {
+                                        [p.translation().x, p.translation().y, p.translation().z]
+                                    })
+                                })
+                            }
+                        });
+                        if let Some(tp) = target_pos {
+                            (
+                                base_pos,
+                                [tp[0] - base_pos[0], tp[1] - base_pos[1], tp[2] - base_pos[2]],
+                            )
+                        } else {
+                            (base_pos, base_dir)
+                        }
+                    }
+                };
+                let dlen = (raw_dir_w[0] * raw_dir_w[0]
+                    + raw_dir_w[1] * raw_dir_w[1]
+                    + raw_dir_w[2] * raw_dir_w[2])
+                    .sqrt();
+                let dir_w = if dlen > 1.0e-12 {
+                    [raw_dir_w[0] / dlen, raw_dir_w[1] / dlen, raw_dir_w[2] / dlen]
+                } else {
+                    [0.0, 0.0, -1.0]
+                };
+                resolved_lights.push(ResolvedLight {
+                    light_type: l.light_type,
+                    pos_w,
+                    dir_w,
+                    castshadow: l.castshadow,
+                    diffuse: l.diffuse,
+                    ambient: l.ambient,
+                    specular: l.specular,
+                    attenuation: l.attenuation,
+                    cos_cutoff: det::cos(l.cutoff_deg.clamp(0.0, 180.0).to_radians()),
+                    exponent: l.exponent.max(0.0),
+                    intensity: l.intensity.max(0.0),
+                    range: l.range.max(0.0),
+                });
+            }
+        }
+
+        let geom_inv_pose: Vec<Option<Se3>> = if want_rgb && !self.textures.is_empty() {
+            let ng = self.world.geom_count();
+            let mut invs = Vec::with_capacity(ng);
+            for gid in 0..ng {
+                invs.push(self.world.geom_pose(gid).ok().and_then(|p| p.inverse().ok()));
+            }
+            invs
+        } else {
+            Vec::new()
+        };
+
+        let skybox_tex = if want_rgb {
+            self.textures.values().find(|tx| tx.tex_type == "skybox").cloned()
+        } else {
+            None
+        };
 
         let mut depth_m = if want_depth {
             Vec::with_capacity(npix)
@@ -4269,29 +4838,67 @@ impl LoadedRoboticsScene {
         } else {
             Vec::new()
         };
+        let mut optical_flow_px_s = if want_flow {
+            Vec::with_capacity(npix * 2)
+        } else {
+            Vec::new()
+        };
 
-        // Normalized sky key light vector `[0.35, 0.45, 0.82] / norm`.
         let sky_len = (0.35_f64 * 0.35 + 0.45 * 0.45 + 0.82 * 0.82).sqrt();
         let l_sky = [0.35 / sky_len, 0.45 / sky_len, 0.82 / sky_len];
         let bg_rgb = [24_u8, 28_u8, 36_u8];
 
-        let hit_gids = out.geom_ids();
+        let mut shadow_ws = MultiRayWorkspace::with_capacity(self.world.geom_count());
+        let mut shadow_out = MultiRayOutput::with_capacity(1, RayDataFieldMask::DIST);
+        let hit_gids = out.geom_ids().to_vec();
+
         for i in 0..npix {
             let gid_i32 = hit_gids[i];
             let hit = gid_i32 >= 0;
+            let raw_dist = if hit {
+                out.distance(i).unwrap_or(-1.0)
+            } else {
+                -1.0
+            };
+            let ray_orig = if is_ortho {
+                origins[i]
+            } else {
+                [t.x, t.y, t.z]
+            };
+            let d = dirs[i];
+            let hit_p = if hit && raw_dist >= 0.0 {
+                [
+                    ray_orig[0] + raw_dist * d[0],
+                    ray_orig[1] + raw_dist * d[1],
+                    ray_orig[2] + raw_dist * d[2],
+                ]
+            } else {
+                [0.0; 3]
+            };
+
             if want_depth {
-                depth_m.push(if hit {
+                let mut z = if hit {
                     out.depth(i).unwrap_or(-1.0)
                 } else {
                     -1.0
-                });
+                };
+                if hit
+                    && z > 0.0
+                    && (render_opts.depth_noise_std_m > 0.0 || render_opts.depth_noise_quad_m > 0.0)
+                {
+                    let sigma = render_opts.depth_noise_std_m + render_opts.depth_noise_quad_m * z * z;
+                    let (g0, _) = philox_gaussian_pair(
+                        render_opts.noise_seed,
+                        render_opts.frame_index,
+                        i as u32,
+                        0,
+                    );
+                    z = (z + sigma * g0).max(1.0e-6);
+                }
+                depth_m.push(z);
             }
             if want_dist {
-                distance_m.push(if hit {
-                    out.distance(i).unwrap_or(-1.0)
-                } else {
-                    -1.0
-                });
+                distance_m.push(raw_dist);
             }
             let normal = if hit {
                 out.normal(i).unwrap_or([0.0; 3])
@@ -4301,40 +4908,291 @@ impl LoadedRoboticsScene {
             if want_norm {
                 normals_flat.extend_from_slice(&normal);
             }
+            let bid = if hit {
+                self.world
+                    .geom_body_id(gid_i32 as usize)
+                    .map_or(-1, |b| b as i32)
+            } else {
+                -1
+            };
             if want_seg {
                 geom_ids.push(gid_i32);
-                let bid = if hit {
-                    self.world
-                        .geom_body_id(gid_i32 as usize)
-                        .map_or(-1, |b| b as i32)
-                } else {
-                    -1
-                };
                 body_ids.push(bid);
             }
-            if want_rgb {
-                if hit {
-                    let gid = gid_i32 as usize;
-                    let rgba = self
-                        .geom_rgba
-                        .get(gid)
-                        .copied()
-                        .unwrap_or([0.7, 0.7, 0.7, 1.0]);
-                    let d = dirs[i];
-                    // View/headlight vector points from surface toward the ray origin (-dir).
-                    let ndotl_head = (-(normal[0] * d[0] + normal[1] * d[1] + normal[2] * d[2]))
-                        .abs()
-                        .clamp(0.0, 1.0);
-                    let ndotl_sky =
-                        (normal[0] * l_sky[0] + normal[1] * l_sky[1] + normal[2] * l_sky[2])
-                            .max(0.0);
-                    let shade = (0.20 + 0.55 * ndotl_head + 0.25 * ndotl_sky).clamp(0.0, 1.0);
-                    for c in 0..3 {
-                        let v = (rgba[c].clamp(0.0, 1.0) * shade * 255.0).round();
-                        rgb_u8.push(v.clamp(0.0, 255.0) as u8);
-                    }
+            if want_flow {
+                if hit && raw_dist >= 0.0 {
+                    let point_vel_w = if bid > 0 && (bid as usize) <= nlinks {
+                        let li = (bid as usize) - 1;
+                        let bp = world_from_link[li].translation();
+                        let r = [hit_p[0] - bp.x, hit_p[1] - bp.y, hit_p[2] - bp.z];
+                        let w = link_ang_vel_w[li];
+                        let v0 = link_lin_vel_w[li];
+                        [
+                            v0[0] + (w[1] * r[2] - w[2] * r[1]),
+                            v0[1] + (w[2] * r[0] - w[0] * r[2]),
+                            v0[2] + (w[0] * r[1] - w[1] * r[0]),
+                        ]
+                    } else {
+                        [0.0; 3]
+                    };
+                    let flow = project_point_velocity_camera(
+                        &ray_cam,
+                        &cpose,
+                        hit_p,
+                        point_vel_w,
+                        cam_lin_vel_w,
+                        cam_ang_vel_w,
+                    )
+                    .ok()
+                    .flatten()
+                    .unwrap_or([0.0, 0.0]);
+                    optical_flow_px_s.extend_from_slice(&flow);
                 } else {
-                    rgb_u8.extend_from_slice(&bg_rgb);
+                    optical_flow_px_s.extend_from_slice(&[0.0, 0.0]);
+                }
+            }
+            if want_rgb {
+                let mut rgb_f = if hit {
+                    let gid = gid_i32 as usize;
+                    let mut albedo = [
+                        self.geom_rgba.get(gid).map_or(0.7, |c| c[0]).clamp(0.0, 1.0),
+                        self.geom_rgba.get(gid).map_or(0.7, |c| c[1]).clamp(0.0, 1.0),
+                        self.geom_rgba.get(gid).map_or(0.7, |c| c[2]).clamp(0.0, 1.0),
+                    ];
+                    let mat_opt = self
+                        .geom_material
+                        .get(gid)
+                        .and_then(|m| m.as_deref())
+                        .and_then(|name| self.materials.get(name));
+                    let mut metallic = 0.0_f64;
+                    let mut roughness = 0.55_f64;
+                    let mut emission = 0.0_f64;
+                    let mut has_pbr_params = false;
+                    if let Some(mat) = mat_opt {
+                        if let Some(m) = mat.metallic {
+                            metallic = m.clamp(0.0, 1.0);
+                            has_pbr_params = true;
+                        }
+                        if let Some(r) = mat.roughness {
+                            roughness = r.clamp(0.04, 1.0);
+                            has_pbr_params = true;
+                        } else if let Some(s) = mat.shininess {
+                            roughness = (1.0 - s.clamp(0.0, 1.0)).clamp(0.08, 1.0);
+                            has_pbr_params = true;
+                        }
+                        if let Some(e) = mat.emission {
+                            emission = e.max(0.0);
+                        }
+                        if let Some(tex_name) = mat.texture.as_deref()
+                            && let Some(tex) = self.textures.get(tex_name)
+                        {
+                            let local_p = geom_inv_pose
+                                .get(gid)
+                                .and_then(|inv| *inv)
+                                .and_then(|inv| {
+                                    inv.transform_point(Vec3::new(hit_p[0], hit_p[1], hit_p[2])).ok()
+                                })
+                                .map_or(hit_p, |p| [p.x, p.y, p.z]);
+                            let tex_rgb = sample_procedural_texture(
+                                tex,
+                                local_p,
+                                normal,
+                                mat.texrepeat.unwrap_or([1.0, 1.0]),
+                            );
+                            albedo[0] *= tex_rgb[0];
+                            albedo[1] *= tex_rgb[1];
+                            albedo[2] *= tex_rgb[2];
+                        }
+                    }
+
+                    if !resolved_lights.is_empty() {
+                        let v_dir = [-d[0], -d[1], -d[2]];
+                        let n_dot_v_raw =
+                            normal[0] * v_dir[0] + normal[1] * v_dir[1] + normal[2] * v_dir[2];
+                        let n = if n_dot_v_raw >= 0.0 {
+                            normal
+                        } else {
+                            [-normal[0], -normal[1], -normal[2]]
+                        };
+                        let n_dot_v = n_dot_v_raw.abs().max(1.0e-4);
+                        let mut accum = [
+                            albedo[0] * emission,
+                            albedo[1] * emission,
+                            albedo[2] * emission,
+                        ];
+                        let f0 = [
+                            0.04 * (1.0 - metallic) + albedo[0] * metallic,
+                            0.04 * (1.0 - metallic) + albedo[1] * metallic,
+                            0.04 * (1.0 - metallic) + albedo[2] * metallic,
+                        ];
+                        let alpha = roughness * roughness;
+                        let a2 = alpha * alpha;
+                        let k_g = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+                        let g_v = n_dot_v / (n_dot_v * (1.0 - k_g) + k_g);
+
+                        for rl in &resolved_lights {
+                            for c in 0..3 {
+                                accum[c] += albedo[c] * rl.ambient[c] * rl.intensity;
+                            }
+                            let (l_dir, atten, shadow_cutoff) = match rl.light_type {
+                                MjcfLightType::Directional => {
+                                    ([-rl.dir_w[0], -rl.dir_w[1], -rl.dir_w[2]], 1.0, cutoff_m)
+                                }
+                                MjcfLightType::Point | MjcfLightType::Spot => {
+                                    let to_l = [
+                                        rl.pos_w[0] - hit_p[0],
+                                        rl.pos_w[1] - hit_p[1],
+                                        rl.pos_w[2] - hit_p[2],
+                                    ];
+                                    let dist = (to_l[0] * to_l[0]
+                                        + to_l[1] * to_l[1]
+                                        + to_l[2] * to_l[2])
+                                        .sqrt();
+                                    if dist <= 1.0e-12 || (rl.range > 0.0 && dist > rl.range) {
+                                        continue;
+                                    }
+                                    let l_u = [to_l[0] / dist, to_l[1] / dist, to_l[2] / dist];
+                                    let denom = rl.attenuation[0]
+                                        + rl.attenuation[1] * dist
+                                        + rl.attenuation[2] * dist * dist;
+                                    let mut att = if denom > 1.0e-12 { 1.0 / denom } else { 1.0 };
+                                    if rl.light_type == MjcfLightType::Spot {
+                                        let cos_spot = -(l_u[0] * rl.dir_w[0]
+                                            + l_u[1] * rl.dir_w[1]
+                                            + l_u[2] * rl.dir_w[2]);
+                                        if cos_spot < rl.cos_cutoff {
+                                            continue;
+                                        }
+                                        if rl.exponent > 0.0 {
+                                            att *= det::pow(cos_spot.clamp(0.0, 1.0), rl.exponent);
+                                        }
+                                    }
+                                    (l_u, att, (dist - 1.0e-4).max(0.0))
+                                }
+                            };
+                            let n_dot_l = n[0] * l_dir[0] + n[1] * l_dir[1] + n[2] * l_dir[2];
+                            if n_dot_l <= 0.0 {
+                                continue;
+                            }
+                            if render_opts.enable_shadows && rl.castshadow && shadow_cutoff > 1.0e-5
+                            {
+                                let shadow_origin = [
+                                    hit_p[0] + 1.0e-4 * n[0],
+                                    hit_p[1] + 1.0e-4 * n[1],
+                                    hit_p[2] + 1.0e-4 * n[2],
+                                ];
+                                let s_opts = MultiRayOptions {
+                                    include_static: true,
+                                    exclude_body: None,
+                                    cutoff: shadow_cutoff,
+                                    field_mask: RayDataFieldMask::DIST,
+                                    ..MultiRayOptions::DEFAULT
+                                };
+                                let _ = self.world.multi_raycast(
+                                    shadow_origin,
+                                    &[l_dir],
+                                    &s_opts,
+                                    &mut shadow_ws,
+                                    &mut shadow_out,
+                                );
+                                if shadow_out.geom_ids().first().copied().unwrap_or(-1) >= 0 {
+                                    continue;
+                                }
+                            }
+                            let h_raw = [v_dir[0] + l_dir[0], v_dir[1] + l_dir[1], v_dir[2] + l_dir[2]];
+                            let h_len = (h_raw[0] * h_raw[0]
+                                + h_raw[1] * h_raw[1]
+                                + h_raw[2] * h_raw[2])
+                                .sqrt();
+                            let h_dir = if h_len > 1.0e-12 {
+                                [h_raw[0] / h_len, h_raw[1] / h_len, h_raw[2] / h_len]
+                            } else {
+                                n
+                            };
+                            let n_dot_h =
+                                (n[0] * h_dir[0] + n[1] * h_dir[1] + n[2] * h_dir[2]).max(0.0);
+                            let v_dot_h =
+                                (v_dir[0] * h_dir[0] + v_dir[1] * h_dir[1] + v_dir[2] * h_dir[2])
+                                    .clamp(0.0, 1.0);
+                            let fresnel_pow = (1.0 - v_dot_h).powi(5);
+                            let d_denom = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+                            let d_ggx =
+                                a2 / (core::f64::consts::PI * d_denom * d_denom).max(1.0e-12);
+                            let g_l = n_dot_l / (n_dot_l * (1.0 - k_g) + k_g);
+                            let spec_geom =
+                                (d_ggx * g_v * g_l / (4.0 * n_dot_v * n_dot_l + 1.0e-6)).min(8.0);
+                            let scale = atten * rl.intensity * n_dot_l;
+                            for c in 0..3 {
+                                let fresnel = f0[c] + (1.0 - f0[c]) * fresnel_pow;
+                                let kd = (1.0 - fresnel) * (1.0 - metallic);
+                                let diff_term = kd * albedo[c] * rl.diffuse[c];
+                                let spec_term = if has_pbr_params || rl.specular[c] > 0.0 {
+                                    fresnel * spec_geom * rl.specular[c]
+                                } else {
+                                    0.0
+                                };
+                                accum[c] += (diff_term + spec_term) * scale;
+                            }
+                        }
+                        [
+                            accum[0].clamp(0.0, 1.0) * 255.0,
+                            accum[1].clamp(0.0, 1.0) * 255.0,
+                            accum[2].clamp(0.0, 1.0) * 255.0,
+                        ]
+                    } else {
+                        let ndotl_head = (-(normal[0] * d[0] + normal[1] * d[1] + normal[2] * d[2]))
+                            .abs()
+                            .clamp(0.0, 1.0);
+                        let ndotl_sky =
+                            (normal[0] * l_sky[0] + normal[1] * l_sky[1] + normal[2] * l_sky[2])
+                                .max(0.0);
+                        let shade = (0.20 + 0.55 * ndotl_head + 0.25 * ndotl_sky).clamp(0.0, 1.0);
+                        [
+                            (albedo[0] * shade + albedo[0] * emission).clamp(0.0, 1.0) * 255.0,
+                            (albedo[1] * shade + albedo[1] * emission).clamp(0.0, 1.0) * 255.0,
+                            (albedo[2] * shade + albedo[2] * emission).clamp(0.0, 1.0) * 255.0,
+                        ]
+                    }
+                } else if let Some(ref sky) = skybox_tex {
+                    let c1 = sky.rgb1.unwrap_or([0.3, 0.5, 0.7]);
+                    let c2 = sky.rgb2.unwrap_or([0.05, 0.08, 0.12]);
+                    let t_sky = if sky.builtin.as_deref() == Some("flat") {
+                        1.0
+                    } else {
+                        (0.5 * (d[2] + 1.0)).clamp(0.0, 1.0)
+                    };
+                    [
+                        (c2[0] + (c1[0] - c2[0]) * t_sky).clamp(0.0, 1.0) * 255.0,
+                        (c2[1] + (c1[1] - c2[1]) * t_sky).clamp(0.0, 1.0) * 255.0,
+                        (c2[2] + (c1[2] - c2[2]) * t_sky).clamp(0.0, 1.0) * 255.0,
+                    ]
+                } else {
+                    [
+                        f64::from(bg_rgb[0]),
+                        f64::from(bg_rgb[1]),
+                        f64::from(bg_rgb[2]),
+                    ]
+                };
+
+                if render_opts.rgb_noise_std > 0.0 {
+                    let (g0, g1) = philox_gaussian_pair(
+                        render_opts.noise_seed,
+                        render_opts.frame_index,
+                        i as u32,
+                        1,
+                    );
+                    let (g2, _) = philox_gaussian_pair(
+                        render_opts.noise_seed,
+                        render_opts.frame_index,
+                        i as u32,
+                        2,
+                    );
+                    rgb_f[0] += render_opts.rgb_noise_std * g0;
+                    rgb_f[1] += render_opts.rgb_noise_std * g1;
+                    rgb_f[2] += render_opts.rgb_noise_std * g2;
+                }
+                for ch in rgb_f {
+                    rgb_u8.push(ch.round().clamp(0.0, 255.0) as u8);
                 }
             }
         }
@@ -4348,6 +5206,7 @@ impl LoadedRoboticsScene {
             geom_ids,
             body_ids,
             rgb_u8,
+            optical_flow_px_s,
         };
         let ray_bundle = if return_rays {
             let cz_len = (cam_z_vec.x * cam_z_vec.x
@@ -4411,6 +5270,7 @@ impl LoadedRoboticsScene {
             cutoff_m,
             exclude_camera_body,
             mask,
+            CameraRenderOptions::default(),
             true,
         )?;
         let (cam_origin, cam_z_unit, exclude_body, origins, dirs) =
@@ -4472,6 +5332,31 @@ impl LoadedRoboticsScene {
         exclude_camera_body: bool,
         mask: CameraOutputMask,
     ) -> Result<CameraFrame, RoboticsImportError> {
+        self.render_camera_channels_with_options(
+            camera_name,
+            width,
+            height,
+            cutoff_m,
+            exclude_camera_body,
+            mask,
+            CameraRenderOptions::default(),
+        )
+    }
+
+    /// Render selected multi-channel vision buffers (`DEPTH`, `DISTANCE`, `NORMAL`,
+    /// `SEGMENTATION`, `RGB`, `OPTICAL_FLOW`) with explicit [`CameraRenderOptions`]
+    /// (shadow rays, optical-hazard dropout, and outer-only deterministic Philox RGB-D noise).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_camera_channels_with_options(
+        &mut self,
+        camera_name: &str,
+        width: u32,
+        height: u32,
+        cutoff_m: f64,
+        exclude_camera_body: bool,
+        mask: CameraOutputMask,
+        options: CameraRenderOptions,
+    ) -> Result<CameraFrame, RoboticsImportError> {
         let &cidx = self.camera_index_by_name.get(camera_name).ok_or_else(|| {
             RoboticsImportError::UnresolvedContactReference {
                 context: "render_camera_channels",
@@ -4479,7 +5364,7 @@ impl LoadedRoboticsScene {
             }
         })?;
         let world_pose = self.resolve_camera_pose_by_index(cidx, camera_name)?;
-        self.render_camera_at_pose(
+        let (frame, _) = self.render_camera_at_pose_internal(
             cidx,
             camera_name,
             world_pose,
@@ -4488,7 +5373,10 @@ impl LoadedRoboticsScene {
             cutoff_m,
             exclude_camera_body,
             mask,
-        )
+            options,
+            false,
+        )?;
+        Ok(frame)
     }
 
     /// Render a rectified stereo camera pair (`±0.5 * ipd_m` along the camera's live
@@ -4619,12 +5507,7 @@ impl LoadedRoboticsScene {
                 field: "camera.pose",
                 detail: format!("non-finite or degenerate pose for camera {camera_name:?}"),
             })?;
-        let ray_cam = if meta.orthographic {
-            RayCameraSpec::orthographic(width, height, meta.fovy_rad)
-        } else {
-            RayCameraSpec::pinhole_from_fovy(width, height, meta.fovy_rad)
-        }
-        .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))?;
+        let ray_cam = meta.to_ray_camera_spec(width, height)?;
         unproject_camera_pixel(&ray_cam, &cpose, col, row)
             .map_err(|e| RoboticsImportError::World(RoboticsWorldError::RayBatch(e)))
     }
@@ -7308,6 +8191,142 @@ impl LoadedRoboticsScene {
 
         let _ = self.restore_full(&cp);
         res
+    }
+
+    /// Borrow the underlying [`fs_mbd::articulated::tendon::TendonSpec`] of registered tendon `index`.
+    #[must_use]
+    pub fn tendon_spec(
+        &self,
+        index: usize,
+    ) -> Option<&fs_mbd::articulated::tendon::TendonSpec> {
+        self.compiled_tendons.get(index).map(CompiledTendon::spec)
+    }
+
+    /// Number of compiled tendons in this scene.
+    #[must_use]
+    pub fn tendon_count(&self) -> usize {
+        self.compiled_tendons.len()
+    }
+
+    /// Replace the [`fs_mbd::articulated::tendon::TendonSpec`] of registered tendon `index`
+    /// in both the scene transmission cache and the live [`RoboticsWorld`].
+    ///
+    /// # Errors
+    /// Refuses out-of-range `index` or invalid tendon specs without mutating state.
+    pub fn set_tendon_spec(
+        &mut self,
+        index: usize,
+        spec: fs_mbd::articulated::tendon::TendonSpec,
+    ) -> Result<(), RoboticsImportError> {
+        if index >= self.compiled_tendons.len() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "tendon_index",
+                detail: format!(
+                    "tendon index {index} out of range (len={})",
+                    self.compiled_tendons.len()
+                ),
+            });
+        }
+        let model = Arc::clone(self.world.model());
+        let compiled = CompiledTendon::compile(&model, spec.clone())
+            .map_err(|e| RoboticsImportError::World(RoboticsWorldError::Tendon(e)))?;
+        self.world.set_tendon_spec(index, spec)?;
+        self.compiled_tendons[index] = compiled;
+        Ok(())
+    }
+
+    /// Number of pure-visual Linear Blend Skinning assets loaded (`Q4`, 0 physics DOFs).
+    #[must_use]
+    pub fn skin_count(&self) -> usize {
+        self.skins.len()
+    }
+
+    /// Borrow a loaded [`SkinAsset`] by index (`Q4`).
+    #[must_use]
+    pub fn skin(&self, index: usize) -> Option<&SkinAsset> {
+        self.skins.get(index)
+    }
+
+    /// Evaluate Linear Blend Skinning deformed vertices and smooth unit normals for skin
+    /// `index` at the current world pose (`Q4`, 0 physics DOFs).
+    ///
+    /// # Errors
+    /// Refuses out-of-range skin indices, unresolved bone body names, or mismatched
+    /// output slice lengths.
+    pub fn evaluate_skin_mesh(
+        &mut self,
+        index: usize,
+        out_verts: &mut [[f64; 3]],
+        out_normals: &mut [[f64; 3]],
+    ) -> Result<(), RoboticsImportError> {
+        let bone_names: Vec<String> = {
+            let skin = self.skins.get(index).ok_or_else(|| {
+                RoboticsImportError::InvalidParameter {
+                    field: "skin_index",
+                    detail: format!("skin index {index} out of range 0..{}", self.skins.len()),
+                }
+            })?;
+            skin.bones.iter().map(|b| b.body_name.clone()).collect()
+        };
+        let mut bone_poses = Vec::with_capacity(bone_names.len());
+        for body_name in &bone_names {
+            let pose = if body_name == "world" {
+                Se3::identity()
+            } else {
+                self.body_pose_by_name(body_name)?
+            };
+            let t = pose.translation();
+            let q = *pose.rotation().as_quat();
+            bone_poses.push(([t.x, t.y, t.z], [q.w, q.x, q.y, q.z]));
+        }
+        let skin = &self.skins[index];
+        skin.evaluate_skin_into(&bone_poses, out_verts, out_normals)
+            .map_err(|e| RoboticsImportError::InvalidParameter {
+                field: "skin",
+                detail: e.to_string(),
+            })
+    }
+
+    /// Clone this scene into an independent worker instance for parallel deterministic
+    /// rollouts (preserving live model, geom frictions, actuator specs, tendons,
+    /// drivetrains, and full checkpoint state). Returns `Ok(None)` if the scene was not
+    /// loaded from an MJCF document.
+    #[cfg(feature = "robotics-sysid")]
+    pub(crate) fn clone_for_parallel_rollout(&self) -> Result<Option<Self>, RoboticsImportError> {
+        let Some(ref doc) = self.source_mjcf else {
+            return Ok(None);
+        };
+        let mut load_opts = RoboticsImportOptions::default();
+        load_opts.base_config = self.world.config().clone();
+        load_opts.apply_mjcf_options = false;
+        let mut cloned = Self::from_mjcf_doc(doc, &RobotImportOptions::default(), &load_opts)?;
+        cloned.replace_model_preserving_topology(Arc::clone(self.world.model()))?;
+        for &gid in self.geom_id_by_name.values() {
+            if let Some(fric) = self.world.geom_friction(gid) {
+                cloned.world.set_geom_friction_tuple(gid, fric)?;
+            }
+        }
+        for ti in 0..self.compiled_tendons.len() {
+            cloned.set_tendon_spec(ti, self.compiled_tendons[ti].spec().clone())?;
+        }
+        for act_idx in 0..self.actuators.len() {
+            if let Some(g) = self.actuator_gain(act_idx) {
+                let _ = cloned.set_actuator_gain(act_idx, g);
+            }
+            if let Some(kv) = self.actuator_kv(act_idx) {
+                let _ = cloned.set_actuator_kv(act_idx, kv);
+            }
+        }
+        for dt_idx in 0..self.drivetrain_count() {
+            if let Some(spec) = self.drivetrain_spec(dt_idx)
+                && dt_idx < cloned.drivetrain_count()
+            {
+                cloned.set_drivetrain_spec(dt_idx, *spec)?;
+            }
+        }
+        let cp = self.checkpoint_full();
+        cloned.restore_full(&cp)?;
+        Ok(Some(cloned))
     }
 
     /// Current `[min, max]` length range for actuator `actuator_index` (`[0.0, 0.0]` if unset).
@@ -10854,6 +11873,38 @@ pub(crate) fn lower_mjcf_doc_with_source(
             bundled_by_ref
                 .entry(raw_file.clone())
                 .or_insert_with(|| bytes.to_vec());
+        }
+    }
+    for skin in &mut doc.skins {
+        if let Some(ref raw_file) = skin.file
+            && let Some((_, bytes)) =
+                lookup_binary_asset(binary_assets, entry_dir, mesh_subdir, strip_path, raw_file)
+        {
+            bundled_by_ref
+                .entry(raw_file.clone())
+                .or_insert_with(|| bytes.to_vec());
+            if skin.vertex.is_empty() {
+                let parsed = parse_skn_bytes(&skin.name, bytes).map_err(|e| {
+                    RoboticsImportError::Archive(format!(
+                        "skin {:?} binary file {:?}: {e}",
+                        skin.name, raw_file
+                    ))
+                })?;
+                skin.vertex = parsed.vertices.into_iter().flatten().collect();
+                skin.texcoord = parsed.texcoords.into_iter().flatten().collect();
+                skin.face = parsed.faces.into_iter().flatten().collect();
+                skin.bones = parsed
+                    .bones
+                    .into_iter()
+                    .map(|b| MjcfSkinBone {
+                        body: b.body_name,
+                        bindpos: b.bind_pos,
+                        bindquat: b.bind_quat,
+                        vertid: b.vert_ids,
+                        vertweight: b.vert_weights,
+                    })
+                    .collect();
+            }
         }
     }
     let bundled_assets: Vec<MjzBundleAsset> = bundled_by_ref
@@ -16729,5 +17780,484 @@ endsolid unit_cube
         assert_eq!(cp_after.activations(), cp_before.activations());
         assert_eq!(sc.world.qpos(), cp_before.world().qpos());
         assert_eq!(sc.world.qvel(), cp_before.world().qvel());
+    }
+
+    #[test]
+    fn r2_calibrated_brown_conrady_pinhole_and_fisheye_reprojection() {
+        let xml = r#"
+        <mujoco model="r2_optics">
+          <compiler angle="radian"/>
+          <worldbody>
+            <camera name="calib_pinhole" pos="0 0 0"
+                    resolution="64 48"
+                    focalpixel="52 50"
+                    principalpixel="3.5 -2.25"
+                    distortion="-0.12 0.03 0.002 -0.0015 -0.005 0 0 0"
+                    output="rgb depth flow"/>
+            <camera name="wide_fisheye" pos="0 0 0"
+                    projection="fisheye"
+                    fovy="200"
+                    resolution="32 32"
+                    distortion="0.02 -0.004 0 0 0 0 0 0"/>
+            <geom name="front_wall" type="box" pos="0 0 -2.0" size="5 5 0.05" rgba="0.8 0.3 0.2 1"/>
+            <geom name="behind_ring" type="sphere" pos="0 1.0 0.15" size="0.35" rgba="0.2 0.9 0.3 1"/>
+            <body name="marker" pos="0.35 -0.20 -1.6">
+              <joint type="slide" axis="1 0 0"/>
+              <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+              <site name="marker_site" pos="0 0 0" size="0.02"/>
+              <geom name="marker_ball" type="sphere" size="0.05"/>
+            </body>
+          </worldbody>
+          <sensor>
+            <camprojection name="proj_pinhole" site="marker_site" camera="calib_pinhole"/>
+            <camprojection name="proj_fisheye" site="marker_site" camera="wide_fisheye"/>
+          </sensor>
+        </mujoco>
+        "#;
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load r2_optics");
+
+        // Verify metadata preservation.
+        let p_info = sc.camera_info_by_name("calib_pinhole").expect("p_info");
+        assert_eq!(p_info.projection, MjcfCameraProjection::Perspective);
+        assert_eq!(p_info.output.as_deref(), Some("rgb depth flow"));
+        assert!(p_info.distortion.is_some());
+        let f_info = sc.camera_info_by_name("wide_fisheye").expect("f_info");
+        assert_eq!(f_info.projection, MjcfCameraProjection::Fisheye);
+
+        // Verify CamProjection sensor matches forward/inverse ray unprojection to < 1e-9 px!
+        let mut sens = vec![0.0_f64; sc.sensor_bank.total_dim];
+        sc.evaluate_sensors(&mut sens).expect("sensors");
+        let uv_pinhole = [sens[0], sens[1]];
+        let uv_fisheye = [sens[2], sens[3]];
+        let ray_cam_p = sc.camera_meta[sc.camera_index_by_name["calib_pinhole"]]
+            .to_ray_camera_spec(64, 48)
+            .expect("ray_cam_p");
+        let ray_cam_f = sc.camera_meta[sc.camera_index_by_name["wide_fisheye"]]
+            .to_ray_camera_spec(32, 32)
+            .expect("ray_cam_f");
+        let uv_p_direct = fs_query::ray_batch::project_camera_point(
+            &ray_cam_p,
+            &ColliderPose::IDENTITY,
+            [0.35, -0.20, -1.6],
+        )
+        .expect("proj_p")
+        .expect("vis_p");
+        let uv_f_direct = fs_query::ray_batch::project_camera_point(
+            &ray_cam_f,
+            &ColliderPose::IDENTITY,
+            [0.35, -0.20, -1.6],
+        )
+        .expect("proj_f")
+        .expect("vis_f");
+        assert!(
+            (uv_pinhole[0] - uv_p_direct[0]).abs().max((uv_pinhole[1] - uv_p_direct[1]).abs())
+                < 1.0e-9,
+            "pinhole CamProjection {uv_pinhole:?} != calibrated {uv_p_direct:?}"
+        );
+        assert!(
+            (uv_fisheye[0] - uv_f_direct[0]).abs().max((uv_fisheye[1] - uv_f_direct[1]).abs())
+                < 1.0e-9,
+            "fisheye CamProjection {uv_fisheye:?} != calibrated {uv_f_direct:?}"
+        );
+        // Verify off-center distortion actually moved pixel away from naive undistorted center.
+        assert!((uv_pinhole[0] - (32.0 + 52.0 * (0.35 / 1.6))).abs() > 1.0);
+
+        // Verify 200-deg fisheye top-edge ray looks BEHIND z_cam == 0 (z_w > 0) and hits `behind_ring`!
+        let (_, top_dir) = sc.camera_pixel_ray("wide_fisheye", 32, 32, 16, 0).expect("ray");
+        assert!(
+            top_dir[2] > 0.0,
+            "200-deg fisheye edge ray must point behind camera z=0 plane, got {top_dir:?}"
+        );
+        let fish_frame = sc
+            .render_camera_channels("wide_fisheye", 32, 32, 10.0, false, CameraOutputMask::SEGMENTATION)
+            .expect("fish render");
+        let behind_gid = sc.geom_id_by_name["behind_ring"] as i32;
+        assert!(
+            fish_frame.geom_ids.contains(&behind_gid),
+            "200-deg fisheye must observe sphere located behind z=0 plane"
+        );
+    }
+
+    #[test]
+    fn r2_lights_hard_shadows_procedural_checker_pbr_and_skybox() {
+        let xml = r#"
+        <mujoco model="r2_lighting">
+          <asset>
+            <texture name="sky" type="skybox" builtin="gradient" rgb1="0.2 0.5 0.9" rgb2="0.9 0.7 0.4"/>
+            <texture name="grid" type="2d" builtin="checker" rgb1="0.9 0.9 0.9" rgb2="0.1 0.1 0.1"/>
+            <material name="floor_mat" texture="grid" texrepeat="2 2" rgba="1 1 1 1" roughness="0.8"/>
+            <material name="chrome_mat" rgba="0.9 0.9 0.95 1" metallic="0.95" roughness="0.12"/>
+          </asset>
+          <worldbody>
+            <light name="sun" type="directional" pos="0 0 10" dir="0 0 -1"
+                   castshadow="true" diffuse="0.85 0.85 0.85" ambient="0.08 0.08 0.08" specular="0.6 0.6 0.6"/>
+            <camera name="view" pos="0 -3.2 1.8" xyaxes="1 0 0 0 0.48 0.88" fovy="55"/>
+            <geom name="floor" type="plane" size="5 5 0.1" material="floor_mat"/>
+            <geom name="occluder" type="box" pos="0 0 0.9" size="0.35 0.35 0.08" material="chrome_mat"/>
+            <body name="dummy" pos="5 5 1">
+              <joint type="slide" axis="0 0 1"/>
+              <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+              <geom type="sphere" size="0.05"/>
+            </body>
+          </worldbody>
+        </mujoco>
+        "#;
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load r2_lighting");
+
+        let mask = CameraOutputMask::RGB | CameraOutputMask::SEGMENTATION;
+        let with_shadows = sc
+            .render_camera_channels_with_options(
+                "view",
+                48,
+                36,
+                20.0,
+                false,
+                mask,
+                CameraRenderOptions {
+                    enable_shadows: true,
+                    ..CameraRenderOptions::default()
+                },
+            )
+            .expect("render with shadows");
+        let without_shadows = sc
+            .render_camera_channels_with_options(
+                "view",
+                48,
+                36,
+                20.0,
+                false,
+                mask,
+                CameraRenderOptions {
+                    enable_shadows: false,
+                    ..CameraRenderOptions::default()
+                },
+            )
+            .expect("render without shadows");
+
+        let floor_gid = sc.geom_id_by_name["floor"] as i32;
+        let mut shadowed_floor_pixels = 0usize;
+        let mut min_unshadowed_floor_luma = 255u16;
+        let mut max_unshadowed_floor_luma = 0u16;
+        let mut sky_pixels = 0usize;
+        let mut sky_differs_from_legacy_bg = 0usize;
+        for i in 0..(48 * 36) {
+            let r_s = u16::from(with_shadows.rgb_u8[3 * i]);
+            let g_s = u16::from(with_shadows.rgb_u8[3 * i + 1]);
+            let b_s = u16::from(with_shadows.rgb_u8[3 * i + 2]);
+            let luma_s = (r_s + g_s + b_s) / 3;
+            let r_u = u16::from(without_shadows.rgb_u8[3 * i]);
+            let g_u = u16::from(without_shadows.rgb_u8[3 * i + 1]);
+            let b_u = u16::from(without_shadows.rgb_u8[3 * i + 2]);
+            let luma_u = (r_u + g_u + b_u) / 3;
+            if with_shadows.geom_ids[i] == floor_gid {
+                if luma_u > luma_s + 20 {
+                    shadowed_floor_pixels += 1;
+                }
+                min_unshadowed_floor_luma = min_unshadowed_floor_luma.min(luma_u);
+                max_unshadowed_floor_luma = max_unshadowed_floor_luma.max(luma_u);
+            } else if with_shadows.geom_ids[i] < 0 {
+                sky_pixels += 1;
+                if [
+                    with_shadows.rgb_u8[3 * i],
+                    with_shadows.rgb_u8[3 * i + 1],
+                    with_shadows.rgb_u8[3 * i + 2],
+                ] != [24, 28, 36]
+                {
+                    sky_differs_from_legacy_bg += 1;
+                }
+            }
+        }
+        assert!(
+            shadowed_floor_pixels >= 8,
+            "overhead occluder must cast deterministic hard shadow onto floor (got {shadowed_floor_pixels} pixels)"
+        );
+        assert!(
+            max_unshadowed_floor_luma > min_unshadowed_floor_luma + 80,
+            "procedural checker texture must produce dark and light tiles on floor (min={min_unshadowed_floor_luma}, max={max_unshadowed_floor_luma})"
+        );
+        assert!(
+            sky_pixels > 0 && sky_differs_from_legacy_bg == sky_pixels,
+            "gradient skybox must shade all sky pixels (sky={sky_pixels}, non_legacy={sky_differs_from_legacy_bg})"
+        );
+    }
+
+    #[test]
+    fn r2_analytical_optical_flow_and_outer_only_philox_noise_invariance() {
+        let xml = r#"
+        <mujoco model="r2_flow">
+          <option gravity="0 0 0" timestep="0.002"/>
+          <worldbody>
+            <camera name="eye" pos="0 0 0" resolution="32 24"
+                    focalpixel="28 28" principalpixel="1.5 -1.0"
+                    distortion="-0.08 0.02 0.001 -0.001 0 0 0 0"/>
+            <body name="mover" pos="0.15 -0.10 -1.8">
+              <freejoint name="fj"/>
+              <inertial pos="0 0 0" mass="1.0" diaginertia="0.04 0.04 0.04"/>
+              <geom name="ball" type="sphere" size="0.45" rgba="0.2 0.6 0.9 1"/>
+            </body>
+          </worldbody>
+        </mujoco>
+        "#;
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load r2_flow");
+
+        let qpos = sc.world.qpos().to_vec();
+        let mut qvel = sc.world.qvel().to_vec();
+        qvel[0] = 0.6;
+        qvel[1] = -0.8;
+        qvel[2] = 0.4;
+        qvel[3] = 0.7;
+        qvel[4] = -0.5;
+        qvel[5] = 0.35;
+        sc.world.reset_state(0.0, &qpos, &qvel).expect("reset_state");
+
+        let cp_before = sc.checkpoint_full();
+        let frame = sc
+            .render_camera_channels(
+                "eye",
+                32,
+                24,
+                10.0,
+                false,
+                CameraOutputMask::ALL,
+            )
+            .expect("render flow");
+        assert_eq!(frame.optical_flow_px_s.len(), 32 * 24 * 2);
+
+        // Pick a central hit pixel on the sphere and verify analytical flow vs central FD!
+        let ball_gid = sc.geom_id_by_name["ball"] as i32;
+        let (col, row) = (16u32, 12u32);
+        let idx = (row * 32 + col) as usize;
+        assert_eq!(frame.geom_ids[idx], ball_gid);
+        let du = frame.optical_flow_px_s[2 * idx];
+        let dv = frame.optical_flow_px_s[2 * idx + 1];
+        assert!(du.hypot(dv) > 1.0, "moving sphere must produce nonzero flow, got ({du}, {dv})");
+
+        // Reconstruct the hit point in body frame and compare projection at t ± eps.
+        let (orig, dir) = sc.camera_pixel_ray("eye", 32, 24, col, row).expect("ray");
+        let dist = frame.distance_m[idx];
+        let p_hit0 = [
+            orig[0] + dist * dir[0],
+            orig[1] + dist * dir[1],
+            orig[2] + dist * dir[2],
+        ];
+        let model = Arc::clone(sc.world.model());
+        let fk0 = forward_kinematics_into(
+            &model,
+            BaseState::stationary(Se3::identity()),
+            sc.world.qpos(),
+            sc.world.qvel(),
+            &mut sc.art_ws,
+        )
+        .expect("fk0");
+        let tw0 = fk0.body_twist[0];
+        let r0 = fk0.world_from_link[0].rotation();
+        let p0 = fk0.world_from_link[0].translation();
+        let vw = r0.rotate(tw0.linear).expect("vw");
+        let ww = r0.rotate(tw0.angular).expect("ww");
+        let r_rel = [p_hit0[0] - p0.x, p_hit0[1] - p0.y, p_hit0[2] - p0.z];
+        let pt_vel = [
+            vw.x + (ww.y * r_rel[2] - ww.z * r_rel[1]),
+            vw.y + (ww.z * r_rel[0] - ww.x * r_rel[2]),
+            vw.z + (ww.x * r_rel[1] - ww.y * r_rel[0]),
+        ];
+        let ray_cam = sc.camera_meta[sc.camera_index_by_name["eye"]]
+            .to_ray_camera_spec(32, 24)
+            .expect("ray_cam");
+        let eps = 1.0e-7;
+        let uv_p = fs_query::ray_batch::project_camera_point(
+            &ray_cam,
+            &ColliderPose::IDENTITY,
+            [
+                p_hit0[0] + eps * pt_vel[0],
+                p_hit0[1] + eps * pt_vel[1],
+                p_hit0[2] + eps * pt_vel[2],
+            ],
+        )
+        .expect("uv+")
+        .expect("vis+");
+        let uv_m = fs_query::ray_batch::project_camera_point(
+            &ray_cam,
+            &ColliderPose::IDENTITY,
+            [
+                p_hit0[0] - eps * pt_vel[0],
+                p_hit0[1] - eps * pt_vel[1],
+                p_hit0[2] - eps * pt_vel[2],
+            ],
+        )
+        .expect("uv-")
+        .expect("vis-");
+        let fd_u = (uv_p[0] - uv_m[0]) / (2.0 * eps);
+        let fd_v = (uv_p[1] - uv_m[1]) / (2.0 * eps);
+        let err = (du - fd_u).abs().max((dv - fd_v).abs());
+        assert!(
+            err < 1.0e-5,
+            "rendered optical flow ({du}, {dv}) != central FD ({fd_u}, {fd_v}), err={err:e}"
+        );
+
+        // Outer-only deterministic Philox RGB-D noise: bit-identical across repeats, differs across frames,
+        // and leaves physics checkpoint 0-ULP unchanged!
+        let noisy_opts = CameraRenderOptions {
+            rgb_noise_std: 8.0,
+            depth_noise_std_m: 0.01,
+            depth_noise_quad_m: 0.005,
+            noise_seed: 0xDEAD_BEEF_1234_5678,
+            frame_index: 7,
+            ..CameraRenderOptions::default()
+        };
+        let n1 = sc
+            .render_camera_channels_with_options(
+                "eye",
+                32,
+                24,
+                10.0,
+                false,
+                CameraOutputMask::RGB | CameraOutputMask::DEPTH,
+                noisy_opts,
+            )
+            .expect("noisy1");
+        let n2 = sc
+            .render_camera_channels_with_options(
+                "eye",
+                32,
+                24,
+                10.0,
+                false,
+                CameraOutputMask::RGB | CameraOutputMask::DEPTH,
+                noisy_opts,
+            )
+            .expect("noisy2");
+        let n3 = sc
+            .render_camera_channels_with_options(
+                "eye",
+                32,
+                24,
+                10.0,
+                false,
+                CameraOutputMask::RGB | CameraOutputMask::DEPTH,
+                CameraRenderOptions {
+                    frame_index: 8,
+                    ..noisy_opts
+                },
+            )
+            .expect("noisy3");
+        assert_eq!(n1.rgb_u8, n2.rgb_u8, "Philox RGB noise must be deterministic");
+        assert_eq!(n1.depth_m, n2.depth_m, "Philox depth noise must be deterministic");
+        assert_ne!(n1.rgb_u8, frame.rgb_u8, "RGB noise must perturb clean frame");
+        assert_ne!(n1.depth_m, frame.depth_m, "Depth noise must perturb clean frame");
+        assert_ne!(n1.rgb_u8, n3.rgb_u8, "Frame counter must produce independent noise stream");
+
+        let cp_after = sc.checkpoint_full();
+        assert_eq!(cp_after.time_s().to_bits(), cp_before.time_s().to_bits());
+        assert_eq!(sc.world.qpos(), cp_before.world().qpos());
+        assert_eq!(sc.world.qvel(), cp_before.world().qvel());
+    }
+
+    #[test]
+    fn q4_mjcf_skin_zero_dof_and_se3_eval() {
+        let skn_asset = fs_io::SkinAsset {
+            name: "arm_sleeve".to_owned(),
+            material: None,
+            rgba: [0.3, 0.6, 0.9, 1.0],
+            inflate: 0.005,
+            group: 0,
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [0.2, 0.0, 0.0],
+                [0.0, 0.2, 0.0],
+            ],
+            texcoords: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            faces: vec![[0, 1, 2]],
+            bones: vec![fs_io::SkinBone {
+                body_name: "arm".to_owned(),
+                bind_pos: [0.0, 0.0, 0.0],
+                bind_quat: [1.0, 0.0, 0.0, 0.0],
+                vert_ids: vec![0, 1, 2],
+                vert_weights: vec![1.0, 1.0, 1.0],
+            }],
+        };
+        let skn_bytes = fs_io::write_skn_bytes(&skn_asset);
+
+        let xml = r#"
+<mujoco model="q4_skin_arm">
+  <option timestep="0.002" gravity="0 0 0"/>
+  <worldbody>
+    <body name="arm" pos="0 0 0">
+      <joint name="elbow" type="hinge" axis="0 0 1"/>
+      <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.02" mass="1.0"/>
+    </body>
+  </worldbody>
+  <skin name="arm_sleeve" file="sleeve.skn" inflate="0.005" rgba="0.3 0.6 0.9 1"/>
+</mujoco>
+"#;
+        let mut bins = BTreeMap::new();
+        bins.insert("sleeve.skn".to_owned(), skn_bytes);
+        let mut scene = LoadedRoboticsScene::from_mjcf_with_virtual_assets(
+            xml,
+            "",
+            &BTreeMap::new(),
+            &bins,
+        )
+        .expect("load skinned scene");
+
+        // Zero physics DOFs added by <skin>.
+        assert_eq!(scene.world.model().pos_count(), 1);
+        assert_eq!(scene.world.model().dof_count(), 1);
+        assert_eq!(scene.skin_count(), 1);
+        assert_eq!(scene.skin(0).expect("skin").vertices.len(), 3);
+
+        // Rotate hinge by +pi/2 about +Z: [0.2, 0, 0] -> [0, 0.2, 0], normal stays +Z, inflate adds +0.005 to Z.
+        let half_pi = core::f64::consts::FRAC_PI_2;
+        scene.world.set_state(vec![half_pi], vec![0.0]).expect("set_state");
+        let mut verts = vec![[0.0; 3]; 3];
+        let mut normals = vec![[0.0; 3]; 3];
+        scene
+            .evaluate_skin_mesh(0, &mut verts, &mut normals)
+            .expect("eval skin");
+        assert!(verts[0][0].abs() < 1.0e-6);
+        assert!(verts[0][1].abs() < 1.0e-6);
+        assert!((verts[0][2] - 0.005).abs() < 1.0e-6);
+        assert!(verts[1][0].abs() < 1.0e-6);
+        assert!((verts[1][1] - 0.2).abs() < 1.0e-6);
+        assert!((verts[1][2] - 0.005).abs() < 1.0e-6);
+        assert!((normals[1][2] - 1.0).abs() < 1.0e-6);
+
+        // .mjz round-trip preserves bundled .skn and evaluates identically.
+        let (mjz_bytes, _) = scene
+            .to_mjz_bytes("model.xml", ZipReadLimits::default())
+            .expect("pack mjz");
+        let mut reloaded = LoadedRoboticsScene::from_mjz_bytes(
+            &mjz_bytes,
+            Some("model"),
+            ZipReadLimits::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload mjz");
+        reloaded
+            .world
+            .set_state(vec![half_pi], vec![0.0])
+            .expect("set_state reloaded");
+        let mut verts2 = vec![[0.0; 3]; 3];
+        let mut normals2 = vec![[0.0; 3]; 3];
+        reloaded
+            .evaluate_skin_mesh(0, &mut verts2, &mut normals2)
+            .expect("eval reloaded skin");
+        assert_eq!(verts, verts2, ".mjz round-trip skin evaluation must be bit-identical");
+        assert_eq!(normals, normals2);
     }
 }

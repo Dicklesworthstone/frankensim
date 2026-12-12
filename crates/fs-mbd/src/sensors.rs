@@ -302,10 +302,25 @@ pub struct GeomSpec {
     pub shape: GeomShape,
 }
 
-/// Pinhole camera declaration for [`RoboticsSensorKind::CamProjection`].
+/// Camera optical projection model for [`CameraSpec`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SensorCameraProjection {
+    /// Perspective pinhole projection with optional 8-coefficient Brown–Conrady distortion.
+    #[default]
+    Pinhole,
+    /// Parallel orthographic projection (`fovy_deg` carries vertical extent `[m]`).
+    Orthographic,
+    /// Kannala–Brandt equidistant fisheye projection with 8-coefficient radial polynomial.
+    Fisheye,
+}
+
+/// Calibrated camera declaration for [`RoboticsSensorKind::CamProjection`] and
+/// [`RoboticsSensorKind::CameraRangefinder`].
 ///
 /// Mirrors MuJoCo `cam_project` (`engine_sensor.c:285-320`): OpenGL camera axes
-/// (`+X` right, `+Y` up, `-Z` forward viewing into the scene).
+/// (`+X` right, `+Y` up, `-Z` forward viewing into the scene), unified with
+/// [`fs_query::ray_batch::CameraSpec`] for Brown–Conrady pinhole, orthographic,
+/// and Kannala–Brandt fisheye optics.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraSpec {
     /// Owning link index, or `None` for a world-fixed camera.
@@ -314,7 +329,9 @@ pub struct CameraSpec {
     pub local_pose: Se3,
     /// Image resolution `[width_px, height_px]`, both `> 0`.
     pub resolution: [u32; 2],
-    /// Vertical field of view in degrees `(0, 180)`, used when `intrinsic`/`sensor_size` are absent.
+    /// Vertical field of view in degrees `(0, 180)` (or `(0, 360)` for `Fisheye`),
+    /// used when `intrinsic`/`sensor_size` are absent; or vertical viewport extent `[m]`
+    /// for orthographic cameras.
     pub fovy_deg: f64,
     /// Optional physical focal lengths `[fx_m, fy_m]` (paired with `sensor_size`).
     pub intrinsic: Option<[f64; 2]>,
@@ -323,9 +340,126 @@ pub struct CameraSpec {
     /// Optional physical principal point offset `[cx_m, cy_m]` relative to sensor center
     /// (MuJoCo `cam_intrinsic[2..4]`, paired with `sensor_size`; `None` means centered).
     pub principal: Option<[f64; 2]>,
-    /// Orthographic camera projection flag (when `true`, `fovy_deg` carries vertical
-    /// viewport extent `[m]` matching MuJoCo `cam_fovy` for orthographic cameras).
+    /// Legacy orthographic camera projection flag (`true` forces orthographic even when
+    /// `projection == SensorCameraProjection::Pinhole`).
     pub orthographic: bool,
+    /// Optical projection family (`Pinhole`, `Orthographic`, or `Fisheye`).
+    pub projection: SensorCameraProjection,
+    /// Optional 8-coefficient lens distortion (`[k1, k2, p1, p2, k3, k4, k5, k6]` for
+    /// Brown–Conrady pinhole or `[k1..k8]` for Kannala–Brandt fisheye).
+    pub distortion: [f64; 8],
+}
+
+impl CameraSpec {
+    /// Effective projection family (honoring the legacy `orthographic` toggle).
+    #[must_use]
+    pub const fn effective_projection(&self) -> SensorCameraProjection {
+        if self.orthographic {
+            SensorCameraProjection::Orthographic
+        } else {
+            self.projection
+        }
+    }
+
+    /// Resolve pixel intrinsics `(fx, fy, cx, cy)` matching MuJoCo sensor coordinates.
+    #[must_use]
+    pub fn pixel_intrinsics(&self) -> (f64, f64, f64, f64) {
+        let res_x = f64::from(self.resolution[0]);
+        let res_y = f64::from(self.resolution[1]);
+        let (cx_px, cy_px) = match (self.principal, self.sensor_size) {
+            (Some([pcx, pcy]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => (
+                0.5 * res_x - (pcx / sx) * res_x,
+                0.5 * res_y + (pcy / sy) * res_y,
+            ),
+            (Some([pcx, pcy]), None) => (0.5 * res_x + pcx, 0.5 * res_y + pcy),
+            _ => (0.5 * res_x, 0.5 * res_y),
+        };
+        let (fx, fy) = match (self.intrinsic, self.sensor_size) {
+            (Some([ifx, ify]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => {
+                (ifx / sx * res_x, ify / sy * res_y)
+            }
+            _ => {
+                let f = 0.5 / det::tan(self.fovy_deg * core::f64::consts::PI / 360.0) * res_y;
+                (f, f)
+            }
+        };
+        (fx, fy, cx_px, cy_px)
+    }
+
+    /// Convert into the unified [`fs_query::ray_batch::CameraSpec`] optics model.
+    pub fn to_ray_camera_spec(&self) -> Result<fs_query::ray_batch::CameraSpec, SensorError> {
+        validate_camera(self)?;
+        let [w, h] = self.resolution;
+        let (fx, fy, cx, cy) = self.pixel_intrinsics();
+        let spec = match self.effective_projection() {
+            SensorCameraProjection::Orthographic => {
+                let extent_y = self.fovy_deg.max(SENSOR_MIN_VAL);
+                let mut s = fs_query::ray_batch::CameraSpec::orthographic(w, h, extent_y)
+                    .map_err(|_| SensorError::InvalidParameter {
+                        what: "invalid orthographic camera specification",
+                    })?;
+                s.cx = cx;
+                s.cy = cy;
+                s.validate().map_err(|_| SensorError::InvalidParameter {
+                    what: "invalid orthographic camera principal point",
+                })?;
+                s
+            }
+            SensorCameraProjection::Pinhole => {
+                fs_query::ray_batch::CameraSpec::pinhole_from_intrinsics(
+                    w,
+                    h,
+                    fx,
+                    fy,
+                    cx,
+                    cy,
+                    self.distortion,
+                )
+                .map_err(|_| SensorError::InvalidParameter {
+                    what: "invalid pinhole camera intrinsics or distortion",
+                })?
+            }
+            SensorCameraProjection::Fisheye => {
+                if let (Some([ifx, ify]), Some([sx, sy])) = (self.intrinsic, self.sensor_size)
+                    && sx > 0.0
+                    && sy > 0.0
+                {
+                    let ffx = ifx / sx * f64::from(w);
+                    let ffy = ify / sy * f64::from(h);
+                    fs_query::ray_batch::CameraSpec::fisheye_from_intrinsics(
+                        w,
+                        h,
+                        ffx,
+                        ffy,
+                        cx,
+                        cy,
+                        self.distortion,
+                    )
+                    .map_err(|_| SensorError::InvalidParameter {
+                        what: "invalid fisheye camera intrinsics or distortion",
+                    })?
+                } else {
+                    let fovy_rad = self.fovy_deg.to_radians();
+                    let mut s = fs_query::ray_batch::CameraSpec::fisheye_from_fov(
+                        w,
+                        h,
+                        fovy_rad,
+                        self.distortion,
+                    )
+                    .map_err(|_| SensorError::InvalidParameter {
+                        what: "invalid fisheye camera fovy or distortion",
+                    })?;
+                    s.cx = cx;
+                    s.cy = cy;
+                    s.validate().map_err(|_| SensorError::InvalidParameter {
+                        what: "invalid fisheye camera principal point",
+                    })?;
+                    s
+                }
+            }
+        };
+        Ok(spec)
+    }
 }
 
 /// Static attachment tables (sites, geoms, cameras) paired with an [`ArticulatedModel`].
@@ -5359,32 +5493,29 @@ fn project_camera_pixel(
     cam_rot: Mat3,
     cam: &CameraSpec,
 ) -> [f64; 2] {
-    let res_x = f64::from(cam.resolution[0]);
-    let res_y = f64::from(cam.resolution[1]);
+    if let Ok(ray_cam) = cam.to_ray_camera_spec() {
+        let rm = [
+            [cam_rot.m[0], cam_rot.m[1], cam_rot.m[2]],
+            [cam_rot.m[3], cam_rot.m[4], cam_rot.m[5]],
+            [cam_rot.m[6], cam_rot.m[7], cam_rot.m[8]],
+        ];
+        if let Ok(pose) = fs_query::primitives::ColliderPose::from_rotation_matrix(cam_pos, rm)
+            && let Ok(Some(uv)) =
+                fs_query::ray_batch::project_camera_point(&ray_cam, &pose, target_world)
+        {
+            return uv;
+        }
+    }
+    // MuJoCo `cam_project` signed fallback when behind the optical plane (`cam_p[2] >= 0`).
     let rel = v_sub(target_world, cam_pos);
     let cam_p = mat3_mul_t_vec(cam_rot, rel);
-    let (cx_px, cy_px) = match (cam.principal, cam.sensor_size) {
-        (Some([pcx, pcy]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => {
-            (0.5 * res_x - (pcx / sx) * res_x, 0.5 * res_y + (pcy / sy) * res_y)
-        }
-        (Some([pcx, pcy]), None) => (0.5 * res_x + pcx, 0.5 * res_y + pcy),
-        _ => (0.5 * res_x, 0.5 * res_y),
-    };
-    if cam.orthographic {
-        // MuJoCo orthographic camera (`cam_fovy` = vertical extent [m] across `res_y`).
+    let (fx, fy, cx_px, cy_px) = cam.pixel_intrinsics();
+    if cam.effective_projection() == SensorCameraProjection::Orthographic {
+        let res_y = f64::from(cam.resolution[1]);
         let extent_y = cam.fovy_deg.max(SENSOR_MIN_VAL);
         let scale = res_y / extent_y;
         return [cx_px + scale * cam_p[0], cy_px - scale * cam_p[1]];
     }
-    let (fx, fy) = match (cam.intrinsic, cam.sensor_size) {
-        (Some([ifx, ify]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => {
-            (ifx / sx * res_x, ify / sy * res_y)
-        }
-        _ => {
-            let f = 0.5 / det::tan(cam.fovy_deg * core::f64::consts::PI / 360.0) * res_y;
-            (f, f)
-        }
-    };
     let denom = if cam_p[2].abs() < SENSOR_MIN_VAL {
         if cam_p[2] < 0.0 {
             -SENSOR_MIN_VAL
@@ -5526,55 +5657,36 @@ fn evaluate_camera_rangefinder_primitives(
     let (cam_pos, cam_rot_so3) = resolve_frame_pose(model, scene, kin, FrameRef::Camera(camera))?;
     let cam_rot = cam_rot_so3.matrix();
     let cam_z = [cam_rot.m[2], cam_rot.m[5], cam_rot.m[8]];
-    let res_x = width as f64;
-    let res_y = height as f64;
-    let (cx_px, cy_px) = match (cam.principal, cam.sensor_size) {
-        (Some([pcx, pcy]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => {
-            (0.5 * res_x - (pcx / sx) * res_x, 0.5 * res_y + (pcy / sy) * res_y)
-        }
-        (Some([pcx, pcy]), None) => (0.5 * res_x + pcx, 0.5 * res_y + pcy),
-        _ => (0.5 * res_x, 0.5 * res_y),
-    };
-    let (fx, fy) = match (cam.intrinsic, cam.sensor_size) {
-        (Some([ifx, ify]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => {
-            (ifx / sx * res_x, ify / sy * res_y)
-        }
-        _ => {
-            let f = 0.5 / det::tan(cam.fovy_deg * core::f64::consts::PI / 360.0) * res_y;
-            (f, f)
-        }
-    };
+    let ray_cam = cam.to_ray_camera_spec()?;
+    let rm = [
+        [cam_rot.m[0], cam_rot.m[1], cam_rot.m[2]],
+        [cam_rot.m[3], cam_rot.m[4], cam_rot.m[5]],
+        [cam_rot.m[6], cam_rot.m[7], cam_rot.m[8]],
+    ];
+    let ray_pose = fs_query::primitives::ColliderPose::from_rotation_matrix(cam_pos, rm)
+        .map_err(|_| SensorError::InvalidParameter {
+            what: "camera rotation matrix is not orthonormal",
+        })?;
+    let mut origins = Vec::with_capacity(width * height);
+    let mut dirs = Vec::with_capacity(width * height);
+    fs_query::ray_batch::generate_camera_rays_into(&ray_cam, &ray_pose, &mut origins, &mut dirs)
+        .map_err(|_| SensorError::InvalidParameter {
+            what: "camera ray unprojection failed (distortion out of domain)",
+        })?;
     let mut cur = 0usize;
-    for row in 0..height {
-        for col in 0..width {
-            let u = (col as f64) + 0.5;
-            let v = (row as f64) + 0.5;
-            let (origin_w, dir_w) = if cam.orthographic {
-                let extent_y = cam.fovy_deg.max(SENSOR_MIN_VAL);
-                let pixel_m = extent_y / res_y;
-                let off_c = [(u - cx_px) * pixel_m, -(v - cy_px) * pixel_m, 0.0];
-                let o_w = v_add(cam_pos, mat3_mul_vec(cam_rot, off_c));
-                let d_w = v_neg(cam_z);
-                (o_w, d_w)
-            } else {
-                let dir_c = v_normalize([(u - cx_px) / fx, -(v - cy_px) / fy, -1.0])
-                    .unwrap_or([0.0, 0.0, -1.0]);
-                let d_w = v_normalize(mat3_mul_vec(cam_rot, dir_c)).unwrap_or(v_neg(cam_z));
-                (cam_pos, d_w)
-            };
-            let (dist, normal_w) =
-                evaluate_rangefinder_with_normal(scene, kin, origin_w, dir_w, cam.body)?;
-            data_mask.fill_raydata(
-                &mut dst[cur..cur + stride],
-                dist,
-                origin_w,
-                dir_w,
-                normal_w,
-                Some(cam_pos),
-                Some(cam_z),
-            );
-            cur += stride;
-        }
+    for (origin_w, dir_w) in origins.into_iter().zip(dirs.into_iter()) {
+        let (dist, normal_w) =
+            evaluate_rangefinder_with_normal(scene, kin, origin_w, dir_w, cam.body)?;
+        data_mask.fill_raydata(
+            &mut dst[cur..cur + stride],
+            dist,
+            origin_w,
+            dir_w,
+            normal_w,
+            Some(cam_pos),
+            Some(cam_z),
+        );
+        cur += stride;
     }
     Ok(())
 }
@@ -5658,27 +5770,55 @@ fn validate_camera(cam: &CameraSpec) -> Result<(), SensorError> {
             what: "camera resolution dimensions must be strictly positive",
         });
     }
-    if let (Some([ifx, ify]), Some([sx, sy])) = (cam.intrinsic, cam.sensor_size) {
-        if !ifx.is_finite() || !ify.is_finite() || ifx <= 0.0 || ify <= 0.0 {
-            return Err(SensorError::InvalidParameter {
-                what: "camera intrinsic focal lengths must be finite and positive",
-            });
-        }
-        if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 {
-            return Err(SensorError::InvalidParameter {
-                what: "camera sensor_size must be finite and positive",
-            });
-        }
-    } else if cam.orthographic {
-        if !cam.fovy_deg.is_finite() || cam.fovy_deg <= 0.0 {
-            return Err(SensorError::InvalidParameter {
-                what: "orthographic camera vertical extent (fovy_deg) must be finite and > 0",
-            });
-        }
-    } else if !cam.fovy_deg.is_finite() || cam.fovy_deg <= 0.0 || cam.fovy_deg >= 180.0 {
-        return Err(SensorError::InvalidParameter {
-            what: "camera fovy_deg must lie strictly in (0, 180)",
+    if !cam.distortion.iter().all(|c| c.is_finite()) {
+        return Err(SensorError::NonFinite {
+            field: "camera.distortion",
         });
+    }
+    match cam.effective_projection() {
+        SensorCameraProjection::Orthographic => {
+            if !cam.fovy_deg.is_finite() || cam.fovy_deg <= 0.0 {
+                return Err(SensorError::InvalidParameter {
+                    what: "orthographic camera vertical extent (fovy_deg) must be finite and > 0",
+                });
+            }
+        }
+        SensorCameraProjection::Fisheye => {
+            if let (Some([ifx, ify]), Some([sx, sy])) = (cam.intrinsic, cam.sensor_size) {
+                if !ifx.is_finite() || !ify.is_finite() || ifx <= 0.0 || ify <= 0.0 {
+                    return Err(SensorError::InvalidParameter {
+                        what: "camera intrinsic focal lengths must be finite and positive",
+                    });
+                }
+                if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 {
+                    return Err(SensorError::InvalidParameter {
+                        what: "camera sensor_size must be finite and positive",
+                    });
+                }
+            } else if !cam.fovy_deg.is_finite() || cam.fovy_deg <= 0.0 || cam.fovy_deg >= 360.0 {
+                return Err(SensorError::InvalidParameter {
+                    what: "fisheye camera fovy_deg must lie strictly in (0, 360)",
+                });
+            }
+        }
+        SensorCameraProjection::Pinhole => {
+            if let (Some([ifx, ify]), Some([sx, sy])) = (cam.intrinsic, cam.sensor_size) {
+                if !ifx.is_finite() || !ify.is_finite() || ifx <= 0.0 || ify <= 0.0 {
+                    return Err(SensorError::InvalidParameter {
+                        what: "camera intrinsic focal lengths must be finite and positive",
+                    });
+                }
+                if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 {
+                    return Err(SensorError::InvalidParameter {
+                        what: "camera sensor_size must be finite and positive",
+                    });
+                }
+            } else if !cam.fovy_deg.is_finite() || cam.fovy_deg <= 0.0 || cam.fovy_deg >= 180.0 {
+                return Err(SensorError::InvalidParameter {
+                    what: "camera fovy_deg must lie strictly in (0, 180)",
+                });
+            }
+        }
     }
     if let Some([pcx, pcy]) = cam.principal
         && !(pcx.is_finite() && pcy.is_finite())
