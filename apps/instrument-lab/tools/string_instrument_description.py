@@ -147,6 +147,37 @@ class NoteRenderPlan:
     stop_profile: Optional[pathlib.Path] = None
 
 
+CAPTURE_HZ = 240  # Pamies-Vila et al. (2024), Zenodo 10696680, DataMocap_Player.csv
+
+
+def cello_motion(path: pathlib.Path, first: int, last: int) -> list[tuple[float, float]]:
+    """Inclusive frame interval. Positive speed means the contact moves towards the tip on the stick.
+
+    The marker station is a proxy for distance from the bridge / speaking length.
+    Neither the string played nor the normal force can be read from these markers.
+    """
+    if not 0 <= first < last:
+        raise ValueError("expected an increasing interval of bow frames")
+    motion = []
+    with path.open(encoding="utf-8") as source:
+        if (source.readline().strip() != "frankensim.player-cello-bow-kinematics.v1"
+                or source.readline().split() != ["frame", "bow_pos_m", "bow_vel_m_s", "bridge_over_string",
+                                                  "line_sep_m", "skew_deg"]):
+            raise ValueError("unknown cello motion schema or units")
+        for index, row in enumerate(source):
+            frame, _, speed, station, _, _ = row.split()
+            if int(frame) != index:
+                raise ValueError(f"discontinuous bow capture at frame {index}")
+            if index >= first:
+                v, beta = float(speed), float(station)
+                if not math.isfinite(v) or not 0 < beta < 1:
+                    raise ValueError(f"invalid bow motion at frame {index}")
+                motion.append((v, beta))
+            if index == last:
+                return motion
+    raise ValueError(f"bow capture ends before frame {last}")
+
+
 class StringInstrumentDescription:
     def __init__(
         self,
@@ -363,8 +394,6 @@ class StringInstrumentDescription:
             return "\n".join(lines) + "\n"
 
         # mode in ("bowed_bank", "bowed_solo"): lower bow card (`frankensim-bowed-performance-v1`)
-        modes = int(m["legacy_modes"])
-        damping_row = " ".join([m["legacy_damping_zeta"]] * modes)
         force = m["bow_force_N"]
         pos = m["bow_position_fraction"]
         speed = m["bow_speed_m_s"]
@@ -386,6 +415,66 @@ class StringInstrumentDescription:
             speed = rust_e(-float(speed))
             events.append(f"event\t{rust_e(bow_change_s)}\t{attack}\tbow\t{speed}\t{force}\t{pos}")
         events.append(f"event\t{m['bow_release_start_s']}\t{m['bow_release_duration_s']}\tbow\t{speed}\t0e0\t{pos}")
+        return self._bow_card(m, f"0e0\t{force}\t{pos}", events)
+
+    def bow_motion_knots(self, note: str, motion: list[tuple[float, float]],
+                         hold: str) -> list[tuple[float, float]]:
+        """Capture-rate (m/s, bridge fraction) commands for the solver and the plot."""
+        if self.mode == "per_note_string" or hold not in ("neither", "speed", "station", "both"):
+            raise ValueError("expected a bowed card and a known hold control")
+        m = self._merged_note(note)
+        span = len(motion) - 1
+        if span < 2 or any(not math.isfinite(v) or not 0 < b < 1 for v, b in motion):
+            raise ValueError("invalid bow motion")
+        # Hold the middle steady, blending over the card's attack time at each
+        # edge. Sum(w * (mean - value)) = 0. The endpoints are unchanged, so
+        # linear interpolation preserves signed travel and mean bridge station.
+        ramp = float(m["bow_attack_s"]) * CAPTURE_HZ
+        if hold != "neither":
+            if not 0 < 2 * ramp < span:
+                raise ValueError("bow stroke too short for a steady control")
+            weights = [min(i / ramp, (span - i) / ramp, 1.0) for i in range(span + 1)]
+
+            def steady(values):
+                mean = math.fsum(w * v for w, v in zip(weights, values)) / math.fsum(weights)
+                return [(1 - w) * v + w * mean for w, v in zip(weights, values)]
+
+            speeds, stations = zip(*motion)
+            motion = list(zip(steady(speeds) if hold in ("speed", "both") else speeds,
+                              steady(stations) if hold in ("station", "both") else stations))
+        return motion
+
+    def lower_bow_motion(self, note: str, motion: list[tuple[float, float]], *,
+                         hold: str = "neither", control_hz: int = 1920) -> str:
+        """Interpolate marker velocities and bridge stations on one native bow track."""
+        from render_material_strings import rust_e
+
+        motion = self.bow_motion_knots(note, motion, hold)
+        m = self._merged_note(note)
+        rate, frames, scale = m["bow_audio"].split()
+        if (not isinstance(control_hz, int) or control_hz <= 0
+                or control_hz % CAPTURE_HZ or int(rate) % control_hz):
+            raise ValueError("control clock must align with capture and audio frames")
+        span = len(motion) - 1
+        end = span / CAPTURE_HZ
+        tail = int(frames) - round(float(m["bow_release_start_s"]) * int(rate))
+        if tail < math.ceil(float(m["bow_release_duration_s"]) * int(rate)):
+            raise ValueError("bow card ends before release")
+        m["bow_audio"] = f"{rate} {span * (int(rate) // CAPTURE_HZ) + tail} {scale}"
+        m["bow_control_rate_hz"] = str(control_hz)
+        force = m["bow_force_N"]
+        values = [f"{rust_e(v)}\t{force}\t{rust_e(b)}" for v, b in motion]
+        step = rust_e(1 / CAPTURE_HZ)
+        events = [f"event\t{rust_e(i / CAPTURE_HZ)}\t{step}\tbow\t{target}"
+                  for i, target in enumerate(values[1:])]
+        v, beta = motion[-1]
+        events.append(f"event\t{rust_e(end)}\t{m['bow_release_duration_s']}\tbow\t{rust_e(v)}\t0e0\t{rust_e(beta)}")
+        return self._bow_card(m, values[0], events)
+
+    @staticmethod
+    def _bow_card(m, initial, events):
+        modes = int(m["legacy_modes"])
+        damping_row = " ".join([m["legacy_damping_zeta"]] * modes)
         friction_line = (
             f"friction {m['legacy_friction']}"
             if "legacy_friction" in m
@@ -407,7 +496,7 @@ class StringInstrumentDescription:
             f"control_rate_hz\t{m['bow_control_rate_hz']}",
             "tracks\t1",
             "track\tbow\tbow\t0",
-            f"initial\tbow\t0e0\t{force}\t{pos}",
+            f"initial\tbow\t{initial}",
             f"events\t{len(events)}",
             *events,
         ]
