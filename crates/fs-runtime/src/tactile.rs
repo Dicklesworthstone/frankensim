@@ -1918,37 +1918,216 @@ pub struct TouchGridReceipt {
     pub out_of_fov_wrench: [f64; 6],
 }
 
+/// Foveal angular bin warp family for [`TouchGridSensor`] (`N6`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FovealWarp {
+    /// Legacy signed power-law warp `edge(t) = half_fov * sign(t) * |t|^gamma` (`gamma > 0`).
+    PowerLaw {
+        /// Strictly positive exponent (`1.0` = uniform).
+        gamma: f64,
+    },
+    /// Exact MuJoCo `plugin/sensor/touch_grid.cc` quintic warp (`N6`):
+    /// `Fovea(x, gamma) = gamma * x^5 + (1 - gamma) * x` for `gamma in [0, 1]`
+    /// (`gamma = 0.0` = uniform; `gamma = 1.0` = maximal foveal concentration).
+    MuJoCoQuintic {
+        /// Foveal blend weight in `[0.0, 1.0]`.
+        gamma: f64,
+    },
+}
+
+impl FovealWarp {
+    /// Validate warp parameters.
+    pub fn validate(self) -> Result<(), TactileError> {
+        match self {
+            Self::PowerLaw { gamma } => check_positive_finite(
+                gamma,
+                "touch_grid PowerLaw gamma must be > 0",
+                "touch_grid.gamma",
+            ),
+            Self::MuJoCoQuintic { gamma } => {
+                if !gamma.is_finite() {
+                    return Err(TactileError::NonFinite {
+                        field: "touch_grid.gamma",
+                    });
+                }
+                if !(0.0_f64..=1.0_f64).contains(&gamma) {
+                    return Err(TactileError::InvalidParameter {
+                        what: "touch_grid MuJoCoQuintic gamma must lie in [0, 1]",
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Forward warp `t in [-1, 1] -> u in [-1, 1]`.
+    #[inline]
+    #[must_use]
+    pub fn forward(self, t: f64) -> f64 {
+        match self {
+            Self::PowerLaw { gamma } => {
+                signed_power(t, gamma, gamma.to_bits() == 1.0_f64.to_bits())
+            }
+            Self::MuJoCoQuintic { gamma } => {
+                if gamma == 0.0_f64 || t == 0.0_f64 {
+                    return t;
+                }
+                let t2 = t * t;
+                let t5 = t2 * t2 * t;
+                gamma * t5 + (1.0_f64 - gamma) * t
+            }
+        }
+    }
+
+    /// Exact inverse warp `u in [-1, 1] -> t in [-1, 1]` (`<= 1e-15` via safeguarded Newton).
+    #[inline]
+    #[must_use]
+    pub fn inverse(self, u: f64) -> f64 {
+        let u = u.clamp(-1.0_f64, 1.0_f64);
+        match self {
+            Self::PowerLaw { gamma } => {
+                let is_u = gamma.to_bits() == 1.0_f64.to_bits();
+                signed_power(u, 1.0_f64 / gamma, is_u).clamp(-1.0_f64, 1.0_f64)
+            }
+            Self::MuJoCoQuintic { gamma } => {
+                if gamma == 0.0_f64 || u == 0.0_f64 {
+                    return u;
+                }
+                if gamma == 1.0_f64 {
+                    return signed_power(u, 0.2_f64, false).clamp(-1.0_f64, 1.0_f64);
+                }
+                // Solve f(t) = g * t^5 + (1 - g) * t - |u| = 0 on [0, 1] (strictly convex & increasing).
+                let target = u.abs();
+                let mut lo = 0.0_f64;
+                let mut hi = 1.0_f64;
+                let mut t = target.max(signed_power(target, 0.2_f64, false) * gamma + target * (1.0_f64 - gamma));
+                for _ in 0..8 {
+                    let t2 = t * t;
+                    let t4 = t2 * t2;
+                    let f = gamma * t4 * t + (1.0_f64 - gamma) * t - target;
+                    if f.abs() <= 1.0e-15_f64 {
+                        break;
+                    }
+                    if f < 0.0_f64 {
+                        lo = t;
+                    } else {
+                        hi = t;
+                    }
+                    let df = 5.0_f64 * gamma * t4 + (1.0_f64 - gamma);
+                    let cand = t - f / df;
+                    t = if cand > lo && cand < hi {
+                        cand
+                    } else {
+                        0.5_f64 * (lo + hi)
+                    };
+                }
+                if u < 0.0_f64 { -t } else { t }
+            }
+        }
+    }
+}
+
 /// Validated spherical-coordinate foveal contact-wrench grid (`touch_grid`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TouchGridSensor {
     desc: TouchGridDescriptor,
+    warp: FovealWarp,
     half_az: f64,
     half_el: f64,
-    inv_gamma: f64,
-    is_uniform: bool,
     az_edges: Vec<f64>,
     el_edges: Vec<f64>,
 }
 
 impl TouchGridSensor {
-    /// Validate `descriptor` and precompute foveal angular bin edges.
+    /// Validate `descriptor` and precompute foveal angular bin edges using [`FovealWarp::PowerLaw`].
     pub fn new(descriptor: TouchGridDescriptor) -> Result<Self, TactileError> {
         descriptor.validate()?;
+        let warp = FovealWarp::PowerLaw {
+            gamma: descriptor.gamma,
+        };
+        Self::build_with_warp(descriptor, warp)
+    }
+
+    /// Validate `descriptor` and precompute foveal angular bin edges using an explicit [`FovealWarp`]
+    /// (supports [`FovealWarp::MuJoCoQuintic`] with `gamma in [0.0, 1.0]`, `N6`).
+    pub fn with_foveal_warp(
+        mut descriptor: TouchGridDescriptor,
+        warp: FovealWarp,
+    ) -> Result<Self, TactileError> {
+        warp.validate()?;
+        // Validate descriptor geometry & resolution while allowing `gamma == 0.0` for MuJoCoQuintic.
+        let saved_gamma = descriptor.gamma;
+        descriptor.gamma = 1.0_f64;
+        descriptor.validate()?;
+        descriptor.gamma = match warp {
+            FovealWarp::PowerLaw { gamma } | FovealWarp::MuJoCoQuintic { gamma } => gamma,
+        };
+        let _ = saved_gamma;
+        Self::build_with_warp(descriptor, warp)
+    }
+
+    /// Construct a MuJoCo-exact `mujoco.sensor.touch_grid` sensor directly from MuJoCo plugin
+    /// config parameters (`size = [n_az, n_el]`, half-angle `fov_half_deg = [az_deg, el_deg]`
+    /// with `az_deg in (0, 180]`, `el_deg in (0, 90]`, `gamma in [0, 1]`, `nchannel in 1..=6`;
+    /// matches `/tmp/mujoco-r3/plugin/sensor/touch_grid.cc:171-243`, `N6`).
+    pub fn from_mujoco_plugin_params(
+        name: impl Into<String>,
+        target: TouchGridTarget,
+        n_az: usize,
+        n_el: usize,
+        fov_half_deg: [f64; 2],
+        gamma: f64,
+        nchannel: usize,
+    ) -> Result<Self, TactileError> {
+        if !(fov_half_deg[0].is_finite() && fov_half_deg[0] > 0.0 && fov_half_deg[0] <= 180.0) {
+            return Err(TactileError::InvalidParameter {
+                what: "mujoco touch_grid fov[0] half-angle must lie in (0, 180] deg",
+            });
+        }
+        if !(fov_half_deg[1].is_finite() && fov_half_deg[1] > 0.0 && fov_half_deg[1] <= 90.0) {
+            return Err(TactileError::InvalidParameter {
+                what: "mujoco touch_grid fov[1] half-angle must lie in (0, 90] deg",
+            });
+        }
+        let deg_to_rad = PI / 180.0_f64;
+        let desc = TouchGridDescriptor {
+            name: name.into(),
+            target,
+            n_az,
+            n_el,
+            fov_az_rad: (2.0_f64 * fov_half_deg[0] * deg_to_rad).min(TAU),
+            fov_el_rad: (2.0_f64 * fov_half_deg[1] * deg_to_rad).min(PI),
+            gamma,
+            channels: nchannel,
+            deposition: TouchGridDeposition::NearestBin,
+            wrench_frame: TouchGridWrenchFrame::SiteFrame,
+        };
+        Self::with_foveal_warp(desc, FovealWarp::MuJoCoQuintic { gamma })
+    }
+
+    fn build_with_warp(
+        descriptor: TouchGridDescriptor,
+        warp: FovealWarp,
+    ) -> Result<Self, TactileError> {
         let half_az = (0.5_f64 * descriptor.fov_az_rad).min(PI);
         let half_el = (0.5_f64 * descriptor.fov_el_rad).min(0.5_f64 * PI);
-        let is_uniform = descriptor.gamma.to_bits() == 1.0_f64.to_bits();
-        let inv_gamma = 1.0_f64 / descriptor.gamma;
-        let az_edges = build_foveal_edges(descriptor.n_az, half_az, descriptor.gamma, is_uniform);
-        let el_edges = build_foveal_edges(descriptor.n_el, half_el, descriptor.gamma, is_uniform);
+        let az_edges = build_foveal_edges(descriptor.n_az, half_az, warp);
+        let el_edges = build_foveal_edges(descriptor.n_el, half_el, warp);
         Ok(Self {
             desc: descriptor,
+            warp,
             half_az,
             half_el,
-            inv_gamma,
-            is_uniform,
             az_edges,
             el_edges,
         })
+    }
+
+    /// Active foveal warp mode (`PowerLaw` or `MuJoCoQuintic`).
+    #[inline]
+    #[must_use]
+    pub const fn foveal_warp(&self) -> FovealWarp {
+        self.warp
     }
 
     /// Borrow the validated [`TouchGridDescriptor`].
@@ -1994,12 +2173,43 @@ impl TouchGridSensor {
     /// heap allocations**.
     ///
     /// Cell layout: `out[ch * (n_az * n_el) + el_idx * n_az + az_idx]`.
-    #[allow(clippy::too_many_lines)]
     pub fn eval_into(
         &self,
         site_pose: &RigidPose,
         contacts: &[TouchGridContact],
         out: &mut [f64],
+    ) -> Result<TouchGridReceipt, TactileError> {
+        self.eval_into_with_distances_scratch(site_pose, contacts, out, None)
+    }
+
+    /// Aggregate active contact wrenches AND per-cell mean radial contact distance `[m]`
+    /// (matching MuJoCo `touch_grid.cc:378-387` `distance_` matrix, `N6`) into
+    /// `mean_distances_out[..n_az * n_el]`.
+    pub fn eval_into_with_distances(
+        &self,
+        site_pose: &RigidPose,
+        contacts: &[TouchGridContact],
+        out: &mut [f64],
+        mean_distances_out: &mut [f64],
+    ) -> Result<TouchGridReceipt, TactileError> {
+        let mut counts = vec![0u32; self.desc.cell_count()];
+        self.eval_into_with_distances_scratch(
+            site_pose,
+            contacts,
+            out,
+            Some((mean_distances_out, &mut counts)),
+        )
+    }
+
+    /// Zero-allocation variant of [`Self::eval_into_with_distances`] reusing caller-supplied
+    /// `(mean_distances_out, cell_counts_scratch)` slices (`len >= n_az * n_el`).
+    #[allow(clippy::too_many_lines)]
+    pub fn eval_into_with_distances_scratch(
+        &self,
+        site_pose: &RigidPose,
+        contacts: &[TouchGridContact],
+        out: &mut [f64],
+        mut distance_buffers: Option<(&mut [f64], &mut [u32])>,
     ) -> Result<TouchGridReceipt, TactileError> {
         let required = self.output_len();
         if out.len() < required {
@@ -2008,10 +2218,24 @@ impl TouchGridSensor {
                 actual: out.len(),
             });
         }
+        let frame_size = self.desc.cell_count();
+        if let Some((ref dists, ref counts)) = distance_buffers {
+            if dists.len() < frame_size {
+                return Err(TactileError::OutputTooSmall {
+                    required: frame_size,
+                    actual: dists.len(),
+                });
+            }
+            if counts.len() < frame_size {
+                return Err(TactileError::OutputTooSmall {
+                    required: frame_size,
+                    actual: counts.len(),
+                });
+            }
+        }
         site_pose.validate("site_pose")?;
 
         let require_frame = self.desc.wrench_frame == TouchGridWrenchFrame::SiteFrame;
-        let frame_size = self.desc.cell_count();
         let n_az = self.desc.n_az;
         let n_el = self.desc.n_el;
         let channels = self.desc.channels;
@@ -2028,6 +2252,10 @@ impl TouchGridSensor {
         }
 
         out[..required].fill(0.0_f64);
+        if let Some((ref mut dists, ref mut counts)) = distance_buffers {
+            dists[..frame_size].fill(0.0_f64);
+            counts[..frame_size].fill(0u32);
+        }
 
         let mut matched = 0usize;
         let mut deposited = 0usize;
@@ -2112,20 +2340,26 @@ impl TouchGridSensor {
                 dep_w[ch] += w[ch];
             }
 
+            let radius_m = det::sqrt(p_loc[0] * p_loc[0] + p_loc[1] * p_loc[1] + p_loc[2] * p_loc[2]);
+            let ix_nearest = locate_bin(&self.az_edges, az);
+            let iy_nearest = locate_bin(&self.el_edges, el);
+            let cell_nearest = iy_nearest * n_az + ix_nearest;
+            if let Some((ref mut dists, ref mut counts)) = distance_buffers {
+                dists[cell_nearest] += radius_m;
+                counts[cell_nearest] = counts[cell_nearest].saturating_add(1);
+            }
+
             match self.desc.deposition {
                 TouchGridDeposition::NearestBin => {
-                    let ix = locate_bin(&self.az_edges, az);
-                    let iy = locate_bin(&self.el_edges, el);
-                    let cell = iy * n_az + ix;
                     for ch in 0..channels {
-                        out[ch * frame_size + cell] += w[ch];
+                        out[ch * frame_size + cell_nearest] += w[ch];
                     }
                 }
                 TouchGridDeposition::Bilinear => {
                     let (ix0, ix1, wx0, wx1) =
-                        bilinear_axis(az, self.half_az, n_az, self.inv_gamma, self.is_uniform);
+                        bilinear_axis(az, self.half_az, n_az, self.warp);
                     let (iy0, iy1, wy0, wy1) =
-                        bilinear_axis(el, self.half_el, n_el, self.inv_gamma, self.is_uniform);
+                        bilinear_axis(el, self.half_el, n_el, self.warp);
                     let w00 = wy0 * wx0;
                     let w01 = wy0 * wx1;
                     let w10 = wy1 * wx0;
@@ -2148,6 +2382,14 @@ impl TouchGridSensor {
                             out[base + c11] += w11 * val;
                         }
                     }
+                }
+            }
+        }
+
+        if let Some((ref mut dists, ref counts)) = distance_buffers {
+            for cell in 0..frame_size {
+                if counts[cell] > 0 {
+                    dists[cell] /= f64::from(counts[cell]);
                 }
             }
         }
@@ -2191,7 +2433,7 @@ fn signed_power(t: f64, exponent: f64, is_unit_exp: bool) -> f64 {
     if t < 0.0_f64 { -mag } else { mag }
 }
 
-fn build_foveal_edges(n_bins: usize, half_fov: f64, gamma: f64, is_uniform: bool) -> Vec<f64> {
+fn build_foveal_edges(n_bins: usize, half_fov: f64, warp: FovealWarp) -> Vec<f64> {
     let mut edges = Vec::with_capacity(n_bins + 1);
     for k in 0..=n_bins {
         let edge = if k == 0 {
@@ -2200,7 +2442,7 @@ fn build_foveal_edges(n_bins: usize, half_fov: f64, gamma: f64, is_uniform: bool
             half_fov
         } else {
             let t = -1.0_f64 + (2.0_f64 * (k as f64)) / (n_bins as f64);
-            half_fov * signed_power(t, gamma, is_uniform)
+            half_fov * warp.forward(t)
         };
         edges.push(edge);
     }
@@ -2229,14 +2471,13 @@ fn bilinear_axis(
     angle: f64,
     half_fov: f64,
     n_bins: usize,
-    inv_gamma: f64,
-    is_uniform: bool,
+    warp: FovealWarp,
 ) -> (usize, usize, f64, f64) {
     if n_bins == 1 {
         return (0, 0, 1.0_f64, 0.0_f64);
     }
     let u = (angle / half_fov).clamp(-1.0_f64, 1.0_f64);
-    let t = signed_power(u, inv_gamma, is_uniform).clamp(-1.0_f64, 1.0_f64);
+    let t = warp.inverse(u).clamp(-1.0_f64, 1.0_f64);
     let max_idx = (n_bins - 1) as f64;
     let coord = (0.5_f64 * (t + 1.0_f64) * (n_bins as f64) - 0.5_f64).clamp(0.0_f64, max_idx);
     let i0 = (coord.floor() as usize).min(n_bins - 1);

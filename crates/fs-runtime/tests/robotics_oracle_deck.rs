@@ -814,3 +814,506 @@ fn oracle_10_coupled_rigid_deformable_rod_shell_solid_and_k7_pneumatic_balloon()
     assert_eq!(flex.flex_positions(1).unwrap(), snap_shell.as_slice());
     assert_eq!(flex.flex_positions(2).unwrap(), snap_solid.as_slice());
 }
+
+#[test]
+fn oracle_11_wave_r3_3_n6_compiler_bounds_attach_replicate_procedural_mesh_pid_and_touch_grid() {
+    use std::collections::BTreeMap;
+    use fs_io::mjcf::{generate_builtin_mesh, parse_mjcf_str};
+    use fs_runtime::robotics_world::{
+        FovealWarp, TouchGridContact, TouchGridSensor, TouchGridTarget,
+    };
+
+    // 1. All 12 procedural builtin mesh generators produce finite non-empty geometry.
+    let builtins: &[(&str, &[f64])] = &[
+        ("plate", &[2.0, 2.0]),
+        ("wedge", &[3.0, 2.0, 1.5]),
+        ("hemisphere", &[2.0]),
+        ("sphere", &[2.0]),
+        ("supersphere", &[4.0, 1.5, 1.5]),
+        ("supertorus", &[8.0, 0.3, 1.0, 1.0]),
+        ("cone", &[8.0, 1.0]),
+        ("grid", &[3.0, 3.0]),
+        ("box", &[2.0, 2.0, 2.0]),
+        ("cylinder", &[8.0]),
+        ("ellipsoid", &[6.0, 4.0]),
+        ("disc", &[8.0]),
+    ];
+    for &(kind, params) in builtins {
+        let (verts, faces) = generate_builtin_mesh(kind, params)
+            .unwrap_or_else(|e| panic!("builtin mesh {kind} failed: {e}"));
+        assert!(!verts.is_empty() && !faces.is_empty(), "empty builtin {kind}");
+        assert!(verts.iter().flatten().all(|v| v.is_finite()));
+    }
+
+    // 2. <compiler boundmass/boundinertia/settotalmass> + procedural sphere collider + <attach> + <replicate axisangle>.
+    let finger_xml = r#"
+<mujoco model="finger_sub">
+  <worldbody>
+    <body name="seg" pos="0 0 0.2">
+      <joint name="fj" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="0.01" diaginertia="1e-6 1e-6 1e-6"/>
+      <geom name="fg" type="sphere" size="0.05"/>
+    </body>
+  </worldbody>
+</mujoco>
+"#;
+    let finger_doc = parse_mjcf_str(finger_xml).expect("parse finger");
+    let main_xml = r#"
+<mujoco model="n6_assembly">
+  <compiler angle="radian" boundmass="0.2" boundinertia="0.002" settotalmass="4.0"/>
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <asset>
+    <mesh name="proc_ball" builtin="sphere" params="2" scale="0.08 0.08 0.08"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" size="2 2 0.1"/>
+    <body name="base" pos="0 0 0.5">
+      <joint name="base_j" type="hinge" axis="0 1 0"/>
+      <inertial pos="0 0 0" mass="0.05" diaginertia="1e-6 1e-6 1e-6"/>
+      <geom name="base_g" type="mesh" mesh="proc_ball"/>
+      <attach model="finger" prefix="left_" suffix="_v1"/>
+    </body>
+    <replicate count="2" offset="0 0 0" axisangle="0 0 1 1.5707963267948966">
+      <body name="peg" pos="0.3 0 0.5">
+        <joint name="pj" type="hinge" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.5" diaginertia="0.01 0.01 0.01"/>
+        <geom name="pg" type="sphere" size="0.05"/>
+      </body>
+    </replicate>
+  </worldbody>
+  <actuator>
+    <plugin name="pid_base" plugin="mujoco.pid" joint="base_j" ctrlrange="-2 2">
+      <config key="kp" value="50"/>
+      <config key="ki" value="10"/>
+      <config key="kd" value="3"/>
+      <config key="imax" value="8"/>
+      <config key="slewmax" value="50"/>
+    </plugin>
+  </actuator>
+  <sensor>
+    <plugin name="tg" plugin="mujoco.sensor.touch_grid" site="pad">
+      <config key="size" value="4 4"/>
+      <config key="fov" value="45 45"/>
+      <config key="gamma" value="0.5"/>
+      <config key="nchannel" value="3"/>
+    </plugin>
+  </sensor>
+</mujoco>
+"#;
+    // Note: pad site missing would refuse; let's include site="pad" on base below.
+    let main_xml = main_xml.replace(
+        "<geom name=\"base_g\" type=\"mesh\" mesh=\"proc_ball\"/>",
+        "<geom name=\"base_g\" type=\"mesh\" mesh=\"proc_ball\"/><site name=\"pad\" pos=\"0 0 -0.08\" size=\"0.02\"/>",
+    );
+
+    // Missing attached model must fail closed.
+    assert!(
+        LoadedRoboticsScene::from_mjcf_default(&main_xml).is_err(),
+        "missing <attach> model must fail closed"
+    );
+
+    // Direct <joint> inside <replicate> must fail closed.
+    let bad_rep_xml = r#"
+<mujoco model="bad_rep">
+  <worldbody>
+    <body name="b" pos="0 0 1">
+      <replicate count="2" offset="0.1 0 0">
+        <joint name="j" type="hinge" axis="0 1 0"/>
+      </replicate>
+      <geom type="sphere" size="0.1" mass="1"/>
+    </body>
+  </worldbody>
+</mujoco>
+"#;
+    assert!(
+        LoadedRoboticsScene::from_mjcf_default(bad_rep_xml).is_err(),
+        "direct <joint> inside <replicate> must fail closed"
+    );
+
+    let mut import_opts = RobotImportOptions::default();
+    import_opts.attached_models = BTreeMap::from([("finger".to_owned(), finger_doc)]);
+    let mut scene = LoadedRoboticsScene::from_mjcf_str(
+        &main_xml,
+        &import_opts,
+        &RoboticsImportOptions::default(),
+    )
+    .expect("load N6 scene with attach + replicate + builtin mesh + pid + touch_grid");
+
+    assert!(scene.link_index_by_name.contains_key("left_seg_v1"));
+    assert!(scene.link_index_by_name.contains_key("peg0"));
+    assert!(scene.link_index_by_name.contains_key("peg1"));
+    let total_mass: f64 = scene
+        .world
+        .model()
+        .links()
+        .iter()
+        .map(|l| l.inertia().mass())
+        .sum();
+    assert!(
+        (total_mass - 4.0).abs() < 1e-9,
+        "settotalmass=4.0 must normalize total mass, got {total_mass}"
+    );
+    assert!(
+        !scene.import_receipt.repaired_inertias.is_empty(),
+        "boundmass/boundinertia clamps must be recorded in receipt"
+    );
+
+    // PID plugin actuator drives base_j toward target 0.5 rad.
+    let qa = scene
+        .world
+        .model()
+        .qpos_adr(*scene.link_index_by_name.get("base").unwrap())
+        .unwrap();
+    for _ in 0..80 {
+        scene.step_ctrl_default(&[0.5]).expect("step pid");
+    }
+    assert!(
+        scene.world.qpos()[qa] > 0.15,
+        "mujoco.pid plugin actuator must drive joint toward target, q={}",
+        scene.world.qpos()[qa]
+    );
+    // Built-in mujoco.sensor.touch_grid evaluates cleanly via evaluate_sensors (4*4*3 = 48 scalars).
+    assert_eq!(scene.sensor_bank.total_dim, 48);
+    let mut s_out = vec![0.0; scene.sensor_bank.total_dim];
+    scene.evaluate_sensors(&mut s_out).expect("eval touch_grid plugin");
+    assert!(s_out.iter().all(|v| v.is_finite()));
+
+    // Quintic foveal touch_grid (gamma in {0, 0.5, 1}) + per-cell mean distance output.
+    for &gamma in &[0.0, 0.5, 1.0] {
+        let tg = TouchGridSensor::from_mujoco_plugin_params(
+            "quintic_pad",
+            TouchGridTarget::Body(1),
+            6,
+            4,
+            [60.0, 45.0],
+            gamma,
+            3,
+        )
+        .expect("build quintic touch grid");
+        assert_eq!(tg.foveal_warp(), FovealWarp::MuJoCoQuintic { gamma });
+        let contact = TouchGridContact {
+            body1_id: 0,
+            body2_id: 1,
+            geom1_id: 0,
+            geom2_id: 1,
+            position_world: [0.0, 0.0, -0.25],
+            normal_world: [0.0, 0.0, 1.0],
+            tangent1_world: [1.0, 0.0, 0.0],
+            tangent2_world: [0.0, 1.0, 0.0],
+            wrench_contact: [12.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let mut grid = vec![0.0; tg.output_len()];
+        let mut dists = vec![0.0; 6 * 4];
+        let rec = tg
+            .eval_into_with_distances(
+                &fs_runtime::tactile::RigidPose::IDENTITY,
+                &[contact],
+                &mut grid,
+                &mut dists,
+            )
+            .expect("eval quintic with dists");
+        assert_eq!(rec.deposited_contact_count, 1);
+        let max_d = dists.iter().copied().fold(0.0_f64, f64::max);
+        assert!(
+            (max_d - 0.25).abs() < 1e-12,
+            "per-cell mean contact distance must equal 0.25 m, got {max_d}"
+        );
+    }
+}
+
+#[test]
+fn oracle_12_wave_r3_3_r1_hot_reload_spec_edit_session_and_sync_copyback() {
+    use fs_ga::{Se3, So3};
+    use fs_io::mjcf::{SpecEditSession, parse_mjcf_str};
+
+    let xml_v1 = r#"
+<mujoco model="r1_hot_reload">
+  <compiler angle="radian"/>
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="2 2 0.1" friction="0.8 0.3 0.01 0.02 0.005"/>
+    <body name="arm" pos="0 0 1">
+      <joint name="j1" type="hinge" axis="0 1 0" ref="0.0"/>
+      <geom name="g1" type="capsule" fromto="0 0 0 0 0 -0.5" size="0.04" mass="1.0"/>
+    </body>
+    <body name="target" mocap="true" pos="0.5 0 0.5">
+      <geom name="tg" type="sphere" size="0.05" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+  <equality>
+    <connect name="eq_pin" body1="arm" anchor="0 0 0" active="true"/>
+  </equality>
+  <actuator>
+    <motor name="m1" joint="j1" gear="1" ctrlrange="-5 5"/>
+  </actuator>
+</mujoco>
+"#;
+    // 1. SpecEditSession undo/redo canonical XML hash invariance.
+    let extra_doc = parse_mjcf_str(
+        r#"
+<mujoco model="extra_sub">
+  <worldbody>
+    <body name="extra_body" pos="1 0 1">
+      <joint name="j2" type="hinge" axis="0 1 0"/>
+      <geom name="g2" type="sphere" size="0.08" mass="0.4"/>
+    </body>
+  </worldbody>
+</mujoco>
+"#,
+    )
+    .expect("parse extra");
+    let extra_body = extra_doc.bodies[0].clone();
+    let doc1 = parse_mjcf_str(xml_v1).expect("parse v1");
+    let mut sess = SpecEditSession::new(doc1.clone());
+    let h0 = sess.canonical_xml_hash();
+    sess.apply(|d| {
+        d.set_body_mass("arm", 2.5)?;
+        d.add_body(None, extra_body.clone())
+    })
+    .expect("edit spec");
+    assert_ne!(sess.canonical_xml_hash(), h0);
+    assert!(sess.undo());
+    assert_eq!(sess.canonical_xml_hash(), h0, "undo must restore exact XML hash");
+    assert!(sess.redo());
+
+    // 2. Untouched-at-t==0 guard (MuJoCo f52d614): adopts new qpos0 before first step.
+    let mut untouched = LoadedRoboticsScene::from_mjcf_default(xml_v1).expect("load untouched");
+    let xml_t0_shift = xml_v1.replace("ref=\"0.0\"", "range=\"0.35 1.5\" limited=\"true\"");
+    let rec_t0 = untouched
+        .recompile_from_mjcf_str_default(&xml_t0_shift)
+        .expect("recompile t==0");
+    assert!(rec_t0.untouched_t0_adopted);
+    assert!(
+        (untouched.world.qpos()[0] - 0.35).abs() < 1e-12,
+        "untouched t==0 guard must adopt new qpos0=0.35, got {}",
+        untouched.world.qpos()[0]
+    );
+
+    // 3. Mid-episode hot-reload migrates surviving joint, mocap, equality active, and ctrl.
+    let mut live = LoadedRoboticsScene::from_mjcf_default(xml_v1).expect("load live");
+    live.world.set_equality_active(0, false).expect("disable eq");
+    live.set_mocap_pose_by_name(
+        "target",
+        Se3::from_parts(So3::identity(), Vec3::new(0.8, 0.1, 0.6)).expect("mocap se3"),
+    )
+    .expect("move mocap");
+    for _ in 0..10 {
+        live.step_ctrl_default(&[3.0]).expect("step live");
+    }
+    let q_saved = live.world.qpos()[0];
+    let v_saved = live.world.qvel()[0];
+    let t_saved = live.world.time_s();
+    assert!(q_saved.abs() > 1e-5);
+
+    let rec_live = live
+        .recompile_from_mjcf_doc(
+            sess.document(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("hot reload live doc");
+    assert!(!rec_live.untouched_t0_adopted);
+    assert_eq!(rec_live.joints_migrated, 1);
+    assert_eq!(rec_live.joints_reset, 1);
+    assert_eq!(rec_live.actuators_migrated, 1);
+    assert_eq!(rec_live.mocaps_migrated, 1);
+    assert_eq!(rec_live.equalities_migrated, 1);
+    assert_eq!(live.world.qpos()[0].to_bits(), q_saved.to_bits());
+    assert_eq!(live.world.qvel()[0].to_bits(), v_saved.to_bits());
+    assert_eq!(live.world.time_s().to_bits(), t_saved.to_bits());
+    assert_eq!(live.world.equality_active(0), Some(false));
+    assert_eq!(live.last_ctrl(), &[3.0]);
+
+    // 4. sync_mjcf_from_live_model preserves ctrl and 5-tuple anisotropic friction.
+    let exported_xml = live.export_mjcf_str(true).expect("export mjcf");
+    assert!(exported_xml.contains("ctrl=\"3\""), "exported keyframe must carry ctrl");
+    let reloaded = LoadedRoboticsScene::from_mjcf_default(&exported_xml).expect("reload exported");
+    let floor_gid = *reloaded.geom_id_by_name.get("floor").unwrap();
+    let fric = reloaded.world.geom_friction(floor_gid).unwrap();
+    assert!((fric[0] - 0.8).abs() < 1e-12 && (fric[1] - 0.3).abs() < 1e-12);
+    assert!((fric[3] - 0.02).abs() < 1e-12 && (fric[4] - 0.005).abs() < 1e-12);
+}
+
+#[test]
+fn oracle_13_wave_r3_3_r3_sensors_and_r5_profiler_camera_and_overlays() {
+    use fs_mbd::articulated::ArticulatedModel;
+    use fs_mbd::sensors::{SensorError, SensorInputs, SensorPlugin, SensorScene, UserSensorCallback};
+    use fs_runtime::robotics_world::{
+        BatchedSceneDiff, CameraInput, DebugCategory, DebugOverlayOptions, DebugScene,
+        ProfilerClock, ViewportCamera, ViewportCameraMode, orthographic_eye,
+    };
+
+    struct FixedClock(std::cell::Cell<f64>);
+    impl ProfilerClock for FixedClock {
+        fn now_s(&self) -> f64 {
+            let v = self.0.get();
+            self.0.set(v + 1.0e-6);
+            v
+        }
+    }
+    struct EchoPlugin;
+    impl SensorPlugin for EchoPlugin {
+        fn evaluate(
+            &self,
+            plugin_id: usize,
+            _model: &ArticulatedModel,
+            _scene: &SensorScene,
+            _inputs: &SensorInputs<'_>,
+            out: &mut [f64],
+        ) -> Result<(), SensorError> {
+            for (i, slot) in out.iter_mut().enumerate() {
+                *slot = (plugin_id as f64) * 10.0 + (i as f64) + 1.0;
+            }
+            Ok(())
+        }
+    }
+    struct EchoUser;
+    impl UserSensorCallback for EchoUser {
+        fn evaluate(
+            &self,
+            user_id: usize,
+            _model: &ArticulatedModel,
+            _scene: &SensorScene,
+            inputs: &SensorInputs<'_>,
+            out: &mut [f64],
+        ) -> Result<(), SensorError> {
+            out[0] = (user_id as f64) + inputs.time_s + 7.5;
+            Ok(())
+        }
+    }
+
+    let xml = r#"
+<mujoco model="r3_r5_scene">
+  <option timestep="0.002" gravity="0 0 -9.81">
+    <flag sleep="enable"/>
+  </option>
+  <asset>
+    <mesh name="zone_cube" builtin="box" params="1 1 1" scale="0.5 0.5 0.5"/>
+  </asset>
+  <worldbody>
+    <geom name="wall" type="box" pos="0 0 -2.0" size="2 2 0.2"/>
+    <camera name="dcam" pos="0 0 0" resolution="2 2" fovy="60"/>
+    <site name="mesh_zone" pos="0 0 1.0" mesh="zone_cube"/>
+    <body name="b_in" pos="0 0 1.0">
+      <joint name="j_in" type="slide" axis="0 0 1"/>
+      <geom name="g_in" type="sphere" size="0.1" mass="1.0"/>
+      <site name="s_ten_b" pos="0 0 0"/>
+    </body>
+    <site name="s_ten_a" pos="0 0 2.0"/>
+  </worldbody>
+  <tendon>
+    <spatial name="spring_t" stiffness="100" springlength="0.5">
+      <site site="s_ten_a"/>
+      <site site="s_ten_b"/>
+    </spatial>
+  </tendon>
+  <sensor>
+    <rangefinder name="cam_rf" camera="dcam" data="dist normal depth"/>
+    <insidesite name="in_mesh" site="mesh_zone" objtype="body" objname="b_in"/>
+    <e_potential name="pe"/>
+    <plugin name="custom_p" plugin="custom.test" dim="2"/>
+    <user name="custom_u" dim="1"/>
+  </sensor>
+</mujoco>
+"#;
+    let mut scene = LoadedRoboticsScene::from_mjcf_default(xml).expect("load R3/R5 scene");
+    // Expected layout: cam_rf (2*2*(1+3+1) = 20) + in_mesh (1) + pe (1) + custom_p (2) + custom_u (1) = 25
+    assert_eq!(scene.sensor_bank.total_dim, 25);
+    let mut out = vec![0.0_f64; 25];
+    scene
+        .evaluate_sensors_with_callbacks(&mut out, Some(&EchoPlugin), Some(&EchoUser), 0.0)
+        .expect("eval R3 sensors");
+
+    // Camera rangefinder hits wall top at z = -1.8 -> optical depth = 1.8 m, normal = [0, 0, +1].
+    for px in 0..4 {
+        let base = px * 5;
+        assert!(out[base] > 1.79 && out[base] < 2.2, "pixel {px} dist={}", out[base]);
+        assert!((out[base + 3] - 1.0).abs() < 1e-6, "wall top normal z=+1");
+        assert!(
+            (out[base + 4] - 1.8).abs() < 1e-6,
+            "pixel {px} optical depth must be 1.8 m, got {}",
+            out[base + 4]
+        );
+    }
+    // Mesh-bounded InsideSite returns 1.0 when b_in is at (0,0,1) inside the 1m cube centered at (0,0,1).
+    assert_eq!(out[20], 1.0, "b_in must be inside SiteShape::Mesh cube");
+    // PotentialEnergy includes gravity (1*9.81*1 = 9.81 J) + tendon spring (0.5 * 100 * (1.0 - 0.5)^2 = 12.5 J)!
+    assert!(
+        (out[21] - (9.81 + 12.5)).abs() < 1e-6,
+        "PotentialEnergy must include tendon spring PE (22.31 J), got {}",
+        out[21]
+    );
+    // Plugin & User callbacks populated deterministically.
+    assert_eq!(&out[22..24], &[1.0, 2.0]);
+    assert!((out[24] - 7.5).abs() < 1e-12);
+
+    // SimProfiler 0-ULP invariance: stepping with profiler enabled vs disabled matches bit-for-bit.
+    let mut unprof = LoadedRoboticsScene::from_mjcf_default(xml).expect("load unprof");
+    let mut prof = LoadedRoboticsScene::from_mjcf_default(xml).expect("load prof");
+    prof.enable_profiler(32);
+    let clock = FixedClock(std::cell::Cell::new(0.001));
+    for _ in 0..5 {
+        unprof.step_ctrl_default(&[]).expect("step unprof");
+        prof.step_ctrl_with_clock(0.002, &[], &clock)
+            .expect("step prof");
+    }
+    assert_eq!(
+        prof.world.qpos().iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        unprof.world.qpos().iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        "SimProfiler must preserve 0-ULP trajectory invariance"
+    );
+    assert_eq!(prof.profiler().unwrap().len(), 5);
+
+    // ViewportCamera + orthographic_eye 100x zoom + BatchedSceneDiff 0-dirty paused + all overlays.
+    let mut cam = ViewportCamera::default();
+    cam.mode = ViewportCameraMode::Free;
+    cam.orthographic = true;
+    let frame0 = cam.camera_frame([0.0; 3], 1.0, 0.01, 50.0);
+    let (initial_eye, zf0) = orthographic_eye(cam.lookat, frame0.forward, [0.0; 3], 1.0, 50.0);
+    for _ in 0..10 {
+        cam.move_with_mouse(
+            &CameraInput {
+                mouse_focus: true,
+                mouse_wheel: 2.0,
+                ..CameraInput::default()
+            },
+            1.0,
+        );
+    }
+    let frame1 = cam.camera_frame([0.0; 3], 1.0, 0.01, 50.0);
+    let (zoomed_eye, zf1) = orthographic_eye(cam.lookat, frame1.forward, [0.0; 3], 1.0, 50.0);
+    assert!(zoomed_eye.iter().all(|v| v.is_finite()) && zf1.is_finite());
+    assert!(initial_eye.iter().all(|v| v.is_finite()) && zf0.is_finite());
+
+    let mut diff = BatchedSceneDiff::new();
+    let hashes = vec![
+        fs_blake3::hash_bytes(b"world0"),
+        fs_blake3::hash_bytes(b"world1"),
+        fs_blake3::hash_bytes(b"world2"),
+    ];
+    assert_eq!(diff.diff_dirty_non_active_worlds(0, 1, false, &hashes), vec![1, 2]);
+    assert!(
+        diff.diff_dirty_non_active_worlds(0, 1, true, &hashes).is_empty(),
+        "paused unchanged scene must emit 0 dirty non-active worlds"
+    );
+
+    let mut dbg = DebugScene::default();
+    let mut opts = DebugOverlayOptions::all();
+    opts.show_cameras = true;
+    prof.world
+        .populate_debug_scene_full(
+            &mut dbg,
+            &opts,
+            &prof.sensor_bank.scene.cameras,
+            None,
+            Some(&prof.sensor_bank.scene),
+            Some(&prof.sensor_bank.bindings),
+            None,
+        )
+        .expect("populate all debug overlays");
+    assert!(dbg.count_by_category(DebugCategory::JointAxis) > 0);
+    assert!(dbg.count_by_category(DebugCategory::ComPlumb) > 0);
+    assert!(dbg.count_by_category(DebugCategory::FrameAxes) > 0);
+    assert!(dbg.count_by_category(DebugCategory::BvhBounds) > 0);
+    assert!(dbg.count_by_category(DebugCategory::Label3d) > 0);
+}

@@ -134,7 +134,8 @@ pub use mjcf::{
     MjcfLimited, MjcfMaterialAsset, MjcfMeshAsset, MjcfMeshInertia, MjcfOption, MjcfParseOptions,
     MjcfPluginInstance, MjcfPose, MjcfSensor, MjcfSensorKind, MjcfSite, MjcfSolRef,
     MjcfSpatialTendonNode, MjcfTendon,
-    MjcfTendonKind, MjcfTextureAsset, TransmissionKind, lookup_mjcf_attribute_dims,
+    ElementKeyMap, MAX_SPEC_EDIT_HISTORY, MjcfTendonKind, MjcfTextureAsset, SpecEditSession,
+    TransmissionKind, generate_builtin_mesh, lookup_mjcf_attribute_dims,
     parse_mjcf_bytes, parse_mjcf_str, parse_mjcf_str_with_options, sensor_output_dims,
 };
 pub use urdf::{

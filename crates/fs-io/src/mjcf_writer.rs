@@ -834,6 +834,12 @@ fn write_mesh_asset(w: &mut XmlWriter, m: &MjcfMeshAsset) -> Result<(), MjcfWrit
     if let Some(mhv) = m.max_hull_vert {
         w.attr_usize("maxhullvert", mhv);
     }
+    if let Some(ref b) = m.builtin {
+        w.attr_str("builtin", b);
+    }
+    if !m.params.is_empty() {
+        w.attr_f64_slice("mesh", "params", &m.params)?;
+    }
     if let Some(ref inst) = m.plugin_instance {
         w.push_str(">\n");
         w.indent(3);
@@ -1158,7 +1164,9 @@ fn write_geom(w: &mut XmlWriter, g: &MjcfGeom, depth: usize) -> Result<(), MjcfW
     if !omit || g.priority != 0 {
         w.attr_i32("priority", g.priority);
     }
-    if !omit || !slice_close(&g.friction, &DEFAULT_GEOM_FRICTION) {
+    if let Some(f5) = g.friction_5tuple {
+        w.attr_f64_slice("geom", "friction", &f5)?;
+    } else if !omit || !slice_close(&g.friction, &DEFAULT_GEOM_FRICTION) {
         w.attr_f64_slice("geom", "friction", &g.friction)?;
     }
     if !omit || !scalar_close(g.solmix, 1.0) {
@@ -1248,6 +1256,9 @@ fn write_site(w: &mut XmlWriter, s: &MjcfSite, depth: usize) -> Result<(), MjcfW
     if let Some(rgba) = s.rgba {
         w.attr_f64_slice("site", "rgba", &rgba)?;
     }
+    if let Some(ref mesh) = s.mesh {
+        w.attr_str("mesh", mesh);
+    }
     w.push_str("/>\n");
     Ok(())
 }
@@ -1288,6 +1299,21 @@ fn write_camera(
     }
     if !omit || c.orthographic {
         w.attr_bool("orthographic", c.orthographic);
+    }
+    if let Some(ss) = c.sensor_size {
+        w.attr_f64_slice("camera", "sensorsize", &ss)?;
+    }
+    if let Some(f) = c.focal {
+        w.attr_f64_slice("camera", "focal", &f)?;
+    }
+    if let Some(fp) = c.focal_pixel {
+        w.attr_f64_slice("camera", "focalpixel", &fp)?;
+    }
+    if let Some(p) = c.principal {
+        w.attr_f64_slice("camera", "principal", &p)?;
+    }
+    if let Some(pp) = c.principal_pixel {
+        w.attr_f64_slice("camera", "principalpixel", &pp)?;
     }
     w.push_str("/>\n");
     Ok(())
@@ -1870,6 +1896,7 @@ fn actuator_tag(kind: MjcfActuatorKind) -> &'static str {
         MjcfActuatorKind::Muscle => "muscle",
         MjcfActuatorKind::Adhesion => "adhesion",
         MjcfActuatorKind::DcMotor => "dcmotor",
+        MjcfActuatorKind::Plugin => "plugin",
     }
 }
 
@@ -2019,7 +2046,28 @@ fn write_actuators(
                 w.attr_f64_slice_dyn(tag, k, vals)?;
             }
         }
-        w.push_str("/>\n");
+        if let Some(ref plug) = a.plugin {
+            w.attr_str("plugin", plug);
+        }
+        if let Some(ref inst) = a.plugin_instance {
+            w.attr_str("instance", inst);
+        }
+        if a.plugin_config.is_empty() {
+            w.push_str("/>\n");
+        } else {
+            w.push_str(">\n");
+            for (k, v) in &a.plugin_config {
+                w.indent(3);
+                w.push_str("<config");
+                w.attr_str("key", k);
+                w.attr_str("value", v);
+                w.push_str("/>\n");
+            }
+            w.indent(2);
+            w.push_str("</");
+            w.push_str(tag);
+            w.push_str(">\n");
+        }
     }
     w.indent(1);
     w.push_str("</actuator>\n");
@@ -2076,6 +2124,7 @@ fn sensor_tag(kind: MjcfSensorKind) -> &'static str {
         MjcfSensorKind::Clock => "clock",
         MjcfSensorKind::Tactile => "tactile",
         MjcfSensorKind::User => "user",
+        MjcfSensorKind::Plugin => "plugin",
     }
 }
 
@@ -2100,10 +2149,18 @@ fn write_sensors(w: &mut XmlWriter, sensors: &[MjcfSensor]) -> Result<(), MjcfWr
             | MjcfSensorKind::Gyro
             | MjcfSensorKind::Force
             | MjcfSensorKind::Torque
-            | MjcfSensorKind::Magnetometer
-            | MjcfSensorKind::Rangefinder => {
+            | MjcfSensorKind::Magnetometer => {
                 if let Some(ref t) = s.target {
                     w.attr_str("site", t);
+                }
+            }
+            MjcfSensorKind::Rangefinder => {
+                if let Some(ref t) = s.target {
+                    if s.objtype.as_deref() == Some("camera") {
+                        w.attr_str("camera", t);
+                    } else {
+                        w.attr_str("site", t);
+                    }
                 }
             }
             MjcfSensorKind::CamProjection => {
@@ -2213,14 +2270,25 @@ fn write_sensors(w: &mut XmlWriter, sensors: &[MjcfSensor]) -> Result<(), MjcfWr
             MjcfSensorKind::EPotential
             | MjcfSensorKind::EKinetic
             | MjcfSensorKind::Clock
-            | MjcfSensorKind::User => {
+            | MjcfSensorKind::User
+            | MjcfSensorKind::Plugin => {
                 if let Some(ref ot) = s.objtype {
                     w.attr_str("objtype", ot);
                 }
                 if let Some(ref on) = s.target {
-                    w.attr_str("objname", on);
+                    if s.kind == MjcfSensorKind::Plugin && s.objtype.is_none() {
+                        w.attr_str("site", on);
+                    } else {
+                        w.attr_str("objname", on);
+                    }
                 }
             }
+        }
+        if let Some(ref plug) = s.plugin {
+            w.attr_str("plugin", plug);
+        }
+        if let Some(ref inst) = s.plugin_instance {
+            w.attr_str("instance", inst);
         }
         if let Some(c) = s.cutoff {
             w.attr_f64(tag, "cutoff", c)?;
@@ -2231,7 +2299,22 @@ fn write_sensors(w: &mut XmlWriter, sensors: &[MjcfSensor]) -> Result<(), MjcfWr
         for (k, v) in &s.extra_attrs {
             w.attr_str(k, v);
         }
-        w.push_str("/>\n");
+        if s.plugin_config.is_empty() {
+            w.push_str("/>\n");
+        } else {
+            w.push_str(">\n");
+            for (k, v) in &s.plugin_config {
+                w.indent(3);
+                w.push_str("<config");
+                w.attr_str("key", k);
+                w.attr_str("value", v);
+                w.push_str("/>\n");
+            }
+            w.indent(2);
+            w.push_str("</");
+            w.push_str(tag);
+            w.push_str(">\n");
+        }
     }
     w.indent(1);
     w.push_str("</sensor>\n");

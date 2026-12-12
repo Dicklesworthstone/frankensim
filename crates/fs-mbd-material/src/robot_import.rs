@@ -37,8 +37,9 @@ use fs_ga::{GaError, Mat3, Quat, Se3, So3, Vec3};
 use fs_io::mjcf::{
     MjcfActuator, MjcfActuatorKind, MjcfActuatorTarget, MjcfBody, MjcfDocument, MjcfEquality,
     MjcfEqualityKind, MjcfError, MjcfGeom, MjcfGeomType, MjcfJoint, MjcfJointType, MjcfKeyframe,
-    MjcfMeshInertia, MjcfOption, MjcfParseOptions, MjcfPose, MjcfSensor, MjcfSensorKind,
-    MjcfSolRef, MjcfSpatialTendonNode, MjcfTendon, MjcfTendonKind, parse_mjcf_str_with_options,
+    MjcfMeshInertia, MjcfOption, MjcfParseOptions, MjcfPluginInstance, MjcfPose, MjcfSensor,
+    MjcfSensorKind, MjcfSolRef, MjcfSpatialTendonNode, MjcfTendon, MjcfTendonKind,
+    generate_builtin_mesh, parse_mjcf_str_with_options,
 };
 use fs_io::urdf::{
     InertiaFromGeom, InferredInertiaRecord, RepairedInertiaRecord, RobotImportReceipt,
@@ -63,8 +64,9 @@ use fs_mbd::articulated::{
 };
 use fs_mbd::sensors::{
     CameraSpec, CollisionTarget, ContactFieldMask, ContactMatchTarget, ContactReduction,
-    ContactSensorConfig, FrameAxis, FrameRef, GeomShape, GeomSpec, RoboticsSensorKind,
-    SensorBinding, SensorError, SensorScene, SiteShape, SiteSpec as SensorSiteSpec,
+    ContactSensorConfig, FrameAxis, FrameRef, GeomShape, GeomSpec, RayDataFieldMask,
+    RoboticsSensorKind, SensorBinding, SensorError, SensorScene, SensorStage, SiteShape,
+    SiteSpec as SensorSiteSpec,
 };
 use fs_qty::{Dimensionless, Length, Time};
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,6 +135,8 @@ pub struct RobotImportOptions {
     pub unilateral_joint_limits: bool,
     /// Active equality constraint row budget (default [`DEFAULT_MAX_EQUALITY_ROWS`]).
     pub max_equality_rows: usize,
+    /// Caller-supplied sub-documents keyed by model name for resolving MJCF `<attach model="..."/>` (`N6`).
+    pub attached_models: BTreeMap<String, MjcfDocument>,
 }
 
 impl Default for RobotImportOptions {
@@ -153,6 +157,7 @@ impl Default for RobotImportOptions {
             floating_root: false,
             unilateral_joint_limits: false,
             max_equality_rows: DEFAULT_MAX_EQUALITY_ROWS,
+            attached_models: BTreeMap::new(),
         }
     }
 }
@@ -492,6 +497,8 @@ pub struct LoweredSite {
     pub size: [f64; 3],
     /// Group ID.
     pub group: i32,
+    /// Optional mesh asset name for `SiteShape::Mesh` (`<site type="mesh" mesh="..."/>`).
+    pub mesh: Option<String>,
 }
 
 /// Camera anchored to its surviving `ArticulatedModel` link (or world / mocap body if `None`).
@@ -516,6 +523,16 @@ pub struct LoweredCamera {
     pub orthographic: bool,
     /// Optional authored sensor resolution `[width, height]` (`<camera resolution="..."/>`).
     pub resolution: Option<[u32; 2]>,
+    /// Optional physical sensor size `[sx, sy]` `[m]` (`sensorsize`).
+    pub sensor_size: Option<[f64; 2]>,
+    /// Optional physical focal length `[fx, fy]` `[m]` (`focal`).
+    pub focal: Option<[f64; 2]>,
+    /// Optional pixel focal length `[fx, fy]` `[px]` (`focalpixel`).
+    pub focal_pixel: Option<[f64; 2]>,
+    /// Optional physical principal point offset `[cx, cy]` `[m]` (`principal`).
+    pub principal: Option<[f64; 2]>,
+    /// Optional pixel principal point offset `[cx, cy]` `[px]` (`principalpixel`).
+    pub principal_pixel: Option<[f64; 2]>,
     /// Tracking mode.
     pub mode: String,
     /// Optional target body name.
@@ -647,6 +664,8 @@ pub struct ImportedRobotModel {
     pub keyframes: Vec<MjcfKeyframe>,
     /// Parsed `<custom>` numeric, text, and tuple metadata (`MjcfCustom::default()` for URDF).
     pub custom: fs_io::mjcf::MjcfCustom,
+    /// Parsed `<extension><plugin><instance>` declarations retained for plugin actuators/sensors (`N6`/`R3`).
+    pub plugin_instances: Vec<MjcfPluginInstance>,
     /// Transformed triangle/point-cloud mesh assets keyed by declared mesh name
     /// (with MJCF `scale`, `refpos`, and `refquat` already applied; used by `<sensor><tactile>`).
     pub meshes: BTreeMap<String, TriangleMeshData>,
@@ -708,6 +727,44 @@ pub struct LoweredTactileSensor {
     pub triangles: Vec<[u32; 3]>,
 }
 
+/// Lowered `<sensor><plugin .../>` descriptor (`N6`/`R3`, e.g. `mujoco.sensor.touch_grid`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoweredPluginSensor {
+    /// Index into [`LoweredSensorBank::bindings`].
+    pub binding_index: usize,
+    /// Zero-based plugin sensor slot passed to [`fs_mbd::sensors::SensorPlugin`].
+    pub plugin_id: usize,
+    /// Sensor name.
+    pub name: String,
+    /// Resolved plugin identifier (e.g. `"mujoco.sensor.touch_grid"`).
+    pub plugin: String,
+    /// Optional `<extension><plugin><instance name="..."/>` name.
+    pub instance: Option<String>,
+    /// Optional resolved mounting site index in [`SensorScene::sites`].
+    pub site_index: Option<usize>,
+    /// Merged `<config key="..." value="..."/>` attributes.
+    pub config: BTreeMap<String, String>,
+    /// Evaluation stage.
+    pub stage: SensorStage,
+    /// Scalar output dimension.
+    pub dim: usize,
+}
+
+/// Lowered `<sensor><user .../>` descriptor (`R3`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoweredUserSensor {
+    /// Index into [`LoweredSensorBank::bindings`].
+    pub binding_index: usize,
+    /// Zero-based user sensor slot passed to [`fs_mbd::sensors::UserSensorCallback`].
+    pub user_id: usize,
+    /// Sensor name.
+    pub name: String,
+    /// Evaluation stage.
+    pub stage: SensorStage,
+    /// Scalar output dimension.
+    pub dim: usize,
+}
+
 /// Contiguous `fs-mbd` sensor bank and companion [`SensorScene`] lowered from [`ImportedRobotModel`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoweredSensorBank {
@@ -719,8 +776,14 @@ pub struct LoweredSensorBank {
     pub total_dim: usize,
     /// Validated attachment tables (sites, primitive geoms, cameras) indexed by [`Self::bindings`].
     pub scene: SensorScene,
+    /// Transformed triangle meshes backing [`SiteShape::Mesh`] entries (`R3`).
+    pub site_meshes: Vec<TriangleMeshData>,
     /// Lowered MJCF `<sensor><tactile>` descriptors aligned by [`LoweredTactileSensor::binding_index`].
     pub tactile_sensors: Vec<LoweredTactileSensor>,
+    /// Lowered MJCF `<sensor><plugin>` descriptors (`N6`/`R3`).
+    pub plugin_sensors: Vec<LoweredPluginSensor>,
+    /// Lowered MJCF `<sensor><user>` descriptors (`R3`).
+    pub user_sensors: Vec<LoweredUserSensor>,
 }
 
 /// Validated simulation keyframe snapshot lowered from [`MjcfKeyframe`].
@@ -1533,6 +1596,7 @@ impl ImportedRobotModel {
     pub fn lower_sensors(&self) -> Result<LoweredSensorBank, ImportError> {
         let mut site_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
         let mut scene_sites = Vec::with_capacity(self.sites.len());
+        let mut site_meshes: Vec<TriangleMeshData> = Vec::new();
         for (idx, s) in self.sites.iter().enumerate() {
             if let Some(name) = s.name.as_deref() {
                 site_idx_by_name.insert(name, idx);
@@ -1613,6 +1677,24 @@ impl ImportedRobotModel {
                         ));
                     }
                 }
+                MjcfGeomType::Mesh => {
+                    let mesh_name = s.mesh.as_deref().ok_or_else(|| {
+                        aux_err(
+                            "sensor",
+                            site_label,
+                            "mesh site requires mesh=\"...\" attribute",
+                        )
+                    })?;
+                    let mesh_data = self.meshes.get(mesh_name).ok_or_else(|| {
+                        ImportError::UnknownReference {
+                            context: "site mesh",
+                            name: mesh_name.to_string(),
+                        }
+                    })?;
+                    let mesh_index = site_meshes.len();
+                    site_meshes.push(mesh_data.clone());
+                    SiteShape::Mesh { mesh_index }
+                }
                 other => {
                     return Err(aux_err(
                         "sensor",
@@ -1689,13 +1771,44 @@ impl ImportedRobotModel {
             } else {
                 c.pose_in_link
             };
+            let res = c.resolution.unwrap_or(DEFAULT_SENSOR_CAMERA_RESOLUTION);
+            let sensor_size = c.sensor_size;
+            let intrinsic = match (c.focal, c.focal_pixel, sensor_size) {
+                (Some(f), _, _) => Some(f),
+                (None, Some([fx_px, fy_px]), Some([sx, sy])) => {
+                    Some([fx_px / f64::from(res[0]) * sx, fy_px / f64::from(res[1]) * sy])
+                }
+                (None, Some(fp), None) => Some(fp),
+                (None, None, _) => None,
+            };
+            let eff_sensor_size = if sensor_size.is_some() {
+                sensor_size
+            } else if c.focal_pixel.is_some() {
+                Some([f64::from(res[0]), f64::from(res[1])])
+            } else {
+                None
+            };
+            let principal = match (c.principal, c.principal_pixel, eff_sensor_size) {
+                (Some(p), _, _) => Some(p),
+                (None, Some([px, py]), Some([sx, sy])) => {
+                    Some([px / f64::from(res[0]) * sx, py / f64::from(res[1]) * sy])
+                }
+                (None, Some(pp), None) => Some(pp),
+                (None, None, _) => None,
+            };
             scene_cameras.push(CameraSpec {
                 body: c.link_index,
                 local_pose,
-                resolution: DEFAULT_SENSOR_CAMERA_RESOLUTION,
-                fovy_deg: c.fovy_rad.to_degrees(),
-                intrinsic: None,
-                sensor_size: None,
+                resolution: res,
+                fovy_deg: if c.orthographic {
+                    c.fovy_rad
+                } else {
+                    c.fovy_rad.to_degrees()
+                },
+                intrinsic,
+                sensor_size: eff_sensor_size,
+                principal,
+                orthographic: c.orthographic,
             });
         }
 
@@ -1920,7 +2033,14 @@ impl ImportedRobotModel {
         let mut bindings = Vec::with_capacity(self.sensors.len());
         let mut names = Vec::with_capacity(self.sensors.len());
         let mut tactile_sensors = Vec::new();
+        let mut plugin_sensors = Vec::new();
+        let mut user_sensors = Vec::new();
         let mut offset = 0usize;
+        let plugin_inst_map: BTreeMap<&str, &MjcfPluginInstance> = self
+            .plugin_instances
+            .iter()
+            .map(|inst| (inst.name.as_str(), inst))
+            .collect();
 
         for (idx, s) in self.sensors.iter().enumerate() {
             let label = s
@@ -2128,9 +2248,36 @@ impl ImportedRobotModel {
                 MjcfSensorKind::EPotential => RoboticsSensorKind::PotentialEnergy,
                 MjcfSensorKind::EKinetic => RoboticsSensorKind::KineticEnergy,
                 MjcfSensorKind::Clock => RoboticsSensorKind::Clock,
-                MjcfSensorKind::Rangefinder => RoboticsSensorKind::Rangefinder {
-                    site: lookup_site(req_target(s, &label, "site")?)?,
-                },
+                MjcfSensorKind::Rangefinder => {
+                    let data_attr = s.extra_attrs.get("data").map(String::as_str);
+                    let data_mask = match data_attr {
+                        Some(raw) => RayDataFieldMask::from_mjcf_data_str(raw)?,
+                        None => RayDataFieldMask::DIST,
+                    };
+                    if s.objtype.as_deref() == Some("camera") {
+                        let cname = req_target(s, &label, "camera")?;
+                        let &camera = cam_idx_by_name.get(cname).ok_or_else(|| {
+                            ImportError::UnknownReference {
+                                context: "rangefinder camera",
+                                name: cname.to_string(),
+                            }
+                        })?;
+                        let res = scene.cameras[camera].resolution;
+                        RoboticsSensorKind::CameraRangefinder {
+                            camera,
+                            width: res[0] as usize,
+                            height: res[1] as usize,
+                            data_mask,
+                        }
+                    } else {
+                        let site = lookup_site(req_target(s, &label, "site")?)?;
+                        if data_attr.is_some() {
+                            RoboticsSensorKind::RangefinderFields { site, data_mask }
+                        } else {
+                            RoboticsSensorKind::Rangefinder { site }
+                        }
+                    }
+                }
                 MjcfSensorKind::InsideSite => {
                     let enclosed = s
                         .extra_attrs
@@ -2340,12 +2487,119 @@ impl ImportedRobotModel {
                         channels: 3,
                     }
                 }
-                other => {
-                    return Err(aux_err(
-                        "sensor",
-                        &label,
-                        format!("sensor kind {other:?} has no direct RoboticsSensorKind lowering"),
-                    ));
+                MjcfSensorKind::Plugin => {
+                    let mut config = BTreeMap::new();
+                    let mut resolved_plugin = s.plugin.clone();
+                    if let Some(ref inst_name) = s.plugin_instance {
+                        let inst = plugin_inst_map.get(inst_name.as_str()).ok_or_else(|| {
+                            ImportError::UnknownReference {
+                                context: "sensor plugin instance",
+                                name: inst_name.clone(),
+                            }
+                        })?;
+                        if resolved_plugin.is_none() {
+                            resolved_plugin = Some(inst.plugin.clone());
+                        }
+                        for (k, v) in &inst.config {
+                            config.insert(k.clone(), v.clone());
+                        }
+                    }
+                    for (k, v) in &s.plugin_config {
+                        config.insert(k.clone(), v.clone());
+                    }
+                    let plugin_name = resolved_plugin.ok_or_else(|| {
+                        aux_err("sensor", &label, "plugin sensor missing plugin identifier")
+                    })?;
+                    let site_index = match s.target.as_deref() {
+                        Some(sname)
+                            if matches!(s.objtype.as_deref(), None | Some("site")) =>
+                        {
+                            Some(lookup_site(sname)?)
+                        }
+                        _ => None,
+                    };
+                    let stage = match s.extra_attrs.get("needstage").map(|v| v.to_ascii_lowercase()) {
+                        Some(ref st) if st == "pos" => SensorStage::Pos,
+                        Some(ref st) if st == "vel" => SensorStage::Vel,
+                        Some(ref st) if st == "acc" => SensorStage::Acc,
+                        _ if plugin_name == "mujoco.sensor.touch_grid" => SensorStage::Acc,
+                        _ => SensorStage::Pos,
+                    };
+                    let dim = if let Some(raw_dim) = s.extra_attrs.get("dim") {
+                        raw_dim.trim().parse::<usize>().map_err(|_| {
+                            aux_err("sensor", &label, format!("invalid plugin sensor dim={raw_dim:?}"))
+                        })?
+                    } else if plugin_name == "mujoco.sensor.touch_grid" {
+                        let nch: usize = config
+                            .get("nchannel")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(1))
+                            .unwrap_or(1);
+                        let sz: Vec<usize> = config
+                            .get("size")
+                            .map(|v| {
+                                v.split_whitespace()
+                                    .filter_map(|t| t.parse::<usize>().ok())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if sz.len() != 2 || sz[0] == 0 || sz[1] == 0 || !(1..=6).contains(&nch) {
+                            return Err(aux_err(
+                                "sensor",
+                                &label,
+                                "mujoco.sensor.touch_grid requires size=\"n_az n_el\" (>=1) and nchannel in 1..=6",
+                            ));
+                        }
+                        sz[0].checked_mul(sz[1])
+                            .and_then(|c| c.checked_mul(nch))
+                            .ok_or_else(|| aux_err("sensor", &label, "touch_grid dim overflow"))?
+                    } else {
+                        1usize
+                    };
+                    let plugin_id = plugin_sensors.len();
+                    let binding_index = bindings.len();
+                    plugin_sensors.push(LoweredPluginSensor {
+                        binding_index,
+                        plugin_id,
+                        name: label.clone(),
+                        plugin: plugin_name,
+                        instance: s.plugin_instance.clone(),
+                        site_index,
+                        config,
+                        stage,
+                        dim,
+                    });
+                    RoboticsSensorKind::Plugin {
+                        plugin_id,
+                        stage,
+                        dim,
+                    }
+                }
+                MjcfSensorKind::User => {
+                    let stage = match s.extra_attrs.get("needstage").map(|v| v.to_ascii_lowercase()) {
+                        Some(ref st) if st == "pos" => SensorStage::Pos,
+                        Some(ref st) if st == "vel" => SensorStage::Vel,
+                        _ => SensorStage::Acc,
+                    };
+                    let dim = match s.extra_attrs.get("dim") {
+                        Some(raw_dim) => raw_dim.trim().parse::<usize>().map_err(|_| {
+                            aux_err("sensor", &label, format!("invalid user sensor dim={raw_dim:?}"))
+                        })?,
+                        None => 1usize,
+                    };
+                    let user_id = user_sensors.len();
+                    let binding_index = bindings.len();
+                    user_sensors.push(LoweredUserSensor {
+                        binding_index,
+                        user_id,
+                        name: label.clone(),
+                        stage,
+                        dim,
+                    });
+                    RoboticsSensorKind::User {
+                        user_id,
+                        stage,
+                        dim,
+                    }
                 }
             };
 
@@ -2362,7 +2616,10 @@ impl ImportedRobotModel {
             names,
             total_dim: offset,
             scene,
+            site_meshes,
             tactile_sensors,
+            plugin_sensors,
+            user_sensors,
         })
     }
 
@@ -2841,6 +3098,7 @@ struct PendingSite {
     site_type: MjcfGeomType,
     size: [f64; 3],
     group: i32,
+    mesh: Option<String>,
 }
 
 #[derive(Clone)]
@@ -2851,6 +3109,11 @@ struct PendingCamera {
     ipd_m: f64,
     orthographic: bool,
     resolution: Option<[u32; 2]>,
+    sensor_size: Option<[f64; 2]>,
+    focal: Option<[f64; 2]>,
+    focal_pixel: Option<[f64; 2]>,
+    principal: Option<[f64; 2]>,
+    principal_pixel: Option<[f64; 2]>,
     mode: String,
     target: Option<String>,
 }
@@ -3240,6 +3503,7 @@ fn emit_node_recursive(
             site_type: s.site_type,
             size: s.size,
             group: s.group,
+            mesh: s.mesh,
         });
     }
     for c in node.cameras {
@@ -3253,6 +3517,11 @@ fn emit_node_recursive(
             ipd_m: c.ipd_m,
             orthographic: c.orthographic,
             resolution: c.resolution,
+            sensor_size: c.sensor_size,
+            focal: c.focal,
+            focal_pixel: c.focal_pixel,
+            principal: c.principal,
+            principal_pixel: c.principal_pixel,
             mode: c.mode,
             target: c.target,
         });
@@ -3461,6 +3730,7 @@ pub fn lower_urdf(
         tendons: Vec::new(),
         keyframes: Vec::new(),
         custom: fs_io::mjcf::MjcfCustom::default(),
+        plugin_instances: Vec::new(),
         meshes: options.meshes.clone(),
         aligned_free_body_iframes: BTreeMap::new(),
         option: MjcfOption::default(),
@@ -3801,6 +4071,16 @@ pub fn lower_mjcf(
     doc: &MjcfDocument,
     options: &RobotImportOptions,
 ) -> Result<ImportedRobotModel, ImportError> {
+    // Resolve any `<attach model="..."/>` directives up front (fail-closed, zero silent drops — `N6`).
+    let resolved_owned;
+    let doc = if doc_has_attaches(doc) {
+        let mut expanded = doc.clone();
+        resolve_mjcf_attaches_recursive(&mut expanded, &options.attached_models, 0)?;
+        resolved_owned = expanded;
+        &resolved_owned
+    } else {
+        doc
+    };
     let carrier_inertia = validate_options(options)?;
     let fuse_static = options.fuse_static.unwrap_or(doc.compiler.fuse_static);
     let ifg = options
@@ -3834,6 +4114,13 @@ pub fn lower_mjcf(
     let mut mesh_asset_map: BTreeMap<&str, &fs_io::mjcf::MjcfMeshAsset> = BTreeMap::new();
     for m in &doc.assets.meshes {
         mesh_asset_map.insert(m.name.as_str(), m);
+        let generated = if m.vertices.is_empty()
+            && let Some(ref builtin) = m.builtin
+        {
+            Some(generate_builtin_mesh(builtin, &m.params)?)
+        } else {
+            None
+        };
         if !m.vertices.is_empty() && !m.faces.is_empty() {
             inline_meshes.insert(
                 m.name.clone(),
@@ -3842,9 +4129,19 @@ pub fn lower_mjcf(
                     triangles: m.faces.clone(),
                 },
             );
+        } else if let Some((ref gv, ref gf)) = generated {
+            inline_meshes.insert(
+                m.name.clone(),
+                TriangleMeshData {
+                    vertices: gv.clone(),
+                    triangles: gf.clone(),
+                },
+            );
         }
         let raw_mesh = if !m.vertices.is_empty() {
             Some((m.vertices.as_slice(), m.faces.as_slice()))
+        } else if let Some((ref gv, ref gf)) = generated {
+            Some((gv.as_slice(), gf.as_slice()))
         } else {
             options
                 .meshes
@@ -3935,6 +4232,7 @@ pub fn lower_mjcf(
             site_type: s.site_type,
             size: s.size,
             group: s.group,
+            mesh: s.mesh.clone(),
         });
     }
     let mut world_cameras = Vec::with_capacity(doc.world_cameras.len());
@@ -3949,6 +4247,11 @@ pub fn lower_mjcf(
             ipd_m: c.ipd_m,
             orthographic: c.orthographic,
             resolution: c.resolution,
+            sensor_size: c.sensor_size,
+            focal: c.focal,
+            focal_pixel: c.focal_pixel,
+            principal: c.principal,
+            principal_pixel: c.principal_pixel,
             mode: c.mode.clone(),
             target: c.target.clone(),
         });
@@ -4050,6 +4353,15 @@ pub fn lower_mjcf(
     for root in roots {
         emit_node_recursive(root, None, &mut state, &mut receipt)?;
     }
+
+    // Enforce `<compiler boundmass="..." boundinertia="..." settotalmass="..."/>` (`N6`).
+    apply_compiler_mass_inertia_overrides(
+        &mut state.links,
+        doc.compiler.bound_mass,
+        doc.compiler.bound_inertia,
+        doc.compiler.set_total_mass,
+        &mut receipt,
+    )?;
 
     for &mocap_name in mocap_map.keys() {
         if state.link_index_by_name.contains_key(mocap_name)
@@ -4599,6 +4911,7 @@ pub fn lower_mjcf(
         tendons: doc.tendons.clone(),
         keyframes: doc.keyframes.clone(),
         custom: doc.custom.clone(),
+        plugin_instances: doc.plugin_instances.clone(),
         meshes: transformed_meshes,
         aligned_free_body_iframes,
         option: doc.option.clone(),
@@ -4714,6 +5027,7 @@ fn collect_mjcf_mocap_subtree<'a>(
             site_type: s.site_type,
             size: s.size,
             group: s.group,
+            mesh: s.mesh.clone(),
         });
     }
     for c in &body.cameras {
@@ -4727,6 +5041,11 @@ fn collect_mjcf_mocap_subtree<'a>(
             ipd_m: c.ipd_m,
             orthographic: c.orthographic,
             resolution: c.resolution,
+            sensor_size: c.sensor_size,
+            focal: c.focal,
+            focal_pixel: c.focal_pixel,
+            principal: c.principal,
+            principal_pixel: c.principal_pixel,
             mode: c.mode.clone(),
             target: c.target.clone(),
         });
@@ -4784,6 +5103,7 @@ fn build_mjcf_node(
             site_type: s.site_type,
             size: s.size,
             group: s.group,
+            mesh: s.mesh.clone(),
         });
     }
     let mut cameras = Vec::with_capacity(body.cameras.len());
@@ -4795,6 +5115,11 @@ fn build_mjcf_node(
             ipd_m: c.ipd_m,
             orthographic: c.orthographic,
             resolution: c.resolution,
+            sensor_size: c.sensor_size,
+            focal: c.focal,
+            focal_pixel: c.focal_pixel,
+            principal: c.principal,
+            principal_pixel: c.principal_pixel,
             mode: c.mode.clone(),
             target: c.target.clone(),
         });
@@ -5221,13 +5546,17 @@ fn lower_mjcf_geom(
         }
     };
     let is_visual = g.contype == 0 && g.conaffinity == 0;
-    let friction = ContactFriction::from_si([
-        g.friction[0],
-        g.friction[0],
-        g.friction[1],
-        g.friction[2],
-        g.friction[2],
-    ]);
+    let friction = if let Some(f5) = g.friction_5tuple {
+        ContactFriction::from_si(f5)
+    } else {
+        ContactFriction::from_si([
+            g.friction[0],
+            g.friction[0],
+            g.friction[1],
+            g.friction[2],
+            g.friction[2],
+        ])
+    };
     let ctx_label = g.name.as_deref().unwrap_or("geom");
     Ok(PendingGeom {
         name: g.name.clone(),
@@ -5753,4 +6082,176 @@ const fn solimp_to_impedance(solimp: [f64; 5]) -> ContactImpedance {
 
 const fn default_impedance() -> ContactImpedance {
     solimp_to_impedance([0.9, 0.95, 0.001, 0.5, 2.0])
+}
+
+fn body_has_attaches(body: &MjcfBody) -> bool {
+    !body.attaches.is_empty() || body.children.iter().any(body_has_attaches)
+}
+
+fn doc_has_attaches(doc: &MjcfDocument) -> bool {
+    !doc.world_attaches.is_empty() || doc.bodies.iter().any(body_has_attaches)
+}
+
+fn resolve_mjcf_attaches_recursive(
+    doc: &mut MjcfDocument,
+    attached_models: &BTreeMap<String, MjcfDocument>,
+    depth: usize,
+) -> Result<(), ImportError> {
+    const MAX_ATTACH_DEPTH: usize = 16;
+    if depth > MAX_ATTACH_DEPTH {
+        return Err(ImportError::InvalidOption(
+            "MJCF <attach> nesting depth exceeded 16 (possible cycle)",
+        ));
+    }
+    let world_attaches = core::mem::take(&mut doc.world_attaches);
+    for att in world_attaches {
+        let mut sub = attached_models
+            .get(&att.model)
+            .ok_or_else(|| ImportError::UnknownReference {
+                context: "attach model",
+                name: att.model.clone(),
+            })?
+            .clone();
+        if doc_has_attaches(&sub) {
+            resolve_mjcf_attaches_recursive(&mut sub, attached_models, depth + 1)?;
+        }
+        doc.attach_subdocument(
+            None,
+            &sub,
+            att.body.as_deref(),
+            att.pose,
+            att.prefix.as_deref(),
+            att.suffix.as_deref(),
+        )?;
+    }
+    // Collect all `(parent_body_name, attaches)` across the body tree before mutating `doc`.
+    fn drain_body_attaches(
+        bodies: &mut [MjcfBody],
+        out: &mut Vec<(String, Vec<fs_io::mjcf::MjcfAttach>)>,
+    ) {
+        for b in bodies {
+            if !b.attaches.is_empty() {
+                out.push((b.name.clone(), core::mem::take(&mut b.attaches)));
+            }
+            drain_body_attaches(&mut b.children, out);
+        }
+    }
+    let mut pending = Vec::new();
+    drain_body_attaches(&mut doc.bodies, &mut pending);
+    for (parent_name, attaches) in pending {
+        for att in attaches {
+            let mut sub = attached_models
+                .get(&att.model)
+                .ok_or_else(|| ImportError::UnknownReference {
+                    context: "attach model",
+                    name: att.model.clone(),
+                })?
+                .clone();
+            if doc_has_attaches(&sub) {
+                resolve_mjcf_attaches_recursive(&mut sub, attached_models, depth + 1)?;
+            }
+            doc.attach_subdocument(
+                Some(&parent_name),
+                &sub,
+                att.body.as_deref(),
+                att.pose,
+                att.prefix.as_deref(),
+                att.suffix.as_deref(),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Enforce MJCF `<compiler boundmass="..." boundinertia="..." settotalmass="..."/>` (`N6`).
+///
+/// Any `boundmass` or `boundinertia` clamp emits an explicit [`RepairedInertiaRecord`]
+/// and monotonically downgrades [`RobotImportReceipt::authority`] to `Estimated`.
+fn apply_compiler_mass_inertia_overrides(
+    links: &mut [Link],
+    bound_mass: f64,
+    bound_inertia: f64,
+    set_total_mass: Option<f64>,
+    receipt: &mut RobotImportReceipt,
+) -> Result<(), ImportError> {
+    if bound_mass > 0.0 || bound_inertia > 0.0 {
+        for link in links.iter_mut() {
+            let si = link.inertia();
+            let orig_m = si.mass();
+            let new_m = if bound_mass > 0.0 && orig_m < bound_mass {
+                bound_mass
+            } else {
+                orig_m
+            };
+            let eig = jacobi_symmetric_3x3(si.inertia_com()).map_err(|source| {
+                ImportError::MeshInertia {
+                    link: link.name().to_string(),
+                    source,
+                }
+            })?;
+            let orig_p = eig.moments;
+            let mut new_p = orig_p;
+            let mut inertia_clamped = false;
+            if bound_inertia > 0.0 {
+                for p in &mut new_p {
+                    if *p < bound_inertia {
+                        *p = bound_inertia;
+                        inertia_clamped = true;
+                    }
+                }
+            }
+            let mass_clamped = new_m != orig_m;
+            if mass_clamped || inertia_clamped {
+                let new_tensor = if inertia_clamped {
+                    // Reconstruct `R * diag(new_p) * R^T` from Jacobi eigenvectors `eig.axes`.
+                    let v = eig.axes.m;
+                    let mut m = [0.0_f64; 9];
+                    for r in 0..3 {
+                        for c in 0..3 {
+                            m[r * 3 + c] = v[r * 3] * new_p[0] * v[c * 3]
+                                + v[r * 3 + 1] * new_p[1] * v[c * 3 + 1]
+                                + v[r * 3 + 2] * new_p[2] * v[c * 3 + 2];
+                        }
+                    }
+                    symmetrize_mat3(Mat3 { m })
+                } else {
+                    si.inertia_com()
+                };
+                let repaired_si = SpatialInertia::new(new_m, si.center_of_mass(), new_tensor)?;
+                link.set_inertia(repaired_si);
+                receipt.repaired_inertias.push(RepairedInertiaRecord {
+                    link_name: link.name().to_string(),
+                    original_principal: orig_p,
+                    repaired_principal: new_p,
+                    policy: "BoundMassInertia",
+                });
+                receipt.authority.downgrade_to_estimated(format!(
+                    "compiler boundmass/boundinertia clamped link '{}' (mass {orig_m} -> {new_m})",
+                    link.name()
+                ));
+            }
+        }
+    }
+    if let Some(target_total) = set_total_mass {
+        if !(target_total.is_finite() && target_total > 0.0) {
+            return Err(ImportError::InvalidOption(
+                "compiler settotalmass must be finite and strictly positive",
+            ));
+        }
+        let current_total: f64 = links.iter().map(|l| l.inertia().mass()).sum();
+        if current_total > 0.0 {
+            let scale = target_total / current_total;
+            for link in links.iter_mut() {
+                let si = link.inertia();
+                let mut m = si.inertia_com().m;
+                for v in &mut m {
+                    *v *= scale;
+                }
+                let scaled_si =
+                    SpatialInertia::new(si.mass() * scale, si.center_of_mass(), Mat3 { m })?;
+                link.set_inertia(scaled_si);
+            }
+        }
+    }
+    Ok(())
 }

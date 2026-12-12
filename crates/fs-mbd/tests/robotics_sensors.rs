@@ -1676,6 +1676,8 @@ fn g0_joint_ball_collision_camera_cutoff_and_exposure() {
             fovy_deg: 90.0,
             intrinsic: None,
             sensor_size: None,
+            principal: None,
+            orthographic: false,
         }],
     };
     scene.validate(&model).expect("scene valid");

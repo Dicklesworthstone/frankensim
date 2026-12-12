@@ -19,7 +19,10 @@ use wasm_bindgen::prelude::*;
 pub mod robotics;
 
 #[cfg(feature = "robotics")]
-pub use robotics::{WasmRoboticsCheckpoint, WasmRoboticsScene};
+pub use robotics::{
+    WasmAssetStore, WasmF32Buffer, WasmF64Buffer, WasmRoboticsCheckpoint, WasmRoboticsScene,
+    WasmRoboticsSceneBatch,
+};
 
 /// Browser / Node `wasm-bindgen` coupled rigid + deformable `<flexcomp>` robotics
 /// surface (`WasmFlexRoboticsScene`, `WasmFlexRoboticsCheckpoint`; opt-in feature

@@ -37,7 +37,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::push_json_str;
 use crate::robotics::{
-    cols_3xnv_to_row_major, parse_sensor_sampling_spec, serialize_custom_data_json,
+    WasmAssetStore, cols_3xnv_to_row_major, parse_sensor_sampling_spec, serialize_custom_data_json,
     serialize_debug_scene_json, serialize_drivetrain_telemetry_json,
     serialize_shared_dc_bus_telemetry_json, spatial_jacobian_to_row_major, validate_flat7_pose,
 };
@@ -147,7 +147,13 @@ pub struct WasmFlexRoboticsScene {
     pacer: StepControl,
     history: VecDeque<(LoadedFlexRoboticsCheckpoint, u64)>,
     history_cursor: usize,
+    history_enabled: bool,
+    history_stride: u32,
+    history_max_frames: usize,
+    history_step_counter: u64,
     sensor_buf: Vec<f64>,
+    link_poses_buf: Vec<f64>,
+    flex_positions_buf: Vec<f64>,
     delayed_sensors: Option<RoboticsSensorBank>,
     delayed_default_sampling: Option<SensorSamplingSpec>,
     debug_scene: DebugScene,
@@ -174,6 +180,11 @@ impl WasmFlexRoboticsScene {
         } else {
             None
         };
+        let mut link_poses_buf = vec![0.0_f64; inner.scene.link_count() * 7];
+        inner
+            .scene
+            .write_link_poses_flat_into(&mut link_poses_buf)
+            .map_err(|e| flex_err("fk-failed", "load", e.to_string()))?;
         let mut history = VecDeque::with_capacity(DEFAULT_WASM_FLEX_HISTORY_FRAMES);
         history.push_back((inner.checkpoint_full(), 0));
         let instance_id = NEXT_FLEX_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
@@ -183,7 +194,13 @@ impl WasmFlexRoboticsScene {
             pacer,
             history,
             history_cursor: 0,
+            history_enabled: true,
+            history_stride: 1,
+            history_max_frames: DEFAULT_WASM_FLEX_HISTORY_FRAMES,
+            history_step_counter: 0,
             sensor_buf: vec![0.0_f64; sensor_dim],
+            link_poses_buf,
+            flex_positions_buf: Vec::new(),
             delayed_sensors,
             delayed_default_sampling: None,
             debug_scene: DebugScene::default(),
@@ -195,6 +212,17 @@ impl WasmFlexRoboticsScene {
             last_total_plastic_dissipated_j: 0.0,
             last_total_yielded_elements: 0,
         })
+    }
+
+    fn refresh_link_poses_cache(&mut self) -> Result<(), String> {
+        let needed = self.inner.scene.link_count() * 7;
+        if self.link_poses_buf.len() != needed {
+            self.link_poses_buf.resize(needed, 0.0);
+        }
+        self.inner
+            .scene
+            .write_link_poses_flat_into(&mut self.link_poses_buf)
+            .map_err(|e| flex_err("fk-failed", "kinematics", e.to_string()))
     }
 
     fn record_delayed_sensors_if_active(&mut self) -> Result<(), String> {
@@ -227,10 +255,18 @@ impl WasmFlexRoboticsScene {
     }
 
     fn record_current_history_frame(&mut self) {
+        if !self.history_enabled || self.history_max_frames == 0 {
+            return;
+        }
+        let stride = u64::from(self.history_stride.max(1));
+        self.history_step_counter = self.history_step_counter.saturating_add(1);
+        if stride > 1 && self.history_step_counter % stride != 0 {
+            return;
+        }
         if self.history_cursor + 1 < self.history.len() {
             self.history.truncate(self.history_cursor + 1);
         }
-        if self.history.len() >= DEFAULT_WASM_FLEX_HISTORY_FRAMES {
+        while self.history.len() >= self.history_max_frames {
             let _ = self.history.pop_front();
         }
         self.history
@@ -240,14 +276,35 @@ impl WasmFlexRoboticsScene {
 
     fn reset_history_to_current(&mut self) {
         self.history.clear();
-        self.history
-            .push_back((self.inner.checkpoint_full(), self.steps));
+        self.history_step_counter = 0;
+        if self.history_enabled && self.history_max_frames > 0 {
+            self.history
+                .push_back((self.inner.checkpoint_full(), self.steps));
+        }
         self.history_cursor = 0;
     }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl WasmFlexRoboticsScene {
+    /// Parse and compile an MJCF XML string with virtual `<include>` XMLs and binary
+    /// mesh/heightfield assets from a [`WasmAssetStore`] (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromMjcfWithAssets))]
+    pub fn from_mjcf_with_assets(
+        xml: &str,
+        entry_dir: &str,
+        assets: &WasmAssetStore,
+    ) -> Result<Self, String> {
+        let inner = LoadedFlexRoboticsScene::from_mjcf_with_virtual_assets(
+            xml,
+            entry_dir,
+            assets.xml_files(),
+            assets.binary_files(),
+        )
+        .map_err(|e| flex_err("mjcf-flex-load-failed", "load", e.to_string()))?;
+        Self::from_loaded(inner)
+    }
+
     /// Parse and compile an MJCF XML string containing articulated bodies and
     /// 2D shell / 3D solid `<flexcomp>` deformables.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromMjcf))]
@@ -777,9 +834,50 @@ impl WasmFlexRoboticsScene {
         self.last_total_reaction_norm_n = rep.total_reaction_norm_n;
         self.last_total_plastic_dissipated_j = rep.total_plastic_dissipated_j;
         self.last_total_yielded_elements = rep.total_yielded_elements;
+        self.refresh_link_poses_cache()?;
         self.record_delayed_sensors_if_active()?;
         self.record_current_history_frame();
         Ok(self.steps)
+    }
+
+    /// Configure deformable scrub-history recording (`enabled`, `stride >= 1`, `max_frames`)
+    /// so browser RL/real-time loops avoid cloning full deformable checkpoints every step (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = configureHistory))]
+    pub fn configure_history(&mut self, enabled: bool, stride: u32, max_frames: usize) {
+        self.history_enabled = enabled;
+        self.history_stride = stride.max(1);
+        self.history_max_frames = max_frames;
+        if !enabled || max_frames == 0 {
+            self.history.clear();
+            self.history_cursor = 0;
+        } else {
+            while self.history.len() > max_frames {
+                let _ = self.history.pop_front();
+                self.history_cursor = self.history_cursor.saturating_sub(1);
+            }
+        }
+    }
+
+    /// Live transactional hot-reload from an edited MJCF XML string (`R1`), migrating both
+    /// rigid state and surviving named `<flexcomp>` positions/velocities/plasticity.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = recompileFromMjcf))]
+    pub fn recompile_from_mjcf(&mut self, xml: &str) -> Result<String, String> {
+        let rec = self
+            .inner
+            .recompile_from_mjcf_str_default(xml)
+            .map_err(|e| flex_err("flex-recompile-failed", "recompile", e.to_string()))?;
+        self.sensor_buf
+            .resize(self.inner.scene.sensor_bank.total_dim, 0.0);
+        self.refresh_link_poses_cache()?;
+        self.reseed_delayed_sensors_if_active()?;
+        self.reset_history_to_current();
+        Ok(format!(
+            "{{\"untouchedT0Adopted\":{},\"jointsMigrated\":{},\"flexcompsMigrated\":{},\"flexcompsReset\":{}}}",
+            rec.rigid.untouched_t0_adopted,
+            rec.rigid.joints_migrated,
+            rec.flexcomps_migrated,
+            rec.flexcomps_reset,
+        ))
     }
 
     /// Advance all `<flexcomp>` deformables, actuators, and rigid bodies by one
@@ -905,6 +1003,7 @@ impl WasmFlexRoboticsScene {
         self.pacer.clear_divergence();
         self.pacer.pause();
         self.clear_step_stats();
+        self.refresh_link_poses_cache()?;
         self.reseed_delayed_sensors_if_active()?;
         Ok(true)
     }
@@ -935,14 +1034,109 @@ impl WasmFlexRoboticsScene {
         self.inner.scene.world.qvel().to_vec()
     }
 
-    /// World-frame poses of every articulated link packed as
+    /// Zero-copy linear-memory pointer to `qpos` (`Float64Array` view, `R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = qposPtr))]
+    #[must_use]
+    pub fn qpos_ptr(&self) -> usize {
+        self.inner.scene.world.qpos().as_ptr() as usize
+    }
+
+    /// Element count of the zero-copy `qpos` view (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = qposLen))]
+    #[must_use]
+    pub fn qpos_len(&self) -> usize {
+        self.inner.scene.world.qpos().len()
+    }
+
+    /// Zero-copy linear-memory pointer to `qvel` (`Float64Array` view, `R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = qvelPtr))]
+    #[must_use]
+    pub fn qvel_ptr(&self) -> usize {
+        self.inner.scene.world.qvel().as_ptr() as usize
+    }
+
+    /// Element count of the zero-copy `qvel` view (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = qvelLen))]
+    #[must_use]
+    pub fn qvel_len(&self) -> usize {
+        self.inner.scene.world.qvel().len()
+    }
+
+    /// Zero-copy linear-memory pointer to cached flat link poses `[px, py, pz, qw, qx, qy, qz, ...]` (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = linkPosesPtr))]
+    #[must_use]
+    pub fn link_poses_ptr(&self) -> usize {
+        self.link_poses_buf.as_ptr() as usize
+    }
+
+    /// Element count (`7 * nlinks()`) of the cached flat link poses view (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = linkPosesLen))]
+    #[must_use]
+    pub fn link_poses_len(&self) -> usize {
+        self.link_poses_buf.len()
+    }
+
+    /// Evaluate all rigid + deformable sensors in place into the linear-memory sensor buffer (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = refreshSensors))]
+    pub fn refresh_sensors(&mut self) -> Result<usize, String> {
+        self.inner
+            .evaluate_sensors(&mut self.sensor_buf)
+            .map_err(|e| flex_err("sensor-eval-failed", "sensors", e.to_string()))?;
+        Ok(self.sensor_buf.len())
+    }
+
+    /// Zero-copy linear-memory pointer to the most recently evaluated sensor vector (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = sensorsPtr))]
+    #[must_use]
+    pub fn sensors_ptr(&self) -> usize {
+        self.sensor_buf.as_ptr() as usize
+    }
+
+    /// Element count of the zero-copy sensor view (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = sensorsLen))]
+    #[must_use]
+    pub fn sensors_len(&self) -> usize {
+        self.sensor_buf.len()
+    }
+
+    /// Populate the internal flat `3 * n_nodes` vertex buffer for `flex_idx` so JS can
+    /// read it zero-copy via `flexPositionsPtr`/`flexPositionsLen` (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = refreshFlexPositionsFlat))]
+    pub fn refresh_flex_positions_flat(&mut self, flex_idx: usize) -> Result<usize, String> {
+        let pts = self.inner.flex_positions(flex_idx).ok_or_else(|| {
+            flex_err(
+                "invalid-flex-index",
+                "query",
+                format!("flex index {flex_idx} out of range"),
+            )
+        })?;
+        self.flex_positions_buf.clear();
+        self.flex_positions_buf.reserve(pts.len() * 3);
+        for p in pts {
+            self.flex_positions_buf.extend_from_slice(p);
+        }
+        Ok(self.flex_positions_buf.len())
+    }
+
+    /// Zero-copy linear-memory pointer to the most recently refreshed flat flex vertex buffer (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexPositionsPtr))]
+    #[must_use]
+    pub fn flex_positions_ptr(&self) -> usize {
+        self.flex_positions_buf.as_ptr() as usize
+    }
+
+    /// Element count (`3 * n_nodes`) of the zero-copy flat flex vertex buffer (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexPositionsLen))]
+    #[must_use]
+    pub fn flex_positions_len(&self) -> usize {
+        self.flex_positions_buf.len()
+    }
+
+    /// Cached world-frame poses of every articulated link packed as
     /// `[px, py, pz, qw, qx, qy, qz, ...]` (`7 * nlinks()`).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = linkPosesFlat))]
     pub fn link_poses_flat(&self) -> Result<Vec<f64>, String> {
-        self.inner
-            .scene
-            .link_poses_flat()
-            .map_err(|e| flex_err("fk-failed", "query", e.to_string()))
+        Ok(self.link_poses_buf.clone())
     }
 
     /// Base segmentation `geom_id` offset assigned to `<flexcomp>` deformables in
@@ -1170,6 +1364,7 @@ impl WasmFlexRoboticsScene {
         self.steps = 0;
         self.pacer.clear_divergence();
         self.clear_step_stats();
+        self.refresh_link_poses_cache()?;
         self.reseed_delayed_sensors_if_active()?;
         self.reset_history_to_current();
         Ok(())
@@ -1184,6 +1379,7 @@ impl WasmFlexRoboticsScene {
         self.steps = 0;
         self.pacer.clear_divergence();
         self.clear_step_stats();
+        self.refresh_link_poses_cache()?;
         self.reseed_delayed_sensors_if_active()?;
         self.reset_history_to_current();
         Ok(())
@@ -1406,6 +1602,46 @@ impl WasmFlexRoboticsScene {
             show_flex_contacts,
             show_flex_pins,
             show_flex_drag,
+            show_plastic_yield: false,
+        };
+        self.inner
+            .populate_debug_scene(&mut self.debug_scene, &opts)
+            .map_err(|e| flex_err("debug-scene-failed", "viz", e.to_string()))?;
+        Ok(serialize_debug_scene_json(&self.debug_scene))
+    }
+
+    /// Variant of [`Self::debug_scene_json`] also enabling the K2/K4 `DebugCategory::PlasticYield`
+    /// permanent-yield triangle heatmap (`R5`).
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = debugSceneJsonWithPlastic))]
+    pub fn debug_scene_json_with_plastic(
+        &mut self,
+        show_contacts: bool,
+        show_inertia_boxes: bool,
+        show_tendons: bool,
+        show_cameras: bool,
+        show_flex_stress: bool,
+        flex_strain_scale: f64,
+        show_flex_contacts: bool,
+        show_flex_pins: bool,
+        show_flex_drag: bool,
+        show_plastic_yield: bool,
+    ) -> Result<String, String> {
+        let opts = FlexDebugOverlayOptions {
+            rigid: DebugOverlayOptions {
+                show_contacts,
+                show_inertia_boxes,
+                show_tendons,
+                show_cameras,
+                ..DebugOverlayOptions::default()
+            },
+            show_flex_stress,
+            flex_strain_scale,
+            flex_stress_alpha: 0.90,
+            show_flex_contacts,
+            show_flex_pins,
+            show_flex_drag,
+            show_plastic_yield,
         };
         self.inner
             .populate_debug_scene(&mut self.debug_scene, &opts)
@@ -2202,6 +2438,7 @@ impl WasmFlexRoboticsScene {
         self.steps = cp.steps;
         self.pacer.clear_divergence();
         self.clear_step_stats();
+        self.refresh_link_poses_cache()?;
         self.reset_history_to_current();
         Ok(())
     }
@@ -3270,5 +3507,58 @@ mod tests {
         );
         assert_eq!(s2.steps(), 0);
         assert_eq!(s2.time_s(), 0.0);
+    }
+
+    #[test]
+    fn wave_r3_3_flex_zero_copy_strided_history_hot_reload_and_plastic_overlay() {
+        let xml = r#"
+<mujoco model="wasm_flex_r3_3">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="2 2 0.1"/>
+    <body name="press" pos="0 0 0.5">
+      <joint name="pz" type="slide" axis="0 0 1"/>
+      <geom name="pgeom" type="box" size="0.1 0.1 0.05" mass="1.0"/>
+    </body>
+    <flexcomp name="clay" type="grid" count="2 2 2" spacing="0.1 0.1 0.1"
+              pos="0 0 0.15" dim="3" mass="0.5" radius="0.01">
+      <elasticity young="5000" poisson="0.3" damping="0.05" yield="0.02"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>
+"#;
+        let mut scene = WasmFlexRoboticsScene::from_mjcf(xml).expect("load flex scene");
+        assert!(scene.qpos_ptr() != 0 && scene.qpos_len() == 1);
+        assert!(scene.link_poses_ptr() != 0 && scene.link_poses_len() == 7);
+
+        scene.configure_history(true, 2, 4);
+        assert_eq!(scene.history_len(), 1);
+        for _ in 0..4 {
+            scene.step_ctrl_default(&[]).expect("step");
+        }
+        assert_eq!(scene.history_len(), 3, "initial + 2 strided frames");
+
+        let n_coords = scene
+            .refresh_flex_positions_flat(0)
+            .expect("refresh flex positions");
+        assert_eq!(n_coords, 8 * 3);
+        assert!(scene.flex_positions_ptr() != 0 && scene.flex_positions_len() == n_coords);
+
+        let before_pts = scene.flex_positions_flat(0).expect("flex pts");
+        let rec_json = scene.recompile_from_mjcf(xml).expect("hot reload flex");
+        assert!(rec_json.contains("\"flexcompsMigrated\":1"));
+        let after_pts = scene.flex_positions_flat(0).expect("flex pts after");
+        assert_eq!(before_pts, after_pts);
+
+        assert!(scene.recompile_from_mjcf("<mujoco><bad").is_err());
+        assert_eq!(
+            scene.flex_positions_flat(0).expect("atomic rollback"),
+            after_pts
+        );
+
+        let dbg = scene
+            .debug_scene_json_with_plastic(true, false, false, false, true, 0.15, true, false, false, true)
+            .expect("debug with plastic");
+        assert!(dbg.starts_with('['));
     }
 }

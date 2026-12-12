@@ -485,6 +485,12 @@ impl CompiledModelSnapshot {
             mocap,
             eq_active: self.equalities.clone(),
             history,
+            qfrc_applied: BTreeMap::new(),
+            xfrc_applied: BTreeMap::new(),
+            jnt_plastic: BTreeMap::new(),
+            tendon_plastic: BTreeMap::new(),
+            flex_plastic: BTreeMap::new(),
+            flex_nodes: BTreeMap::new(),
         }
     }
 
@@ -542,6 +548,29 @@ pub struct KeyedRuntimeState {
     pub eq_active: BTreeMap<String, bool>,
     /// Per-channel delay / history sample buffers (actuators, controllers, sources, probes, sensors).
     pub history: BTreeMap<String, Vec<f64>>,
+    /// Per-joint applied external generalized forces (`nv`).
+    pub qfrc_applied: BTreeMap<String, Vec<f64>>,
+    /// Per-body applied external 6D wrenches `[fx, fy, fz, tx, ty, tz]`.
+    pub xfrc_applied: BTreeMap<String, [f64; 6]>,
+    /// Per-joint permanent plastic yield offsets (`K1`).
+    pub jnt_plastic: BTreeMap<String, f64>,
+    /// Per-tendon permanent plastic yield offsets (`K1`).
+    pub tendon_plastic: BTreeMap<String, f64>,
+    /// Per-flexcomp permanent plastic strain/crease state (`K2`/`K4`).
+    pub flex_plastic: BTreeMap<String, Vec<f64>>,
+    /// Per-flexcomp packed deformable nodal state `[pos | vel]`.
+    pub flex_nodes: BTreeMap<String, Vec<f64>>,
+}
+
+/// Studio hot-reload status classification (MuJoCo `d713558` `ReloadStatusEvent`, `R1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReloadStatus {
+    /// Hot-reload succeeded and migrated live state cleanly.
+    Ok,
+    /// Candidate failed to parse, validate, or admit; live state was rolled back atomically.
+    Failed(String),
+    /// Model layout or incompatible structural change requires a fresh simulation reset.
+    RestartRequired(String),
 }
 
 impl KeyedRuntimeState {
@@ -559,9 +588,31 @@ impl KeyedRuntimeState {
             ("act", &self.act),
             ("ctrl", &self.ctrl),
             ("history", &self.history),
+            ("qfrc_applied", &self.qfrc_applied),
+            ("flex_plastic", &self.flex_plastic),
+            ("flex_nodes", &self.flex_nodes),
         ] {
             for (k, vec) in map {
                 if !vec.iter().all(|x| x.is_finite()) {
+                    return Err(RecompileError::InvalidLiveState {
+                        detail: format!("{map_name}[`{k}`] contains non-finite value"),
+                    });
+                }
+            }
+        }
+        for (k, w) in &self.xfrc_applied {
+            if !w.iter().all(|x| x.is_finite()) {
+                return Err(RecompileError::InvalidLiveState {
+                    detail: format!("xfrc_applied[`{k}`] contains non-finite value"),
+                });
+            }
+        }
+        for (map_name, map) in [
+            ("jnt_plastic", &self.jnt_plastic),
+            ("tendon_plastic", &self.tendon_plastic),
+        ] {
+            for (k, &v) in map {
+                if !v.is_finite() {
                     return Err(RecompileError::InvalidLiveState {
                         detail: format!("{map_name}[`{k}`] contains non-finite value"),
                     });
@@ -591,6 +642,16 @@ impl KeyedRuntimeState {
             && map_vec_bit_eq(&self.act, &other.act)
             && map_vec_bit_eq(&self.ctrl, &other.ctrl)
             && map_vec_bit_eq(&self.history, &other.history)
+            && map_vec_bit_eq(&self.qfrc_applied, &other.qfrc_applied)
+            && map_vec_bit_eq(&self.flex_plastic, &other.flex_plastic)
+            && map_vec_bit_eq(&self.flex_nodes, &other.flex_nodes)
+            && map_bit_eq(&self.xfrc_applied, &other.xfrc_applied, |a, b| slice_bit_eq(a, b))
+            && map_bit_eq(&self.jnt_plastic, &other.jnt_plastic, |a, b| {
+                canon_f64(*a).to_bits() == canon_f64(*b).to_bits()
+            })
+            && map_bit_eq(&self.tendon_plastic, &other.tendon_plastic, |a, b| {
+                canon_f64(*a).to_bits() == canon_f64(*b).to_bits()
+            })
             && map_bit_eq(&self.mocap, &other.mocap, MocapTargetState::bit_eq)
     }
 
@@ -605,6 +666,25 @@ impl KeyedRuntimeState {
         hash_vec_map(b"act_", &self.act, &mut buf);
         hash_vec_map(b"ctrl", &self.ctrl, &mut buf);
         hash_vec_map(b"hist", &self.history, &mut buf);
+        hash_vec_map(b"qfrc", &self.qfrc_applied, &mut buf);
+        hash_vec_map(b"fpla", &self.flex_plastic, &mut buf);
+        hash_vec_map(b"fnod", &self.flex_nodes, &mut buf);
+        buf.extend_from_slice(b"xfrc");
+        buf.extend_from_slice(&(self.xfrc_applied.len() as u64).to_le_bytes());
+        for (k, w) in &self.xfrc_applied {
+            push_str(k, &mut buf);
+            for &c in w {
+                buf.extend_from_slice(&canon_f64(c).to_bits().to_le_bytes());
+            }
+        }
+        for (tag, map) in [(b"jpla", &self.jnt_plastic), (b"tpla", &self.tendon_plastic)] {
+            buf.extend_from_slice(tag);
+            buf.extend_from_slice(&(map.len() as u64).to_le_bytes());
+            for (k, &v) in map {
+                push_str(k, &mut buf);
+                buf.extend_from_slice(&canon_f64(v).to_bits().to_le_bytes());
+            }
+        }
         buf.extend_from_slice(b"mcap");
         buf.extend_from_slice(&(self.mocap.len() as u64).to_le_bytes());
         for (k, m) in &self.mocap {
@@ -1086,6 +1166,34 @@ pub fn recompile_snapshot(
         }
     }
 
+    // Migrate per-joint applied forces & plastic offsets on surviving compatible joints,
+    // per-body external wrenches on surviving parts, and tendon/flex keyed states.
+    let mut qfrc_applied = BTreeMap::new();
+    let mut jnt_plastic = BTreeMap::new();
+    for jname in &preserved_joints {
+        if let Some(new_j) = new_model.joints.get(jname) {
+            if let Some(v) = old_state.qfrc_applied.get(jname)
+                && v.len() == new_j.nv
+            {
+                qfrc_applied.insert(jname.clone(), v.clone());
+            }
+            if let Some(&p) = old_state.jnt_plastic.get(jname) {
+                jnt_plastic.insert(jname.clone(), p);
+            }
+        }
+    }
+    let mut xfrc_applied = BTreeMap::new();
+    for pname in new_model.parts.keys() {
+        if old_model.parts.contains_key(pname)
+            && let Some(&w) = old_state.xfrc_applied.get(pname)
+        {
+            xfrc_applied.insert(pname.clone(), w);
+        }
+    }
+    let tendon_plastic = old_state.tendon_plastic.clone();
+    let flex_plastic = old_state.flex_plastic.clone();
+    let flex_nodes = old_state.flex_nodes.clone();
+
     let next_state = KeyedRuntimeState {
         time_s: old_state.time_s,
         qpos,
@@ -1096,6 +1204,12 @@ pub fn recompile_snapshot(
         mocap,
         eq_active,
         history,
+        qfrc_applied,
+        xfrc_applied,
+        jnt_plastic,
+        tendon_plastic,
+        flex_plastic,
+        flex_nodes,
     };
     let receipt = RecompileReceipt {
         old_plan_digest: old_model.plan_digest,

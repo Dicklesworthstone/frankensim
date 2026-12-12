@@ -88,8 +88,9 @@ use fs_control::perturb::{
     SelectedBodyKinematics, effective_mass_from_inv_trace, paused_free_root_pose_for_child_drag,
 };
 pub use fs_control::sim_control::{
-    DivergenceReason, OuControlNoise, SimControlError, SimHistory, SolverStat, StepControl,
-    WarningStat,
+    DEFAULT_SIM_PROFILER_FRAMES, DivergenceReason, OuControlNoise, ProfilerClock, SimControlError,
+    SimHistory, SimProfiler, SolverStat, StepControl, StepProfile, TimerLedger, TimerStage,
+    TimerStat, WarningStat,
 };
 use fs_alloc::{ArenaConfig, ArenaPool, DualArena};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -97,7 +98,9 @@ use fs_ga::{Mat3, Quat, Se3, So3, Twist, Vec3, Wrench};
 use fs_geom::heightfield::HeightFieldChart;
 use fs_math::det;
 pub use fs_viz::debug_scene::{
-    DebugCategory, DebugPrimitive, DebugPrimitiveKind, DebugScene, DebugSceneError, Rgba,
+    BatchedSceneDiff, CameraInput, DebugCategory, DebugPrimitive, DebugPrimitiveKind, DebugScene,
+    DebugSceneError, MIN_FLY_SPEED, Rgba, ViewportCamera, ViewportCameraFrame, ViewportCameraMode,
+    orthographic_eye,
 };
 use fs_viz::debug_scene::perceptual_heatmap_rgba;
 pub use fs_mbd::articulated::com_frame::InvWeight0;
@@ -165,6 +168,10 @@ use fs_mbd::articulated::{
     ArticulatedError, ArticulatedModel, BaseState, JointKind, JointLimitPolicy, Kinematics,
     SpatialInertia, differentiate_pos_into, integrate_pos_into,
 };
+pub use fs_mbd::sensors::{
+    CameraRangefinderSample, RayDataFieldMask as SensorRayDataFieldMask, SensorPlugin,
+    SiteMeshRef, SiteRaySample, UserSensorCallback,
+};
 use fs_mbd::sensors::{
     CameraSpec, CollisionTarget, GeomShape, GeomSpec, PairDistanceSample, RangefinderSample,
     RoboticsSensorKind, SensorBinding, SensorContact, SensorError, SensorEvalCache, SensorInputs,
@@ -180,7 +187,7 @@ pub use crate::parity::{
 };
 use crate::robotics_sensors::RoboticsSensorBank;
 pub use crate::tactile::{
-    RigidPose as TactileRigidPose, RigidTwist as TactileRigidTwist, SlipReduction,
+    FovealWarp, RigidPose as TactileRigidPose, RigidTwist as TactileRigidTwist, SlipReduction,
     TactileChannelMode, TactileError, TactileEvalConfig, TactileEvalReceipt, TactileScratch,
     TactileTargetGeom, TactileTargetShape, TactileTaxelDescriptor, TactileTaxelSensor,
     TouchGridContact, TouchGridDeposition, TouchGridDescriptor, TouchGridReceipt, TouchGridSensor,
@@ -1313,6 +1320,28 @@ pub struct DebugOverlayOptions {
     pub show_tendons: bool,
     /// Emit camera frustum wireframes when cameras are provided.
     pub show_cameras: bool,
+    /// Emit scalar joint axis arrows (`DebugCategory::JointAxis`, `R5`).
+    pub show_joint_axes: bool,
+    /// Emit whole-body CoM sphere, plumb line, and floor disc (`DebugCategory::ComPlumb`, `R5`).
+    pub show_com_plumb: bool,
+    /// Emit per-joint actuator load gauges (`DebugCategory::ActuatorGauge`, `R5`).
+    pub show_actuator_gauges: bool,
+    /// Emit active 3D pick/drag perturbation spring line (`DebugCategory::PerturbSpring`, `R5`).
+    pub show_perturb_spring: bool,
+    /// Emit bilateral equality anchor spheres and link lines (`DebugCategory::EqualityAnchor`, `R5`).
+    pub show_equality_anchors: bool,
+    /// Emit rangefinder rays when sensor scene/bindings are supplied (`DebugCategory::RangefinderRay`, `R5`).
+    pub show_rangefinder_rays: bool,
+    /// Emit static/dynamic geom AABB wireframes (`DebugCategory::BvhBounds`, `R5`).
+    pub show_bvh_bounds: bool,
+    /// Emit RGB coordinate frame triads on every link (`DebugCategory::FrameAxes`, `R5`).
+    pub show_frame_axes: bool,
+    /// Emit 3D label anchors on links (`DebugCategory::Label3d`, `R5`).
+    pub show_labels_3d: bool,
+    /// Floor elevation `[m]` used for `show_com_plumb` projection (default `0.0`).
+    pub com_plumb_floor_z_m: f64,
+    /// Joint axis & frame triad length `[m]` (default `0.12`).
+    pub axis_length_m: f64,
     /// Contact disc radius `[m]` (default `0.015`).
     pub contact_disc_radius_m: f64,
     /// Force-arrow & 3D friction-cone length scale `[m/N]` (default `0.02`).
@@ -1332,10 +1361,41 @@ impl Default for DebugOverlayOptions {
             show_joint_limits: true,
             show_tendons: true,
             show_cameras: true,
+            show_joint_axes: false,
+            show_com_plumb: false,
+            show_actuator_gauges: false,
+            show_perturb_spring: false,
+            show_equality_anchors: false,
+            show_rangefinder_rays: false,
+            show_bvh_bounds: false,
+            show_frame_axes: false,
+            show_labels_3d: false,
+            com_plumb_floor_z_m: 0.0,
+            axis_length_m: 0.12,
             contact_disc_radius_m: 0.015,
             force_scale_m_per_n: 0.02,
             tendon_radius_m: 0.004,
             camera_clip_m: [0.05, 0.6],
+        }
+    }
+}
+
+impl DebugOverlayOptions {
+    /// Enable every debug overlay layer (including `R5` joint axes, CoM plumb, actuator
+    /// gauges, perturb spring, equality anchors, rangefinders, BVH bounds, frame axes, and labels).
+    #[must_use]
+    pub fn all() -> Self {
+        Self {
+            show_joint_axes: true,
+            show_com_plumb: true,
+            show_actuator_gauges: true,
+            show_perturb_spring: true,
+            show_equality_anchors: true,
+            show_rangefinder_rays: true,
+            show_bvh_bounds: true,
+            show_frame_axes: true,
+            show_labels_3d: true,
+            ..Self::default()
         }
     }
 }
@@ -2100,6 +2160,34 @@ pub struct RoboticsWorld {
     shared_dc_bus: Option<AttachedSharedDcBus>,
     prepared: Option<PreparedSubstep>,
     prepared_contacts_stale: bool,
+    /// Strictly opt-in rolling CPU profiler (kept outside `RoboticsWorldCheckpoint`, `R5`).
+    profiler: Option<SimProfiler>,
+}
+
+/// Optional extended sensor evaluation context supplied to
+/// [`RoboticsWorld::evaluate_sensors_extended`] / [`RoboticsWorld::record_sensor_bank_extended`]
+/// (`R3`: mesh-bounded site zones, flex/extra elastic potential energy, scoped sensor plugins,
+/// and scoped user callbacks).
+#[derive(Default, Clone, Copy)]
+pub struct SensorExtraEval<'a> {
+    /// Triangle-mesh zones indexed by [`SiteShape::Mesh::mesh_index`].
+    pub site_meshes: &'a [SiteMeshRef<'a>],
+    /// Additional elastic potential energy `[J]` (e.g. deformable flex strain energy) added
+    /// on top of rigid gravity, joint springs, and tendon springs in `PotentialEnergy`.
+    pub extra_potential_energy_j: f64,
+    /// Optional scoped [`SensorPlugin`] evaluator (`RoboticsSensorKind::Plugin`).
+    pub plugin_evaluator: Option<&'a dyn SensorPlugin>,
+    /// Optional scoped [`UserSensorCallback`] evaluator (`RoboticsSensorKind::User`).
+    pub user_evaluator: Option<&'a dyn UserSensorCallback>,
+}
+
+/// Owned bundle of precomputed full-scene geometry sensor overrides returned by
+/// `RoboticsWorld::collect_sensor_geometry_overrides`.
+struct SensorGeometryOverrides {
+    pair_overrides: Vec<PairDistanceSample>,
+    rf_overrides: Vec<RangefinderSample>,
+    site_ray_overrides: Vec<SiteRaySample>,
+    camera_rf_bufs: Vec<(usize, SensorRayDataFieldMask, Vec<f64>)>,
 }
 
 impl RoboticsWorld {
@@ -2357,7 +2445,117 @@ impl RoboticsWorld {
             shared_dc_bus: None,
             prepared: None,
             prepared_contacts_stale: false,
+            profiler: None,
         })
+    }
+
+    /// Enable the opt-in rolling [`SimProfiler`] (`R5`, kept completely outside `D2` checkpoints).
+    pub fn enable_profiler(&mut self, capacity: usize) {
+        self.profiler = Some(SimProfiler::with_capacity(capacity));
+    }
+
+    /// Disable and clear the opt-in [`SimProfiler`].
+    pub fn disable_profiler(&mut self) {
+        self.profiler = None;
+    }
+
+    /// Borrow the active opt-in [`SimProfiler`], if enabled.
+    #[must_use]
+    pub const fn profiler(&self) -> Option<&SimProfiler> {
+        self.profiler.as_ref()
+    }
+
+    /// Mutably borrow the active opt-in [`SimProfiler`], if enabled.
+    pub fn profiler_mut(&mut self) -> Option<&mut SimProfiler> {
+        self.profiler.as_mut()
+    }
+
+    /// Advance one physics substep while recording per-stage timings via caller-injected
+    /// `clock` into [`Self::profiler`] when enabled (`0`-ULP identical to [`Self::step`], `R5`).
+    pub fn step_with_clock(
+        &mut self,
+        dt_s: f64,
+        cmd: &WorldCommand,
+        clock: &dyn ProfilerClock,
+    ) -> Result<WorldStepReport, RoboticsWorldError> {
+        let t0 = clock.now_s();
+        let _ = self.prepare_substep(dt_s, cmd)?;
+        let t1 = clock.now_s();
+        let report = self.finish_substep(&[])?;
+        let t2 = clock.now_s();
+        if let Some(ref mut prof) = self.profiler {
+            let prep = (t1 - t0).max(0.0);
+            let solve = (t2 - t1).max(0.0);
+            let total = (t2 - t0).max(0.0);
+            let iters = report
+                .primal_solution
+                .as_ref()
+                .map_or(0, |p| p.receipt.inner_iterations as u32);
+            prof.push_step(StepProfile {
+                time_s: self.time_s,
+                total_s: total,
+                collision_s: prep * 0.5,
+                prepare_s: prep * 0.5,
+                solve_s: solve,
+                other_s: 0.0,
+                dim_dof: self.model.dof_count() as u32,
+                dim_body: self.model.link_count() as u32,
+                dim_constraint: report.contact_count as u32,
+                dim_contact: report.contact_count as u32,
+                dim_iteration: iters,
+                solver_stat: SolverStat::default(),
+            });
+        }
+        Ok(report)
+    }
+
+    /// Compute total elastic potential energy `[J]` stored in passive tendon springs
+    /// (including plastic-shifted rest ranges) at current live tendon lengths (`R3`).
+    #[must_use]
+    pub fn tendon_spring_potential_energy_j(&self) -> f64 {
+        let mut pe = 0.0_f64;
+        for (ti, tendon) in self.tendons.iter().enumerate() {
+            let len = match self.last_tendon_lengths.get(ti).copied() {
+                Some(v) if v.is_finite() => v,
+                _ => continue,
+            };
+            let plastic = self.tendon_plastic.get(ti).copied().unwrap_or(0.0);
+            match tendon.spec().spring {
+                TendonSpringLaw::None => {}
+                TendonSpringLaw::TwoSided {
+                    rest_range,
+                    stiffness,
+                    ..
+                } => {
+                    if stiffness > 0.0 {
+                        let lo = rest_range[0] + plastic;
+                        let hi = rest_range[1] + plastic;
+                        let dl = if len > hi {
+                            len - hi
+                        } else if len < lo {
+                            len - lo
+                        } else {
+                            0.0
+                        };
+                        pe += 0.5 * stiffness * dl * dl;
+                    }
+                }
+                TendonSpringLaw::PullOnlyDampedCable {
+                    rest_length,
+                    stiffness,
+                    ..
+                } => {
+                    if stiffness > 0.0 {
+                        let rest = rest_length + plastic;
+                        if len > rest {
+                            let dl = len - rest;
+                            pe += 0.5 * stiffness * dl * dl;
+                        }
+                    }
+                }
+            }
+        }
+        pe
     }
 
     /// Active simulation world configuration.
@@ -3060,6 +3258,24 @@ impl RoboticsWorld {
         Ok(())
     }
 
+    /// Borrow current elastic-plastic tendon resting-length shifts (`tendon_plastic`, len `ntendon`).
+    #[must_use]
+    pub fn tendon_plastic(&self) -> &[f64] {
+        &self.tendon_plastic
+    }
+
+    /// Atomically replace elastic-plastic tendon resting-length shifts (`len == tendons.len()`).
+    pub fn set_tendon_plastic(&mut self, values: &[f64]) -> Result<(), RoboticsWorldError> {
+        if values.len() != self.tendon_plastic.len() {
+            return Err(RoboticsWorldError::Invalid("tendon_plastic length mismatch"));
+        }
+        if values.iter().any(|v| !v.is_finite()) {
+            return Err(RoboticsWorldError::Invalid("tendon_plastic entries must be finite"));
+        }
+        self.tendon_plastic.copy_from_slice(values);
+        Ok(())
+    }
+
     /// Receipt from the most recently committed elastic-plastic joint return mapping
     /// (`None` if the model has no plastic joints or no substep has committed yet).
     #[must_use]
@@ -3731,6 +3947,39 @@ impl RoboticsWorld {
             .rotate(twist.angular)
             .map_err(|_| RoboticsWorldError::Invalid("non-finite link angular velocity"))?;
         Ok((pose, lin_w, ang_w))
+    }
+
+    /// Write every articulated link's world pose `[px, py, pz, qw, qx, qy, qz]`
+    /// sequentially into `out` (`out.len() == 7 * model.link_count()`) with zero heap
+    /// allocations (reusing `self.art_ws` — `R4` zero-copy render pose stream).
+    pub fn write_link_poses_flat_into(&mut self, out: &mut [f64]) -> Result<(), RoboticsWorldError> {
+        let expected = self.model.link_count() * 7;
+        if out.len() != expected {
+            return Err(RoboticsWorldError::Invalid(
+                "write_link_poses_flat_into output slice length mismatch",
+            ));
+        }
+        let fk = forward_kinematics_into(
+            &self.model,
+            BaseState::stationary(Se3::identity()),
+            &self.qpos,
+            &self.qvel,
+            &mut self.art_ws,
+        )
+        .map_err(RoboticsWorldError::Articulated)?;
+        for (li, pose) in fk.world_from_link.iter().enumerate() {
+            let t = pose.translation();
+            let q = *pose.rotation().as_quat();
+            let base = li * 7;
+            out[base] = t.x;
+            out[base + 1] = t.y;
+            out[base + 2] = t.z;
+            out[base + 3] = q.w;
+            out[base + 4] = q.x;
+            out[base + 5] = q.y;
+            out[base + 6] = q.z;
+        }
+        Ok(())
     }
 
     /// Owning articulated link index of `geom_id`, or `None` for static world / mocap geoms.
@@ -7815,12 +8064,28 @@ impl RoboticsWorld {
 
     /// Populate a backend-neutral headless [`DebugScene`] with all live world overlays
     /// plus optional pinhole camera frustum wireframes from `cameras`.
-    #[allow(clippy::too_many_lines)]
     pub fn populate_debug_scene_with_cameras(
         &mut self,
         scene: &mut DebugScene,
         opts: &DebugOverlayOptions,
         cameras: &[CameraSpec],
+    ) -> Result<(), RoboticsWorldError> {
+        self.populate_debug_scene_full(scene, opts, cameras, None, None, None, None)
+    }
+
+    /// Populate a backend-neutral headless [`DebugScene`] with all live world overlays,
+    /// camera frustums, optional active perturbation spring `(link, &PerturbState)`,
+    /// optional sensor scene + bindings (for rangefinder rays), and optional link labels (`R5`).
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub fn populate_debug_scene_full(
+        &mut self,
+        scene: &mut DebugScene,
+        opts: &DebugOverlayOptions,
+        cameras: &[CameraSpec],
+        perturb: Option<(usize, &PerturbState)>,
+        sensor_scene: Option<&SensorScene>,
+        sensor_bindings: Option<&[SensorBinding]>,
+        link_names: Option<&[String]>,
     ) -> Result<(), RoboticsWorldError> {
         let base = BaseState::stationary(Se3::identity());
         let fk = forward_kinematics_into(
@@ -8040,6 +8305,421 @@ impl RoboticsWorld {
             }
         }
 
+        if opts.show_joint_axes {
+            let axis_len = opts.axis_length_m.max(0.02);
+            let axis_rad = (0.18 * opts.contact_disc_radius_m).max(0.0025);
+            for (li, link) in self.model.links().iter().enumerate() {
+                let s = link.joint().motion_subspace();
+                let (axis_local, color) = match link.joint().kind() {
+                    JointKind::Revolute => (s.angular, [0.22, 0.62, 0.98, 0.95]),
+                    JointKind::Prismatic => (s.linear, [0.22, 0.90, 0.45, 0.95]),
+                    JointKind::Helical => (s.angular, [0.75, 0.38, 0.98, 0.95]),
+                    JointKind::Fixed | JointKind::Ball | JointKind::Free => continue,
+                };
+                let norm = det::sqrt(
+                    axis_local.x * axis_local.x
+                        + axis_local.y * axis_local.y
+                        + axis_local.z * axis_local.z,
+                );
+                if norm <= 1.0e-12 {
+                    continue;
+                }
+                let unit_local =
+                    Vec3::new(axis_local.x / norm, axis_local.y / norm, axis_local.z / norm);
+                let p = link_poses[li].translation();
+                let aw = link_poses[li]
+                    .rotation()
+                    .rotate(unit_local)
+                    .map_err(|_| RoboticsWorldError::Invalid("non-finite joint axis"))?;
+                scene
+                    .push(DebugPrimitive {
+                        category: DebugCategory::JointAxis,
+                        object_id: Some(li as u32),
+                        color,
+                        kind: DebugPrimitiveKind::Arrow {
+                            origin: [p.x, p.y, p.z],
+                            tip: [
+                                p.x + aw.x * axis_len,
+                                p.y + aw.y * axis_len,
+                                p.z + aw.z * axis_len,
+                            ],
+                            radius: axis_rad,
+                        },
+                    })
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        if opts.show_com_plumb {
+            let mut total_mass = 0.0_f64;
+            let mut weighted_com = [0.0_f64; 3];
+            for (li, link) in self.model.links().iter().enumerate() {
+                let m = link.inertia().mass();
+                if m > 0.0 && m.is_finite() {
+                    let c_w = link_poses[li]
+                        .transform_point(link.inertia().center_of_mass())
+                        .map_err(|_| RoboticsWorldError::Invalid("non-finite CoM point"))?;
+                    total_mass += m;
+                    weighted_com[0] += m * c_w.x;
+                    weighted_com[1] += m * c_w.y;
+                    weighted_com[2] += m * c_w.z;
+                }
+            }
+            if total_mass > 0.0 {
+                let com = [
+                    weighted_com[0] / total_mass,
+                    weighted_com[1] / total_mass,
+                    weighted_com[2] / total_mass,
+                ];
+                let mut floor_z = 0.0_f64;
+                for g in &self.geoms {
+                    if g.enabled
+                        && g.link.is_none()
+                        && g.mocap_body.is_none()
+                        && matches!(g.shape, WorldShape::Primitive(ColliderShape::Plane))
+                    {
+                        floor_z = g.local_pose.translation().z;
+                        break;
+                    }
+                }
+                scene
+                    .add_com_plumb(
+                        com,
+                        floor_z,
+                        (0.9 * opts.contact_disc_radius_m).max(0.008),
+                        None,
+                    )
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        if opts.show_actuator_gauges {
+            let gauge_len = opts.axis_length_m.max(0.04);
+            let gauge_rad = (0.35 * opts.contact_disc_radius_m).max(0.004);
+            for (li, link) in self.model.links().iter().enumerate() {
+                if !link.joint().is_scalar() {
+                    continue;
+                }
+                let Some(va) = self.model.dof_index(li) else {
+                    continue;
+                };
+                let frc = self.last_qfrc_actuator.get(va).copied().unwrap_or(0.0);
+                let ratio = if let Some(Some([lo, hi])) = self.joint_actuator_frc_ranges.get(li) {
+                    let cap = lo.abs().max(hi.abs()).max(1.0e-9);
+                    (frc.abs() / cap).clamp(0.0, 1.0)
+                } else {
+                    (frc.abs() / (frc.abs() + 10.0)).clamp(0.0, 1.0)
+                };
+                let p = link_poses[li].translation();
+                let s = link.joint().motion_subspace();
+                let local_dir = match link.joint().kind() {
+                    JointKind::Prismatic => s.linear,
+                    _ => s.angular,
+                };
+                let dn = det::sqrt(
+                    local_dir.x * local_dir.x
+                        + local_dir.y * local_dir.y
+                        + local_dir.z * local_dir.z,
+                );
+                let dir_w = if dn > 1.0e-12 {
+                    link_poses[li]
+                        .rotation()
+                        .rotate(Vec3::new(
+                            local_dir.x / dn,
+                            local_dir.y / dn,
+                            local_dir.z / dn,
+                        ))
+                        .map_err(|_| RoboticsWorldError::Invalid("non-finite gauge axis"))?
+                } else {
+                    Vec3::new(0.0, 0.0, 1.0)
+                };
+                let sign = if frc < 0.0 { -1.0 } else { 1.0 };
+                let half_len = 0.5 * gauge_len * (0.2 + 0.8 * ratio);
+                let ax = [sign * dir_w.x, sign * dir_w.y, sign * dir_w.z];
+                scene
+                    .push(DebugPrimitive {
+                        category: DebugCategory::ActuatorGauge,
+                        object_id: Some(li as u32),
+                        color: perceptual_heatmap_rgba(ratio, 0.92),
+                        kind: DebugPrimitiveKind::Cylinder {
+                            center: [
+                                p.x + ax[0] * half_len,
+                                p.y + ax[1] * half_len,
+                                p.z + ax[2] * half_len,
+                            ],
+                            axis: ax,
+                            radius: gauge_rad,
+                            half_length: half_len,
+                        },
+                    })
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        if opts.show_perturb_spring
+            && let Some((link_idx, ps)) = perturb
+            && ps.mode.is_active()
+            && link_idx < link_poses.len()
+        {
+            let anchor = link_poses[link_idx]
+                .transform_point(Vec3::new(ps.local_pos[0], ps.local_pos[1], ps.local_pos[2]))
+                .map_err(|_| RoboticsWorldError::Invalid("non-finite perturb anchor"))?;
+            let a = [anchor.x, anchor.y, anchor.z];
+            let target = ps.ref_sel_pos;
+            scene
+                .push(DebugPrimitive {
+                    category: DebugCategory::PerturbSpring,
+                    object_id: Some(link_idx as u32),
+                    color: [1.0, 0.45, 0.15, 0.95],
+                    kind: DebugPrimitiveKind::Arrow {
+                        origin: a,
+                        tip: target,
+                        radius: (0.25 * opts.contact_disc_radius_m).max(0.003),
+                    },
+                })
+                .map_err(RoboticsWorldError::DebugScene)?;
+        }
+
+        if opts.show_equality_anchors {
+            let anchor_rad = (0.45 * opts.contact_disc_radius_m).max(0.004);
+            let active = self.equalities.eq_active();
+            for (ei, eq) in self.equalities.constraints().iter().enumerate() {
+                if !active.get(ei).copied().unwrap_or(true) {
+                    continue;
+                }
+                let endpoints = match eq {
+                    EqualityConstraint::Connect {
+                        link_a,
+                        anchor_a,
+                        link_b,
+                        anchor_b,
+                    }
+                    | EqualityConstraint::Weld {
+                        link_a,
+                        anchor_a,
+                        link_b,
+                        anchor_b,
+                        ..
+                    }
+                    | EqualityConstraint::Distance {
+                        link_a,
+                        anchor_a,
+                        link_b,
+                        anchor_b,
+                        ..
+                    } => {
+                        if *link_a >= link_poses.len() {
+                            None
+                        } else {
+                            let pa = link_poses[*link_a].transform_point(*anchor_a).map_err(|_| {
+                                RoboticsWorldError::Invalid("non-finite equality anchor_a")
+                            })?;
+                            let pb = match link_b {
+                                Some(lb) if *lb < link_poses.len() => link_poses[*lb]
+                                    .transform_point(*anchor_b)
+                                    .map_err(|_| {
+                                        RoboticsWorldError::Invalid("non-finite equality anchor_b")
+                                    })?,
+                                None => *anchor_b,
+                                Some(_) => continue,
+                            };
+                            Some(([pa.x, pa.y, pa.z], [pb.x, pb.y, pb.z]))
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some((pa, pb)) = endpoints {
+                    let eq_color = [0.95, 0.30, 0.85, 0.92];
+                    scene
+                        .push(DebugPrimitive {
+                            category: DebugCategory::EqualityAnchor,
+                            object_id: Some(ei as u32),
+                            color: eq_color,
+                            kind: DebugPrimitiveKind::Sphere {
+                                center: pa,
+                                radius: anchor_rad,
+                            },
+                        })
+                        .map_err(RoboticsWorldError::DebugScene)?;
+                    scene
+                        .push(DebugPrimitive {
+                            category: DebugCategory::EqualityAnchor,
+                            object_id: Some(ei as u32),
+                            color: eq_color,
+                            kind: DebugPrimitiveKind::Sphere {
+                                center: pb,
+                                radius: anchor_rad,
+                            },
+                        })
+                        .map_err(RoboticsWorldError::DebugScene)?;
+                    scene
+                        .push(DebugPrimitive {
+                            category: DebugCategory::EqualityAnchor,
+                            object_id: Some(ei as u32),
+                            color: eq_color,
+                            kind: DebugPrimitiveKind::Line { start: pa, end: pb },
+                        })
+                        .map_err(RoboticsWorldError::DebugScene)?;
+                }
+            }
+        }
+
+        if opts.show_rangefinder_rays
+            && let (Some(s_scene), Some(s_bindings)) = (sensor_scene, sensor_bindings)
+        {
+            self.ensure_hull_ray_bvhs()?;
+            let (ray_geoms, _slot_to_gid) = self.build_ray_geoms(&link_poses)?;
+            let mut ws = MultiRayWorkspace::with_capacity(ray_geoms.len());
+            let mut ray_out = MultiRayOutput::with_capacity(1, RayDataFieldMask::DIST);
+            for (bi, b) in s_bindings.iter().enumerate() {
+                let site_id = match b.kind {
+                    RoboticsSensorKind::Rangefinder { site }
+                    | RoboticsSensorKind::RangefinderFields { site, .. } => site,
+                    _ => continue,
+                };
+                let Some(s) = s_scene.sites.get(site_id) else {
+                    continue;
+                };
+                let site_pose = match s.body {
+                    None => s.local_pose,
+                    Some(li) if li < link_poses.len() => link_poses[li]
+                        .compose(s.local_pose)
+                        .map_err(|_| RoboticsWorldError::Invalid("non-finite site pose"))?,
+                    Some(_) => continue,
+                };
+                let o = site_pose.translation();
+                let rm = site_pose.rotation().matrix();
+                let origin_w = [o.x, o.y, o.z];
+                let dir_w = [rm.m[2], rm.m[5], rm.m[8]];
+                let cutoff = b.cutoff.filter(|c| c.is_finite() && *c > 0.0).unwrap_or(5.0);
+                let ray_opts = MultiRayOptions {
+                    include_static: s.body.is_some(),
+                    exclude_body: s.body.map(|li| (li + 1) as u32),
+                    cutoff,
+                    field_mask: RayDataFieldMask::DIST,
+                    ..MultiRayOptions::DEFAULT
+                };
+                query_multi_ray(
+                    &ray_geoms,
+                    origin_w,
+                    &[dir_w],
+                    &ray_opts,
+                    &mut ws,
+                    &mut ray_out,
+                )
+                .map_err(RoboticsWorldError::RayBatch)?;
+                let hit = ray_out
+                    .geom_ids()
+                    .first()
+                    .copied()
+                    .unwrap_or(-1)
+                    >= 0;
+                let dist = if hit {
+                    ray_out.distance(0).filter(|d| d.is_finite() && *d >= 0.0).unwrap_or(cutoff)
+                } else {
+                    cutoff
+                };
+                let end = [
+                    origin_w[0] + dir_w[0] * dist,
+                    origin_w[1] + dir_w[1] * dist,
+                    origin_w[2] + dir_w[2] * dist,
+                ];
+                let ray_color = if hit {
+                    [1.0, 0.25, 0.25, 0.90]
+                } else {
+                    [0.35, 0.90, 0.35, 0.65]
+                };
+                scene
+                    .push(DebugPrimitive {
+                        category: DebugCategory::RangefinderRay,
+                        object_id: Some(bi as u32),
+                        color: ray_color,
+                        kind: DebugPrimitiveKind::Line {
+                            start: origin_w,
+                            end,
+                        },
+                    })
+                    .map_err(RoboticsWorldError::DebugScene)?;
+                if hit {
+                    scene
+                        .push(DebugPrimitive {
+                            category: DebugCategory::RangefinderRay,
+                            object_id: Some(bi as u32),
+                            color: [1.0, 0.15, 0.15, 0.95],
+                            kind: DebugPrimitiveKind::Sphere {
+                                center: end,
+                                radius: (0.40 * opts.contact_disc_radius_m).max(0.003),
+                            },
+                        })
+                        .map_err(RoboticsWorldError::DebugScene)?;
+                }
+            }
+        }
+
+        if opts.show_bvh_bounds {
+            for (gid, g) in self.geoms.iter().enumerate() {
+                if !g.enabled {
+                    continue;
+                }
+                let world_pose = self.geom_world_pose_with_links(gid, &link_poses)?;
+                let cpose = se3_to_collider_pose(world_pose)?;
+                let bounds =
+                    GeomLocalBounds::from_shape_in_body_frame(&g.shape.as_sap_shape(), &cpose);
+                if bounds.is_infinite() {
+                    continue;
+                }
+                let color = if g.link.is_none() && g.mocap_body.is_none() {
+                    [0.45, 0.72, 0.95, 0.65]
+                } else {
+                    [0.95, 0.78, 0.25, 0.75]
+                };
+                scene
+                    .add_aabb_wireframe(
+                        bounds.min(),
+                        bounds.max(),
+                        color,
+                        DebugCategory::BvhBounds,
+                        Some(gid as u32),
+                    )
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        if opts.show_frame_axes {
+            let axis_len = opts.axis_length_m.max(0.01);
+            let axis_rad = (0.14 * opts.contact_disc_radius_m).max(0.002);
+            for (li, pose) in link_poses.iter().enumerate() {
+                let p = pose.translation();
+                let rm = pose.rotation().matrix();
+                let axes = [
+                    [rm.m[0], rm.m[3], rm.m[6]],
+                    [rm.m[1], rm.m[4], rm.m[7]],
+                    [rm.m[2], rm.m[5], rm.m[8]],
+                ];
+                scene
+                    .add_frame_axes([p.x, p.y, p.z], axes, axis_len, axis_rad, Some(li as u32))
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
+        if opts.show_labels_3d {
+            let _ = link_names;
+            for (li, pose) in link_poses.iter().enumerate() {
+                let p = pose.translation();
+                scene
+                    .push(DebugPrimitive {
+                        category: DebugCategory::Label3d,
+                        object_id: Some(li as u32),
+                        color: [0.96, 0.96, 0.98, 0.95],
+                        kind: DebugPrimitiveKind::Label3d {
+                            position: [p.x, p.y, p.z + 0.03],
+                            code: li as u32,
+                        },
+                    })
+                    .map_err(RoboticsWorldError::DebugScene)?;
+            }
+        }
+
         Ok(())
     }
 
@@ -8079,6 +8759,31 @@ impl RoboticsWorld {
         )
     }
 
+    /// Evaluate one stage (`Pos`, `Vel`, or `Acc`) of `fs_mbd::sensors` with optional
+    /// geom/mocap maps and extended `R3` context (`site_meshes`, extra elastic potential
+    /// energy, scoped `SensorPlugin`, and scoped `UserSensorCallback`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_sensors_extended(
+        &mut self,
+        scene: &SensorScene,
+        bindings: &[SensorBinding],
+        stage: SensorStage,
+        sensor_geom_to_world_geom: Option<&[Option<usize>]>,
+        site_to_mocap_body: Option<&[Option<usize>]>,
+        extra: &SensorExtraEval<'_>,
+        out: &mut [f64],
+    ) -> Result<usize, RoboticsWorldError> {
+        self.evaluate_sensors_with_maps_impl(
+            scene,
+            bindings,
+            stage,
+            sensor_geom_to_world_geom,
+            site_to_mocap_body,
+            extra,
+            out,
+        )
+    }
+
     #[cfg(feature = "robotics-import")]
     pub(crate) fn evaluate_sensors_with_geom_and_mocap_map(
         &mut self,
@@ -8095,6 +8800,7 @@ impl RoboticsWorld {
             stage,
             sensor_geom_to_world_geom,
             site_to_mocap_body,
+            &SensorExtraEval::default(),
             out,
         )
     }
@@ -8115,10 +8821,12 @@ impl RoboticsWorld {
             stage,
             sensor_geom_to_world_geom,
             site_to_mocap_body,
+            &SensorExtraEval::default(),
             out,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn evaluate_sensors_with_maps_impl(
         &mut self,
         scene: &SensorScene,
@@ -8126,6 +8834,7 @@ impl RoboticsWorld {
         stage: SensorStage,
         sensor_geom_to_world_geom: Option<&[Option<usize>]>,
         site_to_mocap_body: Option<&[Option<usize>]>,
+        extra: &SensorExtraEval<'_>,
         out: &mut [f64],
     ) -> Result<usize, RoboticsWorldError> {
         let base = BaseState::stationary(Se3::identity());
@@ -8149,7 +8858,7 @@ impl RoboticsWorld {
             self.config.gravity_world[1],
             self.config.gravity_world[2],
         );
-        let (pair_overrides, rf_overrides) = if stage == SensorStage::Pos {
+        let overrides = if stage == SensorStage::Pos {
             self.collect_sensor_geometry_overrides(
                 scene,
                 bindings,
@@ -8160,8 +8869,22 @@ impl RoboticsWorld {
                 site_to_mocap_body,
             )?
         } else {
-            (Vec::new(), Vec::new())
+            SensorGeometryOverrides {
+                pair_overrides: Vec::new(),
+                rf_overrides: Vec::new(),
+                site_ray_overrides: Vec::new(),
+                camera_rf_bufs: Vec::new(),
+            }
         };
+        let cam_rf_refs: Vec<CameraRangefinderSample<'_>> = overrides
+            .camera_rf_bufs
+            .iter()
+            .map(|(cam, mask, buf)| CameraRangefinderSample {
+                camera: *cam,
+                data_mask: *mask,
+                packed: buf.as_slice(),
+            })
+            .collect();
         let sensor_contacts = build_sensor_contacts(&self.last_contacts);
         let mut inputs = SensorInputs::minimal(
             self.time_s,
@@ -8198,8 +8921,20 @@ impl RoboticsWorld {
             }
         }
         inputs.tendon_wrenches = &spatial_tendon_wrenches;
-        inputs.pair_distance_overrides = &pair_overrides;
-        inputs.rangefinder_overrides = &rf_overrides;
+        inputs.pair_distance_overrides = &overrides.pair_overrides;
+        inputs.rangefinder_overrides = &overrides.rf_overrides;
+        inputs.site_ray_overrides = &overrides.site_ray_overrides;
+        inputs.camera_rangefinder_overrides = &cam_rf_refs;
+        inputs.site_meshes = extra.site_meshes;
+        inputs.extra_potential_energy_j =
+            self.tendon_spring_potential_energy_j() + extra.extra_potential_energy_j;
+        inputs.tree_awake = if self.config.enable_sleep {
+            &self.tree_awake
+        } else {
+            &[]
+        };
+        inputs.plugin_evaluator = extra.plugin_evaluator;
+        inputs.user_evaluator = extra.user_evaluator;
         evaluate_stage(
             &self.model,
             scene,
@@ -8235,7 +8970,36 @@ impl RoboticsWorld {
         sensor_geom_to_world_geom: Option<&[Option<usize>]>,
         bank: &mut RoboticsSensorBank,
     ) -> Result<usize, RoboticsWorldError> {
-        self.record_sensor_bank_with_maps_impl(scene, bindings, sensor_geom_to_world_geom, None, bank)
+        self.record_sensor_bank_with_maps_impl(
+            scene,
+            bindings,
+            sensor_geom_to_world_geom,
+            None,
+            &SensorExtraEval::default(),
+            bank,
+        )
+    }
+
+    /// Variant of [`Self::record_sensor_bank`] supplying extended `R3` sensor context
+    /// (`site_meshes`, extra elastic potential energy, scoped `SensorPlugin`, `UserSensorCallback`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_sensor_bank_extended(
+        &mut self,
+        scene: &SensorScene,
+        bindings: &[SensorBinding],
+        sensor_geom_to_world_geom: Option<&[Option<usize>]>,
+        site_to_mocap_body: Option<&[Option<usize>]>,
+        extra: &SensorExtraEval<'_>,
+        bank: &mut RoboticsSensorBank,
+    ) -> Result<usize, RoboticsWorldError> {
+        self.record_sensor_bank_with_maps_impl(
+            scene,
+            bindings,
+            sensor_geom_to_world_geom,
+            site_to_mocap_body,
+            extra,
+            bank,
+        )
     }
 
     #[cfg(feature = "robotics-import")]
@@ -8252,21 +9016,28 @@ impl RoboticsWorld {
             bindings,
             sensor_geom_to_world_geom,
             site_to_mocap_body,
+            &SensorExtraEval::default(),
             bank,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_sensor_bank_with_maps_impl(
         &mut self,
         scene: &SensorScene,
         bindings: &[SensorBinding],
         sensor_geom_to_world_geom: Option<&[Option<usize>]>,
         site_to_mocap_body: Option<&[Option<usize>]>,
+        extra: &SensorExtraEval<'_>,
         bank: &mut RoboticsSensorBank,
     ) -> Result<usize, RoboticsWorldError> {
         let width = bank.total_dim();
-        self.sensor_raw_buf.resize(width, 0.0);
-        self.sensor_raw_buf.fill(0.0);
+        if self.sensor_raw_buf.len() != width {
+            self.sensor_raw_buf.resize(width, 0.0);
+            self.sensor_raw_buf.fill(0.0);
+        } else if !self.config.enable_sleep {
+            self.sensor_raw_buf.fill(0.0);
+        }
 
         let base = BaseState::stationary(Se3::identity());
         let fk = forward_kinematics_into(
@@ -8287,7 +9058,7 @@ impl RoboticsWorld {
             self.config.gravity_world[1],
             self.config.gravity_world[2],
         );
-        let (pair_overrides, rf_overrides) = self.collect_sensor_geometry_overrides(
+        let overrides = self.collect_sensor_geometry_overrides(
             scene,
             bindings,
             base,
@@ -8296,6 +9067,15 @@ impl RoboticsWorld {
             sensor_geom_to_world_geom,
             site_to_mocap_body,
         )?;
+        let cam_rf_refs: Vec<CameraRangefinderSample<'_>> = overrides
+            .camera_rf_bufs
+            .iter()
+            .map(|(cam, mask, buf)| CameraRangefinderSample {
+                camera: *cam,
+                data_mask: *mask,
+                packed: buf.as_slice(),
+            })
+            .collect();
         let sensor_contacts = build_sensor_contacts(&self.last_contacts);
         let mut inputs = SensorInputs::minimal(
             self.time_s,
@@ -8332,8 +9112,20 @@ impl RoboticsWorld {
             }
         }
         inputs.tendon_wrenches = &spatial_tendon_wrenches;
-        inputs.pair_distance_overrides = &pair_overrides;
-        inputs.rangefinder_overrides = &rf_overrides;
+        inputs.pair_distance_overrides = &overrides.pair_overrides;
+        inputs.rangefinder_overrides = &overrides.rf_overrides;
+        inputs.site_ray_overrides = &overrides.site_ray_overrides;
+        inputs.camera_rangefinder_overrides = &cam_rf_refs;
+        inputs.site_meshes = extra.site_meshes;
+        inputs.extra_potential_energy_j =
+            self.tendon_spring_potential_energy_j() + extra.extra_potential_energy_j;
+        inputs.tree_awake = if self.config.enable_sleep {
+            &self.tree_awake
+        } else {
+            &[]
+        };
+        inputs.plugin_evaluator = extra.plugin_evaluator;
+        inputs.user_evaluator = extra.user_evaluator;
         for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
             evaluate_stage(
                 &self.model,
@@ -8350,6 +9142,7 @@ impl RoboticsWorld {
             .map_err(RoboticsWorldError::SensorBank)
     }
 
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn collect_sensor_geometry_overrides(
         &mut self,
         scene: &SensorScene,
@@ -8359,20 +9152,29 @@ impl RoboticsWorld {
         kin: &Kinematics,
         sensor_geom_to_world_geom: Option<&[Option<usize>]>,
         site_to_mocap_body: Option<&[Option<usize>]>,
-    ) -> Result<(Vec<PairDistanceSample>, Vec<RangefinderSample>), RoboticsWorldError> {
+    ) -> Result<SensorGeometryOverrides, RoboticsWorldError> {
         let mut need_pair_dist = false;
         let mut need_rangefinder = false;
+        let mut need_rf_fields = false;
+        let mut need_camera_rf = false;
         for b in bindings {
             match b.kind {
                 RoboticsSensorKind::GeomDist { .. }
                 | RoboticsSensorKind::GeomNormal { .. }
                 | RoboticsSensorKind::GeomFromTo { .. } => need_pair_dist = true,
                 RoboticsSensorKind::Rangefinder { .. } => need_rangefinder = true,
+                RoboticsSensorKind::RangefinderFields { .. } => need_rf_fields = true,
+                RoboticsSensorKind::CameraRangefinder { .. } => need_camera_rf = true,
                 _ => {}
             }
         }
-        if !need_pair_dist && !need_rangefinder {
-            return Ok((Vec::new(), Vec::new()));
+        if !need_pair_dist && !need_rangefinder && !need_rf_fields && !need_camera_rf {
+            return Ok(SensorGeometryOverrides {
+                pair_overrides: Vec::new(),
+                rf_overrides: Vec::new(),
+                site_ray_overrides: Vec::new(),
+                camera_rf_bufs: Vec::new(),
+            });
         }
 
         let identity_map = sensor_geom_to_world_geom.is_none()
@@ -8405,27 +9207,53 @@ impl RoboticsWorld {
             }
         };
 
-        // 1. Full-scene rangefinder overrides across all 7 WorldShape variants.
+        // 1. Full-scene rangefinder, RangefinderFields, and CameraRangefinder overrides
+        //    across all 7 WorldShape variants.
         let mut rf_overrides = Vec::new();
+        let mut site_ray_overrides = Vec::new();
+        let mut camera_rf_bufs: Vec<(usize, SensorRayDataFieldMask, Vec<f64>)> = Vec::new();
         let world_matches_scene = sensor_geom_to_world_geom.is_some() || identity_map;
-        if need_rangefinder && !self.geoms.is_empty() && world_matches_scene {
+        if (need_rangefinder || need_rf_fields || need_camera_rf)
+            && !self.geoms.is_empty()
+            && world_matches_scene
+        {
             let mut rf_sites: Vec<usize> = Vec::new();
+            let mut rf_field_sites: Vec<usize> = Vec::new();
+            let mut cam_rfs: Vec<(usize, SensorRayDataFieldMask)> = Vec::new();
             for b in bindings {
-                if let RoboticsSensorKind::Rangefinder { site } = b.kind
-                    && site < scene.sites.len()
-                    && !rf_sites.contains(&site)
-                {
-                    rf_sites.push(site);
+                match b.kind {
+                    RoboticsSensorKind::Rangefinder { site }
+                        if site < scene.sites.len() && !rf_sites.contains(&site) =>
+                    {
+                        rf_sites.push(site);
+                    }
+                    RoboticsSensorKind::RangefinderFields { site, .. }
+                        if site < scene.sites.len() && !rf_field_sites.contains(&site) =>
+                    {
+                        rf_field_sites.push(site);
+                    }
+                    RoboticsSensorKind::CameraRangefinder {
+                        camera, data_mask, ..
+                    }
+                        if camera < scene.cameras.len()
+                            && !cam_rfs.contains(&(camera, data_mask)) =>
+                    {
+                        cam_rfs.push((camera, data_mask));
+                    }
+                    _ => {}
                 }
             }
-            if !rf_sites.is_empty() {
+            if !rf_sites.is_empty() || !rf_field_sites.is_empty() || !cam_rfs.is_empty() {
                 let has_unmapped_primitives = scene.geoms.iter().enumerate().any(|(sgid, g)| {
                     resolve_world_gid(sgid).is_none() && !matches!(g.shape, GeomShape::FrameOnly)
                 });
                 self.ensure_hull_ray_bvhs()?;
                 let (ray_geoms, _slot_to_gid) = self.build_ray_geoms(&kin.world_from_link)?;
                 let mut ws = MultiRayWorkspace::with_capacity(ray_geoms.len());
-                let mut ray_out = MultiRayOutput::with_capacity(1, RayDataFieldMask::DIST);
+                let mut ray_out = MultiRayOutput::with_capacity(
+                    1,
+                    RayDataFieldMask::DIST | RayDataFieldMask::NORMAL,
+                );
                 let mut scene_probe_cache = if has_unmapped_primitives {
                     Some(SensorEvalCache::new(&self.model))
                 } else {
@@ -8513,6 +9341,214 @@ impl RoboticsWorld {
                             distance: best_d,
                         });
                     }
+                }
+                // 1b. Multi-field site rangefinder overrides (distance + world normal).
+                for site_id in rf_field_sites {
+                    let s = &scene.sites[site_id];
+                    let site_world_pose = match s.body {
+                        None => s.local_pose,
+                        Some(li) => {
+                            if li >= kin.world_from_link.len() {
+                                continue;
+                            }
+                            match kin.world_from_link[li].compose(s.local_pose) {
+                                Ok(p) => p,
+                                Err(_) => continue,
+                            }
+                        }
+                    };
+                    let t = site_world_pose.translation();
+                    let r = site_world_pose.rotation().matrix();
+                    let origin_w = [t.x, t.y, t.z];
+                    let dir_w = [r.m[2], r.m[5], r.m[8]];
+                    let nlink = self.model.link_count();
+                    let site_mocap = site_to_mocap_body
+                        .and_then(|map| map.get(site_id).copied().flatten());
+                    let (include_static, exclude_body) = match (s.body, site_mocap) {
+                        (Some(li), _) => (true, Some((li + 1) as u32)),
+                        (None, Some(mid)) => (true, Some((1 + nlink + mid) as u32)),
+                        (None, None) => (false, None),
+                    };
+                    let opts = MultiRayOptions {
+                        include_static,
+                        exclude_body,
+                        cutoff: f64::INFINITY,
+                        field_mask: RayDataFieldMask::DIST | RayDataFieldMask::NORMAL,
+                        ..MultiRayOptions::DEFAULT
+                    };
+                    query_multi_ray(
+                        &ray_geoms,
+                        origin_w,
+                        &[dir_w],
+                        &opts,
+                        &mut ws,
+                        &mut ray_out,
+                    )
+                    .map_err(RoboticsWorldError::RayBatch)?;
+                    let gid_i32 = *ray_out.geom_ids().first().unwrap_or(&-1);
+                    let (distance, normal_world) = if gid_i32 >= 0
+                        && let Some(d_world) = ray_out.distance(0)
+                        && d_world.is_finite()
+                        && d_world >= 0.0
+                    {
+                        (d_world, ray_out.normal(0).unwrap_or([0.0; 3]))
+                    } else {
+                        (-1.0, [0.0; 3])
+                    };
+                    site_ray_overrides.push(SiteRaySample {
+                        site: site_id,
+                        distance,
+                        normal_world,
+                    });
+                }
+                // 1c. Camera-grid multi-field rangefinder overrides across all 7 WorldShapes.
+                for (cam_id, data_mask) in cam_rfs {
+                    let cam = &scene.cameras[cam_id];
+                    let width = cam.resolution[0] as usize;
+                    let height = cam.resolution[1] as usize;
+                    if width == 0 || height == 0 {
+                        continue;
+                    }
+                    let cam_world_pose = match cam.body {
+                        None => cam.local_pose,
+                        Some(li) => {
+                            if li >= kin.world_from_link.len() {
+                                continue;
+                            }
+                            match kin.world_from_link[li].compose(cam.local_pose) {
+                                Ok(p) => p,
+                                Err(_) => continue,
+                            }
+                        }
+                    };
+                    let ct = cam_world_pose.translation();
+                    let cam_pos = [ct.x, ct.y, ct.z];
+                    let rm = cam_world_pose.rotation().matrix();
+                    let cam_z = [rm.m[2], rm.m[5], rm.m[8]];
+                    let res_x = width as f64;
+                    let res_y = height as f64;
+                    let (cx_px, cy_px) = match (cam.principal, cam.sensor_size) {
+                        (Some([pcx, pcy]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => (
+                            0.5 * res_x - (pcx / sx) * res_x,
+                            0.5 * res_y + (pcy / sy) * res_y,
+                        ),
+                        (Some([pcx, pcy]), None) => (0.5 * res_x + pcx, 0.5 * res_y + pcy),
+                        _ => (0.5 * res_x, 0.5 * res_y),
+                    };
+                    let (fx, fy) = match (cam.intrinsic, cam.sensor_size) {
+                        (Some([ifx, ify]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => {
+                            (ifx / sx * res_x, ify / sy * res_y)
+                        }
+                        _ => {
+                            let f =
+                                0.5 / det::tan(cam.fovy_deg * core::f64::consts::PI / 360.0) * res_y;
+                            (f, f)
+                        }
+                    };
+                    let n_px = width * height;
+                    let mut origins = Vec::with_capacity(if cam.orthographic { n_px } else { 0 });
+                    let mut dirs = Vec::with_capacity(n_px);
+                    for row in 0..height {
+                        for col in 0..width {
+                            let u = (col as f64) + 0.5;
+                            let v = (row as f64) + 0.5;
+                            if cam.orthographic {
+                                let extent_y = cam.fovy_deg.max(1.0e-12);
+                                let pixel_m = extent_y / res_y;
+                                let ox = (u - cx_px) * pixel_m;
+                                let oy = -(v - cy_px) * pixel_m;
+                                let o_w = [
+                                    cam_pos[0] + rm.m[0] * ox + rm.m[1] * oy,
+                                    cam_pos[1] + rm.m[3] * ox + rm.m[4] * oy,
+                                    cam_pos[2] + rm.m[6] * ox + rm.m[7] * oy,
+                                ];
+                                origins.push(o_w);
+                                dirs.push([-cam_z[0], -cam_z[1], -cam_z[2]]);
+                            } else {
+                                let dx = (u - cx_px) / fx;
+                                let dy = -(v - cy_px) / fy;
+                                let dz = -1.0;
+                                let dn = det::sqrt(dx * dx + dy * dy + dz * dz).max(1.0e-15);
+                                let cx_n = dx / dn;
+                                let cy_n = dy / dn;
+                                let cz_n = dz / dn;
+                                let wx = rm.m[0] * cx_n + rm.m[1] * cy_n + rm.m[2] * cz_n;
+                                let wy = rm.m[3] * cx_n + rm.m[4] * cy_n + rm.m[5] * cz_n;
+                                let wz = rm.m[6] * cx_n + rm.m[7] * cy_n + rm.m[8] * cz_n;
+                                let wn = det::sqrt(wx * wx + wy * wy + wz * wz).max(1.0e-15);
+                                dirs.push([wx / wn, wy / wn, wz / wn]);
+                            }
+                        }
+                    }
+                    let need_normal = data_mask.contains(SensorRayDataFieldMask::NORMAL);
+                    let batch_mask = if need_normal {
+                        RayDataFieldMask::DIST | RayDataFieldMask::NORMAL
+                    } else {
+                        RayDataFieldMask::DIST
+                    };
+                    let opts = MultiRayOptions {
+                        include_static: true,
+                        exclude_body: cam.body.map(|li| (li + 1) as u32),
+                        cutoff: f64::INFINITY,
+                        field_mask: batch_mask,
+                        ..MultiRayOptions::DEFAULT
+                    };
+                    let mut cam_out = MultiRayOutput::with_capacity(n_px, batch_mask);
+                    if cam.orthographic {
+                        query_multi_ray_per_origin(
+                            &ray_geoms,
+                            &origins,
+                            &dirs,
+                            &opts,
+                            &mut ws,
+                            &mut cam_out,
+                        )
+                        .map_err(RoboticsWorldError::RayBatch)?;
+                    } else {
+                        query_multi_ray(
+                            &ray_geoms,
+                            cam_pos,
+                            &dirs,
+                            &opts,
+                            &mut ws,
+                            &mut cam_out,
+                        )
+                        .map_err(RoboticsWorldError::RayBatch)?;
+                    }
+                    let stride = data_mask.scalar_dim();
+                    let mut packed = vec![0.0_f64; n_px * stride];
+                    for idx in 0..n_px {
+                        let gid_i32 = cam_out.geom_ids().get(idx).copied().unwrap_or(-1);
+                        let (dist, normal_w) = if gid_i32 >= 0
+                            && let Some(d_w) = cam_out.distance(idx)
+                            && d_w.is_finite()
+                            && d_w >= 0.0
+                        {
+                            let nw = if need_normal {
+                                cam_out.normal(idx).unwrap_or([0.0; 3])
+                            } else {
+                                [0.0; 3]
+                            };
+                            (d_w, nw)
+                        } else {
+                            (-1.0, [0.0; 3])
+                        };
+                        let ray_o = if cam.orthographic {
+                            origins[idx]
+                        } else {
+                            cam_pos
+                        };
+                        data_mask.fill_raydata(
+                            &mut packed[idx * stride..(idx + 1) * stride],
+                            dist,
+                            ray_o,
+                            dirs[idx],
+                            normal_w,
+                            Some(cam_pos),
+                            Some(cam_z),
+                        );
+                    }
+                    camera_rf_bufs.push((cam_id, data_mask, packed));
                 }
             }
         }
@@ -8717,7 +9753,12 @@ impl RoboticsWorld {
             }
         }
 
-        Ok((pair_overrides, rf_overrides))
+        Ok(SensorGeometryOverrides {
+            pair_overrides,
+            rf_overrides,
+            site_ray_overrides,
+            camera_rf_bufs,
+        })
     }
 
     /// Map an optional [`RoboticsWorld`] link index (`None` = static world, `Some(li)` =
@@ -14024,6 +15065,7 @@ fn site_shape_to_geom_shape(shape: SiteShape) -> GeomShape {
             half_length,
         },
         SiteShape::Ellipsoid { radii } => GeomShape::Ellipsoid { radii },
+        SiteShape::Mesh { .. } => GeomShape::FrameOnly,
     }
 }
 
@@ -18168,6 +19210,8 @@ mod tests {
             fovy_deg: 60.0,
             intrinsic: None,
             sensor_size: None,
+            principal: None,
+            orthographic: false,
         };
         let mut dbg_scene = DebugScene::default();
         let opts = DebugOverlayOptions::default();

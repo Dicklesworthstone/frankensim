@@ -115,6 +115,26 @@ pub enum DebugCategory {
     CameraFrustum,
     /// Deformable solid/shell stress heatmap triangles.
     SolidStress,
+    /// Joint axis arrows (`R5`).
+    JointAxis,
+    /// Whole-body / subtree center-of-mass plumb lines & floor projections (`R5`).
+    ComPlumb,
+    /// Actuator load/effort gauges (`R5`).
+    ActuatorGauge,
+    /// Interactive 3D pick/drag perturbation spring line (`R5`).
+    PerturbSpring,
+    /// Bilateral equality constraint anchor markers & connecting lines (`R5`).
+    EqualityAnchor,
+    /// Rangefinder ray segments & hit markers (`R5`).
+    RangefinderRay,
+    /// Broad-phase / static BVH bounding-box wireframes (`R5`).
+    BvhBounds,
+    /// K2/K4 deformable plastic-yield heatmaps (`R5`).
+    PlasticYield,
+    /// RGB coordinate frame triads (`R5`).
+    FrameAxes,
+    /// 3D anchor labels (`R5`).
+    Label3d,
 }
 
 /// Renderer-agnostic 3D debug primitive geometry.
@@ -189,6 +209,24 @@ pub enum DebugPrimitiveKind {
         vertices: [[f64; 3]; 3],
         /// Normalized scalar stress intensity in `[0.0, 1.0]` for legend/tooltip readback.
         normalized_stress: f64,
+    },
+    /// Finite cylinder centered at `center` aligned with unit `axis`, `radius > 0`, `half_length > 0`.
+    Cylinder {
+        /// World-space center `[m]`.
+        center: [f64; 3],
+        /// Unit symmetry axis in world frame.
+        axis: [f64; 3],
+        /// Cylinder radius `[m]`.
+        radius: f64,
+        /// Half-length along `axis` `[m]`.
+        half_length: f64,
+    },
+    /// 3D label anchor at `position` referencing caller-side symbol code `code` (`R5`).
+    Label3d {
+        /// World-space anchor position `[m]`.
+        position: [f64; 3],
+        /// Caller-defined label / body / site code.
+        code: u32,
     },
 }
 
@@ -715,6 +753,551 @@ impl DebugScene {
             },
         });
         Ok(())
+    }
+
+    /// Emit an RGB coordinate frame triad (3 arrows along `[ex, ey, ez]`, `R5`).
+    pub fn add_frame_axes(
+        &mut self,
+        origin: [f64; 3],
+        axes: [[f64; 3]; 3],
+        length: f64,
+        radius: f64,
+        object_id: Option<u32>,
+    ) -> Result<(), DebugSceneError> {
+        check_vec3("frame_axes.origin", origin)?;
+        if !(length.is_finite() && length > 0.0) {
+            return Err(DebugSceneError::InvalidParameter {
+                field: "frame_axes.length",
+                value: length,
+            });
+        }
+        if !(radius.is_finite() && radius > 0.0) {
+            return Err(DebugSceneError::InvalidParameter {
+                field: "frame_axes.radius",
+                value: radius,
+            });
+        }
+        self.check_room(3)?;
+        let colors: [Rgba; 3] = [
+            [0.95, 0.20, 0.20, 0.95],
+            [0.20, 0.90, 0.25, 0.95],
+            [0.20, 0.45, 0.98, 0.95],
+        ];
+        for (k, ax) in axes.iter().enumerate() {
+            let u = normalize3("frame_axes.axis", *ax)?;
+            let tip = [
+                origin[0] + u[0] * length,
+                origin[1] + u[1] * length,
+                origin[2] + u[2] * length,
+            ];
+            self.primitives.push(DebugPrimitive {
+                category: DebugCategory::FrameAxes,
+                object_id,
+                color: colors[k],
+                kind: DebugPrimitiveKind::Arrow {
+                    origin,
+                    tip,
+                    radius,
+                },
+            });
+        }
+        Ok(())
+    }
+
+    /// Emit 12 wireframe [`DebugPrimitiveKind::Line`] edges for an axis-aligned bounding box (`R5`).
+    pub fn add_aabb_wireframe(
+        &mut self,
+        min: [f64; 3],
+        max: [f64; 3],
+        color: Rgba,
+        category: DebugCategory,
+        object_id: Option<u32>,
+    ) -> Result<(), DebugSceneError> {
+        check_vec3("aabb.min", min)?;
+        check_vec3("aabb.max", max)?;
+        self.check_room(12)?;
+        let c = [
+            [min[0], min[1], min[2]],
+            [max[0], min[1], min[2]],
+            [max[0], max[1], min[2]],
+            [min[0], max[1], min[2]],
+            [min[0], min[1], max[2]],
+            [max[0], min[1], max[2]],
+            [max[0], max[1], max[2]],
+            [min[0], max[1], max[2]],
+        ];
+        const EDGES: [(usize, usize); 12] = [
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 4),
+            (0, 4),
+            (1, 5),
+            (2, 6),
+            (3, 7),
+        ];
+        for &(i, j) in &EDGES {
+            self.primitives.push(DebugPrimitive {
+                category,
+                object_id,
+                color,
+                kind: DebugPrimitiveKind::Line {
+                    start: c[i],
+                    end: c[j],
+                },
+            });
+        }
+        Ok(())
+    }
+
+    /// Emit a CoM sphere, vertical plumb line down to `floor_z`, and floor projection disc (`R5`).
+    pub fn add_com_plumb(
+        &mut self,
+        com_world: [f64; 3],
+        floor_z: f64,
+        radius: f64,
+        object_id: Option<u32>,
+    ) -> Result<(), DebugSceneError> {
+        check_vec3("com_plumb.com_world", com_world)?;
+        if !floor_z.is_finite() {
+            return Err(DebugSceneError::NonFinite {
+                field: "com_plumb.floor_z",
+            });
+        }
+        if !(radius.is_finite() && radius > 0.0) {
+            return Err(DebugSceneError::InvalidParameter {
+                field: "com_plumb.radius",
+                value: radius,
+            });
+        }
+        self.check_room(3)?;
+        let proj = [com_world[0], com_world[1], floor_z];
+        let gold: Rgba = [0.98, 0.80, 0.15, 0.95];
+        self.primitives.push(DebugPrimitive {
+            category: DebugCategory::ComPlumb,
+            object_id,
+            color: gold,
+            kind: DebugPrimitiveKind::Sphere {
+                center: com_world,
+                radius,
+            },
+        });
+        self.primitives.push(DebugPrimitive {
+            category: DebugCategory::ComPlumb,
+            object_id,
+            color: [0.98, 0.80, 0.15, 0.70],
+            kind: DebugPrimitiveKind::Line {
+                start: com_world,
+                end: proj,
+            },
+        });
+        self.primitives.push(DebugPrimitive {
+            category: DebugCategory::ComPlumb,
+            object_id,
+            color: [0.98, 0.55, 0.10, 0.90],
+            kind: DebugPrimitiveKind::Disc {
+                center: proj,
+                normal: [0.0, 0.0, 1.0],
+                radius: radius * 1.4,
+            },
+        });
+        Ok(())
+    }
+
+    /// Emit a plastic-yield stress/strain heatmap triangle (`DebugCategory::PlasticYield`, `R5`).
+    pub fn add_plastic_yield_triangle(
+        &mut self,
+        vertices: [[f64; 3]; 3],
+        normalized_yield: f64,
+        alpha: f32,
+        object_id: Option<u32>,
+    ) -> Result<(), DebugSceneError> {
+        for v in vertices {
+            check_vec3("plastic_yield.vertex", v)?;
+        }
+        if !normalized_yield.is_finite() {
+            return Err(DebugSceneError::NonFinite {
+                field: "plastic_yield.normalized_yield",
+            });
+        }
+        let clamped = normalized_yield.clamp(0.0, 1.0);
+        self.check_room(1)?;
+        self.primitives.push(DebugPrimitive {
+            category: DebugCategory::PlasticYield,
+            object_id,
+            color: perceptual_heatmap_rgba(clamped, alpha),
+            kind: DebugPrimitiveKind::StressTriangle {
+                vertices,
+                normalized_stress: clamped,
+            },
+        });
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Backend-Neutral Interactive `ViewportCamera` + `orthographic_eye` (`R5`)
+// ---------------------------------------------------------------------------
+
+/// Minimum fly camera speed (MuJoCo Studio `camera_control.h` `kMinFlySpeed`).
+pub const MIN_FLY_SPEED: f64 = 0.001_f64;
+
+/// Interactive viewport camera mode (MuJoCo `mjvCamera` / Studio `camera_control`, `R5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewportCameraMode {
+    /// Free orbit camera revolving around `lookat`.
+    Free,
+    /// Orbit camera whose `lookat` tracks a designated body/subtree CoM.
+    Tracking {
+        /// Tracked body index.
+        body_id: usize,
+    },
+    /// Fixed camera referencing an authored scene camera index.
+    Fixed {
+        /// Authored scene camera index.
+        camera_id: usize,
+    },
+    /// First-person fly camera moving forward/right/up freely.
+    Fly,
+}
+
+/// One frame of backend-neutral pointer/wheel/touch/keyboard input (`R5`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CameraInput {
+    /// Normalized pointer horizontal delta (fraction of viewport width).
+    pub mouse_dx: f64,
+    /// Normalized pointer vertical delta (fraction of viewport height).
+    pub mouse_dy: f64,
+    /// Viewport aspect ratio (`width / height`).
+    pub aspect_ratio: f64,
+    /// Scroll wheel delta (`> 0` zooms in).
+    pub mouse_wheel: f64,
+    /// Multi-touch pinch log-scale `ln(span_curr / span_prev)` (`> 0` zooms in).
+    pub pinch_zoom: f64,
+    /// Two-finger midpoint pan delta (fraction of viewport width/height).
+    pub pan_dx: f64,
+    /// Two-finger vertical pan delta (fraction of viewport height).
+    pub pan_dy: f64,
+    /// Two-finger clockwise twist angle `[rad]`.
+    pub twist_angle_rad: f64,
+    /// Left button held.
+    pub left_pressed: bool,
+    /// Right button held.
+    pub right_pressed: bool,
+    /// Middle button held.
+    pub middle_pressed: bool,
+    /// Ctrl held (reserved for 3D perturbation — suppresses camera motion).
+    pub ctrl: bool,
+    /// Shift held (switches pan to horizontal plane / boosts fly speed).
+    pub shift: bool,
+    /// Fly direction along right axis (`-1 | 0 | 1`).
+    pub fly_right: i8,
+    /// Fly direction along forward axis (`-1 | 0 | 1`).
+    pub fly_forward: i8,
+    /// Fly direction along up axis (`-1 | 0 | 1`).
+    pub fly_up: i8,
+    /// Viewport has pointer focus.
+    pub mouse_focus: bool,
+    /// Viewport has keyboard focus.
+    pub keyboard_focus: bool,
+}
+
+/// Resolved orthonormal world camera frame (`R5`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewportCameraFrame {
+    /// Eye / head position in world frame `[m]`.
+    pub eye: [f64; 3],
+    /// Unit forward viewing axis in world frame.
+    pub forward: [f64; 3],
+    /// Unit camera up axis in world frame.
+    pub up: [f64; 3],
+    /// Unit camera right axis in world frame.
+    pub right: [f64; 3],
+    /// Adjusted clip planes `[znear, zfar]` `[m]`.
+    pub zclip: [f64; 2],
+}
+
+/// Backend-neutral interactive 3D viewport camera controller (`R5`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewportCamera {
+    /// Active camera mode.
+    pub mode: ViewportCameraMode,
+    /// Orbit look-at point `[m]`.
+    pub lookat: [f64; 3],
+    /// Orbit distance `[m]` (`> 0`).
+    pub distance: f64,
+    /// Horizontal azimuth angle `[deg]`.
+    pub azimuth_deg: f64,
+    /// Vertical elevation angle `[deg]` clamped to `[-89.0, 89.0]`.
+    pub elevation_deg: f64,
+    /// Orthographic projection toggle.
+    pub orthographic: bool,
+    /// Vertical perspective FOV `[deg]` (default `45.0`).
+    pub fovy_deg: f64,
+    /// Current fly speed `[m/frame]`.
+    pub fly_speed: f64,
+}
+
+impl Default for ViewportCamera {
+    fn default() -> Self {
+        Self {
+            mode: ViewportCameraMode::Free,
+            lookat: [0.0, 0.0, 0.0],
+            distance: 3.0,
+            azimuth_deg: 90.0,
+            elevation_deg: -20.0,
+            orthographic: false,
+            fovy_deg: 45.0,
+            fly_speed: MIN_FLY_SPEED,
+        }
+    }
+}
+
+/// Compute the orthographic eye backoff position and extended `zfar` clip plane
+/// matching MuJoCo `mjv_orthographicEye` (`engine_vis_camera.c:181-194`, `R5`).
+///
+/// Places the eye `||lookat - stat_center|| + 2 * stat_extent` behind `lookat` along
+/// `-forward`, guaranteeing that zooming in `100x` never near-clips geometry inside
+/// the model bounding sphere.
+#[must_use]
+pub fn orthographic_eye(
+    lookat: [f64; 3],
+    forward: [f64; 3],
+    stat_center: [f64; 3],
+    stat_extent: f64,
+    zfar: f64,
+) -> ([f64; 3], f64) {
+    let off = [
+        lookat[0] - stat_center[0],
+        lookat[1] - stat_center[1],
+        lookat[2] - stat_center[2],
+    ];
+    let extent = stat_extent.abs().max(1.0e-6);
+    let eye_distance = norm3(off) + 2.0 * extent;
+    let eye = [
+        lookat[0] - forward[0] * eye_distance,
+        lookat[1] - forward[1] * eye_distance,
+        lookat[2] - forward[2] * eye_distance,
+    ];
+    let zfar_out = zfar.max(2.0 * eye_distance);
+    (eye, zfar_out)
+}
+
+impl ViewportCamera {
+    /// Compute world-space `(eye, forward, up, right, zclip)` frame (applying
+    /// [`orthographic_eye`] backoff when `self.orthographic` is enabled).
+    #[must_use]
+    pub fn camera_frame(
+        &self,
+        stat_center: [f64; 3],
+        stat_extent: f64,
+        znear_ratio: f64,
+        zfar_ratio: f64,
+    ) -> ViewportCameraFrame {
+        let az = self.azimuth_deg.to_radians();
+        let el = self.elevation_deg.clamp(-89.0, 89.0).to_radians();
+        let (sa, ca) = (az.sin(), az.cos());
+        let (se, ce) = (el.sin(), el.cos());
+        let forward = [ce * ca, ce * sa, se];
+        let up = [-se * ca, -se * sa, ce];
+        let right = [sa, -ca, 0.0];
+        let ext = stat_extent.abs().max(1.0e-3);
+        let znear = (znear_ratio.max(1.0e-4)) * ext;
+        let mut zfar = (zfar_ratio.max(2.0)) * ext;
+        let eye = if self.orthographic && !matches!(self.mode, ViewportCameraMode::Fixed { .. }) {
+            let (e, zf) = orthographic_eye(self.lookat, forward, stat_center, ext, zfar);
+            zfar = zf;
+            e
+        } else {
+            let d = self.distance.max(1.0e-5);
+            [
+                self.lookat[0] - forward[0] * d,
+                self.lookat[1] - forward[1] * d,
+                self.lookat[2] - forward[2] * d,
+            ]
+        };
+        ViewportCameraFrame {
+            eye,
+            forward,
+            up,
+            right,
+            zclip: [znear, zfar],
+        }
+    }
+
+    /// Apply one frame of mouse/wheel/touch input (MuJoCo Studio `MoveCameraWithMouse`).
+    /// Returns `true` iff camera state changed.
+    pub fn move_with_mouse(&mut self, input: &CameraInput, model_extent: f64) -> bool {
+        if !input.mouse_focus || input.ctrl {
+            return false;
+        }
+        let mut moved = false;
+        let ext = model_extent.abs().max(1.0e-3);
+        let is_fly = matches!(self.mode, ViewportCameraMode::Fly);
+        if input.left_pressed && (input.mouse_dx != 0.0 || input.mouse_dy != 0.0) {
+            self.azimuth_deg -= 180.0 * input.mouse_dx;
+            self.elevation_deg = (self.elevation_deg - 180.0 * input.mouse_dy).clamp(-89.0, 89.0);
+            moved = true;
+        }
+        if input.right_pressed && (input.mouse_dx != 0.0 || input.mouse_dy != 0.0) {
+            let frame = self.camera_frame([0.0; 3], ext, 0.01, 50.0);
+            let scale = self.distance.max(0.05);
+            let pan_axis_y = if input.shift {
+                frame.forward
+            } else {
+                frame.up
+            };
+            for k in 0..3 {
+                self.lookat[k] += (-input.mouse_dx * frame.right[k]
+                    + input.mouse_dy * pan_axis_y[k])
+                    * scale;
+            }
+            moved = true;
+        }
+        if input.pan_dx != 0.0 || input.pan_dy != 0.0 {
+            let frame = self.camera_frame([0.0; 3], ext, 0.01, 50.0);
+            let scale = self.distance.max(0.05);
+            let pan_axis_y = if input.shift {
+                frame.forward
+            } else {
+                frame.up
+            };
+            for k in 0..3 {
+                self.lookat[k] +=
+                    (-input.pan_dx * frame.right[k] + input.pan_dy * pan_axis_y[k]) * scale;
+            }
+            moved = true;
+        }
+        if !is_fly && (input.middle_pressed && input.mouse_dy != 0.0) {
+            let factor = (-2.0 * input.mouse_dy).exp();
+            self.distance = (self.distance * factor).clamp(1.0e-4 * ext, 1.0e3 * ext);
+            moved = true;
+        }
+        if !is_fly && input.mouse_wheel != 0.0 {
+            let factor = (-0.1 * input.mouse_wheel).exp();
+            self.distance = (self.distance * factor).clamp(1.0e-4 * ext, 1.0e3 * ext);
+            moved = true;
+        }
+        if input.pinch_zoom != 0.0 {
+            if is_fly {
+                let frame = self.camera_frame([0.0; 3], ext, 0.01, 50.0);
+                let step = input.pinch_zoom * ext * 0.5;
+                for k in 0..3 {
+                    self.lookat[k] += frame.forward[k] * step;
+                }
+            } else {
+                let factor = (-input.pinch_zoom).exp();
+                self.distance = (self.distance * factor).clamp(1.0e-4 * ext, 1.0e3 * ext);
+            }
+            moved = true;
+        }
+        if input.twist_angle_rad != 0.0 {
+            let weight = -self.elevation_deg.to_radians().sin();
+            self.azimuth_deg += input.twist_angle_rad.to_degrees() * weight;
+            moved = true;
+        }
+        moved
+    }
+
+    /// Apply WASD/QE fly-camera keyboard motion (MuJoCo Studio `MoveCameraWithKeys`).
+    /// Returns `true` iff camera state changed.
+    pub fn move_with_keys(&mut self, input: &CameraInput, model_extent: f64) -> bool {
+        if !input.keyboard_focus || !matches!(self.mode, ViewportCameraMode::Fly) {
+            return false;
+        }
+        if input.fly_right == 0 && input.fly_forward == 0 && input.fly_up == 0 {
+            self.fly_speed = MIN_FLY_SPEED;
+            return false;
+        }
+        let cap = if input.shift { 0.25 } else { 0.05 } * model_extent.abs().max(1.0e-3);
+        self.fly_speed = (self.fly_speed * 1.15).min(cap).max(MIN_FLY_SPEED);
+        let frame = self.camera_frame([0.0; 3], model_extent, 0.01, 50.0);
+        let fr = f64::from(input.fly_right);
+        let ff = f64::from(input.fly_forward);
+        let fu = f64::from(input.fly_up);
+        for k in 0..3 {
+            self.lookat[k] +=
+                (fr * frame.right[k] + ff * frame.forward[k] + fu * frame.up[k]) * self.fly_speed;
+        }
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Env Dirty-Skipping `BatchedSceneDiff` (MuJoCo Studio `BatchedModelScene`, `R5`)
+// ---------------------------------------------------------------------------
+
+/// Cached multi-env visual synchronization diff tracker (MuJoCo Studio
+/// `BatchedModelScene::BatchInputs`, `R5`).
+///
+/// Tracks per-world state digests and active selection so multi-env grid viewers
+/// skip re-posing `N - 1` unchanged/paused worlds on paused frames.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchedSceneDiff {
+    last_active_sim: Option<usize>,
+    last_state_sig: u64,
+    last_world_hashes: Vec<fs_blake3::ContentHash>,
+}
+
+impl BatchedSceneDiff {
+    /// Construct an empty diff tracker (first sync marks all worlds dirty).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reset cached state so the next [`Self::diff_dirty_worlds`] syncs every world.
+    pub fn invalidate(&mut self) {
+        self.last_active_sim = None;
+        self.last_state_sig = 0;
+        self.last_world_hashes.clear();
+    }
+
+    /// Compute the sorted list of non-active (and optionally active) world indices
+    /// whose visual transforms/decorations must be updated this frame.
+    ///
+    /// When `paused == true` and neither `state_sig`, `active_sim`, nor any non-active
+    /// world hash changed, returns an empty `Vec` (`0` dirty non-active worlds!).
+    pub fn diff_dirty_non_active_worlds(
+        &mut self,
+        active_sim: usize,
+        state_sig: u64,
+        paused: bool,
+        world_hashes: &[fs_blake3::ContentHash],
+    ) -> Vec<usize> {
+        let nsim = world_hashes.len();
+        let layout_changed = self.last_world_hashes.len() != nsim
+            || self.last_active_sim != Some(active_sim)
+            || self.last_state_sig != state_sig;
+        let mut dirty = Vec::new();
+        if layout_changed {
+            for idx in 0..nsim {
+                if idx != active_sim {
+                    dirty.push(idx);
+                }
+            }
+        } else {
+            for (idx, h) in world_hashes.iter().enumerate() {
+                if idx == active_sim {
+                    continue;
+                }
+                if self.last_world_hashes[idx] != *h {
+                    dirty.push(idx);
+                }
+            }
+            if paused && dirty.is_empty() {
+                return dirty;
+            }
+        }
+        self.last_active_sim = Some(active_sim);
+        self.last_state_sig = state_sig;
+        self.last_world_hashes.clear();
+        self.last_world_hashes.extend_from_slice(world_hashes);
+        dirty
     }
 }
 

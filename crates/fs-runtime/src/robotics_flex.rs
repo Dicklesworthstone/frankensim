@@ -62,7 +62,8 @@ use fs_viz::debug_scene::perceptual_heatmap_rgba;
 
 use crate::robotics_import::{
     CameraFrame, CameraOutputMask, LoadedRoboticsScene, MjzPackReceipt, RoboticsImportError,
-    RoboticsImportOptions, RoboticsSceneCheckpoint, StereoCameraPair, ZipReadLimits,
+    RoboticsImportOptions, RoboticsSceneCheckpoint, SceneRecompileReceipt, StereoCameraPair,
+    ZipReadLimits,
 };
 use crate::robotics_sensors::RoboticsSensorBank;
 
@@ -270,6 +271,9 @@ pub struct FlexDebugOverlayOptions {
     pub show_flex_pins: bool,
     /// Emit a cyan pull vector arrow for any active [`FlexSpringDrag`] handle.
     pub show_flex_drag: bool,
+    /// Emit `DebugCategory::PlasticYield` triangles highlighting permanently yielded K4 3D
+    /// solid tetrahedra and K2 2D shell plastic crease hinges (`R5`, default `false`).
+    pub show_plastic_yield: bool,
 }
 
 impl Default for FlexDebugOverlayOptions {
@@ -282,8 +286,21 @@ impl Default for FlexDebugOverlayOptions {
             show_flex_contacts: true,
             show_flex_pins: true,
             show_flex_drag: true,
+            show_plastic_yield: false,
         }
     }
+}
+
+/// Summary receipt returned by [`LoadedFlexRoboticsScene::recompile_from_mjcf_str`] (`R1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlexRecompileReceipt {
+    /// Underlying rigid-scene hot-reload receipt (status, joint/actuator/mocap/equality/tendon counts).
+    pub rigid: SceneRecompileReceipt,
+    /// Number of surviving named `<flexcomp>` bodies whose nodal positions, velocities,
+    /// and plastic state migrated cleanly.
+    pub flexcomps_migrated: usize,
+    /// Number of `<flexcomp>` bodies initialized fresh (newly added or topology changed).
+    pub flexcomps_reset: usize,
 }
 
 /// Complete deterministic snapshot of a [`LoadedFlexRoboticsScene`] enabling 0-ULP
@@ -1060,6 +1077,73 @@ impl LoadedFlexRoboticsScene {
                                 .map_err(RoboticsWorldError::DebugScene)?;
                         }
                     }
+                }
+            }
+        }
+
+        if opts.show_plastic_yield {
+            for (fi, fc) in self.flexcomps.iter().enumerate() {
+                let obj_id = Some((FLEX_SEGMENTATION_ID_OFFSET as u32) + (fi as u32));
+                match fc {
+                    CompiledMjcfFlexComp::Solid3d(solid) => {
+                        let yield_scale = solid
+                            .stretch_yield_strain
+                            .unwrap_or(0.05)
+                            .max(1.0e-6);
+                        let pos = solid.state.flex_pos.as_slice();
+                        let offsets = solid.plastic.offsets();
+                        let mut node_yield = vec![0.0_f64; pos.len()];
+                        for (elem, off) in solid.mesh.elements().iter().zip(offsets.iter()) {
+                            let max_off = off.iter().fold(0.0_f64, |a, &b| a.max(b.abs()));
+                            if max_off <= 1.0e-15 {
+                                continue;
+                            }
+                            let norm_y = (det::sqrt(max_off) / yield_scale).clamp(0.0, 1.0);
+                            for &v in &elem.verts {
+                                if v < node_yield.len() && norm_y > node_yield[v] {
+                                    node_yield[v] = norm_y;
+                                }
+                            }
+                        }
+                        for &[i0, i1, i2] in &self.surface_triangles[fi] {
+                            let ny = node_yield[i0].max(node_yield[i1]).max(node_yield[i2]);
+                            if ny > 1.0e-9 {
+                                scene
+                                    .add_plastic_yield_triangle(
+                                        [pos[i0], pos[i1], pos[i2]],
+                                        ny,
+                                        opts.flex_stress_alpha,
+                                        obj_id,
+                                    )
+                                    .map_err(RoboticsWorldError::DebugScene)?;
+                            }
+                        }
+                    }
+                    CompiledMjcfFlexComp::Shell2d(shell) => {
+                        if let (Some(cr1), Some(cp)) = (&shell.shell, &shell.crease_plastic) {
+                            let bp = cp.bend_plastic();
+                            let pos = shell.pos.as_slice();
+                            for (tri, edges) in
+                                cr1.triangles().iter().zip(cr1.tri_edges().iter())
+                            {
+                                let max_crease = edges.iter().fold(0.0_f64, |acc, &e| {
+                                    acc.max(bp.get(e).copied().unwrap_or(0.0).abs())
+                                });
+                                if max_crease > 1.0e-9 {
+                                    let ny = (max_crease / 0.25).clamp(0.0, 1.0);
+                                    scene
+                                        .add_plastic_yield_triangle(
+                                            [pos[tri[0]], pos[tri[1]], pos[tri[2]]],
+                                            ny,
+                                            opts.flex_stress_alpha,
+                                            obj_id,
+                                        )
+                                        .map_err(RoboticsWorldError::DebugScene)?;
+                                }
+                            }
+                        }
+                    }
+                    CompiledMjcfFlexComp::Rod1d(_) => {}
                 }
             }
         }
@@ -2016,13 +2100,174 @@ impl LoadedFlexRoboticsScene {
     ///   and tangential slip velocities against all active 1D DER rod capsules, 2D shell
     ///   surface meshes, and 3D tetrahedral solids (including interior tet containment
     ///   and barycentric nodal velocity interpolation) before applying `cutoff`.
+    /// Total live elastic strain potential energy `[J]` summed across all `<flexcomp>`
+    /// deformables from the most recently committed step (`R3` `PotentialEnergy`).
+    #[must_use]
+    pub fn flex_elastic_energy_j(&self) -> f64 {
+        let mut total = 0.0_f64;
+        for rec in &self.last_flex_receipts {
+            match rec {
+                FlexStepReceipt::Solid3d(r) => {
+                    if r.elastic_after.elastic_energy_j.is_finite() {
+                        total += r.elastic_after.elastic_energy_j;
+                    }
+                }
+                FlexStepReceipt::Shell2d(r) => {
+                    if r.membrane_energy_j.is_finite() {
+                        total += r.membrane_energy_j;
+                    }
+                    if r.bending_energy_j.is_finite() {
+                        total += r.bending_energy_j;
+                    }
+                }
+                FlexStepReceipt::Rod1d(r) => {
+                    if r.der.energy_after_j.is_finite() {
+                        total += r.der.energy_after_j;
+                    }
+                }
+            }
+        }
+        total
+    }
+
+    /// Convenience wrapper around [`Self::from_mjcf_with_assets`] using default parse,
+    /// import, and load options (`R4` `WasmAssetStore`).
+    pub fn from_mjcf_with_virtual_assets(
+        xml: &str,
+        entry_dir: &str,
+        virtual_xml_files: &BTreeMap<String, String>,
+        binary_assets: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Self, FlexCompRuntimeError> {
+        Self::from_mjcf_with_assets(
+            xml,
+            entry_dir,
+            virtual_xml_files,
+            binary_assets,
+            &MjcfParseOptions::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+    }
+
+    /// Transactional live hot-reload from an edited MJCF XML string (`R1`).
+    ///
+    /// Compiles the candidate rigid + flex scene before mutating `self` (atomic rollback on
+    /// any parse/import/lowering error), migrates surviving named rigid state via
+    /// [`LoadedRoboticsScene`], and migrates surviving named `<flexcomp>` bodies whose
+    /// variant and node count match (copying live nodal positions, velocities, and K2/K4
+    /// plastic states).
+    pub fn recompile_from_mjcf_str(
+        &mut self,
+        xml: &str,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<FlexRecompileReceipt, FlexCompRuntimeError> {
+        let mut candidate = Self::from_mjcf_str(xml, import_opts, load_opts)?;
+        let rigid_receipt = self.scene.migrate_runtime_state_into(&mut candidate.scene)?;
+
+        let mut flexcomps_migrated = 0usize;
+        let mut flexcomps_reset = 0usize;
+        if !rigid_receipt.untouched_t0_adopted {
+            let mut old_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+            for (idx, name) in self.flex_names.iter().enumerate() {
+                old_by_name.insert(name.as_str(), idx);
+            }
+            for (new_idx, name) in candidate.flex_names.iter().enumerate() {
+                let mut migrated = false;
+                if let Some(&old_idx) = old_by_name.get(name.as_str()) {
+                    match (&self.flexcomps[old_idx], &mut candidate.flexcomps[new_idx]) {
+                        (
+                            CompiledMjcfFlexComp::Solid3d(old_s),
+                            CompiledMjcfFlexComp::Solid3d(new_s),
+                        ) if old_s.state.flex_pos.len() == new_s.state.flex_pos.len() => {
+                            new_s.state.flex_pos.copy_from_slice(&old_s.state.flex_pos);
+                            new_s.state.flex_vel.copy_from_slice(&old_s.state.flex_vel);
+                            if old_s.plastic.offsets().len() == new_s.plastic.offsets().len() {
+                                new_s.plastic = old_s.plastic.clone();
+                            }
+                            if old_s.ground_al_multipliers_n.len()
+                                == new_s.ground_al_multipliers_n.len()
+                            {
+                                new_s
+                                    .ground_al_multipliers_n
+                                    .copy_from_slice(&old_s.ground_al_multipliers_n);
+                            }
+                            migrated = true;
+                        }
+                        (
+                            CompiledMjcfFlexComp::Shell2d(old_s),
+                            CompiledMjcfFlexComp::Shell2d(new_s),
+                        ) if old_s.pos.len() == new_s.pos.len() => {
+                            new_s.pos.copy_from_slice(&old_s.pos);
+                            new_s.vel.copy_from_slice(&old_s.vel);
+                            if let (Some(old_cp), Some(new_cp)) =
+                                (&old_s.crease_plastic, &mut new_s.crease_plastic)
+                                && old_cp.bend_plastic().len() == new_cp.bend_plastic().len()
+                            {
+                                *new_cp = old_cp.clone();
+                            }
+                            migrated = true;
+                        }
+                        (
+                            CompiledMjcfFlexComp::Rod1d(old_r),
+                            CompiledMjcfFlexComp::Rod1d(new_r),
+                        ) if old_r.state.positions.len() == new_r.state.positions.len() => {
+                            new_r.state = old_r.state.clone();
+                            migrated = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if migrated {
+                    flexcomps_migrated += 1;
+                } else {
+                    flexcomps_reset += 1;
+                }
+            }
+        } else {
+            flexcomps_reset = candidate.flexcomps.len();
+        }
+
+        candidate.two_way_rigid_coupling = self.two_way_rigid_coupling;
+        candidate.enable_self_collision = self.enable_self_collision;
+        candidate.enable_flex_to_flex_contact = self.enable_flex_to_flex_contact;
+        *self = candidate;
+        Ok(FlexRecompileReceipt {
+            rigid: rigid_receipt,
+            flexcomps_migrated,
+            flexcomps_reset,
+        })
+    }
+
+    /// Convenience wrapper around [`Self::recompile_from_mjcf_str`] using default import
+    /// and load options (`R1`).
+    pub fn recompile_from_mjcf_str_default(
+        &mut self,
+        xml: &str,
+    ) -> Result<FlexRecompileReceipt, FlexCompRuntimeError> {
+        self.recompile_from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+    }
+
+    /// Evaluate all rigid and deformable-aware sensors (`Touch`, `Rangefinder`, `Tactile`,
+    /// `PotentialEnergy` including flex elastic strain energy, etc.) into `out`.
     pub fn evaluate_sensors(&mut self, out: &mut [f64]) -> Result<(), FlexCompRuntimeError> {
         if self.flexcomps.is_empty() {
             self.scene.evaluate_sensors(out)?;
             return Ok(());
         }
         let has_tactile = !self.scene.compiled_tactile_sensors().is_empty();
-        self.scene.evaluate_sensors_inner(out, !has_tactile)?;
+        let flex_pe_j = self.flex_elastic_energy_j();
+        self.scene.evaluate_sensors_inner_with_callbacks(
+            out,
+            !has_tactile,
+            None,
+            None,
+            flex_pe_j,
+        )?;
         let n_bindings = self.scene.sensor_bank.bindings.len();
         for bi in 0..n_bindings {
             let binding = self.scene.sensor_bank.bindings[bi];
@@ -4800,6 +5045,7 @@ fn point_inside_site_local(shape: SiteShape, p: [f64; 3]) -> bool {
             let nz = p[2] / r[2];
             nx * nx + ny * ny + nz * nz <= 1.0
         }
+        SiteShape::Mesh { .. } => false,
     }
 }
 
@@ -4888,6 +5134,7 @@ fn site_contains_or_ray_hits_local(shape: SiteShape, origin: [f64; 3], dir: [f64
             }
             (-qb + det::sqrt(disc)) >= 0.0
         }
+        SiteShape::Mesh { .. } => false,
     }
 }
 

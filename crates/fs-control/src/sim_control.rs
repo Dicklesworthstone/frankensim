@@ -705,6 +705,337 @@ pub struct WarningStat {
     pub bad_qacc: u64,
 }
 
+/// Caller-injected monotonic clock for opt-in stage profiling (`R5`).
+///
+/// Keeping timing behind an explicit trait ensures zero hidden OS clock calls
+/// and `0`-ULP deterministic physics checkpoints whether profiling is enabled
+/// or disabled.
+pub trait ProfilerClock {
+    /// Current monotonic timestamp in seconds (`>= 0`, finite).
+    fn now_s(&self) -> f64;
+}
+
+/// Canonical simulation pipeline stage buckets (consolidated from MuJoCo `mjtTimer`, `R5`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(usize)]
+pub enum TimerStage {
+    /// Full step (`step`).
+    Step = 0,
+    /// Forward dynamics (`forward`).
+    Forward = 1,
+    /// Inverse dynamics (`inverse`).
+    Inverse = 2,
+    /// Position-stage kinematics & collision.
+    Position = 3,
+    /// Velocity-stage twists & bias forces.
+    Velocity = 4,
+    /// Actuation & control evaluation.
+    Actuation = 5,
+    /// Constraint & contact solver.
+    Constraint = 6,
+    /// Broad-phase + narrow-phase collision detection.
+    Collision = 7,
+    /// Smooth inertia factorization & mass solves.
+    MassFactor = 8,
+    /// Passive forces (springs, dampers, tendons, fluid).
+    Passive = 9,
+    /// Sensor bank evaluation.
+    Sensors = 10,
+}
+
+impl TimerStage {
+    /// Total number of canonical timer buckets.
+    pub const COUNT: usize = 11;
+
+    /// Canonical snake_case bucket label for JSON/telemetry export.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Step => "step",
+            Self::Forward => "forward",
+            Self::Inverse => "inverse",
+            Self::Position => "position",
+            Self::Velocity => "velocity",
+            Self::Actuation => "actuation",
+            Self::Constraint => "constraint",
+            Self::Collision => "collision",
+            Self::MassFactor => "mass_factor",
+            Self::Passive => "passive",
+            Self::Sensors => "sensors",
+        }
+    }
+}
+
+/// Accumulated timing statistics for one simulation stage (MuJoCo `mjTimerStat`, `R5`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TimerStat {
+    /// Cumulative elapsed duration `[s]`.
+    pub duration_s: f64,
+    /// Number of recorded samples.
+    pub number: u64,
+}
+
+impl TimerStat {
+    /// Record one non-negative finite sample duration `[s]`.
+    pub fn record(&mut self, duration_s: f64) {
+        if duration_s.is_finite() && duration_s >= 0.0 {
+            self.duration_s += duration_s;
+            self.number = self.number.saturating_add(1);
+        }
+    }
+
+    /// Mean duration `[s]`, or `0.0` if empty.
+    #[must_use]
+    pub fn mean_s(&self) -> f64 {
+        if self.number == 0 {
+            0.0
+        } else {
+            self.duration_s / (self.number as f64)
+        }
+    }
+}
+
+/// Fixed-size zero-allocation stage profiler ledger (`R5`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TimerLedger {
+    buckets: [TimerStat; TimerStage::COUNT],
+}
+
+impl TimerLedger {
+    /// Create a zeroed timer ledger.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            buckets: [TimerStat {
+                duration_s: 0.0,
+                number: 0,
+            }; TimerStage::COUNT],
+        }
+    }
+
+    /// Record one duration sample `[s]` into `stage`.
+    pub fn record(&mut self, stage: TimerStage, duration_s: f64) {
+        self.buckets[stage as usize].record(duration_s);
+    }
+
+    /// Inspect accumulated statistics for `stage`.
+    #[must_use]
+    pub const fn get(&self, stage: TimerStage) -> TimerStat {
+        self.buckets[stage as usize]
+    }
+
+    /// Reset all buckets to zero.
+    pub fn clear(&mut self) {
+        self.buckets = [TimerStat {
+            duration_s: 0.0,
+            number: 0,
+        }; TimerStage::COUNT];
+    }
+}
+
+/// Single-step CPU timing and problem-dimension profile sample (MuJoCo Studio `SimProfiler`, `R5`).
+///
+/// Kept completely outside checkpointed `D2` physics state.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StepProfile {
+    /// Simulation time at the end of this step `[s]`.
+    pub time_s: f64,
+    /// Total step wall duration `[s]`.
+    pub total_s: f64,
+    /// Collision detection duration `[s]`.
+    pub collision_s: f64,
+    /// Preparation / kinematics / passive force duration `[s]`.
+    pub prepare_s: f64,
+    /// Constraint/contact solver duration `[s]`.
+    pub solve_s: f64,
+    /// Remaining step overhead `max(0, total - collision - prepare - solve)` `[s]`.
+    pub other_s: f64,
+    /// Active DOF count (`nv`).
+    pub dim_dof: u32,
+    /// Body count (`nbody`).
+    pub dim_body: u32,
+    /// Active constraint row count.
+    pub dim_constraint: u32,
+    /// Active contact count.
+    pub dim_contact: u32,
+    /// Solver iterations performed on this step.
+    pub dim_iteration: u32,
+    /// Solver convergence telemetry for the step.
+    pub solver_stat: SolverStat,
+}
+
+/// Default bounded frame capacity of [`SimProfiler`] (matching MuJoCo Studio's 200-frame ring).
+pub const DEFAULT_SIM_PROFILER_FRAMES: usize = 200;
+
+/// Bounded 200-frame rolling simulation profiler ring (MuJoCo Studio `SimProfiler`, `R5`).
+///
+/// Never included in `D2` physics checkpoints so turning profiling on/off has zero
+/// effect on physics state hashes (`0`-ULP identical).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimProfiler {
+    capacity: usize,
+    frames: Vec<StepProfile>,
+    head: usize,
+    len: usize,
+    timers: TimerLedger,
+    warnings: WarningStat,
+}
+
+impl Default for SimProfiler {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_SIM_PROFILER_FRAMES)
+    }
+}
+
+impl SimProfiler {
+    /// Construct a rolling profiler retaining the most recent `capacity` frames (`>= 1`).
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            capacity: cap,
+            frames: Vec::with_capacity(cap),
+            head: 0,
+            len: 0,
+            timers: TimerLedger::new(),
+            warnings: WarningStat::default(),
+        }
+    }
+
+    /// Clear all recorded frames, timers, and warnings.
+    pub fn clear(&mut self) {
+        self.frames.clear();
+        self.head = 0;
+        self.len = 0;
+        self.timers.clear();
+        self.warnings = WarningStat::default();
+    }
+
+    /// Reset cumulative timer buckets while preserving rolling frame history.
+    pub fn reset_timers(&mut self) {
+        self.timers.clear();
+    }
+
+    /// Record one completed [`StepProfile`] into the rolling ring and cumulative [`TimerLedger`].
+    pub fn push_step(&mut self, mut profile: StepProfile) {
+        let rem = profile.total_s - profile.collision_s - profile.prepare_s - profile.solve_s;
+        profile.other_s = if rem.is_finite() && rem > 0.0 { rem } else { 0.0 };
+        self.timers.record(TimerStage::Step, profile.total_s);
+        self.timers.record(TimerStage::Collision, profile.collision_s);
+        self.timers.record(TimerStage::Position, profile.prepare_s);
+        self.timers.record(TimerStage::Constraint, profile.solve_s);
+        if self.frames.len() < self.capacity {
+            self.frames.push(profile);
+            self.len = self.frames.len();
+        } else {
+            self.frames[self.head] = profile;
+            self.head = (self.head + 1) % self.capacity;
+            self.len = self.capacity;
+        }
+    }
+
+    /// Record an individual timer stage sample.
+    pub fn record_stage(&mut self, stage: TimerStage, duration_s: f64) {
+        self.timers.record(stage, duration_s);
+    }
+
+    /// Mutable reference to cumulative warning counters.
+    pub fn warnings_mut(&mut self) -> &mut WarningStat {
+        &mut self.warnings
+    }
+
+    /// Read cumulative warning counters.
+    #[must_use]
+    pub const fn warnings(&self) -> WarningStat {
+        self.warnings
+    }
+
+    /// Read cumulative timer ledger.
+    #[must_use]
+    pub const fn timers(&self) -> &TimerLedger {
+        &self.timers
+    }
+
+    /// Number of valid frames currently stored (`<= capacity`).
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether zero frames have been recorded.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Configured rolling ring capacity.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Most recently recorded [`StepProfile`], if any.
+    #[must_use]
+    pub fn latest(&self) -> Option<StepProfile> {
+        if self.len == 0 {
+            return None;
+        }
+        let idx = if self.frames.len() < self.capacity {
+            self.len - 1
+        } else {
+            (self.head + self.capacity - 1) % self.capacity
+        };
+        Some(self.frames[idx])
+    }
+
+    /// Materialize retained frames in chronological order (oldest -> newest).
+    #[must_use]
+    pub fn chronological_frames(&self) -> Vec<StepProfile> {
+        let mut out = Vec::with_capacity(self.len);
+        if self.frames.len() < self.capacity {
+            out.extend_from_slice(&self.frames);
+        } else {
+            out.extend_from_slice(&self.frames[self.head..]);
+            out.extend_from_slice(&self.frames[..self.head]);
+        }
+        out
+    }
+
+    /// Serialize profiler summary and recent frame stats to deterministic JSON (zero external crates).
+    #[must_use]
+    pub fn to_json_string(&self) -> String {
+        use core::fmt::Write as _;
+        let mut s = String::new();
+        let latest = self.latest().unwrap_or_default();
+        let step_t = self.timers.get(TimerStage::Step);
+        let col_t = self.timers.get(TimerStage::Collision);
+        let prep_t = self.timers.get(TimerStage::Position);
+        let sol_t = self.timers.get(TimerStage::Constraint);
+        let _ = write!(
+            s,
+            "{{\"frame_count\":{},\"capacity\":{},\"mean_step_ms\":{:.6},\"mean_collision_ms\":{:.6},\"mean_prepare_ms\":{:.6},\"mean_solve_ms\":{:.6},\"latest\":{{\"time_s\":{:.6},\"total_ms\":{:.6},\"collision_ms\":{:.6},\"prepare_ms\":{:.6},\"solve_ms\":{:.6},\"other_ms\":{:.6},\"dof\":{},\"body\":{},\"constraint\":{},\"contact\":{},\"iteration\":{}}}}}",
+            self.len,
+            self.capacity,
+            step_t.mean_s() * 1.0e3,
+            col_t.mean_s() * 1.0e3,
+            prep_t.mean_s() * 1.0e3,
+            sol_t.mean_s() * 1.0e3,
+            latest.time_s,
+            latest.total_s * 1.0e3,
+            latest.collision_s * 1.0e3,
+            latest.prepare_s * 1.0e3,
+            latest.solve_s * 1.0e3,
+            latest.other_s * 1.0e3,
+            latest.dim_dof,
+            latest.dim_body,
+            latest.dim_constraint,
+            latest.dim_contact,
+            latest.dim_iteration,
+        );
+        s
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,6 +12,7 @@
 
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::collections::BTreeMap;
 
 static NEXT_ROBOTICS_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -113,6 +114,193 @@ pub struct WasmRoboticsCheckpoint {
     delayed_bank: Option<(Option<SensorSamplingSpec>, RoboticsSensorBankCheckpoint)>,
 }
 
+/// Reusable linear-memory `f64` staging buffer for zero-copy JS ↔ WASM transfers (`R4`).
+///
+/// JavaScript hosts construct `new Float64Array(wasm.memory.buffer, buf.ptr(), buf.len())`
+/// to write controls or read packed outputs without per-step heap copies.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct WasmF64Buffer {
+    data: Vec<f64>,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl WasmF64Buffer {
+    /// Allocate a zero-initialized `f64` staging buffer of `len` elements.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
+    #[must_use]
+    pub fn new(len: usize) -> Self {
+        Self {
+            data: vec![0.0_f64; len],
+        }
+    }
+
+    /// Number of `f64` elements in this staging buffer.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Whether the buffer has zero length.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = isEmpty))]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    /// Byte offset pointer into WASM linear memory for zero-copy `Float64Array` views.
+    #[must_use]
+    pub fn ptr(&self) -> usize {
+        self.data.as_ptr() as usize
+    }
+
+    /// Resize the buffer in place, zero-filling any newly added slots.
+    pub fn resize(&mut self, new_len: usize) {
+        self.data.resize(new_len, 0.0);
+    }
+
+    /// Set element `idx` to `value` (returns `false` if out of bounds).
+    pub fn set(&mut self, idx: usize, value: f64) -> bool {
+        if let Some(slot) = self.data.get_mut(idx) {
+            *slot = value;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Read element `idx` (returns `NaN` if out of bounds).
+    #[must_use]
+    pub fn get(&self, idx: usize) -> f64 {
+        self.data.get(idx).copied().unwrap_or(f64::NAN)
+    }
+}
+
+impl WasmF64Buffer {
+    /// Borrow the underlying slice from Rust hosts and tests.
+    #[must_use]
+    pub fn as_slice(&self) -> &[f64] {
+        &self.data
+    }
+
+    /// Mutably borrow the underlying slice from Rust hosts and tests.
+    pub fn as_mut_slice(&mut self) -> &mut [f64] {
+        &mut self.data
+    }
+}
+
+/// Reusable linear-memory `f32` staging buffer for zero-copy WebGL vertex/instance uploads (`R4`).
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct WasmF32Buffer {
+    data: Vec<f32>,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl WasmF32Buffer {
+    /// Allocate a zero-initialized `f32` staging buffer of `len` elements.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
+    #[must_use]
+    pub fn new(len: usize) -> Self {
+        Self {
+            data: vec![0.0_f32; len],
+        }
+    }
+
+    /// Number of `f32` elements in this staging buffer.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Whether the buffer has zero length.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = isEmpty))]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    /// Byte offset pointer into WASM linear memory for zero-copy `Float32Array` views.
+    #[must_use]
+    pub fn ptr(&self) -> usize {
+        self.data.as_ptr() as usize
+    }
+
+    /// Resize the buffer in place, zero-filling any newly added slots.
+    pub fn resize(&mut self, new_len: usize) {
+        self.data.resize(new_len, 0.0);
+    }
+
+    /// Set element `idx` to `value` (returns `false` if out of bounds).
+    pub fn set(&mut self, idx: usize, value: f32) -> bool {
+        if let Some(slot) = self.data.get_mut(idx) {
+            *slot = value;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Deterministic in-memory virtual filesystem for multi-asset MJCF scenes (`<include>`,
+/// `.stl`/`.obj`/`.ply` meshes, binary heightfields) in browser/Node WASM (`R4`).
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+#[derive(Default, Clone, Debug)]
+pub struct WasmAssetStore {
+    xml_files: BTreeMap<String, String>,
+    binary_files: BTreeMap<String, Vec<u8>>,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl WasmAssetStore {
+    /// Construct an empty virtual asset store.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Insert or replace an in-memory UTF-8 XML file (e.g. for MJCF `<include file="..."/>`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = addXml))]
+    pub fn add_xml(&mut self, path: &str, content: &str) {
+        self.xml_files.insert(path.to_owned(), content.to_owned());
+    }
+
+    /// Insert or replace an in-memory binary asset (`.stl`, `.obj`, `.ply`, heightfield, etc.).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = addBinary))]
+    pub fn add_binary(&mut self, path: &str, bytes: &[u8]) {
+        self.binary_files.insert(path.to_owned(), bytes.to_vec());
+    }
+
+    /// Number of stored virtual XML files.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = xmlCount))]
+    #[must_use]
+    pub fn xml_count(&self) -> usize {
+        self.xml_files.len()
+    }
+
+    /// Number of stored virtual binary assets.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = binaryCount))]
+    #[must_use]
+    pub fn binary_count(&self) -> usize {
+        self.binary_files.len()
+    }
+
+    /// Remove all stored XML and binary assets.
+    pub fn clear(&mut self) {
+        self.xml_files.clear();
+        self.binary_files.clear();
+    }
+}
+
+impl WasmAssetStore {
+    pub(crate) fn xml_files(&self) -> &BTreeMap<String, String> {
+        &self.xml_files
+    }
+
+    pub(crate) fn binary_files(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.binary_files
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl WasmRoboticsCheckpoint {
     /// Captured simulation clock `[s]`.
@@ -138,9 +326,15 @@ pub struct WasmRoboticsScene {
     scene: LoadedRoboticsScene,
     pacer: StepControl,
     history: SimHistory,
+    history_enabled: bool,
+    history_stride: u32,
+    history_step_counter: u64,
     debug_scene: DebugScene,
     snap_buf: Vec<f64>,
     sensor_buf: Vec<f64>,
+    link_poses_buf: Vec<f64>,
+    camera_rgb_buf: Vec<u8>,
+    debug_packed_buf: Vec<f64>,
     delayed_sensors: Option<RoboticsSensorBank>,
     delayed_default_sampling: Option<SensorSamplingSpec>,
     steps: u64,
@@ -174,20 +368,40 @@ impl WasmRoboticsScene {
             None
         };
         let sensor_dim = scene.sensor_bank.total_dim;
+        let mut link_poses_buf = vec![0.0_f64; scene.link_count() * 7];
+        scene
+            .write_link_poses_flat_into(&mut link_poses_buf)
+            .map_err(|e| robotics_err("fk-failed", "load", e.to_string()))?;
         let instance_id = NEXT_ROBOTICS_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
             instance_id,
             scene,
             pacer,
             history,
+            history_enabled: true,
+            history_stride: 1,
+            history_step_counter: 0,
             debug_scene: DebugScene::default(),
             snap_buf,
             sensor_buf: vec![0.0_f64; sensor_dim],
+            link_poses_buf,
+            camera_rgb_buf: Vec::new(),
+            debug_packed_buf: Vec::new(),
             delayed_sensors,
             delayed_default_sampling: None,
             steps: 0,
             active_drag: None,
         })
+    }
+
+    fn refresh_link_poses_cache(&mut self) -> Result<(), String> {
+        let needed = self.scene.link_count() * 7;
+        if self.link_poses_buf.len() != needed {
+            self.link_poses_buf.resize(needed, 0.0);
+        }
+        self.scene
+            .write_link_poses_flat_into(&mut self.link_poses_buf)
+            .map_err(|e| robotics_err("fk-failed", "kinematics", e.to_string()))
     }
 
     fn record_delayed_sensors_if_active(&mut self) -> Result<(), String> {
@@ -211,7 +425,12 @@ impl WasmRoboticsScene {
     }
 
     fn record_current_history_frame(&mut self) -> Result<(), String> {
-        if self.snap_buf.is_empty() {
+        if !self.history_enabled || self.snap_buf.is_empty() {
+            return Ok(());
+        }
+        let stride = u64::from(self.history_stride.max(1));
+        self.history_step_counter = self.history_step_counter.saturating_add(1);
+        if stride > 1 && self.history_step_counter % stride != 0 {
             return Ok(());
         }
         self.scene
@@ -244,6 +463,24 @@ impl WasmRoboticsScene {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl WasmRoboticsScene {
+    /// Parse and materialize an MJCF XML string together with virtual `<include>` XMLs
+    /// and binary mesh/heightfield assets from a [`WasmAssetStore`] (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromMjcfWithAssets))]
+    pub fn from_mjcf_with_assets(
+        xml: &str,
+        entry_dir: &str,
+        assets: &WasmAssetStore,
+    ) -> Result<Self, String> {
+        let scene = LoadedRoboticsScene::from_mjcf_with_virtual_assets(
+            xml,
+            entry_dir,
+            assets.xml_files(),
+            assets.binary_files(),
+        )
+        .map_err(|e| robotics_err("mjcf-load-failed", "load", e.to_string()))?;
+        Self::from_loaded(scene)
+    }
+
     /// Parse and materialize an MJCF XML string into a live robotics scene.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromMjcf))]
     pub fn from_mjcf(xml: &str) -> Result<Self, String> {
@@ -396,9 +633,25 @@ impl WasmRoboticsScene {
             .step_ctrl_with_perturb(dt_s, ctrl, perturb)
             .map_err(|e| robotics_err("step-failed", "step", e.to_string()))?;
         self.steps = self.steps.saturating_add(1);
+        self.refresh_link_poses_cache()?;
         self.record_delayed_sensors_if_active()?;
         self.record_current_history_frame()?;
         Ok(self.steps)
+    }
+
+    /// Zero-copy control step reading actuator controls directly from a reusable
+    /// [`WasmF64Buffer`] staging buffer (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = stepCtrlBuffer))]
+    pub fn step_ctrl_buffer(&mut self, dt_s: f64, ctrl_buf: &WasmF64Buffer) -> Result<u64, String> {
+        self.step_ctrl(dt_s, ctrl_buf.as_slice())
+    }
+
+    /// Configure scrub history recording (`enabled`, `stride >= 1`) so headless RL or
+    /// high-rate WASM loops can eliminate per-step snapshot packing (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = configureHistory))]
+    pub fn configure_history(&mut self, enabled: bool, stride: u32) {
+        self.history_enabled = enabled;
+        self.history_stride = stride.max(1);
     }
 
     /// Advance the scene by its MJCF `<option timestep=.../>` under `ctrl`.
@@ -414,7 +667,7 @@ impl WasmRoboticsScene {
     /// physics substeps executed during this frame.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = stepInteractiveFrame))]
     pub fn step_interactive_frame(&mut self, wall_dt_s: f64, ctrl: &[f64]) -> Result<usize, String> {
-        let has_hist = !self.snap_buf.is_empty();
+        let has_hist = self.history_enabled && !self.snap_buf.is_empty();
         let perturb = self
             .active_drag
             .as_ref()
@@ -436,6 +689,9 @@ impl WasmRoboticsScene {
             )
             .map_err(|e| robotics_err("interactive-step-failed", "step", e.to_string()))?;
         self.steps = self.steps.saturating_add(report.steps_executed as u64);
+        if report.steps_executed > 0 {
+            self.refresh_link_poses_cache()?;
+        }
         Ok(report.steps_executed)
     }
 
@@ -497,6 +753,7 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("history-scrub-failed", "history", e.to_string()))?;
         if ok {
             self.active_drag = None;
+            self.refresh_link_poses_cache()?;
             self.reseed_delayed_sensors_if_active()?;
         }
         Ok(ok)
@@ -514,9 +771,103 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("history-scrub-failed", "history", e.to_string()))?;
         if ok {
             self.active_drag = None;
+            self.refresh_link_poses_cache()?;
             self.reseed_delayed_sensors_if_active()?;
         }
         Ok(ok)
+    }
+
+    /// Zero-copy linear-memory pointer to `qpos` (`Float64Array` view, `R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = qposPtr))]
+    #[must_use]
+    pub fn qpos_ptr(&self) -> usize {
+        self.scene.world.qpos().as_ptr() as usize
+    }
+
+    /// Element count of the zero-copy `qpos` view (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = qposLen))]
+    #[must_use]
+    pub fn qpos_len(&self) -> usize {
+        self.scene.world.qpos().len()
+    }
+
+    /// Zero-copy linear-memory pointer to `qvel` (`Float64Array` view, `R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = qvelPtr))]
+    #[must_use]
+    pub fn qvel_ptr(&self) -> usize {
+        self.scene.world.qvel().as_ptr() as usize
+    }
+
+    /// Element count of the zero-copy `qvel` view (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = qvelLen))]
+    #[must_use]
+    pub fn qvel_len(&self) -> usize {
+        self.scene.world.qvel().len()
+    }
+
+    /// Zero-copy linear-memory pointer to cached flat link poses `[px, py, pz, qw, qx, qy, qz, ...]` (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = linkPosesPtr))]
+    #[must_use]
+    pub fn link_poses_ptr(&self) -> usize {
+        self.link_poses_buf.as_ptr() as usize
+    }
+
+    /// Element count (`7 * nlinks()`) of the cached flat link poses view (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = linkPosesLen))]
+    #[must_use]
+    pub fn link_poses_len(&self) -> usize {
+        self.link_poses_buf.len()
+    }
+
+    /// Evaluate all sensors in place into the internal linear-memory buffer without copying (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = refreshSensors))]
+    pub fn refresh_sensors(&mut self) -> Result<usize, String> {
+        self.scene
+            .evaluate_sensors(&mut self.sensor_buf)
+            .map_err(|e| robotics_err("sensor-eval-failed", "sensors", e.to_string()))?;
+        Ok(self.sensor_buf.len())
+    }
+
+    /// Zero-copy linear-memory pointer to the most recently evaluated sensor vector (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = sensorsPtr))]
+    #[must_use]
+    pub fn sensors_ptr(&self) -> usize {
+        self.sensor_buf.as_ptr() as usize
+    }
+
+    /// Element count of the zero-copy sensor view (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = sensorsLen))]
+    #[must_use]
+    pub fn sensors_len(&self) -> usize {
+        self.sensor_buf.len()
+    }
+
+    /// Zero-copy linear-memory pointer to the most recently rendered camera RGB byte buffer (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = cameraRgbPtr))]
+    #[must_use]
+    pub fn camera_rgb_ptr(&self) -> usize {
+        self.camera_rgb_buf.as_ptr() as usize
+    }
+
+    /// Byte count of the most recently rendered camera RGB view (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = cameraRgbLen))]
+    #[must_use]
+    pub fn camera_rgb_len(&self) -> usize {
+        self.camera_rgb_buf.len()
+    }
+
+    /// Zero-copy linear-memory pointer to the packed binary debug-scene `f64` stream (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = debugScenePackedF64Ptr))]
+    #[must_use]
+    pub fn debug_scene_packed_f64_ptr(&self) -> usize {
+        self.debug_packed_buf.as_ptr() as usize
+    }
+
+    /// Element count of the packed binary debug-scene `f64` stream (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = debugScenePackedF64Len))]
+    #[must_use]
+    pub fn debug_scene_packed_f64_len(&self) -> usize {
+        self.debug_packed_buf.len()
     }
 
     /// Copy current generalized positions `qpos` into a flat `Vec<f64>` (`Float64Array`).
@@ -538,13 +889,11 @@ impl WasmRoboticsScene {
         self.scene.actuator_activations()
     }
 
-    /// Compute current world-frame poses for every articulated link as a flat
-    /// `7 * nlinks()` vector `[px, py, pz, qw, qx, qy, qz, ...]`.
+    /// Return cached world-frame poses for every articulated link as a flat
+    /// `7 * nlinks()` vector `[px, py, pz, qw, qx, qy, qz, ...]` (refreshed on step/reset/scrub).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = linkPosesFlat))]
     pub fn link_poses_flat(&self) -> Result<Vec<f64>, String> {
-        self.scene
-            .link_poses_flat()
-            .map_err(|e| robotics_err("fk-failed", "kinematics", e.to_string()))
+        Ok(self.link_poses_buf.clone())
     }
 
     /// Evaluate all declared MJCF sensors into a flat `Vec<f64>` (`Float64Array`).
@@ -633,6 +982,7 @@ impl WasmRoboticsScene {
         self.steps = 0;
         self.pacer.clear_divergence();
         self.history.clear();
+        self.refresh_link_poses_cache()?;
         self.reseed_delayed_sensors_if_active()?;
         self.record_current_history_frame()
     }
@@ -647,6 +997,7 @@ impl WasmRoboticsScene {
         self.active_drag = None;
         self.pacer.clear_divergence();
         self.history.clear();
+        self.refresh_link_poses_cache()?;
         self.reseed_delayed_sensors_if_active()?;
         self.record_current_history_frame()
     }
@@ -718,6 +1069,7 @@ impl WasmRoboticsScene {
         self.active_drag = None;
         self.pacer.clear_divergence();
         self.steps = checkpoint.steps;
+        self.refresh_link_poses_cache()?;
         self.rebuild_history_for_current_state()?;
         Ok(())
     }
@@ -760,7 +1112,8 @@ impl WasmRoboticsScene {
                 CameraOutputMask::RGB,
             )
             .map_err(|e| robotics_err("rgb-camera-failed", "perception", e.to_string()))?;
-        Ok(frame.rgb_u8)
+        self.camera_rgb_buf = frame.rgb_u8;
+        Ok(self.camera_rgb_buf.clone())
     }
 
     /// Render world outward unit surface normals (`3 * width * height` `f64` values
@@ -1064,6 +1417,7 @@ impl WasmRoboticsScene {
             .world
             .apply_paused_perturb_pose(link_idx, &perturb)
             .map_err(|e| robotics_err("drag-apply-failed", "control", e.to_string()))?;
+        self.refresh_link_poses_cache()?;
         self.record_current_history_frame()?;
         Ok(root_idx)
     }
@@ -1694,6 +2048,7 @@ impl WasmRoboticsScene {
             .step2_ctrl(ctrl, &[])
             .map_err(|e| robotics_err("step2-failed", "step", e.to_string()))?;
         self.steps = self.steps.saturating_add(1);
+        self.refresh_link_poses_cache()?;
         self.record_delayed_sensors_if_active()?;
         self.record_current_history_frame()?;
         Ok(self.steps)
@@ -2154,6 +2509,319 @@ impl WasmRoboticsScene {
             .map_err(|e| robotics_err("debug-scene-failed", "viz", e.to_string()))?;
         Ok(serialize_debug_scene_json(&self.debug_scene))
     }
+
+    /// Populate and export a canonical JSON array of [`DebugPrimitive`] overlays using a
+    /// 14-bit overlay flag bitmask (`R5`: bit 0=contacts, 1=inertia, 2=joint_limits, 3=tendons,
+    /// 4=cameras, 5=joint_axes, 6=com_plumb, 7=actuator_gauges, 8=perturb_spring,
+    /// 9=equality_anchors, 10=rangefinder_rays, 11=bvh_bounds, 12=frame_axes, 13=labels_3d).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = debugSceneJsonFlags))]
+    pub fn debug_scene_json_flags(&mut self, flags_mask: u32) -> Result<String, String> {
+        self.populate_debug_scene_from_mask(flags_mask)?;
+        Ok(serialize_debug_scene_json(&self.debug_scene))
+    }
+
+    /// Populate and pack [`DebugPrimitive`] overlays into the zero-copy linear-memory
+    /// `f64` buffer (`debugScenePackedF64Ptr`/`Len`, 18 `f64`s per primitive:
+    /// `[kind_tag, category_tag, object_id, r, g, b, a, p0..p10]`), returning primitive count (`R4`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = packDebugSceneF64))]
+    pub fn pack_debug_scene_f64(&mut self, flags_mask: u32) -> Result<usize, String> {
+        self.populate_debug_scene_from_mask(flags_mask)?;
+        pack_debug_scene_into_f64(&self.debug_scene, &mut self.debug_packed_buf);
+        Ok(self.debug_scene.primitives().len())
+    }
+
+    /// Live transactional hot-reload from an edited MJCF XML string (`R1`), migrating
+    /// surviving named joints, actuators, mocap bodies, equalities, and tendons while rolling
+    /// back atomically on any compile error. Returns JSON receipt summary.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = recompileFromMjcf))]
+    pub fn recompile_from_mjcf(&mut self, xml: &str) -> Result<String, String> {
+        let rec = self
+            .scene
+            .recompile_from_mjcf_str_default(xml)
+            .map_err(|e| robotics_err("recompile-failed", "recompile", e.to_string()))?;
+        self.active_drag = None;
+        self.sensor_buf.resize(self.scene.sensor_bank.total_dim, 0.0);
+        self.refresh_link_poses_cache()?;
+        self.reseed_delayed_sensors_if_active()?;
+        self.rebuild_history_for_current_state()?;
+        Ok(format!(
+            "{{\"untouchedT0Adopted\":{},\"jointsMigrated\":{},\"jointsReset\":{},\"actuatorsMigrated\":{},\"mocapsMigrated\":{},\"equalitiesMigrated\":{},\"tendonsMigrated\":{}}}",
+            rec.untouched_t0_adopted,
+            rec.joints_migrated,
+            rec.joints_reset,
+            rec.actuators_migrated,
+            rec.mocaps_migrated,
+            rec.equalities_migrated,
+            rec.tendons_migrated,
+        ))
+    }
+
+    /// Snapshot live state into named keyframe `name` (`R5`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = saveLiveKeyframe))]
+    pub fn save_live_keyframe(&mut self, name: &str) -> Result<(), String> {
+        self.scene
+            .save_live_keyframe(name)
+            .map_err(|e| robotics_err("save-keyframe-failed", "keyframe", e.to_string()))
+    }
+
+    /// Format named keyframe `name` as copyable MJCF `<key .../>` XML (`R5` `CopyKey`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = formatKeyframeXml))]
+    pub fn format_keyframe_xml(&self, name: &str, full_precision: bool) -> Result<String, String> {
+        self.scene
+            .format_keyframe_xml(name, full_precision)
+            .map_err(|e| robotics_err("format-keyframe-failed", "keyframe", e.to_string()))
+    }
+
+    /// Enable the opt-in rolling-frame [`SimProfiler`] with ring capacity `capacity` (`R5`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = enableProfiler))]
+    pub fn enable_profiler(&mut self, capacity: usize) {
+        self.scene.enable_profiler(capacity);
+    }
+
+    /// Disable the opt-in [`SimProfiler`] (`R5`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = disableProfiler))]
+    pub fn disable_profiler(&mut self) {
+        self.scene.disable_profiler();
+    }
+
+    /// Export live profiler telemetry as JSON (`R5`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = profilerJson))]
+    #[must_use]
+    pub fn profiler_json(&self) -> String {
+        self.scene.profiler_json()
+    }
+
+    /// Export live joint inspector telemetry as JSON (`R5`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = inspectJointsJson))]
+    #[must_use]
+    pub fn inspect_joints_json(&self) -> String {
+        self.scene.inspect_joints_json()
+    }
+
+    /// Export live actuator inspector telemetry as JSON (`R5`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = inspectActuatorsJson))]
+    #[must_use]
+    pub fn inspect_actuators_json(&self) -> String {
+        self.scene.inspect_actuators_json()
+    }
+
+    /// Export live equality inspector telemetry as JSON (`R5`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = inspectEqualitiesJson))]
+    #[must_use]
+    pub fn inspect_equalities_json(&self) -> String {
+        self.scene.inspect_equalities_json()
+    }
+
+    /// Export live tendon inspector telemetry as JSON (`R5`).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = inspectTendonsJson))]
+    #[must_use]
+    pub fn inspect_tendons_json(&self) -> String {
+        self.scene.inspect_tendons_json()
+    }
+}
+
+impl WasmRoboticsScene {
+    fn populate_debug_scene_from_mask(&mut self, flags_mask: u32) -> Result<(), String> {
+        let opts = DebugOverlayOptions {
+            show_contacts: (flags_mask & (1 << 0)) != 0,
+            show_inertia_boxes: (flags_mask & (1 << 1)) != 0,
+            show_joint_limits: (flags_mask & (1 << 2)) != 0,
+            show_tendons: (flags_mask & (1 << 3)) != 0,
+            show_cameras: (flags_mask & (1 << 4)) != 0,
+            show_joint_axes: (flags_mask & (1 << 5)) != 0,
+            show_com_plumb: (flags_mask & (1 << 6)) != 0,
+            show_actuator_gauges: (flags_mask & (1 << 7)) != 0,
+            show_perturb_spring: (flags_mask & (1 << 8)) != 0,
+            show_equality_anchors: (flags_mask & (1 << 9)) != 0,
+            show_rangefinder_rays: (flags_mask & (1 << 10)) != 0,
+            show_bvh_bounds: (flags_mask & (1 << 11)) != 0,
+            show_frame_axes: (flags_mask & (1 << 12)) != 0,
+            show_labels_3d: (flags_mask & (1 << 13)) != 0,
+            ..DebugOverlayOptions::default()
+        };
+        self.debug_scene.clear();
+        let perturb = self.active_drag.as_ref().map(|(li, st, _)| (*li, st));
+        let mut link_names = vec![String::new(); self.scene.link_count()];
+        for (name, &li) in &self.scene.link_index_by_name {
+            if li < link_names.len() {
+                link_names[li] = name.clone();
+            }
+        }
+        self.scene
+            .world
+            .populate_debug_scene_full(
+                &mut self.debug_scene,
+                &opts,
+                &self.scene.sensor_bank.scene.cameras,
+                perturb,
+                Some(&self.scene.sensor_bank.scene),
+                Some(&self.scene.sensor_bank.bindings),
+                Some(&link_names),
+            )
+            .map_err(|e| robotics_err("debug-scene-failed", "viz", e.to_string()))
+    }
+}
+
+/// Thin WASM-native vectorized batch of homogeneous [`LoadedRoboticsScene`] instances
+/// for single-call flat rollouts and zero-copy observation/pose views (`R4`).
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct WasmRoboticsSceneBatch {
+    scenes: Vec<LoadedRoboticsScene>,
+    nu: usize,
+    obs_dim: usize,
+    nlinks: usize,
+    obs_buf: Vec<f64>,
+    poses_buf: Vec<f64>,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl WasmRoboticsSceneBatch {
+    /// Construct a batch of `count` identical scenes parsed from MJCF `xml`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromMjcf))]
+    pub fn from_mjcf(xml: &str, count: usize) -> Result<Self, String> {
+        if count == 0 {
+            return Err(robotics_err(
+                "invalid-batch-size",
+                "batch",
+                "batch count must be >= 1",
+            ));
+        }
+        let mut scenes = Vec::with_capacity(count);
+        for _ in 0..count {
+            let s = LoadedRoboticsScene::from_mjcf_default(xml)
+                .map_err(|e| robotics_err("mjcf-load-failed", "batch", e.to_string()))?;
+            scenes.push(s);
+        }
+        let nu = scenes[0].actuators.len();
+        let obs_dim = scenes[0].sensor_bank.total_dim;
+        let nlinks = scenes[0].link_count();
+        let mut batch = Self {
+            scenes,
+            nu,
+            obs_dim,
+            nlinks,
+            obs_buf: vec![0.0_f64; count * obs_dim],
+            poses_buf: vec![0.0_f64; count * nlinks * 7],
+        };
+        batch.refresh_outputs()?;
+        Ok(batch)
+    }
+
+    /// Number of parallel environments in the batch.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.scenes.len()
+    }
+
+    /// Per-environment actuator control dimension `nu`.
+    #[must_use]
+    pub fn nu(&self) -> usize {
+        self.nu
+    }
+
+    /// Per-environment flattened sensor observation dimension.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = obsDim))]
+    #[must_use]
+    pub fn obs_dim(&self) -> usize {
+        self.obs_dim
+    }
+
+    /// Advance all environments by `dt_s` under flattened controls `ctrl_flat`
+    /// (`len == count * nu`), refreshing cached observation and link-pose linear-memory views.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = stepAllFlat))]
+    pub fn step_all_flat(&mut self, dt_s: f64, ctrl_flat: &[f64]) -> Result<(), String> {
+        let expected = self.scenes.len() * self.nu;
+        if ctrl_flat.len() != expected {
+            return Err(robotics_err(
+                "invalid-ctrl-length",
+                "batch",
+                format!("expected ctrl_flat length {expected}, got {}", ctrl_flat.len()),
+            ));
+        }
+        for (i, scene) in self.scenes.iter_mut().enumerate() {
+            let u = &ctrl_flat[i * self.nu..(i + 1) * self.nu];
+            scene
+                .step_ctrl(dt_s, u)
+                .map_err(|e| robotics_err("batch-step-failed", "batch", e.to_string()))?;
+        }
+        self.refresh_outputs()
+    }
+
+    /// Reset the specified 0-based environment `indices` back to neutral state.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = resetIndices))]
+    pub fn reset_indices(&mut self, indices: &[u32]) -> Result<(), String> {
+        let count = self.scenes.len();
+        for &raw_idx in indices {
+            let idx = raw_idx as usize;
+            let scene = self.scenes.get_mut(idx).ok_or_else(|| {
+                robotics_err(
+                    "batch-index-out-of-range",
+                    "batch",
+                    format!("env index {idx} out of range (count={count})"),
+                )
+            })?;
+            scene
+                .reset_to_neutral()
+                .map_err(|e| robotics_err("batch-reset-failed", "batch", e.to_string()))?;
+        }
+        self.refresh_outputs()
+    }
+
+    /// Zero-copy pointer to concatenated observations (`count * obs_dim` `f64`s).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = obsPtr))]
+    #[must_use]
+    pub fn obs_ptr(&self) -> usize {
+        self.obs_buf.as_ptr() as usize
+    }
+
+    /// Element count of the concatenated observation view.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = obsLen))]
+    #[must_use]
+    pub fn obs_len(&self) -> usize {
+        self.obs_buf.len()
+    }
+
+    /// Zero-copy pointer to concatenated link poses (`count * nlinks * 7` `f64`s).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = linkPosesPtr))]
+    #[must_use]
+    pub fn link_poses_ptr(&self) -> usize {
+        self.poses_buf.as_ptr() as usize
+    }
+
+    /// Element count of the concatenated link poses view.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = linkPosesLen))]
+    #[must_use]
+    pub fn link_poses_len(&self) -> usize {
+        self.poses_buf.len()
+    }
+
+    /// Copy concatenated observations into a `Vec<f64>`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = obsFlat))]
+    #[must_use]
+    pub fn obs_flat(&self) -> Vec<f64> {
+        self.obs_buf.clone()
+    }
+}
+
+impl WasmRoboticsSceneBatch {
+    fn refresh_outputs(&mut self) -> Result<(), String> {
+        for (i, scene) in self.scenes.iter_mut().enumerate() {
+            if self.obs_dim > 0 {
+                let dst = &mut self.obs_buf[i * self.obs_dim..(i + 1) * self.obs_dim];
+                scene
+                    .evaluate_sensors(dst)
+                    .map_err(|e| robotics_err("batch-sensor-failed", "batch", e.to_string()))?;
+            }
+            let p_stride = self.nlinks * 7;
+            if p_stride > 0 {
+                let dst = &mut self.poses_buf[i * p_stride..(i + 1) * p_stride];
+                scene
+                    .write_link_poses_flat_into(dst)
+                    .map_err(|e| robotics_err("batch-fk-failed", "batch", e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn spatial_jacobian_to_row_major(jac: &SpatialJacobian) -> Vec<f64> {
@@ -2266,6 +2934,141 @@ fn debug_category_str(cat: DebugCategory) -> &'static str {
         DebugCategory::Tactile => "tactile",
         DebugCategory::CameraFrustum => "camera_frustum",
         DebugCategory::SolidStress => "solid_stress",
+        DebugCategory::JointAxis => "joint_axis",
+        DebugCategory::ComPlumb => "com_plumb",
+        DebugCategory::ActuatorGauge => "actuator_gauge",
+        DebugCategory::PerturbSpring => "perturb_spring",
+        DebugCategory::EqualityAnchor => "equality_anchor",
+        DebugCategory::RangefinderRay => "rangefinder_ray",
+        DebugCategory::BvhBounds => "bvh_bounds",
+        DebugCategory::PlasticYield => "plastic_yield",
+        DebugCategory::FrameAxes => "frame_axes",
+        DebugCategory::Label3d => "label_3d",
+    }
+}
+
+fn debug_category_id(cat: DebugCategory) -> f64 {
+    match cat {
+        DebugCategory::Contact => 0.0,
+        DebugCategory::Inertia => 1.0,
+        DebugCategory::Island => 2.0,
+        DebugCategory::JointLimit => 3.0,
+        DebugCategory::Tendon => 4.0,
+        DebugCategory::Tactile => 5.0,
+        DebugCategory::CameraFrustum => 6.0,
+        DebugCategory::SolidStress => 7.0,
+        DebugCategory::JointAxis => 8.0,
+        DebugCategory::ComPlumb => 9.0,
+        DebugCategory::ActuatorGauge => 10.0,
+        DebugCategory::PerturbSpring => 11.0,
+        DebugCategory::EqualityAnchor => 12.0,
+        DebugCategory::RangefinderRay => 13.0,
+        DebugCategory::BvhBounds => 14.0,
+        DebugCategory::PlasticYield => 15.0,
+        DebugCategory::FrameAxes => 16.0,
+        DebugCategory::Label3d => 17.0,
+    }
+}
+
+pub(crate) fn pack_debug_scene_into_f64(scene: &DebugScene, out: &mut Vec<f64>) {
+    const STRIDE: usize = 18;
+    out.clear();
+    out.reserve(scene.primitives().len() * STRIDE);
+    for p in scene.primitives() {
+        let mut rec = [0.0_f64; STRIDE];
+        rec[1] = debug_category_id(p.category);
+        rec[2] = p.object_id.map_or(-1.0, f64::from);
+        rec[3] = f64::from(p.color[0]);
+        rec[4] = f64::from(p.color[1]);
+        rec[5] = f64::from(p.color[2]);
+        rec[6] = f64::from(p.color[3]);
+        match &p.kind {
+            DebugPrimitiveKind::Sphere { center, radius } => {
+                rec[0] = 0.0;
+                rec[7..10].copy_from_slice(center);
+                rec[10] = *radius;
+            }
+            DebugPrimitiveKind::Box {
+                center,
+                half_extents,
+                ..
+            } => {
+                rec[0] = 1.0;
+                rec[7..10].copy_from_slice(center);
+                rec[10..13].copy_from_slice(half_extents);
+            }
+            DebugPrimitiveKind::Capsule { start, end, radius } => {
+                rec[0] = 2.0;
+                rec[7..10].copy_from_slice(start);
+                rec[10..13].copy_from_slice(end);
+                rec[13] = *radius;
+            }
+            DebugPrimitiveKind::Arrow {
+                origin,
+                tip,
+                radius,
+            } => {
+                rec[0] = 3.0;
+                rec[7..10].copy_from_slice(origin);
+                rec[10..13].copy_from_slice(tip);
+                rec[13] = *radius;
+            }
+            DebugPrimitiveKind::Disc {
+                center,
+                normal,
+                radius,
+            } => {
+                rec[0] = 4.0;
+                rec[7..10].copy_from_slice(center);
+                rec[10..13].copy_from_slice(normal);
+                rec[13] = *radius;
+            }
+            DebugPrimitiveKind::Line { start, end } => {
+                rec[0] = 5.0;
+                rec[7..10].copy_from_slice(start);
+                rec[10..13].copy_from_slice(end);
+            }
+            DebugPrimitiveKind::FrictionCone3d {
+                apex,
+                normal,
+                height,
+                base_radius,
+            } => {
+                rec[0] = 6.0;
+                rec[7..10].copy_from_slice(apex);
+                rec[10..13].copy_from_slice(normal);
+                rec[13] = *height;
+                rec[14] = *base_radius;
+            }
+            DebugPrimitiveKind::StressTriangle {
+                vertices,
+                normalized_stress,
+            } => {
+                rec[0] = 7.0;
+                rec[7..10].copy_from_slice(&vertices[0]);
+                rec[10..13].copy_from_slice(&vertices[1]);
+                rec[13..16].copy_from_slice(&vertices[2]);
+                rec[16] = *normalized_stress;
+            }
+            DebugPrimitiveKind::Cylinder {
+                center,
+                axis,
+                radius,
+                half_length,
+            } => {
+                rec[0] = 8.0;
+                rec[7..10].copy_from_slice(center);
+                rec[10..13].copy_from_slice(axis);
+                rec[13] = *radius;
+                rec[14] = *half_length;
+            }
+            DebugPrimitiveKind::Label3d { position, code } => {
+                rec[0] = 9.0;
+                rec[7..10].copy_from_slice(position);
+                rec[10] = f64::from(*code);
+            }
+        }
+        out.extend_from_slice(&rec);
     }
 }
 
@@ -2284,12 +3087,12 @@ fn serialize_debug_primitive(out: &mut String, p: &DebugPrimitive) {
     out.push(',');
     push_json_f64(out, f64::from(p.color[3]));
     out.push_str("],\"kind\":");
-    match p.kind {
+    match &p.kind {
         DebugPrimitiveKind::Sphere { center, radius } => {
             out.push_str("\"sphere\",\"center\":");
-            push_json_vec3(out, center);
+            push_json_vec3(out, *center);
             out.push_str(",\"radius\":");
-            push_json_f64(out, radius);
+            push_json_f64(out, *radius);
         }
         DebugPrimitiveKind::Box {
             center,
@@ -2297,7 +3100,7 @@ fn serialize_debug_primitive(out: &mut String, p: &DebugPrimitive) {
             half_extents,
         } => {
             out.push_str("\"box\",\"center\":");
-            push_json_vec3(out, center);
+            push_json_vec3(out, *center);
             out.push_str(",\"axes\":[");
             push_json_vec3(out, axes[0]);
             out.push(',');
@@ -2305,15 +3108,30 @@ fn serialize_debug_primitive(out: &mut String, p: &DebugPrimitive) {
             out.push(',');
             push_json_vec3(out, axes[2]);
             out.push_str("],\"half_extents\":");
-            push_json_vec3(out, half_extents);
+            push_json_vec3(out, *half_extents);
         }
         DebugPrimitiveKind::Capsule { start, end, radius } => {
             out.push_str("\"capsule\",\"start\":");
-            push_json_vec3(out, start);
+            push_json_vec3(out, *start);
             out.push_str(",\"end\":");
-            push_json_vec3(out, end);
+            push_json_vec3(out, *end);
             out.push_str(",\"radius\":");
-            push_json_f64(out, radius);
+            push_json_f64(out, *radius);
+        }
+        DebugPrimitiveKind::Cylinder {
+            center,
+            axis,
+            radius,
+            half_length,
+        } => {
+            out.push_str("\"cylinder\",\"center\":");
+            push_json_vec3(out, *center);
+            out.push_str(",\"axis\":");
+            push_json_vec3(out, *axis);
+            out.push_str(",\"radius\":");
+            push_json_f64(out, *radius);
+            out.push_str(",\"half_length\":");
+            push_json_f64(out, *half_length);
         }
         DebugPrimitiveKind::Arrow {
             origin,
@@ -2321,11 +3139,11 @@ fn serialize_debug_primitive(out: &mut String, p: &DebugPrimitive) {
             radius,
         } => {
             out.push_str("\"arrow\",\"origin\":");
-            push_json_vec3(out, origin);
+            push_json_vec3(out, *origin);
             out.push_str(",\"tip\":");
-            push_json_vec3(out, tip);
+            push_json_vec3(out, *tip);
             out.push_str(",\"radius\":");
-            push_json_f64(out, radius);
+            push_json_f64(out, *radius);
         }
         DebugPrimitiveKind::Disc {
             center,
@@ -2333,17 +3151,17 @@ fn serialize_debug_primitive(out: &mut String, p: &DebugPrimitive) {
             radius,
         } => {
             out.push_str("\"disc\",\"center\":");
-            push_json_vec3(out, center);
+            push_json_vec3(out, *center);
             out.push_str(",\"normal\":");
-            push_json_vec3(out, normal);
+            push_json_vec3(out, *normal);
             out.push_str(",\"radius\":");
-            push_json_f64(out, radius);
+            push_json_f64(out, *radius);
         }
         DebugPrimitiveKind::Line { start, end } => {
             out.push_str("\"line\",\"start\":");
-            push_json_vec3(out, start);
+            push_json_vec3(out, *start);
             out.push_str(",\"end\":");
-            push_json_vec3(out, end);
+            push_json_vec3(out, *end);
         }
         DebugPrimitiveKind::FrictionCone3d {
             apex,
@@ -2352,13 +3170,13 @@ fn serialize_debug_primitive(out: &mut String, p: &DebugPrimitive) {
             base_radius,
         } => {
             out.push_str("\"friction_cone\",\"apex\":");
-            push_json_vec3(out, apex);
+            push_json_vec3(out, *apex);
             out.push_str(",\"normal\":");
-            push_json_vec3(out, normal);
+            push_json_vec3(out, *normal);
             out.push_str(",\"height\":");
-            push_json_f64(out, height);
+            push_json_f64(out, *height);
             out.push_str(",\"base_radius\":");
-            push_json_f64(out, base_radius);
+            push_json_f64(out, *base_radius);
         }
         DebugPrimitiveKind::StressTriangle {
             vertices,
@@ -2371,7 +3189,12 @@ fn serialize_debug_primitive(out: &mut String, p: &DebugPrimitive) {
             out.push(',');
             push_json_vec3(out, vertices[2]);
             out.push_str("],\"normalized_stress\":");
-            push_json_f64(out, normalized_stress);
+            push_json_f64(out, *normalized_stress);
+        }
+        DebugPrimitiveKind::Label3d { position, code } => {
+            out.push_str("\"label_3d\",\"position\":");
+            push_json_vec3(out, *position);
+            let _ = write!(out, ",\"code\":{code}");
         }
     }
     out.push('}');
@@ -3747,5 +4570,156 @@ mod tests {
         );
         assert_eq!(s2.steps(), 0);
         assert_eq!(s2.time_s(), 0.0);
+    }
+
+    #[test]
+    fn wave_r3_3_zero_copy_views_hot_reload_asset_store_batch_and_ux_inspectors() {
+        let included_body = r#"
+<mujocoinclude>
+  <body name="pend" pos="0 0 1">
+    <joint name="hinge" type="hinge" axis="0 1 0" range="-1.5 1.5"/>
+    <geom name="rod" type="capsule" fromto="0 0 0 0 0 -0.5" size="0.04" mass="1.0"/>
+    <site name="tip" pos="0 0 -0.5" size="0.02"/>
+  </body>
+</mujocoinclude>
+"#;
+        let root_xml = r#"
+<mujoco model="r3_3_wasm">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="2 2 0.1"/>
+    <camera name="eye" pos="0 -1.5 1.0" xyaxes="1 0 0 0 0 1"/>
+    <include file="parts/pend.xml"/>
+  </worldbody>
+  <actuator>
+    <motor name="drv" joint="hinge" gear="1" ctrlrange="-5 5"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_q" joint="hinge"/>
+    <rangefinder name="s_rf" site="tip"/>
+  </sensor>
+</mujoco>
+"#;
+        let mut store = WasmAssetStore::new();
+        store.add_xml("parts/pend.xml", included_body);
+        assert_eq!(store.xml_count(), 1);
+        assert_eq!(store.binary_count(), 0);
+
+        let mut scene =
+            WasmRoboticsScene::from_mjcf_with_assets(root_xml, "", &store).expect("load with vfs");
+        assert!(scene.qpos_ptr() != 0 && scene.qpos_len() == 1);
+        assert!(scene.qvel_ptr() != 0 && scene.qvel_len() == 1);
+        assert!(scene.link_poses_ptr() != 0 && scene.link_poses_len() == 7);
+
+        let mut u_buf = WasmF64Buffer::new(1);
+        assert!(u_buf.ptr() != 0 && u_buf.len() == 1);
+        assert!(u_buf.set(0, 2.0));
+        let mut f32_buf = WasmF32Buffer::new(4);
+        assert!(f32_buf.ptr() != 0 && f32_buf.len() == 4 && f32_buf.set(0, 1.5));
+
+        scene.configure_history(true, 2);
+        let hist0 = scene.history_len();
+        for _ in 0..4 {
+            scene.step_ctrl_buffer(0.002, &u_buf).expect("step");
+        }
+        assert_eq!(scene.history_len(), hist0 + 2, "stride=2 must record 2 of 4 steps");
+
+        let n_sens = scene.refresh_sensors().expect("refresh sensors");
+        assert_eq!(n_sens, 2);
+        assert!(scene.sensors_ptr() != 0 && scene.sensors_len() == 2);
+
+        let rgb = scene
+            .render_camera_rgb("eye", 4, 4, 10.0, true)
+            .expect("rgb");
+        assert_eq!(rgb.len(), 4 * 4 * 3);
+        assert!(scene.camera_rgb_ptr() != 0 && scene.camera_rgb_len() == rgb.len());
+
+        // All 14 overlay flags + packed binary debug stream.
+        let dbg_json = scene.debug_scene_json_flags(0x3FFF).expect("debug json");
+        assert!(dbg_json.contains("joint_axis"));
+        assert!(dbg_json.contains("com_plumb"));
+        assert!(dbg_json.contains("frame_axes"));
+        assert!(dbg_json.contains("label_3d"));
+        let n_prim = scene.pack_debug_scene_f64(0x3FFF).expect("pack debug f64");
+        assert!(n_prim > 0);
+        assert_eq!(scene.debug_scene_packed_f64_len(), n_prim * 18);
+        assert!(scene.debug_scene_packed_f64_ptr() != 0);
+
+        // Save keyframe + lossless CopyKey XML + inspectors + profiler.
+        scene.save_live_keyframe("snap1").expect("save keyframe");
+        let kf_xml = scene.format_keyframe_xml("snap1", true).expect("format keyframe");
+        assert!(kf_xml.contains("<key name=\"snap1\""));
+        assert!(kf_xml.contains("qpos="));
+        assert!(kf_xml.contains("ctrl="));
+        assert!(scene.inspect_joints_json().contains("\"name\":\"hinge\""));
+        assert!(scene.inspect_actuators_json().contains("\"name\":\"drv\""));
+        assert_eq!(scene.inspect_equalities_json(), "[]");
+        assert_eq!(scene.inspect_tendons_json(), "[]");
+        scene.enable_profiler(32);
+        assert!(scene.profiler_json().contains("\"capacity\":32"));
+        scene.disable_profiler();
+        assert_eq!(scene.profiler_json(), "{\"enabled\":false}");
+
+        // Live transactional hot-reload: migrate surviving hinge state + atomic rollback on error.
+        let q_before = scene.qpos();
+        let t_before = scene.time_s();
+        assert!(q_before[0].abs() > 1e-6);
+        let edited_xml = r#"
+<mujoco model="r3_3_wasm_v2">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="2 2 0.1"/>
+    <body name="pend" pos="0 0 1">
+      <joint name="hinge" type="hinge" axis="0 1 0" range="-1.5 1.5"/>
+      <geom name="rod" type="capsule" fromto="0 0 0 0 0 -0.6" size="0.04" mass="1.2"/>
+    </body>
+    <body name="extra" pos="1 0 1">
+      <joint name="extra_j" type="hinge" axis="0 1 0"/>
+      <geom name="eb" type="sphere" size="0.1" mass="0.5"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="drv" joint="hinge" gear="1" ctrlrange="-5 5"/>
+  </actuator>
+</mujoco>
+"#;
+        let rec_json = scene.recompile_from_mjcf(edited_xml).expect("hot reload");
+        assert!(rec_json.contains("\"jointsMigrated\":1"));
+        assert!(rec_json.contains("\"jointsReset\":1"));
+        assert_eq!(scene.qpos()[0].to_bits(), q_before[0].to_bits());
+        assert_eq!(scene.qpos()[1], 0.0);
+        assert_eq!(scene.time_s().to_bits(), t_before.to_bits());
+
+        let q_snap = scene.qpos();
+        assert!(scene.recompile_from_mjcf("<mujoco><broken").is_err());
+        assert_eq!(scene.qpos(), q_snap, "broken XML must roll back atomically");
+
+        // Thin WASM vectorized batch runner.
+        let batch_xml = r#"
+<mujoco model="batch_pend">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="b" pos="0 0 1">
+      <joint name="j" type="hinge" axis="0 1 0"/>
+      <geom name="g" type="sphere" size="0.1" mass="1.0"/>
+    </body>
+  </worldbody>
+  <actuator><motor name="m" joint="j" gear="1"/></actuator>
+  <sensor><jointpos name="sq" joint="j"/></sensor>
+</mujoco>
+"#;
+        let mut batch = WasmRoboticsSceneBatch::from_mjcf(batch_xml, 3).expect("batch");
+        assert_eq!(batch.count(), 3);
+        assert_eq!(batch.nu(), 1);
+        assert_eq!(batch.obs_dim(), 1);
+        assert!(batch.obs_ptr() != 0 && batch.obs_len() == 3);
+        assert!(batch.link_poses_ptr() != 0 && batch.link_poses_len() == 21);
+        batch.step_all_flat(0.002, &[-2.0, 0.0, 2.0]).expect("step batch");
+        let obs1 = batch.obs_flat();
+        assert!(obs1[0] < 0.0 && obs1[2] > 0.0);
+        batch.reset_indices(&[0]).expect("reset env 0");
+        let obs2 = batch.obs_flat();
+        assert_eq!(obs2[0], 0.0);
+        assert_eq!(obs2[2].to_bits(), obs1[2].to_bits());
     }
 }

@@ -56,7 +56,11 @@ use fs_contact::interface_binding::pair_mixing::{ComplianceParam, ContactImpedan
 use fs_contact::primal_proximal::{ConeEncoding, ContactDim, PrimalSolverConfig, PrimalSolverMode};
 use fs_control::ControlError;
 use fs_control::actuators::muscle::{MuscleDynParams, MuscleForceParams};
-use fs_control::actuators::{ActivationDyn, ActuatorSpec, ActuatorState, BiasLaw, ForceLaw, GainLaw};
+use fs_control::actuators::presets::pid as pid_actuator_preset;
+use fs_control::actuators::{
+    ActivationDyn, ActuatorSpec, ActuatorState, BiasLaw, ForceLaw, GainLaw, PidInputSpec,
+};
+pub use fs_fsim::recompile::ReloadStatus;
 use fs_control::dcmotor::{
     CoggingParams, ControllerParams, DcMotorCommand, DcMotorControlMode, DcMotorSpec, DcMotorState,
     LugreParams, SaturationParams, ThermalParams, motor_constant_geometric_mean,
@@ -77,9 +81,10 @@ use fs_io::asset_cache::{
 };
 use fs_io::mjcf::{
     MjcfActuator, MjcfActuatorKind, MjcfBody, MjcfCustomText, MjcfDocument, MjcfGeom, MjcfInertial,
-    MjcfKeyframe, MjcfOption, MjcfParseOptions, MjcfPose, MjcfSensor, MjcfSolRef,
-    parse_mjcf_str_with_options,
+    MjcfKeyframe, MjcfOption, MjcfParseOptions, MjcfPluginInstance, MjcfPose, MjcfSensor,
+    MjcfSolRef, generate_builtin_mesh, parse_mjcf_str_with_options,
 };
+pub use fs_io::mjcf::SpecEditSession;
 pub use fs_io::mjcf_writer::MjcfWriteOptions;
 use fs_io::mjcf_writer::{write_mjcf_str, write_mjcf_with_options};
 use fs_io::{obj, ply, stl};
@@ -105,7 +110,8 @@ use fs_mbd::sensors::{
     CollisionTarget as MbdCollisionTarget, ContactMatchTarget as MbdContactMatchTarget,
     ContactReduction as MbdContactReduction, ContactSensorConfig as MbdContactSensorConfig,
     FrameAxis as MbdFrameAxis, FrameRef as MbdFrameRef, RoboticsSensorKind as MbdSensorKind,
-    SensorStage,
+    SensorError as MbdSensorError, SensorInputs as MbdSensorInputs, SensorPlugin,
+    SensorScene as MbdSensorScene, SensorStage, SiteMeshRef, UserSensorCallback,
 };
 use fs_mbd_material::robot_import::{
     ImportError, ImportedRobotModel, LoweredActuator, LoweredKeyframe, LoweredSensorBank,
@@ -140,13 +146,14 @@ use crate::robotics_world::{
     ConstraintImpedance, DebugOverlayOptions, DebugScene, EllipsoidFluidCoeffs, EllipsoidFluidGeom,
     ExternalContact, FluidMedium, GeomDistanceOutcome, GeomSurfaceVelocity, InteractiveFrameReport,
     InverseDynamicsJacobians, InverseFdConfig, ObjectDistanceOutcome, OuControlNoise,
-    PerturbConfig, PerturbState, PgsNesterovConfig, PreparedSubstep, RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig, RoboticsWorldError,
-    SimControlError, SimHistory, SmoothVelJacobianConfig, SparseVelDerivRow, SpatialJacobian,
-    StepControl, SubtreeKinematics, TactileEvalConfig, TactileEvalReceipt, TactileScratch,
-    TactileTaxelSensor, TouchGridReceipt,
-    TouchGridSensor, TransitionFdConfig, TransitionLinearization, WorldCommand, WorldFwdInvAudit,
-    WorldGeom, WorldParitySnapshot, WorldRayHit, WorldShape, WorldSmoothVelJacobian,
-    WorldStepReport,
+    PerturbConfig, PerturbState, PgsNesterovConfig, PreparedSubstep, ProfilerClock,
+    RoboticsSolverLane, RoboticsWorld, RoboticsWorldCheckpoint, RoboticsWorldConfig,
+    RoboticsWorldError, SensorExtraEval, SimControlError, SimHistory, SimProfiler,
+    SmoothVelJacobianConfig, SparseVelDerivRow, SpatialJacobian, StepControl, SubtreeKinematics,
+    TactileEvalConfig, TactileEvalReceipt, TactileScratch, TactileTaxelSensor, TouchGridReceipt,
+    TouchGridSensor, TouchGridTarget, TransitionFdConfig, TransitionLinearization, WorldCommand,
+    WorldFwdInvAudit, WorldGeom, WorldParitySnapshot, WorldRayHit, WorldShape,
+    WorldSmoothVelJacobian, WorldStepReport,
 };
 
 /// Errors produced when loading an MJCF/URDF model into [`LoadedRoboticsScene`]
@@ -713,6 +720,69 @@ pub(crate) struct CompiledSceneTactile {
     pub(crate) sensor: TactileTaxelSensor,
 }
 
+struct CompiledTouchGridPlugin {
+    plugin_id: usize,
+    site_index: usize,
+    sensor: TouchGridSensor,
+}
+
+struct PrecomputedPluginAdapter<'a> {
+    precomputed: &'a [(usize, Vec<f64>)],
+    fallback: Option<&'a dyn SensorPlugin>,
+}
+
+impl SensorPlugin for PrecomputedPluginAdapter<'_> {
+    fn evaluate(
+        &self,
+        plugin_id: usize,
+        model: &ArticulatedModel,
+        scene: &MbdSensorScene,
+        inputs: &MbdSensorInputs<'_>,
+        out: &mut [f64],
+    ) -> Result<(), MbdSensorError> {
+        if let Some((_, vals)) = self.precomputed.iter().find(|(id, _)| *id == plugin_id) {
+            if out.len() != vals.len() {
+                return Err(MbdSensorError::LengthMismatch {
+                    field: "plugin_sensor",
+                    expected: vals.len(),
+                    got: out.len(),
+                });
+            }
+            out.copy_from_slice(vals);
+            return Ok(());
+        }
+        match self.fallback {
+            Some(cb) => cb.evaluate(plugin_id, model, scene, inputs, out),
+            None => Err(MbdSensorError::InvalidParameter {
+                what: "missing SensorPlugin evaluator for plugin sensor",
+            }),
+        }
+    }
+}
+
+/// Summary receipt returned by [`LoadedRoboticsScene::recompile_from_mjcf_str`] and
+/// [`LoadedRoboticsScene::recompile_from_mjcf_doc`] (`R1` live transactional hot-reload).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneRecompileReceipt {
+    /// Structured reload outcome (`Ok`, `Failed`, or `RestartRequired`).
+    pub status: ReloadStatus,
+    /// True when the MuJoCo `f52d614` untouched-at-`t == 0` guard adopted the new document's
+    /// initial `qpos0` rather than preserving stale zeros.
+    pub untouched_t0_adopted: bool,
+    /// Number of surviving named joints whose `(qpos, qvel)` migrated cleanly.
+    pub joints_migrated: usize,
+    /// Number of joints reset to their new `qpos0` (newly added or changed joint kind).
+    pub joints_reset: usize,
+    /// Number of surviving named actuators whose `(ctrl, act)` migrated cleanly.
+    pub actuators_migrated: usize,
+    /// Number of surviving named mocap bodies whose poses migrated cleanly.
+    pub mocaps_migrated: usize,
+    /// Number of surviving named equality constraints whose `active` flag migrated cleanly.
+    pub equalities_migrated: usize,
+    /// Number of surviving named tendons whose plastic offsets migrated cleanly.
+    pub tendons_migrated: usize,
+}
+
 /// Live robotics simulation scene loaded directly from MJCF or URDF.
 pub struct LoadedRoboticsScene {
     /// Live multi-body physics world with collision geoms, equalities, and tendons.
@@ -754,6 +824,11 @@ pub struct LoadedRoboticsScene {
     art_ws: ArticulatedWorkspace,
     compiled_actuators: Vec<CompiledSceneActuator>,
     actuator_states: Vec<SceneActuatorState>,
+    last_ctrl: Vec<f64>,
+    initial_qpos: Vec<f64>,
+    tendon_names: Vec<Option<String>>,
+    equality_names: Vec<Option<String>>,
+    compiled_touch_grids: Vec<CompiledTouchGridPlugin>,
     mocap_sensor_sites: Vec<(usize, usize, Se3)>,
     mocap_sensor_geoms: Vec<(usize, usize, Se3)>,
     mocap_sensor_cameras: Vec<(usize, usize, Se3)>,
@@ -970,6 +1045,59 @@ impl LoadedRoboticsScene {
             load_opts,
         )?;
         let mut scene = Self::from_imported(&imported, &eff_load)?;
+        if source_doc.equalities.len() == scene.world.equality_count() {
+            scene.equality_names = source_doc
+                .equalities
+                .iter()
+                .map(|eq| eq.name.clone())
+                .collect();
+        }
+        scene.source_mjcf = Some(source_doc);
+        scene.bundled_assets = bundled_assets;
+        Ok(scene)
+    }
+
+    /// Convenience wrapper around [`Self::from_mjcf_with_assets`] using default parse,
+    /// import, and load options (used by `fs-runtime-wasm` `WasmAssetStore`, `R4`).
+    pub fn from_mjcf_with_virtual_assets(
+        xml: &str,
+        entry_dir: &str,
+        virtual_xml_files: &BTreeMap<String, String>,
+        binary_assets: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Self, RoboticsImportError> {
+        Self::from_mjcf_with_assets(
+            xml,
+            entry_dir,
+            virtual_xml_files,
+            binary_assets,
+            &MjcfParseOptions::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+    }
+
+    /// Lower and load a pre-parsed / programmatically edited [`MjcfDocument`] (e.g. from
+    /// [`SpecEditSession`]) into a live [`LoadedRoboticsScene`] (`R1`).
+    pub fn from_mjcf_doc(
+        doc: &MjcfDocument,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<Self, RoboticsImportError> {
+        let (imported, eff_load, source_doc, bundled_assets) = lower_mjcf_doc_with_source(
+            doc.clone(),
+            "",
+            &BTreeMap::new(),
+            import_opts,
+            load_opts,
+        )?;
+        let mut scene = Self::from_imported(&imported, &eff_load)?;
+        if source_doc.equalities.len() == scene.world.equality_count() {
+            scene.equality_names = source_doc
+                .equalities
+                .iter()
+                .map(|eq| eq.name.clone())
+                .collect();
+        }
         scene.source_mjcf = Some(source_doc);
         scene.bundled_assets = bundled_assets;
         Ok(scene)
@@ -1008,6 +1136,13 @@ impl LoadedRoboticsScene {
             load_opts,
         )?;
         let mut scene = Self::from_imported(&imported, &eff_load)?;
+        if source_doc.equalities.len() == scene.world.equality_count() {
+            scene.equality_names = source_doc
+                .equalities
+                .iter()
+                .map(|eq| eq.name.clone())
+                .collect();
+        }
         scene.source_mjcf = Some(source_doc);
         scene.bundled_assets = bundled_assets;
         Ok(scene)
@@ -1509,12 +1644,14 @@ impl LoadedRoboticsScene {
             &model,
             &actuators,
             &imported.actuators,
+            &imported.plugin_instances,
             &compiled_tendons,
             &mut tendon_ws,
             &mut art_ws,
             disable_clampctrl,
             default_dt_s,
         )?;
+        let mut last_ctrl = vec![0.0_f64; actuators.len()];
         let actuator_states = if let Some(ref kf) = initial_kf {
             let kf_mocap = extract_keyframe_mocap_poses(&world, kf)?;
             if kf.time_s != 0.0 {
@@ -1523,10 +1660,82 @@ impl LoadedRoboticsScene {
             for (mid, pose) in kf_mocap.into_iter().enumerate() {
                 world.reset_mocap_pose(mid, pose)?;
             }
+            if kf.ctrl.len() == actuators.len() {
+                last_ctrl.copy_from_slice(&kf.ctrl);
+            }
             build_actuator_states_from_act(&compiled_actuators, &kf.act, kf.time_s, default_dt_s)?
         } else {
             build_initial_actuator_states(&compiled_actuators, 0.0, default_dt_s)?
         };
+        let initial_qpos = world.qpos().to_vec();
+        let tendon_names: Vec<Option<String>> =
+            imported.tendons.iter().map(|t| t.name.clone()).collect();
+        let equality_names = vec![None; world.equality_count()];
+
+        // Compile any built-in `mujoco.sensor.touch_grid` plugin sensors (`N6`).
+        let mut compiled_touch_grids = Vec::new();
+        for ps in &sensor_bank.plugin_sensors {
+            if ps.plugin.eq_ignore_ascii_case("mujoco.sensor.touch_grid")
+                && let Some(site_idx) = ps.site_index
+            {
+                let size_vals = ps
+                    .config
+                    .get("size")
+                    .map(|s| {
+                        s.split_whitespace()
+                            .filter_map(|t| t.parse::<usize>().ok())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let n_az = size_vals.first().copied().unwrap_or(1).max(1);
+                let n_el = size_vals.get(1).copied().unwrap_or(1).max(1);
+                let fov_vals = ps
+                    .config
+                    .get("fov")
+                    .map(|s| {
+                        s.split_whitespace()
+                            .filter_map(|t| t.parse::<f64>().ok())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let fov_half_deg = [
+                    fov_vals.first().copied().unwrap_or(45.0),
+                    fov_vals.get(1).copied().unwrap_or(45.0),
+                ];
+                let gamma = ps
+                    .config
+                    .get("gamma")
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                let nchannel = ps
+                    .config
+                    .get("nchannel")
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .unwrap_or(3)
+                    .clamp(1, 6);
+                let site_body = sensor_bank
+                    .scene
+                    .sites
+                    .get(site_idx)
+                    .and_then(|s| s.body);
+                let target = TouchGridTarget::Body(RoboticsWorld::tactile_body_id(site_body));
+                let sensor = TouchGridSensor::from_mujoco_plugin_params(
+                    ps.name.clone(),
+                    target,
+                    n_az,
+                    n_el,
+                    fov_half_deg,
+                    gamma,
+                    nchannel,
+                )
+                .map_err(|e| RoboticsImportError::World(RoboticsWorldError::Tactile(e)))?;
+                compiled_touch_grids.push(CompiledTouchGridPlugin {
+                    plugin_id: ps.plugin_id,
+                    site_index: site_idx,
+                    sensor,
+                });
+            }
+        }
 
         let mut mocap_sensor_sites = Vec::new();
         let mut site_index_by_name = BTreeMap::new();
@@ -1706,6 +1915,11 @@ impl LoadedRoboticsScene {
             art_ws,
             compiled_actuators,
             actuator_states,
+            last_ctrl,
+            initial_qpos,
+            tendon_names,
+            equality_names,
+            compiled_touch_grids,
             mocap_sensor_sites,
             mocap_sensor_geoms,
             mocap_sensor_cameras,
@@ -2105,7 +2319,7 @@ impl LoadedRoboticsScene {
                 qpos: self.world.qpos().to_vec(),
                 qvel: self.world.qvel().to_vec(),
                 act: self.actuator_activations(),
-                ctrl: Vec::new(),
+                ctrl: self.last_ctrl.clone(),
                 mpos,
                 mquat,
             };
@@ -2129,6 +2343,11 @@ impl LoadedRoboticsScene {
         {
             if let Some(fric) = self.world.geom_friction(gid) {
                 g.friction = [fric[0], fric[2], fric[3]];
+                if (fric[0] - fric[1]).abs() > 1.0e-15 || (fric[3] - fric[4]).abs() > 1.0e-15 {
+                    g.friction_5tuple = Some(fric);
+                } else {
+                    g.friction_5tuple = None;
+                }
             }
             if let Some(adh) = self.world.geom_adhesion(gid) {
                 g.adhesion = adh;
@@ -2265,6 +2484,573 @@ impl LoadedRoboticsScene {
         let xml = write_mjcf_str(&doc).map_err(|e| RoboticsImportError::Export(e.to_string()))?;
         pack_mjz_bundle(entry_xml_name, &xml, &self.bundled_assets, zip_limits)
             .map_err(|e| RoboticsImportError::Export(e.to_string()))
+    }
+
+    /// Borrow the most recently applied actuator control vector (`len == actuators.len()`).
+    #[must_use]
+    pub fn last_ctrl(&self) -> &[f64] {
+        &self.last_ctrl
+    }
+
+    /// Transactional live hot-reload from an edited MJCF XML string (`R1`).
+    ///
+    /// - Compiles the candidate scene completely before mutating `self` (atomic rollback on
+    ///   any parse/validation/import error).
+    /// - Honors the MuJoCo `f52d614` untouched-at-`t == 0` guard: if live state is still at
+    ///   `t == 0`, `qpos == initial_qpos`, and `qvel == 0`, adopts the new document's initial
+    ///   `qpos0` directly.
+    /// - Otherwise migrates surviving named joints (`qpos`, `qvel`, `joint_plastic`),
+    ///   actuators (`last_ctrl`, matching-dim `actuator_states`), mocap poses, equality
+    ///   `active` flags, and tendon `tendon_plastic` offsets while resetting added or
+    ///   kind-changed elements to their new defaults.
+    pub fn recompile_from_mjcf_str(
+        &mut self,
+        xml: &str,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<SceneRecompileReceipt, RoboticsImportError> {
+        let mut binary_assets = BTreeMap::new();
+        for asset in &self.bundled_assets {
+            binary_assets.insert(asset.original_ref.clone(), asset.bytes.clone());
+        }
+        let candidate = Self::from_mjcf_with_assets(
+            xml,
+            "",
+            &BTreeMap::new(),
+            &binary_assets,
+            &MjcfParseOptions::default(),
+            import_opts,
+            load_opts,
+        )?;
+        self.commit_recompiled_candidate(candidate)
+    }
+
+    /// Convenience wrapper around [`Self::recompile_from_mjcf_str`] using default import
+    /// and load options (`R1`).
+    pub fn recompile_from_mjcf_str_default(
+        &mut self,
+        xml: &str,
+    ) -> Result<SceneRecompileReceipt, RoboticsImportError> {
+        self.recompile_from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+    }
+
+    /// Transactional live hot-reload from a programmatically edited [`MjcfDocument`]
+    /// (e.g. from [`SpecEditSession::current`], `R1`).
+    pub fn recompile_from_mjcf_doc(
+        &mut self,
+        doc: &MjcfDocument,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+    ) -> Result<SceneRecompileReceipt, RoboticsImportError> {
+        let candidate = Self::from_mjcf_doc(doc, import_opts, load_opts)?;
+        self.commit_recompiled_candidate(candidate)
+    }
+
+    fn commit_recompiled_candidate(
+        &mut self,
+        mut candidate: Self,
+    ) -> Result<SceneRecompileReceipt, RoboticsImportError> {
+        let receipt = self.migrate_runtime_state_into(&mut candidate)?;
+        *self = candidate;
+        Ok(receipt)
+    }
+
+    pub(crate) fn migrate_runtime_state_into(
+        &self,
+        candidate: &mut Self,
+    ) -> Result<SceneRecompileReceipt, RoboticsImportError> {
+        let untouched_t0 = self.world.time_s() == 0.0
+            && self.world.qpos() == self.initial_qpos.as_slice()
+            && self.world.qvel().iter().all(|&v| v == 0.0);
+
+        let mut receipt = SceneRecompileReceipt {
+            status: ReloadStatus::Ok,
+            untouched_t0_adopted: untouched_t0,
+            joints_migrated: 0,
+            joints_reset: 0,
+            actuators_migrated: 0,
+            mocaps_migrated: 0,
+            equalities_migrated: 0,
+            tendons_migrated: 0,
+        };
+
+        if !untouched_t0 {
+            let old_model = self.world.model();
+            let new_model = candidate.world.model();
+            let mut new_qpos = candidate.world.qpos().to_vec();
+            let mut new_qvel = candidate.world.qvel().to_vec();
+            let old_qpos = self.world.qpos();
+            let old_qvel = self.world.qvel();
+            let old_jplastic = self.world.joint_plastic().as_slice();
+            let mut new_jplastic = candidate.world.joint_plastic().as_slice().to_vec();
+
+            // Build lookup from stable joint name -> old link index, falling back to link name.
+            let mut new_joint_by_link: Vec<Option<String>> = vec![None; new_model.link_count()];
+            for (jname, &li) in &candidate.joint_link_by_name {
+                if li < new_joint_by_link.len() {
+                    new_joint_by_link[li] = Some(jname.clone());
+                }
+            }
+            let mut new_link_name: Vec<Option<String>> = vec![None; new_model.link_count()];
+            for (lname, &li) in &candidate.link_index_by_name {
+                if li < new_link_name.len() {
+                    new_link_name[li] = Some(lname.clone());
+                }
+            }
+
+            for new_li in 0..new_model.link_count() {
+                let new_link = &new_model.links()[new_li];
+                let new_nq = new_link.joint().qpos_count();
+                let new_nv = new_link.joint().dof_count();
+                if new_nq == 0 && new_nv == 0 {
+                    continue;
+                }
+                let old_li_opt = new_joint_by_link[new_li]
+                    .as_deref()
+                    .and_then(|jn| self.joint_link_by_name.get(jn).copied())
+                    .or_else(|| {
+                        new_link_name[new_li]
+                            .as_deref()
+                            .and_then(|ln| self.link_index_by_name.get(ln).copied())
+                    });
+                let mut migrated = false;
+                if let Some(old_li) = old_li_opt {
+                    let old_link = &old_model.links()[old_li];
+                    if old_link.joint().kind() == new_link.joint().kind()
+                        && old_link.joint().qpos_count() == new_nq
+                        && old_link.joint().dof_count() == new_nv
+                        && let (Some(oqa), Some(nqa), Some(ova), Some(nva)) = (
+                            old_model.qpos_adr(old_li),
+                            new_model.qpos_adr(new_li),
+                            old_model.dof_index(old_li),
+                            new_model.dof_index(new_li),
+                        )
+                    {
+                        new_qpos[nqa..nqa + new_nq]
+                            .copy_from_slice(&old_qpos[oqa..oqa + new_nq]);
+                        new_qvel[nva..nva + new_nv]
+                            .copy_from_slice(&old_qvel[ova..ova + new_nv]);
+                        if old_jplastic.len() == old_qpos.len()
+                            && new_jplastic.len() == new_qpos.len()
+                        {
+                            new_jplastic[nqa..nqa + new_nq]
+                                .copy_from_slice(&old_jplastic[oqa..oqa + new_nq]);
+                        }
+                        migrated = true;
+                    }
+                }
+                if migrated {
+                    receipt.joints_migrated += 1;
+                } else {
+                    receipt.joints_reset += 1;
+                }
+            }
+
+            candidate
+                .world
+                .reset_state(self.world.time_s(), &new_qpos, &new_qvel)?;
+            if !new_jplastic.is_empty() && new_jplastic.len() == candidate.world.joint_plastic().as_slice().len() {
+                let _ = candidate.world.set_joint_plastic_slice(&new_jplastic);
+            }
+
+            // Migrate surviving named mocap body poses.
+            for (mname, &new_mid) in &candidate.mocap_index_by_name {
+                if let Some(&old_mid) = self.mocap_index_by_name.get(mname)
+                    && let Ok(pose) = self.world.mocap_pose(old_mid)
+                {
+                    candidate.world.reset_mocap_pose(new_mid, pose)?;
+                    receipt.mocaps_migrated += 1;
+                }
+            }
+
+            // Migrate surviving named actuator controls & matching-dim activations.
+            let mut old_act_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+            for (idx, sp) in self.actuator_specs.iter().enumerate() {
+                if let Some(ref name) = sp.name {
+                    old_act_by_name.insert(name.as_str(), idx);
+                }
+            }
+            for (new_idx, sp) in candidate.actuator_specs.iter().enumerate() {
+                if let Some(ref name) = sp.name
+                    && let Some(&old_idx) = old_act_by_name.get(name.as_str())
+                {
+                    if let (Some(&u), Some(dst_u)) = (
+                        self.last_ctrl.get(old_idx),
+                        candidate.last_ctrl.get_mut(new_idx),
+                    ) {
+                        *dst_u = u;
+                    }
+                    if self.compiled_actuators[old_idx].act_dim()
+                        == candidate.compiled_actuators[new_idx].act_dim()
+                        && matches!(
+                            (&self.actuator_states[old_idx], &candidate.actuator_states[new_idx]),
+                            (SceneActuatorState::Control(_), SceneActuatorState::Control(_))
+                                | (SceneActuatorState::DcMotor(_), SceneActuatorState::DcMotor(_))
+                                | (SceneActuatorState::None, SceneActuatorState::None)
+                        )
+                    {
+                        candidate.actuator_states[new_idx] = self.actuator_states[old_idx].clone();
+                    }
+                    receipt.actuators_migrated += 1;
+                }
+            }
+
+            // Migrate surviving named equality active flags.
+            let mut old_eq_by_name: BTreeMap<&str, bool> = BTreeMap::new();
+            for (idx, name_opt) in self.equality_names.iter().enumerate() {
+                if let Some(name) = name_opt
+                    && let Some(active) = self.world.equality_active(idx)
+                {
+                    old_eq_by_name.insert(name.as_str(), active);
+                }
+            }
+            for (new_idx, name_opt) in candidate.equality_names.iter().enumerate() {
+                if let Some(name) = name_opt
+                    && let Some(&active) = old_eq_by_name.get(name.as_str())
+                {
+                    candidate.world.set_equality_active(new_idx, active)?;
+                    receipt.equalities_migrated += 1;
+                }
+            }
+
+            // Migrate surviving named tendon plastic shifts.
+            let old_tp = self.world.tendon_plastic();
+            let mut new_tp = candidate.world.tendon_plastic().to_vec();
+            let mut old_ten_by_name: BTreeMap<&str, f64> = BTreeMap::new();
+            for (idx, name_opt) in self.tendon_names.iter().enumerate() {
+                if let Some(name) = name_opt
+                    && let Some(&val) = old_tp.get(idx)
+                {
+                    old_ten_by_name.insert(name.as_str(), val);
+                }
+            }
+            let mut any_tp = false;
+            for (new_idx, name_opt) in candidate.tendon_names.iter().enumerate() {
+                if let Some(name) = name_opt
+                    && let Some(&val) = old_ten_by_name.get(name.as_str())
+                    && new_idx < new_tp.len()
+                {
+                    new_tp[new_idx] = val;
+                    any_tp = true;
+                    receipt.tendons_migrated += 1;
+                }
+            }
+            if any_tp {
+                candidate.world.set_tendon_plastic(&new_tp)?;
+            }
+
+            candidate.sync_mocap_sensor_scene()?;
+        }
+
+        if let Some(prof) = self.world.profiler() {
+            candidate.world.enable_profiler(prof.capacity());
+        }
+        Ok(receipt)
+    }
+
+    /// Write every articulated link's world pose `[px, py, pz, qw, qx, qy, qz]` into `out`
+    /// (`len == 7 * link_count`) with zero heap allocations (`R4`).
+    pub fn write_link_poses_flat_into(&mut self, out: &mut [f64]) -> Result<(), RoboticsWorldError> {
+        self.world.write_link_poses_flat_into(out)
+    }
+
+    /// Enable the opt-in [`SimProfiler`] on [`Self::world`] (`R5`).
+    pub fn enable_profiler(&mut self, capacity: usize) {
+        self.world.enable_profiler(capacity);
+    }
+
+    /// Disable the opt-in [`SimProfiler`] on [`Self::world`] (`R5`).
+    pub fn disable_profiler(&mut self) {
+        self.world.disable_profiler();
+    }
+
+    /// Borrow the active [`SimProfiler`], if enabled (`R5`).
+    #[must_use]
+    pub fn profiler(&self) -> Option<&SimProfiler> {
+        self.world.profiler()
+    }
+
+    /// Serialize the active [`SimProfiler`] ring to JSON (`{"enabled":false}` when disabled, `R5`).
+    #[must_use]
+    pub fn profiler_json(&self) -> String {
+        match self.world.profiler() {
+            Some(p) => p.to_json_string(),
+            None => "{\"enabled\":false}".to_owned(),
+        }
+    }
+
+    /// Advance actuators and world by `dt_s` under `ctrl`, timing stages via `clock` when
+    /// profiling is enabled (`R5`).
+    pub fn step_ctrl_with_clock(
+        &mut self,
+        dt_s: f64,
+        ctrl: &[f64],
+        clock: &dyn ProfilerClock,
+    ) -> Result<WorldStepReport, RoboticsImportError> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "dt_s",
+                detail: format!("step_ctrl_with_clock timestep must be finite and > 0, got {dt_s}"),
+            });
+        }
+        let eval = self.evaluate_actuators_inner(Some(dt_s), ctrl)?;
+        let cmd = eval.command;
+        let next_states = eval.next_states;
+        let link_adhesions = eval.link_adhesions;
+        let mut saved_geom_adhesions: Vec<(usize, f64)> = Vec::new();
+        if !link_adhesions.is_empty() {
+            let mut gid = 0usize;
+            while let Some(a) = self.world.geom_adhesion(gid) {
+                saved_geom_adhesions.push((gid, a));
+                gid += 1;
+            }
+        }
+        for (&link, &pull_n) in &link_adhesions {
+            if let Err(err) = self.world.set_link_adhesion(link, pull_n) {
+                for &(gid, prev) in &saved_geom_adhesions {
+                    let _ = self.world.set_geom_adhesion(gid, prev);
+                }
+                return Err(err.into());
+            }
+        }
+        match self.world.step_with_clock(dt_s, &cmd, clock) {
+            Ok(report) => {
+                self.actuator_states = next_states;
+                if ctrl.len() == self.last_ctrl.len() {
+                    self.last_ctrl.copy_from_slice(ctrl);
+                }
+                self.world.set_actuator_readbacks(
+                    &eval.actuator_lengths,
+                    &eval.actuator_velocities,
+                    &eval.actuator_forces,
+                )?;
+                Ok(report)
+            }
+            Err(err) => {
+                for &(gid, prev) in &saved_geom_adhesions {
+                    let _ = self.world.set_geom_adhesion(gid, prev);
+                }
+                Err(err.into())
+            }
+        }
+    }
+
+    /// Snapshot live `(time_s, qpos, qvel, act, ctrl, mpos, mquat)` into [`Self::keyframes`]
+    /// under `name`, replacing any existing keyframe with the same name (`R5`).
+    pub fn save_live_keyframe(&mut self, name: &str) -> Result<(), RoboticsImportError> {
+        if name.trim().is_empty() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "keyframe.name",
+                detail: "keyframe name must be non-empty".to_owned(),
+            });
+        }
+        let nmocap = self.world.mocap_count();
+        let mut mpos = Vec::with_capacity(nmocap * 3);
+        let mut mquat = Vec::with_capacity(nmocap * 4);
+        for mid in 0..nmocap {
+            let pose = self.world.mocap_pose(mid)?;
+            let t = pose.translation();
+            let q = *pose.rotation().as_quat();
+            mpos.extend_from_slice(&[t.x, t.y, t.z]);
+            mquat.extend_from_slice(&[q.w, q.x, q.y, q.z]);
+        }
+        let kf = LoweredKeyframe {
+            name: Some(name.to_owned()),
+            time_s: self.world.time_s(),
+            qpos: self.world.qpos().to_vec(),
+            qvel: self.world.qvel().to_vec(),
+            act: self.actuator_activations(),
+            ctrl: self.last_ctrl.clone(),
+            mpos,
+            mquat,
+        };
+        if let Some(existing) = self
+            .keyframes
+            .iter_mut()
+            .find(|k| k.name.as_deref() == Some(name))
+        {
+            *existing = kf;
+        } else {
+            self.keyframes.push(kf);
+        }
+        Ok(())
+    }
+
+    /// Format named keyframe `name` as a copyable MJCF `<key .../>` XML element (`R5`,
+    /// MuJoCo `CopyKey`). When `full_precision` is `true`, emits lossless IEEE-754 decimal
+    /// representation (`0-ULP` round-trip); when `false`, emits compact `%.6g` formatting.
+    pub fn format_keyframe_xml(
+        &self,
+        name: &str,
+        full_precision: bool,
+    ) -> Result<String, RoboticsImportError> {
+        let kf = self
+            .keyframes
+            .iter()
+            .find(|k| k.name.as_deref() == Some(name))
+            .ok_or_else(|| RoboticsImportError::UnknownKeyframe(name.to_owned()))?;
+        let fmt_num = |v: f64| -> String {
+            if full_precision {
+                format!("{v}")
+            } else {
+                format!("{v:.6}")
+            }
+        };
+        let fmt_slice = |xs: &[f64]| -> String {
+            xs.iter().map(|&v| fmt_num(v)).collect::<Vec<_>>().join(" ")
+        };
+        let mut out = format!("<key name=\"{name}\" time=\"{}\"", fmt_num(kf.time_s));
+        if !kf.qpos.is_empty() {
+            out.push_str(&format!(" qpos=\"{}\"", fmt_slice(&kf.qpos)));
+        }
+        if !kf.qvel.is_empty() {
+            out.push_str(&format!(" qvel=\"{}\"", fmt_slice(&kf.qvel)));
+        }
+        if !kf.act.is_empty() {
+            out.push_str(&format!(" act=\"{}\"", fmt_slice(&kf.act)));
+        }
+        if !kf.ctrl.is_empty() {
+            out.push_str(&format!(" ctrl=\"{}\"", fmt_slice(&kf.ctrl)));
+        }
+        if !kf.mpos.is_empty() {
+            out.push_str(&format!(" mpos=\"{}\"", fmt_slice(&kf.mpos)));
+        }
+        if !kf.mquat.is_empty() {
+            out.push_str(&format!(" mquat=\"{}\"", fmt_slice(&kf.mquat)));
+        }
+        out.push_str("/>");
+        Ok(out)
+    }
+
+    /// Return structured JSON telemetry for every joint in [`Self::world`] (`R5` inspector).
+    #[must_use]
+    pub fn inspect_joints_json(&self) -> String {
+        let model = self.world.model();
+        let qpos = self.world.qpos();
+        let qvel = self.world.qvel();
+        let mut joint_by_link: Vec<Option<&str>> = vec![None; model.link_count()];
+        for (jn, &li) in &self.joint_link_by_name {
+            if li < joint_by_link.len() {
+                joint_by_link[li] = Some(jn.as_str());
+            }
+        }
+        let mut out = String::from("[");
+        let mut first = true;
+        for (li, link) in model.links().iter().enumerate() {
+            let nq = link.joint().qpos_count();
+            let nv = link.joint().dof_count();
+            if nq == 0 && nv == 0 {
+                continue;
+            }
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            let name = joint_by_link[li].unwrap_or("");
+            let qa = model.qpos_adr(li).unwrap_or(0);
+            let va = model.dof_index(li).unwrap_or(0);
+            let q = qpos.get(qa).copied().unwrap_or(0.0);
+            let v = qvel.get(va).copied().unwrap_or(0.0);
+            let lim = link.joint().limits();
+            let lim_str = match lim {
+                Some(l) => format!("[{},{}]", l.lower(), l.upper()),
+                None => "null".to_owned(),
+            };
+            out.push_str(&format!(
+                "{{\"link\":{li},\"name\":\"{name}\",\"kind\":\"{:?}\",\"nq\":{nq},\"nv\":{nv},\"qpos0\":{q},\"qvel0\":{v},\"limits\":{lim_str}}}",
+                link.joint().kind()
+            ));
+        }
+        out.push(']');
+        out
+    }
+
+    /// Return structured JSON telemetry for every actuator (`R5` inspector).
+    #[must_use]
+    pub fn inspect_actuators_json(&self) -> String {
+        let pos = self.world.last_actuator_pos();
+        let vel = self.world.last_actuator_vel();
+        let frc = self.world.last_actuator_frc();
+        let mut out = String::from("[");
+        for (idx, (a, sp)) in self
+            .actuators
+            .iter()
+            .zip(self.actuator_specs.iter())
+            .enumerate()
+        {
+            if idx > 0 {
+                out.push(',');
+            }
+            let name = sp.name.as_deref().unwrap_or("");
+            let ctrl = self.last_ctrl.get(idx).copied().unwrap_or(0.0);
+            let ap = pos.get(idx).copied().unwrap_or(0.0);
+            let av = vel.get(idx).copied().unwrap_or(0.0);
+            let af = frc.get(idx).copied().unwrap_or(0.0);
+            let cr = match a.ctrl_range {
+                Some([lo, hi]) => format!("[{lo},{hi}]"),
+                None => "null".to_owned(),
+            };
+            out.push_str(&format!(
+                "{{\"index\":{idx},\"name\":\"{name}\",\"kind\":\"{:?}\",\"ctrl\":{ctrl},\"ctrl_range\":{cr},\"pos\":{ap},\"vel\":{av},\"frc\":{af}}}",
+                sp.kind
+            ));
+        }
+        out.push(']');
+        out
+    }
+
+    /// Return structured JSON telemetry for every equality constraint (`R5` inspector).
+    #[must_use]
+    pub fn inspect_equalities_json(&self) -> String {
+        let mut out = String::from("[");
+        let neq = self.world.equality_count();
+        for idx in 0..neq {
+            if idx > 0 {
+                out.push(',');
+            }
+            let name = self
+                .equality_names
+                .get(idx)
+                .and_then(|o| o.as_deref())
+                .unwrap_or("");
+            let active = self.world.equality_active(idx).unwrap_or(false);
+            out.push_str(&format!(
+                "{{\"index\":{idx},\"name\":\"{name}\",\"active\":{active}}}"
+            ));
+        }
+        out.push(']');
+        out
+    }
+
+    /// Return structured JSON telemetry for every tendon (`R5` inspector).
+    #[must_use]
+    pub fn inspect_tendons_json(&self) -> String {
+        let lens = self.world.last_tendon_lengths();
+        let vels = self.world.last_tendon_velocities();
+        let frcs = self.world.last_tendon_scalar_forces();
+        let mut out = String::from("[");
+        for idx in 0..self.compiled_tendons.len() {
+            if idx > 0 {
+                out.push(',');
+            }
+            let name = self
+                .tendon_names
+                .get(idx)
+                .and_then(|o| o.as_deref())
+                .unwrap_or("");
+            let l = lens.get(idx).copied().unwrap_or(0.0);
+            let v = vels.get(idx).copied().unwrap_or(0.0);
+            let f = frcs.get(idx).copied().unwrap_or(0.0);
+            out.push_str(&format!(
+                "{{\"index\":{idx},\"name\":\"{name}\",\"length\":{l},\"velocity\":{v},\"force\":{f}}}"
+            ));
+        }
+        out.push(']');
+        out
     }
 
     fn sync_mocap_sensor_scene(&mut self) -> Result<(), RoboticsImportError> {
@@ -3877,10 +4663,30 @@ impl LoadedRoboticsScene {
     }
 
     /// Evaluate all three sensor stages (`Pos`, `Vel`, `Acc`) of [`Self::sensor_bank`]
-    /// — including any native MJCF `<sensor><tactile geom="..." mesh="..."/>` vertex
-    /// arrays — into contiguous slice `out` (must have length `>= self.sensor_bank.total_dim`).
+    /// — including native MJCF `<sensor><tactile>`, built-in `mujoco.sensor.touch_grid`
+    /// plugins, mesh-bounded `InsideSite` zones, and camera rangefinders — into contiguous
+    /// slice `out` (must have length `>= self.sensor_bank.total_dim`).
     pub fn evaluate_sensors(&mut self, out: &mut [f64]) -> Result<(), RoboticsWorldError> {
         self.evaluate_sensors_inner(out, true)
+    }
+
+    /// Evaluate all three sensor stages with optional scoped `SensorPlugin` /
+    /// `UserSensorCallback` evaluators and optional extra elastic potential energy `[J]`
+    /// (e.g. deformable flex strain energy for `PotentialEnergy`, `R3`).
+    pub fn evaluate_sensors_with_callbacks(
+        &mut self,
+        out: &mut [f64],
+        plugin_evaluator: Option<&dyn SensorPlugin>,
+        user_evaluator: Option<&dyn UserSensorCallback>,
+        extra_potential_energy_j: f64,
+    ) -> Result<(), RoboticsWorldError> {
+        self.evaluate_sensors_inner_with_callbacks(
+            out,
+            true,
+            plugin_evaluator,
+            user_evaluator,
+            extra_potential_energy_j,
+        )
     }
 
     pub(crate) fn evaluate_sensors_inner(
@@ -3888,13 +4694,63 @@ impl LoadedRoboticsScene {
         out: &mut [f64],
         apply_tactile_cutoff: bool,
     ) -> Result<(), RoboticsWorldError> {
+        self.evaluate_sensors_inner_with_callbacks(out, apply_tactile_cutoff, None, None, 0.0)
+    }
+
+    pub(crate) fn evaluate_sensors_inner_with_callbacks(
+        &mut self,
+        out: &mut [f64],
+        apply_tactile_cutoff: bool,
+        plugin_evaluator: Option<&dyn SensorPlugin>,
+        user_evaluator: Option<&dyn UserSensorCallback>,
+        extra_potential_energy_j: f64,
+    ) -> Result<(), RoboticsWorldError> {
+        let mut precomputed_plugins: Vec<(usize, Vec<f64>)> = Vec::new();
+        for tg in &self.compiled_touch_grids {
+            if let Some(site) = self.sensor_bank.scene.sites.get(tg.site_index) {
+                let mut buf = vec![0.0_f64; tg.sensor.output_len()];
+                let _ = self.world.evaluate_touch_grid(
+                    &tg.sensor,
+                    site.body,
+                    site.local_pose,
+                    &mut buf,
+                )?;
+                precomputed_plugins.push((tg.plugin_id, buf));
+            }
+        }
+        let adapter = PrecomputedPluginAdapter {
+            precomputed: &precomputed_plugins,
+            fallback: plugin_evaluator,
+        };
+        let eff_plugin: Option<&dyn SensorPlugin> =
+            if !precomputed_plugins.is_empty() || plugin_evaluator.is_some() {
+                Some(&adapter)
+            } else {
+                None
+            };
+        let site_mesh_refs: Vec<SiteMeshRef<'_>> = self
+            .sensor_bank
+            .site_meshes
+            .iter()
+            .map(|m| SiteMeshRef {
+                vertices: &m.vertices,
+                faces: &m.triangles,
+            })
+            .collect();
+        let extra = SensorExtraEval {
+            site_meshes: &site_mesh_refs,
+            extra_potential_energy_j,
+            plugin_evaluator: eff_plugin,
+            user_evaluator,
+        };
         for stage in [SensorStage::Pos, SensorStage::Vel, SensorStage::Acc] {
-            self.world.evaluate_sensors_with_geom_and_mocap_map(
+            self.world.evaluate_sensors_extended(
                 &self.sensor_bank.scene,
                 &self.sensor_bank.bindings,
                 stage,
                 Some(&self.sensor_geom_to_world_geom),
                 Some(&self.site_to_mocap_body),
+                &extra,
                 out,
             )?;
         }
@@ -4047,7 +4903,10 @@ impl LoadedRoboticsScene {
         &mut self,
         bank: &mut RoboticsSensorBank,
     ) -> Result<usize, RoboticsWorldError> {
-        if self.compiled_tactile_sensors.is_empty() {
+        if self.compiled_tactile_sensors.is_empty()
+            && self.compiled_touch_grids.is_empty()
+            && self.sensor_bank.site_meshes.is_empty()
+        {
             return self.world.record_sensor_bank_with_geom_and_mocap_map(
                 &self.sensor_bank.scene,
                 &self.sensor_bank.bindings,
@@ -4250,6 +5109,11 @@ impl LoadedRoboticsScene {
             self.world.reset_mocap_pose(mid, pose)?;
         }
         self.actuator_states = next_act_states;
+        if kf.ctrl.len() == self.last_ctrl.len() {
+            self.last_ctrl.copy_from_slice(&kf.ctrl);
+        } else {
+            self.last_ctrl.fill(0.0);
+        }
         self.sync_mocap_sensor_scene()?;
         Ok(&self.keyframes[idx])
     }
@@ -4263,6 +5127,7 @@ impl LoadedRoboticsScene {
             build_initial_actuator_states(&self.compiled_actuators, 0.0, self.default_dt_s)?;
         self.world.reset_state(0.0, &q0, &v0)?;
         self.actuator_states = next_act_states;
+        self.last_ctrl.fill(0.0);
         self.sync_mocap_sensor_scene()?;
         Ok(())
     }
@@ -4823,6 +5688,9 @@ impl LoadedRoboticsScene {
         match step_result {
             Ok(report) => {
                 self.actuator_states = next_states;
+                if ctrl.len() == self.last_ctrl.len() {
+                    self.last_ctrl.copy_from_slice(ctrl);
+                }
                 self.world.set_actuator_readbacks(
                     &eval.actuator_lengths,
                     &eval.actuator_velocities,
@@ -5001,6 +5869,9 @@ impl LoadedRoboticsScene {
         match step_result {
             Ok(report) => {
                 self.actuator_states = next_states;
+                if ctrl.len() == self.last_ctrl.len() {
+                    self.last_ctrl.copy_from_slice(ctrl);
+                }
                 self.world.set_actuator_readbacks(
                     &eval.actuator_lengths,
                     &eval.actuator_velocities,
@@ -6954,11 +7825,12 @@ fn parse_mjcf_sensor_sampling(
     }))
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn compile_scene_actuators(
     model: &ArticulatedModel,
     actuators: &[LoweredActuator],
     specs: &[MjcfActuator],
+    plugin_instances: &[MjcfPluginInstance],
     compiled_tendons: &[CompiledTendon],
     tendon_ws: &mut [TendonWorkspace],
     art_ws: &mut ArticulatedWorkspace,
@@ -7098,6 +7970,7 @@ fn compile_scene_actuators(
             model,
             lowered,
             spec,
+            plugin_instances,
             reflected_mass,
             acc0,
             disable_clampctrl,
@@ -7566,6 +8439,7 @@ fn compile_single_actuator(
     model: &ArticulatedModel,
     lowered: &LoweredActuator,
     spec: &MjcfActuator,
+    plugin_instances: &[MjcfPluginInstance],
     reflected_mass: Option<f64>,
     acc0: f64,
     disable_clampctrl: bool,
@@ -7864,6 +8738,90 @@ fn compile_single_actuator(
         MjcfActuatorKind::Adhesion => Ok(CompiledSceneActuator::Unsupported(
             "adhesion requires live contact-normal context",
         )),
+        MjcfActuatorKind::Plugin => {
+            let inst_opt = spec.plugin_instance.as_deref().and_then(|iname| {
+                plugin_instances
+                    .iter()
+                    .find(|inst| inst.name == iname)
+            });
+            let plugin_name = spec
+                .plugin
+                .as_deref()
+                .or_else(|| inst_opt.map(|i| i.plugin.as_str()))
+                .unwrap_or("");
+            let mut merged_cfg: BTreeMap<String, String> = inst_opt
+                .map(|i| i.config.clone())
+                .unwrap_or_default();
+            for (k, v) in &spec.plugin_config {
+                merged_cfg.insert(k.clone(), v.clone());
+            }
+            if plugin_name.eq_ignore_ascii_case("mujoco.pid") {
+                let parse_opt_f64 = |key: &str| -> Result<Option<f64>, RoboticsImportError> {
+                    let Some(raw) = merged_cfg.get(key) else {
+                        return Ok(None);
+                    };
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Ok(None);
+                    }
+                    let v = trimmed.parse::<f64>().map_err(|_| {
+                        RoboticsImportError::InvalidParameter {
+                            field: "actuator.plugin.config",
+                            detail: format!("invalid float for mujoco.pid {key:?}: {raw:?}"),
+                        }
+                    })?;
+                    if !v.is_finite() {
+                        return Err(RoboticsImportError::InvalidParameter {
+                            field: "actuator.plugin.config",
+                            detail: format!("non-finite float for mujoco.pid {key:?}"),
+                        });
+                    }
+                    Ok(Some(v))
+                };
+                let kp = parse_opt_f64("kp")?.unwrap_or(0.0);
+                let ki = parse_opt_f64("ki")?.unwrap_or(0.0);
+                let kd = parse_opt_f64("kd")?.unwrap_or(0.0);
+                let imax_force = parse_opt_f64("imax")?;
+                let slew_max = parse_opt_f64("slewmax")?;
+                if imax_force.is_some_and(|v| v < 0.0) {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "actuator.plugin.imax",
+                        detail: "mujoco.pid imax must be >= 0".to_owned(),
+                    });
+                }
+                if slew_max.is_some_and(|v| v < 0.0) {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "actuator.plugin.slewmax",
+                        detail: "mujoco.pid slewmax must be >= 0".to_owned(),
+                    });
+                }
+                // Matches MuJoCo `plugin/actuator/pid.cc:88-90`: XML `imax` is max integral
+                // force; scale by `1 / ki` to obtain the clamp on the error integral state.
+                let integral_max = match (imax_force, ki > 0.0) {
+                    (Some(f_max), true) => Some(f_max / ki),
+                    _ => None,
+                };
+                let slew_opt = slew_max.filter(|&v| v > 0.0);
+                let act = pid_actuator_preset(
+                    kp,
+                    kd,
+                    ki,
+                    integral_max,
+                    slew_opt,
+                    PidInputSpec::Pos,
+                )?;
+                Ok(CompiledSceneActuator::Control(attach_ranges(
+                    act,
+                    lowered.ctrl_range,
+                    lowered.force_range,
+                    spec.act_early,
+                )?))
+            } else {
+                Ok(CompiledSceneActuator::Unsupported(
+                    "unsupported actuator plugin (only mujoco.pid is built in)",
+                ))
+            }
+        }
     }
 }
 
@@ -8883,6 +9841,58 @@ pub const fn mbd_to_scenario_sensor_kind(kind: MbdSensorKind) -> ScenSensorKind 
             taxel_count,
             channels,
         },
+        MbdSensorKind::RangefinderFields { site, data_mask } => ScenSensorKind::RangefinderFields {
+            site,
+            data_mask: data_mask.0,
+            scalar_dim: data_mask.scalar_dim(),
+        },
+        MbdSensorKind::CameraRangefinder {
+            camera,
+            data_mask,
+            width,
+            height,
+        } => ScenSensorKind::CameraRangefinder {
+            camera,
+            data_mask: data_mask.0,
+            width,
+            height,
+            scalar_dim: data_mask.scalar_dim(),
+        },
+        MbdSensorKind::ActuatorPosMulti { actuator, dim, .. } => {
+            ScenSensorKind::ActuatorPosMulti { actuator, dim }
+        }
+        MbdSensorKind::ActuatorVelMulti { actuator, dim, .. } => {
+            ScenSensorKind::ActuatorVelMulti { actuator, dim }
+        }
+        MbdSensorKind::ActuatorFrcMulti { actuator, dim, .. } => {
+            ScenSensorKind::ActuatorFrcMulti { actuator, dim }
+        }
+        MbdSensorKind::Plugin {
+            plugin_id,
+            dim,
+            stage,
+        } => ScenSensorKind::Plugin {
+            plugin_id,
+            dim,
+            stage: map_sensor_stage(stage),
+        },
+        MbdSensorKind::User {
+            user_id,
+            dim,
+            stage,
+        } => ScenSensorKind::User {
+            user_id,
+            dim,
+            stage: map_sensor_stage(stage),
+        },
+    }
+}
+
+const fn map_sensor_stage(s: SensorStage) -> fs_scenario::sensor::SensorStage {
+    match s {
+        SensorStage::Pos => fs_scenario::sensor::SensorStage::Pos,
+        SensorStage::Vel => fs_scenario::sensor::SensorStage::Vel,
+        SensorStage::Acc => fs_scenario::sensor::SensorStage::Acc,
     }
 }
 
@@ -9128,9 +10138,26 @@ pub(crate) fn parse_and_lower_mjcf_with_source(
             .entry(k.clone())
             .or_insert_with(|| v.clone());
     }
-    let mut doc = parse_mjcf_str_with_options(xml, &eff_parse)
+    let doc = parse_mjcf_str_with_options(xml, &eff_parse)
         .map_err(|e| RoboticsImportError::Import(ImportError::Mjcf(e)))?;
+    lower_mjcf_doc_with_source(doc, entry_dir, binary_assets, import_opts, load_opts)
+}
 
+pub(crate) fn lower_mjcf_doc_with_source(
+    mut doc: MjcfDocument,
+    entry_dir: &str,
+    binary_assets: &BTreeMap<String, Vec<u8>>,
+    import_opts: &RobotImportOptions,
+    load_opts: &RoboticsImportOptions,
+) -> Result<
+    (
+        ImportedRobotModel,
+        RoboticsImportOptions,
+        MjcfDocument,
+        Vec<MjzBundleAsset>,
+    ),
+    RoboticsImportError,
+> {
     // Preserve the pre-decoded AST so external binary mesh `file="..."` references remain
     // intact for canonical MJCF / `.mjz` re-export instead of bloating into inline vertex arrays.
     let source_doc = doc.clone();
@@ -9162,6 +10189,14 @@ pub(crate) fn parse_and_lower_mjcf_with_source(
                 mesh.vertices = verts;
                 mesh.faces = faces;
             }
+        }
+        if mesh.vertices.is_empty()
+            && let Some(ref builtin) = mesh.builtin
+        {
+            let (verts, faces) = generate_builtin_mesh(builtin, &mesh.params)
+                .map_err(|e| RoboticsImportError::Import(ImportError::Mjcf(e)))?;
+            mesh.vertices = verts;
+            mesh.faces = faces;
         }
         if !mesh.vertices.is_empty()
             && !eff_load.mesh_geoms.contains_key(&mesh.name)

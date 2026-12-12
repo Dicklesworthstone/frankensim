@@ -637,6 +637,67 @@ pub enum RoboticsSensorKind {
         /// Channel count per taxel (`1` depth-only or `3` `[depth, slip_t1, slip_t2]`).
         channels: usize,
     },
+    /// Multi-field site rangefinder (`DIST|DIR|ORIGIN|POINT|NORMAL|DEPTH`, `R3`).
+    RangefinderFields {
+        /// Ray origin / boresight site index.
+        site: usize,
+        /// Bitmask matching `fs_mbd::sensors::RayDataFieldMask`.
+        data_mask: u8,
+        /// Scalar count per ray.
+        scalar_dim: usize,
+    },
+    /// Camera-grid multi-field rangefinder (`width * height * scalar_dim`, `R3`).
+    CameraRangefinder {
+        /// Camera index.
+        camera: usize,
+        /// Bitmask matching `fs_mbd::sensors::RayDataFieldMask`.
+        data_mask: u8,
+        /// Camera horizontal pixel count.
+        width: usize,
+        /// Camera vertical pixel count.
+        height: usize,
+        /// Scalar count per ray.
+        scalar_dim: usize,
+    },
+    /// Multi-dimensional actuator position (`dim >= 1`, e.g. 3D `SO(3)` actuator, `R3`).
+    ActuatorPosMulti {
+        /// Actuator index.
+        actuator: usize,
+        /// Output scalar width.
+        dim: usize,
+    },
+    /// Multi-dimensional actuator velocity (`dim >= 1`, `R3`).
+    ActuatorVelMulti {
+        /// Actuator index.
+        actuator: usize,
+        /// Output scalar width.
+        dim: usize,
+    },
+    /// Multi-dimensional actuator force (`dim >= 1`, `R3`).
+    ActuatorFrcMulti {
+        /// Actuator index.
+        actuator: usize,
+        /// Output scalar width.
+        dim: usize,
+    },
+    /// Scoped plugin sensor (`mjSENS_PLUGIN`, `R3`).
+    Plugin {
+        /// Zero-based plugin sensor slot.
+        plugin_id: usize,
+        /// Output scalar width.
+        dim: usize,
+        /// Evaluation stage.
+        stage: SensorStage,
+    },
+    /// Scoped user callback sensor (`mjSENS_USER`, `R3`).
+    User {
+        /// Zero-based user sensor slot.
+        user_id: usize,
+        /// Output scalar width.
+        dim: usize,
+        /// Evaluation stage.
+        stage: SensorStage,
+    },
 }
 
 impl RoboticsSensorKind {
@@ -663,13 +724,17 @@ impl RoboticsSensorKind {
             | Self::CamProjection { .. }
             | Self::InsideSite { .. }
             | Self::InsideSiteEnclosed { .. }
-            | Self::Rangefinder { .. } => SensorStage::Pos,
+            | Self::Rangefinder { .. }
+            | Self::RangefinderFields { .. }
+            | Self::CameraRangefinder { .. }
+            | Self::ActuatorPosMulti { .. } => SensorStage::Pos,
 
             Self::Gyro { .. }
             | Self::Velocimeter { .. }
             | Self::JointVel { .. }
             | Self::BallAngVel { .. }
             | Self::ActuatorVel { .. }
+            | Self::ActuatorVelMulti { .. }
             | Self::JointLimitVel { .. }
             | Self::TendonVel { .. }
             | Self::TendonLimitVel { .. }
@@ -685,6 +750,7 @@ impl RoboticsSensorKind {
             | Self::Torque { .. }
             | Self::Touch { .. }
             | Self::ActuatorFrc { .. }
+            | Self::ActuatorFrcMulti { .. }
             | Self::JointActFrc { .. }
             | Self::JointLimitFrc { .. }
             | Self::TendonActFrc { .. }
@@ -692,6 +758,7 @@ impl RoboticsSensorKind {
             | Self::FrameLinAcc { .. }
             | Self::FrameAngAcc { .. } => SensorStage::Acc,
 
+            Self::Plugin { stage, .. } | Self::User { stage, .. } => stage,
             Self::Contact(spec) => spec.stage(),
         }
     }
@@ -754,6 +821,18 @@ impl RoboticsSensorKind {
                 channels,
                 ..
             } => taxel_count.saturating_mul(channels),
+            Self::RangefinderFields { scalar_dim, .. } => scalar_dim,
+            Self::CameraRangefinder {
+                width,
+                height,
+                scalar_dim,
+                ..
+            } => width.saturating_mul(height).saturating_mul(scalar_dim),
+            Self::ActuatorPosMulti { dim, .. }
+            | Self::ActuatorVelMulti { dim, .. }
+            | Self::ActuatorFrcMulti { dim, .. }
+            | Self::Plugin { dim, .. }
+            | Self::User { dim, .. } => dim,
         }
     }
 
@@ -892,6 +971,13 @@ impl RoboticsSensorKind {
             Self::InsideSiteEnclosed { .. } => "inside-site-enclosed",
             Self::Rangefinder { .. } => "rangefinder",
             Self::Tactile { .. } => "tactile",
+            Self::RangefinderFields { .. } => "rangefinder-fields",
+            Self::CameraRangefinder { .. } => "camera-rangefinder",
+            Self::ActuatorPosMulti { .. } => "actuator-pos-multi",
+            Self::ActuatorVelMulti { .. } => "actuator-vel-multi",
+            Self::ActuatorFrcMulti { .. } => "actuator-frc-multi",
+            Self::Plugin { .. } => "plugin",
+            Self::User { .. } => "user",
         }
     }
 
@@ -943,6 +1029,13 @@ impl RoboticsSensorKind {
             Self::Rangefinder { .. } => 44,
             Self::InsideSiteEnclosed { .. } => 45,
             Self::Tactile { .. } => 46,
+            Self::RangefinderFields { .. } => 47,
+            Self::CameraRangefinder { .. } => 48,
+            Self::ActuatorPosMulti { .. } => 49,
+            Self::ActuatorVelMulti { .. } => 50,
+            Self::ActuatorFrcMulti { .. } => 51,
+            Self::Plugin { .. } => 52,
+            Self::User { .. } => 53,
         }
     }
 }
@@ -1841,6 +1934,52 @@ fn absorb_raw_physics(h: &mut DomainHasher, spec: &RoboticsSensorSpec) {
             absorb_u64(h, geom as u64);
             absorb_u64(h, taxel_count as u64);
             absorb_u64(h, channels as u64);
+        }
+        RoboticsSensorKind::RangefinderFields {
+            site,
+            data_mask,
+            scalar_dim,
+        } => {
+            absorb_u64(h, site as u64);
+            h.update(&[data_mask]);
+            absorb_u64(h, scalar_dim as u64);
+        }
+        RoboticsSensorKind::CameraRangefinder {
+            camera,
+            data_mask,
+            width,
+            height,
+            scalar_dim,
+        } => {
+            absorb_u64(h, camera as u64);
+            h.update(&[data_mask]);
+            absorb_u64(h, width as u64);
+            absorb_u64(h, height as u64);
+            absorb_u64(h, scalar_dim as u64);
+        }
+        RoboticsSensorKind::ActuatorPosMulti { actuator, dim }
+        | RoboticsSensorKind::ActuatorVelMulti { actuator, dim }
+        | RoboticsSensorKind::ActuatorFrcMulti { actuator, dim } => {
+            absorb_u64(h, actuator as u64);
+            absorb_u64(h, dim as u64);
+        }
+        RoboticsSensorKind::Plugin {
+            plugin_id,
+            dim,
+            stage,
+        } => {
+            absorb_u64(h, plugin_id as u64);
+            absorb_u64(h, dim as u64);
+            h.update(&[stage as u8]);
+        }
+        RoboticsSensorKind::User {
+            user_id,
+            dim,
+            stage,
+        } => {
+            absorb_u64(h, user_id as u64);
+            absorb_u64(h, dim as u64);
+            h.update(&[stage as u8]);
         }
     }
     match spec.cutoff {

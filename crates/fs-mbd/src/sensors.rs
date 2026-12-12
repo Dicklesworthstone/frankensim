@@ -224,6 +224,20 @@ pub enum SiteShape {
         /// Semi-axes along local X, Y, Z [m].
         radii: [f64; 3],
     },
+    /// Closed triangle mesh zone indexed into `SensorInputs::site_meshes` (`R3`).
+    Mesh {
+        /// Zero-based index into [`SensorInputs::site_meshes`].
+        mesh_index: usize,
+    },
+}
+
+/// Borrowed triangle mesh payload backing [`SiteShape::Mesh`] containment queries (`R3`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SiteMeshRef<'a> {
+    /// Local-frame vertex positions `[x, y, z]` `[m]`.
+    pub vertices: &'a [[f64; 3]],
+    /// Zero-based triangle indices `[i0, i1, i2]`.
+    pub faces: &'a [[u32; 3]],
 }
 
 /// A sensor/mounting site fixed either to a link (`Some(link)`) or the world (`None`).
@@ -306,6 +320,12 @@ pub struct CameraSpec {
     pub intrinsic: Option<[f64; 2]>,
     /// Optional physical sensor dimensions `[sx_m, sy_m]` (both `> 0` when `Some`).
     pub sensor_size: Option<[f64; 2]>,
+    /// Optional physical principal point offset `[cx_m, cy_m]` relative to sensor center
+    /// (MuJoCo `cam_intrinsic[2..4]`, paired with `sensor_size`; `None` means centered).
+    pub principal: Option<[f64; 2]>,
+    /// Orthographic camera projection flag (when `true`, `fovy_deg` carries vertical
+    /// viewport extent `[m]` matching MuJoCo `cam_fovy` for orthographic cameras).
+    pub orthographic: bool,
 }
 
 /// Static attachment tables (sites, geoms, cameras) paired with an [`ArticulatedModel`].
@@ -391,6 +411,212 @@ pub struct RangefinderSample {
     pub site: usize,
     /// Ray hit distance `[m]`, or `-1.0` on miss.
     pub distance: f64,
+}
+
+/// Bitmask selecting per-ray output fields for [`RoboticsSensorKind::RangefinderFields`]
+/// and [`RoboticsSensorKind::CameraRangefinder`] (MuJoCo `mjtRayDataField`, `R3`).
+///
+/// Fields are emitted in exact MuJoCo `fillRaydata` order (`engine_sensor.c:697-748`):
+/// `DIST(1) | DIR(3) | ORIGIN(3) | POINT(3) | NORMAL(3) | DEPTH(1)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RayDataFieldMask(pub u8);
+
+impl RayDataFieldMask {
+    /// Ray hit distance along ray direction `[m]` (`-1.0` on miss; 1 scalar).
+    pub const DIST: Self = Self(1 << 0);
+    /// Unit ray direction in world frame (zeroed on miss; 3 scalars).
+    pub const DIR: Self = Self(1 << 1);
+    /// Ray origin in world frame (always written; 3 scalars).
+    pub const ORIGIN: Self = Self(1 << 2);
+    /// World hit point `origin + dist * dir` (zeroed on miss; 3 scalars).
+    pub const POINT: Self = Self(1 << 3);
+    /// Outward surface normal in world frame (zeroed on miss; 3 scalars).
+    pub const NORMAL: Self = Self(1 << 4);
+    /// Camera-axis depth `-(point - cam_pos) · cam_z` (or `dist` for site; `-1.0` on miss; 1 scalar).
+    pub const DEPTH: Self = Self(1 << 5);
+
+    /// Combine two field masks.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Test whether all bits in `flag` are set.
+    #[must_use]
+    pub const fn contains(self, flag: Self) -> bool {
+        (self.0 & flag.0) == flag.0
+    }
+
+    /// Number of `f64` scalars emitted per ray.
+    #[must_use]
+    pub const fn scalar_dim(self) -> usize {
+        let mut n = 0usize;
+        if self.contains(Self::DIST) {
+            n += 1;
+        }
+        if self.contains(Self::DIR) {
+            n += 3;
+        }
+        if self.contains(Self::ORIGIN) {
+            n += 3;
+        }
+        if self.contains(Self::POINT) {
+            n += 3;
+        }
+        if self.contains(Self::NORMAL) {
+            n += 3;
+        }
+        if self.contains(Self::DEPTH) {
+            n += 1;
+        }
+        n
+    }
+
+    /// Parse MuJoCo `<rangefinder data="dist dir origin point normal depth"/>` attribute.
+    /// Empty or whitespace-only input defaults to [`Self::DIST`].
+    pub fn from_mjcf_data_str(raw: &str) -> Result<Self, SensorError> {
+        let mut bits = 0u8;
+        let mut any = false;
+        for tok in raw.split_whitespace() {
+            any = true;
+            match tok.to_ascii_lowercase().as_str() {
+                "dist" => bits |= Self::DIST.0,
+                "dir" => bits |= Self::DIR.0,
+                "origin" => bits |= Self::ORIGIN.0,
+                "point" => bits |= Self::POINT.0,
+                "normal" => bits |= Self::NORMAL.0,
+                "depth" => bits |= Self::DEPTH.0,
+                _ => {
+                    return Err(SensorError::InvalidParameter {
+                        what: "unknown rangefinder data field (expected dist|dir|origin|point|normal|depth)",
+                    });
+                }
+            }
+        }
+        if !any {
+            Ok(Self::DIST)
+        } else {
+            Ok(Self(bits))
+        }
+    }
+
+    /// Pack one ray's fields into `out[..self.scalar_dim()]` following MuJoCo's exact
+    /// `fillRaydata` convention (`engine_sensor.c:697-748`).
+    pub fn fill_raydata(
+        self,
+        out: &mut [f64],
+        dist: f64,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        normal: [f64; 3],
+        cam_xpos: Option<[f64; 3]>,
+        cam_z: Option<[f64; 3]>,
+    ) {
+        let hit = dist.is_finite() && dist >= 0.0;
+        let mut cur = 0usize;
+        if self.contains(Self::DIST) {
+            out[cur] = if hit { dist } else { -1.0 };
+            cur += 1;
+        }
+        if self.contains(Self::DIR) {
+            if hit {
+                out[cur..cur + 3].copy_from_slice(&direction);
+            } else {
+                out[cur..cur + 3].fill(0.0);
+            }
+            cur += 3;
+        }
+        if self.contains(Self::ORIGIN) {
+            out[cur..cur + 3].copy_from_slice(&origin);
+            cur += 3;
+        }
+        let point = if hit && (self.contains(Self::POINT) || self.contains(Self::DEPTH)) {
+            [
+                origin[0] + direction[0] * dist,
+                origin[1] + direction[1] * dist,
+                origin[2] + direction[2] * dist,
+            ]
+        } else {
+            [0.0; 3]
+        };
+        if self.contains(Self::POINT) {
+            out[cur..cur + 3].copy_from_slice(&point);
+            cur += 3;
+        }
+        if self.contains(Self::NORMAL) {
+            if hit {
+                out[cur..cur + 3].copy_from_slice(&normal);
+            } else {
+                out[cur..cur + 3].fill(0.0);
+            }
+            cur += 3;
+        }
+        if self.contains(Self::DEPTH) {
+            out[cur] = if hit {
+                match (cam_xpos, cam_z) {
+                    (Some(cpos), Some(cz)) => {
+                        let dx = point[0] - cpos[0];
+                        let dy = point[1] - cpos[1];
+                        let dz = point[2] - cpos[2];
+                        -(dx * cz[0] + dy * cz[1] + dz * cz[2])
+                    }
+                    _ => dist,
+                }
+            } else {
+                -1.0
+            };
+        }
+    }
+}
+
+/// Optional caller-supplied full-scene site ray hit `(distance, normal_world)` override
+/// for [`RoboticsSensorKind::RangefinderFields`] (`R3`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SiteRaySample {
+    /// Index into [`SensorScene::sites`].
+    pub site: usize,
+    /// Ray hit distance `[m]`, or `-1.0` on miss.
+    pub distance: f64,
+    /// Outward surface unit normal in world frame (`[0, 0, 0]` on miss).
+    pub normal_world: [f64; 3],
+}
+
+/// Optional caller-supplied pre-packed camera rangefinder output buffer matching
+/// `width * height * data_mask.scalar_dim()` (`R3`, e.g. from `RoboticsWorld::multi_raycast`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraRangefinderSample<'a> {
+    /// Index into [`SensorScene::cameras`].
+    pub camera: usize,
+    /// Requested ray data field bitmask.
+    pub data_mask: RayDataFieldMask,
+    /// Packed `fill_raydata` output slice across `height * width` pixels in row-major order.
+    pub packed: &'a [f64],
+}
+
+/// Scoped, zero-global sensor plugin evaluator (MuJoCo `mjSENS_PLUGIN`, `R3`).
+pub trait SensorPlugin {
+    /// Populate `out` for registered sensor plugin slot `plugin_id`.
+    fn evaluate(
+        &self,
+        plugin_id: usize,
+        model: &ArticulatedModel,
+        scene: &SensorScene,
+        inputs: &SensorInputs<'_>,
+        out: &mut [f64],
+    ) -> Result<(), SensorError>;
+}
+
+/// Scoped, zero-global user sensor callback (MuJoCo `mjSENS_USER`, `R3`).
+pub trait UserSensorCallback {
+    /// Populate `out` for registered user sensor slot `user_id`.
+    fn evaluate(
+        &self,
+        user_id: usize,
+        model: &ArticulatedModel,
+        scene: &SensorScene,
+        inputs: &SensorInputs<'_>,
+        out: &mut [f64],
+    ) -> Result<(), SensorError>;
 }
 
 /// External spatial-tendon point force applied to a link in world coordinates.
@@ -959,6 +1185,52 @@ pub enum RoboticsSensorKind {
         /// Mounting site index (`+Z` is the ray cast direction).
         site: usize,
     },
+    /// Multi-field site rangefinder emitting selected `RayDataFieldMask` fields (`Pos`, `R3`).
+    RangefinderFields {
+        /// Mounting site index (`+Z` is the ray cast direction).
+        site: usize,
+        /// Selected ray fields in canonical `fillRaydata` order.
+        data_mask: RayDataFieldMask,
+    },
+    /// Multi-ray camera rangefinder / depth / LiDAR sensor (`<rangefinder camera="..." data="..."/>`,
+    /// `Pos`, `dim = width * height * data_mask.scalar_dim()`, `R3`).
+    CameraRangefinder {
+        /// Observing camera index in [`SensorScene::cameras`].
+        camera: usize,
+        /// Image width in pixels (`> 0`).
+        width: usize,
+        /// Image height in pixels (`> 0`).
+        height: usize,
+        /// Selected per-pixel ray fields in canonical `fillRaydata` order.
+        data_mask: RayDataFieldMask,
+    },
+    /// Multi-dimensional actuator length/position (e.g. 3D `SO(3)` actuators; `Pos`, `R3`).
+    ActuatorPosMulti {
+        /// Actuator index.
+        actuator: usize,
+        /// Flat start offset in `inputs.actuator_pos`.
+        offset: usize,
+        /// Output dimension (`>= 1`, e.g. `3` for `SO(3)`).
+        dim: usize,
+    },
+    /// Multi-dimensional actuator velocity (e.g. 3D `SO(3)` actuators; `Vel`, `R3`).
+    ActuatorVelMulti {
+        /// Actuator index.
+        actuator: usize,
+        /// Flat start offset in `inputs.actuator_vel`.
+        offset: usize,
+        /// Output dimension (`>= 1`).
+        dim: usize,
+    },
+    /// Multi-dimensional actuator output force/torque (e.g. 3D `SO(3)` actuators; `Acc`, `R3`).
+    ActuatorFrcMulti {
+        /// Actuator index.
+        actuator: usize,
+        /// Flat start offset in `inputs.actuator_frc`.
+        offset: usize,
+        /// Output dimension (`>= 1`).
+        dim: usize,
+    },
     /// Mesh-vertex tactile taxel array (`mjSENS_TACTILE`: `channels * taxel_count`
     /// scalars laid out as `[depth[0..N], slip_t1[0..N], slip_t2[0..N]]`; `Vel`).
     /// Evaluated against live colliding primitives, `ParametricSdf`, and `OctreeSdf`
@@ -970,6 +1242,24 @@ pub enum RoboticsSensorKind {
         taxel_count: usize,
         /// Channels per taxel (`1` depth-only or `3` `[depth, slip_t1, slip_t2]`).
         channels: usize,
+    },
+    /// Scoped plugin sensor (`mjSENS_PLUGIN`, e.g. `mujoco.sensor.touch_grid`; 48/49 `R3`).
+    Plugin {
+        /// Caller-assigned plugin sensor slot index.
+        plugin_id: usize,
+        /// Stage at which this plugin sensor evaluates (`Pos`, `Vel`, or `Acc`).
+        stage: SensorStage,
+        /// Output scalar dimension.
+        dim: usize,
+    },
+    /// Scoped user-callback sensor (`mjSENS_USER`; 49/49 `R3`).
+    User {
+        /// Caller-assigned user sensor slot index.
+        user_id: usize,
+        /// Stage at which this user sensor evaluates (`Pos`, `Vel`, or `Acc`).
+        stage: SensorStage,
+        /// Output scalar dimension.
+        dim: usize,
     },
 }
 
@@ -997,13 +1287,17 @@ impl RoboticsSensorKind {
             | Self::CamProjection { .. }
             | Self::InsideSite { .. }
             | Self::InsideSiteEnclosed { .. }
-            | Self::Rangefinder { .. } => SensorStage::Pos,
+            | Self::Rangefinder { .. }
+            | Self::RangefinderFields { .. }
+            | Self::CameraRangefinder { .. }
+            | Self::ActuatorPosMulti { .. } => SensorStage::Pos,
 
             Self::Gyro { .. }
             | Self::Velocimeter { .. }
             | Self::JointVel { .. }
             | Self::BallAngVel { .. }
             | Self::ActuatorVel { .. }
+            | Self::ActuatorVelMulti { .. }
             | Self::JointLimitVel { .. }
             | Self::TendonVel { .. }
             | Self::TendonLimitVel { .. }
@@ -1019,6 +1313,7 @@ impl RoboticsSensorKind {
             | Self::Torque { .. }
             | Self::Touch { .. }
             | Self::ActuatorFrc { .. }
+            | Self::ActuatorFrcMulti { .. }
             | Self::JointActFrc { .. }
             | Self::JointLimitFrc { .. }
             | Self::TendonActFrc { .. }
@@ -1027,6 +1322,7 @@ impl RoboticsSensorKind {
             | Self::FrameAngAcc { .. } => SensorStage::Acc,
 
             Self::Contact(cfg) => cfg.stage(),
+            Self::Plugin { stage, .. } | Self::User { stage, .. } => stage,
         }
     }
 
@@ -1083,6 +1379,20 @@ impl RoboticsSensorKind {
             Self::GeomFromTo { .. } => 6,
 
             Self::Contact(cfg) => cfg.output_dim(),
+            Self::RangefinderFields { data_mask, .. } => data_mask.scalar_dim(),
+            Self::CameraRangefinder {
+                width,
+                height,
+                data_mask,
+                ..
+            } => width
+                .saturating_mul(height)
+                .saturating_mul(data_mask.scalar_dim()),
+            Self::ActuatorPosMulti { dim, .. }
+            | Self::ActuatorVelMulti { dim, .. }
+            | Self::ActuatorFrcMulti { dim, .. }
+            | Self::Plugin { dim, .. }
+            | Self::User { dim, .. } => dim,
             Self::Tactile {
                 taxel_count,
                 channels,
@@ -1243,6 +1553,23 @@ pub struct SensorInputs<'a> {
     pub pair_distance_overrides: &'a [PairDistanceSample],
     /// Optional precomputed rangefinder raycast overrides for scenes with non-primitive geoms.
     pub rangefinder_overrides: &'a [RangefinderSample],
+    /// Optional caller-supplied full-scene `(distance, normal)` site ray overrides (`R3`).
+    pub site_ray_overrides: &'a [SiteRaySample],
+    /// Optional caller-supplied pre-packed camera rangefinder buffers (`R3`).
+    pub camera_rangefinder_overrides: &'a [CameraRangefinderSample<'a>],
+    /// Optional triangle mesh zones indexed by [`SiteShape::Mesh::mesh_index`] (`R3`).
+    pub site_meshes: &'a [SiteMeshRef<'a>],
+    /// Extra elastic potential energy `[J]` (tendon springs, plastic-shifted springs, flex
+    /// elastic strain energy) summed into [`RoboticsSensorKind::PotentialEnergy`] (`R3`).
+    pub extra_potential_energy_j: f64,
+    /// Optional per-tree awake mask (`len == 0` disables sleep filtering; when non-empty,
+    /// `evaluate_stage` skips sensors bound strictly to sleeping trees, preserving cached
+    /// `sensordata` slots — `R3`).
+    pub tree_awake: &'a [bool],
+    /// Optional scoped [`SensorPlugin`] evaluator (`R3`).
+    pub plugin_evaluator: Option<&'a dyn SensorPlugin>,
+    /// Optional scoped [`UserSensorCallback`] evaluator (`R3`).
+    pub user_evaluator: Option<&'a dyn UserSensorCallback>,
 }
 
 impl<'a> SensorInputs<'a> {
@@ -1286,6 +1613,13 @@ impl<'a> SensorInputs<'a> {
             tendon_limit_frc: &[],
             pair_distance_overrides: &[],
             rangefinder_overrides: &[],
+            site_ray_overrides: &[],
+            camera_rangefinder_overrides: &[],
+            site_meshes: &[],
+            extra_potential_energy_j: 0.0,
+            tree_awake: &[],
+            plugin_evaluator: None,
+            user_evaluator: None,
         }
     }
 }
@@ -2041,6 +2375,45 @@ pub fn evaluate_sensor(
         RoboticsSensorKind::ActuatorFrc { actuator } => {
             dst[0] = get_indexed(inputs.actuator_frc, actuator, "actuator")?;
         }
+        RoboticsSensorKind::ActuatorPosMulti { offset, dim, .. } => {
+            let end = offset.checked_add(dim).ok_or(SensorError::InvalidParameter {
+                what: "actuator_pos offset + dim overflow",
+            })?;
+            if end > inputs.actuator_pos.len() {
+                return Err(SensorError::LengthMismatch {
+                    field: "actuator_pos",
+                    expected: end,
+                    got: inputs.actuator_pos.len(),
+                });
+            }
+            dst.copy_from_slice(&inputs.actuator_pos[offset..end]);
+        }
+        RoboticsSensorKind::ActuatorVelMulti { offset, dim, .. } => {
+            let end = offset.checked_add(dim).ok_or(SensorError::InvalidParameter {
+                what: "actuator_vel offset + dim overflow",
+            })?;
+            if end > inputs.actuator_vel.len() {
+                return Err(SensorError::LengthMismatch {
+                    field: "actuator_vel",
+                    expected: end,
+                    got: inputs.actuator_vel.len(),
+                });
+            }
+            dst.copy_from_slice(&inputs.actuator_vel[offset..end]);
+        }
+        RoboticsSensorKind::ActuatorFrcMulti { offset, dim, .. } => {
+            let end = offset.checked_add(dim).ok_or(SensorError::InvalidParameter {
+                what: "actuator_frc offset + dim overflow",
+            })?;
+            if end > inputs.actuator_frc.len() {
+                return Err(SensorError::LengthMismatch {
+                    field: "actuator_frc",
+                    expected: end,
+                    got: inputs.actuator_frc.len(),
+                });
+            }
+            dst.copy_from_slice(&inputs.actuator_frc[offset..end]);
+        }
         RoboticsSensorKind::JointActFrc { link } => {
             let adr = scalar_dof_adr(model, link)?;
             dst[0] = get_scalar(inputs.qfrc_actuator, adr, "qfrc_actuator")?;
@@ -2278,6 +2651,12 @@ pub fn evaluate_sensor(
             pe = pe
                 + compliant_limit_potential_dd(model, inputs.qpos)
                     .map_err(SensorError::Articulated)?;
+            if !inputs.extra_potential_energy_j.is_finite() {
+                return Err(SensorError::NonFinite {
+                    field: "extra_potential_energy_j",
+                });
+            }
+            pe = pe + Dd::from_f64(inputs.extra_potential_energy_j);
             dst[0] = pe.to_f64();
         }
         RoboticsSensorKind::KineticEnergy => {
@@ -2327,8 +2706,23 @@ pub fn evaluate_sensor(
         RoboticsSensorKind::InsideSite { target, site } => {
             let s = get_site(scene, site)?;
             validate_site_shape(s.shape)?;
-            let (target_pos, _) = resolve_frame_pose(model, scene, inputs.kinematics, target)?;
-            let inside = point_inside_site(s, inputs.kinematics, target_pos)?;
+            let target_pos = match target {
+                FrameRef::BodyCom(link) if link < model.link_count() => {
+                    // Massless body fallback: fall back to subtree_com when own mass <= 0 (`R3`).
+                    if model.links()[link].inertia().mass() <= 0.0 {
+                        ensure_subtree_com(model, inputs.kinematics, cache)?;
+                        if cache.subtree_mass[link] > 0.0 {
+                            cache.subtree_com[link]
+                        } else {
+                            resolve_frame_pose(model, scene, inputs.kinematics, target)?.0
+                        }
+                    } else {
+                        resolve_frame_pose(model, scene, inputs.kinematics, target)?.0
+                    }
+                }
+                _ => resolve_frame_pose(model, scene, inputs.kinematics, target)?.0,
+            };
+            let inside = point_inside_site_with_meshes(s, inputs.kinematics, inputs.site_meshes, target_pos)?;
             dst[0] = if inside { 1.0 } else { 0.0 };
         }
         RoboticsSensorKind::InsideSiteEnclosed { target, site } => {
@@ -2353,10 +2747,81 @@ pub fn evaluate_sensor(
                 None => evaluate_rangefinder(scene, inputs.kinematics, site)?,
             };
         }
+        RoboticsSensorKind::RangefinderFields { site, data_mask } => {
+            let s = get_site(scene, site)?;
+            let (origin, r_s) = site_world_pose(s, inputs.kinematics)?;
+            let dir_w = [r_s.m[2], r_s.m[5], r_s.m[8]];
+            let (dist, normal_w) = if let Some(ov) = inputs
+                .site_ray_overrides
+                .iter()
+                .find(|sample| sample.site == site)
+            {
+                (ov.distance, ov.normal_world)
+            } else if let Some(d) = find_rangefinder_override(inputs.rangefinder_overrides, site) {
+                (d, [0.0; 3])
+            } else {
+                evaluate_rangefinder_with_normal(scene, inputs.kinematics, origin, dir_w, s.body)?
+            };
+            data_mask.fill_raydata(dst, dist, origin, dir_w, normal_w, None, None);
+            return Ok(());
+        }
+        RoboticsSensorKind::CameraRangefinder {
+            camera,
+            width,
+            height,
+            data_mask,
+        } => {
+            let cam = get_camera(scene, camera)?;
+            validate_camera(cam)?;
+            if width != cam.resolution[0] as usize || height != cam.resolution[1] as usize {
+                return Err(SensorError::InvalidParameter {
+                    what: "CameraRangefinder width/height must match camera resolution",
+                });
+            }
+            if let Some(ov) = inputs
+                .camera_rangefinder_overrides
+                .iter()
+                .find(|s| s.camera == camera && s.data_mask == data_mask)
+            {
+                if ov.packed.len() != dst.len() {
+                    return Err(SensorError::LengthMismatch {
+                        field: "camera_rangefinder_override",
+                        expected: dst.len(),
+                        got: ov.packed.len(),
+                    });
+                }
+                dst.copy_from_slice(ov.packed);
+            } else {
+                evaluate_camera_rangefinder_primitives(
+                    model,
+                    scene,
+                    inputs.kinematics,
+                    camera,
+                    cam,
+                    data_mask,
+                    dst,
+                )?;
+            }
+            return Ok(());
+        }
         RoboticsSensorKind::Tactile { .. } => {
             // Runtime-evaluated by `fs-runtime::LoadedRoboticsScene::evaluate_sensors`
             // via `TactileTaxelSensor` over primitives, `ParametricSdf`, and `OctreeSdf`.
             dst.fill(0.0);
+        }
+        RoboticsSensorKind::Plugin { plugin_id, .. } => {
+            if let Some(eval) = inputs.plugin_evaluator {
+                eval.evaluate(plugin_id, model, scene, inputs, dst)?;
+            } else {
+                dst.fill(0.0);
+            }
+        }
+        RoboticsSensorKind::User { user_id, .. } => {
+            if let Some(eval) = inputs.user_evaluator {
+                eval.evaluate(user_id, model, scene, inputs, dst)?;
+            } else {
+                dst.fill(0.0);
+            }
         }
     }
 
@@ -2393,6 +2858,11 @@ pub fn evaluate_stage(
                 required: end,
                 actual: sensordata.len(),
             });
+        }
+        if !inputs.tree_awake.is_empty()
+            && sensor_target_is_sleeping(model, scene, inputs.tree_awake, binding.kind)
+        {
+            continue;
         }
         evaluate_sensor(
             model,
@@ -3162,9 +3632,9 @@ fn site_to_posed_convex(
     use fs_contact::multiccd::{ColliderPose, ConvexGeom, PosedConvex};
     validate_site_shape(site.shape)?;
     let geom = match site.shape {
-        SiteShape::Point => {
+        SiteShape::Point | SiteShape::Mesh { .. } => {
             return Err(SensorError::InvalidParameter {
-                what: "InsideSiteEnclosed requires a non-Point convex SiteShape",
+                what: "InsideSiteEnclosed requires a non-Point convex primitive SiteShape",
             });
         }
         SiteShape::Sphere { radius } => ConvexGeom::Sphere { radius },
@@ -3412,7 +3882,73 @@ fn point_inside_site_local(shape: SiteShape, p: [f64; 3]) -> bool {
             let nz = p[2] / r[2];
             nx * nx + ny * ny + nz * nz <= 1.0
         }
+        SiteShape::Mesh { .. } => false,
     }
+}
+
+fn point_inside_site_with_meshes(
+    site: &SiteSpec,
+    kin: &Kinematics,
+    site_meshes: &[SiteMeshRef<'_>],
+    point_world: [f64; 3],
+) -> Result<bool, SensorError> {
+    let (p_s, r_s) = site_world_pose(site, kin)?;
+    let local = mat3_mul_t_vec(r_s, v_sub(point_world, p_s));
+    match site.shape {
+        SiteShape::Mesh { mesh_index } => {
+            let mesh = site_meshes
+                .get(mesh_index)
+                .ok_or(SensorError::InvalidIndex {
+                    kind: "site_mesh",
+                    index: mesh_index,
+                    count: site_meshes.len(),
+                })?;
+            Ok(point_inside_mesh_local(mesh.vertices, mesh.faces, local))
+        }
+        other => Ok(point_inside_site_local(other, local)),
+    }
+}
+
+/// Exact Möller–Trumbore ray-parity containment test for closed [`SiteShape::Mesh`] zones.
+fn point_inside_mesh_local(vertices: &[[f64; 3]], faces: &[[u32; 3]], p: [f64; 3]) -> bool {
+    if vertices.is_empty() || faces.is_empty() {
+        return false;
+    }
+    // Irrational-slope unit ray avoids exact edge/vertex grazing on axis-aligned CAD meshes.
+    let dir = [0.916_515_138_991_168, 0.340_400_595_669_553, 0.210_042_012_604_201];
+    let mut hits = 0usize;
+    for &[i0, i1, i2] in faces {
+        let (Some(&a), Some(&b), Some(&c)) = (
+            vertices.get(i0 as usize),
+            vertices.get(i1 as usize),
+            vertices.get(i2 as usize),
+        ) else {
+            continue;
+        };
+        let e1 = v_sub(b, a);
+        let e2 = v_sub(c, a);
+        let h = v_cross(dir, e2);
+        let det_v = v_dot(e1, h);
+        if det_v.abs() <= 1.0e-15 {
+            continue;
+        }
+        let inv_det = 1.0 / det_v;
+        let s = v_sub(p, a);
+        let u = inv_det * v_dot(s, h);
+        if !(0.0..=1.0).contains(&u) {
+            continue;
+        }
+        let q = v_cross(s, e1);
+        let v = inv_det * v_dot(dir, q);
+        if v < 0.0 || u + v > 1.0 {
+            continue;
+        }
+        let t = inv_det * v_dot(e2, q);
+        if t > 1.0e-12 {
+            hits += 1;
+        }
+    }
+    hits % 2 == 1
 }
 
 fn ray_hits_site_local(shape: SiteShape, origin: [f64; 3], dir: [f64; 3]) -> bool {
@@ -3473,6 +4009,7 @@ fn ray_hits_site_local(shape: SiteShape, origin: [f64; 3], dir: [f64; 3]) -> boo
             let disc = b * b - a * c;
             disc >= 0.0 && (-b + det::sqrt(disc)) >= 0.0
         }
+        SiteShape::Mesh { .. } => false,
     }
 }
 
@@ -4181,6 +4718,7 @@ fn site_to_geom_shape(shape: SiteShape) -> GeomShape {
             half_length,
         },
         SiteShape::Ellipsoid { radii } => GeomShape::Ellipsoid { radii },
+        SiteShape::Mesh { .. } => GeomShape::FrameOnly,
     }
 }
 
@@ -4823,6 +5361,21 @@ fn project_camera_pixel(
 ) -> [f64; 2] {
     let res_x = f64::from(cam.resolution[0]);
     let res_y = f64::from(cam.resolution[1]);
+    let rel = v_sub(target_world, cam_pos);
+    let cam_p = mat3_mul_t_vec(cam_rot, rel);
+    let (cx_px, cy_px) = match (cam.principal, cam.sensor_size) {
+        (Some([pcx, pcy]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => {
+            (0.5 * res_x - (pcx / sx) * res_x, 0.5 * res_y + (pcy / sy) * res_y)
+        }
+        (Some([pcx, pcy]), None) => (0.5 * res_x + pcx, 0.5 * res_y + pcy),
+        _ => (0.5 * res_x, 0.5 * res_y),
+    };
+    if cam.orthographic {
+        // MuJoCo orthographic camera (`cam_fovy` = vertical extent [m] across `res_y`).
+        let extent_y = cam.fovy_deg.max(SENSOR_MIN_VAL);
+        let scale = res_y / extent_y;
+        return [cx_px + scale * cam_p[0], cy_px - scale * cam_p[1]];
+    }
     let (fx, fy) = match (cam.intrinsic, cam.sensor_size) {
         (Some([ifx, ify]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => {
             (ifx / sx * res_x, ify / sy * res_y)
@@ -4832,8 +5385,6 @@ fn project_camera_pixel(
             (f, f)
         }
     };
-    let rel = v_sub(target_world, cam_pos);
-    let cam_p = mat3_mul_t_vec(cam_rot, rel);
     let denom = if cam_p[2].abs() < SENSOR_MIN_VAL {
         if cam_p[2] < 0.0 {
             -SENSOR_MIN_VAL
@@ -4844,9 +5395,188 @@ fn project_camera_pixel(
         cam_p[2]
     };
     [
-        -fx * (cam_p[0] / denom) + 0.5 * res_x,
-        fy * (cam_p[1] / denom) + 0.5 * res_y,
+        -fx * (cam_p[0] / denom) + cx_px,
+        fy * (cam_p[1] / denom) + cy_px,
     ]
+}
+
+fn sensor_target_is_sleeping(
+    model: &ArticulatedModel,
+    scene: &SensorScene,
+    tree_awake: &[bool],
+    kind: RoboticsSensorKind,
+) -> bool {
+    let link_is_asleep = |link: usize| -> bool {
+        model
+            .tree_id(link)
+            .and_then(|t| tree_awake.get(t).copied())
+            .is_some_and(|awake| !awake)
+    };
+    let site_is_asleep = |site_id: usize| -> bool {
+        scene
+            .sites
+            .get(site_id)
+            .and_then(|s| s.body)
+            .is_some_and(link_is_asleep)
+    };
+    match kind {
+        RoboticsSensorKind::Accelerometer { site }
+        | RoboticsSensorKind::Velocimeter { site }
+        | RoboticsSensorKind::Gyro { site }
+        | RoboticsSensorKind::Force { site }
+        | RoboticsSensorKind::Torque { site }
+        | RoboticsSensorKind::Magnetometer { site }
+        | RoboticsSensorKind::Touch { site } => site_is_asleep(site),
+        RoboticsSensorKind::JointPos { link }
+        | RoboticsSensorKind::JointVel { link }
+        | RoboticsSensorKind::BallQuat { link }
+        | RoboticsSensorKind::BallAngVel { link }
+        | RoboticsSensorKind::JointActFrc { link }
+        | RoboticsSensorKind::JointLimitPos { link }
+        | RoboticsSensorKind::JointLimitVel { link }
+        | RoboticsSensorKind::JointLimitFrc { link }
+        | RoboticsSensorKind::SubtreeCom { root_link: link }
+        | RoboticsSensorKind::SubtreeLinVel { root_link: link }
+        | RoboticsSensorKind::SubtreeAngMom { root_link: link } => link_is_asleep(link),
+        _ => false,
+    }
+}
+
+fn geom_hit_normal_local(shape: GeomShape, p: [f64; 3]) -> [f64; 3] {
+    match shape {
+        GeomShape::Plane => [0.0, 0.0, 1.0],
+        GeomShape::Sphere { .. } => v_normalize(p).unwrap_or([0.0, 0.0, 1.0]),
+        GeomShape::Box { half_extents: h } => {
+            let dx = (p[0].abs() - h[0]).abs();
+            let dy = (p[1].abs() - h[1]).abs();
+            let dz = (p[2].abs() - h[2]).abs();
+            if dx <= dy && dx <= dz {
+                [if p[0] >= 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0]
+            } else if dy <= dz {
+                [0.0, if p[1] >= 0.0 { 1.0 } else { -1.0 }, 0.0]
+            } else {
+                [0.0, 0.0, if p[2] >= 0.0 { 1.0 } else { -1.0 }]
+            }
+        }
+        GeomShape::Cylinder { half_length, .. } => {
+            if (p[2].abs() - half_length).abs() <= 1.0e-7 {
+                [0.0, 0.0, if p[2] >= 0.0 { 1.0 } else { -1.0 }]
+            } else {
+                v_normalize([p[0], p[1], 0.0]).unwrap_or([1.0, 0.0, 0.0])
+            }
+        }
+        GeomShape::Capsule { half_length, .. } => {
+            let cz = p[2].clamp(-half_length, half_length);
+            v_normalize([p[0], p[1], p[2] - cz]).unwrap_or([0.0, 0.0, 1.0])
+        }
+        GeomShape::Ellipsoid { radii: r } => {
+            v_normalize([
+                p[0] / (r[0] * r[0]).max(SENSOR_MIN_VAL),
+                p[1] / (r[1] * r[1]).max(SENSOR_MIN_VAL),
+                p[2] / (r[2] * r[2]).max(SENSOR_MIN_VAL),
+            ])
+            .unwrap_or([0.0, 0.0, 1.0])
+        }
+        GeomShape::FrameOnly => [0.0, 0.0, 1.0],
+    }
+}
+
+fn evaluate_rangefinder_with_normal(
+    scene: &SensorScene,
+    kin: &Kinematics,
+    origin_w: [f64; 3],
+    dir_w: [f64; 3],
+    body_exclude: Option<usize>,
+) -> Result<(f64, [f64; 3]), SensorError> {
+    let mut best: Option<(f64, [f64; 3])> = None;
+    for g_idx in 0..scene.geoms.len() {
+        let g = &scene.geoms[g_idx];
+        if g.body == body_exclude && body_exclude.is_some() {
+            continue;
+        }
+        let leaf = leaf_from_geom(scene, kin, g_idx)?;
+        let origin_l = mat3_mul_t_vec(leaf.rot, v_sub(origin_w, leaf.pos));
+        let dir_l = mat3_mul_t_vec(leaf.rot, dir_w);
+        if let Some(t) = ray_intersect_geom_local(leaf.shape, origin_l, dir_l)
+            && t >= 0.0
+            && t.is_finite()
+            && best.is_none_or(|(prev, _)| t < prev)
+        {
+            let hit_l = v_add(origin_l, v_scale(dir_l, t));
+            let n_l = geom_hit_normal_local(leaf.shape, hit_l);
+            let n_w = v_normalize(mat3_mul_vec(leaf.rot, n_l)).unwrap_or([0.0, 0.0, 1.0]);
+            best = Some((t, n_w));
+        }
+    }
+    Ok(best.unwrap_or((-1.0, [0.0; 3])))
+}
+
+fn evaluate_camera_rangefinder_primitives(
+    model: &ArticulatedModel,
+    scene: &SensorScene,
+    kin: &Kinematics,
+    camera: usize,
+    cam: &CameraSpec,
+    data_mask: RayDataFieldMask,
+    dst: &mut [f64],
+) -> Result<(), SensorError> {
+    let width = cam.resolution[0] as usize;
+    let height = cam.resolution[1] as usize;
+    let stride = data_mask.scalar_dim();
+    let (cam_pos, cam_rot_so3) = resolve_frame_pose(model, scene, kin, FrameRef::Camera(camera))?;
+    let cam_rot = cam_rot_so3.matrix();
+    let cam_z = [cam_rot.m[2], cam_rot.m[5], cam_rot.m[8]];
+    let res_x = width as f64;
+    let res_y = height as f64;
+    let (cx_px, cy_px) = match (cam.principal, cam.sensor_size) {
+        (Some([pcx, pcy]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => {
+            (0.5 * res_x - (pcx / sx) * res_x, 0.5 * res_y + (pcy / sy) * res_y)
+        }
+        (Some([pcx, pcy]), None) => (0.5 * res_x + pcx, 0.5 * res_y + pcy),
+        _ => (0.5 * res_x, 0.5 * res_y),
+    };
+    let (fx, fy) = match (cam.intrinsic, cam.sensor_size) {
+        (Some([ifx, ify]), Some([sx, sy])) if sx > 0.0 && sy > 0.0 => {
+            (ifx / sx * res_x, ify / sy * res_y)
+        }
+        _ => {
+            let f = 0.5 / det::tan(cam.fovy_deg * core::f64::consts::PI / 360.0) * res_y;
+            (f, f)
+        }
+    };
+    let mut cur = 0usize;
+    for row in 0..height {
+        for col in 0..width {
+            let u = (col as f64) + 0.5;
+            let v = (row as f64) + 0.5;
+            let (origin_w, dir_w) = if cam.orthographic {
+                let extent_y = cam.fovy_deg.max(SENSOR_MIN_VAL);
+                let pixel_m = extent_y / res_y;
+                let off_c = [(u - cx_px) * pixel_m, -(v - cy_px) * pixel_m, 0.0];
+                let o_w = v_add(cam_pos, mat3_mul_vec(cam_rot, off_c));
+                let d_w = v_neg(cam_z);
+                (o_w, d_w)
+            } else {
+                let dir_c = v_normalize([(u - cx_px) / fx, -(v - cy_px) / fy, -1.0])
+                    .unwrap_or([0.0, 0.0, -1.0]);
+                let d_w = v_normalize(mat3_mul_vec(cam_rot, dir_c)).unwrap_or(v_neg(cam_z));
+                (cam_pos, d_w)
+            };
+            let (dist, normal_w) =
+                evaluate_rangefinder_with_normal(scene, kin, origin_w, dir_w, cam.body)?;
+            data_mask.fill_raydata(
+                &mut dst[cur..cur + stride],
+                dist,
+                origin_w,
+                dir_w,
+                normal_w,
+                Some(cam_pos),
+                Some(cam_z),
+            );
+            cur += stride;
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -4884,6 +5614,7 @@ fn validate_site_shape(shape: SiteShape) -> Result<(), SensorError> {
             }
             Ok(())
         }
+        SiteShape::Mesh { .. } => Ok(()),
     }
 }
 
@@ -4938,9 +5669,22 @@ fn validate_camera(cam: &CameraSpec) -> Result<(), SensorError> {
                 what: "camera sensor_size must be finite and positive",
             });
         }
+    } else if cam.orthographic {
+        if !cam.fovy_deg.is_finite() || cam.fovy_deg <= 0.0 {
+            return Err(SensorError::InvalidParameter {
+                what: "orthographic camera vertical extent (fovy_deg) must be finite and > 0",
+            });
+        }
     } else if !cam.fovy_deg.is_finite() || cam.fovy_deg <= 0.0 || cam.fovy_deg >= 180.0 {
         return Err(SensorError::InvalidParameter {
             what: "camera fovy_deg must lie strictly in (0, 180)",
+        });
+    }
+    if let Some([pcx, pcy]) = cam.principal
+        && !(pcx.is_finite() && pcy.is_finite())
+    {
+        return Err(SensorError::InvalidParameter {
+            what: "camera principal point offset must be finite",
         });
     }
     Ok(())

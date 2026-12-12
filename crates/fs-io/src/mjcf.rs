@@ -364,7 +364,10 @@ pub fn sensor_output_dims(kind: MjcfSensorKind, transmission: TransmissionKind) 
         MjcfSensorKind::SubtreeAngMom => ANGULAR_MOMENTUM_DIMS,
         MjcfSensorKind::EPotential | MjcfSensorKind::EKinetic => Energy::DIMS,
         MjcfSensorKind::Clock => Time::DIMS,
-        MjcfSensorKind::Contact | MjcfSensorKind::Tactile | MjcfSensorKind::User => return None,
+        MjcfSensorKind::Contact
+        | MjcfSensorKind::Tactile
+        | MjcfSensorKind::User
+        | MjcfSensorKind::Plugin => return None,
     })
 }
 
@@ -819,6 +822,12 @@ pub struct MjcfMeshAsset {
     pub max_hull_vert: Option<usize>,
     /// Optional `<plugin instance="..."/>` reference (e.g. MuJoCo SDF plugins).
     pub plugin_instance: Option<String>,
+    /// Optional procedural mesh builtin name (e.g. `"plate"`, `"wedge"`, `"hemisphere"`,
+    /// `"sphere"`, `"supersphere"`, `"supertorus"`, `"cone"`, `"grid"`, `"box"`,
+    /// `"cylinder"`, `"ellipsoid"`, `"square"`, `"disc"`).
+    pub builtin: Option<String>,
+    /// Optional numeric parameter list for `builtin`.
+    pub params: Vec<f64>,
 }
 
 /// `<asset><hfield .../></asset>`.
@@ -1088,6 +1097,9 @@ pub struct MjcfGeom {
     pub priority: i32,
     /// Friction `[slide, spin, roll]` (`[1, m, m]`, default `[1.0, 0.005, 0.0001]`).
     pub friction: [f64; 3],
+    /// Optional full 5-tuple anisotropic friction `[slide1, slide2, spin, roll1, roll2]`
+    /// preserved for lossless live-model copyback and pair overrides.
+    pub friction_5tuple: Option<[f64; 5]>,
     /// Contact mixing weight.
     pub solmix: f64,
     /// Sign-dependent `solref`.
@@ -1145,6 +1157,8 @@ pub struct MjcfSite {
     pub material: Option<String>,
     /// Optional RGBA.
     pub rgba: Option<[f64; 4]>,
+    /// Optional mesh asset name (for `SiteShape::Mesh` / `<site type="mesh" mesh="..."/>`).
+    pub mesh: Option<String>,
 }
 
 /// Parsed `<camera>`.
@@ -1168,6 +1182,16 @@ pub struct MjcfCamera {
     pub resolution: Option<[u32; 2]>,
     /// Orthographic camera toggle.
     pub orthographic: bool,
+    /// Optional physical sensor size `[sx, sy]` `[m]` (`sensorsize`).
+    pub sensor_size: Option<[f64; 2]>,
+    /// Optional physical focal length `[fx, fy]` `[m]` (`focal`).
+    pub focal: Option<[f64; 2]>,
+    /// Optional pixel focal length `[fx, fy]` `[px]` (`focalpixel`).
+    pub focal_pixel: Option<[f64; 2]>,
+    /// Optional physical principal point offset `[cx, cy]` `[m]` (`principal`).
+    pub principal: Option<[f64; 2]>,
+    /// Optional pixel principal point offset `[cx, cy]` `[px]` (`principalpixel`).
+    pub principal_pixel: Option<[f64; 2]>,
 }
 
 /// Pure-data `<attach>` descriptor for modular MJCF composition.
@@ -1777,6 +1801,8 @@ pub enum MjcfActuatorKind {
     Adhesion,
     /// `<dcmotor>`
     DcMotor,
+    /// `<plugin>` (e.g. `mujoco.pid`)
+    Plugin,
 }
 
 /// Transmission target of an actuator.
@@ -1885,6 +1911,12 @@ pub struct MjcfActuator {
     pub force_dims: Dims,
     /// Group ID.
     pub group: i32,
+    /// Optional inline plugin identifier (`<plugin plugin="mujoco.pid" .../>`).
+    pub plugin: Option<String>,
+    /// Optional `<extension><plugin><instance name="..."/>` reference (`instance="..."`).
+    pub plugin_instance: Option<String>,
+    /// Inline `<config key="..." value="..."/>` entries inside `<actuator><plugin>`.
+    pub plugin_config: BTreeMap<String, String>,
 }
 
 /// All F1 robotics sensor types matching `mjcf.schema:1713-1760`.
@@ -1986,6 +2018,8 @@ pub enum MjcfSensorKind {
     Tactile,
     /// `<user>`
     User,
+    /// `<plugin>` (e.g. `mujoco.sensor.touch_grid`)
+    Plugin,
 }
 
 /// Parsed `<sensor>` entry with explicit `fs-qty` SI output dimension.
@@ -2011,6 +2045,12 @@ pub struct MjcfSensor {
     pub extra_attrs: BTreeMap<String, String>,
     /// Explicit `fs-qty` SI output dimension (`None` for custom/opaque sensors).
     pub output_dims: Option<Dims>,
+    /// Optional inline plugin identifier (`<plugin plugin="mujoco.sensor.touch_grid" .../>`).
+    pub plugin: Option<String>,
+    /// Optional `<extension><plugin><instance name="..."/>` reference (`instance="..."`).
+    pub plugin_instance: Option<String>,
+    /// Inline `<config key="..." value="..."/>` entries inside `<sensor><plugin>`.
+    pub plugin_config: BTreeMap<String, String>,
 }
 
 /// Parsed `<keyframe><key .../></keyframe>`.
@@ -3802,6 +3842,14 @@ fn parse_asset_section(
                         )?;
                     }
                 }
+                let builtin = merged
+                    .get("builtin")
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
+                let params = match merged.get("params") {
+                    Some(raw) => parse_f64_vec("mesh", "params", raw, child.span)?,
+                    None => Vec::new(),
+                };
                 assets.meshes.push(MjcfMeshAsset {
                     name,
                     file: raw_file,
@@ -3814,6 +3862,8 @@ fn parse_asset_section(
                     faces,
                     max_hull_vert,
                     plugin_instance,
+                    builtin,
+                    params,
                 });
             }
             "hfield" => {
@@ -4160,10 +4210,34 @@ fn parse_body_children(
             "replicate" => {
                 check_allowed_attrs_raw(
                     child,
-                    &["count", "sep", "offset", "euler"],
+                    &[
+                        "count",
+                        "sep",
+                        "offset",
+                        "euler",
+                        "axisangle",
+                        "xyaxes",
+                        "zaxis",
+                        "quat",
+                    ],
                     ctx.options.parse_mode,
                     ctx.receipt,
                 )?;
+                // MuJoCo `xml_native_reader.cc:1919-2270`: direct `<joint>` / `<freejoint>`
+                // children inside `<replicate>` are forbidden (wrap them inside a `<body>`).
+                for rchild in &child.children {
+                    if matches!(rchild.name.as_str(), "joint" | "freejoint") {
+                        return Err(MjcfError::InvalidValue {
+                            element: "replicate".to_string(),
+                            attribute: rchild.name.clone(),
+                            detail: format!(
+                                "<{}> cannot be a direct child of <replicate>; wrap it inside a child <body>",
+                                rchild.name
+                            ),
+                            at: rchild.span,
+                        });
+                    }
+                }
                 let count_raw = child.attr("count").ok_or(MjcfError::MissingAttribute {
                     element: "replicate".to_string(),
                     attribute: "count",
@@ -4178,21 +4252,16 @@ fn parse_body_children(
                     });
                 }
                 let sep = child.attr("sep").unwrap_or("");
-                let offset = match child.attr("offset") {
-                    Some(s) => parse_f64_exact::<3>("replicate", "offset", s, child.span)?,
-                    None => [0.0, 0.0, 0.0],
-                };
-                let step_quat = match child.attr("euler") {
-                    Some(s) => {
-                        let e = parse_f64_exact::<3>("replicate", "euler", s, child.span)?;
-                        euler_to_quat(e, ctx.compiler.angle, &ctx.compiler.euler_seq)
+                let mut step_map = BTreeMap::new();
+                if let Some(s) = child.attr("offset") {
+                    step_map.insert("pos".to_string(), s.to_string());
+                }
+                for key in ["quat", "axisangle", "euler", "xyaxes", "zaxis"] {
+                    if let Some(s) = child.attr(key) {
+                        step_map.insert(key.to_string(), s.to_string());
                     }
-                    None => [1.0, 0.0, 0.0, 0.0],
-                };
-                let step = MjcfPose {
-                    pos: offset,
-                    quat: step_quat,
-                };
+                }
+                let step = parse_pose_from_map("replicate", child.span, &step_map, ctx.compiler)?;
                 let width = if count <= 10 {
                     1
                 } else {
@@ -5202,20 +5271,19 @@ fn parse_mjcf_geom(
         Some(s) => parse_i32_scalar("geom", "priority", s, el.span)?,
         None => 0,
     };
-    let friction = match merged.get("friction") {
+    let (friction, friction_5tuple) = match merged.get("friction") {
         Some(s) => {
             let vals = parse_f64_vec("geom", "friction", s, el.span)?;
-            if vals.is_empty() || vals.len() > 3 || vals.iter().any(|&x| x < 0.0) {
+            if vals.is_empty()
+                || (vals.len() > 3 && vals.len() != 5)
+                || vals.iter().any(|&x| x < 0.0)
+            {
                 return Err(MjcfError::InvalidValue {
                     element: "geom".to_string(),
                     attribute: "friction".to_string(),
-                    detail: "friction expects 1..=3 non-negative floats".to_string(),
+                    detail: "friction expects 1..=3 or 5 non-negative floats".to_string(),
                     at: el.span,
                 });
-            }
-            let mut fr = [1.0, 0.005, 0.0001];
-            for (i, &v) in vals.iter().enumerate() {
-                fr[i] = v;
             }
             record_dim(
                 receipt,
@@ -5225,9 +5293,18 @@ fn parse_mjcf_geom(
                 "contact",
                 vec![Dimensionless::DIMS, Length::DIMS, Length::DIMS],
             );
-            fr
+            if vals.len() == 5 {
+                let f5 = [vals[0], vals[1], vals[2], vals[3], vals[4]];
+                ([f5[0], f5[2], f5[3]], Some(f5))
+            } else {
+                let mut fr = [1.0, 0.005, 0.0001];
+                for (i, &v) in vals.iter().enumerate() {
+                    fr[i] = v;
+                }
+                (fr, None)
+            }
         }
-        None => [1.0, 0.005, 0.0001],
+        None => ([1.0, 0.005, 0.0001], None),
     };
     let solmix = match merged.get("solmix") {
         Some(s) => parse_nonneg_f64("geom", "solmix", s, el.span)?,
@@ -5381,6 +5458,7 @@ fn parse_mjcf_geom(
         group,
         priority,
         friction,
+        friction_5tuple,
         solmix,
         solref,
         solimp,
@@ -5428,6 +5506,7 @@ fn parse_mjcf_site(
             "group",
             "material",
             "rgba",
+            "mesh",
             "user",
         ],
         mode,
@@ -5480,6 +5559,7 @@ fn parse_mjcf_site(
         group,
         material: merged.get("material").cloned(),
         rgba,
+        mesh: merged.get("mesh").cloned(),
     })
 }
 
@@ -5591,6 +5671,26 @@ fn parse_mjcf_camera(
         }
         None => None,
     };
+    let sensor_size = merged
+        .get("sensorsize")
+        .map(|s| parse_f64_exact::<2>("camera", "sensorsize", s, el.span))
+        .transpose()?;
+    let focal = merged
+        .get("focal")
+        .map(|s| parse_f64_exact::<2>("camera", "focal", s, el.span))
+        .transpose()?;
+    let focal_pixel = merged
+        .get("focalpixel")
+        .map(|s| parse_f64_exact::<2>("camera", "focalpixel", s, el.span))
+        .transpose()?;
+    let principal = merged
+        .get("principal")
+        .map(|s| parse_f64_exact::<2>("camera", "principal", s, el.span))
+        .transpose()?;
+    let principal_pixel = merged
+        .get("principalpixel")
+        .map(|s| parse_f64_exact::<2>("camera", "principalpixel", s, el.span))
+        .transpose()?;
     Ok(MjcfCamera {
         name: merged.get("name").cloned(),
         mode: mode_str,
@@ -5600,6 +5700,11 @@ fn parse_mjcf_camera(
         target: merged.get("target").cloned(),
         resolution,
         orthographic,
+        sensor_size,
+        focal,
+        focal_pixel,
+        principal,
+        principal_pixel,
     })
 }
 
@@ -7089,6 +7194,8 @@ fn parse_actuator_section(
         "nsample",
         "interp",
         "delay",
+        "plugin",
+        "instance",
         "user",
     ];
     for child in &el.children {
@@ -7103,6 +7210,7 @@ fn parse_actuator_section(
             "muscle" => MjcfActuatorKind::Muscle,
             "adhesion" => MjcfActuatorKind::Adhesion,
             "dcmotor" => MjcfActuatorKind::DcMotor,
+            "plugin" => MjcfActuatorKind::Plugin,
             _ => {
                 handle_unknown_element(
                     "actuator",
@@ -7413,6 +7521,47 @@ fn parse_actuator_section(
             None => false,
         };
         let name = merged.get("name").cloned();
+        let plugin = merged
+            .get("plugin")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let plugin_instance = merged
+            .get("instance")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let mut plugin_config = BTreeMap::new();
+        for sub in &child.children {
+            if sub.name == "config" {
+                check_allowed_attrs_raw(sub, &["key", "value"], mode, receipt)?;
+                let key = sub
+                    .attr("key")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "config".to_string(),
+                        attribute: "key",
+                        at: sub.span,
+                    })?;
+                let val = sub.attr("value").unwrap_or("").trim();
+                plugin_config.insert(key.to_string(), val.to_string());
+            } else {
+                handle_unknown_element(
+                    &child.name,
+                    sub,
+                    mode,
+                    receipt,
+                    "unsupported child inside <actuator> element",
+                )?;
+            }
+        }
+        if kind == MjcfActuatorKind::Plugin && plugin.is_none() && plugin_instance.is_none() {
+            return Err(MjcfError::InvalidValue {
+                element: "plugin".to_string(),
+                attribute: "plugin".to_string(),
+                detail: "<actuator><plugin> requires plugin=\"...\" or instance=\"...\"".to_string(),
+                at: child.span,
+            });
+        }
         if let Some(ref aname) = name {
             actuator_tx_map.insert(aname.clone(), tx);
         }
@@ -7455,6 +7604,9 @@ fn parse_actuator_section(
             transmission_kind: tx,
             force_dims: tx.f_dims(),
             group,
+            plugin,
+            plugin_instance,
+            plugin_config,
         });
     }
     Ok(())
@@ -7506,6 +7658,8 @@ fn parse_sensor_section(
         "delay",
         "interval",
         "enclosed",
+        "plugin",
+        "instance",
     ];
     for child in &el.children {
         let Some(kind) = sensor_kind_from_tag(&child.name) else {
@@ -7577,7 +7731,9 @@ fn parse_sensor_section(
             let objtype = child
                 .attr("objtype")
                 .or_else(|| {
-                    if matches!(
+                    if kind == MjcfSensorKind::Rangefinder && child.attr("site").is_none() && child.attr("camera").is_some() {
+                        Some("camera")
+                    } else if matches!(
                         kind,
                         MjcfSensorKind::Distance
                             | MjcfSensorKind::Normal
@@ -7737,6 +7893,47 @@ fn parse_sensor_section(
                 extra_attrs.insert(attr.name.clone(), attr.value.clone());
             }
         }
+        let plugin = child
+            .attr("plugin")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let plugin_instance = child
+            .attr("instance")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let mut plugin_config = BTreeMap::new();
+        for sub in &child.children {
+            if sub.name == "config" {
+                check_allowed_attrs_raw(sub, &["key", "value"], mode, receipt)?;
+                let key = sub
+                    .attr("key")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or(MjcfError::MissingAttribute {
+                        element: "config".to_string(),
+                        attribute: "key",
+                        at: sub.span,
+                    })?;
+                let val = sub.attr("value").unwrap_or("").trim();
+                plugin_config.insert(key.to_string(), val.to_string());
+            } else {
+                handle_unknown_element(
+                    &child.name,
+                    sub,
+                    mode,
+                    receipt,
+                    "unsupported child inside <sensor> element",
+                )?;
+            }
+        }
+        if kind == MjcfSensorKind::Plugin && plugin.is_none() && plugin_instance.is_none() {
+            return Err(MjcfError::InvalidValue {
+                element: "plugin".to_string(),
+                attribute: "plugin".to_string(),
+                detail: "<sensor><plugin> requires plugin=\"...\" or instance=\"...\"".to_string(),
+                at: child.span,
+            });
+        }
         sensors.push(MjcfSensor {
             kind,
             name: child.attr("name").map(str::to_string),
@@ -7748,6 +7945,9 @@ fn parse_sensor_section(
             noise,
             extra_attrs,
             output_dims,
+            plugin,
+            plugin_instance,
+            plugin_config,
         });
     }
     Ok(())
@@ -7803,6 +8003,7 @@ fn sensor_kind_from_tag(tag: &str) -> Option<MjcfSensorKind> {
         "clock" => MjcfSensorKind::Clock,
         "tactile" => MjcfSensorKind::Tactile,
         "user" => MjcfSensorKind::User,
+        "plugin" => MjcfSensorKind::Plugin,
         _ => return None,
     })
 }
@@ -8447,5 +8648,1009 @@ fn file_stem(rel: &str) -> String {
     match base.rfind('.') {
         Some(idx) if idx > 0 => base[..idx].to_string(),
         _ => base.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Pure-Rust Procedural Built-in Meshes (MuJoCo `user_mesh.cc` `7b4fdb8`, N6)
+// ---------------------------------------------------------------------------
+
+fn mesh_err(detail: impl Into<String>) -> MjcfError {
+    MjcfError::InvalidValue {
+        element: "mesh".to_string(),
+        attribute: "builtin".to_string(),
+        detail: detail.into(),
+        at: XmlSpan::default(),
+    }
+}
+
+#[inline]
+fn signed_pow(v: f64, exp: f64) -> f64 {
+    let a = v.abs();
+    if a == 0.0 {
+        0.0
+    } else {
+        let p = det::exp(exp * det::ln(a));
+        if v < 0.0 { -p } else { p }
+    }
+}
+
+#[inline]
+fn quintic_fovea(x: f64, gamma: f64) -> f64 {
+    if gamma == 0.0 {
+        return x;
+    }
+    let g = gamma.clamp(0.0, 1.0);
+    let x2 = x * x;
+    let x5 = x2 * x2 * x;
+    g * x5 + (1.0 - g) * x
+}
+
+/// Deterministically synthesize vertices and outward-oriented triangle faces for
+/// MuJoCo's 12 procedural `<mesh builtin="..." params="..."/>` generators
+/// (`plate`/`rect`, `wedge`, `hemisphere`, `sphere`, `supersphere`, `supertorus`,
+/// `cone`, `grid`, `box`, `cylinder`, `ellipsoid`, `square`/`disc`).
+///
+/// Pure Rust, `#![forbid(unsafe_code)]`, zero FMA (`fs_math::det`), bounded
+/// resolution so untrusted XML cannot OOM.
+#[allow(clippy::too_many_lines)]
+pub fn generate_builtin_mesh(
+    builtin: &str,
+    params: &[f64],
+) -> Result<(Vec<[f64; 3]>, Vec<[u32; 3]>), MjcfError> {
+    const MAX_RES: usize = 256;
+    const PI: f64 = core::f64::consts::PI;
+    const TAU: f64 = core::f64::consts::TAU;
+
+    let kind = builtin.trim().to_ascii_lowercase();
+    for &p in params {
+        if !p.is_finite() {
+            return Err(mesh_err("non-finite procedural mesh parameter"));
+        }
+    }
+    let parse_res = |val: f64, min_v: usize, label: &str| -> Result<usize, MjcfError> {
+        if !(val.is_finite() && val >= min_v as f64 && val <= MAX_RES as f64) {
+            return Err(mesh_err(format!(
+                "{label} must be in [{min_v}, {MAX_RES}], got {val}"
+            )));
+        }
+        Ok(val.round() as usize)
+    };
+    let parse_pos = |val: f64, label: &str| -> Result<f64, MjcfError> {
+        if !(val.is_finite() && val > 0.0) {
+            return Err(mesh_err(format!("{label} must be finite and > 0, got {val}")));
+        }
+        Ok(val)
+    };
+
+    match kind.as_str() {
+        "box" => {
+            let hx = parse_pos(params.first().copied().unwrap_or(1.0), "box hx")?;
+            let hy = parse_pos(params.get(1).copied().unwrap_or(hx), "box hy")?;
+            let hz = parse_pos(params.get(2).copied().unwrap_or(hy), "box hz")?;
+            let verts = vec![
+                [-hx, -hy, -hz],
+                [hx, -hy, -hz],
+                [hx, hy, -hz],
+                [-hx, hy, -hz],
+                [-hx, -hy, hz],
+                [hx, -hy, hz],
+                [hx, hy, hz],
+                [-hx, hy, hz],
+            ];
+            let faces = vec![
+                // -z
+                [0, 2, 1],
+                [0, 3, 2],
+                // +z
+                [4, 5, 6],
+                [4, 6, 7],
+                // -y
+                [0, 1, 5],
+                [0, 5, 4],
+                // +y
+                [3, 7, 6],
+                [3, 6, 2],
+                // -x
+                [0, 4, 7],
+                [0, 7, 3],
+                // +x
+                [1, 2, 6],
+                [1, 6, 5],
+            ];
+            Ok((verts, faces))
+        }
+        "plate" | "rect" | "square" => {
+            let nx = parse_res(params.first().copied().unwrap_or(1.0), 1, "plate nx")?;
+            let ny = parse_res(params.get(1).copied().unwrap_or(nx as f64), 1, "plate ny")?;
+            let hx = parse_pos(params.get(2).copied().unwrap_or(1.0), "plate hx")?;
+            let hy = parse_pos(params.get(3).copied().unwrap_or(hx), "plate hy")?;
+            let mut verts = Vec::with_capacity((nx + 1) * (ny + 1));
+            for iy in 0..=ny {
+                let ty = -1.0 + 2.0 * (iy as f64) / (ny as f64);
+                for ix in 0..=nx {
+                    let tx = -1.0 + 2.0 * (ix as f64) / (nx as f64);
+                    verts.push([hx * tx, hy * ty, 0.0]);
+                }
+            }
+            let stride = (nx + 1) as u32;
+            let mut faces = Vec::with_capacity(2 * nx * ny);
+            for iy in 0..ny as u32 {
+                for ix in 0..nx as u32 {
+                    let v00 = iy * stride + ix;
+                    let v10 = v00 + 1;
+                    let v01 = (iy + 1) * stride + ix;
+                    let v11 = v01 + 1;
+                    faces.push([v00, v10, v11]);
+                    faces.push([v00, v11, v01]);
+                }
+            }
+            Ok((verts, faces))
+        }
+        "grid" => {
+            let nx = parse_res(params.first().copied().unwrap_or(2.0), 1, "grid nx")?;
+            let ny = parse_res(params.get(1).copied().unwrap_or(nx as f64), 1, "grid ny")?;
+            let dx = parse_pos(params.get(2).copied().unwrap_or(1.0), "grid dx")?;
+            let dy = parse_pos(params.get(3).copied().unwrap_or(dx), "grid dy")?;
+            let half_x = 0.5 * (nx as f64) * dx;
+            let half_y = 0.5 * (ny as f64) * dy;
+            let mut verts = Vec::with_capacity((nx + 1) * (ny + 1));
+            for iy in 0..=ny {
+                let y = -half_y + (iy as f64) * dy;
+                for ix in 0..=nx {
+                    let x = -half_x + (ix as f64) * dx;
+                    verts.push([x, y, 0.0]);
+                }
+            }
+            let stride = (nx + 1) as u32;
+            let mut faces = Vec::with_capacity(2 * nx * ny);
+            for iy in 0..ny as u32 {
+                for ix in 0..nx as u32 {
+                    let v00 = iy * stride + ix;
+                    let v10 = v00 + 1;
+                    let v01 = (iy + 1) * stride + ix;
+                    let v11 = v01 + 1;
+                    faces.push([v00, v10, v11]);
+                    faces.push([v00, v11, v01]);
+                }
+            }
+            Ok((verts, faces))
+        }
+        "disc" => {
+            let nedge = parse_res(params.first().copied().unwrap_or(16.0), 3, "disc nedge")?;
+            let radius = parse_pos(params.get(1).copied().unwrap_or(1.0), "disc radius")?;
+            let mut verts = Vec::with_capacity(nedge + 1);
+            verts.push([0.0, 0.0, 0.0]);
+            for i in 0..nedge {
+                let ang = TAU * (i as f64) / (nedge as f64);
+                verts.push([radius * det::cos(ang), radius * det::sin(ang), 0.0]);
+            }
+            let mut faces = Vec::with_capacity(nedge);
+            for i in 0..nedge {
+                let a = (i + 1) as u32;
+                let b = ((i + 1) % nedge + 1) as u32;
+                faces.push([0, a, b]);
+            }
+            Ok((verts, faces))
+        }
+        "wedge" => {
+            // MuJoCo `MakeWedge`: params = [nx, ny, fov_az_deg, fov_el_deg, gamma]
+            let nx = parse_res(params.first().copied().unwrap_or(4.0), 1, "wedge nx")?;
+            let ny = parse_res(params.get(1).copied().unwrap_or(4.0), 1, "wedge ny")?;
+            let fov_az_deg = parse_pos(params.get(2).copied().unwrap_or(90.0), "wedge fov_az")?;
+            let fov_el_deg = parse_pos(params.get(3).copied().unwrap_or(45.0), "wedge fov_el")?;
+            if fov_az_deg > 180.0 || fov_el_deg > 90.0 {
+                return Err(mesh_err("wedge fov_az must be <= 180 deg and fov_el <= 90 deg"));
+            }
+            let gamma = params.get(4).copied().unwrap_or(0.0);
+            if !(0.0..=1.0).contains(&gamma) {
+                return Err(mesh_err("wedge gamma must be in [0, 1]"));
+            }
+            let fov_az = fov_az_deg * DEG_TO_RAD;
+            let fov_el = fov_el_deg * DEG_TO_RAD;
+            let mut verts = Vec::with_capacity((nx + 1) * (ny + 1));
+            for iy in 0..=ny {
+                let ty = -1.0 + 2.0 * (iy as f64) / (ny as f64);
+                let el = quintic_fovea(ty, gamma) * fov_el;
+                let ce = det::cos(el);
+                let se = det::sin(el);
+                for ix in 0..=nx {
+                    let tx = -1.0 + 2.0 * (ix as f64) / (nx as f64);
+                    let az = quintic_fovea(tx, gamma) * fov_az;
+                    verts.push([ce * det::sin(az), se, -ce * det::cos(az)]);
+                }
+            }
+            let stride = (nx + 1) as u32;
+            let mut faces = Vec::with_capacity(2 * nx * ny);
+            for iy in 0..ny as u32 {
+                for ix in 0..nx as u32 {
+                    let v00 = iy * stride + ix;
+                    let v10 = v00 + 1;
+                    let v01 = (iy + 1) * stride + ix;
+                    let v11 = v01 + 1;
+                    faces.push([v00, v10, v11]);
+                    faces.push([v00, v11, v01]);
+                }
+            }
+            Ok((verts, faces))
+        }
+        "cone" => {
+            let nedge = parse_res(params.first().copied().unwrap_or(16.0), 3, "cone nedge")?;
+            let top_r = params.get(1).copied().unwrap_or(0.0);
+            if !(top_r.is_finite() && (0.0..=1.0).contains(&top_r)) {
+                return Err(mesh_err("cone top radius must be in [0, 1]"));
+            }
+            let bot_r = parse_pos(params.get(2).copied().unwrap_or(1.0), "cone base radius")?;
+            let half_h = parse_pos(params.get(3).copied().unwrap_or(1.0), "cone half_height")?;
+            let mut verts = Vec::new();
+            let mut faces = Vec::new();
+            let bot_center = 0u32;
+            verts.push([0.0, 0.0, -half_h]);
+            for i in 0..nedge {
+                let ang = TAU * (i as f64) / (nedge as f64);
+                verts.push([bot_r * det::cos(ang), bot_r * det::sin(ang), -half_h]);
+            }
+            if top_r <= 1.0e-12 {
+                let apex = verts.len() as u32;
+                verts.push([0.0, 0.0, half_h]);
+                for i in 0..nedge {
+                    let a = (i + 1) as u32;
+                    let b = ((i + 1) % nedge + 1) as u32;
+                    faces.push([bot_center, b, a]);
+                    faces.push([a, b, apex]);
+                }
+            } else {
+                let top_center = verts.len() as u32;
+                verts.push([0.0, 0.0, half_h]);
+                let top_base = verts.len() as u32;
+                let r_top = top_r * bot_r;
+                for i in 0..nedge {
+                    let ang = TAU * (i as f64) / (nedge as f64);
+                    verts.push([r_top * det::cos(ang), r_top * det::sin(ang), half_h]);
+                }
+                for i in 0..nedge {
+                    let a = (i + 1) as u32;
+                    let b = ((i + 1) % nedge + 1) as u32;
+                    let c = top_base + i as u32;
+                    let d = top_base + ((i + 1) % nedge) as u32;
+                    faces.push([bot_center, b, a]);
+                    faces.push([top_center, c, d]);
+                    faces.push([a, b, d]);
+                    faces.push([a, d, c]);
+                }
+            }
+            Ok((verts, faces))
+        }
+        "cylinder" => {
+            let nedge = parse_res(params.first().copied().unwrap_or(16.0), 3, "cylinder nedge")?;
+            let radius = parse_pos(params.get(1).copied().unwrap_or(1.0), "cylinder radius")?;
+            let half_h = parse_pos(
+                params.get(2).copied().unwrap_or(1.0),
+                "cylinder half_height",
+            )?;
+            generate_builtin_mesh("cone", &[nedge as f64, 1.0, radius, half_h])
+        }
+        "hemisphere" => {
+            let res = parse_res(params.first().copied().unwrap_or(8.0), 2, "hemisphere res")?;
+            let nlon = (4 * res).min(MAX_RES);
+            let mut verts = Vec::new();
+            let mut faces = Vec::new();
+            let bot_center = 0u32;
+            verts.push([0.0, 0.0, 0.0]);
+            for lat in 0..res {
+                let phi = 0.5 * PI * (lat as f64) / (res as f64);
+                let cp = det::cos(phi);
+                let sp = det::sin(phi);
+                for lon in 0..nlon {
+                    let th = TAU * (lon as f64) / (nlon as f64);
+                    verts.push([cp * det::cos(th), cp * det::sin(th), sp]);
+                }
+            }
+            let north = verts.len() as u32;
+            verts.push([0.0, 0.0, 1.0]);
+            for lon in 0..nlon {
+                let a = 1 + lon as u32;
+                let b = 1 + ((lon + 1) % nlon) as u32;
+                faces.push([bot_center, b, a]);
+            }
+            for lat in 0..(res - 1) {
+                let r0 = 1 + (lat * nlon) as u32;
+                let r1 = 1 + ((lat + 1) * nlon) as u32;
+                for lon in 0..nlon {
+                    let l0 = lon as u32;
+                    let l1 = ((lon + 1) % nlon) as u32;
+                    faces.push([r0 + l0, r0 + l1, r1 + l1]);
+                    faces.push([r0 + l0, r1 + l1, r1 + l0]);
+                }
+            }
+            let top_ring = 1 + ((res - 1) * nlon) as u32;
+            for lon in 0..nlon {
+                let l0 = lon as u32;
+                let l1 = ((lon + 1) % nlon) as u32;
+                faces.push([top_ring + l0, top_ring + l1, north]);
+            }
+            Ok((verts, faces))
+        }
+        "sphere" | "ellipsoid" | "supersphere" => {
+            let (nlon, nlat, rx, ry, rz, exp_e, exp_n) = match kind.as_str() {
+                "sphere" => {
+                    let subdiv = parse_res(params.first().copied().unwrap_or(2.0), 1, "sphere subdiv")?;
+                    let nlat = (4 * subdiv).clamp(4, MAX_RES);
+                    let nlon = (8 * subdiv).clamp(8, MAX_RES);
+                    let r = parse_pos(params.get(1).copied().unwrap_or(1.0), "sphere radius")?;
+                    (nlon, nlat, r, r, r, 1.0, 1.0)
+                }
+                "ellipsoid" => {
+                    let nlon = parse_res(params.first().copied().unwrap_or(16.0), 4, "ellipsoid nlon")?;
+                    let nlat = parse_res(params.get(1).copied().unwrap_or(12.0), 3, "ellipsoid nlat")?;
+                    let rx = parse_pos(params.get(2).copied().unwrap_or(1.0), "ellipsoid rx")?;
+                    let ry = parse_pos(params.get(3).copied().unwrap_or(rx), "ellipsoid ry")?;
+                    let rz = parse_pos(params.get(4).copied().unwrap_or(ry), "ellipsoid rz")?;
+                    (nlon, nlat, rx, ry, rz, 1.0, 1.0)
+                }
+                _ => {
+                    let res = parse_res(
+                        params.first().copied().unwrap_or(12.0),
+                        3,
+                        "supersphere res",
+                    )?;
+                    let e = parse_pos(params.get(1).copied().unwrap_or(1.0), "supersphere e")?;
+                    let n = parse_pos(params.get(2).copied().unwrap_or(1.0), "supersphere n")?;
+                    let nlon = (2 * res).clamp(6, MAX_RES);
+                    (nlon, res, 1.0, 1.0, 1.0, e, n)
+                }
+            };
+            let mut verts = Vec::with_capacity(2 + (nlat - 1) * nlon);
+            let south = 0u32;
+            verts.push([0.0, 0.0, -rz]);
+            for lat in 1..nlat {
+                let phi = -0.5 * PI + PI * (lat as f64) / (nlat as f64);
+                let cp = signed_pow(det::cos(phi), exp_n);
+                let sp = signed_pow(det::sin(phi), exp_n);
+                for lon in 0..nlon {
+                    let th = TAU * (lon as f64) / (nlon as f64);
+                    let ct = signed_pow(det::cos(th), exp_e);
+                    let st = signed_pow(det::sin(th), exp_e);
+                    verts.push([rx * cp * ct, ry * cp * st, rz * sp]);
+                }
+            }
+            let north = verts.len() as u32;
+            verts.push([0.0, 0.0, rz]);
+            let mut faces = Vec::with_capacity(2 * nlon * (nlat - 1));
+            for lon in 0..nlon {
+                let l0 = 1 + lon as u32;
+                let l1 = 1 + ((lon + 1) % nlon) as u32;
+                faces.push([south, l1, l0]);
+            }
+            for lat in 0..(nlat - 2) {
+                let r0 = 1 + (lat * nlon) as u32;
+                let r1 = 1 + ((lat + 1) * nlon) as u32;
+                for lon in 0..nlon {
+                    let l0 = lon as u32;
+                    let l1 = ((lon + 1) % nlon) as u32;
+                    faces.push([r0 + l0, r0 + l1, r1 + l1]);
+                    faces.push([r0 + l0, r1 + l1, r1 + l0]);
+                }
+            }
+            let top_ring = 1 + ((nlat - 2) * nlon) as u32;
+            for lon in 0..nlon {
+                let l0 = lon as u32;
+                let l1 = ((lon + 1) % nlon) as u32;
+                faces.push([top_ring + l0, top_ring + l1, north]);
+            }
+            Ok((verts, faces))
+        }
+        "supertorus" => {
+            let res = parse_res(params.first().copied().unwrap_or(16.0), 4, "supertorus res")?;
+            let tube_r = parse_pos(params.get(1).copied().unwrap_or(0.3), "supertorus radius")?;
+            let s = parse_pos(params.get(2).copied().unwrap_or(1.0), "supertorus s")?;
+            let t = parse_pos(params.get(3).copied().unwrap_or(1.0), "supertorus t")?;
+            let major_r = 1.0_f64;
+            let mut verts = Vec::with_capacity(res * res);
+            for i in 0..res {
+                let u = TAU * (i as f64) / (res as f64);
+                let cu = signed_pow(det::cos(u), t);
+                let su = signed_pow(det::sin(u), t);
+                for j in 0..res {
+                    let v = TAU * (j as f64) / (res as f64);
+                    let cv = signed_pow(det::cos(v), s);
+                    let sv = signed_pow(det::sin(v), s);
+                    let rad = major_r + tube_r * cv;
+                    verts.push([rad * cu, rad * su, tube_r * sv]);
+                }
+            }
+            let mut faces = Vec::with_capacity(2 * res * res);
+            for i in 0..res {
+                let i1 = (i + 1) % res;
+                for j in 0..res {
+                    let j1 = (j + 1) % res;
+                    let v00 = (i * res + j) as u32;
+                    let v10 = (i1 * res + j) as u32;
+                    let v11 = (i1 * res + j1) as u32;
+                    let v01 = (i * res + j1) as u32;
+                    faces.push([v00, v10, v11]);
+                    faces.push([v00, v11, v01]);
+                }
+            }
+            Ok((verts, faces))
+        }
+        other => Err(mesh_err(format!("unsupported procedural mesh builtin {other:?}"))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Programmatic `MjcfDocument` DOM Mutators & `SpecEditSession` Undo/Redo (`R1`)
+// ---------------------------------------------------------------------------
+
+/// Stable inventory of named elements in an [`MjcfDocument`] for undo/redo &
+/// recompile tracking (`R1`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ElementKeyMap {
+    /// Body names in canonical sorted order.
+    pub bodies: BTreeSet<String>,
+    /// Joint names in canonical sorted order.
+    pub joints: BTreeSet<String>,
+    /// Geom names in canonical sorted order.
+    pub geoms: BTreeSet<String>,
+    /// Site names in canonical sorted order.
+    pub sites: BTreeSet<String>,
+    /// Actuator names in canonical sorted order.
+    pub actuators: BTreeSet<String>,
+    /// Sensor names in canonical sorted order.
+    pub sensors: BTreeSet<String>,
+    /// Tendon names in canonical sorted order.
+    pub tendons: BTreeSet<String>,
+    /// Equality names in canonical sorted order.
+    pub equalities: BTreeSet<String>,
+}
+
+fn dom_err(element: &str, attribute: &str, detail: impl Into<String>) -> MjcfError {
+    MjcfError::InvalidValue {
+        element: element.to_string(),
+        attribute: attribute.to_string(),
+        detail: detail.into(),
+        at: XmlSpan::default(),
+    }
+}
+
+fn qualify_name(name: &str, prefix: Option<&str>, suffix: Option<&str>) -> String {
+    let mut out = String::new();
+    if let Some(p) = prefix {
+        out.push_str(p);
+    }
+    out.push_str(name);
+    if let Some(s) = suffix {
+        out.push_str(s);
+    }
+    out
+}
+
+fn qualify_opt(name: &Option<String>, prefix: Option<&str>, suffix: Option<&str>) -> Option<String> {
+    name.as_ref().map(|n| qualify_name(n, prefix, suffix))
+}
+
+fn rename_body_subtree(body: &mut MjcfBody, prefix: Option<&str>, suffix: Option<&str>) {
+    body.name = qualify_name(&body.name, prefix, suffix);
+    for j in &mut body.joints {
+        j.name = qualify_opt(&j.name, prefix, suffix);
+    }
+    for g in &mut body.geoms {
+        g.name = qualify_opt(&g.name, prefix, suffix);
+    }
+    for s in &mut body.sites {
+        s.name = qualify_opt(&s.name, prefix, suffix);
+    }
+    for c in &mut body.cameras {
+        c.name = qualify_opt(&c.name, prefix, suffix);
+    }
+    for f in &mut body.flexcomps {
+        f.name = qualify_name(&f.name, prefix, suffix);
+    }
+    for child in &mut body.children {
+        rename_body_subtree(child, prefix, suffix);
+    }
+}
+
+fn collect_body_names(body: &MjcfBody, out: &mut BTreeSet<String>) {
+    out.insert(body.name.clone());
+    for c in &body.children {
+        collect_body_names(c, out);
+    }
+}
+
+fn find_body_mut<'a>(bodies: &'a mut [MjcfBody], name: &str) -> Option<&'a mut MjcfBody> {
+    for b in bodies {
+        if b.name == name {
+            return Some(b);
+        }
+        if let Some(found) = find_body_mut(&mut b.children, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_body_ref<'a>(bodies: &'a [MjcfBody], name: &str) -> Option<&'a MjcfBody> {
+    for b in bodies {
+        if b.name == name {
+            return Some(b);
+        }
+        if let Some(found) = find_body_ref(&b.children, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn remove_body_recursive(bodies: &mut Vec<MjcfBody>, name: &str) -> Option<MjcfBody> {
+    if let Some(idx) = bodies.iter().position(|b| b.name == name) {
+        return Some(bodies.remove(idx));
+    }
+    for b in bodies {
+        if let Some(removed) = remove_body_recursive(&mut b.children, name) {
+            return Some(removed);
+        }
+    }
+    None
+}
+
+fn find_geom_mut<'a>(bodies: &'a mut [MjcfBody], name: &str) -> Option<&'a mut MjcfGeom> {
+    for b in bodies {
+        for g in &mut b.geoms {
+            if g.name.as_deref() == Some(name) {
+                return Some(g);
+            }
+        }
+        if let Some(found) = find_geom_mut(&mut b.children, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_joint_mut<'a>(bodies: &'a mut [MjcfBody], name: &str) -> Option<&'a mut MjcfJoint> {
+    for b in bodies {
+        for j in &mut b.joints {
+            if j.name.as_deref() == Some(name) {
+                return Some(j);
+            }
+        }
+        if let Some(found) = find_joint_mut(&mut b.children, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn collect_element_keys_body(body: &MjcfBody, map: &mut ElementKeyMap) {
+    map.bodies.insert(body.name.clone());
+    for j in &body.joints {
+        if let Some(ref n) = j.name {
+            map.joints.insert(n.clone());
+        }
+    }
+    for g in &body.geoms {
+        if let Some(ref n) = g.name {
+            map.geoms.insert(n.clone());
+        }
+    }
+    for s in &body.sites {
+        if let Some(ref n) = s.name {
+            map.sites.insert(n.clone());
+        }
+    }
+    for c in &body.children {
+        collect_element_keys_body(c, map);
+    }
+}
+
+impl MjcfDocument {
+    /// Collect all named elements into a canonical [`ElementKeyMap`].
+    #[must_use]
+    pub fn element_keys(&self) -> ElementKeyMap {
+        let mut map = ElementKeyMap::default();
+        for g in &self.world_geoms {
+            if let Some(ref n) = g.name {
+                map.geoms.insert(n.clone());
+            }
+        }
+        for s in &self.world_sites {
+            if let Some(ref n) = s.name {
+                map.sites.insert(n.clone());
+            }
+        }
+        for b in &self.bodies {
+            collect_element_keys_body(b, &mut map);
+        }
+        for a in &self.actuators {
+            if let Some(ref n) = a.name {
+                map.actuators.insert(n.clone());
+            }
+        }
+        for s in &self.sensors {
+            if let Some(ref n) = s.name {
+                map.sensors.insert(n.clone());
+            }
+        }
+        for t in &self.tendons {
+            if let Some(ref n) = t.name {
+                map.tendons.insert(n.clone());
+            }
+        }
+        for eq in &self.equalities {
+            if let Some(ref n) = eq.name {
+                map.equalities.insert(n.clone());
+            }
+        }
+        map
+    }
+
+    /// Programmatically append `body` under `parent_body_name` (or `<worldbody>` when `None`).
+    /// Refuses duplicate body names fail-closed.
+    pub fn add_body(
+        &mut self,
+        parent_body_name: Option<&str>,
+        body: MjcfBody,
+    ) -> Result<(), MjcfError> {
+        let mut existing = BTreeSet::new();
+        for b in &self.bodies {
+            collect_body_names(b, &mut existing);
+        }
+        let mut incoming = BTreeSet::new();
+        collect_body_names(&body, &mut incoming);
+        for name in &incoming {
+            if existing.contains(name) {
+                return Err(dom_err(
+                    "body",
+                    "name",
+                    format!("duplicate body name {name:?}"),
+                ));
+            }
+        }
+        match parent_body_name {
+            None => {
+                self.bodies.push(body);
+                Ok(())
+            }
+            Some(parent) => {
+                let p = find_body_mut(&mut self.bodies, parent).ok_or_else(|| {
+                    dom_err("body", "parent", format!("unknown parent body {parent:?}"))
+                })?;
+                p.children.push(body);
+                Ok(())
+            }
+        }
+    }
+
+    /// Remove and return the named body subtree (failing closed if not found).
+    pub fn remove_body(&mut self, name: &str) -> Result<MjcfBody, MjcfError> {
+        remove_body_recursive(&mut self.bodies, name)
+            .ok_or_else(|| dom_err("body", "name", format!("unknown body {name:?}")))
+    }
+
+    /// Attach a sub-document's bodies (or a single named `body_root` subtree) under
+    /// `parent_body_name` (or `<worldbody>` when `None`), composing `pose` and applying
+    /// `prefix`/`suffix` to all attached names, and merging referenced assets/actuators/sensors.
+    pub fn attach_subdocument(
+        &mut self,
+        parent_body_name: Option<&str>,
+        subdoc: &MjcfDocument,
+        body_root: Option<&str>,
+        pose: MjcfPose,
+        prefix: Option<&str>,
+        suffix: Option<&str>,
+    ) -> Result<(), MjcfError> {
+        let mut roots: Vec<MjcfBody> = match body_root {
+            Some(rname) => {
+                let found = find_body_ref(&subdoc.bodies, rname).ok_or_else(|| {
+                    dom_err(
+                        "attach",
+                        "body",
+                        format!("attached model {:?} has no body {rname:?}", subdoc.model_name),
+                    )
+                })?;
+                vec![found.clone()]
+            }
+            None => subdoc.bodies.clone(),
+        };
+        for root in &mut roots {
+            root.pose = pose.compose(root.pose);
+            rename_body_subtree(root, prefix, suffix);
+        }
+        let mut existing = BTreeSet::new();
+        for b in &self.bodies {
+            collect_body_names(b, &mut existing);
+        }
+        let mut incoming = BTreeSet::new();
+        for root in &roots {
+            collect_body_names(root, &mut incoming);
+        }
+        for name in &incoming {
+            if existing.contains(name) {
+                return Err(dom_err(
+                    "attach",
+                    "name",
+                    format!("attached body name {name:?} collides with existing body"),
+                ));
+            }
+        }
+        // Merge missing meshes / hfields / materials / textures cleanly by name.
+        for m in &subdoc.assets.meshes {
+            if !self.assets.meshes.iter().any(|x| x.name == m.name) {
+                self.assets.meshes.push(m.clone());
+            }
+        }
+        for h in &subdoc.assets.hfields {
+            if !self.assets.hfields.iter().any(|x| x.name == h.name) {
+                self.assets.hfields.push(h.clone());
+            }
+        }
+        for mat in &subdoc.assets.materials {
+            if !self.assets.materials.iter().any(|x| x.name == mat.name) {
+                self.assets.materials.push(mat.clone());
+            }
+        }
+        for tex in &subdoc.assets.textures {
+            if !self.assets.textures.iter().any(|x| x.name == tex.name) {
+                self.assets.textures.push(tex.clone());
+            }
+        }
+        // Append prefixed/suffixed actuators and sensors when attaching the full subdocument.
+        if body_root.is_none() {
+            for act in &subdoc.actuators {
+                let mut a = act.clone();
+                a.name = qualify_opt(&a.name, prefix, suffix);
+                a.target = match a.target {
+                    MjcfActuatorTarget::Joint(j) => {
+                        MjcfActuatorTarget::Joint(qualify_name(&j, prefix, suffix))
+                    }
+                    MjcfActuatorTarget::JointInParent(j) => {
+                        MjcfActuatorTarget::JointInParent(qualify_name(&j, prefix, suffix))
+                    }
+                    MjcfActuatorTarget::Tendon(t) => {
+                        MjcfActuatorTarget::Tendon(qualify_name(&t, prefix, suffix))
+                    }
+                    MjcfActuatorTarget::Site { site, refsite } => MjcfActuatorTarget::Site {
+                        site: qualify_name(&site, prefix, suffix),
+                        refsite: qualify_opt(&refsite, prefix, suffix),
+                    },
+                    MjcfActuatorTarget::Body(b) => {
+                        MjcfActuatorTarget::Body(qualify_name(&b, prefix, suffix))
+                    }
+                    MjcfActuatorTarget::SliderCrank {
+                        cranksite,
+                        slidersite,
+                    } => MjcfActuatorTarget::SliderCrank {
+                        cranksite: qualify_name(&cranksite, prefix, suffix),
+                        slidersite: qualify_name(&slidersite, prefix, suffix),
+                    },
+                };
+                self.actuators.push(a);
+            }
+            for sen in &subdoc.sensors {
+                let mut s = sen.clone();
+                s.name = qualify_opt(&s.name, prefix, suffix);
+                s.target = qualify_opt(&s.target, prefix, suffix);
+                s.refname = qualify_opt(&s.refname, prefix, suffix);
+                self.sensors.push(s);
+            }
+        }
+        for root in roots {
+            self.add_body(parent_body_name, root)?;
+        }
+        Ok(())
+    }
+
+    /// Edit a named geom's `size` (searches `<worldbody>` and all descendant bodies).
+    pub fn edit_geom_size(
+        &mut self,
+        geom_name: &str,
+        size: [f64; 3],
+        size_len: usize,
+    ) -> Result<(), MjcfError> {
+        if !(1..=3).contains(&size_len) || !size[..size_len].iter().all(|v| v.is_finite() && *v > 0.0) {
+            return Err(dom_err(
+                "geom",
+                "size",
+                "size entries must be finite and strictly positive with size_len in 1..=3",
+            ));
+        }
+        if let Some(g) = self
+            .world_geoms
+            .iter_mut()
+            .find(|g| g.name.as_deref() == Some(geom_name))
+        {
+            g.size = size;
+            g.size_len = size_len;
+            return Ok(());
+        }
+        let g = find_geom_mut(&mut self.bodies, geom_name)
+            .ok_or_else(|| dom_err("geom", "name", format!("unknown geom {geom_name:?}")))?;
+        g.size = size;
+        g.size_len = size_len;
+        Ok(())
+    }
+
+    /// Update a named body's explicit `<inertial mass="..."/>` (scaling its existing inertia
+    /// tensor proportionally to keep radii of gyration constant, or initializing an isotropic
+    /// inertial if absent).
+    pub fn set_body_mass(&mut self, body_name: &str, mass_kg: f64) -> Result<(), MjcfError> {
+        if !(mass_kg.is_finite() && mass_kg > 0.0) {
+            return Err(dom_err("inertial", "mass", "mass must be finite and > 0"));
+        }
+        let body = find_body_mut(&mut self.bodies, body_name)
+            .ok_or_else(|| dom_err("body", "name", format!("unknown body {body_name:?}")))?;
+        if let Some(ref mut inert) = body.inertial {
+            let scale = if inert.mass_kg > 0.0 {
+                mass_kg / inert.mass_kg
+            } else {
+                1.0
+            };
+            inert.mass_kg = mass_kg;
+            if let Some(ref mut diag) = inert.diag_inertia {
+                for v in diag.iter_mut() {
+                    *v *= scale;
+                }
+            }
+            if let Some(ref mut full) = inert.full_inertia_upper {
+                for v in full.iter_mut() {
+                    *v *= scale;
+                }
+            }
+        } else {
+            let iso = mass_kg * 1.0e-2;
+            body.inertial = Some(MjcfInertial {
+                pose: MjcfPose::default(),
+                mass_kg,
+                diag_inertia: Some([iso, iso, iso]),
+                full_inertia_upper: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Edit a named joint's `range` (`None` disables limits; `Some([lo, hi])` enables limits).
+    pub fn edit_joint_range(
+        &mut self,
+        joint_name: &str,
+        range: Option<[f64; 2]>,
+    ) -> Result<(), MjcfError> {
+        if let Some([lo, hi]) = range
+            && !(lo.is_finite() && hi.is_finite() && lo <= hi)
+        {
+            return Err(dom_err("joint", "range", "joint range must be finite with lo <= hi"));
+        }
+        let j = find_joint_mut(&mut self.bodies, joint_name)
+            .ok_or_else(|| dom_err("joint", "name", format!("unknown joint {joint_name:?}")))?;
+        j.range = range;
+        j.limited = range.is_some();
+        Ok(())
+    }
+}
+
+/// Default bounded undo/redo history depth for [`SpecEditSession`] (MuJoCo Studio `R1`).
+pub const MAX_SPEC_EDIT_HISTORY: usize = 256;
+
+/// Interactive DOM editing session over [`MjcfDocument`] with bounded 256-entry
+/// transactional undo/redo, stable [`ElementKeyMap`] snapshots, and deterministic
+/// BLAKE3 canonical XML hashing (`R1`).
+#[derive(Debug, Clone)]
+pub struct SpecEditSession {
+    current: MjcfDocument,
+    undo_stack: Vec<MjcfDocument>,
+    redo_stack: Vec<MjcfDocument>,
+    max_history: usize,
+}
+
+impl SpecEditSession {
+    /// Start a new editing session with default 256-entry history cap.
+    #[must_use]
+    pub fn new(doc: MjcfDocument) -> Self {
+        Self::with_capacity(doc, MAX_SPEC_EDIT_HISTORY)
+    }
+
+    /// Start a new editing session with explicit `max_history >= 1`.
+    #[must_use]
+    pub fn with_capacity(doc: MjcfDocument, max_history: usize) -> Self {
+        Self {
+            current: doc,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            max_history: max_history.max(1),
+        }
+    }
+
+    /// Borrow the active [`MjcfDocument`].
+    #[must_use]
+    pub const fn document(&self) -> &MjcfDocument {
+        &self.current
+    }
+
+    /// Consume the session and return the active [`MjcfDocument`].
+    #[must_use]
+    pub fn into_document(self) -> MjcfDocument {
+        self.current
+    }
+
+    /// Stable named-element inventory of the current document.
+    #[must_use]
+    pub fn element_keys(&self) -> ElementKeyMap {
+        self.current.element_keys()
+    }
+
+    /// Deterministic BLAKE3 digest of the canonical MJCF XML serialization of `self.current`.
+    pub fn canonical_xml_hash(&self) -> Result<fs_blake3::ContentHash, crate::mjcf_writer::MjcfWriteError> {
+        let xml = crate::mjcf_writer::write_mjcf_str(&self.current)?;
+        Ok(fs_blake3::hash_domain("frankensim.mjcf.spec_edit.v1", xml.as_bytes()))
+    }
+
+    /// Transactionally apply an edit closure to a cloned candidate document.
+    ///
+    /// On `Ok`, pushes the previous snapshot onto the undo stack (evicting oldest
+    /// if `len == max_history`), clears the redo stack, and commits the candidate.
+    /// On `Err`, leaves `self` 100% untouched.
+    pub fn apply<F, R>(&mut self, edit: F) -> Result<R, MjcfError>
+    where
+        F: FnOnce(&mut MjcfDocument) -> Result<R, MjcfError>,
+    {
+        let mut candidate = self.current.clone();
+        let out = edit(&mut candidate)?;
+        if self.undo_stack.len() >= self.max_history {
+            self.undo_stack.remove(0);
+        }
+        let prev = core::mem::replace(&mut self.current, candidate);
+        self.undo_stack.push(prev);
+        self.redo_stack.clear();
+        Ok(out)
+    }
+
+    /// Number of available undo steps.
+    #[must_use]
+    pub fn undo_len(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    /// Number of available redo steps.
+    #[must_use]
+    pub fn redo_len(&self) -> usize {
+        self.redo_stack.len()
+    }
+
+    /// Whether [`Self::undo`] will restore an earlier snapshot.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    /// Whether [`Self::redo`] will re-apply an undone snapshot.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Revert to the previous snapshot (`false` if undo stack is empty).
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        let cur = core::mem::replace(&mut self.current, prev);
+        if self.redo_stack.len() >= self.max_history {
+            self.redo_stack.remove(0);
+        }
+        self.redo_stack.push(cur);
+        true
+    }
+
+    /// Re-apply the most recently undone snapshot (`false` if redo stack is empty).
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let cur = core::mem::replace(&mut self.current, next);
+        if self.undo_stack.len() >= self.max_history {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(cur);
+        true
     }
 }
