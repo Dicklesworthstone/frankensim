@@ -126,10 +126,26 @@ impl C64 {
         }
     }
 
-    fn mul(self, o: C64) -> C64 {
+    // Both products by a unit twiddle (1, ±0) are exact. Keep the zero
+    // terms for the signs of zero outputs.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn mul_unit(self, im: f64) -> C64 {
         C64 {
-            re: self.re.mul_add(o.re, -(self.im * o.im)),
-            im: self.re.mul_add(o.im, self.im * o.re),
+            re: self.re - self.im * im,
+            im: self.re * im + self.im,
+        }
+    }
+
+    fn mul(self, o: C64) -> C64 {
+        #[cfg(target_arch = "wasm32")]
+        if o.re == 1.0 && o.im == 0.0 {
+            return self.mul_unit(o.im);
+        }
+        // Keep the rounded second product and the single rounding of the
+        // first product plus that addend, including on software-FMA targets.
+        C64 {
+            re: fs_math::eft::fused_mul_add(self.re, o.re, -(self.im * o.im)),
+            im: fs_math::eft::fused_mul_add(self.re, o.im, self.im * o.re),
         }
     }
 
@@ -529,7 +545,9 @@ impl Fft {
                     // more than the NEON win on 8–256-f64 runs; the
                     // inline loop below autovectorizes to ~the same
                     // GB/s there. Bits identical on both paths.
-                    if s >= 64 {
+                    // Wasm dispatches to scalar mul_add. Keep the final
+                    // unit twiddles on the inline path there as well.
+                    if s >= 64 && !cfg!(target_arch = "wasm32") {
                         let wv = [w1.re, w1.im, w2.re, w2.im, w3.re, w3.im];
                         r4(
                             simd_view::as_f64(&src[s * p..s * p + s]),
@@ -1391,6 +1409,21 @@ mod tests {
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         ((*seed >> 11) as f64) / (1u64 << 53) as f64 - 0.5
+    }
+
+    #[test]
+    fn unit_twiddle_keeps_fused_zero_signs_and_subnormals() {
+        let tiny = f64::from_bits(1);
+        let values = [0.0, -0.0, tiny, -tiny, 1.0, -1.0, f64::MAX, f64::MIN];
+        for re in values {
+            for im in values {
+                for w in [0.0, -0.0] {
+                    let out = C64::new(re, im).mul_unit(w);
+                    assert_eq!(out.re.to_bits(), re.mul_add(1.0, -(im * w)).to_bits());
+                    assert_eq!(out.im.to_bits(), re.mul_add(w, im).to_bits());
+                }
+            }
+        }
     }
 
     /// The definitive oracle: naive O(n²) DFT with strict-mode twiddles.

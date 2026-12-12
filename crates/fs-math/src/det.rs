@@ -73,8 +73,11 @@ pub fn exp(x: f64) -> f64 {
         return 0.0;
     }
     let k = (x * LOG2_E).round();
+    if k == 0.0 {
+        return exp_core(x);
+    }
     // r = x − k·ln2, in two exact-ish parts to keep |r| ≤ ln2/2 accurate.
-    let r = (-k).mul_add(LN2_LO, (-k).mul_add(LN2_HI, x));
+    let r = (-k).fused_mul_add(LN2_LO, (-k).fused_mul_add(LN2_HI, x));
     scale_by_2k(exp_core(r), k as i64)
 }
 
@@ -126,30 +129,24 @@ pub fn ln(x: f64) -> f64 {
     let s = (m - 1.0) / (m + 1.0);
     let z = s * s;
     // Terms through z⁹/19: truncation z¹⁰/21 ≈ 2e-17 relative at |s| ≤ 0.1716.
-    let poly = z.mul_add(
-        z.mul_add(
-            z.mul_add(
-                z.mul_add(
-                    z.mul_add(
-                        z.mul_add(
-                            z.mul_add(
-                                z.mul_add(z.mul_add(1.0 / 19.0, 1.0 / 17.0), 1.0 / 15.0),
-                                1.0 / 13.0,
-                            ),
-                            1.0 / 11.0,
-                        ),
-                        1.0 / 9.0,
-                    ),
-                    1.0 / 7.0,
-                ),
-                1.0 / 5.0,
-            ),
-            1.0 / 3.0,
-        ),
+    const C: [f64; 10] = [
         1.0,
-    );
+        1.0 / 3.0,
+        1.0 / 5.0,
+        1.0 / 7.0,
+        1.0 / 9.0,
+        1.0 / 11.0,
+        1.0 / 13.0,
+        1.0 / 15.0,
+        1.0 / 17.0,
+        1.0 / 19.0,
+    ];
+    let mut poly = C[9];
+    for &c in C[..9].iter().rev() {
+        poly = horner_step(z, poly, c);
+    }
     let kf = k as f64;
-    kf.mul_add(LN2_LO, (2.0 * s).mul_add(poly, kf * LN2_HI))
+    kf.fused_mul_add(LN2_LO, (2.0 * s).fused_mul_add(poly, kf * LN2_HI))
 }
 
 /// sin(x), deterministic strict mode; ULP budget valid for |x| ≤ [`TRIG_DOMAIN`].
@@ -263,7 +260,7 @@ pub fn sqrt(x: f64) -> f64 {
 
 /// `mul_add` as [`crate::eft::fused_mul_add`]: the same correctly rounded value everywhere,
 /// computed inline on wasm32 (which has no fused multiply-add) instead of by the software `fma`.
-/// The trig cores and reduction use it.
+/// The trig, exponential and logarithm cores and their reductions use it.
 trait FusedMulAdd {
     fn fused_mul_add(self, a: f64, b: f64) -> f64;
 }
@@ -272,6 +269,41 @@ impl FusedMulAdd for f64 {
     #[inline(always)]
     fn fused_mul_add(self, a: f64, b: f64) -> f64 {
         crate::eft::fused_mul_add(self, a, b)
+    }
+}
+
+/// One correctly rounded Horner step. Native targets retain their FMA.
+#[inline(always)]
+fn horner_step(a: f64, b: f64, c: f64) -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        horner_step_emulated(a, b, c)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    a.mul_add(b, c)
+}
+
+// With U = ulp(c), sums in [3c/4, 5c/4] have spacing at least U/2.
+// Every rounding midpoint there, translated by -c, is a multiple of U/4.
+// The product grid for |p| <= c/4 is at least that fine, so rounding a*b
+// to p cannot cross such a midpoint. It can land on one. FastTwoSum gives
+// the exact residual of c+p. Twice a nonzero residual reaches the adjacent
+// float exactly iff this is a tie, including at a power-of-two boundary.
+// Only then do we need the missing product bits. The coefficient bounds
+// keep the midpoint grid normal and the sums far from overflow.
+#[cfg(any(target_arch = "wasm32", test))]
+#[inline(always)]
+fn horner_step_emulated(a: f64, b: f64, c: f64) -> f64 {
+    let p = a * b;
+    if !(c >= 1e-12 && c <= 1.0 && p.abs() <= 0.25 * c) {
+        return a.mul_add(b, c);
+    }
+    let sum = c + p;
+    let twice = 2.0 * (p - (sum - c));
+    if twice != 0.0 && (sum + twice) - sum == twice {
+        a.mul_add(b, c)
+    } else {
+        sum
     }
 }
 
@@ -298,9 +330,9 @@ fn expm1_core(r: f64) -> f64 {
     ];
     let mut p = C[11];
     for c in C[..11].iter().rev() {
-        p = p.mul_add(r, *c);
+        p = horner_step(p, r, *c);
     }
-    r.mul_add(r * p, r) // r + r²·(poly) keeps the leading term exact
+    r.fused_mul_add(r * p, r) // r + r²·(poly) keeps the leading term exact
 }
 
 /// sin on |r| ≤ π/4: r − r³·P(r²), Taylor through r¹⁷ — the r¹⁹/19! tail is
@@ -883,4 +915,45 @@ pub fn powi(x: f64, n: i32) -> f64 {
         return unsigned(1.0 / x, b);
     }
     reciprocal
+}
+
+#[cfg(test)]
+mod horner_tests {
+    use super::horner_step_emulated;
+
+    #[test]
+    fn double_rounding_at_both_midpoints_of_one_needs_product_bits() {
+        let a = 1.0 + f64::EPSILON;
+        for half in [0.5 * f64::EPSILON, -0.25 * f64::EPSILON] {
+            let b = (1.0 - 0.5 * f64::EPSILON) * half;
+            assert_eq!(a * b + 1.0, 1.0);
+            assert_ne!(a.mul_add(b, 1.0), 1.0);
+            assert_eq!(horner_step_emulated(a, b, 1.0), a.mul_add(b, 1.0));
+        }
+    }
+
+    #[test]
+    fn horner_matches_fma_for_ties_neighbors_and_guard_boundaries() {
+        let mut seed = 0x5e1e_c712_u64;
+        for c in [1e-12, 1.0 / 479_001_600.0, 1.0 / 19.0, 0.5, 1.0] {
+            for a in [0.0, -0.0, f64::from_bits(1), c * 0.25, -c * 0.25, -c] {
+                for b in [1.0_f64.next_down(), 1.0, 1.0_f64.next_up()] {
+                    assert_eq!(
+                        horner_step_emulated(a, b, c).to_bits(),
+                        a.mul_add(b, c).to_bits()
+                    );
+                }
+            }
+            for i in 0..100_000 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let a = (seed as i64 as f64) * (c / (1_u64 << 63) as f64);
+                let b = 2.0_f64.powi(-(i % 65));
+                let b = b * (1.0 + (seed >> 11) as f64 / (1_u64 << 53) as f64);
+                assert_eq!(
+                    horner_step_emulated(a, b, c).to_bits(),
+                    a.mul_add(b, c).to_bits()
+                );
+            }
+        }
+    }
 }
