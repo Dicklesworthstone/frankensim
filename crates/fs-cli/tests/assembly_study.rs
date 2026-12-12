@@ -1848,4 +1848,579 @@ fn uq_v2_semantics_authority_ceiling_mixed_cards_and_legacy_v1_identification() 
     );
 }
 
+/// Calibrate a real NIST SRM 1453 1-D conduction slab `.fsim` assembly so its steady
+/// conductance `G = k * ly * lz / lx` equals `1.000000000000 W/K` exactly at `297.15 K`,
+/// making the real `fs-system` `slab_heat_rate` probe satisfy `Q(T_hot) = (T_hot - 297.15 K) * 1 W/K`.
+fn write_unit_conductance_slab_assembly(root: &Path, dir: &Path) -> (PathBuf, PathBuf) {
+    use json_read::JsonValue as J;
+
+    let pack_path = root.join("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+    let base_asm =
+        std::fs::read_to_string(root.join("examples/assemblies/srm1453_slab.fsim")).unwrap();
+
+    // Measure exact nominal conductivity `k` by running a unit-cube (`1m x 1m x 1m`, `dT = 1K`)
+    // slab through the real unmodified `frankensim run` assembly evaluator.
+    let probe_asm = base_asm
+        .replace("(box 0.01343m 0.25m 0.25m)", "(box 1.0m 1.0m 1.0m)")
+        .replace("(constant 307.15K)", "(constant 298.15K)")
+        .replace("(constant 287.15K)", "(constant 297.15K)");
+    let probe_asm_path = dir.join("unit_cube_calib.fsim");
+    let probe_db = dir.join("unit_cube_calib.db");
+    std::fs::write(&probe_asm_path, &probe_asm).unwrap();
+
+    let cal = run_cli(&[
+        "frankensim",
+        "--json",
+        "run",
+        probe_asm_path.to_str().unwrap(),
+        probe_db.to_str().unwrap(),
+        "--materials",
+        pack_path.to_str().unwrap(),
+        "--analysis",
+        "stationary",
+    ]);
+    assert_eq!(cal.exit_code, exit::SUCCESS, "calibration run failed: {}", cal.stderr);
+    let cal_run = extract_str(&cal.stdout, "run");
+    let cal_exp = run_cli(&[
+        "frankensim",
+        "--json",
+        "explain",
+        &cal_run,
+        probe_db.to_str().unwrap(),
+    ]);
+    assert_eq!(cal_exp.exit_code, exit::SUCCESS, "{}", cal_exp.stderr);
+    let cal_json = J::parse(&cal_exp.stdout).unwrap();
+    let k_nom = cal_json
+        .get("probes")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p.str_field("name") == Some("slab_heat_rate"))
+        .and_then(|p| p.f64_field("final"))
+        .expect("slab_heat_rate final value from calibration run");
+    assert!(k_nom > 0.01 && k_nom < 0.1, "unexpected SRM 1453 k={k_nom}");
+
+    // Setting `lx = k_nom` m and `ly = lz = 1.0` m yields `G = k_nom * 1 * 1 / k_nom = 1.0 W/K`!
+    let unit_asm = base_asm
+        .replace(
+            "(box 0.01343m 0.25m 0.25m)",
+            &format!("(box {k_nom:.17e}m 1.0m 1.0m)"),
+        )
+        .replace("(constant 307.15K)", "(constant 298.15K)")
+        .replace("(constant 287.15K)", "(constant 297.15K)")
+        .replace(":limit 3.35W", ":limit 1.5W");
+    let unit_asm_path = dir.join("unit_conductance_slab.fsim");
+    std::fs::write(&unit_asm_path, &unit_asm).unwrap();
+    (unit_asm_path, pack_path)
+}
+
+/// Evaluate a probe scalar through the unmodified `frankensim run` + `explain` forward path
+/// (completely independent of the study optimizer or UQ driver).
+fn forward_run_probe_final(
+    asm_path: &Path,
+    pack_path: &Path,
+    analysis: &str,
+    probe_name: &str,
+    dir: &Path,
+    tag: &str,
+) -> f64 {
+    use json_read::JsonValue as J;
+    let db = dir.join(format!("fwd_{tag}.db"));
+    let out = run_cli(&[
+        "frankensim",
+        "--json",
+        "run",
+        asm_path.to_str().unwrap(),
+        db.to_str().unwrap(),
+        "--materials",
+        pack_path.to_str().unwrap(),
+        "--analysis",
+        analysis,
+    ]);
+    assert_eq!(out.exit_code, exit::SUCCESS, "forward run {tag} failed: {}", out.stderr);
+    let run_id = extract_str(&out.stdout, "run");
+    let exp = run_cli(&[
+        "frankensim",
+        "--json",
+        "explain",
+        &run_id,
+        db.to_str().unwrap(),
+    ]);
+    assert_eq!(exp.exit_code, exit::SUCCESS, "explain {tag} failed: {}", exp.stderr);
+    let ej = J::parse(&exp.stdout).unwrap();
+    ej.get("probes")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p.str_field("name") == Some(probe_name))
+        .and_then(|p| p.f64_field("final"))
+        .unwrap_or_else(|| panic!("missing probe `{probe_name}` in explain output for {tag}"))
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn independent_proof_of_affine_and_real_slab_uq_statistics_cards_and_unsupported_tails() {
+    use json_read::JsonValue as J;
+
+    let root = repo_root();
+    let dir = scratch_dir("proof-17-9-uq");
+    let (unit_asm, srm_pack) = write_unit_conductance_slab_assembly(&root, &dir);
+
+    // 1. Exact affine unit case via REAL `fs-system` physics + real `study`, `report`, `package`:
+    //    `X = T_hot - 297.15K ~ Uniform(0, 2) K`, `Y = slab_heat_rate = X W`.
+    //    Exact: mean = 1, variance = 1/3, P(Y <= 1W) = 1/2, q05 = 0.1, q50 = 1.0, q95 = 1.9.
+    //    Move `:initial` from 0.25 (297.40K) to 1.75 (298.90K) without changing the distribution!
+    let make_affine_study = |name: &str, init_k: &str, relation: &str, limit: &str| {
+        format!(
+            r#"(assembly-study "{name}"
+  (units si)
+  (seed 0x170901)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 32))
+  (capability (allow "fs-system") (allow "fs-uq") (allow "fs-adjoint"))
+  (model
+    :assembly "{}"
+    :materials ("{}")
+    :interfaces ()
+    :analysis stationary)
+  (kind uncertainty)
+  (variables
+    (var "hot_face" :target (source "hot_face") :initial {init_k} :bounds (297.15K 299.15K)))
+  (uncertainty
+    :method tangent
+    :probe "slab_heat_rate"
+    :stat final
+    :samples 1
+    :propagate-cards false
+    :requirement (requirement "half_cut" :probe "slab_heat_rate" :stat final :relation {relation} :limit {limit}))
+)"#,
+            unit_asm.to_str().unwrap(),
+            srm_pack.to_str().unwrap(),
+        )
+    };
+
+    for (tag, init_k, expected_nom, expected_nom_pass) in [
+        ("affine_init_lo", "297.40K", 0.25_f64, true),
+        ("affine_init_hi", "298.90K", 1.75_f64, false),
+    ] {
+        let sp = dir.join(format!("{tag}.fsim"));
+        let db = dir.join(format!("{tag}.db"));
+        std::fs::write(&sp, make_affine_study(tag, init_k, "at-most", "1.0W")).unwrap();
+
+        let out = run_cli(&[
+            "frankensim",
+            "--json",
+            "study",
+            sp.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ]);
+        assert_eq!(out.exit_code, exit::SUCCESS, "{tag}: {}", out.stderr);
+        let env = J::parse(&out.stdout).unwrap();
+        assert_eq!(env.str_field("authority"), Some("Estimated"));
+        let run_id = env.str_field("run").unwrap().to_owned();
+        let rec = env.get("receipt").unwrap();
+        assert_eq!(rec.f64_field("uq_semantics_version"), Some(2.0));
+        assert!((rec.f64_field("mean").unwrap() - 1.0).abs() < 1.0e-10);
+        assert!((rec.f64_field("variance").unwrap() - (1.0 / 3.0)).abs() < 1.0e-10);
+        assert!((rec.f64_field("std_dev").unwrap() - (1.0_f64 / 3.0).sqrt()).abs() < 1.0e-10);
+        assert!((rec.f64_field("q05").unwrap() - 0.1).abs() < 1.0e-10);
+        assert!((rec.f64_field("q50").unwrap() - 1.0).abs() < 1.0e-10);
+        assert!((rec.f64_field("q95").unwrap() - 1.9).abs() < 1.0e-10);
+        assert!((rec.f64_field("compliance_prob").unwrap() - 0.5).abs() < 1.0e-10);
+        assert_eq!(
+            rec.str_field("compliance_prob_model"),
+            Some("linearized-uniform-tangent")
+        );
+        assert!((rec.f64_field("nominal_value").unwrap() - expected_nom).abs() < 1.0e-10);
+        assert_eq!(rec.get("nominal_compliant"), Some(&J::Bool(expected_nom_pass)));
+        assert!(matches!(rec.get("standard_error"), Some(J::Null)));
+        assert!(rec.str_field("standard_error_reason").is_some());
+
+        // Real `report` and `package` commands verify exact values & Estimated ceiling.
+        let rep = run_cli(&["frankensim", "--json", "report", &run_id, db.to_str().unwrap()]);
+        assert_eq!(rep.exit_code, exit::SUCCESS, "{}", rep.stderr);
+        let rep_env = J::parse(&rep.stdout).unwrap();
+        let rj = J::parse(
+            &std::fs::read_to_string(rep_env.str_field("report_json").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rj.str_field("schema"), Some("frankensim.cli.assembly-study-uq-report.v2"));
+        assert!((rj.f64_field("compliance_prob").unwrap() - 0.5).abs() < 1.0e-10);
+        assert_eq!(rj.str_field("authority"), Some("Estimated"));
+
+        let pkg = run_cli(&["frankensim", "--json", "package", &run_id, db.to_str().unwrap()]);
+        assert_eq!(pkg.exit_code, exit::SUCCESS, "{}", pkg.stderr);
+        let pkg_env = J::parse(&pkg.stdout).unwrap();
+        assert_eq!(pkg_env.str_field("checker"), Some("pass"));
+        let parsed = fs_package::EvidencePackage::from_json(
+            &std::fs::read_to_string(pkg_env.str_field("package").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let chk = fs_checker::check(&parsed);
+        assert!(chk.passed() && chk.breakdown().estimated == 1 && chk.breakdown().verified == 0);
+    }
+
+    // 2. Real `srm1453_slab.fsim` with threshold 3.16W cutting the input range, comparing
+    //    mixed card+geometry uncertainty (`:propagate-cards true`) vs geometry-only (`false`),
+    //    and verifying explicitly unavailable empirical tails (`< 20` draws) via LHS.
+    let srm_uq_base =
+        std::fs::read_to_string(root.join("examples/studies/srm1453_slab_uq.fsim")).unwrap();
+    let real_srm_asm = root.join("examples/assemblies/srm1453_slab.fsim");
+    let rewrite_srm = |src: &str| {
+        src.replace("../assemblies/srm1453_slab.fsim", real_srm_asm.to_str().unwrap())
+            .replace(
+                "../assemblies/packs/eps-nist-srm1453-2013.fsmcdpk",
+                srm_pack.to_str().unwrap(),
+            )
+    };
+    let srm_geom_only = rewrite_srm(&srm_uq_base)
+        .replace("(allow \"fs-uq\")", "(allow \"fs-uq\") (allow \"fs-adjoint\")")
+        .replace(":method anytime-pass-prob", ":method tangent")
+        .replace(":propagate-cards true", ":propagate-cards false")
+        .replace(":limit 3.35W", ":limit 3.16W");
+    let srm_mixed_cards = rewrite_srm(&srm_uq_base)
+        .replace("(allow \"fs-uq\")", "(allow \"fs-uq\") (allow \"fs-adjoint\")")
+        .replace(":method anytime-pass-prob", ":method tangent")
+        .replace(":limit 3.35W", ":limit 3.16W");
+    let srm_small_lhs = rewrite_srm(&srm_uq_base)
+        .replace(":method anytime-pass-prob", ":method lhs")
+        .replace(":samples 128", ":samples 8 :replicates 2")
+        .replace(":limit 3.35W", ":limit 3.16W");
+
+    let run_uq_study = |tag: &str, src: &str| -> J {
+        let sp = dir.join(format!("{tag}.fsim"));
+        let db = dir.join(format!("{tag}.db"));
+        std::fs::write(&sp, src).unwrap();
+        let out = run_cli(&["frankensim", "--json", "study", sp.to_str().unwrap(), db.to_str().unwrap()]);
+        assert_eq!(out.exit_code, exit::SUCCESS, "{tag}: {}", out.stderr);
+        let env = J::parse(&out.stdout).unwrap();
+        let run_id = env.str_field("run").unwrap().to_owned();
+        let rep = run_cli(&["frankensim", "--json", "report", &run_id, db.to_str().unwrap()]);
+        assert_eq!(rep.exit_code, exit::SUCCESS, "{tag} report: {}", rep.stderr);
+        let pkg = run_cli(&["frankensim", "--json", "package", &run_id, db.to_str().unwrap()]);
+        assert_eq!(pkg.exit_code, exit::SUCCESS, "{tag} package: {}", pkg.stderr);
+        J::parse(&std::fs::read_to_string(J::parse(&rep.stdout).unwrap().str_field("report_json").unwrap()).unwrap()).unwrap()
+    };
+
+    let rep_no = run_uq_study("srm_geom_only", &srm_geom_only);
+    let rep_mixed = run_uq_study("srm_mixed_cards", &srm_mixed_cards);
+    assert_eq!(rep_no.get("parameters").unwrap().as_array().unwrap().len(), 3);
+    assert_eq!(rep_mixed.get("parameters").unwrap().as_array().unwrap().len(), 4);
+    assert!(
+        rep_mixed.f64_field("variance").unwrap() > rep_no.f64_field("variance").unwrap() * 1.1,
+        "mixed card+geometry variance must exceed geometry-only"
+    );
+    let p_real = rep_mixed.f64_field("compliance_prob").unwrap();
+    assert!(p_real > 0.05 && p_real < 0.95, "interior probability expected, got {p_real}");
+    assert_eq!(
+        rep_mixed
+            .get("tangent_verification")
+            .unwrap()
+            .f64_field("informative_directions"),
+        Some(4.0)
+    );
+
+    let rep_lhs8 = run_uq_study("srm_small_lhs", &srm_small_lhs);
+    assert!(matches!(rep_lhs8.get("q05"), Some(J::Null)));
+    assert!(matches!(rep_lhs8.get("q95"), Some(J::Null)));
+    assert!(
+        rep_lhs8
+            .str_field("tail_quantiles_reason")
+            .is_some_and(|r| r.contains("20")),
+        "small-sample empirical tails must be null with explicit reason"
+    );
+    assert!(rep_lhs8.f64_field("compliance_prob").is_some());
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn independent_proof_of_constrained_optimum_forward_fd_kkt_residuals_and_fallback_refusal() {
+    use json_read::JsonValue as J;
+
+    let root = repo_root();
+    let dir = scratch_dir("proof-17-9-kkt");
+    let (unit_asm, srm_pack) = write_unit_conductance_slab_assembly(&root, &dir);
+
+    // 1. REAL physics constrained quadratic optimum through `frankensim study`, `report`, `package`:
+    //    `minimize 0.5 * (Q - 2.0)^2` s.t. `Q <= 1.0`, where `Q = (T_hot - 297.15K) * 1.0 W/K`!
+    //    Exact unique constrained KKT optimum: `x = Delta_T = 1.0 K` (`T_hot = 298.15 K`), `lambda = 1.0`!
+    let quad_study_src = format!(
+        r#"(assembly-study "exact_quad_constrained"
+  (units si)
+  (seed 0x170902)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 120))
+  (capability (allow "fs-system") (allow "fs-adjoint") (allow "fs-dfo"))
+  (model
+    :assembly "{}"
+    :materials ("{}")
+    :interfaces ()
+    :analysis stationary)
+  (kind design)
+  (variables
+    (var "hot_face" :target (source "hot_face") :initial 297.40K :bounds (297.15K 302.15K)))
+  (objective :probe "slab_heat_rate" :stat final :sense target :target 2.0W)
+  (constraint "q_upper" :probe "slab_heat_rate" :stat final :relation at-most :limit 1.0W)
+  (optimizer :method adjoint :gradient-tol 1e-4 :kkt-tol 1e-6 :max-iters 40)
+)"#,
+        unit_asm.to_str().unwrap(),
+        srm_pack.to_str().unwrap(),
+    );
+    let quad_sp = dir.join("exact_quad_constrained.fsim");
+    let quad_db = dir.join("exact_quad_constrained.db");
+    std::fs::write(&quad_sp, &quad_study_src).unwrap();
+
+    let out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        quad_sp.to_str().unwrap(),
+        quad_db.to_str().unwrap(),
+    ]);
+    assert_eq!(out.exit_code, exit::SUCCESS, "{}", out.stderr);
+    let env = J::parse(&out.stdout).unwrap();
+    assert_eq!(env.str_field("authority"), Some("Estimated"));
+    assert_eq!(env.str_field("study_status"), Some("completed"));
+    let run_id = env.str_field("run").unwrap().to_owned();
+
+    // Verify through real `report` and `package` commands.
+    let rep = run_cli(&["frankensim", "--json", "report", &run_id, quad_db.to_str().unwrap()]);
+    assert_eq!(rep.exit_code, exit::SUCCESS, "{}", rep.stderr);
+    let rep_json = J::parse(
+        &std::fs::read_to_string(J::parse(&rep.stdout).unwrap().str_field("report_json").unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let pkg = run_cli(&["frankensim", "--json", "package", &run_id, quad_db.to_str().unwrap()]);
+    assert_eq!(pkg.exit_code, exit::SUCCESS, "{}", pkg.stderr);
+    assert_eq!(J::parse(&pkg.stdout).unwrap().str_field("checker"), Some("pass"));
+
+    assert_eq!(rep_json.str_field("stop_reason"), Some("kkt-converged"));
+    assert_eq!(
+        rep_json.str_field("optimum_budget_target"),
+        Some("accepted-incumbent")
+    );
+    let best = rep_json.get("best_design").unwrap();
+    let t_star = best.get("x").unwrap().as_array().unwrap()[0].as_f64().unwrap();
+    let delta_t_star = t_star - 297.15;
+    assert!(
+        (delta_t_star - 1.0).abs() < 1.0e-6,
+        "expected constrained optimum x=1.0, got {delta_t_star}"
+    );
+
+    let inc_kkt = rep_json.get("incumbent_kkt").unwrap();
+    let lam_star = inc_kkt.get("multipliers").unwrap().as_array().unwrap()[0]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (lam_star - 1.0).abs() < 1.0e-5,
+        "expected constrained optimum multiplier=1.0, got {lam_star}"
+    );
+    assert_eq!(inc_kkt.get("converged"), Some(&J::Bool(true)));
+    assert!(inc_kkt.f64_field("stationarity").unwrap() <= 1.0e-6);
+    assert!(inc_kkt.f64_field("primal_feasibility").unwrap() <= 1.0e-6);
+    assert!(inc_kkt.f64_field("dual_sign").unwrap() <= 1.0e-6);
+    assert!(inc_kkt.f64_field("complementarity").unwrap() <= 1.0e-6);
+
+    // Check per-probe derivative verification records exist for BOTH objective & constraint.
+    let pgvs = rep_json
+        .get("probe_gradient_verifications")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(pgvs.len(), 2);
+    assert_eq!(pgvs[0].str_field("role"), Some("objective"));
+    assert_eq!(pgvs[1].str_field("role"), Some("constraint:q_upper"));
+    assert_eq!(pgvs[1].get("verification").unwrap().get("pass"), Some(&J::Bool(true)));
+    let recorded_dg_dx = pgvs[1]
+        .get("verification")
+        .unwrap()
+        .get("gradient")
+        .unwrap()
+        .as_array()
+        .unwrap()[0]
+        .as_f64()
+        .unwrap();
+
+    // 2. INDEPENDENT forward finite difference on the actual `frankensim run` forward evaluator
+    //    (completely outside the optimizer!) at `t_star ± eps`, proving both constraint derivative
+    //    AND KKT stationarity `dJ/dx + lambda * dg/dx == 0`!
+    let unit_asm_txt = std::fs::read_to_string(&unit_asm).unwrap();
+    let eps = 1.0e-4_f64;
+    let p_plus = dir.join("fd_plus.fsim");
+    let p_minus = dir.join("fd_minus.fsim");
+    std::fs::write(
+        &p_plus,
+        unit_asm_txt.replace(
+            "(constant 298.15K)",
+            &format!("(constant {:.17e}K)", t_star + eps),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &p_minus,
+        unit_asm_txt.replace(
+            "(constant 298.15K)",
+            &format!("(constant {:.17e}K)", t_star - eps),
+        ),
+    )
+    .unwrap();
+    let q_plus =
+        forward_run_probe_final(&p_plus, &srm_pack, "stationary", "slab_heat_rate", &dir, "plus");
+    let q_minus = forward_run_probe_final(
+        &p_minus,
+        &srm_pack,
+        "stationary",
+        "slab_heat_rate",
+        &dir,
+        "minus",
+    );
+    let fd_dg_dx = ((q_plus - 1.0) - (q_minus - 1.0)) / (2.0 * eps);
+    let fd_dj_dx = (0.5 * (q_plus - 2.0).powi(2) - 0.5 * (q_minus - 2.0).powi(2)) / (2.0 * eps);
+    assert!(
+        (fd_dg_dx - recorded_dg_dx).abs() < 1.0e-6,
+        "independent forward FD dg/dx={fd_dg_dx} must match recorded constraint gradient {recorded_dg_dx}"
+    );
+    assert!(
+        (fd_dj_dx + lam_star * fd_dg_dx).abs() < 1.0e-5,
+        "independent KKT stationarity dJ/dx + lam*dg/dx = {} must vanish",
+        fd_dj_dx + lam_star * fd_dg_dx
+    );
+
+    // 3. Independent forward FD verification of BOTH probes on the real transient `forced_oscillator_adjoint.fsim`:
+    let fo_study = root.join("examples/studies/forced_oscillator_adjoint.fsim");
+    let fo_asm_txt =
+        std::fs::read_to_string(root.join("examples/assemblies/forced_oscillator.fsim")).unwrap();
+    let steel_pack =
+        root.join("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk");
+    let fo_db = dir.join("fo_kkt_proof.db");
+    let fo_out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        fo_study.to_str().unwrap(),
+        fo_db.to_str().unwrap(),
+    ]);
+    assert_eq!(fo_out.exit_code, exit::SUCCESS, "{}", fo_out.stderr);
+    let fo_rec = J::parse(&fo_out.stdout).unwrap();
+    let fo_pgvs = fo_rec
+        .get("receipt")
+        .unwrap()
+        .get("probe_gradient_verifications")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(fo_pgvs.len(), 2);
+    assert_eq!(fo_pgvs[1].str_field("role"), Some("constraint:final_vel_cap"));
+    let fo_vel_grad = fo_pgvs[1]
+        .get("verification")
+        .unwrap()
+        .get("gradient")
+        .unwrap()
+        .as_array()
+        .unwrap()[0]
+        .as_f64()
+        .unwrap();
+    let fo_eps = 1.0e-3_f64;
+    let fo_p = dir.join("fo_fd_p.fsim");
+    let fo_m = dir.join("fo_fd_m.fsim");
+    std::fs::write(
+        &fo_p,
+        fo_asm_txt.replace("(constant 10N)", &format!("(constant {:.17e}N)", 10.0 + fo_eps)),
+    )
+    .unwrap();
+    std::fs::write(
+        &fo_m,
+        fo_asm_txt.replace("(constant 10N)", &format!("(constant {:.17e}N)", 10.0 - fo_eps)),
+    )
+    .unwrap();
+    let v_plus = forward_run_probe_final(&fo_p, &steel_pack, "transient", "mass_vel", &dir, "fop");
+    let v_minus = forward_run_probe_final(&fo_m, &steel_pack, "transient", "mass_vel", &dir, "fom");
+    let fd_vel_grad = (v_plus - v_minus) / (2.0 * fo_eps);
+    assert!(
+        ((fd_vel_grad - fo_vel_grad) / fd_vel_grad.abs().max(1.0e-12)).abs() < 1.0e-4,
+        "independent transient forward FD d(mass_vel)/d(load)={fd_vel_grad} must match recorded constraint gradient {fo_vel_grad}"
+    );
+
+    // 4. Real CLI test of `:method adjoint` refusal vs `:method auto` fallback on a non-smooth
+    //    constraint (`:stat max` on `mass_vel`, which has no reverse-mode smooth adjoint).
+    let fo_src = std::fs::read_to_string(&fo_study).unwrap();
+    let fo_abs_asm = root.join("examples/assemblies/forced_oscillator.fsim");
+    let nonsmooth_base = fo_src
+        .replace(
+            "../assemblies/forced_oscillator.fsim",
+            fo_abs_asm.to_str().unwrap(),
+        )
+        .replace(
+            "../assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk",
+            steel_pack.to_str().unwrap(),
+        )
+        .replace(
+            "(constraint \"final_vel_cap\" :probe \"mass_vel\" :stat final",
+            "(constraint \"max_vel_cap\" :probe \"mass_vel\" :stat max",
+        );
+
+    // Explicit `:method adjoint` MUST refuse!
+    let adj_ref_sp = dir.join("nonsmooth_adjoint_refused.fsim");
+    let adj_ref_db = dir.join("nonsmooth_adjoint_refused.db");
+    std::fs::write(&adj_ref_sp, &nonsmooth_base).unwrap();
+    let adj_ref = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        adj_ref_sp.to_str().unwrap(),
+        adj_ref_db.to_str().unwrap(),
+    ]);
+    assert_eq!(adj_ref.exit_code, exit::REFUSED, "{}", adj_ref.stdout);
+    assert!(
+        adj_ref.stderr.contains("cli-assembly-study-adjoint-unavailable")
+            || adj_ref.stdout.contains("cli-assembly-study-adjoint-unavailable"),
+        "out={} err={}",
+        adj_ref.stdout,
+        adj_ref.stderr
+    );
+
+    // `:method auto` MUST record refusal reason and fall back cleanly to `fs-dfo-nelder-mead`!
+    let auto_fb_sp = dir.join("nonsmooth_auto_fallback.fsim");
+    let auto_fb_db = dir.join("nonsmooth_auto_fallback.db");
+    std::fs::write(
+        &auto_fb_sp,
+        nonsmooth_base
+            .replace(":method adjoint", ":method auto")
+            .replace("(max-evals 60)", "(max-evals 12)"),
+    )
+    .unwrap();
+    let auto_fb = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        auto_fb_sp.to_str().unwrap(),
+        auto_fb_db.to_str().unwrap(),
+    ]);
+    assert_eq!(auto_fb.exit_code, exit::SUCCESS, "{}", auto_fb.stderr);
+    let fb_env = J::parse(&auto_fb.stdout).unwrap();
+    let fb_rec = fb_env.get("receipt").unwrap();
+    assert_eq!(fb_rec.str_field("solver_used"), Some("fs-dfo-nelder-mead"));
+    assert!(
+        fb_rec
+            .str_field("adjoint_refusal_reason")
+            .is_some_and(|r| r.contains("max_vel_cap") && r.contains("non-smooth")),
+        "expected recorded non-smooth constraint refusal reason: {:?}",
+        fb_rec.str_field("adjoint_refusal_reason")
+    );
+    let fb_run_id = fb_env.str_field("run").unwrap().to_owned();
+    let fb_pkg = run_cli(&[
+        "frankensim",
+        "--json",
+        "package",
+        &fb_run_id,
+        auto_fb_db.to_str().unwrap(),
+    ]);
+    assert_eq!(fb_pkg.exit_code, exit::SUCCESS, "{}", fb_pkg.stderr);
+    assert_eq!(J::parse(&fb_pkg.stdout).unwrap().str_field("checker"), Some("pass"));
+}
+
+
 
