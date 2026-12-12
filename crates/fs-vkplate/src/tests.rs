@@ -1078,29 +1078,77 @@ fn centered_contact_unloads_beyond_zero_penetration_and_the_old_bracket() {
     }
 }
 
+// Scalar reference. Each active power-law contact sees all earlier updates.
+fn solve_contacts_one_at_a_time(bodies: &mut [Body], contacts: &mut [Contact], k: f64) {
+    for c in contacts.iter_mut().filter(|c| c.active) {
+        assert!(c.crush.is_none() && c.retardation_s.is_none());
+        let (mut d_pred, mut previous, mut comp) = (-c.gap, -c.gap, 0.0);
+        for &(b, i, w) in &c.a {
+            d_pred += w * bodies[b].wn[i];
+            previous += w * bodies[b].wp[i];
+            if !bodies[b].nonlocal_response() {
+                comp += w * w * bodies[b].compliance(i, k);
+            }
+        }
+        for &(b, i, w) in &c.b {
+            d_pred -= w * bodies[b].wn[i];
+            previous -= w * bodies[b].wp[i];
+            if !bodies[b].nonlocal_response() {
+                comp += w * w * bodies[b].compliance(i, k);
+            }
+        }
+        // The snare head can move as a whole. Apply its prepared inverse
+        // to this footprint, leaving the response for apply_force.
+        if d_pred > 0.0 || previous > 0.0 {
+            comp += nonlocal_contact_compliance(bodies, c, k);
+        }
+        let f = contact_force(d_pred, comp, c.force, previous, c.law, c.fixed_point_exit, k);
+        apply_force(bodies, c, f, d_pred, comp, k);
+    }
+}
+
+#[test]
+fn queued_contact_refills_and_shared_node_flush_match_scalar_order() {
+    // Exercise actual lane refills even if the snare's head response makes
+    // every wire ineligible for batching. A repeat must see the first update.
+    let mut points = Vec::new();
+    let mut pairs = Vec::new();
+    for j in 0..=2 * LANES {
+        let mut upper = Body::point("upper", 0.01);
+        upper.wn[0] = (j + 1) as f64 * 1e-5;
+        points.extend([upper, Body::point("lower", 0.02)]);
+        let mut c = Contact::new(
+            vec![(2 * j, 0, 1.0)],
+            vec![(2 * j + 1, 0, 1.0)],
+            0.0,
+            Law::Power { k: 3e7, alpha: 1.5, mu: 0.35 },
+        );
+        c.fixed_point_exit = j % 2 == 0;
+        pairs.push(c);
+    }
+    pairs.push(pairs[0].clone());
+    let (mut reference, mut serial) = (points.clone(), pairs.clone());
+    let mut queue = ContactQueue::default();
+    solve_contacts(&mut points, &mut pairs, &mut queue, 1e-5);
+    solve_contacts_one_at_a_time(&mut reference, &mut serial, 1e-5);
+    let first_batch = queue.mark[2][0];
+    assert_ne!(first_batch, 0);
+    assert!(queue.mark[2..].iter().all(|m| m[0] == first_batch));
+    assert!(queue.mark[0][0] > first_batch);
+    for (a, b) in pairs.iter().zip(&serial) {
+        assert!(a.force > 0.0);
+        assert_eq!(a.force.to_bits(), b.force.to_bits());
+        assert_eq!(a.d_now.to_bits(), b.d_now.to_bits());
+        assert_eq!(a.peak_force.to_bits(), b.peak_force.to_bits());
+    }
+    for (a, b) in points.iter().zip(&reference) {
+        assert_eq!(a.wn[0].to_bits(), b.wn[0].to_bits());
+    }
+}
+
 #[test]
 fn queued_contact_solves_match_solving_one_at_a_time() {
-    // the reference: every active contact in list order, each seeing the earlier ones' updates
-    fn one_at_a_time(bodies: &mut [Body], contacts: &mut [Contact], k: f64) {
-        for c in contacts.iter_mut().filter(|c| c.active) {
-            let (mut d_pred, mut previous, mut comp) = (-c.gap, -c.gap, 0.0);
-            for &(b, i, w) in &c.a {
-                d_pred += w * bodies[b].wn[i];
-                previous += w * bodies[b].wp[i];
-                comp += w * w * bodies[b].compliance(i, k);
-            }
-            for &(b, i, w) in &c.b {
-                d_pred -= w * bodies[b].wn[i];
-                previous -= w * bodies[b].wp[i];
-                comp += w * w * bodies[b].compliance(i, k);
-            }
-            let f = contact_force(d_pred, comp, c.force, previous, c.law, c.fixed_point_exit, k);
-            apply_force(bodies, c, f, d_pred, comp, k);
-        }
-    }
-    // a snare whose wire list also holds contacts that share nodes with others (sqrt-law copies, which
-    // must close the batch, and power-law copies, which are solved alone), struck and ringing; the
-    // copies leave the fixed-point exit off, so a batch mixes lanes with and without it
+    // Keep the ringing snare with shared nodes and mixed power laws.
     let build = || {
         let mut p = live::Live::new("snare", 7.0).unwrap();
         p.strike(0.06, 0.02, 4.5);
@@ -1143,7 +1191,7 @@ fn queued_contact_solves_match_solving_one_at_a_time() {
             if solve {
                 solve_contacts(&mut ins.bodies, &mut ins.contacts, &mut ins.cq, k);
             } else {
-                one_at_a_time(&mut ins.bodies, &mut ins.contacts, k);
+                solve_contacts_one_at_a_time(&mut ins.bodies, &mut ins.contacts, k);
             }
         }
         for (ca, cb) in a.contacts.iter().zip(&b.contacts) {
