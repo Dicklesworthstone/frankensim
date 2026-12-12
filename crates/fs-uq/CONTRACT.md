@@ -89,12 +89,18 @@ for QMC Gaussian germs instead of duplicating the polynomial.
   amplitudes are rescaled before their variance can underflow. This numerical
   refinement is not a covariance enclosure or forward-error certificate.
   `anytime` —
-  `estimate_probability_anytime`: a sub-Gaussian (σ = 1/2) mixture
+  `estimate_probability_anytime` and resumable/interruptible
+  `AnytimeProbabilityState` (`advance_interruptible`, `from_observations`,
+  `AnytimeAdvanceStatus`, `AnytimeAdvanceOutcome`, `AnytimeStepError`):
+  a sub-Gaussian (σ = 1/2) mixture
   confidence sequence stops the moment its RADIUS meets the decision's
   half-width — valid AT the stopping time by construction (fs-eproc's
   `interval()` returns (center, radius); mis-reading it as (lo, hi)
   produced 58% miss rates in development — the semantics are
-  load-bearing). `cvar` and `empirical_cvar` are direct re-exports of
+  load-bearing). `AnytimeProbabilityState` polls cancellation before every
+  draw, refuses invalid observations without mutating state, never synthesizes
+  `0.0` observations on cancellation or callback failure, and returns `None`
+  from `estimate()` when zero observations have completed. `cvar` and `empirical_cvar` are direct re-exports of
   `fs-robust`, the canonical ASCENT risk algebra; the report includes CVaR,
   lower empirical VaR/Rockafellar–Uryasev minimizer, boundary rank, and
   fractional boundary weight. `adaptive` — `adaptive_mlmc`: levels added while

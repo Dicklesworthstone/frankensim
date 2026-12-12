@@ -93,7 +93,10 @@ pub use product_sensitivity::{SobolEffect, SobolEstimate, SobolExecution, SobolR
 pub use product_shapley::{ShapleyEffect, ShapleyEstimate, ShapleyExecution, ShapleyReport};
 
 pub use adaptive::{AdaptiveReport, adaptive_mlmc};
-pub use anytime::{AnytimeEstimate, estimate_probability_anytime};
+pub use anytime::{
+    AnytimeAdvanceOutcome, AnytimeAdvanceStatus, AnytimeEstimate, AnytimeProbabilityState,
+    AnytimeStepError, estimate_probability_anytime,
+};
 pub use chance::{ChanceSolution, NoFeasibleChanceCandidate, chance_constrained_min};
 pub use kl::{CovarianceKind, KlExpansion};
 pub use mlmc::{MlmcReport, mlmc_estimate};
