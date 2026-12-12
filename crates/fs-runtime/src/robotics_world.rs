@@ -5390,6 +5390,40 @@ impl RoboticsWorld {
         Ok(idx)
     }
 
+    /// Borrow the [`TendonSpec`] of registered tendon `index`.
+    #[must_use]
+    pub fn tendon_spec(&self, index: usize) -> Option<&TendonSpec> {
+        self.tendons.get(index).map(CompiledTendon::spec)
+    }
+
+    /// Replace the [`TendonSpec`] of registered tendon `index` in place (e.g. during
+    /// system identification of tendon stiffness, damping, or dry frictionloss).
+    ///
+    /// # Errors
+    /// Refuses out-of-range `index` or invalid tendon parameters without mutating the world.
+    pub fn set_tendon_spec(
+        &mut self,
+        index: usize,
+        spec: TendonSpec,
+    ) -> Result<(), RoboticsWorldError> {
+        if index >= self.tendons.len() {
+            return Err(RoboticsWorldError::Invalid("tendon index out of range"));
+        }
+        let compiled =
+            CompiledTendon::compile(&self.model, spec).map_err(RoboticsWorldError::Tendon)?;
+        let mut t_trees: Vec<usize> = compiled
+            .spec()
+            .touched_links()
+            .into_iter()
+            .filter_map(|li| self.model.tree_id(li))
+            .collect();
+        t_trees.sort_unstable();
+        t_trees.dedup();
+        self.tendons[index] = compiled;
+        self.tendon_trees[index] = t_trees;
+        Ok(())
+    }
+
     /// Phase 1 of a split peer substep: compute FK, run SAP broadphase +
     /// unified symmetric `collide_geom_pair` narrowphase with speculative closing
     /// margins, wake any sleeping tree touched by an awake contact, and retain
@@ -19227,6 +19261,8 @@ mod tests {
             sensor_size: None,
             principal: None,
             orthographic: false,
+            projection: fs_mbd::sensors::SensorCameraProjection::Pinhole,
+            distortion: [0.0; 8],
         };
         let mut dbg_scene = DebugScene::default();
         let opts = DebugOverlayOptions::default();

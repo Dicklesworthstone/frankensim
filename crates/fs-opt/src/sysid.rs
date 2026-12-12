@@ -18,9 +18,9 @@
 
 use core::fmt;
 use fs_math::det;
+use fs_solver::box_qp::{BoxQpOptions, BoxQpStatus, BoxQpWorkspace, solve_box_qp};
 
 const NORM_TINY: f64 = 1.0e-12;
-const CHOL_PIVOT_TINY: f64 = 1.0e-30;
 const JACOBI_TOL: f64 = 1.0e-13;
 const JACOBI_MAX_SWEEPS: usize = 64;
 
@@ -369,6 +369,83 @@ impl TimeSeries {
         Self::from_flat(query_times.to_vec(), out, self.channels)
     }
 
+    /// Resample this time series onto a uniform grid with exact spacing `target_dt > 0`
+    /// covering `[start_time(), end_time()]` (MuJoCo Nov-2026 `dfd93c9` ULP-safe spacing).
+    ///
+    /// Preserves exact requested spacing `t_k = start + k * target_dt` without shrinking
+    /// the timestep via `linspace`, and corrects floating-point division rounding so
+    /// aligned spans such as `[0.0, 0.3]` at `target_dt = 0.1` produce exact `4` samples
+    /// `[0.0, 0.1, 0.2, 0.3]` instead of an extra overshoot sample.
+    ///
+    /// # Errors
+    /// Refuses non-finite or non-positive `target_dt`.
+    pub fn resample_by_dt(&self, target_dt: f64) -> Result<Self, SysidError> {
+        if !target_dt.is_finite() || target_dt <= 0.0 {
+            return Err(SysidError::InvalidParameter {
+                field: "target_dt",
+                value: target_dt,
+            });
+        }
+        let start = self.start_time();
+        let end = self.end_time();
+        let span = end - start;
+        let mut n_intervals = if span <= 0.0 {
+            0usize
+        } else {
+            let raw = (span / target_dt).ceil();
+            if !raw.is_finite() || raw > (usize::MAX - 1) as f64 {
+                return Err(SysidError::InvalidParameter {
+                    field: "target_dt",
+                    value: target_dt,
+                });
+            }
+            raw as usize
+        };
+        // MuJoCo dfd93c9: division can round an aligned endpoint just above an integer.
+        if n_intervals > 0 && start + ((n_intervals - 1) as f64) * target_dt >= end {
+            n_intervals -= 1;
+        }
+        let mut query_times = Vec::with_capacity(n_intervals + 1);
+        for k in 0..=n_intervals {
+            query_times.push(start + (k as f64) * target_dt);
+        }
+        self.resample(&query_times)
+    }
+
+    /// Split into consecutive non-overlapping multiple-shooting chunks of `chunk_size`
+    /// samples each (discarding incomplete trailing samples, matching MuJoCo
+    /// `SystemTrajectory.split`).
+    ///
+    /// # Errors
+    /// Refuses `chunk_size < 2` or `self.len() < chunk_size`.
+    pub fn split_chunks(&self, chunk_size: usize) -> Result<Vec<Self>, SysidError> {
+        if chunk_size < 2 {
+            return Err(SysidError::InvalidParameter {
+                field: "chunk_size",
+                value: chunk_size as f64,
+            });
+        }
+        let n_chunks = self.times.len() / chunk_size;
+        if n_chunks == 0 {
+            return Err(SysidError::LengthMismatch {
+                context: "split_chunks requires at least one full chunk",
+                expected: chunk_size,
+                actual: self.times.len(),
+            });
+        }
+        let mut out = Vec::with_capacity(n_chunks);
+        for c in 0..n_chunks {
+            let start = c * chunk_size;
+            let end = start + chunk_size;
+            out.push(Self {
+                times: self.times[start..end].to_vec(),
+                data: self.data[start * self.channels..end * self.channels].to_vec(),
+                channels: self.channels,
+            });
+        }
+        Ok(out)
+    }
+
     /// Select the inclusive sub-window `min_t <= t <= max_t`.
     ///
     /// # Errors
@@ -513,6 +590,316 @@ impl SignalTransform {
         let mut out = vec![0.0; query_times.len() * source.channels()];
         self.apply_into(source, query_times, &mut out)?;
         TimeSeries::from_flat(query_times.to_vec(), out, source.channels())
+    }
+}
+
+/// Normalize a row-major `(n_timesteps × n_channels)` residual vector per channel by
+/// `||measured[:, c]||_2 / sqrt(2)`, leaving zero-signal measured channels unscaled
+/// (`scale = 1.0`) so stationary channels stay finite and nonzero (MuJoCo Nov-2026 `5babbee`).
+///
+/// # Errors
+/// Refuses dimension mismatches or non-finite inputs.
+pub fn normalize_residual_by_measured_into(
+    residual: &[f64],
+    measured: &TimeSeries,
+    out: &mut [f64],
+) -> Result<(), SysidError> {
+    let n_steps = measured.len();
+    let channels = measured.channels();
+    let total = n_steps.saturating_mul(channels);
+    if residual.len() != total {
+        return Err(SysidError::LengthMismatch {
+            context: "normalize_residual_by_measured residual",
+            expected: total,
+            actual: residual.len(),
+        });
+    }
+    if out.len() != total {
+        return Err(SysidError::LengthMismatch {
+            context: "normalize_residual_by_measured output",
+            expected: total,
+            actual: out.len(),
+        });
+    }
+    check_finite_slice("residual", residual)?;
+    let inv_sqrt2 = 1.0 / det::sqrt(2.0);
+    let mut inv_scales = vec![1.0_f64; channels];
+    for c in 0..channels {
+        let mut sum_sq = 0.0_f64;
+        for t in 0..n_steps {
+            let v = measured.data()[t * channels + c];
+            sum_sq += v * v;
+        }
+        let scale = det::sqrt(sum_sq) * inv_sqrt2;
+        if scale > 0.0 && scale.is_finite() {
+            inv_scales[c] = 1.0 / scale;
+        }
+    }
+    for t in 0..n_steps {
+        let row_off = t * channels;
+        for c in 0..channels {
+            out[row_off + c] = residual[row_off + c] * inv_scales[c];
+        }
+    }
+    Ok(())
+}
+
+/// Allocating convenience wrapper around [`normalize_residual_by_measured_into`] (`5babbee`).
+pub fn normalize_residual_by_measured(
+    residual: &[f64],
+    measured: &TimeSeries,
+) -> Result<Vec<f64>, SysidError> {
+    let mut out = vec![0.0_f64; residual.len()];
+    normalize_residual_by_measured_into(residual, measured, &mut out)?;
+    Ok(out)
+}
+
+/// Wildcard glob matcher (`*` matches 0+ chars, `?` matches 1 char) for channel names
+/// in [`ChannelSignalTransform`].
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Per-channel delay specification with static optimization bounds `[min_delay_s, max_delay_s]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelDelayRule {
+    /// Channel name or wildcard glob pattern (`*`, `?`).
+    pub pattern: String,
+    /// Current delay iterate `[s]` (positive shifts source later in time).
+    pub delay_s: f64,
+    /// Static lower bound on delay `[s]`.
+    pub min_delay_s: f64,
+    /// Static upper bound on delay `[s]`.
+    pub max_delay_s: f64,
+}
+
+/// Per-channel affine modifier (`gain * x + bias`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelAffineRule {
+    /// Channel name or wildcard glob pattern (`*`, `?`).
+    pub pattern: String,
+    /// Multiplicative gain.
+    pub gain: f64,
+    /// Additive bias.
+    pub bias: f64,
+}
+
+/// Multi-channel signal transform supporting per-column delays, gains, and biases with
+/// active-column-bounded window calculation (MuJoCo Nov-2026 `79b8cc5`).
+///
+/// When multiple rules match a channel, the **last matching rule wins** (matching
+/// MuJoCo `signal_transform.py`). Columns with no matching delay rule have exact delay `0.0`,
+/// and rules that match **zero** active columns (or are completely overridden by a later rule)
+/// do **not** shrink the valid time window!
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChannelSignalTransform {
+    /// Ordered per-channel delay rules (last matching rule wins).
+    pub delay_rules: Vec<ChannelDelayRule>,
+    /// Ordered per-channel affine rules applied sequentially per matched column.
+    pub affine_rules: Vec<ChannelAffineRule>,
+}
+
+impl ChannelSignalTransform {
+    /// Create an empty identity multi-channel transform.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Append a per-channel delay rule with static optimization bounds.
+    pub fn with_delay(
+        mut self,
+        pattern: impl Into<String>,
+        delay_s: f64,
+        min_delay_s: f64,
+        max_delay_s: f64,
+    ) -> Self {
+        self.delay_rules.push(ChannelDelayRule {
+            pattern: pattern.into(),
+            delay_s,
+            min_delay_s,
+            max_delay_s,
+        });
+        self
+    }
+
+    /// Append a per-channel multiplicative gain + additive bias rule.
+    pub fn with_affine(mut self, pattern: impl Into<String>, gain: f64, bias: f64) -> Self {
+        self.affine_rules.push(ChannelAffineRule {
+            pattern: pattern.into(),
+            gain,
+            bias,
+        });
+        self
+    }
+
+    /// Compute the active delay bounds `(min_delay, max_delay)` strictly across the
+    /// active signal columns named in `channel_names` (MuJoCo `79b8cc5`).
+    ///
+    /// Unused delay rules whose patterns match no column in `channel_names`, or rules
+    /// completely superseded by a later matching rule, do not clip the returned window.
+    ///
+    /// # Errors
+    /// Refuses non-finite bounds or `min_delay_s > max_delay_s` on any matched rule.
+    pub fn active_delay_bounds(&self, channel_names: &[&str]) -> Result<(f64, f64), SysidError> {
+        if channel_names.is_empty() {
+            return Ok((0.0, 0.0));
+        }
+        let mut col_min = vec![0.0_f64; channel_names.len()];
+        let mut col_max = vec![0.0_f64; channel_names.len()];
+        for rule in &self.delay_rules {
+            for (c, &name) in channel_names.iter().enumerate() {
+                if glob_match(&rule.pattern, name) {
+                    if !rule.min_delay_s.is_finite()
+                        || !rule.max_delay_s.is_finite()
+                        || rule.min_delay_s > rule.max_delay_s
+                    {
+                        return Err(SysidError::InvalidWindow {
+                            min_t: rule.min_delay_s,
+                            max_t: rule.max_delay_s,
+                        });
+                    }
+                    col_min[c] = rule.min_delay_s;
+                    col_max[c] = rule.max_delay_s;
+                }
+            }
+        }
+        let mut min_d = col_min[0];
+        let mut max_d = col_max[0];
+        for c in 1..channel_names.len() {
+            if col_min[c] < min_d {
+                min_d = col_min[c];
+            }
+            if col_max[c] > max_d {
+                max_d = col_max[c];
+            }
+        }
+        Ok((min_d, max_d))
+    }
+
+    /// Window `reference` to timestamps strictly inside the un-clamped domain of
+    /// `delayed_source` for all active column delay bounds (`79b8cc5`).
+    pub fn apply_window(
+        &self,
+        reference: &TimeSeries,
+        delayed_source: &TimeSeries,
+        channel_names: &[&str],
+    ) -> Result<TimeSeries, SysidError> {
+        if channel_names.len() != reference.channels() {
+            return Err(SysidError::LengthMismatch {
+                context: "channel_names vs reference.channels()",
+                expected: reference.channels(),
+                actual: channel_names.len(),
+            });
+        }
+        let (min_d, max_d) = self.active_delay_bounds(channel_names)?;
+        apply_delayed_ts_window(reference, delayed_source, min_d, max_d)
+    }
+
+    /// Evaluate per-column delayed + affine-transformed values of `source` at
+    /// `query_times` into row-major `out` (`query_times.len() * source.channels()`).
+    pub fn apply_into(
+        &self,
+        source: &TimeSeries,
+        channel_names: &[&str],
+        query_times: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), SysidError> {
+        let channels = source.channels();
+        if channel_names.len() != channels {
+            return Err(SysidError::LengthMismatch {
+                context: "channel_names vs source.channels()",
+                expected: channels,
+                actual: channel_names.len(),
+            });
+        }
+        let expected = query_times.len().saturating_mul(channels);
+        if out.len() != expected {
+            return Err(SysidError::LengthMismatch {
+                context: "ChannelSignalTransform::apply_into output",
+                expected,
+                actual: out.len(),
+            });
+        }
+        let mut delays = vec![0.0_f64; channels];
+        for rule in &self.delay_rules {
+            if !rule.delay_s.is_finite() {
+                return Err(SysidError::NonFinite {
+                    field: "delay_s",
+                    index: 0,
+                });
+            }
+            for (c, &name) in channel_names.iter().enumerate() {
+                if glob_match(&rule.pattern, name) {
+                    delays[c] = rule.delay_s;
+                }
+            }
+        }
+        let mut gains = vec![1.0_f64; channels];
+        let mut biases = vec![0.0_f64; channels];
+        for rule in &self.affine_rules {
+            if !rule.gain.is_finite() {
+                return Err(SysidError::NonFinite {
+                    field: "gain",
+                    index: 0,
+                });
+            }
+            if !rule.bias.is_finite() {
+                return Err(SysidError::NonFinite {
+                    field: "bias",
+                    index: 0,
+                });
+            }
+            for (c, &name) in channel_names.iter().enumerate() {
+                if glob_match(&rule.pattern, name) {
+                    gains[c] *= rule.gain;
+                    biases[c] = biases[c] * rule.gain + rule.bias;
+                }
+            }
+        }
+        let mut scratch_row = vec![0.0_f64; channels];
+        for (i, &t) in query_times.iter().enumerate() {
+            let row_off = i * channels;
+            // Fast path when all columns share the same delay.
+            let first_d = delays[0];
+            let uniform_delay = delays.iter().all(|&d| d == first_d);
+            if uniform_delay {
+                source.interpolate_at_into(t - first_d, &mut out[row_off..row_off + channels])?;
+                for c in 0..channels {
+                    out[row_off + c] = gains[c] * out[row_off + c] + biases[c];
+                }
+            } else {
+                for c in 0..channels {
+                    source.interpolate_at_into(t - delays[c], &mut scratch_row)?;
+                    out[row_off + c] = gains[c] * scratch_row[c] + biases[c];
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -708,13 +1095,17 @@ impl ResidualNorm {
     }
 }
 
-/// Diagonal damping metric scaling inside [`least_squares_box`].
+/// Diagonal damping metric / variable scaling inside [`least_squares_box`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterScaling {
     /// Unit diagonal damping `λ I`.
     None,
     /// Scale-invariant Jacobian column-norm damping `λ diag(||J[:, j]||₂²)`.
     JacobianColumnNorm,
+    /// Log-space reparameterization `u_j = ln(x_j)` for strictly positive parameters
+    /// (`lower[j] > 0`), with chain-rule Jacobian `J_u[:, j] = x_j * J_x[:, j]` and
+    /// Jacobian column-norm damping in log space (ideal for multi-decade stiffness/damping/mass).
+    LogSpace,
 }
 
 /// Finite-difference scheme used when no analytical Jacobian callback is supplied.
@@ -753,6 +1144,15 @@ pub struct LeastSquaresConfig {
     pub max_lambda: f64,
     /// Maximum active-set box-QP inner iterations per LM subproblem (default `64`).
     pub max_qp_iters: usize,
+    /// Nudge initial guess `x0` slightly inside `(lower, upper)` if sitting directly on a
+    /// finite box bound, avoiding 1-sided FD collapse on iteration 0 (default `false`).
+    pub move_off_bounds: bool,
+    /// When using an analytical Jacobian ([`least_squares_box_with_jac`]), run an initial
+    /// central finite-difference derivative verification at `x0` and report
+    /// `LeastSquaresReport::max_jacobian_fd_error` (default `false`).
+    pub check_derivatives: bool,
+    /// Record per-iteration [`IterLog`] entries in `LeastSquaresReport::trace` (default `false`).
+    pub record_trace: bool,
 }
 
 impl Default for LeastSquaresConfig {
@@ -770,6 +1170,9 @@ impl Default for LeastSquaresConfig {
             min_lambda: 1.0e-12,
             max_lambda: 1.0e12,
             max_qp_iters: 64,
+            move_off_bounds: false,
+            check_derivatives: false,
+            record_trace: false,
         }
     }
 }
@@ -832,19 +1235,46 @@ pub enum LeastSquaresStatus {
     MaxIterations,
 }
 
-/// Solution and diagnostics returned by [`least_squares_box`] and [`least_squares_box_with_jac`].
+/// Single-iteration trace record emitted when `LeastSquaresConfig::record_trace` is `true`
+/// (matching MuJoCo `minimize.py::IterLog`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct IterLog {
+    /// Zero-based outer iteration index (`0` = initial iterate).
+    pub iteration: usize,
+    /// Parameter iterate `x` in physical space.
+    pub x: Vec<f64>,
+    /// Objective cost `L(x)`.
+    pub cost: f64,
+    /// Accepted cost reduction `L(x_prev) - L(x)` (`0.0` at iteration `0`).
+    pub reduction: f64,
+    /// Regularizer / LM damping factor `λ`.
+    pub lambda: f64,
+    /// Projected gradient infinity norm.
+    pub projected_grad_inf: f64,
+    /// Accepted physical step infinity norm (`0.0` at iteration `0`).
+    pub step_inf: f64,
+}
+
+/// Solution and diagnostics returned by [`least_squares_box`], [`least_squares_box_batched`],
+/// and [`least_squares_box_with_jac`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct LeastSquaresReport {
     /// Optimal parameter vector `x* ∈ [lower, upper]`.
     pub x: Vec<f64>,
     /// Final residual vector `r(x*) ∈ ℝᵐ`.
     pub residual: Vec<f64>,
-    /// Final row-major Jacobian `J(x*) ∈ ℝ^{m × n}`.
+    /// Final row-major Jacobian `J(x*) ∈ ℝ^{m × n}` in physical coordinates.
     pub jacobian: Vec<f64>,
     /// Final scalar objective cost `Σ_i ρ(r_i(x*))`.
     pub cost: f64,
     /// Initial scalar objective cost `Σ_i ρ(r_i(x₀))`.
     pub initial_cost: f64,
+    /// Initial Gauss–Newton normal-matrix condition number `λ_max(J₀ᵀ J₀) / λ_min(J₀ᵀ J₀)`
+    /// (`f64::INFINITY` when singular or rank-deficient).
+    pub initial_condition_number: f64,
+    /// Maximum absolute discrepancy `||J_analytic - J_fd||_∞` at `x₀` when
+    /// `LeastSquaresConfig::check_derivatives` is `true` in [`least_squares_box_with_jac`].
+    pub max_jacobian_fd_error: Option<f64>,
     /// Final projected gradient infinity norm.
     pub projected_grad_inf: f64,
     /// Final Levenberg–Marquardt damping factor `λ`.
@@ -857,6 +1287,8 @@ pub struct LeastSquaresReport {
     pub residual_evals: usize,
     /// Total Jacobian evaluations (analytical or finite-difference).
     pub jacobian_evals: usize,
+    /// Optional per-iteration trace when `LeastSquaresConfig::record_trace` is `true`.
+    pub trace: Vec<IterLog>,
     /// Termination reason.
     pub status: LeastSquaresStatus,
 }
@@ -882,10 +1314,34 @@ pub fn least_squares_box<F>(
 where
     F: FnMut(&[f64]) -> Result<Vec<f64>, SysidError>,
 {
-    let n = x0.len();
+    least_squares_box_batched(x0, lower, upper, config, |batch| {
+        let mut out = Vec::with_capacity(batch.len());
+        for cand in batch {
+            out.push(residual_fn(cand)?);
+        }
+        Ok(out)
+    })
+}
+
+/// Batched-evaluation sibling of [`least_squares_box`] that dispatches all finite-difference
+/// perturbations for one Jacobian evaluation in a **single** call to `eval_batch(&candidates)`
+/// (enabling parallel rollouts across `(n_fd * n_chunks)` workers with 0-ULP bit-identical
+/// iterates relative to sequential [`least_squares_box`]).
+///
+/// # Errors
+/// Refuses invalid bounds, invalid config, batch-size mismatch, or non-finite residuals.
+pub fn least_squares_box_batched<B>(
+    x0: &[f64],
+    lower: &[f64],
+    upper: &[f64],
+    config: &LeastSquaresConfig,
+    mut eval_batch: B,
+) -> Result<LeastSquaresReport, SysidError>
+where
+    B: FnMut(&[Vec<f64>]) -> Result<Vec<Vec<f64>>, SysidError>,
+{
     let fd_mode = config.fd_mode;
     let fd_eps = config.fd_eps;
-    let mut fd_buf = vec![0.0; n];
     let mut residual_evals = 0usize;
 
     let report = least_squares_box_internal(
@@ -893,13 +1349,122 @@ where
         lower,
         upper,
         config,
-        &mut |x| {
-            residual_evals += 1;
-            residual_fn(x)
+        &mut |batch| {
+            residual_evals += batch.len();
+            let res = eval_batch(batch)?;
+            if res.len() != batch.len() {
+                return Err(SysidError::LengthMismatch {
+                    context: "least_squares_box_batched batch output",
+                    expected: batch.len(),
+                    actual: res.len(),
+                });
+            }
+            Ok(res)
         },
-        &mut |x, r0, jac_out, res_fn| {
-            compute_fd_jacobian(x, r0, lower, upper, fd_mode, fd_eps, &mut fd_buf, jac_out, res_fn)
+        &mut |x, r0, jac_out, batch_fn| {
+            let n = x.len();
+            let m = r0.len();
+            let mut candidates: Vec<Vec<f64>> = Vec::with_capacity(2 * n);
+            enum ColPlan {
+                Zero,
+                Central { pos_idx: usize, neg_idx: usize, inv_den: f64 },
+                OneSided { pert_idx: usize, inv_step: f64 },
+            }
+            let mut plans = Vec::with_capacity(n);
+            for col in 0..n {
+                let xi = x[col];
+                let lo = lower[col];
+                let hi = upper[col];
+                let h_nom = fd_eps * xi.abs().max(1.0);
+                if hi - lo == 0.0 {
+                    plans.push(ColPlan::Zero);
+                    continue;
+                }
+                let h_pos = (hi - xi).min(h_nom);
+                let h_neg = (xi - lo).min(h_nom);
+                match fd_mode {
+                    FiniteDiffMode::Central
+                        if h_pos > 1.0e-12 * h_nom && h_neg > 1.0e-12 * h_nom =>
+                    {
+                        let mut xp = x.to_vec();
+                        xp[col] = xi + h_pos;
+                        let pos_idx = candidates.len();
+                        candidates.push(xp);
+                        let mut xm = x.to_vec();
+                        xm[col] = xi - h_neg;
+                        let neg_idx = candidates.len();
+                        candidates.push(xm);
+                        plans.push(ColPlan::Central {
+                            pos_idx,
+                            neg_idx,
+                            inv_den: 1.0 / (h_pos + h_neg),
+                        });
+                    }
+                    _ => {
+                        let (step, forward) = if h_pos >= h_neg {
+                            (h_pos, true)
+                        } else {
+                            (h_neg, false)
+                        };
+                        if step <= 0.0 {
+                            plans.push(ColPlan::Zero);
+                            continue;
+                        }
+                        let mut xp = x.to_vec();
+                        xp[col] = if forward { xi + step } else { xi - step };
+                        let pert_idx = candidates.len();
+                        candidates.push(xp);
+                        plans.push(ColPlan::OneSided {
+                            pert_idx,
+                            inv_step: if forward { 1.0 / step } else { -1.0 / step },
+                        });
+                    }
+                }
+            }
+            let results = if candidates.is_empty() {
+                Vec::new()
+            } else {
+                let res = batch_fn(&candidates)?;
+                for r in &res {
+                    if r.len() != m {
+                        return Err(SysidError::ResidualLengthChanged {
+                            expected: m,
+                            actual: r.len(),
+                        });
+                    }
+                    check_finite_slice("residual", r)?;
+                }
+                res
+            };
+            for (col, plan) in plans.into_iter().enumerate() {
+                match plan {
+                    ColPlan::Zero => {
+                        for row in 0..m {
+                            jac_out[row * n + col] = 0.0;
+                        }
+                    }
+                    ColPlan::Central {
+                        pos_idx,
+                        neg_idx,
+                        inv_den,
+                    } => {
+                        let rp = &results[pos_idx];
+                        let rm = &results[neg_idx];
+                        for row in 0..m {
+                            jac_out[row * n + col] = (rp[row] - rm[row]) * inv_den;
+                        }
+                    }
+                    ColPlan::OneSided { pert_idx, inv_step } => {
+                        let rp = &results[pert_idx];
+                        for row in 0..m {
+                            jac_out[row * n + col] = (rp[row] - r0[row]) * inv_step;
+                        }
+                    }
+                }
+            }
+            Ok(())
         },
+        false,
     )?;
 
     Ok(LeastSquaresReport {
@@ -933,11 +1498,15 @@ where
         lower,
         upper,
         config,
-        &mut |x| {
-            residual_evals += 1;
-            residual_fn(x)
+        &mut |batch| {
+            let mut out = Vec::with_capacity(batch.len());
+            for cand in batch {
+                residual_evals += 1;
+                out.push(residual_fn(cand)?);
+            }
+            Ok(out)
         },
-        &mut |x, r0, jac_out, _res_fn| {
+        &mut |x, r0, jac_out, _batch_fn| {
             let j_vec = jacobian_fn(x, r0)?;
             if j_vec.len() != jac_out.len() {
                 return Err(SysidError::LengthMismatch {
@@ -950,6 +1519,7 @@ where
             jac_out.copy_from_slice(&j_vec);
             Ok(())
         },
+        true,
     )?;
 
     Ok(LeastSquaresReport {
@@ -1109,23 +1679,92 @@ fn projected_gradient_inf(x: &[f64], grad: &[f64], lower: &[f64], upper: &[f64])
     max_pg
 }
 
+fn compute_jtj_condition_number(jacobian: &[f64], m: usize, n: usize) -> f64 {
+    if n == 0 || m == 0 {
+        return f64::INFINITY;
+    }
+    let mut h = vec![0.0_f64; n * n];
+    for row in 0..m {
+        let j_row = &jacobian[row * n..(row + 1) * n];
+        for a in 0..n {
+            let ja = j_row[a];
+            for b in a..n {
+                h[a * n + b] += ja * j_row[b];
+            }
+        }
+    }
+    for a in 0..n {
+        for b in (a + 1)..n {
+            h[b * n + a] = h[a * n + b];
+        }
+    }
+    let (eigs, _) = symmetric_jacobi_eigen_desc(&h, n);
+    let max_e = eigs.first().copied().unwrap_or(0.0);
+    let min_e = eigs.last().copied().unwrap_or(0.0);
+    if max_e <= 0.0 || min_e <= 1.0e-30 * max_e {
+        f64::INFINITY
+    } else {
+        max_e / min_e
+    }
+}
+
+#[allow(clippy::too_many_lines)]
 fn least_squares_box_internal<F, JF>(
     x0: &[f64],
     lower: &[f64],
     upper: &[f64],
     config: &LeastSquaresConfig,
-    residual_fn: &mut F,
+    batch_fn: &mut F,
     jacobian_eval: &mut JF,
+    is_analytical_jac: bool,
 ) -> Result<LeastSquaresReport, SysidError>
 where
-    F: FnMut(&[f64]) -> Result<Vec<f64>, SysidError>,
+    F: FnMut(&[Vec<f64>]) -> Result<Vec<Vec<f64>>, SysidError>,
     JF: FnMut(&[f64], &[f64], &mut [f64], &mut F) -> Result<(), SysidError>,
 {
     config.validate()?;
     let mut x = validate_box_inputs(x0, lower, upper)?;
     let n = x.len();
+    let log_space = config.scaling == ParameterScaling::LogSpace;
+    if log_space {
+        for i in 0..n {
+            if !(lower[i].is_finite() && lower[i] > 0.0) || x[i] <= 0.0 {
+                return Err(SysidError::InvalidBounds {
+                    index: i,
+                    lower: lower[i],
+                    upper: upper[i],
+                });
+            }
+        }
+    }
+    if config.move_off_bounds {
+        for i in 0..n {
+            let lo = lower[i];
+            let hi = upper[i];
+            if lo.is_finite() && hi.is_finite() && hi > lo {
+                let nudge = 1.0e-6 * (hi - lo);
+                if x[i] <= lo + 0.5 * nudge {
+                    x[i] = (lo + nudge).min(0.5 * (lo + hi));
+                } else if x[i] >= hi - 0.5 * nudge {
+                    x[i] = (hi - nudge).max(0.5 * (lo + hi));
+                }
+            }
+        }
+    }
 
-    let mut residual = residual_fn(&x)?;
+    let eval_single = |pt: &[f64], bf: &mut F| -> Result<Vec<f64>, SysidError> {
+        let mut out = bf(&[pt.to_vec()])?;
+        if out.len() != 1 {
+            return Err(SysidError::LengthMismatch {
+                context: "single residual batch evaluation",
+                expected: 1,
+                actual: out.len(),
+            });
+        }
+        Ok(out.remove(0))
+    };
+
+    let mut residual = eval_single(&x, batch_fn)?;
     if residual.is_empty() {
         return Err(SysidError::EmptyInput { field: "residual" });
     }
@@ -1133,6 +1772,7 @@ where
     let m = residual.len();
 
     let mut jacobian = vec![0.0; m * n];
+    let mut scaled_jac = vec![0.0; m * n];
     let mut grad = vec![0.0; n];
     let mut hess = vec![0.0; n * n];
     let mut damped_hess = vec![0.0; n * n];
@@ -1141,20 +1781,82 @@ where
     let mut step_hi = vec![0.0; n];
     let mut step = vec![0.0; n];
     let mut x_trial = vec![0.0; n];
+    let mut qp_ws = BoxQpWorkspace::new(n);
 
-    jacobian_eval(&x, &residual, &mut jacobian, residual_fn)?;
+    jacobian_eval(&x, &residual, &mut jacobian, batch_fn)?;
     let mut jacobian_evals = 1usize;
+    let initial_condition_number = compute_jtj_condition_number(&jacobian, m, n);
+
+    let max_jacobian_fd_error = if config.check_derivatives && is_analytical_jac {
+        let mut fd_jac = vec![0.0; m * n];
+        let mut fd_buf = vec![0.0; n];
+        let mut single_fn = |pt: &[f64]| eval_single(pt, batch_fn);
+        compute_fd_jacobian(
+            &x,
+            &residual,
+            lower,
+            upper,
+            FiniteDiffMode::Central,
+            config.fd_eps,
+            &mut fd_buf,
+            &mut fd_jac,
+            &mut single_fn,
+        )?;
+        let mut max_err = 0.0_f64;
+        for (&ja, &jf) in jacobian.iter().zip(fd_jac.iter()) {
+            max_err = max_err.max((ja - jf).abs());
+        }
+        Some(max_err)
+    } else {
+        None
+    };
+
+    let build_work_jac = |x_cur: &[f64], phys_j: &[f64], out_j: &mut [f64]| {
+        if log_space {
+            for row in 0..m {
+                let off = row * n;
+                for col in 0..n {
+                    out_j[off + col] = phys_j[off + col] * x_cur[col];
+                }
+            }
+        } else {
+            out_j.copy_from_slice(phys_j);
+        }
+    };
+
+    build_work_jac(&x, &jacobian, &mut scaled_jac);
     let mut cost = config
         .norm
-        .grad_hess_into(&residual, &jacobian, n, &mut grad, &mut hess)?;
+        .grad_hess_into(&residual, &scaled_jac, n, &mut grad, &mut hess)?;
     let initial_cost = cost;
 
     let mut lambda = config.initial_lambda;
     let mut nu = 2.0_f64;
     let mut iterations = 0usize;
     let mut accepted_steps = 0usize;
-    let mut pg_inf = projected_gradient_inf(&x, &grad, lower, upper);
+    let mut pg_inf = if log_space {
+        let mut g_phys = vec![0.0_f64; n];
+        for i in 0..n {
+            g_phys[i] = grad[i] / x[i];
+        }
+        projected_gradient_inf(&x, &g_phys, lower, upper)
+    } else {
+        projected_gradient_inf(&x, &grad, lower, upper)
+    };
     let mut status = LeastSquaresStatus::MaxIterations;
+    let mut trace = if config.record_trace {
+        vec![IterLog {
+            iteration: 0,
+            x: x.clone(),
+            cost,
+            reduction: 0.0,
+            lambda,
+            projected_grad_inf: pg_inf,
+            step_inf: 0.0,
+        }]
+    } else {
+        Vec::new()
+    };
 
     if pg_inf <= config.grad_tol {
         status = LeastSquaresStatus::GradientConverged;
@@ -1164,45 +1866,66 @@ where
             jacobian,
             cost,
             initial_cost,
+            initial_condition_number,
+            max_jacobian_fd_error,
             projected_grad_inf: pg_inf,
             final_lambda: lambda,
             iterations,
             accepted_steps,
             residual_evals: 0,
             jacobian_evals,
+            trace,
             status,
         });
     }
+
+    let qp_opts = BoxQpOptions {
+        max_iter: config.max_qp_iters.max(1),
+        min_grad_sq: 1.0e-28,
+        min_pivot: 1.0e-30,
+        ..BoxQpOptions::default()
+    };
 
     for iter in 0..config.max_iters {
         iterations = iter + 1;
 
         match config.scaling {
             ParameterScaling::None => diag_scale_sq.fill(1.0),
-            ParameterScaling::JacobianColumnNorm => {
+            ParameterScaling::JacobianColumnNorm | ParameterScaling::LogSpace => {
                 for col in 0..n {
                     let mut col_sq = 0.0;
                     for row in 0..m {
-                        let v = jacobian[row * n + col];
+                        let v = scaled_jac[row * n + col];
                         col_sq += v * v;
                     }
-                    // Keep scale bounded away from zero so nullspace directions still get damped.
-                    diag_scale_sq[col] = col_sq.max(NORM_TINY * NORM_TINY);
+                    // Keep scale bounded away from zero so nullspace directions stay strictly SPD
+                    // across the full lambda range [1e-12, 1e12] inside solve_box_qp (min_pivot = 1e-30).
+                    diag_scale_sq[col] = col_sq.max(NORM_TINY);
                 }
             }
         }
 
         for i in 0..n {
-            step_lo[i] = if lower[i].is_finite() {
-                lower[i] - x[i]
+            if log_space {
+                let u_i = det::ln(x[i]);
+                step_lo[i] = det::ln(lower[i]) - u_i;
+                step_hi[i] = if upper[i].is_finite() {
+                    det::ln(upper[i]) - u_i
+                } else {
+                    f64::INFINITY
+                };
             } else {
-                f64::NEG_INFINITY
-            };
-            step_hi[i] = if upper[i].is_finite() {
-                upper[i] - x[i]
-            } else {
-                f64::INFINITY
-            };
+                step_lo[i] = if lower[i].is_finite() {
+                    lower[i] - x[i]
+                } else {
+                    f64::NEG_INFINITY
+                };
+                step_hi[i] = if upper[i].is_finite() {
+                    upper[i] - x[i]
+                } else {
+                    f64::INFINITY
+                };
+            }
         }
 
         let mut step_accepted = false;
@@ -1215,24 +1938,37 @@ where
             }
 
             step.fill(0.0);
-            let solved = solve_small_box_qp(
+            let qp_res = solve_box_qp(
                 &damped_hess,
                 &grad,
-                &step_lo,
-                &step_hi,
-                n,
-                config.max_qp_iters,
+                Some(&step_lo),
+                Some(&step_hi),
+                qp_opts,
                 &mut step,
+                &mut qp_ws,
+            );
+            let solved = matches!(
+                qp_res,
+                Ok(ref rep) if !matches!(rep.status, BoxQpStatus::NotSpd | BoxQpStatus::NoDescent)
             );
 
             if solved {
                 let mut step_inf = 0.0_f64;
                 let mut x_inf = 0.0_f64;
                 for i in 0..n {
-                    x_trial[i] = (x[i] + step[i]).clamp(lower[i], upper[i]);
-                    step[i] = x_trial[i] - x[i];
-                    step_inf = step_inf.max(step[i].abs());
-                    x_inf = x_inf.max(x[i].abs());
+                    if log_space {
+                        step[i] = step[i].clamp(step_lo[i], step_hi[i]);
+                        let u_new = det::ln(x[i]) + step[i];
+                        x_trial[i] = det::exp(u_new).clamp(lower[i], upper[i]);
+                        let dx_i = x_trial[i] - x[i];
+                        step_inf = step_inf.max(dx_i.abs());
+                        x_inf = x_inf.max(x[i].abs());
+                    } else {
+                        x_trial[i] = (x[i] + step[i]).clamp(lower[i], upper[i]);
+                        step[i] = x_trial[i] - x[i];
+                        step_inf = step_inf.max(step[i].abs());
+                        x_inf = x_inf.max(x[i].abs());
+                    }
                 }
 
                 if step_inf == 0.0 {
@@ -1255,7 +1991,7 @@ where
                 let pred = -(g_dot_p + 0.5 * p_h_p);
 
                 if pred > 0.0 {
-                    let r_trial = residual_fn(&x_trial)?;
+                    let r_trial = eval_single(&x_trial, batch_fn)?;
                     if r_trial.len() != m {
                         return Err(SysidError::ResidualLengthChanged {
                             expected: m,
@@ -1279,13 +2015,33 @@ where
                         lambda = (lambda * factor).clamp(config.min_lambda, config.max_lambda);
                         nu = 2.0;
 
-                        jacobian_eval(&x, &residual, &mut jacobian, residual_fn)?;
+                        jacobian_eval(&x, &residual, &mut jacobian, batch_fn)?;
                         jacobian_evals += 1;
+                        build_work_jac(&x, &jacobian, &mut scaled_jac);
                         let _ = config
                             .norm
-                            .grad_hess_into(&residual, &jacobian, n, &mut grad, &mut hess)?;
-                        pg_inf = projected_gradient_inf(&x, &grad, lower, upper);
+                            .grad_hess_into(&residual, &scaled_jac, n, &mut grad, &mut hess)?;
+                        pg_inf = if log_space {
+                            let mut g_phys = vec![0.0_f64; n];
+                            for i in 0..n {
+                                g_phys[i] = grad[i] / x[i];
+                            }
+                            projected_gradient_inf(&x, &g_phys, lower, upper)
+                        } else {
+                            projected_gradient_inf(&x, &grad, lower, upper)
+                        };
                         step_accepted = true;
+                        if config.record_trace {
+                            trace.push(IterLog {
+                                iteration: iterations,
+                                x: x.clone(),
+                                cost,
+                                reduction: actual,
+                                lambda,
+                                projected_grad_inf: pg_inf,
+                                step_inf,
+                            });
+                        }
 
                         if pg_inf <= config.grad_tol {
                             converged_inside = Some(LeastSquaresStatus::GradientConverged);
@@ -1323,171 +2079,181 @@ where
         jacobian,
         cost,
         initial_cost,
+        initial_condition_number,
+        max_jacobian_fd_error,
         projected_grad_inf: pg_inf,
         final_lambda: lambda,
         iterations,
         accepted_steps,
         residual_evals: 0,
         jacobian_evals,
+        trace,
         status,
     })
 }
 
-/// Deterministic projected-Newton box-QP solver for
-/// `min_{lb <= p <= ub} 0.5 p^T A p + g^T p` with symmetric positive-definite `A`.
-///
-/// Returns `true` if the reduced Cholesky factorization succeeded on every visited free set.
-fn solve_small_box_qp(
-    a: &[f64],
-    g: &[f64],
-    lb: &[f64],
-    ub: &[f64],
-    n: usize,
-    max_iters: usize,
-    p: &mut [f64],
-) -> bool {
-    for i in 0..n {
-        p[i] = p[i].clamp(lb[i], ub[i]);
+/// Pure-Rust deterministic Lanczos approximation of `ln(Gamma(z))` for `z > 0`
+/// (accuracy `< 1e-13`, zero `.mul_add`).
+fn ln_gamma_pos(z: f64) -> f64 {
+    const G: f64 = 7.0;
+    const COEFFS: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if z < 0.5 {
+        let sin_pz = det::sin(core::f64::consts::PI * z);
+        det::ln(core::f64::consts::PI / sin_pz) - ln_gamma_pos(1.0 - z)
+    } else {
+        let zm1 = z - 1.0;
+        let mut x = COEFFS[0];
+        for (i, &c) in COEFFS.iter().enumerate().skip(1) {
+            x += c / (zm1 + (i as f64));
+        }
+        let t = zm1 + G + 0.5;
+        0.5 * det::ln(2.0 * core::f64::consts::PI) + (zm1 + 0.5) * det::ln(t) - t + det::ln(x)
     }
-    let mut grad = vec![0.0; n];
-    let mut free_idx = Vec::with_capacity(n);
-    let mut sub_a = Vec::with_capacity(n * n);
-    let mut sub_rhs = Vec::with_capacity(n);
-    let mut sub_sol = Vec::with_capacity(n);
-    let mut dir = vec![0.0; n];
-    let mut cand = vec![0.0; n];
-
-    let eval_quad = |x: &[f64]| -> f64 {
-        let mut q = 0.0;
-        for i in 0..n {
-            let mut ax_i = 0.0;
-            for j in 0..n {
-                ax_i += a[i * n + j] * x[j];
-            }
-            q += 0.5 * x[i] * ax_i + g[i] * x[i];
-        }
-        q
-    };
-
-    for _ in 0..max_iters.max(1) {
-        for i in 0..n {
-            let mut ax_i = 0.0;
-            for j in 0..n {
-                ax_i += a[i * n + j] * p[j];
-            }
-            grad[i] = ax_i + g[i];
-        }
-
-        // Identify active-bound indices vs free indices.
-        free_idx.clear();
-        let mut pg_inf = 0.0_f64;
-        for i in 0..n {
-            let at_lo = lb[i].is_finite() && p[i] <= lb[i] + 1.0e-14 * lb[i].abs().max(1.0);
-            let at_hi = ub[i].is_finite() && p[i] >= ub[i] - 1.0e-14 * ub[i].abs().max(1.0);
-            let clamped = (at_lo && grad[i] >= 0.0) || (at_hi && grad[i] <= 0.0);
-            if !clamped {
-                free_idx.push(i);
-                pg_inf = pg_inf.max(grad[i].abs());
-            }
-        }
-
-        if free_idx.is_empty() || pg_inf <= 1.0e-14 {
-            return true;
-        }
-
-        let nf = free_idx.len();
-        sub_a.resize(nf * nf, 0.0);
-        sub_rhs.resize(nf, 0.0);
-        sub_sol.resize(nf, 0.0);
-
-        for (ri, &i) in free_idx.iter().enumerate() {
-            sub_rhs[ri] = -grad[i];
-            for (ci, &j) in free_idx.iter().enumerate() {
-                sub_a[ri * nf + ci] = a[i * n + j];
-            }
-        }
-
-        if !cholesky_solve_in_place(&mut sub_a, &sub_rhs, nf, &mut sub_sol) {
-            return false;
-        }
-
-        dir.fill(0.0);
-        for (ri, &i) in free_idx.iter().enumerate() {
-            dir[i] = sub_sol[ri];
-        }
-
-        let base_val = eval_quad(p);
-        let mut alpha = 1.0_f64;
-        let mut improved = false;
-        for _ in 0..32 {
-            for i in 0..n {
-                cand[i] = (p[i] + alpha * dir[i]).clamp(lb[i], ub[i]);
-            }
-            let cand_val = eval_quad(&cand);
-            if cand_val < base_val {
-                p.copy_from_slice(&cand);
-                improved = true;
-                break;
-            }
-            alpha *= 0.5;
-        }
-        if !improved {
-            // Check exact full step in case we are already at the boundary minimum.
-            for i in 0..n {
-                cand[i] = (p[i] + dir[i]).clamp(lb[i], ub[i]);
-            }
-            if eval_quad(&cand) <= base_val {
-                p.copy_from_slice(&cand);
-            }
-            return true;
-        }
-    }
-
-    true
 }
 
-/// Dense symmetric positive-definite Cholesky `L L^T x = b` in-place on `a` (`n × n`).
-fn cholesky_solve_in_place(a: &mut [f64], b: &[f64], n: usize, out: &mut [f64]) -> bool {
-    for i in 0..n {
-        for j in 0..=i {
-            let mut sum = a[i * n + j];
-            for k in 0..j {
-                sum -= a[i * n + k] * a[j * n + k];
-            }
-            if i == j {
-                if !sum.is_finite() || sum <= CHOL_PIVOT_TINY {
-                    return false;
-                }
-                a[i * n + i] = det::sqrt(sum);
-            } else {
-                a[i * n + j] = sum / a[j * n + j];
-            }
+/// Lentz continued-fraction evaluation for regularized incomplete beta `I_x(a, b)`.
+fn betacf(a: f64, b: f64, x: f64) -> f64 {
+    const MAX_IT: usize = 200;
+    const EPS: f64 = 3.0e-15;
+    const FPMIN: f64 = 1.0e-300;
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0_f64;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < FPMIN {
+        d = FPMIN;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..=MAX_IT {
+        let mf = m as f64;
+        let m2 = 2.0 * mf;
+        let aa_even = mf * (b - mf) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa_even * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa_even / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+
+        let aa_odd = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa_odd * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa_odd / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() <= EPS {
+            break;
         }
     }
-    // Forward substitution L y = b.
-    for i in 0..n {
-        let mut sum = b[i];
-        for k in 0..i {
-            sum -= a[i * n + k] * out[k];
-        }
-        out[i] = sum / a[i * n + i];
+    h
+}
+
+/// Regularized incomplete beta function `I_x(a, b)` for `x in [0, 1]`, `a > 0, b > 0`.
+fn regularized_incomplete_beta(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
     }
-    // Backward substitution L^T x = y.
-    for i in (0..n).rev() {
-        let mut sum = out[i];
-        for k in (i + 1)..n {
-            sum -= a[k * n + i] * out[k];
-        }
-        out[i] = sum / a[i * n + i];
+    if x >= 1.0 {
+        return 1.0;
     }
-    out.iter().all(|v| v.is_finite())
+    let ln_bt = ln_gamma_pos(a + b) - ln_gamma_pos(a) - ln_gamma_pos(b)
+        + a * det::ln(x)
+        + b * det::ln(1.0 - x);
+    let bt = det::exp(ln_bt);
+    if x < (a + 1.0) / (a + b + 2.0) {
+        bt * betacf(a, b, x) / a
+    } else {
+        1.0 - bt * betacf(b, a, 1.0 - x) / b
+    }
+}
+
+/// Exact two-sided Student-`t` critical value `t_{dof, (1 + confidence_level)/2}` for
+/// `dof >= 1` and `confidence_level in (0, 1)` (pure Rust, `< 1e-10` accuracy).
+///
+/// For `dof = 1` (Cauchy) and `dof = 2` uses exact closed-form inverses; for `dof >= 3`
+/// solves `I_{dof / (dof + t^2)}(dof / 2, 1 / 2) = 1 - confidence_level` via monotone
+/// bracketed bisection/secant.
+///
+/// # Errors
+/// Refuses `dof == 0` or `confidence_level` outside `(0, 1)`.
+pub fn student_t_critical(dof: usize, confidence_level: f64) -> Result<f64, SysidError> {
+    if dof == 0 {
+        return Err(SysidError::InvalidParameter {
+            field: "dof",
+            value: 0.0,
+        });
+    }
+    if !confidence_level.is_finite() || !(confidence_level > 0.0 && confidence_level < 1.0) {
+        return Err(SysidError::InvalidParameter {
+            field: "confidence_level",
+            value: confidence_level,
+        });
+    }
+    let alpha = 1.0 - confidence_level;
+    if dof == 1 {
+        return Ok(det::tan(core::f64::consts::FRAC_PI_2 * confidence_level));
+    }
+    if dof == 2 {
+        let p = 0.5 * (1.0 + confidence_level);
+        return Ok((2.0 * p - 1.0) / det::sqrt(2.0 * p * (1.0 - p)));
+    }
+    let a = 0.5 * (dof as f64);
+    let b = 0.5_f64;
+    // Solve I_x(a, b) = alpha for x = dof / (dof + t^2) in (0, 1).
+    // Note I_x(a, b) is strictly increasing in x.
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    for _ in 0..80 {
+        let mid = 0.5 * (lo + hi);
+        let val = regularized_incomplete_beta(a, b, mid);
+        if val < alpha {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        if (hi - lo) <= 1.0e-15 * hi.max(1.0e-30) {
+            break;
+        }
+    }
+    let x = 0.5 * (lo + hi);
+    Ok(det::sqrt((dof as f64) * (1.0 - x) / x))
 }
 
 /// Configuration for [`parameter_confidence_intervals`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConfidenceIntervalConfig {
-    /// Two-sided critical multiplier (default [`Z_SCORE_95`] for 95% confidence).
+    /// Two-sided normal critical multiplier used when `known_noise_variance.is_some()`
+    /// or `use_student_t == false` (default [`Z_SCORE_95`] for 95% confidence).
     pub z_score: f64,
+    /// Two-sided confidence level `(0, 1)` used to compute the exact Student-`t`
+    /// critical multiplier `t_{dof, (1 + confidence_level)/2}` when `use_student_t == true`
+    /// and `known_noise_variance.is_none()` (default `0.95`).
+    pub confidence_level: f64,
+    /// Use exact Student-`t` quantiles for estimated residual variance (`known_noise_variance == None`,
+    /// default `true`). Falls back to `z_score` when `known_noise_variance` is supplied.
+    pub use_student_t: bool,
     /// Relative eigenvalue threshold `λ_i <= eig_rel_tol * max(λ)` defining the
     /// unidentifiable nullspace of `Jᵀ J` (default `1e-10`).
     pub eig_rel_tol: f64,
@@ -1503,6 +2269,8 @@ impl Default for ConfidenceIntervalConfig {
     fn default() -> Self {
         Self {
             z_score: Z_SCORE_95,
+            confidence_level: 0.95,
+            use_student_t: true,
             eig_rel_tol: 1.0e-10,
             nullspace_loading_tol: 0.1,
             known_noise_variance: None,
@@ -1510,26 +2278,142 @@ impl Default for ConfidenceIntervalConfig {
     }
 }
 
-/// Asymptotic covariance, identifiability flags, and confidence half-widths for
-/// identified parameters.
+/// Asymptotic covariance, correlation, identifiability flags, and Student-`t` / normal
+/// confidence half-widths for identified parameters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfidenceIntervalReport {
     /// Estimated (or provided) scalar residual variance `s²`.
     pub residual_variance: f64,
     /// Residual degrees of freedom `m.saturating_sub(n)`.
     pub degrees_of_freedom: usize,
+    /// Critical multiplier actually applied to `subspace_std_err` (`t_{dof, (1+p)/2}` or `z_score`).
+    pub critical_value: f64,
     /// Eigenvalues of `Jᵀ J` sorted in descending order.
     pub eigenvalues: Vec<f64>,
+    /// Condition number `λ_max / λ_min` of `Jᵀ J` (`f64::INFINITY` if singular).
+    pub condition_number: f64,
     /// Number of eigenvalues at or below the identifiability threshold.
     pub nullspace_dim: usize,
     /// Per-parameter identifiability flag (`false` if parameter loads onto any nullspace mode).
     pub identifiable: Vec<bool>,
     /// Per-parameter standard error projected onto the identifiable eigenspace (`sqrt(Cov_pinv[j, j])`).
     pub subspace_std_err: Vec<f64>,
-    /// Per-parameter confidence interval half-width (`z_score * std_err`, or `f64::INFINITY` if unidentifiable).
+    /// Per-parameter confidence interval half-width (`critical_value * std_err`, or `f64::INFINITY` if unidentifiable).
     pub half_widths: Vec<f64>,
     /// Row-major `n × n` identifiable-subspace covariance matrix `s² (Jᵀ J)⁺`.
     pub covariance: Vec<f64>,
+    /// Row-major `n × n` parameter correlation matrix `Cov[i,j] / sqrt(Cov[i,i] * Cov[j,j])`
+    /// (`0.0` where variance is zero, matching MuJoCo `covariance.py::_compute_correlation`).
+    pub correlation: Vec<f64>,
+}
+
+/// Severity level for automated identification diagnostic insights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SysidInsightSeverity {
+    /// Healthy identification summary (no bound hits or degeneracies).
+    Info,
+    /// Actionable warning (bound hit, high collinearity, nullspace, or ill-conditioning).
+    Warning,
+}
+
+/// Structured automated diagnostic finding (MuJoCo `sysid/report/sections/insights.py`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SysidInsight {
+    /// Severity level.
+    pub severity: SysidInsightSeverity,
+    /// Short machine-friendly category title.
+    pub title: String,
+    /// Human-readable actionable diagnostic message.
+    pub message: String,
+}
+
+/// Generate automated bound-hit, identifiability, and correlation insights for an
+/// identification result (matching MuJoCo `AutomatedInsights` plus collinearity checks).
+#[must_use]
+pub fn generate_sysid_insights(
+    parameter_names: &[String],
+    x: &[f64],
+    lower: &[f64],
+    upper: &[f64],
+    ci: Option<&ConfidenceIntervalReport>,
+) -> Vec<SysidInsight> {
+    let n = x.len().min(parameter_names.len()).min(lower.len()).min(upper.len());
+    let mut insights = Vec::new();
+    for i in 0..n {
+        let val = x[i];
+        let lb = lower[i];
+        let ub = upper[i];
+        let name = &parameter_names[i];
+        if lb.is_finite() && ub.is_finite() && ub > lb {
+            let rng = (ub - lb).max(1.0e-9);
+            let thresh = (rng * 1.0e-3).max(1.0e-8);
+            if (val - lb).abs() < thresh {
+                insights.push(SysidInsight {
+                    severity: SysidInsightSeverity::Warning,
+                    title: "Lower Bound Hit".to_string(),
+                    message: format!("Parameter {name} ({val:.4e}) is at its lower bound ({lb:.4e})."),
+                });
+            } else if (val - ub).abs() < thresh {
+                insights.push(SysidInsight {
+                    severity: SysidInsightSeverity::Warning,
+                    title: "Upper Bound Hit".to_string(),
+                    message: format!("Parameter {name} ({val:.4e}) is at its upper bound ({ub:.4e})."),
+                });
+            }
+        } else if lb.is_finite() && (val - lb).abs() < 1.0e-8 {
+            insights.push(SysidInsight {
+                severity: SysidInsightSeverity::Warning,
+                title: "Lower Bound Hit".to_string(),
+                message: format!("Parameter {name} ({val:.4e}) is at its lower bound ({lb:.4e})."),
+            });
+        } else if ub.is_finite() && (val - ub).abs() < 1.0e-8 {
+            insights.push(SysidInsight {
+                severity: SysidInsightSeverity::Warning,
+                title: "Upper Bound Hit".to_string(),
+                message: format!("Parameter {name} ({val:.4e}) is at its upper bound ({ub:.4e})."),
+            });
+        }
+    }
+    if let Some(report) = ci {
+        for i in 0..n.min(report.identifiable.len()) {
+            if !report.identifiable[i] {
+                insights.push(SysidInsight {
+                    severity: SysidInsightSeverity::Warning,
+                    title: "Unidentifiable Parameter".to_string(),
+                    message: format!(
+                        "Parameter {} loads onto the nullspace of J^T J (nullspace_dim={}).",
+                        parameter_names[i], report.nullspace_dim
+                    ),
+                });
+            }
+        }
+        if report.correlation.len() == n * n {
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    let rho = report.correlation[i * n + j];
+                    if rho.is_finite() && rho.abs() > 0.95 {
+                        insights.push(SysidInsight {
+                            severity: SysidInsightSeverity::Warning,
+                            title: "High Parameter Correlation".to_string(),
+                            message: format!(
+                                "Parameters {} and {} are strongly correlated (rho={rho:.4}).",
+                                parameter_names[i], parameter_names[j]
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if insights.is_empty() {
+        insights.push(SysidInsight {
+            severity: SysidInsightSeverity::Info,
+            title: "No Issues Detected".to_string(),
+            message: "All parameters lie strictly inside bounds with well-conditioned covariance."
+                .to_string(),
+        });
+    }
+    insights
 }
 
 /// Compute asymptotic parameter covariance, identifiability diagnostics, and
@@ -1680,6 +2564,19 @@ pub fn parameter_confidence_intervals(
         }
     }
 
+    let critical_value = if config.known_noise_variance.is_none() && config.use_student_t {
+        student_t_critical(dof, config.confidence_level)?
+    } else {
+        config.z_score
+    };
+
+    let eig_min = eigenvalues.last().copied().unwrap_or(0.0);
+    let condition_number = if eig_max <= 0.0 || eig_min <= 1.0e-30 * eig_max {
+        f64::INFINITY
+    } else {
+        eig_max / eig_min
+    };
+
     let mut subspace_std_err = vec![0.0; n_params];
     let mut half_widths = vec![0.0; n_params];
     for j in 0..n_params {
@@ -1687,21 +2584,35 @@ pub fn parameter_confidence_intervals(
         let se = det::sqrt(var_j);
         subspace_std_err[j] = se;
         half_widths[j] = if identifiable[j] {
-            config.z_score * se
+            critical_value * se
         } else {
             f64::INFINITY
         };
     }
 
+    let mut correlation = vec![0.0_f64; n_params * n_params];
+    for i in 0..n_params {
+        let si = subspace_std_err[i];
+        for j in 0..n_params {
+            let denom = si * subspace_std_err[j];
+            if denom > 0.0 {
+                correlation[i * n_params + j] = (covariance[i * n_params + j] / denom).clamp(-1.0, 1.0);
+            }
+        }
+    }
+
     Ok(ConfidenceIntervalReport {
         residual_variance,
         degrees_of_freedom: dof,
+        critical_value,
         eigenvalues,
+        condition_number,
         nullspace_dim,
         identifiable,
         subspace_std_err,
         half_widths,
         covariance,
+        correlation,
     })
 }
 
@@ -2165,5 +3076,137 @@ mod tests {
         assert!((report.x[0] - 1.0).abs() < 1.0e-11, "x0={}", report.x[0]);
         assert!((report.x[1] + 1.5).abs() < 1.0e-11, "x1={}", report.x[1]);
         assert!(report.projected_grad_inf < 1.0e-11);
+    }
+
+    #[test]
+    fn s1_nov2026_fixes_5babbee_dfd93c9_79b8cc5_and_split_chunks() {
+        // 1. 5babbee: zero measured channel retains unscaled finite residual (no NaN / div0).
+        let meas = TimeSeries::from_rows(vec![0.0, 0.1], &[[0.0, 1.0], [0.0, 3.0]]).unwrap();
+        let res = vec![2.0, 2.0, 2.0, 6.0];
+        let norm_res = normalize_residual_by_measured(&res, &meas).unwrap();
+        assert_eq!(norm_res[0], 2.0);
+        assert_eq!(norm_res[2], 2.0);
+        let expected_scale = det::sqrt(1.0 + 9.0) / det::sqrt(2.0);
+        assert!((norm_res[1] - 2.0 / expected_scale).abs() < 1.0e-14);
+        assert!((norm_res[3] - 6.0 / expected_scale).abs() < 1.0e-14);
+
+        // 2. dfd93c9: resample_by_dt(0.1) on [0.0, 0.3] returns exact 4 samples [0.0, 0.1, 0.2, 0.3],
+        //    even when endpoint has +1 ULP IEEE-754 representation error.
+        let ts_exact = TimeSeries::from_rows(vec![0.0, 0.3], &[[0.0], [3.0]]).unwrap();
+        let r_exact = ts_exact.resample_by_dt(0.1).unwrap();
+        assert_eq!(r_exact.len(), 4);
+        assert!((r_exact.times()[3] - 0.3).abs() < 1.0e-15);
+
+        let ts_ulp = TimeSeries::from_rows(vec![0.0, 0.300_000_000_000_000_04], &[[0.0], [3.0]]).unwrap();
+        let r_ulp = ts_ulp.resample_by_dt(0.1).unwrap();
+        assert_eq!(r_ulp.len(), 4, "dfd93c9 ULP overshoot must not add a 5th sample");
+
+        // 3. 79b8cc5: unused high-delay rule must NOT clip active sensor window!
+        let xform = ChannelSignalTransform::new()
+            .with_delay("unused_lidar_*", 0.45, 0.0, 0.5)
+            .with_delay("enc_*", 0.01, -0.02, 0.03);
+        let (min_d, max_d) = xform.active_delay_bounds(&["enc_0", "imu_0"]).unwrap();
+        assert_eq!(min_d, -0.02);
+        assert_eq!(max_d, 0.03);
+
+        // Overridden rule also does not leak old wider bounds.
+        let xform_override = ChannelSignalTransform::new()
+            .with_delay("enc_*", 0.1, -0.4, 0.4)
+            .with_delay("enc_0", 0.005, -0.01, 0.02);
+        let (min_o, max_o) = xform_override.active_delay_bounds(&["enc_0"]).unwrap();
+        assert_eq!(min_o, -0.01);
+        assert_eq!(max_o, 0.02);
+
+        // 4. split_chunks: 100 samples split into 4 non-overlapping chunks of 25.
+        let times: Vec<f64> = (0..100).map(|k| k as f64 * 0.01).collect();
+        let data: Vec<f64> = (0..100).map(|k| k as f64).collect();
+        let ts100 = TimeSeries::from_flat(times, data, 1).unwrap();
+        let chunks = ts100.split_chunks(25).unwrap();
+        assert_eq!(chunks.len(), 4);
+        assert_eq!(chunks[0].len(), 25);
+        assert_eq!(chunks[3].row(24)[0], 99.0);
+    }
+
+    #[test]
+    fn s1_logspace_batched_student_t_correlation_and_automated_insights() {
+        // Exact Student-t 95% two-sided quantiles against textbook tables:
+        // dof=1: 12.7062047364, dof=2: 4.3026527299, dof=5: 2.5705818356,
+        // dof=10: 2.2281388520, dof=30: 2.0422724563, dof=10000: ~1.9602.
+        assert!((student_t_critical(1, 0.95).unwrap() - 12.706_204_736_4).abs() < 1.0e-8);
+        assert!((student_t_critical(2, 0.95).unwrap() - 4.302_652_729_9).abs() < 1.0e-8);
+        assert!((student_t_critical(5, 0.95).unwrap() - 2.570_581_835_6).abs() < 1.0e-8);
+        assert!((student_t_critical(10, 0.95).unwrap() - 2.228_138_852_0).abs() < 1.0e-8);
+        assert!((student_t_critical(30, 0.95).unwrap() - 2.042_272_456_3).abs() < 1.0e-8);
+        assert!((student_t_critical(10_000, 0.95).unwrap() - Z_SCORE_95).abs() < 3.0e-4);
+
+        // Multi-decade positive parameters solved cleanly with LogSpace + move_off_bounds + trace
+        // + exact 0-ULP parity between least_squares_box and least_squares_box_batched.
+        let true_x = [1.0e-3_f64, 5.0e3_f64];
+        let x0 = [1.0e-4, 5.0e2]; // starts right on lower bound for x0!
+        let lower = [1.0e-4, 1.0e1];
+        let upper = [1.0e-1, 1.0e5];
+        let cfg = LeastSquaresConfig {
+            scaling: ParameterScaling::LogSpace,
+            move_off_bounds: true,
+            record_trace: true,
+            grad_tol: 1.0e-10,
+            step_tol: 1.0e-12,
+            cost_tol: 1.0e-15,
+            ..LeastSquaresConfig::default()
+        };
+        let eval_res = |p: &[f64]| -> Result<Vec<f64>, SysidError> {
+            let mut r = Vec::with_capacity(12);
+            for k in 1..=12 {
+                let t = k as f64 * 0.1;
+                let y_pred = p[0] * 1.0e3 * (2.0 * t).sin() + (p[1] / 1.0e3) * (3.0 * t).cos();
+                let y_true =
+                    true_x[0] * 1.0e3 * (2.0 * t).sin() + (true_x[1] / 1.0e3) * (3.0 * t).cos();
+                r.push(y_pred - y_true);
+            }
+            Ok(r)
+        };
+        let rep_seq = least_squares_box(&x0, &lower, &upper, &cfg, eval_res).unwrap();
+        let rep_bat = least_squares_box_batched(&x0, &lower, &upper, &cfg, |batch| {
+            batch.iter().map(|p| eval_res(p)).collect()
+        })
+        .unwrap();
+        assert_eq!(rep_seq.x, rep_bat.x, "batched LM must match sequential 0-ULP");
+        assert!((rep_seq.x[0] - true_x[0]).abs() < 1.0e-11);
+        assert!((rep_seq.x[1] - true_x[1]).abs() < 1.0e-6);
+        assert!(rep_seq.initial_condition_number.is_finite());
+        assert!(!rep_seq.trace.is_empty());
+
+        // Check derivatives verification + bound-hit insight + correlation matrix.
+        let cfg_chk = LeastSquaresConfig {
+            check_derivatives: true,
+            ..LeastSquaresConfig::default()
+        };
+        let rep_jac = least_squares_box_with_jac(
+            &[-0.5, 4.0],
+            &[-1.0, -2.0],
+            &[1.0, 5.0],
+            &cfg_chk,
+            |p| Ok(vec![p[0] - 2.0, p[1] + 3.0, p[0] + p[1] - 1.0, 0.5 * p[0] - p[1]]),
+            |_p, _r| Ok(vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.5, -1.0]),
+        )
+        .unwrap();
+        assert!(rep_jac.max_jacobian_fd_error.unwrap() < 1.0e-8);
+        let ci = parameter_confidence_intervals(
+            &rep_jac.jacobian,
+            &rep_jac.residual,
+            2,
+            &ConfidenceIntervalConfig::default(),
+        )
+        .unwrap();
+        assert!((ci.critical_value - student_t_critical(2, 0.95).unwrap()).abs() < 1.0e-12);
+        assert_eq!(ci.correlation.len(), 4);
+        assert!((ci.correlation[0] - 1.0).abs() < 1.0e-12);
+        assert!((ci.correlation[3] - 1.0).abs() < 1.0e-12);
+        let names = vec!["p0".to_string(), "p1".to_string()];
+        let insights = generate_sysid_insights(&names, &rep_jac.x, &[-1.0, -2.0], &[1.0, 5.0], Some(&ci));
+        assert!(
+            insights.iter().any(|ins| ins.title == "Upper Bound Hit" && ins.message.contains("p0")),
+            "expected Upper Bound Hit insight for p0, got {insights:?}"
+        );
     }
 }

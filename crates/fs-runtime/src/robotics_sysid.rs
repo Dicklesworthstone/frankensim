@@ -28,20 +28,25 @@
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use fs_control::drivetrain::DrivetrainSpec;
+use fs_exec::hybrid_pool::{MAX_HYBRID_WORK_THREADS, parallel_for_steal};
 use fs_ga::{Mat3, Vec3};
 use fs_io::mjcf::{MjcfActuator, MjcfActuatorKind};
 use fs_math::det;
+use fs_mbd::articulated::tendon::{TendonSpec, TendonSpringLaw};
 use fs_mbd::articulated::{ArticulatedError, ArticulatedModel, Link, SpatialInertia};
 pub use fs_opt::pseudo_inertia::{
     LogCholeskyInertia, PseudoInertiaBoundsSpec, PseudoInertiaError, RigidBodyInertia,
 };
 pub use fs_opt::sysid::{
-    ConfidenceIntervalConfig, ConfidenceIntervalReport, FiniteDiffMode, LeastSquaresConfig,
-    LeastSquaresReport, LeastSquaresStatus, ParameterScaling, ResidualNorm, SysidError, TimeSeries,
-    apply_delayed_ts_window, least_squares_box, parameter_confidence_intervals,
+    ChannelAffineRule, ChannelDelayRule, ChannelSignalTransform, ConfidenceIntervalConfig,
+    ConfidenceIntervalReport, FiniteDiffMode, IterLog, LeastSquaresConfig, LeastSquaresReport,
+    LeastSquaresStatus, ParameterScaling, ResidualNorm, SysidError, SysidInsight,
+    SysidInsightSeverity, TimeSeries, apply_delayed_ts_window, generate_sysid_insights,
+    least_squares_box, least_squares_box_batched, normalize_residual_by_measured,
+    normalize_residual_by_measured_into, parameter_confidence_intervals, student_t_critical,
 };
 
 use crate::robotics_import::{
@@ -82,6 +87,11 @@ pub enum RoboticsSysidError {
         /// Referenced drivetrain index.
         drivetrain_index: usize,
     },
+    /// Out-of-range tendon index referenced by a tendon [`SysidTarget`].
+    UnknownTendon {
+        /// Referenced tendon index.
+        tendon_index: usize,
+    },
     /// Invalid configuration, duplicate delay target, or malformed bounds.
     InvalidConfig {
         /// Human-readable reason.
@@ -110,6 +120,12 @@ impl fmt::Display for RoboticsSysidError {
                 write!(
                     f,
                     "sysid target references unknown drivetrain index {drivetrain_index}"
+                )
+            }
+            Self::UnknownTendon { tendon_index } => {
+                write!(
+                    f,
+                    "sysid target references unknown tendon index {tendon_index}"
                 )
             }
             Self::InvalidConfig { detail } => write!(f, "invalid robotics sysid config: {detail}"),
@@ -270,6 +286,73 @@ pub enum SysidTarget {
         /// Inclusive strictly positive box bounds `[min_kt, max_kt]`.
         bounds: [f64; 2],
     },
+    /// Continuous per-channel sensor readout delay `delay_s` (`y_pred(t) = sim(t - delay_s)`).
+    SensorDelay {
+        /// Observation channel index (`0..obs_dim`).
+        channel_index: usize,
+        /// Initial guess `[s]` inside `bounds`.
+        initial_s: f64,
+        /// Inclusive box bounds `[min_delay_s, max_delay_s]`.
+        bounds: [f64; 2],
+    },
+    /// Per-channel multiplicative sensor readout gain (`y_pred = gain * sim + bias`).
+    SensorGain {
+        /// Observation channel index (`0..obs_dim`).
+        channel_index: usize,
+        /// Initial gain guess inside `bounds`.
+        initial: f64,
+        /// Inclusive box bounds `[min_gain, max_gain]`.
+        bounds: [f64; 2],
+    },
+    /// Per-channel additive sensor readout bias (`y_pred = gain * sim + bias`).
+    SensorBias {
+        /// Observation channel index (`0..obs_dim`).
+        channel_index: usize,
+        /// Initial bias guess inside `bounds`.
+        initial: f64,
+        /// Inclusive box bounds `[min_bias, max_bias]`.
+        bounds: [f64; 2],
+    },
+    /// Passive spring stiffness `[N/m]` on registered tendon `tendon_index` (`bounds[0] >= 0`).
+    TendonStiffness {
+        /// Registered tendon index (`0..scene.tendon_count()`).
+        tendon_index: usize,
+        /// Inclusive nonnegative box bounds `[min_k, max_k]`.
+        bounds: [f64; 2],
+    },
+    /// Passive viscous damping `[N·s/m]` on registered tendon `tendon_index` (`bounds[0] >= 0`).
+    TendonDamping {
+        /// Registered tendon index (`0..scene.tendon_count()`).
+        tendon_index: usize,
+        /// Inclusive nonnegative box bounds `[min_b, max_b]`.
+        bounds: [f64; 2],
+    },
+    /// Dry Coulomb `frictionloss` `[N]` on registered tendon `tendon_index` (`bounds[0] >= 0`).
+    TendonFrictionLoss {
+        /// Registered tendon index (`0..scene.tendon_count()`).
+        tendon_index: usize,
+        /// Inclusive nonnegative box bounds `[min_f, max_f]`.
+        bounds: [f64; 2],
+    },
+    /// Link mass `[kg]` plus 3D local center-of-mass `[cx, cy, cz]` `[m]` (4 scalar params).
+    LinkMassAndCom {
+        /// Surviving link name.
+        link_name: String,
+        /// Inclusive strictly positive mass bounds `[min_kg, max_kg]`.
+        mass_bounds: [f64; 2],
+        /// Inclusive local CoM box bounds `[[min_x, max_x], [min_y, max_y], [min_z, max_z]]`.
+        com_bounds: [[f64; 2]; 3],
+        /// Scale rotational inertia about CoM proportionally to `m / m_0`.
+        scale_inertia: bool,
+    },
+    /// Full 5-tuple anisotropic contact friction `[slide1, slide2, spin, roll1, roll2]`
+    /// on a named colliding `WorldGeom` (`bounds[k][0] >= 0`; equal bounds pin a component).
+    GeomFrictionTuple {
+        /// Colliding geom name from `scene.geom_id_by_name`.
+        geom_name: String,
+        /// Inclusive nonnegative box bounds for each of the 5 friction slots.
+        bounds: [[f64; 2]; 5],
+    },
 }
 
 /// Measured trajectory channels compared against simulated rollouts.
@@ -286,7 +369,73 @@ pub enum SysidObservation {
     Sensors,
 }
 
-/// Configuration for [`identify_robotics_scene`].
+/// One recorded experiment for multi-experiment / multiple-shooting system identification
+/// ([`identify_robotics_scene_multi`]).
+#[derive(Clone, Debug)]
+pub struct SysidExperiment {
+    /// Initial committed scene checkpoint for this experiment (used directly for single
+    /// shooting, and as the template checkpoint when `chunk_size` splits via `state_ts`).
+    pub initial_state: RoboticsSceneCheckpoint,
+    /// Control trajectory applied during rollout.
+    pub control_ts: TimeSeries,
+    /// Measured observation trajectory aligned with `RoboticsSysidConfig::observation`.
+    pub measured_ts: TimeSeries,
+    /// Optional full `[qpos | qvel]` state trajectory aligned with `measured_ts` timestamps,
+    /// required when `chunk_size` is `Some(...)` to initialize each multiple-shooting chunk.
+    pub state_ts: Option<TimeSeries>,
+    /// Optional multiple-shooting chunk size (`>= 2` samples per chunk). Splits `measured_ts`
+    /// into consecutive non-overlapping chunks initialized from `state_ts`, stabilizing
+    /// unstable systems such as inverted pendulums and legged bipeds.
+    pub chunk_size: Option<usize>,
+    /// Positive scalar residual weight for this experiment (default `1.0`).
+    pub weight: f64,
+    /// Normalize per-channel residuals by measured RMS `||y_c||_2 / sqrt(2)` with zero-channel
+    /// safety (`5babbee`, default `false`).
+    pub normalize_by_measured: bool,
+}
+
+impl SysidExperiment {
+    /// Create a standard single-shooting experiment with unit weight.
+    #[must_use]
+    pub fn single_shooting(
+        initial_state: RoboticsSceneCheckpoint,
+        control_ts: TimeSeries,
+        measured_ts: TimeSeries,
+    ) -> Self {
+        Self {
+            initial_state,
+            control_ts,
+            measured_ts,
+            state_ts: None,
+            chunk_size: None,
+            weight: 1.0,
+            normalize_by_measured: false,
+        }
+    }
+
+    /// Create a multiple-shooting experiment split into consecutive chunks of `chunk_size`
+    /// samples initialized from `state_ts` (`[qpos | qvel]`).
+    #[must_use]
+    pub fn multiple_shooting(
+        initial_state: RoboticsSceneCheckpoint,
+        control_ts: TimeSeries,
+        measured_ts: TimeSeries,
+        state_ts: TimeSeries,
+        chunk_size: usize,
+    ) -> Self {
+        Self {
+            initial_state,
+            control_ts,
+            measured_ts,
+            state_ts: Some(state_ts),
+            chunk_size: Some(chunk_size),
+            weight: 1.0,
+            normalize_by_measured: false,
+        }
+    }
+}
+
+/// Configuration for [`identify_robotics_scene`] and [`identify_robotics_scene_multi`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoboticsSysidConfig {
     /// Box-constrained Gauss–Newton / Levenberg–Marquardt solver configuration
@@ -300,6 +449,9 @@ pub struct RoboticsSysidConfig {
     pub channel_weights: Vec<f64>,
     /// Optional fixed integration substep `[s]` (defaults to `scene.default_dt_s`).
     pub substep_dt_s: Option<f64>,
+    /// Number of parallel rollout workers for batched FD + multiple-shooting evaluation
+    /// (clamped to `1..=8`, bit-identical 0-ULP across `1, 4, 8`; default `1`).
+    pub num_workers: usize,
 }
 
 impl Default for RoboticsSysidConfig {
@@ -310,21 +462,24 @@ impl Default for RoboticsSysidConfig {
             observation: SysidObservation::Qpos,
             channel_weights: Vec::new(),
             substep_dt_s: None,
+            num_workers: 1,
         }
     }
 }
 
-/// Output of [`identify_robotics_scene`].
+/// Output of [`identify_robotics_scene`] and [`identify_robotics_scene_multi`].
 #[derive(Clone, Debug)]
 pub struct RoboticsSysidResult {
     /// Optimal flat parameter vector matching [`Self::parameter_names`].
     pub identified_values: Vec<f64>,
     /// Deterministic human-readable name for each scalar parameter in [`Self::identified_values`].
     pub parameter_names: Vec<String>,
-    /// Full [`LeastSquaresReport`] from [`least_squares_box`].
+    /// Full [`LeastSquaresReport`] from [`least_squares_box_batched`].
     pub report: LeastSquaresReport,
-    /// Optional asymptotic covariance and identifiability diagnostics.
+    /// Optional asymptotic covariance, correlation, and Student-`t` identifiability diagnostics.
     pub confidence_intervals: Option<ConfidenceIntervalReport>,
+    /// Automated bound-hit, collinearity, and identifiability diagnostic insights.
+    pub insights: Vec<SysidInsight>,
     /// Weighted RMS residual before optimization (`sqrt(mean(r(x_0)^2))`).
     pub rms_residual_before: f64,
     /// Weighted RMS residual at `x*` (`sqrt(mean(r(x*)^2))`).
@@ -335,14 +490,24 @@ pub struct RoboticsSysidResult {
     pub applied_model: Arc<ArticulatedModel>,
     /// Identified continuous control delay `[s]` if a [`SysidTarget::ControlDelayS`] was included.
     pub identified_control_delay_s: Option<f64>,
+    /// Identified per-channel sensor delays `[s]` keyed by observation channel index.
+    pub identified_sensor_delays_s: BTreeMap<usize, f64>,
+    /// Identified per-channel sensor gains keyed by observation channel index.
+    pub identified_sensor_gains: BTreeMap<usize, f64>,
+    /// Identified per-channel sensor biases keyed by observation channel index.
+    pub identified_sensor_biases: BTreeMap<usize, f64>,
     /// Identified isotropic Coulomb sliding friction `mu` keyed by colliding geom name.
     pub identified_geom_friction: BTreeMap<String, f64>,
+    /// Identified full 5-tuple anisotropic friction keyed by colliding geom name.
+    pub identified_geom_friction_tuples: BTreeMap<String, [f64; 5]>,
     /// Identified primary actuator gains (`kp` / motor gain) keyed by actuator name.
     pub identified_actuator_gains: BTreeMap<String, f64>,
     /// Identified actuator velocity damping gains (`kv`) keyed by actuator name.
     pub identified_actuator_kvs: BTreeMap<String, f64>,
     /// Identified electromechanical [`DrivetrainSpec`]s keyed by attached drivetrain index.
     pub identified_drivetrain_specs: BTreeMap<usize, DrivetrainSpec>,
+    /// Identified [`TendonSpec`]s keyed by registered tendon index.
+    pub identified_tendon_specs: BTreeMap<usize, TendonSpec>,
 }
 
 impl RoboticsSysidResult {
@@ -381,6 +546,25 @@ impl RoboticsSysidResult {
             })?;
             kv_updates.push((idx, kv));
         }
+        let mut geom_tuple_updates =
+            Vec::with_capacity(self.identified_geom_friction_tuples.len());
+        for (name, &fric) in &self.identified_geom_friction_tuples {
+            let gid = scene
+                .geom_id_by_name
+                .get(name)
+                .copied()
+                .ok_or_else(|| RoboticsSysidError::UnknownGeom {
+                    geom_name: name.clone(),
+                })?;
+            geom_tuple_updates.push((gid, fric));
+        }
+        let mut tendon_updates = Vec::with_capacity(self.identified_tendon_specs.len());
+        for (&tidx, spec) in &self.identified_tendon_specs {
+            if scene.tendon_spec(tidx).is_none() {
+                return Err(RoboticsSysidError::UnknownTendon { tendon_index: tidx });
+            }
+            tendon_updates.push((tidx, spec.clone()));
+        }
         let mut dt_updates = Vec::with_capacity(self.identified_drivetrain_specs.len());
         for (&idx, &spec) in &self.identified_drivetrain_specs {
             if scene.drivetrain_spec(idx).is_none() {
@@ -397,11 +581,17 @@ impl RoboticsSysidResult {
         for (gid, mu) in geom_updates {
             scene.world.set_geom_sliding_friction(gid, mu)?;
         }
+        for (gid, fric) in geom_tuple_updates {
+            scene.world.set_geom_friction_tuple(gid, fric)?;
+        }
         for (idx, gain) in gain_updates {
             scene.set_actuator_gain(idx, gain)?;
         }
         for (idx, kv) in kv_updates {
             scene.set_actuator_kv(idx, kv)?;
+        }
+        for (tidx, spec) in tendon_updates {
+            scene.set_tendon_spec(tidx, spec)?;
         }
         for (idx, spec) in dt_updates {
             scene.set_drivetrain_spec(idx, spec)?;
@@ -615,6 +805,41 @@ enum CompiledTarget {
         base_kt: f64,
         offset: usize,
     },
+    SensorDelay {
+        channel_index: usize,
+        offset: usize,
+    },
+    SensorGain {
+        channel_index: usize,
+        offset: usize,
+    },
+    SensorBias {
+        channel_index: usize,
+        offset: usize,
+    },
+    TendonStiffness {
+        tendon_idx: usize,
+        offset: usize,
+    },
+    TendonDamping {
+        tendon_idx: usize,
+        offset: usize,
+    },
+    TendonFrictionLoss {
+        tendon_idx: usize,
+        offset: usize,
+    },
+    LinkMassAndCom {
+        link_idx: usize,
+        offset: usize,
+        base_mass: f64,
+        scale_inertia: bool,
+    },
+    GeomFrictionTuple {
+        geom_id: usize,
+        geom_name: String,
+        offset: usize,
+    },
 }
 
 fn build_model_from_params(
@@ -732,17 +957,139 @@ fn build_model_from_params(
             CompiledTarget::ControlDelayS { offset } => {
                 control_delay = Some(x[offset]);
             }
+            CompiledTarget::LinkMassAndCom {
+                link_idx,
+                offset,
+                base_mass,
+                scale_inertia,
+            } => {
+                let l = &links[link_idx];
+                let m_new = x[offset];
+                let com_new = Vec3::new(x[offset + 1], x[offset + 2], x[offset + 3]);
+                let si0 = l.inertia();
+                let mut mat = si0.inertia_com();
+                if scale_inertia {
+                    let ratio = m_new / base_mass;
+                    for entry in &mut mat.m {
+                        *entry *= ratio;
+                    }
+                }
+                let si_new = SpatialInertia::new(m_new, com_new, mat)?;
+                links[link_idx] = Link::new(
+                    l.name().to_string(),
+                    l.parent(),
+                    l.parent_from_child_zero(),
+                    l.joint(),
+                    si_new,
+                )
+                .with_gravcomp(l.body_gravcomp())?;
+            }
             CompiledTarget::GeomSlidingFriction { .. }
+            | CompiledTarget::GeomFrictionTuple { .. }
             | CompiledTarget::ActuatorGain { .. }
             | CompiledTarget::ActuatorKv { .. }
             | CompiledTarget::DrivetrainFrictionScale { .. }
             | CompiledTarget::DrivetrainStiffnessScale { .. }
             | CompiledTarget::DrivetrainBusVoltage { .. }
-            | CompiledTarget::DrivetrainMotorKt { .. } => {}
+            | CompiledTarget::DrivetrainMotorKt { .. }
+            | CompiledTarget::SensorDelay { .. }
+            | CompiledTarget::SensorGain { .. }
+            | CompiledTarget::SensorBias { .. }
+            | CompiledTarget::TendonStiffness { .. }
+            | CompiledTarget::TendonDamping { .. }
+            | CompiledTarget::TendonFrictionLoss { .. } => {}
         }
     }
 
     Ok((Arc::new(ArticulatedModel::new(links)?), control_delay))
+}
+
+fn build_tendon_specs_from_params(
+    saved_tendons: &BTreeMap<usize, TendonSpec>,
+    compiled: &[CompiledTarget],
+    x: &[f64],
+) -> Result<BTreeMap<usize, TendonSpec>, RoboticsSysidError> {
+    let mut specs = saved_tendons.clone();
+    for target in compiled {
+        match *target {
+            CompiledTarget::TendonStiffness { tendon_idx, offset } => {
+                let s = specs
+                    .get_mut(&tendon_idx)
+                    .ok_or(RoboticsSysidError::UnknownTendon {
+                        tendon_index: tendon_idx,
+                    })?;
+                let k = x[offset];
+                s.spring = match s.spring {
+                    TendonSpringLaw::None => TendonSpringLaw::TwoSided {
+                        rest_range: [0.0, 0.0],
+                        stiffness: k,
+                        damping: 0.0,
+                    },
+                    TendonSpringLaw::TwoSided {
+                        rest_range,
+                        damping,
+                        ..
+                    } => TendonSpringLaw::TwoSided {
+                        rest_range,
+                        stiffness: k,
+                        damping,
+                    },
+                    TendonSpringLaw::PullOnlyDampedCable {
+                        rest_length,
+                        damping,
+                        ..
+                    } => TendonSpringLaw::PullOnlyDampedCable {
+                        rest_length,
+                        stiffness: k,
+                        damping,
+                    },
+                };
+            }
+            CompiledTarget::TendonDamping { tendon_idx, offset } => {
+                let s = specs
+                    .get_mut(&tendon_idx)
+                    .ok_or(RoboticsSysidError::UnknownTendon {
+                        tendon_index: tendon_idx,
+                    })?;
+                let b = x[offset];
+                s.spring = match s.spring {
+                    TendonSpringLaw::None => TendonSpringLaw::TwoSided {
+                        rest_range: [0.0, 0.0],
+                        stiffness: 0.0,
+                        damping: b,
+                    },
+                    TendonSpringLaw::TwoSided {
+                        rest_range,
+                        stiffness,
+                        ..
+                    } => TendonSpringLaw::TwoSided {
+                        rest_range,
+                        stiffness,
+                        damping: b,
+                    },
+                    TendonSpringLaw::PullOnlyDampedCable {
+                        rest_length,
+                        stiffness,
+                        ..
+                    } => TendonSpringLaw::PullOnlyDampedCable {
+                        rest_length,
+                        stiffness,
+                        damping: b,
+                    },
+                };
+            }
+            CompiledTarget::TendonFrictionLoss { tendon_idx, offset } => {
+                let s = specs
+                    .get_mut(&tendon_idx)
+                    .ok_or(RoboticsSysidError::UnknownTendon {
+                        tendon_index: tendon_idx,
+                    })?;
+                s.frictionloss = x[offset];
+            }
+            _ => {}
+        }
+    }
+    Ok(specs)
 }
 
 fn build_drivetrain_specs_from_params(
@@ -818,6 +1165,7 @@ fn build_drivetrain_specs_from_params(
 fn apply_scene_level_params(
     scene: &mut LoadedRoboticsScene,
     saved_drivetrains: &BTreeMap<usize, DrivetrainSpec>,
+    saved_tendons: &BTreeMap<usize, TendonSpec>,
     compiled: &[CompiledTarget],
     x: &[f64],
 ) -> Result<(), RoboticsSysidError> {
@@ -827,6 +1175,18 @@ fn apply_scene_level_params(
                 geom_id, offset, ..
             } => {
                 scene.world.set_geom_sliding_friction(*geom_id, x[*offset])?;
+            }
+            CompiledTarget::GeomFrictionTuple {
+                geom_id, offset, ..
+            } => {
+                let fric = [
+                    x[*offset],
+                    x[*offset + 1],
+                    x[*offset + 2],
+                    x[*offset + 3],
+                    x[*offset + 4],
+                ];
+                scene.world.set_geom_friction_tuple(*geom_id, fric)?;
             }
             CompiledTarget::ActuatorGain {
                 actuator_idx,
@@ -843,6 +1203,12 @@ fn apply_scene_level_params(
                 scene.set_actuator_kv(*actuator_idx, x[*offset])?;
             }
             _ => {}
+        }
+    }
+    if !saved_tendons.is_empty() {
+        let specs = build_tendon_specs_from_params(saved_tendons, compiled, x)?;
+        for (tidx, spec) in specs {
+            scene.set_tendon_spec(tidx, spec)?;
         }
     }
     if !saved_drivetrains.is_empty() {
@@ -881,6 +1247,47 @@ pub fn identify_robotics_scene(
     targets: &[SysidTarget],
     config: &RoboticsSysidConfig,
 ) -> Result<RoboticsSysidResult, RoboticsSysidError> {
+    let exp = SysidExperiment::single_shooting(
+        initial_state.clone(),
+        control_ts.clone(),
+        measured_ts.clone(),
+    );
+    identify_robotics_scene_multi(scene, &[exp], targets, config)
+}
+
+struct PreparedChunk {
+    initial_state: RoboticsSceneCheckpoint,
+    control_ts: TimeSeries,
+    comparison_ts: TimeSeries,
+    rollout_end_s: f64,
+    weight: f64,
+    normalize_by_measured: bool,
+}
+
+/// Multi-experiment, multiple-shooting, parallel-batched robotics system identification
+/// over [`LoadedRoboticsScene`] (`S1`).
+///
+/// - Accepts one or more [`SysidExperiment`]s, splitting any experiment with
+///   `chunk_size: Some(k)` into independent multiple-shooting chunks initialized from
+///   `state_ts` (`[qpos | qvel]`).
+/// - Evaluates `(n_fd * n_chunks)` rollouts in parallel across up to `config.num_workers.clamp(1, 8)`
+///   workers on `fs_exec::hybrid_pool::parallel_for_steal`, assembling residuals in strict
+///   canonical `(chunk, sample, channel)` order for **0-ULP bit-identical** results across
+///   `1, 4, 8` threads.
+/// - Always restores the caller's original model, geom frictions, actuators, tendons,
+///   drivetrains, and checkpoint state before returning (both on success and on error).
+#[allow(clippy::too_many_lines)]
+pub fn identify_robotics_scene_multi(
+    scene: &mut LoadedRoboticsScene,
+    experiments: &[SysidExperiment],
+    targets: &[SysidTarget],
+    config: &RoboticsSysidConfig,
+) -> Result<RoboticsSysidResult, RoboticsSysidError> {
+    if experiments.is_empty() {
+        return Err(RoboticsSysidError::InvalidConfig {
+            detail: "experiments must be non-empty".to_string(),
+        });
+    }
     if targets.is_empty() {
         return Err(RoboticsSysidError::InvalidConfig {
             detail: "targets must be non-empty".to_string(),
@@ -893,13 +1300,28 @@ pub fn identify_robotics_scene(
         });
     }
     let obs_dim = observation_dim(scene, config.observation);
-    if measured_ts.channels() != obs_dim {
+    if obs_dim == 0 {
         return Err(RoboticsSysidError::InvalidConfig {
-            detail: format!(
-                "measured_ts has {} channels, expected observation width {obs_dim}",
-                measured_ts.channels()
-            ),
+            detail: "selected observation has zero channels".to_string(),
         });
+    }
+    for (ei, exp) in experiments.iter().enumerate() {
+        if exp.measured_ts.channels() != obs_dim {
+            return Err(RoboticsSysidError::InvalidConfig {
+                detail: format!(
+                    "experiment[{ei}].measured_ts has {} channels, expected observation width {obs_dim}",
+                    exp.measured_ts.channels()
+                ),
+            });
+        }
+        if !exp.weight.is_finite() || exp.weight <= 0.0 {
+            return Err(RoboticsSysidError::InvalidConfig {
+                detail: format!(
+                    "experiment[{ei}].weight must be finite and > 0, got {}",
+                    exp.weight
+                ),
+            });
+        }
     }
     let weights = if config.channel_weights.is_empty() {
         vec![1.0_f64; obs_dim]
@@ -923,6 +1345,7 @@ pub fn identify_robotics_scene(
     };
 
     let base_model = Arc::clone(scene.world.model());
+    let base_checkpoint = scene.checkpoint_full();
     let resolve_link = |name: &str| -> Result<usize, RoboticsSysidError> {
         scene
             .link_index_by_name
@@ -939,6 +1362,7 @@ pub fn identify_robotics_scene(
     let mut upper = Vec::new();
     let mut parameter_names = Vec::new();
     let mut delay_bounds: Option<[f64; 2]> = None;
+    let mut sensor_delay_bounds: Option<[f64; 2]> = None;
     let mut seen_geom_ids: BTreeSet<usize> = BTreeSet::new();
     let mut seen_act_gain_ids: BTreeSet<usize> = BTreeSet::new();
     let mut seen_act_kv_ids: BTreeSet<usize> = BTreeSet::new();
@@ -946,10 +1370,17 @@ pub fn identify_robotics_scene(
     let mut seen_dt_stiff_ids: BTreeSet<usize> = BTreeSet::new();
     let mut seen_dt_bus_ids: BTreeSet<usize> = BTreeSet::new();
     let mut seen_dt_kt_ids: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_sensor_delay_ch: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_sensor_gain_ch: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_sensor_bias_ch: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_tendon_stiff: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_tendon_damp: BTreeSet<usize> = BTreeSet::new();
+    let mut seen_tendon_fric: BTreeSet<usize> = BTreeSet::new();
     let mut saved_geom_frictions: Vec<(usize, [f64; 5])> = Vec::new();
     let mut saved_actuators: BTreeMap<usize, (Option<f64>, Option<f64>, MjcfActuator)> =
         BTreeMap::new();
     let mut saved_drivetrains: BTreeMap<usize, DrivetrainSpec> = BTreeMap::new();
+    let mut saved_tendons: BTreeMap<usize, TendonSpec> = BTreeMap::new();
 
     let check_bounds = |label: &str, b: [f64; 2], min_lo: f64| -> Result<(), RoboticsSysidError> {
         if !b[0].is_finite() || !b[1].is_finite() || b[0] > b[1] || b[0] < min_lo {
@@ -1345,110 +1776,550 @@ pub fn identify_robotics_scene(
                     offset,
                 });
             }
+            SysidTarget::SensorDelay {
+                channel_index,
+                initial_s,
+                bounds,
+            } => {
+                if *channel_index >= obs_dim {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "SensorDelay channel_index {channel_index} >= obs_dim {obs_dim}"
+                        ),
+                    });
+                }
+                if !seen_sensor_delay_ch.insert(*channel_index) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!("duplicate SensorDelay for channel {channel_index}"),
+                    });
+                }
+                check_bounds("SensorDelay", *bounds, f64::NEG_INFINITY)?;
+                if !initial_s.is_finite() || *initial_s < bounds[0] || *initial_s > bounds[1] {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "SensorDelay initial_s ({initial_s}) must lie inside {bounds:?}"
+                        ),
+                    });
+                }
+                sensor_delay_bounds = Some(match sensor_delay_bounds {
+                    Some([lo, hi]) => [lo.min(bounds[0]), hi.max(bounds[1])],
+                    None => *bounds,
+                });
+                x0.push(*initial_s);
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("sensor[{channel_index}].delay_s"));
+                compiled.push(CompiledTarget::SensorDelay {
+                    channel_index: *channel_index,
+                    offset,
+                });
+            }
+            SysidTarget::SensorGain {
+                channel_index,
+                initial,
+                bounds,
+            } => {
+                if *channel_index >= obs_dim {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "SensorGain channel_index {channel_index} >= obs_dim {obs_dim}"
+                        ),
+                    });
+                }
+                if !seen_sensor_gain_ch.insert(*channel_index) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!("duplicate SensorGain for channel {channel_index}"),
+                    });
+                }
+                check_bounds("SensorGain", *bounds, f64::NEG_INFINITY)?;
+                x0.push(initial.clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("sensor[{channel_index}].gain"));
+                compiled.push(CompiledTarget::SensorGain {
+                    channel_index: *channel_index,
+                    offset,
+                });
+            }
+            SysidTarget::SensorBias {
+                channel_index,
+                initial,
+                bounds,
+            } => {
+                if *channel_index >= obs_dim {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "SensorBias channel_index {channel_index} >= obs_dim {obs_dim}"
+                        ),
+                    });
+                }
+                if !seen_sensor_bias_ch.insert(*channel_index) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!("duplicate SensorBias for channel {channel_index}"),
+                    });
+                }
+                check_bounds("SensorBias", *bounds, f64::NEG_INFINITY)?;
+                x0.push(initial.clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("sensor[{channel_index}].bias"));
+                compiled.push(CompiledTarget::SensorBias {
+                    channel_index: *channel_index,
+                    offset,
+                });
+            }
+            SysidTarget::TendonStiffness {
+                tendon_index,
+                bounds,
+            } => {
+                check_bounds("TendonStiffness", *bounds, 0.0)?;
+                let spec = scene
+                    .tendon_spec(*tendon_index)
+                    .ok_or(RoboticsSysidError::UnknownTendon {
+                        tendon_index: *tendon_index,
+                    })?
+                    .clone();
+                if !seen_tendon_stiff.insert(*tendon_index) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!("duplicate TendonStiffness for tendon {tendon_index}"),
+                    });
+                }
+                let val = match spec.spring {
+                    TendonSpringLaw::None => 0.0,
+                    TendonSpringLaw::TwoSided { stiffness, .. }
+                    | TendonSpringLaw::PullOnlyDampedCable { stiffness, .. } => stiffness,
+                };
+                saved_tendons.entry(*tendon_index).or_insert(spec);
+                x0.push(val.clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("tendon[{tendon_index}].stiffness"));
+                compiled.push(CompiledTarget::TendonStiffness {
+                    tendon_idx: *tendon_index,
+                    offset,
+                });
+            }
+            SysidTarget::TendonDamping {
+                tendon_index,
+                bounds,
+            } => {
+                check_bounds("TendonDamping", *bounds, 0.0)?;
+                let spec = scene
+                    .tendon_spec(*tendon_index)
+                    .ok_or(RoboticsSysidError::UnknownTendon {
+                        tendon_index: *tendon_index,
+                    })?
+                    .clone();
+                if !seen_tendon_damp.insert(*tendon_index) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!("duplicate TendonDamping for tendon {tendon_index}"),
+                    });
+                }
+                let val = match spec.spring {
+                    TendonSpringLaw::None => 0.0,
+                    TendonSpringLaw::TwoSided { damping, .. }
+                    | TendonSpringLaw::PullOnlyDampedCable { damping, .. } => damping,
+                };
+                saved_tendons.entry(*tendon_index).or_insert(spec);
+                x0.push(val.clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("tendon[{tendon_index}].damping"));
+                compiled.push(CompiledTarget::TendonDamping {
+                    tendon_idx: *tendon_index,
+                    offset,
+                });
+            }
+            SysidTarget::TendonFrictionLoss {
+                tendon_index,
+                bounds,
+            } => {
+                check_bounds("TendonFrictionLoss", *bounds, 0.0)?;
+                let spec = scene
+                    .tendon_spec(*tendon_index)
+                    .ok_or(RoboticsSysidError::UnknownTendon {
+                        tendon_index: *tendon_index,
+                    })?
+                    .clone();
+                if !seen_tendon_fric.insert(*tendon_index) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!("duplicate TendonFrictionLoss for tendon {tendon_index}"),
+                    });
+                }
+                let val = spec.frictionloss;
+                saved_tendons.entry(*tendon_index).or_insert(spec);
+                x0.push(val.clamp(bounds[0], bounds[1]));
+                lower.push(bounds[0]);
+                upper.push(bounds[1]);
+                parameter_names.push(format!("tendon[{tendon_index}].frictionloss"));
+                compiled.push(CompiledTarget::TendonFrictionLoss {
+                    tendon_idx: *tendon_index,
+                    offset,
+                });
+            }
+            SysidTarget::LinkMassAndCom {
+                link_name,
+                mass_bounds,
+                com_bounds,
+                scale_inertia,
+            } => {
+                check_bounds("LinkMassAndCom.mass", *mass_bounds, 1.0e-12)?;
+                for axis in 0..3 {
+                    check_bounds("LinkMassAndCom.com", com_bounds[axis], f64::NEG_INFINITY)?;
+                }
+                let link_idx = resolve_link(link_name)?;
+                let si0 = base_model.links()[link_idx].inertia();
+                let base_mass = si0.mass();
+                let c0 = si0.center_of_mass();
+                x0.push(base_mass.clamp(mass_bounds[0], mass_bounds[1]));
+                lower.push(mass_bounds[0]);
+                upper.push(mass_bounds[1]);
+                parameter_names.push(format!("{link_name}.mass"));
+                let com_vals = [c0.x, c0.y, c0.z];
+                let axes = ["x", "y", "z"];
+                for k in 0..3 {
+                    x0.push(com_vals[k].clamp(com_bounds[k][0], com_bounds[k][1]));
+                    lower.push(com_bounds[k][0]);
+                    upper.push(com_bounds[k][1]);
+                    parameter_names.push(format!("{link_name}.com_{}", axes[k]));
+                }
+                compiled.push(CompiledTarget::LinkMassAndCom {
+                    link_idx,
+                    offset,
+                    base_mass,
+                    scale_inertia: *scale_inertia,
+                });
+            }
+            SysidTarget::GeomFrictionTuple { geom_name, bounds } => {
+                for slot in 0..5 {
+                    check_bounds("GeomFrictionTuple", bounds[slot], 0.0)?;
+                }
+                let geom_id = scene
+                    .geom_id_by_name
+                    .get(geom_name)
+                    .copied()
+                    .ok_or_else(|| RoboticsSysidError::UnknownGeom {
+                        geom_name: geom_name.clone(),
+                    })?;
+                if !seen_geom_ids.insert(geom_id) {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!("duplicate friction target for geom {geom_name:?}"),
+                    });
+                }
+                let fric = scene.world.geom_friction(geom_id).ok_or_else(|| {
+                    RoboticsSysidError::UnknownGeom {
+                        geom_name: geom_name.clone(),
+                    }
+                })?;
+                saved_geom_frictions.push((geom_id, fric));
+                let slot_names = ["slide1", "slide2", "spin", "roll1", "roll2"];
+                for slot in 0..5 {
+                    x0.push(fric[slot].clamp(bounds[slot][0], bounds[slot][1]));
+                    lower.push(bounds[slot][0]);
+                    upper.push(bounds[slot][1]);
+                    parameter_names.push(format!("geom.{geom_name}.friction_{}", slot_names[slot]));
+                }
+                compiled.push(CompiledTarget::GeomFrictionTuple {
+                    geom_id,
+                    geom_name: geom_name.clone(),
+                    offset,
+                });
+            }
         }
     }
 
-    // Lock comparison window from delay bounds (MuJoCo apply_delayed_ts_window) so residual
-    // dimensionality stays constant across every delay iterate without boundary-clamping bias.
-    let comparison_ts = if let Some([dmin, dmax]) = delay_bounds {
-        apply_delayed_ts_window(measured_ts, control_ts, dmin, dmax)?
-    } else {
-        measured_ts.clone()
-    };
-    let end_time_s = comparison_ts.end_time();
-    if end_time_s <= initial_state.time_s() {
-        return Err(RoboticsSysidError::InvalidConfig {
-            detail: format!(
-                "comparison window end ({end_time_s}) must exceed initial_state time ({})",
-                initial_state.time_s()
-            ),
-        });
-    }
+    // Expand all experiments (and multiple-shooting chunks) into self-contained PreparedChunks.
+    let nq = scene.world.qpos().len();
+    let nv = base_model.dof_count();
+    let mut chunks: Vec<PreparedChunk> = Vec::new();
+    for (ei, exp) in experiments.iter().enumerate() {
+        let sub_pairs: Vec<(RoboticsSceneCheckpoint, TimeSeries)> = match exp.chunk_size {
+            None => vec![(exp.initial_state.clone(), exp.measured_ts.clone())],
+            Some(cs) => {
+                let state_ts = exp.state_ts.as_ref().ok_or_else(|| {
+                    RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "experiment[{ei}] sets chunk_size={cs} but state_ts is None"
+                        ),
+                    }
+                })?;
+                if state_ts.channels() != nq + nv {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "experiment[{ei}].state_ts has {} channels, expected nq+nv={}",
+                            state_ts.channels(),
+                            nq + nv
+                        ),
+                    });
+                }
+                let meas_chunks = exp.measured_ts.split_chunks(cs)?;
+                let mut pairs = Vec::with_capacity(meas_chunks.len());
+                let mut state_row = vec![0.0_f64; nq + nv];
+                for mc in meas_chunks {
+                    let t_start = mc.start_time();
+                    state_ts.interpolate_at_into(t_start, &mut state_row)?;
+                    scene.restore_full(&exp.initial_state)?;
+                    scene.world.reset_state(t_start, &state_row[..nq], &state_row[nq..])?;
+                    let cp = scene.checkpoint_full();
+                    pairs.push((cp, mc));
+                }
+                pairs
+            }
+        };
 
-    let n_samples = comparison_ts.len();
-    let n_res = n_samples * obs_dim;
+        for (chunk_cp, chunk_meas) in sub_pairs {
+            let mut comp_ts = if let Some([dmin, dmax]) = delay_bounds {
+                apply_delayed_ts_window(&chunk_meas, &exp.control_ts, dmin, dmax)?
+            } else {
+                chunk_meas
+            };
+            let t0 = chunk_cp.time_s();
+            if let Some([sd_min, sd_max]) = sensor_delay_bounds {
+                let min_t = t0 + sd_max.max(0.0);
+                let max_t = comp_ts.end_time();
+                if min_t > comp_ts.start_time() {
+                    comp_ts = comp_ts.slice_window(min_t, max_t)?;
+                }
+                let rollout_end = comp_ts.end_time() + (-sd_min).max(0.0);
+                if rollout_end <= t0 {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "chunk rollout_end ({rollout_end}) must exceed initial_state time ({t0})"
+                        ),
+                    });
+                }
+                chunks.push(PreparedChunk {
+                    initial_state: chunk_cp,
+                    control_ts: exp.control_ts.clone(),
+                    comparison_ts: comp_ts,
+                    rollout_end_s: rollout_end,
+                    weight: exp.weight,
+                    normalize_by_measured: exp.normalize_by_measured,
+                });
+            } else {
+                let rollout_end = comp_ts.end_time();
+                if rollout_end <= t0 {
+                    return Err(RoboticsSysidError::InvalidConfig {
+                        detail: format!(
+                            "comparison window end ({rollout_end}) must exceed initial_state time ({t0})"
+                        ),
+                    });
+                }
+                chunks.push(PreparedChunk {
+                    initial_state: chunk_cp,
+                    control_ts: exp.control_ts.clone(),
+                    comparison_ts: comp_ts,
+                    rollout_end_s: rollout_end,
+                    weight: exp.weight,
+                    normalize_by_measured: exp.normalize_by_measured,
+                });
+            }
+        }
+    }
+    scene.restore_full(&base_checkpoint)?;
+
+    let eval_one_chunk = |worker_scene: &mut LoadedRoboticsScene,
+                          chunk: &PreparedChunk,
+                          cand_model: &Arc<ArticulatedModel>,
+                          delay_opt: Option<f64>,
+                          x: &[f64]|
+     -> Result<Vec<f64>, RoboticsSysidError> {
+        worker_scene.replace_model_preserving_topology(Arc::clone(&base_model))?;
+        worker_scene.restore_full(&chunk.initial_state)?;
+        worker_scene.replace_model_preserving_topology(Arc::clone(cand_model))?;
+        apply_scene_level_params(worker_scene, &saved_drivetrains, &saved_tendons, &compiled, x)?;
+        let sim_ts = rollout_from_current_state(
+            worker_scene,
+            &chunk.control_ts,
+            delay_opt.unwrap_or(0.0),
+            chunk.rollout_end_s,
+            substep_dt_s,
+            config.observation,
+        )?;
+
+        let n_samples = chunk.comparison_ts.len();
+        let n_res = n_samples * obs_dim;
+        let mut s_delays = vec![0.0_f64; obs_dim];
+        let mut s_gains = vec![1.0_f64; obs_dim];
+        let mut s_biases = vec![0.0_f64; obs_dim];
+        let mut has_sensor_delay = false;
+        for target in &compiled {
+            match *target {
+                CompiledTarget::SensorDelay {
+                    channel_index,
+                    offset,
+                } => {
+                    s_delays[channel_index] = x[offset];
+                    has_sensor_delay = true;
+                }
+                CompiledTarget::SensorGain {
+                    channel_index,
+                    offset,
+                } => {
+                    s_gains[channel_index] = x[offset];
+                }
+                CompiledTarget::SensorBias {
+                    channel_index,
+                    offset,
+                } => {
+                    s_biases[channel_index] = x[offset];
+                }
+                _ => {}
+            }
+        }
+
+        let mut sim_interp = vec![0.0_f64; n_res];
+        if !has_sensor_delay {
+            sim_ts.interpolate_into(chunk.comparison_ts.times(), &mut sim_interp)?;
+        } else {
+            let mut row_scratch = vec![0.0_f64; obs_dim];
+            for (s, &t) in chunk.comparison_ts.times().iter().enumerate() {
+                let row = s * obs_dim;
+                for c in 0..obs_dim {
+                    sim_ts.interpolate_at_into(t - s_delays[c], &mut row_scratch)?;
+                    sim_interp[row + c] = row_scratch[c];
+                }
+            }
+        }
+
+        let meas = chunk.comparison_ts.data();
+        let mut raw_res = vec![0.0_f64; n_res];
+        for s in 0..n_samples {
+            let row = s * obs_dim;
+            for c in 0..obs_dim {
+                let pred = s_gains[c] * sim_interp[row + c] + s_biases[c];
+                raw_res[row + c] = pred - meas[row + c];
+            }
+        }
+        if chunk.normalize_by_measured {
+            let mut norm_res = vec![0.0_f64; n_res];
+            normalize_residual_by_measured_into(&raw_res, &chunk.comparison_ts, &mut norm_res)?;
+            raw_res = norm_res;
+        }
+        let w_exp = chunk.weight;
+        for s in 0..n_samples {
+            let row = s * obs_dim;
+            for c in 0..obs_dim {
+                raw_res[row + c] *= w_exp * weights[c];
+            }
+        }
+        Ok(raw_res)
+    };
+
+    let requested_workers = config.num_workers.clamp(1, MAX_HYBRID_WORK_THREADS);
+    let mut worker_scenes: Vec<Mutex<LoadedRoboticsScene>> = Vec::new();
+    if requested_workers > 1 {
+        let mut ok_clones = Vec::with_capacity(requested_workers);
+        for _ in 0..requested_workers {
+            match scene.clone_for_parallel_rollout()? {
+                Some(cl) => ok_clones.push(Mutex::new(cl)),
+                None => {
+                    ok_clones.clear();
+                    break;
+                }
+            }
+        }
+        worker_scenes = ok_clones;
+    }
 
     let run_result = (|| -> Result<RoboticsSysidResult, RoboticsSysidError> {
         let mut inner_err: Option<RoboticsSysidError> = None;
-        let mut eval_residual = |x: &[f64]| -> Result<Vec<f64>, SysidError> {
-            // Restore base model + full initial checkpoint first so topology_hash matches
-            // cleanly, then swap in the candidate parameter model before rolling out.
-            if let Err(e) = scene.replace_model_preserving_topology(Arc::clone(&base_model)) {
-                inner_err = Some(e.into());
-                return Err(SysidError::NonFinite {
-                    field: "restore_base_model",
-                    index: 0,
-                });
-            }
-            if let Err(e) = scene.restore_full(initial_state) {
-                inner_err = Some(e.into());
-                return Err(SysidError::NonFinite {
-                    field: "restore_initial_state",
-                    index: 0,
-                });
-            }
-            let (cand_model, delay_opt) = match build_model_from_params(&base_model, &compiled, x) {
-                Ok(v) => v,
-                Err(e) => {
-                    inner_err = Some(e);
-                    return Err(SysidError::NonFinite {
-                        field: "candidate_model",
-                        index: 0,
-                    });
-                }
-            };
-            if let Err(e) = scene.replace_model_preserving_topology(cand_model) {
-                inner_err = Some(e.into());
-                return Err(SysidError::NonFinite {
-                    field: "replace_model",
-                    index: 0,
-                });
-            }
-            if let Err(e) = apply_scene_level_params(scene, &saved_drivetrains, &compiled, x) {
-                inner_err = Some(e);
-                return Err(SysidError::NonFinite {
-                    field: "apply_scene_params",
-                    index: 0,
-                });
-            }
-            let sim_ts = match rollout_from_current_state(
-                scene,
-                control_ts,
-                delay_opt.unwrap_or(0.0),
-                end_time_s,
-                substep_dt_s,
-                config.observation,
-            ) {
-                Ok(ts) => ts,
-                Err(e) => {
-                    inner_err = Some(e);
-                    return Err(SysidError::NonFinite {
-                        field: "rollout",
-                        index: 0,
-                    });
-                }
-            };
-            let mut sim_interp = vec![0.0_f64; n_res];
-            sim_ts.interpolate_into(comparison_ts.times(), &mut sim_interp)?;
-            let meas = comparison_ts.data();
-            let mut res = vec![0.0_f64; n_res];
-            for s in 0..n_samples {
-                let row = s * obs_dim;
-                for c in 0..obs_dim {
-                    res[row + c] = weights[c] * (sim_interp[row + c] - meas[row + c]);
+        let mut eval_batch = |candidates: &[Vec<f64>]| -> Result<Vec<Vec<f64>>, SysidError> {
+            let n_cand = candidates.len();
+            let n_chunks = chunks.len();
+            let mut built: Vec<(Arc<ArticulatedModel>, Option<f64>)> = Vec::with_capacity(n_cand);
+            for x in candidates {
+                match build_model_from_params(&base_model, &compiled, x) {
+                    Ok(v) => built.push(v),
+                    Err(e) => {
+                        inner_err = Some(e);
+                        return Err(SysidError::NonFinite {
+                            field: "candidate_model",
+                            index: 0,
+                        });
+                    }
                 }
             }
-            Ok(res)
+            let total_jobs = n_cand * n_chunks;
+            if worker_scenes.len() > 1 && total_jobs > 1 {
+                let eff_workers = worker_scenes.len().min(total_jobs);
+                let job_outs: Vec<Mutex<Option<Result<Vec<f64>, RoboticsSysidError>>>> =
+                    (0..total_jobs).map(|_| Mutex::new(None)).collect();
+                parallel_for_steal(eff_workers, total_jobs, |wid, job_idx| {
+                    let ci = job_idx / n_chunks;
+                    let ki = job_idx % n_chunks;
+                    let (ref cand_model, delay_opt) = built[ci];
+                    let res = {
+                        let mut guard = worker_scenes[wid].lock().expect("worker scene mutex");
+                        eval_one_chunk(
+                            &mut guard,
+                            &chunks[ki],
+                            cand_model,
+                            delay_opt,
+                            &candidates[ci],
+                        )
+                    };
+                    *job_outs[job_idx].lock().expect("job output mutex") = Some(res);
+                });
+                let mut all_res = Vec::with_capacity(n_cand);
+                for ci in 0..n_cand {
+                    let mut concat = Vec::new();
+                    for ki in 0..n_chunks {
+                        let slot = job_outs[ci * n_chunks + ki]
+                            .lock()
+                            .expect("job output mutex")
+                            .take()
+                            .expect("completed job");
+                        match slot {
+                            Ok(v) => concat.extend_from_slice(&v),
+                            Err(e) => {
+                                inner_err = Some(e);
+                                return Err(SysidError::NonFinite {
+                                    field: "parallel_rollout",
+                                    index: ci * n_chunks + ki,
+                                });
+                            }
+                        }
+                    }
+                    all_res.push(concat);
+                }
+                Ok(all_res)
+            } else {
+                let mut all_res = Vec::with_capacity(n_cand);
+                for ci in 0..n_cand {
+                    let (ref cand_model, delay_opt) = built[ci];
+                    let mut concat = Vec::new();
+                    for chunk in &chunks {
+                        match eval_one_chunk(scene, chunk, cand_model, delay_opt, &candidates[ci]) {
+                            Ok(v) => concat.extend_from_slice(&v),
+                            Err(e) => {
+                                inner_err = Some(e);
+                                return Err(SysidError::NonFinite {
+                                    field: "rollout",
+                                    index: ci,
+                                });
+                            }
+                        }
+                    }
+                    all_res.push(concat);
+                }
+                Ok(all_res)
+            }
         };
 
-        let r0 = match eval_residual(&x0) {
-            Ok(r) => r,
+        let r0 = match eval_batch(&[x0.clone()]) {
+            Ok(mut v) => v.remove(0),
             Err(e) => return Err(inner_err.unwrap_or_else(|| e.into())),
         };
         let rms_residual_before = rms_norm(&r0);
 
-        let report = match least_squares_box(&x0, &lower, &upper, &config.least_squares, eval_residual)
-        {
+        let report = match least_squares_box_batched(
+            &x0,
+            &lower,
+            &upper,
+            &config.least_squares,
+            eval_batch,
+        ) {
             Ok(rep) => rep,
             Err(e) => return Err(inner_err.unwrap_or_else(|| e.into())),
         };
@@ -1464,17 +2335,42 @@ pub fn identify_robotics_scene(
             ),
             _ => None,
         };
+        let insights = generate_sysid_insights(
+            &parameter_names,
+            &report.x,
+            &lower,
+            &upper,
+            confidence_intervals.as_ref(),
+        );
         let (applied_model, identified_control_delay_s) =
             build_model_from_params(&base_model, &compiled, &report.x)?;
         let mut identified_geom_friction = BTreeMap::new();
+        let mut identified_geom_friction_tuples = BTreeMap::new();
         let mut identified_actuator_gains = BTreeMap::new();
         let mut identified_actuator_kvs = BTreeMap::new();
+        let mut identified_sensor_delays_s = BTreeMap::new();
+        let mut identified_sensor_gains = BTreeMap::new();
+        let mut identified_sensor_biases = BTreeMap::new();
         for target in &compiled {
             match target {
                 CompiledTarget::GeomSlidingFriction {
                     geom_name, offset, ..
                 } => {
                     identified_geom_friction.insert(geom_name.clone(), report.x[*offset]);
+                }
+                CompiledTarget::GeomFrictionTuple {
+                    geom_name, offset, ..
+                } => {
+                    identified_geom_friction_tuples.insert(
+                        geom_name.clone(),
+                        [
+                            report.x[*offset],
+                            report.x[*offset + 1],
+                            report.x[*offset + 2],
+                            report.x[*offset + 3],
+                            report.x[*offset + 4],
+                        ],
+                    );
                 }
                 CompiledTarget::ActuatorGain {
                     actuator_name,
@@ -1490,6 +2386,24 @@ pub fn identify_robotics_scene(
                 } => {
                     identified_actuator_kvs.insert(actuator_name.clone(), report.x[*offset]);
                 }
+                CompiledTarget::SensorDelay {
+                    channel_index,
+                    offset,
+                } => {
+                    identified_sensor_delays_s.insert(*channel_index, report.x[*offset]);
+                }
+                CompiledTarget::SensorGain {
+                    channel_index,
+                    offset,
+                } => {
+                    identified_sensor_gains.insert(*channel_index, report.x[*offset]);
+                }
+                CompiledTarget::SensorBias {
+                    channel_index,
+                    offset,
+                } => {
+                    identified_sensor_biases.insert(*channel_index, report.x[*offset]);
+                }
                 _ => {}
             }
         }
@@ -1499,25 +2413,36 @@ pub fn identify_robotics_scene(
         } else {
             build_drivetrain_specs_from_params(&saved_drivetrains, &compiled, &report.x)?
         };
+        let identified_tendon_specs = if saved_tendons.is_empty() {
+            BTreeMap::new()
+        } else {
+            build_tendon_specs_from_params(&saved_tendons, &compiled, &report.x)?
+        };
 
         Ok(RoboticsSysidResult {
             identified_values: report.x.clone(),
             parameter_names,
             report,
             confidence_intervals,
+            insights,
             rms_residual_before,
             rms_residual_after,
             applied_model,
             identified_control_delay_s,
+            identified_sensor_delays_s,
+            identified_sensor_gains,
+            identified_sensor_biases,
             identified_geom_friction,
+            identified_geom_friction_tuples,
             identified_actuator_gains,
             identified_actuator_kvs,
             identified_drivetrain_specs,
+            identified_tendon_specs,
         })
     })();
 
     // Always restore caller's original model, geom frictions, actuator parameters,
-    // drivetrain specifications, and checkpoint state before returning (success or error).
+    // tendons, drivetrain specifications, and checkpoint state before returning (success or error).
     let _ = scene.replace_model_preserving_topology(base_model);
     for &(gid, fric) in &saved_geom_frictions {
         let _ = scene.world.set_geom_friction_tuple(gid, fric);
@@ -1531,10 +2456,13 @@ pub fn identify_robotics_scene(
         }
         scene.actuator_specs[act_idx] = orig_spec.clone();
     }
+    for (tidx, orig_spec) in saved_tendons {
+        let _ = scene.set_tendon_spec(tidx, orig_spec);
+    }
     for (&dt_idx, &orig_spec) in &saved_drivetrains {
         let _ = scene.set_drivetrain_spec(dt_idx, orig_spec);
     }
-    let _ = scene.restore_full(initial_state);
+    let _ = scene.restore_full(&base_checkpoint);
 
     run_result
 }
@@ -1659,6 +2587,7 @@ mod tests {
             observation: SysidObservation::QposAndQvel,
             channel_weights: vec![1.0, 0.25],
             substep_dt_s: Some(0.005),
+            num_workers: 1,
         };
 
         let res = identify_robotics_scene(
@@ -2236,5 +3165,289 @@ mod tests {
             *guess_scene.drivetrain_spec(g_id).unwrap(),
             res.identified_drivetrain_specs[&g_id]
         );
+    }
+
+    #[test]
+    fn s1_unstable_inverted_pendulum_multiple_shooting_and_parallel_0_ulp_parity() {
+        let make_xml = |mass: f64, damp: f64, stiff: f64| {
+            format!(
+                r#"
+                <mujoco model="s1_inv_pendulum">
+                  <compiler angle="radian"/>
+                  <option timestep="0.01" gravity="0 0 -9.81"/>
+                  <worldbody>
+                    <body name="pole" pos="0 0 0">
+                      <joint name="hinge" type="hinge" axis="0 1 0" damping="{damp}" stiffness="{stiff}"/>
+                      <inertial pos="0 0 0.5" mass="{mass}" diaginertia="0.05 0.05 0.01"/>
+                      <geom type="capsule" fromto="0 0 0 0 0 1.0" size="0.03"/>
+                    </body>
+                  </worldbody>
+                  <actuator>
+                    <motor name="u" joint="hinge" gear="1.0"/>
+                  </actuator>
+                </mujoco>
+                "#
+            )
+        };
+        let true_mass = 1.65_f64;
+        let true_damp = 0.28_f64;
+        let true_stiff = 0.45_f64;
+        let mut true_scene = LoadedRoboticsScene::from_mjcf_str(
+            &make_xml(true_mass, true_damp, true_stiff),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("true scene");
+        true_scene
+            .world
+            .reset_state(0.0, &[0.06], &[0.12])
+            .expect("seed upright tilt");
+        let true_cp = true_scene.checkpoint_full();
+
+        let n_steps = 100usize;
+        let dt = 0.01_f64;
+        let ctrl_times: Vec<f64> = (0..=n_steps + 2).map(|k| k as f64 * dt).collect();
+        let ctrl_rows: Vec<[f64; 1]> = ctrl_times
+            .iter()
+            .map(|&t| [1.8 * (4.2 * t).sin() - 0.9 * (7.5 * t).cos()])
+            .collect();
+        let ctrl_ts = TimeSeries::from_rows(ctrl_times, &ctrl_rows).unwrap();
+
+        let state_ts = simulate_scene_timeseries(
+            &mut true_scene,
+            &true_cp,
+            &ctrl_ts,
+            0.0,
+            (n_steps as f64) * dt,
+            dt,
+            SysidObservation::QposAndQvel,
+        )
+        .expect("true rollout");
+
+        let mut guess_scene = LoadedRoboticsScene::from_mjcf_str(
+            &make_xml(0.95, 0.05, 0.10),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("guess scene");
+        guess_scene
+            .world
+            .reset_state(0.0, &[0.06], &[0.12])
+            .expect("seed guess");
+        let guess_cp = guess_scene.checkpoint_full();
+
+        let exp = SysidExperiment::multiple_shooting(
+            guess_cp,
+            ctrl_ts,
+            state_ts.clone(),
+            state_ts,
+            25,
+        );
+        let targets = [
+            SysidTarget::LinkMass {
+                link_name: "pole".to_string(),
+                bounds: [0.3, 4.0],
+                scale_inertia: false,
+            },
+            SysidTarget::JointDamping {
+                link_name: "pole".to_string(),
+                bounds: [0.0, 2.0],
+            },
+            SysidTarget::JointStiffness {
+                link_name: "pole".to_string(),
+                bounds: [0.0, 3.0],
+            },
+        ];
+
+        let mut run_with_workers = |workers: usize| {
+            identify_robotics_scene_multi(
+                &mut guess_scene,
+                std::slice::from_ref(&exp),
+                &targets,
+                &RoboticsSysidConfig {
+                    observation: SysidObservation::QposAndQvel,
+                    num_workers: workers,
+                    least_squares: LeastSquaresConfig {
+                        max_iters: 30,
+                        fd_mode: FiniteDiffMode::Central,
+                        grad_tol: 1.0e-10,
+                        step_tol: 1.0e-11,
+                        cost_tol: 1.0e-14,
+                        record_trace: true,
+                        ..LeastSquaresConfig::default()
+                    },
+                    ..RoboticsSysidConfig::default()
+                },
+            )
+            .expect("multiple-shooting sysid")
+        };
+
+        let r1 = run_with_workers(1);
+        let r4 = run_with_workers(4);
+        let r8 = run_with_workers(8);
+
+        assert!(
+            (r1.identified_values[0] - true_mass).abs() < 1.0e-4,
+            "mass {} vs {true_mass}",
+            r1.identified_values[0]
+        );
+        assert!(
+            (r1.identified_values[1] - true_damp).abs() < 1.0e-4,
+            "damp {} vs {true_damp}",
+            r1.identified_values[1]
+        );
+        assert!(
+            (r1.identified_values[2] - true_stiff).abs() < 1.0e-4,
+            "stiff {} vs {true_stiff}",
+            r1.identified_values[2]
+        );
+        assert_eq!(r1.identified_values, r4.identified_values);
+        assert_eq!(r1.identified_values, r8.identified_values);
+        assert_eq!(r1.report.residual, r4.report.residual);
+        assert_eq!(r1.report.residual, r8.report.residual);
+        assert!(r1.confidence_intervals.as_ref().unwrap().condition_number.is_finite());
+        assert!(!r1.insights.is_empty());
+    }
+
+    #[test]
+    fn s1_new_targets_sensor_gain_bias_delay_tendon_and_mass_com() {
+        let make_xml = |tendon_k: f64, tendon_b: f64, com_z: f64| {
+            format!(
+                r#"
+                <mujoco model="s1_tendon_sensor">
+                  <compiler angle="radian"/>
+                  <option timestep="0.005" gravity="0 0 -9.81"/>
+                  <worldbody>
+                    <body name="arm" pos="0 0 0">
+                      <joint name="j0" type="hinge" axis="0 1 0" damping="0.05"/>
+                      <inertial pos="0 0 {com_z}" mass="1.5" diaginertia="0.04 0.04 0.02"/>
+                      <geom name="arm_geom" type="capsule" fromto="0 0 0 0 0 -0.5" size="0.025"/>
+                    </body>
+                  </worldbody>
+                  <tendon>
+                    <fixed name="t0" stiffness="{tendon_k}" damping="{tendon_b}">
+                      <joint joint="j0" coef="1.0"/>
+                    </fixed>
+                  </tendon>
+                  <actuator>
+                    <motor name="m0" joint="j0" gear="1.0"/>
+                  </actuator>
+                </mujoco>
+                "#
+            )
+        };
+        let true_tk = 12.5_f64;
+        let true_tb = 0.65_f64;
+        let true_com_z = -0.32_f64;
+        let true_gain = 1.15_f64;
+        let true_bias = -0.08_f64;
+        let true_sdelay = 0.015_f64;
+
+        let mut true_scene = LoadedRoboticsScene::from_mjcf_str(
+            &make_xml(true_tk, true_tb, true_com_z),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("true tendon scene");
+        true_scene
+            .world
+            .reset_state(0.0, &[0.35], &[0.0])
+            .expect("seed");
+        let true_cp = true_scene.checkpoint_full();
+        let ctrl_times: Vec<f64> = (0..=140).map(|k| k as f64 * 0.005).collect();
+        let ctrl_rows: Vec<[f64; 1]> = ctrl_times
+            .iter()
+            .map(|&t| [2.5 * (5.0 * t).sin()])
+            .collect();
+        let ctrl_ts = TimeSeries::from_rows(ctrl_times, &ctrl_rows).unwrap();
+        let sim_true = simulate_scene_timeseries(
+            &mut true_scene,
+            &true_cp,
+            &ctrl_ts,
+            0.0,
+            0.65,
+            0.005,
+            SysidObservation::Qpos,
+        )
+        .unwrap();
+        let meas_times: Vec<f64> = (10..=120).map(|k| k as f64 * 0.005).collect();
+        let mut meas_data = Vec::with_capacity(meas_times.len());
+        let mut s_row = [0.0_f64; 1];
+        for &t in &meas_times {
+            sim_true.interpolate_at_into(t - true_sdelay, &mut s_row).unwrap();
+            meas_data.push(true_gain * s_row[0] + true_bias);
+        }
+        let meas_ts = TimeSeries::from_flat(meas_times, meas_data, 1).unwrap();
+
+        let mut guess_scene = LoadedRoboticsScene::from_mjcf_str(
+            &make_xml(7.0, 0.2, -0.22),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("guess tendon scene");
+        guess_scene
+            .world
+            .reset_state(0.0, &[0.35], &[0.0])
+            .expect("seed guess");
+        let guess_cp = guess_scene.checkpoint_full();
+
+        let res = identify_robotics_scene(
+            &mut guess_scene,
+            &guess_cp,
+            &ctrl_ts,
+            &meas_ts,
+            &[
+                SysidTarget::TendonStiffness {
+                    tendon_index: 0,
+                    bounds: [1.0, 30.0],
+                },
+                SysidTarget::TendonDamping {
+                    tendon_index: 0,
+                    bounds: [0.0, 5.0],
+                },
+                SysidTarget::LinkMassAndCom {
+                    link_name: "arm".to_string(),
+                    mass_bounds: [1.5, 1.5],
+                    com_bounds: [[0.0, 0.0], [0.0, 0.0], [-0.5, -0.05]],
+                    scale_inertia: false,
+                },
+                SysidTarget::SensorDelay {
+                    channel_index: 0,
+                    initial_s: 0.0,
+                    bounds: [-0.03, 0.03],
+                },
+                SysidTarget::SensorGain {
+                    channel_index: 0,
+                    initial: 1.0,
+                    bounds: [0.5, 2.0],
+                },
+                SysidTarget::SensorBias {
+                    channel_index: 0,
+                    initial: 0.0,
+                    bounds: [-0.5, 0.5],
+                },
+            ],
+            &RoboticsSysidConfig {
+                observation: SysidObservation::Qpos,
+                num_workers: 4,
+                least_squares: LeastSquaresConfig {
+                    max_iters: 40,
+                    fd_mode: FiniteDiffMode::Central,
+                    ..LeastSquaresConfig::default()
+                },
+                ..RoboticsSysidConfig::default()
+            },
+        )
+        .expect("identify tendon + com + sensor params");
+
+        assert!((res.identified_values[0] - true_tk).abs() < 1.0e-2, "tk={}", res.identified_values[0]);
+        assert!((res.identified_values[1] - true_tb).abs() < 1.0e-2, "tb={}", res.identified_values[1]);
+        assert!((res.identified_values[5] - true_com_z).abs() < 5.0e-3, "com_z={}", res.identified_values[5]);
+        assert!((res.identified_sensor_delays_s[&0] - true_sdelay).abs() < 2.0e-3);
+        assert!((res.identified_sensor_gains[&0] - true_gain).abs() < 1.0e-2);
+        assert!((res.identified_sensor_biases[&0] - true_bias).abs() < 1.0e-2);
+
+        res.apply_to(&mut guess_scene).expect("apply tendon + model");
+        assert_eq!(guess_scene.tendon_spec(0).unwrap(), &res.identified_tendon_specs[&0]);
     }
 }

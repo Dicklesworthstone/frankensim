@@ -38,9 +38,9 @@ pub mod groups;
 /// `TrustTier::Authoritative` quarantine, hierarchical studentized dish-family
 /// conformal pooling, and `M3 -> M2` fouling/drift demotion; `KM7.2`).
 pub mod kitchen;
-/// Robotics System Identification: Rucker–Wensing 10-D log-Cholesky
-/// pseudo-inertia manifold, bound-fixed delayed time-series windowing, bounded
-/// Levenberg–Marquardt least squares, and null-mode-aware parameter covariance.
+/// **Deprecated:** superseded by canonical `fs_opt::sysid` and `fs_opt::pseudo_inertia`
+/// (wired into `fs_runtime::robotics_sysid`). Retained only for compatibility.
+#[deprecated(note = "use fs_opt::sysid and fs_opt::pseudo_inertia instead")]
 pub mod sysid;
 
 pub use nonlinear::{
@@ -54,6 +54,8 @@ pub use robust::{
     ObservationDisposition, PathologyKind, RobustAssimilation, RobustObservation,
     assimilate_observation_batch,
 };
+#[allow(deprecated)]
+#[deprecated(note = "use fs_opt::sysid and fs_opt::pseudo_inertia instead")]
 pub use sysid::{
     PhysicalInertia, PseudoInertia10, SignalTransform, SysIdCovariance, SysIdError, SysIdLmConfig,
     SysIdLmSolution, SysIdStopReason, SysIdTimeSeries, apply_delayed_ts_window,
