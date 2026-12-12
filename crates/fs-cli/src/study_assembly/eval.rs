@@ -803,7 +803,7 @@ pub(super) fn evaluate_design_point(
         constraint_units: c_units,
         constraint_violations: c_viols,
         max_violation: max_viol,
-        feasible: max_viol <= 1.0e-12,
+        feasible: max_viol <= study.spec.optimizer.kkt_tol.max(1.0e-12),
         energy_residual_j: outcome.energy_residual_j,
         steps: outcome.steps,
         plan_hash: outcome.plan_hash.clone(),

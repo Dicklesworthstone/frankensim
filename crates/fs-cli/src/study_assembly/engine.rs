@@ -25,8 +25,9 @@ use fs_uq::{
 };
 
 use super::adjoint::{
-    VerifiedGradientRecord, check_probe_adjoint_eligibility, compute_probe_adjoint_gradient,
-    compute_uq_tangent_gradient, objective_verification_directions,
+    ProbeGradientVerification, VerifiedGradientRecord, check_probe_adjoint_eligibility,
+    compute_probe_adjoint_gradient, compute_uq_tangent_gradient,
+    objective_verification_directions_with_scales,
 };
 use super::eval::{
     CardUncertaintyParam, DesignEvalPoint, discover_card_uncertainties, evaluate_design_point,
@@ -403,7 +404,37 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
     }
 }
 
-/// One retained design optimization iterate.
+/// Complete KKT optimality residuals bound strictly to a specific
+/// `(design_x, discrete, multipliers, rho)` state.
+#[derive(Debug, Clone)]
+pub(super) struct KktState {
+    pub(super) design_x: Vec<f64>,
+    pub(super) discrete: Vec<usize>,
+    pub(super) multipliers: Vec<f64>,
+    pub(super) rho: f64,
+    pub(super) stationarity: f64,
+    pub(super) primal_feasibility: f64,
+    pub(super) dual_sign: f64,
+    pub(super) complementarity: f64,
+    pub(super) max_residual: f64,
+    pub(super) converged: bool,
+}
+
+/// Summary of an unaccepted line-search trial candidate (explicitly separated from
+/// accepted incumbents and terminal iterates; never promoted to `best_point`).
+#[derive(Debug, Clone)]
+pub(super) struct RejectedTrial {
+    pub(super) iter: usize,
+    pub(super) x: Vec<f64>,
+    pub(super) discrete: Vec<usize>,
+    pub(super) scalar_objective: f64,
+    pub(super) max_violation: f64,
+    pub(super) feasible: bool,
+    pub(super) al_value: f64,
+    pub(super) reason: String,
+}
+
+/// One retained accepted design optimization iterate.
 #[derive(Debug, Clone)]
 pub(super) struct DesignIterate {
     pub(super) iter: usize,
@@ -415,6 +446,7 @@ pub(super) struct DesignIterate {
     pub(super) max_violation: f64,
     pub(super) feasible: bool,
     pub(super) kkt_residual: Option<f64>,
+    pub(super) kkt_state: Option<KktState>,
     pub(super) step_norm: f64,
     pub(super) energy_residual_j: Option<f64>,
 }
@@ -425,6 +457,7 @@ pub(super) struct DesignCheckpoint {
     pub(super) solver_used: String,
     pub(super) adjoint_refusal_reason: Option<String>,
     pub(super) gradient_verification: Option<VerifiedGradientRecord>,
+    pub(super) probe_gradient_verifications: Vec<ProbeGradientVerification>,
     pub(super) x_cur: Vec<f64>,
     pub(super) discrete_cur: Vec<usize>,
     pub(super) multipliers: Vec<f64>,
@@ -433,8 +466,12 @@ pub(super) struct DesignCheckpoint {
     pub(super) evals_used: usize,
     pub(super) verification_evals: usize,
     pub(super) failed_trial_evals: usize,
+    pub(super) rejected_trial_count: usize,
+    pub(super) last_rejected_trial: Option<RejectedTrial>,
     pub(super) iterates: Vec<DesignIterate>,
     pub(super) best_point: Option<DesignEvalPoint>,
+    /// KKT state strictly bound to `best_point` (never borrowed from a different terminal iterate).
+    pub(super) incumbent_kkt: Option<KktState>,
 }
 
 /// Complete output of one design study invocation (completed, paused, or budget-exhausted).
@@ -443,6 +480,9 @@ pub(super) struct DesignRunOutcome {
     pub(super) stop_reason: String,
     pub(super) checkpoint: DesignCheckpoint,
     pub(super) optimum_budget: Option<(EvaluatedQoiBudget, String)>,
+    /// Explicitly identifies which design point received the 8-term QoI uncertainty budget
+    /// (`Some("accepted-incumbent")` when evaluated at `checkpoint.best_point`, else `None`).
+    pub(super) optimum_budget_target: Option<&'static str>,
     pub(super) budget: BudgetSummary,
 }
 
@@ -589,6 +629,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             },
             adjoint_refusal_reason: None,
             gradient_verification: None,
+            probe_gradient_verifications: Vec::new(),
             x_cur: x_init,
             discrete_cur: d_init,
             multipliers: vec![0.0_f64; m],
@@ -597,8 +638,11 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             evals_used: guard.evals_used,
             verification_evals: guard.verification_evals,
             failed_trial_evals: guard.failed_trial_evals,
+            rejected_trial_count: 0,
+            last_rejected_trial: None,
             iterates: Vec::new(),
             best_point: None,
+            incumbent_kkt: None,
         });
         let budget = guard.summary();
         return Ok(DesignRunOutcome {
@@ -606,6 +650,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             stop_reason: "wall-time budget exhausted".to_owned(),
             checkpoint: ckpt,
             optimum_budget: None,
+            optimum_budget_target: None,
             budget,
         });
     }
@@ -619,10 +664,12 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                 solver_used,
                 adjoint_refusal_reason,
                 gradient_verification,
+                probe_gradient_verifications,
             } => DesignCheckpoint {
                 solver_used,
                 adjoint_refusal_reason,
                 gradient_verification,
+                probe_gradient_verifications,
                 x_cur: x_init,
                 discrete_cur: d_init,
                 multipliers: vec![0.0_f64; m],
@@ -631,18 +678,23 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                 evals_used: guard.evals_used,
                 verification_evals: guard.verification_evals,
                 failed_trial_evals: guard.failed_trial_evals,
+                rejected_trial_count: 0,
+                last_rejected_trial: None,
                 iterates: Vec::new(),
                 best_point: None,
+                incumbent_kkt: None,
             },
             SolverSelection::Stopped {
                 status,
                 stop_reason,
                 gradient_verification,
+                probe_gradient_verifications,
             } => {
                 let ckpt = DesignCheckpoint {
                     solver_used: "adjoint-projected-al".to_owned(),
                     adjoint_refusal_reason: Some(stop_reason.clone()),
                     gradient_verification,
+                    probe_gradient_verifications,
                     x_cur: x_init,
                     discrete_cur: d_init,
                     multipliers: vec![0.0_f64; m],
@@ -651,8 +703,11 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                     evals_used: guard.evals_used,
                     verification_evals: guard.verification_evals,
                     failed_trial_evals: guard.failed_trial_evals,
+                    rejected_trial_count: 0,
+                    last_rejected_trial: None,
                     iterates: Vec::new(),
                     best_point: None,
+                    incumbent_kkt: None,
                 };
                 let budget = guard.summary();
                 return Ok(DesignRunOutcome {
@@ -660,6 +715,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                     stop_reason,
                     checkpoint: ckpt,
                     optimum_budget: None,
+                    optimum_budget_target: None,
                     budget,
                 });
             }
@@ -748,6 +804,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
     ckpt.evals_used = guard.evals_used;
     ckpt.verification_evals = guard.verification_evals;
     ckpt.failed_trial_evals = guard.failed_trial_evals;
+    let optimum_budget_target = optimum_budget.as_ref().map(|_| "accepted-incumbent");
     let budget = guard.summary();
 
     Ok(DesignRunOutcome {
@@ -755,6 +812,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
         stop_reason,
         checkpoint: ckpt,
         optimum_budget,
+        optimum_budget_target,
         budget,
     })
 }
@@ -764,11 +822,13 @@ enum SolverSelection {
         solver_used: String,
         adjoint_refusal_reason: Option<String>,
         gradient_verification: Option<VerifiedGradientRecord>,
+        probe_gradient_verifications: Vec<ProbeGradientVerification>,
     },
     Stopped {
         status: &'static str,
         stop_reason: String,
         gradient_verification: Option<VerifiedGradientRecord>,
+        probe_gradient_verifications: Vec<ProbeGradientVerification>,
     },
 }
 
@@ -786,6 +846,7 @@ fn select_design_solver<E: StudyEvaluator>(
                 "derivative-free optimizer explicitly requested via `:method dfo`".to_owned(),
             ),
             gradient_verification: None,
+            probe_gradient_verifications: Vec::new(),
         });
     }
 
@@ -798,6 +859,7 @@ fn select_design_solver<E: StudyEvaluator>(
                     .to_owned(),
             ),
             gradient_verification: None,
+            probe_gradient_verifications: Vec::new(),
         });
     }
 
@@ -824,7 +886,7 @@ fn select_design_solver<E: StudyEvaluator>(
         }
     }
     if let Some(reason) = structural_refusal {
-        return fallback_or_refuse_adjoint(study, reason, None);
+        return fallback_or_refuse_adjoint(study, reason, None, Vec::new(), false);
     }
 
     // 1. Objective adjoint gradient solve (charged explicitly as verification work).
@@ -837,105 +899,199 @@ fn select_design_solver<E: StudyEvaluator>(
                 status,
                 stop_reason: reason.to_owned(),
                 gradient_verification: None,
+                probe_gradient_verifications: Vec::new(),
             });
         }
-        Guarded::Err(reason) => return fallback_or_refuse_adjoint(study, reason, None),
+        Guarded::Err(reason) => {
+            return fallback_or_refuse_adjoint(study, reason, None, Vec::new(), false);
+        }
     };
     let (_, dj_dq) = scalarize_objective(obj, raw_q);
     let dj_dx: Vec<f64> = dq_dx.iter().map(|&g| dj_dq * g).collect();
 
-    // 2. Verify against unmodified forward evaluator via `fs_adjoint::verify_gradient`,
-    //    charging every FD evaluation through `BudgetGuard` and stopping immediately on budget cap.
+    // 2. Verify objective AND EVERY inequality constraint against the unmodified forward
+    //    evaluator via `fs_adjoint::verify_gradient`. Perturbed forward points `x0 ± eps*d`
+    //    return all probe values simultaneously, so caching the exact unmodified forward
+    //    `DesignEvalPoint` by coordinate bits verifies objective + all constraints with zero
+    //    redundant forward re-evaluations while checking every signed derivative independently!
     let eps = 1.0e-5_f64;
     let tol = study.spec.optimizer.gradient_tol;
-    let dirs = objective_verification_directions(study, x0, eps);
+    let (dirs, dir_scales) = objective_verification_directions_with_scales(study, x0, eps);
 
     let guard_cell = RefCell::new(guard);
     let stopped_cell: RefCell<Option<BudgetStop>> = RefCell::new(None);
-    let verify_raw_q = dj_dq.abs() < 1.0e-12;
-    let eval_dir = |p: &[f64]| -> f64 {
+    let forward_cache: RefCell<BTreeMap<Vec<u64>, DesignEvalPoint>> = RefCell::new(BTreeMap::new());
+    let eval_cached_point = |p: &[f64]| -> Option<DesignEvalPoint> {
         if stopped_cell.borrow().is_some() {
-            return f64::NAN;
+            return None;
+        }
+        let key: Vec<u64> = p.iter().map(|v| v.to_bits()).collect();
+        if let Some(cached) = forward_cache.borrow().get(&key) {
+            return Some(cached.clone());
         }
         let mut g = guard_cell.borrow_mut();
         match g.spend_design(study, p, d0, true) {
             Guarded::Ok((pt, _)) => {
-                if verify_raw_q {
-                    pt.raw_objective_qoi
-                } else {
-                    pt.scalar_objective
-                }
+                forward_cache.borrow_mut().insert(key, pt.clone());
+                Some(pt)
             }
             Guarded::Stopped(s) => {
                 *stopped_cell.borrow_mut() = Some(s);
-                f64::NAN
+                None
             }
-            Guarded::Err(_) => f64::NAN,
+            Guarded::Err(_) => None,
         }
     };
-    let verdict: GradientVerdict = if verify_raw_q {
-        verify_gradient(&eval_dir, x0, &dq_dx, &dirs, eps, tol)
-    } else {
-        verify_gradient(&eval_dir, x0, &dj_dx, &dirs, eps, tol)
-    };
-    let stopped = *stopped_cell.borrow();
-    let guard = guard_cell.into_inner();
 
-    if let Some(s) = stopped {
+    let verify_raw_q = dj_dq.abs() < 1.0e-12;
+    let eval_obj = |p: &[f64]| -> f64 {
+        eval_cached_point(p).map_or(f64::NAN, |pt| {
+            if verify_raw_q {
+                pt.raw_objective_qoi
+            } else {
+                pt.scalar_objective
+            }
+        })
+    };
+    let obj_verdict: GradientVerdict = if verify_raw_q {
+        verify_gradient(&eval_obj, x0, &dq_dx, &dirs, eps, tol)
+    } else {
+        verify_gradient(&eval_obj, x0, &dj_dx, &dirs, eps, tol)
+    };
+    if let Some(s) = *stopped_cell.borrow() {
         let (status, reason) = s.status_and_reason();
         return Ok(SolverSelection::Stopped {
             status,
             stop_reason: reason.to_owned(),
             gradient_verification: None,
+            probe_gradient_verifications: Vec::new(),
         });
     }
 
-    let rec = VerifiedGradientRecord {
-        gradient: dj_dx,
-        max_rel_err: verdict.max_rel_err,
-        informative_directions: verdict.informative_directions,
-        pairs: verdict.pairs,
-        pass: verdict.pass,
+    let obj_rec = VerifiedGradientRecord {
+        gradient: if verify_raw_q { dq_dx } else { dj_dx },
+        max_rel_err: obj_verdict.max_rel_err,
+        informative_directions: obj_verdict.informative_directions,
+        pairs: obj_verdict.pairs,
+        pass: obj_verdict.pass,
         tolerance: tol,
         fd_eps: eps,
     };
-    if !verdict.pass {
+    let mut probe_verifications = vec![ProbeGradientVerification {
+        role: "objective".to_owned(),
+        probe: obj.probe.clone(),
+        stat: obj.stat.as_str().to_owned(),
+        sign: if verify_raw_q { 1.0 } else { dj_dq },
+        direction_scales: dir_scales.clone(),
+        record: obj_rec.clone(),
+    }];
+    if !obj_verdict.pass {
         let reason = format!(
-            "gradient verification gate failed: max_rel_err={:.3e} (tol={:.3e}, informative_dirs={}/{})",
-            verdict.max_rel_err,
+            "objective `{}` gradient verification gate failed: max_rel_err={:.3e} (tol={:.3e}, informative_dirs={}/{})",
+            obj.probe,
+            obj_verdict.max_rel_err,
             tol,
-            verdict.informative_directions,
+            obj_verdict.informative_directions,
             dirs.len()
         );
-        return fallback_or_refuse_adjoint(study, reason, Some(rec));
+        return fallback_or_refuse_adjoint(study, reason, Some(obj_rec), probe_verifications, true);
     }
 
-    // 3. Probe constraint adjoints (charged explicitly through `BudgetGuard`).
-    for c in &study.spec.constraints {
-        match guard.spend_probe_adjoint(study, x0, d0, &c.probe, c.stat, true) {
-            Guarded::Ok(_) => {}
-            Guarded::Stopped(s) => {
-                let (status, reason) = s.status_and_reason();
-                return Ok(SolverSelection::Stopped {
-                    status,
-                    stop_reason: reason.to_owned(),
-                    gradient_verification: Some(rec),
-                });
+    // 3. Solve AND independently verify EVERY inequality constraint's signed derivative
+    //    (`at-most` -> `+dq/dx`, `at-least` -> `-dq/dx`) against the unmodified forward
+    //    evaluator's signed residual `g_ci(p) = pt.constraint_violations[ci]`.
+    for (ci, c) in study.spec.constraints.iter().enumerate() {
+        let cdq_dx = {
+            let mut g = guard_cell.borrow_mut();
+            match g.spend_probe_adjoint(study, x0, d0, &c.probe, c.stat, true) {
+                Guarded::Ok((_, grad)) => grad,
+                Guarded::Stopped(s) => {
+                    let (status, reason) = s.status_and_reason();
+                    return Ok(SolverSelection::Stopped {
+                        status,
+                        stop_reason: reason.to_owned(),
+                        gradient_verification: Some(obj_rec),
+                        probe_gradient_verifications: probe_verifications,
+                    });
+                }
+                Guarded::Err(reason) => {
+                    return fallback_or_refuse_adjoint(
+                        study,
+                        format!("constraint `{}`: {reason}", c.name),
+                        Some(obj_rec),
+                        probe_verifications,
+                        false,
+                    );
+                }
             }
-            Guarded::Err(reason) => {
-                return fallback_or_refuse_adjoint(
-                    study,
-                    format!("constraint `{}`: {reason}", c.name),
-                    Some(rec),
-                );
-            }
+        };
+        let sign = match c.relation {
+            RequirementRelation::AtMost => 1.0,
+            RequirementRelation::AtLeast => -1.0,
+        };
+        let dg_dx: Vec<f64> = cdq_dx.iter().map(|&v| sign * v).collect();
+        let eval_c = |p: &[f64]| -> f64 {
+            eval_cached_point(p).map_or(f64::NAN, |pt| {
+                pt.constraint_violations.get(ci).copied().unwrap_or(f64::NAN)
+            })
+        };
+        let c_verdict = verify_gradient(&eval_c, x0, &dg_dx, &dirs, eps, tol);
+        if let Some(s) = *stopped_cell.borrow() {
+            let (status, reason) = s.status_and_reason();
+            return Ok(SolverSelection::Stopped {
+                status,
+                stop_reason: reason.to_owned(),
+                gradient_verification: Some(obj_rec),
+                probe_gradient_verifications: probe_verifications,
+            });
+        }
+        let c_rec = VerifiedGradientRecord {
+            gradient: dg_dx,
+            max_rel_err: c_verdict.max_rel_err,
+            informative_directions: c_verdict.informative_directions,
+            pairs: c_verdict.pairs,
+            pass: c_verdict.pass,
+            tolerance: tol,
+            fd_eps: eps,
+        };
+        probe_verifications.push(ProbeGradientVerification {
+            role: format!("constraint:{}", c.name),
+            probe: c.probe.clone(),
+            stat: c.stat.as_str().to_owned(),
+            sign,
+            direction_scales: dir_scales.clone(),
+            record: c_rec,
+        });
+        if !c_verdict.pass {
+            let reason = format!(
+                "constraint `{}` (probe `{}`, relation `{}`) gradient verification gate failed: max_rel_err={:.3e} (tol={:.3e}, informative_dirs={}/{})",
+                c.name,
+                c.probe,
+                match c.relation {
+                    RequirementRelation::AtMost => "at-most",
+                    RequirementRelation::AtLeast => "at-least",
+                },
+                c_verdict.max_rel_err,
+                tol,
+                c_verdict.informative_directions,
+                dirs.len()
+            );
+            return fallback_or_refuse_adjoint(
+                study,
+                reason,
+                Some(obj_rec),
+                probe_verifications,
+                true,
+            );
         }
     }
+    let _ = guard_cell.into_inner();
 
     Ok(SolverSelection::Selected {
         solver_used: "adjoint-projected-al".to_owned(),
         adjoint_refusal_reason: None,
-        gradient_verification: Some(rec),
+        gradient_verification: Some(obj_rec),
+        probe_gradient_verifications: probe_verifications,
     })
 }
 
@@ -943,9 +1099,11 @@ fn fallback_or_refuse_adjoint(
     study: &AdmittedStudy,
     reason: String,
     verified: Option<VerifiedGradientRecord>,
+    probe_verifications: Vec<ProbeGradientVerification>,
+    verification_failed: bool,
 ) -> Result<SolverSelection> {
     if study.spec.optimizer.method == OptimizerMethod::Adjoint {
-        let code = if verified.as_ref().is_some_and(|v| !v.pass) {
+        let code = if verification_failed || verified.as_ref().is_some_and(|v| !v.pass) {
             "cli-assembly-study-gradient-verification-failed"
         } else {
             "cli-assembly-study-adjoint-unavailable"
@@ -964,10 +1122,14 @@ fn fallback_or_refuse_adjoint(
         solver_used: "fs-dfo-nelder-mead".to_owned(),
         adjoint_refusal_reason: Some(reason),
         gradient_verification: verified,
+        probe_gradient_verifications: probe_verifications,
     })
 }
 
-fn compute_al_gradient<E: StudyEvaluator>(
+/// Compute BOTH the Augmented Lagrangian gradient (for inner line-search descent) AND the
+/// true Lagrangian gradient `grad J(x) + sum_i lambda_i * grad g_i(x)` (for exact KKT
+/// stationarity) in one pass with zero duplicate constraint adjoint solves.
+fn compute_al_and_lagrangian_gradients<E: StudyEvaluator>(
     study: &AdmittedStudy,
     x: &[f64],
     discrete: &[usize],
@@ -975,25 +1137,27 @@ fn compute_al_gradient<E: StudyEvaluator>(
     lambda: &[f64],
     rho: f64,
     guard: &mut BudgetGuard<'_, E>,
-) -> Result<std::result::Result<Vec<f64>, BudgetStop>> {
+) -> Result<std::result::Result<(Vec<f64>, Vec<f64>), BudgetStop>> {
     let n = x.len();
     let obj = study
         .spec
         .objective
         .as_ref()
         .ok_or_else(|| Failure::refused("cli-assembly-study-adjoint", "missing objective"))?;
-    let (raw_q, dq_dx) = match guard.spend_probe_adjoint(study, x, discrete, &obj.probe, obj.stat, false)
-    {
-        Guarded::Ok(pair) => pair,
-        Guarded::Stopped(stop) => return Ok(Err(stop)),
-        Guarded::Err(e) => return Err(Failure::refused("cli-assembly-study-adjoint", e)),
-    };
+    let (raw_q, dq_dx) =
+        match guard.spend_probe_adjoint(study, x, discrete, &obj.probe, obj.stat, false) {
+            Guarded::Ok(pair) => pair,
+            Guarded::Stopped(stop) => return Ok(Err(stop)),
+            Guarded::Err(e) => return Err(Failure::refused("cli-assembly-study-adjoint", e)),
+        };
     let (_, dj_dq) = scalarize_objective(obj, raw_q);
-    let mut grad: Vec<f64> = dq_dx.into_iter().map(|g| dj_dq * g).collect();
+    let mut al_grad: Vec<f64> = dq_dx.into_iter().map(|g| dj_dq * g).collect();
+    let mut lag_grad = al_grad.clone();
     for (ci, c) in study.spec.constraints.iter().enumerate() {
         let g_val = cur_pt.constraint_violations[ci];
-        let active = lambda[ci] + rho * g_val;
-        if active > 0.0 {
+        let active = (lambda[ci] + rho * g_val).max(0.0);
+        let lam = lambda[ci];
+        if active > 0.0 || lam.abs() > 0.0 {
             let (_, cdq_dx) =
                 match guard.spend_probe_adjoint(study, x, discrete, &c.probe, c.stat, false) {
                     Guarded::Ok(pair) => pair,
@@ -1007,11 +1171,80 @@ fn compute_al_gradient<E: StudyEvaluator>(
                 RequirementRelation::AtLeast => -1.0,
             };
             for j in 0..n {
-                grad[j] += active * sign * cdq_dx[j];
+                let dg = sign * cdq_dx[j];
+                if active > 0.0 {
+                    al_grad[j] += active * dg;
+                }
+                if lam.abs() > 0.0 {
+                    lag_grad[j] += lam * dg;
+                }
             }
         }
     }
-    Ok(Ok(grad))
+    Ok(Ok((al_grad, lag_grad)))
+}
+
+/// Evaluate all four KKT optimality residuals strictly bound to `(x, discrete, lambda, rho)`:
+/// 1. Projected Lagrangian stationarity `||(x - P(x - s^2 * grad_x L(x, lambda))) / s||_inf`
+/// 2. Primal feasibility `max_i max(0, g_i(x))`
+/// 3. Dual sign (non-negativity) `max_i max(0, -lambda_i)`
+/// 4. Complementarity `max_i |lambda_i * g_i(x)|`
+#[allow(clippy::too_many_arguments)]
+pub(super) fn evaluate_kkt_state(
+    x: &[f64],
+    discrete: &[usize],
+    pt: &DesignEvalPoint,
+    lambda: &[f64],
+    rho: f64,
+    lag_grad: &[f64],
+    lo: &[f64],
+    hi: &[f64],
+    scale: &[f64],
+    kkt_tol: f64,
+) -> KktState {
+    let stationarity = projected_kkt_residual(x, lag_grad, lo, hi, scale);
+    let primal_feasibility = pt.max_violation;
+    let dual_sign = lambda.iter().map(|&l| (-l).max(0.0)).fold(0.0_f64, f64::max);
+    let complementarity = pt
+        .constraint_violations
+        .iter()
+        .zip(lambda)
+        .map(|(&g, &l)| (l * g).abs())
+        .fold(0.0_f64, f64::max);
+    let max_residual = stationarity
+        .max(primal_feasibility)
+        .max(dual_sign)
+        .max(complementarity);
+    let converged = stationarity.is_finite()
+        && primal_feasibility.is_finite()
+        && dual_sign.is_finite()
+        && complementarity.is_finite()
+        && stationarity <= kkt_tol
+        && primal_feasibility <= kkt_tol
+        && dual_sign <= kkt_tol
+        && complementarity <= kkt_tol;
+    KktState {
+        design_x: x.to_vec(),
+        discrete: discrete.to_vec(),
+        multipliers: lambda.to_vec(),
+        rho,
+        stationarity,
+        primal_feasibility,
+        dual_sign,
+        complementarity,
+        max_residual,
+        converged,
+    }
+}
+
+pub(super) fn same_design_point(pt: &DesignEvalPoint, x: &[f64], discrete: &[usize]) -> bool {
+    pt.discrete == discrete
+        && pt.x.len() == x.len()
+        && pt
+            .x
+            .iter()
+            .zip(x)
+            .all(|(&a, &b)| (a - b).abs() <= 1.0e-12 * a.abs().max(b.abs()).max(1.0))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1039,11 +1272,21 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
     let mut lambda = ckpt.multipliers.clone();
     let mut rho = ckpt.rho;
 
-    // Evaluate current point with explicit budget & clock guard.
+    // Evaluate current accepted iterate with explicit budget & clock guard.
+    let mut cur_artifacts: Option<(AdmittedAssembly, StudyEvalOutcome)> = None;
     let mut cur_pt = match guard.spend_design(study, &x, &discrete, false) {
-        Guarded::Ok((pt, art)) => {
-            if update_best(&mut ckpt.best_point, best_artifacts, &pt, art) {
+        Guarded::Ok((pt, mut art)) => {
+            if update_best(
+                &mut ckpt.best_point,
+                best_artifacts,
+                &pt,
+                &mut art,
+                &lambda,
+                &mut ckpt.incumbent_kkt,
+            ) {
                 *best_updated_this_call = true;
+            } else {
+                cur_artifacts = art;
             }
             pt
         }
@@ -1077,10 +1320,18 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
 
     let mut iters_done_now = 0usize;
     let mut outer_updates = 0usize;
+    let max_outer_updates = max_iters.max(20);
     let mut prev_x: Option<Vec<f64>> = None;
     let mut prev_grad: Option<Vec<f64>> = None;
-    let mut cached_grad: Option<Vec<f64>> = None;
-    let mut prev_outer_viol = cur_pt.max_violation;
+    let mut cached_grads: Option<(Vec<f64>, Vec<f64>)> = None;
+    let mut prev_outer_kkt = cur_pt.max_violation.max(
+        cur_pt
+            .constraint_violations
+            .iter()
+            .zip(&lambda)
+            .map(|(&g, &l)| (l * g).abs())
+            .fold(0.0_f64, f64::max),
+    );
 
     loop {
         if guard.wall_exhausted() {
@@ -1088,12 +1339,14 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             return Ok(("budget-exhausted", "wall-time budget exhausted".to_owned()));
         }
 
-        // Compute (or reuse cached) exact adjoint gradient of the augmented Lagrangian.
-        let grad = if let Some(g) = cached_grad.take() {
-            g
+        // Compute (or reuse cached) exact adjoint gradients for both AL descent and true KKT.
+        let (al_grad, lag_grad) = if let Some(pair) = cached_grads.take() {
+            pair
         } else {
-            match compute_al_gradient(study, &x, &discrete, &cur_pt, &lambda, rho, guard)? {
-                Ok(g) => g,
+            match compute_al_and_lagrangian_gradients(
+                study, &x, &discrete, &cur_pt, &lambda, rho, guard,
+            )? {
+                Ok(pair) => pair,
                 Err(stop) => {
                     sync_ckpt(ckpt, &x, &lambda, rho, guard);
                     let (status, reason) = stop.status_and_reason();
@@ -1102,10 +1355,13 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             }
         };
 
-        // Scaled projected KKT stationarity residual: ||(x - P(x - s^2 * g)) / s||_inf.
-        let kkt_res = projected_kkt_residual(&x, &grad, lo, hi, &scale);
+        let al_stat_res = projected_kkt_residual(&x, &al_grad, lo, hi, &scale);
+        let kkt_state = evaluate_kkt_state(
+            &x, &discrete, &cur_pt, &lambda, rho, &lag_grad, lo, hi, &scale, kkt_tol,
+        );
 
-        // Record iterate 0 once if starting fresh.
+        // Record iterate 0 once if starting fresh, or keep the latest iterate's bound KKT
+        // state synchronized after an outer multiplier update at the same design point `x`.
         if ckpt.iterates.is_empty() {
             ckpt.iterates.push(DesignIterate {
                 iter: 0,
@@ -1116,24 +1372,99 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                 scalar_objective: cur_pt.scalar_objective,
                 max_violation: cur_pt.max_violation,
                 feasible: cur_pt.feasible,
-                kkt_residual: Some(kkt_res),
+                kkt_residual: Some(kkt_state.max_residual),
+                kkt_state: Some(kkt_state.clone()),
                 step_norm: 0.0,
                 energy_residual_j: cur_pt.energy_residual_j,
             });
+        } else if let Some(last) = ckpt.iterates.last_mut()
+            && last.discrete == discrete
+            && last.x == x
+        {
+            last.kkt_residual = Some(kkt_state.max_residual);
+            last.kkt_state = Some(kkt_state.clone());
+        }
+        if ckpt
+            .best_point
+            .as_ref()
+            .is_some_and(|b| same_design_point(b, &x, &discrete))
+        {
+            ckpt.incumbent_kkt = Some(kkt_state.clone());
         }
 
-        if kkt_res <= kkt_tol && cur_pt.max_violation <= kkt_tol {
+        // Strict four-part KKT convergence check: stationarity + primal feasibility +
+        // dual non-negativity + complementarity, bound specifically to the reported design!
+        if kkt_state.converged {
+            // Compare the already-accepted KKT-converged iterate against `best_point` using
+            // the converged exact Lagrangian `L(x, lambda) = J(x) + sum_i lambda_i * max(0, g_i)`.
+            // If `best_point` is a non-KKT intermediate iterate within `kkt_tol` of the converged
+            // KKT point (pure active-boundary AL tolerance noise), promote the KKT-converged
+            // accepted iterate; if `best_point` is a genuinely better feasible basin, keep it
+            // and narrow the stop label to `terminal-kkt-nonincumbent`.
+            let lag_val = |p: &DesignEvalPoint| -> f64 {
+                let pen: f64 = p
+                    .constraint_violations
+                    .iter()
+                    .zip(&lambda)
+                    .map(|(&g, &l)| l.max(0.0) * g.max(0.0))
+                    .sum();
+                p.scalar_objective + pen
+            };
+            let incumbent_already_kkt = ckpt
+                .incumbent_kkt
+                .as_ref()
+                .is_some_and(|k| k.converged);
+            let promote_kkt = match &ckpt.best_point {
+                None => true,
+                Some(b) if same_design_point(b, &x, &discrete) => true,
+                Some(b) if !b.feasible => true,
+                Some(b) if !incumbent_already_kkt => {
+                    let lb = lag_val(b);
+                    let lc = lag_val(&cur_pt);
+                    lc <= lb + kkt_tol * (1.0 + lb.abs())
+                }
+                Some(_) => false,
+            };
+            if promote_kkt {
+                let changed_point = ckpt
+                    .best_point
+                    .as_ref()
+                    .is_none_or(|b| !same_design_point(b, &x, &discrete));
+                ckpt.best_point = Some(cur_pt.clone());
+                if let Some(art) = cur_artifacts.take() {
+                    *best_artifacts = Some(art);
+                } else if changed_point {
+                    *best_artifacts = None;
+                }
+                ckpt.incumbent_kkt = Some(kkt_state.clone());
+                *best_updated_this_call = true;
+            }
             sync_ckpt(ckpt, &x, &lambda, rho, guard);
-            return Ok(("completed", "kkt-converged".to_owned()));
+            let incumbent_matches_terminal = ckpt
+                .best_point
+                .as_ref()
+                .is_some_and(|b| same_design_point(b, &x, &discrete));
+            let stop = if incumbent_matches_terminal {
+                "kkt-converged"
+            } else {
+                "terminal-kkt-nonincumbent"
+            };
+            return Ok(("completed", stop.to_owned()));
         }
-        // Outer Augmented Lagrangian multiplier update once the current inner
-        // subproblem is solved (or stationary for the current (lambda, rho)).
-        let inner_tol = if cur_pt.max_violation > kkt_tol {
-            (0.05 * cur_pt.max_violation).max(kkt_tol)
+
+        // Outer Augmented Lagrangian multiplier update once the current inner subproblem is
+        // stationary (`al_stat_res <= inner_tol`), driving BOTH primal feasibility AND
+        // complementarity (clearing positive multipliers on feasible slack constraints!).
+        let cur_feas_comp = kkt_state.primal_feasibility.max(kkt_state.complementarity);
+        let inner_tol = if cur_feas_comp > kkt_tol {
+            (0.05 * cur_feas_comp).max(kkt_tol)
         } else {
             kkt_tol
         };
-        if !study.spec.constraints.is_empty() && kkt_res <= inner_tol && outer_updates < max_iters {
+        if !study.spec.constraints.is_empty()
+            && al_stat_res <= inner_tol
+            && outer_updates < max_outer_updates
+        {
             let mut changed = false;
             for (ci, l) in lambda.iter_mut().enumerate() {
                 let next_l = (*l + rho * cur_pt.constraint_violations[ci]).max(0.0);
@@ -1142,16 +1473,16 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                 }
                 *l = next_l;
             }
-            if cur_pt.max_violation > 0.25 * prev_outer_viol.max(kkt_tol) && rho < 1.0e8 {
+            if cur_feas_comp > 0.25 * prev_outer_kkt.max(kkt_tol) && rho < 1.0e8 {
                 rho *= 4.0;
                 changed = true;
             }
-            prev_outer_viol = cur_pt.max_violation;
+            prev_outer_kkt = cur_feas_comp;
             if changed {
                 outer_updates += 1;
                 prev_x = None;
                 prev_grad = None;
-                cached_grad = None;
+                cached_grads = None;
                 continue;
             }
         }
@@ -1176,21 +1507,26 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             let mut sy = 0.0_f64;
             for j in 0..n {
                 let sj = (x[j] - px[j]) / scale[j];
-                let yj = (grad[j] - pg[j]) * scale[j];
+                let yj = (al_grad[j] - pg[j]) * scale[j];
                 ss += sj * sj;
                 sy += sj * yj;
             }
             if sy > 1.0e-18 && ss > 0.0 {
                 (ss / sy).clamp(1.0e-6, 1.0e4)
             } else {
-                initial_step_scale(&grad, &scale)
+                initial_step_scale(&al_grad, &scale)
             }
         } else {
-            initial_step_scale(&grad, &scale)
+            initial_step_scale(&al_grad, &scale)
         };
 
         let cur_al = aug_lagrangian(&cur_pt, &lambda, rho);
-        let mut accepted: Option<(Vec<f64>, DesignEvalPoint, f64)> = None;
+        let mut accepted: Option<(
+            Vec<f64>,
+            DesignEvalPoint,
+            Option<(AdmittedAssembly, StudyEvalOutcome)>,
+            f64,
+        )> = None;
         let mut line_stop: Option<BudgetStop> = None;
         for _ in 0..24 {
             if let Err(stop) = guard.check_eval_budget() {
@@ -1198,9 +1534,9 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                 break;
             }
             let cand: Vec<f64> = (0..n)
-                .map(|j| (x[j] - alpha * scale[j] * scale[j] * grad[j]).clamp(lo[j], hi[j]))
+                .map(|j| (x[j] - alpha * scale[j] * scale[j] * al_grad[j]).clamp(lo[j], hi[j]))
                 .collect();
-            let dir_dot: f64 = (0..n).map(|j| grad[j] * (cand[j] - x[j])).sum();
+            let dir_dot: f64 = (0..n).map(|j| al_grad[j] * (cand[j] - x[j])).sum();
             let step_n = (0..n)
                 .map(|j| ((cand[j] - x[j]) / scale[j]).abs())
                 .fold(0.0_f64, f64::max);
@@ -1209,14 +1545,23 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             }
             match guard.spend_design(study, &cand, &discrete, false) {
                 Guarded::Ok((cand_pt, art)) => {
-                    if update_best(&mut ckpt.best_point, best_artifacts, &cand_pt, art) {
-                        *best_updated_this_call = true;
-                    }
                     let cand_al = aug_lagrangian(&cand_pt, &lambda, rho);
                     if cand_al <= cur_al + 1.0e-4 * dir_dot {
-                        accepted = Some((cand, cand_pt, step_n));
+                        accepted = Some((cand, cand_pt, art, step_n));
                         break;
                     }
+                    // Explicitly record rejected trial WITHOUT promoting it to `best_point`.
+                    ckpt.rejected_trial_count += 1;
+                    ckpt.last_rejected_trial = Some(RejectedTrial {
+                        iter: ckpt.completed_iters + 1,
+                        x: cand,
+                        discrete: discrete.clone(),
+                        scalar_objective: cand_pt.scalar_objective,
+                        max_violation: cand_pt.max_violation,
+                        feasible: cand_pt.feasible,
+                        al_value: cand_al,
+                        reason: "armijo-rejected".to_owned(),
+                    });
                     alpha *= 0.4;
                 }
                 Guarded::Stopped(stop) => {
@@ -1226,12 +1571,23 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                 Guarded::Err(_) => {
                     // Failed trial is already explicitly charged in `guard.evals_used` and
                     // `guard.failed_trial_evals`; backtrack without synthesizing any value.
+                    ckpt.rejected_trial_count += 1;
+                    ckpt.last_rejected_trial = Some(RejectedTrial {
+                        iter: ckpt.completed_iters + 1,
+                        x: cand,
+                        discrete: discrete.clone(),
+                        scalar_objective: f64::NAN,
+                        max_violation: f64::NAN,
+                        feasible: false,
+                        al_value: f64::NAN,
+                        reason: "eval-failed".to_owned(),
+                    });
                     alpha *= 0.4;
                 }
             }
         }
 
-        let Some((next_x, next_pt, step_n)) = accepted else {
+        let Some((next_x, next_pt, next_art, step_n)) = accepted else {
             if let Some(BudgetStop::WallExhausted) = line_stop {
                 sync_ckpt(ckpt, &x, &lambda, rho, guard);
                 return Ok(("budget-exhausted", "wall-time budget exhausted".to_owned()));
@@ -1240,15 +1596,18 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                 sync_ckpt(ckpt, &x, &lambda, rho, guard);
                 return Ok(("completed", "max-evals".to_owned()));
             }
-            // Multiplier update if constraints are still violated, else stop.
-            if cur_pt.max_violation > kkt_tol && rho < 1.0e8 {
+            // Multiplier update if constraints are still violated or complementary slackness fails.
+            if !study.spec.constraints.is_empty()
+                && (cur_pt.max_violation > kkt_tol || kkt_state.complementarity > kkt_tol)
+                && rho < 1.0e8
+            {
                 for (ci, l) in lambda.iter_mut().enumerate() {
                     *l = (*l + rho * cur_pt.constraint_violations[ci]).max(0.0);
                 }
                 rho *= 4.0;
                 prev_x = None;
                 prev_grad = None;
-                cached_grad = None;
+                cached_grads = None;
                 ckpt.completed_iters += 1;
                 iters_done_now += 1;
                 continue;
@@ -1257,21 +1616,41 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             return Ok(("completed", "step-small".to_owned()));
         };
 
+        // ONLY promote accepted steps to `best_point` (never unaccepted trials!).
+        let mut next_art = next_art;
+        if update_best(
+            &mut ckpt.best_point,
+            best_artifacts,
+            &next_pt,
+            &mut next_art,
+            &lambda,
+            &mut ckpt.incumbent_kkt,
+        ) {
+            *best_updated_this_call = true;
+            cur_artifacts = None;
+        } else {
+            cur_artifacts = next_art;
+        }
+
         prev_x = Some(x);
-        prev_grad = Some(grad);
+        prev_grad = Some(al_grad);
         x = next_x;
         cur_pt = next_pt;
         ckpt.completed_iters += 1;
         iters_done_now += 1;
 
-        // Recompute projected KKT at the newly accepted iterate ONLY within budget,
-        // and cache `next_grad` for the next loop iteration (zero redundant solves!).
-        let next_kkt = if guard.check_eval_budget().is_ok() {
-            match compute_al_gradient(study, &x, &discrete, &cur_pt, &lambda, rho, guard)? {
-                Ok(ng) => {
-                    let kkt = projected_kkt_residual(&x, &ng, lo, hi, &scale);
-                    cached_grad = Some(ng);
-                    Some(kkt)
+        // Recompute full 4-part KKT at the newly accepted iterate ONLY within budget,
+        // and cache `(next_al_grad, next_lag_grad)` for the next loop iteration (zero redundant solves!).
+        let next_kkt_state = if guard.check_eval_budget().is_ok() {
+            match compute_al_and_lagrangian_gradients(
+                study, &x, &discrete, &cur_pt, &lambda, rho, guard,
+            )? {
+                Ok((n_al, n_lag)) => {
+                    let ks = evaluate_kkt_state(
+                        &x, &discrete, &cur_pt, &lambda, rho, &n_lag, lo, hi, &scale, kkt_tol,
+                    );
+                    cached_grads = Some((n_al, n_lag));
+                    Some(ks)
                 }
                 Err(BudgetStop::WallExhausted) => {
                     ckpt.iterates.push(DesignIterate {
@@ -1284,6 +1663,7 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                         max_violation: cur_pt.max_violation,
                         feasible: cur_pt.feasible,
                         kkt_residual: None,
+                        kkt_state: None,
                         step_norm: step_n,
                         energy_residual_j: cur_pt.energy_residual_j,
                     });
@@ -1296,6 +1676,15 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             None
         };
 
+        if ckpt
+            .best_point
+            .as_ref()
+            .is_some_and(|b| same_design_point(b, &x, &discrete))
+            && let Some(ks) = &next_kkt_state
+        {
+            ckpt.incumbent_kkt = Some(ks.clone());
+        }
+
         ckpt.iterates.push(DesignIterate {
             iter: ckpt.completed_iters,
             evals_used: guard.evals_used,
@@ -1305,12 +1694,13 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             scalar_objective: cur_pt.scalar_objective,
             max_violation: cur_pt.max_violation,
             feasible: cur_pt.feasible,
-            kkt_residual: next_kkt,
+            kkt_residual: next_kkt_state.as_ref().map(|k| k.max_residual),
+            kkt_state: next_kkt_state.clone(),
             step_norm: step_n,
             energy_residual_j: cur_pt.energy_residual_j,
         });
 
-        if next_kkt.is_none() && guard.evals_used >= guard.max_evals {
+        if next_kkt_state.is_none() && guard.evals_used >= guard.max_evals {
             sync_ckpt(ckpt, &x, &lambda, rho, guard);
             return Ok(("completed", "max-evals".to_owned()));
         }
@@ -1367,14 +1757,28 @@ fn update_best(
     best: &mut Option<DesignEvalPoint>,
     best_artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
     cand: &DesignEvalPoint,
-    artifacts: Option<(AdmittedAssembly, StudyEvalOutcome)>,
+    artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
+    lambda: &[f64],
+    incumbent_kkt: &mut Option<KktState>,
 ) -> bool {
+    let merit = |p: &DesignEvalPoint| -> f64 {
+        let pen: f64 = p
+            .constraint_violations
+            .iter()
+            .enumerate()
+            .map(|(i, &g)| {
+                let w = lambda.get(i).copied().map_or(1.0, f64::abs) * 1.05 + 1.0e-3;
+                w * g.max(0.0)
+            })
+            .sum();
+        p.scalar_objective + pen
+    };
     let replace = match best {
         None => true,
         Some(cur) => match (cand.feasible, cur.feasible) {
             (true, false) => true,
             (false, true) => false,
-            (true, true) => cand.scalar_objective < cur.scalar_objective,
+            (true, true) => merit(cand) < merit(cur),
             (false, false) => {
                 cand.max_violation < cur.max_violation
                     || (cand.max_violation <= cur.max_violation + 1.0e-12
@@ -1383,9 +1787,17 @@ fn update_best(
         },
     };
     if replace {
+        let changed_point = best
+            .as_ref()
+            .is_none_or(|cur| !same_design_point(cur, &cand.x, &cand.discrete));
         *best = Some(cand.clone());
-        if artifacts.is_some() {
-            *best_artifacts = artifacts;
+        if let Some(art) = artifacts.take() {
+            *best_artifacts = Some(art);
+        } else if changed_point {
+            *best_artifacts = None;
+        }
+        if changed_point {
+            *incumbent_kkt = None;
         }
     }
     replace
@@ -1433,7 +1845,7 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
             return Ok(("paused", "iteration-limit-this-invocation".to_owned()));
         }
         let disc = &combos[ckpt.completed_iters];
-        let (pt, art) = match guard.spend_design(study, &[], disc, false) {
+        let (pt, mut art) = match guard.spend_design(study, &[], disc, false) {
             Guarded::Ok(pair) => pair,
             Guarded::Stopped(stop) => {
                 let (status, reason) = stop.status_and_reason();
@@ -1443,7 +1855,14 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
         };
         ckpt.completed_iters += 1;
         ran_now += 1;
-        if update_best(&mut ckpt.best_point, best_artifacts, &pt, art) {
+        if update_best(
+            &mut ckpt.best_point,
+            best_artifacts,
+            &pt,
+            &mut art,
+            &ckpt.multipliers,
+            &mut ckpt.incumbent_kkt,
+        ) {
             *best_updated_this_call = true;
         }
         ckpt.iterates.push(DesignIterate {
@@ -1456,6 +1875,7 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
             max_violation: pt.max_violation,
             feasible: pt.feasible,
             kkt_residual: None,
+            kkt_state: None,
             step_norm: 0.0,
             energy_residual_j: pt.energy_residual_j,
         });
@@ -1550,11 +1970,18 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
                 String,
             > {
                 match guard.spend_design(study, cand, disc, false) {
-                    Guarded::Ok((pt, art)) => {
+                    Guarded::Ok((pt, mut art)) => {
                         evals_this_call += 1;
                         ckpt.completed_iters += 1;
                         let prev_best_x = ckpt.best_point.as_ref().map(|b| b.x.clone());
-                        if update_best(&mut ckpt.best_point, best_artifacts, &pt, art) {
+                        if update_best(
+                            &mut ckpt.best_point,
+                            best_artifacts,
+                            &pt,
+                            &mut art,
+                            &ckpt.multipliers,
+                            &mut ckpt.incumbent_kkt,
+                        ) {
                             *best_updated_this_call = true;
                         }
                         let step_n = prev_best_x.map_or(0.0, |bx| {
@@ -1573,6 +2000,7 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
                             max_violation: pt.max_violation,
                             feasible: pt.feasible,
                             kkt_residual: None,
+                            kkt_state: None,
                             step_norm: step_n,
                             energy_residual_j: pt.energy_residual_j,
                         });
@@ -4162,6 +4590,485 @@ mod budget_and_limits_tests {
             "anytime SE must be QoI mean SE s/sqrt(n), not CS half-width {cs_hw}"
         );
         assert!((out_any.standard_error.unwrap() - cs_hw).abs() > 1.0e-3);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn constraint_gradient_verification_four_part_kkt_and_incumbent_binding() {
+        use super::super::eval::constraint_residual;
+
+        /// Exact quadratic constrained problem:
+        ///   raw objective q_obj(x) = x (with `:sense target :target 2.0m` -> J(x) = 0.5 * (x - 2)^2!)
+        ///   constraint probe q_con(x) = x (so `at-most 1.0m/s` -> g(x) = x - 1 <= 0,
+        ///                                  and `at-least 3.0m/s` -> g(x) = 3 - x <= 0)
+        /// Supports toggling wrong-sign or perturbed constraint adjoint derivatives.
+        struct QuadConstrainedEval {
+            constraint_grad_scale: f64,
+            reject_first_line_trial: bool,
+            evals: usize,
+        }
+
+        impl StudyEvaluator for QuadConstrainedEval {
+            fn check_adjoint_eligibility(
+                &mut self,
+                _study: &AdmittedStudy,
+                _x: &[f64],
+                _discrete: &[usize],
+                _probe: &str,
+                _stat: ProbeStatistic,
+            ) -> std::result::Result<(), String> {
+                Ok(())
+            }
+
+            fn evaluate_design(
+                &mut self,
+                study: &AdmittedStudy,
+                x: &[f64],
+                discrete: &[usize],
+            ) -> Result<(DesignEvalPoint, Option<(AdmittedAssembly, StudyEvalOutcome)>)> {
+                self.evals += 1;
+                let obj = study.spec.objective.as_ref().unwrap();
+                let x0 = x[0];
+                let raw_q = x0;
+                // Optional spike on the first oversized trial to force Armijo rejection cleanly.
+                let (mut scalar_j, _) = scalarize_objective(obj, raw_q);
+                if self.reject_first_line_trial && (x0 - 1.0).abs() < 0.08 {
+                    scalar_j += 1.0e3;
+                }
+                let mut c_vals = Vec::with_capacity(study.spec.constraints.len());
+                let mut c_units = Vec::with_capacity(study.spec.constraints.len());
+                let mut c_viols = Vec::with_capacity(study.spec.constraints.len());
+                let mut max_viol = 0.0_f64;
+                for c in &study.spec.constraints {
+                    let cv = x0;
+                    let g = constraint_residual(c, cv);
+                    c_vals.push(cv);
+                    c_units.push(c.resolved_unit.clone());
+                    c_viols.push(g);
+                    max_viol = max_viol.max(g.max(0.0));
+                }
+                Ok((
+                    DesignEvalPoint {
+                        x: x.to_vec(),
+                        discrete: discrete.to_vec(),
+                        raw_objective_qoi: raw_q,
+                        objective_unit: obj.resolved_unit.clone(),
+                        scalar_objective: scalar_j,
+                        constraint_values: c_vals,
+                        constraint_units: c_units,
+                        constraint_violations: c_viols,
+                        max_violation: max_viol,
+                        feasible: max_viol <= study.spec.optimizer.kkt_tol.max(1.0e-12),
+                        energy_residual_j: Some(0.0),
+                        steps: 1,
+                        plan_hash: "0".repeat(64),
+                    },
+                    None,
+                ))
+            }
+
+            fn evaluate_probe_adjoint(
+                &mut self,
+                study: &AdmittedStudy,
+                x: &[f64],
+                _discrete: &[usize],
+                probe: &str,
+                _stat: ProbeStatistic,
+            ) -> std::result::Result<(f64, Vec<f64>), String> {
+                let x0 = x[0];
+                if study
+                    .spec
+                    .objective
+                    .as_ref()
+                    .is_some_and(|o| o.probe == probe)
+                {
+                    Ok((x0, vec![1.0]))
+                } else {
+                    Ok((x0, vec![self.constraint_grad_scale]))
+                }
+            }
+
+            fn evaluate_uq(
+                &mut self,
+                _study: &AdmittedStudy,
+                _x_cont: &[f64],
+                _card_edits: &BTreeMap<(ContentHash, ClaimId), f64>,
+                _probe: &str,
+                _stat: ProbeStatistic,
+            ) -> Result<(f64, String, Option<f64>)> {
+                unreachable!()
+            }
+
+            fn evaluate_uq_tangent_adjoint(
+                &mut self,
+                _study: &AdmittedStudy,
+                _x_cont: &[f64],
+                _card_params: &[CardUncertaintyParam],
+                _probe: &str,
+                _stat: ProbeStatistic,
+            ) -> std::result::Result<(f64, Vec<f64>), String> {
+                unreachable!()
+            }
+
+            fn evaluate_optimum_budget(
+                &mut self,
+                _asm: &AdmittedAssembly,
+                _analysis: AssemblyAnalysisMode,
+                _eval: &StudyEvalOutcome,
+                _consumed_wall_s: f64,
+            ) -> Result<Option<(EvaluatedQoiBudget, String)>> {
+                Ok(None)
+            }
+        }
+
+        let make_quad = |method: &str, relation: &str, limit: &str, initial: &str| -> AdmittedStudy {
+            let src = format!(
+                r#"(assembly-study "quad_kkt_test"
+  (units si)
+  (seed 0x170401)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 120))
+  (capability (allow "fs-system") (allow "fs-adjoint") (allow "fs-dfo"))
+  (model
+    :assembly "../assemblies/forced_oscillator.fsim"
+    :materials ("../assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
+    :interfaces ()
+    :analysis transient)
+  (kind design)
+  (variables
+    (var "x" :target (source "load") :initial {initial} :bounds (0N 5N)))
+  (objective :probe "mass_pos" :stat final :sense target :target 2.0m)
+  (constraint "c_active" :probe "mass_vel" :stat final :relation {relation} :limit {limit})
+  (optimizer :method {method} :gradient-tol 1e-4 :kkt-tol 1e-6 :max-iters 40)
+)"#
+            );
+            admit_oscillator_study(&src, None, Vec::new()).unwrap()
+        };
+        let zero_clk = || 0.0;
+
+        // 1. Exact constrained optimum: minimize 0.5*(x-2)^2 s.t. x <= 1 (`at-most`) -> x = 1, lambda = 1!
+        let s_ub = make_quad("adjoint", "at-most", "1.0m/s", "0.25N");
+        let mut ev_ub = QuadConstrainedEval {
+            constraint_grad_scale: 1.0,
+            reject_first_line_trial: false,
+            evals: 0,
+        };
+        let out_ub =
+            run_design_study_with_evaluator(&s_ub, None, None, 0.0, &zero_clk, &mut ev_ub).unwrap();
+        assert_eq!(out_ub.status, "completed");
+        assert_eq!(out_ub.stop_reason, "kkt-converged");
+        assert_eq!(out_ub.checkpoint.probe_gradient_verifications.len(), 2);
+        assert_eq!(out_ub.checkpoint.probe_gradient_verifications[0].role, "objective");
+        assert_eq!(
+            out_ub.checkpoint.probe_gradient_verifications[1].role,
+            "constraint:c_active"
+        );
+        assert!((out_ub.checkpoint.probe_gradient_verifications[1].sign - 1.0).abs() < 1.0e-12);
+        assert!(out_ub.checkpoint.probe_gradient_verifications[1].record.pass);
+        assert_eq!(
+            out_ub.checkpoint.probe_gradient_verifications[1]
+                .record
+                .informative_directions,
+            1
+        );
+        assert_eq!(
+            out_ub.checkpoint.probe_gradient_verifications[1]
+                .direction_scales
+                .len(),
+            1
+        );
+        let best_ub = out_ub.checkpoint.best_point.as_ref().unwrap();
+        let kkt_ub = out_ub.checkpoint.incumbent_kkt.as_ref().unwrap();
+        assert!((best_ub.x[0] - 1.0).abs() < 1.0e-6, "x={}", best_ub.x[0]);
+        assert!(
+            (kkt_ub.multipliers[0] - 1.0).abs() < 1.0e-5,
+            "lambda={}",
+            kkt_ub.multipliers[0]
+        );
+        assert!(kkt_ub.converged);
+        assert!(kkt_ub.stationarity <= 1.0e-6);
+        assert!(kkt_ub.primal_feasibility <= 1.0e-6);
+        assert!(kkt_ub.dual_sign <= 1.0e-6);
+        assert!(kkt_ub.complementarity <= 1.0e-6);
+
+        // 2. Signed `at-least` constrained optimum: minimize 0.5*(x-2)^2 s.t. x >= 3 -> x = 3, lambda = 1!
+        let s_lb = make_quad("adjoint", "at-least", "3.0m/s", "4.25N");
+        let mut ev_lb = QuadConstrainedEval {
+            constraint_grad_scale: 1.0,
+            reject_first_line_trial: false,
+            evals: 0,
+        };
+        let out_lb =
+            run_design_study_with_evaluator(&s_lb, None, None, 0.0, &zero_clk, &mut ev_lb).unwrap();
+        assert_eq!(
+            out_lb.stop_reason,
+            "kkt-converged",
+            "best={:?} x_cur={:?} lam={:?} iters={:?}",
+            out_lb.checkpoint.best_point.as_ref().map(|b| (&b.x, b.scalar_objective, b.max_violation, b.feasible)),
+            out_lb.checkpoint.x_cur,
+            out_lb.checkpoint.multipliers,
+            out_lb.checkpoint.iterates.iter().map(|i| (i.iter, &i.x, i.scalar_objective, i.max_violation, i.feasible, i.kkt_residual)).collect::<Vec<_>>()
+        );
+        assert!((out_lb.checkpoint.probe_gradient_verifications[1].sign + 1.0).abs() < 1.0e-12);
+        assert!(out_lb.checkpoint.probe_gradient_verifications[1].record.pass);
+        let best_lb = out_lb.checkpoint.best_point.as_ref().unwrap();
+        let kkt_lb = out_lb.checkpoint.incumbent_kkt.as_ref().unwrap();
+        assert!((best_lb.x[0] - 3.0).abs() < 1.0e-6, "x={}", best_lb.x[0]);
+        assert!(
+            (kkt_lb.multipliers[0] - 1.0).abs() < 1.0e-5,
+            "lambda={}",
+            kkt_lb.multipliers[0]
+        );
+
+        // 3. Wrong-sign (-1.0) AND perturbed (1.15) constraint derivative:
+        //    - `:method adjoint` MUST refuse with `cli-assembly-study-gradient-verification-failed`.
+        //    - `:method auto` MUST fall back to `fs-dfo-nelder-mead` with failing constraint record retained!
+        for bad_scale in [-1.0_f64, 1.15_f64] {
+            let mut ev_bad_adj = QuadConstrainedEval {
+                constraint_grad_scale: bad_scale,
+                reject_first_line_trial: false,
+                evals: 0,
+            };
+            let err = run_design_study_with_evaluator(
+                &s_ub,
+                None,
+                None,
+                0.0,
+                &zero_clk,
+                &mut ev_bad_adj,
+            )
+            .err()
+            .expect("explicit adjoint must refuse wrong/perturbed constraint gradient");
+            assert_eq!(err.code, "cli-assembly-study-gradient-verification-failed");
+            assert!(err.message.contains("constraint `c_active`"), "{}", err.message);
+
+            let s_auto = make_quad("auto", "at-most", "1.0m/s", "0.25N");
+            let mut ev_bad_auto = QuadConstrainedEval {
+                constraint_grad_scale: bad_scale,
+                reject_first_line_trial: false,
+                evals: 0,
+            };
+            let out_auto = run_design_study_with_evaluator(
+                &s_auto,
+                None,
+                Some(8),
+                0.0,
+                &zero_clk,
+                &mut ev_bad_auto,
+            )
+            .unwrap();
+            assert_eq!(out_auto.checkpoint.solver_used, "fs-dfo-nelder-mead");
+            assert!(
+                out_auto
+                    .checkpoint
+                    .adjoint_refusal_reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("constraint `c_active`"))
+            );
+            assert_eq!(out_auto.checkpoint.probe_gradient_verifications.len(), 2);
+            assert!(out_auto.checkpoint.probe_gradient_verifications[0].record.pass);
+            assert!(!out_auto.checkpoint.probe_gradient_verifications[1].record.pass);
+        }
+
+        // 4. Feasible slack constraint with positive multiplier (g = -1.0, lambda = +1.0)
+        //    AND negative multiplier (dual sign violation) MUST NOT pass KKT!
+        let slack_pt = DesignEvalPoint {
+            x: vec![2.0],
+            discrete: Vec::new(),
+            raw_objective_qoi: 2.0,
+            objective_unit: "m".to_owned(),
+            scalar_objective: 0.0,
+            constraint_values: vec![2.0],
+            constraint_units: vec!["m/s".to_owned()],
+            constraint_violations: vec![-1.0], // feasible & strictly slack (`x <= 3.0`)
+            max_violation: 0.0,
+            feasible: true,
+            energy_residual_j: Some(0.0),
+            steps: 1,
+            plan_hash: "0".repeat(64),
+        };
+        let ks_slack = evaluate_kkt_state(
+            &[2.0],
+            &[],
+            &slack_pt,
+            &[1.0], // positive multiplier on a slack constraint!
+            4.0,
+            &[1.0], // grad J(2) + 1.0 * grad g(2) = 0 + 1 = 1
+            &[0.0],
+            &[5.0],
+            &[5.0],
+            1.0e-6,
+        );
+        assert!(!ks_slack.converged, "slack positive multiplier cannot pass KKT");
+        assert!((ks_slack.complementarity - 1.0).abs() < 1.0e-12);
+        assert_eq!(ks_slack.primal_feasibility, 0.0);
+        assert_eq!(ks_slack.dual_sign, 0.0);
+
+        let ks_neg_dual = evaluate_kkt_state(
+            &[1.0],
+            &[],
+            &DesignEvalPoint {
+                constraint_violations: vec![0.0],
+                ..slack_pt.clone()
+            },
+            &[-0.5], // negative dual multiplier!
+            4.0,
+            &[0.0],
+            &[0.0],
+            &[5.0],
+            &[5.0],
+            1.0e-6,
+        );
+        assert!(!ks_neg_dual.converged, "negative dual multiplier cannot pass KKT");
+        assert!((ks_neg_dual.dual_sign - 0.5).abs() < 1.0e-12);
+
+        // Resuming AL from (x=2.0, lambda=1.0) on slack constraint `x <= 3.0` clears lambda -> 0.0!
+        let s_slack = make_quad("adjoint", "at-most", "3.0m/s", "2.0N");
+        let ckpt_slack = DesignCheckpoint {
+            solver_used: "adjoint-projected-al".to_owned(),
+            adjoint_refusal_reason: None,
+            gradient_verification: None,
+            probe_gradient_verifications: Vec::new(),
+            x_cur: vec![2.0],
+            discrete_cur: Vec::new(),
+            multipliers: vec![1.0],
+            rho: 2.0,
+            completed_iters: 1,
+            evals_used: 4,
+            verification_evals: 4,
+            failed_trial_evals: 0,
+            rejected_trial_count: 0,
+            last_rejected_trial: None,
+            iterates: Vec::new(),
+            best_point: None,
+            incumbent_kkt: None,
+        };
+        let mut ev_slack = QuadConstrainedEval {
+            constraint_grad_scale: 1.0,
+            reject_first_line_trial: false,
+            evals: 0,
+        };
+        let out_slack = run_design_study_with_evaluator(
+            &s_slack,
+            Some(ckpt_slack),
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_slack,
+        )
+        .unwrap();
+        assert_eq!(out_slack.stop_reason, "kkt-converged");
+        let kkt_after = out_slack.checkpoint.incumbent_kkt.as_ref().unwrap();
+        assert!(kkt_after.multipliers[0].abs() <= 1.0e-12, "lambda={}", kkt_after.multipliers[0]);
+        assert!(kkt_after.complementarity <= 1.0e-6);
+
+        // 5. Rejected line-search trial MUST NOT become `best_point` (even when feasible while
+        //    the starting point is infeasible!), AND a terminal KKT iterate that differs from an
+        //    earlier better accepted incumbent MUST narrow stop_reason to `"terminal-kkt-nonincumbent"`
+        //    without overwriting `incumbent_kkt`!
+        let s_rej = make_quad("adjoint", "at-most", "3.0m/s", "0.5N");
+        let mut ev_rej = QuadConstrainedEval {
+            constraint_grad_scale: 1.0,
+            reject_first_line_trial: true,
+            evals: 0,
+        };
+        let out_rej =
+            run_design_study_with_evaluator(&s_rej, None, None, 0.0, &zero_clk, &mut ev_rej)
+                .unwrap();
+        assert_eq!(out_rej.stop_reason, "kkt-converged");
+        assert!(
+            out_rej.checkpoint.rejected_trial_count >= 1,
+            "expected at least one Armijo-rejected trial"
+        );
+        let rt = out_rej.checkpoint.last_rejected_trial.as_ref().unwrap();
+        assert_eq!(rt.reason, "armijo-rejected");
+        assert!(
+            !same_design_point(
+                out_rej.checkpoint.best_point.as_ref().unwrap(),
+                &rt.x,
+                &rt.discrete
+            ),
+            "rejected trial must never become best_point"
+        );
+
+        // Different incumbent vs terminal KKT point: seed an earlier feasible incumbent with
+        // strictly better objective (-10.0) at x=0.0, while terminal iterate is KKT at x=1.0!
+        let earlier_best = DesignEvalPoint {
+            x: vec![0.0],
+            discrete: Vec::new(),
+            raw_objective_qoi: 0.0,
+            objective_unit: "m".to_owned(),
+            scalar_objective: -10.0,
+            constraint_values: vec![0.0],
+            constraint_units: vec!["m/s".to_owned()],
+            constraint_violations: vec![-1.0],
+            max_violation: 0.0,
+            feasible: true,
+            energy_residual_j: Some(0.0),
+            steps: 1,
+            plan_hash: "0".repeat(64),
+        };
+        let earlier_kkt = evaluate_kkt_state(
+            &[0.0],
+            &[],
+            &earlier_best,
+            &[0.0],
+            4.0,
+            &[-2.0],
+            &[0.0],
+            &[5.0],
+            &[5.0],
+            1.0e-6,
+        );
+        assert!(!earlier_kkt.converged);
+        let ckpt_diff_inc = DesignCheckpoint {
+            solver_used: "adjoint-projected-al".to_owned(),
+            adjoint_refusal_reason: None,
+            gradient_verification: None,
+            probe_gradient_verifications: Vec::new(),
+            x_cur: vec![1.0],
+            discrete_cur: Vec::new(),
+            multipliers: vec![1.0],
+            rho: 4.0,
+            completed_iters: 2,
+            evals_used: 6,
+            verification_evals: 4,
+            failed_trial_evals: 0,
+            rejected_trial_count: 0,
+            last_rejected_trial: None,
+            iterates: Vec::new(),
+            best_point: Some(earlier_best),
+            incumbent_kkt: Some(earlier_kkt.clone()),
+        };
+        let mut ev_diff = QuadConstrainedEval {
+            constraint_grad_scale: 1.0,
+            reject_first_line_trial: false,
+            evals: 0,
+        };
+        let out_diff = run_design_study_with_evaluator(
+            &s_ub,
+            Some(ckpt_diff_inc),
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_diff,
+        )
+        .unwrap();
+        assert_eq!(out_diff.stop_reason, "terminal-kkt-nonincumbent");
+        assert!((out_diff.checkpoint.best_point.as_ref().unwrap().x[0] - 0.0).abs() < 1.0e-12);
+        let inc_kkt = out_diff.checkpoint.incumbent_kkt.as_ref().unwrap();
+        assert!((inc_kkt.design_x[0] - 0.0).abs() < 1.0e-12);
+        assert!(!inc_kkt.converged);
+        let term_kkt = out_diff
+            .checkpoint
+            .iterates
+            .last()
+            .unwrap()
+            .kkt_state
+            .as_ref()
+            .unwrap();
+        assert!((term_kkt.design_x[0] - 1.0).abs() < 1.0e-12);
+        assert!(term_kkt.converged);
     }
 }
 

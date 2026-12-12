@@ -32,6 +32,18 @@ pub(super) struct VerifiedGradientRecord {
     pub(super) fd_eps: f64,
 }
 
+/// Per-probe derivative verification record (objective or signed inequality constraint),
+/// retaining the probe role, applied sign, axis direction scaling, and `verify_gradient` verdict.
+#[derive(Debug, Clone)]
+pub(super) struct ProbeGradientVerification {
+    pub(super) role: String,
+    pub(super) probe: String,
+    pub(super) stat: String,
+    pub(super) sign: f64,
+    pub(super) direction_scales: Vec<f64>,
+    pub(super) record: VerifiedGradientRecord,
+}
+
 /// Full transient state map exposing BOTH `Motion::position_m` and
 /// `Motion::velocity_m_s`, scalar `f64` states, and `ClosedGasParcel` states
 /// for checkpointed reverse-mode `System::trajectory_adjoint`.
@@ -950,45 +962,47 @@ fn find_source_boundary_index(
         .ok_or_else(|| format!("source `{source_name}` has no kernel boundary channel"))
 }
 
-/// Build deterministic coordinate + diagonal verification directions for
-/// `fs_adjoint::verify::verify_gradient` scaled to variable box widths.
-pub(super) fn objective_verification_directions(
+/// Build deterministic coordinate + diagonal verification directions AND their
+/// per-axis scaling factors for `fs_adjoint::verify::verify_gradient`.
+pub(super) fn objective_verification_directions_with_scales(
     study: &AdmittedStudy,
     x0: &[f64],
     eps: f64,
-) -> Vec<Vec<f64>> {
-    let step_scale = |i: usize| -> f64 {
-        let mut s = (study.spec.continuous_vars[i].upper.value
-            - study.spec.continuous_vars[i].lower.value)
-            .abs()
-            .max(x0[i].abs())
-            .max(1.0e-6);
-        if matches!(
-            study.spec.continuous_vars[i].target,
-            VarTarget::Geometry { .. }
-        ) && x0[i] > 0.0
-            && eps * s >= 0.25 * x0[i]
-        {
-            s = (0.25 * x0[i]) / eps;
-        }
-        s
-    };
-
+) -> (Vec<Vec<f64>>, Vec<f64>) {
     let n = x0.len();
+    let scales: Vec<f64> = (0..n)
+        .map(|i| {
+            let mut s = (study.spec.continuous_vars[i].upper.value
+                - study.spec.continuous_vars[i].lower.value)
+                .abs()
+                .max(x0[i].abs())
+                .max(1.0e-6);
+            if matches!(
+                study.spec.continuous_vars[i].target,
+                VarTarget::Geometry { .. }
+            ) && x0[i] > 0.0
+                && eps * s >= 0.25 * x0[i]
+            {
+                s = (0.25 * x0[i]) / eps;
+            }
+            s
+        })
+        .collect();
+
     let mut dirs = Vec::with_capacity(n + usize::from(n > 1));
     for i in 0..n {
         let mut d = vec![0.0_f64; n];
-        d[i] = step_scale(i);
+        d[i] = scales[i];
         dirs.push(d);
     }
     if n > 1 {
         let diag: Vec<f64> = (0..n)
             .map(|i| {
                 let sign = if i % 2 == 0 { 0.6 } else { -0.8 };
-                sign * step_scale(i)
+                sign * scales[i]
             })
             .collect();
         dirs.push(diag);
     }
-    dirs
+    (dirs, scales)
 }

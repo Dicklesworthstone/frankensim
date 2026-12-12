@@ -31,10 +31,10 @@ use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, exit, push_json_string, refusal,
 };
 
-use self::adjoint::VerifiedGradientRecord;
+use self::adjoint::{ProbeGradientVerification, VerifiedGradientRecord};
 use self::engine::{
-    BudgetSummary, DesignCheckpoint, DesignIterate, DesignRunOutcome, UQ_SEMANTICS_VERSION,
-    UqRunOutcome, run_design_study, run_uncertainty_study,
+    BudgetSummary, DesignCheckpoint, DesignIterate, DesignRunOutcome, KktState, RejectedTrial,
+    UQ_SEMANTICS_VERSION, UqRunOutcome, run_design_study, run_uncertainty_study, same_design_point,
 };
 use self::eval::DesignEvalPoint;
 use self::spec::{
@@ -407,10 +407,21 @@ fn persist_design_study(
         .gradient_verification
         .as_ref()
         .map_or_else(|| "null".to_owned(), serialize_gradient_verification);
+    let probe_gvs_json = serialize_probe_gradient_verifications(&ckpt.probe_gradient_verifications);
     let optimum_budget_json = out
         .optimum_budget
         .as_ref()
         .map_or_else(|| "null".to_owned(), |(_, j)| j.clone());
+    let optimum_budget_target_json = out
+        .optimum_budget_target
+        .map_or_else(|| "null".to_owned(), quoted);
+    let optimum_budget_x_json = if out.optimum_budget.is_some()
+        && let Some(best) = &ckpt.best_point
+    {
+        fmt_f64_vec(&best.x)
+    } else {
+        "null".to_owned()
+    };
     let verdict_summary = out.optimum_budget.as_ref().map(|(qb, _)| {
         qb.requirements
             .iter()
@@ -418,7 +429,25 @@ fn persist_design_study(
             .collect::<Vec<_>>()
             .join(", ")
     });
-    let final_kkt = ckpt.iterates.last().and_then(|r| r.kkt_residual);
+    // Strictly bind `incumbent_kkt` to `best_point` (never borrow terminal iterate's residual
+    // when `best_point` differs from the terminal iterate!).
+    let bound_incumbent_kkt = ckpt.incumbent_kkt.as_ref().filter(|k| {
+        ckpt.best_point
+            .as_ref()
+            .is_some_and(|b| same_design_point(b, &k.design_x, &k.discrete))
+    });
+    let terminal_iter = ckpt.iterates.last();
+    let terminal_kkt = terminal_iter.and_then(|r| r.kkt_state.as_ref());
+    let final_kkt = bound_incumbent_kkt.map(|k| k.max_residual);
+    let incumbent_kkt_json =
+        bound_incumbent_kkt.map_or_else(|| "null".to_owned(), serialize_kkt_state);
+    let terminal_kkt_json = terminal_kkt.map_or_else(|| "null".to_owned(), serialize_kkt_state);
+    let terminal_iter_json =
+        terminal_iter.map_or_else(|| "null".to_owned(), serialize_design_iterate);
+    let last_rejected_json = ckpt
+        .last_rejected_trial
+        .as_ref()
+        .map_or_else(|| "null".to_owned(), serialize_rejected_trial);
     let obj_probe = a
         .spec
         .objective
@@ -463,7 +492,7 @@ fn persist_design_study(
 
     let budget_json = serialize_budget_summary(&out.budget);
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},\"constraints\":{constraints_meta_json},\"gradient_verification\":{gv_json},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"best_design\":{best_json},\"optimum_qoi_budget\":{optimum_budget_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},\"constraints\":{constraints_meta_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_qoi_budget\":{optimum_budget_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
         quoted(out.status),
@@ -478,6 +507,7 @@ fn persist_design_study(
         ckpt.completed_iters,
         out.budget.evals_used,
         out.budget.evals_remaining,
+        ckpt.rejected_trial_count,
         opt_f64_json(final_kkt),
         quoted(&trace_hash),
         quoted(NO_CLAIM),
@@ -540,7 +570,7 @@ fn persist_design_study(
         ("package", "study-package", package_json.as_bytes()),
     ];
     let receipt_extra = format!(
-        ",\"kind\":\"design\",\"authority\":\"Estimated\",\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"gradient_verification\":{gv_json},\"best_design\":{best_json},\"optimum_verdicts\":{},\"trace_hash\":{}",
+        ",\"kind\":\"design\",\"authority\":\"Estimated\",\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_verdicts\":{},\"trace_hash\":{}",
         quoted(&ckpt.solver_used),
         quoted(&out.stop_reason),
         ckpt.adjoint_refusal_reason
@@ -549,6 +579,7 @@ fn persist_design_study(
         ckpt.completed_iters,
         out.budget.evals_used,
         out.budget.evals_remaining,
+        ckpt.rejected_trial_count,
         opt_f64_json(final_kkt),
         verdict_summary
             .as_deref()
@@ -1035,7 +1066,7 @@ fn build_design_html(
             .join(", ")
     };
     format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Status: {}. Solver: {}. Stop: {}. Objective: {}. Constraints: {}. Iterations: {}. Evaluations: {}.</p><p>Optimum verdict table: {}</p><p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Authority: Estimated. Status: {}. Solver: {}. Stop: {}. Objective: {}. Constraints: {}. Iterations: {}. Evaluations: {}. Rejected trials: {}.</p><p>Optimum verdict table ({}): {}</p><p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
         escape_html(&a.spec.name),
         escape_html(&a.spec.name),
         escape_html(out.status),
@@ -1045,6 +1076,8 @@ fn build_design_html(
         escape_html(&constraints_html),
         ckpt.completed_iters,
         ckpt.evals_used,
+        ckpt.rejected_trial_count,
+        escape_html(out.optimum_budget_target.unwrap_or("none")),
         escape_html(verdicts.unwrap_or("none")),
         escape_html(NO_CLAIM),
         escape_html(trace_hash),
@@ -1353,6 +1386,78 @@ fn serialize_gradient_verification(v: &VerifiedGradientRecord) -> String {
     )
 }
 
+fn serialize_probe_gradient_verifications(items: &[ProbeGradientVerification]) -> String {
+    let mut out = String::from("[");
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let rec = serialize_gradient_verification(&item.record);
+        let _ = write!(
+            out,
+            "{{\"role\":{},\"probe\":{},\"stat\":{},\"sign\":{},\"direction_scales\":{},\"verification\":{rec}}}",
+            quoted(&item.role),
+            quoted(&item.probe),
+            quoted(&item.stat),
+            fmt_f64_json(item.sign),
+            fmt_f64_vec(&item.direction_scales),
+        );
+    }
+    out.push(']');
+    out
+}
+
+fn serialize_kkt_state(k: &KktState) -> String {
+    format!(
+        "{{\"design_x\":{},\"discrete\":{},\"multipliers\":{},\"rho\":{},\"stationarity\":{},\"primal_feasibility\":{},\"dual_sign\":{},\"complementarity\":{},\"max_residual\":{},\"converged\":{}}}",
+        fmt_f64_vec(&k.design_x),
+        fmt_usize_vec(&k.discrete),
+        fmt_f64_vec(&k.multipliers),
+        fmt_f64_json(k.rho),
+        fmt_f64_json(k.stationarity),
+        fmt_f64_json(k.primal_feasibility),
+        fmt_f64_json(k.dual_sign),
+        fmt_f64_json(k.complementarity),
+        fmt_f64_json(k.max_residual),
+        k.converged,
+    )
+}
+
+fn serialize_rejected_trial(t: &RejectedTrial) -> String {
+    format!(
+        "{{\"iter\":{},\"x\":{},\"discrete\":{},\"scalar_objective\":{},\"max_violation\":{},\"feasible\":{},\"al_value\":{},\"reason\":{}}}",
+        t.iter,
+        fmt_f64_vec(&t.x),
+        fmt_usize_vec(&t.discrete),
+        fmt_f64_json(t.scalar_objective),
+        fmt_f64_json(t.max_violation),
+        t.feasible,
+        fmt_f64_json(t.al_value),
+        quoted(&t.reason),
+    )
+}
+
+fn serialize_design_iterate(r: &DesignIterate) -> String {
+    let ks = r
+        .kkt_state
+        .as_ref()
+        .map_or_else(|| "null".to_owned(), serialize_kkt_state);
+    format!(
+        "{{\"iter\":{},\"evals_used\":{},\"x\":{},\"discrete\":{},\"raw_objective_qoi\":{},\"scalar_objective\":{},\"max_violation\":{},\"feasible\":{},\"kkt_residual\":{},\"kkt_state\":{ks},\"step_norm\":{},\"energy_residual_j\":{}}}",
+        r.iter,
+        r.evals_used,
+        fmt_f64_vec(&r.x),
+        fmt_usize_vec(&r.discrete),
+        fmt_f64_json(r.raw_objective_qoi),
+        fmt_f64_json(r.scalar_objective),
+        fmt_f64_json(r.max_violation),
+        r.feasible,
+        opt_f64_json(r.kkt_residual),
+        fmt_f64_json(r.step_norm),
+        opt_f64_json(r.energy_residual_j),
+    )
+}
+
 fn fmt_str_vec(xs: &[String]) -> String {
     let mut out = String::from("[");
     for (i, s) in xs.iter().enumerate() {
@@ -1393,21 +1498,7 @@ fn serialize_design_iterates(a: &AdmittedStudy, rows: &[DesignIterate]) -> Strin
         if i > 0 {
             out.push(',');
         }
-        let _ = write!(
-            out,
-            "{{\"iter\":{},\"evals_used\":{},\"x\":{},\"discrete\":{},\"raw_objective_qoi\":{},\"scalar_objective\":{},\"max_violation\":{},\"feasible\":{},\"kkt_residual\":{},\"step_norm\":{},\"energy_residual_j\":{}}}",
-            r.iter,
-            r.evals_used,
-            fmt_f64_vec(&r.x),
-            fmt_usize_vec(&r.discrete),
-            fmt_f64_json(r.raw_objective_qoi),
-            fmt_f64_json(r.scalar_objective),
-            fmt_f64_json(r.max_violation),
-            r.feasible,
-            opt_f64_json(r.kkt_residual),
-            fmt_f64_json(r.step_norm),
-            opt_f64_json(r.energy_residual_j),
-        );
+        out.push_str(&serialize_design_iterate(r));
     }
     out.push_str("]}");
     out
@@ -1422,30 +1513,25 @@ fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
         .gradient_verification
         .as_ref()
         .map_or_else(|| "null".to_owned(), serialize_gradient_verification);
+    let pgv = serialize_probe_gradient_verifications(&c.probe_gradient_verifications);
+    let inc_kkt = c
+        .incumbent_kkt
+        .as_ref()
+        .map_or_else(|| "null".to_owned(), serialize_kkt_state);
+    let last_rej = c
+        .last_rejected_trial
+        .as_ref()
+        .map_or_else(|| "null".to_owned(), serialize_rejected_trial);
     let mut iters = String::from("[");
     for (i, r) in c.iterates.iter().enumerate() {
         if i > 0 {
             iters.push(',');
         }
-        let _ = write!(
-            iters,
-            "{{\"iter\":{},\"evals_used\":{},\"x\":{},\"discrete\":{},\"raw_objective_qoi\":{},\"scalar_objective\":{},\"max_violation\":{},\"feasible\":{},\"kkt_residual\":{},\"step_norm\":{},\"energy_residual_j\":{}}}",
-            r.iter,
-            r.evals_used,
-            fmt_f64_vec(&r.x),
-            fmt_usize_vec(&r.discrete),
-            fmt_f64_json(r.raw_objective_qoi),
-            fmt_f64_json(r.scalar_objective),
-            fmt_f64_json(r.max_violation),
-            r.feasible,
-            opt_f64_json(r.kkt_residual),
-            fmt_f64_json(r.step_norm),
-            opt_f64_json(r.energy_residual_j),
-        );
+        iters.push_str(&serialize_design_iterate(r));
     }
     iters.push(']');
     format!(
-        "{{\"schema\":\"assembly-study-checkpoint-v1\",\"solver_used\":{},\"adjoint_refusal_reason\":{},\"gradient_verification\":{gv},\"x_cur\":{},\"discrete_cur\":{},\"multipliers\":{},\"rho\":{},\"completed_iters\":{},\"evals_used\":{},\"verification_evals\":{},\"failed_trial_evals\":{},\"iterates\":{iters},\"best_point\":{best}}}",
+        "{{\"schema\":\"assembly-study-checkpoint-v1\",\"solver_used\":{},\"adjoint_refusal_reason\":{},\"gradient_verification\":{gv},\"probe_gradient_verifications\":{pgv},\"x_cur\":{},\"discrete_cur\":{},\"multipliers\":{},\"rho\":{},\"completed_iters\":{},\"evals_used\":{},\"verification_evals\":{},\"failed_trial_evals\":{},\"rejected_trial_count\":{},\"last_rejected_trial\":{last_rej},\"iterates\":{iters},\"best_point\":{best},\"incumbent_kkt\":{inc_kkt}}}",
         quoted(&c.solver_used),
         c.adjoint_refusal_reason
             .as_deref()
@@ -1458,6 +1544,7 @@ fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
         c.evals_used,
         c.verification_evals,
         c.failed_trial_evals,
+        c.rejected_trial_count,
     )
 }
 
@@ -1484,6 +1571,10 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
     let mut iterates = Vec::new();
     if let Some(arr) = v.get("iterates").and_then(JsonValue::as_array) {
         for item in arr {
+            let kkt_state = match item.get("kkt_state") {
+                Some(ks) if !matches!(ks, JsonValue::Null) => Some(parse_kkt_state(ks)?),
+                _ => None,
+            };
             iterates.push(DesignIterate {
                 iter: parse_usize_field(item, "iter")?,
                 evals_used: parse_usize_field(item, "evals_used")?,
@@ -1494,6 +1585,7 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
                 max_violation: parse_f64_field(item, "max_violation")?,
                 feasible: parse_bool_field(item, "feasible"),
                 kkt_residual: item.get("kkt_residual").and_then(JsonValue::as_f64),
+                kkt_state,
                 step_norm: parse_f64_field(item, "step_norm")?,
                 energy_residual_j: item.get("energy_residual_j").and_then(JsonValue::as_f64),
             });
@@ -1527,34 +1619,69 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
         _ => None,
     };
     let gradient_verification = match v.get("gradient_verification") {
-        Some(gv) if !matches!(gv, JsonValue::Null) => {
-            let mut pairs = Vec::new();
-            if let Some(arr) = gv.get("pairs").and_then(JsonValue::as_array) {
-                for row in arr {
-                    if let Some(items) = row.as_array()
-                        && items.len() == 2
-                        && let (Some(a), Some(b)) = (items[0].as_f64(), items[1].as_f64())
-                    {
-                        pairs.push((a, b));
-                    }
-                }
+        Some(gv) if !matches!(gv, JsonValue::Null) => Some(parse_verified_gradient_record(gv)?),
+        _ => None,
+    };
+    let mut probe_gradient_verifications = Vec::new();
+    if let Some(arr) = v
+        .get("probe_gradient_verifications")
+        .and_then(JsonValue::as_array)
+    {
+        for item in arr {
+            let role = item.str_field("role").unwrap_or("unknown").to_owned();
+            let probe = item.str_field("probe").unwrap_or("").to_owned();
+            let stat = item.str_field("stat").unwrap_or("final").to_owned();
+            let sign = parse_f64_field(item, "sign").unwrap_or(1.0);
+            let direction_scales = parse_f64_arr(item, "direction_scales").unwrap_or_default();
+            if let Some(vr) = item.get("verification")
+                && !matches!(vr, JsonValue::Null)
+            {
+                probe_gradient_verifications.push(ProbeGradientVerification {
+                    role,
+                    probe,
+                    stat,
+                    sign,
+                    direction_scales,
+                    record: parse_verified_gradient_record(vr)?,
+                });
             }
-            Some(VerifiedGradientRecord {
-                gradient: parse_f64_arr(gv, "gradient")?,
-                max_rel_err: parse_f64_field(gv, "max_rel_err")?,
-                informative_directions: parse_usize_field(gv, "informative_directions")?,
-                pairs,
-                pass: parse_bool_field(gv, "pass"),
-                tolerance: parse_f64_field(gv, "tolerance")?,
-                fd_eps: parse_f64_field(gv, "fd_eps")?,
-            })
         }
+    }
+    let incumbent_kkt = match v.get("incumbent_kkt") {
+        Some(ks) if !matches!(ks, JsonValue::Null) => Some(parse_kkt_state(ks)?),
+        _ => None,
+    };
+    let rejected_trial_count = parse_usize_field(&v, "rejected_trial_count").unwrap_or(0);
+    let last_rejected_trial = match v.get("last_rejected_trial") {
+        Some(rt) if !matches!(rt, JsonValue::Null) => Some(RejectedTrial {
+            iter: parse_usize_field(rt, "iter").unwrap_or(0),
+            x: parse_f64_arr(rt, "x")?,
+            discrete: parse_usize_arr(rt, "discrete")?,
+            scalar_objective: rt
+                .get("scalar_objective")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(f64::NAN),
+            max_violation: rt
+                .get("max_violation")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(f64::NAN),
+            feasible: parse_bool_field(rt, "feasible"),
+            al_value: rt
+                .get("al_value")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(f64::NAN),
+            reason: rt
+                .str_field("reason")
+                .unwrap_or("armijo-rejected")
+                .to_owned(),
+        }),
         _ => None,
     };
     Ok(DesignCheckpoint {
         solver_used,
         adjoint_refusal_reason,
         gradient_verification,
+        probe_gradient_verifications,
         x_cur,
         discrete_cur,
         multipliers,
@@ -1563,8 +1690,52 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
         evals_used,
         verification_evals,
         failed_trial_evals,
+        rejected_trial_count,
+        last_rejected_trial,
         iterates,
         best_point,
+        incumbent_kkt,
+    })
+}
+
+fn parse_verified_gradient_record(gv: &JsonValue) -> Result<VerifiedGradientRecord> {
+    let mut pairs = Vec::new();
+    if let Some(arr) = gv.get("pairs").and_then(JsonValue::as_array) {
+        for row in arr {
+            if let Some(items) = row.as_array()
+                && items.len() == 2
+                && let (Some(a), Some(b)) = (items[0].as_f64(), items[1].as_f64())
+            {
+                pairs.push((a, b));
+            }
+        }
+    }
+    Ok(VerifiedGradientRecord {
+        gradient: parse_f64_arr(gv, "gradient")?,
+        max_rel_err: gv
+            .get("max_rel_err")
+            .and_then(JsonValue::as_f64)
+            .unwrap_or(f64::INFINITY),
+        informative_directions: parse_usize_field(gv, "informative_directions")?,
+        pairs,
+        pass: parse_bool_field(gv, "pass"),
+        tolerance: parse_f64_field(gv, "tolerance")?,
+        fd_eps: parse_f64_field(gv, "fd_eps")?,
+    })
+}
+
+fn parse_kkt_state(ks: &JsonValue) -> Result<KktState> {
+    Ok(KktState {
+        design_x: parse_f64_arr(ks, "design_x")?,
+        discrete: parse_usize_arr(ks, "discrete")?,
+        multipliers: parse_f64_arr(ks, "multipliers")?,
+        rho: parse_f64_field(ks, "rho")?,
+        stationarity: parse_f64_field(ks, "stationarity")?,
+        primal_feasibility: parse_f64_field(ks, "primal_feasibility")?,
+        dual_sign: parse_f64_field(ks, "dual_sign")?,
+        complementarity: parse_f64_field(ks, "complementarity")?,
+        max_residual: parse_f64_field(ks, "max_residual")?,
+        converged: parse_bool_field(ks, "converged"),
     })
 }
 

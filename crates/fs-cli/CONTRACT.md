@@ -62,19 +62,32 @@ ceiling (`cli-assembly-study-budget` / `cli-assembly-study-memory-budget`).
 Gradients come from `System::trajectory_adjoint` (transient, using
 boundary-backed constant sources via `with_boundary_backed_sources`) or
 `System::step_sensitivity_adjoint` + exact conductance pullback (stationary),
-and MUST pass `fs_adjoint::verify::verify_gradient` against the unmodified
-forward evaluator before any projected augmented-Lagrangian step runs (reporting
-projected KKT stationarity residuals and stop reasons). Under `:method auto`,
-missing `PortTangent`, non-smooth probes, discrete card swaps, unbacked geometry
-parameters, or omitted `fs-adjoint`/`assembly.adjoint` record their refusal
-reason and route to authorized `fs-dfo` `NelderMeadState` (refusing if `fs-dfo`
-is not granted); `:method adjoint` refuses instead. Every forward evaluation,
-adjoint solve, gradient verification perturbation, retry, failed trial, and
-resumed step is charged explicitly against `max_evals`, per-invocation
-`--budget`, and effective wall time (`exit::BUDGET` on `budget-exhausted`,
-never synthesizing zero observations on cancellation or failure). Completed
-design studies run `assembly_run`'s eight-term QoI uncertainty budget at the
-optimum.
+and BOTH the objective and EVERY inequality constraint (with signed `at-most`
+`+dq/dx` and `at-least` `-dq/dx` derivatives) MUST independently pass
+`fs_adjoint::verify::verify_gradient` against the unmodified forward evaluator
+before any projected augmented-Lagrangian step runs (recording per-probe
+`probe_gradient_verifications` with role, sign, informative directions, and
+axis scaling). Convergence label `kkt-converged` requires all four KKT
+conditions on the true Lagrangian `grad J(x) + sum_i lambda_i grad g_i(x)`
+together — projected stationarity, primal feasibility, dual sign (`lambda >= 0`),
+and complementarity (`|lambda_i g_i(x)| <= kkt_tol`) — bound to the reported
+accepted incumbent (`best_design`); if the terminal iterate satisfies KKT at a
+different point from `best_design`, the stop label narrows to
+`terminal-kkt-nonincumbent` and `incumbent_kkt` / `terminal_kkt` remain bound
+strictly to their respective design and multiplier states. Rejected line-search
+trials are never promoted to `best_design` (`rejected_trials_count`,
+`last_rejected_trial`). Under `:method auto`, missing `PortTangent`,
+non-smooth probes, discrete card swaps, unbacked geometry parameters, failed
+objective or constraint verification, or omitted `fs-adjoint`/`assembly.adjoint`
+record their refusal reason and route to authorized `fs-dfo` `NelderMeadState`
+(refusing if `fs-dfo` is not granted); `:method adjoint` refuses instead. Every
+forward evaluation, adjoint solve, gradient verification perturbation, retry,
+failed trial, and resumed step is charged explicitly against `max_evals`,
+per-invocation `--budget`, and effective wall time (`exit::BUDGET` on
+`budget-exhausted`, never synthesizing zero observations on cancellation or
+failure). Completed design studies run `assembly_run`'s eight-term QoI
+uncertainty budget at the accepted incumbent (`optimum_budget_target:
+"accepted-incumbent"`).
 
 Uncertainty studies (`(kind uncertainty)`) propagate continuous variable boxes
 and admitted `fs-matdb` card uncertainties (`:propagate-cards true`) via `fs-uq`
