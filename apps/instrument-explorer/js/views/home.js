@@ -1,7 +1,7 @@
 // Listen: what the simulated instruments can play today. A featured player up top, then every phrase (scales, double
 // stops, melodies, grooves, rows of notes) as cards you can play in place, then the way into the evidence.
 import { h, getJSON, fmt, link, scrollMotion, physicsPreview } from '../app.js';
-import { phraseCard, phraseStage, FILTERS, pitchTally } from './phrase.js';
+import { phraseCard, phraseStage, FILTERS, pitchTally, renderKind } from './phrase.js';
 
 const FEATURED = [
   ['piano__melody', 'Piano'],
@@ -170,7 +170,7 @@ function featureCard(p, familyTitle) {
   return h('div', null, stage,
     h('p.verdict', null,
       h('a.open', { href: link('p', p.id) }, h('span', null, p.real || p.ref ? 'Compare with the real one' : 'Full analysis'), h('span.arrow', { 'aria-hidden': 'true' }, '→')),
-      h('span', null, total ? `${tally.in} of ${total} notes within 10 cents` : p.real ? 'switch to the recording while it plays' : 'one continuous render'),
+      h('span', null, total ? `${tally.in} of ${total} notes within 10 cents` : p.real ? 'switch to the recording while it plays' : renderKind(p)),
       h('a', { href: link('f', p.family) }, `All of ${familyTitle}`)));
 }
 

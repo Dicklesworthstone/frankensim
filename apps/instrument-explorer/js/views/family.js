@@ -365,6 +365,7 @@ function provenance(p) {
   if (p.ours) {
     rows.push(['Render', [p.ours.observer, p.ours.git_sha ? ` (commit ${p.ours.git_sha})` : '']]);
     if (p.ours.recipe) rows.push(['Recipe', p.ours.recipe]);
+    if (p.ours.raw_wav_sha256) rows.push(['Grader input WAV', h('code', { style: 'overflow-wrap:anywhere' }, 'SHA-256 ' + p.ours.raw_wav_sha256)]);
   }
   if (p.real) {
     rows.push(['Recording', [p.real.file || p.real.reference_id || 'unnamed', p.real.segment_s ? ` (segment ${p.real.segment_s.map(x => fmt.num(x, 2)).join('–')} s)` : '']]);

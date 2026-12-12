@@ -639,7 +639,7 @@ def main():
         if p.get("real") and p["real"].get("audio"):
             ref_x = wav_mono(PH / p["real"]["audio"])
             ref_how = "the real recording shown with the phrase"
-        else:
+        elif not p.get("rest_audio"):  # joined real notes cannot supply a continuous predecessor
             got = reference_phrase(p, bank, screened)
             if got:
                 ref_x, used, missing = got

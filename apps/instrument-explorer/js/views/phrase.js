@@ -6,12 +6,12 @@ import { mapFrame, pitchClass, silentCounts, silentShort, unpitched } from '../s
 
 export const KIND_LABEL = {
   scale: 'scale', arpeggio: 'arpeggio', slur: 'lip slur', chords: 'chords', melody: 'melody', groove: 'groove',
-  vowels: 'vowels', row: 'every note',
+  vowels: 'vowels', row: 'every note', 'bow-change': 'bow change', 'pressure-change': 'pressure break',
 };
 
 export const FILTERS = [
   ['all', 'All'],
-  ['scales', 'Scales and arpeggios', ['scale', 'arpeggio', 'slur']],
+  ['scales', 'Scales and gestures', ['scale', 'arpeggio', 'slur', 'bow-change', 'pressure-change']],
   ['chords', 'Chords', ['chords']],
   ['melody', 'Melodies and grooves', ['melody', 'groove']],
   ['rows', 'Rows of notes', ['row', 'vowels']],
@@ -19,11 +19,27 @@ export const FILTERS = [
 
 const players = new Map();
 
+export function renderKind(p) {
+  if (p.notes?.some(n => n.continues)) return 'Repeated notes share a simulation · fingerings joined';
+  return p.native === true ? 'One simulation per performance' : p.native === false ? 'Joined note renders' : 'Listening example';
+}
+
+export function simulationLabel(p) {
+  if (!p.rest_audio) return 'Simulation';
+  return p.kind === 'bow-change' ? 'Bow reversal' : 'After sound';
+}
+
+export function compareHistory(p) {
+  const { note, at } = p.notes[1];
+  return `Switch with keys 1 and 2 to compare both simulations at the same gain. Listen for the second ${note} at ${at} s. The map and measurements show “${simulationLabel(p)}”.`;
+}
+
 /** One player per phrase, shared by every view that shows it (so a card and its page stay in step). */
 export function phrasePlayer(p, familyTitle) {
   if (!players.has(p.id)) {
-    const sources = [{ rel: p.audio, label: 'Simulation', side: 'sim' }];
-    if (p.real && p.real.audio) sources.push({ rel: p.real.audio, label: 'Recording', side: 'real' });
+    const sources = [{ rel: p.audio, label: simulationLabel(p), side: 'sim' }];
+    if (p.rest_audio) sources.push({ rel: p.rest_audio, label: 'After rest', side: 'sim' });
+    else if (p.real && p.real.audio) sources.push({ rel: p.real.audio, label: 'Recording', side: 'real' });
     else if (p.ref && p.ref.audio) sources.push({ rel: p.ref.audio, label: 'Real notes', side: 'real' });
     players.set(p.id, new Player(sources, { title: p.title, sub: `${familyTitle || p.family} · ${KIND_LABEL[p.kind] || p.kind}`, duration: p.duration_s }));
   }
@@ -120,7 +136,7 @@ export function phraseStage(p, familyTitle) {
   player.load().catch(() => {});
   const fig = { fLo: p.f_lo_hz, fHi: p.f_hi_hz, duration: p.duration_s, player };
   const maps = h('div.maps', null,
-    mapFrame(h('img', { src: DATA + p.map, alt: `Spectrogram of the simulation: ${p.title}` }), { ...fig, notes: p.notes, label: 'Simulation', side: 'sim', tall: true }));
+    mapFrame(h('img', { src: DATA + p.map, alt: `Spectrogram of the simulation: ${p.title}` }), { ...fig, notes: p.notes, label: simulationLabel(p), side: 'sim', tall: true }));
   if (p.real && p.real.map) {
     maps.append(mapFrame(h('img', { src: DATA + p.real.map, alt: `Spectrogram of the recording: ${p.title}` }),
       { ...fig, duration: p.real.duration_s || p.duration_s, label: 'Recording', side: 'real', tall: true }));
@@ -169,13 +185,15 @@ export function phraseStage(p, familyTitle) {
     t.refused ? h('span', null, silentCounts(notes).join(', ')) : null,
     h('a', { href: '#/method' }, 'how pitch is measured')) : null;
   const how = h('div.howbox', null,
-    h('div', null, h('h4', null, 'How it was made'), h('p', null, p.how || '')),
+    h('div', null, h('h4', null, 'How it was made'),
+      h('b', null, renderKind(p)),
+      h('p', null, p.how || '')),
     h('div', null, h('h4', null, 'What to listen for'), listenFor(p)));
   return h('div.stage', null,
     h('div.detailhead', null, h('h2', null, p.title), h('span.chip.kind', null, KIND_LABEL[p.kind] || p.kind)),
     phraseStamp(p),
     summary,
-    controls(player, { keys: Boolean(p.real) }),
+    controls(player, { keys: Boolean(p.real || p.rest_audio) }),
     maps, legend, strip, how);
 }
 
@@ -192,6 +210,7 @@ function noteTitle(n) {
 }
 
 function listenFor(p) {
+  if (p.rest_audio) return h('p', null, compareHistory(p));
   const notes = p.notes || [];
   const t = pitchTally(p);
   const total = t.in + t.near + t.out;
@@ -210,6 +229,6 @@ function listenFor(p) {
   if ((p.family === 'double-bass' || p.family === 'cello') && t.out) {
     out.push(h('p', null, 'Short notes on the lowest strings do not settle into a steady tone in this model: the body\'s single resonance near 280 Hz takes over. Longer notes do settle.'));
   }
-  if (!out.length) out.push(h('p', null, p.native ? 'Every change happens inside one simulation: nothing is spliced.' : 'Each part is its own render; the map shows where one ends and the next begins.'));
+  if (!out.length) out.push(h('p', null, 'Listen for changes in tone as one note gives way to the next.'));
   return out;
 }

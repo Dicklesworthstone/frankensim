@@ -292,7 +292,17 @@ def render_planned(pid, p):
             row.update({key: n[key] for key in ("string", "semitones") if key in n})
             notes.append(row)
             continue
-        x, sr = load(n["wav"])
+        offset = n.get("offset_s", 0)
+        if offset:
+            # This beat is already on the timeline in the preceding render.
+            prev = p["notes"][k - 1]
+            if (p["join"] != "tongued" or k == 0 or prev.get("wav") != n["wav"] or
+                    prev["note"] != n["note"] or offset <= 0 or
+                    round((prev.get("offset_s", 0) + prev["dur"] - offset) * SR) != 0 or
+                    round((prev["at"] + prev["dur"] - n["at"]) * SR) != 0):
+                raise ValueError(f"{pid}: discontinuous wind render at beat {k}")
+        else:
+            x, sr = load(n["wav"])
         if p["join"] == "cut":  # a long held render, cut to its slot with a 40 ms fade
             x = x[:int((n["dur"] + 0.04) * SR)].copy()
             x[-int(0.04 * SR):] *= np.linspace(1, 0, int(0.04 * SR))
@@ -306,7 +316,7 @@ def render_planned(pid, p):
                 out[i:i + len(tail)] = tail * ramp[::-1][:len(tail)]
                 out[i + len(ramp):] = 0
             out = place(out, x, n["at"])
-        else:
+        elif not offset:
             # A bowed note stops whatever its own string (or strings, for a double stop) was playing and lets the
             # other strings ring; a wind note ends the one before.
             strings = set(n["string"].split("+")) if p["join"] == "detache" and n.get("string") else {None}
@@ -323,10 +333,13 @@ def render_planned(pid, p):
             full = load(n["wav"])[0]
             m = pitch(full, 0.25 * len(full) / SR, 0.75 * len(full) / SR, want)
         else:
-            m = None if is_chord else pitch(x if p["join"] != "legato" else load(n["wav"])[0], lead, max(lead + 0.06, n["dur"] - 0.04), want)
+            m = None if is_chord else pitch(x if p["join"] != "legato" else load(n["wav"])[0],
+                                            offset + lead, offset + max(lead + 0.06, n["dur"] - 0.04), want)
             if m and p.get("vibrato_hz"):  # legato, so this reads the note's own render and its times are the render's
                 m = whole_cycles(load(n["wav"])[0], VIBRATO_SETTLED_S, max(lead + 0.06, n["dur"] - 0.04), p["vibrato_hz"], m, want)
         row = dict(at=n["at"], dur=n["dur"], note=n["note"])
+        if offset:
+            row["continues"] = True
         if not is_chord and want and hz(want):
             row["target_hz"] = round(hz(want), 2)
         if n.get("string"):

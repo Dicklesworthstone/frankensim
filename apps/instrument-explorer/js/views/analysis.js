@@ -4,7 +4,7 @@
 import { h, s, fmt, link, getJSON, DATA, empty } from '../app.js';
 import { controls } from '../audio.js';
 import { mapFrame, pitchClass, silentCounts, silentWhy, unpitched } from '../spectro.js';
-import { phrasePlayer, phraseStamp, KIND_LABEL, pitchTally } from './phrase.js';
+import { phrasePlayer, phraseStamp, KIND_LABEL, pitchTally, renderKind, simulationLabel, compareHistory } from './phrase.js';
 
 let titleText = 'Phrase';
 export function title() {
@@ -346,21 +346,23 @@ export async function render(main, r) {
       h('a', { href: link('f', p.family) }, fam.title), h('span', null, '›'), h('span', null, KIND_LABEL[p.kind] || p.kind)),
     h('h1', null, p.title),
     phraseStamp(p),
-    h('p.lede', null, real
+    h('p.lede', null, p.rest_audio
+      ? compareHistory(p)
+      : real
       ? ['The simulation and a real recording, measured the same way and drawn on one time axis. Press play: every lane, the maps and the note panel follow the playhead.',
         h('span.kbdonly', null, ' Keys 1 and 2 switch what you hear without losing your place.')]
       : 'The simulation measured every 10 ms. There is no real recording of this passage to set beside it.'),
-    p.how ? h('p.anahow', null, h('b', null, 'How it was made. '), p.how) : null);
+    p.how ? h('p.anahow', null, h('b', null, renderKind(p) + '. '), p.how) : null);
 
   const tileList = an ? tiles(p, an) : [];
   // two even rows on a wide screen (9 tiles: 5 + 4), rather than one full row and a stray pair
   const tileRow = an ? h('div.tiles', { style: `--tilecols: ${Math.ceil(tileList.length / 2)}` }, tileList.map(t => h(`div.tile.c-${t.cls}`, null, h('b', null, t.big), h('span.tl', null, t.label), h('span.ts', null, t.sub)))) : null;
 
-  const transport = h('div.anatransport', null, controls(player, { names: real ? ['Simulation', p.real ? 'Recording' : 'Real notes'] : undefined, keys: Boolean(real) }));
+  const transport = h('div.anatransport', null, controls(player, { keys: Boolean(real || p.rest_audio) }));
 
   const fig = { fLo: p.f_lo_hz, fHi: p.f_hi_hz, duration, player };
   const maps = h('div.anamaps', null,
-    mapFrame(h('img', { src: DATA + p.map, alt: `Spectrogram of the simulation: ${p.title}` }), { ...fig, notes, label: 'Simulation', side: 'sim' }));
+    mapFrame(h('img', { src: DATA + p.map, alt: `Spectrogram of the simulation: ${p.title}` }), { ...fig, notes, label: simulationLabel(p), side: 'sim' }));
   if (real && real.map) {
     maps.append(mapFrame(h('img', { src: DATA + real.map, alt: `Spectrogram of the recording: ${p.title}` }),
       { ...fig, notes: p.ref ? notes : null, label: p.real ? 'Recording' : 'Real notes', side: 'real' }));

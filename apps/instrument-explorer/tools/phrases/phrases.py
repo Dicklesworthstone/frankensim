@@ -1,26 +1,30 @@
 """Write the phrase renders for the instrument-tests site and the plan that joins them.
 
-usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR
+usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR [--gas-packs DIRECTORY] [--whistle-jet]
 
 Every input is derived from the committed descriptions under SRC_DESCRIPTIONS_DIR, a snapshot at one commit (the site's
 cello, double-bass and voice phrases of 2026-10-30: d49a124c2); nothing is tuned to a recording.
   bowed   one card per note: the open-string card with the string shortened to 2^(-n/12) of its length
           (a rigid stop, no finger), mode count scaled so the top mode stays where the open string's was,
           its own duration and a bow lift at the end. Double stops are two cards in one `ensemble` run.
-  wind    the fingering's own file with its duration and release moved (the attack stays the card's); nothing else changes.
+  wind    one pressure schedule per fingering run. Supply native gas packs to include the clarinet.
   voice   the vowel/pitch yielding-wall file render.sh grades, with its duration and subglottal schedule moved, and the
           sung phrases' vibrato (a fold-tension gesture, VIBRATO below) added; the graded straight tones have none.
   lip     ONE render per phrase: the head plus a gesture schedule that steps lip pre-stress and tongues
           the mouth pressure per note (the pre-stress and pressures of render.sh's held notes).
 OUT_DIR/jobs.txt: `<mode> <out.wav> <args...>` per render; OUT_DIR/plan.json: how each phrase is joined.
 """
+import argparse
 import json
 import math
 import os
 import pathlib
 import re
+import shlex
+import subprocess
 import sys
 from decimal import Decimal
+from itertools import groupby
 
 _LAB_TOOLS = pathlib.Path(__file__).resolve().parents[3] / "instrument-lab/tools"
 if str(_LAB_TOOLS) not in sys.path:
@@ -29,8 +33,16 @@ if str(_LAB_TOOLS) not in sys.path:
 from flue_instrument_description import FlueInstrumentDescription
 from string_instrument_description import StringInstrumentDescription
 from voice_instrument_description import VoiceInstrumentDescription
+from wind_phrase import wind_phrase
 
-SRC, OUT = sys.argv[1], sys.argv[2]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("src")
+parser.add_argument("out")
+parser.add_argument("--gas-packs", type=pathlib.Path, help="include the reed pair using these native gas packs")
+parser.add_argument("--whistle-jet", action="store_true",
+                    help="use the experimental spreading jet and breath noise on every whistle fingering")
+args = parser.parse_args()
+SRC, OUT = args.src, args.out
 _STRING_DESCS: dict[str, StringInstrumentDescription] = {}
 _FLUE_DESCS: dict[str, FlueInstrumentDescription] = {}
 _VOICE_DESC: VoiceInstrumentDescription | None = None
@@ -257,28 +269,74 @@ plan["cello/bow-change"] = dict(
         "The bow stays in contact. It either moves forward and slows to a stop or waits in place. "
         "At 1.25 s the same return stroke begins in both runs. This is a mechanical demonstration.")
 
-# ---------------------------------------------------------------- flues (tin whistle, pan pipes)
+# ---------------------------------------------------------------- fixed-fingering winds
+
+wind_renders = {}
 
 
-# The attack is the card's own first pressure event, as the graded and listening notes play it: the whistle's is the
-# cited player rise (Ernoult and Fabre 2017, recorder players, by analogy), the pan pipes' an authored ramp the card's
-# unknowns declare. Only the note's length and release move.
-def wind_note(fam, stem, dur):
-    base = _flue_desc(fam).lower_card(stem).splitlines()
-    out = []
-    n_audio = round((dur + 0.3) * 48000)
-    for l in base:
-        if l.startswith("output "):
-            o = l.split()
-            out.append(" ".join(["output", str(n_audio)] + o[2:]))
-        elif l.startswith("event\t") and l.rstrip().endswith("0e0") and "pressure-pa" in l:
-            p = l.split("\t")
-            out.append("\t".join([p[0], e(dur)] + p[2:]))
-        else:
-            out.append(l)
-    name = f"{fam}/{stem}-d{dur:g}.performance"
-    write(f"{OUT}/{name}", out)
-    return name
+def flue_card(fam, stem):
+    if fam == "tin-whistle" and args.whistle_jet:
+        stem += "-fletcher-spreading-borrowed-offset-re700"
+        dims = pathlib.Path(SRC).parent / "geometry/tinwhistle-clare-d-davies2006/dimensions.tsv"
+        return _flue_desc(fam).lower_card(stem, clare_dimensions=dims)
+    return _flue_desc(fam).lower_card(stem)
+
+
+def wind_run(stem, base, breaths, flags=(), *, duration_s=None):
+    card = wind_phrase(base, breaths, duration_s=duration_s)
+    key = (card, tuple(flags))
+    if key in wind_renders:
+        return wind_renders[key]
+    write(f"{OUT}/{stem}.performance", card.splitlines())
+    job(shlex.join(["wind", f"{stem}.wav", f"{stem}.performance", *flags]))
+    wind_renders[key] = f"{stem}.wav"
+    return wind_renders[key]
+
+
+def pressure_pair(fam, note, base, first, second, flags=(), *, duration_s=None):
+    # Both controls use the same clock, seed and initial state, even during the rest.
+    stem = f"{fam}/pressure"
+    pair = wind_run(stem, base, [first, second], flags, duration_s=duration_s)
+    rest = wind_run(stem + "-rest", base, [second], flags, duration_s=duration_s)
+    start, release = first
+    entry, stop = second
+    plan[f"{fam}/pressure-change"] = dict(
+        family=fam, kind="pressure-change", title=f"{note} after a pressure break or rest",
+        native=pair, rest=rest, start_s=start, seq=[(note, round(entry - start, 6)), (note, round(stop - entry, 6))],
+        how=f"One simulation per clip with fixed geometry. Supply pressure starts falling at {release:g} s "
+            f"in the first clip and stays at zero through the opening rest in the other. "
+            f"Both repeat the same pressure rise at {entry:g} s. The sound decays freely after shutoff."
+            + (" The tongue lifts only once, during the opening gesture in both clips." if fam == "clarinet" else ""))
+
+
+# Use the two opening beats of the whistle melody as a common pressure exercise.
+for fam, stem, note in [
+    ("tin-whistle", "tin-whistle-fs5", "F#5"),
+    ("pan-pipes", "pan-pipes-d3", "D3"),
+    ("organ", "organ-principal-short", "B4"),
+    ("recorder", "recorder-bb1-held", "Bb4"),
+    ("flute", "flute-d4-forced-jet-momentum-jet-noise-re700", "D4"),
+]:
+    pressure_pair(fam, note, flue_card(fam, stem), (0, 0.46), (0.50, 0.96), duration_s=1.26)
+
+if args.gas_packs:
+    gas = []
+    for species in ("N2", "O2", "Ar", "CO2", "H2O"):
+        gas.append("--gas-component")
+        for prop in ("species", "nasa9", "transport"):
+            gas.append(str((args.gas_packs / f"{species}.{prop}.pack").resolve(strict=True)))
+    gas.extend(["--gas-water", "H2O", "--gas-phase", "frozen"])
+    # Lower written E3 (concert D3) from the specimen and chart in the same snapshot.
+    desc = pathlib.Path(SRC).resolve()
+    dest = pathlib.Path(OUT).resolve() / "clarinet"
+    lower = _LAB_TOOLS.parents[2] / "data/instruments/descriptions/lower_reed_performance.py"
+    subprocess.run([sys.executable, "-I", "-B", lower, desc / "clarinet/description.tsv", dest, "e3"],
+                   cwd=desc.parents[2], check=True, stdout=subprocess.DEVNULL)
+    base = (dest / "BbClar.mf.D3.performance").read_text()
+    # Budget two attacks at the card's full 48 kHz control rate for both histories.
+    limits = next(row for row in base.splitlines() if row.startswith("compile_limits "))
+    base = base.replace(limits, "compile_limits " + " ".join(str(2 * int(v)) for v in limits.split()[1:]))
+    pressure_pair("clarinet", "D3", base, (0.115, 0.90), (1.0, 2.45), gas)
 
 
 WHISTLE = {"D5": "d5", "E5": "e5", "F#5": "fs5", "G5": "g5", "A5": "a5", "B5": "b5", "C#6": "cs6", "D6": "d6"}
@@ -288,20 +346,42 @@ for kind, title, seq, durs in [
      ["F#5", "F#5", "G5", "A5", "A5", "G5", "F#5", "E5", "D5", "D5", "E5", "F#5", "F#5", "E5", "E5"],
      [round(b * 0.5, 3) for b in ODE_BEATS])]:
     notes, t = [], 0.0
-    for name, d in zip(seq, durs, strict=True):
-        card = wind_note("tin-whistle", f"tin-whistle-{WHISTLE[name]}", round(d - 0.04, 3))
-        wav = card.replace(".performance", ".wav")
-        job(f"wind {wav} {card}")
-        notes.append(dict(wav=wav, at=round(t, 4), dur=d, note=name))
-        t += d
+    for name, group in groupby(zip(seq, durs, strict=True), key=lambda beat: beat[0]):
+        stem = f"tin-whistle-{WHISTLE[name]}"
+        breaths = []
+        beats = []
+        elapsed = 0
+        for _, dur in group:
+            beat = dict(at=round(t + elapsed, 4), dur=dur, note=name)
+            if elapsed:
+                beat["offset_s"] = elapsed
+            beats.append(beat)
+            end = round(elapsed + dur, 4)
+            breaths.append((elapsed, round(end - 0.04, 4)))
+            elapsed = end
+        suffix = "-".join(f"{stop:g}" for _, stop in breaths)
+        wav = wind_run(f"tin-whistle/{stem}-d{suffix}", flue_card("tin-whistle", stem),
+                       breaths, duration_s=round(breaths[-1][1] + 0.3, 4))
+        notes.extend(dict(beat, wav=wav) for beat in beats)
+        t += elapsed
     plan[f"tin-whistle/{kind}"] = dict(family="tin-whistle", kind=kind, title=title, notes=notes, join="tongued")
+    plan[f"tin-whistle/{kind}"]["how"] = (
+        ("Repeated notes share one simulation. " if kind == "melody" else "") +
+        "Pressure starts to fall 40 ms before each new attack. "
+        "Each change of fingering joins separate simulations with a 30 ms fade.")
+
+for kind in ("melody", "scale", "pressure-change"):
+    plan[f"tin-whistle/{kind}"]["how"] += (
+        " This experimental whistle uses the Clare tube wall, jet spreading, breath noise and a labium offset borrowed from a recorder."
+        if args.whistle_jet else " This whistle uses a centred jet without added breath noise.")
 
 PIPES = ["D3", "G3", "D4", "G4", "B4"]
 notes, t = [], 0.0
 for name, d in zip(PIPES + PIPES[-2::-1], [0.6] * 4 + [0.9] + [0.6] * 3 + [1.3], strict=True):
-    card = wind_note("pan-pipes", f"pan-pipes-{name.lower()}", round(d - 0.05, 3))
-    wav = card.replace(".performance", ".wav")
-    job(f"wind {wav} {card}")
+    stem = f"pan-pipes-{name.lower()}"
+    stop = round(d - 0.05, 3)
+    wav = wind_run(f"pan-pipes/{stem}-d{stop:g}", flue_card("pan-pipes", stem),
+                   [(0, stop)], duration_s=round(stop + 0.3, 3))
     notes.append(dict(wav=wav, at=round(t, 4), dur=d, note=name))
     t += d
 plan["pan-pipes/arpeggio"] = dict(family="pan-pipes", kind="arpeggio", title="G major arpeggio across five tubes, up and down",

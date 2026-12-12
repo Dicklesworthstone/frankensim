@@ -5,6 +5,7 @@ dicts (bead frankensim-rc-1109-root-3gc12.12.2)."""
 
 from __future__ import annotations
 
+import json
 import pathlib
 import shutil
 import subprocess
@@ -30,7 +31,8 @@ class PhrasesUnifiedDescriptionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             staged_desc = root / "descriptions"
-            for fam in ("violin", "viola", "cello", "double-bass", "tin-whistle", "pan-pipes", "voice"):
+            for fam in ("violin", "viola", "cello", "double-bass", "tin-whistle", "pan-pipes", "voice",
+                        "recorder", "organ", "flute"):
                 dst = staged_desc / fam
                 dst.mkdir(parents=True)
                 shutil.copy2(DESC_ROOT / fam / "description.tsv", dst / "description.tsv")
@@ -56,8 +58,29 @@ class PhrasesUnifiedDescriptionTests(unittest.TestCase):
                 text=True,
                 check=True,
             )
-            self.assertEqual(r1.stdout.strip(), "119 renders, 25 phrases")
-            self.assertEqual(r2.stdout.strip(), "119 renders, 25 phrases")
+            self.assertEqual(r1.stdout.strip(), "130 renders, 31 phrases")
+            self.assertEqual(r2.stdout.strip(), "130 renders, 31 phrases")
+
+            plan = json.loads((out_from_unified / "plan.json").read_text())
+            for fam in ("tin-whistle", "pan-pipes", "organ", "recorder", "flute"):
+                pair = plan[f"{fam}/pressure-change"]
+                def card(key):
+                    return (out_from_unified / pair[key]).with_suffix(".performance").read_text()
+                body, played = card("native").split("events\t")
+                other, rest = card("rest").split("events\t")
+                self.assertEqual(body, other)
+                self.assertEqual(len(played.splitlines()) - 1, 2 * int(rest.splitlines()[0]))
+                self.assertTrue(played.endswith(rest.split("\n", 1)[1]))
+
+            notes = plan["tin-whistle/melody"]["notes"]
+            self.assertEqual(len(notes), 15)
+            self.assertEqual([i for i, n in enumerate(notes) if n.get("offset_s")], [1, 4, 9, 12, 14])
+            for previous, beat in zip(notes, notes[1:]):
+                if beat["note"] == previous["note"]:
+                    self.assertEqual(beat["wav"], previous["wav"])
+                    self.assertEqual(beat["offset_s"], previous["dur"])
+                else:
+                    self.assertNotEqual(beat["wav"], previous["wav"])
 
             files_u = sorted(p.relative_to(out_from_unified) for p in out_from_unified.rglob("*") if p.is_file())
             files_r = sorted(p.relative_to(out_from_repo) for p in out_from_repo.rglob("*") if p.is_file())

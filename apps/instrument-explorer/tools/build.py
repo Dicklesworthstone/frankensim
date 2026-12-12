@@ -497,6 +497,7 @@ def build_pair(fid: str, note_id: str, note_dir: Path, media: Media, origin: str
         "audio": audio, "level_match": (pj.get("audio") or {}).get("level_match"),
         "figures": figures,
         "ours": None if ours is None else {"git_sha": ours.get("git_sha"), "observer": ours.get("observer"),
+                                            "raw_wav_sha256": ours.get("raw_wav_sha256"),
                                             "recipe": ours.get("recipe"), "sample_rate": ours.get("sample_rate"),
                                             # when the render was made (UTC, the render host's file time) and the physics it
                                             # switched on that the render before it lacked: the page's "latest render" stamp
