@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "fs-adapter-usd"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Official quarantined out-of-process OpenUSD + Newton Physics adapter for FrankenSim (ADPT-2026-07; S2)."
+
+[dependencies]
+fs-blake3 = { path = "../../crates/fs-blake3" }
+fs-math = { path = "../../crates/fs-math" }
+
+[lints.rust]
+unsafe_code = "forbid"
