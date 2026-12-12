@@ -129,7 +129,8 @@ impl Live {
             }
             let boundary = if rendered < minimum { minimum } else { limit };
             let count = scratch.len().min(boundary - rendered);
-            self.render(&mut scratch[..count], 1.0);
+            self.try_render(&mut scratch[..count], 1.0)
+                .map_err(|error| format!("hi-hat initial load failed after {rendered} frames: {error}"))?;
             if scratch[..count].iter().any(|sample| !sample.is_finite()) || !self.kinetic.is_finite() {
                 return Err("hi-hat initial load produced nonfinite state during preparation".into());
             }
@@ -277,7 +278,8 @@ impl Live {
         };
         let mut out = [0.0; 1];
         for _ in 0..settle {
-            p.instrument.step(&mut out);
+            p.instrument.try_step(&mut out)
+                .map_err(|error| format!("{piece} initial load failed: {error}"))?;
         }
         let pedal = if piece == "hihat" {
             let rod = p.instrument.bodies.iter().position(|b| b.name == "rod")
@@ -421,12 +423,18 @@ impl Live {
     /// Fill `out` with the next samples at 48 kHz: microphone pressure [Pa] times `gain`.
     /// While asleep nothing is stepped and the block is exact silence.
     pub fn render(&mut self, out: &mut [f32], gain: f64) {
-        if out.is_empty() { return; }
+        self.try_render(out, gain).expect("instrument contact step failed");
+    }
+
+    // Preparation runs this same clock on an unpublished candidate. Return
+    // contact refusal to the constructor so it can discard that candidate.
+    fn try_render(&mut self, out: &mut [f32], gain: f64) -> Result<(), crate::ContactSolveError> {
+        if out.is_empty() { return Ok(()); }
         if self.asleep {
             out.fill(0.0);
             self.kinetic = 0.0;
             self.force = 0.0;
-            return;
+            return Ok(());
         }
         let mut buf = [0.0f64; 1];
         let mut force = 0.0f64;
@@ -440,7 +448,7 @@ impl Live {
             for o in block {
                 let mut sample = 0.0;
                 for sub in 0..self.oversample {
-                    self.ins.step(&mut buf);
+                    self.ins.try_step(&mut buf)?;
                     for &(_,contact) in &self.strikers {
                         contact_force = contact_force.max(self.ins.contacts[contact].force);
                     }
@@ -479,6 +487,7 @@ impl Live {
         if self.asleep { remaining.fill(0.0); self.kinetic = 0.0; }
         else if self.sleep_frames != 0 { self.kinetic = self.kinetic_energy(); }
         self.force = force;
+        Ok(())
     }
 
     fn kinetic_energy(&self) -> f64 {
@@ -695,6 +704,23 @@ mod tests {
         assert_eq!(a, b, "refusing late preparation must not erase a pending strike");
         assert!(a.iter().any(|sample| *sample != 0.0));
         assert!(live.prepare_hihat_pedal(0.0).is_err(), "rendering a strike does not permit preparation again");
+    }
+
+    #[test]
+    fn initial_contact_refusal_returns_an_error_without_advancing_the_live_kit() {
+        let mut live = Live::new("hihat", 7.0).unwrap();
+        live.ins.friction_solver_controls.max_newton_iterations = 0;
+        let before = live.clone();
+        let error = live.prepare_hihat_pedal(80.0).unwrap_err();
+        assert!(error.contains("hi-hat initial load failed") && error.contains("joint contact"), "{error}");
+        assert_eq!(live.ins.step_index, before.ins.step_index);
+        for (body, original) in live.ins.bodies.iter().zip(&before.ins.bodies) {
+            assert_eq!(body.w, original.w);
+            assert_eq!(body.wp, original.wp);
+        }
+        let rod = live.pedal.as_ref().unwrap().drive;
+        assert_eq!(live.ins.drives[rod].knots, before.ins.drives[rod].knots);
+        assert_eq!(live.asleep(), before.asleep());
     }
 
     #[test]
