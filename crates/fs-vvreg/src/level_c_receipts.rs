@@ -20,7 +20,7 @@
 #![deny(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::sync::LazyLock;
 
 use crate::corpus::{EvidenceLevel, corpus};
@@ -37,6 +37,12 @@ pub const KNOWN_RED_SCHEMA: &str = "frankensim.known-red-comparisons.v1";
 const COMMITTED_RECEIPTS: &str = include_str!("../../../data/vv-corpus/level-c/receipts-v1.jsonl");
 const COMMITTED_KNOWN_RED: &str =
     include_str!("../../../data/vv-corpus/level-c/known-red-comparisons.json");
+const COMMITTED_PIRES_FONSECA_TSV: &str =
+    include_str!("../../../data/vv-corpus/level-c/pires-fonseca-2024/digitized.tsv");
+const PIRES_FONSECA_DATASET_ID: &str = "pires-fonseca-2024-flat-strip-fins";
+const PIRES_FONSECA_REQUIRED_RE: [u32; 4] = [820, 1200, 1600, 2000];
+const PIRES_FONSECA_MAX_GRID_DRIFT: f64 = 0.005;
+const PIRES_FONSECA_MAX_ENERGY_RESIDUAL: f64 = 1.0e-10;
 
 /// Fail-closed parse or validation error for Level-C receipts or known-red rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,13 +390,30 @@ fn parse_receipt_row(
     }
     let env = parse_envelope(obj, line_no)?;
     let machine_fingerprint = parse_fingerprint(obj, line_no)?;
+    validate_optional_binary_provenance(obj, "receipt", line_no)?;
     let ladder = parse_ladder(obj, line_no)?;
+    let capability_id = req_str(obj, "capability_id", line_no)?.to_string();
+    let metric = req_str(obj, "metric", line_no)?.to_string();
+    let regime = req_str(obj, "regime", line_no)?.to_string();
     verify_verdict_against_envelope(obj, &verdict, &env, &ladder, line_no)?;
+    if dataset_id == PIRES_FONSECA_DATASET_ID && verdict == "pass" {
+        validate_pires_fonseca_fin_row(
+            obj,
+            &capability_id,
+            &metric,
+            &regime,
+            &env,
+            &ladder,
+            grid_convergence_rel,
+            &plan_or_run_hash,
+            line_no,
+        )?;
+    }
     Ok(LevelCReceipt {
         dataset_id,
-        capability_id: req_str(obj, "capability_id", line_no)?.to_string(),
-        metric: req_str(obj, "metric", line_no)?.to_string(),
-        regime: req_str(obj, "regime", line_no)?.to_string(),
+        capability_id,
+        metric,
+        regime,
         verdict,
         acceptance_envelope: env,
         model_form_discrepancy: req_str(obj, "model_form_discrepancy", line_no)?.to_string(),
@@ -433,6 +456,7 @@ fn parse_fingerprint(
         .get("machine_fingerprint")
         .and_then(JsonVal::as_object)
         .ok_or_else(|| err(line_no, "missing object `machine_fingerprint`"))?;
+    validate_optional_binary_provenance(fp_obj, "machine_fingerprint", line_no)?;
     let binary_sha256 = req_str(fp_obj, "binary_sha256", line_no)?.to_string();
     if !is_hex64(&binary_sha256) {
         return Err(err(
@@ -538,6 +562,399 @@ fn verify_verdict_against_envelope(
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_optional_binary_provenance(
+    obj: &BTreeMap<String, JsonVal>,
+    context: &str,
+    line_no: usize,
+) -> Result<(), LevelCReceiptError> {
+    let Some(val) = obj.get("binary_provenance") else {
+        return Ok(());
+    };
+    let status = match val {
+        JsonVal::Str(s) => s.as_str(),
+        JsonVal::Obj(inner) => inner
+            .get("source")
+            .and_then(JsonVal::as_str)
+            .unwrap_or("unknown"),
+        _ => {
+            return Err(err(
+                line_no,
+                format!("{context}.binary_provenance must be a string or object with `source`"),
+            ));
+        }
+    };
+    let lc = status.trim().to_ascii_lowercase();
+    if lc.is_empty() || lc.contains("unknown") || lc.contains("unverified") || lc == "arbitrary" {
+        return Err(err(
+            line_no,
+            format!("{context}.binary_provenance `{status}` is unknown or unverified"),
+        ));
+    }
+    Ok(())
+}
+
+fn round6(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+fn format_py_decimal_6(value: f64) -> String {
+    let mut s = format!("{:.6}", round6(value));
+    if s == "-0.000000" {
+        return "0.0".to_string();
+    }
+    while s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.push('0');
+    }
+    s
+}
+
+/// Pure-Rust FIPS 180-4 SHA-256 hex digest (zero external deps, `#![deny(unsafe_code)]`).
+fn sha256_hex(bytes: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1,
+        0x923f_82a4, 0xab1c_5ed5, 0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3,
+        0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174, 0xe49b_69c1, 0xefbe_4786,
+        0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da,
+        0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7, 0xc6e0_0bf3, 0xd5a7_9147,
+        0x06ca_6351, 0x1429_2967, 0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc, 0x5338_0d13,
+        0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85, 0xa2bf_e8a1, 0xa81a_664b,
+        0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070,
+        0x19a4_c116, 0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a,
+        0x5b9c_ca4f, 0x682e_6ff3, 0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208,
+        0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
+    ];
+    let mut state: [u32; 8] = [
+        0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a,
+        0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19,
+    ];
+    let compress = |st: &mut [u32; 8], block: &[u8]| {
+        let mut w = [0_u32; 64];
+        for (i, chunk) in block.chunks_exact(4).take(16).enumerate() {
+            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *st;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        st[0] = st[0].wrapping_add(a);
+        st[1] = st[1].wrapping_add(b);
+        st[2] = st[2].wrapping_add(c);
+        st[3] = st[3].wrapping_add(d);
+        st[4] = st[4].wrapping_add(e);
+        st[5] = st[5].wrapping_add(f);
+        st[6] = st[6].wrapping_add(g);
+        st[7] = st[7].wrapping_add(h);
+    };
+    let mut chunks = bytes.chunks_exact(64);
+    for blk in chunks.by_ref() {
+        compress(&mut state, blk);
+    }
+    let rem = chunks.remainder();
+    let mut tail = [0_u8; 128];
+    tail[..rem.len()].copy_from_slice(rem);
+    tail[rem.len()] = 0x80;
+    let padded_len = if rem.len() < 56 { 64 } else { 128 };
+    let bit_len = (bytes.len() as u64).wrapping_mul(8);
+    tail[padded_len - 8..padded_len].copy_from_slice(&bit_len.to_be_bytes());
+    for blk in tail[..padded_len].chunks_exact(64) {
+        compress(&mut state, blk);
+    }
+    let mut hex = String::with_capacity(64);
+    for word in state {
+        let _ = write!(hex, "{word:08x}");
+    }
+    hex
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn validate_pires_fonseca_fin_row(
+    obj: &BTreeMap<String, JsonVal>,
+    capability_id: &str,
+    metric: &str,
+    regime: &str,
+    env: &LevelCAcceptanceEnvelope,
+    ladder: &[LevelCRung],
+    grid_convergence_rel: f64,
+    plan_or_run_hash: &str,
+    line_no: usize,
+) -> Result<(), LevelCReceiptError> {
+    if capability_id != "cli.cooling-cht" {
+        return Err(err(
+            line_no,
+            format!("pires-fonseca capability_id must be `cli.cooling-cht`, got `{capability_id}`"),
+        ));
+    }
+    if metric != "average-nusselt-number" {
+        return Err(err(
+            line_no,
+            format!("pires-fonseca metric must be `average-nusselt-number`, got `{metric}`"),
+        ));
+    }
+    let regime_lc = regime.to_ascii_lowercase();
+    if !regime_lc.contains("laminar")
+        || !regime_lc.contains("flat-plate-fins")
+        || !regime_lc.contains("820")
+        || !regime_lc.contains("2000")
+    {
+        return Err(err(
+            line_no,
+            format!("pires-fonseca regime `{regime}` must stay scoped to laminar flat-plate-fins Re in [820, 2000]"),
+        ));
+    }
+    for forbidden in ["turbulent", "pressure", "peak-temp", "peak temp", "optimized"] {
+        if regime_lc.contains(forbidden) {
+            return Err(err(
+                line_no,
+                format!("pires-fonseca regime `{regime}` over-claims unsupported scope `{forbidden}`"),
+            ));
+        }
+    }
+
+    // Parse committed digitized.tsv measured points (Re <= 2000 laminar flat-plate-fins).
+    let mut measured: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
+    for line in COMMITTED_PIRES_FONSECA_TSV.lines().skip(1) {
+        let cols: Vec<&str> = line.trim().split('\t').collect();
+        if cols.len() >= 5 && cols[0] == "flat-plate-fins" {
+            let re_f: f64 = cols[1].parse().unwrap_or(0.0);
+            if re_f > 0.0 && re_f <= 2000.0 + 1e-9 {
+                let nu: f64 = cols[2].parse().unwrap_or(0.0);
+                let re_hw: f64 = cols[3].parse().unwrap_or(0.0);
+                let nu_hw: f64 = cols[4].parse().unwrap_or(0.0);
+                let env_rel = 0.030 + 0.52 * 0.052 + (nu_hw / nu) + 0.52 * (re_hw / re_f);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                measured.insert(re_f.round() as u32, (nu, env_rel));
+            }
+        }
+    }
+
+    let points = obj
+        .get("points")
+        .and_then(JsonVal::as_array)
+        .ok_or_else(|| err(line_no, "pires-fonseca receipt missing `points` array"))?;
+    if points.len() != PIRES_FONSECA_REQUIRED_RE.len() {
+        return Err(err(
+            line_no,
+            format!("pires-fonseca receipt must contain exactly 4 points, found {}", points.len()),
+        ));
+    }
+
+    let expected_keys: BTreeSet<&str> = [
+        "envelope_rel",
+        "fin_efficiency",
+        "nu_computed",
+        "nu_measured",
+        "re",
+        "rel_err",
+    ]
+    .into_iter()
+    .collect();
+    let mut seen_re = BTreeSet::new();
+    let mut max_rel = 0.0_f64;
+    let mut min_env = f64::INFINITY;
+    let mut max_env = 0.0_f64;
+    let mut nu_sum = 0.0_f64;
+    let mut canonical = String::from("[");
+    for (idx, item) in points.iter().enumerate() {
+        let pt = item
+            .as_object()
+            .ok_or_else(|| err(line_no, format!("points[{idx}] must be an object")))?;
+        let keys: BTreeSet<&str> = pt.keys().map(String::as_str).collect();
+        if keys != expected_keys {
+            return Err(err(
+                line_no,
+                format!("points[{idx}] keys {keys:?} do not match canonical schema {expected_keys:?}"),
+            ));
+        }
+        let re_f = req_f64(pt, "re", line_no)?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let re_u32 = re_f.round() as u32;
+        if (re_f - f64::from(re_u32)).abs() > 1e-9 || !measured.contains_key(&re_u32) {
+            return Err(err(
+                line_no,
+                format!("points[{idx}] unexpected Re={re_f}; expected one of {:?}", PIRES_FONSECA_REQUIRED_RE),
+            ));
+        }
+        if !seen_re.insert(re_u32) {
+            return Err(err(line_no, format!("duplicate point for Re={re_u32}")));
+        }
+        let (exp_nu, exp_env) = measured[&re_u32];
+        let nu_meas = req_f64(pt, "nu_measured", line_no)?;
+        if (nu_meas - exp_nu).abs() > 1e-9 {
+            return Err(err(
+                line_no,
+                format!("Re={re_u32} nu_measured {nu_meas} disagrees with digitized.tsv {exp_nu}"),
+            ));
+        }
+        let nu_comp = req_f64(pt, "nu_computed", line_no)?;
+        let fin_eff = req_f64(pt, "fin_efficiency", line_no)?;
+        let rel_err = req_f64(pt, "rel_err", line_no)?;
+        let env_rel = req_f64(pt, "envelope_rel", line_no)?;
+        if !(nu_comp > 0.0 && fin_eff > 0.0 && fin_eff <= 1.0 && rel_err >= 0.0 && env_rel > 0.0) {
+            return Err(err(line_no, format!("Re={re_u32} has out-of-range physical values")));
+        }
+        let exact_rel = (nu_comp - exp_nu).abs() / exp_nu;
+        if (rel_err - round6(exact_rel)).abs() > 2e-6 {
+            return Err(err(
+                line_no,
+                format!("Re={re_u32} rel_err {rel_err} disagrees with recomputed {}", round6(exact_rel)),
+            ));
+        }
+        let exp_env_6 = round6(exp_env);
+        if (env_rel - exp_env_6).abs() > 1e-6 {
+            return Err(err(
+                line_no,
+                format!("Re={re_u32} envelope_rel {env_rel} disagrees with derived limit {exp_env_6}"),
+            ));
+        }
+        if rel_err > exp_env_6 || exact_rel > exp_env + 1e-6 {
+            return Err(err(
+                line_no,
+                format!("Re={re_u32} rel_err {rel_err} exceeds individual derived point allowance {exp_env_6}"),
+            ));
+        }
+        for (k, v) in [
+            ("envelope_rel", env_rel),
+            ("fin_efficiency", fin_eff),
+            ("nu_computed", nu_comp),
+            ("nu_measured", nu_meas),
+            ("re", re_f),
+            ("rel_err", rel_err),
+        ] {
+            if (v - round6(v)).abs() > 1e-12 {
+                return Err(err(
+                    line_no,
+                    format!("Re={re_u32} field {k}={v} exceeds 6-decimal digest precision"),
+                ));
+            }
+        }
+        if idx > 0 {
+            canonical.push_str(", ");
+        }
+        let _ = write!(
+            canonical,
+            "{{\"envelope_rel\": {}, \"fin_efficiency\": {}, \"nu_computed\": {}, \"nu_measured\": {}, \"re\": {}, \"rel_err\": {}}}",
+            format_py_decimal_6(env_rel),
+            format_py_decimal_6(fin_eff),
+            format_py_decimal_6(nu_comp),
+            format_py_decimal_6(nu_meas),
+            format_py_decimal_6(re_f),
+            format_py_decimal_6(rel_err),
+        );
+        max_rel = max_rel.max(rel_err);
+        min_env = min_env.min(env_rel);
+        max_env = max_env.max(env_rel);
+        nu_sum += nu_comp;
+    }
+    canonical.push(']');
+
+    let required_re: BTreeSet<u32> = PIRES_FONSECA_REQUIRED_RE.into_iter().collect();
+    if seen_re != required_re {
+        return Err(err(
+            line_no,
+            format!("pires-fonseca missing required Re points: got {seen_re:?}, expected {required_re:?}"),
+        ));
+    }
+    let digest = sha256_hex(canonical.as_bytes());
+    if digest != plan_or_run_hash {
+        return Err(err(
+            line_no,
+            format!("pires-fonseca plan_or_run_hash {plan_or_run_hash} does not match recomputed point digest {digest}"),
+        ));
+    }
+    if (env.observed_max_rel - max_rel).abs() > 1e-6
+        || (env.max_allowed_rel - max_env).abs() > 1e-6
+        || (env.min_allowed_rel - min_env).abs() > 1e-6
+    {
+        return Err(err(
+            line_no,
+            "pires-fonseca acceptance_envelope extrema disagree with per-point values",
+        ));
+    }
+
+    if ladder.len() != 3 {
+        return Err(err(
+            line_no,
+            format!("pires-fonseca ladder requires exactly 3 rungs, found {}", ladder.len()),
+        ));
+    }
+    let raw_ladder = obj
+        .get("ladder")
+        .and_then(JsonVal::as_array)
+        .ok_or_else(|| err(line_no, "missing array `ladder`"))?;
+    let mut prev_cells = 0.0_f64;
+    let mut mean_nus = Vec::with_capacity(3);
+    for (i, (rung, raw_rung)) in ladder.iter().zip(raw_ladder.iter()).enumerate() {
+        if rung.energy_balance_residual > PIRES_FONSECA_MAX_ENERGY_RESIDUAL {
+            return Err(err(
+                line_no,
+                format!("ladder[{i}] energy_balance_residual {:.3e} exceeds 1e-10", rung.energy_balance_residual),
+            ));
+        }
+        let r_obj = raw_rung
+            .as_object()
+            .ok_or_else(|| err(line_no, format!("ladder[{i}] must be an object")))?;
+        let cells = req_f64(r_obj, "cells", line_no)?;
+        if !(cells > prev_cells) {
+            return Err(err(
+                line_no,
+                format!("ladder[{i}] cells {cells} must strictly exceed previous {prev_cells}"),
+            ));
+        }
+        prev_cells = cells;
+        let max_env_frac = req_f64(r_obj, "max_envelope_fraction", line_no)?;
+        if max_env_frac > 1.0 + 1e-9 || max_env_frac < 0.0 {
+            return Err(err(
+                line_no,
+                format!("ladder[{i}] max_envelope_fraction {max_env_frac} out of [0, 1]"),
+            ));
+        }
+        let mean_nu = req_f64(r_obj, "mean_nu_computed", line_no)?;
+        if !(mean_nu > 0.0) {
+            return Err(err(line_no, format!("ladder[{i}] mean_nu_computed must be positive")));
+        }
+        mean_nus.push(mean_nu);
+    }
+    let pts_mean = round6(nu_sum / PIRES_FONSECA_REQUIRED_RE.len() as f64);
+    if (mean_nus[2] - pts_mean).abs() > 2e-6 {
+        return Err(err(
+            line_no,
+            format!("finest rung mean_nu_computed {} disagrees with point mean {pts_mean}", mean_nus[2]),
+        ));
+    }
+    let drift = (mean_nus[2] - mean_nus[1]).abs() / mean_nus[2];
+    if drift > PIRES_FONSECA_MAX_GRID_DRIFT
+        || grid_convergence_rel > PIRES_FONSECA_MAX_GRID_DRIFT
+        || (grid_convergence_rel - round6(drift)).abs() > 2e-6
+    {
+        return Err(err(
+            line_no,
+            format!("mean Nu grid drift {drift:.6} / recorded {grid_convergence_rel} exceeds 0.005 or disagrees"),
+        ));
     }
     Ok(())
 }

@@ -35,6 +35,11 @@ const REGISTRY_SCHEMA: &str = "frankensim-capability-maturity-v1";
 const SPINE_E2E_RECEIPT_SCHEMA: &str = "frankensim-spine-e2e-receipt-v1";
 const LEVEL_C_RECEIPTS_FILE: &str = "data/vv-corpus/level-c/receipts-v1.jsonl";
 const LEVEL_C_RECEIPT_SCHEMA: &str = "frankensim.level-c-validation-receipt.v1";
+const PIRES_FONSECA_DATASET_ID: &str = "pires-fonseca-2024-flat-strip-fins";
+const PIRES_FONSECA_DIGITIZED_TSV: &str = "data/vv-corpus/level-c/pires-fonseca-2024/digitized.tsv";
+const PIRES_FONSECA_REQUIRED_RE: [u32; 4] = [820, 1200, 1600, 2000];
+const PIRES_FONSECA_MAX_GRID_DRIFT: f64 = 0.005;
+const PIRES_FONSECA_MAX_ENERGY_RESIDUAL: f64 = 1.0e-10;
 const KNOWN_RED_FILE: &str = "data/vv-corpus/level-c/known-red-comparisons.json";
 const KNOWN_RED_SCHEMA: &str = "frankensim.known-red-comparisons.v1";
 const CHECK: &str = "capability-maturity";
@@ -769,6 +774,40 @@ fn resolve_refs(root: &Path, source: &str, violations: &mut Vec<Violation>) {
 struct ReceiptRun {
     head: String,
     script: String,
+    binary_sha256: Option<String>,
+    dataset_id: Option<String>,
+    plan_or_run_hash: Option<String>,
+}
+
+fn validate_optional_binary_provenance(
+    obj_map: &BTreeMap<String, JsonValue>,
+    context: &str,
+) -> Result<(), String> {
+    let Some(val) = field(obj_map, "binary_provenance") else {
+        return Ok(());
+    };
+    let status = match val {
+        JsonValue::String(s) => s.as_str(),
+        JsonValue::Object(inner) => field(inner, "source")
+            .and_then(text)
+            .unwrap_or("unknown"),
+        _ => {
+            return Err(format!(
+                "{context} binary_provenance must be a non-empty string or object with \"source\""
+            ));
+        }
+    };
+    let lowered = status.trim().to_ascii_lowercase();
+    if lowered.is_empty()
+        || lowered.contains("unknown")
+        || lowered.contains("unverified")
+        || lowered == "arbitrary"
+    {
+        return Err(format!(
+            "{context} binary_provenance {status:?} is unknown or unverified"
+        ));
+    }
+    Ok(())
 }
 
 fn receipt_stage_run(source: &str, capability: &str, stage: &str) -> Result<ReceiptRun, String> {
@@ -796,6 +835,20 @@ fn receipt_stage_run(source: &str, capability: &str, stage: &str) -> Result<Rece
         .and_then(text)
         .filter(|script| !script.is_empty())
         .ok_or_else(|| "receipt has no non-empty run.script".to_string())?;
+    validate_optional_binary_provenance(run, "spine receipt run")?;
+    let binary_sha256 = match field(run, "binary_sha256") {
+        None => None,
+        Some(v) => {
+            let s = text(v)
+                .ok_or_else(|| "receipt run.binary_sha256 must be a string".to_string())?;
+            if !is_hex64(s) {
+                return Err(format!(
+                    "receipt run.binary_sha256 {s:?} is not 64 lowercase hex chars"
+                ));
+            }
+            Some(s.to_string())
+        }
+    };
     let stages = field(root, "stages")
         .and_then(arr)
         .ok_or_else(|| "receipt has no stages array".to_string())?;
@@ -815,9 +868,35 @@ fn receipt_stage_run(source: &str, capability: &str, stage: &str) -> Result<Rece
         .collect();
     match matching.as_slice() {
         [stage_entry] if field(*stage_entry, "status").and_then(text) == Some("executed") => {
+            let dataset_id = match field(*stage_entry, "dataset_id") {
+                None => None,
+                Some(v) => {
+                    let s = text(v).filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+                        "receipt stage dataset_id must be a non-empty string".to_string()
+                    })?;
+                    Some(s.to_string())
+                }
+            };
+            let plan_or_run_hash = match field(*stage_entry, "plan_or_run_hash") {
+                None => None,
+                Some(v) => {
+                    let s = text(v).ok_or_else(|| {
+                        "receipt stage plan_or_run_hash must be a string".to_string()
+                    })?;
+                    if !is_hex64(s) {
+                        return Err(format!(
+                            "receipt stage plan_or_run_hash {s:?} is not 64 lowercase hex chars"
+                        ));
+                    }
+                    Some(s.to_string())
+                }
+            };
             Ok(ReceiptRun {
                 head: head.to_string(),
                 script: script.to_string(),
+                binary_sha256,
+                dataset_id,
+                plan_or_run_hash,
             })
         }
         [] => Err(format!(
@@ -901,11 +980,438 @@ struct CorpusReceiptSummary {
     observed_max_rel: f64,
     max_allowed_rel: f64,
     rungs: usize,
+    binary_sha256: String,
+    plan_or_run_hash: String,
+    lane_script: Option<String>,
+}
+
+fn round6(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+fn format_py_decimal_6(value: f64) -> String {
+    let mut s = format!("{:.6}", round6(value));
+    if s == "-0.000000" {
+        return "0.0".to_string();
+    }
+    while s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.push('0');
+    }
+    s
+}
+
+fn sha256_hex(bytes: &[u8]) -> Result<String, String> {
+    let digest = crate::constellation_cleanliness::sha256_digest(bytes)?;
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(out, "{b:02x}");
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MeasuredFinPoint {
+    nu_measured: f64,
+    re_hw: f64,
+    nu_hw: f64,
+    envelope_rel: f64,
+}
+
+fn load_pires_fonseca_measured_points(root: &Path) -> Result<BTreeMap<u32, MeasuredFinPoint>, String> {
+    let tsv_path = root.join(PIRES_FONSECA_DIGITIZED_TSV);
+    let raw = std::fs::read_to_string(&tsv_path)
+        .map_err(|e| format!("cannot read {PIRES_FONSECA_DIGITIZED_TSV}: {e}"))?;
+    let mut rows = BTreeMap::new();
+    for (idx, line) in raw.lines().enumerate().skip(1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split('\t').collect();
+        if cols.len() < 5 {
+            return Err(format!(
+                "{PIRES_FONSECA_DIGITIZED_TSV} line {} has fewer than 5 columns",
+                idx + 1
+            ));
+        }
+        if cols[0] != "flat-plate-fins" {
+            continue;
+        }
+        let re_f: f64 = cols[1]
+            .parse()
+            .map_err(|_| format!("{PIRES_FONSECA_DIGITIZED_TSV} line {} bad Re", idx + 1))?;
+        if re_f > 2000.0 + 1e-9 {
+            continue;
+        }
+        let nu_measured: f64 = cols[2]
+            .parse()
+            .map_err(|_| format!("{PIRES_FONSECA_DIGITIZED_TSV} line {} bad Nu", idx + 1))?;
+        let re_hw: f64 = cols[3]
+            .parse()
+            .map_err(|_| format!("{PIRES_FONSECA_DIGITIZED_TSV} line {} bad re_hw", idx + 1))?;
+        let nu_hw: f64 = cols[4]
+            .parse()
+            .map_err(|_| format!("{PIRES_FONSECA_DIGITIZED_TSV} line {} bad nu_hw", idx + 1))?;
+        if !(re_f > 0.0 && nu_measured > 0.0 && re_hw >= 0.0 && nu_hw >= 0.0) {
+            return Err(format!(
+                "{PIRES_FONSECA_DIGITIZED_TSV} line {} has non-physical Re/Nu/half-widths",
+                idx + 1
+            ));
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let re_u32 = re_f.round() as u32;
+        if (re_f - f64::from(re_u32)).abs() > 1e-9 {
+            return Err(format!(
+                "{PIRES_FONSECA_DIGITIZED_TSV} line {} has non-integer Re {re_f}",
+                idx + 1
+            ));
+        }
+        // Pires-Fonseca Table 4 (3.0% Nu + 0.52 * 5.2% Re) + digitized.tsv half-widths
+        let envelope_rel =
+            0.030 + 0.52 * 0.052 + (nu_hw / nu_measured) + 0.52 * (re_hw / re_f);
+        if rows
+            .insert(
+                re_u32,
+                MeasuredFinPoint {
+                    nu_measured,
+                    re_hw,
+                    nu_hw,
+                    envelope_rel,
+                },
+            )
+            .is_some()
+        {
+            return Err(format!(
+                "{PIRES_FONSECA_DIGITIZED_TSV} has duplicate laminar flat-plate-fins Re={re_u32}"
+            ));
+        }
+    }
+    let expected: BTreeSet<u32> = PIRES_FONSECA_REQUIRED_RE.into_iter().collect();
+    let actual: BTreeSet<u32> = rows.keys().copied().collect();
+    if actual != expected {
+        return Err(format!(
+            "{PIRES_FONSECA_DIGITIZED_TSV} laminar Re set {actual:?} does not match required {expected:?}"
+        ));
+    }
+    Ok(rows)
+}
+
+#[allow(clippy::too_many_lines)]
+fn validate_pires_fonseca_fin_row(
+    root: &Path,
+    row: &BTreeMap<String, JsonValue>,
+    ladder: &[JsonValue],
+    envelope: &BTreeMap<String, JsonValue>,
+    observed_max_rel: f64,
+    max_allowed_rel: f64,
+    run_hash: &str,
+) -> Result<(), String> {
+    // Scope lock: historical claim applies ONLY to mean Nu on the original laminar flat-strip fin geometry.
+    let metric = field(row, "metric")
+        .and_then(text)
+        .ok_or_else(|| "pires-fonseca row missing string \"metric\"".to_string())?;
+    if metric != "average-nusselt-number" {
+        return Err(format!(
+            "pires-fonseca metric {metric:?} must stay scoped to \"average-nusselt-number\""
+        ));
+    }
+    let regime = field(row, "regime")
+        .and_then(text)
+        .ok_or_else(|| "pires-fonseca row missing string \"regime\"".to_string())?;
+    let regime_lc = regime.to_ascii_lowercase();
+    if !regime_lc.contains("laminar")
+        || !regime_lc.contains("flat-plate-fins")
+        || !regime_lc.contains("820")
+        || !regime_lc.contains("2000")
+    {
+        return Err(format!(
+            "pires-fonseca regime {regime:?} must stay scoped to laminar flat-plate-fins Re in [820, 2000]"
+        ));
+    }
+    for forbidden in ["turbulent", "pressure", "peak-temp", "peak temp", "optimized"] {
+        if regime_lc.contains(forbidden) {
+            return Err(format!(
+                "pires-fonseca regime {regime:?} over-claims unsupported scope token {forbidden:?}"
+            ));
+        }
+    }
+
+    let measured = load_pires_fonseca_measured_points(root)?;
+
+    // 1. Validate all 4 finest-rung points against actual digitized.tsv values and per-point derived limits.
+    let points = field(row, "points")
+        .and_then(arr)
+        .ok_or_else(|| "pires-fonseca receipt missing required \"points\" array".to_string())?;
+    if points.len() != PIRES_FONSECA_REQUIRED_RE.len() {
+        return Err(format!(
+            "pires-fonseca receipt has {} point(s); expected exactly 4 points for Re {:?}",
+            points.len(),
+            PIRES_FONSECA_REQUIRED_RE
+        ));
+    }
+
+    let mut seen_re = BTreeSet::new();
+    let mut computed_max_rel = 0.0_f64;
+    let mut computed_min_env = f64::INFINITY;
+    let mut computed_max_env = 0.0_f64;
+    let mut nu_computed_sum = 0.0_f64;
+    let mut canonical_points = String::from("[");
+    let expected_keys: BTreeSet<&str> = [
+        "envelope_rel",
+        "fin_efficiency",
+        "nu_computed",
+        "nu_measured",
+        "re",
+        "rel_err",
+    ]
+    .into_iter()
+    .collect();
+
+    for (idx, pt_val) in points.iter().enumerate() {
+        let pt = obj(pt_val)
+            .ok_or_else(|| format!("pires-fonseca points[{idx}] is not a JSON object"))?;
+        let actual_keys: BTreeSet<&str> = pt.keys().map(String::as_str).collect();
+        if actual_keys != expected_keys {
+            return Err(format!(
+                "pires-fonseca points[{idx}] keys {actual_keys:?} do not match canonical schema {expected_keys:?}"
+            ));
+        }
+        let re_f = field(pt, "re")
+            .and_then(number)
+            .ok_or_else(|| format!("pires-fonseca points[{idx}] missing finite \"re\""))?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let re_u32 = re_f.round() as u32;
+        if (re_f - f64::from(re_u32)).abs() > 1e-9 || !measured.contains_key(&re_u32) {
+            return Err(format!(
+                "pires-fonseca points[{idx}] has unexpected Re={re_f}; expected one of {:?}",
+                PIRES_FONSECA_REQUIRED_RE
+            ));
+        }
+        if !seen_re.insert(re_u32) {
+            return Err(format!(
+                "pires-fonseca receipt contains duplicate point for Re={re_u32}"
+            ));
+        }
+        let exp = measured[&re_u32];
+        let nu_meas = field(pt, "nu_measured")
+            .and_then(number)
+            .ok_or_else(|| format!("pires-fonseca Re={re_u32} missing finite \"nu_measured\""))?;
+        if (nu_meas - exp.nu_measured).abs() > 1e-9 {
+            return Err(format!(
+                "pires-fonseca Re={re_u32} nu_measured {nu_meas} disagrees with digitized.tsv {}",
+                exp.nu_measured
+            ));
+        }
+        let nu_comp = field(pt, "nu_computed")
+            .and_then(number)
+            .filter(|v| *v > 0.0)
+            .ok_or_else(|| format!("pires-fonseca Re={re_u32} needs positive finite \"nu_computed\""))?;
+        let fin_eff = field(pt, "fin_efficiency")
+            .and_then(number)
+            .filter(|v| *v > 0.0 && *v <= 1.0)
+            .ok_or_else(|| format!("pires-fonseca Re={re_u32} needs \"fin_efficiency\" in (0, 1]"))?;
+        let rel_err = field(pt, "rel_err")
+            .and_then(number)
+            .filter(|v| *v >= 0.0)
+            .ok_or_else(|| format!("pires-fonseca Re={re_u32} needs non-negative \"rel_err\""))?;
+        let env_rel = field(pt, "envelope_rel")
+            .and_then(number)
+            .filter(|v| *v > 0.0)
+            .ok_or_else(|| format!("pires-fonseca Re={re_u32} needs positive \"envelope_rel\""))?;
+
+        let exact_rel = (nu_comp - exp.nu_measured).abs() / exp.nu_measured;
+        let expected_rel_6 = round6(exact_rel);
+        if (rel_err - expected_rel_6).abs() > 2e-6 {
+            return Err(format!(
+                "pires-fonseca Re={re_u32} rel_err {rel_err} disagrees with |{nu_comp} - {}|/{} = {expected_rel_6}",
+                exp.nu_measured, exp.nu_measured
+            ));
+        }
+        let expected_env_6 = round6(exp.envelope_rel);
+        if (env_rel - expected_env_6).abs() > 1e-6 {
+            return Err(format!(
+                "pires-fonseca Re={re_u32} envelope_rel {env_rel} disagrees with derived limit {expected_env_6} (re_hw={}, nu_hw={})",
+                exp.re_hw, exp.nu_hw
+            ));
+        }
+        if rel_err > expected_env_6 || exact_rel > exp.envelope_rel + 1e-6 {
+            return Err(format!(
+                "pires-fonseca Re={re_u32} rel_err {rel_err} exceeds individual derived point allowance {expected_env_6}"
+            ));
+        }
+
+        // Documented 6-decimal rounding precision check for canonical digest recomputation.
+        for (k, v) in [
+            ("envelope_rel", env_rel),
+            ("fin_efficiency", fin_eff),
+            ("nu_computed", nu_comp),
+            ("nu_measured", nu_meas),
+            ("re", re_f),
+            ("rel_err", rel_err),
+        ] {
+            if (v - round6(v)).abs() > 1e-12 {
+                return Err(format!(
+                    "pires-fonseca Re={re_u32} field {k}={v} exceeds documented 6-decimal digest precision"
+                ));
+            }
+        }
+
+        if idx > 0 {
+            canonical_points.push_str(", ");
+        }
+        let _ = write!(
+            canonical_points,
+            "{{\"envelope_rel\": {}, \"fin_efficiency\": {}, \"nu_computed\": {}, \"nu_measured\": {}, \"re\": {}, \"rel_err\": {}}}",
+            format_py_decimal_6(env_rel),
+            format_py_decimal_6(fin_eff),
+            format_py_decimal_6(nu_comp),
+            format_py_decimal_6(nu_meas),
+            format_py_decimal_6(re_f),
+            format_py_decimal_6(rel_err),
+        );
+
+        computed_max_rel = computed_max_rel.max(rel_err);
+        computed_min_env = computed_min_env.min(env_rel);
+        computed_max_env = computed_max_env.max(env_rel);
+        nu_computed_sum += nu_comp;
+    }
+    canonical_points.push(']');
+
+    let expected_re: BTreeSet<u32> = PIRES_FONSECA_REQUIRED_RE.into_iter().collect();
+    if seen_re != expected_re {
+        return Err(format!(
+            "pires-fonseca receipt missing required Re points: got {seen_re:?}, expected {expected_re:?}"
+        ));
+    }
+
+    // 2. Recompute SHA-256 point digest and verify exact agreement with plan_or_run_hash.
+    let computed_digest = sha256_hex(canonical_points.as_bytes())?;
+    if computed_digest != run_hash {
+        return Err(format!(
+            "pires-fonseca plan_or_run_hash {run_hash} does not match recomputed point digest {computed_digest}"
+        ));
+    }
+
+    // 3. Cross-check aggregate envelope against recomputed per-point extrema.
+    if (observed_max_rel - computed_max_rel).abs() > 1e-6 {
+        return Err(format!(
+            "pires-fonseca observed_max_rel {observed_max_rel} disagrees with max point rel_err {computed_max_rel}"
+        ));
+    }
+    if (max_allowed_rel - computed_max_env).abs() > 1e-6 {
+        return Err(format!(
+            "pires-fonseca max_allowed_rel {max_allowed_rel} disagrees with max point envelope_rel {computed_max_env}"
+        ));
+    }
+    let min_allowed_rel = field(envelope, "min_allowed_rel")
+        .and_then(number)
+        .ok_or_else(|| "pires-fonseca acceptance_envelope missing \"min_allowed_rel\"".to_string())?;
+    if (min_allowed_rel - computed_min_env).abs() > 1e-6 {
+        return Err(format!(
+            "pires-fonseca min_allowed_rel {min_allowed_rel} disagrees with min point envelope_rel {computed_min_env}"
+        ));
+    }
+
+    // 4. Require all three refinement rungs, energy balance <= 1e-10, and mean-Nu drift <= 0.005.
+    if ladder.len() != 3 {
+        return Err(format!(
+            "pires-fonseca ladder has {} rung(s); exactly 3 refinement rungs are required",
+            ladder.len()
+        ));
+    }
+    let mut prev_cells = 0.0_f64;
+    let mut mean_nus = Vec::with_capacity(3);
+    for (idx, rung_val) in ladder.iter().enumerate() {
+        let rung_obj = obj(rung_val)
+            .ok_or_else(|| format!("pires-fonseca ladder[{idx}] is not a JSON object"))?;
+        let rung_idx = field(rung_obj, "rung")
+            .and_then(number)
+            .ok_or_else(|| format!("pires-fonseca ladder[{idx}] missing \"rung\""))?;
+        if (rung_idx - idx as f64).abs() > 1e-12 {
+            return Err(format!(
+                "pires-fonseca ladder[{idx}].rung is {rung_idx}, expected {idx}"
+            ));
+        }
+        let cells = field(rung_obj, "cells")
+            .and_then(number)
+            .filter(|v| *v > prev_cells)
+            .ok_or_else(|| {
+                format!(
+                    "pires-fonseca ladder[{idx}] requires strictly increasing positive \"cells\" (> {prev_cells})"
+                )
+            })?;
+        prev_cells = cells;
+        let ebal = field(rung_obj, "energy_balance_residual")
+            .and_then(number)
+            .filter(|v| *v >= 0.0)
+            .ok_or_else(|| {
+                format!("pires-fonseca ladder[{idx}] missing non-negative \"energy_balance_residual\"")
+            })?;
+        if ebal > PIRES_FONSECA_MAX_ENERGY_RESIDUAL {
+            return Err(format!(
+                "pires-fonseca ladder[{idx}] energy_balance_residual {ebal:.3e} exceeds {:.1e}",
+                PIRES_FONSECA_MAX_ENERGY_RESIDUAL
+            ));
+        }
+        let max_env_frac = field(rung_obj, "max_envelope_fraction")
+            .and_then(number)
+            .filter(|v| *v >= 0.0)
+            .ok_or_else(|| {
+                format!("pires-fonseca ladder[{idx}] missing non-negative \"max_envelope_fraction\"")
+            })?;
+        if max_env_frac > 1.0 + 1e-9 {
+            return Err(format!(
+                "pires-fonseca ladder[{idx}] max_envelope_fraction {max_env_frac} exceeds 1.0"
+            ));
+        }
+        let mean_nu = field(rung_obj, "mean_nu_computed")
+            .and_then(number)
+            .filter(|v| *v > 0.0)
+            .ok_or_else(|| {
+                format!("pires-fonseca ladder[{idx}] missing positive \"mean_nu_computed\"")
+            })?;
+        mean_nus.push(mean_nu);
+    }
+
+    let finest_mean_from_points = round6(nu_computed_sum / PIRES_FONSECA_REQUIRED_RE.len() as f64);
+    if (mean_nus[2] - finest_mean_from_points).abs() > 2e-6 {
+        return Err(format!(
+            "pires-fonseca finest rung mean_nu_computed {} disagrees with point mean {finest_mean_from_points}",
+            mean_nus[2]
+        ));
+    }
+    let recomputed_drift = (mean_nus[2] - mean_nus[1]).abs() / mean_nus[2];
+    if recomputed_drift > PIRES_FONSECA_MAX_GRID_DRIFT {
+        return Err(format!(
+            "pires-fonseca mean Nu grid drift {recomputed_drift:.6} exceeds {:.4}",
+            PIRES_FONSECA_MAX_GRID_DRIFT
+        ));
+    }
+    let recorded_drift = field(row, "grid_convergence_rel")
+        .and_then(number)
+        .filter(|v| *v >= 0.0)
+        .ok_or_else(|| {
+            "pires-fonseca receipt missing non-negative \"grid_convergence_rel\"".to_string()
+        })?;
+    if recorded_drift > PIRES_FONSECA_MAX_GRID_DRIFT
+        || (recorded_drift - round6(recomputed_drift)).abs() > 2e-6
+    {
+        return Err(format!(
+            "pires-fonseca grid_convergence_rel {recorded_drift} disagrees with recomputed drift {:.6} or exceeds {:.4}",
+            recomputed_drift, PIRES_FONSECA_MAX_GRID_DRIFT
+        ));
+    }
+    Ok(())
 }
 
 fn validate_corpus_receipt_row(
+    root: &Path,
     row: &BTreeMap<String, JsonValue>,
     capability_id: &str,
+    dataset_id: &str,
 ) -> Result<CorpusReceiptSummary, String> {
     match field(row, "schema").and_then(text) {
         Some(LEVEL_C_RECEIPT_SCHEMA) => {}
@@ -915,6 +1421,14 @@ fn validate_corpus_receipt_row(
             ));
         }
         None => return Err("corpus receipt has no string \"schema\"".to_string()),
+    }
+    let row_ds = field(row, "dataset_id")
+        .and_then(text)
+        .ok_or_else(|| "corpus receipt has no string \"dataset_id\"".to_string())?;
+    if row_ds != dataset_id {
+        return Err(format!(
+            "corpus receipt dataset_id {row_ds:?} does not match {dataset_id:?}"
+        ));
     }
     let row_cap = field(row, "capability_id")
         .and_then(text)
@@ -940,9 +1454,12 @@ fn validate_corpus_receipt_row(
             "corpus receipt plan_or_run_hash {run_hash:?} is not 64 lowercase hex chars"
         ));
     }
-    let binary_sha = field(row, "machine_fingerprint")
+    let fp = field(row, "machine_fingerprint")
         .and_then(obj)
-        .and_then(|fp| field(fp, "binary_sha256"))
+        .ok_or_else(|| "corpus receipt has no \"machine_fingerprint\" object".to_string())?;
+    validate_optional_binary_provenance(fp, "corpus receipt machine_fingerprint")?;
+    validate_optional_binary_provenance(row, "corpus receipt")?;
+    let binary_sha = field(fp, "binary_sha256")
         .and_then(text)
         .ok_or_else(|| {
             "corpus receipt has no string \"machine_fingerprint.binary_sha256\"".to_string()
@@ -974,6 +1491,14 @@ fn validate_corpus_receipt_row(
                 "corpus receipt ladder[{idx}] needs non-negative finite \"max_rel_err\""
             ));
         };
+        if let Some(ebal_val) = field(rung_obj, "energy_balance_residual") {
+            let Some(ebal) = number(ebal_val).filter(|v| *v >= 0.0) else {
+                return Err(format!(
+                    "corpus receipt ladder[{idx}] has invalid \"energy_balance_residual\""
+                ));
+            };
+            let _ = ebal;
+        }
         finest_rel_err = rung_err;
     }
     let envelope = field(row, "acceptance_envelope")
@@ -986,9 +1511,9 @@ fn validate_corpus_receipt_row(
             "corpus receipt has no non-negative \"acceptance_envelope.observed_max_rel\""
                 .to_string()
         })?;
-    if finest_rel_err > observed_max_rel + 1e-12 {
+    if (finest_rel_err - observed_max_rel).abs() > 1e-6 {
         return Err(format!(
-            "corpus receipt finest ladder max_rel_err {finest_rel_err} exceeds acceptance_envelope.observed_max_rel {observed_max_rel}"
+            "corpus receipt finest ladder max_rel_err {finest_rel_err} disagrees with acceptance_envelope.observed_max_rel {observed_max_rel}"
         ));
     }
     let max_allowed_rel = field(envelope, "max_allowed_rel")
@@ -1002,10 +1527,43 @@ fn validate_corpus_receipt_row(
             "corpus receipt observed_max_rel {observed_max_rel} exceeds max_allowed_rel {max_allowed_rel}"
         ));
     }
+    if let Some(points) = field(row, "points").and_then(arr) {
+        for (pi, pt_val) in points.iter().enumerate() {
+            let pt = obj(pt_val)
+                .ok_or_else(|| format!("corpus receipt points[{pi}] is not a JSON object"))?;
+            if let (Some(rel), Some(allowed)) = (
+                field(pt, "rel_err").and_then(number),
+                field(pt, "envelope_rel").and_then(number),
+            ) && rel > allowed
+            {
+                return Err(format!(
+                    "corpus receipt points[{pi}] rel_err {rel} exceeds individual envelope_rel {allowed}"
+                ));
+            }
+        }
+    }
+
+    // Domain-specific Pires-Fonseca validation applies ONLY to the flat-strip-fins dataset row.
+    if dataset_id == PIRES_FONSECA_DATASET_ID {
+        validate_pires_fonseca_fin_row(
+            root,
+            row,
+            ladder,
+            envelope,
+            observed_max_rel,
+            max_allowed_rel,
+            run_hash,
+        )?;
+    }
+
+    let lane_script = field(row, "lane_script").and_then(text).map(str::to_string);
     Ok(CorpusReceiptSummary {
         observed_max_rel,
         max_allowed_rel,
         rungs: ladder.len(),
+        binary_sha256: binary_sha.to_string(),
+        plan_or_run_hash: run_hash.to_string(),
+        lane_script,
     })
 }
 
@@ -1039,7 +1597,7 @@ fn check_corpus_receipt(
         }
     }
     match matched.as_slice() {
-        [only] => validate_corpus_receipt_row(only, capability_id),
+        [only] => validate_corpus_receipt_row(root, only, capability_id, dataset_id),
         [] => Err(format!(
             "{LEVEL_C_RECEIPTS_FILE} has no validation receipt for dataset {dataset_id:?}"
         )),
@@ -1150,6 +1708,7 @@ fn check_known_red_comparisons(
 fn check_l4_corpus_bars(
     root: &Path,
     entry: &Entry,
+    admitted_runs: &[ReceiptRun],
     violations: &mut Vec<Violation>,
     decisions: &mut Vec<PolicyNote>,
 ) {
@@ -1165,14 +1724,39 @@ fn check_l4_corpus_bars(
     }
     for dataset_id in &entry.corpora {
         match check_corpus_receipt(root, &entry.id, dataset_id) {
-            Ok(summary) => decisions.push(note(
-                &entry.id,
-                "corpus-receipt",
-                format!(
-                    "L4 dataset={dataset_id} observed_max_rel={:.6} max_allowed_rel={:.6} rungs={} verdict=pass",
-                    summary.observed_max_rel, summary.max_allowed_rel, summary.rungs
-                ),
-            )),
+            Ok(summary) => {
+                let bound = admitted_runs.iter().any(|run| {
+                    let bin_ok = run.binary_sha256.as_deref() == Some(summary.binary_sha256.as_str());
+                    let ds_ok = run.dataset_id.as_deref() == Some(dataset_id.as_str());
+                    let hash_ok =
+                        run.plan_or_run_hash.as_deref() == Some(summary.plan_or_run_hash.as_str());
+                    let script_ok = summary
+                        .lane_script
+                        .as_deref()
+                        .is_none_or(|ls| !entry.lanes.iter().any(|l| l == ls) || ls == run.script);
+                    bin_ok && ds_ok && hash_ok && script_ok
+                });
+                if !bound {
+                    violations.push(violation(
+                        &entry.id,
+                        format!(
+                            "capability {:?} L4 corpus receipt {:?} (binary_sha256={}, plan_or_run_hash={}) \
+                             is not matched by any admitted non-stale spine receipt binding the same stage, \
+                             dataset_id, binary_sha256, lane script, and plan_or_run_hash",
+                            entry.id, dataset_id, summary.binary_sha256, summary.plan_or_run_hash
+                        ),
+                    ));
+                } else {
+                    decisions.push(note(
+                        &entry.id,
+                        "corpus-receipt",
+                        format!(
+                            "L4 dataset={dataset_id} observed_max_rel={:.6} max_allowed_rel={:.6} rungs={} verdict=pass",
+                            summary.observed_max_rel, summary.max_allowed_rel, summary.rungs
+                        ),
+                    ));
+                }
+            }
             Err(error) => violations.push(violation(
                 &entry.id,
                 format!(
@@ -1231,6 +1815,7 @@ fn check_level_bars(
         // Check EVERY cited receipt at EVERY level: no capability may cite a
         // receipt older than its lane's last change without an explicit
         // `"stale": true` flag, and a stale receipt cannot uphold L3+.
+        let mut admitted_runs: Vec<ReceiptRun> = Vec::new();
         for receipt in &entry.receipts {
             if receipt.stale {
                 if index >= 2 {
@@ -1277,14 +1862,17 @@ fn check_level_bars(
                     Ok(run)
                 });
             match verdict {
-                Ok(run) => decisions.push(note(
-                    &entry.id,
-                    "executed-receipt",
-                    format!(
-                        "{} receipt={} HEAD={} stage={} verdict=executed",
-                        entry.level, receipt.path, run.head, receipt.stage
-                    ),
-                )),
+                Ok(run) => {
+                    decisions.push(note(
+                        &entry.id,
+                        "executed-receipt",
+                        format!(
+                            "{} receipt={} HEAD={} stage={} verdict=executed",
+                            entry.level, receipt.path, run.head, receipt.stage
+                        ),
+                    ));
+                    admitted_runs.push(run);
+                }
                 Err(error) => violations.push(violation(
                     &entry.id,
                     format!(
@@ -1296,9 +1884,10 @@ fn check_level_bars(
             }
         }
         // L4+ : must cite corpus validation backed by a retained passing
-        // Level-C validation receipt in data/vv-corpus/level-c/receipts-v1.jsonl.
+        // Level-C validation receipt in data/vv-corpus/level-c/receipts-v1.jsonl
+        // cross-bound to an admitted non-stale executed-stage spine receipt.
         if index >= 3 {
-            check_l4_corpus_bars(root, entry, violations, decisions);
+            check_l4_corpus_bars(root, entry, &admitted_runs, violations, decisions);
         }
         // L5 : must cite a written support policy document.
         if index >= 4 && !entry.kinds.contains("doc") {
@@ -1830,14 +2419,14 @@ mod tests {
         git(&["commit", "-qm", "lane"]);
         let lane_head = git(&["rev-parse", "HEAD"]);
 
+        let h = "a".repeat(64);
         let spine = format!(
-            r#"{{"schema":"{SPINE_E2E_RECEIPT_SCHEMA}","run":{{"head_sha":"{lane_head}","script":"scripts/e2e/level_c.sh"}},"stages":[{{"capability":"a.b","stage":"val","status":"executed"}}]}}"#
+            r#"{{"schema":"{SPINE_E2E_RECEIPT_SCHEMA}","run":{{"head_sha":"{lane_head}","script":"scripts/e2e/level_c.sh","binary_sha256":"{h}"}},"stages":[{{"capability":"a.b","stage":"val","status":"executed","dataset_id":"ds-exp-1","plan_or_run_hash":"{h}"}}]}}"#
         );
         std::fs::write(root.join("spine.json"), spine).unwrap();
 
         let good_row = format!(
-            r#"{{"schema":"{LEVEL_C_RECEIPT_SCHEMA}","dataset_id":"ds-exp-1","capability_id":"a.b","verdict":"pass","plan_or_run_hash":"{h}","machine_fingerprint":{{"binary_sha256":"{h}"}},"ladder":[{{"rung":0,"max_rel_err":0.06}},{{"rung":1,"max_rel_err":0.04}}],"acceptance_envelope":{{"observed_max_rel":0.04,"max_allowed_rel":0.08}}}}"#,
-            h = "a".repeat(64)
+            r#"{{"schema":"{LEVEL_C_RECEIPT_SCHEMA}","dataset_id":"ds-exp-1","capability_id":"a.b","verdict":"pass","plan_or_run_hash":"{h}","lane_script":"scripts/e2e/level_c.sh","machine_fingerprint":{{"binary_sha256":"{h}"}},"ladder":[{{"rung":0,"max_rel_err":0.06}},{{"rung":1,"max_rel_err":0.04}}],"acceptance_envelope":{{"observed_max_rel":0.04,"max_allowed_rel":0.08}}}}"#,
         );
         std::fs::write(root.join(LEVEL_C_RECEIPTS_FILE), format!("{good_row}\n")).unwrap();
 
@@ -2203,15 +2792,14 @@ mod tests {
             "live capability-maturity.json must be clean: {:?}",
             report.violations
         );
-        // Live inventory after bead frankensim-rc-1109-root-3gc12.14.3 promoted
-        // cli.cooling-cht to L4 on its executed Level-C lane and corpus receipts:
-        // 28 capabilities (L1=10 L2=17 L3=0 L4=1 L5=0); thermal.conduction-solve
-        // remains demoted to L2 because spine-e2e-summary.json is stale.
+        // Live inventory reflects the committed capability-maturity.json registry
+        // (34 capabilities: L1=16 L2=17 L3=0 L4=1 L5=0); cli.cooling-cht holds the
+        // L4 executed Level-C receipt while thermal.conduction-solve remains L2.
         assert!(
             report.decisions.iter().any(|note| {
-                note.verdict == "inventory" && note.detail.contains("L1=10 L2=17 L3=0 L4=1")
+                note.verdict == "inventory" && note.detail.contains("L1=16 L2=17 L3=0 L4=1")
             }),
-            "the live registry must report the L1=10 L2=17 L3=0 L4=1 inventory: {:?}",
+            "the live registry must report the L1=16 L2=17 L3=0 L4=1 inventory: {:?}",
             report.decisions
         );
         assert!(
@@ -2246,5 +2834,190 @@ mod tests {
             "the L4 must be admitted from a passing Level-C corpus receipt: {:?}",
             report.decisions
         );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn pires_fonseca_level_c_gate_refuses_point_digest_provenance_and_binding_defects() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root");
+        let base = std::env::temp_dir().join(format!(
+            "fsim-maturity-pf-neg-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("scripts/e2e")).unwrap();
+        std::fs::create_dir_all(base.join("data/vv-corpus/level-c/pires-fonseca-2024")).unwrap();
+        std::fs::write(base.join("scripts/e2e/level_c_validation.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::copy(
+            repo_root.join(PIRES_FONSECA_DIGITIZED_TSV),
+            base.join(PIRES_FONSECA_DIGITIZED_TSV),
+        )
+        .unwrap();
+
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&base)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "pf-neg@example.invalid"]);
+        git(&["config", "user.name", "pf-neg"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "seed"]);
+        let head = git(&["rev-parse", "HEAD"]);
+
+        let live_receipts =
+            std::fs::read_to_string(repo_root.join(LEVEL_C_RECEIPTS_FILE)).unwrap();
+        let pf_row = live_receipts
+            .lines()
+            .find(|l| l.contains(PIRES_FONSECA_DATASET_ID))
+            .expect("live pires-fonseca row")
+            .to_string();
+        let pf_parsed = JsonParser::new(&pf_row).finish().unwrap();
+        let pf_obj = obj(&pf_parsed).unwrap();
+        let bin_sha = field(pf_obj, "machine_fingerprint")
+            .and_then(obj)
+            .and_then(|fp| field(fp, "binary_sha256"))
+            .and_then(text)
+            .expect("binary_sha256")
+            .to_string();
+        let pf_hash = field(pf_obj, "plan_or_run_hash")
+            .and_then(text)
+            .expect("plan_or_run_hash")
+            .to_string();
+        let good_spine = format!(
+            r#"{{"schema":"{SPINE_E2E_RECEIPT_SCHEMA}","run":{{"binary_sha256":"{bin_sha}","head_sha":"{head}","script":"scripts/e2e/level_c_validation.sh"}},"stages":[{{"capability":"cli.cooling-cht","dataset_id":"{PIRES_FONSECA_DATASET_ID}","plan_or_run_hash":"{pf_hash}","stage":"cooling-cht-level-c","status":"executed"}}]}}"#
+        );
+
+        let reg_src = format!(
+            r#"{{"schema":"{REGISTRY_SCHEMA}","capabilities":[{{"id":"cli.cooling-cht","title":"CHT","level":"L4","owner":"t","last_review":"2026-12-03","crates":["fs-cli"],"evidence":[{{"kind":"test","ref":"xtask/src/maturity.rs::the_live_registry_is_clean"}},{{"kind":"lane","ref":"scripts/e2e/level_c_validation.sh"}},{{"kind":"receipt","ref":"data/vv-corpus/level-c/cooling-cht-e2e-receipt.json","stage":"cooling-cht-level-c"}},{{"kind":"corpus","ref":"{PIRES_FONSECA_DATASET_ID}"}}]}}]}}"#
+        );
+        let mut parse_v = Vec::new();
+        let entries = parse_registry(&reg_src, "pf-neg", &mut parse_v);
+        assert!(parse_v.is_empty(), "{parse_v:?}");
+
+        let run_check = |spine_txt: &str, row_txt: &str| -> Vec<Violation> {
+            std::fs::write(
+                base.join("data/vv-corpus/level-c/cooling-cht-e2e-receipt.json"),
+                spine_txt,
+            )
+            .unwrap();
+            std::fs::write(base.join(LEVEL_C_RECEIPTS_FILE), format!("{row_txt}\n")).unwrap();
+            let mut v = Vec::new();
+            let mut d = Vec::new();
+            check_level_bars(&base, &entries, &mut v, &mut d);
+            v
+        };
+
+        // Baseline live 2026-12-03 row + bound spine passes.
+        assert!(run_check(&good_spine, &pf_row).is_empty());
+
+        // 1. Re=2000 error 0.12 (above point limit 0.101964, below global max 0.144601)
+        //    with recomputed matching digest and consistent aggregate fields MUST FAIL!
+        let bad_re2000_pts = r#"[{"envelope_rel": 0.144601, "fin_efficiency": 0.984575, "nu_computed": 4.034698, "nu_measured": 3.75, "re": 820.0, "rel_err": 0.075919}, {"envelope_rel": 0.122873, "fin_efficiency": 0.981186, "nu_computed": 4.941601, "nu_measured": 4.5, "re": 1200.0, "rel_err": 0.098133}, {"envelope_rel": 0.109986, "fin_efficiency": 0.978468, "nu_computed": 5.674237, "nu_measured": 5.25, "re": 1600.0, "rel_err": 0.080807}, {"envelope_rel": 0.101964, "fin_efficiency": 0.976225, "nu_computed": 6.608, "nu_measured": 5.9, "re": 2000.0, "rel_err": 0.12}]"#;
+        let bad_re2000_hash = sha256_hex(bad_re2000_pts.as_bytes()).unwrap();
+        let bad_re2000_row = pf_row
+            .replace("6.282864", "6.608")
+            .replace("0.064892", "0.12")
+            .replace("\"observed_max_rel\": 0.098133", "\"observed_max_rel\": 0.12")
+            .replace("\"max_rel_err\": 0.098133", "\"max_rel_err\": 0.12")
+            .replace(&pf_hash, &bad_re2000_hash);
+        let bad_re2000_spine = good_spine.replace(&pf_hash, &bad_re2000_hash);
+        let v = run_check(&bad_re2000_spine, &bad_re2000_row);
+        assert!(
+            v.iter().any(|x| x.detail.contains("exceeds individual")),
+            "Re=2000 0.12 > 0.101964 must fail even with matching digest: {v:?}"
+        );
+
+        // 2. Mismatched binary_sha256 between spine and corpus refuses.
+        let diff_bin = "f".repeat(64);
+        let v = run_check(&good_spine.replace(&bin_sha, &diff_bin), &pf_row);
+        assert!(
+            v.iter().any(|x| x.detail.contains("not matched by any admitted")),
+            "mismatched binary_sha256 must refuse: {v:?}"
+        );
+
+        // 3. Mismatched dataset_id on spine refuses.
+        let v = run_check(
+            &good_spine.replace(PIRES_FONSECA_DATASET_ID, "atkins-1964-al6061t6-vacuum-contact"),
+            &pf_row,
+        );
+        assert!(
+            v.iter().any(|x| x.detail.contains("not matched by any admitted")),
+            "wrong dataset_id association must refuse: {v:?}"
+        );
+
+        // 4. Mismatched plan_or_run_hash digest refuses.
+        let wrong_hash = "0".repeat(64);
+        let v = run_check(
+            &good_spine.replace(&pf_hash, &wrong_hash),
+            &pf_row.replace(&pf_hash, &wrong_hash),
+        );
+        assert!(
+            v.iter().any(|x| x.detail.contains("does not match recomputed point digest")),
+            "tampered point digest must refuse: {v:?}"
+        );
+
+        // 5. Missing point or duplicate point refuses.
+        let missing_re = pf_row.replace(
+            r#", {"envelope_rel": 0.101964, "fin_efficiency": 0.976225, "nu_computed": 6.282864, "nu_measured": 5.9, "re": 2000.0, "rel_err": 0.064892}"#,
+            "",
+        );
+        let v = run_check(&good_spine, &missing_re);
+        assert!(
+            v.iter().any(|x| x.detail.contains("has 3 point(s); expected exactly 4")),
+            "missing Re point must refuse: {v:?}"
+        );
+        let dup_re = pf_row.replace("\"re\": 2000.0", "\"re\": 1600.0");
+        let v = run_check(&good_spine, &dup_re);
+        assert!(
+            v.iter().any(|x| x.detail.contains("duplicate point for Re=1600")),
+            "duplicate Re point must refuse: {v:?}"
+        );
+
+        // 6. Unknown binary_provenance refuses.
+        let unknown_prov = good_spine.replace(
+            "\"script\":",
+            "\"binary_provenance\":\"prebuilt-unverified\",\"script\":",
+        );
+        let v = run_check(&unknown_prov, &pf_row);
+        assert!(
+            v.iter().any(|x| x.detail.contains("unknown or unverified")),
+            "unknown binary_provenance must refuse: {v:?}"
+        );
+
+        // 7. Over-claimed scope (turbulent / pressure) refuses.
+        let bad_scope = pf_row.replace("Re in [820, 2000]", "Re in [820, 2000] turbulent pressure");
+        let v = run_check(&good_spine, &bad_scope);
+        assert!(
+            v.iter().any(|x| x.detail.contains("over-claims unsupported scope")),
+            "over-claimed scope must refuse: {v:?}"
+        );
+
+        // 8. Mean-Nu grid drift > 0.005 refuses.
+        let bad_drift = pf_row
+            .replace("\"mean_nu_computed\": 5.234651", "\"mean_nu_computed\": 5.10")
+            .replace("\"grid_convergence_rel\": 0.000249", "\"grid_convergence_rel\": 0.025481");
+        let v = run_check(&good_spine, &bad_drift);
+        assert!(
+            v.iter().any(|x| x.detail.contains("grid drift")),
+            "grid drift > 0.005 must refuse: {v:?}"
+        );
+
+        // 9. Energy balance residual > 1e-10 refuses.
+        let bad_ebal = pf_row.replace("8.198479447008919e-13", "1.0e-8");
+        let v = run_check(&good_spine, &bad_ebal);
+        assert!(
+            v.iter().any(|x| x.detail.contains("energy_balance_residual")),
+            "energy residual > 1e-10 must refuse: {v:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

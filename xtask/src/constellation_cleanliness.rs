@@ -2215,7 +2215,7 @@ fn sha256_compress(state: &mut [u32; 8], block: &[u8]) {
     state[7] = state[7].wrapping_add(h);
 }
 
-fn sha256_digest(bytes: &[u8]) -> Result<[u8; 32], String> {
+pub(crate) fn sha256_digest(bytes: &[u8]) -> Result<[u8; 32], String> {
     let bit_length = digest_bit_length(bytes, "SHA-256")?;
     let mut state = [
         0x6a09_e667,

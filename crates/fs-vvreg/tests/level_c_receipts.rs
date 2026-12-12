@@ -91,6 +91,61 @@ fn level_c_receipt_parser_refuses_tampering_and_missing_ladders() {
     // 4. Short binary_sha256 refuses.
     let bad_hash = first.replace("\"binary_sha256\": \"", "\"binary_sha256\": \"deadbeef");
     assert!(parse_level_c_receipts(&bad_hash).is_err());
+
+    // 5. Pires-Fonseca point-specific negative controls (bead 3gc12.17.6):
+    //    Re=2000 error 0.12 exceeds point limit 0.101964 while below global max 0.144601.
+    let pf_row = raw
+        .lines()
+        .find(|l| l.contains("pires-fonseca-2024-flat-strip-fins"))
+        .expect("committed pires-fonseca row");
+    assert!(parse_level_c_receipts(pf_row).is_ok());
+
+    let pf_re2000_fail = pf_row
+        .replace("6.282864", "6.608")
+        .replace("0.064892", "0.12")
+        .replace("\"observed_max_rel\": 0.098133", "\"observed_max_rel\": 0.12")
+        .replace("\"max_rel_err\": 0.098133", "\"max_rel_err\": 0.12");
+    assert!(
+        parse_level_c_receipts(&pf_re2000_fail).is_err(),
+        "Re=2000 error 0.12 > 0.101964 must fail"
+    );
+
+    // Duplicate Re point refuses.
+    assert!(parse_level_c_receipts(&pf_row.replace("\"re\": 2000.0", "\"re\": 1600.0")).is_err());
+    // Tampered plan_or_run_hash digest refuses.
+    assert!(
+        parse_level_c_receipts(&pf_row.replace(
+            "2e5cef9819ca267c83c21270b0337acd99eb600f4b6530661b47f9c38e218b19",
+            &"0".repeat(64)
+        ))
+        .is_err()
+    );
+    // Over-claimed scope refuses.
+    assert!(
+        parse_level_c_receipts(
+            &pf_row.replace("Re in [820, 2000]", "Re in [820, 2000] turbulent pressure")
+        )
+        .is_err()
+    );
+    // Unknown binary provenance refuses.
+    assert!(
+        parse_level_c_receipts(&pf_row.replace(
+            "\"cpu_count\":",
+            "\"binary_provenance\": \"prebuilt-unverified\", \"cpu_count\":"
+        ))
+        .is_err()
+    );
+    // Drift > 0.005 refuses.
+    assert!(
+        parse_level_c_receipts(
+            &pf_row
+                .replace("\"mean_nu_computed\": 5.234651", "\"mean_nu_computed\": 5.10")
+                .replace("\"grid_convergence_rel\": 0.000249", "\"grid_convergence_rel\": 0.025481")
+        )
+        .is_err()
+    );
+    // Energy balance residual > 1e-10 refuses.
+    assert!(parse_level_c_receipts(&pf_row.replace("8.198479447008919e-13", "1.0e-8")).is_err());
 }
 
 #[test]
