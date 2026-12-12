@@ -48,6 +48,7 @@ robotics-sysid = [
 # directly with LoadedRoboticsScene rigid/mocap geoms via K6 metric-carried passive contact.
 robotics-flex = [
     "robotics-import",
+    "fs-contact/ipc-al",
     "fs-mbd-material/flexcomp-deformables",
     "dep:fs-solid",
 ]

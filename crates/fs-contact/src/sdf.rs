@@ -58,6 +58,7 @@ use fs_query::hull::ConvexHull;
 use fs_query::primitives::{
     ColliderPose, ColliderShape, ContactPoint, PosedPrimitive, PrimitiveError, make_contact_frame,
 };
+use fs_math::det;
 use fs_query::sdf::octree_sdf::TriangleBvh;
 use fs_query::sdf::{
     CompositeSdf, CompositeSdfOp, ParametricSdf, PosedSdf, SDF_MIN_VAL, SdfGeometry, halton,
@@ -81,7 +82,62 @@ pub const DEFAULT_MAX_CONTACTS_PER_PAIR: usize = 16;
 pub const MIN_CANDIDATE_BUFFER_MULTIPLIER: usize = 4;
 
 /// Default deduplication radius \[m\] (floored at [`SDF_MIN_VAL`]).
+///
+/// When left at this default, [`scale_relative_dedup_radius`] scales the merge radius
+/// automatically to `max(SDF_MIN_VAL, 1e-3 * min(r1, r2))` across micro-to-macro scales (`Q3`).
 pub const DEFAULT_DEDUP_DISTANCE: f64 = 1.0e-6;
+
+/// Relative scale factor `1e-3 * min(r1, r2)` used for scale-relative SDF contact deduplication (`Q3`).
+pub const SCALE_RELATIVE_DEDUP_FACTOR: f64 = 1.0e-3;
+
+/// Oriented boundary face triples of a 4-vertex tetrahedron matching MuJoCo `d8c0eae` (`kTetFaces`).
+pub const TET_FLEX_FACES: [[usize; 3]; 4] = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]];
+
+/// Compute the effective SDF contact deduplication radius \[m\] (`Q3`).
+///
+/// - If the caller explicitly overrode `config_dedup` away from [`DEFAULT_DEDUP_DISTANCE`],
+///   honors `config_dedup.max(SDF_MIN_VAL)`.
+/// - Otherwise scales automatically to `max(SDF_MIN_VAL, 1e-3 * min(radius_a, radius_b))`
+///   over all finite positive bounding radii (falling back to `DEFAULT_DEDUP_DISTANCE` if
+///   both bodies are unbounded).
+#[inline]
+#[must_use]
+pub fn scale_relative_dedup_radius(config_dedup: f64, radius_a: f64, radius_b: f64) -> f64 {
+    if (config_dedup - DEFAULT_DEDUP_DISTANCE).abs() > 0.0 {
+        return config_dedup.max(SDF_MIN_VAL);
+    }
+    let ra = if radius_a.is_finite() && radius_a > 0.0 {
+        Some(radius_a)
+    } else {
+        None
+    };
+    let rb = if radius_b.is_finite() && radius_b > 0.0 {
+        Some(radius_b)
+    } else {
+        None
+    };
+    let min_r = match (ra, rb) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return config_dedup.max(SDF_MIN_VAL),
+    };
+    (SCALE_RELATIVE_DEDUP_FACTOR * min_r).max(SDF_MIN_VAL)
+}
+
+#[inline]
+fn posed_sdf_bounding_radius(sdf: &PosedSdf<'_>) -> f64 {
+    let Some((lo, hi)) = sdf.aabb_in_frame(&ColliderPose::from_translation([0.0; 3])) else {
+        return f64::INFINITY;
+    };
+    let dx = hi[0] - lo[0];
+    let dy = hi[1] - lo[1];
+    let dz = hi[2] - lo[2];
+    if !(dx.is_finite() && dy.is_finite() && dz.is_finite()) {
+        return f64::INFINITY;
+    }
+    0.5 * det::sqrt(dx * dx + dy * dy + dz * dz)
+}
 
 /// Default MuJoCo Armijo initial step scale (`alpha = 2.0`).
 pub const DEFAULT_ARMIJO_ALPHA_INIT: f64 = 2.0;
@@ -739,7 +795,11 @@ pub fn collide_sdf_into(
 
     if let Some((box_lo, box_hi)) = search_box_in_first_frame(a, b, detect_threshold) {
         let span = sub3(box_hi, box_lo);
-        let dedup_r = config.dedup_distance.max(SDF_MIN_VAL);
+        let dedup_r = scale_relative_dedup_radius(
+            config.dedup_distance,
+            posed_sdf_bounding_radius(a),
+            posed_sdf_bounding_radius(b),
+        );
         let dedup_r2 = dedup_r * dedup_r;
 
         // Tolerance on max(A, B) after the 1 Intersection refinement step:
@@ -929,7 +989,12 @@ pub fn collide_mesh_sdf_into(
     let verts = mesh.vertices();
     let tris = mesh.triangles();
     let ordered = mesh.ordered_triangles();
-    let dedup_r = config.dedup_distance.max(SDF_MIN_VAL);
+    let mesh_r = nodes.first().map_or(f64::INFINITY, |n| n.radius);
+    let dedup_r = scale_relative_dedup_radius(
+        config.dedup_distance,
+        mesh_r,
+        posed_sdf_bounding_radius(sdf),
+    );
     let dedup_r2 = dedup_r * dedup_r;
 
     let mut bvh_nodes_visited = 0usize;
@@ -1405,7 +1470,8 @@ pub fn collide_mesh_hull_into(
     let verts = mesh.vertices();
     let tris = mesh.triangles();
     let ordered = mesh.ordered_triangles();
-    let dedup_r = config.dedup_distance.max(SDF_MIN_VAL);
+    let mesh_r = nodes.first().map_or(f64::INFINITY, |n| n.radius);
+    let dedup_r = scale_relative_dedup_radius(config.dedup_distance, mesh_r, f64::INFINITY);
     let dedup_r2 = dedup_r * dedup_r;
 
     let mut bvh_nodes_visited = 0usize;
@@ -1731,7 +1797,11 @@ pub fn collide_heightfield_sdf_into(
     }
 
     let sdf_from_hf = sdf.pose().inverse().compose(hf_pose);
-    let dedup_r = config.dedup_distance.max(SDF_MIN_VAL);
+    let dedup_r = scale_relative_dedup_radius(
+        config.dedup_distance,
+        f64::INFINITY,
+        posed_sdf_bounding_radius(sdf),
+    );
     let dedup_r2 = dedup_r * dedup_r;
 
     let mut bvh_nodes_visited = 0usize;
@@ -2688,5 +2758,254 @@ fn compute_separation_certificate(
         })
     } else {
         None
+    }
+}
+
+/// Collide a 3D tetrahedral deformable flex (`dim == 3`) against a posed signed distance
+/// field (`MuJoCo d8c0eae`, `mjc_SDF` 3D flex-vs-SDF), iterating the 4 oriented boundary
+/// faces (`TET_FLEX_FACES`) of every tetrahedron with Frank--Wolfe triangle-SDF optimization,
+/// scale-relative deduplication, and farthest-point sampling (FPS).
+///
+/// `flex_vertices` are world-frame coordinates `[m]`, `flex_radius_m >= 0` is the optional
+/// flex collision radius subtracted from signed distances, and emitted contacts follow the
+/// shared `SdfContact` convention (`normal` from flex toward SDF).
+pub fn collide_tet_flex_sdf_into(
+    flex_vertices: &[[f64; 3]],
+    tets: &[[usize; 4]],
+    flex_radius_m: f64,
+    sdf: &PosedSdf<'_>,
+    config: &SdfCollisionConfig,
+    scratch: &mut SdfContactScratch,
+    out: &mut Vec<SdfContact>,
+) -> Result<SdfCollisionReceipt, SdfCollisionError> {
+    config.validate()?;
+    sdf.geometry().validate()?;
+    sdf.pose().validate()?;
+    if !flex_radius_m.is_finite() || flex_radius_m < 0.0 {
+        return Err(SdfCollisionError::InvalidConfig {
+            reason: "flex_radius_m must be finite and >= 0.0",
+        });
+    }
+    for v in flex_vertices {
+        if !is_finite3(*v) {
+            return Err(SdfCollisionError::InvalidConfig {
+                reason: "flex_vertices must contain finite coordinates",
+            });
+        }
+    }
+
+    let detect_threshold = config.detect_threshold();
+    let inflated_threshold = detect_threshold + flex_radius_m;
+    let candidate_cap = config.effective_candidate_capacity();
+    let retain_on_compact = config
+        .max_contacts_per_pair
+        .saturating_mul(2)
+        .min(candidate_cap.saturating_sub(1).max(1))
+        .max(1);
+
+    scratch.prepare(config.max_contacts_per_pair, candidate_cap, 0);
+    out.clear();
+    if out.capacity() < config.max_contacts_per_pair {
+        out.reserve(config.max_contacts_per_pair - out.len());
+    }
+
+    if flex_vertices.is_empty() || tets.is_empty() {
+        return Ok(SdfCollisionReceipt {
+            raw_candidates_seen: 0,
+            fps_invocations: 0,
+            fps_reduced: false,
+            emitted_contacts: 0,
+            bvh_nodes_visited: 0,
+            triangles_tested: 0,
+            triangles_culled_tetrahedron: 0,
+            detect_threshold,
+            includemargin: config.margin,
+            authority: SdfContactAuthority::Estimate,
+            separation: None,
+        });
+    }
+
+    // Compute world-frame flex bounding radius for scale-relative deduplication.
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in flex_vertices {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let flex_r = 0.5
+        * det::sqrt(
+            (hi[0] - lo[0]) * (hi[0] - lo[0])
+                + (hi[1] - lo[1]) * (hi[1] - lo[1])
+                + (hi[2] - lo[2]) * (hi[2] - lo[2]),
+        );
+    let dedup_r = scale_relative_dedup_radius(
+        config.dedup_distance,
+        flex_r,
+        posed_sdf_bounding_radius(sdf),
+    );
+    let dedup_r2 = dedup_r * dedup_r;
+
+    let sdf_from_world = sdf.pose().inverse();
+    let mut triangles_tested = 0usize;
+    let mut triangles_culled_tetrahedron = 0usize;
+    let mut raw_seen = 0usize;
+    let mut fps_invocations = 0usize;
+    let mut best_dist = f64::INFINITY;
+
+    for &tet in tets {
+        for &v in &tet {
+            if v >= flex_vertices.len() {
+                return Err(SdfCollisionError::InvalidConfig {
+                    reason: "tet vertex index out of bounds of flex_vertices",
+                });
+            }
+        }
+        let tv = [
+            sdf_from_world.transform_point(flex_vertices[tet[0]]),
+            sdf_from_world.transform_point(flex_vertices[tet[1]]),
+            sdf_from_world.transform_point(flex_vertices[tet[2]]),
+            sdf_from_world.transform_point(flex_vertices[tet[3]]),
+        ];
+        for face in TET_FLEX_FACES {
+            triangles_tested += 1;
+            let tri_in_sdf = [tv[face[0]], tv[face[1]], tv[face[2]]];
+            if !triangle_intersect_sdf(tri_in_sdf, sdf.geometry(), inflated_threshold) {
+                triangles_culled_tetrahedron += 1;
+                continue;
+            }
+            sample_triangle_against_sdf(
+                tri_in_sdf,
+                sdf.geometry(),
+                config,
+                inflated_threshold,
+                dedup_r2,
+                candidate_cap,
+                retain_on_compact,
+                scratch,
+                &mut raw_seen,
+                &mut fps_invocations,
+                &mut best_dist,
+            );
+        }
+    }
+
+    finalize_surface_contacts(
+        scratch,
+        config,
+        sdf.pose(),
+        |x_in_sdf| sdf.geometry().gradient_local_exact_box(x_in_sdf),
+        &mut fps_invocations,
+        out,
+    );
+    if flex_radius_m > 0.0 {
+        for c in out.iter_mut() {
+            c.distance -= flex_radius_m;
+            c.position = add3(c.position, scale3(c.normal, 0.5 * flex_radius_m));
+        }
+    }
+
+    let adjusted_best = best_dist - flex_radius_m;
+    let separation = if out.is_empty() && adjusted_best.is_finite() && adjusted_best > 0.0 {
+        Some(SdfSeparationCertificate {
+            lower_bound_m: adjusted_best,
+            authority: SdfContactAuthority::Estimate,
+        })
+    } else {
+        None
+    };
+    Ok(SdfCollisionReceipt {
+        raw_candidates_seen: raw_seen,
+        fps_invocations,
+        fps_reduced: fps_invocations > 0,
+        emitted_contacts: out.len(),
+        bvh_nodes_visited: 0,
+        triangles_tested,
+        triangles_culled_tetrahedron,
+        detect_threshold,
+        includemargin: config.margin,
+        authority: SdfContactAuthority::Estimate,
+        separation,
+    })
+}
+
+/// Convenience allocating wrapper around [`collide_tet_flex_sdf_into`] (`d8c0eae`).
+pub fn collide_tet_flex_sdf(
+    flex_vertices: &[[f64; 3]],
+    tets: &[[usize; 4]],
+    flex_radius_m: f64,
+    sdf: &PosedSdf<'_>,
+    config: &SdfCollisionConfig,
+) -> Result<(Vec<SdfContact>, SdfCollisionReceipt), SdfCollisionError> {
+    let mut scratch = SdfContactScratch::default();
+    let mut contacts = Vec::new();
+    let receipt = collide_tet_flex_sdf_into(
+        flex_vertices,
+        tets,
+        flex_radius_m,
+        sdf,
+        config,
+        &mut scratch,
+        &mut contacts,
+    )?;
+    Ok((contacts, receipt))
+}
+
+#[cfg(test)]
+mod q3_sdf_tests {
+    use super::*;
+    use fs_query::primitives::ColliderShape;
+
+    #[test]
+    fn q3_scale_relative_dedup_micro_macro_and_tet_flex_sdf_bowl() {
+        // 1. Scale-relative dedup: 1 mm micro vs 10 m macro scales cleanly by 10,000x,
+        //    while explicit caller overrides are honored verbatim.
+        let r_micro = scale_relative_dedup_radius(DEFAULT_DEDUP_DISTANCE, 1.0e-3, 2.0e-3);
+        let r_macro = scale_relative_dedup_radius(DEFAULT_DEDUP_DISTANCE, 10.0, 25.0);
+        assert!((r_micro - 1.0e-6).abs() < 1.0e-15);
+        assert!((r_macro - 1.0e-2).abs() < 1.0e-15);
+        assert!((r_macro / r_micro - 1.0e4).abs() < 1.0e-9);
+        assert!(
+            (scale_relative_dedup_radius(2.5e-5, 10.0, 25.0) - 2.5e-5).abs() < 1.0e-15,
+            "explicit caller dedup_distance override must be honored"
+        );
+
+        // 2. 3D tetrahedral flex block penetrating a spherical SDF bowl (`d8c0eae`):
+        //    must emit valid penetration contacts across tet faces with outward normals!
+        let verts = [
+            [-0.02, -0.02, 0.09],
+            [0.02, -0.02, 0.09],
+            [-0.02, 0.02, 0.09],
+            [0.02, 0.02, 0.09],
+            [-0.02, -0.02, 0.13],
+            [0.02, -0.02, 0.13],
+            [-0.02, 0.02, 0.13],
+            [0.02, 0.02, 0.13],
+        ];
+        // 5-tet decomposition of the cube.
+        let tets = [
+            [0, 3, 6, 5],
+            [1, 0, 5, 3],
+            [2, 0, 3, 6],
+            [4, 0, 6, 5],
+            [7, 3, 5, 6],
+        ];
+        let sphere_sdf = SdfGeometry::Primitive(ColliderShape::Sphere { radius: 0.10 });
+        let posed = PosedSdf::new(sphere_sdf, ColliderPose::from_translation([0.0; 3])).unwrap();
+        let cfg = SdfCollisionConfig::default();
+        let (contacts, receipt) =
+            collide_tet_flex_sdf(&verts, &tets, 0.002, &posed, &cfg).expect("tet flex vs sdf");
+        assert_eq!(receipt.triangles_tested, tets.len() * 4);
+        assert!(
+            !contacts.is_empty(),
+            "penetrating 3D tet block must emit contacts against SDF sphere"
+        );
+        // Bottom face at z = 0.09 with sphere radius 0.10 + flex_radius 0.002 => ~12 mm penetration.
+        let min_d = contacts.iter().map(|c| c.distance).fold(f64::INFINITY, f64::min);
+        assert!(
+            min_d < -0.008 && min_d > -0.020,
+            "expected ~-0.012 m penetration, got {min_d}"
+        );
     }
 }

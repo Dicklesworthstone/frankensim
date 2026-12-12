@@ -33,6 +33,8 @@
 use core::fmt;
 use std::collections::BTreeMap;
 
+use fs_math::det;
+
 /// Maximum number of basis nodes per cell (`(order + 1)³` for `order <= 3`).
 pub const MAX_CELL_NODES: usize = 64;
 
@@ -500,6 +502,24 @@ impl FlexInterpCage {
     #[must_use]
     pub const fn node_dims(&self) -> [usize; 3] {
         self.node_dims
+    }
+
+    /// Bounding box `(min, max)` of the coarse lattice in local rest coordinates `[m]`.
+    #[must_use]
+    pub const fn bounds(&self) -> ([f64; 3], [f64; 3]) {
+        (self.bounds_min, self.bounds_max)
+    }
+
+    /// Per-cell empty mask (`len == total_cells()`).
+    #[must_use]
+    pub fn cell_empty(&self) -> &[bool] {
+        &self.cell_empty
+    }
+
+    /// Returns `true` iff lattice node `nid` lies on the outer lattice boundary.
+    #[must_use]
+    pub fn is_boundary_node(&self, nid: usize) -> bool {
+        self.node_to_boundary.get(nid).is_some_and(Option::is_some)
     }
 
     /// Total number of lattice nodes `nx * ny * nz`.
@@ -1046,6 +1066,255 @@ fn eval_cell_basis_into(
     count
 }
 
+// ============================================================================
+// Finite Cell Method (FCM) Cut-Cell Quadrature & Winding Number (MuJoCo 522203c)
+// ============================================================================
+
+/// Result of Finite Cell Method (FCM) cut-cell solid-fraction quadrature over a
+/// coarse `cx × cy × cz` lattice embedding a closed/open triangle surface (`522203c`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FcmCellQuadrature {
+    /// Solid volume fraction `alpha_c ∈ [0, 1]` per coarse cell (`len == cx*cy*cz`).
+    pub cell_volume_fractions: Vec<f64>,
+    /// Per-cell empty mask (`true` iff cell carries zero solid quadrature weight and
+    /// contains no surface vertices; guaranteed at least one `false` cell).
+    pub cell_empty: Vec<bool>,
+    /// Per-lattice-node empty-cell auto-pin mask (`len == nx*ny*nz`): `true` iff every
+    /// coarse cell incident to that lattice node is empty (`522203c` auto-pinning).
+    pub empty_node_mask: Vec<bool>,
+    /// Total solid volume fraction averaged across all cells (`Σ alpha_c / n_cells`).
+    pub mean_volume_fraction: f64,
+}
+
+/// Evaluate the exact Van Oosterom--Strackee generalized winding number `w(p)` of
+/// an oriented triangle mesh at query point `p` (`w ≈ +1` inside a closed outward-oriented
+/// surface, `w ≈ -1` inside an inward-oriented surface, `w ≈ 0` outside).
+#[must_use]
+pub fn generalized_winding_number(
+    point: [f64; 3],
+    vertices: &[[f64; 3]],
+    triangles: &[[usize; 3]],
+) -> f64 {
+    let mut omega_sum = 0.0_f64;
+    for &[ia, ib, ic] in triangles {
+        let (Some(&va), Some(&vb), Some(&vc)) =
+            (vertices.get(ia), vertices.get(ib), vertices.get(ic))
+        else {
+            continue;
+        };
+        let a = [va[0] - point[0], va[1] - point[1], va[2] - point[2]];
+        let b = [vb[0] - point[0], vb[1] - point[1], vb[2] - point[2]];
+        let c = [vc[0] - point[0], vc[1] - point[1], vc[2] - point[2]];
+        let la = det::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        let lb = det::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+        let lc = det::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+        if la <= 1.0e-15 || lb <= 1.0e-15 || lc <= 1.0e-15 {
+            continue;
+        }
+        let bc = [
+            b[1] * c[2] - b[2] * c[1],
+            b[2] * c[0] - b[0] * c[2],
+            b[0] * c[1] - b[1] * c[0],
+        ];
+        let num = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+        let ab = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let bc_dot = b[0] * c[0] + b[1] * c[1] + b[2] * c[2];
+        let ca = c[0] * a[0] + c[1] * a[1] + c[2] * a[2];
+        let denom = la * lb * lc + ab * lc + ca * lb + bc_dot * la;
+        omega_sum += 2.0_f64 * det::atan2(num, denom);
+    }
+    omega_sum / (4.0_f64 * core::f64::consts::PI)
+}
+
+fn gauss_legendre_unit_interval(quad_order: usize) -> (&'static [f64], &'static [f64]) {
+    // Nodes & weights mapped from [-1, 1] to [0, 1] (sum of weights == 1.0).
+    static P1: [f64; 1] = [0.5];
+    static W1: [f64; 1] = [1.0];
+    static P2: [f64; 2] = [0.21132486540518713, 0.7886751345948129];
+    static W2: [f64; 2] = [0.5, 0.5];
+    static P3: [f64; 3] = [0.11270166537925831, 0.5, 0.8872983346207417];
+    static W3: [f64; 3] = [0.2777777777777778, 0.4444444444444444, 0.2777777777777778];
+    static P4: [f64; 4] = [
+        0.06943184420297371,
+        0.33000947820757187,
+        0.6699905217924281,
+        0.9305681557970263,
+    ];
+    static W4: [f64; 4] = [
+        0.17392742256872692,
+        0.3260725774312731,
+        0.3260725774312731,
+        0.17392742256872692,
+    ];
+    match quad_order {
+        0 | 1 => (&P1, &W1),
+        2 => (&P2, &W2),
+        3 => (&P3, &W3),
+        _ => (&P4, &W4),
+    }
+}
+
+/// Compute Finite Cell Method (FCM) cut-cell solid volume fractions, empty-cell mask,
+/// and empty-node auto-pinning mask for a triangle surface embedded inside a coarse
+/// `cx × cy × cz` lattice (`MuJoCo 522203c`).
+///
+/// Each coarse cell is integrated by a `q × q × q` tensor-product Gauss--Legendre rule
+/// (`q = quad_order.clamp(1, 4)`) evaluating the exact Van Oosterom--Strackee winding
+/// number (`|w(p)| >= 0.5` = inside). When `surface_triangles` is empty or the surface
+/// is open/non-volumetric (all quadrature fractions zero), falls back deterministically
+/// to vertex-occupancy cells so open shells never mark all cells empty.
+///
+/// # Errors
+/// Refuses invalid `mode`, zero `cell_counts`, or degenerate/non-finite bounds.
+pub fn compute_fcm_cell_quadrature(
+    mode: FlexInterpMode,
+    cell_counts: [usize; 3],
+    bounds_min: [f64; 3],
+    bounds_max: [f64; 3],
+    surface_vertices: &[[f64; 3]],
+    surface_triangles: &[[usize; 3]],
+    quad_order: usize,
+) -> Result<FcmCellQuadrature, FlexInterpError> {
+    mode.validate()?;
+    let [cx, cy, cz] = cell_counts;
+    if cx == 0 || cy == 0 || cz == 0 {
+        return Err(FlexInterpError::ZeroCellCount { cell_counts });
+    }
+    for axis in 0..3 {
+        if !bounds_min[axis].is_finite()
+            || !bounds_max[axis].is_finite()
+            || bounds_max[axis] <= bounds_min[axis]
+        {
+            return Err(FlexInterpError::InvalidBounds {
+                axis,
+                min: bounds_min[axis],
+                max: bounds_max[axis],
+            });
+        }
+    }
+    let total_cells = cx * cy * cz;
+    let dx = (bounds_max[0] - bounds_min[0]) / (cx as f64);
+    let dy = (bounds_max[1] - bounds_min[1]) / (cy as f64);
+    let dz = (bounds_max[2] - bounds_min[2]) / (cz as f64);
+
+    // Track cells that directly contain any surface vertex so thin/cut boundary cells are retained.
+    let mut cell_has_vertex = vec![false; total_cells];
+    for p in surface_vertices {
+        if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+            continue;
+        }
+        let ux = (p[0] - bounds_min[0]) / (bounds_max[0] - bounds_min[0]);
+        let uy = (p[1] - bounds_min[1]) / (bounds_max[1] - bounds_min[1]);
+        let uz = (p[2] - bounds_min[2]) / (bounds_max[2] - bounds_min[2]);
+        let ci = ((ux * (cx as f64)).floor() as isize).clamp(0, (cx as isize) - 1) as usize;
+        let cj = ((uy * (cy as f64)).floor() as isize).clamp(0, (cy as isize) - 1) as usize;
+        let ck = ((uz * (cz as f64)).floor() as isize).clamp(0, (cz as isize) - 1) as usize;
+        cell_has_vertex[ci * cy * cz + cj * cz + ck] = true;
+    }
+
+    let (pts, wts) = gauss_legendre_unit_interval(quad_order.clamp(1, 4));
+    let mut cell_volume_fractions = vec![0.0_f64; total_cells];
+    let mut any_solid_quad = false;
+
+    if !surface_triangles.is_empty() && !surface_vertices.is_empty() {
+        for ci in 0..cx {
+            let x0 = bounds_min[0] + (ci as f64) * dx;
+            for cj in 0..cy {
+                let y0 = bounds_min[1] + (cj as f64) * dy;
+                for ck in 0..cz {
+                    let z0 = bounds_min[2] + (ck as f64) * dz;
+                    let mut frac = 0.0_f64;
+                    for (&qx, &wx) in pts.iter().zip(wts.iter()) {
+                        let px = x0 + qx * dx;
+                        for (&qy, &wy) in pts.iter().zip(wts.iter()) {
+                            let py = y0 + qy * dy;
+                            let wxy = wx * wy;
+                            for (&qz, &wz) in pts.iter().zip(wts.iter()) {
+                                let pz = z0 + qz * dz;
+                                let w_num = generalized_winding_number(
+                                    [px, py, pz],
+                                    surface_vertices,
+                                    surface_triangles,
+                                );
+                                if w_num.abs() >= 0.5_f64 {
+                                    frac += wxy * wz;
+                                }
+                            }
+                        }
+                    }
+                    let idx = ci * cy * cz + cj * cz + ck;
+                    let clamped = frac.clamp(0.0_f64, 1.0_f64);
+                    if clamped > 1.0e-12 {
+                        any_solid_quad = true;
+                    }
+                    cell_volume_fractions[idx] = clamped;
+                }
+            }
+        }
+    }
+
+    let mut cell_empty = vec![false; total_cells];
+    if any_solid_quad {
+        for idx in 0..total_cells {
+            if cell_volume_fractions[idx] <= 1.0e-12 && !cell_has_vertex[idx] {
+                cell_empty[idx] = true;
+            } else if cell_volume_fractions[idx] <= 1.0e-12 && cell_has_vertex[idx] {
+                // Thin surface graze cell: keep active with a small physical floor.
+                cell_volume_fractions[idx] = 0.05_f64;
+            }
+        }
+    } else {
+        // Open/thin surface fallback: non-empty wherever vertices reside (or full if none).
+        let any_vert = cell_has_vertex.iter().any(|&b| b);
+        for idx in 0..total_cells {
+            let active = if any_vert { cell_has_vertex[idx] } else { true };
+            cell_empty[idx] = !active;
+            cell_volume_fractions[idx] = if active { 1.0_f64 } else { 0.0_f64 };
+        }
+    }
+    if cell_empty.iter().all(|&e| e) {
+        cell_empty[0] = false;
+        cell_volume_fractions[0] = 1.0_f64;
+    }
+
+    // Auto-pin lattice nodes belonging exclusively to empty cells (MuJoCo 522203c).
+    let order = mode.order() as usize;
+    let nx = cx * order + 1;
+    let ny = cy * order + 1;
+    let nz = cz * order + 1;
+    let mut node_has_active_cell = vec![false; nx * ny * nz];
+    for ci in 0..cx {
+        for cj in 0..cy {
+            for ck in 0..cz {
+                if cell_empty[ci * cy * cz + cj * cz + ck] {
+                    continue;
+                }
+                let gi0 = ci * order;
+                let gj0 = cj * order;
+                let gk0 = ck * order;
+                for li in 0..=order {
+                    for lj in 0..=order {
+                        for lk in 0..=order {
+                            let nid = (gi0 + li) * ny * nz + (gj0 + lj) * nz + (gk0 + lk);
+                            node_has_active_cell[nid] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let empty_node_mask: Vec<bool> = node_has_active_cell.into_iter().map(|a| !a).collect();
+    let mean_volume_fraction =
+        cell_volume_fractions.iter().sum::<f64>() / (total_cells as f64);
+
+    Ok(FcmCellQuadrature {
+        cell_volume_fractions,
+        cell_empty,
+        empty_node_mask,
+        mean_volume_fraction,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1297,6 +1566,58 @@ mod tests {
                 dx_pt[a],
                 dx[1][a]
             );
+        }
+    }
+
+    #[test]
+    fn q2_fcm_cut_cell_quadrature_l_shape_winding_and_empty_node_pinning() {
+        // Closed axis-aligned box occupying [0, 0.5] x [0, 1.0] x [0, 1.0] inside a
+        // 2x2x1 lattice over [0, 1] x [0, 1] x [0, 1]: left 2 cells are 100% solid,
+        // right 2 cells (x in [0.5, 1.0]) are empty, and nodes strictly at x = 1.0
+        // (only touching empty cells) must be auto-pinned!
+        let verts = vec![
+            [0.0, 0.0, 0.0],
+            [0.48, 0.0, 0.0],
+            [0.48, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.48, 0.0, 1.0],
+            [0.48, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        // Outward CCW triangles for box [0, 0.48] x [0, 1] x [0, 1].
+        let tris = vec![
+            [0, 2, 1], [0, 3, 2], // -z
+            [4, 5, 6], [4, 6, 7], // +z
+            [0, 1, 5], [0, 5, 4], // -y
+            [2, 3, 7], [2, 7, 6], // +y
+            [0, 4, 7], [0, 7, 3], // -x
+            [1, 2, 6], [1, 6, 5], // +x
+        ];
+        assert!((generalized_winding_number([0.24, 0.5, 0.5], &verts, &tris) - 1.0).abs() < 1e-12);
+        assert!(generalized_winding_number([0.75, 0.5, 0.5], &verts, &tris).abs() < 1e-12);
+
+        let fcm = compute_fcm_cell_quadrature(
+            FlexInterpMode::Solid { order: 1 },
+            [2, 2, 1],
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0],
+            &verts,
+            &tris,
+            4,
+        )
+        .expect("fcm quadrature");
+        // Cells (0, 0, 0) & (0, 1, 0) are solid (~0.96); cells (1, 0, 0) & (1, 1, 0) are empty!
+        assert!(!fcm.cell_empty[0] && !fcm.cell_empty[1]);
+        assert!(fcm.cell_empty[2] && fcm.cell_empty[3]);
+        assert!(fcm.cell_volume_fractions[0] > 0.85);
+        assert_eq!(fcm.cell_volume_fractions[2], 0.0);
+        // Lattice dims = 3 x 3 x 2 = 18 nodes: slice i == 2 (indices 12..18) touches only empty cells!
+        for nid in 0..12 {
+            assert!(!fcm.empty_node_mask[nid], "active node {nid} must not be auto-pinned");
+        }
+        for nid in 12..18 {
+            assert!(fcm.empty_node_mask[nid], "empty-cell node {nid} must be auto-pinned");
         }
     }
 }

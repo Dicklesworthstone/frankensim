@@ -231,6 +231,55 @@ impl EdgeTetPlasticState {
     }
 }
 
+/// Minimum triangle interior angle `[deg]` below which [`EdgeTriMesh::sliver_triangles`]
+/// emits a sliver-mesh diagnostic warning (MuJoCo `Q3` `< 3 deg` check).
+pub const SLIVER_ANGLE_WARN_DEG: f64 = 3.0;
+
+/// Per-triangle irreversible 2D plastic squared-edge-length offsets `s_plastic[t][0..3]`
+/// constrained to the exact area-preserving manifold `det(G_2D(L₀² + s_plastic)) = det(G_2D(L₀²))`
+/// (`Q3` 2D membrane stretch plasticity).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EdgeTriPlasticState {
+    offsets: Vec<[f64; 3]>,
+}
+
+impl EdgeTriPlasticState {
+    /// Initialize zero 2D plastic stretch state for `mesh`.
+    #[must_use]
+    pub fn zero_for(mesh: &EdgeTriMesh) -> Self {
+        Self {
+            offsets: vec![[0.0; 3]; mesh.elements.len()],
+        }
+    }
+
+    /// Per-triangle plastic squared-edge-length offsets `[m²]`.
+    #[must_use]
+    pub fn offsets(&self) -> &[[f64; 3]] {
+        &self.offsets
+    }
+
+    /// Reset all 2D plastic offsets to zero without reallocating.
+    pub fn reset(&mut self) {
+        for slot in &mut self.offsets {
+            *slot = [0.0; 3];
+        }
+    }
+}
+
+/// Exact 2D triangle Gram determinant `16 * Area^2 = 2(q0*q1 + q1*q2 + q2*q0) - (q0^2 + q1^2 + q2^2)`
+/// and its analytical gradient `∂det/∂q` for 3 squared edge lengths `q[0..3]`.
+#[must_use]
+pub fn gram_det_2d(q: [f64; 3]) -> (f64, [f64; 3]) {
+    let [q0, q1, q2] = q;
+    let det_val = 2.0 * (q0 * q1 + q1 * q2 + q2 * q0) - (q0 * q0 + q1 * q1 + q2 * q2);
+    let grad = [
+        2.0 * (q1 + q2 - q0),
+        2.0 * (q0 + q2 - q1),
+        2.0 * (q0 + q1 - q2),
+    ];
+    (det_val, grad)
+}
+
 /// First-Law-closed receipt from [`EdgeTetMesh::apply_stretch_plastic_return_map`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgePlasticReceipt {
@@ -956,6 +1005,194 @@ impl EdgeTriMesh {
         })
     }
 
+    /// Compile a 2D triangle membrane mesh with optional independent orthotropic in-plane
+    /// `shear_modulus_pa` (`el.shear` in MJCF, `Q3`) aligned with optional per-vertex UV
+    /// `texcoords` (falling back to edge 0 + in-plane orthogonal when `texcoords` is `None`).
+    ///
+    /// When `shear_modulus_pa` is `None` (or `<= 0`), produces the exact isotropic plane-stress
+    /// metric of [`Self::from_rest_mesh`]. When `Some(g_xy)` with `g_xy > 0`, compiles the exact
+    /// orthotropic plane-stress tensor `(C_11, C_12, G_xy)` directly into each triangle's
+    /// `3 × 3` edge metric with zero runtime overhead!
+    ///
+    /// # Errors
+    /// Refuses empty meshes, invalid material/thickness/shear, non-finite coordinates, or
+    /// degenerate zero-area triangles.
+    pub fn from_rest_mesh_with_shear(
+        rest_positions: &[[f64; 3]],
+        tris: &[[usize; 3]],
+        material: EdgeHyperMaterial,
+        thickness: f64,
+        shear_modulus_pa: Option<f64>,
+        texcoords: Option<&[[f64; 2]]>,
+    ) -> Result<Self, EdgeHyperError> {
+        let Some(g_xy) = shear_modulus_pa else {
+            return Self::from_rest_mesh(rest_positions, tris, material, thickness);
+        };
+        if !g_xy.is_finite() || g_xy <= 0.0 {
+            return Err(EdgeHyperError::InvalidParameter {
+                field: "shear_modulus_pa",
+                value: g_xy,
+            });
+        }
+        material.validate()?;
+        if !thickness.is_finite() || thickness <= 0.0 {
+            return Err(EdgeHyperError::InvalidParameter {
+                field: "thickness",
+                value: thickness,
+            });
+        }
+        if rest_positions.is_empty() || tris.is_empty() {
+            return Err(EdgeHyperError::EmptyMesh);
+        }
+        check_positions("rest_positions", rest_positions)?;
+        if let Some(uvs) = texcoords
+            && uvs.len() != rest_positions.len()
+        {
+            return Err(EdgeHyperError::LengthMismatch {
+                field: "texcoords",
+                expected: rest_positions.len(),
+                actual: uvs.len(),
+            });
+        }
+
+        let nvert = rest_positions.len();
+        let e_mod = material.young_modulus;
+        let nu = material.poisson_ratio;
+        let denom_ps = 1.0 - nu * nu;
+        let c11 = e_mod / denom_ps;
+        let c12 = nu * c11;
+        let c_mat = [[c11, c12, 0.0], [c12, c11, 0.0], [0.0, 0.0, g_xy]];
+
+        let mut elements = Vec::with_capacity(tris.len());
+        for (t, &verts) in tris.iter().enumerate() {
+            for &v in &verts {
+                if v >= nvert {
+                    return Err(EdgeHyperError::InvalidElement {
+                        element: t,
+                        reason: "vertex index out of range",
+                    });
+                }
+            }
+            let p = [
+                rest_positions[verts[0]],
+                rest_positions[verts[1]],
+                rest_positions[verts[2]],
+            ];
+            let e01 = sub3(p[1], p[0]);
+            let e02 = sub3(p[2], p[0]);
+            let cr = cross3(e01, e02);
+            let n_len = norm3(cr);
+            let area = 0.5 * n_len;
+            if !area.is_finite() || area <= MIN_VOLUME {
+                return Err(EdgeHyperError::InvalidElement {
+                    element: t,
+                    reason: "degenerate triangle with near-zero rest area",
+                });
+            }
+            let n_hat = [cr[0] / n_len, cr[1] / n_len, cr[2] / n_len];
+            // Build orthonormal in-plane warp/weft frame (e_u, e_v): align e_u with UV +u
+            // gradient when non-degenerate texcoords are supplied, else edge (p1 - p0).
+            let mut e_u = [0.0_f64; 3];
+            if let Some(uvs) = texcoords {
+                let du1 = uvs[verts[1]][0] - uvs[verts[0]][0];
+                let dv1 = uvs[verts[1]][1] - uvs[verts[0]][1];
+                let du2 = uvs[verts[2]][0] - uvs[verts[0]][0];
+                let dv2 = uvs[verts[2]][1] - uvs[verts[0]][1];
+                let det_uv = du1 * dv2 - dv1 * du2;
+                if det_uv.is_finite() && det_uv.abs() > 1.0e-12 {
+                    let raw = [
+                        (dv2 * e01[0] - dv1 * e02[0]) / det_uv,
+                        (dv2 * e01[1] - dv1 * e02[1]) / det_uv,
+                        (dv2 * e01[2] - dv1 * e02[2]) / det_uv,
+                    ];
+                    let rn = norm3(raw);
+                    if rn > MIN_VOLUME {
+                        e_u = [raw[0] / rn, raw[1] / rn, raw[2] / rn];
+                    }
+                }
+            }
+            if norm3(e_u) < 0.5 {
+                let l01 = norm3(e01);
+                e_u = [e01[0] / l01, e01[1] / l01, e01[2] / l01];
+            }
+            let e_v = cross3(n_hat, e_u);
+
+            let mut rest_lengths = [0.0; 3];
+            let mut b_mat = [[0.0_f64; 3]; 3];
+            for e in 0..3 {
+                let d = sub3(p[TRI_EDGES[e][0]], p[TRI_EDGES[e][1]]);
+                rest_lengths[e] = norm3(d);
+                let ue = dot3(d, e_u);
+                let ve = dot3(d, e_v);
+                b_mat[e] = [2.0 * ue * ue, 2.0 * ve * ve, 2.0 * ue * ve];
+            }
+            let Some(b_inv) = inv3x3(b_mat) else {
+                return Err(EdgeHyperError::InvalidElement {
+                    element: t,
+                    reason: "singular edge-to-strain transformation on degenerate triangle",
+                });
+            };
+            // M = 2 * (area * thickness) * B^{-T} * C * B^{-1}
+            let scale = 2.0 * area * thickness;
+            let mut cb = [[0.0_f64; 3]; 3];
+            for i in 0..3 {
+                for j in 0..3 {
+                    cb[i][j] = c_mat[i][0] * b_inv[0][j]
+                        + c_mat[i][1] * b_inv[1][j]
+                        + c_mat[i][2] * b_inv[2][j];
+                }
+            }
+            let mut metric = [[0.0_f64; 3]; 3];
+            for i in 0..3 {
+                for j in 0..3 {
+                    metric[i][j] = scale
+                        * (b_inv[0][i] * cb[0][j]
+                            + b_inv[1][i] * cb[1][j]
+                            + b_inv[2][i] * cb[2][j]);
+                }
+            }
+            elements.push(EdgeTriElement {
+                verts,
+                rest_lengths,
+                metric,
+                rest_area: area,
+            });
+        }
+
+        Ok(Self {
+            material,
+            thickness,
+            vertex_count: nvert,
+            elements,
+        })
+    }
+
+    /// Return all triangles whose minimum rest interior angle is strictly below
+    /// [`SLIVER_ANGLE_WARN_DEG`] (`3°`), paired with `(triangle_idx, min_angle_deg)` (`Q3`).
+    #[must_use]
+    pub fn sliver_triangles(&self) -> Vec<(usize, f64)> {
+        let mut out = Vec::new();
+        for (idx, elem) in self.elements.iter().enumerate() {
+            let [a, b, c] = elem.rest_lengths;
+            let mut min_deg = 180.0_f64;
+            for (opp, s1, s2) in [(a, b, c), (b, a, c), (c, a, b)] {
+                let denom = 2.0 * s1 * s2;
+                if denom > MIN_VOLUME {
+                    let cos_a = ((s1 * s1 + s2 * s2 - opp * opp) / denom).clamp(-1.0, 1.0);
+                    let sin_a = det::sqrt((1.0 - cos_a * cos_a).max(0.0));
+                    let deg = det::atan2(sin_a, cos_a) * (180.0 / core::f64::consts::PI);
+                    if deg < min_deg {
+                        min_deg = deg;
+                    }
+                }
+            }
+            if min_deg < SLIVER_ANGLE_WARN_DEG {
+                out.push((idx, min_deg));
+            }
+        }
+        out
+    }
+
     /// Compiled 2D triangle membrane elements.
     #[must_use]
     pub fn elements(&self) -> &[EdgeTriElement] {
@@ -992,6 +1229,22 @@ impl EdgeTriMesh {
         timestep: f64,
         forces_out: &mut [[f64; 3]],
     ) -> Result<f64, EdgeHyperError> {
+        self.evaluate_with_plastic_into(positions, velocities, None, timestep, forces_out)
+    }
+
+    /// Evaluate 2D StVK / orthotropic elastic + Kharevych Rayleigh damping forces with
+    /// optional irreversible 2D stretch plastic offsets [`EdgeTriPlasticState`] (`Q3`).
+    ///
+    /// # Errors
+    /// Refuses length mismatches, non-finite inputs, or negative `timestep`.
+    pub fn evaluate_with_plastic_into(
+        &self,
+        positions: &[[f64; 3]],
+        velocities: Option<&[[f64; 3]]>,
+        plastic: Option<&EdgeTriPlasticState>,
+        timestep: f64,
+        forces_out: &mut [[f64; 3]],
+    ) -> Result<f64, EdgeHyperError> {
         if positions.len() != self.vertex_count {
             return Err(EdgeHyperError::LengthMismatch {
                 field: "positions",
@@ -1004,6 +1257,15 @@ impl EdgeTriMesh {
                 field: "forces_out",
                 expected: self.vertex_count,
                 actual: forces_out.len(),
+            });
+        }
+        if let Some(pl) = plastic
+            && pl.offsets.len() != self.elements.len()
+        {
+            return Err(EdgeHyperError::LengthMismatch {
+                field: "plastic.offsets",
+                expected: self.elements.len(),
+                actual: pl.offsets.len(),
             });
         }
         check_positions("positions", positions)?;
@@ -1028,7 +1290,8 @@ impl EdgeTriMesh {
         let mut energy = 0.0_f64;
         let do_damp = velocities.is_some() && self.material.damping > 0.0;
 
-        for elem in &self.elements {
+        for (elem_idx, elem) in self.elements.iter().enumerate() {
+            let sp = plastic.map_or([0.0; 3], |pl| pl.offsets[elem_idx]);
             let mut edgevec = [[0.0; 3]; 3];
             let mut cur_len = [0.0; 3];
             let mut s = [0.0; 3];
@@ -1040,7 +1303,7 @@ impl EdgeTriMesh {
                 let l2 = dot3(ev, ev);
                 cur_len[e] = det::sqrt(l2);
                 let l0 = elem.rest_lengths[e];
-                s[e] = l2 - l0 * l0;
+                s[e] = l2 - l0 * l0 - sp[e];
             }
             let mut tension = [0.0; 3];
             for e in 0..3 {
@@ -1094,6 +1357,194 @@ impl EdgeTriMesh {
         let _ = self.thickness;
         Ok(energy)
     }
+
+    /// Apply exact area-preserving 2D $J_2$ deviatoric membrane stretch plasticity
+    /// return mapping (`Q3`, 4th of 5 MuJoCo plasticity families), emitting First-Law-exact
+    /// `plastic_dissipated_j = U_before - U_after` in [`EdgePlasticReceipt`].
+    ///
+    /// # Errors
+    /// Refuses non-positive `yield_strain`, non-finite positions, or length mismatches.
+    pub fn apply_stretch_plastic_return_map(
+        &self,
+        positions: &[[f64; 3]],
+        yield_strain: f64,
+        plastic: &mut EdgeTriPlasticState,
+    ) -> Result<EdgePlasticReceipt, EdgeHyperError> {
+        if !yield_strain.is_finite() || yield_strain <= 0.0 {
+            return Err(EdgeHyperError::InvalidParameter {
+                field: "yield_strain",
+                value: yield_strain,
+            });
+        }
+        if positions.len() != self.vertex_count {
+            return Err(EdgeHyperError::LengthMismatch {
+                field: "positions",
+                expected: self.vertex_count,
+                actual: positions.len(),
+            });
+        }
+        check_positions("positions", positions)?;
+        if plastic.offsets.len() != self.elements.len() {
+            return Err(EdgeHyperError::LengthMismatch {
+                field: "plastic.offsets",
+                expected: self.elements.len(),
+                actual: plastic.offsets.len(),
+            });
+        }
+
+        let mut energy_before_j = 0.0_f64;
+        let mut energy_after_j = 0.0_f64;
+        let mut yielded_elements = 0usize;
+        let mut max_volume_sq_drift = 0.0_f64;
+
+        let tri_energy = |k: &[[f64; 3]; 3], def_sq: [f64; 3], g: [f64; 3], sp: [f64; 3]| -> f64 {
+            let s = [
+                def_sq[0] - g[0] - sp[0],
+                def_sq[1] - g[1] - sp[1],
+                def_sq[2] - g[2] - sp[2],
+            ];
+            let mut e_val = 0.0;
+            for i in 0..3 {
+                let ti = k[i][0] * s[0] + k[i][1] * s[1] + k[i][2] * s[2];
+                e_val += 0.25 * s[i] * ti;
+            }
+            e_val
+        };
+
+        for (elem_idx, elem) in self.elements.iter().enumerate() {
+            let mut g = [0.0; 3];
+            let mut def_sq = [0.0; 3];
+            for e in 0..3 {
+                let va = elem.verts[TRI_EDGES[e][0]];
+                let vb = elem.verts[TRI_EDGES[e][1]];
+                let ev = sub3(positions[va], positions[vb]);
+                def_sq[e] = dot3(ev, ev);
+                g[e] = elem.rest_lengths[e] * elem.rest_lengths[e];
+            }
+            let sp = &mut plastic.offsets[elem_idx];
+            let k = &elem.metric;
+            let e_before = tri_energy(k, def_sq, g, *sp);
+            energy_before_j += e_before;
+
+            let s_el = [
+                def_sq[0] - g[0] - sp[0],
+                def_sq[1] - g[1] - sp[1],
+                def_sq[2] - g[2] - sp[2],
+            ];
+            let f_vec = [
+                k[0][0] * s_el[0] + k[0][1] * s_el[1] + k[0][2] * s_el[2],
+                k[1][0] * s_el[0] + k[1][1] * s_el[1] + k[1][2] * s_el[2],
+                k[2][0] * s_el[0] + k[2][1] * s_el[1] + k[2][2] * s_el[2],
+            ];
+            let h_vec = [
+                k[0][0] * g[0] + k[0][1] * g[1] + k[0][2] * g[2],
+                k[1][0] * g[0] + k[1][1] * g[1] + k[1][2] * g[2],
+                k[2][0] * g[0] + k[2][1] * g[1] + k[2][2] * g[2],
+            ];
+            let g_h = dot3(g, h_vec);
+            if g_h.abs() <= MIN_VOLUME {
+                energy_after_j += e_before;
+                continue;
+            }
+            let alpha = dot3(g, f_vec) / g_h;
+            let s_dev = [
+                s_el[0] - alpha * g[0],
+                s_el[1] - alpha * g[1],
+                s_el[2] - alpha * g[2],
+            ];
+            let f_dev = [
+                f_vec[0] - alpha * h_vec[0],
+                f_vec[1] - alpha * h_vec[1],
+                f_vec[2] - alpha * h_vec[2],
+            ];
+
+            let mut tr_pk = g[0] * g[0] * k[0][0] + g[1] * g[1] * k[1][1] + g[2] * g[2] * k[2][2];
+            let d01 = g[0] + g[1] - g[2];
+            let d02 = g[0] + g[2] - g[1];
+            let d12 = g[1] + g[2] - g[0];
+            tr_pk += 0.5 * (d01 * d01 * k[0][1] + d02 * d02 * k[0][2] + d12 * d12 * k[1][2]);
+
+            let mu_t = 0.5 * (tr_pk - 0.5 * g_h);
+            if mu_t <= MIN_VOLUME {
+                energy_after_j += e_before;
+                continue;
+            }
+            let dev_norm_sq = (dot3(s_dev, f_dev) / (4.0 * mu_t)).max(0.0);
+            let eps_eq = det::sqrt(2.0 * dev_norm_sq);
+
+            if eps_eq > yield_strain * (1.0 + 16.0 * f64::EPSILON) {
+                let scale = 1.0 - yield_strain / eps_eq;
+                let mut sp_dev = [
+                    sp[0] + scale * s_dev[0],
+                    sp[1] + scale * s_dev[1],
+                    sp[2] + scale * s_dev[2],
+                ];
+                let beta = dot3(h_vec, sp_dev) / g_h;
+                for e in 0..3 {
+                    sp_dev[e] -= beta * g[e];
+                }
+
+                // Exact area-preserving quadratic: gram_det_2d(u*g + sp_dev) = gram_det_2d(g)
+                //   c2 * u^2 + c1 * u + (c0 - c2) = 0.
+                let (c2, _) = gram_det_2d(g);
+                let (c0, grad_sp) = gram_det_2d(sp_dev);
+                let c1 = dot3(grad_sp, g);
+                let mut u = 1.0_f64;
+                if c2 > MIN_VOLUME {
+                    let disc = (c1 * c1 - 4.0 * c2 * (c0 - c2)).max(0.0);
+                    u = (-c1 + det::sqrt(disc)) / (2.0 * c2);
+                }
+                let mut g_new = [0.0; 3];
+                for e in 0..3 {
+                    sp[e] = (sp_dev[e] + (u - 1.0) * g[e]).max(-0.99 * g[e]);
+                    g_new[e] = g[e] + sp[e];
+                }
+                if c2 > MIN_VOLUME {
+                    let (det_new, _) = gram_det_2d(g_new);
+                    max_volume_sq_drift = max_volume_sq_drift.max((det_new - c2).abs() / c2);
+                }
+                yielded_elements += 1;
+                energy_after_j += tri_energy(k, def_sq, g, *sp);
+            } else {
+                energy_after_j += e_before;
+            }
+        }
+
+        Ok(EdgePlasticReceipt {
+            energy_before_j,
+            energy_after_j,
+            plastic_dissipated_j: energy_before_j - energy_after_j,
+            yielded_elements,
+            max_volume_sq_drift,
+        })
+    }
+}
+
+fn inv3x3(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let det_m = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if !det_m.is_finite() || det_m.abs() < 1.0e-24 {
+        return None;
+    }
+    let inv_d = 1.0 / det_m;
+    Some([
+        [
+            (m[1][1] * m[2][2] - m[1][2] * m[2][1]) * inv_d,
+            -(m[0][1] * m[2][2] - m[0][2] * m[2][1]) * inv_d,
+            (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * inv_d,
+        ],
+        [
+            -(m[1][0] * m[2][2] - m[1][2] * m[2][0]) * inv_d,
+            (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * inv_d,
+            -(m[0][0] * m[1][2] - m[0][2] * m[1][0]) * inv_d,
+        ],
+        [
+            (m[1][0] * m[2][1] - m[1][1] * m[2][0]) * inv_d,
+            -(m[0][0] * m[2][1] - m[0][1] * m[2][0]) * inv_d,
+            (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * inv_d,
+        ],
+    ])
 }
 
 fn check_positions(field: &'static str, pts: &[[f64; 3]]) -> Result<(), EdgeHyperError> {
@@ -1507,5 +1958,120 @@ mod tests {
             .expect("idempotent plastic");
         assert_eq!(rec_s2.yielded_elements, 0);
         assert_eq!(rec_s2.plastic_dissipated_j, 0.0);
+    }
+
+    #[test]
+    fn q3_2d_stretch_plasticity_area_preserving_permanent_set_and_first_law() {
+        let rest = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]];
+        let tris = [[0, 1, 2]];
+        let mat = EdgeHyperMaterial {
+            young_modulus: 1.0e5,
+            poisson_ratio: 0.3,
+            damping: 0.0,
+        };
+        let mesh = EdgeTriMesh::from_rest_mesh(&rest, &tris, mat, 0.002).expect("tri mesh");
+        let mut plastic = EdgeTriPlasticState::zero_for(&mesh);
+
+        // 1. Pure isotropic dilation (1.2x) has zero deviatoric strain -> zero plastic yield!
+        let dilated: Vec<[f64; 3]> = rest.iter().map(|&p| [1.2 * p[0], 1.2 * p[1], 0.0]).collect();
+        let r_iso = mesh
+            .apply_stretch_plastic_return_map(&dilated, 0.05, &mut plastic)
+            .unwrap();
+        assert_eq!(r_iso.yielded_elements, 0);
+        assert_eq!(r_iso.plastic_dissipated_j, 0.0);
+
+        // 2. Pure area-preserving 2D shear (x' = x + 0.4*y): yields permanently with
+        //    < 1e-12 area-squared drift and exact First-Law energy dissipation!
+        let sheared: Vec<[f64; 3]> = rest
+            .iter()
+            .map(|&p| [p[0] + 0.4 * p[1], p[1], 0.0])
+            .collect();
+        let r_sh = mesh
+            .apply_stretch_plastic_return_map(&sheared, 0.05, &mut plastic)
+            .unwrap();
+        assert_eq!(r_sh.yielded_elements, 1);
+        assert!(r_sh.max_volume_sq_drift < 1.0e-12);
+        assert!(r_sh.plastic_dissipated_j > 0.0);
+        assert!(
+            ((r_sh.energy_before_j - r_sh.energy_after_j) - r_sh.plastic_dissipated_j).abs()
+                < 1.0e-15
+        );
+        // Idempotent re-application at the same state -> zero further yield.
+        let r_idem = mesh
+            .apply_stretch_plastic_return_map(&sheared, 0.05, &mut plastic)
+            .unwrap();
+        assert_eq!(r_idem.yielded_elements, 0);
+    }
+
+    #[test]
+    fn q3_2d_orthotropic_cloth_45deg_bias_extension_and_sliver_diagnostic() {
+        // Square woven cloth patch (2 triangles) with warp along +X and weft along +Y:
+        let rest = [
+            [0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [0.1, 0.1, 0.0],
+            [0.0, 0.1, 0.0],
+        ];
+        let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let tris = [[0, 1, 2], [0, 2, 3]];
+        let mat = EdgeHyperMaterial {
+            young_modulus: 1.0e5,
+            poisson_ratio: 0.25,
+            damping: 0.0,
+        };
+        let g_iso = mat.young_modulus / (2.0 * (1.0 + mat.poisson_ratio));
+        let iso_mesh = EdgeTriMesh::from_rest_mesh(&rest, &tris, mat, 0.001).unwrap();
+        let ortho_iso =
+            EdgeTriMesh::from_rest_mesh_with_shear(&rest, &tris, mat, 0.001, Some(g_iso), Some(&uvs))
+                .unwrap();
+        // Verify orthotropic constructor with G_xy == G_iso matches isotropic metric to 1e-11!
+        for (a, b) in iso_mesh.elements().iter().zip(ortho_iso.elements().iter()) {
+            for r in 0..3 {
+                for c in 0..3 {
+                    assert!(
+                        (a.metric[r][c] - b.metric[r][c]).abs() < 1.0e-11 * a.metric[r][c].abs().max(1.0),
+                        "iso vs ortho(G_iso) mismatch at ({r},{c})"
+                    );
+                }
+            }
+        }
+        // Woven cloth with low bias shear G_xy = 0.05 * G_iso:
+        // - Under warp uniaxial stretch (x -> 1.02*x): energy matches isotropic!
+        // - Under pure in-plane shear (x -> x + 0.02*y): energy is ~0.05x isotropic!
+        let woven = EdgeTriMesh::from_rest_mesh_with_shear(
+            &rest,
+            &tris,
+            mat,
+            0.001,
+            Some(0.05 * g_iso),
+            Some(&uvs),
+        )
+        .unwrap();
+        let mut f_tmp = [[0.0; 3]; 4];
+        let warp_def: Vec<[f64; 3]> = rest.iter().map(|&p| [1.02 * p[0], p[1], 0.0]).collect();
+        let e_iso_warp = iso_mesh.evaluate_into(&warp_def, None, 0.0, &mut f_tmp).unwrap();
+        let e_wov_warp = woven.evaluate_into(&warp_def, None, 0.0, &mut f_tmp).unwrap();
+        assert!((e_iso_warp - e_wov_warp).abs() / e_iso_warp < 1.0e-10);
+
+        let bias_def: Vec<[f64; 3]> = rest
+            .iter()
+            .map(|&p| [p[0] + 0.02 * p[1], p[1], 0.0])
+            .collect();
+        let e_iso_bias = iso_mesh.evaluate_into(&bias_def, None, 0.0, &mut f_tmp).unwrap();
+        let e_wov_bias = woven.evaluate_into(&bias_def, None, 0.0, &mut f_tmp).unwrap();
+        assert!(
+            (e_wov_bias / e_iso_bias - 0.05).abs() < 0.02,
+            "woven bias shear energy ratio must track G_xy/G_iso=0.05, got {}",
+            e_wov_bias / e_iso_bias
+        );
+
+        // < 3 degree sliver diagnostic check:
+        assert!(woven.sliver_triangles().is_empty());
+        let sliver_pts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 0.01, 0.0]]; // ~1.15 deg!
+        let sliver_mesh =
+            EdgeTriMesh::from_rest_mesh(&sliver_pts, &[[0, 1, 2]], mat, 0.001).unwrap();
+        let warns = sliver_mesh.sliver_triangles();
+        assert_eq!(warns.len(), 1);
+        assert!(warns[0].1 < SLIVER_ANGLE_WARN_DEG);
     }
 }

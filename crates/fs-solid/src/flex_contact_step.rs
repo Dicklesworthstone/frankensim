@@ -28,7 +28,7 @@
 #![forbid(unsafe_code)]
 
 use core::fmt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fs_contact::broad_phase::{BodyBvh, BvhError};
 use fs_contact::flex_passive_contact::{
@@ -59,9 +59,12 @@ use crate::der_rod::{
 };
 use crate::edge_hyper::{
     EdgeHyperError, EdgeHyperMaterial, EdgeTetConstitutive, EdgeTetEvalReceipt, EdgeTetMesh,
-    EdgeTetPlasticState, EdgeTriMesh, TET_EDGES, TRI_EDGES,
+    EdgeTetPlasticState, EdgeTriMesh, EdgeTriPlasticState, TET_EDGES, TRI_EDGES,
 };
-use crate::flex_interp::{FlexInterpCage, FlexInterpError, FlexInterpMode};
+use crate::flex_interp::{
+    FlexInterpCage, FlexInterpError, FlexInterpMode, compute_fcm_cell_quadrature,
+    lagrange_dphi_1d, lagrange_phi_1d,
+};
 
 /// Refusal errors for coupled deformable–rigid implicit stepping.
 #[derive(Clone, Debug, PartialEq)]
@@ -315,19 +318,20 @@ pub fn cage_point_contact_side(
     flex_dof_offset: usize,
     quadrature_weight: f64,
 ) -> Result<FlexContactSide, FlexContactStepError> {
+    let n_total = cage.total_node_count();
     let n_indep = cage.independent_node_count();
-    if node_masses.len() != n_indep {
+    if node_masses.len() != n_total && node_masses.len() != n_indep {
         return Err(FlexContactStepError::LengthMismatch {
             field: "node_masses",
-            expected: n_indep,
+            expected: n_total,
             actual: node_masses.len(),
         });
     }
     if let Some(pinned) = pinned_nodes {
-        if pinned.len() != n_indep {
+        if pinned.len() != node_masses.len() {
             return Err(FlexContactStepError::LengthMismatch {
                 field: "pinned_nodes",
-                expected: n_indep,
+                expected: node_masses.len(),
                 actual: pinned.len(),
             });
         }
@@ -340,7 +344,7 @@ pub fn cage_point_contact_side(
     }
     let stencil = cage.contact_point_stencil(rest_point)?;
     let mut dynamic_node_count = 0usize;
-    for i in 0..n_indep {
+    for i in 0..node_masses.len() {
         let is_pinned = pinned_nodes.is_some_and(|p| p[i]);
         if !is_pinned && node_masses[i] > 0.0 {
             dynamic_node_count += 1;
@@ -348,6 +352,13 @@ pub fn cage_point_contact_side(
     }
     let mut nodes = Vec::with_capacity(stencil.len());
     for (node_idx, weight) in stencil {
+        if node_idx >= node_masses.len() {
+            return Err(FlexContactStepError::LengthMismatch {
+                field: "node_masses",
+                expected: n_total,
+                actual: node_masses.len(),
+            });
+        }
         let is_pinned = pinned_nodes.is_some_and(|p| p[node_idx]);
         let mass_kg = if is_pinned {
             0.0
@@ -1415,6 +1426,21 @@ pub struct CompiledFlexCompSolid {
     pub config: CoupledFlexRigidConfig,
     /// Reusable solver scratch workspace.
     pub workspace: CoupledFlexRigidWorkspace,
+    /// Optional embedded fine-mesh rest vertices in local cage coordinates `[m]` (`Q2`).
+    ///
+    /// Empty for non-embedded direct/full-DOF solids; when non-empty, vertices prolong
+    /// synchronously via `cage.eval_vertices_from_lattice_into` and collide via
+    /// `cage_point_contact_side` (`f_q = W^T f_v`).
+    pub embedded_local_rest_vertices: Vec<[f64; 3]>,
+    /// Optional embedded fine-mesh exterior triangle connectivity (`Q2`).
+    pub embedded_triangles: Vec<[usize; 3]>,
+    /// Live world-frame embedded fine-mesh vertices prolonged from `state.flex_pos` (`Q2`).
+    pub embedded_live_vertices: Vec<[f64; 3]>,
+    /// Finite Cell Method (FCM) per-coarse-cell solid volume fractions `alpha_c ∈ [0, 1]` (`522203c`).
+    pub cell_volume_fractions: Vec<f64>,
+    /// When `true`, interior lattice nodes are slave 26-term Coons TFI interpolants of
+    /// boundary nodes (`FlexInterpMode::ShellTfi`, `Q2`).
+    pub is_shell_tfi: bool,
 }
 
 fn rotate_vec3_unit_quat(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
@@ -1549,12 +1575,24 @@ pub fn compile_flexcomp_grid_solid(
         ),
     };
 
-    // Build cage in local centered coordinates over the nominal grid corners.
+    // Build cage in local centered coordinates. For coarse `Trilinear`/`Quadratic` DOFs,
+    // bind all fine regular-grid vertices and exterior triangles directly into the cage (`Q2`)
+    // instead of a 2-corner placeholder so fine surface vertices prolong and collide via W / W^T.
+    let (embedded_local_rest_vertices, embedded_triangles) = if spec.dof == FlexCompGridDof::Full {
+        (Vec::new(), Vec::new())
+    } else {
+        build_regular_grid_embedded_surface(spec.count, spec.spacing_m, bbox_min)
+    };
     let cage_corners = [
         [bbox_min[0], bbox_min[1], bbox_min[2]],
         [bbox_max[0], bbox_max[1], bbox_max[2]],
     ];
-    let cage = FlexInterpCage::new(mode, cell_counts, bbox_min, bbox_max, None, &cage_corners)?;
+    let cage_bind_verts: &[[f64; 3]] = if embedded_local_rest_vertices.is_empty() {
+        &cage_corners
+    } else {
+        &embedded_local_rest_vertices
+    };
+    let cage = FlexInterpCage::new(mode, cell_counts, bbox_min, bbox_max, None, cage_bind_verts)?;
 
     // Build watertight 5-tet-per-hex mesh on the rotated & translated world-frame lattice nodes.
     let (local_rest_nodes, local_mesh) = hex_cage_to_tet_mesh(&cage, spec.material, spec.constitutive)?;
@@ -1648,6 +1686,16 @@ pub fn compile_flexcomp_grid_solid(
         ..CoupledFlexRigidConfig::default()
     };
     let workspace = CoupledFlexRigidWorkspace::new(n_nodes, 0);
+    let cell_volume_fractions = vec![1.0_f64; cage.total_cells()];
+    let mut embedded_live_vertices = vec![[0.0_f64; 3]; embedded_local_rest_vertices.len()];
+    if !embedded_local_rest_vertices.is_empty() {
+        cage.eval_vertices_from_lattice_into(&world_rest_nodes, &mut embedded_live_vertices)?;
+    }
+    let ground_al_len = if embedded_live_vertices.is_empty() {
+        n_nodes
+    } else {
+        embedded_live_vertices.len()
+    };
 
     Ok(CompiledFlexCompSolid {
         cage,
@@ -1659,12 +1707,449 @@ pub fn compile_flexcomp_grid_solid(
         contact_radius_m: spec.contact_radius_m,
         contact_margin_m: spec.contact_margin_m,
         friction_coeff: spec.friction_coeff,
-        ground_al_multipliers_n: vec![0.0; n_nodes],
+        ground_al_multipliers_n: vec![0.0; ground_al_len],
         state,
         plastic,
         stretch_yield_strain: spec.stretch_yield_strain,
         config,
         workspace,
+        embedded_local_rest_vertices,
+        embedded_triangles,
+        embedded_live_vertices,
+        cell_volume_fractions,
+        is_shell_tfi: false,
+    })
+}
+
+/// Pure-physics specification of an arbitrary fine-mesh deformable solid or hollow TFI shell
+/// embedded inside a coarse [`FlexInterpCage`] with Finite Cell Method (FCM) cut-cell
+/// quadrature (`522203c`, `Q2`).
+#[derive(Clone, Debug)]
+pub struct FlexCompEmbeddedSolidSpec {
+    /// Fine local-frame surface vertices `[m]` (`len >= 4`).
+    pub vertices: Vec<[f64; 3]>,
+    /// Fine triangle connectivity over `vertices` (used for FCM winding-number quadrature
+    /// and surface rendering/collision).
+    pub triangles: Vec<[usize; 3]>,
+    /// Coarse cage interpolation mode (`Solid { order: 1..=3 }` or `ShellTfi { order: 1..=3 }`).
+    pub mode: FlexInterpMode,
+    /// Coarse cell counts `[cx, cy, cz]` (each `>= 1`).
+    pub cell_counts: [usize; 3],
+    /// Tensor-product Gauss--Legendre FCM quadrature order per axis (`1..=4`, default `3`).
+    pub fcm_quad_order: usize,
+    /// World-frame origin translation `[m]`.
+    pub pos_m: [f64; 3],
+    /// World-frame orientation unit quaternion `[w, x, y, z]`.
+    pub quat_wxyz: [f64; 4],
+    /// Total physical solid/shell mass `[kg]` (`> 0`).
+    pub total_mass_kg: f64,
+    /// Per-vertex contact collision radius `[m]` (`>= 0`).
+    pub contact_radius_m: f64,
+    /// Contact activation margin `[m]` (`>= 0`).
+    pub contact_margin_m: f64,
+    /// Sliding Coulomb friction coefficient (`>= 0`).
+    pub friction_coeff: f64,
+    /// Isotropic continuum elasticity and Rayleigh damping.
+    pub material: EdgeHyperMaterial,
+    /// Hyperelastic constitutive law (`StVk` or `StableNeoHookean`).
+    pub constitutive: EdgeTetConstitutive,
+    /// Optional K4 von Mises deviatoric stretch yield strain (`Some(> 0.0)`).
+    pub stretch_yield_strain: Option<f64>,
+    /// World gravity vector `[m/s^2]`.
+    pub gravity_m_s2: [f64; 3],
+    /// Passive contact impedance and friction configuration.
+    pub contact_config: FlexPassiveContactConfig,
+    /// Dirichlet pin selectors over coarse lattice nodes (`Id`, `Range`, `Grid`, `GridRange`).
+    pub pins: Vec<FlexCompPinSelector>,
+}
+
+fn build_regular_grid_embedded_surface(
+    count: [usize; 3],
+    spacing_m: [f64; 3],
+    bbox_min: [f64; 3],
+) -> (Vec<[f64; 3]>, Vec<[usize; 3]>) {
+    let [nx, ny, nz] = count;
+    let mut verts = Vec::with_capacity(nx * ny * nz);
+    for ix in 0..nx {
+        let x = bbox_min[0] + (ix as f64) * spacing_m[0];
+        for iy in 0..ny {
+            let y = bbox_min[1] + (iy as f64) * spacing_m[1];
+            for iz in 0..nz {
+                let z = bbox_min[2] + (iz as f64) * spacing_m[2];
+                verts.push([x, y, z]);
+            }
+        }
+    }
+    let idx = |i: usize, j: usize, k: usize| -> usize { i * ny * nz + j * nz + k };
+    let mut tris = Vec::new();
+    // -z and +z faces
+    for ix in 0..(nx - 1) {
+        for iy in 0..(ny - 1) {
+            let a = idx(ix, iy, 0);
+            let b = idx(ix + 1, iy, 0);
+            let c = idx(ix + 1, iy + 1, 0);
+            let d = idx(ix, iy + 1, 0);
+            tris.push([a, c, b]);
+            tris.push([a, d, c]);
+
+            let a2 = idx(ix, iy, nz - 1);
+            let b2 = idx(ix + 1, iy, nz - 1);
+            let c2 = idx(ix + 1, iy + 1, nz - 1);
+            let d2 = idx(ix, iy + 1, nz - 1);
+            tris.push([a2, b2, c2]);
+            tris.push([a2, c2, d2]);
+        }
+    }
+    // -y and +y faces
+    for ix in 0..(nx - 1) {
+        for iz in 0..(nz - 1) {
+            let a = idx(ix, 0, iz);
+            let b = idx(ix + 1, 0, iz);
+            let c = idx(ix + 1, 0, iz + 1);
+            let d = idx(ix, 0, iz + 1);
+            tris.push([a, b, c]);
+            tris.push([a, c, d]);
+
+            let a2 = idx(ix, ny - 1, iz);
+            let b2 = idx(ix + 1, ny - 1, iz);
+            let c2 = idx(ix + 1, ny - 1, iz + 1);
+            let d2 = idx(ix, ny - 1, iz + 1);
+            tris.push([a2, c2, b2]);
+            tris.push([a2, d2, c2]);
+        }
+    }
+    // -x and +x faces
+    for iy in 0..(ny - 1) {
+        for iz in 0..(nz - 1) {
+            let a = idx(0, iy, iz);
+            let b = idx(0, iy + 1, iz);
+            let c = idx(0, iy + 1, iz + 1);
+            let d = idx(0, iy, iz + 1);
+            tris.push([a, c, b]);
+            tris.push([a, d, c]);
+
+            let a2 = idx(nx - 1, iy, iz);
+            let b2 = idx(nx - 1, iy + 1, iz);
+            let c2 = idx(nx - 1, iy + 1, iz + 1);
+            let d2 = idx(nx - 1, iy, iz + 1);
+            tris.push([a2, b2, c2]);
+            tris.push([a2, c2, d2]);
+        }
+    }
+    (verts, tris)
+}
+
+/// Compile an embedded high-resolution surface mesh inside a coarse [`FlexInterpCage`]
+/// (`Solid` or hollow shrink-wrapped `ShellTfi`) with Finite Cell Method (FCM) cut-cell
+/// quadrature and automatic empty-cell node pinning (`522203c`, `Q2`).
+///
+/// # Errors
+/// Refuses degenerate meshes, invalid cell counts/modes, non-positive mass, or invalid pins.
+pub fn compile_flexcomp_embedded_solid(
+    spec: &FlexCompEmbeddedSolidSpec,
+) -> Result<CompiledFlexCompSolid, FlexContactStepError> {
+    spec.contact_config.validate()?;
+    spec.mode.validate()?;
+    if spec.vertices.len() < 4 {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "embedded solid requires >= 4 surface vertices",
+        });
+    }
+    for (i, p) in spec.vertices.iter().enumerate() {
+        if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+            return Err(FlexContactStepError::NonFinite {
+                field: "vertices",
+                index: i,
+            });
+        }
+    }
+    if !spec.total_mass_kg.is_finite() || spec.total_mass_kg <= 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "total_mass_kg",
+            value: spec.total_mass_kg,
+        });
+    }
+    if !spec.contact_radius_m.is_finite() || spec.contact_radius_m < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "contact_radius_m",
+            value: spec.contact_radius_m,
+        });
+    }
+    if !spec.contact_margin_m.is_finite() || spec.contact_margin_m < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "contact_margin_m",
+            value: spec.contact_margin_m,
+        });
+    }
+    if !spec.friction_coeff.is_finite() || spec.friction_coeff < 0.0 {
+        return Err(FlexContactStepError::InvalidParameter {
+            field: "friction_coeff",
+            value: spec.friction_coeff,
+        });
+    }
+    let q_norm2 = spec.quat_wxyz[0] * spec.quat_wxyz[0]
+        + spec.quat_wxyz[1] * spec.quat_wxyz[1]
+        + spec.quat_wxyz[2] * spec.quat_wxyz[2]
+        + spec.quat_wxyz[3] * spec.quat_wxyz[3];
+    if !q_norm2.is_finite() || q_norm2 <= 1.0e-24 {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "quat_wxyz must have non-zero finite norm",
+        });
+    }
+    let q_inv = 1.0 / det::sqrt(q_norm2);
+    let quat = [
+        spec.quat_wxyz[0] * q_inv,
+        spec.quat_wxyz[1] * q_inv,
+        spec.quat_wxyz[2] * q_inv,
+        spec.quat_wxyz[3] * q_inv,
+    ];
+
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in &spec.vertices {
+        for k in 0..3 {
+            if p[k] < lo[k] {
+                lo[k] = p[k];
+            }
+            if p[k] > hi[k] {
+                hi[k] = p[k];
+            }
+        }
+    }
+    for k in 0..3 {
+        if hi[k] - lo[k] < 1.0e-6 {
+            lo[k] -= 0.5e-6;
+            hi[k] += 0.5e-6;
+        }
+    }
+
+    let fcm = compute_fcm_cell_quadrature(
+        spec.mode,
+        spec.cell_counts,
+        lo,
+        hi,
+        &spec.vertices,
+        &spec.triangles,
+        spec.fcm_quad_order.clamp(1, 4),
+    )?;
+    let cage = FlexInterpCage::new(
+        spec.mode,
+        spec.cell_counts,
+        lo,
+        hi,
+        Some(&fcm.cell_empty),
+        &spec.vertices,
+    )?;
+
+    let local_rest_nodes = cage.rest_lattice_nodes();
+    let world_rest_nodes: Vec<[f64; 3]> = local_rest_nodes
+        .iter()
+        .map(|&p| {
+            let r = rotate_vec3_unit_quat(quat, p);
+            [
+                r[0] + spec.pos_m[0],
+                r[1] + spec.pos_m[1],
+                r[2] + spec.pos_m[2],
+            ]
+        })
+        .collect();
+
+    let [nx, ny, nz] = cage.node_dims();
+    let [_, cy, cz] = spec.cell_counts;
+    let order = spec.mode.order() as usize;
+    let idx = |i: usize, j: usize, k: usize| -> usize { i * ny * nz + j * nz + k };
+    let is_shell_tfi = spec.mode.is_shell_tfi();
+
+    let mut tets = Vec::new();
+    let mut tet_cell_fracs = Vec::new();
+    for ix in 0..(nx - 1) {
+        let ci = ix / order;
+        for iy in 0..(ny - 1) {
+            let cj = iy / order;
+            for iz in 0..(nz - 1) {
+                let ck = iz / order;
+                let cell_idx = ci * cy * cz + cj * cz + ck;
+                if fcm.cell_empty[cell_idx] {
+                    continue;
+                }
+                // Hollow ShellTfi skips strictly interior core subcells when present.
+                let is_core_subcell = is_shell_tfi
+                    && nx > 2
+                    && ny > 2
+                    && nz > 2
+                    && ix > 0
+                    && ix + 1 < nx - 1
+                    && iy > 0
+                    && iy + 1 < ny - 1
+                    && iz > 0
+                    && iz + 1 < nz - 1;
+                if is_core_subcell {
+                    continue;
+                }
+                let v000 = idx(ix, iy, iz);
+                let v100 = idx(ix + 1, iy, iz);
+                let v010 = idx(ix, iy + 1, iz);
+                let v110 = idx(ix + 1, iy + 1, iz);
+                let v001 = idx(ix, iy, iz + 1);
+                let v101 = idx(ix + 1, iy, iz + 1);
+                let v011 = idx(ix, iy + 1, iz + 1);
+                let v111 = idx(ix + 1, iy + 1, iz + 1);
+                let cell_tets = if ((ix + iy + iz) & 1) == 0 {
+                    [
+                        [v000, v110, v011, v101],
+                        [v100, v000, v101, v110],
+                        [v010, v000, v110, v011],
+                        [v001, v000, v011, v101],
+                        [v111, v110, v101, v011],
+                    ]
+                } else {
+                    [
+                        [v100, v010, v001, v111],
+                        [v000, v100, v010, v001],
+                        [v110, v010, v100, v111],
+                        [v101, v100, v001, v111],
+                        [v011, v001, v010, v111],
+                    ]
+                };
+                let frac = fcm.cell_volume_fractions[cell_idx].clamp(0.05, 1.0);
+                for t in cell_tets {
+                    tets.push(t);
+                    tet_cell_fracs.push(frac);
+                }
+            }
+        }
+    }
+    if tets.is_empty() {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "embedded solid produced zero active tetrahedra",
+        });
+    }
+    // Scale effective Young's modulus by mean active FCM volume fraction when cut cells exist
+    // so partially filled cut cells soften proportionally without introducing per-tet materials.
+    let active_frac_mean: f64 =
+        tet_cell_fracs.iter().sum::<f64>() / (tet_cell_fracs.len() as f64);
+    let shell_wall_scale = if is_shell_tfi { 0.45_f64 } else { 1.0_f64 };
+    let eff_material = EdgeHyperMaterial {
+        young_modulus: spec.material.young_modulus * active_frac_mean * shell_wall_scale,
+        poisson_ratio: spec.material.poisson_ratio,
+        damping: spec.material.damping,
+    };
+    let mesh =
+        EdgeTetMesh::from_rest_mesh(&world_rest_nodes, &tets, eff_material, spec.constitutive)?;
+
+    let n_nodes = world_rest_nodes.len();
+    let mut raw_weights = vec![0.0_f64; n_nodes];
+    for (elem, &frac) in mesh.elements().iter().zip(tet_cell_fracs.iter()) {
+        let qv = 0.25 * elem.signed_rest_volume.abs() * frac;
+        for &vi in &elem.verts {
+            raw_weights[vi] += qv;
+        }
+    }
+    let total_w: f64 = raw_weights.iter().sum();
+    if !total_w.is_finite() || total_w <= 0.0 {
+        return Err(FlexContactStepError::InvalidConfiguration {
+            reason: "embedded solid active volume must be strictly positive",
+        });
+    }
+    let mut node_masses = vec![1.0e-9_f64; n_nodes];
+    for i in 0..n_nodes {
+        if raw_weights[i] > 0.0 {
+            node_masses[i] = spec.total_mass_kg * (raw_weights[i] / total_w);
+        }
+    }
+
+    // Auto-pin empty-cell nodes (`522203c`) + interior slave nodes in ShellTfi mode + caller pins.
+    let mut pinned = fcm.empty_node_mask.clone();
+    if is_shell_tfi {
+        for nid in 0..n_nodes {
+            if !cage.is_boundary_node(nid) {
+                pinned[nid] = true;
+            }
+        }
+    }
+    for &pin in &spec.pins {
+        match pin {
+            FlexCompPinSelector::Id(id) => {
+                if id >= n_nodes {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin id out of range for embedded lattice node count",
+                    });
+                }
+                pinned[id] = true;
+            }
+            FlexCompPinSelector::Range(start, end) => {
+                if start > end || end >= n_nodes {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin range out of range for embedded lattice node count",
+                    });
+                }
+                for slot in &mut pinned[start..=end] {
+                    *slot = true;
+                }
+            }
+            FlexCompPinSelector::Grid([ix, iy, iz]) => {
+                if ix >= nx || iy >= ny || iz >= nz {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin grid coordinate out of range for embedded lattice dims",
+                    });
+                }
+                pinned[idx(ix, iy, iz)] = true;
+            }
+            FlexCompPinSelector::GridRange([i0, j0, k0], [i1, j1, k1]) => {
+                if i0 > i1 || j0 > j1 || k0 > k1 || i1 >= nx || j1 >= ny || k1 >= nz {
+                    return Err(FlexContactStepError::InvalidConfiguration {
+                        reason: "pin gridrange out of range for embedded lattice dims",
+                    });
+                }
+                for ix in i0..=i1 {
+                    for iy in j0..=j1 {
+                        for iz in k0..=k1 {
+                            pinned[idx(ix, iy, iz)] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut embedded_live_vertices = vec![[0.0_f64; 3]; spec.vertices.len()];
+    cage.eval_vertices_from_lattice_into(&world_rest_nodes, &mut embedded_live_vertices)?;
+
+    let state = CoupledFlexRigidState {
+        flex_pos: world_rest_nodes.clone(),
+        flex_vel: vec![[0.0; 3]; n_nodes],
+        rigid_pos: Vec::new(),
+        rigid_vel: Vec::new(),
+    };
+    let plastic = EdgeTetPlasticState::zero_for(&mesh);
+    let config = CoupledFlexRigidConfig {
+        gravity_m_s2: spec.gravity_m_s2,
+        contact: spec.contact_config,
+        ..CoupledFlexRigidConfig::default()
+    };
+    let workspace = CoupledFlexRigidWorkspace::new(n_nodes, 0);
+
+    Ok(CompiledFlexCompSolid {
+        cage,
+        local_rest_nodes,
+        world_rest_nodes,
+        mesh,
+        node_masses,
+        pinned,
+        contact_radius_m: spec.contact_radius_m,
+        contact_margin_m: spec.contact_margin_m,
+        friction_coeff: spec.friction_coeff,
+        ground_al_multipliers_n: vec![0.0; embedded_live_vertices.len()],
+        state,
+        plastic,
+        stretch_yield_strain: spec.stretch_yield_strain,
+        config,
+        workspace,
+        embedded_local_rest_vertices: spec.vertices.clone(),
+        embedded_triangles: spec.triangles.clone(),
+        embedded_live_vertices,
+        cell_volume_fractions: fcm.cell_volume_fractions,
+        is_shell_tfi,
     })
 }
 
@@ -1936,6 +2421,7 @@ pub fn compile_flexcomp_direct_solid(
         ..CoupledFlexRigidConfig::default()
     };
     let workspace = CoupledFlexRigidWorkspace::new(n_nodes, 0);
+    let cell_volume_fractions = vec![1.0_f64; cage.total_cells()];
 
     Ok(CompiledFlexCompSolid {
         cage,
@@ -1953,6 +2439,11 @@ pub fn compile_flexcomp_direct_solid(
         stretch_yield_strain: spec.stretch_yield_strain,
         config,
         workspace,
+        embedded_local_rest_vertices: Vec::new(),
+        embedded_triangles: Vec::new(),
+        embedded_live_vertices: Vec::new(),
+        cell_volume_fractions,
+        is_shell_tfi: false,
     })
 }
 
@@ -1981,6 +2472,80 @@ impl CompiledFlexCompSolid {
         }
     }
 
+    /// Returns `true` when this solid carries an embedded fine surface mesh driven by `cage` (`Q2`).
+    #[must_use]
+    pub fn has_embedded_surface(&self) -> bool {
+        !self.embedded_local_rest_vertices.is_empty()
+    }
+
+    /// Synchronize slave Coons TFI interior nodes (if `is_shell_tfi`) and prolong live
+    /// world-frame embedded surface vertices `x_v = W * q` from `self.state.flex_pos` (`Q2`).
+    ///
+    /// # Errors
+    /// Propagates any [`FlexInterpError`] length mismatch.
+    pub fn prolong_embedded_surface(&mut self) -> Result<(), FlexContactStepError> {
+        if self.is_shell_tfi {
+            self.cage
+                .complete_tfi_nodes_in_place(&mut self.state.flex_pos)?;
+            self.cage
+                .complete_tfi_nodes_in_place(&mut self.state.flex_vel)?;
+        }
+        if !self.embedded_local_rest_vertices.is_empty() {
+            if self.embedded_live_vertices.len() != self.embedded_local_rest_vertices.len() {
+                self.embedded_live_vertices
+                    .resize(self.embedded_local_rest_vertices.len(), [0.0; 3]);
+            }
+            self.cage.eval_vertices_from_lattice_into(
+                &self.state.flex_pos,
+                &mut self.embedded_live_vertices,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Build a K6 [`FlexContactSide::InterpolatedFlex`] stencil for embedded fine-mesh vertex
+    /// `fine_vert_idx` via [`cage_point_contact_side`], guaranteeing exact virtual-work duality
+    /// `f_q = W^T f_v` (`Q2`).
+    ///
+    /// # Errors
+    /// Refuses out-of-range `fine_vert_idx` or invalid `quadrature_weight`.
+    pub fn embedded_vertex_contact_side(
+        &self,
+        fine_vert_idx: usize,
+        flex_dof_offset: usize,
+        quadrature_weight: f64,
+    ) -> Result<FlexContactSide, FlexContactStepError> {
+        let Some(&rest_pt) = self.embedded_local_rest_vertices.get(fine_vert_idx) else {
+            return Err(FlexContactStepError::InvalidConfiguration {
+                reason: "embedded_vertex_contact_side index out of range",
+            });
+        };
+        cage_point_contact_side(
+            &self.cage,
+            rest_pt,
+            &self.node_masses,
+            Some(&self.pinned),
+            flex_dof_offset,
+            quadrature_weight,
+        )
+    }
+
+    /// Exact virtual-work adjoint restriction `f_q += W^T f_v` from embedded fine-mesh forces
+    /// onto coarse lattice nodal forces (automatically folding interior forces onto boundary
+    /// nodes in `ShellTfi` mode, `Q2`).
+    ///
+    /// # Errors
+    /// Refuses slice length mismatches.
+    pub fn scatter_embedded_forces_to_lattice(
+        &self,
+        fine_forces: &[[f64; 3]],
+        lattice_forces_out: &mut [[f64; 3]],
+    ) -> Result<(), FlexContactStepError> {
+        self.cage
+            .scatter_vertex_forces_into(fine_forces, self.is_shell_tfi, lattice_forces_out)?;
+        Ok(())
+    }
+
     /// Advance the compiled deformable solid by `dt_s` under caller-provided K6 passive contacts.
     ///
     /// # Errors
@@ -1991,13 +2556,25 @@ impl CompiledFlexCompSolid {
         contacts: &[FlexPassiveContactSpec],
         flex_ext_forces: Option<&[[f64; 3]]>,
     ) -> Result<CoupledFlexRigidStepReceipt, FlexContactStepError> {
+        let folded_ext = if self.is_shell_tfi {
+            if let Some(fext) = flex_ext_forces {
+                let mut f = fext.to_vec();
+                self.cage.scatter_tfi_forces_to_boundary_in_place(&mut f)?;
+                Some(f)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let ext_slice = folded_ext.as_deref().or(flex_ext_forces);
         let mut receipt = step_coupled_flex_rigid_into(
             &self.mesh,
             &self.node_masses,
             Some(&self.pinned),
             Some(&self.plastic),
             &[],
-            flex_ext_forces,
+            ext_slice,
             None,
             contacts,
             dt_s,
@@ -2016,12 +2593,15 @@ impl CompiledFlexCompSolid {
             receipt.plastic_dissipated_j = prec.plastic_dissipated_j;
             receipt.yielded_tets = prec.yielded_elements;
         }
+        self.prolong_embedded_surface()?;
         Ok(receipt)
     }
 
     /// Advance the compiled deformable solid by `dt_s` over a horizontal rigid ground plane
     /// `z = plane_z_m` (normal `+z`), automatically generating K6 metric-carried AL normal
-    /// + lagged Coulomb friction contacts for every unpinned node within `contact_radius_m + contact_margin_m`.
+    /// + lagged Coulomb friction contacts for every unpinned node (or every embedded fine
+    /// surface vertex via `cage_point_contact_side` when an embedded surface is attached)
+    /// within `contact_radius_m + contact_margin_m`.
     ///
     /// Persistent augmented-Lagrangian normal multipliers are updated after each step so
     /// resting weight equilibrium converges with zero steady-state penetration drift.
@@ -2039,6 +2619,92 @@ impl CompiledFlexCompSolid {
                 field: "plane_z_m",
                 value: plane_z_m,
             });
+        }
+        if self.has_embedded_surface() {
+            self.prolong_embedded_surface()?;
+            let n_fine = self.embedded_live_vertices.len();
+            if self.ground_al_multipliers_n.len() != n_fine {
+                self.ground_al_multipliers_n.resize(n_fine, 0.0);
+            }
+            let mut fine_vel = vec![[0.0_f64; 3]; n_fine];
+            self.cage
+                .eval_vertices_from_lattice_into(&self.state.flex_vel, &mut fine_vel)?;
+            let mut active_indices = Vec::new();
+            for v in 0..n_fine {
+                let gap_m = (self.embedded_live_vertices[v][2] - self.contact_radius_m) - plane_z_m;
+                if gap_m <= self.contact_margin_m || self.ground_al_multipliers_n[v] > 0.0 {
+                    active_indices.push(v);
+                } else {
+                    self.ground_al_multipliers_n[v] = 0.0;
+                }
+            }
+            let n_act = active_indices.len().max(1);
+            let quad_w = 1.0 / (n_act as f64);
+            let mut contacts = Vec::with_capacity(active_indices.len());
+            for &v in &active_indices {
+                let gap_m = (self.embedded_live_vertices[v][2] - self.contact_radius_m) - plane_z_m;
+                let side_b = self.embedded_vertex_contact_side(v, 0, quad_w)?;
+                contacts.push(FlexPassiveContactSpec {
+                    side_a: FlexContactSide::Static,
+                    side_b,
+                    normal: [0.0, 0.0, 1.0],
+                    gap_m,
+                    rel_vel_m_s: fine_vel[v],
+                    lambda_n: self.ground_al_multipliers_n[v],
+                    friction_mu: self.friction_coeff,
+                    pair_multiplicity: n_act,
+                });
+            }
+            let folded_ext = if self.is_shell_tfi {
+                if let Some(fext) = flex_ext_forces {
+                    let mut f = fext.to_vec();
+                    self.cage.scatter_tfi_forces_to_boundary_in_place(&mut f)?;
+                    Some(f)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let ext_slice = folded_ext.as_deref().or(flex_ext_forces);
+            let mut evals = Vec::with_capacity(contacts.len());
+            let mut receipt = step_coupled_flex_rigid_into(
+                &self.mesh,
+                &self.node_masses,
+                Some(&self.pinned),
+                Some(&self.plastic),
+                &[],
+                ext_slice,
+                None,
+                &contacts,
+                dt_s,
+                self.config,
+                &mut self.state,
+                &mut self.workspace,
+                Some(&mut evals),
+            )?;
+            if let Some(yield_strain) = self.stretch_yield_strain {
+                let prec = self.mesh.apply_stretch_plastic_return_map(
+                    &self.state.flex_pos,
+                    yield_strain,
+                    &mut self.plastic,
+                )?;
+                receipt.elastic_after.elastic_energy_j = prec.energy_after_j;
+                receipt.plastic_dissipated_j = prec.plastic_dissipated_j;
+                receipt.yielded_tets = prec.yielded_elements;
+            }
+            self.prolong_embedded_surface()?;
+            const AL_DUAL_RELAXATION: f64 = 0.25;
+            for (&v, ev) in active_indices.iter().zip(evals.iter()) {
+                let gap_post =
+                    (self.embedded_live_vertices[v][2] - self.contact_radius_m) - plane_z_m;
+                self.ground_al_multipliers_n[v] = flex_contact_al_multiplier_update(
+                    AL_DUAL_RELAXATION * ev.stiffness_k,
+                    gap_post,
+                    self.ground_al_multipliers_n[v],
+                );
+            }
+            return Ok(receipt);
         }
         let n_nodes = self.state.flex_pos.len();
         let mut n_dyn = 0usize;
@@ -2124,6 +2790,429 @@ impl CompiledFlexCompSolid {
 }
 
 // ===========================================================================
+// Flex Equality Constraints: `mjEQ_FLEX` (Edge Length) & `mjEQ_FLEXSTRAIN`
+// (Corotational Polar-Decomposed Cell Strain, order <= 2) (`Q2`)
+// ===========================================================================
+
+/// Bilateral flex edge-length equality constraint (`mjEQ_FLEX`, `<equality><flex>`):
+/// enforces `|x_v - x_u| = L0` across every unique mesh edge with smooth passive stiffness
+/// and velocity damping (`Q2`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlexEdgeEquality {
+    /// Unique undirected mesh edges and their rest lengths `([u, v], L0_m)`.
+    pub edges: Vec<([usize; 2], f64)>,
+    /// Edge-length restoring stiffness `k_edge > 0` `[N/m]`.
+    pub stiffness_n_m: f64,
+    /// Relative velocity damping `c_edge >= 0` `[N·s/m]`.
+    pub damping_n_s_m: f64,
+    /// Runtime active toggle (`<equality active="true|false"/>`).
+    pub active: bool,
+}
+
+impl FlexEdgeEquality {
+    /// Construct from rest positions and triangle connectivity (deduplicating shared edges).
+    #[must_use]
+    pub fn from_triangles(
+        rest_positions: &[[f64; 3]],
+        triangles: &[[usize; 3]],
+        stiffness_n_m: f64,
+        damping_n_s_m: f64,
+        active: bool,
+    ) -> Self {
+        let mut unique = BTreeSet::new();
+        for &[a, b, c] in triangles {
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let key = if u <= v { [u, v] } else { [v, u] };
+                unique.insert(key);
+            }
+        }
+        Self::from_edge_set(rest_positions, unique, stiffness_n_m, damping_n_s_m, active)
+    }
+
+    /// Construct from rest positions and tetrahedral connectivity (deduplicating shared edges).
+    #[must_use]
+    pub fn from_tets(
+        rest_positions: &[[f64; 3]],
+        tets: &[[usize; 4]],
+        stiffness_n_m: f64,
+        damping_n_s_m: f64,
+        active: bool,
+    ) -> Self {
+        let mut unique = BTreeSet::new();
+        for &t in tets {
+            for &[a, b] in &TET_EDGES {
+                let u = t[a];
+                let v = t[b];
+                let key = if u <= v { [u, v] } else { [v, u] };
+                unique.insert(key);
+            }
+        }
+        Self::from_edge_set(rest_positions, unique, stiffness_n_m, damping_n_s_m, active)
+    }
+
+    fn from_edge_set(
+        rest_positions: &[[f64; 3]],
+        unique: BTreeSet<[usize; 2]>,
+        stiffness_n_m: f64,
+        damping_n_s_m: f64,
+        active: bool,
+    ) -> Self {
+        let mut edges = Vec::with_capacity(unique.len());
+        for [u, v] in unique {
+            if u < rest_positions.len() && v < rest_positions.len() {
+                let d = [
+                    rest_positions[v][0] - rest_positions[u][0],
+                    rest_positions[v][1] - rest_positions[u][1],
+                    rest_positions[v][2] - rest_positions[u][2],
+                ];
+                let l0 = det::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                if l0 > 1.0e-12 {
+                    edges.push(([u, v], l0));
+                }
+            }
+        }
+        Self {
+            edges,
+            stiffness_n_m: stiffness_n_m.max(0.0),
+            damping_n_s_m: damping_n_s_m.max(0.0),
+            active,
+        }
+    }
+
+    /// Accumulate symmetric edge-length equality restoring forces into `forces_out` and
+    /// return `(max_abs_length_error_m, potential_energy_j)`.
+    pub fn accumulate_forces(
+        &self,
+        positions: &[[f64; 3]],
+        velocities: &[[f64; 3]],
+        forces_out: &mut [[f64; 3]],
+    ) -> (f64, f64) {
+        if !self.active || self.stiffness_n_m <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let mut max_err = 0.0_f64;
+        let mut energy = 0.0_f64;
+        for &([u, v], l0) in &self.edges {
+            if u >= positions.len() || v >= positions.len() || u >= forces_out.len() || v >= forces_out.len() {
+                continue;
+            }
+            let d = [
+                positions[v][0] - positions[u][0],
+                positions[v][1] - positions[u][1],
+                positions[v][2] - positions[u][2],
+            ];
+            let l = det::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if l <= 1.0e-15 {
+                continue;
+            }
+            let inv_l = 1.0 / l;
+            let dir = [d[0] * inv_l, d[1] * inv_l, d[2] * inv_l];
+            let err = l - l0;
+            max_err = max_err.max(err.abs());
+            energy += 0.5 * self.stiffness_n_m * err * err;
+            let ldot = if u < velocities.len() && v < velocities.len() {
+                let dv = [
+                    velocities[v][0] - velocities[u][0],
+                    velocities[v][1] - velocities[u][1],
+                    velocities[v][2] - velocities[u][2],
+                ];
+                dv[0] * dir[0] + dv[1] * dir[1] + dv[2] * dir[2]
+            } else {
+                0.0
+            };
+            let f_mag = self.stiffness_n_m * err + self.damping_n_s_m * ldot;
+            for k in 0..3 {
+                let fk = f_mag * dir[k];
+                forces_out[u][k] += fk;
+                forces_out[v][k] -= fk;
+            }
+        }
+        (max_err, energy)
+    }
+}
+
+/// Corotational flex-cell strain equality (`mjEQ_FLEXSTRAIN`, `<equality><flexstrain>`):
+/// extracts per-cell polar rotation `R_e ∈ SO(3)` from deformation gradient `F_e`,
+/// evaluates symmetric Biot strain `E_e = 0.5*(R_e^T F_e + F_e^T R_e) - I`, and applies
+/// precomputed corotational linear-elastic restoring forces (`order <= 2`, `Q2`).
+#[derive(Clone, Debug)]
+pub struct FlexStrainEquality {
+    /// Coarse lattice interpolation cage (`order <= 2`).
+    pub cage: FlexInterpCage,
+    /// Per-cell solid volume fraction `alpha_c ∈ [0, 1]` from FCM quadrature.
+    pub cell_volume_fractions: Vec<f64>,
+    /// First Lame parameter `lambda` `[Pa]`.
+    pub lame_lambda: f64,
+    /// Second Lame shear modulus `mu` `[Pa]`.
+    pub lame_mu: f64,
+    /// Optional viscous Rayleigh damping scale `>= 0` `[s]`.
+    pub damping_s: f64,
+    /// Runtime active toggle.
+    pub active: bool,
+}
+
+/// Extract the closest proper rotation `R ∈ SO(3)` (`det(R) = +1`) to a 3×3 deformation
+/// gradient `F` via deterministic Higham/Newton--Schulz polar iteration (`#forbid(unsafe_code)`).
+#[must_use]
+pub fn polar_rotation_so3(f_mat: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mat_det = |m: [[f64; 3]; 3]| -> f64 {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let mat_inv_t = |m: [[f64; 3]; 3]| -> Option<[[f64; 3]; 3]> {
+        let d = mat_det(m);
+        if !d.is_finite() || d.abs() < 1.0e-18 {
+            return None;
+        }
+        let inv_d = 1.0 / d;
+        // Cofactor matrix divided by det equals M^{-T} directly!
+        Some([
+            [
+                (m[1][1] * m[2][2] - m[1][2] * m[2][1]) * inv_d,
+                -(m[1][0] * m[2][2] - m[1][2] * m[2][0]) * inv_d,
+                (m[1][0] * m[2][1] - m[1][1] * m[2][0]) * inv_d,
+            ],
+            [
+                -(m[0][1] * m[2][2] - m[0][2] * m[2][1]) * inv_d,
+                (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * inv_d,
+                -(m[0][0] * m[2][1] - m[0][1] * m[2][0]) * inv_d,
+            ],
+            [
+                (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * inv_d,
+                -(m[0][0] * m[1][2] - m[0][2] * m[1][0]) * inv_d,
+                (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * inv_d,
+            ],
+        ])
+    };
+    let mut r = f_mat;
+    // If inverted or near-singular, fall back cleanly to identity.
+    if mat_det(r) <= 1.0e-15 {
+        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    }
+    for _ in 0..16 {
+        let Some(r_it) = mat_inv_t(r) else {
+            break;
+        };
+        let mut max_diff = 0.0_f64;
+        let mut next = [[0.0_f64; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                next[i][j] = 0.5 * (r[i][j] + r_it[i][j]);
+                max_diff = max_diff.max((next[i][j] - r[i][j]).abs());
+            }
+        }
+        r = next;
+        if max_diff < 1.0e-13 {
+            break;
+        }
+    }
+    r
+}
+
+impl FlexStrainEquality {
+    /// Construct a corotational flex-cell strain equality (`order <= 2`).
+    ///
+    /// # Errors
+    /// Refuses cages with `order > 2` (matching MuJoCo `mjEQ_FLEXSTRAIN` scope) or invalid
+    /// elastic moduli.
+    pub fn new(
+        cage: FlexInterpCage,
+        cell_volume_fractions: Vec<f64>,
+        material: EdgeHyperMaterial,
+        active: bool,
+    ) -> Result<Self, FlexContactStepError> {
+        if cage.mode().order() > 2 {
+            return Err(FlexContactStepError::InvalidConfiguration {
+                reason: "FlexStrainEquality (mjEQ_FLEXSTRAIN) requires cage interpolation order <= 2",
+            });
+        }
+        material.validate()?;
+        if cell_volume_fractions.len() != cage.total_cells() {
+            return Err(FlexContactStepError::LengthMismatch {
+                field: "cell_volume_fractions",
+                expected: cage.total_cells(),
+                actual: cell_volume_fractions.len(),
+            });
+        }
+        let (lame_lambda, lame_mu) = material.lame_3d();
+        Ok(Self {
+            cage,
+            cell_volume_fractions,
+            lame_lambda,
+            lame_mu,
+            damping_s: material.damping.max(0.0),
+            active,
+        })
+    }
+
+    /// Accumulate corotational Biot-strain restoring forces into `forces_out` (length
+    /// `cage.total_node_count()`) and return `(max_biot_strain_frobenius, strain_energy_j)`.
+    ///
+    /// Strictly invariant under arbitrary rigid rotations `x = R X + t` (`max_strain < 1e-13`).
+    ///
+    /// # Errors
+    /// Refuses slice length mismatches.
+    pub fn accumulate_forces(
+        &self,
+        lattice_positions: &[[f64; 3]],
+        forces_out: &mut [[f64; 3]],
+    ) -> Result<(f64, f64), FlexContactStepError> {
+        let n_nodes = self.cage.total_node_count();
+        if lattice_positions.len() != n_nodes {
+            return Err(FlexContactStepError::LengthMismatch {
+                field: "lattice_positions",
+                expected: n_nodes,
+                actual: lattice_positions.len(),
+            });
+        }
+        if forces_out.len() != n_nodes {
+            return Err(FlexContactStepError::LengthMismatch {
+                field: "forces_out",
+                expected: n_nodes,
+                actual: forces_out.len(),
+            });
+        }
+        if !self.active {
+            return Ok((0.0, 0.0));
+        }
+
+        let [cx, cy, cz] = self.cage.cell_counts();
+        let [_, ny, nz] = self.cage.node_dims();
+        let nyz = ny * nz;
+        let order_u8 = self.cage.mode().order();
+        let order = order_u8 as usize;
+        let (bmin, bmax) = self.cage.bounds();
+        let cell_dx = (bmax[0] - bmin[0]) / (cx as f64);
+        let cell_dy = (bmax[1] - bmin[1]) / (cy as f64);
+        let cell_dz = (bmax[2] - bmin[2]) / (cz as f64);
+        let cell_vol = cell_dx * cell_dy * cell_dz;
+        let inv_cell_size = [1.0 / cell_dx, 1.0 / cell_dy, 1.0 / cell_dz];
+
+        // 1-point center quadrature for trilinear (order 1), 2x2x2 Gauss for quadratic (order 2).
+        let (q_pts, q_wts): (&[f64], &[f64]) = if order == 1 {
+            (&[0.5_f64], &[1.0_f64])
+        } else {
+            (&[0.21132486540518713, 0.7886751345948129], &[0.5, 0.5])
+        };
+
+        let mut max_strain = 0.0_f64;
+        let mut total_energy = 0.0_f64;
+
+        for ci in 0..cx {
+            for cj in 0..cy {
+                for ck in 0..cz {
+                    let cell = ci * cy * cz + cj * cz + ck;
+                    if self.cage.cell_empty()[cell] {
+                        continue;
+                    }
+                    let alpha = self.cell_volume_fractions[cell];
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    let gi0 = ci * order;
+                    let gj0 = cj * order;
+                    let gk0 = ck * order;
+
+                    for (&qx, &wx) in q_pts.iter().zip(q_wts.iter()) {
+                        for (&qy, &wy) in q_pts.iter().zip(q_wts.iter()) {
+                            for (&qz, &wz) in q_pts.iter().zip(q_wts.iter()) {
+                                let w_vol = cell_vol * alpha * wx * wy * wz;
+                                let f_mat = self.cage.eval_cell_deformation_gradient(
+                                    cell,
+                                    [qx, qy, qz],
+                                    lattice_positions,
+                                )?;
+                                let r_mat = polar_rotation_so3(f_mat);
+                                // Corotational symmetric Biot strain E = 0.5*(R^T F + F^T R) - I.
+                                let mut rtf = [[0.0_f64; 3]; 3];
+                                for i in 0..3 {
+                                    for j in 0..3 {
+                                        rtf[i][j] = r_mat[0][i] * f_mat[0][j]
+                                            + r_mat[1][i] * f_mat[1][j]
+                                            + r_mat[2][i] * f_mat[2][j];
+                                    }
+                                }
+                                let mut e_sym = [[0.0_f64; 3]; 3];
+                                let mut frob2 = 0.0_f64;
+                                for i in 0..3 {
+                                    for j in 0..3 {
+                                        let val = 0.5 * (rtf[i][j] + rtf[j][i])
+                                            - if i == j { 1.0 } else { 0.0 };
+                                        e_sym[i][j] = val;
+                                        frob2 += val * val;
+                                    }
+                                }
+                                let tr_e = e_sym[0][0] + e_sym[1][1] + e_sym[2][2];
+                                max_strain = max_strain.max(det::sqrt(frob2));
+                                total_energy +=
+                                    w_vol * (self.lame_mu * frob2 + 0.5 * self.lame_lambda * tr_e * tr_e);
+
+                                // First Piola-Kirchhoff stress P = R * (2*mu*E + lambda*tr(E)*I).
+                                let mut s_mat = [[0.0_f64; 3]; 3];
+                                for i in 0..3 {
+                                    for j in 0..3 {
+                                        s_mat[i][j] = 2.0 * self.lame_mu * e_sym[i][j]
+                                            + if i == j { self.lame_lambda * tr_e } else { 0.0 };
+                                    }
+                                }
+                                let mut p_mat = [[0.0_f64; 3]; 3];
+                                for i in 0..3 {
+                                    for j in 0..3 {
+                                        p_mat[i][j] = r_mat[i][0] * s_mat[0][j]
+                                            + r_mat[i][1] * s_mat[1][j]
+                                            + r_mat[i][2] * s_mat[2][j];
+                                    }
+                                }
+
+                                // Scatter nodal force f_a = -w_vol * P * grad_N_a.
+                                let mut phi = [[0.0_f64; 3]; 3];
+                                let mut dphi = [[0.0_f64; 3]; 3];
+                                let loc = [qx, qy, qz];
+                                for axis in 0..3 {
+                                    for a in 0..=order {
+                                        phi[axis][a] = lagrange_phi_1d(loc[axis], a, order_u8);
+                                        dphi[axis][a] = lagrange_dphi_1d(loc[axis], a, order_u8)
+                                            * inv_cell_size[axis];
+                                    }
+                                }
+                                for li in 0..=order {
+                                    let p0 = phi[0][li];
+                                    let dp0 = dphi[0][li];
+                                    let ni = (gi0 + li) * nyz;
+                                    for lj in 0..=order {
+                                        let p1 = phi[1][lj];
+                                        let dp1 = dphi[1][lj];
+                                        let nij = ni + (gj0 + lj) * nz;
+                                        for lk in 0..=order {
+                                            let p2 = phi[2][lk];
+                                            let dp2 = dphi[2][lk];
+                                            let g = [dp0 * p1 * p2, p0 * dp1 * p2, p0 * p1 * dp2];
+                                            let nid = nij + gk0 + lk;
+                                            for row in 0..3 {
+                                                let pf = p_mat[row][0] * g[0]
+                                                    + p_mat[row][1] * g[1]
+                                                    + p_mat[row][2] * g[2];
+                                                forces_out[nid][row] -= w_vol * pf;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.cage.mode().is_shell_tfi() {
+            self.cage
+                .scatter_tfi_forces_to_boundary_in_place(forces_out)?;
+        }
+        Ok((max_strain, total_energy))
+    }
+}
+
+// ===========================================================================
 // 2D Deformable Shells: H1 (Cr1Shell) + K2 (Crease Plasticity) + K3 (EdgeTri)
 // + K6 (FlexPassiveContact) + L8 (Dynamic BVH Refit & 3-Way Self-Collision)
 // ===========================================================================
@@ -2184,6 +3273,12 @@ pub struct FlexCompShellSpec {
     pub material: EdgeHyperMaterial,
     /// Active 2D elasticity mode (`Stretch`, `Bend`, or `Both`).
     pub elastic_mode: FlexCompShellElastic2d,
+    /// Optional explicit orthotropic in-plane shear modulus `G_xy` `[Pa]` (`Some(> 0.0)`
+    /// separates woven bias shear from warp/weft `young_modulus`, `Q3`).
+    pub shear_modulus_pa: Option<f64>,
+    /// Optional 2D membrane stretch yield strain `epsilon_y > 0` activating area-preserving
+    /// 2D $J_2$ deviatoric stretch plasticity (`Q3`).
+    pub stretch_yield_strain: Option<f64>,
     /// Optional surface bending yield strain `epsilon_y > 0` activating K2 wrapped
     /// dihedral-angle crease plasticity with First-Law energy dissipation.
     pub bend_yield_strain: Option<f64>,
@@ -2243,6 +3338,10 @@ pub struct CompiledFlexCompShell {
     pub shell: Option<Cr1ShellModel>,
     /// Optional K2 per-edge wrapped dihedral crease plastic state.
     pub crease_plastic: Option<Cr1PlasticState>,
+    /// Optional Q3 per-triangle 2D area-preserving stretch plastic state.
+    pub stretch_plastic: Option<EdgeTriPlasticState>,
+    /// Optional Q3 2D membrane stretch yield strain (`Some(> 0.0)`).
+    pub stretch_yield_strain: Option<f64>,
     /// Area-lumped nodal masses `[kg]` summing identically to `total_mass_kg`.
     pub node_masses: Vec<f64>,
     /// Per-vertex Dirichlet pin mask.
@@ -2774,10 +3873,18 @@ pub fn compile_flexcomp_shell(
 
     let membrane = match spec.elastic_mode {
         FlexCompShellElastic2d::Stretch | FlexCompShellElastic2d::Both => Some(
-            EdgeTriMesh::from_rest_mesh(&world_rest_nodes, &triangles, spec.material, spec.thickness_m)?,
+            EdgeTriMesh::from_rest_mesh_with_shear(
+                &world_rest_nodes,
+                &triangles,
+                spec.material,
+                spec.thickness_m,
+                spec.shear_modulus_pa,
+                None,
+            )?,
         ),
         FlexCompShellElastic2d::Bend => None,
     };
+    let stretch_plastic = membrane.as_ref().map(EdgeTriPlasticState::zero_for);
     let (shell, shell_ws, crease_plastic) = match spec.elastic_mode {
         FlexCompShellElastic2d::Bend | FlexCompShellElastic2d::Both => {
             let smat = Cr1ShellMaterial {
@@ -2907,6 +4014,8 @@ pub fn compile_flexcomp_shell(
         membrane,
         shell,
         crease_plastic,
+        stretch_plastic,
+        stretch_yield_strain: spec.stretch_yield_strain,
         node_masses,
         pinned,
         contact_radius_m: spec.contact_radius_m,
@@ -3089,7 +4198,13 @@ impl CompiledFlexCompShell {
         // 1. Evaluate internal elastic + Rayleigh damping forces (membrane + CR1 bending).
         self.total_forces.fill([0.0; 3]);
         if let Some(ref mem) = self.membrane {
-            let _ = mem.evaluate_into(&self.pos, Some(&self.vel), dt_s, &mut self.mem_forces)?;
+            let _ = mem.evaluate_with_plastic_into(
+                &self.pos,
+                Some(&self.vel),
+                self.stretch_plastic.as_ref(),
+                dt_s,
+                &mut self.mem_forces,
+            )?;
             for i in 0..n_nodes {
                 self.total_forces[i][0] += self.mem_forces[i][0];
                 self.total_forces[i][1] += self.mem_forces[i][1];
@@ -3380,7 +4495,7 @@ impl CompiledFlexCompShell {
             }
         }
 
-        // 7. Apply K2 wrapped dihedral crease plasticity return map (First-Law exact dissipation).
+        // 7. Apply K2 wrapped dihedral crease + Q3 2D membrane stretch plasticity return maps.
         let mut plastic_dissipated_j = 0.0_f64;
         let mut yielded_edges = 0usize;
         if let (Some(sh), Some(ps), Some(sws)) =
@@ -3388,13 +4503,28 @@ impl CompiledFlexCompShell {
         {
             let prec: Cr1PlasticReceipt =
                 sh.apply_crease_plastic_return_map(&self.pos, ps, sws)?;
-            plastic_dissipated_j = prec.plastic_dissipated_j;
-            yielded_edges = prec.yielded_edges;
+            plastic_dissipated_j += prec.plastic_dissipated_j;
+            yielded_edges += prec.yielded_edges;
+        }
+        if let (Some(mem), Some(ps), Some(y_stretch)) = (
+            &self.membrane,
+            &mut self.stretch_plastic,
+            self.stretch_yield_strain,
+        ) {
+            let prec = mem.apply_stretch_plastic_return_map(&self.pos, y_stretch, ps)?;
+            plastic_dissipated_j += prec.plastic_dissipated_j;
+            yielded_edges += prec.yielded_elements;
         }
 
         // 8. Evaluate post-step energies.
         let membrane_energy_j = if let Some(ref mem) = self.membrane {
-            mem.evaluate_into(&self.pos, None, 0.0, &mut self.mem_forces)?
+            mem.evaluate_with_plastic_into(
+                &self.pos,
+                None,
+                self.stretch_plastic.as_ref(),
+                0.0,
+                &mut self.mem_forces,
+            )?
         } else {
             0.0
         };
@@ -3555,6 +4685,12 @@ pub struct FlexCompRodSpec {
     pub young_modulus_pa: f64,
     /// Poisson's ratio `nu` in `(-1, 0.5)` (`G = E / (2 (1 + nu))`).
     pub poisson_ratio: f64,
+    /// Optional explicit torsional shear modulus `G` `[Pa]` (`Some(> 0.0)` overrides
+    /// `E / (2 (1 + nu))`, `Q3`).
+    pub shear_modulus_pa: Option<f64>,
+    /// Optional combined bend+torsion von Mises yield stress `sigma_y` `[Pa]` (`Some(> 0.0)`
+    /// activates Q3 permanent kink/twist return mapping).
+    pub bend_yield_stress_pa: Option<f64>,
     /// Stiffness-proportional Rayleigh damping `beta` `[s]` (`>= 0`).
     pub damping_beta_s: f64,
     /// Mass-proportional Rayleigh damping `alpha` `[1/s]` (`>= 0`).
@@ -3581,6 +4717,10 @@ pub struct FlexCompRodStepReceipt {
     pub active_contacts: usize,
     /// Total normal contact force magnitude `[N]` summed over active contacts.
     pub total_normal_force_n: f64,
+    /// First-Law plastic energy dissipated by 1D DER bend+torsion yield this step `[J]` (`Q3`).
+    pub plastic_dissipated_j: f64,
+    /// Number of interior rod hinges that yielded plastically this step (`Q3`).
+    pub yielded_hinges: usize,
 }
 
 #[cfg(feature = "der-rods")]
@@ -3594,6 +4734,8 @@ pub struct CompiledFlexCompRod {
     pub state: DerCableState,
     /// Scratch buffer for pure zero-warm-alloc stepping.
     scratch_next: DerCableState,
+    /// Optional combined bend+torsion von Mises yield stress `[Pa]` (`Q3`).
+    pub bend_yield_stress_pa: Option<f64>,
     /// Lumped translational vertex masses `[kg]` (`len == n_vert`).
     pub node_masses: Vec<f64>,
     /// Per-vertex pin mask (`true` = kinematically prescribed by parent body or world).
@@ -3831,6 +4973,14 @@ impl CompiledFlexCompRod {
         )?;
         core::mem::swap(&mut self.state, &mut self.scratch_next);
 
+        let mut plastic_dissipated_j = 0.0_f64;
+        let mut yielded_hinges = 0usize;
+        if let Some(sy) = self.bend_yield_stress_pa {
+            let prec = self.component.apply_rod_plastic_return_map(&self.state, sy)?;
+            plastic_dissipated_j = prec.plastic_dissipated_j;
+            yielded_hinges = prec.yielded_hinges;
+        }
+
         if let Some(out) = evals_out {
             *out = local_evals;
         }
@@ -3838,6 +4988,8 @@ impl CompiledFlexCompRod {
             der,
             active_contacts,
             total_normal_force_n,
+            plastic_dissipated_j,
+            yielded_hinges,
         })
     }
 
@@ -3975,8 +5127,11 @@ pub fn compile_flexcomp_rod(
     };
     let props = section.properties()?;
     let density_kg_m3 = spec.total_mass_kg / (props.area_m2 * total_len);
-    let material =
-        DerMaterial::from_young_poisson(spec.young_modulus_pa, spec.poisson_ratio, density_kg_m3)?;
+    let material = if let Some(g_ov) = spec.shear_modulus_pa {
+        DerMaterial::new(spec.young_modulus_pa, g_ov, density_kg_m3)?
+    } else {
+        DerMaterial::from_young_poisson(spec.young_modulus_pa, spec.poisson_ratio, density_kg_m3)?
+    };
     let damping = DerDamping::new(spec.damping_alpha_per_s, spec.damping_beta_s)?;
 
     let mut pinned = vec![false; n_vert];
@@ -4021,6 +5176,7 @@ pub fn compile_flexcomp_rod(
         component,
         state,
         scratch_next,
+        bend_yield_stress_pa: spec.bend_yield_stress_pa,
         node_masses,
         pinned,
         contact_radius_m: spec.radius_m,
@@ -4748,6 +5904,8 @@ mod tests {
                 damping: 0.03,
             },
             elastic_mode: FlexCompShellElastic2d::Both,
+            shear_modulus_pa: None,
+            stretch_yield_strain: None,
             bend_yield_strain: None,
             gravity_m_s2: [0.0, 0.0, -9.81],
             contact_config: FlexPassiveContactConfig::default(),
@@ -4865,6 +6023,8 @@ mod tests {
                 damping: 0.04,
             },
             elastic_mode: FlexCompShellElastic2d::Both,
+            shear_modulus_pa: None,
+            stretch_yield_strain: None,
             bend_yield_strain: None,
             gravity_m_s2: [0.0, 0.0, 0.0],
             contact_config: FlexPassiveContactConfig::default(),
@@ -4966,5 +6126,281 @@ mod tests {
             ),
             "open 2D cloth must fail closed on attach_cavity_gas"
         );
+    }
+
+    #[test]
+    fn q2_embedded_1000_vert_cage_virtual_work_duality_and_floor_equilibrium() {
+        // 1,000-vertex fine 10x10x10 cube embedded inside a coarse 2x2x2 trilinear cage (27 DOFs):
+        // (1) Verify exact virtual-work duality |<f_q, dq> - <f_v, dx_v>| < 1e-13.
+        // (2) Drop onto ground plane z = 0 using embedded fine-surface K6 contact stencils
+        //     (`cage_point_contact_side`): verify settled normal force matches m*g within 3%!
+        let (verts, tris) = build_regular_grid_embedded_surface(
+            [10, 10, 10],
+            [0.01, 0.01, 0.01],
+            [-0.045, -0.045, -0.045],
+        );
+        assert_eq!(verts.len(), 1000);
+        let spec = FlexCompEmbeddedSolidSpec {
+            vertices: verts,
+            triangles: tris,
+            mode: FlexInterpMode::Solid { order: 1 },
+            cell_counts: [2, 2, 2],
+            fcm_quad_order: 2,
+            pos_m: [0.0, 0.0, 0.052],
+            quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+            total_mass_kg: 0.6,
+            contact_radius_m: 0.002,
+            contact_margin_m: 0.001,
+            friction_coeff: 0.5,
+            material: EdgeHyperMaterial {
+                young_modulus: 1.5e5,
+                poisson_ratio: 0.3,
+                damping: 0.025,
+            },
+            constitutive: EdgeTetConstitutive::StableNeoHookean,
+            stretch_yield_strain: None,
+            gravity_m_s2: [0.0, 0.0, -9.81],
+            contact_config: FlexPassiveContactConfig::default(),
+            pins: Vec::new(),
+        };
+        let mut solid = compile_flexcomp_embedded_solid(&spec).expect("compile 1000-vert cage");
+        assert!(solid.has_embedded_surface());
+        assert_eq!(solid.embedded_live_vertices.len(), 1000);
+        assert_eq!(solid.state.flex_pos.len(), 27); // 3x3x3 coarse nodes!
+
+        // Exact virtual-work duality test across all 1,000 embedded vertices:
+        let dq: Vec<[f64; 3]> = (0..27)
+            .map(|i| {
+                let s = (i as f64) * 0.13 + 0.2;
+                [0.001 * s.sin(), -0.0012 * s.cos(), 0.0008 * (2.0 * s).sin()]
+            })
+            .collect();
+        let mut dx_v = vec![[0.0_f64; 3]; 1000];
+        solid
+            .cage
+            .eval_vertices_from_lattice_into(&dq, &mut dx_v)
+            .unwrap();
+        let f_v: Vec<[f64; 3]> = (0..1000)
+            .map(|v| {
+                let s = (v as f64) * 0.07 - 0.5;
+                [0.2 * s.cos(), -0.15 * s.sin(), 0.3 * (0.5 * s).cos()]
+            })
+            .collect();
+        let mut f_q = vec![[0.0_f64; 3]; 27];
+        solid
+            .scatter_embedded_forces_to_lattice(&f_v, &mut f_q)
+            .unwrap();
+        let w_v: f64 = f_v
+            .iter()
+            .zip(dx_v.iter())
+            .map(|(f, d)| f[0] * d[0] + f[1] * d[1] + f[2] * d[2])
+            .sum();
+        let w_q: f64 = f_q
+            .iter()
+            .zip(dq.iter())
+            .map(|(f, d)| f[0] * d[0] + f[1] * d[1] + f[2] * d[2])
+            .sum();
+        assert!(
+            (w_v - w_q).abs() < 1.0e-13,
+            "1000-vertex embedded cage virtual-work mismatch: w_v={w_v} vs w_q={w_q}"
+        );
+
+        // Floor contact equilibrium through embedded fine vertices (`cage_point_contact_side`).
+        let mut last_rec = None;
+        for _ in 0..240 {
+            let rec = solid
+                .step_with_ground_plane(0.002, 0.0, None)
+                .expect("embedded ground step");
+            assert!(rec.pcg.converged);
+            last_rec = Some(rec);
+        }
+        let settled = last_rec.unwrap();
+        let weight = 0.6 * 9.81;
+        let rel = (settled.total_normal_force_n - weight).abs() / weight;
+        assert!(
+            rel < 0.03,
+            "settled embedded fine-mesh normal force {} N must match m*g {} N (rel={rel})",
+            settled.total_normal_force_n,
+            weight
+        );
+        let min_z = solid
+            .embedded_live_vertices
+            .iter()
+            .map(|p| p[2])
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            min_z > -0.001,
+            "embedded fine mesh must not penetrate floor (min_z={min_z})"
+        );
+    }
+
+    #[test]
+    fn q2_shell_tfi_hollow_vs_solid_stiffness_and_fcm_empty_node_autopin() {
+        // Closed cube in 3x3x3 cage: compare Solid vs hollow shrink-wrapped ShellTfi under identical
+        // downward tip load -> hollow ShellTfi has strictly fewer free DOFs (interior auto-pinned
+        // via 26-term Coons TFI) and strictly larger compliance (deflection) than Solid!
+        let (verts, tris) = build_regular_grid_embedded_surface(
+            [4, 4, 4],
+            [0.04, 0.04, 0.04],
+            [-0.06, -0.06, -0.06],
+        );
+        let make_spec = |mode: FlexInterpMode| FlexCompEmbeddedSolidSpec {
+            vertices: verts.clone(),
+            triangles: tris.clone(),
+            mode,
+            cell_counts: [3, 3, 3],
+            fcm_quad_order: 2,
+            pos_m: [0.0, 0.0, 0.2],
+            quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+            total_mass_kg: 0.5,
+            contact_radius_m: 0.002,
+            contact_margin_m: 0.0,
+            friction_coeff: 0.5,
+            material: EdgeHyperMaterial {
+                young_modulus: 1.0e5,
+                poisson_ratio: 0.25,
+                damping: 0.05,
+            },
+            constitutive: EdgeTetConstitutive::StableNeoHookean,
+            stretch_yield_strain: None,
+            gravity_m_s2: [0.0, 0.0, 0.0],
+            contact_config: FlexPassiveContactConfig::default(),
+            pins: vec![FlexCompPinSelector::GridRange([0, 0, 0], [0, 3, 3])],
+        };
+        let mut solid =
+            compile_flexcomp_embedded_solid(&make_spec(FlexInterpMode::Solid { order: 1 }))
+                .expect("solid");
+        let mut hollow =
+            compile_flexcomp_embedded_solid(&make_spec(FlexInterpMode::ShellTfi { order: 1 }))
+                .expect("shell_tfi");
+        assert!(hollow.is_shell_tfi);
+        let free_solid = solid.pinned.iter().filter(|&&p| !p).count();
+        let free_hollow = hollow.pinned.iter().filter(|&&p| !p).count();
+        assert_eq!(free_solid - free_hollow, 8, "3x3x3 ShellTfi must auto-pin 2x2x2=8 interior nodes");
+
+        let mut ext = vec![[0.0_f64; 3]; 64];
+        // Pull free +x face downward (-Z).
+        for iy in 0..4 {
+            for iz in 0..4 {
+                ext[3 * 16 + iy * 4 + iz] = [0.0, 0.0, -0.5];
+            }
+        }
+        for _ in 0..260 {
+            solid.step_with_contacts(0.002, &[], Some(&ext)).unwrap();
+            hollow.step_with_contacts(0.002, &[], Some(&ext)).unwrap();
+        }
+        let dz_solid = solid.world_rest_nodes[63][2] - solid.state.flex_pos[63][2];
+        let dz_hollow = hollow.world_rest_nodes[63][2] - hollow.state.flex_pos[63][2];
+        assert!(
+            dz_hollow > dz_solid * 1.35 && dz_solid > 1.0e-5,
+            "hollow ShellTfi deflection ({dz_hollow}) must significantly exceed Solid ({dz_solid})"
+        );
+        // Verify interior nodes match exact 26-term Coons TFI of boundary nodes!
+        let mut expected_tfi = hollow.state.flex_pos.clone();
+        hollow.cage.complete_tfi_nodes_in_place(&mut expected_tfi).unwrap();
+        for (a, b) in hollow.state.flex_pos.iter().zip(expected_tfi.iter()) {
+            for k in 0..3 {
+                assert!((a[k] - b[k]).abs() < 1.0e-13);
+            }
+        }
+    }
+
+    #[test]
+    fn q2_flex_edge_and_strain_equality_corotation_invariance_and_equilibrium() {
+        // 1. FlexStrainEquality refuses order > 2 (MuJoCo mjEQ_FLEXSTRAIN contract).
+        let cage_cubic = FlexInterpCage::new(
+            FlexInterpMode::Solid { order: 3 },
+            [1, 1, 1],
+            [0.0; 3],
+            [0.1; 3],
+            None,
+            &[[0.0; 3], [0.1; 3]],
+        )
+        .unwrap();
+        let mat = EdgeHyperMaterial {
+            young_modulus: 5.0e4,
+            poisson_ratio: 0.3,
+            damping: 0.0,
+        };
+        assert!(FlexStrainEquality::new(cage_cubic, vec![1.0], mat, true).is_err());
+
+        // 2. Order 1 & 2 FlexStrainEquality: exact zero force under arbitrary 3D rigid rotation,
+        //    and restoring force opposing uniaxial stretch matching analytical Young's stress!
+        for order in [1_u8, 2_u8] {
+            let cage = FlexInterpCage::new(
+                FlexInterpMode::Solid { order },
+                [1, 1, 1],
+                [0.0; 3],
+                [0.1; 3],
+                None,
+                &[[0.0; 3], [0.1; 3]],
+            )
+            .unwrap();
+            let rest = cage.rest_lattice_nodes();
+            let eq = FlexStrainEquality::new(cage, vec![1.0], mat, true).unwrap();
+
+            // Pure 3D rotation (37 deg about [1, 2, -1]/sqrt(6)) + translation -> ZERO strain & force!
+            let th = 0.645_f64;
+            let axis = [1.0 / 6.0_f64.sqrt(), 2.0 / 6.0_f64.sqrt(), -1.0 / 6.0_f64.sqrt()];
+            let q = [
+                (0.5 * th).cos(),
+                axis[0] * (0.5 * th).sin(),
+                axis[1] * (0.5 * th).sin(),
+                axis[2] * (0.5 * th).sin(),
+            ];
+            let rotated: Vec<[f64; 3]> = rest
+                .iter()
+                .map(|&p| {
+                    let r = rotate_vec3_unit_quat(q, p);
+                    [r[0] + 0.5, r[1] - 0.3, r[2] + 1.2]
+                })
+                .collect();
+            let mut forces = vec![[0.0; 3]; rest.len()];
+            let (max_s, energy) = eq.accumulate_forces(&rotated, &mut forces).unwrap();
+            assert!(
+                max_s < 1.0e-12 && energy < 1.0e-15,
+                "order={order}: pure rigid rotation must have zero Biot strain (got {max_s}, E={energy})"
+            );
+            let max_f = forces
+                .iter()
+                .flat_map(|f| f.iter())
+                .map(|v| v.abs())
+                .fold(0.0_f64, f64::max);
+            assert!(max_f < 1.0e-10, "order={order}: zero force under rigid rotation, got {max_f}");
+
+            // Uniaxial +5% X stretch -> positive restoring energy and forces pulling +X face in -X!
+            let stretched: Vec<[f64; 3]> = rest
+                .iter()
+                .map(|&p| [p[0] * 1.05, p[1], p[2]])
+                .collect();
+            forces.fill([0.0; 3]);
+            let (max_s2, energy2) = eq.accumulate_forces(&stretched, &mut forces).unwrap();
+            assert!((max_s2 - 0.05).abs() < 1.0e-12, "Biot strain must be 0.05, got {max_s2}");
+            assert!(energy2 > 0.0);
+            let fx_plus_face: f64 = rest
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p[0] > 0.09)
+                .map(|(i, _)| forces[i][0])
+                .sum();
+            assert!(
+                fx_plus_face < -10.0,
+                "order={order}: stretched +X face must pull inward (-X), got {fx_plus_face}"
+            );
+        }
+
+        // 3. FlexEdgeEquality: exact zero force at rest, symmetric opposing forces under stretch.
+        let pts = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]];
+        let edge_eq = FlexEdgeEquality::from_triangles(&pts, &[[0, 1, 2]], 1000.0, 0.0, true);
+        let mut f_eq = [[0.0; 3]; 3];
+        let (err0, e0) = edge_eq.accumulate_forces(&pts, &[[0.0; 3]; 3], &mut f_eq);
+        assert!(err0 < 1e-15 && e0 < 1e-15);
+        let stretched_tri = [[0.0, 0.0, 0.0], [0.11, 0.0, 0.0], [0.0, 0.1, 0.0]];
+        let (err1, e1) = edge_eq.accumulate_forces(&stretched_tri, &[[0.0; 3]; 3], &mut f_eq);
+        assert!(err1 > 0.009 && e1 > 0.0);
+        // Net force across all 3 vertices must sum identically to zero (Newton's 3rd Law)!
+        let sum_fx = f_eq[0][0] + f_eq[1][0] + f_eq[2][0];
+        let sum_fy = f_eq[0][1] + f_eq[1][1] + f_eq[2][1];
+        assert!(sum_fx.abs() < 1e-12 && sum_fy.abs() < 1e-12);
     }
 }

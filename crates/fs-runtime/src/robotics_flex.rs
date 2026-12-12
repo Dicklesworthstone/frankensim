@@ -33,6 +33,13 @@ use fs_contact::flex_passive_contact::{
     FlexContactSide, FlexPassiveContactSpec, WeightedNode3, flex_contact_al_multiplier_update,
     flex_contact_effective_mass,
 };
+use fs_contact::ipc_al::{
+    ContactPair as IpcContactPair, Coo as IpcCoo, Csr as IpcCsr, FlexDim as IpcFlexDim,
+    IpcAdhesionBodySpec, IpcAdhesionConfig, IpcAdhesionGeomSpec, IpcAdhesionSide, IpcAlConfig,
+    IpcAlError, IpcAlState, IpcAlStepParams, IpcAlStepReport, RigidGeom as IpcRigidGeom,
+    SmoothElasticModel, VertexAttachment as IpcVertexAttachment, ipc_vertex_dual_areas,
+    prune_flex_flex_candidates, step_al_ipc_with_adhesion,
+};
 use fs_control::drivetrain::{
     DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt, SharedDcBusReceipt,
     SharedDcBusSpec, SharedDcBusState,
@@ -41,7 +48,10 @@ use fs_control::sim_control::{OuControlNoise, SimControlError};
 use fs_query::sdf::SdfGeometry;
 use fs_ga::{Se3, Vec3};
 use fs_io::asset_cache::pack_mjz_bundle;
-use fs_io::mjcf::{MjcfBody, MjcfDocument, MjcfFlexComp, MjcfParseOptions};
+use fs_io::mjcf::{
+    MjcfAdhesionSide, MjcfBody, MjcfDocument, MjcfEqualityKind, MjcfFlexComp, MjcfFlexCompType,
+    MjcfParseOptions, MjcfSolRef,
+};
 use fs_io::mjcf_writer::{MjcfWriteOptions, write_mjcf_str, write_mjcf_with_options};
 use fs_io::{obj, ply, stl};
 use fs_math::det;
@@ -54,9 +64,13 @@ use fs_query::primitives::{ColliderPose, ColliderShape, ContactPoint, ContactQue
 use fs_scenario::sensor::SensorSamplingSpec;
 pub use fs_solid::cavity_gas::{CavityGasState, PolytropicGasCard};
 use fs_solid::cavity_gas::{ClosedCavityMesh, cavity_volume_and_grad_into};
+use fs_solid::cr1_shell::Cr1ShellWorkspace;
+use fs_solid::edge_hyper::EdgeHyperMaterial;
 use fs_solid::flex_contact_step::{
     CompiledFlexCompSolid, CoupledFlexRigidStepReceipt, FlexCompRodStepReceipt,
-    FlexCompShellStepReceipt, FlexContactStepError, step_coupled_flex_rigid_into,
+    FlexCompShellStepReceipt, FlexContactStepError, FlexEdgeEquality, FlexStrainEquality,
+    assemble_cr1_shell_spd_tangent, assemble_edge_tet_spd_tangent, assemble_edge_tri_spd_tangent,
+    step_coupled_flex_rigid_into,
 };
 use fs_viz::debug_scene::perceptual_heatmap_rgba;
 
@@ -90,6 +104,8 @@ pub enum FlexCompRuntimeError {
     Lower(FlexCompLowerError),
     /// Deformable solid/shell stepping failure.
     Solid(FlexContactStepError),
+    /// Opt-in AL-IPC intersection-free contact/adhesion solver failure (`Q1`).
+    IpcAl(IpcAlError),
     /// Caller supplied an invalid argument or out-of-range index.
     InvalidParameter {
         /// Offending field name.
@@ -108,6 +124,7 @@ impl fmt::Display for FlexCompRuntimeError {
             Self::World(e) => write!(f, "robotics world error: {e}"),
             Self::Lower(e) => write!(f, "flexcomp lower error: {e}"),
             Self::Solid(e) => write!(f, "flexcomp solid/shell step error: {e}"),
+            Self::IpcAl(e) => write!(f, "flexcomp AL-IPC step error: {e}"),
             Self::InvalidParameter { field, detail } => {
                 write!(f, "invalid parameter `{field}`: {detail}")
             }
@@ -145,6 +162,12 @@ impl From<FlexContactStepError> for FlexCompRuntimeError {
     }
 }
 
+impl From<IpcAlError> for FlexCompRuntimeError {
+    fn from(err: IpcAlError) -> Self {
+        Self::IpcAl(err)
+    }
+}
+
 /// Per-flexcomp step receipt emitted after advancing one deformable solid or shell.
 #[derive(Clone, Debug)]
 pub enum FlexStepReceipt {
@@ -154,6 +177,8 @@ pub enum FlexStepReceipt {
     Shell2d(FlexCompShellStepReceipt),
     /// 1D Bergou/Bishop-frame Discrete Elastic Rod step receipt.
     Rod1d(FlexCompRodStepReceipt),
+    /// Opt-in coupled AL-IPC intersection-free contact & cohesive adhesion receipt (`Q1`).
+    IpcAl(IpcAlStepReport),
 }
 
 /// Combined step report for one coupled rigid + deformable step.
@@ -175,6 +200,8 @@ pub struct LoadedFlexStepReport {
     pub total_plastic_dissipated_j: f64,
     /// Total tetrahedra (K4) plus interior shell edges (K2) that yielded plastically this step.
     pub total_yielded_elements: usize,
+    /// Opt-in AL-IPC step report when `enable_al_ipc` is active (`Q1`, `<option><flag ipc="enable"/>`).
+    pub ipc_al_report: Option<IpcAlStepReport>,
 }
 
 #[derive(Clone, Debug)]
@@ -320,6 +347,9 @@ pub struct LoadedFlexRoboticsCheckpoint {
     external_nodal_forces: BTreeMap<(usize, usize), [f64; 3]>,
     last_reaction_qfrc: Vec<f64>,
     last_flex_contacts: Vec<FlexContactRecord>,
+    enable_al_ipc: bool,
+    ipc_al_state: IpcAlState,
+    last_ipc_al_report: Option<IpcAlStepReport>,
 }
 
 impl LoadedFlexRoboticsCheckpoint {
@@ -347,6 +377,12 @@ pub struct LoadedFlexRoboticsScene {
     /// deformable-to-deformable K6 contacts (3D-3D, 2D-3D, 2D-2D, 1D-1D rod-rod, and
     /// 2D/3D-vs-1D capsule contacts).
     pub enable_flex_to_flex_contact: bool,
+    /// When `true`, routes `<flexcomp>` contact & cohesive adhesion through the barrier-free
+    /// Augmented Lagrangian IPC solver (`fs_contact::ipc_al`, `Q1`). Auto-enabled whenever
+    /// the source MJCF sets `<option><flag ipc="enable"/></option>`.
+    pub enable_al_ipc: bool,
+    /// Solver configuration used when [`Self::enable_al_ipc`] is `true`.
+    pub ipc_al_config: IpcAlConfig,
     flex_names: Vec<String>,
     flexcomps: Vec<CompiledMjcfFlexComp>,
     initial_flexcomps: Vec<CompiledMjcfFlexComp>,
@@ -354,11 +390,17 @@ pub struct LoadedFlexRoboticsScene {
     flex_owners: Vec<FlexOwner>,
     flex_rgba: Vec<[f64; 4]>,
     flex_contact_mask: Vec<(u32, u32)>,
+    flex_adhesion_specs: Vec<IpcAdhesionBodySpec>,
+    geom_adhesion_specs: BTreeMap<usize, IpcAdhesionGeomSpec>,
+    flex_edge_equalities: Vec<(usize, FlexEdgeEquality)>,
+    flex_strain_equalities: Vec<(usize, FlexStrainEquality)>,
     surface_triangles: Vec<Vec<[usize; 3]>>,
     al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     self_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     flex_flex_al_multipliers: BTreeMap<(usize, usize, usize), f64>,
     rod_flex_al_multipliers: BTreeMap<(usize, usize, usize, usize), f64>,
+    ipc_al_state: IpcAlState,
+    last_ipc_al_report: Option<IpcAlStepReport>,
     spring_drag: Option<FlexSpringDrag>,
     external_nodal_forces: BTreeMap<(usize, usize), [f64; 3]>,
     narrow_scratch: NarrowphaseScratch,
@@ -497,6 +539,7 @@ impl LoadedFlexRoboticsScene {
                     mesh.faces = faces;
                 }
             }
+            hydrate_doc_gmsh_flexcomps(&mut doc, scene.bundled_assets())?;
         }
         let compiled_pairs = compile_mjcf_document_flexcomps_any(&doc)?;
 
@@ -511,7 +554,9 @@ impl LoadedFlexRoboticsScene {
         let mut flex_owners = Vec::with_capacity(compiled_pairs.len());
         let mut flex_rgba = Vec::with_capacity(compiled_pairs.len());
         let mut flex_contact_mask = Vec::with_capacity(compiled_pairs.len());
+        let mut flex_adhesion_specs = Vec::with_capacity(compiled_pairs.len());
         let mut surface_triangles = Vec::with_capacity(compiled_pairs.len());
+        let mut total_flex_verts = 0usize;
 
         for ((name, mut fc), meta) in compiled_pairs.into_iter().zip(decl_meta.into_iter()) {
             match &mut fc {
@@ -527,20 +572,32 @@ impl LoadedFlexRoboticsScene {
             }
 
             let tris = match &fc {
-                CompiledMjcfFlexComp::Solid3d(solid) => extract_solid_boundary_triangles(solid),
+                CompiledMjcfFlexComp::Solid3d(solid) => {
+                    if solid.has_embedded_surface() && !solid.embedded_triangles.is_empty() {
+                        solid.embedded_triangles.clone()
+                    } else {
+                        extract_solid_boundary_triangles(solid)
+                    }
+                }
                 CompiledMjcfFlexComp::Shell2d(shell) => shell.triangles.clone(),
                 CompiledMjcfFlexComp::Rod1d(_) => Vec::new(),
             };
             let rest_world = flex_world_rest_nodes(&fc);
+            total_flex_verts = total_flex_verts.saturating_add(rest_world.len());
             let owner = resolve_flex_owner(&mut scene, meta.owner_body_name.as_deref(), rest_world)?;
             flex_names.push(name);
             flexcomps.push(fc);
             flex_owners.push(owner);
             flex_rgba.push(meta.rgba);
             flex_contact_mask.push((meta.contype, meta.conaffinity));
+            flex_adhesion_specs.push(meta.adhesion);
             surface_triangles.push(tris);
         }
 
+        let enable_al_ipc = doc.option.ipc_enabled();
+        let geom_adhesion_specs = collect_geom_adhesion_specs(&doc, &scene);
+        let (flex_edge_equalities, flex_strain_equalities) =
+            compile_doc_flex_equalities(&doc, &flex_names, &flexcomps)?;
         let initial_flexcomps = flexcomps.clone();
         let initial_cavity_cards = vec![None; flexcomps.len()];
         let nv = scene.world.model().dof_count();
@@ -549,6 +606,8 @@ impl LoadedFlexRoboticsScene {
             two_way_rigid_coupling: true,
             enable_self_collision: true,
             enable_flex_to_flex_contact: true,
+            enable_al_ipc,
+            ipc_al_config: IpcAlConfig::default(),
             flex_names,
             flexcomps,
             initial_flexcomps,
@@ -556,11 +615,17 @@ impl LoadedFlexRoboticsScene {
             flex_owners,
             flex_rgba,
             flex_contact_mask,
+            flex_adhesion_specs,
+            geom_adhesion_specs,
+            flex_edge_equalities,
+            flex_strain_equalities,
             surface_triangles,
             al_multipliers: BTreeMap::new(),
             self_al_multipliers: BTreeMap::new(),
             flex_flex_al_multipliers: BTreeMap::new(),
             rod_flex_al_multipliers: BTreeMap::new(),
+            ipc_al_state: IpcAlState::new(total_flex_verts),
+            last_ipc_al_report: None,
             spring_drag: None,
             external_nodal_forces: BTreeMap::new(),
             narrow_scratch: NarrowphaseScratch::default(),
@@ -2125,9 +2190,48 @@ impl LoadedFlexRoboticsScene {
                         total += r.der.energy_after_j;
                     }
                 }
+                FlexStepReceipt::IpcAl(r) => {
+                    if r.adhesive_stored_energy_j.is_finite() {
+                        total += r.adhesive_stored_energy_j;
+                    }
+                }
             }
         }
         total
+    }
+
+    /// Most recent opt-in AL-IPC step report (`Some` after stepping with `enable_al_ipc == true`, `Q1`).
+    #[must_use]
+    pub fn last_ipc_al_report(&self) -> Option<&IpcAlStepReport> {
+        self.last_ipc_al_report.as_ref()
+    }
+
+    /// Total number of compiled `<equality><flex>` and `<equality><flexstrain>` constraints (`Q2`).
+    #[must_use]
+    pub fn flex_equality_count(&self) -> usize {
+        self.flex_edge_equalities.len() + self.flex_strain_equalities.len()
+    }
+
+    /// Cohesive adhesion parameters declared for `<flexcomp>` index `flex_idx` (`Q1`).
+    #[must_use]
+    pub fn flex_adhesion_spec(&self, flex_idx: usize) -> Option<IpcAdhesionBodySpec> {
+        self.flex_adhesion_specs.get(flex_idx).copied()
+    }
+
+    /// Update cohesive adhesion parameters for `<flexcomp>` index `flex_idx` (`Q1`).
+    pub fn set_flex_adhesion_spec(
+        &mut self,
+        flex_idx: usize,
+        spec: IpcAdhesionBodySpec,
+    ) -> Result<(), FlexCompRuntimeError> {
+        let Some(slot) = self.flex_adhesion_specs.get_mut(flex_idx) else {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "flex_idx",
+                detail: format!("out of range 0..{}", self.flexcomps.len()),
+            });
+        };
+        *slot = spec;
+        Ok(())
     }
 
     /// Convenience wrapper around [`Self::from_mjcf_with_assets`] using default parse,
@@ -2231,6 +2335,7 @@ impl LoadedFlexRoboticsScene {
         candidate.two_way_rigid_coupling = self.two_way_rigid_coupling;
         candidate.enable_self_collision = self.enable_self_collision;
         candidate.enable_flex_to_flex_contact = self.enable_flex_to_flex_contact;
+        candidate.ipc_al_config = self.ipc_al_config.clone();
         *self = candidate;
         Ok(FlexRecompileReceipt {
             rigid: rigid_receipt,
@@ -2863,6 +2968,9 @@ impl LoadedFlexRoboticsScene {
             external_nodal_forces: self.external_nodal_forces.clone(),
             last_reaction_qfrc: self.last_reaction_qfrc.clone(),
             last_flex_contacts: self.last_flex_contacts.clone(),
+            enable_al_ipc: self.enable_al_ipc,
+            ipc_al_state: self.ipc_al_state.clone(),
+            last_ipc_al_report: self.last_ipc_al_report.clone(),
         }
     }
 
@@ -2895,6 +3003,9 @@ impl LoadedFlexRoboticsScene {
         self.last_reaction_qfrc = cp.last_reaction_qfrc.clone();
         self.last_flex_receipts.clear();
         self.last_flex_contacts = cp.last_flex_contacts.clone();
+        self.enable_al_ipc = cp.enable_al_ipc;
+        self.ipc_al_state = cp.ipc_al_state.clone();
+        self.last_ipc_al_report = cp.last_ipc_al_report.clone();
         Ok(())
     }
 
@@ -2935,6 +3046,13 @@ impl LoadedFlexRoboticsScene {
         self.self_al_multipliers.clear();
         self.flex_flex_al_multipliers.clear();
         self.rod_flex_al_multipliers.clear();
+        let total_flex_verts: usize = self
+            .flexcomps
+            .iter()
+            .map(|fc| flex_world_rest_nodes(fc).len())
+            .sum();
+        self.ipc_al_state = IpcAlState::new(total_flex_verts);
+        self.last_ipc_al_report = None;
         self.spring_drag = None;
         self.external_nodal_forces.clear();
         self.last_flex_receipts.clear();
@@ -3007,6 +3125,7 @@ impl LoadedFlexRoboticsScene {
             total_reaction_norm_n: det::sqrt(reaction_norm2),
             total_plastic_dissipated_j,
             total_yielded_elements,
+            ipc_al_report: self.last_ipc_al_report.clone(),
         })
     }
 
@@ -3068,6 +3187,7 @@ impl LoadedFlexRoboticsScene {
             total_reaction_norm_n: det::sqrt(reaction_norm2),
             total_plastic_dissipated_j,
             total_yielded_elements,
+            ipc_al_report: self.last_ipc_al_report.clone(),
         })
     }
 
@@ -3235,6 +3355,405 @@ impl LoadedFlexRoboticsScene {
     }
 
     #[allow(clippy::too_many_lines)]
+    fn step_flexcomps_al_ipc(
+        &mut self,
+        dt_s: f64,
+    ) -> Result<(Vec<FlexStepReceipt>, usize, usize, usize, Vec<f64>), FlexCompRuntimeError> {
+        let nv = self.scene.world.model().dof_count();
+        let reaction_qfrc = vec![0.0_f64; nv];
+        let n_flex = self.flexcomps.len();
+        let live_gravity = self.scene.world.config().gravity_world;
+
+        let mut offsets = Vec::with_capacity(n_flex);
+        let mut total_verts = 0usize;
+        let mut pre_positions = Vec::new();
+        let mut velocities = Vec::new();
+        let mut rest_positions = Vec::new();
+        let mut masses = Vec::new();
+        let mut radii = Vec::new();
+        let mut body_ids = Vec::new();
+        let mut body_dims = Vec::with_capacity(n_flex);
+        let mut attachments = Vec::new();
+        let mut all_surface_tris: Vec<[usize; 3]> = Vec::new();
+        let mut shell_triangles: Vec<[usize; 3]> = Vec::new();
+
+        for (fi, fc) in self.flexcomps.iter().enumerate() {
+            offsets.push(total_verts);
+            let (dim, pos, vel, rest, m_slice, pinned, rad) = match fc {
+                CompiledMjcfFlexComp::Solid3d(s) => (
+                    IpcFlexDim::Solid3D,
+                    s.state.flex_pos.as_slice(),
+                    s.state.flex_vel.as_slice(),
+                    s.world_rest_nodes.as_slice(),
+                    s.node_masses.as_slice(),
+                    s.pinned.as_slice(),
+                    s.contact_radius_m,
+                ),
+                CompiledMjcfFlexComp::Shell2d(s) => (
+                    IpcFlexDim::Shell2D,
+                    s.pos.as_slice(),
+                    s.vel.as_slice(),
+                    s.world_rest_nodes.as_slice(),
+                    s.node_masses.as_slice(),
+                    s.pinned.as_slice(),
+                    s.contact_radius_m,
+                ),
+                CompiledMjcfFlexComp::Rod1d(r) => (
+                    IpcFlexDim::Rod1D,
+                    r.state.positions.as_slice(),
+                    r.state.velocities.as_slice(),
+                    r.component.rest_positions(),
+                    r.node_masses.as_slice(),
+                    r.pinned.as_slice(),
+                    r.contact_radius_m,
+                ),
+            };
+            body_dims.push(dim);
+            for i in 0..pos.len() {
+                pre_positions.push(pos[i]);
+                velocities.push(vel[i]);
+                rest_positions.push(rest[i]);
+                masses.push(if pinned[i] { 0.0_f64 } else { m_slice[i] });
+                radii.push(rad);
+                body_ids.push(fi);
+                attachments.push(if pinned[i] {
+                    IpcVertexAttachment::Pinned {
+                        body_id: fi,
+                        parent_chain: Vec::new(),
+                    }
+                } else {
+                    IpcVertexAttachment::FreeWorld
+                });
+            }
+            for &[a, b, c] in &self.surface_triangles[fi] {
+                let gtri = [total_verts + a, total_verts + b, total_verts + c];
+                all_surface_tris.push(gtri);
+                if dim == IpcFlexDim::Shell2D {
+                    shell_triangles.push(gtri);
+                }
+            }
+            total_verts += pos.len();
+        }
+
+        // Sync pinned nodes to live articulated/mocap owners to obtain end-of-step `pinned_targets`.
+        self.sync_pinned_nodes_to_owners(dt_s)?;
+        let mut pinned_targets = pre_positions.clone();
+        let mut has_pinned_motion = false;
+        for (fi, fc) in self.flexcomps.iter().enumerate() {
+            let off = offsets[fi];
+            let (pos, _) = flex_pos_vel_slices(fc);
+            for (i, &p) in pos.iter().enumerate() {
+                if !matches!(attachments[off + i], IpcVertexAttachment::FreeWorld) {
+                    if p != pre_positions[off + i] {
+                        has_pinned_motion = true;
+                    }
+                    pinned_targets[off + i] = p;
+                }
+            }
+        }
+
+        // External forces: gravity + explicit nodal loads + interactive spring drag.
+        let mut external_forces = vec![[0.0_f64; 3]; total_verts];
+        for v in 0..total_verts {
+            if matches!(attachments[v], IpcVertexAttachment::FreeWorld) {
+                external_forces[v] = [
+                    masses[v] * live_gravity[0],
+                    masses[v] * live_gravity[1],
+                    masses[v] * live_gravity[2],
+                ];
+            }
+        }
+        for (&(fi, ni), &f) in &self.external_nodal_forces {
+            if fi < offsets.len() {
+                let gv = offsets[fi] + ni;
+                if gv < total_verts {
+                    external_forces[gv][0] += f[0];
+                    external_forces[gv][1] += f[1];
+                    external_forces[gv][2] += f[2];
+                }
+            }
+        }
+        for (fi, eq) in &self.flex_edge_equalities {
+            if eq.active {
+                let off = offsets[*fi];
+                let n = flex_world_rest_nodes(&self.flexcomps[*fi]).len();
+                let _ = eq.accumulate_forces(
+                    &pre_positions[off..off + n],
+                    &velocities[off..off + n],
+                    &mut external_forces[off..off + n],
+                );
+            }
+        }
+        for (fi, eq) in &self.flex_strain_equalities {
+            if eq.active {
+                let off = offsets[*fi];
+                let n = flex_world_rest_nodes(&self.flexcomps[*fi]).len();
+                let _ = eq.accumulate_forces(
+                    &pre_positions[off..off + n],
+                    &mut external_forces[off..off + n],
+                );
+            }
+        }
+        if let Some(drag) = self.spring_drag
+            && drag.flex_idx < offsets.len()
+        {
+            let gv = offsets[drag.flex_idx] + drag.node_idx;
+            if gv < total_verts && matches!(attachments[gv], IpcVertexAttachment::FreeWorld) {
+                let p = pre_positions[gv];
+                let vel = velocities[gv];
+                let mut f = [
+                    drag.stiffness_n_m * (drag.target_world[0] - p[0]) - drag.damping_n_s_m * vel[0],
+                    drag.stiffness_n_m * (drag.target_world[1] - p[1]) - drag.damping_n_s_m * vel[1],
+                    drag.stiffness_n_m * (drag.target_world[2] - p[2]) - drag.damping_n_s_m * vel[2],
+                ];
+                let fnrm = det::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+                if fnrm > drag.max_force_n && fnrm > 1.0e-15 {
+                    let s = drag.max_force_n / fnrm;
+                    f = [f[0] * s, f[1] * s, f[2] * s];
+                }
+                external_forces[gv][0] += f[0];
+                external_forces[gv][1] += f[1];
+                external_forces[gv][2] += f[2];
+            }
+        }
+
+        // Convert live world rigid primitive geoms into AL-IPC RigidGeom + geom adhesion specs.
+        let rigid_snaps = self.snapshot_rigid_geoms(dt_s)?;
+        let mut ipc_geoms = Vec::new();
+        let mut ipc_geom_specs = Vec::new();
+        let mut ipc_geom_masks = Vec::new();
+        for snap in &rigid_snaps {
+            let Some(g) = self.scene.world.geom(snap.geom_id) else {
+                continue;
+            };
+            let shape = match g.shape {
+                WorldShape::Primitive(s) | WorldShape::PrimitiveSdf(s) => s,
+                _ => continue,
+            };
+            let pos = snap.collider_pose.position;
+            let r = snap.collider_pose.rotation;
+            let ex = [r[0][0], r[1][0], r[2][0]];
+            let ey = [r[0][1], r[1][1], r[2][1]];
+            let ez = [r[0][2], r[1][2], r[2][2]];
+            let rigid_geom = match shape {
+                ColliderShape::Plane => IpcRigidGeom::Plane {
+                    point: pos,
+                    normal: ez,
+                },
+                ColliderShape::Sphere { radius } => IpcRigidGeom::Sphere {
+                    center: pos,
+                    radius,
+                },
+                ColliderShape::Capsule {
+                    radius,
+                    half_length,
+                }
+                | ColliderShape::Cylinder {
+                    radius,
+                    half_length,
+                } => IpcRigidGeom::Capsule {
+                    a: [
+                        pos[0] - ez[0] * half_length,
+                        pos[1] - ez[1] * half_length,
+                        pos[2] - ez[2] * half_length,
+                    ],
+                    b: [
+                        pos[0] + ez[0] * half_length,
+                        pos[1] + ez[1] * half_length,
+                        pos[2] + ez[2] * half_length,
+                    ],
+                    radius,
+                },
+                ColliderShape::Box { half_extents } => IpcRigidGeom::Box {
+                    center: pos,
+                    axes: [ex, ey, ez],
+                    half_extents,
+                },
+                ColliderShape::Ellipsoid { radii: er } => IpcRigidGeom::Sphere {
+                    center: pos,
+                    radius: er[0].max(er[1]).max(er[2]),
+                },
+            };
+            let mut gspec = self
+                .geom_adhesion_specs
+                .get(&snap.geom_id)
+                .copied()
+                .unwrap_or_default();
+            if let Some(mat) = g.material {
+                if gspec.priority == 0 {
+                    gspec.priority = mat.priority;
+                }
+                if gspec.detachment_gap_m <= 0.0_f64 && mat.gap_m > 0.0_f64 {
+                    gspec.detachment_gap_m = mat.gap_m;
+                }
+            }
+            ipc_geoms.push(rigid_geom);
+            ipc_geom_specs.push(gspec);
+            ipc_geom_masks.push((snap.contype, snap.conaffinity));
+        }
+
+        // Build broad-phase candidates (VertexGeom + pruned VertexTriangle flex-flex).
+        let mut candidates = Vec::new();
+        for (fi, &(fct, fca)) in self.flex_contact_mask.iter().enumerate() {
+            let off = offsets[fi];
+            let count = flex_world_rest_nodes(&self.flexcomps[fi]).len();
+            for (gi, &(gct, gca)) in ipc_geom_masks.iter().enumerate() {
+                if (fct & gca) == 0 && (gct & fca) == 0 {
+                    continue;
+                }
+                for lv in 0..count {
+                    candidates.push(IpcContactPair::VertexGeom {
+                        vertex: off + lv,
+                        geom: gi,
+                    });
+                }
+            }
+        }
+        let mut raw_ff_candidates = Vec::new();
+        for v in 0..total_verts {
+            let b1 = body_ids[v];
+            let (ct1, ca1) = self.flex_contact_mask[b1];
+            for &tri in &all_surface_tris {
+                let b2 = body_ids[tri[0]];
+                if b1 == b2 {
+                    if !self.enable_self_collision || tri.contains(&v) {
+                        continue;
+                    }
+                } else {
+                    if !self.enable_flex_to_flex_contact {
+                        continue;
+                    }
+                    let (ct2, ca2) = self.flex_contact_mask[b2];
+                    if (ct1 & ca2) == 0 && (ct2 & ca1) == 0 {
+                        continue;
+                    }
+                }
+                raw_ff_candidates.push(IpcContactPair::VertexTriangle { vertex: v, tri });
+            }
+        }
+        let max_adh_da = self
+            .flex_adhesion_specs
+            .iter()
+            .map(|s| s.detachment_gap_m)
+            .chain(ipc_geom_specs.iter().map(|s| s.detachment_gap_m))
+            .fold(0.0_f64, f64::max);
+        if !raw_ff_candidates.is_empty() {
+            let mut pred_disp = vec![[0.0_f64; 3]; total_verts];
+            for v in 0..total_verts {
+                if matches!(attachments[v], IpcVertexAttachment::FreeWorld) {
+                    let inv_m = if masses[v] > 0.0_f64 {
+                        1.0_f64 / masses[v]
+                    } else {
+                        0.0_f64
+                    };
+                    pred_disp[v] = [
+                        velocities[v][0] * dt_s + external_forces[v][0] * inv_m * dt_s * dt_s,
+                        velocities[v][1] * dt_s + external_forces[v][1] * inv_m * dt_s * dt_s,
+                        velocities[v][2] * dt_s + external_forces[v][2] * inv_m * dt_s * dt_s,
+                    ];
+                } else {
+                    pred_disp[v] = [
+                        pinned_targets[v][0] - pre_positions[v][0],
+                        pinned_targets[v][1] - pre_positions[v][1],
+                        pinned_targets[v][2] - pre_positions[v][2],
+                    ];
+                }
+            }
+            let pruned = prune_flex_flex_candidates(
+                &raw_ff_candidates,
+                &pre_positions,
+                &pred_disp,
+                &radii,
+                &body_ids,
+                &body_dims,
+                max_adh_da,
+                &self.ipc_al_config,
+            );
+            candidates.extend(pruned);
+        }
+
+        let any_adhesion = self
+            .flex_adhesion_specs
+            .iter()
+            .any(|s| s.stress_pa > 0.0_f64)
+            || ipc_geom_specs.iter().any(|s| s.force_n > 0.0_f64);
+        let vertex_dual_areas = if any_adhesion {
+            ipc_vertex_dual_areas(&rest_positions, &all_surface_tris)?
+        } else {
+            Vec::new()
+        };
+        let adh_cfg = any_adhesion.then_some(IpcAdhesionConfig {
+            body_specs: &self.flex_adhesion_specs,
+            geom_specs: &ipc_geom_specs,
+            vertex_dual_areas: &vertex_dual_areas,
+            shell_triangles: &shell_triangles,
+        });
+
+        let mut cfg = self.ipc_al_config.clone();
+        if let Some(first_fc) = self.flexcomps.first() {
+            let mu_f = Self::flexcomp_friction_coeff(first_fc);
+            if mu_f >= 0.0_f64 {
+                cfg.friction_coeff = mu_f;
+            }
+        }
+        let step_params = IpcAlStepParams {
+            body_ids: &body_ids,
+            body_dims: &body_dims,
+            masses: &masses,
+            radii: &radii,
+            attachments: &attachments,
+            geoms: &ipc_geoms,
+            candidates: &candidates,
+            pinned_targets: has_pinned_motion.then_some(pinned_targets.as_slice()),
+            external_forces: Some(&external_forces),
+            vertex_damping: 0.0_f64,
+            rod_edges: &[],
+            rod_twist_damping: 0.0_f64,
+            dt: dt_s,
+            config: &cfg,
+        };
+
+        let elastic_model = FlexSceneElasticModel {
+            flexcomps: &self.flexcomps,
+            offsets: &offsets,
+            dt_s,
+        };
+        let mut live_positions = pre_positions;
+        let report = step_al_ipc_with_adhesion(
+            &elastic_model,
+            &step_params,
+            adh_cfg.as_ref(),
+            &mut live_positions,
+            &mut velocities,
+            &mut [],
+            &mut [],
+            &mut self.ipc_al_state,
+        )?;
+
+        for (fi, fc) in self.flexcomps.iter_mut().enumerate() {
+            let off = offsets[fi];
+            let (_, pos_mut, vel_mut) = flex_state_mut(fc);
+            let count = pos_mut.len();
+            pos_mut.copy_from_slice(&live_positions[off..off + count]);
+            vel_mut.copy_from_slice(&velocities[off..off + count]);
+            if let CompiledMjcfFlexComp::Solid3d(s) = fc
+                && !s.embedded_local_rest_vertices.is_empty()
+            {
+                let _ = s.prolong_embedded_surface();
+            }
+        }
+
+        self.last_ipc_al_report = Some(report.clone());
+        Ok((
+            vec![FlexStepReceipt::IpcAl(report.clone())],
+            report.active_pairs,
+            0,
+            0,
+            reaction_qfrc,
+        ))
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn step_flexcomps_against_world(
         &mut self,
         dt_s: f64,
@@ -3243,8 +3762,13 @@ impl LoadedFlexRoboticsScene {
         let mut reaction_qfrc = vec![0.0_f64; nv];
         let n_flex = self.flexcomps.len();
         self.last_flex_contacts.clear();
+        self.last_ipc_al_report = None;
         if n_flex == 0 {
             return Ok((Vec::new(), 0, 0, 0, reaction_qfrc));
+        }
+
+        if self.enable_al_ipc {
+            return self.step_flexcomps_al_ipc(dt_s);
         }
 
         // Keep every deformable's gravity strictly synchronized with live world gravity.
@@ -4721,10 +5245,28 @@ impl LoadedFlexRoboticsScene {
             .range((flex_idx, 0)..=(flex_idx, usize::MAX))
             .next()
             .is_some();
-        if drag_matches.is_none() && !has_ext {
+        let has_eq = self
+            .flex_edge_equalities
+            .iter()
+            .any(|(fi, eq)| *fi == flex_idx && eq.active)
+            || self
+                .flex_strain_equalities
+                .iter()
+                .any(|(fi, eq)| *fi == flex_idx && eq.active);
+        if drag_matches.is_none() && !has_ext && !has_eq {
             return None;
         }
         let mut forces = vec![[0.0_f64; 3]; n_nodes];
+        for (fi, eq) in &self.flex_edge_equalities {
+            if *fi == flex_idx && eq.active {
+                let _ = eq.accumulate_forces(pre_pos, pre_vel, &mut forces);
+            }
+        }
+        for (fi, eq) in &self.flex_strain_equalities {
+            if *fi == flex_idx && eq.active {
+                let _ = eq.accumulate_forces(pre_pos, &mut forces);
+            }
+        }
         for (&(_, ni), &f) in self
             .external_nodal_forces
             .range((flex_idx, 0)..=(flex_idx, usize::MAX))
@@ -5138,6 +5680,151 @@ fn site_contains_or_ray_hits_local(shape: SiteShape, origin: [f64; 3], dir: [f64
     }
 }
 
+struct FlexSceneElasticModel<'a> {
+    flexcomps: &'a [CompiledMjcfFlexComp],
+    offsets: &'a [usize],
+    dt_s: f64,
+}
+
+fn scatter_local_csr_to_ipc_coo(
+    csr: &IpcCsr,
+    vert_offset: usize,
+    vert_to_dof: &[Option<usize>],
+    hess_coo: &mut IpcCoo,
+) {
+    let nrows = csr.nrows();
+    for r in 0..nrows {
+        let gv_r = vert_offset + r / 3;
+        let Some(base_r) = vert_to_dof.get(gv_r).copied().flatten() else {
+            continue;
+        };
+        let dr = base_r + (r % 3);
+        let (cols, vals) = csr.row(r);
+        for (&c, &v) in cols.iter().zip(vals.iter()) {
+            if v == 0.0_f64 {
+                continue;
+            }
+            let gv_c = vert_offset + c / 3;
+            let Some(base_c) = vert_to_dof.get(gv_c).copied().flatten() else {
+                continue;
+            };
+            hess_coo.push(dr, base_c + (c % 3), v);
+        }
+    }
+}
+
+impl SmoothElasticModel for FlexSceneElasticModel<'_> {
+    fn accumulate_elastic(
+        &self,
+        positions: &[[f64; 3]],
+        vert_to_dof: &[Option<usize>],
+        energy: &mut f64,
+        grad: &mut [f64],
+        hess_coo: &mut IpcCoo,
+    ) {
+        for (fi, fc) in self.flexcomps.iter().enumerate() {
+            let off = self.offsets[fi];
+            match fc {
+                CompiledMjcfFlexComp::Solid3d(s) => {
+                    let n = s.world_rest_nodes.len();
+                    let sub_pos = &positions[off..off + n];
+                    let mut forces = vec![[0.0_f64; 3]; n];
+                    if let Ok(rec) = s.mesh.evaluate_with_plastic_into(
+                        sub_pos,
+                        None,
+                        Some(&s.plastic),
+                        self.dt_s,
+                        &mut forces,
+                    ) {
+                        *energy += rec.elastic_energy_j;
+                        for (lv, f) in forces.iter().enumerate() {
+                            if let Some(base) = vert_to_dof[off + lv] {
+                                grad[base] -= f[0];
+                                grad[base + 1] -= f[1];
+                                grad[base + 2] -= f[2];
+                            }
+                        }
+                    }
+                    if let Ok(csr) = assemble_edge_tet_spd_tangent(&s.mesh, sub_pos) {
+                        scatter_local_csr_to_ipc_coo(&csr, off, vert_to_dof, hess_coo);
+                    }
+                }
+                CompiledMjcfFlexComp::Shell2d(s) => {
+                    let n = s.world_rest_nodes.len();
+                    let sub_pos = &positions[off..off + n];
+                    let mut forces = vec![[0.0_f64; 3]; n];
+                    if let Some(ref mem) = s.membrane {
+                        if let Ok(e_mem) = mem.evaluate_with_plastic_into(
+                            sub_pos,
+                            None,
+                            s.stretch_plastic.as_ref(),
+                            self.dt_s,
+                            &mut forces,
+                        ) {
+                            *energy += e_mem;
+                            for (lv, f) in forces.iter().enumerate() {
+                                if let Some(base) = vert_to_dof[off + lv] {
+                                    grad[base] -= f[0];
+                                    grad[base + 1] -= f[1];
+                                    grad[base + 2] -= f[2];
+                                }
+                            }
+                        }
+                        if let Ok(csr) = assemble_edge_tri_spd_tangent(mem, sub_pos) {
+                            scatter_local_csr_to_ipc_coo(&csr, off, vert_to_dof, hess_coo);
+                        }
+                    }
+                    if let Some(ref sh) = s.shell {
+                        let mut ws = Cr1ShellWorkspace::new(sh);
+                        forces.fill([0.0_f64; 3]);
+                        if let Ok(rec) = sh.evaluate_into(
+                            sub_pos,
+                            None,
+                            s.crease_plastic.as_ref(),
+                            &mut ws,
+                            &mut forces,
+                        ) {
+                            *energy += rec.bending_energy_j;
+                            for (lv, f) in forces.iter().enumerate() {
+                                if let Some(base) = vert_to_dof[off + lv] {
+                                    grad[base] -= f[0];
+                                    grad[base + 1] -= f[1];
+                                    grad[base + 2] -= f[2];
+                                }
+                            }
+                        }
+                        if let Ok(csr) = assemble_cr1_shell_spd_tangent(sh, sub_pos) {
+                            scatter_local_csr_to_ipc_coo(&csr, off, vert_to_dof, hess_coo);
+                        }
+                    }
+                }
+                CompiledMjcfFlexComp::Rod1d(r) => {
+                    let n = r.component.rest_positions().len();
+                    let sub_pos = &positions[off..off + n];
+                    let mut g_all = Vec::new();
+                    if let Ok(e_rod) = r.component.potential_energy_and_gradient(
+                        sub_pos,
+                        &r.state.twist,
+                        &r.state,
+                        &mut g_all,
+                    ) {
+                        *energy += e_rod;
+                        for lv in 0..n {
+                            if let Some(base) = vert_to_dof[off + lv]
+                                && 4 * lv + 2 < g_all.len()
+                            {
+                                grad[base] += g_all[4 * lv];
+                                grad[base + 1] += g_all[4 * lv + 1];
+                                grad[base + 2] += g_all[4 * lv + 2];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn summarize_flex_plasticity(receipts: &[FlexStepReceipt]) -> (f64, usize) {
     let mut dissipated_j = 0.0_f64;
     let mut yielded = 0usize;
@@ -5151,7 +5838,11 @@ fn summarize_flex_plasticity(receipts: &[FlexStepReceipt]) -> (f64, usize) {
                 dissipated_j += r.plastic_dissipated_j;
                 yielded = yielded.saturating_add(r.yielded_edges);
             }
-            FlexStepReceipt::Rod1d(_) => {}
+            FlexStepReceipt::Rod1d(r) => {
+                dissipated_j += r.plastic_dissipated_j;
+                yielded = yielded.saturating_add(r.yielded_hinges);
+            }
+            FlexStepReceipt::IpcAl(_) => {}
         }
     }
     (dissipated_j, yielded)
@@ -5725,6 +6416,7 @@ struct FlexDeclMeta {
     rgba: [f64; 4],
     contype: u32,
     conaffinity: u32,
+    adhesion: IpcAdhesionBodySpec,
 }
 
 fn resolve_flex_rgba(doc: &MjcfDocument, fc: &MjcfFlexComp) -> [f64; 4] {
@@ -5738,19 +6430,272 @@ fn resolve_flex_rgba(doc: &MjcfDocument, fc: &MjcfFlexComp) -> [f64; 4] {
     fc.rgba
 }
 
+fn map_adhesion_side(side: MjcfAdhesionSide) -> IpcAdhesionSide {
+    match side {
+        MjcfAdhesionSide::Both => IpcAdhesionSide::Both,
+        MjcfAdhesionSide::Pos => IpcAdhesionSide::Pos,
+        MjcfAdhesionSide::Neg => IpcAdhesionSide::Neg,
+    }
+}
+
 fn push_flex_decl_meta(
     doc: &MjcfDocument,
     owner_body_name: Option<&str>,
     fc: &MjcfFlexComp,
     out: &mut Vec<FlexDeclMeta>,
 ) {
-    let (contype, conaffinity) = fc.contact.map_or((1, 1), |c| (c.contype, c.conaffinity));
+    let (contype, conaffinity, adhesion) = fc.contact.map_or(
+        (1, 1, IpcAdhesionBodySpec::default()),
+        |c| {
+            (
+                c.contype,
+                c.conaffinity,
+                IpcAdhesionBodySpec {
+                    stress_pa: c.adhesion.max(0.0_f64),
+                    detachment_gap_m: c.gap.max(0.0_f64),
+                    side: map_adhesion_side(c.adhesionside),
+                    priority: c.priority,
+                },
+            )
+        },
+    );
     out.push(FlexDeclMeta {
         owner_body_name: owner_body_name.map(str::to_owned),
         rgba: resolve_flex_rgba(doc, fc),
         contype,
         conaffinity,
+        adhesion,
     });
+}
+
+fn collect_body_geom_adhesion_specs(
+    body: &MjcfBody,
+    scene: &LoadedRoboticsScene,
+    out: &mut BTreeMap<usize, IpcAdhesionGeomSpec>,
+) {
+    for g in &body.geoms {
+        if let Some(ref name) = g.name
+            && let Some(&gid) = scene.geom_id_by_name.get(name)
+            && (g.adhesion > 0.0_f64 || g.gap > 0.0_f64 || g.priority != 0)
+        {
+            out.insert(
+                gid,
+                IpcAdhesionGeomSpec {
+                    force_n: g.adhesion.max(0.0_f64),
+                    detachment_gap_m: g.gap.max(0.0_f64),
+                    priority: g.priority,
+                },
+            );
+        }
+    }
+    for child in &body.children {
+        collect_body_geom_adhesion_specs(child, scene, out);
+    }
+}
+
+fn hydrate_gmsh_flexcomp(
+    fc: &mut MjcfFlexComp,
+    bundled: &[crate::robotics_import::MjzBundleAsset],
+) -> Result<(), FlexCompRuntimeError> {
+    if fc.comp_type != MjcfFlexCompType::Gmsh || !fc.point.is_empty() {
+        return Ok(());
+    }
+    let Some(ref raw_file) = fc.file else {
+        return Ok(());
+    };
+    let Some(asset) = bundled.iter().find(|a| a.original_ref == *raw_file) else {
+        return Ok(());
+    };
+    let (q_mesh, _) = fs_io::parse_gmsh_bytes(&asset.bytes).map_err(|e| {
+        FlexCompRuntimeError::InvalidParameter {
+            field: "flexcomp.file",
+            detail: format!("failed to parse Gmsh file {raw_file:?}: {e}"),
+        }
+    })?;
+    let gmsh = q_mesh.into_inner();
+    let mut id_to_idx: BTreeMap<u64, u32> = BTreeMap::new();
+    for (idx, node) in gmsh.nodes.iter().enumerate() {
+        id_to_idx.insert(node.id, idx as u32);
+        fc.point.extend_from_slice(&node.coords);
+    }
+    for el in &gmsh.elements {
+        let want_type = match fc.dim {
+            3 => fs_io::GmshElementType::Tetrahedron,
+            2 => fs_io::GmshElementType::Triangle,
+            1 => fs_io::GmshElementType::Line,
+            _ => continue,
+        };
+        if el.element_type != want_type {
+            continue;
+        }
+        let mut mapped = Vec::with_capacity(el.node_ids.len());
+        let mut ok = true;
+        for &nid in &el.node_ids {
+            if let Some(&idx) = id_to_idx.get(&nid) {
+                mapped.push(idx);
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            fc.element.extend_from_slice(&mapped);
+        }
+    }
+    Ok(())
+}
+
+fn hydrate_body_gmsh_flexcomps(
+    body: &mut MjcfBody,
+    bundled: &[crate::robotics_import::MjzBundleAsset],
+) -> Result<(), FlexCompRuntimeError> {
+    for fc in &mut body.flexcomps {
+        hydrate_gmsh_flexcomp(fc, bundled)?;
+    }
+    for child in &mut body.children {
+        hydrate_body_gmsh_flexcomps(child, bundled)?;
+    }
+    Ok(())
+}
+
+fn hydrate_doc_gmsh_flexcomps(
+    doc: &mut MjcfDocument,
+    bundled: &[crate::robotics_import::MjzBundleAsset],
+) -> Result<(), FlexCompRuntimeError> {
+    for fc in &mut doc.world_flexcomps {
+        hydrate_gmsh_flexcomp(fc, bundled)?;
+    }
+    for body in &mut doc.bodies {
+        hydrate_body_gmsh_flexcomps(body, bundled)?;
+    }
+    Ok(())
+}
+
+fn compile_doc_flex_equalities(
+    doc: &MjcfDocument,
+    flex_names: &[String],
+    flexcomps: &[CompiledMjcfFlexComp],
+) -> Result<(Vec<(usize, FlexEdgeEquality)>, Vec<(usize, FlexStrainEquality)>), FlexCompRuntimeError>
+{
+    let mut edge_eqs = Vec::new();
+    let mut strain_eqs = Vec::new();
+    for eq in &doc.equalities {
+        match &eq.kind {
+            MjcfEqualityKind::Flex { flex } => {
+                let Some(fi) = flex_names.iter().position(|n| n == flex) else {
+                    continue;
+                };
+                let (k_edge, c_edge) = match eq.solref {
+                    MjcfSolRef::DirectStiffnessDamping { stiffness, damping } => {
+                        (stiffness.max(10.0), damping.max(0.0))
+                    }
+                    MjcfSolRef::TimeConstDampRatio {
+                        timeconst_s,
+                        dampratio,
+                    } => {
+                        let tc = timeconst_s.max(1.0e-3);
+                        let m = match &flexcomps[fi] {
+                            CompiledMjcfFlexComp::Solid3d(s) => s.total_mass_kg(),
+                            CompiledMjcfFlexComp::Shell2d(s) => s.total_mass_kg(),
+                            CompiledMjcfFlexComp::Rod1d(r) => r.total_mass_kg(),
+                        };
+                        let k = m / (tc * tc);
+                        let c = 2.0 * dampratio.max(0.0) * m / tc;
+                        (k, c)
+                    }
+                };
+                let edge_eq = match &flexcomps[fi] {
+                    CompiledMjcfFlexComp::Solid3d(s) => {
+                        let tets: Vec<[usize; 4]> =
+                            s.mesh.elements().iter().map(|e| e.verts).collect();
+                        FlexEdgeEquality::from_tets(
+                            &s.world_rest_nodes,
+                            &tets,
+                            k_edge,
+                            c_edge,
+                            eq.active,
+                        )
+                    }
+                    CompiledMjcfFlexComp::Shell2d(s) => FlexEdgeEquality::from_triangles(
+                        &s.world_rest_nodes,
+                        &s.triangles,
+                        k_edge,
+                        c_edge,
+                        eq.active,
+                    ),
+                    CompiledMjcfFlexComp::Rod1d(r) => {
+                        let rest = r.component.rest_positions();
+                        let mut edges = Vec::new();
+                        for i in 0..rest.len().saturating_sub(1) {
+                            let d = [
+                                rest[i + 1][0] - rest[i][0],
+                                rest[i + 1][1] - rest[i][1],
+                                rest[i + 1][2] - rest[i][2],
+                            ];
+                            let l0 = det::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                            if l0 > 1.0e-12 {
+                                edges.push(([i, i + 1], l0));
+                            }
+                        }
+                        FlexEdgeEquality {
+                            edges,
+                            stiffness_n_m: k_edge,
+                            damping_n_s_m: c_edge,
+                            active: eq.active,
+                        }
+                    }
+                };
+                edge_eqs.push((fi, edge_eq));
+            }
+            MjcfEqualityKind::FlexStrain { flex } => {
+                let Some(fi) = flex_names.iter().position(|n| n == flex) else {
+                    continue;
+                };
+                if let CompiledMjcfFlexComp::Solid3d(s) = &flexcomps[fi] {
+                    let mat = EdgeHyperMaterial {
+                        young_modulus: 2.0e4,
+                        poisson_ratio: 0.3,
+                        damping: 0.0,
+                    };
+                    let strain_eq = FlexStrainEquality::new(
+                        s.cage.clone(),
+                        s.cell_volume_fractions.clone(),
+                        mat,
+                        eq.active,
+                    )?;
+                    strain_eqs.push((fi, strain_eq));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok((edge_eqs, strain_eqs))
+}
+
+fn collect_geom_adhesion_specs(
+    doc: &MjcfDocument,
+    scene: &LoadedRoboticsScene,
+) -> BTreeMap<usize, IpcAdhesionGeomSpec> {
+    let mut out = BTreeMap::new();
+    for g in &doc.world_geoms {
+        if let Some(ref name) = g.name
+            && let Some(&gid) = scene.geom_id_by_name.get(name)
+            && (g.adhesion > 0.0_f64 || g.gap > 0.0_f64 || g.priority != 0)
+        {
+            out.insert(
+                gid,
+                IpcAdhesionGeomSpec {
+                    force_n: g.adhesion.max(0.0_f64),
+                    detachment_gap_m: g.gap.max(0.0_f64),
+                    priority: g.priority,
+                },
+            );
+        }
+    }
+    for body in &doc.bodies {
+        collect_body_geom_adhesion_specs(body, scene, &mut out);
+    }
+    out
 }
 
 fn collect_body_flex_decl_meta(
@@ -7956,5 +8901,115 @@ mod tests {
         assert_eq!(flex.scene.world.qpos(), q_end.as_slice());
         assert_eq!(flex.drivetrain_state(0).unwrap(), dt_end);
         assert_eq!(flex.shared_dc_bus_state().unwrap(), bus_end);
+    }
+
+    #[test]
+    fn q1_mjcf_ipc_flag_cohesive_tape_peel_and_nonpenetration() {
+        let xml = r#"
+<mujoco model="q1_tape_peel">
+  <option timestep="0.002" gravity="0 0 -9.81">
+    <flag ipc="enable"/>
+  </option>
+  <worldbody>
+    <geom name="table" type="plane" pos="0 0 0" size="2 2 0.1" friction="0.6 0.005 0.0001"/>
+    <flexcomp name="tape" type="grid" dim="2" count="2 2 1" spacing="0.08 0.08 0.01"
+              pos="0 0 0.0020" radius="0.001" mass="0.04">
+      <contact condim="3" adhesion="500" adhesionside="neg" gap="0.006" priority="0"/>
+      <elasticity young="50000" poisson="0.3" damping="0.01"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>
+"#;
+        let mut flex = LoadedFlexRoboticsScene::from_mjcf_default(xml).expect("load Q1 IPC scene");
+        assert!(
+            flex.enable_al_ipc,
+            "<option><flag ipc=\"enable\"/> must auto-enable AL-IPC mode"
+        );
+        let spec = flex.flex_adhesion_spec(0).expect("tape adhesion spec");
+        assert!((spec.stress_pa - 500.0).abs() < 1e-12);
+        assert!((spec.detachment_gap_m - 0.006).abs() < 1e-12);
+        assert_eq!(spec.side, IpcAdhesionSide::Neg);
+
+        // Press tape onto table under gravity + gentle downward press: strictly non-penetrating & latches!
+        for ni in 0..4 {
+            flex.set_flex_node_external_force(0, ni, [0.0, 0.0, -0.3])
+                .unwrap();
+        }
+        let mut saw_bond = false;
+        for _ in 0..25 {
+            let rep = flex.step_ctrl_default(&[]).expect("IPC press step");
+            let ipc = rep.ipc_al_report.expect("AL-IPC report present");
+            assert!(ipc.min_ccd_gap_m > 0.0, "CCD must remain strictly > 0");
+            if ipc.bonded_adhesive_pairs > 0 {
+                saw_bond = true;
+            }
+        }
+        assert!(saw_bond, "tape must form cohesive bond upon pressing onto table");
+
+        // Gentle upward pull (< F_max = 500 Pa * 0.0064 m^2 = 3.2 N total): held tightly by adhesion!
+        for ni in 0..4 {
+            flex.set_flex_node_external_force(0, ni, [0.0, 0.0, 0.25])
+                .unwrap();
+        }
+        for _ in 0..15 {
+            let rep = flex.step_ctrl_default(&[]).expect("IPC hold step");
+            let ipc = rep.ipc_al_report.expect("AL-IPC report");
+            assert!(ipc.bonded_adhesive_pairs > 0, "bond must hold 1.0 N upward pull");
+        }
+        let z_held: f64 = flex.flex_positions(0).unwrap().iter().map(|p| p[2]).sum::<f64>() / 4.0;
+        assert!(
+            z_held < 0.005,
+            "bonded tape must stay stuck near table under 1.0 N pull, got z={z_held}"
+        );
+
+        // Strong peel force (> F_max): detaches cleanly and books First-Law fracture energy!
+        for ni in 0..4 {
+            flex.set_flex_node_external_force(0, ni, [0.0, 0.0, 2.0])
+                .unwrap();
+        }
+        let mut booked_fracture_j = 0.0_f64;
+        for _ in 0..40 {
+            let rep = flex.step_ctrl_default(&[]).expect("IPC peel step");
+            let ipc = rep.ipc_al_report.expect("AL-IPC report");
+            booked_fracture_j += ipc.adhesive_fracture_energy_j;
+        }
+        let z_peeled: f64 = flex.flex_positions(0).unwrap().iter().map(|p| p[2]).sum::<f64>() / 4.0;
+        assert!(
+            z_peeled > 0.010,
+            "tape must detach under strong pull, got z={z_peeled}"
+        );
+        assert!(
+            booked_fracture_j > 0.0,
+            "peeling off table must book positive cohesive fracture energy G_c, got {booked_fracture_j}"
+        );
+    }
+
+    #[test]
+    fn q2_mjcf_embedded_mesh_and_flex_equality_equilibrium() {
+        let xml = r#"
+<mujoco model="q2_flex_eq">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="2 2 0.1"/>
+    <flexcomp name="block" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
+              spacing="0.04 0.04 0.04" pos="0 0 0.08" mass="0.3" dof="trilinear">
+      <elasticity young="50000" poisson="0.3" damping="0.02"/>
+      <pin gridrange="0 0 0 0 1 1"/>
+    </flexcomp>
+  </worldbody>
+  <equality>
+    <flex name="edge_lock" flex="block" solref="-400 -20" active="true"/>
+    <flexstrain name="strain_lock" flex="block" active="true"/>
+  </equality>
+</mujoco>
+"#;
+        let mut flex = LoadedFlexRoboticsScene::from_mjcf_default(xml).expect("load Q2 flex eq");
+        assert_eq!(flex.flex_equality_count(), 2, "must compile both <flex> and <flexstrain>");
+        for _ in 0..20 {
+            let rep = flex.step_ctrl_default(&[]).expect("step Q2 flex eq");
+            assert!(!rep.flex_receipts.is_empty());
+        }
+        let pos = flex.flex_positions(0).unwrap();
+        assert!(pos.iter().all(|p| p[0].is_finite() && p[1].is_finite() && p[2].is_finite()));
     }
 }

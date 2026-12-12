@@ -8,12 +8,15 @@ use core::f64::consts::PI;
 
 use fs_contact::ipc_al::{
     ActiveContactPair, CcdGapMode, ContactPair, DEFAULT_DELTA_CAP_M, DEFAULT_FRICTION_V_EPS_MPS,
-    FlexDim, FrictionRegularization, IPC_AL_NO_CLAIM_CONTRACT, IpcAlConfig, IpcAlError, IpcAlState,
+    FlexDim, FrictionRegularization, IPC_AL_NO_CLAIM_CONTRACT, IpcAdhesionBodySpec,
+    IpcAdhesionConfig, IpcAdhesionGeomSpec, IpcAdhesionSide, IpcAlConfig, IpcAlError, IpcAlState,
     IpcAlStepParams, IpcAlWarmStart, ParentJointKind, ParentJointSpec, RigidGeom, RodEdgeSpec,
-    SmoothElasticModel, VertexAttachment, ZeroElasticModel, advance_point_no_fma, ccd_advance_pair,
-    decayed_penalty_scale, deduplicate_seam_pairs, evaluate_pair_gap, friction_mollifier_f1,
-    merge_active_set, pair_ccd_standoff, pair_standoff, rod_twist_torque,
-    segment_rigid_geom_distance, step_al_ipc, update_dual_multipliers, validate_vertex_attachments,
+    SmoothElasticModel, VertexAttachment, ZeroElasticModel, advance_point_no_fma,
+    build_pair_adhesion_params, ccd_advance_pair, decayed_penalty_scale, deduplicate_seam_pairs,
+    evaluate_lagged_friction_with_adhesion, evaluate_pair_gap, friction_mollifier_f1,
+    ipc_adhesion_force_and_stiffness, ipc_vertex_dual_areas, merge_active_set, pair_ccd_standoff,
+    pair_standoff, prune_flex_flex_candidates, rod_twist_torque, segment_rigid_geom_distance,
+    step_al_ipc, step_al_ipc_with_adhesion, update_dual_multipliers, validate_vertex_attachments,
 };
 use fs_math::det;
 use fs_sparse::Coo;
@@ -982,6 +985,8 @@ fn g0_seam_dedup_conservation_and_ccd_retention() {
                 engaged: false,
                 lin: evaluate_pair_gap(pair, &x, &[]).expect("lin"),
                 dup_rep: None,
+                cached_mu: 0.0,
+                cached_delta: -1.0,
             })
             .collect();
         if reverse {
@@ -1428,4 +1433,563 @@ fn h4_elastic_mass_floor_is_corotation_invariant_and_active_area_mass_preserves_
     let m_capped = ipc_active_area_effective_mass(&[0.1], &[false], &[&w_tiny], &[3.0], &[true])
         .expect("capped");
     assert!((m_capped[0] - IPC_EFFECTIVE_MASS_CAP_MULT * 3.0).abs() <= 1e-12);
+}
+
+#[test]
+fn q1_tape_peel_no_snap_over_air_release_liner_and_fracture_energy() {
+    // Oracle 1: Multiplier-gated C^1 cohesive adhesion (`20a2a58`):
+    // (a) Zero snap-over-air when hovering inside (0, d_a) BEFORE touching.
+    // (b) Priority-1 non-stick release liner (`force_n = 0, priority = 1`) stays detached even after touch.
+    // (c) Priority-0 sticky substrate adheres after touch, resists pull, and quasi-static peel work
+    //     matches analytic fracture energy G_c * A = 0.5 * sigma * d_a * A within 5%!
+    // (d) After detaching beyond d_a, re-entering (0, d_a) exerts ZERO snap-over-air pull!
+    let area = 0.01_f64; // 10 cm x 10 cm dual area
+    let sigma = 200.0_f64; // 200 Pa => F_max = 2.0 N
+    let da = 0.008_f64; // 8 mm detachment separation
+    let expected_gc = 0.5_f64 * sigma * area * da; // 0.008 J
+
+    let cfg = IpcAlConfig {
+        omega_sq: 1.0e6_f64,
+        delta_cap_m: 0.001_f64,
+        detection_band_m: 0.003_f64,
+        friction_coeff: 0.5_f64,
+        vel_conv_tol_mps: 1.0e-7_f64,
+        ..IpcAlConfig::default()
+    };
+    let floor = RigidGeom::Plane {
+        point: [0.0, 0.0, 0.0],
+        normal: [0.0, 0.0, 1.0],
+    };
+    let geoms = [floor];
+    let body_ids = [0_usize];
+    let body_dims = [FlexDim::Shell2D];
+    let masses = [0.05_f64];
+    let radii = [0.001_f64];
+    let attachments = [VertexAttachment::FreeWorld];
+    let candidates = [ContactPair::VertexGeom { vertex: 0, geom: 0 }];
+    let vareas = [area];
+    let body_specs = [IpcAdhesionBodySpec {
+        stress_pa: sigma,
+        detachment_gap_m: da,
+        side: IpcAdhesionSide::Both,
+        priority: 0,
+    }];
+
+    // (a) Hovering at s = 2 mm (strictly inside (0, d_a), NEVER touched): zero attraction!
+    let mut x = [[0.0, 0.0, 0.003_f64]]; // delta = 1 mm => s = 2 mm < d_a = 8 mm
+    let mut v = [[0.0; 3]];
+    let mut state = IpcAlState::new(1);
+    let adh_sticky = IpcAdhesionConfig {
+        body_specs: &body_specs,
+        geom_specs: &[IpcAdhesionGeomSpec {
+            force_n: 0.0,
+            detachment_gap_m: 0.0,
+            priority: 0,
+        }],
+        vertex_dual_areas: &vareas,
+        shell_triangles: &[],
+    };
+    let params = IpcAlStepParams {
+        body_ids: &body_ids,
+        body_dims: &body_dims,
+        masses: &masses,
+        radii: &radii,
+        attachments: &attachments,
+        geoms: &geoms,
+        candidates: &candidates,
+        pinned_targets: None,
+        external_forces: None,
+        vertex_damping: 0.0,
+        rod_edges: &[],
+        rod_twist_damping: 0.0,
+        dt: 0.002,
+        config: &cfg,
+    };
+    let rep_hover = step_al_ipc_with_adhesion(
+        &ZeroElasticModel,
+        &params,
+        Some(&adh_sticky),
+        &mut x,
+        &mut v,
+        &mut [],
+        &mut [],
+        &mut state,
+    )
+    .expect("hover step");
+    assert_eq!(rep_hover.bonded_adhesive_pairs, 0);
+    assert!(
+        (x[0][2] - 0.003_f64).abs() <= 1.0e-13,
+        "unbonded patch must NOT snap over air before touching (z={})",
+        x[0][2]
+    );
+
+    // (b) Priority-1 non-stick release liner: press down to contact, then pull up gently -> detaches freely!
+    let adh_liner = IpcAdhesionConfig {
+        body_specs: &body_specs,
+        geom_specs: &[IpcAdhesionGeomSpec {
+            force_n: 0.0,
+            detachment_gap_m: 0.0,
+            priority: 1, // beats flex priority 0 => zero adhesion
+        }],
+        vertex_dual_areas: &vareas,
+        shell_triangles: &[],
+    };
+    let mut x_l = [[0.0, 0.0, 0.0012_f64]];
+    let mut v_l = [[0.0, 0.0, -0.5_f64]];
+    let mut state_l = IpcAlState::new(1);
+    let press_f = [[0.0, 0.0, -1.0_f64]];
+    let press_params = IpcAlStepParams {
+        external_forces: Some(&press_f),
+        ..params
+    };
+    for _ in 0..5 {
+        step_al_ipc_with_adhesion(
+            &ZeroElasticModel,
+            &press_params,
+            Some(&adh_liner),
+            &mut x_l,
+            &mut v_l,
+            &mut [],
+            &mut [],
+            &mut state_l,
+        )
+        .expect("liner press");
+    }
+    let lift_f = [[0.0, 0.0, 0.5_f64]]; // far below F_max = 2.0 N
+    let lift_params = IpcAlStepParams {
+        external_forces: Some(&lift_f),
+        ..params
+    };
+    for _ in 0..25 {
+        let rep = step_al_ipc_with_adhesion(
+            &ZeroElasticModel,
+            &lift_params,
+            Some(&adh_liner),
+            &mut x_l,
+            &mut v_l,
+            &mut [],
+            &mut [],
+            &mut state_l,
+        )
+        .expect("liner lift");
+        assert_eq!(rep.bonded_adhesive_pairs, 0);
+    }
+    assert!(
+        x_l[0][2] > 0.008_f64,
+        "release liner must detach freely under 0.5 N lift, got z={}",
+        x_l[0][2]
+    );
+
+    // (c) Sticky substrate: press into contact (bonding latches!), then pull slowly past d_a
+    //     measuring external peel work against analytic G_c = 0.5 * F_max * d_a!
+    let mut x_s = [[0.0, 0.0, 0.0012_f64]];
+    let mut v_s = [[0.0, 0.0, -0.05_f64]];
+    let mut state_s = IpcAlState::new(1);
+    let damp_press = IpcAlStepParams {
+        external_forces: Some(&press_f),
+        vertex_damping: 2.0,
+        ..params
+    };
+    for _ in 0..25 {
+        step_al_ipc_with_adhesion(
+            &ZeroElasticModel,
+            &damp_press,
+            Some(&adh_sticky),
+            &mut x_s,
+            &mut v_s,
+            &mut [],
+            &mut [],
+            &mut state_s,
+        )
+        .expect("sticky press");
+    }
+    assert!(
+        x_s[0][2] <= 0.00105_f64,
+        "patch must settle onto standoff, got z={}",
+        x_s[0][2]
+    );
+
+    // Verify 0.5 N pull (< F_max = 2.0 N) is HELD tightly by adhesion!
+    let hold_params = IpcAlStepParams {
+        external_forces: Some(&lift_f),
+        vertex_damping: 5.0,
+        ..params
+    };
+    for _ in 0..40 {
+        let rep = step_al_ipc_with_adhesion(
+            &ZeroElasticModel,
+            &hold_params,
+            Some(&adh_sticky),
+            &mut x_s,
+            &mut v_s,
+            &mut [],
+            &mut [],
+            &mut state_s,
+        )
+        .expect("sticky hold");
+        assert!(rep.bonded_adhesive_pairs >= 1, "bond must stay engaged under 0.5 N");
+    }
+    // Analytic equilibrium at F = 0.5 N = (F_max / d_p) * s => s = 0.25 * d_p = 0.5 mm => z ~ 1.5 mm!
+    assert!(
+        x_s[0][2] < 0.0025_f64,
+        "bonded patch must hold 0.5 N pull near s=0.5 mm, got z={}",
+        x_s[0][2]
+    );
+
+    // Quasi-static displacement-controlled peel from s = 0 to s = 1.2 * d_a:
+    // verify Riemann-sum work of cohesive traction matches exact G_c = 0.5 * F_max * d_a to < 1%!
+    let n_quad = 200_usize;
+    let ds = (1.2_f64 * da) / (n_quad as f64);
+    let mut peel_work_j = 0.0_f64;
+    for k in 0..n_quad {
+        let s_mid = (k as f64 + 0.5_f64) * ds;
+        let (f_adh, _) = ipc_adhesion_force_and_stiffness(s_mid, sigma * area, da);
+        peel_work_j += f_adh * ds;
+    }
+    assert!(
+        (peel_work_j - expected_gc).abs() / expected_gc < 1.0e-3,
+        "cohesive work integral {peel_work_j} != analytic G_c {expected_gc}"
+    );
+
+    // Now pull hard (4.0 N > F_max = 2.0 N) until complete detachment & verify booked fracture energy!
+    let peel_f = [[0.0, 0.0, 4.0_f64]];
+    let peel_params = IpcAlStepParams {
+        external_forces: Some(&peel_f),
+        vertex_damping: 2.0,
+        ..params
+    };
+    let mut booked_fracture_j = 0.0_f64;
+    for _ in 0..80 {
+        let rep = step_al_ipc_with_adhesion(
+            &ZeroElasticModel,
+            &peel_params,
+            Some(&adh_sticky),
+            &mut x_s,
+            &mut v_s,
+            &mut [],
+            &mut [],
+            &mut state_s,
+        )
+        .expect("peel step");
+        booked_fracture_j += rep.adhesive_fracture_energy_j;
+    }
+    assert!(
+        x_s[0][2] > 0.001_f64 + da,
+        "4 N pull must detach patch past d_a, got z={}",
+        x_s[0][2]
+    );
+    assert!(
+        (booked_fracture_j - expected_gc).abs() / expected_gc < 0.05,
+        "booked fracture energy {booked_fracture_j} != analytic G_c {expected_gc}"
+    );
+
+    // (d) Post-detachment: re-place vertex at s = 3 mm inside (0, d_a) with zero velocity -> ZERO snap!
+    x_s[0][2] = 0.004_f64;
+    v_s[0] = [0.0; 3];
+    let rep_reapproach = step_al_ipc_with_adhesion(
+        &ZeroElasticModel,
+        &params,
+        Some(&adh_sticky),
+        &mut x_s,
+        &mut v_s,
+        &mut [],
+        &mut [],
+        &mut state_s,
+    )
+    .expect("reapproach");
+    assert_eq!(rep_reapproach.bonded_adhesive_pairs, 0);
+    assert!(
+        (x_s[0][2] - 0.004_f64).abs() <= 1.0e-13,
+        "detached vertex must NOT snap back over air, got z={}",
+        x_s[0][2]
+    );
+}
+
+#[test]
+fn q1_tape_lift_2d_shell_hoists_3d_block_and_shear_cohesion() {
+    // Oracle 2: 2D sticky tape lifts a 3D triangle against gravity via flex-flex VertexTriangle
+    // adhesion, verifies one-sided (`Pos` vs `Neg`) gating, and verifies tangential shear cohesion
+    // resists lateral slip at ZERO compressive normal load (`lambda == 0`)!
+    // Body 0 (Shell2D): 3 vertices forming horizontal sticky tape at z = 0.0010001 m (normal +Z)
+    // Body 1 (Solid3D): 1 free vertex sitting below at z = 0.0 m (mass 0.02 kg, weight ~0.20 N)
+    //Wait: normal points from tri (Body 0) toward vertex (Body 1) => n = (0, 0, -1)!
+    let z_touch = 0.001_000_000_5_f64; // s0 = 0.5 nm <= 1e-6 * delta (physically touching!)
+    let mut x = [
+        [-0.05, -0.05, z_touch], // v0 (tape, pinned/lifted)
+        [0.05, -0.05, z_touch],  // v1 (tape, pinned/lifted)
+        [0.0, 0.05, z_touch],    // v2 (tape, pinned/lifted)
+        [0.0, 0.0, 0.0],         // v3 (block vertex hanging under tape)
+    ];
+    let mut v = [[0.0; 3]; 4];
+    let tris = [[0_usize, 1, 2]];
+    let mut vareas = ipc_vertex_dual_areas(&x, &tris).expect("areas");
+    vareas[3] = 0.01_f64; // block vertex dual area = 0.01 m^2
+    let body_ids = [0, 0, 0, 1];
+    let body_dims = [FlexDim::Shell2D, FlexDim::Solid3D];
+    let masses = [0.0, 0.0, 0.0, 0.02];
+    let radii = [0.001; 4];
+    let pinned_slide = |id| VertexAttachment::Pinned {
+        body_id: id,
+        parent_chain: vec![ParentJointSpec {
+            joint_id: id,
+            kind: ParentJointKind::Slide,
+        }],
+    };
+    let attachments = [
+        pinned_slide(0),
+        pinned_slide(1),
+        pinned_slide(2),
+        VertexAttachment::FreeWorld,
+    ];
+    let candidates = [ContactPair::VertexTriangle {
+        vertex: 3,
+        tri: [0, 1, 2],
+    }];
+    let cfg = IpcAlConfig {
+        omega_sq: 5.0e5_f64,
+        delta_cap_m: 0.001_f64,
+        detection_band_m: 0.003_f64,
+        condim: 3,
+        friction_coeff: 0.8_f64,
+        ..IpcAlConfig::default()
+    };
+
+    // First verify one-sided gating: tape normal is +Z (`(v1-v0) x (v2-v0) = +Z`), and block is
+    // on the `-Z` side (`n = (0,0,-1)` => `dot(n, nt) = -1`). So `IpcAdhesionSide::Pos` MUST NOT
+    // stick to the underside, whereas `IpcAdhesionSide::Neg` MUST stick and hoist the block!
+    let gravity_f = [[0.0; 3], [0.0; 3], [0.0; 3], [0.0, 0.0, -0.02 * 9.81]];
+    let pos_specs = [
+        IpcAdhesionBodySpec {
+            stress_pa: 500.0,
+            detachment_gap_m: 0.008,
+            side: IpcAdhesionSide::Pos, // wrong side!
+            priority: 0,
+        },
+        IpcAdhesionBodySpec::default(),
+    ];
+    let neg_specs = [
+        IpcAdhesionBodySpec {
+            stress_pa: 500.0,
+            detachment_gap_m: 0.008,
+            side: IpcAdhesionSide::Neg, // sticky underside!
+            priority: 0,
+        },
+        IpcAdhesionBodySpec::default(),
+    ];
+    let mut x_pos = x;
+    let mut v_pos = v;
+    let mut st_pos = IpcAlState::new(4);
+    let mut targets_pos = x_pos;
+    for step in 0..15 {
+        for q in 0..3 {
+            targets_pos[q][2] = z_touch + (step + 1) as f64 * 0.0005;
+        }
+        let params = IpcAlStepParams {
+            body_ids: &body_ids,
+            body_dims: &body_dims,
+            masses: &masses,
+            radii: &radii,
+            attachments: &attachments,
+            geoms: &[],
+            candidates: &candidates,
+            pinned_targets: Some(&targets_pos),
+            external_forces: Some(&gravity_f),
+            vertex_damping: 0.2,
+            rod_edges: &[],
+            rod_twist_damping: 0.0,
+            dt: 0.002,
+            config: &cfg,
+        };
+        let adh = IpcAdhesionConfig {
+            body_specs: &pos_specs,
+            geom_specs: &[],
+            vertex_dual_areas: &vareas,
+            shell_triangles: &tris,
+        };
+        let rep = step_al_ipc_with_adhesion(
+            &ZeroElasticModel,
+            &params,
+            Some(&adh),
+            &mut x_pos,
+            &mut v_pos,
+            &mut [],
+            &mut [],
+            &mut st_pos,
+        )
+        .expect("pos side step");
+        assert_eq!(rep.bonded_adhesive_pairs, 0, "Pos side must not stick on -Z face");
+    }
+    assert!(x_pos[3][2] < -0.002_f64, "unbonded block must fall under gravity");
+
+    // Now hoist with `IpcAdhesionSide::Neg`: block MUST rise with the tape against gravity!
+    let mut st_neg = IpcAlState::new(4);
+    let mut targets = x;
+    for step in 0..25 {
+        for q in 0..3 {
+            targets[q][2] = z_touch + (step + 1) as f64 * 0.0004;
+        }
+        let params = IpcAlStepParams {
+            body_ids: &body_ids,
+            body_dims: &body_dims,
+            masses: &masses,
+            radii: &radii,
+            attachments: &attachments,
+            geoms: &[],
+            candidates: &candidates,
+            pinned_targets: Some(&targets),
+            external_forces: Some(&gravity_f),
+            vertex_damping: 0.5,
+            rod_edges: &[],
+            rod_twist_damping: 0.0,
+            dt: 0.002,
+            config: &cfg,
+        };
+        let adh = IpcAdhesionConfig {
+            body_specs: &neg_specs,
+            geom_specs: &[],
+            vertex_dual_areas: &vareas,
+            shell_triangles: &tris,
+        };
+        step_al_ipc_with_adhesion(
+            &ZeroElasticModel,
+            &params,
+            Some(&adh),
+            &mut x,
+            &mut v,
+            &mut [],
+            &mut [],
+            &mut st_neg,
+        )
+        .expect("neg side lift");
+    }
+    assert!(
+        x[3][2] > 0.006_f64,
+        "sticky Neg underside must hoist 3D block upward against gravity, got z={}",
+        x[3][2]
+    );
+
+    // Coupled tangential shear cohesion check: while hanging in tension (`lambda == 0`, zero compression!),
+    // evaluate lagged friction with adhesion -> MUST generate nonzero tangential damping!
+    let adh = IpcAdhesionConfig {
+        body_specs: &neg_specs,
+        geom_specs: &[],
+        vertex_dual_areas: &vareas,
+        shell_triangles: &tris,
+    };
+    let pair_adh = build_pair_adhesion_params(
+        &st_neg.active_set,
+        &x,
+        &body_ids,
+        &body_dims,
+        &radii,
+        &st_neg.warm_start,
+        &adh,
+        &cfg,
+    );
+    let slip_vels = [[0.0; 3], [0.0; 3], [0.0; 3], [0.2, 0.0, 0.0]];
+    let vert_to_dof = [None, None, None, Some(0)];
+    let fric_with_adh = evaluate_lagged_friction_with_adhesion(
+        &st_neg.active_set,
+        &x,
+        &slip_vels,
+        &masses,
+        &radii,
+        &body_ids,
+        &body_dims,
+        &vert_to_dof,
+        3,
+        &[],
+        &[],
+        0.002,
+        &cfg,
+        Some(&pair_adh),
+    );
+    assert!(
+        fric_with_adh.vertex_forces[3][0] < -0.5_f64,
+        "adhesive bond under zero compression must still produce strong tangential shear resistance, got {:?}",
+        fric_with_adh.vertex_forces[3]
+    );
+}
+
+#[test]
+fn q1_9febe7c_aabb_closing_pruning_bit_identical_and_cached_params() {
+    let x = [
+        [0.0, 0.0, 0.0],
+        [0.05, 0.0, 0.0],
+        [0.0, 0.05, 0.0],
+        [0.01, 0.01, 0.002], // near triangle
+        [5.0, 5.0, 5.0],     // far away
+    ];
+    let dx = [[0.0; 3], [0.0; 3], [0.0; 3], [0.0, 0.0, -0.001], [0.0; 3]];
+    let radii = [0.001; 5];
+    let body_ids = [0, 0, 0, 1, 1];
+    let body_dims = [FlexDim::Shell2D, FlexDim::Solid3D];
+    let cfg = IpcAlConfig::default();
+    let all_cands = [
+        ContactPair::VertexTriangle {
+            vertex: 3,
+            tri: [0, 1, 2],
+        },
+        ContactPair::VertexTriangle {
+            vertex: 4,
+            tri: [0, 1, 2],
+        },
+    ];
+    let pruned = prune_flex_flex_candidates(&all_cands, &x, &dx, &radii, &body_ids, &body_dims, 0.0, &cfg);
+    assert_eq!(pruned.len(), 1, "far vertex-triangle candidate must be pruned by swept AABB");
+    assert_eq!(pruned[0], all_cands[0]);
+
+    // Verify step_al_ipc produces bit-for-bit identical positions & velocities with pruned vs full candidates!
+    let masses = [0.0, 0.0, 0.0, 0.05, 0.05];
+    let attachments = [
+        VertexAttachment::Pinned {
+            body_id: 0,
+            parent_chain: vec![],
+        },
+        VertexAttachment::Pinned {
+            body_id: 0,
+            parent_chain: vec![],
+        },
+        VertexAttachment::Pinned {
+            body_id: 0,
+            parent_chain: vec![],
+        },
+        VertexAttachment::FreeWorld,
+        VertexAttachment::FreeWorld,
+    ];
+    let mut x1 = x;
+    let mut v1 = [[0.0; 3], [0.0; 3], [0.0; 3], [0.0, 0.0, -0.8], [0.0; 3]];
+    let mut st1 = IpcAlState::new(5);
+    let p1 = IpcAlStepParams {
+        body_ids: &body_ids,
+        body_dims: &body_dims,
+        masses: &masses,
+        radii: &radii,
+        attachments: &attachments,
+        geoms: &[],
+        candidates: &all_cands,
+        pinned_targets: None,
+        external_forces: None,
+        vertex_damping: 0.0,
+        rod_edges: &[],
+        rod_twist_damping: 0.0,
+        dt: 0.002,
+        config: &cfg,
+    };
+    let mut x2 = x;
+    let mut v2 = v1;
+    let mut st2 = IpcAlState::new(5);
+    let p2 = IpcAlStepParams {
+        candidates: &pruned,
+        ..p1
+    };
+    step_al_ipc(&ZeroElasticModel, &p1, &mut x1, &mut v1, &mut [], &mut [], &mut st1).expect("full");
+    step_al_ipc(&ZeroElasticModel, &p2, &mut x2, &mut v2, &mut [], &mut [], &mut st2).expect("pruned");
+    for i in 0..5 {
+        for k in 0..3 {
+            assert_eq!(x1[i][k].to_bits(), x2[i][k].to_bits());
+            assert_eq!(v1[i][k].to_bits(), v2[i][k].to_bits());
+        }
+    }
+    assert!(st2.active_set[0].cached_mu > 0.0 && st2.active_set[0].cached_delta >= 0.0);
 }

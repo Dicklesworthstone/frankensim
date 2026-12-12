@@ -67,7 +67,7 @@ use fs_math::det;
 use fs_solver::precond::eisenstat_sgs::{
     DEFAULT_OMEGA, EisenstatSgs, EisenstatWorkspace, pcg_eisenstat_sgs,
 };
-use fs_sparse::Coo;
+pub use fs_sparse::{Coo, Csr};
 
 /// Machine-readable explicit `[M]` Moonshot no-claim disclosure string.
 pub const IPC_AL_NO_CLAIM_CONTRACT: &str = "fs-contact::ipc_al is an opt-in [M] Moonshot feature \
@@ -159,6 +159,89 @@ pub const SEAM_GAP_REL_TOL: f64 = 1.0e-6_f64;
 
 /// Minimum sign-normalized normal cosine for seam deduplication.
 pub const SEAM_NORMAL_DOT_MIN: f64 = 0.999_f64;
+
+/// Cohesive adhesion peak-force separation fraction `d_p = 0.25 * d_a` (MuJoCo `20a2a58`, `IPC_ADH_PEAK`).
+pub const IPC_ADH_PEAK: f64 = 0.25_f64;
+
+/// Minimum normal alignment cosine for one-sided 2D shell adhesion gating (`IPC_ADH_SIDE_COS`).
+pub const IPC_ADH_SIDE_COS: f64 = 0.2_f64;
+
+/// Minimum `|normal · face_normal|` cosine for 2D face-to-face self-adhesion (`IPC_ADH_SELF_COS`).
+pub const IPC_ADH_SELF_COS: f64 = 0.5_f64;
+
+/// Outer iteration cap when active cohesive adhesion is debonding (`IPC_ADH_OUTER_CAP`).
+pub const IPC_ADH_OUTER_CAP: usize = 64;
+
+/// One-sided or double-sided adhesion gating for 2D deformable shells (MuJoCo `20a2a58`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IpcAdhesionSide {
+    /// Both faces of a 2D shell are sticky (default).
+    #[default]
+    Both,
+    /// Only the positive-normal face (`+vnrm`) is sticky.
+    Pos,
+    /// Only the negative-normal face (`-vnrm`) is sticky.
+    Neg,
+}
+
+/// Per-body cohesive adhesion parameters for AL-IPC deformable flexes (`20a2a58`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IpcAdhesionBodySpec {
+    /// Peak normal cohesive stress `sigma >= 0` [Pa] (`F_max = sigma * A_v`).
+    pub stress_pa: f64,
+    /// Detachment separation `d_a` [m] (`<= 0` falls back to `2 * detection_band_m`).
+    pub detachment_gap_m: f64,
+    /// One-sided or double-sided sticky face gating for 2D shells.
+    pub side: IpcAdhesionSide,
+    /// Contact priority used for priority-respecting mixing against geoms and other flexes.
+    pub priority: i32,
+}
+
+impl Default for IpcAdhesionBodySpec {
+    fn default() -> Self {
+        Self {
+            stress_pa: 0.0_f64,
+            detachment_gap_m: 0.0_f64,
+            side: IpcAdhesionSide::Both,
+            priority: 0,
+        }
+    }
+}
+
+/// Per-geom cohesive adhesion parameters (MuJoCo `geom_adhesion`, `geom_gap`, `geom_priority`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct IpcAdhesionGeomSpec {
+    /// Peak per-vertex adhesive pull force `>= 0` [N].
+    pub force_n: f64,
+    /// Detachment separation `d_a` [m] (`<= 0` falls back to `2 * detection_band_m`).
+    pub detachment_gap_m: f64,
+    /// Contact priority (higher priority overrides lower; e.g. `priority > flex.priority`
+    /// with `force_n == 0` models a non-stick release liner).
+    pub priority: i32,
+}
+
+/// Optional per-step cohesive flex adhesion configuration (`20a2a58`, zero overhead when `None`).
+#[derive(Debug, Clone, Copy)]
+pub struct IpcAdhesionConfig<'a> {
+    /// Per-body cohesive parameters (aligned with `params.body_dims`).
+    pub body_specs: &'a [IpcAdhesionBodySpec],
+    /// Optional per-geom cohesive/priority parameters (aligned with `params.geoms`; empty = default 0).
+    pub geom_specs: &'a [IpcAdhesionGeomSpec],
+    /// Rest-configuration boundary dual area `A_v` [m^2] per vertex (from [`ipc_vertex_dual_areas`]).
+    pub vertex_dual_areas: &'a [f64],
+    /// 2D shell boundary triangles used to compute live area-weighted vertex normals `vnrm`
+    /// for one-sided (`Pos`/`Neg`) and self-adhesion (`IPC_ADH_SELF_COS`) gating.
+    pub shell_triangles: &'a [[usize; 3]],
+}
+
+/// Evaluated per-pair cohesive adhesion peak force `F_max` [N] and detachment range `d_a` [m].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PairAdhesionParams {
+    /// Cohesive peak force `F_max` [N] (`0.0` when pair is non-adhesive, unbonded, or gated off).
+    pub fmax_n: f64,
+    /// Cohesive detachment separation `d_a` [m] (`G_c_pair = 0.5 * fmax_n * da_m`).
+    pub da_m: f64,
+}
 
 /// Topological dimension of a deformable flex body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -430,6 +513,11 @@ pub struct IpcAlConfig {
     /// When `false` (default, matching MuJoCo `engine_ipc.c:292`), dual update uses `mu`;
     /// when `true`, dual update uses the decayed penalty `scale = 0.9^cexp * mu`.
     pub dual_uses_decayed_scale: bool,
+    /// Explicit opt-in `Estimate`-mode `mjc_advance` `g0 <= 0` skip (MuJoCo `9febe7c`).
+    ///
+    /// Default `false` preserves strict fail-closed [`IpcAlError::InitialInterpenetration`]
+    /// on any initially penetrating pair.
+    pub skip_initial_penetration_estimate: bool,
 }
 
 impl Default for IpcAlConfig {
@@ -455,6 +543,7 @@ impl Default for IpcAlConfig {
             pcg_tol: DEFAULT_PCG_TOL,
             pcg_max_iters: DEFAULT_PCG_MAX_ITERS,
             dual_uses_decayed_scale: false,
+            skip_initial_penetration_estimate: false,
         }
     }
 }
@@ -818,6 +907,10 @@ pub struct ActiveContactPair {
     ///
     /// Suppressed duplicates remain in the active set for CCD safety.
     pub dup_rep: Option<usize>,
+    /// Cached per-pair AL stiffness `mu = omega^2 * m_min` [N/m] (`9febe7c`; `0.0` = uncached).
+    pub cached_mu: f64,
+    /// Cached per-pair AL standoff `delta` [m] (`9febe7c`; `< 0.0` = uncached).
+    pub cached_delta: f64,
 }
 
 /// Evaluated unilateral barrier-free Augmented Lagrangian normal contact term.
@@ -1176,6 +1269,13 @@ pub struct IpcAlStepReport {
     pub total_pcg_iters: usize,
     /// Maximum absolute axial twist torque injected on any 1D rod edge [N*m].
     pub max_rod_twist_torque: f64,
+    /// Cohesive potential energy currently stored in stretched bonded adhesive pairs [J] (`20a2a58`).
+    pub adhesive_stored_energy_j: f64,
+    /// Cohesive fracture surface energy `sum 0.5 * F_max * d_a` booked for pairs that detached
+    /// (`s >= d_a`) during this step [J] (First-Law energy accounting receipt, `20a2a58`).
+    pub adhesive_fracture_energy_j: f64,
+    /// Number of active bonded cohesive adhesive pairs at step end (`20a2a58`).
+    pub bonded_adhesive_pairs: usize,
 }
 
 // ============================================================================
@@ -2294,7 +2394,11 @@ pub fn evaluate_al_normal_term(
     masses: &[f64],
     omega_sq: f64,
 ) -> AlNormalTerm {
-    let mu = pair_penalty_mu(con.pair, masses, omega_sq);
+    let mu = if con.cached_mu > 0.0_f64 {
+        con.cached_mu
+    } else {
+        pair_penalty_mu(con.pair, masses, omega_sq)
+    };
     let (scale, cexp) = decayed_penalty_scale(mu, con.age, con.engaged);
     let shift = if con.lambda != 0.0_f64 {
         con.lambda / mu
@@ -2557,7 +2661,11 @@ pub fn update_dual_multipliers(
             has_dup = true;
             continue;
         }
-        let standoff = pair_standoff(con.pair, radii, body_ids, body_dims, config);
+        let standoff = if con.cached_delta >= 0.0_f64 {
+            con.cached_delta
+        } else {
+            pair_standoff(con.pair, radii, body_ids, body_dims, config)
+        };
         let g_raw = con
             .lin
             .linearized_raw_gap(standoff, positions, ref_positions);
@@ -2566,7 +2674,11 @@ pub fn update_dual_multipliers(
             con.age = con.age.saturating_add(1);
             continue;
         }
-        let mu = pair_penalty_mu(con.pair, masses, config.omega_sq);
+        let mu = if con.cached_mu > 0.0_f64 {
+            con.cached_mu
+        } else {
+            pair_penalty_mu(con.pair, masses, config.omega_sq)
+        };
         let shift = if lam0 != 0.0_f64 { lam0 / mu } else { 0.0_f64 };
         if g_raw - shift > 0.0_f64 {
             con.lambda = 0.0_f64;
@@ -2663,7 +2775,12 @@ pub fn seed_lambda_from_vertices(
     if active_set.is_empty() || n_verts == 0 {
         return;
     }
-    let mut rem = warm_start.flexvert_lambda.clone();
+    // Clamp negative adhesive latches to 0 so tensile cohesion never seeds repulsive compression.
+    let mut rem: Vec<f64> = warm_start
+        .flexvert_lambda
+        .iter()
+        .map(|&lv| if lv > 0.0_f64 { lv } else { 0.0_f64 })
+        .collect();
     let mut wsum = vec![0.0_f64; n_verts];
     let mut engaged = vec![false; active_set.len()];
 
@@ -2843,6 +2960,8 @@ pub fn merge_active_set(
                 engaged: any_engaged,
                 lin: dummy_lin,
                 dup_rep: None,
+                cached_mu: 0.0_f64,
+                cached_delta: -1.0_f64,
             },
         );
     }
@@ -2999,7 +3118,7 @@ fn pair_rod_edges(pair: ContactPair, rod_edges: &[RodEdgeSpec]) -> [Option<RodEd
 /// Assemble lagged Coulomb friction forces, 1D DER rod axial twist torques, and
 /// PSD implicit damping rows (`DiscreteMetricFrictionBlock`) for all live resting
 /// pairs when `config.condim >= 3` and `config.friction_coeff > 0`.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn evaluate_lagged_friction(
     active_set: &[ActiveContactPair],
@@ -3016,6 +3135,44 @@ pub fn evaluate_lagged_friction(
     dt: f64,
     config: &IpcAlConfig,
 ) -> DiscreteMetricFrictionBlock {
+    evaluate_lagged_friction_with_adhesion(
+        active_set,
+        positions,
+        velocities,
+        masses,
+        radii,
+        body_ids,
+        body_dims,
+        vert_to_dof,
+        twist_dof_offset,
+        rod_edges,
+        rod_twist_vel,
+        dt,
+        config,
+        None,
+    )
+}
+
+/// Assemble lagged Coulomb friction + coupled cohesive tangential shear resistance
+/// at zero compressive normal load (MuJoCo `20a2a58`, `ipc_friction`).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[must_use]
+pub fn evaluate_lagged_friction_with_adhesion(
+    active_set: &[ActiveContactPair],
+    positions: &[[f64; 3]],
+    velocities: &[[f64; 3]],
+    masses: &[f64],
+    radii: &[f64],
+    body_ids: &[usize],
+    body_dims: &[FlexDim],
+    vert_to_dof: &[Option<usize>],
+    twist_dof_offset: usize,
+    rod_edges: &[RodEdgeSpec],
+    rod_twist_vel: &[f64],
+    dt: f64,
+    config: &IpcAlConfig,
+    pair_adhesion: Option<&[PairAdhesionParams]>,
+) -> DiscreteMetricFrictionBlock {
     let mut block = DiscreteMetricFrictionBlock {
         rows: Vec::new(),
         vertex_forces: vec![[0.0_f64; 3]; positions.len()],
@@ -3025,12 +3182,38 @@ pub fn evaluate_lagged_friction(
         return block;
     }
 
-    for con in active_set {
-        if con.dup_rep.is_some() || con.lambda <= 0.0_f64 || !con.lin.has_valid_normal() {
+    for (idx, con) in active_set.iter().enumerate() {
+        if con.dup_rep.is_some() || !con.lin.has_valid_normal() {
             continue;
         }
-        let delta = pair_standoff(con.pair, radii, body_ids, body_dims, config);
-        if con.lin.dist_m - delta > config.friction_rest_frac * delta {
+        let delta = if con.cached_delta >= 0.0_f64 {
+            con.cached_delta
+        } else {
+            pair_standoff(con.pair, radii, body_ids, body_dims, config)
+        };
+        let s0 = con.lin.dist_m - delta;
+        let mut fn_eff = if con.lambda > 0.0_f64 && s0 <= config.friction_rest_frac * delta {
+            con.lambda
+        } else {
+            0.0_f64
+        };
+        if let Some(adh_slice) = pair_adhesion
+            && let Some(ap) = adh_slice.get(idx)
+            && ap.fmax_n > 0.0_f64
+            && ap.da_m > MIN_GAP_NORMAL_NORM
+            && s0 < ap.da_m
+        {
+            let dp = IPC_ADH_PEAK * ap.da_m;
+            if dp > MIN_GAP_NORMAL_NORM && ap.da_m - dp > MIN_GAP_NORMAL_NORM {
+                let w_adh = if s0 <= dp {
+                    1.0_f64
+                } else {
+                    (ap.da_m - s0) / (ap.da_m - dp)
+                };
+                fn_eff += ap.fmax_n * w_adh;
+            }
+        }
+        if fn_eff <= 0.0_f64 {
             continue;
         }
         let nrm = con.lin.normal;
@@ -3060,10 +3243,15 @@ pub fn evaluate_lagged_friction(
         }
         let v_tan = vsub(v_rel, vscl(nrm, vdot(v_rel, nrm)));
         let speed = vnorm(v_tan);
-        let c_max = dt * pair_penalty_mu(con.pair, masses, config.omega_sq);
+        let mu_pair = if con.cached_mu > 0.0_f64 {
+            con.cached_mu
+        } else {
+            pair_penalty_mu(con.pair, masses, config.omega_sq)
+        };
+        let c_max = dt * mu_pair;
         let cf = lagged_friction_damping_coeff(
             config.friction_coeff,
-            con.lambda,
+            fn_eff,
             speed,
             config.friction_v_eps_mps,
             c_max,
@@ -3410,10 +3598,657 @@ pub fn ccd_advance(
 /// zero-extra-memory [`pcg_eisenstat_sgs`] for the inner SPD metric solves and
 /// FMA-safe conservative advancement CCD (`mjc_advance`) to keep every committed
 /// configuration strictly intersection-free (`g_min > 0`).
-#[allow(clippy::too_many_lines)]
 pub fn step_al_ipc<M: SmoothElasticModel>(
     model: &M,
     params: &IpcAlStepParams<'_>,
+    positions: &mut [[f64; 3]],
+    velocities: &mut [[f64; 3]],
+    rod_twist: &mut [f64],
+    rod_twist_vel: &mut [f64],
+    state: &mut IpcAlState,
+) -> Result<IpcAlStepReport, IpcAlError> {
+    step_al_ipc_with_adhesion(
+        model,
+        params,
+        None,
+        positions,
+        velocities,
+        rod_twist,
+        rod_twist_vel,
+        state,
+    )
+}
+
+/// Validate a cohesive detachment range `d_a` (falling back to `2 * g_hat` when `gap <= 0`).
+#[inline]
+#[must_use]
+pub fn ipc_valid_adhesion_range(gap_m: f64, g_hat_m: f64) -> f64 {
+    let da = if gap_m.is_finite() && gap_m > 0.0_f64 {
+        gap_m
+    } else {
+        2.0_f64 * g_hat_m
+    };
+    if !da.is_finite()
+        || da <= MIN_GAP_NORMAL_NORM
+        || IPC_ADH_PEAK * da <= MIN_GAP_NORMAL_NORM
+        || (1.0_f64 - IPC_ADH_PEAK) * da <= MIN_GAP_NORMAL_NORM
+    {
+        0.0_f64
+    } else {
+        da
+    }
+}
+
+/// Evaluate the `C^1` piecewise-quadratic cohesive potential energy (Fang et al. / MuJoCo `20a2a58`):
+///
+/// - `s <= 0`: `0`
+/// - `0 < s <= d_p`: `0.5 * (F_max / d_p) * s^2`
+/// - `d_p < s < d_a`: `0.5 * F_max * d_a - 0.5 * (F_max / (d_a - d_p)) * (d_a - s)^2`
+/// - `s >= d_a`: `G_c = 0.5 * F_max * d_a` (complete detachment fracture work)
+#[inline]
+#[must_use]
+pub fn ipc_adhesion_energy(s: f64, fmax: f64, da: f64) -> f64 {
+    if s <= 0.0_f64 || fmax <= 0.0_f64 || da <= MIN_GAP_NORMAL_NORM {
+        return 0.0_f64;
+    }
+    if s >= da {
+        return 0.5_f64 * fmax * da;
+    }
+    let dp = IPC_ADH_PEAK * da;
+    if dp <= MIN_GAP_NORMAL_NORM || da - dp <= MIN_GAP_NORMAL_NORM {
+        return 0.0_f64;
+    }
+    if s <= dp {
+        0.5_f64 * (fmax / dp) * (s * s)
+    } else {
+        let rem = da - s;
+        0.5_f64 * fmax * da - 0.5_f64 * (fmax / (da - dp)) * (rem * rem)
+    }
+}
+
+/// Evaluate the `C^1` cohesive traction force `f_adh = dE/ds >= 0` [N] and PSD Gauss--Newton
+/// stiffness `k_psd = max(d^2 E / ds^2, 0)` [N/m] (`0` on the softening branch `s > d_p`).
+#[inline]
+#[must_use]
+pub fn ipc_adhesion_force_and_stiffness(s: f64, fmax: f64, da: f64) -> (f64, f64) {
+    if s <= 0.0_f64 || s >= da || fmax <= 0.0_f64 || da <= MIN_GAP_NORMAL_NORM {
+        return (0.0_f64, 0.0_f64);
+    }
+    let dp = IPC_ADH_PEAK * da;
+    if dp <= MIN_GAP_NORMAL_NORM || da - dp <= MIN_GAP_NORMAL_NORM {
+        return (0.0_f64, 0.0_f64);
+    }
+    if s <= dp {
+        let k = fmax / dp;
+        (k * s, k)
+    } else {
+        (fmax * (da - s) / (da - dp), 0.0_f64)
+    }
+}
+
+/// Compute area-weighted unit vertex normals for 2D shells (MuJoCo `ipc_vertNormals`).
+#[must_use]
+pub fn compute_shell_vertex_normals(
+    positions: &[[f64; 3]],
+    shell_triangles: &[[usize; 3]],
+) -> Vec<[f64; 3]> {
+    let mut vnrm = vec![[0.0_f64; 3]; positions.len()];
+    for &[a, b, c] in shell_triangles {
+        if a < positions.len() && b < positions.len() && c < positions.len() {
+            let ab = vsub(positions[b], positions[a]);
+            let ac = vsub(positions[c], positions[a]);
+            let cr = vcross(ab, ac);
+            vnrm[a] = vadd(vnrm[a], cr);
+            vnrm[b] = vadd(vnrm[b], cr);
+            vnrm[c] = vadd(vnrm[c], cr);
+        }
+    }
+    for n in &mut vnrm {
+        let len = vnorm(*n);
+        if len > MIN_GAP_NORMAL_NORM {
+            *n = vscl(*n, 1.0_f64 / len);
+        } else {
+            *n = [0.0_f64; 3];
+        }
+    }
+    vnrm
+}
+
+/// Prune flex-flex candidate pairs early using swept AABB overlap and closing-bound
+/// rejection before exact distance queries (MuJoCo `9febe7c` `addCandFF`).
+///
+/// Flex-geom pairs and pairs involving vertices with travel exceeding their separation
+/// are always retained so the pruned set yields bit-for-bit identical active contacts.
+#[must_use]
+pub fn prune_flex_flex_candidates(
+    candidates: &[ContactPair],
+    positions: &[[f64; 3]],
+    displacements: &[[f64; 3]],
+    radii: &[f64],
+    body_ids: &[usize],
+    body_dims: &[FlexDim],
+    extra_reach_m: f64,
+    config: &IpcAlConfig,
+) -> Vec<ContactPair> {
+    let reach_pad = config.detection_band_m + extra_reach_m.max(0.0_f64);
+    let mut kept = Vec::with_capacity(candidates.len());
+    for &pair in candidates {
+        match pair {
+            ContactPair::VertexTriangle { vertex, tri } => {
+                let standoff = pair_standoff(pair, radii, body_ids, body_dims, config);
+                let pad = standoff + reach_pad;
+                let pv = positions[vertex];
+                let dv = displacements[vertex];
+                let a = positions[tri[0]];
+                let b = positions[tri[1]];
+                let c = positions[tri[2]];
+                let da = displacements[tri[0]];
+                let db = displacements[tri[1]];
+                let dc = displacements[tri[2]];
+                let mut separated = false;
+                for k in 0..3 {
+                    let v_lo = pv[k].min(pv[k] + dv[k]) - pad;
+                    let v_hi = pv[k].max(pv[k] + dv[k]) + pad;
+                    let t_lo = a[k]
+                        .min(a[k] + da[k])
+                        .min(b[k].min(b[k] + db[k]))
+                        .min(c[k].min(c[k] + dc[k]));
+                    let t_hi = a[k]
+                        .max(a[k] + da[k])
+                        .max(b[k].max(b[k] + db[k]))
+                        .max(c[k].max(c[k] + dc[k]));
+                    if v_hi < t_lo || t_hi < v_lo {
+                        separated = true;
+                        break;
+                    }
+                }
+                if !separated {
+                    kept.push(pair);
+                }
+            }
+            ContactPair::EdgeEdge { edge_a, edge_b } => {
+                let standoff = pair_standoff(pair, radii, body_ids, body_dims, config);
+                let pad = standoff + reach_pad;
+                let a0 = positions[edge_a[0]];
+                let a1 = positions[edge_a[1]];
+                let b0 = positions[edge_b[0]];
+                let b1 = positions[edge_b[1]];
+                let da0 = displacements[edge_a[0]];
+                let da1 = displacements[edge_a[1]];
+                let db0 = displacements[edge_b[0]];
+                let db1 = displacements[edge_b[1]];
+                let mut separated = false;
+                for k in 0..3 {
+                    let a_lo = a0[k].min(a0[k] + da0[k]).min(a1[k].min(a1[k] + da1[k])) - pad;
+                    let a_hi = a0[k].max(a0[k] + da0[k]).max(a1[k].max(a1[k] + da1[k])) + pad;
+                    let b_lo = b0[k].min(b0[k] + db0[k]).min(b1[k].min(b1[k] + db1[k]));
+                    let b_hi = b0[k].max(b0[k] + db0[k]).max(b1[k].max(b1[k] + db1[k]));
+                    if a_hi < b_lo || b_hi < a_lo {
+                        separated = true;
+                        break;
+                    }
+                }
+                if !separated {
+                    kept.push(pair);
+                }
+            }
+            _ => kept.push(pair),
+        }
+    }
+    kept
+}
+
+/// Populate cached `mu` and `delta` on every active pair (`9febe7c` active-set caching).
+pub fn refresh_cached_pair_params(
+    active_set: &mut [ActiveContactPair],
+    masses: &[f64],
+    radii: &[f64],
+    body_ids: &[usize],
+    body_dims: &[FlexDim],
+    config: &IpcAlConfig,
+) {
+    for con in active_set.iter_mut() {
+        con.cached_mu = pair_penalty_mu(con.pair, masses, config.omega_sq);
+        con.cached_delta = pair_standoff(con.pair, radii, body_ids, body_dims, config);
+    }
+}
+
+fn ipc_adh_pair_bonded(
+    pair: ContactPair,
+    lam: f64,
+    s0: f64,
+    delta: f64,
+    warm_lambda: &[f64],
+) -> bool {
+    if lam > 0.0_f64 || s0 <= 1.0e-6_f64 * delta.max(MIN_GAP_NORMAL_NORM) {
+        return true;
+    }
+    match pair {
+        ContactPair::VertexGeom { vertex, .. } => {
+            warm_lambda.get(vertex).copied().unwrap_or(0.0_f64) != 0.0_f64
+        }
+        ContactPair::VertexTriangle { vertex, tri } => {
+            if warm_lambda.get(vertex).copied().unwrap_or(0.0_f64) == 0.0_f64 {
+                return false;
+            }
+            tri.iter()
+                .any(|&tv| warm_lambda.get(tv).copied().unwrap_or(0.0_f64) != 0.0_f64)
+        }
+        _ => false,
+    }
+}
+
+/// Compute per-pair cohesive adhesion `(F_max, d_a)` matching MuJoCo `20a2a58`
+/// (`ipc_buildAdhParams`): multiplier-gated bonding (zero pull before touch),
+/// priority mixing, one-sided normal-dot gating (`IPC_ADH_SIDE_COS = 0.2`),
+/// self-adhesion face-alignment filter (`IPC_ADH_SELF_COS = 0.5`), and closest-triangle
+/// winner selection per `(vertex, target_body)`.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[must_use]
+pub fn build_pair_adhesion_params(
+    active_set: &[ActiveContactPair],
+    positions: &[[f64; 3]],
+    body_ids: &[usize],
+    body_dims: &[FlexDim],
+    radii: &[f64],
+    warm_start: &IpcAlWarmStart,
+    adhesion: &IpcAdhesionConfig<'_>,
+    config: &IpcAlConfig,
+) -> Vec<PairAdhesionParams> {
+    let mut out = vec![PairAdhesionParams::default(); active_set.len()];
+    if active_set.is_empty() || adhesion.body_specs.is_empty() {
+        return out;
+    }
+    let vnrm = compute_shell_vertex_normals(positions, adhesion.shell_triangles);
+    let mut best_vt: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+
+    for (c, con) in active_set.iter().enumerate() {
+        if con.dup_rep.is_some() || !con.lin.has_valid_normal() {
+            continue;
+        }
+        let delta = if con.cached_delta >= 0.0_f64 {
+            con.cached_delta
+        } else {
+            pair_standoff(con.pair, radii, body_ids, body_dims, config)
+        };
+        let s0 = con.lin.dist_m - delta;
+        match con.pair {
+            ContactPair::VertexGeom { vertex, geom } => {
+                let bid = body_ids[vertex];
+                let bspec = adhesion.body_specs.get(bid).copied().unwrap_or_default();
+                let gspec = adhesion.geom_specs.get(geom).copied().unwrap_or_default();
+                let p_f = bspec.priority;
+                let p_g = gspec.priority;
+
+                let mut f_flex = 0.0_f64;
+                let da_f = if bspec.stress_pa.is_finite() && bspec.stress_pa > 0.0_f64 {
+                    ipc_valid_adhesion_range(bspec.detachment_gap_m, config.detection_band_m)
+                } else {
+                    0.0_f64
+                };
+                if p_f >= p_g && bspec.stress_pa > 0.0_f64 && da_f > MIN_GAP_NORMAL_NORM {
+                    let area = adhesion
+                        .vertex_dual_areas
+                        .get(vertex)
+                        .copied()
+                        .unwrap_or(0.0_f64);
+                    if area > 0.0_f64 {
+                        let side_ok = if bspec.side != IpcAdhesionSide::Both
+                            && body_dims[bid] == FlexDim::Shell2D
+                        {
+                            let sgn = if bspec.side == IpcAdhesionSide::Pos {
+                                1.0_f64
+                            } else {
+                                -1.0_f64
+                            };
+                            let dot = -vdot(con.lin.normal, vnrm[vertex]);
+                            sgn * dot > IPC_ADH_SIDE_COS
+                        } else {
+                            true
+                        };
+                        if side_ok {
+                            f_flex = bspec.stress_pa * area;
+                        }
+                    }
+                }
+
+                let mut f_geom = 0.0_f64;
+                let mut da_g = 0.0_f64;
+                if p_g >= p_f && gspec.force_n.is_finite() && gspec.force_n > 0.0_f64 {
+                    da_g = ipc_valid_adhesion_range(gspec.detachment_gap_m, config.detection_band_m);
+                    if da_g > MIN_GAP_NORMAL_NORM {
+                        f_geom = gspec.force_n;
+                    }
+                }
+
+                let (fmax, da) = if p_g > p_f {
+                    (f_geom, da_g)
+                } else if p_f > p_g {
+                    (f_flex, da_f)
+                } else {
+                    let mut d_mix = 0.0_f64;
+                    if f_flex > 0.0_f64 && da_f > d_mix {
+                        d_mix = da_f;
+                    }
+                    if f_geom > 0.0_f64 && da_g > d_mix {
+                        d_mix = da_g;
+                    }
+                    (f_flex + f_geom, d_mix)
+                };
+                if !(fmax.is_finite() && fmax > 0.0_f64 && da > MIN_GAP_NORMAL_NORM && s0 < da) {
+                    continue;
+                }
+                if !ipc_adh_pair_bonded(
+                    con.pair,
+                    con.lambda,
+                    s0,
+                    delta,
+                    &warm_start.flexvert_lambda,
+                ) {
+                    continue;
+                }
+                let dp = IPC_ADH_PEAK * da;
+                if dp <= MIN_GAP_NORMAL_NORM
+                    || da - dp <= MIN_GAP_NORMAL_NORM
+                    || !(fmax / dp).is_finite()
+                    || !(fmax / (da - dp)).is_finite()
+                {
+                    continue;
+                }
+                out[c] = PairAdhesionParams {
+                    fmax_n: fmax,
+                    da_m: da,
+                };
+            }
+            ContactPair::VertexTriangle { vertex, tri } => {
+                let b1 = body_ids[vertex];
+                let b2 = body_ids[tri[0]];
+                let sp1 = adhesion.body_specs.get(b1).copied().unwrap_or_default();
+                let sp2 = adhesion.body_specs.get(b2).copied().unwrap_or_default();
+                let da1 = if sp1.stress_pa.is_finite() && sp1.stress_pa > 0.0_f64 {
+                    ipc_valid_adhesion_range(sp1.detachment_gap_m, config.detection_band_m)
+                } else {
+                    0.0_f64
+                };
+                let da2 = if sp2.stress_pa.is_finite() && sp2.stress_pa > 0.0_f64 {
+                    ipc_valid_adhesion_range(sp2.detachment_gap_m, config.detection_band_m)
+                } else {
+                    0.0_f64
+                };
+                let mut s1 = if sp1.priority >= sp2.priority && da1 > MIN_GAP_NORMAL_NORM {
+                    sp1.stress_pa.max(0.0_f64)
+                } else {
+                    0.0_f64
+                };
+                let mut s2 = if sp2.priority >= sp1.priority && da2 > MIN_GAP_NORMAL_NORM {
+                    sp2.stress_pa.max(0.0_f64)
+                } else {
+                    0.0_f64
+                };
+                if s1 <= 0.0_f64 && s2 <= 0.0_f64 {
+                    continue;
+                }
+                let da_max = (if s1 > 0.0_f64 { da1 } else { 0.0_f64 })
+                    .max(if s2 > 0.0_f64 { da2 } else { 0.0_f64 });
+                if da_max <= MIN_GAP_NORMAL_NORM
+                    || s0 >= da_max
+                    || !ipc_adh_pair_bonded(
+                        con.pair,
+                        con.lambda,
+                        s0,
+                        delta,
+                        &warm_start.flexvert_lambda,
+                    )
+                {
+                    continue;
+                }
+                let ab = vsub(positions[tri[1]], positions[tri[0]]);
+                let ac = vsub(positions[tri[2]], positions[tri[0]]);
+                let cr = vcross(ab, ac);
+                let nnorm = vnorm(cr);
+                if nnorm < MIN_GAP_NORMAL_NORM {
+                    continue;
+                }
+                let nt = vscl(cr, 1.0_f64 / nnorm);
+                let varea = adhesion
+                    .vertex_dual_areas
+                    .get(vertex)
+                    .copied()
+                    .unwrap_or(0.0_f64);
+                let area = (0.5_f64 * varea).min(0.5_f64 * nnorm);
+                if area <= 0.0_f64 {
+                    continue;
+                }
+                if b1 == b2 && body_dims[b1] == FlexDim::Shell2D {
+                    if vdot(con.lin.normal, nt).abs() <= IPC_ADH_SELF_COS
+                        || vdot(con.lin.normal, vnrm[vertex]).abs() <= IPC_ADH_SELF_COS
+                    {
+                        continue;
+                    }
+                }
+                if s1 > 0.0_f64
+                    && sp1.side != IpcAdhesionSide::Both
+                    && body_dims[b1] == FlexDim::Shell2D
+                {
+                    let sgn1 = if sp1.side == IpcAdhesionSide::Pos {
+                        1.0_f64
+                    } else {
+                        -1.0_f64
+                    };
+                    if sgn1 * (-vdot(con.lin.normal, vnrm[vertex])) <= IPC_ADH_SIDE_COS {
+                        s1 = 0.0_f64;
+                    }
+                }
+                if s2 > 0.0_f64
+                    && sp2.side != IpcAdhesionSide::Both
+                    && body_dims[b2] == FlexDim::Shell2D
+                {
+                    let sgn2 = if sp2.side == IpcAdhesionSide::Pos {
+                        1.0_f64
+                    } else {
+                        -1.0_f64
+                    };
+                    if sgn2 * vdot(con.lin.normal, nt) <= IPC_ADH_SIDE_COS {
+                        s2 = 0.0_f64;
+                    }
+                }
+                let (sigma, da) = if s1 > s2 || (s1 == s2 && da1 >= da2) {
+                    (s1, da1)
+                } else {
+                    (s2, da2)
+                };
+                if !(sigma.is_finite() && sigma > 0.0_f64 && da > MIN_GAP_NORMAL_NORM && s0 < da) {
+                    continue;
+                }
+                let fmax = sigma * area;
+                let dp = IPC_ADH_PEAK * da;
+                if !(fmax.is_finite()
+                    && fmax > 0.0_f64
+                    && dp > MIN_GAP_NORMAL_NORM
+                    && da - dp > MIN_GAP_NORMAL_NORM
+                    && (fmax / dp).is_finite()
+                    && (fmax / (da - dp)).is_finite())
+                {
+                    continue;
+                }
+                let key = (vertex, b2);
+                if let Some(&prev) = best_vt.get(&key) {
+                    if con.lin.dist_m < active_set[prev].lin.dist_m {
+                        out[prev] = PairAdhesionParams::default();
+                        best_vt.insert(key, c);
+                        out[c] = PairAdhesionParams {
+                            fmax_n: fmax,
+                            da_m: da,
+                        };
+                    }
+                } else {
+                    best_vt.insert(key, c);
+                    out[c] = PairAdhesionParams {
+                        fmax_n: fmax,
+                        da_m: da,
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_dual_multipliers_with_adhesion(
+    active_set: &mut [ActiveContactPair],
+    positions: &[[f64; 3]],
+    ref_positions: &[[f64; 3]],
+    masses: &[f64],
+    radii: &[f64],
+    body_ids: &[usize],
+    body_dims: &[FlexDim],
+    config: &IpcAlConfig,
+    pair_adhesion: Option<&[PairAdhesionParams]>,
+    warm_start: &mut IpcAlWarmStart,
+) -> (f64, f64, usize) {
+    let mut has_dup = false;
+    for (idx, con) in active_set.iter_mut().enumerate() {
+        if con.dup_rep.is_some() {
+            con.lambda = 0.0_f64;
+            has_dup = true;
+            continue;
+        }
+        let standoff = if con.cached_delta >= 0.0_f64 {
+            con.cached_delta
+        } else {
+            pair_standoff(con.pair, radii, body_ids, body_dims, config)
+        };
+        let g_raw = con
+            .lin
+            .linearized_raw_gap(standoff, positions, ref_positions);
+        let lam0 = con.lambda;
+        if lam0 == 0.0_f64 && g_raw > 0.0_f64 {
+            let keep_adh = pair_adhesion
+                .and_then(|s| s.get(idx))
+                .is_some_and(|ap| ap.fmax_n > 0.0_f64 && g_raw < ap.da_m);
+            if keep_adh {
+                con.age = 0;
+            } else {
+                con.age = con.age.saturating_add(1);
+            }
+            continue;
+        }
+        let mu = if con.cached_mu > 0.0_f64 {
+            con.cached_mu
+        } else {
+            pair_penalty_mu(con.pair, masses, config.omega_sq)
+        };
+        let shift = if lam0 != 0.0_f64 { lam0 / mu } else { 0.0_f64 };
+        if g_raw - shift > 0.0_f64 {
+            con.lambda = 0.0_f64;
+            let keep_adh = pair_adhesion
+                .and_then(|s| s.get(idx))
+                .is_some_and(|ap| ap.fmax_n > 0.0_f64 && g_raw < ap.da_m);
+            if keep_adh {
+                con.age = 0;
+            } else {
+                con.age = con.age.saturating_add(1);
+            }
+        } else {
+            let step_mu = if config.dual_uses_decayed_scale {
+                decayed_penalty_scale(mu, con.age, con.engaged).0
+            } else {
+                mu
+            };
+            con.lambda = (lam0 - step_mu * g_raw).max(0.0_f64);
+            let keep_engaged =
+                (con.engaged && con.age > 0) || (!con.engaged && con.age <= 5 && con.age > 0);
+            con.engaged = keep_engaged || lam0 > 0.0_f64;
+            con.age = 0;
+        }
+    }
+
+    sink_vertex_warmstart(active_set, warm_start);
+
+    // Record active tensile adhesive traction as a negative per-vertex multiplier when not under
+    // compression; detached pairs (s >= d_a) leave pal == 0 so approaching pairs never snap over air.
+    let mut stored_energy_j = 0.0_f64;
+    let mut fracture_energy_j = 0.0_f64;
+    let mut bonded_pairs = 0_usize;
+    if let Some(adh_slice) = pair_adhesion {
+        for (idx, con) in active_set.iter().enumerate() {
+            let Some(ap) = adh_slice.get(idx) else {
+                continue;
+            };
+            if con.dup_rep.is_some() || ap.fmax_n <= 0.0_f64 || ap.da_m <= MIN_GAP_NORMAL_NORM {
+                continue;
+            }
+            let standoff = if con.cached_delta >= 0.0_f64 {
+                con.cached_delta
+            } else {
+                pair_standoff(con.pair, radii, body_ids, body_dims, config)
+            };
+            let s = con
+                .lin
+                .linearized_raw_gap(standoff, positions, ref_positions);
+            if s >= ap.da_m {
+                fracture_energy_j += 0.5_f64 * ap.fmax_n * ap.da_m;
+                continue;
+            }
+            bonded_pairs += 1;
+            stored_energy_j += ipc_adhesion_energy(s, ap.fmax_n, ap.da_m);
+            if con.lambda > 0.0_f64 {
+                continue;
+            }
+            let fadh = if s <= 0.0_f64 {
+                MIN_GAP_NORMAL_NORM
+            } else {
+                ipc_adhesion_force_and_stiffness(s, ap.fmax_n, ap.da_m).0
+            };
+            if fadh <= 0.0_f64 {
+                continue;
+            }
+            for p in 0..con.lin.n_verts {
+                let v = con.lin.verts[p];
+                if warm_start.flexvert_lambda[v] <= 0.0_f64 {
+                    warm_start.flexvert_lambda[v] -= fadh * con.lin.weights[p].abs();
+                }
+            }
+        }
+    }
+
+    if has_dup {
+        let n = active_set.len();
+        let mut group_counts = vec![1_usize; n];
+        for con in active_set.iter() {
+            if let Some(rep) = con.dup_rep {
+                group_counts[rep] += 1;
+            }
+        }
+        for (idx, con) in active_set.iter_mut().enumerate() {
+            if con.dup_rep.is_none() && group_counts[idx] > 1 && con.lambda > 0.0_f64 {
+                con.lambda /= group_counts[idx] as f64;
+            }
+        }
+        for idx in 0..n {
+            if let Some(rep) = active_set[idx].dup_rep {
+                let rep_lam = active_set[rep].lambda.max(0.0_f64);
+                let rep_age = active_set[rep].age;
+                let rep_eng = active_set[rep].engaged;
+                active_set[idx].lambda = rep_lam;
+                active_set[idx].age = rep_age;
+                active_set[idx].engaged = rep_eng;
+                active_set[idx].dup_rep = None;
+            }
+        }
+    }
+    (stored_energy_j, fracture_energy_j, bonded_pairs)
+}
+
+/// Advance one implicit time step of barrier-free Augmented Lagrangian IPC with
+/// optional multiplier-gated `C^1` cohesive flex adhesion (MuJoCo `20a2a58`, `Q1`).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn step_al_ipc_with_adhesion<M: SmoothElasticModel>(
+    model: &M,
+    params: &IpcAlStepParams<'_>,
+    adhesion: Option<&IpcAdhesionConfig<'_>>,
     positions: &mut [[f64; 3]],
     velocities: &mut [[f64; 3]],
     rod_twist: &mut [f64],
@@ -3438,12 +4273,39 @@ pub fn step_al_ipc<M: SmoothElasticModel>(
         &state.warm_start,
         cfg,
     )?;
+    refresh_cached_pair_params(
+        &mut state.active_set,
+        params.masses,
+        params.radii,
+        params.body_ids,
+        params.body_dims,
+        cfg,
+    );
 
     // Build canonical deduplicated CCD guard list covering both active set and candidates.
-    let ccd_pairs = collect_ccd_pairs(&state.active_set, params.candidates);
+    let mut ccd_pairs = collect_ccd_pairs(&state.active_set, params.candidates);
 
-    // Check initial gap strictly > 0 before taking any step.
-    verify_initial_gaps(&ccd_pairs, positions, params)?;
+    // Check initial gap strictly > 0 before taking any step (or skip g0 <= 0 only under
+    // explicit `Estimate`-mode opt-in `skip_initial_penetration_estimate`).
+    if cfg.skip_initial_penetration_estimate {
+        let mut safe_pairs = Vec::with_capacity(ccd_pairs.len());
+        for &pair in &ccd_pairs {
+            let lin = evaluate_pair_gap(pair, positions, params.geoms)?;
+            let standoff = pair_ccd_standoff(
+                pair,
+                params.radii,
+                params.body_ids,
+                params.body_dims,
+                cfg.ccd_gap_mode,
+            );
+            if lin.dist_m - standoff > 0.0_f64 {
+                safe_pairs.push(pair);
+            }
+        }
+        ccd_pairs = safe_pairs;
+    } else {
+        verify_initial_gaps(&ccd_pairs, positions, params)?;
+    }
 
     // Linearize active set at x_n, deduplicate seams, warm-start from per-vertex lambda.
     linearize_active_set(&mut state.active_set, positions, params.geoms)?;
@@ -3458,8 +4320,21 @@ pub fn step_al_ipc<M: SmoothElasticModel>(
         cfg,
     );
 
-    // Assemble lagged Coulomb friction once at step start (including 1D rod twist rows).
-    let friction = evaluate_lagged_friction(
+    let init_pair_adh = adhesion.map(|adh| {
+        build_pair_adhesion_params(
+            &state.active_set,
+            positions,
+            params.body_ids,
+            params.body_dims,
+            params.radii,
+            &state.warm_start,
+            adh,
+            cfg,
+        )
+    });
+
+    // Assemble lagged Coulomb friction + coupled shear cohesion once at step start.
+    let friction = evaluate_lagged_friction_with_adhesion(
         &state.active_set,
         positions,
         velocities,
@@ -3473,6 +4348,7 @@ pub fn step_al_ipc<M: SmoothElasticModel>(
         rod_twist_vel,
         params.dt,
         cfg,
+        init_pair_adh.as_deref(),
     );
     let max_rod_twist_torque = friction
         .rod_twist_torques
@@ -3495,12 +4371,41 @@ pub fn step_al_ipc<M: SmoothElasticModel>(
     let mut ccd_min_alpha = 1.0_f64;
     let mut deduped_duplicates = 0_usize;
     let mut converged = false;
+    let mut adhesive_stored_energy_j = 0.0_f64;
+    let mut adhesive_fracture_energy_j = 0.0_f64;
+    let mut bonded_adhesive_pairs = 0_usize;
 
-    for outer in 0..cfg.max_outer_iters {
+    let max_outer = if adhesion.is_some() {
+        cfg.max_outer_iters.max(IPC_ADH_OUTER_CAP)
+    } else {
+        cfg.max_outer_iters
+    };
+
+    for outer in 0..max_outer {
         outer_iters = outer + 1;
         linearize_active_set(&mut state.active_set, &x_free, params.geoms)?;
         let dedup = deduplicate_seam_pairs(&mut state.active_set, params.masses, cfg.omega_sq);
         deduped_duplicates = dedup.duplicate_count;
+
+        let pair_adh = adhesion.map(|adh| {
+            build_pair_adhesion_params(
+                &state.active_set,
+                &x_free,
+                params.body_ids,
+                params.body_dims,
+                params.radii,
+                &state.warm_start,
+                adh,
+                cfg,
+            )
+        });
+        let min_adh_da = pair_adh
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .filter(|ap| ap.fmax_n > 0.0_f64 && ap.da_m > 0.0_f64)
+            .map(|ap| ap.da_m)
+            .fold(f64::INFINITY, f64::min);
 
         let pcg_iters = if total_dofs > 0 {
             assemble_and_solve_inner(
@@ -3516,6 +4421,7 @@ pub fn step_al_ipc<M: SmoothElasticModel>(
                 &vert_to_dof,
                 twist_offset,
                 &state.active_set,
+                pair_adh.as_deref(),
                 &friction,
                 &mut disp_free,
                 &mut grad,
@@ -3553,7 +4459,7 @@ pub fn step_al_ipc<M: SmoothElasticModel>(
             }
         }
 
-        update_dual_multipliers(
+        let (stored_e, frac_e, bonded_cnt) = update_dual_multipliers_with_adhesion(
             &mut state.active_set,
             &x_free,
             &x_prev,
@@ -3562,8 +4468,12 @@ pub fn step_al_ipc<M: SmoothElasticModel>(
             params.body_ids,
             params.body_dims,
             cfg,
+            pair_adh.as_deref(),
             &mut state.warm_start,
         );
+        adhesive_stored_energy_j = stored_e;
+        adhesive_fracture_energy_j += frac_e;
+        bonded_adhesive_pairs = bonded_cnt;
 
         let max_step = step_dofs
             .iter()
@@ -3571,9 +4481,15 @@ pub fn step_al_ipc<M: SmoothElasticModel>(
             .map(|s| s.abs())
             .fold(0.0_f64, f64::max);
         let max_pin_rem = max_pinned_residual(params, &x_free);
+        let eff_vel_tol = if min_adh_da.is_finite() {
+            cfg.vel_conv_tol_mps
+                .min((0.02_f64 * min_adh_da / params.dt).max(1.0e-4_f64))
+        } else {
+            cfg.vel_conv_tol_mps
+        };
         if alpha >= 1.0_f64
-            && max_step <= cfg.vel_conv_tol_mps * params.dt
-            && max_pin_rem <= cfg.vel_conv_tol_mps * params.dt
+            && max_step <= eff_vel_tol * params.dt
+            && max_pin_rem <= eff_vel_tol * params.dt
         {
             converged = true;
             break;
@@ -3606,6 +4522,9 @@ pub fn step_al_ipc<M: SmoothElasticModel>(
         total_lambda,
         total_pcg_iters,
         max_rod_twist_torque,
+        adhesive_stored_energy_j,
+        adhesive_fracture_energy_j,
+        bonded_adhesive_pairs,
     })
 }
 
@@ -3804,6 +4723,7 @@ fn assemble_and_solve_inner<M: SmoothElasticModel>(
     vert_to_dof: &[Option<usize>],
     twist_offset: usize,
     active_set: &[ActiveContactPair],
+    pair_adhesion: Option<&[PairAdhesionParams]>,
     friction: &DiscreteMetricFrictionBlock,
     disp_free: &mut [f64],
     grad: &mut [f64],
@@ -3876,21 +4796,95 @@ fn assemble_and_solve_inner<M: SmoothElasticModel>(
     // Lagged Coulomb friction (including 1D DER rod axial twist lever-arm coupling).
     friction.accumulate_position_step_system(dt, disp_free, grad, &mut coo);
 
-    // Active unilateral barrier-free Augmented Lagrangian normal contact terms.
-    for con in active_set {
+    // Active unilateral barrier-free Augmented Lagrangian normal contact + cohesive adhesion terms.
+    // Snapshot the smooth gradient before injecting contact terms so loaded pairs that slightly
+    // overshot `g = lambda / mu` stay active when the smooth predictor pushes back into the wall
+    // (MuJoCo `engine_ipc.c:3209`, `rbase + dtil < 0`), preventing 2-cycle dual chatter.
+    let smooth_grad = grad.to_vec();
+    for (idx, con) in active_set.iter().enumerate() {
         if con.dup_rep.is_some() {
             continue;
         }
-        let standoff = pair_standoff(
-            con.pair,
-            params.radii,
-            params.body_ids,
-            params.body_dims,
-            params.config,
-        );
+        let standoff = if con.cached_delta >= 0.0_f64 {
+            con.cached_delta
+        } else {
+            pair_standoff(
+                con.pair,
+                params.radii,
+                params.body_ids,
+                params.body_dims,
+                params.config,
+            )
+        };
         let g_raw = con.lin.dist_m - standoff;
-        let term = evaluate_al_normal_term(con, g_raw, params.masses, params.config.omega_sq);
+        let mut term = evaluate_al_normal_term(con, g_raw, params.masses, params.config.omega_sq);
+        if !term.active && con.lambda > 0.0_f64 && con.lin.has_valid_normal() {
+            let mut d_smooth = 0.0_f64;
+            for p in 0..con.lin.n_verts {
+                let v = con.lin.verts[p];
+                let Some(base) = vert_to_dof[v] else {
+                    continue;
+                };
+                let h_diag = params.masses[v] * inv_dt2 + params.vertex_damping * inv_dt;
+                if h_diag > 0.0_f64 {
+                    let dx_p = [
+                        -smooth_grad[base] / h_diag,
+                        -smooth_grad[base + 1] / h_diag,
+                        -smooth_grad[base + 2] / h_diag,
+                    ];
+                    d_smooth += con.lin.weights[p] * vdot(con.lin.normal, dx_p);
+                }
+            }
+            if term.dd + d_smooth < 0.0_f64 {
+                term.active = true;
+            }
+        }
         term.accumulate_free_system(vert_to_dof, grad, &mut coo);
+
+        // Cohesive C^1 piecewise-quadratic adhesion gradient (+f_adh * grad(s)) and
+        // PSD Gauss-Newton Hessian (k_psd * grad(s) * grad(s)^T, clamped to 0 on softening branch).
+        // Evaluate linearized separation at `x_eval` so moving pinned targets immediately pull
+        // bonded free vertices on outer == 0 (MuJoCo `engine_ipc.c:3216`, `s0 + dtil > 0`).
+        let s_adh = con.lin.linearized_raw_gap(standoff, x_eval, x_free);
+        if let Some(adh_slice) = pair_adhesion
+            && let Some(ap) = adh_slice.get(idx)
+            && ap.fmax_n > 0.0_f64
+            && con.lin.has_valid_normal()
+            && s_adh > 0.0_f64
+            && s_adh < ap.da_m
+        {
+            let (f_adh, k_psd) = ipc_adhesion_force_and_stiffness(s_adh, ap.fmax_n, ap.da_m);
+            if f_adh > 0.0_f64 {
+                let mut dofs = [0_usize; 12];
+                let mut gvals = [0.0_f64; 12];
+                let mut len = 0_usize;
+                for p in 0..con.lin.n_verts {
+                    let Some(base) = vert_to_dof[con.lin.verts[p]] else {
+                        continue;
+                    };
+                    let w = con.lin.weights[p];
+                    if w == 0.0_f64 {
+                        continue;
+                    }
+                    for k in 0..3 {
+                        let gv = w * con.lin.normal[k];
+                        if gv != 0.0_f64 {
+                            dofs[len] = base + k;
+                            gvals[len] = gv;
+                            len += 1;
+                        }
+                    }
+                }
+                for i in 0..len {
+                    grad[dofs[i]] += f_adh * gvals[i];
+                    if k_psd > 0.0_f64 {
+                        for j in 0..len {
+                            coo.push(dofs[i], dofs[j], k_psd * (gvals[i] * gvals[j]));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     solve_inner_csr(

@@ -944,6 +944,7 @@ pub struct DerCableComponent {
     rest_u: Vec<[f64; 3]>,
     rest_v: Vec<[f64; 3]>,
     rest_omega0: Vec<[f64; 2]>,
+    rest_twist0: Vec<f64>,
     hinge_straight_ref: Vec<bool>,
     section: RodCrossSection,
     props: CrossSectionProperties,
@@ -1099,6 +1100,7 @@ impl DerCableComponent {
             rest_u: rest_u.into_iter().map(canon_vec3).collect(),
             rest_v: rest_v.into_iter().map(canon_vec3).collect(),
             rest_omega0,
+            rest_twist0: vec![0.0_f64; n_hinge],
             hinge_straight_ref,
             section: spec.section,
             props,
@@ -1432,7 +1434,7 @@ impl DerCableComponent {
                 }
 
                 let dpsi = unwrap_reference_twist(h, prev_t, te, prev_u, ue, state.ref_twist[h])?;
-                let m_h = state.twist[e] - state.twist[h] + dpsi;
+                let m_h = state.twist[e] - state.twist[h] + dpsi - self.rest_twist0[h];
                 twist_j += kt * m_h * m_h;
             }
 
@@ -2393,7 +2395,7 @@ impl DerCableComponent {
                 }
                 let dpsi =
                     unwrap_reference_twist(h, prev_t, te, prev_u, ue, ref_state.ref_twist[h])?;
-                let m_h = twist[e] - twist[h] + dpsi;
+                let m_h = twist[e] - twist[h] + dpsi - self.rest_twist0[h];
                 energy += kt * m_h * m_h;
             }
             prev_t = te;
@@ -2596,7 +2598,7 @@ impl DerCableComponent {
             }
 
             // Discrete St. Venant twist energy and exact reference-twist gradient.
-            let m_h = twist[h + 1] - twist[h] + scratch.dpsi_cur[h];
+            let m_h = twist[h + 1] - twist[h] + scratch.dpsi_cur[h] - self.rest_twist0[h];
             energy += kt * m_h * m_h;
             let tau_h = 2.0_f64 * kt * m_h;
             scratch.grad[twist_dof(h)] -= tau_h;
@@ -3499,4 +3501,249 @@ fn read_vec3_words(words: &[u64], cursor: &mut usize, count: usize) -> Vec<[f64;
         out.push([x, y, z]);
     }
     out
+}
+
+/// First-Law-closed receipt from [`DerCableComponent::apply_rod_plastic_return_map`]
+/// (`Q3`, 5th of 5 MuJoCo plasticity families: 1D DER combined bend + torsion von Mises).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DerPlasticReceipt {
+    /// Combined elastic bending + twisting strain energy immediately before return map `[J]`.
+    pub energy_before_j: f64,
+    /// Combined elastic bending + twisting strain energy immediately after return map `[J]`.
+    pub energy_after_j: f64,
+    /// Net irreversible plastic energy dissipated `energy_before_j - energy_after_j >= 0` `[J]`.
+    pub plastic_dissipated_j: f64,
+    /// Number of interior hinges whose combined von Mises stress exceeded `yield_stress_pa`.
+    pub yielded_hinges: usize,
+}
+
+impl DerCableComponent {
+    /// Per-hinge plastic/rest integrated curvature vectors `[rad]`.
+    #[must_use]
+    pub fn rest_omega0(&self) -> &[[f64; 2]] {
+        &self.rest_omega0
+    }
+
+    /// Per-hinge plastic/rest integrated twist offsets `[rad]`.
+    #[must_use]
+    pub fn rest_twist0(&self) -> &[f64] {
+        &self.rest_twist0
+    }
+
+    /// Outer-fiber cross-section radius `[m]` used for combined bend + torsion von Mises stress.
+    #[must_use]
+    pub fn outer_fiber_radius_m(&self) -> f64 {
+        match self.section {
+            RodCrossSection::Circular { radius_m } => radius_m,
+            RodCrossSection::Rectangular {
+                half_width_x_m,
+                half_width_y_m,
+            } => half_width_x_m.max(half_width_y_m),
+        }
+    }
+
+    /// Apply combined bending + torsion von Mises radial return mapping across all interior
+    /// hinges (MuJoCo `mj_rodPlasticReturn`, `Q3`, 5th of 5 plasticity families):
+    ///
+    /// `sigma_eq = sqrt((E * r * |kappa_el|)^2 + 3 * (G * r * |tau_el|)^2)`.
+    ///
+    /// Whenever `sigma_eq > yield_stress_pa`, shifts `(rest_omega0[h], rest_twist0[h])` radially
+    /// onto the yield surface so the rod acquires a permanent plastic kink/twist set while
+    /// strictly decreasing elastic energy (`plastic_dissipated_j >= 0`).
+    ///
+    /// # Errors
+    /// Refuses non-positive `yield_stress_pa` or invalid/degenerate rod states.
+    pub fn apply_rod_plastic_return_map(
+        &mut self,
+        state: &DerCableState,
+        yield_stress_pa: f64,
+    ) -> Result<DerPlasticReceipt, DerRodError> {
+        check_pos(yield_stress_pa, "yield_stress_pa")?;
+        self.validate_state(state)?;
+
+        let r_out = self.outer_fiber_radius_m();
+        let e_mod = self.material.young_modulus_pa;
+        let g_mod = self.material.shear_modulus_pa;
+
+        let mut energy_before_j = 0.0_f64;
+        let mut energy_after_j = 0.0_f64;
+        let mut yielded_hinges = 0usize;
+
+        let mut prev_t = [0.0_f64; 3];
+        let mut prev_u = [0.0_f64; 3];
+        let mut prev_v = [0.0_f64; 3];
+
+        for e in 0..self.n_edge {
+            let d = vsub(state.positions[e + 1], state.positions[e]);
+            let len = vnorm(d);
+            if !(len.is_finite() && len > MIN_EDGE_LENGTH_M) {
+                return Err(DerRodError::DegenerateEdge {
+                    edge: e,
+                    length_m: len,
+                });
+            }
+            let te = [d[0] / len, d[1] / len, d[2] / len];
+            let (ue, ve) = self.transport_edge_frame(e, state, te)?;
+
+            if e > 0 {
+                let h = e - 1;
+                let l_bar = self.voronoi_lengths[h];
+                let k1 = self.ei1_nm2 / (2.0_f64 * l_bar);
+                let k2 = self.ei2_nm2 / (2.0_f64 * l_bar);
+                let kt = self.gj_nm2 / (2.0_f64 * l_bar);
+                let (kb, _, _) = curvature_binormal_at(
+                    h,
+                    state.positions[h],
+                    state.positions[h + 1],
+                    state.positions[h + 2],
+                )?;
+
+                let mut w1_pair = [0.0_f64; 2];
+                let mut w2_pair = [0.0_f64; 2];
+                for (slot, (edge_idx, u_ref, v_ref)) in
+                    [(h, prev_u, prev_v), (e, ue, ve)].into_iter().enumerate()
+                {
+                    let (se, ce) = det::sin_cos(state.twist[edge_idx]);
+                    let om0 = vdot(kb, u_ref);
+                    let om1 = vdot(kb, v_ref);
+                    w1_pair[slot] = ce * om0 + se * om1;
+                    w2_pair[slot] = -se * om0 + ce * om1;
+                }
+                let w1_avg = 0.5_f64 * (w1_pair[0] + w1_pair[1]);
+                let w2_avg = 0.5_f64 * (w2_pair[0] + w2_pair[1]);
+
+                let [w1_0, w2_0] = self.rest_omega0[h];
+                let dpsi = unwrap_reference_twist(h, prev_t, te, prev_u, ue, state.ref_twist[h])?;
+                let m_tot = state.twist[e] - state.twist[h] + dpsi;
+                let tw0 = self.rest_twist0[h];
+                let dm_before = m_tot - tw0;
+
+                let hinge_energy = |rw1: f64, rw2: f64, rtw: f64| -> f64 {
+                    let mut eb = 0.0_f64;
+                    for s in 0..2 {
+                        let d1 = w1_pair[s] - rw1;
+                        let d2 = w2_pair[s] - rw2;
+                        eb += 0.5_f64 * (k1 * d1 * d1 + k2 * d2 * d2);
+                    }
+                    let dm = m_tot - rtw;
+                    eb + kt * dm * dm
+                };
+
+                let e_bef = hinge_energy(w1_0, w2_0, tw0);
+                energy_before_j += e_bef;
+
+                let dw1 = w1_avg - w1_0;
+                let dw2 = w2_avg - w2_0;
+                let kappa_el = det::sqrt(dw1 * dw1 + dw2 * dw2) / l_bar;
+                let tau_el = dm_before.abs() / l_bar;
+                let sigma_b = e_mod * r_out * kappa_el;
+                let tau_t = g_mod * r_out * tau_el;
+                let sigma_eq = det::sqrt(sigma_b * sigma_b + 3.0_f64 * tau_t * tau_t);
+
+                if sigma_eq > yield_stress_pa * (1.0_f64 + 16.0_f64 * f64::EPSILON) {
+                    let frac = 1.0_f64 - yield_stress_pa / sigma_eq;
+                    let new_w1_0 = w1_0 + frac * dw1;
+                    let new_w2_0 = w2_0 + frac * dw2;
+                    let new_tw0 = tw0 + frac * dm_before;
+                    let e_aft = hinge_energy(new_w1_0, new_w2_0, new_tw0);
+                    if e_aft <= e_bef {
+                        self.rest_omega0[h] = [new_w1_0, new_w2_0];
+                        self.rest_twist0[h] = new_tw0;
+                        self.hinge_straight_ref[h] =
+                            det::sqrt(new_w1_0 * new_w1_0 + new_w2_0 * new_w2_0)
+                                <= ROD_STRAIGHT_TOL;
+                        energy_after_j += e_aft;
+                        yielded_hinges += 1;
+                    } else {
+                        energy_after_j += e_bef;
+                    }
+                } else {
+                    energy_after_j += e_bef;
+                }
+            }
+
+            prev_t = te;
+            prev_u = ue;
+            prev_v = ve;
+        }
+
+        Ok(DerPlasticReceipt {
+            energy_before_j,
+            energy_after_j,
+            plastic_dissipated_j: (energy_before_j - energy_after_j).max(0.0_f64),
+            yielded_hinges,
+        })
+    }
+}
+
+#[cfg(test)]
+mod q3_der_plasticity_tests {
+    use super::*;
+
+    #[test]
+    fn q3_paperclip_1d_der_rod_combined_bend_torsion_plastic_kink() {
+        // Straight 5-vertex steel wire ("paperclip"): bend center sharply + apply axial twist,
+        // run von Mises radial return map, verify permanent kink + twist set + First-Law dissipation!
+        let rest_positions = vec![
+            [0.0, 0.0, 0.0],
+            [0.025, 0.0, 0.0],
+            [0.050, 0.0, 0.0],
+            [0.075, 0.0, 0.0],
+            [0.100, 0.0, 0.0],
+        ];
+        let spec = DerCableSpec {
+            rest_positions,
+            section: RodCrossSection::Circular { radius_m: 0.001 },
+            material: DerMaterial::from_young_poisson(2.0e9, 0.3, 7800.0).unwrap(),
+            damping: DerDamping::zero(),
+            gravity_m_s2: [0.0, 0.0, 0.0],
+            boundary: DerBoundaryConditions::FreeFree,
+        };
+        let mut rod = DerCableComponent::new(&spec).expect("build wire");
+        let mut state = rod.initial_state();
+        let mut next = rod.initial_state();
+
+        // 1. Small elastic deflection below yield_stress_pa = 5e7 Pa -> zero permanent set!
+        let yield_pa = 5.0e7_f64;
+        state.positions[2][2] = 1.0e-4;
+        let r_el = rod
+            .apply_rod_plastic_return_map(&state, yield_pa)
+            .expect("elastic check");
+        assert_eq!(r_el.yielded_hinges, 0);
+        assert_eq!(r_el.plastic_dissipated_j, 0.0);
+
+        // 2. Sharp paperclip bend + axial twist exceeding yield_pa -> yields permanently!
+        state.positions[2][2] = 0.018;
+        state.positions[3][2] = 0.009;
+        state.twist[2] = 0.6;
+        state.twist[3] = 1.2;
+        let r_pl = rod
+            .apply_rod_plastic_return_map(&state, yield_pa)
+            .expect("plastic kink");
+        assert!(r_pl.yielded_hinges >= 1, "paperclip must yield at sharp bend/twist");
+        assert!(r_pl.plastic_dissipated_j > 0.0);
+        assert!(
+            ((r_pl.energy_before_j - r_pl.energy_after_j) - r_pl.plastic_dissipated_j).abs()
+                < 1.0e-14
+        );
+        assert!(
+            rod.rest_omega0().iter().any(|w| w[0].abs() + w[1].abs() > 1.0e-3),
+            "plastic rest curvature must store permanent bend kink"
+        );
+        assert!(
+            rod.rest_twist0().iter().any(|&t| t.abs() > 1.0e-3),
+            "plastic rest twist must store permanent torsional set"
+        );
+
+        // 3. Re-applying at the exact same deformed pose is idempotent (zero additional yield).
+        let r_idem = rod
+            .apply_rod_plastic_return_map(&state, yield_pa)
+            .expect("idempotent");
+        assert_eq!(r_idem.yielded_hinges, 0);
+
+        // 4. Release free wire and let it relax under damping: permanent kink remains (does NOT
+        //    snap back straight to z = 0)!
+        let _ = rod.step_into(&state, 0.001, &DerTipLoads::default(), &mut next);
+        assert!(next.positions[2][2] > 0.005, "kinked wire retains permanent bend");
+    }
 }
