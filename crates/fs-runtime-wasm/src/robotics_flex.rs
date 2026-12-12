@@ -12,7 +12,10 @@
 #![warn(missing_docs)]
 
 use core::fmt::Write as _;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::VecDeque;
+
+static NEXT_FLEX_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_flex::{
@@ -112,6 +115,7 @@ fn flex_ray_hit_to_json(hit: &FlexRayHit) -> String {
 /// contact multipliers.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WasmFlexRoboticsCheckpoint {
+    instance_id: u64,
     inner: LoadedFlexRoboticsCheckpoint,
     steps: u64,
     delayed_bank: Option<(Option<SensorSamplingSpec>, RoboticsSensorBankCheckpoint)>,
@@ -138,6 +142,7 @@ impl WasmFlexRoboticsCheckpoint {
 /// Three.js / WebGL rendering, kinematic mocap driving, and 0-ULP checkpoints.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WasmFlexRoboticsScene {
+    instance_id: u64,
     inner: LoadedFlexRoboticsScene,
     pacer: StepControl,
     history: VecDeque<(LoadedFlexRoboticsCheckpoint, u64)>,
@@ -171,7 +176,9 @@ impl WasmFlexRoboticsScene {
         };
         let mut history = VecDeque::with_capacity(DEFAULT_WASM_FLEX_HISTORY_FRAMES);
         history.push_back((inner.checkpoint_full(), 0));
+        let instance_id = NEXT_FLEX_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
+            instance_id,
             inner,
             pacer,
             history,
@@ -1271,6 +1278,7 @@ impl WasmFlexRoboticsScene {
     #[must_use]
     pub fn checkpoint(&self) -> WasmFlexRoboticsCheckpoint {
         WasmFlexRoboticsCheckpoint {
+            instance_id: self.instance_id,
             inner: self.inner.checkpoint_full(),
             steps: self.steps,
             delayed_bank: self
@@ -2144,6 +2152,16 @@ impl WasmFlexRoboticsScene {
 
     /// Restore a checkpoint captured by [`Self::checkpoint`] atomically with 0-ULP replay parity.
     pub fn restore(&mut self, cp: &WasmFlexRoboticsCheckpoint) -> Result<(), String> {
+        if cp.instance_id != self.instance_id {
+            return Err(flex_err(
+                "checkpoint-restore-refused",
+                "restore",
+                format!(
+                    "checkpoint belongs to flex scene instance {} rather than {}",
+                    cp.instance_id, self.instance_id
+                ),
+            ));
+        }
         let prev_inner_cp = self.inner.checkpoint_full();
         self.inner
             .restore_full(&cp.inner)
@@ -2184,6 +2202,7 @@ impl WasmFlexRoboticsScene {
         self.steps = cp.steps;
         self.pacer.clear_divergence();
         self.clear_step_stats();
+        self.reset_history_to_current();
         Ok(())
     }
 }
@@ -2988,5 +3007,268 @@ mod tests {
         assert_eq!(rt.flex_positions_flat(0).expect("flex replay"), flex_end);
         assert_eq!(rt.drivetrain_telemetry_json(0).expect("dt replay"), dt_end);
         assert_eq!(rt.shared_dc_bus_telemetry_json().expect("bus replay"), bus_end);
+    }
+
+    #[test]
+    fn native_flex_optimus_sponge_trajectory_matches_wasm_parity_reference_0_ulp() {
+        const MODEL_XML: &str = include_str!("../tests/fixtures/flex_optimus_sponge.xml");
+        const REF_JSON: &str =
+            include_str!("../tests/fixtures/flex_optimus_sponge_native_ref.json");
+        const DT_S: f64 = 0.002;
+        const TOTAL_STEPS: usize = 30;
+        const CHECKPOINT_STEP: usize = 15;
+
+        let push_arr = |out: &mut String, vals: &[f64]| {
+            out.push('[');
+            for (i, &v) in vals.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_json_f64(out, v);
+            }
+            out.push(']');
+        };
+
+        let mut flex =
+            LoadedFlexRoboticsScene::from_mjcf_default(MODEL_XML).expect("load flex sponge");
+        assert_eq!(flex.scene.world.qpos().len(), 1);
+        assert_eq!(flex.scene.actuators.len(), 1);
+        assert_eq!(flex.scene.link_count(), 1);
+        assert_eq!(flex.flex_count(), 1);
+        assert_eq!(flex.scene.sensor_bank.total_dim, 6);
+        assert_eq!(flex.drivetrain_count(), 1);
+
+        flex.set_drivetrain_command(
+            0,
+            DrivetrainCommand::MotorEncoderPd {
+                target_q: 0.28,
+                target_qd: 0.0,
+                kp_joint: 240.0,
+                kd_joint: 20.0,
+                ff_torque: 0.0,
+            },
+        )
+        .expect("phase 1 arm PD");
+
+        let mut sbuf = vec![0.0_f64; flex.scene.sensor_bank.total_dim];
+        let mut steps_json = String::with_capacity(24_576);
+        let mut cp15 = None;
+
+        for step in 1..=TOTAL_STEPS {
+            let ctrl = if step <= CHECKPOINT_STEP {
+                [0.5_f64]
+            } else {
+                [-0.4_f64]
+            };
+            flex.step_ctrl(DT_S, &ctrl).expect("step flex native");
+            let poses = flex.scene.link_poses_flat().expect("link poses");
+            assert_eq!(poses.len(), 7);
+            flex.evaluate_sensors(&mut sbuf).expect("eval sensors");
+            let com = flex.flex_center_of_mass(0).expect("sponge com");
+            let pts = flex.flex_positions(0).expect("sponge positions");
+            let mut flat_pts = Vec::with_capacity(pts.len() * 3);
+            for p in pts {
+                flat_pts.extend_from_slice(p);
+            }
+            assert_eq!(flat_pts.len(), 24);
+
+            if step > 1 {
+                steps_json.push_str(",\n");
+            }
+            let _ = write!(
+                steps_json,
+                "    {{\"step\":{step},\"time_s\":{},\"link_poses\":",
+                flex.scene.world.time_s()
+            );
+            push_arr(&mut steps_json, &poses);
+            steps_json.push_str(",\"sensors\":");
+            push_arr(&mut steps_json, &sbuf);
+            steps_json.push_str(",\"flex_com\":");
+            push_arr(&mut steps_json, &com);
+            steps_json.push_str(",\"flex_positions\":");
+            push_arr(&mut steps_json, &flat_pts);
+            steps_json.push('}');
+
+            if step == CHECKPOINT_STEP {
+                cp15 = Some(flex.checkpoint_full());
+                flex.set_drivetrain_command(
+                    0,
+                    DrivetrainCommand::TorqueFeedbackPd {
+                        target_q: 0.34,
+                        target_qd: 0.0,
+                        kp: 260.0,
+                        kd: 22.0,
+                        ff_torque: 0.0,
+                        torque_fb_gain: 1.2,
+                        torque_damp_s: 0.005,
+                    },
+                )
+                .expect("phase 2 arm TorqueFeedbackPd");
+            }
+        }
+
+        let dt0 = flex
+            .last_drivetrain_receipt(0)
+            .expect("flex drivetrain 0 receipt");
+        let dt0_st = flex.drivetrain_state(0).expect("flex drivetrain 0 state");
+        let bus_st = flex.shared_dc_bus_state().expect("flex shared bus state");
+        let primary_end_poses = flex.scene.link_poses_flat().expect("primary end poses");
+        let primary_end_sensors = sbuf.clone();
+        let primary_end_pts = flex.flex_positions(0).expect("primary end pts").to_vec();
+
+        // Native restore + replay 0-ULP proof.
+        let cp15 = cp15.expect("checkpoint at step 15");
+        flex.restore_full(&cp15).expect("restore cp15");
+        flex.set_drivetrain_command(
+            0,
+            DrivetrainCommand::TorqueFeedbackPd {
+                target_q: 0.34,
+                target_qd: 0.0,
+                kp: 260.0,
+                kd: 22.0,
+                ff_torque: 0.0,
+                torque_fb_gain: 1.2,
+                torque_damp_s: 0.005,
+            },
+        )
+        .expect("replay arm cmd");
+        for _ in (CHECKPOINT_STEP + 1)..=TOTAL_STEPS {
+            flex.step_ctrl(DT_S, &[-0.4]).expect("replay flex step");
+        }
+        assert_eq!(
+            flex.scene.link_poses_flat().expect("replay poses"),
+            primary_end_poses
+        );
+        assert_eq!(
+            flex.flex_positions(0).expect("replay flex pts"),
+            primary_end_pts.as_slice()
+        );
+        flex.evaluate_sensors(&mut sbuf).expect("replay sensors");
+        assert_eq!(sbuf, primary_end_sensors);
+
+        // Native restore + branch-on-resume reference (retract arm upward away from sponge).
+        flex.restore_full(&cp15).expect("restore cp15 for branch");
+        flex.set_drivetrain_command(
+            0,
+            DrivetrainCommand::MotorEncoderPd {
+                target_q: -0.25,
+                target_qd: 0.0,
+                kp_joint: 200.0,
+                kd_joint: 18.0,
+                ff_torque: 0.0,
+            },
+        )
+        .expect("branch arm PD");
+        for _ in (CHECKPOINT_STEP + 1)..=TOTAL_STEPS {
+            flex.step_ctrl(DT_S, &[-2.0]).expect("branch flex step");
+        }
+        let branch_poses = flex.scene.link_poses_flat().expect("branch poses");
+        let mut branch_sensors = vec![0.0_f64; flex.scene.sensor_bank.total_dim];
+        flex.evaluate_sensors(&mut branch_sensors)
+            .expect("branch sensors");
+        let branch_com = flex.flex_center_of_mass(0).expect("branch com");
+        let branch_pts = flex.flex_positions(0).expect("branch pts");
+        let mut branch_flat_pts = Vec::with_capacity(branch_pts.len() * 3);
+        for p in branch_pts {
+            branch_flat_pts.extend_from_slice(p);
+        }
+        assert!(
+            (branch_sensors[0] - primary_end_sensors[0]).abs() > 5.0e-3,
+            "flex branch schedule must diverge cleanly from primary arm trajectory"
+        );
+
+        let mut json = String::with_capacity(32_768);
+        json.push_str("{\n");
+        json.push_str("  \"schema\": \"frankensim.robotics.wasm_parity_ref.v1\",\n");
+        json.push_str("  \"case\": \"flex_optimus_sponge\",\n");
+        json.push_str("  \"model_file\": \"tests/fixtures/flex_optimus_sponge.xml\",\n");
+        let _ = writeln!(json, "  \"dt_s\": {DT_S},");
+        let _ = writeln!(json, "  \"total_steps\": {TOTAL_STEPS},");
+        let _ = writeln!(json, "  \"checkpoint_step\": {CHECKPOINT_STEP},");
+        json.push_str(
+            "  \"pose_channels\": [\n\
+             \x20   {\"name\": \"arm.px\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"arm.py\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"arm.pz\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"arm.qw\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"arm.qx\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"arm.qy\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"arm.qz\", \"unit\": \"1\", \"tol\": 1e-10}\n\
+             \x20 ],\n",
+        );
+        json.push_str(
+            "  \"sensor_channels\": [\n\
+             \x20   {\"name\": \"s_arm_q\", \"unit\": \"rad\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_arm_qd\", \"unit\": \"rad/s\", \"tol\": 1e-9},\n\
+             \x20   {\"name\": \"s_paddle_pos.x\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_paddle_pos.y\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_paddle_pos.z\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_rf\", \"unit\": \"m\", \"tol\": 1e-10}\n\
+             \x20 ],\n",
+        );
+        json.push_str(
+            "  \"flex_com_channels\": [\n\
+             \x20   {\"name\": \"sponge.com.x\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"sponge.com.y\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"sponge.com.z\", \"unit\": \"m\", \"tol\": 1e-10}\n\
+             \x20 ],\n",
+        );
+        json.push_str("  \"flex_position_unit\": \"m\",\n");
+        json.push_str("  \"flex_position_tol\": 1e-10,\n");
+        json.push_str("  \"steps\": [\n");
+        json.push_str(&steps_json);
+        json.push_str("\n  ],\n");
+        let _ = writeln!(
+            json,
+            "  \"final_drivetrains\": [\n\
+             \x20   {{\"index\":0,\"outputTorqueNm\":{},\"dualEncoderTorqueNm\":{},\"windingTempK\":{}}}\n\
+             \x20 ],",
+            dt0.output_torque_nm, dt0.dual_encoder_estimated_torque_nm, dt0_st.winding_temp_k,
+        );
+        let _ = writeln!(
+            json,
+            "  \"final_dc_bus\": {{\"busVoltageV\":{},\"socFraction\":{}}},",
+            bus_st.bus_voltage_v, bus_st.soc_fraction
+        );
+        let _ = write!(
+            json,
+            "  \"branch_final\": {{\"step\":{TOTAL_STEPS},\"time_s\":{},\"link_poses\":",
+            flex.scene.world.time_s()
+        );
+        push_arr(&mut json, &branch_poses);
+        json.push_str(",\"sensors\":");
+        push_arr(&mut json, &branch_sensors);
+        json.push_str(",\"flex_com\":");
+        push_arr(&mut json, &branch_com);
+        json.push_str(",\"flex_positions\":");
+        push_arr(&mut json, &branch_flat_pts);
+        json.push_str("}\n}\n");
+
+        if std::env::var_os("FS_WRITE_ROBOTICS_PARITY_REF").is_some() {
+            let out_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/flex_optimus_sponge_native_ref.json");
+            std::fs::write(&out_path, &json).expect("write flex parity reference json");
+        } else {
+            assert_eq!(
+                json, REF_JSON,
+                "native flex_optimus_sponge trajectory drifted from checked-in WASM parity reference"
+            );
+        }
+
+        // Verify WasmFlexRoboticsScene refuses foreign checkpoints from an identically-shaped
+        // scene without mutating target state.
+        let mut s1 = WasmFlexRoboticsScene::from_mjcf(MODEL_XML).expect("load s1");
+        let mut s2 = WasmFlexRoboticsScene::from_mjcf(MODEL_XML).expect("load s2");
+        s1.step_ctrl(DT_S, &[0.5]).expect("step s1");
+        let cp1 = s1.checkpoint();
+        let err = s2
+            .restore(&cp1)
+            .expect_err("foreign flex checkpoint must refuse");
+        assert!(
+            err.contains("\"code\":\"checkpoint-restore-refused\""),
+            "unexpected refusal json: {err}"
+        );
+        assert_eq!(s2.steps(), 0);
+        assert_eq!(s2.time_s(), 0.0);
     }
 }

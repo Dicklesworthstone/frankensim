@@ -1,0 +1,35 @@
+<mujoco model="wasm_parity_flex_optimus_sponge">
+  <compiler angle="radian"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <custom>
+    <text name="fs_drivetrain:arm_pitch" data="optimus_rotary_shoulder"/>
+    <text name="fs_shared_dc_bus" data="optimus_52v_pack 0.85"/>
+  </custom>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.7 0.005 0.0001"/>
+    <site name="rf_top" pos="0.24 0 0.40" quat="0 1 0 0" size="0.01"/>
+    <body name="guide_mocap" mocap="true" pos="-0.25 0 0.25">
+      <geom name="guide_marker" type="sphere" size="0.02" contype="0" conaffinity="0"/>
+    </body>
+    <flexcomp name="sponge" type="box" count="2 2 2" spacing="0.06 0.06 0.06"
+              pos="0.24 0 0.055" mass="0.8" radius="0.005">
+      <elasticity young="1.5e4" poisson="0.30" damping="0.02"/>
+      <contact condim="3" friction="0.6 0.005 0.0001"/>
+    </flexcomp>
+    <body name="arm" pos="0 0 0.105">
+      <joint name="arm_pitch" type="hinge" axis="0 1 0" damping="0.12"/>
+      <inertial pos="0.18 0 0" mass="1.2" diaginertia="0.02 0.02 0.01"/>
+      <geom name="paddle" type="box" pos="0.24 0 0" size="0.06 0.06 0.015"/>
+      <site name="paddle_tip" pos="0.30 0 0"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="paddle_assist" joint="arm_pitch" gear="1.0"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_arm_q" joint="arm_pitch"/>
+    <jointvel name="s_arm_qd" joint="arm_pitch"/>
+    <framepos name="s_paddle_pos" objtype="site" objname="paddle_tip"/>
+    <rangefinder name="s_rf" site="rf_top"/>
+  </sensor>
+</mujoco>

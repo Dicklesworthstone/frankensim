@@ -11,6 +11,9 @@
 #![warn(missing_docs)]
 
 use core::fmt::Write as _;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_ROBOTICS_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 use fs_runtime::RuntimeRefusal;
 use fs_runtime::robotics_import::{
@@ -104,6 +107,7 @@ pub(crate) fn parse_sensor_sampling_spec(
 /// stateful actuator activations, and any active delayed sensor bank history.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WasmRoboticsCheckpoint {
+    instance_id: u64,
     inner: RoboticsSceneCheckpoint,
     steps: u64,
     delayed_bank: Option<(Option<SensorSamplingSpec>, RoboticsSensorBankCheckpoint)>,
@@ -112,6 +116,7 @@ pub struct WasmRoboticsCheckpoint {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl WasmRoboticsCheckpoint {
     /// Captured simulation clock `[s]`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = timeS))]
     #[must_use]
     pub fn time_s(&self) -> f64 {
         self.inner.time_s()
@@ -129,6 +134,7 @@ impl WasmRoboticsCheckpoint {
 /// JSON overlay export.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WasmRoboticsScene {
+    instance_id: u64,
     scene: LoadedRoboticsScene,
     pacer: StepControl,
     history: SimHistory,
@@ -168,7 +174,9 @@ impl WasmRoboticsScene {
             None
         };
         let sensor_dim = scene.sensor_bank.total_dim;
+        let instance_id = NEXT_ROBOTICS_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
+            instance_id,
             scene,
             pacer,
             history,
@@ -647,6 +655,7 @@ impl WasmRoboticsScene {
     #[must_use]
     pub fn checkpoint(&self) -> WasmRoboticsCheckpoint {
         WasmRoboticsCheckpoint {
+            instance_id: self.instance_id,
             inner: self.scene.checkpoint_full(),
             steps: self.steps,
             delayed_bank: self
@@ -657,8 +666,18 @@ impl WasmRoboticsScene {
     }
 
     /// Restore a previously captured [`WasmRoboticsCheckpoint`] atomically (zero partial
-    /// state leaks if a foreign checkpoint fails sensor-bank validation).
+    /// state leaks if a foreign checkpoint fails identity or sensor-bank validation).
     pub fn restore(&mut self, checkpoint: &WasmRoboticsCheckpoint) -> Result<(), String> {
+        if checkpoint.instance_id != self.instance_id {
+            return Err(robotics_err(
+                "checkpoint-restore-refused",
+                "restore",
+                format!(
+                    "checkpoint belongs to scene instance {} rather than {}",
+                    checkpoint.instance_id, self.instance_id
+                ),
+            ));
+        }
         let prev_scene_cp = self.scene.checkpoint_full();
         self.scene
             .restore_full(&checkpoint.inner)
@@ -699,6 +718,7 @@ impl WasmRoboticsScene {
         self.active_drag = None;
         self.pacer.clear_divergence();
         self.steps = checkpoint.steps;
+        self.rebuild_history_for_current_state()?;
         Ok(())
     }
 
@@ -2363,28 +2383,38 @@ pub(crate) fn serialize_drivetrain_telemetry_json(
     receipt: Option<DrivetrainStepReceipt>,
 ) -> String {
     let mut out = String::with_capacity(512);
-    let _ = write!(
-        out,
-        "{{\"index\":{idx},\"motorPosRad\":{},\"motorVelRadS\":{},\"motorCurrentA\":{},\"hysteresisZ\":{},\"windingTempK\":{}",
-        st.motor_pos_rad,
-        st.motor_vel_rad_s,
-        st.motor_current_a,
-        st.hysteresis_z,
-        st.winding_temp_k
-    );
+    let _ = write!(out, "{{\"index\":{idx},\"motorPosRad\":");
+    push_json_f64(&mut out, st.motor_pos_rad);
+    out.push_str(",\"motorVelRadS\":");
+    push_json_f64(&mut out, st.motor_vel_rad_s);
+    out.push_str(",\"motorCurrentA\":");
+    push_json_f64(&mut out, st.motor_current_a);
+    out.push_str(",\"hysteresisZ\":");
+    push_json_f64(&mut out, st.hysteresis_z);
+    out.push_str(",\"windingTempK\":");
+    push_json_f64(&mut out, st.winding_temp_k);
     if let Some(rec) = receipt {
+        out.push_str(",\"hasReceipt\":true,\"outputTorqueNm\":");
+        push_json_f64(&mut out, rec.output_torque_nm);
+        out.push_str(",\"dualEncoderTorqueNm\":");
+        push_json_f64(&mut out, rec.dual_encoder_estimated_torque_nm);
+        out.push_str(",\"fieldWeakeningCurrentA\":");
+        push_json_f64(&mut out, rec.field_weakening_current_a);
+        out.push_str(",\"transmissionDeflection\":");
+        push_json_f64(&mut out, rec.transmission_deflection);
+        out.push_str(",\"kteError\":");
+        push_json_f64(&mut out, rec.kte_error);
+        out.push_str(",\"momentArm\":");
+        push_json_f64(&mut out, rec.moment_arm);
+        out.push_str(",\"thermalDeratingFactor\":");
+        push_json_f64(&mut out, rec.thermal_derating_factor);
+        out.push_str(",\"totalDissipatedJ\":");
+        push_json_f64(&mut out, rec.total_dissipated_j());
+        out.push_str(",\"electricalInputJ\":");
+        push_json_f64(&mut out, rec.electrical_input_j);
         let _ = write!(
             out,
-            ",\"hasReceipt\":true,\"outputTorqueNm\":{},\"dualEncoderTorqueNm\":{},\"fieldWeakeningCurrentA\":{},\"transmissionDeflection\":{},\"kteError\":{},\"momentArm\":{},\"thermalDeratingFactor\":{},\"totalDissipatedJ\":{},\"electricalInputJ\":{},\"isSticking\":{},\"isBackdriving\":{},\"voltageLimited\":{},\"inBacklashOrSlack\":{},\"ratchetingOrOverloadClipped\":{}",
-            rec.output_torque_nm,
-            rec.dual_encoder_estimated_torque_nm,
-            rec.field_weakening_current_a,
-            rec.transmission_deflection,
-            rec.kte_error,
-            rec.moment_arm,
-            rec.thermal_derating_factor,
-            rec.total_dissipated_j(),
-            rec.electrical_input_j,
+            ",\"isSticking\":{},\"isBackdriving\":{},\"voltageLimited\":{},\"inBacklashOrSlack\":{},\"ratchetingOrOverloadClipped\":{}",
             rec.is_sticking,
             rec.is_backdriving,
             rec.voltage_limited,
@@ -2406,23 +2436,27 @@ pub(crate) fn serialize_shared_dc_bus_telemetry_json(
         return "{\"attached\":false}".to_owned();
     };
     let mut out = String::with_capacity(384);
-    let _ = write!(
-        out,
-        "{{\"attached\":true,\"socFraction\":{},\"busVoltageV\":{}",
-        st.soc_fraction, st.bus_voltage_v
-    );
+    out.push_str("{\"attached\":true,\"socFraction\":");
+    push_json_f64(&mut out, st.soc_fraction);
+    out.push_str(",\"busVoltageV\":");
+    push_json_f64(&mut out, st.bus_voltage_v);
     if let Some(rec) = receipt {
+        out.push_str(",\"hasReceipt\":true,\"openCircuitVoltageV\":");
+        push_json_f64(&mut out, rec.open_circuit_voltage_v);
+        out.push_str(",\"packCurrentA\":");
+        push_json_f64(&mut out, rec.pack_current_a);
+        out.push_str(",\"loadEnergyJ\":");
+        push_json_f64(&mut out, rec.load_energy_j);
+        out.push_str(",\"packJouleLossJ\":");
+        push_json_f64(&mut out, rec.pack_joule_loss_j);
+        out.push_str(",\"brakeChopperDissipatedJ\":");
+        push_json_f64(&mut out, rec.brake_chopper_dissipated_j);
+        out.push_str(",\"packChemicalDeltaJ\":");
+        push_json_f64(&mut out, rec.pack_chemical_delta_j);
         let _ = write!(
             out,
-            ",\"hasReceipt\":true,\"openCircuitVoltageV\":{},\"packCurrentA\":{},\"loadEnergyJ\":{},\"packJouleLossJ\":{},\"brakeChopperDissipatedJ\":{},\"packChemicalDeltaJ\":{},\"brownoutLimited\":{},\"regenClamped\":{}",
-            rec.open_circuit_voltage_v,
-            rec.pack_current_a,
-            rec.load_energy_j,
-            rec.pack_joule_loss_j,
-            rec.brake_chopper_dissipated_j,
-            rec.pack_chemical_delta_j,
-            rec.brownout_limited,
-            rec.regen_clamped
+            ",\"brownoutLimited\":{},\"regenClamped\":{}",
+            rec.brownout_limited, rec.regen_clamped
         );
     } else {
         out.push_str(",\"hasReceipt\":false");
@@ -3448,5 +3482,270 @@ mod tests {
             tel_tf.contains("\"hasReceipt\":true") && tel_tf.contains("\"dualEncoderTorqueNm\":"),
             "TorqueFeedbackPd must emit full telemetry in WASM: {tel_tf}"
         );
+    }
+
+    #[test]
+    fn native_rigid_optimus_arm_trajectory_matches_wasm_parity_reference_0_ulp() {
+        const MODEL_XML: &str = include_str!("../tests/fixtures/rigid_optimus_arm.xml");
+        const REF_JSON: &str = include_str!("../tests/fixtures/rigid_optimus_arm_native_ref.json");
+        const DT_S: f64 = 0.002;
+        const TOTAL_STEPS: usize = 40;
+        const CHECKPOINT_STEP: usize = 20;
+
+        let mut scene = LoadedRoboticsScene::from_mjcf_default(MODEL_XML).expect("load rigid arm");
+        assert_eq!(scene.world.qpos().len(), 2);
+        assert_eq!(scene.world.qvel().len(), 2);
+        assert_eq!(scene.actuators.len(), 1);
+        assert_eq!(scene.link_count(), 2);
+        assert_eq!(scene.mocap_count(), 1);
+        assert_eq!(scene.sensor_bank.total_dim, 16);
+        assert_eq!(scene.drivetrain_count(), 2);
+
+        scene
+            .set_drivetrain_command(
+                0,
+                DrivetrainCommand::MotorEncoderPd {
+                    target_q: -0.35,
+                    target_qd: 0.0,
+                    kp_joint: 220.0,
+                    kd_joint: 22.0,
+                    ff_torque: 0.0,
+                },
+            )
+            .expect("phase 1 shoulder PD");
+        scene
+            .set_drivetrain_command(
+                1,
+                DrivetrainCommand::JointPd {
+                    target_q: 0.25,
+                    target_qd: 0.0,
+                    kp: 120.0,
+                    kd: 10.0,
+                    ff_torque: 0.0,
+                },
+            )
+            .expect("phase 1 elbow PD");
+
+        let mut sbuf = vec![0.0_f64; scene.sensor_bank.total_dim];
+        let mut steps_json = String::with_capacity(16_384);
+        let mut cp20 = None;
+
+        for step in 1..=TOTAL_STEPS {
+            let ctrl = if step <= CHECKPOINT_STEP {
+                [1.5_f64]
+            } else {
+                [-1.25_f64]
+            };
+            scene
+                .step_ctrl_with_perturb(DT_S, &ctrl, None)
+                .expect("step rigid native");
+            let poses = scene.link_poses_flat().expect("link poses");
+            assert_eq!(poses.len(), 14);
+            scene.evaluate_sensors(&mut sbuf).expect("eval sensors");
+
+            if step > 1 {
+                steps_json.push_str(",\n");
+            }
+            let _ = write!(
+                steps_json,
+                "    {{\"step\":{step},\"time_s\":{},\"link_poses\":",
+                scene.world.time_s()
+            );
+            push_json_f64_array(&mut steps_json, &poses);
+            steps_json.push_str(",\"sensors\":");
+            push_json_f64_array(&mut steps_json, &sbuf);
+            steps_json.push('}');
+
+            if step == CHECKPOINT_STEP {
+                cp20 = Some(scene.checkpoint_full());
+                scene
+                    .set_drivetrain_command(
+                        0,
+                        DrivetrainCommand::TorqueFeedbackPd {
+                            target_q: -0.45,
+                            target_qd: 0.0,
+                            kp: 240.0,
+                            kd: 20.0,
+                            ff_torque: 0.0,
+                            torque_fb_gain: 1.5,
+                            torque_damp_s: 0.005,
+                        },
+                    )
+                    .expect("phase 2 shoulder TorqueFeedbackPd");
+                scene
+                    .set_drivetrain_command(1, DrivetrainCommand::JointTorque(-2.5))
+                    .expect("phase 2 elbow torque");
+            }
+        }
+
+        let dt0 = scene
+            .last_drivetrain_receipt(0)
+            .expect("drivetrain 0 receipt");
+        let dt0_st = scene.drivetrain_state(0).expect("drivetrain 0 state");
+        let dt1 = scene
+            .last_drivetrain_receipt(1)
+            .expect("drivetrain 1 receipt");
+        let dt1_st = scene.drivetrain_state(1).expect("drivetrain 1 state");
+        let bus_st = scene.shared_dc_bus_state().expect("shared bus state");
+        let primary_end_poses = scene.link_poses_flat().expect("primary end poses");
+        let primary_end_sensors = sbuf.clone();
+
+        // Native restore + replay 0-ULP proof.
+        let cp20 = cp20.expect("checkpoint at step 20");
+        scene.restore_full(&cp20).expect("restore cp20");
+        scene
+            .set_drivetrain_command(
+                0,
+                DrivetrainCommand::TorqueFeedbackPd {
+                    target_q: -0.45,
+                    target_qd: 0.0,
+                    kp: 240.0,
+                    kd: 20.0,
+                    ff_torque: 0.0,
+                    torque_fb_gain: 1.5,
+                    torque_damp_s: 0.005,
+                },
+            )
+            .expect("replay shoulder cmd");
+        scene
+            .set_drivetrain_command(1, DrivetrainCommand::JointTorque(-2.5))
+            .expect("replay elbow cmd");
+        for _ in (CHECKPOINT_STEP + 1)..=TOTAL_STEPS {
+            scene
+                .step_ctrl_with_perturb(DT_S, &[-1.25], None)
+                .expect("replay step");
+        }
+        assert_eq!(
+            scene.link_poses_flat().expect("replay poses"),
+            primary_end_poses
+        );
+        scene.evaluate_sensors(&mut sbuf).expect("replay sensors");
+        assert_eq!(sbuf, primary_end_sensors);
+
+        // Native restore + branch-on-resume reference (BrakeHold on shoulder, +4 Nm elbow, ctrl=+3).
+        scene.restore_full(&cp20).expect("restore cp20 for branch");
+        scene
+            .set_drivetrain_command(0, DrivetrainCommand::BrakeHold)
+            .expect("branch brake hold");
+        scene
+            .set_drivetrain_command(1, DrivetrainCommand::JointTorque(4.0))
+            .expect("branch elbow torque");
+        for _ in (CHECKPOINT_STEP + 1)..=TOTAL_STEPS {
+            scene
+                .step_ctrl_with_perturb(DT_S, &[3.0], None)
+                .expect("branch step");
+        }
+        let branch_poses = scene.link_poses_flat().expect("branch poses");
+        let mut branch_sensors = vec![0.0_f64; scene.sensor_bank.total_dim];
+        scene
+            .evaluate_sensors(&mut branch_sensors)
+            .expect("branch sensors");
+        assert!(
+            (branch_sensors[0] - primary_end_sensors[0]).abs() > 1.0e-3
+                || (branch_sensors[1] - primary_end_sensors[1]).abs() > 1.0e-2,
+            "branch schedule must diverge cleanly from primary trajectory"
+        );
+
+        let mut json = String::with_capacity(24_576);
+        json.push_str("{\n");
+        json.push_str("  \"schema\": \"frankensim.robotics.wasm_parity_ref.v1\",\n");
+        json.push_str("  \"case\": \"rigid_optimus_arm\",\n");
+        json.push_str("  \"model_file\": \"tests/fixtures/rigid_optimus_arm.xml\",\n");
+        let _ = writeln!(json, "  \"dt_s\": {DT_S},");
+        let _ = writeln!(json, "  \"total_steps\": {TOTAL_STEPS},");
+        let _ = writeln!(json, "  \"checkpoint_step\": {CHECKPOINT_STEP},");
+        json.push_str(
+            "  \"pose_channels\": [\n\
+             \x20   {\"name\": \"upper_arm.px\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"upper_arm.py\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"upper_arm.pz\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"upper_arm.qw\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"upper_arm.qx\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"upper_arm.qy\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"upper_arm.qz\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"forearm.px\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"forearm.py\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"forearm.pz\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"forearm.qw\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"forearm.qx\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"forearm.qy\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"forearm.qz\", \"unit\": \"1\", \"tol\": 1e-10}\n\
+             \x20 ],\n",
+        );
+        json.push_str(
+            "  \"sensor_channels\": [\n\
+             \x20   {\"name\": \"s_q_shoulder\", \"unit\": \"rad\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_q_elbow\", \"unit\": \"rad\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_v_shoulder\", \"unit\": \"rad/s\", \"tol\": 1e-9},\n\
+             \x20   {\"name\": \"s_v_elbow\", \"unit\": \"rad/s\", \"tol\": 1e-9},\n\
+             \x20   {\"name\": \"s_tip_pos.x\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_tip_pos.y\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_tip_pos.z\", \"unit\": \"m\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_tip_quat.w\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_tip_quat.x\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_tip_quat.y\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_tip_quat.z\", \"unit\": \"1\", \"tol\": 1e-10},\n\
+             \x20   {\"name\": \"s_tip_gyro.x\", \"unit\": \"rad/s\", \"tol\": 1e-9},\n\
+             \x20   {\"name\": \"s_tip_gyro.y\", \"unit\": \"rad/s\", \"tol\": 1e-9},\n\
+             \x20   {\"name\": \"s_tip_gyro.z\", \"unit\": \"rad/s\", \"tol\": 1e-9},\n\
+             \x20   {\"name\": \"s_pe\", \"unit\": \"J\", \"tol\": 1e-9},\n\
+             \x20   {\"name\": \"s_ke\", \"unit\": \"J\", \"tol\": 1e-9}\n\
+             \x20 ],\n",
+        );
+        json.push_str("  \"steps\": [\n");
+        json.push_str(&steps_json);
+        json.push_str("\n  ],\n");
+        let _ = writeln!(
+            json,
+            "  \"final_drivetrains\": [\n\
+             \x20   {{\"index\":0,\"outputTorqueNm\":{},\"dualEncoderTorqueNm\":{},\"windingTempK\":{}}},\n\
+             \x20   {{\"index\":1,\"outputTorqueNm\":{},\"dualEncoderTorqueNm\":{},\"windingTempK\":{}}}\n\
+             \x20 ],",
+            dt0.output_torque_nm,
+            dt0.dual_encoder_estimated_torque_nm,
+            dt0_st.winding_temp_k,
+            dt1.output_torque_nm,
+            dt1.dual_encoder_estimated_torque_nm,
+            dt1_st.winding_temp_k,
+        );
+        let _ = writeln!(
+            json,
+            "  \"final_dc_bus\": {{\"busVoltageV\":{},\"socFraction\":{}}},",
+            bus_st.bus_voltage_v, bus_st.soc_fraction
+        );
+        let _ = write!(
+            json,
+            "  \"branch_final\": {{\"step\":{TOTAL_STEPS},\"time_s\":{},\"link_poses\":",
+            scene.world.time_s()
+        );
+        push_json_f64_array(&mut json, &branch_poses);
+        json.push_str(",\"sensors\":");
+        push_json_f64_array(&mut json, &branch_sensors);
+        json.push_str("}\n}\n");
+
+        if std::env::var_os("FS_WRITE_ROBOTICS_PARITY_REF").is_some() {
+            let out_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/rigid_optimus_arm_native_ref.json");
+            std::fs::write(&out_path, &json).expect("write rigid parity reference json");
+        } else {
+            assert_eq!(
+                json, REF_JSON,
+                "native rigid_optimus_arm trajectory drifted from checked-in WASM parity reference"
+            );
+        }
+
+        // Verify WasmRoboticsScene refuses foreign checkpoints from an identically-shaped scene
+        // without mutating target state.
+        let mut s1 = WasmRoboticsScene::from_mjcf(MODEL_XML).expect("load s1");
+        let mut s2 = WasmRoboticsScene::from_mjcf(MODEL_XML).expect("load s2");
+        s1.step_ctrl(DT_S, &[1.5]).expect("step s1");
+        let cp1 = s1.checkpoint();
+        let err = s2.restore(&cp1).expect_err("foreign checkpoint must refuse");
+        assert!(
+            err.contains("\"code\":\"checkpoint-restore-refused\""),
+            "unexpected refusal json: {err}"
+        );
+        assert_eq!(s2.steps(), 0);
+        assert_eq!(s2.time_s(), 0.0);
     }
 }

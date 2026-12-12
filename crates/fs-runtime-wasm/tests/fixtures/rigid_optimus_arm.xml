@@ -1,0 +1,40 @@
+<mujoco model="wasm_parity_rigid_optimus_arm">
+  <compiler angle="radian"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <custom>
+    <text name="fs_drivetrain:shoulder_pitch" data="optimus_rotary_shoulder"/>
+    <text name="fs_drivetrain:elbow_pitch" data="unitree_g1_qdd_knee"/>
+    <text name="fs_shared_dc_bus" data="optimus_52v_pack 0.85"/>
+  </custom>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="5 5 0.1" friction="0.7 0.005 0.0001"/>
+    <body name="target_mocap" mocap="true" pos="0.55 0 0.90">
+      <geom name="target_marker" type="sphere" size="0.025" contype="0" conaffinity="0"/>
+    </body>
+    <body name="upper_arm" pos="0 0 1.0">
+      <joint name="shoulder_pitch" type="hinge" axis="0 1 0" damping="0.15"/>
+      <inertial pos="0.16 0 0" mass="1.8" diaginertia="0.025 0.025 0.012"/>
+      <geom name="g_upper" type="capsule" fromto="0 0 0 0.32 0 0" size="0.032"/>
+      <body name="forearm" pos="0.32 0 0">
+        <joint name="elbow_pitch" type="hinge" axis="0 1 0" damping="0.10"/>
+        <inertial pos="0.14 0 0" mass="1.2" diaginertia="0.016 0.016 0.008"/>
+        <geom name="g_forearm" type="capsule" fromto="0 0 0 0.28 0 0" size="0.026"/>
+        <site name="ee_tip" pos="0.28 0 0"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="assist_drive" joint="elbow_pitch" gear="1.0"/>
+  </actuator>
+  <sensor>
+    <jointpos name="s_q_shoulder" joint="shoulder_pitch"/>
+    <jointpos name="s_q_elbow" joint="elbow_pitch"/>
+    <jointvel name="s_v_shoulder" joint="shoulder_pitch"/>
+    <jointvel name="s_v_elbow" joint="elbow_pitch"/>
+    <framepos name="s_tip_pos" objtype="site" objname="ee_tip"/>
+    <framequat name="s_tip_quat" objtype="site" objname="ee_tip"/>
+    <gyro name="s_tip_gyro" site="ee_tip"/>
+    <e_potential name="s_pe"/>
+    <e_kinetic name="s_ke"/>
+  </sensor>
+</mujoco>

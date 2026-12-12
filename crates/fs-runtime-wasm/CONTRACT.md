@@ -131,9 +131,9 @@ Delegates to `AssemblyRuntime`'s private `CancelGate::new_clock_free()`; no `Was
 `wasm-bindgen` is confined to `cfg(target_arch = "wasm32")`.
 
 ## Conformance tests
-Native unit test in `src/lib.rs` and `node --test tests/runtime.test.mjs` verifying dynamic descriptor lookup, bit-for-bit parity on `forced_oscillator.fsim`, `render_f32`, ledger closure, and halt/refusal once-delivery.
-Both test surfaces also check checkpoint replay after an input change and halt,
-including unchanged ledger output and rejection by another runtime.
+Native unit tests in `src/lib.rs`, `src/robotics.rs`, and `src/robotics_flex.rs`, plus `node --test tests/runtime.test.mjs` and `node --test tests/robotics.test.mjs` against real `wasm-bindgen --target nodejs` builds across `default`, `robotics`, and `robotics-flex` feature sets.
+- `tests/runtime.test.mjs` verifies dynamic descriptor lookup, bit-for-bit parity on `forced_oscillator.fsim`, `render_f32`, ledger closure, `drum_strike.fsim`, `elevator.fsim`, and halt/refusal once-delivery.
+- `tests/robotics.test.mjs` verifies explicit feature-gate export boundaries (`default` vs `robotics` vs `robotics-flex`), step-by-step body pose and sensor channel parity against checked-in native Rust reference trajectories (`tests/fixtures/rigid_optimus_arm.xml` and `tests/fixtures/flex_optimus_sponge.xml`), 0-ULP same-instance checkpoint restore/replay and branch-on-resume, and canonical JSON refusal codes for malformed MJCF/URDF/`.mjz` imports, invalid controls, and cross-instance foreign checkpoints (`checkpoint-restore-refused` without state mutation).
 
 ## No-claim boundaries
 Runtime transport only; scientific validity belongs to the admitted assembly and cards.
