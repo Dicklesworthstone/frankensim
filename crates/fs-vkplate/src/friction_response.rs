@@ -13,6 +13,7 @@ use crate::mindlin_contact::{Candidate as MindlinCandidate, MindlinContact};
 #[derive(Clone, Default)]
 pub(crate) struct Workspace {
     core: IslandWorkspace,
+    normal_defect: Vec<f64>,
     active: Vec<usize>,
     tangents: Vec<Tangential>,
     normal_slot: Vec<usize>,
@@ -342,24 +343,16 @@ fn attempt_candidate(
     if spent.rounded_pose_retries > 0 {
         work.previous_force.copy_from_slice(work.core.forces());
     }
-    // Tightening an already converged affine solve cannot remove the
-    // difference between rounding each node and rounding the aggregate.
-    // On the last retry use that measured defect as a frozen correction
-    // to the normal law's argument. Keep the original compliance paths
-    // for the displacement check. Recompute all laws at the new rounded
-    // pose below, even if the defect changes sign on the next iterate.
-    let correct_pose =
-        spent.rounded_pose_retries == ROUNDED_POSE_RETRIES && spent.normal_residual > 1.0;
-    if correct_pose {
-        for (d, &ideal) in work.paths[..n].iter_mut().zip(work.core.paths()) {
-            *d -= ideal;
-        }
+    if spent.rounded_pose_retries == 0 {
+        work.normal_defect.clear();
     }
+    let correct_pose = !work.normal_defect.is_empty() && spent.normal_residual > 1.0;
     work.paths.resize(work.predicted.len(), 0.0);
     work.reactions.resize(work.active.len(), (0.0, false));
     work.mindlin_candidates.clear();
     let Workspace {
         core,
+        normal_defect,
         active,
         tangents,
         predicted,
@@ -406,7 +399,11 @@ fn attempt_candidate(
                     &contacts[normal.indices[slot]],
                     normal.previous[slot],
                     normal.crush[slot].as_ref(),
-                    if correct_pose { d + paths[slot] } else { d },
+                    if correct_pose {
+                        d + normal_defect[slot]
+                    } else {
+                        d
+                    },
                     k,
                 )
             },
@@ -479,15 +476,31 @@ fn attempt_candidate(
         }
     }
     let mut displacement_residual = 0.0_f64;
+    let retry = spent.rounded_pose_retries;
+    let had_defect = !normal_defect.is_empty();
     for (slot, &ci) in normal.indices.iter().enumerate() {
         let c = &contacts[ci];
         let mut d = -c.gap;
+        let mut tail = 0.0;
         for (terms, sign) in [(&c.a, 1.0), (&c.b, -1.0)] {
             for &(b, i, w) in terms {
                 if w != 0.0 {
-                    d += sign * w * (bodies[b].wn[i] - bodies[b].tmp[i]);
+                    let term = sign * w * (bodies[b].wn[i] - bodies[b].tmp[i]);
+                    if retry == 0 {
+                        d += term;
+                    } else {
+                        // The gap and the displacements can be millimetres
+                        // while the penetration is only nanometres. Recover
+                        // the low bits lost before the cancelling term.
+                        let (sum, error) = fs_math::eft::two_sum(d, term);
+                        d = sum;
+                        tail += error;
+                    }
                 }
             }
+        }
+        if retry != 0 {
+            d += tail;
         }
         paths[slot] = d;
         let (expected, slope) =
@@ -507,7 +520,22 @@ fn attempt_candidate(
         if !scale.is_finite() {
             return Err(fail(SolveError::InvalidResponse));
         }
-        report.normal_residual = report.normal_residual.max((force - expected).abs() / scale);
+        let residual = (force - expected).abs() / scale;
+        report.normal_residual = report.normal_residual.max(residual);
+        // Freeze the difference between rounding the individual nodes
+        // and applying the aggregate response only for rows that missed.
+        // If the correction crossed a rounding boundary, split the two
+        // measured defects on the last retry. Neither the displacement
+        // audit nor the actual normal law above uses this offset.
+        if residual > 1.0 && retry > 0 && retry < ROUNDED_POSE_RETRIES {
+            normal_defect.resize(n, 0.0);
+            let defect = d - core.paths()[slot];
+            normal_defect[slot] = if had_defect {
+                0.5 * (normal_defect[slot] + defect)
+            } else {
+                defect
+            };
+        }
     }
     report.friction_work_j = 0.0;
     report.dissipated_j = 0.0;

@@ -39,8 +39,8 @@ pub struct Controls {
     /// Total Newton attempts, including at most two force-scale refinements.
     /// The body adapter's rounded-pose retries spend this same budget.
     pub max_newton_iterations: usize,
-    /// FGMRES columns per Newton attempt. The restart/cycle product is rounded
-    /// down to this budget; no incomplete restart is added beyond it.
+    /// Linear columns per Newton attempt, including any preconditioner probes.
+    /// FGMRES uses only complete restarts within the remaining budget.
     pub max_linear_iterations: usize,
     pub linear_restart: usize,
     pub max_backtracks: usize,
@@ -94,7 +94,7 @@ pub(crate) struct Tangential {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SolveReport {
     pub newton_iterations: usize,
-    /// FGMRES columns attempted, including a column that triggers refusal.
+    /// Jacobian probes plus FGMRES columns attempted, including refused work.
     pub linear_iterations: usize,
     pub compliance_applications: usize,
     pub normal_residual: f64,
@@ -639,6 +639,7 @@ fn audit(
 }
 
 struct Problem<'a, F, L, R> {
+    factor: Option<fs_la::factor::Lu>,
     predicted: &'a [f64],
     normal_count: usize,
     tangents: &'a [Tangential],
@@ -665,6 +666,37 @@ where
         let mut failure = self.failure.borrow_mut();
         if failure.is_none() {
             *failure = Some(error);
+        }
+    }
+
+    // Neighbouring sticking contacts can share nearly dependent slope
+    // footprints. A scalar diagonal then misses the soft combinations.
+    // Probe the same generalized derivative used by FGMRES, once per axis.
+    // Stabilize the tangent force gauge *only* in the right preconditioner.
+    // The Jacobian action, true linear residual and force laws stay exact.
+    fn factor_at(&mut self, x: &[f64]) {
+        self.factor = None;
+        let n = x.len();
+        let mut matrix = vec![0.0; n * n];
+        let mut column = vec![0.0; n];
+        let mut unit = vec![0.0; n];
+        for j in 0..n {
+            unit[j] = 1.0;
+            self.linear_iterations.set(self.linear_iterations.get() + 1);
+            self.jacobian_apply(x, &unit, &mut column);
+            if self.failure.borrow().is_some() {
+                return;
+            }
+            unit[j] = 0.0;
+            for (row, &entry) in matrix.chunks_exact_mut(n).zip(&column) {
+                row[j] = entry;
+            }
+        }
+        for j in self.normal_count..self.normal_count + 2 * self.tangents.len() {
+            matrix[j * n + j] += f64::EPSILON.sqrt() / self.scales[j];
+        }
+        if matrix.iter().all(|entry| entry.is_finite()) {
+            self.factor = fs_la::factor::lu(&matrix, n).ok();
         }
     }
 
@@ -799,6 +831,13 @@ where
         output.fill(f64::NAN);
         if !self.ensure(x) {
             return;
+        }
+        if let Some(factor) = &self.factor {
+            output.copy_from_slice(residual);
+            factor.solve(output);
+            if output.iter().all(|value| value.is_finite()) {
+                return;
+            }
         }
         let cache = self.cache.borrow();
         for i in 0..self.normal_count {
@@ -943,6 +982,15 @@ impl Workspace {
             }),
             ..NewtonKrylovConfig::default()
         };
+        // Keep the common path matrix free. Reserve a coupled refinement
+        // for slow small islands only, with at least one whole restart left
+        // after paying for the probes. Cap the dense scratch independently
+        // of the caller's budget.
+        const REFINE_AFTER: usize = 12;
+        const SLIP_GAIN: f64 = 64.0;
+        let coupled = !tangents.is_empty()
+            && dimension <= 128
+            && dimension + restart <= controls.max_linear_iterations;
         for refinement in 0..=2 {
             evaluate(
                 &mut self.cache,
@@ -1015,11 +1063,46 @@ impl Workspace {
             if self.scales.iter().any(|s| !s.is_finite() || *s <= 0.0) {
                 return Err(SolveError::InvalidResponse);
             }
-            let problem = Problem {
+            // An early linear or line-search refusal also warrants a new
+            // preconditioner. Repeating that solve can spend the remainder
+            // of the budget without ever reaching the slow-path trigger.
+            let use_factor = coupled
+                && (report.newton_iterations >= REFINE_AFTER
+                    || (refinement > 0 && diagnosis.is_some()));
+            // A larger projection step gives tiny sticking slips more
+            // weight near a disk edge. Only change the middle solve. The
+            // initial, final and post-solve audits use the original scale.
+            let boost = use_factor
+                && refinement == 1
+                && self
+                    .tangent_steps
+                    .iter()
+                    .all(|&s| s <= f64::MAX / SLIP_GAIN);
+            let scaled_steps;
+            let steps = if boost {
+                scaled_steps = self
+                    .tangent_steps
+                    .iter()
+                    .map(|s| SLIP_GAIN * s)
+                    .collect::<Vec<_>>();
+                tangent_rows(
+                    &mut self.cache,
+                    &self.force,
+                    normal_count,
+                    tangents,
+                    &scaled_steps,
+                    true,
+                )?;
+                &scaled_steps
+            } else {
+                &self.tangent_steps
+            };
+            let mut problem = Problem {
+                factor: None,
                 predicted,
                 normal_count,
                 tangents,
-                steps: &self.tangent_steps,
+                steps,
                 scales: &self.scales,
                 diagonal_bound: compliance_diagonal_bound,
                 apply: RefCell::new(&mut apply_compliance),
@@ -1031,6 +1114,10 @@ impl Workspace {
                 action_response: RefCell::new(&mut self.action_response),
                 failure: RefCell::new(None),
             };
+            let mut config = config;
+            if use_factor {
+                config.max_linear_cycles = (controls.max_linear_iterations - dimension) / restart;
+            }
             let construction = NewtonKrylovState::new(&problem, self.force.clone(), config);
             if let Some(error) = problem.failure.borrow_mut().take() {
                 return Err(error);
@@ -1042,6 +1129,9 @@ impl Workspace {
                 // shared owner's accepted-step counter advances. Refinement
                 // never resets the caller's total Newton work budget.
                 report.newton_iterations += 1;
+                if use_factor {
+                    problem.factor_at(&state.x);
+                }
                 let native = state.run(&problem, 1);
                 diagnosis = native.diagnosis;
                 if let Some((normal, friction, retained, feasible)) =
@@ -1054,7 +1144,8 @@ impl Workspace {
                         break;
                     }
                 }
-                if problem.failure.borrow().is_some()
+                if (coupled && refinement == 0 && report.newton_iterations == REFINE_AFTER)
+                    || problem.failure.borrow().is_some()
                     || native.converged
                     || native
                         .diagnosis
@@ -1079,7 +1170,7 @@ impl Workspace {
                     polished = true;
                 }
             }
-            if polished {
+            if polished || boost {
                 self.cache.valid = false;
             }
         }
@@ -1129,6 +1220,56 @@ mod tests {
         for i in 0..3 {
             y[i] = (0..3).map(|j| c[i][j] * q[j]).sum();
         }
+    }
+
+    #[test]
+    fn oblique_warm_start_near_stick_uses_only_the_declared_columns() {
+        // A 1 N normal load and mu=0.5. The tangent compliance is much
+        // smaller than its bound. Sticking would require 0.55 N, so the
+        // exact traction opposes sliding along x with magnitude 0.5 N.
+        let mut workspace = Workspace::default();
+        let controls = Controls {
+            max_linear_iterations: 6,
+            ..Controls::default()
+        };
+        let solve = |workspace: &mut Workspace, controls: Controls| {
+            workspace.solve(
+                &[2.0, 0.00055, 0.0],
+                &[1.0, 0.4, 0.3],
+                &[1.0; 3],
+                1,
+                &[Tangential { normal: 0, mu: 0.5 }],
+                0,
+                controls,
+                1.0,
+                |q, y| {
+                    y[0] = q[0];
+                    y[1] = 0.001 * q[1];
+                    y[2] = 0.001 * q[2];
+                },
+                |_, d| (d.max(0.0), if d > 0.0 { 1.0 } else { 0.0 }),
+                |_, _| unreachable!(),
+            )
+        };
+        let report = solve(&mut workspace, controls).unwrap();
+        assert!(report.newton_iterations <= controls.max_newton_iterations);
+        assert!(
+            report.linear_iterations <= controls.max_linear_iterations * report.newton_iterations
+        );
+        let q = workspace.forces();
+        assert!((q[0] - 1.0).abs() <= 1.01e-10);
+        assert!((q[1] - 0.5).abs() <= 5.1e-11 && q[2].abs() <= 5.1e-11);
+        assert!(workspace.paths()[1] > 0.0);
+        assert!(report.normal_residual <= 1.0 && report.friction_residual <= 1.0);
+
+        let limited = Controls {
+            max_newton_iterations: report.newton_iterations - 1,
+            ..controls
+        };
+        assert!(matches!(solve(&mut workspace, limited),
+            Err(SolveError::NoConvergence { newton_iterations, .. })
+                if newton_iterations == limited.max_newton_iterations));
+        assert!(workspace.forces().is_empty() && workspace.paths().is_empty());
     }
 
     #[test]
