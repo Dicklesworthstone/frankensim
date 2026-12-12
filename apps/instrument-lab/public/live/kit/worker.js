@@ -248,13 +248,11 @@ function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal) {
 // grid has more nodes and never runs faster, so this is the grid a finest-first search picks. But no grid finer
 // than the first one that falls short is built: building is the cost of start-up (the snare takes 0.1 s at 6x,
 // 0.5 s at 2.5x).
-// Each grid is built once: before its build is struck and timed, a copy is kept, and the chosen grid's copy is
-// the piece that plays (`piece`; null when the engine cannot copy, see copyOf: the caller builds the grid again).
-// A copy renders exactly what a fresh `new` would, and takes under a millisecond, while a snare's or hi-hat's
-// build is almost all its settle (the wire preload, the pedal: 0.05-0.9 s). The timings run on builds, not
-// copies: a copy runs 1-3 % faster (its memory is laid out in one piece), so it would read high.
+// Keep an unstruck copy for playback when supported. Time the original build first since a
+// copy's contiguous allocation can render 1-3 % faster. Without a copy, rebuild for playback.
 // The first timing in a Worker runs while V8 is still optimizing the engine code, and can read slow. A
-// shortfall there is timed once more, on a new build, before it ends the search.
+// shortfall there is timed once more before it ends the search. For a loaded hi-hat, retry on a
+// sibling of the playback copy to avoid repeating the entire physical settle.
 // A grid whose build refuses is skipped, and its text goes into `refused` for the page to show.
 let timed = 0;
 function choose(name, scales, minRealtime, benchMs, gasRecord, materials, gasSources, hihatPedal, refused) {
@@ -265,7 +263,12 @@ function choose(name, scales, minRealtime, benchMs, gasRecord, materials, gasSou
       const built = makePiece(name, scales[i], gasRecord, materials, gasSources, hihatPedal);
       kept = copyOf(built);
       rt = bench(built, benchMs, minRealtime);
-      if (timed++ === 0 && rt < minRealtime) rt = bench(makePiece(name, scales[i], gasRecord, materials, gasSources, hihatPedal), benchMs, minRealtime);
+      if (timed++ === 0 && rt < minRealtime) {
+        const loadedHat = name === 'hihat-closed' || (name === 'hihat' && hihatPedal?.initialForceN > 0);
+        // bench strikes and frees its argument. Never pass the retained playback state.
+        const retry = loadedHat && kept ? copyOf(kept) : null;
+        rt = bench(retry ?? makePiece(name, scales[i], gasRecord, materials, gasSources, hihatPedal), benchMs, minRealtime);
+      }
     } catch (e) {
       kept?.free();
       refused.push({ scale: scales[i], message: e && e.message ? String(e.message) : String(e) });

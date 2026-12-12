@@ -6,7 +6,7 @@ import { test } from "node:test";
 // Run the production worker and audio-frame scheduler. Only WASM physics and
 // browser ports are substituted; native rod/contact trajectories have Rust tests.
 async function kit(options: Record<string, unknown> = {}, prepare = true,
-  features: { filmCurve?: boolean; copy?: boolean; expectReady?: boolean; curveError?: string } = {}) {
+  features: { filmCurve?: boolean; copy?: boolean; retryCopyFails?: boolean; expectReady?: boolean; curveError?: string } = {}) {
   let wall = 0, benchmarking = true, corrections = 0;
   const tasks: (() => void)[] = [], messages: any[] = [], audio: any[] = [];
   const instances: Piece[] = [];
@@ -15,6 +15,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     hits = 0;
     active = false;
     freed = false;
+    copiedFrom?: Piece;
     inputs: unknown[] = [];
     factory = "legacy";
     filmCurve = false;
@@ -38,7 +39,9 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     }
     prepareHiHatPedal(force: number) { this.pedal = force; }
     copy() {
+      if (features.retryCopyFails && this.copiedFrom) throw new Error("retry copy unavailable");
       const p = new Piece(this.name, this.scale);
+      p.copiedFrom = this;
       p.pedal = this.pedal; p.inputs = this.inputs; p.factory = this.factory; p.filmCurve = this.filmCurve; return p;
     }
     setPedalForce(force: number, seconds: number) {
@@ -105,6 +108,44 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     },
   };
 }
+
+test("a slow loaded hi-hat probe settles once and leaves the playback state unstruck", async () => {
+  for (const piece of ["hihat", "hihat-closed"]) {
+    const hihatPedal = piece === "hihat" ? { initialForceN: 80 } : undefined;
+    const k = await kit({ piece, hihatPedal, minRealtime: 3 });
+    const [first, saved, retry] = k.instances;
+    assert.equal(k.instances.length, 3);
+    assert.ok(first && saved && retry);
+    assert.equal(saved.copiedFrom, first);
+    assert.equal(retry.copiedFrom, saved);
+    assert.equal(k.live, saved);
+    assert.equal(saved.hits, 0);
+    for (const probe of [first, retry]) {
+      assert.equal(probe.pedal, hihatPedal?.initialForceN ?? 0);
+      assert.equal(probe.hits, 1);
+      assert.ok(probe.freed);
+    }
+  }
+});
+
+test("a failed retry copy rebuilds from the source and an open hat still times fresh builds", async () => {
+  const gasRecord = "293.15 101325 0";
+  for (const initialForceN of [0, 80]) {
+    const k = await kit({ hihatPedal: { initialForceN }, gasRecord, minRealtime: 3 },
+      true, { retryCopyFails: initialForceN > 0 });
+    const [first, saved, retry] = k.instances;
+    assert.equal(k.instances.length, 3);
+    assert.ok(first && saved && retry);
+    assert.equal(saved.copiedFrom, first);
+    assert.equal(saved.hits, 0);
+    assert.equal(k.live, saved);
+    assert.equal(retry.copiedFrom, undefined);
+    assert.deepEqual(retry.inputs, [gasRecord]);
+    assert.equal(retry.pedal, initialForceN);
+    assert.equal(retry.hits, 1);
+    assert.ok(retry.freed);
+  }
+});
 
 for (const mode of ["direct", "score", "sequence"]) {
   test(`${mode}: pedal moves the ringing instrument at its audio frame without a stick strike`, async () => {
