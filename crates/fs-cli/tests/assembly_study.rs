@@ -1164,3 +1164,463 @@ fn beat_frequency_dimensionless_study_run_and_retained_resume_enforce_units() {
         "refused retained-bytes resume must not commit any new ledger op"
     );
 }
+
+#[path = "../src/json_read.rs"]
+mod json_read;
+
+fn run_bin(args: &[&str]) -> CommandOutput {
+    let bin = env!("CARGO_BIN_EXE_frankensim");
+    let out = std::process::Command::new(bin)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("failed to spawn frankensim binary `{bin}`: {e}"));
+    let exit_code = out
+        .status
+        .code()
+        .and_then(|c| u8::try_from(c).ok())
+        .unwrap_or(255);
+    CommandOutput {
+        exit_code,
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn binary_cli_proves_unit_admission_budget_refusals_partials_and_resume_accounting() {
+    use json_read::JsonValue as J;
+
+    let root = repo_root();
+    let dir = scratch_dir("bin-cli-17-8");
+
+    let fo_src = rewrite_assembly_paths(
+        &root,
+        &std::fs::read_to_string(root.join("examples/studies/forced_oscillator_adjoint.fsim"))
+            .unwrap(),
+    );
+    let srm_src = rewrite_assembly_paths(
+        &root,
+        &std::fs::read_to_string(root.join("examples/studies/srm1453_slab_uq.fsim")).unwrap(),
+    );
+    let hairspring_src = rewrite_assembly_paths(
+        &root,
+        &std::fs::read_to_string(root.join("examples/studies/hairspring_rate_study.fsim")).unwrap(),
+    );
+
+    let assert_refusal = |tag: &str,
+                          method: &str,
+                          probe: &str,
+                          dims_hint: &str,
+                          claimed: &str,
+                          stage: &str,
+                          src: &str,
+                          extra_args: &[&str],
+                          expected_code: &str,
+                          expected_needle: &str| {
+        let sp = dir.join(format!("{tag}.fsim"));
+        let db = dir.join(format!("{tag}.db"));
+        std::fs::write(&sp, src).unwrap();
+        let mut args = vec!["--json", "study", sp.to_str().unwrap(), db.to_str().unwrap()];
+        args.extend_from_slice(extra_args);
+        let out = run_bin(&args);
+        let diag = format!("{} {}", out.stdout, out.stderr);
+        assert_eq!(
+            out.exit_code, exit::REFUSED,
+            "stage={stage} method={method} probe={probe} dims={dims_hint} claimed={claimed} actual=0 exit={} diag={diag}",
+            out.exit_code
+        );
+        assert!(
+            diag.contains(expected_code) && diag.contains(expected_needle),
+            "stage={stage} method={method} probe={probe} dims={dims_hint} claimed={claimed} exit={} expected=({expected_code},{expected_needle}) diag={diag}",
+            out.exit_code
+        );
+        assert!(
+            !db.exists(),
+            "stage={stage} method={method} probe={probe} exit={}: admission refusal must not create ledger {}",
+            out.exit_code,
+            db.display()
+        );
+    };
+
+    // 1. Wrong-unit twins of forced_oscillator_adjoint and srm1453_slab_uq through the actual binary.
+    assert_refusal(
+        "fo_wrong_target_unit",
+        "adjoint",
+        "mass_pos",
+        "[L=1, M=0, T=0, Theta=0, I=0, N=0]",
+        "max_evals=60",
+        "admission",
+        &fo_src.replace(":target 0.009m", ":target 0.009K"),
+        &[],
+        "cli-assembly-study-unit-mismatch",
+        "[L=1, M=0, T=0, Theta=0, I=0, N=0]",
+    );
+    assert_refusal(
+        "fo_wrong_limit_unit",
+        "adjoint",
+        "mass_vel",
+        "[L=1, M=0, T=-1, Theta=0, I=0, N=0]",
+        "max_evals=60",
+        "admission",
+        &fo_src.replace(":limit 0.32m/s", ":limit 0.32m"),
+        &[],
+        "cli-assembly-study-unit-mismatch",
+        "[L=1, M=0, T=-1, Theta=0, I=0, N=0]",
+    );
+    assert_refusal(
+        "srm_wrong_req_unit",
+        "anytime-pass-prob",
+        "slab_heat_rate",
+        "[L=2, M=1, T=-3, Theta=0, I=0, N=0]",
+        "samples=128",
+        "admission",
+        &srm_src.replace(":limit 3.35W", ":limit 3.35K"),
+        &[],
+        "cli-assembly-study-unit-mismatch",
+        "[L=2, M=1, T=-3, Theta=0, I=0, N=0]",
+    );
+    assert_refusal(
+        "srm_missing_req_unit",
+        "anytime-pass-prob",
+        "slab_heat_rate",
+        "[L=2, M=1, T=-3, Theta=0, I=0, N=0]",
+        "samples=128",
+        "admission",
+        &srm_src.replace(":limit 3.35W", ":limit 3.35"),
+        &[],
+        "cli-assembly-study-unit-mismatch",
+        "missing unit",
+    );
+    assert_refusal(
+        "hairspring_rad_s_freq",
+        "auto",
+        "turn",
+        "[L=0, M=0, T=-1, Theta=0, I=0, N=0]",
+        "max_evals=24",
+        "admission",
+        &hairspring_src.replace(":target 4.0Hz", ":target 4.0rad/s"),
+        &[],
+        "cli-assembly-study-unit-mismatch",
+        "Hz",
+    );
+
+    // 2. QMC samples=10, replicates=2, max-evals=10 preflight refusal through the actual binary.
+    assert_refusal(
+        "qmc_10_rep2",
+        "qmc",
+        "slab_heat_rate",
+        "[L=2, M=1, T=-3, Theta=0, I=0, N=0]",
+        "samples=10,replicates=2,max_evals=10",
+        "preflight-budget",
+        &srm_src
+            .replace("(max-evals 128)", "(max-evals 10)")
+            .replace(":method anytime-pass-prob", ":method qmc")
+            .replace(":samples 128", ":samples 10 :replicates 2"),
+        &[],
+        "cli-assembly-study-budget",
+        "power-of-two",
+    );
+
+    // 3. Tiny memory ceiling (both study-side and model-side) through the actual binary.
+    assert_refusal(
+        "tiny_study_mem",
+        "anytime-pass-prob",
+        "slab_heat_rate",
+        "[L=2, M=1, T=-3, Theta=0, I=0, N=0]",
+        "memory=8KiB",
+        "preflight-memory",
+        &srm_src.replace("(memory 256MiB)", "(memory 8KiB)"),
+        &[],
+        "cli-assembly-study-memory-budget",
+        "exceeds effective memory ceiling",
+    );
+    let tiny_asm_path = dir.join("tiny_slab_asm.fsim");
+    let tiny_asm = std::fs::read_to_string(root.join("examples/assemblies/srm1453_slab.fsim"))
+        .unwrap()
+        .replace("64MiB", "8KiB");
+    std::fs::write(&tiny_asm_path, tiny_asm).unwrap();
+    let tiny_model_src = srm_src.replace(
+        &format!("{}/examples/assemblies/srm1453_slab.fsim", root.display()),
+        tiny_asm_path.to_str().unwrap(),
+    );
+    assert_refusal(
+        "tiny_model_mem",
+        "anytime-pass-prob",
+        "slab_heat_rate",
+        "[L=2, M=1, T=-3, Theta=0, I=0, N=0]",
+        "model_mem=8KiB",
+        "preflight-memory",
+        &tiny_model_src,
+        &[],
+        "cli-assembly-study-memory-budget",
+        "exceeds effective memory ceiling",
+    );
+
+    // 4. Explicitly remove ONE requested capability at a time (design & UQ).
+    assert_refusal(
+        "fo_no_fs_system",
+        "adjoint",
+        "mass_pos",
+        "[L=1, M=0, T=0, Theta=0, I=0, N=0]",
+        "max_evals=60",
+        "preflight-capability",
+        &fo_src.replace("(allow \"fs-system\") ", ""),
+        &[],
+        "cli-assembly-study-capability",
+        "fs-system",
+    );
+    assert_refusal(
+        "fo_no_fs_adjoint",
+        "adjoint",
+        "mass_pos",
+        "[L=1, M=0, T=0, Theta=0, I=0, N=0]",
+        "max_evals=60",
+        "preflight-capability",
+        &fo_src.replace("(allow \"fs-adjoint\") ", ""),
+        &[],
+        "cli-assembly-study-capability",
+        "fs-adjoint",
+    );
+    assert_refusal(
+        "fo_dfo_no_fs_dfo",
+        "dfo",
+        "mass_pos",
+        "[L=1, M=0, T=0, Theta=0, I=0, N=0]",
+        "max_evals=60",
+        "preflight-capability",
+        &fo_src
+            .replace(":method adjoint", ":method dfo")
+            .replace(" (allow \"fs-dfo\")", ""),
+        &[],
+        "cli-assembly-study-capability",
+        "fs-dfo",
+    );
+    assert_refusal(
+        "srm_no_fs_system",
+        "anytime-pass-prob",
+        "slab_heat_rate",
+        "[L=2, M=1, T=-3, Theta=0, I=0, N=0]",
+        "samples=128",
+        "preflight-capability",
+        &srm_src.replace("(allow \"fs-system\") ", ""),
+        &[],
+        "cli-assembly-study-capability",
+        "fs-system",
+    );
+    assert_refusal(
+        "srm_no_fs_uq",
+        "anytime-pass-prob",
+        "slab_heat_rate",
+        "[L=2, M=1, T=-3, Theta=0, I=0, N=0]",
+        "samples=128",
+        "preflight-capability",
+        &srm_src.replace(" (allow \"fs-uq\")", ""),
+        &[],
+        "cli-assembly-study-capability",
+        "fs-uq",
+    );
+    assert_refusal(
+        "srm_tangent_no_fs_adjoint",
+        "tangent",
+        "slab_heat_rate",
+        "[L=2, M=1, T=-3, Theta=0, I=0, N=0]",
+        "max_evals=128",
+        "preflight-capability",
+        &srm_src
+            .replace(":method anytime-pass-prob", ":method tangent")
+            .replace(":propagate-cards true", ":propagate-cards false"),
+        &[],
+        "cli-assembly-study-capability",
+        "fs-adjoint",
+    );
+    assert_refusal(
+        "srm_tangent_partial_too_small",
+        "tangent",
+        "slab_heat_rate",
+        "[L=2, M=1, T=-3, Theta=0, I=0, N=0]",
+        "budget=4<required=8",
+        "preflight-budget",
+        &srm_src
+            .replace("(allow \"fs-uq\")", "(allow \"fs-uq\") (allow \"fs-adjoint\")")
+            .replace(":method anytime-pass-prob", ":method tangent")
+            .replace(":propagate-cards true", ":propagate-cards false"),
+        &["--budget", "4"],
+        "cli-assembly-study-budget",
+        "at least 8 atomic evaluations",
+    );
+
+    // 5. Bounded partial UQ (`--budget 3`), budget-exhausted UQ (`max-evals 6` on 8-sample QMC),
+    //    and valid rescaled frequency control via the actual binary.
+    let lhs_path = dir.join("srm_lhs_partial.fsim");
+    let lhs_db = dir.join("srm_lhs_partial.db");
+    std::fs::write(
+        &lhs_path,
+        srm_src
+            .replace(":method anytime-pass-prob", ":method lhs")
+            .replace(":samples 128", ":samples 8 :replicates 2")
+            .replace(":limit 3.35W", ":limit 3350mW"),
+    )
+    .unwrap();
+    let lhs_part = run_bin(&[
+        "--json",
+        "study",
+        lhs_path.to_str().unwrap(),
+        lhs_db.to_str().unwrap(),
+        "--budget",
+        "3",
+    ]);
+    assert_eq!(
+        lhs_part.exit_code,
+        exit::SUCCESS,
+        "stage=partial-uq method=lhs exit={} err={}",
+        lhs_part.exit_code,
+        lhs_part.stderr
+    );
+    let lhs_val = J::parse(&lhs_part.stdout).unwrap();
+    assert_eq!(lhs_val.str_field("study_status"), Some("paused"));
+    let lhs_rec = lhs_val.get("receipt").unwrap();
+    assert_eq!(lhs_rec.f64_field("samples_completed"), Some(3.0));
+    assert_eq!(lhs_rec.f64_field("samples_planned"), Some(8.0));
+    assert_eq!(lhs_rec.f64_field("evaluations_used"), Some(3.0));
+    assert_eq!(lhs_rec.f64_field("evaluations_remaining"), Some(125.0));
+
+    let qmc_cap_path = dir.join("srm_qmc_cap6.fsim");
+    let qmc_cap_db = dir.join("srm_qmc_cap6.db");
+    std::fs::write(
+        &qmc_cap_path,
+        srm_src
+            .replace("(max-evals 128)", "(max-evals 6)")
+            .replace(":method anytime-pass-prob", ":method qmc")
+            .replace(":samples 128", ":samples 8 :replicates 2"),
+    )
+    .unwrap();
+    let qmc_cap = run_bin(&[
+        "--json",
+        "study",
+        qmc_cap_path.to_str().unwrap(),
+        qmc_cap_db.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        qmc_cap.exit_code,
+        exit::BUDGET,
+        "stage=budget-exhausted method=qmc claimed=8 cap=6 exit={} out={} err={}",
+        qmc_cap.exit_code,
+        qmc_cap.stdout,
+        qmc_cap.stderr
+    );
+    let qmc_val = J::parse(&qmc_cap.stdout).unwrap();
+    assert_eq!(qmc_val.str_field("study_status"), Some("budget-exhausted"));
+    let qmc_rec = qmc_val.get("receipt").unwrap();
+    assert_eq!(qmc_rec.f64_field("samples_completed"), Some(6.0));
+    assert_eq!(qmc_rec.f64_field("evaluations_used"), Some(6.0));
+    assert_eq!(qmc_rec.f64_field("evaluations_remaining"), Some(0.0));
+    assert_eq!(qmc_rec.str_field("stop_reason"), Some("max-evals"));
+
+    // Valid rescaled frequency control (`4000mHz` == `4.0Hz`) through actual binary.
+    let freq_path = dir.join("hairspring_4000mhz.fsim");
+    let freq_db = dir.join("hairspring_4000mhz.db");
+    std::fs::write(
+        &freq_path,
+        hairspring_src
+            .replace(":target 4.0Hz", ":target 4000mHz")
+            .replace(":max-iters 20", ":max-iters 1")
+            .replace("(max-evals 24)", "(max-evals 4)"),
+    )
+    .unwrap();
+    let freq_out = run_bin(&[
+        "--json",
+        "study",
+        freq_path.to_str().unwrap(),
+        freq_db.to_str().unwrap(),
+        "--budget",
+        "1",
+    ]);
+    assert_eq!(freq_out.exit_code, exit::SUCCESS, "{}", freq_out.stderr);
+    assert!(freq_out.stdout.contains("\"objective_unit\":\"Hz\""));
+
+    // 6. Rescaled equal-unit Design study: partial `--budget 1` -> inspect paused evals/remaining/trace/grant
+    //    -> `--resume` via actual binary -> inspect completed receipt, remaining grant, predecessor & trace.
+    let fo_rescaled_path = dir.join("fo_rescaled.fsim");
+    let fo_rescaled_db = dir.join("fo_rescaled.db");
+    std::fs::write(
+        &fo_rescaled_path,
+        fo_src
+            .replace(":target 0.009m", ":target 9mm")
+            .replace(":limit 0.32m/s", ":limit 320mm/s"),
+    )
+    .unwrap();
+    let p1 = run_bin(&[
+        "--json",
+        "study",
+        fo_rescaled_path.to_str().unwrap(),
+        fo_rescaled_db.to_str().unwrap(),
+        "--budget",
+        "1",
+    ]);
+    assert_eq!(p1.exit_code, exit::SUCCESS, "{}", p1.stderr);
+    let p1_val = J::parse(&p1.stdout).unwrap();
+    assert_eq!(p1_val.str_field("study_status"), Some("paused"));
+    let p1_run = p1_val.str_field("run").unwrap().to_owned();
+    let p1_rec = p1_val.get("receipt").unwrap();
+    let p1_used = p1_rec.f64_field("evaluations_used").unwrap() as usize;
+    let p1_rem = p1_rec.f64_field("evaluations_remaining").unwrap() as usize;
+    assert!(p1_used > 0 && p1_used + p1_rem == 60, "used={p1_used} rem={p1_rem}");
+    let p1_bs = p1_rec.get("budget_summary").unwrap();
+    assert_eq!(p1_bs.f64_field("verification_evals"), Some(4.0));
+
+    let p2 = run_bin(&[
+        "--json",
+        "study",
+        "--resume",
+        &p1_run,
+        fo_rescaled_db.to_str().unwrap(),
+    ]);
+    assert_eq!(p2.exit_code, exit::SUCCESS, "{}", p2.stderr);
+    let p2_val = J::parse(&p2.stdout).unwrap();
+    assert_eq!(p2_val.str_field("study_status"), Some("completed"));
+    let p2_rec = p2_val.get("receipt").unwrap();
+    assert_eq!(p2_rec.str_field("stop_reason"), Some("kkt-converged"));
+    assert_eq!(
+        p2_rec.str_field("predecessor"),
+        Some(p1_run.strip_prefix("study-").unwrap())
+    );
+    let p2_used = p2_rec.f64_field("evaluations_used").unwrap() as usize;
+    let p2_rem = p2_rec.f64_field("evaluations_remaining").unwrap() as usize;
+    assert!(
+        p2_used >= p1_used && p2_used + p2_rem == 60 && p2_used <= 60,
+        "claimed=60 paused_used={p1_used} final_used={p2_used} rem={p2_rem}"
+    );
+    assert_eq!(
+        p2_rec.get("budget_summary").unwrap().f64_field("verification_evals"),
+        Some(4.0)
+    );
+
+    // Inspect retained ledger iterations trace and effective capability grants on the completed op.
+    let ledger = fs_ledger::Ledger::open(fo_rescaled_db.to_str().unwrap()).unwrap();
+    let iters_hash =
+        fs_blake3::ContentHash::from_hex(p2_rec.str_field("iterations").unwrap()).unwrap();
+    let iters_bytes = ledger
+        .get_artifact_bounded(&iters_hash, 16 * 1024 * 1024)
+        .unwrap()
+        .unwrap();
+    let iters_json = J::parse(std::str::from_utf8(&iters_bytes).unwrap()).unwrap();
+    let rows = iters_json.get("iterations").unwrap().as_array().unwrap();
+    assert!(rows.len() >= 2, "expected multiple optimization iterates in trace");
+    let mut prev_evals = 0usize;
+    for row in rows {
+        let e = row.f64_field("evals_used").unwrap() as usize;
+        assert!(e >= prev_evals && e <= p2_used, "monotone trace evals: {prev_evals} -> {e} <= {p2_used}");
+        prev_evals = e;
+    }
+    let op_ids = ledger.visible_op_ids(fs_ledger::MAIN_BRANCH, None).unwrap();
+    let last_op = ledger.op(*op_ids.last().unwrap()).unwrap().unwrap();
+    assert!(
+        last_op.capability.contains("\"fs-system\"")
+            && last_op.capability.contains("\"fs-adjoint\"")
+            && last_op.capability.contains("\"assembly.transient\""),
+        "unexpected ledger capability record: {}",
+        last_op.capability
+    );
+}
+

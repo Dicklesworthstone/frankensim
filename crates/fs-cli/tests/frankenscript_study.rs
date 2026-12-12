@@ -190,3 +190,205 @@ fn missing_or_invalid_late_study_assets_refuse_before_any_program_step() {
     assert!(error.contains("frankenscript-native-study"), "{error}");
     assert!(!f.ledger("bad-card").exists());
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn assembly_study_run_enforces_units_qmc_ceiling_tiny_memory_capabilities_and_partial_budget() {
+    let bin = env!("CARGO_BIN_EXE_frankensim");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let scratch = std::env::temp_dir().join(format!(
+        "fs-script-asm-study-17-8-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&scratch).unwrap();
+
+    let rewrite = |src: &str| {
+        src.replace(
+            "\"../assemblies/",
+            &format!("\"{}/examples/assemblies/", root.display()),
+        )
+    };
+    let fo_src = rewrite(
+        &std::fs::read_to_string(root.join("examples/studies/forced_oscillator_adjoint.fsim"))
+            .unwrap(),
+    );
+    let srm_src = rewrite(
+        &std::fs::read_to_string(root.join("examples/studies/srm1453_slab_uq.fsim")).unwrap(),
+    );
+
+    let run_script = |tag: &str, seed_hex: &str, study_src: &str, budget_clause: &str| -> (u8, String, String, PathBuf) {
+        let sp = scratch.join(format!("{tag}.fsim"));
+        let prog = scratch.join(format!("{tag}.fs"));
+        let db = scratch.join(format!("{tag}.db"));
+        let _ = std::fs::remove_file(&db);
+        std::fs::write(&sp, study_src).unwrap();
+        let script = format!(
+            "(study \"asm-study-{tag}\" (seed {seed_hex})\n\
+               (versions (constellation :lock \"2026-07\"))\n\
+               (budget (wall 60s) (mem 256MiB))\n\
+               (capability :cores 1 :mem 256MiB :wall 60s :ops (study.*))\n\
+               (study.run \"{}\"{budget_clause}))\n",
+            sp.display()
+        );
+        std::fs::write(&prog, script).unwrap();
+        let out = std::process::Command::new(bin)
+            .args(["--json", "run", prog.to_str().unwrap(), db.to_str().unwrap()])
+            .output()
+            .expect("spawn frankensim binary");
+        let code = out
+            .status
+            .code()
+            .and_then(|c| u8::try_from(c).ok())
+            .unwrap_or(255);
+        (
+            code,
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            db,
+        )
+    };
+
+    // 1. Typed preflight refusals through FrankenScript `(study.run ...)` never create a ledger.
+    let cases = [
+        (
+            "fo_bad_unit",
+            "0x111201",
+            fo_src.replace(":target 0.009m", ":target 0.009K"),
+            "",
+            "cli-assembly-study-unit-mismatch",
+            "mass_pos",
+        ),
+        (
+            "srm_bad_unit",
+            "0x111204",
+            srm_src.replace(":limit 3.35W", ":limit 3.35K"),
+            "",
+            "cli-assembly-study-unit-mismatch",
+            "slab_heat_rate",
+        ),
+        (
+            "qmc_10_rep2",
+            "0x111204",
+            srm_src
+                .replace("(max-evals 128)", "(max-evals 10)")
+                .replace(":method anytime-pass-prob", ":method qmc")
+                .replace(":samples 128", ":samples 10 :replicates 2"),
+            "",
+            "cli-assembly-study-budget",
+            "power-of-two",
+        ),
+        (
+            "tiny_mem",
+            "0x111204",
+            srm_src.replace("(memory 256MiB)", "(memory 8KiB)"),
+            "",
+            "cli-assembly-study-memory-budget",
+            "exceeds effective memory ceiling",
+        ),
+        (
+            "fo_no_fs_system",
+            "0x111201",
+            fo_src.replace("(allow \"fs-system\") ", ""),
+            "",
+            "cli-assembly-study-capability",
+            "fs-system",
+        ),
+        (
+            "fo_no_fs_adjoint",
+            "0x111201",
+            fo_src.replace("(allow \"fs-adjoint\") ", ""),
+            "",
+            "cli-assembly-study-capability",
+            "fs-adjoint",
+        ),
+        (
+            "srm_no_fs_uq",
+            "0x111204",
+            srm_src.replace(" (allow \"fs-uq\")", ""),
+            "",
+            "cli-assembly-study-capability",
+            "fs-uq",
+        ),
+        (
+            "tangent_small_budget",
+            "0x111204",
+            srm_src
+                .replace("(allow \"fs-uq\")", "(allow \"fs-uq\") (allow \"fs-adjoint\")")
+                .replace(":method anytime-pass-prob", ":method tangent")
+                .replace(":propagate-cards true", ":propagate-cards false"),
+            " :budget 4",
+            "frankenscript-study-budget",
+            "at least 8 atomic evaluations",
+        ),
+    ];
+    for (tag, seed, src, budget_clause, code_needle, detail_needle) in cases {
+        let (exit_code, stdout, stderr, db) = run_script(tag, seed, &src, budget_clause);
+        let diag = format!("{stdout} {stderr}");
+        assert_eq!(
+            exit_code,
+            fs_cli::exit::REFUSED,
+            "stage=study.run-preflight tag={tag} exit={exit_code} diag={diag}"
+        );
+        assert!(
+            diag.contains(code_needle) && diag.contains(detail_needle),
+            "stage=study.run-preflight tag={tag} expected=({code_needle},{detail_needle}) diag={diag}"
+        );
+        assert!(
+            !db.exists(),
+            "stage=study.run-preflight tag={tag}: refusal must not create ledger {}",
+            db.display()
+        );
+    }
+
+    // 2. Bounded partial via `(study.run ... :budget 3)` on rescaled LHS UQ.
+    let lhs_src = srm_src
+        .replace(":method anytime-pass-prob", ":method lhs")
+        .replace(":samples 128", ":samples 8 :replicates 2")
+        .replace(":limit 3.35W", ":limit 3350mW");
+    let (code, stdout, stderr, db) = run_script("lhs_partial", "0x111204", &lhs_src, " :budget 3");
+    assert_eq!(code, fs_cli::exit::SUCCESS, "lhs partial failed: {stderr}");
+    assert!(db.exists());
+    let val = J::parse(&stdout).unwrap();
+    let step = &val.get("steps").unwrap().as_array().unwrap()[0];
+    let res = step.get("result").unwrap();
+    assert_eq!(res.str_field("study_status"), Some("paused"));
+    let rec = res.get("receipt").unwrap();
+    assert_eq!(rec.f64_field("evaluations_used"), Some(3.0));
+    assert_eq!(rec.f64_field("evaluations_remaining"), Some(125.0));
+
+    // 3. Budget-exhausted via `(study.run ...)` on QMC capped at `max-evals 6` < `samples 8`.
+    let qmc_cap_src = srm_src
+        .replace("(max-evals 128)", "(max-evals 6)")
+        .replace(":method anytime-pass-prob", ":method qmc")
+        .replace(":samples 128", ":samples 8 :replicates 2");
+    let (code, stdout, stderr, _db) = run_script("qmc_cap6", "0x111204", &qmc_cap_src, "");
+    assert_eq!(code, fs_cli::exit::BUDGET, "qmc cap6 expected BUDGET: {stdout} {stderr}");
+    let val = J::parse(&stdout).unwrap();
+    let step = &val.get("steps").unwrap().as_array().unwrap()[0];
+    let res = step.get("result").unwrap();
+    assert_eq!(res.str_field("study_status"), Some("budget-exhausted"));
+    let rec = res.get("receipt").unwrap();
+    assert_eq!(rec.f64_field("evaluations_used"), Some(6.0));
+    assert_eq!(rec.f64_field("evaluations_remaining"), Some(0.0));
+
+    // 4. Completed run via `(study.run ...)` on rescaled `forced_oscillator_adjoint` (`9mm`, `320mm/s`).
+    let fo_rescaled = fo_src
+        .replace(":target 0.009m", ":target 9mm")
+        .replace(":limit 0.32m/s", ":limit 320mm/s");
+    let (code, stdout, stderr, _db) = run_script("fo_completed", "0x111201", &fo_rescaled, "");
+    assert_eq!(code, fs_cli::exit::SUCCESS, "fo completed failed: {stderr}");
+    let val = J::parse(&stdout).unwrap();
+    let step = &val.get("steps").unwrap().as_array().unwrap()[0];
+    let res = step.get("result").unwrap();
+    assert_eq!(res.str_field("study_status"), Some("completed"));
+    assert_eq!(
+        res.get("receipt").unwrap().str_field("stop_reason"),
+        Some("kkt-converged")
+    );
+}
+
