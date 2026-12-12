@@ -466,7 +466,7 @@ export async function render(main, r) {
         h('div.nlhead', null, h('span'), h('span.sim', null, simulationLabel(p)), h('span.real', null, comparison.label)),
         h('div.nl', null, h('span', null, 'Level'), h('b.sim', null, sd('sim')), h('b.real', null, sd('control'))),
         h('p.small', null, 'Ten 50 ms windows measure unweighted level. We remove a linear rise or fall before measuring the variation.'),
-        h('p.small.muted', null, `The first two plots show bow inputs. The solver updates at ${p.bow_motion.control_hz} Hz. Changing that rate can change which stroke sounds steadier.`));
+        h('p.small.muted', null, `The first two plots show bow inputs. Bow commands update at ${p.bow_motion.control_hz} Hz. Changing that rate can change which stroke has more level variation.`));
       return;
     }
     if (inspection) {

@@ -89,27 +89,110 @@ def rust_e(value: float) -> str:
     return ("-" if sign else "") + f"{mantissa}e{exponent + len(digits) - 1}"
 
 
-def bow_schedule(text: str, card: str, string: int, distance_from_bridge: float) -> str:
+def _bow_path(commands, rate, samples):
+    """Read bridge fractions at the endpoints of nonoverlapping ramps."""
+    if not commands or commands[0][0] != "initial":
+        raise ValueError("missing initial bow position")
+
+    def sample(t):
+        at = t * rate
+        if not math.isfinite(at) or not 0 <= at <= samples or abs(at - round(at)) > 1e-6:
+            raise ValueError("bow position endpoint must lie on the mechanical clock")
+        return round(at)
+
+    points = []
+    for r in commands:
+        beta = float(r[-1])
+        if not 0 < beta < 1:
+            raise ValueError("bow distance must be inside the speaking span")
+        if not points:
+            points.append((0, beta))
+            continue
+        if r[0] != "event":
+            raise ValueError("expected one initial bow position")
+        start, duration = map(float, r[1:3])
+        first, last = sample(start), sample(start + duration)
+        prev, pos = points[-1]
+        if first < prev or duration < 0 or (first == last and beta != pos):
+            raise ValueError("bow motion requires continuous nonoverlapping ramps")
+        if first > prev:
+            points.append((first, pos))
+        if last > first:
+            points.append((last, beta))
+    return points
+
+
+def _stroke_mean(commands, points, rate):
+    """Exact piecewise-linear time average up to the start of the final lift."""
+    lift = commands[-1]
+    if lift[0] != "event" or float(lift[-2]) != 0 or float(lift[1]) <= 0:
+        raise ValueError("mean bow position needs a final lift after a nonempty stroke")
+    end = round(float(lift[1]) * rate)
+    if end <= 0:
+        raise ValueError("mean bow position needs at least one mechanical sample before lift")
+    return math.fsum((x + y) * (b - a) for (a, x), (b, y) in zip(points, points[1:]) if b <= end) / (2 * end)
+
+
+def _bow_motion_lines(points, length, rate, limits):
+    """Drop only knots whose linear replacement stays within the requested spatial error."""
+    speed, tolerance = limits
+    if not (math.isfinite(speed) and speed > 0 and math.isfinite(tolerance) and tolerance >= 0):
+        raise ValueError("expected positive travel speed and nonnegative position tolerance")
+    for (a, x), (b, y) in zip(points, points[1:]):
+        if abs(y - x) * length * rate > speed * (b - a):
+            raise ValueError("source bow travel exceeds the supplied speed limit")
+    if all(y == points[0][1] for _, y in points):
+        return []
+    # On each input segment the difference of the two interpolants is
+    # linear. Its absolute maximum is attained at one of the input knots.
+    pending = [(0, len(points) - 1)]
+    kept = []
+    while pending:
+        i, j = pending.pop()
+        a, x = points[i]
+        b, y = points[j]
+        worst, split = tolerance, None
+        for k in range(i + 1, j):
+            t, v = points[k]
+            error = abs(v - (x + (y - x) * ((t - a) / (b - a)))) * length
+            if error > worst:
+                worst, split = error, k
+        if split is None:
+            kept.append(f"bow_station_knot {b} {y}")
+        else:
+            pending.extend(((split, j), (i, split)))
+        if len(kept) + len(pending) > 128:
+            raise ValueError("bow path needs more than 128 native knots at this tolerance")
+    return [f"bow_station_motion {speed} {speed / rate} 1048576 {len(kept)}", *kept]
+
+
+def bow_schedule(text: str, card: str, string: int, distance_from_bridge: float | None,
+                 *, motion_limits: tuple[float, float] | None = None, mean_station=False) -> str:
     """Use only a card's physical bow commands/horizon, never its old string or body.
 
     The requested distance is a fraction of the speaking span between the nut
     and the material string's bridge. No length, tension, mass or loss is changed.
-    A fixed bow station is explicit; moving-station source cards refuse.
+    Fixed placement refuses moving cards. Explicit motion sends geometry to
+    the native bow station program, leaving velocity and load on the gesture.
     """
     header, _ = text.split("\nschedule\n", 1)
     old_header, schedule = card.split("\nschedule\n", 1)
     lines = header.splitlines()
     strings = [line.split() for line in lines if line.startswith("string ")]
-    if not 0 <= string < len(strings) or not 0 < distance_from_bridge < 1:
+    if not 0 <= string < len(strings) or (distance_from_bridge is not None and not 0 < distance_from_bridge < 1):
         raise ValueError("bow string index or bridge-relative station is outside the supplied geometry")
+    if sum((distance_from_bridge is not None, motion_limits is not None, mean_station)) != 1:
+        raise ValueError("choose fixed bow distance, stroke mean or motion limits")
+    if any(line.startswith("bow_station_motion ") for line in lines):
+        raise ValueError("material performance already has a bow station path")
     fields = strings[string]
     # v1 has a scalar tension; v2/v3 explicitly select tension or extension.
     bridge_index = 7 if lines[0].endswith("-v1") else 9 if fields[4] == "extension" else 8
-    at = rust_e(float(fields[bridge_index]) * (1 - distance_from_bridge))
+    bridge = float(fields[bridge_index])
     records = [line.split("\t") for line in schedule.splitlines()]
     if [r for r in records if r[0] == "tracks"] != [["tracks", "1"]]:
         raise ValueError("a bow card must contain exactly one canonical bow track")
-    positions = set()
+    commands = []
     for r in records:
         if r[0] == "track":
             if len(r) != 4 or r[2] != "bow":
@@ -119,15 +202,30 @@ def bow_schedule(text: str, card: str, string: int, distance_from_bridge: float)
             kind = 1 if r[0] == "initial" else 3
             if len(r) != kind + 4 or r[kind] != "bow":
                 raise ValueError("source card has a non-bow command")
-            positions.add(float(r[-1]))
-            r[-1] = at
-    if len(positions) != 1:
-        raise ValueError("moving-station bow cards need an explicit material-string performance")
+            commands.append(r)
     i, audio = row(lines, "audio")
     _, old_audio = row(old_header.splitlines(), "audio")
     samples, remainder = divmod(int(old_audio[2]) * int(audio[1]), int(old_audio[1]))
     if remainder:
         raise ValueError("source bow duration is not an integer number of target-clock samples")
+    if mean_station:
+        distance_from_bridge = _stroke_mean(commands, _bow_path(commands, int(audio[1]), samples), int(audio[1]))
+        at = rust_e(bridge * (1 - distance_from_bridge))
+    elif motion_limits is not None:
+        points = [(t, bridge * (1 - beta)) for t, beta in _bow_path(commands, int(audio[1]), samples)]
+        at = rust_e(points[0][1])
+        path = _bow_motion_lines(points, float(fields[2]), int(audio[1]), motion_limits)
+        if path:
+            if any(line.startswith("bow-residual-flexibility ") for line in lines):
+                raise ValueError("bow residual flexibility requires a fixed point in the native solver")
+            index, _ = row(lines, "forces")
+            lines[index:index] = path
+    else:
+        if len({float(r[-1]) for r in commands}) != 1:
+            raise ValueError("moving-station bow cards require --bow-station-motion or --bow-mean-station")
+        at = rust_e(bridge * (1 - distance_from_bridge))
+    for command in commands:
+        command[-1] = at
     audio[2] = str(samples)
     lines[i] = " ".join(audio)
     return "\n".join(lines) + "\nschedule\n" + "\n".join("\t".join(r) for r in records) + "\n"
@@ -365,7 +463,12 @@ def main(argv=None) -> int:
     parser.add_argument("--full-scale-pa", type=float, help="explicit PCM scale; use the same value for every comparison")
     parser.add_argument("--bow-card", type=Path, help="reuse only this legacy card's canonical bow commands and duration")
     parser.add_argument("--string-index", type=int)
-    parser.add_argument("--bow-distance-from-bridge", type=float)
+    placement = parser.add_mutually_exclusive_group()
+    placement.add_argument("--bow-distance-from-bridge", type=float)
+    placement.add_argument("--bow-mean-station", action="store_true",
+                           help="fix the bow at its time-averaged position up to lift, preserving speed and load")
+    placement.add_argument("--bow-station-motion", type=float, nargs=2, metavar=("MAX_SPEED_M_S", "MAX_ERROR_M"),
+                           help="follow the bow card's bridge-relative trajectory on the material string")
     parser.add_argument("--decimate", action="store_true", help="use the native 48 kHz output decimator without changing the mechanical clock")
     parser.add_argument("--coating-strain-guard", nargs=2, type=int, metavar=("MAX_BYTES", "MAX_WORK"),
                         help="check all coating films at every native mechanical endpoint with explicit resources, retained in lab experiments")
@@ -410,6 +513,8 @@ def main(argv=None) -> int:
             parser.error(str(error))
         if instrument_plan.mode == "per_note_string" and args.performance is not None:
             parser.error("per_note_string --instrument cannot be combined with --performance")
+        if instrument_plan.mode == "per_note_string" and args.bow_card:
+            parser.error("--bow-card requires a bowed instrument or a material performance")
         if not args.family:
             args.family = instrument_plan.family
         if args.pack_root is None and instrument_plan.pack_root is not None:
@@ -469,8 +574,12 @@ def main(argv=None) -> int:
             parser.error("a lab experiment with gas sources needs --gas-component, --gas-water and --gas-phase")
     if bool(args.shell_table) != bool(args.assembly_options) or (args.shell_table and args.body_profile):
         parser.error("supply --body-profile or both --shell-table and --assembly-options")
-    if args.bow_card and (args.string_index is None or args.bow_distance_from_bridge is None):
-        parser.error("--bow-card requires --string-index and --bow-distance-from-bridge")
+    from_card = args.bow_station_motion is not None or args.bow_mean_station
+    if from_card and not args.bow_card:
+        parser.error("bow position from a stroke requires --bow-card")
+    if args.bow_card and (args.string_index is None or
+                          (args.bow_distance_from_bridge is None and not from_card)):
+        parser.error("--bow-card requires --string-index and --bow-distance-from-bridge, --bow-mean-station or --bow-station-motion")
     if args.analysis and not all((args.family, args.note, args.git_sha, args.observer)):
         parser.error("--analysis requires --family, --note, --git-sha and --observer")
     for label in (args.family, args.note, args.variant):
@@ -496,11 +605,13 @@ def main(argv=None) -> int:
                 bow_text = instrument_plan.bow_card_text
             else:
                 parser.error("--instrument bowed mode produced no bow card and no --bow-card was supplied")
-            text = bow_schedule(text, bow_text, str_idx, bow_dist)
+            text = bow_schedule(text, bow_text, str_idx, None if from_card else bow_dist,
+                                motion_limits=args.bow_station_motion, mean_station=args.bow_mean_station)
     else:
         text = args.performance.read_text()
         if args.bow_card:
-            text = bow_schedule(text, args.bow_card.read_text(), args.string_index, args.bow_distance_from_bridge)
+            text = bow_schedule(text, args.bow_card.read_text(), args.string_index, args.bow_distance_from_bridge,
+                                motion_limits=args.bow_station_motion, mean_station=args.bow_mean_station)
     try:
         text = gas_records(text, args.gas_record, args.cavity_gas_record)
     except ValueError as error:
@@ -601,6 +712,13 @@ def main(argv=None) -> int:
     log_name = "loaded-response.log" if response_arguments else "render.log"
     with (output / log_name).open("x") as log:
         subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)
+    if not response_arguments:
+        with (output / log_name).open() as log:
+            for line in log:
+                match = re.search(r"\bclips=(\d+)\b", line)
+                if match and int(match[1]):
+                    raise ValueError(f"{wav}: {match[1]} clipped samples. Increase --full-scale-pa "
+                                     "for all comparisons and rerun in fresh directories.")
     print(response if response_arguments else wav)
     if args.analysis:
         lines = text.split("\nschedule\n", 1)[0].splitlines()

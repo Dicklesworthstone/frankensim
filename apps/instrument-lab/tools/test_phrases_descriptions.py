@@ -20,6 +20,27 @@ PHRASES_SCRIPT = REPO_ROOT / "apps/instrument-explorer/tools/phrases/phrases.py"
 
 
 class PhrasesUnifiedDescriptionTests(unittest.TestCase):
+    def test_g3_cello_controls_reuse_the_stroke_and_delay_only_distance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            subprocess.run([sys.executable, "-IB", str(PHRASES_SCRIPT), str(DESC_ROOT), folder,
+                            "--cello-motion", "all"], check=True, capture_output=True)
+            pairs = [p for p in json.loads((root / "plan.json").read_text()).values() if p["kind"] == "bow-motion"]
+            self.assertEqual(len(pairs), 20)
+            self.assertEqual(len({p["native"] for p in pairs}), 4)
+            self.assertEqual(len({p["control"] for p in pairs}), 20)
+            jobs = (root / "jobs.txt").read_text().splitlines()
+            for name in {p[key] for p in pairs for key in ("native", "control")}:
+                self.assertEqual(sum(row.startswith(f"ensemble {name} ") for row in jobs), 1)
+            for p in pairs:
+                bow = p["bow_motion"]
+                if bow["held"] == "lag":
+                    speed, station = zip(*bow["sim"])
+                    other_speed, delayed = zip(*bow["control"])
+                    self.assertEqual(speed, other_speed)
+                    self.assertEqual(station[:-36], delayed[36:])
+                    self.assertNotEqual(station, delayed)
+
     def test_g3_whistle_rest_is_shared_at_the_same_breath_noise_sample(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)

@@ -420,12 +420,20 @@ class StringInstrumentDescription:
     def bow_motion_knots(self, note: str, motion: list[tuple[float, float]],
                          hold: str) -> list[tuple[float, float]]:
         """Capture-rate (m/s, bridge fraction) commands for the solver and the plot."""
-        if self.mode == "per_note_string" or hold not in ("neither", "speed", "station", "both"):
+        if self.mode == "per_note_string" or hold not in ("neither", "speed", "station", "both", "constant"):
             raise ValueError("expected a bowed card and a known hold control")
         m = self._merged_note(note)
         span = len(motion) - 1
         if span < 2 or any(not math.isfinite(v) or not 0 < b < 1 for v, b in motion):
             raise ValueError("invalid bow motion")
+        if hold == "constant":
+            # Trapezoidal means of the piecewise linear inputs, including
+            # the two half-weight endpoints. This control changes the attack.
+            def average(values):
+                return (math.fsum(values[1:-1]) + (values[0] + values[-1]) / 2) / span
+
+            speeds, stations = zip(*motion)
+            return [(average(speeds), average(stations))] * len(motion)
         # Hold the middle steady, blending over the card's attack time at each
         # edge. Sum(w * (mean - value)) = 0. The endpoints are unchanged, so
         # linear interpolation preserves signed travel and mean bridge station.
@@ -460,13 +468,21 @@ class StringInstrumentDescription:
         tail = int(frames) - round(float(m["bow_release_start_s"]) * int(rate))
         if tail < math.ceil(float(m["bow_release_duration_s"]) * int(rate)):
             raise ValueError("bow card ends before release")
-        m["bow_audio"] = f"{rate} {span * (int(rate) // CAPTURE_HZ) + tail} {scale}"
+        samples = span * (int(rate) // CAPTURE_HZ) + tail
+        # Native scheduler visits one track plus the frame ramps and lift
+        # on each tick. Refuse an overlong excerpt before writing its card.
+        max_work, _ = map(int, m["legacy_compile_limits"].split())
+        ticks = (samples - 1) * control_hz // int(rate) + 1
+        ramps = 0 if hold == "constant" else span
+        if ticks * (ramps + 3) > max_work:
+            raise ValueError("bow motion exceeds the card's schedule work budget")
+        m["bow_audio"] = f"{rate} {samples} {scale}"
         m["bow_control_rate_hz"] = str(control_hz)
         force = m["bow_force_N"]
         values = [f"{rust_e(v)}\t{force}\t{rust_e(b)}" for v, b in motion]
         step = rust_e(1 / CAPTURE_HZ)
         events = [f"event\t{rust_e(i / CAPTURE_HZ)}\t{step}\tbow\t{target}"
-                  for i, target in enumerate(values[1:])]
+                  for i, target in enumerate(values[1:ramps + 1])]
         v, beta = motion[-1]
         events.append(f"event\t{rust_e(end)}\t{m['bow_release_duration_s']}\tbow\t{rust_e(v)}\t0e0\t{rust_e(beta)}")
         return self._bow_card(m, values[0], events)

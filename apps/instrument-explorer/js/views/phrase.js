@@ -41,7 +41,8 @@ export function comparisonSource(p) {
   const rel = p.control_audio || p.fixed_audio || p.rest_audio;
   if (!rel) return null;
   if (p.bow_motion) {
-    const label = { both: 'Steady', speed: 'Fixed speed', station: 'Fixed point' }[p.bow_motion.held];
+    const label = { both: 'Steady', speed: 'Fixed speed', station: 'Fixed point',
+      constant: 'Constant', lag: 'Delayed point' }[p.bow_motion.held];
     return { rel, label, side: 'sim' };
   }
   const label = p.kind === 'silent-keys' ? 'Keys up' : p.fixed_audio ? 'Fixed jet' : 'After rest';

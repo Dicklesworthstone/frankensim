@@ -1,6 +1,6 @@
 """Write the phrase renders for the instrument-tests site and the plan that joins them.
 
-usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR [--gas-packs DIRECTORY] [--whistle-jet] [--recorder-cycles] [--cello-motion [both|speed|station]]
+usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR [--gas-packs DIRECTORY] [--whistle-jet] [--recorder-cycles] [--cello-motion [both|speed|station|constant|lag|all]]
 
 Every input is derived from the committed descriptions under SRC_DESCRIPTIONS_DIR, a snapshot at one commit (the site's
 cello, double-bass and voice phrases of 2026-10-30: d49a124c2); nothing is tuned to a recording.
@@ -46,8 +46,9 @@ parser.add_argument("--clare-holes", choices=("wall", "corrected"),
                     help="use the measured whistle wall, optionally adding closed-hole end corrections")
 parser.add_argument("--recorder-cycles", action="store_true",
                     help="add four continuous recorder crescendos with a matching return ramp")
-parser.add_argument("--cello-motion", nargs="?", const="both", choices=("both", "speed", "station"),
-                    help="compare captured bow motion with a steady middle of the stroke (default holds both inputs)")
+BOW_CONTROLS = ("both", "speed", "station", "constant", "lag")
+parser.add_argument("--cello-motion", nargs="?", const="both", choices=(*BOW_CONTROLS, "all"),
+                    help="compare captured bow motion against a steady middle, constant drive or delayed bridge distance")
 args = parser.parse_args()
 SRC, OUT = args.src, args.out
 _STRING_DESCS: dict[str, StringInstrumentDescription] = {}
@@ -276,32 +277,47 @@ plan["cello/bow-change"] = dict(
         "The bow stays in contact. It either moves forward and slows to a stop or waits in place. "
         "At 1.25 s the same return stroke begins in both runs. This is a mechanical demonstration.")
 
-if args.cello_motion:
+controls = BOW_CONTROLS if args.cello_motion == "all" else (args.cello_motion,) if args.cello_motion else ()
+for held in controls:
     path = pathlib.Path(SRC) / "players/cello-open-strings-bow-kinematics-pamies-vila-2024.tsv"
-    held = args.cello_motion
-    steady = {"speed": "speed", "station": "distance from the bridge", "both": "speed and distance from the bridge"}[held]
+    lag = round(float(cello.defaults["bow_attack_s"]) * CAPTURE_HZ)
+    comparison, change = {
+        "both": ("steady bow", "holds speed and bridge distance steady in the middle"),
+        "speed": ("fixed speed", "holds speed steady in the middle"),
+        "station": ("fixed point", "holds bridge distance steady in the middle"),
+        "constant": ("constant drive", "starts at the mean speed and bridge distance and holds them through lift"),
+        "lag": ("delayed point", f"pairs each speed with the bridge distance from {1000 * lag / CAPTURE_HZ:g} ms earlier"),
+    }[held]
+    detail = ("This timing test also changes the initial and average distance." if held == "lag"
+              else "The two runs have the same total travel and average position.")
     # The first two long positive strokes after the approach, selected on
     # velocity zero crossings alone. Apply the same motion to each string.
     for number, (first, last) in enumerate(((1897, 2165), (2404, 2688)), 1):
         motion = cello_motion(path, first, last)
+        if held == "lag":
+            # One attack duration. Use actual preceding frames with no wrap or resampling.
+            earlier = cello_motion(path, first - lag, last - lag)
+            delayed = [(v, b) for (v, _), (_, b) in zip(motion, earlier, strict=True)]
         for note in ("A3", "D3"):
             stem = f"cello/{note}-{first}"
             bow = dict(held=held, capture_hz=CAPTURE_HZ, control_hz=1920)
             for side, hold in (("sim", "neither"), ("control", held)):
-                card = cello.lower_bow_motion(note, motion, hold=hold, control_hz=bow["control_hz"])
-                bow[side] = cello.bow_motion_knots(note, motion, hold)
+                trace, mode = (delayed, "neither") if hold == "lag" else (motion, hold)
+                bow[side] = cello.bow_motion_knots(note, trace, mode)
+                if side == "sim" and held != controls[0]:
+                    continue  # all comparisons reuse the same captured performance
+                card = cello.lower_bow_motion(note, trace, hold=mode, control_hz=bow["control_hz"])
                 write(f"{OUT}/{stem}-{hold}.performance", card.splitlines())
                 job(f"ensemble {stem}-{hold}.wav --bow {stem}-{hold}.performance "
                     f"--full-scale-pa {cello.meta['full_scale_pa']} --block {cello.meta['block_frames']}")
             force = float(cello.notes[note]["bow_force_N"])
-            comparison = {"both": "steady bow", "speed": "fixed speed", "station": "fixed point"}[held]
             plan[f"cello/motion-{note}-{first}-{held}"] = dict(
                 family="cello", kind="bow-motion", title=f"Open {note}, stroke {number} vs {comparison}",
                 native=f"{stem}-neither.wav", control=f"{stem}-{held}.wav", bow_motion=bow,
                 start_s=0.0, seq=[(note, (last - first) / CAPTURE_HZ)],
                 how=f"Both clips simulate one {note} string and a single body resonance. We assume the string and "
-                    f"a constant {force:.3f} N load until lift. The second run holds {steady} steady in the middle "
-                    "while preserving total travel and average position. Bow speed and approximate bridge distance "
+                    f"a constant {force:.3f} N load until lift. The second run {change}. {detail} "
+                    "Bow speed and approximate bridge distance "
                     f"come from markers at {CAPTURE_HZ} Hz, frames {first}–{last} of Pamies-Vila, Mayer, Matusiak "
                     "and Chatziioannou (2024), doi.org/10.5281/zenodo.10696680, CC BY 4.0.")
 

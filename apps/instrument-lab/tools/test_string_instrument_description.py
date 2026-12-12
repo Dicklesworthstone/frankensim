@@ -20,6 +20,59 @@ import string_instrument_description as sid
 
 
 class StringInstrumentDescriptionTests(unittest.TestCase):
+    def test_g3_bow_motion_preserves_travel_force_and_lift(self):
+        desc = sid.StringInstrumentDescription.load(DESC_ROOT / "cello/description.tsv")
+        path = DESC_ROOT / "players/cello-open-strings-bow-kinematics-pamies-vila-2024.tsv"
+        trace = sid.cello_motion(path, 1897, 2165)
+        self.assertEqual(len(trace), 269)
+        self.assertEqual(trace[0], (0.0028, 0.1126))
+        self.assertLess(trace[-1][0], 0)  # signed velocity crosses zero at the end
+        for hold in ("neither", "speed", "station", "both"):
+            card = desc.lower_bow_motion("A3", trace, hold=hold)
+            self.assertIn("audio 48000 77600 0.04", card)
+            self.assertIn("control_rate_hz\t1920", card)
+            initial = next(r for r in card.splitlines() if r.startswith("initial"))
+            events = [r.split() for r in card.splitlines() if r.startswith("event\t")]
+            self.assertEqual(len(events), len(trace))
+            for i, event in enumerate(events):
+                self.assertAlmostEqual(float(event[1]) * 1920, i * 8)
+            self.assertEqual(list(map(float, events[-1][4:])), [trace[-1][0], 0, trace[-1][1]])
+            self.assertEqual(float(events[-1][2]), 0.02)
+            commands = [initial.split()[2:]] + [event[4:] for event in events[:-1]]
+            self.assertEqual({float(r[1]) for r in commands}, {float(desc.notes["A3"]["bow_force_N"])})
+            for field, column, values in zip(("speed", "station"), (0, 2), zip(*trace)):
+                actual = tuple(float(r[column]) for r in commands)
+                if hold in (field, "both"):
+                    self.assertEqual(len(set(actual[36:-36])), 1)
+                    self.assertEqual((actual[0], actual[-1]), (values[0], values[-1]))
+                    self.assertAlmostEqual(sum(actual), sum(values), places=11)
+                else:
+                    self.assertEqual(actual, values)
+
+    def test_g1_constant_bow_integrates_linear_ramp_and_keeps_one_lift(self):
+        desc = sid.StringInstrumentDescription.load(DESC_ROOT / "cello/description.tsv")
+        ramp = [(0.1 + 0.2 * i / 240, 0.12 - 0.04 * i / 240) for i in range(241)]
+        card = desc.lower_bow_motion("D3", ramp, hold="constant")
+        initial = next(r for r in card.splitlines() if r.startswith("initial")).split()
+        self.assertAlmostEqual(float(initial[2]), 0.2, places=12)
+        self.assertAlmostEqual(float(initial[4]), 0.1, places=12)
+        events = [r.split() for r in card.splitlines() if r.startswith("event\t")]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(float(events[0][1]), 1)
+        self.assertEqual(events[0][4:], [initial[2], "0e0", initial[4]])
+
+    def test_g0_bow_motion_rejects_invalid_frames_clocks_and_budget(self):
+        desc = sid.StringInstrumentDescription.load(DESC_ROOT / "cello/description.tsv")
+        trace = [(0.15, 0.1)] * 269
+        for bad in ((float("nan"), 0.1), (0.15, 0), (0.15, float("inf"))):
+            with self.assertRaisesRegex(ValueError, "invalid bow motion"):
+                desc.lower_bow_motion("D3", trace + [bad])
+        for rate in (0, 1000, 3840, 48000):
+            with self.assertRaisesRegex(ValueError, "clock|budget"):
+                desc.lower_bow_motion("D3", trace, control_hz=rate)
+        with self.assertRaisesRegex(ValueError, "too short"):
+            desc.lower_bow_motion("D3", trace[:50], hold="speed")
+
     def test_bow_change_keeps_contact_and_identical_return_after_rest(self) -> None:
         desc = sid.StringInstrumentDescription.load(DESC_ROOT / "cello/description.tsv")
         for note in desc.default_notes:

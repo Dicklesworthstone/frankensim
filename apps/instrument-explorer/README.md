@@ -92,6 +92,31 @@ current-flow contribution. Subtract that from the played displacement
 to get the retained contribution. This requires the same nonzero starting
 speed, jet geometry, clock and a nonzero rested mouth flow.
 
+Pass `--cello-motion` to `tools/phrases/phrases.py` to compare two captured
+strokes on open A3 and D3. Use **1** and **2** in **Bow motion** to switch
+between simulations at the same gain. Follow the signed bow speed and distance
+from the bridge above the audio measurements. The instrument uses its usual
+normal force and one body resonance. The string choice and force are assumptions.
+
+The default comparison holds both inputs steady in the middle of the stroke.
+`--cello-motion speed` or `station` holds just one. The 150 ms blends preserve
+the endpoints, signed travel and mean position. `constant` uses the stroke
+means from the start and changes the attack. `lag` pairs speed with the bridge
+distance measured 36 frames earlier, changing the initial and average distance
+as well as the timing. `--cello-motion all` produces 20 pairs from 24 renders.
+
+The panel reports the standard deviation of ten 50 ms Hann-windowed RMS levels
+in dB from 0.30 to 0.80 s after removing a linear trend. The result can depend
+on the bow update rate. For the first A3 stroke the steady control showed less
+variation at 1,920 Hz and more at 6,000 Hz. These are listening experiments.
+There is no matching sound recording or force trace in the input.
+
+The 240 Hz marker data come from Pamies-Vila, Mayer, Matusiak and Chatziioannou
+([2024 dataset](https://doi.org/10.5281/zenodo.10696680),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+The two excerpts use frames 1897–2165 and 2404–2688 of the
+[derived motion](../../data/instruments/descriptions/players/derive_cello_bow_kinematics.py).
+
 `--recorder-cycles` adds four fixed fingerings with rising and falling pressure.
 Choose a pressure to compare estimated frequency and relative level on
 both ramps, then press **Rising** or **Falling** to hear each passage.
