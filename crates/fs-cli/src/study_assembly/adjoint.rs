@@ -16,8 +16,8 @@ use fs_system::{
     System,
 };
 
-use super::eval::materialize_assembly;
-use super::spec::{AdmittedStudy, ProbeStatistic, VarTarget};
+use super::eval::{CardUncertaintyParam, materialize_assembly};
+use super::spec::{AdmittedStudy, ProbeStatistic, StudySpec, VarTarget};
 use crate::assembly_run::lowering_registry_with_boundary_sources;
 
 /// Retained `fs_adjoint::verify::verify_gradient` telemetry.
@@ -407,6 +407,125 @@ pub(super) fn check_probe_adjoint_eligibility(
     Ok(())
 }
 
+/// Check whether every requested material-card uncertainty parameter has an exact
+/// tangent pullback under the study's analysis mode and target probe.
+/// Returns `Err(reason)` rather than silently dropping unsupported card coordinates.
+pub(super) fn check_tangent_card_support_for(
+    spec: &StudySpec,
+    base_assembly: &AdmittedAssembly,
+    card_params: &[CardUncertaintyParam],
+) -> std::result::Result<(), String> {
+    if card_params.is_empty() {
+        return Ok(());
+    }
+    let uq = spec
+        .uncertainty
+        .as_ref()
+        .ok_or_else(|| "missing uncertainty specification".to_owned())?;
+    if spec.analysis != AssemblyAnalysisMode::Stationary {
+        return Err(format!(
+            "tangent UQ cannot propagate material-card uncertainty `{}` under `{}` analysis; use `lhs`, `qmc`, or `anytime-pass-prob`, or set `:propagate-cards false`",
+            card_params[0].name,
+            spec.analysis.as_str()
+        ));
+    }
+    if uq.stat != ProbeStatistic::Final {
+        return Err(format!(
+            "tangent UQ with card uncertainties requires smooth `final` stat (got `{}`)",
+            uq.stat.as_str()
+        ));
+    }
+    let probe_decl = base_assembly
+        .draft
+        .input()
+        .probes
+        .iter()
+        .find(|p| p.name == uq.probe)
+        .ok_or_else(|| format!("unknown probe `{}`", uq.probe))?;
+    let ProbeKind::FieldQuantity {
+        target, quantity, ..
+    } = &probe_decl.kind
+    else {
+        return Err(format!(
+            "stationary tangent card pullback requires a field-quantity `heat_rate` probe (got `{}`)",
+            uq.probe
+        ));
+    };
+    if quantity.name != "heat_rate" {
+        return Err(format!(
+            "stationary tangent card pullback requires `heat_rate` probe (got `{}`)",
+            quantity.name
+        ));
+    }
+    for cp in card_params {
+        let Some(rest) = cp.name.strip_prefix("card.") else {
+            return Err(format!(
+                "tangent UQ does not support card uncertainty `{}`; use `lhs`, `qmc`, or `anytime-pass-prob`",
+                cp.name
+            ));
+        };
+        let Some((part_name, prop_name)) = rest.rsplit_once('.') else {
+            return Err(format!(
+                "tangent UQ does not support malformed card parameter `{}`",
+                cp.name
+            ));
+        };
+        let matching_box = base_assembly.draft.input().parts.iter().any(|p| {
+            p.name == part_name
+                && p.entity == *target
+                && matches!(
+                    &p.geometry,
+                    DraftGeometrySource::Primitive(PrimitiveShape::Box { .. })
+                )
+        });
+        if !matches!(prop_name, "thermal-conductivity" | "thermal_conductivity")
+            || !matching_box
+            || !(cp.nominal > 0.0)
+        {
+            return Err(format!(
+                "tangent UQ does not support card uncertainty `{}` (only positive Box `thermal-conductivity` on stationary `heat_rate` conductance has exact pullback); use `lhs`, `qmc`, or `anytime-pass-prob`, or set `:propagate-cards false`",
+                cp.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Compute the joint tangent gradient `[dq/dx_cont..., dq/dcard...]` at `(x_cont, nominal cards)`
+/// without silently dropping any requested material-card uncertainty coordinate.
+pub(super) fn compute_uq_tangent_gradient(
+    study: &AdmittedStudy,
+    x_cont: &[f64],
+    card_params: &[CardUncertaintyParam],
+    probe_name: &str,
+    stat: ProbeStatistic,
+) -> std::result::Result<(f64, Vec<f64>), String> {
+    if card_params.is_empty() {
+        return compute_probe_adjoint_gradient(study, x_cont, &[], probe_name, stat);
+    }
+    check_tangent_card_support_for(&study.spec, &study.base_assembly, card_params)?;
+    let asm = materialize_assembly(study, x_cont, &[], &BTreeMap::new()).map_err(|e| e.message)?;
+    let boundary_sources: BTreeSet<String> = study
+        .spec
+        .continuous_vars
+        .iter()
+        .filter_map(|v| match &v.target {
+            VarTarget::Source { name } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut lowered = lowering_registry_with_boundary_sources(boundary_sources)
+        .lower(&asm.draft, &asm.card_store)
+        .map_err(|e| format!("lowering for adjoint failed: {e}"))?;
+    if let Err(err) = lowered
+        .system
+        .check_analysis_capabilities(AnalysisKind::AdjointSensitivity)
+    {
+        return Err(format!("kernel adjoint capability refused: {err}"));
+    }
+    compute_stationary_probe_adjoint_with_cards(study, &asm, &mut lowered, probe_name, card_params)
+}
+
 /// Compute the exact reverse-mode discrete adjoint gradient of a single probe
 /// QoI `q(x)` with respect to all continuous study variables `x`, returning
 /// `Ok(grad)` or `Err(reason)` naming why the adjoint tier cannot cover `(probe, stat, vars)`.
@@ -635,6 +754,17 @@ fn compute_stationary_probe_adjoint(
     lowered: &mut LoweredSystem,
     probe_name: &str,
 ) -> std::result::Result<(f64, Vec<f64>), String> {
+    compute_stationary_probe_adjoint_with_cards(study, asm, lowered, probe_name, &[])
+}
+
+#[allow(clippy::too_many_lines)]
+fn compute_stationary_probe_adjoint_with_cards(
+    study: &AdmittedStudy,
+    asm: &AdmittedAssembly,
+    lowered: &mut LoweredSystem,
+    probe_name: &str,
+    card_params: &[CardUncertaintyParam],
+) -> std::result::Result<(f64, Vec<f64>), String> {
     let probe_decl = asm
         .draft
         .input()
@@ -711,7 +841,11 @@ fn compute_stationary_probe_adjoint(
     let q_val = lowered.system.last_output(port_a)[0];
     let channels = lowered.system.boundary_channels();
 
-    let mut grad = Vec::with_capacity(study.spec.continuous_vars.len());
+    let bar_y_a = adj.adjoint_outputs[out_idx];
+    let bar_y_b = out_idx_b.map_or(0.0, |idx| adj.adjoint_outputs[idx]);
+    let bar_y = bar_y_a - bar_y_b;
+
+    let mut grad = Vec::with_capacity(study.spec.continuous_vars.len() + card_params.len());
     for var in &study.spec.continuous_vars {
         let g = match &var.target {
             VarTarget::Source { name } => {
@@ -742,9 +876,6 @@ fn compute_stationary_probe_adjoint(
                 // Conductance G = k * (ly * lz) / lx => y_a = +Q = G*(Ta - Tb), y_b = -Q,
                 // so (dy/dp)^T bar_y = (bar_y_a - bar_y_b) * dQ/dp where
                 // dQ/dlx = -Q/lx, dQ/dly = +Q/ly, dQ/dlz = +Q/lz.
-                let bar_y_a = adj.adjoint_outputs[out_idx];
-                let bar_y_b = out_idx_b.map_or(0.0, |idx| adj.adjoint_outputs[idx]);
-                let bar_y = bar_y_a - bar_y_b;
                 match field.as_str() {
                     "lx" => bar_y * (-q_val / lx.value),
                     "ly" => bar_y * (q_val / ly.value),
@@ -762,6 +893,17 @@ fn compute_stationary_probe_adjoint(
             }
         };
         grad.push(g);
+    }
+    // Exact thermal-conductivity pullback for linear 1-D Box conductance G = k * (ly * lz) / lx:
+    // dQ/dk = Q / k, so (dy/dk)^T bar_y = bar_y * (Q / k).
+    for cp in card_params {
+        if !(cp.nominal > 0.0 && cp.nominal.is_finite()) {
+            return Err(format!(
+                "stationary card pullback `{}` requires positive finite nominal conductivity",
+                cp.name
+            ));
+        }
+        grad.push(bar_y * (q_val / cp.nominal));
     }
     Ok((q_val, grad))
 }

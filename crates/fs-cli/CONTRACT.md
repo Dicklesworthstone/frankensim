@@ -80,13 +80,29 @@ Uncertainty studies (`(kind uncertainty)`) propagate continuous variable boxes
 and admitted `fs-matdb` card uncertainties (`:propagate-cards true`) via `fs-uq`
 `LhsExecution`, `QmcExecution`, `AnytimeProbabilityState::advance_interruptible`
 (`GaussianMixtureCs` anytime-valid stopping over completed draws only, with
-`None` when zero draws complete), or verified-adjoint `tangent` propagation.
-Worked files live in `examples/studies/` (`forced_oscillator_adjoint`,
+`None` when zero draws complete), or verified-adjoint `tangent` propagation
+(`uq_semantics_version: 2`, `schema: "frankensim.cli.assembly-study-uq-report.v2"`,
+keeping legacy pre-v2 receipts identifiable via `report`/`package` without
+shadowing v2 reruns). Tangent propagation expands about exact distribution
+means (midpoints of continuous uniform boxes and nominal material-card values,
+invariant to moving `:initial`), propagates supported mixed continuous+card
+uncertainties (exact Box `thermal_conductivity` pullback on stationary
+`heat_rate`, verified by `fs_adjoint::verify::verify_gradient`) or explicitly
+refuses unsupported card mixes rather than dropping coordinates, separates
+`nominal_value`/`nominal_compliant` from exact linearized-uniform
+`compliance_prob` (both `at-most` and `at-least`) and exact linearized-uniform
+`q05`/`q50`/`q95`, distinguishes `variance`/model spread `std_dev` from
+sampling `estimator_se`/`standard_error` (`null` with reason for deterministic
+tangent or `< 2` replicates/draws) and `anytime_cs.half_width`, and returns
+`null` with an explicit reason for unsupported small-sample empirical tails
+(`n < 20`). Worked files live in `examples/studies/` (`forced_oscillator_adjoint`,
 `srm1453_slab_adjoint`, `hairspring_rate_study`, `srm1453_slab_uq`); coverage is
 in `tests/assembly_study.rs` and `study_assembly::engine::budget_and_limits_tests`.
-No-claim: optimum estimates remain Estimated unless all eight optimum QoI budget
-terms are bounded; STL heatsink and clarinet tone-hole worked studies remain
-deferred until those assemblies lower through `fs-system`.
+No-claim: all UQ outputs preserve the `Estimated` authority ceiling across CLI,
+JSON, HTML, `EvidencePackage`, and replay; optimum design estimates remain
+Estimated unless all eight optimum QoI budget terms are bounded; STL heatsink
+and clarinet tone-hole worked studies remain deferred until those assemblies
+lower through `fs-system`.
 
 ## `--version` / `--version --json` binary pinning identity (WI-FS-086)
 

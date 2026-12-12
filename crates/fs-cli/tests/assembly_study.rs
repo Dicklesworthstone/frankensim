@@ -1624,3 +1624,228 @@ fn binary_cli_proves_unit_admission_budget_refusals_partials_and_resume_accounti
     );
 }
 
+#[test]
+#[allow(clippy::too_many_lines)]
+fn uq_v2_semantics_authority_ceiling_mixed_cards_and_legacy_v1_identification() {
+    use json_read::JsonValue as J;
+
+    let root = repo_root();
+    let dir = scratch_dir("uq-v2-e2e");
+    let ledger_path = dir.join("uq_v2.db");
+    let slab_uq_src =
+        std::fs::read_to_string(root.join("examples/studies/srm1453_slab_uq.fsim")).unwrap();
+    let asm_path = root.join("examples/assemblies/srm1453_slab.fsim");
+    let pack_path = root.join("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+
+    // Asymmetric `:initial` on `lx` (0.01318m, lower bound -> higher heat rate) and `hot_face`
+    // (307.20K, upper bound), threshold `3160mW` (== 3.16W, SI-rescaled) cutting inside the
+    // heat-rate distribution, AND `:propagate-cards true` propagating `card.slab.thermal-conductivity`
+    // alongside 3 continuous vars.
+    let v2_study_src = slab_uq_src
+        .replace("../assemblies/srm1453_slab.fsim", asm_path.to_str().unwrap())
+        .replace(
+            "../assemblies/packs/eps-nist-srm1453-2013.fsmcdpk",
+            pack_path.to_str().unwrap(),
+        )
+        .replace("(allow \"fs-uq\")", "(allow \"fs-uq\") (allow \"fs-adjoint\")")
+        .replace(":initial 0.01343m", ":initial 0.01318m")
+        .replace(":initial 307.15K", ":initial 307.20K")
+        .replace(":method anytime-pass-prob", ":method tangent")
+        .replace(":limit 3.35W", ":limit 3160mW");
+    let study_file = dir.join("srm_tangent_v2.fsim");
+    std::fs::write(&study_file, &v2_study_src).unwrap();
+
+    // 1. Run via CLI (JSON), check Estimated authority, uq_semantics_version=2, separated nominal
+    //    vs distribution mean/probability, mixed card propagation, and null estimator SE + reason.
+    let run_out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        study_file.to_str().unwrap(),
+        ledger_path.to_str().unwrap(),
+    ]);
+    assert_eq!(run_out.exit_code, exit::SUCCESS, "{}", run_out.stderr);
+    let env = J::parse(&run_out.stdout).unwrap();
+    assert_eq!(env.str_field("authority"), Some("Estimated"));
+    assert_eq!(env.str_field("study_status"), Some("completed"));
+    let run_id = env.str_field("run").unwrap().to_owned();
+    let rec = env.get("receipt").unwrap();
+    assert_eq!(rec.str_field("authority"), Some("Estimated"));
+    assert_eq!(rec.f64_field("uq_semantics_version"), Some(2.0));
+    assert_eq!(rec.str_field("stop_reason"), Some("tangent-complete"));
+    assert_eq!(
+        rec.str_field("compliance_prob_model"),
+        Some("linearized-uniform-tangent")
+    );
+    let mean = rec.f64_field("mean").unwrap();
+    let nom = rec.f64_field("nominal_value").unwrap();
+    assert!(
+        (nom - mean).abs() > 0.04,
+        "asymmetric initial must separate nominal ({nom}) from distribution mean ({mean})"
+    );
+    assert_eq!(rec.get("nominal_compliant"), Some(&J::Bool(false)));
+    let p_comp = rec.f64_field("compliance_prob").unwrap();
+    assert!(
+        p_comp > 0.05 && p_comp < 0.95,
+        "compliance_prob must be continuous interior probability, got {p_comp}"
+    );
+    assert!(matches!(rec.get("standard_error"), Some(J::Null)));
+    assert!(matches!(rec.get("estimator_se"), Some(J::Null)));
+    assert!(rec.str_field("standard_error_reason").is_some());
+    assert!(rec.f64_field("variance").unwrap() > 0.0);
+    assert!(rec.f64_field("std_dev").unwrap() > 0.0);
+    let tv = rec.get("tangent_verification").unwrap();
+    assert_eq!(tv.get("pass"), Some(&J::Bool(true)));
+    assert_eq!(tv.f64_field("informative_directions"), Some(4.0));
+
+    // 2. Idempotent replay in text mode preserves `authority=Estimated` and exact run id.
+    let replay_txt = run_cli(&[
+        "frankensim",
+        "study",
+        study_file.to_str().unwrap(),
+        ledger_path.to_str().unwrap(),
+    ]);
+    assert_eq!(replay_txt.exit_code, exit::SUCCESS, "{}", replay_txt.stderr);
+    assert!(replay_txt.stdout.contains(&format!("run={run_id}")));
+    assert!(replay_txt.stdout.contains("authority=Estimated"));
+
+    // 3. Export JSON + HTML reports and EvidencePackage, verifying v2 schema & Estimated ceiling.
+    let rep = run_cli(&[
+        "frankensim",
+        "--json",
+        "report",
+        &run_id,
+        ledger_path.to_str().unwrap(),
+    ]);
+    assert_eq!(rep.exit_code, exit::SUCCESS, "{}", rep.stderr);
+    let rep_env = J::parse(&rep.stdout).unwrap();
+    assert_eq!(rep_env.f64_field("uq_semantics_version"), Some(2.0));
+    assert_eq!(
+        rep_env.str_field("authority"),
+        Some("projection-of-retained-estimates")
+    );
+    let rep_json_txt =
+        std::fs::read_to_string(rep_env.str_field("report_json").unwrap()).unwrap();
+    let rep_json = J::parse(&rep_json_txt).unwrap();
+    assert_eq!(
+        rep_json.str_field("schema"),
+        Some("frankensim.cli.assembly-study-uq-report.v2")
+    );
+    assert_eq!(rep_json.f64_field("uq_semantics_version"), Some(2.0));
+    assert_eq!(rep_json.str_field("authority"), Some("Estimated"));
+    assert_eq!(rep_json.get("parameters").unwrap().as_array().unwrap().len(), 4);
+    let rep_html = std::fs::read_to_string(rep_env.str_field("report_html").unwrap()).unwrap();
+    assert!(rep_html.contains("Semantics: v2."));
+    assert!(rep_html.contains("Authority: Estimated."));
+
+    let pkg = run_cli(&[
+        "frankensim",
+        "--json",
+        "package",
+        &run_id,
+        ledger_path.to_str().unwrap(),
+    ]);
+    assert_eq!(pkg.exit_code, exit::SUCCESS, "{}", pkg.stderr);
+    let pkg_env = J::parse(&pkg.stdout).unwrap();
+    assert_eq!(pkg_env.str_field("checker"), Some("pass"));
+    assert_eq!(pkg_env.f64_field("uq_semantics_version"), Some(2.0));
+    let pkg_txt = std::fs::read_to_string(pkg_env.str_field("package").unwrap()).unwrap();
+    let parsed_pkg = fs_package::EvidencePackage::from_json(&pkg_txt).unwrap();
+    let checked_pkg = fs_checker::check(&parsed_pkg);
+    assert!(checked_pkg.passed());
+    assert_eq!(checked_pkg.breakdown().estimated, 1);
+    assert_eq!(checked_pkg.breakdown().verified, 0);
+    assert_eq!(checked_pkg.breakdown().validated, 0);
+    assert!(pkg_txt.contains("uq_v=2"));
+
+    // 4. Legacy v1 receipt compatibility: seed a legacy v1 UQ receipt (no `uq_semantics_version`,
+    //    `assembly-study-uq-report.v1`) for the same study_id in a fresh ledger, verify `report`
+    //    identifies it as v1, and verify running `study` does NOT shadow v2 with the stale v1 receipt!
+    let legacy_db = dir.join("legacy_v1.db");
+    let study_id_hex = rec.str_field("study_id").unwrap().to_owned();
+    let study_id_hash = fs_blake3::ContentHash::from_hex(&study_id_hex).unwrap();
+    let legacy_ptr = {
+        let ledger = fs_ledger::Ledger::open(legacy_db.to_str().unwrap()).unwrap();
+        ledger.begin().unwrap();
+        let op = ledger
+            .begin_op(
+                Some(study_id_hash.as_bytes()),
+                "{\"op\":\"assembly-study\",\"kind\":\"uncertainty\"}",
+                &fs_ledger::FiveExplicits {
+                    seed: &0u64.to_le_bytes(),
+                    versions: "{\"driver\":\"assembly-study-v1\"}",
+                    budget: "{}",
+                    capability: "{\"ops\":[]}",
+                },
+                0,
+            )
+            .unwrap();
+        let v1_rep_json = format!(
+            "{{\"schema\":\"frankensim.cli.assembly-study-uq-report.v1\",\"driver\":\"assembly-study-v1\",\"kind\":\"uncertainty\",\"study_id\":\"{study_id_hex}\",\"status\":\"completed\",\"authority\":\"Estimated\"}}"
+        );
+        let v1_rep_html = "<!doctype html><html><body>legacy v1 uq report</body></html>";
+        let rj = ledger
+            .put_artifact("study-report-json", v1_rep_json.as_bytes(), None)
+            .unwrap();
+        let rh = ledger
+            .put_artifact("study-report-html", v1_rep_html.as_bytes(), None)
+            .unwrap();
+        let v1_receipt = format!(
+            "{{\"schema\":\"frankensim.cli.study-run-receipt.v1\",\"driver\":\"assembly-study-v1\",\"study_id\":\"{study_id_hex}\",\"name\":\"srm1453_slab_uq\",\"status\":\"completed\",\"kind\":\"uncertainty\",\"report_json\":\"{}\",\"report_html\":\"{}\"}}",
+            rj.hash.to_hex(),
+            rh.hash.to_hex()
+        );
+        let rec_art = ledger
+            .put_artifact("study-run-receipt", v1_receipt.as_bytes(), None)
+            .unwrap();
+        ledger.link(op, &rj.hash, fs_ledger::EdgeRole::Out).unwrap();
+        ledger.link(op, &rh.hash, fs_ledger::EdgeRole::Out).unwrap();
+        ledger
+            .link(op, &rec_art.hash, fs_ledger::EdgeRole::Out)
+            .unwrap();
+        ledger
+            .finish_op(op, fs_ledger::OpOutcome::Ok, None, 1)
+            .unwrap();
+        ledger.commit().unwrap();
+        format!("study-{}", rec_art.hash.to_hex())
+    };
+
+    let leg_rep = run_cli(&[
+        "frankensim",
+        "--json",
+        "report",
+        &legacy_ptr,
+        legacy_db.to_str().unwrap(),
+    ]);
+    assert_eq!(leg_rep.exit_code, exit::SUCCESS, "{}", leg_rep.stderr);
+    let leg_env = J::parse(&leg_rep.stdout).unwrap();
+    assert_eq!(
+        leg_env.f64_field("uq_semantics_version"),
+        Some(1.0),
+        "legacy v1 receipt must remain identifiable as version 1"
+    );
+
+    let fresh_v2 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        study_file.to_str().unwrap(),
+        legacy_db.to_str().unwrap(),
+    ]);
+    assert_eq!(fresh_v2.exit_code, exit::SUCCESS, "{}", fresh_v2.stderr);
+    let fresh_env = J::parse(&fresh_v2.stdout).unwrap();
+    assert_ne!(
+        fresh_env.str_field("run").unwrap(),
+        legacy_ptr,
+        "v2 study execution must not silently reuse a legacy v1 receipt"
+    );
+    assert_eq!(
+        fresh_env
+            .get("receipt")
+            .unwrap()
+            .f64_field("uq_semantics_version"),
+        Some(2.0)
+    );
+}
+
+

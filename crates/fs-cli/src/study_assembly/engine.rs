@@ -26,7 +26,7 @@ use fs_uq::{
 
 use super::adjoint::{
     VerifiedGradientRecord, check_probe_adjoint_eligibility, compute_probe_adjoint_gradient,
-    objective_verification_directions,
+    compute_uq_tangent_gradient, objective_verification_directions,
 };
 use super::eval::{
     CardUncertaintyParam, DesignEvalPoint, discover_card_uncertainties, evaluate_design_point,
@@ -35,6 +35,14 @@ use super::eval::{
 use super::spec::{AdmittedStudy, Failure, OptimizerMethod, ProbeStatistic, Result, UqMethod};
 use crate::assembly_run::StudyEvalOutcome;
 use crate::assembly_run::budget::EvaluatedQoiBudget;
+
+/// Semantics version for assembly UQ statistical outputs (`3gc12.17.3`):
+/// - v1 (legacy): tangent centered at `:initial`, boolean `compliance_prob`, card drop, overloaded `standard_error`.
+/// - v2: tangent expanded about distribution mean `mu`, mixed card+continuous propagation (or explicit refusal),
+///   separated `nominal_value`/`nominal_compliant`, exact linearized-uniform CDF/quantiles, distinct `variance`,
+///   model spread `std_dev`, honest `standard_error` (+ reason when `None`), explicit `anytime_cs.half_width`,
+///   and `None` + reason for unsupported small-sample empirical tails (`n < 20`).
+pub(super) const UQ_SEMANTICS_VERSION: u32 = 2;
 
 /// Explicit budget accounting reported on every design or UQ study outcome.
 #[derive(Debug, Clone)]
@@ -81,6 +89,21 @@ pub(super) trait StudyEvaluator {
         stat: ProbeStatistic,
     ) -> std::result::Result<(f64, Vec<f64>), String>;
 
+    fn evaluate_uq_tangent_adjoint(
+        &mut self,
+        study: &AdmittedStudy,
+        x_cont: &[f64],
+        card_params: &[CardUncertaintyParam],
+        probe: &str,
+        stat: ProbeStatistic,
+    ) -> std::result::Result<(f64, Vec<f64>), String> {
+        if card_params.is_empty() {
+            self.evaluate_probe_adjoint(study, x_cont, &[], probe, stat)
+        } else {
+            compute_uq_tangent_gradient(study, x_cont, card_params, probe, stat)
+        }
+    }
+
     fn evaluate_uq(
         &mut self,
         study: &AdmittedStudy,
@@ -124,6 +147,17 @@ impl StudyEvaluator for LiveStudyEvaluator {
         stat: ProbeStatistic,
     ) -> std::result::Result<(f64, Vec<f64>), String> {
         compute_probe_adjoint_gradient(study, x, discrete, probe, stat)
+    }
+
+    fn evaluate_uq_tangent_adjoint(
+        &mut self,
+        study: &AdmittedStudy,
+        x_cont: &[f64],
+        card_params: &[CardUncertaintyParam],
+        probe: &str,
+        stat: ProbeStatistic,
+    ) -> std::result::Result<(f64, Vec<f64>), String> {
+        compute_uq_tangent_gradient(study, x_cont, card_params, probe, stat)
     }
 
     fn evaluate_uq(
@@ -310,6 +344,35 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
         }
     }
 
+    fn spend_uq_tangent_adjoint(
+        &mut self,
+        study: &AdmittedStudy,
+        x_cont: &[f64],
+        card_params: &[CardUncertaintyParam],
+        probe: &str,
+        stat: ProbeStatistic,
+        is_verification: bool,
+    ) -> Guarded<(f64, Vec<f64>), String> {
+        if let Err(stop) = self.check_eval_budget() {
+            return Guarded::Stopped(stop);
+        }
+        self.evals_used += 1;
+        self.evals_used_this_call += 1;
+        if is_verification {
+            self.verification_evals += 1;
+        }
+        match self
+            .eval
+            .evaluate_uq_tangent_adjoint(study, x_cont, card_params, probe, stat)
+        {
+            Ok(out) => Guarded::Ok(out),
+            Err(msg) => {
+                self.failed_trial_evals += 1;
+                Guarded::Err(msg)
+            }
+        }
+    }
+
     fn spend_uq(
         &mut self,
         study: &AdmittedStudy,
@@ -386,6 +449,7 @@ pub(super) struct DesignRunOutcome {
 /// Complete output of one uncertainty study invocation.
 #[derive(Debug, Clone)]
 pub(super) struct UqRunOutcome {
+    pub(super) uq_semantics_version: u32,
     pub(super) status: &'static str,
     pub(super) stop_reason: String,
     pub(super) method: String,
@@ -395,15 +459,26 @@ pub(super) struct UqRunOutcome {
     pub(super) parameters: Vec<(String, f64, f64, String)>,
     pub(super) samples_completed: usize,
     pub(super) samples_planned: usize,
+    /// QoI value at the declared `:initial` point when evaluated (distinct from distribution mean).
+    pub(super) nominal_value: Option<f64>,
+    /// Deterministic requirement pass/fail verdict at the nominal point (never conflated with probability).
+    pub(super) nominal_compliant: Option<bool>,
     pub(super) mean: f64,
+    /// Model variance `Var(Y)` (`NaN` -> `null` when undefined, e.g., `< 2` empirical draws).
+    pub(super) variance: f64,
+    /// Model spread `sqrt(Var(Y))` (`NaN` -> `null` when undefined).
     pub(super) std_dev: f64,
+    /// Sampling estimator standard error of the mean (`None` for deterministic tangent or `< 2` replicates/draws).
     pub(super) standard_error: Option<f64>,
+    pub(super) standard_error_reason: Option<String>,
     pub(super) min: f64,
     pub(super) max: f64,
-    pub(super) q05: f64,
-    pub(super) q50: f64,
-    pub(super) q95: f64,
+    pub(super) q05: Option<f64>,
+    pub(super) q50: Option<f64>,
+    pub(super) q95: Option<f64>,
+    pub(super) tail_quantiles_reason: Option<String>,
     pub(super) compliance_prob: Option<f64>,
+    pub(super) compliance_prob_model: Option<String>,
     pub(super) anytime_cs: Option<AnytimeEstimate>,
     pub(super) tangent_verification: Option<VerifiedGradientRecord>,
     pub(super) sample_values: Vec<f64>,
@@ -1660,6 +1735,7 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                          stop_reason: &str,
                          planned: usize,
                          params: Vec<(String, f64, f64, String)>| UqRunOutcome {
+        uq_semantics_version: UQ_SEMANTICS_VERSION,
         status,
         stop_reason: stop_reason.to_owned(),
         method: uq.method.as_str().to_owned(),
@@ -1669,15 +1745,21 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
         parameters: params,
         samples_completed: 0,
         samples_planned: planned,
+        nominal_value: None,
+        nominal_compliant: None,
         mean: f64::NAN,
+        variance: f64::NAN,
         std_dev: f64::NAN,
         standard_error: None,
+        standard_error_reason: Some("no completed samples".to_owned()),
         min: f64::NAN,
         max: f64::NAN,
-        q05: f64::NAN,
-        q50: f64::NAN,
-        q95: f64::NAN,
+        q05: None,
+        q50: None,
+        q95: None,
+        tail_quantiles_reason: Some("no completed samples".to_owned()),
         compliance_prob: None,
+        compliance_prob_model: None,
         anytime_cs: None,
         tangent_verification: None,
         sample_values: Vec::new(),
@@ -1687,21 +1769,20 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
 
     // Expired wall clock on entry: execute zero draws and synthesize zero observations.
     if guard.wall_exhausted() {
-        let params = if uq.method == UqMethod::Tangent {
-            param_meta[..n_cont].to_vec()
-        } else {
-            param_meta
-        };
         return Ok(empty_stopped(
             &guard,
             "budget-exhausted",
             "wall-time budget exhausted",
             study.uq_planned_samples,
-            params,
+            param_meta,
         ));
     }
 
-    let compliance_threshold = uq.requirement.as_ref().map(|r| r.limit.value);
+    let compliance_threshold = uq
+        .requirement
+        .as_ref()
+        .filter(|r| r.relation == RequirementRelation::AtMost)
+        .map(|r| r.limit.value);
     let passes_req = |val: f64| -> Option<bool> {
         uq.requirement.as_ref().map(|r| match r.relation {
             RequirementRelation::AtMost => val <= r.limit.value,
@@ -1785,10 +1866,19 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                     step_limit_this_invocation,
                 )
             };
-            let (mean, std_dev, min, max, q05, q50, q95) = summarize_samples(&sample_values);
+            let stats = summarize_samples(&sample_values);
             let se = rep.estimate.and_then(|e| e.standard_error);
+            let se_reason = if se.is_some() {
+                None
+            } else {
+                Some(format!(
+                    "replicated LHS mean SE requires at least 2 complete replicates (completed {})",
+                    rep.completed_replicates
+                ))
+            };
             let comp = compute_empirical_pass_prob(&sample_values, passes_req);
             Ok(UqRunOutcome {
+                uq_semantics_version: UQ_SEMANTICS_VERSION,
                 status,
                 stop_reason: stop_reason.to_owned(),
                 method: uq.method.as_str().to_owned(),
@@ -1798,15 +1888,21 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 parameters: param_meta,
                 samples_completed: sample_values.len(),
                 samples_planned: total,
-                mean,
-                std_dev,
+                nominal_value: None,
+                nominal_compliant: None,
+                mean: stats.mean,
+                variance: stats.variance,
+                std_dev: stats.std_dev,
                 standard_error: se,
-                min,
-                max,
-                q05,
-                q50,
-                q95,
+                standard_error_reason: se_reason,
+                min: stats.min,
+                max: stats.max,
+                q05: stats.q05,
+                q50: stats.q50,
+                q95: stats.q95,
+                tail_quantiles_reason: stats.tail_reason,
                 compliance_prob: comp,
+                compliance_prob_model: comp.map(|_| "empirical-lhs".to_owned()),
                 anytime_cs: None,
                 tangent_verification: None,
                 sample_values,
@@ -1893,10 +1989,19 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                     step_limit_this_invocation,
                 )
             };
-            let (mean, std_dev, min, max, q05, q50, q95) = summarize_samples(&sample_values);
+            let stats = summarize_samples(&sample_values);
             let se = rep.estimate.and_then(|e| e.standard_error);
+            let se_reason = if se.is_some() {
+                None
+            } else {
+                Some(format!(
+                    "replicated QMC mean SE requires at least 2 complete replicates (completed {})",
+                    rep.completed_replicates
+                ))
+            };
             let comp = compute_empirical_pass_prob(&sample_values, passes_req);
             Ok(UqRunOutcome {
+                uq_semantics_version: UQ_SEMANTICS_VERSION,
                 status,
                 stop_reason: stop_reason.to_owned(),
                 method: uq.method.as_str().to_owned(),
@@ -1906,15 +2011,21 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 parameters: param_meta,
                 samples_completed: sample_values.len(),
                 samples_planned: total,
-                mean,
-                std_dev,
+                nominal_value: None,
+                nominal_compliant: None,
+                mean: stats.mean,
+                variance: stats.variance,
+                std_dev: stats.std_dev,
                 standard_error: se,
-                min,
-                max,
-                q05,
-                q50,
-                q95,
+                standard_error_reason: se_reason,
+                min: stats.min,
+                max: stats.max,
+                q05: stats.q05,
+                q50: stats.q50,
+                q95: stats.q95,
+                tail_quantiles_reason: stats.tail_reason,
                 compliance_prob: comp,
+                compliance_prob_model: comp.map(|_| "empirical-qmc".to_owned()),
                 anytime_cs: None,
                 tangent_verification: None,
                 sample_values,
@@ -2016,8 +2127,23 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 }
             };
             let est = outcome.estimate;
-            let (mean, std_dev, min, max, q05, q50, q95) = summarize_samples(&sample_values);
+            let stats = summarize_samples(&sample_values);
+            // Honest iid QoI mean SE (s / sqrt(n)), strictly distinct from the Bernoulli
+            // compliance confidence-sequence radius `0.5 * (est.hi - est.lo)` in `anytime_cs`.
+            let (se, se_reason) = if sample_values.len() >= 2 && stats.std_dev.is_finite() {
+                (Some(stats.std_dev / (sample_values.len() as f64).sqrt()), None)
+            } else {
+                (
+                    None,
+                    Some(format!(
+                        "iid QoI mean SE requires at least 2 completed samples (got {}); probability bounds live in `anytime_cs`",
+                        sample_values.len()
+                    )),
+                )
+            };
+            let comp = est.map(|e| e.mean);
             Ok(UqRunOutcome {
+                uq_semantics_version: UQ_SEMANTICS_VERSION,
                 status,
                 stop_reason: stop_reason.to_owned(),
                 method: uq.method.as_str().to_owned(),
@@ -2027,15 +2153,21 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 parameters: param_meta,
                 samples_completed: sample_values.len(),
                 samples_planned: planned,
-                mean,
-                std_dev,
-                standard_error: est.map(|e| 0.5 * (e.hi - e.lo)),
-                min,
-                max,
-                q05,
-                q50,
-                q95,
-                compliance_prob: est.map(|e| e.mean),
+                nominal_value: None,
+                nominal_compliant: None,
+                mean: stats.mean,
+                variance: stats.variance,
+                std_dev: stats.std_dev,
+                standard_error: se,
+                standard_error_reason: se_reason,
+                min: stats.min,
+                max: stats.max,
+                q05: stats.q05,
+                q50: stats.q50,
+                q95: stats.q95,
+                tail_quantiles_reason: stats.tail_reason,
+                compliance_prob: comp,
+                compliance_prob_model: comp.map(|_| "anytime-valid-cs".to_owned()),
                 anytime_cs: est,
                 tangent_verification: None,
                 sample_values,
@@ -2044,34 +2176,86 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
             })
         }
         UqMethod::Tangent => {
-            let tangent_params = param_meta[..n_cont].to_vec();
-            let x0: Vec<f64> = study
+            // Expand first-order tangent propagation about the EXACT distribution means `mu`:
+            // - continuous Uniform(lo, hi) -> midpoint `0.5 * (lo + hi)` (invariant to `:initial`)
+            // - material-card Uniform(nominal - hw, nominal + hw) -> `nominal` (`delta = 0`)
+            let mu_cont: Vec<f64> = study
+                .spec
+                .continuous_vars
+                .iter()
+                .map(|v| 0.5 * (v.lower.value + v.upper.value))
+                .collect();
+            let x_init: Vec<f64> = study
                 .spec
                 .continuous_vars
                 .iter()
                 .map(|v| v.initial.value)
                 .collect();
+            let is_asymmetric = study.spec.continuous_vars.iter().zip(&mu_cont).any(|(v, &m)| {
+                let span = (v.upper.value - v.lower.value).abs().max(1.0e-12);
+                (v.initial.value - m).abs() > 1.0e-12 * span
+            });
+            let mut mu_joint = mu_cont.clone();
+            let mut half_widths: Vec<f64> = study
+                .spec
+                .continuous_vars
+                .iter()
+                .map(|v| 0.5 * (v.upper.value - v.lower.value))
+                .collect();
+            for cp in &card_params {
+                mu_joint.push(cp.nominal);
+                half_widths.push(cp.half_width);
+            }
+            let total_dim = mu_joint.len();
 
-            // 1. Adjoint gradient solve (charged explicitly).
-            let (q0, grad) =
-                match guard.spend_probe_adjoint(study, &x0, &[], &uq.probe, uq.stat, false) {
-                    Guarded::Ok(pair) => pair,
-                    Guarded::Stopped(stop) => {
-                        let (status, reason) = stop.status_and_reason();
-                        return Ok(empty_stopped(&guard, status, reason, 1, tangent_params));
-                    }
-                    Guarded::Err(e) => return Err(Failure::refused("cli-assembly-study-uq", e)),
-                };
+            // 1. Joint adjoint gradient solve at distribution mean `mu` (charged explicitly).
+            let (_q_adj, grad) = match guard.spend_uq_tangent_adjoint(
+                study,
+                &mu_cont,
+                &card_params,
+                &uq.probe,
+                uq.stat,
+                false,
+            ) {
+                Guarded::Ok(pair) => pair,
+                Guarded::Stopped(stop) => {
+                    let (status, reason) = stop.status_and_reason();
+                    return Ok(empty_stopped(&guard, status, reason, 1, param_meta));
+                }
+                Guarded::Err(e) => return Err(Failure::refused("cli-assembly-study-uq", e)),
+            };
+            if grad.len() != total_dim {
+                return Err(Failure::refused(
+                    "cli-assembly-study-uq",
+                    format!(
+                        "tangent gradient length {} does not match total uncertain dimension {total_dim}",
+                        grad.len()
+                    ),
+                ));
+            }
 
-            // 2. Verify tangent gradient via `fs_adjoint::verify_gradient`, charging
-            //    every FD perturbation through `BudgetGuard`.
-            let dirs: Vec<Vec<f64>> = (0..x0.len())
+            // 2. Verify ALL joint tangent derivatives (continuous + card) at `mu` via
+            //    `fs_adjoint::verify_gradient`, charging every FD perturbation through `BudgetGuard`.
+            let eps = 1.0e-5_f64;
+            let dirs: Vec<Vec<f64>> = (0..total_dim)
                 .map(|i| {
-                    let mut d = vec![0.0; x0.len()];
-                    let s = (study.spec.continuous_vars[i].upper.value
-                        - study.spec.continuous_vars[i].lower.value)
+                    let mut d = vec![0.0; total_dim];
+                    let mut s = (2.0 * half_widths[i])
                         .abs()
+                        .max(mu_joint[i].abs())
                         .max(1.0e-6);
+                    if i < n_cont
+                        && matches!(
+                            study.spec.continuous_vars[i].target,
+                            super::spec::VarTarget::Geometry { .. }
+                        )
+                        && mu_joint[i] > 0.0
+                        && eps * s >= 0.25 * mu_joint[i]
+                    {
+                        s = (0.25 * mu_joint[i]) / eps;
+                    } else if i >= n_cont && mu_joint[i] > 0.0 && eps * s >= 0.25 * mu_joint[i] {
+                        s = (0.25 * mu_joint[i]) / eps;
+                    }
                     d[i] = s;
                     d
                 })
@@ -2083,8 +2267,13 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 if stopped_cell.borrow().is_some() {
                     return f64::NAN;
                 }
+                let p_cont = &p[..n_cont];
+                let mut edits = BTreeMap::new();
+                for (idx, cp) in card_params.iter().enumerate() {
+                    edits.insert((cp.card_hash, cp.claim_id), p[n_cont + idx] - cp.nominal);
+                }
                 let mut g = guard_cell.borrow_mut();
-                match g.spend_uq(study, p, &BTreeMap::new(), &uq.probe, uq.stat, true) {
+                match g.spend_uq(study, p_cont, &edits, &uq.probe, uq.stat, true) {
                     Guarded::Ok((v, _, _)) => v,
                     Guarded::Stopped(s) => {
                         *stopped_cell.borrow_mut() = Some(s);
@@ -2095,17 +2284,17 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
             };
             let verdict = verify_gradient(
                 &eval_q,
-                &x0,
+                &mu_joint,
                 &grad,
                 &dirs,
-                1.0e-5,
+                eps,
                 study.spec.optimizer.gradient_tol,
             );
             let stopped = *stopped_cell.borrow();
             let mut guard = guard_cell.into_inner();
             if let Some(s) = stopped {
                 let (status, reason) = s.status_and_reason();
-                return Ok(empty_stopped(&guard, status, reason, 1, tangent_params));
+                return Ok(empty_stopped(&guard, status, reason, 1, param_meta));
             }
             if !verdict.pass {
                 return Err(Failure::refused(
@@ -2117,26 +2306,73 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 ));
             }
 
-            // 3. Nominal forward evaluation (charged explicitly).
-            let (nom_val, nom_unit, nom_res) =
-                match guard.spend_uq(study, &x0, &BTreeMap::new(), &uq.probe, uq.stat, false) {
+            // 3. Forward evaluation at distribution mean `mu` (charged explicitly).
+            let (mean_val, mean_unit, mean_res) =
+                match guard.spend_uq(study, &mu_cont, &BTreeMap::new(), &uq.probe, uq.stat, false) {
                     Guarded::Ok(triple) => triple,
                     Guarded::Stopped(s) => {
                         let (status, reason) = s.status_and_reason();
-                        return Ok(empty_stopped(&guard, status, reason, 1, tangent_params));
+                        return Ok(empty_stopped(&guard, status, reason, 1, param_meta));
                     }
                     Guarded::Err(e) => return Err(e),
                 };
 
+            // 4. Separate nominal evaluation at `:initial` ONLY when asymmetric (`x_init != mu`).
+            let (nominal_val, max_res) = if is_asymmetric {
+                match guard.spend_uq(study, &x_init, &BTreeMap::new(), &uq.probe, uq.stat, false) {
+                    Guarded::Ok((nv, _, nr)) => {
+                        let mr = match (mean_res, nr) {
+                            (Some(a), Some(b)) => Some(a.abs().max(b.abs())),
+                            (Some(a), None) | (None, Some(a)) => Some(a.abs()),
+                            (None, None) => None,
+                        };
+                        (nv, mr)
+                    }
+                    Guarded::Stopped(s) => {
+                        let (status, reason) = s.status_and_reason();
+                        return Ok(empty_stopped(&guard, status, reason, 1, param_meta));
+                    }
+                    Guarded::Err(e) => return Err(e),
+                }
+            } else {
+                (mean_val, mean_res.map(f64::abs))
+            };
+
             let mut var_sum = 0.0_f64;
+            let mut active_half_widths: Vec<f64> = Vec::with_capacity(total_dim);
             let mut half_span = 0.0_f64;
-            for (v, &g) in study.spec.continuous_vars.iter().zip(&grad) {
-                let width = v.upper.value - v.lower.value;
-                let sigma = width / 12.0_f64.sqrt();
-                var_sum += (g * sigma) * (g * sigma);
-                half_span += (g * 0.5 * width).abs();
+            for (&hw, &g) in half_widths.iter().zip(&grad) {
+                let a = (g * hw).abs();
+                // For Uniform(-hw, +hw), Var(g * X) = (g * 2*hw)^2 / 12 = a^2 / 3.
+                var_sum += (a * a) / 3.0;
+                half_span += a;
+                if a > 0.0 && a.is_finite() {
+                    active_half_widths.push(a);
+                }
             }
             let std_dev = var_sum.sqrt();
+            let (q05, q50, q95) = (
+                Some(linear_uniform_quantile(mean_val, &active_half_widths, 0.05)),
+                Some(mean_val),
+                Some(linear_uniform_quantile(mean_val, &active_half_widths, 0.95)),
+            );
+            let (comp_prob, comp_model) = match &uq.requirement {
+                Some(req) => {
+                    let p = linear_uniform_compliance_prob(
+                        mean_val,
+                        &active_half_widths,
+                        req.relation,
+                        req.limit.value,
+                    );
+                    let model = if active_half_widths.is_empty() {
+                        "deterministic-degenerate"
+                    } else {
+                        "linearized-uniform-tangent"
+                    };
+                    (Some(p), Some(model.to_owned()))
+                }
+                None => (None, None),
+            };
             let ver_rec = VerifiedGradientRecord {
                 gradient: grad,
                 max_rel_err: verdict.max_rel_err,
@@ -2144,31 +2380,41 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 pairs: verdict.pairs,
                 pass: verdict.pass,
                 tolerance: study.spec.optimizer.gradient_tol,
-                fd_eps: 1.0e-5,
+                fd_eps: eps,
             };
             Ok(UqRunOutcome {
+                uq_semantics_version: UQ_SEMANTICS_VERSION,
                 status: "completed",
                 stop_reason: "tangent-complete".to_owned(),
                 method: uq.method.as_str().to_owned(),
                 probe: uq.probe.clone(),
                 stat: uq.stat.as_str().to_owned(),
-                unit: nom_unit,
-                parameters: tangent_params,
+                unit: mean_unit,
+                parameters: param_meta,
                 samples_completed: 1,
                 samples_planned: 1,
-                mean: q0,
+                nominal_value: Some(nominal_val),
+                nominal_compliant: passes_req(nominal_val),
+                mean: mean_val,
+                variance: var_sum,
                 std_dev,
-                standard_error: Some(std_dev),
-                min: nom_val - half_span,
-                max: nom_val + half_span,
-                q05: nom_val - 1.644_853_6 * std_dev,
-                q50: nom_val,
-                q95: nom_val + 1.644_853_6 * std_dev,
-                compliance_prob: passes_req(nom_val).map(|p| if p { 1.0 } else { 0.0 }),
+                standard_error: None,
+                standard_error_reason: Some(
+                    "deterministic first-order tangent propagation has no sampling estimator SE"
+                        .to_owned(),
+                ),
+                min: mean_val - half_span,
+                max: mean_val + half_span,
+                q05,
+                q50,
+                q95,
+                tail_quantiles_reason: None,
+                compliance_prob: comp_prob,
+                compliance_prob_model: comp_model,
                 anytime_cs: None,
                 tangent_verification: Some(ver_rec),
-                sample_values: vec![nom_val],
-                max_energy_residual_j: nom_res.map(f64::abs),
+                sample_values: vec![mean_val],
+                max_energy_residual_j: max_res,
                 budget: guard.summary(),
             })
         }
@@ -2208,40 +2454,334 @@ fn keyed_uniform01(seed: u64, draw: u64, dim: u64) -> f64 {
     u
 }
 
-fn summarize_samples(vals: &[f64]) -> (f64, f64, f64, f64, f64, f64, f64) {
+const EMPIRICAL_TAIL_MIN_SAMPLES: usize = 20;
+
+struct EmpiricalSummary {
+    mean: f64,
+    variance: f64,
+    std_dev: f64,
+    min: f64,
+    max: f64,
+    q05: Option<f64>,
+    q50: Option<f64>,
+    q95: Option<f64>,
+    tail_reason: Option<String>,
+}
+
+fn summarize_samples(vals: &[f64]) -> EmpiricalSummary {
     if vals.is_empty() {
-        return (
-            f64::NAN,
-            f64::NAN,
-            f64::NAN,
-            f64::NAN,
-            f64::NAN,
-            f64::NAN,
-            f64::NAN,
-        );
+        return EmpiricalSummary {
+            mean: f64::NAN,
+            variance: f64::NAN,
+            std_dev: f64::NAN,
+            min: f64::NAN,
+            max: f64::NAN,
+            q05: None,
+            q50: None,
+            q95: None,
+            tail_reason: Some("no completed samples".to_owned()),
+        };
     }
     let n = vals.len() as f64;
     let mean = vals.iter().sum::<f64>() / n;
-    let var = if vals.len() > 1 {
-        vals.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / (n - 1.0)
+    let (variance, std_dev) = if vals.len() > 1 {
+        let var = vals.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / (n - 1.0);
+        (var, var.sqrt())
     } else {
-        0.0
+        (f64::NAN, f64::NAN)
     };
     let mut sorted = vals.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let q = |p: f64| -> f64 {
-        let idx = ((sorted.len() - 1) as f64 * p).round() as usize;
-        sorted[idx.min(sorted.len() - 1)]
+    // Type-7 linear-interpolated empirical quantile matching R / NumPy default.
+    let q_interp = |p: f64| -> f64 {
+        let h = p * (sorted.len() - 1) as f64;
+        let lo = h.floor() as usize;
+        let hi = h.ceil() as usize;
+        let frac = h - lo as f64;
+        sorted[lo] + frac * (sorted[hi] - sorted[lo])
     };
-    (
+    let q50 = Some(q_interp(0.50));
+    let (q05, q95, tail_reason) = if sorted.len() >= EMPIRICAL_TAIL_MIN_SAMPLES {
+        (Some(q_interp(0.05)), Some(q_interp(0.95)), None)
+    } else {
+        (
+            None,
+            None,
+            Some(format!(
+                "empirical 5th/95th tail quantiles require at least {EMPIRICAL_TAIL_MIN_SAMPLES} completed samples (got {})",
+                sorted.len()
+            )),
+        )
+    };
+    EmpiricalSummary {
         mean,
-        var.sqrt(),
-        sorted[0],
-        *sorted.last().unwrap(),
-        q(0.05),
-        q(0.50),
-        q(0.95),
-    )
+        variance,
+        std_dev,
+        min: sorted[0],
+        max: *sorted.last().unwrap(),
+        q05,
+        q50,
+        q95,
+        tail_reason,
+    }
+}
+
+/// 8-point Gauss-Legendre nodes and weights on `[-1, 1]`.
+const GL8_NODES: [f64; 8] = [
+    -0.960_289_856_497_536_3,
+    -0.796_666_477_413_626_7,
+    -0.525_532_409_916_329,
+    -0.183_434_642_495_649_8,
+    0.183_434_642_495_649_8,
+    0.525_532_409_916_329,
+    0.796_666_477_413_626_7,
+    0.960_289_856_497_536_3,
+];
+const GL8_WEIGHTS: [f64; 8] = [
+    0.101_228_536_290_376_26,
+    0.222_381_034_453_374_47,
+    0.313_706_645_877_887_3,
+    0.362_683_783_378_361_98,
+    0.362_683_783_378_361_98,
+    0.313_706_645_877_887_3,
+    0.222_381_034_453_374_47,
+    0.101_228_536_290_376_26,
+];
+
+fn gl8_integrate(lo: f64, hi: f64, mut f: impl FnMut(f64) -> f64) -> f64 {
+    if !(hi > lo) {
+        return 0.0;
+    }
+    let mid = 0.5 * (lo + hi);
+    let half = 0.5 * (hi - lo);
+    let mut sum = 0.0;
+    for i in 0..8 {
+        sum += GL8_WEIGHTS[i] * f(mid + half * GL8_NODES[i]);
+    }
+    half * sum
+}
+
+fn sinc(u: f64) -> f64 {
+    let a = u.abs();
+    if a < 1.0e-4 {
+        let u2 = u * u;
+        1.0 - u2 / 6.0 + (u2 * u2) / 120.0
+    } else {
+        u.sin() / u
+    }
+}
+
+/// Exact CDF `P(sum_j a_j U_j <= x)` for independent `U_j ~ Uniform(-1, 1)`
+/// and positive half-widths `a_j > 0`, free of scale-ratio cancellation.
+pub(super) fn linear_uniform_cdf_centered(x: f64, half_widths: &[f64]) -> f64 {
+    let mut active: Vec<f64> = half_widths
+        .iter()
+        .copied()
+        .filter(|&a| a.is_finite() && a > 0.0)
+        .collect();
+    if active.is_empty() {
+        return if x >= 0.0 { 1.0 } else { 0.0 };
+    }
+    active.sort_by(|a, b| b.total_cmp(a));
+    let total: f64 = active.iter().sum();
+    if x <= -total {
+        return 0.0;
+    }
+    if x >= total {
+        return 1.0;
+    }
+    if x == 0.0 {
+        return 0.5;
+    }
+    let cutoff = 1.0e-13 * total;
+    active.retain(|&a| a > cutoff);
+    if active.is_empty() {
+        return if x >= 0.0 { 1.0 } else { 0.0 };
+    }
+    linear_uniform_cdf_sorted(x, &active)
+}
+
+fn linear_uniform_cdf_sorted(x: f64, a: &[f64]) -> f64 {
+    let s: f64 = a.iter().sum();
+    if x <= -s {
+        return 0.0;
+    }
+    if x >= s {
+        return 1.0;
+    }
+    match a.len() {
+        0 => {
+            if x >= 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        1 => ((x + a[0]) / (2.0 * a[0])).clamp(0.0, 1.0),
+        2 => {
+            let b_max = 2.0 * a[0];
+            let b_min = 2.0 * a[1];
+            let z = x + a[0] + a[1];
+            if z <= 0.0 {
+                0.0
+            } else if z <= b_min {
+                (0.5 * z * z / (b_min * b_max)).clamp(0.0, 1.0)
+            } else if z <= b_max {
+                ((z - 0.5 * b_min) / b_max).clamp(0.0, 1.0)
+            } else if z < b_min + b_max {
+                let r = b_min + b_max - z;
+                (1.0 - 0.5 * r * r / (b_min * b_max)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        }
+        3..=5 => {
+            let a0 = a[0];
+            let rest = &a[1..];
+            let s_rest: f64 = rest.iter().sum();
+            let u_lo = x - a0;
+            let u_hi = x + a0;
+            let ones_len = (u_hi - u_lo.max(s_rest)).max(0.0);
+            let int_lo = u_lo.max(-s_rest);
+            let int_hi = u_hi.min(s_rest);
+            let integral = if int_hi > int_lo {
+                if rest.len() == 2 {
+                    let b_min = 2.0 * rest[1];
+                    let knots = [-s_rest, -s_rest + b_min, s_rest - b_min, s_rest];
+                    let mut pts = vec![int_lo];
+                    for k in knots {
+                        if k > int_lo && k < int_hi {
+                            pts.push(k);
+                        }
+                    }
+                    pts.push(int_hi);
+                    pts.windows(2)
+                        .map(|w| gl8_integrate(w[0], w[1], |r| linear_uniform_cdf_sorted(r, rest)))
+                        .sum()
+                } else {
+                    let panels = 4usize;
+                    let step = (int_hi - int_lo) / panels as f64;
+                    let mut sum = 0.0;
+                    for p in 0..panels {
+                        let p0 = int_lo + p as f64 * step;
+                        let p1 = if p + 1 == panels { int_hi } else { p0 + step };
+                        sum += gl8_integrate(p0, p1, |r| linear_uniform_cdf_sorted(r, rest));
+                    }
+                    sum
+                }
+            } else {
+                0.0
+            };
+            ((ones_len + integral) / (2.0 * a0)).clamp(0.0, 1.0)
+        }
+        _ => {
+            let a0 = a[0];
+            let rest = &a[1..];
+            if rest[0] < 1.0e-2 * a0 {
+                let s_rest: f64 = rest.iter().sum();
+                let u_lo = x - a0;
+                let u_hi = x + a0;
+                let ones_len = (u_hi - u_lo.max(s_rest)).max(0.0);
+                let int_lo = u_lo.max(-s_rest);
+                let int_hi = u_hi.min(s_rest);
+                let integral = if int_hi > int_lo {
+                    let panels = 4usize;
+                    let step = (int_hi - int_lo) / panels as f64;
+                    (0..panels)
+                        .map(|p| {
+                            let p0 = int_lo + p as f64 * step;
+                            let p1 = if p + 1 == panels { int_hi } else { p0 + step };
+                            gl8_integrate(p0, p1, |r| linear_uniform_cdf_sorted(r, rest))
+                        })
+                        .sum()
+                } else {
+                    0.0
+                };
+                return ((ones_len + integral) / (2.0 * a0)).clamp(0.0, 1.0);
+            }
+            let sigma = (a.iter().map(|&v| v * v).sum::<f64>() / 3.0).sqrt();
+            let w_max = 18.0 / sigma;
+            let panels = 32usize;
+            let dw = w_max / panels as f64;
+            let mut integral = 0.0;
+            for p in 0..panels {
+                let w0 = p as f64 * dw;
+                let w1 = if p + 1 == panels { w_max } else { w0 + dw };
+                integral += gl8_integrate(w0, w1, |w| {
+                    let mut phi = 1.0;
+                    for &aj in a {
+                        phi *= sinc(aj * w);
+                    }
+                    let sx = if (w * x).abs() < 1.0e-4 {
+                        x * sinc(w * x)
+                    } else {
+                        (w * x).sin() / w
+                    };
+                    sx * phi
+                });
+            }
+            (0.5 + integral / std::f64::consts::PI).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// Exact quantile `Q(p)` of `Y = mean + sum_j a_j U_j` (`U_j ~ Uniform(-1, 1)`).
+pub(super) fn linear_uniform_quantile(mean: f64, half_widths: &[f64], p: f64) -> f64 {
+    let active: Vec<f64> = half_widths
+        .iter()
+        .copied()
+        .filter(|&a| a.is_finite() && a > 0.0)
+        .collect();
+    if active.is_empty() {
+        return mean;
+    }
+    let s: f64 = active.iter().sum();
+    if active.len() == 1 {
+        return mean - active[0] + p.clamp(0.0, 1.0) * (2.0 * active[0]);
+    }
+    if p <= 0.0 {
+        return mean - s;
+    }
+    if p >= 1.0 {
+        return mean + s;
+    }
+    if (p - 0.5).abs() <= 1.0e-15 {
+        return mean;
+    }
+    let mut lo = -s;
+    let mut hi = s;
+    for _ in 0..64 {
+        let mid = 0.5 * (lo + hi);
+        if linear_uniform_cdf_centered(mid, &active) < p {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    mean + 0.5 * (lo + hi)
+}
+
+/// Exact linearized-uniform compliance probability for both `AtMost` (`Y <= limit`)
+/// and `AtLeast` (`Y >= limit`), handling continuous and deterministic-degenerate cases.
+pub(super) fn linear_uniform_compliance_prob(
+    mean: f64,
+    half_widths: &[f64],
+    relation: RequirementRelation,
+    limit: f64,
+) -> f64 {
+    let has_spread = half_widths.iter().any(|&a| a.is_finite() && a > 0.0);
+    if !has_spread {
+        let pass = match relation {
+            RequirementRelation::AtMost => mean <= limit,
+            RequirementRelation::AtLeast => mean >= limit,
+        };
+        return if pass { 1.0 } else { 0.0 };
+    }
+    let cdf = linear_uniform_cdf_centered(limit - mean, half_widths);
+    match relation {
+        RequirementRelation::AtMost => cdf,
+        RequirementRelation::AtLeast => (1.0 - cdf).clamp(0.0, 1.0),
+    }
 }
 
 fn compute_empirical_pass_prob(vals: &[f64], passes: impl Fn(f64) -> Option<bool>) -> Option<f64> {
@@ -2494,6 +3034,21 @@ mod budget_and_limits_tests {
                 .as_ref()
                 .map_or_else(|| "W".to_owned(), |u| u.resolved_unit.clone());
             Ok((val, unit, Some(0.0)))
+        }
+
+        fn evaluate_uq_tangent_adjoint(
+            &mut self,
+            study: &AdmittedStudy,
+            x_cont: &[f64],
+            card_params: &[CardUncertaintyParam],
+            probe: &str,
+            stat: ProbeStatistic,
+        ) -> std::result::Result<(f64, Vec<f64>), String> {
+            let (q, mut grad) = self.evaluate_probe_adjoint(study, x_cont, &[], probe, stat)?;
+            for _ in card_params {
+                grad.push(if self.wrong_adjoint { 999.0 } else { 5.0 });
+            }
+            Ok((q, grad))
         }
     }
 
@@ -3215,6 +3770,398 @@ mod budget_and_limits_tests {
         assert_eq!(eval_disc2.total_calls(), 1);
         assert_eq!(disc2.budget.evals_used, 2);
         assert_eq!(disc2.budget.evals_remaining, 2);
+    }
+
+    #[test]
+    fn linear_uniform_cdf_and_quantiles_match_analytic_irwin_hall_and_trapezoid_formulas() {
+        // 1. Degenerate deterministic (k = 0).
+        assert_eq!(
+            linear_uniform_compliance_prob(2.0, &[], RequirementRelation::AtMost, 2.0),
+            1.0
+        );
+        assert_eq!(
+            linear_uniform_compliance_prob(2.0, &[], RequirementRelation::AtMost, 1.9),
+            0.0
+        );
+        assert_eq!(
+            linear_uniform_compliance_prob(2.0, &[], RequirementRelation::AtLeast, 2.0),
+            1.0
+        );
+        assert_eq!(
+            linear_uniform_compliance_prob(2.0, &[], RequirementRelation::AtLeast, 2.1),
+            0.0
+        );
+        assert_eq!(linear_uniform_quantile(2.0, &[], 0.05), 2.0);
+        assert_eq!(linear_uniform_quantile(2.0, &[], 0.95), 2.0);
+
+        // 2. Single uniform X ~ Uniform(0, 2): mean=1, half_width=1.
+        assert!(
+            (linear_uniform_compliance_prob(1.0, &[1.0], RequirementRelation::AtMost, 1.0) - 0.5)
+                .abs()
+                < 1.0e-14
+        );
+        assert!(
+            (linear_uniform_compliance_prob(1.0, &[1.0], RequirementRelation::AtLeast, 1.5) - 0.25)
+                .abs()
+                < 1.0e-14
+        );
+        assert!((linear_uniform_quantile(1.0, &[1.0], 0.05) - 0.1).abs() < 1.0e-14);
+        assert!((linear_uniform_quantile(1.0, &[1.0], 0.50) - 1.0).abs() < 1.0e-14);
+        assert!((linear_uniform_quantile(1.0, &[1.0], 0.95) - 1.9).abs() < 1.0e-14);
+
+        // 3. Asymmetric trapezoid Uniform(0, 2) + Uniform(0, 0.5): a=[1.0, 0.25], mean=1.25.
+        // At z = 0.25 (x = -1.0): 0.5 * 0.25^2 / (0.5 * 2.0) = 0.03125.
+        assert!((linear_uniform_cdf_centered(-1.0, &[1.0, 0.25]) - 0.03125).abs() < 1.0e-14);
+        // At z = 1.0 (x = -0.25): (1.0 - 0.25) / 2.0 = 0.375.
+        assert!((linear_uniform_cdf_centered(-0.25, &[1.0, 0.25]) - 0.375).abs() < 1.0e-14);
+        // At z = 2.25 (x = +1.0): 1 - 0.03125 = 0.96875.
+        assert!((linear_uniform_cdf_centered(1.0, &[1.0, 0.25]) - 0.96875).abs() < 1.0e-14);
+
+        // 4. Exact Irwin-Hall n=3: sum of 3 Uniform(-0.5, 0.5), support [-1.5, 1.5].
+        // F(z - 1.5) = z^3 / 6 on [0, 1], (z^3 - 3(z-1)^3) / 6 on [1, 2], 1 - (3-z)^3/6 on [2, 3].
+        for z in [0.25_f64, 0.75, 1.0, 1.25, 1.5, 2.25, 2.75] {
+            let exact = if z <= 1.0 {
+                z.powi(3) / 6.0
+            } else if z <= 2.0 {
+                (z.powi(3) - 3.0 * (z - 1.0).powi(3)) / 6.0
+            } else {
+                1.0 - (3.0 - z).powi(3) / 6.0
+            };
+            let got = linear_uniform_cdf_centered(z - 1.5, &[0.5, 0.5, 0.5]);
+            assert!(
+                (got - exact).abs() < 1.0e-12,
+                "Irwin-Hall n=3 mismatch at z={z}: got={got}, exact={exact}"
+            );
+        }
+
+        // 5. Exact Irwin-Hall n=4: sum of 4 Uniform(-0.5, 0.5), support [-2, 2].
+        for z in [0.5_f64, 1.5, 2.0, 3.2] {
+            let mut exact = 0.0;
+            for k in 0..=4usize {
+                let t = z - k as f64;
+                if t > 0.0 {
+                    let binom = match k {
+                        0 | 4 => 1.0,
+                        1 | 3 => 4.0,
+                        2 => 6.0,
+                        _ => unreachable!(),
+                    };
+                    let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+                    exact += sign * binom * t.powi(4) / 24.0;
+                }
+            }
+            let got = linear_uniform_cdf_centered(z - 2.0, &[0.5, 0.5, 0.5, 0.5]);
+            assert!(
+                (got - exact).abs() < 1.0e-10,
+                "Irwin-Hall n=4 mismatch at z={z}: got={got}, exact={exact}"
+            );
+        }
+
+        // 6. Extreme scale ratio a=[1.0, 1e-6, 1e-8] stays cancellation-free & matches Uniform(-1, 1).
+        let got_skew = linear_uniform_cdf_centered(-0.2, &[1.0, 1.0e-6, 1.0e-8]);
+        assert!(
+            (got_skew - 0.4).abs() < 1.0e-12,
+            "extreme scale ratio drift: got={got_skew}"
+        );
+
+        // 7. k = 6 Gil-Pelaez path: exact symmetry F(x) + F(-x) == 1 and monotone quantile inversion.
+        let a6 = [0.5; 6];
+        let p_neg = linear_uniform_cdf_centered(-0.8, &a6);
+        let p_pos = linear_uniform_cdf_centered(0.8, &a6);
+        assert!((p_neg + p_pos - 1.0).abs() < 1.0e-10);
+        let q05 = linear_uniform_quantile(10.0, &a6, 0.05);
+        assert!((linear_uniform_cdf_centered(q05 - 10.0, &a6) - 0.05).abs() < 1.0e-9);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn tangent_v2_centers_on_distribution_mean_propagates_cards_and_separates_nominal_from_prob() {
+        let uq_base = include_str!("../../../../examples/studies/srm1453_slab_uq.fsim");
+
+        // 1. Exact affine asymmetric test (3gc12.17.3 / .17.9):
+        //    X ~ Uniform(0, 2) on a single continuous variable, Y(X) = X, threshold Y <= 1 and Y >= 1.5.
+        //    Moving :initial between 0.25 and 1.75 MUST NOT change distribution mean (1), variance (1/3),
+        //    q05 (0.1), q50 (1.0), q95 (1.9), or compliance_prob (0.5 / 0.25), while nominal_value &
+        //    nominal_compliant reflect the declared initial point honestly!
+        struct AffineUnitEval;
+        impl StudyEvaluator for AffineUnitEval {
+            fn evaluate_design(
+                &mut self,
+                _: &AdmittedStudy,
+                _: &[f64],
+                _: &[usize],
+            ) -> Result<(DesignEvalPoint, Option<(AdmittedAssembly, StudyEvalOutcome)>)> {
+                unreachable!()
+            }
+            fn evaluate_probe_adjoint(
+                &mut self,
+                _: &AdmittedStudy,
+                x: &[f64],
+                _: &[usize],
+                _: &str,
+                _: ProbeStatistic,
+            ) -> std::result::Result<(f64, Vec<f64>), String> {
+                Ok((x[0], vec![1.0]))
+            }
+            fn evaluate_uq(
+                &mut self,
+                _: &AdmittedStudy,
+                x_cont: &[f64],
+                _: &BTreeMap<(ContentHash, ClaimId), f64>,
+                _: &str,
+                _: ProbeStatistic,
+            ) -> Result<(f64, String, Option<f64>)> {
+                Ok((x_cont[0], "W".to_owned(), Some(0.0)))
+            }
+        }
+
+        let make_affine = |initial: &str, relation: &str, limit: &str| {
+            let src = format!(
+                r#"(assembly-study "affine_tangent"
+  (units si)
+  (seed 0x170301)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 32))
+  (capability (allow "fs-system") (allow "fs-uq") (allow "fs-adjoint"))
+  (model
+    :assembly "../assemblies/srm1453_slab.fsim"
+    :materials ("../assemblies/packs/eps-nist-srm1453-2013.fsmcdpk")
+    :interfaces ()
+    :analysis stationary)
+  (kind uncertainty)
+  (variables
+    (var "x" :target (source "hot_face") :initial {initial} :bounds (0K 2K)))
+  (uncertainty
+    :method tangent
+    :probe "slab_heat_rate"
+    :stat final
+    :samples 1
+    :propagate-cards false
+    :requirement (requirement "cut" :probe "slab_heat_rate" :stat final :relation {relation} :limit {limit}))
+)"#
+            );
+            admit_slab_study(&src, None).unwrap()
+        };
+
+        let zero_clk = || 0.0;
+        let mut affine_eval = AffineUnitEval;
+
+        let s_lo = make_affine("0.25K", "at-most", "1.0W");
+        let o_lo =
+            run_uncertainty_study_with_evaluator(&s_lo, None, 0.0, &zero_clk, &mut affine_eval)
+                .unwrap();
+        let s_hi = make_affine("1.75K", "at-most", "1000mW"); // SI rescaled 1000mW == 1.0W!
+        let o_hi =
+            run_uncertainty_study_with_evaluator(&s_hi, None, 0.0, &zero_clk, &mut affine_eval)
+                .unwrap();
+
+        for o in [&o_lo, &o_hi] {
+            assert_eq!(o.uq_semantics_version, 2);
+            assert!((o.mean - 1.0).abs() < 1.0e-12, "mean={}", o.mean);
+            assert!((o.variance - 1.0 / 3.0).abs() < 1.0e-12, "var={}", o.variance);
+            assert!((o.std_dev - (1.0_f64 / 3.0).sqrt()).abs() < 1.0e-12);
+            assert!((o.q05.unwrap() - 0.1).abs() < 1.0e-12, "q05={:?}", o.q05);
+            assert!((o.q50.unwrap() - 1.0).abs() < 1.0e-12, "q50={:?}", o.q50);
+            assert!((o.q95.unwrap() - 1.9).abs() < 1.0e-12, "q95={:?}", o.q95);
+            assert!(
+                (o.compliance_prob.unwrap() - 0.5).abs() < 1.0e-12,
+                "prob={:?}",
+                o.compliance_prob
+            );
+            assert_eq!(
+                o.compliance_prob_model.as_deref(),
+                Some("linearized-uniform-tangent")
+            );
+            assert!(
+                o.standard_error.is_none(),
+                "tangent must not mislabel model SD as estimator SE"
+            );
+            assert!(o.standard_error_reason.is_some());
+        }
+        assert!((o_lo.nominal_value.unwrap() - 0.25).abs() < 1.0e-12);
+        assert_eq!(o_lo.nominal_compliant, Some(true));
+        assert!((o_hi.nominal_value.unwrap() - 1.75).abs() < 1.0e-12);
+        assert_eq!(o_hi.nominal_compliant, Some(false));
+
+        // Opposite inequality direction: P(Y >= 1.5) == 0.25 while nominal at 0.25 fails (>= 1.5).
+        let s_ge = make_affine("0.25K", "at-least", "1.5W");
+        let o_ge =
+            run_uncertainty_study_with_evaluator(&s_ge, None, 0.0, &zero_clk, &mut affine_eval)
+                .unwrap();
+        assert!((o_ge.compliance_prob.unwrap() - 0.25).abs() < 1.0e-12);
+        assert_eq!(o_ge.nominal_compliant, Some(false));
+
+        // Deterministic support boundaries: P(Y <= 3.0) == 1.0, P(Y <= -0.5) == 0.0,
+        // and P(Y >= -0.5) == 1.0, P(Y >= 3.0) == 0.0.
+        let o_all = run_uncertainty_study_with_evaluator(
+            &make_affine("0.25K", "at-most", "3.0W"),
+            None,
+            0.0,
+            &zero_clk,
+            &mut affine_eval,
+        )
+        .unwrap();
+        assert_eq!(o_all.compliance_prob, Some(1.0));
+        assert_eq!(o_all.nominal_compliant, Some(true));
+        let o_none = run_uncertainty_study_with_evaluator(
+            &make_affine("0.25K", "at-most", "-0.5W"),
+            None,
+            0.0,
+            &zero_clk,
+            &mut affine_eval,
+        )
+        .unwrap();
+        assert_eq!(o_none.compliance_prob, Some(0.0));
+        assert_eq!(o_none.nominal_compliant, Some(false));
+
+        // Empty partial (expired wall clock on entry): zero evals, all uncomputed stats null+reason.
+        let o_empty = run_uncertainty_study_with_evaluator(
+            &s_lo,
+            None,
+            s_lo.effective_wall_budget_s + 1.0,
+            &zero_clk,
+            &mut affine_eval,
+        )
+        .unwrap();
+        assert_eq!(o_empty.status, "budget-exhausted");
+        assert_eq!(o_empty.samples_completed, 0);
+        assert_eq!(o_empty.budget.evals_used, 0);
+        assert!(o_empty.mean.is_nan() && o_empty.variance.is_nan() && o_empty.std_dev.is_nan());
+        assert!(o_empty.standard_error.is_none() && o_empty.standard_error_reason.is_some());
+        assert!(o_empty.q05.is_none() && o_empty.q50.is_none() && o_empty.q95.is_none());
+        assert!(o_empty.tail_quantiles_reason.is_some());
+        assert!(o_empty.compliance_prob.is_none());
+
+        // 2. Real live physics mixed continuous + material-card propagation on srm1453_slab.fsim!
+        //    Card thermal conductivity uncertainty MUST be propagated (NOT dropped!), verified by
+        //    verify_gradient, and strictly increase variance over `:propagate-cards false`.
+        let slab_tan_no_cards = admit_slab_study(
+            &uq_base
+                .replace("(allow \"fs-uq\")", "(allow \"fs-uq\") (allow \"fs-adjoint\")")
+                .replace(":method anytime-pass-prob", ":method tangent")
+                .replace(":propagate-cards true", ":propagate-cards false")
+                .replace(":limit 3.35W", ":limit 3.16W"),
+            None,
+        )
+        .unwrap();
+        let slab_tan_with_cards = admit_slab_study(
+            &uq_base
+                .replace("(allow \"fs-uq\")", "(allow \"fs-uq\") (allow \"fs-adjoint\")")
+                .replace(":method anytime-pass-prob", ":method tangent")
+                .replace(":limit 3.35W", ":limit 3.16W"),
+            None,
+        )
+        .unwrap();
+        let out_no = run_uncertainty_study(&slab_tan_no_cards, None, 0.0, &zero_clk).unwrap();
+        let out_with = run_uncertainty_study(&slab_tan_with_cards, None, 0.0, &zero_clk).unwrap();
+        assert_eq!(out_no.parameters.len(), 3);
+        assert_eq!(out_with.parameters.len(), 4);
+        assert!(
+            out_with.parameters.iter().any(|(n, _, _, _)| {
+                n.contains("thermal-conductivity") || n.contains("thermal_conductivity")
+            }),
+            "card coordinate must appear in propagated parameters: {:?}",
+            out_with.parameters
+        );
+        let tv_with = out_with.tangent_verification.as_ref().unwrap();
+        assert!(tv_with.pass);
+        assert_eq!(tv_with.gradient.len(), 4);
+        assert_eq!(tv_with.informative_directions, 4);
+        assert!(
+            out_with.variance > out_no.variance * 1.1,
+            "mixed card+continuous variance ({}) must exceed continuous-only ({})",
+            out_with.variance,
+            out_no.variance
+        );
+        // Threshold 3.16W cuts inside the slab heat-rate range -> non-boolean probability in (0, 1)!
+        let p_cut = out_with.compliance_prob.unwrap();
+        assert!(
+            p_cut > 0.05 && p_cut < 0.95,
+            "expected interior pass probability for 3.16W threshold, got {p_cut}"
+        );
+
+        // 3. Unsupported mixed card+continuous tangent (e.g. srm1453_slab under transient analysis,
+        //    where `card.slab.thermal-conductivity` has positive half-width) MUST refuse explicitly
+        //    at preflight instead of silently dropping the material-card uncertainty!
+        let unsupported_tan_err = admit_slab_study(
+            &uq_base
+                .replace("(allow \"fs-uq\")", "(allow \"fs-uq\") (allow \"fs-adjoint\")")
+                .replace(":analysis stationary", ":analysis transient")
+                .replace(":method anytime-pass-prob", ":method tangent"),
+            None,
+        )
+        .err()
+        .expect("unsupported transient card+continuous tangent must refuse preflight");
+        assert_eq!(unsupported_tan_err.code, "cli-assembly-study-uq");
+        assert!(
+            unsupported_tan_err
+                .message
+                .contains("cannot propagate material-card uncertainty"),
+            "{}",
+            unsupported_tan_err.message
+        );
+
+        // 4. Unsupported empirical tails (< 20 draws) vs supported tails (>= 20 draws),
+        //    plus AnytimePassProb honest iid QoI mean SE vs anytime_cs half-width separation.
+        let lhs_small = admit_slab_study(
+            &uq_base
+                .replace(":method anytime-pass-prob", ":method lhs")
+                .replace(":samples 128", ":samples 8 :replicates 2"),
+            None,
+        )
+        .unwrap();
+        let mut eval8 = CountedEvaluator::new(8);
+        let out8 =
+            run_uncertainty_study_with_evaluator(&lhs_small, None, 0.0, &zero_clk, &mut eval8)
+                .unwrap();
+        assert!(out8.q50.is_some());
+        assert!(out8.q05.is_none() && out8.q95.is_none());
+        assert!(
+            out8.tail_quantiles_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("20")),
+            "{:?}",
+            out8.tail_quantiles_reason
+        );
+
+        let lhs_24 = admit_slab_study(
+            &uq_base
+                .replace(":method anytime-pass-prob", ":method lhs")
+                .replace(":samples 128", ":samples 24 :replicates 2"),
+            None,
+        )
+        .unwrap();
+        let mut eval24 = CountedEvaluator::new(24);
+        let out24 =
+            run_uncertainty_study_with_evaluator(&lhs_24, None, 0.0, &zero_clk, &mut eval24)
+                .unwrap();
+        assert!(out24.q05.is_some() && out24.q50.is_some() && out24.q95.is_some());
+        assert!(out24.tail_quantiles_reason.is_none());
+
+        // Single-sample partial: mean & q50 defined, variance/std_dev/SE/tails undefined with reasons.
+        let mut eval1 = CountedEvaluator::new(1);
+        let out1 =
+            run_uncertainty_study_with_evaluator(&lhs_small, Some(1), 0.0, &zero_clk, &mut eval1)
+                .unwrap();
+        assert!(out1.mean.is_finite());
+        assert!(out1.variance.is_nan() && out1.std_dev.is_nan());
+        assert!(out1.standard_error.is_none() && out1.standard_error_reason.is_some());
+        assert!(out1.q50.is_some() && out1.q05.is_none() && out1.q95.is_none());
+
+        // AnytimePassProb: standard_error is s/sqrt(n), NOT 0.5*(cs.hi - cs.lo).
+        let any_s = admit_slab_study(&uq_base.replace(":samples 128", ":samples 8"), None).unwrap();
+        let mut eval_any = CountedEvaluator::new(8);
+        let out_any =
+            run_uncertainty_study_with_evaluator(&any_s, None, 0.0, &zero_clk, &mut eval_any)
+                .unwrap();
+        let cs = out_any.anytime_cs.unwrap();
+        let cs_hw = 0.5 * (cs.hi - cs.lo);
+        let expected_se = out_any.std_dev / (out_any.samples_completed as f64).sqrt();
+        assert!(
+            (out_any.standard_error.unwrap() - expected_se).abs() < 1.0e-14,
+            "anytime SE must be QoI mean SE s/sqrt(n), not CS half-width {cs_hw}"
+        );
+        assert!((out_any.standard_error.unwrap() - cs_hw).abs() > 1.0e-3);
     }
 }
 

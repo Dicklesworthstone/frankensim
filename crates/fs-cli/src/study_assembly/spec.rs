@@ -12,6 +12,7 @@ use fs_fsim::sexpr;
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::StepPolicy;
 
+use super::adjoint::check_tangent_card_support_for;
 use super::eval::discover_card_uncertainties_from_assembly;
 use crate::assembly_run::{probe_label_dims, resolve_admitted_probe_metadata};
 use crate::study::read_input_snapshot;
@@ -751,11 +752,12 @@ fn preflight_study_plan(
                 )
             })?;
             let n_cont = spec.continuous_vars.len();
-            let card_count = if uq.propagate_cards {
-                discover_card_uncertainties_from_assembly(base_assembly)?.len()
+            let card_params = if uq.propagate_cards {
+                discover_card_uncertainties_from_assembly(base_assembly)?
             } else {
-                0
+                Vec::new()
             };
+            let card_count = card_params.len();
             let uq_dim = n_cont.checked_add(card_count).ok_or_else(|| {
                 Failure::refused(
                     "cli-assembly-study-budget",
@@ -906,15 +908,18 @@ fn preflight_study_plan(
                     tangent_required_evals: 0,
                 }),
                 UqMethod::Tangent => {
-                    if n_cont == 0 {
-                        return Err(Failure::refused(
-                            "cli-assembly-study-uq",
-                            "tangent UQ requires continuous study variables with verified adjoints; use lhs, qmc, or anytime-pass-prob for card-only uncertainty",
-                        ));
+                    if !card_params.is_empty() {
+                        check_tangent_card_support_for(spec, base_assembly, &card_params)
+                            .map_err(|reason| Failure::refused("cli-assembly-study-uq", reason))?;
                     }
-                    let required = n_cont
+                    let is_asymmetric = spec.continuous_vars.iter().any(|v| {
+                        let mid = 0.5 * (v.lower.value + v.upper.value);
+                        let span = (v.upper.value - v.lower.value).abs().max(1.0e-12);
+                        (v.initial.value - mid).abs() > 1.0e-12 * span
+                    });
+                    let required = uq_dim
                         .checked_mul(2)
-                        .and_then(|v| v.checked_add(2))
+                        .and_then(|v| v.checked_add(2 + usize::from(is_asymmetric)))
                         .ok_or_else(|| {
                             Failure::refused(
                                 "cli-assembly-study-budget",
@@ -925,7 +930,8 @@ fn preflight_study_plan(
                         return Err(Failure::refused(
                             "cli-assembly-study-budget",
                             format!(
-                                "tangent UQ requires at least {required} evaluations (1 adjoint + 2*{n_cont} gradient-verification + 1 nominal), exceeding budget max-evals={}",
+                                "tangent UQ requires at least {required} evaluations (1 adjoint + 2*{uq_dim} gradient-verification + 1 mean{}), exceeding budget max-evals={}",
+                                if is_asymmetric { " + 1 nominal" } else { "" },
                                 spec.max_evals
                             ),
                         ));
@@ -1189,9 +1195,8 @@ pub(super) fn validate_step_override(
         return Err(Failure::refused(
             "cli-assembly-study-budget",
             format!(
-                "tangent UQ requires at least {} atomic evaluations (1 adjoint + 2*{} verification + 1 nominal); cannot honor partial --budget {n}",
-                study.tangent_required_evals,
-                study.spec.continuous_vars.len()
+                "tangent UQ requires at least {} atomic evaluations (for {} uncertain parameter(s)); cannot honor partial --budget {n}",
+                study.tangent_required_evals, study.uq_dim
             ),
         ));
     }

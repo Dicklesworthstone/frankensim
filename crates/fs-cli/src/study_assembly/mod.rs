@@ -33,8 +33,8 @@ use crate::{
 
 use self::adjoint::VerifiedGradientRecord;
 use self::engine::{
-    BudgetSummary, DesignCheckpoint, DesignIterate, DesignRunOutcome, UqRunOutcome,
-    run_design_study, run_uncertainty_study,
+    BudgetSummary, DesignCheckpoint, DesignIterate, DesignRunOutcome, UQ_SEMANTICS_VERSION,
+    UqRunOutcome, run_design_study, run_uncertainty_study,
 };
 use self::eval::DesignEvalPoint;
 use self::spec::{
@@ -234,8 +234,22 @@ pub(crate) fn export(
                 .map_err(|e| Failure::refused("cli-assembly-study-export", e))?;
             let _ = write!(paths, ",{key:?}:{}", quoted(&dest.to_string_lossy()));
         }
+        let uq_ver_extra = if loaded.value.str_field("kind") == Some("uncertainty") {
+            let v = loaded
+                .value
+                .f64_field("uq_semantics_version")
+                .map_or(1u32, |n| {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    {
+                        n.round().max(1.0) as u32
+                    }
+                });
+            format!(",\"uq_semantics_version\":{v}")
+        } else {
+            String::new()
+        };
         Ok(format!(
-            "{{\"command\":{command:?},\"status\":\"ok\",\"run\":{pointer:?},\"driver\":{DRIVER:?},\"study_status\":{},\"authority\":\"projection-of-retained-estimates\",\"verification\":\"sealed-evidence\"{}{paths}}}\n",
+            "{{\"command\":{command:?},\"status\":\"ok\",\"run\":{pointer:?},\"driver\":{DRIVER:?},\"study_status\":{},\"authority\":\"projection-of-retained-estimates\",\"verification\":\"sealed-evidence\"{uq_ver_extra}{}{paths}}}\n",
             quoted(loaded.value.str_field("status").unwrap_or("unknown")),
             if command == "package" {
                 ",\"checker\":\"pass\",\"checker_authority\":\"structural-integrity-only\""
@@ -287,6 +301,8 @@ fn run_admitted(
         let ledger = open_ledger(ledger_path)?;
 
         // Idempotent same-ledger rerun when not resuming and no partial override is set.
+        // For uncertainty studies, require matching `UQ_SEMANTICS_VERSION` so legacy v1
+        // receipts stay identifiable via `report`/`package` without shadowing v2 reruns.
         if resume_ctx.is_none() && step_override.is_none() {
             for hash in retained_study_receipts(&ledger, admitted.study_id, RECEIPT_KIND)? {
                 if let Ok(Some(bytes)) = ledger.get_artifact_bounded(&hash, MAX_ARTIFACT_BYTES)
@@ -295,6 +311,12 @@ fn run_admitted(
                     && val.str_field("driver") == Some(DRIVER)
                     && val.str_field("status") == Some("completed")
                 {
+                    if admitted.spec.kind == StudyKind::Uncertainty
+                        && val.f64_field("uq_semantics_version")
+                            != Some(f64::from(UQ_SEMANTICS_VERSION))
+                    {
+                        continue;
+                    }
                     let pointer = format!("study-{}", hash.to_hex());
                     let wall_s = resolve_study_wall_s(&ledger, &hash, &val).unwrap_or(0.0);
                     return Ok(format_study_output(
@@ -518,7 +540,7 @@ fn persist_design_study(
         ("package", "study-package", package_json.as_bytes()),
     ];
     let receipt_extra = format!(
-        ",\"kind\":\"design\",\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"gradient_verification\":{gv_json},\"best_design\":{best_json},\"optimum_verdicts\":{},\"trace_hash\":{}",
+        ",\"kind\":\"design\",\"authority\":\"Estimated\",\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"gradient_verification\":{gv_json},\"best_design\":{best_json},\"optimum_verdicts\":{},\"trace_hash\":{}",
         quoted(&ckpt.solver_used),
         quoted(&out.stop_reason),
         ckpt.adjoint_refusal_reason
@@ -568,9 +590,10 @@ fn persist_uq_study(
     let cs_json = out.anytime_cs.map_or_else(
         || "null".to_owned(),
         |cs| {
+            let half_width = 0.5 * (cs.hi - cs.lo);
             format!(
-                "{{\"mean\":{:.17e},\"lo\":{:.17e},\"hi\":{:.17e},\"n\":{},\"converged\":{}}}",
-                cs.mean, cs.lo, cs.hi, cs.n, cs.converged
+                "{{\"mean\":{:.17e},\"lo\":{:.17e},\"hi\":{:.17e},\"half_width\":{:.17e},\"n\":{},\"converged\":{}}}",
+                cs.mean, cs.lo, cs.hi, half_width, cs.n, cs.converged
             )
         },
     );
@@ -604,10 +627,17 @@ fn persist_uq_study(
         .as_ref()
         .and_then(|u| u.requirement.as_ref())
         .map_or_else(|| "null".to_owned(), |r| quoted(&r.resolved_unit));
+    let opt_str_json = |s: Option<&str>| s.map_or_else(|| "null".to_owned(), quoted);
+    let opt_bool_json = |b: Option<bool>| match b {
+        Some(true) => "true".to_owned(),
+        Some(false) => "false".to_owned(),
+        None => "null".to_owned(),
+    };
 
     let budget_json = serialize_budget_summary(&out.budget);
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"uncertainty\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"requirement_id\":{req_id_json},\"requirement_unit\":{req_unit_json},\"parameters\":{params_json},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"mean\":{},\"std_dev\":{},\"standard_error\":{},\"min\":{},\"max\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"compliance_prob\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"max_energy_residual_j\":{},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-uq-report.v2\",\"uq_semantics_version\":{},\"driver\":{DRIVER:?},\"kind\":\"uncertainty\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"requirement_id\":{req_id_json},\"requirement_unit\":{req_unit_json},\"parameters\":{params_json},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"nominal_value\":{},\"nominal_compliant\":{},\"mean\":{},\"variance\":{},\"std_dev\":{},\"estimator_se\":{},\"standard_error\":{},\"standard_error_reason\":{},\"min\":{},\"max\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"tail_quantiles_reason\":{},\"compliance_prob\":{},\"compliance_prob_model\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"max_energy_residual_j\":{},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        out.uq_semantics_version,
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
         quoted(out.status),
@@ -620,15 +650,22 @@ fn persist_uq_study(
         out.samples_planned,
         out.budget.evals_used,
         out.budget.evals_remaining,
+        opt_f64_json(out.nominal_value),
+        opt_bool_json(out.nominal_compliant),
         fmt_f64_json(out.mean),
+        fmt_f64_json(out.variance),
         fmt_f64_json(out.std_dev),
         opt_f64_json(out.standard_error),
+        opt_f64_json(out.standard_error),
+        opt_str_json(out.standard_error_reason.as_deref()),
         fmt_f64_json(out.min),
         fmt_f64_json(out.max),
-        fmt_f64_json(out.q05),
-        fmt_f64_json(out.q50),
-        fmt_f64_json(out.q95),
+        opt_f64_json(out.q05),
+        opt_f64_json(out.q50),
+        opt_f64_json(out.q95),
+        opt_str_json(out.tail_quantiles_reason.as_deref()),
         opt_f64_json(out.compliance_prob),
+        opt_str_json(out.compliance_prob_model.as_deref()),
         opt_f64_json(out.max_energy_residual_j),
         quoted(&trace_hash),
         quoted(NO_CLAIM),
@@ -649,11 +686,18 @@ fn persist_uq_study(
             "n/a".to_owned()
         }
     };
+    let fmt_maybe = |v: Option<f64>| v.map_or_else(|| "n/a".to_owned(), fmt_opt);
+    let nom_verdict_str = match out.nominal_compliant {
+        Some(true) => "pass",
+        Some(false) => "fail",
+        None => "n/a",
+    };
 
     let report_html = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly UQ study: {}</title><body><h1>Assembly uncertainty study: {}</h1><p>Status: {} ({}). Method: {}. Probe: {}.{} [{}]. Requirement: {}. Samples: {}/{} (evals {}/{}).</p><p>Mean: {}, Std: {}, Range: [{}, {}], Pass prob: {}.</p><p>Anytime CS: {}</p><p>{}</p><p>Trace: {}</p></body></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly UQ study: {}</title><body><h1>Assembly uncertainty study: {}</h1><p>Semantics: v{}. Authority: Estimated. Status: {} ({}). Method: {}. Probe: {}.{} [{}]. Requirement: {}. Samples: {}/{} (evals {}/{}).</p><p>Nominal: {} ({}). Distribution mean: {}, Variance: {}, Model spread (SD): {}, Estimator SE: {} ({}).</p><p>Range: [{}, {}], Quantiles (q05/q50/q95): [{}, {}, {}] ({}). Pass probability: {} ({}).</p><p>Anytime CS: {}</p><p>{}</p><p>Trace: {}</p></body></html>",
         escape_html(&a.spec.name),
         escape_html(&a.spec.name),
+        out.uq_semantics_version,
         escape_html(out.status),
         escape_html(&out.stop_reason),
         escape_html(&out.method),
@@ -665,12 +709,22 @@ fn persist_uq_study(
         out.samples_planned,
         out.budget.evals_used,
         out.budget.max_evals,
+        fmt_maybe(out.nominal_value),
+        nom_verdict_str,
         fmt_opt(out.mean),
+        fmt_opt(out.variance),
         fmt_opt(out.std_dev),
+        fmt_maybe(out.standard_error),
+        escape_html(out.standard_error_reason.as_deref().unwrap_or("computed")),
         fmt_opt(out.min),
         fmt_opt(out.max),
+        fmt_maybe(out.q05),
+        fmt_maybe(out.q50),
+        fmt_maybe(out.q95),
+        escape_html(out.tail_quantiles_reason.as_deref().unwrap_or("computed")),
         out.compliance_prob
             .map_or_else(|| "n/a".to_owned(), |p| format!("{p:.4}")),
+        escape_html(out.compliance_prob_model.as_deref().unwrap_or("none")),
         escape_html(&cs_json),
         escape_html(NO_CLAIM),
         escape_html(&trace_hash),
@@ -688,8 +742,9 @@ fn persist_uq_study(
     package = package.with_claim(Claim::estimated(
         "assembly.uncertainty-study",
         format!(
-            "Assembly UQ study `{}` status={} stop={} method={} probe={}.{} unit={} requirement={req_label} samples={}/{} evals={}/{} mean={} std={} cs={cs_json} trace={trace_hash}. {NO_CLAIM}",
+            "Assembly UQ study `{}` uq_v={} status={} stop={} method={} probe={}.{} unit={} requirement={req_label} samples={}/{} evals={}/{} nominal={}({}) mean={} var={} sd={} se={} prob={}({}) cs={cs_json} trace={trace_hash}. {NO_CLAIM}",
             a.spec.name,
+            out.uq_semantics_version,
             out.status,
             out.stop_reason,
             out.method,
@@ -700,8 +755,15 @@ fn persist_uq_study(
             out.samples_planned,
             out.budget.evals_used,
             out.budget.max_evals,
+            fmt_maybe(out.nominal_value),
+            nom_verdict_str,
             fmt_opt(out.mean),
-            fmt_opt(out.std_dev)
+            fmt_opt(out.variance),
+            fmt_opt(out.std_dev),
+            fmt_maybe(out.standard_error),
+            out.compliance_prob
+                .map_or_else(|| "n/a".to_owned(), |p| format!("{p:.6}")),
+            out.compliance_prob_model.as_deref().unwrap_or("none"),
         ),
         &out.method,
         claim_disp,
@@ -724,7 +786,8 @@ fn persist_uq_study(
         ("package", "study-package", package_json.as_bytes()),
     ];
     let receipt_extra = format!(
-        ",\"kind\":\"uncertainty\",\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"mean\":{},\"std_dev\":{},\"compliance_prob\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"trace_hash\":{}",
+        ",\"kind\":\"uncertainty\",\"authority\":\"Estimated\",\"uq_semantics_version\":{},\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"nominal_value\":{},\"nominal_compliant\":{},\"mean\":{},\"variance\":{},\"std_dev\":{},\"estimator_se\":{},\"standard_error\":{},\"standard_error_reason\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"tail_quantiles_reason\":{},\"compliance_prob\":{},\"compliance_prob_model\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"trace_hash\":{}",
+        out.uq_semantics_version,
         quoted(&out.stop_reason),
         quoted(&out.method),
         quoted(&out.probe),
@@ -734,9 +797,20 @@ fn persist_uq_study(
         out.samples_planned,
         out.budget.evals_used,
         out.budget.evals_remaining,
+        opt_f64_json(out.nominal_value),
+        opt_bool_json(out.nominal_compliant),
         fmt_f64_json(out.mean),
+        fmt_f64_json(out.variance),
         fmt_f64_json(out.std_dev),
+        opt_f64_json(out.standard_error),
+        opt_f64_json(out.standard_error),
+        opt_str_json(out.standard_error_reason.as_deref()),
+        opt_f64_json(out.q05),
+        opt_f64_json(out.q50),
+        opt_f64_json(out.q95),
+        opt_str_json(out.tail_quantiles_reason.as_deref()),
         opt_f64_json(out.compliance_prob),
+        opt_str_json(out.compliance_prob_model.as_deref()),
         quoted(&trace_hash),
     );
     commit_study_op(
@@ -1163,7 +1237,7 @@ fn format_study_output(
 ) -> CommandOutput {
     let stdout = if matches!(mode, OutputMode::Json) {
         format!(
-            "{{\"command\":\"study\",\"status\":\"ok\",\"run\":{},\"driver\":{DRIVER:?},\"study_status\":{},\"wall_consumed_s\":{},\"wall_remaining_s\":{},\"receipt\":{receipt_json}}}\n",
+            "{{\"command\":\"study\",\"status\":\"ok\",\"run\":{},\"driver\":{DRIVER:?},\"authority\":\"Estimated\",\"study_status\":{},\"wall_consumed_s\":{},\"wall_remaining_s\":{},\"receipt\":{receipt_json}}}\n",
             quoted(pointer),
             quoted(status),
             fmt_f64_json(wall_consumed_s),
@@ -1171,7 +1245,7 @@ fn format_study_output(
         )
     } else {
         format!(
-            "command=study\nstatus=ok\nrun={pointer}\ndriver={DRIVER}\nstudy_status={status}\nwall_consumed_s={wall_consumed_s:.6}\nwall_remaining_s={wall_remaining_s:.6}\n"
+            "command=study\nstatus=ok\nrun={pointer}\ndriver={DRIVER}\nauthority=Estimated\nstudy_status={status}\nwall_consumed_s={wall_consumed_s:.6}\nwall_remaining_s={wall_remaining_s:.6}\n"
         )
     };
     let exit_code = if status == "budget-exhausted" {
