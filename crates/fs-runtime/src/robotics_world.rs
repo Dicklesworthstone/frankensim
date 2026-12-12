@@ -1954,7 +1954,6 @@ struct WorldStepScratch {
     spec_out: Vec<SpeculativeContact>,
     dif_ang: Vec<[f64; 3]>,
     dif_lin: Vec<[f64; 3]>,
-    dof_tree: Vec<usize>,
     island_edges: Vec<(Option<usize>, Option<usize>)>,
 }
 
@@ -1980,7 +1979,6 @@ impl Default for WorldStepScratch {
             spec_out: Vec::new(),
             dif_ang: Vec::new(),
             dif_lin: Vec::new(),
-            dof_tree: Vec::new(),
             island_edges: Vec::new(),
         }
     }
@@ -1993,7 +1991,6 @@ impl WorldStepScratch {
             step_arena: DualArena::try_new(arena_elems).unwrap_or_else(|| DualArena::new(0)),
             dif_ang: vec![[0.0; 3]; nv],
             dif_lin: vec![[0.0; 3]; nv],
-            dof_tree: vec![0usize; nv],
             ..Self::default()
         }
     }
@@ -22456,7 +22453,9 @@ mod tests {
             world.last_tendon_scalar_forces()[0]
         );
 
-        // Evaluate a Force sensor attached to body 0: must reflect the spatial tendon pull!
+        // Evaluate a Force sensor attached to free-floating body 0: because body 0 has no
+        // parent joint constraint, Newton's 2nd law requires `cfrc_int = I*a - cfrc_ext ≈ 0`.
+        // Without `inputs.tendon_wrenches`, this falsely reads ~10 N of phantom joint force!
         let sensor_scene = SensorScene {
             sites: vec![SiteSpec {
                 body: Some(0),
@@ -22477,9 +22476,67 @@ mod tests {
             .expect("eval Force sensor");
         let f_mag = det::sqrt(s_out[0] * s_out[0] + s_out[1] * s_out[1] + s_out[2] * s_out[2]);
         assert!(
-            f_mag > 5.0,
-            "Force sensor must observe spatial tendon wrench via inputs.tendon_wrenches, got {s_out:?}"
+            f_mag < 1.0e-2,
+            "Free-body Force sensor must cancel ~10 N tendon acceleration via inputs.tendon_wrenches, got {s_out:?}"
         );
+
+        // Also check a hinge-anchored link pulled radially by a stretched 10 N spatial tendon:
+        // with zero torque about z (`qacc == 0`), the parent-joint Force sensor MUST read exact 10 N!
+        {
+            let fixed_model = Arc::new(
+                ArticulatedModel::new(vec![Link::new(
+                    "anchored",
+                    None,
+                    Se3::identity(),
+                    JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).expect("rev"),
+                    iso_inertia(1.0, 0.2),
+                )])
+                .expect("hinged model"),
+            );
+            let mut fixed_world = RoboticsWorld::new(
+                fixed_model,
+                vec![0.0],
+                vec![0.0],
+                RoboticsWorldConfig {
+                    gravity_world: [0.0; 3],
+                    ..RoboticsWorldConfig::default()
+                },
+            )
+            .expect("hinged world");
+            let mut fixed_ten = TendonSpec::spatial(
+                "anchor_pull",
+                vec![
+                    SpatialPathItem::Site(SiteAttachment {
+                        link: Some(0),
+                        local_pos: [0.0; 3],
+                    }),
+                    SpatialPathItem::Site(SiteAttachment {
+                        link: None,
+                        local_pos: [2.0, 0.0, 0.0],
+                    }),
+                ],
+            );
+            fixed_ten.spring = TendonSpringLaw::TwoSided {
+                stiffness: 10.0,
+                damping: 0.0,
+                rest_range: [1.0, 1.0],
+            };
+            fixed_world.add_tendon(fixed_ten).expect("add fixed tendon");
+            fixed_world
+                .step(0.002, &WorldCommand::zero(1))
+                .expect("step hinged");
+            let mut f_anchor = [0.0_f64; 3];
+            fixed_world
+                .evaluate_sensors(&sensor_scene, &bindings, SensorStage::Acc, &mut f_anchor)
+                .expect("eval anchored Force sensor");
+            let f_anchor_mag = det::sqrt(
+                f_anchor[0] * f_anchor[0] + f_anchor[1] * f_anchor[1] + f_anchor[2] * f_anchor[2],
+            );
+            assert!(
+                (f_anchor_mag - 10.0).abs() < 1.0e-6,
+                "Hinged-link Force sensor must observe exact 10 N spatial tendon pull, got {f_anchor:?}"
+            );
+        }
 
         // 2. Whole-island sleep gating + circular sleep cycle + b97209e zeroing + whole-island wake:
         // Move bodies to rest length (no net force), give body 1 fast spin -> body 0 MUST NOT sleep

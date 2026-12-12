@@ -4887,7 +4887,16 @@ impl LoadedRoboticsScene {
     pub fn has_stateful_actuators(&self) -> bool {
         self.actuator_states
             .iter()
-            .any(|s| !matches!(s, SceneActuatorState::None))
+            .zip(self.compiled_actuators.iter())
+            .any(|(state, compiled)| match (state, compiled) {
+                (SceneActuatorState::Control(st), CompiledSceneActuator::Control(spec)) => {
+                    spec.act_dim() > 0 || spec.delay().is_some() || st.history().is_some()
+                }
+                (SceneActuatorState::DcMotor(st), CompiledSceneActuator::DcMotor { .. }) => {
+                    !st.as_slice().is_empty()
+                }
+                _ => false,
+            })
             || self
                 .actuators
                 .iter()

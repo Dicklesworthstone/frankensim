@@ -1875,7 +1875,10 @@ fn primal_proximal_workspace_matches_0_ulp_and_reuses_capacity() {
     };
 
     let nv = 6;
-    let mass = diag_mass(nv, 2.5);
+    let mut mass = vec![0.0_f64; nv * nv];
+    for i in 0..nv {
+        mass[i * nv + i] = 2.5;
+    }
     let qfrc_smooth = vec![1.2, -0.8, -19.62, 0.3, -0.2, 0.1];
     let mut j_con = vec![0.0_f64; 3 * nv];
     j_con[2] = 1.0; // normal along +z
