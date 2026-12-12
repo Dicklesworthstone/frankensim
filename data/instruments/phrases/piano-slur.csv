@@ -1,0 +1,7 @@
+sample,event,key,value
+0,sustain,0,1
+4800,note_on,57,2
+24000,note_off,57,0
+48000,note_on,64,2
+86400,note_off,64,0
+105600,sustain,0,0

@@ -1,0 +1,88 @@
+// Play an already admitted grand_piano score through Instrument Lab's reduced Rust engine.
+// Advance exactly to each event. An idle interval still belongs to the performance.
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { createPianoEngine } from '../../../instrument-lab/public/live/piano/engine-factory.js';
+import { parseSnapshot } from '../../../instrument-lab/public/live/piano/client.js';
+
+// A pinned build can be auditioned and tested without replacing the lab's installed pair.
+const directory = process.env.FRANKENSIM_PIANO_BINDING_DIR;
+export const pianoBinding = directory ? pathToFileURL(directory + '/')
+  : new URL('../../../instrument-lab/public/live/piano/', import.meta.url);
+
+export function playScore(engine, events, end, block = 1024) {
+  const start = engine.stats()[0];
+  if (!Number.isSafeInteger(end) || end <= start || end > 48000 * 120 ||
+      !Number.isSafeInteger(block) || block < 1) throw new RangeError('Invalid piano render span');
+  const out = new Float32Array(end - start);
+  let frame = start;
+  function advance(to) {
+    while (frame < to) {
+      const count = Math.min(to - frame, block);
+      const pressure = engine.render(count);
+      if (pressure.length !== count || engine.isPoisoned() || engine.lastError()) {
+        throw new Error(engine.lastError() || `Piano failed at frame ${frame}`);
+      }
+      out.set(pressure, frame - start);
+      frame += count;
+    }
+  }
+  for (const [at, action, key, value] of events) {
+    if (at < start) continue; // A copied engine already received these events.
+    if (at >= end) break;
+    advance(at);
+    let ok;
+    switch (action) {
+      case 'note_on': ok = engine.noteOn(key, value); break;
+      case 'note_off': engine.noteOff(key); break;
+      case 'silent_key_down': ok = engine.silentKeyDown(key); break;
+      case 'sustain': ok = engine.sustain(value); break;
+      case 'sostenuto': ok = engine.sostenuto(Boolean(value)); break;
+      case 'una_corda': ok = engine.unaCorda(Boolean(value)); break;
+      default: throw new Error(`Reduced piano cannot play ${action}`);
+    }
+    if (ok === false) throw new Error(`Refused ${action} on key ${key} at frame ${at}`);
+  }
+  advance(end);
+  const stats = engine.stats();
+  if (stats[0] !== end || stats[5] || stats[6] || stats[8] || stats[11] || stats[12] || !out.every(Number.isFinite)) {
+    throw new Error(`Incomplete, clipped or invalid piano render: ${stats}`);
+  }
+  return out;
+}
+
+// Use the mechanical ledger before any playback gain, including the signed
+// bank exchange. A silent key can acquire energy without a hammer strike.
+export function pianoEnergy(engine) {
+  const { ledger, keys } = parseSnapshot(engine.snapshot());
+  if (!Object.values(ledger).every(Number.isFinite) ||
+      Math.abs(ledger.residualJ) > 1e-8 * ledger.inputJ) {
+    throw new Error(`Unbalanced piano energy (J): ${JSON.stringify(ledger)}`);
+  }
+  return { ...ledger, courses: keys.map(({ midi, held, relativeEnergyJ }) => ({ midi, held, relativeEnergyJ })) };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { events, frames, inspectAt } = JSON.parse(readFileSync(0, 'utf8'));
+  const { PianoEngine, initSync } = await import(new URL('engine.js', pianoBinding).href);
+  const wasm = readFileSync(new URL('engine_bg.wasm', pianoBinding));
+  initSync({ module: wasm });
+  const piano = createPianoEngine(PianoEngine, 48000, { fullScalePa: 10 });
+  try {
+    // playScore uses half-open spans, so simultaneous key events all follow this observation.
+    const prefix = inspectAt == null ? null : playScore(piano, events, inspectAt);
+    const before = prefix && pianoEnergy(piano);
+    const pcm = playScore(piano, events, frames);
+    const run = { before, end: pianoEnergy(piano), peakPa: piano.stats()[4] };
+    const info = JSON.parse(piano.info());
+    const { boardCoordinates, boardExactLowModes, mechanicalRateHz, silentBankHz } = info;
+    console.error(JSON.stringify({ boardCoordinates, boardExactLowModes, mechanicalRateHz, silentBankHz,
+      wasmSha256: createHash('sha256').update(wasm).digest('hex'), run }));
+    // Raw mono float pressure / 10 Pa. Only phrasekit applies listening gain.
+    if (prefix) process.stdout.write(new Uint8Array(prefix.buffer));
+    process.stdout.write(new Uint8Array(pcm.buffer));
+  } finally {
+    piano.free();
+  }
+}

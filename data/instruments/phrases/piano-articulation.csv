@@ -1,0 +1,15 @@
+sample,event,key,value
+0,silent_key_down,60,0
+0,silent_key_down,64,0
+0,silent_key_down,67,0
+4800,note_on,48,4
+15360,note_off,48,0
+72000,note_off,60,0
+72000,note_off,64,0
+72000,note_off,67,0
+96000,note_on,60,2
+96000,note_on,64,2
+96000,note_on,67,2
+153600,note_off,60,0
+153600,note_off,64,0
+153600,note_off,67,0

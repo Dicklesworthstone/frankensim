@@ -1,0 +1,17 @@
+sample,event,key,value
+4800,note_on,60,2
+24000,note_off,60,0
+28800,note_on,62,2
+48000,note_off,62,0
+52800,note_on,64,2
+72000,note_off,64,0
+76800,note_on,65,2
+96000,note_off,65,0
+100800,note_on,67,2
+120000,note_off,67,0
+124800,note_on,69,2
+144000,note_off,69,0
+148800,note_on,71,2
+168000,note_off,71,0
+172800,note_on,72,2
+206400,note_off,72,0
