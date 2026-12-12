@@ -304,10 +304,10 @@ pub(super) fn materialize_assembly(
         seed: base.seed,
         constellation: base.constellation.clone(),
         workspace: base.workspace.clone(),
-        wall_budget_s: base.wall_budget_s,
-        mem_budget_bytes: base.mem_budget_bytes,
+        wall_budget_s: study.effective_wall_budget_s,
+        mem_budget_bytes: study.effective_mem_budget_bytes,
         cores: base.cores,
-        granted_ops: base.granted_ops.clone(),
+        granted_ops: study.effective_assembly_ops.clone(),
         draft,
         card_store: store,
         entity_names: base.entity_names.clone(),
@@ -827,7 +827,14 @@ pub(super) fn evaluate_optimum_verdict_table(
 pub(super) fn discover_card_uncertainties(
     study: &AdmittedStudy,
 ) -> Result<Vec<CardUncertaintyParam>> {
-    let base = &study.base_assembly;
+    discover_card_uncertainties_from_assembly(&study.base_assembly)
+}
+
+/// Discover uncertain material-card claims directly from an admitted base assembly
+/// (shared between preflight admission and UQ execution).
+pub(super) fn discover_card_uncertainties_from_assembly(
+    base: &AdmittedAssembly,
+) -> Result<Vec<CardUncertaintyParam>> {
     let lowered = crate::assembly_run::lowering_registry_for(
         base.precision,
         fs_system::FidelitySelectionPolicy::FirstRegistered,

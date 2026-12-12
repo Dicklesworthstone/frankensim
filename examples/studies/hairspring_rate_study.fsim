@@ -3,7 +3,7 @@
   (seed 0x111203)
   (versions (schema 1))
   (budget (wall-time 60s) (memory 256MiB) (max-evals 24))
-  (capability (allow "fs-system") (allow "fs-dfo"))
+  (capability (allow "fs-system") (allow "fs-adjoint") (allow "fs-dfo"))
   (model
     :assembly "../assemblies/balance_hairspring.fsim"
     :materials ("../assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")

@@ -33,15 +33,18 @@ use crate::{
 
 use self::adjoint::VerifiedGradientRecord;
 use self::engine::{
-    DesignCheckpoint, DesignIterate, DesignRunOutcome, UqRunOutcome, run_design_study,
-    run_uncertainty_study,
+    BudgetSummary, DesignCheckpoint, DesignIterate, DesignRunOutcome, UqRunOutcome,
+    run_design_study, run_uncertainty_study,
 };
 use self::eval::DesignEvalPoint;
-use self::spec::{AdmittedStudy, Failure, Result, StudyKind, load_study_from_path};
+use self::spec::{
+    AdmittedStudy, Failure, MAX_STUDY_ARTIFACT_BYTES, Result, StudyKind, load_study_from_path,
+    validate_step_override,
+};
 
 const DRIVER: &str = "assembly-study-v1";
 const RECEIPT_KIND: &str = "study-run-receipt";
-const MAX_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ARTIFACT_BYTES: u64 = MAX_STUDY_ARTIFACT_BYTES;
 const NO_CLAIM: &str = "Generic assembly study over lowered fs-system Components; Estimate authority only unless every term of the optimum 8-term QoI budget is independently bounded. Adjoint gradients are verified by fs-adjoint::verify_gradient prior to optimization; derivative-free and sampling runs disclose refusal/stopping status honestly without claiming global optimality.";
 
 impl From<LedgerError> for Failure {
@@ -72,10 +75,8 @@ impl PreparedStudy {
         self.admitted.spec.seed
     }
 
-    pub(crate) fn check_budget(text: Option<&str>) -> std::result::Result<(), String> {
-        if let Some(raw) = text {
-            parse_step_override(raw).map_err(|e| e.message)?;
-        }
+    pub(crate) fn check_budget(&self, text: Option<&str>) -> std::result::Result<(), String> {
+        validate_step_override(&self.admitted, text).map_err(|e| e.message)?;
         Ok(())
     }
 
@@ -147,12 +148,13 @@ pub(crate) fn resume_path(
         let prev_wall = resolve_study_wall_s(&ledger, &loaded.hash, &loaded.value)
             .map_err(|e| Failure::budget("cli-study-resume-budget", e))?;
         let admitted = reconstruct_admitted_from_ledger(&ledger, &loaded.value)?;
-        if prev_wall >= admitted.spec.wall_budget_s {
+        let _ = validate_step_override(&admitted, override_text)?;
+        if prev_wall >= admitted.effective_wall_budget_s {
             return Err(Failure::budget(
                 "cli-study-resume-budget",
                 format!(
-                    "wall budget {:.3}s already exhausted on {pointer} (consumed {:.3}s)",
-                    admitted.spec.wall_budget_s, prev_wall
+                    "effective wall budget {:.3}s already exhausted on {pointer} (consumed {:.3}s)",
+                    admitted.effective_wall_budget_s, prev_wall
                 ),
             ));
         }
@@ -160,7 +162,17 @@ pub(crate) fn resume_path(
             let ckpt_bytes = linked(&ledger, &loaded.value, "checkpoint", "study-checkpoint")?;
             let ckpt_txt = std::str::from_utf8(&ckpt_bytes)
                 .map_err(|e| Failure::refused("cli-assembly-study-resume", e.to_string()))?;
-            Some(parse_design_checkpoint(ckpt_txt)?)
+            let parsed = parse_design_checkpoint(ckpt_txt)?;
+            if parsed.evals_used >= admitted.spec.max_evals {
+                return Err(Failure::budget(
+                    "cli-study-resume-budget",
+                    format!(
+                        "evaluation budget {} already exhausted on {pointer} (used {})",
+                        admitted.spec.max_evals, parsed.evals_used
+                    ),
+                ));
+            }
+            Some(parsed)
         } else {
             None
         };
@@ -271,10 +283,7 @@ fn run_admitted(
     mode: OutputMode,
 ) -> CommandOutput {
     let res = (|| -> Result<CommandOutput> {
-        let step_override = match override_text {
-            Some(raw) => Some(parse_step_override(raw)?),
-            None => None,
-        };
+        let step_override = validate_step_override(admitted, override_text)?;
         let ledger = open_ledger(ledger_path)?;
 
         // Idempotent same-ledger rerun when not resuming and no partial override is set.
@@ -287,7 +296,15 @@ fn run_admitted(
                     && val.str_field("status") == Some("completed")
                 {
                     let pointer = format!("study-{}", hash.to_hex());
-                    return Ok(format_study_output(&pointer, text, "completed", mode));
+                    let wall_s = resolve_study_wall_s(&ledger, &hash, &val).unwrap_or(0.0);
+                    return Ok(format_study_output(
+                        &pointer,
+                        text,
+                        "completed",
+                        wall_s,
+                        (admitted.effective_wall_budget_s - wall_s).max(0.0),
+                        mode,
+                    ));
                 }
             }
         }
@@ -299,20 +316,48 @@ fn run_admitted(
         let t0 = Instant::now();
         let elapsed = || t0.elapsed().as_secs_f64();
 
-        let (pointer, receipt_json, status) = match admitted.spec.kind {
+        let (pointer, receipt_json, status, wall_consumed, wall_remaining) = match admitted.spec.kind {
             StudyKind::Design => {
                 let out =
                     run_design_study(admitted, prev_ckpt, step_override, prev_wall, &elapsed)?;
-                let total_wall = prev_wall + elapsed();
-                persist_design_study(admitted, &ledger, predecessor, &out, total_wall)?
+                let total_wall = out.budget.wall_consumed_s.max(prev_wall + elapsed());
+                let (p, r, s) =
+                    persist_design_study(admitted, &ledger, predecessor, &out, total_wall)?;
+                (
+                    p,
+                    r,
+                    s,
+                    total_wall,
+                    out.budget
+                        .wall_remaining_s
+                        .min((admitted.effective_wall_budget_s - total_wall).max(0.0)),
+                )
             }
             StudyKind::Uncertainty => {
-                let out = run_uncertainty_study(admitted, prev_wall, &elapsed)?;
-                let total_wall = prev_wall + elapsed();
-                persist_uq_study(admitted, &ledger, predecessor, &out, total_wall)?
+                let out =
+                    run_uncertainty_study(admitted, step_override, prev_wall, &elapsed)?;
+                let total_wall = out.budget.wall_consumed_s.max(prev_wall + elapsed());
+                let (p, r, s) =
+                    persist_uq_study(admitted, &ledger, predecessor, &out, total_wall)?;
+                (
+                    p,
+                    r,
+                    s,
+                    total_wall,
+                    out.budget
+                        .wall_remaining_s
+                        .min((admitted.effective_wall_budget_s - total_wall).max(0.0)),
+                )
             }
         };
-        Ok(format_study_output(&pointer, &receipt_json, status, mode))
+        Ok(format_study_output(
+            &pointer,
+            &receipt_json,
+            status,
+            wall_consumed,
+            wall_remaining,
+            mode,
+        ))
     })();
     match res {
         Ok(out) => out,
@@ -394,8 +439,9 @@ fn persist_design_study(
     }
     constraints_meta_json.push(']');
 
+    let budget_json = serialize_budget_summary(&out.budget);
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},\"constraints\":{constraints_meta_json},\"gradient_verification\":{gv_json},\"iterations_completed\":{},\"evaluations_used\":{},\"final_kkt_residual\":{},\"best_design\":{best_json},\"optimum_qoi_budget\":{optimum_budget_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},\"constraints\":{constraints_meta_json},\"gradient_verification\":{gv_json},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"best_design\":{best_json},\"optimum_qoi_budget\":{optimum_budget_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
         quoted(out.status),
@@ -408,7 +454,8 @@ fn persist_design_study(
         quoted(obj_stat),
         quoted(obj_unit),
         ckpt.completed_iters,
-        ckpt.evals_used,
+        out.budget.evals_used,
+        out.budget.evals_remaining,
         opt_f64_json(final_kkt),
         quoted(&trace_hash),
         quoted(NO_CLAIM),
@@ -471,14 +518,15 @@ fn persist_design_study(
         ("package", "study-package", package_json.as_bytes()),
     ];
     let receipt_extra = format!(
-        ",\"kind\":\"design\",\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"final_kkt_residual\":{},\"gradient_verification\":{gv_json},\"best_design\":{best_json},\"optimum_verdicts\":{},\"trace_hash\":{}",
+        ",\"kind\":\"design\",\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"gradient_verification\":{gv_json},\"best_design\":{best_json},\"optimum_verdicts\":{},\"trace_hash\":{}",
         quoted(&ckpt.solver_used),
         quoted(&out.stop_reason),
         ckpt.adjoint_refusal_reason
             .as_deref()
             .map_or_else(|| "null".to_owned(), quoted),
         ckpt.completed_iters,
-        ckpt.evals_used,
+        out.budget.evals_used,
+        out.budget.evals_remaining,
         opt_f64_json(final_kkt),
         verdict_summary
             .as_deref()
@@ -557,17 +605,21 @@ fn persist_uq_study(
         .and_then(|u| u.requirement.as_ref())
         .map_or_else(|| "null".to_owned(), |r| quoted(&r.resolved_unit));
 
+    let budget_json = serialize_budget_summary(&out.budget);
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"uncertainty\",\"name\":{},\"study_id\":{},\"status\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"requirement_id\":{req_id_json},\"requirement_unit\":{req_unit_json},\"parameters\":{params_json},\"samples_completed\":{},\"samples_planned\":{},\"mean\":{},\"std_dev\":{},\"standard_error\":{},\"min\":{},\"max\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"compliance_prob\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"max_energy_residual_j\":{},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"uncertainty\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"requirement_id\":{req_id_json},\"requirement_unit\":{req_unit_json},\"parameters\":{params_json},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"mean\":{},\"std_dev\":{},\"standard_error\":{},\"min\":{},\"max\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"compliance_prob\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"max_energy_residual_j\":{},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
         quoted(out.status),
+        quoted(&out.stop_reason),
         quoted(&out.method),
         quoted(&out.probe),
         quoted(&out.stat),
         quoted(&out.unit),
         out.samples_completed,
         out.samples_planned,
+        out.budget.evals_used,
+        out.budget.evals_remaining,
         fmt_f64_json(out.mean),
         fmt_f64_json(out.std_dev),
         opt_f64_json(out.standard_error),
@@ -590,12 +642,20 @@ fn persist_uq_study(
             || "none".to_owned(),
             |r| format!("{}({}.{}[{}])", r.id, r.probe, r.stat.as_str(), r.resolved_unit),
         );
+    let fmt_opt = |v: f64| {
+        if v.is_finite() {
+            format!("{v:.6e}")
+        } else {
+            "n/a".to_owned()
+        }
+    };
 
     let report_html = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly UQ study: {}</title><body><h1>Assembly uncertainty study: {}</h1><p>Status: {}. Method: {}. Probe: {}.{} [{}]. Requirement: {}. Samples: {}/{}.</p><p>Mean: {:.6e}, Std: {:.6e}, Range: [{:.6e}, {:.6e}], Pass prob: {}.</p><p>Anytime CS: {}</p><p>{}</p><p>Trace: {}</p></body></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly UQ study: {}</title><body><h1>Assembly uncertainty study: {}</h1><p>Status: {} ({}). Method: {}. Probe: {}.{} [{}]. Requirement: {}. Samples: {}/{} (evals {}/{}).</p><p>Mean: {}, Std: {}, Range: [{}, {}], Pass prob: {}.</p><p>Anytime CS: {}</p><p>{}</p><p>Trace: {}</p></body></html>",
         escape_html(&a.spec.name),
         escape_html(&a.spec.name),
         escape_html(out.status),
+        escape_html(&out.stop_reason),
         escape_html(&out.method),
         escape_html(&out.probe),
         escape_html(&out.stat),
@@ -603,10 +663,12 @@ fn persist_uq_study(
         escape_html(&req_label),
         out.samples_completed,
         out.samples_planned,
-        out.mean,
-        out.std_dev,
-        out.min,
-        out.max,
+        out.budget.evals_used,
+        out.budget.max_evals,
+        fmt_opt(out.mean),
+        fmt_opt(out.std_dev),
+        fmt_opt(out.min),
+        fmt_opt(out.max),
         out.compliance_prob
             .map_or_else(|| "n/a".to_owned(), |p| format!("{p:.4}")),
         escape_html(&cs_json),
@@ -618,22 +680,31 @@ fn persist_uq_study(
         format!("fs-cli/{}+{DRIVER}", env!("CARGO_PKG_VERSION")),
         hash_bytes(include_bytes!("../../../../constellation.lock")).to_hex(),
     ));
+    let claim_disp = if out.std_dev.is_finite() {
+        out.std_dev.abs()
+    } else {
+        0.0
+    };
     package = package.with_claim(Claim::estimated(
         "assembly.uncertainty-study",
         format!(
-            "Assembly UQ study `{}` method={} probe={}.{} unit={} requirement={req_label} samples={}/{} mean={:.6e} std={:.6e} cs={cs_json} trace={trace_hash}. {NO_CLAIM}",
+            "Assembly UQ study `{}` status={} stop={} method={} probe={}.{} unit={} requirement={req_label} samples={}/{} evals={}/{} mean={} std={} cs={cs_json} trace={trace_hash}. {NO_CLAIM}",
             a.spec.name,
+            out.status,
+            out.stop_reason,
             out.method,
             out.probe,
             out.stat,
             out.unit,
             out.samples_completed,
             out.samples_planned,
-            out.mean,
-            out.std_dev
+            out.budget.evals_used,
+            out.budget.max_evals,
+            fmt_opt(out.mean),
+            fmt_opt(out.std_dev)
         ),
         &out.method,
-        out.std_dev.abs(),
+        claim_disp,
     ));
     let package_json = package
         .to_json()
@@ -653,13 +724,16 @@ fn persist_uq_study(
         ("package", "study-package", package_json.as_bytes()),
     ];
     let receipt_extra = format!(
-        ",\"kind\":\"uncertainty\",\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"samples_completed\":{},\"samples_planned\":{},\"mean\":{},\"std_dev\":{},\"compliance_prob\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"trace_hash\":{}",
+        ",\"kind\":\"uncertainty\",\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"mean\":{},\"std_dev\":{},\"compliance_prob\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"trace_hash\":{}",
+        quoted(&out.stop_reason),
         quoted(&out.method),
         quoted(&out.probe),
         quoted(&out.stat),
         quoted(&out.unit),
         out.samples_completed,
         out.samples_planned,
+        out.budget.evals_used,
+        out.budget.evals_remaining,
         fmt_f64_json(out.mean),
         fmt_f64_json(out.std_dev),
         opt_f64_json(out.compliance_prob),
@@ -686,6 +760,30 @@ fn commit_study_op(
     extra_artifacts: &[(&str, &str, &[u8])],
     receipt_extra: &str,
 ) -> Result<(String, String, &'static str)> {
+    // Defense-in-depth artifact size check before mutating ledger.
+    let mut output_bytes: u64 = 0;
+    for &(key, _, bytes) in extra_artifacts {
+        let len = bytes.len() as u64;
+        if len > MAX_ARTIFACT_BYTES {
+            return Err(Failure::refused(
+                "cli-assembly-study-memory-budget",
+                format!(
+                    "study output artifact `{key}` ({len} B) exceeds maximum artifact limit {MAX_ARTIFACT_BYTES} B"
+                ),
+            ));
+        }
+        output_bytes = output_bytes.saturating_add(len);
+    }
+    if output_bytes > a.effective_mem_budget_bytes {
+        return Err(Failure::refused(
+            "cli-assembly-study-memory-budget",
+            format!(
+                "study output artifacts ({output_bytes} B) exceed effective memory budget {} B",
+                a.effective_mem_budget_bytes
+            ),
+        ));
+    }
+
     let versions = format!(
         "{{\"driver\":{DRIVER:?},\"crate\":{:?},\"constellation_lock\":\"{}\"}}",
         env!("CARGO_PKG_VERSION"),
@@ -693,12 +791,11 @@ fn commit_study_op(
     );
     let budget_json = format!(
         "{{\"wall_s\":{},\"memory_bytes\":{},\"max_evals\":{}}}",
-        a.spec.wall_budget_s, a.spec.mem_budget_bytes, a.spec.max_evals
+        a.effective_wall_budget_s, a.effective_mem_budget_bytes, a.spec.max_evals
     );
     let cap_json = format!(
         "{{\"ops\":[{}]}}",
-        a.spec
-            .granted_ops
+        a.effective_study_grants
             .iter()
             .map(|o| quoted(o))
             .collect::<Vec<_>>()
@@ -995,21 +1092,6 @@ fn admit_retained_spec(
     )
 }
 
-fn parse_step_override(raw: &str) -> Result<usize> {
-    let trimmed = raw.trim();
-    if let Ok(n) = trimmed.parse::<usize>()
-        && n > 0
-    {
-        return Ok(n);
-    }
-    Err(Failure::refused(
-        "cli-assembly-study-budget",
-        format!(
-            "unsupported study override `{trimmed}`; expected positive integer step/eval limit"
-        ),
-    ))
-}
-
 struct LoadedReceipt {
     hash: ContentHash,
     value: JsonValue,
@@ -1075,22 +1157,50 @@ fn format_study_output(
     pointer: &str,
     receipt_json: &str,
     status: &str,
+    wall_consumed_s: f64,
+    wall_remaining_s: f64,
     mode: OutputMode,
 ) -> CommandOutput {
     let stdout = if matches!(mode, OutputMode::Json) {
         format!(
-            "{{\"command\":\"study\",\"status\":\"ok\",\"run\":{},\"driver\":{DRIVER:?},\"study_status\":{},\"receipt\":{receipt_json}}}\n",
+            "{{\"command\":\"study\",\"status\":\"ok\",\"run\":{},\"driver\":{DRIVER:?},\"study_status\":{},\"wall_consumed_s\":{},\"wall_remaining_s\":{},\"receipt\":{receipt_json}}}\n",
             quoted(pointer),
-            quoted(status)
+            quoted(status),
+            fmt_f64_json(wall_consumed_s),
+            fmt_f64_json(wall_remaining_s),
         )
     } else {
-        format!("command=study\nstatus=ok\nrun={pointer}\ndriver={DRIVER}\nstudy_status={status}\n")
+        format!(
+            "command=study\nstatus=ok\nrun={pointer}\ndriver={DRIVER}\nstudy_status={status}\nwall_consumed_s={wall_consumed_s:.6}\nwall_remaining_s={wall_remaining_s:.6}\n"
+        )
+    };
+    let exit_code = if status == "budget-exhausted" {
+        exit::BUDGET
+    } else {
+        exit::SUCCESS
     };
     CommandOutput {
-        exit_code: exit::SUCCESS,
+        exit_code,
         stdout,
         stderr: String::new(),
     }
+}
+
+/// Deterministic budget summary persisted inside content-addressed receipts & reports.
+/// Wall-clock consumption lives in the ledger's `study.consumed_wall_s` metric and
+/// the top-level CLI envelope to preserve content-addressed receipt determinism.
+fn serialize_budget_summary(b: &BudgetSummary) -> String {
+    format!(
+        "{{\"max_evals\":{},\"evals_used\":{},\"evals_remaining\":{},\"verification_evals\":{},\"failed_trial_evals\":{},\"effective_wall_budget_s\":{},\"effective_mem_budget_bytes\":{},\"estimated_mem_bytes\":{}}}",
+        b.max_evals,
+        b.evals_used,
+        b.evals_remaining,
+        b.verification_evals,
+        b.failed_trial_evals,
+        fmt_f64_json(b.effective_wall_budget_s),
+        b.effective_mem_budget_bytes,
+        b.estimated_mem_bytes,
+    )
 }
 
 fn failure_output(command: &'static str, mode: OutputMode, e: Failure) -> CommandOutput {
@@ -1261,7 +1371,7 @@ fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
     }
     iters.push(']');
     format!(
-        "{{\"schema\":\"assembly-study-checkpoint-v1\",\"solver_used\":{},\"adjoint_refusal_reason\":{},\"gradient_verification\":{gv},\"x_cur\":{},\"discrete_cur\":{},\"multipliers\":{},\"rho\":{},\"completed_iters\":{},\"evals_used\":{},\"iterates\":{iters},\"best_point\":{best}}}",
+        "{{\"schema\":\"assembly-study-checkpoint-v1\",\"solver_used\":{},\"adjoint_refusal_reason\":{},\"gradient_verification\":{gv},\"x_cur\":{},\"discrete_cur\":{},\"multipliers\":{},\"rho\":{},\"completed_iters\":{},\"evals_used\":{},\"verification_evals\":{},\"failed_trial_evals\":{},\"iterates\":{iters},\"best_point\":{best}}}",
         quoted(&c.solver_used),
         c.adjoint_refusal_reason
             .as_deref()
@@ -1272,6 +1382,8 @@ fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
         fmt_f64_json(c.rho),
         c.completed_iters,
         c.evals_used,
+        c.verification_evals,
+        c.failed_trial_evals,
     )
 }
 
@@ -1293,6 +1405,8 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
     let rho = v.get("rho").and_then(JsonValue::as_f64).unwrap_or(10.0);
     let completed_iters = parse_usize_field(&v, "completed_iters")?;
     let evals_used = parse_usize_field(&v, "evals_used")?;
+    let verification_evals = parse_usize_field(&v, "verification_evals").unwrap_or(0);
+    let failed_trial_evals = parse_usize_field(&v, "failed_trial_evals").unwrap_or(0);
     let mut iterates = Vec::new();
     if let Some(arr) = v.get("iterates").and_then(JsonValue::as_array) {
         for item in arr {
@@ -1373,6 +1487,8 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
         rho,
         completed_iters,
         evals_used,
+        verification_evals,
+        failed_trial_evals,
         iterates,
         best_point,
     })

@@ -92,7 +92,7 @@ impl PreparedStudyFile {
 
     pub(crate) fn check_budget(&self, text: Option<&str>) -> Result<(), String> {
         match &self.model {
-            StudyFileModel::Assembly(_) => assembly::PreparedStudy::check_budget(text),
+            StudyFileModel::Assembly(study) => study.check_budget(text),
             StudyFileModel::Thermal(study) => study.check_budget(text),
             StudyFileModel::Elasticity(study) => study.check_budget(text),
         }

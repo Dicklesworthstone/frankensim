@@ -330,7 +330,7 @@ fn nonsmooth_slider_records_missing_tier_and_falls_back_to_fs_dfo_and_discrete_c
   (seed 0x111205)
   (versions (schema 1))
   (budget (wall-time 60s) (memory 256MiB) (max-evals 6))
-  (capability (allow "fs-system") (allow "fs-dfo"))
+  (capability (allow "fs-system") (allow "fs-adjoint") (allow "fs-dfo"))
   (model
     :assembly "{belt}"
     :materials ("{root}/examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
@@ -384,7 +384,7 @@ fn nonsmooth_slider_records_missing_tier_and_falls_back_to_fs_dfo_and_discrete_c
   (seed 0x111206)
   (versions (schema 1))
   (budget (wall-time 60s) (memory 256MiB) (max-evals 8))
-  (capability (allow "fs-system") (allow "fs-dfo"))
+  (capability (allow "fs-system") (allow "fs-adjoint") (allow "fs-dfo"))
   (model
     :assembly "{root}/examples/assemblies/forced_oscillator.fsim"
     :materials ("{root}/examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
@@ -491,7 +491,12 @@ fn srm1453_slab_uq_propagates_card_uncertainty_with_anytime_lhs_qmc_and_tangent(
             .replace(":method anytime-pass-prob", &format!(":method {method}"))
             .replace(":samples 128", ":samples 8");
         if method == "tangent" {
-            s = s.replace(":propagate-cards true", ":propagate-cards false");
+            s = s
+                .replace(":propagate-cards true", ":propagate-cards false")
+                .replace(
+                    "(allow \"fs-uq\")",
+                    "(allow \"fs-uq\") (allow \"fs-adjoint\")",
+                );
         }
         let sp = dir.join(format!("uq_{method}.fsim"));
         std::fs::write(&sp, s).unwrap();

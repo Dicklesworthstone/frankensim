@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fs_adjoint::verify::{GradientVerdict, verify_gradient};
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_fsim::codec::{AdmittedAssembly, AssemblyAnalysisMode};
@@ -17,18 +16,9 @@ use fs_system::{
     System,
 };
 
-use super::eval::{materialize_assembly, scalarize_objective};
-use super::spec::{AdmittedStudy, Failure, ProbeStatistic, Result, VarTarget};
-use crate::assembly_run::{evaluate_admitted_assembly, lowering_registry_with_boundary_sources};
-
-/// Outcome of attempting to compute and verify an exact adjoint gradient at `x0`.
-#[derive(Debug, Clone)]
-pub(super) struct AdjointCapabilityCheck {
-    /// `Some` when adjoint gradient succeeded and passed `verify_gradient`.
-    pub(super) verified: Option<VerifiedGradientRecord>,
-    /// Named refusal reason when adjoints cannot run or failed verification.
-    pub(super) refusal_reason: Option<String>,
-}
+use super::eval::materialize_assembly;
+use super::spec::{AdmittedStudy, ProbeStatistic, VarTarget};
+use crate::assembly_run::lowering_registry_with_boundary_sources;
 
 /// Retained `fs_adjoint::verify::verify_gradient` telemetry.
 #[derive(Debug, Clone)]
@@ -207,6 +197,214 @@ impl StateMap for FullTransientStateMap {
         }
         out
     }
+}
+
+/// Structural and kernel-capability precheck for adjoint differentiation
+/// WITHOUT stepping any trajectory or consuming an evaluation budget slot.
+pub(super) fn check_probe_adjoint_eligibility(
+    study: &AdmittedStudy,
+    x: &[f64],
+    discrete: &[usize],
+    probe_name: &str,
+    stat: ProbeStatistic,
+) -> std::result::Result<(), String> {
+    if !study.spec.discrete_vars.is_empty() {
+        return Err("discrete card variables require derivative-free outer search".to_owned());
+    }
+    if stat != ProbeStatistic::Final {
+        return Err(format!(
+            "probe stat `{}` is non-smooth; discrete adjoint covers smooth `final` probes",
+            stat.as_str()
+        ));
+    }
+    if !matches!(
+        study.spec.analysis,
+        AssemblyAnalysisMode::Transient | AssemblyAnalysisMode::Stationary
+    ) {
+        return Err(format!(
+            "analysis `{}` has no reverse-mode trajectory/stationary adjoint driver",
+            study.spec.analysis.as_str()
+        ));
+    }
+    let asm = materialize_assembly(study, x, discrete, &BTreeMap::new()).map_err(|e| e.message)?;
+    let boundary_sources: BTreeSet<String> = study
+        .spec
+        .continuous_vars
+        .iter()
+        .filter_map(|v| match &v.target {
+            VarTarget::Source { name } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    let lowered = lowering_registry_with_boundary_sources(boundary_sources)
+        .lower(&asm.draft, &asm.card_store)
+        .map_err(|e| format!("lowering for adjoint failed: {e}"))?;
+
+    if let Err(err) = lowered
+        .system
+        .check_analysis_capabilities(AnalysisKind::AdjointSensitivity)
+    {
+        return Err(format!("kernel adjoint capability refused: {err}"));
+    }
+
+    match study.spec.analysis {
+        AssemblyAnalysisMode::Transient => {
+            for v in &study.spec.continuous_vars {
+                match &v.target {
+                    VarTarget::Source { .. } | VarTarget::Initial { .. } => {}
+                    VarTarget::Geometry { part, field } => {
+                        return Err(format!(
+                            "transient variable `{}` targets geometry `{part}.{field}` without symbolic lowering pullback",
+                            v.name
+                        ));
+                    }
+                    VarTarget::Joint { name, field } => {
+                        return Err(format!(
+                            "transient variable `{}` targets joint `{name}.{field}` without symbolic lowering pullback",
+                            v.name
+                        ));
+                    }
+                    VarTarget::Card { part } => {
+                        return Err(format!(
+                            "variable `{}` targets discrete card on `{part}`",
+                            v.name
+                        ));
+                    }
+                }
+            }
+            let tp = &asm.draft.input().time_plan;
+            let StepPolicy::Fixed { dt } = tp.step_policy else {
+                return Err("trajectory adjoint requires fixed step policy".to_owned());
+            };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let steps = (tp.horizon.value / dt.value).round() as usize;
+            if steps == 0
+                || ((steps as f64) * dt.value - tp.horizon.value).abs()
+                    > 1.0e-9 * tp.horizon.value.max(1.0)
+            {
+                return Err(
+                    "trajectory adjoint requires horizon to be a positive integer multiple of dt"
+                        .to_owned(),
+                );
+            }
+            let smap = FullTransientStateMap::from_lowered(&lowered);
+            if smap.dim() == 0 {
+                return Err(
+                    "transient assembly has zero differentiable state coordinates".to_owned(),
+                );
+            }
+            let probe_decl = asm
+                .draft
+                .input()
+                .probes
+                .iter()
+                .find(|p| p.name == probe_name)
+                .ok_or_else(|| format!("unknown probe `{probe_name}`"))?;
+            let slot = match &probe_decl.kind {
+                ProbeKind::FieldQuantity { target, quantity, .. } => {
+                    let node = *lowered
+                        .entity_nodes
+                        .get(target)
+                        .and_then(|ns| ns.first())
+                        .ok_or_else(|| {
+                            format!("probe `{probe_name}` target entity has no kernel node")
+                        })?;
+                    match quantity.name.as_str() {
+                        "position" | "angle" => smap.slot_of_motion(node, false),
+                        "velocity" => smap.slot_of_motion(node, true),
+                        "temperature" => smap.slot_of_scalar(node),
+                        other => {
+                            return Err(format!(
+                                "transient adjoint does not cover probe quantity `{other}` on `{probe_name}`"
+                            ));
+                        }
+                    }
+                }
+                ProbeKind::Thermocouple { location, .. } => {
+                    let node = *lowered
+                        .entity_nodes
+                        .get(location)
+                        .and_then(|ns| ns.first())
+                        .ok_or_else(|| format!("thermocouple `{probe_name}` target has no node"))?;
+                    smap.slot_of_scalar(node)
+                }
+                _ => {
+                    return Err(format!(
+                        "probe `{probe_name}` kind is not differentiable via trajectory_adjoint"
+                    ));
+                }
+            };
+            if slot.is_none() {
+                return Err(format!(
+                    "probe `{probe_name}` does not map to a differentiable state slot"
+                ));
+            }
+        }
+        AssemblyAnalysisMode::Stationary => {
+            let probe_decl = asm
+                .draft
+                .input()
+                .probes
+                .iter()
+                .find(|p| p.name == probe_name)
+                .ok_or_else(|| format!("unknown probe `{probe_name}`"))?;
+            let ProbeKind::FieldQuantity {
+                target, quantity, ..
+            } = &probe_decl.kind
+            else {
+                return Err(format!(
+                    "stationary adjoint covers field-quantity heat_rate probes (got `{probe_name}`)"
+                ));
+            };
+            if quantity.name != "heat_rate" {
+                return Err(format!(
+                    "stationary adjoint covers `heat_rate` probes (got `{}`)",
+                    quantity.name
+                ));
+            }
+            for var in &study.spec.continuous_vars {
+                match &var.target {
+                    VarTarget::Source { .. } => {}
+                    VarTarget::Geometry { part, field } => {
+                        let p = asm
+                            .draft
+                            .input()
+                            .parts
+                            .iter()
+                            .find(|p| p.name == *part && p.entity == *target)
+                            .ok_or_else(|| {
+                                format!(
+                                    "stationary geometry variable `{}` on `{part}` does not match conductance part",
+                                    var.name
+                                )
+                            })?;
+                        if !matches!(
+                            &p.geometry,
+                            DraftGeometrySource::Primitive(PrimitiveShape::Box { .. })
+                        ) {
+                            return Err(format!(
+                                "geometry variable `{}` requires Box conductance geometry",
+                                var.name
+                            ));
+                        }
+                        if !matches!(field.as_str(), "lx" | "ly" | "lz") {
+                            return Err(format!(
+                                "unknown box axis `{field}` for stationary adjoint"
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "stationary adjoint does not support target `{other:?}` on `{}`",
+                            var.name
+                        ));
+                    }
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
 }
 
 /// Compute the exact reverse-mode discrete adjoint gradient of a single probe
@@ -610,36 +808,13 @@ fn find_source_boundary_index(
         .ok_or_else(|| format!("source `{source_name}` has no kernel boundary channel"))
 }
 
-/// Compute objective gradient `dJ/dx` using exact discrete adjoints and verify
-/// it against the UNMODIFIED forward assembly evaluator via
-/// [`fs_adjoint::verify::verify_gradient`].
-#[allow(clippy::too_many_lines)]
-pub(super) fn compute_and_verify_objective_adjoint(
+/// Build deterministic coordinate + diagonal verification directions for
+/// `fs_adjoint::verify::verify_gradient` scaled to variable box widths.
+pub(super) fn objective_verification_directions(
     study: &AdmittedStudy,
     x0: &[f64],
-    discrete: &[usize],
-) -> AdjointCapabilityCheck {
-    let Some(obj) = &study.spec.objective else {
-        return AdjointCapabilityCheck {
-            verified: None,
-            refusal_reason: Some("study has no objective".to_owned()),
-        };
-    };
-    let (raw_q, dq_dx) =
-        match compute_probe_adjoint_gradient(study, x0, discrete, &obj.probe, obj.stat) {
-            Ok(pair) => pair,
-            Err(reason) => {
-                return AdjointCapabilityCheck {
-                    verified: None,
-                    refusal_reason: Some(reason),
-                };
-            }
-        };
-    let (_, dj_dq) = scalarize_objective(obj, raw_q);
-    let dj_dx: Vec<f64> = dq_dx.iter().map(|&g| dj_dq * g).collect();
-
-    let eps = 1.0e-5_f64;
-    let tol = study.spec.optimizer.gradient_tol;
+    eps: f64,
+) -> Vec<Vec<f64>> {
     let step_scale = |i: usize| -> f64 {
         let mut s = (study.spec.continuous_vars[i].upper.value
             - study.spec.continuous_vars[i].lower.value)
@@ -657,8 +832,6 @@ pub(super) fn compute_and_verify_objective_adjoint(
         s
     };
 
-    // Verify against unmodified forward evaluator (no boundary-backed shortcut)
-    // along every coordinate axis plus a deterministic diagonal direction.
     let n = x0.len();
     let mut dirs = Vec::with_capacity(n + usize::from(n > 1));
     for i in 0..n {
@@ -675,79 +848,5 @@ pub(super) fn compute_and_verify_objective_adjoint(
             .collect();
         dirs.push(diag);
     }
-
-    let eval_q = |p: &[f64]| -> f64 {
-        let Ok(asm) = materialize_assembly(study, p, discrete, &BTreeMap::new()) else {
-            return f64::NAN;
-        };
-        let Ok(out) = evaluate_admitted_assembly(&asm, study.spec.analysis) else {
-            return f64::NAN;
-        };
-        let Ok((q, _)) =
-            super::eval::extract_probe_qoi(&out.probes, &out.trace.times_s, &obj.probe, obj.stat)
-        else {
-            return f64::NAN;
-        };
-        q
-    };
-    let eval_j = |p: &[f64]| -> f64 {
-        let q = eval_q(p);
-        if q.is_finite() {
-            scalarize_objective(obj, q).0
-        } else {
-            f64::NAN
-        }
-    };
-    let verdict: GradientVerdict = if dj_dq.abs() < 1.0e-12 {
-        // When x0 sits right on a `:sense target` value, dJ/dq == 0; verify the
-        // underlying smooth probe gradient dq/dx directly.
-        verify_gradient(&eval_q, x0, &dq_dx, &dirs, eps, tol)
-    } else {
-        verify_gradient(&eval_j, x0, &dj_dx, &dirs, eps, tol)
-    };
-    let rec = VerifiedGradientRecord {
-        gradient: dj_dx,
-        max_rel_err: verdict.max_rel_err,
-        informative_directions: verdict.informative_directions,
-        pairs: verdict.pairs,
-        pass: verdict.pass,
-        tolerance: tol,
-        fd_eps: eps,
-    };
-    if verdict.pass {
-        AdjointCapabilityCheck {
-            verified: Some(rec),
-            refusal_reason: None,
-        }
-    } else {
-        let reason = format!(
-            "gradient verification gate failed: max_rel_err={:.3e} (tol={:.3e}, informative_dirs={}/{})",
-            verdict.max_rel_err,
-            tol,
-            verdict.informative_directions,
-            dirs.len()
-        );
-        AdjointCapabilityCheck {
-            verified: Some(rec),
-            refusal_reason: Some(reason),
-        }
-    }
-}
-
-/// Evaluate exact discrete adjoint gradient of a smooth objective at `x`
-/// (called on subsequent optimizer iterations after the initial gate passed).
-pub(super) fn evaluate_objective_adjoint_gradient(
-    study: &AdmittedStudy,
-    x: &[f64],
-    discrete: &[usize],
-) -> Result<Vec<f64>> {
-    let obj = study
-        .spec
-        .objective
-        .as_ref()
-        .ok_or_else(|| Failure::refused("cli-assembly-study-adjoint", "missing objective"))?;
-    let (raw_q, dq_dx) = compute_probe_adjoint_gradient(study, x, discrete, &obj.probe, obj.stat)
-        .map_err(|e| Failure::refused("cli-assembly-study-adjoint", e))?;
-    let (_, dj_dq) = scalarize_objective(obj, raw_q);
-    Ok(dq_dx.into_iter().map(|g| dj_dq * g).collect())
+    dirs
 }

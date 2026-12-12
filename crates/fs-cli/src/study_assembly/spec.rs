@@ -10,15 +10,20 @@ use fs_fsim::ast::{Node, NodeKind};
 use fs_fsim::codec::{AdmittedAssembly, AssemblyAnalysisMode, PackCatalog, admit_assembly_source};
 use fs_fsim::sexpr;
 use fs_qty::{Dims, QtyAny};
+use fs_scenario::assembly::draft::StepPolicy;
 
+use super::eval::discover_card_uncertainties_from_assembly;
 use crate::assembly_run::{probe_label_dims, resolve_admitted_probe_metadata};
 use crate::study::read_input_snapshot;
 use crate::{MAX_PROJECT_BYTES, exit};
 
 pub(super) const STUDY_SCHEMA_VERSION: i64 = 1;
+pub(super) const MAX_STUDY_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 const STUDY_IDENTITY_DOMAIN: &str = "org.frankensim.fs-cli.assembly-study-identity.v1";
 const MAX_PACK_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DISCRETE_OPTIONS: usize = 16;
+const MAX_LHS_DESIGN_CELLS: usize = 4_000_000;
+const MAX_QMC_SOBOL_DIM: usize = 10;
 
 #[derive(Debug)]
 pub(super) struct Failure {
@@ -267,6 +272,24 @@ pub(super) struct AdmittedStudy {
     pub(super) assembly_bytes: Vec<u8>,
     pub(super) base_pack_bytes: Vec<Vec<u8>>,
     pub(super) base_assembly: AdmittedAssembly,
+    /// Intersected wall-time ceiling `min(study.wall_budget_s, base_assembly.wall_budget_s)`.
+    pub(super) effective_wall_budget_s: f64,
+    /// Intersected memory ceiling `min(study.mem_budget_bytes, base_assembly.mem_budget_bytes)`.
+    pub(super) effective_mem_budget_bytes: u64,
+    /// Preflight-verified total memory estimate (retained inputs + workspace + output).
+    pub(super) estimated_mem_bytes: u64,
+    /// Narrowed assembly ops propagated into materialized assemblies.
+    pub(super) effective_assembly_ops: Vec<String>,
+    /// Canonical intersected grant list recorded in the ledger capability explicit.
+    pub(super) effective_study_grants: Vec<String>,
+    pub(super) adjoint_granted: bool,
+    pub(super) dfo_granted: bool,
+    pub(super) uq_granted: bool,
+    pub(super) uq_dim: usize,
+    pub(super) uq_planned_samples: usize,
+    pub(super) uq_replicates: usize,
+    pub(super) uq_samples_per_replicate: usize,
+    pub(super) tangent_required_evals: usize,
 }
 
 /// Quick head-form check used by `study.rs` routing before full admission.
@@ -430,6 +453,18 @@ fn finish_admitted_study(
     base_assembly: AdmittedAssembly,
 ) -> Result<AdmittedStudy> {
     validate_and_resolve_study_probe_units(&mut spec, &base_assembly)?;
+    let caps = intersect_limits_and_grants(&spec, &base_assembly)?;
+    let plan = preflight_study_plan(&spec, &base_assembly)?;
+    let estimated_mem_bytes = estimate_and_check_memory_budget(
+        &spec,
+        source,
+        &assembly_bytes,
+        &base_pack_bytes,
+        &base_assembly,
+        &plan,
+        caps.effective_mem_budget_bytes,
+    )?;
+
     let assembly_hash = hash_bytes(&assembly_bytes);
     let study_source_hash = hash_bytes(source.as_bytes());
     let mut preimage = Vec::new();
@@ -451,7 +486,716 @@ fn finish_admitted_study(
         assembly_bytes,
         base_pack_bytes,
         base_assembly,
+        effective_wall_budget_s: caps.effective_wall_budget_s,
+        effective_mem_budget_bytes: caps.effective_mem_budget_bytes,
+        estimated_mem_bytes,
+        effective_assembly_ops: caps.effective_assembly_ops,
+        effective_study_grants: caps.effective_study_grants,
+        adjoint_granted: caps.adjoint_granted,
+        dfo_granted: caps.dfo_granted,
+        uq_granted: caps.uq_granted,
+        uq_dim: plan.uq_dim,
+        uq_planned_samples: plan.uq_planned_samples,
+        uq_replicates: plan.uq_replicates,
+        uq_samples_per_replicate: plan.uq_samples_per_replicate,
+        tangent_required_evals: plan.tangent_required_evals,
     })
+}
+
+struct EffectiveCapabilities {
+    effective_wall_budget_s: f64,
+    effective_mem_budget_bytes: u64,
+    effective_assembly_ops: Vec<String>,
+    effective_study_grants: Vec<String>,
+    adjoint_granted: bool,
+    dfo_granted: bool,
+    uq_granted: bool,
+}
+
+struct PreflightPlan {
+    discrete_combos: usize,
+    uq_dim: usize,
+    uq_planned_samples: usize,
+    uq_replicates: usize,
+    uq_samples_per_replicate: usize,
+    tangent_required_evals: usize,
+}
+
+pub(super) fn op_granted(grants: &[String], required: &str) -> bool {
+    grants.iter().any(|g| {
+        g == required
+            || g == "*"
+            || g.strip_suffix(".*").is_some_and(|prefix| {
+                required == prefix
+                    || required
+                        .strip_prefix(prefix)
+                        .is_some_and(|tail| tail.starts_with('.'))
+            })
+    })
+}
+
+fn intersect_limits_and_grants(
+    spec: &StudySpec,
+    base_assembly: &AdmittedAssembly,
+) -> Result<EffectiveCapabilities> {
+    let effective_wall_budget_s = spec.wall_budget_s.min(base_assembly.wall_budget_s);
+    if !(effective_wall_budget_s.is_finite() && effective_wall_budget_s > 0.0) {
+        return Err(Failure::refused(
+            "cli-assembly-study-budget",
+            format!(
+                "intersected wall-time budget must be positive finite (study={}s, model={}s)",
+                spec.wall_budget_s, base_assembly.wall_budget_s
+            ),
+        ));
+    }
+    let effective_mem_budget_bytes = spec.mem_budget_bytes.min(base_assembly.mem_budget_bytes);
+    if effective_mem_budget_bytes == 0 {
+        return Err(Failure::refused(
+            "cli-assembly-study-memory-budget",
+            format!(
+                "intersected memory budget is zero (study={} B, model={} B)",
+                spec.mem_budget_bytes, base_assembly.mem_budget_bytes
+            ),
+        ));
+    }
+
+    if spec.granted_ops.iter().any(|g| g.trim().is_empty()) {
+        return Err(Failure::refused(
+            "cli-assembly-study-capability",
+            "capability `(allow ...)` entries must be non-empty",
+        ));
+    }
+
+    if !op_granted(&spec.granted_ops, "fs-system") {
+        return Err(Failure::refused(
+            "cli-assembly-study-capability",
+            format!(
+                "study `{}` requires capability `fs-system` (granted: {:?})",
+                spec.name, spec.granted_ops
+            ),
+        ));
+    }
+
+    let req_asm_op = format!("assembly.{}", spec.analysis.as_str());
+    if !op_granted(&base_assembly.granted_ops, &req_asm_op) {
+        return Err(Failure::refused(
+            "cli-assembly-study-capability",
+            format!(
+                "base assembly `{}` does not grant required operation `{req_asm_op}` (model ops: {:?})",
+                base_assembly.name, base_assembly.granted_ops
+            ),
+        ));
+    }
+    let study_declares_asm_ops = spec
+        .granted_ops
+        .iter()
+        .any(|g| g == "assembly" || g.starts_with("assembly."));
+    if study_declares_asm_ops && !op_granted(&spec.granted_ops, &req_asm_op) {
+        return Err(Failure::refused(
+            "cli-assembly-study-capability",
+            format!(
+                "study `{}` assembly op restriction excludes required `{req_asm_op}` (granted: {:?})",
+                spec.name, spec.granted_ops
+            ),
+        ));
+    }
+
+    let study_adjoint = op_granted(&spec.granted_ops, "fs-adjoint");
+    let model_adjoint = op_granted(&base_assembly.granted_ops, "assembly.adjoint");
+    let study_asm_adjoint =
+        !study_declares_asm_ops || op_granted(&spec.granted_ops, "assembly.adjoint");
+    let adjoint_granted = study_adjoint && model_adjoint && study_asm_adjoint;
+    let dfo_granted = op_granted(&spec.granted_ops, "fs-dfo");
+    let uq_granted = op_granted(&spec.granted_ops, "fs-uq");
+
+    let missing_adjoint_detail = || -> String {
+        if !study_adjoint {
+            format!(
+                "study `{}` omits required capability `fs-adjoint` (granted: {:?})",
+                spec.name, spec.granted_ops
+            )
+        } else if !model_adjoint {
+            format!(
+                "base assembly `{}` omits required operation `assembly.adjoint` (model ops: {:?})",
+                base_assembly.name, base_assembly.granted_ops
+            )
+        } else {
+            format!(
+                "study `{}` assembly op restriction excludes `assembly.adjoint` (granted: {:?})",
+                spec.name, spec.granted_ops
+            )
+        }
+    };
+
+    match spec.kind {
+        StudyKind::Design => match spec.optimizer.method {
+            OptimizerMethod::Adjoint => {
+                if !adjoint_granted {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-capability",
+                        format!(
+                            "design `:method adjoint` refused: {}",
+                            missing_adjoint_detail()
+                        ),
+                    ));
+                }
+            }
+            OptimizerMethod::Dfo => {
+                if !dfo_granted {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-capability",
+                        format!(
+                            "design `:method dfo` refused: study `{}` omits required capability `fs-dfo` (granted: {:?})",
+                            spec.name, spec.granted_ops
+                        ),
+                    ));
+                }
+            }
+            OptimizerMethod::Auto => {
+                if !adjoint_granted && !dfo_granted {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-capability",
+                        format!(
+                            "design `:method auto` requires at least one authorized solver (`fs-adjoint`+model `assembly.adjoint`, or `fs-dfo`): {}; and `fs-dfo` is not granted",
+                            missing_adjoint_detail()
+                        ),
+                    ));
+                }
+            }
+        },
+        StudyKind::Uncertainty => {
+            if !uq_granted {
+                return Err(Failure::refused(
+                    "cli-assembly-study-capability",
+                    format!(
+                        "uncertainty study `{}` omits required capability `fs-uq` (granted: {:?})",
+                        spec.name, spec.granted_ops
+                    ),
+                ));
+            }
+            if let Some(uq) = &spec.uncertainty
+                && uq.method == UqMethod::Tangent
+                && !adjoint_granted
+            {
+                return Err(Failure::refused(
+                    "cli-assembly-study-capability",
+                    format!(
+                        "uncertainty `:method tangent` refused: {}",
+                        missing_adjoint_detail()
+                    ),
+                ));
+            }
+        }
+    }
+
+    let mut effective_assembly_ops = vec![req_asm_op.clone()];
+    if adjoint_granted {
+        effective_assembly_ops.push("assembly.adjoint".to_owned());
+    }
+    let mut effective_study_grants = vec!["fs-system".to_owned()];
+    if adjoint_granted {
+        effective_study_grants.push("fs-adjoint".to_owned());
+    }
+    if dfo_granted {
+        effective_study_grants.push("fs-dfo".to_owned());
+    }
+    if uq_granted {
+        effective_study_grants.push("fs-uq".to_owned());
+    }
+    effective_study_grants.extend(effective_assembly_ops.iter().cloned());
+
+    Ok(EffectiveCapabilities {
+        effective_wall_budget_s,
+        effective_mem_budget_bytes,
+        effective_assembly_ops,
+        effective_study_grants,
+        adjoint_granted,
+        dfo_granted,
+        uq_granted,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn preflight_study_plan(
+    spec: &StudySpec,
+    base_assembly: &AdmittedAssembly,
+) -> Result<PreflightPlan> {
+    match spec.kind {
+        StudyKind::Design => {
+            let mut discrete_combos = 1usize;
+            for dv in &spec.discrete_vars {
+                discrete_combos =
+                    discrete_combos
+                        .checked_mul(dv.option_paths.len())
+                        .ok_or_else(|| {
+                            Failure::refused(
+                                "cli-assembly-study-budget",
+                                "discrete variable combination product overflowed usize",
+                            )
+                        })?;
+            }
+            Ok(PreflightPlan {
+                discrete_combos,
+                uq_dim: 0,
+                uq_planned_samples: 0,
+                uq_replicates: 0,
+                uq_samples_per_replicate: 0,
+                tangent_required_evals: 0,
+            })
+        }
+        StudyKind::Uncertainty => {
+            let uq = spec.uncertainty.as_ref().ok_or_else(|| {
+                Failure::refused(
+                    "cli-assembly-study-admit",
+                    "uncertainty study missing `(uncertainty ...)`",
+                )
+            })?;
+            let n_cont = spec.continuous_vars.len();
+            let card_count = if uq.propagate_cards {
+                discover_card_uncertainties_from_assembly(base_assembly)?.len()
+            } else {
+                0
+            };
+            let uq_dim = n_cont.checked_add(card_count).ok_or_else(|| {
+                Failure::refused(
+                    "cli-assembly-study-budget",
+                    "uncertain parameter dimension overflow",
+                )
+            })?;
+            if uq_dim == 0 {
+                return Err(Failure::refused(
+                    "cli-assembly-study-uq",
+                    "uncertainty study found zero uncertain variables or uncertain material-card claims",
+                ));
+            }
+            match uq.method {
+                UqMethod::Lhs => {
+                    if !(2..=256).contains(&uq.replicates) {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-budget",
+                            format!(
+                                "LHS requires replicates in 2..=256 (got {}; do not clamp silently)",
+                                uq.replicates
+                            ),
+                        ));
+                    }
+                    if !(1..=256).contains(&uq_dim) {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-budget",
+                            format!(
+                                "LHS supports 1..=256 uncertain parameters (got {uq_dim})"
+                            ),
+                        ));
+                    }
+                    let min_samples = uq.replicates.checked_mul(2).ok_or_else(|| {
+                        Failure::refused(
+                            "cli-assembly-study-budget",
+                            "LHS replicate * 2 product overflow",
+                        )
+                    })?;
+                    if uq.samples < min_samples || !uq.samples.is_multiple_of(uq.replicates) {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-budget",
+                            format!(
+                                "LHS requires samples >= 2 * replicates and divisible by replicates without exceeding ceiling: got samples={}, replicates={} (minimum balanced total={min_samples})",
+                                uq.samples, uq.replicates
+                            ),
+                        ));
+                    }
+                    let spr = uq.samples / uq.replicates;
+                    let planned = uq.replicates.checked_mul(spr).ok_or_else(|| {
+                        Failure::refused(
+                            "cli-assembly-study-budget",
+                            "LHS replicates * samples_per_replicate overflow",
+                        )
+                    })?;
+                    let cells = uq_dim.checked_mul(spr).ok_or_else(|| {
+                        Failure::refused(
+                            "cli-assembly-study-budget",
+                            "LHS design allocation dim * samples_per_replicate overflow",
+                        )
+                    })?;
+                    if cells > MAX_LHS_DESIGN_CELLS {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-budget",
+                            format!(
+                                "LHS design requires {cells} cells (dim={uq_dim}, spr={spr}), exceeding maximum {MAX_LHS_DESIGN_CELLS}"
+                            ),
+                        ));
+                    }
+                    Ok(PreflightPlan {
+                        discrete_combos: 1,
+                        uq_dim,
+                        uq_planned_samples: planned,
+                        uq_replicates: uq.replicates,
+                        uq_samples_per_replicate: spr,
+                        tangent_required_evals: 0,
+                    })
+                }
+                UqMethod::Qmc => {
+                    if !(2..=256).contains(&uq.replicates) {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-budget",
+                            format!(
+                                "QMC requires replicates in 2..=256 (got {}; do not clamp silently)",
+                                uq.replicates
+                            ),
+                        ));
+                    }
+                    if !(1..=MAX_QMC_SOBOL_DIM).contains(&uq_dim) {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-budget",
+                            format!(
+                                "QMC supports 1..={MAX_QMC_SOBOL_DIM} uncertain parameters (got {uq_dim}); no MC tail fallback"
+                            ),
+                        ));
+                    }
+                    let min_samples = uq.replicates.checked_mul(2).ok_or_else(|| {
+                        Failure::refused(
+                            "cli-assembly-study-budget",
+                            "QMC replicate * 2 product overflow",
+                        )
+                    })?;
+                    if uq.samples < min_samples || !uq.samples.is_multiple_of(uq.replicates) {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-budget",
+                            format!(
+                                "QMC requires samples = replicates * 2^k (2^k >= 2) within author ceiling: got samples={}, replicates={}, max_evals={}",
+                                uq.samples, uq.replicates, spec.max_evals
+                            ),
+                        ));
+                    }
+                    let spr = uq.samples / uq.replicates;
+                    if !spr.is_power_of_two() {
+                        let next_pow2 = spr.checked_next_power_of_two();
+                        let rounded_total = next_pow2.and_then(|p| uq.replicates.checked_mul(p));
+                        return Err(Failure::refused(
+                            "cli-assembly-study-budget",
+                            format!(
+                                "QMC requires power-of-two points per replicate >= 2 without rounding past ceiling: samples={}, replicates={} implies spr={spr} (rounding up to {:?} would schedule {:?} > ceiling min(samples={}, max_evals={}))",
+                                uq.samples,
+                                uq.replicates,
+                                next_pow2,
+                                rounded_total,
+                                uq.samples,
+                                spec.max_evals
+                            ),
+                        ));
+                    }
+                    let planned = uq.replicates.checked_mul(spr).ok_or_else(|| {
+                        Failure::refused(
+                            "cli-assembly-study-budget",
+                            "QMC replicates * samples_per_replicate overflow",
+                        )
+                    })?;
+                    Ok(PreflightPlan {
+                        discrete_combos: 1,
+                        uq_dim,
+                        uq_planned_samples: planned,
+                        uq_replicates: uq.replicates,
+                        uq_samples_per_replicate: spr,
+                        tangent_required_evals: 0,
+                    })
+                }
+                UqMethod::AnytimePassProb => Ok(PreflightPlan {
+                    discrete_combos: 1,
+                    uq_dim,
+                    uq_planned_samples: uq.samples,
+                    uq_replicates: 0,
+                    uq_samples_per_replicate: 0,
+                    tangent_required_evals: 0,
+                }),
+                UqMethod::Tangent => {
+                    if n_cont == 0 {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-uq",
+                            "tangent UQ requires continuous study variables with verified adjoints; use lhs, qmc, or anytime-pass-prob for card-only uncertainty",
+                        ));
+                    }
+                    let required = n_cont
+                        .checked_mul(2)
+                        .and_then(|v| v.checked_add(2))
+                        .ok_or_else(|| {
+                            Failure::refused(
+                                "cli-assembly-study-budget",
+                                "tangent UQ evaluation count overflow",
+                            )
+                        })?;
+                    if spec.max_evals < required {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-budget",
+                            format!(
+                                "tangent UQ requires at least {required} evaluations (1 adjoint + 2*{n_cont} gradient-verification + 1 nominal), exceeding budget max-evals={}",
+                                spec.max_evals
+                            ),
+                        ));
+                    }
+                    Ok(PreflightPlan {
+                        discrete_combos: 1,
+                        uq_dim,
+                        uq_planned_samples: 1,
+                        uq_replicates: 0,
+                        uq_samples_per_replicate: 0,
+                        tangent_required_evals: required,
+                    })
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn estimate_and_check_memory_budget(
+    spec: &StudySpec,
+    source: &str,
+    assembly_bytes: &[u8],
+    base_pack_bytes: &[Vec<u8>],
+    base_assembly: &AdmittedAssembly,
+    plan: &PreflightPlan,
+    effective_mem_budget_bytes: u64,
+) -> Result<u64> {
+    let overflow = || {
+        Failure::refused(
+            "cli-assembly-study-memory-budget",
+            format!(
+                "study `{}` workspace/output memory estimate overflowed u64 (effective limit {} B)",
+                spec.name, effective_mem_budget_bytes
+            ),
+        )
+    };
+    let to_u64 = |v: usize| u64::try_from(v).map_err(|_| overflow());
+
+    // 1. Exact retained input bytes held in memory and persisted to the ledger.
+    let mut retained_input_bytes = to_u64(source.len())?
+        .checked_add(to_u64(assembly_bytes.len())?)
+        .ok_or_else(overflow)?;
+    for b in base_pack_bytes {
+        retained_input_bytes = retained_input_bytes
+            .checked_add(to_u64(b.len())?)
+            .ok_or_else(overflow)?;
+    }
+    for dv in &spec.discrete_vars {
+        for b in &dv.option_bytes {
+            retained_input_bytes = retained_input_bytes
+                .checked_add(to_u64(b.len())?)
+                .ok_or_else(overflow)?;
+        }
+    }
+
+    // 2. Single-evaluation lowered system & trace footprint.
+    let inp = base_assembly.draft.input();
+    let entity_count = inp
+        .parts
+        .len()
+        .saturating_add(inp.joints.len())
+        .saturating_add(inp.interfaces.len())
+        .saturating_add(inp.probes.len())
+        .max(1);
+    let structural_bytes = to_u64(entity_count)?
+        .checked_mul(512)
+        .ok_or_else(overflow)?;
+    let trace_bytes = match spec.analysis {
+        AssemblyAnalysisMode::Transient => {
+            let dt = match inp.time_plan.step_policy {
+                StepPolicy::Fixed { dt } => dt.value,
+                StepPolicy::Adaptive { dt_initial, .. } => dt_initial.value,
+            };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let steps: u64 = if dt > 0.0 && inp.time_plan.horizon.value > 0.0 {
+                ((inp.time_plan.horizon.value / dt).ceil() as u64)
+                    .saturating_add(1)
+                    .min(10_000_000)
+            } else {
+                1
+            };
+            let part_floats = to_u64(inp.parts.len().max(1))?
+                .checked_mul(4)
+                .ok_or_else(overflow)?;
+            let per_step_floats = 1u64
+                .checked_add(to_u64(inp.probes.len())?)
+                .and_then(|v| v.checked_add(part_floats))
+                .ok_or_else(overflow)?;
+            let per_step_bytes = per_step_floats.checked_mul(8).ok_or_else(overflow)?;
+            let multiplier = if spec.kind == StudyKind::Design
+                && spec.optimizer.method != OptimizerMethod::Dfo
+            {
+                2u64
+            } else {
+                1u64
+            };
+            steps
+                .checked_mul(per_step_bytes)
+                .and_then(|v| v.checked_mul(multiplier))
+                .ok_or_else(overflow)?
+        }
+        AssemblyAnalysisMode::Stationary => to_u64(inp.probes.len().max(1))?
+            .checked_mul(64)
+            .ok_or_else(overflow)?,
+        AssemblyAnalysisMode::Modal => to_u64(base_assembly.modal_max_modes.max(1))?
+            .checked_mul(128)
+            .ok_or_else(overflow)?,
+        AssemblyAnalysisMode::Harmonic => to_u64(base_assembly.harmonic_frequencies_hz.len().max(1))?
+            .checked_mul(128)
+            .ok_or_else(overflow)?,
+    };
+    let eval_workspace_bytes = structural_bytes
+        .checked_add(trace_bytes)
+        .ok_or_else(overflow)?;
+
+    // 3. Solver / sampler workspace + 4. Retained output artifact size estimate.
+    let (solver_workspace_bytes, estimated_output_bytes) = match spec.kind {
+        StudyKind::Design => {
+            let n = to_u64(spec.continuous_vars.len())?;
+            let nd = to_u64(spec.discrete_vars.len())?;
+            let evals = to_u64(spec.max_evals)?;
+            let nd_bytes = nd.checked_mul(8).ok_or_else(overflow)?;
+            let iter_rec = 128u64
+                .checked_add(n.checked_mul(16).ok_or_else(overflow)?)
+                .and_then(|v| v.checked_add(nd_bytes))
+                .ok_or_else(overflow)?;
+            let iter_buf = evals.checked_mul(iter_rec).ok_or_else(overflow)?;
+            let simplex = n
+                .checked_add(1)
+                .and_then(|v| v.checked_mul(n.checked_add(1)?))
+                .and_then(|v| v.checked_mul(8))
+                .ok_or_else(overflow)?;
+            let combo_buf = to_u64(plan.discrete_combos)?
+                .checked_mul(nd.max(1))
+                .and_then(|v| v.checked_mul(8))
+                .ok_or_else(overflow)?;
+            let solver = iter_buf
+                .checked_add(simplex)
+                .and_then(|v| v.checked_add(combo_buf))
+                .ok_or_else(overflow)?;
+            let out_per_iter = 256u64
+                .checked_add(n.checked_mul(32).ok_or_else(overflow)?)
+                .ok_or_else(overflow)?;
+            let output = evals
+                .checked_mul(out_per_iter)
+                .and_then(|v| v.checked_add(16_384))
+                .ok_or_else(overflow)?;
+            (solver, output)
+        }
+        StudyKind::Uncertainty => {
+            let uq = spec.uncertainty.as_ref().expect("validated uq");
+            let effective_samples = to_u64(plan.uq_planned_samples.min(spec.max_evals))?;
+            let dim = to_u64(plan.uq_dim)?;
+            let solver = match uq.method {
+                UqMethod::Lhs => {
+                    let perms = dim
+                        .checked_mul(to_u64(plan.uq_samples_per_replicate)?)
+                        .and_then(|v| v.checked_mul(4))
+                        .ok_or_else(overflow)?;
+                    let obs = effective_samples.checked_mul(8).ok_or_else(overflow)?;
+                    let reps = to_u64(plan.uq_replicates)?
+                        .checked_mul(16)
+                        .ok_or_else(overflow)?;
+                    perms
+                        .checked_add(obs)
+                        .and_then(|v| v.checked_add(reps))
+                        .ok_or_else(overflow)?
+                }
+                UqMethod::Qmc => {
+                    let sobol = dim.checked_mul(512).ok_or_else(overflow)?;
+                    let obs = effective_samples.checked_mul(8).ok_or_else(overflow)?;
+                    let reps = to_u64(plan.uq_replicates)?
+                        .checked_mul(16)
+                        .ok_or_else(overflow)?;
+                    sobol
+                        .checked_add(obs)
+                        .and_then(|v| v.checked_add(reps))
+                        .ok_or_else(overflow)?
+                }
+                UqMethod::AnytimePassProb => {
+                    effective_samples.checked_mul(16).ok_or_else(overflow)?
+                }
+                UqMethod::Tangent => dim
+                    .checked_add(1)
+                    .and_then(|v| v.checked_mul(64))
+                    .ok_or_else(overflow)?,
+            };
+            let output = effective_samples
+                .checked_mul(32)
+                .and_then(|v| v.checked_add(8_192))
+                .ok_or_else(overflow)?;
+            (solver, output)
+        }
+    };
+
+    if estimated_output_bytes > MAX_STUDY_ARTIFACT_BYTES {
+        return Err(Failure::refused(
+            "cli-assembly-study-memory-budget",
+            format!(
+                "study `{}` planned output artifact estimate {} B exceeds single-artifact ceiling {} B",
+                spec.name, estimated_output_bytes, MAX_STUDY_ARTIFACT_BYTES
+            ),
+        ));
+    }
+
+    let total_estimated = retained_input_bytes
+        .checked_add(eval_workspace_bytes)
+        .and_then(|v| v.checked_add(solver_workspace_bytes))
+        .and_then(|v| v.checked_add(estimated_output_bytes))
+        .ok_or_else(overflow)?;
+
+    if total_estimated > effective_mem_budget_bytes {
+        return Err(Failure::refused(
+            "cli-assembly-study-memory-budget",
+            format!(
+                "study `{}` estimated footprint {} B (inputs={} B, eval_workspace={} B, solver_workspace={} B, output={} B) exceeds effective memory ceiling {} B (study={} B, model={} B)",
+                spec.name,
+                total_estimated,
+                retained_input_bytes,
+                eval_workspace_bytes,
+                solver_workspace_bytes,
+                estimated_output_bytes,
+                effective_mem_budget_bytes,
+                spec.mem_budget_bytes,
+                base_assembly.mem_budget_bytes,
+            ),
+        ));
+    }
+
+    Ok(total_estimated)
+}
+
+/// Parse and preflight-validate `--budget <N>` against the admitted study BEFORE
+/// opening or mutating any ledger.
+pub(super) fn validate_step_override(
+    study: &AdmittedStudy,
+    raw: Option<&str>,
+) -> Result<Option<usize>> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let trimmed = text.trim();
+    let n = trimmed
+        .parse::<usize>()
+        .ok()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| {
+            Failure::refused(
+                "cli-assembly-study-budget",
+                format!(
+                    "unsupported study override `{trimmed}`; expected positive integer step/eval limit"
+                ),
+            )
+        })?;
+    if study.spec.kind == StudyKind::Uncertainty
+        && let Some(uq) = &study.spec.uncertainty
+        && uq.method == UqMethod::Tangent
+        && n < study.tangent_required_evals
+    {
+        return Err(Failure::refused(
+            "cli-assembly-study-budget",
+            format!(
+                "tangent UQ requires at least {} atomic evaluations (1 adjoint + 2*{} verification + 1 nominal); cannot honor partial --budget {n}",
+                study.tangent_required_evals,
+                study.spec.continuous_vars.len()
+            ),
+        ));
+    }
+    Ok(Some(n))
 }
 
 pub(super) fn fmt_dims(d: Dims) -> String {

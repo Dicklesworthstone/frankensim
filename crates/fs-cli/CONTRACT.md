@@ -42,27 +42,51 @@ and dimensionless values), valid SI prefix rescalings (`mm`, `mm/s`, `mW`,
 preserved, and resolved units survive receipts, JSON/HTML reports, and
 format-9 `EvidencePackage` claims.
 
+Admission also intersects study limits and capability grants with the base
+assembly's budget and operation grants before opening a ledger: effective wall
+and memory budgets are `min(study, model)`, `materialize_assembly` propagates
+these narrowed limits and ops instead of raw base assembly grants, and solver
+selection requires `fs-system` + model `assembly.<analysis>` plus `fs-adjoint` +
+model `assembly.adjoint` (for `:method adjoint`, `:method tangent`, or adjoint
+probing under `:method auto`), `fs-dfo` (for `:method dfo` or authorized
+`:method auto` fallback), and `fs-uq` (for uncertainty studies), refusing
+missing grants with `cli-assembly-study-capability`. Preflight validates checked
+replicate products, LHS `replicates in 2..=256` with exact divisibility and
+`>= 2` strata per replicate, QMC `replicates in 2..=256` with power-of-two
+points per replicate `>= 2` and `1..=10` parameters (refusing non-power-of-two
+combinations such as `samples=10, replicates=2` rather than rounding up past
+author ceilings), atomic tangent minimum evaluation requirements (`2 + 2 * n`),
+and checked workspace/output memory estimates against the intersected memory
+ceiling (`cli-assembly-study-budget` / `cli-assembly-study-memory-budget`).
+
 Gradients come from `System::trajectory_adjoint` (transient, using
 boundary-backed constant sources via `with_boundary_backed_sources`) or
 `System::step_sensitivity_adjoint` + exact conductance pullback (stationary),
 and MUST pass `fs_adjoint::verify::verify_gradient` against the unmodified
 forward evaluator before any projected augmented-Lagrangian step runs (reporting
 projected KKT stationarity residuals and stop reasons). Under `:method auto`,
-missing `PortTangent`, non-smooth probes, discrete card swaps, or unbacked
-geometry parameters record their refusal reason and route to `fs-dfo`
-`NelderMeadState`; `:method adjoint` refuses instead. Completed design studies
-run `assembly_run`'s eight-term QoI uncertainty budget at the optimum.
+missing `PortTangent`, non-smooth probes, discrete card swaps, unbacked geometry
+parameters, or omitted `fs-adjoint`/`assembly.adjoint` record their refusal
+reason and route to authorized `fs-dfo` `NelderMeadState` (refusing if `fs-dfo`
+is not granted); `:method adjoint` refuses instead. Every forward evaluation,
+adjoint solve, gradient verification perturbation, retry, failed trial, and
+resumed step is charged explicitly against `max_evals`, per-invocation
+`--budget`, and effective wall time (`exit::BUDGET` on `budget-exhausted`,
+never synthesizing zero observations on cancellation or failure). Completed
+design studies run `assembly_run`'s eight-term QoI uncertainty budget at the
+optimum.
 
 Uncertainty studies (`(kind uncertainty)`) propagate continuous variable boxes
 and admitted `fs-matdb` card uncertainties (`:propagate-cards true`) via `fs-uq`
-`LhsExecution`, `QmcExecution`, `estimate_probability_anytime`
-(`GaussianMixtureCs` anytime-valid stopping), or verified-adjoint `tangent`
-propagation. Worked files live in `examples/studies/`
-(`forced_oscillator_adjoint`, `srm1453_slab_adjoint`, `hairspring_rate_study`,
-`srm1453_slab_uq`); coverage is in `tests/assembly_study.rs`. No-claim: optimum
-estimates remain Estimated unless all eight optimum QoI budget terms are
-bounded; STL heatsink and clarinet tone-hole worked studies remain deferred
-until those assemblies lower through `fs-system`.
+`LhsExecution`, `QmcExecution`, `AnytimeProbabilityState::advance_interruptible`
+(`GaussianMixtureCs` anytime-valid stopping over completed draws only, with
+`None` when zero draws complete), or verified-adjoint `tangent` propagation.
+Worked files live in `examples/studies/` (`forced_oscillator_adjoint`,
+`srm1453_slab_adjoint`, `hairspring_rate_study`, `srm1453_slab_uq`); coverage is
+in `tests/assembly_study.rs` and `study_assembly::engine::budget_and_limits_tests`.
+No-claim: optimum estimates remain Estimated unless all eight optimum QoI budget
+terms are bounded; STL heatsink and clarinet tone-hole worked studies remain
+deferred until those assemblies lower through `fs-system`.
 
 ## `--version` / `--version --json` binary pinning identity (WI-FS-086)
 
