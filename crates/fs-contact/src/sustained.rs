@@ -11,7 +11,8 @@
 //! Physical admission still requires the receiving owner to check its original
 //! trajectory, contact mode, work, momentum, and energy balances independently.
 
-use fs_material::cohesive::friction::project_tangent_disk;
+use fs_material::cohesive::friction::project_tangent_disk_with_input_norm;
+use fs_math::eft::fused_mul_add;
 use std::fmt;
 
 /// Work-conjugate sustained directional-friction coordinates.
@@ -147,9 +148,8 @@ pub fn linearize(
     if !normal_trial.is_finite() {
         return Err(ContactLawError::NonFinite("normal trial"));
     }
-    let projected = project_tangent_disk(tangent_trial, capacity)
+    let (projected, length) = project_tangent_disk_with_input_norm(tangent_trial, capacity)
         .map_err(|_| ContactLawError::NonFinite("tangent disk projection"))?;
-    let length = tangent_trial[0].hypot(tangent_trial[1]);
     let mut result = ContactLinearization {
         residual_n: [0.0; 3],
         force_derivative: [[0.0; 3]; 3],
@@ -238,10 +238,16 @@ impl ContactLinearization {
         let mut result = [0.0; 3];
         for (row, value) in result.iter_mut().enumerate() {
             for column in 0..3 {
-                *value =
-                    self.force_derivative[row][column].mul_add(force_direction_n[column], *value);
-                *value =
-                    self.path_derivative[row][column].mul_add(path_direction_m[column], *value);
+                *value = fused_mul_add(
+                    self.force_derivative[row][column],
+                    force_direction_n[column],
+                    *value,
+                );
+                *value = fused_mul_add(
+                    self.path_derivative[row][column],
+                    path_direction_m[column],
+                    *value,
+                );
             }
             if !value.is_finite() {
                 return Err(ContactLawError::NonFinite("fixed derivative action"));
