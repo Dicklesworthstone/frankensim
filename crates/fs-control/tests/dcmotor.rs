@@ -1168,3 +1168,174 @@ mod component_conformance {
         });
     }
 }
+
+#[test]
+fn p2_composable_dcmotor_ctrl_spec_and_frob_actuate_cards() {
+    use fs_control::dcmotor::DcMotorCtrlSpec;
+    use fs_control::drivetrain::{FourQuadEfficiencyCard, GearBacklashCard, ThermalDeratingCard};
+
+    // 1. 0-input passive back-EMF braking (`DcMotorCtrlSpec::NONE`):
+    //    exact analytic solution to L dI/dt + R I + K_e * omega = 0 with V = 0!
+    let r = 2.0_f64;
+    let k = 0.25_f64;
+    let tau_e = 0.005_f64; // L = 0.01 H
+    let omega = 12.0_f64;
+    let dt = 0.001_f64;
+    let spec_brake = DcMotorSpec::new(r, k)
+        .expect("spec")
+        .with_electrical_time_constant(tau_e)
+        .expect("tau_e")
+        .with_ctrl_spec(DcMotorCtrlSpec::NONE)
+        .expect("none");
+    assert!(spec_brake.effective_ctrl_spec().is_empty());
+
+    let mut st = spec_brake.initial_state().expect("init");
+    let mut st_next = st;
+    let cmd_ignored = DcMotorCommand {
+        voltage_v: 48.0,
+        u_pos: 5.0,
+        u_vel: 10.0,
+        u_ff: 9.0,
+    };
+    for step in 1..=20 {
+        let out = spec_brake
+            .step(&st, dt, cmd_ignored, 0.0, omega, KELVIN_AT_25C, &mut st_next)
+            .expect("step");
+        st = st_next;
+        assert_eq!(out.voltage_applied_v, 0.0, "NONE must ignore all command channels");
+        let t = (step as f64) * dt;
+        let i_analytic = -(k * omega / r) * (1.0 - (-t / tau_e).exp());
+        let slots = spec_brake.slots();
+        let i_sim = st.current_a(&slots).expect("current slot");
+        assert!(
+            (i_sim - i_analytic).abs() < 1.0e-12,
+            "step {step}: i_sim={i_sim} vs analytic={i_analytic}"
+        );
+    }
+
+    // 2. Slew-rate limiting on VEL and FF channels (previously impossible!).
+    let spec_vel_slew = DcMotorSpec::new(1.5, 0.2)
+        .expect("spec")
+        .with_controller(ControllerParams {
+            mode: DcMotorControlMode::TorquePid,
+            kp: 0.0,
+            ki: 0.0,
+            kd: 3.0,
+            v_max: None,
+            slew_max: 50.0,
+            integral_max: 0.0,
+        })
+        .expect("ctrl")
+        .with_ctrl_spec(DcMotorCtrlSpec::VEL)
+        .expect("vel");
+    let s0 = spec_vel_slew.initial_state().expect("s0");
+    let mut s1 = s0;
+    let out_v = spec_vel_slew
+        .step(
+            &s0,
+            0.01,
+            DcMotorCommand {
+                voltage_v: 99.0, // masked off!
+                u_pos: 99.0,     // masked off!
+                u_vel: 5.0,      // clamped by slew_max*dt = 0.5!
+                u_ff: 99.0,      // masked off!
+            },
+            0.0,
+            0.0,
+            KELVIN_AT_25C,
+            &mut s1,
+        )
+        .expect("vel step");
+    assert!(out_v.saturation.slew_clamped);
+    let expected_v = (1.5 / 0.2) * (3.0 * 0.5);
+    assert!((out_v.voltage_applied_v - expected_v).abs() < 1.0e-12);
+
+    let spec_ff_slew = DcMotorSpec::new(1.5, 0.2)
+        .expect("spec")
+        .with_controller(ControllerParams {
+            mode: DcMotorControlMode::TorquePid,
+            kp: 0.0,
+            ki: 0.0,
+            kd: 0.0,
+            v_max: None,
+            slew_max: 100.0,
+            integral_max: 0.0,
+        })
+        .expect("ctrl")
+        .with_ctrl_spec(DcMotorCtrlSpec::FF.union(DcMotorCtrlSpec::VOLTAGE))
+        .expect("ff+v");
+    let f0 = spec_ff_slew.initial_state().expect("f0");
+    let mut f1 = f0;
+    let out_f = spec_ff_slew
+        .step(
+            &f0,
+            0.01,
+            DcMotorCommand {
+                voltage_v: 2.5,
+                u_pos: 0.0,
+                u_vel: 0.0,
+                u_ff: 10.0, // slewed to 1.0 Nm
+            },
+            0.0,
+            0.0,
+            KELVIN_AT_25C,
+            &mut f1,
+        )
+        .expect("ff step");
+    assert!(out_f.saturation.slew_clamped);
+    let expected_fv = (1.5 / 0.2) * 1.0 + 2.5;
+    assert!((out_f.voltage_applied_v - expected_fv).abs() < 1.0e-12);
+
+    // 3. GearBacklashCard deadband, stored energy & unilateral flank contact.
+    let backlash = GearBacklashCard {
+        half_backlash_rad: 0.01,
+        mesh_stiffness_nm_per_rad: 500.0,
+        mesh_damping_nm_s_per_rad: 2.0,
+    };
+    let inside = backlash.evaluate(0.008, 3.0).expect("inside");
+    assert!(!inside.engaged);
+    assert_eq!(inside.torque_nm, 0.0);
+    assert_eq!(inside.stored_energy_j, 0.0);
+    let engaged = backlash.evaluate(0.03, 0.5).expect("engaged");
+    assert!(engaged.engaged);
+    assert!((engaged.torque_nm - (500.0 * 0.02 + 2.0 * 0.5)).abs() < 1.0e-12);
+    assert!((engaged.stored_energy_j - 0.5 * 500.0 * 0.02 * 0.02).abs() < 1.0e-12);
+    assert!(engaged.power_dissipated_w >= 0.0);
+
+    // 4. FourQuadEfficiencyCard First-Law passivity across all 4 quadrants.
+    let eff = FourQuadEfficiencyCard {
+        eta_forward: 0.90,
+        eta_backdrive: 0.80,
+        viscous_drag_nm_s_per_rad: 0.05,
+        coulomb_drag_nm: 0.2,
+        smooth_vel_eps: 1.0e-3,
+    };
+    for &(tau_in, omega_out) in &[(10.0, 2.0), (-10.0, -2.0), (10.0, -2.0), (-10.0, 2.0)] {
+        let ev = eff.apply(tau_in, omega_out).expect("4q");
+        assert!(ev.mechanical_loss_w >= 0.0, "First-Law violation at ({tau_in}, {omega_out})");
+        assert_eq!(ev.is_motoring, tau_in * omega_out >= 0.0);
+        // Net motoring output power <= motor input power; net backdrive braking >= motor power.
+        if ev.is_motoring {
+            assert!(ev.tau_output_nm * omega_out <= tau_in * omega_out + 1.0e-12);
+        }
+    }
+
+    // 5. ThermalDeratingCard ramp & linear torque derating.
+    let thermal = ThermalDeratingCard {
+        temp_derate_start_k: 363.15, // 90 C
+        temp_shutdown_k: 393.15,     // 120 C
+        r_th_k_per_w: 2.0,
+        c_th_j_per_k: 25.0,
+        t_amb_k: KELVIN_AT_25C,
+        r0_ohm: 0.5,
+        t_ref_k: KELVIN_AT_25C,
+        alpha_per_k: COPPER_ALPHA_PER_K,
+    };
+    assert_eq!(thermal.derating_factor(350.0), 1.0);
+    assert!((thermal.derating_factor(378.15) - 0.5).abs() < 1.0e-12);
+    assert_eq!(thermal.derating_factor(400.0), 0.0);
+    assert!((thermal.derated_torque_limit(40.0, 378.15) - 20.0).abs() < 1.0e-12);
+    let (t1, p_joule) = thermal.step_temperature(KELVIN_AT_25C, 10.0, 1.0).expect("t1");
+    assert!((p_joule - 50.0).abs() < 1.0e-12);
+    assert!(t1 > KELVIN_AT_25C);
+}

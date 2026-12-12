@@ -179,6 +179,14 @@ pub struct PgsNesterovConfig {
     pub enable_shuffle: bool,
     /// Explicit seed for the PCG32 block shuffler (deterministic across runs).
     pub shuffle_seed: u64,
+    /// Optional MuJoCo `mj_solNoSlip` dual post-processing iterations (`0` disables,
+    /// matching `<option noslip_iterations="..."/>`). Holds normal forces fixed and
+    /// sweeps dry frictionloss, opposing pyramidal edge pairs, and elliptic tangent
+    /// QCQPs with tangential regularization `R_t = 0` to eliminate viscous creep.
+    pub noslip_iterations: usize,
+    /// Scaled quadratic improvement stopping threshold for the dual NoSlip pass
+    /// (default `1e-10`, matching `<option noslip_tolerance="..."/>`).
+    pub noslip_tolerance: f64,
 }
 
 impl Default for PgsNesterovConfig {
@@ -190,6 +198,8 @@ impl Default for PgsNesterovConfig {
             enable_nesterov: true,
             enable_shuffle: true,
             shuffle_seed: 0,
+            noslip_iterations: 0,
+            noslip_tolerance: 1.0e-10,
         }
     }
 }
@@ -243,6 +253,8 @@ pub struct PgsNesterovReceipt {
     pub final_improvement: f64,
     /// Final dual objective value `0.5 * f^T * A * f + b^T * f`.
     pub final_dual_cost: f64,
+    /// Number of dual NoSlip (`mj_solNoSlip`) post-processing sweeps executed (`0` when disabled).
+    pub noslip_iterations: usize,
 }
 
 /// Deterministic PCG32 generator (matching MuJoCo `engine_solver.c` `pcg32_next`).
@@ -728,6 +740,11 @@ pub fn solve_pgs_nesterov(
             reason: "improvement_scale must be finite and positive",
         });
     }
+    if !(config.noslip_tolerance.is_finite() && config.noslip_tolerance >= 0.0) {
+        return Err(PgsNesterovError::InvalidConfig {
+            reason: "noslip_tolerance must be finite and nonnegative",
+        });
+    }
 
     for (idx, &v) in a_dense.iter().enumerate() {
         if !v.is_finite() {
@@ -846,6 +863,7 @@ pub fn solve_pgs_nesterov(
             converged: true,
             final_improvement: 0.0,
             final_dual_cost: 0.0,
+            noslip_iterations: 0,
         });
     }
 
@@ -943,6 +961,7 @@ pub fn solve_pgs_nesterov(
         converged,
         final_improvement: last_improvement,
         final_dual_cost,
+        noslip_iterations: 0,
     })
 }
 
@@ -1018,6 +1037,7 @@ mod tests {
             enable_nesterov: false,
             enable_shuffle: false,
             shuffle_seed: 0,
+            ..PgsNesterovConfig::default()
         };
         let rec_plain =
             solve_pgs_nesterov(&a, &b, &blocks, &cfg_plain, &mut f_plain, &mut ws).unwrap();
@@ -1032,6 +1052,7 @@ mod tests {
             enable_nesterov: true,
             enable_shuffle: true,
             shuffle_seed: 42,
+            ..PgsNesterovConfig::default()
         };
         let rec_nest =
             solve_pgs_nesterov(&a, &b, &blocks, &cfg_nest, &mut f_nest, &mut ws).unwrap();

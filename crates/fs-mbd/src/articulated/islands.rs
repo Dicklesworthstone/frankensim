@@ -1370,3 +1370,516 @@ impl IslandWorkspace {
         Ok(())
     }
 }
+
+// ============================================================================
+// Dec-2026 MJWarp Island-Newton GPU/Spark Bridge Contract (Round-3 O6, 4c5d2d3)
+// ============================================================================
+
+/// Default small-island bin-packing ceiling (Dec-2026 MJWarp `4c5d2d3` packs
+/// independent small islands into compact `<= 32`-DoF solver groups with dense
+/// rows and per-group early exit; replaces deprecated `nvmax`!).
+pub const DEFAULT_ISLAND_GROUP_MAX_DOFS: usize = 32;
+
+/// Magnitude threshold above which an integrated generalized acceleration is
+/// latched as [`OverflowMask::BADQACC`] (MuJoCo `mjMAXVAL = 1e10`).
+pub const BADQACC_MAX_VAL: f64 = 1.0e10;
+
+/// Packed Island-Newton solver group produced by [`group_small_islands`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IslandGroup {
+    /// Zero-based canonical group index.
+    pub group_id: usize,
+    /// Member canonical island IDs (`0..nisland`) in ascending order.
+    pub island_ids: Vec<usize>,
+    /// Combined velocity DoF count across all member islands.
+    pub total_dofs: usize,
+    /// Combined constraint row (`efc`) count across all member islands.
+    pub total_efc_rows: usize,
+    /// `true` iff `total_dofs <= max_dofs` (dense small-group Newton tile lane);
+    /// `false` iff a single large island exceeds `max_dofs` (sparse tile lane).
+    pub is_dense_small: bool,
+    /// Per-group early-exit flag: every member island may exit independently once
+    /// the group's combined residual falls below tolerance without stalling siblings.
+    pub early_exit_capable: bool,
+}
+
+/// Deterministic greedy small-island bin-packing matching Dec-2026 MJWarp Island-Newton
+/// (`4c5d2d3`): packs small islands (`nv <= max_dofs`) via First-Fit Decreasing into
+/// compact `<= max_dofs` dense groups while keeping large islands (`nv > max_dofs`)
+/// as dedicated sparse groups.
+///
+/// Ties are broken deterministically by ascending canonical `island_id`, and output
+/// groups are ordered canonically by each group's lowest member `island_id`.
+#[must_use]
+pub fn group_small_islands(islands: &IslandWorkspace, max_dofs: usize) -> Vec<IslandGroup> {
+    let cap = max_dofs.max(1);
+    let nisland = islands.nisland();
+    if nisland == 0 {
+        return Vec::new();
+    }
+
+    let mut small: Vec<(usize, usize, usize)> = Vec::new();
+    let mut groups: Vec<IslandGroup> = Vec::new();
+
+    for isl in 0..nisland {
+        let nv_i = islands.island_dofs(isl).len();
+        let nefc_i = islands.island_efc_indices(isl).len();
+        if nv_i <= cap {
+            small.push((isl, nv_i, nefc_i));
+        } else {
+            groups.push(IslandGroup {
+                group_id: 0,
+                island_ids: vec![isl],
+                total_dofs: nv_i,
+                total_efc_rows: nefc_i,
+                is_dense_small: false,
+                early_exit_capable: true,
+            });
+        }
+    }
+
+    // First-Fit Decreasing by DoF count (tie-break: ascending island_id).
+    small.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut small_bins: Vec<IslandGroup> = Vec::new();
+    for (isl, nv_i, nefc_i) in small {
+        if let Some(bin) = small_bins
+            .iter_mut()
+            .find(|g| g.total_dofs + nv_i <= cap)
+        {
+            bin.island_ids.push(isl);
+            bin.total_dofs += nv_i;
+            bin.total_efc_rows += nefc_i;
+        } else {
+            small_bins.push(IslandGroup {
+                group_id: 0,
+                island_ids: vec![isl],
+                total_dofs: nv_i,
+                total_efc_rows: nefc_i,
+                is_dense_small: true,
+                early_exit_capable: true,
+            });
+        }
+    }
+
+    for g in &mut small_bins {
+        g.island_ids.sort_unstable();
+    }
+    groups.extend(small_bins);
+    groups.sort_unstable_by_key(|g| g.island_ids[0]);
+    for (idx, g) in groups.iter_mut().enumerate() {
+        g.group_id = idx;
+    }
+    groups
+}
+
+/// Canonical MuJoCo/MJWarp constraint-row category for island-ordered `EfcLayout`
+/// (`island.py:1188-1246`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EfcRowCategory {
+    /// Bilateral equality row (`connect`, `weld`, `joint`, `tendon`, `flex`).
+    Equality,
+    /// Dry friction-loss row (`dof` or `tendon` frictionloss).
+    FrictionLoss,
+    /// Contact or unilateral limit row.
+    Other,
+}
+
+/// Island-ordered `efc` constraint-row layout with dense-vs-sparse group
+/// classification and canonical host-readback inverse permutation
+/// (Dec-2026 MJWarp `island.py:1188-1246`, Round-3 `O6`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IslandEfcLayout {
+    /// Total global `efc` row count.
+    pub total_efc: usize,
+    /// Total active `efc` rows mapped into islands.
+    pub island_total_efc: usize,
+    /// Forward map `map_efc2iefc[global_row] = Some(island_ordered_row)`.
+    pub map_efc2iefc: Vec<Option<usize>>,
+    /// Inverse map `map_iefc2efc[island_ordered_row] = global_row` for host readback.
+    pub map_iefc2efc: Vec<usize>,
+    /// Starting offset in `iefc` arrays for each island (`len == nisland`).
+    pub island_iefc_adr: Vec<usize>,
+    /// Per-island `Equality` row count (`len == nisland`).
+    pub island_ne: Vec<usize>,
+    /// Per-island `FrictionLoss` row count (`len == nisland`).
+    pub island_nf: Vec<usize>,
+    /// Per-island `Other` (contact/limit) row count (`len == nisland`).
+    pub island_nother: Vec<usize>,
+    /// Packed solver groups referencing this layout.
+    pub groups: Vec<IslandGroup>,
+}
+
+impl IslandEfcLayout {
+    /// Build a deterministic island-ordered `efc` layout categorizing each island's
+    /// rows into `(Equality, FrictionLoss, Other)` in ascending global order.
+    ///
+    /// # Errors
+    /// Returns [`IslandError::BufferLengthMismatch`] if `row_categories.len() != islands.total_efc()`.
+    pub fn build(
+        islands: &IslandWorkspace,
+        row_categories: &[EfcRowCategory],
+        max_group_dofs: usize,
+    ) -> Result<Self, IslandError> {
+        let total_efc = islands.total_efc();
+        if row_categories.len() != total_efc {
+            return Err(IslandError::BufferLengthMismatch {
+                expected: total_efc,
+                actual: row_categories.len(),
+            });
+        }
+        let nisland = islands.nisland();
+        let mut island_ne = vec![0_usize; nisland];
+        let mut island_nf = vec![0_usize; nisland];
+        let mut island_nother = vec![0_usize; nisland];
+        let mut island_iefc_adr = vec![0_usize; nisland];
+
+        let mut cursor = 0_usize;
+        for isl in 0..nisland {
+            island_iefc_adr[isl] = cursor;
+            for &row in islands.island_efc_indices(isl) {
+                match row_categories[row] {
+                    EfcRowCategory::Equality => island_ne[isl] += 1,
+                    EfcRowCategory::FrictionLoss => island_nf[isl] += 1,
+                    EfcRowCategory::Other => island_nother[isl] += 1,
+                }
+            }
+            cursor += island_ne[isl] + island_nf[isl] + island_nother[isl];
+        }
+
+        let mut map_efc2iefc = vec![None; total_efc];
+        let mut map_iefc2efc = vec![0_usize; cursor];
+
+        for isl in 0..nisland {
+            let base = island_iefc_adr[isl];
+            let f_base = base + island_ne[isl];
+            let o_base = f_base + island_nf[isl];
+            let (mut ce, mut cf, mut co) = (0_usize, 0_usize, 0_usize);
+            for &row in islands.island_efc_indices(isl) {
+                let ic = match row_categories[row] {
+                    EfcRowCategory::Equality => {
+                        let slot = base + ce;
+                        ce += 1;
+                        slot
+                    }
+                    EfcRowCategory::FrictionLoss => {
+                        let slot = f_base + cf;
+                        cf += 1;
+                        slot
+                    }
+                    EfcRowCategory::Other => {
+                        let slot = o_base + co;
+                        co += 1;
+                        slot
+                    }
+                };
+                map_efc2iefc[row] = Some(ic);
+                map_iefc2efc[ic] = row;
+            }
+        }
+
+        let groups = group_small_islands(islands, max_group_dofs);
+        Ok(Self {
+            total_efc,
+            island_total_efc: cursor,
+            map_efc2iefc,
+            map_iefc2efc,
+            island_iefc_adr,
+            island_ne,
+            island_nf,
+            island_nother,
+            groups,
+        })
+    }
+
+    /// Gather global `efc` data into island-ordered `iefc` buffer.
+    ///
+    /// # Errors
+    /// Returns [`IslandError::BufferLengthMismatch`] on mismatched slice lengths.
+    pub fn gather_efc_into<T: Copy>(&self, global: &[T], iefc_out: &mut [T]) -> Result<(), IslandError> {
+        if global.len() != self.total_efc {
+            return Err(IslandError::BufferLengthMismatch {
+                expected: self.total_efc,
+                actual: global.len(),
+            });
+        }
+        if iefc_out.len() != self.island_total_efc {
+            return Err(IslandError::BufferLengthMismatch {
+                expected: self.island_total_efc,
+                actual: iefc_out.len(),
+            });
+        }
+        for (ic, &g_row) in self.map_iefc2efc.iter().enumerate() {
+            iefc_out[ic] = global[g_row];
+        }
+        Ok(())
+    }
+
+    /// Scatter island-ordered `iefc` results back to canonical global host order.
+    ///
+    /// # Errors
+    /// Returns [`IslandError::BufferLengthMismatch`] on mismatched slice lengths.
+    pub fn scatter_efc_host_readback_into<T: Copy>(
+        &self,
+        iefc_in: &[T],
+        global_out: &mut [T],
+    ) -> Result<(), IslandError> {
+        if iefc_in.len() != self.island_total_efc {
+            return Err(IslandError::BufferLengthMismatch {
+                expected: self.island_total_efc,
+                actual: iefc_in.len(),
+            });
+        }
+        if global_out.len() != self.total_efc {
+            return Err(IslandError::BufferLengthMismatch {
+                expected: self.total_efc,
+                actual: global_out.len(),
+            });
+        }
+        for (ic, &g_row) in self.map_iefc2efc.iter().enumerate() {
+            global_out[g_row] = iefc_in[ic];
+        }
+        Ok(())
+    }
+}
+
+/// Non-halting per-world overflow & numerical-fault bitmask matching Dec-2026
+/// MJWarp `OverflowType` (`4c5d2d3`; explicitly excludes deprecated `NVMAX`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct OverflowMask(u32);
+
+impl OverflowMask {
+    /// No overflow or numerical fault latched.
+    pub const NONE: Self = Self(0);
+    /// Constraint row capacity (`njmax`) exceeded.
+    pub const CONSTRAINT: Self = Self(1 << 0);
+    /// Sparse constraint Jacobian nonzero (`njmax_nnz`) capacity exceeded.
+    pub const CONSTRAINT_NNZ: Self = Self(1 << 1);
+    /// Broadphase pair buffer exceeded.
+    pub const BROADPHASE: Self = Self(1 << 2);
+    /// Narrowphase / contact buffer exceeded.
+    pub const NARROWPHASE: Self = Self(1 << 3);
+    /// Continuous collision detection buffer exceeded.
+    pub const CCD: Self = Self(1 << 4);
+    /// Height-field triangle query buffer exceeded.
+    pub const HFIELD: Self = Self(1 << 5);
+    /// Contact/sensor match capacity exceeded.
+    pub const SENSOR_MATCH: Self = Self(1 << 6);
+    /// EPA polytope horizon capacity exceeded.
+    pub const EPA_HORIZON: Self = Self(1 << 7);
+    /// Solver iteration ceiling reached.
+    pub const ITERATIONS: Self = Self(1 << 8);
+    /// Linesearch iteration ceiling reached.
+    pub const LS_ITERATIONS: Self = Self(1 << 9);
+    /// Tactile sensor pair capacity exceeded.
+    pub const TACTILE: Self = Self(1 << 10);
+    /// Non-finite or out-of-range acceleration (`NaN`, `Inf`, or `|qacc| > BADQACC_MAX_VAL`).
+    pub const BADQACC: Self = Self(1 << 11);
+
+    /// Construct from raw `u32` bit pattern.
+    #[inline]
+    #[must_use]
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    /// Underlying raw `u32` bitmask.
+    #[inline]
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Returns `true` iff no bits are set.
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns `true` iff every bit in `flag` is set in `self`.
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, flag: Self) -> bool {
+        (self.0 & flag.0) == flag.0
+    }
+
+    /// Bitwise union of two masks.
+    #[inline]
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Latch `flag` bits into `self`.
+    #[inline]
+    pub fn insert(&mut self, flag: Self) {
+        self.0 |= flag.0;
+    }
+
+    /// Check whether any entry of `qacc` is non-finite or exceeds [`BADQACC_MAX_VAL`].
+    #[must_use]
+    pub fn check_qacc_bad(qacc: &[f64]) -> bool {
+        qacc.iter()
+            .any(|&a| !a.is_finite() || a.abs() > BADQACC_MAX_VAL)
+    }
+
+    /// Inspect `qacc`, latching [`Self::BADQACC`] iff any entry is invalid, and return
+    /// `true` when bad acceleration was detected.
+    pub fn latch_badqacc(&mut self, qacc: &[f64]) -> bool {
+        if Self::check_qacc_bad(qacc) {
+            self.insert(Self::BADQACC);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Non-halting per-world fault ledger for batched CPU/Spark rollouts (`4c5d2d3`):
+/// isolates diverged (`BADQACC` / overflow) worlds cleanly without halting sibling envs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BatchOverflowLedger {
+    masks: Vec<OverflowMask>,
+}
+
+impl BatchOverflowLedger {
+    /// Allocate a clean ledger for `nworld` parallel environments.
+    #[must_use]
+    pub fn new(nworld: usize) -> Self {
+        Self {
+            masks: vec![OverflowMask::NONE; nworld],
+        }
+    }
+
+    /// Clear all latched flags without freeing memory.
+    pub fn clear(&mut self) {
+        self.masks.fill(OverflowMask::NONE);
+    }
+
+    /// Number of tracked worlds.
+    #[must_use]
+    pub fn world_count(&self) -> usize {
+        self.masks.len()
+    }
+
+    /// Read the latched [`OverflowMask`] for `world_id`.
+    #[must_use]
+    pub fn world_mask(&self, world_id: usize) -> OverflowMask {
+        self.masks
+            .get(world_id)
+            .copied()
+            .unwrap_or(OverflowMask::NONE)
+    }
+
+    /// Latch `flag` on `world_id` without affecting any sibling world.
+    pub fn latch(&mut self, world_id: usize, flag: OverflowMask) {
+        if let Some(slot) = self.masks.get_mut(world_id) {
+            slot.insert(flag);
+        }
+    }
+
+    /// Inspect `qacc` for `world_id`, latching [`OverflowMask::BADQACC`] iff invalid,
+    /// and zeroing `qacc` on fault if requested so sibling environments continue cleanly.
+    pub fn quarantine_badqacc(&mut self, world_id: usize, qacc: &mut [f64]) -> bool {
+        if let Some(slot) = self.masks.get_mut(world_id)
+            && slot.latch_badqacc(qacc)
+        {
+            qacc.fill(0.0);
+            return true;
+        }
+        false
+    }
+
+    /// Count worlds with at least one latched overflow/fault bit.
+    #[must_use]
+    pub fn faulted_world_count(&self) -> usize {
+        self.masks.iter().filter(|m| !m.is_empty()).count()
+    }
+
+    /// Count worlds latched specifically with [`OverflowMask::BADQACC`].
+    #[must_use]
+    pub fn badqacc_world_count(&self) -> usize {
+        self.masks
+            .iter()
+            .filter(|m| m.contains(OverflowMask::BADQACC))
+            .count()
+    }
+}
+
+#[cfg(test)]
+mod o6_bridge_tests {
+    use super::*;
+
+    #[test]
+    fn group_small_islands_packs_96_dof_kitchen_and_roundtrips_efc_layout() {
+        // 16 trees × 6 DoFs = 96 DoFs (e.g. 60% sleeping/unconstrained, 6 active islands:
+        // one 18-DoF robot + five 6-DoF props -> bin-packed into <= 32-DoF groups!).
+        let ranges: Vec<TreeDofRange> = (0..16)
+            .map(|t| TreeDofRange {
+                dof_start: t * 6,
+                dof_count: 6,
+            })
+            .collect();
+        // Trees 0,1,2 linked into 18-DoF island; trees 3..8 are five 6-DoF islands;
+        // trees 8..16 unconstrained/sleeping.
+        let couplings = vec![
+            ConstraintCoupling::contact(0, 1, 0, 3),
+            ConstraintCoupling::equality(1, 2, true, 3, 2),
+            ConstraintCoupling::contact(3, STATIC_TREE, 5, 3),
+            ConstraintCoupling::contact(4, STATIC_TREE, 8, 3),
+            ConstraintCoupling::contact(5, STATIC_TREE, 11, 3),
+            ConstraintCoupling::contact(6, STATIC_TREE, 14, 3),
+            ConstraintCoupling::contact(7, STATIC_TREE, 17, 3),
+        ];
+        let mut ws = IslandWorkspace::with_capacity(16, 96, 20);
+        let sum = ws.discover(&ranges, 96, 20, &couplings).expect("discover");
+        assert_eq!(sum.nisland, 6);
+
+        let groups = group_small_islands(&ws, DEFAULT_ISLAND_GROUP_MAX_DOFS);
+        // 18 + 6 + 6 = 30 <= 32 in group 0; 6 + 6 + 6 = 18 <= 32 in group 1!
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().all(|g| g.is_dense_small && g.total_dofs <= 32));
+        assert_eq!(groups.iter().map(|g| g.total_dofs).sum::<usize>(), 48);
+
+        // Verify IslandEfcLayout category ordering (Equality before Other) + exact host readback!
+        let mut cats = vec![EfcRowCategory::Other; 20];
+        cats[3] = EfcRowCategory::Equality;
+        cats[4] = EfcRowCategory::Equality;
+        let layout = IslandEfcLayout::build(&ws, &cats, DEFAULT_ISLAND_GROUP_MAX_DOFS)
+            .expect("efc layout");
+        assert_eq!(layout.island_ne[0], 2);
+        assert_eq!(layout.island_nother[0], 3);
+        // Equalities placed first inside island 0's slice!
+        assert_eq!(layout.map_efc2iefc[3], Some(0));
+        assert_eq!(layout.map_efc2iefc[4], Some(1));
+
+        let host_in: Vec<f64> = (0..20).map(|i| (i as f64) * 1.25 + 0.5).collect();
+        let mut iefc = vec![0.0_f64; layout.island_total_efc];
+        let mut host_out = vec![0.0_f64; 20];
+        layout.gather_efc_into(&host_in, &mut iefc).expect("gather");
+        layout
+            .scatter_efc_host_readback_into(&iefc, &mut host_out)
+            .expect("scatter");
+        assert_eq!(host_in, host_out);
+
+        // Verify non-halting BADQACC isolation across 4 batch worlds.
+        let mut ledger = BatchOverflowLedger::new(4);
+        let mut q0 = [1.0, -2.0, 3.0];
+        let mut q1 = [1.0, f64::NAN, 0.0];
+        let mut q2 = [2.0e10, 0.0, 0.0];
+        let mut q3 = [0.5, -0.5, 0.25];
+        assert!(!ledger.quarantine_badqacc(0, &mut q0));
+        assert!(ledger.quarantine_badqacc(1, &mut q1));
+        assert!(ledger.quarantine_badqacc(2, &mut q2));
+        assert!(!ledger.quarantine_badqacc(3, &mut q3));
+        assert_eq!(ledger.badqacc_world_count(), 2);
+        assert!(ledger.world_mask(0).is_empty());
+        assert!(ledger.world_mask(1).contains(OverflowMask::BADQACC));
+        assert!(ledger.world_mask(2).contains(OverflowMask::BADQACC));
+        assert_eq!(q1, [0.0, 0.0, 0.0]);
+        assert_eq!(q2, [0.0, 0.0, 0.0]);
+        assert_eq!(q0, [1.0, -2.0, 3.0]);
+        assert_eq!(q3, [0.5, -0.5, 0.25]);
+    }
+}

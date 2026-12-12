@@ -1149,3 +1149,730 @@ fn sap_xmax_expired_mask4_f32_scalar(xmax: &[f32; 4], x2_min: f32) -> u8 {
         | (u8::from(xmax[2] < x2_min) << 2)
         | (u8::from(xmax[3] < x2_min) << 3)
 }
+
+// ============================================================================
+// FMA-off 4-wide sparsity-bitmask BLAS kernels (MuJoCo engine_util_blas.c, O5)
+// ============================================================================
+
+#[inline(always)]
+fn load4_slice(src: &[f64], offset: usize) -> [f64; 4] {
+    [
+        src[offset],
+        src[offset + 1],
+        src[offset + 2],
+        src[offset + 3],
+    ]
+}
+
+#[inline(always)]
+fn store4_slice(dst: &mut [f64], offset: usize, val: [f64; 4]) {
+    dst[offset] = val[0];
+    dst[offset + 1] = val[1];
+    dst[offset + 2] = val[2];
+    dst[offset + 3] = val[3];
+}
+
+/// Compute the 4-column group nonzero bitmask (`gmask`, up to 64 groups for
+/// `row.len() <= 256`) and 3-bit trailing column mask (`tmask` for
+/// `(row.len() & !3)..row.len()`), using the active process-wide FMA-off
+/// [`Wide4Ops`] table.
+///
+/// Matches MuJoCo `rowNonzeroGroupMask` (`engine_util_blas.c:641-680`): bit `gb`
+/// of `gmask` is set iff at least one entry in `row[4*gb..4*gb+4]` is nonzero
+/// (including `±inf` and `NaN`, treating both `+0.0` and `-0.0` as zero).
+///
+/// # Panics
+/// Panics if `row.len() > 256`.
+#[inline]
+#[must_use]
+pub fn row_nonzero_group_mask_f64(row: &[f64]) -> (u64, u8) {
+    row_nonzero_group_mask_f64_with(row, wide4_ops())
+}
+
+/// [`row_nonzero_group_mask_f64`] parameterized by an explicit [`Wide4Ops`] table
+/// for cross-backend 0-ULP verification.
+///
+/// # Panics
+/// Panics if `row.len() > 256`.
+#[must_use]
+pub fn row_nonzero_group_mask_f64_with(row: &[f64], ops: &Wide4Ops) -> (u64, u8) {
+    let nc = row.len();
+    assert!(
+        nc <= 256,
+        "row_nonzero_group_mask_f64 supports at most 256 columns, got {nc}"
+    );
+    let zero = [0.0_f64; 4];
+    let mut gmask = 0_u64;
+    let mut k = 0_usize;
+    let mut gb = 0_usize;
+
+    // Batch 4 groups (16 columns) at once using 4x4 transpose + lane-wise abs sum.
+    while k + 16 <= nc {
+        let v0 = (ops.abs_f64)(load4_slice(row, k));
+        let v1 = (ops.abs_f64)(load4_slice(row, k + 4));
+        let v2 = (ops.abs_f64)(load4_slice(row, k + 8));
+        let v3 = (ops.abs_f64)(load4_slice(row, k + 12));
+        let t = (ops.transpose4x4_f64)([v0, v1, v2, v3]);
+        let s01 = (ops.add_f64)(t[0], t[1]);
+        let s23 = (ops.add_f64)(t[2], t[3]);
+        let s = (ops.add_f64)(s01, s23);
+        // Since each t[i] lane is non-negative (or NaN), `!(s <= 0.0)` is true iff
+        // any of the 4 entries in that group is nonzero (finite, ±inf, or NaN).
+        let b4 = u64::from((!(ops.bitmask_le_f64)(s, zero)) & 0x0F);
+        gmask |= b4 << gb;
+        k += 16;
+        gb += 4;
+    }
+
+    while k + 4 <= nc {
+        let v = (ops.abs_f64)(load4_slice(row, k));
+        let nz = (!(ops.bitmask_le_f64)(v, zero)) & 0x0F;
+        if nz != 0 {
+            gmask |= 1_u64 << gb;
+        }
+        k += 4;
+        gb += 1;
+    }
+
+    let tmask = match nc - k {
+        3 => {
+            u8::from(row[k] != 0.0)
+                | (u8::from(row[k + 1] != 0.0) << 1)
+                | (u8::from(row[k + 2] != 0.0) << 2)
+        }
+        2 => u8::from(row[k] != 0.0) | (u8::from(row[k + 1] != 0.0) << 1),
+        1 => u8::from(row[k] != 0.0),
+        _ => 0,
+    };
+    (gmask, tmask)
+}
+
+/// Strictly FMA-off 4-wide dot product matching the exact reduction tree of
+/// [`mul_mat_vec_block_f64`] (`(s[0]+s[2]) + (s[1]+s[3])` plus left-to-right tail).
+///
+/// # Panics
+/// Panics if `a.len() != b.len()`.
+#[inline]
+#[must_use]
+pub fn dot4_nofma_f64(a: &[f64], b: &[f64]) -> f64 {
+    dot4_nofma_f64_with(a, b, wide4_ops())
+}
+
+/// [`dot4_nofma_f64`] parameterized by an explicit [`Wide4Ops`] table.
+///
+/// # Panics
+/// Panics if `a.len() != b.len()`.
+#[must_use]
+pub fn dot4_nofma_f64_with(a: &[f64], b: &[f64], ops: &Wide4Ops) -> f64 {
+    assert_eq!(a.len(), b.len(), "dot4_nofma_f64 length mismatch");
+    let n = a.len();
+    if n < 4 {
+        return match n {
+            3 => (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2],
+            2 => a[0] * b[0] + a[1] * b[1],
+            1 => a[0] * b[0],
+            _ => 0.0,
+        };
+    }
+    let mut s = (ops.mul_f64)(load4_slice(a, 0), load4_slice(b, 0));
+    let mut i = 4_usize;
+    while i + 4 <= n {
+        s = (ops.mul_add_nofma_f64)(load4_slice(a, i), load4_slice(b, i), s);
+        i += 4;
+    }
+    let mut r = (ops.sum4_f64)(s);
+    match n - i {
+        3 => r += (a[i] * b[i] + a[i + 1] * b[i + 1]) + a[i + 2] * b[i + 2],
+        2 => r += a[i] * b[i] + a[i + 1] * b[i + 1],
+        1 => r += a[i] * b[i],
+        _ => {}
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn mul_mat_vec_block_const<const NROWS: usize>(
+    mat: &[f64],
+    row_start: usize,
+    cols: usize,
+    vec: &[f64],
+    rem: usize,
+    n4: usize,
+    v0: f64,
+    v1: f64,
+    v2: f64,
+    out: &mut [f64],
+    ops: &Wide4Ops,
+) {
+    let mut row_off = [0_usize; NROWS];
+    for j in 0..NROWS {
+        row_off[j] = (row_start + j) * cols;
+    }
+    let v = load4_slice(vec, 0);
+    let mut acc = [[0.0_f64; 4]; NROWS];
+    for j in 0..NROWS {
+        acc[j] = (ops.mul_f64)(load4_slice(mat, row_off[j]), v);
+    }
+    let mut i = 4_usize;
+    while i + 4 <= cols {
+        let vi = load4_slice(vec, i);
+        for j in 0..NROWS {
+            acc[j] = (ops.mul_add_nofma_f64)(load4_slice(mat, row_off[j] + i), vi, acc[j]);
+        }
+        i += 4;
+    }
+    let mut res = [0.0_f64; NROWS];
+    for j in 0..NROWS {
+        res[j] = (ops.sum4_f64)(acc[j]);
+    }
+    match rem {
+        3 => {
+            for j in 0..NROWS {
+                let off = row_off[j] + n4;
+                res[j] += (mat[off] * v0 + mat[off + 1] * v1) + mat[off + 2] * v2;
+            }
+        }
+        2 => {
+            for j in 0..NROWS {
+                let off = row_off[j] + n4;
+                res[j] += mat[off] * v0 + mat[off + 1] * v1;
+            }
+        }
+        1 => {
+            for j in 0..NROWS {
+                res[j] += mat[row_off[j] + n4] * v0;
+            }
+        }
+        _ => {}
+    }
+    out[row_start..(row_start + NROWS)].copy_from_slice(&res);
+}
+
+/// Strictly FMA-off 8-row / 4-row blocked matrix-vector product `out = mat * vec`
+/// (`mat` is row-major `rows × cols`), matching MuJoCo `mju_mulMatVec` / `mulMatVecBlock`
+/// (`engine_util_blas.c:691-775`).
+///
+/// Bit-identical to row-wise [`dot4_nofma_f64`] and across `Scalar`/`X86Avx`/`Aarch64Neon`/`WasmSimd128`.
+///
+/// # Panics
+/// Panics if `mat.len() != rows * cols`, `vec.len() != cols`, or `out.len() != rows`.
+#[inline]
+pub fn mul_mat_vec_block_f64(
+    mat: &[f64],
+    rows: usize,
+    cols: usize,
+    vec: &[f64],
+    out: &mut [f64],
+) {
+    mul_mat_vec_block_f64_with(mat, rows, cols, vec, out, wide4_ops());
+}
+
+/// [`mul_mat_vec_block_f64`] parameterized by an explicit [`Wide4Ops`] table.
+///
+/// # Panics
+/// Panics if `mat.len() != rows * cols`, `vec.len() != cols`, or `out.len() != rows`.
+pub fn mul_mat_vec_block_f64_with(
+    mat: &[f64],
+    rows: usize,
+    cols: usize,
+    vec: &[f64],
+    out: &mut [f64],
+    ops: &Wide4Ops,
+) {
+    assert_eq!(mat.len(), rows * cols, "mul_mat_vec_block_f64 mat length mismatch");
+    assert_eq!(vec.len(), cols, "mul_mat_vec_block_f64 vec length mismatch");
+    assert_eq!(out.len(), rows, "mul_mat_vec_block_f64 out length mismatch");
+
+    let mut r = 0_usize;
+    if cols >= 4 && rows >= 4 {
+        let rem = cols & 3;
+        let n4 = cols - rem;
+        let v0 = if rem >= 1 { vec[n4] } else { 0.0 };
+        let v1 = if rem >= 2 { vec[n4 + 1] } else { 0.0 };
+        let v2 = if rem == 3 { vec[n4 + 2] } else { 0.0 };
+
+        while r + 8 <= rows {
+            mul_mat_vec_block_const::<8>(mat, r, cols, vec, rem, n4, v0, v1, v2, out, ops);
+            r += 8;
+        }
+        if r + 4 <= rows {
+            mul_mat_vec_block_const::<4>(mat, r, cols, vec, rem, n4, v0, v1, v2, out, ops);
+            r += 4;
+        }
+    }
+    while r < rows {
+        let row = &mat[(r * cols)..((r + 1) * cols)];
+        out[r] = dot4_nofma_f64_with(row, vec, ops);
+        r += 1;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn mul_mat_t_vec_strip_const<const NV4: usize>(
+    out_strip: &mut [f64],
+    mat: &[f64],
+    row_offsets: &[usize],
+    vals: &[f64],
+    col_start: usize,
+    last_off: usize,
+    first: bool,
+    ops: &Wide4Ops,
+) {
+    let mut acc = [[0.0_f64; 4]; NV4];
+    if !first {
+        for j in 0..(NV4 - 1) {
+            acc[j] = load4_slice(out_strip, 4 * j);
+        }
+        acc[NV4 - 1] = load4_slice(out_strip, last_off);
+    }
+    for (&r_off, &val) in row_offsets.iter().zip(vals.iter()) {
+        let base = r_off + col_start;
+        let s = [val; 4];
+        for j in 0..(NV4 - 1) {
+            acc[j] = (ops.mul_add_nofma_f64)(load4_slice(mat, base + 4 * j), s, acc[j]);
+        }
+        acc[NV4 - 1] = (ops.mul_add_nofma_f64)(load4_slice(mat, base + last_off), s, acc[NV4 - 1]);
+    }
+    for j in 0..(NV4 - 1) {
+        store4_slice(out_strip, 4 * j, acc[j]);
+    }
+    store4_slice(out_strip, last_off, acc[NV4 - 1]);
+}
+
+/// Strictly FMA-off 4-column stripped transposed matrix-vector product
+/// `out = mat^T * vec` (`mat` is row-major `rows × cols`), skipping zero entries of
+/// `vec` and keeping 32-column strips resident in 4-wide registers (MuJoCo
+/// `mju_mulMatTVec` / `mulMatTVecStrip`, `engine_util_blas.c:787-907`).
+///
+/// # Panics
+/// Panics if `mat.len() != rows * cols`, `vec.len() != rows`, or `out.len() != cols`.
+#[inline]
+pub fn mul_mat_t_vec_strip_f64(
+    mat: &[f64],
+    rows: usize,
+    cols: usize,
+    vec: &[f64],
+    out: &mut [f64],
+) {
+    mul_mat_t_vec_strip_f64_with(mat, rows, cols, vec, out, wide4_ops());
+}
+
+/// [`mul_mat_t_vec_strip_f64`] parameterized by an explicit [`Wide4Ops`] table.
+///
+/// # Panics
+/// Panics if `mat.len() != rows * cols`, `vec.len() != rows`, or `out.len() != cols`.
+pub fn mul_mat_t_vec_strip_f64_with(
+    mat: &[f64],
+    rows: usize,
+    cols: usize,
+    vec: &[f64],
+    out: &mut [f64],
+    ops: &Wide4Ops,
+) {
+    assert_eq!(mat.len(), rows * cols, "mul_mat_t_vec_strip_f64 mat length mismatch");
+    assert_eq!(vec.len(), rows, "mul_mat_t_vec_strip_f64 vec length mismatch");
+    assert_eq!(out.len(), cols, "mul_mat_t_vec_strip_f64 out length mismatch");
+
+    if cols == 0 {
+        return;
+    }
+    if rows == 0 {
+        out.fill(0.0);
+        return;
+    }
+
+    let mut row_offsets = [0_usize; 128];
+    let mut vals = [0.0_f64; 128];
+    let mut first = true;
+    let mut r0 = 0_usize;
+
+    while r0 < rows {
+        let mut nact = 0_usize;
+        while r0 < rows && nact < 128 {
+            let v = vec[r0];
+            if v != 0.0 {
+                row_offsets[nact] = r0 * cols;
+                vals[nact] = v;
+                nact += 1;
+            }
+            r0 += 1;
+        }
+        if nact == 0 {
+            if first {
+                out.fill(0.0);
+            }
+            break;
+        }
+        let act_rows = &row_offsets[..nact];
+        let act_vals = &vals[..nact];
+
+        if cols >= 4 {
+            let mut c = 0_usize;
+            while c < cols {
+                let rem = cols - c;
+                let step = if rem > 32 {
+                    if rem >= 36 { 32 } else { 16 }
+                } else {
+                    rem
+                };
+                let nv4 = (step + 3) >> 2;
+                let off = step - 4;
+                let out_strip = &mut out[c..(c + step)];
+                match nv4 {
+                    8 => mul_mat_t_vec_strip_const::<8>(out_strip, mat, act_rows, act_vals, c, off, first, ops),
+                    7 => mul_mat_t_vec_strip_const::<7>(out_strip, mat, act_rows, act_vals, c, off, first, ops),
+                    6 => mul_mat_t_vec_strip_const::<6>(out_strip, mat, act_rows, act_vals, c, off, first, ops),
+                    5 => mul_mat_t_vec_strip_const::<5>(out_strip, mat, act_rows, act_vals, c, off, first, ops),
+                    4 => mul_mat_t_vec_strip_const::<4>(out_strip, mat, act_rows, act_vals, c, off, first, ops),
+                    3 => mul_mat_t_vec_strip_const::<3>(out_strip, mat, act_rows, act_vals, c, off, first, ops),
+                    2 => mul_mat_t_vec_strip_const::<2>(out_strip, mat, act_rows, act_vals, c, off, first, ops),
+                    _ => mul_mat_t_vec_strip_const::<1>(out_strip, mat, act_rows, act_vals, c, 0, first, ops),
+                }
+                c += step;
+            }
+        } else if cols == 3 {
+            let mut s0 = if first { 0.0 } else { out[0] };
+            let mut s1 = if first { 0.0 } else { out[1] };
+            let mut s2 = if first { 0.0 } else { out[2] };
+            for (&r_off, &v) in act_rows.iter().zip(act_vals.iter()) {
+                s0 += mat[r_off] * v;
+                s1 += mat[r_off + 1] * v;
+                s2 += mat[r_off + 2] * v;
+            }
+            out[0] = s0;
+            out[1] = s1;
+            out[2] = s2;
+        } else if cols == 2 {
+            let mut s0 = if first { 0.0 } else { out[0] };
+            let mut s1 = if first { 0.0 } else { out[1] };
+            for (&r_off, &v) in act_rows.iter().zip(act_vals.iter()) {
+                s0 += mat[r_off] * v;
+                s1 += mat[r_off + 1] * v;
+            }
+            out[0] = s0;
+            out[1] = s1;
+        } else {
+            let mut s0 = if first { 0.0 } else { out[0] };
+            for (&r_off, &v) in act_rows.iter().zip(act_vals.iter()) {
+                s0 += mat[r_off] * v;
+            }
+            out[0] = s0;
+        }
+        first = false;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sqr_mat_td_tile4_group(
+    out: &mut [f64],
+    mat: &[f64],
+    cols: usize,
+    gb: usize,
+    gr: &[usize],
+    gs: &[[f64; 4]],
+    col_mask: u64,
+    fill_upper: bool,
+    ops: &Wide4Ops,
+) {
+    let g = gb << 2;
+    let r0 = g * cols;
+    let r1 = (g + 1) * cols;
+    let r2 = (g + 2) * cols;
+    let r3 = (g + 3) * cols;
+
+    let mut cm = col_mask & (!0_u64 >> (63 - gb));
+    while cm != 0 {
+        let cb = cm.trailing_zeros() as usize;
+        let c = cb << 2;
+        if ((cm >> cb) & 2) != 0 {
+            let mut a00 = load4_slice(out, r0 + c);
+            let mut a01 = load4_slice(out, r0 + c + 4);
+            let mut a10 = load4_slice(out, r1 + c);
+            let mut a11 = load4_slice(out, r1 + c + 4);
+            let mut a20 = load4_slice(out, r2 + c);
+            let mut a21 = load4_slice(out, r2 + c + 4);
+            let mut a30 = load4_slice(out, r3 + c);
+            let mut a31 = load4_slice(out, r3 + c + 4);
+            for (&row_off, &sv) in gr.iter().zip(gs.iter()) {
+                let v0 = load4_slice(mat, row_off + c);
+                let v1 = load4_slice(mat, row_off + c + 4);
+                let s0 = [sv[0]; 4];
+                let s1 = [sv[1]; 4];
+                let s2 = [sv[2]; 4];
+                let s3 = [sv[3]; 4];
+                a00 = (ops.mul_add_nofma_f64)(v0, s0, a00);
+                a01 = (ops.mul_add_nofma_f64)(v1, s0, a01);
+                a10 = (ops.mul_add_nofma_f64)(v0, s1, a10);
+                a11 = (ops.mul_add_nofma_f64)(v1, s1, a11);
+                a20 = (ops.mul_add_nofma_f64)(v0, s2, a20);
+                a21 = (ops.mul_add_nofma_f64)(v1, s2, a21);
+                a30 = (ops.mul_add_nofma_f64)(v0, s3, a30);
+                a31 = (ops.mul_add_nofma_f64)(v1, s3, a31);
+            }
+            store4_slice(out, r0 + c, a00);
+            store4_slice(out, r0 + c + 4, a01);
+            store4_slice(out, r1 + c, a10);
+            store4_slice(out, r1 + c + 4, a11);
+            store4_slice(out, r2 + c, a20);
+            store4_slice(out, r2 + c + 4, a21);
+            store4_slice(out, r3 + c, a30);
+            store4_slice(out, r3 + c + 4, a31);
+            cm &= !(3_u64 << cb);
+        } else {
+            let mut a0 = load4_slice(out, r0 + c);
+            let mut a1 = load4_slice(out, r1 + c);
+            let mut a2 = load4_slice(out, r2 + c);
+            let mut a3 = load4_slice(out, r3 + c);
+            for (&row_off, &sv) in gr.iter().zip(gs.iter()) {
+                let v0 = load4_slice(mat, row_off + c);
+                a0 = (ops.mul_add_nofma_f64)(v0, [sv[0]; 4], a0);
+                a1 = (ops.mul_add_nofma_f64)(v0, [sv[1]; 4], a1);
+                a2 = (ops.mul_add_nofma_f64)(v0, [sv[2]; 4], a2);
+                a3 = (ops.mul_add_nofma_f64)(v0, [sv[3]; 4], a3);
+            }
+            store4_slice(out, r0 + c, a0);
+            store4_slice(out, r1 + c, a1);
+            store4_slice(out, r2 + c, a2);
+            store4_slice(out, r3 + c, a3);
+            cm &= cm - 1;
+        }
+    }
+
+    if !fill_upper {
+        out[r0 + g + 1] = 0.0;
+        out[r0 + g + 2] = 0.0;
+        out[r0 + g + 3] = 0.0;
+        out[r1 + g + 2] = 0.0;
+        out[r1 + g + 3] = 0.0;
+        out[r2 + g + 3] = 0.0;
+    }
+}
+
+/// Strictly FMA-off sparsity-bitmask-gated `out = mat^T * diag * mat` (or `mat^T * mat`
+/// when `diag` is `None`), tiled in `4×8` and `4×4` SIMD register blocks for
+/// `0 < cols <= 256` (MuJoCo `mju_sqrMatTD_impl` / `sqrMatTDTile4`,
+/// `engine_util_blas.c:1016-1263`).
+///
+/// When `fill_upper` is `false`, only the lower triangle (`r >= c`) is populated and the
+/// strictly-upper entries are guaranteed `0.0`; when `fill_upper` is `true`, the full
+/// symmetric `cols × cols` matrix is written.
+///
+/// # Panics
+/// Panics if `mat.len() != rows * cols`, `out.len() != cols * cols`, or
+/// `diag.is_some_and(|d| d.len() != rows)`.
+#[inline]
+pub fn sqr_mat_td_tile4_f64(
+    mat: &[f64],
+    diag: Option<&[f64]>,
+    rows: usize,
+    cols: usize,
+    fill_upper: bool,
+    out: &mut [f64],
+) {
+    sqr_mat_td_tile4_f64_with(mat, diag, rows, cols, fill_upper, out, wide4_ops());
+}
+
+/// [`sqr_mat_td_tile4_f64`] parameterized by an explicit [`Wide4Ops`] table.
+///
+/// # Panics
+/// Panics if `mat.len() != rows * cols`, `out.len() != cols * cols`, or
+/// `diag.is_some_and(|d| d.len() != rows)`.
+pub fn sqr_mat_td_tile4_f64_with(
+    mat: &[f64],
+    diag: Option<&[f64]>,
+    rows: usize,
+    cols: usize,
+    fill_upper: bool,
+    out: &mut [f64],
+    ops: &Wide4Ops,
+) {
+    assert_eq!(mat.len(), rows * cols, "sqr_mat_td_tile4_f64 mat length mismatch");
+    assert_eq!(out.len(), cols * cols, "sqr_mat_td_tile4_f64 out length mismatch");
+    if let Some(d) = diag {
+        assert_eq!(d.len(), rows, "sqr_mat_td_tile4_f64 diag length mismatch");
+    }
+
+    out.fill(0.0);
+    if rows == 0 || cols == 0 {
+        return;
+    }
+
+    if cols <= 256 {
+        let mut act_row = [0_usize; 64];
+        let mut act_dj = [0.0_f64; 64];
+        let mut act_gmask = [0_u64; 64];
+        let mut group_rows = [0_u64; 64];
+        let g_end = cols & !3;
+
+        let mut j = 0_usize;
+        while j < rows {
+            let mut nact = 0_usize;
+            let mut touched_g = 0_u64;
+            let mut touched_t = 0_u8;
+            let mut tail_rows = [0_u64; 3];
+
+            while j < rows && nact < 64 {
+                let dj = diag.map_or(1.0, |d| d[j]);
+                let row_off = j * cols;
+                j += 1;
+                if dj == 0.0 {
+                    continue;
+                }
+                let (gmask, tmask) = row_nonzero_group_mask_f64_with(&mat[row_off..(row_off + cols)], ops);
+                if gmask == 0 && tmask == 0 {
+                    continue;
+                }
+                act_row[nact] = row_off;
+                act_dj[nact] = dj;
+                act_gmask[nact] = gmask;
+
+                let rbit = 1_u64 << nact;
+                let mut nt = gmask & !touched_g;
+                while nt != 0 {
+                    group_rows[nt.trailing_zeros() as usize] = rbit;
+                    nt &= nt - 1;
+                }
+                let mut ex = gmask & touched_g;
+                while ex != 0 {
+                    group_rows[ex.trailing_zeros() as usize] |= rbit;
+                    ex &= ex - 1;
+                }
+                touched_g |= gmask;
+                touched_t |= tmask;
+                if tmask != 0 {
+                    if (tmask & 1) != 0 {
+                        tail_rows[0] |= rbit;
+                    }
+                    if (tmask & 2) != 0 {
+                        tail_rows[1] |= rbit;
+                    }
+                    if (tmask & 4) != 0 {
+                        tail_rows[2] |= rbit;
+                    }
+                }
+                nact += 1;
+            }
+
+            if nact == 0 {
+                break;
+            }
+
+            let mut gr = [0_usize; 64];
+            let mut gs = [[0.0_f64; 4]; 64];
+            let mut tg = touched_g;
+            while tg != 0 {
+                let gb = tg.trailing_zeros() as usize;
+                let g = gb << 2;
+                let mut ng = 0_usize;
+                let mut col_mask = 0_u64;
+                let mut rbits = group_rows[gb];
+                while rbits != 0 {
+                    let a = rbits.trailing_zeros() as usize;
+                    let row_off = act_row[a];
+                    gr[ng] = row_off;
+                    gs[ng] = (ops.mul_f64)(load4_slice(mat, row_off + g), [act_dj[a]; 4]);
+                    col_mask |= act_gmask[a];
+                    ng += 1;
+                    rbits &= rbits - 1;
+                }
+                sqr_mat_td_tile4_group(
+                    out,
+                    mat,
+                    cols,
+                    gb,
+                    &gr[..ng],
+                    &gs[..ng],
+                    col_mask,
+                    fill_upper,
+                    ops,
+                );
+                tg &= tg - 1;
+            }
+
+            let mut r_i = [0_usize; 64];
+            let mut s_i = [0.0_f64; 64];
+            for t in 0..(cols - g_end) {
+                if (touched_t & (1_u8 << t)) == 0 {
+                    continue;
+                }
+                let i = g_end + t;
+                let mut ni = 0_usize;
+                let mut col_mask = 0_u64;
+                let mut rbits = tail_rows[t];
+                while rbits != 0 {
+                    let a = rbits.trailing_zeros() as usize;
+                    let row_off = act_row[a];
+                    r_i[ni] = row_off;
+                    s_i[ni] = mat[row_off + i] * act_dj[a];
+                    col_mask |= act_gmask[a];
+                    ni += 1;
+                    rbits &= rbits - 1;
+                }
+                let res_off = i * cols;
+
+                let mut cm = col_mask;
+                while cm != 0 {
+                    let cb = cm.trailing_zeros() as usize;
+                    let c = cb << 2;
+                    if ((cm >> cb) & 2) != 0 {
+                        let mut a0 = load4_slice(out, res_off + c);
+                        let mut a1 = load4_slice(out, res_off + c + 4);
+                        for k in 0..ni {
+                            let rk = r_i[k] + c;
+                            let sv = [s_i[k]; 4];
+                            a0 = (ops.mul_add_nofma_f64)(load4_slice(mat, rk), sv, a0);
+                            a1 = (ops.mul_add_nofma_f64)(load4_slice(mat, rk + 4), sv, a1);
+                        }
+                        store4_slice(out, res_off + c, a0);
+                        store4_slice(out, res_off + c + 4, a1);
+                        cm &= !(3_u64 << cb);
+                    } else {
+                        let mut a0 = load4_slice(out, res_off + c);
+                        for k in 0..ni {
+                            let sv = [s_i[k]; 4];
+                            a0 = (ops.mul_add_nofma_f64)(load4_slice(mat, r_i[k] + c), sv, a0);
+                        }
+                        store4_slice(out, res_off + c, a0);
+                        cm &= cm - 1;
+                    }
+                }
+
+                for c in 0..=t {
+                    let mut a0 = out[res_off + g_end + c];
+                    for k in 0..ni {
+                        a0 += mat[r_i[k] + g_end + c] * s_i[k];
+                    }
+                    out[res_off + g_end + c] = a0;
+                }
+            }
+        }
+    } else {
+        for j in 0..rows {
+            let dj = diag.map_or(1.0, |d| d[j]);
+            if dj == 0.0 {
+                continue;
+            }
+            let row = &mat[(j * cols)..((j + 1) * cols)];
+            for i in 0..cols {
+                let tmp = row[i];
+                if tmp != 0.0 {
+                    let s = tmp * dj;
+                    let dst_off = i * cols;
+                    for c in 0..=i {
+                        out[dst_off + c] += row[c] * s;
+                    }
+                }
+            }
+        }
+    }
+
+    if fill_upper {
+        for i in 0..cols {
+            for j in (i + 1)..cols {
+                out[i * cols + j] = out[j * cols + i];
+            }
+        }
+    }
+}

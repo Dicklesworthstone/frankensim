@@ -52,6 +52,11 @@ pub use interop::{InteropError, WEIGHT_KEY, csr_to_graph_snapshot, graph_snapsho
 #[cfg(feature = "fnp-interop")]
 pub use interop_fnp::{FnpInteropError, csr_to_dense_array, dense_array_to_csr};
 pub use ordering_nd::{NdOptions, NdOrdering, SeparatorTree, nd_order, nd_order_with_coordinates};
+pub use ops::{
+    compute_csr_row_supernodes, dot_sparse_nofma, dot_sparse_x2, dot_sparse_x3,
+    permute_csr_cols_two_pass, permute_lower_csr_two_pass, permute_symmetric_lower_csr,
+    spmv_supernode_nofma,
+};
 pub use perf::{CsrCompact, TripletBand, assemble_banded_tiles};
 pub use sell::{Sell, SellError};
 
@@ -338,6 +343,24 @@ impl Csr {
     #[must_use]
     pub fn nnz(&self) -> usize {
         self.vals.len()
+    }
+
+    /// CSR row offset slice (`len == nrows() + 1`).
+    #[must_use]
+    pub fn row_ptr(&self) -> &[usize] {
+        &self.row_ptr
+    }
+
+    /// CSR column index slice (`len == nnz()`, strictly ascending per row).
+    #[must_use]
+    pub fn col_idx(&self) -> &[usize] {
+        &self.col_idx
+    }
+
+    /// CSR nonzero value slice (`len == nnz()`).
+    #[must_use]
+    pub fn values(&self) -> &[f64] {
+        &self.vals
     }
 
     /// One row's (columns, values) — also the graph neighbor view (CSR IS

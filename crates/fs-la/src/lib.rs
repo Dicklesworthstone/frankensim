@@ -8,6 +8,8 @@
 pub mod batched;
 /// Band-plus-dense-border symmetric positive-definite Cholesky factorization.
 pub mod band_chol;
+/// Sparse-tile reverse block Cholesky and augmented-border fused factorize+solve kernels.
+pub mod block_cholesky;
 pub mod batched_f32;
 pub mod canonical_check;
 pub mod canonical_qr;

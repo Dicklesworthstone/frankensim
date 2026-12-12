@@ -3398,6 +3398,8 @@ pub struct CoupledIslandStepReceipt {
     pub qacc_smooth_skipped_islands: usize,
     /// Representative `can_skip_qacc_smooth` audit verdict for the step.
     pub skip_reason: QaccSmoothSkipReason,
+    /// Active 3-mode `mj_effSkipQaccSmooth` (`64e3f33`) execution mode for the step.
+    pub skip_mode: QaccSmoothSkipMode,
 }
 
 impl Default for CoupledIslandStepReceipt {
@@ -3408,6 +3410,7 @@ impl Default for CoupledIslandStepReceipt {
             unconstrained_awake_trees: 0,
             qacc_smooth_skipped_islands: 0,
             skip_reason: QaccSmoothSkipReason::WarmstartUnavailable,
+            skip_mode: QaccSmoothSkipMode::Full,
         }
     }
 }
@@ -3557,7 +3560,10 @@ pub fn step_discrete_metric_coupled_islands_into(
             ipc_enabled: false,
             max_iterations: solver_max_iter,
             num_constraints: total_items,
-            dual_noslip_enabled: false,
+            dual_noslip_enabled: matches!(
+                solver,
+                CoupledConeIslandSolver::DualPgs(c) if c.noslip_iterations > 0
+            ),
             flex_bodies: &[],
             nv_total: nv,
             nv_awake: nv_awake_global,
@@ -3605,6 +3611,11 @@ pub fn step_discrete_metric_coupled_islands_into(
             unconstrained_awake_trees: 0,
             qacc_smooth_skipped_islands: usize::from(sol.receipt.qacc_smooth_skipped),
             skip_reason,
+            skip_mode: if sol.receipt.qacc_smooth_skipped {
+                QaccSmoothSkipMode::SkipAll
+            } else {
+                QaccSmoothSkipMode::Full
+            },
         };
         let receipt = finalize_coupled_cone_step(
             model,
@@ -3740,39 +3751,60 @@ pub fn step_discrete_metric_coupled_islands_into(
     let mut global_contact_forces = vec![[0.0_f64; 6]; nc];
     let mut global_contact_states = vec![ConstraintState::Satisfied; nc];
 
-    // 1. Directly solve unconstrained awake trees (exact block Cholesky, zero constraint overhead).
-    for &tid in &unconstrained_trees {
-        let range = ranges[tid];
-        let nv_t = range.dof_count;
-        let d0 = range.dof_start;
-        let mut m_t = vec![0.0_f64; nv_t * nv_t];
-        let mut a_t = vec![0.0_f64; nv_t * nv_t];
-        for r in 0..nv_t {
-            let gr = d0 + r;
-            for c in 0..nv_t {
-                let gc = d0 + c;
-                m_t[r * nv_t + c] = mass_dense[gr * nv + gc];
-                a_t[r * nv_t + c] = add_dense[gr * nv + gc];
+    // 1. Directly solve unconstrained awake trees.
+    //    MuJoCo 64e3f33 Mode 2 (`mj_effSolveUnconstrained`): when the tree-sparse
+    //    effective-metric backbone covers every unconstrained awake tree, factor and
+    //    solve them in one O(nnz) masked qLD pass instead of O(nv_t^3) dense Cholesky.
+    let mut unconstrained_solved_via_backbone = false;
+    if !unconstrained_trees.is_empty() {
+        if backend == FactorBackend::TreeSparseLdlt {
+            let mut uncon_mask = vec![false; nv];
+            for &tid in &unconstrained_trees {
+                let range = ranges[tid];
+                for slot in &mut uncon_mask[range.dof_start..(range.dof_start + range.dof_count)] {
+                    *slot = true;
+                }
+            }
+            ws.metric_factor
+                .factor_into_masked(&ws.metric_sparse, &uncon_mask)?;
+            ws.metric_factor
+                .solve_into_masked(&ws.rhs_eff, &uncon_mask, &mut global_qacc)?;
+            unconstrained_solved_via_backbone = true;
+        } else {
+            for &tid in &unconstrained_trees {
+                let range = ranges[tid];
+                let nv_t = range.dof_count;
+                let d0 = range.dof_start;
+                let mut m_t = vec![0.0_f64; nv_t * nv_t];
+                let mut a_t = vec![0.0_f64; nv_t * nv_t];
+                for r in 0..nv_t {
+                    let gr = d0 + r;
+                    for c in 0..nv_t {
+                        let gc = d0 + c;
+                        m_t[r * nv_t + c] = mass_dense[gr * nv + gc];
+                        a_t[r * nv_t + c] = add_dense[gr * nv + gc];
+                    }
+                }
+                let prob_t = PrimalProblem {
+                    nv: nv_t,
+                    mass_matrix: &m_t,
+                    metric_addition: Some(&a_t),
+                    qfrc_smooth: &ws.rhs_eff[d0..d0 + nv_t],
+                    initial_qacc: None,
+                    equalities: &[],
+                    friction_loss: &[],
+                    contacts: &[],
+                };
+                solve_primal_proximal_into(
+                    &prob_t,
+                    PrimalSolverConfig::default(),
+                    &mut ws.primal_ws,
+                    &mut ws.primal_sol_tmp,
+                )
+                .map_err(DiscreteMetricError::PrimalSolver)?;
+                global_qacc[d0..d0 + nv_t].copy_from_slice(&ws.primal_sol_tmp.qacc);
             }
         }
-        let prob_t = PrimalProblem {
-            nv: nv_t,
-            mass_matrix: &m_t,
-            metric_addition: Some(&a_t),
-            qfrc_smooth: &ws.rhs_eff[d0..d0 + nv_t],
-            initial_qacc: None,
-            equalities: &[],
-            friction_loss: &[],
-            contacts: &[],
-        };
-        solve_primal_proximal_into(
-            &prob_t,
-            PrimalSolverConfig::default(),
-            &mut ws.primal_ws,
-            &mut ws.primal_sol_tmp,
-        )
-        .map_err(DiscreteMetricError::PrimalSolver)?;
-        global_qacc[d0..d0 + nv_t].copy_from_slice(&ws.primal_sol_tmp.qacc);
     }
 
     struct IslandOut {
@@ -3899,7 +3931,10 @@ pub fn step_discrete_metric_coupled_islands_into(
                     ipc_enabled: false,
                     max_iterations: solver_max_iter,
                     num_constraints: isl_items,
-                    dual_noslip_enabled: false,
+                    dual_noslip_enabled: matches!(
+                solver,
+                CoupledConeIslandSolver::DualPgs(c) if c.noslip_iterations > 0
+            ),
                     flex_bodies: &[],
                     nv_total: nv_k,
                     nv_awake: awake_k,
@@ -4051,6 +4086,7 @@ pub fn step_discrete_metric_coupled_islands_into(
                     acc.converged &= pgs_k.converged;
                     acc.final_improvement = acc.final_improvement.max(pgs_k.final_improvement);
                     acc.final_dual_cost += pgs_k.final_dual_cost;
+                    acc.noslip_iterations = acc.noslip_iterations.max(pgs_k.noslip_iterations);
                 }
             }
         }
@@ -4087,12 +4123,22 @@ pub fn step_discrete_metric_coupled_islands_into(
         qpos_next,
         qvel_next,
     )?;
+    let skip_mode = if qacc_smooth_skipped_islands == 0 {
+        QaccSmoothSkipMode::Full
+    } else if unconstrained_trees.is_empty() && qacc_smooth_skipped_islands == nisland {
+        QaccSmoothSkipMode::SkipAll
+    } else if unconstrained_solved_via_backbone || !unconstrained_trees.is_empty() {
+        QaccSmoothSkipMode::SkipConstrainedSolveUnconstrained
+    } else {
+        QaccSmoothSkipMode::SkipAll
+    };
     let island_rec = CoupledIslandStepReceipt {
         island_count: nisland,
         threads_used,
         unconstrained_awake_trees: unconstrained_trees.len(),
         qacc_smooth_skipped_islands,
         skip_reason: rep_skip_reason,
+        skip_mode,
     };
     Ok((receipt, sol, merged_pgs, island_rec))
 }
@@ -5898,6 +5944,355 @@ pub fn can_skip_qacc_smooth(query: &QaccSmoothSkipQuery<'_>) -> QaccSmoothSkipRe
         return QaccSmoothSkipReason::PartialSleepInMonolithicSolve;
     }
     QaccSmoothSkipReason::Eligible
+}
+
+/// Three-mode smooth-solve skip policy matching MuJoCo commit `64e3f33`
+/// (`mj_effSkipQaccSmooth`, `engine_metric.c:4677-4712`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QaccSmoothSkipMode {
+    /// Mode `0`: compute full `qacc_smooth` and `efc_b` (normal cost-guarded warmstart).
+    Full,
+    /// Mode `1`: skip `qacc_smooth` across all awake DoFs (every awake DoF is inside
+    /// a constrained island, or monolithic warmstarted solve).
+    SkipAll,
+    /// Mode `2`: skip `qacc_smooth` on constrained islands (`island_nefc > 0`) while
+    /// solving remaining awake unconstrained rigid-tree DoFs directly via the
+    /// tree-sparse `qLD` backbone (`mj_effSolveUnconstrained`).
+    SkipConstrainedSolveUnconstrained,
+}
+
+impl QaccSmoothSkipMode {
+    /// Returns `true` if constrained islands may skip `qacc_smooth` (Mode 1 or Mode 2).
+    #[must_use]
+    pub const fn skips_constrained_islands(self) -> bool {
+        matches!(self, Self::SkipAll | Self::SkipConstrainedSolveUnconstrained)
+    }
+}
+
+/// Evaluate MuJoCo commit `64e3f33`'s 3-mode `mj_effSkipQaccSmooth` policy.
+///
+/// When `can_skip_qacc_smooth(query)` returns [`QaccSmoothSkipReason::Eligible`],
+/// selects [`QaccSmoothSkipMode::SkipAll`]. When the only refusal is
+/// [`QaccSmoothSkipReason::UnconstrainedOrUncoveredIslandDofs`] and every awake
+/// unconstrained DoF is strictly governed by the tree-sparse `qLD` backbone
+/// (`unconstrained_backbone_only == true`, matching `effSkipUnconstrainedOK`),
+/// upgrades to [`QaccSmoothSkipMode::SkipConstrainedSolveUnconstrained`].
+#[must_use]
+pub fn select_qacc_smooth_skip_mode(
+    query: &QaccSmoothSkipQuery<'_>,
+    unconstrained_backbone_only: bool,
+) -> (QaccSmoothSkipMode, QaccSmoothSkipReason) {
+    let reason = can_skip_qacc_smooth(query);
+    match reason {
+        QaccSmoothSkipReason::Eligible => (QaccSmoothSkipMode::SkipAll, reason),
+        QaccSmoothSkipReason::UnconstrainedOrUncoveredIslandDofs if unconstrained_backbone_only => {
+            (QaccSmoothSkipMode::SkipConstrainedSolveUnconstrained, reason)
+        }
+        other => (QaccSmoothSkipMode::Full, other),
+    }
+}
+
+/// Maximum single rigid-tree DoF count eligible for dense folded block Cholesky
+/// in [`EffectiveFoldedPrecond`] (matching MuJoCo `effPrecFoldTreeBlocks` cap).
+pub const MAX_FOLDED_TREE_BLOCK_DOFS: usize = 64;
+
+/// Dense lower-triangular Cholesky block for a single touched uncovered rigid tree
+/// folded with `diag(J^T D J)` curvature (`mj_effPrecFold`, `engine_metric.c:4475-4575`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoldedTreeBlock {
+    /// Kinematic tree identifier in `ArticulatedModel`.
+    pub tree_id: usize,
+    /// Starting generalized DoF index of this contiguous tree.
+    pub dof_start: usize,
+    /// Number of DoFs in this tree (`<= MAX_FOLDED_TREE_BLOCK_DOFS`).
+    pub dof_count: usize,
+    /// Dense lower-triangular Cholesky factor `L` (`dof_count * dof_count`, row-major).
+    l_factor: Vec<f64>,
+}
+
+/// Hybrid folded CG preconditioner (`mj_effPrecFold` / `mj_effPrecBlocks`,
+/// MuJoCo `engine_metric.c:4475-4585`).
+///
+/// Folds passive-contact and constraint row curvature `diag(J^T D J)` (for every row
+/// with `D > 0`) into:
+/// 1. Inverted per-DoF diagonals `1 / (M_ii + efm_diag_i + K_ii + J'DJ_ii)` on
+///    `covered_dofs` (deformable flex triples / diagonal-covered DoFs), and
+/// 2. Compact per-tree Cholesky blocks `(M_tree + diag(efm_diag + J'DJ)) = L L^T`
+///    on touched uncovered awake rigid trees (`dof_count <= MAX_FOLDED_TREE_BLOCK_DOFS`),
+///    while leaving untouched rigid trees on the `O(nnz)` `qLD` [`TreeSparseFactor`]
+///    backbone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectiveFoldedPrecond {
+    nv: usize,
+    /// `true` for DoFs using the inverted folded diagonal (flex triples / diagonal-covered).
+    covered_mask: Vec<bool>,
+    /// `true` for DoFs belonging to a folded dense rigid-tree Cholesky block.
+    tree_block_mask: Vec<bool>,
+    /// `true` for DoFs solved via the pre-factored `qLD` tree-sparse backbone.
+    backbone_mask: Vec<bool>,
+    /// Inverted folded total diagonal `1 / diag` on `covered_mask` DoFs (`0.0` elsewhere).
+    folded_inv_diag: Vec<f64>,
+    /// Raw accumulated `diag(J^T D J) + passive_diag` curvature per DoF (diagnostic/twist reuse).
+    folded_curvature: Vec<f64>,
+    /// Factored dense Cholesky blocks for touched uncovered awake rigid trees.
+    tree_blocks: Vec<FoldedTreeBlock>,
+}
+
+impl EffectiveFoldedPrecond {
+    /// Total DoF dimension `nv`.
+    #[must_use]
+    pub const fn dof_count(&self) -> usize {
+        self.nv
+    }
+
+    /// Number of touched uncovered rigid trees folded into exact dense Cholesky blocks.
+    #[must_use]
+    pub fn folded_tree_block_count(&self) -> usize {
+        self.tree_blocks.len()
+    }
+
+    /// Per-DoF folded curvature `diag(J^T D J) + passive_contact_diag`.
+    #[must_use]
+    pub fn folded_curvature(&self) -> &[f64] {
+        &self.folded_curvature
+    }
+
+    /// Returns `true` if `dof` is preconditioned by a folded dense rigid-tree block.
+    #[must_use]
+    pub fn is_tree_block_dof(&self, dof: usize) -> bool {
+        self.tree_block_mask.get(dof).copied().unwrap_or(false)
+    }
+
+    /// Returns `true` if `dof` is preconditioned by the `qLD` tree-sparse backbone.
+    #[must_use]
+    pub fn is_backbone_dof(&self, dof: usize) -> bool {
+        self.backbone_mask.get(dof).copied().unwrap_or(false)
+    }
+
+    /// Apply the hybrid folded preconditioner `out = P^{-1} * rhs` without heap allocation.
+    ///
+    /// - Untouched rigid trees are solved via `ws.metric_factor.solve_into_masked` (`O(nnz)`).
+    /// - Touched uncovered rigid trees are solved via their exact folded Cholesky block `L L^T`.
+    /// - Covered flex/diagonal DoFs are scaled by `folded_inv_diag[i]`.
+    /// - Sleeping DoFs are zeroed.
+    ///
+    /// # Errors
+    /// Returns [`DiscreteMetricError::LengthMismatch`] on mismatched slices or
+    /// [`DiscreteMetricError::Articulated`] if `ws` has no factored tree backbone when needed.
+    pub fn apply_into(
+        &self,
+        ws: &DiscreteMetricWorkspace,
+        rhs: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), DiscreteMetricError> {
+        check_len_finite("folded_precond.rhs", rhs, self.nv)?;
+        check_len("folded_precond.out", out.len(), self.nv)?;
+
+        if self.backbone_mask.iter().any(|&b| b) {
+            ws.metric_factor
+                .solve_into_masked(rhs, &self.backbone_mask, out)?;
+        } else {
+            out.fill(0.0);
+        }
+
+        for i in 0..self.nv {
+            if self.covered_mask[i] {
+                out[i] = self.folded_inv_diag[i] * rhs[i];
+            }
+        }
+
+        for blk in &self.tree_blocks {
+            let n = blk.dof_count;
+            let d0 = blk.dof_start;
+            solve_cholesky_dense(n, &blk.l_factor, &rhs[d0..(d0 + n)], &mut out[d0..(d0 + n)]);
+        }
+
+        check_slice_finite("folded_precond.out", out)
+    }
+}
+
+/// Build an [`EffectiveFoldedPrecond`] (`mj_effPrecFold`, `engine_metric.c:4475-4575`)
+/// from a staged [`DiscreteMetricWorkspace`], optional passive-contact/stiffness
+/// diagonal `extra_diag`, `covered_dofs` mask, and sparse constraint rows
+/// `(efc_d, j_rows)`.
+///
+/// # Errors
+/// Returns [`DiscreteMetricError::LengthMismatch`] / [`DiscreteMetricError::NonFinite`]
+/// on invalid inputs or [`DiscreteMetricError::NotPositiveDefinite`] if a folded
+/// diagonal or tree block is not SPD.
+pub fn fold_effective_tree_precond(
+    model: &ArticulatedModel,
+    ws: &DiscreteMetricWorkspace,
+    covered_dofs: &[bool],
+    extra_diag: Option<&[f64]>,
+    efc_d: &[f64],
+    j_rows: &[(&[usize], &[f64])],
+) -> Result<EffectiveFoldedPrecond, DiscreteMetricError> {
+    let nv = model.dof_count();
+    check_len("covered_dofs", covered_dofs.len(), nv)?;
+    check_len("j_rows", j_rows.len(), efc_d.len())?;
+    if let Some(ed) = extra_diag {
+        check_len_finite("extra_diag", ed, nv)?;
+    }
+
+    let mut folded_curvature = vec![0.0_f64; nv];
+    if let Some(ed) = extra_diag {
+        for (dst, &v) in folded_curvature.iter_mut().zip(ed.iter()) {
+            if v > 0.0 {
+                *dst += v;
+            }
+        }
+    }
+
+    for (&d_val, &(cols, vals)) in efc_d.iter().zip(j_rows.iter()) {
+        if !(d_val.is_finite() && d_val >= 0.0) {
+            return Err(DiscreteMetricError::NonFinite {
+                field: "efc_d",
+                index: 0,
+            });
+        }
+        if d_val == 0.0 {
+            continue;
+        }
+        if cols.len() != vals.len() {
+            return Err(DiscreteMetricError::LengthMismatch {
+                field: "j_row",
+                expected: cols.len(),
+                actual: vals.len(),
+            });
+        }
+        for (&col, &jv) in cols.iter().zip(vals.iter()) {
+            if col >= nv {
+                return Err(DiscreteMetricError::IndexOutOfRange {
+                    field: "j_row.col",
+                    index: col,
+                    limit: nv,
+                });
+            }
+            if jv != 0.0 {
+                folded_curvature[col] += d_val * jv * jv;
+            }
+        }
+    }
+
+    let mut covered_mask = vec![false; nv];
+    let mut folded_inv_diag = vec![0.0_f64; nv];
+    let row_adr = ws.pattern.row_adr();
+    let row_nnz = ws.pattern.row_nnz();
+    let col_ind = ws.pattern.col_ind();
+    let metric_vals = ws.metric_sparse.values();
+
+    for i in 0..nv {
+        if covered_dofs[i] && ws.dof_awake[i] {
+            let diag_slot = row_adr[i] + row_nnz[i] - 1;
+            let total_diag = metric_vals[diag_slot] + folded_curvature[i];
+            if !(total_diag.is_finite() && total_diag > 1.0e-15) {
+                return Err(DiscreteMetricError::NotPositiveDefinite {
+                    index: i,
+                    pivot: total_diag,
+                });
+            }
+            covered_mask[i] = true;
+            folded_inv_diag[i] = 1.0 / total_diag;
+        }
+    }
+
+    let ranges: &[TreeDofRange] = ws.tree_dof_ranges.as_deref().unwrap_or(&[]);
+    let mut tree_block_mask = vec![false; nv];
+    let mut backbone_mask = vec![false; nv];
+    let mut tree_blocks = Vec::new();
+    let mut dense_buf = Vec::new();
+
+    if ranges.is_empty() {
+        for i in 0..nv {
+            if !covered_mask[i] && ws.dof_awake[i] {
+                if folded_curvature[i] > 0.0 {
+                    let diag_slot = row_adr[i] + row_nnz[i] - 1;
+                    let total_diag = metric_vals[diag_slot] + folded_curvature[i];
+                    if !(total_diag.is_finite() && total_diag > 1.0e-15) {
+                        return Err(DiscreteMetricError::NotPositiveDefinite {
+                            index: i,
+                            pivot: total_diag,
+                        });
+                    }
+                    covered_mask[i] = true;
+                    folded_inv_diag[i] = 1.0 / total_diag;
+                } else {
+                    backbone_mask[i] = true;
+                }
+            }
+        }
+    }
+
+    for (tid, range) in ranges.iter().enumerate() {
+        let d0 = range.dof_start;
+        let n = range.dof_count;
+        if n == 0 || !ws.tree_eff_awake[tid] {
+            continue;
+        }
+        let any_covered = (d0..(d0 + n)).any(|i| covered_mask[i]);
+        let any_touched = (d0..(d0 + n)).any(|i| folded_curvature[i] > 0.0);
+        if !any_covered && any_touched && n <= MAX_FOLDED_TREE_BLOCK_DOFS {
+            dense_buf.clear();
+            dense_buf.resize(n * n, 0.0);
+            for lr in 0..n {
+                let gr = d0 + lr;
+                let start = row_adr[gr];
+                let end = start + row_nnz[gr];
+                for slot in start..end {
+                    let gc = col_ind[slot];
+                    if gc >= d0 && gc < d0 + n {
+                        let lc = gc - d0;
+                        let v = metric_vals[slot];
+                        dense_buf[lr * n + lc] = v;
+                        dense_buf[lc * n + lr] = v;
+                    }
+                }
+                dense_buf[lr * n + lr] += folded_curvature[gr];
+            }
+            let mut l_factor = vec![0.0_f64; n * n];
+            factor_cholesky_dense(n, &dense_buf, &mut l_factor)?;
+            for i in d0..(d0 + n) {
+                tree_block_mask[i] = true;
+            }
+            tree_blocks.push(FoldedTreeBlock {
+                tree_id: tid,
+                dof_start: d0,
+                dof_count: n,
+                l_factor,
+            });
+        } else if !any_covered {
+            for i in d0..(d0 + n) {
+                backbone_mask[i] = true;
+            }
+        } else {
+            // Mixed tree: uncovered DoFs fall back to inverted folded diagonal.
+            for i in d0..(d0 + n) {
+                if !covered_mask[i] {
+                    let diag_slot = row_adr[i] + row_nnz[i] - 1;
+                    let total_diag = metric_vals[diag_slot] + folded_curvature[i];
+                    if !(total_diag.is_finite() && total_diag > 1.0e-15) {
+                        return Err(DiscreteMetricError::NotPositiveDefinite {
+                            index: i,
+                            pivot: total_diag,
+                        });
+                    }
+                    covered_mask[i] = true;
+                    folded_inv_diag[i] = 1.0 / total_diag;
+                }
+            }
+        }
+    }
+
+    Ok(EffectiveFoldedPrecond {
+        nv,
+        covered_mask,
+        tree_block_mask,
+        backbone_mask,
+        folded_inv_diag,
+        folded_curvature,
+        tree_blocks,
+    })
 }
 
 /// Reusable zero-allocation scratch for full unsymmetric velocity-implicit

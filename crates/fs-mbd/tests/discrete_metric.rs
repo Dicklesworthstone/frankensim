@@ -3126,3 +3126,279 @@ fn parallel_islands_merges_cross_tree_tendons_and_honors_cx_cancellation() {
     });
     assert!(matches!(err, DiscreteMetricError::Cancelled));
 }
+
+#[test]
+fn o5_three_mode_qacc_smooth_skip_and_folded_tree_precond() {
+    use fs_alloc::{ArenaConfig, ArenaPool};
+    use fs_contact::primal_proximal::{
+        ConeEncoding, ContactDim, PrimalContact, PrimalSolverConfig, PrimalSolverMode,
+    };
+    use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+    use fs_mbd::articulated::discrete_metric::{
+        CoupledConeIslandSolver, DiscreteMetricInputs, DiscreteMetricWorkspace, PrimalSolveFlavor,
+        QaccSmoothSkipMode, QaccSmoothSkipQuery, QaccSmoothSkipReason,
+        fold_effective_tree_precond, select_qacc_smooth_skip_mode,
+        step_discrete_metric_coupled_islands_into,
+    };
+    use fs_mbd::articulated::parallel_islands::ParallelIslandConfig;
+
+    // 1. Unit check of 3-mode `select_qacc_smooth_skip_mode` (MuJoCo 64e3f33).
+    let mixed_query = QaccSmoothSkipQuery {
+        effective_metric_active: true,
+        solver: PrimalSolveFlavor::Newton,
+        warmstart_enabled: true,
+        has_warmstart_vector: true,
+        ipc_enabled: false,
+        max_iterations: 50,
+        num_constraints: 2,
+        dual_noslip_enabled: false,
+        flex_bodies: &[],
+        nv_total: 4,
+        nv_awake: 4,
+        sleep_enabled: false,
+        island_dof_count: 2,
+        island_constraint_counts: &[2],
+        cg_monolithic: false,
+    };
+    assert_eq!(
+        select_qacc_smooth_skip_mode(&mixed_query, true),
+        (
+            QaccSmoothSkipMode::SkipConstrainedSolveUnconstrained,
+            QaccSmoothSkipReason::UnconstrainedOrUncoveredIslandDofs
+        )
+    );
+    assert_eq!(
+        select_qacc_smooth_skip_mode(&mixed_query, false),
+        (
+            QaccSmoothSkipMode::Full,
+            QaccSmoothSkipReason::UnconstrainedOrUncoveredIslandDofs
+        )
+    );
+    let all_covered_query = QaccSmoothSkipQuery {
+        island_dof_count: 4,
+        ..mixed_query
+    };
+    assert_eq!(
+        select_qacc_smooth_skip_mode(&all_covered_query, true),
+        (QaccSmoothSkipMode::SkipAll, QaccSmoothSkipReason::Eligible)
+    );
+
+    // 2. Mixed 4-tree scene: 2 grounded constrained trees + 2 free unconstrained awake trees.
+    let mut links = Vec::with_capacity(4);
+    for k in 0..4 {
+        links.push(Link::new(
+            format!("body_{k}"),
+            None,
+            se3_translate((k as f64) * 2.0, 0.0, 0.0),
+            JointModel::prismatic(Vec3::new(0.0, 0.0, 1.0), None).expect("z prismatic"),
+            SpatialInertia::new(
+                1.5 + 0.3 * (k as f64),
+                zero_vec3(),
+                diag_mat3(0.2, 0.2, 0.2),
+            )
+            .expect("inertia"),
+        ));
+    }
+    let model = ArticulatedModel::new(links).expect("4-tree model");
+    let mut art_ws = ArticulatedWorkspace::new(&model);
+    let mut ws = DiscreteMetricWorkspace::new(&model, 8).expect("metric ws");
+
+    let q0 = [0.0, 0.0, 0.5, 0.8];
+    let v0 = [-0.4, -0.6, -1.2, 0.7];
+    let qfrc_applied = [-15.0, -18.0, -14.7, -19.6];
+    let zero_v = [0.0; 4];
+    let kp = [5.0, 4.0, 2.0, 1.0];
+    let kd = [0.4, 0.3, 0.2, 0.1];
+    let inputs = DiscreteMetricInputs {
+        timestep: 0.01,
+        integrator: ArticulatedIntegrator::DiscreteMetric,
+        qfrc_applied: &qfrc_applied,
+        qfrc_bias: &zero_v,
+        qfrc_passive_other: &zero_v,
+        qfrc_act_other: &zero_v,
+        passive_stiffness: &kp,
+        passive_displacement: &q0,
+        passive_damping: &kd,
+        act_stiffness: &zero_v,
+        act_displacement: &zero_v,
+        act_damping: &zero_v,
+        cross_couplings: &[],
+        constraints: &[],
+        tree_awake: None,
+        refsafe_enabled: true,
+        constraint_tolerance: 1.0e-12,
+    };
+
+    // Only trees 0 and 1 have ground contacts; trees 2 and 3 are completely unconstrained!
+    let mut j0 = vec![0.0; 12];
+    j0[0] = 1.0;
+    let mut j1 = vec![0.0; 12];
+    j1[1] = 1.0;
+    let contacts = vec![
+        PrimalContact {
+            dim: ContactDim::Slide3,
+            encoding: ConeEncoding::Elliptic,
+            friction: [0.5, 0.5, 0.005, 0.0001, 0.0001],
+            normal_compliance: 1.0e-3,
+            impratio: 1.0,
+            jacobian: j0,
+            aref: [0.0; 6],
+            adhesion: 0.0,
+        },
+        PrimalContact {
+            dim: ContactDim::Slide3,
+            encoding: ConeEncoding::Elliptic,
+            friction: [0.5, 0.5, 0.005, 0.0001, 0.0001],
+            normal_compliance: 1.0e-3,
+            impratio: 1.0,
+            jacobian: j1,
+            aref: [0.0; 6],
+            adhesion: 0.0,
+        },
+    ];
+    let warmstart = [0.5, 0.3, -9.8, -9.8];
+    let solver = CoupledConeIslandSolver::Primal(PrimalSolverConfig {
+        mode: PrimalSolverMode::Newton,
+        tolerance: 1.0e-12,
+        ..Default::default()
+    });
+    let pool = ArenaPool::new(ArenaConfig::default());
+    let gate = CancelGate::new_clock_free();
+    let (mut q_full, mut v_full) = ([0.0; 4], [0.0; 4]);
+    let (mut q_skip, mut v_skip) = ([0.0; 4], [0.0; 4]);
+
+    let (_, _, _, rec_skip) = pool.scope(|arena| {
+        let cx = Cx::new(
+            &gate,
+            arena,
+            StreamKey {
+                seed: 5,
+                kernel_id: 5,
+                tile: 0,
+                iteration: 0,
+            },
+            Budget::unlimited(),
+            ExecMode::Deterministic,
+        );
+        let _ = step_discrete_metric_coupled_islands_into(
+            &model,
+            &q0,
+            &v0,
+            &inputs,
+            &[],
+            &[],
+            &contacts,
+            solver,
+            Some(&warmstart),
+            None,
+            true,
+            ParallelIslandConfig::with_threads(2),
+            false,
+            &cx,
+            &mut art_ws,
+            &mut ws,
+            &mut q_full,
+            &mut v_full,
+        )
+        .expect("full step");
+        step_discrete_metric_coupled_islands_into(
+            &model,
+            &q0,
+            &v0,
+            &inputs,
+            &[],
+            &[],
+            &contacts,
+            solver,
+            Some(&warmstart),
+            None,
+            true,
+            ParallelIslandConfig::with_threads(2),
+            true,
+            &cx,
+            &mut art_ws,
+            &mut ws,
+            &mut q_skip,
+            &mut v_skip,
+        )
+        .expect("skip step")
+    });
+
+    assert_eq!(rec_skip.island_count, 2);
+    assert_eq!(rec_skip.unconstrained_awake_trees, 2);
+    assert_eq!(rec_skip.qacc_smooth_skipped_islands, 2);
+    assert_eq!(
+        rec_skip.skip_mode,
+        QaccSmoothSkipMode::SkipConstrainedSolveUnconstrained
+    );
+    for i in 0..4 {
+        assert!(
+            (q_full[i] - q_skip[i]).abs() < 1.0e-12,
+            "q[{i}] full={} skip={}",
+            q_full[i],
+            q_skip[i]
+        );
+        assert!(
+            (v_full[i] - v_skip[i]).abs() < 1.0e-11,
+            "v[{i}] full={} skip={}",
+            v_full[i],
+            v_skip[i]
+        );
+    }
+
+    // 3. Test `fold_effective_tree_precond` (`mj_effPrecFold`):
+    //    tree 0: touched uncovered rigid tree (folded Cholesky block)
+    //    tree 1: covered flex-like DoF (folded 1 / total_diag)
+    //    trees 2, 3: untouched rigid trees (qLD tree-sparse backbone)
+    crba_into(&model, &q0, &mut art_ws, ws.raw_mass_mut()).expect("crba");
+    ws.stage_position(0.01, ArticulatedIntegrator::DiscreteMetric, &kp)
+        .expect("stage_position");
+    ws.stage_velocity(&v0, &kp, &q0, &kd, &zero_v, &[])
+        .expect("stage_velocity");
+    ws.stage_actuation(
+        &q0,
+        &v0,
+        &zero_v,
+        &zero_v,
+        &zero_v,
+        &zero_v,
+        &[],
+        &[],
+        None,
+        model.tree_count(),
+        true,
+    )
+    .expect("stage_actuation");
+
+    let covered = [false, true, false, false];
+    let efc_d = [1000.0, 2500.0];
+    let j_rows: &[(&[usize], &[f64])] = &[(&[0], &[1.0]), (&[1], &[1.0])];
+    let precond = fold_effective_tree_precond(&model, &ws, &covered, None, &efc_d, j_rows)
+        .expect("fold precond");
+    assert_eq!(precond.folded_tree_block_count(), 1);
+    assert!(precond.is_tree_block_dof(0));
+    assert!(!precond.is_backbone_dof(0));
+    assert!(!precond.is_backbone_dof(1));
+    assert!(precond.is_backbone_dof(2));
+    assert!(precond.is_backbone_dof(3));
+
+    let rhs = [10.0, -25.0, 4.0, -7.0];
+    let mut out = [0.0; 4];
+    precond
+        .apply_into(&ws, &rhs, &mut out)
+        .expect("apply folded precond");
+
+    // Verify exact inverse action on each partition!
+    let mut m_diag = [0.0; 4];
+    for i in 0..4 {
+        let mut e = [0.0; 4];
+        let mut me = [0.0; 4];
+        e[i] = 1.0;
+        ws.mul_effective_metric_into(&e, &mut me).expect("mul");
+        m_diag[i] = me[i];
+    }
+    assert!((out[0] - rhs[0] / (m_diag[0] + 1000.0)).abs() < 1.0e-14);
+    assert!((out[1] - rhs[1] / (m_diag[1] + 2500.0)).abs() < 1.0e-14);
+    assert!((out[2] - rhs[2] / m_diag[2]).abs() < 1.0e-14);
+    assert!((out[3] - rhs[3] / m_diag[3]).abs() < 1.0e-14);
+}

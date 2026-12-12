@@ -1965,3 +1965,263 @@ fn primal_proximal_workspace_matches_0_ulp_and_reuses_capacity() {
     assert_eq!(sol_ws.qacc.capacity(), cap_qacc);
     assert_eq!(sol_ws.efc_force.capacity(), cap_efc);
 }
+
+#[test]
+fn o5_sparse_amd_reorder_cuts_fill_in_and_matches_dense_newton() {
+    // Arrow/star topology with the hub placed at the highest DOF index (nv - 1):
+    // under natural reverse Cholesky (eliminating nv - 1 first), eliminating the hub
+    // first creates dense fill-in across all 23 leaves (nnz(L) = 24*25/2 = 300).
+    // Fill-reducing AMD moves the hub to index 0 (eliminated last in reverse Cholesky),
+    // achieving zero fill-in (nnz(L) = 24 + 23 = 47, > 6x reduction!).
+    let nv = 24_usize;
+    let hub = nv - 1;
+    let mut mass = vec![0.0_f64; nv * nv];
+    for i in 0..nv {
+        mass[i * nv + i] = 4.0 + 0.1 * (i as f64);
+    }
+    for leaf in 0..hub {
+        let off = 0.08 * if leaf % 2 == 0 { 1.0 } else { -1.0 };
+        mass[hub * nv + leaf] = off;
+        mass[leaf * nv + hub] = off;
+    }
+    let qfrc: Vec<f64> = (0..nv)
+        .map(|i| -2.5 + 0.4 * ((i % 7) as f64) - 0.15 * (i as f64))
+        .collect();
+
+    // Add 3D elliptic frictional contacts on several leaves + 2 equalities touching hub.
+    let mut contacts = Vec::new();
+    for &leaf in &[0_usize, 5, 11, 17] {
+        let mut j = vec![0.0_f64; 3 * nv];
+        j[leaf] = 1.0;
+        j[nv + leaf] = 0.25;
+        j[nv + (leaf + 1)] = 0.9;
+        j[2 * nv + (leaf + 2)] = 1.0;
+        contacts.push(PrimalContact {
+            dim: ContactDim::Slide3,
+            encoding: ConeEncoding::Elliptic,
+            friction: [0.45, 0.45, 0.005, 0.0001, 0.0001],
+            normal_compliance: 1.0e-3,
+            impratio: 1.0,
+            jacobian: j,
+            aref: [0.35, -0.8, 0.4, 0.0, 0.0, 0.0],
+            adhesion: 0.0,
+        });
+    }
+    let mut eq_j0 = vec![0.0_f64; nv];
+    eq_j0[hub] = 1.0;
+    eq_j0[3] = -0.5;
+    let equalities = vec![EqualityRow {
+        jacobian: eq_j0,
+        aref: 0.2,
+        compliance: 2.0e-3,
+    }];
+
+    let prob = PrimalProblem {
+        nv,
+        mass_matrix: &mass,
+        metric_addition: None,
+        qfrc_smooth: &qfrc,
+        initial_qacc: None,
+        equalities: &equalities,
+        friction_loss: &[],
+        contacts: &contacts,
+    };
+
+    let cfg_dense = PrimalSolverConfig {
+        backend: HessianBackend::Dense,
+        tolerance: 1.0e-12,
+        ..Default::default()
+    };
+    let cfg_sparse = PrimalSolverConfig {
+        backend: HessianBackend::Sparse,
+        tolerance: 1.0e-12,
+        ..Default::default()
+    };
+
+    let sol_dense = solve_primal_proximal(&prob, cfg_dense).expect("dense newton");
+    let sol_sparse = solve_primal_proximal(&prob, cfg_sparse).expect("sparse newton");
+
+    assert!(sol_dense.receipt.converged);
+    assert!(sol_sparse.receipt.converged);
+    assert!(
+        sol_sparse.receipt.sparse_reordered,
+        "expected AMD reorder to activate on hub-last arrow topology"
+    );
+    assert!(
+        sol_sparse.receipt.sparse_nnz_l * 2 <= sol_sparse.receipt.sparse_nat_nnz_l,
+        "expected >= 2x nnz(L) fill-in reduction: reordered={} natural={}",
+        sol_sparse.receipt.sparse_nnz_l,
+        sol_sparse.receipt.sparse_nat_nnz_l
+    );
+    for i in 0..nv {
+        assert!(
+            (sol_dense.qacc[i] - sol_sparse.qacc[i]).abs() < 1.0e-11,
+            "qacc[{i}] dense={} sparse={}",
+            sol_dense.qacc[i],
+            sol_sparse.qacc[i]
+        );
+    }
+    for (r, (&fd, &fs)) in sol_dense
+        .efc_force
+        .iter()
+        .zip(sol_sparse.efc_force.iter())
+        .enumerate()
+    {
+        assert!(
+            (fd - fs).abs() < 1.0e-10,
+            "efc_force[{r}] dense={fd} sparse={fs}"
+        );
+    }
+}
+
+#[test]
+fn p4_dual_noslip_eliminates_incline_creep_with_zero_normal_dilation() {
+    use fs_contact::primal_proximal::{PgsNesterovConfig, solve_dual_pgs_nesterov};
+
+    // 1. Single-step check on BOTH elliptic & pyramidal 25° incline (mu = 0.6 > tan(25°) = 0.4663):
+    //    Dual PGS with soft compliance R_t > 0 leaves compliant tangential slip acceleration;
+    //    NoSlip holds normal force f_n strictly invariant (zero normal dilation) and drives
+    //    tangential slip acceleration a_t to ~0!
+    let theta = 25.0_f64.to_radians();
+    let mass = 2.0_f64;
+    let g = 9.81_f64;
+    let mu = 0.6_f64;
+    let fn_grav = mass * g * theta.cos();
+    let ft_grav = mass * g * theta.sin();
+    let m_mat = [mass, 0.0, 0.0, 0.0, mass, 0.0, 0.0, 0.0, mass];
+    let j_id = vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+    // Note: in a 4-edge 3D pyramidal cone, pair 0 carries f0+f1 = 2*mid_0 <= 0.5*f_N when
+    // all edges are active, so interior static hold requires 0.5*mu > tan(25°) = 0.4663 (mu = 1.0),
+    // whereas the exact elliptic cone holds any mu > tan(25°) (mu = 0.6).
+    for (encoding, mu_case, normal_compliance) in [
+        (ConeEncoding::Elliptic, mu, 0.05_f64),
+        (ConeEncoding::Pyramidal, 1.0_f64, 0.05_f64),
+    ] {
+        let dt = 0.01_f64;
+        let mut x_plain = [0.0_f64; 3];
+        let mut v_plain = [0.0_f64; 3];
+        let mut x_noslip = [0.0_f64; 3];
+        let mut v_noslip = [0.0_f64; 3];
+
+        let cfg_plain = PgsNesterovConfig {
+            max_iterations: 400,
+            tolerance: 1.0e-13,
+            noslip_iterations: 0,
+            ..PgsNesterovConfig::default()
+        };
+        let cfg_noslip = PgsNesterovConfig {
+            max_iterations: 400,
+            tolerance: 1.0e-13,
+            noslip_iterations: 8,
+            noslip_tolerance: 1.0e-13,
+            ..PgsNesterovConfig::default()
+        };
+
+        // First verify exact zero normal-force change on step 0.
+        let con0 = PrimalContact {
+            dim: ContactDim::Slide3,
+            encoding,
+            friction: [mu_case, mu_case, 0.005, 1.0e-4, 1.0e-4],
+            normal_compliance,
+            impratio: 1.0,
+            jacobian: j_id.clone(),
+            aref: [0.0; 6],
+            adhesion: 0.0,
+        };
+        let prob0 = PrimalProblem {
+            nv: 3,
+            mass_matrix: &m_mat,
+            metric_addition: None,
+            qfrc_smooth: &[-fn_grav, ft_grav, 0.0],
+            initial_qacc: None,
+            equalities: &[],
+            friction_loss: &[],
+            contacts: &[con0],
+        };
+        let (sol_p0, rec_p0) = solve_dual_pgs_nesterov(&prob0, cfg_plain).expect("plain step0");
+        let (sol_n0, rec_n0) = solve_dual_pgs_nesterov(&prob0, cfg_noslip).expect("noslip step0");
+        assert_eq!(rec_p0.noslip_iterations, 0);
+        assert!(rec_n0.noslip_iterations >= 1);
+        assert_eq!(sol_n0.receipt.outer_iterations, rec_n0.noslip_iterations);
+        // Zero normal dilation: physical normal force f_n is identical before vs after NoSlip!
+        assert!(
+            (sol_n0.contact_forces[0][0] - sol_p0.contact_forces[0][0]).abs() < 1.0e-13,
+            "{encoding:?}: normal force shifted by NoSlip: plain={} noslip={}",
+            sol_p0.contact_forces[0][0],
+            sol_n0.contact_forces[0][0]
+        );
+        // Plain compliant dual PGS slips tangentially; NoSlip cancels tangential acceleration!
+        assert!(sol_p0.qacc[1].abs() > 1.0e-3, "{encoding:?}: expected plain creep");
+        assert!(
+            sol_n0.qacc[1].abs() < 1.0e-11,
+            "{encoding:?}: expected NoSlip zero tangent accel, got {}",
+            sol_n0.qacc[1]
+        );
+
+        // Simulate 10 seconds (1,000 steps) on the 25° incline!
+        for _ in 0..1000 {
+            let con_p = PrimalContact {
+                dim: ContactDim::Slide3,
+                encoding,
+                friction: [mu_case, mu_case, 0.005, 1.0e-4, 1.0e-4],
+                normal_compliance,
+                impratio: 1.0,
+                jacobian: j_id.clone(),
+                aref: [-20.0 * v_plain[0] - 400.0 * x_plain[0], -20.0 * v_plain[1], -20.0 * v_plain[2], 0.0, 0.0, 0.0],
+                adhesion: 0.0,
+            };
+            let prob_p = PrimalProblem {
+                nv: 3,
+                mass_matrix: &m_mat,
+                metric_addition: None,
+                qfrc_smooth: &[-fn_grav, ft_grav, 0.0],
+                initial_qacc: None,
+                equalities: &[],
+                friction_loss: &[],
+                contacts: &[con_p],
+            };
+            let (sp, _) = solve_dual_pgs_nesterov(&prob_p, cfg_plain).expect("plain");
+            for i in 0..3 {
+                v_plain[i] += dt * sp.qacc[i];
+                x_plain[i] += dt * v_plain[i];
+            }
+
+            let con_n = PrimalContact {
+                dim: ContactDim::Slide3,
+                encoding,
+                friction: [mu_case, mu_case, 0.005, 1.0e-4, 1.0e-4],
+                normal_compliance,
+                impratio: 1.0,
+                jacobian: j_id.clone(),
+                aref: [-20.0 * v_noslip[0] - 400.0 * x_noslip[0], -20.0 * v_noslip[1], -20.0 * v_noslip[2], 0.0, 0.0, 0.0],
+                adhesion: 0.0,
+            };
+            let prob_n = PrimalProblem {
+                nv: 3,
+                mass_matrix: &m_mat,
+                metric_addition: None,
+                qfrc_smooth: &[-fn_grav, ft_grav, 0.0],
+                initial_qacc: None,
+                equalities: &[],
+                friction_loss: &[],
+                contacts: &[con_n],
+            };
+            let (sn, _) = solve_dual_pgs_nesterov(&prob_n, cfg_noslip).expect("noslip");
+            for i in 0..3 {
+                v_noslip[i] += dt * sn.qacc[i];
+                x_noslip[i] += dt * v_noslip[i];
+            }
+        }
+        assert!(
+            x_plain[1].abs() > 1.0e-2,
+            "{encoding:?}: expected substantial plain creep over 10s, got {}",
+            x_plain[1]
+        );
+        assert!(
+            x_noslip[1].abs() < 1.0e-9,
+            "{encoding:?}: expected NoSlip tangential drift < 1e-9 m over 10s, got {}",
+            x_noslip[1]
+        );
+    }
+}

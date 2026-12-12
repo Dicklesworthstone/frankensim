@@ -6218,3 +6218,337 @@ impl PortTangent for SharedDcBusComponent {
         Ok(())
     }
 }
+
+// ============================================================================
+// Composable `frob-actuate` Fidelity Cards (Round-3 P2, pure Rust, zero *_with_*)
+// ============================================================================
+
+/// Result of evaluating a [`GearBacklashCard`] contact engagement step.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GearBacklashEval {
+    /// Transmitted output torque across the gear mesh `[N·m]` (`0.0` inside deadband).
+    pub torque_nm: f64,
+    /// `true` iff tooth flank contact is engaged (`|delta_rad| > half_backlash_rad`).
+    pub engaged: bool,
+    /// Elastic strain energy stored in the engaged tooth deflection `[J]` (`>= 0`).
+    pub stored_energy_j: f64,
+    /// Instantaneous viscous mesh dissipation rate `[W]` (`>= 0`).
+    pub power_dissipated_w: f64,
+}
+
+/// Composable pure-Rust gear tooth backlash deadband card (`frob-actuate` fidelity seam,
+/// Round-3 `P2`).
+///
+/// Inside `|delta| <= half_backlash_rad`, teeth float freely with zero restoring torque
+/// and zero stored energy. Outside the deadband, flank deflection
+/// `excess = sign(delta) * (|delta| - half_backlash_rad)` transmits elastic stiffness
+/// plus unilateral dissipative contact damping (never producing pulling tension on
+/// unloading flanks).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GearBacklashCard {
+    /// Half angular backlash clearance `b >= 0` `[rad]` (total deadband width = `2b`).
+    pub half_backlash_rad: f64,
+    /// Engaged tooth-mesh torsional stiffness `k > 0` `[N·m/rad]`.
+    pub mesh_stiffness_nm_per_rad: f64,
+    /// Engaged tooth-mesh viscous damping `c >= 0` `[N·m·s/rad]`.
+    pub mesh_damping_nm_s_per_rad: f64,
+}
+
+impl GearBacklashCard {
+    /// Validate card parameters.
+    ///
+    /// # Errors
+    /// Returns [`ControlError::InvalidParameter`] if parameters are non-finite or out of range.
+    pub fn validate(&self) -> Result<(), ControlError> {
+        if !self.half_backlash_rad.is_finite() || self.half_backlash_rad < 0.0 {
+            return Err(ControlError::InvalidParameter {
+                what: "half_backlash_rad must be finite and >= 0",
+            });
+        }
+        if !self.mesh_stiffness_nm_per_rad.is_finite() || self.mesh_stiffness_nm_per_rad <= 0.0 {
+            return Err(ControlError::InvalidParameter {
+                what: "mesh_stiffness_nm_per_rad must be finite and > 0",
+            });
+        }
+        if !self.mesh_damping_nm_s_per_rad.is_finite() || self.mesh_damping_nm_s_per_rad < 0.0 {
+            return Err(ControlError::InvalidParameter {
+                what: "mesh_damping_nm_s_per_rad must be finite and >= 0",
+            });
+        }
+        Ok(())
+    }
+
+    /// Evaluate backlash deadband torque, elastic energy, and viscous dissipation from
+    /// relative gear deflection `delta_rad = theta_in / N - theta_out` and rate `delta_dot_rad_s`.
+    ///
+    /// # Errors
+    /// Refuses invalid card parameters or non-finite inputs.
+    pub fn evaluate(
+        &self,
+        delta_rad: f64,
+        delta_dot_rad_s: f64,
+    ) -> Result<GearBacklashEval, ControlError> {
+        self.validate()?;
+        if !delta_rad.is_finite() || !delta_dot_rad_s.is_finite() {
+            return Err(ControlError::InvalidSample {
+                what: "GearBacklashCard inputs must be finite",
+            });
+        }
+        let abs_d = delta_rad.abs();
+        if abs_d <= self.half_backlash_rad {
+            return Ok(GearBacklashEval::default());
+        }
+        let sign = if delta_rad >= 0.0 { 1.0 } else { -1.0 };
+        let excess = abs_d - self.half_backlash_rad;
+        let tau_el = sign * self.mesh_stiffness_nm_per_rad * excess;
+        let stored_energy_j = 0.5 * self.mesh_stiffness_nm_per_rad * excess * excess;
+
+        // Unilateral flank contact: damping cannot reverse the sign of flank compression.
+        let tau_raw = tau_el + self.mesh_damping_nm_s_per_rad * delta_dot_rad_s;
+        let torque_nm = if sign * tau_raw > 0.0 { tau_raw } else { 0.0 };
+        let tau_damp_eff = torque_nm - tau_el;
+        let power_dissipated_w = (tau_damp_eff * delta_dot_rad_s).max(0.0);
+
+        Ok(GearBacklashEval {
+            torque_nm,
+            engaged: true,
+            stored_energy_j,
+            power_dissipated_w,
+        })
+    }
+}
+
+/// Result of evaluating a [`FourQuadEfficiencyCard`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FourQuadEfficiencyEval {
+    /// Net output shaft torque after efficiency scaling and parasitic drag `[N·m]`.
+    pub tau_output_nm: f64,
+    /// Instantaneous mechanical transmission loss `[W]` (`>= 0` in all 4 quadrants).
+    pub mechanical_loss_w: f64,
+    /// `true` when power flows motor -> load (`tau_in * omega >= 0`); `false` when backdriving/regenerating.
+    pub is_motoring: bool,
+}
+
+/// Composable 4-quadrant asymmetric motoring/backdriving transmission efficiency card
+/// (`frob-actuate` fidelity seam, Round-3 `P2`).
+///
+/// Strictly enforces First-Law passivity (`mechanical_loss_w >= 0`) across all 4
+/// `(torque, velocity)` quadrants:
+/// - **Motoring (`tau_reflected * omega >= 0`)**: scales driving effort by `eta_forward ∈ (0, 1]`,
+///   dissipating `(1 - eta_forward) * |tau_reflected * omega|` plus viscous/Coulomb drag.
+/// - **Backdriving / regeneration (`tau_reflected * omega < 0`)**: resisting back-torque is
+///   amplified by `1 / eta_backdrive` (clamped for self-locking `eta_backdrive == 0`), so
+///   mechanical power delivered into the motor is strictly `<= eta_backdrive * |P_load|`
+///   with nonnegative loss `>= (1 - eta_backdrive) * |P_load|`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FourQuadEfficiencyCard {
+    /// Forward motoring efficiency `eta_fwd ∈ (0, 1]`.
+    pub eta_forward: f64,
+    /// Reverse backdriving / regeneration efficiency `eta_back ∈ [0, 1]` (`0.0` = self-locking).
+    pub eta_backdrive: f64,
+    /// Viscous drag coefficient at the output shaft `[N·m·s/rad]` (`>= 0`).
+    pub viscous_drag_nm_s_per_rad: f64,
+    /// Coulomb seal/bearing drag torque at the output shaft `[N·m]` (`>= 0`).
+    pub coulomb_drag_nm: f64,
+    /// Smooth tanh transition velocity scale `[rad/s]` (`> 0`).
+    pub smooth_vel_eps: f64,
+}
+
+impl FourQuadEfficiencyCard {
+    /// Default high-efficiency QDD planetary card (`eta_fwd = 0.94`, `eta_back = 0.91`).
+    pub const QDD_DEFAULT: Self = Self {
+        eta_forward: 0.94,
+        eta_backdrive: 0.91,
+        viscous_drag_nm_s_per_rad: 0.0,
+        coulomb_drag_nm: 0.0,
+        smooth_vel_eps: 1.0e-3,
+    };
+
+    /// Validate card parameters.
+    ///
+    /// # Errors
+    /// Returns [`ControlError::InvalidParameter`] on invalid efficiency or drag bounds.
+    pub fn validate(&self) -> Result<(), ControlError> {
+        if !self.eta_forward.is_finite() || self.eta_forward <= 0.0 || self.eta_forward > 1.0 {
+            return Err(ControlError::InvalidParameter {
+                what: "eta_forward must be in (0, 1]",
+            });
+        }
+        if !self.eta_backdrive.is_finite() || self.eta_backdrive < 0.0 || self.eta_backdrive > 1.0 {
+            return Err(ControlError::InvalidParameter {
+                what: "eta_backdrive must be in [0, 1]",
+            });
+        }
+        if !self.viscous_drag_nm_s_per_rad.is_finite() || self.viscous_drag_nm_s_per_rad < 0.0 {
+            return Err(ControlError::InvalidParameter {
+                what: "viscous_drag_nm_s_per_rad must be finite and >= 0",
+            });
+        }
+        if !self.coulomb_drag_nm.is_finite() || self.coulomb_drag_nm < 0.0 {
+            return Err(ControlError::InvalidParameter {
+                what: "coulomb_drag_nm must be finite and >= 0",
+            });
+        }
+        if !self.smooth_vel_eps.is_finite() || self.smooth_vel_eps <= 0.0 {
+            return Err(ControlError::InvalidParameter {
+                what: "smooth_vel_eps must be finite and > 0",
+            });
+        }
+        Ok(())
+    }
+
+    /// Apply 4-quadrant efficiency and passive drag to motor-reflected torque
+    /// `tau_motor_reflected_nm` at output joint velocity `omega_out_rad_s`.
+    ///
+    /// # Errors
+    /// Refuses invalid card parameters or non-finite inputs.
+    pub fn apply(
+        &self,
+        tau_motor_reflected_nm: f64,
+        omega_out_rad_s: f64,
+    ) -> Result<FourQuadEfficiencyEval, ControlError> {
+        self.validate()?;
+        if !tau_motor_reflected_nm.is_finite() || !omega_out_rad_s.is_finite() {
+            return Err(ControlError::InvalidSample {
+                what: "FourQuadEfficiencyCard inputs must be finite",
+            });
+        }
+        let p_ref = tau_motor_reflected_nm * omega_out_rad_s;
+        let is_motoring = p_ref >= 0.0;
+
+        let (tau_scaled, eff_loss_w) = if is_motoring {
+            let tau_s = tau_motor_reflected_nm * self.eta_forward;
+            let loss = (1.0 - self.eta_forward) * p_ref.abs();
+            (tau_s, loss)
+        } else {
+            // Backdriving: load drives shaft against motor resisting torque.
+            // To deliver |tau_motor| at the motor, the shaft must overcome |tau_motor| / eta_back.
+            let eff_back = self.eta_backdrive.max(1.0e-3);
+            let tau_s = tau_motor_reflected_nm / eff_back;
+            let loss = ((1.0 / eff_back) - 1.0) * p_ref.abs();
+            (tau_s, loss)
+        };
+
+        let tanh_v = det::tanh(omega_out_rad_s / self.smooth_vel_eps);
+        let tau_drag =
+            self.viscous_drag_nm_s_per_rad * omega_out_rad_s + self.coulomb_drag_nm * tanh_v;
+        let drag_loss_w = (tau_drag * omega_out_rad_s).max(0.0);
+        let tau_output_nm = tau_scaled - tau_drag;
+
+        Ok(FourQuadEfficiencyEval {
+            tau_output_nm,
+            mechanical_loss_w: eff_loss_w + drag_loss_w,
+            is_motoring,
+        })
+    }
+}
+
+/// Composable winding/inverter thermal derating card (`frob-actuate` fidelity seam,
+/// Round-3 `P2`).
+///
+/// Tracks lumped winding temperature `C_th dT/dt = R(T) i_rms² - (T - T_amb) / R_th`
+/// with exact exponential step update and piecewise-linear torque/current derating
+/// from `1.0` at `temp_derate_start_k` down to `0.0` at `temp_shutdown_k`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThermalDeratingCard {
+    /// Winding temperature where thermal derating begins `[K]` (`> 0`).
+    pub temp_derate_start_k: f64,
+    /// Winding temperature where torque/current reaches zero shutdown `[K]` (`> temp_derate_start_k`).
+    pub temp_shutdown_k: f64,
+    /// Thermal resistance to ambient `R_th > 0` `[K/W]`.
+    pub r_th_k_per_w: f64,
+    /// Lumped thermal capacitance `C_th > 0` `[J/K]`.
+    pub c_th_j_per_k: f64,
+    /// Ambient sink temperature `T_amb > 0` `[K]`.
+    pub t_amb_k: f64,
+    /// Reference winding resistance `R0 > 0` at `t_ref_k` `[Ω]`.
+    pub r0_ohm: f64,
+    /// Resistance reference temperature `T_ref > 0` `[K]`.
+    pub t_ref_k: f64,
+    /// Linear temperature coefficient `alpha` `[1/K]` (copper ≈ `0.00393`).
+    pub alpha_per_k: f64,
+}
+
+impl ThermalDeratingCard {
+    /// Validate thermal derating card parameters.
+    ///
+    /// # Errors
+    /// Returns [`ControlError::InvalidParameter`] if parameters are non-finite or inverted.
+    pub fn validate(&self) -> Result<(), ControlError> {
+        if !self.temp_derate_start_k.is_finite()
+            || !self.temp_shutdown_k.is_finite()
+            || self.temp_derate_start_k <= 0.0
+            || self.temp_shutdown_k <= self.temp_derate_start_k
+        {
+            return Err(ControlError::InvalidParameter {
+                what: "0 < temp_derate_start_k < temp_shutdown_k required",
+            });
+        }
+        if !self.r_th_k_per_w.is_finite()
+            || self.r_th_k_per_w <= 0.0
+            || !self.c_th_j_per_k.is_finite()
+            || self.c_th_j_per_k <= 0.0
+            || !self.t_amb_k.is_finite()
+            || self.t_amb_k <= 0.0
+            || !self.r0_ohm.is_finite()
+            || self.r0_ohm <= 0.0
+            || !self.t_ref_k.is_finite()
+            || self.t_ref_k <= 0.0
+            || !self.alpha_per_k.is_finite()
+        {
+            return Err(ControlError::InvalidParameter {
+                what: "ThermalDeratingCard thermal/electrical parameters must be finite and positive",
+            });
+        }
+        Ok(())
+    }
+
+    /// Piecewise-linear thermal derating factor in `[0.0, 1.0]` at temperature `temp_k`.
+    #[must_use]
+    pub fn derating_factor(&self, temp_k: f64) -> f64 {
+        if temp_k <= self.temp_derate_start_k {
+            1.0
+        } else if temp_k >= self.temp_shutdown_k {
+            0.0
+        } else {
+            (self.temp_shutdown_k - temp_k) / (self.temp_shutdown_k - self.temp_derate_start_k)
+        }
+    }
+
+    /// Derated torque limit `tau_peak_nm * derating_factor(temp_k)` `[N·m]`.
+    #[must_use]
+    pub fn derated_torque_limit(&self, tau_peak_nm: f64, temp_k: f64) -> f64 {
+        tau_peak_nm.max(0.0) * self.derating_factor(temp_k)
+    }
+
+    /// Advance lumped winding temperature by `dt_s` under RMS phase current `i_rms_a` `[A]`,
+    /// returning `(temp_next_k, joule_loss_w)`.
+    ///
+    /// # Errors
+    /// Refuses invalid parameters, non-positive `dt_s` or `temp_k`, or `R(temp_k) <= 0`.
+    pub fn step_temperature(
+        &self,
+        temp_k: f64,
+        i_rms_a: f64,
+        dt_s: f64,
+    ) -> Result<(f64, f64), ControlError> {
+        self.validate()?;
+        if !temp_k.is_finite() || temp_k <= 0.0 || !i_rms_a.is_finite() || !dt_s.is_finite() || dt_s <= 0.0 {
+            return Err(ControlError::InvalidSample {
+                what: "ThermalDeratingCard step inputs must be finite with temp_k > 0 and dt_s > 0",
+            });
+        }
+        let r_t = self.r0_ohm * (1.0 + self.alpha_per_k * (temp_k - self.t_ref_k));
+        if !(r_t.is_finite() && r_t > 0.0) {
+            return Err(ControlError::InvalidSample {
+                what: "temperature-adjusted resistance R(T) <= 0",
+            });
+        }
+        let joule_loss_w = r_t * i_rms_a * i_rms_a;
+        let t_eq = self.t_amb_k + self.r_th_k_per_w * joule_loss_w;
+        let tau_th = self.r_th_k_per_w * self.c_th_j_per_k;
+        let alpha = -det::expm1(-dt_s / tau_th);
+        let temp_next_k = temp_k + alpha * (t_eq - temp_k);
+        Ok((temp_next_k, joule_loss_w))
+    }
+}

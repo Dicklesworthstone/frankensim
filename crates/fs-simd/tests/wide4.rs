@@ -5,7 +5,11 @@
 
 use std::time::Instant;
 
-use fs_simd::wide4::{F32x4, F64x4, Wide4Backend, scalar_wide4_ops, wide4_ops};
+use fs_simd::wide4::{
+    F32x4, F64x4, Wide4Backend, dot4_nofma_f64_with, mul_mat_t_vec_strip_f64_with,
+    mul_mat_vec_block_f64_with, row_nonzero_group_mask_f64_with, scalar_wide4_ops,
+    sqr_mat_td_tile4_f64_with, wide4_ops,
+};
 
 /// Deterministic SplitMix64 PRNG (zero external deps, bit-stable everywhere).
 struct SplitMix64(u64);
@@ -488,4 +492,172 @@ fn helpers_3d_transpose_and_slice_kernels_tail_lengths() {
             | Wide4Backend::WasmSimd128
     ));
     let _ = (dt_sca, dt_act);
+}
+
+#[test]
+fn blas_sparsity_bitmask_matvec_mattvec_and_sqrmattd_zero_ulp_parity() {
+    let act = wide4_ops();
+    let sca = scalar_wide4_ops();
+    let mut rng = SplitMix64::new(0x05_B1A5_F640);
+
+    // 1. row_nonzero_group_mask_f64 across all tail/16-group boundaries including -0.0, inf, NaN.
+    for nc in [0, 1, 2, 3, 4, 5, 7, 15, 16, 17, 19, 31, 32, 33, 63, 64, 65, 255, 256] {
+        let mut row = vec![0.0_f64; nc];
+        for (idx, slot) in row.iter_mut().enumerate() {
+            let r = rng.next_u64() % 7;
+            *slot = match r {
+                0 => 0.0,
+                1 => -0.0,
+                2 => rng.next_f64(),
+                _ => {
+                    if idx % 17 == 0 {
+                        -1.0e-12
+                    } else {
+                        0.0
+                    }
+                }
+            };
+        }
+        if nc >= 5 {
+            row[nc - 1] = f64::NAN;
+            row[0] = -0.0;
+        }
+        let (gm_act, tm_act) = row_nonzero_group_mask_f64_with(&row, act);
+        let (gm_sca, tm_sca) = row_nonzero_group_mask_f64_with(&row, sca);
+        assert_eq!((gm_act, tm_act), (gm_sca, tm_sca), "nc={nc}");
+
+        // Verify against brute-force reference definition.
+        let mut exp_gm = 0_u64;
+        for gb in 0..(nc / 4) {
+            if row[(gb * 4)..(gb * 4 + 4)].iter().any(|&x| x != 0.0) {
+                exp_gm |= 1_u64 << gb;
+            }
+        }
+        let mut exp_tm = 0_u8;
+        let g_end = nc & !3;
+        for t in 0..(nc - g_end) {
+            if row[g_end + t] != 0.0 {
+                exp_tm |= 1_u8 << t;
+            }
+        }
+        assert_eq!((gm_act, tm_act), (exp_gm, exp_tm), "ref mismatch nc={nc}");
+    }
+
+    // 2. mul_mat_vec_block_f64 & mul_mat_t_vec_strip_f64: 0-ULP scalar vs active + accuracy vs f64 oracle.
+    for &(rows, cols) in &[
+        (0, 0),
+        (1, 1),
+        (3, 2),
+        (4, 3),
+        (5, 4),
+        (8, 7),
+        (9, 13),
+        (15, 33),
+        (17, 35),
+        (23, 36),
+        (135, 37),
+        (140, 68),
+    ] {
+        let mut mat = vec![0.0_f64; rows * cols];
+        for v in &mut mat {
+            if rng.next_u64() % 3 == 0 {
+                *v = rng.next_f64() * 0.1;
+            }
+        }
+        let vx: Vec<f64> = (0..cols).map(|_| rng.next_f64() * 0.1).collect();
+        let vy: Vec<f64> = (0..rows)
+            .map(|k| if k % 3 == 0 { 0.0 } else { rng.next_f64() * 0.1 })
+            .collect();
+
+        let (mut y_act, mut y_sca) = (vec![0.0; rows], vec![0.0; rows]);
+        mul_mat_vec_block_f64_with(&mat, rows, cols, &vx, &mut y_act, act);
+        mul_mat_vec_block_f64_with(&mat, rows, cols, &vx, &mut y_sca, sca);
+        for r in 0..rows {
+            assert_eq!(y_act[r].to_bits(), y_sca[r].to_bits(), "MatVec {rows}x{cols} r={r}");
+            let single = dot4_nofma_f64_with(&mat[(r * cols)..((r + 1) * cols)], &vx, act);
+            assert_eq!(y_act[r].to_bits(), single.to_bits(), "MatVec vs dot4 r={r}");
+            let naive: f64 = mat[(r * cols)..((r + 1) * cols)]
+                .iter()
+                .zip(vx.iter())
+                .map(|(a, b)| a * b)
+                .sum();
+            assert!((y_act[r] - naive).abs() <= 1.0e-11, "MatVec accuracy r={r}");
+        }
+
+        let (mut xt_act, mut xt_sca) = (vec![9.0; cols], vec![9.0; cols]);
+        mul_mat_t_vec_strip_f64_with(&mat, rows, cols, &vy, &mut xt_act, act);
+        mul_mat_t_vec_strip_f64_with(&mat, rows, cols, &vy, &mut xt_sca, sca);
+        for c in 0..cols {
+            assert_eq!(xt_act[c].to_bits(), xt_sca[c].to_bits(), "MatTVec {rows}x{cols} c={c}");
+            let mut naive = 0.0_f64;
+            for r in 0..rows {
+                naive += mat[r * cols + c] * vy[r];
+            }
+            assert!((xt_act[c] - naive).abs() <= 1.0e-11, "MatTVec accuracy c={c}");
+        }
+    }
+
+    // 3. sqr_mat_td_tile4_f64 across small, unaligned, sparse, 64+ row batches, and >256 fallback.
+    for &(rows, cols) in &[
+        (0, 4),
+        (1, 3),
+        (5, 4),
+        (12, 7),
+        (70, 19),
+        (80, 36),
+        (24, 65),
+        (6, 260),
+    ] {
+        let mut mat = vec![0.0_f64; rows * cols];
+        // Realistic Jacobian sparsity: each row touches 1–3 column blocks.
+        for r in 0..rows {
+            let b0 = (rng.next_u64() as usize) % cols.max(1);
+            let b1 = (rng.next_u64() as usize) % cols.max(1);
+            for offset in 0..4 {
+                if b0 + offset < cols {
+                    mat[r * cols + b0 + offset] = rng.next_f64() * 0.05;
+                }
+                if b1 + offset < cols {
+                    mat[r * cols + b1 + offset] = rng.next_f64() * 0.05;
+                }
+            }
+        }
+        let diag: Vec<f64> = (0..rows)
+            .map(|r| if r % 4 == 0 { 0.0 } else { (rng.next_f64().abs() + 0.1) * 0.25 })
+            .collect();
+
+        for &fill_upper in &[false, true] {
+            for &use_diag in &[false, true] {
+                let d_opt = use_diag.then_some(diag.as_slice());
+                let (mut o_act, mut o_sca) = (vec![1.0; cols * cols], vec![1.0; cols * cols]);
+                sqr_mat_td_tile4_f64_with(&mat, d_opt, rows, cols, fill_upper, &mut o_act, act);
+                sqr_mat_td_tile4_f64_with(&mat, d_opt, rows, cols, fill_upper, &mut o_sca, sca);
+                for idx in 0..(cols * cols) {
+                    assert_eq!(
+                        o_act[idx].to_bits(),
+                        o_sca[idx].to_bits(),
+                        "sqrMatTD {rows}x{cols} upper={fill_upper} diag={use_diag} idx={idx}"
+                    );
+                }
+                for r in 0..cols {
+                    for c in 0..cols {
+                        if !fill_upper && c > r {
+                            assert_eq!(o_act[r * cols + c].to_bits(), 0.0_f64.to_bits());
+                        } else {
+                            let mut ref_v = 0.0_f64;
+                            for k in 0..rows {
+                                let dk = d_opt.map_or(1.0, |d| d[k]);
+                                ref_v += dk * mat[k * cols + r] * mat[k * cols + c];
+                            }
+                            assert!(
+                                (o_act[r * cols + c] - ref_v).abs() <= 1.0e-11,
+                                "sqrMatTD ref {rows}x{cols} ({r},{c}): got {}, ref {ref_v}",
+                                o_act[r * cols + c]
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

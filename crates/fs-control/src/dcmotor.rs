@@ -86,6 +86,101 @@ pub struct DcMotorSlots {
     pub num_slots: usize,
 }
 
+/// Composable DC-motor command-channel bitmask (MuJoCo 4.1.1+ `86eba36`/`0c6d999`
+/// `mjINPUT_POS | mjINPUT_VEL | mjINPUT_FF | mjINPUT_VOLTAGE`).
+///
+/// - [`Self::NONE`] selects **0-input passive back-EMF braking** (`V_terminal = 0`,
+///   exact `L dI/dt + R I + K_e ω = 0`).
+/// - Combining `POS | VEL | FF` with `VOLTAGE` enables torque-space PID plus an
+///   additive terminal voltage offset.
+/// - Setting `slew_max > 0` slews the primary active channel in canonical priority
+///   order (`POS`, `VEL`, `FF`, `VOLTAGE`), enabling rate-limited velocity and
+///   torque-feedforward references in addition to position/voltage commands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DcMotorCtrlSpec(u8);
+
+impl DcMotorCtrlSpec {
+    /// Zero active command channels: passive back-EMF braking (`V = 0`).
+    pub const NONE: Self = Self(0);
+    /// Position setpoint channel (`cmd.u_pos`).
+    pub const POS: Self = Self(1 << 0);
+    /// Velocity setpoint channel (`cmd.u_vel`).
+    pub const VEL: Self = Self(1 << 1);
+    /// Feedforward torque channel (`cmd.u_ff`).
+    pub const FF: Self = Self(1 << 2);
+    /// Direct / additive terminal voltage channel (`cmd.voltage_v`).
+    pub const VOLTAGE: Self = Self(1 << 3);
+    /// All four channels (`POS | VEL | FF | VOLTAGE`), matching [`DcMotorControlMode::TorquePid`].
+    pub const TORQUE_PID_ALL: Self = Self((1 << 0) | (1 << 1) | (1 << 2) | (1 << 3));
+
+    /// Construct from raw bits (masking to the 4 defined channel bits).
+    #[inline]
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits & 0x0F)
+    }
+
+    /// Underlying 4-bit mask.
+    #[inline]
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Returns `true` iff no command channels are enabled (`NONE`, passive back-EMF braking).
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns `true` iff all bits of `other` are set in `self`.
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Bitwise union of two channel masks.
+    #[inline]
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Returns `true` iff any torque-space controller channel (`POS | VEL | FF`) is active.
+    #[inline]
+    #[must_use]
+    pub const fn has_torque_controller(self) -> bool {
+        (self.0 & (Self::POS.0 | Self::VEL.0 | Self::FF.0)) != 0
+    }
+
+    /// Number of enabled scalar command channels (`0..=4`).
+    #[inline]
+    #[must_use]
+    pub const fn channel_count(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    /// Primary channel governed by `controller.slew_max > 0` (`POS` > `VEL` > `FF` > `VOLTAGE`),
+    /// or `None` when [`Self::NONE`].
+    #[inline]
+    #[must_use]
+    pub const fn primary_slew_channel(self) -> Option<Self> {
+        if self.contains(Self::POS) {
+            Some(Self::POS)
+        } else if self.contains(Self::VEL) {
+            Some(Self::VEL)
+        } else if self.contains(Self::FF) {
+            Some(Self::FF)
+        } else if self.contains(Self::VOLTAGE) {
+            Some(Self::VOLTAGE)
+        } else {
+            None
+        }
+    }
+}
+
 /// On-board controller mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DcMotorControlMode {
@@ -96,6 +191,18 @@ pub enum DcMotorControlMode {
     /// `tau = kp*(u_pos - l) + kd*(u_vel - v) + ki*x_I + u_ff`,
     /// `V = (R0 / K) * tau + K * v` (plus optional terminal offset `voltage_v`).
     TorquePid,
+}
+
+impl DcMotorControlMode {
+    /// Default composable [`DcMotorCtrlSpec`] equivalent for this legacy mode.
+    #[inline]
+    #[must_use]
+    pub const fn to_ctrl_spec(self) -> DcMotorCtrlSpec {
+        match self {
+            Self::DirectVoltage => DcMotorCtrlSpec::VOLTAGE,
+            Self::TorquePid => DcMotorCtrlSpec::TORQUE_PID_ALL,
+        }
+    }
 }
 
 /// Winding thermal coupling and temperature-dependent resistance parameters:
@@ -417,6 +524,11 @@ pub struct DcMotorSpec {
     pub cogging: CoggingParams,
     /// On-board controller, slew limiter, and driver voltage clamp.
     pub controller: ControllerParams,
+    /// Optional composable bitflag command-channel mask (`86eba36` / `0c6d999`).
+    /// When `None`, derives cleanly from `controller.mode` (`DirectVoltage -> VOLTAGE`,
+    /// `TorquePid -> POS | VEL | FF | VOLTAGE`). Set `Some(DcMotorCtrlSpec::NONE)` for
+    /// 0-input passive back-EMF braking.
+    pub ctrl_spec: Option<DcMotorCtrlSpec>,
     /// Electromagnetic torque/current and current slew-rate limits.
     pub saturation: SaturationParams,
     /// Mirror MuJoCo `actearly`: when `true`, torque & port current use the
@@ -438,6 +550,7 @@ impl DcMotorSpec {
             lugre: LugreParams::NONE,
             cogging: CoggingParams::NONE,
             controller: ControllerParams::DIRECT,
+            ctrl_spec: None,
             saturation: SaturationParams::NONE,
             act_early: false,
         };
@@ -574,6 +687,30 @@ impl DcMotorSpec {
         self.controller = controller;
         self.validate()?;
         Ok(self)
+    }
+
+    /// Configure explicit composable command-channel bitflags ([`DcMotorCtrlSpec`]),
+    /// including [`DcMotorCtrlSpec::NONE`] (0-input passive back-EMF braking),
+    /// single-channel `VEL`/`FF` with slew limiting, or `PID + VOLTAGE` additive offset.
+    ///
+    /// # Errors
+    /// Refuses incompatible combinations (e.g. `ki > 0` without any torque-controller channel
+    /// or `slew_max > 0` on [`DcMotorCtrlSpec::NONE`]).
+    pub fn with_ctrl_spec(mut self, ctrl_spec: DcMotorCtrlSpec) -> Result<Self, ControlError> {
+        self.ctrl_spec = Some(ctrl_spec);
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Resolve the active composable [`DcMotorCtrlSpec`] (explicit `ctrl_spec` if set,
+    /// otherwise derived from `controller.mode`).
+    #[inline]
+    #[must_use]
+    pub const fn effective_ctrl_spec(&self) -> DcMotorCtrlSpec {
+        match self.ctrl_spec {
+            Some(spec) => spec,
+            None => self.controller.mode.to_ctrl_spec(),
+        }
     }
 
     /// Configure torque/current and current-rate saturation limits.
@@ -722,9 +859,10 @@ impl DcMotorSpec {
                 what: "controller PID gains must be finite and >= 0",
             });
         }
-        if ct.mode == DcMotorControlMode::DirectVoltage && ct.ki > 0.0 {
+        let eff_spec = self.effective_ctrl_spec();
+        if !eff_spec.has_torque_controller() && ct.ki > 0.0 {
             return Err(ControlError::InvalidParameter {
-                what: "controller.ki > 0 requires DcMotorControlMode::TorquePid",
+                what: "controller.ki > 0 requires a torque-controller channel (POS | VEL | FF)",
             });
         }
         if let Some(vm) = ct.v_max {
@@ -737,6 +875,11 @@ impl DcMotorSpec {
         if !ct.slew_max.is_finite() || ct.slew_max < 0.0 {
             return Err(ControlError::InvalidParameter {
                 what: "controller.slew_max must be finite and >= 0",
+            });
+        }
+        if ct.slew_max > 0.0 && eff_spec.is_empty() {
+            return Err(ControlError::InvalidParameter {
+                what: "controller.slew_max > 0 requires at least one enabled channel in DcMotorCtrlSpec",
             });
         }
         if !ct.integral_max.is_finite() || ct.integral_max < 0.0 {
@@ -1057,14 +1200,40 @@ impl DcMotorSpec {
         let mut next = [0.0_f64; MAX_DCMOTOR_SLOTS];
         let mut sat = SaturationFlags::default();
 
-        // 1. Slew limiter on primary command channel.
-        let mut v_cmd_in = cmd.voltage_v;
-        let mut u_pos_eff = cmd.u_pos;
-        if let Some(s_idx) = slots.slew {
+        // 1. Unpack composable command channels & apply slew limiter on primary active channel.
+        let eff_spec = self.effective_ctrl_spec();
+        let mut v_cmd_in = if eff_spec.contains(DcMotorCtrlSpec::VOLTAGE) {
+            cmd.voltage_v
+        } else {
+            0.0
+        };
+        let mut u_pos_eff = if eff_spec.contains(DcMotorCtrlSpec::POS) {
+            cmd.u_pos
+        } else {
+            0.0
+        };
+        let mut u_vel_eff = if eff_spec.contains(DcMotorCtrlSpec::VEL) {
+            cmd.u_vel
+        } else {
+            0.0
+        };
+        let mut u_ff_eff = if eff_spec.contains(DcMotorCtrlSpec::FF) {
+            cmd.u_ff
+        } else {
+            0.0
+        };
+        if let Some(s_idx) = slots.slew
+            && let Some(slew_ch) = eff_spec.primary_slew_channel()
+        {
             let u_prev = old.slots[s_idx];
-            let raw = match self.controller.mode {
-                DcMotorControlMode::DirectVoltage => cmd.voltage_v,
-                DcMotorControlMode::TorquePid => cmd.u_pos,
+            let raw = if slew_ch == DcMotorCtrlSpec::POS {
+                u_pos_eff
+            } else if slew_ch == DcMotorCtrlSpec::VEL {
+                u_vel_eff
+            } else if slew_ch == DcMotorCtrlSpec::FF {
+                u_ff_eff
+            } else {
+                v_cmd_in
             };
             let max_delta = self.controller.slew_max * dt_s;
             let lo = u_prev - max_delta;
@@ -1079,13 +1248,18 @@ impl DcMotorSpec {
                 raw
             };
             next[s_idx] = canonical_zero(limited);
-            match self.controller.mode {
-                DcMotorControlMode::DirectVoltage => v_cmd_in = limited,
-                DcMotorControlMode::TorquePid => u_pos_eff = limited,
+            if slew_ch == DcMotorCtrlSpec::POS {
+                u_pos_eff = limited;
+            } else if slew_ch == DcMotorCtrlSpec::VEL {
+                u_vel_eff = limited;
+            } else if slew_ch == DcMotorCtrlSpec::FF {
+                u_ff_eff = limited;
+            } else {
+                v_cmd_in = limited;
             }
         }
 
-        // 2. Integral error state (`TorquePid` mode, `ki > 0`) with anti-windup.
+        // 2. Integral error state (`ki > 0` with torque controller) with anti-windup.
         let x_i_old = if let Some(i_idx) = slots.integral {
             let xi = old.slots[i_idx];
             let err = u_pos_eff - position_rad;
@@ -1119,18 +1293,17 @@ impl DcMotorSpec {
             0.0
         };
 
-        // Compute applied terminal voltage after on-board PID + V_max / bus cap.
-        let v_unclamped = match self.controller.mode {
-            DcMotorControlMode::DirectVoltage => v_cmd_in,
-            DcMotorControlMode::TorquePid => {
-                let tau_pid = self.controller.kp * (u_pos_eff - position_rad)
-                    + self.controller.kd * (cmd.u_vel - velocity_rad_s)
-                    + self.controller.ki * x_i_old
-                    + cmd.u_ff;
-                (self.r0_ohm / self.k_nm_per_a) * tau_pid
-                    + self.k_nm_per_a * velocity_rad_s
-                    + cmd.voltage_v
-            }
+        // Compute applied terminal voltage from composable DcMotorCtrlSpec + V_max / bus cap.
+        let v_unclamped = if eff_spec.has_torque_controller() {
+            let tau_pid = self.controller.kp * (u_pos_eff - position_rad)
+                + self.controller.kd * (u_vel_eff - velocity_rad_s)
+                + self.controller.ki * x_i_old
+                + u_ff_eff;
+            (self.r0_ohm / self.k_nm_per_a) * tau_pid
+                + self.k_nm_per_a * velocity_rad_s
+                + v_cmd_in
+        } else {
+            v_cmd_in
         };
         let eff_v_limit = combine_voltage_limit(self.controller.v_max, bus_voltage_cap);
         let (v_applied, v_clamped, v_bus_clamped) = match eff_v_limit {
@@ -1375,20 +1548,29 @@ impl DcMotorSpec {
                 };
             }
         } else {
-            let slew_pass = if sat.slew_clamped { 0.0 } else { 1.0 };
-            match self.controller.mode {
-                DcMotorControlMode::DirectVoltage => {
-                    dv_app[0] = slew_pass;
+            let eff_spec = self.effective_ctrl_spec();
+            let slew_ch = if slots.slew.is_some() {
+                eff_spec.primary_slew_channel()
+            } else {
+                None
+            };
+            let pass_for = |ch: DcMotorCtrlSpec| -> f64 {
+                if !eff_spec.contains(ch) {
+                    0.0
+                } else if slew_ch == Some(ch) && sat.slew_clamped {
+                    0.0
+                } else {
+                    1.0
                 }
-                DcMotorControlMode::TorquePid => {
-                    let g_rk = self.r0_ohm / k;
-                    dv_app[0] = 1.0;
-                    dv_app[1] = g_rk * self.controller.kp * slew_pass;
-                    dv_app[2] = g_rk * self.controller.kd;
-                    dv_app[3] = g_rk;
-                    dv_app[4] = -g_rk * self.controller.kp;
-                    dv_app[5] = k - g_rk * self.controller.kd;
-                }
+            };
+            dv_app[0] = pass_for(DcMotorCtrlSpec::VOLTAGE);
+            if eff_spec.has_torque_controller() {
+                let g_rk = self.r0_ohm / k;
+                dv_app[1] = g_rk * self.controller.kp * pass_for(DcMotorCtrlSpec::POS);
+                dv_app[2] = g_rk * self.controller.kd * pass_for(DcMotorCtrlSpec::VEL);
+                dv_app[3] = g_rk * pass_for(DcMotorCtrlSpec::FF);
+                dv_app[4] = -g_rk * self.controller.kp;
+                dv_app[5] = k - g_rk * self.controller.kd;
             }
         }
 
@@ -1546,6 +1728,9 @@ impl DcMotorSpec {
             DcMotorControlMode::DirectVoltage => 0,
             DcMotorControlMode::TorquePid => 1,
         });
+        if let Some(spec) = self.ctrl_spec {
+            words.push(0x8000_0000_0000_0000_u64 | u64::from(spec.bits()));
+        }
         push_opt_f64(words, self.controller.v_max);
         push_opt_f64(words, self.saturation.tau_max);
         push_opt_f64(words, self.saturation.di_dt_max);

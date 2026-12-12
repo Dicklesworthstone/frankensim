@@ -61,10 +61,15 @@ use fs_control::actuators::{
     ActivationDyn, ActuatorSpec, ActuatorState, BiasLaw, ForceLaw, GainLaw, PidInputSpec,
 };
 pub use fs_fsim::recompile::ReloadStatus;
+pub use fs_control::dcmotor::DcMotorCtrlSpec;
 use fs_control::dcmotor::{
     CoggingParams, ControllerParams, DcMotorCommand, DcMotorControlMode, DcMotorSpec, DcMotorState,
     LugreParams, SaturationParams, ThermalParams, motor_constant_geometric_mean,
     solve_datasheet_ke_from_resistance,
+};
+pub use fs_control::drivetrain::{
+    FourQuadEfficiencyCard, FourQuadEfficiencyEval, GearBacklashCard, GearBacklashEval,
+    ThermalDeratingCard,
 };
 use fs_control::drivetrain::{
     DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt, SharedDcBusReceipt,
@@ -557,6 +562,7 @@ pub struct RoboticsSceneLoadReceipt {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DcMotorInputChannel {
+    None,
     Voltage,
     Position,
     Velocity,
@@ -760,6 +766,96 @@ impl SensorPlugin for PrecomputedPluginAdapter<'_> {
     }
 }
 
+/// Selection mode for automatic actuator `lengthrange` computation (MuJoCo `mjtLRMode`,
+/// `engine_lengthrange.c:85-93`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LengthRangeMode {
+    /// Do not compute any actuator length ranges.
+    None,
+    /// Compute length ranges for muscle actuators only (MuJoCo default).
+    #[default]
+    Muscle,
+    /// Compute length ranges for muscle and `General` user actuators.
+    MuscleUser,
+    /// Compute length ranges for all actuators.
+    All,
+}
+
+/// Configuration options for [`LoadedRoboticsScene::compute_actuator_lengthrange`]
+/// matching MuJoCo `mjLROpt` (`engine_lengthrange.c:1-201`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LengthRangeOptions {
+    /// Which actuator classes to process.
+    pub mode: LengthRangeMode,
+    /// Preserve explicitly authored `lengthrange` (`min < max`) without recomputing.
+    pub use_existing: bool,
+    /// Copy joint or tendon limits directly when available instead of simulating.
+    pub use_limit: bool,
+    /// Target norm of generalized acceleration `||M^{-1} qfrc_applied||` `[1/s^2]` (default `20.0`).
+    pub accel: f64,
+    /// Optional upper norm clamp on `||qfrc_applied||` (`0.0` = unlimited, default `0.0`).
+    pub max_force: f64,
+    /// Exponential velocity-damping time constant `[s]` (`max(0.01, timeconst)`, default `1.0`).
+    pub timeconst: f64,
+    /// Scratch simulation time step `[s]` (default `0.01`).
+    pub timestep: f64,
+    /// Total integration duration per direction `[s]` (default `10.0`).
+    pub int_total: f64,
+    /// Final stabilization observation window `[s]` at the end of `int_total` (default `2.0`).
+    pub interval: f64,
+    /// Relative stabilization tolerance `lmax - lmin <= tol_range * (max - min)` (default `0.05`).
+    pub tol_range: f64,
+}
+
+impl Default for LengthRangeOptions {
+    fn default() -> Self {
+        Self {
+            mode: LengthRangeMode::Muscle,
+            use_existing: true,
+            use_limit: false,
+            accel: 20.0,
+            max_force: 0.0,
+            timeconst: 1.0,
+            timestep: 0.01,
+            int_total: 10.0,
+            interval: 2.0,
+            tol_range: 0.05,
+        }
+    }
+}
+
+/// Origin of the length range returned by [`LoadedRoboticsScene::compute_actuator_lengthrange`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LengthRangeSource {
+    /// Actuator was skipped according to [`LengthRangeOptions::mode`].
+    SkippedByMode,
+    /// Kept explicitly authored `lengthrange` (`use_existing = true`).
+    Existing,
+    /// Copied directly from bounded joint limits (`use_limit = true`).
+    JointLimit,
+    /// Copied directly from bounded tendon limits (`use_limit = true`).
+    TendonLimit,
+    /// Determined via contact-free, gravity-free damped simulation (`evalAct`).
+    Simulated,
+}
+
+/// Receipt returned by [`LoadedRoboticsScene::compute_actuator_lengthrange`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LengthRangeReceipt {
+    /// Actuator index in `0..scene.actuators.len()`.
+    pub actuator_index: usize,
+    /// How the range was obtained.
+    pub source: LengthRangeSource,
+    /// Resulting `[min, max]` actuator length range.
+    pub range: [f64; 2],
+    /// Observed `[lmin, lmax]` window on the negative (`side = 0`) sweep.
+    pub eval_min_window: [f64; 2],
+    /// Observed `[lmin, lmax]` window on the positive (`side = 1`) sweep.
+    pub eval_max_window: [f64; 2],
+    /// `true` iff the range is valid (`max > min`) and both sweeps stabilized within `tol_range`.
+    pub converged: bool,
+}
+
 /// Summary receipt returned by [`LoadedRoboticsScene::recompile_from_mjcf_str`] and
 /// [`LoadedRoboticsScene::recompile_from_mjcf_doc`] (`R1` live transactional hot-reload).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -824,6 +920,7 @@ pub struct LoadedRoboticsScene {
     art_ws: ArticulatedWorkspace,
     compiled_actuators: Vec<CompiledSceneActuator>,
     actuator_states: Vec<SceneActuatorState>,
+    actuator_length_ranges: Vec<[f64; 2]>,
     last_ctrl: Vec<f64>,
     initial_qpos: Vec<f64>,
     tendon_names: Vec<Option<String>>,
@@ -1892,6 +1989,23 @@ impl LoadedRoboticsScene {
         let initial_link_inertias: Vec<SpatialInertia> =
             model.links().iter().map(|l| l.inertia()).collect();
 
+        let actuator_length_ranges: Vec<[f64; 2]> = imported
+            .actuators
+            .iter()
+            .map(|spec| {
+                if let Some(lr) = spec.extra_params.get("lengthrange")
+                    && lr.len() >= 2
+                    && lr[0].is_finite()
+                    && lr[1].is_finite()
+                    && lr[0] < lr[1]
+                {
+                    [lr[0], lr[1]]
+                } else {
+                    [0.0, 0.0]
+                }
+            })
+            .collect();
+
         let mut scene = Self {
             world,
             default_dt_s,
@@ -1915,6 +2029,7 @@ impl LoadedRoboticsScene {
             art_ws,
             compiled_actuators,
             actuator_states,
+            actuator_length_ranges,
             last_ctrl,
             initial_qpos,
             tendon_names,
@@ -6579,6 +6694,7 @@ impl LoadedRoboticsScene {
                             u = u.clamp(lo, hi);
                         }
                         let dc_cmd = match input_channel {
+                            DcMotorInputChannel::None => DcMotorCommand::voltage(0.0),
                             DcMotorInputChannel::Voltage => DcMotorCommand::voltage(u),
                             DcMotorInputChannel::Position => DcMotorCommand::pid(u, 0.0, 0.0),
                             DcMotorInputChannel::Velocity => DcMotorCommand::pid(0.0, u, 0.0),
@@ -7194,6 +7310,419 @@ impl LoadedRoboticsScene {
         res
     }
 
+    /// Current `[min, max]` length range for actuator `actuator_index` (`[0.0, 0.0]` if unset).
+    #[must_use]
+    pub fn actuator_length_range(&self, actuator_index: usize) -> Option<[f64; 2]> {
+        self.actuator_length_ranges.get(actuator_index).copied()
+    }
+
+    fn apply_actuator_lengthrange(
+        &mut self,
+        actuator_index: usize,
+        range: [f64; 2],
+    ) -> Result<(), RoboticsImportError> {
+        self.actuator_length_ranges[actuator_index] = range;
+        if let CompiledSceneActuator::Control(old_spec) = &self.compiled_actuators[actuator_index] {
+            let mut fl = *old_spec.force_law();
+            let mut changed = false;
+            if let GainLaw::Muscle(ref mut p) = fl.gain {
+                p.length_range = range;
+                changed = true;
+            }
+            if let BiasLaw::Muscle(ref mut p) = fl.bias {
+                p.length_range = range;
+                changed = true;
+            }
+            if changed {
+                let mut rebuilt = ActuatorSpec::new(*old_spec.dyn_law(), fl)?
+                    .with_act_early(old_spec.act_early());
+                if let Some(cr) = old_spec.ctrl_range() {
+                    rebuilt = rebuilt.with_ctrl_range(cr)?;
+                }
+                if let Some(fr) = old_spec.force_range() {
+                    rebuilt = rebuilt.with_force_range(fr)?;
+                }
+                if let Some(wp) = old_spec.wrap_period() {
+                    rebuilt = rebuilt.with_wrap_period(wp)?;
+                }
+                if let Some(ch) = old_spec.delay().copied() {
+                    rebuilt = rebuilt.with_delay(ch)?;
+                }
+                self.compiled_actuators[actuator_index] = CompiledSceneActuator::Control(rebuilt);
+            }
+        }
+        Ok(())
+    }
+
+    /// Compute and apply the automatic `[min, max]` length range for one actuator,
+    /// matching MuJoCo `mj_setLengthRange` (`engine_lengthrange.c:1-201`) and
+    /// `mjCModel::LengthRange` (`user_model.cc:2586-2595`).
+    ///
+    /// Runs in a non-destructive scratch world with gravity, contacts, passive springs,
+    /// passive dampers, joint frictionloss, and actuation disabled while keeping joint
+    /// limits, tendon limits, and bilateral equalities active; never mutates `self.world`.
+    /// When the actuator is a muscle, automatically updates its compiled `ForceLaw::Muscle`
+    /// `length_range` in place.
+    #[allow(clippy::too_many_lines)]
+    pub fn compute_actuator_lengthrange(
+        &mut self,
+        actuator_index: usize,
+        opts: LengthRangeOptions,
+    ) -> Result<LengthRangeReceipt, RoboticsImportError> {
+        let nu = self.actuators.len();
+        if actuator_index >= nu {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "actuator_index",
+                detail: format!("actuator index {actuator_index} out of range (len={nu})"),
+            });
+        }
+        if !(opts.accel.is_finite() && opts.accel > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "lengthrange.accel",
+                detail: format!("accel must be finite and > 0, got {}", opts.accel),
+            });
+        }
+        if !(opts.max_force.is_finite() && opts.max_force >= 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "lengthrange.max_force",
+                detail: format!("max_force must be finite and >= 0, got {}", opts.max_force),
+            });
+        }
+        if !(opts.timeconst.is_finite() && opts.timeconst >= 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "lengthrange.timeconst",
+                detail: format!("timeconst must be finite and >= 0, got {}", opts.timeconst),
+            });
+        }
+        if !(opts.timestep.is_finite() && opts.timestep > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "lengthrange.timestep",
+                detail: format!("timestep must be finite and > 0, got {}", opts.timestep),
+            });
+        }
+        if !(opts.int_total.is_finite() && opts.int_total > 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "lengthrange.int_total",
+                detail: format!("int_total must be finite and > 0, got {}", opts.int_total),
+            });
+        }
+        if !(opts.interval.is_finite() && opts.interval > 0.0 && opts.interval <= opts.int_total) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "lengthrange.interval",
+                detail: format!(
+                    "interval must satisfy 0 < interval <= int_total, got {} (int_total={})",
+                    opts.interval, opts.int_total
+                ),
+            });
+        }
+        if !(opts.tol_range.is_finite() && opts.tol_range >= 0.0) {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "lengthrange.tol_range",
+                detail: format!("tol_range must be finite and >= 0, got {}", opts.tol_range),
+            });
+        }
+
+        let cur = self.actuator_length_ranges[actuator_index];
+        let is_muscle = matches!(
+            &self.compiled_actuators[actuator_index],
+            CompiledSceneActuator::Control(s)
+                if matches!(s.force_law().gain, GainLaw::Muscle(_))
+                    || matches!(s.force_law().bias, BiasLaw::Muscle(_))
+        );
+        let is_user = matches!(
+            self.actuator_specs[actuator_index].kind,
+            MjcfActuatorKind::General
+        );
+        let skip = match opts.mode {
+            LengthRangeMode::None => true,
+            LengthRangeMode::Muscle => !is_muscle,
+            LengthRangeMode::MuscleUser => !is_muscle && !is_user,
+            LengthRangeMode::All => false,
+        };
+        if skip {
+            return Ok(LengthRangeReceipt {
+                actuator_index,
+                source: LengthRangeSource::SkippedByMode,
+                range: cur,
+                eval_min_window: [cur[0], cur[0]],
+                eval_max_window: [cur[1], cur[1]],
+                converged: true,
+            });
+        }
+
+        if opts.use_existing && cur[0] < cur[1] {
+            return Ok(LengthRangeReceipt {
+                actuator_index,
+                source: LengthRangeSource::Existing,
+                range: cur,
+                eval_min_window: [cur[0], cur[0]],
+                eval_max_window: [cur[1], cur[1]],
+                converged: true,
+            });
+        }
+
+        let model = Arc::clone(self.world.model());
+        let trn = self.actuators[actuator_index].transmission.clone();
+        if opts.use_limit {
+            match trn {
+                Transmission::Joint {
+                    link,
+                    gear: JointGear::Scalar(g),
+                }
+                | Transmission::JointInParent {
+                    link,
+                    gear: JointGear::Scalar(g),
+                } => {
+                    if let Some(lim) = model.links().get(link).and_then(|l| l.joint().limits())
+                        && g.is_finite()
+                        && g != 0.0
+                    {
+                        let a = g * lim.lower();
+                        let b = g * lim.upper();
+                        let range = if a <= b { [a, b] } else { [b, a] };
+                        if range[0].is_finite() && range[1].is_finite() && range[0] < range[1] {
+                            self.apply_actuator_lengthrange(actuator_index, range)?;
+                            return Ok(LengthRangeReceipt {
+                                actuator_index,
+                                source: LengthRangeSource::JointLimit,
+                                range,
+                                eval_min_window: [range[0], range[0]],
+                                eval_max_window: [range[1], range[1]],
+                                converged: true,
+                            });
+                        }
+                    }
+                }
+                Transmission::Tendon { tendon_index, gear } => {
+                    if let Some(t) = self.compiled_tendons.get(tendon_index)
+                        && let Some(lim) = t.spec().limits
+                        && gear.is_finite()
+                        && gear != 0.0
+                    {
+                        let [lo, hi] = lim.range;
+                        let a = gear * lo;
+                        let b = gear * hi;
+                        let range = if a <= b { [a, b] } else { [b, a] };
+                        if range[0].is_finite() && range[1].is_finite() && range[0] < range[1] {
+                            self.apply_actuator_lengthrange(actuator_index, range)?;
+                            return Ok(LengthRangeReceipt {
+                                actuator_index,
+                                source: LengthRangeSource::TendonLimit,
+                                range,
+                                eval_min_window: [range[0], range[0]],
+                                eval_max_window: [range[1], range[1]],
+                                converged: true,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Build a lightweight scratch world: no contacts, no gravity, no springs/dampers/
+        // frictionloss/actuation; joint/tendon limits & equalities stay active (MuJoCo parity).
+        let nv = model.dof_count();
+        if nv == 0 {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "lengthrange.model",
+                detail: "cannot simulate actuator lengthrange on a 0-DoF model".to_owned(),
+            });
+        }
+        let q0 = self.initial_qpos.clone();
+        let v0 = vec![0.0_f64; nv];
+        let scratch_cfg = RoboticsWorldConfig {
+            gravity_world: [0.0, 0.0, 0.0],
+            integrator: ArticulatedIntegrator::DiscreteMetric,
+            enable_sleep: false,
+            enable_joint_frictionloss: false,
+            enable_limits: true,
+            enable_equalities: true,
+            enable_passive_springs: false,
+            enable_passive_dampers: false,
+            enable_passive_fluid: false,
+            enable_actuation: false,
+            fluid_medium: FluidMedium::vacuum(),
+            ..self.world.config().clone()
+        };
+        let mut scratch = RoboticsWorld::new(Arc::clone(&model), q0.clone(), v0.clone(), scratch_cfg)?;
+        scratch.replace_equality_set(self.world.equality_set().clone());
+        for t in &self.compiled_tendons {
+            let _ = scratch.add_tendon(t.spec().clone())?;
+        }
+
+        let max_entries = nv.saturating_mul(nv.saturating_add(1)) / 2;
+        let pattern = model.tree_sparsity(TreeBoundary::Prescribed, max_entries)?;
+        let mut mass = TreeSparseMatrix::new(&pattern);
+        let mut factor = TreeSparseFactor::new(&pattern);
+        let mut art_ws = ArticulatedWorkspace::new(&model);
+        let mut t_ws: Vec<TendonWorkspace> = self
+            .compiled_tendons
+            .iter()
+            .map(|t| {
+                let wrap_count = match &t.spec().kind {
+                    TendonKind::Fixed { .. } => 0,
+                    TendonKind::Spatial { path } => path
+                        .iter()
+                        .filter(|item| matches!(item, SpatialPathItem::Geom { .. }))
+                        .count(),
+                };
+                TendonWorkspace::for_model(&model, wrap_count.max(8))
+            })
+            .collect();
+        let needs_tendons = matches!(trn, Transmission::Tendon { .. });
+        let mut eval = TransmissionEval::new(1, nv);
+        let mut solve_buf = vec![0.0_f64; nv];
+        let mut cmd = WorldCommand::zero(nv);
+        let base = BaseState::stationary(Se3::identity());
+        let dt = opts.timestep;
+        let vel_damp = det::exp(-dt / opts.timeconst.max(0.01));
+        let window_start = opts.int_total - opts.interval;
+
+        let eval_trn = |q: &[f64],
+                        v: &[f64],
+                        art_ws: &mut ArticulatedWorkspace,
+                        t_ws: &mut [TendonWorkspace],
+                        eval: &mut TransmissionEval|
+         -> Result<f64, RoboticsImportError> {
+            let prepared = TransmissionKinematics::prepare(&model, base, q, v)?;
+            let mut t_len = Vec::new();
+            let mut t_jac = Vec::new();
+            if needs_tendons {
+                let fk = forward_kinematics_into(&model, base, q, v, art_ws)?;
+                let kin_ref = KinematicsRef {
+                    world_from_link: fk.world_from_link,
+                    body_twist: fk.body_twist,
+                };
+                for (ti, tendon) in self.compiled_tendons.iter().enumerate() {
+                    let ev = evaluate_tendon_into(
+                        &model,
+                        base,
+                        &kin_ref,
+                        q,
+                        v,
+                        tendon,
+                        0.0,
+                        &mut t_ws[ti],
+                        None,
+                    )?;
+                    let mut dense = vec![0.0_f64; nv];
+                    for (&c, &val) in t_ws[ti]
+                        .sparse_colind()
+                        .iter()
+                        .zip(t_ws[ti].sparse_values().iter())
+                    {
+                        dense[c] = val;
+                    }
+                    t_len.push(ev.length);
+                    t_jac.push(dense);
+                }
+            }
+            let snaps: Vec<TendonSnapshot<'_>> = (0..t_len.len())
+                .map(|ti| TendonSnapshot {
+                    length: t_len[ti],
+                    jacobian: &t_jac[ti],
+                    act_force_range: self.compiled_tendons[ti].spec().act_force_range,
+                })
+                .collect();
+            let ctx = TransmissionContext {
+                tendons: &snaps,
+                contacts: &[],
+            };
+            evaluate_transmission_into(&model, &prepared, q, v, &trn, &ctx, eval)?;
+            Ok(eval.lengths()[0])
+        };
+
+        let mut lmin = [0.0_f64; 2];
+        let mut lmax = [0.0_f64; 2];
+        for side in 0..2 {
+            scratch.reset_state(0.0, &q0, &v0)?;
+            let mut updated = false;
+            let mut t_sim = 0.0_f64;
+            let sign = if side == 0 { -1.0 } else { 1.0 };
+            while t_sim < opts.int_total {
+                // Exponential velocity reduction matching `evalAct` (`engine_lengthrange.c:41`).
+                scratch.scale_qvel_in_place(vel_damp);
+
+                let _ = eval_trn(scratch.qpos(), scratch.qvel(), &mut art_ws, &mut t_ws, &mut eval)?;
+                let moment = eval.row(0);
+                crba_into(&model, scratch.qpos(), &mut art_ws, &mut mass)?;
+                factor.factor_into(&mass)?;
+                factor.solve_into(moment, &mut solve_buf)?;
+                let mut nrm_sq = 0.0_f64;
+                for &x in &solve_buf {
+                    nrm_sq += x * x;
+                }
+                let acc_nrm = det::sqrt(nrm_sq).max(1.0e-15);
+                let gain = sign * opts.accel / acc_nrm;
+                let mut f_sq = 0.0_f64;
+                for i in 0..nv {
+                    let f_i = moment[i] * gain;
+                    cmd.qfrc_applied[i] = f_i;
+                    f_sq += f_i * f_i;
+                }
+                let f_nrm = det::sqrt(f_sq);
+                if opts.max_force > 0.0 && f_nrm > opts.max_force {
+                    let clamp_scale = opts.max_force / f_nrm.max(1.0e-15);
+                    for f_i in &mut cmd.qfrc_applied {
+                        *f_i *= clamp_scale;
+                    }
+                }
+
+                let _ = scratch.step(dt, &cmd)?;
+                t_sim += dt;
+                let len = eval_trn(scratch.qpos(), scratch.qvel(), &mut art_ws, &mut t_ws, &mut eval)?;
+                if !len.is_finite() {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "lengthrange.simulation",
+                        detail: format!(
+                            "unstable non-finite lengthrange simulation in actuator {actuator_index}"
+                        ),
+                    });
+                }
+                if t_sim > window_start {
+                    if !updated || len < lmin[side] {
+                        lmin[side] = len;
+                    }
+                    if !updated || len > lmax[side] {
+                        lmax[side] = len;
+                    }
+                    updated = true;
+                }
+            }
+        }
+
+        let range = [lmin[0], lmax[1]];
+        let dif = range[1] - range[0];
+        let converged = dif > 0.0
+            && (lmax[0] - lmin[0]) <= opts.tol_range * dif
+            && (lmax[1] - lmin[1]) <= opts.tol_range * dif;
+        if converged {
+            self.apply_actuator_lengthrange(actuator_index, range)?;
+        }
+        Ok(LengthRangeReceipt {
+            actuator_index,
+            source: LengthRangeSource::Simulated,
+            range,
+            eval_min_window: [lmin[0], lmax[0]],
+            eval_max_window: [lmin[1], lmax[1]],
+            converged,
+        })
+    }
+
+    /// Compute automatic actuator length ranges across all actuators in canonical order
+    /// (`0..self.actuators.len()`).
+    pub fn compute_all_actuator_lengthranges(
+        &mut self,
+        opts: LengthRangeOptions,
+    ) -> Result<Vec<LengthRangeReceipt>, RoboticsImportError> {
+        let mut receipts = Vec::with_capacity(self.actuators.len());
+        for idx in 0..self.actuators.len() {
+            receipts.push(self.compute_actuator_lengthrange(idx, opts)?);
+        }
+        Ok(receipts)
+    }
+
     /// Convert an actuator control vector `ctrl` (length `self.actuators.len()`)
     /// into a [`WorldCommand`] at the world's current `(qpos, qvel)` by evaluating
     /// every lowered [`Transmission`] (`Joint`, `JointInParent`, `Tendon`, `Site`,
@@ -7443,6 +7972,7 @@ impl LoadedRoboticsScene {
                         u = u.clamp(lo, hi);
                     }
                     let dc_cmd = match input_channel {
+                        DcMotorInputChannel::None => DcMotorCommand::voltage(0.0),
                         DcMotorInputChannel::Voltage => DcMotorCommand::voltage(u),
                         DcMotorInputChannel::Position => DcMotorCommand::pid(u, 0.0, 0.0),
                         DcMotorInputChannel::Velocity => DcMotorCommand::pid(0.0, u, 0.0),
@@ -8220,20 +8750,23 @@ fn compile_dcmotor_actuator(
         }
     }
 
-    // 8. Input signature `input="voltage"|"pos"|"vel"|"ff"` and on-board `controller="kp ki kd slewmax Imax Vmax"`.
-    let input_channel = match spec.input.as_deref() {
-        None | Some("") | Some("voltage") => DcMotorInputChannel::Voltage,
-        Some("pos") => DcMotorInputChannel::Position,
-        Some("vel") => DcMotorInputChannel::Velocity,
-        Some("ff") => DcMotorInputChannel::Feedforward,
+    // 8. Input signature `input="none"|"voltage"|"pos"|"vel"|"ff"` and on-board `controller="kp ki kd slewmax Imax Vmax"`.
+    let (input_channel, ctrl_spec) = match spec.input.as_deref() {
+        Some("none") => (DcMotorInputChannel::None, DcMotorCtrlSpec::NONE),
+        None | Some("") | Some("voltage") => (DcMotorInputChannel::Voltage, DcMotorCtrlSpec::VOLTAGE),
+        Some("pos") => (DcMotorInputChannel::Position, DcMotorCtrlSpec::POS),
+        Some("vel") => (DcMotorInputChannel::Velocity, DcMotorCtrlSpec::VEL),
+        Some("ff") => (DcMotorInputChannel::Feedforward, DcMotorCtrlSpec::FF),
         Some(_) => {
             return Ok(CompiledSceneActuator::Unsupported(
-                "dcmotor input must be a single scalar channel: voltage, pos, vel, or ff",
+                "dcmotor input must be none, voltage, pos, vel, or ff",
             ));
         }
     };
     let control_mode = match input_channel {
-        DcMotorInputChannel::Voltage => DcMotorControlMode::DirectVoltage,
+        DcMotorInputChannel::None | DcMotorInputChannel::Voltage => {
+            DcMotorControlMode::DirectVoltage
+        }
         DcMotorInputChannel::Position
         | DcMotorInputChannel::Velocity
         | DcMotorInputChannel::Feedforward => DcMotorControlMode::TorquePid,
@@ -8258,8 +8791,10 @@ fn compile_dcmotor_actuator(
         let vmax = v.get(5).copied().unwrap_or(0.0);
         ctrl_params.v_max = (vmax > 0.0).then_some(vmax);
     }
-    if input_channel == DcMotorInputChannel::Voltage
-        && (ctrl_params.kp > 0.0 || ctrl_params.ki > 0.0 || ctrl_params.kd > 0.0)
+    if matches!(
+        input_channel,
+        DcMotorInputChannel::None | DcMotorInputChannel::Voltage
+    ) && (ctrl_params.kp > 0.0 || ctrl_params.ki > 0.0 || ctrl_params.kd > 0.0)
     {
         return Err(RoboticsImportError::InvalidParameter {
             field: "dcmotor.controller",
@@ -8272,17 +8807,7 @@ fn compile_dcmotor_actuator(
             detail: "integral gain ki > 0 requires input=\"pos\"".to_owned(),
         });
     }
-    if ctrl_params.slew_max > 0.0
-        && matches!(
-            input_channel,
-            DcMotorInputChannel::Velocity | DcMotorInputChannel::Feedforward
-        )
-    {
-        return Ok(CompiledSceneActuator::Unsupported(
-            "dcmotor slewmax > 0 is currently supported for input=\"voltage\" or input=\"pos\"",
-        ));
-    }
-    dm = dm.with_controller(ctrl_params)?;
+    dm = dm.with_controller(ctrl_params)?.with_ctrl_spec(ctrl_spec)?;
     dm.validate()?;
 
     Ok(CompiledSceneActuator::DcMotor {
@@ -9066,6 +9591,12 @@ fn apply_mjcf_option_to_config(
                 opt.tolerance
             } else {
                 base_pgs.tolerance
+            },
+            noslip_iterations: opt.noslip_iterations,
+            noslip_tolerance: if opt.noslip_tolerance.is_finite() && opt.noslip_tolerance >= 0.0 {
+                opt.noslip_tolerance
+            } else {
+                base_pgs.noslip_tolerance
             },
             ..base_pgs
         };
@@ -16051,5 +16582,152 @@ endsolid unit_cube
             "KUKA iiwa J1 under TorqueFeedbackPd must lift 3.5 kg arm against gravity: q={}",
             sc_w115.world.qpos()[0]
         );
+    }
+
+    #[test]
+    fn p2_runtime_dcmotor_none_passive_braking_and_vel_ff_slewmax() {
+        let xml = r#"
+        <mujoco model="p2_dcmotor_channels">
+          <option timestep="0.002" gravity="0 0 0"/>
+          <worldbody>
+            <body name="r0"><joint name="j0" type="hinge" axis="0 0 1"/><geom type="sphere" size="0.1" mass="1"/></body>
+            <body name="r1"><joint name="j1" type="hinge" axis="0 0 1"/><geom type="sphere" size="0.1" mass="1"/></body>
+            <body name="r2"><joint name="j2" type="hinge" axis="0 0 1"/><geom type="sphere" size="0.1" mass="1"/></body>
+          </worldbody>
+          <actuator>
+            <dcmotor name="brake" joint="j0" resistance="1.0" motorconst="0.5" input="none"/>
+            <dcmotor name="vel_slew" joint="j1" resistance="1.0" motorconst="0.5" input="vel" controller="0 0 1.5 8.0"/>
+            <dcmotor name="ff_slew" joint="j2" resistance="1.0" motorconst="0.5" input="ff" controller="0 0 0 5.0"/>
+          </actuator>
+        </mujoco>
+        "#;
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load p2 dcmotor scene");
+        sc.world
+            .reset_state(0.0, &[0.0, 0.0, 0.0], &[5.0, 0.0, 0.0])
+            .expect("set initial spin");
+
+        // Even with non-zero ctrl[0], input="none" applies V = 0 passive back-EMF braking!
+        for _ in 0..100 {
+            sc.step_ctrl_default(&[99.0, 4.0, 2.0]).expect("step p2");
+        }
+        assert!(
+            sc.world.qvel()[0] < 3.0 && sc.world.qvel()[0] > 0.0,
+            "passive back-EMF brake should decelerate rotor 0 smoothly: qvel0={}",
+            sc.world.qvel()[0]
+        );
+        assert!(
+            sc.world.qvel()[1] > 0.5 && sc.world.qvel()[2] > 0.5,
+            "slew-limited vel & ff actuators should accelerate rotors 1 & 2: {:?}",
+            sc.world.qvel()
+        );
+    }
+
+    #[test]
+    fn p3_automatic_actuator_lengthrange_joint_limit_and_spatial_tendon_arm() {
+        // 1-link limited joint + spatial tendon spanning world anchor (0, 0, 0.3) to link site (0.4, 0, 0)
+        // on a hinge limited to [-pi/4, +pi/4].
+        // Analytic tendon length L(theta) = sqrt((0.4 cos(theta))^2 + (0.4 sin(theta) - 0.3)^2)
+        // = sqrt(0.25 - 0.24 sin(theta)):
+        //   min at theta = +pi/4 => sqrt(0.25 - 0.24 * sqrt(2)/2) ≈ 0.283361
+        //   max at theta = -pi/4 => sqrt(0.25 + 0.24 * sqrt(2)/2) ≈ 0.647847
+        let xml = r#"
+        <mujoco model="p3_arm_muscle">
+          <compiler angle="radian"/>
+          <option timestep="0.005" gravity="0 0 -9.81"/>
+          <worldbody>
+            <site name="s_world" pos="0 0 0.3"/>
+            <body name="arm" pos="0 0 0">
+              <joint name="shoulder" type="hinge" axis="0 -1 0" limited="true" range="-0.7853981633974483 0.7853981633974483"/>
+              <geom type="capsule" fromto="0 0 0 0.4 0 0" size="0.03" mass="1.0"/>
+              <site name="s_arm" pos="0.4 0 0"/>
+            </body>
+          </worldbody>
+          <tendon>
+            <spatial name="biceps">
+              <site site="s_world"/>
+              <site site="s_arm"/>
+            </spatial>
+          </tendon>
+          <actuator>
+            <muscle name="biceps_mus" tendon="biceps" force="100"/>
+            <motor name="shoulder_mot" joint="shoulder" gear="2.0"/>
+          </actuator>
+        </mujoco>
+        "#;
+        let mut sc = LoadedRoboticsScene::from_mjcf_str(
+            xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load p3 arm muscle");
+
+        // Record world state before lengthrange to prove non-destructive execution!
+        sc.world
+            .reset_state(0.123, &[0.21], &[-0.37])
+            .expect("seed state");
+        let cp_before = sc.checkpoint_full();
+
+        // 1. Bounded joint motor with use_limit = true copies 2 * [-pi/4, +pi/4] directly.
+        let r_mot = sc
+            .compute_actuator_lengthrange(
+                1,
+                LengthRangeOptions {
+                    mode: LengthRangeMode::All,
+                    use_limit: true,
+                    ..LengthRangeOptions::default()
+                },
+            )
+            .expect("motor lengthrange");
+        assert_eq!(r_mot.source, LengthRangeSource::JointLimit);
+        assert!(r_mot.converged);
+        assert!((r_mot.range[0] + core::f64::consts::FRAC_PI_2).abs() < 1.0e-12);
+        assert!((r_mot.range[1] - core::f64::consts::FRAC_PI_2).abs() < 1.0e-12);
+
+        // 2. Spatial-tendon muscle via automatic damped simulation (`evalAct`).
+        let r_mus = sc
+            .compute_actuator_lengthrange(
+                0,
+                LengthRangeOptions {
+                    mode: LengthRangeMode::Muscle,
+                    use_existing: true,
+                    use_limit: false,
+                    accel: 20.0,
+                    timeconst: 0.5,
+                    timestep: 0.01,
+                    int_total: 6.0,
+                    interval: 1.5,
+                    tol_range: 0.05,
+                    ..LengthRangeOptions::default()
+                },
+            )
+            .expect("muscle lengthrange");
+        assert_eq!(r_mus.source, LengthRangeSource::Simulated);
+        assert!(r_mus.converged, "muscle lengthrange failed to converge: {r_mus:?}");
+        let s45 = core::f64::consts::FRAC_1_SQRT_2;
+        let expected_min = (0.25_f64 - 0.24 * s45).sqrt();
+        let expected_max = (0.25_f64 + 0.24 * s45).sqrt();
+        assert!(
+            (r_mus.range[0] - expected_min).abs() < 2.0e-3,
+            "min len {} != analytic {expected_min}",
+            r_mus.range[0]
+        );
+        assert!(
+            (r_mus.range[1] - expected_max).abs() < 2.0e-3,
+            "max len {} != analytic {expected_max}",
+            r_mus.range[1]
+        );
+        assert_eq!(sc.actuator_length_range(0), Some(r_mus.range));
+
+        // Live world state MUST remain bit-for-bit identical!
+        let cp_after = sc.checkpoint_full();
+        assert_eq!(cp_after.time_s().to_bits(), cp_before.time_s().to_bits());
+        assert_eq!(cp_after.activations(), cp_before.activations());
+        assert_eq!(sc.world.qpos(), cp_before.world().qpos());
+        assert_eq!(sc.world.qvel(), cp_before.world().qvel());
     }
 }

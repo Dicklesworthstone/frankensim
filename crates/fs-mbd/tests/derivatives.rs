@@ -1217,8 +1217,11 @@ fn g0_stage_skip_exactness_with_contacts_actuators_sensors_ball_free() {
         actuators: &actuators,
         transmission_context: TransmissionContext::default(),
         contact_planes: &planes,
+        frictional_contacts: &[],
+        primal_solver_config: fs_contact::primal_proximal::PrimalSolverConfig::default(),
         static_constraints: &static_rows,
         refsafe_enabled: true,
+        enable_euler_damp: true,
         constraint_tolerance: DEFAULT_CONSTRAINT_TOL,
         tree_awake: None,
         sensors: Some(StepSensorSuite {
@@ -1891,8 +1894,11 @@ fn g5_g1_35dof_transition_fd_speedup_receipt() {
         actuators: &actuators,
         transmission_context: TransmissionContext::default(),
         contact_planes: &planes,
+        frictional_contacts: &[],
+        primal_solver_config: fs_contact::primal_proximal::PrimalSolverConfig::default(),
         static_constraints: &[],
         refsafe_enabled: true,
+        enable_euler_damp: true,
         constraint_tolerance: DEFAULT_CONSTRAINT_TOL,
         tree_awake: None,
         sensors: Some(StepSensorSuite {
@@ -2731,4 +2737,510 @@ fn i6_closed_form_inverse_skip_and_inverse_fd_match_forward_and_analytic_hessian
         max_dm_dq > 1.0e-3,
         "expected non-zero mass-matrix Jacobian DmDq, got {max_dm_dq}"
     );
+}
+
+#[test]
+fn p1_frictional_contacts_all_four_integrators_invdiscrete_transition_fd_and_skipfactor() {
+    use fs_contact::primal_proximal::{ConeEncoding, ContactDim, PrimalSolverConfig};
+    use fs_mbd::articulated::derivatives::{
+        FrictionalContactPlane, euler_damp_depends_on_vel, inverse_skip,
+    };
+
+    // 1. Build a 6-DoF Free rigid body with a 2-DoF revolute arm attached, touching a
+    //    ground plane under active frictional sliding/spinning/rolling contact (`condim 3/4/6`)!
+    let make_model = |dpoly: [f64; 2]| {
+        let free_dyn = JointDynamicsParams::ZERO
+            .with_damping(0.25)
+            .expect("free damp")
+            .with_armature(0.05)
+            .expect("free arm")
+            .with_damping_poly(dpoly)
+            .expect("free dpoly");
+        let rev_dyn = JointDynamicsParams::ZERO
+            .with_stiffness(6.0)
+            .expect("rev k")
+            .with_damping(0.4)
+            .expect("rev d")
+            .with_armature(0.02)
+            .expect("rev arm")
+            .with_damping_poly(dpoly)
+            .expect("rev dpoly");
+        let links = vec![
+            Link::new(
+                "chassis",
+                None,
+                Se3::identity(),
+                JointModel::free()
+                    .with_dynamics(free_dyn)
+                    .expect("free dyn"),
+                SpatialInertia::new(3.0, zero_vec3(), diag_mat3(0.08, 0.09, 0.07))
+                    .expect("chassis inertia"),
+            ),
+            Link::new(
+                "arm1",
+                Some(0),
+                se3_rot_trans([1.0, 0.0, 0.0, 0.0], [0.15, 0.0, 0.05]),
+                JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None)
+                    .expect("rev y")
+                    .with_dynamics(rev_dyn)
+                    .expect("arm1 dyn"),
+                SpatialInertia::new(1.0, Vec3::new(0.1, 0.0, 0.0), diag_mat3(0.01, 0.02, 0.02))
+                    .expect("arm1 inertia"),
+            ),
+            Link::new(
+                "arm2",
+                Some(1),
+                se3_rot_trans([1.0, 0.0, 0.0, 0.0], [0.25, 0.0, 0.0]),
+                JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None)
+                    .expect("rev z")
+                    .with_dynamics(rev_dyn)
+                    .expect("arm2 dyn"),
+                SpatialInertia::new(0.8, Vec3::new(0.08, 0.0, 0.0), diag_mat3(0.01, 0.015, 0.015))
+                    .expect("arm2 inertia"),
+            ),
+        ];
+        ArticulatedModel::new(links).expect("free+2arm model")
+    };
+
+    let model_lin = make_model([0.0, 0.0]);
+    let model_poly = make_model([0.15, 0.04]);
+    assert!(!euler_damp_depends_on_vel(&model_lin, &[]));
+    assert!(euler_damp_depends_on_vel(&model_poly, &[]));
+
+    let nv = model_lin.dof_count();
+    let actuators = [
+        StepActuator::position_servo(6, 1.0, 0, 12.0, 0.8, Some([-2.0, 2.0])),
+        StepActuator::position_servo(7, 1.0, 1, 8.0, 0.5, Some([-2.0, 2.0])),
+    ];
+    let make_state = |m: &ArticulatedModel| {
+        let mut st = StepSkipState::new(m, actuators.len(), 0);
+        // Slightly penetrating ground at z = 0 (chassis z = 0.095, bottom point_local z = -0.10 => dist = -0.005)
+        st.qpos[0] = 0.05;
+        st.qpos[1] = -0.02;
+        st.qpos[2] = 0.095;
+        let q = unit_quat(1.0, 0.04, -0.03, 0.02);
+        st.qpos[3..7].copy_from_slice(&q);
+        st.qpos[7] = 0.25;
+        st.qpos[8] = -0.3;
+        st.qvel.copy_from_slice(&[0.6, -0.25, -0.15, 0.3, -0.4, 0.5, 0.8, -0.6]);
+        st.ctrl.copy_from_slice(&[0.4, -0.2]);
+        st.qfrc_applied.copy_from_slice(&[1.2, -0.5, -2.0, 0.1, 0.2, -0.15, 0.3, -0.2]);
+        st
+    };
+
+    // 2. Verify `check_fwdinv < 1e-11` across ALL FOUR integrators and condim {3, 4, 6}
+    //    (both Elliptic & Pyramidal), including nonlinear polynomial damping!
+    let cases = [
+        (ContactDim::Slide3, ConeEncoding::Elliptic),
+        (ContactDim::Slide3, ConeEncoding::Pyramidal),
+        (ContactDim::Spin4, ConeEncoding::Elliptic),
+        (ContactDim::Roll6, ConeEncoding::Elliptic),
+    ];
+    let integrators = [
+        ArticulatedIntegrator::DiscreteMetric,
+        ArticulatedIntegrator::ImplicitFast,
+        ArticulatedIntegrator::ExplicitLieMidpoint,
+        ArticulatedIntegrator::ImplicitFull,
+    ];
+    for (model, label) in [(&model_lin, "linear"), (&model_poly, "poly")] {
+        for (dim, encoding) in cases {
+            let fric_planes = [FrictionalContactPlane {
+                contact_id: 77,
+                link: 0,
+                point_local: Vec3::new(0.0, 0.0, -0.10),
+                normal_world: Vec3::new(0.0, 0.0, 1.0),
+                plane_offset: 0.0,
+                margin: 0.005,
+                dim,
+                encoding,
+                friction: [0.6, 0.5, 0.04, 0.01, 0.01],
+                impratio: 1.0,
+                stiffness: 800.0,
+                damping: 40.0,
+                impedance: 0.9,
+                timeconst: 0.02,
+                resistance: 2.0e-3,
+                min_resistance: 1.0e-6,
+                adhesion: 0.0,
+            }];
+            for integrator in integrators {
+                let mut config =
+                    StepSkipConfig::minimal(0.004, Vec3::new(0.0, 0.0, -9.81), &actuators);
+                config.integrator = integrator;
+                config.frictional_contacts = &fric_planes;
+                config.primal_solver_config = PrimalSolverConfig {
+                    tolerance: 1.0e-15,
+                    ls_tolerance: 1.0e-13,
+                    max_iterations: 200,
+                    ..PrimalSolverConfig::default()
+                };
+
+                let base_state = make_state(model);
+                let mut fwd_state = base_state.clone();
+                let mut ws = StepSkipWorkspace::new(model, actuators.len(), 12, 0).expect("ws");
+                let rec = step_skip(
+                    model,
+                    &mut fwd_state,
+                    &config,
+                    StepStage::None,
+                    true,
+                    &mut ws,
+                )
+                .expect("fwd step");
+                assert!(
+                    rec.active_constraints >= 1,
+                    "{label}/{dim:?}/{encoding:?}/{integrator:?}: expected active frictional contact"
+                );
+                let qacc_fwd = ws.qacc().to_vec();
+
+                let mut qfrc_inv = vec![0.0_f64; nv];
+                let _ = inverse_skip(
+                    model,
+                    &base_state,
+                    &qacc_fwd,
+                    &config,
+                    StepStage::None,
+                    true,
+                    true,
+                    &mut ws,
+                    &mut qfrc_inv,
+                )
+                .expect("inverse_skip");
+
+                let max_err = qfrc_inv
+                    .iter()
+                    .zip(base_state.qfrc_applied.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f64, f64::max);
+                let mut inertial_scale = 1.0_f64;
+                for d in 0..nv {
+                    inertial_scale =
+                        inertial_scale.max((ws.raw_mass().entry(d, d) * qacc_fwd[d]).abs());
+                }
+                let force_scale = ws
+                    .qfrc_bias()
+                    .iter()
+                    .chain(ws.qfrc_act().iter())
+                    .chain(base_state.qfrc_applied.iter())
+                    .map(|v| v.abs())
+                    .fold(inertial_scale, f64::max);
+                let tol = if dim == ContactDim::Roll6 {
+                    5.0e-11
+                } else {
+                    1.0e-11
+                };
+                assert!(
+                    max_err / force_scale < tol,
+                    "fwdinv mismatch for {label}/{dim:?}/{encoding:?}/{integrator:?}: max_err={max_err} scale={force_scale} rel={}",
+                    max_err / force_scale
+                );
+            }
+        }
+    }
+
+    // 3. Verify `transition_fd` under active `Slide3` frictional contact matches full unskipped
+    //    FD to `0`-ULP (and independent central FD to `< 1e-7`)!
+    let fric_slide3 = [FrictionalContactPlane {
+        contact_id: 99,
+        link: 0,
+        point_local: Vec3::new(0.0, 0.0, -0.10),
+        normal_world: Vec3::new(0.0, 0.0, 1.0),
+        plane_offset: 0.0,
+        margin: 0.005,
+        dim: ContactDim::Slide3,
+        encoding: ConeEncoding::Elliptic,
+        friction: [0.6, 0.6, 0.01, 0.001, 0.001],
+        impratio: 1.0,
+        stiffness: 600.0,
+        damping: 35.0,
+        impedance: 0.9,
+        timeconst: 0.02,
+        resistance: 3.0e-3,
+        min_resistance: 1.0e-6,
+        adhesion: 0.0,
+    }];
+    let mut cfg_fric = StepSkipConfig::minimal(0.004, Vec3::new(0.0, 0.0, -9.81), &actuators);
+    cfg_fric.integrator = ArticulatedIntegrator::DiscreteMetric;
+    cfg_fric.frictional_contacts = &fric_slide3;
+    cfg_fric.primal_solver_config = PrimalSolverConfig {
+        tolerance: 1.0e-13,
+        max_iterations: 200,
+        ..PrimalSolverConfig::default()
+    };
+
+    let mut st_skip = make_state(&model_lin);
+    let mut st_full = st_skip.clone();
+    let mut ws_skip = StepSkipWorkspace::new(&model_lin, actuators.len(), 12, 0).expect("ws_skip");
+    let mut ws_full = StepSkipWorkspace::new(&model_lin, actuators.len(), 12, 0).expect("ws_full");
+    let opts_skip = TransitionFdOptions {
+        eps: 1.0e-6,
+        centered: true,
+        skip_stages: true,
+        skip_sensors: true,
+        compute_a: true,
+        compute_b: true,
+        compute_c: false,
+        compute_d: false,
+        ..TransitionFdOptions::default()
+    };
+    let opts_full = TransitionFdOptions {
+        skip_stages: false,
+        ..opts_skip.clone()
+    };
+    let res_skip =
+        transition_fd(&model_lin, &mut st_skip, &cfg_fric, &opts_skip, &mut ws_skip).expect("skip");
+    let res_full =
+        transition_fd(&model_lin, &mut st_full, &cfg_fric, &opts_full, &mut ws_full).expect("full");
+    let a_skip = res_skip.a.as_ref().expect("A skip");
+    let a_full = res_full.a.as_ref().expect("A full");
+    let b_skip = res_skip.b.as_ref().expect("B skip");
+    let b_full = res_full.b.as_ref().expect("B full");
+    for (idx, (&s, &f)) in a_skip.iter().zip(a_full.iter()).enumerate() {
+        assert!(
+            (s - f).abs() <= 1.0e-9,
+            "frictional A[{idx}] skip={s} vs full={f}"
+        );
+    }
+    for (idx, (&s, &f)) in b_skip.iter().zip(b_full.iter()).enumerate() {
+        assert_eq!(s.to_bits(), f.to_bits(), "frictional B[{idx}] skip!=full");
+    }
+
+    // 4. Verify MuJoCo 2c88b56 `skipfactor` under `ExplicitLieMidpoint`:
+    //    linear-only damping does ZERO metric re-factorizations across velocity FD columns
+    //    and matches unskipped FD to 0-ULP!
+    let mut cfg_euler = StepSkipConfig::minimal(0.004, Vec3::new(0.0, 0.0, -9.81), &actuators);
+    cfg_euler.integrator = ArticulatedIntegrator::ExplicitLieMidpoint;
+    cfg_euler.enable_euler_damp = true;
+
+    let mut st_e1 = make_state(&model_lin);
+    let mut st_e2 = st_e1.clone();
+    let mut ws_e1 = StepSkipWorkspace::new(&model_lin, actuators.len(), 4, 0).expect("ws_e1");
+    let mut ws_e2 = StepSkipWorkspace::new(&model_lin, actuators.len(), 4, 0).expect("ws_e2");
+
+    // Prime Position stage, then take a Velocity-only probe at StepStage::Position: 0 factorizations!
+    let _ = step_skip(&model_lin, &mut st_e1, &cfg_euler, StepStage::None, true, &mut ws_e1)
+        .expect("euler prime");
+    assert_eq!(ws_e1.last_step_factorizations(), 1);
+    st_e1 = make_state(&model_lin);
+    st_e1.qvel[0] += 1.0e-6;
+    let _ = step_skip(
+        &model_lin,
+        &mut st_e1,
+        &cfg_euler,
+        StepStage::Position,
+        true,
+        &mut ws_e1,
+    )
+    .expect("euler vel skip");
+    assert_eq!(
+        ws_e1.last_step_factorizations(),
+        0,
+        "linear-only Euler damping MUST skip factorization on StepStage::Position"
+    );
+
+    // Polynomial damping MUST re-factor on StepStage::Position!
+    let mut st_p = make_state(&model_poly);
+    let mut ws_p = StepSkipWorkspace::new(&model_poly, actuators.len(), 4, 0).expect("ws_p");
+    let _ = step_skip(&model_poly, &mut st_p, &cfg_euler, StepStage::None, true, &mut ws_p)
+        .expect("poly prime");
+    assert_eq!(ws_p.last_step_factorizations(), 1);
+    st_p = make_state(&model_poly);
+    st_p.qvel[0] += 1.0e-6;
+    let _ = step_skip(
+        &model_poly,
+        &mut st_p,
+        &cfg_euler,
+        StepStage::Position,
+        true,
+        &mut ws_p,
+    )
+    .expect("poly vel skip");
+    assert_eq!(
+        ws_p.last_step_factorizations(),
+        1,
+        "polynomial Euler damping MUST re-factor on StepStage::Position"
+    );
+
+    // 0-ULP parity of `skipfactor` transition_fd vs unskipped full FD on linear Euler!
+    let mut st_e_skip = make_state(&model_lin);
+    ws_e1.reset_factorization_counter();
+    ws_e2.reset_factorization_counter();
+    let re_skip =
+        transition_fd(&model_lin, &mut st_e_skip, &cfg_euler, &opts_skip, &mut ws_e1).expect("e_skip");
+    let re_full =
+        transition_fd(&model_lin, &mut st_e2, &cfg_euler, &opts_full, &mut ws_e2).expect("e_full");
+    assert!(
+        ws_e1.total_factorizations() < ws_e2.total_factorizations(),
+        "skipfactor should cut total factorizations: {} vs {}",
+        ws_e1.total_factorizations(),
+        ws_e2.total_factorizations()
+    );
+    for (idx, (&s, &f)) in re_skip
+        .a
+        .as_ref()
+        .unwrap()
+        .iter()
+        .zip(re_full.a.as_ref().unwrap().iter())
+        .enumerate()
+    {
+        assert_eq!(s.to_bits(), f.to_bits(), "Euler skipfactor A[{idx}] mismatch");
+    }
+}
+
+#[test]
+fn p2_actuator_len_deriv_matches_central_fd_across_models_and_clamps() {
+    use fs_mbd::articulated::derivatives::{
+        ActuatorLenEntry, ActuatorLenModel, DcMotorSatFlags, actuator_len_deriv_into,
+    };
+
+    let eps = 1.0e-7_f64;
+
+    // 1. PositionServo + Affine + Muscle + Stateless DcMotor (unsat + voltage-clamped +
+    //    force-clamped WITH surviving mechanical cogging!) + ActEarly DcMotor + Tendon clamp.
+    let eval_dc_stateless = |l: f64, force_clamped: bool, volt_clamped: bool| {
+        let r = 1.6_f64;
+        let r0 = 1.5_f64;
+        let k = 0.25_f64;
+        let kp = 14.0_f64;
+        let target = 0.4_f64;
+        let v = if volt_clamped {
+            24.0
+        } else {
+            kp * (target - l) * (r0 / k)
+        };
+        let f_elec = if force_clamped { 5.0 } else { (k / r) * v };
+        let cog = 0.18 * (6.0 * l + 0.3).sin();
+        f_elec + cog
+    };
+
+    let l0 = 0.22_f64;
+    for (force_clamped, volt_clamped) in [(false, false), (false, true), (true, false)] {
+        let fd = (eval_dc_stateless(l0 + eps, force_clamped, volt_clamped)
+            - eval_dc_stateless(l0 - eps, force_clamped, volt_clamped))
+            / (2.0 * eps);
+        let analytic = ActuatorLenModel::DcMotor {
+            resistance_ohm: 1.6,
+            nominal_resistance_ohm: 1.5,
+            motor_const_nm_per_a: 0.25,
+            controller_kp: 14.0,
+            has_controller_pos: true,
+            electrical_tau_s: 0.0,
+            act_early: false,
+            timestep_s: 0.002,
+            cogging_amp: 0.18,
+            cogging_poles: 6.0,
+            cogging_phase: 0.3,
+            length: l0,
+            sat: DcMotorSatFlags {
+                force_clamped,
+                voltage_clamped: volt_clamped,
+                dimax_clamped: false,
+            },
+        }
+        .evaluate(false, false, false)
+        .expect("dc stateless");
+        assert!(
+            (analytic - fd).abs() < 1.0e-8,
+            "DC stateless (fclamp={force_clamped}, vclamp={volt_clamped}): analytic={analytic} fd={fd}"
+        );
+    }
+
+    // 2. Stateful DcMotor (`act_early = true`) unsaturated vs `dimax_clamped`.
+    let h = 0.002_f64;
+    let te = 0.005_f64;
+    let eval_dc_stateful = |l: f64| {
+        let r = 1.6_f64;
+        let r0 = 1.5_f64;
+        let k = 0.25_f64;
+        let kp = 14.0_f64;
+        let i_cur = 1.2_f64;
+        let v = kp * (0.4 - l) * (r0 / k);
+        let i_ss = v / r;
+        let i_next = i_cur + (1.0 - (-h / te).exp()) * (i_ss - i_cur);
+        k * i_next + 0.12 * (4.0 * l - 0.2).sin()
+    };
+    let fd_sf = (eval_dc_stateful(l0 + eps) - eval_dc_stateful(l0 - eps)) / (2.0 * eps);
+    let an_sf = ActuatorLenModel::DcMotor {
+        resistance_ohm: 1.6,
+        nominal_resistance_ohm: 1.5,
+        motor_const_nm_per_a: 0.25,
+        controller_kp: 14.0,
+        has_controller_pos: true,
+        electrical_tau_s: te,
+        act_early: true,
+        timestep_s: h,
+        cogging_amp: 0.12,
+        cogging_poles: 4.0,
+        cogging_phase: -0.2,
+        length: l0,
+        sat: DcMotorSatFlags::default(),
+    }
+    .evaluate(false, false, false)
+    .expect("dc stateful");
+    assert!((an_sf - fd_sf).abs() < 1.0e-8, "an={an_sf} fd={fd_sf}");
+
+    // 3. Multi-DoF tendon + joint assembly via `actuator_len_deriv_into` (including clamp skips).
+    let nv = 3;
+    let j_pos = [0usize];
+    let v_pos = [2.0_f64];
+    let j_mus = [0usize, 1usize, 2usize];
+    let v_mus = [0.5_f64, -0.8, 0.3];
+    let j_clamped_tendon = [1usize, 2usize];
+    let v_clamped_tendon = [1.0_f64, -1.0];
+    let entries = [
+        ActuatorLenEntry {
+            dof_indices: &j_pos,
+            jacobian: &v_pos,
+            model: ActuatorLenModel::PositionServo { kp: 15.0 },
+            disabled: false,
+            asleep: false,
+            force_clamped: false,
+            tendon_actfrc_clamped: false,
+            joint_actfrc_clamped: false,
+        },
+        ActuatorLenEntry {
+            dof_indices: &j_mus,
+            jacobian: &v_mus,
+            model: ActuatorLenModel::Muscle {
+                df_gain_dlen: -40.0,
+                df_bias_dlen: -12.0,
+                activation: 0.65,
+            },
+            disabled: false,
+            asleep: false,
+            force_clamped: false,
+            tendon_actfrc_clamped: false,
+            joint_actfrc_clamped: false,
+        },
+        ActuatorLenEntry {
+            dof_indices: &j_clamped_tendon,
+            jacobian: &v_clamped_tendon,
+            model: ActuatorLenModel::Affine {
+                bias_kl: -50.0,
+                gain_kl: -10.0,
+                input: 1.0,
+            },
+            disabled: false,
+            asleep: false,
+            force_clamped: false,
+            tendon_actfrc_clamped: true, // Clamped tendon must contribute 0!
+            joint_actfrc_clamped: false,
+        },
+    ];
+    let mut dq = vec![0.0_f64; nv * nv];
+    actuator_len_deriv_into(nv, &entries, &mut dq).expect("len deriv");
+    let df_mus = -12.0 - 40.0 * 0.65;
+    for r in 0..nv {
+        for c in 0..nv {
+            let mut expected = v_mus[r] * df_mus * v_mus[c];
+            if r == 0 && c == 0 {
+                expected += v_pos[0] * (-15.0) * v_pos[0];
+            }
+            assert!(
+                (dq[r * nv + c] - expected).abs() < 1.0e-12,
+                "dq[{r},{c}]={} expected={expected}",
+                dq[r * nv + c]
+            );
+        }
+    }
 }

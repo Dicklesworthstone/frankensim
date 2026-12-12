@@ -2274,7 +2274,8 @@ impl RoboticsWorld {
         if let RoboticsSolverLane::DualCoupledCones { solver, .. } = config.solver_lane
             && (solver.max_iterations == 0
                 || !(solver.tolerance.is_finite() && solver.tolerance >= 0.0)
-                || !(solver.improvement_scale.is_finite() && solver.improvement_scale > 0.0))
+                || !(solver.improvement_scale.is_finite() && solver.improvement_scale > 0.0)
+                || !(solver.noslip_tolerance.is_finite() && solver.noslip_tolerance >= 0.0))
         {
             return Err(RoboticsWorldError::Invalid(
                 "invalid DualCoupledCones PgsNesterovConfig",
@@ -3221,6 +3222,20 @@ impl RoboticsWorld {
     #[must_use]
     pub fn equality_active(&self, index: usize) -> Option<bool> {
         self.equalities.eq_active().get(index).copied()
+    }
+
+    pub(crate) fn equality_set(&self) -> &EqualitySet {
+        &self.equalities
+    }
+
+    pub(crate) fn replace_equality_set(&mut self, set: EqualitySet) {
+        self.equalities = set;
+    }
+
+    pub(crate) fn scale_qvel_in_place(&mut self, scale: f64) {
+        for v in &mut self.qvel {
+            *v *= scale;
+        }
     }
 
     /// Number of registered fixed/spatial tendons.

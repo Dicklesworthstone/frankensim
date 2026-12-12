@@ -53,6 +53,11 @@ use core::fmt;
 use core::mem::size_of;
 use std::sync::Arc;
 
+use fs_contact::primal_proximal::{
+    ConeEncoding, ConstraintState, ContactDim, EqualityRow, FrictionLossRow, PrimalContact,
+    PrimalProblem, PrimalProximalError, PrimalProximalWorkspace, PrimalSolution,
+    PrimalSolverConfig, evaluate_primal_inverse_forces_into, solve_primal_proximal_into,
+};
 use fs_ga::{
     Mat3, Quat, Se3, So3, So3Tangent, Twist, Vec3, Wrench, so3_left_jacobian_inverse,
     so3_right_jacobian, so3_right_jacobian_inverse,
@@ -84,7 +89,10 @@ use super::transmission::{
     Transmission, TransmissionContext, TransmissionError, TransmissionEval, TransmissionKinematics,
     evaluate_transmission_into,
 };
-use super::tree_sparse::{TreeSparseFactor, TreeSparseMatrix, TreeSparsityPattern};
+use super::tree_sparse::{
+    TreeSparseFactor, TreeSparseLuFactor, TreeSparseMatrix, TreeSparsityPattern, TreeUnsymMatrix,
+    TreeUnsymSparsityPattern,
+};
 use super::{
     ArticulatedError, ArticulatedModel, BaseState, JointKind, Kinematics, differentiate_pos_into,
     integrate_pos_into,
@@ -194,6 +202,8 @@ pub enum DerivativeError {
         /// Total iterations executed.
         iterations: usize,
     },
+    /// Propagated coupled frictional-cone primal solver error.
+    PrimalSolver(PrimalProximalError),
 }
 
 impl fmt::Display for DerivativeError {
@@ -205,6 +215,7 @@ impl fmt::Display for DerivativeError {
             Self::Transmission(err) => write!(f, "transmission error: {err}"),
             Self::Sensor(err) => write!(f, "sensor error: {err}"),
             Self::StateMask(err) => write!(f, "state mask error: {err}"),
+            Self::PrimalSolver(err) => write!(f, "primal solver error: {err}"),
             Self::InvalidParameter { field, value } => {
                 write!(f, "invalid parameter {field}={value}")
             }
@@ -316,6 +327,12 @@ impl From<SensorError> for DerivativeError {
 impl From<StateMaskError> for DerivativeError {
     fn from(value: StateMaskError) -> Self {
         Self::StateMask(value)
+    }
+}
+
+impl From<PrimalProximalError> for DerivativeError {
+    fn from(value: PrimalProximalError) -> Self {
+        Self::PrimalSolver(value)
     }
 }
 
@@ -485,6 +502,72 @@ fn solve_dense_cholesky(n: usize, chol: &[f64], rhs: &[f64], out: &mut [f64]) {
             sum -= chol[k * n + i] * out[k];
         }
         out[i] = sum / chol[i * n + i];
+    }
+}
+
+fn factor_dense_lu_n(
+    n: usize,
+    mat: &[f64],
+    lu: &mut [f64],
+    piv: &mut [usize],
+) -> Result<(), DerivativeError> {
+    lu[..n * n].copy_from_slice(&mat[..n * n]);
+    for (i, slot) in piv.iter_mut().enumerate().take(n) {
+        *slot = i;
+    }
+    for k in 0..n {
+        let mut best_row = k;
+        let mut best_abs = lu[k * n + k].abs();
+        for r in (k + 1)..n {
+            let v = lu[r * n + k].abs();
+            if v > best_abs {
+                best_abs = v;
+                best_row = r;
+            }
+        }
+        if !best_abs.is_finite() || best_abs < MIN_CHOLESKY_PIVOT {
+            return Err(DerivativeError::NotPositiveDefinite {
+                index: k,
+                pivot: lu[best_row * n + k],
+            });
+        }
+        if best_row != k {
+            piv.swap(k, best_row);
+            for c in 0..n {
+                lu.swap(k * n + c, best_row * n + c);
+            }
+        }
+        let inv_diag = 1.0 / lu[k * n + k];
+        for r in (k + 1)..n {
+            let factor = lu[r * n + k] * inv_diag;
+            lu[r * n + k] = factor;
+            for c in (k + 1)..n {
+                lu[r * n + c] -= factor * lu[k * n + c];
+            }
+        }
+    }
+    Ok(())
+}
+
+fn solve_dense_lu_n(n: usize, lu: &[f64], piv: &[usize], rhs: &[f64], out: &mut [f64]) {
+    for i in 0..n {
+        out[i] = rhs[piv[i]];
+    }
+    for i in 0..n {
+        let row_i = i * n;
+        let mut sum = out[i];
+        for k in 0..i {
+            sum -= lu[row_i + k] * out[k];
+        }
+        out[i] = sum;
+    }
+    for i in (0..n).rev() {
+        let row_i = i * n;
+        let mut sum = out[i];
+        for k in (i + 1)..n {
+            sum -= lu[row_i + k] * out[k];
+        }
+        out[i] = sum / lu[row_i + i];
     }
 }
 
@@ -712,6 +795,303 @@ impl ActuatorVelModel {
         }
         Ok(val)
     }
+}
+
+/// Saturation bitflags for DC motor length/velocity derivatives (MuJoCo `DCMOTOR_SAT_*`,
+/// `engine_derivative.c:4635-4686`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DcMotorSatFlags {
+    /// Electrical force clamped by `forcerange` or tendon `actfrcrange` (`DCMOTOR_SAT_FORCE`).
+    pub force_clamped: bool,
+    /// Terminal voltage saturated at `±V_max` (`DCMOTOR_SAT_VOLT`).
+    pub voltage_clamped: bool,
+    /// Inductive current slew rate saturated at `±di_max` (`DCMOTOR_SAT_DIMAX`).
+    pub dimax_clamped: bool,
+}
+
+/// Analytical length derivative model `∂f / ∂length` for one actuator output row
+/// (MuJoCo `mjd_actuatorLenDeriv`, `engine_derivative.c:4787-4871`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ActuatorLenModel {
+    /// General affine force law `f = (g0 + g_len * len + g_vel * vel) * input + (b0 + b_len * len + b_vel * vel)`.
+    Affine {
+        /// Position bias coefficient `b_len` (`biasprm[1]`).
+        bias_kl: f64,
+        /// Position gain coefficient `g_len` (`gainprm[1]`).
+        gain_kl: f64,
+        /// Active input scalar (`ctrl` or `act`, or `act_next` when `act_early`).
+        input: f64,
+    },
+    /// Linear PD position servo `f = kp * (target - len) - kv * vel` (`∂f/∂len = -kp`).
+    PositionServo {
+        /// Proportional stiffness gain `kp`.
+        kp: f64,
+    },
+    /// Hill-type muscle `f = f_gain(len, vel) * act + f_bias(len)` with exact
+    /// active/passive length slopes `df_gain_dlen` and `df_bias_dlen`.
+    Muscle {
+        /// Active force-length slope `∂f_gain/∂length` (negative for flexor convention).
+        df_gain_dlen: f64,
+        /// Passive force-length slope `∂f_bias/∂length`.
+        df_bias_dlen: f64,
+        /// Active muscle activation scalar (`act` or `act_next` when `act_early`).
+        activation: f64,
+    },
+    /// DC motor with optional on-board controller position loop (`kp`), post-clamp
+    /// cogging torque `A * sin(N_p * l + phi)` (bypasses `DCMOTOR_SAT_FORCE`), and
+    /// `DCMOTOR_SAT_*` saturation flags.
+    DcMotor {
+        /// Effective winding resistance `R(T) > 0` [Ω].
+        resistance_ohm: f64,
+        /// Nameplate winding resistance `R0 > 0` [Ω] used in the `tau -> V` controller map.
+        nominal_resistance_ohm: f64,
+        /// Torque/back-EMF motor constant `K > 0` [N·m/A].
+        motor_const_nm_per_a: f64,
+        /// Torque-space controller proportional stiffness `kp`.
+        controller_kp: f64,
+        /// `true` when the controller position loop is active (`POS | VEL | FF` input mode).
+        has_controller_pos: bool,
+        /// Electrical time constant `τ_e = L / R` [s] (`0.0` for stateless DC motor).
+        electrical_tau_s: f64,
+        /// Whether stateful current evaluates `act_next` (`act_early = true`).
+        act_early: bool,
+        /// Integration time step `h > 0` [s] (required when `electrical_tau_s > 0 && act_early`).
+        timestep_s: f64,
+        /// Cogging torque amplitude `A` [N·m] (mechanical, applied after electrical force clamp).
+        cogging_amp: f64,
+        /// Cogging pole-pair harmonic count `N_p`.
+        cogging_poles: f64,
+        /// Cogging phase offset `phi` [rad].
+        cogging_phase: f64,
+        /// Current actuator length / rotor angle `l` [rad or m].
+        length: f64,
+        /// Electrical saturation bitflags (`DCMOTOR_SAT_*`).
+        sat: DcMotorSatFlags,
+    },
+    /// Pre-evaluated analytical scalar `∂f / ∂length`.
+    Custom {
+        /// Exact scalar derivative `∂f / ∂length`.
+        df_dlen: f64,
+    },
+}
+
+impl ActuatorLenModel {
+    /// Evaluate analytical `∂f / ∂length` honoring MuJoCo `mjd_actuatorDerivSkip` and
+    /// `mjd_actuatorLenDeriv` (`engine_derivative.c:4697-4871`):
+    /// - `joint_actfrc_clamped` zeroes every joint-transmitted actuator derivative;
+    /// - for non-DC-motor actuators, `force_clamped || tendon_actfrc_clamped` returns `0.0`;
+    /// - for `DcMotor`, mechanical cogging torque `A * N_p * cos(N_p * l + phi)` bypasses
+    ///   electrical force clamping, while electrical controller `dV/dl` is zeroed under
+    ///   `sat.force_clamped || force_clamped || tendon_actfrc_clamped || sat.voltage_clamped`.
+    ///
+    /// # Errors
+    /// Refuses non-finite inputs or non-positive resistance / motor constant / timestep.
+    #[allow(clippy::too_many_lines)]
+    pub fn evaluate(
+        self,
+        force_clamped: bool,
+        tendon_actfrc_clamped: bool,
+        joint_actfrc_clamped: bool,
+    ) -> Result<f64, DerivativeError> {
+        if joint_actfrc_clamped {
+            return Ok(0.0);
+        }
+        let val = match self {
+            Self::Affine {
+                bias_kl,
+                gain_kl,
+                input,
+            } => {
+                if force_clamped || tendon_actfrc_clamped {
+                    0.0
+                } else {
+                    bias_kl + gain_kl * input
+                }
+            }
+            Self::PositionServo { kp } => {
+                if force_clamped || tendon_actfrc_clamped {
+                    0.0
+                } else {
+                    -kp
+                }
+            }
+            Self::Muscle {
+                df_gain_dlen,
+                df_bias_dlen,
+                activation,
+            } => {
+                if force_clamped || tendon_actfrc_clamped {
+                    0.0
+                } else {
+                    df_bias_dlen + df_gain_dlen * activation
+                }
+            }
+            Self::DcMotor {
+                resistance_ohm,
+                nominal_resistance_ohm,
+                motor_const_nm_per_a,
+                controller_kp,
+                has_controller_pos,
+                electrical_tau_s,
+                act_early,
+                timestep_s,
+                cogging_amp,
+                cogging_poles,
+                cogging_phase,
+                length,
+                sat,
+            } => {
+                if !resistance_ohm.is_finite() || resistance_ohm <= 0.0 {
+                    return Err(DerivativeError::InvalidParameter {
+                        field: "dcmotor.resistance_ohm",
+                        value: resistance_ohm,
+                    });
+                }
+                if !motor_const_nm_per_a.is_finite() || motor_const_nm_per_a <= 0.0 {
+                    return Err(DerivativeError::InvalidParameter {
+                        field: "dcmotor.motor_const_nm_per_a",
+                        value: motor_const_nm_per_a,
+                    });
+                }
+                if !electrical_tau_s.is_finite() || electrical_tau_s < 0.0 {
+                    return Err(DerivativeError::InvalidParameter {
+                        field: "dcmotor.electrical_tau_s",
+                        value: electrical_tau_s,
+                    });
+                }
+                let mut df_dl = 0.0_f64;
+                // Mechanical cogging is added post-clamp, so it survives DCMOTOR_SAT_FORCE.
+                if cogging_amp != 0.0 {
+                    df_dl += cogging_amp
+                        * cogging_poles
+                        * det::cos(cogging_poles * length + cogging_phase);
+                }
+                let elec_clamped = sat.force_clamped || force_clamped || tendon_actfrc_clamped;
+                if !elec_clamped
+                    && !sat.voltage_clamped
+                    && has_controller_pos
+                    && controller_kp != 0.0
+                {
+                    let r0 = nominal_resistance_ohm.max(MIN_DENOMINATOR);
+                    let k = motor_const_nm_per_a;
+                    let dv_dl = -controller_kp * r0 / k;
+                    if electrical_tau_s > 0.0 {
+                        if act_early && !sat.dimax_clamped {
+                            if !timestep_s.is_finite() || timestep_s <= 0.0 {
+                                return Err(DerivativeError::InvalidParameter {
+                                    field: "dcmotor.timestep_s",
+                                    value: timestep_s,
+                                });
+                            }
+                            let ratio = timestep_s / electrical_tau_s;
+                            let s = if ratio < EXACT_FILTER_SPLIT {
+                                -det::expm1(-ratio)
+                            } else {
+                                1.0 - det::exp(-ratio)
+                            };
+                            df_dl += k * dv_dl * s / resistance_ohm;
+                        }
+                    } else {
+                        df_dl += k * dv_dl / resistance_ohm;
+                    }
+                }
+                df_dl
+            }
+            Self::Custom { df_dlen } => {
+                if force_clamped || tendon_actfrc_clamped {
+                    0.0
+                } else {
+                    df_dlen
+                }
+            }
+        };
+        if !val.is_finite() {
+            return Err(DerivativeError::InvalidParameter {
+                field: "actuator_len.df_dlen",
+                value: val,
+            });
+        }
+        Ok(val)
+    }
+}
+
+/// One actuator row entry for analytical `∂qfrc_act / ∂qpos` assembly ([`actuator_len_deriv_into`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ActuatorLenEntry<'a> {
+    /// Generalized velocity DoF indices (`0..nv`) where the transmission Jacobian is nonzero.
+    pub dof_indices: &'a [usize],
+    /// Transmission Jacobian entries `J_i` aligned with `dof_indices`.
+    pub jacobian: &'a [f64],
+    /// Constitutive `∂f / ∂length` law.
+    pub model: ActuatorLenModel,
+    /// Skip when the actuator is disabled (`mj_actuatorDisabled`).
+    pub disabled: bool,
+    /// Skip when the actuator belongs to a sleeping tree (`mjS_ASLEEP`).
+    pub asleep: bool,
+    /// `true` when `actuator_force` is clamped against `forcerange`.
+    pub force_clamped: bool,
+    /// `true` when the driving tendon's total actuator force is clamped by `tendon_actfrcrange`.
+    pub tendon_actfrc_clamped: bool,
+    /// `true` when the target joint's total actuator force is clamped by `jnt_actfrcrange`.
+    pub joint_actfrc_clamped: bool,
+}
+
+/// Assemble the analytical actuator length-derivative contribution
+/// `out_dense = sum_i J_iᵀ (∂f_i / ∂l_i) J_i` (`nv × nv`, row-major, zero heap allocations),
+/// matching MuJoCo `mjd_actuatorLenDeriv` + `mjd_actuatorDerivSkip`
+/// (`engine_derivative.c:4697-4871`).
+///
+/// # Errors
+/// Refuses dimension mismatches, out-of-range DoF indices, non-finite inputs, or
+/// invalid actuator derivative parameters.
+pub fn actuator_len_deriv_into(
+    nv: usize,
+    entries: &[ActuatorLenEntry<'_>],
+    out_dense: &mut [f64],
+) -> Result<(), DerivativeError> {
+    let nn = nv.checked_mul(nv).ok_or(DerivativeError::LengthMismatch {
+        field: "actuator_len_deriv.out_dense",
+        expected: usize::MAX,
+        actual: out_dense.len(),
+    })?;
+    check_len("actuator_len_deriv.out_dense", out_dense.len(), nn)?;
+    out_dense.fill(0.0);
+    for entry in entries {
+        if entry.disabled || entry.asleep {
+            continue;
+        }
+        check_len(
+            "actuator_len_deriv.jacobian",
+            entry.jacobian.len(),
+            entry.dof_indices.len(),
+        )?;
+        check_slice_finite("actuator_len_deriv.jacobian", entry.jacobian)?;
+        for &d in entry.dof_indices {
+            if d >= nv {
+                return Err(DerivativeError::IndexOutOfRange {
+                    field: "actuator_len_deriv.dof_indices",
+                    index: d,
+                    limit: nv,
+                });
+            }
+        }
+        let df_dl = entry.model.evaluate(
+            entry.force_clamped,
+            entry.tendon_actfrc_clamped,
+            entry.joint_actfrc_clamped,
+        )?;
+        if df_dl == 0.0 {
+            continue;
+        }
+        for (&r, &jr) in entry.dof_indices.iter().zip(entry.jacobian.iter()) {
+            let s = df_dl * jr;
+            let row_off = r * nv;
+            for (&c, &jc) in entry.dof_indices.iter().zip(entry.jacobian.iter()) {
+                out_dense[row_off + c] += s * jc;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Sparse rank-1 velocity derivative row contributing `df_dvel * Jᵀ J` to `qDeriv`
@@ -2678,6 +3058,84 @@ pub struct OwnedConstraintRow {
     pub force_upper: f64,
 }
 
+/// Analytical unilateral frictional point-on-plane contact (`condim ∈ {1, 3, 4, 6}`,
+/// elliptic or pyramidal cone, optional adhesion) evaluated in [`StepStage::None`] and
+/// solved via `fs-contact::primal_proximal` inside [`step_skip`], [`transition_fd`],
+/// and closed-form [`inverse_skip`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrictionalContactPlane {
+    /// Stable identifier forwarded to [`SensorContact::contact_id`].
+    pub contact_id: u64,
+    /// Link index carrying the contact point.
+    pub link: usize,
+    /// Contact point in `link` body coordinates [m].
+    pub point_local: Vec3,
+    /// Outward plane normal in world coordinates (pointing from plane into free space).
+    pub normal_world: Vec3,
+    /// Plane offset `d` such that signed gap is `dist = normal_hat · p_world - d` [m].
+    pub plane_offset: f64,
+    /// Activation margin (`dist < margin` engages the contact) [m].
+    pub margin: f64,
+    /// Contact dimensionality (`Normal1`, `Slide3`, `Torsion4`, `Roll6`).
+    pub dim: ContactDim,
+    /// Cone encoding (`Elliptic` or `Pyramidal`).
+    pub encoding: ConeEncoding,
+    /// Friction 5-tuple `[slide1, slide2, torsion, roll1, roll2]`.
+    pub friction: [f64; 5],
+    /// Ratio of normal-to-tangential compliance (`impratio > 0`, MuJoCo default `1.0`).
+    pub impratio: f64,
+    /// Compliant normal stiffness `K_0 >= 0`.
+    pub stiffness: f64,
+    /// Compliant normal/tangential damping `B_0 >= 0`.
+    pub damping: f64,
+    /// Impedance `I ∈ (0, MAX_IMPEDANCE]`.
+    pub impedance: f64,
+    /// MuJoCo `solref[0]` time constant (`> 0` enables unilateral `refsafe` clamping).
+    pub timeconst: f64,
+    /// Base normal regularizer `R_0 > 0`.
+    pub resistance: f64,
+    /// Positive lower floor on effective resistance `R_eff`.
+    pub min_resistance: f64,
+    /// Nonnegative normal adhesion pull `[N]` (`0.0` for non-adhesive contact).
+    pub adhesion: f64,
+}
+
+/// Return `true` iff the MuJoCo `Euler` implicit damping matrix `M + h diag(B(v))`
+/// depends on `qvel` (MuJoCo `2c88b56` `eulerDampDependsOnVel`, `engine_step.c:212-236`).
+///
+/// When `false` (all joints have linear-only damping), [`step_skip`] under
+/// [`ArticulatedIntegrator::ExplicitLieMidpoint`] reuses the `Position`-stage
+/// `TreeSparseFactor` across every `StepStage::Position` velocity FD column (`skipfactor`),
+/// eliminating redundant factorizations with `0`-ULP parity.
+#[must_use]
+pub fn euler_damp_depends_on_vel(model: &ArticulatedModel, _actuators: &[StepActuator]) -> bool {
+    for link in model.links() {
+        let dp = link.joint().dynamics().damping_poly();
+        if dp[0] != 0.0 || dp[1] != 0.0 {
+            return true;
+        }
+    }
+    false
+}
+
+#[inline]
+fn is_step_skip_integrator_supported(integrator: ArticulatedIntegrator) -> bool {
+    matches!(
+        integrator,
+        ArticulatedIntegrator::DiscreteMetric
+            | ArticulatedIntegrator::ImplicitFast
+            | ArticulatedIntegrator::ExplicitLieMidpoint
+            | ArticulatedIntegrator::ImplicitFull
+    )
+}
+
+#[inline]
+fn has_ctrl_dependent_act_vel_deriv(actuators: &[StepActuator]) -> bool {
+    actuators
+        .iter()
+        .any(|a| a.gain_prm[2] != 0.0 || a.force_range.is_some())
+}
+
 /// Optional robotics sensor suite evaluated incrementally across `Pos`, `Vel`, and `Acc` stages.
 #[derive(Clone, Copy, Debug)]
 pub struct StepSensorSuite<'a> {
@@ -2694,7 +3152,7 @@ pub struct StepSensorSuite<'a> {
 pub struct StepSkipConfig<'a> {
     /// Integration time step `h > 0` [s].
     pub timestep: f64,
-    /// Effective-metric integrator (`DiscreteMetric` or `ImplicitFast`).
+    /// Supported integrator (`DiscreteMetric`, `ImplicitFast`, `ExplicitLieMidpoint` [Euler], or `ImplicitFull`).
     pub integrator: ArticulatedIntegrator,
     /// Prescribed base boundary state.
     pub base: BaseState,
@@ -2704,12 +3162,20 @@ pub struct StepSkipConfig<'a> {
     pub actuators: &'a [StepActuator],
     /// Optional external context for `Transmission::Tendon` / `Transmission::BodyAdhesion`.
     pub transmission_context: TransmissionContext<'a>,
-    /// Analytical unilateral point-on-plane contacts discovered in `Position` stage.
+    /// Analytical unilateral point-on-plane frictionless contacts discovered in `Position` stage.
     pub contact_planes: &'a [ContactPlaneConstraint],
+    /// Analytical unilateral frictional point-on-plane contacts (`condim 1/3/4/6`,
+    /// elliptic or pyramidal) solved via `fs-contact::primal_proximal`.
+    pub frictional_contacts: &'a [FrictionalContactPlane],
+    /// Solver configuration used whenever one or more `frictional_contacts` are active.
+    pub primal_solver_config: PrimalSolverConfig,
     /// Optional static compliant constraints (bilateral equalities, limits).
     pub static_constraints: &'a [OwnedConstraintRow],
     /// Enable MuJoCo `refsafe` unilateral anti-rebound clamping (`h² K I <= 1`).
     pub refsafe_enabled: bool,
+    /// Enable MuJoCo `mjDSBL_EULERDAMP` implicit diagonal damping under
+    /// [`ArticulatedIntegrator::ExplicitLieMidpoint`] (default `true`).
+    pub enable_euler_damp: bool,
     /// KKT force residual tolerance for the compliant box-QP constraint solver.
     pub constraint_tolerance: f64,
     /// Optional per-tree awake flags (length `model.tree_count()`).
@@ -2730,8 +3196,14 @@ impl<'a> StepSkipConfig<'a> {
             actuators,
             transmission_context: TransmissionContext::default(),
             contact_planes: &[],
+            frictional_contacts: &[],
+            primal_solver_config: PrimalSolverConfig {
+                tolerance: 1.0e-12,
+                ..PrimalSolverConfig::default()
+            },
             static_constraints: &[],
             refsafe_enabled: true,
+            enable_euler_damp: true,
             constraint_tolerance: DEFAULT_CONSTRAINT_TOL,
             tree_awake: None,
             sensors: None,
@@ -2741,7 +3213,9 @@ impl<'a> StepSkipConfig<'a> {
     /// Maximum possible number of simultaneous constraint rows in this configuration.
     #[must_use]
     pub fn max_constraint_rows(&self) -> usize {
-        self.contact_planes.len() + self.static_constraints.len()
+        self.contact_planes.len()
+            + self.static_constraints.len()
+            + self.frictional_contacts.len().saturating_mul(6)
     }
 }
 
@@ -2779,6 +3253,20 @@ struct CachedConstraintMeta {
     r_eff: f64,
 }
 
+#[derive(Clone, Debug)]
+struct CachedFrictionalContact {
+    dim: ContactDim,
+    encoding: ConeEncoding,
+    friction: [f64; 5],
+    normal_compliance: f64,
+    impratio: f64,
+    adhesion: f64,
+    base_aref_normal: f64,
+    vel_damping: f64,
+    jacobian: Vec<f64>,
+    contact_slot: usize,
+}
+
 /// Caller-owned, reusable stage-caching workspace for [`step_skip`], [`step_fd`],
 /// and [`transition_fd`].
 pub struct StepSkipWorkspace {
@@ -2797,14 +3285,22 @@ pub struct StepSkipWorkspace {
     vel_factored: bool,
     cached_timestep: f64,
     cached_integrator: ArticulatedIntegrator,
+    cached_enable_euler_damp: bool,
     cached_has_sensors: bool,
     cached_sensor_dim: usize,
     cached_num_actuators: usize,
     cached_num_constraints: usize,
     cached_backend: FactorBackend,
+    euler_damp_cached_pos: bool,
+    implicit_full_factored_vel: bool,
+    unsym_uses_dense: bool,
+    last_step_factorizations: usize,
+    total_factorizations: usize,
 
     // Static compiled model metadata.
     pattern: Arc<TreeSparsityPattern>,
+    unsym_pattern: Arc<TreeUnsymSparsityPattern>,
+    vel_jac_pattern: Arc<VelocityJacobianPattern>,
     qpos_neutral: Vec<f64>,
     qpos_spring: Vec<f64>,
     dof_k: Vec<f64>,
@@ -2821,10 +3317,18 @@ pub struct StepSkipWorkspace {
     com_ws: ComFrameWorkspace,
     kinematics: Kinematics,
     raw_mass: TreeSparseMatrix,
+    raw_mass_factor: TreeSparseFactor,
     metric_sparse: TreeSparseMatrix,
     metric_factor: TreeSparseFactor,
+    unsym_metric: TreeUnsymMatrix,
+    unsym_factor: TreeSparseLuFactor,
+    smooth_vel_ws: SmoothVelWorkspace,
+    qderiv_sparse: SparseVelocityJacobian,
     dense_metric: Vec<f64>,
     dense_chol: Vec<f64>,
+    dense_unsym: Vec<f64>,
+    dense_unsym_lu: Vec<f64>,
+    dense_unsym_piv: Vec<usize>,
     q_disp_neutral: Vec<f64>,
     passive_disp: Vec<f64>,
     efm_ck: Vec<f64>,
@@ -2882,6 +3386,18 @@ pub struct StepSkipWorkspace {
     dual_hi: Vec<f64>,
     dual_force: Vec<f64>,
     box_qp_ws: BoxQpWorkspace,
+    // Frictional contact (`condim 1/3/4/6`) primal solver & closed-form inverse scratch.
+    fric_meta: Vec<CachedFrictionalContact>,
+    fric_primal_contacts: Vec<PrimalContact>,
+    fric_primal_eqs: Vec<EqualityRow>,
+    fric_primal_fls: Vec<FrictionLossRow>,
+    fric_metric_dense: Vec<f64>,
+    primal_ws: PrimalProximalWorkspace,
+    primal_sol: PrimalSolution,
+    primal_inv_forces: Vec<[f64; 6]>,
+    primal_inv_states: Vec<ConstraintState>,
+    qacc_cont_scratch: Vec<f64>,
+    act_vel_deriv_scratch: Vec<f64>,
 
     // 3-stage sensor cache and flat output vector.
     sensor_cache: SensorEvalCache,
@@ -2908,6 +3424,8 @@ impl StepSkipWorkspace {
         let nq = model.qpos_count();
         let ntree = model.tree_count();
         let pattern = default_tree_sparsity(model)?;
+        let unsym_pattern = TreeUnsymSparsityPattern::from_lower(&pattern);
+        let vel_jac_pattern = VelocityJacobianPattern::from_model(model);
         let enable_dense = nv <= DEFAULT_DENSE_FALLBACK_MAX_DOF;
         let dense_len = if enable_dense { nv * nv } else { 0 };
 
@@ -2953,15 +3471,28 @@ impl StepSkipWorkspace {
             vel_factored: false,
             cached_timestep: 0.0,
             cached_integrator: ArticulatedIntegrator::DiscreteMetric,
+            cached_enable_euler_damp: true,
             cached_has_sensors: false,
             cached_sensor_dim: sensor_dim,
             cached_num_actuators: 0,
             cached_num_constraints: 0,
             cached_backend: FactorBackend::None,
+            euler_damp_cached_pos: false,
+            implicit_full_factored_vel: false,
+            unsym_uses_dense: false,
+            last_step_factorizations: 0,
+            total_factorizations: 0,
             raw_mass: TreeSparseMatrix::new(&pattern),
+            raw_mass_factor: TreeSparseFactor::new(&pattern),
             metric_sparse: TreeSparseMatrix::new(&pattern),
             metric_factor: TreeSparseFactor::new(&pattern),
+            unsym_metric: TreeUnsymMatrix::new(&unsym_pattern),
+            unsym_factor: TreeSparseLuFactor::new(&unsym_pattern),
+            smooth_vel_ws: SmoothVelWorkspace::new(&vel_jac_pattern),
+            qderiv_sparse: SparseVelocityJacobian::new(&vel_jac_pattern),
             pattern,
+            unsym_pattern,
+            vel_jac_pattern,
             qpos_neutral: model.neutral_qpos(),
             qpos_spring: model.qpos_spring(),
             dof_k,
@@ -2980,6 +3511,9 @@ impl StepSkipWorkspace {
             },
             dense_metric: vec![0.0_f64; dense_len],
             dense_chol: vec![0.0_f64; dense_len],
+            dense_unsym: vec![0.0_f64; dense_len],
+            dense_unsym_lu: vec![0.0_f64; dense_len],
+            dense_unsym_piv: vec![0usize; nv],
             q_disp_neutral: vec![0.0_f64; nv],
             passive_disp: vec![0.0_f64; nv],
             efm_ck: vec![0.0_f64; nv],
@@ -3033,6 +3567,17 @@ impl StepSkipWorkspace {
             dual_hi: vec![0.0_f64; max_constraints],
             dual_force: vec![0.0_f64; max_constraints],
             box_qp_ws: BoxQpWorkspace::new(max_constraints),
+            fric_meta: Vec::with_capacity(max_constraints),
+            fric_primal_contacts: Vec::with_capacity(max_constraints),
+            fric_primal_eqs: Vec::with_capacity(max_constraints),
+            fric_primal_fls: Vec::with_capacity(max_constraints),
+            fric_metric_dense: vec![0.0_f64; dense_len],
+            primal_ws: PrimalProximalWorkspace::default(),
+            primal_sol: PrimalSolution::default(),
+            primal_inv_forces: Vec::with_capacity(max_constraints),
+            primal_inv_states: Vec::with_capacity(max_constraints),
+            qacc_cont_scratch: vec![0.0_f64; nv],
+            act_vel_deriv_scratch: vec![0.0_f64; max_actuators],
             sensor_cache,
             sensordata: vec![0.0_f64; sensor_dim],
             xfrc_body_scratch: vec![Wrench::default(); nlink],
@@ -3073,6 +3618,24 @@ impl StepSkipWorkspace {
     #[must_use]
     pub fn qacc(&self) -> &[f64] {
         &self.qacc
+    }
+
+    /// Number of metric/LU factorizations performed by the most recent [`step_skip`] call
+    /// (`0` on `StepStage::Position` velocity columns when `skipfactor` reuses cached factors).
+    #[must_use]
+    pub const fn last_step_factorizations(&self) -> usize {
+        self.last_step_factorizations
+    }
+
+    /// Cumulative metric/LU factorizations performed across calls on this workspace.
+    #[must_use]
+    pub const fn total_factorizations(&self) -> usize {
+        self.total_factorizations
+    }
+
+    /// Reset [`Self::total_factorizations`] to zero.
+    pub const fn reset_factorization_counter(&mut self) {
+        self.total_factorizations = 0;
     }
 
     /// Allocation fingerprint across core step-skip buffers (including the
@@ -3311,7 +3874,7 @@ fn validate_config_and_state(
 ) -> Result<usize, DerivativeError> {
     ws.check_model(model)?;
     state.validate_internal_lengths(model)?;
-    if !config.integrator.uses_effective_metric() {
+    if !is_step_skip_integrator_supported(config.integrator) {
         return Err(DerivativeError::UnsupportedIntegrator {
             integrator: config.integrator,
         });
@@ -3379,6 +3942,7 @@ fn validate_config_and_state(
                 || (require_factored && !ws.pos_factored)
                 || ws.cached_timestep.to_bits() != config.timestep.to_bits()
                 || ws.cached_integrator != config.integrator
+                || ws.cached_enable_euler_damp != config.enable_euler_damp
                 || ws.cached_num_actuators != config.actuators.len()
             {
                 return Err(DerivativeError::StagePrerequisiteMissing {
@@ -3402,6 +3966,7 @@ fn validate_config_and_state(
                 || (require_factored && (!ws.pos_factored || !ws.vel_factored))
                 || ws.cached_timestep.to_bits() != config.timestep.to_bits()
                 || ws.cached_integrator != config.integrator
+                || ws.cached_enable_euler_damp != config.enable_euler_damp
                 || ws.cached_num_actuators != config.actuators.len()
             {
                 return Err(DerivativeError::StagePrerequisiteMissing {
@@ -3454,6 +4019,7 @@ fn run_position_stage(
     }
 
     // 2. Passive springs & efm_ck = h * max(0, k).
+    let uses_eff_metric = config.integrator.uses_effective_metric();
     differentiate_pos_into(
         model,
         &ws.qpos_spring,
@@ -3464,10 +4030,22 @@ fn run_position_stage(
     for i in 0..nv {
         let k = ws.dof_k[i];
         let d0 = ws.dof_d0[i];
-        let ck = if include_k && k > 0.0 { h * k } else { 0.0 };
+        let ck = if uses_eff_metric && include_k && k > 0.0 {
+            h * k
+        } else {
+            0.0
+        };
         let d0_pos = if d0 > 0.0 { d0 } else { 0.0 };
         ws.efm_ck[i] = ck;
-        ws.efm_diag_passive[i] = h * d0_pos + h * ck;
+        ws.efm_diag_passive[i] = if uses_eff_metric {
+            h * d0_pos + h * ck
+        } else if config.integrator == ArticulatedIntegrator::ExplicitLieMidpoint
+            && config.enable_euler_damp
+        {
+            h * d0_pos
+        } else {
+            0.0
+        };
         ws.qfrc_spring[i] = if k != 0.0 {
             -k * ws.passive_disp[i]
         } else {
@@ -3711,10 +4289,11 @@ fn run_position_stage(
         };
     }
 
-    // 6. Narrowphase contact planes & static constraint rows (`efc_J` + `refsafe`).
+    // 6. Narrowphase contact planes, frictional contacts & static constraint rows (`efc_J` + `refsafe`).
     ws.con_meta.clear();
     ws.con_dof_indices.clear();
     ws.con_jacobian.clear();
+    ws.fric_meta.clear();
     ws.sensor_contacts.clear();
 
     for plane in config.contact_planes {
@@ -3880,17 +4459,151 @@ fn run_position_stage(
             r_eff: rs.resistance_eff,
         });
     }
+    for fc in config.frictional_contacts {
+        if fc.link >= nlink {
+            return Err(DerivativeError::IndexOutOfRange {
+                field: "frictional_contact.link",
+                index: fc.link,
+                limit: nlink,
+            });
+        }
+        check_vec3_finite("frictional_contact.point_local", fc.point_local)?;
+        check_vec3_finite("frictional_contact.normal_world", fc.normal_world)?;
+        if !fc.plane_offset.is_finite() {
+            return Err(DerivativeError::InvalidParameter {
+                field: "frictional_contact.plane_offset",
+                value: fc.plane_offset,
+            });
+        }
+        if !fc.margin.is_finite() || fc.margin < 0.0 {
+            return Err(DerivativeError::InvalidParameter {
+                field: "frictional_contact.margin",
+                value: fc.margin,
+            });
+        }
+        if !fc.impratio.is_finite() || fc.impratio <= 0.0 {
+            return Err(DerivativeError::InvalidParameter {
+                field: "frictional_contact.impratio",
+                value: fc.impratio,
+            });
+        }
+        if !fc.adhesion.is_finite() || fc.adhesion < 0.0 {
+            return Err(DerivativeError::InvalidParameter {
+                field: "frictional_contact.adhesion",
+                value: fc.adhesion,
+            });
+        }
+        check_slice_finite("frictional_contact.friction", &fc.friction)?;
+        let n_len = det::sqrt(fc.normal_world.dot(fc.normal_world));
+        if !n_len.is_finite() || n_len <= MIN_DENOMINATOR {
+            return Err(DerivativeError::InvalidParameter {
+                field: "frictional_contact.normal_world.norm",
+                value: n_len,
+            });
+        }
+        let n_hat = fc.normal_world.scale(1.0 / n_len);
+        let p_world = ws.com_ws.xpos()[fc.link]
+            + ws.com_ws.world_rot()[fc.link].apply(fc.point_local);
+        let dist = n_hat.dot(p_world) - fc.plane_offset;
+        if dist >= fc.margin {
+            continue;
+        }
+        let rs = compute_refsafe_factor(RefsafeInput {
+            timestep: h,
+            stiffness_k: fc.stiffness,
+            damping_b: fc.damping,
+            impedance: fc.impedance,
+            timeconst: fc.timeconst,
+            resistance_r: fc.resistance,
+            min_resistance: fc.min_resistance,
+            is_unilateral: true,
+            refsafe_enabled: config.refsafe_enabled,
+        })?;
+        if !rs.resistance_eff.is_finite() || rs.resistance_eff <= 0.0 {
+            return Err(DerivativeError::InvalidParameter {
+                field: "frictional_contact.resistance_eff",
+                value: rs.resistance_eff,
+            });
+        }
+        let t1 = ortho_unit_tangent(n_hat);
+        let t2 = n_hat.cross(t1);
+        let d_dim = fc.dim.dim();
+        let mut jac = vec![0.0_f64; d_dim * nv];
+        let lin_dirs = [n_hat, t1, t2];
+        let lin_rows = d_dim.min(3);
+        let mut last_nnz = 0usize;
+        for row_k in 0..lin_rows {
+            last_nnz = com_contact_direction_row_into(
+                &ws.com_ws,
+                fc.link,
+                fc.point_local,
+                lin_dirs[row_k],
+                &mut ws.con_tmp_dofs,
+                &mut ws.con_tmp_vals,
+            )?;
+            let row_off = row_k * nv;
+            for (&dof, &val) in ws.con_tmp_dofs[..last_nnz]
+                .iter()
+                .zip(ws.con_tmp_vals[..last_nnz].iter())
+            {
+                jac[row_off + dof] = val;
+            }
+        }
+        if d_dim >= 4 {
+            let ang_dirs = [n_hat, t1, t2];
+            let cdof = ws.com_ws.cdof();
+            for row_k in 3..d_dim {
+                let dir = ang_dirs[row_k - 3];
+                let row_off = row_k * nv;
+                for &dof in &ws.con_tmp_dofs[..last_nnz] {
+                    let axis = cdof[dof];
+                    jac[row_off + dof] = axis[0] * dir.x + axis[1] * dir.y + axis[2] * dir.z;
+                }
+            }
+        }
+        let contact_slot = ws.sensor_contacts.len();
+        ws.sensor_contacts.push(SensorContact {
+            contact_id: fc.contact_id,
+            geom_a: None,
+            geom_b: None,
+            body_a: None,
+            body_b: Some(fc.link),
+            pos_world: [p_world.x, p_world.y, p_world.z],
+            normal_world: [n_hat.x, n_hat.y, n_hat.z],
+            tangent1_world: [t1.x, t1.y, t1.z],
+            dist,
+            force_local: [0.0_f64; 3],
+            torque_local: [0.0_f64; 3],
+            linvel_world: None,
+            angvel_world: None,
+            active: true,
+        });
+        ws.fric_meta.push(CachedFrictionalContact {
+            dim: fc.dim,
+            encoding: fc.encoding,
+            friction: fc.friction,
+            normal_compliance: rs.resistance_eff,
+            impratio: fc.impratio,
+            adhesion: fc.adhesion,
+            base_aref_normal: -rs.stiffness_eff * (dist - fc.margin),
+            vel_damping: rs.damping_eff,
+            jacobian: jac,
+            contact_slot,
+        });
+    }
+
     let nc = ws.con_meta.len();
     ws.cached_num_constraints = nc;
 
-    // 7. Identify decoupled standalone Free subtrees (awake, unconstrained, no multi-DoF implicit actuator coupling).
+    // 7. Identify decoupled standalone Free subtrees (effective-metric integrators only:
+    //    awake, unconstrained, no multi-DoF implicit actuator coupling).
     ws.efm_diag_total.copy_from_slice(&ws.efm_diag_passive);
     ws.free_dof_decoupled.fill(false);
     for (slot, subtree) in ws.free_subtrees.iter().enumerate() {
         let awake = config.tree_awake.is_none_or(|flags| flags[subtree.tree_id]);
         let adr = subtree.dof_adr;
         let end = adr + 6;
-        let mut decoupled = awake;
+        let mut decoupled = uses_eff_metric && awake;
         if decoupled {
             for (idx, act) in config.actuators.iter().enumerate() {
                 let w = h * act.implicit_kd.max(0.0) + hh * ws.act_implicit_kp_pos[idx];
@@ -3925,6 +4638,23 @@ fn run_position_stage(
                 }
             }
         }
+        if decoupled {
+            for fc in &ws.fric_meta {
+                let d_dim = fc.dim.dim();
+                'fc_chk: for row_k in 0..d_dim {
+                    let row_off = row_k * nv;
+                    for d in adr..end {
+                        if fc.jacobian[row_off + d] != 0.0 {
+                            decoupled = false;
+                            break 'fc_chk;
+                        }
+                    }
+                }
+                if !decoupled {
+                    break;
+                }
+            }
+        }
         ws.free_decoupled[slot] = decoupled;
         if decoupled {
             for d in adr..end {
@@ -3933,129 +4663,165 @@ fn run_position_stage(
         }
     }
 
-    // 8. Assemble & factor SPD effective metric Mtilde = M + h D_+ + h^2 K_+ ONCE per position stage.
-    let mut needs_dense = false;
-    for (idx, act) in config.actuators.iter().enumerate() {
-        let w = h * act.implicit_kd.max(0.0) + hh * ws.act_implicit_kp_pos[idx];
-        if w == 0.0 {
-            continue;
-        }
-        let s = ws.act_row_start[idx];
-        let len = ws.act_row_len[idx];
-        if len == 1 {
-            let d = ws.act_dof_indices[s];
-            let g = ws.act_jacobian[s];
-            ws.efm_diag_total[d] += w * g * g;
-            continue;
-        }
-        let idxs = &ws.act_dof_indices[s..s + len];
-        for a in 0..len {
-            for b in 0..=a {
-                let r = idxs[a].max(idxs[b]);
-                let c = idxs[a].min(idxs[b]);
-                if find_lower_csr_slot(&ws.pattern, r, c).is_none() {
-                    needs_dense = true;
+    // 8. Assemble & factor metric ONCE per position stage.
+    ws.euler_damp_cached_pos = false;
+    ws.implicit_full_factored_vel = false;
+    ws.unsym_uses_dense = false;
+    if !uses_eff_metric {
+        // ExplicitLieMidpoint (Euler) and ImplicitFull solve constraints in raw M and
+        // need M^{-1} in INVDISCRETE; factor raw_mass ONCE in Position stage.
+        ws.raw_mass_factor.factor_into(&ws.raw_mass)?;
+        ws.cached_backend = FactorBackend::TreeSparseLdlt;
+        if config.integrator == ArticulatedIntegrator::ExplicitLieMidpoint {
+            ws.metric_sparse
+                .values_mut()
+                .copy_from_slice(ws.raw_mass.values());
+            if config.enable_euler_damp {
+                let row_adr = ws.pattern.row_adr();
+                let row_nnz = ws.pattern.row_nnz();
+                let vals = ws.metric_sparse.values_mut();
+                for i in 0..nv {
+                    let diag = row_adr[i] + row_nnz[i] - 1;
+                    vals[diag] += ws.efm_diag_passive[i];
                 }
             }
-        }
-    }
-
-    if !needs_dense {
-        ws.metric_sparse
-            .values_mut()
-            .copy_from_slice(ws.raw_mass.values());
-        let row_adr = ws.pattern.row_adr();
-        let row_nnz = ws.pattern.row_nnz();
-        let vals = ws.metric_sparse.values_mut();
-        for i in 0..nv {
-            if !ws.free_dof_decoupled[i] {
-                let diag = row_adr[i] + row_nnz[i] - 1;
-                vals[diag] += ws.efm_diag_total[i];
+            if !config.enable_euler_damp || !euler_damp_depends_on_vel(model, config.actuators) {
+                if for_forward {
+                    ws.metric_factor.factor_into(&ws.metric_sparse)?;
+                    ws.last_step_factorizations += 1;
+                    ws.total_factorizations += 1;
+                }
+                ws.euler_damp_cached_pos = true;
             }
         }
+    } else {
+        let mut needs_dense = false;
         for (idx, act) in config.actuators.iter().enumerate() {
-            let len = ws.act_row_len[idx];
-            if len <= 1 {
-                continue;
-            }
             let w = h * act.implicit_kd.max(0.0) + hh * ws.act_implicit_kp_pos[idx];
             if w == 0.0 {
                 continue;
             }
             let s = ws.act_row_start[idx];
+            let len = ws.act_row_len[idx];
+            if len == 1 {
+                let d = ws.act_dof_indices[s];
+                let g = ws.act_jacobian[s];
+                ws.efm_diag_total[d] += w * g * g;
+                continue;
+            }
             let idxs = &ws.act_dof_indices[s..s + len];
-            let jvals = &ws.act_jacobian[s..s + len];
             for a in 0..len {
                 for b in 0..=a {
                     let r = idxs[a].max(idxs[b]);
                     let c = idxs[a].min(idxs[b]);
-                    let slot =
-                        find_lower_csr_slot(&ws.pattern, r, c).unwrap_or_else(|| unreachable!());
-                    let contrib = if r == c && a != b {
-                        2.0 * w * jvals[a] * jvals[b]
-                    } else {
-                        w * jvals[a] * jvals[b]
-                    };
-                    vals[slot] += contrib;
+                    if find_lower_csr_slot(&ws.pattern, r, c).is_none() {
+                        needs_dense = true;
+                    }
                 }
             }
         }
-        if for_forward {
-            ws.metric_factor.factor_into(&ws.metric_sparse)?;
-        }
-        ws.cached_backend = FactorBackend::TreeSparseLdlt;
-    } else {
-        if !ws.enable_dense_fallback {
-            return Err(DerivativeError::CapacityExceeded {
-                field: "dense_metric",
-                required: nv * nv,
-                capacity: 0,
-            });
-        }
-        ws.dense_metric.fill(0.0);
-        let row_adr = ws.pattern.row_adr();
-        let row_nnz = ws.pattern.row_nnz();
-        let col_ind = ws.pattern.col_ind();
-        let m_vals = ws.raw_mass.values();
-        for r in 0..nv {
-            let start = row_adr[r];
-            let end = start + row_nnz[r];
-            for slot in start..end {
-                let c = col_ind[slot];
-                let v = m_vals[slot];
-                ws.dense_metric[r * nv + c] = v;
-                ws.dense_metric[c * nv + r] = v;
-            }
-            if !ws.free_dof_decoupled[r] {
-                ws.dense_metric[r * nv + r] += ws.efm_diag_total[r];
-            }
-        }
-        for (idx, act) in config.actuators.iter().enumerate() {
-            let len = ws.act_row_len[idx];
-            if len <= 1 {
-                continue;
-            }
-            let w = h * act.implicit_kd.max(0.0) + hh * ws.act_implicit_kp_pos[idx];
-            if w == 0.0 {
-                continue;
-            }
-            let s = ws.act_row_start[idx];
-            let idxs = &ws.act_dof_indices[s..s + len];
-            let jvals = &ws.act_jacobian[s..s + len];
-            for a in 0..len {
-                for b in 0..len {
-                    ws.dense_metric[idxs[a] * nv + idxs[b]] += w * jvals[a] * jvals[b];
+
+        if !needs_dense {
+            ws.metric_sparse
+                .values_mut()
+                .copy_from_slice(ws.raw_mass.values());
+            let row_adr = ws.pattern.row_adr();
+            let row_nnz = ws.pattern.row_nnz();
+            let vals = ws.metric_sparse.values_mut();
+            for i in 0..nv {
+                if !ws.free_dof_decoupled[i] {
+                    let diag = row_adr[i] + row_nnz[i] - 1;
+                    vals[diag] += ws.efm_diag_total[i];
                 }
             }
+            for (idx, act) in config.actuators.iter().enumerate() {
+                let len = ws.act_row_len[idx];
+                if len <= 1 {
+                    continue;
+                }
+                let w = h * act.implicit_kd.max(0.0) + hh * ws.act_implicit_kp_pos[idx];
+                if w == 0.0 {
+                    continue;
+                }
+                let s = ws.act_row_start[idx];
+                let idxs = &ws.act_dof_indices[s..s + len];
+                let jvals = &ws.act_jacobian[s..s + len];
+                for a in 0..len {
+                    for b in 0..=a {
+                        let r = idxs[a].max(idxs[b]);
+                        let c = idxs[a].min(idxs[b]);
+                        let slot = find_lower_csr_slot(&ws.pattern, r, c)
+                            .unwrap_or_else(|| unreachable!());
+                        let contrib = if r == c && a != b {
+                            2.0 * w * jvals[a] * jvals[b]
+                        } else {
+                            w * jvals[a] * jvals[b]
+                        };
+                        vals[slot] += contrib;
+                    }
+                }
+            }
+            if for_forward {
+                ws.metric_factor.factor_into(&ws.metric_sparse)?;
+                ws.last_step_factorizations += 1;
+                ws.total_factorizations += 1;
+            }
+            ws.cached_backend = FactorBackend::TreeSparseLdlt;
+        } else {
+            if !ws.enable_dense_fallback {
+                return Err(DerivativeError::CapacityExceeded {
+                    field: "dense_metric",
+                    required: nv * nv,
+                    capacity: 0,
+                });
+            }
+            ws.dense_metric.fill(0.0);
+            let row_adr = ws.pattern.row_adr();
+            let row_nnz = ws.pattern.row_nnz();
+            let col_ind = ws.pattern.col_ind();
+            let m_vals = ws.raw_mass.values();
+            for r in 0..nv {
+                let start = row_adr[r];
+                let end = start + row_nnz[r];
+                for slot in start..end {
+                    let c = col_ind[slot];
+                    let v = m_vals[slot];
+                    ws.dense_metric[r * nv + c] = v;
+                    ws.dense_metric[c * nv + r] = v;
+                }
+                if !ws.free_dof_decoupled[r] {
+                    ws.dense_metric[r * nv + r] += ws.efm_diag_total[r];
+                }
+            }
+            for (idx, act) in config.actuators.iter().enumerate() {
+                let len = ws.act_row_len[idx];
+                if len <= 1 {
+                    continue;
+                }
+                let w = h * act.implicit_kd.max(0.0) + hh * ws.act_implicit_kp_pos[idx];
+                if w == 0.0 {
+                    continue;
+                }
+                let s = ws.act_row_start[idx];
+                let idxs = &ws.act_dof_indices[s..s + len];
+                let jvals = &ws.act_jacobian[s..s + len];
+                for a in 0..len {
+                    for b in 0..len {
+                        ws.dense_metric[idxs[a] * nv + idxs[b]] += w * jvals[a] * jvals[b];
+                    }
+                }
+            }
+            if for_forward {
+                factor_dense_cholesky(nv, &ws.dense_metric, &mut ws.dense_chol)?;
+                ws.last_step_factorizations += 1;
+                ws.total_factorizations += 1;
+            }
+            ws.cached_backend = FactorBackend::DenseCholesky;
         }
-        if for_forward {
-            factor_dense_cholesky(nv, &ws.dense_metric, &mut ws.dense_chol)?;
-        }
-        ws.cached_backend = FactorBackend::DenseCholesky;
     }
 
-    // 9. Precompute Delassus matrix A = J Mtilde^{-1} J^T + diag(R_eff) ONCE per position stage (forward only).
-    if for_forward && nc > 0 {
+    // 9. Precompute Delassus matrix A = J M_con^{-1} J^T + diag(R_eff) ONCE per position stage (scalar box-QP path only).
+    if for_forward && nc > 0 && ws.fric_meta.is_empty() {
         for r in 0..nc {
             let meta = ws.con_meta[r];
             let s = meta.row_start;
@@ -4065,7 +4831,13 @@ fn run_position_stage(
                 ws.dual_rhs_col[d] += jv;
             }
             let mut col_out = core::mem::take(&mut ws.dual_w_cols);
-            let res = ws.solve_symmetric(&ws.dual_rhs_col, &mut col_out[r * nv..(r + 1) * nv]);
+            let res = if uses_eff_metric {
+                ws.solve_symmetric(&ws.dual_rhs_col, &mut col_out[r * nv..(r + 1) * nv])
+            } else {
+                ws.raw_mass_factor
+                    .solve_into(&ws.dual_rhs_col, &mut col_out[r * nv..(r + 1) * nv])
+                    .map_err(DerivativeError::from)
+            };
             ws.dual_w_cols = col_out;
             res?;
         }
@@ -4116,10 +4888,263 @@ fn run_position_stage(
     ws.pos_factored = for_forward;
     ws.cached_timestep = h;
     ws.cached_integrator = config.integrator;
+    ws.cached_enable_euler_damp = config.enable_euler_damp;
     ws.cached_num_actuators = config.actuators.len();
     ws.cached_has_sensors = !skip_sensors;
     ws.cached_sensor_dim = sensor_dim;
     Ok(())
+}
+
+fn fill_dense_from_lower_sparse(
+    nv: usize,
+    pattern: &TreeSparsityPattern,
+    mat: &TreeSparseMatrix,
+    out_dense: &mut Vec<f64>,
+) {
+    out_dense.resize(nv * nv, 0.0);
+    out_dense.fill(0.0);
+    let row_adr = pattern.row_adr();
+    let row_nnz = pattern.row_nnz();
+    let col_ind = pattern.col_ind();
+    let vals = mat.values();
+    for r in 0..nv {
+        let s = row_adr[r];
+        let e = s + row_nnz[r];
+        for slot in s..e {
+            let c = col_ind[slot];
+            let v = vals[slot];
+            out_dense[r * nv + c] = v;
+            out_dense[c * nv + r] = v;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn assemble_implicit_full_metric(
+    model: &ArticulatedModel,
+    qvel: &[f64],
+    actuators: &[StepActuator],
+    act_vel_derivs: &[f64],
+    h: f64,
+    tree_awake: Option<&[bool]>,
+    for_forward: bool,
+    ws: &mut StepSkipWorkspace,
+) -> Result<(), DerivativeError> {
+    let nv = ws.nv;
+    ws.qderiv_sparse.clear();
+    accumulate_rne_vel_from_com(
+        model,
+        qvel,
+        tree_awake,
+        -1.0,
+        &ws.com_ws,
+        &mut ws.smooth_vel_ws,
+        &mut ws.qderiv_sparse,
+    )?;
+    // Subtract odd-polynomial joint damping derivative on the diagonal.
+    for d in 0..nv {
+        if let Some(flags) = tree_awake
+            && !flags[ws.vel_jac_pattern.dof_tree[d]]
+        {
+            continue;
+        }
+        let d0 = ws.dof_d0[d];
+        let dp = ws.dof_dpoly[d];
+        if d0 != 0.0 || dp[0] != 0.0 || dp[1] != 0.0 {
+            let slot = ws.vel_jac_pattern.diag_pos[d];
+            ws.qderiv_sparse.values[slot] -= odd_poly_damping_derivative(d0, dp, qvel[d]);
+        }
+    }
+
+    // Determine whether all nonzero actuator velocity-derivative outer products fit in tree-sparse LU.
+    let mut needs_dense = false;
+    for (idx, &df_dv) in act_vel_derivs.iter().enumerate().take(actuators.len()) {
+        if df_dv == 0.0 {
+            continue;
+        }
+        let s = ws.act_row_start[idx];
+        let len = ws.act_row_len[idx];
+        let idxs = &ws.act_dof_indices[s..s + len];
+        for &r in idxs {
+            for &c in idxs {
+                if ws.unsym_pattern.find_slot(r, c).is_none() {
+                    needs_dense = true;
+                }
+            }
+        }
+    }
+
+    if !needs_dense {
+        ws.unsym_metric.set_from_symmetric(&ws.raw_mass)?;
+        ws.unsym_metric.add_scaled_csr(
+            -h,
+            ws.vel_jac_pattern.row_adr(),
+            ws.vel_jac_pattern.row_nnz(),
+            ws.vel_jac_pattern.col_ind(),
+            ws.qderiv_sparse.values(),
+        )?;
+        for (idx, &df_dv) in act_vel_derivs.iter().enumerate().take(actuators.len()) {
+            if df_dv == 0.0 {
+                continue;
+            }
+            let s = ws.act_row_start[idx];
+            let len = ws.act_row_len[idx];
+            let idxs = &ws.act_dof_indices[s..s + len];
+            let jvals = &ws.act_jacobian[s..s + len];
+            let scale = -h * df_dv;
+            for a in 0..len {
+                for b in 0..len {
+                    ws.unsym_metric
+                        .add_entry(idxs[a], idxs[b], scale * jvals[a] * jvals[b])?;
+                }
+            }
+        }
+        if for_forward {
+            ws.unsym_factor.factor_into(&ws.unsym_metric)?;
+            ws.last_step_factorizations += 1;
+            ws.total_factorizations += 1;
+        }
+        ws.unsym_uses_dense = false;
+    } else {
+        if !ws.enable_dense_fallback {
+            return Err(DerivativeError::CapacityExceeded {
+                field: "dense_unsym",
+                required: nv * nv,
+                capacity: 0,
+            });
+        }
+        fill_dense_from_lower_sparse(nv, &ws.pattern, &ws.raw_mass, &mut ws.dense_unsym);
+        let qd_adr = ws.vel_jac_pattern.row_adr();
+        let qd_nnz = ws.vel_jac_pattern.row_nnz();
+        let qd_col = ws.vel_jac_pattern.col_ind();
+        let qd_val = ws.qderiv_sparse.values();
+        for r in 0..nv {
+            let s = qd_adr[r];
+            let e = s + qd_nnz[r];
+            for slot in s..e {
+                ws.dense_unsym[r * nv + qd_col[slot]] -= h * qd_val[slot];
+            }
+        }
+        for (idx, &df_dv) in act_vel_derivs.iter().enumerate().take(actuators.len()) {
+            if df_dv == 0.0 {
+                continue;
+            }
+            let s = ws.act_row_start[idx];
+            let len = ws.act_row_len[idx];
+            let idxs = &ws.act_dof_indices[s..s + len];
+            let jvals = &ws.act_jacobian[s..s + len];
+            let scale = -h * df_dv;
+            for a in 0..len {
+                for b in 0..len {
+                    ws.dense_unsym[idxs[a] * nv + idxs[b]] += scale * jvals[a] * jvals[b];
+                }
+            }
+        }
+        if for_forward {
+            ws.dense_unsym_lu.resize(nv * nv, 0.0);
+            ws.dense_unsym_piv.resize(nv, 0);
+            factor_dense_lu_n(nv, &ws.dense_unsym, &mut ws.dense_unsym_lu, &mut ws.dense_unsym_piv)?;
+            ws.last_step_factorizations += 1;
+            ws.total_factorizations += 1;
+        }
+        ws.unsym_uses_dense = true;
+    }
+    Ok(())
+}
+
+fn rebuild_frictional_primal_rows(nv: usize, qvel: &[f64], ws: &mut StepSkipWorkspace) {
+    ws.fric_primal_eqs.clear();
+    ws.fric_primal_fls.clear();
+    ws.fric_primal_contacts.clear();
+    if ws.fric_meta.is_empty() {
+        return;
+    }
+    // Convert active scalar constraints (`contact_planes` + `static_constraints`) into primal rows.
+    let nc = ws.cached_num_constraints;
+    for i in 0..nc {
+        let meta = ws.con_meta[i];
+        let s = meta.row_start;
+        let e = s + meta.row_len;
+        let mut dense_j = vec![0.0_f64; nv];
+        for (&d, &jv) in ws.con_dof_indices[s..e].iter().zip(&ws.con_jacobian[s..e]) {
+            dense_j[d] += jv;
+        }
+        let aref = ws.con_aref[i];
+        if meta.force_lower.is_infinite()
+            && meta.force_lower.is_sign_negative()
+            && meta.force_upper.is_infinite()
+            && meta.force_upper.is_sign_positive()
+        {
+            ws.fric_primal_eqs.push(EqualityRow {
+                jacobian: dense_j,
+                aref,
+                compliance: meta.r_eff,
+            });
+        } else if meta.force_lower == 0.0
+            && meta.force_upper.is_infinite()
+            && meta.force_upper.is_sign_positive()
+        {
+            ws.fric_primal_contacts.push(PrimalContact {
+                dim: ContactDim::Normal1,
+                encoding: ConeEncoding::Elliptic,
+                friction: [0.0; 5],
+                normal_compliance: meta.r_eff,
+                impratio: 1.0,
+                jacobian: dense_j,
+                aref: [aref, 0.0, 0.0, 0.0, 0.0, 0.0],
+                adhesion: 0.0,
+            });
+        } else if meta.force_lower.is_finite()
+            && meta.force_upper.is_finite()
+            && (meta.force_lower + meta.force_upper).abs() <= 1.0e-12 * meta.force_upper.abs().max(1.0)
+            && meta.force_upper >= 0.0
+        {
+            ws.fric_primal_fls.push(FrictionLossRow {
+                jacobian: dense_j,
+                aref,
+                compliance: meta.r_eff,
+                limit: meta.force_upper,
+            });
+        } else {
+            ws.fric_primal_contacts.push(PrimalContact {
+                dim: ContactDim::Normal1,
+                encoding: ConeEncoding::Elliptic,
+                friction: [0.0; 5],
+                normal_compliance: meta.r_eff,
+                impratio: 1.0,
+                jacobian: dense_j,
+                aref: [aref, 0.0, 0.0, 0.0, 0.0, 0.0],
+                adhesion: 0.0,
+            });
+        }
+    }
+    // Append every active frictional contact with velocity-damped aref[0..d].
+    for fc in &ws.fric_meta {
+        let d_dim = fc.dim.dim();
+        let mut aref = [0.0_f64; 6];
+        for row_k in 0..d_dim {
+            let row_slice = &fc.jacobian[(row_k * nv)..((row_k + 1) * nv)];
+            let mut jv = 0.0_f64;
+            for c in 0..nv {
+                jv += row_slice[c] * qvel[c];
+            }
+            aref[row_k] = if row_k == 0 {
+                fc.base_aref_normal - fc.vel_damping * jv
+            } else {
+                -fc.vel_damping * jv
+            };
+        }
+        ws.fric_primal_contacts.push(PrimalContact {
+            dim: fc.dim,
+            encoding: fc.encoding,
+            friction: fc.friction,
+            normal_compliance: fc.normal_compliance,
+            impratio: fc.impratio,
+            jacobian: fc.jacobian.clone(),
+            aref,
+            adhesion: fc.adhesion,
+        });
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -4203,6 +5228,61 @@ fn run_velocity_stage(
             meta.base_aref
         };
         ws.con_aref[i] = aref;
+    }
+    rebuild_frictional_primal_rows(nv, &state.qvel, ws);
+
+    // 4b. Integrator-specific velocity-stage metric updates (`Euler` polynomial damping
+    //     with MuJoCo 2c88b56 `skipfactor`, and `ImplicitFull` unsymmetric `qLU = M - h qDeriv`).
+    match config.integrator {
+        ArticulatedIntegrator::ExplicitLieMidpoint => {
+            if config.enable_euler_damp && !ws.euler_damp_cached_pos {
+                ws.metric_sparse
+                    .values_mut()
+                    .copy_from_slice(ws.raw_mass.values());
+                let row_adr = ws.pattern.row_adr();
+                let row_nnz = ws.pattern.row_nnz();
+                let vals = ws.metric_sparse.values_mut();
+                for i in 0..nv {
+                    let b_deriv =
+                        odd_poly_damping_derivative(ws.dof_d0[i], ws.dof_dpoly[i], state.qvel[i])
+                            .max(0.0);
+                    let diag = row_adr[i] + row_nnz[i] - 1;
+                    vals[diag] += h * b_deriv;
+                }
+                if for_forward {
+                    ws.metric_factor.factor_into(&ws.metric_sparse)?;
+                    ws.last_step_factorizations += 1;
+                    ws.total_factorizations += 1;
+                }
+            }
+        }
+        ArticulatedIntegrator::ImplicitFull => {
+            if !has_ctrl_dependent_act_vel_deriv(config.actuators) {
+                let mut act_vd = core::mem::take(&mut ws.act_vel_deriv_scratch);
+                act_vd.resize(nact, 0.0);
+                for (idx, act) in config.actuators.iter().enumerate() {
+                    act_vd[idx] = act.bias_prm[2];
+                }
+                let res = assemble_implicit_full_metric(
+                    model,
+                    &state.qvel,
+                    config.actuators,
+                    &act_vd,
+                    h,
+                    config.tree_awake,
+                    for_forward,
+                    ws,
+                );
+                ws.act_vel_deriv_scratch = act_vd;
+                res?;
+                ws.implicit_full_factored_vel = true;
+            } else {
+                ws.implicit_full_factored_vel = false;
+            }
+        }
+        ArticulatedIntegrator::DiscreteMetric
+        | ArticulatedIntegrator::ImplicitFast
+        | ArticulatedIntegrator::Rkmk4 => {}
     }
 
     // 5. Factor local 6×6 unsymmetric gyroscopic `Mhat` for decoupled standalone Free subtrees.
@@ -4301,6 +5381,7 @@ pub fn step_skip(
 ) -> Result<StepSkipReceipt, DerivativeError> {
     let sensor_dim =
         validate_config_and_state(model, state, config, ws, skip_stage, skip_sensors, true)?;
+    ws.last_step_factorizations = 0;
 
     match skip_stage {
         StepStage::None => {
@@ -4371,11 +5452,22 @@ pub fn step_skip(
         let vel = ws.act_vel[idx];
         let gain = act.gain_prm[0] + act.gain_prm[1] * len + act.gain_prm[2] * vel;
         let bias = act.bias_prm[0] + act.bias_prm[1] * len + act.bias_prm[2] * vel;
-        let mut f_act = gain * input + bias;
-        if let Some([lo, hi]) = act.force_range {
-            f_act = f_act.clamp(lo, hi);
-        }
+        let raw_f_act = gain * input + bias;
+        let (f_act, force_saturated) = if let Some([lo, hi]) = act.force_range {
+            if raw_f_act <= lo {
+                (lo, true)
+            } else if raw_f_act >= hi {
+                (hi, true)
+            } else {
+                (raw_f_act, false)
+            }
+        } else {
+            (raw_f_act, false)
+        };
         ws.act_frc[idx] = f_act;
+        if idx < ws.act_vel_deriv_scratch.len() {
+            ws.act_vel_deriv_scratch[idx] = act.vel_deriv(input, force_saturated);
+        }
 
         let s = ws.act_row_start[idx];
         let e = s + ws.act_row_len[idx];
@@ -4384,26 +5476,136 @@ pub fn step_skip(
         }
     }
 
+    if config.integrator == ArticulatedIntegrator::ImplicitFull && !ws.implicit_full_factored_vel {
+        let act_vd = core::mem::take(&mut ws.act_vel_deriv_scratch);
+        let res = assemble_implicit_full_metric(
+            model,
+            &state.qvel,
+            config.actuators,
+            &act_vd,
+            h,
+            config.tree_awake,
+            true,
+            ws,
+        );
+        ws.act_vel_deriv_scratch = act_vd;
+        res?;
+    }
+
     for i in 0..nv {
         let smooth = state.qfrc_applied[i] + ws.qfrc_xfrc[i] + ws.qfrc_passive[i] + ws.qfrc_act[i]
             - ws.qfrc_bias[i];
         ws.rhs_eff[i] = smooth + ws.efm_c[i] + ws.efm_ca[i];
     }
 
-    let mut qacc_smooth = core::mem::take(&mut ws.qacc_smooth);
-    let solve_res = ws.solve_symmetric(&ws.rhs_eff, &mut qacc_smooth);
-    ws.qacc_smooth = qacc_smooth;
-    solve_res?;
-
+    let uses_eff_metric = config.integrator.uses_effective_metric();
     let nc = ws.cached_num_constraints;
+    let nfric = ws.fric_meta.len();
     let mut constraint_iterations = 0usize;
     let mut active_constraints = 0usize;
     let mut constraint_residual = 0.0_f64;
 
     ws.qfrc_constraint.fill(0.0);
-    if nc == 0 {
-        ws.qacc.copy_from_slice(&ws.qacc_smooth);
+    if nfric > 0 {
+        // Full frictional cone solve (`condim 1/3/4/6`, elliptic or pyramidal) via `primal_proximal`.
+        if uses_eff_metric {
+            match ws.cached_backend {
+                FactorBackend::TreeSparseLdlt => {
+                    fill_dense_from_lower_sparse(
+                        nv,
+                        &ws.pattern,
+                        &ws.metric_sparse,
+                        &mut ws.fric_metric_dense,
+                    );
+                }
+                FactorBackend::DenseCholesky => {
+                    ws.fric_metric_dense.resize(nv * nv, 0.0);
+                    ws.fric_metric_dense.copy_from_slice(&ws.dense_metric[..nv * nv]);
+                }
+                FactorBackend::None => {
+                    return Err(DerivativeError::StagePrerequisiteMissing {
+                        skip_stage,
+                        required: "assembled effective metric",
+                    });
+                }
+            }
+        } else {
+            fill_dense_from_lower_sparse(nv, &ws.pattern, &ws.raw_mass, &mut ws.fric_metric_dense);
+        }
+        let problem = PrimalProblem {
+            nv,
+            mass_matrix: &ws.fric_metric_dense[..nv * nv],
+            metric_addition: None,
+            qfrc_smooth: &ws.rhs_eff,
+            initial_qacc: None,
+            equalities: &ws.fric_primal_eqs,
+            friction_loss: &ws.fric_primal_fls,
+            contacts: &ws.fric_primal_contacts,
+        };
+        solve_primal_proximal_into(
+            &problem,
+            config.primal_solver_config,
+            &mut ws.primal_ws,
+            &mut ws.primal_sol,
+        )?;
+        constraint_iterations = ws.primal_sol.receipt.inner_iterations;
+        constraint_residual = ws.primal_sol.receipt.final_scaled_gradient;
+        active_constraints = ws
+            .primal_sol
+            .efc_state
+            .iter()
+            .filter(|&&st| st != ConstraintState::Satisfied)
+            .count();
+        ws.qfrc_constraint.copy_from_slice(&ws.primal_sol.qfrc_constraint);
+        // Propagate solved 6D forces to `sensor_contacts`.
+        let scalar_con_count = ws.fric_primal_contacts.len().saturating_sub(nfric);
+        for (k, fc) in ws.fric_meta.iter().enumerate() {
+            if let Some(cf) = ws.primal_sol.contact_forces.get(scalar_con_count + k) {
+                ws.sensor_contacts[fc.contact_slot].force_local = [cf[0], cf[1], cf[2]];
+                ws.sensor_contacts[fc.contact_slot].torque_local = [cf[3], cf[4], cf[5]];
+            }
+        }
+        let mut scalar_idx = 0usize;
+        for i in 0..nc {
+            let meta = ws.con_meta[i];
+            if let Some(c_slot) = meta.contact_slot {
+                if let Some(cf) = ws.primal_sol.contact_forces.get(scalar_idx) {
+                    ws.sensor_contacts[c_slot].force_local = [cf[0], 0.0, 0.0];
+                }
+                scalar_idx += 1;
+            } else if !(meta.force_lower.is_infinite() && meta.force_upper.is_infinite())
+                && !(meta.force_lower.is_finite()
+                    && meta.force_upper.is_finite()
+                    && (meta.force_lower + meta.force_upper).abs()
+                        <= 1.0e-12 * meta.force_upper.abs().max(1.0)
+                    && meta.force_upper >= 0.0)
+            {
+                scalar_idx += 1;
+            }
+        }
+        if uses_eff_metric {
+            ws.qacc.copy_from_slice(&ws.primal_sol.qacc);
+        }
+    } else if nc == 0 {
+        if uses_eff_metric {
+            let mut qacc_smooth = core::mem::take(&mut ws.qacc_smooth);
+            let solve_res = ws.solve_symmetric(&ws.rhs_eff, &mut qacc_smooth);
+            ws.qacc_smooth = qacc_smooth;
+            solve_res?;
+            ws.qacc.copy_from_slice(&ws.qacc_smooth);
+        }
     } else {
+        let mut qacc_smooth = core::mem::take(&mut ws.qacc_smooth);
+        let solve_res = if uses_eff_metric {
+            ws.solve_symmetric(&ws.rhs_eff, &mut qacc_smooth)
+        } else {
+            ws.raw_mass_factor
+                .solve_into(&ws.rhs_eff, &mut qacc_smooth)
+                .map_err(DerivativeError::from)
+        };
+        ws.qacc_smooth = qacc_smooth;
+        solve_res?;
+
         for i in 0..nc {
             let meta = ws.con_meta[i];
             let s = meta.row_start;
@@ -4447,9 +5649,15 @@ pub fn step_skip(
         for i in 0..nv {
             ws.total_rhs[i] = ws.rhs_eff[i] + ws.qfrc_constraint[i];
         }
-        let mut qacc = core::mem::take(&mut ws.qacc);
-        let qacc_res = ws.solve_symmetric(&ws.total_rhs, &mut qacc);
-        ws.qacc = qacc;
+        let mut qacc_con = core::mem::take(&mut ws.qacc_cont_scratch);
+        let qacc_res = if uses_eff_metric {
+            ws.solve_symmetric(&ws.total_rhs, &mut qacc_con)
+        } else {
+            ws.raw_mass_factor
+                .solve_into(&ws.total_rhs, &mut qacc_con)
+                .map_err(DerivativeError::from)
+        };
+        ws.qacc_cont_scratch = qacc_con;
         qacc_res?;
 
         let mut force_scale = 1.0_f64;
@@ -4457,8 +5665,11 @@ pub fn step_skip(
             let meta = ws.con_meta[i];
             let s = meta.row_start;
             let e = s + meta.row_len;
-            let jar = sparse_dot(&ws.con_dof_indices[s..e], &ws.con_jacobian[s..e], &ws.qacc)
-                - ws.con_aref[i];
+            let jar = sparse_dot(
+                &ws.con_dof_indices[s..e],
+                &ws.con_jacobian[s..e],
+                &ws.qacc_cont_scratch,
+            ) - ws.con_aref[i];
             let f_eval = (-jar / meta.r_eff).clamp(meta.force_lower, meta.force_upper);
             force_scale = force_scale.max(ws.dual_force[i].abs()).max(f_eval.abs());
             constraint_residual = constraint_residual.max((ws.dual_force[i] - f_eval).abs());
@@ -4471,6 +5682,49 @@ pub fn step_skip(
                 iterations: constraint_iterations,
             });
         }
+        if uses_eff_metric {
+            ws.qacc.copy_from_slice(&ws.qacc_cont_scratch);
+        }
+    }
+
+    // Final discrete acceleration solve for `ExplicitLieMidpoint` (Euler) and `ImplicitFull`.
+    if !uses_eff_metric {
+        for i in 0..nv {
+            ws.total_rhs[i] = ws.rhs_eff[i] + ws.qfrc_constraint[i];
+        }
+        let mut qacc = core::mem::take(&mut ws.qacc);
+        let solve_res = match config.integrator {
+            ArticulatedIntegrator::ExplicitLieMidpoint => {
+                if config.enable_euler_damp {
+                    ws.metric_factor
+                        .solve_into(&ws.total_rhs, &mut qacc)
+                        .map_err(DerivativeError::from)
+                } else {
+                    ws.raw_mass_factor
+                        .solve_into(&ws.total_rhs, &mut qacc)
+                        .map_err(DerivativeError::from)
+                }
+            }
+            ArticulatedIntegrator::ImplicitFull => {
+                if ws.unsym_uses_dense {
+                    solve_dense_lu_n(
+                        nv,
+                        &ws.dense_unsym_lu,
+                        &ws.dense_unsym_piv,
+                        &ws.total_rhs,
+                        &mut qacc,
+                    );
+                    Ok(())
+                } else {
+                    ws.unsym_factor
+                        .solve_into(&ws.total_rhs, &mut qacc)
+                        .map_err(DerivativeError::from)
+                }
+            }
+            _ => unreachable!(),
+        };
+        ws.qacc = qacc;
+        solve_res?;
     }
 
     // Overwrite decoupled standalone Free subtrees using cached local 6×6 LU factors.
@@ -4533,7 +5787,7 @@ pub fn step_skip(
         skip_stage,
         sensors_skipped: skip_sensors,
         backend: ws.cached_backend,
-        constraint_rows: nc,
+        constraint_rows: nc + ws.fric_meta.iter().map(|f| f.dim.dim()).sum::<usize>(),
         active_constraints,
         constraint_iterations,
         constraint_residual,
@@ -5841,68 +7095,13 @@ pub fn inverse_skip(
         StepStage::Velocity => {}
     }
 
-    // 1. Unfactored effective-metric matrix-vector product `ma = Mtilde * qacc`.
-    match ws.cached_backend {
-        FactorBackend::TreeSparseLdlt => {
-            ws.metric_sparse.mul_vec_into(qacc, &mut ws.total_rhs)?;
-        }
-        FactorBackend::DenseCholesky => {
-            for r in 0..nv {
-                let row_off = r * nv;
-                let mut acc = 0.0_f64;
-                for c in 0..nv {
-                    acc += ws.dense_metric[row_off + c] * qacc[c];
-                }
-                ws.total_rhs[r] = acc;
-            }
-        }
-        FactorBackend::None => {
-            return Err(DerivativeError::StagePrerequisiteMissing {
-                skip_stage,
-                required: "assembled effective metric (StepStage::None)",
-            });
-        }
-    }
-
-    // Overwrite decoupled standalone Free subtrees with exact 6×6 unsymmetric `Mhat * qacc6`.
-    let mut gyro_patches_applied = 0usize;
-    for (slot, subtree) in ws.free_subtrees.iter().enumerate() {
-        if !ws.free_decoupled[slot] {
-            continue;
-        }
-        let va = subtree.dof_adr;
-        let a6: [f64; 6] = core::array::from_fn(|r| qacc[va + r]);
-        let ma6 = mul_6x6_vec(&ws.free_mhat_raw[slot], &a6);
-        ws.total_rhs[va..va + 6].copy_from_slice(&ma6);
-        gyro_patches_applied += 1;
-    }
-
-    // 2. Closed-form compliant constraint forces (zero iterative solver).
-    let nc = ws.cached_num_constraints;
-    let mut active_constraints = 0usize;
-    ws.qfrc_constraint.fill(0.0);
-    for i in 0..nc {
-        let meta = ws.con_meta[i];
-        let s = meta.row_start;
-        let e = s + meta.row_len;
-        let jar =
-            sparse_dot(&ws.con_dof_indices[s..e], &ws.con_jacobian[s..e], qacc) - ws.con_aref[i];
-        let f_i = (-jar / meta.r_eff).clamp(meta.force_lower, meta.force_upper);
-        ws.dual_force[i] = f_i;
-        if let Some(c_slot) = meta.contact_slot {
-            ws.sensor_contacts[c_slot].force_local = [f_i, 0.0_f64, 0.0_f64];
-        }
-        if f_i != 0.0 {
-            active_constraints += 1;
-            for (&d, &jv) in ws.con_dof_indices[s..e].iter().zip(&ws.con_jacobian[s..e]) {
-                ws.qfrc_constraint[d] += jv * f_i;
-            }
-        }
-    }
-
-    // 3. Actuator forces when subtracting actuation or evaluating Acc-stage sensors.
+    // 1. Actuator forces when subtracting actuation, evaluating Acc-stage sensors, or
+    //    when ImplicitFull needs ctrl-dependent actuator velocity derivatives for qLU.
     let nact = config.actuators.len();
-    let need_act = subtract_actuation || (!skip_sensors && config.sensors.is_some());
+    let need_act_for_q_lu = config.integrator == ArticulatedIntegrator::ImplicitFull
+        && !ws.implicit_full_factored_vel;
+    let need_act =
+        subtract_actuation || need_act_for_q_lu || (!skip_sensors && config.sensors.is_some());
     if need_act {
         let h = config.timestep;
         ws.qfrc_act.copy_from_slice(&ws.qfrc_gravcomp_act);
@@ -5949,15 +7148,166 @@ pub fn inverse_skip(
             let vel = ws.act_vel[idx];
             let gain = act.gain_prm[0] + act.gain_prm[1] * len + act.gain_prm[2] * vel;
             let bias = act.bias_prm[0] + act.bias_prm[1] * len + act.bias_prm[2] * vel;
-            let mut f_act = gain * input + bias;
-            if let Some([lo, hi]) = act.force_range {
-                f_act = f_act.clamp(lo, hi);
-            }
+            let raw_f_act = gain * input + bias;
+            let (f_act, force_saturated) = if let Some([lo, hi]) = act.force_range {
+                if raw_f_act <= lo {
+                    (lo, true)
+                } else if raw_f_act >= hi {
+                    (hi, true)
+                } else {
+                    (raw_f_act, false)
+                }
+            } else {
+                (raw_f_act, false)
+            };
             ws.act_frc[idx] = f_act;
+            if idx < ws.act_vel_deriv_scratch.len() {
+                ws.act_vel_deriv_scratch[idx] = act.vel_deriv(input, force_saturated);
+            }
             let s = ws.act_row_start[idx];
             let e = s + ws.act_row_len[idx];
             for (&d, &jv) in ws.act_dof_indices[s..e].iter().zip(&ws.act_jacobian[s..e]) {
                 ws.qfrc_act[d] += jv * f_act;
+            }
+        }
+    }
+
+    if need_act_for_q_lu {
+        let act_vd = core::mem::take(&mut ws.act_vel_deriv_scratch);
+        let res = assemble_implicit_full_metric(
+            model,
+            &state.qvel,
+            config.actuators,
+            &act_vd,
+            config.timestep,
+            config.tree_awake,
+            false,
+            ws,
+        );
+        ws.act_vel_deriv_scratch = act_vd;
+        res?;
+    }
+
+    // 2. Unfactored integrator metric-vector product `ma = M_int * qacc` (INVDISCRETE).
+    let uses_eff_metric = config.integrator.uses_effective_metric();
+    let mut gyro_patches_applied = 0usize;
+    match config.integrator {
+        ArticulatedIntegrator::DiscreteMetric | ArticulatedIntegrator::ImplicitFast => {
+            match ws.cached_backend {
+                FactorBackend::TreeSparseLdlt => {
+                    ws.metric_sparse.mul_vec_into(qacc, &mut ws.total_rhs)?;
+                }
+                FactorBackend::DenseCholesky => {
+                    for r in 0..nv {
+                        let row_off = r * nv;
+                        let mut acc = 0.0_f64;
+                        for c in 0..nv {
+                            acc += ws.dense_metric[row_off + c] * qacc[c];
+                        }
+                        ws.total_rhs[r] = acc;
+                    }
+                }
+                FactorBackend::None => {
+                    return Err(DerivativeError::StagePrerequisiteMissing {
+                        skip_stage,
+                        required: "assembled effective metric (StepStage::None)",
+                    });
+                }
+            }
+            // Overwrite decoupled standalone Free subtrees with exact 6×6 unsymmetric `Mhat * qacc6`.
+            for (slot, subtree) in ws.free_subtrees.iter().enumerate() {
+                if !ws.free_decoupled[slot] {
+                    continue;
+                }
+                let va = subtree.dof_adr;
+                let a6: [f64; 6] = core::array::from_fn(|r| qacc[va + r]);
+                let ma6 = mul_6x6_vec(&ws.free_mhat_raw[slot], &a6);
+                ws.total_rhs[va..va + 6].copy_from_slice(&ma6);
+                gyro_patches_applied += 1;
+            }
+        }
+        ArticulatedIntegrator::ExplicitLieMidpoint => {
+            if config.enable_euler_damp {
+                ws.metric_sparse.mul_vec_into(qacc, &mut ws.total_rhs)?;
+            } else {
+                ws.raw_mass.mul_vec_into(qacc, &mut ws.total_rhs)?;
+            }
+        }
+        ArticulatedIntegrator::ImplicitFull => {
+            if ws.unsym_uses_dense {
+                for r in 0..nv {
+                    let row_off = r * nv;
+                    let mut acc = 0.0_f64;
+                    for c in 0..nv {
+                        acc += ws.dense_unsym[row_off + c] * qacc[c];
+                    }
+                    ws.total_rhs[r] = acc;
+                }
+            } else {
+                ws.unsym_metric.mul_vec_into(qacc, &mut ws.total_rhs)?;
+            }
+        }
+        ArticulatedIntegrator::Rkmk4 => {
+            return Err(DerivativeError::UnsupportedIntegrator {
+                integrator: config.integrator,
+            });
+        }
+    }
+
+    // 3. Closed-form compliant constraint forces (zero iterative solver).
+    //    For ExplicitLieMidpoint (Euler) and ImplicitFull, convert discrete `qacc` back to
+    //    continuous `qacc_cont = M^{-1} * (M_int * qacc)` per MuJoCo `discreteAcc` (`INVDISCRETE`).
+    let nc = ws.cached_num_constraints;
+    let nfric = ws.fric_meta.len();
+    let mut active_constraints = 0usize;
+    ws.qfrc_constraint.fill(0.0);
+    if nc > 0 || nfric > 0 {
+        if uses_eff_metric {
+            ws.qacc_cont_scratch.copy_from_slice(qacc);
+        } else {
+            ws.raw_mass_factor
+                .solve_into(&ws.total_rhs, &mut ws.qacc_cont_scratch)?;
+        }
+        if nfric > 0 {
+            active_constraints = evaluate_primal_inverse_forces_into(
+                nv,
+                &ws.fric_primal_eqs,
+                &ws.fric_primal_fls,
+                &ws.fric_primal_contacts,
+                &ws.qacc_cont_scratch,
+                &mut ws.primal_ws,
+                &mut ws.qfrc_constraint,
+                &mut ws.primal_inv_forces,
+                &mut ws.primal_inv_states,
+            )?;
+            let scalar_con_count = ws.fric_primal_contacts.len().saturating_sub(nfric);
+            for (k, fc) in ws.fric_meta.iter().enumerate() {
+                if let Some(cf) = ws.primal_inv_forces.get(scalar_con_count + k) {
+                    ws.sensor_contacts[fc.contact_slot].force_local = [cf[0], cf[1], cf[2]];
+                    ws.sensor_contacts[fc.contact_slot].torque_local = [cf[3], cf[4], cf[5]];
+                }
+            }
+        } else {
+            for i in 0..nc {
+                let meta = ws.con_meta[i];
+                let s = meta.row_start;
+                let e = s + meta.row_len;
+                let jar = sparse_dot(
+                    &ws.con_dof_indices[s..e],
+                    &ws.con_jacobian[s..e],
+                    &ws.qacc_cont_scratch,
+                ) - ws.con_aref[i];
+                let f_i = (-jar / meta.r_eff).clamp(meta.force_lower, meta.force_upper);
+                ws.dual_force[i] = f_i;
+                if let Some(c_slot) = meta.contact_slot {
+                    ws.sensor_contacts[c_slot].force_local = [f_i, 0.0_f64, 0.0_f64];
+                }
+                if f_i != 0.0 {
+                    active_constraints += 1;
+                    for (&d, &jv) in ws.con_dof_indices[s..e].iter().zip(&ws.con_jacobian[s..e]) {
+                        ws.qfrc_constraint[d] += jv * f_i;
+                    }
+                }
             }
         }
     }
@@ -6015,7 +7365,7 @@ pub fn inverse_skip(
         sensors_skipped: skip_sensors,
         actuation_subtracted: subtract_actuation,
         backend: ws.cached_backend,
-        constraint_rows: nc,
+        constraint_rows: nc + ws.fric_meta.iter().map(|f| f.dim.dim()).sum::<usize>(),
         active_constraints,
         gyro_patches_applied,
     })
