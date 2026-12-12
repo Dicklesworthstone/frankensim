@@ -237,7 +237,7 @@ fn attempt_candidate(
         work.applied.fill([0.0; 2]);
         return Ok((report, SolveReport::default()));
     }
-    contact_response::prepare(bodies, contacts, queue, normal, k)?;
+    contact_response::prepare::<false>(bodies, contacts, queue, normal, k)?;
     let n = normal.indices.len();
     work.active.clear();
     work.tangents.clear();
@@ -342,6 +342,19 @@ fn attempt_candidate(
     if spent.rounded_pose_retries > 0 {
         work.previous_force.copy_from_slice(work.core.forces());
     }
+    // Tightening an already converged affine solve cannot remove the
+    // difference between rounding each node and rounding the aggregate.
+    // On the last retry use that measured defect as a frozen correction
+    // to the normal law's argument. Keep the original compliance paths
+    // for the displacement check. Recompute all laws at the new rounded
+    // pose below, even if the defect changes sign on the next iterate.
+    let correct_pose =
+        spent.rounded_pose_retries == ROUNDED_POSE_RETRIES && spent.normal_residual > 1.0;
+    if correct_pose {
+        for (d, &ideal) in work.paths[..n].iter_mut().zip(work.core.paths()) {
+            *d -= ideal;
+        }
+    }
     work.paths.resize(work.predicted.len(), 0.0);
     work.reactions.resize(work.active.len(), (0.0, false));
     work.mindlin_candidates.clear();
@@ -393,7 +406,7 @@ fn attempt_candidate(
                     &contacts[normal.indices[slot]],
                     normal.previous[slot],
                     normal.crush[slot].as_ref(),
-                    d,
+                    if correct_pose { d + paths[slot] } else { d },
                     k,
                 )
             },
@@ -426,27 +439,30 @@ fn attempt_candidate(
                 }
             })
         })?;
+    let forces = core.forces();
+    // A nonzero warm start that passed immediately has just left its
+    // aggregate response in body.tmp. A zero start skips the callback,
+    // and Krylov may leave a direction there. Replay in both cases.
+    if report.newton_iterations != 0 || report.compliance_applications != 1 {
+        apply_response(
+            bodies,
+            contacts,
+            frictions,
+            mindlin,
+            &normal.indices,
+            active,
+            nonlocal,
+            nodes,
+            k,
+            forces,
+            paths,
+        );
+        report.compliance_applications += 1;
+    }
     report.newton_iterations += spent.newton_iterations;
     report.linear_iterations += spent.linear_iterations;
     report.compliance_applications += spent.compliance_applications;
     report.rounded_pose_retries = spent.rounded_pose_retries;
-    let forces = core.forces();
-    // The last Krylov action is not the accepted force. Apply the entire
-    // accepted aggregate once, including zero forces, before publication.
-    apply_response(
-        bodies,
-        contacts,
-        frictions,
-        mindlin,
-        &normal.indices,
-        active,
-        nonlocal,
-        nodes,
-        k,
-        forces,
-        paths,
-    );
-    report.compliance_applications += 1;
     for &b in nonlocal.iter() {
         if bodies[b]
             .wn
@@ -639,4 +655,70 @@ fn attempt_candidate(
         },
         report,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::friction_contact_tests::turning_oscillator;
+
+    #[test]
+    fn replay_reuses_only_the_current_nonzero_warm_response() {
+        let k = 0.001;
+        let (mut bodies, mut contacts, mut friction) = turning_oscillator(k);
+        let mut work = Workspace::default();
+        let mut normal = contact_response::Workspace::default();
+        let mut queue = ContactQueue::default();
+        let mut solve =
+            |bodies: &mut [Body], contacts: &mut [Contact], friction: &mut [Friction]| {
+                solve_contacts_with_friction_checked(
+                    bodies,
+                    contacts,
+                    friction,
+                    &mut [],
+                    &mut queue,
+                    &mut normal,
+                    &mut work,
+                    k,
+                    NormalControls::default(),
+                    Controls::default(),
+                )
+                .unwrap()
+                .1
+            };
+        let initial = solve(&mut bodies, &mut contacts, &mut friction);
+        assert!(initial.newton_iterations > 0);
+        assert!(contacts[0].force > 0.0 && friction[0].force > 0.0);
+        let (mut repeated, _, _) = turning_oscillator(k);
+        for b in &mut repeated {
+            b.tmp.fill(f64::NAN);
+        }
+        let warm = solve(&mut repeated, &mut contacts, &mut friction);
+        assert_eq!(warm.newton_iterations, 0);
+        assert_eq!(warm.compliance_applications, 1);
+        assert_eq!(
+            warm.friction_work_j.to_bits(),
+            initial.friction_work_j.to_bits()
+        );
+        for (a, b) in bodies.iter().zip(&repeated) {
+            assert_eq!(a.wn, b.wn);
+        }
+
+        // Remove the tangent for one solve, clearing its warm reaction.
+        // A zero aggregate on reactivation must clear stale body scratch.
+        let (mut free, mut open, mut rim) = turning_oscillator(k);
+        open[0].gap = 1.0;
+        solve(&mut free, &mut open, &mut []);
+        let expected: Vec<_> = free.iter().map(|b| b.wn.clone()).collect();
+        for b in &mut free {
+            b.tmp.fill(f64::NAN);
+        }
+        let unloaded = solve(&mut free, &mut open, &mut rim);
+        assert_eq!(unloaded.newton_iterations, 0);
+        assert_eq!(unloaded.compliance_applications, 1);
+        assert_eq!(unloaded.friction_work_j, 0.0);
+        for (b, prediction) in free.iter().zip(expected) {
+            assert_eq!(b.wn, prediction);
+        }
+    }
 }

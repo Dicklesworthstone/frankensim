@@ -194,7 +194,9 @@ pub(super) struct Prepared {
 /// Read and validate the frozen normal-contact frame without advancing any
 /// physical state. The normal-only and joint friction adapters share this
 /// exact footprint convention, previous pose and crushing-history selection.
-pub(super) fn prepare(
+/// The joint solver builds its own connectivity from both kinds of
+/// footprint. Only the normal-only solver needs the scalar partition.
+pub(super) fn prepare<const PARTITION: bool>(
     bodies: &[Body],
     contacts: &[Contact],
     queue: &mut ContactQueue,
@@ -214,14 +216,18 @@ pub(super) fn prepare(
     work.diagonal.clear();
     work.crush.clear();
     work.touched.clear();
-    work.seen.resize(bodies.len(), false);
-    work.seen.fill(false);
-    work.components.reset(bodies, contacts.len());
+    if PARTITION {
+        work.seen.resize(bodies.len(), false);
+        work.seen.fill(false);
+        work.components.reset(bodies, contacts.len());
+    }
     queue.mark.resize_with(bodies.len(), Vec::new);
     for (mark, body) in queue.mark.iter_mut().zip(bodies.iter()) {
         mark.resize(body.n, 0);
     }
-    queue.new_batch();
+    if PARTITION {
+        queue.new_batch();
+    }
     let mut independent = true;
     let mut nonlocal = false;
     for (ci, c) in contacts.iter().enumerate().filter(|(_, c)| c.active) {
@@ -287,6 +293,9 @@ pub(super) fn prepare(
                 // bound also covers repeated signed nodes without sorting or
                 // allocating. It is only a preconditioner, never the physics.
                 norm_bound += w.abs() * diagonal.sqrt();
+                if !PARTITION {
+                    continue;
+                }
                 exact_diagonal += w * w * diagonal;
                 if w != 0.0 {
                     independent &=
@@ -313,14 +322,18 @@ pub(super) fn prepare(
         work.previous.push(previous);
         work.previous_force.push(c.force);
         work.diagonal_bound.push(bound);
-        work.diagonal.push(exact_diagonal);
+        if PARTITION {
+            work.diagonal.push(exact_diagonal);
+        }
         work.crush.push(crush);
     }
     let count = work.indices.len();
-    let partitioned = !independent && work.components.finish(count) > 1;
-    work.scalar_force.resize(count, 0.0);
-    work.scalar_pose.resize(count, 0.0);
-    work.actual_pose.resize(count, 0.0);
+    let partitioned = PARTITION && !independent && work.components.finish(count) > 1;
+    if PARTITION {
+        work.scalar_force.resize(count, 0.0);
+        work.scalar_pose.resize(count, 0.0);
+        work.actual_pose.resize(count, 0.0);
+    }
     Ok(Prepared {
         independent,
         nonlocal,
@@ -347,7 +360,7 @@ pub(crate) fn solve_contacts_checked(
         independent,
         nonlocal,
         partitioned,
-    } = prepare(bodies, contacts, queue, work, k)?;
+    } = prepare::<true>(bodies, contacts, queue, work, k)?;
     let count = work.indices.len();
     let Workspace {
         core,

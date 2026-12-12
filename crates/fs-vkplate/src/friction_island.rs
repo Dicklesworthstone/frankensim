@@ -223,6 +223,47 @@ fn pose_rounding_force(
     }
 }
 
+/// A zero normal force collapses the disk to a point. Its natural residual
+/// is then the opposing force itself. Only specialize when both components
+/// of the trial and their norm are representable, even after rounding.
+/// The caller has already checked the scale and friction coefficient.
+#[inline]
+fn collapsed_disk(normal: f64, q: [f64; 2], slip: [f64; 2], step: f64) -> bool {
+    const LIMIT: f64 = f64::MAX / 4.0;
+    normal == 0.0
+        && q[0].abs() <= LIMIT
+        && q[1].abs() <= LIMIT
+        && (step * slip[0]).abs() <= LIMIT
+        && (step * slip[1]).abs() <= LIMIT
+}
+
+/// On an unloaded, reaction-free pair the work, cone and natural residuals
+/// vanish. Prove that the original scales are finite and the work budget
+/// positive before skipping their evaluation. Outside the safe square use
+/// the full audit, including its overflow and underflow checks.
+#[inline]
+fn zero_reaction(
+    normal: f64,
+    q: [f64; 2],
+    slip: [f64; 2],
+    predicted: [f64; 2],
+    controls: Controls,
+) -> bool {
+    let limit = f64::MAX.sqrt() * 0.25;
+    normal == 0.0
+        && q == [0.0; 2]
+        && slip[0].abs() <= limit
+        && slip[1].abs() <= limit
+        && predicted[0].abs() <= limit
+        && predicted[1].abs() <= limit
+        && controls.relative_tolerance > 0.0
+        && controls.relative_tolerance < 1.0
+        && controls.force_tolerance > 0.0
+        && controls.force_tolerance <= limit
+        && controls.displacement_tolerance <= limit
+        && controls.force_tolerance * controls.displacement_tolerance > 0.0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn friction_audit(
     normal_force: f64,
@@ -239,14 +280,28 @@ fn friction_audit(
     let capacity = mu * normal_force.max(0.0);
     let force_scale =
         controls.force_tolerance + controls.relative_tolerance * magnitude.max(capacity);
-    let slip_scale = controls.displacement_tolerance
-        + controls.relative_tolerance * slip.max(predicted_slip[0].hypot(predicted_slip[1]));
-    let work = opposing_force[0].mul_add(centered_slip[0], opposing_force[1] * centered_slip[1]);
-    let duality_gap = capacity.mul_add(slip, -work);
+    let predicted = if centered_slip == predicted_slip {
+        slip
+    } else {
+        predicted_slip[0].hypot(predicted_slip[1])
+    };
+    let slip_scale =
+        controls.displacement_tolerance + controls.relative_tolerance * slip.max(predicted);
+    let work = fs_math::eft::fused_mul_add(
+        opposing_force[0],
+        centered_slip[0],
+        opposing_force[1] * centered_slip[1],
+    );
+    let duality_gap = fs_math::eft::fused_mul_add(capacity, slip, -work);
     let work_scale = force_scale * slip
         + slip_scale * magnitude.max(capacity)
         + controls.force_tolerance * controls.displacement_tolerance;
-    let residual = natural_residual[0].hypot(natural_residual[1]) / (force_scale + pose_rounding_n);
+    let residual_norm = if capacity == 0.0 {
+        magnitude
+    } else {
+        natural_residual[0].hypot(natural_residual[1])
+    };
+    let residual = residual_norm / (force_scale + pose_rounding_n);
     let cone = (magnitude - capacity).max(0.0) / force_scale;
     let duality = duality_gap.abs() / work_scale;
     let wrong_work = (-work).max(0.0) / work_scale;
@@ -296,6 +351,44 @@ pub(crate) fn check_friction(
         return Err(ContactLawError::Invalid("finite predicted slip required"));
     }
     let step = tangent_step(diagonal_bound)?;
+    if mu.is_finite()
+        && mu >= 0.0
+        && collapsed_disk(normal_force, opposing_force, centered_slip, step)
+        && (step * slip_rounding[0]).abs() <= f64::MAX / 4.0
+        && (step * slip_rounding[1]).abs() <= f64::MAX / 4.0
+    {
+        if zero_reaction(
+            normal_force,
+            opposing_force,
+            centered_slip,
+            predicted_slip,
+            controls,
+        ) {
+            let [x, y] = centered_slip;
+            let [qx, qy] = opposing_force;
+            return Ok(FrictionCheck {
+                residual: 0.0,
+                friction_work_j: -0.5 * (qx * x + qy * y),
+                work_tolerance_j: 0.5
+                    * (controls.force_tolerance * x.hypot(y)
+                        + controls.force_tolerance * controls.displacement_tolerance),
+                magnitude_n: 0.0,
+                stuck: false,
+            });
+        }
+        // With zero capacity the cone residual is |q| / force_scale.
+        // Pose rounding can only reduce the natural residual below it.
+        return friction_audit(
+            normal_force,
+            opposing_force,
+            centered_slip,
+            predicted_slip,
+            mu,
+            opposing_force,
+            0.0,
+            controls,
+        );
+    }
     let block = linearize(
         ContactPoint {
             force_n: [normal_force, -opposing_force[0], -opposing_force[1]],
@@ -383,6 +476,7 @@ fn evaluate(
     normal_count: usize,
     tangents: &[Tangential],
     steps: &[f64],
+    need_derivatives: bool,
     apply: &mut impl FnMut(&[f64], &mut [f64]),
     normal_law: &mut impl FnMut(usize, f64) -> (f64, f64),
     retained_law: &mut impl FnMut(usize, f64) -> Result<(f64, f64), SolveError>,
@@ -395,6 +489,9 @@ fn evaluate(
             .zip(x)
             .all(|(a, b)| a.to_bits() == b.to_bits())
     {
+        if need_derivatives && cache.tangents.len() != tangents.len() {
+            tangent_rows(cache, x, normal_count, tangents, steps, true)?;
+        }
         return Ok(());
     }
     cache.valid = false;
@@ -414,28 +511,7 @@ fn evaluate(
         cache.slope[i] = slope;
         cache.residual[i] = x[i] - force;
     }
-    cache.tangents.clear();
-    for (j, tangent) in tangents.iter().enumerate() {
-        let a = normal_count + 2 * j;
-        let block = linearize(
-            ContactPoint {
-                force_n: [x[tangent.normal], -x[a], -x[a + 1]],
-                // The rigid normal row is unused: the compliant law above owns it.
-                // A zero placeholder avoids irrelevant normal-trial overflow.
-                gap_m: 0.0,
-                slip_increment_m: [cache.paths[a], cache.paths[a + 1]],
-                friction_coefficient: tangent.mu,
-            },
-            NaturalMapScales {
-                normal_n_per_m: 1.0,
-                tangent_n_per_m: steps[j],
-            },
-        )
-        .map_err(|error| SolveError::Coulomb { friction: j, error })?;
-        cache.residual[a] = -block.residual_n[1];
-        cache.residual[a + 1] = -block.residual_n[2];
-        cache.tangents.push(block);
-    }
+    tangent_rows(cache, x, normal_count, tangents, steps, need_derivatives)?;
     let start = normal_count + 2 * tangents.len();
     for j in 0..cache.retained_force.len() {
         // The caller returns dF/d(centered path), including any midpoint
@@ -453,6 +529,49 @@ fn evaluate(
     }
     cache.point.copy_from_slice(x);
     cache.valid = true;
+    Ok(())
+}
+
+/// Most warm starts pass the physical audit without a Newton step. Defer
+/// collapsed-disk Jacobians until the first solver request at that point.
+/// An incomplete block vector is never consumed by a Krylov action.
+fn tangent_rows(
+    cache: &mut Cache,
+    x: &[f64],
+    normal_count: usize,
+    tangents: &[Tangential],
+    steps: &[f64],
+    need_derivatives: bool,
+) -> Result<(), SolveError> {
+    cache.tangents.clear();
+    for (j, tangent) in tangents.iter().enumerate() {
+        let a = normal_count + 2 * j;
+        let slip = [cache.paths[a], cache.paths[a + 1]];
+        if !need_derivatives && collapsed_disk(x[tangent.normal], [x[a], x[a + 1]], slip, steps[j])
+        {
+            cache.residual[a] = x[a];
+            cache.residual[a + 1] = x[a + 1];
+            continue;
+        }
+        let block = linearize(
+            ContactPoint {
+                force_n: [x[tangent.normal], -x[a], -x[a + 1]],
+                // The rigid normal row is unused: the compliant law above owns it.
+                // A zero placeholder avoids irrelevant normal-trial overflow.
+                gap_m: 0.0,
+                slip_increment_m: slip,
+                friction_coefficient: tangent.mu,
+            },
+            NaturalMapScales {
+                normal_n_per_m: 1.0,
+                tangent_n_per_m: steps[j],
+            },
+        )
+        .map_err(|error| SolveError::Coulomb { friction: j, error })?;
+        cache.residual[a] = -block.residual_n[1];
+        cache.residual[a + 1] = -block.residual_n[2];
+        cache.tangents.push(block);
+    }
     Ok(())
 }
 
@@ -483,6 +602,15 @@ fn audit(
     }
     for (j, tangent) in tangents.iter().enumerate() {
         let a = normal_count + 2 * j;
+        if zero_reaction(
+            cache.point[tangent.normal],
+            [cache.point[a], cache.point[a + 1]],
+            [cache.paths[a], cache.paths[a + 1]],
+            [predicted[a], predicted[a + 1]],
+            controls,
+        ) {
+            continue;
+        }
         let checked = friction_audit(
             cache.point[tangent.normal],
             [cache.point[a], cache.point[a + 1]],
@@ -555,6 +683,7 @@ where
             self.normal_count,
             self.tangents,
             self.steps,
+            true,
             &mut **self.apply.borrow_mut(),
             &mut **self.normal_law.borrow_mut(),
             &mut **self.retained_law.borrow_mut(),
@@ -738,9 +867,7 @@ impl Workspace {
         self.accepted = false;
         controls.validate()?;
         if !(acceptance > 0.0 && acceptance <= 1.0) {
-            return Err(SolveError::InvalidInput(
-                "acceptance must lie in (0, 1]",
-            ));
+            return Err(SolveError::InvalidInput("acceptance must lie in (0, 1]"));
         }
         let dimension = tangents
             .len()
@@ -824,6 +951,7 @@ impl Workspace {
                 normal_count,
                 tangents,
                 &self.tangent_steps,
+                false,
                 &mut apply_compliance,
                 &mut normal_law,
                 &mut retained_law,
@@ -964,6 +1092,7 @@ impl Workspace {
             normal_count,
             tangents,
             &self.tangent_steps,
+            false,
             &mut apply_compliance,
             &mut normal_law,
             &mut retained_law,
@@ -1000,6 +1129,55 @@ mod tests {
         for i in 0..3 {
             y[i] = (0..3).map(|j| c[i][j] * q[j]).sum();
         }
+    }
+
+    #[test]
+    fn unloaded_disk_keeps_work_sign_budget_and_nonzero_warm_reactions() {
+        let controls = Controls::default();
+        for q in [[0.0, -0.0], [-0.0, 0.0], [3e-12, -4e-12]] {
+            let slip = [-0.75_f64, 1.0_f64];
+            let check = check_friction(
+                0.0,
+                q,
+                slip,
+                [0.4, -0.2],
+                0.7,
+                [0.5; 2],
+                [1e-13; 2],
+                controls,
+            )
+            .unwrap();
+            let work = q[0].mul_add(slip[0], q[1] * slip[1]);
+            let norm = q[0].hypot(q[1]);
+            let scale = controls.force_tolerance + controls.relative_tolerance * norm;
+            let tolerance = scale * 1.25
+                + (controls.displacement_tolerance + controls.relative_tolerance * 1.25) * norm
+                + controls.force_tolerance * controls.displacement_tolerance;
+            assert_eq!(check.friction_work_j.to_bits(), (-0.5 * work).to_bits());
+            assert_eq!(check.work_tolerance_j, 0.5 * tolerance);
+            assert_eq!(check.magnitude_n, norm);
+            assert_eq!(check.residual, (norm / scale).max(work.abs() / tolerance));
+            assert!(!check.stuck);
+        }
+    }
+
+    #[test]
+    fn unloaded_disk_still_refuses_bad_scales_and_unrepresentable_trials() {
+        let audit = |slip, mu, controls| {
+            check_friction(
+                0.0, [0.0; 2], slip, [0.0; 2], mu, [0.5; 2], [0.0; 2], controls,
+            )
+        };
+        let controls = Controls::default();
+        assert!(audit([f64::MAX, 0.0], 0.5, controls).is_err());
+        assert!(audit([0.4 * f64::MAX; 2], 0.5, controls).is_err());
+        assert!(audit([0.0; 2], f64::NAN, controls).is_err());
+        let tiny = Controls {
+            force_tolerance: f64::MIN_POSITIVE,
+            displacement_tolerance: f64::MIN_POSITIVE,
+            ..controls
+        };
+        assert!(audit([0.0; 2], 0.5, tiny).is_err());
     }
 
     #[test]
