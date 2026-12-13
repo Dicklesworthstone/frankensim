@@ -13,12 +13,9 @@
 //! - Any remaining uncovered scalar DOFs (or oversized rigid trees exceeding
 //!   the block cap) use exact positive diagonal reciprocals `1 / A_ii`.
 //!
-//! Because every diagonal block of a symmetric positive definite (SPD) matrix
-//! is SPD, the resulting block-diagonal inverse `M^{-1}` is guaranteed strictly
-//! symmetric positive definite (`r^T M^{-1} r > 0` for all `r != 0`), achieves
-//! **exact 1-iteration PCG convergence** on decoupled multi-tree / rigid +
-//! deformable systems, and dramatically cuts PCG iterations on stiffly coupled
-//! articulated-arm + soft-body contact problems compared to diagonal Jacobi.
+//! The standalone inverse uses the SPD diagonal blocks. For mixed rigid and
+//! vertex partitions PCG also sweeps vertex-to-earlier-block couplings in
+//! both directions to preserve symmetry and positive definiteness.
 //!
 //! # Safety & Determinism
 //! - `#![forbid(unsafe_code)]`, zero `.mul_add` / FMA, zero `HashMap`/`HashSet`.
@@ -29,10 +26,10 @@
 use core::fmt;
 use core::ops::Range;
 
+use crate::precond::eisenstat_sgs::RawCsrView;
 use fs_math::det;
 use fs_sparse::Csr;
 use fs_sparse::precond::Precond;
-use crate::precond::eisenstat_sgs::RawCsrView;
 
 /// Default maximum DOF size of a single dense rigid-tree Cholesky block
 /// (matching MuJoCo `EFF_TREE_BLK_MAX = 36`).
@@ -92,7 +89,7 @@ pub enum HybridPrecondError {
         /// Supplied length.
         actual: usize,
     },
-    /// PCG encountered numerical breakdown (`r^T z <= 0` or `p^T A p <= 0`).
+    /// PCG encountered an unrepresentable norm or a failed positivity check.
     Breakdown {
         /// Iteration at which breakdown occurred.
         iteration: usize,
@@ -105,7 +102,10 @@ impl fmt::Display for HybridPrecondError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotSquare { nrows, ncols } => {
-                write!(f, "hybrid preconditioner requires square matrix, got {nrows}x{ncols}")
+                write!(
+                    f,
+                    "hybrid preconditioner requires square matrix, got {nrows}x{ncols}"
+                )
             }
             Self::InvalidCsr(msg) => write!(f, "invalid CSR structure: {msg}"),
             Self::NonFinite { field, index } => {
@@ -198,8 +198,28 @@ struct RigidFactorBlock {
 #[derive(Clone, Copy, Debug)]
 struct VertexTripleFactor {
     start: usize,
-    /// Lower-triangular 3×3 Cholesky entries `[l00, l10, l11, l20, l21, l22]`.
+    /// Packed Cholesky entries `[l00, l10, l11, l20, l21, l22]`.
     chol: [f64; 6],
+}
+
+impl VertexTripleFactor {
+    #[inline]
+    fn solve_in_place(self, z: &mut [f64], inverse: Option<&[f64]>) {
+        let s = self.start;
+        let l = self.chol;
+        let scale = |x: f64, axis: usize, diagonal: usize| match inverse {
+            Some(inv) => x * inv[s + axis],
+            None => x / l[diagonal],
+        };
+        let y0 = scale(z[s], 0, 0);
+        let y1 = scale(z[s + 1] - l[1] * y0, 1, 2);
+        let y2 = scale(z[s + 2] - l[3] * y0 - l[4] * y1, 2, 5);
+        let z2 = scale(y2, 2, 5);
+        let z1 = scale(y1 - l[4] * z2, 1, 2);
+        z[s] = scale(y0 - l[1] * z1 - l[3] * z2, 0, 0);
+        z[s + 1] = z1;
+        z[s + 2] = z2;
+    }
 }
 
 /// Hybrid rigid-tree block Cholesky + 3×3 deformable vertex-block Cholesky
@@ -210,6 +230,8 @@ pub struct HybridRigidBlockPrecond {
     rigid_blocks: Vec<RigidFactorBlock>,
     rigid_chol_data: Vec<f64>,
     vertex_triples: Vec<VertexTripleFactor>,
+    /// One reciprocal per DOF for mixed PCG sweeps only.
+    sweep_pivots: Vec<f64>,
     diag_dofs: Vec<(usize, f64)>,
     receipt: HybridPrecondReceipt,
 }
@@ -322,7 +344,7 @@ impl HybridRigidBlockPrecond {
             }
         }
         for &start in &partition.deformable_triples {
-            if start + 3 > n {
+            if start.checked_add(3).is_none_or(|end| end > n) {
                 return Err(HybridPrecondError::InvalidPartition {
                     reason: "deformable 3-DoF triple out of bounds",
                 });
@@ -421,6 +443,27 @@ impl HybridRigidBlockPrecond {
             }
         }
 
+        // Only mixed systems need to propagate the rigid response through
+        // the vertex graph. Keep the original pivots and rounding for the
+        // standalone inverse and for purely deformable contact trajectories.
+        let mut sweep_pivots = Vec::new();
+        if !rigid_blocks.is_empty() && !vertex_triples.is_empty() {
+            vertex_triples.sort_unstable_by_key(|v| v.start);
+            sweep_pivots.resize(n, 0.0);
+            for blk in &rigid_blocks {
+                for i in 0..blk.size {
+                    let d = blk.offset + i * (i + 1) / 2 + i;
+                    sweep_pivots[blk.start + i] = rigid_chol_data[d].recip();
+                }
+            }
+            for vt in &vertex_triples {
+                sweep_pivots[vt.start..vt.start + 3].copy_from_slice(&[
+                    vt.chol[0].recip(),
+                    vt.chol[2].recip(),
+                    vt.chol[5].recip(),
+                ]);
+            }
+        }
         let receipt = HybridPrecondReceipt {
             dim: n,
             rigid_blocks_factored: rigid_blocks.len(),
@@ -435,6 +478,7 @@ impl HybridRigidBlockPrecond {
             rigid_blocks,
             rigid_chol_data,
             vertex_triples,
+            sweep_pivots,
             diag_dofs,
             receipt,
         })
@@ -472,39 +516,73 @@ impl HybridRigidBlockPrecond {
             });
         }
 
-        // 1. Exact dense Cholesky solves on rigid articulated tree blocks.
+        self.apply_blocks(r, z);
+        Ok(())
+    }
+
+    fn apply_blocks(&self, r: &[f64], z: &mut [f64]) {
+        z.copy_from_slice(r);
+        self.solve_nonvertices(z, None);
+        for vt in &self.vertex_triples {
+            vt.solve_in_place(z, None);
+        }
+    }
+
+    fn solve_nonvertices(&self, z: &mut [f64], inverse: Option<&[f64]>) {
         for blk in &self.rigid_blocks {
             let s = blk.start;
             let sz = blk.size;
             let l = &self.rigid_chol_data[blk.offset..blk.offset + sz * (sz + 1) / 2];
-            let z_slice = &mut z[s..s + sz];
-            z_slice.copy_from_slice(&r[s..s + sz]);
-            cholesky_solve_packed_lower(sz, l, z_slice);
+            cholesky_solve_packed_lower(sz, l, &mut z[s..s + sz], inverse.map(|v| &v[s..s + sz]));
         }
-
-        // 2. Exact unrolled 3×3 Cholesky solves on deformable vertex triples.
-        for vt in &self.vertex_triples {
-            let s = vt.start;
-            let l = vt.chol;
-            // Forward solve L y = r
-            let y0 = r[s] / l[0];
-            let y1 = (r[s + 1] - l[1] * y0) / l[2];
-            let y2 = (r[s + 2] - l[3] * y0 - l[4] * y1) / l[5];
-            // Backward solve Lᵀ z = y
-            let z2 = y2 / l[5];
-            let z1 = (y1 - l[4] * z2) / l[2];
-            let z0 = (y0 - l[1] * z1 - l[3] * z2) / l[0];
-            z[s] = z0;
-            z[s + 1] = z1;
-            z[s + 2] = z2;
-        }
-
-        // 3. Exact scalar diagonal reciprocal scaling on remaining DOFs.
         for &(d, inv_diag) in &self.diag_dofs {
-            z[d] = r[d] * inv_diag;
+            z[d] *= inv_diag;
         }
+    }
 
-        Ok(())
+    // D is the original block diagonal. L contains only vertex rows coupling
+    // to earlier blocks. M = (D + L) D^-1 (D + L)^T is SPD, even when some
+    // blocks use diagonal fallback. Reuse the dead A*p buffer for y.
+    fn apply_for_pcg(&self, csr: RawCsrView<'_>, ws: &mut HybridPcgWorkspace) {
+        let z = &mut ws.z;
+        if self.sweep_pivots.is_empty() {
+            self.apply_blocks(&ws.r, z);
+            return;
+        }
+        let inverse = Some(self.sweep_pivots.as_slice());
+        z.copy_from_slice(&ws.r);
+        // (D + L)y = r. Keep D*y = r - L*y in z for the transpose solve.
+        let y = &mut ws.ap;
+        y.copy_from_slice(&ws.r);
+        self.solve_nonvertices(y, inverse);
+        for vt in &self.vertex_triples {
+            for i in vt.start..vt.start + 3 {
+                for k in csr.row_ptr[i]..csr.row_ptr[i + 1] {
+                    let j = csr.col_idx[k];
+                    if j >= vt.start {
+                        break;
+                    }
+                    z[i] -= csr.values[k] * y[j];
+                }
+                y[i] = z[i];
+            }
+            vt.solve_in_place(y, inverse);
+        }
+        // (D + L^T)z = D*y. Scatter the very same entries in reverse block
+        // order. No transpose storage or assumption about the upper triangle.
+        for vt in self.vertex_triples.iter().rev() {
+            vt.solve_in_place(z, inverse);
+            for i in vt.start..vt.start + 3 {
+                for k in csr.row_ptr[i]..csr.row_ptr[i + 1] {
+                    let j = csr.col_idx[k];
+                    if j >= vt.start {
+                        break;
+                    }
+                    z[j] -= csr.values[k] * z[i];
+                }
+            }
+        }
+        self.solve_nonvertices(z, inverse);
     }
 }
 
@@ -562,6 +640,10 @@ pub struct HybridPcgReport {
 
 /// Solve SPD linear system `A x = b` with [`HybridRigidBlockPrecond`] using
 /// standard preconditioned Conjugate Gradient and zero warm heap allocations.
+///
+/// Mixed rigid and deformable systems use symmetric block Gauss-Seidel
+/// sweeps on vertex couplings to earlier DOFs. Other partitions use the
+/// standalone block action unchanged.
 ///
 /// Convergence is certified against the true recomputed residual `||b - A x||_2`.
 ///
@@ -625,6 +707,12 @@ pub fn pcg_hybrid_rigid_block(
 
     ws.ensure_len(n);
     let b_norm = l2_norm(b);
+    if !b_norm.is_finite() {
+        return Err(HybridPrecondError::Breakdown {
+            iteration: 0,
+            reason: "right-hand side norm is not representable",
+        });
+    }
     let denom = b_norm.max(1.0e-30);
 
     // r = b - A x
@@ -642,7 +730,7 @@ pub fn pcg_hybrid_rigid_block(
         });
     }
 
-    precond.apply_checked(&ws.r, &mut ws.z)?;
+    precond.apply_for_pcg(csr, ws);
     ws.p.copy_from_slice(&ws.z);
     let mut rz = dot(&ws.r, &ws.z);
     if !rz.is_finite() || rz <= 0.0 {
@@ -686,7 +774,7 @@ pub fn pcg_hybrid_rigid_block(
             }
         }
 
-        precond.apply_checked(&ws.r, &mut ws.z)?;
+        precond.apply_for_pcg(csr, ws);
         let rz_next = dot(&ws.r, &ws.z);
         if !rz_next.is_finite() || rz_next <= 0.0 {
             return Err(HybridPrecondError::Breakdown {
@@ -721,7 +809,7 @@ fn validate_raw_csr(csr: RawCsrView<'_>) -> Result<(), HybridPrecondError> {
             ncols: csr.ncols,
         });
     }
-    if csr.row_ptr.len() != csr.nrows + 1 {
+    if csr.nrows.checked_add(1) != Some(csr.row_ptr.len()) {
         return Err(HybridPrecondError::InvalidCsr(
             "row_ptr length must equal nrows + 1",
         ));
@@ -739,8 +827,8 @@ fn validate_raw_csr(csr: RawCsrView<'_>) -> Result<(), HybridPrecondError> {
     for r in 0..csr.nrows {
         let s = csr.row_ptr[r];
         let e = csr.row_ptr[r + 1];
-        if e < s {
-            return Err(HybridPrecondError::InvalidCsr("row_ptr not monotone"));
+        if e < s || e > csr.col_idx.len() {
+            return Err(HybridPrecondError::InvalidCsr("invalid row_ptr range"));
         }
         let mut prev: Option<usize> = None;
         for idx in s..e {
@@ -798,7 +886,10 @@ fn push_diagonal_range(
     for d in range {
         let a_dd = csr.get(d, d);
         if !a_dd.is_finite() || a_dd <= pivot_floor {
-            return Err(HybridPrecondError::NotPositiveDefinite { dof: d, pivot: a_dd });
+            return Err(HybridPrecondError::NotPositiveDefinite {
+                dof: d,
+                pivot: a_dd,
+            });
         }
         diag_dofs.push((d, 1.0 / a_dd));
     }
@@ -850,7 +941,7 @@ fn cholesky_packed_lower_in_place(
     Ok(())
 }
 
-fn cholesky_solve_packed_lower(n: usize, l: &[f64], x: &mut [f64]) {
+fn cholesky_solve_packed_lower(n: usize, l: &[f64], x: &mut [f64], inverse: Option<&[f64]>) {
     // Forward solve L y = b
     for i in 0..n {
         let ri = i * (i + 1) / 2;
@@ -858,17 +949,28 @@ fn cholesky_solve_packed_lower(n: usize, l: &[f64], x: &mut [f64]) {
         for j in 0..i {
             sum -= l[ri + j] * x[j];
         }
-        x[i] = sum / l[ri + i];
+        x[i] = match inverse {
+            Some(inv) => sum * inv[i],
+            None => sum / l[ri + i],
+        };
     }
-    // Backward solve Lᵀ x = y
+    // Backward solve Lᵀ x = y. For sweeps, scatter along contiguous packed
+    // rows. Otherwise retain the original ascending reduction order.
     for i in (0..n).rev() {
         let ri = i * (i + 1) / 2;
-        let mut sum = x[i];
-        for j in (i + 1)..n {
-            let rj = j * (j + 1) / 2;
-            sum -= l[rj + i] * x[j];
+        if let Some(inv) = inverse {
+            x[i] *= inv[i];
+            let xi = x[i];
+            for (xj, &lij) in x[..i].iter_mut().zip(&l[ri..ri + i]) {
+                *xj -= lij * xi;
+            }
+        } else {
+            let mut sum = x[i];
+            for j in (i + 1)..n {
+                sum -= l[j * (j + 1) / 2 + i] * x[j];
+            }
+            x[i] = sum / l[ri + i];
         }
-        x[i] = sum / l[ri + i];
     }
 }
 
@@ -883,7 +985,14 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 
 #[inline]
 fn l2_norm(v: &[f64]) -> f64 {
-    det::sqrt(dot(v, v))
+    let squared = dot(v, v);
+    if squared.is_normal() {
+        det::sqrt(squared)
+    } else {
+        // Even when the norm fits, its square can overflow or underflow.
+        // Keep the normal reduction order and rescale only at the extremes.
+        crate::norm2(v)
+    }
 }
 
 #[cfg(test)]
@@ -951,13 +1060,16 @@ mod tests {
             rigid_blocks: vec![0..7, 7..19],
             deformable_triples: vec![19, 22, 25, 28],
         };
-        let pre = HybridRigidBlockPrecond::from_raw_csr(view, &part, HybridPrecondConfig::default())
-            .expect("valid hybrid precond");
+        let pre =
+            HybridRigidBlockPrecond::from_raw_csr(view, &part, HybridPrecondConfig::default())
+                .expect("valid hybrid precond");
         assert_eq!(pre.receipt().rigid_blocks_factored, 2);
         assert_eq!(pre.receipt().deformable_triples_factored, 4);
         assert_eq!(pre.receipt().diagonal_dofs, 2);
 
-        let b: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.73).sin() * 5.0 + 1.0).collect();
+        let b: Vec<f64> = (0..n)
+            .map(|i| ((i as f64) * 0.73).sin() * 5.0 + 1.0)
+            .collect();
         let mut x = vec![0.0; n];
         let mut ws = HybridPcgWorkspace::with_len(n);
         let rep = pcg_hybrid_rigid_block(view, &pre, &b, &mut x, 1.0e-12, 50, &mut ws)
@@ -1044,6 +1156,7 @@ mod tests {
             .expect("jacobi pcg");
 
         assert!(rep_hyb.converged && rep_jac.converged);
+        eprintln!("hybrid {rep_hyb:?}, Jacobi {rep_jac:?}");
         assert!(
             rep_hyb.iterations * 3 <= rep_jac.iterations,
             "hybrid iters ({}) should be <= 1/3 of Jacobi iters ({})",
@@ -1052,6 +1165,91 @@ mod tests {
         );
         for i in 0..n {
             assert!((x_hyb[i] - x_jac[i]).abs() < 1.0e-8);
+        }
+    }
+
+    #[test]
+    fn overflowed_squares_cannot_certify_an_unsolved_component() {
+        let view = RawCsrView::new(2, 2, &[0, 1, 2], &[0, 1], &[1.0, 1.0]);
+        let pre = HybridRigidBlockPrecond::from_raw_csr(
+            view,
+            &DofPartition::default(),
+            HybridPrecondConfig::default(),
+        )
+        .expect("identity");
+        let mut ws = HybridPcgWorkspace::with_len(2);
+        let b = [1.5e154, 1.2e154];
+        let mut x = [b[0], 0.0];
+        let report = pcg_hybrid_rigid_block(view, &pre, &b, &mut x, 1e-10, 2, &mut ws)
+            .expect("representable norm");
+        assert!(report.converged);
+        assert_eq!(report.iterations, 1);
+        assert_eq!(x, b);
+        assert_eq!(l2_norm(&[1e-200]), 1e-200);
+        assert!(matches!(
+            pcg_hybrid_rigid_block(view, &pre, &[f64::MAX; 2], &mut x, 1e-10, 2, &mut ws),
+            Err(HybridPrecondError::Breakdown { iteration: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn vertex_sweeps_are_symmetric_with_unsorted_triples_and_scalar_coupling() {
+        let mut dense = vec![vec![0.0; 9]; 9];
+        for (i, row) in dense.iter_mut().enumerate() {
+            row[i] = 4.0;
+        }
+        for (i, j) in [(0, 1), (1, 3), (2, 4), (3, 6), (4, 5), (5, 7), (6, 8)] {
+            dense[i][j] = -1.0;
+            dense[j][i] = -1.0;
+        }
+        let (rp, ci, vals) = dense_to_csr(&dense);
+        let view = RawCsrView::new(9, 9, &rp, &ci, &vals);
+        let part = DofPartition {
+            rigid_blocks: vec![0..2],
+            deformable_triples: vec![6, 3],
+        };
+        let pre =
+            HybridRigidBlockPrecond::from_raw_csr(view, &part, HybridPrecondConfig::default())
+                .expect("mixed partition");
+        let mut ws = HybridPcgWorkspace::with_len(9);
+        let x = [0.0, 1.0, -2.0, 0.5, 0.9, -1.0, 0.0, 0.0, 3.0];
+        let y = [2.0, 0.0, 0.0, -0.5, 0.0, 1.0, -1.0, 0.0, 1.0];
+        let mut apply = |r: &[f64]| {
+            ws.r.copy_from_slice(r);
+            ws.ap.fill(f64::NAN);
+            pre.apply_for_pcg(view, &mut ws);
+            ws.z.clone()
+        };
+        let mx = apply(&x);
+        let my = apply(&y);
+        assert!(dot(&x, &mx) > 0.0 && dot(&y, &my) > 0.0);
+        assert!((dot(&x, &my) - dot(&y, &mx)).abs() < 1e-14);
+
+        // A unit load on the rigid block reaches the last vertex only via
+        // the first vertex. The standalone block inverse stays local.
+        let mut unit = [0.0; 9];
+        unit[1] = 1.0;
+        assert!(apply(&unit)[6] > 0.0);
+        let mut local = [0.0; 9];
+        pre.apply_checked(&unit, &mut local).expect("block inverse");
+        assert_eq!(local[2..], [0.0; 7]);
+
+        // Pure flex contact uses the original arithmetic. Even one-ulp
+        // changes here can alter a later stick/slip branch in a drop.
+        let flex = HybridRigidBlockPrecond::from_raw_csr(
+            view,
+            &DofPartition {
+                rigid_blocks: Vec::new(),
+                deformable_triples: vec![0, 3, 6],
+            },
+            HybridPrecondConfig::default(),
+        )
+        .expect("pure deformable");
+        ws.r.copy_from_slice(&x);
+        flex.apply_checked(&x, &mut local).expect("local flex");
+        flex.apply_for_pcg(view, &mut ws);
+        for (&actual, expected) in ws.z.iter().zip(local) {
+            assert_eq!(actual.to_bits(), expected.to_bits());
         }
     }
 
@@ -1092,6 +1290,23 @@ mod tests {
             },
             HybridPrecondConfig::default(),
         );
-        assert!(matches!(bad, Err(HybridPrecondError::InvalidPartition { .. })));
+        assert!(matches!(
+            bad,
+            Err(HybridPrecondError::InvalidPartition { .. })
+        ));
+
+        let overflow = DofPartition {
+            deformable_triples: vec![usize::MAX],
+            ..DofPartition::default()
+        };
+        assert!(matches!(
+            HybridRigidBlockPrecond::from_raw_csr(view, &overflow, HybridPrecondConfig::default()),
+            Err(HybridPrecondError::InvalidPartition { .. })
+        ));
+        let bad_ptr = RawCsrView::new(3, 3, &[0, 10, 6, 9], &ci, &vals);
+        assert!(matches!(
+            validate_raw_csr(bad_ptr),
+            Err(HybridPrecondError::InvalidCsr(_))
+        ));
     }
 }

@@ -8,6 +8,7 @@
 use crate::op::parallel::{dot, norm2};
 use crate::{LinearOp, OperatorApplyError, SolveReport, StallDiagnosis};
 use fs_exec::Cx;
+use fs_math::eft::{fused_axpy, fused_mul_add};
 use fs_sparse::precond::Precond;
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -825,9 +826,8 @@ impl FgmresState {
                     }
                     let coefficient = dot(vector, &w);
                     h[row * m + column] = coefficient;
-                    for (value, basis_value) in w.iter_mut().zip(vector) {
-                        *value = coefficient.mul_add(-basis_value, *value);
-                    }
+                    // Fuse each subtraction without changing the order of projections.
+                    fused_axpy(-coefficient, vector, &mut w);
                 }
                 if !control.poll() {
                     break;
@@ -837,8 +837,8 @@ impl FgmresState {
                 for row in 0..column {
                     let upper = h[row * m + column];
                     let lower = h[(row + 1) * m + column];
-                    h[row * m + column] = cs[row].mul_add(upper, sn[row] * lower);
-                    h[(row + 1) * m + column] = (-sn[row]).mul_add(upper, cs[row] * lower);
+                    h[row * m + column] = fused_mul_add(cs[row], upper, sn[row] * lower);
+                    h[(row + 1) * m + column] = fused_mul_add(-sn[row], upper, cs[row] * lower);
                 }
                 let diagonal = h[column * m + column];
                 // det::hypot, not `f64::hypot`: this denominator sets `cs`/`sn`
@@ -879,7 +879,7 @@ impl FgmresState {
                 }
                 let mut value = g[row];
                 for column in (row + 1)..columns {
-                    value = h[row * m + column].mul_add(-coefficients[column], value);
+                    value = fused_mul_add(h[row * m + column], -coefficients[column], value);
                 }
                 let diagonal = h[row * m + row];
                 if !diagonal.is_finite() || diagonal == 0.0 {
@@ -892,9 +892,7 @@ impl FgmresState {
                 break;
             }
             for (coefficient, vector) in coefficients.iter().zip(&preconditioned_basis) {
-                for (value, direction) in self.x.iter_mut().zip(vector) {
-                    *value = coefficient.mul_add(*direction, *value);
-                }
+                fused_axpy(*coefficient, vector, &mut self.x);
             }
             applied.fill(f64::NAN);
             if !control.invoke_operator(operator_role, operator, &self.x, &mut applied) {
@@ -1769,7 +1767,7 @@ fn stepped(state: &[f64], direction: &[f64], length: f64) -> Vec<f64> {
     state
         .iter()
         .zip(direction)
-        .map(|(value, step)| length.mul_add(*step, *value))
+        .map(|(value, step)| fused_mul_add(length, *step, *value))
         .collect()
 }
 
@@ -1945,7 +1943,8 @@ mod oversolve_tests {
             let h1 = datum + 100.0 * x[1];
             let r0 = ((h0 - datum) / 100.0 - 0.35) + 0.02 * (x[0] - 0.35) * (x[0] - 0.35)
                 - 0.1 * (x[1] - 0.12);
-            let r1 = ((h1 - datum) / 100.0 - 0.12) + 0.03 * (x[1] - 0.12) * (x[1] - 0.12)
+            let r1 = ((h1 - datum) / 100.0 - 0.12)
+                + 0.03 * (x[1] - 0.12) * (x[1] - 0.12)
                 + 0.05 * (x[0] - 0.35);
             Ok::<_, Infallible>(vec![r0, r1])
         })
