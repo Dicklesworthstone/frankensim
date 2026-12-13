@@ -1,0 +1,19 @@
+# e1ob's release case contribution. The E3 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e3"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e3.tribology_lubrication"
+version = 1
+purpose = "Lubrication ladder: 1-D Reynolds slider/journal closed forms and FV convergence, Elrod-Adams mass-conserving cavitation with starvation refusals, thermal-viscous fs-matdb cards, continuous Stribeck mixed load sharing with dry-baseline thermal closure, NASA-TP-1342 Hamrock-Dowson EHL correlations, and gear/bearing damage cards."
+owning_bead = "frankensim-ext-tribo-lubrication-e1ob"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-tribo --test tribology_lubrication_e3 e3_tribology_lubrication_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E3_TRIBOLOGY_LUBRICATION_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E3_TRIBOLOGY_LUBRICATION_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "1-D Reynolds slider FV O(h^2) convergence (>1.9) and machine-precision flux balance, Elrod-Adams cavitating journal bearing mass ledger (<=1e-10 kg/s) and Full-Sommerfeld flooded limit, thermal-viscous matdb + Barus pressure bounds, continuous Stribeck mixed regime + dry-baseline heat closure, NASA-TP-1342 Hamrock-Dowson EHL + named dimensionless-group refusals, exact replay, and 3/3 hostile refusals."

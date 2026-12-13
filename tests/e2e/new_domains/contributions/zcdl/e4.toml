@@ -9,7 +9,7 @@ version = 1
 purpose = "2-D planar A_z and axisymmetric A_phi/r linear, permanent-magnet recoil, potential-based nonlinear w(B)/w*(H), and strongly monotone nonintegrable H(B) magnetostatics with FEEC certification, closed-form coaxial/sphere oracles, Hessian/Legendre receipts, and monotone force-claim refusal."
 owning_bead = "frankensim-ext-em-2d-magnetostatics-zcdl"
 gauntlet_tier = "G1"
-entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test --locked --release -j 2 -p fs-em --test em_2d_e4 e4_em_2d_end_to_end_gate -- --exact --nocapture | while IFS= read -r line; do case "$line" in E4_EM_2D_OK*) printf "%s\n" "$line";; *) printf "%s\n" "$line" >&2;; esac; done']
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --release -j 2 -p fs-em --test em_2d_e4 e4_em_2d_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E4_EM_2D_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
 expected_output_pattern = "E4_EM_2D_OK"
 seed = 0
 seed_overridable = false

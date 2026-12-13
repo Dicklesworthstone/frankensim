@@ -9,7 +9,7 @@ version = 1
 purpose = "Dry friction ladder, ordered fs-matdb InterfaceSystemCard receipts, Hertz closed forms, thermal partition/flash temperature, Archard wear, and checkpointed runtime replay preserve units, applicability, energy closure, and explicit Estimated/Unsupported boundaries."
 owning_bead = "frankensim-ext-tribo-dry-baseline-tgbj"
 gauntlet_tier = "G1"
-entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test --locked --release -j 2 -p fs-tribo --test tribology_dry_e2 e2_tribology_dry_end_to_end_gate -- --exact --nocapture | while IFS= read -r line; do case "$line" in E2_TRIBOLOGY_DRY_OK*) printf "%s\n" "$line";; *) printf "%s\n" "$line" >&2;; esac; done']
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --release -j 2 -p fs-tribo --test tribology_dry_e2 e2_tribology_dry_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E2_TRIBOLOGY_DRY_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
 expected_output_pattern = "E2_TRIBOLOGY_DRY_OK"
 seed = 0
 seed_overridable = false

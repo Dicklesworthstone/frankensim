@@ -1,0 +1,19 @@
+# o9im's release case contribution. The E4 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e4"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e4.em_force_torque_loss"
+version = 1
+purpose = "Electromagnetic force, torque, demagnetization margins, loss ownership (PO-2), guaranteed Prager-Synge functional force enclosure [F], TEAM 20 3-D nonlinear static force envelope, and D8 exact discrete shape-derivative adjoint."
+owning_bead = "frankensim-ext-em-forces-losses-o9im"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-em --test em_force_torque_loss_e4 e4_em_force_torque_loss_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E4_EM_FORCE_TORQUE_LOSS_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E4_EM_FORCE_TORQUE_LOSS_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Maxwell vs virtual-work cross-check (non-Verified cap + hotspot localization), RT0 Prager-Synge force enclosure (C_rel=1.0), elevated-T NdFeB demag knee audit, Steinmetz/Bertotti + PO-2 LossOwnershipLedger closure, TEAM 20 3-D static force, D8 shape adjoint vs FD (<1e-7), exact replay, and 3/3 hostile refusals."

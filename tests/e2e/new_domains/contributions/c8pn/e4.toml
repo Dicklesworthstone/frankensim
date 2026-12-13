@@ -1,0 +1,19 @@
+# c8pn's release case contribution. The E4 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e4"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e4.winding_circuit"
+version = 1
+purpose = "Winding topology and flux-linkage duality: certified 2-D/3-D filament de Rham & Stokes pairings, distributed stranded winding cross-check, gauge and homologous-cut invariance, inductance reciprocity, massive-conductor Ampere periods, v=Ri+dlambda/dt closure, and honest fixed-mesh linear VJP receipts."
+owning_bead = "frankensim-ext-winding-circuit-duality-c8pn"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-em --test winding_circuit_duality_e4 e4_winding_circuit_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E4_WINDING_CIRCUIT_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E4_WINDING_CIRCUIT_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Certified 3-D de Rham/Stokes filament pairing (d0^T c=0, d1^T S=c), TreeCotree vs CoulombSaddle gauge invariance, 2-D filament vs distributed cross-check, L_12=L_21 reciprocity, massive Ampere period, v=Ri+dlambda/dt closure, fixed-mesh VJP honesty, bit-exact replay, and 3/3 hostile refusals."

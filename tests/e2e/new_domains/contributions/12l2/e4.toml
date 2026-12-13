@@ -1,0 +1,19 @@
+# 12l2's release case contribution. The E4 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e4"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e4.auxiliary_preconditioner"
+version = 1
+purpose = "Hiptmair-Xu/AMS auxiliary-space preconditioner for 3-D H(curl) SPD systems with edge smoother, scalar-gradient and vector-nodal nodal AMG spaces, multiply-connected cohomology coarse space, explicit admission/assumptions, and bitwise replay."
+owning_bead = "frankensim-ext-solver-hx-preconditioner-12l2"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-em --test hx_auxiliary_e4_release hx_e4::e4_auxiliary_preconditioner_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E4_AUXILIARY_PRECONDITIONER_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E4_AUXILIARY_PRECONDITIONER_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Bounded PCG iterations on 3-D cube refinement (<=25 iters on n=4), 1e6 coefficient contrast solve, multiply-connected torus cohomology necessity (dramatic blow-up without cohomology vs bounded convergence and <1e-6 circulation accuracy with cohomology), exact symmetry/SPD, bitwise replay, and hostile refusals."
