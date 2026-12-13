@@ -1134,15 +1134,30 @@ fn cook_balance_holds_at_30hz_and_32hz_for_walking_withdrawal_and_loaded_reach()
                 }],
             };
 
-            for (label, scene) in [
-                ("walk_and_reach", &reach_scene),
-                ("loaded_carry", &carry_scene),
+            // Preserve the gait phase and anchors through the original withdrawal
+            // (91a064c8). Starting a new simulation at the range hides the crossing.
+            let mut turn_scene = reach_scene.clone();
+            turn_scene.staff[0].actions.push(ScheduledStaffAction {
+                duration_s: 3.5,
+                primitive: StaffActionPrimitive::HeavyDualHandCarry {
+                    vessel_id: "stockpot_8kg".to_string(),
+                    load_mass_kg: 8.0,
+                    target_xy: Vec2::new(1.55, 1.50),
+                    target_yaw_rad: -core::f64::consts::FRAC_PI_2,
+                    handle_span_m: 0.34,
+                },
+            });
+
+            for (label, scene, max_duration_s) in [
+                ("walk_and_reach", &reach_scene, 6.0),
+                ("loaded_carry", &carry_scene, 6.0),
+                ("loaded_turn", &turn_scene, 9.0),
             ] {
                 let out = simulate_kitchen_human(
                     scene,
                     &HumanSimConfig {
                         dt_s,
-                        max_duration_s: 6.0,
+                        max_duration_s,
                     },
                     None,
                 )
@@ -1150,8 +1165,25 @@ fn cook_balance_holds_at_30hz_and_32hz_for_walking_withdrawal_and_loaded_reach()
 
                 let audit = &out.replay_v2.collision_audit;
                 assert!(out.all_actions_completed, "{label} did not complete");
+                if label == "loaded_turn" {
+                    let frames = &out.replay_v2.frames;
+                    let last = &frames.last().expect("withdrawal frames").staff_poses[0];
+                    assert_eq!(last.active_action, "heavy_dual_hand_carry");
+                    assert_eq!(
+                        last.held_object_socket,
+                        HeldSocketKind::DualHandCarry.wire_name()
+                    );
+                    let end = Vec2::new(f64::from(last.root_x_mm), f64::from(last.root_y_mm));
+                    // Arrival radius plus one millimetre for replay quantization.
+                    assert!(end.distance_to(Vec2::new(1550.0, 1500.0)) <= 61.0);
+                    assert!(frames.iter().any(|frame| {
+                        let p = &frame.staff_poses[0];
+                        p.active_action == "heavy_dual_hand_carry" && p.root_yaw_mrad > 3000
+                    }));
+                    assert!(last.root_yaw_mrad < 0);
+                }
                 assert_eq!(audit.rom_violation_count, 0);
-                if (audit.com_balance_fraction - 1.0).abs() >= 1.0e-9 {
+                if audit.com_balance_fraction != 1.0 {
                     let bad: Vec<_> = out
                         .replay_v2
                         .frames

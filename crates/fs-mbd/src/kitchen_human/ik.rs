@@ -935,9 +935,24 @@ fn update_bipedal_gait(
     let prev_phase = gait.phase;
     let kitchen_step_m = (0.28 * profile.standing_height_m).clamp(0.42, 0.54);
     let dphase = (speed_m_s * dt_s) / (2.0 * kitchen_step_m);
-    gait.phase = (gait.phase + dphase) % 1.0;
-
     let prev_stance = gait.stance;
+    // A turn can use up the space between the shoes before the forward stride
+    // ends. Advance the swing by at least the fraction of that gap consumed
+    // by the planted foot. At one shoe width between centers, transfer stance
+    // through the normal touchdown path, without dragging the locked anchor.
+    let right = Vec2::new(fwd.y, -fwd.x);
+    let gap = 2.0 * profile.hip_half_span_m() - profile.shoe_width_m;
+    let mut next_phase = prev_phase + dphase;
+    if gap > 0.0 {
+        let (start, inward) = match prev_stance {
+            StanceFoot::Left => (0.0, gait.left_anchor.sub(nom_l).dot(right)),
+            StanceFoot::Right => (0.5, nom_r.sub(gait.right_anchor).dot(right)),
+            StanceFoot::Both => (0.0, 0.0),
+        };
+        next_phase = next_phase.max(start + 0.5 * (inward / gap).clamp(0.0, 1.0));
+    }
+    gait.phase = next_phase % 1.0;
+
     let new_stance = if gait.phase < 0.5 {
         StanceFoot::Left
     } else {
@@ -1629,4 +1644,51 @@ pub fn step_yaw_bounded(
     let delta = shortest_angle_delta(current_yaw, desired_yaw);
     let limit = max_turn_rate_rad_s * dt_s;
     current_yaw + delta.clamp(-limit, limit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lateral_steps_transfer_before_the_shoes_cross_without_sliding_the_anchor() {
+        let profile = AnthropometricPreset::P05Female.profile();
+        let gap = 2.0 * profile.hip_half_span_m() - profile.shoe_width_m;
+        let origin = Vec2::new(0.0, 0.0);
+        for (phase, side, planted, landing) in [
+            (0.0, 1.0, StanceFoot::Left, StanceFoot::Right),
+            (0.5, -1.0, StanceFoot::Right, StanceFoot::Left),
+        ] {
+            let mut gait = BipedalGaitState::at_rest(origin, 0.0, profile);
+            gait.phase = phase;
+            // Face +X and move sideways towards the stance foot. A forward
+            // stride would keep it planted well past the midline.
+            let mut anchor = None;
+            for tick in 0..=4 {
+                let distance = f64::from(tick) * 0.3 * gap;
+                let root = Vec2::new(0.0, side * distance);
+                let (left, right, stance, _, _) = update_bipedal_gait(
+                    &mut gait,
+                    root,
+                    0.0,
+                    0.3 * gap * 30.0,
+                    1.0 / 30.0,
+                    profile,
+                );
+                assert!(left.y - right.y >= profile.shoe_width_m);
+                if distance < gap {
+                    assert_eq!(stance, planted);
+                    let foot = if planted == StanceFoot::Left {
+                        left
+                    } else {
+                        right
+                    };
+                    assert_eq!(foot, *anchor.get_or_insert(foot));
+                    assert_eq!(foot.z, 0.0);
+                } else {
+                    assert_eq!(stance, landing);
+                }
+            }
+        }
+    }
 }
