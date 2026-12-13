@@ -1223,7 +1223,7 @@ fn eval_capsule_capsule(
 
     if !parallel {
         let s_unc = (b * f - c) / denom;
-        let t_unc = (b * s_unc + f);
+        let t_unc = b * s_unc + f;
         if s_unc >= -la && s_unc <= la && t_unc >= -lb && t_unc <= lb {
             consider(s_unc, t_unc);
         }
@@ -2338,6 +2338,8 @@ pub fn step_ipc_barrier(
             bodies,
             &ref_pos,
             &ref_pos,
+            &candidates,
+            cfg.barrier.dhat,
             NonIntersectionPreconditions {
                 initially_admissible,
                 conservative_candidate_set: candidate_set_complete,
