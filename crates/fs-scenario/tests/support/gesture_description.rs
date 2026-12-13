@@ -161,6 +161,7 @@ pub fn fixture() -> (AssemblyDescription, Vec<(T, ParameterPath, V)>) {
             length,
             V::LengthM(0.006),
         ),
+        (T::JetWidth, root, "jet_width", length, V::LengthM(0.004)),
     ];
     let cases: Vec<_> = specs
         .into_iter()

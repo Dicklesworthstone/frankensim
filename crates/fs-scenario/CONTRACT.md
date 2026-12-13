@@ -613,7 +613,9 @@ flagships.
   bow trajectories, hammer-strike events, sustain/una-corda/sostenuto
   pedal states, TERMINATION SWAPS by content digest with a D17 fade,
   and breath controls (pressure, pre-stress, rest aperture, jet
-  speed/angle). UNIT DISCIPLINE is type-level: each target names the
+  speed, angle, lip-to-edge distance and exit width). The last two use
+  separate length-valued paths, `jet_length` and `jet_width`.
+  UNIT DISCIPLINE is type-level: each target names the
   ONE `GestureValue` variant it accepts, so a pressure literally cannot
   enter a length control (`UnitMismatch` at admission). Bow normal load
   must be finite and nonnegative in both initial values and events;

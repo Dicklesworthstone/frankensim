@@ -545,7 +545,7 @@ fn g0_profile_integral_normalization_chart_seams_moving_boundary_and_conservativ
 
     // 5. Fresh-eyes regressions:
     // (a) Non-finite evaluation time refused even on static WORLD support.
-    let world_sup = make_rect_support("world_patch", WORLD, 1.0, 1.0, 2, 2);
+    let world_sup = flat_xy_support("world_patch", "chart/world", WORLD, 2, 2, 1.0, 1.0);
     let nan_time_err = world_sup
         .sample_world_at(0, &frames, f64::NAN)
         .expect_err("NaN time must fail closed even on WORLD support");
@@ -602,7 +602,8 @@ fn g0_profile_integral_normalization_chart_seams_moving_boundary_and_conservativ
 
     // (c) Overflowing extreme coordinates fail closed in conservative transfer instead of NaN.
     let huge_src = BoundarySupport::new(
-        "huge_src",
+        pid("huge_src"),
+        pid("chart/huge_src"),
         WORLD,
         vec![BoundaryPatchSample {
             position_m: [-1.0e200, 0.0, 0.0],
@@ -616,7 +617,8 @@ fn g0_profile_integral_normalization_chart_seams_moving_boundary_and_conservativ
     )
     .unwrap();
     let huge_dst = BoundarySupport::new(
-        "huge_dst",
+        pid("huge_dst"),
+        pid("chart/huge_dst"),
         WORLD,
         vec![BoundaryPatchSample {
             position_m: [1.0e200, 0.0, 0.0],

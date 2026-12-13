@@ -112,6 +112,8 @@ pub enum GestureTarget {
     /// Flue jet length, the exit to labium distance `W` the player sets with
     /// the lips (value: `LengthM`, dimension L).
     JetLength,
+    /// Lip jet exit span across the blowing edge at fixed slit height, in metres.
+    JetWidth,
 }
 
 impl GestureTarget {
@@ -128,7 +130,8 @@ impl GestureTarget {
                 GestureTarget::ValveInsertedLength { .. }
                     | GestureTarget::SlideLength
                     | GestureTarget::RestAperture
-                    | GestureTarget::JetLength,
+                    | GestureTarget::JetLength
+                    | GestureTarget::JetWidth,
                 GestureValue::LengthM(_)
             ) | (
                 GestureTarget::ToneHoleSigma { .. }
@@ -904,6 +907,7 @@ fn encode_target(t: &GestureTarget) -> String {
         GestureTarget::JetSpeed => "jet-speed".to_string(),
         GestureTarget::JetAngle => "jet-angle".to_string(),
         GestureTarget::JetLength => "jet-length".to_string(),
+        GestureTarget::JetWidth => "jet-width".to_string(),
     }
 }
 
@@ -943,6 +947,7 @@ fn decode_target(s: &str) -> Option<GestureTarget> {
         "jet-speed" => GestureTarget::JetSpeed,
         "jet-angle" => GestureTarget::JetAngle,
         "jet-length" => GestureTarget::JetLength,
+        "jet-width" => GestureTarget::JetWidth,
         _ => return None,
     })
 }
