@@ -650,7 +650,7 @@ optional `mouth_loss none|contraction AREA_RATIO MAXIMUM_MACH SOURCE_TOKEN`,
 `jet_card tonal-interim|json CANONICAL_CARD`,
 `jet DISPLACEMENT_GAIN SEED_AMPLITUDE VOICE_SEED VOICE_INDEX`, optional
 `jet_speed card-centreline`, `jet_transfer nolle-price-2015 CHANNEL CHAMFER_DEPTH_M`
-or `jet_response forced-bickley SPACING WINDOW`,
+or `jet_response forced-bickley SPACING WINDOW [exit kutta|measured] [reference-pa P]`,
 `jet_limits MIN_SPEED MAX_MACH MAX_HISTORY`, `controls MAX_CONTROLS MAX_WORK`,
 and `observation inlet-pressure` or `observation baffled X Y Z RINGS ANGLES FMAX_HZ`,
 followed by the existing canonical `gesture` suffix. Pressure and optional jet-angle tracks retain their existing
@@ -717,11 +717,16 @@ keeps its terrestrial-air composition domain.
 about 7-18x the forced jet's response at each note's speaking mode (mail 7491).
 It stands until the forced jet passes fg_003, fg_004, fj_001 and gas_direction_amount
 (ruling 7518, mail 7859, bead pexfp.135.1). The optional `jet_response forced-bickley SPACING
-WINDOW` row, in this file and in the network files after the `jet` row, selects the
+WINDOW [exit kutta|measured] [reference-pa P]` row, in this file and in the network files after the `jet` row, selects the
 forced Bickley jet's causal response by name in place of that chain. It is
-integrated at grid SPACING [b] over WINDOW [b/U0] at the Reynolds number of the
-gesture's highest blowing pressure, and register physics is graded on 0.1 90. The
-gain is then unused. In both source formats it excludes `jet_transfer nolle-price-2015`.
+integrated at grid SPACING [b] over WINDOW [b/U0] at a fixed Reynolds number.
+For a sampled attack, set `reference-pa P` to an independently specified operating
+pressure in Pa. Otherwise the initial pressure, if positive, or the first positive
+pressure target supplies P. A later crescendo still undergoes peak validity checks
+but cannot change the earlier response. To replay a legacy multi-stage score at
+its old operating point, specify the former peak explicitly. Register physics is
+graded on 0.1 90. The gain is then unused. In both source formats the response
+excludes `jet_transfer nolle-price-2015`.
 
 The optional `momentum_drive KAPPA` row, directly after `jet_response`, adds the jet's momentum
 drive beside the volume drive (Thwaites and Fletcher 1983, Eq. (1) p. 401): a series pressure

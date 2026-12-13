@@ -19,12 +19,20 @@ impl FlueVoice {
     ///
     /// # Errors
     /// Repeated/late attachment, poisoned voice, or original loss admission.
-    pub fn with_mouth_contraction(mut self, spec: ContractionSpec) -> Result<Self, FlueError> {
+    pub fn with_mouth_contraction(self, spec: ContractionSpec) -> Result<Self, FlueError> {
+        let window = [self.geometry.flue_width_m, self.geometry.cut_up_m];
+        self.bind_mouth_contraction(window, spec)
+    }
+
+    // A lip jet can be narrower than the aperture carrying the acoustic flow.
+    // Use the selected width and opening for both the loss and its Mach check.
+    pub(super) fn bind_mouth_contraction(mut self, [width, opening]: [f64; 2],
+        spec: ContractionSpec) -> Result<Self, FlueError> {
         if self.poisoned || self.samples != 0 || self.mouth_contraction.is_some() {
             return Err(FlueError::Invalid { what: "mouth contraction requires one cold attachment" });
         }
-        self.mouth_contraction = Some(ContractionLoss::new(self.geometry.flue_width_m,
-            self.geometry.cut_up_m, self.gas, spec).map_err(FlueError::Physics)?);
+        self.mouth_contraction = Some(ContractionLoss::new(width, opening, self.gas, spec)
+            .map_err(FlueError::Physics)?);
         Ok(self)
     }
     /// Original supplied loss and its actual gas/geometry; None is the unchanged

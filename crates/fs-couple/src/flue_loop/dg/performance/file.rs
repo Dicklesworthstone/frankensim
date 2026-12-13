@@ -29,7 +29,7 @@ use crate::dg_port::input::wall::regions::{DgMaterialWallLayout, DgMaterialWallL
 use crate::flue_loop::dg::FlueDgSpec;
 use crate::flue_loop::network::performance::file::{
     FlueInputError, FluePerformanceInfo, MAX_FLUE_PERFORMANCE_BYTES, Rows,
-    held_blowing_pressure, read_mouth_aperture,
+    blowing_pressures, read_mouth_aperture,
 };
 use crate::flue_loop::network::performance::file::excitation::{FlueFlowInput, FlueJetInput};
 use crate::flue_loop::{FlueGeometry, FlueVoice};
@@ -314,9 +314,9 @@ impl FlueDgFilePerformance {
             FlueDgSpec { load, minimum_jet_speed_m_s, maximum_jet_mach, max_jet_history_samples },
             sample_rate_hz, voice_seed, voice_index, gate,
         ).map_err(FlueInputError::Physics)?;
-        let held_pressure_pa = held_blowing_pressure(&schedule, None);
-        let voice = flow_input.attach(voice, held_pressure_pa)?;
-        let voice = jet_input.attach(voice, held_pressure_pa, gate)?;
+        let pressures = blowing_pressures(&schedule, None);
+        let voice = flow_input.attach(voice, pressures.peak_pa)?;
+        let voice = jet_input.attach(voice, pressures, gate)?;
         let config = FlueDgConfig {
             sample_rate_hz, samples, max_block, max_controls, max_compile_work,
             maximum_abs_pressure_pa,

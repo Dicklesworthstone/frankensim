@@ -1,7 +1,7 @@
 //! Optional `window none|wall-cut AXIAL_CELLS [cheeks radial|parallel]
 //! [ramp EDGE_HEIGHT_M ANGLE_DEG] [mass ernoult-fabre-2017]|embouchure
 //! AXIAL_CELLS ACROSS_M ALONG_M OPEN_M [lip centred|one-sided [face SETBACK_M]]`
-//! after the mouth records, then optional `jet_forcing_area open-strip [source]`
+//! after the mouth records, then optional `jet_forcing_area open-strip [source [contraction]]`
 //! on an embouchure.
 //!
 //! `mass ernoult-fabre-2017` takes the window's mass from Ernoult and Fabre,
@@ -401,18 +401,20 @@ pub(super) fn read(rows: &mut Rows<'_>) -> Result<Option<WindowRow>, FlueInputEr
     Ok(shape)
 }
 
-/// The `jet_forcing_area open-strip [source]` row.
+/// The selected terms and dimensions of the embouchure strip.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct JetForcingRow {
     /// The embouchure's open strip, ALONG times OPEN [m^2].
     pub(super) area_m2: f64,
     /// Whether the jet's source coefficient moves to the strip with its transverse velocity.
     pub(super) source: bool,
+    /// ALONG and OPEN [m] for the acoustic loss, only on explicit selection.
+    pub(super) contraction_strip: Option<[f64; 2]>,
 }
 
 /// Read the optional `jet_forcing_area open-strip [source]` right after the window row: the
 /// embouchure's open strip for the jet's transverse velocity and, with `source`, its source
-/// coefficient.
+/// coefficient. A trailing contraction uses the same aperture for separation.
 pub(super) fn read_jet_forcing_area(
     rows: &mut Rows<'_>,
     window: Option<WindowRow>,
@@ -432,8 +434,13 @@ pub(super) fn read_jet_forcing_area(
         Some("source") => true,
         Some(_) => return Err(bad(row.line, "jet_forcing_area open-strip takes only the term source")),
     };
+    let contraction_strip = match row.fields.next() {
+        None => None,
+        Some("contraction") if source => Some([along, open]),
+        Some(_) => return Err(bad(row.line, "expected jet_forcing_area open-strip source [contraction]")),
+    };
     row.end()?;
-    Ok(Some(JetForcingRow { area_m2: along * open, source }))
+    Ok(Some(JetForcingRow { area_m2: along * open, source, contraction_strip }))
 }
 
 /// Derive the window from the graph and the flue row, solve its mass, and

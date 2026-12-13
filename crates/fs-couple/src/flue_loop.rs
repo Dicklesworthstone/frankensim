@@ -1697,26 +1697,11 @@ impl FlueVoice {
             reference_pressure_pa)
     }
 
-    /// [`Self::with_forced_jet_exit`] over the named base development
-    /// ([`forced_jet::JetSpreadingLaw`]): the response is integrated over the spreading base, the
-    /// tanh cut's half-width is `b(X) / b0` times its own and its swing `q_max` is
-    /// `(b(X) / b0)^(1/2)` times its own, the station's width and volume flux.
-    ///
-    /// # Errors
-    /// As [`Self::with_forced_jet_exit`].
-    pub fn with_forced_jet_spreading(mut self, spec: forced_jet::ForcedJetSpec,
-        exit_law: forced_jet::JetExitLaw, spreading: forced_jet::JetSpreadingLaw,
-        reference_pressure_pa: f64) -> Result<Self, FlueError>
+    // Validate the same exit at the reference and at the gesture's peak.
+    // Only the former supplies the kernel's fixed Reynolds number.
+    fn forced_jet_operating_point(&self, exit_law: forced_jet::JetExitLaw,
+        reference_pressure_pa: f64) -> Result<(forced_jet::JetExit, f64), FlueError>
     {
-        if self.poisoned || self.samples != 0 || self.nolle.is_some() || self.forced.is_some()
-            || self.auvray.is_some() || self.unsteady_windway.is_some() {
-            return Err(FlueError::Invalid {
-                what: "forced jet requires one cold attachment and no other jet transfer or unsteady windway",
-            });
-        }
-        if self.card_centreline.is_some() {
-            return Err(FlueError::Invalid { what: "card centreline speed refuses the jet transfers, which own their exit speed" });
-        }
         if !(reference_pressure_pa > 0.0 && reference_pressure_pa.is_finite()) {
             return Err(FlueError::Invalid { what: "forced jet reference pressure must be positive" });
         }
@@ -1741,6 +1726,30 @@ impl FlueVoice {
                 return Err(FlueError::Invalid { what: "exit measured: U_j h / nu is outside 100 to 400, a numerical neighbourhood (factor 2) chosen in code, not a measured range, around the only Re_h (200) at which the exit receptivity was measured (de la Cuadra 2005 Fig. 2.28)" });
             }
         }
+        Ok((exit, reference_bulk))
+    }
+
+    /// [`Self::with_forced_jet_exit`] over the named base development
+    /// ([`forced_jet::JetSpreadingLaw`]): the response is integrated over the spreading base, the
+    /// tanh cut's half-width is `b(X) / b0` times its own and its swing `q_max` is
+    /// `(b(X) / b0)^(1/2)` times its own, the station's width and volume flux.
+    ///
+    /// # Errors
+    /// As [`Self::with_forced_jet_exit`].
+    pub fn with_forced_jet_spreading(mut self, spec: forced_jet::ForcedJetSpec,
+        exit_law: forced_jet::JetExitLaw, spreading: forced_jet::JetSpreadingLaw,
+        reference_pressure_pa: f64) -> Result<Self, FlueError>
+    {
+        if self.poisoned || self.samples != 0 || self.nolle.is_some() || self.forced.is_some()
+            || self.auvray.is_some() || self.unsteady_windway.is_some() {
+            return Err(FlueError::Invalid {
+                what: "forced jet requires one cold attachment and no other jet transfer or unsteady windway",
+            });
+        }
+        if self.card_centreline.is_some() {
+            return Err(FlueError::Invalid { what: "card centreline speed refuses the jet transfers, which own their exit speed" });
+        }
+        let (exit, reference_bulk) = self.forced_jet_operating_point(exit_law, reference_pressure_pa)?;
         let kernel = forced_jet::ForcedJetKernel::new_with_spreading(spec, exit_law, spreading,
             exit, self.geometry.flue_height_m, self.geometry.cut_up_m, self.nu, reference_bulk,
             self.minimum_jet_speed_m_s, self.max_jet_history_samples, self.dt)

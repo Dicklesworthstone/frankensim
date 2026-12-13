@@ -17,6 +17,20 @@
 
 ## New sections (newest first)
 
+### Forced jet operating pressure (IRP.20.1, supersedes the peak convention in part 05)
+
+Network and DG inputs accept `jet_response forced-bickley SPACING WINDOW
+[exit kutta|measured] [reference-pa P]`. P in Pa fixes the response Reynolds
+number and exit profile. Supply an independent operating point for a sampled
+attack. Without P the initial positive pressure or first positive target
+sets the reference. A single rise and hold keeps its old reference. Earlier
+multi-target cards can sound different. To reproduce the old calibration,
+declare its former maximum explicitly. Peak admission still applies, including
+the measured-exit and windway bounds. The sampled pressure drives the original
+variable-speed clock. There is no claim of instantaneous Reynolds adaptation.
+G3 `g3_forced_jet_pressure_prefix` tests compare attacks before a later
+crescendo and check that the two responses then separate.
+
 ### Governance moved to `fs-govern` and misplaced mechanisms moved to `fs-mbd` (`frankensim-rc-1109-root-3gc12.10.3`)
 
 - **Governance relocated out of `fs-couple`:** `selector` (1,130 lines) and `bakeoff`

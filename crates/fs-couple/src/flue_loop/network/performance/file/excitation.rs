@@ -4,7 +4,7 @@
 //! admissible profile. These records attach the original owners in the same
 //! order, retaining their incompatibility, gas and validity checks.
 
-use super::{FlueInputError, Rows, bad, poll};
+use super::{BlowingPressures, FlueInputError, Rows, bad, poll};
 use crate::bernoulli_aperture::contraction::ContractionSpec;
 use crate::flue_loop::auvray_jet::AuvraySpec;
 use crate::flue_loop::forced_jet::{ForcedJetSpec, JetExitLaw, JetSpreadingLaw};
@@ -33,6 +33,7 @@ enum WindwayInput {
 pub(crate) struct FlueFlowInput {
     windway: WindwayInput,
     mouth_loss: Option<ContractionSpec>,
+    contraction_strip: Option<[f64; 2]>,
 }
 
 impl FlueFlowInput {
@@ -94,7 +95,20 @@ impl FlueFlowInput {
         Ok(Self {
             windway,
             mouth_loss,
+            contraction_strip: None,
         })
+    }
+
+    pub(super) fn select_contraction_strip(
+        &mut self,
+        dimensions: [f64; 2],
+        line: usize,
+    ) -> Result<(), FlueInputError> {
+        if self.mouth_loss.is_none() {
+            return Err(bad(line, "open-strip contraction requires mouth_loss contraction"));
+        }
+        self.contraction_strip = Some(dimensions);
+        Ok(())
     }
 
     pub(crate) fn attach(
@@ -102,11 +116,14 @@ impl FlueFlowInput {
         voice: FlueVoice,
         held_pressure_pa: f64,
     ) -> Result<FlueVoice, FlueInputError> {
-        let voice = match self.mouth_loss {
-            Some(spec) => voice
+        let voice = match (self.mouth_loss, self.contraction_strip) {
+            (Some(spec), Some(dimensions)) => voice
+                .bind_mouth_contraction(dimensions, spec)
+                .map_err(FlueInputError::Physics)?,
+            (Some(spec), None) => voice
                 .with_mouth_contraction(spec)
                 .map_err(FlueInputError::Physics)?,
-            None => voice,
+            (None, _) => voice,
         };
         match self.windway {
             WindwayInput::None => Ok(voice),
@@ -139,7 +156,7 @@ enum MomentumDriveInput {
 pub(crate) struct FlueJetInput {
     card_centreline: bool,
     transfer: Option<JetTransferInput>,
-    response: Option<(ForcedJetSpec, JetExitLaw)>,
+    response: Option<(ForcedJetSpec, JetExitLaw, Option<f64>)>,
     momentum: Option<MomentumDriveInput>,
     spreading: JetSpreadingLaw,
     swing_limit: bool,
@@ -214,9 +231,9 @@ impl FlueJetInput {
                 spacing: row.scalar()?,
                 window: row.scalar()?,
             };
-            let exit = match row.fields.next() {
-                None => JetExitLaw::Kutta,
-                Some("exit") => match row.fields.next() {
+            let exit = if row.fields.clone().next() == Some("exit") {
+                row.fields.next();
+                match row.fields.next() {
                     Some("kutta") => JetExitLaw::Kutta,
                     Some("measured") => JetExitLaw::Measured,
                     _ => {
@@ -225,16 +242,22 @@ impl FlueJetInput {
                             "jet_response exit must be kutta or measured",
                         ));
                     }
-                },
-                Some(_) => {
+                }
+            } else {
+                JetExitLaw::Kutta
+            };
+            let reference_pa = match row.fields.next() {
+                None => None,
+                Some("reference-pa") => Some(row.scalar()?),
+                _ => {
                     return Err(bad(
                         row.line,
-                        "jet_response requires forced-bickley SPACING WINDOW [exit kutta|measured]",
+                        "jet_response requires forced-bickley SPACING WINDOW [exit kutta|measured] [reference-pa P]",
                     ));
                 }
             };
             row.end()?;
-            Some((spec, exit))
+            Some((spec, exit, reference_pa))
         } else {
             None
         };
@@ -343,12 +366,12 @@ impl FlueJetInput {
     pub(crate) fn attach(
         self,
         voice: FlueVoice,
-        held_pressure_pa: f64,
+        pressures: BlowingPressures,
         gate: &CancelGate,
     ) -> Result<FlueVoice, FlueInputError> {
         let voice = if self.card_centreline {
             voice
-                .with_card_centreline_speed(held_pressure_pa)
+                .with_card_centreline_speed(pressures.peak_pa)
                 .map_err(FlueInputError::Physics)?
         } else {
             voice
@@ -373,10 +396,17 @@ impl FlueJetInput {
             None => voice,
         };
         let voice = match self.response {
-            Some((spec, exit)) => {
+            Some((spec, exit, reference_pa)) => {
                 poll(gate)?;
+                let reference_pa = reference_pa.unwrap_or(pressures.first_pa);
+                // Retain the original Mach, windway and measured-exit gates
+                // at the peak, without integrating a kernel at a future pressure.
+                if pressures.peak_pa != reference_pa {
+                    voice.forced_jet_operating_point(exit, pressures.peak_pa)
+                        .map_err(FlueInputError::Physics)?;
+                }
                 let voice = voice
-                    .with_forced_jet_spreading(spec, exit, self.spreading, held_pressure_pa)
+                    .with_forced_jet_spreading(spec, exit, self.spreading, reference_pa)
                     .map_err(FlueInputError::Physics)?;
                 poll(gate)?;
                 voice

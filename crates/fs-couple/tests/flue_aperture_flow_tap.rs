@@ -173,3 +173,85 @@ fn labium_tap_appends_eta_and_offset_and_changes_nothing_else() {
     }
     assert!(swing > 0.0, "the jet moves at the labium");
 }
+
+#[test]
+fn g3_forced_jet_pressure_prefix_survives_a_later_crescendo() {
+    let gate = CancelGate::new_clock_free();
+    let header = include_str!("../examples/flue-network.performance")
+        .split_once("\ngesture\n").unwrap().0
+        .replace("output 24000", "output 1024")
+        .replace("windway slit 0.015\n", "");
+    let score = |reference: &str, later: &str| {
+        let row = format!("jet_response forced-bickley 0.25 40{reference}\njet_limits");
+        let source = header.replace("jet_limits", &row);
+        format!("{source}\ngesture\nfrankensim-gesture-schedule-v1\ncontrol_rate_hz\t1000\n\
+                 tracks\t1\ntrack\tblow\tblowing-pressure\ninitial\tpressure-pa\t0e0\nevents\t3\n\
+                 event\t0e0\t2e-3\tpressure-pa\t3e2\n\
+                 event\t1e-2\t2e-3\tpressure-pa\t{later}\n\
+                 event\t1.7e-2\t1e-3\tpressure-pa\t0e0\n")
+    };
+    let play = |text: &str| {
+        let sink = Shared::default();
+        let mut run = FlueFilePerformance::from_bytes(text.as_bytes(), 256, &gate)
+            .unwrap().into_renderer().with_aperture_flow_and_labium_tap(Box::new(sink.clone())).unwrap();
+        let mut pressure = [0.0; 1024];
+        for chunk in pressure.chunks_mut(256) {
+            run.block(chunk).unwrap();
+        }
+        assert_eq!(run.voice().jet_speed_m_s(), 0.0);
+        let (header, values) = split(&sink.0.lock().unwrap());
+        // Both outlet nodes (1 and 3) precede displacement and offset.
+        assert_eq!(header.matches("\naperture outlet ").count(), 2);
+        assert_eq!(values.len(), 2048 * 4);
+        let frames: Vec<_> = values.chunks_exact(4).map(|row| {
+            [row[0].to_bits(), row[1].to_bits(), row[2].to_bits(), row[3].to_bits()]
+        }).collect();
+        (pressure.map(f64::to_bits), header, frames)
+    };
+    let held = play(&score("", "3e2"));
+    let louder = play(&score("", "4e2"));
+    // Both the cut geometry and the actual attack must agree through 10 ms.
+    assert_eq!(held.1, louder.1);
+    assert!(held.0[..480].iter().any(|&p| f64::from_bits(p) != 0.0));
+    assert!(held.2[..960].iter().any(|row| f64::from_bits(row[2]) != 0.0));
+    assert_eq!(held.0[..480], louder.0[..480]);
+    assert_eq!(held.2[..960], louder.2[..960]);
+    assert_ne!(held.0[480..], louder.0[480..]);
+    assert!(held.2[960..].iter().zip(&louder.2[960..]).any(|(a, b)| a[2] != b[2]));
+    assert_eq!(louder, play(&score(" exit kutta reference-pa 300", "4e2")));
+    assert_ne!(louder.0[..480], play(&score(" reference-pa 400", "4e2")).0[..480]);
+    for reference in [" reference-pa 0", " reference-pa NaN", " reference-pa 300 extra",
+                      " exit measured reference-pa 6"] {
+        // An admissible reference at 6 Pa cannot waive the measured-exit check at 400 Pa.
+        assert!(FlueFilePerformance::from_bytes(score(reference, "4e2").as_bytes(), 256, &gate).is_err());
+    }
+}
+
+#[test]
+fn g3_forced_jet_pressure_prefix_uses_the_initial_dg_hold() {
+    use fs_couple::flue_loop::dg::performance::file::FlueDgFilePerformance;
+
+    let steady = include_str!("../examples/flue-dg.performance")
+        .replace("output 2048", "output 512")
+        .replace("jet_limits", "jet_response forced-bickley 0.25 40\njet_limits")
+        .replace("events\t1\nevent\t1e-2\t0e0\tpressure-pa\t0e0", "events\t0");
+    let louder = steady.replace("events\t0", "events\t1\nevent\t2e-3\t1e-3\tpressure-pa\t3e1");
+    let render = |text: &str, block| {
+        let mut run = FlueDgFilePerformance::from_bytes(text.as_bytes(), block, &CancelGate::new_clock_free())
+            .unwrap().into_renderer();
+        let mut pressure = [0.0; 512];
+        for chunk in pressure.chunks_mut(block) {
+            run.block(chunk).unwrap();
+        }
+        (pressure.map(f64::to_bits), run.voice().forced_jet().unwrap().reynolds().to_bits())
+    };
+    let a = render(&steady, 37);
+    let b = render(&louder, 37);
+    assert_eq!(a.1, b.1);
+    // Compare raw DG inlet pressures through 2 ms at 96 kHz, before decimation.
+    assert!(a.0[..192].iter().any(|&p| f64::from_bits(p) != 0.0));
+    assert_eq!(a.0[..192], b.0[..192]);
+    assert_ne!(a.0[192..], b.0[192..]);
+    let explicit = louder.replace("0.25 40\n", "0.25 40 reference-pa 20\n");
+    assert_eq!(render(&explicit, 512), b);
+}

@@ -142,12 +142,18 @@ impl core::fmt::Display for FlueInputError {
 impl std::error::Error for FlueInputError {}
 fn bad(line: usize, what: &'static str) -> FlueInputError { FlueInputError::Input { line, what } }
 
-/// The held note's pressure: the highest the gesture's blowing tracks reach, the legacy target or
-/// the declared source's pressure path. It sets the Reynolds number of the forced jet's integration.
-pub(crate) fn held_blowing_pressure(schedule: &GestureSchedule, source: Option<&FlueSourcePaths>)
-    -> f64
+/// Keep admission of the full pressure envelope separate from the operating
+/// point used to integrate the fixed-Re jet. A pressure track starts either
+/// blowing already or at rest, with one first ramp away from zero.
+pub(crate) struct BlowingPressures {
+    pub(crate) peak_pa: f64,
+    first_pa: f64,
+}
+
+pub(crate) fn blowing_pressures(schedule: &GestureSchedule, source: Option<&FlueSourcePaths>)
+    -> BlowingPressures
 {
-    schedule.tracks().iter()
+    let targets = schedule.tracks().iter()
         .filter(|track| match &track.target {
             GestureTarget::BlowingPressure => true,
             GestureTarget::Parameter(path) => source.is_some_and(|paths| *path == paths.pressure),
@@ -155,8 +161,15 @@ pub(crate) fn held_blowing_pressure(schedule: &GestureSchedule, source: Option<&
         })
         .flat_map(|track| core::iter::once(&track.initial)
             .chain(track.events.iter().map(|event| &event.value)))
-        .filter_map(|value| match value { GestureValue::PressurePa(p) => Some(*p), _ => None })
-        .fold(0.0f64, f64::max)
+        .filter_map(|value| match value { GestureValue::PressurePa(p) => Some(*p), _ => None });
+    let mut pressures = BlowingPressures { peak_pa: 0.0, first_pa: 0.0 };
+    for pa in targets {
+        if pressures.first_pa == 0.0 && pa > 0.0 {
+            pressures.first_pa = pa;
+        }
+        pressures.peak_pa = pressures.peak_pa.max(pa);
+    }
+    pressures
 }
 /// Whether the gesture carries a jet-length track: the legacy target or the declared source's
 /// length path.
@@ -207,6 +220,7 @@ pub struct FlueFilePerformance {
     window: Option<FlueWindowRecord>,
     jet_forcing_area_m2: Option<f64>,
     jet_source_on_strip: bool,
+    contraction_on_strip: bool,
     hole_inner_lengths: Vec<HoleInnerLength>,
     closed_holes: Vec<ClosedHoleLump>,
     upstream_airway: Option<FlueAirwayRecord>,
@@ -234,10 +248,12 @@ impl FlueFilePerformance {
     /// `jet` row replaces the island's receptivity chain by the published Nolle/Price jet transfer
     /// (`flue_loop::nolle_jet`), with the measured phase velocity of the channel class. Omission keeps
     /// the island's own chain and every default result bit-identical.
-    /// Optional `jet_response forced-bickley SPACING WINDOW` in the same place instead replaces that
+    /// Optional `jet_response forced-bickley SPACING WINDOW [exit kutta|measured] [reference-pa P]` replaces that
     /// chain by the forced Bickley jet's causal response (`flue_loop::forced_jet`). It is integrated
-    /// at grid SPACING [b] over WINDOW [b/U0] at the Reynolds number of the gesture's highest
-    /// blowing pressure; register physics is graded on 0.1 90. The two rows exclude each other.
+    /// at grid SPACING [b] over WINDOW [b/U0] at a fixed Reynolds number. P is the
+    /// operating pressure in Pa, defaulting to the initial pressure if positive or the
+    /// first positive target. Use an independent P for a sampled attack. Register physics
+    /// is graded on 0.1 90. The two rows exclude each other.
     /// Optional `momentum_drive KAPPA` right after `jet_response` adds the jet's momentum drive
     /// (`flue_loop::momentum_drive`), `kappa rho v0 (Q_j - Q_rest) / S_p` in series with the volume
     /// drive, Thwaites and Fletcher (1983) Eq. (1). KAPPA is required and only `1` (Eq. (1), p. 401) or
@@ -320,6 +336,9 @@ impl FlueFilePerformance {
     /// Omission keeps every default result bit-identical. The term `source`, as
     /// `jet_forcing_area open-strip source`, also evaluates the jet's source
     /// coefficient on that strip ([`FlueVoice::with_jet_source_area`]).
+    /// A trailing `contraction` also applies the authored mouth contraction
+    /// and Mach bound to ALONG times OPEN. This tests an alternative separation
+    /// surface. Neither this choice nor the coefficient is a flute measurement.
     ///
     /// After the duct records, optional `walls COUNT FMIN_HZ FMAX_HZ` introduces
     /// COUNT rows `wall NODE isotropic PACK T_K OMEGA_RAD_S THICKNESS_M AXIAL LOSS`.
@@ -583,7 +602,7 @@ impl FlueFilePerformance {
             bore_area_m2: core::f64::consts::PI * radius_m * radius_m,
         };
         row.end()?;
-        let flow_input = FlueFlowInput::read(&mut rows)?;
+        let mut flow_input = FlueFlowInput::read(&mut rows)?;
         let card_source = rows.record("jet_card")?;
         let (card, jet_card_source) = if card_source == "tonal-interim" {
             (mint_tonal_interim_card(), "tonal-interim")
@@ -713,6 +732,10 @@ impl FlueFilePerformance {
         let jet_forcing_row = window::read_jet_forcing_area(&mut rows, window_row)?;
         let jet_forcing_area_m2 = jet_forcing_row.map(|row| row.area_m2);
         let jet_source_on_strip = jet_forcing_row.is_some_and(|row| row.source);
+        let contraction_strip = jet_forcing_row.and_then(|row| row.contraction_strip);
+        if let Some(dimensions) = contraction_strip {
+            flow_input.select_contraction_strip(dimensions, rows.line)?;
+        }
         let window = match window_row {
             Some(_) if mouth_reaction => return Err(bad(rows.line,
                 "window wall-cut replaces the legacy mouth inertance; a compact mouth reaction brings its own outer mass")),
@@ -796,11 +819,11 @@ impl FlueFilePerformance {
                 .use_onset_sample_clock()
                 .map_err(FlueInputError::Physics)?;
         }
-        let held_pressure_pa = held_blowing_pressure(&schedule, control_source.as_ref());
+        let pressures = blowing_pressures(&schedule, control_source.as_ref());
         // The stages that act on the built voice run in calls of their own. A debug build gives every `Result` temporary
         // of every stage its own stack slot, and the 7 KB voice passed through about sixteen stages made this one function a
         // frame of about 1 MB, which overflowed the 2 MiB test thread. The stages and their order are unchanged.
-        let voice = apply_jet_rows(voice, flow_input, jet_input, held_pressure_pa, jet_noise, upstream_airway.as_ref(), gate)?;
+        let voice = apply_jet_rows(voice, flow_input, jet_input, pressures, jet_noise, upstream_airway.as_ref(), gate)?;
         let voice = apply_window_rows(voice, window.as_ref(), jet_forcing_area_m2, jet_source_on_strip, window_reaction, exterior, gate)?;
         // Each stage that moves the voice or the renderer by value runs in a call of its own, so its stack slots die at the
         // return (see the note above `apply_jet_rows`). The stages and their order are unchanged.
@@ -825,7 +848,8 @@ impl FlueFilePerformance {
             jet_card_hash: card.content_hash(), jet_card_source, compiled_controls: renderer.controls.len() };
         Ok(Self { info, renderer, geometry, card, gas_records, wall_records, boundary_records,
             radiation_bindings, mimo_radiation_record, computed_radiation_record, window,
-            jet_forcing_area_m2, jet_source_on_strip, hole_inner_lengths, closed_holes, upstream_airway })
+            jet_forcing_area_m2, jet_source_on_strip, contraction_on_strip: contraction_strip.is_some(),
+            hole_inner_lengths, closed_holes, upstream_airway })
     }
     /// Original identity and finite clocks, separate from the evolving solver.
     #[must_use] pub const fn info(&self) -> FluePerformanceInfo { self.info }
@@ -858,6 +882,8 @@ impl FlueFilePerformance {
     #[must_use] pub const fn jet_forcing_area_m2(&self) -> Option<f64> { self.jet_forcing_area_m2 }
     /// Whether that row's `source` term moved the jet's source coefficient to the same area.
     #[must_use] pub const fn jet_source_on_strip(&self) -> bool { self.jet_source_on_strip }
+    /// Whether the separation loss uses the open lip strip instead of flue width by cut-up.
+    #[must_use] pub const fn contraction_on_strip(&self) -> bool { self.contraction_on_strip }
     /// The side holes' inner lengths added by `inner` rows, in row order.
     #[must_use] pub fn hole_inner_lengths(&self) -> &[HoleInnerLength] { &self.hole_inner_lengths }
     /// The closed holes `duct_node closed-hole` rows lumped on their junctions, in node order.
@@ -875,13 +901,13 @@ fn apply_jet_rows(
     voice: FlueVoice,
     flow_input: FlueFlowInput,
     jet_input: FlueJetInput,
-    held_pressure_pa: f64,
+    pressures: BlowingPressures,
     jet_noise: Option<JetNoiseSpec>,
     upstream_airway: Option<&FlueAirwayRecord>,
     gate: &CancelGate,
 ) -> Result<FlueVoice, FlueInputError> {
-    let voice = flow_input.attach(voice, held_pressure_pa)?;
-    let voice = jet_input.attach(voice, held_pressure_pa, gate)?;
+    let voice = flow_input.attach(voice, pressures.peak_pa)?;
+    let voice = jet_input.attach(voice, pressures, gate)?;
     let voice = match jet_noise {
         Some(spec) => voice.with_jet_noise(spec).map_err(FlueInputError::Physics)?,
         None => voice,
