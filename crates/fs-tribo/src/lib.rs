@@ -8,6 +8,9 @@ mod contact_response;
 
 /// Ordered `fs-matdb` interface/material card bridge and checkpointed dry-tribology sessions.
 pub mod matdb;
+/// Lubrication ladder: Reynolds slider/journal films, Elrod–Adams mass-conserving cavitation,
+/// thermal-viscous `fs-matdb` bridge, mixed/Stribeck load sharing, Hamrock–Dowson EHL, and damage cards.
+pub mod lubrication;
 
 /// Solver-independent finite-patch tangential partial-slip rung.
 pub mod partial_slip;
@@ -1724,6 +1727,13 @@ pub fn flash_temperature_candidate(
     input: FlashTemperatureInput,
 ) -> Result<FlashTemperatureEstimate, TriboError> {
     interface.validate()?;
+    flash_temperature_with_provenance(interface.provenance.clone(), input)
+}
+
+pub(crate) fn flash_temperature_with_provenance(
+    provenance: InputProvenance,
+    input: FlashTemperatureInput,
+) -> Result<FlashTemperatureEstimate, TriboError> {
     let dwell_time_s = match input.exposure {
         FlashExposure::Traverse { length_m, speed_mps } => {
             checked_div(length_m, speed_mps, "flash_dwell_time_s")?
@@ -1783,7 +1793,7 @@ pub fn flash_temperature_candidate(
             dwell_time_s,
             surface_a_heat_flux_w_per_m2,
             surface_b_heat_flux_w_per_m2,
-            provenance: interface.provenance.clone(),
+            provenance,
         },
     ))
 }

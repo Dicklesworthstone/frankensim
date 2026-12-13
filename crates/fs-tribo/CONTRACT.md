@@ -3661,3 +3661,37 @@ dynamics, axial end leakage, or non-Newtonian shear thinning.
   strictly by actual dissipated work (`0.0` at zero work).
 - Release no-mock E2 gate: `crates/fs-tribo/tests/tribology_dry_e2.rs` and
   `tests/e2e/new_domains/contributions/tgbj/e2.toml` (`case_id = e2.tribology_dry`).
+
+## Lubrication Ladder: Reynolds Films, Elrod–Adams Cavitation, Mixed/Stribeck, Hamrock–Dowson EHL, and Surface Damage (`lubrication`, `frankensim-ext-tribo-lubrication-e1ob`)
+
+- `ResolvedLubricantState::from_matdb` resolves temperature/pressure-bound
+  `dynamic_viscosity` [Pa s], optional Barus `pressure_viscosity_coefficient`
+  [1/Pa], and optional `density` [kg/m^3] from `fs-matdb::MaterialCard` with full
+  `MaterialAnswer` provenance and refuses outside declared temperature or pressure
+  validity domains (`PressureEnvelopeExceeded` / `MatDbError`).
+- `solve_slider_closed_form`, `slider_closed_form_pressure_pa`, and
+  `solve_slider_fv` supply 1-D inclined-slider Reynolds closed forms and exact
+  flux-conserving finite-volume solves (`O(h^2)` convergence) with starvation /
+  minimum-gap breakdown refusals.
+- `solve_journal_full_sommerfeld_closed_form` and `solve_journal_elrod_adams`
+  supply the flooded `2*pi` Sommerfeld benchmark and a periodic finite-volume
+  Elrod–Adams complementarity solver (`p >= p_c`, `0 <= theta <= 1`,
+  `(p - p_c)(1 - theta) = 0`) enforcing cell-by-cell mass conservation across
+  cavitation rupture and reformation fronts, emitting force/torque/power/flow/mass-defect
+  QoIs and refusing starvation or clearance collapse.
+- `LoadSharingModelCard` and `evaluate_mixed_lubrication` compute smooth `C^2`
+  Tallian-lambda load sharing (`W_asp + W_film = W_total`) across continuous
+  `Boundary -> Mixed -> Hydrodynamic` Stribeck transitions, export the neutral
+  `LubricatedInterfaceReceipt` (traction/state/analytical tangents `dF/dU`, `dF/dh`),
+  and delegate heat partition and flash temperature directly to `fs-tribo`'s
+  shared dry-baseline `HeatPartition`, `flash_temperature_candidate`, and
+  `DissipationStep` owners.
+- `evaluate_hamrock_dowson_point` (NASA-TP-1342) and `evaluate_hamrock_dowson_line`
+  compute EHL `h_min` and `h_cen` under explicit `LubricationAuthority::ValidatedCorrelation`
+  (never `Verified`), refusing whenever any named dimensionless group (`U`, `G`,
+  `W`, or `k`) exits `HamrockDowsonValidityBounds`.
+- `SurfaceDamageModelCard` screens Blok scuffing margin, ISO/TS 6336-22
+  micropitting lambda safety factor, and ISO 281 / Lundberg–Palmgren `L_10`
+  subsurface pitting life (`LubricationAuthority::EstimatedModelCard`).
+- Release no-mock E3 gate: `crates/fs-tribo/tests/tribology_lubrication_e3.rs`
+  and `tests/e2e/new_domains/contributions/e1ob/e3.toml` (`case_id = e3.tribology_lubrication`).
