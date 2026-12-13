@@ -210,6 +210,25 @@ pub fn linearize(
     Ok(result)
 }
 
+// Open and sticking contacts have mostly zero and unit entries. On Wasm a
+// software FMA is expensive even for these exact products. Keep the add for
+// signed zero, and the original summation order for the sliding rows.
+#[inline]
+fn accumulate_derivative(entry: f64, direction: f64, sum: f64) -> f64 {
+    #[cfg(any(target_arch = "wasm32", test))]
+    {
+        if entry == 0.0 || entry.abs() == 1.0 || direction == 0.0 {
+            return entry * direction + sum;
+        }
+        if sum == 0.0 {
+            // Both factors are nonzero. An extra +0 could erase the sign of
+            // a tiny negative product that rounds to -0.
+            return entry * direction;
+        }
+    }
+    fused_mul_add(entry, direction, sum)
+}
+
 impl ContactLinearization {
     /// Apply this fixed derivative to force and path directions.
     ///
@@ -238,12 +257,12 @@ impl ContactLinearization {
         let mut result = [0.0; 3];
         for (row, value) in result.iter_mut().enumerate() {
             for column in 0..3 {
-                *value = fused_mul_add(
+                *value = accumulate_derivative(
                     self.force_derivative[row][column],
                     force_direction_n[column],
                     *value,
                 );
-                *value = fused_mul_add(
+                *value = accumulate_derivative(
                     self.path_derivative[row][column],
                     path_direction_m[column],
                     *value,

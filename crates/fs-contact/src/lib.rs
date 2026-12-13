@@ -84,6 +84,11 @@ pub mod tangential;
 /// shells/cloth and circular 1D DER rods (explicit no-claim boundary; bead `k6d9k.39`).
 #[cfg(feature = "ipc-al")]
 pub mod ipc_al;
+/// IPC-family smooth log-barrier contact lane for body-to-body interaction
+/// with interval-checked CCD line search, conditional non-intersection
+/// certificates, lagged smoothed Coulomb friction, local sensitivity scoping,
+/// and explainable lane selection (bead `frankensim-ext-contact-ipc-lane-wmwt`).
+pub mod ipc_barrier;
 
 /// Hard bound on bodies per broad-phase call.
 pub const MAX_CONTACT_BODIES: usize = broad_phase::MAX_SWEEP_ITEMS;

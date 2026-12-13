@@ -28,12 +28,16 @@ use crate::hyper2d::HyperProblem;
 use fs_contact::interface_binding::thermal_friction::{
     FrictionQueryAxisKind, SourceThermalCoulomb,
 };
+use fs_contact::ipc_barrier::{HuberFrictionKernel, LogBarrier};
 use fs_cutfem::CutSdf;
 use fs_matdb::QueryPoint;
 use fs_material::state_point::ResolvedInterfaceStatePoint;
 
 /// IPC log-barrier: `b(d) = −κ(d−d̂)²·ln(d/d̂)` for `0 < d < d̂`,
 /// zero for `d ≥ d̂`, divergent as `d → 0⁺`.
+///
+/// Consumes the hoisted canonical implementation in
+/// [`fs_contact::ipc_barrier::LogBarrier`] (bead `frankensim-ext-contact-ipc-lane-wmwt`).
 #[derive(Debug, Clone, Copy)]
 pub struct Barrier {
     /// Stiffness κ.
@@ -43,70 +47,44 @@ pub struct Barrier {
 }
 
 impl Barrier {
+    /// Convert into the canonical [`fs_contact::ipc_barrier::LogBarrier`].
+    #[must_use]
+    pub const fn as_contact_barrier(self) -> LogBarrier {
+        LogBarrier {
+            kappa: self.kappa,
+            dhat: self.dhat,
+        }
+    }
+
     /// Validate barrier parameters before entering a solver.
     ///
     /// # Errors
     /// [`SolidError::InvalidInput`] when κ or d̂ is non-finite or
     /// non-positive.
     pub fn validate(&self) -> Result<(), SolidError> {
-        if !(self.kappa.is_finite() && self.kappa > 0.0) {
-            return Err(SolidError::InvalidInput {
-                what: format!(
-                    "contact barrier kappa={} must be finite and positive",
-                    self.kappa
-                ),
-            });
-        }
-        if !(self.dhat.is_finite() && self.dhat > 0.0) {
-            return Err(SolidError::InvalidInput {
-                what: format!(
-                    "contact barrier dhat={} must be finite and positive",
-                    self.dhat
-                ),
-            });
-        }
-        Ok(())
+        self.as_contact_barrier()
+            .validate()
+            .map_err(|err| SolidError::InvalidInput {
+                what: format!("contact barrier {err}"),
+            })
     }
 
     /// Barrier value.
     #[must_use]
     pub fn value(&self, d: f64) -> f64 {
-        if d >= self.dhat {
-            return 0.0;
-        }
-        if !d.is_finite() || d <= 0.0 {
-            return f64::INFINITY;
-        }
-        let g = d - self.dhat;
-        -self.kappa * g * g * (d / self.dhat).ln()
+        self.as_contact_barrier().value(d)
     }
 
     /// First derivative b′(d).
     #[must_use]
     pub fn d1(&self, d: f64) -> f64 {
-        if d >= self.dhat {
-            return 0.0;
-        }
-        if !d.is_finite() || d <= 0.0 {
-            return f64::NAN;
-        }
-        let g = d - self.dhat;
-        let l = (d / self.dhat).ln();
-        -self.kappa * (2.0 * g).mul_add(l, g * g / d)
+        self.as_contact_barrier().d1(d)
     }
 
     /// Second derivative b″(d).
     #[must_use]
     pub fn d2(&self, d: f64) -> f64 {
-        if d >= self.dhat {
-            return 0.0;
-        }
-        if !d.is_finite() || d <= 0.0 {
-            return f64::NAN;
-        }
-        let g = d - self.dhat;
-        let l = (d / self.dhat).ln();
-        -self.kappa * ((2.0 * l + 4.0 * g / d) - g * g / (d * d))
+        self.as_contact_barrier().d2(d)
     }
 }
 
@@ -1707,18 +1685,19 @@ impl<'a> FrictionLag<'a> {
     }
 
     /// Huber value: quadratic below eps_v, linear above (C¹, convex).
+    /// Delegates to [`fs_contact::ipc_barrier::HuberFrictionKernel`].
     fn huber(&self, s: f64) -> f64 {
-        let e = self.settings.eps_v;
-        let s = s.abs();
-        if s <= e {
-            s * s / (2.0 * e)
-        } else {
-            s - e / 2.0
+        HuberFrictionKernel {
+            eps_v: self.settings.eps_v,
         }
+        .value_scalar(s)
     }
 
     fn huber_d1(&self, s: f64) -> f64 {
-        (s / self.settings.eps_v).clamp(-1.0, 1.0)
+        HuberFrictionKernel {
+            eps_v: self.settings.eps_v,
+        }
+        .d1_scalar(s)
     }
 
     fn energy(&self, u: &[f64]) -> f64 {

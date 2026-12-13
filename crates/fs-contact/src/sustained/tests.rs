@@ -27,6 +27,33 @@ fn zero(value: [f64; 3]) {
 }
 
 #[test]
+fn sparse_derivative_terms_match_fused_rounding_bit_for_bit() {
+    let values = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        -0.5,
+        f64::from_bits(1),
+        -f64::MIN_POSITIVE,
+        1.0 + f64::EPSILON,
+        1.0 - f64::EPSILON,
+        f64::MAX,
+    ];
+    for entry in values {
+        for direction in values {
+            for sum in values {
+                assert_eq!(
+                    accumulate_derivative(entry, direction, sum).to_bits(),
+                    entry.mul_add(direction, sum).to_bits(),
+                    "{entry:e} * {direction:e} + {sum:e}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn normal_support_static_capacity_and_sliding_force_obey_the_original_inclusions() {
     // A 20 N normal reaction supplies a 5 N disk at mu=1/4.
     let stick = point([20.0, -4.0, 0.0], 0.0, [0.0; 2], 0.25);

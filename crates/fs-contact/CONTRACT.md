@@ -1,5 +1,11 @@
 # CONTRACT: fs-contact
 
+## IPC-family smooth log-barrier body-body lane (`ipc_barrier`, bead `frankensim-ext-contact-ipc-lane-wmwt`)
+
+`ipc_barrier` hoists the reusable Incremental Potential Contact (IPC) smooth log-barrier (`LogBarrier`), scalar Huber and 2D $C^1$ IPC friction mollifiers (`HuberFrictionKernel`, `IpcFrictionMollifier`), feature-aware body-body distance evaluation (`pair_distance`), outward-rounded interval trajectory distance enclosures (`pair_distance_interval`), conservative broad-phase candidate generation, interval-checked CCD-limited filtered Newton line search (`step_ipc_barrier`), conditional non-intersection certificates (`NonIntersectionCertificate`), local feature-regime sensitivity classification (`SensitivityDisposition`), and Rep-Router-style explainable lane selection (`select_contact_lane`) into `fs-contact`. `fs-solid::contact` consumes `fs_contact::ipc_barrier::{LogBarrier, HuberFrictionKernel}` directly (strict `fs-solid -> fs-contact` dependency direction).
+
+Non-intersection is claimed **only conditionally** (`NonIntersectionDisposition::ConditionalVerified`) when all five audited preconditions hold: initially admissible geometry (`d_lo > 0`), complete conservative candidate set, interval-certified CCD-limited steps on every accepted iterate, converged Newton/friction optimization within budget, and independent post-step all-pairs outward-rounded interval verification over `[x_n, x_{n+1}]`. Any violation emits `NonIntersectionDisposition::Withheld` naming every failed precondition. Smooth sensitivities are scoped strictly to fixed smooth feature/friction interiors (`SensitivityDisposition::LocalSmoothVerified`); topology, crease/medial-axis, and stick-slip transitions emit `SensitivityDisposition::NoClaimGeneralizedNeeded`. Verified in `crates/fs-contact/tests/ipc_barrier.rs` and `crates/fs-solid/tests/contact.rs`.
+
 ## Complete symmetric narrowphase coverage for `ConvexHull`, `TriangleMesh`, `HeightField`, and `Sdf` (`sdf`, `dispatch`)
 
 `sdf` provides exact 1-Lipschitz Euclidean polyhedron signed distance/gradient (`hull_signed_distance_and_gradient`) and three warm-zero-allocation narrowphase kernels complementing `collide_sdf_into` and `collide_mesh_sdf_into`:
