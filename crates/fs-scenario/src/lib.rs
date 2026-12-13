@@ -44,6 +44,10 @@ pub mod scalar;
 pub mod scenario;
 pub mod sensor;
 pub mod signal;
+/// Geometry-bound spatial scalar, vector, and tensor boundary-condition fields,
+/// normalization certificates, chart-seam checks, moving-boundary transforms,
+/// conservative transfer, and solver-facing admitted tokens (bead `frankensim-sj31i.40`).
+pub mod spatial_bc;
 /// Executable Cartesian samples of the existing typed tensor payloads.
 pub mod tensor;
 /// Executable Cartesian samples of the existing typed vector payloads.

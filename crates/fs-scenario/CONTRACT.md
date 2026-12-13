@@ -10,6 +10,10 @@ Ambition tags: typed BCs/frames/signals/combos [S]; seeded ensembles
 (Dryden, Kanai–Tajimi, Carreau bands) [S]; canonical IR [S]; persistent entity
 identity with rebinding receipts [S].
 
+## Geometry-bound spatial boundary-condition fields (`spatial_bc`, bead `frankensim-sj31i.40`)
+
+`spatial_bc` extends the uniform typed scalar/vector/tensor execution lanes with geometry-bound spatially varying boundary fields (`SpatialBoundaryField`, `BoundarySupport`, `AdmittedSpatialBcToken`). Every profile carries explicit rank (`Scalar`/`Vector`/`Tensor`), SI `Dims`, `ComponentFrame` (`WorldCartesian`, `NamedFrame(FrameId)`, `SurfaceNormalTangent`), `NormalConvention` (`OutwardUnit`/`InwardUnit`), `OrientationParity`, and optional `TimeModulation`, and is refused without an explicit validated `BoundarySupport` (positive quadrature measure weights and right-handed orthonormal surface triads). `admit_spatial_bc` enforces the `(Physics, BcKind)` rank/dimension/parity contract (keeping integrated totals such as `MassFlowInlet` distinct from pointwise flux densities) and emits structured `SpatialBcDiagnostic` records naming expected rank, dimensions, frame, support, measure, sign convention, and suggested repair. `certify_profile_integral` / `normalize_profile_to_total` certify and normalize surface flux integrals against declared totals; `verify_chart_seam_consistency` checks world-frame continuity across multi-chart atlas seams; `conservative_transfer_to_support` transfers fields across coarse/fine or remeshed supports with exact componentwise surface-integral conservation; and `to_canonical_bytes`/`from_canonical_bytes` provide deterministic canonical wire round-trips. Verified in `crates/fs-scenario/tests/spatial_bc.rs`.
+
 ## Oriented scalar execution
 
 `ScalarPayload::oriented_scalar_at` shares the existing scalar history and
