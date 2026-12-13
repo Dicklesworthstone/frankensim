@@ -3312,6 +3312,33 @@ fn exact_prefix_cli_resume_parity_source_free_and_tamper_version_refusals() {
         "{}",
         r_status.stderr
     );
+
+    // 5g. Tampered UQ receipt status (`"paused"` -> `"budget-exhausted"` while keeping
+    //     pause stop_reason) must refuse with `cli-assembly-study-resume-corrupt`!
+    let bad_uq_status_rec = lhs_p1_rec_raw.replacen(
+        "\"status\":\"paused\"",
+        "\"status\":\"budget-exhausted\"",
+        1,
+    );
+    assert_ne!(bad_uq_status_rec, lhs_p1_rec_raw);
+    let bad_uq_status_run =
+        seal_synthetic_receipt(&lhs_db_for_tamper, &lhs_sid, &[], &bad_uq_status_rec);
+    let r_uq_status = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &bad_uq_status_run,
+        lhs_db_for_tamper.to_str().unwrap(),
+    ]);
+    assert_eq!(r_uq_status.exit_code, exit::REFUSED);
+    assert!(
+        r_uq_status
+            .stderr
+            .contains("cli-assembly-study-resume-corrupt"),
+        "{}",
+        r_uq_status.stderr
+    );
 }
 
 #[test]

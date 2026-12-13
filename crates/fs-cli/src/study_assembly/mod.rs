@@ -341,6 +341,15 @@ pub(crate) fn resume_path(
                             ));
                         }
                     }
+                } else if receipt_status == "budget-exhausted"
+                    && !matches!(rec_stop, "wall-time budget exhausted" | "max-evals")
+                {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume-corrupt",
+                        format!(
+                            "budget-exhausted design receipt carries incompatible stop_reason `{rec_stop}`"
+                        ),
+                    ));
                 }
 
                 if receipt_status == "completed" {
@@ -471,6 +480,35 @@ pub(crate) fn resume_path(
                         "cli-assembly-study-resume-corrupt",
                         format!(
                             "UQ receipt `samples` artifact hash `{samples_art_hash}` disagrees with checkpoint trace `{actual_trace}`"
+                        ),
+                    ));
+                }
+                let rec_stop = loaded.value.str_field("stop_reason").ok_or_else(|| {
+                    Failure::refused("cli-assembly-study-resume", "UQ receipt missing `stop_reason`")
+                })?;
+                let stop_matches_status = match receipt_status {
+                    "paused" => rec_stop == "evaluation-limit-this-invocation",
+                    "completed" => matches!(
+                        (uq.method, rec_stop),
+                        (UqMethod::Lhs, "lhs-complete")
+                            | (UqMethod::Qmc, "qmc-complete")
+                            | (
+                                UqMethod::AnytimePassProb,
+                                "anytime-converged" | "anytime-max-samples"
+                            )
+                    ),
+                    "budget-exhausted" => matches!(
+                        rec_stop,
+                        "wall-time budget exhausted" | "max-evals" | "budget-truncated"
+                    ),
+                    _ => false,
+                };
+                if !stop_matches_status {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume-corrupt",
+                        format!(
+                            "UQ receipt status `{receipt_status}` disagrees with stop_reason `{rec_stop}` for method `{}`",
+                            uq.method.as_str()
                         ),
                     ));
                 }
