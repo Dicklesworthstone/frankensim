@@ -11,6 +11,7 @@ The WAV is named <file stem>.wav, which is what instrgrade.parse_ref_name reads.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -20,14 +21,40 @@ SR = 48000
 TRUE_RATE_HZ = 96000  # viola sulC/sulG 2012 mono files: 96 kHz samples under a 44.1 kHz header
 
 
-def command(entry, src: Path, dst: Path) -> list[str]:
+def conversion_filters(entry) -> str:
     filters = []
     if any(d["kind"] == "sample-rate-header" for d in entry.get("defects", [])):
         filters.append(f"asetrate={TRUE_RATE_HZ}")
     filters.append(f"aresample={SR}")
     if entry["channels"] == "stereo":
         filters.insert(0, "pan=mono|c0=c0")
-    return ["ffmpeg", "-v", "error", "-n", "-i", str(src), "-af", ",".join(filters), "-ac", "1", "-c:a", "pcm_f32le", str(dst)]
+    return ",".join(filters)
+
+
+def command(entry, src: Path, dst: Path) -> list[str]:
+    return ["ffmpeg", "-v", "error", "-n", "-i", str(src), "-af", conversion_filters(entry), "-ac", "1", "-c:a", "pcm_f32le", str(dst)]
+
+
+def decode_aiff(entry, data: bytes) -> bytes:
+    """Convert the exact verified source bytes to the same 48 kHz mono float samples as command()."""
+    # On macOS a synchronous input write can stall on a full pipe while
+    # ffmpeg is waiting for its output to drain. Feed the snapshot separately.
+    reader, writer = os.pipe()
+
+    def feed():
+        with os.fdopen(writer, "wb") as stream:
+            stream.write(data)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, os.fdopen(reader, "rb") as src:
+        sent = pool.submit(feed)
+        result = subprocess.run(
+            ["ffmpeg", "-v", "error", "-threads", "1", "-filter_threads", "1", "-f", "aiff", "-i", "pipe:0",
+             "-af", conversion_filters(entry), "-ac", "1", "-f", "f32le", "pipe:1"],
+            stdin=src, capture_output=True, check=True, timeout=60,
+        )
+        src.close()
+        sent.result()
+        return result.stdout
 
 
 def main():

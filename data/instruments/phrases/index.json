@@ -476,9 +476,10 @@
         "phrase_id": "violin-scale-v1",
         "kind": "scale",
         "split": "dev",
+        "notes": ["A4", "Bb4", "B4"],
         "performance_path": null,
         "reference": {
-          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "status": "FROZEN",
           "reference_id": "uiowa-violin-violin-arco-mf-sula-a4b4",
           "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/violin/Violin.arco.mf.sulA.A4B4.aiff",
           "sha256": "d314f949de13cd2326e539131e59d8c63fd9c044bc1000baac0684b0d5c3b57b",
@@ -487,14 +488,16 @@
           "dynamic": "mf",
           "articulation": "arco.sulA",
           "range": "A4B4",
-          "segment_times_s": null,
+          "segment_times_s": [[2.623437, 7.725400], [12.472393, 17.852689], [22.673230, 27.753274]],
           "real_vs_real_pair": {
             "reference_id": "uiowa-violin2012-violin-arco-mf-sula-a4b4-mono",
             "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/violin2012/Violin.arco.mf.sulA.A4B4.mono.aif",
             "sha256": "66783171f197e0d74e2b88c74343b6f3573efed45054426c67702444c4ab60ac",
             "licence": "uiowa-mis",
             "chain": "uiowa-mis-qtc40-2011",
-            "range": "A4B4"
+            "range": "A4B4",
+            "status": "FROZEN",
+            "segment_times_s": [[0.118719, 5.287458], [9.240499, 15.028491], [18.354053, 23.960817]]
           }
         }
       },
@@ -574,9 +577,10 @@
         "phrase_id": "cello-scale-v1",
         "kind": "scale",
         "split": "dev",
+        "notes": ["A3", "Bb3", "B3"],
         "performance_path": null,
         "reference": {
-          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "status": "FROZEN",
           "reference_id": "uiowa-cello-cello-arco-mf-sula-a3b3",
           "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/cello/Cello.arco.mf.sulA.A3B3.aiff",
           "sha256": "59d2457357d62df927a0b4ff80e685df8c8b028386322576ac3efa562c61bf9c",
@@ -585,14 +589,17 @@
           "dynamic": "mf",
           "articulation": "arco.sulA",
           "range": "A3B3",
-          "segment_times_s": null,
+          "segment_times_s": [[1.708077, 3.361725], [8.763167, 10.252990], [16.459455, 17.814116]],
           "real_vs_real_pair": {
             "reference_id": "uiowa-cello2012-cello-arco-mf-sula-a3ab4-mono",
             "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/cello2012/Cello.arco.mf.sulA.A3Ab4.mono.aif",
             "sha256": "4bc5e3aa03a2fbf572512945b1e60faa51f636f9d73bb8330c1a5cfd04d790c6",
             "licence": "uiowa-mis",
             "chain": "uiowa-mis-qtc40-2011",
-            "range": "A3Ab4"
+            "range": "A3Ab4",
+            "segment_range": "A3B3",
+            "status": "FROZEN",
+            "segment_times_s": [[1.203021, 3.855419], [7.521827, 10.163656], [14.367028, 16.482032]]
           }
         }
       },
@@ -623,9 +630,10 @@
         "phrase_id": "double-bass-scale-v1",
         "kind": "scale",
         "split": "dev",
+        "notes": ["A1", "Bb1", "B1"],
         "performance_path": null,
         "reference": {
-          "status": "UNFROZEN (sha256 frozen in data/instruments/references.json; segment_times_s pending audio segmentation against off-repo WAV)",
+          "status": "FROZEN",
           "reference_id": "uiowa-doublebass-bass-arco-mf-sula-a1b1",
           "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/doublebass/Bass.arco.mf.sulA.A1B1.aiff",
           "sha256": "4300fad3045d8490e85dd4b734cae766958a6e8ae359b6feefc1618975a0a263",
@@ -634,14 +642,16 @@
           "dynamic": "mf",
           "articulation": "arco.sulA",
           "range": "A1B1",
-          "segment_times_s": null,
+          "segment_times_s": [[1.647574, 4.962565], [9.440840, 11.652130], [14.588781, 16.209061]],
           "real_vs_real_pair": {
             "reference_id": "uiowa-doublebass2012-bass-arco-sula-mf-a1b1-mono",
             "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Strings/doublebass2012/Bass.arco.sulA.mf.A1B1.mono.aif",
             "sha256": "f0c8ddb345f23ca48e0b7dd7ff60ece5fd9d744d36d188a9058732cdddc523b0",
             "licence": "uiowa-mis",
             "chain": "uiowa-mis-qtc40-2011",
-            "range": "A1B1"
+            "range": "A1B1",
+            "status": "FROZEN",
+            "segment_times_s": [[0.296167, 3.218848], [6.090560, 8.517999], [11.497229, 13.517016]]
           }
         }
       },

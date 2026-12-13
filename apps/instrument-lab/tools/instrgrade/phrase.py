@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """M7.1-W4: Multi-note phrase segmentation, DTW alignment, and transition grading (Q5).
 
-Numpy-only implementation reusing `instrgrade/descriptors.py` (W2 ERB bank and refusal
-hierarchy) and `instrgrade/instrgrade.py` (WAV loading and pitch helpers). No scipy.
+NumPy analysis reusing descriptors.py and instrgrade.py. Original Iowa AIFF
+recordings use the same FFmpeg channel and resampling rules as convert_refs.py.
+
+The acoustic verdict compares the waveforms. Only a declared continuous run can
+also pass the phrase comparison. The declaration comes from the producer, and
+does not independently establish solver continuity or full Q5 qualification.
 
 All refusal conditions raise typed `GraderRefusalError` subclasses rather than silently
 falling back or substituting unverified references:
@@ -20,6 +24,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import subprocess
 import sys
 from typing import Any, Mapping, Sequence
 
@@ -36,9 +41,11 @@ from descriptors import (  # noqa: E402
     erb_spectrogram_db,
     estimate_noise_floor_db,
 )
-from instrgrade import GRADER_VERSION, cents, highpass, hz_of, load as load_wav, midi_of  # noqa: E402
+from convert_refs import decode_aiff  # noqa: E402
+from instrgrade import GRADER_VERSION, cents, decode_wav, highpass, hz_of, load as load_wav, midi_of  # noqa: E402
 
-PHRASE_GRADER_VERSION = f"{GRADER_VERSION}+phrase-2"
+PHRASE_GRADER_VERSION = f"{GRADER_VERSION}+phrase-3"
+PHRASE_INDEX = _HERE.parents[3] / "data/instruments/phrases/index.json"
 DEFAULT_FMIN_HZ = 35.0
 DEFAULT_FMAX_HZ = 2400.0
 DEFAULT_HOP_S = 0.004
@@ -146,13 +153,20 @@ class PhraseResult:
     transitions: list[TransitionResult]
     alignment: dict[str, Any]
     ruler: dict[str, Any] | None
-    verdict: str
+    render_route: str
+    acoustic_verdict: str
     grader_version: str = PHRASE_GRADER_VERSION
+
+    @property
+    def verdict(self) -> str:
+        return self.acoustic_verdict if self.render_route == "native" else "indeterminate"
 
     def to_dict(self) -> dict[str, Any]:
         return dict(
             phrase_id=self.phrase_id,
             grader_version=self.grader_version,
+            render_route=self.render_route,
+            acoustic_verdict=self.acoustic_verdict,
             verdict=self.verdict,
             alignment=self.alignment,
             ruler=self.ruler,
@@ -358,6 +372,7 @@ def _refine_detached_edges(
     approx_start: float,
     approx_end: float,
     sustain_db: float,
+    f0_hz: float,
     *,
     drop_db: float = 12.0,
 ) -> tuple[float, float]:
@@ -367,7 +382,9 @@ def _refine_detached_edges(
     seg = x[a:b]
     if len(seg) < 16:
         return approx_start, approx_end
-    tf, rf = _short_time_rms_db(seg, sr, win_s=0.006, hop_s=0.001)
+    # A sub-cycle RMS dip in a low, harmonic tone can look like a release
+    # on every period. Cover at least one measured cycle before thresholding.
+    tf, rf = _short_time_rms_db(seg, sr, win_s=max(0.006, 1.0 / f0_hz), hop_s=0.001)
     tf = tf + a / float(sr)
     thr = sustain_db - drop_db
     # Seed inside [approx_start, approx_end] and walk outward so a short silent gap
@@ -610,9 +627,9 @@ def segment_phrase_notes(
             s_db = _sustain_rms_db(x, sr, sus_st, sus_en)
             t_on, t_off = sus_st, sus_en
             if idx_p == 0:
-                t_on, _ = _refine_detached_edges(x, sr, float(t_s[sub_a]), sus_en, s_db)
+                t_on, _ = _refine_detached_edges(x, sr, float(t_s[sub_a]), sus_en, s_db, f_med)
             if idx_p == k_count - 1:
-                _, t_off = _refine_detached_edges(x, sr, sus_st, float(t_s[min(len(t_s) - 1, sub_b - 1)]), s_db)
+                _, t_off = _refine_detached_edges(x, sr, sus_st, float(t_s[min(len(t_s) - 1, sub_b - 1)]), s_db, f_med)
             local_events.append(
                 NoteEvent(
                     index=0,
@@ -937,16 +954,8 @@ def _note_erb_profiles(x: np.ndarray, sr: int, ev: NoteEvent) -> tuple[np.ndarra
     return att, sus
 
 
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def validate_reference_entry(ref_entry: Any, *, ref_wav_path: Path | None = None) -> Path:
-    """Validate that a phrase reference is licensed, non-BLOCKED, and frozen with sha256 + segment_times_s."""
+def _verified_reference(ref_entry: Any, ref_wav_path: Path | None) -> tuple[Path, bytes]:
+    """Check the original recording before any channel selection or resampling."""
     if isinstance(ref_entry, str):
         if ref_entry.strip().upper().startswith("BLOCKED"):
             raise ReferenceBlocked(f"IRPPHRASE_REFERENCE_BLOCKED: {ref_entry}")
@@ -974,15 +983,16 @@ def validate_reference_entry(ref_entry: Any, *, ref_wav_path: Path | None = None
         raise ReferenceNotFrozen(
             "IRPPHRASE_REFERENCE_NOT_FROZEN: reference requires committed segment_times_s before grading"
         )
+    last_start = -1.0
     for pair in seg_times:
         if (
             not isinstance(pair, Sequence)
             or len(pair) != 2
-            or not math.isfinite(float(pair[0]))
-            or not math.isfinite(float(pair[1]))
-            or float(pair[1]) <= float(pair[0])
+            or not all(type(t) in (float, int) and math.isfinite(t) for t in pair)
+            or not (0 <= pair[0] < pair[1] and pair[0] > last_start)
         ):
             raise ReferenceNotFrozen(f"IRPPHRASE_REFERENCE_NOT_FROZEN: invalid segment interval {pair!r}")
+        last_start = pair[0]
 
     wav = ref_wav_path
     if wav is None:
@@ -992,20 +1002,42 @@ def validate_reference_entry(ref_entry: Any, *, ref_wav_path: Path | None = None
         wav = Path(str(raw_path))
     if not wav.is_file():
         raise ReferenceNotFrozen(f"IRPPHRASE_REFERENCE_NOT_FROZEN: reference audio not found at {wav}")
-    actual_sha = _sha256_file(wav)
+    data = wav.read_bytes()
+    actual_sha = hashlib.sha256(data).hexdigest()
     if actual_sha.lower() != sha.strip().lower():
         raise ReferenceNotFrozen(
             f"IRPPHRASE_REFERENCE_NOT_FROZEN: sha256 mismatch for {wav}: expected {sha.lower()}, got {actual_sha}"
         )
-    return wav
+    return wav, data
+
+
+def validate_reference_entry(ref_entry: Any, *, ref_wav_path: Path | None = None) -> Path:
+    return _verified_reference(ref_entry, ref_wav_path)[0]
+
+
+def read_reference(entry, path: Path | None) -> np.ndarray:
+    path, data = _verified_reference(entry, path)
+    if data[:4] == b"RIFF":
+        return decode_wav(data, path)[0]
+    # Iowa pins the AIFF, so a separately converted WAV cannot match its hash.
+    manifest = _HERE.parents[3] / "data/instruments/references.json"
+    source = next((r for r in json.loads(manifest.read_text())["files"]
+                   if r["id"] == entry.get("reference_id") and r["sha256"] == entry["sha256"]), None)
+    if not source or not source.get("gradable") or source["licence"] != entry.get("licence"):
+        raise ReferenceNotFrozen(f"IRPPHRASE_REFERENCE_NOT_FROZEN: unverified source for {path}")
+    try:
+        return np.frombuffer(decode_aiff(source, data), dtype="<f4").astype(np.float64)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ReferenceNotFrozen(f"IRPPHRASE_REFERENCE_DECODE: {path}: {exc}") from exc
 
 
 def _events_from_segments(x: np.ndarray, sr: int, segment_times_s: Sequence[Sequence[float]], f0_hints: Sequence[float]) -> list[NoteEvent]:
     events: list[NoteEvent] = []
     dur_total = len(x) / float(sr)
     for idx, pair in enumerate(segment_times_s):
-        t0 = max(0.0, float(pair[0]))
-        t1 = min(dur_total, float(pair[1]))
+        t0, t1 = map(float, pair)
+        if not (0 <= t0 < t1 <= dur_total):
+            raise ReferenceNotFrozen(f"IRPPHRASE_REFERENCE_NOT_FROZEN: {pair} outside {dur_total:g} s recording")
         hint = f0_hints[idx] if idx < len(f0_hints) else 220.0
         f_lo = max(DEFAULT_FMIN_HZ, 0.5 * hint)
         f_hi = min(0.45 * sr, 2.0 * hint)
@@ -1013,7 +1045,9 @@ def _events_from_segments(x: np.ndarray, sr: int, segment_times_s: Sequence[Sequ
         b = min(len(x), int(round(t1 * sr)))
         _tf, f0, _cl, _db = track_f0_phrase(x[a:b], sr=sr, fmin_hz=f_lo, fmax_hz=f_hi, hop_s=0.004, win_s=0.032)
         fin = f0[np.isfinite(f0) & (f0 > 0.0)]
-        mean_f0 = float(np.median(fin)) if len(fin) else float(hint)
+        if not len(fin):
+            raise SegmentationMismatch(f"IRPPHRASE_NO_PITCH: reference segment {idx} at {t0:g}–{t1:g} s")
+        mean_f0 = float(np.median(fin))
         span = max(0.0, t1 - t0)
         sus_st = t0 + 0.1 * span
         sus_en = t1 - 0.1 * span
@@ -1060,12 +1094,13 @@ def grade_phrase_arrays(
     *,
     sr: int = SR,
     ref_segment_times_s: Sequence[Sequence[float]] | None = None,
+    paired_recording_times_s: Sequence[Sequence[float]] | None = None,
     ruler: Mapping[str, Any] | None = None,
 ) -> PhraseResult:
     """Grade simulated vs reference mono phrase arrays against a declared `phrase_spec`."""
     sim_x = np.asarray(sim_x, dtype=np.float64)
     ref_x = np.asarray(ref_x, dtype=np.float64)
-    phrase_id = str(phrase_spec.get("phrase_id", "unnamed-phrase"))
+    phrase_id = str(phrase_spec.get("phrase_id") or phrase_spec.get("id") or "unnamed-phrase")
     spec_names, spec_f0s = _spec_target_f0s(phrase_spec)
     n_spec = len(spec_names)
 
@@ -1076,10 +1111,13 @@ def grade_phrase_arrays(
     max_extra_notes = int(phrase_spec.get("max_extra_notes", 0))
     grace_max_dur_s = float(phrase_spec.get("grace_max_dur_s", DEFAULT_GRACE_MAX_DUR_S))
 
-    sim_events = segment_phrase_notes(
-        sim_x, sr=sr, fmin_hz=fmin_hz, fmax_hz=fmax_hz, min_note_dur_s=min_note_dur_s, pitch_split_cents=pitch_split_cents
-    )
-    if ref_segment_times_s is not None and phrase_spec.get("use_explicit_ref_segments", False):
+    if paired_recording_times_s is not None:
+        sim_events = _events_from_segments(sim_x, sr, paired_recording_times_s, spec_f0s)
+    else:
+        sim_events = segment_phrase_notes(
+            sim_x, sr=sr, fmin_hz=fmin_hz, fmax_hz=fmax_hz, min_note_dur_s=min_note_dur_s, pitch_split_cents=pitch_split_cents
+        )
+    if ref_segment_times_s is not None:
         ref_events = _events_from_segments(ref_x, sr, ref_segment_times_s, spec_f0s)
     else:
         ref_events = segment_phrase_notes(
@@ -1199,14 +1237,24 @@ def grade_phrase_arrays(
     active_ruler = dict(ruler) if ruler is not None else (
         dict(phrase_spec["tolerances"]) if isinstance(phrase_spec.get("tolerances"), Mapping) else None
     )
-    verdict = _evaluate_verdict(transitions_out, active_ruler)
+    # phrasekit writes a boolean for planned performances. A join in the
+    # source plan overrides a conflicting flag, even when the WAV is seamless.
+    native = phrase_spec.get("native")
+    if paired_recording_times_s is not None:
+        route = "recordings"
+        active_ruler = None
+    elif native is False or "join" in phrase_spec:
+        route = "montage"
+    else:
+        route = "native" if native is True else "unknown"
     return PhraseResult(
         phrase_id=phrase_id,
         notes=notes_out,
         transitions=transitions_out,
         alignment=alignment,
         ruler=active_ruler,
-        verdict=verdict,
+        render_route=route,
+        acoustic_verdict=_evaluate_verdict(transitions_out, active_ruler),
     )
 
 
@@ -1219,14 +1267,11 @@ def grade_phrase(
     ruler: Mapping[str, Any] | None = None,
 ) -> PhraseResult:
     """Grade a simulated phrase WAV against a frozen, licensed reference entry and `phrase_spec`."""
-    resolved_ref = validate_reference_entry(
-        ref_entry, ref_wav_path=Path(ref_wav_path) if ref_wav_path is not None else None
-    )
+    ref_x = read_reference(ref_entry, Path(ref_wav_path) if ref_wav_path is not None else None)
     sim_path = Path(sim_wav)
     if not sim_path.is_file():
         raise GraderRefusalError(f"IRPPHRASE_MISSING_SIM_WAV: {sim_path}")
     sim_x = load_wav(sim_path)
-    ref_x = load_wav(resolved_ref)
     seg_times = ref_entry.get("segment_times_s") if isinstance(ref_entry, Mapping) else None
     return grade_phrase_arrays(
         sim_x, ref_x, phrase_spec, sr=SR, ref_segment_times_s=seg_times, ruler=ruler
@@ -1237,6 +1282,20 @@ def load_phrase_index(index_path: str | Path) -> dict[str, Any]:
     return json.loads(Path(index_path).read_text(encoding="utf-8"))
 
 
+def compare_recordings(spec: Mapping[str, Any], first: Path, second: Path) -> PhraseResult:
+    """Measure the second take relative to the first, without a simulation or acceptance threshold."""
+    ref = spec["reference"]
+    a = read_reference(ref, first)
+    pair = ref.get("real_vs_real_pair")
+    if not isinstance(pair, Mapping) or pair.get("sha256") == ref["sha256"]:
+        raise ReferenceNotFrozen("IRPPHRASE_REFERENCE_NOT_FROZEN: need two distinct recordings")
+    b = read_reference(pair, second)
+    result = grade_phrase_arrays(b, a, spec, ref_segment_times_s=ref["segment_times_s"],
+                                 paired_recording_times_s=pair["segment_times_s"])
+    result.alignment.update(ref_recording=ref["reference_id"], compared_recording=pair["reference_id"])
+    return result
+
+
 def _main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Grade a simulated instrument phrase WAV (M7.1-W4 / Q5).")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1244,10 +1303,25 @@ def _main(argv: Sequence[str] | None = None) -> int:
     g.add_argument("--sim", required=True, type=Path)
     g.add_argument("--ref-entry", required=True, type=Path)
     g.add_argument("--spec", required=True, type=Path)
-    g.add_argument("--ref-wav", type=Path, default=None)
+    g.add_argument("--ref-wav", type=Path, default=None, help="Original file matching the index hash (WAV or Iowa AIFF).")
+    c = sub.add_parser("compare-recordings", help="Measure two indexed recordings, second relative to first.")
+    c.add_argument("phrase_id")
+    c.add_argument("--first", type=Path, required=True, help="Original reference recording.")
+    c.add_argument("--second", type=Path, required=True, help="Original real_vs_real_pair recording.")
     s = sub.add_parser("summary", help="Print status counts from data/instruments/phrases/index.json.")
-    s.add_argument("--index", type=Path, default=Path("data/instruments/phrases/index.json"))
+    s.add_argument("--index", type=Path, default=PHRASE_INDEX)
     args = ap.parse_args(argv)
+    if args.cmd == "compare-recordings":
+        families = load_phrase_index(PHRASE_INDEX)["families"]
+        spec = next((s for entries in families.values() for s in entries if s["phrase_id"] == args.phrase_id), None)
+        if spec is None:
+            ap.error(f"Unknown phrase {args.phrase_id}")
+        try:
+            result = compare_recordings(spec, args.first, args.second)
+        except GraderRefusalError as exc:
+            ap.error(str(exc))
+        print(json.dumps(result.to_dict(), indent=2, allow_nan=False))
+        return 0
     if args.cmd == "summary":
         doc = load_phrase_index(args.index)
         fams = doc.get("families", {})
