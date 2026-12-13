@@ -1554,3 +1554,35 @@ the workspace (`SDIRK2_GAMMA`, `SDIRK2_A21`, `SDIRK2_EMBEDDED_B1`,
   Euler, SDIRK2, generalized-α, DiscreteGradient, and Lie-group SO(3), 1e6-step
   Duffing energy exactness, damped-driven PHS First-Law closure, L-stability at
   `λ h = 1e6`, and atomic cancellation refusal.
+
+## Certified true-flow DAE tubes, multi-guard event capture, R5 fallback, and `fs-ad` saltation bridge (`validated::{dae, certified}`, bead `frankensim-ext-time-validated-step-ow2o`)
+
+- `validated::dae` (`DaeIndex`, `DaeRegularityAssumptions`, `ConsistentInitReceipt`,
+  `ValidatedDaeStep`, `ValidatedDaeTrajectory`, `certify_dae_consistent_init`,
+  `validated_dae_step`): pairs outward-rounded true-flow differential Picard
+  tubes with explicit index/regularity declarations, consistent-initialization
+  receipts (enforcing hidden derivative-constraint checks for Index >= 2), and
+  outward-rounded manifold-residual tubes `g([t0, t1], Y_diff, Z_alg)` that
+  refuse fail-closed (`ManifoldDriftExceeded`) when algebraic drift exceeds
+  `max_manifold_residual`.
+- `validated::certified` (`defect_lipschitz_step`, `ensure_smooth_ode_admissible`,
+  `scan_guards_certified`, `integrate_certified_with_fallback`,
+  `build_hybrid_adjoint_schedule`, `EventCaptureCertificate`,
+  `ClassifiedEventWindow`, `ValidatedStepLogRow`):
+  - refuses `NonsmoothComplementarityInclusion` from smooth ODE certificates
+    (`NonsmoothLaneRequired`), keeping nonsmooth contact on `fs-contact`;
+  - adds outward-rounded defect-plus-Lipschitz Gronwall a-posteriori tubes;
+  - performs complete multi-guard accounting with 1D interval Krawczyk root
+    tightening, `IsolatedUniqueCrossing` certification, explicit
+    `GrazingOrHigherMultiplicity` and `SimultaneousOrOverlapping` classification,
+    and `UnknownBudgetExhausted` / Risk Card R5 `EstimatedFallback` (RK45)
+    receipts with PO-4 per-step structured logs;
+  - emits solver-agnostic L1 `fs_ad::saltation::HybridAdjointSchedule` records
+    beside each step/event (`SmoothVerified` only for isolated transverse
+    crossings; `GeneralizedNoClaim` for grazing/simultaneous/unresolved).
+- `tests/validated_events_dae_saltation.rs` and `crates/fs-ad/tests/saltation.rs`
+  verify tube containment against high-precision RK45 references on stiff and
+  nonstiff fixtures, defect+Lipschitz enclosures, DAE consistent init and
+  injected drift refusal, Krawczyk isolation, grazing and simultaneous
+  classification, R5 RK45 fallback logs, exact JVP/VJP adjoint identities and
+  bouncing-ball FD saltation parity, and fail-closed cancellation.

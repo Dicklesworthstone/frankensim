@@ -75,6 +75,17 @@ pub use symplectic::{
     verlet_momentum_adjoint, verlet_momentum_parameter_adjoint, verlet_momentum_step,
     verlet_momentum_step_with_displacement, verlet_step,
 };
+pub use validated::certified::{
+    CertifiedEventError, CertifiedGuard, ClassifiedEventWindow, DefectLipschitzTube,
+    DynamicsSmoothnessClass, EnclosureMethod, EventCaptureAuthority, EventCaptureCertificate,
+    IsolatedEventDerivatives, MultiGuardReport, Rk45FallbackConfig, StepAuthorityClass,
+    ValidatedStepLogRow, build_hybrid_adjoint_schedule, defect_lipschitz_step,
+    ensure_smooth_ode_admissible, integrate_certified_with_fallback, scan_guards_certified,
+};
+pub use validated::dae::{
+    ConsistentInitReceipt, DaeIndex, DaeRegularityAssumptions, DaeValidatedError,
+    ValidatedDaeStep, ValidatedDaeTrajectory, certify_dae_consistent_init, validated_dae_step,
+};
 pub use validated::events::{
     CrossingDirection, GuardBounds, GuardError, GuardOptions, GuardScan, GuardWindow,
     GuardWindowKind, scan_guard,

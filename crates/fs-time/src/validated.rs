@@ -25,6 +25,8 @@
 use fs_exec::{AdmittedBudget, BudgetRefusal, Cx};
 use fs_ivl::Interval;
 
+pub mod certified;
+pub mod dae;
 pub mod events;
 pub mod trajectory;
 
