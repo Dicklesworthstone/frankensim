@@ -3626,3 +3626,38 @@ through `fs_material::graph::ComponentParameterBlock` (`dynamic_viscosity` or
 exact `d(mu)/dT` and refusing outside the card's declared temperature validity
 domain. No claim: half-Sommerfeld cavitation rupture, squeeze-film radial
 dynamics, axial end leakage, or non-Newtonian shear thinning.
+
+## Ordered `fs-matdb` Dry-Tribology Bridge, Checkpointed Sessions, and Scale-Invariant Guards (`frankensim-ext-tribo-dry-baseline-tgbj`)
+
+- `matdb` binds immutable `fs-matdb::InterfaceSystemCard` and `fs-matdb::MaterialCard`
+  queries into `fs-tribo`'s dry-contact physics while retaining every
+  `PropertyUsageReceipt`, `ValidityDomain`, ordered `(surface_a, surface_b)`
+  content hash, and honest `InputAuthority` (`Estimated` when uncertainty is
+  `Unstated` or observation backing is absent; never fabricating `Validated`).
+- `query_dry_interface_card` enforces explicitly dry media (`is_explicitly_dry_medium`,
+  refusing lubricated/oil/grease/wet media and lubricated third bodies), supports
+  `Coulomb`, `VelocityDependent`, `Stribeck`, and `KineticOnly` rungs, and refuses
+  static-capacity queries on kinetic-only cards rather than inventing `static_mu = kinetic_mu`.
+- `hertz_reduced_modulus_pa`, `hertz_effective_radius_m`, `hertz_sphere_from_matdb`,
+  and `hertz_cylinder_from_matdb` derive checked elastic reduced moduli (`E > 0`,
+  `-1 < nu < 0.5`) and effective radii from material cards with full receipts.
+- `archard_hardness_from_matdb` requires pressure-valued `QuantityKind::IndentationHardness`
+  [Pa] with explicit `HardnessTestContext`, refusing empirical dimensionless scales
+  (Rockwell, Vickers, Brinell, Knoop, Shore) without empirical conversion.
+  `ArchardWearCard` binds explicit `WearCardAuthority` (`Validated` or `Estimated`).
+- `surface_thermal_from_matdb` derives `(k, alpha = k / (rho * c_p))` with receipts for
+  `HeatPartition::semi_infinite_surfaces` and `flash_temperature_candidate`.
+- `DryTribologySession` owns runtime tangential state, `WorkLedger`, `WearState`,
+  cumulative sliding distance, and strict-sequence step keys (never stored in `fs-matdb`),
+  with explicit step/work/wear budgets, cooperative cancellation, atomic rollback,
+  and integrity-checked deterministic checkpoint encode/decode.
+- `DryInterfaceSystemCard` now implements `TangentialLaw::encode_state`,
+  `decode_state`, and `identity_words` (binding the card's ordered identity,
+  authority, medium, law, and applicability bounds).
+- Scale-invariant guards: `TangentialSlip::new` refuses any out-of-plane normal
+  component relative to `speed` (not `speed.max(1.0)`), `DryInterfaceSystemCard::query`
+  refuses zero-vs-nonzero slip-speed mismatches and checks the actual slip magnitude
+  against applicability, and `DissipationStep`/`WorkLedger` scale energy closure
+  strictly by actual dissipated work (`0.0` at zero work).
+- Release no-mock E2 gate: `crates/fs-tribo/tests/tribology_dry_e2.rs` and
+  `tests/e2e/new_domains/contributions/tgbj/e2.toml` (`case_id = e2.tribology_dry`).

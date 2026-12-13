@@ -533,6 +533,48 @@ impl TangentialLaw for DryInterfaceSystemCard {
         self.validate_state(DryFrictionState::new(temperature, pressure, speed)?)?;
         Ok(step)
     }
+
+    fn encode_state(s: &Self::State, words: &mut Vec<u64>) -> bool {
+        s.encode(words)
+    }
+
+    fn decode_state(words: &[u64]) -> Option<Self::State> {
+        DryTangentialState::decode(words)
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) -> bool {
+        text_words("dry-interface-card", words);
+        if !self.friction_law().identity_words(words) {
+            return false;
+        }
+        let iface = self.interface();
+        text_words(iface.ordered_system_id(), words);
+        text_words(iface.history_id(), words);
+        text_words(iface.provenance().source_id(), words);
+        words.push(match iface.provenance().authority() {
+            crate::InputAuthority::CallerDeclared => 1,
+            crate::InputAuthority::SyntheticFixture => 2,
+            crate::InputAuthority::Estimated => 3,
+        });
+        words.push(match iface.medium() {
+            crate::InterfaceMedium::Dry => 1,
+            crate::InterfaceMedium::Lubricated => 2,
+            crate::InterfaceMedium::Undeclared => 3,
+        });
+        let app = self.applicability();
+        words.extend(
+            [
+                app.temperature_kelvin().minimum(),
+                app.temperature_kelvin().maximum(),
+                app.contact_pressure_pa().minimum(),
+                app.contact_pressure_pa().maximum(),
+                app.slip_speed_mps().minimum(),
+                app.slip_speed_mps().maximum(),
+            ]
+            .map(f64::to_bits),
+        );
+        true
+    }
 }
 
 impl FrictionLaw {
