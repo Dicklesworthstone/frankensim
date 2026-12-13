@@ -22,6 +22,7 @@ use std::cell::{Cell, RefCell};
 use fs_contact::sustained::{
     ContactLawError, ContactLinearization, ContactPoint, NaturalMapScales, linearize,
 };
+use fs_math::eft::fused_mul_add;
 use fs_solver::{
     Globalization, LineSearchConfig, NewtonError, NewtonKrylovConfig, NewtonKrylovState,
     NewtonStallDiagnosis, NonlinearProblem,
@@ -419,6 +420,68 @@ pub(crate) fn check_friction(
     )
 }
 
+// Compile the two rows actually used by the plate once per linearization.
+// Classify the derivative selected by fs-contact, never the trial force or
+// slip. In particular a disk edge must retain the owner's kink selection.
+#[derive(Clone)]
+enum TangentRows {
+    Identity,
+    Slip(f64),
+    Coupled(ContactLinearization),
+}
+
+impl TangentRows {
+    fn from_block(block: ContactLinearization) -> Self {
+        let force = &block.force_derivative[1..];
+        let path = &block.path_derivative[1..];
+        let step = path[0][1];
+        if force == [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] && path == [[0.0; 3]; 2] {
+            Self::Identity
+        } else if step >= 1.0
+            && force == [[0.0; 3]; 2]
+            && path == [[0.0, step, 0.0], [0.0, 0.0, step]]
+        {
+            Self::Slip(step)
+        } else {
+            Self::Coupled(block)
+        }
+    }
+
+    fn diagonal(&self, axis: usize) -> (f64, f64) {
+        match self {
+            Self::Identity => (1.0, 0.0),
+            Self::Slip(step) => (0.0, *step),
+            Self::Coupled(block) => (
+                block.force_derivative[axis][axis],
+                block.path_derivative[axis][axis],
+            ),
+        }
+    }
+
+    // apply_response has checked both direction slices for finiteness.
+    // The full action starts at +0. Keep that add for signed zero, and
+    // leave steps below one to the full action because a nonzero product
+    // could round to -0 before the last zero terms of the row.
+    #[inline]
+    fn action(&self, force: [f64; 3], slip: [f64; 2]) -> Result<[f64; 2], ContactLawError> {
+        match self {
+            Self::Identity => Ok([0.0 + force[1], 0.0 + force[2]]),
+            Self::Slip(step) => {
+                let y = slip.map(|v| 0.0 + step * v);
+                if y[0].is_finite() && y[1].is_finite() {
+                    Ok(y)
+                } else {
+                    Err(ContactLawError::NonFinite("fixed derivative action"))
+                }
+            }
+            Self::Coupled(block) => {
+                let [_, x, y] = block.action(force, [0.0, slip[0], slip[1]])?;
+                Ok([x, y])
+            }
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Cache {
     valid: bool,
@@ -429,7 +492,9 @@ struct Cache {
     slope: Vec<f64>,
     retained_force: Vec<f64>,
     retained_slope: Vec<f64>,
-    tangents: Vec<ContactLinearization>,
+    tangents: Vec<TangentRows>,
+    // Valid only for these derivatives and one refinement's force scales.
+    inverse_diagonal: Vec<f64>,
 }
 
 /// Linear contact storage retained across samples. The shared Newton--FGMRES
@@ -482,7 +547,10 @@ fn evaluate(
     retained_law: &mut impl FnMut(usize, f64) -> Result<(f64, f64), SolveError>,
     applications: &Cell<usize>,
 ) -> Result<(), SolveError> {
+    // A cache hit is also a finite-input check. Only a point that passed
+    // apply_response is published, and we compare every bit, including -0.
     if cache.valid
+        && cache.point.len() == x.len()
         && cache
             .point
             .iter()
@@ -544,6 +612,7 @@ fn tangent_rows(
     need_derivatives: bool,
 ) -> Result<(), SolveError> {
     cache.tangents.clear();
+    cache.inverse_diagonal.clear();
     for (j, tangent) in tangents.iter().enumerate() {
         let a = normal_count + 2 * j;
         let slip = [cache.paths[a], cache.paths[a + 1]];
@@ -570,7 +639,7 @@ fn tangent_rows(
         .map_err(|error| SolveError::Coulomb { friction: j, error })?;
         cache.residual[a] = -block.residual_n[1];
         cache.residual[a + 1] = -block.residual_n[2];
-        cache.tangents.push(block);
+        cache.tangents.push(TangentRows::from_block(block));
     }
     Ok(())
 }
@@ -704,7 +773,7 @@ where
         if self.failure.borrow().is_some() {
             return false;
         }
-        if x.len() != self.predicted.len() || x.iter().any(|v| !v.is_finite()) {
+        if x.len() != self.predicted.len() {
             self.fail(SolveError::InvalidResponse);
             return false;
         }
@@ -790,18 +859,18 @@ where
         }
         let cache = self.cache.borrow();
         for i in 0..self.normal_count {
-            output[i] = cache.slope[i].mul_add(response[i], direction[i]) / self.scales[i];
+            output[i] = fused_mul_add(cache.slope[i], response[i], direction[i]) / self.scales[i];
         }
         for (j, tangent) in self.tangents.iter().enumerate() {
             let a = self.normal_count + 2 * j;
             let action = cache.tangents[j].action(
                 [direction[tangent.normal], -direction[a], -direction[a + 1]],
-                [0.0, -response[a], -response[a + 1]],
+                [-response[a], -response[a + 1]],
             );
             match action {
-                Ok(action) => {
-                    output[a] = -action[1] / self.scales[a];
-                    output[a + 1] = -action[2] / self.scales[a + 1];
+                Ok([tx, ty]) => {
+                    output[a] = -tx / self.scales[a];
+                    output[a + 1] = -ty / self.scales[a + 1];
                 }
                 Err(error) => {
                     self.fail(SolveError::Coulomb { friction: j, error });
@@ -812,7 +881,7 @@ where
         let start = self.normal_count + 2 * self.tangents.len();
         for (j, &slope) in cache.retained_slope.iter().enumerate() {
             let i = start + j;
-            output[i] = slope.mul_add(response[i], direction[i]) / self.scales[i];
+            output[i] = fused_mul_add(slope, response[i], direction[i]) / self.scales[i];
         }
         if output.iter().any(|v| !v.is_finite()) {
             self.fail(SolveError::InvalidResponse);
@@ -839,34 +908,43 @@ where
                 return;
             }
         }
-        let cache = self.cache.borrow();
-        for i in 0..self.normal_count {
-            let diagonal = cache.slope[i].mul_add(self.diagonal_bound[i], 1.0);
-            output[i] = residual[i] * (self.scales[i] / diagonal);
-        }
-        for (j, block) in cache.tangents.iter().enumerate() {
-            for axis in 0..2 {
-                let a = self.normal_count + 2 * j + axis;
-                let diagonal = block.path_derivative[axis + 1][axis + 1].mul_add(
-                    self.diagonal_bound[a],
-                    block.force_derivative[axis + 1][axis + 1],
-                );
-                // A locked sticking direction can have a zero Jacobian row.
-                // Identity scaling does not alter the physical response or
-                // manufacture a tangential stiffness in that force gauge.
-                let inverse = if diagonal > 0.0 {
-                    self.scales[a] / diagonal
-                } else {
-                    self.scales[a]
-                };
-                output[a] = residual[a] * inverse;
+        // All columns of this linearization share the same right scaling.
+        // Build it lazily so a warm start or a dense solve pays nothing.
+        let mut cache = self.cache.borrow_mut();
+        let Cache {
+            slope,
+            tangents,
+            retained_slope,
+            inverse_diagonal,
+            ..
+        } = &mut **cache;
+        if inverse_diagonal.is_empty() {
+            for (i, &s) in slope.iter().enumerate() {
+                let diagonal = fused_mul_add(s, self.diagonal_bound[i], 1.0);
+                inverse_diagonal.push(self.scales[i] / diagonal);
+            }
+            for block in tangents.iter() {
+                for axis in 1..=2 {
+                    let a = inverse_diagonal.len();
+                    let (force, path) = block.diagonal(axis);
+                    let diagonal = fused_mul_add(path, self.diagonal_bound[a], force);
+                    // A locked sticking direction can have a zero Jacobian row.
+                    // Keep identity scaling in that force gauge.
+                    inverse_diagonal.push(if diagonal > 0.0 {
+                        self.scales[a] / diagonal
+                    } else {
+                        self.scales[a]
+                    });
+                }
+            }
+            for &s in retained_slope.iter() {
+                let i = inverse_diagonal.len();
+                let diagonal = fused_mul_add(s, self.diagonal_bound[i], 1.0);
+                inverse_diagonal.push(self.scales[i] / diagonal);
             }
         }
-        let start = self.normal_count + 2 * self.tangents.len();
-        for (j, &slope) in cache.retained_slope.iter().enumerate() {
-            let i = start + j;
-            let diagonal = slope.mul_add(self.diagonal_bound[i], 1.0);
-            output[i] = residual[i] * (self.scales[i] / diagonal);
+        for ((out, &r), &inverse) in output.iter_mut().zip(residual).zip(inverse_diagonal.iter()) {
+            *out = r * inverse;
         }
         if output.iter().any(|v| !v.is_finite()) {
             self.fail(SolveError::InvalidResponse);
@@ -1097,6 +1175,8 @@ impl Workspace {
             } else {
                 &self.tangent_steps
             };
+            // A refinement can reuse the same point with new row scales.
+            self.cache.inverse_diagonal.clear();
             let mut problem = Problem {
                 factor: None,
                 predicted,
@@ -1220,6 +1300,104 @@ mod tests {
         for i in 0..3 {
             y[i] = (0..3).map(|j| c[i][j] * q[j]).sum();
         }
+    }
+
+    #[test]
+    fn cached_tangent_rows_match_full_actions_and_preconditioner_bits() {
+        let tiny = f64::from_bits(1);
+        let values = [0.0, -0.0, tiny, -tiny, 0.375, -2.0, f64::MAX];
+        // Open, collapsed, sticking, exactly on the disk, sliding and a
+        // sub-unit sticking scale where the last signed zeros can matter.
+        for (normal, tangent, step, expected) in [
+            (-1.0, [0.3, -0.2], 2.0, "identity"),
+            (0.0, [0.0; 2], 2.0, "identity"),
+            (2.0, [0.5, 0.0], 2.5, "slip"),
+            (2.0, [1.0, 0.0], 1.0, "coupled"),
+            (2.0, [1.0, -1.0], 2.0, "coupled"),
+            (2.0, [0.5, 0.0], 0.25, "coupled"),
+        ] {
+            let block = linearize(
+                ContactPoint {
+                    force_n: [normal, tangent[0], tangent[1]],
+                    gap_m: 0.0,
+                    slip_increment_m: [0.0; 2],
+                    friction_coefficient: 0.5,
+                },
+                NaturalMapScales {
+                    normal_n_per_m: 1.0,
+                    tangent_n_per_m: step,
+                },
+            )
+            .unwrap();
+            let rows = TangentRows::from_block(block);
+            let kind = match rows {
+                TangentRows::Identity => "identity",
+                TangentRows::Slip(_) => "slip",
+                TangentRows::Coupled(_) => "coupled",
+            };
+            assert_eq!(kind, expected);
+            for i in 1..=2 {
+                let (f, p) = rows.diagonal(i);
+                assert_eq!(f.to_bits(), block.force_derivative[i][i].to_bits());
+                assert_eq!(p.to_bits(), block.path_derivative[i][i].to_bits());
+            }
+            for u in values {
+                for v in values {
+                    let force = [u, v, -u];
+                    let full = block.action(force, [0.0, u, v]);
+                    assert_eq!(
+                        rows.action(force, [u, v]).map(|r| r.map(f64::to_bits)),
+                        full.map(|[_, x, y]| [x.to_bits(), y.to_bits()]),
+                        "{kind} {u:e} {v:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_point_requires_an_exact_match_and_refuses_nonfinite_trials() {
+        let mut cache = Cache {
+            point: vec![0.0],
+            paths: vec![0.0],
+            normal_force: vec![0.0],
+            residual: vec![0.0],
+            slope: vec![0.0],
+            ..Cache::default()
+        };
+        let calls = Cell::new(0);
+        let applications = Cell::new(0);
+        let mut trial = |q| {
+            evaluate(
+                &mut cache,
+                &[q],
+                &[1.0],
+                1,
+                &[],
+                &[],
+                true,
+                &mut |x, y| y.copy_from_slice(x),
+                &mut |_, gap| {
+                    calls.set(calls.get() + 1);
+                    (gap, 1.0)
+                },
+                &mut |_, _| unreachable!(),
+                &applications,
+            )
+        };
+        trial(0.0).unwrap();
+        trial(0.0).unwrap();
+        assert_eq!(calls.get(), 1);
+        trial(-0.0).unwrap();
+        assert_eq!(calls.get(), 2);
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(trial(invalid), Err(SolveError::InvalidResponse));
+        }
+        assert_eq!(calls.get(), 2);
+        assert_eq!(applications.get(), 0);
+        trial(0.5).unwrap();
+        assert_eq!(calls.get(), 3);
+        assert_eq!(applications.get(), 1);
     }
 
     #[test]
