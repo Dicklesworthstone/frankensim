@@ -24,6 +24,7 @@ use fs_runtime::robotics_import::{
 use fs_runtime::robotics_sensors::{RoboticsSensorBank, RoboticsSensorBankCheckpoint};
 use fs_runtime::robotics_world::{
     DebugCategory, DebugOverlayOptions, DebugPrimitive, DebugPrimitiveKind, DebugScene,
+    DifferentialDrivetrainCommand, DifferentialDrivetrainReceipt, DifferentialDrivetrainState,
     DrivetrainCommand, DrivetrainState, DrivetrainStepReceipt, GeomSurfaceVelocity,
     InverseFdConfig, PerturbConfig, PerturbMode, PerturbState, RoboticsWorld, SharedDcBusReceipt,
     SharedDcBusState, SimHistory, SmoothVelJacobianConfig, SpatialJacobian, StepControl,
@@ -2485,6 +2486,118 @@ impl WasmRoboticsScene {
         ))
     }
 
+    /// Attach a canonical coupled 2-DoF parallel/differential actuator preset
+    /// (`"optimus_linear_ankle_pair"`, `"optimus_linear_wrist_pair"`,
+    /// `"unitree_g1_parallel_ankle"`, `"unitree_g1_parallel_waist"`) onto two named revolute
+    /// joints, resizing the built-in `SimHistory` ring for 0-ULP timeline scrubbing.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        wasm_bindgen(js_name = attachDifferentialDrivetrainPreset)
+    )]
+    pub fn attach_differential_drivetrain_preset(
+        &mut self,
+        joint_or_body_a: &str,
+        joint_or_body_b: &str,
+        preset_name: &str,
+    ) -> Result<usize, String> {
+        let id = self
+            .scene
+            .add_differential_drivetrain_preset_by_names(
+                joint_or_body_a,
+                joint_or_body_b,
+                preset_name,
+            )
+            .map_err(|e| robotics_err("differential-drivetrain-attach-failed", "drivetrain", e.to_string()))?;
+        self.rebuild_history_for_current_state()?;
+        Ok(id)
+    }
+
+    /// Number of coupled 2-DoF differential drivetrain pairs attached to this scene.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        wasm_bindgen(js_name = differentialDrivetrainCount)
+    )]
+    #[must_use]
+    pub fn differential_drivetrain_count(&self) -> usize {
+        self.scene.differential_drivetrain_count()
+    }
+
+    /// Command desired 2-DoF generalized joint torques `[tau_a, tau_b]` `[N·m]` on differential
+    /// pair `idx` (allocated onto the two physical actuators via `(J(q)^T)^{-1}`).
+    #[cfg_attr(
+        target_arch = "wasm32",
+        wasm_bindgen(js_name = setDifferentialDrivetrainTorqueCommand)
+    )]
+    pub fn set_differential_drivetrain_torque_command(
+        &mut self,
+        idx: usize,
+        tau_a_nm: f64,
+        tau_b_nm: f64,
+    ) -> Result<(), String> {
+        let cmd = DifferentialDrivetrainCommand::JointTorques([tau_a_nm, tau_b_nm]);
+        cmd.validate()
+            .map_err(|e| robotics_err("invalid-drivetrain-command", "drivetrain", e.to_string()))?;
+        self.scene
+            .set_differential_drivetrain_command(idx, cmd)
+            .map_err(|e| robotics_err("drivetrain-command-failed", "drivetrain", e.to_string()))
+    }
+
+    /// Command 2-DoF joint-space PD + feedforward impedance control on differential pair `idx`.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(
+        target_arch = "wasm32",
+        wasm_bindgen(js_name = setDifferentialDrivetrainPdCommand)
+    )]
+    pub fn set_differential_drivetrain_pd_command(
+        &mut self,
+        idx: usize,
+        target_q_a: f64,
+        target_q_b: f64,
+        target_qd_a: f64,
+        target_qd_b: f64,
+        kp_a: f64,
+        kp_b: f64,
+        kd_a: f64,
+        kd_b: f64,
+        ff_a: f64,
+        ff_b: f64,
+    ) -> Result<(), String> {
+        let cmd = DifferentialDrivetrainCommand::JointPd {
+            target_q: [target_q_a, target_q_b],
+            target_qd: [target_qd_a, target_qd_b],
+            kp: [kp_a, kp_b],
+            kd: [kd_a, kd_b],
+            ff_torque: [ff_a, ff_b],
+        };
+        cmd.validate()
+            .map_err(|e| robotics_err("invalid-drivetrain-command", "drivetrain", e.to_string()))?;
+        self.scene
+            .set_differential_drivetrain_command(idx, cmd)
+            .map_err(|e| robotics_err("drivetrain-command-failed", "drivetrain", e.to_string()))
+    }
+
+    /// Export live 2-DoF coupled differential drivetrain state & last-step telemetry (coupled
+    /// joint torques, `2×2` Jacobian, aggregate energy ledger, and both constituent actuators)
+    /// as canonical JSON.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        wasm_bindgen(js_name = differentialDrivetrainTelemetryJson)
+    )]
+    pub fn differential_drivetrain_telemetry_json(&self, idx: usize) -> Result<String, String> {
+        let st = self.scene.differential_drivetrain_state(idx).ok_or_else(|| {
+            robotics_err(
+                "differential-drivetrain-index-out-of-range",
+                "drivetrain",
+                format!("differential drivetrain index {idx} out of range"),
+            )
+        })?;
+        Ok(serialize_differential_drivetrain_telemetry_json(
+            idx,
+            st,
+            self.scene.last_differential_drivetrain_receipt(idx),
+        ))
+    }
+
     /// Populate and export a canonical JSON array of [`DebugPrimitive`] overlays
     /// (contact discs/arrows/friction cones, inertia boxes, tendons, camera frustums)
     /// ready for WebGL / Three.js / Canvas rendering.
@@ -3243,6 +3356,50 @@ pub(crate) fn serialize_drivetrain_telemetry_json(
             rec.in_backlash_or_slack,
             rec.ratcheting_or_overload_clipped
         );
+    } else {
+        out.push_str(",\"hasReceipt\":false");
+    }
+    out.push('}');
+    out
+}
+
+pub(crate) fn serialize_differential_drivetrain_telemetry_json(
+    idx: usize,
+    st: DifferentialDrivetrainState,
+    receipt: Option<DifferentialDrivetrainReceipt>,
+) -> String {
+    let mut out = String::with_capacity(1024);
+    let _ = write!(out, "{{\"index\":{idx},\"actuatorA\":");
+    out.push_str(&serialize_drivetrain_telemetry_json(
+        0,
+        st.actuator_a,
+        receipt.map(|r| r.actuator_a),
+    ));
+    out.push_str(",\"actuatorB\":");
+    out.push_str(&serialize_drivetrain_telemetry_json(
+        1,
+        st.actuator_b,
+        receipt.map(|r| r.actuator_b),
+    ));
+    if let Some(rec) = receipt {
+        out.push_str(",\"hasReceipt\":true,\"outputTorquesNm\":[");
+        push_json_f64(&mut out, rec.output_torques_nm[0]);
+        out.push(',');
+        push_json_f64(&mut out, rec.output_torques_nm[1]);
+        out.push_str("],\"jacobian\":[[");
+        push_json_f64(&mut out, rec.jacobian[0][0]);
+        out.push(',');
+        push_json_f64(&mut out, rec.jacobian[0][1]);
+        out.push_str("],[");
+        push_json_f64(&mut out, rec.jacobian[1][0]);
+        out.push(',');
+        push_json_f64(&mut out, rec.jacobian[1][1]);
+        out.push_str("]],\"totalElectricalInputJ\":");
+        push_json_f64(&mut out, rec.total_electrical_input_j());
+        out.push_str(",\"totalDissipatedJ\":");
+        push_json_f64(&mut out, rec.total_dissipated_j());
+        out.push_str(",\"outputMechanicalWorkJ\":");
+        push_json_f64(&mut out, rec.output_mechanical_work_j);
     } else {
         out.push_str(",\"hasReceipt\":false");
     }
@@ -4720,5 +4877,106 @@ mod tests {
         let obs2 = batch.obs_flat();
         assert_eq!(obs2[0], 0.0);
         assert_eq!(obs2[2].to_bits(), obs1[2].to_bits());
+    }
+
+    #[test]
+    fn wasm_differential_drivetrain_mjcf_and_preset_bindings_drive_coupled_ankle() {
+        let ankle_xml = r#"
+<mujoco model="optimus_ankle">
+  <option timestep="0.002" gravity="0 0 0"/>
+  <worldbody>
+    <body name="ankle_pitch_body" pos="0 0 0.5">
+      <joint name="ankle_pitch" type="hinge" axis="0 1 0"/>
+      <geom name="g_p" type="sphere" size="0.04" mass="0.25"/>
+      <body name="foot_body" pos="0 0 0">
+        <joint name="ankle_roll" type="hinge" axis="1 0 0"/>
+        <geom name="g_r" type="box" size="0.10 0.05 0.02" mass="0.85"/>
+      </body>
+    </body>
+  </worldbody>
+  <custom>
+    <text name="fs_differential_drivetrain:ankle_pitch,ankle_roll" data="optimus_linear_ankle_pair"/>
+    <text name="fs_shared_dc_bus" data="optimus_52v_pack 0.9"/>
+  </custom>
+</mujoco>
+"#;
+        let mut rt = WasmRoboticsScene::from_mjcf(ankle_xml).expect("load differential ankle");
+        assert_eq!(rt.differential_drivetrain_count(), 1);
+        rt.set_differential_drivetrain_torque_command(0, 40.0, -20.0)
+            .expect("set coupled torque");
+        for _ in 0..20 {
+            rt.step_ctrl(0.002, &[]).expect("step 1");
+        }
+        let cursor_mid = rt.history_cursor();
+        for _ in 0..20 {
+            rt.step_ctrl(0.002, &[]).expect("step 2");
+        }
+        let q = rt.qpos();
+        assert!(
+            q[0] > 0.03 && q[1] < -0.03,
+            "Optimus 3D pushrod ankle in WASM runtime must accelerate pitch (+) and roll (-): {q:?}"
+        );
+        let diff_json = rt
+            .differential_drivetrain_telemetry_json(0)
+            .expect("diff telemetry json");
+        assert!(
+            diff_json.contains("\"hasReceipt\":true")
+                && diff_json.contains("\"outputTorquesNm\":[")
+                && diff_json.contains("\"jacobian\":[[")
+        );
+        let bus_json = rt.shared_dc_bus_telemetry_json().expect("bus json");
+        assert!(bus_json.contains("\"attached\":true") && bus_json.contains("\"hasReceipt\":true"));
+
+        // 0-ULP history scrub & replay parity across 2-DoF differential pair + shared DC bus:
+        assert!(rt.scrub_history_to(cursor_mid).expect("scrub back"));
+        for _ in 0..20 {
+            rt.step_ctrl(0.002, &[]).expect("replay");
+        }
+        assert_eq!(rt.qpos(), q);
+        assert_eq!(
+            rt.differential_drivetrain_telemetry_json(0).expect("replay diff"),
+            diff_json
+        );
+        assert_eq!(
+            rt.shared_dc_bus_telemetry_json().expect("replay bus"),
+            bus_json
+        );
+
+        // Direct runtime API attach on a clean 2-DoF G1 ankle MJCF:
+        let g1_xml = r#"
+<mujoco model="g1_ankle">
+  <option timestep="0.002" gravity="0 0 0"/>
+  <worldbody>
+    <body name="p" pos="0 0 0.5">
+      <joint name="left_ankle_pitch_joint" type="hinge" axis="0 1 0"/>
+      <geom name="gp" type="sphere" size="0.03" mass="0.15"/>
+      <body name="r" pos="0 0 0">
+        <joint name="left_ankle_roll_joint" type="hinge" axis="1 0 0"/>
+        <geom name="gr" type="box" size="0.09 0.04 0.02" mass="0.6"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>
+"#;
+        let mut g1 = WasmRoboticsScene::from_mjcf(g1_xml).expect("load g1 ankle");
+        let idx = g1
+            .attach_differential_drivetrain_preset(
+                "left_ankle_pitch_joint",
+                "left_ankle_roll_joint",
+                "unitree_g1_parallel_ankle",
+            )
+            .expect("attach g1 parallel ankle");
+        assert_eq!(idx, 0);
+        assert_eq!(g1.differential_drivetrain_count(), 1);
+        g1.set_differential_drivetrain_pd_command(0, 0.25, -0.15, 0.0, 0.0, 80.0, 60.0, 2.0, 2.0, 0.0, 0.0)
+            .expect("set pd");
+        for _ in 0..15 {
+            g1.step_ctrl(0.002, &[]).expect("step g1");
+        }
+        let qg = g1.qpos();
+        assert!(
+            qg[0] > 0.02 && qg[1] < -0.02,
+            "G1 parallel ankle in WASM runtime must track pitch (+) and roll (-): {qg:?}"
+        );
     }
 }
