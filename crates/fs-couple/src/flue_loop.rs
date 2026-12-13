@@ -407,6 +407,19 @@ struct JetTrial {
 pub(crate) struct LabiumSample {
     pub(crate) eta_m: f64,
     pub(crate) offset_m: f64,
+    // Accepted port variables. The series pressures use flow into the pipe.
+    inlet_m3_s: f64,
+    inlet_pa: f64,
+    cut_m3_s: f64,
+    volume_pa: f64,
+    jet_pa: f64,
+    noise_pa: f64,
+    contraction_pa: f64,
+    inertia_pa: f64,
+    load_pa: f64,
+    storage_change_j: f64,
+    radiation_j: f64,
+    numerical_j: f64,
 }
 
 // Series source + inertance + resistance, coupled to an affine wave boundary:
@@ -2551,6 +2564,7 @@ impl FlueVoice {
             self.band_state = trial.band_state;
             self.band_hp = trial.band_hp;
             self.displacement_state = trial.displacement_m;
+            let previous_cut = self.flow_prev;
             self.flow_prev = flow;
             separation = next_separation;
             // Ledger terms of the implicit step (exact identity).
@@ -2569,15 +2583,26 @@ impl FlueVoice {
             } else {
                 pipe_work += p_in * q * dt;
             }
-            radiation += r * q * q * dt;
-            stored_delta += 0.5 * l * (q * q - self.q_prev * self.q_prev);
-            numerical += 0.5 * l * (q - self.q_prev) * (q - self.q_prev);
+            let mut load_pa = r * q;
+            let mut radiation_j = r * q * q * dt;
+            let mut storage_change_j = 0.5 * l * (q * q - self.q_prev * self.q_prev);
+            let numerical_j = 0.5 * l * (q - self.q_prev) * (q - self.q_prev);
+            let inertia_pa = l * (q - self.q_prev) / dt;
+            radiation += radiation_j;
+            stored_delta += storage_change_j;
+            numerical += numerical_j;
             if let Some((next, frame)) = radiation_candidate {
+                load_pa += frame.port.pressure_pa;
+                radiation_j += frame.port.dissipated_energy_j;
+                storage_change_j += frame.port.storage_change_j;
                 radiation += frame.port.dissipated_energy_j;
                 stored_delta += frame.port.storage_change_j;
                 self.mouth_radiation = Some(next);
             }
             if let Some((next, frame)) = window_candidate {
+                load_pa += frame.pressure_pa;
+                radiation_j += frame.dissipated_energy_j;
+                storage_change_j += frame.storage_change_j;
                 radiation += frame.dissipated_energy_j;
                 stored_delta += frame.storage_change_j;
                 self.window_radiation = Some(next);
@@ -2609,7 +2634,14 @@ impl FlueVoice {
                 _ => p_plus,
             };
             self.samples += 1;
-            observe(&self.line, LabiumSample { eta_m: eta, offset_m: y0 })?;
+            observe(&self.line, LabiumSample {
+                eta_m: eta, offset_m: y0, inlet_m3_s: q, inlet_pa: p_in, cut_m3_s: flow,
+                volume_pa: self.source_coeff * (flow - previous_cut) / dt,
+                jet_pa: p_source, noise_pa: noise_pa.unwrap_or(0.0),
+                // Passive quadratic pressure drop vanishes at zero flow.
+                contraction_pa: if q == 0.0 { 0.0 } else { separation_power / q },
+                inertia_pa, load_pa, storage_change_j, radiation_j, numerical_j,
+            })?;
         }
         if ![windway_work, windway_stored_delta, windway_viscous, windway_exit,
             windway_numerical, windway_defect].iter().all(|v| v.is_finite()) {

@@ -89,14 +89,15 @@ fn outlet_mutual_provenance(mutual: Option<&fs_couple::flue_loop::network::outle
         r.max_band_error, r.max_band_error_hz, r.min_pivot_ratio, r.min_pivot_hz, r.min_weight_half_taps, r.max_free_field_deviation)
 }
 
-// The aperture-flow path, and whether `--labium` adds the labium displacement to it.
-type FlowsOption<'a> = Option<(&'a str, bool)>;
+use fs_couple::flue_loop::network::performance::aperture_flows::ApertureChannels;
+type FlowsOption<'a> = Option<(&'a str, ApertureChannels)>;
+type FlowSink = (Box<dyn Write + Send>, ApertureChannels);
 
 #[allow(clippy::type_complexity)]
 fn options(args: &[String]) -> Result<(&str, &str, usize, bool, ObservationPolicy, FlowsOption<'_>, bool, Vec<&str>, OutletLatency), String> {
     let mut paths = Vec::new();
     let mut flows = None;
-    let mut labium = false;
+    let mut channels = ApertureChannels::Flows;
     let mut block = None;
     let mut decimate = false;
     let mut outlet_latency = OutletLatency::Retain;
@@ -127,9 +128,11 @@ fn options(args: &[String]) -> Result<(&str, &str, usize, bool, ObservationPolic
                 flows = Some(iter.next().map(String::as_str).filter(|v| !v.starts_with('-'))
                     .ok_or_else(|| "--aperture-flows needs an output path".to_string())?);
             }
-            "--labium" => {
-                if labium { return Err("--labium may only be supplied once".into()); }
-                labium = true;
+            "--labium" | "--mouth-work" => {
+                if channels != ApertureChannels::Flows {
+                    return Err("supply --labium or --mouth-work once, mouth work already includes the labium".into());
+                }
+                channels = if arg == "--labium" { ApertureChannels::Labium } else { ApertureChannels::MouthWork };
             }
             "--decimate" => {
                 if decimate { return Err("--decimate may only be supplied once".into()); }
@@ -156,13 +159,13 @@ fn options(args: &[String]) -> Result<(&str, &str, usize, bool, ObservationPolic
     if !attached_sources.is_empty() && !self_contained {
         return Err("--attached-source requires --self-contained".into());
     }
-    if labium && flows.is_none() {
-        return Err("--labium adds the labium jet displacement to --aperture-flows".into());
+    if channels != ApertureChannels::Flows && flows.is_none() {
+        return Err("--labium and --mouth-work require --aperture-flows FILE".into());
     }
     let [input, output] = paths.as_slice() else {
-        return Err("usage: music_render wind INPUT.performance OUT.wav [--block N] [--decimate] [--acceptance] [--compensate-outlet-latency] [--aperture-flows FLOWS [--labium]]  (on a reed file FLOWS gets the blade opening and velocity per solver sample, no --labium) [--self-contained [--attached-source RELATIVE_PATH]...]".into());
+        return Err("usage: music_render wind INPUT.performance OUT.wav [--block N] [--decimate] [--acceptance] [--compensate-outlet-latency] [--aperture-flows FLOWS [--labium | --mouth-work]]  (on a reed file FLOWS gets only the blade opening and velocity per solver sample) [--self-contained [--attached-source RELATIVE_PATH]...]".into());
     };
-    Ok((*input, *output, block.unwrap_or(512), decimate, policy, flows.map(|f| (f, labium)), self_contained, attached_sources, outlet_latency))
+    Ok((*input, *output, block.unwrap_or(512), decimate, policy, flows.map(|f| (f, channels)), self_contained, attached_sources, outlet_latency))
 }
 
 // A physical propagation delay is source geometry, not an output/filter latency
@@ -1514,7 +1517,7 @@ fn load_with_all_sources(
     sources: Option<&ThermochemicalSources<'_>>,
     load_material: impl FnMut(&str) -> Result<NormalizedMaterialCardPack, String>,
     load_radiation: impl FnMut(&str) -> Result<Vec<u8>, String>,
-    flow_tap: Option<(Box<dyn Write + Send>, bool)>,
+    flow_tap: Option<FlowSink>,
     outlet_latency: OutletLatency,
 ) -> Result<Loaded, String> {
     let reed_file = bytes
@@ -1526,8 +1529,8 @@ fn load_with_all_sources(
     if flow_tap.is_some() && !reed_file && !bytes.starts_with(b"frankensim-flue-performance-v1\n") {
         return Err("--aperture-flows observes flue files (the aperture flows) and reed files (the blade opening and velocity per solver sample) only".into());
     }
-    if reed_file && matches!(flow_tap, Some((_, true))) {
-        return Err("--labium adds the labium jet displacement to the flue aperture flows; a reed file has no labium".into());
+    if reed_file && matches!(flow_tap, Some((_, ApertureChannels::Labium | ApertureChannels::MouthWork))) {
+        return Err("--labium and --mouth-work require a flue file, a reed file has no labium".into());
     }
     // Exact versioned source header selects the existing owner; filenames and
     // instrument labels never choose geometry or material constants.
@@ -1643,7 +1646,7 @@ fn load_flue_dg_branch(
     policy: ObservationPolicy,
     sources: Option<&ThermochemicalSources<'_>>,
     load_material: impl FnMut(&str) -> Result<NormalizedMaterialCardPack, String>,
-    flow_tap: Option<&(Box<dyn Write + Send>, bool)>,
+    flow_tap: Option<&FlowSink>,
 ) -> Result<Loaded, String> {
         use fs_couple::flue_loop::dg::performance::file::FlueDgFilePerformance;
         if policy == ObservationPolicy::Acceptance {
@@ -1670,7 +1673,7 @@ fn load_flue_branch(
     sources: Option<&ThermochemicalSources<'_>>,
     load_material: impl FnMut(&str) -> Result<NormalizedMaterialCardPack, String>,
     load_radiation: impl FnMut(&str) -> Result<Vec<u8>, String>,
-    flow_tap: Option<(Box<dyn Write + Send>, bool)>,
+    flow_tap: Option<FlowSink>,
 ) -> Result<Loaded, String> {
         if policy == ObservationPolicy::Acceptance {
             return Err("flue files retain an explicitly estimated tonal-jet/cylindrical-graph image; --acceptance requires an independently qualified physical model".into());
@@ -1691,8 +1694,7 @@ fn load_flue_branch(
             propagation.1,ratio-1);
         let airway_head = airway_report::head(&p);
         let renderer = match flow_tap {
-            Some((sink, false)) => p.into_renderer().with_aperture_flow_tap(sink).map_err(|e| e.to_string())?,
-            Some((sink, true)) => p.into_renderer().with_aperture_flow_and_labium_tap(sink)
+            Some((sink, channels)) => p.into_renderer().record_apertures(sink, channels)
                 .map_err(|e| e.to_string())?,
             None => p.into_renderer(),
         };
@@ -1766,7 +1768,7 @@ fn load_reed_branch(
     sources: Option<&ThermochemicalSources<'_>>,
     load_material: impl FnMut(&str) -> Result<NormalizedMaterialCardPack, String>,
     outlet_latency: OutletLatency,
-    flow_tap: Option<(Box<dyn Write + Send>, bool)>,
+    flow_tap: Option<FlowSink>,
 ) -> Result<Loaded, String> {
         let mut p=ReedPerformance::from_bytes_with_sources_and_outlet_latency(bytes,block,policy,sources,load_material,outlet_latency).map_err(|e|e.to_string())?;
         if let Some((tap, _)) = flow_tap { p.record_reed_opening(tap).map_err(|e| e.to_string())?; }
@@ -1910,12 +1912,12 @@ fn run_with_prepared_sources(
     if output == sidecar.as_path() || output.exists() || sidecar.exists() {
         return Err("output/sidecar paths must be distinct and must not already exist".into());
     }
-    let flow_tap: Option<(Box<dyn Write + Send>, bool)> = match flows.map(|(p, l)| (Path::new(p), l)) {
+    let flow_tap: Option<FlowSink> = match flows.map(|(p, l)| (Path::new(p), l)) {
         Some((path, _)) if path == output || path == sidecar.as_path() => {
             return Err("--aperture-flows must name a file distinct from the WAV and its sidecar".into());
         }
-        Some((path, labium)) => Some((Box::new(std::io::BufWriter::new(std::fs::File::create_new(path)
-            .map_err(|e| format!("aperture flow file {} create failed: {e}", path.display()))?)), labium)),
+        Some((path, channels)) => Some((Box::new(std::io::BufWriter::new(std::fs::File::create_new(path)
+            .map_err(|e| format!("aperture flow file {} create failed: {e}", path.display()))?)), channels)),
         None => None,
     };
     let file = std::fs::File::open(input).map_err(|e| format!("wind input open failed: {e}"))?;
@@ -2037,6 +2039,16 @@ fn run_with_prepared_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mouth_work_requires_one_explicit_flow_sink() {
+        let mut args = vec!["in.performance".into(), "out.wav".into(), "--mouth-work".into()];
+        assert!(options(&args).is_err());
+        args.extend(["--aperture-flows".into(), "out.flows".into()]);
+        assert_eq!(options(&args).unwrap().5, Some(("out.flows", ApertureChannels::MouthWork)));
+        args.push("--labium".into());
+        assert!(options(&args).is_err());
+    }
 
     #[test]
     fn wind_observation_policy_is_explicit_and_duplicate_flag_refuses() {

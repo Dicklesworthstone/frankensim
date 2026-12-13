@@ -17,6 +17,24 @@
 
 ## New sections (newest first)
 
+### Accepted flue pressures and work (.20.10)
+
+`music_render wind INPUT OUT --aperture-flows FILE --mouth-work` records
+the network flue's accepted samples as aperture flows v3. The named little
+endian f64 fields follow the v2 aperture and labium values on each mechanical
+step. The solver flow is positive into the bore, opposite to the outward
+mouth observation. The total drive is `jet_pa + noise_pa`. Subtract
+`volume_pa` from `jet_pa` to isolate the added momentum pressure.
+Multiply each series pressure by inlet flow and step duration for work.
+The mouth takes signed storage change, radiation, contraction and numerical
+loss. The bore receives the rest and reports its own storage change, losses
+and exchanges at coupled and driven ports. Energy fields are joules per
+step. A negative instantaneous inlet work can return stored energy.
+
+G3 `g3_mouth_work_observes_the_accepted_network_without_changing_pressure`
+checks observer neutrality, signs and time-domain balance. The observation
+does not assign work to frequencies or model the player's metabolic work.
+
 ### Free flute jet span and preparation domain (.20.8, .20.9)
 
 For a forced lip jet over an embouchure, a `jet_length_domain NEAR_M FAR_M`

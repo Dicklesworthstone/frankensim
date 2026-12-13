@@ -56,9 +56,17 @@ fn render(file: FlueFilePerformance) -> Vec<u64> {
     pressure.iter().map(|p| p.to_bits()).collect()
 }
 
+// G3 tests source history and acoustic work, not window convergence.
+// Keep the D4 geometry, propagation and losses. Use the four-cell rung
+// for the repeated cold window solves on both sides of each comparison.
+fn lip_card(track: Option<GestureTrack>) -> String {
+    let text = FLUTE.replace("window embouchure 16 ", "window embouchure 4 ");
+    card(&text, ROWS, track)
+}
+
 #[test]
 fn g3_declared_domain_preserves_the_prefix_when_a_later_note_extends_the_jet() {
-    let d = |track| card(FLUTE, ROWS, track).replace("\ncontrols ", "\njet_length_domain 0.0075 0.008\ncontrols ");
+    let d = |track| lip_card(track).replace("\ncontrols ", "\njet_length_domain 0.0075 0.008\ncontrols ");
     let held = render(parse(&d(None)).unwrap());
     let travel = |length| lip(0.0075, vec![GestureEvent {
         time_s: 0.01, transition_s: 0.004, value: GestureValue::LengthM(length),
@@ -77,12 +85,12 @@ fn g3_free_sheet_width_drives_the_cut_without_resizing_the_window() {
         id: "span".into(), target: GestureTarget::JetWidth, initial: GestureValue::LengthM(0.00618),
         events: vec![GestureEvent { time_s: 0.008, transition_s: 0.004, value: GestureValue::LengthM(target) }],
     };
-    let plain = parse(&card(FLUTE, ROWS, None)).unwrap();
+    let plain = parse(&lip_card(None)).unwrap();
     let mouth = plain.geometry().mouth_area_m2();
     let expected = render(plain);
-    let held = parse(&card(FLUTE, ROWS, Some(width(0.00618)))).unwrap();
+    let held = parse(&lip_card(Some(width(0.00618)))).unwrap();
     assert_eq!(render(held), expected);
-    let moving = parse(&card(FLUTE, ROWS, Some(width(0.0044)))).unwrap();
+    let moving = parse(&lip_card(Some(width(0.0044)))).unwrap();
     assert_eq!(moving.renderer().jet_width_span_m(), Some((0.0044, 0.00618)));
     let mut renderer = moving.into_renderer();
     let mut samples = vec![0.0; expected.len()];
@@ -100,7 +108,7 @@ fn g3_free_sheet_width_drives_the_cut_without_resizing_the_window() {
     let actual: Vec<_> = samples.into_iter().map(f64::to_bits).collect();
     assert_eq!(actual[..384], expected[..384]);
     assert_ne!(actual[384..], expected[384..]);
-    assert!(parse(&card(FLUTE, ROWS, Some(width(0.0)))).is_err());
+    assert!(parse(&lip_card(Some(width(0.0)))).is_err());
     assert!(parse(&card(WHISTLE, ROWS, Some(width(0.0044)))).is_err());
 }
 

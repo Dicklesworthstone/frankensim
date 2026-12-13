@@ -175,6 +175,53 @@ fn labium_tap_appends_eta_and_offset_and_changes_nothing_else() {
 }
 
 #[test]
+fn g3_mouth_work_observes_the_accepted_network_without_changing_pressure() {
+    use fs_couple::flue_loop::network::performance::aperture_flows::{
+        APERTURE_FLOWS_WORK_SCHEMA, ApertureChannels,
+    };
+    let text = include_str!("../examples/flue-embouchure.performance");
+    let sink = Shared::default();
+    let play = |tap: bool| {
+        let mut renderer = FlueFilePerformance::from_bytes(
+            text.as_bytes(), 256, &CancelGate::new_clock_free(),
+        ).unwrap().into_renderer();
+        if tap {
+            renderer = renderer.record_apertures(Box::new(sink.clone()), ApertureChannels::MouthWork).unwrap();
+        }
+        let mut pcm = [0.0; 1024];
+        for block in pcm.chunks_mut(113) { renderer.block(block).unwrap(); }
+        if tap { renderer.flush_aperture_flow_tap().unwrap(); }
+        let work: f64 = renderer.voice().diagnostics().iter().map(|d| d.source_work_j).sum();
+        (pcm.map(f64::to_bits), work)
+    };
+    let reference = play(false);
+    assert_eq!(play(true), reference);
+    let (head, values) = split(&sink.0.lock().unwrap());
+    assert!(head.starts_with(APERTURE_FLOWS_WORK_SCHEMA));
+    // Two outlets, outward mouth flow and two labium coordinates precede work.
+    assert_eq!(values.len(), 2048 * 23);
+    let mut total = 0.0;
+    let mut separation = 0.0;
+    for row in values.chunks_exact(23) {
+        assert!(row.iter().all(|v| v.is_finite()));
+        let w = &row[5..];
+        let qdt = w[0] / 96000.0;
+        assert!((row[2] + w[0]).abs() < 1e-15);
+        let source = (w[4] + w[5]) * qdt;
+        let loss = w[6] * qdt;
+        assert!(loss >= 0.0);
+        assert!((source - loss - w[9] - w[10] - w[11] - w[12]).abs() < 1e-16);
+        assert!((w[1] * qdt - w[12]).abs() < 1e-16);
+        assert!(((w[7] + w[8]) * qdt - w[9] - w[10] - w[11]).abs() < 1e-16);
+        assert!((w[12] + w[17] - w[13] - w[14] - w[15] - w[16]).abs() < 1e-15);
+        total += source;
+        separation += loss;
+    }
+    assert!(separation > 0.0 && total > 0.0);
+    assert!((total - reference.1).abs() < 1e-12 * total);
+}
+
+#[test]
 fn g3_forced_jet_pressure_prefix_survives_a_later_crescendo() {
     let gate = CancelGate::new_clock_free();
     let header = include_str!("../examples/flue-network.performance")
