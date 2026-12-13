@@ -79,3 +79,16 @@ perturbation bound contains the true correction; determinism.
   not just the RHS) is a further generalization.
 - Symmetry detection here is by residual on a supplied field; harvesting a
   DECLARED group from the type system (Proposal 13 interfaces) is the caller's.
+
+
+## Complex sector phases, Dihedral `D_n`, and representation-residual checks (`frankensim-ext-sliding-interface-auh5`)
+
+- `ComplexSectorPhase` (`periodic`, `antiperiodic`, `from_sector_harmonic`, `from_angle_rad`)
+  and `bloch_cyclic_residual` / `bloch_cyclic_residual_complex` certify sector-to-sector
+  Bloch equivariance `f(theta + 2*pi/k) = phase * f(theta)`.
+- `DihedralGroup` and `dihedral_residual` certify combined `k`-fold cyclic + mirror
+  reflection symmetry on discretized rings.
+- `representation_residual_check` -> `SectorRepresentationReport` projects a full-ring
+  field onto declared legal sector harmonics `m % k_fold`, reporting exact forbidden
+  energy and dominant symmetry-breaking harmonic so consuming physics adapters (such as
+  `fs-em::sliding_interface`) refuse illegal sector reductions (A-005).

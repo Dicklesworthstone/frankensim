@@ -155,3 +155,73 @@ fn solving_is_deterministic() {
     let b = [1.0, -2.0, 3.0, 0.5];
     assert_eq!(solve_circulant(&c, &b), solve_circulant(&c, &b));
 }
+
+#[test]
+fn bloch_sector_phases_dihedral_and_representation_residual_check() {
+    use fs_symmetry::{
+        ComplexSectorPhase, DihedralGroup, bloch_cyclic_residual, bloch_cyclic_residual_complex,
+        dihedral_residual, representation_residual_check,
+    };
+    use std::f64::consts::TAU;
+
+    // 4-pole alternating N-S rotor wave cos(2 * theta) over 16 nodes:
+    // 4 sectors -> anti-periodic (-1) under shift by pi/2 (4 samples), periodic (+1) under pi (8 samples)!
+    let n = 16usize;
+    let pole_wave: Vec<f64> = (0..n)
+        .map(|i| (2.0 * TAU * (i as f64) / (n as f64)).cos())
+        .collect();
+    let anti = bloch_cyclic_residual(&pole_wave, 4, ComplexSectorPhase::antiperiodic()).unwrap();
+    assert!(anti.is_exact && anti.relative < 1e-12);
+    let per = bloch_cyclic_residual(&pole_wave, 4, ComplexSectorPhase::periodic()).unwrap();
+    assert!(!per.is_exact && per.relative > 1.0);
+
+    // Complex Bloch wave e^{i * 3 * theta} over 12 nodes with k=4 -> sector phase e^{i * 3*pi/2} = -i!
+    let c_wave: Vec<(f64, f64)> = (0..12)
+        .map(|i| {
+            let t = 3.0 * TAU * (i as f64) / 12.0;
+            (t.cos(), t.sin())
+        })
+        .collect();
+    let phase_3 = ComplexSectorPhase::from_sector_harmonic(4, 3).unwrap();
+    let c_res = bloch_cyclic_residual_complex(&c_wave, 4, phase_3).unwrap();
+    assert!(c_res.is_exact && c_res.relative < 1e-12);
+
+    // Dihedral D_4 symmetry on even cosine wave cos(4 theta):
+    let d4_wave: Vec<f64> = (0..16)
+        .map(|i| (4.0 * TAU * (i as f64) / 16.0).cos())
+        .collect();
+    let d4 = dihedral_residual(&d4_wave, 4).unwrap();
+    assert!(d4.is_exact && d4.cyclic.is_exact && d4.reflection.is_exact);
+    assert_eq!(DihedralGroup::new(4).order(), 8);
+
+    // Legal vs deliberately illegal (broken magnet pole) representation residual check:
+    let legal = representation_residual_check(&pole_wave, 4, &[2], 1e-10).unwrap();
+    assert!(legal.is_legal && legal.relative_residual < 1e-12);
+
+    let mut broken_magnet = pole_wave.clone();
+    broken_magnet[0] *= 0.65; // demagnetized pole breaks 4-sector anti-periodic symmetry!
+    broken_magnet[1] *= 0.65;
+    let illegal = representation_residual_check(&broken_magnet, 4, &[2], 1e-6).unwrap();
+    assert!(!illegal.is_legal && illegal.relative_residual > 0.05);
+    assert!(illegal.dominant_forbidden_harmonic.is_some());
+
+    // Exact scale invariance at extreme sub-nano (1e-200) and extreme large (1e200) amplitudes:
+    for &scale in &[1.0e-200_f64, 1.0e200_f64] {
+        let scaled_legal: Vec<f64> = pole_wave.iter().map(|&x| x * scale).collect();
+        let scaled_broken: Vec<f64> = broken_magnet.iter().map(|&x| x * scale).collect();
+        let s_anti =
+            bloch_cyclic_residual(&scaled_legal, 4, ComplexSectorPhase::antiperiodic()).unwrap();
+        assert!(s_anti.is_exact && s_anti.relative < 1e-12);
+        let s_leg = representation_residual_check(&scaled_legal, 4, &[2], 1e-10).unwrap();
+        assert!(s_leg.is_legal && s_leg.relative_residual < 1e-12);
+        let s_ill = representation_residual_check(&scaled_broken, 4, &[2], 1e-6).unwrap();
+        assert!(
+            !s_ill.is_legal && (s_ill.relative_residual - illegal.relative_residual).abs() < 1e-12,
+            "scale {scale:e} broke illegal-symmetry detection: {:?}",
+            s_ill
+        );
+        let s_d4_wave: Vec<f64> = d4_wave.iter().map(|&x| x * scale).collect();
+        let s_d4 = dihedral_residual(&s_d4_wave, 4).unwrap();
+        assert!(s_d4.is_exact && s_d4.reflection.is_exact);
+    }
+}
