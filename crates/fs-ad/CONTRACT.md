@@ -58,6 +58,16 @@ Layer: L1.
   primitive: dual gradient vs central FD with scale-aware relative error;
   JSON-line Display. Catches the derivative-killing bug class (tested on
   a value()/from_f64 round-trip specimen: O(1) error detected).
+- `saltation::{SaltationTransition, HybridAdjointSchedule, HybridAdjointCallbacks,
+  saltation_jvp, saltation_vjp, saltation_state_matrix, reverse_hybrid_sweep}`
+  (bead `frankensim-ext-time-validated-step-ow2o`) — solver-agnostic L1 hybrid
+  sensitivity and saltation/event-time derivative protocols with ZERO
+  dependency on `fs-time`. Regular isolated transverse events certify
+  `|g_t + g_x . f_-| > crossing_speed_floor` and provide exact matrix-free
+  forward JVP, reverse VJP (adjoint saltation), dense state saltation matrix,
+  and reverse schedule composition. Grazing, simultaneous, active-set, Zeno,
+  and unresolved events emit `DerivativeApplicability::GeneralizedNoClaim` (or
+  explicit set-valued bounds) and refuse smooth gradients fail-closed.
 
 - `Real` — the scalar contract (zero/one/from_f64/value, arithmetic ops,
   mul_add, recip, sqrt, abs, exp, ln, sin, cos, tanh, asin, acos, atan,

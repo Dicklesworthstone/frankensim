@@ -24,11 +24,18 @@ pub mod dual;
 pub mod gradcheck;
 pub mod ift;
 pub mod revolve;
+pub mod saltation;
 
 pub use dual::{Dual, Dual64, gradient, jvp, second_directional};
 pub use gradcheck::{GradCheckReport, gradcheck};
 pub use ift::{IftReport, ift_gradient};
 pub use revolve::{RevolveStats, checkpointed_adjoint, full_adjoint, min_budget};
+pub use saltation::{
+    DerivativeApplicability, EventTransitionKind, HybridAdjointCallbacks, HybridAdjointSchedule,
+    HybridPrimalSegment, HybridReverseSweepOutput, ResetTimeConvention, SaltationError,
+    SaltationJvpOutput, SaltationTransition, SaltationVjpOutput, reverse_hybrid_sweep,
+    saltation_jvp, saltation_state_matrix, saltation_vjp,
+};
 
 /// Crate version, re-exported for provenance stamping.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

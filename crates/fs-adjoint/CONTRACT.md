@@ -564,3 +564,29 @@ between the two policy passes.
 - Downwash sign convention (Katz & Plotkin) is load-bearing and was
   caught by the analytic envelope during development — the conformance
   test is the regression guard.
+
+## Hybrid adjoint composition, operator-family VJP registry, and gradient evidence gates (`compose`, bead `frankensim-ext-adjoint-composition-easb`)
+
+- `compose::{compose_hybrid_adjoint, run_gradient_evidence_gate,
+  OperatorFamilyRegistry, OperatorVjpStatus, weighted_hodge_star_vjp,
+  sparse_linear_operator_vjp, HybridAdjointOutcome, GradientEvidenceGateReceipt}`:
+  - composes solver-agnostic L1 `fs_ad::saltation::HybridAdjointSchedule`
+    smooth steps and regular isolated saltation jumps WITHOUT depending on
+    `fs-time`;
+  - refuses non-smooth events (grazing, simultaneous, active-set, Zeno,
+    unresolved) with `HybridAdjointOutcome::RefusedNonSmooth`, an explicit
+    excuse, and a recommended generalized/derivative-free fallback — never a
+    silent zero gradient;
+  - registers exact linear VJPs for weighted Hodge star (`state` & `weights`),
+    fixed-mesh winding pairing (`state_cochain`, explicitly excluding
+    `geometry_motion`, `nonlinear_material`, and `time_differentiation` from
+    free linear VJP), and linear transfer operators (`source_field`), and
+    enforces `lint_differentiability_claim` so a solver claiming
+    differentiability without registered VJPs fails closed;
+  - binds primal checkpoint ancestry, operator/event regularity audit logs, and
+    independent central-FD directional checks (`verify_gradient`) into one
+    merge-blocking `GradientEvidenceGateReceipt`.
+- `tests/adjoint_composition.rs` verifies composed bouncing-ball saltation vs
+  central FD through the gate, grazing refusal with explicit excuse, exact VJP
+  dot-product identities, completeness-lint failures (unregistered, excluded
+  non-free input, non-smooth op), and cancellation.
