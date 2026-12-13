@@ -169,7 +169,7 @@ impl FlueOutletPerformance {
     /// Bind a canonical blowing-pressure track and optional jet-angle track to
     /// a quiescent physical graph, and on an admitted lip jet
     /// ([`FlueVoice::admit_jet_length`]) an optional jet-length track, whose forced
-    /// jet is prepared once over the lengths it takes. All use the existing gesture
+    /// jet uses a predeclared span or prepares once over the lengths it takes. All use the existing gesture
     /// ramp semantics and apply on the same mechanical clock before their named sample.
     /// Every emitted input is checked against the actual jet's declared domain
     /// before any source or observer advances. No source track is silently ignored.
@@ -295,10 +295,17 @@ impl FlueOutletPerformance {
             controls::FlueControlLimits { max_controls: config.max_controls,
                 max_compile_work: config.max_compile_work },
             mechanics_rate_hz, mechanical_samples)?;
-        // A jet-length track prepares its lip jet once, over the lengths it takes.
+        // A shared cold span keeps the far spreading boundary independent of
+        // future length commands. Check the entire track before advancing.
         if let Some((near_m, far_m)) = controls::jet_length_span(&controls) {
-            voice.prepare_jet_length_span(near_m, far_m)
-                .map_err(|e| GestureCompileError::Render(source_error(e)))?;
+            if let Some((near, far)) = voice.forced_jet().and_then(|jet| jet.jet_length_span_m()) {
+                if near_m < near || far_m > far {
+                    return Err(invalid("jet-length command outside the prepared domain"));
+                }
+            } else {
+                voice.prepare_jet_length_span(near_m, far_m)
+                    .map_err(|e| GestureCompileError::Render(source_error(e)))?;
+            }
         }
         let mut launched = Vec::new();
         launched.try_reserve_exact(scratch_samples)
@@ -476,6 +483,17 @@ impl FlueOutletPerformance {
     /// Exact original physical gesture schedule.
     #[must_use]
     pub const fn schedule(&self) -> &GestureSchedule { &self.schedule }
+    /// Smallest and largest applied lip exit widths [m]. A held width
+    /// track has equal endpoints, an absent track has no span.
+    #[must_use]
+    pub fn jet_width_span_m(&self) -> Option<(f64, f64)> {
+        let mut widths = self.controls.iter().filter_map(|event| match event.delta {
+            FlueControl::SetJetWidth(width) => Some(width),
+            _ => None,
+        });
+        let first = widths.next()?;
+        Some(widths.fold((first, first), |(lo, hi), w| (lo.min(w), hi.max(w))))
+    }
     /// The largest change of a compiled jet-length track over one control tick, per second: its
     /// steepest `|dW/dt|` [m/s] as the controls apply it. `None` without a track.
     #[must_use]

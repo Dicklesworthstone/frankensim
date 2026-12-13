@@ -1246,7 +1246,7 @@ pub(super) fn flue_provenance(p: &FlueFilePerformance) -> String {
                 renderer.voice().cut_half_width_m(),
                 json_string(fs_couple::flue_loop::forced_jet::JET_CUT_WIDTH_STATION_SOURCE))
         } else { String::new() },
-        // Named only when a jet-length track prepared the forced jet; the lengths are the track's.
+        // A declared domain can include stations a particular take never visits.
         jet.jet_length_span_m().map_or_else(String::new, |(near, far)| {
             let rate = renderer.jet_length_rate_m_s().unwrap_or(0.0);
             let stated = fs_couple::flue_loop::forced_jet::JET_LENGTH_STATED;
@@ -1256,6 +1256,10 @@ pub(super) fn flue_provenance(p: &FlueFilePerformance) -> String {
                 json_string(fs_couple::flue_loop::forced_jet::JET_LENGTH_HELD),
                 json_string(stated[0]), json_string(stated[1]), json_string(stated[2]))
         })));
+    let jet_json = match renderer.jet_width_span_m() {
+        None => jet_json,
+        Some((lo, hi)) => format!("{jet_json},\"jet_width\":{{\"target\":\"jet-width\",\"span_m\":[{lo:e},{hi:e}],\"law\":\"instantaneous planar sheet span in volume and momentum at fixed exit height, acoustic window, contraction and forcing area, no lateral edge flow\"}}"),
+    };
     let momentum_json = flue_momentum_json(
         renderer.voice().momentum_drive(),
         renderer.voice().bickley_momentum_drive(),

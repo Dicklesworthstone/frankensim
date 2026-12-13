@@ -268,7 +268,7 @@ pub const JET_CUT_WIDTH_STATION_SOURCE: &str = "one b, the jet's own sech^2 widt
      in none of these prints. Same slope at the crossing, so only the saturation differs";
 
 /// The jet-length track's law, as the render sidecar prints it (MB 23643).
-pub const JET_LENGTH_LAW: &str = "W(t) moves the station X = W / b0 inside the span the track takes: ONE integration over the span, \
+pub const JET_LENGTH_LAW: &str = "W(t) moves the station X = W / b0 inside the prepared domain: ONE integration over the span, \
      every grid node recorded, and each length's response rebuilt there by the single station's own interpolation; the cut takes \
      that station's width and swing, the swing limit the new lip, the tilted offset y0 = offset - W tan(theta)";
 

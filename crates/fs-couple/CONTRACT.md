@@ -17,6 +17,24 @@
 
 ## New sections (newest first)
 
+### Free flute jet span and preparation domain (.20.8, .20.9)
+
+For a forced lip jet over an embouchure, a `jet_length_domain NEAR_M FAR_M`
+row before `control_source` or `controls` fixes the cold response interval.
+The cut-up and all sampled distances must fit. This keeps the spreading
+boundary common to a held note and a later excursion. The legacy inferred
+span still depends on the full schedule when the row is omitted.
+
+The `jet-width` track (`jet_width` path, `length-m`) changes the span H of
+the free sheet at fixed height. Both volume and momentum use the same H,
+so an increased area scales flow without multiplying the exit speed.
+Width enters the existing cut derivative and feedback solve on the control
+tick. The acoustic window, contraction, forcing area and load remain fixed.
+There is no windway, moving side-wall work, transverse edge correction or
+transport delay for changes in H. G3 comparisons in `jet_length_track`
+cover a common prefix, a held control and a changed pressure waveform.
+These controls carry no claim of measured octave thresholds or realism.
+
 ### Forced jet operating pressure (IRP.20.1, supersedes the peak convention in part 05)
 
 Network and DG inputs accept `jet_response forced-bickley SPACING WINDOW

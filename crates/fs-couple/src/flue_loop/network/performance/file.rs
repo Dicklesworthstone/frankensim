@@ -171,12 +171,12 @@ pub(crate) fn blowing_pressures(schedule: &GestureSchedule, source: Option<&Flue
     }
     pressures
 }
-/// Whether the gesture carries a jet-length track: the legacy target or the declared source's
-/// length path.
-fn jet_length_tracked(schedule: &GestureSchedule, source: Option<&FlueSourcePaths>) -> bool {
+/// Only the free lip jet accepts a moving exit or labium station.
+fn lip_tracked(schedule: &GestureSchedule, source: Option<&FlueSourcePaths>) -> bool {
     schedule.tracks().iter().any(|track| match &track.target {
-        GestureTarget::JetLength => true,
-        GestureTarget::Parameter(path) => source.is_some_and(|paths| *path == paths.jet_length),
+        GestureTarget::JetLength | GestureTarget::JetWidth => true,
+        GestureTarget::Parameter(path) => source.is_some_and(|paths|
+            *path == paths.jet_length || *path == paths.jet_width),
         _ => false,
     })
 }
@@ -410,9 +410,14 @@ impl FlueFilePerformance {
     /// dimensions from ASSEMBLY_NAME/PART_NAME. A canonical v2 `Parameter` track
     /// with that path and `force-n` values drives nonnegative closing force;
     /// ramps use the shared gesture owner. Omitting that track retains the declared
-    /// initial force. Before `controls`, `control_source ASSEMBLY_NAME PART_NAME` binds
+    /// initial force. Optional `jet_length_domain NEAR_M FAR_M` before `control_source`
+    /// or `controls` fixes the forced jet's integration range even for a held note.
+    /// Use the same range on both sides of a comparison. Include the flue row's
+    /// cut-up and every commanded length. Without this row a length track still
+    /// prepares its own range, so a later excursion can affect the initial response.
+    /// Before `controls`, `control_source ASSEMBLY_NAME PART_NAME` binds
     /// the jet source through [`flue_source_control_paths`]. Use its pressure and
-    /// optional angle paths in the same v2 schedule; v2 requires every track to
+    /// optional angle, length and exit width paths in the same v2 schedule. Every track must
     /// be a resolved path and never mixes legacy target labels with force paths.
     /// Controls preserve all chimney waves, trapped pressure, contact and
     /// Maxwell history. The source is a uniform moving slit with one plate mode;
@@ -747,6 +752,15 @@ impl FlueFilePerformance {
             return Err(bad(rows.line,
                 "mouth_reaction window-cylinder radiates the window's outer face; declare window wall-cut"));
         }
+        let jet_domain = if rows.next_is("jet_length_domain") {
+            let mut row = rows.row("jet_length_domain")?;
+            let (near, far) = (row.scalar()?, row.scalar()?);
+            row.end()?;
+            if !(near > 0.0 && near <= geometry.cut_up_m && geometry.cut_up_m <= far) {
+                return Err(bad(rows.line, "jet_length_domain must include the flue cut-up"));
+            }
+            Some((near, far))
+        } else { None };
         let control_source = boundary::read_control_source(&mut rows)?;
         let mut row = rows.row("controls")?;
         let max_controls: usize = row.number()?;
@@ -762,13 +776,12 @@ impl FlueFilePerformance {
             }
         }
         let schedule = GestureSchedule::from_canonical_bytes(gestures.as_bytes())
-            .map_err(|_| bad(rows.line+1, "invalid canonical pressure/jet-angle/jet-length/force gesture suffix"))?;
+            .map_err(|_| bad(rows.line+1, "invalid canonical pressure/jet-angle/jet-length/jet-width/force gesture suffix"))?;
         if schedule.to_canonical_bytes() != gestures.as_bytes() {
             return Err(bad(rows.line+1,"gesture suffix must be canonical without ignored trailing data"));
         }
-        // A jet-length track moves a lip jet only: the forced jet over a `window embouchure` hole.
-        let jet_length_track = jet_length_tracked(&schedule, control_source.as_ref());
-        if jet_length_track && !window_row.is_some_and(|row| row.is_embouchure()) {
+        let lip_control = lip_tracked(&schedule, control_source.as_ref()) || jet_domain.is_some();
+        if lip_control && !window_row.is_some_and(|row| row.is_embouchure()) {
             return Err(bad(rows.line + 1, JET_LENGTH_NEEDS_LIP_JET));
         }
         poll(gate)?;
@@ -834,9 +847,12 @@ impl FlueFilePerformance {
         let voice = apply_opening_rows(voice, opening_losses, outlet_mutual, &radiation_bindings, outlet_node,
             &additional_outlets, receiver.maximum_frequency_hz, gate)?;
         // After every jet row: the voice names the jet law that refuses a length track.
-        let voice = if jet_length_track {
+        let mut voice = if lip_control {
             voice.admit_jet_length().map_err(FlueInputError::Physics)?
         } else { voice };
+        if let Some((near, far)) = jet_domain {
+            voice.prepare_jet_length_span(near, far).map_err(FlueInputError::Physics)?;
+        }
         let renderer = build_outlet_renderer(voice, schedule,
             FlueOutletConfig { sample_rate_hz, samples, max_block, max_controls, max_compile_work,
                 outlet_node, receiver, maximum_abs_pressure_pa },

@@ -632,6 +632,9 @@ pub enum FlueControl {
     /// spreading law the base spreads out to the span's far end; a length step enters the source
     /// derivative as an angle step does; the exit's own motion, `(dW/dt) / U0`, is neglected.
     SetJetLength(f64),
+    /// Free jet span along the edge [m]. The fixed-height planar jet carries
+    /// volume and momentum across this width. The acoustic window stays fixed.
+    SetJetWidth(f64),
     /// Nonnegative physical closing force at an explicitly bound graph endpoint.
     /// The existing mechanical/contact state evolves on subsequent samples.
     SetBoundaryClosingForce {
@@ -750,6 +753,9 @@ pub struct FlueVoice {
     jet_cut_width_station: bool,
     // Whether a jet-length track may move the jet: a lip jet (`admit_jet_length`).
     jet_length_admitted: bool,
+    // Span of the blown sheet, separate from the acoustic mouth and the
+    // transverse Bickley profile width. Initially the flue row's width.
+    jet_width_m: f64,
     viscous_windway: Option<crate::bernoulli_aperture::viscous::ViscousSlit>,
     // Shah's developing-flow law and its state at the held note's pressure.
     developing_windway: Option<(DevelopingSlit, DevelopingSlitState)>,
@@ -912,6 +918,7 @@ impl FlueVoice {
             jet_swing_limit: None,
             jet_cut_width_station: false,
             jet_length_admitted: false,
+            jet_width_m: geometry.flue_width_m,
             viscous_windway: None,
             developing_windway: None,
             unsteady_windway: None,
@@ -1016,6 +1023,10 @@ impl FlueVoice {
                 self.geometry.jet_angle_rad = angle;
             }
             FlueControl::SetJetLength(length) => self.set_jet_length(length)?,
+            FlueControl::SetJetWidth(width) => {
+                self.validate_jet_width(width)?;
+                self.jet_width_m = width;
+            }
             FlueControl::SetBoundaryClosingForce { node, force_n } => {
                 self.set_boundary_closing_force(node, force_n)?;
             }
@@ -1086,6 +1097,25 @@ impl FlueVoice {
     /// Whether a jet-length track may move this voice's jet.
     #[must_use]
     pub const fn jet_length_admitted(&self) -> bool { self.jet_length_admitted }
+
+    /// Instantaneous exit width of the sheet along the edge [m].
+    #[must_use]
+    pub const fn jet_width_m(&self) -> f64 { self.jet_width_m }
+
+    /// Vary only the free lip jet. A duct or an upstream flow solver would
+    /// also have to see its moving walls and their work.
+    fn validate_jet_width(&self, width_m: f64) -> Result<(), FlueError> {
+        if !self.jet_length_admitted || self.viscous_windway.is_some()
+            || self.developing_windway.is_some() || self.unsteady_windway.is_some()
+            || self.upstream_airway.is_some() {
+            return Err(FlueError::Invalid { what: "jet-width requires an admitted free lip jet" });
+        }
+        let area = width_m * self.geometry.flue_height_m;
+        if !(area > 0.0 && area.is_normal() && (area * self.gas.sound_speed).is_finite()) {
+            return Err(FlueError::Invalid { what: "jet-width requires a positive finite exit area" });
+        }
+        Ok(())
+    }
 
     /// The jet length `W` [m] the jet runs at now: the flue row's cut-up until a track moves it.
     #[must_use]
@@ -2343,11 +2373,11 @@ impl FlueVoice {
             let q_max = if self.auvray.is_some() {
                 2.0 * b * self.geometry.flue_width_m * u
             } else if let Some(centre) = station_centre {
-                2.0 * b * self.geometry.flue_width_m * centre * u
+                2.0 * b * self.jet_width_m * centre * u
             } else {
                 match spread_flux {
-                    None => u * self.geometry.flue_height_m * self.geometry.flue_width_m,
-                    Some(flux) => u * self.geometry.flue_height_m * self.geometry.flue_width_m * flux,
+                    None => u * self.geometry.flue_height_m * self.jet_width_m,
+                    Some(flux) => u * self.geometry.flue_height_m * self.jet_width_m * flux,
                 }
             };
             // With an airway this sample's foot pressure sets the speed, so the jet convects by L/u of THIS sample; the

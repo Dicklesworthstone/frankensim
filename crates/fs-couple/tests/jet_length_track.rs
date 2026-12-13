@@ -57,6 +57,54 @@ fn render(file: FlueFilePerformance) -> Vec<u64> {
 }
 
 #[test]
+fn g3_declared_domain_preserves_the_prefix_when_a_later_note_extends_the_jet() {
+    let d = |track| card(FLUTE, ROWS, track).replace("\ncontrols ", "\njet_length_domain 0.0075 0.008\ncontrols ");
+    let held = render(parse(&d(None)).unwrap());
+    let travel = |length| lip(0.0075, vec![GestureEvent {
+        time_s: 0.01, transition_s: 0.004, value: GestureValue::LengthM(length),
+    }]);
+    let moving = render(parse(&d(Some(travel(0.008)))).unwrap());
+    assert!(held[..480].iter().any(|&x| f64::from_bits(x).abs() > 0.0));
+    assert_eq!(held[..480], moving[..480]);
+    assert_ne!(held[480..], moving[480..]);
+    assert!(parse(&d(Some(travel(0.0081)))).err().unwrap().contains("outside the prepared domain"));
+    assert!(parse(&d(None).replace("0.0075 0.008", "0.0076 0.008")).is_err());
+}
+
+#[test]
+fn g3_free_sheet_width_drives_the_cut_without_resizing_the_window() {
+    let width = |target| GestureTrack {
+        id: "span".into(), target: GestureTarget::JetWidth, initial: GestureValue::LengthM(0.00618),
+        events: vec![GestureEvent { time_s: 0.008, transition_s: 0.004, value: GestureValue::LengthM(target) }],
+    };
+    let plain = parse(&card(FLUTE, ROWS, None)).unwrap();
+    let mouth = plain.geometry().mouth_area_m2();
+    let expected = render(plain);
+    let held = parse(&card(FLUTE, ROWS, Some(width(0.00618)))).unwrap();
+    assert_eq!(render(held), expected);
+    let moving = parse(&card(FLUTE, ROWS, Some(width(0.0044)))).unwrap();
+    assert_eq!(moving.renderer().jet_width_span_m(), Some((0.0044, 0.00618)));
+    let mut renderer = moving.into_renderer();
+    let mut samples = vec![0.0; expected.len()];
+    for block in samples.chunks_mut(113) { renderer.block(block).unwrap(); }
+    assert_eq!(renderer.voice().jet_width_m(), 0.0044);
+    assert_eq!(renderer.voice().jet_forcing_area_m2(), mouth);
+    let blocks = renderer.voice().diagnostics();
+    assert!(blocks.iter().any(|d| d.source_work_j.abs() > 0.0));
+    for d in blocks {
+        let scale = d.source_work_j.abs() + d.pipe_work_j.abs() + d.stored_delta_j.abs()
+            + d.radiation_loss_j + d.numerical_dissipation_j + d.separation_loss_j
+            + d.joint_mouth_work_j.abs();
+        assert!(d.ledger_defect_j.abs() <= 2e-12 * scale + 1e-30, "{d:?}");
+    }
+    let actual: Vec<_> = samples.into_iter().map(f64::to_bits).collect();
+    assert_eq!(actual[..384], expected[..384]);
+    assert_ne!(actual[384..], expected[384..]);
+    assert!(parse(&card(FLUTE, ROWS, Some(width(0.0)))).is_err());
+    assert!(parse(&card(WHISTLE, ROWS, Some(width(0.0044)))).is_err());
+}
+
+#[test]
 fn a_track_held_at_the_flue_rows_cut_up_renders_the_cards_bits() {
     let plain = parse(&card(FLUTE, ROWS, None)).expect("parses");
     let cut_up = plain.geometry().cut_up_m;
