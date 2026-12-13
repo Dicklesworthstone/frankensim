@@ -39,25 +39,64 @@ pub struct UsdQuarantineReceipt {
     pub warnings: Vec<String>,
 }
 
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn xml_escape_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 impl UsdQuarantineReceipt {
-    /// Emit canonical deterministic JSON (sorted/fixed key order, zero external JSON crate).
+    /// Emit canonical deterministic RFC-8259 JSON (fixed key order, zero external JSON crate).
     #[must_use]
     pub fn to_canonical_json(&self) -> String {
         let mut s = String::new();
         s.push_str("{\n");
-        let _ = writeln!(s, "  \"schema\": {:?},", self.schema);
-        let _ = writeln!(s, "  \"adapter_id\": {:?},", self.adapter_id);
-        let _ = writeln!(s, "  \"adapter_version\": {:?},", self.adapter_version);
-        let _ = writeln!(s, "  \"policy_ruling\": {:?},", self.policy_ruling);
-        let _ = writeln!(s, "  \"authority\": {:?},", self.authority);
-        let _ = writeln!(s, "  \"input_blake3\": {:?},", self.input_blake3);
-        let _ = writeln!(s, "  \"output_mjcf_blake3\": {:?},", self.output_mjcf_blake3);
+        let kv_str = |buf: &mut String, key: &str, val: &str| {
+            let _ = write!(buf, "  \"{key}\": ");
+            push_json_str(buf, val);
+            buf.push_str(",\n");
+        };
+        kv_str(&mut s, "schema", self.schema);
+        kv_str(&mut s, "adapter_id", self.adapter_id);
+        kv_str(&mut s, "adapter_version", self.adapter_version);
+        kv_str(&mut s, "policy_ruling", self.policy_ruling);
+        kv_str(&mut s, "authority", self.authority);
+        kv_str(&mut s, "input_blake3", &self.input_blake3);
+        kv_str(&mut s, "output_mjcf_blake3", &self.output_mjcf_blake3);
         s.push_str("  \"schema_tiers_used\": [");
         for (i, t) in self.schema_tiers_used.iter().enumerate() {
             if i > 0 {
                 s.push_str(", ");
             }
-            let _ = write!(s, "{t:?}");
+            push_json_str(&mut s, t);
         }
         s.push_str("],\n");
         let _ = writeln!(s, "  \"body_count\": {},", self.body_count);
@@ -72,7 +111,7 @@ impl UsdQuarantineReceipt {
             if i > 0 {
                 s.push_str(", ");
             }
-            let _ = write!(s, "{w:?}");
+            push_json_str(&mut s, w);
         }
         s.push_str("]\n}\n");
         s
@@ -80,13 +119,20 @@ impl UsdQuarantineReceipt {
 }
 
 fn fmt_f(v: f64) -> String {
-    if v == 0.0 {
+    if v == 0.0 || !v.is_finite() {
+        return "0".to_owned();
+    }
+    if v.abs() < 1.0e-11 || v.abs() >= 1.0e15 {
+        return format!("{v:.12e}");
+    }
+    let trimmed = format!("{v:.12}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned();
+    if trimmed == "-0" || trimmed.is_empty() {
         "0".to_owned()
     } else {
-        format!("{v:.12}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
+        trimmed
     }
 }
 
@@ -147,7 +193,7 @@ fn emit_body_contents(
         let _ = write!(
             out,
             "{pad}<joint name=\"{}\" type=\"{}\" pos=\"{}\"",
-            j.name,
+            xml_escape_attr(&j.name),
             jtype,
             fmt_v3(j.pos_in_child)
         );
@@ -190,7 +236,7 @@ fn emit_body_contents(
         let _ = write!(
             out,
             "{pad}<geom name=\"{}\" type=\"{}\" pos=\"{}\" quat=\"{}\" size=\"{}\"",
-            g.name,
+            xml_escape_attr(&g.name),
             gtype,
             fmt_v3(g.local_pos),
             fmt_v4(g.local_quat),
@@ -242,7 +288,7 @@ fn emit_body_contents(
         let _ = writeln!(
             out,
             "{pad}<site name=\"{}\" pos=\"{}\" quat=\"{}\" size=\"{}\"/>",
-            s.name,
+            xml_escape_attr(&s.name),
             fmt_v3(s.local_pos),
             fmt_v4(s.local_quat),
             fmt_f(s.size)
@@ -252,7 +298,7 @@ fn emit_body_contents(
         let _ = writeln!(
             out,
             "{pad}<camera name=\"{}\" pos=\"{}\" quat=\"{}\" fovy=\"{}\"/>",
-            c.name,
+            xml_escape_attr(&c.name),
             fmt_v3(c.local_pos),
             fmt_v4(c.local_quat),
             fmt_f(c.fovy_deg)
@@ -260,10 +306,11 @@ fn emit_body_contents(
     }
     for &child_id in &body.children {
         let child = &model.bodies[child_id];
+        let mocap_attr = if child.is_mocap { " mocap=\"true\"" } else { "" };
         let _ = writeln!(
             out,
-            "{pad}<body name=\"{}\" pos=\"{}\" quat=\"{}\">",
-            child.name,
+            "{pad}<body name=\"{}\" pos=\"{}\" quat=\"{}\"{mocap_attr}>",
+            xml_escape_attr(&child.name),
             fmt_v3(child.local_pos),
             fmt_v4(child.local_quat)
         );
@@ -279,7 +326,11 @@ pub fn emit_mjcf_and_receipt(
     model: &DecodedKinematicModel,
 ) -> (String, UsdQuarantineReceipt) {
     let mut xml = String::new();
-    let _ = writeln!(xml, "<mujoco model=\"{}\">", model.model_name);
+    let _ = writeln!(
+        xml,
+        "<mujoco model=\"{}\">",
+        xml_escape_attr(&model.model_name)
+    );
     xml.push_str("  <compiler angle=\"radian\" coordinate=\"local\"/>\n");
     let _ = write!(
         xml,
@@ -308,7 +359,10 @@ pub fn emit_mjcf_and_receipt(
             let _ = writeln!(
                 xml,
                 "    <{} name=\"{}\" body1=\"{}\" body2=\"{}\"/>",
-                eq.kind, eq.name, eq.body1, eq.body2
+                eq.kind,
+                xml_escape_attr(&eq.name),
+                xml_escape_attr(&eq.body1),
+                xml_escape_attr(&eq.body2)
             );
         }
         xml.push_str("  </equality>\n");
@@ -319,8 +373,8 @@ pub fn emit_mjcf_and_receipt(
             let _ = write!(
                 xml,
                 "    <motor name=\"{}\" joint=\"{}\" gear=\"{}\"",
-                act.name,
-                act.target_joint,
+                xml_escape_attr(&act.name),
+                xml_escape_attr(&act.target_joint),
                 fmt_f(act.gear)
             );
             if let Some([lo, hi]) = act.ctrl_range {

@@ -323,72 +323,113 @@ impl LayerSink {
         total
     }
 
-    /// Serialize `tracks` as a valid non-destructive `#usda 1.0` override layer (`over "..."`).
+    /// Serialize `tracks` as a valid non-destructive `#usda 1.0` override layer (`over "..."`),
+    /// merging shared ancestor paths into a single prim hierarchy so multi-body stages never
+    /// emit duplicate sibling `over` specs.
     #[must_use]
     pub fn write_override_usda(&self, tracks: &[PrimOverrideTrack]) -> String {
+        #[derive(Default)]
+        struct OverrideTrie<'a> {
+            children: BTreeMap<&'a str, OverrideTrie<'a>>,
+            track: Option<&'a PrimOverrideTrack>,
+        }
+
+        fn emit_trie(node: &OverrideTrie<'_>, depth: usize, out: &mut String) {
+            for (seg, child) in &node.children {
+                let pad = "    ".repeat(depth);
+                let _ = writeln!(out, "{pad}over \"{seg}\" {{");
+                let inner_pad = "    ".repeat(depth + 1);
+                if let Some(tr) = child.track {
+                    if let Some(pinv) = tr.parent_inv {
+                        let _ = writeln!(
+                            out,
+                            "{inner_pad}uniform matrix4d xformOp:transform:mujocoParentInv = ({})",
+                            fmt_mat4(pinv)
+                        );
+                    }
+                    if let Some(sc) = tr.scale {
+                        let _ = writeln!(
+                            out,
+                            "{inner_pad}uniform double3 xformOp:scale:mujoco = ({}, {}, {})",
+                            canon_zero(sc[0]),
+                            canon_zero(sc[1]),
+                            canon_zero(sc[2])
+                        );
+                    }
+                    let _ = write!(out, "{inner_pad}uniform token[] xformOpOrder = [");
+                    for (i, op) in tr.xform_op_order.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        let _ = write!(out, "\"{op}\"");
+                    }
+                    out.push_str("]\n");
+                    let _ = writeln!(
+                        out,
+                        "{inner_pad}double3 xformOp:translate:mujoco.timeSamples = {{"
+                    );
+                    for &(tc, p) in &tr.translate_samples {
+                        let _ = writeln!(
+                            out,
+                            "{inner_pad}    {}: ({}, {}, {}),",
+                            canon_zero(tc),
+                            canon_zero(p[0]),
+                            canon_zero(p[1]),
+                            canon_zero(p[2])
+                        );
+                    }
+                    let _ = writeln!(out, "{inner_pad}}}");
+                    let _ = writeln!(
+                        out,
+                        "{inner_pad}quatd xformOp:orient:mujoco.timeSamples = {{"
+                    );
+                    for &(tc, q) in &tr.orient_samples {
+                        let _ = writeln!(
+                            out,
+                            "{inner_pad}    {}: ({}, {}, {}, {}),",
+                            canon_zero(tc),
+                            canon_zero(q[0]),
+                            canon_zero(q[1]),
+                            canon_zero(q[2]),
+                            canon_zero(q[3])
+                        );
+                    }
+                    let _ = writeln!(out, "{inner_pad}}}");
+                }
+                emit_trie(child, depth + 1, out);
+                let _ = writeln!(out, "{pad}}}");
+            }
+        }
+
+        let mut root = OverrideTrie::default();
+        for tr in tracks {
+            let mut cur = &mut root;
+            for seg in tr
+                .path
+                .trim_start_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+            {
+                cur = cur.children.entry(seg).or_default();
+            }
+            cur.track = Some(tr);
+        }
+
         let mut out = String::new();
         let _ = writeln!(out, "#usda 1.0");
         let _ = writeln!(
             out,
             "(\n    timeCodesPerSecond = {}\n)\n",
-            self.time_codes_per_second
+            canon_zero(self.time_codes_per_second)
         );
-        for tr in tracks {
-            let parts: Vec<&str> = tr
-                .path
-                .trim_start_matches('/')
-                .split('/')
-                .filter(|s| !s.is_empty())
-                .collect();
-            for (depth, seg) in parts.iter().enumerate() {
-                let pad = "    ".repeat(depth);
-                let _ = writeln!(out, "{pad}over \"{seg}\" {{");
-            }
-            let pad = "    ".repeat(parts.len());
-            if let Some(pinv) = tr.parent_inv {
-                let _ = writeln!(
-                    out,
-                    "{pad}uniform matrix4d xformOp:transform:mujocoParentInv = ({})",
-                    fmt_mat4(pinv)
-                );
-            }
-            if let Some(sc) = tr.scale {
-                let _ = writeln!(
-                    out,
-                    "{pad}uniform double3 xformOp:scale:mujoco = ({}, {}, {})",
-                    sc[0], sc[1], sc[2]
-                );
-            }
-            let _ = write!(out, "{pad}uniform token[] xformOpOrder = [");
-            for (i, op) in tr.xform_op_order.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                let _ = write!(out, "{op:?}");
-            }
-            out.push_str("]\n");
-            let _ = writeln!(out, "{pad}double3 xformOp:translate:mujoco.timeSamples = {{");
-            for &(tc, p) in &tr.translate_samples {
-                let _ = writeln!(out, "{pad}    {tc}: ({}, {}, {}),", p[0], p[1], p[2]);
-            }
-            let _ = writeln!(out, "{pad}}}");
-            let _ = writeln!(out, "{pad}quatd xformOp:orient:mujoco.timeSamples = {{");
-            for &(tc, q) in &tr.orient_samples {
-                let _ = writeln!(
-                    out,
-                    "{pad}    {tc}: ({}, {}, {}, {}),",
-                    q[0], q[1], q[2], q[3]
-                );
-            }
-            let _ = writeln!(out, "{pad}}}");
-            for depth in (0..parts.len()).rev() {
-                let cpad = "    ".repeat(depth);
-                let _ = writeln!(out, "{cpad}}}");
-            }
-            out.push('\n');
-        }
+        emit_trie(&root, 0, &mut out);
         out
     }
+}
+
+#[inline]
+fn canon_zero(v: f64) -> f64 {
+    if v == 0.0 { 0.0 } else { v }
 }
 
 fn eval_track_local(tr: &PrimOverrideTrack, time_code: f64) -> (Mat4, bool) {
@@ -459,7 +500,13 @@ fn sample_quat(samples: &[(f64, [f64; 4])], tc: f64) -> [f64; 4] {
 fn fmt_mat4(m: Mat4) -> String {
     let mut parts = Vec::with_capacity(4);
     for r in m.rows {
-        parts.push(format!("({}, {}, {}, {})", r[0], r[1], r[2], r[3]));
+        parts.push(format!(
+            "({}, {}, {}, {})",
+            canon_zero(r[0]),
+            canon_zero(r[1]),
+            canon_zero(r[2]),
+            canon_zero(r[3])
+        ));
     }
     parts.join(", ")
 }

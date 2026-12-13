@@ -6,6 +6,7 @@ exclude = [
     "crates/fs-g1-train",
     "tools/bootstrap",
     "tools/constellation-writers",
+    "tools/fs-adapter-usd",
 ]
 members = [
     "crates/fs-dd",

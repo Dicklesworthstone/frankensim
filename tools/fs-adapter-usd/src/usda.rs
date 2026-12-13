@@ -218,10 +218,17 @@ impl UsdPrim {
                 resets = true;
                 continue;
             }
-            let Some(val) = self.attr(op) else {
+            let (inverted, attr_name) = match op.strip_prefix("!invert!") {
+                Some(stripped) => (true, stripped),
+                None => (false, op.as_str()),
+            };
+            let Some(val) = self.attr(attr_name) else {
                 continue;
             };
-            let m = xform_op_matrix(op, val);
+            let mut m = xform_op_matrix(attr_name, val);
+            if inverted && let Some((inv, _)) = m.inverse_affine() {
+                m = inv;
+            }
             op_mats.push(m);
         }
         // In OpenUSD row-vector convention, xformOpOrder = [T, R, S] means
@@ -234,6 +241,16 @@ impl UsdPrim {
     }
 }
 
+fn euler_quat_order(order: [usize; 3], deg: [f64; 3]) -> [f64; 4] {
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    // OpenUSD row-vector Euler op `rotateABC` applies A first, then B, then C:
+    // column-vector quaternion composition is q_C * q_B * q_A.
+    let qa = quat_from_axis_angle(axes[order[0]], deg[order[0]].to_radians());
+    let qb = quat_from_axis_angle(axes[order[1]], deg[order[1]].to_radians());
+    let qc = quat_from_axis_angle(axes[order[2]], deg[order[2]].to_radians());
+    quat_mul(qc, quat_mul(qb, qa))
+}
+
 fn xform_op_matrix(op: &str, val: &UsdValue) -> Mat4 {
     let base = op.strip_prefix("xformOp:").unwrap_or(op);
     let kind = base.split(':').next().unwrap_or(base);
@@ -244,20 +261,40 @@ fn xform_op_matrix(op: &str, val: &UsdValue) -> Mat4 {
             .as_vec4()
             .map_or(Mat4::IDENTITY, |q| Mat4::from_quat_translation(q, [0.0; 3])),
         "rotateX" => val.as_f64().map_or(Mat4::IDENTITY, |deg| {
-            Mat4::from_quat_translation(quat_from_axis_angle([1.0, 0.0, 0.0], deg.to_radians()), [0.0; 3])
+            Mat4::from_quat_translation(
+                quat_from_axis_angle([1.0, 0.0, 0.0], deg.to_radians()),
+                [0.0; 3],
+            )
         }),
         "rotateY" => val.as_f64().map_or(Mat4::IDENTITY, |deg| {
-            Mat4::from_quat_translation(quat_from_axis_angle([0.0, 1.0, 0.0], deg.to_radians()), [0.0; 3])
+            Mat4::from_quat_translation(
+                quat_from_axis_angle([0.0, 1.0, 0.0], deg.to_radians()),
+                [0.0; 3],
+            )
         }),
         "rotateZ" => val.as_f64().map_or(Mat4::IDENTITY, |deg| {
-            Mat4::from_quat_translation(quat_from_axis_angle([0.0, 0.0, 1.0], deg.to_radians()), [0.0; 3])
+            Mat4::from_quat_translation(
+                quat_from_axis_angle([0.0, 0.0, 1.0], deg.to_radians()),
+                [0.0; 3],
+            )
         }),
-        "rotateXYZ" => val.as_vec3().map_or(Mat4::IDENTITY, |[dx, dy, dz]| {
-            let qx = quat_from_axis_angle([1.0, 0.0, 0.0], dx.to_radians());
-            let qy = quat_from_axis_angle([0.0, 1.0, 0.0], dy.to_radians());
-            let qz = quat_from_axis_angle([0.0, 0.0, 1.0], dz.to_radians());
-            let q = quat_mul(qz, quat_mul(qy, qx));
-            Mat4::from_quat_translation(q, [0.0; 3])
+        "rotateXYZ" => val.as_vec3().map_or(Mat4::IDENTITY, |d| {
+            Mat4::from_quat_translation(euler_quat_order([0, 1, 2], d), [0.0; 3])
+        }),
+        "rotateXZY" => val.as_vec3().map_or(Mat4::IDENTITY, |d| {
+            Mat4::from_quat_translation(euler_quat_order([0, 2, 1], d), [0.0; 3])
+        }),
+        "rotateYXZ" => val.as_vec3().map_or(Mat4::IDENTITY, |d| {
+            Mat4::from_quat_translation(euler_quat_order([1, 0, 2], d), [0.0; 3])
+        }),
+        "rotateYZX" => val.as_vec3().map_or(Mat4::IDENTITY, |d| {
+            Mat4::from_quat_translation(euler_quat_order([1, 2, 0], d), [0.0; 3])
+        }),
+        "rotateZXY" => val.as_vec3().map_or(Mat4::IDENTITY, |d| {
+            Mat4::from_quat_translation(euler_quat_order([2, 0, 1], d), [0.0; 3])
+        }),
+        "rotateZYX" => val.as_vec3().map_or(Mat4::IDENTITY, |d| {
+            Mat4::from_quat_translation(euler_quat_order([2, 1, 0], d), [0.0; 3])
         }),
         "transform" => match *val {
             UsdValue::Matrix4(rows) => Mat4::from_rows(rows),

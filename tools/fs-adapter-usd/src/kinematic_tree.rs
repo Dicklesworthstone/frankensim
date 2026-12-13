@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::math::{Mat4, vec3_norm, vec3_scale};
+use crate::math::{Mat4, quat_from_axis_angle, quat_mul, vec3_norm, vec3_scale};
 use crate::usda::{UsdAdapterError, UsdPrim, UsdStage, UsdValue};
 
 /// Precedence tiers observed while translating a USD stage.
@@ -136,6 +136,8 @@ pub struct DecodedBodyNode {
     pub world_scale: [f64; 3],
     pub local_pos: [f64; 3],
     pub local_quat: [f64; 4],
+    /// Set when `physics:kinematicEnabled = true` on the USD rigid body (emits `mocap="true"`).
+    pub is_mocap: bool,
     pub mass: Option<f64>,
     pub com: Option<[f64; 3]>,
     pub diag_inertia: Option<[f64; 3]>,
@@ -273,11 +275,15 @@ pub fn build_kinematic_model(stage: &UsdStage) -> Result<DecodedKinematicModel, 
         scene_prim: &mut Option<usize>,
     ) {
         let prim = &stage.prims[prim_idx];
-        let is_body = prim_idx != 0
-            && (prim.has_api("PhysicsRigidBodyAPI")
-                || prim.has_api("UsdPhysicsRigidBodyAPI")
-                || prim.has_api("PhysicsArticulationRootAPI")
-                || prim.has_api("UsdPhysicsArticulationRootAPI"));
+        let has_rb_api = prim.has_api("PhysicsRigidBodyAPI")
+            || prim.has_api("UsdPhysicsRigidBodyAPI")
+            || prim.has_api("PhysicsArticulationRootAPI")
+            || prim.has_api("UsdPhysicsArticulationRootAPI");
+        let rb_enabled = prim
+            .attr("physics:rigidBodyEnabled")
+            .and_then(UsdValue::as_bool)
+            .unwrap_or(true);
+        let is_body = prim_idx != 0 && has_rb_api && rb_enabled;
         let (_, resets) = prim.local_xform();
         let pushed = is_body || resets;
         let current_owner = if is_body {
@@ -459,6 +465,14 @@ pub fn build_kinematic_model(stage: &UsdStage) -> Result<DecodedKinematicModel, 
 
     for &jidx in &joint_prims {
         let jp = &stage.prims[jidx];
+        let joint_enabled = jp
+            .attr("physics:jointEnabled")
+            .and_then(UsdValue::as_bool)
+            .unwrap_or(true);
+        if !joint_enabled {
+            tiers.insert(SchemaTier::UsdPhysics);
+            continue;
+        }
         let b1_rels = jp.rel_targets("physics:body1");
         if b1_rels.len() != 1 {
             warnings.push(format!("joint {} missing unique physics:body1; skipped", jp.path));
@@ -595,7 +609,11 @@ pub fn build_kinematic_model(stage: &UsdStage) -> Result<DecodedKinematicModel, 
         let diag_inertia = prim
             .attr("physics:diagonalInertia")
             .and_then(UsdValue::as_vec3);
-        if mass.is_some() || com.is_some() || diag_inertia.is_some() {
+        let is_mocap = prim
+            .attr("physics:kinematicEnabled")
+            .and_then(UsdValue::as_bool)
+            .unwrap_or(false);
+        if is_mocap || mass.is_some() || com.is_some() || diag_inertia.is_some() {
             tiers.insert(SchemaTier::UsdPhysics);
         }
 
@@ -609,6 +627,7 @@ pub fn build_kinematic_model(stage: &UsdStage) -> Result<DecodedKinematicModel, 
             world_scale,
             local_pos: world_pos,
             local_quat: world_quat,
+            is_mocap,
             mass,
             com,
             diag_inertia,
@@ -688,6 +707,24 @@ pub fn build_kinematic_model(stage: &UsdStage) -> Result<DecodedKinematicModel, 
                 });
             }
         }
+        // In OpenUSD Physics, a dynamic root rigid body (`pid == 0`, not kinematic/mocap)
+        // with no explicit PhysicsJoint connecting it to world is a 6-DOF free-floating body.
+        if pid == 0 && joints_of[id].is_empty() && !bodies[id].is_mocap {
+            let free_name = format!("{}_free", bodies[id].name);
+            bodies[id].joints.push(DecodedJoint {
+                name: free_name,
+                prim_path: raw_nodes[id].body_path.clone(),
+                kind: DecodedJointKind::Free,
+                axis: [0.0, 0.0, 1.0],
+                pos_in_child: [0.0, 0.0, 0.0],
+                limited: false,
+                range: None,
+                armature: None,
+                damping: None,
+                stiffness: None,
+                frictionloss: None,
+            });
+        }
     }
 
     // Decode geoms, sites, cameras for every node (including worldbody `0`).
@@ -706,47 +743,106 @@ pub fn build_kinematic_model(stage: &UsdStage) -> Result<DecodedKinematicModel, 
             let (gscale, gquat_w, _) = gm_w.factor_scale_and_quat();
             let gm_rigid_w = Mat4::from_quat_translation(gquat_w, gm_w.translation());
             let gm_local = gm_rigid_w.mul(b_inv);
-            let (_, local_quat, _) = gm_local.factor_scale_and_quat();
+            let (_, mut local_quat, _) = gm_local.factor_scale_and_quat();
             let local_pos = gm_local.translation();
             let sx = gscale[0].abs().max(1.0e-6);
             let sy = gscale[1].abs().max(1.0e-6);
             let sz = gscale[2].abs().max(1.0e-6);
 
-            let shape = match gp.type_name.as_str() {
+            let (shape, axis_rot) = match gp.type_name.as_str() {
                 "Sphere" => {
                     let r = gp.attr("radius").and_then(UsdValue::as_f64).unwrap_or(1.0);
-                    DecodedGeomShape::Sphere {
-                        radius: r * sx.max(sy).max(sz),
-                    }
+                    (
+                        DecodedGeomShape::Sphere {
+                            radius: r * sx.max(sy).max(sz),
+                        },
+                        None,
+                    )
                 }
                 "Cube" => {
                     let s = gp.attr("size").and_then(UsdValue::as_f64).unwrap_or(2.0) * 0.5;
-                    DecodedGeomShape::Box {
-                        half_extents: [s * sx, s * sy, s * sz],
-                    }
+                    (
+                        DecodedGeomShape::Box {
+                            half_extents: [s * sx, s * sy, s * sz],
+                        },
+                        None,
+                    )
                 }
                 "Capsule" => {
                     let r = gp.attr("radius").and_then(UsdValue::as_f64).unwrap_or(0.5);
                     let h = gp.attr("height").and_then(UsdValue::as_f64).unwrap_or(1.0) * 0.5;
-                    DecodedGeomShape::Capsule {
-                        radius: r * sx.max(sy),
-                        half_length: h * sz,
+                    match gp.attr("axis").and_then(UsdValue::as_str).unwrap_or("Z") {
+                        "X" | "x" => (
+                            DecodedGeomShape::Capsule {
+                                radius: r * sy.max(sz),
+                                half_length: h * sx,
+                            },
+                            Some(quat_from_axis_angle(
+                                [0.0, 1.0, 0.0],
+                                core::f64::consts::FRAC_PI_2,
+                            )),
+                        ),
+                        "Y" | "y" => (
+                            DecodedGeomShape::Capsule {
+                                radius: r * sx.max(sz),
+                                half_length: h * sy,
+                            },
+                            Some(quat_from_axis_angle(
+                                [1.0, 0.0, 0.0],
+                                -core::f64::consts::FRAC_PI_2,
+                            )),
+                        ),
+                        _ => (
+                            DecodedGeomShape::Capsule {
+                                radius: r * sx.max(sy),
+                                half_length: h * sz,
+                            },
+                            None,
+                        ),
                     }
                 }
                 "Cylinder" => {
                     let r = gp.attr("radius").and_then(UsdValue::as_f64).unwrap_or(0.5);
                     let h = gp.attr("height").and_then(UsdValue::as_f64).unwrap_or(1.0) * 0.5;
-                    DecodedGeomShape::Cylinder {
-                        radius: r * sx.max(sy),
-                        half_length: h * sz,
+                    match gp.attr("axis").and_then(UsdValue::as_str).unwrap_or("Z") {
+                        "X" | "x" => (
+                            DecodedGeomShape::Cylinder {
+                                radius: r * sy.max(sz),
+                                half_length: h * sx,
+                            },
+                            Some(quat_from_axis_angle(
+                                [0.0, 1.0, 0.0],
+                                core::f64::consts::FRAC_PI_2,
+                            )),
+                        ),
+                        "Y" | "y" => (
+                            DecodedGeomShape::Cylinder {
+                                radius: r * sx.max(sz),
+                                half_length: h * sy,
+                            },
+                            Some(quat_from_axis_angle(
+                                [1.0, 0.0, 0.0],
+                                -core::f64::consts::FRAC_PI_2,
+                            )),
+                        ),
+                        _ => (
+                            DecodedGeomShape::Cylinder {
+                                radius: r * sx.max(sy),
+                                half_length: h * sz,
+                            },
+                            None,
+                        ),
                     }
                 }
-                "Plane" => DecodedGeomShape::Plane,
+                "Plane" => (DecodedGeomShape::Plane, None),
                 _ => {
                     let r = gp.attr("radius").and_then(UsdValue::as_f64).unwrap_or(0.05);
-                    DecodedGeomShape::Sphere { radius: r * sx }
+                    (DecodedGeomShape::Sphere { radius: r * sx }, None)
                 }
             };
+            if let Some(q_ax) = axis_rot {
+                local_quat = quat_mul(local_quat, q_ax);
+            }
 
             let condim = gp.attr("mjc:condim").and_then(UsdValue::as_i64).map(|v| {
                 tiers.insert(SchemaTier::MjcPhysics);

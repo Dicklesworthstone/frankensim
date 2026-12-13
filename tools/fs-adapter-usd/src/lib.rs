@@ -168,7 +168,10 @@ def Xform "World"
         assert!(model.tiers_used.contains(&SchemaTier::Newton));
         assert!(model.tiers_used.contains(&SchemaTier::MjcPhysics));
         assert_eq!(receipt.body_count, 2);
-        assert_eq!(receipt.joint_count, 1);
+        // Root dynamic rigid body Base receives an implicit 6-DOF <joint type="free"/>
+        // plus ShoulderJoint on Arm -> 2 joints total.
+        assert_eq!(receipt.joint_count, 2);
+        assert!(mjcf.contains("type=\"free\""));
         assert_eq!(receipt.geom_count, 2);
         assert_eq!(receipt.site_count, 1);
         assert_eq!(receipt.actuator_count, 1);
@@ -242,6 +245,15 @@ def Xform "World"
         let override_usda = sink.write_override_usda(&tracks);
         assert!(override_usda.contains("uniform matrix4d xformOp:transform:mujocoParentInv"));
         assert!(override_usda.contains("xformOp:scale:mujoco"));
+        // Merged prim trie: multi-body override layer must emit ONE `over "World"` block and re-parse!
+        assert_eq!(
+            override_usda.matches("over \"World\"").count(),
+            1,
+            "multi-body override layer must merge shared ancestors into one `over \"World\"` block"
+        );
+        let reparsed_override = parse_usda(&override_usda).expect("override USDA must re-parse cleanly");
+        assert!(reparsed_override.prim_index("/World/ScaledRig/Base").is_some());
+        assert!(reparsed_override.prim_index("/World/ScaledRig/Base/Arm").is_some());
 
         // Verify ZERO shear at keyframes AND intermediate subframes (SLERP t = 0.0, 0.25, 0.5, 0.75, 1.0)!
         // Note: `Arm`'s own inherited world scale is preserved by `xformOp:scale:mujoco` BEFORE
@@ -341,5 +353,71 @@ def Xform "World" {
             decode_usda_to_mjcf("def Xform \"Broken\" { "),
             Err(UsdAdapterError::Malformed { .. })
         ));
+    }
+
+    #[test]
+    fn s2_freejoint_mocap_capsule_axis_euler_zyx_invert_and_json_escaping() {
+        let usda = r#"#usda 1.0
+(defaultPrim = "World")
+def Xform "World" {
+    def Xform "FloatingProp" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {
+        double3 xformOp:translate = (0.5, 0.0, 1.0)
+        float3 xformOp:rotateZYX = (0.0, 0.0, 90.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZYX"]
+        float physics:mass = 1.0
+        def Capsule "RodX" (prepend apiSchemas = ["PhysicsCollisionAPI"]) {
+            uniform token axis = "X"
+            double radius = 0.05
+            double height = 0.4
+            bool physics:collisionEnabled = true
+        }
+    }
+    def Xform "MocapTarget" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {
+        bool physics:kinematicEnabled = true
+        double3 xformOp:translate = (1.0, 0.0, 0.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "!invert!xformOp:translate"]
+        def Sphere "Marker" {
+            double radius = 0.05
+        }
+    }
+    def PhysicsRevoluteJoint "DisabledJoint" {
+        bool physics:jointEnabled = false
+        rel physics:body0 = </World/MocapTarget>
+        rel physics:body1 = </World/FloatingProp>
+    }
+}
+"#;
+        let (mjcf, mut receipt, model) = decode_usda_to_mjcf(usda).expect("decode stage");
+        let prop = model
+            .bodies
+            .iter()
+            .find(|b| b.body_path == "/World/FloatingProp")
+            .expect("FloatingProp");
+        assert_eq!(prop.joints.len(), 1);
+        assert_eq!(prop.joints[0].kind, crate::kinematic_tree::DecodedJointKind::Free);
+        // Capsule with axis="X" rotates Z->X by +90 deg about +Y -> non-identity quat!
+        assert!(
+            (prop.geoms[0].local_quat[2].abs() - core::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6,
+            "Capsule axis=X must rotate Z->X, got {:?}",
+            prop.geoms[0].local_quat
+        );
+
+        let mocap = model
+            .bodies
+            .iter()
+            .find(|b| b.body_path == "/World/MocapTarget")
+            .expect("MocapTarget");
+        assert!(mocap.is_mocap);
+        assert!(mocap.joints.is_empty(), "mocap body must not synthesize a freejoint");
+        assert!(mjcf.contains("mocap=\"true\""));
+        // translate * !invert!translate cancels back to origin!
+        assert!(mocap.world_pos[0].abs() < 1e-12);
+
+        // RFC-8259 JSON escaping: apostrophe must NOT emit invalid `\'`.
+        receipt.warnings.push("prim 'Arm' note".to_owned());
+        let json = receipt.to_canonical_json();
+        assert!(!json.contains("\\'"), "RFC-8259 JSON must never escape apostrophes with \\'");
+        assert!(json.contains("\"prim 'Arm' note\""));
+        assert!(!mjcf.contains("-0\""), "emitted MJCF must never contain negative zero -0");
     }
 }

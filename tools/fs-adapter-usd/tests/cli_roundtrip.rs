@@ -67,3 +67,52 @@ def Xform "Arm" {
     assert!(rcpt.contains(&format!("\"input_blake3\": \"{expected_in_hash}\"")));
     assert!(rcpt.contains(&format!("\"output_mjcf_blake3\": \"{expected_out_hash}\"")));
 }
+
+#[test]
+fn s2_cli_layer_sink_nonuniform_2_1_1_override_usda() {
+    let bin = env!("CARGO_BIN_EXE_fs-adapter-usd");
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "fs_adapter_usd_sink_test_{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let in_usda = tmp_dir.join("rig.usda");
+    let in_traj = tmp_dir.join("traj.txt");
+    let out_override = tmp_dir.join("override.usda");
+
+    let stage_text = r#"#usda 1.0
+(defaultPrim = "World" timeCodesPerSecond = 60)
+def Xform "World" {
+    def Xform "NonUniform" {
+        double3 xformOp:scale = (2.0, 1.0, 1.0)
+        uniform token[] xformOpOrder = ["xformOp:scale"]
+        def Xform "Link" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {
+            double3 xformOp:translate = (0.0, 0.0, 0.5)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+    }
+}
+"#;
+    let traj_text = "\
+bodies /World/NonUniform/Link
+0.0 0.0 0.0 0.5 1.0 0.0 0.0 0.0
+1.0 0.2 0.0 0.6 0.7071067811865476 0.0 0.7071067811865476 0.0
+";
+    fs::write(&in_usda, stage_text).expect("write stage");
+    fs::write(&in_traj, traj_text).expect("write traj");
+    let status = Command::new(bin)
+        .args([
+            "layer-sink",
+            in_usda.to_str().unwrap(),
+            in_traj.to_str().unwrap(),
+            out_override.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run layer-sink");
+    assert!(status.success(), "fs-adapter-usd layer-sink must succeed");
+    let out = fs::read_to_string(&out_override).expect("read override");
+    assert!(out.contains("uniform matrix4d xformOp:transform:mujocoParentInv"));
+    assert!(out.contains("xformOp:translate:mujoco.timeSamples"));
+    assert!(out.contains("xformOp:orient:mujoco.timeSamples"));
+    assert!(out.contains("xformOp:scale:mujoco"));
+}
