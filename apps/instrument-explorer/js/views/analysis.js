@@ -15,7 +15,7 @@ export function title() {
 const LANES = [
   { key: 'jet_width_mm', label: 'Lip opening', unit: 'mm', lo: 4, hi: 6, ticks: [4, 5, 6],
     help: 'Width of the air jet along the edge. The slit height and the open area of the flute window stay fixed.' },
-  { key: 'jet_length_mm', label: 'Jet length', unit: 'mm', lo: 5, hi: 6.5, ticks: [5, 5.5, 6, 6.5],
+  { key: 'jet_length_mm', label: 'Jet length', unit: 'mm', lo: 5, hi: 7.5, ticks: [5, 5.5, 6, 6.5, 7, 7.5],
     help: 'The distance from the lips to the blowing edge.' },
   { key: 'jet_offset_h', label: 'Jet position', unit: 'lip heights', lo: -0.05, hi: 0.55, ticks: [0, 0.25, 0.5],
     help: 'Where the player aims the jet relative to the edge. Positive is outside. The vibrating air can deflect the jet further.' },
@@ -489,8 +489,9 @@ export async function render(main, r) {
   const nowNote = h('div.nownote');
   const nowBody = h('div.nowbody');
   const inspection = p.piano?.inspect_at;
+  const compareRegisters = p.jet_offset || (p.jet_length && !p.player_motion);
   const panelTitle = an?.level_sd_db ? 'Level variation' : inspection ? 'Piano energy' : p.sweep ? 'Compare at one pressure'
-    : (p.jet_offset || p.jet_length) && an ? 'Compare registers' : 'At the playhead';
+    : compareRegisters && an ? 'Compare registers' : 'At the playhead';
   const aside = h('aside.nowpanel', { 'aria-label': panelTitle }, h('h4', null, panelTitle), nowNote, nowBody);
   let lastI = -2;
   let tableRows = [];
@@ -503,7 +504,7 @@ export async function render(main, r) {
   const showNote = i => {
     if (i === lastI) return;
     lastI = i;
-    if ((p.jet_offset || p.jet_length) && an?.frames.control) {
+    if (compareRegisters && an?.frames.control) {
       const cue = (label, time) => {
         const k = Math.round(time / an.hop_s);
         const pitch = side => an.frames[side].f0[k]?.toFixed(1) ?? '–';
@@ -531,11 +532,14 @@ export async function render(main, r) {
           const [b] = p.jet_length.control.events[i];
           return (a + b + ramp) / 2;
         };
+        const returning = p.timing === 'return';
+        const comparisonTitle = p.jet_width ? 'Same breath and jet length' : 'One fingering, two timings';
         nowNote.replaceChildren(h('b', null, 'Pitch in Hz'), h('span', null,
-          p.jet_width ? 'Same breath and jet length' : 'One fingering, two timings'));
+          returning ? 'Same breath and jet width' : comparisonTitle));
         nowBody.replaceChildren(
           h('div.nlhead', null, h('span'), h('span.sim', null, simulationLabel(p)), h('span.real', null, comparison.label)),
-          cue('Start', start), cue('First shift', gap(0)), cue('Hold', hold), cue('Second shift', gap(1)), cue('Return', end),
+          cue('Start', start), cue('First shift', gap(0)), cue('Hold', hold), cue('Second shift', gap(1)),
+          ...(returning ? [cue('Pressure dip', (gap(1) + gap(2)) / 2)] : []), cue('Return', end),
           h('h4', null, 'Semitones from start'), interval('Hold', hold), interval('Return', end),
           h('p.small.muted', null, 'An octave moves 12 semitones. A full return reads zero. Each estimate uses the sound near the cue. ',
             p.jet_width ? 'The shift buttons play from the middle of each change.' : 'The shift buttons play between the lip and breath changes in the staggered take.'));

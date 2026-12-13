@@ -109,11 +109,33 @@ on each side before comparing brightness.
 
 `--flute-release` uses the end of the A5 pressure trace in
 [de la Cuadra (2005), Fig. 3.4](https://www.dalembert.upmc.fr/lelam/Publications/Theses/these-patricio-de-la-cuadra.pdf#page=77).
-The two takes share the same attack and pressure history up to 1.027 s.
+The two A5 takes share the same attack and pressure history up to 1.027 s.
 One follows the four remaining pressure readings. The other uses the
 card's 10.5 ms release at the same instant. Both sample pressure at 48 kHz.
 Use `--flute-audio-rate` to use that clock for the other PF-661 pairs too.
 The source figure resolves only about 23 ms per column.
+
+The A4 pair borrows the D4 rise and the last four A5 readings, scaling
+each to join a 478 Pa hold. Listen from 1.256 s for the difference between
+that 93 ms ending and the same short ramp. The mouth stays at the A4
+setting. This cross-note experiment uses a 24 kHz control clock by default.
+The Iowa buttons on the analysis page play separate recordings of the
+same pitches. Their timing and dynamics are independent of the simulation.
+
+Use `--flute-motion` with `--gas-packs` to hear the A4 segment of
+[the same scale](https://www.dalembert.upmc.fr/lelam/Publications/Theses/these-patricio-de-la-cuadra.pdf#page=77).
+From 0.279 to 0.698 s, 18 columns play once at the figure's 43 Hz pace.
+First compare moving breath against 478 Pa with the lips still. Then
+compare moving and fixed lips on the same changing breath. The lip
+distance and opening area each span only one pixel, about 0.21 mm and
+0.41 mm². The width comes from that area at a fixed 0.98 mm height.
+Treat the lip comparison as a sensitivity test at the figure's resolution.
+One more column returns the controls to their starting values. Both pairs
+borrow the D4 rise and A5 release described above.
+Listen through the end. Both moving takes can rise an octave as the
+pressure peaks. The pitch plot uses 43 ms windows every 10 ms without
+anchoring the octave to the whole note. It searches from 70.3 Hz
+(three periods per window). This only affects the frame measurements.
 
 Use `--flute-offset` with `--gas-packs` for a continuous turn of the jet on
 D4, G4, C5 and A5. Both sides sample the same breath at 48 kHz. At 0.40 s
@@ -152,6 +174,16 @@ note separately above the plots. The recordings keep their own timing
 and peak levels are normalized separately for listening. Without a run,
 the page offers any available recording from the family's Compare page.
 
+The octave option also plays two return pairs starting on A4 and G4.
+Both sides move to the upper note, then ease to 332 Pa from 1.55 to
+1.65 s. One extends the jet to 7.50 mm. The other moves straight to
+the original distance. After 200 ms both return to the initial settings
+by 1.95 s. Listen at the pressure dip and again at 2.05 s. Pressure and
+width are identical in each pair. The three tracks use a common 24 kHz
+clock and the same jet domain. The pressure and longer distance come
+from the player's D4. The timing is experimental. The tube keeps its
+state throughout, with no register command.
+
 Use `--flute-width` with `--gas-packs` to compare the same octave attempts
 with a fixed or changing lip opening. Both takes move pressure and distance
 together. Only the exit width along the edge varies, using the area divided
@@ -159,10 +191,19 @@ by the height read from Fig. 3.4. G narrows from 5.89 to 4.40 mm, A widens
 from 4.21 to 5.05 mm, and both return. The sheet keeps its starting height,
 so this isolates width even on G, where the figure also shows a small change
 of height. The three tracks use a common 24 kHz clock to fit the native
-control budget. Audio stays at 48 kHz. Both octave options now declare
+control budget, even with `--flute-audio-rate`. Audio stays at 48 kHz.
+Both octave options declare
 `jet_length_domain` from the same two distances for each fingering.
 Keep that row on a held or truncated control, too. Without it a longer
 gesture can change the spreading boundary even during the opening attack.
+
+The A4 start uses the A5 fingering. It begins at 478 Pa with the jet
+6.04 mm from the edge and 5.05 mm wide. Both takes keep this initial
+contraction geometry and leave 5.2742 mm of the hole open. The A5 start
+leaves 4.3065 mm open. These widths follow the cards' interpolation of
+Coltman's estimates between C4 and G6. The player's changing coverage
+was not measured. Listen for whether the note stays low before the
+first change and whether it returns after the second.
 
 For the recorder
 and the experimental whistle (`--whistle-jet`), the first breath moves

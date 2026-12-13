@@ -1,0 +1,26 @@
+# Patricio de la Cuadra (2005), Stanford dissertation, p. 59, Fig. 3.4, FA, 440 Hz.
+# https://www.dalembert.upmc.fr/lelam/Publications/Theses/these-patricio-de-la-cuadra.pdf#page=77
+# Zero-based pixels in the 1026 x 804 image. x = 82.5 + 43 t. Trim two columns each
+# end of the 3.22 to 3.71 s note as in flute-controls-delacuadra-2005-fig3-4-reads.tsv.
+# P_m uses the midpoint of the blue band. The W and S_m traces are one pixel tall.
+# P_m = (101-y) * 600/74 Pa, W = (618-y) * 10/48 mm, S_m = (746-y) * 20/48.5 mm².
+# The lip height stays at the note median. One pixel is about 8 Pa, 0.21 mm or 0.41 mm².
+column	pm_top_px	pm_bottom_px	w_px	sm_px
+223	38	52	588	734
+224	36	49	588	734
+225	36	47	589	735
+226	37	49	589	735
+227	38	50	589	735
+228	39	51	589	734
+229	41	51	589	734
+230	40	51	589	734
+231	38	50	589	734
+232	37	48	588	734
+233	35	48	588	734
+234	33	46	588	734
+235	31	43	589	734
+236	30	41	589	734
+237	29	40	589	734
+238	30	41	589	734
+239	32	42	589	734
+240	33	42	589	734

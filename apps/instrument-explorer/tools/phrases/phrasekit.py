@@ -496,14 +496,23 @@ def render_planned(pid, p):
                                  else ("the exposed strip", "the jet opening"))
                 how += (f" The sustained pitch is {note['f0_hz']:.1f} Hz with {first} "
                         f"and {held['f0_hz']:.1f} Hz with {second}.")
+        player_motion = p.get("player_motion")
         width_pair = kind == "jet-width"
-        travel = kind == "jet-length" or width_pair
+        returning = kind == "jet-length" and p.get("timing") == "return"
+        has_width = width_pair or returning or bool(player_motion)
+        travel = kind == "jet-length" or has_width
         if kind in ("breath-motion", "breath-release") or p.get("jet_offset") or travel:
             # Keep the commanded pressure separate from the microphone signal.
             extra["breath"] = {}
+            if kind == "breath-release":
+                extra["audition_notes"] = [notes[0]["note"]]
             if travel:
                 extra.update(jet_length={}, audition_notes=p.get("audition_notes", []))
-                if width_pair:
+                if player_motion:
+                    extra.update(player_motion=player_motion, jet_width={}, audition_notes=[notes[0]["note"]])
+                elif returning:
+                    extra.update(jet_width={}, timing="return")
+                elif width_pair:
                     extra["jet_width"] = {}
                 else:
                     extra["timing"] = p["timing"]
@@ -515,8 +524,8 @@ def render_planned(pid, p):
                 rows = blow.splitlines()
                 hz_control = int(rows[0].split()[1])
                 turning = p.get("jet_offset") and side == "sim"
-                count = 3 if width_pair else 2 if turning or travel else 1
-                if (bool(motion) != bool(turning or travel) or bool(width) != width_pair or rows[1:4] != [
+                count = 3 if has_width else 2 if turning or travel else 1
+                if (bool(motion) != bool(turning or travel) or bool(width) != (count == 3) or rows[1:4] != [
                         f"tracks\t{count}", "track\tblow\tblowing-pressure", "initial\tpressure-pa\t0e0"]):
                     raise ValueError(f"{pid}: unexpected pressure or jet tracks")
                 extra["breath"][side] = dict(hz=hz_control,
@@ -537,13 +546,14 @@ def render_planned(pid, p):
                         raise ValueError(f"{pid}: jet must start at the card's lip distance")
                     extra["jet_length"][side] = dict(hz=hz_control, initial=length, events=events)
                     extra["jet_length"]["band_hz"] = float(receiver[-1])
-                    if width_pair:
+                    if has_width:
                         rows = width.splitlines()
                         initial = float(rows[0].split()[2])
                         spans = [[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, rows[2:])]
                         if (initial != float(flue[1]) or [e[:2] for e in spans] != [e[:2] for e in events]
-                                or len(spans) != 2 or spans[1][2] != initial
-                                or (spans[0][2] == initial) != (side == "control")):
+                                or not spans or spans[-1][2] != initial):
+                            raise ValueError(f"{pid}: expected aligned lip tracks returning to their initial width")
+                        if width_pair and (len(spans) != 2 or (spans[0][2] == initial) != (side == "control")):
                             raise ValueError(f"{pid}: expected a width excursion and a fixed control")
                         extra["jet_width"][side] = dict(hz=hz_control, initial=initial, events=spans)
                 else:
@@ -551,9 +561,35 @@ def render_planned(pid, p):
                         raise ValueError(f"{pid}: expected zero initial tilt")
                     extra["jet_offset"] = dict(hz=hz_control, height_m=height, length_m=length, offset_m=offset,
                         band_hz=float(receiver[-1]), events=events)
-            if (travel or p.get("jet_offset")) and extra["breath"]["sim"] != extra["breath"]["control"]:
+            if player_motion:
+                # A scale fragment can contain many small movements without
+                # either octave shift. Match the clock and the played interval.
+                breaths = extra["breath"]
+                if (breaths["sim"] == breaths["control"]) != (player_motion == "lips"):
+                    raise ValueError(f"{pid}: pressure must agree only on the lip comparison")
+                for side in ("sim", "control"):
+                    ramps = breaths[side]["events"][12:-4]
+                    for key in ("jet_length", "jet_width"):
+                        command = extra[key][side]
+                        events = command["events"]
+                        moves = any(e[2] != command["initial"] for e in events)
+                        if ([e[:2] for e in events] != [e[:2] for e in ramps]
+                                or moves != (side == "sim" and player_motion == "lips")):
+                            raise ValueError(f"{pid}: expected aligned player readings and a fixed lip control")
+                change = ramps[0][0]
+            elif (travel or p.get("jet_offset")) and extra["breath"]["sim"] != extra["breath"]["control"]:
                 raise ValueError(f"{pid}: jet comparison changed the breath")
-            if travel:
+            elif returning:
+                a, b = (extra["jet_length"][side]["events"] for side in ("sim", "control"))
+                ramps = extra["breath"]["sim"]["events"][-4:-1]
+                start = extra["jet_length"]["sim"]["initial"]
+                if (extra["jet_width"]["sim"] != extra["jet_width"]["control"]
+                        or len(a) != 3 or len(b) != 3 or a[0] != b[0] or a[2] != b[2]
+                        or a[1][:2] != b[1][:2] or [e[:2] for e in a] != [e[:2] for e in ramps]
+                        or not (a[1][2] > start == b[1][2] == a[2][2])):
+                    raise ValueError(f"{pid}: expected only the return distance to change")
+                change = a[1][0]
+            elif travel:
                 together, shifted = (extra["jet_length"][s] for s in ("sim", "control"))
                 lag = 0.0 if width_pair else {"early": -0.2, "late": 0.2}[p["timing"]]
                 a, b = together["events"], shifted["events"]

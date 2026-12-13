@@ -35,10 +35,12 @@ export function renderKind(p) {
 export function simulationLabel(p) {
   if (p.kind === 'microphone') return 'Off axis';
   if (p.kind === 'jet-drive') return 'Profile';
-  if (p.kind === 'jet-length') return 'Together';
+  if (p.kind === 'jet-length') return p.timing === 'return' ? 'Longer jet' : 'Together';
   if (p.kind === 'jet-width') return 'Width varies';
   if (p.kind === 'mouth-loss') return 'Exposed strip';
-  if (p.kind === 'breath-release') return 'Player trace';
+  if (p.kind === 'breath-release') return 'Long release';
+  if (p.player_motion === 'lips') return 'Moving lips';
+  if (p.player_motion === 'pressure') return 'Moving breath';
   if (p.kind === 'breath-motion') return 'Moving';
   if (p.piano?.controlBoard) return 'Supplied';
   if (p.bow_motion) return 'Bow trace';
@@ -56,10 +58,12 @@ export function comparisonSource(p) {
   if (!rel) return null;
   if (p.kind === 'microphone') return { rel, label: 'Overhead', side: 'sim' };
   if (p.kind === 'jet-drive') return { rel, label: 'Lumped', side: 'sim' };
+  if (p.kind === 'jet-length' && p.timing === 'return') return { rel, label: 'Direct return', side: 'sim' };
   if (p.kind === 'jet-length') return { rel, label: p.timing === 'early' ? 'Lips early' : 'Lips late', side: 'sim' };
   if (p.kind === 'jet-width') return { rel, label: 'Fixed width', side: 'sim' };
   if (p.kind === 'mouth-loss') return { rel, label: 'Jet opening', side: 'sim' };
   if (p.kind === 'breath-release') return { rel, label: 'Short ramp', side: 'sim' };
+  if (p.player_motion === 'lips') return { rel, label: 'Fixed lips', side: 'sim' };
   if (p.kind === 'breath-motion') return { rel, label: 'Steady', side: 'sim' };
   if (p.piano?.controlBoard) return { rel, label: 'Built-in', side: 'sim' };
   if (p.kind === 'sostenuto') return { rel, label: 'Pedal up', side: 'sim' };
@@ -74,13 +78,16 @@ export function comparisonSource(p) {
 }
 
 export function compareHistory(p) {
+  if (p.kind === 'jet-length' && p.timing === 'return') return 'Switch with 1 and 2 just before the pressure dip at 1.55 seconds. Listen for the lower note after the lips return to the same position.';
   if (p.kind === 'jet-width') return 'Switch with 1 and 2 at one gain. Listen for a change in tone or register as the lip opening widens or narrows. The spectrogram follows the changing width.';
   if (p.kind === 'jet-length') return 'Switch with 1 and 2 at one gain. Listen for the octave change and whether the first pitch returns when the player comes back to the same breath and lip position. The spectrogram follows Together.';
   if (p.jet_offset) return 'Switch jets with 1 and 2. Compare the sound at 0.7 s, when the moving jet points outside, and 1.3 s, when it points just inside. Both play at one gain.';
   if (p.kind === 'microphone') return 'Use 1 and 2 to switch microphones at a shared gain. Listen for changes in brightness and volume as sound from the openings adds or cancels. The spectrogram follows the off-axis microphone.';
   if (p.kind === 'jet-drive') return 'Use 1 and 2 to switch jet models at the same gain. Listen to the attack and upper harmonics. The spectrogram follows the integrated profile.';
   if (p.kind === 'mouth-loss') return 'Use 1 and 2 to switch between openings at the same gain. Listen for a change of register as the note starts. The spectrogram follows the exposed strip.';
-  if (p.kind === 'breath-release') return 'Switch with 1 and 2 just before one second. Listen for the last change of pitch and the air left in the sound as the player stops.';
+  if (p.kind === 'breath-release') return 'Switch with 1 and 2 just before the pressure falls. Listen for the last change of pitch and the air left in the sound as the player stops.';
+  if (p.player_motion === 'lips') return 'Switch with 1 and 2 from 0.28 to 0.70 seconds. Listen for a change in tone as the lips move at the same breath pressure in both takes.';
+  if (p.player_motion === 'pressure') return 'Switch with 1 and 2 from 0.28 to 0.70 seconds. Listen for the response to the rise in pressure near the end of the note.';
   if (p.kind === 'breath-motion') return 'Switch with 1 and 2 during the held note. Listen for changes in pitch and brightness as the breath varies. Both clips share one gain. The spectrogram follows the moving breath.';
   if (p.piano?.controlBoard) return 'Use 1 and 2 to switch soundboards during the same scale. Listen for changes in attack and decay from note to note. The spectrogram and note table follow the supplied board.';
   if (p.bow_motion) return 'Use 1 and 2 to switch between two simulations at the same gain. Listen from 0.3 s for changes in the swell. The spectrogram follows the first run.';
