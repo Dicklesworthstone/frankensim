@@ -44,6 +44,7 @@ fs-qty = { path = "../fs-qty" }
 fs-rep-mesh = { path = "../fs-rep-mesh" }
 fs-solver = { path = "../fs-solver" }
 fs-sparse = { path = "../fs-sparse" }
+fs-symmetry = { path = "../fs-symmetry" }
 
 [dev-dependencies]
 # The execution context of the composition contract's conformance kit.

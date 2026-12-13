@@ -184,10 +184,10 @@ pub struct SpatialMagneticControls {
     pub energy_tolerance_j: f64,
 }
 
-struct Face {
-    cells: Vec<usize>,
-    area_m2: f64,
-    outward_normal: [f64; 3], // outward from cells[0]
+pub(crate) struct Face {
+    pub(crate) cells: Vec<usize>,
+    pub(crate) area_m2: f64,
+    pub(crate) outward_normal: [f64; 3], // outward from cells[0]
 }
 struct Diagonal(Vec<f64>);
 impl Precond for Diagonal {
@@ -208,7 +208,7 @@ pub struct SpatialMagnetostatics {
     magnetic_laws: Vec<SpatialMagneticLaw>,
     permeability: Vec<SpatialPermeability>,
     remanence_t: Vec<[f64; 3]>,
-    faces: Vec<Face>,
+    pub(crate) faces: Vec<Face>,
     components: Vec<usize>,
     stiffness: Csr,
     remanence_load_wb: Vec<f64>,
@@ -227,7 +227,7 @@ pub(crate) struct SpatialGeometry {
     mesh: TetComplex,
     positions_m: Vec<[f64; 3]>,
     geometry: ElementGeometry,
-    faces: Vec<Face>,
+    pub(crate) faces: Vec<Face>,
     components: Vec<usize>,
 }
 

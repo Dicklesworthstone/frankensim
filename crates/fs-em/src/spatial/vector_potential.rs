@@ -23,6 +23,8 @@
 //! Coulomb saddle/HX/higher-order discretization or TEAM qualification.
 //! Weak-form reference: https://mfem.org/tesla-notes/ .
 
+/// Gauged 3-D `H(curl)` magnetostatics: deterministic tree-cotree, Coulomb saddle (`BlockOperator2` + `PminresState` + HX), HX-regularized SPD/FGMRES, and cohomology constraints.
+pub mod gauged;
 pub mod induction;
 pub mod nonlinear;
 /// Distributed 3D winding inductance and the original native circuit dynamics.

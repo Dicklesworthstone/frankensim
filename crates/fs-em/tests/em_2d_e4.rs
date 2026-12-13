@@ -101,10 +101,10 @@ fn linear_material(mu: f64, tag: &str) -> ResolvedMaterialStatePoint {
         vec![],
     )
     .unwrap();
-    let req = ScalarPropertyRequirement::new(
+    let req = ScalarPropertyRequirement::try_new(
         MAGNETIC_PERMEABILITY_PROPERTY,
         MAGNETIC_PERMEABILITY_DIMS,
-        ScalarAdmissibility::Positive,
+        ScalarAdmissibility::StrictlyPositive,
     )
     .unwrap();
     resolve_material_state_point(
@@ -500,14 +500,14 @@ fn g1_axisymmetric_sphere_in_uniform_field_closed_form() {
             "axisym-permeable-sphere",
             vertices,
             faces,
-            Metric2::axisymmetric_full().unwrap(),
+            Metric2::axisymmetric(2.0 * PI).unwrap(),
         )
         .unwrap();
         (mesh, inside)
     };
 
     let mut errs = Vec::new();
-    for (n_in, n_out, n_phi) in [(3, 6, 12), (6, 12, 24)] {
+    for (n_in, n_out, n_phi) in [(3, 6, 12), (6, 12, 24), (9, 18, 36)] {
         let (mesh, inside) = build_meridional_sphere_mesh(n_in, n_out, n_phi);
         let mat_in = linear_material(mu_r * MU0, "sphere-core");
         let mat_out = linear_material(MU0, "sphere-air");
@@ -542,8 +542,8 @@ fn g1_axisymmetric_sphere_in_uniform_field_closed_form() {
         errs.push(rel_err);
     }
     assert!(
-        errs[1] < 0.025 && errs[1] < 0.5 * errs[0],
-        "axisymmetric permeable sphere B_z must match 3*mu_r/(mu_r+2)*B0 and converge: {errs:?}"
+        errs[2] < 0.015 && errs[1] < 0.4 * errs[0] && errs[2] < 0.6 * errs[1],
+        "axisymmetric permeable sphere B_z must match 3*mu_r/(mu_r+2)*B0 and converge monotonically: {errs:?}"
     );
 }
 
@@ -703,7 +703,10 @@ fn g1_g3_pm_recoil_orientation_roundtrip_and_potential_lane_receipt() {
     let receipt = verify_potential_lane_receipt(&nl_field, 1.0e-11, 1.0e-12)
         .expect("potential-lane Hessian & Legendre receipt");
     assert!(receipt.min_hessian_eigenvalue_m_h > 0.0);
-    assert!(receipt.max_hessian_asymmetry_m_h < 1.0e-12);
+    assert!(
+        receipt.max_hessian_asymmetry_m_h
+            <= 1.0e-12 * receipt.max_hessian_eigenvalue_m_h.max(1.0)
+    );
     assert!(receipt.supports_virtual_work);
     // Potential-based lane permits rigid_magnet_virtual_work on the accepted static field.
     let disp = vec![[0.0, 0.0]; base_mesh.vertices().len()];

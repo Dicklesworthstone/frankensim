@@ -29,8 +29,7 @@ use fs_feec::{
     formulation::{
         BoundaryGaugeKind, BoundaryGaugeWitness, CommutingProjectionWitness, CompactnessWitness,
         ExactSequenceWitness, FormulationCertificate, FormulationError, FormulationProofLane,
-        MaterialLawWitness, QoiConvergenceWitness, QuadratureWitness, StabilityWitness,
-        estimate_spd_coercivity,
+        MaterialLawWitness, QoiConvergenceWitness, QuadratureWitness, estimate_spd_coercivity,
     },
     orientation::{OrientationContract, verify_stokes_trace_2d},
     weighted::{WeightedAssemblyLimits, WeightedError},
@@ -238,9 +237,10 @@ pub fn verify_potential_lane_receipt(
             let ux = induced_b[0] / b_mag;
             let uy = induced_b[1] / b_mag;
             let d = diff - nu;
+            let off = d * (ux * uy);
             [
-                [nu + d * ux * ux, d * ux * uy],
-                [d * uy * ux, nu + d * uy * uy],
+                [nu + d * ux * ux, off],
+                [off, nu + d * uy * uy],
             ]
         };
         let asym = (j[0][1] - j[1][0]).abs();

@@ -116,7 +116,7 @@ type Result<T> = core::result::Result<T, SpatialNonlinearError>;
 /// Immutable original geometry and physical laws; Newton rebuilds only their
 /// changing material tangent Hodge, with one cached topological incidence.
 pub struct SpatialNonlinearMagnetostatics {
-    pub(super) geometry: SpatialGeometry,
+    pub(crate) geometry: SpatialGeometry,
     pub(super) materials: Vec<SpatialNonlinearMaterial>,
     linear_permeability_h_m: Vec<Option<f64>>,
     incidence: Csr,

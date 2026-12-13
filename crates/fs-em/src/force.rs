@@ -24,6 +24,9 @@
 
 use fs_ga::Wrench;
 
+/// Declared force-claim conventions, dual-method cross-checks, guaranteed functional enclosures,
+/// demagnetization margin audits, and exact discrete shape-derivative adjoints.
+pub mod audit;
 pub(crate) mod contour;
 mod induction;
 pub(crate) mod shape;
@@ -31,7 +34,11 @@ mod virtual_work;
 use contour::ContourError;
 
 use crate::{
-    planar::{MagneticError, PlanarField, poll},
+    planar::{
+        MagneticError, PlanarField,
+        nonlinear::{IsotropicMagneticMaterial, NonlinearMagneticError, PlanarNonlinearField},
+        poll,
+    },
     transfer::PlanarFrame,
 };
 
@@ -130,6 +137,70 @@ impl PlanarField<'_> {
         ).map_err(|error| match error {
             ContourError::Invalid(reason) => MagneticError::Invalid(reason),
             ContourError::Cancelled => MagneticError::Cancelled,
+        })
+    }
+}
+
+impl PlanarNonlinearField<'_> {
+    /// Integrate the net magnetic Maxwell-stress wrench on an enclosed nonlinear/recoil
+    /// region through a strictly interior, current-free, homogeneous induced-linear collar.
+    ///
+    /// Nonlinear cores and bounded recoil magnets may lie inside `enclosed_cells`; every
+    /// contour edge must have two incident `IsotropicMagneticMaterial::Linear` cells bound
+    /// to the exact same resolved material snapshot with zero impressed current.
+    pub fn maxwell_wrench(
+        &self,
+        enclosed_cells: &[usize],
+        frame: &PlanarFrame,
+        moment_origin_m: [f64; 3],
+        limits: MaxwellForceLimits,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Wrench, NonlinearMagneticError> {
+        poll(cancelled)?;
+        let currents = self
+            .impressed_current_density_a_m2()
+            .ok_or(MagneticError::Invalid(
+                "nonlinear Maxwell force requires an original static current snapshot",
+            ))?;
+        let materials = self.problem().materials();
+        let mut exterior = None;
+        contour::integrate(
+            self.problem().mesh(),
+            self.thickness_m(),
+            enclosed_cells,
+            frame,
+            moment_origin_m,
+            limits,
+            |inner, outer, _| {
+                let (
+                    IsotropicMagneticMaterial::Linear(a),
+                    IsotropicMagneticMaterial::Linear(b),
+                ) = (&materials[inner], &materials[outer])
+                else {
+                    return Err(ContourError::Invalid(
+                        "nonlinear Maxwell contour requires an induced-linear exterior without saturation or remanence",
+                    ));
+                };
+                let source = *exterior.get_or_insert(a);
+                if a != source
+                    || b != source
+                    || currents[inner] != 0.0
+                    || currents[outer] != 0.0
+                {
+                    return Err(ContourError::Invalid(
+                        "nonlinear magnetic contour needs one homogeneous current-free material on both sides",
+                    ));
+                }
+                Ok((
+                    self.magnetic_flux_density_t()[outer],
+                    self.magnetic_field_a_m()[outer],
+                ))
+            },
+            cancelled,
+        )
+        .map_err(|error| match error {
+            ContourError::Invalid(reason) => MagneticError::Invalid(reason).into(),
+            ContourError::Cancelled => MagneticError::Cancelled.into(),
         })
     }
 }

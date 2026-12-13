@@ -72,6 +72,16 @@ pub mod dielectric_component;
 /// Spatial source-bound dielectric fields and geometry-derived capacitance.
 pub mod electrostatic;
 pub mod force;
+/// Regime-bounded core-loss post-processing maps (Steinmetz / Bertotti) and non-double-counting
+/// electromagnetic-to-thermal loss ownership ledgers (`LossOwnershipReceipt`, PO-2).
+pub mod loss;
+/// Moving-conductor MQS regime monitors (A-002), PO-13 three-way power closure exports,
+/// ALE vs co-moving frame agreement, 2.5-D multislice + skew escalation ladder, and
+/// analytical moving-slab / induction-rotor / Dowell skin-proximity oracles.
+pub mod moving_conductor;
+/// Equivariant circular electromagnetic sliding interface (P1 mortar & Fourier airgap lanes,
+/// disjoint PO-9 compatibility/conservation receipts, A-005 Bloch sector admission, airgap torque).
+pub mod sliding_interface;
 /// Executable `fs_ports::Component` adapter for 2D planar induction heating coils.
 #[cfg(feature = "component")]
 pub mod induction_component;

@@ -22,6 +22,9 @@ pub mod circuit;
 /// The planar nonlinear winding owner behind the composition contract's ports.
 #[cfg(feature = "component")]
 pub mod component;
+/// Winding topology, filament vs distributed flux-linkage duality, massive-conductor
+/// Ampere periods, terminal voltage balance, and honest fixed-mesh linear VJP receipts.
+pub mod duality;
 /// Passive self/mutual storage for explicitly unresolved end-winding flux.
 pub mod end;
 /// Circuit-driven vector magnetic history with distinct pinning and Joule heat.
