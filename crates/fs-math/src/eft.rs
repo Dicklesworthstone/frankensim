@@ -156,6 +156,99 @@ pub fn fused_mul_add_emulated(a: f64, b: f64, c: f64) -> Option<f64> {
     Some(th + v)
 }
 
+/// Add a scaled vector in place, rounding each element once as in [`fused_mul_add`].
+///
+/// # Panics
+/// Panics if the slices have different lengths.
+#[inline]
+pub fn fused_axpy(a: f64, x: &[f64], y: &mut [f64]) {
+    assert_eq!(x.len(), y.len(), "fused_axpy length mismatch");
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let (x, y) = {
+        let (pairs, rest) = x.as_chunks::<2>();
+        let (outputs, tail) = y.as_chunks_mut::<2>();
+        wasm_axpy_pairs(a, pairs, outputs);
+        (rest, tail)
+    };
+    for (&b, c) in x.iter().zip(y) {
+        *c = fused_mul_add(a, b, *c);
+    }
+}
+
+// Vector form of fused_mul_add_emulated. No relaxed SIMD: a multiply followed
+// by an add may round twice. Use a conservative subset of the scalar domain
+// so nonzero products are at least 2^-800. Keep partially active pairs
+// on SIMD. Exceptional pairs take the same scalar path as the odd tail.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn wasm_axpy_pairs(a: f64, x: &[[f64; 2]], y: &mut [[f64; 2]]) {
+    use core::arch::wasm32::{
+        f64x2, f64x2_abs, f64x2_add as add, f64x2_eq, f64x2_extract_lane, f64x2_ge, f64x2_le,
+        f64x2_mul as mul, f64x2_ne, f64x2_splat as splat, f64x2_sub as sub, i64x2_add,
+        i64x2_all_true, i64x2_eq, i64x2_shr, i64x2_splat, v128_and, v128_bitselect, v128_or,
+        v128_xor,
+    };
+    const LO: f64 = f64::from_bits((1023 - 400) << 52);
+    const HI: f64 = f64::from_bits((1023 + 400) << 52);
+    let in_range = |v| {
+        let w = f64x2_abs(v);
+        v128_and(f64x2_ge(w, splat(LO)), f64x2_le(w, splat(HI)))
+    };
+    let split = |v| {
+        let t = mul(splat(134_217_729.0), v);
+        let hi = sub(t, sub(t, v));
+        (hi, sub(v, hi))
+    };
+    let sum = |u, v| {
+        let s = add(u, v);
+        let b = sub(s, u);
+        (s, add(sub(u, sub(s, b)), sub(v, b)))
+    };
+    let factor = splat(a);
+    let valid = in_range(factor);
+    let (ah, al) = split(factor);
+    for (&[x0, x1], dst) in x.iter().zip(y) {
+        let b = f64x2(x0, x1);
+        let c = f64x2(dst[0], dst[1]);
+        let b_ok = in_range(b);
+        let c_ok = in_range(c);
+        let both = v128_and(b_ok, c_ok);
+        if !i64x2_all_true(v128_and(valid, both)) {
+            let zero_b = f64x2_eq(b, splat(0.0));
+            let zero_c = f64x2_eq(c, splat(0.0));
+            let safe = v128_and(v128_or(b_ok, zero_b), v128_or(c_ok, zero_c));
+            if !i64x2_all_true(v128_and(valid, safe)) {
+                dst[0] = fused_mul_add(a, x0, dst[0]);
+                dst[1] = fused_mul_add(a, x1, dst[1]);
+                continue;
+            }
+            // A zero factor makes the product exact. With a zero addend
+            // the in-range product rounds once and cannot underflow.
+            if i64x2_all_true(v128_or(zero_b, zero_c)) {
+                let z = add(mul(factor, b), c);
+                *dst = [f64x2_extract_lane::<0>(z), f64x2_extract_lane::<1>(z)];
+                continue;
+            }
+        }
+        let (bh, bl) = split(b);
+        let p = mul(factor, b);
+        let e = add(sub(mul(ah, bh), p), mul(ah, bl));
+        let e = add(add(e, mul(al, bh)), mul(al, bl));
+        let (th, tl) = sum(c, p);
+        let (s, err) = sum(tl, e);
+        // Round to odd. A nonzero error moves an even s one bit up in
+        // magnitude for equal signs and one bit down for opposite signs.
+        let one = i64x2_splat(1);
+        let even = i64x2_eq(v128_and(s, one), i64x2_splat(0));
+        let adjust = v128_and(even, f64x2_ne(err, splat(0.0)));
+        let step = v128_or(one, i64x2_shr(v128_xor(s, err), 63));
+        let z = add(th, i64x2_add(s, v128_and(adjust, step)));
+        // The zero lane already has the right answer. An extra +0
+        // correction could turn (-0) + (-0) into +0.
+        let z = v128_bitselect(z, th, both);
+        *dst = [f64x2_extract_lane::<0>(z), f64x2_extract_lane::<1>(z)];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +344,60 @@ mod tests {
         let exponent = exponents.start() + ((bits >> 52) % span) as i64;
         let sign = (bits >> 63) << 63;
         f64::from_bits(sign | (((exponent + 1023) as u64) << 52) | (bits & ((1_u64 << 52) - 1)))
+    }
+
+    #[test]
+    fn fused_axpy_keeps_the_product_tail_just_above_a_midpoint() {
+        // a*b is 10141204801825835212138267074345 / 2^104 ulps of c,
+        // just over half. The wasm32 compiler helper rounds this triple
+        // down on the pinned toolchain, so use the exact integer result.
+        let a = f64::from_bits(0x4444_5ab1_494a_4b4e);
+        let b = f64::from_bits(0x4249_2788_b84e_1d5e);
+        let c = f64::from_bits(0x49fc_9edb_7f3a_fdc0);
+        let expected = f64::from_bits(c.to_bits() + 1);
+        let mut y = [c, -c, c];
+        fused_axpy(a, &[b, -b, b], &mut y);
+        assert_eq!(
+            y.map(f64::to_bits),
+            [expected, -expected, expected].map(f64::to_bits)
+        );
+    }
+
+    #[test]
+    fn fused_axpy_mixes_signed_zeros_with_a_rounded_product() {
+        let a = 1.0 + f64::EPSILON;
+        let b = 1.0 - f64::EPSILON;
+        for (x, c) in [(0.0, -0.0), (-0.0, -0.0), (b, -0.0), (-b, 0.0)] {
+            let input = [x, b, b, x, -0.0, x];
+            let mut y = [c, -1.0, -1.0, c, -0.0, c];
+            let expected = std::array::from_fn(|i| a.mul_add(input[i], y[i]).to_bits());
+            fused_axpy(a, &input, &mut y);
+            assert_eq!(y.map(f64::to_bits), expected);
+        }
+    }
+
+    #[test]
+    fn fused_axpy_matches_single_rounding_on_pairs_and_tail() {
+        let lo = f64::from_bits((1023 - 400) << 52);
+        let hi = f64::from_bits((1023 + 400) << 52);
+        let tiny = f64::from_bits(1);
+        let eps = f64::EPSILON;
+        let x = [1.0 - eps, -1.0 + eps, lo, -hi, tiny, 0.0, -0.0, 1.0, -1.0];
+        let initial = [-1.0, 1.0, -lo, hi, tiny, -0.0, -0.0, tiny, 1.0];
+        for a in [1.0 + eps, -1.0, lo, hi, -0.0, tiny, f64::MAX] {
+            for n in 0..=x.len() {
+                let mut y = initial;
+                fused_axpy(a, &x[..n], &mut y[..n]);
+                for i in 0..x.len() {
+                    let want = if i < n {
+                        a.mul_add(x[i], initial[i])
+                    } else {
+                        initial[i]
+                    };
+                    assert_eq!(y[i].to_bits(), want.to_bits(), "a={a:e}, n={n}, i={i}");
+                }
+            }
+        }
     }
 
     /// `fused_mul_add_emulated` (wasm32's `fused_mul_add`) is the hardware FMA bit for bit wherever
