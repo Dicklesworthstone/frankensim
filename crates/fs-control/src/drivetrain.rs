@@ -240,6 +240,77 @@ impl ComplianceLaw {
             Self::PiecewiseThreeStage { k1, k2, k3, .. } => k1.max(k2).max(k3),
         }
     }
+
+    /// Exact positive deflection `d_lim > 0` where `self.eval(d_lim).0 == limit` (`limit > 0`).
+    #[must_use]
+    pub fn deflection_at_limit(&self, limit: f64) -> f64 {
+        let lim = limit.max(0.0);
+        if lim == 0.0 {
+            return 0.0;
+        }
+        match *self {
+            Self::Cubic { k1, k3 } => {
+                let mut x = lim / k1;
+                if k3 <= 0.0 {
+                    return x;
+                }
+                while k1 * x + k3 * x * x * x > 4.0 * lim && x > 0.0 {
+                    x *= 0.5;
+                }
+                for _ in 0..12 {
+                    let x2 = x * x;
+                    let res = k1 * x + k3 * x2 * x - lim;
+                    if res.abs() <= 1.0e-15 * lim {
+                        break;
+                    }
+                    let df = k1 + 3.0 * k3 * x2;
+                    x -= res / df;
+                    if x < 0.0 {
+                        x = 0.0;
+                    }
+                }
+                x
+            }
+            Self::PiecewiseThreeStage {
+                k1,
+                k2,
+                k3,
+                theta1,
+                theta2,
+            } => {
+                let f1 = k1 * theta1;
+                if lim <= f1 {
+                    lim / k1
+                } else {
+                    let f2 = f1 + k2 * (theta2 - theta1);
+                    if lim <= f2 {
+                        theta1 + (lim - f1) / k2
+                    } else {
+                        theta2 + (lim - f2) / k3
+                    }
+                }
+            }
+        }
+    }
+
+    /// Evaluate `(force_or_torque, tangent_stiffness, stored_energy_j, elastic_capped)` with an
+    /// optional `C¹` elastic-plastic / ratcheting overload plateau at `±limit` (`dU/dd == F`
+    /// identically everywhere). Bit-identical to [`Self::eval`] whenever `|F(d)| <= limit`.
+    #[must_use]
+    pub fn eval_capped(&self, d: f64, limit: Option<f64>) -> (f64, f64, f64, bool) {
+        let (f, k, u) = self.eval(d);
+        let Some(lim) = limit else {
+            return (f, k, u, false);
+        };
+        if f.abs() <= lim {
+            return (f, k, u, false);
+        }
+        let s = if d < 0.0 { -1.0 } else { 1.0 };
+        let d_lim = self.deflection_at_limit(lim);
+        let (_, _, u_lim) = self.eval(d_lim);
+        let u_cap = u_lim + lim * (d.abs() - d_lim);
+        (s * lim, 0.0, u_cap, true)
+    }
 }
 
 /// Kinematic mapping between the joint coordinate `q_out` and the linear actuator coordinate.
@@ -1180,7 +1251,12 @@ impl PmsmMotorParams {
         let disc = b_half * b_half - a * c;
         let i_d_req = if disc >= 0.0 {
             let sd = det::sqrt(disc);
-            let i_lo_v = (-b_half - sd) / a;
+            let i_lo_v = if b_half < 0.0 && c > 0.0 {
+                // Cancellation-free Citardauq root when `-b_half > 0` and `c > 0`.
+                c / (-b_half + sd)
+            } else {
+                (-b_half - sd) / a
+            };
             let i_hi_v = if b_half > 0.0 && c > 0.0 {
                 // Cancellation-free Citardauq root for small voltage-circle excess `c`.
                 -c / (b_half + sd)
@@ -1883,6 +1959,20 @@ impl TransmissionKind {
         }
     }
 
+    /// Deflection limit `d_lim > 0` at which harmonic-drive flexspline elastic twist enters
+    /// the ratcheting plateau (freezing elastic fiber hysteresis strain during tooth slip).
+    #[must_use]
+    fn harmonic_fiber_limit_deflection(&self) -> Option<f64> {
+        match *self {
+            Self::HarmonicDrive {
+                compliance,
+                ratcheting_torque_nm: Some(lim),
+                ..
+            } => Some(compliance.deflection_at_limit(lim)),
+            _ => None,
+        }
+    }
+
     /// Effective `(efficiency_fwd, efficiency_back)` including thread angle and Capstan wrap.
     #[must_use]
     pub fn effective_efficiencies(&self) -> (f64, f64) {
@@ -2274,7 +2364,8 @@ impl TransmissionKind {
                 ratcheting_torque_nm,
                 ..
             } => {
-                let (f_el, k_el, u_el) = compliance.eval(delta);
+                let (f_el, k_el, u_el, elastic_capped) =
+                    compliance.eval_capped(delta, ratcheting_torque_nm);
                 let (hyst_f, hyst_k, hyst_u) = if hysteresis_stiffness > 0.0 {
                     let z_max = hysteresis_torque / hysteresis_stiffness;
                     let zc = hyst_z.clamp(-z_max, z_max);
@@ -2299,6 +2390,7 @@ impl TransmissionKind {
                     hyst_k,
                     hyst_u,
                     in_deadzone: false,
+                    elastic_capped,
                     overload_limit: ratcheting_torque_nm,
                     preload_motor_nm: 0.0,
                     tension_only: false,
@@ -2337,12 +2429,14 @@ impl TransmissionKind {
                         hyst_k: 0.0,
                         hyst_u: 0.0,
                         in_deadzone: true,
+                        elastic_capped: false,
                         overload_limit: peak_torque_nm,
                         preload_motor_nm: 0.0,
                         tension_only: false,
                     }
                 } else {
-                    let (f0, k0, u0) = compliance.eval(de);
+                    let (f0, k0, u0, elastic_capped) =
+                        compliance.eval_capped(de, peak_torque_nm);
                     StageMechanics {
                         f_el: f0 * ripple,
                         f0_el: f0,
@@ -2356,6 +2450,7 @@ impl TransmissionKind {
                         hyst_k: 0.0,
                         hyst_u: 0.0,
                         in_deadzone: false,
+                        elastic_capped,
                         overload_limit: peak_torque_nm,
                         preload_motor_nm: 0.0,
                         tension_only: false,
@@ -2393,17 +2488,18 @@ impl TransmissionKind {
                         hyst_k: 0.0,
                         hyst_u: 0.0,
                         in_deadzone: true,
+                        elastic_capped: false,
                         overload_limit: peak_force_n,
                         preload_motor_nm,
                         tension_only: false,
                     }
                 } else {
-                    let f_el = axial_stiffness_n_per_m * de;
-                    let u_el = 0.5 * axial_stiffness_n_per_m * de * de;
+                    let (f_el, k_el, u_el, elastic_capped) =
+                        eval_linear_capped(de, axial_stiffness_n_per_m, peak_force_n);
                     StageMechanics {
                         f_el,
                         f0_el: f_el,
-                        k_el: axial_stiffness_n_per_m,
+                        k_el,
                         u_el,
                         u0_el: u_el,
                         ripple: 1.0,
@@ -2413,6 +2509,7 @@ impl TransmissionKind {
                         hyst_k: 0.0,
                         hyst_u: 0.0,
                         in_deadzone: false,
+                        elastic_capped,
                         overload_limit: peak_force_n,
                         preload_motor_nm,
                         tension_only: false,
@@ -2441,12 +2538,14 @@ impl TransmissionKind {
                         hyst_k: 0.0,
                         hyst_u: 0.0,
                         in_deadzone: true,
+                        elastic_capped: false,
                         overload_limit: shock_torque_nm,
                         preload_motor_nm: 0.0,
                         tension_only: false,
                     }
                 } else {
-                    let (f_el, k_el, u_el) = compliance.eval(de);
+                    let (f_el, k_el, u_el, elastic_capped) =
+                        compliance.eval_capped(de, shock_torque_nm);
                     StageMechanics {
                         f_el,
                         f0_el: f_el,
@@ -2460,6 +2559,7 @@ impl TransmissionKind {
                         hyst_k: 0.0,
                         hyst_u: 0.0,
                         in_deadzone: false,
+                        elastic_capped,
                         overload_limit: shock_torque_nm,
                         preload_motor_nm: 0.0,
                         tension_only: false,
@@ -2487,17 +2587,18 @@ impl TransmissionKind {
                         hyst_k: 0.0,
                         hyst_u: 0.0,
                         in_deadzone: true,
+                        elastic_capped: false,
                         overload_limit: max_tension_n,
                         preload_motor_nm: 0.0,
                         tension_only: true,
                     }
                 } else {
-                    let f_el = spring_stiffness * delta;
-                    let u_el = 0.5 * spring_stiffness * delta * delta;
+                    let (f_el, k_el, u_el, elastic_capped) =
+                        eval_linear_capped(delta, spring_stiffness, max_tension_n);
                     StageMechanics {
                         f_el,
                         f0_el: f_el,
-                        k_el: spring_stiffness,
+                        k_el,
                         u_el,
                         u0_el: u_el,
                         ripple: 1.0,
@@ -2507,6 +2608,7 @@ impl TransmissionKind {
                         hyst_k: 0.0,
                         hyst_u: 0.0,
                         in_deadzone: false,
+                        elastic_capped,
                         overload_limit: max_tension_n,
                         preload_motor_nm: 0.0,
                         tension_only,
@@ -2583,6 +2685,7 @@ struct StageMechanics {
     hyst_k: f64,
     hyst_u: f64,
     in_deadzone: bool,
+    elastic_capped: bool,
     overload_limit: Option<f64>,
     preload_motor_nm: f64,
     tension_only: bool,
@@ -2597,10 +2700,13 @@ struct MidpointBalance {
     sm_1: StageMechanics,
     sm_mid: StageMechanics,
     z_next: f64,
+    hyst_k: f64,
     hyst_diss: f64,
     c_eff: f64,
+    f_damp_eff: f64,
     f_clamped: f64,
     clipped: bool,
+    tension_clipped: bool,
     a_mat: f64,
     res_no_fric: f64,
 }
@@ -2781,6 +2887,49 @@ fn apply_deadzone(delta: f64, half_width: f64) -> (f64, bool) {
 }
 
 #[inline]
+fn eval_linear_capped(d: f64, k: f64, limit: Option<f64>) -> (f64, f64, f64, bool) {
+    let f = k * d;
+    let u = 0.5 * k * d * d;
+    let Some(lim) = limit else {
+        return (f, k, u, false);
+    };
+    if f.abs() <= lim {
+        return (f, k, u, false);
+    }
+    let s = if d < 0.0 { -1.0 } else { 1.0 };
+    let d_lim = lim / k;
+    let u_cap = 0.5 * k * d_lim * d_lim + lim * (d.abs() - d_lim);
+    (s * lim, 0.0, u_cap, true)
+}
+
+#[inline]
+fn clamp_stage_damping(
+    f_conserv: f64,
+    f_damp_raw: f64,
+    limit: Option<f64>,
+    tension_only: bool,
+    elastic_capped: bool,
+) -> (f64, f64, bool, bool) {
+    let mut f = f_conserv + f_damp_raw;
+    let mut overload_clipped = elastic_capped;
+    let mut tension_clipped = false;
+    if tension_only && f < 0.0 {
+        f = 0.0_f64.min(f_conserv);
+        tension_clipped = true;
+    }
+    if let Some(lim) = limit {
+        if f > lim {
+            f = lim.max(f_conserv);
+            overload_clipped = true;
+        } else if f < -lim {
+            f = (-lim).min(f_conserv);
+            overload_clipped = true;
+        }
+    }
+    (f, f - f_conserv, overload_clipped, tension_clipped)
+}
+
+#[inline]
 fn clip_force(raw: f64, limit: Option<f64>, tension_only: bool) -> (f64, bool) {
     let mut f = if tension_only && raw < 0.0 { 0.0 } else { raw };
     let mut clipped = false;
@@ -2901,6 +3050,22 @@ impl DrivetrainSpec {
         Ok(())
     }
 
+    /// Returns `true` when this drivetrain drives a direct linear/prismatic output coordinate
+    /// (`[m]`, `[m/s]`, `[N]`), i.e. a direct-coupled planetary roller/ball screw without a
+    /// revolute crank-slider linkage. Note that `SeriesElasticTendon { linkage: Direct, .. }`
+    /// also covers rotary SEA torque springs (`pulley_radius_m == 1.0`) and therefore stays
+    /// rotary unless explicitly wrapped as linear.
+    #[must_use]
+    pub const fn is_linear_output(&self) -> bool {
+        matches!(
+            self.transmission,
+            TransmissionKind::RollerOrBallScrew {
+                linkage: LinkageKinematics::Direct,
+                ..
+            }
+        )
+    }
+
     /// Configuration-dependent reflected rotor inertia on the output joint
     /// `J_ref(q) = J_m * (N * r(q))²` (`[kg·m²]` for rotary joints, `[kg]` for direct linear).
     pub fn reflected_inertia_at(&self, q_out: f64) -> Result<f64, ControlError> {
@@ -2944,10 +3109,20 @@ impl DrivetrainSpec {
         let sm = self
             .transmission
             .eval_stage_mechanics(delta, state.motor_pos_rad, state.hysteresis_z);
-        let f_raw = sm.f_el + sm.hyst_f + sm.c_eff * ddelta;
-        let (f_trans, clipped) = clip_force(f_raw, sm.overload_limit, sm.tension_only);
+        let f_conserv = if sm.elastic_capped {
+            sm.f_el
+        } else {
+            sm.f_el + sm.hyst_f
+        };
+        let (f_trans, _, overload_clipped, tension_clipped) = clamp_stage_damping(
+            f_conserv,
+            sm.c_eff * ddelta,
+            sm.overload_limit,
+            sm.tension_only,
+            sm.elastic_capped,
+        );
         let r2 = r * r;
-        let (k_out, d_out) = if sm.in_deadzone || clipped {
+        let (k_out, d_out) = if sm.in_deadzone || overload_clipped || tension_clipped {
             (0.0, 0.0)
         } else {
             ((sm.k_el + sm.hyst_k) * r2, sm.c_eff * r2)
@@ -2962,8 +3137,8 @@ impl DrivetrainSpec {
             output_tangent_damping: d_out,
             elastic_stored_j: sm.u_el,
             hysteresis_stored_j: sm.hyst_u,
-            in_backlash_or_slack: sm.in_deadzone,
-            ratcheting_or_overload_clipped: clipped,
+            in_backlash_or_slack: sm.in_deadzone || tension_clipped,
+            ratcheting_or_overload_clipped: overload_clipped,
         })
     }
 
@@ -3500,18 +3675,44 @@ impl DrivetrainSpec {
             };
 
             // Coupled exact-exponential Dahl hysteresis force & saturation-aware tangent.
-            let (z_next, z_avg, hyst_k, hyst_diss) =
-                eval_dahl_substep(cur.hysteresis_z, ddelta_mid, h, dahl_sigma, dahl_tau);
-            let f_hyst = dahl_sigma * z_avg;
+            // During harmonic-drive ratcheting (`|delta| > d_lim`), elastic fiber strain freezes
+            // at `±d_lim` while teeth slip so Dahl hysteresis stays strictly energy-conserving.
+            let (ddelta_fib_mid, fiber_ratio) =
+                if let Some(d_lim) = self.transmission.harmonic_fiber_limit_deflection() {
+                    let df0 = delta_0.clamp(-d_lim, d_lim);
+                    let df1 = delta_1.clamp(-d_lim, d_lim);
+                    let df_step = df1 - df0;
+                    let ratio_f = if ddelta_step.abs() > MIN_REG_EPS {
+                        (df_step / ddelta_step).clamp(0.0, 1.0)
+                    } else if delta_mid.abs() >= d_lim {
+                        0.0
+                    } else {
+                        1.0
+                    };
+                    (df_step / h, ratio_f)
+                } else {
+                    (ddelta_mid, 1.0)
+                };
+            let (z_next, z_avg, hyst_k_raw, hyst_diss) =
+                eval_dahl_substep(cur.hysteresis_z, ddelta_fib_mid, h, dahl_sigma, dahl_tau);
+            let f_hyst = fiber_ratio * (dahl_sigma * z_avg);
+            let hyst_k = fiber_ratio * fiber_ratio * hyst_k_raw;
             let c_eff = if sm_mid.in_deadzone && !sm_1.in_deadzone {
                 0.5 * sm_1.c_eff
             } else {
                 sm_mid.c_eff
             };
-            let f_raw = f_el_dg + f_hyst + c_eff * ddelta_mid;
-            let (f_clamped, clipped) = clip_force(f_raw, sm_mid.overload_limit, sm_mid.tension_only);
+            let f_conserv = f_el_dg + f_hyst;
+            let elastic_capped = sm_0.elastic_capped || sm_1.elastic_capped || sm_mid.elastic_capped;
+            let (f_clamped, f_damp_eff, clipped, tension_clipped) = clamp_stage_damping(
+                f_conserv,
+                c_eff * ddelta_mid,
+                sm_mid.overload_limit,
+                sm_mid.tension_only,
+                elastic_capped,
+            );
 
-            let (k_imp, c_imp) = if clipped {
+            let (k_imp, c_imp) = if clipped || tension_clipped {
                 (0.0, 0.0)
             } else if sm_mid.in_deadzone && sm_1.in_deadzone {
                 (hyst_k, 0.0)
@@ -3536,10 +3737,13 @@ impl DrivetrainSpec {
                 sm_1,
                 sm_mid,
                 z_next,
+                hyst_k,
                 hyst_diss,
                 c_eff,
+                f_damp_eff,
                 f_clamped,
                 clipped,
+                tension_clipped,
                 a_mat,
                 res_no_fric,
             }
@@ -3697,13 +3901,15 @@ impl DrivetrainSpec {
         }
         let tau_out_sub = r_sec * bal_final.f_clamped;
         let r_sec2 = r_sec * r_sec;
-        if !(sm_0.in_deadzone && bal_final.sm_1.in_deadzone) {
+        if !(sm_0.in_deadzone && bal_final.sm_1.in_deadzone)
+            && !(bal_final.clipped || bal_final.tension_clipped)
+        {
             let k_sub_stage = if bal_final.sm_mid.in_deadzone {
                 0.5 * bal_final.sm_1.k_el
             } else {
                 bal_final.sm_mid.k_el
             };
-            acc.sum_k_out_dt += (k_sub_stage + dahl_sigma) * r_sec2 * h;
+            acc.sum_k_out_dt += (k_sub_stage + bal_final.hyst_k) * r_sec2 * h;
             acc.sum_d_out_dt += bal_final.c_eff * r_sec2 * h;
         }
 
@@ -3733,7 +3939,7 @@ impl DrivetrainSpec {
         let dry_power = (tau_fric_applied * omega_avg).max(0.0);
         let p_core = dry_power * iron_share + self.motor.eddy_loss_nms_rad * omega_avg * omega_avg;
         let p_fric_mech = dry_power * (1.0 - iron_share) + b_grease * omega_avg * omega_avg;
-        let p_struct_damp = bal_final.c_eff * bal_final.ddelta_mid * bal_final.ddelta_mid;
+        let p_struct_damp = (bal_final.f_damp_eff * bal_final.ddelta_mid).max(0.0);
 
         // 5. Cancellation-free exact exponential lumped winding thermal update.
         let (temp_next, dtemp_sub) = if self.motor.r_th_k_per_w > 0.0 {
@@ -4207,6 +4413,217 @@ impl DrivetrainSpec {
         }
     }
 
+    /// Unitree G1 shoulder, elbow, wrist-roll, waist-roll/pitch, and ankle-pitch/roll actuator,
+    /// the 5020 motor behind its 16:1 two-stage planetary train (`(1 + 46/18) * (1 + 56/16) = 16`):
+    /// 25 N·m, 37 rad/s, reflected inertia 0.003609725 kg·m² per motor.
+    ///
+    /// Published (Unitree's motor table as carried by `mjlab`'s `g1_constants.py` and
+    /// `fs_mbd::robot_models::unitree_g1_29dof`): both stage ratios, the inertias of the three
+    /// rotating stages `(0.139e-4, 0.017e-4, 0.169e-4)`, effort limit `25 N·m`, and speed limit
+    /// `37 rad/s`. Note: G1 ankle and waist pitch/roll axes couple two parallel 5020 motors via
+    /// closed-chain linkages for 50 N·m combined axis torque (see
+    /// [`DifferentialDrivetrainPair::unitree_g1_parallel_ankle_pair`] and
+    /// [`DifferentialDrivetrainPair::unitree_g1_parallel_waist_pair`]); this preset models one
+    /// 5020 unit.
+    ///
+    /// Derived: `K_t = K_e` puts the no-load speed on a 48 V bus at `37 rad/s`, and `peak_current_a`
+    /// reaches `25 N·m` through the assumed gear efficiency and magnetic saturation.
+    ///
+    /// Not published, assumed here for a frameless motor of this class: phase resistance,
+    /// inductance, saturation scale, cogging, friction, gear efficiency, compliance, backlash,
+    /// and lumped thermal path (`continuous_current_a` follows from the assumed thermal path and
+    /// is an estimate of the class, not a rating by Unitree).
+    #[must_use]
+    pub fn unitree_g1_5020_class() -> Self {
+        // (1 + 46/18) * (1 + 56/16) = (32/9) * (9/2) = 16.0; armature 0.003609725 kg·m².
+        let ratio = (1.0 + 46.0 / 18.0) * (1.0 + 56.0 / 16.0);
+        let joint_inertia_kg_m2 = 0.003_609_725;
+        Self {
+            motor: PmsmMotorParams {
+                rotor_inertia_kg_m2: joint_inertia_kg_m2 / (ratio * ratio),
+                torque_constant_nm_per_a: 0.081,
+                back_emf_v_s_per_rad: 0.081,
+                phase_resistance_ohm: 0.36,
+                q_inductance_h: 1.8e-4,
+                d_inductance_h: 0.0,
+                pole_pairs: 14.0,
+                bus_voltage_v: 48.0,
+                peak_current_a: 23.8,
+                continuous_current_a: 7.5,
+                magnetic_saturation_current_a: 45.0,
+                current_loop_bandwidth_hz: 1_500.0,
+                max_field_weakening_current_a: 0.0,
+                iron_loss_nm: 0.005,
+                eddy_loss_nms_rad: 8.0e-6,
+                cogging: [
+                    CoggingHarmonic {
+                        order: 28.0,
+                        amplitude_nm: 0.006,
+                        phase_rad: 0.0,
+                    },
+                    CoggingHarmonic::default(),
+                ],
+                cogging_count: 1,
+                copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
+                t_ref_k: KELVIN_AT_20C,
+                r_th_k_per_w: 2.4,
+                c_th_j_per_k: 85.0,
+                t_amb_k: KELVIN_AT_25C,
+                t_derate_start_k: 368.15, // 95 °C
+                t_shutdown_k: 403.15,     // 130 °C
+                gear_heat_fraction: 0.25,
+            },
+            friction: MotorFrictionParams {
+                coulomb_nm: 0.006,
+                static_nm: 0.009,
+                stribeck_vel_rad_s: 3.0,
+                viscous_nms_rad: 2.0e-5,
+                grease_temp_beta_per_k: 0.008,
+                t_ref_k: KELVIN_AT_25C,
+            },
+            transmission: TransmissionKind::PlanetaryQdd {
+                ratio,
+                compliance: ComplianceLaw::Cubic {
+                    k1: 6_500.0,
+                    k3: 0.0,
+                },
+                structural_damping: 0.9,
+                backlash_half_rad: 0.0012,
+                efficiency_fwd: 0.92,
+                efficiency_back: 0.89,
+                mesh_ripple_order: 18.0,
+                mesh_ripple_fraction: 0.015,
+                peak_torque_nm: Some(25.0),
+            },
+            holding_brake_torque_nm: 0.0,
+            motor_encoder_bits: 0,
+            output_encoder_bits: 0,
+            max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
+        }
+    }
+
+    /// Unitree G1 wrist-pitch and wrist-yaw actuator, the 4010 motor behind its 25:1 two-stage
+    /// planetary train (`5 x 5`): 5 N·m, 22 rad/s, reflected inertia 0.00425 kg·m².
+    ///
+    /// Published (Unitree's motor table as carried by `mjlab`'s `g1_constants.py` and
+    /// `fs_mbd::robot_models::unitree_g1_29dof`): both stage ratios `(5, 5)`, rotor inertia
+    /// `0.068e-4 kg·m²`, effort limit `5 N·m`, and speed limit `22 rad/s`.
+    ///
+    /// Derived: `K_t = K_e` puts the no-load speed on a 48 V bus at `22 rad/s`, and `peak_current_a`
+    /// reaches `5 N·m` through the assumed gear efficiency and magnetic saturation.
+    ///
+    /// Not published, assumed here for a compact frameless motor of this class: phase resistance,
+    /// inductance, saturation scale, cogging, friction, gear efficiency, compliance, backlash,
+    /// and lumped thermal path (`continuous_current_a` follows from the assumed thermal path and
+    /// is an estimate of the class, not a rating by Unitree).
+    #[must_use]
+    pub fn unitree_g1_4010_class() -> Self {
+        let ratio = 25.0;
+        let joint_inertia_kg_m2 = 0.004_25;
+        Self {
+            motor: PmsmMotorParams {
+                rotor_inertia_kg_m2: joint_inertia_kg_m2 / (ratio * ratio),
+                torque_constant_nm_per_a: 0.087,
+                back_emf_v_s_per_rad: 0.087,
+                phase_resistance_ohm: 1.6,
+                q_inductance_h: 2.8e-4,
+                d_inductance_h: 0.0,
+                pole_pairs: 12.0,
+                bus_voltage_v: 48.0,
+                peak_current_a: 2.84,
+                continuous_current_a: 2.2,
+                magnetic_saturation_current_a: 6.0,
+                current_loop_bandwidth_hz: 1_800.0,
+                max_field_weakening_current_a: 0.0,
+                iron_loss_nm: 0.0015,
+                eddy_loss_nms_rad: 2.5e-6,
+                cogging: [
+                    CoggingHarmonic {
+                        order: 24.0,
+                        amplitude_nm: 0.002,
+                        phase_rad: 0.0,
+                    },
+                    CoggingHarmonic::default(),
+                ],
+                cogging_count: 1,
+                copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
+                t_ref_k: KELVIN_AT_20C,
+                r_th_k_per_w: 5.5,
+                c_th_j_per_k: 32.0,
+                t_amb_k: KELVIN_AT_25C,
+                t_derate_start_k: 368.15, // 95 °C
+                t_shutdown_k: 403.15,     // 130 °C
+                gear_heat_fraction: 0.25,
+            },
+            friction: MotorFrictionParams {
+                coulomb_nm: 0.0015,
+                static_nm: 0.0024,
+                stribeck_vel_rad_s: 3.5,
+                viscous_nms_rad: 5.0e-6,
+                grease_temp_beta_per_k: 0.008,
+                t_ref_k: KELVIN_AT_25C,
+            },
+            transmission: TransmissionKind::PlanetaryQdd {
+                ratio,
+                compliance: ComplianceLaw::Cubic {
+                    k1: 1_800.0,
+                    k3: 0.0,
+                },
+                structural_damping: 0.3,
+                backlash_half_rad: 0.0015,
+                efficiency_fwd: 0.90,
+                efficiency_back: 0.86,
+                mesh_ripple_order: 15.0,
+                mesh_ripple_fraction: 0.015,
+                peak_torque_nm: Some(5.0),
+            },
+            holding_brake_torque_nm: 0.0,
+            motor_encoder_bits: 0,
+            output_encoder_bits: 0,
+            max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
+        }
+    }
+
+    /// Map any canonical Unitree G1 29-DoF joint name (`fs_mbd::robot_models::unitree_g1_29dof`)
+    /// to its published motor class (`7520_22`, `7520_14`, `5020`, or `4010`).
+    #[must_use]
+    pub fn for_unitree_g1_joint(joint_name: &str) -> Option<Self> {
+        match joint_name.trim() {
+            "left_knee_joint"
+            | "right_knee_joint"
+            | "left_hip_roll_joint"
+            | "right_hip_roll_joint" => Some(Self::unitree_g1_7520_22_class()),
+            "left_hip_pitch_joint"
+            | "right_hip_pitch_joint"
+            | "left_hip_yaw_joint"
+            | "right_hip_yaw_joint"
+            | "waist_yaw_joint" => Some(Self::unitree_g1_7520_14_class()),
+            "left_ankle_pitch_joint"
+            | "right_ankle_pitch_joint"
+            | "left_ankle_roll_joint"
+            | "right_ankle_roll_joint"
+            | "waist_roll_joint"
+            | "waist_pitch_joint"
+            | "left_shoulder_pitch_joint"
+            | "right_shoulder_pitch_joint"
+            | "left_shoulder_roll_joint"
+            | "right_shoulder_roll_joint"
+            | "left_shoulder_yaw_joint"
+            | "right_shoulder_yaw_joint"
+            | "left_elbow_joint"
+            | "right_elbow_joint"
+            | "left_wrist_roll_joint"
+            | "right_wrist_roll_joint" => Some(Self::unitree_g1_5020_class()),
+            "left_wrist_pitch_joint"
+            | "right_wrist_pitch_joint"
+            | "left_wrist_yaw_joint"
+            | "right_wrist_yaw_joint" => Some(Self::unitree_g1_4010_class()),
+            _ => None,
+        }
+    }
+
     /// Representative Unitree Go2 / A1-class compact quadruped QDD hip/thigh actuator
     /// (`N = 6.33`, 28.8 V bus, ~45 N·m peak torque, 96%/94% bidirectional efficiency,
     /// `< 0.2 N·m` unpowered backdrive torque).
@@ -4663,7 +5080,7 @@ impl DrivetrainSpec {
     }
 
     /// Canonical name of every preset [`Self::from_preset_name`] builds.
-    pub const PRESET_NAMES: [&'static str; 13] = [
+    pub const PRESET_NAMES: [&'static str; 15] = [
         "harmonic_csf_20_100",
         "kuka_iiwa_harmonic_j1",
         "optimus_rotary_shoulder",
@@ -4671,6 +5088,8 @@ impl DrivetrainSpec {
         "optimus_linear_ankle",
         "unitree_g1_7520_22",
         "unitree_g1_7520_14",
+        "unitree_g1_5020",
+        "unitree_g1_4010",
         "unitree_g1_qdd_knee",
         "unitree_go2_qdd_hip",
         "unitree_h1_m107_ipm_knee",
@@ -4688,6 +5107,7 @@ impl DrivetrainSpec {
     /// - `"optimus_linear_knee"`
     /// - `"optimus_linear_ankle"` / `"optimus_linear_forearm"`
     /// - `"unitree_g1_7520_22"` (knee, hip roll) / `"unitree_g1_7520_14"` (hip pitch/yaw, waist yaw)
+    /// - `"unitree_g1_5020"` (shoulders, elbows, wrist roll, waist roll/pitch, ankles) / `"unitree_g1_4010"` (wrist pitch/yaw)
     /// - `"unitree_g1_qdd_knee"` (generic 120 N·m class, not a G1 joint)
     /// - `"unitree_go2_qdd_hip"`
     /// - `"unitree_h1_m107_ipm_knee"` / `"unitree_h1_knee"` / `"m107_knee"`
@@ -4706,6 +5126,8 @@ impl DrivetrainSpec {
             }
             "unitree_g1_7520_22" => Some(Self::unitree_g1_7520_22_class()),
             "unitree_g1_7520_14" => Some(Self::unitree_g1_7520_14_class()),
+            "unitree_g1_5020" => Some(Self::unitree_g1_5020_class()),
+            "unitree_g1_4010" => Some(Self::unitree_g1_4010_class()),
             "unitree_g1_qdd_knee" => Some(Self::unitree_g1_qdd_knee_class()),
             "unitree_go2_qdd_hip" => Some(Self::unitree_go2_qdd_hip_class()),
             "unitree_h1_m107_ipm_knee" | "unitree_h1_knee" | "m107_knee" => {
@@ -5357,8 +5779,9 @@ pub struct DrivetrainComponentState {
 ///
 /// Exposes four ports in strict power-inward `fs-system` junction convention:
 /// - `electrical` (`EffortIn`, `ElectricalVoltageCurrent`): input `V_bus > 0` [V], output `i_bus` [A]
-/// - `shaft` (`FlowIn`, `RotationalTorqueAngularVelocity`): input `f_in = -omega_out` [rad/s]
-///   (matching `SystemBuilder::common_flow`), output `+tau_out` [N·m] (`P_in = (-omega_out) * tau_out`)
+/// - `shaft` (`FlowIn`, `RotationalTorqueAngularVelocity` for rotary/linkage actuators or
+///   `MechanicalForceVelocity` for direct linear roller/ball screws): input `f_in = -omega_out`
+///   (matching `SystemBuilder::common_flow`), output `+tau_out` (`P_in = (-omega_out) * tau_out`)
 /// - `heat` (`EffortIn`, `Heat`): input `T_sink > 0` [K], output `Q_in` [W] (`<= 0` rejects heat)
 /// - `command` (`SignalIn`, width 1): scalar torque/current command per [`DrivetrainComponentMode`]
 #[cfg(feature = "component")]
@@ -5377,6 +5800,11 @@ impl DrivetrainComponent {
     /// Propagates [`DrivetrainSpec::validate`] errors.
     pub fn new(spec: DrivetrainSpec, mode: DrivetrainComponentMode) -> Result<Self, ControlError> {
         spec.validate()?;
+        let shaft_kind = if spec.is_linear_output() {
+            PortKind::MechanicalForceVelocity
+        } else {
+            PortKind::RotationalTorqueAngularVelocity
+        };
         let ports = vec![
             PortSpec::power(
                 StableId::new("electrical").expect("static port id"),
@@ -5387,7 +5815,7 @@ impl DrivetrainComponent {
             .expect("valid power port"),
             PortSpec::power(
                 StableId::new("shaft").expect("static port id"),
-                PortKind::RotationalTorqueAngularVelocity,
+                shaft_kind,
                 PortRole::FlowIn,
                 NonZeroUsize::MIN,
             )
@@ -5489,7 +5917,7 @@ impl DrivetrainComponent {
         dt_s: f64,
         inputs: &[f64],
     ) -> Result<[[f64; 4]; 3], ControlError> {
-        let _ = self.eval_outputs(old, dt_s, inputs)?;
+        let (b0, b1, b2, _, _, _) = self.eval_outputs(old, dt_s, inputs)?;
         let mut jac = [[0.0_f64; 4]; 3];
         let mut plus = [inputs[0], inputs[1], inputs[2], inputs[3]];
         let mut minus = plus;
@@ -5501,12 +5929,27 @@ impl DrivetrainComponent {
             }
             plus[col] = base + eps;
             minus[col] = base - eps;
-            let (p0, p1, p2, _, _, _) = self.eval_outputs(old, dt_s, &plus)?;
-            let (m0, m1, m2, _, _, _) = self.eval_outputs(old, dt_s, &minus)?;
-            let inv = 0.5 / eps;
-            jac[0][col] = (p0 - m0) * inv;
-            jac[1][col] = (p1 - m1) * inv;
-            jac[2][col] = (p2 - m2) * inv;
+            let (d0, d1, d2) = match (
+                self.eval_outputs(old, dt_s, &plus),
+                self.eval_outputs(old, dt_s, &minus),
+            ) {
+                (Ok((p0, p1, p2, _, _, _)), Ok((m0, m1, m2, _, _, _))) => {
+                    let inv = 0.5 / eps;
+                    ((p0 - m0) * inv, (p1 - m1) * inv, (p2 - m2) * inv)
+                }
+                (Ok((p0, p1, p2, _, _, _)), Err(_)) => {
+                    let inv = 1.0 / eps;
+                    ((p0 - b0) * inv, (p1 - b1) * inv, (p2 - b2) * inv)
+                }
+                (Err(_), Ok((m0, m1, m2, _, _, _))) => {
+                    let inv = 1.0 / eps;
+                    ((b0 - m0) * inv, (b1 - m1) * inv, (b2 - m2) * inv)
+                }
+                (Err(e), Err(_)) => return Err(e),
+            };
+            jac[0][col] = d0;
+            jac[1][col] = d1;
+            jac[2][col] = d2;
             plus[col] = base;
             minus[col] = base;
         }
@@ -5755,196 +6198,201 @@ impl Component for DrivetrainComponent {
     }
 
     fn identity_words(&self, words: &mut Vec<u64>) {
-        let m = &self.spec.motor;
+        words.push(self.mode.code());
+        push_drivetrain_spec_words(words, &self.spec);
+    }
+}
+
+#[cfg(feature = "component")]
+fn push_drivetrain_spec_words(words: &mut Vec<u64>, spec: &DrivetrainSpec) {
+    let m = &spec.motor;
+    words.extend([
+        canon_zero(spec.holding_brake_torque_nm).to_bits(),
+        spec.motor_encoder_bits as u64,
+        spec.output_encoder_bits as u64,
+        spec.max_substeps as u64,
+        canon_zero(m.rotor_inertia_kg_m2).to_bits(),
+        canon_zero(m.torque_constant_nm_per_a).to_bits(),
+        canon_zero(m.back_emf_v_s_per_rad).to_bits(),
+        canon_zero(m.phase_resistance_ohm).to_bits(),
+        canon_zero(m.q_inductance_h).to_bits(),
+        canon_zero(m.d_inductance_h).to_bits(),
+        canon_zero(m.pole_pairs).to_bits(),
+        canon_zero(m.bus_voltage_v).to_bits(),
+        canon_zero(m.peak_current_a).to_bits(),
+        canon_zero(m.continuous_current_a).to_bits(),
+        canon_zero(m.magnetic_saturation_current_a).to_bits(),
+        canon_zero(m.current_loop_bandwidth_hz).to_bits(),
+        canon_zero(m.max_field_weakening_current_a).to_bits(),
+        canon_zero(m.iron_loss_nm).to_bits(),
+        canon_zero(m.eddy_loss_nms_rad).to_bits(),
+        m.cogging_count as u64,
+    ]);
+    for c in &m.cogging[..m.cogging_count] {
         words.extend([
-            self.mode.code(),
-            canon_zero(self.spec.holding_brake_torque_nm).to_bits(),
-            self.spec.motor_encoder_bits as u64,
-            self.spec.output_encoder_bits as u64,
-            self.spec.max_substeps as u64,
-            canon_zero(m.rotor_inertia_kg_m2).to_bits(),
-            canon_zero(m.torque_constant_nm_per_a).to_bits(),
-            canon_zero(m.back_emf_v_s_per_rad).to_bits(),
-            canon_zero(m.phase_resistance_ohm).to_bits(),
-            canon_zero(m.q_inductance_h).to_bits(),
-            canon_zero(m.d_inductance_h).to_bits(),
-            canon_zero(m.pole_pairs).to_bits(),
-            canon_zero(m.bus_voltage_v).to_bits(),
-            canon_zero(m.peak_current_a).to_bits(),
-            canon_zero(m.continuous_current_a).to_bits(),
-            canon_zero(m.magnetic_saturation_current_a).to_bits(),
-            canon_zero(m.current_loop_bandwidth_hz).to_bits(),
-            canon_zero(m.max_field_weakening_current_a).to_bits(),
-            canon_zero(m.iron_loss_nm).to_bits(),
-            canon_zero(m.eddy_loss_nms_rad).to_bits(),
-            m.cogging_count as u64,
+            canon_zero(c.order).to_bits(),
+            canon_zero(c.amplitude_nm).to_bits(),
+            canon_zero(c.phase_rad).to_bits(),
         ]);
-        for c in &m.cogging[..m.cogging_count] {
+    }
+    words.extend([
+        canon_zero(m.copper_alpha_per_k).to_bits(),
+        canon_zero(m.magnet_alpha_per_k).to_bits(),
+        canon_zero(m.t_ref_k).to_bits(),
+        canon_zero(m.r_th_k_per_w).to_bits(),
+        canon_zero(m.c_th_j_per_k).to_bits(),
+        canon_zero(m.t_amb_k).to_bits(),
+        canon_zero(m.t_derate_start_k).to_bits(),
+        canon_zero(m.t_shutdown_k).to_bits(),
+        canon_zero(m.gear_heat_fraction).to_bits(),
+    ]);
+    let f = &spec.friction;
+    words.extend([
+        canon_zero(f.coulomb_nm).to_bits(),
+        canon_zero(f.static_nm).to_bits(),
+        canon_zero(f.stribeck_vel_rad_s).to_bits(),
+        canon_zero(f.viscous_nms_rad).to_bits(),
+        canon_zero(f.grease_temp_beta_per_k).to_bits(),
+        canon_zero(f.t_ref_k).to_bits(),
+    ]);
+    match spec.transmission {
+        TransmissionKind::HarmonicDrive {
+            ratio,
+            compliance,
+            structural_damping,
+            hysteresis_stiffness,
+            hysteresis_torque,
+            kte,
+            kte_count,
+            efficiency_fwd,
+            efficiency_back,
+            ratcheting_torque_nm,
+        } => {
+            words.push(0);
+            words.push(canon_zero(ratio).to_bits());
+            push_compliance_words(words, &compliance);
             words.extend([
-                canon_zero(c.order).to_bits(),
-                canon_zero(c.amplitude_nm).to_bits(),
-                canon_zero(c.phase_rad).to_bits(),
+                canon_zero(structural_damping).to_bits(),
+                canon_zero(hysteresis_stiffness).to_bits(),
+                canon_zero(hysteresis_torque).to_bits(),
+                kte_count as u64,
             ]);
+            for h in &kte[..kte_count] {
+                words.extend([
+                    canon_zero(h.order).to_bits(),
+                    canon_zero(h.amplitude).to_bits(),
+                    canon_zero(h.phase_rad).to_bits(),
+                ]);
+            }
+            words.push(canon_zero(efficiency_fwd).to_bits());
+            words.push(canon_zero(efficiency_back).to_bits());
+            push_opt_word(words, ratcheting_torque_nm);
         }
-        words.extend([
-            canon_zero(m.copper_alpha_per_k).to_bits(),
-            canon_zero(m.magnet_alpha_per_k).to_bits(),
-            canon_zero(m.t_ref_k).to_bits(),
-            canon_zero(m.r_th_k_per_w).to_bits(),
-            canon_zero(m.c_th_j_per_k).to_bits(),
-            canon_zero(m.t_amb_k).to_bits(),
-            canon_zero(m.t_derate_start_k).to_bits(),
-            canon_zero(m.t_shutdown_k).to_bits(),
-            canon_zero(m.gear_heat_fraction).to_bits(),
-        ]);
-        let f = &self.spec.friction;
-        words.extend([
-            canon_zero(f.coulomb_nm).to_bits(),
-            canon_zero(f.static_nm).to_bits(),
-            canon_zero(f.stribeck_vel_rad_s).to_bits(),
-            canon_zero(f.viscous_nms_rad).to_bits(),
-            canon_zero(f.grease_temp_beta_per_k).to_bits(),
-            canon_zero(f.t_ref_k).to_bits(),
-        ]);
-        match self.spec.transmission {
-            TransmissionKind::HarmonicDrive {
-                ratio,
-                compliance,
-                structural_damping,
-                hysteresis_stiffness,
-                hysteresis_torque,
-                kte,
-                kte_count,
-                efficiency_fwd,
-                efficiency_back,
-                ratcheting_torque_nm,
-            } => {
-                words.push(0);
-                words.push(canon_zero(ratio).to_bits());
-                push_compliance_words(words, &compliance);
+        TransmissionKind::PlanetaryQdd {
+            ratio,
+            compliance,
+            structural_damping,
+            backlash_half_rad,
+            efficiency_fwd,
+            efficiency_back,
+            mesh_ripple_order,
+            mesh_ripple_fraction,
+            peak_torque_nm,
+        } => {
+            words.push(1);
+            words.push(canon_zero(ratio).to_bits());
+            push_compliance_words(words, &compliance);
+            words.extend([
+                canon_zero(structural_damping).to_bits(),
+                canon_zero(backlash_half_rad).to_bits(),
+                canon_zero(efficiency_fwd).to_bits(),
+                canon_zero(efficiency_back).to_bits(),
+                canon_zero(mesh_ripple_order).to_bits(),
+                canon_zero(mesh_ripple_fraction).to_bits(),
+            ]);
+            push_opt_word(words, peak_torque_nm);
+        }
+        TransmissionKind::RollerOrBallScrew {
+            lead_m_per_rev,
+            pitch_diameter_m,
+            thread_friction_mu,
+            preload_force_n,
+            axial_stiffness_n_per_m,
+            axial_damping_ns_per_m,
+            axial_backlash_half_m,
+            linkage,
+            peak_force_n,
+        } => {
+            words.push(2);
+            words.extend([
+                canon_zero(lead_m_per_rev).to_bits(),
+                canon_zero(pitch_diameter_m).to_bits(),
+                canon_zero(thread_friction_mu).to_bits(),
+                canon_zero(preload_force_n).to_bits(),
+                canon_zero(axial_stiffness_n_per_m).to_bits(),
+                canon_zero(axial_damping_ns_per_m).to_bits(),
+                canon_zero(axial_backlash_half_m).to_bits(),
+            ]);
+            push_linkage_words(words, &linkage);
+            push_opt_word(words, peak_force_n);
+        }
+        TransmissionKind::CycloidalDrive {
+            ratio,
+            compliance,
+            structural_damping,
+            backlash_half_rad,
+            kte,
+            kte_count,
+            efficiency_fwd,
+            efficiency_back,
+            shock_torque_nm,
+        } => {
+            words.push(3);
+            words.push(canon_zero(ratio).to_bits());
+            push_compliance_words(words, &compliance);
+            words.extend([
+                canon_zero(structural_damping).to_bits(),
+                canon_zero(backlash_half_rad).to_bits(),
+                kte_count as u64,
+            ]);
+            for h in &kte[..kte_count] {
                 words.extend([
-                    canon_zero(structural_damping).to_bits(),
-                    canon_zero(hysteresis_stiffness).to_bits(),
-                    canon_zero(hysteresis_torque).to_bits(),
-                    kte_count as u64,
+                    canon_zero(h.order).to_bits(),
+                    canon_zero(h.amplitude).to_bits(),
+                    canon_zero(h.phase_rad).to_bits(),
                 ]);
-                for h in &kte[..kte_count] {
-                    words.extend([
-                        canon_zero(h.order).to_bits(),
-                        canon_zero(h.amplitude).to_bits(),
-                        canon_zero(h.phase_rad).to_bits(),
-                    ]);
-                }
-                words.push(canon_zero(efficiency_fwd).to_bits());
-                words.push(canon_zero(efficiency_back).to_bits());
-                push_opt_word(words, ratcheting_torque_nm);
             }
-            TransmissionKind::PlanetaryQdd {
-                ratio,
-                compliance,
-                structural_damping,
-                backlash_half_rad,
-                efficiency_fwd,
-                efficiency_back,
-                mesh_ripple_order,
-                mesh_ripple_fraction,
-                peak_torque_nm,
-            } => {
-                words.push(1);
-                words.push(canon_zero(ratio).to_bits());
-                push_compliance_words(words, &compliance);
-                words.extend([
-                    canon_zero(structural_damping).to_bits(),
-                    canon_zero(backlash_half_rad).to_bits(),
-                    canon_zero(efficiency_fwd).to_bits(),
-                    canon_zero(efficiency_back).to_bits(),
-                    canon_zero(mesh_ripple_order).to_bits(),
-                    canon_zero(mesh_ripple_fraction).to_bits(),
-                ]);
-                push_opt_word(words, peak_torque_nm);
-            }
-            TransmissionKind::RollerOrBallScrew {
-                lead_m_per_rev,
-                pitch_diameter_m,
-                thread_friction_mu,
-                preload_force_n,
-                axial_stiffness_n_per_m,
-                axial_damping_ns_per_m,
-                axial_backlash_half_m,
-                linkage,
-                peak_force_n,
-            } => {
-                words.push(2);
-                words.extend([
-                    canon_zero(lead_m_per_rev).to_bits(),
-                    canon_zero(pitch_diameter_m).to_bits(),
-                    canon_zero(thread_friction_mu).to_bits(),
-                    canon_zero(preload_force_n).to_bits(),
-                    canon_zero(axial_stiffness_n_per_m).to_bits(),
-                    canon_zero(axial_damping_ns_per_m).to_bits(),
-                    canon_zero(axial_backlash_half_m).to_bits(),
-                ]);
-                push_linkage_words(words, &linkage);
-                push_opt_word(words, peak_force_n);
-            }
-            TransmissionKind::CycloidalDrive {
-                ratio,
-                compliance,
-                structural_damping,
-                backlash_half_rad,
-                kte,
-                kte_count,
-                efficiency_fwd,
-                efficiency_back,
-                shock_torque_nm,
-            } => {
-                words.push(3);
-                words.push(canon_zero(ratio).to_bits());
-                push_compliance_words(words, &compliance);
-                words.extend([
-                    canon_zero(structural_damping).to_bits(),
-                    canon_zero(backlash_half_rad).to_bits(),
-                    kte_count as u64,
-                ]);
-                for h in &kte[..kte_count] {
-                    words.extend([
-                        canon_zero(h.order).to_bits(),
-                        canon_zero(h.amplitude).to_bits(),
-                        canon_zero(h.phase_rad).to_bits(),
-                    ]);
-                }
-                words.push(canon_zero(efficiency_fwd).to_bits());
-                words.push(canon_zero(efficiency_back).to_bits());
-                push_opt_word(words, shock_torque_nm);
-            }
-            TransmissionKind::SeriesElasticTendon {
-                pre_ratio,
-                pulley_radius_m,
-                spring_stiffness,
-                spring_damping,
-                tension_only,
-                capstan_mu,
-                capstan_wrap_rad,
-                efficiency_fwd,
-                efficiency_back,
-                linkage,
-                max_tension_n,
-            } => {
-                words.push(4);
-                words.extend([
-                    canon_zero(pre_ratio).to_bits(),
-                    canon_zero(pulley_radius_m).to_bits(),
-                    canon_zero(spring_stiffness).to_bits(),
-                    canon_zero(spring_damping).to_bits(),
-                    u64::from(tension_only),
-                    canon_zero(capstan_mu).to_bits(),
-                    canon_zero(capstan_wrap_rad).to_bits(),
-                    canon_zero(efficiency_fwd).to_bits(),
-                    canon_zero(efficiency_back).to_bits(),
-                ]);
-                push_linkage_words(words, &linkage);
-                push_opt_word(words, max_tension_n);
-            }
+            words.push(canon_zero(efficiency_fwd).to_bits());
+            words.push(canon_zero(efficiency_back).to_bits());
+            push_opt_word(words, shock_torque_nm);
+        }
+        TransmissionKind::SeriesElasticTendon {
+            pre_ratio,
+            pulley_radius_m,
+            spring_stiffness,
+            spring_damping,
+            tension_only,
+            capstan_mu,
+            capstan_wrap_rad,
+            efficiency_fwd,
+            efficiency_back,
+            linkage,
+            max_tension_n,
+        } => {
+            words.push(4);
+            words.extend([
+                canon_zero(pre_ratio).to_bits(),
+                canon_zero(pulley_radius_m).to_bits(),
+                canon_zero(spring_stiffness).to_bits(),
+                canon_zero(spring_damping).to_bits(),
+                u64::from(tension_only),
+                canon_zero(capstan_mu).to_bits(),
+                canon_zero(capstan_wrap_rad).to_bits(),
+                canon_zero(efficiency_fwd).to_bits(),
+                canon_zero(efficiency_back).to_bits(),
+            ]);
+            push_linkage_words(words, &linkage);
+            push_opt_word(words, max_tension_n);
         }
     }
 }
@@ -6163,14 +6611,29 @@ impl SharedDcBusComponent {
         dt_s: f64,
         inputs: &[f64],
     ) -> Result<[[f64; 2]; 2], ControlError> {
-        let _ = self.eval_step(old, dt_s, inputs)?;
+        let (v0, q0, _, _) = self.eval_step(old, dt_s, inputs)?;
         let eps = 1.0e-7 * (1.0 + inputs[0].abs());
         let plus = [inputs[0] + eps, inputs[1]];
         let minus = [inputs[0] - eps, inputs[1]];
-        let (vp, qp, _, _) = self.eval_step(old, dt_s, &plus)?;
-        let (vm, qm, _, _) = self.eval_step(old, dt_s, &minus)?;
-        let inv = 0.5 / eps;
-        Ok([[(vp - vm) * inv, 0.0], [(qp - qm) * inv, 0.0]])
+        let (dv, dq) = match (
+            self.eval_step(old, dt_s, &plus),
+            self.eval_step(old, dt_s, &minus),
+        ) {
+            (Ok((vp, qp, _, _)), Ok((vm, qm, _, _))) => {
+                let inv = 0.5 / eps;
+                ((vp - vm) * inv, (qp - qm) * inv)
+            }
+            (Ok((vp, qp, _, _)), Err(_)) => {
+                let inv = 1.0 / eps;
+                ((vp - v0) * inv, (qp - q0) * inv)
+            }
+            (Err(_), Ok((vm, qm, _, _))) => {
+                let inv = 1.0 / eps;
+                ((v0 - vm) * inv, (q0 - qm) * inv)
+            }
+            (Err(e), Err(_)) => return Err(e),
+        };
+        Ok([[dv, 0.0], [dq, 0.0]])
     }
 }
 
@@ -6698,5 +7161,1369 @@ impl ThermalDeratingCard {
         let alpha = -det::expm1(-dt_s / tau_th);
         let temp_next_k = temp_k + alpha * (t_eq - temp_k);
         Ok((temp_next_k, joule_loss_w))
+    }
+}
+
+// =============================================================================
+// Coupled 2-DoF Parallel / Differential Actuator Pairs (Tesla Optimus dual
+// roller-screw ankle & wrist, Unitree G1 twin-5020 parallel ankle & waist)
+// =============================================================================
+
+#[inline]
+fn vec3_dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[inline]
+fn vec3_cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[inline]
+fn vec3_sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+#[inline]
+fn vec3_norm(v: [f64; 3]) -> f64 {
+    det::sqrt(vec3_dot(v, v))
+}
+
+#[inline]
+fn vec3_unit(v: [f64; 3]) -> Result<[f64; 3], ControlError> {
+    if !v.iter().all(|x| x.is_finite()) {
+        return Err(ControlError::InvalidParameter {
+            what: "differential linkage 3D vector must be finite",
+        });
+    }
+    let n = vec3_norm(v);
+    if !(n.is_finite() && n > 1.0e-12) {
+        return Err(ControlError::InvalidParameter {
+            what: "differential linkage axis vector must be non-zero",
+        });
+    }
+    Ok([v[0] / n, v[1] / n, v[2] / n])
+}
+
+/// Exact deterministic Rodrigues rotation of `v` about unit axis `u` by `angle` `[rad]`
+/// using `2 sin²(angle/2)` to avoid small-angle `1 - cos(angle)` cancellation.
+#[inline]
+fn rodrigues_rotate(u: [f64; 3], angle: f64, v: [f64; 3]) -> [f64; 3] {
+    let s = det::sin(angle);
+    let c = det::cos(angle);
+    let sh = det::sin(0.5 * angle);
+    let one_minus_c = 2.0 * sh * sh;
+    let uxv = vec3_cross(u, v);
+    let udotv = vec3_dot(u, v);
+    [
+        v[0] * c + uxv[0] * s + u[0] * udotv * one_minus_c,
+        v[1] * c + uxv[1] * s + u[1] * udotv * one_minus_c,
+        v[2] * c + uxv[2] * s + u[2] * udotv * one_minus_c,
+    ]
+}
+
+/// Exact symmetric PSD congruence `J^T * diag(d0, d1) * J`.
+#[inline]
+fn jt_diag_j(j: [[f64; 2]; 2], d0: f64, d1: f64) -> [[f64; 2]; 2] {
+    let m00 = d0 * j[0][0] * j[0][0] + d1 * j[1][0] * j[1][0];
+    let m01 = d0 * j[0][0] * j[0][1] + d1 * j[1][0] * j[1][1];
+    let m11 = d0 * j[0][1] * j[0][1] + d1 * j[1][1] * j[1][1];
+    [[m00, m01], [m01, m11]]
+}
+
+/// Closed-chain 2-DoF parallel/differential kinematic transmission mapping two coupled
+/// revolute joint coordinates `q = [q0, q1]` `[rad]` to two individual actuator strokes
+/// `x = [x_a, x_b]` (`[rad]` for rotary parallel differentials or `[m]` for dual linear
+/// roller-screw pushrods).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DifferentialKinematics {
+    /// Constant nonsingular `2×2` coupling Jacobian `x = jac * q` (e.g. bevel-gear
+    /// differentials or Unitree G1 twin-5020 parallel ankle/waist `[[1, 1], [1, -1]]`).
+    LinearCoupling {
+        /// `2×2` row-major Jacobian `J[actuator][joint] = dx_actuator / dq_joint`.
+        jac: [[f64; 2]; 2],
+    },
+    /// Exact 3D nonlinear universal-joint (2-axis gimbal `R(axis1, q0) * R(axis2, q1)`)
+    /// dual-pushrod closed-chain kinematics used by Tesla Optimus dual planetary
+    /// roller-screw ankles and wrists (and spatial closed-chain humanoid ankles).
+    UniversalPushrodPair {
+        /// First (proximal) joint rotation axis in upper-link frame (normalized on eval).
+        axis1: [f64; 3],
+        /// Second (distal) joint rotation axis at neutral `q = [0, 0]` in upper-link frame.
+        axis2: [f64; 3],
+        /// Actuator A upper clevis / gimbal anchor in upper-link frame `[m]`.
+        upper_anchor_a: [f64; 3],
+        /// Actuator A lower ball-stud anchor in foot/hand frame `[m]`.
+        lower_anchor_a: [f64; 3],
+        /// Actuator B upper clevis / gimbal anchor in upper-link frame `[m]`.
+        upper_anchor_b: [f64; 3],
+        /// Actuator B lower ball-stud anchor in foot/hand frame `[m]`.
+        lower_anchor_b: [f64; 3],
+        /// Pushrod A neutral length `L0_a > 0` `[m]` where `x_a == 0`.
+        neutral_length_a_m: f64,
+        /// Pushrod B neutral length `L0_b > 0` `[m]` where `x_b == 0`.
+        neutral_length_b_m: f64,
+    },
+}
+
+impl DifferentialKinematics {
+    /// Construct a validated [`Self::UniversalPushrodPair`] with unit axes and neutral
+    /// lengths automatically computed at `q = [0, 0]`.
+    pub fn universal_pushrod_from_neutral(
+        axis1: [f64; 3],
+        axis2: [f64; 3],
+        upper_anchor_a: [f64; 3],
+        lower_anchor_a: [f64; 3],
+        upper_anchor_b: [f64; 3],
+        lower_anchor_b: [f64; 3],
+    ) -> Result<Self, ControlError> {
+        let u1 = vec3_unit(axis1)?;
+        let u2 = vec3_unit(axis2)?;
+        for pts in [upper_anchor_a, lower_anchor_a, upper_anchor_b, lower_anchor_b] {
+            if !pts.iter().all(|x| x.is_finite()) {
+                return Err(ControlError::InvalidParameter {
+                    what: "UniversalPushrodPair anchor coordinates must be finite",
+                });
+            }
+        }
+        let l0_a = vec3_norm(vec3_sub(lower_anchor_a, upper_anchor_a));
+        let l0_b = vec3_norm(vec3_sub(lower_anchor_b, upper_anchor_b));
+        let kin = Self::UniversalPushrodPair {
+            axis1: u1,
+            axis2: u2,
+            upper_anchor_a,
+            lower_anchor_a,
+            upper_anchor_b,
+            lower_anchor_b,
+            neutral_length_a_m: l0_a,
+            neutral_length_b_m: l0_b,
+        };
+        kin.validate()?;
+        Ok(kin)
+    }
+
+    /// Validate kinematic parameters and verify non-singularity at `q = [0, 0]`.
+    pub fn validate(&self) -> Result<(), ControlError> {
+        match *self {
+            Self::LinearCoupling { jac } => {
+                if !jac.iter().flatten().all(|x| x.is_finite()) {
+                    return Err(ControlError::InvalidParameter {
+                        what: "DifferentialKinematics::LinearCoupling Jacobian must be finite",
+                    });
+                }
+                let det_j = jac[0][0] * jac[1][1] - jac[0][1] * jac[1][0];
+                if !(det_j.is_finite() && det_j.abs() > 1.0e-12) {
+                    return Err(ControlError::InvalidParameter {
+                        what: "DifferentialKinematics::LinearCoupling Jacobian must be nonsingular",
+                    });
+                }
+                Ok(())
+            }
+            Self::UniversalPushrodPair {
+                axis1,
+                axis2,
+                upper_anchor_a,
+                lower_anchor_a,
+                upper_anchor_b,
+                lower_anchor_b,
+                neutral_length_a_m,
+                neutral_length_b_m,
+            } => {
+                let u1 = vec3_unit(axis1)?;
+                let u2 = vec3_unit(axis2)?;
+                if vec3_norm(vec3_cross(u1, u2)) <= 1.0e-6 {
+                    return Err(ControlError::InvalidParameter {
+                        what: "UniversalPushrodPair joint axes must not be collinear",
+                    });
+                }
+                for pts in [upper_anchor_a, lower_anchor_a, upper_anchor_b, lower_anchor_b] {
+                    if !pts.iter().all(|x| x.is_finite()) {
+                        return Err(ControlError::InvalidParameter {
+                            what: "UniversalPushrodPair anchors must be finite",
+                        });
+                    }
+                }
+                if !(neutral_length_a_m.is_finite()
+                    && neutral_length_a_m > 1.0e-6
+                    && neutral_length_b_m.is_finite()
+                    && neutral_length_b_m > 1.0e-6)
+                {
+                    return Err(ControlError::InvalidParameter {
+                        what: "UniversalPushrodPair neutral lengths must be finite and > 0",
+                    });
+                }
+                let _ = self.eval([0.0, 0.0])?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Evaluate exact actuator strokes `x(q) = [x_a, x_b]` and analytical `2×2` kinematic
+    /// Jacobian `J(q) = dx / dq` at joint angles `q = [q0, q1]`.
+    pub fn eval(&self, q: [f64; 2]) -> Result<([f64; 2], [[f64; 2]; 2]), ControlError> {
+        if !(q[0].is_finite() && q[1].is_finite()) {
+            return Err(ControlError::InvalidSample {
+                what: "DifferentialKinematics joint angles must be finite",
+            });
+        }
+        match *self {
+            Self::LinearCoupling { jac } => {
+                let x = [
+                    jac[0][0] * q[0] + jac[0][1] * q[1],
+                    jac[1][0] * q[0] + jac[1][1] * q[1],
+                ];
+                let det_j = jac[0][0] * jac[1][1] - jac[0][1] * jac[1][0];
+                if !(det_j.is_finite() && det_j.abs() > 1.0e-12) {
+                    return Err(ControlError::NumericalRange {
+                        what: "DifferentialKinematics::LinearCoupling Jacobian is singular",
+                    });
+                }
+                Ok((x, jac))
+            }
+            Self::UniversalPushrodPair {
+                axis1,
+                axis2,
+                upper_anchor_a,
+                lower_anchor_a,
+                upper_anchor_b,
+                lower_anchor_b,
+                neutral_length_a_m,
+                neutral_length_b_m,
+            } => {
+                let u1 = vec3_unit(axis1)?;
+                let u2 = vec3_unit(axis2)?;
+                let u2_world = rodrigues_rotate(u1, q[0], u2);
+                let eval_rod = |upper: [f64; 3],
+                                lower: [f64; 3],
+                                l0: f64|
+                 -> Result<(f64, [f64; 2]), ControlError> {
+                    let p_mid = rodrigues_rotate(u2, q[1], lower);
+                    let p = rodrigues_rotate(u1, q[0], p_mid);
+                    let d = vec3_sub(p, upper);
+                    let len = vec3_norm(d);
+                    if !(len.is_finite() && len > 1.0e-9) {
+                        return Err(ControlError::NumericalRange {
+                            what: "UniversalPushrodPair collapsed to zero rod length",
+                        });
+                    }
+                    let d_hat = [d[0] / len, d[1] / len, d[2] / len];
+                    let dp_dq0 = vec3_cross(u1, p);
+                    let dp_dq1 = vec3_cross(u2_world, p);
+                    Ok((len - l0, [vec3_dot(d_hat, dp_dq0), vec3_dot(d_hat, dp_dq1)]))
+                };
+                let (xa, ja) = eval_rod(upper_anchor_a, lower_anchor_a, neutral_length_a_m)?;
+                let (xb, jb) = eval_rod(upper_anchor_b, lower_anchor_b, neutral_length_b_m)?;
+                let jac = [ja, jb];
+                let det_j = jac[0][0] * jac[1][1] - jac[0][1] * jac[1][0];
+                if !(det_j.is_finite() && det_j.abs() > 1.0e-12) {
+                    return Err(ControlError::NumericalRange {
+                        what: "UniversalPushrodPair hit singular dead-center configuration",
+                    });
+                }
+                Ok(([xa, xb], jac))
+            }
+        }
+    }
+
+    /// Evaluate exact finite-step endpoint strokes `(x_start, x_end)`, end-of-step Jacobian
+    /// `j_end`, and the exact Gonzalez discrete-gradient Jacobian `j_dg` satisfying
+    /// `j_dg * (q_end - q_start) == x_end - x_start` to machine precision (guaranteeing exact
+    /// First-Law work transfer `(j_dg^T f) · dq == f · dx` across nonlinear 3D motion).
+    pub fn eval_step(
+        &self,
+        q_start: [f64; 2],
+        q_end: [f64; 2],
+    ) -> Result<([f64; 2], [f64; 2], [[f64; 2]; 2], [[f64; 2]; 2]), ControlError> {
+        let (x0, _) = self.eval(q_start)?;
+        let (x1, j_end) = self.eval(q_end)?;
+        let q_mid = [0.5 * (q_start[0] + q_end[0]), 0.5 * (q_start[1] + q_end[1])];
+        let (_, j_mid) = self.eval(q_mid)?;
+        let dq = [q_end[0] - q_start[0], q_end[1] - q_start[1]];
+        let dq2 = dq[0] * dq[0] + dq[1] * dq[1];
+        let j_dg = if dq2 > 1.0e-26 {
+            let dx = [x1[0] - x0[0], x1[1] - x0[1]];
+            let err0 = dx[0] - (j_mid[0][0] * dq[0] + j_mid[0][1] * dq[1]);
+            let err1 = dx[1] - (j_mid[1][0] * dq[0] + j_mid[1][1] * dq[1]);
+            let inv_dq2 = 1.0 / dq2;
+            [
+                [
+                    j_mid[0][0] + err0 * dq[0] * inv_dq2,
+                    j_mid[0][1] + err0 * dq[1] * inv_dq2,
+                ],
+                [
+                    j_mid[1][0] + err1 * dq[0] * inv_dq2,
+                    j_mid[1][1] + err1 * dq[1] * inv_dq2,
+                ],
+            ]
+        } else {
+            j_mid
+        };
+        let det_dg = j_dg[0][0] * j_dg[1][1] - j_dg[0][1] * j_dg[1][0];
+        if !(det_dg.is_finite() && det_dg.abs() > 1.0e-12) {
+            return Err(ControlError::NumericalRange {
+                what: "DifferentialKinematics discrete-gradient Jacobian is singular",
+            });
+        }
+        Ok((x0, x1, j_dg, j_end))
+    }
+
+    /// Solve static inverse-transpose allocation `J^T * f = tau_joint` for individual actuator
+    /// force/torque demands `f = [f_a, f_b]`.
+    pub fn allocate_actuator_efforts(
+        jac: [[f64; 2]; 2],
+        tau_joint: [f64; 2],
+    ) -> Result<[f64; 2], ControlError> {
+        if !(tau_joint[0].is_finite() && tau_joint[1].is_finite()) {
+            return Err(ControlError::InvalidSample {
+                what: "DifferentialDrivetrainCommand joint torques must be finite",
+            });
+        }
+        let det_j = jac[0][0] * jac[1][1] - jac[0][1] * jac[1][0];
+        if !(det_j.is_finite() && det_j.abs() > 1.0e-12) {
+            return Err(ControlError::NumericalRange {
+                what: "DifferentialKinematics Jacobian is singular during torque allocation",
+            });
+        }
+        let inv_det = 1.0 / det_j;
+        let f_a = (jac[1][1] * tau_joint[0] - jac[1][0] * tau_joint[1]) * inv_det;
+        let f_b = (-jac[0][1] * tau_joint[0] + jac[0][0] * tau_joint[1]) * inv_det;
+        if !(f_a.is_finite() && f_b.is_finite()) {
+            return Err(ControlError::NumericalRange {
+                what: "DifferentialKinematics allocated actuator efforts overflowed",
+            });
+        }
+        Ok([f_a, f_b])
+    }
+}
+
+/// Command mode for a coupled 2-DoF [`DifferentialDrivetrainPair`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DifferentialDrivetrainCommand {
+    /// Desired 2-DoF generalized joint torques `[tau_0, tau_1]` `[N·m]`, statically allocated
+    /// onto actuators A and B via `(J(q)^T)^{-1}` (exposing the true physical diamond torque
+    /// envelope as individual motors saturate).
+    JointTorques([f64; 2]),
+    /// Joint-space 2-DoF PD + feedforward impedance control, allocated via `(J(q)^T)^{-1}`.
+    JointPd {
+        /// Desired joint positions `[q0, q1]` `[rad]`.
+        target_q: [f64; 2],
+        /// Desired joint velocities `[qd0, qd1]` `[rad/s]`.
+        target_qd: [f64; 2],
+        /// Joint-space proportional gains `[kp0, kp1]` `[N·m/rad]` (`>= 0`).
+        kp: [f64; 2],
+        /// Joint-space derivative gains `[kd0, kd1]` `[N·m·s/rad]` (`>= 0`).
+        kd: [f64; 2],
+        /// Feedforward joint torques `[ff0, ff1]` `[N·m]`.
+        ff_torque: [f64; 2],
+    },
+    /// Independent per-actuator [`DrivetrainCommand`]s `[cmd_a, cmd_b]` (supports direct
+    /// motor current/PD, torque-feedback impedance, freewheel, or asymmetric single-motor
+    /// brake-hold fault simulation).
+    ActuatorCommands([DrivetrainCommand; 2]),
+}
+
+impl DifferentialDrivetrainCommand {
+    /// Validate finiteness and nonnegative PD gains.
+    pub fn validate(&self) -> Result<(), ControlError> {
+        match *self {
+            Self::JointTorques(t) => {
+                if !(t[0].is_finite() && t[1].is_finite()) {
+                    return Err(ControlError::InvalidSample {
+                        what: "DifferentialDrivetrainCommand::JointTorques must be finite",
+                    });
+                }
+            }
+            Self::JointPd {
+                target_q,
+                target_qd,
+                kp,
+                kd,
+                ff_torque,
+            } => {
+                if !(target_q.iter().all(|x| x.is_finite())
+                    && target_qd.iter().all(|x| x.is_finite())
+                    && kp.iter().all(|x| x.is_finite() && *x >= 0.0)
+                    && kd.iter().all(|x| x.is_finite() && *x >= 0.0)
+                    && ff_torque.iter().all(|x| x.is_finite()))
+                {
+                    return Err(ControlError::InvalidSample {
+                        what: "DifferentialDrivetrainCommand::JointPd requires finite values and kp, kd >= 0",
+                    });
+                }
+            }
+            Self::ActuatorCommands([ca, cb]) => {
+                ca.validate()?;
+                cb.validate()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Fixed-size, `Copy`, zero-allocation state of a coupled 2-DoF [`DifferentialDrivetrainPair`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DifferentialDrivetrainState {
+    /// Electromechanical state of actuator A.
+    pub actuator_a: DrivetrainState,
+    /// Electromechanical state of actuator B.
+    pub actuator_b: DrivetrainState,
+}
+
+/// Step telemetry and exact energy ledger for one [`DifferentialDrivetrainPair`] step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DifferentialDrivetrainReceipt {
+    /// Substep-averaged generalized joint torques `[tau_0, tau_1]` `[N·m]` (`J_dg^T f_act`).
+    pub output_torques_nm: [f64; 2],
+    /// End-of-step instantaneous generalized joint torques `[tau_0, tau_1]` `[N·m]`.
+    pub end_output_torques_nm: [f64; 2],
+    /// End-of-step `2×2` kinematic Jacobian `J(q_end) = dx / dq`.
+    pub jacobian: [[f64; 2]; 2],
+    /// Symmetric PSD `2×2` output tangent stiffness matrix `J_dg^T diag(k_a, k_b) J_dg`.
+    pub output_tangent_stiffness: [[f64; 2]; 2],
+    /// Symmetric PSD `2×2` output tangent damping matrix `J_dg^T diag(d_a, d_b) J_dg`.
+    pub output_tangent_damping: [[f64; 2]; 2],
+    /// Full substep receipt of actuator A.
+    pub actuator_a: DrivetrainStepReceipt,
+    /// Full substep receipt of actuator B.
+    pub actuator_b: DrivetrainStepReceipt,
+    /// Total mechanical work delivered to the 2-DoF joint pair `[J]`
+    /// (`tau_0 * qd_0 * dt + tau_1 * qd_1 * dt == W_out_a + W_out_b` to machine precision).
+    pub output_mechanical_work_j: f64,
+}
+
+impl DifferentialDrivetrainReceipt {
+    /// Total electrical input energy drawn by both actuators `[J]`.
+    #[must_use]
+    pub fn total_electrical_input_j(&self) -> f64 {
+        self.actuator_a.electrical_input_j + self.actuator_b.electrical_input_j
+    }
+
+    /// Total physical electrical + mechanical dissipation across both actuators `[J]`.
+    #[must_use]
+    pub fn total_dissipated_j(&self) -> f64 {
+        self.actuator_a.total_dissipated_j() + self.actuator_b.total_dissipated_j()
+    }
+
+    /// Total end-of-step mechanical + inductive stored energy across both actuators `[J]`.
+    #[must_use]
+    pub fn total_stored_j(&self) -> f64 {
+        self.actuator_a.total_stored_j() + self.actuator_b.total_stored_j()
+    }
+}
+
+/// Coupled 2-DoF parallel/differential electromechanical drivetrain composing two real
+/// [`DrivetrainSpec`] actuators through [`DifferentialKinematics`].
+///
+/// Captures the true coupled diamond torque envelope, off-diagonal configuration-dependent
+/// reflected rotor inertia `M_ref(q) = J(q)^T diag(J_ref_a, J_ref_b) J(q)`, single-motor
+/// thermal/voltage/fault asymmetry, and exact First-Law energy closure (`< 1e-11 J`) for
+/// real-world humanoid 2-DoF ankles, wrists, and waists (Tesla Optimus dual roller-screw
+/// ankles/wrists, Unitree G1 twin-5020 parallel ankles/waist).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DifferentialDrivetrainPair {
+    /// First actuator (must use [`LinkageKinematics::Direct`]; the coupling linkage is [`Self::kinematics`]).
+    pub actuator_a: DrivetrainSpec,
+    /// Second actuator (must use [`LinkageKinematics::Direct`]; the coupling linkage is [`Self::kinematics`]).
+    pub actuator_b: DrivetrainSpec,
+    /// 2-DoF parallel/differential kinematic transmission coupling `(q0, q1) -> (x_a, x_b)`.
+    pub kinematics: DifferentialKinematics,
+}
+
+impl DifferentialDrivetrainPair {
+    /// Validate both constituent [`DrivetrainSpec`]s and the 2-DoF [`DifferentialKinematics`].
+    pub fn validate(&self) -> Result<(), ControlError> {
+        self.actuator_a.validate()?;
+        self.actuator_b.validate()?;
+        if !matches!(self.actuator_a.transmission.linkage(), LinkageKinematics::Direct)
+            || !matches!(self.actuator_b.transmission.linkage(), LinkageKinematics::Direct)
+        {
+            return Err(ControlError::InvalidParameter {
+                what: "DifferentialDrivetrainPair constituent actuators must use LinkageKinematics::Direct",
+            });
+        }
+        self.kinematics.validate()?;
+        Ok(())
+    }
+
+    /// Validate a [`DifferentialDrivetrainState`] against both constituent actuators.
+    pub fn validate_state(&self, state: &DifferentialDrivetrainState) -> Result<(), ControlError> {
+        self.actuator_a.validate_state(&state.actuator_a)?;
+        self.actuator_b.validate_state(&state.actuator_b)?;
+        Ok(())
+    }
+
+    /// Construct a matched zero-deflection [`DifferentialDrivetrainState`] at joint state
+    /// `(q_out, qd_out)`.
+    pub fn initial_state(
+        &self,
+        q_out: [f64; 2],
+        qd_out: [f64; 2],
+    ) -> Result<DifferentialDrivetrainState, ControlError> {
+        self.validate()?;
+        if !(qd_out[0].is_finite() && qd_out[1].is_finite()) {
+            return Err(ControlError::InvalidSample {
+                what: "DifferentialDrivetrainPair initial velocities must be finite",
+            });
+        }
+        let (x, jac) = self.kinematics.eval(q_out)?;
+        let xd = [
+            jac[0][0] * qd_out[0] + jac[0][1] * qd_out[1],
+            jac[1][0] * qd_out[0] + jac[1][1] * qd_out[1],
+        ];
+        Ok(DifferentialDrivetrainState {
+            actuator_a: self.actuator_a.initial_state(x[0], xd[0])?,
+            actuator_b: self.actuator_b.initial_state(x[1], xd[1])?,
+        })
+    }
+
+    /// Configuration-dependent `2×2` symmetric PSD reflected rotor inertia matrix
+    /// `M_ref(q) = J(q)^T diag(J_ref_a, J_ref_b) J(q)` `[kg·m²]` on the coupled 2-DoF joint.
+    pub fn reflected_inertia_matrix_at(
+        &self,
+        q_out: [f64; 2],
+    ) -> Result<[[f64; 2]; 2], ControlError> {
+        let (x, jac) = self.kinematics.eval(q_out)?;
+        let j_a = self.actuator_a.reflected_inertia_at(x[0])?;
+        let j_b = self.actuator_b.reflected_inertia_at(x[1])?;
+        Ok(jt_diag_j(jac, j_a, j_b))
+    }
+
+    /// Advance both coupled actuators over `dt_s > 0` along joint motion `(q_out, qd_out)`
+    /// using each motor's nominal bus voltage and ambient thermal sink.
+    pub fn step(
+        &self,
+        state: &DifferentialDrivetrainState,
+        command: DifferentialDrivetrainCommand,
+        q_out: [f64; 2],
+        qd_out: [f64; 2],
+        dt_s: f64,
+    ) -> Result<(DifferentialDrivetrainState, DifferentialDrivetrainReceipt), ControlError> {
+        self.step_with_bus_sink_and_throttle(state, command, q_out, qd_out, dt_s, None, None, 1.0)
+    }
+
+    /// Advance both coupled actuators over `dt_s > 0` with optional shared DC bus voltage
+    /// override, external thermal sink temperature, and BMS brownout motoring throttle in `[0, 1]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_bus_sink_and_throttle(
+        &self,
+        state: &DifferentialDrivetrainState,
+        command: DifferentialDrivetrainCommand,
+        q_out: [f64; 2],
+        qd_out: [f64; 2],
+        dt_s: f64,
+        v_bus_override: Option<f64>,
+        t_sink_override: Option<f64>,
+        motoring_throttle: f64,
+    ) -> Result<(DifferentialDrivetrainState, DifferentialDrivetrainReceipt), ControlError> {
+        self.validate()?;
+        self.validate_state(state)?;
+        command.validate()?;
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(ControlError::InvalidSample {
+                what: "DifferentialDrivetrainPair dt_s must be finite and > 0",
+            });
+        }
+        if !(q_out[0].is_finite()
+            && q_out[1].is_finite()
+            && qd_out[0].is_finite()
+            && qd_out[1].is_finite())
+        {
+            return Err(ControlError::InvalidSample {
+                what: "DifferentialDrivetrainPair joint kinematics must be finite",
+            });
+        }
+        let q_end = [q_out[0] + dt_s * qd_out[0], q_out[1] + dt_s * qd_out[1]];
+        let (x0, x1, j_dg, j_end) = self.kinematics.eval_step(q_out, q_end)?;
+        let xd = [(x1[0] - x0[0]) / dt_s, (x1[1] - x0[1]) / dt_s];
+        let [cmd_a, cmd_b] = match command {
+            DifferentialDrivetrainCommand::JointTorques(tau_des) => {
+                let f = DifferentialKinematics::allocate_actuator_efforts(j_dg, tau_des)?;
+                [
+                    DrivetrainCommand::JointTorque(f[0]),
+                    DrivetrainCommand::JointTorque(f[1]),
+                ]
+            }
+            DifferentialDrivetrainCommand::JointPd {
+                target_q,
+                target_qd,
+                kp,
+                kd,
+                ff_torque,
+            } => {
+                let q_mid = [0.5 * (q_out[0] + q_end[0]), 0.5 * (q_out[1] + q_end[1])];
+                let tau_des = [
+                    kp[0] * (target_q[0] - q_mid[0])
+                        + kd[0] * (target_qd[0] - qd_out[0])
+                        + ff_torque[0],
+                    kp[1] * (target_q[1] - q_mid[1])
+                        + kd[1] * (target_qd[1] - qd_out[1])
+                        + ff_torque[1],
+                ];
+                let f = DifferentialKinematics::allocate_actuator_efforts(j_dg, tau_des)?;
+                [
+                    DrivetrainCommand::JointTorque(f[0]),
+                    DrivetrainCommand::JointTorque(f[1]),
+                ]
+            }
+            DifferentialDrivetrainCommand::ActuatorCommands(cmds) => cmds,
+        };
+
+        let (next_a, rec_a) = self.actuator_a.step_with_bus_sink_and_throttle(
+            &state.actuator_a,
+            cmd_a,
+            x0[0],
+            xd[0],
+            dt_s,
+            v_bus_override,
+            t_sink_override,
+            motoring_throttle,
+        )?;
+        let (next_b, rec_b) = self.actuator_b.step_with_bus_sink_and_throttle(
+            &state.actuator_b,
+            cmd_b,
+            x0[1],
+            xd[1],
+            dt_s,
+            v_bus_override,
+            t_sink_override,
+            motoring_throttle,
+        )?;
+
+        let output_torques_nm = [
+            j_dg[0][0] * rec_a.output_torque_nm + j_dg[1][0] * rec_b.output_torque_nm,
+            j_dg[0][1] * rec_a.output_torque_nm + j_dg[1][1] * rec_b.output_torque_nm,
+        ];
+        let end_output_torques_nm = [
+            j_end[0][0] * rec_a.end_output_torque_nm + j_end[1][0] * rec_b.end_output_torque_nm,
+            j_end[0][1] * rec_a.end_output_torque_nm + j_end[1][1] * rec_b.end_output_torque_nm,
+        ];
+        let output_tangent_stiffness = jt_diag_j(
+            j_dg,
+            rec_a.output_tangent_stiffness,
+            rec_b.output_tangent_stiffness,
+        );
+        let output_tangent_damping = jt_diag_j(
+            j_dg,
+            rec_a.output_tangent_damping,
+            rec_b.output_tangent_damping,
+        );
+        let output_mechanical_work_j =
+            (output_torques_nm[0] * qd_out[0] + output_torques_nm[1] * qd_out[1]) * dt_s;
+
+        Ok((
+            DifferentialDrivetrainState {
+                actuator_a: next_a,
+                actuator_b: next_b,
+            },
+            DifferentialDrivetrainReceipt {
+                output_torques_nm,
+                end_output_torques_nm,
+                jacobian: j_end,
+                output_tangent_stiffness,
+                output_tangent_damping,
+                actuator_a: rec_a,
+                actuator_b: rec_b,
+                output_mechanical_work_j,
+            },
+        ))
+    }
+
+    /// Canonical names of every coupled 2-DoF actuator preset in [`Self::from_preset_name`].
+    pub const PRESET_NAMES: [&'static str; 4] = [
+        "optimus_linear_ankle_pair",
+        "optimus_linear_wrist_pair",
+        "unitree_g1_parallel_ankle",
+        "unitree_g1_parallel_waist",
+    ];
+
+    /// Look up a canonical coupled 2-DoF actuator preset by name (case-insensitive).
+    #[must_use]
+    pub fn from_preset_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "optimus_linear_ankle_pair" | "optimus_ankle_pair" => {
+                Some(Self::optimus_linear_ankle_pair())
+            }
+            "optimus_linear_wrist_pair" | "optimus_wrist_pair" => {
+                Some(Self::optimus_linear_wrist_pair())
+            }
+            "unitree_g1_parallel_ankle" | "g1_parallel_ankle" => {
+                Some(Self::unitree_g1_parallel_ankle_pair())
+            }
+            "unitree_g1_parallel_waist" | "g1_parallel_waist" => {
+                Some(Self::unitree_g1_parallel_waist_pair())
+            }
+            _ => None,
+        }
+    }
+
+    /// Representative Tesla Optimus dual inverted planetary roller-screw 2-DoF ankle
+    /// `(ankle_pitch, ankle_roll)`: two direct `2.2 kN` roller screws driving a 3D
+    /// universal-joint shin-to-foot pushrod pair (`55 mm` pitch lever arm -> `~242 N·m` peak
+    /// pure pitch, `36 mm` lateral lever arm -> `~158 N·m` peak pure roll, true nonlinear 3D
+    /// Jacobian and coupled diamond torque envelope).
+    #[must_use]
+    pub fn optimus_linear_ankle_pair() -> Self {
+        let mut screw = DrivetrainSpec::optimus_linear_ankle_roller_screw_class();
+        if let TransmissionKind::RollerOrBallScrew { ref mut linkage, .. } = screw.transmission {
+            *linkage = LinkageKinematics::Direct;
+        }
+        let kinematics = DifferentialKinematics::universal_pushrod_from_neutral(
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [-0.045, 0.036, 0.24],
+            [-0.055, 0.036, 0.0],
+            [-0.045, -0.036, 0.24],
+            [-0.055, -0.036, 0.0],
+        )
+        .expect("static Optimus ankle pushrod geometry is valid");
+        Self {
+            actuator_a: screw,
+            actuator_b: screw,
+            kinematics,
+        }
+    }
+
+    /// Representative Tesla Optimus–class dual 500 N forearm planetary roller-screw 2-DoF wrist
+    /// `(wrist_pitch, wrist_yaw)`: two compact direct forearm roller screws (`lead = 1.0 mm/rev`,
+    /// `d_m = 6 mm`, rolling thread `mu = 0.010` -> ~84.1%/81.2% forward/backdrive efficiency,
+    /// `500 N` peak force each) driving a 3D universal-joint forearm-to-palm pushrod pair
+    /// (`26 mm` pitch / `20 mm` yaw lever arms, `160 mm` forearm pushrods -> `~26 N·m` pure
+    /// pitch, `~20 N·m` pure yaw, true coupled diamond torque envelope).
+    ///
+    /// Note: Tesla publishes the `500 N` forearm linear actuator force class; internal motor,
+    /// screw, and pushrod dimensions below are representative engineering assumptions for that
+    /// class.
+    #[must_use]
+    pub fn optimus_linear_wrist_pair() -> Self {
+        let screw = DrivetrainSpec {
+            motor: PmsmMotorParams {
+                rotor_inertia_kg_m2: 4.5e-6,
+                torque_constant_nm_per_a: 0.024,
+                back_emf_v_s_per_rad: 0.024,
+                phase_resistance_ohm: 0.95,
+                q_inductance_h: 1.4e-4,
+                d_inductance_h: 0.0,
+                pole_pairs: 10.0,
+                bus_voltage_v: 52.0,
+                peak_current_a: 6.0,
+                continuous_current_a: 2.4,
+                magnetic_saturation_current_a: 12.0,
+                current_loop_bandwidth_hz: 2_000.0,
+                max_field_weakening_current_a: 0.0,
+                iron_loss_nm: 0.002,
+                eddy_loss_nms_rad: 3.0e-6,
+                cogging: [
+                    CoggingHarmonic {
+                        order: 20.0,
+                        amplitude_nm: 0.0015,
+                        phase_rad: 0.0,
+                    },
+                    CoggingHarmonic::default(),
+                ],
+                cogging_count: 1,
+                copper_alpha_per_k: COPPER_ALPHA_PER_K,
+                magnet_alpha_per_k: NDFEB_MAGNET_ALPHA_PER_K,
+                t_ref_k: KELVIN_AT_20C,
+                r_th_k_per_w: 4.2,
+                c_th_j_per_k: 32.0,
+                t_amb_k: KELVIN_AT_25C,
+                t_derate_start_k: 373.15,
+                t_shutdown_k: 413.15,
+                gear_heat_fraction: 0.40,
+            },
+            friction: MotorFrictionParams {
+                coulomb_nm: 0.004,
+                static_nm: 0.006,
+                stribeck_vel_rad_s: 5.0,
+                viscous_nms_rad: 1.2e-5,
+                grease_temp_beta_per_k: 0.014,
+                t_ref_k: KELVIN_AT_25C,
+            },
+            transmission: TransmissionKind::RollerOrBallScrew {
+                lead_m_per_rev: 0.0010,
+                pitch_diameter_m: 0.006,
+                thread_friction_mu: 0.010,
+                preload_force_n: 20.0,
+                axial_stiffness_n_per_m: 3.5e6,
+                axial_damping_ns_per_m: 550.0,
+                axial_backlash_half_m: 0.0,
+                linkage: LinkageKinematics::Direct,
+                peak_force_n: Some(500.0),
+            },
+            holding_brake_torque_nm: 0.12,
+            motor_encoder_bits: 0,
+            output_encoder_bits: 0,
+            max_substeps: DEFAULT_MAX_DRIVETRAIN_SUBSTEPS,
+        };
+        let kinematics = DifferentialKinematics::universal_pushrod_from_neutral(
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [-0.16, 0.020, 0.026],
+            [0.0, 0.020, 0.026],
+            [-0.16, -0.020, 0.026],
+            [0.0, -0.020, 0.026],
+        )
+        .expect("static Optimus wrist pushrod geometry is valid");
+        Self {
+            actuator_a: screw,
+            actuator_b: screw,
+            kinematics,
+        }
+    }
+
+    /// Unitree G1 2-DoF parallel closed-chain ankle `(ankle_pitch, ankle_roll)` driven by
+    /// two published [`DrivetrainSpec::unitree_g1_5020_class`] actuators coupled with
+    /// `J = [[1, 1], [1, -1]]`: reproduces the published `50 N·m` peak pure pitch/roll effort,
+    /// `2 * 0.003609725 = 0.00721945 kg·m²` reflected inertia along each pure axis, and the
+    /// exact physical `|tau_pitch| + |tau_roll| <= 50 N·m` coupled diamond torque limit.
+    #[must_use]
+    pub fn unitree_g1_parallel_ankle_pair() -> Self {
+        let motor = DrivetrainSpec::unitree_g1_5020_class();
+        Self {
+            actuator_a: motor,
+            actuator_b: motor,
+            kinematics: DifferentialKinematics::LinearCoupling {
+                jac: [[1.0, 1.0], [1.0, -1.0]],
+            },
+        }
+    }
+
+    /// Unitree G1 2-DoF parallel closed-chain waist `(waist_roll, waist_pitch)` driven by
+    /// two published [`DrivetrainSpec::unitree_g1_5020_class`] actuators coupled with
+    /// `J = [[1, 1], [1, -1]]` (`50 N·m` pure roll/pitch, `0.00721945 kg·m²` reflected inertia,
+    /// exact coupled diamond torque envelope).
+    #[must_use]
+    pub fn unitree_g1_parallel_waist_pair() -> Self {
+        let motor = DrivetrainSpec::unitree_g1_5020_class();
+        Self {
+            actuator_a: motor,
+            actuator_b: motor,
+            kinematics: DifferentialKinematics::LinearCoupling {
+                jac: [[1.0, 1.0], [1.0, -1.0]],
+            },
+        }
+    }
+}
+
+/// Dynamic state of [`DifferentialDrivetrainComponent`] carrying both internal drivetrain states
+/// and the two coupled output joint angles `[q0, q1]` `[rad]`.
+#[cfg(feature = "component")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DifferentialDrivetrainComponentState {
+    /// Internal rotor, current, Dahl hysteresis, and winding thermal states of both actuators.
+    pub pair_state: DifferentialDrivetrainState,
+    /// Coupled 2-DoF output joint coordinates `[q0, q1]` `[rad]`.
+    pub output_pos: [f64; 2],
+}
+
+/// Frozen `Component` v1 bond-graph adapter wrapping a 2-DoF [`DifferentialDrivetrainPair`].
+///
+/// Exposes five ports in strict power-inward `fs-system` junction convention:
+/// - `electrical` (`EffortIn`, `ElectricalVoltageCurrent`): input `V_bus > 0` [V], output `i_bus` [A]
+/// - `joint_a` (`FlowIn`, `RotationalTorqueAngularVelocity`): input `-omega_0` [rad/s], output `+tau_0` [N·m]
+/// - `joint_b` (`FlowIn`, `RotationalTorqueAngularVelocity`): input `-omega_1` [rad/s], output `+tau_1` [N·m]
+/// - `heat` (`EffortIn`, `Heat`): input `T_sink > 0` [K], output `Q_in` [W] (`<= 0` rejects heat)
+/// - `command` (`SignalIn`, width 2): `[cmd_0, cmd_1]` interpreted per [`DrivetrainComponentMode`]
+#[cfg(feature = "component")]
+#[derive(Clone, Debug)]
+pub struct DifferentialDrivetrainComponent {
+    pair: DifferentialDrivetrainPair,
+    mode: DrivetrainComponentMode,
+    ports: Vec<PortSpec>,
+}
+
+#[cfg(feature = "component")]
+impl DifferentialDrivetrainComponent {
+    /// Admit a validated [`DifferentialDrivetrainPair`] onto the `fs-ports` Component v1 contract.
+    pub fn new(
+        pair: DifferentialDrivetrainPair,
+        mode: DrivetrainComponentMode,
+    ) -> Result<Self, ControlError> {
+        pair.validate()?;
+        let ports = vec![
+            PortSpec::power(
+                StableId::new("electrical").expect("static port id"),
+                PortKind::ElectricalVoltageCurrent,
+                PortRole::EffortIn,
+                NonZeroUsize::MIN,
+            )
+            .expect("valid power port"),
+            PortSpec::power(
+                StableId::new("joint_a").expect("static port id"),
+                PortKind::RotationalTorqueAngularVelocity,
+                PortRole::FlowIn,
+                NonZeroUsize::MIN,
+            )
+            .expect("valid power port"),
+            PortSpec::power(
+                StableId::new("joint_b").expect("static port id"),
+                PortKind::RotationalTorqueAngularVelocity,
+                PortRole::FlowIn,
+                NonZeroUsize::MIN,
+            )
+            .expect("valid power port"),
+            PortSpec::heat(
+                StableId::new("heat").expect("static port id"),
+                PortRole::EffortIn,
+            )
+            .expect("valid heat port"),
+            PortSpec::signal_in(
+                StableId::new("command").expect("static port id"),
+                NonZeroUsize::new(2).expect("2 is non-zero"),
+            ),
+        ];
+        Ok(Self { pair, mode, ports })
+    }
+
+    /// Borrow the underlying [`DifferentialDrivetrainPair`].
+    #[must_use]
+    pub const fn pair(&self) -> &DifferentialDrivetrainPair {
+        &self.pair
+    }
+
+    /// Configured command signal interpretation.
+    #[must_use]
+    pub const fn mode(&self) -> DrivetrainComponentMode {
+        self.mode
+    }
+
+    /// Construct a matched zero-deflection [`DifferentialDrivetrainComponentState`].
+    pub fn initial_state(
+        &self,
+        q_out: [f64; 2],
+        qd_out: [f64; 2],
+    ) -> Result<DifferentialDrivetrainComponentState, ControlError> {
+        Ok(DifferentialDrivetrainComponentState {
+            pair_state: self.pair.initial_state(q_out, qd_out)?,
+            output_pos: q_out,
+        })
+    }
+
+    fn stored_energy_single(
+        spec: &DrivetrainSpec,
+        st: &DrivetrainState,
+        x_pos: f64,
+    ) -> Result<f64, ControlError> {
+        let ev = spec.evaluate_output(st, x_pos, 0.0)?;
+        let ke = 0.5 * spec.motor.rotor_inertia_kg_m2 * st.motor_vel_rad_s * st.motor_vel_rad_s;
+        let u_cog = spec.motor.cogging_potential_j(st.motor_pos_rad);
+        let u_ind = if spec.motor.current_loop_bandwidth_hz > 0.0 && spec.motor.q_inductance_h > 0.0
+        {
+            0.5 * spec.motor.q_inductance_h * st.motor_current_a * st.motor_current_a
+        } else {
+            0.0
+        };
+        let u_th = if spec.motor.r_th_k_per_w > 0.0 {
+            spec.motor.c_th_j_per_k * st.winding_temp_k
+        } else {
+            0.0
+        };
+        Ok(ke + u_cog + ev.elastic_stored_j + ev.hysteresis_stored_j + u_ind + u_th)
+    }
+
+    fn eval_outputs(
+        &self,
+        old: &DifferentialDrivetrainComponentState,
+        dt_s: f64,
+        inputs: &[f64],
+    ) -> Result<([f64; 4], DifferentialDrivetrainComponentState, f64), ControlError> {
+        if inputs.len() != 6 || inputs.iter().any(|x| !x.is_finite()) {
+            return Err(ControlError::InvalidSample {
+                what: "DifferentialDrivetrainComponent expects 6 finite inputs [V_bus, -w0, -w1, T_sink, cmd0, cmd1]",
+            });
+        }
+        let v_bus = inputs[0];
+        let qd = [-inputs[1], -inputs[2]];
+        let t_sink = inputs[3];
+        if v_bus <= 0.0 || t_sink <= 0.0 {
+            return Err(ControlError::InvalidSample {
+                what: "DifferentialDrivetrainComponent requires V_bus > 0 and T_sink > 0",
+            });
+        }
+        let cmd = match self.mode {
+            DrivetrainComponentMode::JointTorque => {
+                DifferentialDrivetrainCommand::JointTorques([inputs[4], inputs[5]])
+            }
+            DrivetrainComponentMode::MotorTorqueNm => {
+                DifferentialDrivetrainCommand::ActuatorCommands([
+                    DrivetrainCommand::MotorTorqueNm(inputs[4]),
+                    DrivetrainCommand::MotorTorqueNm(inputs[5]),
+                ])
+            }
+            DrivetrainComponentMode::MotorCurrentA => {
+                DifferentialDrivetrainCommand::ActuatorCommands([
+                    DrivetrainCommand::MotorCurrentA(inputs[4]),
+                    DrivetrainCommand::MotorCurrentA(inputs[5]),
+                ])
+            }
+        };
+        let (next_pair, rec) = self.pair.step_with_bus_sink_and_throttle(
+            &old.pair_state,
+            cmd,
+            old.output_pos,
+            qd,
+            dt_s,
+            Some(v_bus),
+            Some(t_sink),
+            1.0,
+        )?;
+        let next_state = DifferentialDrivetrainComponentState {
+            pair_state: next_pair,
+            output_pos: [
+                old.output_pos[0] + dt_s * qd[0],
+                old.output_pos[1] + dt_s * qd[1],
+            ],
+        };
+        let i_bus = rec.total_electrical_input_j() / (dt_s * v_bus);
+        let dissipated_j = rec.total_dissipated_j().max(0.0);
+        let du_th_a = if self.pair.actuator_a.motor.r_th_k_per_w > 0.0 {
+            self.pair.actuator_a.motor.c_th_j_per_k * rec.actuator_a.delta_temp_k
+        } else {
+            0.0
+        };
+        let du_th_b = if self.pair.actuator_b.motor.r_th_k_per_w > 0.0 {
+            self.pair.actuator_b.motor.c_th_j_per_k * rec.actuator_b.delta_temp_k
+        } else {
+            0.0
+        };
+        let q_in_w = (du_th_a + du_th_b - dissipated_j) / dt_s;
+        Ok((
+            [
+                i_bus,
+                rec.output_torques_nm[0],
+                rec.output_torques_nm[1],
+                q_in_w,
+            ],
+            next_state,
+            dissipated_j,
+        ))
+    }
+
+    fn port_jacobian(
+        &self,
+        old: &DifferentialDrivetrainComponentState,
+        dt_s: f64,
+        inputs: &[f64],
+    ) -> Result<[[f64; 6]; 4], ControlError> {
+        let (b, _, _) = self.eval_outputs(old, dt_s, inputs)?;
+        let mut jac = [[0.0_f64; 6]; 4];
+        let mut plus = [
+            inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5],
+        ];
+        let mut minus = plus;
+        for col in 0..6 {
+            let base = inputs[col];
+            let mut eps = 1.0e-7 * (1.0 + base.abs());
+            if (col == 0 || col == 3) && eps >= 0.5 * base {
+                eps = 0.25 * base;
+            }
+            plus[col] = base + eps;
+            minus[col] = base - eps;
+            let d = match (
+                self.eval_outputs(old, dt_s, &plus),
+                self.eval_outputs(old, dt_s, &minus),
+            ) {
+                (Ok((p, _, _)), Ok((m, _, _))) => {
+                    let inv = 0.5 / eps;
+                    [
+                        (p[0] - m[0]) * inv,
+                        (p[1] - m[1]) * inv,
+                        (p[2] - m[2]) * inv,
+                        (p[3] - m[3]) * inv,
+                    ]
+                }
+                (Ok((p, _, _)), Err(_)) => {
+                    let inv = 1.0 / eps;
+                    [
+                        (p[0] - b[0]) * inv,
+                        (p[1] - b[1]) * inv,
+                        (p[2] - b[2]) * inv,
+                        (p[3] - b[3]) * inv,
+                    ]
+                }
+                (Err(_), Ok((m, _, _))) => {
+                    let inv = 1.0 / eps;
+                    [
+                        (b[0] - m[0]) * inv,
+                        (b[1] - m[1]) * inv,
+                        (b[2] - m[2]) * inv,
+                        (b[3] - m[3]) * inv,
+                    ]
+                }
+                (Err(e), Err(_)) => return Err(e),
+            };
+            for row in 0..4 {
+                jac[row][col] = d[row];
+            }
+            plus[col] = base;
+            minus[col] = base;
+        }
+        Ok(jac)
+    }
+}
+
+#[cfg(feature = "component")]
+impl Component for DifferentialDrivetrainComponent {
+    type State = DifferentialDrivetrainComponentState;
+    type Error = ControlError;
+
+    const STATE_CHARTER: Option<StateIdentityCharterV2> = Some(StateIdentityCharterV2 {
+        owner: "fs-control::drivetrain::DifferentialDrivetrainComponent",
+        state_family: "differential-electromechanical-drivetrain",
+        schema_grammar: "fixed 12-scalar state [actuator_a(5), actuator_b(5), output_pos(2)]",
+        codec_grammar: "12 IEEE-754 f64 bit patterns (-0.0 normalized to +0.0) with finiteness and winding_temp_k > 0 check on decode",
+        codec_version: 1,
+    });
+
+    fn ports(&self) -> &[PortSpec] {
+        &self.ports
+    }
+
+    fn class(&self) -> Class {
+        Class::NonSmooth
+    }
+
+    fn stored_energy_j(
+        &self,
+        state: &DifferentialDrivetrainComponentState,
+    ) -> Result<f64, ControlError> {
+        self.pair.validate_state(&state.pair_state)?;
+        let (x, _) = self.pair.kinematics.eval(state.output_pos)?;
+        let ea = Self::stored_energy_single(&self.pair.actuator_a, &state.pair_state.actuator_a, x[0])?;
+        let eb = Self::stored_energy_single(&self.pair.actuator_b, &state.pair_state.actuator_b, x[1])?;
+        let total = ea + eb;
+        if !total.is_finite() {
+            return Err(ControlError::NumericalRange {
+                what: "DifferentialDrivetrainComponent stored energy is non-finite",
+            });
+        }
+        Ok(total)
+    }
+
+    fn propose(
+        &self,
+        old: &DifferentialDrivetrainComponentState,
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut DifferentialDrivetrainComponentState,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, ControlError> {
+        cx.checkpoint().map_err(|_| ControlError::Cancelled)?;
+        if inputs.len() != 6 || outputs.len() != 4 {
+            return Err(ControlError::InvalidSample {
+                what: "DifferentialDrivetrainComponent expects 6 inputs and 4 outputs",
+            });
+        }
+        let (out, next_state, dissipated_j) = self.eval_outputs(old, dt_s, inputs)?;
+        let e_old = self.stored_energy_j(old)?;
+        let e_new = self.stored_energy_j(&next_state)?;
+        let stored_change_j = e_new - e_old;
+
+        let e_elec = dt_s * (inputs[0] * out[0]);
+        let e_ja = dt_s * (inputs[1] * out[1]);
+        let e_jb = dt_s * (inputs[2] * out[2]);
+        let e_heat = dt_s * out[3];
+        let wire_energy_in_j = e_elec + e_ja + e_jb + e_heat;
+        let numerical_loss_j = wire_energy_in_j - stored_change_j;
+        let entropy_generated_j_per_k = (dissipated_j / inputs[3]).max(0.0);
+        if !(out.iter().all(|x| x.is_finite())
+            && numerical_loss_j.is_finite()
+            && entropy_generated_j_per_k.is_finite())
+        {
+            return Err(ControlError::NumericalRange {
+                what: "DifferentialDrivetrainComponent output or receipt is non-finite",
+            });
+        }
+        let scale = (wire_energy_in_j.abs()
+            + e_elec.abs()
+            + e_ja.abs()
+            + e_jb.abs()
+            + e_heat.abs()
+            + stored_change_j.abs()
+            + dissipated_j.abs()
+            + numerical_loss_j.abs())
+        .max(1.0);
+        let energy_tolerance_j = 64.0 * f64::EPSILON * scale;
+
+        cx.checkpoint().map_err(|_| ControlError::Cancelled)?;
+        *new = next_state;
+        outputs.copy_from_slice(&out);
+        Ok(Proposal::Step(Receipt {
+            stored_change_j,
+            dissipated_j,
+            numerical_loss_j,
+            entropy_generated_j_per_k,
+            energy_tolerance_j,
+            residual: 0.0,
+            tolerance: 0.0,
+        }))
+    }
+
+    fn encode_state(
+        &self,
+        state: &DifferentialDrivetrainComponentState,
+        words: &mut Vec<u64>,
+    ) -> bool {
+        if self.pair.validate_state(&state.pair_state).is_err()
+            || self.pair.kinematics.eval(state.output_pos).is_err()
+        {
+            return false;
+        }
+        let a = &state.pair_state.actuator_a;
+        let b = &state.pair_state.actuator_b;
+        words.extend([
+            canon_zero(a.motor_pos_rad).to_bits(),
+            canon_zero(a.motor_vel_rad_s).to_bits(),
+            canon_zero(a.motor_current_a).to_bits(),
+            canon_zero(a.hysteresis_z).to_bits(),
+            canon_zero(a.winding_temp_k).to_bits(),
+            canon_zero(b.motor_pos_rad).to_bits(),
+            canon_zero(b.motor_vel_rad_s).to_bits(),
+            canon_zero(b.motor_current_a).to_bits(),
+            canon_zero(b.hysteresis_z).to_bits(),
+            canon_zero(b.winding_temp_k).to_bits(),
+            canon_zero(state.output_pos[0]).to_bits(),
+            canon_zero(state.output_pos[1]).to_bits(),
+        ]);
+        true
+    }
+
+    fn decode_state(&self, words: &[u64]) -> Option<DifferentialDrivetrainComponentState> {
+        if words.len() != 12 {
+            return None;
+        }
+        let st = DifferentialDrivetrainComponentState {
+            pair_state: DifferentialDrivetrainState {
+                actuator_a: DrivetrainState {
+                    motor_pos_rad: f64::from_bits(words[0]),
+                    motor_vel_rad_s: f64::from_bits(words[1]),
+                    motor_current_a: f64::from_bits(words[2]),
+                    hysteresis_z: f64::from_bits(words[3]),
+                    winding_temp_k: f64::from_bits(words[4]),
+                },
+                actuator_b: DrivetrainState {
+                    motor_pos_rad: f64::from_bits(words[5]),
+                    motor_vel_rad_s: f64::from_bits(words[6]),
+                    motor_current_a: f64::from_bits(words[7]),
+                    hysteresis_z: f64::from_bits(words[8]),
+                    winding_temp_k: f64::from_bits(words[9]),
+                },
+            },
+            output_pos: [f64::from_bits(words[10]), f64::from_bits(words[11])],
+        };
+        if self.pair.validate_state(&st.pair_state).is_err()
+            || self.pair.kinematics.eval(st.output_pos).is_err()
+        {
+            return None;
+        }
+        Some(st)
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) {
+        words.push(self.mode.code());
+        push_drivetrain_spec_words(words, &self.pair.actuator_a);
+        push_drivetrain_spec_words(words, &self.pair.actuator_b);
+        match self.pair.kinematics {
+            DifferentialKinematics::LinearCoupling { jac } => {
+                words.push(0);
+                words.extend([
+                    canon_zero(jac[0][0]).to_bits(),
+                    canon_zero(jac[0][1]).to_bits(),
+                    canon_zero(jac[1][0]).to_bits(),
+                    canon_zero(jac[1][1]).to_bits(),
+                ]);
+            }
+            DifferentialKinematics::UniversalPushrodPair {
+                axis1,
+                axis2,
+                upper_anchor_a,
+                lower_anchor_a,
+                upper_anchor_b,
+                lower_anchor_b,
+                neutral_length_a_m,
+                neutral_length_b_m,
+            } => {
+                words.push(1);
+                for v in [
+                    axis1,
+                    axis2,
+                    upper_anchor_a,
+                    lower_anchor_a,
+                    upper_anchor_b,
+                    lower_anchor_b,
+                ] {
+                    words.extend([
+                        canon_zero(v[0]).to_bits(),
+                        canon_zero(v[1]).to_bits(),
+                        canon_zero(v[2]).to_bits(),
+                    ]);
+                }
+                words.push(canon_zero(neutral_length_a_m).to_bits());
+                words.push(canon_zero(neutral_length_b_m).to_bits());
+            }
+        }
+    }
+}
+
+#[cfg(feature = "component")]
+impl PortTangent for DifferentialDrivetrainComponent {
+    fn jvp(
+        &self,
+        old: &DifferentialDrivetrainComponentState,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ControlError> {
+        cx.checkpoint().map_err(|_| ControlError::Cancelled)?;
+        if d_inputs.len() != 6 || d_outputs.len() != 4 || d_inputs.iter().any(|x| !x.is_finite()) {
+            return Err(ControlError::InvalidSample {
+                what: "DifferentialDrivetrainComponent::jvp expects 6 finite d_inputs and 4 d_outputs",
+            });
+        }
+        let jac = self.port_jacobian(old, dt_s, inputs)?;
+        for (row, out) in d_outputs.iter_mut().enumerate() {
+            let mut acc = 0.0;
+            for col in 0..6 {
+                acc += jac[row][col] * d_inputs[col];
+            }
+            *out = acc;
+        }
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        old: &DifferentialDrivetrainComponentState,
+        dt_s: f64,
+        inputs: &[f64],
+        bar_outputs: &[f64],
+        bar_inputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ControlError> {
+        cx.checkpoint().map_err(|_| ControlError::Cancelled)?;
+        if bar_outputs.len() != 4
+            || bar_inputs.len() != 6
+            || bar_outputs.iter().any(|x| !x.is_finite())
+        {
+            return Err(ControlError::InvalidSample {
+                what: "DifferentialDrivetrainComponent::vjp expects 4 finite bar_outputs and 6 bar_inputs",
+            });
+        }
+        let jac = self.port_jacobian(old, dt_s, inputs)?;
+        for (col, bi) in bar_inputs.iter_mut().enumerate() {
+            let mut acc = 0.0;
+            for row in 0..4 {
+                acc += jac[row][col] * bar_outputs[row];
+            }
+            *bi = acc;
+        }
+        Ok(())
     }
 }

@@ -304,13 +304,19 @@ power-off spring-applied mechanical holding brakes (`holding_brake_torque_nm`,
 impedance control (`DrivetrainCommand::TorqueFeedbackPd`), cogging harmonics,
 iron/eddy core losses, cancellation-free lumped winding self-heating, and finite
 motor/output encoder quantization (`with_encoder_bits`) with dual-encoder
-virtual joint torque estimation (`dual_encoder_estimated_torque_nm`). Thirteen
+virtual joint torque estimation (`dual_encoder_estimated_torque_nm`), and `C¹`
+energy-conserving overload/ratcheting plateaus (`ComplianceLaw::eval_capped`,
+fiber-frozen Dahl hysteresis during flexspline tooth slip, and realized damping
+clamping on unilateral tendon unloading). Fifteen
 public-literature humanoid and cobot presets (`harmonic_drive_csf_20_100`,
 `kuka_iiwa_harmonic_j1_class`, `optimus_rotary_shoulder_class`,
 `optimus_linear_knee_roller_screw_class`,
 `optimus_linear_ankle_roller_screw_class`, `unitree_g1_7520_22_class` (G1 knee
-and hip roll) and `unitree_g1_7520_14_class` (hip pitch, hip yaw, waist yaw) at
-Unitree's published ratios, armatures, efforts and speeds, the generic
+and hip roll), `unitree_g1_7520_14_class` (hip pitch, hip yaw, waist yaw),
+`unitree_g1_5020_class` (shoulders, elbows, wrist roll, waist roll/pitch, ankles),
+and `unitree_g1_4010_class` (wrist pitch/yaw) at
+Unitree's published ratios, armatures, efforts and speeds (plus
+`for_unitree_g1_joint`), the generic
 120 N·m `unitree_g1_qdd_knee_class`,
 `unitree_go2_qdd_hip_class`, `unitree_h1_m107_ipm_knee_class`,
 `cycloidal_hip_class`, `optimus_hand_tendon_class`,
@@ -323,9 +329,24 @@ shared DC battery pack / regenerative power bus
 (`SharedDcBusSpec`, `SharedDcBusState`, `SharedDcBusReceipt`, presets
 `optimus_52v_pack` / `unitree_g1_48v_pack`, exact Citardauq Thevenin sag, BMS
 current ceilings, brake-chopper overvoltage clamp, and exact first-law pack
-energy closure) are provided under honest `Estimate` authority. Under
-`feature = "component"`, both `DrivetrainComponent` (`electrical`, `shaft`,
-`heat`, `command`) and `SharedDcBusComponent` (`electrical` `FlowIn`, `heat`)
+energy closure) are provided under honest `Estimate` authority. Coupled 2-DoF
+parallel/differential actuator pairs (`DifferentialKinematics::LinearCoupling`
+and exact 3D universal-joint `DifferentialKinematics::UniversalPushrodPair`
+with Gonzalez discrete-gradient secant Jacobian `J_dg * dq == dx`,
+`DifferentialDrivetrainPair`, `DifferentialDrivetrainCommand`,
+`DifferentialDrivetrainState`, `DifferentialDrivetrainReceipt`, presets
+`optimus_linear_ankle_pair`, `optimus_linear_wrist_pair`,
+`unitree_g1_parallel_ankle_pair`, `unitree_g1_parallel_waist_pair`) compose two
+direct `DrivetrainSpec`s to model real diamond torque envelopes, off-diagonal
+configuration-dependent reflected inertia `J^T diag(J_ref) J`, and asymmetric
+single-motor faults with exact First-Law energy closure. Under
+`feature = "component"`, `DrivetrainComponent` (`electrical`, `shaft` —
+`MechanicalForceVelocity` for direct linear roller/ball screws and
+`RotationalTorqueAngularVelocity` for rotary/linkage actuators —
+`heat`, `command`, with one-sided boundary `PortTangent` safety),
+`DifferentialDrivetrainComponent` (`electrical`, `joint_a`, `joint_b`, `heat`,
+`command`), and `SharedDcBusComponent` (`electrical` `FlowIn`, `heat`,
+including depleted-pack one-sided `PortTangent` safety)
 implement frozen `Component` v1 and `PortTangent` for direct single- and
 multi-joint `fs-system` bond-graph composition (including live cross-joint
 regenerative power sharing). Verified by `tests/drivetrain.rs`.

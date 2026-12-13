@@ -2035,12 +2035,14 @@ fn torque_feedback_pd_rejects_harmonic_friction_and_optimus_ankle_preset() {
 mod shared_dc_bus_component_tests {
     use fs_alloc::{ArenaConfig, ArenaPool};
     use fs_control::drivetrain::{
-        DrivetrainComponent, DrivetrainComponentMode, DrivetrainComponentState, DrivetrainSpec,
-        SharedDcBusComponent, SharedDcBusSpec, SharedDcBusState,
+        DifferentialDrivetrainComponent, DifferentialDrivetrainComponentState,
+        DifferentialDrivetrainPair, DrivetrainComponent, DrivetrainComponentMode,
+        DrivetrainComponentState, DrivetrainSpec, LinkageKinematics, SharedDcBusComponent,
+        SharedDcBusSpec, SharedDcBusState, TransmissionKind,
     };
     use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
     use fs_ports::PortKind;
-    use fs_ports::component::Component;
+    use fs_ports::component::{Component, PortTangent};
     use fs_ports::component::conformance::{Case, check_component, check_port_tangent};
     use fs_system::SystemBuilder;
     use fs_system::elements::{HeatCapacity, Mass, Motion, SignalClock, SignalSource, Waveform};
@@ -2093,6 +2095,71 @@ mod shared_dc_bus_component_tests {
             assert_eq!(bus_comp.decode_state(&words), Some(bus_st0));
             assert_eq!(bus_comp.decode_state(&words[..1]), None);
         }
+
+        // 1b. Depleted-pack (`soc == 0.0`) idle & trickle-regen `PortTangent` safety (fresh-eyes fix):
+        //     `i_in == 0.0` and `i_in == 1e-8` previously crashed `port_jacobian` because `i_in - eps < 0`.
+        let bus_empty = bus_comp.initial_state(0.0).expect("valid depleted state");
+        with_cx(&gate, |cx| {
+            for i_in in [0.0_f64, 1.0e-8_f64, 5.0_f64] {
+                let inputs = [i_in, 298.15];
+                let mut d_out = [0.0_f64; 2];
+                let mut bar_in = [0.0_f64; 2];
+                bus_comp
+                    .jvp(&bus_empty, 0.002, &inputs, &[1.0, 0.0], &mut d_out, cx)
+                    .unwrap_or_else(|e| panic!("depleted jvp failed at i_in={i_in}: {e}"));
+                bus_comp
+                    .vjp(&bus_empty, 0.002, &inputs, &[1.0, 0.0], &mut bar_in, cx)
+                    .unwrap_or_else(|e| panic!("depleted vjp failed at i_in={i_in}: {e}"));
+                assert!(
+                    (d_out[0] - pack_spec.internal_resistance_ohm).abs() < 1.0e-5,
+                    "depleted pack dV/dI must match R_pack={} (got {}) at i_in={i_in}",
+                    pack_spec.internal_resistance_ohm,
+                    d_out[0]
+                );
+                assert!(
+                    (bar_in[0] - d_out[0]).abs() < 1.0e-12,
+                    "VJP must equal JVP transpose at i_in={i_in}"
+                );
+            }
+            let case_empty_regen = Case {
+                state: &bus_empty,
+                stale: &bus_stale,
+                dt_s: 0.002,
+                inputs: &[5.0, 298.15],
+            };
+            check_component(&bus_comp, &case_empty_regen, cx).expect("depleted regen check_component");
+            check_port_tangent(&bus_comp, &case_empty_regen, 1.0e-6, 1.0e-5, cx)
+                .expect("depleted regen check_port_tangent");
+        });
+
+        // 1c. Direct linear RollerOrBallScrew must bind `shaft` to `PortKind::MechanicalForceVelocity`.
+        let mut linear_screw = DrivetrainSpec::optimus_linear_knee_roller_screw_class();
+        if let TransmissionKind::RollerOrBallScrew { ref mut linkage, .. } =
+            linear_screw.transmission
+        {
+            *linkage = LinkageKinematics::Direct;
+        }
+        assert!(linear_screw.is_linear_output());
+        assert!(!DrivetrainSpec::optimus_linear_knee_roller_screw_class().is_linear_output());
+        let lin_comp =
+            DrivetrainComponent::new(linear_screw, DrivetrainComponentMode::JointTorque).unwrap();
+        assert_eq!(
+            lin_comp.ports()[1].carrier(),
+            fs_ports::component::Carrier::Power(PortKind::MechanicalForceVelocity)
+        );
+        let lin_st0 = lin_comp.initial_state(0.0, 0.0).unwrap();
+        let lin_stale = lin_comp.initial_state(0.002, 0.05).unwrap();
+        with_cx(&gate, |cx| {
+            let lin_case = Case {
+                state: &lin_st0,
+                stale: &lin_stale,
+                dt_s: 0.002,
+                inputs: &[52.0, -0.04, 298.15, 1_500.0],
+            };
+            check_component(&lin_comp, &lin_case, cx).expect("direct linear DrivetrainComponent");
+            check_port_tangent(&lin_comp, &lin_case, 1.0e-6, 1.0e-4, cx)
+                .expect("direct linear DrivetrainComponent PortTangent");
+        });
 
         // 2. Live 6-node `fs-system` bond graph:
         //    SharedDcBusComponent (48 V pack) <--electrical--> DrivetrainComponent (H1 M107 IPM)
@@ -2395,6 +2462,181 @@ mod shared_dc_bus_component_tests {
             bat_solo.bus_voltage_v
         );
     }
+
+    #[test]
+    fn differential_drivetrain_component_conformance_and_live_battery_ankle_system() {
+        let gate = CancelGate::new_clock_free();
+
+        // 1. Frozen Component v1 + PortTangent conformance on BOTH Optimus 3D universal-pushrod
+        //    roller-screw ankle AND Unitree G1 twin-5020 parallel ankle.
+        for (label, pair, v_bus, cmd_pair) in [
+            (
+                "optimus_ankle",
+                DifferentialDrivetrainPair::optimus_linear_ankle_pair(),
+                52.0,
+                [45.0, -18.0],
+            ),
+            (
+                "g1_parallel_ankle",
+                DifferentialDrivetrainPair::unitree_g1_parallel_ankle_pair(),
+                48.0,
+                [28.0, -10.0],
+            ),
+        ] {
+            let comp = DifferentialDrivetrainComponent::new(
+                pair,
+                DrivetrainComponentMode::JointTorque,
+            )
+            .expect("valid DifferentialDrivetrainComponent");
+            let st0 = comp.initial_state([0.12, -0.08], [0.4, -0.25]).unwrap();
+            let stale = comp.initial_state([-0.05, 0.10], [-0.2, 0.3]).unwrap();
+            with_cx(&gate, |cx| {
+                let case = Case {
+                    state: &st0,
+                    stale: &stale,
+                    dt_s: 0.002,
+                    inputs: &[v_bus, -0.4, 0.25, 298.15, cmd_pair[0], cmd_pair[1]],
+                };
+                check_component(&comp, &case, cx)
+                    .unwrap_or_else(|e| panic!("{label} check_component failed: {e:?}"));
+                check_port_tangent(&comp, &case, 1.0e-6, 1.0e-3, cx)
+                    .unwrap_or_else(|e| panic!("{label} check_port_tangent failed: {e:?}"));
+            });
+        }
+
+        // 2. Live 7-node `fs-system` bond graph:
+        //    SharedDcBusComponent (G1 48 V pack) <--electrical-->
+        //    DifferentialDrivetrainComponent (G1 parallel twin-5020 ankle)
+        //    <--joint_a/joint_b--> two rotational Mass inertias (foot_pitch, foot_roll)
+        //    + HeatCapacity sinks + 2-channel torque command!
+        let bus_comp = SharedDcBusComponent::new(SharedDcBusSpec::unitree_g1_48v_pack()).unwrap();
+        let bus_st0 = bus_comp.initial_state(0.85).unwrap();
+        let ankle_comp = DifferentialDrivetrainComponent::new(
+            DifferentialDrivetrainPair::unitree_g1_parallel_ankle_pair(),
+            DrivetrainComponentMode::JointTorque,
+        )
+        .unwrap();
+        let ankle_st0 = ankle_comp.initial_state([0.0, 0.0], [0.0, 0.0]).unwrap();
+
+        with_cx(&gate, |cx| {
+            let mut builder = SystemBuilder::new();
+            let battery = builder
+                .add_with_tangent("battery", bus_comp, bus_st0)
+                .unwrap();
+            let pack_sink = builder
+                .add_with_tangent("pack_sink", HeatCapacity::new(500.0).unwrap(), 298.15_f64)
+                .unwrap();
+            let ankle_sink = builder
+                .add_with_tangent("ankle_sink", HeatCapacity::new(400.0).unwrap(), 298.15_f64)
+                .unwrap();
+            let foot_pitch = builder
+                .add_with_tangent(
+                    "foot_pitch",
+                    Mass::in_domain(PortKind::RotationalTorqueAngularVelocity, 0.08).unwrap(),
+                    Motion {
+                        position_m: 0.0,
+                        velocity_m_s: 0.0,
+                    },
+                )
+                .unwrap();
+            let foot_roll = builder
+                .add_with_tangent(
+                    "foot_roll",
+                    Mass::in_domain(PortKind::RotationalTorqueAngularVelocity, 0.05).unwrap(),
+                    Motion {
+                        position_m: 0.0,
+                        velocity_m_s: 0.0,
+                    },
+                )
+                .unwrap();
+            let cmd = builder
+                .add_with_tangent(
+                    "cmd",
+                    SignalSource::new(vec![
+                        Waveform::constant(30.0).unwrap(),
+                        Waveform::constant(-12.0).unwrap(),
+                    ])
+                    .unwrap(),
+                    SignalClock::default(),
+                )
+                .unwrap();
+            let ankle = builder
+                .add_with_tangent("g1_ankle", ankle_comp, ankle_st0)
+                .unwrap();
+
+            let ankle_elec = builder.port(ankle, "electrical").unwrap();
+            let ankle_heat = builder.port(ankle, "heat").unwrap();
+            let bat_heat = builder.port(battery, "heat").unwrap();
+            builder
+                .common_effort(builder.port(battery, "electrical").unwrap(), &[ankle_elec])
+                .unwrap();
+            builder
+                .common_flow(
+                    builder.port(foot_pitch, "p").unwrap(),
+                    &[builder.port(ankle, "joint_a").unwrap()],
+                )
+                .unwrap();
+            builder
+                .common_flow(
+                    builder.port(foot_roll, "p").unwrap(),
+                    &[builder.port(ankle, "joint_b").unwrap()],
+                )
+                .unwrap();
+            builder
+                .common_effort(builder.port(ankle_sink, "heat").unwrap(), &[ankle_heat])
+                .unwrap();
+            builder
+                .common_effort(builder.port(pack_sink, "heat").unwrap(), &[bat_heat])
+                .unwrap();
+            builder
+                .signal(
+                    builder.port(cmd, "output").unwrap(),
+                    builder.port(ankle, "command").unwrap(),
+                )
+                .unwrap();
+
+            let mut sys = builder.seal().expect("valid 2-DoF differential ankle bond graph");
+            assert!(sys.guess(ankle_elec, &[bus_st0.bus_voltage_v]));
+            assert!(sys.guess(ankle_heat, &[298.15]));
+            assert!(sys.guess(bat_heat, &[298.15]));
+
+            for _ in 0..10 {
+                sys.step(0.001, cx).expect("step 1");
+            }
+            let cp = sys.checkpoint().expect("cp");
+            for _ in 0..15 {
+                sys.step(0.001, cx).expect("step 2");
+            }
+            let bat_end = *sys.state::<SharedDcBusState>(battery).unwrap();
+            let pitch_end = *sys.state::<Motion>(foot_pitch).unwrap();
+            let roll_end = *sys.state::<Motion>(foot_roll).unwrap();
+            let ankle_end = *sys.state::<DifferentialDrivetrainComponentState>(ankle).unwrap();
+
+            assert!(
+                bat_end.soc_fraction < 0.85 && bat_end.bus_voltage_v < bus_st0.bus_voltage_v,
+                "battery must sag under live 2-DoF parallel ankle load"
+            );
+            assert!(
+                pitch_end.velocity_m_s > 4.0 && roll_end.velocity_m_s < -2.0,
+                "parallel ankle must simultaneously drive pitch (+{}) and roll ({})",
+                pitch_end.velocity_m_s,
+                roll_end.velocity_m_s
+            );
+
+            // 0-ULP checkpoint/restore parity across the 2-DoF differential system:
+            sys.restore(&cp).expect("restore");
+            for _ in 0..15 {
+                sys.step(0.001, cx).expect("replay");
+            }
+            assert_eq!(*sys.state::<SharedDcBusState>(battery).unwrap(), bat_end);
+            assert_eq!(*sys.state::<Motion>(foot_pitch).unwrap(), pitch_end);
+            assert_eq!(*sys.state::<Motion>(foot_roll).unwrap(), roll_end);
+            assert_eq!(
+                *sys.state::<DifferentialDrivetrainComponentState>(ankle).unwrap(),
+                ankle_end
+            );
+        });
+    }
 }
 
 #[test]
@@ -2482,6 +2724,20 @@ fn unitree_g1_classes_match_the_published_effort_speed_and_armature() {
             88.0,
             32.0,
         ),
+        (
+            "unitree_g1_5020",
+            [0.139e-4, 0.017e-4, 0.169e-4],
+            [1.0 + 46.0 / 18.0, 1.0 + 56.0 / 16.0],
+            25.0,
+            37.0,
+        ),
+        (
+            "unitree_g1_4010",
+            [0.068e-4, 0.0, 0.0],
+            [5.0, 5.0],
+            5.0,
+            22.0,
+        ),
     ];
     for (name, inertias, gears, effort_nm, speed_rad_s) in published {
         let spec = DrivetrainSpec::from_preset_name(name).expect("G1 preset");
@@ -2521,4 +2777,379 @@ fn unitree_g1_classes_match_the_published_effort_speed_and_armature() {
             "{name} speed {no_load_rad_s}"
         );
     }
+
+    // All 29 canonical Unitree G1 joints map cleanly via `for_unitree_g1_joint`.
+    let g1_joints = [
+        ("left_hip_pitch_joint", 88.0),
+        ("left_hip_roll_joint", 139.0),
+        ("left_hip_yaw_joint", 88.0),
+        ("left_knee_joint", 139.0),
+        ("left_ankle_pitch_joint", 25.0),
+        ("left_ankle_roll_joint", 25.0),
+        ("right_hip_pitch_joint", 88.0),
+        ("right_hip_roll_joint", 139.0),
+        ("right_hip_yaw_joint", 88.0),
+        ("right_knee_joint", 139.0),
+        ("right_ankle_pitch_joint", 25.0),
+        ("right_ankle_roll_joint", 25.0),
+        ("waist_yaw_joint", 88.0),
+        ("waist_roll_joint", 25.0),
+        ("waist_pitch_joint", 25.0),
+        ("left_shoulder_pitch_joint", 25.0),
+        ("left_shoulder_roll_joint", 25.0),
+        ("left_shoulder_yaw_joint", 25.0),
+        ("left_elbow_joint", 25.0),
+        ("left_wrist_roll_joint", 25.0),
+        ("left_wrist_pitch_joint", 5.0),
+        ("left_wrist_yaw_joint", 5.0),
+        ("right_shoulder_pitch_joint", 25.0),
+        ("right_shoulder_roll_joint", 25.0),
+        ("right_shoulder_yaw_joint", 25.0),
+        ("right_elbow_joint", 25.0),
+        ("right_wrist_roll_joint", 25.0),
+        ("right_wrist_pitch_joint", 5.0),
+        ("right_wrist_yaw_joint", 5.0),
+    ];
+    assert_eq!(g1_joints.len(), 29);
+    for (jname, expected_peak_nm) in g1_joints {
+        let spec = DrivetrainSpec::for_unitree_g1_joint(jname)
+            .unwrap_or_else(|| panic!("missing G1 mapping for {jname}"));
+        spec.validate().expect("valid mapped G1 preset");
+        let TransmissionKind::PlanetaryQdd { peak_torque_nm, .. } = spec.transmission else {
+            panic!("{jname} should map to PlanetaryQdd");
+        };
+        assert_eq!(peak_torque_nm, Some(expected_peak_nm), "{jname}");
+    }
+    assert!(DrivetrainSpec::for_unitree_g1_joint("nonexistent_joint").is_none());
+}
+
+#[test]
+fn first_law_closes_under_harmonic_ratcheting_roller_overload_and_tendon_slack_unloading() {
+    // 1. Harmonic drive pushed deeply past its 147 N·m ratcheting plateau with active Dahl
+    //    hysteresis, KTE ripple, and dynamic RL current, then unloaded back below ratcheting.
+    let hd = DrivetrainSpec::harmonic_drive_csf_20_100();
+    let mut st_hd = hd.initial_state(0.0, 0.0).unwrap();
+    let mut saw_ratchet = false;
+    let mut q_hd = 0.0_f64;
+    let dt = 0.001;
+    for k in 0..80 {
+        let qd = if k < 45 { -0.45 } else { 0.45 };
+        let e0 = hd.evaluate_output(&st_hd, q_hd, 0.0).unwrap();
+        let u_start = 0.5 * hd.motor.rotor_inertia_kg_m2 * st_hd.motor_vel_rad_s.powi(2)
+            + hd.motor.cogging_potential_j(st_hd.motor_pos_rad)
+            + 0.5 * hd.motor.q_inductance_h * st_hd.motor_current_a.powi(2)
+            + e0.elastic_stored_j
+            + e0.hysteresis_stored_j;
+        let (next, rec) = hd
+            .step(&st_hd, DrivetrainCommand::JointTorque(180.0), q_hd, qd, dt)
+            .unwrap();
+        let residual = (rec.total_stored_j() - u_start)
+            + rec.output_mechanical_work_j
+            + rec.total_dissipated_j()
+            - rec.electrical_input_j;
+        let scale = 1.0 + rec.electrical_input_j.abs() + rec.output_mechanical_work_j.abs() + u_start;
+        assert!(
+            residual.abs() <= 1.0e-11 * scale,
+            "harmonic ratcheting step {k} leaked energy: residual={residual:.3e} J (clipped={})",
+            rec.ratcheting_or_overload_clipped
+        );
+        if rec.ratcheting_or_overload_clipped {
+            saw_ratchet = true;
+            assert!(
+                rec.output_torque_nm.abs() <= 149.0,
+                "ratcheting output torque must remain bounded near 147 N·m (got {})",
+                rec.output_torque_nm
+            );
+        }
+        q_hd += qd * dt;
+        st_hd = next;
+    }
+    assert!(saw_ratchet, "harmonic drive must actually exercise ratcheting plateau");
+
+    // 2. Optimus linear knee roller screw driven past its 8 kN axial overload cap.
+    let rs = DrivetrainSpec::optimus_linear_knee_roller_screw_class();
+    let mut st_rs = rs.initial_state(0.0, 0.0).unwrap();
+    let mut saw_rs_clip = false;
+    let mut q_rs = 0.0_f64;
+    for k in 0..60 {
+        let qd = if k < 35 { -1.8 } else { 1.2 };
+        let e0 = rs.evaluate_output(&st_rs, q_rs, 0.0).unwrap();
+        let u_start = 0.5 * rs.motor.rotor_inertia_kg_m2 * st_rs.motor_vel_rad_s.powi(2)
+            + rs.motor.cogging_potential_j(st_rs.motor_pos_rad)
+            + 0.5 * rs.motor.q_inductance_h * st_rs.motor_current_a.powi(2)
+            + e0.elastic_stored_j
+            + e0.hysteresis_stored_j;
+        let (next, rec) = rs
+            .step(&st_rs, DrivetrainCommand::JointTorque(300.0), q_rs, qd, dt)
+            .unwrap();
+        let residual = (rec.total_stored_j() - u_start)
+            + rec.output_mechanical_work_j
+            + rec.total_dissipated_j()
+            - rec.electrical_input_j;
+        let scale = 1.0 + rec.electrical_input_j.abs() + rec.output_mechanical_work_j.abs() + u_start;
+        assert!(
+            residual.abs() <= 1.0e-11 * scale,
+            "roller screw overload step {k} leaked energy: residual={residual:.3e} J"
+        );
+        if rec.ratcheting_or_overload_clipped {
+            saw_rs_clip = true;
+        }
+        q_rs += qd * dt;
+        st_rs = next;
+    }
+    assert!(saw_rs_clip, "roller screw must exercise 8 kN axial overload cap");
+
+    // 3. Unilateral Optimus finger tendon pulled taut, then rapidly unloaded into slack
+    //    so viscous damping `f_el + c * ddelta < 0` clamps cleanly with zero negative push
+    //    force AND exact < 1e-11 J first-law energy conservation!
+    let td = DrivetrainSpec::optimus_hand_tendon_class();
+    let mut st_td = td.initial_state(0.0, 0.0).unwrap();
+    // Pre-tension tendon taut (`delta = 8.0 / 3333.33 = 2.4 mm > 0`), then drive finger
+    // at `qd = 8.0 rad/s` (`0.08 m/s` -> `3.2 mm` over 40 ms) so it crosses cleanly from
+    // taut through damping-clamped unloading (`f_el + c * ddelta < 0`) into full slack!
+    st_td.motor_pos_rad = 8.0;
+    let mut q_td = 0.0_f64;
+    let mut saw_taut = false;
+    let mut saw_slack = false;
+    for k in 0..40 {
+        let qd = 8.0;
+        let e0 = td.evaluate_output(&st_td, q_td, 0.0).unwrap();
+        let u_start = 0.5 * td.motor.rotor_inertia_kg_m2 * st_td.motor_vel_rad_s.powi(2)
+            + td.motor.cogging_potential_j(st_td.motor_pos_rad)
+            + 0.5 * td.motor.q_inductance_h * st_td.motor_current_a.powi(2)
+            + e0.elastic_stored_j
+            + e0.hysteresis_stored_j;
+        let (next, rec) = td
+            .step(&st_td, DrivetrainCommand::MotorCurrentA(0.0), q_td, qd, dt)
+            .unwrap();
+        let residual = (rec.total_stored_j() - u_start)
+            + rec.output_mechanical_work_j
+            + rec.total_dissipated_j()
+            - rec.electrical_input_j;
+        let scale = 1.0 + rec.electrical_input_j.abs() + rec.output_mechanical_work_j.abs() + u_start;
+        assert!(
+            rec.output_torque_nm >= -1.0e-12,
+            "tension-only flexor tendon must never push negative torque (got {})",
+            rec.output_torque_nm
+        );
+        assert!(
+            residual.abs() <= 1.0e-11 * scale,
+            "tendon slack unloading step {k} leaked energy: residual={residual:.3e} J (slack={})",
+            rec.in_backlash_or_slack
+        );
+        if rec.output_torque_nm > 0.05 {
+            saw_taut = true;
+        }
+        if rec.in_backlash_or_slack {
+            saw_slack = true;
+            if rec.output_torque_nm == 0.0 {
+                assert_eq!(
+                    rec.output_tangent_stiffness, 0.0,
+                    "fully slack unilateral tendon must report zero tangent stiffness"
+                );
+                assert_eq!(
+                    rec.output_tangent_damping, 0.0,
+                    "fully slack unilateral tendon must report zero tangent damping"
+                );
+            }
+        }
+        q_td += qd * dt;
+        st_td = next;
+    }
+    assert!(saw_taut && saw_slack, "unilateral tendon must transition from taut into slack");
+}
+
+#[test]
+fn differential_universal_pushrod_jacobian_and_gonzalez_energy_closure() {
+    use fs_control::drivetrain::{
+        DifferentialDrivetrainCommand, DifferentialDrivetrainPair,
+    };
+
+    // 1. All 4 published differential presets resolve and validate cleanly.
+    for name in DifferentialDrivetrainPair::PRESET_NAMES {
+        let pair = DifferentialDrivetrainPair::from_preset_name(name)
+            .unwrap_or_else(|| panic!("preset {name} must resolve"));
+        pair.validate()
+            .unwrap_or_else(|e| panic!("preset {name} must validate: {e:?}"));
+    }
+
+    // 2. Verify exact 3D analytical Jacobian against central finite differences at large
+    //    simultaneous 3D angles (`q = [0.35, -0.22]` rad) on BOTH Optimus ankle & wrist.
+    let q_test = [0.35_f64, -0.22_f64];
+    let eps = 1.0e-7_f64;
+    for (label, pair) in [
+        ("optimus_ankle", DifferentialDrivetrainPair::optimus_linear_ankle_pair()),
+        ("optimus_wrist", DifferentialDrivetrainPair::optimus_linear_wrist_pair()),
+    ] {
+        let (_x, jac) = pair.kinematics.eval(q_test).unwrap();
+        for j in 0..2 {
+            let mut qp = q_test;
+            let mut qm = q_test;
+            qp[j] += eps;
+            qm[j] -= eps;
+            let (xp, _) = pair.kinematics.eval(qp).unwrap();
+            let (xm, _) = pair.kinematics.eval(qm).unwrap();
+            for i in 0..2 {
+                let fd = (xp[i] - xm[i]) / (2.0 * eps);
+                assert!(
+                    (jac[i][j] - fd).abs() <= 1.0e-9 * (1.0 + fd.abs()),
+                    "{label} J[{i}][{j}] analytic ({:.12}) != FD ({:.12})",
+                    jac[i][j],
+                    fd
+                );
+            }
+        }
+        // Reflected inertia matrix must be symmetric PSD with non-zero off-diagonal coupling
+        // at bent 3D gimbal angles.
+        let m_ref = pair.reflected_inertia_matrix_at(q_test).unwrap();
+        assert!((m_ref[0][1] - m_ref[1][0]).abs() <= 1.0e-15);
+        let det_m = m_ref[0][0] * m_ref[1][1] - m_ref[0][1] * m_ref[1][0];
+        assert!(m_ref[0][0] > 0.0 && m_ref[1][1] > 0.0 && det_m > 0.0);
+        assert!(
+            m_ref[0][1].abs() > 1.0e-6,
+            "{label} bent 3D universal pushrods must exhibit non-zero off-diagonal reflected inertia coupling (got {})",
+            m_ref[0][1]
+        );
+    }
+
+    // 3. Verify Gonzalez discrete-gradient work identity & < 1e-10 J First-Law closure
+    //    across 80 nonlinear 3D coupled pitch+roll steps on the Optimus dual roller-screw ankle.
+    let ankle = DifferentialDrivetrainPair::optimus_linear_ankle_pair();
+    let mut q = [0.15_f64, -0.10_f64];
+    let mut st = ankle.initial_state(q, [0.0, 0.0]).unwrap();
+    let dt = 0.002_f64;
+    for k in 0..80 {
+        let t = k as f64 * dt;
+        let qd = [1.4 * (t * 8.0).cos(), -0.9 * (t * 6.0).sin() + 0.5];
+        let q_next = [q[0] + dt * qd[0], q[1] + dt * qd[1]];
+        let (x0, x1, j_dg, _) = ankle.kinematics.eval_step(q, q_next).unwrap();
+        let dq = [q_next[0] - q[0], q_next[1] - q[1]];
+        for i in 0..2 {
+            let j_dq = j_dg[i][0] * dq[0] + j_dg[i][1] * dq[1];
+            assert!(
+                (j_dq - (x1[i] - x0[i])).abs() <= 1.0e-15,
+                "Gonzalez discrete Jacobian must satisfy J_dg * dq == dx to machine epsilon"
+            );
+        }
+
+        let ea0 = ankle.actuator_a.evaluate_output(&st.actuator_a, x0[0], 0.0).unwrap();
+        let eb0 = ankle.actuator_b.evaluate_output(&st.actuator_b, x0[1], 0.0).unwrap();
+        let stored_single = |spec: &DrivetrainSpec, s: &DrivetrainState, el: f64, hy: f64| {
+            0.5 * spec.motor.rotor_inertia_kg_m2 * s.motor_vel_rad_s.powi(2)
+                + spec.motor.cogging_potential_j(s.motor_pos_rad)
+                + 0.5 * spec.motor.q_inductance_h * s.motor_current_a.powi(2)
+                + el
+                + hy
+        };
+        let u_start = stored_single(&ankle.actuator_a, &st.actuator_a, ea0.elastic_stored_j, ea0.hysteresis_stored_j)
+            + stored_single(&ankle.actuator_b, &st.actuator_b, eb0.elastic_stored_j, eb0.hysteresis_stored_j);
+
+        let cmd = DifferentialDrivetrainCommand::JointTorques([95.0, -45.0]);
+        let (next, rec) = ankle.step(&st, cmd, q, qd, dt).unwrap();
+
+        let act_work =
+            rec.actuator_a.output_mechanical_work_j + rec.actuator_b.output_mechanical_work_j;
+        assert!(
+            (rec.output_mechanical_work_j - act_work).abs() <= 1.0e-12 * (1.0 + act_work.abs()),
+            "step {k}: 2-DoF joint work ({}) must match sum of actuator works ({})",
+            rec.output_mechanical_work_j,
+            act_work
+        );
+        let residual = (rec.total_stored_j() - u_start)
+            + rec.output_mechanical_work_j
+            + rec.total_dissipated_j()
+            - rec.total_electrical_input_j();
+        let scale = 1.0 + rec.total_electrical_input_j().abs() + act_work.abs() + u_start;
+        assert!(
+            residual.abs() <= 1.0e-10 * scale,
+            "Optimus 2-DoF ankle step {k} leaked energy: residual={residual:.3e} J"
+        );
+        q = q_next;
+        st = next;
+    }
+}
+
+#[test]
+fn unitree_g1_parallel_ankle_and_waist_diamond_torque_envelope_and_fault_asymmetry() {
+    use fs_control::drivetrain::{
+        DifferentialDrivetrainCommand, DifferentialDrivetrainPair,
+    };
+
+    let ankle = DifferentialDrivetrainPair::unitree_g1_parallel_ankle_pair();
+    let waist = DifferentialDrivetrainPair::unitree_g1_parallel_waist_pair();
+    for pair in [ankle, waist] {
+        // Exact published Unitree G1 twin-5020 armature: 2 * 0.003609725 = 0.00721945 kg·m²
+        let m_ref = pair.reflected_inertia_matrix_at([0.0, 0.0]).unwrap();
+        let expected_armature = 2.0 * 0.003_609_725;
+        assert!((m_ref[0][0] - expected_armature).abs() <= 1.0e-12);
+        assert!((m_ref[1][1] - expected_armature).abs() <= 1.0e-12);
+        assert!(m_ref[0][1].abs() <= 1.0e-15);
+    }
+
+    // Hold joint locked at q = [0, 0], qd = [0, 0] and ramp to steady stall torque for:
+    //   (a) Pure pitch [60, 0] -> both 5020 motors cooperate up to ~50 N·m;
+    //   (b) Pure roll  [0, 60] -> both 5020 motors oppose up to ~50 N·m;
+    //   (c) Simultaneous [60, 60] -> ONLY motor A is loaded (f_a = 60 -> clips at 25 N·m,
+    //       f_b = 0), yielding the TRUE physical diamond corner (~25 N·m pitch + ~25 N·m roll,
+    //       |tau_p| + |tau_r| <= 51 N·m, NOT a fake 50x50 square!).
+    let measure_stall = |tau_req: [f64; 2]| -> [f64; 2] {
+        let mut st = ankle.initial_state([0.0, 0.0], [0.0, 0.0]).unwrap();
+        let mut last = [0.0; 2];
+        for _ in 0..80 {
+            let (next, rec) = ankle
+                .step(
+                    &st,
+                    DifferentialDrivetrainCommand::JointTorques(tau_req),
+                    [0.0, 0.0],
+                    [0.0, 0.0],
+                    0.001,
+                )
+                .unwrap();
+            st = next;
+            last = rec.output_torques_nm;
+        }
+        last
+    };
+    let pure_pitch = measure_stall([60.0, 0.0]);
+    let pure_roll = measure_stall([0.0, 60.0]);
+    let combined = measure_stall([60.0, 60.0]);
+    assert!(
+        pure_pitch[0] > 46.0 && pure_pitch[0] <= 51.5 && pure_pitch[1].abs() < 0.5,
+        "pure pitch must reach twin-5020 ~50 N·m ceiling: {pure_pitch:?}"
+    );
+    assert!(
+        pure_roll[1] > 46.0 && pure_roll[1] <= 51.5 && pure_roll[0].abs() < 0.5,
+        "pure roll must reach twin-5020 ~50 N·m ceiling: {pure_roll:?}"
+    );
+    assert!(
+        combined[0] > 22.0
+            && combined[1] > 22.0
+            && (combined[0].abs() + combined[1].abs()) <= 52.0,
+        "simultaneous pitch+roll must saturate on the physical diamond (|p|+|r|<=50), not a square: {combined:?}"
+    );
+
+    // Single-motor fault (motor A dead/freewheeling, motor B commanding +15 N·m):
+    // must produce equal-magnitude coupled torque on pitch (+15) and roll (-15).
+    let mut st_fault = ankle.initial_state([0.0, 0.0], [0.0, 0.0]).unwrap();
+    let mut last_fault = [0.0; 2];
+    for _ in 0..60 {
+        let (next, rec) = ankle
+            .step(
+                &st_fault,
+                DifferentialDrivetrainCommand::ActuatorCommands([
+                    DrivetrainCommand::MotorCurrentA(0.0),
+                    DrivetrainCommand::JointTorque(15.0),
+                ]),
+                [0.0, 0.0],
+                [0.0, 0.0],
+                0.001,
+            )
+            .unwrap();
+        st_fault = next;
+        last_fault = rec.output_torques_nm;
+    }
+    assert!(
+        last_fault[0] > 12.0 && last_fault[1] < -12.0 && (last_fault[0] + last_fault[1]).abs() < 0.5,
+        "single-motor fault on differential ankle must cross-couple pitch and roll equally: {last_fault:?}"
+    );
 }
