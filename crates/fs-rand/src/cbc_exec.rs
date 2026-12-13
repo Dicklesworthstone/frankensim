@@ -455,22 +455,22 @@ impl CbcStorageObservation {
 
 /// One in-flight candidate accumulation (points ascending).
 #[derive(Debug, Clone)]
-struct ScanAccum {
-    score: ExactNat,
-    next_point: u32,
+pub(crate) struct ScanAccum {
+    pub(crate) score: ExactNat,
+    pub(crate) next_point: u32,
     /// Persisted limb cursor for a partially advanced exact operation.
     /// `None` between operations; `Some` only while a point visit is
     /// mid-microprogram (its visit units were already prepaid).
-    micro: Option<LimbCursor>,
+    pub(crate) micro: Option<LimbCursor>,
     /// The lattice point whose operation `micro` belongs to. Valid
     /// whenever `micro` is `Some`; resuming without this would replay a
     /// cursor against the wrong point (bead .20.6 root cause).
-    micro_point: u32,
+    pub(crate) micro_point: u32,
 }
 
 /// The resumable phase cursor. `z` only ever grows by whole components.
 #[derive(Debug, Clone)]
-enum Phase {
+pub(crate) enum Phase {
     /// First-component product initialization (candidate 1, points ascending).
     Init { next_point: u32 },
     /// Scanning candidates for the next component.
@@ -684,6 +684,93 @@ impl CbcExecutor {
     #[must_use]
     pub const fn work_spent(&self) -> u128 {
         self.work_spent
+    }
+
+    pub(crate) const fn admitted_work_units(&self) -> u128 {
+        self.admitted_work_units
+    }
+
+    pub(crate) const fn execution_schedule(&self) -> CbcExecutionSchedule {
+        self.schedule
+    }
+
+    pub(crate) const fn score_capacity_limbs(&self) -> usize {
+        self.score_capacity_limbs
+    }
+
+    pub(crate) fn products(&self) -> &[ExactNat] {
+        &self.products
+    }
+
+    pub(crate) fn phase(&self) -> &Phase {
+        &self.phase
+    }
+
+    pub(crate) const fn is_certifying(&self) -> bool {
+        self.certifying
+    }
+
+    pub(crate) const fn certificates_admitted(&self) -> bool {
+        self.certificates_admitted
+    }
+
+    /// Reconstruct an executor from already-verified canonical state parts.
+    /// Allocates every buffer fallibly under `admission`'s exact ceilings.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_verified_parts(
+        admission: CbcAdmission,
+        products: Vec<ExactNat>,
+        z: Vec<u32>,
+        phase: Phase,
+        work_spent: u128,
+        certifying: bool,
+        certificates: Vec<CbcPrefixCertificate>,
+    ) -> Result<Self, CbcExecError> {
+        if !admission.has_current_authority() {
+            return Err(CbcExecError::AdmissionAuthorityMismatch);
+        }
+        let problem = admission.problem();
+        let estimate = admission.estimate();
+        let schedule = admission.execution_schedule();
+        let product_capacity = usize::try_from(estimate.product_capacity_limbs())
+            .map_err(|_| CbcExecError::AdmissionAuthorityMismatch)?;
+        let score_capacity = usize::try_from(estimate.score_capacity_limbs())
+            .map_err(|_| CbcExecError::AdmissionAuthorityMismatch)?;
+        let admissible_candidates_per_prefix =
+            usize::try_from(estimate.admissible_candidates_per_prefix())
+                .map_err(|_| CbcExecError::AdmissionAuthorityMismatch)?;
+        let certificates_admitted = matches!(admission.mode(), CbcExecutionMode::Certified);
+        if certifying && !certificates_admitted {
+            return Err(CbcExecError::CertificatesNotAdmitted);
+        }
+        let mut scratch = Vec::new();
+        scratch.try_reserve_exact(product_capacity).map_err(|_| {
+            CbcExecError::Storage(CbcStorageRefusal {
+                class: CbcStorageClass::MultiplyScratch,
+                phase: CbcPhaseKind::Construction,
+                cursor: 0,
+                requested: product_capacity,
+                admitted: product_capacity,
+                observed: scratch.capacity(),
+            })
+        })?;
+        Ok(Self {
+            problem,
+            admitted_work_units: estimate.work_units(),
+            schedule,
+            score_capacity_limbs: score_capacity,
+            product_capacity_limbs: product_capacity,
+            admissible_candidates_per_prefix,
+            products,
+            z,
+            scratch,
+            phase,
+            work_spent,
+            run_transitions: 0,
+            certifying,
+            certificates_admitted,
+            certificates,
+        })
     }
 
     /// Logical microprogram progress: the persisted cursor of any partially

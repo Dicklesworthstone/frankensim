@@ -51,9 +51,22 @@ distributions (plan §6.7; P2's seed pillar). Layer: L1.
   their `Cx`), and the committed prefix never contains a half-chosen
   component. `CbcExecutor::new` revalidates the sealed schema, schedule, layout,
   and budget before allocation; exact arithmetic refuses before mutation when
-  its logical limb length would exceed the requested ceiling. NO-CLAIM: no serialized
-  cross-process pause/migrate/fork state, no parallel candidate scoring
-  yet (later 6ys.20 tranches).
+  its logical limb length would exceed the requested ceiling.
+- `cbc_state::{CbcState, CbcContinuationAuthority, CbcDecodeLimits,
+  CbcTargetCompatibilityClass, CbcCrossIsaPolicy, CbcLineageReceipt,
+  CbcStateContribution, CbcStateAudit, CbcStateDiagnostic, CbcStateError,
+  verify_cbc_state, verify_cbc_state_deep}` — canonical versioned little-endian
+  state serialization, collision-resistant domain-separated SHA-256 identity,
+  bounded iterative decode (every count/length checked against `CbcDecodeLimits`
+  before fallible reservation), independent structural and deep exact-product
+  checking without advancing the solver, non-reissuable continuation tokens and
+  budget-partitioning forks, atomic idempotent slot publication, panic/cancel
+  containment, and structured explain diagnostics with ranked fixes (bead
+  `frankensim-epic-bedrock-6ys.20.8`). NO-CLAIM: `CbcAdmission::logical_state_bytes`
+  and owner layout sizes remain host-ABI-specific (no cross-ISA memory-estimate
+  equality claimed); cross-ISA migration requires explicit
+  `CbcCrossIsaPolicy::ExactIntegerPortable` plus destination re-admission;
+  parallel candidate scoring remains a later tranche.
 - `qmc::{Lattice::try_cbc, Lattice::cbc, CbcLatticeError,
   DEFAULT_CBC_BUDGET}` — the fallible synchronous facade admits caller-supplied
   work and requested-capacity state ceilings through schema v4, then drains the

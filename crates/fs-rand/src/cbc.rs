@@ -259,6 +259,25 @@ impl CbcExecutionSchedule {
         self.initialization_visit
     }
 
+    pub(crate) const fn canonical_words(self) -> [u128; 14] {
+        [
+            self.candidate_visit,
+            self.candidate_control,
+            self.product_update_visit,
+            self.initialization_visit,
+            self.prefix_control,
+            self.candidate_visit_limb,
+            self.candidate_visit_scalar,
+            self.candidate_control_limb,
+            self.candidate_control_scalar,
+            self.product_update_limb,
+            self.product_update_scalar,
+            self.certificate_candidate,
+            self.certificate_score_copy_limb,
+            self.certificate_fixed_prefix,
+        ]
+    }
+
     pub(crate) const fn prefix_control_units(self) -> u128 {
         self.prefix_control
     }

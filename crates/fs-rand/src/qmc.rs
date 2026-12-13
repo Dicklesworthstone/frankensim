@@ -412,6 +412,18 @@ impl ExactNat {
         Ok(value)
     }
 
+    /// Construct an exact integer from little-endian limbs with at least
+    /// `capacity_limbs` reserved fallibly.
+    pub(crate) fn try_from_limbs_with_capacity(
+        limbs: &[u32],
+        capacity_limbs: usize,
+    ) -> Result<Self, std::collections::TryReserveError> {
+        let cap = capacity_limbs.max(limbs.len());
+        let mut value = Self::try_zero_with_capacity(cap)?;
+        value.limbs.extend_from_slice(limbs);
+        Ok(value)
+    }
+
     /// The normalized little-endian limbs (certificate serialization and
     /// independent checking; callers must normalize first).
     pub(crate) fn limbs(&self) -> &[u32] {

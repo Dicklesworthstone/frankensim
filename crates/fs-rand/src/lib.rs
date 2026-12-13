@@ -24,6 +24,7 @@ pub mod cbc;
 pub mod cbc_cert;
 pub mod cbc_exec;
 pub mod cbc_limb;
+pub mod cbc_state;
 pub mod dist;
 pub mod philox;
 pub mod philox_normals;
