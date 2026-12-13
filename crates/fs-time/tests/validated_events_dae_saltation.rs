@@ -280,8 +280,19 @@ fn dae_consistent_init_manifold_tubes_and_injected_drift_detection() {
         assert!(step.max_abs_manifold_residual <= assumptions.max_manifold_residual);
         assert!(step.differential.endpoint()[0].contains((-0.02_f64).exp()));
 
-        let traj = ValidatedDaeTrajectory::from_parts(init_rcpt, vec![step]).expect("compose DAE");
+        let traj = ValidatedDaeTrajectory::from_parts(init_rcpt.clone(), vec![step.clone()]).expect("compose DAE");
         assert_eq!(traj.interval(), [0.0, 0.02]);
+
+        // Tampered init residual exceeding declared limit MUST be rejected by from_parts.
+        let mut bad_init = init_rcpt;
+        bad_init.max_abs_residual = assumptions.max_init_residual * 2.0 + 1.0;
+        assert!(matches!(
+            ValidatedDaeTrajectory::from_parts(bad_init, vec![step]),
+            Err(DaeValidatedError::InvalidParameter {
+                field: "init.max_abs_residual",
+                ..
+            })
+        ));
 
         // Adversarial injected drift: shift algebraic box by +0.2 -> MUST be caught & refused!
         let drifted = validated_dae_step(
@@ -396,7 +407,7 @@ fn certified_events_krawczyk_grazing_simultaneous_fallback_and_saltation_bridge(
             "apex tangency g2 MUST be classified GrazingOrHigherMultiplicity, got {:?}",
             report.windows
         );
-        // Verify Krawczyk-tightened intervals contain the exact roots!
+        // Verify certified brackets strictly enclose the exact roots!
         let r1 = 0.5 - 0.125_f64.sqrt();
         let r2 = 0.5 + 0.125_f64.sqrt();
         let t_first = isolated[0].time_interval();
@@ -404,9 +415,64 @@ fn certified_events_krawczyk_grazing_simultaneous_fallback_and_saltation_bridge(
         assert!(t_first[0] <= r1 && r1 <= t_first[1], "first root {r1} not in {t_first:?}");
         assert!(t_second[0] <= r2 && r2 <= t_second[1], "second root {r2} not in {t_second:?}");
         assert!(
-            t_first[1] - t_first[0] < guard_opts.min_width * 0.5,
-            "Krawczyk should tighten window well below min_width: {t_first:?}"
+            t_first[1] - t_first[0] < 0.02 && t_second[1] - t_second[0] < 0.02,
+            "ballistic crossing brackets should stay tight: {t_first:?}, {t_second:?}"
         );
+
+        // Verify Krawczyk self-mapping tightening shrinks a single-step linear root well below min_width!
+        let lin_tube = validated_trajectory(
+            cx,
+            0.0,
+            1.0,
+            &[Interval::point(0.0)],
+            &mut |_t, _x, out, _cx| {
+                out[0] = Interval::point(1.0);
+                Ok(())
+            },
+            &TrajectoryOptions {
+                initial_step: 1.0,
+                ..TrajectoryOptions::default()
+            },
+        )
+        .expect("linear tube");
+        let mut g_lin = |_t: Interval, x: &[Interval], _cx: &Cx<'_>| {
+            Ok(GuardBounds::with_derivative(
+                x[0] - Interval::point(1.0 / 3.0),
+                Interval::point(1.0),
+            ))
+        };
+        let mut lin_guards = [CertifiedGuard {
+            id: 77,
+            name: "exact_third",
+            eval: &mut g_lin,
+        }];
+        let lin_report = scan_guards_certified(
+            cx,
+            &lin_tube,
+            &mut lin_guards,
+            &GuardOptions {
+                min_width: 1.0 / 64.0,
+                ..GuardOptions::default()
+            },
+            1.0e-6,
+        )
+        .expect("linear Krawczyk scan");
+        assert_eq!(lin_report.windows.len(), 1);
+        match &lin_report.windows[0] {
+            ClassifiedEventWindow::IsolatedUniqueCrossing {
+                time_interval,
+                krawczyk_certified,
+                ..
+            } => {
+                assert!(*krawczyk_certified, "1D interval Krawczyk must certify strict inclusion");
+                assert!(time_interval[0] <= 1.0 / 3.0 && 1.0 / 3.0 <= time_interval[1]);
+                assert!(
+                    time_interval[1] - time_interval[0] < 1.0e-12,
+                    "Krawczyk should tighten exact linear guard to machine precision: {time_interval:?}"
+                );
+            }
+            other => panic!("expected IsolatedUniqueCrossing, got {other:?}"),
+        }
 
         // 3. Bridge into L1 fs-ad::saltation schedule: presence of grazing g2 MUST refuse smooth sweep!
         let sched_with_grazing = build_hybrid_adjoint_schedule(
@@ -615,5 +681,73 @@ fn certified_events_krawczyk_grazing_simultaneous_fallback_and_saltation_bridge(
         )
         .expect_err("cancelled Cx must fail closed");
         assert!(matches!(err, CertifiedEventError::Cancelled));
+    });
+
+    // 8. RK45 fallback hitting StepLimit (unable to reach end) and invalid inputs MUST fail closed!
+    with_cx(false, |cx| {
+        let mut g_dummy = |_t: Interval, x: &[Interval], _cx: &Cx<'_>| {
+            Ok(GuardBounds::with_derivative(x[0] - Interval::point(0.5), x[1]))
+        };
+        let mut gs = [CertifiedGuard {
+            id: 1,
+            name: "g",
+            eval: &mut g_dummy,
+        }];
+        let err_time = integrate_certified_with_fallback(
+            cx,
+            DynamicsSmoothnessClass::SmoothOde,
+            1.0,
+            0.0, // invalid reversed horizon!
+            &[Interval::point(1.0), Interval::point(0.0)],
+            |_t, x, out, _cx| {
+                out[0] = x[1];
+                out[1] = Interval::point(-4.0);
+                Ok(())
+            },
+            &|_t, u, du| {
+                du[0] = u[1];
+                du[1] = -4.0;
+            },
+            &mut gs,
+            &TrajectoryOptions::default(),
+            &GuardOptions::default(),
+            1.0e-3,
+            Some(&Rk45FallbackConfig::default()),
+        )
+        .expect_err("invalid reversed horizon must surface Validated error, not fallback");
+        assert!(matches!(err_time, CertifiedEventError::Validated(_)));
+
+        let err_step_limit = integrate_certified_with_fallback(
+            cx,
+            DynamicsSmoothnessClass::SmoothOde,
+            0.0,
+            10.0,
+            &[Interval::point(1.0), Interval::point(2.0)],
+            |_t, x, out, _cx| {
+                out[0] = x[1];
+                out[1] = Interval::point(-4.0);
+                Ok(())
+            },
+            &|_t, u, du| {
+                du[0] = u[1];
+                du[1] = -4.0;
+            },
+            &mut gs,
+            &TrajectoryOptions {
+                initial_step: 0.05,
+                max_steps: 1,
+                ..TrajectoryOptions::default()
+            },
+            &GuardOptions::default(),
+            1.0e-3,
+            Some(&Rk45FallbackConfig {
+                initial_step: 1.0e-3,
+                rtol: 1.0e-9,
+                atol: 1.0e-12,
+                max_steps: 1, // cannot cover [0.05, 10.0] in 1 step!
+            }),
+        )
+        .expect_err("incomplete RK45 StepLimit must fail closed with FallbackFailed");
+        assert!(matches!(err_step_limit, CertifiedEventError::FallbackFailed { .. }));
     });
 }

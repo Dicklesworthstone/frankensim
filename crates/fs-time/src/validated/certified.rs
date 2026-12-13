@@ -490,16 +490,28 @@ pub fn scan_guards_certified(
         total_cells = total_cells.saturating_add(scan.cells());
         total_evals = total_evals.saturating_add(scan.guard_evaluations());
 
-        for w in scan.windows() {
-            let (classified, extra_evals) = classify_single_guard_window(
+        // Group contiguous/touching windows of the same guard into connected
+        // components so multi-cell wrapping bands still get exact IVT + Rolle
+        // uniqueness certification or unified grazing classification.
+        let raw_windows = scan.windows();
+        let mut idx = 0usize;
+        while idx < raw_windows.len() {
+            let mut end_idx = idx + 1;
+            let mut comp_hi = raw_windows[idx].interval()[1];
+            while end_idx < raw_windows.len() && raw_windows[end_idx].interval()[0] <= comp_hi {
+                comp_hi = comp_hi.max(raw_windows[end_idx].interval()[1]);
+                end_idx += 1;
+            }
+            let (classified, extra_evals) = classify_guard_component(
                 cx,
                 trajectory,
                 guard,
-                w,
+                &raw_windows[idx..end_idx],
                 crossing_speed_floor,
             )?;
             total_evals = total_evals.saturating_add(extra_evals);
             per_guard_windows.push((guard.id, classified));
+            idx = end_idx;
         }
     }
 
@@ -560,6 +572,201 @@ pub fn scan_guards_certified(
     })
 }
 
+fn eval_guard_checked(
+    guard: &mut CertifiedGuard<'_>,
+    time: Interval,
+    state: &[Interval],
+    cx: &Cx<'_>,
+) -> Result<GuardBounds, CertifiedEventError> {
+    let b = (guard.eval)(time, state, cx).map_err(|e| match e {
+        GuardError::Cancelled => CertifiedEventError::Cancelled,
+        other => CertifiedEventError::Guard(other),
+    })?;
+    if !finite(b.value) {
+        return Err(CertifiedEventError::Guard(GuardError::NonFiniteGuard));
+    }
+    if let Some(d) = b.derivative
+        && !finite(d)
+    {
+        return Err(CertifiedEventError::Guard(GuardError::NonFiniteDerivative));
+    }
+    Ok(b)
+}
+
+fn classify_guard_component(
+    cx: &Cx<'_>,
+    trajectory: &TrajectoryTube,
+    guard: &mut CertifiedGuard<'_>,
+    component: &[GuardWindow],
+    crossing_speed_floor: f64,
+) -> Result<(ClassifiedEventWindow, usize), CertifiedEventError> {
+    if component.len() == 1 {
+        return classify_single_guard_window(cx, trajectory, guard, &component[0], crossing_speed_floor);
+    }
+    let mut evals = 0usize;
+    let first = &component[0];
+    let last = &component[component.len() - 1];
+    let t_lo = first.interval()[0];
+    let t_hi = last.interval()[1];
+    let (Some(first_step_idx), Some(last_step_idx)) = (first.step_index(), last.step_index()) else {
+        return Ok((
+            ClassifiedEventWindow::Unresolved {
+                guard_id: guard.id,
+                step_index: first.step_index(),
+                time_interval: [t_lo, t_hi],
+                guard_value: first.value().hull(last.value()),
+                reason: "zero-duration initial-state guard component has no step crossing",
+            },
+            evals,
+        ));
+    };
+
+    // Accumulate value hull and total-derivative hull over every cell in the component.
+    let mut val_hull = first.value();
+    let mut deriv_hull: Option<Interval> = None;
+    let mut all_have_deriv = true;
+    let mut any_identically_zero = false;
+    for cell in component {
+        cx.checkpoint().map_err(|_| CertifiedEventError::Cancelled)?;
+        val_hull = val_hull.hull(cell.value());
+        if cell.value().lo() == 0.0 && cell.value().hi() == 0.0 {
+            any_identically_zero = true;
+        }
+        let Some(s_idx) = cell.step_index() else {
+            all_have_deriv = false;
+            continue;
+        };
+        let step = &trajectory.steps()[s_idx];
+        let cell_t = Interval::new(cell.interval()[0], cell.interval()[1]);
+        let state_box = step.range(cell_t, cx).map_err(|e| match e {
+            ValidatedError::Cancelled => CertifiedEventError::Cancelled,
+            other => CertifiedEventError::Validated(other),
+        })?;
+        let b = eval_guard_checked(guard, cell_t, &state_box, cx)?;
+        evals += 1;
+        val_hull = val_hull.hull(b.value);
+        if let Some(d) = b.derivative {
+            deriv_hull = Some(match deriv_hull {
+                Some(acc) => acc.hull(d),
+                None => d,
+            });
+        } else {
+            all_have_deriv = false;
+        }
+    }
+
+    if any_identically_zero {
+        return Ok((
+            ClassifiedEventWindow::Unresolved {
+                guard_id: guard.id,
+                step_index: Some(first_step_idx),
+                time_interval: [t_lo, t_hi],
+                guard_value: val_hull,
+                reason: "identically zero guard plateau over component",
+            },
+            evals,
+        ));
+    }
+
+    if all_have_deriv && let Some(deriv) = deriv_hull {
+        if deriv.contains_zero() || deriv.abs().lo() <= crossing_speed_floor {
+            return Ok((
+                ClassifiedEventWindow::GrazingOrHigherMultiplicity {
+                    guard_id: guard.id,
+                    step_index: Some(first_step_idx),
+                    time_interval: [t_lo, t_hi],
+                    guard_value: val_hull,
+                    total_derivative: deriv,
+                },
+                evals,
+            ));
+        }
+
+        // Strictly monotone total derivative across the entire connected component:
+        // check strict opposite endpoint signs at t_lo and t_hi (IVT + Rolle theorem!).
+        let left_state = trajectory.steps()[first_step_idx]
+            .range(Interval::point(t_lo), cx)
+            .map_err(|e| match e {
+                ValidatedError::Cancelled => CertifiedEventError::Cancelled,
+                other => CertifiedEventError::Validated(other),
+            })?;
+        let left_val = eval_guard_checked(guard, Interval::point(t_lo), &left_state, cx)?.value;
+        let right_state = trajectory.steps()[last_step_idx]
+            .range(Interval::point(t_hi), cx)
+            .map_err(|e| match e {
+                ValidatedError::Cancelled => CertifiedEventError::Cancelled,
+                other => CertifiedEventError::Validated(other),
+            })?;
+        let right_val = eval_guard_checked(guard, Interval::point(t_hi), &right_state, cx)?.value;
+        evals += 2;
+
+        let direction = if deriv.lo() > crossing_speed_floor && left_val.hi() < 0.0 && right_val.lo() > 0.0 {
+            Some(CrossingDirection::Rising)
+        } else if deriv.hi() < -crossing_speed_floor && left_val.lo() > 0.0 && right_val.hi() < 0.0 {
+            Some(CrossingDirection::Falling)
+        } else {
+            None
+        };
+
+        if let Some(direction) = direction {
+            // If the component lies inside a single step, attempt Krawczyk tightening too.
+            let mut t_cur = Interval::new(t_lo, t_hi);
+            let mut krawczyk_certified = false;
+            if first_step_idx == last_step_idx {
+                let step = &trajectory.steps()[first_step_idx];
+                let mid = t_cur.lo().midpoint(t_cur.hi());
+                let mid_state = step.range(Interval::point(mid), cx).map_err(|e| match e {
+                    ValidatedError::Cancelled => CertifiedEventError::Cancelled,
+                    other => CertifiedEventError::Validated(other),
+                })?;
+                let g_mid = eval_guard_checked(guard, Interval::point(mid), &mid_state, cx)?;
+                evals += 1;
+                let k_img = Interval::point(mid) - g_mid.value / deriv;
+                if finite(k_img) {
+                    if k_img.lo() > t_cur.lo() && k_img.hi() < t_cur.hi() {
+                        krawczyk_certified = true;
+                    }
+                    let Some(next) = t_cur.intersect(k_img) else {
+                        return Ok((
+                            ClassifiedEventWindow::Unresolved {
+                                guard_id: guard.id,
+                                step_index: Some(first_step_idx),
+                                time_interval: [t_cur.lo(), t_cur.hi()],
+                                guard_value: val_hull,
+                                reason: "interval Krawczyk image emptied component (inconsistent guard/derivative callback)",
+                            },
+                            evals,
+                        ));
+                    };
+                    t_cur = next;
+                }
+            }
+            return Ok((
+                ClassifiedEventWindow::IsolatedUniqueCrossing {
+                    guard_id: guard.id,
+                    step_index: first_step_idx,
+                    direction,
+                    time_interval: [t_cur.lo(), t_cur.hi()],
+                    crossing_speed_bounds: deriv,
+                    krawczyk_certified,
+                },
+                evals,
+            ));
+        }
+    }
+
+    Ok((
+        ClassifiedEventWindow::Unresolved {
+            guard_id: guard.id,
+            step_index: Some(first_step_idx),
+            time_interval: [t_lo, t_hi],
+            guard_value: val_hull,
+            reason: "connected guard component could not isolate a unique monotone crossing",
+        },
+        evals,
+    ))
+}
+
 fn classify_single_guard_window(
     cx: &Cx<'_>,
     trajectory: &TrajectoryTube,
@@ -588,12 +795,7 @@ fn classify_single_guard_window(
             ValidatedError::Cancelled => CertifiedEventError::Cancelled,
             other => CertifiedEventError::Validated(other),
         })?;
-    let bounds = (guard.eval)(Interval::new(time[0], time[1]), &state_box, cx).map_err(|e| {
-        match e {
-            GuardError::Cancelled => CertifiedEventError::Cancelled,
-            other => CertifiedEventError::Guard(other),
-        }
-    })?;
+    let bounds = eval_guard_checked(guard, Interval::new(time[0], time[1]), &state_box, cx)?;
     evals += 1;
 
     match w.kind() {
@@ -634,12 +836,7 @@ fn classify_single_guard_window(
                         ValidatedError::Cancelled => CertifiedEventError::Cancelled,
                         other => CertifiedEventError::Validated(other),
                     })?;
-                let g_mid = (guard.eval)(Interval::point(mid), &mid_state, cx).map_err(|e| {
-                    match e {
-                        GuardError::Cancelled => CertifiedEventError::Cancelled,
-                        other => CertifiedEventError::Guard(other),
-                    }
-                })?;
+                let g_mid = eval_guard_checked(guard, Interval::point(mid), &mid_state, cx)?;
                 evals += 1;
                 let k_img = Interval::point(mid) - g_mid.value / deriv;
                 if !finite(k_img) {
@@ -670,10 +867,7 @@ fn classify_single_guard_window(
                     ValidatedError::Cancelled => CertifiedEventError::Cancelled,
                     other => CertifiedEventError::Validated(other),
                 })?;
-                let next_bounds = (guard.eval)(t_cur, &next_state, cx).map_err(|e| match e {
-                    GuardError::Cancelled => CertifiedEventError::Cancelled,
-                    other => CertifiedEventError::Guard(other),
-                })?;
+                let next_bounds = eval_guard_checked(guard, t_cur, &next_state, cx)?;
                 evals += 1;
                 if let Some(d_next) = next_bounds.derivative
                     && finite(d_next)
@@ -841,6 +1035,12 @@ where
 {
     cx.checkpoint().map_err(|_| CertifiedEventError::Cancelled)?;
     ensure_smooth_ode_admissible(smoothness)?;
+    if !(crossing_speed_floor.is_finite() && crossing_speed_floor >= 0.0) {
+        return Err(CertifiedEventError::InvalidInput {
+            field: "crossing_speed_floor",
+            detail: format!("must be finite and >= 0, got {crossing_speed_floor}"),
+        });
+    }
 
     match validated_trajectory(cx, start, end, initial, &mut interval_rhs, traj_options) {
         Ok(tube) => {
@@ -888,8 +1088,19 @@ where
             }
         }
         Err(failure) => {
-            if matches!(failure.stop(), TrajectoryStop::Step(ValidatedError::Cancelled)) {
-                return Err(CertifiedEventError::Cancelled);
+            match failure.stop() {
+                TrajectoryStop::Step(ValidatedError::Cancelled) => {
+                    return Err(CertifiedEventError::Cancelled);
+                }
+                TrajectoryStop::Step(
+                    err @ (ValidatedError::InvalidOptions(_)
+                    | ValidatedError::InvalidTime
+                    | ValidatedError::EmptyState
+                    | ValidatedError::NonFiniteInitial { .. }),
+                ) => {
+                    return Err(CertifiedEventError::Validated(err.clone()));
+                }
+                _ => {}
             }
             let stop_reason = format!("{:?}", failure.stop());
             let prefix = failure.into_prefix();
@@ -898,10 +1109,8 @@ where
                 .map_or_else(Vec::new, build_picard_step_logs);
             let covered_prefix = prefix.as_ref().map_or([start, start], TrajectoryTube::interval);
 
-            let can_fallback = matches!(
-                fallback_rk45,
-                Some(_)
-            ) && !initial.is_empty()
+            let can_fallback = fallback_rk45.is_some()
+                && !initial.is_empty()
                 && initial.iter().all(|v| finite(*v))
                 && start.is_finite()
                 && end.is_finite()
@@ -932,6 +1141,19 @@ where
                 })?;
                 if report.status == AdaptiveStatus::Cancelled {
                     return Err(CertifiedEventError::Cancelled);
+                }
+                if report.status != AdaptiveStatus::ReachedEnd {
+                    return Err(CertifiedEventError::FallbackFailed {
+                        detail: format!(
+                            "RK45 fallback stopped before horizon end (status={:?}, t={} < end={end})",
+                            report.status, rk_state.t
+                        ),
+                    });
+                }
+                if !rk_state.t.is_finite() || !rk_state.u.iter().all(|v| v.is_finite()) {
+                    return Err(CertifiedEventError::FallbackFailed {
+                        detail: "RK45 fallback produced non-finite endpoint state".to_owned(),
+                    });
                 }
                 step_logs.push(ValidatedStepLogRow {
                     step_index: step_logs.len(),
@@ -1015,6 +1237,12 @@ pub fn build_hybrid_adjoint_schedule<F>(
 where
     F: FnMut(u64, f64, &[f64]) -> Result<IsolatedEventDerivatives, String>,
 {
+    if !(crossing_speed_floor.is_finite() && crossing_speed_floor >= 0.0) {
+        return Err(CertifiedEventError::InvalidInput {
+            field: "crossing_speed_floor",
+            detail: format!("must be finite and >= 0, got {crossing_speed_floor}"),
+        });
+    }
     let state_dim = trajectory.initial().len();
     let mut schedule = HybridAdjointSchedule::new(state_dim, param_dim)?;
     let [traj_lo, traj_hi] = trajectory.interval();
@@ -1118,12 +1346,23 @@ where
                     time_interval,
                     ..
                 } => {
-                    let state_mid: Vec<f64> = step
-                        .enclosure()
-                        .iter()
-                        .map(|ivl| ivl.lo().midpoint(ivl.hi()))
-                        .collect();
                     let t_ev = time_interval[0].midpoint(time_interval[1]);
+                    let alpha = if t1 > t0 {
+                        ((t_ev - t0) / (t1 - t0)).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    let state_mid: Vec<f64> = step
+                        .initial()
+                        .iter()
+                        .zip(step.endpoint().iter())
+                        .zip(step.enclosure().iter())
+                        .map(|((x0, x1), enc)| {
+                            let m0 = x0.lo().midpoint(x0.hi());
+                            let m1 = x1.lo().midpoint(x1.hi());
+                            (m0 + alpha * (m1 - m0)).clamp(enc.lo(), enc.hi())
+                        })
+                        .collect();
                     let d = describe_isolated(*guard_id, t_ev, &state_mid).map_err(|detail| {
                         CertifiedEventError::DerivativeCallbackFailed {
                             guard_id: *guard_id,
@@ -1221,13 +1460,35 @@ fn digest_multi_guard(horizon: [f64; 2], windows: &[ClassifiedEventWindow]) -> C
     bytes.extend_from_slice(&canonical_f64_bits(horizon[1]).to_le_bytes());
     bytes.extend_from_slice(&(windows.len() as u32).to_le_bytes());
     for w in windows {
-        let tag: u8 = match w {
-            ClassifiedEventWindow::IsolatedUniqueCrossing { .. } => 1,
-            ClassifiedEventWindow::SimultaneousOrOverlapping { .. } => 2,
-            ClassifiedEventWindow::GrazingOrHigherMultiplicity { .. } => 3,
-            ClassifiedEventWindow::Unresolved { .. } => 4,
-        };
-        bytes.push(tag);
+        match w {
+            ClassifiedEventWindow::IsolatedUniqueCrossing {
+                guard_id,
+                direction,
+                ..
+            } => {
+                bytes.push(1);
+                bytes.extend_from_slice(&guard_id.to_le_bytes());
+                bytes.push(match direction {
+                    CrossingDirection::Rising => 1,
+                    CrossingDirection::Falling => 2,
+                });
+            }
+            ClassifiedEventWindow::SimultaneousOrOverlapping { guard_ids, .. } => {
+                bytes.push(2);
+                bytes.extend_from_slice(&(guard_ids.len() as u32).to_le_bytes());
+                for gid in guard_ids {
+                    bytes.extend_from_slice(&gid.to_le_bytes());
+                }
+            }
+            ClassifiedEventWindow::GrazingOrHigherMultiplicity { guard_id, .. } => {
+                bytes.push(3);
+                bytes.extend_from_slice(&guard_id.to_le_bytes());
+            }
+            ClassifiedEventWindow::Unresolved { guard_id, .. } => {
+                bytes.push(4);
+                bytes.extend_from_slice(&guard_id.to_le_bytes());
+            }
+        }
         let t = w.time_interval();
         bytes.extend_from_slice(&canonical_f64_bits(t[0]).to_le_bytes());
         bytes.extend_from_slice(&canonical_f64_bits(t[1]).to_le_bytes());

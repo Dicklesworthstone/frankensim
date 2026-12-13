@@ -475,17 +475,65 @@ impl ValidatedDaeTrajectory {
         init: ConsistentInitReceipt,
         steps: Vec<ValidatedDaeStep>,
     ) -> Result<Self, DaeValidatedError> {
+        init.assumptions.validate()?;
+        if !init.time.is_finite() {
+            return Err(DaeValidatedError::InvalidParameter {
+                field: "init.time",
+                detail: format!("must be finite, got {}", init.time),
+            });
+        }
+        if init.constraint_enclosure.is_empty() {
+            return Err(DaeValidatedError::InvalidParameter {
+                field: "init.constraint_enclosure",
+                detail: "must be non-empty".to_owned(),
+            });
+        }
+        if !init.max_abs_residual.is_finite()
+            || init.max_abs_residual < 0.0
+            || init.max_abs_residual > init.assumptions.max_init_residual
+        {
+            return Err(DaeValidatedError::InvalidParameter {
+                field: "init.max_abs_residual",
+                detail: format!(
+                    "init residual {} violates declared limit {}",
+                    init.max_abs_residual, init.assumptions.max_init_residual
+                ),
+            });
+        }
+        let expected_constraint_dim = init.constraint_enclosure.len();
         let mut expected_t = init.time;
         let mut max_res = init.max_abs_residual;
         let mut prev_endpoint: Option<&[Interval]> = None;
         let mut expected_alg_dim: Option<usize> = None;
         for step in &steps {
+            step.assumptions.validate()?;
             if step.assumptions.index != init.assumptions.index {
                 return Err(DaeValidatedError::InvalidParameter {
                     field: "steps",
                     detail: format!(
                         "DAE step index {:?} != init index {:?}",
                         step.assumptions.index, init.assumptions.index
+                    ),
+                });
+            }
+            if step.manifold_residual_tube.len() != expected_constraint_dim {
+                return Err(DaeValidatedError::InvalidParameter {
+                    field: "steps",
+                    detail: format!(
+                        "DAE constraint dimension mismatch: {} != {expected_constraint_dim}",
+                        step.manifold_residual_tube.len()
+                    ),
+                });
+            }
+            if !step.max_abs_manifold_residual.is_finite()
+                || step.max_abs_manifold_residual < 0.0
+                || step.max_abs_manifold_residual > step.assumptions.max_manifold_residual
+            {
+                return Err(DaeValidatedError::InvalidParameter {
+                    field: "steps",
+                    detail: format!(
+                        "DAE step manifold residual {} violates declared limit {}",
+                        step.max_abs_manifold_residual, step.assumptions.max_manifold_residual
                     ),
                 });
             }
@@ -608,14 +656,17 @@ fn digest_dae_step(
     let [t0, t1] = diff.interval();
     bytes.extend_from_slice(&canonical_f64_bits(t0).to_le_bytes());
     bytes.extend_from_slice(&canonical_f64_bits(t1).to_le_bytes());
+    bytes.extend_from_slice(&(diff.endpoint().len() as u32).to_le_bytes());
     for ivl in diff.endpoint() {
         bytes.extend_from_slice(&canonical_f64_bits(ivl.lo()).to_le_bytes());
         bytes.extend_from_slice(&canonical_f64_bits(ivl.hi()).to_le_bytes());
     }
+    bytes.extend_from_slice(&(alg.len() as u32).to_le_bytes());
     for ivl in alg {
         bytes.extend_from_slice(&canonical_f64_bits(ivl.lo()).to_le_bytes());
         bytes.extend_from_slice(&canonical_f64_bits(ivl.hi()).to_le_bytes());
     }
+    bytes.extend_from_slice(&(residual.len() as u32).to_le_bytes());
     for ivl in residual {
         bytes.extend_from_slice(&canonical_f64_bits(ivl.lo()).to_le_bytes());
         bytes.extend_from_slice(&canonical_f64_bits(ivl.hi()).to_le_bytes());
