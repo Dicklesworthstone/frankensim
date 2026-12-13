@@ -1601,6 +1601,45 @@ mod mjz_writer_tests {
         );
         assert_eq!(hull_builds, 1);
         assert_eq!(cache.mesh_hits(), 1);
+
+        // 3. Discriminant check: max_hull_vert None != Some(0).
+        let k_none = CompiledMeshCacheKey::new(
+            src_hash,
+            [1.0; 3],
+            [0.0; 3],
+            [1.0, 0.0, 0.0, 0.0],
+            None,
+            true,
+            false,
+        );
+        let k_zero = CompiledMeshCacheKey::new(
+            src_hash,
+            [1.0; 3],
+            [0.0; 3],
+            [1.0, 0.0, 0.0, 0.0],
+            Some(0),
+            true,
+            false,
+        );
+        assert_ne!(k_none.content_hash(), k_zero.content_hash());
+
+        // 4. Disabled cache (`max_bytes == 0`) stores nothing even for empty entries,
+        //    and small byte cap enforces cross-eviction between meshes and FCM payloads.
+        let mut disabled = CompiledAssetCache::new(0);
+        let _ = disabled.get_or_compile_mesh(&vis_key, Vec::new, Vec::new);
+        let _ = disabled.get_or_compute_fcm(&k_flat, Vec::new);
+        assert_eq!(disabled.mesh_count(), 0);
+        assert_eq!(disabled.fcm_count(), 0);
+        assert_eq!(disabled.used_bytes(), 0);
+
+        let mut tight = CompiledAssetCache::new(128);
+        let _ = tight.get_or_compile_mesh(&vis_key, || vec![[0.0; 3]; 4], Vec::new); // 96 bytes
+        assert_eq!(tight.mesh_count(), 1);
+        assert_eq!(tight.used_bytes(), 96);
+        let _ = tight.get_or_compute_fcm(&k_flat, || vec![1.0; 12]); // 96 bytes -> must evict mesh!
+        assert_eq!(tight.mesh_count(), 0);
+        assert_eq!(tight.fcm_count(), 1);
+        assert!(tight.used_bytes() <= 128);
     }
 }
 
@@ -1621,6 +1660,28 @@ fn quantize_1e9(val: f64) -> u64 {
     } else {
         scaled as u64
     }
+}
+
+/// Compute the canonical BLAKE3 [`ContentHash`] of a raw asset byte slice.
+#[must_use]
+pub fn hash_asset_bytes(bytes: &[u8]) -> ContentHash {
+    hash_bytes(bytes)
+}
+
+/// Compute the canonical BLAKE3 [`ContentHash`] of raw 3D mesh vertices, canonicalizing
+/// `-0.0` to `+0.0` for bit-exact cache keys across platforms.
+#[must_use]
+pub fn hash_mesh_vertices(vertices: &[[f64; 3]]) -> ContentHash {
+    let mut buf = Vec::with_capacity(16 + vertices.len() * 24);
+    buf.extend_from_slice(b"fs-io::verts-v1:");
+    buf.extend_from_slice(&(vertices.len() as u64).to_le_bytes());
+    for v in vertices {
+        for &c in v {
+            let bits = if c == 0.0 { 0.0_f64.to_bits() } else { c.to_bits() };
+            buf.extend_from_slice(&bits.to_le_bytes());
+        }
+    }
+    hash_bytes(&buf)
 }
 
 /// Typed content-addressed cache key for compiled mesh geometry (`4421b70`, `8563410`).
@@ -1686,6 +1747,7 @@ impl CompiledMeshCacheKey {
         for w in self.refquat_bits {
             buf.extend_from_slice(&w.to_le_bytes());
         }
+        buf.push(u8::from(self.max_hull_vert.is_some()));
         buf.extend_from_slice(&(self.max_hull_vert.unwrap_or(0) as u64).to_le_bytes());
         buf.push(u8::from(self.need_hull));
         buf.push(u8::from(self.need_sdf));
@@ -1799,6 +1861,24 @@ impl CompiledAssetCache {
         self.fcm_hits
     }
 
+    /// Current approximate memory footprint tracked by this cache `[bytes]`.
+    #[must_use]
+    pub const fn used_bytes(&self) -> usize {
+        self.used_bytes
+    }
+
+    /// Number of compiled mesh entries currently resident in the cache.
+    #[must_use]
+    pub fn mesh_count(&self) -> usize {
+        self.meshes.len()
+    }
+
+    /// Number of FCM quadrature entries currently resident in the cache.
+    #[must_use]
+    pub fn fcm_count(&self) -> usize {
+        self.fcm_fractions.len()
+    }
+
     /// Fetch or compile a mesh entry keyed by `key`.
     ///
     /// Strictly skips invoking `build_hull` whenever `key.need_hull == false` (`8563410`),
@@ -1824,18 +1904,21 @@ impl CompiledAssetCache {
         } else {
             None
         };
-        let entry_bytes = (vertices.len() + hull_vertices.as_ref().map_or(0, Vec::len)) * 24;
+        let entry_bytes = ((vertices.len() + hull_vertices.as_ref().map_or(0, Vec::len)) * 24).max(1);
         let arc = Arc::new(CompiledMeshEntry {
             vertices,
             hull_vertices,
         });
-        if entry_bytes <= self.max_bytes {
+        if self.max_bytes > 0 && entry_bytes <= self.max_bytes {
             while self.used_bytes.saturating_add(entry_bytes) > self.max_bytes {
-                if let Some((oldest_k, oldest_v)) = self.meshes.pop_first() {
-                    let _ = oldest_k;
-                    let sz = (oldest_v.vertices.len()
+                if let Some((_, oldest_v)) = self.meshes.pop_first() {
+                    let sz = ((oldest_v.vertices.len()
                         + oldest_v.hull_vertices.as_ref().map_or(0, Vec::len))
-                        * 24;
+                        * 24)
+                        .max(1);
+                    self.used_bytes = self.used_bytes.saturating_sub(sz);
+                } else if let Some((_, oldest_fcm)) = self.fcm_fractions.pop_first() {
+                    let sz = (oldest_fcm.len() * 8).max(1);
                     self.used_bytes = self.used_bytes.saturating_sub(sz);
                 } else {
                     break;
@@ -1862,9 +1945,23 @@ impl CompiledAssetCache {
             return Arc::clone(existing);
         }
         let fracs = compute();
-        let entry_bytes = fracs.len() * 8;
+        let entry_bytes = (fracs.len() * 8).max(1);
         let arc = Arc::new(fracs);
-        if entry_bytes <= self.max_bytes {
+        if self.max_bytes > 0 && entry_bytes <= self.max_bytes {
+            while self.used_bytes.saturating_add(entry_bytes) > self.max_bytes {
+                if let Some((_, oldest_fcm)) = self.fcm_fractions.pop_first() {
+                    let sz = (oldest_fcm.len() * 8).max(1);
+                    self.used_bytes = self.used_bytes.saturating_sub(sz);
+                } else if let Some((_, oldest_v)) = self.meshes.pop_first() {
+                    let sz = ((oldest_v.vertices.len()
+                        + oldest_v.hull_vertices.as_ref().map_or(0, Vec::len))
+                        * 24)
+                        .max(1);
+                    self.used_bytes = self.used_bytes.saturating_sub(sz);
+                } else {
+                    break;
+                }
+            }
             self.fcm_fractions.insert(h, Arc::clone(&arc));
             self.used_bytes = self.used_bytes.saturating_add(entry_bytes);
         }

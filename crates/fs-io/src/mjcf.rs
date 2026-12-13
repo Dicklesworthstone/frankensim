@@ -2491,6 +2491,7 @@ pub fn parse_mjcf_bytes(
 
     // Pass 2: <asset>.
     let mut assets = MjcfAssets::default();
+    let mut skins = Vec::new();
     for child in &top_children {
         if child.name == "asset" {
             parse_asset_section(
@@ -2499,6 +2500,7 @@ pub fn parse_mjcf_bytes(
                 &defaults,
                 options,
                 &mut assets,
+                &mut skins,
                 &mut receipt,
                 &mut recorded_dims,
             )?;
@@ -2573,7 +2575,6 @@ pub fn parse_mjcf_bytes(
     let mut sensors = Vec::new();
     let mut keyframes = Vec::new();
     let mut custom = MjcfCustom::default();
-    let mut skins = Vec::new();
 
     // Parse tendons before actuators/sensors so transmission kind propagates accurately.
     for child in &top_children {
@@ -3933,13 +3934,14 @@ fn parse_extension_section(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn parse_asset_section(
     el: &XmlElement,
     compiler: &MjcfCompiler,
     defaults: &BTreeMap<String, MjcfDefaultClass>,
     options: &MjcfParseOptions,
     assets: &mut MjcfAssets,
+    skins: &mut Vec<MjcfSkin>,
     receipt: &mut RobotImportReceipt,
     recorded_dims: &mut BTreeSet<(String, String, String)>,
 ) -> Result<(), MjcfError> {
@@ -4417,6 +4419,11 @@ fn parse_asset_section(
                         .map(|s| parse_usize_scalar("texture", "height", s, child.span))
                         .transpose()?,
                 });
+            }
+            "skin" => {
+                // MuJoCo accepts <skin> both inside <asset> (canonical writer
+                // output, `xml_native_reader.cc:1808`) and at top-level `<mujoco>`.
+                skins.push(parse_mjcf_skin(child, compiler, options, receipt)?);
             }
             _ => handle_unknown_element(
                 "asset",

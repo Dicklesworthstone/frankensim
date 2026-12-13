@@ -41,7 +41,8 @@ pub use asset_cache::{
     AssetCache, AssetCacheError, AssetPathError, CompiledAssetCache, CompiledFlexFcmCacheKey,
     CompiledMeshCacheKey, CompiledMeshEntry, DEFAULT_MAX_ZIP_ENTRIES, DEFAULT_MAX_ZIP_TOTAL_BYTES,
     MjzBundleAsset, MjzEntryError, MjzPackReceipt, ResolvedAssetPath, ZipReadError, ZipReadLimits,
-    ZipWriteError, crc32_ieee, pack_mjz_bundle, pack_stored_zip, package_roots_from_path_list,
+    ZipWriteError, crc32_ieee, hash_asset_bytes, hash_mesh_vertices, pack_mjz_bundle,
+    pack_stored_zip, package_roots_from_path_list,
     resolve_asset_uri, resolve_mjz_entry_xml, strip_asset_path_validated, unpack_stored_zip,
     validate_asset_subdir, validate_relative_asset_path,
 };

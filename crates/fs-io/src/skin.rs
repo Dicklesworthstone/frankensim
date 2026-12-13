@@ -472,7 +472,7 @@ pub fn parse_skn_bytes_with_limits(
             cur.read_f32()?,
         ]);
         let vcount_i = cur.read_i32()?;
-        if vcount_i <= 0 || (vcount_i as usize) > nvert {
+        if vcount_i < 0 || (vcount_i as usize) > nvert {
             return Err(IoError::Malformed {
                 at: cur.pos.saturating_sub(4),
                 what: format!("invalid SKN bone {bi} vertex count {vcount_i}"),
