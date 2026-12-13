@@ -108,8 +108,39 @@ refuses unsupported card mixes rather than dropping coordinates, separates
 sampling `estimator_se`/`standard_error` (`null` with reason for deterministic
 tangent or `< 2` replicates/draws) and `anytime_cs.half_width`, and returns
 `null` with an explicit reason for unsupported small-sample empirical tails
-(`n < 20`). Worked files live in `examples/studies/` (`forced_oscillator_adjoint`,
-`srm1453_slab_adjoint`, `hairspring_rate_study`, `srm1453_slab_uq`); coverage is
+(`n < 20`).
+
+Exact paid-prefix resumption (`3gc12.17.5`): `frankensim study --resume
+study-<hash> <ledger.db>` reconstructs the admitted study strictly from
+ledger-retained source, assembly, and card-pack artifacts (source-free) and
+verifies `admitted.study_id == receipt.study_id == checkpoint.study_id`, receipt
+counters, solver/method identity, and `trace_hash` before consuming any budget.
+Design studies persist `"assembly-study-checkpoint-v2"` (`cur_pt`, multipliers,
+`rho`, `outer_updates`, `prev_outer_kkt`, IEEE-754 bit-exact `prev_x_bits`/
+`prev_grad_bits`/`cached_al_grad_bits`/`cached_lag_grad_bits`, discrete cursor,
+and deterministic lifetime-budgeted `dfo_combo_idx` + `dfo_combo_entries`
+replayed with zero live evaluations and bit-exact coordinate checks), so split
+runs match uninterrupted runs bit-for-bit on objective, accepted trace,
+`evaluations_used`, `evaluations_remaining`, `stop_reason`, and next step
+without charging an extra evaluation (and re-materializing the optimum 8-term
+verdict table at `best_design` without adding a design evaluation). Resumable UQ
+methods (`lhs`, `qmc`, `anytime-pass-prob`) persist
+`"assembly-study-uq-checkpoint-v1"` (`study-uq-checkpoint`) carrying exact
+IEEE-754 `sample_bits` plus BLAKE3-checksummed native `LhsExecution::checkpoint`
+/ `QmcExecution::checkpoint` bytes bound to `study_id`, plan, and replicate
+partition, preserving exact sample indices and mid-replicate splits without
+restarting sampling. First-order `tangent` UQ is atomic and explicitly refused
+on `--resume` (`cli-assembly-study-resume-unsupported`). Legacy
+`"assembly-study-checkpoint-v1"` design receipts and pre-checkpoint UQ receipts
+remain readable via `report` and `package` while explicitly refusing `--resume`
+with `cli-assembly-study-resume-version`. Tampered source, assembly, card packs,
+dimensions, cursors, or native checksums refuse (`cli-assembly-study-resume-identity`,
+`cli-assembly-study-resume-corrupt`, or `cli-assembly-study-resume`). Completed
+verified receipts return idempotently with zero extra evaluations; elapsed time
+remains an operational metric (`study.consumed_wall_s`) outside content-addressed
+receipt bytes. Worked files live in `examples/studies/` (`forced_oscillator_adjoint`,
+`srm1453_slab_adjoint`, `hairspring_rate_study`, `srm1453_slab_uq`,
+`gas_cavity_modal_tuning`, `heatsink_fin_spacing_study`); coverage is
 in `tests/assembly_study.rs` and `study_assembly::engine::budget_and_limits_tests`.
 No-claim: all UQ outputs preserve the `Estimated` authority ceiling across CLI,
 JSON, HTML, `EvidencePackage`, and replay; optimum design estimates remain
