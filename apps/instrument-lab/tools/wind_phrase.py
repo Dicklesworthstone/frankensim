@@ -189,6 +189,28 @@ def jet_angle(card: str, turns: list[tuple[float, float, float]]) -> str:
     return "\n".join([*lines, marker.rstrip(), *rows, ""])
 
 
+def flute_offset_pair(held: str) -> tuple[str, str]:
+    """Move the free jet across the edge during a pressure hold and come back."""
+    _, _, events = _pressure_track(held)
+    body = held.splitlines()
+    flue = row(body, "flue")[1]
+    h, length, offset, initial = map(float, flue[2:6])
+    if not (0 < h < math.inf and 0 < length < math.inf and math.isfinite(offset) and initial == 0):
+        raise ValueError("expected an untilted flute jet with positive height and cut-up")
+    if (len(events) < 2 or float(events[-2][1]) + float(events[-2][2]) > 0.4
+            or float(events[-1][1]) <= 1.7
+            or row(body, "jet_response")[1][-2:] != ["reference-pa", events[-2][4]]):
+        raise ValueError("jet motion needs a pressure hold at the reference from 0.4 through 1.7 s")
+    # Onogi, Yokoyama & Iida (2021), Fig. 2 and Table 1. Positive y/h
+    # puts the reference jet outside the edge. FlueGeometry measures the
+    # edge on the pipe side of the jet, y = offset - W tan(theta).
+    # The reported 0.24 +/- 0.25 is a range, not a recorded movement.
+    outer = math.atan((offset - 0.49 * h) / length)
+    inner = math.atan((offset + 0.01 * h) / length)
+    moving = jet_angle(held, [(0.4, 0.2, outer), (0.9, 0.3, inner), (1.5, 0.2, initial)])
+    return flute_audio_controls(moving), flute_audio_controls(held)
+
+
 def return_ramp(card: str) -> str:
     """Retrace a native flue crescendo at the same rate, then play its original release."""
     body, _, schedule = card.partition("frankensim-gesture-schedule-v1\n")

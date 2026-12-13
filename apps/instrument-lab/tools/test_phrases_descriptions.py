@@ -23,6 +23,33 @@ if str(TOOLS_DIR) not in sys.path:
 
 
 class PhrasesUnifiedDescriptionTests(unittest.TestCase):
+    def test_g3_flute_offset_moves_the_jet_only_during_the_hold(self):
+        from flue_instrument_description import FlueInstrumentDescription
+        from wind_phrase import flute_audio_controls, flute_offset_pair, flute_pressure_pair
+
+        flute = FlueInstrumentDescription.load(DESC_ROOT / "flute/description.tsv")
+        card = flute.lower_card("flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses")
+        moving, held, *_ = flute_pressure_pair(card, flute.lower_card("flute-a5"))
+        turn, fixed = flute_offset_pair(held)
+        self.assertEqual(fixed, flute_audio_controls(held))
+        same, angle = turn.split("track\tangle\tjet-angle\n")
+
+        def common(text):
+            return [line for line in text.splitlines() if not line.startswith(("controls ", "tracks\t"))]
+
+        self.assertEqual(common(same), common(fixed))
+        self.assertIn("control_rate_hz\t48000\ntracks\t2\n", turn)
+        events = [line.split() for line in angle.splitlines()[2:]]
+        self.assertEqual([float(r[1]) for r in events], [0.4, 0.9, 1.5])
+        self.assertEqual([float(r[2]) for r in events], [0.2, 0.3, 0.2])
+        for event, expected in zip(events, (0.49, -0.01, 0.29 / 0.98), strict=True):
+            self.assertEqual(event[3], "angle-rad")
+            self.assertAlmostEqual((0.29 - 5.21 * math.tan(float(event[4]))) / 0.98, expected)
+        with self.assertRaises(ValueError):
+            flute_offset_pair(moving)
+        with self.assertRaises(ValueError):
+            flute_offset_pair(held.replace("0.00521 0.00029", "0 0.00029"))
+
     def test_g3_flute_release_joins_player_columns_before_the_modeled_continuation(self):
         from flue_instrument_description import FlueInstrumentDescription
         from wind_phrase import flute_pressure_pair, flute_release_pair

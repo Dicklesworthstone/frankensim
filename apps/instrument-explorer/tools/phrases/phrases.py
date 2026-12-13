@@ -1,6 +1,6 @@
 """Write the phrase renders for the instrument-tests site and the plan that joins them.
 
-usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR [--gas-packs DIRECTORY [--flute-mics] [--flute-drive] [--flute-loss] [--flute-release] [--flute-audio-rate]] [--whistle-jet] [--recorder-cycles] [--cello-motion [both|speed|station|constant|lag|all]]
+usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR [--gas-packs DIRECTORY [--flute-mics] [--flute-drive] [--flute-loss] [--flute-release] [--flute-offset] [--flute-audio-rate]] [--whistle-jet] [--recorder-cycles] [--cello-motion [both|speed|station|constant|lag|all]]
 
 Every input is derived from the committed descriptions under SRC_DESCRIPTIONS_DIR, a snapshot at one commit (the site's
 cello, double-bass and voice phrases of 2026-10-30: d49a124c2); nothing is tuned to a recording.
@@ -34,7 +34,7 @@ from flue_instrument_description import FlueInstrumentDescription
 from render_material_strings import row
 from string_instrument_description import CAPTURE_HZ, StringInstrumentDescription, cello_motion
 from voice_instrument_description import VoiceInstrumentDescription
-from wind_phrase import (flute_audio_controls, flute_momentum_pair, flute_pressure_pair,
+from wind_phrase import (flute_audio_controls, flute_momentum_pair, flute_offset_pair, flute_pressure_pair,
                          flute_receiver, flute_release_pair, flute_strip_loss, jet_angle, jet_reference,
                          return_ramp, wind_phrase)
 
@@ -50,6 +50,8 @@ parser.add_argument("--flute-loss", action="store_true",
                     help="compare two mouth loss areas at fixed contraction on four PF-661 fingerings")
 parser.add_argument("--flute-release", action="store_true",
                     help="compare the printed A5 pressure release and a short ramp at 48 kHz")
+parser.add_argument("--flute-offset", action="store_true",
+                    help="turn the PF-661 jet through a player's offset range at fixed breath on four notes")
 parser.add_argument("--flute-audio-rate", action="store_true",
                     help="sample PF-661 gestures on the 48 kHz output clock without changing their timing")
 parser.add_argument("--whistle-jet", action="store_true",
@@ -70,6 +72,8 @@ if args.flute_loss and not args.gas_packs:
     parser.error("--flute-loss requires --gas-packs")
 if args.flute_release and not args.gas_packs:
     parser.error("--flute-release requires --gas-packs")
+if args.flute_offset and not args.gas_packs:
+    parser.error("--flute-offset requires --gas-packs")
 if args.flute_audio_rate and not args.gas_packs:
     parser.error("--flute-audio-rate requires --gas-packs")
 SRC, OUT = args.src, args.out
@@ -541,16 +545,30 @@ if args.gas_packs:
                     how=f"The same {pressure:g} Pa hold reaches two microphones {radius:g} m from the mouth. "
                         f"One sits overhead and the other 30° toward the {direction} joint. "
                         "The openings radiate into the model's infinite baffle. There are no room reflections.")
-    if args.flute_drive or args.flute_loss:
+    if args.flute_drive or args.flute_loss or args.flute_offset:
         flute_holds["C5"] = flue_card("flute",
             "flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses")
         for note, held in flute_holds.items():
             profile, lumped, pressure, stop = flute_momentum_pair(held)
+            # Keep the card's own drive. C5 needs the same station cut and
+            # explicit reference as in the jet momentum comparison.
+            integrated = row(held.splitlines(), "momentum_drive")[1][1] == "bickley-profile"
+            base = profile if integrated else lumped
+            if args.flute_offset:
+                moving, fixed = flute_offset_pair(base)
+                key = f"flute/offset-{note.lower()}"
+                plan[key] = dict(
+                    family="flute", kind="jet-angle", title=f"{note} across the blowing edge",
+                    native=wind_job(key, moving, gas), fixed=wind_job(key + "-fixed", fixed, gas),
+                    # As for the other jet turns, this is a fingering. One
+                    # whole-note pitch anchor folds register jumps back down.
+                    seq=[], jet_offset=True,
+                    how=f"Both takes hold {pressure:g} Pa after the attack. From 0.40 s the jet turns "
+                        "outward, then crosses the edge and returns by 1.70 s. Listen to the change "
+                        "of tone at steady breath and check which register remains after the turn. "
+                        "The endpoints use the range reported by Onogi et al. "
+                        "(2021, Table 1) relative to lip height. The timing is a prescribed gesture.")
             if args.flute_loss:
-                # Keep the card's own drive. C5 needs the same station cut and
-                # explicit reference as in the jet momentum comparison.
-                integrated = row(held.splitlines(), "momentum_drive")[1][1] == "bickley-profile"
-                base = profile if integrated else lumped
                 key = f"flute/loss-{note.lower()}"
                 control = f"flute/drive-{note.lower()}" + ("" if integrated else "-lumped")
                 plan[key] = dict(

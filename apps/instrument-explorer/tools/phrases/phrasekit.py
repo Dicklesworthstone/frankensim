@@ -496,25 +496,44 @@ def render_planned(pid, p):
                                  else ("the exposed strip", "the jet opening"))
                 how += (f" The sustained pitch is {note['f0_hz']:.1f} Hz with {first} "
                         f"and {held['f0_hz']:.1f} Hz with {second}.")
-        if kind in ("breath-motion", "breath-release"):
+        if kind in ("breath-motion", "breath-release") or p.get("jet_offset"):
             # Keep the commanded pressure separate from the microphone signal.
             extra["breath"] = {}
-            for side, key in (("sim", "native"), ("control", "control")):
+            for side, key in (("sim", "native"), ("control", pair)):
                 card = (JOBS / p[key]).with_suffix(".performance").read_text()
-                rows = card.split("frankensim-gesture-schedule-v1\n")[1].splitlines()
-                if rows[1:4] != ["tracks\t1", "track\tblow\tblowing-pressure", "initial\tpressure-pa\t0e0"]:
-                    raise ValueError(f"{pid}: expected a single pressure track")
-                extra["breath"][side] = dict(hz=int(rows[0].split()[1]),
+                body, schedule = card.split("frankensim-gesture-schedule-v1\n")
+                blow, _, angle = schedule.partition("track\tangle\tjet-angle\n")
+                rows = blow.splitlines()
+                hz_control = int(rows[0].split()[1])
+                turning = p.get("jet_offset") and side == "sim"
+                if (bool(angle) != bool(turning) or rows[1:4] != [
+                        "tracks\t2" if turning else "tracks\t1", "track\tblow\tblowing-pressure", "initial\tpressure-pa\t0e0"]):
+                    raise ValueError(f"{pid}: unexpected pressure or angle tracks")
+                extra["breath"][side] = dict(hz=hz_control,
                     events=[[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, rows[5:])])
-            # A held card can skip ramps entirely. Compare through the first
-            # event that differs, regardless of which track moves first.
-            moving, held = (extra["breath"][side]["events"] for side in ("sim", "control"))
-            change = next((min(a[0], b[0]) for a, b in zip(moving, held) if a != b), None)
-            if change is None:
-                raise ValueError(f"{pid}: expected distinct breath commands")
+                if turning:
+                    flue = next(line.split() for line in body.splitlines() if line.startswith("flue "))
+                    receiver = next(line.split() for line in body.splitlines() if line.startswith("receiver "))
+                    height, length, offset = map(float, flue[2:5])
+                    turns = angle.splitlines()
+                    if float(flue[5]) or turns[0].split() != ["initial", "angle-rad", "0e0"]:
+                        raise ValueError(f"{pid}: expected zero initial tilt")
+                    extra["jet_offset"] = dict(hz=hz_control, height_m=height, length_m=length, offset_m=offset,
+                        band_hz=float(receiver[-1]),
+                        events=[[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, turns[2:])])
+            if p.get("jet_offset"):
+                if extra["breath"]["sim"] != extra["breath"]["control"]:
+                    raise ValueError(f"{pid}: jet comparison changed the breath")
+                change = extra["jet_offset"]["events"][0][0]
+            else:
+                # A held card can skip ramps entirely. Use the first change on either side.
+                moving, held = (extra["breath"][side]["events"] for side in ("sim", "control"))
+                change = next((min(a[0], b[0]) for a, b in zip(moving, held) if a != b), None)
+                if change is None:
+                    raise ValueError(f"{pid}: expected distinct breath commands")
             before = int(change * SR)
             if not np.array_equal(x[:before], control[:before]):
-                raise ValueError(f"{pid}: flute sound differs before the breath commands separate")
+                raise ValueError(f"{pid}: flute sound differs before the commands separate")
         if kind == "bow-motion":
             if sr != SR or any(not 0 < np.max(np.abs(a)) < 32767 / 32768 for a in (x, control)):
                 raise ValueError(f"{pid}: expected two audible 48 kHz bow renders with headroom")

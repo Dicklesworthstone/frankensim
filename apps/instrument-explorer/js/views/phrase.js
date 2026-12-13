@@ -15,7 +15,7 @@ export const KIND_LABEL = {
 export const FILTERS = [
   ['all', 'All'],
   ['microphone', 'Microphones', ['microphone']],
-  ['jet-drive', 'Jet and breath', ['jet-drive', 'mouth-loss', 'breath-release']],
+  ['jet-drive', 'Jet and breath', ['jet-drive', 'mouth-loss', 'breath-release', 'jet-angle', 'breath-motion']],
   ['scales', 'Scales and gestures', ['scale', 'arpeggio', 'slur', 'bow-change', 'bow-motion', 'breath-motion', 'pressure-change', 'pressure-cycle', 'jet-angle', 'pedal', 'sostenuto', 'dynamics']],
   ['chords', 'Chords', ['chords', 'silent-keys']],
   ['melody', 'Melodies and grooves', ['melody', 'groove']],
@@ -69,6 +69,7 @@ export function comparisonSource(p) {
 }
 
 export function compareHistory(p) {
+  if (p.jet_offset) return 'Switch jets with 1 and 2. Compare the sound at 0.7 s, when the moving jet points outside, and 1.3 s, when it points just inside. Both play at one gain.';
   if (p.kind === 'microphone') return 'Use 1 and 2 to switch microphones at a shared gain. Listen for changes in brightness and volume as sound from the openings adds or cancels. The spectrogram follows the off-axis microphone.';
   if (p.kind === 'jet-drive') return 'Use 1 and 2 to switch jet models at the same gain. Listen to the attack and upper harmonics. The spectrogram follows the integrated profile.';
   if (p.kind === 'mouth-loss') return 'Use 1 and 2 to switch between openings at the same gain. Listen for a change of register as the note starts. The spectrogram follows the exposed strip.';

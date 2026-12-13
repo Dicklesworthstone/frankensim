@@ -289,7 +289,7 @@ def a_weight(freqs):
     return ra / ra[np.argmin(np.abs(freqs - 1000))]
 
 
-def frames(x, targets, f_lo, anchors, chords=lambda t: None, *, shared_peak=None):
+def frames(x, targets, f_lo, anchors, chords=lambda t: None, *, shared_peak=None, jet_band=None):
     """Per-frame measures. targets(t) -> wanted Hz or None; anchors(t) -> the note's own measured pitch (from the long
     window, which can tell a subharmonic from the real tone), used to settle a frame's octave; chords(t) -> the
     fundamentals of every note of a chord sounding at t, or None.
@@ -324,6 +324,8 @@ def frames(x, targets, f_lo, anchors, chords=lambda t: None, *, shared_peak=None
     # mode) read 34 cents from the Bb4 asked for.
     ppad = np.concatenate([np.zeros(pwl // 2), highpass(x, SR, top=6000), np.zeros(pwl)])
     out = {k: [] for k in ("level", "centroid", "hnr", "flat", "f0", "cents", "rough", "flux")}
+    if jet_band:
+        out["h2_h3_db"] = []
     prev = None
     peak = shared_peak if shared_peak is not None else (np.max(np.abs(x)) or 1.0)
     for k in range(nfr):
@@ -388,6 +390,15 @@ def frames(x, targets, f_lo, anchors, chords=lambda t: None, *, shared_peak=None
         out["rough"].append(rough)
         lm = np.log10(np.abs(spec) + 1e-9)
         out["flux"].append(0.0 if prev is None else round(float(np.sum(np.maximum(lm - prev, 0)) / len(lm) * 100), 2))
+        if jet_band:
+            # Onogi et al. (2021), Fig. 11. Keep the entire ±3% peak
+            # search inside the receiver band. Leave unresolved tones blank.
+            balance = None
+            if f0 and 3 * 1.03 * f0 <= jet_band:
+                levels, floor, _ = partials(seg, f0, count=3)
+                if floor is not None and len(levels) == 3 and min(levels[1:]) > floor:
+                    balance = round(levels[1] - levels[2], 1)
+            out["h2_h3_db"].append(balance)
         prev = lm
     return out
 
@@ -661,19 +672,19 @@ def bow_response(x, frames, bow, side):
     return round(float(np.std(levels - np.polyval(np.polyfit(t, levels, 1), t))), 3)
 
 
-def breath_pressure(command, frames):
-    """Supply command in Pa at each plot frame, sampled on the gesture clock."""
+def gesture_values(command, frames):
+    """Sample a pressure or angle track starting at zero on its gesture clock."""
     hz = command["hz"]
     times = (np.arange(frames) * HOP * hz // SR) / hz
     values = np.zeros(frames)
     # A ramp interrupted by the next figure column stops there. Its attained
-    # pressure starts the next ramp (fs-scenario GestureSchedule::sample).
+    # value starts the next ramp (fs-scenario GestureSchedule::sample).
     events = command["events"]
     for i, (start, ramp, target) in enumerate(events):
         end = events[i + 1][0] if i + 1 < len(events) else np.inf
         fraction = (times >= start) if ramp == 0 else np.clip((np.minimum(times, end) - start) / ramp, 0, 1)
         values += fraction * (target - values)
-    return np.round(values, 2).tolist()
+    return values
 
 
 def main():
@@ -736,7 +747,8 @@ def main():
             if len(other) != len(x) or ref_x is not None:
                 raise ValueError(f"{p['id']}: expected a matched pair of simulations")
             shared_peak = max(np.max(np.abs(x)), np.max(np.abs(other))) or 1.0
-        fs = frames(x, tf, f_lo, targets_fn(notes, "f0_hz"), cf, shared_peak=shared_peak)
+        jet_band = p.get("jet_offset", {}).get("band_hz")
+        fs = frames(x, tf, f_lo, targets_fn(notes, "f0_hz"), cf, shared_peak=shared_peak, jet_band=jet_band)
         fr_ref = frames(ref_x, tf, f_lo, targets_fn(own_pitch(ref_x, notes), "f0_hz"), cf) if ref_x is not None else None
         out_notes = []
         refused = [k for k, n in enumerate(notes) if n.get("refused")]
@@ -754,10 +766,16 @@ def main():
                   ltas=dict(bands_hz=bands, sim=lt_sim), quality=dict(sim=quality(x)))
         if control:
             an["frames"]["control"] = frames(other, tf, f_lo, targets_fn(own_pitch(other, notes), "f0_hz"),
-                                              cf, shared_peak=shared_peak)
+                                              cf, shared_peak=shared_peak, jet_band=jet_band)
             for side, command in p.get("breath", {}).items():
                 track = an["frames"][side]
-                track["breath_pa"] = breath_pressure(command, len(track["level"]))
+                count = len(track["level"])
+                track["breath_pa"] = np.round(gesture_values(command, count), 2).tolist()
+                if jet := p.get("jet_offset"):
+                    angle = gesture_values(jet, count) if side == "sim" else np.zeros(count)
+                    # Match FlueGeometry after angle interpolation, before jet displacement.
+                    position = (jet["offset_m"] - jet["length_m"] * np.tan(angle)) / jet["height_m"]
+                    track["jet_offset_h"] = np.round(position, 4).tolist()
             if p.get("bow_motion"):
                 an["level_sd_db"] = {side: bow_response(audio, an["frames"][side], p["bow_motion"], side)
                                      for side, audio in (("sim", x), ("control", other))}

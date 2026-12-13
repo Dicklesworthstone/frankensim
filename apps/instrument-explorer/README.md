@@ -115,6 +115,25 @@ card's 10.5 ms release at the same instant. Both sample pressure at 48 kHz.
 Use `--flute-audio-rate` to use that clock for the other PF-661 pairs too.
 The source figure resolves only about 23 ms per column.
 
+Use `--flute-offset` with `--gas-packs` for a continuous turn of the jet on
+D4, G4, C5 and A5. Both sides sample the same breath at 48 kHz. At 0.40 s
+the jet starts to turn. It holds outside from 0.60 to 0.90 s, just inside
+from 1.20 to 1.50 s, then returns by 1.70 s. Use keys 1 and 2 to switch
+between the moving and fixed jet. The analysis plots the aim in units of
+lip height alongside the supply pressure. The harmonic balance plot shows
+the level of the second harmonic minus the third in dB. Each measurement
+uses the detected pitch in a 10 ms frame step. Gaps include frames whose
+peak search would extend past the receiver band. The note name identifies
+the fingering. The pitch plot tracks each frame without forcing a single
+register on the entire gesture. Compare the initial and returning pitches
+to hear whether the note stayed in the new register.
+
+[Onogi, Yokoyama and Iida (2021), Fig. 2 and Table 1](https://acta-acustica.edpsciences.org/articles/aacus/pdf/2021/01/aacus200035.pdf#page=5)
+give a reference offset of 0.24 ± 0.25 lip heights for one player. We
+apply those endpoints to each card's lip height and distance to the edge.
+The timing is prescribed. The offset describes the undeflected jet.
+The paper's absolute blowing angle uses a different reference plane.
+
 For the recorder
 and the experimental whistle (`--whistle-jet`), the first breath moves
 and the second always starts at 1.75 s.

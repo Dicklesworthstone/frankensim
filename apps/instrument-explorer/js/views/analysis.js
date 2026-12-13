@@ -13,8 +13,12 @@ export function title() {
 
 // Each lane: which frame series, how to scale it, and what it means in a sentence.
 const LANES = [
+  { key: 'jet_offset_h', label: 'Jet position', unit: 'lip heights', lo: -0.05, hi: 0.55, ticks: [0, 0.25, 0.5],
+    help: 'Where the player aims the jet relative to the edge. Positive is outside. The vibrating air can deflect the jet further.' },
   { key: 'breath_pa', label: 'Breath pressure', unit: 'Pa', lo: 0, hi: 800, ticks: [0, 400, 800],
     help: 'The pressure the player supplies. The microphone picks up the response of the jet, tube and openings a little later.' },
+  { key: 'h2_h3_db', label: 'Harmonic balance', unit: 'dB, second minus third', lo: -60, hi: 60, ticks: [-60, 0, 60], clip: true,
+    help: 'Above zero the second harmonic is stronger. Gaps mark missing pitch, peaks below the estimated noise floor or a search beyond the receiver band.' },
   { key: 'bow_speed', label: 'Bow speed', unit: 'm/s', lo: -0.05, hi: 0.4, ticks: [0, 0.2, 0.4],
     help: 'Signed command along the bow. Positive means the point of contact moves toward the tip. The line ends at lift.' },
   { key: 'bridge_fraction', label: 'Bridge distance', unit: '% of string length', lo: 0.10, hi: 0.12, ticks: [0.10, 0.11, 0.12],
@@ -238,6 +242,7 @@ function fmtLane(spec, v) {
   if (v === null || v === undefined) return '–';
   if (spec.key === 'cents') return Math.abs(v) >= 600 ? `${v > 0 ? '+' : '−'}${Math.round(Math.abs(v) / 100)} st` : `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(Math.round(v))}¢`;
   if (spec.key === 'breath_pa') return `${v.toFixed(1)} Pa`;
+  if (spec.key === 'jet_offset_h') return `${v.toFixed(3)} lip heights`;
   if (spec.key === 'bow_speed') return `${v.toFixed(3)} m/s`;
   if (spec.key === 'bridge_fraction') return `${(100 * v).toFixed(2)} %`;
   if (spec.key === 'f0') return `${v.toFixed(1)} Hz`;
@@ -471,7 +476,8 @@ export async function render(main, r) {
   const nowNote = h('div.nownote');
   const nowBody = h('div.nowbody');
   const inspection = p.piano?.inspect_at;
-  const panelTitle = an?.level_sd_db ? 'Level variation' : inspection ? 'Piano energy' : p.sweep ? 'Compare at one pressure' : 'At the playhead';
+  const panelTitle = an?.level_sd_db ? 'Level variation' : inspection ? 'Piano energy' : p.sweep ? 'Compare at one pressure'
+    : p.jet_offset && an ? 'Compare registers' : 'At the playhead';
   const aside = h('aside.nowpanel', { 'aria-label': panelTitle }, h('h4', null, panelTitle), nowNote, nowBody);
   let lastI = -2;
   let tableRows = [];
@@ -484,6 +490,27 @@ export async function render(main, r) {
   const showNote = i => {
     if (i === lastI) return;
     lastI = i;
+    if (p.jet_offset && an?.frames.control) {
+      const cue = (label, time) => {
+        const k = Math.round(time / an.hop_s);
+        const pitch = side => an.frames[side].f0[k]?.toFixed(1) ?? '–';
+        const play = h('button.mini', { type: 'button', 'aria-label': `Play ${label} at ${time.toFixed(2)} seconds` }, '▶');
+        play.addEventListener('click', () => {
+          player.seek(time);
+          if (!player.playing && !player.wanted) player.play();
+        });
+        return h('div.nl', null, h('span', null, play, ' ', label),
+          h('b.sim', null, pitch('sim')), h('b.real', null, pitch('control')));
+      };
+      const [out, across, back] = p.jet_offset.events;
+      nowNote.replaceChildren(h('b', null, 'Pitch in Hz'), h('span', null, 'One fingering, steady breath'));
+      nowBody.replaceChildren(
+        h('div.nlhead', null, h('span'), h('span.sim', null, 'Moving'), h('span.real', null, 'Fixed')),
+        cue('Start', out[0] - 0.05), cue('Outside', out[0] + out[1] + 0.10),
+        cue('Inside', across[0] + across[1] + 0.10), cue('Return', back[0] + back[1] + 0.10),
+        h('p.small.muted', null, 'Each estimate uses the sound near that moment. Listen for an octave jump that persists after the jet returns.'));
+      return;
+    }
     if (an?.level_sd_db) {
       const sd = side => an.level_sd_db[side]?.toFixed(3) ?? '–';
       nowNote.replaceChildren(h('b', null, '0.30–0.80 s'), h('span', null, 'Standard deviation in dB'));
